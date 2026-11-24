@@ -1507,6 +1507,14 @@ fn sequence_member(types: mut Types, tree: view List<ast.AstNode>, owner: view S
   if child_count(tree, args) != count { return unknown() }
   if count == 0 { return integer_type }
   expect_type(types, integer_type, infer(types, tree, args + 1, integer_type))
+  if owner.starts_with("Array<") && (name == "at" || name == "set") {
+    var position = 0
+    var size = 0
+    let parts = type_terms.arguments(owner)
+    if parts.len() == 2 && parts.at(1).parse_int(size) && literal_value(tree, args + 1, position) && (position < 0 || position >= size) {
+      issue(types, "index {position} is out of bounds for the array {type_terms.pretty(owner)}")
+    }
+  }
   if count == 1 { return elem }
   var loans = List<ownership.Loan>.new()
   record_loan(types, tree, loans, receiver, String.from("Mut"), owner, true)
@@ -1616,6 +1624,12 @@ fn binary(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view
     // `==` calls `eq`, which borrows its left side: a String or Equal-implementing value has to be a variable
     if (a == "String" || (shape_index(types, a) >= 0 && equal_type(types, a))) && root_place(types, tree, left) < 0 {
       issue(types, "cannot use `{op}` here: the left side is a {a} value that is not a variable")
+      return boolean
+    }
+    let base_a = type_terms.base(a)
+    let base_b = type_terms.base(b)
+    if base_a == "Array" && base_b == "Array" && a != b {
+      issue(types, "cannot compare {type_terms.pretty(a)} with {type_terms.pretty(b)}")
       return boolean
     }
     if integer(a) || floating(a) || a == "Char" || a == "Bool" || a == "String" || a == "Text" {
