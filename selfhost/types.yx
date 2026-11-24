@@ -18,7 +18,7 @@ struct Signature {
 struct Function { node: Int, signature: Int, impl_params: Int }
 struct CloneImpl { owner: String, generics: Int }
 struct DropImpl { owner: String, names: List<String>, copy: List<String>, ordered: List<String> }
-struct Frozen { binding: Int, place: String, exclusive: Bool, from_let: Bool }
+struct Frozen { binding: Int, place: String, exclusive: Bool, from_let: Bool, reading: Bool }
 pub struct Types {
   identities: List<Int>,
   comptime_functions: List<Int>,
@@ -669,6 +669,15 @@ fn check_frozen(types: mut Types, id: Int, name: view String, write: Bool) {
         // a name borrowed from the list (`let x = l.at(i)`): changing the list would leave it dangling
         if write {
           issue(types, "cannot change '{name}' while a name borrowed from it is alive")
+          return
+        }
+        continue
+      }
+      if types.frozen.at(i).reading {
+        // `for x in l { .. }`: the loop reads `l` (`for mut x`: and changes its elements in place)
+        if write { issue(types, "cannot change '{place}' while a loop is reading it"); return }
+        if types.frozen.at(i).exclusive {
+          issue(types, "cannot use '{place}' inside the loop that is changing its elements in place")
           return
         }
         continue
@@ -2928,7 +2937,7 @@ fn check_match(types: mut Types, returns: mut Returns, tree: view List<ast.AstNo
     let borrows = borrowing.at(arm)
     arm = arm + 1
     if borrows {
-      types.frozen.push(Frozen { binding: id, place: place_name(tree, scrutinee), exclusive: mutable, from_let: false })
+      types.frozen.push(Frozen { binding: id, place: place_name(tree, scrutinee), exclusive: mutable, from_let: false, reading: false })
     }
     if tree.at(guard).tag == "_" {
       var row = List<Int>.new()
@@ -3068,7 +3077,18 @@ fn check_loop(types: mut Types, returns: mut Returns, tree: view List<ast.AstNod
     deferred: deferred, label: move label, breaks: ownership.snapshot(entry),
     continues: ownership.snapshot(entry), continued: false, broke: false,
   })
+  let frozen_mark = types.frozen.len()
+  if for_loop && types.verify_ownership {
+    let iter_node = ast.child(tree, index, 3)
+    let iter_root = root_place(types, tree, iter_node)
+    let iter_tag = String.from(tree.at(iter_node).tag)
+    if iter_root >= 0 && types.identities.at(iter_root) >= 0 && (iter_tag == "Var" || iter_tag == "Field") {
+      types.frozen.push(Frozen { binding: types.identities.at(iter_root), place: place_name(tree, iter_node),
+        exclusive: tree.at(ast.child(tree, index, 2)).tag == "true", from_let: false, reading: true })
+    }
+  }
   let exits = check_body(types, returns, tree, body)
+  while types.frozen.len() > frozen_mark { let unused = types.frozen.pop() }
   let flow = types.loops.pop()
   if flow.continued {
     if exits { types.moved = ownership.snapshot(flow.continues) }
@@ -3317,7 +3337,7 @@ fn check_statement(types: mut Types, returns: mut Returns, tree: view List<ast.A
       let list = ast.child(tree, initializer, 0)
       let root = root_place(types, tree, list)
       if types.verify_ownership && tree.at(ast.child(tree, index, 1)).tag == "false" && root >= 0 && types.identities.at(root) >= 0 {
-        types.frozen.push(Frozen { binding: types.identities.at(root), place: place_name(tree, list), exclusive: false, from_let: true })
+        types.frozen.push(Frozen { binding: types.identities.at(root), place: place_name(tree, list), exclusive: false, from_let: true, reading: false })
       }
     }
     else { require_value(types, tree, initializer, ty) }
