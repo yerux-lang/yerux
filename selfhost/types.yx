@@ -3078,6 +3078,11 @@ fn loop_exit(types: mut Types, tree: view List<ast.AstNode>, index: Int, stop: B
       return
     }
   }
+  if label == "" {
+    var word = "continue"
+    if stop { word = "break" }
+    issue(types, "`{word}` can only be used inside a `while` or `for` loop")
+  } else { issue(types, "no enclosing loop is labeled '{label}'") }
 }
 
 fn check_unpack(types: mut Types, tree: view List<ast.AstNode>, pattern: Int, ty: view String) {
