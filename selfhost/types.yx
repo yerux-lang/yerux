@@ -60,6 +60,9 @@ pub struct Types {
   expressions: List<String>,
   borrowed_closures: List<Bool>,
   box_places: List<Bool>,
+  cap_ids: List<Int>,
+  slice_ok: Bool,
+  cap_kinds: List<String>,
   messages: List<String>,
   // inside a `spawn` body: the captured bindings that are plain copies
   spawn_copies: List<Int>,
@@ -347,8 +350,14 @@ fn source_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> St
   if tree.at(index).tag == "BracketType" {
     let item = source_type(types, tree, ast.child(tree, index, 0))
     let size = ast.child(tree, index, 1)
-    if tree.at(size).tag == "_" { return type_terms.bracket(item, String.from("_")) }
+    if tree.at(size).tag == "_" {
+      if !types.slice_ok && item != "?" {
+        issue_once(types, "the slice type `[{type_terms.pretty(item)}]` can only be the type of a `view` or `mut` parameter")
+      }
+      return type_terms.bracket(item, String.from("_"))
+    }
     let length = ast.fold_const(tree, size, 0)
+    if length == "0" { issue_once(types, String.from("an array needs at least one element")) }
     if length.len() > 0 { return type_terms.bracket(item, length) }
     // `[T; K]` with a `const K: Int` generic parameter: the length is the parameter's name until it is bound
     if tree.at(size).tag == "Var" && types.generics.contains(ast.name_at(tree, size, 0)) {
@@ -463,8 +472,10 @@ fn param_types(types: mut Types, tree: view List<ast.AstNode>, params: Int, hint
   while i < tree.at(params).end {
     if tree.at(i).tag == "Param" {
       let type_node = ast.child(tree, i, 2)
-      var ty = source_type(types, tree, type_node)
       var mode = String.from(tree.at(ast.child(tree, i, 1)).tag)
+      types.slice_ok = mode != "Own"
+      var ty = source_type(types, tree, type_node)
+      types.slice_ok = false
       if hint >= 0 && args.len() < types.signatures.at(hint).args.len() && tree.at(type_node).tag == "_" {
         ty = String.from(types.signatures.at(hint).args.at(args.len()).ty)
         mode = String.from(types.signatures.at(hint).args.at(args.len()).mode)
@@ -4207,6 +4218,7 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
     derived_clones: List<String>.new(), clone_impls: List<CloneImpl>.new(), drop_impls: List<DropImpl>.new(),
     borrowed_closures: List<Bool>.new(), box_places: List<Bool>.new(), spawn_copies: List<Int>.new(), trusted: false,
     ever_moved: List<Bool>.new(), erased: List<String>.new(), closed: List<Int>.new(), facts: List<Fact>.new(),
+    slice_ok: false, cap_ids: List<Int>.new(), cap_kinds: List<String>.new(),
   }
   for i in 0..tree.len() { types.box_places.push(false) }
   if !trace {
