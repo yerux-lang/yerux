@@ -358,6 +358,7 @@ fn source_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> St
     }
     let length = ast.fold_const(tree, size, 0)
     if length == "0" { issue_once(types, String.from("an array needs at least one element")) }
+    if !array_holds(types, item) { issue_once(types, "an array cannot hold {type_terms.pretty(item)} values") }
     if length.len() > 0 { return type_terms.bracket(item, length) }
     // `[T; K]` with a `const K: Int` generic parameter: the length is the parameter's name until it is bound
     if tree.at(size).tag == "Var" && types.generics.contains(ast.name_at(tree, size, 0)) {
@@ -606,6 +607,45 @@ fn is_owned(types: view Types, ty: view String, visiting: mut List<String>) -> B
   }
   let last = visiting.pop()
   return owns
+}
+
+// Can `[ty; N]` exist? Copy values, and owned ones whose drop needs no worklist (String, List, structs, enums and
+// arrays made of those): not Box, closures, `dyn`, handles, type parameters without Copy, or anything recursive.
+fn array_elem_ok(types: view Types, ty: view String, seen: mut List<String>) -> Bool {
+  var visiting = List<String>.new()
+  let base = type_terms.base(ty)
+  if !is_owned(types, ty, visiting) && shape_index(types, ty) < 0 && base != "Array" { return true }
+  if base == "String" { return true }
+  if seen.contains(ty) { return false }
+  seen.push(String.from(ty))
+  var ok = false
+  if base == "List" {
+    let args = type_terms.arguments(ty)
+    ok = args.len() == 0 || (args.len() == 1 && array_elem_ok(types, args.at(0), seen))
+  } else if base == "Array" {
+    ok = array_elem_ok(types, type_terms.element(ty), seen)
+  } else {
+    let shape = shape_index(types, ty)
+    if shape >= 0 {
+      ok = true
+      for field in types.shapes.at(shape).fields {
+        if !array_elem_ok(types, instantiate(field.ty, types.shapes.at(shape).generics, ty), seen) { ok = false }
+      }
+      for variant in types.shapes.at(shape).variants {
+        for payload in variant.payload {
+          if !array_elem_ok(types, instantiate(payload, types.shapes.at(shape).generics, ty), seen) { ok = false }
+        }
+      }
+    }
+  }
+  let last = seen.pop()
+  return ok
+}
+
+fn array_holds(types: view Types, ty: view String) -> Bool {
+  if !types.verify_ownership { return true }
+  var seen = List<String>.new()
+  return array_elem_ok(types, ty, seen)
 }
 
 fn owns_value(types: view Types, ty: view String) -> Bool {
@@ -2443,6 +2483,7 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
       let folded = ast.fold_const(tree, len, 0)
       if folded.len() == 0 { return unknown() }
       let value = infer(types, tree, ast.child(tree, index, 0), expected)
+      if !array_holds(types, value) { issue(types, "an array cannot hold {type_terms.pretty(value)} values") }
       return type_terms.bracket(value, folded)
     }
     let items = ast.child(tree, index, 0)
@@ -2455,6 +2496,7 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
       count = count + 1
       i = tree.at(i).end
     }
+    if count > 0 && !array_holds(types, expected) { issue(types, "an array cannot hold {type_terms.pretty(expected)} values") }
     return type_terms.bracket(expected, "{count}")
   }
   if tag == "Slice" {
@@ -3671,6 +3713,18 @@ fn declare_shapes(types: mut Types, tree: view List<ast.AstNode>, items: Int) {
       i = tree.at(i).end
     }
   }
+  // array fields again, now that every shape knows its fields (a recursive element is not allowed)
+  for index in 0..declarations.len() {
+    let at = index + offset
+    types.generics = copy_names(types.shapes.at(at).generics)
+    for k in 0..types.shapes.at(at).fields.len() {
+      let field_type = String.from(types.shapes.at(at).fields.at(k).ty)
+      if field_type.starts_with("Array<") {
+        let element = type_terms.element(field_type)
+        if !array_holds(types, element) { issue_once(types, "an array cannot hold {type_terms.pretty(element)} values") }
+      }
+    }
+  }
   types.generics = List<String>.new()
 }
 
@@ -3694,6 +3748,7 @@ fn declare_function(types: mut Types, tree: view List<ast.AstNode>, node: Int, o
     types.bindings.set(id, String.from(owner))
     types.modes.set(id, String.from(receiver))
   }
+  types.copy_params = copy_names(copy)
   let params = param_types(types, tree, params_node, -1, true)
   let ret = return_type(types, tree, ast.child(tree, node, 3))
   let name = ast.name_at(tree, node, 0)
