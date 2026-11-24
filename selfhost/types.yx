@@ -934,8 +934,8 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
   }
   if name == "print" {
     if count != 1 { issue(types, String.from("print expects exactly 1 argument")) }
-    else {
-      let shown = infer(types, tree, args + 1, unknown())
+    else if !types.trace {
+      let shown = String.from(types.expressions.at(args + 1))
       let plain = integer(shown) || floating(shown) || shown.starts_with("Int<") || shown == "Char" || shown == "Bool" ||
         shown == "Text" || shown == "String" || shown == "?" || shown == "nothing"
       if !plain && shape_index(types, shown) >= 0 {
@@ -945,8 +945,8 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
     return unit()
   }
   if name == "panic" && signature_index(types, name, false) < 0 && count == 1 {
-    let shown = infer(types, tree, args + 1, unknown())
-    if shown != "?" && shown != "Text" && shown != "String" {
+    let shown = String.from(types.expressions.at(args + 1))
+    if !types.trace && shown != "?" && shown != "Text" && shown != "String" {
       issue(types, "panic needs a Text or a String message, found {type_terms.pretty(shown)}")
     }
     return unit()
