@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Self-host accepts `i64`, `u8`, `f32`.. in every type position again and rejects `Float64` like the Rust compiler.
+  `tests/selfhost_parity.sh` fails when either checker drifts further apart than `tests/selfhost_parity.known` lists.
 - Fixed: a temporary made for `==` or for a `view String` parameter in a `while`, `&&`/`||` or `else if`
   condition was evaluated once before the statement (a loop such as `while next(n) == "a"` never ended). Self-host
   now matches the Rust compiler on many programs it wrongly accepted or rejected (differential fuzzing,

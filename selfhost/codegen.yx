@@ -619,8 +619,8 @@ fn declared_type_inner(tree: view List<ast.AstNode>, node: Int, aliases: mut Lis
   let args = ast.child(tree, node, 1)
   let name = ast.name_at(tree, node, 0)
   if name == "Int" { return ast.range_type(tree, args) }
-  if name == "Int64" { return String.from("Int") }
-  if name == "Float64" { return String.from("Float") }
+  let canonical = type_terms.numeric_alias(name)
+  if canonical != name { return canonical }
   if tree.at(args).end == args + 1 {
     let target = ast.alias_target(tree, name)
     if target >= 0 {

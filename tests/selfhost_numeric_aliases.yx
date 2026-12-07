@@ -1,0 +1,18 @@
+// `i64`, `u8`, `f32`.. name the numeric types in every position (self-host used to report `unknown type`).
+fn total(a: i64, b: i32, c: i16, d: i8) -> Int64 {
+  return a + b.to_int() + c.to_int() + d.to_int()
+}
+
+struct Row { u: u8, v: u16, w: u32, x: u64, y: f64, z: f32 }
+
+fn main() {
+  print(total(1, 2, 3, 4))
+  let row = Row { u: 200, v: 60000, w: 4000000000, x: 18446744073709551615, y: 2.5, z: 0.5 }
+  print("{row.u} {row.v} {row.w} {row.x} {row.y} {row.z}")
+  var bytes = List<u8>.new()
+  bytes.push(7)
+  let last: Option<i32> = Some(9)
+  let fixed: [u8; 2] = [0; 2]
+  let wide: UInt8 = bytes.at(0)
+  print("{wide} {last.is_some()} {fixed.len()}")
+}
