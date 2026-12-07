@@ -344,6 +344,14 @@ fn check_object_safe(types: mut Types, tree: view List<ast.AstNode>, name: view 
   issue_once(types, "unknown trait '{name}'")
 }
 
+fn check_range_bounds(types: mut Types, range: view String) {
+  if !range.starts_with("Int<") { return }
+  for bound in range.slice(4, range.len() - 1).split("..") {
+    var value = 0
+    if bound != "" && !bound.parse_int(value) { issue_once(types, String.from("range bound is outside Int")) }
+  }
+}
+
 fn source_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> String {
   if tree.at(index).tag == "_" { return unknown() }
   if tree.at(index).tag == "DynType" {
@@ -382,6 +390,7 @@ fn source_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> St
         let bounds = range.slice(4, range.len() - 1).split("..")
         var lo = 0
         var hi = 0
+        check_range_bounds(types, range)
         if bounds.len() == 2 && bounds.at(0).parse_int(lo) && bounds.at(1).parse_int(hi) && lo > hi {
           issue_once(types, "empty integer range {lo}..{hi}")
         }
@@ -599,8 +608,8 @@ fn literal_integer(types: mut Types, tree: view List<ast.AstNode>, index: Int, h
   if tree.at(index).tag == "NumT" {
     ty = suffix_type(tree.at(ast.child(tree, index, 1)).tag)
   }
+  // an integer literal is never a float: numbers are not converted implicitly
   if ty == "?" {
-    if floating(hint) { return String.from(hint) }
     if integer(hint) { ty = String.from(hint) }
     else { ty = String.from("Int") }
   }
@@ -2660,6 +2669,7 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
     let name = ast.name_at(tree, index, 2)
     if base == "Int" && (name == "from" || name == "try_from") {
       let range = ast.range_type(tree, params)
+      check_range_bounds(types, range)
       return check_range_member(types, tree, range, name, ast.child(tree, index, 3))
     }
     var written = source_types(types, tree, params)
@@ -2990,12 +3000,9 @@ fn flat_variant(tree: view List<ast.AstNode>, node: Int) -> Bool {
 }
 
 // Other tuple columns (for example Int ranges) can require interval coverage.
+// a tuple whose arms can only be complete through its Bool columns or catch-alls
 fn boolean_tuple(subject: view String) -> Bool {
-  if !subject.starts_with("$tuple") { return false }
-  for part in type_terms.arguments(subject) {
-    if part != "Bool" { return false }
-  }
-  return true
+  return subject.starts_with("$tuple")
 }
 
 // 0: the pattern can fail. 1: one of its alternatives accepts everything and more alternatives follow.
@@ -3448,6 +3455,14 @@ fn check_body(types: mut Types, returns: mut Returns, tree: view List<ast.AstNod
   return exits
 }
 
+// `list.pop()` drops the element it removes, and a `spawn` statement keeps its handle to the end of the block
+fn may_discard(tree: view List<ast.AstNode>, node: Int) -> Bool {
+  if tree.at(node).tag == "Call" { return ast.name_at(tree, node, 0).eq("__spawn_owned") }
+  if tree.at(node).tag != "Method" { return false }
+  let name = ast.name_at(tree, node, 1)
+  return name == "remove" || name == "pop" || name == "swap_remove" || name == "pop_front" || name == "pop_back"
+}
+
 fn borrows_element(types: view Types, tree: view List<ast.AstNode>, node: Int, ty: view String) -> Bool {
   if tree.at(node).tag != "Method" || tree.at(ast.child(tree, node, 1)).tag != "6174" { return false }
   return owns_value(types, ty) && root_place(types, tree, node) >= 0
@@ -3597,6 +3612,10 @@ fn check_statement(types: mut Types, returns: mut Returns, tree: view List<ast.A
     }
     let ty = infer(types, tree, value, hint)
     require_value(types, tree, value, ty)
+    // any other owned result of a statement must be asked for
+    if !returns.want && owns_value(types, ty) && !may_discard(tree, value) && root_place(types, tree, value) < 0 {
+      issue(types, "this expression produces an owned {type_terms.pretty(ty)} value that must be used or explicitly discarded")
+    }
     if tree.at(value).tag == "Call" && types.identities.at(value) < 0 {
       let name = ast.name_at(tree, value, 0)
       if name == "panic" && signature_index(types, name, false) < 0 { return true }
