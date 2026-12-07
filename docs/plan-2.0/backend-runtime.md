@@ -1,0 +1,151 @@
+# Plan 2.0: backend nativo y runtime/stdlib sin libc
+
+Medido sobre `main` en `367f71c`. Meta 2.0: el compilador escrito en Yerux genera el ejecutable con su propio
+backend, sin Rust ni `cc`.
+
+## Resumen
+
+El backend nativo ya existe y cubre el corpus, pero está escrito en Rust. El trabajo de 2.0 es sobre todo
+portarlo a Yerux. `selfhost/native.yx` no sirve como base: genera código directo desde el AST con una máquina de
+pila y cubre una fracción pequeña del lenguaje.
+
+## Estado medido
+
+### Backend de Rust (`yerux build`), 627 programas
+
+Corpus: `tests/*.yx` y `examples/*.yx` sin los `e[0-9]*`, más los programas de `examples/real`.
+
+```bash
+yerux build P --native            # x86-64
+yerux build P --target aarch64
+yerux build P --target windows
+```
+
+| Objetivo | Compila | Rechaza | Ejecución comprobada en esta medición |
+|---|---:|---:|---|
+| x86-64 Linux | 627 | 0 | 532 de `tests/` contra su golden: 530 iguales; `env_set` e `io_basic` difieren del golden pero C y nativo dan lo mismo (entorno de la medición) |
+| AArch64 Linux | 627 | 0 | ninguna (no hay `qemu-aarch64` en el PATH); `docs/BACKEND.md` y las notas de AArch64 registran 433/433 en QEMU 10.0.13 |
+| Windows PE | 601 | 26 | ninguna (no hay `wine`); ver `docs/WINDOWS.md` para la corrida en Windows Server 2022 |
+
+Rechazos de Windows (primer motivo):
+
+| Motivo | Programas |
+|---|---:|
+| syscall 61 (`wait4`, al soltar `process.Child`) | 13 |
+| syscall 90 (`chmod`) | 3 |
+| syscall 88 (`symlink`) | 3 |
+| `extern` de `libm.so.6` | 2 |
+| syscalls 9, 89, 86, 271 (`mmap`, `readlink`, `link`, `ppoll`) | 4 |
+| `extern` `malloc` | 1 |
+
+Un hola mundo nativo ocupa 3.356 bytes, es estático y sin cabeceras de sección; el del backend C ocupa 16.312
+bytes y enlaza libc de forma dinámica.
+
+### Las etapas del selfhost compiladas con `--native`
+
+Las seis etapas medidas compilan (una medición por caso, equipo compartido: orientativo).
+
+| Etapa | build `--native` | build C | tamaño nativo | tamaño C |
+|---|---:|---:|---:|---:|
+| types | 11,8 s | 18,2 s | 771 KB | 454 KB |
+| codegen | 23,8 s | 37,7 s | 1,66 MB | 924 KB |
+| yerux-self | 3,1 s | 5,7 s | 215 KB | 145 KB |
+
+Usando como semilla las siete etapas compiladas con `--native`, `compile_selfhost` terminó en 19,7 s y produjo
+las siete etapas (no comparé el C byte a byte con el de una semilla C).
+
+### `selfhost/native.yx` (1.459 líneas)
+
+`tests/selfhost_native.sh`: 62 de 539 programas del corpus compilan y coinciden con el backend de Rust. Cifra de
+una corrida anterior (rama `mejora/claude-3-r24`); no la repetí en `367f71c` porque es una prueba pesada.
+Subconjunto según `docs/SELFHOST.md`: Int, Bool, texto, listas de una palabra, structs y enums sin datos. Quedan
+fuera genéricos, closures, `Option`/`Result`, traits, floats, hilos y `Drop`. Su ELF usa un único segmento RWX y
+un heap fijo de 256 MiB que nunca libera; el de Rust separa RX y RW.
+
+### Tamaño de lo que hay que portar
+
+| Componente (Rust) | Líneas |
+|---|---:|
+| IR (`ir`, `ir_num`, `layout`) | 4.928 |
+| Optimizador (`opt`, `inline`, `sroa`, `memopt`, `loopopt`) | 3.454 |
+| `regalloc` | 802 |
+| x86-64 y PE (`x64`) | 5.833 |
+| AArch64 (`a64`) | 2.193 |
+| ELF dinámico y DWARF | 904 |
+| **Total** | **18.114** |
+
+### Rendimiento (`docs/PERF.md`, no remedido)
+
+Nativo frente a backend C: gana en binary-trees (101 contra 136 ms) y spectral-norm (169 contra 216); pierde en
+hashmap (63 contra 52), strings (271 contra 219) y fannkuch (268 contra 231). Frente a C a mano, el peor caso es
+hashmap (unas 2,3 veces).
+
+### Sin libc
+
+- La stdlib no declara ningún `extern`: `fs`, `io`, `net`, `process` y `env` usan `__syscall` (105 apariciones),
+  con numeración x86-64 que AArch64 y Windows traducen.
+- El ejecutable nativo sin FFI no usa libc (asignador, hilos con `clone`/futex y pánicos salen del backend).
+  Con `extern "C"` pasa a ELF dinámico con glibc, e hilos con pthread.
+- La libc entra por el backend C: `src/c_runtime.h` y `src/c_selfhost_*.h` (unas 1.540 líneas no vacías), que es
+  lo que hoy usa el selfhost.
+
+## Brechas
+
+1. **No hay backend en Yerux.** Falta IR, asignación de registros, emisor y runtime para casi todo el lenguaje.
+2. **El front del selfhost debe entregar lo que el lowering necesita** (tipos de cada expresión, instancias
+   genéricas, modos de propiedad, puntos de destrucción). Hoy esa información vive repartida en `codegen.yx`.
+3. **Ensamblador y enlazador:** no hacen falta como programas aparte (el emisor escribe bytes y ELF/PE de
+   programa completo), pero `--separate` y los objetos por módulo dependen de `cc`.
+4. **AArch64:** sin DWARF ni diagnóstico de desbordamiento de pila; nunca probado en hardware real.
+5. **Windows:** 26 programas rechazados (tabla de arriba).
+6. **Sin libc de verdad:** `extern "C"` exige glibc y el cargador dinámico; `std.net` no resuelve DNS.
+7. **Herramientas que dependen de `cc`:** ASan/TSan de la suite, `--separate`, arranque del selfhost.
+8. **Semilla:** sin Rust, el primer binario tiene que venir de una release verificable.
+9. **Depuración:** ELF sin tabla de símbolos; DWARF solo en x86-64 Linux.
+
+## Hitos
+
+Esfuerzo en días de un agente. Son estimaciones por tamaño de código, no medidas.
+
+| # | Hito | Depende de | Días | Hecho cuando |
+|---|---|---|---:|---|
+| B0 | Arnés oráculo: C, nativo Rust y nativo selfhost sobre el mismo corpus (stdout, código, primera línea de pánico), con paralelismo limitado y lista de SKIP por causa | — | 2 | un comando da la matriz y falla si baja el conteo |
+| B1 | IR en Yerux (lowering desde el AST tipado) con volcado textual comparable al `ir` de Rust | brecha 2 (área front) | 15 | el volcado coincide en el subconjunto y crece con el corpus |
+| B2 | Emisor x86-64 y ELF en Yerux, asignación de registros simple | B1 | 12 | pasa lo que hoy pasa `native.yx`, que se borra |
+| B3 | Runtime emitido: asignador, String/List/Map, pánicos con posición, floats, hilos y syscalls | B2 | 10 | pasan los goldens de stdlib y concurrencia |
+| B4 | Paridad del corpus x86-64 | B3 | 10 | 627/627 compilan y coinciden; depurador de asignaciones sin fugas |
+| B5 | Punto fijo nativo: el compilador se compila a sí mismo sin `cc` ni Rust | B4 | 3 | dos generaciones byte a byte iguales |
+| B6 | `regalloc` y optimizador | B4 | 12 | ningún benchmark más de 15 % peor que el nativo de Rust |
+| B7 | AArch64 | B4 (mejor tras B6) | 10 | corpus en QEMU y al menos una corrida en hardware |
+| B8 | Windows PE y los 26 rechazos | B4 | 8 | corpus de la VM sin rechazos salvo POSIX documentado |
+| B9 | FFI dinámico, DWARF, símbolos | B4 | 7 | `ffi_native.sh` y `gdb_native.sh` con el compilador nuevo |
+| B10 | Distribución de la semilla, CI sin Rust ni `cc`, retirada del backend C como camino de usuario | B5, B7, B8 | 4 | un contenedor sin `rustc` ni `cc` compila y prueba el proyecto |
+
+Total: unos 93 días. Camino crítico hasta "x86-64 sin `cc`" (B0 a B5): unos 52. B7, B8 y B9 pueden ir en paralelo
+una vez cerrado B4.
+
+## Oráculo de pruebas
+
+- Mantener el backend C congelado y el compilador de Rust como referencia hasta cumplir B5 en las tres
+  plataformas que se publiquen.
+- Los goldens de `tests/expected` son la fuente de verdad; el C solo desempata y genera los nuevos.
+- ASan/UBSan siguen sobre el C. Para el nativo, usar `--native-debug-alloc` y el fuzzing diferencial
+  (`tests/a64_fuzz.py` como modelo).
+- Memoria: el equipo de desarrollo tiene 7 GB; el arnés debe permitir correr por lotes y una sola prueba pesada
+  a la vez.
+
+## Riesgos
+
+- **Doble mantenimiento** mientras conviven los dos compiladores: cada cambio del lenguaje se hace dos veces.
+  Conviene congelar el lenguaje durante B1 a B5.
+- **Errores de memoria silenciosos** en el runtime emitido, sin sanitizadores.
+- **Consumo del compilador autoalojado:** compilar `codegen.yx` ya tarda decenas de segundos; un emisor con
+  `List<Int>` por byte (como `native.yx`) multiplica la memoria. Usar `List<UInt8>` y medir desde B2.
+- **Estimaciones:** B1 y B3 son los que más pueden desviarse, porque dependen del estado del front.
+- **Semilla** no reproducible si no se exige punto fijo byte a byte en CI.
+
+## Criterio de hecho para el área
+
+En una máquina Linux x86-64 sin Rust ni compilador de C: se descarga la semilla, se reconstruye el compilador
+hasta punto fijo, pasa todo el corpus con goldens, y produce binarios para x86-64, AArch64 y Windows que pasan sus
+corpus. Ningún ejecutable sin `extern "C"` depende de libc.
