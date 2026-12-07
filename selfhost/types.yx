@@ -1702,6 +1702,13 @@ fn static_owner(types: view Types, tree: view List<ast.AstNode>, index: Int) -> 
   return unknown()
 }
 
+// `nmae.len()`: a lower-case receiver that is neither a local nor a type is a misspelled variable
+fn unknown_variable(types: view Types, tree: view List<ast.AstNode>, name: view String) -> Bool {
+  if name == "" || name.byte(0) < 97 || name.byte(0) > 122 || name.contains("__") { return false }
+  return shape_index(types, name) < 0 && !types.generics.contains(name) && ast.alias_target(tree, name) < 0 &&
+    !declared_name(tree, name)
+}
+
 fn scalar_literal(tree: view List<ast.AstNode>, node: Int) -> Bool {
   if tree.at(node).tag == "Un" && tree.at(ast.child(tree, node, 0)).tag == "2d" {
     return scalar_literal(tree, ast.child(tree, node, 1))
@@ -2632,7 +2639,13 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
     let name = ast.name_at(tree, index, 1)
     let owner = static_owner(types, tree, node)
     let args = ast.child(tree, index, 2)
-    if owner != "?" { return member(types, tree, owner, name, args, -1, hint) }
+    if owner != "?" {
+      if unknown_variable(types, tree, owner) {
+        issue(types, "variable '{owner}' does not exist")
+        return unknown()
+      }
+      return member(types, tree, owner, name, args, -1, hint)
+    }
     let receiver = infer(types, tree, node, unknown())
     if receiver == "nothing" {
       // a call without a value (`*print(1)`) is not something a method can borrow
