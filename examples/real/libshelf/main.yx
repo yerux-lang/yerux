@@ -1,0 +1,176 @@
+// A small library manager driven by std.cli: each "session" line is parsed as its own argv.
+import std.cli
+import std.text
+import std.fmt
+import std.iter
+import std.sort
+
+struct Book { id: Int, title: String, author: String, year: Int, borrower: Option<String> }
+
+struct Library { books: List<Book>, next_id: Int, log: List<String> }
+
+enum LibError {
+  NoSuchBook(Int),
+  Taken(Int, String),
+  NotLent(Int),
+  Usage(String),
+}
+
+impl Show for LibError {
+  fn show(view self) -> String {
+    return match self {
+      NoSuchBook(id) => "no book #{id}",
+      Taken(id, who) => "book #{id} is already with {who}",
+      NotLent(id) => "book #{id} is not lent",
+      Usage(why) => "usage: {why}",
+    }
+  }
+}
+
+impl Library {
+  fn find(view self, id: Int) -> Result<Int, LibError> {
+    for i in 0..self.books.len() {
+      if self.books.at(i).id == id { return Ok(i) }
+    }
+    return Err(LibError.NoSuchBook(id))
+  }
+
+  fn add(mut self, title: String, author: String, year: Int) -> Int {
+    let id = self.next_id
+    self.next_id = id + 1
+    self.books.push(Book { id, title: move title, author: move author, year, borrower: None })
+    return id
+  }
+
+  fn lend(mut self, id: Int, who: view String) -> Result<Int, LibError> {
+    let i = self.find(id)?
+    match self.books.at(i).borrower {
+      Some(current) => { return Err(LibError.Taken(id, current.clone())) }
+      None => {}
+    }
+    self.books[i].borrower = Some(String.from(who))
+    return Ok(i)
+  }
+
+  fn give_back(mut self, id: Int) -> Result<String, LibError> {
+    let i = self.find(id)?
+    let held = self.books.at(i).borrower.clone()
+    self.books[i].borrower = None
+    return held.ok_or_else(|| LibError.NotLent(id))
+  }
+}
+
+fn describe() -> cli.Command {
+  var app = cli.command("lib", "Manage a tiny library")
+  cli.add_flag(app, cli.short_flag("verbose", "v", "Print more detail"))
+
+  var add = cli.command("add", "Add a book")
+  var title = cli.short_option("title", "t", "TEXT", "Title")
+  cli.set_required(title)
+  cli.add_flag(add, move title)
+  cli.add_flag(add, cli.short_option("author", "a", "NAME", "Author"))
+  var year = cli.option("year", "N", "Year of publication")
+  cli.set_default(year, "2000")
+  cli.add_flag(add, move year)
+  cli.add_subcommand(app, move add)
+
+  var lend = cli.command("lend", "Lend a book")
+  cli.add_flag(lend, cli.option("to", "NAME", "Borrower"))
+  cli.set_usage(lend, "ID --to NAME")
+  cli.add_subcommand(app, move lend)
+
+  cli.add_subcommand(app, cli.command("return", "Give a book back"))
+
+  var list = cli.command("list", "List books")
+  cli.add_flag(list, cli.flag("lent", "Only the lent ones"))
+  cli.add_flag(list, cli.option("sort", "KEY", "title, year or id"))
+  cli.add_subcommand(app, move list)
+  return app
+}
+
+fn book_id(m: view cli.Matches) -> Result<Int, LibError> {
+  let word = cli.positional(m, 0).ok_or_else(|| LibError.Usage(String.from("missing ID")))?
+  var id = 0
+  if !word.parse_int(id) { return Err(LibError.Usage("'{word}' is not a number")) }
+  return Ok(id)
+}
+
+fn listing(lib: view Library, only_lent: Bool, key: view String) -> List<String> {
+  var order = iter.range(0, lib.books.len())
+  if key == "year" {
+    sort.stable_by(order, |a, b| lib.books.at(a).year - lib.books.at(b).year)
+  } else if key == "title" {
+    sort.stable_by(order, |a, b| lib.books.at(a).title.cmp(lib.books.at(b).title))
+  }
+  var rows = List<String>.new()
+  for i in order {
+    let b = lib.books.at(i)
+    let holder = match b.borrower {
+      Some(who) => " -> {who}",
+      None => String.new(),
+    }
+    if only_lent && holder.is_empty() { continue }
+    let title = fmt.pad_right(b.title, 24, '.')
+    rows.push("#{b.id} {title} {b.author} ({b.year}){holder}")
+  }
+  return rows
+}
+
+fn execute(lib: mut Library, m: view cli.Matches) -> Result<String, LibError> {
+  let verbose = cli.has(m, "verbose")
+  let command = cli.subcommand(m)
+  if command == "add" {
+    let title = cli.value_or(m, "title", "")
+    let author = cli.value_or(m, "author", "anonymous")
+    let year = match cli.value_int_checked(m, "year") {
+      Ok(found) => found.unwrap_or(0),
+      Err(why) => { return Err(LibError.Usage(why.clone())) }
+    }
+    let id = lib.add(move title, move author, year)
+    return Ok("added #{id}")
+  }
+  if command == "lend" {
+    let id = book_id(m)?
+    let who = cli.value(m, "to").ok_or_else(|| LibError.Usage(String.from("--to is required")))?
+    let i = lib.lend(id, who)?
+    let extra = if verbose { " ({lib.books.at(i).title})" } else { String.new() }
+    return Ok("lent #{id} to {who}{extra}")
+  }
+  if command == "return" {
+    let who = lib.give_back(book_id(m)?)?
+    return Ok("returned by {who}")
+  }
+  if command == "list" {
+    let rows = listing(lib, cli.has(m, "lent"), cli.value_or(m, "sort", "id"))
+    if rows.is_empty() { return Ok(String.from("(nothing)")) }
+    return Ok(rows.join("\n"))
+  }
+  return Err(LibError.Usage(String.from("pick a command")))
+}
+
+fn main() {
+  let app = describe()
+  var lib = Library { books: List<Book>.new(), next_id: 1, log: List<String>.new() }
+  let session = ["add -t Dune -a Herbert --year 1965", "add --title=Emma -a Austen --year=1815", "add -tSolaris -a Lem --year 1961", "add -t Untitled", "add -a Nobody", "add -t Bad --year soon", "list --sort year", "lend 2 --to ana -v", "lend 2 --to bo", "lend 9 --to bo", "lend x --to bo", "list --lent", "return 2", "return 2", "list --sort=title", "frobnicate", "lend --nope 1",]
+  var failures = 0
+  for line in session {
+    print("$ lib {line}")
+    var argv = List<String>.new()
+    argv.push(String.from("lib"))
+    for w in String.from(line).split(" ") { argv.push(w.clone()) }
+    let m = cli.parse(app, argv)
+    if !cli.ok(m) {
+      print(cli.errors_text(m))
+      failures = failures + 1
+      continue
+    }
+    match execute(lib, m) {
+      Ok(text) => { print(text) }
+      Err(e) => {
+        print("error: {e}")
+        failures = failures + 1
+      }
+    }
+  }
+  print("{lib.books.len()} books, {failures} failures")
+}

@@ -1,0 +1,14 @@
+trait Speak { fn word(view self) -> Text }
+
+struct Dog { age: Int }
+
+impl Speak for Dog {
+  fn word(view self) -> Text { return "woof" }
+}
+
+fn say(s: view dyn Speak) { print(s.word()) }
+
+fn main() {
+  let pet = Box<dyn Speak>.new(Dog { age: 3 })
+  say(pet)
+}

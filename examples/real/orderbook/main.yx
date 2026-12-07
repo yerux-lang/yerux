@@ -1,0 +1,209 @@
+// A price-time priority matching engine with a text order feed.
+import std.text
+import std.fmt
+import std.sort
+
+enum Side { Buy, Sell }
+
+derive Equal for Side
+derive Clone for Side
+
+impl Show for Side {
+  fn show(view self) -> String {
+    match self {
+      Buy => { return String.from("buy") }
+      Sell => { return String.from("sell") }
+    }
+  }
+}
+
+struct Order { id: Int, owner: String, side: Side, price: Int, qty: Int }
+
+derive Clone for Order
+
+struct Trade { maker: Int, taker: Int, price: Int, qty: Int }
+
+enum Command {
+  Limit(Order),
+  Market(Order),
+  Cancel(Int),
+}
+
+struct Book { bids: List<Order>, asks: List<Order>, trades: List<Trade>, positions: Map<String, Int> }
+
+fn crosses(taker: view Order, maker_price: Int, market: Bool) -> Bool {
+  if market { return true }
+  return match taker.side {
+    Buy => taker.price >= maker_price,
+    Sell => taker.price <= maker_price,
+  }
+}
+
+// bids best-first means highest price first, asks lowest first; equal prices keep arrival order.
+fn rest(queue: mut List<Order>, o: Order, descending: Bool) {
+  var at = 0
+  while at < queue.len() {
+    let p = queue.at(at).price
+    if (descending && p < o.price) || (!descending && p > o.price) { break }
+    at = at + 1
+  }
+  queue.insert(at, move o)
+}
+
+fn adjust(positions: mut Map<String, Int>, owner: view String, delta: Int) {
+  let now = positions.get_or(owner, 0)
+  positions.insert(String.from(owner), now + delta)
+}
+
+struct Match { maker: Int, owner: String, price: Int, qty: Int }
+
+// Returns what was matched; the caller books it (two fields of `self` cannot be lent to one call).
+fn fill(queue: mut List<Order>, taker: mut Order, market: Bool) -> List<Match> {
+  var matches = List<Match>.new()
+  while taker.qty > 0 && queue.len() > 0 {
+    if !crosses(taker, queue.at(0).price, market) { break }
+    let size = taker.qty.min(queue.at(0).qty)
+    matches.push(Match { maker: queue.at(0).id, owner: queue.at(0).owner.clone(), price: queue.at(0).price, qty: size })
+    taker.qty = taker.qty - size
+    queue[0].qty = queue.at(0).qty - size
+    if queue.at(0).qty == 0 { let done = queue.remove(0) }
+  }
+  return matches
+}
+
+impl Book {
+  fn submit(mut self, order: Order, market: Bool) -> Int {
+    var taker = move order
+    let matches = match taker.side {
+      Buy => fill(self.asks, taker, market),
+      Sell => fill(self.bids, taker, market),
+    }
+    let sign = if taker.side == Side.Buy { 1 } else { -1 }
+    for m in matches {
+      self.trades.push(Trade { maker: m.maker, taker: taker.id, price: m.price, qty: m.qty })
+      adjust(self.positions, taker.owner, sign * m.qty)
+      adjust(self.positions, m.owner, -sign * m.qty)
+    }
+    let left = taker.qty
+    if left > 0 && !market {
+      match taker.side {
+        Buy => { rest(self.bids, move taker, true) }
+        Sell => { rest(self.asks, move taker, false) }
+      }
+    }
+    return left
+  }
+
+  fn cancel(mut self, id: Int) -> Bool {
+    for i in 0..self.bids.len() {
+      if self.bids.at(i).id == id {
+        let gone = self.bids.remove(i)
+        return true
+      }
+    }
+    for i in 0..self.asks.len() {
+      if self.asks.at(i).id == id {
+        let gone = self.asks.remove(i)
+        return true
+      }
+    }
+    return false
+  }
+
+  fn spread(view self) -> Option<Int> {
+    if self.bids.is_empty() || self.asks.is_empty() { return None }
+    return Some(self.asks.at(0).price - self.bids.at(0).price)
+  }
+}
+
+fn number(words: view List<String>, i: Int, what: Text) -> Result<Int, String> {
+  if i >= words.len() { return Err("missing {what}") }
+  var n = 0
+  if !words.at(i).parse_int(n) || n <= 0 { return Err("bad {what} '{words.at(i)}'") }
+  return Ok(n)
+}
+
+fn parse(line: view String, id: Int) -> Result<Command, String> {
+  var words = line.split(" ")
+  sort.reverse(words)
+  sort.reverse(words)
+  let verb = words.at(0).clone()
+  if verb == "cancel" { return Ok(Command.Cancel(number(words, 1, "id")?)) }
+  if words.len() < 3 { return Err("incomplete order '{line}'") }
+  let owner = words.at(1).clone()
+  let side = if words.at(2) == "buy" { Side.Buy } else if words.at(2) == "sell" { Side.Sell } else { return Err("bad side '{words.at(2)}'") }
+  let qty = number(words, 3, "quantity")?
+  if verb == "market" {
+    return Ok(Command.Market(Order { id, owner: move owner, side: move side, price: 0, qty }))
+  }
+  if verb != "limit" { return Err("unknown verb '{verb}'") }
+  let price = number(words, 4, "price")?
+  return Ok(Command.Limit(Order { id, owner: move owner, side: move side, price, qty }))
+}
+
+fn depth(name: Text, queue: view List<Order>) {
+  var levels = List < (Int, Int) >.new()
+  for o in queue {
+    let n = levels.len()
+    if n > 0 && levels.at(n - 1).0 == o.price {
+      let (price, qty) = levels.pop()
+      levels.push((price, qty + o.qty))
+    } else {
+      levels.push((o.price, o.qty))
+    }
+  }
+  var parts = List<String>.new()
+  for level in levels { parts.push("{level.1}@{level.0}") }
+  print("{name}: {parts.join(", ")}")
+}
+
+fn main() {
+  var book = Book { bids: List<Order>.new(), asks: List<Order>.new(), trades: List<Trade>.new(), positions: Map<String, Int>.new() }
+  let feed = String.from("limit ana sell 10 105\nlimit bo sell 5 103\nlimit cy buy 8 100\nlimit di buy 4 101\nlimit eve buy 7 104\nmarket fay sell 6\ncancel 1\ncancel 99\nlimit gus sell 3 99\nmarket hal buy 50\nlimit ivy hold 1 2\nlimit jo buy zero 3\nswap k buy 1\nlimit ana buy 2 100")
+  var id = 0
+  for line in feed.split("\n") {
+    id = id + 1
+    match parse(line, id) {
+      Err(why) => { print("{id}: rejected: {why}") }
+      Ok(command) => {
+        match move command {
+          Limit(o) => {
+            let side = o.side.clone()
+            let left = book.submit(move o, false)
+            print("{id}: limit {side} left {left}")
+          }
+          Market(o) => {
+            let left = book.submit(move o, true)
+            print("{id}: market unfilled {left}")
+          }
+          Cancel(target) => { print("{id}: cancel {target} {book.cancel(target)}") }
+        }
+      }
+    }
+    match book.spread() {
+      Some(s) => { if s <= 2 { print("   tight spread {s}") } }
+      None => {}
+    }
+  }
+  var volume = 0
+  var notional = 0
+  for t in book.trades {
+    print("trade {t.taker} x {t.maker}: {t.qty}@{t.price}")
+    volume = volume + t.qty
+    notional = notional + t.qty * t.price
+  }
+  let vwap = notional.to_float() / volume.to_float()
+  print("volume {volume} vwap {fmt.fixed(vwap, 3)}")
+  depth("bids", book.bids)
+  depth("asks", book.asks)
+  var names = List<String>.new()
+  for i in 0..book.positions.len() { names.push(book.positions.keys.at(i).clone()) }
+  names.sort()
+  var net = 0
+  for name in names {
+    let p = book.positions.get(name)
+    net = net + p
+    print("{fmt.pad_right(name, 5, ' ')}{fmt.format_int_width(p, 10, 4, ' ', false)}")
+  }
+  print("net {net}")
+}

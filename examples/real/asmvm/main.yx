@@ -1,0 +1,164 @@
+// A two-pass assembler for a tiny register machine, plus the machine that runs it.
+import std.text
+import std.fmt
+
+enum Operand {
+  Reg(Int),
+  Imm(Int),
+}
+
+enum Instr {
+  Mov(Int, Operand),
+  Add(Int, Operand),
+  Sub(Int, Operand),
+  Mul(Int, Operand),
+  Jnz(Int, Int),
+  Out(Operand),
+  Halt,
+}
+
+enum AsmError {
+  BadOpcode(Int, String),
+  BadOperand(Int, String),
+  UnknownLabel(Int, String),
+  DuplicateLabel(Int, String),
+}
+
+impl Show for AsmError {
+  fn show(view self) -> String {
+    match self {
+      BadOpcode(line, op) => { return "line {line}: unknown opcode '{op}'" }
+      BadOperand(line, op) => { return "line {line}: bad operand '{op}'" }
+      UnknownLabel(line, l) => { return "line {line}: unknown label '{l}'" }
+      DuplicateLabel(line, l) => { return "line {line}: label '{l}' defined twice" }
+    }
+  }
+}
+
+struct Line { number: Int, words: List<String> }
+
+fn tokenize(source: view String) -> List<Line> {
+  var out = List<Line>.new()
+  var number = 0
+  for raw in source.split("\n") {
+    number = number + 1
+    var code = raw.clone()
+    let comment = code.find(";")
+    if comment >= 0 { code = code.slice(0, comment) }
+    let cleaned = code.replace(",", " ")
+    var words = List<String>.new()
+    for w in cleaned.split(" ") {
+      if w.len() > 0 { words.push(w.clone()) }
+    }
+    if words.len() > 0 { out.push(Line { number, words: move words }) }
+  }
+  return out
+}
+
+fn register(word: view String) -> Option<Int> {
+  if word.len() != 2 || word.byte(0) != 'r'.to_int() { return None }
+  let d = word.byte(1) - '0'.to_int()
+  if d < 0 || d > 7 { return None }
+  return Some(d)
+}
+
+fn operand(line: Int, word: view String) -> Result<Operand, AsmError> {
+  match register(word) {
+    Some(r) => { return Ok(Operand.Reg(r)) }
+    None => {}
+  }
+  var n = 0
+  if word.parse_int(n) { return Ok(Operand.Imm(n)) }
+  return Err(AsmError.BadOperand(line, String.from(word)))
+}
+
+fn target(line: Int, word: view String) -> Result<Int, AsmError> {
+  return register(word).ok_or_else(|| AsmError.BadOperand(line, String.from(word)))
+}
+
+fn assemble(source: view String) -> Result<List<Instr>, AsmError> {
+  let lines = tokenize(source)
+  var labels = Map<String, Int>.new()
+  var pc = 0
+  for l in lines {
+    let first = l.words.at(0)
+    if first.ends_with(":") {
+      let name = first.slice(0, first.len() - 1)
+      if labels.contains(name) { return Err(AsmError.DuplicateLabel(l.number, move name)) }
+      labels.insert(move name, pc)
+    } else { pc = pc + 1 }
+  }
+  var program = List<Instr>.new()
+  for l in lines {
+    let op = l.words.at(0)
+    if op.ends_with(":") { continue }
+    let n = l.number
+    let instr = if op == "mov" { Instr.Mov(target(n, l.words.at(1))?, operand(n, l.words.at(2))?) } else if op == "add" { Instr.Add(target(n, l.words.at(1))?, operand(n, l.words.at(2))?) } else if op == "sub" { Instr.Sub(target(n, l.words.at(1))?, operand(n, l.words.at(2))?) } else if op == "mul" { Instr.Mul(target(n, l.words.at(1))?, operand(n, l.words.at(2))?) } else if op == "jnz" {
+      let reg = target(n, l.words.at(1))?
+      let label = l.words.at(2).clone()
+      if !labels.contains(label) { return Err(AsmError.UnknownLabel(n, move label)) }
+      Instr.Jnz(reg, labels.get(label))
+    } else if op == "out" { Instr.Out(operand(n, l.words.at(1))?) } else if op == "halt" { Instr.Halt } else { return Err(AsmError.BadOpcode(n, op.clone())) }
+    program.push(instr)
+  }
+  return Ok(move program)
+}
+
+struct Machine { regs: [Int; 8], steps: Int, output: List<Int> }
+
+impl Machine {
+  fn value(view self, o: view Operand) -> Int {
+    match o {
+      Reg(r) => { return self.regs[r] }
+      Imm(n) => { return n }
+    }
+  }
+
+  fn run(mut self, program: view List<Instr>, budget: Int) -> Bool {
+    var pc = 0
+    while pc < program.len() {
+      if self.steps >= budget { return false }
+      self.steps = self.steps + 1
+      var next = pc + 1
+      match program.at(pc) {
+        Mov(d, s) => { self.regs[d] = self.value(s) }
+        Add(d, s) => { self.regs[d] = self.regs[d] + self.value(s) }
+        Sub(d, s) => { self.regs[d] = self.regs[d] - self.value(s) }
+        Mul(d, s) => { self.regs[d] = self.regs[d] * self.value(s) }
+        Jnz(r, to) => { if self.regs[r] != 0 { next = to } }
+        Out(s) => { self.output.push(self.value(s)) }
+        Halt => { return true }
+      }
+      pc = next
+    }
+    return true
+  }
+}
+
+fn run_source(name: Text, source: view String) {
+  print("== {name}")
+  match assemble(source) {
+    Err(e) => { print("error: {e}") }
+    Ok(program) => {
+      var m = Machine { regs: [0; 8], steps: 0, output: List<Int>.new() }
+      let finished = m.run(program, 1000)
+      var shown = List<String>.new()
+      for v in m.output { shown.push("{v}") }
+      print("instructions: {program.len()} steps: {m.steps} finished: {finished}")
+      print("output: {shown.join(" ")}")
+    }
+  }
+}
+
+fn main() {
+  let factorial = String.from("mov r0, 10\nmov r1, 1\nloop:\n  mul r1, r0   ; accumulate\n  out r1\n  sub r0, 1\n  jnz r0, loop\nhalt")
+  run_source("factorial", factorial)
+  let fib = String.from("mov r0 0\nmov r1 1\nmov r2 15\nnext:\nout r0\nmov r3 r1\nadd r1 r0\nmov r0 r3\nsub r2 1\njnz r2 next")
+  run_source("fibonacci", fib)
+  let forever = String.from("mov r0 1\nspin:\njnz r0 spin")
+  run_source("forever", forever)
+  run_source("bad opcode", "mov r0 1\njump r0")
+  run_source("bad label", "mov r0 1\njnz r0 nowhere")
+  run_source("dup label", "a:\na:\nhalt")
+  run_source("bad operand", "mov r9 1")
+}

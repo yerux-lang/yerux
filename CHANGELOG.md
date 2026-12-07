@@ -8,6 +8,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   condition was evaluated once before the statement (a loop such as `while next(n) == "a"` never ended). Self-host
   now matches the Rust compiler on many programs it wrongly accepted or rejected (differential fuzzing,
   frictions 268-273).
+- LSP rename keeps struct shorthand literals (`Point { x }`) valid when the variable or the field is renamed.
+- Diagnostics from five new programs in `examples/real` (frictions 274-278 in `docs/FRICTION.md`): the help names
+  the std or module function behind a missing method, `.get()` for a boxed `dyn`, `name: move name` in struct
+  literals, and what to write instead of `for (a, b)` or `for k in map`.
 - Project-aware module resolution now applies to `check` and LSP files even when `yerux.toml` has no dependencies.
 - Self-import diagnostics explain when a test file's name resolves to itself and suggest renaming the file.
 - `std.io` now names common network errno values, including `EADDRINUSE`, instead of reporting `Unknown error`.

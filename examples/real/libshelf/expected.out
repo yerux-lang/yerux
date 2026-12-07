@@ -1,0 +1,41 @@
+$ lib add -t Dune -a Herbert --year 1965
+added #1
+$ lib add --title=Emma -a Austen --year=1815
+added #2
+$ lib add -tSolaris -a Lem --year 1961
+added #3
+$ lib add -t Untitled
+added #4
+$ lib add -a Nobody
+missing required option --title
+$ lib add -t Bad --year soon
+error: usage: --year: invalid digit at byte 0
+$ lib list --sort year
+#2 Emma.................... Austen (1815)
+#3 Solaris................. Lem (1961)
+#1 Dune.................... Herbert (1965)
+#4 Untitled................ anonymous (2000)
+$ lib lend 2 --to ana -v
+unknown option -v
+$ lib lend 2 --to bo
+lent #2 to bo
+$ lib lend 9 --to bo
+error: no book #9
+$ lib lend x --to bo
+error: usage: 'x' is not a number
+$ lib list --lent
+#2 Emma.................... Austen (1815) -> bo
+$ lib return 2
+returned by bo
+$ lib return 2
+error: book #2 is not lent
+$ lib list --sort=title
+#1 Dune.................... Herbert (1965)
+#2 Emma.................... Austen (1815)
+#3 Solaris................. Lem (1961)
+#4 Untitled................ anonymous (2000)
+$ lib frobnicate
+error: usage: pick a command
+$ lib lend --nope 1
+unknown option --nope
+4 books, 8 failures

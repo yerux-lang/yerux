@@ -1,0 +1,165 @@
+// Elevator simulator: several dispatch strategies behind one trait, compared on the same traffic.
+import std.fmt
+import std.iter
+import std.rand
+
+const FLOORS: Int = 12
+const CAPACITY: Int = 6
+
+struct Rider { id: Int, from: Int, to: Int, called: Int, boarded: Int, arrived: Int }
+
+derive Clone for Rider
+
+enum Heading { Up, Down, Idle }
+
+derive Equal for Heading
+derive Clone for Heading
+
+struct Car { floor: Int, heading: Heading, riders: List<Rider>, moved: Int }
+
+trait Strategy {
+  fn name(view self) -> Text
+  fn next_heading(mut self, car: view Car, waiting: view List<Rider>) -> Heading
+}
+
+fn wanted(car: view Car, waiting: view List<Rider>) -> List<Int> {
+  var floors = List<Int>.new()
+  for r in car.riders { floors.push(r.to) }
+  if car.riders.len() < CAPACITY {
+    for r in waiting { floors.push(r.from) }
+  }
+  return floors
+}
+
+fn toward(from: Int, to: Int) -> Heading {
+  if to > from { return Heading.Up }
+  if to < from { return Heading.Down }
+  return Heading.Idle
+}
+
+struct Nearest { switches: Int, last: Heading }
+
+impl Strategy for Nearest {
+  fn name(view self) -> Text { return "nearest" }
+  fn next_heading(mut self, car: view Car, waiting: view List<Rider>) -> Heading {
+    var best: Option<Int> = None
+    for f in wanted(car, waiting) {
+      let better = match best {
+        Some(b) => (f - car.floor).abs() < (b - car.floor).abs(),
+        None => true,
+      }
+      if better && f != car.floor { best = Some(f) }
+    }
+    let h = match best {
+      Some(f) => toward(car.floor, f),
+      None => Heading.Idle,
+    }
+    if h != self.last { self.switches = self.switches + 1 }
+    self.last = h.clone()
+    return h
+  }
+}
+
+struct Sweep { up: Bool }
+
+impl Strategy for Sweep {
+  fn name(view self) -> Text { return "sweep" }
+  fn next_heading(mut self, car: view Car, waiting: view List<Rider>) -> Heading {
+    let floors = wanted(car, waiting)
+    if floors.is_empty() { return Heading.Idle }
+    let here = car.floor
+    let above = iter.any(floors, |f| f > here)
+    let below = iter.any(floors, |f| f < here)
+    if self.up && !above { self.up = false } else if !self.up && !below { self.up = true }
+    return if self.up && above { Heading.Up } else if below { Heading.Down } else { Heading.Idle }
+  }
+}
+
+fn traffic(seed: Int, count: Int) -> List<Rider> {
+  var rng = rand.new(seed)
+  var riders = List<Rider>.new()
+  var clock = 0
+  for id in 0..count {
+    clock = clock + rand.range(rng, 0, 4)
+    let from = rand.range(rng, 0, FLOORS)
+    var to = rand.range(rng, 0, FLOORS - 1)
+    if to >= from { to = to + 1 }
+    riders.push(Rider { id, from, to, called: clock, boarded: -1, arrived: -1 })
+  }
+  return riders
+}
+
+struct Report { name: String, ticks: Int, moved: Int, mean_wait: Float, worst_wait: Int, delivered: Int }
+
+fn simulate(strategy: mut dyn Strategy, calls: view List<Rider>) -> Report {
+  var car = Car { floor: 0, heading: Heading.Idle, riders: List<Rider>.new(), moved: 0 }
+  var waiting = List<Rider>.new()
+  var done = List<Rider>.new()
+  var next_call = 0
+  var tick = 0
+  while done.len() < calls.len() && tick < 10000 {
+    while next_call < calls.len() && calls.at(next_call).called <= tick {
+      waiting.push(calls.at(next_call).clone())
+      next_call = next_call + 1
+    }
+    var i = 0
+    while i < car.riders.len() {
+      if car.riders.at(i).to == car.floor {
+        var r = car.riders.remove(i)
+        r.arrived = tick
+        done.push(move r)
+      } else { i = i + 1 }
+    }
+    var j = 0
+    while j < waiting.len() && car.riders.len() < CAPACITY {
+      if waiting.at(j).from == car.floor {
+        var r = waiting.remove(j)
+        r.boarded = tick
+        car.riders.push(move r)
+      } else { j = j + 1 }
+    }
+    car.heading = strategy.next_heading(car, waiting)
+    match car.heading {
+      Up => { car.floor = car.floor + 1; car.moved = car.moved + 1 }
+      Down => { car.floor = car.floor - 1; car.moved = car.moved + 1 }
+      Idle => {}
+    }
+    tick = tick + 1
+  }
+  var total = 0
+  var worst = 0
+  for r in done {
+    let wait = r.boarded - r.called
+    total = total + wait
+    worst = worst.max(wait)
+  }
+  let mean = if done.is_empty() { 0.0 } else { total.to_float() / done.len().to_float() }
+  return Report { name: String.from(strategy.name()), ticks: tick, moved: car.moved, mean_wait: mean, worst_wait: worst, delivered: done.len() }
+}
+
+fn row(r: view Report) -> String {
+  let name = fmt.pad_right(r.name, 8, ' ')
+  let mean = fmt.fixed(r.mean_wait, 2)
+  return "{name} ticks={r.ticks} moved={r.moved} wait={mean} worst={r.worst_wait} delivered={r.delivered}"
+}
+
+fn main() {
+  for seed in [7, 42, 1234] {
+    let calls = traffic(seed, 60)
+    print("seed {seed}: {calls.len()} calls, last at {calls.at(calls.len() - 1).called}")
+    var strategies = List<Box<dyn Strategy>>.new()
+    strategies.push(Box<dyn Strategy>.new(Nearest { switches: 0, last: Heading.Idle }))
+    strategies.push(Box<dyn Strategy>.new(Sweep { up: true }))
+    var best = String.new()
+    var best_ticks = 1000000
+    for mut s in strategies {
+      let report = simulate(s.get(), calls)
+      print("  {row(report)}")
+      if report.ticks < best_ticks {
+        best_ticks = report.ticks
+        best = report.name.clone()
+      }
+    }
+    print("  fastest: {best}")
+  }
+}

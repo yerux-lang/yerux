@@ -1,0 +1,204 @@
+// Build planner: parses a dependency manifest, detects cycles, orders the targets in waves and prints a tree.
+import std.text
+import std.sort
+import std.iter
+
+struct Target { name: String, cost: Int, needs: List<String> }
+
+struct Graph { targets: List<Target>, index: Map<String, Int> }
+
+enum PlanError {
+  Syntax(Int, Text),
+  Duplicate(String),
+  Missing(String, String),
+  Cycle(List<String>),
+}
+
+impl Show for PlanError {
+  fn show(view self) -> String {
+    match self {
+      Syntax(line, why) => { return "line {line}: {why}" }
+      Duplicate(name) => { return "target '{name}' is declared twice" }
+      Missing(from, to) => { return "'{from}' needs '{to}', which does not exist" }
+      Cycle(path) => { return "cycle: {path.join(" -> ")}" }
+    }
+  }
+}
+
+struct Node { name: String, children: List<Node>, shared: Bool }
+
+fn parse(source: view String) -> Result<Graph, PlanError> {
+  var g = Graph { targets: List<Target>.new(), index: Map<String, Int>.new() }
+  let lines = source.split("\n")
+  for i in 0..lines.len() {
+    let line = lines.at(i).trim()
+    if line.is_empty() || line.starts_with("#") { continue }
+    let halves = line.split(":")
+    if halves.len() != 2 { return Err(PlanError.Syntax(i + 1, "expected 'name cost: deps'")) }
+    let head = halves.at(0).trim().split(" ")
+    if head.len() != 2 { return Err(PlanError.Syntax(i + 1, "expected a name and a cost")) }
+    var cost = 0
+    if !head.at(1).parse_int(cost) { return Err(PlanError.Syntax(i + 1, "the cost is not a number")) }
+    let name = head.at(0).clone()
+    if g.index.contains(name) { return Err(PlanError.Duplicate(move name)) }
+    var needs = List<String>.new()
+    for dep in halves.at(1).trim().split(" ") {
+      if !dep.is_empty() { needs.push(dep.clone()) }
+    }
+    g.index.insert(name.clone(), g.targets.len())
+    g.targets.push(Target { name: move name, cost, needs: move needs })
+  }
+  for t in g.targets {
+    for dep in t.needs {
+      if !g.index.contains(dep) { return Err(PlanError.Missing(t.name.clone(), dep.clone())) }
+    }
+  }
+  return Ok(move g)
+}
+
+// 0 unvisited, 1 on the stack, 2 finished
+fn visit(g: view Graph, at: Int, state: mut List<Int>, stack: mut List<Int>, order: mut List<Int>) -> Result<Bool, PlanError> {
+  if state.at(at) == 2 { return Ok(false) }
+  if state.at(at) == 1 {
+    var path = List<String>.new()
+    var seen = false
+    for i in stack {
+      if i == at { seen = true }
+      if seen { path.push(g.targets.at(i).name.clone()) }
+    }
+    path.push(g.targets.at(at).name.clone())
+    return Err(PlanError.Cycle(move path))
+  }
+  state.set(at, 1)
+  stack.push(at)
+  for dep in g.targets.at(at).needs {
+    visit(g, g.index.get(dep), state, stack, order)?
+  }
+  let done = stack.pop()
+  state.set(at, 2)
+  order.push(at)
+  return Ok(true)
+}
+
+fn topological(g: view Graph) -> Result<List<Int>, PlanError> {
+  var state = List<Int>.new()
+  for _ in 0..g.targets.len() { state.push(0) }
+  var stack = List<Int>.new()
+  var order = List<Int>.new()
+  for i in 0..g.targets.len() {
+    visit(g, i, state, stack, order)?
+  }
+  return Ok(move order)
+}
+
+// Longest path to each target (cost included) and the wave it can start in.
+fn schedule(g: view Graph, order: view List<Int>) -> (List<Int>, List<Int>) {
+  var finish = List<Int>.new()
+  var wave = List<Int>.new()
+  for _ in 0..order.len() {
+    finish.push(0)
+    wave.push(0)
+  }
+  for i in order {
+    var start = 0
+    var level = 0
+    for dep in g.targets.at(i).needs {
+      let d = g.index.get(dep)
+      start = start.max(finish.at(d))
+      level = level.max(wave.at(d) + 1)
+    }
+    finish.set(i, start + g.targets.at(i).cost)
+    wave.set(i, level)
+  }
+  return (move finish, move wave)
+}
+
+fn critical(g: view Graph, finish: view List<Int>) -> List<String> {
+  var at = 0
+  for i in 1..finish.len() {
+    if finish.at(i) > finish.at(at) { at = i }
+  }
+  var path = List<String>.new()
+  walk: while true {
+    path.push(g.targets.at(at).name.clone())
+    let start = finish.at(at) - g.targets.at(at).cost
+    for dep in g.targets.at(at).needs {
+      let d = g.index.get(dep)
+      if finish.at(d) == start {
+        at = d
+        continue walk
+      }
+    }
+    break
+  }
+  sort.reverse(path)
+  return path
+}
+
+fn tree(g: view Graph, at: Int, seen: mut Set<Int>) -> Node {
+  let name = g.targets.at(at).name.clone()
+  var children = List<Node>.new()
+  if !seen.insert(at) { return Node { name: move name, children: move children, shared: g.targets.at(at).needs.len() > 0 } }
+  for dep in g.targets.at(at).needs {
+    children.push(tree(g, g.index.get(dep), seen))
+  }
+  return Node { name: move name, children: move children, shared: false }
+}
+
+fn render(node: view Node, prefix: view String, out: mut List<String>) {
+  let n = node.children.len()
+  for i in 0..n {
+    let child = node.children.at(i)
+    let last = i == n - 1
+    let branch = if last { "`- " } else { "|- " }
+    let mark = if child.shared { " (see above)" } else { "" }
+    out.push("{prefix}{branch}{child.name}{mark}")
+    let indent = if last { "   " } else { "|  " }
+    let deeper = prefix + indent
+    render(child, deeper, out)
+  }
+}
+
+fn plan(source: view String, root: view String) -> Result<Int, PlanError> {
+  let g = parse(source)?
+  let order = topological(g)?
+  let names = iter.map(order, |i| g.targets.at(i).name.clone())
+  print("order: {names.join(" ")}")
+  let (finish, wave) = schedule(g, order)
+  let waves = iter.max(wave).unwrap_or(0) + 1
+  for w in 0..waves {
+    var members = List<String>.new()
+    for i in 0..wave.len() {
+      if wave.at(i) == w { members.push("{g.targets.at(i).name}({g.targets.at(i).cost})") }
+    }
+    members.sort()
+    print("wave {w}: {members.join(" ")}")
+  }
+  let total = iter.fold(g.targets, 0, |sum, t| sum + t.cost)
+  let longest = iter.max(finish).unwrap_or(0)
+  print("serial {total}, parallel {longest}")
+  print("critical: {critical(g, finish).join(" > ")}")
+  if g.index.contains(root) {
+    var seen = Set<Int>.new()
+    let top = tree(g, g.index.get(root), seen)
+    var lines = List<String>.new()
+    lines.push(top.name.clone())
+    render(top, "", lines)
+    for line in lines { print(line) }
+  }
+  return Ok(longest)
+}
+
+fn main() {
+  let good = "# demo\napp 5: ui core\nui 3: core style\ncore 8: log alloc\nstyle 1:\nlog 2: alloc\nalloc 4:\ntests 6: app\n"
+  let inputs = [good, "a 1: b\nb 1: c\nc 1: a", "a 1: ghost", "a 1:\na 2:", "a one:", "just words",]
+  var ok = 0
+  for source in inputs {
+    print("---")
+    match plan(source, "app") {
+      Ok(_) => { ok = ok + 1 }
+      Err(e) => { print("error: {e}") }
+    }
+  }
+  print("{ok} of {inputs.len()} planned")
+}

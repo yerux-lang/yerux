@@ -559,6 +559,30 @@ fn rename_is_safe() {
 }
 
 #[test]
+fn renaming_a_local_keeps_the_field_of_a_struct_shorthand() {
+    let mut c = Client::start();
+    c.request("initialize", "{}");
+    let uri = format!("file://{}/tests/lsp/shorthand.yx", env!("CARGO_MANIFEST_DIR"));
+    let text = "struct P { x: Int }\n\nfn id(x: Int) -> Int { return x }\n\nfn main() {\n  let x = 1\n  let p = P { x }\n  let n = if p.x > 0 { id(x) } else { x }\n  print(n)\n}\n";
+    c.open(&uri, text);
+    let r = c.request(
+        "textDocument/rename",
+        &format!(r#"{{"textDocument":{{"uri":"{}"}},"position":{{"line":5,"character":6}},"newName":"y"}}"#, uri),
+    );
+    assert_eq!(r.matches(r#""newText":"x: y""#).count(), 1, "{r}");
+    // the declaration, the call argument and the value of the `else` block are plain renames
+    assert_eq!(r.matches(r#""newText":"y""#).count(), 3, "{r}");
+    // renaming the field keeps the variable in the short form
+    let r = c.request(
+        "textDocument/rename",
+        &format!(r#"{{"textDocument":{{"uri":"{}"}},"position":{{"line":0,"character":11}},"newName":"z"}}"#, uri),
+    );
+    assert_eq!(r.matches(r#""newText":"z: x""#).count(), 1, "{r}");
+    assert_eq!(r.matches(r#""newText":"z""#).count(), 2, "{r}");
+    c.finish();
+}
+
+#[test]
 fn rename_edits_every_open_file_that_uses_the_item() {
     let mut c = Client::start();
     c.request("initialize", "{}");
