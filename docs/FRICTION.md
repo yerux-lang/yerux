@@ -754,8 +754,21 @@ Rust prints `at <std>/math.yx:117:5` after the message; self-host prints only th
 position it uses the user's file name with the module's line. `tests/selfhost_codegen.sh` reports the five
 `std_*_panic_*` tests as execution mismatches.
 
-### 292. Open: `tests/http_server_fuzz.yx` panics when built by self-host
+### 292. Fixed: `tests/http_server_fuzz.yx` panicked when built by self-host
 
-It was outside the subset until `std.http.server` resolved. The self-host build stops with `String.slice start is
-not a character boundary` (inside `text.strip_prefix`); the Rust build runs to the end. A code generation
-difference, not yet located.
+`split` built each piece with the checked `slice`, and `push_slice` checked character boundaries too, so a
+separator that cut a multi-byte sequence stopped with `String.slice start is not a character boundary`. The Rust
+runtime copies the bytes. Both self-host helpers now check only the byte range (`lines` and `trim` stay checked, as
+in Rust). Test: `tests/split_non_utf8.yx`.
+
+### 293. Fixed: self-host ran out of memory on any program that imports `std.json`
+
+Cloning a recursive type was expanded inline, once per level, without end. A type already being cloned now calls an
+emitted `sc_clone_value_N` function. `examples/real/{jql,jsonq,kvstore,taskmgr,tmpl,httpsuite}` build and behave
+like the Rust build.
+
+### 294. Fixed: `yerux-self check` took minutes on its own sources
+
+Two quadratic walks: `types.yx` rescanned the whole tree on every query for a narrowed type (73% of the code
+generation time), and `lexer.yx` recounted lines from the top of the file for every interpolation and the column
+from the start of the line for every token. `check selfhost/codegen.yx` went from 198 s to 7 s (80 MB).
