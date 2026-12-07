@@ -4124,7 +4124,7 @@ impl<'a> Checker<'a> {
     }
 
     /// A Text literal (or Text variable) passed where a `view String` is expected: the call gets a hidden
-    /// String copy, made just before the statement and freed with the enclosing scope.
+    /// String copy, which lives as long as the call expression (so a loop condition copies it every time).
     fn hoist_text(&mut self, arg: &mut Expr) {
         let is_text = match &arg.k {
             EK::Text(_) => true,
@@ -4158,7 +4158,7 @@ impl<'a> Checker<'a> {
             pos,
             ty: Ty::String,
         };
-        self.pre.push(Stmt {
+        self.arg_temps.push(Stmt {
             k: SK::Let(name, false, init, id),
             pos,
         });
@@ -4205,7 +4205,7 @@ impl<'a> Checker<'a> {
         if !is_string {
             return;
         }
-        // check the initialiser once, here: the hidden `let` is spliced into the block already checked
+        // check the initialiser once, here: the hidden `let` is inserted already checked
         if self.expr(e) != Ty::String {
             return;
         }
@@ -4220,7 +4220,9 @@ impl<'a> Checker<'a> {
                 ty: Ty::String,
             },
         );
-        self.pre.push(Stmt {
+        // like a temporary lent to a `view` parameter, it belongs to the comparison, not to the statement: a
+        // `while` condition, the right side of `&&` and an `else if` must evaluate the call every time they run
+        self.arg_temps.push(Stmt {
             k: SK::Let(name, false, old, id),
             pos,
         });

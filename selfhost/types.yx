@@ -667,6 +667,16 @@ fn root_place(types: view Types, tree: view List<ast.AstNode>, node: Int) -> Int
   return -1
 }
 
+// `f(x) == "text"`: the String a function or `String.from` returns may stand on the left of `==` / `!=`
+fn string_result(types: view Types, tree: view List<ast.AstNode>, node: Int) -> Bool {
+  let tag = String.from(tree.at(node).tag)
+  if tag == "Call" { return types.identities.at(node) < 0 }
+  if tag != "Method" { return false }
+  let receiver = ast.child(tree, node, 0)
+  let member = ast.name_at(tree, node, 1)
+  return member == "from" && tree.at(receiver).tag == "Var" && ast.name_at(tree, receiver, 0).eq("String")
+}
+
 fn through_lock(tree: view List<ast.AstNode>, node: Int) -> Bool {
   var at = node
   while tree.at(at).tag == "Method" || tree.at(at).tag == "Field" || tree.at(at).tag == "Slice" {
@@ -1685,7 +1695,8 @@ fn binary(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view
   }
   if equal {
     // `==` calls `eq`, which borrows its left side: a String or Equal-implementing value has to be a variable
-    if (a == "String" || (shape_index(types, a) >= 0 && equal_type(types, a))) && root_place(types, tree, left) < 0 {
+    if (a == "String" || (shape_index(types, a) >= 0 && equal_type(types, a))) && root_place(types, tree, left) < 0 &&
+        !(a == "String" && string_result(types, tree, left)) {
       issue(types, "cannot use `{op}` here: the left side is a {a} value that is not a variable")
       return boolean
     }
@@ -3604,6 +3615,10 @@ fn declare_prelude(types: mut Types) {
   prelude_method(types, self_type, "cmp", "View", "Int", "Self", "View")
   types.signatures.at(ordered).required_trait = String.from("Ordered")
   types.signatures.at(ordered).generics.push(move self_type)
+  // `impl Equal / Ordered for Text` of the prelude
+  let text = String.from("Text")
+  prelude_method(types, text, "eq", "View", "Bool", "Text", "View")
+  prelude_method(types, text, "cmp", "View", "Int", "Text", "View")
   let string = String.from("String")
   prelude_method(types, string, "new", "", "String", "", "Own")
   prelude_method(types, string, "from", "", "String", "String", "View")
