@@ -48,6 +48,21 @@ pub fn diag(msg: impl Into<String>, pos: Pos) -> Diag {
     }
 }
 
+/// The indefinite article for a type name: `an Int`, `a UInt8`, `a List`, `an Fn`.
+pub fn article(name: &str) -> &'static str {
+    // `UInt*` and `Unit` start with a "you" sound, so they take "a"; `Fn` is read "eff-en".
+    if name.starts_with('U') {
+        return "a";
+    }
+    if name.starts_with("Fn") {
+        return "an";
+    }
+    match name.chars().next() {
+        Some('a' | 'e' | 'i' | 'o' | 'A' | 'E' | 'I' | 'O') => "an",
+        _ => "a",
+    }
+}
+
 impl Diag {
     pub fn note(mut self, n: impl Into<String>) -> Self {
         self.notes.push(n.into());
@@ -235,6 +250,24 @@ mod interpolation_tests {
     fn commas_in_type_arguments_belong_to_one_expression() {
         assert!(lex(r#"fn main() { print("{pick<Int, Bool>(n, true)}") }"#).is_ok());
         assert!(lex(r#"fn main() { print("{a, b}") }"#).is_err());
+    }
+}
+
+#[cfg(test)]
+mod article_tests {
+    use super::article;
+
+    #[test]
+    fn type_names_get_the_right_indefinite_article() {
+        assert_eq!(article("Int"), "an");
+        assert_eq!(article("Int8"), "an");
+        assert_eq!(article("UInt8"), "a");
+        assert_eq!(article("Unit"), "a");
+        assert_eq!(article("Fn(Int) -> Int"), "an");
+        assert_eq!(article("List"), "a");
+        assert_eq!(article("String"), "a");
+        assert_eq!(article("Bool"), "a");
+        assert_eq!(article("Option"), "an");
     }
 }
 

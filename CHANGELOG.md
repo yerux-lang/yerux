@@ -27,6 +27,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - Diagnostics: passing a `String` where a `Text` is expected names `view String` as the parameter type that
   accepts both (265), and a nested pattern inside an owned payload of `match move` offers a nested `match`, a
   helper function and a borrowing `match` (266).
+- Diagnostics: missing returns say "an Int" (article from the type name) with a help line, and returning a value from a function without `->` now names the function and suggests `-> T` or removing the value (`e2004_missing_return`, `e2012_return_from_void`).
 
 ## 1.1.0
 
