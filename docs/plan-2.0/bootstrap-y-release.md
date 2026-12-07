@@ -1,0 +1,145 @@
+# Yerux 2.0 · Bootstrap y release
+
+## Estado en 1.1.0, commit `367f71c`
+
+Medición local en Linux x86-64 con GCC 14.2.0. Se midieron el bootstrap, dos empaquetados del host y la instalación local. La cobertura histórica del backend nativo propio
+en [SELFHOST.md](../SELFHOST.md#native-x86-64-backend-in-yerux-selfhostnativeyx)
+es 12 ejemplos dirigidos y 60/481 programas del corpus compatibles con el
+backend nativo de Rust. Ese corpus completo y AArch64 no se volvieron a medir
+en esta revisión.
+
+| Comprobación | Resultado |
+|---|---|
+| `cargo build --release --locked`; `YERUX_SEED="$PWD/target/release/yerux" bash tests/selfhost_stage2.sh` | 7/7 etapas con C y ejecutables idénticos byte a byte entre generaciones 1 y 2. El directorio de runtime coincide, pasan las pruebas del driver y el script sale 0 (1027 s en esta máquina). |
+| AST enlazado de los siete ejecutables de bootstrap y de `selfhost/native.yx`, entregado a `native` | 0/8. El primer rechazo de los ocho AST enlazados es `native: unsupported: impl Drop` (exit 3). El control mínimo imprime `42` (exit 0). El emisor se compiló con el backend nativo de Rust. |
+| `YERUX_CC="$tmp/no-cc" "$tmp/c/yerux-self" build "$tmp/smoke.yx" -o "$tmp/hello"` | Falla con exit 1 al intentar ejecutar cc. El driver sin envoltorio Rust tampoco reconoce `--version` (exit 2). |
+| Dos ejecuciones de `scripts/release.sh "$tmp/dist1"` y `scripts/release.sh "$tmp/dist2"`, comparadas con `cmp` y SHA-256 del binario extraído con `tar -xOzf` | 2/2 builds correctos. Los tarballs difieren (`90d04999…` y `9d47bdd6…`) y ambos contienen el mismo binario (`20826460…`). Se separaron las dos llamadas por dos segundos. |
+| `bash tests/dist.sh` | `dist: ok`. Instalación offline y por espejo local `file://`, versión correcta y rechazo de checksums ausentes o alterados. |
+
+Para repetir el sondeo nativo después de compilar la semilla Rust:
+
+```bash
+tmp=$(mktemp -d)
+seed="$PWD/target/release/yerux"
+YERUX_SEED="$seed" bash selfhost/bootstrap.sh "$tmp/c"
+"$seed" build selfhost/native.yx --native -o "$tmp/native"
+printf 'fn main() { print(42) }\n' > "$tmp/smoke.yx"
+for src in "$tmp/smoke.yx" selfhost/{lexer,parser,resolve,types,codegen,fmt,yerux-self,native}.yx; do
+  status=0
+  { "$tmp/c/yerux-self" --emit-ast "$src" -o "$tmp/probe.ast" &&
+    "$tmp/native" "$tmp/probe.ast" -o "$tmp/probe"; } || status=$?
+  printf '%s: %s\n' "$src" "$status"
+  if [ "$status" = 0 ] && [ "$src" = "$tmp/smoke.yx" ]; then
+    test "$("$tmp/probe")" = 42 || exit 1
+  fi
+done
+```
+
+La CI Linux ejecuta el punto fijo C en PR y push a main. El job de etiquetas construye
+dos binarios Rust musl con Cargo y rust-lld y valida un hello nativo con QEMU en
+cross. Publica cinco archivos para el compilador (dos tarballs, dos sumas y
+`VERSION`), más la extensión VS Code en otro job. El instalador web extrae
+sólo `bin/yerux`. El instalador local lee ese mismo ejecutable.
+[Pruebas de CI](../../tests/run_all.sh), [workflow de release](../../.github/workflows/release.yml).
+
+## Huecos que bloquean el cambio
+
+- **Semilla y etapas.** `YERUX_SEED` evita Cargo si se suministra un binario compatible,
+  pero la ruta existente aún invoca cc. `--stage2` usa C, siete ejecutables y
+  `runtime/`, incluidas cabeceras y la función de arranque C que amplía la pila. `native.yx`
+  es una herramienta aparte, compilada hoy por Rust, ausente de `--stage2`.
+- **Entrada del backend.** `--emit-ast` sale antes de las comprobaciones de
+  `codegen`. El driver nativo debe consumir un programa ya comprobado,
+  monomorfizado y con sus operaciones de ownership explícitas. El sondeo enlazado
+  encuentra primero `impl Drop`; quitar esa primera barrera no basta. Las funciones
+  genéricas, los tipos agregados y payloads, las closures, los intrínsecos de
+  bytes y las operaciones del sistema son dependencias directas del compilador.
+- **Runtime y destino.** El ELF propio x86-64 usa un heap bump y un segmento RWX.
+  Se necesitan un asignador y una pila de producción, ABI y syscalls para argv, archivos,
+  E/S, temporales y ejecución de etapas si conservamos procesos separados.
+  AArch64 propio no tiene una ruta equivalente de bootstrap. Para código Yerux puro
+  se requiere un ejecutable sin loader de libc ni enlazador externo; FFI y PE
+  requieren decisiones y matrices de pruebas separadas.
+- **Driver y distribución.** La ejecución habitual y la CLI oficial aún son Rust.
+  Faltan integrar o portar comandos de usuario (incluidos `test`, `fmt --check`,
+  proyectos con lockfile y diagnóstico con posiciones) y verificar los de tooling
+  como `lsp`, `doctor` y la compatibilidad de `obj` donde se ofrezca. La instalación depende de la distribución de un solo binario y todavía advierte que el backend por defecto
+  necesita cc. El binario Rust puede usar su propio backend cuando falta cc. El empaquetado de hoy carece de una regla de orden y metadatos reproducibles.
+
+## Secuencia y estimación
+
+Los días son de un agente para bootstrap y release. No incluyen completar el
+frontend, toolchain ni los backends, que se gestionan como dependencias. El contrato del paso 1 y el armazón de pruebas del paso 2 pueden desarrollarse
+mientras se completa el backend.
+
+| Paso | Trabajo y dependencia | Días |
+|---|---|---:|
+| 1. Contrato de semillas | Definir un manifiesto por SO/CPU con SHA-256, commit de fuentes, receta, versión y versión de formato de bootstrap. Fijar orden de etapas, hashes de fuentes y preludio y el rango de fuentes que admite la semilla. Publicar una semilla firmada por arquitectura y permitir obtenerla de un espejo o vía local. Durante la transición construir la primera semilla con el compilador Rust fijado a un commit, preferentemente con su backend nativo si cubre las etapas. B0 contiene el driver Yerux y su emisor propio. El C congelado puede archivarse para recuperación histórica; reconstruirlo requiere un compilador C y queda fuera de la ruta 2.0. | 3–4 |
+| 2. Bootstrap nativo inicial | Depende del frontend comprobado y del backend propio x86-64 capaz de emitir el compilador. Añadir una vía nativa a `build` y a la reconstrucción de etapas que incluya el emisor y el driver, con las mismas reglas de enlace estático y pila de los programas normales. Usar la semilla B0 para compilar el driver y todos sus componentes (B1). Ejecutar B1 para construir B2 y B2 para construir B3. Empaquetar preludio, stdlib y etapas dentro de `yerux` (despacho interno), conservando el contrato del instalador. El script de orquestación puede usar utilidades del sistema. La compilación y el enlace los hace el backend propio. | 5–8 |
+| 3. Punto fijo reproducible | Depende de 2. Serializar símbolos, instancias, secciones y recursos en orden definido. Derivar el build ID del contenido y fijar el resto de metadatos de la distribución. Evitar datos volátiles como la hora o el directorio de trabajo. Remapear las rutas de fuentes y debug. Probar con dos directorios, usuarios y números de jobs distintos, con cachés vacías. Comparar B2 con B3 con `cmp` sobre el archivo binario final completo y comprobar el mismo SHA-256 entre las dos reconstrucciones limpias. Incluir todos los artefactos de producción y normalizar los tarballs (orden, permisos, dueños, mtime del commit y cabecera gzip). Mantener la igualdad del IR como diagnóstico adicional. | 4–6 |
+| 4. CI y paquetes por plataforma | Depende de 2–3 y de la capacidad equivalente en AArch64. PR: bootstrap sin red y smoke x86-64 a partir de semilla fijada. Main: punto fijo completo y paridad con el compilador 1.x, con semillas x86-64 y AArch64, y pruebas en host ARM64 además de QEMU. Aislar bootstrap, reconstrucción y pruebas de ejecución en imágenes sin Rust, compiladores C ni ensamblador/enlazador; registrar `execve` en una corrida auditada. En release, comprobar que el tag señala el commit verificado, promover los artefactos de ambas reconstrucciones y firmar un manifiesto con sus hashes. | 5–7 |
+| 5. Instalación y retirada | Depende de 4 y de la paridad de la CLI estable. Conservar nombres de assets, instalación offline y web, verificación de integridad y selección de RC. Verificar la firma con una clave anclada fuera del archivo descargado y probar rechazos con una firma o un hash alterado. Actualizar el aviso de cc y validar en un prefijo vacío con `doctor`, `build`, `run` y un proyecto con lockfile. Documentar compatibilidad y publicar un RC que use la cadena sin compiladores externos. Después promover 2.0 y retirar Rust de las rutas normales. | 4–6 |
+
+Total estimado: **21–31 días de un agente de bootstrap y release**, más el trabajo
+de frontend, CLI, runtime y backends que condiciona los pasos 2, 4 y 5.
+
+## Transición, compatibilidad y versión
+
+1. **1.x.** Conservar el compilador Rust y los defaults actuales. Agregar en paralelo
+   la CI nativa experimental, entregar la semilla de prueba y mantener comparaciones
+   diferenciales contra la versión Rust fijada. Si se retira una opción Stable,
+   anunciar su sustituto y deprecarla en una versión menor 1.x antes de retirarla.
+   Si el prototipo sólo arranca en x86-64, publicar la medición para ese destino.
+2. **2.0 RC.** El `yerux` de los instaladores RC arranca en selfhost y emite nativo por
+   defecto en Linux x86-64 y AArch64. Mantener `--native` como alias compatible.
+   Publicar los cambios de opciones específicas del backend C. Si se conserva
+   `yerux c`, ofrecerlo como exportación explícita, separada de la compilación normal.
+   La versión 1.x sigue disponible para volver atrás. Dos RC consecutivas deben
+   pasar las verificaciones en ambos destinos. La segunda usará como semilla el
+   artefacto verificado de la primera y deberá poder repetir el arranque con la
+   semilla anterior mediante una revisión compatible fijada.
+3. **2.0 estable.** Actualizar [COMPATIBILITY.md](../COMPATIBILITY.md) con una fila
+   Stable para la CLI del driver y un compromiso explícito de build nativo en los
+   dos hosts Linux publicados. Retener contratos Stable (códigos de salida y
+   diagnósticos, nombres y resultados de APIs, opciones documentadas) y leer los
+   lockfiles 1.x sin reescribirlos con `--locked`. Cualquier modificación de formato
+   necesita migración y pruebas. PE mantiene el estatus Experimental que ya tiene;
+   documentar por separado el soporte de targets y la disponibilidad de compilador
+   anfitrión. La identidad del ejecutable distribuido se verifica por release,
+   commit, receta y arquitectura; las salidas binarias de usuario no son una ABI
+   Stable por defecto.
+4. **Retirada.** Tras las verificaciones del RC, dejar Rust fuera del build, CI obligatoria e
+   instaladores de 2.0. Conservar la última versión Rust en el historial y como
+   oráculo opcional durante el primer ciclo 2.x. Las ramas 1.x se mantienen aparte.
+   Congelar `VERSION` como fuente del tag, ambas formas de la CLI de versión y el
+   metadato de assets. Quitar el requisito de sincronizar Cargo.toml/Cargo.lock
+   cuando se retire el build Rust. Versionar por separado el formato del manifiesto
+   del seed y, si se distribuyen objetos, el formato de esos objetos.
+
+## Riesgos y criterio de hecho
+
+- **Confianza en la semilla.** Un punto fijo detecta inestabilidad y permite comparar
+  artefactos. Una semilla alterada podría reproducir la misma alteración. Firmar y
+  verificar procedencia, conservar la última semilla y su receta, y usar una
+  reconstrucción independiente con la ruta Rust fijada como auditoría durante la
+  transición. Documentar cualquier plataforma sin comprobación de diversidad.
+- **Paridad del compilador.** Compilarse a sí mismo sólo cubre el subconjunto que usa
+  el compilador. Exigir paridad en los contratos Stable del corpus, incluido
+  diagnósticos y panics, además de la suite de proyectos y los programas reales.
+  Los casos Experimentales excluidos deben estar enumerados por target.
+- **Dependencias y binarios.** Un wrapper de C, rutas absolutas, timestamps, un
+  runtime de stage distinto o la ausencia de un runner ARM64 pueden bloquear el
+  release. Separar comprobación funcional, igualdad por destino y autenticidad de
+  los assets. Una incompatibilidad detectada bloquea la promoción y deja publicado
+  el 1.x anterior.
+
+Hecho cuando una máquina limpia en cada host Linux publicado, sin red ni Rust
+ni herramientas de compilación externas, construye B1–B3 a partir de fuentes y
+de la semilla verificada, B2 y B3 coinciden byte por byte y otra máquina obtiene el
+mismo hash para el mismo destino. Los artefactos empaquetados por ambas corridas
+también coinciden. Las rutas de instalación web y offline verifican el hash e instalan esa misma
+generación, y pasan paridad para el lenguaje, stdlib, diagnósticos y CLI Stable.
+El job de release usa esos artefactos y su bitácora confirma que no se ejecutó
+Cargo, rustc, cc ni un ensamblador o enlazador externo. El ejecutable del
+compilador y el programa de control tampoco declaran intérprete dinámico ni
+bibliotecas requeridas, comprobado con `readelf -l -d` desde el entorno de auditoría.
