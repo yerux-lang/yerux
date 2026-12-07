@@ -130,7 +130,7 @@ for file in tests/e736_parallel_assign.yx tests/e737_parallel_mut_list.yx; do
     printf 'selfhost accepted a write through a parallel capture in %s\n' "$file" >&2
     exit 1
   fi
-  grep -q 'only borrowed for reading' "$tmp/parallel.err"
+  grep -qE 'parallel for cannot assign to captured variable|only borrowed for reading' "$tmp/parallel.err"
 done
 
 cat >"$tmp/enum-empty-args.yx" <<'SOURCE'
