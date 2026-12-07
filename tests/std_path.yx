@@ -1,0 +1,70 @@
+// std.path: purely-textual path operations.
+import std.path
+
+fn main() {
+  // is_absolute
+  print(path.is_absolute("/usr/bin"))
+  print(path.is_absolute("relative/path"))
+  print(path.is_absolute(""))
+
+  // join
+  print(path.join("a/b", "c"))
+  print(path.join("a/b/", "c"))    // trailing slash normalised
+  print(path.join("", "c"))        // empty first side
+  print(path.join("a", ""))        // empty second side
+  print(path.join("a", "/abs"))    // absolute b replaces a
+
+  // parent
+  print(path.parent("a/b/c.txt"))
+  print(path.parent("c.txt"))
+  print(path.parent("/c"))
+  print(path.parent("/"))
+  print(path.parent("a/b/"))       // trailing slash ignored
+
+  // file_name
+  print(path.file_name("a/b/c.txt"))
+  print(path.file_name("c.txt"))
+  print(path.file_name("/"))
+  print(path.file_name("a/"))
+
+  // stem
+  print(path.stem("a/b/file.tar.gz"))
+  print(path.stem("file"))
+  print(path.stem(".hidden"))
+
+  // extension
+  print(path.extension("a/b/file.tar.gz"))
+  print(path.extension("file"))
+  print(path.extension(".hidden"))
+
+  // with_extension
+  print(path.with_extension("file.yx", "rs"))
+  print(path.with_extension("file.yx", ""))
+  print(path.with_extension("file", "yx"))
+
+  // components
+  let comps = path.components("/a/b/c")
+  print(comps.len())
+  print(comps.at(0))
+  print(comps.at(1))
+  print(comps.at(3))
+  let rel = path.components("a/b/c")
+  print(rel.len())
+  print(rel.at(0))
+
+  // normalize
+  print(path.normalize("a/./b/../c"))
+  print(path.normalize("//a//b//"))
+  print(path.normalize(""))
+  print(path.normalize("/"))
+
+  // relative (already has std_path_complete.yx, add edge cases)
+  match path.relative("x", "x") {
+    Ok(r) => { print(r) }
+    Err(e) => { print("ERR {e}") }
+  }
+  match path.relative("a/b/c", "a/b/d/e") {
+    Ok(r) => { print(r) }
+    Err(e) => { print("ERR {e}") }
+  }
+}

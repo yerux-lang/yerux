@@ -1,0 +1,60 @@
+// std.hex: encode and decode, edge cases.
+import std.hex
+
+fn main() {
+  // empty string
+  print(hex.encode(String.new()))
+
+  // single bytes - use push_byte for non-printable chars
+  var null_str = String.new()
+  null_str.push_byte(0)
+  print(hex.encode(null_str))
+  print(hex.encode(String.from("A")))
+  var ff_str = String.new()
+  ff_str.push_byte(255)
+  print(hex.encode(ff_str))
+
+  // multi-byte
+  print(hex.encode(String.from("hello")))
+  var abc_ff = String.from("abc")
+  abc_ff.push_byte(0)
+  abc_ff.push_byte(255)
+  print(hex.encode(abc_ff))
+
+  // round-trip: encode then decode
+  let orig = String.from("Hello, World!")
+  let enc = hex.encode(orig)
+  print(enc)
+  match hex.decode(enc) {
+    Ok(dec) => { print(dec) }
+    Err(e) => { print("ERR: {e}") }
+  }
+
+  // known vectors
+  match hex.decode("48656c6c6f") {
+    Ok(s) => { print(s) }
+    Err(e) => { print("ERR: {e}") }
+  }
+  match hex.decode("48656C6C6F") {
+    Ok(s) => { print(s) }
+    Err(e) => { print("ERR: {e}") }
+  }
+
+  // error: odd length
+  match hex.decode("abc") {
+    Ok(_) => { print("unexpected ok") }
+    Err(e) => { print(e) }
+  }
+
+  // error: invalid digit
+  match hex.decode("gg") {
+    Ok(_) => { print("unexpected ok") }
+    Err(e) => { print(e) }
+  }
+
+  // empty decode
+  match hex.decode("") {
+    Ok(s) => { print("empty: {s.len()}") }
+    Err(e) => { print("ERR: {e}") }
+  }
+}

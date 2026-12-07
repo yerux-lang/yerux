@@ -1,0 +1,47 @@
+// std.unicode: classification, width, NFC normalization — broader coverage.
+import std.unicode
+
+fn main() {
+  // is_letter
+  print(unicode.is_letter('a'))
+  print(unicode.is_letter('Z'))
+  print(unicode.is_letter('ñ'))
+  print(unicode.is_letter('界'))  // CJK main block (U+4E00..U+9FFF) not in is_letter ranges
+  print(unicode.is_letter('1'))     // digit, not letter
+  print(unicode.is_letter(' '))
+
+  // is_number
+  print(unicode.is_number('0'))
+  print(unicode.is_number('٣'))    // Arabic-Indic digit
+  print(unicode.is_number('a'))
+
+  // is_whitespace
+  print(unicode.is_whitespace(' '))
+  print(unicode.is_whitespace('\n'))
+  print(unicode.is_whitespace('\t'))
+  print(unicode.is_whitespace('　'))  // ideographic space
+  print(unicode.is_whitespace('a'))
+
+  // is_combining
+  print(unicode.is_combining('́'))   // combining acute accent (U+0301)
+  print(unicode.is_combining('a'))
+
+  // char_width
+  print(unicode.char_width('A'))
+  print(unicode.char_width('界'))   // wide CJK
+  print(unicode.char_width('́'))    // combining: 0
+  print(unicode.char_width('\t'))
+
+  // width of string
+  print(unicode.width(""))
+  print(unicode.width("hello"))
+  print(unicode.width("A界é"))    // 1 + 2 + 1 = 4
+  print(unicode.width("abc"))
+
+  // normalize_nfc: idempotent for basic ASCII
+  let s1 = unicode.normalize_nfc("hello")
+  print(s1)
+  // NFC of precomposed é is itself
+  let s2 = unicode.normalize_nfc("é")
+  print(s2.len())   // 2 bytes (UTF-8 for U+00E9)
+}
