@@ -125,8 +125,7 @@ varios agentes no choquen.
 6. H7: 0 diferencias en fuzzing.
 
 H0 hecho: `tests/selfhost_parity.sh` (por defecto los 432 programas pequeños, ~20 s con las etapas ya
-construidas; `--all` para todo el corpus) y `tests/selfhost_parity.known`. Base: 66 idénticos, 257 `text`,
-36 `differs`, 48 `other`, 33 `accepts`.
+construidas; `--all` para todo el corpus) y `tests/selfhost_parity.known`. Base (con `--all`, 1307 programas, ~3 min con 2 trabajos): 728 idénticos.
 
 ## 4. Riesgos
 
