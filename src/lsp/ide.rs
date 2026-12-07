@@ -986,6 +986,7 @@ pub fn describe(ctx: &Ctx, l: &Loc) -> Option<String> {
 const KEYWORDS: &[&str] = &[
     "fn", "let", "var", "if", "else", "while", "for", "in", "return", "match", "struct", "enum", "trait", "impl", "import", "pub", "move",
     "view", "mut", "defer", "break", "continue", "unsafe", "spawn", "parallel", "scope", "true", "false", "const", "type", "test", "as",
+    "dyn", "derive", "extern", "link", "comptime",
 ];
 
 const SNIPPETS: &[(&str, &str, &str)] = &[
@@ -1489,6 +1490,36 @@ pub fn rename(server: &Server, uri: &str, ti: usize, new_name: &str) -> Result<J
 pub const TOKEN_TYPES: &[&str] = &["namespace", "type", "struct", "enum", "enumMember", "function", "method", "parameter", "variable", "property", "keyword", "interface"];
 pub const TOKEN_MODIFIERS: &[&str] = &["declaration", "defaultLibrary"];
 
+/// Whether the token at `i` is a keyword: every reserved or contextual word, except a member
+/// (`p.type`, `p.step`) and `step`, which the parser only reads as a keyword in a `for` header.
+fn keyword_at(doc: &Doc, i: usize, name: &str, after_dot: bool) -> bool {
+    if after_dot {
+        return false;
+    }
+    if name == "step" {
+        return in_for_header(doc, i);
+    }
+    syntax::KW.contains(&name) || KEYWORDS.contains(&name)
+}
+
+/// Is the `step` at `i` inside the header of a `for`? Scanning back, the first of `{`, `}` or `;`
+/// ends the header and only a `for` before it keeps the word a keyword, so `let step = 2` in a
+/// block and `fn step(..)` stay ordinary names.
+fn in_for_header(doc: &Doc, i: usize) -> bool {
+    let t = &doc.toks;
+    let mut j = i;
+    while j > 0 {
+        j -= 1;
+        if is_sym(&t[j], "{") || is_sym(&t[j], "}") || is_sym(&t[j], ";") {
+            return false;
+        }
+        if is_id(&t[j], "for") {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn semantic_tokens(ctx: &Ctx) -> Json {
     let doc = ctx.doc(0);
     let t = &doc.toks;
@@ -1501,7 +1532,7 @@ pub fn semantic_tokens(ctx: &Ctx) -> Json {
         let on_import_line = (0..i).rev().take_while(|k| t[*k].pos.line == tk.pos.line).any(|k| is_id(&t[k], "import"));
         let (ty, mods) = if on_import_line && !is_id(tk, "import") && name != "as" {
             (0, 0)
-        } else if syntax::KW.contains(&name) && name != "self" || KEYWORDS.contains(&name) || ["import", "as", "pub", "const", "type", "test", "derive", "extern", "link"].contains(&name) {
+        } else if keyword_at(doc, i, name, after_dot) {
             (10, 0)
         } else if after_dot {
             // a name after a dot: a module item, or a member (kind judged by the call parentheses)

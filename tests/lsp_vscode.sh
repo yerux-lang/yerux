@@ -7,16 +7,25 @@ const fs = require("fs");
 for (const f of ["package.json", "language-configuration.json", "syntaxes/yerux.tmLanguage.json"]) JSON.parse(fs.readFileSync(f, "utf8"));
 const g = require("./syntaxes/yerux.tmLanguage.json");
 let n = 0;
+const rules = [];
 (function walk(o) {
   if (o && typeof o === "object") for (const k in o) {
-    if (["match", "begin", "end"].includes(k) && typeof o[k] === "string") { new RegExp(o[k]); n++; } else walk(o[k]);
+    if (["match", "begin", "end"].includes(k) && typeof o[k] === "string") { new RegExp(o[k]); rules.push(o[k]); n++; } else walk(o[k]);
   }
 })(g);
 if (n < 20) throw new Error("grammar looks empty");
-// every keyword of the compiler is highlighted by some rule
-const text = JSON.stringify(g);
-for (const kw of ["fn","let","var","if","else","while","return","move","view","mut","true","false","struct","enum","match","defer","trait","dyn","impl","for","in","break","continue","unsafe","spawn","parallel","scope","import","pub"])
-  if (!new RegExp("\\b" + kw + "\\b").test(text)) throw new Error("keyword not highlighted: " + kw);
+// every keyword of the language is highlighted by some rule: the reserved words come from the
+// compiler (src/syntax.rs, `KW`) and the contextual ones from the specification (docs/SPEC.md 1.2)
+const rust = fs.readFileSync("../../src/syntax.rs", "utf8");
+const spec = fs.readFileSync("../../docs/SPEC.md", "utf8");
+const kw = (rust.match(/pub const KW[\s\S]*?=\s*&\[([\s\S]*?)\];/) || [])[1];
+const ctx = (spec.match(/Contextual words:([^.]*)/) || [])[1];
+if (!kw || !ctx) throw new Error("cannot read the keyword lists from src/syntax.rs or docs/SPEC.md");
+const words = [...new Set([...kw.matchAll(/"([a-z_]+)"/g), ...ctx.matchAll(/`([a-z_]+)`/g)].map((m) => m[1]))];
+if (words.length < 35) throw new Error("the keyword lists read as only " + words.length + " words");
+for (const w of words)
+  if (!rules.some((r) => new RegExp(r).test(w) || new RegExp(r).test("a " + w)))
+    throw new Error("keyword not highlighted by any rule: " + w);
 const p = require("./package.json");
 if (p.main !== "./src/extension.js" || !p.contributes.grammars.length) throw new Error("bad package.json");
 '

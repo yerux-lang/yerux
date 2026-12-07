@@ -46,9 +46,10 @@ trait dyn impl for in break continue unsafe spawn parallel scope
 ```
 
 Contextual words: `import`, `pub`, `as`, `const`, `type`, `test`, `derive`, `extern`, `link`,
-`comptime`. They are keywords only in their declaration or expression position. `type`, `const`,
-`test`, `comptime` and `as` may be used as variable names (verified). `scope`, `spawn`,
-`parallel` and `unsafe` may not (`let scope = 3` is `expected a name`).
+`comptime`, `step` (only in a `for` header). They are keywords only in their declaration or
+expression position. `type`, `const`, `test`, `comptime` and `as` may be used as variable names
+(verified). `scope`, `spawn`, `parallel` and `unsafe` may not (`let scope = 3` is `expected a
+name`).
 
 Note: `let import = 1` is currently reported as `` `import` must come before every other
 declaration``, which is a misleading message; the name is reserved in practice (section 10).
