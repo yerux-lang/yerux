@@ -127,6 +127,9 @@ varios agentes no choquen.
 H0 hecho: `tests/selfhost_parity.sh` (por defecto los 432 programas pequeños, ~20 s con las etapas ya
 construidas; `--all` para todo el corpus) y `tests/selfhost_parity.known`. Base (con `--all`, 1307 programas, ~3 min con 2 trabajos): 728 idénticos.
 
+H1 hecho: `std.http.server`, combinadores y `Ptr`. De los 22 rechazos falsos queda `real/httpsuite` (memoria) más
+los de H2. Abiertas las fricciones 291 (posición de panic en `std`) y 292 (`http_server_fuzz` diverge al ejecutar).
+
 ## 4. Riesgos
 
 - **Blanco móvil**: cada función nueva del compilador Rust abre brecha (la ronda 26 encontró dos recién

@@ -747,3 +747,15 @@ The modules had no dedicated test files. Added: `tests/std_hex.yx`, `tests/std_f
 (covering `encode/decode`, all formatting helpers, all path predicates and transformations). Panic-boundary
 tests added: `tests/std_fmt_panic_base.yx`, `tests/std_fmt_panic_fixed.yx`,
 `tests/std_math_panic_clamp.yx`, `tests/std_math_panic_isqrt.yx`, `tests/std_rand_panic_range.yx`.
+
+### 291. Open: self-host drops the location of a panic raised inside a `std` module
+
+Rust prints `at <std>/math.yx:117:5` after the message; self-host prints only the message, and where it does print a
+position it uses the user's file name with the module's line. `tests/selfhost_codegen.sh` reports the five
+`std_*_panic_*` tests as execution mismatches.
+
+### 292. Open: `tests/http_server_fuzz.yx` panics when built by self-host
+
+It was outside the subset until `std.http.server` resolved. The self-host build stops with `String.slice start is
+not a character boundary` (inside `text.strip_prefix`); the Rust build runs to the end. A code generation
+difference, not yet located.

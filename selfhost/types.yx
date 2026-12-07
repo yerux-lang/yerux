@@ -1449,8 +1449,13 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
       expect_type(types, size, infer(types, tree, args + 1, size))
       return String.from(owner)
     }
-    if receiver >= 0 && name == "is_null" && child_count(tree, args) == 0 { return String.from("Bool") }
-    if receiver >= 0 && name == "free" && child_count(tree, args) == 0 { return unit() }
+    if receiver < 0 && name == "from_addr" && child_count(tree, args) == 1 {
+      if !inside_unsafe(tree, args) { issue(types, "{owner}.from_addr(a) requires an unsafe block") }
+      let address = String.from("Int")
+      expect_type(types, address, infer(types, tree, args + 1, address))
+      return String.from(owner)
+    }
+    if receiver >= 0 { return ptr_member(types, tree, owner, name, args) }
   }
   if receiver >= 0 && (name == "split_at" || name == "split_at_mut") && child_count(tree, args) == 2 &&
       (owner.starts_with("Array<") || owner.starts_with("Slice<") || owner.starts_with("List<") || owner == "List") {
@@ -1707,6 +1712,40 @@ fn unknown_variable(types: view Types, tree: view List<ast.AstNode>, name: view 
   if name == "" || name.byte(0) < 97 || name.byte(0) > 122 || name.contains("__") { return false }
   return shape_index(types, name) < 0 && !types.generics.contains(name) && ast.alias_target(tree, name) < 0 &&
     !declared_name(tree, name)
+}
+
+// `p.read()`, `p.add(n)`..: everything but `is_null` needs `unsafe`, and elements are accessed in whole words or bytes
+fn ptr_member(types: mut Types, tree: view List<ast.AstNode>, owner: view String, name: view String,
+    args: Int) -> String {
+  var count = 0
+  if name == "write" || name == "add" || name == "sub" || name == "offset_from" { count = 1 }
+  else if name != "read" && name != "free" && name != "addr" && name != "is_null" {
+    issue(types, "Ptr has no method '{name}'")
+    return unknown()
+  }
+  let element = type_terms.first_argument(owner)
+  var result = unit()
+  if name == "is_null" { result = String.from("Bool") }
+  else if name == "read" { result = String.from(element) }
+  else if name == "add" || name == "sub" { result = String.from(owner) }
+  else if name == "offset_from" || name == "addr" { result = String.from("Int") }
+  if child_count(tree, args) != count {
+    issue(types, "'{name}' expects {count} argument(s)")
+    return result
+  }
+  if name != "is_null" && !inside_unsafe(tree, args) { issue(types, "p.{name}() requires an unsafe block") }
+  if name != "is_null" && name != "free" && name != "addr" && element != "?" && element != "Int" &&
+      element != "UInt64" && element != "UInt8" && !element.starts_with("Ptr<") && !types.generics.contains(element) {
+    let shown = type_terms.pretty(owner)
+    issue(types, "{shown}.{name}() needs an element type of Int, UInt64, UInt8 or Ptr, not {type_terms.pretty(element)}")
+  }
+  if count == 1 {
+    var want = String.from("Int")
+    if name == "write" { want = String.from(element) }
+    else if name == "offset_from" { want = String.from(owner) }
+    expect_type(types, want, infer(types, tree, args + 1, want))
+  }
+  return result
 }
 
 fn scalar_literal(tree: view List<ast.AstNode>, node: Int) -> Bool {

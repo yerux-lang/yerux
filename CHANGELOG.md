@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Self-host compiles `import std.http.server`, the closure combinators of `Option` / `Result` and the `Ptr<T>`
+  methods and `from_addr` (frictions 291, 292 list what is still different).
 - Self-host accepts `i64`, `u8`, `f32`.. in every type position again and rejects `Float64` like the Rust compiler.
   `tests/selfhost_parity.sh` fails when either checker drifts further apart than `tests/selfhost_parity.known` lists.
 - Fixed: a temporary made for `==` or for a `view String` parameter in a `while`, `&&`/`||` or `else if`

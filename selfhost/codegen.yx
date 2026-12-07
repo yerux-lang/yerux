@@ -1722,8 +1722,9 @@ fn extern_call(gen: mut Generator, tree: view List<ast.AstNode>, fun: Int, args:
   while at < tree.at(args).end {
     let value = expression(gen, tree, at)
     if value.ty == "Text" { values.push(String.from(value.code)) }
-    else if integer_c(value.ty).len() != 0 || floating_c(value.ty).len() != 0 || value.ty == "Bool" || value.ty == "Char" ||
-        value.ty.starts_with("Ptr<") {
+    // the C headers declare their own pointer types (`char **` for `Ptr<Ptr<UInt8>>`): pass an untyped pointer
+    else if value.ty.starts_with("Ptr<") { values.push("(void *)({value.code})") }
+    else if integer_c(value.ty).len() != 0 || floating_c(value.ty).len() != 0 || value.ty == "Bool" || value.ty == "Char" {
       values.push("({value.code})")
     } else { unsupported("extern argument of type {value.ty}") }
     at = tree.at(at).end
@@ -2526,10 +2527,18 @@ fn string_method(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, ty
         tree.at(tree.at(args + 1).end).tag == "Closure" {
       return emit_split_at(gen, tree, recv, args)
     }
-    if receiver_type.starts_with("Ptr<") && (name == "is_null" || name == "free") {
+    if receiver_type.starts_with("Ptr<") {
       let pointer = expression(gen, tree, recv)
       if name == "is_null" { return temp(gen, tree, ty, "(({pointer.code}) == 0)") }
-      return temp(gen, tree, ty, "free((void *)({pointer.code}))")
+      if name == "free" { return temp(gen, tree, ty, "free((void *)({pointer.code}))") }
+      if name == "read" { return temp(gen, tree, ty, "(*nx_ptr_chk({pointer.code}))") }
+      if name == "addr" { return temp(gen, tree, ty, "((int64_t)(intptr_t)({pointer.code}))") }
+      let operand = expression(gen, tree, args + 1)
+      if name == "write" { return temp(gen, tree, ty, "(void)(*nx_ptr_chk({pointer.code}) = {operand.code})") }
+      if name == "add" { return temp(gen, tree, ty, "(({pointer.code}) + ({operand.code}))") }
+      if name == "sub" { return temp(gen, tree, ty, "(({pointer.code}) - ({operand.code}))") }
+      if name == "offset_from" { return temp(gen, tree, ty, "((int64_t)(({pointer.code}) - ({operand.code})))") }
+      unsupported("Ptr method {name}")
     }
     let integer = integer_c(receiver_type)
     let float = floating_c(receiver_type)
@@ -2938,6 +2947,10 @@ fn expression(gen: mut Generator, tree: view List<ast.AstNode>, node: Int) -> Va
       let pointee = type_terms.arguments(ty)
       let element = c_type(gen, tree, pointee.at(0))
       return temp(gen, tree, ty, "(({c_type(gen, tree, ty)})nx_alloc(({count.code}) * sizeof({element})))")
+    }
+    if owner == "Ptr" && member == "from_addr" {
+      let address = expression(gen, tree, ast.child(tree, node, 3) + 1)
+      return temp(gen, tree, ty, "(({c_type(gen, tree, ty)})(intptr_t)({address.code}))")
     }
     if owner == "List" && member == "new" { return temp(gen, tree, ty, String.from("{{0}}")) }
     if owner == "Option" || owner == "Result" || find_named(tree, gen.enums, owner) >= 0 {
