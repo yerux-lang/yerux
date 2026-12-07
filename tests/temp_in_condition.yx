@@ -1,0 +1,30 @@
+// A temporary made for `==` or for a `view String` parameter belongs to that expression: a loop condition,
+// the right side of `&&` / `||` and an `else if` evaluate it each time they run, and only then.
+fn next(n: mut Int) -> String {
+  n = n + 1
+  print("call {n}")
+  if n < 3 { return String.from("a") }
+  return String.from("b")
+}
+
+fn is_a(s: view String) -> Bool { return s == "a" }
+
+fn main() {
+  var n = 0
+  while next(n) == "a" {
+    if n > 5 { break }
+  }
+  print("after while {n}")
+
+  if n > 100 && next(n) == "a" { print("bad") }
+  if n < 100 || next(n) == "a" { print("skipped the call") }
+  if n > 100 { print("bad") } else if next(n) == "b" { print("else if {n}") }
+
+  var word: Text = "a"
+  var rounds = 0
+  while is_a(word) && rounds < 5 {
+    word = "b"
+    rounds = rounds + 1
+  }
+  print("rounds {rounds}")
+}

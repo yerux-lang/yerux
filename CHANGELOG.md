@@ -4,6 +4,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Fixed: a temporary made for `==` or for a `view String` parameter in a `while`, `&&`/`||` or `else if`
+  condition was evaluated once before the statement (a loop such as `while next(n) == "a"` never ended). Self-host
+  now matches the Rust compiler on many programs it wrongly accepted or rejected (differential fuzzing,
+  frictions 268-273).
 - Project-aware module resolution now applies to `check` and LSP files even when `yerux.toml` has no dependencies.
 - Self-import diagnostics explain when a test file's name resolves to itself and suggest renaming the file.
 - `std.io` now names common network errno values, including `EADDRINUSE`, instead of reporting `Unknown error`.

@@ -1432,6 +1432,6 @@ Four frictions from writing ordinary Yerux code, all about the compiler stopping
      is a String value that is not a variable") names the reason — `==` on a `String` calls `eq`, which borrows
      its left side — but every boolean-looking expression had to be broken into two statements first
      (`assert(name() == "bob")` is the shape that hurts). *Fixed:* a `String` call result on the left of `==`/`!=`
-     is checked first, stored in a hidden variable (`cmp__N`) and compared from there; the temporary lives until
-     the end of the statement, so no borrow escapes. Test: `tests/string_temp_compare.yx` (a call, a method
+     is checked first, stored in a hidden variable (`cmp__N`) and compared from there; the temporary lives as
+     long as the comparison (friction 268), so no borrow escapes. Test: `tests/string_temp_compare.yx` (a call, a method
      call, a chain, two uses in a row, and a `String` variable on the right).

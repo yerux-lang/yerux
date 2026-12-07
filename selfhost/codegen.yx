@@ -3971,7 +3971,10 @@ fn generate(gen: mut Generator, tree: view List<ast.AstNode>) {
     }
   }
   let entry = find_named(tree, gen.functions, String.from("main"))
-  if entry < 0 { unsupported("no main function") }
+  if entry < 0 {
+    io.eprintln("error: missing `fn main()`")
+    env.exit(1)
+  }
   let params = ast.child(tree, entry, 2)
   if tree.at(params).end != params + 1 || tree.at(ast.child(tree, entry, 3)).tag != "_" {
     unsupported("main must take no arguments and return nothing")
