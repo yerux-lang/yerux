@@ -1,7 +1,8 @@
 # Plan 2.0: backend nativo y runtime/stdlib sin libc
 
 Medido sobre `main` en `367f71c`. Meta 2.0: el compilador escrito en Yerux genera el ejecutable con su propio
-backend, sin Rust ni `cc`.
+backend, sin Rust ni `cc`. Planes relacionados: `selfhost.md` (rama `mejora/claude-2`, front end) y
+`bootstrap-y-release.md` (rama `mejora/codex-1`, semilla y publicación).
 
 ## Resumen
 
@@ -62,6 +63,17 @@ Subconjunto según `docs/SELFHOST.md`: Int, Bool, texto, listas de una palabra, 
 fuera genéricos, closures, `Option`/`Result`, traits, floats, hilos y `Drop`. Su ELF usa un único segmento RWX y
 un heap fijo de 256 MiB que nunca libera; el de Rust separa RX y RW.
 
+**El backend propio no compila ninguna etapa del compilador.** Medición de `codex-1` (no repetida aquí): 0 de 8
+AST enlazados (las siete etapas y `native.yx`); en los ocho, el primer rechazo es
+`native: unsupported: impl Drop`, mientras el programa mínimo de control sí funciona. Según el código
+(`selfhost/native.yx:1393`), el rechazo salta al recorrer las declaraciones, así que cualquier módulo enlazado con
+un `impl Drop` basta aunque no se use (`std.fs`, `std.process`, `std.net` y los hilos del preludio tienen).
+Quitar esa barrera no basta: detrás faltan genéricos, agregados con datos, closures, intrínsecos de bytes y
+llamadas al sistema.
+
+Además `--emit-ast` sale antes de las comprobaciones de `codegen` (`codex-1`): el backend necesita un programa ya
+comprobado, monomorfizado y con las operaciones de propiedad explícitas.
+
 ### Tamaño de lo que hay que portar
 
 | Componente (Rust) | Líneas |
@@ -94,6 +106,8 @@ hashmap (unas 2,3 veces).
 1. **No hay backend en Yerux.** Falta IR, asignación de registros, emisor y runtime para casi todo el lenguaje.
 2. **El front del selfhost debe entregar lo que el lowering necesita** (tipos de cada expresión, instancias
    genéricas, modos de propiedad, puntos de destrucción). Hoy esa información vive repartida en `codegen.yx`.
+   Según `selfhost.md`, además el front tarda 198 s en hacer `check` de `codegen.yx` (Rust: 1,8 s) y agota la
+   memoria (1,9 GB) con `examples/real/jsonq`.
 3. **Ensamblador y enlazador:** no hacen falta como programas aparte (el emisor escribe bytes y ELF/PE de
    programa completo), pero `--separate` y los objetos por módulo dependen de `cc`.
 4. **AArch64:** sin DWARF ni diagnóstico de desbordamiento de pila; nunca probado en hardware real.
@@ -121,6 +135,10 @@ Esfuerzo en días de un agente. Son estimaciones por tamaño de código, no medi
 | B9 | FFI dinámico, DWARF, símbolos | B4 | 7 | `ffi_native.sh` y `gdb_native.sh` con el compilador nuevo |
 | B10 | Distribución de la semilla, CI sin Rust ni `cc`, retirada del backend C como camino de usuario | B5, B7, B8 | 4 | un contenedor sin `rustc` ni `cc` compila y prueba el proyecto |
 
+Dependencias con las otras áreas: B1 necesita H2 (rendimiento y memoria) y la entrega de tipos del front de
+`selfhost.md`; su hito H9 y el paso 2 de `bootstrap-y-release.md` (bootstrap nativo) esperan a B4 y B5. B10 se
+solapa con los pasos 3 a 5 de ese plan: la semilla, la firma y el empaquetado se cuentan allí.
+
 Total: unos 93 días. Camino crítico hasta "x86-64 sin `cc`" (B0 a B5): unos 52. B7, B8 y B9 pueden ir en paralelo
 una vez cerrado B4.
 
@@ -146,6 +164,7 @@ una vez cerrado B4.
 
 ## Criterio de hecho para el área
 
-En una máquina Linux x86-64 sin Rust ni compilador de C: se descarga la semilla, se reconstruye el compilador
-hasta punto fijo, pasa todo el corpus con goldens, y produce binarios para x86-64, AArch64 y Windows que pasan sus
-corpus. Ningún ejecutable sin `extern "C"` depende de libc.
+En una máquina Linux x86-64 sin Rust, compilador de C, ensamblador ni enlazador: se parte de la semilla
+verificada, se reconstruye el compilador hasta punto fijo (B2 igual a B3 byte a byte), pasa todo el corpus con goldens, y produce binarios para x86-64, AArch64 y Windows que pasan sus
+corpus. Ni el compilador ni ningún ejecutable sin `extern "C"` declaran intérprete dinámico ni bibliotecas
+(`readelf -l -d`).
