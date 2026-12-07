@@ -1353,6 +1353,60 @@ pub fn prepare_rename(ctx: &Ctx, ti: usize) -> Result<(Loc, Json), RenameError> 
     Ok((loc, doc.tok_range(ti)))
 }
 
+/// When token `j` is a field written in the short form of a struct literal (`Name { .., x, .. }`), the
+/// declaration of that struct.
+fn shorthand_struct(ctx: &Ctx, j: usize) -> Option<Loc> {
+    let t = &ctx.doc(0).toks;
+    if j == 0 || j + 1 >= t.len() || !(is_sym(&t[j + 1], ",") || is_sym(&t[j + 1], "}")) {
+        return None;
+    }
+    if !(is_sym(&t[j - 1], "{") || is_sym(&t[j - 1], ",")) {
+        return None;
+    }
+    // walk back to the bracket that encloses the token
+    let mut depth = 0usize;
+    let mut k = j;
+    let open = loop {
+        if k == 0 {
+            return None;
+        }
+        k -= 1;
+        if is_sym(&t[k], ")") || is_sym(&t[k], "]") || is_sym(&t[k], "}") {
+            depth += 1;
+        } else if is_sym(&t[k], "(") || is_sym(&t[k], "[") || is_sym(&t[k], "{") {
+            if depth == 0 {
+                break k;
+            }
+            depth -= 1;
+        }
+    };
+    if !is_sym(&t[open], "{") || open == 0 {
+        return None;
+    }
+    // the name before the brace, skipping type arguments, must be a struct
+    let mut name = open - 1;
+    if is_sym(&t[name], ">") || is_sym(&t[name], ">>") {
+        let mut angles = 0i32;
+        loop {
+            if is_sym(&t[name], ">") {
+                angles += 1;
+            } else if is_sym(&t[name], ">>") {
+                angles += 2;
+            } else if is_sym(&t[name], "<") {
+                angles -= 1;
+            }
+            if name == 0 {
+                return None;
+            }
+            name -= 1;
+            if angles <= 0 {
+                break;
+            }
+        }
+    }
+    resolve(ctx, 0, name).filter(|l| kind_of(ctx, l) == 2)
+}
+
 pub fn rename(server: &Server, uri: &str, ti: usize, new_name: &str) -> Result<Json, RenameError> {
     let ctx = server.ctx(uri).ok_or(RenameError::Msg("unknown document".into()))?;
     if !valid_ident(new_name) {
@@ -1390,10 +1444,38 @@ pub fn rename(server: &Server, uri: &str, ti: usize, new_name: &str) -> Result<J
             return Err(RenameError::Msg(format!("'{}' would hide the item with that name", new_name)));
         }
     }
+    let local = decl_at(ctx.doc(loc.doc), loc.tok).is_some();
+    // a field is also named by every `Name { field }` of its struct, where the token resolves to the variable
+    let mut flat = vec![];
+    all_syms(&ctx.doc(loc.doc).syms, &mut flat);
+    let owner = flat.iter().find(|x| x.kind == SymKind::Struct && x.children.iter().any(|f| f.name_tok == loc.tok)).map(|x| x.name_tok);
+    let mut field_uses = vec![];
+    if let Some(owner) = owner {
+        for u in server.docs.keys() {
+            let Some(c2) = server.ctx(u) else { continue };
+            for (j, tk) in c2.doc(0).toks.iter().enumerate() {
+                let same = id_name(tk) == Some(old.as_str())
+                    && shorthand_struct(&c2, j).is_some_and(|l| l.tok == owner && c2.docs[l.doc].uri == turi);
+                if same {
+                    field_uses.push((u.clone(), j));
+                }
+            }
+        }
+    }
+    refs.retain(|(u, j, _)| !field_uses.iter().any(|(x, k)| x == u && k == j));
+    refs.extend(field_uses.iter().map(|(u, j)| (u.clone(), *j, true)));
     let mut by_uri: Vec<(String, Vec<Json>)> = vec![];
     for (u, j, _) in &refs {
         let c2 = server.ctx(u).unwrap();
-        let edit = obj(vec![("range", c2.doc(0).tok_range(*j)), ("newText", s(new_name))]);
+        // `Point { x }` names both the field and the variable: only the renamed one changes
+        let text = if field_uses.iter().any(|(x, k)| x == u && k == j) {
+            format!("{}: {}", new_name, old)
+        } else if local && shorthand_struct(&c2, *j).is_some() {
+            format!("{}: {}", old, new_name)
+        } else {
+            new_name.to_string()
+        };
+        let edit = obj(vec![("range", c2.doc(0).tok_range(*j)), ("newText", s(text))]);
         match by_uri.iter_mut().find(|(x, _)| x == u) {
             Some((_, v)) => v.push(edit),
             None => by_uri.push((u.clone(), vec![edit])),
