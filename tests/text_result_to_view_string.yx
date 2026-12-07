@@ -1,4 +1,10 @@
-// A Text call result or array element lent to a `view String` parameter (friction 60)
+// Text expressions lent to a `view String` parameter (friction 60).
+struct Pattern { value: Text }
+
+impl Pattern {
+  fn get(view self) -> Text { return self.value }
+}
+
 fn pat() -> Text { return "aa" }
 fn is(p: view String, t: view String) -> Bool { return p.eq(t) }
 fn main() {
@@ -6,4 +12,13 @@ fn main() {
   let a = ["x", "y"]
   print(is(a[0], "x"))
   let t = "abc"
+  print(is(t, "abc"))
+  let record = Pattern { value: t }
+  print(is(record.value, "abc"))
+  print(is(record.get(), "abc"))
+  let pair = (t, 42)
+  print(is(pair.0, "abc"))
+  var list = List<Text>.new()
+  list.push(t)
+  print(is(list.at(0), "abc"))
 }

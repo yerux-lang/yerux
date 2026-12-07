@@ -55,6 +55,14 @@ and checked for `-1` before borrowing `vals.at(i)`. Now
 The map keeps the value. `Option<view V>` itself is not expressible, so the
 borrow stays inside the callback. Test: `std_map_with`.
 
+### 284. Fixed: The root specification omitted Text expressions accepted by `view String`
+
+`fn pat() -> Text { return "aa" }` can supply `pat()` directly to a `view String`
+parameter. The root specification listed only literals and variables, although
+the compiler and the borrow rules in [docs/SPEC.md](SPEC.md#33-temporaries-and-place-borrows)
+already covered call results and other expressions. Both specifications now describe
+the supported forms. Regression test: `tests/text_result_to_view_string.yx`.
+
 ## Open
 
 ### Selfhosted clone derivation fails on generic fields

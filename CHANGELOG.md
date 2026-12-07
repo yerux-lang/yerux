@@ -12,6 +12,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - Diagnostics from five new programs in `examples/real` (frictions 274-278 in `docs/FRICTION.md`): the help names
   the std or module function behind a missing method, `.get()` for a boxed `dyn`, `name: move name` in struct
   literals, and what to write instead of `for (a, b)` or `for k in map`.
+- Clarified the Stable guarantees for `Text` arguments to `view String`, structural
+  equality for fieldless non-generic enums, and struct field visibility (frictions 60, 54 and 70).
 - Project-aware module resolution now applies to `check` and LSP files even when `yerux.toml` has no dependencies.
 - Self-import diagnostics explain when a test file's name resolves to itself and suggest renaming the file.
 - `std.io` now names common network errno values, including `EADDRINUSE`, instead of reporting `Unknown error`.
@@ -50,7 +52,7 @@ Additions on top of 1.0.0; nothing that was Stable changed.
 
 First stable release. The Rust compiler is the official implementation; the self-hosted compiler stays experimental.
 
-- Froze the language and standard-library surface: every entry in `docs/COMPATIBILITY.md` is Stable except `std.process` (Experimental).
+- Froze the language and standard-library surface: the Stable entries in `docs/COMPATIBILITY.md` define the compatibility guarantee.
 - Freeze decisions: `Text` stays accepted where `view String` is expected, structural `==` works on fieldless enums, and struct fields have no `pub` in 1.0.
 - Hardened the checker, loader and lock analysis (rounds 14-20), with Rust and self-host kept in parity.
 - Added `Int` checked and saturating arithmetic, fixed `std.json`, `std.csv`, `std.toml`, `std.args` edge cases, and clearer thread panic and spawn errors.

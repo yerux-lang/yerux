@@ -187,7 +187,10 @@ let line = "{name} has {names.len()} friends"                        // a String
 - Implementation: the lexer rewrites `"a {x} b"` into nested calls of two library functions (`std__fmt_lit`, `std__fmt_val`), so the checker and both backends need nothing special. `print("..{x}..")` prints the temporary String and frees it; in general `print` accepts a String temporary (`print(s.trim())`).
 - **Raw strings**: `r"C:\dir\new"` and `r#"{"id": 7, "tag": "a"}"#` take their text verbatim: no escapes, no `{expr}` interpolation, no doubled braces. Add `#`s (`r##"..."##`) so the text may contain `"` or `"#`; the literal ends at a quote followed by as many `#` as it opened with. It is a `Text`, must fit on one line, and an unterminated one is an error (`e1413`). A name `r` followed by anything else is still an ordinary identifier.
 - `x.to_string()` is `x.show()`. `a + b` on a String variable `a` gives a new String (`b`: a String variable or a Text); for longer chains use interpolation.
-- **Text where a `view String` is expected.** A Text literal or Text variable passed to a `view String` parameter (library methods such as `s.starts_with("ab")`, or your own functions) is copied into a hidden String for that statement and freed with the enclosing scope.
+- **Text where a `view String` is expected.** A `view String` parameter also accepts a `Text`
+  literal, variable, field of a variable, array or list element, or function or method result.
+  The call borrows a hidden `String` copy. Bind the result to a local first to lend one of its
+  fields. See [the borrow rules](docs/SPEC.md#33-temporaries-and-place-borrows).
 
 ## Standard collections (written in Yerux: `src/prelude_*.yx`)
 The library is ordinary Yerux code over generics and traits, compiled only when used, so both backends get it for free. Generic `impl` blocks (`impl<T: Show> Show for List<T>`, `impl<K: Hash + Equal, V> Map<K, V>`) are used by the library, which gives `List<T>`/`Map`/`Set` real methods, and `Map<String, Int>.new()` calls a function of an instantiated generic type; user types may use them too (see Generics).
