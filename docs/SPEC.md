@@ -499,8 +499,9 @@ is valid). `return x` moves `x` out implicitly. A `let` binding cannot be modifi
 - **`Text` for `view String`.** A `view String` parameter, of the library or of your own functions, accepts a `Text`:
   a literal, a variable, a field or tuple field of a variable, an array or list element, a function or method result
   (`tests/text_result_to_view_string.yx`). The call borrows a hidden `String` copy. A field of a call result
-  (`make().name`, `pair().0`) is not accepted: bind it with `let` first. An owned `String` position converts literals
-  only, also inside a tuple whose type is expected (`let h: (String, Int) = ("a", 1)`;
+  (`make().name`, `pair().0`) is not accepted: bind it with `let` first
+  (`tests/e2203_view_string_result_field.yx`). When an owned `String` is expected, only literals convert
+  automatically, including when a tuple type specifies a `String` element (`let h: (String, Int) = ("a", 1)`;
   `tests/tuple_text_literal.yx`, `tests/e2202_tuple_text_variable.yx`).
 - **Place borrows.** `l.at(i)` is a place that borrows an element. It can be used as a receiver
   (`l.at(i).len()`), as a `view`/`mut` argument, or in `print`. It cannot be moved out, stored, or

@@ -1,6 +1,6 @@
 # Yerux 1.0 compatibility freeze
 
-This policy defines the 1.0 compatibility surface. The current compiler is 0.9.0-rc1.
+This policy defines the compatibility surface that applies from Yerux 1.0 onward.
 The language itself is specified in [SPEC.md](SPEC.md). The stdlib reference is
 [STDLIB.md](STDLIB.md) with the per-area references [STDLIB_IO.md](STDLIB_IO.md),
 [STDLIB_SYSTEM.md](STDLIB_SYSTEM.md), [STDLIB_PROCESS.md](STDLIB_PROCESS.md),
@@ -22,7 +22,9 @@ Evidence for each claim is the test named in place (tests/ is the regression sui
 A feature not mentioned in this document is **Experimental** by default.
 
 A Stable-candidate row ends with **Pending:** and what it lacks. It is promoted when its cited tests pass, its
-documents agree with the compiler and no open friction contradicts it.
+documents agree with the compiler and no open friction contradicts it. No entries currently await promotion.
+The Experimental entries in sections 2, 3 and 9 remain outside the freeze. Their tests cover current
+behaviour while the API, grammar, output format or backend support is still subject to change.
 
 ## 2. Language
 
@@ -30,14 +32,17 @@ documents agree with the compiler and no open friction contradicts it.
 |---|---|---|
 | Core source syntax: UTF-8, comments, ordinary literals, operators, declarations and control flow for Stable features (SPEC 1) | Stable | tests/spec_01_literals.yx, tests/spec_04_ownership.yx, tests/spec_conformance.sh |
 | Primitive types, copy/owned types, composite types, structs, enums (SPEC 2.1-2.4) | Stable | tests/spec_01_literals.yx, tests/spec_04_ownership.yx |
+| Structural `==` and `!=` on non-generic fieldless enums (SPEC 2.5) | Stable | Decision 14 (friction 54). tests/enum_equal_fieldless.yx, tests/e2055_enum_payload_equal.yx, tests/e2056_enum_ordered.yx |
 | Generics and traits (SPEC 2.5), `dyn Trait` | Stable | tests/mod_ok/generic_impls, tests/mod_ok/dyn, tests/assoc_generic_functions.yx, tests/generic_explicit_args.yx |
 | Range integers `Int<lo..hi>` (SPEC 2.6) | Stable | tests/spec_02_range_int.yx; range fixtures `tests/range_*.yx` |
 | `Option`, `Result`, `?`, `defer`, `context` (SPEC 2.7, 4) | Stable | tests/spec_05_result_defer.yx, tests/spec_06_context.yx |
 | Function values and closures (SPEC 2.8) | Stable | tests/spec_03_closures.yx; closure fixtures `tests/e70*.yx` |
 | Ownership, moves and borrows (SPEC 3) | Stable | tests/spec_04_ownership.yx; error fixtures `tests/own_*.yx` |
+| Passing `Text` to `view String` (SPEC 3.3) | Stable | Decision 13 (friction 60). tests/text_result_to_view_string.yx, tests/e2203_view_string_result_field.yx |
 | User-defined destructors (`impl Drop`, SPEC 3.8) | Stable | tests/drop_generic_single_owner.yx, tests/e1967_drop_generic_copy_bound.yx, tests/drop_panic.yx, tests/drop_worker.yx, tests/drop_disjoint_impls.yx, tests/e2050_drop_overlap_generic_concrete.yx. Overlapping impls are rejected ([DROP.md](DROP.md#overlapping-implementations)) |
 | Panics and exit code 101 (SPEC 4.4) | Stable | tests/spec_02_range_int.yx (`.code` 101) |
 | Modules, `import`, `pub`, packages (SPEC 6, PACKAGES.md) | Stable | tests/mod_ok, tests/mod_err, tests/packages.sh |
+| Struct field visibility follows the struct declaration (SPEC 6.2) | Stable | Decision 15 (friction 70). tests/mod_ok/alias_rules, tests/e2070_pub_struct_field.yx |
 | Concurrency: `scope`, `spawn move`, `JoinHandle`, `Shared`, `Locked`, `Atomic`, channels, pools (SPEC 5) | Experimental | tests/conc_*.yx, tests/concurrency*.yx |
 | Raw runtime intrinsics `__thread_*`, `__atomic_*`, `__futex_*` (need `unsafe` outside the standard library) | Internal | SPEC 5.6, tests/e2170_intrinsic_outside_unsafe.yx |
 | FFI: `extern "C"`, `link`, variadic calls, `Ptr<T>` (SPEC 7) | Experimental | tests/ffi_*.yx, tests/ptr_construct.yx, tests/ptr_rw.yx |
@@ -52,7 +57,7 @@ positive coverage and use an `e*.yx` fixture for its documented rejection cases.
 ## 3. Standard library
 
 The stdlib has two parts: **prelude** methods (available without import, from `src/prelude*.yx`) and
-**`std.*` modules** (30 files in `src/std/`, imported with `import std.<name>`).
+**`std.*` modules** (31 files in `src/std/`, imported with `import std.<name>`).
 Stable entries freeze public names, signatures and documented behavior for the tested APIs.
 
 ### 3.1 Prelude
@@ -218,17 +223,18 @@ govern whether each affected feature is frozen.
     **Resolved:** 20 000 000 steps is final for 1.0 (what the compiler enforces); COMPTIME.md now says so and
     no longer mentions an unimplemented `--comptime-steps` flag. Test: e53_comptime_budget golden
     (message contains `20000000`).
-13. **`Text` for a `view String` parameter.** *Resolved.* A `Text` value stays accepted where a `view String`
-    is expected: the call borrows a hidden `String` copy. The accepted forms and the one exception (a field of
-    a call result) are in [SPEC.md](SPEC.md#33-temporaries-and-place-borrows). Test:
-    `tests/text_result_to_view_string.yx`.
-14. **`==` on fieldless enums.** *Resolved.* `==` and `!=` compare the variants of a non-generic enum whose
+13. **`Text` for a `view String` parameter (friction 60).** *Stable.* A `Text` value stays accepted where a `view String`
+    is expected. The call borrows a hidden `String` copy. Bind a call result to a local before passing one of
+    its fields. See [SPEC.md](SPEC.md#33-temporaries-and-place-borrows). Tests:
+    `tests/text_result_to_view_string.yx` and `tests/e2203_view_string_result_field.yx`.
+14. **`==` on fieldless enums (friction 54).** *Stable.* `==` and `!=` compare the variants of a non-generic enum whose
     variants carry no data, without `impl Equal`. Every other enum needs `impl Equal`, and ordering always
     needs `impl Ordered`. Tests: `tests/enum_equal_fieldless.yx`, `tests/e2055_enum_payload_equal.yx`,
     `tests/e2056_enum_ordered.yx`.
-15. **No `pub` on struct fields in 1.0.** *Resolved.* The fields of a `pub struct` are public and `pub` on a
-    field is an error. Accepting the keyword later is compatible as long as existing programs keep their
-    meaning. Test: `tests/e2070_pub_struct_field.yx`.
+15. **Struct fields in 1.0 (friction 70).** *Stable.* Fields inherit the visibility of the struct.
+    The compiler rejects a field-level `pub` with "a struct field takes no `pub`"
+    (`tests/e2070_pub_struct_field.yx`). `tests/mod_ok/alias_rules` exercises field access from another module.
+    Accepting the keyword later is compatible as long as existing programs keep their meaning.
 
 ## 8. Relation to the roadmap
 
@@ -269,7 +275,7 @@ Experimental.
 | Compile-time `comptime` expressions and statements (Comptime) | Stable | tests/comptime_basic.yx, tests/e966_comptime_string.yx, tests/e1027_comptime_array_oob.yx; step budget 20 million (see section 10) |
 | `Arena<T>` library type, `ArenaRef` tickets and epochs (Arenas) | Experimental | tests/arena_basic.yx, tests/arena_stale.yx |
 | Imports with `as`, `<root>` lookup (Modules) | Stable | tests/mod_ok/shadow_module, tests/modules.sh, tests/mod_ok/alias_rules, tests/mod_err/alias_clash_const, tests/packages.sh |
-| `std.io` and the system modules, `std.process`, `std.fs` (Standard I/O, Standard-library modules) | Stable for `std.io`/`std.fs`, Experimental for `std.process` | tests/io_*.yx (15 files), tests/std_fs_metadata.yx, tests/process_*.yx; the root list of modules is shorter than STDLIB.md (section 10) |
+| `std.io` and the system modules, `std.process`, `std.fs` (Standard I/O, Standard-library modules) | Stable for `std.io`/`std.fs`, Experimental for `std.process` | tests/io_*.yx (15 files), tests/std_fs_metadata.yx, tests/process_*.yx; see the module index in [STDLIB.md](STDLIB.md) |
 | Thread API: `scope`, `spawn move`, `JoinHandle`, `Shared`, `Locked`, `Atomic`, `parallel for` (Threads) | Experimental | tests/conc_*.yx, tests/concurrency*.yx, tests/e729-e745 |
 | FFI, `link`, `extern "C"`, variadics, `Ptr<T>` (C declarations) | Experimental | tests/ffi_*.yx, tests/ptr_construct.yx, tests/ptr_rw.yx, tests/e40-e53 |
 | Panic exit code 101 and messages (Panic) | Stable | tests/panic_list_slice_past_end.yx and the `panic_*` series |
