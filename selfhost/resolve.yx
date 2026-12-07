@@ -56,8 +56,15 @@ fn mangle(owner: view String, name: view String) -> String {
 fn issue(resolver: mut Resolver, module_id: Int, message: view String) {
   let owner = String.from(resolver.modules.at(module_id).owner)
   let row = "error:{owner}:{message}"
-  if resolver.link { io.eprintln(row) }
-  else { print(row) }
+  if resolver.link {
+    // linking for a build: the wording of the Rust compiler (the comparison rows above stay as they are)
+    let parts = message.split(":")
+    if parts.len() == 4 && parts.at(0) == "unknown-item" {
+      io.eprintln("error: module '{parts.at(2)}' has no item called '{parts.at(3)}'")
+    } else if parts.len() == 4 && parts.at(0) == "private-item" {
+      io.eprintln("error: '{parts.at(3)}' is private in module '{parts.at(2)}'")
+    } else { io.eprintln(row) }
+  } else { print(row) }
   resolver.errors = resolver.errors + 1
 }
 
