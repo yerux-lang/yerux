@@ -693,3 +693,55 @@ compile-time rejection of `std.io` and threads on `--target windows` and
 `--target aarch64` (e.g. `tools/copy.yx` rejecting `std__io__fill`). Updated to
 match v1.1.0 and replaced the obsolete Windows rejection with the current
 `examples/23_directory_inventory.yx` (`std__fs__symlink`) diagnostic.
+
+
+## Stdlib audit (kiro-1)
+
+### 287. Open: `unicode.is_letter` omits the main CJK Unified Ideographs block
+
+```yx
+import std.unicode
+fn main() { print(unicode.is_letter('界')) }  // prints: false
+```
+
+`is_letter` covers Latin, Greek, Cyrillic, Indic scripts, Hangul syllables (U+AC00–U+D7A3), and Extension B
+(U+20000–U+2FA1D) but misses the main CJK block (U+4E00–U+9FFF, codepoints 19968–40959). The function is
+documented as "curated ranges, not a full Unicode database" so this is expected scope, but the gap is not
+called out in the docs. `docs/UNICODE.md` now notes the gap and the workaround. Test: `tests/std_unicode.yx`.
+
+### 288. Open: importing an unused stdlib module with `import std.fs` pulls in `std.sort` and can produce a
+misleading borrow-conflict error pointing at `sort.yx:303`
+
+```yx
+import std.fs
+import std.io
+import std.net
+
+struct Store { items: List<Int> }
+fn dispatch(store: mut Store, body: view String) -> (Int, String) { ... }
+fn handle(peer: view net.TcpStream, store: mut Store) { ... }
+fn main() { ... }
+```
+
+Compiling the above with `import std.fs` active (even though none of its APIs are called) produces:
+```
+error: 'store' appears twice in the same call and one use modifies or moves it
+   --> <std>/sort.yx:303:28
+```
+Removing the unused `import std.fs` makes the error disappear. The root cause is that the error checker
+reports the conflict using the location of the closure in `sort.upper_bound` (which `std.fs.read_dir` uses),
+not the location in user code. Workaround: remove unused `import std.fs`. Discovered while writing
+`examples/real/http_api.yx`.
+
+### 289. Open: `std.path.relative` not documented in `docs/STDLIB.md`
+
+`path.relative(from, to) -> Result<String, String>` exists in `src/std/path.yx` and is tested in
+`tests/std_path_complete.yx` but was missing from the `std.path` section of `docs/STDLIB.md`. Fixed in this
+audit: the function is now listed with its behaviour note (both paths must be absolute or both relative).
+
+### 290. Open: no tests for `std.hex`, `std.fmt`, or `std.path` core functions
+
+The modules had no dedicated test files. Added: `tests/std_hex.yx`, `tests/std_fmt.yx`, `tests/std_path.yx`
+(covering `encode/decode`, all formatting helpers, all path predicates and transformations). Panic-boundary
+tests added: `tests/std_fmt_panic_base.yx`, `tests/std_fmt_panic_fixed.yx`,
+`tests/std_math_panic_clamp.yx`, `tests/std_math_panic_isqrt.yx`, `tests/std_rand_panic_range.yx`.

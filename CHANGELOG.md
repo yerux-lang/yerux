@@ -75,6 +75,11 @@ First stable release. The Rust compiler is the official implementation; the self
 - Added cross-built Linux x86-64 and AArch64 release archives, checksum verification and explicit
   prerelease installation.
 
+## Unreleased
+
+- Tests: added `std_hex.yx`, `std_fmt.yx`, `std_path.yx`, `std_unicode.yx` covering previously untested stdlib modules; added panic-boundary tests `std_fmt_panic_base`, `std_fmt_panic_fixed`, `std_math_panic_clamp`, `std_math_panic_isqrt`, `std_rand_panic_range`.
+- Docs: `std.path.relative` added to `docs/STDLIB.md`; `docs/UNICODE.md` documents the CJK `is_letter` gap and workaround; `docs/FRICTION.md` records unused-import false borrow error and CJK gap.
+
 ## 0.5.0
 
 ### Language

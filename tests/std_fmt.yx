@@ -1,0 +1,78 @@
+// std.fmt: number and text formatting helpers.
+import std.fmt
+
+fn main() {
+  // format_int basics
+  print(fmt.format_int(0, 10))
+  print(fmt.format_int(255, 16))
+  print(fmt.format_int(-255, 16))
+  print(fmt.format_int(255, 2))
+  print(fmt.format_int(255, 8))
+  print(fmt.format_int(-9223372036854775808, 10))  // Int.min
+
+  // convenience wrappers
+  print(fmt.hex(255))
+  print(fmt.hex(-1))
+  print(fmt.bin(10))
+  print(fmt.oct(8))
+
+  // format_int_upper
+  print(fmt.format_int_upper(255, 16))
+  print(fmt.format_int_upper(0, 16))
+
+  // format_bits: unsigned representation of negative numbers
+  print(fmt.format_bits(-1, 16))
+  print(fmt.format_bits(0, 16))
+  print(fmt.format_bits(255, 16))
+
+  // pad_left / pad_right / center
+  print(fmt.pad_left("7", 3, '0'))
+  print(fmt.pad_left("hello", 3, ' '))  // no-op: already wider
+  print(fmt.pad_right("hi", 5, '.'))
+  print(fmt.center("x", 5, '-'))
+
+  // zero_pad
+  print(fmt.zero_pad(5, 4))
+  print(fmt.zero_pad(-5, 4))
+  print(fmt.zero_pad(99999, 4))  // wider than width
+
+  // hex_padded
+  print(fmt.hex_padded(255, 4))
+  print(fmt.hex_padded(0, 4))
+
+  // format_int_precision
+  print(fmt.format_int_precision(0, 10, 0))
+  print(fmt.format_int_precision(0, 10, 3))
+  print(fmt.format_int_precision(42, 10, 5))
+  print(fmt.format_int_precision(-7, 10, 3))
+
+  // format_int_width
+  print(fmt.format_int_width(42, 10, 6, ' ', false))
+  print(fmt.format_int_width(42, 10, 6, ' ', true))
+
+  // group
+  print(fmt.group(0, ","))
+  print(fmt.group(1234567, ","))
+  print(fmt.group(-1234567, ","))
+  print(fmt.group(1000, ","))
+
+  // fixed
+  print(fmt.fixed(3.14159, 2))
+  print(fmt.fixed(0.0, 0))
+  print(fmt.fixed(-1.5, 1))
+  print(fmt.fixed(1000.0, 3))
+  print(fmt.fixed(0.1 + 0.2, 1))
+
+  // percent
+  print(fmt.percent(0.5, 1))
+  print(fmt.percent(0.0, 0))
+  print(fmt.percent(1.0, 0))
+
+  // bytes_human
+  print(fmt.bytes_human(0))
+  print(fmt.bytes_human(1023))
+  print(fmt.bytes_human(1024))
+  print(fmt.bytes_human(1536))
+  print(fmt.bytes_human(1048576))
+  print(fmt.bytes_human(1073741824))
+}

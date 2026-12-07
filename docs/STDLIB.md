@@ -853,7 +853,7 @@ fn main() {
 File system (`read_dir`, `create_dir_all`, `remove_dir_all`, `metadata`, `copy`, `rename`, file handles, `read_bytes`/`write_bytes`, `Reader`/`Writer`, links: [STDLIB_SYSTEM.md](STDLIB_SYSTEM.md), ...) and process environment (`args`, `arg`, `get`, `require`, `vars`, `current_dir`, `set_current_dir`, ...), every failure an `io.IoError`: see [STDLIB_IO.md](STDLIB_IO.md#stdfs-the-file-system).
 
 ### `std.path`
-Textual paths with `/` as the separator (nothing touches the file system). `join(a, b)` (an absolute `b` replaces `a`) · `parent(p)` (`a/b/c.txt` -> `a/b`, `/c` -> `/`, `c` -> empty) · `file_name(p)` · `stem(p)` · `extension(p)` (without dot; a leading dot is not an extension) · `with_extension(p, ext)` · `is_absolute(p)` · `components(p)` · `normalize(p)` (`.`/`..`/repeated slashes; empty result is `.`).
+Textual paths with `/` as the separator (nothing touches the file system). `join(a, b)` (an absolute `b` replaces `a`) · `parent(p)` (`a/b/c.txt` -> `a/b`, `/c` -> `/`, `c` -> empty) · `file_name(p)` · `stem(p)` · `extension(p)` (without dot; a leading dot is not an extension) · `with_extension(p, ext)` · `is_absolute(p)` · `components(p)` · `normalize(p)` (`.`/`..`/repeated slashes; empty result is `.`) · `relative(from, to) -> Result<String, String>` (compute a relative path from `from` to `to`; both must be absolute or both relative, otherwise an error).
 
 ### `std.regex`, `std.csv`, and `std.toml`
 `std.regex` provides bounded matching and substitution with groups, alternation `a|b` and quantified groups; an invalid
