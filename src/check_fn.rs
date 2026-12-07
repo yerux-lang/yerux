@@ -999,10 +999,13 @@ impl<'a> Checker<'a> {
         }
         if ret_ty != Ty::Unit && ret_ty != Ty::Err && !always_returns(&body) {
             let n = self.tn(ret_ty);
-            self.err(diag(
-                format!("this closure must return a {} on every path", n),
-                pos,
-            ));
+            self.err(
+                diag(
+                    format!("this closure must return {} {} on every path", article(&n), n),
+                    pos,
+                )
+                .note("help: add a `return` on every path, so every branch produces a value"),
+            );
         }
         self.scopes = saved_scopes;
         self.st = saved_st;

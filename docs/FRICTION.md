@@ -556,7 +556,9 @@ mentions `==`. A beginner who wrote an assignment where a comparison belongs
 is told to add a brace, which sends them looking in the wrong place. Test
 `e2019_assign_in_if`.
 
-### A missing return says "a Int" and gives no next step
+## Fixed
+
+### Fixed: a missing return said "a Int" and gave no next step
 
 ```yx
 fn double(n: Int) -> Int {
@@ -564,17 +566,17 @@ fn double(n: Int) -> Int {
 }
 ```
 
-`error: function 'double' must return a Int on every path` has a grammar slip
-and no help line. It is understandable, but the wording should be "an Int" and
-the help could say to add a `return` on every path. Test `e2004_missing_return`.
+The message is now `error: function 'double' must return an Int on every path`,
+with the article chosen from the type name, and it carries
+`help: add a 'return' on every path, so every branch produces a value`. Test
+`e2004_missing_return`.
 
-### A value returned from a function without `->` has no hint
+### Fixed: a value returned from a function without `->` had no hint
 
 ```yx
 fn log() { return 1 }
 ```
 
-`error: this function returns no value` points at the `1` but does not say that
-`log` has no declared return type or that the fix is `-> Int` (or removing the
-value). A beginner may read the message as a statement rather than a fix. Test
-`e2012_return_from_void`.
+The error `this function returns no value` now names the function and gives
+both fixes: declare its result type with `-> Int` (the type of the returned
+value) or remove the value. Test `e2012_return_from_void`.

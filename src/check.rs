@@ -553,6 +553,8 @@ struct Checker<'a> {
     lazy_modes: HashMap<String, Vec<Mode>>,
     unknown_calls: std::cell::RefCell<HashSet<String>>,
     ret: Ty,
+    /// name of the function being checked (for diagnostics that point at its declaration)
+    cur_fn: Option<String>,
     worker_panics: bool,
     // generics
     ps: &'a mut Parser,
@@ -5045,7 +5047,21 @@ impl<'a> Checker<'a> {
                             self.ret = t;
                         }
                     } else if self.ret == Ty::Unit {
-                        self.err(diag("this function returns no value", e.pos));
+                        let tn = self.tn(t);
+                        let help = if self.closure_depth > 0 {
+                            format!(
+                                "help: this closure returns no value; remove the value, or declare its result type with `-> {tn}`"
+                            )
+                        } else if let Some(name) = self.cur_fn.clone() {
+                            format!(
+                                "help: '{name}' returns no value; remove the value, or declare its result type with `-> {tn}`"
+                            )
+                        } else {
+                            format!(
+                                "help: this function returns no value; remove the value, or declare its result type with `-> {tn}`"
+                            )
+                        };
+                        self.err(diag("this function returns no value", e.pos).note(help));
                     } else {
                         let r = self.ret;
                         let n0 = self.errs.len();
@@ -5065,7 +5081,13 @@ impl<'a> Checker<'a> {
                     self.ret_free = false;
                 } else if self.ret != Ty::Unit {
                     let n = self.tn(self.ret);
-                    self.err(diag(format!("this function must return a {}", n), pos));
+                    self.err(
+                        diag(
+                            format!("this function must return {} {}", article(&n), n),
+                            pos,
+                        )
+                        .note(format!("help: write `return <value>` here (the function returns {n})")),
+                    );
                 }
                 self.st.dead = true;
             }
@@ -6650,6 +6672,7 @@ impl<'a> Checker<'a> {
         self.ret = f.ret;
         self.unstable = unstable;
         self.alias.clear();
+        self.cur_fn = Some(f.name.clone());
         for p in f.params.iter_mut() {
             // a by-value integer parameter that the body never changes is immutable: flow facts may narrow it
             let mutable = match p.mode {
@@ -6667,12 +6690,21 @@ impl<'a> Checker<'a> {
         });
         self.block(&mut f.body);
         self.drop_self = None;
+        self.cur_fn = None;
         if f.ret != Ty::Unit && !always_returns(&f.body) {
             let n = self.tn(f.ret);
-            self.err(diag(
-                format!("function '{}' must return a {} on every path", f.name, n),
-                f.pos,
-            ));
+            self.err(
+                diag(
+                    format!(
+                        "function '{}' must return {} {} on every path",
+                        f.name,
+                        article(&n),
+                        n
+                    ),
+                    f.pos,
+                )
+                .note("help: add a `return` on every path, so every branch produces a value"),
+            );
         }
     }
 }
@@ -8848,6 +8880,7 @@ pub fn check_program(p: &mut Program, ps: &mut Parser) -> Result<Sigs, Vec<Diag>
         lazy_modes: HashMap::new(),
         unknown_calls: std::cell::RefCell::new(HashSet::new()),
         ret: Ty::Unit,
+        cur_fn: None,
         worker_panics: ps.uses_workers(),
         ps,
         in_generic: false,
