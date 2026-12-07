@@ -578,3 +578,35 @@ fn log() { return 1 }
 `log` has no declared return type or that the fix is `-> Int` (or removing the
 value). A beginner may read the message as a statement rather than a fix. Test
 `e2012_return_from_void`.
+
+## Round 26: differential fuzzing, Rust against self-host
+
+Seed 261000 (2400 cases) of `tools/fuzz/fuzz_selfhost.py` plus a `check` of every program in `tests/`,
+`examples/` and `selfhost/` with both compilers.
+
+268. **A temporary made for `==` or for a `view String` parameter was evaluated once per statement.** In the Rust
+     compiler `while next(n) == "a"` called `next` once, before the loop, and never ended; the right side of
+     `&&` / `||` and an `else if` condition ran their call even when they should not run; and a `Text` variable
+     lent to a `view String` in a `while` condition was copied once, so the loop never saw it change. *Fixed:* the
+     hidden variable belongs to the expression. Test: `tests/temp_in_condition.yx`.
+269. **Self-host lacked what the Rust compiler had just gained** (`==` on a `String` call result, `Text.eq` /
+     `Text.cmp`, which text constants need). *Fixed.* Tests: `tests/string_temp_compare.yx`, `tests/const_text.yx`.
+270. **Self-host accepted programs the Rust compiler rejects.** *Fixed:* integer literals used as `Float`
+     (`g(2)`, `a + 1`), owned values discarded by a statement, Bool columns of a tuple `match`, `link ""`,
+     `extern` parameter types, missing or extra trait methods, overlapping `Drop` and generic impls, `spawn`
+     outside `scope`, unknown types, oversized arrays and float literals, range bounds outside `Int`, `for mut`
+     over a `let`, `var x = list.at(i)`, nested patterns in `match move`, a misspelled receiver variable and a
+     missing `main` (these two printed `codegen: ..` messages).
+271. **Still accepted by self-host only** (pending): range flow ("may be outside `Int<a..b>`", `e760`-`e788`,
+     `e1978`) and range exhaustiveness (`e772`); `comptime` errors `E-K1`/`E-K3`/`E-K6` (`e50`, `e51`, `e54`,
+     `e966`, `e1027`, `e1028`); the same variable twice in one call (`e707`, `e736`); a second trait bound or a
+     forwarded bound (`e1972`, `e1973`); moves through closures and `dyn` (`e726`, `e1019`, and a `move` closure
+     capturing an already moved value); `.at(i) = v`, which has the same AST as `[i] = v` (`e1513`); `e1033`,
+     `e1514`, `e2059`, `e729`, `e738`, `e741`.
+272. **Still rejected by self-host only** (outside its subset): `Ptr` methods (`ptr_rw`, `ptr_null_read`,
+     `pe_ffi`), `Option` / `Result` combinators such as `and_then` (`option_result_methods`), the HTTP server
+     programs (`http_server_*`, `std_extra_server`, `std_http_util`) and `eq_left_call_non_string`.
+273. **Diagnostics that still differ** (both reject): `Char.x()` / `List.x()` unknown associated functions and
+     calls of unknown functions end in a `codegen:` message; a few parse errors name another expected token;
+     a late `import` prints the internal `error:@:late-import`.
+
