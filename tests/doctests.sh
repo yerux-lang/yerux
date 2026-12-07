@@ -50,7 +50,7 @@ FNR == 1 { inb = 0; pending = 0; last = 0; docn++; ddir = sprintf("%s/d%d", dir,
       last = n; next
     }
     if (line ~ /^```output[ ]*$/ && last > 0 && FNR <= lastend + 2) {
-      inb = 1; kind = "out"; f = sprintf("%s/%04d", dir, last); printf "" > (f ".out"); next
+      inb = 1; kind = "out"; f = sprintf("%s/%04d", ddir, last); printf "" > (f ".out"); next
     }
   } else {
     if (line ~ /^```[ ]*$/) { inb = 0; lastend = FNR; if (kind == "out") last = 0; if (fileblock) close(f); else { close(f ".yx"); close(f ".out") }; next }

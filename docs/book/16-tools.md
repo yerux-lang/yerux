@@ -5,7 +5,7 @@ Everything below is part of the one `yerux` binary.
 | Command | What it does |
 |---|---|
 | `yerux check file.yx` | type- and ownership-check, print every error, generate nothing |
-| `yerux build file.yx [-o out] [--debug\|--release] [--native] [--target linux\|aarch64\|windows]` | compile to an executable |
+| `yerux build file.yx [-o out] [--debug\|--release] [--dwarf] [--native] [--target linux\|aarch64\|windows]` | compile to an executable |
 | `yerux run file.yx [--native] [-- args]` | build to a temporary file and run it; what follows `--` is the program's command line |
 | `yerux c file.yx` / `yerux ir file.yx` | print the generated C / the optimised IR |
 | `yerux new NAME` / `yerux build` / `yerux run` / `yerux test` | project commands (chapter 13) |
@@ -28,10 +28,9 @@ disables native optimization; with the C backend it uses `-O0 -g` so C debuggers
 symbols. Choose only one profile. `--no-opt` remains available as a low-level alias for disabling native
 optimization.
 
-Native executables currently have no DWARF line tables or symbol sections, so
-`--debug` does not yet provide source-level gdb/lldb stepping or Yerux function
-names for native backtraces. The C backend's `--debug` profile does include C
-debug symbols and the generated `#line` source mappings.
+On Linux x86-64, `--native --dwarf` (and `--debug`, which also turns optimization off) emits DWARF line tables,
+frame unwinding and parameter/local information for `gdb`. `--target aarch64` and `--target windows` do not yet
+emit DWARF; the C backend's `--debug` profile includes C debug symbols and generated `#line` source mappings.
 
 ## Tests: `yerux test`
 
@@ -83,8 +82,8 @@ The extension in `editors/vscode/` adds the syntax highlighting and starts the s
 
 ```sh
 cd editors/vscode
-npm install && npm run package          # writes yerux-0.2.0.vsix
-code --install-extension yerux-0.2.0.vsix
+npm install && npm run package          # writes yerux-0.3.1.vsix
+code --install-extension yerux-0.3.1.vsix
 ```
 
 If `yerux` is not on the `PATH` VS Code sees, set `yerux.serverPath`. Full design and limits:

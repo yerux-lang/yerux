@@ -11,13 +11,14 @@ real program per area; the reference is [STDLIB.md](../STDLIB.md) (and `STDLIB_I
 | Numbers | `std.math`, `std.rand` |
 | Collections and iteration | `std.collections`, `std.sort`, `std.iter` |
 | Hashing and encodings | `std.hash`, `std.hex`, `std.base64` |
-| Structured text | `std.regex`, `std.csv`, `std.toml` |
-| Command line | `std.args`, `std.env` |
+| Structured text | `std.regex`, `std.csv`, `std.toml`, `std.json` |
+| Command line | `std.args`, `std.cli`, `std.env` |
 | Files, processes, time | `std.io`, `std.fs`, `std.path`, `std.process`, `std.time` |
 | Storage, compression, logging | `std.kv`, `std.compress`, `std.log` |
 | Unicode | `std.unicode` |
 | Threads | `std.sync` (chapter 15) |
-| Network | `std.net`, `std.http` |
+| Network | `std.net`, `std.http`, `std.http.server` |
+| Capabilities | `std.caps` |
 
 ## Text and formatting
 

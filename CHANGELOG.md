@@ -14,6 +14,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   literals, and what to write instead of `for (a, b)` or `for k in map`.
 - Clarified the Stable guarantees for `Text` arguments to `view String`, structural
   equality for fieldless non-generic enums, and struct field visibility (frictions 60, 54 and 70).
+- Docs/tests: fixed `tests/doctests.sh` so ```` ```output ```` blocks are actually compared against program stdout, and updated `docs/GUIDE.md` and `docs/book/` (`01`, `14`, `15`, `16`, `17`) to match v1.1.0 outputs, DWARF, and Windows/AArch64 target support (frictions 285-286).
+
 - Project-aware module resolution now applies to `check` and LSP files even when `yerux.toml` has no dependencies.
 - Self-import diagnostics explain when a test file's name resolves to itself and suggest renaming the file.
 - `std.io` now names common network errno values, including `EADDRINUSE`, instead of reporting `Unknown error`.

@@ -667,3 +667,29 @@ A command dispatcher is an `if`/`else if` chain (`examples/real/asmvm`). The dia
 Renaming the variable in `Line { number, words }` rewrote the field too ("missing field(s) in Line: number"),
 and renaming the field left the literal untouched. The edit is now `number: new` or `new: number`. Found by
 `tests/lsp_real.sh` on the new programs; test `renaming_a_local_keeps_the_field_of_a_struct_shorthand`.
+
+# Round 6: doc-test runner and guide/book audit
+
+## Fixed
+
+### 285. `tests/doctests.sh` skipped comparing ```` ```output ```` blocks
+
+`tests/doctests.sh` wrote each `.yx` snippet to a per-document subdirectory
+(`$tmp/d<n>/<id>.yx`) while writing the adjacent ```` ```output ```` block to
+`$tmp/<id>.out`. Because `[ -e "$b.out" ]` checked `$tmp/d<n>/<id>.out`, the
+runner never compared actual stdout against any ```` ```output ```` block and
+reported 129 passes without verifying output. Writing `.out` into `ddir`
+restores stdout verification across `docs/GUIDE.md`, `docs/STDLIB.md`, and
+`docs/book/*.md`.
+
+### 286. Stale cross-target, DWARF, and version claims in `GUIDE.md` and `docs/book`
+
+Running every snippet and CLI example on v1.1.0 showed that all `yx`/`yerux`
+blocks compile and match their outputs on both backends, while prose and shell
+examples in `docs/GUIDE.md` and `docs/book` (`01-getting-started.md`,
+`14-stdlib.md`, `15-concurrency.md`, `16-tools.md`, `17-windows-and-targets.md`)
+still stated `v1.0.0`/`0.9.0-rc1`, `yerux-0.2.0.vsix`, missing native DWARF, and
+compile-time rejection of `std.io` and threads on `--target windows` and
+`--target aarch64` (e.g. `tools/copy.yx` rejecting `std__io__fill`). Updated to
+match v1.1.0 and replaced the obsolete Windows rejection with the current
+`examples/23_directory_inventory.yx` (`std__fs__symlink`) diagnostic.
