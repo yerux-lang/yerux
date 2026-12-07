@@ -578,3 +578,53 @@ fn log() { return 1 }
 `log` has no declared return type or that the fix is `-> Int` (or removing the
 value). A beginner may read the message as a statement rather than a fix. Test
 `e2012_return_from_void`.
+
+## asmvm, elevator, libshelf, orderbook, buildplan (`examples/real/`)
+
+### 268. Fixed: a list or module function called as a method gave no way forward
+
+`l.any(f)`, `l.sort_by(f)` and `rng.range(0, 4)` (with `import std.rand`) only said there is no such
+method. The help now names the function: `iter.any(list, ..)`, `sort.stable_by(list, ..)`,
+`rand.range(value, ..)`. Tests `e2347_list_module_function`, `e2348_module_function_as_method`.
+
+### 269. Fixed: a `Box<dyn Trait>` passed where `dyn Trait` is borrowed did not mention `.get()`
+
+Test `e2349_boxed_dyn_argument`.
+
+### 270. Fixed: `for (a, b) in pairs` only said "expected a name"
+
+It now says a `for` loop takes one name and shows `p.0` / `p.1`. Test `e2350_for_tuple_pattern`.
+
+### 271. Fixed: `for k in map` did not say how to visit a map
+
+The help shows `m.keys.at(i)` (and `s.items.keys.at(i)` for a set). Test `e2351_loop_over_map`.
+
+### 272. Fixed: handing an owned variable to a field of the same name
+
+`Node { name }` suggested only `move name`, and `Node { move name }` then said "expected a name". Both now
+give `name: move name`. Tests `e2352_shorthand_owned_field`, `e2353_move_in_shorthand`.
+
+### 273. Open: two fields of one struct cannot be lent to the same call
+
+`fill(self.asks, self.trades)` reports "'self' appears twice in the same call" although the fields are
+disjoint. `examples/real/orderbook` returns the matches and books them afterwards.
+
+### 274. Open: an `Option` of an owned value cannot be moved out of a field
+
+There is no `Option.take()`, and `move` of a `mut` place is rejected, so `examples/real/libshelf` clones
+the borrower and then assigns `None`.
+
+### 275. Open: `std.cli` accepts a misspelled subcommand as a positional argument
+
+`tool frobnicate` parses with `ok(m)` true and an empty `subcommand(m)`. This follows the documented rule
+(the first positional that names a subcommand selects it), so each program rejects the word itself.
+
+### 276. Open: `match` has no string patterns
+
+A command dispatcher is an `if`/`else if` chain (`examples/real/asmvm`). The diagnostic already says so.
+
+### 277. Fixed: LSP rename broke the short form of struct literals
+
+Renaming the variable in `Line { number, words }` rewrote the field too ("missing field(s) in Line: number"),
+and renaming the field left the literal untouched. The edit is now `number: new` or `new: number`. Found by
+`tests/lsp_real.sh` on the new programs; test `renaming_a_local_keeps_the_field_of_a_struct_shorthand`.

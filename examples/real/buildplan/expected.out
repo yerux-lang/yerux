@@ -1,0 +1,29 @@
+---
+order: alloc log core style ui app tests
+wave 0: alloc(4) style(1)
+wave 1: log(2)
+wave 2: core(8)
+wave 3: ui(3)
+wave 4: app(5)
+wave 5: tests(6)
+serial 29, parallel 28
+critical: alloc > log > core > ui > app > tests
+app
+|- ui
+|  |- core
+|  |  |- log
+|  |  |  `- alloc
+|  |  `- alloc
+|  `- style
+`- core (see above)
+---
+error: cycle: a -> b -> c -> a
+---
+error: 'a' needs 'ghost', which does not exist
+---
+error: target 'a' is declared twice
+---
+error: line 1: the cost is not a number
+---
+error: line 1: expected 'name cost: deps'
+1 of 6 planned

@@ -30,6 +30,40 @@ pub struct Sig {
 }
 pub type Sigs = HashMap<String, Sig>;
 
+/// A list "method" that is really a function of std.iter or std.sort.
+fn list_function_note(m: &str) -> Option<String> {
+    if m == "iter" {
+        return Some("help: a list is looped with `for x in list`; adapters are functions of std.iter, e.g. `iter.map(list, f)`".to_string());
+    }
+    let (module, function) = match m {
+        "sort_by" => ("sort", "stable_by"),
+        _ => {
+            let found = |module: &str| {
+                crate::stdlib::source(module).is_some_and(|src| {
+                    src.lines().any(|line| {
+                        line.strip_prefix("pub fn ")
+                            .and_then(|rest| rest.strip_prefix(m))
+                            .is_some_and(|rest| {
+                                (rest.starts_with('<') || rest.starts_with('('))
+                                    && (rest.contains("l: view List<") || rest.contains("l: mut List<"))
+                            })
+                    })
+                })
+            };
+            if found("std.iter") {
+                ("iter", m)
+            } else if found("std.sort") {
+                ("sort", m)
+            } else {
+                return None;
+            }
+        }
+    };
+    Some(format!(
+        "help: `{function}` is a function of std.{module}: add `import std.{module}` and write `{module}.{function}(list, ..)`"
+    ))
+}
+
 struct VarInfo {
     name: String,
     ty: Ty,
@@ -706,6 +740,9 @@ impl<'a> Checker<'a> {
         };
         let (g, w) = (self.tn(got), self.tn(want));
         let mut d = diag(format!("expected {} but this is {}", w, g), pos);
+        if w.starts_with("dyn ") && g == format!("Box<{w}>") {
+            d = d.note("help: lend the value inside the box with `.get()`, e.g. `f(b.get())`");
+        }
         if is_num(got) && is_num(want) {
             d = self.num_mismatch_notes(d, got, want, pos);
         }
@@ -3275,8 +3312,12 @@ impl<'a> Checker<'a> {
             "clear" => (0, Ty::Unit, true),
             "swap" => (2, Ty::Unit, true),
             _ => {
-                self.err(diag(format!("{} has no method '{}'", self.tn(p.ty), m), pos)
-                    .note("methods: push(x), pop(), len(), get(i), at(i), set(i, x), clear(), swap(i, j), and the library methods (insert, remove, sort, ...)"));
+                let mut d = diag(format!("{} has no method '{}'", self.tn(p.ty), m), pos)
+                    .note("methods: push(x), pop(), len(), get(i), at(i), set(i, x), clear(), swap(i, j), and the library methods (insert, remove, sort, ...)");
+                if let Some(help) = list_function_note(m) {
+                    d = d.note(help);
+                }
+                self.err(d);
                 return Ty::Err;
             }
         };
@@ -6065,6 +6106,13 @@ impl<'a> Checker<'a> {
             );
         }
         let teach = |d: Diag| {
+            let d = if d.msg.starts_with("cannot loop over a value of type Map<") {
+                d.note("help: visit a map by entry number: `for i in 0..m.len() { let k = m.keys.at(i) .. m.vals.at(i) }`")
+            } else if d.msg.starts_with("cannot loop over a value of type Set<") {
+                d.note("help: visit a set by entry number: `for i in 0..s.len() { let x = s.items.keys.at(i) }`")
+            } else {
+                d
+            };
             d.note("you can loop over a range (`for i in 0..n`), a List (`for x in list`, `for mut x in list`, `for x in move list`) or the characters of a String (`for c in s.chars()`); a type with `fn next(mut self) -> Option<T>` is an iterator and works too")
         };
         // ── an iterator variable (a struct/enum with `next(mut self) -> Option<T>`): iterated in place ──
@@ -7432,6 +7480,23 @@ impl<'a> Checker<'a> {
     }
 
     /// Traits (by name) that declare a method called `m`.
+    /// `rng.range(a, b)` when `range` is a function of the module that declares the type of `rng`.
+    fn module_function_note(&self, rt: Ty, m: &str) -> Option<String> {
+        let name = match rt {
+            Ty::Struct(id) => &self.types.structs[id].name,
+            Ty::Enum(id) => &self.types.enums[id].name,
+            _ => return None,
+        };
+        let (module, _) = name.split('<').next()?.rsplit_once("__")?;
+        let sig = self.sigs.get(&format!("{module}__{m}"))?;
+        if sig.params.first()?.1 != rt {
+            return None;
+        }
+        let alias = module.rsplit("__").next()?;
+        Some(format!(
+            "help: `{m}` is a function of that module, not a method: write `{alias}.{m}(value, ..)`"
+        ))
+    }
     fn traits_with(&self, m: &str) -> Vec<String> {
         self.ps
             .traits
@@ -7632,6 +7697,8 @@ impl<'a> Checker<'a> {
                     } else {
                         "help: a map value is not changed in place: `let v = m.take(key)` (the key must exist), change `v`, then `m.insert(key, move v)`"
                     });
+                } else if let Some(help) = self.module_function_note(rt, &m) {
+                    d = d.note(help);
                 } else if let Some(t) = ts.first() {
                     d = d.note(format!(
                         "help: `{}` is a method of trait {}: write `impl {} for {} {{ .. }}`",
@@ -7901,7 +7968,16 @@ impl<'a> Checker<'a> {
                 Some(p) => p[k],
                 None => {
                     self.hint = fty;
-                    self.expr(fe)
+                    let before = self.errs.len();
+                    let t = self.expr(fe);
+                    if matches!(&fe.k, EK::Var(n, _) if n == fname) {
+                        for d in &mut self.errs[before..] {
+                            if d.msg.ends_with("and is not copied") {
+                                d.notes.push(format!("help: in a struct literal, hand it over with `{fname}: move {fname}`"));
+                            }
+                        }
+                    }
+                    t
                 }
             };
             match fty {
