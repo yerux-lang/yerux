@@ -17,6 +17,7 @@ struct Signature {
 }
 struct Function { node: Int, signature: Int, impl_params: Int }
 struct CloneImpl { owner: String, generics: Int }
+struct GenericImpl { owner: String, names: List<String>, methods: List<String> }
 struct DropImpl { owner: String, names: List<String>, copy: List<String>, ordered: List<String> }
 struct Frozen { binding: Int, place: String, exclusive: Bool, from_let: Bool, reading: Bool }
 pub struct Types {
@@ -64,6 +65,8 @@ pub struct Types {
   box_places: List<Bool>,
   slice_ok: Bool,
   scope_depth: Int,
+  // the patterns being checked belong to a `match move`
+  moving_match: Bool,
   messages: List<String>,
   // inside a `spawn` body: the captured bindings that are plain copies
   spawn_copies: List<Int>,
@@ -360,7 +363,10 @@ fn source_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> St
     let length = ast.fold_const(tree, size, 0)
     if length == "0" { issue_once(types, String.from("an array needs at least one element")) }
     if !array_holds(types, item) { issue_once(types, "an array cannot hold {type_terms.pretty(item)} values") }
-    if length.len() > 0 { return type_terms.bracket(item, length) }
+    if length.len() > 0 {
+      check_array_size(types, item, length)
+      return type_terms.bracket(item, length)
+    }
     // `[T; K]` with a `const K: Int` generic parameter: the length is the parameter's name until it is bound
     if tree.at(size).tag == "Var" && types.generics.contains(ast.name_at(tree, size, 0)) {
       return type_terms.bracket(item, ast.name_at(tree, size, 0))
@@ -401,6 +407,9 @@ fn source_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> St
       let unused = types.aliases.pop()
       return ty
     }
+    if !types.trusted && name != "Self" && name != "nothing" && !declared_name(tree, name) {
+      issue_once(types, "unknown type '{name}'")
+    }
   }
   if tree.at(index).tag == "FnType" {
     let ps = ast.child(tree, index, 0)
@@ -426,6 +435,65 @@ fn source_types(types: mut Types, tree: view List<ast.AstNode>, list: Int) -> Li
     i = tree.at(i).end
   }
   return move args
+}
+
+// a type parameter or a trait of that name (shapes and aliases are looked up before this)
+fn declared_name(tree: view List<ast.AstNode>, name: view String) -> Bool {
+  for node in 0..tree.len() {
+    if (tree.at(node).tag == "Generic" || tree.at(node).tag == "ConstParam" || tree.at(node).tag == "Trait") &&
+        ast.name_at(tree, node, 0).eq(name) { return true }
+  }
+  return false
+}
+
+// an array lives on the stack: at most 1 MiB (elements of other types count as one word)
+fn check_array_size(types: mut Types, item: view String, length: view String) {
+  var count = 0
+  let parsed = length.parse_int(count)
+  if length.len() >= 19 || (parsed && count >= 1152921504606846976) {
+    issue_once(types, "this array is too large: {length} elements take more than 1048576 bytes")
+    return
+  }
+  var width = 8
+  if item == "Bool" { width = 1 }
+  else if item == "String" || type_terms.base(item) == "List" { width = 24 }
+  if parsed && count > 1048576 / width {
+    issue_once(types, "this array is too large: {count} elements of {type_terms.pretty(item)} take more than 1048576 bytes")
+  }
+}
+
+// whether a decimal literal such as `1.8e309` overflows to infinity: compares its scientific notation with the
+// largest finite value, whose digits are `largest` and whose exponent is `limit`
+fn float_overflows(text: view String, largest: view String, limit: Int) -> Bool {
+  var digits = String.new()
+  var point = 0
+  var seen_point = false
+  var exponent = 0
+  var negative = false
+  var in_exponent = false
+  for i in 0..text.len() {
+    let b = text.byte(i)
+    if b >= 48 && b <= 57 {
+      if in_exponent {
+        if exponent < 100000 { exponent = exponent * 10 + (b - 48) }
+      } else if b != 48 || digits.len() > 0 {
+        digits.push_byte(b)
+        if !seen_point { point = point + 1 }
+      } else if seen_point { point = point - 1 }
+    } else if b == 46 { seen_point = true }
+    else if b == 101 || b == 69 { in_exponent = true }
+    else if b == 45 && in_exponent { negative = true }
+    else if b != 95 && b != 43 { break }
+  }
+  if digits.len() == 0 { return false }
+  if negative { exponent = 0 - exponent }
+  let magnitude = exponent + point - 1
+  if magnitude != limit { return magnitude > limit }
+  for i in 0..digits.len() {
+    if i >= largest.len() { return digits.byte(i) > 48 }
+    if digits.byte(i) != largest.byte(i) { return digits.byte(i) > largest.byte(i) }
+  }
+  return false
 }
 
 fn const_parameter(tree: view List<ast.AstNode>, params: Int, name: view String) -> Bool {
@@ -778,7 +846,12 @@ fn require_value(types: mut Types, tree: view List<ast.AstNode>, node: Int, ty: 
   if root >= 0 && types.identities.at(root) >= 0 {
     let name = place_name(tree, node)
     if root == node { issue(types, "'{name}' is a {type_terms.pretty(ty)} and is not copied") }
-    else { issue(types, "cannot move '{name}' out of its struct") }
+    else if tree.at(node).tag == "Method" && tree.at(ast.child(tree, node, 1)).tag == "6174" {
+      if type_terms.base(types.expressions.at(ast.child(tree, node, 0))).eq("Array") {
+        let indexed = name.replace(".at(..)", "[..]")
+        issue(types, "cannot move '{indexed}' out of its array")
+      } else { issue(types, "cannot move '{name}' out of its List") }
+    } else { issue(types, "cannot move '{name}' out of its struct") }
   }
 }
 
@@ -2392,9 +2465,16 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
   if tag == "Float" {
     let suffix = ast.child(tree, index, 1)
     let explicit = suffix_type(tree.at(suffix).tag)
-    if explicit != "?" { return explicit }
-    if floating(hint) { return String.from(hint) }
-    return String.from("Float")
+    var result = String.from("Float")
+    if explicit != "?" { result = String.from(explicit) }
+    else if floating(hint) { result = String.from(hint) }
+    let written = ast.name_at(tree, index, 0)
+    if result == "Float32" && float_overflows(written, "340282350", 38) {
+      issue(types, "the literal {written} is too large for Float32 (largest 3.4028235e38)")
+    } else if float_overflows(written, "17976931348623158", 308) {
+      issue(types, "the literal {written} is too large for Float (largest 1.8e308)")
+    }
+    return result
   }
   if tag == "Char" || tag == "Bool" { return tag }
   if tag == "Text" {
@@ -2512,6 +2592,7 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
       if folded.len() == 0 { return unknown() }
       let value = infer(types, tree, ast.child(tree, index, 0), expected)
       if !array_holds(types, value) { issue(types, "an array cannot hold {type_terms.pretty(value)} values") }
+      check_array_size(types, value, folded)
       return type_terms.bracket(value, folded)
     }
     let items = ast.child(tree, index, 0)
@@ -2762,6 +2843,11 @@ fn check_pattern(types: mut Types, tree: view List<ast.AstNode>, node: Int, subj
     for at in 0..count {
       let payload = instantiate(types.shapes.at(shape).variants.at(variant).payload.at(at),
         types.shapes.at(shape).generics, subject)
+      // `match move` hands an owned payload to a name; it cannot be tested and moved at once
+      if types.moving_match && owns_value(types, payload) && tree.at(i).tag != "Wild" &&
+          tree.at(i).tag != "_" && !(tree.at(i).tag == "Bind" && whole_pattern(tree, ast.child(tree, i, 1))) {
+        issue(types, String.from("cannot look inside an owned payload in `match move`"))
+      }
       check_pattern(types, tree, i, payload, mode, borrows)
       i = tree.at(i).end
     }
@@ -3012,7 +3098,9 @@ fn check_match(types: mut Types, returns: mut Returns, tree: view List<ast.AstNo
   i = arms + 1
   while i < tree.at(arms).end {
     var borrows = false
+    types.moving_match = tree.at(scrutinee).tag == "Move"
     check_pattern(types, tree, ast.child(tree, i, 0), subject, mode, borrows)
+    types.moving_match = false
     borrowing.push(borrows)
     i = tree.at(i).end
   }
@@ -3167,6 +3255,14 @@ fn check_loop(types: mut Types, returns: mut Returns, tree: view List<ast.AstNod
     continues: ownership.snapshot(entry), continued: false, broke: false,
   })
   let frozen_mark = types.frozen.len()
+  if for_loop && tree.at(ast.child(tree, index, 2)).tag == "true" {
+    let mutated = ast.child(tree, index, 3)
+    let root = root_place(types, tree, mutated)
+    if root >= 0 && types.identities.at(root) >= 0 {
+      let why = immutable_reason(types, tree, types.identities.at(root))
+      if why != "" { issue(types, "cannot loop over '{place_name(tree, mutated)}' with `mut`: {why}") }
+    }
+  }
   if for_loop && types.verify_ownership {
     let iter_node = ast.child(tree, index, 3)
     let iter_root = root_place(types, tree, iter_node)
@@ -3433,7 +3529,8 @@ fn check_statement(types: mut Types, returns: mut Returns, tree: view List<ast.A
       remember(types, id, known)
     }
     var named_borrow = false
-    if borrows_element(types, tree, initializer, ty) {
+    // only `let` borrows: `var x = list.at(i)` would move the element out
+    if tree.at(ast.child(tree, index, 1)).tag == "false" && borrows_element(types, tree, initializer, ty) {
       named_borrow = true
       types.modes.set(id, String.from("View"))
       let list = ast.child(tree, initializer, 0)
@@ -4370,6 +4467,124 @@ fn check_bounds(types: mut Types, tree: view List<ast.AstNode>) {
   }
 }
 
+// Whether two impl targets, each with its own parameters, can both be some type (`Pair<T, Int>`, `Pair<Int, U>`)
+fn unify_targets(a: view String, b: view String, vars: view List<String>, names: mut List<String>,
+    values: mut List<String>, depth: Int) -> Bool {
+  if depth > 32 { return true }
+  var x = String.from(a)
+  var y = String.from(b)
+  var hops = 0
+  while names.contains(x) && hops < 32 {
+    x = String.from(values.at(names.index_of(x)))
+    hops = hops + 1
+  }
+  hops = 0
+  while names.contains(y) && hops < 32 {
+    y = String.from(values.at(names.index_of(y)))
+    hops = hops + 1
+  }
+  // `List` is the short spelling of `List<Int>`
+  if x == "List" { x = String.from("List<Int>") }
+  if y == "List" { y = String.from("List<Int>") }
+  if x == y { return true }
+  if vars.contains(x) {
+    names.push(move x)
+    values.push(move y)
+    return true
+  }
+  if vars.contains(y) {
+    names.push(move y)
+    values.push(move x)
+    return true
+  }
+  if type_terms.base(x) != type_terms.base(y) { return false }
+  let left = type_terms.arguments(x)
+  let right = type_terms.arguments(y)
+  if left.len() != right.len() || left.len() == 0 { return false }
+  for i in 0..left.len() {
+    if !unify_targets(left.at(i), right.at(i), vars, names, values, depth + 1) { return false }
+  }
+  return true
+}
+
+fn targets_overlap(a: view String, a_names: view List<String>, b: view String, b_names: view List<String>) -> Bool {
+  // the two impls name their parameters independently
+  var renamed = type_terms.with_names(b_names)
+  var vars = copy_names(a_names)
+  for name in b_names {
+    let other = "'{name}"
+    type_terms.bind(renamed, name, other)
+    vars.push(move other)
+  }
+  let second = type_terms.substitute(b, renamed)
+  var names = List<String>.new()
+  var values = List<String>.new()
+  return unify_targets(a, second, vars, names, values, 0)
+}
+
+// `impl Trait for T` of a user trait: exactly the methods of the trait
+fn check_impl_methods(types: mut Types, tree: view List<ast.AstNode>, items: Int, trait_name: view String,
+    owner: view String, methods: Int) {
+  var decl = items + 1
+  while decl < tree.at(items).end {
+    let item = ast.child(tree, decl, 2)
+    if tree.at(item).tag == "Trait" && ast.name_at(tree, item, 0).eq(trait_name) {
+      var required = List<String>.new()
+      let wanted = ast.child(tree, item, 1)
+      var want = wanted + 1
+      while want < tree.at(wanted).end {
+        required.push(ast.name_at(tree, want, 0))
+        want = tree.at(want).end
+      }
+      var have = List<String>.new()
+      var method = methods + 1
+      while method < tree.at(methods).end {
+        let name = ast.name_at(tree, method, 0)
+        if !required.contains(name) { issue_once(types, "'{name}' is not a method of trait {trait_name}") }
+        have.push(move name)
+        method = tree.at(method).end
+      }
+      var missing = String.new()
+      for name in required {
+        if have.contains(name) { continue }
+        if missing != "" { missing.push_str(", ") }
+        missing.push_str(name)
+      }
+      if missing != "" {
+        issue_once(types, "impl {trait_name} for {type_terms.pretty(owner)} is missing: {missing}")
+      }
+      return
+    }
+    decl = tree.at(decl).end
+  }
+}
+
+// the parameters and result of an `extern "C"` function are plain machine values
+fn c_compatible(ty: view String) -> Bool {
+  return ty == "?" || ty == "nothing" || ty == "Bool" || ty == "Char" || ty == "Text" || integer(ty) || floating(ty) ||
+    ty.starts_with("Ptr<")
+}
+
+fn check_extern(types: mut Types, signature: Int) {
+  let name = String.from(types.signatures.at(signature).name)
+  var bad = false
+  for arg in types.signatures.at(signature).args {
+    if arg.mode != "Own" || !c_compatible(arg.ty) { bad = true }
+  }
+  if bad { issue_once(types, "extern function '{name}' has a parameter type that is not supported by the C ABI yet") }
+  let result = String.from(types.signatures.at(signature).result)
+  if !c_compatible(result) { issue_once(types, "extern function '{name}' has a return type that is not supported by the C ABI yet") }
+}
+
+fn check_link(types: mut Types, tree: view List<ast.AstNode>, decl: Int) {
+  // an empty name leaves the node without a child
+  var library = String.new()
+  if child_count(tree, decl) > 0 { library = ast.name_at(tree, decl, 0) }
+  if library == "" || library.contains(" ") || library.starts_with("-") {
+    issue(types, String.from("`link` needs a library name such as \"libm.so.6\" (not empty, no spaces, no leading `-`)"))
+  }
+}
+
 pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, verify_ownership: Bool,
     trace: Bool, user_lines: Int) -> Types {
   var types = Types {
@@ -4385,7 +4600,7 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
     derived_clones: List<String>.new(), clone_impls: List<CloneImpl>.new(), drop_impls: List<DropImpl>.new(),
     borrowed_closures: List<Bool>.new(), box_places: List<Bool>.new(), spawn_copies: List<Int>.new(), trusted: false,
     ever_moved: List<Bool>.new(), erased: List<String>.new(), closed: List<Int>.new(), facts: List<Fact>.new(),
-    slice_ok: false, scope_depth: 0, cap_ids: List<Int>.new(), cap_kinds: List<String>.new(),
+    slice_ok: false, scope_depth: 0, moving_match: false, cap_ids: List<Int>.new(), cap_kinds: List<String>.new(),
   }
   for i in 0..tree.len() { types.box_places.push(false) }
   if !trace {
@@ -4428,6 +4643,17 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
             let shape = shape_index(types, owner)
             if shape >= 0 && types.shapes.at(shape).is_enum { issue_once(types, "`Drop` can only be implemented for a struct, not for {owner}") }
             else if shape >= 0 {
+              var other = String.new()
+              for earlier in types.drop_impls {
+                if other == "" && targets_overlap(earlier.owner, earlier.names, owner, types.generics) {
+                  other = String.from(earlier.owner)
+                }
+              }
+              if other != "" {
+                let first = type_terms.pretty(other)
+                let second = type_terms.pretty(owner)
+                issue_once(types, "`Drop` implementations overlap: `impl Drop for {first}` and `impl Drop for {second}` both apply to some type")
+              }
               types.drop_impls.push(DropImpl {
                 owner: String.from(owner), names: copy_names(types.generics),
                 copy: bounded_parameters(tree, generics, "Copy"),
@@ -4476,6 +4702,7 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
   }
 
   var functions = List<Function>.new()
+  var generic_impls = List<GenericImpl>.new()
   var i = items + 1
   while i < tree.at(items).end {
     let decl = ast.child(tree, i, 2)
@@ -4487,10 +4714,14 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
       let list = ast.child(tree, decl, 1)
       var foreign = list + 1
       while foreign < tree.at(list).end {
+        let signature = types.signatures.len()
         let declared = declare_function(types, tree, foreign, String.new(), -1)
+        check_extern(types, signature)
         types.externs.push(ast.name_at(tree, foreign, 0))
         foreign = tree.at(foreign).end
       }
+    } else if tree.at(decl).tag == "Link" {
+      check_link(types, tree, decl)
     } else if tree.at(decl).tag == "Trait" {
       declare_trait(types, tree, decl)
     } else if tree.at(decl).tag == "Impl" {
@@ -4502,6 +4733,25 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
         let trait_node = ast.child(tree, decl, 1)
         var trait_name = String.new()
         if tree.at(trait_node).tag == "Type" { trait_name = ast.name_at(tree, trait_node, 0) }
+        if trait_name != "" { check_impl_methods(types, tree, items, trait_name, owner, methods) }
+        else if owner.contains("<") && !in_prelude(tree, decl, String.new(), user_lines) {
+          var listed = List<String>.new()
+          var each = methods + 1
+          while each < tree.at(methods).end {
+            let name = ast.name_at(tree, each, 0)
+            for earlier in generic_impls {
+              if earlier.methods.contains(name) &&
+                  targets_overlap(owner, types.generics, earlier.owner, earlier.names) {
+                issue_once(types, "method '{name}' is defined twice for overlapping impls of {type_terms.pretty(owner)}")
+              }
+            }
+            listed.push(move name)
+            each = tree.at(each).end
+          }
+          generic_impls.push(GenericImpl {
+            owner: String.from(owner), names: copy_names(types.generics), methods: move listed,
+          })
+        }
         var m = methods + 1
         while m < tree.at(methods).end {
           let fn_decl = declare_function(types, tree, m, owner, impl_params)
