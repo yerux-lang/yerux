@@ -57,8 +57,9 @@ las siete etapas (no comparé el C byte a byte con el de una semilla C).
 
 ### `selfhost/native.yx` (1.459 líneas)
 
-`tests/selfhost_native.sh`: 62 de 539 programas del corpus compilan y coinciden con el backend de Rust. Cifra de
-una corrida anterior (rama `mejora/claude-3-r24`); no la repetí en `367f71c` porque es una prueba pesada.
+`bash tests/selfhost_native.sh` en `fc474c8` (3 min 25 s, sale 0): los 12 programas dirigidos coinciden y **64 de
+562** programas de `tests/` y `examples/` (11 %) compilan y coinciden con el backend nativo de Rust; los otros 498
+quedan fuera del subconjunto y no hubo discrepancias.
 Subconjunto según `docs/SELFHOST.md`: Int, Bool, texto, listas de una palabra, structs y enums sin datos. Quedan
 fuera genéricos, closures, `Option`/`Result`, traits, floats, hilos y `Drop`. Su ELF usa un único segmento RWX y
 un heap fijo de 256 MiB que nunca libera; el de Rust separa RX y RW.
