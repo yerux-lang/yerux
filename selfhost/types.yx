@@ -397,8 +397,8 @@ fn source_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> St
       }
       return range
     }
-    if name == "Int64" { return String.from("Int") }
-    if name == "Float64" { return String.from("Float") }
+    let canonical = type_terms.numeric_alias(name)
+    if canonical != name { return canonical }
     if integer(name) || floating(name) || name == "Bool" || name == "Char" ||
         name == "Text" || name == "String" || shape_index(types, name) >= 0 ||
         types.generics.contains(name) || name == "List" || name == "Box" || name == "Ptr" ||

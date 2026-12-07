@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Parity ratchet: `yerux check` against `yerux-self check` on tracked programs. The differences that exist today are
+# listed in tests/selfhost_parity.known; the test fails when a program does worse than its entry there.
+#
+#   tests/selfhost_parity.sh                 error programs (e*.yx) and a few valid sentinels (light)
+#   tests/selfhost_parity.sh --all           every tracked .yx of tests/, examples/ and selfhost/ (slow)
+#   tests/selfhost_parity.sh --update [..]   shrink the list: drop or lower the entries that improved
+#   tests/selfhost_parity.sh REGEX..         only the matching paths
+#
+# Levels, best first (a program with no entry must be `ok`):
+#   ok       both accept, or both reject with the same output
+#   text     both reject with the same first line; position, notes or later errors differ
+#   differs  both reject with another first error
+#   other    both reject, self-host without an `error:` line
+#   accepts  only self-host accepts        rejects  only self-host rejects
+# `slow` entries (programs that exhaust time or memory today) are not run.
+# Environment: SELFHOST_BIN_DIR (reuse built stages), YERUX_RUST, JOBS (default 2), SELFHOST_PARITY_ADD=1 (let
+# --update record new or worse entries: only when a new test exposes an old gap).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export LC_ALL=C
+
+all=0 update=0 patterns=()
+for arg in "$@"; do
+  case $arg in
+    --all) all=1 ;;
+    --update) update=1 ;;
+    *) patterns+=("$arg") ;;
+  esac
+done
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+known=tests/selfhost_parity.known
+
+if [[ -n ${YERUX_RUST:-} ]]; then rust=$YERUX_RUST
+else cargo build -q; rust=target/debug/yerux; fi
+if [[ -n ${SELFHOST_BIN_DIR:-} ]]; then bins=$SELFHOST_BIN_DIR
+else bash selfhost/bootstrap.sh "$tmp/bins"; bins=$tmp/bins; fi
+export PARITY_RUST=$rust PARITY_SELF=$bins/yerux-self PARITY_TMP=$tmp
+
+sentinels='tests/selfhost_numeric_aliases.yx tests/modobj/app.yx tests/string_temp_compare.yx
+tests/const_text.yx tests/temp_in_condition.yx examples/01_lists.yx examples/06_string.yx'
+if ((all)); then
+  git ls-files 'tests/*.yx' 'examples/*.yx' 'selfhost/*.yx' | grep -v '^tests/selfhost/' >"$tmp/files"
+else
+  {
+    git ls-files 'tests/*.yx' 'examples/*.yx' | grep -E '^(tests|examples)/e[0-9][^/]*\.yx$'
+    printf '%s\n' $sentinels
+  } >"$tmp/files"
+fi
+sort -u -o "$tmp/files" "$tmp/files"
+if ((${#patterns[@]})); then
+  grep -E "$(IFS='|'; echo "${patterns[*]}")" "$tmp/files" >"$tmp/selected" || true
+  mv "$tmp/selected" "$tmp/files"
+fi
+awk '$1 == "slow" { print $2 }' "$known" 2>/dev/null | sort >"$tmp/slow"
+comm -23 "$tmp/files" "$tmp/slow" >"$tmp/run"
+
+classify() {
+  local file=$1 want got wrc=0 grc=0 level
+  want=$(timeout 60 "$PARITY_RUST" check "$file" 2>&1) || wrc=$?
+  got=$(timeout 120 "$PARITY_SELF" check "$file" 2>&1) || grc=$?
+  want=$(grep -v '^[0-9]* error(s)\.\|^$' <<<"$want" || true)
+  got=$(grep -v '^yerux-self:\|^$' <<<"$got" || true)
+  if [[ $wrc == 0 && $grc == 0 ]]; then level=ok
+  elif [[ $wrc == 0 ]]; then level=rejects
+  elif [[ $grc == 0 ]]; then level=accepts
+  elif [[ $want == "$got" ]]; then level=ok
+  elif [[ ${want%%$'\n'*} == "${got%%$'\n'*}" ]]; then level=text
+  elif [[ $got == error:* ]]; then level=differs
+  else level=other; fi
+  printf '%s %s\n' "$level" "$file"
+}
+export -f classify
+xargs -r -P "${JOBS:-2}" -I{} bash -c 'classify "$1"' _ {} <"$tmp/run" | sort -k2 >"$tmp/now"
+
+touch "$known"
+awk -v update="$update" -v add="${SELFHOST_PARITY_ADD:-0}" -v out="$tmp/known" '
+  BEGIN { rank["ok"] = 0; rank["text"] = 1; rank["differs"] = 2; rank["other"] = 3; rank["accepts"] = 4; rank["rejects"] = 4 }
+  FNR == NR { if ($1 !~ /^#/ && NF == 2) was[$2] = $1; else if ($1 ~ /^#/) print > out; next }
+  {
+    total++; level = $1; file = $2
+    old = (file in was) ? was[file] : "ok"
+    if (rank[level] > rank[old]) {
+      printf "selfhost parity: worse: %s is `%s`, expected `%s`\n", file, level, old > "/dev/stderr"
+      worse++
+      if (update && add) was[file] = level
+    } else if (rank[level] < rank[old]) {
+      better++
+      if (update) { if (level == "ok") delete was[file]; else was[file] = level }
+      else printf "selfhost parity: better: %s is now `%s` (run with --update)\n", file, level
+    }
+    if (level == "ok") same++
+  }
+  END {
+    close(out)
+    for (file in was) print was[file], file | ("sort -k2 >>\"" out "\"")
+    printf "selfhost parity: %d programs, %d identical, %d better than listed, %d worse\n", total, same, better, worse
+    exit (worse && !(update && add)) ? 1 : 0
+  }
+' "$known" "$tmp/now" && status=0 || status=$?
+if ((update)); then cp "$tmp/known" "$known"; fi
+exit $status

@@ -11,6 +11,21 @@ pub fn copy(sub: view Substitution) -> Substitution {
   return move result
 }
 
+// `i64`, `u8`, `f32`.. are other spellings of the numeric types (as in the Rust compiler); any other name is kept
+pub fn numeric_alias(name: view String) -> String {
+  if name == "Int64" || name == "i64" { return String.from("Int") }
+  if name == "i8" { return String.from("Int8") }
+  if name == "i16" { return String.from("Int16") }
+  if name == "i32" { return String.from("Int32") }
+  if name == "u8" { return String.from("UInt8") }
+  if name == "u16" { return String.from("UInt16") }
+  if name == "u32" { return String.from("UInt32") }
+  if name == "u64" { return String.from("UInt64") }
+  if name == "f32" { return String.from("Float32") }
+  if name == "f64" { return String.from("Float") }
+  return String.from(name)
+}
+
 pub fn base(ty: view String) -> String {
   if ty.starts_with("fn(") { return String.from(ty) }
   for i in 0..ty.len() {

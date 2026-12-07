@@ -65,7 +65,7 @@ programa pasan por `cc`, y `native.yx` solo compila un subconjunto Int/Bool.
 | Memoria o tiempo en `codegen` | `real/{jsonq,kvstore,taskmgr,tmpl,jql}` |
 | Métodos de `Ptr` y `Ptr.from_addr` | `ptr_rw`, `ptr_null_read`, `pe_ffi`, `eq_left_call_non_string`, `a64/ffi_worker_tls` |
 | Combinadores `Option`/`Result` (`and_then`, `ok_or_else`) | `option_result_methods`, `real/{asmvm,libshelf}` |
-| **Regresión de la ronda 26**: `i64`, `i32`, `u8`, `f64`.. dan `unknown type` | `modobj/app` |
+| ~~Regresión de la ronda 26: `i64`, `u8`, `f64`.. daban `unknown type`~~ (arreglada en H0) | `modobj/app` |
 
 ### 2.2 Programas inválidos aceptados (33, fricción 271)
 
@@ -123,6 +123,10 @@ varios agentes no choquen.
 4. H4: 0 programas inválidos aceptados en el corpus.
 5. H5 + H6: 0 diferencias de salida en el corpus.
 6. H7: 0 diferencias en fuzzing.
+
+H0 hecho: `tests/selfhost_parity.sh` (por defecto los 432 programas pequeños, ~20 s con las etapas ya
+construidas; `--all` para todo el corpus) y `tests/selfhost_parity.known`. Base: 66 idénticos, 257 `text`,
+36 `differs`, 48 `other`, 33 `accepts`.
 
 ## 4. Riesgos
 
