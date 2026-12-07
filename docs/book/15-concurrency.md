@@ -224,6 +224,6 @@ once
 
 Work stealing, async/await and detached tasks (`Runtime.spawn_detached`) are not implemented (design material in
 CONCURRENCY.md and SIGNALS.md), channels have one consumer, and the lock/channel waits spin instead of parking.
-Windows and aarch64 targets reject the futex primitives (chapter 17).
+Threads, locks and channels also compile on the Windows and AArch64 native targets (chapter 17).
 
 Next: [tools](16-tools.md).

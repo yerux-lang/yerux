@@ -1,6 +1,6 @@
 # Yerux Guide
 
-A one-page tour of the Yerux language (v1.0.0, the version in `Cargo.toml`; `yerux --version`). For a progressive tutorial see [The Yerux Book](book/README.md). Every `yx` code block in this guide is a complete program: save it as `first.yx` (the name section 1 uses) and run `yerux run first.yx` (or `yerux run first.yx --native`). The programs were run on both backends and the comments show their real output.
+A one-page tour of the Yerux language (1.1.0, the version in `Cargo.toml`; `yerux --version`). For a progressive tutorial see [The Yerux Book](book/README.md). Every `yx` code block in this guide is a complete program: save it as `first.yx` (the name section 1 uses) and run `yerux run first.yx` (or `yerux run first.yx --native`). The programs were run on both backends and the comments show their real output.
 
 ---
 
@@ -874,12 +874,13 @@ fn main() {
 
 ## 15. Modules
 
-An example with three files in one folder (the first block is `main.yx`):
+An example across four files (the first block is `main.yx`):
 
 ```
 main.yx
 math.yx
 utils/strings.yx
+utils/shapes.yx
 ```
 
 ```
@@ -1216,7 +1217,7 @@ fn main() {
 ## 23. Running the Compiler
 
 ```bash
-yerux --version                      # yerux 1.0.0
+yerux --version                      # yerux 1.1.0
 yerux doctor                         # C compiler, wine, both backends: what this installation can do
 yerux check file.yx                  # type-check only
 yerux c file.yx                      # emit C code to stdout
@@ -1300,16 +1301,15 @@ fn main() {
 }
 ```
 
-See docs/CONCURRENCY.md. Threads need the Linux x86-64 native backend or the C backend; the Windows and aarch64 native
-targets reject them at compile time.
+See docs/CONCURRENCY.md. Threads work on the C backend and on all three native targets (`linux`, `aarch64`, and `windows`).
 
 ---
 
 ## 27. The standard library modules
 
 Beyond the prelude (`String`, `List`, `Map`, `Option`, `Iter`, ...), `import std.<name>` gives: `text`, `fmt`, `math`,
-`rand`, `sort`, `iter`, `collections`, `hash`, `hex`, `base64`, `regex`, `csv`, `toml`, `args`, `env`, `io`, `fs`, `path`,
-`process`, `time`, `net`, `http` (and `std.http.server`), `log`, `kv`, `compress`, `unicode`, `sync` and `caps`.
+`rand`, `sort`, `iter`, `collections`, `hash`, `hex`, `base64`, `regex`, `csv`, `toml`, `json`, `args`, `cli`, `env`, `io`,
+`fs`, `path`, `process`, `time`, `net`, `http` (and `std.http.server`), `log`, `kv`, `compress`, `unicode`, `sync` and `caps`.
 
 `std.net` blocks on connect, read, write and accept after five seconds; `connect_timeout(addr, ms)`,
 `set_read_timeout(stream, ms)` and `set_write_timeout(stream, ms)` change one of them (milliseconds, `0` leaves the
