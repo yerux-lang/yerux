@@ -1,0 +1,72 @@
+struct Point { x: Int, y: Int }
+
+enum Inner { Nothing, Number(Int), At(Point) }
+
+enum Outer { Empty, One(Inner), Two(Inner, Bool) }
+
+fn number(n: Int, limit: Int) -> Int {
+  match n {
+    0 => { return 10 }
+    1 | 2 => { return 11 }
+    3..=5 => { return 12 }
+    6..9 => { return 13 }
+    ..=-5 => { return 14 }
+    k if k > limit => { return k }
+    other => { return other * 2 }
+  }
+}
+
+fn look(w: Outer, limit: Int) -> Int {
+  match w {
+    Outer.One(Inner.Number(0)) => { return 1 }
+    Outer.One(Inner.Number(n)) if n > limit => { return n }
+    Outer.Two(o @ Inner.Number(_), true) => { return look(Outer.One(o), limit) + 2 }
+    Outer.One(Inner.At(p)) => { return p.x * p.y }
+    Outer.Two(Inner.Nothing | Inner.At(_), false) => { return 3 }
+    Outer.Two(i, b) => {
+      if b { return 4 }
+      return look(Outer.One(i), limit)
+    }
+    _ => { return 5 }
+  }
+}
+
+fn nested(w: view Outer) -> Int {
+  let v = match w {
+    Outer.One(Inner.At(_)) => 1
+    Outer.Empty => 2
+    _ => 3
+  }
+  return v
+}
+
+fn main() {
+  for i in -6..11 {
+    print(number(i, 100))
+  }
+  print(number(200, 100))
+  print(look(Outer.One(Inner.Number(0)), 1))
+  print(look(Outer.One(Inner.Number(7)), 1))
+  print(look(Outer.Two(Inner.Number(7), true), 1))
+  print(look(Outer.One(Inner.At(Point { x: 3, y: 4 })), 1))
+  print(look(Outer.Two(Inner.Nothing, false), 1))
+  print(look(Outer.Two(Inner.Number(9), false), 1))
+  print(look(Outer.Empty, 1))
+  print(nested(Outer.Empty))
+  let b = number(0, 1) > 3
+  match b {
+    true => { print(1) }
+    false => { print(2) }
+  }
+  let c = 'x'
+  match c {
+    'a'..='z' => { print(3) }
+    _ => { print(4) }
+  }
+  let edge = match number(1, 1) {
+    ..=0 => "low"
+    10.. => "high"
+    _ => "middle"
+  }
+  print(edge)
+}
