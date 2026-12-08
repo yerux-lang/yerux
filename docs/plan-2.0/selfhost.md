@@ -144,7 +144,9 @@ ya el flujo (condiciones, `match`, `assert`, `as ... else`, bucles) y ningún pr
 se acepta; faltan las líneas `help:` propias de rangos y la nota que dice dónde se perdió un rango. `comptime`
 se evalúa ya al comprobar (`selfhost/comptime.yx`, compartido con el generador) y falla como en Rust. También se
 rechazan ya las closures que modifican lo prestado en la misma llamada o guardan un slice ajeno, la firma de
-`__thread_start` y `Shared`/`Locked` con un valor que no puede cruzar hilos.
+`__thread_start` y `Shared`/`Locked` con un valor que no puede cruzar hilos. Con `derive Clone` de campos sin
+`clone`, `.at(i) = v`, un `Text` de un temporal como `view String`, el receptor movido por un argumento y prestar
+como `mut` lo de un `Shared`, `tests/e*.yx` ya no tiene programas inválidos aceptados.
 
 ## 4. Riesgos
 

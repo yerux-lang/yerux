@@ -532,8 +532,12 @@ fn array(p: mut Parser) -> String {
 
 fn assignment_or_expr(p: mut Parser, value: view String, wrap: Bool) -> String {
   if eat(p, "=") {
+    // `xs.at(i) = v` is rejected, `xs[i] = v` (the same tree) is not: the checker needs to tell them apart
+    let called = p.build && p.i >= 2 && p.tokens.at(p.i - 2).kind == "Sym" && p.tokens.at(p.i - 2).text == ")"
     let right = parse_expr(p)
-    return node2("Assign", value, right)
+    let made = node2("Assign", value, right)
+    if called { return "{made.slice(0, made.len() - 1)},Called)" }
+    return move made
   }
   if wrap { return node1("Expr", value) }
   return node1("Return", value)
@@ -1398,12 +1402,14 @@ fn item(p: mut Parser) -> String {
     let semi = eat(p, ";")
     out = node2("Import", module_path, alias)
   } else if p.build && eat_kw(p, "derive") {
+    let keyword = p.i - 1
     var traits = String.from("[")
     append(traits, path(p))
     while eat(p, ",") { append(traits, path(p)) }
     finish(traits)
     if !eat_kw(p, "for") { p.failed = true }
-    out = node2("Derive", ident(p), traits)
+    let derived = node2("Derive", ident(p), traits)
+    out = positioned(p, move derived, keyword)
   } else if eat_kw(p, "test") {
     let n = str_value(p)
     out = node2("Test", n, block(p))
