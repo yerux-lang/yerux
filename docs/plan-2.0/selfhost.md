@@ -142,8 +142,9 @@ H4, empezado: cotas `Ordered` en llamadas genéricas, resultado no escalar de `c
 de una llamada, `match` sobre un temporal con payload propio y `move` dentro de otro argumento. Los rangos siguen
 ya el flujo (condiciones, `match`, `assert`, `as ... else`, bucles) y ningún programa de rangos inválido del corpus
 se acepta; faltan las líneas `help:` propias de rangos y la nota que dice dónde se perdió un rango. `comptime`
-se evalúa ya al comprobar (`selfhost/comptime.yx`, compartido con el generador) y falla como en Rust. Quedan
-closures que modifican lo prestado e hilos.
+se evalúa ya al comprobar (`selfhost/comptime.yx`, compartido con el generador) y falla como en Rust. También se
+rechazan ya las closures que modifican lo prestado en la misma llamada o guardan un slice ajeno, la firma de
+`__thread_start` y `Shared`/`Locked` con un valor que no puede cruzar hilos.
 
 ## 4. Riesgos
 

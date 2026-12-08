@@ -621,9 +621,17 @@ fn primary(p: mut Parser) -> String {
   }
   if eat(p, "(") { return tuple_or_group(p) }
   if eat(p, "[") { return array(p) }
-  if sym(p, "|") || sym(p, "||") { return closure(p, false, false) }
+  if sym(p, "|") || sym(p, "||") {
+    let first = p.i
+    let made = closure(p, false, false)
+    return spanned(p, move made, first)
+  }
   if eat_kw(p, "move") {
-    if sym(p, "|") || sym(p, "||") { return closure(p, true, false) }
+    if sym(p, "|") || sym(p, "||") {
+      let keyword = p.i - 1
+      let made = closure(p, true, false)
+      return spanned(p, move made, keyword)
+    }
     let first = p.i - 1
     let name = ident(p)
     return spanned(p, node1("Move", name), first)

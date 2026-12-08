@@ -58,6 +58,8 @@ pub struct Types {
   thread_bound: List<String>,
   externs: List<String>,
   cap_ids: List<Int>,
+  // bindings assigned or lent as `mut` so far, in order: what a closure body changes
+  mutations: List<Int>,
   cap_kinds: List<String>,
   in_drop: Bool,
   operand: Bool,
@@ -1055,6 +1057,7 @@ fn record_loan(types: mut Types, tree: view List<ast.AstNode>, loans: mut List<o
   }
   if mode == "Mut" {
     unstable_from_here(types, id)
+    types.mutations.push(id)
     var why = immutable_reason(types, tree, id)
     // a lock hands out its value to `view` holders: `lock.locked_value()` is mutable interior state
     if through_lock(tree, node) { why = String.new() }
@@ -1073,6 +1076,28 @@ fn record_loan(types: mut Types, tree: view List<ast.AstNode>, loans: mut List<o
     }
   }
   loans.push(ownership.Loan { binding: id, exclusive: exclusive })
+}
+
+// A closure argument that borrows holds its captures for the whole call: exclusively those it changes
+// (`mutations` from `mark` on), shared those that own memory.
+fn lend_captures(types: mut Types, tree: view List<ast.AstNode>, loans: mut List<ownership.Loan>, closure: Int, mark: Int) {
+  for id in locals.capture_ids(types.captures, closure) {
+    var exclusive = false
+    for at in mark..types.mutations.len() { if types.mutations.at(at) == id { exclusive = true } }
+    if !exclusive && !owns_value(types, types.bindings.at(id)) { continue }
+    for prior in loans {
+      if prior.binding == id && (exclusive || prior.exclusive) {
+        let name = binding_name(types, tree, id)
+        point(types, tree, closure)
+        issue(types, "'{name}' appears twice in the same call and one use modifies or moves it")
+        let line = line_at(types, tree, closure)
+        note(types, "the closure on line {line} borrows '{name}' for the whole call")
+        note(types, "help: split the call in two steps, or pass a copy")
+        return
+      }
+    }
+    loans.push(ownership.Loan { binding: id, exclusive: exclusive })
+  }
 }
 
 fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: view String, sig: Int, owner: view String, receiver: Int) -> String {
@@ -1165,7 +1190,11 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
       }
     }
     if tree.at(i).tag == "Closure" && mode != "Own" && expected.starts_with("fn(") {
+      let mark = types.mutations.len()
       actual = closure_type(types, tree, i, hint, true)
+      if types.verify_ownership && tree.at(ast.child(tree, i, 0)).tag != "true" {
+        lend_captures(types, tree, loans, i, mark)
+      }
     } else if i == lead { actual = String.from(types.lead_type) }
     else if !rejected_move { actual = infer(types, tree, i, hint) }
     if sig >= 0 && i != lead {
@@ -2232,9 +2261,11 @@ fn closure_body_type(types: mut Types, tree: view List<ast.AstNode>, index: Int,
   for i in 0..captures.len() {
     let id = captures.at(i)
     types.modes.set(id, String.from(modes.at(i)))
-    if moving && owns_value(types, types.bindings.at(id)) {
+    // a borrowed slice cannot be kept either
+    let lent_slice = type_terms.base(types.bindings.at(id)).eq("Slice") && modes.at(i) != "Own"
+    if moving && (owns_value(types, types.bindings.at(id)) || lent_slice) {
       let name = binding_name(types, tree, id)
-      move_binding(types, tree, id, name, -1)
+      move_binding(types, tree, id, name, index)
     }
   }
   types.return_type = move outer
@@ -2264,6 +2295,18 @@ fn closure_body_type(types: mut Types, tree: view List<ast.AstNode>, index: Int,
     types.borrowed_closures.set(index, borrowing)
   }
   return spelling
+}
+
+// what `Shared` and the locks hold is reachable from several threads
+fn check_shared_content(types: mut Types, tree: view List<ast.AstNode>, node: Int, made: view String) {
+  let family = type_terms.base(made)
+  if family != "Shared" && family != "Locked" { return }
+  let held = type_terms.first_argument(made)
+  var visited = List<String>.new()
+  if !transferable(types, held, visited) {
+    point(types, tree, node)
+    issue(types, "{type_terms.pretty(made)} cannot contain {type_terms.pretty(held)} because it is not thread-transferable")
+  }
 }
 
 fn binding_name(types: view Types, tree: view List<ast.AstNode>, id: Int) -> String {
@@ -2972,7 +3015,8 @@ fn bootstrap_call(types: mut Types, tree: view List<ast.AstNode>, name: view Str
   }
   if (name == "__thread_start" || name == "__thread_start_recover") && child_count(tree, args) == 1 {
     // a raw worker: the closure runs on a new thread, the result is its handle word
-    let entry = infer(types, tree, args + 1, unknown())
+    let word = add_signature(types, String.new(), List<Parameter>.new(), String.from("Int"))
+    let entry = infer(types, tree, args + 1, word)
     return String.from("Int")
   }
   var result = unknown()
@@ -3274,7 +3318,9 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
         issue(types, "variable '{owner}' does not exist")
         return unknown()
       }
-      return member(types, tree, owner, name, args, -1, hint)
+      let made = member(types, tree, owner, name, args, -1, hint)
+      if name == "new" { check_shared_content(types, tree, index, made) }
+      return move made
     }
     let receiver = infer(types, tree, node, unknown())
     point(types, tree, index)
@@ -3396,6 +3442,7 @@ fn check_assignment(types: mut Types, tree: view List<ast.AstNode>, index: Int) 
   if id >= 0 && (target == root || types.verify_ownership) {
     let name = place_name(tree, target)
     if types.verify_ownership { check_frozen(types, id, name, true) }
+    types.mutations.push(id)
     let why = immutable_reason(types, tree, id)
     var cap = -1
     for k in 0..types.cap_ids.len() { if types.cap_ids.at(k) == id { cap = k } }
@@ -5363,7 +5410,7 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
     derived_clones: List<String>.new(), clone_impls: List<CloneImpl>.new(), drop_impls: List<DropImpl>.new(),
     borrowed_closures: List<Bool>.new(), box_places: List<Bool>.new(), spawn_copies: List<Int>.new(), trusted: false,
     ever_moved: List<Bool>.new(), erased: List<String>.new(), closed: List<Int>.new(), facts: List<Fact>.new(), unstable: List<Int>.new(), dead: false,
-    slice_ok: false, scope_depth: 0, moving_match: false, temporary_match: false, cap_ids: List<Int>.new(), cap_kinds: List<String>.new(),
+    slice_ok: false, scope_depth: 0, moving_match: false, temporary_match: false, cap_ids: List<Int>.new(), mutations: List<Int>.new(), cap_kinds: List<String>.new(),
   }
   for i in 0..tree.len() { types.box_places.push(false) }
   if !trace {
