@@ -5709,11 +5709,18 @@ fn generic_method_instance(l: view Lower, tree: view List<ast.AstNode>, node: In
   return Instance { node: template.node, name: move name, owner: String.from(owner), sub: move sub }
 }
 
+fn formats_built_in(ty: view String) -> Bool {
+  return ty == "Int" || ty == "Bool" || ty == "Text" || ty == "String" || ty == "Char"
+}
+
 fn format_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
   let held = ast.child(tree, ast.child(tree, node, 1), 1)
   let ty = expression_type(l, held)
-  if ty != "Int" && ty != "Bool" && ty != "Text" && ty != "String" && ty != "Char" {
-    unsupported("interpolating {ty}")
+  if !formats_built_in(ty) {
+    // the library's generic function calls the type's `show`
+    if shape(l, ty) < 0 && sum(l, ty) < 0 { unsupported("interpolating {ty}") }
+    if owns(l, ty) && !is_stored(l, tree, held) { unsupported("interpolating a temporary {ty}") }
+    return "std__fmt_val__{mangle(l, ty)}"
   }
   if ty == "String" && !is_stored(l, tree, held) { return "std__fmt_own__{ty}" }
   return "std__fmt_val__{ty}"
@@ -5821,7 +5828,14 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
     }
   }
   if !is_call || l.bound.identities.at(node) >= 0 { return }
-  if name == "std__fmt_val" { request_library(format_instance(l, tree, node), pending, seen) }
+  if name == "std__fmt_val" {
+    let held = ast.child(tree, ast.child(tree, node, 1), 1)
+    if formats_built_in(expression_type(l, held)) {
+      request_library(format_instance(l, tree, node), pending, seen)
+      return
+    }
+    let wanted = format_instance(l, tree, node)
+  }
   if name == "print" && prints_temporary(l, tree, node) { request_library("std__print_owned", pending, seen) }
   let math = library_math(l, tree, node, name)
   if math != name { request_function(l, math, pending, seen) }

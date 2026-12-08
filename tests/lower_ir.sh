@@ -39,6 +39,8 @@ fi
   sed -n '/^impl/,$p' src/prelude_opt.yx
   # the thread handle and `spawn`; the rest of that prelude is channels and locks
   sed '/^impl Show for ThreadPanic/,$d' src/prelude_threads.yx
+  # interpolating a type with its own `show`; the built-in ones are written by the lowerer
+  sed -n '/^fn std__fmt_val</,/^}/p' src/prelude_fmt.yx
 } >"$tmp/lib.yx"
 "$bins/yerux-self" build "$tmp/lib.yx" --emit-ast -o "$tmp/lib.ast" >/dev/null || { echo "lower_ir: cannot parse the library" >&2; exit 2; }
 
