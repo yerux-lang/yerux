@@ -14,6 +14,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - `selfhost/lower.yx` lowers `to_bits` and itself: the linked `lower.yx` yields the same IR as Rust.
 - `selfhost/lower.yx` lowers `if` and `match` whose value is a `String`, a list or a struct; the linked
   `yerux-self.yx` now yields the same IR as Rust.
+- `yerux-self check` gives the notes and help lines of `yerux check`: number conversions, `?`, borrows and moves,
+  closures, loops, constants, arrays, bounds and missing methods (H6).
+- `yerux-self check` points and underlines errors where `yerux check` does: borrows and `?`, closures that assign a
+  capture, `for mut`, labels, `Drop`, arrays, operands and field moves (H6).
 - `yerux-self check` draws the position and notes of import, declaration, unreachable arm and moved-in-loop errors like
   `yerux check` (H6).
 - `yerux-self check` rejects indexing a number, `match move` over a tuple that owns memory and other programs it
