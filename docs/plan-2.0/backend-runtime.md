@@ -138,8 +138,9 @@ Esfuerzo en días de un agente. Son estimaciones por tamaño de código, no medi
 
 Estado:
 
-- **B0 hecho:** `tests/native_matrix.sh` con línea base en `tests/native_matrix.pass`. La base cubre solo los 12
-  programas de `tests/selfhost/native`; ampliarla al corpus completo es una pasada pesada pendiente.
+- **B0 hecho:** `tests/native_matrix.sh` con línea base de todo el corpus en `tests/native_matrix.pass`. Pasada
+  completa (630 programas, `-j 2`, unos 7 minutos): C 630, nativo Rust 630, `native.yx` 65 (565 SKIP) y `yx` 630,
+  sin ningún FAIL.
 - **B1 empezado:** `selfhost/ir.yx` tiene el modelo del IR, su volcado y un lector; `tests/ir_roundtrip.sh` comprueba
   que reproduce byte a byte `yerux ir` (con y sin optimizador). Falta el lowering, que depende del front.
 - **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
@@ -154,8 +155,10 @@ Estado:
   constantes sin registro y comparación fundida con el salto. En `bench/src` queda en torno a 1,8 veces el tiempo
   del backend de Rust (peor en coma flotante, que pasa por registros enteros); el objetivo de B6 es 1,15.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
-  grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. Falta pasar los goldens completos de stdlib y
-  concurrencia, que es una pasada pesada.
+  grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. La pasada completa de `native_matrix.sh` incluye los
+  goldens de stdlib y concurrencia.
+- **B4, paridad medida:** el emisor en Yerux pasa los 630 programas del corpus (stdout, código y primera línea de
+  pánico). El lowering sigue siendo el de Rust. Falta comprobar fugas en todo el corpus con `--debug-alloc`.
 
 Dependencias con las otras áreas: B1 necesita H2 (rendimiento y memoria) y la entrega de tipos del front de
 `selfhost.md`; su hito H9 y el paso 2 de `bootstrap-y-release.md` (bootstrap nativo) esperan a B4 y B5. B10 se
