@@ -4117,6 +4117,53 @@ fn draw_span(name: view String, source: view String, limit: Int, span: view Stri
   return "{pad}--> {name}:{line}:{col}\n{pad} |\n{number} | {lines.at(line - 1)}\n{pad} | {marks}"
 }
 
+// The help the Rust compiler's renderer adds by message (`diagnostic_hint`, src/syntax.rs)
+fn fallback_help(row: view String, pad: view String) {
+  if !row.starts_with("error: ") { return }
+  let msg = row.slice(7, row.len())
+  var hint = String.new()
+  if msg == "expected String but this is Text" {
+    hint = String.from("a Text is a string literal type and is not a String: make a String with `String.from(text)`")
+  } else if msg == "expected Text but this is String" {
+    hint = String.from("a String is not a Text: take the parameter as `view String` (a Text literal is lent to it as a String), or call the method on the String (`s.eq(t)` accepts a Text)")
+  } else if msg.starts_with("expected ") && msg.contains(" but this is ") {
+    hint = String.from("check the value at this expression; convert it explicitly or change the expected type")
+  } else if msg.starts_with("variable '") && msg.ends_with("' does not exist") {
+    hint = String.from("check the spelling, scope, and whether the name needs to be imported or qualified")
+  } else if msg.starts_with("function '") && msg.ends_with("' does not exist") {
+    hint = String.from("check the function name and import the module that defines it")
+  } else if msg.starts_with("unknown type '") {
+    hint = String.from("check the type name, then define it or import the module that exports it")
+  } else if msg.starts_with("unknown trait '") {
+    hint = String.from("check the trait name and declare or import that trait before using it")
+  } else if msg.starts_with("module '") && msg.contains("' has no item called '") {
+    hint = String.from("check the module alias and exported item name; qualify the name with the correct module")
+  } else if msg.contains(" is private in module '") {
+    hint = String.from("add `pub` to the declaration if it is intended to be used outside its module")
+  } else if msg.contains(" has no method '") {
+    hint = String.from("check the receiver type and method name, or define the method in an `impl` block")
+  } else if msg.starts_with("struct ") && msg.contains(" has no field '") {
+    hint = String.from("check the field name and the struct's declared fields")
+  } else if msg.contains("expects ") && msg.contains("argument(s) but got") {
+    hint = String.from("pass the number of arguments shown in the function's signature")
+  } else if msg.starts_with("cannot use '") && msg.contains("was already moved") {
+    hint = String.from("use the value before moving it, or pass it by `view` when the callee only reads it")
+  } else if msg.starts_with("cannot lend '") && msg.contains("as `mut`") {
+    hint = String.from("declare the binding with `var` so it can be borrowed mutably")
+  } else if msg.starts_with("cannot move '") {
+    hint = String.from("borrow the value with `view`, or move the whole owner when ownership is needed")
+  } else if msg.starts_with("this function value takes ") && msg.contains("argument(s) but") {
+    hint = String.from("match the call arguments to the function value's parameter list")
+  } else if msg.contains("is a variable of type ") && msg.ends_with("so it cannot be called") {
+    hint = String.from("call a function value, or use the variable as a value instead")
+  } else if msg.starts_with("the slice type ") && msg.contains("can only be the type of a `view` or `mut` parameter") {
+    hint = String.from("use the slice in a `view` or `mut` parameter, or use `List<T>` for an owned collection")
+  } else if msg.starts_with("duplicate ") {
+    hint = String.from("rename or remove the repeated declaration")
+  } else { return }
+  io.eprintln("{pad} = help: {hint}")
+}
+
 fn main() {
   let args = env.args()
   if args.len() < 2 || args.len() > 4 {
@@ -4135,12 +4182,31 @@ fn main() {
       if checked.errors > 0 {
         var shown = String.new()
         if args.len() == 4 { shown = read_source(args.at(2)) }
+        // each error: its span, its notes, and the generic help of the message when no note gives one
+        var pad = String.from(" ")
+        var message = String.new()
+        var helped = false
         for row in checked.messages {
           if row.starts_with("span:") {
             let drawn = draw_span(args.at(2), shown, limit, row.slice(5, row.len()))
-            if drawn != "" { io.eprintln(drawn) }
-          } else { io.eprintln(row) }
+            if drawn != "" {
+              io.eprintln(drawn)
+              pad = String.new()
+              while pad.len() < drawn.find("-->") { pad.push_str(" ") }
+            }
+          } else if row.starts_with("note:") {
+            let text = row.slice(5, row.len())
+            if text.starts_with("help:") { helped = true }
+            io.eprintln("{pad} = {text}")
+          } else {
+            if !helped { fallback_help(message, pad) }
+            io.eprintln(row)
+            message = String.from(row)
+            pad = String.from(" ")
+            helped = false
+          }
         }
+        if !helped { fallback_help(message, pad) }
         env.exit(1)
         return
       }
