@@ -869,4 +869,7 @@ owned value, `match` on a Float, a struct or a tuple that owns memory, and `matc
 A third batch: `step` over a list, loops over a temporary slice or `chars()`, and `?` inside `defer` were accepted;
 `panic` with two arguments, `*` on an Int, operators on a type parameter and `unchecked` of a Text came out as
 `codegen:` internal errors; the numeric messages differed (`tests/e2430_*` to `tests/e2445_*`).
+A fourth batch of calls: a bare `return` where a value is due, an undefined function with `__` in its name, a missing
+static function of a struct and a generic function used as a value now give the compiler's errors
+(`tests/e2446_*` to `tests/e2456_*`).
 

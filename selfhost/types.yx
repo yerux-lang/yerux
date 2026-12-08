@@ -1005,6 +1005,9 @@ fn require_value(types: mut Types, tree: view List<ast.AstNode>, node: Int, ty: 
       if types.modes.at(types.identities.at(root)) != "Own" {
         note(types, "'{name}' only borrows its value (a `view`/`mut` parameter or a `for` loop variable), so it cannot be copied or moved out")
         if ty == "String" { note(types, "help: make an independent copy with `String.from({name})`") }
+      } else if types.generics.contains(ty) {
+        note(types, "{ty} could be any type, including an owned one (String, List), so it is moved, not copied")
+        note(types, "help: use `move {name}` to hand it over, or pass it to a function that takes it as `view`/`mut`; or declare the parameter `T: Copy` to allow copies")
       } else {
         note(types, "help: use `move {name}` to hand it over, or pass it to a function that takes it as `view`/`mut`")
       }
@@ -1233,7 +1236,9 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
     let expected = types.signatures.at(sig).args.len()
     let variadic = types.variadics.contains(name) && count > expected
     if count != expected && !variadic {
-      if types.signatures.at(sig).receiver != "" {
+      if types.signatures.at(sig).receiver != "" && owner.contains("$dyn<") {
+        issue(types, "method '{name}' expects {expected} argument(s), got {count}")
+      } else if types.signatures.at(sig).receiver != "" {
         issue(types, "method '{name}' of {owner} expects {expected} argument(s) besides the receiver but got {count}")
       } else if types.variadics.contains(name) {
         issue(types, "'{name}' expects at least {expected} argument(s) but got {count}")
@@ -1254,7 +1259,17 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
     let supplied = source_types(types, tree, ast.child(tree, marker, 0))
     if supplied.len() != sub.names.len() {
       let names = sub.names.join(", ")
-      issue(types, "'{name}' has {sub.names.len()} type parameter(s) ({names}) but {supplied.len()} type argument(s) were given")
+      if sub.names.len() == 0 {
+        // the position of the call follows the type arguments
+        let mark = tree.at(marker).end
+        if mark < tree.len() && tree.at(mark).tag == "Pos" {
+          types.site_span = "{tree.at(mark + 1).tag}:{tree.at(mark + 2).tag}:{tree.at(mark + 3).tag}"
+        }
+        issue(types, "'{name}' takes no type arguments")
+        note(types, "it is not a generic function: remove the `<..>`")
+      } else {
+        issue(types, "'{name}' has {sub.names.len()} type parameter(s) ({names}) but {supplied.len()} type argument(s) were given")
+      }
       return unknown()
     }
     for i in 0..supplied.len() { sub.values.set(i, String.from(supplied.at(i))) }
@@ -1311,6 +1326,12 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
       note(types, "help: mutate or lend its individual fields instead")
     }
     var rejected_move = false
+    if builtin_string && types.verify_ownership && tree.at(i).tag == "Move" && mode != "Own" {
+      point(types, tree, i)
+      issue(types, String.from("this only borrows its String argument: remove `move`"))
+      note(types, "help: drop `move`; the String stays yours and you can use it again after the call")
+      return unit()
+    }
     if types.verify_ownership && sig >= 0 && mode != "Own" && tree.at(i).tag == "Move" {
       let id = types.identities.at(i)
       if id >= 0 && (mode == "Mut" || owns_value(types, types.bindings.at(id))) {
@@ -1564,6 +1585,16 @@ fn variant_index(shape: view Shape, name: view String) -> Int {
 pub fn overflow_aware(name: view String) -> Bool {
   for operation in ["add", "sub", "mul"] {
     if name == "checked_{operation}" || name == "saturating_{operation}" { return true }
+  }
+  return false
+}
+
+// whether any impl or derive of this type declares something called `name`
+fn named_member(types: view Types, owner: view String, name: view String) -> Bool {
+  if listed("new default from clone", name) { return true }
+  let base = type_terms.base(owner)
+  for i in 0..types.signatures.len() {
+    if types.signatures.at(i).name == name && base.eq(type_terms.base(types.signatures.at(i).owner)) { return true }
   }
   return false
 }
@@ -2257,6 +2288,10 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
       (variant_index(types.shapes.at(shape), name) >= 0 || !associated(types, owner, name)) {
     return nominal_constructor(types, tree, owner, name, args, hint)
   }
+  if receiver < 0 && shape >= 0 && !types.shapes.at(shape).is_enum && !types.trusted && !named_member(types, owner, name) {
+    issue(types, "{type_terms.pretty(owner)} has no function '{name}'")
+    return unknown()
+  }
   var method_owner = String.from(owner)
   if receiver >= 0 && owner.starts_with("Int<") { method_owner = String.from("Int") }
   if receiver < 0 && !owner.contains("<") {
@@ -2358,6 +2393,7 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
       return unknown()
     }
     issue(types, "type {type_terms.pretty(owner)} has no method '{name}'")
+    if shape < 0 { note(types, "help: define it in an `impl` block, e.g. `impl Point {{ fn norm(view self) -> Int {{ .. }} }}`") }
     return unknown()
   }
   if receiver >= 0 && !types.trusted && unknown_builtin_method(types, owner, name) { return unknown() }
@@ -3870,7 +3906,16 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
       return ty
     }
     let sig = signature_index(types, n, false)
-    if sig >= 0 { return String.from(types.signatures.at(sig).spelling) }
+    if sig >= 0 {
+      if tag == "Var" && types.signatures.at(sig).generics.len() > 0 && !types.trusted && !n.contains("__") {
+        point(types, tree, index)
+        issue(types, "the generic function '{n}' cannot be used as a value yet")
+        note(types, "a function value has one concrete type, and a generic function has none until it is called")
+        note(types, "help: wrap the call in a closure: `|x| {n}(x)`")
+        return unknown()
+      }
+      return String.from(types.signatures.at(sig).spelling)
+    }
     if tag == "Var" && n == "None" {
       return nominal_constructor(types, tree, String.from("Option"), n, -1, hint)
     }
@@ -3999,7 +4044,7 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
       if builtin != "?" { return builtin }
       // a builtin that already complained about its arguments exists
       if types.errors > errors_before { return unknown() }
-      if !types.trusted && !n.starts_with("__") && !n.starts_with("std__") && !n.contains("__") &&
+      if !types.trusted && !n.starts_with("__") && !n.starts_with("std__") && !n.starts_with("m__") &&
           !listed("print assert assert_eq panic todo unreachable unchecked min max abs sizeof float32_from_bits float_from_bits", n) &&
           !declared_name(tree, n) {
         point(types, tree, index)
@@ -5349,6 +5394,13 @@ fn check_statement(types: mut Types, returns: mut Returns, tree: view List<ast.A
         }
       } else { require_value(types, tree, value, ty) }
     }
+    if tree.at(value).tag == "_" && returns.expected != "nothing" && returns.expected != "?" && !types.trusted {
+      let shown = type_terms.pretty(returns.expected)
+      point(types, tree, index)
+      issue(types, "this function must return {article(shown)} {shown}")
+      note(types, "help: write `return <value>` here (the function returns {shown})")
+      return true
+    }
     let returned_base = type_terms.base(ty)
     if types.scope_depth > 0 && returned_base == "JoinHandle" {
       issue(types, String.from("a JoinHandle cannot leave its scope through a return"))
@@ -5391,7 +5443,11 @@ fn check_statement(types: mut Types, returns: mut Returns, tree: view List<ast.A
       }
     }
     if returns.want {
-      if ty == "nothing" { issue(types, String.from("this branch of the value produces no value")) }
+      if ty == "nothing" {
+        issue(types, String.from("this branch of the value produces no value"))
+        note(types, "the last line of each branch is its value, so it must be an expression with a result")
+        note(types, "help: a call that returns nothing cannot be the value of an `if` or `match`")
+      }
       else if returns.value == "" { returns.value = String.from(ty) }
       else { expect_type(types, returns.value, ty) }
     }

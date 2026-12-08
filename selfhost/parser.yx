@@ -444,7 +444,7 @@ fn after_name(p: mut Parser, name: view String) -> String {
     let function = p.build && start == angle && ((first >= 97 && first <= 122) || first == 95)
     if !p.failed && function && sym(p, "(") {
       let values = args(p)
-      return positioned(p, node3("Call", name, values, node1("ExplicitTypes", generic)), start - 1)
+      return spanned(p, node3("Call", name, values, node1("ExplicitTypes", generic)), start - 1)
     }
     if p.failed || !(sym(p, ".") || sym(p, "{{")) {
       p.i = angle
@@ -1194,10 +1194,11 @@ fn statement(p: mut Parser) -> String {
     p.i = p.i + 1
     out = binding(p, mutable)
   } else if eat_kw(p, "return") {
+    let keyword = p.i - 1
     var value = missing()
     if !(sym(p, "}}") || sym(p, ";") || (p.legacy && kind(p, "Eof"))) { value = parse_expr(p) }
     if p.legacy && value == "_" { value = String.from("None") }
-    out = node1("Return", value)
+    out = positioned(p, node1("Return", value), keyword)
   } else if eat_kw(p, "unsafe") {
     out = node1("Unsafe", block(p))
   } else if eat_kw(p, "scope") {
@@ -1423,6 +1424,9 @@ fn item(p: mut Parser) -> String {
   if kw(p, "fn") {
     out = function(p, true, false, false)
   } else if eat_kw(p, "import") {
+    if p.build && !is_name(p, 0) && fail(p, "expected a module name after `import`") {
+      note(p, "example: `import math` or `import utils.strings`")
+    }
     let module_path = path(p)
     let last = p.i - 1
     var alias = missing()
