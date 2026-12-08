@@ -1978,12 +1978,7 @@ fn sequence_method(gen: mut Generator, tree: view List<ast.AstNode>, receiver: v
     return temp(gen, tree, ty, "sc_truncate_{c}({addr}, {arg.code})")
   }
   let index = temp(gen, tree, arg.ty, arg.code)
-  var dest = "(*sc_at_{c}({addr}, {index.code}))"
-  if gen.site != 0 {
-    // the location holds only while the access runs: a later panic without one of its own must not inherit it
-    let call = "sc_at_{c}({addr}, (nx_cur_loc = {gen.site}, {index.code}))"
-    dest = "(*({{ __typeof__(sc_at_{c}({addr}, {index.code})) at = {call}; nx_cur_loc = 0; at; }}))"
-  }
+  let dest = element_access(c, addr, index.code, gen.site)
   let second = tree.at(first).end
   if second == end {
     if name == "at" { return Value { ty: move elem, code: move dest } }
@@ -2008,11 +2003,19 @@ fn sequence_method(gen: mut Generator, tree: view List<ast.AstNode>, receiver: v
     line(gen, "{dest} = {transfer(gen, tree, value)};")
   } else if name == "swap" && right.ty == "Int" {
     let other = temp(gen, tree, right.ty, right.code)
-    let rhs = "(*sc_at_{c}({addr}, {other.code}))"
+    let rhs = element_access(c, addr, other.code, gen.site)
     let element_c = c_type(gen, tree, elem)
     line(gen, "{{ {element_c} swap = {dest}; {dest} = {rhs}; {rhs} = swap; }}")
   } else { unsupported("sequence method {name}") }
   return Value { ty: String.from("nothing"), code: String.new() }
+}
+
+// An element as an lvalue. The location holds only while the access runs: a later panic without one of its own
+// must not inherit it.
+fn element_access(c: view String, addr: view String, index: view String, site: Int) -> String {
+  if site == 0 { return "(*sc_at_{c}({addr}, {index}))" }
+  let call = "sc_at_{c}({addr}, (nx_cur_loc = {site}, {index}))"
+  return "(*({{ __typeof__(sc_at_{c}({addr}, {index})) at = {call}; nx_cur_loc = 0; at; }}))"
 }
 
 fn array_literal(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, ty: view String) -> Value {
