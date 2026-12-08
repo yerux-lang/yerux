@@ -3,7 +3,7 @@
 //   lower FILE.ast SOURCE.yx > FILE.ir
 //
 // FILE.ast is the linked tree (`yerux-self build SOURCE.yx --emit-ast`); SOURCE names the file in panic positions
-// and gives the columns the tree does not carry. The result is meant to be, byte for byte, `yerux ir SOURCE.yx
+// and gives missing columns for older entry-file trees. The result is meant to be, byte for byte, `yerux ir SOURCE.yx
 // --full --no-opt` without its `ranges:` lines (facts for the optimizer). Registers and blocks are therefore
 // numbered in the order the Rust lowering (src/ir.rs) creates them. What is not covered yet exits with status 3.
 //
@@ -23,6 +23,7 @@ import types
 import std.env
 import std.fs
 import std.io
+import std.path
 import std.text
 
 // where `break` and `continue` go, and how many owned variables are older than the loop
@@ -65,8 +66,10 @@ struct Instance { node: Int, name: String, owner: String, sub: type_terms.Substi
 struct Lower {
   checked: types.Types,
   bound: locals.Locals,
-  // the source, by line
+  // the entry source, by line, for older ASTs without positions on unary operators and `for`
   lines: List<String>,
+  files: List<String>,
+  modules: List<String>,
   shapes: List<Shape>,
   sums: List<Sum>,
   signatures: List<Signature>,
@@ -88,8 +91,7 @@ struct Lower {
   // that is lent as `mut` somewhere
   values: List<Int>,
   boxed: List<Bool>,
-  line: Int,
-  column: Int,
+  site: ir.Location,
   loops: List<Loop>,
   // the owned variables of the open scopes, oldest first, and by binding its drop flag (-1 without one)
   owned: List<Owned>,
@@ -139,15 +141,16 @@ fn needs_location(i: view ir.Inst) -> Bool {
 
 fn location(l: mut Lower) -> Int {
   for k in 1..l.locations.len() {
-    if l.locations.at(k).line == l.line && l.locations.at(k).column == l.column { return k }
+    let at = l.locations.at(k)
+    if at.file == l.site.file && at.line == l.site.line && at.column == l.site.column { return k }
   }
-  l.locations.push(ir.Location { file: 0, line: l.line, column: l.column })
+  l.locations.push(l.site)
   return l.locations.len() - 1
 }
 
 // say where the next instruction comes from
 fn mark_position(l: mut Lower) {
-  if l.line == 0 { return }
+  if l.site.line == 0 { return }
   let id = location(l)
   if l.marked.at(l.current) != id {
     l.blocks.at(l.current).insts.push(instruction(ir.Kind.Loc, -1, -1, -1, id))
@@ -545,8 +548,7 @@ fn place_at(l: mut Lower, tree: view List<ast.AstNode>, node: Int, indexes: view
   if is_element(l, tree, node) {
     let receiver = ast.child(tree, node, 0)
     let outer = place_at(l, tree, receiver, indexes, next)
-    let line = l.line
-    let column = l.column
+    let saved = l.site
     position(l, tree, node)
     let list = offset_by(l, outer.base, outer.offset)
     let index = indexes.at(next)
@@ -554,8 +556,7 @@ fn place_at(l: mut Lower, tree: view List<ast.AstNode>, node: Int, indexes: view
     let ty = expression_type(l, receiver)
     let held = element(ty)
     let at = element_address(l, list, index, held)
-    l.line = line
-    l.column = column
+    l.site = saved
     return Place { base: at, offset: 0 }
   }
   let value_of = indexes.at(next)
@@ -587,15 +588,13 @@ fn slice_place(l: mut Lower, tree: view List<ast.AstNode>, node: Int,
   if start < 0 { start = constant(l, 0) }
   if end < 0 { end = len }
   if bounded {
-    let line = l.line
-    let column = l.column
+    let saved = l.site
     position(l, tree, node)
     let limit = with_constant(l, "AddU", len, 1)
     emit(l, instruction(ir.Kind.Check, -1, end, limit, 0))
     let upper = with_constant(l, "AddU", end, 1)
     emit(l, instruction(ir.Kind.Check, -1, start, upper, 0))
-    l.line = line
-    l.column = column
+    l.site = saved
   }
   let size = binary(l, "SubU", end, start)
   let base = element_at(l, ptr, start, element_bytes(l, element(ty)))
@@ -756,32 +755,61 @@ fn condition(l: mut Lower, tree: view List<ast.AstNode>, node: Int, yes: Int, no
   terminate(l, ir.Term.Branch(v, yes, no))
 }
 
-// make the position of `node`, if it has one, the current one
+// The resolver adds the module name or package source path as the fourth child of an imported position.
+fn source_file(l: mut Lower, module: String) -> Int {
+  let found = l.modules.index_of(module)
+  if found >= 0 { return found + 1 }
+  var file = String.from(module)
+  if !path.is_absolute(module) {
+    let relative = module.replace(".", "/")
+    if module.starts_with("std.") {
+      file = "<std>/{relative.slice(4, relative.len())}.yx"
+    } else {
+      file = path.join(path.parent(l.files.at(0)), "{relative}.yx")
+    }
+  }
+  l.modules.push(move module)
+  l.files.push(move file)
+  return l.files.len() - 1
+}
+
+fn read_position(l: mut Lower, tree: view List<ast.AstNode>, pos: Int) -> ir.Location {
+  var file = 0
+  if tree.at(pos).end > pos + 4 { file = source_file(l, ast.decoded_name(tree, pos + 4)) }
+  let line = number(tree, ast.child(tree, pos, 0))
+  let column = number(tree, ast.child(tree, pos, 1))
+  return ir.Location { file: file, line: line, column: column }
+}
+
+// Update the current location only when this node carries one.
 fn position(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   let found = position_node(tree, node)
-  if found >= 0 {
-    l.line = number(tree, ast.child(tree, found, 0))
-    l.column = number(tree, ast.child(tree, found, 1))
-  }
+  if found >= 0 { l.site = read_position(l, tree, found) }
+}
+
+fn operator_position(l: mut Lower, tree: view List<ast.AstNode>, node: Int, operand: Int, word: view String) -> ir.Location {
+  let found = position_node(tree, node)
+  if found >= 0 { return read_position(l, tree, found) }
+  // Older artifacts omitted these positions. Only the entry source is available for that fallback.
+  let at = first_position(tree, operand)
+  var site = read_position(l, tree, at)
+  if site.file != 0 { unsupported("an imported `{word}` without a position") }
+  site.column = column_of(l, site.line, site.column, word)
+  return site
 }
 
 fn expression(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
-  let line = l.line
-  let column = l.column
+  let saved = l.site
   let start = placed(tree, node)
   if tree.at(start).tag == "Un" && !is_float(expression_type(l, start)) {
-    // the tree has no position for the operator: it is just before the operand
-    let at = first_position(tree, ast.child(tree, start, 1))
-    l.line = number(tree, ast.child(tree, at, 0))
     let sign = ast.name_at(tree, start, 0)
     if sign == "?" { unsupported("the operator ?") }
-    l.column = column_of(l, l.line, number(tree, ast.child(tree, at, 1)), sign)
+    l.site = operator_position(l, tree, start, ast.child(tree, start, 1), sign)
   } else {
     position(l, tree, start)
   }
   let v = value(l, tree, node)
-  l.line = line
-  l.column = column
+  l.site = saved
   return v
 }
 
@@ -1406,8 +1434,7 @@ fn library_function(l: mut Lower, index: Int) -> ir.Function {
   l.marked = List<Int>.new()
   l.owned = List<Owned>.new()
   l.slots = List<Int>.new()
-  l.line = 0
-  l.column = 0
+  l.site = ir.Location { file: 0, line: 0, column: 0 }
   var parameters = 3
   if name == "std__print_owned" { parameters = 1 }
   if name.starts_with("Show__") { parameters = 2 }
@@ -1816,10 +1843,7 @@ fn bytes_of(l: mut Lower, tree: view List<ast.AstNode>, node: Int, before: Int) 
 
 fn conversion_position(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int) {
   let at = first_position(tree, receiver)
-  if at >= 0 {
-    l.line = number(tree, ast.child(tree, at, 0))
-    l.column = number(tree, ast.child(tree, at, 1))
-  }
+  l.site = read_position(l, tree, at)
 }
 
 fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
@@ -3000,14 +3024,12 @@ fn for_range(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   if tree.at(ast.child(tree, node, 0)).tag != "_" || tree.at(range).tag != "IterRange" ||
     tree.at(ast.child(tree, node, 4)).tag != "_" {
     unsupported("a `for` over anything but a range without `step`")
-    }
+  }
   let from = ast.child(tree, range, 0)
   let to = ast.child(tree, range, 1)
   let inclusive = tree.at(ast.child(tree, range, 2)).tag == "true"
   // positions of the step: the `for` itself
-  let at = first_position(tree, from)
-  let line = number(tree, ast.child(tree, at, 0))
-  let column = column_of(l, line, number(tree, ast.child(tree, at, 1)), "for")
+  let loop_site = operator_position(l, tree, node, from, "for")
   let counter = register_for(l, tree, from)
   let limit = register_for(l, tree, to)
   let head = block(l)
@@ -3027,10 +3049,8 @@ fn for_range(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   body(l, tree, ast.child(tree, node, 5), -1)
   jump(l, step)
   l.current = step
-  let outer_line = l.line
-  let outer_column = l.column
-  l.line = line
-  l.column = column
+  let saved = l.site
+  l.site = loop_site
   if inclusive {
     let yes = block(l)
     let no = block(l)
@@ -3049,8 +3069,7 @@ fn for_range(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     advance(l, counter)
   }
   jump(l, head)
-  l.line = outer_line
-  l.column = outer_column
+  l.site = saved
   let done = l.loops.pop()
   l.current = end
 }
@@ -3065,11 +3084,9 @@ fn for_list(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   }
   let ty = expression_type(l, source)
   let held = element(ty)
-  let outer_line = l.line
-  let outer_column = l.column
+  let saved = l.site
   position(l, tree, source)
-  let line = l.line
-  let column = l.column
+  let loop_site = l.site
   let first = place(l, tree, source)
   let whole = offset_by(l, first.base, first.offset)
   let length = load_header(l, whole, 8)
@@ -3100,18 +3117,15 @@ fn for_list(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   } else {
     l.values.set(id, copy_temporary(l, address, held))
   }
-  l.line = outer_line
-  l.column = outer_column
+  l.site = saved
   statements(l, tree, ast.child(tree, node, 5), -1)
   leave(l, mark)
   jump(l, step)
   l.current = step
-  l.line = line
-  l.column = column
+  l.site = loop_site
   advance(l, counter)
   jump(l, head)
-  l.line = outer_line
-  l.column = outer_column
+  l.site = saved
   let done = l.loops.pop()
   l.current = end
 }
@@ -3172,8 +3186,7 @@ fn function(l: mut Lower, tree: view List<ast.AstNode>, node: Int, index: Int) -
   l.marked = List<Int>.new()
   l.slots = List<Int>.new()
   l.registers = 0
-  l.line = 0
-  l.column = 0
+  l.site = ir.Location { file: 0, line: 0, column: 0 }
   l.result = -1
   l.current_sub = type_terms.copy(l.signatures.at(index).sub)
   // Different instantiations reuse the same lexical binding IDs.
@@ -3402,8 +3415,7 @@ fn routine(l: mut Lower, k: Int) -> ir.Function {
   l.closed = List<Bool>.new()
   l.marked = List<Int>.new()
   l.slots = List<Int>.new()
-  l.line = 0
-  l.column = 0
+  l.site = ir.Location { file: 0, line: 0, column: 0 }
   var name = String.from(l.helpers.at(k).kind)
   let ty = String.from(l.helpers.at(k).ty)
   var parameters = 3
@@ -3935,7 +3947,7 @@ fn check_trait_declaration(tree: view List<ast.AstNode>, node: Int) {
   }
 }
 
-fn program(l: mut Lower, tree: view List<ast.AstNode>, source: view String) -> ir.Program {
+fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
   let items = ast.child(tree, 0, 0)
   var declarations = List<Int>.new()
   var names = List<String>.new()
@@ -4028,7 +4040,6 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>, source: view String) -> i
   if main < 0 { unsupported("a program without main") }
   var out = ir.empty()
   out.main = main
-  out.files.push(String.from(source))
   l.first = declarations.len()
   for k in 0..declarations.len() {
     let node = declarations.at(k)
@@ -4042,8 +4053,9 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>, source: view String) -> i
     k = k + 1
   }
   for k in 0..l.locations.len() {
-    out.locations.push(ir.Location { file: 0, line: l.locations.at(k).line, column: l.locations.at(k).column })
+    out.locations.push(l.locations.at(k))
   }
+  for file in l.files { out.files.push(String.from(file)) }
   for k in 0..l.texts.len() { out.texts.push(String.from(l.texts.at(k))) }
   return out
 }
@@ -4078,6 +4090,8 @@ fn main() {
     checked: move checked,
     bound: move bound,
     lines: read(args.at(2)).split("\n"),
+    files: List<String>.new(),
+    modules: List<String>.new(),
     shapes: List<Shape>.new(),
     sums: List<Sum>.new(),
     signatures: List<Signature>.new(),
@@ -4094,8 +4108,7 @@ fn main() {
     registers: 0,
     values: List<Int>.new(),
     boxed: List<Bool>.new(),
-    line: 0,
-    column: 0,
+    site: ir.Location { file: 0, line: 0, column: 0 },
     loops: List<Loop>.new(),
     owned: List<Owned>.new(),
     flags: List<Int>.new(),
@@ -4109,7 +4122,8 @@ fn main() {
     l.boxed.push(false)
     l.flags.push(-1)
   }
-  let result = program(l, file.nodes, args.at(2))
+  l.files.push(String.from(args.at(2)))
+  let result = program(l, file.nodes)
   let text = ir.show(result)
   print(text.slice(0, text.len() - 1))
 }
