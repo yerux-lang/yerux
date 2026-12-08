@@ -127,12 +127,17 @@ varios agentes no choquen.
 H0 hecho: `tests/selfhost_parity.sh` (por defecto los 432 programas pequeños, ~20 s con las etapas ya
 construidas; `--all` para todo el corpus) y `tests/selfhost_parity.known`. Base (con `--all`, 1307 programas, ~3 min con 2 trabajos): 728 idénticos.
 
-H1 hecho: `std.http.server`, combinadores y `Ptr`. Abierta la fricción 291 (posición de panic en `std`); la 292
-(`http_server_fuzz`) está resuelta.
+H1 hecho: `std.http.server`, combinadores y `Ptr`. Las fricciones 291 (posición de panic en módulos) y 292
+(`http_server_fuzz`) están resueltas.
 
 H2, objetivo cumplido: `check selfhost/codegen.yx` en 7 s y 80 MB (antes 198 s; objetivo <10 s y <500 MB), y
 `std.json` ya no agota la memoria (fricciones 293-294). Ya no quedan entradas `slow` en la paridad. Pendiente, sin
 urgencia: índices hash (`shape_index`, `signature_index`) y `check` sin generar C.
+
+H3, primera tanda: notas y ayudas, subrayado de la expresión completa y posición del nodo que se comprueba; la
+paridad ligera pasa de 72 a 132 programas idénticos (de 438). Queda: errores de declaración sin posición, notas de
+la cadena de espera con lock y de tuplas/closures/parámetros de tipo, y errores posteriores que faltan
+(fricción 296).
 
 ## 4. Riesgos
 

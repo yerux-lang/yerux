@@ -1,0 +1,19 @@
+// expect-exit 101
+// A panic with a built message has no location of its own, and must not take the one of an earlier indexed access.
+fn check(rows: view List<List<String>>) {
+  var r = 0
+  while r < rows.len() {
+    if rows.at(r).len() == 0 { panic("record {r} is empty") }
+    r = r + 1
+  }
+}
+
+fn main() {
+  var rows = List<List<String>>.new()
+  var first = List<String>.new()
+  first.push("a")
+  rows.push(move first)
+  print(rows.at(0).at(0))
+  rows.push(List<String>.new())
+  check(rows)
+}

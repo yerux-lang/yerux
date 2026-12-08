@@ -59,7 +59,7 @@ struct Generator {
   override_node: Int,
   at_file: String,
   user_lines: Int,
-  locs: List<Int>,
+  locs: List<Int>, loc_modules: List<String>,
   last_line: Int,
   slice_node: Int,
   site: Int,
@@ -1978,9 +1978,12 @@ fn sequence_method(gen: mut Generator, tree: view List<ast.AstNode>, receiver: v
     return temp(gen, tree, ty, "sc_truncate_{c}({addr}, {arg.code})")
   }
   let index = temp(gen, tree, arg.ty, arg.code)
-  var stamped = String.from(index.code)
-  if gen.site != 0 { stamped = "(nx_cur_loc = {gen.site}, {index.code})" }
-  let dest = "(*sc_at_{c}({addr}, {stamped}))"
+  var dest = "(*sc_at_{c}({addr}, {index.code}))"
+  if gen.site != 0 {
+    // the location holds only while the access runs: a later panic without one of its own must not inherit it
+    let call = "sc_at_{c}({addr}, (nx_cur_loc = {gen.site}, {index.code}))"
+    dest = "(*({{ __typeof__(sc_at_{c}({addr}, {index.code})) at = {call}; nx_cur_loc = 0; at; }}))"
+  }
   let second = tree.at(first).end
   if second == end {
     if name == "at" { return Value { ty: move elem, code: move dest } }
@@ -2754,6 +2757,21 @@ fn range_conversion(gen: mut Generator, tree: view List<ast.AstNode>, input: Int
   return temp(gen, tree, range, "(int64_t){wide}")
 }
 
+fn c_quoted(text: view String) -> String {
+  let escaped = text.replace("\\", "\\\\").replace("\"", "\\\"")
+  return "\"{escaped}\""
+}
+
+// The file name the Rust compiler prints for an imported module: `<std>/..`, or the path beside the entry.
+fn module_label(entry: view String, module: view String) -> String {
+  let relative = module.replace(".", "/")
+  if module.starts_with("std.") { return "<std>/{relative.slice(4, relative.len())}.yx" }
+  var cut = entry.len()
+  while cut > 0 && entry.byte(cut - 1) != 47 { cut = cut - 1 }
+  if cut == 0 { return "./{relative}.yx" }
+  return "{entry.slice(0, cut)}{relative}.yx"
+}
+
 // The `Pos(line,col)` the parser put as child `index` of a Method, Slice or Call (columns mode), as a location
 // id of the program's table (0 = none). Sites in the prelude, past the user's lines, are skipped: a panic there
 // reports the caller's site.
@@ -2770,8 +2788,17 @@ fn site_loc(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, index: 
   let l = String.from(tree.at(at + 1).tag)
   let c = String.from(tree.at(at + 2).tag)
   if !l.parse_int(line) || !c.parse_int(col) { return 0 }
-  if line > gen.user_lines { return 0 }
-  let key = line * 65536 + col
+  // file 0 is the entry; a fourth child names the imported module the node comes from
+  var file = 0
+  if tree.at(at).end > at + 4 {
+    let module = ast.decoded_name(tree, at + 4)
+    file = gen.loc_modules.index_of(module) + 1
+    if file == 0 {
+      gen.loc_modules.push(move module)
+      file = gen.loc_modules.len()
+    }
+  } else if line > gen.user_lines { return 0 }
+  let key = (file * 16777216 + line) * 65536 + col
   let existing = gen.locs.index_of(key)
   if existing >= 0 { return existing + 1 }
   gen.locs.push(key)
@@ -4093,6 +4120,53 @@ fn draw_span(name: view String, source: view String, limit: Int, span: view Stri
   return "{pad}--> {name}:{line}:{col}\n{pad} |\n{number} | {lines.at(line - 1)}\n{pad} | {marks}"
 }
 
+// The help the Rust compiler's renderer adds by message (`diagnostic_hint`, src/syntax.rs)
+fn fallback_help(row: view String, pad: view String) {
+  if !row.starts_with("error: ") { return }
+  let msg = row.slice(7, row.len())
+  var hint = String.new()
+  if msg == "expected String but this is Text" {
+    hint = String.from("a Text is a string literal type and is not a String: make a String with `String.from(text)`")
+  } else if msg == "expected Text but this is String" {
+    hint = String.from("a String is not a Text: take the parameter as `view String` (a Text literal is lent to it as a String), or call the method on the String (`s.eq(t)` accepts a Text)")
+  } else if msg.starts_with("expected ") && msg.contains(" but this is ") {
+    hint = String.from("check the value at this expression; convert it explicitly or change the expected type")
+  } else if msg.starts_with("variable '") && msg.ends_with("' does not exist") {
+    hint = String.from("check the spelling, scope, and whether the name needs to be imported or qualified")
+  } else if msg.starts_with("function '") && msg.ends_with("' does not exist") {
+    hint = String.from("check the function name and import the module that defines it")
+  } else if msg.starts_with("unknown type '") {
+    hint = String.from("check the type name, then define it or import the module that exports it")
+  } else if msg.starts_with("unknown trait '") {
+    hint = String.from("check the trait name and declare or import that trait before using it")
+  } else if msg.starts_with("module '") && msg.contains("' has no item called '") {
+    hint = String.from("check the module alias and exported item name; qualify the name with the correct module")
+  } else if msg.contains(" is private in module '") {
+    hint = String.from("add `pub` to the declaration if it is intended to be used outside its module")
+  } else if msg.contains(" has no method '") {
+    hint = String.from("check the receiver type and method name, or define the method in an `impl` block")
+  } else if msg.starts_with("struct ") && msg.contains(" has no field '") {
+    hint = String.from("check the field name and the struct's declared fields")
+  } else if msg.contains("expects ") && msg.contains("argument(s) but got") {
+    hint = String.from("pass the number of arguments shown in the function's signature")
+  } else if msg.starts_with("cannot use '") && msg.contains("was already moved") {
+    hint = String.from("use the value before moving it, or pass it by `view` when the callee only reads it")
+  } else if msg.starts_with("cannot lend '") && msg.contains("as `mut`") {
+    hint = String.from("declare the binding with `var` so it can be borrowed mutably")
+  } else if msg.starts_with("cannot move '") {
+    hint = String.from("borrow the value with `view`, or move the whole owner when ownership is needed")
+  } else if msg.starts_with("this function value takes ") && msg.contains("argument(s) but") {
+    hint = String.from("match the call arguments to the function value's parameter list")
+  } else if msg.contains("is a variable of type ") && msg.ends_with("so it cannot be called") {
+    hint = String.from("call a function value, or use the variable as a value instead")
+  } else if msg.starts_with("the slice type ") && msg.contains("can only be the type of a `view` or `mut` parameter") {
+    hint = String.from("use the slice in a `view` or `mut` parameter, or use `List<T>` for an owned collection")
+  } else if msg.starts_with("duplicate ") {
+    hint = String.from("rename or remove the repeated declaration")
+  } else { return }
+  io.eprintln("{pad} = help: {hint}")
+}
+
 fn main() {
   let args = env.args()
   if args.len() < 2 || args.len() > 4 {
@@ -4111,12 +4185,31 @@ fn main() {
       if checked.errors > 0 {
         var shown = String.new()
         if args.len() == 4 { shown = read_source(args.at(2)) }
+        // each error: its span, its notes, and the generic help of the message when no note gives one
+        var pad = String.from(" ")
+        var message = String.new()
+        var helped = false
         for row in checked.messages {
           if row.starts_with("span:") {
             let drawn = draw_span(args.at(2), shown, limit, row.slice(5, row.len()))
-            if drawn != "" { io.eprintln(drawn) }
-          } else { io.eprintln(row) }
+            if drawn != "" {
+              io.eprintln(drawn)
+              pad = String.new()
+              while pad.len() < drawn.find("-->") { pad.push_str(" ") }
+            }
+          } else if row.starts_with("note:") {
+            let text = row.slice(5, row.len())
+            if text.starts_with("help:") { helped = true }
+            io.eprintln("{pad} = {text}")
+          } else {
+            if !helped { fallback_help(message, pad) }
+            io.eprintln(row)
+            message = String.from(row)
+            pad = String.from(" ")
+            helped = false
+          }
         }
+        if !helped { fallback_help(message, pad) }
         env.exit(1)
         return
       }
@@ -4131,7 +4224,7 @@ fn main() {
         function_values: List<Int>.new(), closure_envs: List<Int>.new(), wrappers: String.new(),
         references: List<Bool>.new(), out: String.new(),
         indent: 0, temp: 0, loops: List<Loop>.new(), deferred: List<Int>.new(), result: String.new(),
-        worker_cleanup: false, user_box: false, at_file: String.new(), user_lines: 0, locs: List<Int>.new(), last_line: 0, slice_node: -1, site: 0, override_node: -1, override_ty: String.new(), override_code: String.new(), no_args: false, value_target: String.new(), value_type: String.new(),
+        worker_cleanup: false, user_box: false, at_file: String.new(), user_lines: 0, locs: List<Int>.new(), loc_modules: List<String>.new(), last_line: 0, slice_node: -1, site: 0, override_node: -1, override_ty: String.new(), override_code: String.new(), no_args: false, value_target: String.new(), value_type: String.new(),
       }
       for i in 0..gen.locals.bindings.len() { gen.references.push(false) }
       if args.len() == 4 {
@@ -4146,11 +4239,14 @@ fn main() {
       if gen.at_file.len() > 0 {
         // the location table the runtime's `nx_dbg` reads (id 0 = unknown)
         var table = String.from("static const NxLoc nx_locs_tbl[] = {{ {{0,0,0}}")
-        for key in gen.locs { table.push_str(", {{0,{key / 65536},{key % 65536}}}") }
+        for key in gen.locs {
+          table.push_str(", {{{key / 1099511627776},{key / 65536 % 16777216},{key % 65536}}}")
+        }
         table.push_str(" }};")
         print(table)
-        let quoted = gen.at_file.replace("\\", "\\\\").replace("\"", "\\\"")
-        print("static const char *const nx_files_tbl[] = {{ \"{quoted}\" }};")
+        var files = c_quoted(gen.at_file)
+        for module in gen.loc_modules { files.push_str(", {c_quoted(module_label(gen.at_file, module))}") }
+        print("static const char *const nx_files_tbl[] = {{ {files} }};")
         print("const NxDebug nx_dbg = {{ nx_locs_tbl, {gen.locs.len() + 1}, nx_files_tbl }};")
       }
     }

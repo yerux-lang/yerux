@@ -748,11 +748,12 @@ The modules had no dedicated test files. Added: `tests/std_hex.yx`, `tests/std_f
 tests added: `tests/std_fmt_panic_base.yx`, `tests/std_fmt_panic_fixed.yx`,
 `tests/std_math_panic_clamp.yx`, `tests/std_math_panic_isqrt.yx`, `tests/std_rand_panic_range.yx`.
 
-### 291. Open: self-host drops the location of a panic raised inside a `std` module
+### 291. Fixed: self-host dropped the location of a panic raised inside an imported module
 
-Rust prints `at <std>/math.yx:117:5` after the message; self-host prints only the message, and where it does print a
-position it uses the user's file name with the module's line. `tests/selfhost_codegen.sh` reports the five
-`std_*_panic_*` tests as execution mismatches.
+Self-host had one file name for the whole program: a panic in `std` printed no `at` line (or the user's file with
+the module's line). The resolver now marks the positions of imported modules and the location table names each file
+like the Rust compiler (`<std>/math.yx`, or the path beside the entry). Test: `tests/mod_panic`. Left over: inside a
+`yerux.toml` project Rust prints the absolute module path, self-host the path beside the entry.
 
 ### 292. Fixed: `tests/http_server_fuzz.yx` panicked when built by self-host
 
@@ -779,3 +780,11 @@ from the start of the line for every token. `check selfhost/codegen.yx` went fro
 compiles and prints something else. The Rust `yerux fmt` leaves the line alone. Workaround: bind the call to a `let`
 before interpolating it. Found while writing `selfhost/ir.yx`. The CLI and LSP wrappers now reject the changed
 output. Running the standalone formatter directly still reproduces the bug.
+
+### 296. Open: self-host diagnostics still differ from the Rust compiler on many error programs
+
+Checker errors now carry notes and help lines, and underline whole expressions (H3, first slice): the light parity
+set went from 72 to 132 identical programs. Still different: declaration-level errors have no position (types in
+signatures and fields, `impl` blocks, consts, private items), some point at a neighbouring node, the
+lock-wait chain notes and the tuple / closure / type-parameter notes are missing, and the later errors of some
+programs are not reported.
