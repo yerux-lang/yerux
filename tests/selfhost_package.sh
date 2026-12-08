@@ -189,6 +189,82 @@ fi
 "$seed" lock
 cmp yerux.lock "$tmp/head.lock"
 
+# Exercise editing through the installed driver, sharing format-1 locks with Rust.
+cd "$tmp"
+"$driver" new scaffold > "$tmp/created"
+grep -Fxq 'created project: scaffold' "$tmp/created"
+"$seed" new "$tmp/rust/scaffold"
+cmp scaffold/yerux.toml rust/scaffold/yerux.toml
+cmp scaffold/src/main.yx rust/scaffold/src/main.yx
+test -d scaffold/tests
+if "$driver" new scaffold > "$tmp/out" 2> "$tmp/error"; then exit 1; fi
+grep -Fq 'project files already exist' "$tmp/error"
+cmp scaffold/src/main.yx rust/scaffold/src/main.yx
+mkdir 'direct path #fixture'
+printf '[package]\nname = "direct"\nversion = "0.2.0"\n' > 'direct path #fixture/yerux.toml'
+cd scaffold
+if "$driver" lock --locked > "$tmp/out" 2> "$tmp/error"; then exit 1; fi
+grep -Fq 'cannot read yerux.lock' "$tmp/error"
+test ! -e yerux.lock
+"$driver" lock
+"$driver" lock --locked
+"$driver" add direct --path '../direct path #fixture' --version '^0.2' > "$tmp/added"
+grep -Fxq 'added direct 0.2.0 (path ../direct path #fixture)' "$tmp/added"
+"$driver" add engine --git ../upstream > "$tmp/added"
+grep -Fxq 'added engine (git ../upstream, tag v1.2.0)' "$tmp/added"
+grep -Fxq 'engine = { git = "../upstream", tag = "v1.2.0" }' yerux.toml
+sed -i 's/^engine = .*/  & # keep this comment/' yerux.toml
+chmod 0640 yerux.toml
+"$driver" add engine --git ../upstream --tag release-at-one > "$tmp/added"
+grep -Fxq 'added engine (git ../upstream, tag release-at-one)' "$tmp/added"
+grep -Fxq '  engine = { git = "../upstream", tag = "release-at-one" } # keep this comment' yerux.toml
+[[ $(stat -c %a yerux.toml) == 640 ]]
+"$driver" add engine --git ../upstream --version '^1' > "$tmp/added"
+grep -Fxq '  engine = { git = "../upstream", version = "^1" } # keep this comment' yerux.toml
+cp yerux.toml "$tmp/scaffold.toml"
+cp yerux.lock "$tmp/scaffold.lock"
+if "$driver" add direct --path '../direct path #fixture' --version '^9' > "$tmp/out" 2> "$tmp/error"; then exit 1; fi
+grep -Fq 'does not satisfy' "$tmp/error"
+cmp yerux.toml "$tmp/scaffold.toml"
+cmp yerux.lock "$tmp/scaffold.lock"
+
+# Simulate a failed lock publication after a valid edit was resolved.
+mkdir "$tmp/fault"
+cat > "$tmp/fault/mktemp" <<'SH'
+#!/bin/sh
+case "$3" in
+  */.yerux.lock.XXXXXX) printf 'injected lock write failure\n' >&2; exit 1 ;;
+esac
+exec "$REAL_MKTEMP" "$@"
+SH
+chmod +x "$tmp/fault/mktemp"
+if REAL_MKTEMP="$(command -v mktemp)" PATH="$tmp/fault:$PATH" \
+    "$driver" add engine --git ../upstream --tag release-at-one > "$tmp/out" 2> "$tmp/error"; then
+  exit 1
+fi
+grep -Fq 'injected lock write failure' "$tmp/error"
+cmp yerux.toml "$tmp/scaffold.toml"
+cmp yerux.lock "$tmp/scaffold.lock"
+
+sed -i 's/1.3.0-rc.1/1.3.0/' ../upstream/yerux.toml
+git -C ../upstream commit -qam '1.3.0'
+git -C ../upstream tag v1.3.0
+"$driver" lock
+cmp yerux.lock "$tmp/scaffold.lock"
+"$driver" update
+grep -Fxq 'tag = "v1.3.0"' yerux.lock
+cp yerux.lock "$tmp/updated.lock"
+"$driver" lock --update
+cmp yerux.lock "$tmp/updated.lock"
+"$driver" lock --locked
+"$seed" lock --update
+cmp yerux.lock "$tmp/updated.lock"
+status=0
+"$driver" add direct --path > "$tmp/out" 2> "$tmp/error" || status=$?
+[[ "$status" == 2 ]]
+grep -Fq 'usage: yerux-self add' "$tmp/error"
+printf 'selfhost package: scaffold, edits, rollback, lock and update parity ok\n'
+
 # Feed the same versions through the module built by both compilers.
 cp "$root/selfhost/semver.yx" "$tmp/"
 cat > "$tmp/version_order.yx" <<'YX'

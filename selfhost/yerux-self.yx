@@ -828,23 +828,31 @@ fn project_source(root: view String, canonical: view String, source: view String
   return None
 }
 
-fn package_graph(stages: view String, root: view String, locked: Bool) -> List<ProjectPackage> {
-  var packages = List<ProjectPackage>.new()
-  let tool = path.join(stages, "package_tool")
-  if !fs.is_file(tool) { report(root, "install package_tool next to yerux-self"); return packages }
+fn package_lock_args(tool: view String, root: view String) -> Option<List<String>> {
   let state = path.join(root, ".yerux")
   var args = List<String>.new()
   args.push(String.from("-p"))
   args.push(String.from("--"))
   args.push(String.from(state))
   match invoke("mkdir", args, "creating package state directory") {
-    None => { return packages }
+    None => { return None }
     Some(ok) => {}
   }
   args.clear()
   args.push(String.from("-x"))
   args.push(path.join(state, "resolve.lock"))
   args.push(String.from(tool))
+  return Some(move args)
+}
+
+fn package_graph(stages: view String, root: view String, locked: Bool) -> List<ProjectPackage> {
+  var packages = List<ProjectPackage>.new()
+  let tool = path.join(stages, "package_tool")
+  if !fs.is_file(tool) { report(root, "install package_tool next to yerux-self"); return packages }
+  var args = match package_lock_args(tool, root) {
+    None => { return packages }
+    Some(guard) => move guard
+  }
   args.push(String.from("__graph"))
   args.push(String.from(root))
   if locked { args.push(String.from("--locked")) }
@@ -1116,9 +1124,44 @@ fn run_tests(cli: view List<String>) -> Int {
   return 0
 }
 
+fn run_package_command(cli: view List<String>) -> Int {
+  let executable = match env.current_exe() {
+    Err(error) => { report("locating stage binaries", error.message); return 1 }
+    Ok(exe) => move exe
+  }
+  let tool = path.join(path.parent(executable), "package_tool")
+  if !fs.is_file(tool) { report(cli.at(1), "install package_tool next to yerux-self"); return 1 }
+  var program = String.from(tool)
+  var args = List<String>.new()
+  let help = cli.len() == 3 && (cli.at(2) == "--help" || cli.at(2) == "-h")
+  if !help && cli.at(1) != "new" {
+    let cwd = match working_directory() {
+      None => { return 1 }
+      Some(root) => move root
+    }
+    match package_lock_args(tool, cwd) {
+      None => { return 1 }
+      Some(guard) => { args = move guard }
+    }
+    program = String.from("flock")
+  }
+  for i in 1..cli.len() { args.push(String.from(cli.at(i))) }
+  match process.run(program, args) {
+    Err(error) => { report(cli.at(1), error.message); return 1 }
+    Ok(output) => {
+      if output.stderr.len() > 0 { let written = io.write_stderr(output.stderr) }
+      if output.stdout.len() > 0 { let written = io.write_stdout(output.stdout) }
+      if output.status.signal != 0 { report(cli.at(1), "signal {output.status.signal}"); return 1 }
+      return output.status.code
+    }
+  }
+  return 1
+}
+
 fn usage() {
   print("usage: yerux-self [build|check|c] [FILE.yx|PROJECT_DIR|yerux.toml] [-o OUTPUT] [--debug|--release] [--no-opt] [--runtime DIRECTORY] [--locked] [--emit-ast] [--keep-c] | --stage2 [--sources DIR] [-o DIR]")
   test_usage()
+  print("usage: yerux-self new|add|lock|update [--help]")
 }
 
 // Rebuild every compiler stage (and this driver) from `sources` with the stages installed next to this
@@ -1167,6 +1210,10 @@ fn build_stage2(stages: view String, runtime: view String, sources: view String,
 fn main() {
   let cli = env.args()
   if cli.len() > 1 && cli.at(1) == "test" { env.exit(run_tests(cli)); return }
+  if cli.len() > 1 && (cli.at(1) == "new" || cli.at(1) == "add" || cli.at(1) == "lock" || cli.at(1) == "update") {
+    env.exit(run_package_command(cli))
+    return
+  }
   var input = String.new()
   var output = String.new()
   var runtime = String.new()

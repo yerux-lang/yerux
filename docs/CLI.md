@@ -156,7 +156,7 @@ Create a project.
 yerux new NAME
 ```
 
-Creates NAME/ with yerux.toml, src/main.yx and a tests/ directory.
+Creates NAME/ with yerux.toml, src/main.yx and a tests/ directory. With `--selfhost`, existing project files are preserved.
 
 
 ## `add`
@@ -168,7 +168,7 @@ yerux add NAME --path DIR [--version REQ]
        yerux add NAME --git URL [--tag TAG | --version REQ]
 ```
 
-Updates yerux.lock.
+Updates yerux.lock. Use `--selfhost` with an installed driver to resolve and write supported manifests in Yerux.
 
 
 ## `remove`
@@ -190,7 +190,9 @@ Write or verify yerux.lock.
 yerux lock [--locked | --update]
 ```
 
---locked fails if the lock file would change; --update re-resolves every dependency.
+`--locked` fails if the lock file would change. `--update` re-resolves every dependency.
+The selfhost driver also accepts `yerux --selfhost update` as an alias for
+`yerux --selfhost lock --update`.
 
 
 ## `obj`

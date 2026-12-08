@@ -26,7 +26,7 @@ fn row_name(row: view String) -> String {
   return String.from(row.slice(0, equals).trim())
 }
 
-fn valid_name(name: view String) -> Bool {
+pub fn valid_name(name: view String) -> Bool {
   if name.len() == 0 { return false }
   for i in 0..name.len() {
     let b = name.byte(i)
@@ -36,7 +36,7 @@ fn valid_name(name: view String) -> Bool {
   return true
 }
 
-fn valid_dependency(name: view String) -> Bool {
+pub fn valid_dependency(name: view String) -> Bool {
   if !valid_name(name) || name.contains("-") || name.byte(0) < 65 || name == "std" { return false }
   for word in ["fn", "let", "var", "if", "else", "while", "return", "move", "view", "mut", "true",
     "false", "struct", "enum", "match", "defer", "trait", "dyn", "impl", "for", "in", "break",
@@ -65,6 +65,40 @@ fn uncomment(row: view String, assignments: Bool) -> String {
     i = i + 1
   }
   return out
+}
+
+pub fn quoted(text: view String) -> String {
+  let escaped = text.replace("\\", "\\\\").replace("\"", "\\\"")
+  return "\"{escaped}\""
+}
+
+pub fn edit_dependency(input: view String, name: view String, value: view String) -> String {
+  let assignment = "{name} = {value}"
+  var newline = String.from("\n")
+  if input.contains("\r\n") { newline = String.from("\r\n") }
+  var dependencies = false
+  var offset = 0
+  for line in input.split("\n") {
+    let clean = uncomment(line, false)
+    let row = clean.trim()
+    if row == "[dependencies]" { dependencies = true }
+    else if dependencies {
+      if row == "[package]" {
+        return "{input.slice(0, offset)}{assignment}{newline}{input.slice(offset, input.len())}"
+      }
+      if row_name(row) == name {
+        let indent = clean.len() - clean.trim_start().len()
+        let end = offset + clean.trim_end().len()
+        return "{input.slice(0, offset + indent)}{assignment}{input.slice(end, input.len())}"
+      }
+    }
+    offset = offset + line.len() + 1
+  }
+  var edited = String.from(input)
+  if !input.ends_with("\n") { edited.push_str(newline) }
+  if !dependencies { edited.push_str("{newline}[dependencies]{newline}") }
+  edited.push_str("{assignment}{newline}")
+  return edited
 }
 
 pub fn safe_path(text: view String) -> Bool {
