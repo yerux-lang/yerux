@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Build a release archive. Usage: scripts/release.sh [outdir] [rust-target]
+# YERUX_RELEASE_BIN may point to a prebuilt binary for the selected target.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out="${1:-dist}"
@@ -12,13 +13,23 @@ if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc[1-9
   exit 1
 fi
 
+epoch=${SOURCE_DATE_EPOCH:-}
+if [[ -z "$epoch" ]]; then
+  epoch=0
+  if [[ -e .git ]]; then
+    epoch="$(git log -1 --format=%ct 2>/dev/null || printf '0')"
+  fi
+fi
+if [[ ! "$epoch" =~ ^[0-9]+$ ]]; then
+  echo "SOURCE_DATE_EPOCH must be an integer timestamp in seconds since the Unix epoch" >&2
+  exit 1
+fi
+
 runner=()
 case "$target" in
   "")
     os="$(uname -s | tr 'A-Z' 'a-z')"
     arch="$(uname -m)"
-    cargo build --release --locked
-    bin="${CARGO_TARGET_DIR:-target}/release/yerux"
     ;;
   x86_64-unknown-linux-musl|aarch64-unknown-linux-musl)
     os=linux
@@ -27,16 +38,25 @@ case "$target" in
       runner=("qemu-$arch")
       command -v "${runner[0]}" >/dev/null
     fi
-    CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
-      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
-      cargo build --release --locked --target "$target"
-    bin="${CARGO_TARGET_DIR:-target}/$target/release/yerux"
     ;;
   *)
     echo "unsupported release target: $target" >&2
     exit 2
     ;;
 esac
+
+bin="${YERUX_RELEASE_BIN:-}"
+if [[ -z "$bin" ]]; then
+  if [[ -z "$target" ]]; then
+    cargo build --release --locked
+    bin="${CARGO_TARGET_DIR:-target}/release/yerux"
+  else
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+      cargo build --release --locked --target "$target"
+    bin="${CARGO_TARGET_DIR:-target}/$target/release/yerux"
+  fi
+fi
 reported="$("${runner[@]}" "$bin" --version)"
 if [[ "$reported" != "yerux $version" ]]; then
   echo "binary reports '$reported', expected 'yerux $version'" >&2
@@ -51,14 +71,20 @@ if [[ -n "$target" ]]; then
   "${runner[@]}" "$bin" build "$stage/smoke.yx" --native -o "$stage/smoke"
   [[ "$("${runner[@]}" "$stage/smoke")" == "release smoke" ]]
 fi
-mkdir -p "$stage/$name/bin" "$stage/$name/docs"
-install -m 755 "$bin" "$stage/$name/bin/yerux"
-cp VERSION README.md SPEC.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$stage/$name/"
-cp docs/{GUIDE,STDLIB,ERRORS,ITERATORS,GENERICS,CLONE,ARRAYS,RELEASING,SELFHOST}.md "$stage/$name/docs/"
-install -m 755 install.sh "$stage/$name/install.sh"
+
+(
+  umask 022
+  mkdir -p "$stage/$name/bin" "$stage/$name/docs"
+  install -m 755 "$bin" "$stage/$name/bin/yerux"
+  install -m 644 VERSION README.md SPEC.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$stage/$name/"
+  install -m 644 docs/{GUIDE,STDLIB,ERRORS,ITERATORS,GENERICS,CLONE,ARRAYS,RELEASING,SELFHOST}.md "$stage/$name/docs/"
+  install -m 755 install.sh "$stage/$name/install.sh"
+)
 mkdir -p "$out"
 cp VERSION "$out/VERSION"
-tar -C "$stage" -czf "$out/$name.tar.gz" "$name"
+env -u TAR_OPTIONS LC_ALL=C tar -C "$stage" --format=ustar --sort=name --mtime="@$epoch" \
+  --owner=0 --group=0 --numeric-owner -cf - "$name" |
+  env -u GZIP gzip -n >"$out/$name.tar.gz"
 (cd "$out" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
 echo "built $out/$name.tar.gz"
 cat "$out/$name.tar.gz.sha256"
