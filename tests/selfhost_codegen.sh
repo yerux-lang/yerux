@@ -232,7 +232,7 @@ record_rejection() {
 }
 for file in examples/*.yx tests/*.yx tests/selfhost/codegen/*.yx \
     tests/selfhost/types/{methods_generics,enums_result_option}.yx \
-    examples/12_modules/main.yx examples/project/src/main.yx tests/mod_ok/*/main.yx; do
+    examples/12_modules/main.yx examples/project/src/main.yx tests/mod_ok/*/main.yx tests/mod_panic/main.yx; do
   case "${file##*/}" in e[0-9]*) continue ;; esac
   total=$((total + 1))
   if ! source_ast "$file"; then

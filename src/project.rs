@@ -89,6 +89,17 @@ pub fn lock(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+pub fn selfhost_test_lock() -> Result<(), String> {
+    let root = root()?;
+    let _guard = guard(&root)?;
+    let manifest = Manifest::read(&root)?;
+    if !manifest.dependencies.is_empty() {
+        return Err("selfhost test --locked does not support package dependencies yet".into());
+    }
+    resolve::resolve(&root, manifest, Mode::Locked)?;
+    Ok(())
+}
+
 pub fn run(command: &str, locked: bool) -> Result<i32, String> {
     let root = root()?;
     let graph = load(&root, if locked { Mode::Locked } else { Mode::Reuse })?;

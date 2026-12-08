@@ -29,7 +29,9 @@ the offline and download installers, the version commands, and checksum rejectio
 Each archive includes the compiler, its embedded standard library,
 documentation, and an offline installer. Linux archives also ship
 `bin/yerux-fmt-VERSION`, built by the target's native backend and checked against
-the formatter golden. The default invocation of
+the formatter golden. A local QEMU AArch64 run of the formatter matched the
+golden byte for byte and produced identical output on a second pass. The
+default invocation of
 `scripts/release.sh` packages a host build. The tagged Linux builds use
 Rust's musl targets and LLD. Compilation through the C backend requires a C
 toolchain on the machine running Yerux. On AArch64 Linux, use `--native`

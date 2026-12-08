@@ -1,0 +1,117 @@
+// Semantic versions as used by package manifests. Keep digits as text so
+// comparison can handle UInt64 core components and unbounded prerelease IDs.
+pub struct Version {
+  core: List<String>,
+  prerelease: List<String>,
+  build: String,
+}
+
+fn digit(byte: Int) -> Bool { return byte >= 48 && byte <= 57 }
+
+fn decimal(part: view String) -> Bool {
+  if part.len() == 0 { return false }
+  for i in 0..part.len() {
+    if !digit(part.byte(i)) { return false }
+  }
+  return true
+}
+
+fn valid_ids(ids: view List<String>, prerelease: Bool) -> Bool {
+  for part in ids {
+    if part.len() == 0 { return false }
+    for i in 0..part.len() {
+      let b = part.byte(i)
+      if !digit(b) && b != 45 && !(b >= 65 && b <= 90) && !(b >= 97 && b <= 122) {
+        return false
+      }
+    }
+    if prerelease && part.len() > 1 && part.byte(0) == 48 && decimal(part) { return false }
+  }
+  return true
+}
+
+fn ascii_compare(left: view String, right: view String) -> Int {
+  var end = left.len()
+  if right.len() < end { end = right.len() }
+  for i in 0..end {
+    let diff = left.byte(i) - right.byte(i)
+    if diff != 0 { return diff }
+  }
+  return left.len() - right.len()
+}
+
+fn numeric_compare(left: view String, right: view String) -> Int {
+  if left.len() != right.len() { return left.len() - right.len() }
+  return ascii_compare(left, right)
+}
+
+pub fn parse(text: view String) -> Option<Version> {
+  var value = String.from(text)
+  if value.starts_with("v") { value = value.slice(1, value.len()) }
+  var build = String.new()
+  let plus = value.find("+")
+  if plus >= 0 {
+    build = value.slice(plus + 1, value.len())
+    if !valid_ids(build.split("."), false) { return None }
+    value = value.slice(0, plus)
+  }
+  var prerelease = List<String>.new()
+  let dash = value.find("-")
+  if dash >= 0 {
+    prerelease = value.slice(dash + 1, value.len()).split(".")
+    if !valid_ids(prerelease, true) { return None }
+    value = value.slice(0, dash)
+  }
+  let core = value.split(".")
+  if core.len() != 3 { return None }
+  for part in core {
+    if !decimal(part) { return None }
+    if part.len() > 1 && part.byte(0) == 48 { return None }
+    if numeric_compare(part, "18446744073709551615") > 0 { return None }
+  }
+  return Some(Version { core: move core, prerelease: move prerelease, build: move build })
+}
+
+pub fn render(version: view Version) -> String {
+  var result = "{version.core.at(0)}.{version.core.at(1)}.{version.core.at(2)}"
+  if version.prerelease.len() > 0 {
+    result.push_str("-")
+    var first = true
+    for id in version.prerelease {
+      if !first { result.push_str(".") }
+      result.push_str(id)
+      first = false
+    }
+  }
+  if version.build.len() > 0 {
+    result.push_str("+")
+    result.push_str(version.build)
+  }
+  return result
+}
+
+// Compare precedence. Build metadata does not affect precedence.
+pub fn compare(left: view Version, right: view Version) -> Int {
+  for i in 0..3 {
+    let diff = numeric_compare(left.core.at(i), right.core.at(i))
+    if diff != 0 { return diff }
+  }
+  let lcount = left.prerelease.len()
+  let rcount = right.prerelease.len()
+  if lcount == 0 || rcount == 0 { return rcount - lcount }
+  var count = lcount
+  if rcount < count { count = rcount }
+  for i in 0..count {
+    let lpart = left.prerelease.at(i)
+    let rpart = right.prerelease.at(i)
+    let lnum = decimal(lpart)
+    let rnum = decimal(rpart)
+    if lnum && !rnum { return -1 }
+    if !lnum && rnum { return 1 }
+    var diff = 0
+    if lnum { diff = numeric_compare(lpart, rpart) }
+    else { diff = ascii_compare(lpart, rpart) }
+    if diff != 0 { return diff }
+  }
+  return lcount - rcount
+}

@@ -1,0 +1,45 @@
+// Companion for experimenting with independent package metadata validation.
+import std.env
+import std.fs
+import std.io
+import package_manifest
+
+fn run(command: view String, manifest: view package_manifest.Manifest) -> Result<Int, String> {
+  if command == "render-lock" {
+    match io.write_stdout(package_manifest.render_lock(manifest)) {
+      Err(error) => { return Err(String.from(error.message)) }
+      Ok(written) => { return Ok(0) }
+    }
+  }
+  match fs.read_to_string("yerux.lock") {
+    Err(error) => { return Err("cannot read yerux.lock: {error.message}") }
+    Ok(text) => { return package_manifest.check_lock(manifest, text) }
+  }
+  return Err(String.from("cannot verify yerux.lock"))
+}
+
+fn package_command(command: view String) -> Result<Int, String> {
+  match fs.read_to_string("yerux.toml") {
+    Err(error) => { return Err("cannot read yerux.toml: {error.message}") }
+    Ok(text) => {
+      match package_manifest.parse(text) {
+        Err(error) => { return Err("yerux.toml: {error}") }
+        Ok(manifest) => { return run(command, manifest) }
+      }
+    }
+  }
+  return Err(String.from("cannot read yerux.toml"))
+}
+
+fn main() {
+  let args = env.args()
+  if args.len() != 2 || !(args.at(1) == "render-lock" || args.at(1) == "check-lock" || args.at(1) == "__selfhost-test-lock") {
+    io.eprintln("usage: package-tool <render-lock|check-lock>")
+    env.exit(2)
+    return
+  }
+  match package_command(args.at(1)) {
+    Ok(status) => { env.exit(status) }
+    Err(error) => { io.eprintln(error); env.exit(1) }
+  }
+}
