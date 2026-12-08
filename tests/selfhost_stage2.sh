@@ -19,7 +19,7 @@ compile_selfhost "$tmp/seed" "$tmp/gen0"
 YERUX_SELFHOST="$tmp/gen0/yerux-self" "$seed" --selfhost --stage2 -o "$tmp/gen1" >"$tmp/gen1.log"
 "$tmp/gen1/yerux-self" --stage2 -o "$tmp/gen2" >"$tmp/gen2.log"
 status=0
-for stage in "${selfhost_stages[@]}"; do
+for stage in "${selfhost_stages[@]}" package_tool; do
   for artifact in "$stage.c" "$stage"; do
     if ! cmp -s "$tmp/gen1/$artifact" "$tmp/gen2/$artifact"; then
       printf 'selfhost stage2: %s differs between generation 1 and 2\n' "$artifact" >&2
@@ -68,6 +68,7 @@ if [[ $(uname -m) == x86_64 ]]; then
 fi
 YERUX="$yerux" bash tests/selfhost_test.sh "$tmp/gen2/yerux-self"
 YERUX="$yerux" bash tests/selfhost_package.sh "$tmp/gen2/yerux-self"
+YERUX="$yerux" bash tests/selfhost_project.sh "$tmp/gen2/yerux-self"
 YERUX_CC="$tmp/no-cc" "$yerux" check "$tmp/hello.yx" --selfhost | grep -Fx 'ok: no type or ownership errors'
 YERUX_CC="$tmp/no-cc" "$yerux" --selfhost c "$tmp/hello.yx" > "$tmp/standalone.c"
 "${YERUX_CC:-cc}" -std=gnu11 "$tmp/standalone.c" -o "$tmp/standalone" -pthread -lm
@@ -114,6 +115,6 @@ if YERUX_SELFHOST="$tmp/missing" "$yerux" --selfhost check "$tmp/hello.yx" >"$tm
 fi
 grep -F 'cannot start' "$tmp/error"
 if [[ $status == 0 ]]; then
-  printf 'selfhost stage2: fixpoint reached, %d stages with byte-identical C and executables\n' "${#selfhost_stages[@]}"
+  printf 'selfhost stage2: fixpoint reached, %d stages with byte-identical C and executables\n' "$((${#selfhost_stages[@]} + 1))"
 fi
 exit "$status"

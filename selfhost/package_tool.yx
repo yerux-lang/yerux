@@ -1,45 +1,313 @@
-// Companion for experimenting with independent package metadata validation.
+// Selfhost package resolver and manifest commands.
 import std.env
 import std.fs
 import std.io
+import std.path
+import package_git as git
 import package_manifest
+import package_resolve as resolver
 
-fn run(command: view String, manifest: view package_manifest.Manifest) -> Result<Int, String> {
-  if command == "render-lock" {
-    match io.write_stdout(package_manifest.render_lock(manifest)) {
-      Err(error) => { return Err(String.from(error.message)) }
-      Ok(written) => { return Ok(0) }
-    }
+fn package_command(command: view String, update: Bool) -> Result<Int, String> {
+  let root = resolver.canonical(".")?
+  let manifest = resolver.read(root)?
+  let locked = command == "check-lock"
+  var old = String.new()
+  if !update { old = read_lock(root, locked)? }
+  let selected = resolver.resolve(root, manifest, old, locked)?
+  if locked { return finish_lock(root, manifest, selected, old, true) }
+  match io.write_stdout(resolver.render(manifest, selected)) {
+    Err(error) => { return Err(String.from(error.message)) }
+    Ok(written) => { return Ok(0) }
   }
-  match fs.read_to_string("yerux.lock") {
-    Err(error) => { return Err("cannot read yerux.lock: {error.message}") }
-    Ok(text) => { return package_manifest.check_lock(manifest, text) }
-  }
-  return Err(String.from("cannot verify yerux.lock"))
-}
-
-fn package_command(command: view String) -> Result<Int, String> {
-  match fs.read_to_string("yerux.toml") {
-    Err(error) => { return Err("cannot read yerux.toml: {error.message}") }
-    Ok(text) => {
-      match package_manifest.parse(text) {
-        Err(error) => { return Err("yerux.toml: {error}") }
-        Ok(manifest) => { return run(command, manifest) }
-      }
-    }
-  }
-  return Err(String.from("cannot read yerux.toml"))
+  return Err(String.from("cannot write package lock"))
 }
 
 fn main() {
   let args = env.args()
-  if args.len() != 2 || !(args.at(1) == "render-lock" || args.at(1) == "check-lock" || args.at(1) == "__selfhost-test-lock") {
-    io.eprintln("usage: package-tool <render-lock|check-lock>")
+  if args.len() >= 2 && is_manifest_command(args.at(1)) {
+    match manifest_command(args) {
+      Ok(status) => { env.exit(status) }
+      Err(error) => {
+        io.eprintln(error)
+        if error.starts_with("usage:") { env.exit(2) }
+        else { env.exit(1) }
+      }
+    }
+    return
+  }
+  if args.len() >= 3 && args.at(1) == "__graph" {
+    let locked = args.len() == 4 && args.at(3) == "--locked"
+    if args.len() != 3 && !locked { env.exit(2); return }
+    match project_graph(args.at(2), locked) {
+      Ok(status) => { env.exit(status) }
+      Err(error) => { io.eprintln(error); env.exit(1) }
+    }
+    return
+  }
+  let update = args.len() == 3 && args.at(1) == "render-lock" && args.at(2) == "--update"
+  let ordinary = args.len() == 2 && (args.at(1) == "render-lock" || args.at(1) == "check-lock")
+  if !update && !ordinary {
+    io.eprintln("usage: package-tool render-lock [--update] | check-lock")
     env.exit(2)
     return
   }
-  match package_command(args.at(1)) {
+  match package_command(args.at(1), update) {
     Ok(status) => { env.exit(status) }
     Err(error) => { io.eprintln(error); env.exit(1) }
   }
+}
+
+// Report the package roots and direct dependency names for the driver.
+fn graph_row(out: mut String, package: view package_manifest.Manifest, root: view String) {
+  out.push_str("{package.name}\t{root}")
+  for dep in package.dependencies { out.push_str("\t{dep.name}") }
+  out.push_byte(10)
+}
+
+fn replace_file(temp: view String, destination: view String, data: view String) -> Result<Int, io.IoError> {
+  var output = fs.create(temp)?
+  let written = output.write_str(data)?
+  match fs.metadata(destination) {
+    Err(error) => {}
+    Ok(info) => { let permissions = fs.set_permissions(temp, info.mode)? }
+  }
+  let synced = output.sync()?
+  let closed = fs.close(move output)?
+  return fs.rename(temp, destination)
+}
+
+fn publish(root: view String, file: view String, data: view String) -> Result<Int, String> {
+  var args = List<String>.new()
+  args.push(String.from("-d"))
+  args.push(String.from("--"))
+  args.push(path.join(root, ".{file}.XXXXXX"))
+  let created = git.call("mktemp", args)?
+  let directory = created.slice(0, created.len() - 1)
+  let temp = path.join(directory, "new")
+  let result = replace_file(temp, path.join(root, file), data)
+  if result.is_err() { let removed = fs.remove_file(temp) }
+  let removed = fs.remove_dir(directory)
+  return result.map_err(|error| "cannot publish {file}: {error.message}")
+}
+
+fn read_lock(root: view String, locked: Bool) -> Result<String, String> {
+  match fs.read_to_string(path.join(root, "yerux.lock")) {
+    Err(error) => {
+      if locked || error.code != 2 { return Err("cannot read yerux.lock: {error.message}") }
+      return Ok(String.new())
+    }
+    Ok(text) => { return Ok(move text) }
+  }
+  return Err(String.from("cannot read yerux.lock"))
+}
+
+fn finish_lock(root: view String, package: view package_manifest.Manifest, selected: view List<resolver.Selected>,
+    old: view String, locked: Bool) -> Result<Int, String> {
+  let rendered = resolver.render(package, selected)
+  if old.eq(rendered) { return Ok(0) }
+  if !locked { return publish(root, "yerux.lock", rendered) }
+  if package.dependencies.len() > 0 { return Err(String.from("stale yerux.lock; run yerux lock")) }
+  return package_manifest.check_lock(package, old)
+}
+
+// The caller holds the same project lock as the Rust resolver.
+fn project_graph(input: view String, locked: Bool) -> Result<Int, String> {
+  let root = resolver.canonical(input)?
+  let package = resolver.read(root)?
+  let old = read_lock(root, locked)?
+  let selected = resolver.resolve(root, package, old, locked)?
+  let finished = finish_lock(root, package, selected, old, locked)?
+  var rows = String.new()
+  graph_row(rows, package, root)
+  for entry in selected { graph_row(rows, entry.manifest, entry.directory) }
+  match io.write_stdout(rows) {
+    Err(error) => { return Err(String.from(error.message)) }
+    Ok(written) => { return Ok(0) }
+  }
+  return Err(String.from("cannot write package graph"))
+}
+
+fn is_manifest_command(command: view String) -> Bool {
+  return command == "new" || command == "add" || command == "remove" || command == "lock" || command == "update"
+}
+
+fn manifest_usage(command: view String) -> String {
+  if command == "new" { return String.from("usage: yerux-self new DIRECTORY") }
+  if command == "add" {
+    return String.from("usage: yerux-self add NAME --path DIR [--version REQ] | add NAME --git URL [--tag TAG | --version REQ]")
+  }
+  if command == "remove" { return String.from("usage: yerux-self remove NAME") }
+  if command == "update" { return String.from("usage: yerux-self update") }
+  return String.from("usage: yerux-self lock [--locked | --update]")
+}
+
+fn manifest_command(args: view List<String>) -> Result<Int, String> {
+  let command = args.at(1)
+  let usage = manifest_usage(command)
+  if args.len() == 3 && (args.at(2) == "--help" || args.at(2) == "-h") {
+    print(usage)
+    return Ok(0)
+  }
+  if command == "new" {
+    if args.len() != 3 || args.at(2).starts_with("-") { return Err(String.from(usage)) }
+    return new_project(args.at(2))
+  }
+  if command == "add" { return add_dependency(args) }
+  if command == "remove" {
+    if args.len() != 3 || args.at(2).starts_with("-") { return Err(String.from(usage)) }
+    return remove_dependency(args.at(2))
+  }
+  let locked = command == "lock" && args.len() == 3 && args.at(2) == "--locked"
+  let update = command == "lock" && args.len() == 3 && args.at(2) == "--update"
+  if args.len() != 2 && !locked && !update { return Err(String.from(usage)) }
+  let root = resolver.canonical(".")?
+  let package = resolver.read(root)?
+  var old = String.new()
+  if !update && command != "update" { old = read_lock(root, locked)? }
+  let selected = resolver.resolve(root, package, old, locked)?
+  return finish_lock(root, package, selected, old, locked)
+}
+
+fn write_new(file: view String, data: view String) -> Result<Int, String> {
+  var options = fs.options()
+  options.read = false
+  options.write = true
+  options.create_new = true
+  var output = fs.open_with(file, options).map_err(|error| String.from(error.message))?
+  let written = output.write_str(data)
+  let closed = fs.close(move output)
+  if written.is_err() || closed.is_err() {
+    let removed = fs.remove_file(file)
+  }
+  let count = written.map_err(|error| String.from(error.message))?
+  return closed.map_err(|error| String.from(error.message))
+}
+
+fn new_project(root: view String) -> Result<Int, String> {
+  let name = path.file_name(path.normalize(root))
+  if !package_manifest.valid_name(name) { return Err("invalid package name {name}") }
+  let manifest = path.join(root, "yerux.toml")
+  let main = path.join(root, "src/main.yx")
+  if fs.exists(manifest) || fs.is_symlink(manifest) || fs.exists(main) || fs.is_symlink(main) {
+    return Err("project files already exist in {root}")
+  }
+  let src = fs.create_dir_all(path.join(root, "src")).map_err(|error| String.from(error.message))?
+  let tests = fs.create_dir_all(path.join(root, "tests")).map_err(|error| String.from(error.message))?
+  let program = write_new(main, "fn main() {{\n    print(\"Hello from Yerux!\")\n}}\n")?
+  match write_new(manifest, "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n") {
+    Err(error) => {
+      let removed = fs.remove_file(main)
+      return Err(String.from(error))
+    }
+    Ok(written) => { print("created project: {root}"); return Ok(0) }
+  }
+  return Err("cannot create project {root}")
+}
+
+struct AddOptions {
+  name: String,
+  kind: String,
+  source: String,
+  tag: String,
+  requirement: String,
+}
+
+fn add_options(args: view List<String>) -> Result<AddOptions, String> {
+  let usage = manifest_usage("add")
+  var opts = AddOptions { name: String.new(), kind: String.new(), source: String.new(),
+    tag: String.new(), requirement: String.new() }
+  var i = 2
+  while i < args.len() {
+    let arg = args.at(i)
+    if !arg.starts_with("-") && opts.name.len() == 0 {
+      opts.name = String.from(arg)
+      i = i + 1
+      continue
+    }
+    i = i + 1
+    if i >= args.len() || args.at(i).starts_with("--") { return Err(String.from(usage)) }
+    let value = args.at(i)
+    if !package_manifest.safe_path(value) { return Err("invalid value for {arg}") }
+    if (arg == "--git" || arg == "--path") && opts.kind.len() == 0 {
+      opts.kind = arg.slice(2, arg.len())
+      opts.source = String.from(value)
+    } else if arg == "--tag" && opts.tag.len() == 0 { opts.tag = String.from(value) }
+    else if arg == "--version" && opts.requirement.len() == 0 { opts.requirement = String.from(value) }
+    else { return Err(String.from(usage)) }
+    i = i + 1
+  }
+  if opts.name.len() == 0 || opts.kind.len() == 0 ||
+      (opts.tag.len() > 0 && (opts.kind != "git" || opts.requirement.len() > 0)) {
+    return Err(String.from(usage))
+  }
+  if !package_manifest.valid_dependency(opts.name) { return Err("invalid dependency name {opts.name}") }
+  return Ok(move opts)
+}
+
+fn read_manifest(root: view String) -> Result<String, String> {
+  let old = fs.read_to_string(path.join(root, "yerux.toml")).map_err(|error| "cannot read yerux.toml: {error.message}")?
+  let original = package_manifest.parse(old)?
+  return Ok(move old)
+}
+
+fn resolve_edit(root: view String, old: view String, updated: view String) -> Result<List<resolver.Selected>, String> {
+  let package = package_manifest.parse(updated)?
+  let lock = read_lock(root, false)?
+  let selected = resolver.resolve(root, package, lock, false)?
+  let published = edit(root, old, updated, package, selected, lock)?
+  return Ok(move selected)
+}
+
+fn remove_dependency(name: view String) -> Result<Int, String> {
+  let root = resolver.canonical(".")?
+  let old = read_manifest(root)?
+  let updated = package_manifest.edit_dependency(old, name, None)?
+  let selected = resolve_edit(root, old, updated)?
+  print("removed {name}")
+  return Ok(0)
+}
+
+// Resolution happens before publishing the manifest. Restore the old bytes if publishing the lock fails.
+fn edit(root: view String, old: view String, updated: view String, package: view package_manifest.Manifest,
+    selected: view List<resolver.Selected>, lock: view String) -> Result<Int, String> {
+  let changed = !old.eq(updated)
+  if changed { let published = publish(root, "yerux.toml", updated)? }
+  match finish_lock(root, package, selected, lock, false) {
+    Ok(status) => { return Ok(status) }
+    Err(error) => {
+      if changed {
+        match publish(root, "yerux.toml", old) {
+          Err(restore) => { return Err("{error}. Restoring yerux.toml failed: {restore}") }
+          Ok(restored) => {}
+        }
+      }
+      return Err(String.from(error))
+    }
+  }
+  return Err(String.from("cannot update package files"))
+}
+
+fn add_dependency(args: view List<String>) -> Result<Int, String> {
+  var opts = add_options(args)?
+  let root = resolver.canonical(".")?
+  let old = read_manifest(root)?
+  if opts.kind == "git" && opts.tag.len() == 0 && opts.requirement.len() == 0 {
+    opts.tag = resolver.latest_tag(root, opts.source)?
+  }
+  var value = "{opts.kind} = {package_manifest.quoted(opts.source)}"
+  if opts.tag.len() > 0 { value.push_str(", tag = {package_manifest.quoted(opts.tag)}") }
+  if opts.requirement.len() > 0 { value.push_str(", version = {package_manifest.quoted(opts.requirement)}") }
+  let updated = package_manifest.edit_dependency(old, opts.name, Some("{{ {value} }}"))?
+  let selected = resolve_edit(root, old, updated)?
+  for dep in selected {
+    if dep.manifest.name != opts.name { continue }
+    if opts.kind == "path" {
+      print("added {opts.name} {dep.manifest.version} (path {opts.source})")
+    } else if dep.pin.tag.len() > 0 {
+      print("added {opts.name} (git {opts.source}, tag {dep.pin.tag})")
+    } else {
+      print("added {opts.name} (git {opts.source}, HEAD)")
+    }
+  }
+  return Ok(0)
 }

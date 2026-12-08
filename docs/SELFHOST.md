@@ -235,11 +235,18 @@ and standard modules from the installed `runtime` directory. Pass
 use `target/selfhost/yerux-self build FILE.yx` and execute the output.
 
 File builds default to the source filename with its `.yx` suffix removed.
-Project builds accept the project directory or its `yerux.toml` and default
-to the current directory when no input is supplied. The supported manifest
-uses `[package]` with a double-quoted `name` and an optional empty
-`[dependencies]` table. The driver builds `src/main.yx` into `target/NAME`.
-A failed build leaves any previous output in place.
+Project builds accept a directory or its `yerux.toml` and default to the
+current directory when no input is supplied. For an explicit `.yx` entry,
+the driver looks for the nearest enclosing manifest. `build`, `check` and
+`yerux --selfhost run` use the installed `package_tool` to resolve path and
+Git dependencies. Normal project commands atomically publish the format-1
+lock before compiling, under the same project lock as the Rust CLI
+(`flock`). Pass `--locked` to check the existing lock and leave it unchanged.
+Project builds default to `target/NAME` and compile `src/main.yx`.
+Standard-library modules have priority, then the importing package's direct
+dependencies, then its local modules. Dependencies cannot import packages
+they do not declare. Compilation publishes the executable on success.
+The compiler and resolver still use the supported selfhost language subset.
 
 Build the stages from the repository root and feed the positioned tokens
 to the parser. Compile the emitted C with GCC or Clang on Linux.
@@ -351,7 +358,7 @@ against Rust checks the compiled programs' stdout, stderr, and exit status.
 `bash tests/selfhost_stage2.sh` runs on Linux for pull requests and pushes to
 main through the fast and full CI suites. It builds generation 1 through
 `yerux --selfhost --stage2`, then calls generation 1 directly to build
-generation 2. CI compares the emitted C, all seven executables, and the
+generation 2. CI compares the emitted C, the stage and package executables, and the
 installed runtime between those generations on the same toolchain. It also
 checks that generation 2 handles source and project builds, checking, C
 output, program arguments and exit status, and compile failures.
@@ -394,16 +401,17 @@ Workflow:
    Omitting `YERUX_SEED` builds the seed from Rust.
 2. Use the installed compiler to build the next generation with
    `target/selfhost/yerux-self --stage2 -o target/stage2`. The command rebuilds
-   all seven stages and retains their C, and takes `--sources DIR` to use
+   the seven compiler stages and the package companion and retains their C, and takes `--sources DIR` to use
    another source directory. CI checks the next generation against a
    further rebuild. After the first generation, these rebuilds need the
    installed runtime and C toolchain.
 3. Before switching the default, ship the verified installation with
    releases, measure parity on diagnostics and programs beyond the current
-   corpus, and cover the commands still provided by the Rust CLI. Those
-   include project dependency resolution and `--locked`, the benchmark
-   runner, the LSP front end, module
-   objects, and the x86-64, aarch64 and PE native backends and IR options.
+   corpus, and cover the commands still provided by the Rust CLI, including
+   the benchmark runner, the LSP front end, module objects, and the
+   x86-64, AArch64 and PE native backends and IR options. Project manifest
+   editing and dependency-aware `test` are available in the installed
+   selfhost driver.
    `yerux fmt --selfhost --stdout FILE` and `yerux lsp --selfhost` share the
    experimental formatter. Linux releases ship it beside the driver.
    A source checkout can build it on demand. Both paths reject changes
@@ -413,19 +421,15 @@ Workflow:
 
 `yerux --selfhost test [FILE.yx|DIR ...] [--filter TEXT] [--native] [--no-opt] [--locked]` uses an
 installed selfhost driver on Linux. It can also be run as
-`target/selfhost/yerux-self test`. With no paths it searches the current
-directory. It discovers top-level test blocks, builds each selected block as
-a separate C-backend program, and prints captured output for failed runs.
-Each program has a 30-second timeout. Directory discovery uses `find`; test
-execution uses `timeout` and the selfhost C toolchain. Imports resolve
-relative to each test file, as in the selfhost build driver.
+`target/selfhost/yerux-self test`. From a project root, omitting paths runs top-level `tests/*.yx` with
+the same local and dependency imports as `build`. Outside a project,
+omitting paths recursively searches the current directory. Explicit files
+also use their enclosing project, when present. Each selected test is a
+separate program with a 30-second timeout and captured output on failure.
 
-With `--locked`, run from the root of a project without dependencies and
-omit explicit paths. The driver verifies `yerux.lock` with the Rust seed
-before running top-level `tests/*.yx`. Imports can also resolve from `src/`.
-A missing or stale lock fails without rewriting it. When invoking
-`yerux-self` directly, set `YERUX_SELFHOST_PACKAGE_TOOL` to a compatible
-`yerux` executable if this executable cannot be found on `PATH`.
+Run `--locked` from the project root without explicit paths. The installed
+`package_tool` verifies `yerux.lock` before running any tests. A missing or
+stale lock fails without rewriting it.
 
 For `--native` on x86-64 Linux, install the experimental AST backend next
 to the driver with `yerux build selfhost/native.yx --native -o target/selfhost/native`.
@@ -443,16 +447,29 @@ Build the companion with an installed driver:
 target/selfhost/yerux-self build selfhost/package_tool.yx -o /tmp/package-tool
 ```
 
-From a dependency-free project root, `/tmp/package-tool render-lock`
-prints the format-1 lock for a simple `[package]` with `name` and
-`version` and an optional empty `[dependencies]`. `check-lock` checks an
-existing lock without writing it. These are also the manifest and lock
-features tested by `tests/selfhost_package.sh`. A local AArch64 QEMU
-run of the companion also rendered a lock identical to Rust’s and
-validated it. For an independent package check, set `YERUX_SELFHOST_PACKAGE_TOOL=/tmp/package-tool` when
-invoking `yerux-self test --locked`. The standard command continues to
-use the Rust resolver for package graphs, dependency version
-requirements, and Git and path sources.
+From a project root, `/tmp/package-tool render-lock` prints the format-1
+lock for a simple `[package]` with `name` and `version`. In
+`[dependencies]`, use path shorthand or single-line inline tables with
+`path` or `git`, optional `version`, and optional `tag` for Git.
+Resolution checks transitive requirements and cycles, backtracks across
+Git revisions, and preserves compatible pins. Pass `render-lock --update`
+to reconsider the available revisions. The tool uses `realpath`, and
+Git dependencies use `git` and `mktemp` to populate the same revision cache
+as the Rust resolver.
+
+`check-lock` uses recorded Git revisions and verifies the canonical
+lock bytes for projects with dependencies. Both commands can restore
+checkouts to the cache. `tests/selfhost_package.sh` checks lock parity
+against Rust for path graphs and local Git repositories, including
+annotated tags, backtracking, updates, and offline cached pins. A local
+AArch64 QEMU run previously covered a dependency-free lock.
+
+Project `build`, `check`, `run` and `test` use this resolver through the
+selfhost driver. For supported manifests, `yerux --selfhost new` creates
+a project, `add` adds a path or Git dependency, `remove` removes a direct
+dependency, and `lock` writes or verifies the lock. `update` is an alias for `lock --update`.
+These commands are also available directly through `yerux-self`. See
+[package commands](PACKAGES.md#port-a-yerux-experimental) for details.
 
 ### Compile time
 

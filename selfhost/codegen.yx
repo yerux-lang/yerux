@@ -2764,6 +2764,7 @@ fn c_quoted(text: view String) -> String {
 
 // The file name the Rust compiler prints for an imported module: `<std>/..`, or the path beside the entry.
 fn module_label(entry: view String, module: view String) -> String {
+  if module.starts_with("/") { return String.from(module) }
   let relative = module.replace(".", "/")
   if module.starts_with("std.") { return "<std>/{relative.slice(4, relative.len())}.yx" }
   var cut = entry.len()

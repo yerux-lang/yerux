@@ -13,13 +13,24 @@
 #   ```yerux file=helper.yx       a module written next to the document's programs (imported with `import helper`), not run
 #   ```output                     directly after a yerux block: its exact stdout (trailing newlines ignored)
 #
-# Blocks run with the native backend (fast, no cc); DOCTEST_BACKEND=c uses the C backend (the oracle).
-# YERUX=path overrides the compiler binary; DOCTEST_FILTER=text only runs blocks whose id contains it.
+# DOCTEST_BACKEND=native (default), c, or selfhost (installed Yerux driver with its C backend).
+# YERUX=path overrides the default executable. DOCTEST_FILTER=text narrows by filename or filename:line.
 set -uo pipefail
 cd "$(dirname "$0")/.."
+backend_flags=()
+case "${DOCTEST_BACKEND:-native}" in
+  native) backend_flags+=(--native) ;;
+  c) ;;
+  selfhost) YERUX="${YERUX:-target/selfhost/yerux-self}" ;;
+  *) echo "doctests: expected DOCTEST_BACKEND=native, c, or selfhost" >&2; exit 2 ;;
+esac
 if [ -z "${YERUX:-}" ]; then
-  cargo build -q 2>&1 | grep -E '^(warning|error)' && exit 1
+  cargo build -q || exit 1
   YERUX=target/debug/yerux
+fi
+if ! command -v "$YERUX" > /dev/null; then
+  echo "doctests: compiler not found: $YERUX" >&2
+  exit 2
 fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -93,9 +104,8 @@ for src in "$tmp"/d*/[0-9][0-9][0-9][0-9].yx; do
     out=$("$YERUX" check "$src" 2>&1) || { echo "FAIL $id: does not compile:"; echo "$out" | head -12 | sed 's/^/    /'; fail=$((fail+1)); continue; }
     pass=$((pass+1)); continue
   fi
-  flag="--native"; [ "${DOCTEST_BACKEND:-}" = c ] && flag=""
   exe="$tmp/prog"
-  if ! out=$("$YERUX" build "$src" $flag -o "$exe" 2>&1); then
+  if ! out=$("$YERUX" build "$src" "${backend_flags[@]}" -o "$exe" 2>&1); then
     echo "FAIL $id: does not compile:"; echo "$out" | head -12 | sed 's/^/    /'; fail=$((fail+1)); continue
   fi
   # shellcheck disable=SC2086
@@ -111,5 +121,9 @@ for src in "$tmp"/d*/[0-9][0-9][0-9][0-9].yx; do
   fi
   pass=$((pass+1))
 done
+if [ -n "${DOCTEST_FILTER:-}" ] && [ "$((pass + fail + skip))" -eq 0 ]; then
+  echo "doctests: no block matches DOCTEST_FILTER=$DOCTEST_FILTER" >&2
+  exit 2
+fi
 echo "doctests: $pass passed, $fail failed, $skip ignored"
 [ $fail -eq 0 ]

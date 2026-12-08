@@ -4,13 +4,18 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Selfhost project builds, checks, and runs resolve path and Git dependencies and accept `--locked`.
 - Self-host now rejects a missing `Ordered` bound, a non-scalar `comptime` result, `.at` on a call result, taking
   apart an owned payload of a temporary in `match`, and a `move` that frees what another argument borrows.
 - Self-host errors show the notes and help lines of the Rust compiler and underline the whole expression.
 - Self-host: a panic inside an imported module (`std` included) names its file and line like the Rust compiler.
 - The experimental Yerux package tool reads simple dependency-free manifests and renders or validates format-1 locks.
 
-- The selfhost test runner validates project locks with `--locked` in packages without dependencies.
+- The experimental Yerux package tool resolves path and Git dependency graphs with SemVer requirements and renders or validates format-1 locks.
+
+- The selfhost test runner resolves path and Git package imports and verifies the lock with `--locked`.
+
+- Selfhost supports `new`, `add`, `remove`, `lock`, and `update` for its supported package manifests.
 
 - The selfhost test runner supports `--native` with the experimental x86-64 AST backend.
 
@@ -21,7 +26,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - `yerux ir --full` prints the whole IR program (literals, vtables, externs, source locations, ranges), and
   `selfhost/ir.yx` reads it back.
 - Plan 2.0: `selfhost/x64.yx`, a first x86-64/ELF emitter written in Yerux, runs integer, float, collection, trait,
-  thread and `extern` programs from that dump, with a heap that reuses blocks (`--debug-alloc` counts them) (column `yx` of `tests/native_matrix.sh`).
+  thread and `extern` programs from that dump, with a heap that reuses blocks (`--debug-alloc` counts them) and a linear-scan register allocator (integer and float registers, division by constants without `idiv`) (column `yx` of `tests/native_matrix.sh`).
 - Plan 2.0: `tests/native_matrix.sh` compares the C, native and self-hosted native backends (B0), and
   `selfhost/ir.yx` models the native IR and reproduces the output of `yerux ir` (`tests/ir_roundtrip.sh`, first part
   of B1). The self-hosted `fmt` can corrupt strings inside interpolations (friction 295).

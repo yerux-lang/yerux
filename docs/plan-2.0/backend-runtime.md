@@ -138,21 +138,31 @@ Esfuerzo en días de un agente. Son estimaciones por tamaño de código, no medi
 
 Estado:
 
-- **B0 hecho:** `tests/native_matrix.sh` con línea base en `tests/native_matrix.pass`. La base cubre solo los 12
-  programas de `tests/selfhost/native`; ampliarla al corpus completo es una pasada pesada pendiente.
+- **B0 hecho:** `tests/native_matrix.sh` con línea base de todo el corpus en `tests/native_matrix.pass`. Pasada
+  completa (630 programas, `-j 2`, unos 7 minutos): C 630, nativo Rust 630, `native.yx` 65 (565 SKIP) y `yx` 630,
+  sin ningún FAIL.
 - **B1 empezado:** `selfhost/ir.yx` tiene el modelo del IR, su volcado y un lector; `tests/ir_roundtrip.sh` comprueba
   que reproduce byte a byte `yerux ir` (con y sin optimizador). Falta el lowering, que depende del front.
 - **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
   clase de cada argumento), `link`, `main`, ubicaciones, rangos declarados y la marca de biblioteca;
   `selfhost/ir.yx` lo lee entero. No incluye la información de depuración (B9).
-- **B2 casi cerrado:** `selfhost/x64.yx` genera desde ese volcado un ELF x86-64, estático o enlazado a libc si hay
-  `extern`, con enteros, floats, hilos, pánicos con posición y desbordamiento de pila (registros en la pila). Faltan
-  los retornos de llamada desde C y una asignación de registros que reduzca los marcos (hoy la recursión profunda
-  desborda antes que en Rust). `tests/x64_yx.sh` lo compara con el backend de Rust y es la columna `yx` de
-  `native_matrix.sh`.
+- **B2 hecho salvo paridad completa:** `selfhost/x64.yx` genera desde ese volcado un ELF x86-64, estático o enlazado
+  a libc si hay `extern`, con enteros, floats, hilos, pánicos con posición y desbordamiento de pila.
+  `tests/x64_yx.sh` lo compara con el backend de Rust y es la columna `yx` de `native_matrix.sh`.
+- **Decisión pendiente (usuario): retornos de llamada desde C.** El lenguaje no los tiene (el comprobador rechaza
+  `fn` en un `extern`; diseño en `docs/FFI.md`, hito F3). Añadirlos cambia el lenguaje, el comprobador y el backend C,
+  así que no se hace sin esa decisión. `x64.yx` ya usa la convención System V entre funciones Yerux.
+- **B6 empezado:** `selfhost/x64alloc.yx`, exploración lineal con registros enteros y XMM (guardados alrededor de las
+  llamadas cuando compensa), constantes sin registro, comparación fundida con el salto y división por constantes sin
+  `idiv`. En `bench/src` (22 programas) la media geométrica es 1,7 veces el backend de Rust; 3 cumplen el objetivo
+  de 1,15. Peores: `concurrency_alloc_pool` (8 veces; falta caché de bloques por hilo), `nbody`, `matmul`,
+  `structs` y `spectral_norm` (más de 2).
+- **B5 bloqueado:** el punto fijo nativo necesita el lowering en Yerux (B1), que depende del front.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
-  grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. Falta pasar los goldens completos de stdlib y
-  concurrencia, que es una pasada pesada.
+  grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. La pasada completa de `native_matrix.sh` incluye los
+  goldens de stdlib y concurrencia.
+- **B4, paridad medida:** el emisor en Yerux pasa los 630 programas del corpus (stdout, código y primera línea de
+  pánico). El lowering sigue siendo el de Rust. Falta comprobar fugas en todo el corpus con `--debug-alloc`.
 
 Dependencias con las otras áreas: B1 necesita H2 (rendimiento y memoria) y la entrega de tipos del front de
 `selfhost.md`; su hito H9 y el paso 2 de `bootstrap-y-release.md` (bootstrap nativo) esperan a B4 y B5. B10 se

@@ -788,3 +788,11 @@ and statements: the light parity set went from 72 to 159 identical programs (of 
 the resolver (private or missing module items) and of `impl` blocks have no position, unary operators are not
 underlined, the lock-wait chain, `Text` method, closure and type-parameter notes are missing, and the later errors
 of some programs are not reported.
+For example, `pub const N = 3` is rejected with `pub-const-untyped` by selfhost, while Rust explains that
+the declaration needs an explicit type. Reproduced by the negative example in
+[book chapter 13](book/13-modules.md).
+
+### 297. Open: the self-host rejects calling a function that shares its name with a local variable
+
+`let twice = 5; print(twice(twice))`, with `fn twice` declared, prints 10 with the Rust compiler; `yerux-self`
+reports that `twice` is a variable and cannot be called. Workaround: rename the variable. Found in `selfhost/x64.yx`.

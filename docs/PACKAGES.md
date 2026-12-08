@@ -111,7 +111,16 @@ fuera del control de versiones.
 ## Port a Yerux (experimental)
 
 El [compañero de selfhost](SELFHOST.md#experimental-package-metadata-tool)
-lee manifiestos simples sin dependencias y genera o comprueba el lock de
-formato 1. El módulo SemVer valida versiones concretas y compara su
-precedencia. La resolución de rangos y de dependencias por ruta o Git
-sigue en el gestor Rust.
+lee manifiestos simples, resuelve dependencias transitivas por ruta y
+Git, y genera o verifica el lock de formato 1. Comprueba rangos SemVer,
+retrocede al encontrar conflictos de revisión y reutiliza los pins
+compatibles. `yerux --selfhost build`, `check`, `run` y `test` usan ese
+grafo para resolver imports y aceptan `--locked`.
+
+`yerux --selfhost new DIRECTORIO` crea el proyecto inicial y protege los
+archivos existentes. `yerux --selfhost add` admite las opciones de ruta y
+Git descritas arriba. `yerux --selfhost remove NOMBRE` quita una dependencia
+directa y conserva los paquetes que siguen siendo necesarios por otras
+dependencias. Ambos comandos resuelven el manifiesto antes de publicarlo. Desde la raíz del proyecto, `yerux --selfhost
+lock` conserva los pins compatibles, `lock --locked` verifica el lock y
+`update` equivale a `lock --update`.
