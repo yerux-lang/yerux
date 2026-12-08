@@ -84,10 +84,18 @@ fn clobbers(kind: view ir.Kind) -> Bool {
   }
 }
 
-// whether an instruction reads its operands as binary64 (1), as something else (-1) or only moves bits (0)
-fn float_use(i: view ir.Inst) -> Int {
+// whether an instruction reads operand `v` as binary64 (1), as something else (-1) or only moves its bits (0)
+fn float_use(i: view ir.Inst, v: Int) -> Int {
   match i.kind {
     Mov => { return 0 }
+    Store => {
+      if v == i.b && v != i.a { return 0 }
+      return -1
+    }
+    StoreIndexed => {
+      if v == i.c && v != i.a && v != i.b { return 0 }
+      return -1
+    }
     Number => {
       if i.name == "FAdd" || i.name == "FSub" || i.name == "FMul" || i.name == "FDiv" { return 1 }
       if i.name == "FLt" || i.name == "FLe" || i.name == "FEq" || i.name == "FNe" { return 1 }
@@ -104,6 +112,7 @@ fn float_result(i: view ir.Inst) -> Int {
     Mov => { return 0 }
     Const => { return 0 }
     Load => { return 0 }
+    LoadIndexed => { return 0 }
     Number => {
       if i.name == "FAdd" || i.name == "FSub" || i.name == "FMul" || i.name == "FDiv" { return 1 }
       if i.name == "FSqrt" || i.name == "I2F" || i.name == "S2F" { return 1 }
@@ -220,9 +229,9 @@ fn intervals(f: view ir.Function) -> Intervals {
     position = position + 1
     for k in 0..f.blocks.at(b).insts.len() {
       let reads = uses(f.blocks.at(b).insts.at(k))
-      let reading = float_use(f.blocks.at(b).insts.at(k))
       for r in 0..reads.len() {
         read_at(live, reads.at(r), b, position, weight.at(b))
+        let reading = float_use(f.blocks.at(b).insts.at(k), reads.at(r))
         live.float.set(reads.at(r), live.float.at(reads.at(r)) + reading * weight.at(b))
       }
       let d = f.blocks.at(b).insts.at(k).d
@@ -340,6 +349,88 @@ fn save_around(live: view Intervals, out: mut Allocation) {
       out.around.at(position).push(v)
     }
   }
+}
+
+// the name block `b` gives register v
+fn renamed(name: view List<Int>, owner: view List<Int>, b: Int, v: Int) -> Int {
+  if v >= 0 && owner.at(v) == b { return name.at(v) }
+  return v
+}
+
+// The optimizer copies loops and writes the same temporaries in each copy, which would make one long live range of
+// them. A register that no block reads before writing it carries nothing between blocks: give it a new name in each
+// block after the first that uses it.
+pub fn split_locals(f: mut ir.Function) {
+  let count = f.registers
+  var exposed = List<Bool>.new()
+  // the block being renamed and the one that owns the original name
+  var written = List<Int>.new()
+  var home = List<Int>.new()
+  var name = List<Int>.new()
+  var owner = List<Int>.new()
+  for v in 0..count {
+    exposed.push(v < f.params)
+    written.push(-1)
+    home.push(-1)
+    name.push(v)
+    owner.push(-1)
+  }
+  for b in 0..f.blocks.len() {
+    for k in 0..f.blocks.at(b).insts.len() {
+      let reads = uses(f.blocks.at(b).insts.at(k))
+      for r in 0..reads.len() {
+        if written.at(reads.at(r)) != b { exposed.set(reads.at(r), true) }
+      }
+      let d = f.blocks.at(b).insts.at(k).d
+      if d >= 0 { written.set(d, b) }
+    }
+    match f.blocks.at(b).term {
+      Branch(v, yes, no) => {
+        if written.at(v) != b { exposed.set(v, true) }
+      }
+      Return(v) => {
+        if v >= 0 && written.at(v) != b { exposed.set(v, true) }
+      }
+      _ => {}
+    }
+  }
+  var next = count
+  for b in 0..f.blocks.len() {
+    for k in 0..f.blocks.at(b).insts.len() {
+      let a = renamed(name, owner, b, f.blocks.at(b).insts.at(k).a)
+      let second = renamed(name, owner, b, f.blocks.at(b).insts.at(k).b)
+      let third = renamed(name, owner, b, f.blocks.at(b).insts.at(k).c)
+      f.blocks.at(b).insts.at(k).a = a
+      f.blocks.at(b).insts.at(k).b = second
+      f.blocks.at(b).insts.at(k).c = third
+      for r in 0..f.blocks.at(b).insts.at(k).args.len() {
+        let value = renamed(name, owner, b, f.blocks.at(b).insts.at(k).args.at(r))
+        f.blocks.at(b).insts.at(k).args.set(r, value)
+      }
+      let d = f.blocks.at(b).insts.at(k).d
+      if d < 0 || d >= count || exposed.at(d) { continue }
+      if home.at(d) < 0 { home.set(d, b) }
+      if home.at(d) == b { continue }
+      if owner.at(d) != b {
+        owner.set(d, b)
+        name.set(d, next)
+        next = next + 1
+      }
+      f.blocks.at(b).insts.at(k).d = name.at(d)
+    }
+    match f.blocks.at(b).term {
+      Branch(v, yes, no) => {
+        let value = renamed(name, owner, b, v)
+        if value != v { f.blocks.at(b).term = ir.Term.Branch(value, yes, no) }
+      }
+      Return(v) => {
+        let value = renamed(name, owner, b, v)
+        if value != v { f.blocks.at(b).term = ir.Term.Return(value) }
+      }
+      _ => {}
+    }
+  }
+  f.registers = next
 }
 
 pub fn allocate(f: view ir.Function) -> Allocation {

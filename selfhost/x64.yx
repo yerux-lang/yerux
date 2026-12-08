@@ -252,12 +252,128 @@ fn float_memory(a: mut Asm, store: Bool, base: Int, offset: Int, v: Int) -> Bool
   return true
 }
 
+// the machine register that holds v: its home, or `scratch` after loading it there
+fn register_of(a: mut Asm, v: Int, scratch: Int) -> Int {
+  let home = a.home.at(v)
+  if home >= 0 && home < x64alloc.SPILLED { return home }
+  get(a, scratch, v)
+  return scratch
+}
+
+// REX for a register, an index and a base, left out when it would say nothing
+fn extension3(a: mut Asm, wide: Bool, reg: Int, index: Int, base: Int) {
+  var prefix = 64
+  if wide { prefix = 72 }
+  if reg >= 8 { prefix = prefix + 4 }
+  if index >= 8 { prefix = prefix + 2 }
+  if base >= 8 { prefix = prefix + 1 }
+  if prefix != 64 { byte(a, prefix) }
+}
+
+// ModRM, SIB and a zero displacement of [base + index * scale], valid for every base register
+fn indexed_operand(a: mut Asm, reg: Int, base: Int, index: Int, scale: Int) {
+  var shift = 0
+  if scale == 2 { shift = 1 } else if scale == 4 { shift = 2 } else if scale == 8 { shift = 3 }
+  byte(a, 68 + (reg % 8) * 8)
+  byte(a, shift * 64 + (index % 8) * 8 + base % 8)
+  byte(a, 0)
+}
+
+// a word access to [base + index * scale]; float values go straight to or from their register
+fn element(a: mut Asm, store: Bool, i: view ir.Inst, v: Int) {
+  let base = register_of(a, i.a, RAX)
+  let index = register_of(a, i.b, RCX)
+  let home = a.home.at(v)
+  if home <= x64alloc.FLOAT {
+    let xmm = x64alloc.FLOAT - home
+    op(a, "f2")
+    extension3(a, false, xmm, index, base)
+    if store { op(a, "0f 11") } else { op(a, "0f 10") }
+    indexed_operand(a, xmm, base, index, i.n)
+    return
+  }
+  var value = RDX
+  if store { value = register_of(a, v, RDX) } else if home >= 0 && home < x64alloc.SPILLED { value = home }
+  extension3(a, true, value, index, base)
+  if store { op(a, "89") } else { op(a, "8b") }
+  indexed_operand(a, value, base, index, i.n)
+  if !store { put(a, v, value) }
+}
+
+// whether v is a constant that fits the 32-bit immediate of an instruction
+fn immediate(a: view Asm, v: Int) -> Bool {
+  if a.home.at(v) != x64alloc.CONSTANT { return false }
+  return a.values.at(v) >= -2147483648 && a.values.at(v) < 2147483648
+}
+
+// compare a with b
+fn compare_values(a: mut Asm, first: Int, second: Int) {
+  let left = register_of(a, first, RAX)
+  if immediate(a, second) {
+    rex_extended(a, left)
+    byte(a, 129)
+    byte(a, 248 + left % 8)
+    imm32(a, a.values.at(second))
+    return
+  }
+  let right = register_of(a, second, RCX)
+  extension3(a, true, right, 0, left)
+  byte(a, 57)
+  byte(a, 192 + (right % 8) * 8 + left % 8)
+}
+
+// add, subtract and multiply in the register of the result; false when that is not possible
+fn arithmetic(a: mut Asm, f: mut Frame, i: view ir.Inst) -> Bool {
+  var kind = -1
+  if i.name == "Add" || i.name == "AddU" || i.name == "WAdd" { kind = 0 } else if i.name == "Sub" || i.name == "SubU" || i.name == "WSub" { kind = 1 } else if i.name == "Mul" || i.name == "MulU" || i.name == "WMul" { kind = 2 } else { return false }
+  let to = a.home.at(i.d)
+  if to < 0 || to >= x64alloc.SPILLED { return false }
+  // loading the first operand must not overwrite the second
+  if a.home.at(i.b) == to { return false }
+  get(a, to, i.a)
+  if immediate(a, i.b) {
+    if kind == 2 {
+      extension3(a, true, to, 0, to)
+      byte(a, 105)
+      byte(a, 192 + (to % 8) * 9)
+    } else {
+      rex_extended(a, to)
+      byte(a, 129)
+      if kind == 0 { byte(a, 192 + to % 8) } else { byte(a, 232 + to % 8) }
+    }
+    imm32(a, a.values.at(i.b))
+  } else {
+    let other = register_of(a, i.b, RCX)
+    if kind == 2 {
+      extension3(a, true, to, 0, other)
+      op(a, "0f af")
+      byte(a, 192 + (to % 8) * 8 + other % 8)
+    } else {
+      extension3(a, true, other, 0, to)
+      if kind == 0 { byte(a, 1) } else { byte(a, 41) }
+      byte(a, 192 + (other % 8) * 8 + to % 8)
+    }
+  }
+  if i.name == "Add" { panic_if(a, f, 0, "integer overflow in addition") } else if i.name == "Sub" { panic_if(a, f, 0, "integer overflow in subtraction") } else if i.name == "Mul" { panic_if(a, f, 0, "integer overflow in multiplication") }
+  return true
+}
+
 // the float operations that work on the registers directly; false for the rest
 fn float_direct(a: mut Asm, i: view ir.Inst) -> Bool {
   if i.name == "FAdd" || i.name == "FSub" || i.name == "FMul" || i.name == "FDiv" {
-    float_get(a, 0, i.a)
-    float_get(a, 1, i.b)
-    if i.name == "FAdd" { op(a, "f2 0f 58 c1") } else if i.name == "FSub" { op(a, "f2 0f 5c c1") } else if i.name == "FMul" { op(a, "f2 0f 59 c1") } else { op(a, "f2 0f 5e c1") }
+    // work in the register of the result unless it holds the second operand
+    var to = 0
+    let home = a.home.at(i.d)
+    if home <= x64alloc.FLOAT && a.home.at(i.b) != home { to = x64alloc.FLOAT - home }
+    var other = 1
+    if a.home.at(i.b) <= x64alloc.FLOAT { other = x64alloc.FLOAT - a.home.at(i.b) } else { float_get(a, 1, i.b) }
+    if to == 0 || a.home.at(i.a) != home { float_get(a, to, i.a) }
+    op(a, "f2")
+    extension(a, false, to, other)
+    op(a, "0f")
+    if i.name == "FAdd" { byte(a, 88) } else if i.name == "FSub" { byte(a, 92) } else if i.name == "FMul" { byte(a, 89) } else { byte(a, 94) }
+    byte(a, 192 + (to % 8) * 8 + other % 8)
+    if to != 0 { return true }
   } else if i.name == "FSqrt" {
     float_get(a, 1, i.a)
     op(a, "f2 0f 51 c1")
@@ -1370,8 +1486,13 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
         float_get(a, 0, i.a)
         float_put(a, i.d, 0)
       } else {
-        get(a, RAX, i.a)
-        put(a, i.d, RAX)
+        let to = a.home.at(i.d)
+        if to >= 0 && to < x64alloc.SPILLED {
+          get(a, to, i.a)
+        } else {
+          let from = register_of(a, i.a, RAX)
+          put(a, i.d, from)
+        }
       }
     }
     Neg => {
@@ -1386,6 +1507,7 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       put(a, i.d, RAX)
     }
     Binary => {
+      if arithmetic(a, f, i) { return }
       if by_constant(a, i) {
         get(a, RAX, i.a)
         divide_by(a, a.values.at(i.b), i.name == "Mod" || i.name == "ModU")
@@ -1491,6 +1613,10 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       put(a, i.d, RAX)
     }
     LoadIndexed => {
+      if i.n != 0 {
+        element(a, false, i, i.d)
+        return
+      }
       get(a, RAX, i.a)
       get(a, RCX, i.b)
       indexed(a, i.n)
@@ -1499,6 +1625,10 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       put(a, i.d, RAX)
     }
     StoreIndexed => {
+      if i.n != 0 {
+        element(a, true, i, i.c)
+        return
+      }
       get(a, RAX, i.a)
       get(a, RCX, i.b)
       indexed(a, i.n)
@@ -1539,9 +1669,12 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       call(a, rt.free)
     }
     Check => {
-      get(a, RAX, i.a)
-      get(a, RCX, i.b)
-      op(a, "48 39 c8")
+      // cmp index, length
+      let index = register_of(a, i.a, RAX)
+      let length = register_of(a, i.b, RCX)
+      extension3(a, true, length, 0, index)
+      op(a, "39")
+      byte(a, 192 + (length % 8) * 8 + index % 8)
       panic_if(a, f, 3, "index out of range")
     }
     CheckNonEmpty => {
@@ -1720,9 +1853,7 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
           float_get(a, 1, p.functions.at(index).blocks.at(b).insts.at(k).b)
           op(a, "66 0f 2e c8")
         } else {
-          get(a, RAX, p.functions.at(index).blocks.at(b).insts.at(k).a)
-          get(a, RCX, p.functions.at(index).blocks.at(b).insts.at(k).b)
-          op(a, "48 39 c8")
+          compare_values(a, p.functions.at(index).blocks.at(b).insts.at(k).a, p.functions.at(index).blocks.at(b).insts.at(k).b)
         }
       } else {
         // values in registers this instruction destroys move to their stack words and back
@@ -2063,6 +2194,7 @@ fn main() {
     }
   }
   if program.main < 0 { die("the dump has no program tables (use `yerux ir --full`)", 2) }
+  for i in 0..program.functions.len() { x64alloc.split_locals(program.functions.at(i)) }
   var a = Asm {
     code: List<UInt8>.new(),
     labels: List<Int>.new(),
