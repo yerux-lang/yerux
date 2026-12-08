@@ -178,6 +178,10 @@ Lote 3: notas distintas pasa de 79 a 2 (502 de 551 idénticos). Quedan 12 sin po
 (lote 4). `selfhost_types.sh` entra en las comprobaciones ligeras: ejecuta la etapa `types` sin verificar propiedad y
 ahí falló el lote 2.
 
+Lote 4: otro número de errores pasa de 24 a 2 programas (526 de 551 idénticos);
+salieron tres programas inválidos que el self-host aceptaba (fricción 312). Quedan de H6: 12 sin posición (diez son
+esperas dentro de `with`), 7 de posición, y casos sueltos de notas y subrayado.
+
 ## 4. Riesgos
 
 - **Blanco móvil**: cada función nueva del compilador Rust abre brecha (la ronda 26 encontró dos recién

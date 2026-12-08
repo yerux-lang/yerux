@@ -184,6 +184,8 @@ fn pos_of(p: view Parser, at: Int) -> String {
 
 fn token_size(p: view Parser, at: Int) -> Int {
   if p.tokens.at(at).kind == "Num" { return p.tokens.at(at).value.len() }
+  // `'a'`: the token keeps the character, not how it was written
+  if p.tokens.at(at).kind == "Char" { return 3 }
   var size = p.tokens.at(at).value.len() / 2
   if p.tokens.at(at).kind == "Str" { size = size + 2 }
   return size

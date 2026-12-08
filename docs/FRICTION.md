@@ -940,3 +940,10 @@ reported: the failed rewrite left a literal behind and the checker went on into 
 
 `match move e { E.A(s) | E.B(s) => {} _ => {} }` with `String` payloads passes `yerux check`; `yerux-self` answers
 `codegen: owned or borrowed bindings in alternative patterns`.
+
+### 312. Fixed: the self-host accepted copies of owned arrays and changes through immutable `match` bindings
+
+`let u = c` with `c: [String; 2]` (two owners of the same strings), and changing a name bound by `match move x` or by a
+`match` over a temporary, passed `yerux-self check`; `yerux check` rejects both. Found while comparing error counts for
+H6 (`tests/e2516_array_of_strings_copy.yx`, `tests/e2517_match_move_binding_immutable.yx`,
+`tests/e2518_temporary_match_binding_immutable.yx`).
