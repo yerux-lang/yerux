@@ -65,6 +65,67 @@ REAL_TIMEOUT="$real_timeout" PATH="$tmp/bin:$PATH" "$driver" test "$tmp/timeout.
 grep -Fxq '        exit code 124' "$tmp/timed-out"
 grep -Fxq 'test result: FAILED. 0 passed; 1 failed' "$tmp/timed-out"
 
+if [[ -x "$(dirname "$driver")/native" && $(uname -m) == x86_64 ]]; then
+  YERUX_CC="$tmp/no-cc" "$driver" test "$tmp/cases" --native >"$tmp/native"
+  cmp "$tmp/rust.out" "$tmp/native"
+  YERUX_SELFHOST="$driver" YERUX_CC="$tmp/no-cc" "$seed" test --selfhost --native \
+    "$tmp/cases/a cases.yx" --filter second >"$tmp/native-filtered"
+  grep -Fxq 'test result: ok. 1 passed; 0 failed' "$tmp/native-filtered"
+  printf '%s\n' 'test "native panic" { assert_eq(1, 2) }' >"$tmp/native-fail.yx"
+  status=0
+  YERUX_CC="$tmp/no-cc" "$driver" test "$tmp/native-fail.yx" --native >"$tmp/native-failure" || status=$?
+  [[ "$status" == 1 ]]
+  grep -Fxq '        exit code 101' "$tmp/native-failure"
+  grep -Fxq '        ! panic: assertion failed' "$tmp/native-failure"
+  printf 'selfhost test: native parity and panic ok\n'
+fi
+
+project="$tmp/project"
+mkdir -p "$project/src" "$project/tests/nested"
+cat >"$project/yerux.toml" <<'TOML'
+[package]
+name = "runner"
+version = "1.0.0"
+[dependencies]
+TOML
+cp "$tmp/cases/helper.yx" "$project/src/"
+cp "$tmp/cases/a cases.yx" "$project/tests/check.yx"
+printf '%s\n' 'test "excluded" { assert(false) }' >"$project/tests/nested/bad.yx"
+locked_test() {
+  (cd "$project" && YERUX_SELFHOST="$driver" "$seed" test --selfhost --locked "$@")
+}
+
+status=0
+locked_test >"$tmp/missing-lock" 2>&1 || status=$?
+[[ "$status" == 1 ]]
+grep -Fq 'yerux.lock' "$tmp/missing-lock"
+[[ ! -e "$project/yerux.lock" ]]
+(cd "$project" && "$seed" lock)
+cp "$project/yerux.lock" "$tmp/saved.lock"
+(cd "$project" && "$seed" test --locked) >"$tmp/locked-rust"
+locked_test >"$tmp/locked"
+cmp "$tmp/locked-rust" "$tmp/locked"
+if [[ -x "$(dirname "$driver")/native" && $(uname -m) == x86_64 ]]; then
+  locked_test --native --filter second >"$tmp/native-locked"
+  grep -Fxq 'test result: ok. 1 passed; 0 failed' "$tmp/native-locked"
+fi
+sed -i 's/1.0.0/2.0.0/' "$project/yerux.toml"
+status=0
+locked_test >"$tmp/stale-lock" 2>&1 || status=$?
+[[ "$status" == 1 ]]
+grep -Fq 'yerux.lock' "$tmp/stale-lock"
+cmp "$tmp/saved.lock" "$project/yerux.lock"
+printf '%s\n' 'helper = "../elsewhere"' >>"$project/yerux.toml"
+status=0
+locked_test >"$tmp/deps-lock" 2>&1 || status=$?
+[[ "$status" == 1 ]]
+grep -Fq 'does not support package dependencies yet' "$tmp/deps-lock"
+status=0
+locked_test tests/check.yx >"$tmp/file-locked" 2>&1 || status=$?
+[[ "$status" == 2 ]]
+grep -Fq 'usage: yerux-self test' "$tmp/file-locked"
+printf 'selfhost test: locked discovery, imports and immutable lockfile ok\n'
+
 status=0
 "$driver" test --filter >"$tmp/usage" || status=$?
 [[ "$status" == 2 ]]

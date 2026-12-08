@@ -89,6 +89,10 @@ fn invoke(args: &[String], output: Option<&Path>) -> Result<ExitStatus, String> 
     } else {
         process.args(args);
     }
+    if args[0] == "test" && env::var_os("YERUX_SELFHOST_PACKAGE_TOOL").is_none() {
+        let seed = env::current_exe().map_err(|error| format!("cannot locate yerux: {error}"))?;
+        process.env("YERUX_SELFHOST_PACKAGE_TOOL", seed);
+    }
     if let Some(output) = output {
         process.arg("-o").arg(output);
     }

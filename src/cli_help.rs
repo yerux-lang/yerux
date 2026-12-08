@@ -23,7 +23,7 @@ const COMMANDS: &[(&str, &str, &str, &str)] = &[
         "test",
         "run the `test \"name\" { ... }` blocks of files, directories or the current project",
         "yerux test [FILE.yx|DIR ...] [--native] [--no-opt] [--filter TEXT] [--locked]",
-        "Exit 0 when every test passes. --filter keeps the tests whose name contains TEXT.\nOn Linux, yerux --selfhost test selects the experimental C-backend runner from an installed selfhost driver (no --native or --locked).",
+        "Exit 0 when every test passes. --filter keeps the tests whose name contains TEXT.\nOn Linux, yerux --selfhost test selects the experimental runner from an installed selfhost driver. Its --native uses the optional x86-64 selfhost backend. Its --locked verifies yerux.lock and runs project tests for packages without dependencies.",
     ),
     ("fmt", "format source files in place (the only style)", "yerux fmt [--check|--stdout] FILE.yx|DIR ...", "--check lists the files that would change and exits 1; --stdout prints the formatted text of one file. `target/` and hidden directories are skipped. Formatting twice gives the same text and never changes what a program compiles to."),
     ("doc", "generate API documentation from `///` comments", "yerux doc [--html] [-o DIR] [DIR|FILE.yx ...]", "One page per module plus an index, Markdown by default (HTML with --html), for the `pub` items and the methods of public types; `//!` lines or the leading comment block describe the module. Default output directory: target/doc."),

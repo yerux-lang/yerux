@@ -618,6 +618,13 @@ fn real_main() {
             }
         }
     }
+    if args.len() == 2 && args[1] == "__selfhost-test-lock" {
+        if let Err(error) = project::selfhost_test_lock() {
+            eprintln!("{error}");
+            exit(1);
+        }
+        return;
+    }
     if args.get(1).is_some_and(|cmd| cmd == "lock") {
         match project::lock(&args[2..]) {
             Ok(()) => return,

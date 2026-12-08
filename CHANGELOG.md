@@ -4,6 +4,12 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- The experimental Yerux package tool reads simple dependency-free manifests and renders or validates format-1 locks.
+
+- The selfhost test runner validates project locks with `--locked` in packages without dependencies.
+
+- The selfhost test runner supports `--native` with the experimental x86-64 AST backend.
+
 - On Linux, `yerux --selfhost test` discovers, filters and runs unit tests with the selfhost C backend.
 
 - Linux release archives and installers ship the native Yerux formatter for `fmt --selfhost` and `lsp --selfhost`.
