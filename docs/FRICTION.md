@@ -872,6 +872,12 @@ A third batch: `step` over a list, loops over a temporary slice or `chars()`, an
 A fourth batch of calls: a bare `return` where a value is due, an undefined function with `__` in its name, a missing
 static function of a struct and a generic function used as a value now give the compiler's errors
 (`tests/e2446_*` to `tests/e2456_*`).
+A fifth batch: owned tuple assignments, a generic struct's function without type arguments, `List { .. }`, a repeated
+loop label, an array of nothing, a field moved out of a temporary, `with` without a closure literal, `slice` of a
+`List<String>` and calls to `__parallel_range` were accepted or worded otherwise, and the second errors of a
+mistyped closure were missing (`tests/e2457_*` to `tests/e2476_*`). A name imported twice, a module used as a value
+and an untyped `pub const` no longer print the resolver's internal codes, but they still carry no position, like the
+other errors of the resolver.
 
 ### 306. Open: the self-host types every `x.show()` as `String`
 
