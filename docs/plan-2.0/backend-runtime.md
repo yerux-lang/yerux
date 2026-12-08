@@ -221,9 +221,10 @@ Estado:
   conversiones) y `float_from_bits`; faltan las conversiones entre `UInt64` y float y los literales mayores que
   `Int`. `text_as_string.yx` cubre prestar un `Text` donde se pide un `view String`. `closures.yx` cubre
   closures que toman prestadas variables durante una llamada o se quedan con ellas, funciones usadas como valor
-  (thunks `__fnv`) y el destructor de entornos, con la numeración `closure__N` de Rust. Faltan las closures que
-  poseen otras closures, los thunks con parámetros que poseen memoria o resultado agregado, `spawn` y las
-  closures de la biblioteca.
+  (thunks `__fnv`) y el destructor de entornos, con la numeración `closure__N` de Rust. `closures_owned.yx`
+  cubre closures que poseen otras closures y thunks con parámetros que poseen memoria o resultado agregado.
+  Faltan `spawn` y las closures de la biblioteca. El primer bloqueo del lexer enlazado es ahora comparar dos
+  `Text` (`Equal__Text__eq` de la biblioteca).
   El resolver aún pierde la posición de las llamadas calificadas que reescribe y no entrega una tabla de archivos
   ordenada como Rust ([fricción 302](../FRICTION.md#302-open-linking-a-qualified-call-drops-its-source-position)).
   Siguen pendientes la creación y destrucción de closures, los destructores genéricos y los métodos por defecto

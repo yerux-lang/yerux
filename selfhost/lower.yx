@@ -54,6 +54,8 @@ struct Signature {
   consumes_receiver: Bool,
   lib: Bool,
   sub: type_terms.Substitution,
+  // by parameter, the type it takes by value and must release, or ""
+  takes: List<String>,
 }
 
 // A declaration has either one body in the IR or one body per concrete call specialization.
@@ -1721,6 +1723,7 @@ fn library_signature(name: view String) -> Signature {
       consumes_receiver: false,
       lib: true,
       sub: type_terms.empty(),
+      takes: List<String>.new(),
     }
   }
   if name == "std__print_owned" { result.clear() }
@@ -1736,6 +1739,7 @@ fn library_signature(name: view String) -> Signature {
     consumes_receiver: false,
     lib: true,
     sub: type_terms.empty(),
+    takes: List<String>.new(),
   }
 }
 
@@ -3698,6 +3702,7 @@ fn signature_of(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: vi
     sub.values.push(String.from(owner))
   }
   var lent = List<Bool>.new()
+  var takes = List<String>.new()
   var receiver = false
   var consumes_receiver = false
   let parameters = ast.child(tree, node, 2)
@@ -3710,7 +3715,11 @@ fn signature_of(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: vi
       mode = ast.child(tree, at, 1)
       let size = words(l, ty)
       by_address = tree.at(mode).tag == "View" && (owns(l, ty) || is_slice(ty))
+      var taken = String.new()
+      if tree.at(mode).tag == "Own" && owns(l, ty) { taken = move ty }
+      takes.push(move taken)
     } else {
+      takes.push(String.new())
       receiver = true
       consumes_receiver = tree.at(mode).tag == "Own"
       by_address = tree.at(mode).tag == "View" && owns(l, owner)
@@ -3724,7 +3733,7 @@ fn signature_of(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: vi
     result = type_terms.substitute(type_name(tree, declared), sub)
     let size = words(l, result)
   }
-  return Signature { name: String.from(name), result: move result, lent: move lent, receiver: receiver, consumes_receiver: consumes_receiver, lib: node >= l.library, sub: move sub }
+  return Signature { name: String.from(name), result: move result, lent: move lent, receiver: receiver, consumes_receiver: consumes_receiver, lib: node >= l.library, sub: move sub, takes: move takes }
 }
 
 // ---------- function values ----------
@@ -3757,6 +3766,7 @@ fn closure_signature(l: view Lower, tree: view List<ast.AstNode>, k: Int) -> Sig
     consumes_receiver: false,
     lib: false,
     sub: type_terms.copy(entry.sub),
+    takes: List<String>.new(),
   }
 }
 
@@ -3865,12 +3875,48 @@ fn drop_environment(l: mut Lower, tree: view List<ast.AstNode>, which: view Stri
   for id in captures {
     let ty = type_terms.substitute(l.checked.bindings.at(id), l.current_sub)
     if !borrows(l, tree, node) && owns(l, ty) {
-      if ty.starts_with("fn(") { unsupported("a closure that owns a closure") }
-      drop_value(l, ty, 0, offset)
+      if ty.starts_with("fn(") { queue_function(l, offset) } else { drop_value(l, ty, 0, offset) }
     }
     offset = offset + 8 * capture_words(l, tree, node, id)
   }
   emit(l, instruction(ir.Kind.Free, -1, 0, -1, 0))
+}
+
+// The closure held at `offset` of the environment v0: with a list to push on (v1), its environment is queued there;
+// without one, it is released right here
+fn queue_function(l: mut Lower, offset: Int) {
+  let zero = constant(l, 0)
+  let given = binary(l, "Ne", 1, zero)
+  let push = block(l)
+  let direct = block(l)
+  let join = block(l)
+  terminate(l, ir.Term.Branch(given, push, direct))
+  l.current = direct
+  drop_function(l, 0, offset)
+  jump(l, join)
+  l.current = push
+  let held = load(l, 0, offset + 8)
+  let has = binary(l, "Ne", held, zero)
+  let done = when(l, has)
+  let length = load_header(l, 1, 8)
+  let capacity = load_header(l, 1, 16)
+  let full = binary(l, "Eq", length, capacity)
+  let grown = when(l, full)
+  var args = List<Int>.new()
+  args.push(1)
+  args.push(constant(l, 8))
+  call_helper(l, "__list_grow", -1, args)
+  end_when(l, grown)
+  let count = load_header(l, 1, 8)
+  let start = load_header(l, 1, 0)
+  var put = instruction(ir.Kind.StoreIndexed, -1, start, count, 8)
+  put.c = held
+  emit(l, move put)
+  let more = with_constant(l, "AddU", count, 1)
+  store(l, 1, 8, more)
+  end_when(l, done)
+  jump(l, join)
+  l.current = join
 }
 
 // An environment's first word is its destructor. It pushes the environments of the closures it owned on a list,
@@ -3983,26 +4029,62 @@ fn thunk(l: mut Lower, target: Int) -> ir.Function {
   l.slots = List<Int>.new()
   l.site = ir.Location { file: 0, line: 0, column: 0 }
   l.current = block(l)
+  l.owned = List<Owned>.new()
   let result = String.from(l.signatures.at(target).result)
-  if result != "" && !is_scalar(result) { unsupported("a function value that returns {result}") }
-  let count = 1 + l.signatures.at(target).lent.len()
+  let aggregate = result != "" && !is_scalar(result)
+  // the result's address, the environment, the arguments
+  var first = 1
+  if aggregate { first = 2 }
+  let count = first + l.signatures.at(target).lent.len()
   l.registers = count
+  // an argument taken by value is this function's to release until it hands it over
+  var flags = List<Int>.new()
+  for k in first..count {
+    let at = k - first
+    let ty = String.from(l.signatures.at(target).takes.at(at))
+    var flag = -1
+    if ty != "" { flag = track(l, -1, k, ty) }
+    flags.push(flag)
+  }
+  var values = List<Int>.new()
+  for k in first..count {
+    let at = k - first
+    let ty = String.from(l.signatures.at(target).takes.at(at))
+    if ty == "" { values.push(k) } else {
+      clear_flag(l, flags.at(at))
+      values.push(copy_temporary(l, k, ty))
+    }
+  }
+  var slot = -1
+  if aggregate {
+    let size = words(l, result)
+    slot = new_slot(l, size)
+  }
   var d = -1
-  if result != "" { d = register(l) }
+  if result != "" && !aggregate { d = register(l) }
   var call = instruction(ir.Kind.Call, d, -1, -1, target)
-  for k in 1..count { call.args.push(k) }
+  if aggregate { call.args.push(slot) }
+  for v in values { call.args.push(v) }
   emit(l, move call)
-  if d < 0 { let unused = register(l) }
+  if result == "" { let unused = register(l) }
+  if aggregate {
+    let size = words(l, result)
+    copy_words(l, 0, slot, size)
+  }
+  drop_from(l, 0)
   terminate(l, ir.Term.Return(d))
-  if d >= 0 {
+  if result != "" {
     l.current = block(l)
+    drop_from(l, 0)
     terminate(l, ir.Term.Unreachable)
   }
   var blocks = List<ir.Block>.new()
   swap_blocks(l, blocks)
+  var slots = List<Int>.new()
+  for slot in l.slots { slots.push(slot) }
   return ir.Function {
     name: "{l.signatures.at(target).name}__fnv", params: count, registers: l.registers, lib: false,
-    ranges: List<ir.Range>.new(), slots: List<Int>.new(), blocks: move blocks,
+    ranges: List<ir.Range>.new(), slots: move slots, blocks: move blocks,
   }
 }
 

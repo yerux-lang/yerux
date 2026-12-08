@@ -1,54 +1,54 @@
 // closures: borrowing their surroundings for a call, owning what they take, and functions used as values
 fn run(f: view fn() -> Int) -> Int {
-    return f()
+  return f()
 }
 
 fn apply(f: view fn(Int, Int) -> Int, x: Int) -> Int {
-    return f(x, x)
+  return f(x, x)
 }
 
 fn taken(f: fn(Int) -> Int) -> Int {
-    return f(1)
+  return f(1)
 }
 
 fn add(a: Int, b: Int) -> Int {
-    return a + b
+  return a + b
 }
 
 fn say(n: Int) {
-    print(n)
+  print(n)
 }
 
 fn give(f: view fn(Int)) {
-    f(3)
+  f(3)
 }
 
 fn make(k: Int) -> fn(Int) -> Int {
-    let s = String.from("abc")
-    return move |a: Int| a + k + s.len()
+  let s = String.from("abc")
+  return move |a: Int| a + k + s.len()
 }
 
 fn generic<T>(x: T) -> Int {
-    return run(|| 2)
+  return run(|| 2)
 }
 
 fn main() {
-    var n = 1
-    let k = 2
-    let s = String.from("abc")
-    print(run(|| n + k + s.len()))
-    run(|| {
-        n = n + 1
-        return n
-    })
-    print(apply(|a, b| add(a, b), 1))
-    print(apply(add, 2))
-    let g = |a: Int, b: Int| a - b
-    print(apply(g, 2))
-    give(say)
-    let f = make(2)
-    print(f(1))
-    print(taken(make(3)))
-    print(run(|| 3 + run(|| 4)))
-    print(generic(1) + generic(true))
+  var n = 1
+  let k = 2
+  let s = String.from("abc")
+  print(run(|| n + k + s.len()))
+  run(|| {
+    n = n + 1
+    return n
+  })
+  print(apply(|a, b| add(a, b), 1))
+  print(apply(add, 2))
+  let g = |a: Int, b: Int| a - b
+  print(apply(g, 2))
+  give(say)
+  let f = make(2)
+  print(f(1))
+  print(taken(make(3)))
+  print(run(|| 3 + run(|| 4)))
+  print(generic(1) + generic(true))
 }
