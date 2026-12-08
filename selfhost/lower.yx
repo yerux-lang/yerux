@@ -76,6 +76,8 @@ struct Lower {
   // the owned variables of the open scopes, oldest first, and by binding its drop flag (-1 without one)
   owned: List<Owned>,
   flags: List<Int>,
+  // the number of std__print_owned when the program prints a temporary, or -1
+  print_owned: Int,
   // the runtime routines asked for, which become functions after the program's: `first` is the number of the first
   helpers: List<Routine>,
   first: Int,
@@ -111,6 +113,7 @@ fn needs_location(i: view ir.Inst) -> Bool {
     Binary => { return i.name == "Add" || i.name == "Sub" || i.name == "Mul" || i.name == "Div" || i.name == "Mod" }
     Check => { return true }
     CheckNonEmpty => { return true }
+    Panic => { return true }
     _ => { return false }
   }
 }
@@ -123,14 +126,18 @@ fn location(l: mut Lower) -> Int {
   return l.locations.len() - 1
 }
 
-fn emit(l: mut Lower, i: ir.Inst) {
-  if l.line != 0 && needs_location(i) {
-    let id = location(l)
-    if l.marked.at(l.current) != id {
-      l.blocks.at(l.current).insts.push(instruction(ir.Kind.Loc, -1, -1, -1, id))
-      l.marked.set(l.current, id)
-    }
+// say where the next instruction comes from
+fn mark_position(l: mut Lower) {
+  if l.line == 0 { return }
+  let id = location(l)
+  if l.marked.at(l.current) != id {
+    l.blocks.at(l.current).insts.push(instruction(ir.Kind.Loc, -1, -1, -1, id))
+    l.marked.set(l.current, id)
   }
+}
+
+fn emit(l: mut Lower, i: ir.Inst) {
+  if needs_location(i) { mark_position(l) }
   l.blocks.at(l.current).insts.push(move i)
 }
 
@@ -793,9 +800,19 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     if l.signatures.at(k).name == name { target = k }
   }
   if target < 0 {
-    if name != "print" || children(tree, arguments) != 1 { unsupported("a call to {name}") }
+    let owned_print = name == "std__print_owned"
+    if (name != "print" && !owned_print) || children(tree, arguments) != 1 { unsupported("a call to {name}") }
     let argument = ast.child(tree, arguments, 0)
     let ty = String.from(l.checked.expressions.at(argument))
+    if prints_temporary(l, tree, node) {
+      // the library's function takes the String and releases it; calls into the library carry a position
+      let v = argument_value(l, tree, argument)
+      var i = instruction(ir.Kind.Call, -1, -1, -1, l.print_owned)
+      i.args.push(v)
+      mark_position(l)
+      emit(l, move i)
+      return register(l)
+    }
     if ty == "String" {
       let at = held_place(l, tree, argument)
       let whole = offset_by(l, at.base, at.offset)
@@ -814,6 +831,10 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     }
     return register(l)
   }
+  // temporaries lent to the call live in variables of its own, released right after it
+  let mark = l.owned.len()
+  var early = List<Int>.new()
+  hoist(l, tree, arguments, target, early)
   // by-value arguments first, left to right; then the indexes of the lent ones; then the result slot; then the
   // addresses of the lent ones
   var values = List<Int>.new()
@@ -823,9 +844,14 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   while at < tree.at(arguments).end {
     if l.signatures.at(target).lent.at(k) {
       values.push(-1)
-      lent_nodes.push(at)
-    } else {
+      if early.at(k) < 0 { lent_nodes.push(at) }
+    } else if early.at(k) < 0 {
       values.push(argument_value(l, tree, at))
+    } else if is_scalar(l.checked.expressions.at(at)) {
+      values.push(early.at(k))
+    } else {
+      let ty = type_of(l, at)
+      values.push(copy_temporary(l, early.at(k), ty))
     }
     k = k + 1
     at = tree.at(at).end
@@ -852,7 +878,9 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   at = arguments + 1
   k = 0
   while at < tree.at(arguments).end {
-    if l.signatures.at(target).lent.at(k) {
+    if l.signatures.at(target).lent.at(k) && early.at(k) >= 0 {
+      args.push(early.at(k))
+    } else if l.signatures.at(target).lent.at(k) {
       let lent = place_at(l, tree, at, indexes, next)
       if is_element(l, tree, at) && l.checked.expressions.at(at) == "Bool" {
         let aside = new_slot(l, 1)
@@ -880,10 +908,107 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     let after = load(l, copied_to.at(c), 0)
     emit(l, instruction(ir.Kind.Store8, -1, copied_from.at(c), after, 0))
   }
-  if slot >= 0 { return slot }
   // a call that returns nothing still takes a register number
-  if d < 0 { return register(l) }
-  return d
+  var value_of = d
+  if slot >= 0 { value_of = slot } else if d < 0 { value_of = register(l) }
+  leave(l, mark)
+  return value_of
+}
+
+fn is_stored(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
+  let kind = tag(tree, node)
+  let stored = kind == "Var" || kind == "Field" || is_element(l, tree, node)
+  return stored && !is_variant(l, tree, node)
+}
+
+// a value of the program's own, evaluated now and kept in a register or in the frame
+fn keep_value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  let ty = type_of(l, node)
+  let v = expression(l, tree, node)
+  if is_scalar(ty) {
+    let x = register(l)
+    copy(l, x, v)
+    return x
+  }
+  if fresh(l, tree, node) { return v }
+  return copy_temporary(l, v, ty)
+}
+
+// For each temporary lent to the call, a variable that owns it; the arguments written before it that are computed are
+// evaluated first, so they run left to right. `early` gets the register of each, or -1
+fn hoist(l: mut Lower, tree: view List<ast.AstNode>, arguments: Int, target: Int, early: mut List<Int>,) {
+  var nodes = List<Int>.new()
+  var at = arguments + 1
+  while at < tree.at(arguments).end {
+    nodes.push(at)
+    early.push(-1)
+    at = tree.at(at).end
+  }
+  for k in 0..nodes.len() {
+    let node = nodes.at(k)
+    if !l.signatures.at(target).lent.at(k) || is_stored(l, tree, node) { continue }
+    // the copy of a literal is made without moving anything before it
+    var earlier = k
+    if tree.at(node).tag == "Text" { earlier = 0 }
+    for j in 0..earlier {
+      if l.signatures.at(target).lent.at(j) || early.at(j) >= 0 { continue }
+      let before = nodes.at(j)
+      let kind = tag(tree, before)
+      let trivial = kind == "Int" || kind == "Char" || kind == "Bool" || kind == "Var" || kind == "Move" ||
+        (kind == "Text" && l.checked.expressions.at(before) == "Text")
+      if trivial { continue }
+      if owns(l, l.checked.expressions.at(before)) { unsupported("an owned argument before a temporary") }
+      let kept = keep_value(l, tree, before)
+      early.set(j, kept)
+    }
+    let ty = type_of(l, node)
+    if !owns(l, ty) { unsupported("a temporary lent as {ty}") }
+    let home = keep_value(l, tree, node)
+    let flag = track(l, -1, home, ty)
+    early.set(k, home)
+  }
+}
+
+// is the node `print` of a String nobody holds?
+fn prints_temporary(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
+  if tree.at(node).tag != "Call" { return false }
+  let name = ast.name_at(tree, node, 0)
+  let arguments = ast.child(tree, node, 1)
+  if (name != "print" && name != "std__print_owned") || children(tree, arguments) != 1 { return false }
+  let argument = ast.child(tree, arguments, 0)
+  if tree.at(argument).tag == "Text" { return false }
+  return l.checked.expressions.at(argument) == "String" && !is_stored(l, tree, argument)
+}
+
+// std__print_owned(string): print it and release it
+fn print_owned(l: mut Lower) -> ir.Function {
+  l.blocks = List<ir.Block>.new()
+  l.closed = List<Bool>.new()
+  l.marked = List<Int>.new()
+  l.owned = List<Owned>.new()
+  l.line = 0
+  l.column = 0
+  l.registers = 1
+  l.current = block(l)
+  let flag = track(l, -1, 0, "String")
+  let bytes = load_header(l, 0, 0)
+  let length = load_header(l, 0, 8)
+  emit(l, instruction(ir.Kind.PrintBytes, -1, bytes, length, 0))
+  // the value of `print`, which has none
+  let unused = register(l)
+  leave(l, 0)
+  terminate(l, ir.Term.Return(-1))
+  var blocks = List<ir.Block>.new()
+  swap_blocks(l, blocks)
+  return ir.Function {
+    name: String.from("std__print_owned"),
+    params: 1,
+    registers: l.registers,
+    lib: true,
+    ranges: List<ir.Range>.new(),
+    slots: List<Int>.new(),
+    blocks: move blocks,
+  }
 }
 
 fn argument_value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
@@ -998,6 +1123,14 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let ty = String.from(l.checked.expressions.at(receiver))
   if is_list(ty) { return list_method(l, tree, node) }
   if ty != "String" { unsupported("the method {name} of {ty}") }
+  // a temporary receiver or argument lives in a variable of its own while the method runs
+  let temporary = !is_stored(l, tree, receiver)
+  let lends = (name == "push_str" || name == "eq") && count == 1 && tree.at(argument).tag != "Text" &&
+    l.checked.expressions.at(argument) == "String" && !is_stored(l, tree, argument)
+  if temporary || lends {
+    if temporary && lends { unsupported("two temporaries in one method") }
+    return with_temporary(l, tree, node, temporary)
+  }
   if (name == "len" || name == "clear") && count == 0 {
     let at = held_place(l, tree, receiver)
     if name == "len" { return load_header(l, at.base, at.offset + 8) }
@@ -1023,8 +1156,9 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     call_helper(l, "__str_eq", d, args)
     return d
   }
-  if name != "push_int" && name != "byte" { unsupported("the String method {name}") }
+  if name != "push_int" && name != "byte" && name != "push_byte" { unsupported("the String method {name}") }
   let x = expression(l, tree, argument)
+  if name == "push_byte" { return push_byte(l, tree, receiver, x) }
   let at = held_place(l, tree, receiver)
   let whole = offset_by(l, at.base, at.offset)
   if name == "push_int" {
@@ -1041,6 +1175,94 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let d = register(l)
   emit(l, instruction(ir.Kind.Load8, d, address, -1, 0))
   return d
+}
+
+// `make().len()` and `s.push_str(make())`
+fn with_temporary(l: mut Lower, tree: view List<ast.AstNode>, node: Int, receiving: Bool) -> Int {
+  let receiver = ast.child(tree, node, 0)
+  let name = ast.name_at(tree, node, 1)
+  let arguments = ast.child(tree, node, 2)
+  var held = receiver
+  if !receiving { held = ast.child(tree, arguments, 0) }
+  let mark = l.owned.len()
+  let home = keep_value(l, tree, held)
+  let flag = track(l, -1, home, "String")
+  var d = -1
+  if receiving && name == "len" { d = load_header(l, home, 8) } else if receiving {
+    unsupported("the method {name} of a temporary")
+  } else {
+    let at = held_place(l, tree, receiver)
+    let whole = offset_by(l, at.base, at.offset)
+    let start = load(l, home, 0)
+    let length = load(l, home, 8)
+    if name == "push_str" {
+      append(l, whole, start, length)
+      d = register(l)
+    } else {
+      d = register(l)
+      var args = List<Int>.new()
+      args.push(whole)
+      args.push(start)
+      args.push(length)
+      call_helper(l, "__str_eq", d, args)
+    }
+  }
+  leave(l, mark)
+  return d
+}
+
+// stop with `message` unless `holds`
+fn require(l: mut Lower, holds: Int, message: view String, hex: view String) {
+  let zero = constant(l, 0)
+  let failed = binary(l, "Eq", holds, zero)
+  let done = when(l, failed)
+  l.texts.push(String.from(hex))
+  let text = register(l)
+  emit(l, instruction(ir.Kind.Text, text, -1, -1, l.texts.len() - 1))
+  let start = offset_by(l, text, 8)
+  let length = constant(l, message.len())
+  emit(l, instruction(ir.Kind.Panic, -1, start, length, 0))
+  terminate(l, ir.Term.Unreachable)
+  l.current = block(l)
+  end_when(l, done)
+}
+
+fn push_byte(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int, x: Int) -> Int {
+  let message = "byte value out of range (0..255)"
+  let hex = "627974652076616c7565206f7574206f662072616e67652028302e2e32353529"
+  let zero = constant(l, 0)
+  let low = binary(l, "Ge", x, zero)
+  require(l, low, message, hex)
+  let top = constant(l, 255)
+  let high = binary(l, "Le", x, top)
+  require(l, high, message, hex)
+  // a literal with the 256 byte values: the byte to append is one of them
+  var table = String.new()
+  let digits = String.from("0123456789abcdef")
+  for byte in 0..256 {
+    table.push_str(digits.slice(byte / 16, byte / 16 + 1))
+    table.push_str(digits.slice(byte % 16, byte % 16 + 1))
+  }
+  var found = -1
+  for k in 0..l.texts.len() {
+    if l.texts.at(k) == table {
+      found = k
+      break
+    }
+  }
+  if found < 0 {
+    found = l.texts.len()
+    l.texts.push(move table)
+  }
+  let text = register(l)
+  emit(l, instruction(ir.Kind.Text, text, -1, -1, found))
+  let base = offset_by(l, text, 8)
+  let start = binary(l, "Add", base, x)
+  let one = constant(l, 1)
+  let at = held_place(l, tree, receiver)
+  let whole = offset_by(l, at.base, at.offset)
+  append(l, whole, start, one)
+  return register(l)
 }
 
 fn list_method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
@@ -1981,7 +2203,8 @@ fn for_range(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   terminate(l, ir.Term.Branch(more, inside, end))
   l.current = inside
   l.loops.push(Loop { brk: end, cont: step, mark: l.owned.len() })
-  declare(l, binding(l, tree, node), counter)
+  // `for _` names nothing
+  if ast.name_at(tree, node, 1) != "_" { declare(l, binding(l, tree, node), counter) }
   body(l, tree, ast.child(tree, node, 5), -1)
   jump(l, step)
   l.current = step
@@ -2018,7 +2241,7 @@ fn for_list(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   let source = ast.child(tree, node, 3)
   let plain_for = tree.at(ast.child(tree, node, 0)).tag == "_" && tree.at(ast.child(tree, node, 2)).tag == "false" &&
     tree.at(ast.child(tree, node, 4)).tag == "_"
-  if !plain_for || (tree.at(source).tag != "Var" && tree.at(source).tag != "Field") {
+  if !plain_for || ast.name_at(tree, node, 1) == "_" || (tree.at(source).tag != "Var" && tree.at(source).tag != "Field") {
     unsupported("this `for` over a list")
   }
   let ty = String.from(l.checked.expressions.at(source))
@@ -2651,7 +2874,19 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>, source: view String) -> i
   out.main = main
   out.files.push(String.from(source))
   l.first = declarations.len()
+  for node in 0..tree.len() {
+    if prints_temporary(l, tree, node) {
+      // where it goes among derived functions is not known
+      if names.len() > 0 && names.at(names.len() - 1).starts_with("Equal__") {
+        unsupported("printing a temporary with a derived `Equal`")
+      }
+      l.print_owned = declarations.len()
+      l.first = declarations.len() + 1
+      break
+    }
+  }
   for k in 0..declarations.len() { out.functions.push(function(l, tree, declarations.at(k), k)) }
+  if l.print_owned >= 0 { out.functions.push(print_owned(l)) }
   // a routine may ask for another
   var k = 0
   while k < l.helpers.len() {
@@ -2716,6 +2951,7 @@ fn main() {
     flags: List<Int>.new(),
     helpers: List<Routine>.new(),
     first: 0,
+    print_owned: -1,
   }
   l.locations.push(ir.Location { file: 0, line: 0, column: 0 })
   for k in 0..l.bound.bindings.len() {

@@ -1,0 +1,47 @@
+struct Box2 { label: String }
+
+fn word(n: Int) -> String {
+  var s = String.from("w")
+  s.push_int(n)
+  return s
+}
+
+fn size(s: view String) -> Int { return s.len() }
+
+fn two(a: Int, s: view String) -> Int { return a + s.len() }
+
+fn both(a: view String, k: Int, b: view String) -> Int { return a.len() * 10 + k + b.len() }
+
+fn count(l: view List<Int>) -> Int { return l.len() }
+
+fn list(n: Int) -> List<Int> {
+  var l = List<Int>.new()
+  for i in 0..n { l.push(i) }
+  return l
+}
+
+fn main() {
+  print(word(1))
+  print(size(word(22)))
+  print(size("lit"))
+  print(two(size(word(3)) + 1, word(4)))
+  print(both(word(100), size(word(1)) * 2, "xy"))
+  print(count(list(5)))
+  print(both("p", size(word(9)), word(10)))
+  print(both("q", 1 + two(2, "r"), "st"))
+  var s = String.from("a")
+  s.push_str(word(5))
+  print(s)
+  print(s.eq(word(6)))
+  print(word(7).len())
+  var total = 0
+  while size(word(total)) < 3 { total = total + 7 }
+  print(total)
+  var bytes = String.new()
+  for c in 65..70 { bytes.push_byte(c) }
+  for _ in 0..3 { bytes.push_str("!") }
+  print(bytes)
+  var b = Box2 { label: word(8) }
+  print(size(b.label))
+  bytes.push_byte(256)
+}
