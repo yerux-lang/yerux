@@ -52,7 +52,7 @@ for program in "${programs[@]}"; do
     continue
   fi
   # the routines that release a list or an enum carry a number of each compiler's own table of types
-  unnumber='s/\(__drop_list\|__clear_list\|__drop_enum\)[0-9]*/\1/'
+  unnumber='s/\(__drop_list\|__clear_list\|__drop_enum\|__drop_env\)[0-9]*/\1/'
   grep -v '^  ranges:' "$tmp/rust.ir" | sed "$unnumber" >"$tmp/want.ir"
   sed -i "$unnumber" "$tmp/yx.ir"
   if [[ $code == 0 ]] && cmp -s "$tmp/want.ir" "$tmp/yx.ir"; then
