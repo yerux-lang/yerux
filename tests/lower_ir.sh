@@ -37,6 +37,8 @@ fi
   cat src/prelude.yx src/prelude_string.yx src/prelude_num.yx src/prelude_list.yx
   # Option and Result are already known to the front end and the lowerer.
   sed -n '/^impl/,$p' src/prelude_opt.yx
+  # the thread handle and `spawn`; the rest of that prelude is channels and locks
+  sed '/^impl Show for ThreadPanic/,$d' src/prelude_threads.yx
 } >"$tmp/lib.yx"
 "$bins/yerux-self" build "$tmp/lib.yx" --emit-ast -o "$tmp/lib.ast" >/dev/null || { echo "lower_ir: cannot parse the library" >&2; exit 2; }
 
