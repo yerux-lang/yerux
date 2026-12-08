@@ -1,0 +1,39 @@
+// closures that own closures, and function values with owned parameters or an aggregate result
+fn compose(f: fn(Int) -> Int, k: Int) -> fn(Int) -> Int {
+  return move |a: Int| f(a) + k
+}
+
+fn name(n: Int) -> String {
+  let s = String.from("n")
+  return s
+}
+
+fn size(s: String) -> Int {
+  return s.len()
+}
+
+fn eat(s: String) {
+  print(s)
+}
+
+fn made(f: view fn(Int) -> String) -> Int {
+  let s = f(1)
+  return s.len()
+}
+
+fn used(f: view fn(String) -> Int) -> Int {
+  return f(String.from("ab"))
+}
+
+fn sink(f: view fn(String)) {
+  f(String.from("z"))
+}
+
+fn main() {
+  let a = compose(move |x: Int| x, 1)
+  let b = compose(move a, 2)
+  print(b(3))
+  print(made(name))
+  print(used(size))
+  sink(eat)
+}

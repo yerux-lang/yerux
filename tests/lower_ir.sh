@@ -33,7 +33,8 @@ if [[ -z $bins ]]; then
 fi
 "$Y" build selfhost/lower.yx -o "$tmp/lower" >/dev/null || { echo "lower_ir: cannot build lower.yx" >&2; exit 2; }
 # the library's methods are lowered from their source
-"$bins/yerux-self" build src/prelude_string.yx --emit-ast -o "$tmp/lib.ast" >/dev/null || { echo "lower_ir: cannot parse the library" >&2; exit 2; }
+cat src/prelude.yx src/prelude_string.yx >"$tmp/lib.yx"
+"$bins/yerux-self" build "$tmp/lib.yx" --emit-ast -o "$tmp/lib.ast" >/dev/null || { echo "lower_ir: cannot parse the library" >&2; exit 2; }
 
 ok=0 failed=0 skipped=0
 for program in "${programs[@]}"; do
@@ -52,7 +53,7 @@ for program in "${programs[@]}"; do
     continue
   fi
   # the routines that release a list or an enum carry a number of each compiler's own table of types
-  unnumber='s/\(__drop_list\|__clear_list\|__drop_enum\)[0-9]*/\1/'
+  unnumber='s/\(__drop_list\|__clear_list\|__drop_enum\|__drop_env\)[0-9]*/\1/'
   grep -v '^  ranges:' "$tmp/rust.ir" | sed "$unnumber" >"$tmp/want.ir"
   sed -i "$unnumber" "$tmp/yx.ir"
   if [[ $code == 0 ]] && cmp -s "$tmp/want.ir" "$tmp/yx.ir"; then
