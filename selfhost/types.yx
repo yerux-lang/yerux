@@ -893,6 +893,7 @@ fn is_owned(types: view Types, ty: view String, visiting: mut List<String>) -> B
   let base = type_terms.base(ty)
   // a handle is owned also where the thread prelude declares it as a struct of one word
   if base == "String" || base == "List" || base == "JoinHandle" || ty.starts_with("fn(") { return true }
+  if base == "Array" { return is_owned(types, type_terms.element(ty), visiting) }
   if types.generics.contains(ty) { return !types.copy_params.contains(ty) }
   let shape = shape_index(types, ty)
   if shape < 0 { return base == "Box" || base == "$dyn" || base == "JoinHandle" }
@@ -1229,6 +1230,7 @@ fn immutable_reason(types: view Types, tree: view List<ast.AstNode>, id: Int) ->
       tree.at(ast.child(tree, decl, 1)).tag == "false" {
     return String.from("it was declared with `let` (immutable)")
   }
+  if tree.at(decl).tag == "Bind" && types.modes.at(id) == "Own" { return String.from("it was declared with `let` (immutable)") }
   return String.new()
 }
 
@@ -1333,7 +1335,7 @@ fn record_loan(types: mut Types, tree: view List<ast.AstNode>, loans: mut List<o
     issue(types, String.from("this function only borrows: remove `move`"))
     return
   }
-  let implicit = receiver && owns && mode == "Own" && tree.at(node).tag == "Var"
+  let implicit = receiver && owns && mode == "Own" && tree.at(node).tag == "Var" && type_terms.base(ty) != "Iter"
   if mode == "Own" && !explicit && !implicit {
     require_value(types, tree, node, ty)
     return
@@ -1344,7 +1346,7 @@ fn record_loan(types: mut Types, tree: view List<ast.AstNode>, loans: mut List<o
     if mode == "Mut" && !(ty.starts_with("fn(") && tree.at(node).tag == "Closure") {
       if tree.at(node).tag == "Slice" { point(types, tree, ast.child(tree, node, 0)) }
       issue(types, String.from("pass a variable here (the function borrows it)"))
-      if tree.at(node).tag == "Slice" || type_terms.base(ty) == "Slice" {
+      if tree.at(node).tag == "Slice" || tree.at(node).tag == "Array" {
         note(types, "help: store the value in a `var` first, then pass that variable")
       }
     }
@@ -1377,7 +1379,10 @@ fn record_loan(types: mut Types, tree: view List<ast.AstNode>, loans: mut List<o
         if why.starts_with("it was declared with `let`") { note(types, "help: declare it with `var` instead of `let`") }
         else { note(types, "help: declare the parameter as `mut` to be able to modify it") }
       } else {
-        issue(types, "cannot lend '{place}' as `mut`: {why}")
+        // a part of an array is named by the array
+        var lent = String.from(place)
+        if lent.ends_with("[..]") { lent = lent.slice(0, lent.len() - 4) }
+        issue(types, "cannot lend '{lent}' as `mut`: {why}")
         note(types, "help: declare it with `var` (or receive it as `mut`)")
       }
     }
@@ -1427,6 +1432,11 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
     if count != expected && !variadic {
       if types.signatures.at(sig).receiver != "" && owner.contains("$dyn<") {
         issue(types, "method '{name}' expects {expected} argument(s), got {count}")
+      } else if types.signatures.at(sig).receiver != "" &&
+          types.signatures.at(sig).generics.len() > type_terms.arguments(types.signatures.at(sig).owner).len() {
+        // a method with type parameters of its own is named like a function
+        let family = type_terms.base(owner)
+        issue(types, "'{family}.{name}' expects {expected} argument(s) besides the receiver but got {count}")
       } else if types.signatures.at(sig).receiver != "" {
         issue(types, "method '{name}' of {owner} expects {expected} argument(s) besides the receiver but got {count}")
       } else if receiver < 0 && lead < 0 && owner != "?" && owner != "" {
@@ -1606,6 +1616,7 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
   if sig >= 0 && receiver >= 0 && types.verify_ownership && tree.at(receiver).tag == "Var" &&
       !types.signatures.at(sig).receiver.eq("Own") && owns_value(types, owner) {
     moved_receiver(types, tree, nodes, receiver)
+    if owner.contains("$dyn") { moved_by_sibling(types, tree, nodes, receiver) }
   }
   if sig >= 0 {
     // bounds of a method's own type parameters
@@ -2718,6 +2729,8 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
   if receiver >= 0 && type_terms.base(owner) != "List" && owner != "String" {
     let free = signature_index(types, "std__iter_{name}", false)
     if free >= 0 {
+      // an adapter of a named `Iter` takes it: it has to be handed over with `move`
+      if type_terms.base(owner) == "Iter" && tree.at(receiver).tag == "Var" { require_value(types, tree, receiver, owner) }
       types.lead = receiver
       types.lead_type = String.from(owner)
       return call_args(types, tree, args, name, free, "?", -1)
@@ -4923,7 +4936,15 @@ fn check_assignment(types: mut Types, tree: view List<ast.AstNode>, index: Int) 
     note(types, "a slice parameter is a borrow of someone else's elements")
     note(types, "help: replace elements one by one: `{name}[i] = x`")
     let value = ast.child(tree, index, 1)
-    require_value(types, tree, value, infer(types, tree, value, String.from(types.bindings.at(whole))))
+    let given = infer(types, tree, value, String.from(types.bindings.at(whole)))
+    require_value(types, tree, value, given)
+    let source = types.identities.at(value)
+    if tree.at(value).tag == "Var" && source >= 0 && type_terms.base(given) == "Slice" && types.modes.at(source) != "Own" {
+      let other = ast.name_at(tree, value, 0)
+      point(types, tree, value)
+      issue(types, "'{other}' is a {type_terms.pretty(given)} and is not copied")
+      note(types, "'{other}' only borrows its value (a `view`/`mut` parameter or a `for` loop variable), so it cannot be copied or moved out")
+    }
     return
   }
   var left = unknown()
@@ -5664,6 +5685,13 @@ fn check_loop_subject(types: mut Types, tree: view List<ast.AstNode>, index: Int
   }
 }
 
+// `a.chunks(n)` or `a.windows(n)`
+fn chunked(tree: view List<ast.AstNode>, node: Int) -> Bool {
+  if tree.at(node).tag != "Method" { return false }
+  let name = ast.name_at(tree, node, 1)
+  return name == "chunks" || name == "windows"
+}
+
 fn check_loop(types: mut Types, returns: mut Returns, tree: view List<ast.AstNode>, index: Int) {
   let label_node = ast.child(tree, index, 0)
   var label = String.new()
@@ -5777,7 +5805,8 @@ fn check_loop(types: mut Types, returns: mut Returns, tree: view List<ast.AstNod
   })
   let frozen_mark = types.frozen.len()
   if for_loop && tree.at(ast.child(tree, index, 2)).tag == "true" {
-    let mutated = ast.child(tree, index, 3)
+    var mutated = ast.child(tree, index, 3)
+    if chunked(tree, mutated) { mutated = ast.child(tree, mutated, 0) }
     let root = root_place(types, tree, mutated)
     if root >= 0 && types.identities.at(root) >= 0 {
       let why = immutable_reason(types, tree, types.identities.at(root))
@@ -5789,7 +5818,8 @@ fn check_loop(types: mut Types, returns: mut Returns, tree: view List<ast.AstNod
     }
   }
   if for_loop && types.verify_ownership {
-    let iter_node = ast.child(tree, index, 3)
+    var iter_node = ast.child(tree, index, 3)
+    if chunked(tree, iter_node) { iter_node = ast.child(tree, iter_node, 0) }
     let iter_root = root_place(types, tree, iter_node)
     let iter_tag = String.from(tree.at(iter_node).tag)
     if iter_root >= 0 && types.identities.at(iter_root) >= 0 && (iter_tag == "Var" || iter_tag == "Field") {
@@ -6799,7 +6829,9 @@ fn declare_shapes(types: mut Types, tree: view List<ast.AstNode>, items: Int) {
           var field = ast.child(tree, declarations.at(index), 2) + 1
           for earlier in 0..k { field = tree.at(field).end }
           point(types, tree, ast.child(tree, field, 1))
-          issue_once(types, "an array cannot hold {type_terms.pretty(element)} values")
+          if issue_once(types, "an array cannot hold {type_terms.pretty(element)} values") {
+            array_notes(types, type_terms.pretty(element))
+          }
         }
       }
     }

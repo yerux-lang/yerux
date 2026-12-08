@@ -1,0 +1,9 @@
+struct N { v: Int }
+impl N { fn bump(mut self) { self.v = self.v + 1 } }
+fn make() -> Option<N> { return Some(N { v: 1 }) }
+fn main() {
+  match make() {
+    Some(n) => { n.bump() }
+    None => {}
+  }
+}
