@@ -2,7 +2,7 @@
 # The x86-64 emitter written in Yerux (selfhost/x64.yx, plan 2.0, B2 and B3) against the Rust native backend: same
 # stdout, exit status and panic report.
 #
-#   tests/x64_yx.sh [PROGRAM.yx ...]      default: tests/x64_yx and tests/selfhost/native
+#   tests/x64_yx.sh [PROGRAM.yx ...]      default: tests/x64_yx, tests/selfhost/native and a few of tests/
 #
 # Y selects the compiler (default target/release/yerux). A program the emitter does not support is listed as SKIP and
 # is an error in the default set.
@@ -15,7 +15,8 @@ trap 'rm -rf "$tmp"' EXIT
 programs=("$@")
 strict=0
 if [[ ${#programs[@]} == 0 ]]; then
-  programs=(tests/x64_yx/*.yx tests/selfhost/native/*.yx)
+  programs=(tests/x64_yx/*.yx tests/selfhost/native/*.yx tests/concurrency_mutex.yx tests/mutex_methods.yx
+    tests/conc_channel_worker_panic.yx tests/drop_double_panic.yx tests/panic_result_error.yx)
   strict=1
 fi
 "$Y" build selfhost/x64.yx -o "$tmp/x64" >/dev/null || exit 2

@@ -5,7 +5,7 @@
 //
 // Code generation is the simplest possible: every virtual register lives in the stack frame and each instruction
 // loads its operands into rax / rcx. Arguments are pushed last first, so parameter i is at [rbp + 16 + 8i].
-// The heap only grows (`free` does nothing). Not supported: threads, extern calls. Frames
+// The heap only grows (`free` does nothing). Not supported: extern calls. Frames
 // are much larger than in the Rust backend, so deep recursion overflows the stack sooner.
 import std.env
 import std.fs
@@ -16,6 +16,17 @@ import ir
 const BASE: Int = 4194304
 const DATA: Int = 6291456
 const HEADERS: Int = 176
+// writable cells: allocator (next, end), the main thread's block (self, recovery, unwinding, cleanup list, position of the
+// last call into the library),
+// heap and print locks, then the global cells
+const MAIN_TLS: Int = DATA + 16
+const HEAP_LOCK: Int = DATA + 64
+const PRINT_LOCK: Int = DATA + 72
+const GLOBALS: Int = DATA + 80
+// A thread has one mapping: control block (kernel thread id, code, environment, result, then its TLS), a guard
+// page and the stack
+const TLS: Int = 32
+const MAPPING: Int = 2105344
 
 struct Blob { label: Int, bytes: List<UInt8> }
 
@@ -166,6 +177,11 @@ struct Runtime {
   alloc: Int,
   realloc: Int,
   panic_bytes: Int,
+  panic_exit: Int,
+  double_panic: Int,
+  thread_start: Int,
+  thread_join: Int,
+  recover: Int,
   funcs: List<Int>,
   vtables: List<Int>,
   texts: List<Int>,
@@ -185,10 +201,86 @@ fn write_text(a: mut Asm, fd: Int, text: view String) {
   write_to(a, fd)
 }
 
+// exit_group: every thread ends
 fn exit_with(a: mut Asm, code: Int) {
   op(a, "bf")
   imm32(a, code)
-  op(a, "b8 3c 00 00 00 0f 05")
+  op(a, "b8 e7 00 00 00 0f 05")
+}
+
+// mov reg, fs:[offset] and back
+fn load_tls(a: mut Asm, reg: Int, offset: Int) {
+  op(a, "64 48 8b")
+  byte(a, reg * 8 + 4)
+  op(a, "25")
+  imm32(a, offset)
+}
+
+fn store_tls(a: mut Asm, reg: Int, offset: Int) {
+  op(a, "64 48 89")
+  byte(a, reg * 8 + 4)
+  op(a, "25")
+  imm32(a, offset)
+}
+
+// panic_exit reports r13 bytes at r12 as the position
+fn position(a: mut Asm, line: view String) {
+  let l = text_blob(a, line)
+  address_of(a, 12, l)
+  constant(a, 13, line.len())
+}
+
+fn no_position(a: mut Asm) {
+  // xor r13d, r13d
+  op(a, "45 31 ed")
+}
+
+// the position of a panic inside the library: that of the last call into it (cells 32 and 40 of the thread)
+fn position_of_caller(a: mut Asm) {
+  op(a, "64 4c 8b 24 25 20 00 00 00 64 4c 8b 2c 25 28 00 00 00")
+}
+
+fn remember_caller(a: mut Asm, line: view String) {
+  let l = text_blob(a, line)
+  address_of(a, RAX, l)
+  store_tls(a, RAX, 32)
+  constant(a, RAX, line.len())
+  store_tls(a, RAX, 40)
+}
+
+// a panic while a thread is already unwinding is fatal (rcx is clobbered)
+fn panic_enter(a: mut Asm, rt: view Runtime) {
+  load_tls(a, RCX, 16)
+  op(a, "48 85 c9")
+  jcc(a, 5, rt.double_panic)
+}
+
+// spin (yielding) until the lock at `address` is taken; clobbers rax, rcx, r11
+fn lock(a: mut Asm, address: Int) {
+  let retry = label(a)
+  let held = label(a)
+  bind(a, retry)
+  // mov eax, 1; xchg [address], rax
+  op(a, "b8 01 00 00 00 48 87 04 25")
+  imm32(a, address)
+  op(a, "48 85 c0")
+  jcc(a, 4, held)
+  op(a, "b8 18 00 00 00 0f 05")
+  jmp(a, retry)
+  bind(a, held)
+}
+
+fn unlock(a: mut Asm, address: Int) {
+  op(a, "48 c7 04 25")
+  imm32(a, address)
+  imm32(a, 0)
+}
+
+// futex(rdi, operation, rdx, 0)
+fn futex(a: mut Asm, operation: Int) {
+  op(a, "be")
+  imm32(a, operation)
+  op(a, "45 31 d2 b8 ca 00 00 00 0f 05")
 }
 
 // a routine that writes the signed value in rax in decimal
@@ -280,26 +372,46 @@ fn emit_runtime(a: mut Asm, rt: view Runtime) {
 
   // print_text: rax points to [length][bytes]
   bind(a, rt.print_text)
-  op(a, "48 8b 10 48 8d 70 08")
+  op(a, "50")
+  lock(a, PRINT_LOCK)
+  op(a, "58 48 8b 10 48 8d 70 08")
   write_to(a, 1)
   write_text(a, 1, "\n")
+  unlock(a, PRINT_LOCK)
   op(a, "c3")
 
   // print_bytes: rsi, rdx
   bind(a, rt.print_bytes)
+  lock(a, PRINT_LOCK)
   write_to(a, 1)
   write_text(a, 1, "\n")
+  unlock(a, PRINT_LOCK)
   op(a, "c3")
 
   // panic_bytes: message in rsi, rdx; the location line in r12, r13
   bind(a, rt.panic_bytes)
+  panic_enter(a, rt)
   op(a, "56 52")
   write_text(a, 2, "panic: ")
   op(a, "5a 5e")
   write_to(a, 2)
   write_text(a, 2, "\n")
+  jmp(a, rt.panic_exit)
+
+  // after the message: a recoverable thread unwinds, anything else ends the program
+  bind(a, rt.panic_exit)
+  load_tls(a, RAX, 0)
+  op(a, "48 2d")
+  imm32(a, TLS)
+  op(a, "48 83 78 28 01")
+  jcc(a, 4, rt.recover)
+  // the position is only reported when the program ends
   op(a, "4c 89 e6 4c 89 ea")
   write_to(a, 2)
+  exit_with(a, 101)
+
+  bind(a, rt.double_panic)
+  write_text(a, 2, "panic: second panic during worker cleanup\n")
   exit_with(a, 101)
 
   // alloc: rdi bytes -> rax. Bump allocation in chunks of at least 1 MiB; [DATA] next free, [DATA+8] end
@@ -311,11 +423,14 @@ fn emit_runtime(a: mut Asm, rt: view Runtime) {
   op(a, "48 39 cf")
   jcc(a, 7, out_of_memory)
   op(a, "48 83 c7 0f 48 83 e7 f0")
+  lock(a, HEAP_LOCK)
   bind(a, retry)
   constant(a, RDX, DATA)
   op(a, "48 8b 02 48 89 c1 48 01 f9 48 3b 4a 08")
   jcc(a, 7, grow)
-  op(a, "48 89 0a c3")
+  op(a, "48 89 0a")
+  unlock(a, HEAP_LOCK)
+  op(a, "c3")
   bind(a, grow)
   op(a, "57 48 89 fe 48 81 fe 00 00 10 00")
   let large = label(a)
@@ -330,8 +445,10 @@ fn emit_runtime(a: mut Asm, rt: view Runtime) {
   op(a, "48 89 02 48 01 f0 48 89 42 08 5f")
   jmp(a, retry)
   bind(a, out_of_memory)
+  unlock(a, HEAP_LOCK)
   write_text(a, 2, "panic: out of memory\n")
-  exit_with(a, 101)
+  no_position(a)
+  jmp(a, rt.panic_exit)
 
   // realloc: rdi old, rsi bytes, rdx used -> rax
   bind(a, rt.realloc)
@@ -343,6 +460,163 @@ fn emit_runtime(a: mut Asm, rt: view Runtime) {
   op(a, "48 89 c7 50 f3 a4 58")
   bind(a, done)
   op(a, "c3")
+}
+
+// ---------- threads ----------
+
+// call the code in rax with the one argument in rdi
+fn call_with_rdi(a: mut Asm) {
+  op(a, "57 ff d0 48 83 c4 08")
+}
+
+// the control block of the current thread in r12
+fn control_block(a: mut Asm) {
+  load_tls(a, RAX, 0)
+  op(a, "48 2d")
+  imm32(a, TLS)
+  op(a, "49 89 c4")
+}
+
+fn emit_threads(a: mut Asm, rt: view Runtime) {
+  let failure = label(a)
+  let parent = label(a)
+  let finish = label(a)
+  let leave = label(a)
+
+  // start(rdi code, rsi environment, rdx recoverable) -> control block
+  bind(a, rt.thread_start)
+  op(a, "57 56 52 be")
+  imm32(a, MAPPING)
+  map_pages(a)
+  op(a, "5a 5e 5f 48 85 c0")
+  jcc(a, 8, failure)
+  op(a, "48 89 c3 48 89 7b 08 48 89 73 10 48 89 53 28")
+  // mprotect(rbx + 4096, 4096, none)
+  op(a, "48 8d bb 00 10 00 00 be 00 10 00 00 31 d2 b8 0a 00 00 00 0f 05 48 85 c0")
+  jcc(a, 8, failure)
+  // clone(flags, stack top, parent tid, child tid, tls)
+  op(a, "bf 00 0f 3d 00 48 8d b3")
+  imm32(a, MAPPING)
+  op(a, "48 89 da 49 89 da 4c 8d 43 20 4d 89 00 b8 38 00 00 00 0f 05 48 85 c0")
+  jcc(a, 8, failure)
+  jcc(a, 5, parent)
+  // the child: run the closure with its environment
+  op(a, "31 ed")
+  control_block(a)
+  op(a, "49 8b 44 24 08 49 8b 7c 24 10")
+  call_with_rdi(a)
+  op(a, "49 89 c5")
+  control_block(a)
+  op(a, "4d 89 6c 24 18")
+  jmp(a, finish)
+
+  // a panic of a recoverable thread: run the pending cleanups before dropping their frames
+  bind(a, rt.recover)
+  // r12 = rax; the second panic during cleanup must not recover
+  op(a, "49 89 c4 49 c7 44 24 28 00 00 00 00 b8 01 00 00 00")
+  store_tls(a, RAX, 16)
+  op(a, "48 83 e4 f0")
+  let cleanup = label(a)
+  let cleaned = label(a)
+  bind(a, cleanup)
+  load_tls(a, RCX, 24)
+  op(a, "48 85 c9")
+  jcc(a, 4, cleaned)
+  op(a, "48 8b 41 08")
+  store_tls(a, RAX, 24)
+  op(a, "48 83 39 00")
+  jcc(a, 4, cleanup)
+  op(a, "48 c7 01 00 00 00 00 48 8b 79 10 48 8b 41 18")
+  call_with_rdi(a)
+  jmp(a, cleanup)
+  bind(a, cleaned)
+  control_block(a)
+  op(a, "49 8d a4 24")
+  imm32(a, MAPPING)
+  op(a, "31 ed")
+
+  // drop the environment (its first word is the drop function, which takes it and a null worklist)
+  bind(a, finish)
+  control_block(a)
+  op(a, "49 c7 44 24 28 00 00 00 00 49 8b 7c 24 10 48 85 ff")
+  jcc(a, 4, leave)
+  op(a, "48 8b 07 6a 00 57 ff d0 48 83 c4 10")
+  bind(a, leave)
+  // exit this thread; the kernel clears its id and wakes the joiner
+  op(a, "31 ff b8 3c 00 00 00 0f 05")
+
+  bind(a, parent)
+  op(a, "48 89 d8 c3")
+
+  bind(a, failure)
+  write_text(a, 2, "panic: could not start thread\n")
+  no_position(a)
+  jmp(a, rt.panic_exit)
+
+  // join(rdi control block) -> result
+  bind(a, rt.thread_join)
+  let check = label(a)
+  let complete = label(a)
+  op(a, "48 89 fb")
+  bind(a, check)
+  op(a, "8b 13 85 d2")
+  jcc(a, 4, complete)
+  futex(a, 0)
+  jmp(a, check)
+  bind(a, complete)
+  op(a, "4c 8b 43 18 be")
+  imm32(a, MAPPING)
+  op(a, "b8 0b 00 00 00 0f 05 4c 89 c0 c3")
+}
+
+// `d = thread.NAME [args]`
+fn thread_operation(a: mut Asm, rt: view Runtime, name: view String, args: view List<Int>) {
+  if args.len() > 0 { get(a, RDI, args.at(0)) }
+  if name == "CleanupPush" {
+    // a record {armed, next, argument, function} on the stack of the thread
+    get(a, RSI, args.at(1))
+    get(a, RDX, args.at(2))
+    load_tls(a, RAX, 24)
+    op(a, "48 89 47 08 48 89 77 10 48 89 57 18")
+    store_tls(a, RDI, 24)
+  } else if name == "CleanupPop" {
+    op(a, "48 8b 47 08")
+    store_tls(a, RAX, 24)
+  } else if name == "DropEnter" {
+    load_tls(a, RAX, 8)
+    op(a, "b9 02 00 00 00")
+    store_tls(a, RCX, 8)
+  } else if name == "DropLeave" {
+    store_tls(a, RDI, 8)
+  } else if name == "Unlock" {
+    // a lock released while unwinding is left poisoned (3) and wakes everyone
+    let normal = label(a)
+    let exchange = label(a)
+    let done = label(a)
+    load_tls(a, RAX, 16)
+    op(a, "48 85 c0")
+    jcc(a, 4, normal)
+    op(a, "b8 03 00 00 00 ba ff ff ff 7f")
+    jmp(a, exchange)
+    bind(a, normal)
+    op(a, "ba 01 00 00 00")
+    bind(a, exchange)
+    op(a, "48 87 07 48 83 f8 02")
+    jcc(a, 5, done)
+    futex(a, 129)
+    bind(a, done)
+  } else if name == "Start" || name == "StartRecover" {
+    get(a, RSI, args.at(1))
+    if name == "Start" { constant(a, RDX, 0) } else { constant(a, RDX, 1) }
+    call(a, rt.thread_start)
+  } else if name == "Wait" {
+    call(a, rt.thread_join)
+  } else if name == "Park" || name == "Wake" {
+    get(a, RDX, args.at(1))
+    if name == "Park" { futex(a, 128) } else { futex(a, 129) }
+  } else {
+    fail(a, "thread.{name}")
+  }
 }
 
 // ---------- functions ----------
@@ -651,6 +925,10 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       put(a, i.d, RAX)
     }
     Call => {
+      if !f.lib && p.functions.at(i.n).lib {
+        let where = at_line(p, f, f.location)
+        if where.len() > 0 { remember_caller(a, where) }
+      }
       push_arguments(a, i.args)
       call(a, rt.funcs.at(i.n))
       drop_arguments(a, i.args.len())
@@ -785,9 +1063,7 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
     }
     Panic => {
       let where = at_line(p, f, f.location)
-      let line = text_blob(a, where)
-      address_of(a, 12, line)
-      constant(a, 13, where.len())
+      if f.lib { position_of_caller(a) } else { position(a, where) }
       get(a, RSI, i.a)
       get(a, RDX, i.b)
       jmp(a, rt.panic_bytes)
@@ -823,7 +1099,7 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       put(a, i.d, RAX)
     }
     Global => {
-      constant(a, RAX, DATA + 64 + 8 * i.n)
+      constant(a, RAX, GLOBALS + 8 * i.n)
       put(a, i.d, RAX)
     }
     Select => {
@@ -835,7 +1111,10 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
     }
     ListPush => { fail(a, "list_push") }
     ListGet => { fail(a, "list_get") }
-    Thread => { fail(a, "threads") }
+    Thread => {
+      thread_operation(a, rt, i.name, i.args)
+      put(a, i.d, RAX)
+    }
     CallExtern => { fail(a, "extern calls") }
   }
 }
@@ -888,16 +1167,18 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
     bind(a, f.sites.at(k).label)
     let where = at_line(p, f, f.sites.at(k).location)
     let message = f.sites.at(k).message.clone()
+    panic_enter(a, rt)
     if f.sites.at(k).range {
       op(a, "50")
       write_text(a, 2, "panic: integer conversion out of range: ")
       op(a, "58")
       call(a, rt.error_int)
-      write_text(a, 2, "{message}\n{where}")
+      write_text(a, 2, "{message}\n")
     } else {
-      write_text(a, 2, "panic: {message}\n{where}")
+      write_text(a, 2, "panic: {message}\n")
     }
-    exit_with(a, 101)
+    if f.lib { position_of_caller(a) } else { position(a, where) }
+    jmp(a, rt.panic_exit)
   }
 }
 
@@ -940,6 +1221,11 @@ fn generate(a: mut Asm, p: view ir.Program) -> Int {
     alloc: label(a),
     realloc: label(a),
     panic_bytes: label(a),
+    panic_exit: label(a),
+    double_panic: label(a),
+    thread_start: label(a),
+    thread_join: label(a),
+    recover: label(a),
     funcs: List<Int>.new(),
     vtables: List<Int>.new(),
     texts: List<Int>.new(),
@@ -960,14 +1246,18 @@ fn generate(a: mut Asm, p: view ir.Program) -> Int {
 
   // _start: global cell 0 is the initial stack (argc, argv, environment), then main and exit(0)
   let entry = a.code.len()
-  constant(a, RAX, DATA + 64)
+  constant(a, RAX, GLOBALS)
   op(a, "48 89 20")
+  // arch_prctl(ARCH_SET_FS, main thread block), whose first word points to itself
+  constant(a, RSI, MAIN_TLS)
+  op(a, "48 89 36 bf 02 10 00 00 b8 9e 00 00 00 0f 05")
   let handler = label(a)
   let restorer = label(a)
   guard_stack(a, handler, restorer)
   call(a, rt.funcs.at(p.main))
   exit_with(a, 0)
   emit_runtime(a, rt)
+  emit_threads(a, rt)
   stack_handler(a, handler, restorer)
 
   let used = reachable(p)
