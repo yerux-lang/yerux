@@ -35,6 +35,28 @@ when building programs that use standard-library OS services. The opt-in
 `--selfhost` driver can be bootstrapped separately from a source checkout.
 See [Self-hosting](SELFHOST.md).
 
+## Reproduce an archive
+
+Packaging the same binary and checkout with the same timestamp gives an identical
+archive and checksum. The release script fixes archive member order, permissions,
+owners and timestamps, and strips the gzip header's filename and timestamp.
+The timestamp defaults to the last commit's Unix time, or zero for an exported
+source tree. Set `SOURCE_DATE_EPOCH` explicitly when comparing an export with
+a checkout. Use the same GNU tar and gzip versions to compare bytes. Binary
+reproducibility across independent compiler builds is a separate check.
+
+For a local packaging check, reuse an existing binary for the selected target:
+
+```sh
+YERUX_RELEASE_BIN="$PWD/target/release/yerux" scripts/release.sh /tmp/yerux-dist
+bash tests/dist.sh
+```
+
+`YERUX_RELEASE_BIN` skips Cargo and still checks the version and, for an
+explicit Linux target, runs the native smoke test. The tagged workflow builds
+its own binaries. `tests/dist.sh` uses the existing host release binary and
+checks byte identity, checksums and installation.
+
 ## Publish a release
 
 Linux CI builds and runs the fast suite for pull requests and the complete

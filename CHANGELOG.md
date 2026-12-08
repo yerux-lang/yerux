@@ -11,6 +11,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - Plan 2.0: `tests/native_matrix.sh` compares the C, native and self-hosted native backends (B0), and
   `selfhost/ir.yx` models the native IR and reproduces the output of `yerux ir` (`tests/ir_roundtrip.sh`, first part
   of B1). The self-hosted `fmt` can corrupt strings inside interpolations (friction 295).
+- Release packaging produces byte-identical archives from the same compiler binary and source files.
 - Self-host: programs that import `std.json` no longer run out of memory, `split` / `push_slice` no longer panic on
   a cut multi-byte character, and `check` is much faster (`selfhost/codegen.yx`: 198 s to 7 s). Frictions 292-294.
 - Self-host compiles `import std.http.server`, the closure combinators of `Option` / `Result` and the `Ptr<T>`

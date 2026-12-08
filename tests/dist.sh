@@ -28,10 +28,21 @@ echo "$out" | grep -q "MISSING" || fail "doctor without cc should say MISSING: $
 
 # release tarball + installer in a fake HOME
 tmp="$(mktemp -d /tmp/yerux_dist.XXXXXX)"; trap 'rm -rf "$tmp"' EXIT
-scripts/release.sh "$tmp/dist" >"$tmp/rel.log" 2>&1 || { cat "$tmp/rel.log"; fail "release.sh"; }
+(
+  umask 022
+  YERUX_RELEASE_BIN="$Y" scripts/release.sh "$tmp/dist"
+) >"$tmp/rel.log" 2>&1 || { cat "$tmp/rel.log"; fail "release.sh"; }
+# Package the same binary with a different umask and staging timestamp.
+sleep 1
+(
+  umask 077
+  YERUX_RELEASE_BIN="$Y" scripts/release.sh "$tmp/repeat"
+) >"$tmp/repeat.log" 2>&1 || { cat "$tmp/repeat.log"; fail "repeat release.sh"; }
 tgz="$(ls "$tmp"/dist/yerux-*.tar.gz 2>/dev/null | head -n 1)"
 [ -n "$tgz" ] || fail "no tarball produced"
 if [ -n "$tgz" ]; then
+  cmp -s "$tgz" "$tmp/repeat/$(basename "$tgz")" || fail "tarball is not reproducible"
+  cmp -s "$tgz.sha256" "$tmp/repeat/$(basename "$tgz").sha256" || fail "checksum sidecar differs"
   (cd "$tmp/dist" && sha256sum -c "$(basename "$tgz").sha256" >/dev/null) || fail "sha256 does not match"
   mkdir "$tmp/home"
   tar -xzf "$tgz" -C "$tmp"

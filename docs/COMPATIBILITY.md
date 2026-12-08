@@ -10,6 +10,8 @@ The language itself is specified in [SPEC.md](SPEC.md). The stdlib reference is
 Evidence for each claim is the test named in place (tests/ is the regression suite, run by
 `tests/run_all.sh`). Where no test pins a behaviour, the item is marked **experimental** until it is.
 
+See [Migrating from 1.x to 2.0](MIGRATING_2.0.md) for the draft upgrade and rollback procedure.
+
 ## 1. Stability levels
 
 | Level | Meaning | Change rule |

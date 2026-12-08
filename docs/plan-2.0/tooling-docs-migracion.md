@@ -82,6 +82,9 @@ runtime, backends y la cadena de publicación.
 
 ## Guía de migración y compatibilidad
 
+La [guía de migración](../MIGRATING_2.0.md) ya incluye la preparación en 1.x,
+la prueba en paralelo del futuro RC y la vuelta a 1.x.
+
 1. **Antes del cambio.** Publicar matriz por comando, plataforma, flags y
    env vars. Indicar qué configuraciones dejan de usar `YERUX_CC`, y cómo
    distinguir las opciones de backend nativo de las de exportación C. Si se
