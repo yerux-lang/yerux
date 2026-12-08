@@ -226,7 +226,11 @@ Estado:
   Faltan `spawn` y las closures de la biblioteca. `text_equality.yx`
   cubre las comparaciones de `Text` y `String`, que llaman a los `impl` de `src/prelude.yx` (ahora parte de la
   biblioteca que recibe `lower`). `concat.yx` cubre `String.concat` con temporales.
-  El primer bloqueo del lexer enlazado es ahora `swap` sobre una lista de structs.
+  `swap_owned.yx`, `reserve.yx`, `call_temporaries.yx` y
+  `parenthesized_receiver.yx` cubren lo último que faltaba al lexer enlazado: **ya baja entero**, con sus 315
+  funciones idénticas a las de Rust. Solo difiere el orden de la tabla de archivos (el árbol enlazado no lo trae),
+  así que `tests/lower_ir.sh` no puede compararlo tal cual. El ELF que `x64.yx` genera desde ese IR da la misma
+  salida que el lexer compilado por Rust en 61 archivos.
   El resolver aún pierde la posición de las llamadas calificadas que reescribe y no entrega una tabla de archivos
   ordenada como Rust ([fricción 302](../FRICTION.md#302-open-linking-a-qualified-call-drops-its-source-position)).
   Siguen pendientes la creación y destrucción de closures, los destructores genéricos y los métodos por defecto

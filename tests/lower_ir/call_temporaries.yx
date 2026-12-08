@@ -1,0 +1,24 @@
+// the result of a call that made a temporary is copied; `!=` in a condition swaps the branches
+fn find(name: view String) -> Option<String> {
+  if name != "x" {
+    return Some(String.from(name))
+  }
+  return None
+}
+
+fn show(s: view String) -> String {
+  return String.from(s)
+}
+
+fn main() {
+  let a = show("a")
+  let t = "t"
+  let b = show(t)
+  match find("TMP") {
+    Some(v) => { print(v) }
+    None => { print(a) }
+  }
+  if a != b && !(a != "a") {
+    print(b)
+  }
+}

@@ -440,15 +440,26 @@ fn fresh(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
     if target < 0 { return ast.name_at(tree, node, 1) == "pop" }
     let nodes = method_nodes(l, tree, node, target)
     // A call with hidden borrowed temporaries is a block expression. The surrounding binding copies its result.
-    for k in 0..nodes.len() {
-      if l.signatures.at(target).lent.at(k) && !expression_type(l, nodes.at(k)).starts_with("fn(") &&
-        (!is_stored(l, tree, nodes.at(k)) || expression_type(l, nodes.at(k)) == "Text") { return false }
-    }
-    return true
+    return !lends_temporaries(l, tree, nodes, target)
   }
   if tree.at(node).tag != "Call" { return false }
   let name = ast.name_at(tree, node, 0)
-  return name != "print" && name != "assert"
+  if name == "print" || name == "assert" { return false }
+  if l.bound.identities.at(node) >= 0 { return true }
+  let target = function_target(l, tree, node, name)
+  if target < 0 { return true }
+  let nodes = call_nodes(tree, ast.child(tree, node, 1), -1)
+  return !lends_temporaries(l, tree, nodes, target)
+}
+
+fn lends_temporaries(l: view Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, target: Int) -> Bool {
+  for k in 0..nodes.len() {
+    let node = nodes.at(k)
+    if !l.signatures.at(target).lent.at(k) || expression_type(l, node).starts_with("fn(") { continue }
+    // a lent scalar variable is `mut`: its address is lent, nothing is made
+    if !is_stored(l, tree, node) || (expression_type(l, node) == "Text" && tree.at(node).tag != "Text") { return true }
+  }
+  return false
 }
 
 // `Enum.Variant`, `Enum.Variant(..)`, `Some(..)` or `None`: what builds a value of an enum
@@ -749,7 +760,13 @@ fn first_position(tree: view List<ast.AstNode>, node: Int) -> Int {
 // parentheses. Gives the node of that operand.
 fn placed(tree: view List<ast.AstNode>, node: Int) -> Int {
   var at = node
-  while tree.at(at).tag == "Bin" { at = ast.child(tree, at, 1) }
+  while true {
+    if tree.at(at).tag == "Bin" { at = ast.child(tree, at, 1) } else if tree.at(at).tag == "Method" &&
+      tree.at(ast.child(tree, at, 0)).tag == "Bin" {
+      // `(a + b).m()` starts where `a` does: the self-hosted parser counts the parenthesis (friction 308)
+      at = ast.child(tree, at, 0)
+      } else { return at }
+  }
   return at
 }
 
@@ -790,11 +807,28 @@ fn scalar(l: view Lower, tree: view List<ast.AstNode>, node: Int) {
   }
 }
 
+fn comparison_branch(l: mut Lower, tree: view List<ast.AstNode>, node: Int, yes: Int, no: Int) {
+  let saved = l.site
+  position(l, tree, node)
+  var operands = List<Int>.new()
+  operands.push(ast.child(tree, node, 1))
+  operands.push(ast.child(tree, node, 2))
+  let target = comparison_target(l, tree, node)
+  let equal = direct_call(l, tree, operands, target)
+  l.site = saved
+  terminate(l, ir.Term.Branch(equal, yes, no))
+}
+
 // branch to `yes` or `no`, one test for each operand of `&&`, `||` and `!`
 fn condition(l: mut Lower, tree: view List<ast.AstNode>, node: Int, yes: Int, no: Int) {
   let kind = tag(tree, node)
   if kind == "Bin" {
     let op = ast.name_at(tree, node, 0)
+    // `a != b` through the library is `!(a == b)`
+    if op == "!=" && comparison_target(l, tree, node) >= 0 {
+      comparison_branch(l, tree, node, no, yes)
+      return
+    }
     if op == "&&" || op == "||" {
       let middle = block(l)
       if op == "&&" { condition(l, tree, ast.child(tree, node, 1), middle, no) } else {
