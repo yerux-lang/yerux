@@ -11,7 +11,16 @@ struct Request {
   chain: List<String>,
 }
 
-derive Clone for Request
+impl Clone for Request {
+  fn clone(view self) -> Request {
+    return Request {
+      owner: String.from(self.owner),
+      checkout: String.from(self.checkout),
+      edge: self.edge.clone(),
+      chain: self.chain.clone(),
+    }
+  }
+}
 
 pub struct Selected {
   manifest: manifest.Manifest,
@@ -19,7 +28,15 @@ pub struct Selected {
   directory: String,
 }
 
-derive Clone for Selected
+impl Clone for Selected {
+  fn clone(view self) -> Selected {
+    return Selected {
+      manifest: self.manifest.clone(),
+      pin: self.pin.clone(),
+      directory: String.from(self.directory),
+    }
+  }
+}
 
 pub fn read(root: view String) -> Result<manifest.Manifest, String> {
   let file = path.join(root, "yerux.toml")

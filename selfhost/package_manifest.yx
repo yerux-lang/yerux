@@ -10,7 +10,17 @@ pub struct Dependency {
   requirement: String,
 }
 
-derive Clone for Dependency
+impl Clone for Dependency {
+  fn clone(view self) -> Dependency {
+    return Dependency {
+      name: String.from(self.name),
+      kind: String.from(self.kind),
+      source: String.from(self.source),
+      tag: String.from(self.tag),
+      requirement: String.from(self.requirement),
+    }
+  }
+}
 
 pub struct Manifest {
   name: String,
@@ -18,7 +28,15 @@ pub struct Manifest {
   dependencies: List<Dependency>,
 }
 
-derive Clone for Manifest
+impl Clone for Manifest {
+  fn clone(view self) -> Manifest {
+    return Manifest {
+      name: String.from(self.name),
+      version: String.from(self.version),
+      dependencies: self.dependencies.clone(),
+    }
+  }
+}
 
 fn row_name(row: view String) -> String {
   let equals = row.find("=")

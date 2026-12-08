@@ -266,6 +266,24 @@ Estado:
   temporal `unknown()`. Al tratar el entero con signo como literal, el IR enlazado coincide byte a byte:
   649/649 funciones en `types.yx` y 798/798 en `codegen.yx`. `signed_call_temporaries.yx` comprueba
   el orden de evaluación con un literal y con una variable negada.
+- **B5, inventario de los 24 módulos en `937a155`:** 15 emiten IR idéntico y 9 se detienen al bajar.
+  Se usó `yerux-self build FUENTE --emit-ast`, se ejecutó `lower AST FUENTE BIBLIOTECA.ast` con la
+  biblioteca de `tests/lower_ir.sh` y se comparó con `yerux ir FUENTE --full --no-opt` usando la misma
+  normalización. Para cada módulo sin `main`, la fuente fue un programa con `import MÓDULO` y un
+  `fn main() {}`.
+
+  | Módulos | Resultado o primer bloqueo |
+  | --- | --- |
+  | `ast`, `comptime`, `fmt`, `ir`, `lexer`, `locals`, `names`, `native`, `ownership`, `parser`, `resolve`, `semver`, `type_terms` | IR idéntico |
+  | `types`, `codegen` | IR idéntico (649 y 798 funciones) |
+  | `package_git`, `package_manifest`, `package_resolve`, `package_tool` | Antes, declaración `Derive`. Tras sustituirla por implementaciones explícitas de `Clone`, el primer bloqueo es `Option<Int>.is_some()` en `std.toml`. |
+  | `lower` | `Float32.to_bits()` |
+  | `prelude_spawn` | Instanciación genérica con `ThreadPanic`. Rust ya aporta `Show` para ese tipo y rechaza la implementación duplicada al importar este preámbulo directamente. |
+  | `x64`, `x64alloc` | `Array<Int, 11>.len()` |
+  | `yerux-self` | `match` que produce `List<String>` |
+
+  El inventario compara el IR de cada entrada enlazada. Queda pendiente compilar el controlador y las
+  etapas con el backend nativo y comparar dos generaciones del ELF.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
   grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. La pasada completa de `native_matrix.sh` incluye los
   goldens de stdlib y concurrencia.
