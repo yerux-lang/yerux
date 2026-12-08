@@ -1908,7 +1908,10 @@ fn distance(a: view String, b: view String) -> Int {
 fn unknown_builtin_method(types: mut Types, owner: view String, name: view String) -> Bool {
   let family = type_terms.base(owner)
   if family == "List" {
-    if listed("push pop len get at set clear swap insert remove sort extend contains index_of reverse truncate first last is_empty clone join sum show eq cmp swap_remove split_at split_at_mut chunks windows into_iter dedup append to_string is_sorted cloned copy heap_range insertion_range qsort sift_down slice", name) { return false }
+    // Neither this list nor the String one is read from the library: tests/selfhost_names.sh holds them to what the
+    // Rust compiler accepts. `join` is only for a List<String>.
+    if listed("push pop len get at set clear swap insert remove sort extend contains index_of reverse truncate is_empty clone show eq cmp swap_remove split_at split_at_mut chunks windows into_iter to_string is_sorted cloned copy heap_range insertion_range qsort sift_down slice", name) { return false }
+    if name == "join" && type_terms.element(owner) == "String" { return false }
     issue(types, "List has no method '{name}'")
     note(types, "methods: push(x), pop(), len(), get(i), at(i), set(i, x), clear(), swap(i, j), and the library methods (insert, remove, sort, ...)")
     var module = String.new()
@@ -1929,7 +1932,7 @@ fn unknown_builtin_method(types: mut Types, owner: view String, name: view Strin
     return true
   }
   if owner != "String" { return false }
-  if listed("len push_str push_int push_char push_byte push_slice push_raw reserve eq byte char_at char_size clear slice chars starts_with ends_with find rfind contains trim trim_start trim_end clone split replace repeat to_lower to_upper parse_int parse_float cmp show lines split_once to_string count is_blank pop truncate as_ptr from_raw change_case char_count find_from is_boundary is_empty raw_addr", name) { return false }
+  if listed("len push_str push_int push_char push_byte push_slice push_raw reserve eq byte char_at char_size clear slice chars starts_with ends_with find contains trim trim_start trim_end clone split replace repeat to_lower to_upper parse_int cmp show hash lines to_string as_ptr from_raw change_case char_count find_from is_boundary is_empty raw_addr", name) { return false }
   issue(types, "String has no method '{name}'")
   if listed("chars char_offsets nth_char_offset reverse starts_with ends_with contains find rfind count is_blank all_ascii replace to_lower to_upper repeat trim trim_start trim_end strip_prefix strip_suffix capitalize split split_once rsplit_once split_ws lines parse_int_radix parse_int parse_bool parse_float", name) {
     note(types, "help: `{name}` is a function of std.text: add `import std.text` and write `text.{name}(s, ..)`")
@@ -2297,7 +2300,8 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
     let adapted = user_iterator(types, owner)
     if adapted != "" { return member(types, tree, adapted, name, args, receiver, hint) }
   }
-  if receiver >= 0 {
+  // the adapters of the iterator library are not methods of a List or a String
+  if receiver >= 0 && type_terms.base(owner) != "List" && owner != "String" {
     let free = signature_index(types, "std__iter_{name}", false)
     if free >= 0 {
       types.lead = receiver
@@ -3915,10 +3919,13 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
       }
     }
     if id < 0 && sig < 0 {
+      let errors_before = types.errors
       let builtin = bootstrap_call(types, tree, n, args)
       if builtin != "?" { return builtin }
+      // a builtin that already complained about its arguments exists
+      if types.errors > errors_before { return unknown() }
       if !types.trusted && !n.starts_with("__") && !n.starts_with("std__") && !n.contains("__") &&
-          !listed("print assert assert_eq panic todo unreachable unchecked min max abs drop sizeof float32_from_bits float_from_bits", n) &&
+          !listed("print assert assert_eq panic todo unreachable unchecked min max abs sizeof float32_from_bits float_from_bits", n) &&
           !declared_name(tree, n) {
         point(types, tree, index)
         issue(types, "function '{n}' does not exist")

@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self` knows `s.hash()`, compiles `todo()` and `unreachable()`, and rejects names that do not exist such as
+  `list.first()` or `s.rfind()` (friction 304); `tests/selfhost_names.sh` compares its name lists with the compiler.
 - `yerux-self check` lists its errors in source order and words more of them like `yerux check`: tuples of the wrong
   element types, trait objects with a typed receiver, discarded values and calls into modules (now positioned), and
   type parameters a failing closure leaves unknown.

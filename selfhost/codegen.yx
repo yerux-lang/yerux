@@ -1477,6 +1477,13 @@ fn call(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, ty: view St
       // `unchecked(x)` only tells the type stage to trust the range; range types are plain Int here
       return expression(gen, tree, args + 1)
     }
+    // `todo()` and `unreachable()` are panics of the library, without a location of their own
+    if (name == "todo" || name == "unreachable") && tree.at(args).end == args + 1 {
+      var message = String.from("not yet implemented")
+      if name == "unreachable" { message = String.from("internal error: entered unreachable code") }
+      line(gen, "nx_panic(\"{message}\");")
+      return Value { ty: String.from("nothing"), code: String.new() }
+    }
     if name != "print" && name != "assert" && name != "panic" { unsupported("call to {name}") }
     if tree.at(args).end == args + 1 || tree.at(args + 1).end != tree.at(args).end {
       unsupported("{name} arity")

@@ -826,3 +826,14 @@ variable, as for a call to a function. Like the Rust compiler, it now only rejec
 `List<Bool>` packs one byte per element, but the native lowering of `swap` (`list_method` in `src/ir.rs`) loaded and
 stored whole words: with `[true, false, true, true]`, `swap(0, 1)` printed `false true false true` with `--native` and
 `false true true true` with the C backend. It now moves one byte (`tests/list_bool_swap.yx`).
+
+### 304. Fixed: the self-host name lists did not match the library
+
+`yerux-self` lists the built-in methods and functions by hand. It denied `s.hash()`, answered `sqrt(x)` with a bad
+argument with `function 'sqrt' does not exist`, could not compile a reached `todo()` or `unreachable()`, and accepted
+names the Rust compiler does not know (`list.first()`, `s.rfind()`, `drop(s)`, `list.map()`).
+`tests/selfhost_names.sh` now asks both compilers about every name the Rust checker and the library mention and fails
+on a name only the self-host denies. Deriving the lists is not possible yet: the self-host does not link
+`prelude_string.yx` or `prelude_list.yx`. Still accepted only by the self-host: `chunks`, `windows`, `split_at` with
+no arguments, `copy` and `slice` on a List<String>.
+
