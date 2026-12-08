@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Linux release archives and installers ship the native Yerux formatter for `fmt --selfhost` and `lsp --selfhost`.
+
 - Experimental `yerux lsp --selfhost` shares the formatter with `yerux fmt --selfhost` and refuses edits that change program tokens.
 
 - `yerux ir --full` prints the whole IR program (literals, vtables, externs, source locations, ranges), and

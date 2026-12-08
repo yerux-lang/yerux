@@ -402,11 +402,12 @@ Workflow:
    releases, measure parity on diagnostics and programs beyond the current
    corpus, and cover the commands still provided by the Rust CLI. Those
    include project dependency resolution and `--locked`, unit-test and
-   benchmark harnesses, installed formatter and LSP integration, module
+   benchmark harnesses, the LSP front end, module
    objects, and the x86-64, aarch64 and PE native backends and IR options.
    `yerux fmt --selfhost --stdout FILE` and `yerux lsp --selfhost` share the
-   experimental formatter built from the checkout. The LSP builds it once
-   per session, on demand. Both reject changes to program tokens.
+   experimental formatter. Linux releases ship it beside the driver.
+   A source checkout can build it on demand. Both paths reject changes
+   to program tokens.
 
 ### Compile time
 

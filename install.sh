@@ -75,8 +75,10 @@ fi
 
 tmp=
 candidate=
+formatter_candidate=
 cleanup() {
   if [ -n "$candidate" ]; then rm -f -- "$candidate"; fi
+  if [ -n "$formatter_candidate" ]; then rm -f -- "$formatter_candidate"; fi
   if [ -n "$tmp" ]; then rm -rf -- "$tmp"; fi
 }
 trap cleanup EXIT
@@ -92,6 +94,7 @@ if [ -n "$here" ] && [ -x "$here/bin/yerux" ] &&
    [ -z "${YERUX_URL:-}${YERUX_VERSION:-}${YERUX_RELEASE_BASE_URL:-}" ]; then
   src="$here/bin/yerux"
   version=
+  formatter_dir="$here/bin"
 else
   [ "$(uname -s)" = Linux ] || die "release downloads require Linux"
   case "$(uname -m)" in
@@ -139,6 +142,14 @@ else
   src="$tmp/yerux"
   run "Unpacking" sh -c 'tar -xOzf "$1" -- "$2" > "$3"' _ "$tmp/$archive" "$name/bin/yerux" "$src" ||
     die "could not unpack $archive"
+  # Historical archives contain only the driver. Extract the companion if present.
+  formatter="yerux-fmt-$version"
+  formatter_dir="$tmp"
+  tar -tzf "$tmp/$archive" >"$tmp/members" || die "could not list $archive"
+  if grep -Fxq "$name/bin/$formatter" "$tmp/members"; then
+    tar -xOzf "$tmp/$archive" -- "$name/bin/$formatter" >"$formatter_dir/$formatter" ||
+      die "could not unpack $formatter"
+  fi
 fi
 
 mkdir -p -- "$prefix/bin"
@@ -147,6 +158,16 @@ install -m 755 -- "$src" "$candidate"
 reported="$("$candidate" --version)"
 if [ -n "$version" ] && [ "$reported" != "yerux $version" ]; then
   die "binary reports '$reported', expected 'yerux $version'"
+fi
+# Publish the matching companion first so the new driver can find it immediately.
+# The versioned name also keeps older releases usable in the same prefix.
+formatter="yerux-fmt-${reported#yerux }"
+if printf '%s\n' "$formatter" | grep -Eq '^yerux-fmt-[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$' &&
+   [ -f "$formatter_dir/$formatter" ]; then
+  formatter_candidate="$(mktemp "$prefix/bin/.yerux-fmt.XXXXXX")"
+  install -m 755 -- "$formatter_dir/$formatter" "$formatter_candidate"
+  mv -fT -- "$formatter_candidate" "$prefix/bin/$formatter"
+  formatter_candidate=
 fi
 mv -fT -- "$candidate" "$prefix/bin/yerux"
 candidate=

@@ -27,8 +27,9 @@ pasada usando `cmp`. Las pruebas de esta tabla son parciales.
 `yerux fmt --selfhost --stdout FILE` y `yerux lsp --selfhost` comparten el
 formateador Yerux en modo experimental. El LSP lo compila la primera vez que
 lo necesita y le entrega el buffer sin guardar. Ambos rechazan resultados que
-cambien los tokens del programa. Siguen pendientes la distribución del
-formateador, el cambio de valor por defecto y los modos de escritura y
+cambien los tokens del programa. Los tarballs Linux ya incluyen un binario
+nativo del formateador; el instalador descarga o copia la versión que coincide
+con el driver. Siguen pendientes el cambio de valor por defecto y los modos de escritura y
 `--check` del CLI selfhost. La prueba
 `cargo test -j1 --test lsp -- --test-threads=2` pasó 28/28, incluida la
 comparación del buffer sin guardar con la salida del CLI y el rechazo de

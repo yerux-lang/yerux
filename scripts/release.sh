@@ -72,10 +72,21 @@ if [[ -n "$target" ]]; then
   [[ "$("${runner[@]}" "$stage/smoke")" == "release smoke" ]]
 fi
 
+# Use the selected target's native backend so the formatter needs no system C toolchain.
+formatter="yerux-fmt-$version"
+if [[ "$os" == linux ]]; then
+  "${runner[@]}" "$bin" build selfhost/fmt.yx --native -o "$stage/$formatter"
+  "${runner[@]}" "$stage/$formatter" tests/fmt/ugly.yx > "$stage/formatted.yx"
+  cmp tests/fmt/ugly.expected "$stage/formatted.yx"
+fi
+
 (
   umask 022
   mkdir -p "$stage/$name/bin" "$stage/$name/docs"
   install -m 755 "$bin" "$stage/$name/bin/yerux"
+  if [[ "$os" == linux ]]; then
+    install -m 755 "$stage/$formatter" "$stage/$name/bin/$formatter"
+  fi
   install -m 644 VERSION README.md SPEC.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$stage/$name/"
   install -m 644 docs/{GUIDE,STDLIB,ERRORS,ITERATORS,GENERICS,CLONE,ARRAYS,RELEASING,SELFHOST}.md "$stage/$name/docs/"
   install -m 755 install.sh "$stage/$name/install.sh"

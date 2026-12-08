@@ -127,7 +127,7 @@ yerux lsp [--stdio] [--selfhost]
 ```
 
 Diagnostics, hover, definition, references, rename, completion, signature help, document symbols, formatting and semantic tokens (docs/LSP.md).
---selfhost selects the experimental Yerux formatter from the source checkout.
+--selfhost selects the experimental Yerux formatter. Linux releases include it.
 
 
 ## `bench`
