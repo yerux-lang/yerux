@@ -1,0 +1,265 @@
+import std.fs
+import std.path
+import package_git as git
+import package_manifest as manifest
+import semver
+
+struct Request {
+  owner: String,
+  checkout: String,
+  edge: manifest.Dependency,
+  chain: List<String>,
+}
+
+derive Clone for Request
+
+pub struct Selected {
+  manifest: manifest.Manifest,
+  pin: git.Pin,
+}
+
+derive Clone for Selected
+
+pub fn read(root: view String) -> Result<manifest.Manifest, String> {
+  let file = path.join(root, "yerux.toml")
+  match fs.read_to_string(file) {
+    Err(error) => { return Err("{file}: {error.message}") }
+    Ok(text) => {
+      match manifest.parse(text) {
+        Err(error) => { return Err("{file}: {error}") }
+        Ok(package) => { return Ok(move package) }
+      }
+    }
+  }
+  return Err("cannot read {file}")
+}
+
+fn canonical(source: view String) -> Result<String, String> {
+  var args = List<String>.new()
+  args.push(String.from("-e"))
+  args.push(String.from("--"))
+  args.push(String.from(source))
+  match git.call("realpath", args) {
+    Err(error) => { return Err(String.from(error)) }
+    Ok(output) => {
+      let result = output.slice(0, output.len() - 1)
+      if !manifest.safe_path(result) { return Err(String.from("unsupported path in package graph")) }
+      return Ok(move result)
+    }
+  }
+  return Err("cannot resolve {source}")
+}
+
+fn pending(queue: mut List<Request>, root: view String, package: view manifest.Manifest,
+    parent: view List<String>, checkout: view String) {
+  var chain = parent.clone()
+  chain.push(String.from(package.name))
+  var names = List<String>.new()
+  for edge in package.dependencies { names.push(String.from(edge.name)) }
+  names.sort()
+  var i = names.len()
+  while i > 0 {
+    i = i - 1
+    let name = names.at(i)
+    for edge in package.dependencies {
+      if edge.name == name {
+        queue.push(Request { owner: String.from(root), edge: edge.clone(), chain: chain.clone(), checkout: String.from(checkout) })
+      }
+    }
+  }
+}
+
+fn accepts(edge: view manifest.Dependency, package: view manifest.Manifest) -> Bool {
+  if edge.requirement.len() == 0 { return true }
+  let requirement = semver.requirement(edge.requirement).unwrap()
+  let version = semver.parse(package.version).unwrap()
+  return semver.matches(requirement, version)
+}
+
+fn find(selected: view List<Selected>, name: view String) -> Int {
+  for i in 0..selected.len() {
+    if selected.at(i).manifest.name == name { return i }
+  }
+  return -1
+}
+
+struct Context {
+  root: String,
+  locked: Bool,
+  pins: List<git.LockedPin>,
+}
+
+fn pin_source(ctx: view Context, request: view Request) -> Result<git.Pin, String> {
+  let edge = request.edge.clone()
+  var kind = String.from(edge.kind)
+  var source = String.from(edge.source)
+  let joined = path.join(request.owner, edge.source)
+  if kind == "path" {
+    let resolved = canonical(joined)?
+    if request.checkout.len() > 0 && !resolved.eq(request.checkout) &&
+        !resolved.starts_with("{request.checkout}/") {
+      return Err("git dependency {edge.name} uses a path outside its checkout")
+    }
+    source = path.relative(ctx.root, resolved)?
+  } else if edge.source.starts_with(".") || path.is_absolute(edge.source) || !edge.source.contains(":") {
+    kind = String.from("git-local")
+    var location = path.normalize(joined)
+    match canonical(joined) {
+      Err(error) => {}
+      Ok(resolved) => { location = move resolved }
+    }
+    source = path.relative(ctx.root, location)?
+  }
+  return Ok(git.Pin { kind: move kind, source: move source, rev: String.new(), tag: String.new() })
+}
+
+fn accepts_pin(edge: view manifest.Dependency, source: view git.Pin, pin: view git.Pin) -> Bool {
+  if !source.kind.eq(pin.kind) || !source.source.eq(pin.source) { return false }
+  if edge.tag.len() > 0 { return edge.tag.eq(pin.tag) }
+  if source.kind == "path" || edge.requirement.len() == 0 { return true }
+  match semver.parse(pin.tag) {
+    None => { return false }
+    Some(version) => {
+      let req = semver.requirement(edge.requirement).unwrap()
+      return semver.matches(req, version)
+    }
+  }
+  return false
+}
+
+fn accepts_manifest(edge: view manifest.Dependency, pin: view git.Pin, chosen: view manifest.Manifest) -> Bool {
+  if !accepts(edge, chosen) { return false }
+  if pin.kind == "path" || edge.tag.len() > 0 || edge.requirement.len() == 0 { return true }
+  match semver.parse(pin.tag) {
+    None => { return false }
+    Some(version) => { return semver.render(version).eq(chosen.version) }
+  }
+  return false
+}
+
+fn add(ctx: view Context, request: view Request, pin: view git.Pin,
+    selected: mut List<Selected>, queue: mut List<Request>) -> Result<Int, String> {
+  var directory = path.join(ctx.root, pin.source)
+  var checkout = String.from(request.checkout)
+  if !pin.kind.eq("path") {
+    let fetched = git.checkout(ctx.root, pin)?
+    directory = canonical(fetched)?
+    checkout = String.from(directory)
+  }
+  let chosen = read(directory)?
+  if !chosen.name.eq(request.edge.name) { return Err("{directory} is {chosen.name}, expected {request.edge.name}") }
+  if !accepts_manifest(request.edge, pin, chosen) {
+    return Err("{request.edge.name} {chosen.version} does not satisfy {request.edge.requirement} at {pin.tag}")
+  }
+  pending(queue, directory, chosen, request.chain, checkout)
+  selected.push(Selected { manifest: move chosen, pin: pin.clone() })
+  return Ok(0)
+}
+
+fn branch(ctx: view Context, request: view Request, pin: view git.Pin,
+    selected: view List<Selected>, queue: view List<Request>, depth: Int) -> Result<List<Selected>, String> {
+  var copy = selected.clone()
+  var work = queue.clone()
+  let added = add(ctx, request, pin, copy, work)?
+  return solve(ctx, move copy, move work, depth + 1)
+}
+
+fn git_branch(ctx: view Context, request: view Request, source: view git.Pin,
+    selected: view List<Selected>, queue: view List<Request>, depth: Int) -> Result<List<Selected>, String> {
+  var prior = String.new()
+  var failure = String.new()
+  for lock in ctx.pins {
+    if lock.name.eq(request.edge.name) && accepts_pin(request.edge, source, lock.pin) {
+      prior = "{lock.pin.tag}\n{lock.pin.rev}"
+      match branch(ctx, request, lock.pin, selected, queue, depth) {
+        Ok(solution) => { return Ok(move solution) }
+        Err(error) => { failure = String.from(error) }
+      }
+      break
+    }
+  }
+  if ctx.locked {
+    if failure.len() > 0 { return Err(move failure) }
+    return Err("yerux.lock needs a pin for {request.edge.name}; run yerux lock")
+  }
+  let candidates = git.candidates(ctx.root, source, request.edge)?
+  for candidate in candidates {
+    if prior.eq("{candidate.tag}\n{candidate.rev}") { continue }
+    match branch(ctx, request, candidate, selected, queue, depth) {
+      Ok(solution) => { return Ok(move solution) }
+      Err(error) => { if failure.len() == 0 { failure = String.from(error) } }
+    }
+  }
+  if failure.len() > 0 { return Err(move failure) }
+  return Err("no git revision for {request.edge.name} from {source.source} satisfies the dependency")
+}
+
+fn solve(ctx: view Context, initial: List<Selected>, pending_requests: List<Request>,
+    depth: Int) -> Result<List<Selected>, String> {
+  if depth > 128 { return Err(String.from("package graph exceeds 128 Git selections")) }
+  var selected = move initial
+  var queue = move pending_requests
+  while queue.len() > 0 {
+    let request = queue.pop()
+    if request.chain.contains(request.edge.name) { return Err("package dependency cycle at {request.edge.name}") }
+    let source = pin_source(ctx, request)?
+    let existing = find(selected, request.edge.name)
+    if existing >= 0 {
+      let found = selected.at(existing)
+      if !accepts_pin(request.edge, source, found.pin) || !accepts_manifest(request.edge, found.pin, found.manifest) {
+        return Err("dependency conflict for {request.edge.name}")
+      }
+      continue
+    }
+    if source.kind == "path" {
+      let added = add(ctx, request, source, selected, queue)?
+    } else {
+      return git_branch(ctx, request, source, selected, queue, depth)
+    }
+  }
+  return Ok(move selected)
+}
+
+pub fn resolve(root: view String, package: view manifest.Manifest,
+    lock: view String, locked: Bool) -> Result<List<Selected>, String> {
+  let ctx = Context { root: String.from(root), locked: locked, pins: git.read_pins(lock) }
+  let selected = List<Selected>.new()
+  var queue = List<Request>.new()
+  let chain = List<String>.new()
+  pending(queue, root, package, chain, "")
+  return solve(ctx, move selected, move queue, 0)
+}
+
+fn quoted(text: view String) -> String {
+  let escaped = text.replace("\\", "\\\\").replace("\"", "\\\"")
+  return "\"{escaped}\""
+}
+
+fn dependency_list(package: view manifest.Manifest) -> String {
+  if package.dependencies.len() == 0 { return String.from("dependencies = []\n") }
+  if package.dependencies.len() == 1 { return "dependencies = [\"{package.dependencies.at(0).name}\"]\n" }
+  var names = List<String>.new()
+  for dep in package.dependencies { names.push(String.from(dep.name)) }
+  names.sort()
+  var rows = String.from("dependencies = [\n")
+  for name in names { rows.push_str("    \"{name}\",\n") }
+  rows.push_str("]\n")
+  return rows
+}
+
+pub fn render(package: view manifest.Manifest, selected: view List<Selected>) -> String {
+  var out = "# Generated by yerux. Commit this file with yerux.toml.\nformat = 1\nname = \"{package.name}\"\nversion = \"{package.version}\"\n"
+  out.push_str(dependency_list(package))
+  var names = List<String>.new()
+  for entry in selected { names.push(String.from(entry.manifest.name)) }
+  names.sort()
+  for name in names {
+    let entry = selected.at(find(selected, name))
+    out.push_str("\n[[package]]\nname = \"{name}\"\nversion = \"{entry.manifest.version}\"\n")
+    out.push_str("kind = \"{entry.pin.kind}\"\nsource = {quoted(entry.pin.source)}\n")
+    if entry.pin.tag.len() > 0 { out.push_str("tag = {quoted(entry.pin.tag)}\n") }
+    if entry.pin.rev.len() > 0 { out.push_str("rev = \"{entry.pin.rev}\"\n") }
+    out.push_str(dependency_list(entry.manifest))
+  }
+  return out
+}

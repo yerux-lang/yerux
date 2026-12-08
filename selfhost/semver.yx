@@ -16,6 +16,11 @@ fn decimal(part: view String) -> Bool {
   return true
 }
 
+fn valid_core(part: view String) -> Bool {
+  return decimal(part) && (part.len() == 1 || part.byte(0) != 48) &&
+    numeric_compare(part, "18446744073709551615") <= 0
+}
+
 fn valid_ids(ids: view List<String>, prerelease: Bool) -> Bool {
   for part in ids {
     if part.len() == 0 { return false }
@@ -64,11 +69,7 @@ pub fn parse(text: view String) -> Option<Version> {
   }
   let core = value.split(".")
   if core.len() != 3 { return None }
-  for part in core {
-    if !decimal(part) { return None }
-    if part.len() > 1 && part.byte(0) == 48 { return None }
-    if numeric_compare(part, "18446744073709551615") > 0 { return None }
-  }
+  for part in core { if !valid_core(part) { return None } }
   return Some(Version { core: move core, prerelease: move prerelease, build: move build })
 }
 
@@ -96,14 +97,18 @@ pub fn compare(left: view Version, right: view Version) -> Int {
     let diff = numeric_compare(left.core.at(i), right.core.at(i))
     if diff != 0 { return diff }
   }
-  let lcount = left.prerelease.len()
-  let rcount = right.prerelease.len()
+  return compare_pre(left.prerelease, right.prerelease)
+}
+
+fn compare_pre(left: view List<String>, right: view List<String>) -> Int {
+  let lcount = left.len()
+  let rcount = right.len()
   if lcount == 0 || rcount == 0 { return rcount - lcount }
   var count = lcount
   if rcount < count { count = rcount }
   for i in 0..count {
-    let lpart = left.prerelease.at(i)
-    let rpart = right.prerelease.at(i)
+    let lpart = left.at(i)
+    let rpart = right.at(i)
     let lnum = decimal(lpart)
     let rnum = decimal(rpart)
     if lnum && !rnum { return -1 }
@@ -114,4 +119,112 @@ pub fn compare(left: view Version, right: view Version) -> Int {
     if diff != 0 { return diff }
   }
   return lcount - rcount
+}
+
+struct Comparator {
+  op: String,
+  core: List<String>,
+  pre: List<String>,
+}
+
+pub struct Requirement {
+  terms: List<Comparator>,
+}
+
+fn wildcard(text: view String) -> Bool {
+  return text == "*" || text == "x" || text == "X"
+}
+
+fn comparator(text: view String) -> Option<Comparator> {
+  var op = String.from("^")
+  var start = 0
+  if text.starts_with(">=") || text.starts_with("<=") { start = 2 }
+  else if text.starts_with("^") || text.starts_with("~") || text.starts_with("<") ||
+      text.starts_with("=") || text.starts_with(">") { start = 1 }
+  if start > 0 { op = text.slice(0, start) }
+  var value = String.from(text.slice(start, text.len()).trim())
+  if value.starts_with("v") { value = value.slice(1, value.len()) }
+  if value.starts_with("v") { return None }
+  var core = List<String>.new()
+  var pre = List<String>.new()
+  if value.contains("-") || value.contains("+") {
+    match parse(value) {
+      None => { return None }
+      Some(version) => { core = version.core.clone(); pre = version.prerelease.clone() }
+    }
+  } else {
+    let parts = value.split(".")
+    if parts.len() > 3 { return None }
+    var open = false
+    for part in parts {
+      if wildcard(part) {
+        if core.len() == 0 { return None }
+        open = true
+        if start == 0 { op = String.from("=") }
+      } else {
+        if open || !valid_core(part) { return None }
+        core.push(String.from(part))
+      }
+    }
+  }
+  return Some(Comparator { op: move op, core: move core, pre: move pre })
+}
+
+pub fn requirement(text: view String) -> Option<Requirement> {
+  var terms = List<Comparator>.new()
+  let bare = text.trim()
+  if !wildcard(bare) && !(bare.starts_with("v") && wildcard(bare.slice(1, bare.len()))) {
+    let parts = text.split(",")
+    if parts.len() > 32 { return None }
+    for part in parts {
+      match comparator(part.trim()) {
+        None => { return None }
+        Some(term) => { terms.push(move term) }
+      }
+    }
+  }
+  return Some(Requirement { terms: move terms })
+}
+
+// Compare the declared prefix. A prerelease only participates in ordering when
+// the comparator includes all three components.
+fn prefix_compare(term: view Comparator, version: view Version, size: Int) -> Int {
+  for i in 0..size {
+    let diff = numeric_compare(version.core.at(i), term.core.at(i))
+    if diff != 0 { return diff }
+  }
+  return 0
+}
+
+fn matches_term(term: view Comparator, version: view Version) -> Bool {
+  let size = term.core.len()
+  let prefix = prefix_compare(term, version, size)
+  let pre = compare_pre(version.prerelease, term.pre)
+  let exact = prefix == 0 && pre == 0
+  var ordered = prefix
+  if prefix == 0 && size == 3 { ordered = pre }
+  if term.op == "=" { return exact }
+  if term.op == ">" { return ordered > 0 }
+  if term.op == "<" { return ordered < 0 }
+  if term.op == ">=" { return exact || ordered > 0 }
+  if term.op == "<=" { return exact || ordered < 0 }
+  var fixed = 1
+  if term.op == "~" {
+    if size >= 2 { fixed = 2 }
+  } else {
+    // Caret fixes components through the first nonzero value.
+    while fixed < size && term.core.at(fixed - 1) == "0" { fixed = fixed + 1 }
+  }
+  if prefix_compare(term, version, fixed) != 0 { return false }
+  if size == 3 { return ordered >= 0 }
+  return prefix >= 0
+}
+
+pub fn matches(req: view Requirement, version: view Version) -> Bool {
+  var prerelease_ok = version.prerelease.len() == 0
+  for term in req.terms {
+    if !matches_term(term, version) { return false }
+    if term.pre.len() > 0 && prefix_compare(term, version, 3) == 0 { prerelease_ok = true }
+  }
+  return prerelease_ok
 }

@@ -443,16 +443,28 @@ Build the companion with an installed driver:
 target/selfhost/yerux-self build selfhost/package_tool.yx -o /tmp/package-tool
 ```
 
-From a dependency-free project root, `/tmp/package-tool render-lock`
-prints the format-1 lock for a simple `[package]` with `name` and
-`version` and an optional empty `[dependencies]`. `check-lock` checks an
-existing lock without writing it. These are also the manifest and lock
-features tested by `tests/selfhost_package.sh`. A local AArch64 QEMU
-run of the companion also rendered a lock identical to Rust’s and
-validated it. For an independent package check, set `YERUX_SELFHOST_PACKAGE_TOOL=/tmp/package-tool` when
-invoking `yerux-self test --locked`. The standard command continues to
-use the Rust resolver for package graphs, dependency version
-requirements, and Git and path sources.
+From a project root, `/tmp/package-tool render-lock` prints the format-1
+lock for a simple `[package]` with `name` and `version`. In
+`[dependencies]`, use path shorthand or single-line inline tables with
+`path` or `git`, optional `version`, and optional `tag` for Git.
+Resolution checks transitive requirements and cycles, backtracks across
+Git revisions, and preserves compatible pins. Pass `render-lock --update`
+to reconsider the available revisions. The tool uses `realpath`, and
+Git dependencies use `git` and `mktemp` to populate the same revision cache
+as the Rust resolver.
+
+`check-lock` uses recorded Git revisions and verifies the canonical
+lock bytes for projects with dependencies. Both commands can restore
+checkouts to the cache. `tests/selfhost_package.sh` checks lock parity
+against Rust for path graphs and local Git repositories, including
+annotated tags, backtracking, updates, and offline cached pins. A local
+AArch64 QEMU run previously covered a dependency-free lock.
+
+For an independent package check, set
+`YERUX_SELFHOST_PACKAGE_TOOL=/tmp/package-tool` when invoking
+`yerux-self test --locked` in a dependency-free project. Project imports,
+manifest editing, and publishing lockfiles through the main CLI still
+use the Rust resolver.
 
 ### Compile time
 

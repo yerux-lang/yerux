@@ -58,11 +58,136 @@ sed -i 's/18446744073709551615.0.0/3.0.0/' yerux.toml
 reject check-lock 'stale yerux.lock'
 cmp yerux.lock "$tmp/rendered"
 printf '\n[dependencies]\nhelper = "../elsewhere"\n' >> yerux.toml
-reject render-lock 'package dependencies are unsupported'
+reject render-lock 'realpath:'
 rm yerux.lock
 sed -i '/^\[dependencies\]/,$d' yerux.toml
 reject check-lock 'cannot read yerux.lock'
 [[ ! -e yerux.lock ]]
+
+# A transitive path graph with a shared dependency, punctuation in a path,
+# and constraints from two manifests.
+mkdir "../leaf,# path" ../middle
+printf '[package]\nname = "leaf"\nversion = "1.2.0"\n' > '../leaf,# path/yerux.toml'
+cat > ../middle/yerux.toml <<'TOML'
+[package]
+name = "middle"
+version = "0.1.0"
+[dependencies]
+leaf = '../leaf,# path'
+TOML
+cat >> yerux.toml <<'TOML'
+[dependencies]
+middle = { path = "../middle" }
+leaf = { path = "../leaf,# path", version = ">=1.0, <2" } # other path
+TOML
+"$seed" lock
+"$tmp/package-tool" render-lock > "$tmp/rendered"
+cmp yerux.lock "$tmp/rendered"
+"$tmp/package-tool" check-lock
+sed -i 's/<2/<1.2/' yerux.toml
+reject check-lock 'does not satisfy'
+sed -i 's/<1.2/<2/' yerux.toml
+printf '[dependencies]\nmiddle = "../middle"\n' >> '../leaf,# path/yerux.toml'
+reject render-lock 'package dependency cycle'
+cmp yerux.lock "$tmp/rendered"
+
+# Git tags are peeled to commits, and a later edge can force backtracking.
+mkdir ../upstream ../left ../right
+git -C ../upstream init -q
+git -C ../upstream config user.name Test
+git -C ../upstream config user.email package@example.test
+for version in 1.0.0 1.1.0 1.2.0 1.3.0-rc.1; do
+  printf '[package]\nname = "engine"\nversion = "%s"\n[dependencies]\n' "$version" > ../upstream/yerux.toml
+  mkdir -p ../upstream/helper
+  printf '[package]\nname = "helper"\nversion = "1.0.0"\n' > ../upstream/helper/yerux.toml
+  printf 'helper = "helper"\n' >> ../upstream/yerux.toml
+  git -C ../upstream add .
+  git -C ../upstream commit -qm "$version"
+  git -C ../upstream tag -am "$version" "v$version"
+done
+cat > ../left/yerux.toml <<'TOML'
+[package]
+name = "left"
+version = "1.0.0"
+[dependencies]
+engine = { git = "../upstream", version = "^1.0" }
+TOML
+cat > ../right/yerux.toml <<'TOML'
+[package]
+name = "right"
+version = "1.0.0"
+[dependencies]
+engine = { git = "../upstream", version = ">=1.0, <1.2" }
+TOML
+cat > yerux.toml <<'TOML'
+[package]
+name = "sandbox"
+version = "1.0.0"
+[dependencies]
+left = "../left"
+right = "../right"
+TOML
+mv yerux.lock "$tmp/path.lock"
+"$tmp/package-tool" render-lock > "$tmp/git.lock"
+grep -Fxq 'tag = "v1.1.0"' "$tmp/git.lock"
+rev="$(git -C ../upstream rev-parse 'v1.1.0^{commit}')"
+grep -Fxq "rev = \"$rev\"" "$tmp/git.lock"
+find .yerux/git/local -name "$rev" -type d | grep -q .
+"$seed" lock
+cmp yerux.lock "$tmp/git.lock"
+"$tmp/package-tool" check-lock
+mv ../upstream ../offline
+"$tmp/package-tool" check-lock
+"$tmp/package-tool" render-lock > "$tmp/rendered"
+cmp yerux.lock "$tmp/rendered"
+mv ../offline ../upstream
+
+# A changed range can use a previously rejected higher version on update.
+sed -i 's/<1.2/<1.3/' ../right/yerux.toml
+"$tmp/package-tool" render-lock > "$tmp/reuse.lock"
+cmp yerux.lock "$tmp/reuse.lock"
+"$tmp/package-tool" render-lock --update > "$tmp/update.lock"
+grep -Fxq 'tag = "v1.2.0"' "$tmp/update.lock"
+"$seed" lock --update
+cmp yerux.lock "$tmp/update.lock"
+"$tmp/package-tool" check-lock
+
+# A dirty selected checkout is rejected instead of silently repinning.
+newrev="$(git -C ../upstream rev-parse 'v1.2.0^{commit}')"
+cache="$(find .yerux/git/local -name "$newrev" -type d -print -quit)"
+printf 'dirty\n' > "$cache/untracked"
+reject check-lock 'modified package checkout'
+rm "$cache/untracked"
+"$tmp/package-tool" check-lock
+
+# An explicit tag may be non-SemVer. A file URL is a Git URL, distinct from
+# the relative local source above.
+git -C ../upstream tag release-at-one "$rev"
+cat > yerux.toml <<TOML
+[package]
+name = "sandbox"
+version = "1.0.0"
+[dependencies]
+engine = { git = "file://$tmp/upstream", tag = "release-at-one", version = "=1.1.0" }
+TOML
+mv yerux.lock "$tmp/local.lock"
+"$tmp/package-tool" render-lock > "$tmp/explicit.lock"
+grep -Fxq 'kind = "git"' "$tmp/explicit.lock"
+grep -Fxq 'tag = "release-at-one"' "$tmp/explicit.lock"
+"$seed" lock
+cmp yerux.lock "$tmp/explicit.lock"
+"$tmp/package-tool" check-lock
+sed -i 's/, tag = "release-at-one", version = "=1.1.0"//' yerux.toml
+mv yerux.lock "$tmp/explicit-saved.lock"
+"$tmp/package-tool" render-lock > "$tmp/head.lock"
+head="$(git -C ../upstream rev-parse HEAD)"
+grep -Fxq "rev = \"$head\"" "$tmp/head.lock"
+if grep -q '^tag = ' "$tmp/head.lock"; then
+  printf 'unqualified Git dependency unexpectedly chose a tag\n' >&2
+  exit 1
+fi
+"$seed" lock
+cmp yerux.lock "$tmp/head.lock"
 
 # Feed the same versions through the module built by both compilers.
 cp "$root/selfhost/semver.yx" "$tmp/"
@@ -75,7 +200,32 @@ fn compare(a: view String, b: view String) -> Int {
   return semver.compare(left, right)
 }
 
+fn satisfies(range: view String, text: view String) -> Bool {
+  let req = semver.requirement(range).unwrap()
+  let version = semver.parse(text).unwrap()
+  return semver.matches(req, version)
+}
+
 fn main() {
+  assert(satisfies("^0.0.3", "0.0.3"))
+  assert(!satisfies("^0.0.3", "0.0.4"))
+  assert(satisfies("^0.3", "0.3.9"))
+  assert(!satisfies("^0.3", "0.4.0"))
+  assert(satisfies(">= v1.2, <2", "1.9.0"))
+  assert(!satisfies(">1.2", "1.2.9"))
+  assert(satisfies("<=1.2", "1.2.9"))
+  assert(!satisfies(">=1.2.3-alpha, <2", "1.3.0-beta"))
+  assert(satisfies(">=1.2.3-alpha, <2", "1.2.3-beta"))
+  assert(!satisfies("*", "1.2.3-alpha"))
+  assert(satisfies("1.2.x", "1.2.3+build"))
+  assert(!satisfies("1.x", "2.0.0"))
+  assert(satisfies("~1.2", "1.2.9"))
+  assert(!satisfies("~1.2", "1.3.0"))
+  assert(satisfies("^18446744073709551615.0.0", "18446744073709551615.1.0"))
+  assert(semver.requirement("1.x.2").is_none())
+  assert(semver.requirement("*, <2").is_none())
+  assert(semver.requirement("1.0,").is_none())
+  assert(semver.requirement("é").is_none())
   let ordered = ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2",
     "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "2.0.0"]
   for i in 1..ordered.len() {
@@ -92,4 +242,4 @@ YX
 "$seed" run "$tmp/version_order.yx" --native > "$tmp/order.native"
 cmp "$tmp/order.selfhost" "$tmp/order.native"
 grep -Fxq 'SemVer precedence ok' "$tmp/order.selfhost"
-printf 'selfhost packages: SemVer precedence, Rust lock parity and independent validation ok\n'
+printf 'selfhost packages: SemVer, path and Git graphs, Rust lock parity and independent validation ok\n'

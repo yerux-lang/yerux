@@ -1,0 +1,258 @@
+import std.fs
+import std.io
+import std.path
+import std.process
+import std.toml
+import semver
+import package_manifest
+
+pub fn call(program: view String, args: view List<String>) -> Result<String, String> {
+  match process.run(program, args) {
+    Err(error) => { return Err("{program}: {error.message}") }
+    Ok(result) => {
+      if result.status.code != 0 || result.status.signal != 0 {
+        return Err("{program}: {result.stderr.trim_end()}")
+      }
+      if !io.valid_utf8(result.stdout) { return Err("{program} returned invalid UTF-8") }
+      return Ok(String.from(result.stdout))
+    }
+  }
+  return Err("cannot execute {program}")
+}
+
+pub struct Pin {
+  kind: String,
+  source: String,
+  tag: String,
+  rev: String,
+}
+
+derive Clone for Pin
+
+fn revision(rev: view String) -> Bool {
+  if rev.len() != 40 && rev.len() != 64 { return false }
+  for i in 0..rev.len() {
+    let b = rev.byte(i)
+    if !(b >= 48 && b <= 57) && !(b >= 97 && b <= 102) { return false }
+  }
+  return true
+}
+
+pub struct LockedPin {
+  name: String,
+  pin: Pin,
+}
+
+pub fn read_pins(lock: view String) -> List<LockedPin> {
+  var pins = List<LockedPin>.new()
+  let blocks = lock.split("\n[[package]]\n")
+  for i in 1..blocks.len() {
+    let entry = blocks.at(i)
+    let kind = toml.get_string(entry, "kind")
+    let rev = toml.get_string(entry, "rev")
+    if (kind == "git-local" || kind == "git") && revision(rev) {
+      let tag = toml.get_string(entry, "tag")
+      if tag.len() > 0 && !package_manifest.safe_path(tag) { continue }
+      let name = toml.get_string(entry, "name")
+      let source = toml.get_string(entry, "source")
+      pins.push(LockedPin { name: move name, pin: Pin { kind: move kind, source: move source, tag: move tag, rev: move rev } })
+    }
+  }
+  return pins
+}
+
+fn git(dir: view String, tail: view List<String>) -> Result<String, String> {
+  var args = List<String>.new()
+  if dir.len() > 0 {
+    args.push(String.from("-C"))
+    args.push(String.from(dir))
+  }
+  for arg in tail { args.push(String.from(arg)) }
+  return call("git", args)
+}
+
+fn url(root: view String, pin: view Pin) -> String {
+  if pin.kind == "git-local" { return path.join(root, pin.source) }
+  return String.from(pin.source)
+}
+
+fn append_tag(tags: mut List<String>, tag: view String) {
+  if !tags.contains(tag) { tags.push(String.from(tag)) }
+}
+
+// Stable ordering by SemVer precedence, then by tag name.
+fn order(left: view String, right: view String) -> Bool {
+  match semver.parse(right) {
+    Some(rver) => {
+      match semver.parse(left) {
+        Some(lver) => { return semver.compare(lver, rver) < 0 }
+        None => { return true }
+      }
+    }
+    None => { return false }
+  }
+  return false
+}
+
+pub fn candidates(root: view String, source: view Pin, edge: view package_manifest.Dependency) -> Result<List<Pin>, String> {
+  var args = List<String>.new()
+  args.push(String.from("ls-remote"))
+  args.push(String.from("--"))
+  args.push(url(root, source))
+  args.push(String.from("HEAD"))
+  args.push(String.from("refs/tags/*"))
+  let refs = git("", args)?
+  var pins = List<Pin>.new()
+  var head = String.new()
+  var tags = List<String>.new()
+  var refs_by_tag = Map<String, String>.new()
+  for row in refs.split("\n") {
+    let tab = row.find("\t")
+    if tab < 0 { continue }
+    let rev = row.slice(0, tab)
+    if !revision(rev) { continue }
+    let name = row.slice(tab + 1, row.len())
+    if name == "HEAD" { head = String.from(rev) }
+    else if name.starts_with("refs/tags/") {
+      var tag = name.slice(10, name.len())
+      let peeled = tag.len() >= 3 && tag.byte(tag.len() - 3) == 94 &&
+        tag.byte(tag.len() - 2) == 123 && tag.byte(tag.len() - 1) == 125
+      if peeled { tag = tag.slice(0, tag.len() - 3) }
+      if !package_manifest.safe_path(tag) || (edge.tag.len() > 0 && !edge.tag.eq(tag)) { continue }
+      if edge.tag.len() == 0 && edge.requirement.len() > 0 {
+        match semver.parse(tag) {
+          None => { continue }
+          Some(version) => {
+            let requirement = semver.requirement(edge.requirement).unwrap()
+            if !semver.matches(requirement, version) { continue }
+          }
+        }
+      }
+      append_tag(tags, tag)
+      if peeled || !refs_by_tag.contains(tag) { refs_by_tag.insert(tag.clone(), String.from(rev)) }
+    }
+  }
+  if head.len() > 0 && edge.tag.len() == 0 && edge.requirement.len() == 0 {
+    pins.push(Pin { kind: String.from(source.kind), source: String.from(source.source),
+      tag: String.new(), rev: move head })
+  }
+  tags.sort()
+  for i in 1..tags.len() {
+    var j = i
+    while j > 0 && order(tags.at(j - 1), tags.at(j)) {
+      let previous = String.from(tags.at(j - 1))
+      let current = String.from(tags.at(j))
+      tags.set(j - 1, move current)
+      tags.set(j, move previous)
+      j = j - 1
+    }
+  }
+  for tag in tags {
+    let rev = refs_by_tag.take(tag)
+    pins.push(Pin { kind: String.from(source.kind), source: String.from(source.source),
+      tag: String.from(tag), rev: String.from(rev) })
+  }
+  return Ok(move pins)
+}
+
+fn cache_key(source: view String) -> String {
+  var checksum: UInt64 = 14695981039346656037
+  for i in 0..source.len() {
+    let low = (checksum % 256).to_int()
+    var left = low
+    var right = source.byte(i)
+    var mixed = 0
+    var weight = 1
+    for bit in 0..8 {
+      if left % 2 != right % 2 { mixed = mixed + weight }
+      left = left / 2
+      right = right / 2
+      weight = weight * 2
+    }
+    checksum = (checksum - low.to_uint64() + mixed.to_uint64()).wrapping_mul(1099511628211)
+  }
+  let digits = String.from("0123456789abcdef")
+  var hex = String.from("0000000000000000")
+  var index = 16
+  while index > 0 {
+    index = index - 1
+    let digit = (checksum % 16).to_int()
+    hex = "{hex.slice(0, index)}{digits.slice(digit, digit + 1)}{hex.slice(index + 1, 16)}"
+    checksum = checksum / 16
+  }
+  return hex
+}
+
+fn fetch(stage: view String, remote: view String, pin: view Pin) -> Result<String, String> {
+  var args = List<String>.new()
+  for arg in ["init", "--quiet"] { args.push(String.from(arg)) }
+  if pin.rev.len() == 64 { args.push(String.from("--object-format=sha256")) }
+  let initialized = git(stage, args)?
+  args.clear()
+  for arg in ["fetch", "--quiet", "--depth=1", "--no-tags", "--"] { args.push(String.from(arg)) }
+  args.push(String.from(remote))
+  args.push(String.from(pin.rev))
+  if git(stage, args).is_err() {
+    let ignored = args.pop()
+    if pin.tag.len() > 0 { args.push("refs/tags/{pin.tag}") }
+    else { args.push(String.from("HEAD")) }
+    let fetched = git(stage, args)?
+  }
+  args.clear()
+  args.push(String.from("rev-parse"))
+  var ref = String.from("FETCH_HEAD^")
+  ref.push_byte(123)
+  ref.push_str("commit")
+  ref.push_byte(125)
+  args.push(move ref)
+  let actual = git(stage, args)?
+  if !actual.trim().eq(pin.rev) { return Err("git source {pin.source} no longer provides {pin.rev}") }
+  args.clear()
+  for arg in ["checkout", "--quiet", "--detach"] { args.push(String.from(arg)) }
+  args.push(String.from(pin.rev))
+  args.push(String.from("--"))
+  return git(stage, args)
+}
+
+fn clean_checkout(directory: view String, rev: view String) -> Result<String, String> {
+  var args = List<String>.new()
+  for arg in ["status", "--porcelain"] { args.push(String.from(arg)) }
+  let status = git(directory, args)?
+  args.clear()
+  args.push(String.from("rev-parse"))
+  args.push(String.from("HEAD"))
+  let actual = git(directory, args)?
+  if status.len() > 0 || !actual.trim().eq(rev) { return Err("modified package checkout at {directory}") }
+  return Ok(String.from(directory))
+}
+
+pub fn checkout(root: view String, pin: view Pin) -> Result<String, String> {
+  if !revision(pin.rev) { return Err(String.from("invalid Git revision")) }
+  var kind = String.from("remote")
+  if pin.kind == "git-local" { kind = String.from("local") }
+  let parent = path.join(root, ".yerux/git/{kind}/{cache_key(pin.source)}")
+  let directory = path.join(parent, pin.rev)
+  if fs.is_dir(directory) { return clean_checkout(directory, pin.rev) }
+  match fs.create_dir_all(parent) {
+    Err(error) => { return Err("cannot create {parent}: {error.message}") }
+    Ok(created) => {}
+  }
+  var args = List<String>.new()
+  args.push(String.from("-d"))
+  args.push(String.from("--"))
+  args.push(path.join(parent, ".yerux-stage.XXXXXX"))
+  let output = call("mktemp", args)?
+  let stage = output.slice(0, output.len() - 1)
+  match fetch(stage, url(root, pin), pin) {
+    Err(error) => { let removed = fs.remove_dir_all(stage); return Err(String.from(error)) }
+    Ok(fetched) => {}
+  }
+  match fs.rename(stage, directory) {
+    Err(error) => {
+      let removed = fs.remove_dir_all(stage)
+      if !fs.is_dir(directory) { return Err("cannot cache {directory}: {error.message}") }
+    }
+    Ok(published) => {}
+  }
+  return clean_checkout(directory, pin.rev)
+}

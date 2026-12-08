@@ -48,12 +48,12 @@ Falta integrar el grafo de dependencias.
 
 ## Avance de paquetes
 
-`selfhost/package_tool.yx` lee manifiestos simples sin dependencias y
-genera o valida el lock v1. Una prueba puntual compara bytes con el lock
-de la semilla y ejecuta `test --locked` con el compañero como verificador.
-El módulo SemVer valida versiones concretas y compara precedencia.
-Quedan por portar los requisitos de versión, las fuentes por ruta y Git,
-el grafo y su integración con el cargador.
+El compañero en Yerux resuelve grafos transitivos por ruta y Git,
+incluidos rangos SemVer, etiquetas anotadas, revisión fijada, conflictos,
+retroceso y actualización. La prueba puntual compara locks byte a byte
+con Rust y verifica pins desde caché sin acceso al origen. El siguiente
+paso es integrar el grafo con el cargador y los comandos de proyecto,
+incluidas la edición de manifiestos y la escritura transaccional.
 [Herramienta y alcance](../SELFHOST.md#experimental-package-metadata-tool).
 
 ## Brechas y contratos que hay que conservar
