@@ -179,7 +179,8 @@ Estado:
   `raw_memory.yx` verifica bloques `unsafe`, memoria, globales y una llamada al sistema.
   `string_raw.yx` cubre `String.raw_addr` y `push_raw` sobre campos con un fragmento UTF-8 multibyte.
   La pasada focalizada de `tests/lower_ir.sh` con `Y=target/debug/yerux` y las etapas del front-end ya construidas
-  dio 36 idénticos, 0 distintos y 0 omitidos.
+  dio 37 idénticos, 0 distintos y 0 omitidos, incluido `multifile.yx` con un bucle y una negación en un módulo
+  importado.
 - **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
   clase de cada argumento), `link`, `main`, ubicaciones, rangos declarados y la marca de biblioteca;
   `selfhost/ir.yx` lo lee entero. No incluye la información de depuración (B9).
@@ -200,10 +201,11 @@ Estado:
   a `lower`, se registran los `impl` de la biblioteca y se procesan sus constantes, firmas con slices o
   callbacks y primitivas de memoria. El preámbulo de concurrencia se carga por identificadores, de modo que la
   mención de `Shared` en un comentario de `std.fs` ya no lo enlaza al lexer.
-  El primer bloqueo observado es «`-` is not on the line of its operand». El AST enlazado conserva posiciones
-  de cada módulo, pero `lower` busca el operador en las líneas del archivo de entrada y asigna todas las
-  ubicaciones al archivo 0. El siguiente paso es conservar el archivo de origen al enlazar y resolver las
-  ubicaciones contra su texto. El IR de Rust para este lexer tiene 315 funciones, incluidas las dependencias.
+  `lower` usa el `Pos` de los operadores unarios y de `for`, e incluye el archivo declarado en las ubicaciones
+  del IR. Ya supera el fallo de posición del lexer enlazado. El primer bloqueo observado ahora es
+  `lower: unsupported: the operator ?`. El IR de Rust para este lexer tiene 315 funciones, incluidas las dependencias.
+  El resolver aún pierde la posición de las llamadas calificadas que reescribe y no entrega una tabla de archivos
+  ordenada como Rust ([fricción 302](../FRICTION.md#302-open-linking-a-qualified-call-drops-its-source-position)).
   Siguen pendientes la creación y destrucción de closures, los destructores genéricos y los métodos por defecto
   en traits.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
