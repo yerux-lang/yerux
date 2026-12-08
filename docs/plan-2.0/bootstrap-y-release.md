@@ -35,21 +35,22 @@ for src in "$tmp/smoke.yx" selfhost/{lexer,parser,resolve,types,codegen,fmt,yeru
 done
 ```
 
-La CI Linux ejecuta el punto fijo C en PR y push a main. El job de etiquetas construye
+En esa revisión, la CI Linux ejecutaba el punto fijo C en PR y push a main. El job de etiquetas construía
 dos binarios Rust musl con Cargo y rust-lld y valida un hello nativo con QEMU en
 cross. Publica cinco archivos para el compilador (dos tarballs, dos sumas y
-`VERSION`), más la extensión VS Code en otro job. El instalador web extrae
-sólo `bin/yerux`. El instalador local lee ese mismo ejecutable.
+`VERSION`), más la extensión VS Code en otro job. En esa revisión, los instaladores web
+y local extraían únicamente `bin/yerux`.
 [Pruebas de CI](../../tests/run_all.sh), [workflow de release](../../.github/workflows/release.yml).
 
-## Avance del empaquetado
+## Hitos que ya se pueden abordar
 
-El paso 3 ya normaliza los tarballs. En Linux x86-64, dos empaquetados del mismo
-binario existente con `YERUX_RELEASE_BIN` y `SOURCE_DATE_EPOCH=0` dieron el mismo
-SHA-256 (`8a5c6327…`). Con el timestamp del commit, `bash tests/dist.sh` comprobó
-igualdad byte a byte del tarball y su suma entre dos horas de staging y dos
-máscaras de permisos. La reproducibilidad de la compilación del binario se
-verifica por separado. [Receta de empaquetado](../RELEASING.md).
+| Paso | Qué se desbloqueó | Qué falta para cerrarlo |
+|---|---|---|
+| 1. Contrato de semillas | El formato del manifiesto, la validación de hashes y el consumo de una semilla local se pueden prototipar con la distribución actual y `YERUX_SEED`. | Producir, firmar y verificar una semilla con la cadena nativa completa por arquitectura. |
+| 2. Bootstrap nativo inicial | Se puede preparar la integración x86-64 con el emisor Yerux `selfhost/x64.yx` y su entrada IR. La [matriz registrada en B4](backend-runtime.md#hitos) pasó **630/630** programas con ese emisor y el lowering de Rust (commit `49ab94a`). El resultado pertenece a ese corpus y no se volvió a medir aquí. | Lowering en Yerux, enlace y reconstrucción de todas las etapas con el emisor propio. El bootstrap de producción sigue en C. |
+| 3. Punto fijo reproducible | El empaquetado normalizado está hecho. En Linux x86-64, dos empaquetados del mismo binario con `YERUX_RELEASE_BIN` y `SOURCE_DATE_EPOCH=0` dieron el mismo SHA-256 (`8a5c6327…`). `bash tests/dist.sh` también comprobó los tarballs y sus checksums con dos horas de staging y máscaras de permisos distintas. | Reproducibilidad de builds nativos independientes e igualdad byte a byte de B2 y B3. La igualdad de los tarballs anteriores reutilizaba el mismo binario. |
+| 4. CI y paquetes por plataforma | La receta de archivos y checksums y el flujo Linux de x86-64 y AArch64 ya se pueden reutilizar. El formateador nativo independiente se construye, empaqueta e instala al lado de `yerux` como precedente para otros componentes. [Receta y pruebas](../RELEASING.md). | CI del punto fijo con semillas fijadas, build AArch64 propio, auditoría del entorno sin compiladores externos y promoción de los mismos artefactos verificados. |
+| 5. Instalación y retirada | Se puede preparar el smoke de proyectos con `build`, `check`, `run`, `test`, `--locked` y `new`/`add`/`remove`/`lock`/`update` del driver selfhost. La referencia y el libro regeneran las tablas de CLI desde datos compartidos, con Python. [Alcance del driver](../SELFHOST.md#experimental-package-metadata-tool). | Integrar la CLI Stable en el ejecutable de distribución, verificar una instalación nativa limpia y aprobar los RC en ambos hosts antes de retirar Rust. |
 
 ## Huecos que bloquean el cambio
 
@@ -59,21 +60,22 @@ verifica por separado. [Receta de empaquetado](../RELEASING.md).
   es una herramienta aparte, compilada hoy por Rust, ausente de `--stage2`.
 - **Entrada del backend.** `--emit-ast` sale antes de las comprobaciones de
   `codegen`. El driver nativo debe consumir un programa ya comprobado,
-  monomorfizado y con sus operaciones de ownership explícitas. El sondeo enlazado
-  encuentra primero `impl Drop`; quitar esa primera barrera no basta. Las funciones
-  genéricas, los tipos agregados y payloads, las closures, los intrínsecos de
-  bytes y las operaciones del sistema son dependencias directas del compilador.
-- **Runtime y destino.** El ELF propio x86-64 usa un heap bump y un segmento RWX.
-  Se necesitan un asignador y una pila de producción, ABI y syscalls para argv, archivos,
-  E/S, temporales y ejecución de etapas si conservamos procesos separados.
+  monomorfizado y con sus operaciones de ownership explícitas. El rechazo de
+  `impl Drop` del sondeo histórico corresponde al emisor AST `native.yx`. Para
+  `x64.yx` falta bajar el frontend a IR en Yerux y probar las fuentes del
+  compilador con ese pipeline.
+- **Runtime y destino.** El emisor IR x86-64 ya reutiliza memoria y maneja
+  desbordamientos de pila. Hay que verificar esas capacidades, la ABI y las
+  syscalls de archivos, E/S, temporales y procesos con las etapas reales.
   AArch64 propio no tiene una ruta equivalente de bootstrap. Para código Yerux puro
   se requiere un ejecutable sin loader de libc ni enlazador externo; FFI y PE
   requieren decisiones y matrices de pruebas separadas.
 - **Driver y distribución.** La ejecución habitual y la CLI oficial aún son Rust.
-  Faltan integrar o portar comandos de usuario (incluidos `test`, `fmt --check`,
-  proyectos con lockfile y diagnóstico con posiciones) y verificar los de tooling
-  como `lsp`, `doctor` y la compatibilidad de `obj` donde se ofrezca. La instalación depende de la distribución de un solo binario y todavía advierte que el backend por defecto
-  necesita cc. El binario Rust puede usar su propio backend cuando falta cc.
+  El gestor de proyectos y tests ya tiene una ruta experimental con el driver
+  instalado. Falta llevar esa ruta al ejecutable oficial, completar la cobertura
+  de diagnósticos y verificar los contratos de `lsp`, `doctor` y `obj`.
+  El instalador todavía distribuye el compilador principal Rust, que usa
+  cc para su backend C y recurre al nativo cuando cc no está disponible.
 
 ## Secuencia y estimación
 

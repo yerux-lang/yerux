@@ -14,7 +14,7 @@ simples y lee su nombre, pero no construye el grafo de dependencias ni aplica
 | LSP | `src/lsp.rs` y `src/lsp/ide.rs` están en Rust. La prueba de integración `tests/lsp.rs` contiene 27 tests (`rg -c '^#\[test\]' tests/lsp.rs`). `YERUX=target/release/yerux bash tests/lsp_real.sh`: 69 programas, 1655 ítems, 1065 renombres aplicados y vueltos a comprobar, 0 fallos (459 s) |
 | Formatter | `selfhost/fmt.yx` ya implementa un formateador. [SELFHOST.md](../SELFHOST.md#formatter-port-progress) registra 308/308 coincidencias e idempotencia en un corpus histórico de archivos que Rust reformateaba. Sondeo actual sobre `tests/fmt/ugly.yx`: 1/1 coincidencia byte a byte e idempotencia |
 | Paquetes | `YERUX=target/release/yerux bash tests/packages.sh`: exit 0, grafo, lock e imports correctos. El gestor oficial resuelve dependencias transitivas por ruta y Git con SemVer y fija revisiones en `yerux.lock`. Usa Git externo y no tiene registro remoto. |
-| Documentación | `YERUX=target/release/yerux DOCTEST_FILTER=16-tools bash tests/doctests.sh`: 1 aprobado, 0 fallos, 0 ignorados. El script cubre `docs/book/`, GUIDE y STDLIB, con el backend nativo de Rust por defecto. `docs/CLI.md` se genera desde una tabla Rust con `scripts/gen_cli_doc.py`. |
+| Documentación | `YERUX=target/release/yerux DOCTEST_FILTER=16-tools bash tests/doctests.sh`: 1 aprobado, 0 fallos, 0 ignorados. El script cubre `docs/book/`, GUIDE y STDLIB, con el backend nativo de Rust por defecto. `docs/CLI.md` se generaba desde una tabla Rust con `scripts/gen_cli_doc.py`. |
 
 El formatter se probó compilando `selfhost/fmt.yx` mediante
 `target/release/yerux build selfhost/fmt.yx --native -o "$tmp/fmt"`.
@@ -54,10 +54,14 @@ retroceso y actualización. La prueba puntual compara locks byte a byte
 con Rust y verifica pins desde caché sin acceso al origen. `build`,
 `check`, `run` y `test` de selfhost usan este grafo, preservan el ámbito de
 imports por paquete y publican el lock con una operación atómica en
-modo normal. `new`, `add`, `lock` y `update` usan el gestor en Yerux para
-los manifiestos que admite. Queda portar `remove` y medir la compatibilidad
-con proyectos 1.x más allá de los fixtures puntuales.
+modo normal. `new`, `add`, `remove`, `lock` y `update` usan el gestor en Yerux para
+los manifiestos que admite. Queda medir la compatibilidad con proyectos 1.x
+más allá de los fixtures puntuales.
 [Herramienta y alcance](../SELFHOST.md#experimental-package-metadata-tool).
+
+El manual de CLI y la tabla del libro se generan con Python desde
+`src/cli_commands.tsv`, también leído por la ayuda de Rust. Queda consumir
+esa tabla desde la futura ayuda en Yerux.
 
 ## Brechas y contratos que hay que conservar
 

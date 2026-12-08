@@ -1161,7 +1161,7 @@ fn run_package_command(cli: view List<String>) -> Int {
 fn usage() {
   print("usage: yerux-self [build|check|c] [FILE.yx|PROJECT_DIR|yerux.toml] [-o OUTPUT] [--debug|--release] [--no-opt] [--runtime DIRECTORY] [--locked] [--emit-ast] [--keep-c] | --stage2 [--sources DIR] [-o DIR]")
   test_usage()
-  print("usage: yerux-self new|add|lock|update [--help]")
+  print("usage: yerux-self new|add|remove|lock|update [--help]")
 }
 
 // Rebuild every compiler stage (and this driver) from `sources` with the stages installed next to this
@@ -1210,7 +1210,7 @@ fn build_stage2(stages: view String, runtime: view String, sources: view String,
 fn main() {
   let cli = env.args()
   if cli.len() > 1 && cli.at(1) == "test" { env.exit(run_tests(cli)); return }
-  if cli.len() > 1 && (cli.at(1) == "new" || cli.at(1) == "add" || cli.at(1) == "lock" || cli.at(1) == "update") {
+  if cli.len() > 1 && (cli.at(1) == "new" || cli.at(1) == "add" || cli.at(1) == "remove" || cli.at(1) == "lock" || cli.at(1) == "update") {
     env.exit(run_package_command(cli))
     return
   }

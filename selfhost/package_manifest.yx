@@ -72,8 +72,13 @@ pub fn quoted(text: view String) -> String {
   return "\"{escaped}\""
 }
 
-pub fn edit_dependency(input: view String, name: view String, value: view String) -> String {
-  let assignment = "{name} = {value}"
+pub fn edit_dependency(input: view String, name: view String, value: view Option<String>) -> Result<String, String> {
+  let remove = value.is_none()
+  var assignment = String.new()
+  match value {
+    Some(text) => { assignment = "{name} = {text}" }
+    None => {}
+  }
   var newline = String.from("\n")
   if input.contains("\r\n") { newline = String.from("\r\n") }
   var dependencies = false
@@ -84,21 +89,28 @@ pub fn edit_dependency(input: view String, name: view String, value: view String
     if row == "[dependencies]" { dependencies = true }
     else if dependencies {
       if row == "[package]" {
-        return "{input.slice(0, offset)}{assignment}{newline}{input.slice(offset, input.len())}"
+        if remove { break }
+        return Ok("{input.slice(0, offset)}{assignment}{newline}{input.slice(offset, input.len())}")
       }
-      if row_name(row) == name {
+      if row_name(row) == name && row.len() > 0 {
+        if remove {
+          var next = offset + line.len()
+          if next < input.len() { next = next + 1 }
+          return Ok("{input.slice(0, offset)}{input.slice(next, input.len())}")
+        }
         let indent = clean.len() - clean.trim_start().len()
         let end = offset + clean.trim_end().len()
-        return "{input.slice(0, offset + indent)}{assignment}{input.slice(end, input.len())}"
+        return Ok("{input.slice(0, offset + indent)}{assignment}{input.slice(end, input.len())}")
       }
     }
     offset = offset + line.len() + 1
   }
+  if remove { return Err("{name} is not a dependency") }
   var edited = String.from(input)
   if !input.ends_with("\n") { edited.push_str(newline) }
   if !dependencies { edited.push_str("{newline}[dependencies]{newline}") }
   edited.push_str("{assignment}{newline}")
-  return edited
+  return Ok(move edited)
 }
 
 pub fn safe_path(text: view String) -> Bool {

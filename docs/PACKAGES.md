@@ -119,8 +119,8 @@ grafo para resolver imports y aceptan `--locked`.
 
 `yerux --selfhost new DIRECTORIO` crea el proyecto inicial y protege los
 archivos existentes. `yerux --selfhost add` admite las opciones de ruta y
-Git descritas arriba. Conserva los comentarios y resuelve el manifiesto
-editado antes de publicarlo. Desde la raíz del proyecto, `yerux --selfhost
+Git descritas arriba. `yerux --selfhost remove NOMBRE` quita una dependencia
+directa y conserva los paquetes que siguen siendo necesarios por otras
+dependencias. Ambos comandos resuelven el manifiesto antes de publicarlo. Desde la raíz del proyecto, `yerux --selfhost
 lock` conserva los pins compatibles, `lock --locked` verifica el lock y
-`update` equivale a `lock --update`. La edición con `remove` sigue en el
-gestor Rust.
+`update` equivale a `lock --update`.
