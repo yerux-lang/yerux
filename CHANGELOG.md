@@ -4,6 +4,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Fixed: `swap` on a `List<Bool>` spoiled neighbouring elements with `--native`.
 - `selfhost/lower.yx` (experimental) lowers programs over `Int`, `Bool`, `Text`, `String`, `List`, structs and enums (`Option` and `Result` included), with `match` and its patterns, from the self-hosted
   front end to the backend IR, identical to `yerux ir --full --no-opt` (`tests/lower_ir.sh`).
 - `selfhost/x64.yx` (experimental) generates faster code: values that die in an instruction hand their register to

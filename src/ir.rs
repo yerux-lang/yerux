@@ -2205,10 +2205,11 @@ impl<'a> L<'a> {
                     self.emit(Inst::Copy(a, b, n));
                     self.emit(Inst::Copy(b, t, n));
                 } else {
-                    let x = self.load(a, 0);
-                    let y = self.load(b, 0);
-                    self.emit(Inst::Store(a, 0, y));
-                    self.emit(Inst::Store(b, 0, x));
+                    // a `Bool` element is one byte: a word access would spoil its neighbours
+                    let x = self.load_elem(a, et);
+                    let y = self.load_elem(b, et);
+                    self.put_elem(a, y, et);
+                    self.put_elem(b, x, et);
                 }
                 Ok(self.v())
             }

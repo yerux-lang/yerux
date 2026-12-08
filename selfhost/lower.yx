@@ -1094,8 +1094,6 @@ fn list_method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     return register(l)
   }
   if name == "swap" {
-    // the Rust lowering moves whole words, which spoils the neighbours of a packed Bool (friction 301)
-    if held == "Bool" { unsupported("`swap` of a List<Bool>") }
     let a = element_address(l, list, given.at(0), held)
     let b = element_address(l, list, given.at(1), held)
     if !is_scalar(held) {
@@ -1103,6 +1101,11 @@ fn list_method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
       let count = words(l, held)
       copy_words(l, a, b, count)
       copy_words(l, b, aside, count)
+    } else if held == "Bool" {
+      let x = load_byte(l, a, 0)
+      let y = load_byte(l, b, 0)
+      emit(l, instruction(ir.Kind.Store8, -1, a, y, 0))
+      emit(l, instruction(ir.Kind.Store8, -1, b, x, 0))
     } else {
       let x = load(l, a, 0)
       let y = load(l, b, 0)
