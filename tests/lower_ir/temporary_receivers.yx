@@ -1,0 +1,39 @@
+// methods on temporary receivers, `panic` with a temporary message and, with workers, replacing an owned element
+struct B { s: String }
+struct P { x: Int, y: Int }
+
+fn make() -> Option<B> { return Some(B { s: String.from("a") }) }
+fn point() -> Option<P> { return Some(P { x: 1, y: 2 }) }
+
+fn check(n: Int) {
+    if n > 9 { panic("bad {n}") }
+}
+
+fn replace(items: mut List<String>, shared: view Shared<Atomic<Int>>) {
+    items.set(0, String.from("z"))
+    shared.add(1)
+}
+
+fn main() {
+    let a = make().unwrap()
+    print(a.s)
+    let p = point().unwrap()
+    print(p.x + p.y)
+    let held = point()
+    let q = held.unwrap()
+    print(q.y)
+    check(1)
+    let count = Shared.new(Atomic.new(0))
+    var items = List<String>.new()
+    items.push(String.from("a"))
+    scope {
+        let c = count.clone()
+        let h = spawn move || { c.add(1) }
+        match h.join() {
+            Ok(v) => { print("done") }
+            Err(e) => { print("{e}") }
+        }
+    }
+    replace(items, count)
+    print(items.at(0))
+}

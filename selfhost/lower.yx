@@ -505,6 +505,8 @@ fn fresh(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
         (name == "new" || name == "from_runtime_word")
     }
     let nodes = method_nodes(l, tree, node, target)
+    // a temporary receiver gets a variable around the call, so the whole thing is a block too
+    if l.signatures.at(target).receiver && !is_stored(l, tree, ast.child(tree, node, 0)) { return false }
     // A call with hidden borrowed temporaries is a block expression. The surrounding binding copies its result.
     return !lends_temporaries(l, tree, nodes, target) && !guards(l, tree, nodes, l.signatures.at(target).lent)
   }
@@ -1692,6 +1694,10 @@ fn method_target(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int 
   let owner = method_owner(l, tree, node)
   let name = method_name(tree, node)
   if built_in_equality(l, tree, node) { return -1 }
+  if worker_set(l, tree, node) {
+    let instance = worker_set_instance(l, tree, node)
+    return named_target(l, instance.name)
+  }
   if locked_call(l, tree, node) {
     let instance = locked_instance(l, tree, node)
     return named_target(l, instance.name)
@@ -1752,10 +1758,29 @@ fn locked_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> In
   return Instance { node: template.node, name: move name, owner: String.new(), sub: move sub }
 }
 
+// With workers, replacing an element that owns memory goes through a function of the prelude, which owns the new
+// value before a bad index can panic.
+fn worker_set(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
+  if !l.recover || l.in_library || tree.at(node).tag != "Method" || ast.name_at(tree, node, 1) != "set" { return false }
+  if children(tree, ast.child(tree, node, 2)) != 2 { return false }
+  let ty = receiver_type(l, ast.child(tree, node, 0))
+  return is_list(ty) && owns(l, element(ty))
+}
+
+fn worker_set_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Instance {
+  let index = template_index(l, "__worker_list_set")
+  if index < 0 { unsupported("replacing an element in a program with workers without the thread prelude") }
+  let template = l.templates.at(index)
+  var sub = type_terms.with_names(template.generics)
+  sub.values.set(0, element(receiver_type(l, ast.child(tree, node, 0))))
+  let name = instantiation_label(l, template.name, sub)
+  return Instance { node: template.node, name: move name, owner: String.new(), sub: move sub }
+}
+
 fn method_nodes(l: view Lower, tree: view List<ast.AstNode>, node: Int, target: Int) -> List<Int> {
   var receiver = -1
   // `x.min(y)` calls the library's function of two numbers
-  if l.signatures.at(target).receiver || locked_call(l, tree, node) ||
+  if l.signatures.at(target).receiver || locked_call(l, tree, node) || worker_set(l, tree, node) ||
     numeric_library_method(method_owner(l, tree, node), method_name(tree, node)) != "" {
     receiver = ast.child(tree, node, 0)
   }
@@ -1786,6 +1811,11 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     }
     if name == "assert_eq" && children(tree, arguments) == 2 { return asserted_equal(l, tree, arguments + 1) }
     if name == "assert" && children(tree, arguments) == 1 { return asserted(l, tree, ast.child(tree, arguments, 0)) }
+    if name == "panic" && panics_with_temporary(l, tree, node) {
+      // the library's function takes the String, so that it is released as the stack unwinds
+      let owned = named_target(l, "std__panic_owned")
+      return direct_call(l, tree, call_nodes(tree, arguments, -1), owned)
+    }
     if name == "panic" && children(tree, arguments) == 1 { return stop_with(l, tree, ast.child(tree, arguments, 0)) }
     let owned_print = name == "std__print_owned"
     if (name != "print" && !owned_print) || children(tree, arguments) != 1 { unsupported("a call to {name}") }
@@ -2024,6 +2054,12 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
   let mark = l.owned.len()
   var early = List<EarlyArgument>.new()
   hoist(l, tree, nodes, lent, early, receiver)
+  // a method that consumes a temporary receiver takes it from a variable of the call's own
+  if consumes && nodes.len() > 0 && early.at(0).value < 0 && !is_stored(l, tree, nodes.at(0)) &&
+    owns(l, expression_type(l, nodes.at(0))) {
+    let held = guard_value(l, tree, nodes.at(0))
+    early.set(0, held)
+    }
   // by argument, the index of a borrowed element already evaluated
   var guarded_indexes = List<Int>.new()
   for k in 0..nodes.len() { guarded_indexes.push(-1) }
@@ -2218,6 +2254,14 @@ fn hoist(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, lent
     let flag = track(l, -1, home, ty)
     early.set(k, EarlyArgument { value: home, flag: -1 })
   }
+}
+
+fn panics_with_temporary(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
+  let arguments = ast.child(tree, node, 1)
+  if children(tree, arguments) != 1 { return false }
+  let argument = ast.child(tree, arguments, 0)
+  if tree.at(argument).tag == "Text" { return false }
+  return expression_type(l, argument) == "String" && !is_stored(l, tree, argument)
 }
 
 // is the node `print` of a String nobody holds?
@@ -2615,6 +2659,10 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
       let b = expression(l, tree, argument)
       return wrap(l, op, a, b, ty)
     }
+  }
+  if worker_set(l, tree, node) {
+    let target = method_target(l, tree, node)
+    return direct_call(l, tree, method_nodes(l, tree, node, target), target)
   }
   if is_list(ty) { return list_method(l, tree, node) }
   if is_array(ty) && name == "len" && count == 0 {
@@ -6135,6 +6183,13 @@ fn discover_method(l: view Lower, tree: view List<ast.AstNode>, node: Int, pendi
   let owner = method_owner(l, tree, node)
   let name = method_name(tree, node)
   if built_in_equality(l, tree, node) { return }
+  if worker_set(l, tree, node) {
+    let instance = worker_set_instance(l, tree, node)
+    if seen.contains(instance.name) { return }
+    seen.push(String.from(instance.name))
+    pending.push(move instance)
+    return
+  }
   if locked_call(l, tree, node) {
     let instance = locked_instance(l, tree, node)
     if seen.contains(instance.name) { return }
@@ -6234,6 +6289,7 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
     let wanted = format_instance(l, tree, node)
   }
   if name == "print" && prints_temporary(l, tree, node) { request_library("std__print_owned", pending, seen) }
+  if name == "panic" && panics_with_temporary(l, tree, node) { request_function(l, "std__panic_owned", pending, seen) }
   let math = library_math(l, tree, node, name)
   if math != name { request_function(l, math, pending, seen) }
   let index = template_index(l, name)
