@@ -1,0 +1,18 @@
+struct Cell<T> {
+  value: T
+}
+
+struct Pair<A, B> {
+  first: A,
+  second: B,
+}
+
+fn size(pair: view Pair<Cell<Int>, String>) -> Int {
+  return pair.first.value + pair.second.len()
+}
+
+fn main() {
+  let cell = Cell<Int> { value: 5 }
+  let pair = Pair<Cell<Int>, String> { first: cell, second: String.from("hello") }
+  print(size(pair))
+}

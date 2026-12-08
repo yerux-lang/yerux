@@ -1,0 +1,23 @@
+struct Cell<T> { value: T }
+
+impl<T: Copy> Cell<T> {
+  fn new(value: T) -> Cell<T> { return Cell<T> { value: value } }
+  fn get(view self) -> T { return self.value }
+  fn set(mut self, value: T) { self.value = value }
+}
+
+impl Cell<String> {
+  fn bytes(view self) -> Int { return self.value.len() }
+  fn take(self) -> Int { return self.value.len() }
+}
+
+fn main() {
+  var a = Cell<Int>.new(5)
+  a.set(9)
+  print(a.get())
+  let b = Cell<Bool>.new(true)
+  print(b.get())
+  let owned = Cell<String> { value: String.from("hello") }
+  print(owned.bytes())
+  print(owned.take())
+}
