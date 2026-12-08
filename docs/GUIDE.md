@@ -1221,7 +1221,7 @@ yerux --version                      # yerux 1.1.0
 yerux doctor                         # C compiler, wine, both backends: what this installation can do
 yerux check file.yx                  # type-check only
 yerux c file.yx                      # emit C code to stdout
-yerux ir file.yx                     # print the optimised IR
+yerux ir file.yx                     # print the optimised IR (--full: with literals, externs, locations)
 yerux build file.yx -o out           # compile to a binary (C backend)
 yerux build file.yx --native -o out  # native backend (no C compiler needed)
 yerux build file.yx --target windows # Windows .exe | --target aarch64: ARM64 ELF (native backend)

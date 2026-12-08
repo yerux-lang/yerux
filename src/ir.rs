@@ -4284,12 +4284,57 @@ fn fmt_inst(i: &Inst) -> String {
 }
 
 pub fn dump(p: &IrProgram) -> String {
+    dump_program(p, false)
+}
+
+/// Everything a code generator needs besides the debug information: `dump` plus the program tables, the extern
+/// calls, the location markers and the declared ranges (`yerux ir --full`, read by `selfhost/ir.yx`).
+pub fn dump_full(p: &IrProgram) -> String {
+    dump_program(p, true)
+}
+
+fn dump_program(p: &IrProgram, full: bool) -> String {
     let mut s = String::new();
+    if full {
+        s += &format!("program main=f{}\n", p.main);
+        for (i, file) in p.files.iter().enumerate() {
+            s += &format!("file {} {}\n", i, file);
+        }
+        for (i, (file, line, col)) in p.locs.iter().enumerate() {
+            s += &format!("loc {} {} {} {}\n", i, file, line, col);
+        }
+        for (i, text) in p.texts.iter().enumerate() {
+            let hex: String = text.iter().map(|b| format!("{:02x}", b)).collect();
+            s += &format!("text {} [{}]\n", i, hex);
+        }
+        for (i, table) in p.vtables.iter().enumerate() {
+            let slots: String = table.iter().map(|f| format!(" f{}", f)).collect();
+            s += &format!("vtable {}{}\n", i, slots);
+        }
+        for (i, name) in p.externs.iter().enumerate() {
+            s += &format!("extern {} {}\n", i, name);
+        }
+        for name in &p.links {
+            s += &format!("link {}\n", name);
+        }
+    }
     for (fi, f) in p.funcs.iter().enumerate() {
         s += &format!(
             "fn f{} {}({} params, {} vregs)\n",
             fi, f.name, f.nparams, f.nvregs
         );
+        if full && f.lib {
+            s += "  lib\n";
+        }
+        if full && f.vranges.iter().any(Option::is_some) {
+            let ranges: String = f
+                .vranges
+                .iter()
+                .enumerate()
+                .filter_map(|(v, r)| r.map(|(lo, hi)| format!(" v{}={}..{}", v, lo, hi)))
+                .collect();
+            s += &format!("  ranges:{}\n", ranges);
+        }
         if !f.slots.is_empty() {
             let sl: Vec<String> = f
                 .slots
@@ -4301,8 +4346,24 @@ pub fn dump(p: &IrProgram) -> String {
         }
         for (i, b) in f.blocks.iter().enumerate() {
             s += &format!("  b{}:\n", i);
-            for ins in b.insts.iter().filter(|i| !matches!(i, Inst::Loc(_))) {
-                s += &format!("    {}\n", fmt_inst(ins));
+            for ins in &b.insts {
+                match ins {
+                    Inst::Loc(_) if !full => {}
+                    Inst::ExternCall(d, f, args, floats, ret_float) if full => {
+                        let a: Vec<String> = args.iter().map(|x| format!("v{}", x)).collect();
+                        let dst = d.map(|d| format!("v{} = ", d)).unwrap_or_default();
+                        let bits: String = floats.iter().map(|&x| if x { '1' } else { '0' }).collect();
+                        s += &format!(
+                            "    {}call_extern e{}({}) floats=[{}] ret={}\n",
+                            dst,
+                            f,
+                            a.join(", "),
+                            bits,
+                            *ret_float as u8
+                        );
+                    }
+                    _ => s += &format!("    {}\n", fmt_inst(ins)),
+                }
             }
             s += &format!("    {:?}\n", b.term);
         }

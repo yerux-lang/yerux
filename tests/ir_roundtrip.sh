@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The IR model in Yerux (selfhost/ir.yx) against the Rust one (plan 2.0, B1): for each program, `yerux ir` with and
-# without the optimizer is read and printed again by selfhost/ir.yx and must come out identical. This checks that
+# The IR model in Yerux (selfhost/ir.yx) against the Rust one (plan 2.0, B1 and B2): for each program, `yerux ir`
+# with and without the optimizer and `--full` is read and printed again by selfhost/ir.yx and must come out identical. This checks that
 # the model and its textual form cover what the Rust backend emits; it says nothing about a lowering in Yerux.
 #
 #   tests/ir_roundtrip.sh [PROGRAM.yx ...]      default: a fixed set that uses most instructions
@@ -15,8 +15,9 @@ trap 'rm -rf "$tmp"' EXIT
 programs=("$@")
 if [ ${#programs[@]} = 0 ]; then
   programs=(tests/selfhost/native/*.yx)
-  # floats, dyn traits, closures, threads, atomics and raw bytes
-  for pattern in 'Float' 'dyn ' 'std\.thread' 'std\.sync' 'std\.atomic' 'impl Drop' 'UInt8' 'extern '; do
+  # extern calls; then floats, dyn traits, closures, threads, atomics, ranges and raw bytes
+  programs+=(tests/ffi_basic.yx tests/ffi_text_contract.yx)
+  for pattern in 'Float' 'dyn ' 'std\.thread' 'std\.sync' 'std\.atomic' 'impl Drop' 'UInt8' 'Int<'; do
     mapfile -t found < <(grep -lE "$pattern" tests/*.yx | sort)
     programs+=("${found[@]:0:2}")
   done
@@ -26,14 +27,14 @@ fi
 ok=0 failed=0
 for program in "${programs[@]}"; do
   if [ ! -f "$program" ]; then echo "ir_roundtrip: no such program: $program" >&2; exit 2; fi
-  for flag in "" --no-opt; do
+  for flags in "" --no-opt --full "--full --no-opt"; do
     # programs that must not compile have no IR
-    "$Y" ir "$program" $flag >"$tmp/rust.ir" 2>/dev/null || continue
+    "$Y" ir "$program" $flags >"$tmp/rust.ir" 2>/dev/null || continue
     if "$tmp/ir" "$tmp/rust.ir" >"$tmp/yx.ir" 2>"$tmp/err" && cmp -s "$tmp/rust.ir" "$tmp/yx.ir"; then
       ok=$((ok + 1))
     else
       failed=$((failed + 1))
-      echo "FAIL $program $flag: $(head -1 "$tmp/err")"
+      echo "FAIL $program $flags: $(head -1 "$tmp/err")"
       diff "$tmp/rust.ir" "$tmp/yx.ir" | head -4 || true
     fi
   done
