@@ -5,6 +5,11 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 ## Unreleased
 
 - Selfhost project builds, checks, and runs resolve path and Git dependencies and accept `--locked`.
+- Self-host now rejects a missing `Ordered` bound, a non-scalar `comptime` result, `.at` on a call result, taking
+  apart an owned payload of a temporary in `match`, and a `move` that frees what another argument borrows.
+- Self-host errors show the notes and help lines of the Rust compiler and underline the whole expression.
+- Self-host: a panic inside an imported module (`std` included) names its file and line like the Rust compiler.
+- The experimental Yerux package tool reads simple dependency-free manifests and renders or validates format-1 locks.
 
 - The experimental Yerux package tool resolves path and Git dependency graphs with SemVer requirements and renders or validates format-1 locks.
 
@@ -17,9 +22,6 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - On Linux, `yerux --selfhost test` discovers, filters and runs unit tests with the selfhost C backend.
 
 - Linux release archives and installers ship the native Yerux formatter for `fmt --selfhost` and `lsp --selfhost`.
-
-- Self-host errors show the notes and help lines of the Rust compiler and underline the whole expression.
-- Self-host: a panic inside an imported module (`std` included) names its file and line like the Rust compiler.
 - Experimental `yerux lsp --selfhost` shares the formatter with `yerux fmt --selfhost` and refuses edits that change program tokens.
 - `yerux ir --full` prints the whole IR program (literals, vtables, externs, source locations, ranges), and
   `selfhost/ir.yx` reads it back.

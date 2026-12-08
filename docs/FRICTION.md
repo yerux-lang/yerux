@@ -781,13 +781,13 @@ compiles and prints something else. The Rust `yerux fmt` leaves the line alone. 
 before interpolating it. Found while writing `selfhost/ir.yx`. The CLI and LSP wrappers now reject the changed
 output. Running the standalone formatter directly still reproduces the bug.
 
-### 296. Open: self-host diagnostics still differ from the Rust compiler on many error programs
+### 296. Open: self-host diagnostics still differ from the Rust compiler on some error programs
 
-Checker errors now carry notes and help lines, and underline whole expressions (H3, first slice): the light parity
-set went from 72 to 132 identical programs. Still different: declaration-level errors have no position (types in
-signatures and fields, `impl` blocks, consts, private items), some point at a neighbouring node, the
-lock-wait chain notes and the tuple / closure / type-parameter notes are missing, and the later errors of some
-programs are not reported.
+Checker errors carry notes and help lines, underline whole expressions and point at declarations, written types
+and statements: the light parity set went from 72 to 159 identical programs (of 438). Still different: errors of
+the resolver (private or missing module items) and of `impl` blocks have no position, unary operators are not
+underlined, the lock-wait chain, `Text` method, closure and type-parameter notes are missing, and the later errors
+of some programs are not reported.
 
 ### 297. Open: the self-host rejects calling a function that shares its name with a local variable
 
