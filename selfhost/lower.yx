@@ -1735,6 +1735,10 @@ fn find_piece(l: mut Lower, from: Int) -> Int {
 fn push_slice(l: mut Lower, dst: Int, src: Int, from: Int, to: Int) {
   let address = load(l, src, 0)
   let size = load(l, src, 8)
+  append_slice(l, dst, address, size, from, to)
+}
+
+fn append_slice(l: mut Lower, dst: Int, address: Int, size: Int, from: Int, to: Int) {
   let limit = with_constant(l, "Add", size, 1)
   emit(l, instruction(ir.Kind.Check, -1, to, limit, 0))
   let end = with_constant(l, "Add", to, 1)
@@ -2236,6 +2240,9 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     append(l, offset_by(l, at.base, at.offset), start, length)
     return register(l)
   }
+  if name == "push_slice" && count == 3 {
+    return string_push_slice(l, tree, receiver, arguments)
+  }
   if count != 1 { unsupported("the String method {name}") }
   if name == "push_str" || name == "eq" {
     let before = text_before(l, tree, argument)
@@ -2271,6 +2278,30 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   if name == "char_at" || name == "char_size" { return read_character(l, name, whole, x) }
   return string_byte(l, whole, x)
+}
+
+fn string_push_slice(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int, arguments: Int) -> Int {
+  let source = ast.child(tree, arguments, 0)
+  let mark = l.owned.len()
+  var temporary = -1
+  if tree.at(source).tag != "Text" && expression_type(l, source) == "String" && !is_stored(l, tree, source) {
+    temporary = keep_value(l, tree, source)
+    let flag = track(l, -1, temporary, "String")
+  }
+  let from = expression(l, tree, ast.child(tree, arguments, 1))
+  let to = expression(l, tree, ast.child(tree, arguments, 2))
+  if temporary >= 0 {
+    let at = held_place(l, tree, receiver)
+    push_slice(l, offset_by(l, at.base, at.offset), temporary, from, to)
+  } else {
+    let before = text_before(l, tree, source)
+    let at = held_place(l, tree, receiver)
+    let whole = offset_by(l, at.base, at.offset)
+    let text = bytes_of(l, tree, source, before)
+    append_slice(l, whole, text.start, text.length, from, to)
+  }
+  leave(l, mark)
+  return -1
 }
 
 fn scalar_character(l: mut Lower, method: view String, value: Int) -> Int {
