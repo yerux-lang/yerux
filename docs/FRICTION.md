@@ -882,3 +882,10 @@ C`). The self-hosted checker accepts it and leaves the type unknown, which later
 In `(n + 1023).to_uint64() * 5u64` the Rust compiler places the method and the product where the receiver starts, and
 the self-hosted parser one column before, at the parenthesis. Only a checked operation's position shows it.
 `lower.yx` corrects for it when it takes a position; the parser still differs.
+
+### 309. Open: the linked tree has no ordered table of source files
+
+`yerux ir` numbers the files of a program in the order the imports are discovered. The tree `yerux-self build
+--emit-ast` writes only tags nodes with their module, so `lower.yx` numbers them as they first appear: the IR of the
+self-hosted lexer is the Rust one function for function and position for position, but its `file` lines are in another
+order and a byte comparison fails. `selfhost/resolve.yx` would have to write the table (it is part of the bootstrap).

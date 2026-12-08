@@ -1,0 +1,20 @@
+// a loop over a list nobody else holds takes its elements
+fn nums() -> List<Int> {
+  var l = List<Int>.new()
+  l.push(1)
+  return l
+}
+
+fn main() {
+  let s = String.from("a b")
+  for row in s.split(" ") {
+    if row == "b" {
+      continue
+    }
+    print(row)
+  }
+  for n in nums() {
+    print(n)
+    break
+  }
+}

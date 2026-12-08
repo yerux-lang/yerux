@@ -88,6 +88,8 @@ struct Lower {
   // the first node of the library's declarations, and whether the function being lowered is one of them
   library: Int,
   in_library: Bool,
+  // the declarations `yerux-self` appended to the program from its prelude files
+  appended: List<Int>,
   // the closures and thunks, their first function number, how many closures were seen, the function being walked
   lifted: List<Lifted>,
   lifted_first: Int,
@@ -1429,7 +1431,10 @@ fn call_nodes(tree: view List<ast.AstNode>, arguments: Int, receiver: Int) -> Li
 
 fn method_nodes(l: view Lower, tree: view List<ast.AstNode>, node: Int, target: Int) -> List<Int> {
   var receiver = -1
-  if l.signatures.at(target).receiver { receiver = ast.child(tree, node, 0) }
+  // `x.min(y)` calls the library's function of two numbers
+  if l.signatures.at(target).receiver || numeric_library_method(method_owner(l, tree, node), method_name(tree, node)) != "" {
+    receiver = ast.child(tree, node, 0)
+  }
   return call_nodes(tree, method_arguments(tree, node), receiver)
 }
 
@@ -1760,20 +1765,6 @@ fn prints_temporary(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> B
 fn library_signature(name: view String) -> Signature {
   var lent = List<Bool>.new()
   var result = String.from("String")
-  if name == "m__min_i64" || name == "m__max_i64" {
-    lent.push(false)
-    lent.push(false)
-    return Signature {
-      name: String.from(name),
-      result: String.from("Int"),
-      lent: move lent,
-      receiver: true,
-      consumes_receiver: false,
-      lib: true,
-      sub: type_terms.empty(),
-      takes: List<String>.new(),
-    }
-  }
   if name == "std__print_owned" { result.clear() }
   if !name.starts_with("Show__") { lent.push(false) }
   if name != "std__print_owned" {
@@ -1803,7 +1794,6 @@ fn library_function(l: mut Lower, index: Int) -> ir.Function {
   var parameters = 3
   if name == "std__print_owned" { parameters = 1 }
   if name.starts_with("Show__") { parameters = 2 }
-  if name == "m__min_i64" || name == "m__max_i64" { parameters = 2 }
   l.registers = parameters
   l.current = block(l)
   if name == "std__print_owned" {
@@ -1814,10 +1804,6 @@ fn library_function(l: mut Lower, index: Int) -> ir.Function {
     let unused = register(l)
     leave(l, 0)
     terminate(l, ir.Term.Return(-1))
-  } else if name == "m__min_i64" {
-    select_int(l, "Lt")
-  } else if name == "m__max_i64" {
-    select_int(l, "Gt")
   } else if name.starts_with("Show__") {
     show_value(l, name)
   } else {
@@ -1948,23 +1934,6 @@ fn library_panic(l: mut Lower, hex: view String) {
   let unused = register(l)
   terminate(l, ir.Term.Unreachable)
   l.current = block(l)
-}
-
-fn select_int(l: mut Lower, comparison: view String) {
-  let better = binary(l, comparison, 1, 0)
-  let right = block(l)
-  let left = block(l)
-  let end = block(l)
-  terminate(l, ir.Term.Branch(better, right, left))
-  l.current = right
-  terminate(l, ir.Term.Return(1))
-  l.current = block(l)
-  jump(l, end)
-  l.current = left
-  end_when(l, end)
-  terminate(l, ir.Term.Return(0))
-  l.current = block(l)
-  terminate(l, ir.Term.Unreachable)
 }
 
 fn register_copy(l: mut Lower, value: Int) -> Int {
@@ -2385,6 +2354,20 @@ fn push_byte(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int, x: Int) 
   return register(l)
 }
 
+// take the last element out: its value, or a copy of it in a slot of its own
+fn pop_element(l: mut Lower, list: Int, held: view String) -> Int {
+  let size = element_bytes(l, held)
+  let length = load_header(l, list, 8)
+  emit(l, instruction(ir.Kind.CheckNonEmpty, -1, length, -1, 0))
+  let shorter = with_constant(l, "SubU", length, 1)
+  store(l, list, 8, shorter)
+  let start = load_header(l, list, 0)
+  let last = element_at(l, start, shorter, size)
+  if !is_scalar(held) { return copy_temporary(l, last, held) }
+  if held == "Bool" { return load_byte(l, last, 0) }
+  return load(l, last, 0)
+}
+
 fn push_element(l: mut Lower, list: Int, value: Int, held: view String) {
   let size = element_bytes(l, held)
   var scale = 8
@@ -2451,17 +2434,7 @@ fn list_method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     push_element(l, list, given.at(0), held)
     return register(l)
   }
-  if name == "pop" {
-    let length = load_header(l, list, 8)
-    emit(l, instruction(ir.Kind.CheckNonEmpty, -1, length, -1, 0))
-    let shorter = with_constant(l, "SubU", length, 1)
-    store(l, list, 8, shorter)
-    let start = load_header(l, list, 0)
-    let last = element_at(l, start, shorter, size)
-    if !is_scalar(held) { return copy_temporary(l, last, held) }
-    if held == "Bool" { return load_byte(l, last, 0) }
-    return load(l, last, 0)
-  }
+  if name == "pop" { return pop_element(l, list, held) }
   if name == "set" {
     return set_element(l, list, given.at(0), given.at(1), held)
   }
@@ -3470,13 +3443,74 @@ fn for_range(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   l.current = end
 }
 
+// the loop that goes on while `list` has elements
+fn while_elements(l: mut Lower, list: Int) -> Loop {
+  let head = block(l)
+  let inside = block(l)
+  let after = block(l)
+  jump(l, head)
+  l.current = head
+  let length = load_header(l, list, 8)
+  let more = with_constant(l, "Gt", length, 0)
+  terminate(l, ir.Term.Branch(more, inside, after))
+  l.current = inside
+  return Loop { brk: after, cont: head, mark: l.owned.len(), deferred: l.deferred.len() }
+}
+
+// `for x in make()` owns the list: its elements are turned around and then taken one by one, each `x` its own
+fn for_temporary(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
+  let source = ast.child(tree, node, 3)
+  let ty = expression_type(l, source)
+  let held = element(ty)
+  let saved = l.site
+  position(l, tree, source)
+  let loop_site = l.site
+  let outer = l.owned.len()
+  let list = keep_value(l, tree, source)
+  let list_flag = track(l, -1, list, ty)
+  let turned = zero_slot(l, 3)
+  let turned_flag = track(l, -1, turned, ty)
+  let first = while_elements(l, list)
+  let taken = pop_element(l, list, held)
+  push_element(l, turned, taken, held)
+  let unused = register(l)
+  jump(l, first.cont)
+  l.current = first.brk
+  let loop_blocks = while_elements(l, turned)
+  let head = loop_blocks.cont
+  let end = loop_blocks.brk
+  l.loops.push(move loop_blocks)
+  let mark = l.owned.len()
+  let x = pop_element(l, turned, held)
+  let id = binding(l, tree, node)
+  if owns(l, held) {
+    l.values.set(id, x)
+    let flag = track(l, id, x, held)
+  } else if is_scalar(held) { declare(l, id, x) } else { l.values.set(id, x) }
+  l.site = saved
+  statements(l, tree, ast.child(tree, node, 5), -1)
+  l.site = loop_site
+  leave(l, mark)
+  jump(l, head)
+  let done = l.loops.pop()
+  l.current = end
+  leave(l, outer)
+  l.site = saved
+}
+
 // `for x in list` counts to the length the list had, and each turn `x` is a copy of an element
 fn for_list(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   let source = ast.child(tree, node, 3)
   let plain_for = tree.at(ast.child(tree, node, 0)).tag == "_" && tree.at(ast.child(tree, node, 2)).tag == "false" &&
     tree.at(ast.child(tree, node, 4)).tag == "_"
-  if !plain_for || ast.name_at(tree, node, 1) == "_" || (tree.at(source).tag != "Var" && tree.at(source).tag != "Field") {
+  let temporary = tree.at(source).tag == "Call" || (tree.at(source).tag == "Method" && !is_element(l, tree, source))
+  if !plain_for || ast.name_at(tree, node, 1) == "_" ||
+    (tree.at(source).tag != "Var" && tree.at(source).tag != "Field" && !temporary) {
     unsupported("this `for` over a list")
+    }
+  if temporary {
+    for_temporary(l, tree, node)
+    return
   }
   let ty = expression_type(l, source)
   let held = element(ty)
@@ -3816,7 +3850,7 @@ fn signature_of(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: vi
     result = type_terms.substitute(type_name(tree, declared), sub)
     let size = words(l, result)
   }
-  return Signature { name: String.from(name), result: move result, lent: move lent, receiver: receiver, consumes_receiver: consumes_receiver, lib: node >= l.library, sub: move sub, takes: move takes }
+  return Signature { name: String.from(name), result: move result, lent: move lent, receiver: receiver, consumes_receiver: consumes_receiver, lib: from_library(l, node), sub: move sub, takes: move takes }
 }
 
 // ---------- function values ----------
@@ -4764,6 +4798,26 @@ fn format_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> St
   return "std__fmt_val__{ty}"
 }
 
+// a function of the library that is not a generic
+fn request_function(l: view Lower, name: view String, pending: mut List<Instance>, seen: mut List<String>) {
+  let k = template_index(l, name)
+  if k < 0 { unsupported("the library function {name}") }
+  if seen.contains(name) { return }
+  seen.push(String.from(name))
+  let node = l.templates.at(k).node
+  pending.push(Instance { node: node, name: String.from(name), owner: String.new(), sub: type_terms.empty() })
+}
+
+// `min(a, b)`, `max` and `abs` of numbers are functions of the library, unless the program has its own
+fn library_math(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: view String) -> String {
+  if (name != "min" && name != "max" && name != "abs") || l.bound.identities.at(node) >= 0 ||
+    named_target(l, name) >= 0 || template_index(l, name) >= 0 { return String.from(name) }
+  let ty = expression_type(l, ast.child(tree, ast.child(tree, node, 1), 0))
+  if ty == "Float" { return "m__{name}" }
+  if ty == "Int" || ty.starts_with("Int<") { return "m__{name}_i64" }
+  return String.from(name)
+}
+
 fn request_library(name: view String, pending: mut List<Instance>, seen: mut List<String>) {
   if seen.contains(name) { return }
   seen.push(String.from(name))
@@ -4772,6 +4826,8 @@ fn request_library(name: view String, pending: mut List<Instance>, seen: mut Lis
 
 fn function_target(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: view String) -> Int {
   if l.bound.identities.at(node) >= 0 { return -1 }
+  let math = library_math(l, tree, node, name)
+  if math != name { return named_target(l, math) }
   if name == "std__fmt_val" { return named_target(l, format_instance(l, tree, node)) }
   if name == "std__print_owned" { return -1 }
   let index = template_index(l, name)
@@ -4784,7 +4840,7 @@ fn request_method(l: view Lower, owner: view String, name: view String, trait_na
   let k = find_method(l, owner, name, trait_name)
   if k < 0 { return }
   let template = l.templates.at(k)
-  if template.generics.len() == 0 && template.node < l.library { return }
+  if template.generics.len() == 0 && !from_library(l, template.node) { return }
   let label = method_label(l, owner, name, template.trait_name)
   if seen.contains(label) { return }
   seen.push(String.from(label))
@@ -4797,7 +4853,7 @@ fn discover_method(l: view Lower, tree: view List<ast.AstNode>, node: Int, pendi
   let name = method_name(tree, node)
   if built_in_equality(l, tree, node) { return }
   let numeric = numeric_library_method(owner, name)
-  if numeric != "" { request_library(numeric, pending, seen) }
+  if numeric != "" { request_function(l, numeric, pending, seen) }
   let k = find_method(l, owner, name, "")
   if k >= 0 && l.templates.at(k).method_params.len() > 0 {
     let instance = generic_method_instance(l, tree, node, owner, k)
@@ -4847,6 +4903,8 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
   if !is_call || l.bound.identities.at(node) >= 0 { return }
   if name == "std__fmt_val" { request_library(format_instance(l, tree, node), pending, seen) }
   if name == "print" && prints_temporary(l, tree, node) { request_library("std__print_owned", pending, seen) }
+  let math = library_math(l, tree, node, name)
+  if math != name { request_function(l, math, pending, seen) }
   let index = template_index(l, name)
   if index < 0 { return }
   let found = instance_of(l, tree, node, index)
@@ -4862,6 +4920,18 @@ fn check_trait_declaration(tree: view List<ast.AstNode>, node: Int) {
     if tree.at(ast.child(tree, at, 4)).tag == "Block" { unsupported("a default trait method") }
     at = tree.at(at).end
   }
+}
+
+// Is the declaration past the end of the source, in the program's own file? Then `yerux-self` took it from its
+// prelude, and like the library's it is lowered only when asked for
+fn appended(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
+  let pos = position_node(tree, node)
+  if node >= l.library || pos < 0 || tree.at(pos).end > pos + 4 { return false }
+  return number(tree, ast.child(tree, pos, 0)) > l.lines.len()
+}
+
+fn from_library(l: view Lower, node: Int) -> Bool {
+  return node >= l.library || l.appended.contains(node)
 }
 
 fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
@@ -4883,7 +4953,8 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
     } else if tree.at(declaration).tag == "Fn" {
       let name = ast.name_at(tree, declaration, 0)
       let generics = generic_names(tree, ast.child(tree, declaration, 1))
-      if generics.len() > 0 || declaration >= l.library {
+      if appended(l, tree, declaration) { l.appended.push(declaration) }
+      if generics.len() > 0 || from_library(l, declaration) {
         l.templates.push(Template { node: declaration, name: move name, owner: String.new(), trait_name: String.new(), generics: move generics, method_params: List<String>.new() })
       } else {
         declarations.push(declaration)
@@ -4903,7 +4974,9 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
       while method < tree.at(methods).end {
         let name = ast.name_at(tree, method, 0)
         let method_params = generic_names(tree, ast.child(tree, method, 1))
-        if generics.len() == 0 && method_params.len() == 0 && method < l.library {
+        // a `derive` is written past the end too, but for a type the program declares
+        if appended(l, tree, method) && shape(l, owner) < 0 && sum(l, owner) < 0 { l.appended.push(method) }
+        if generics.len() == 0 && method_params.len() == 0 && !from_library(l, method) {
           declarations.push(method)
           owners.push(String.from(owner))
           names.push(String.from(name))
@@ -4941,7 +5014,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
   // the checker numbers the closures of the generic bodies first, though it lifts none of them
   for k in 0..l.templates.len() {
     let template = l.templates.at(k)
-    if template.node >= l.library || (template.generics.len() == 0 && template.method_params.len() == 0) { continue }
+    if from_library(l, template.node) || (template.generics.len() == 0 && template.method_params.len() == 0) { continue }
     for at in template.node..tree.at(template.node).end {
       if tree.at(at).tag == "Closure" { l.closures = l.closures + 1 }
     }
@@ -5051,6 +5124,7 @@ fn main() {
     templates: List<Template>.new(),
     library: library,
     in_library: false,
+    appended: List<Int>.new(),
     lifted: List<Lifted>.new(),
     lifted_first: 0,
     closures: 0,
