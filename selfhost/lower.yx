@@ -31,7 +31,7 @@ struct Loop { brk: Int, cont: Int, mark: Int }
 struct Owned { flag: Int, addr: Int, ty: String }
 
 // a struct: its fields in order
-struct Shape { name: String, fields: List<String>, types: List<String> }
+struct Shape { name: String, generics: List<String>, fields: List<String>, types: List<String> }
 
 // a variant of an enum: the types it carries
 struct Case { name: String, types: List<String> }
@@ -174,8 +174,10 @@ fn is_scalar(ty: view String) -> Bool {
 }
 
 fn shape(l: view Lower, ty: view String) -> Int {
+  let name = type_terms.base(ty)
+  let given = type_terms.arguments(ty)
   for k in 0..l.shapes.len() {
-    if l.shapes.at(k).name == ty { return k }
+    if l.shapes.at(k).name == name && l.shapes.at(k).generics.len() == given.len() { return k }
   }
   return -1
 }
@@ -198,13 +200,24 @@ fn sum(l: view Lower, ty: view String) -> Int {
   return k
 }
 
+// Instantiate a field or variant payload in the aggregate that contains it.
+fn instantiated(written: view String, name: view String, generics: view List<String>, ty: view String) -> String {
+  if generics.len() == 0 { return String.from(written) }
+  var replace = type_terms.with_names(generics)
+  let pattern = type_terms.apply(name, generics)
+  type_terms.bind(replace, pattern, ty)
+  return type_terms.substitute(written, replace)
+}
+
 // the type of the value `k` of variant `v` in the instance `ty` of enum `e`
 fn carried(l: view Lower, ty: view String, e: Int, v: Int, k: Int) -> String {
-  var replace = type_terms.with_names(l.sums.at(e).generics)
-  let pattern = type_terms.apply(l.sums.at(e).name, l.sums.at(e).generics)
-  type_terms.bind(replace, pattern, ty)
-  let written = l.sums.at(e).cases.at(v).types.at(k)
-  return type_terms.substitute(written, replace)
+  let item = l.sums.at(e)
+  return instantiated(item.cases.at(v).types.at(k), item.name, item.generics, ty)
+}
+
+fn field_type(l: view Lower, ty: view String, k: Int, f: Int) -> String {
+  let item = l.shapes.at(k)
+  return instantiated(item.types.at(f), item.name, item.generics, ty)
 }
 
 fn words(l: view Lower, ty: view String) -> Int {
@@ -228,7 +241,7 @@ fn words(l: view Lower, ty: view String) -> Int {
   if k < 0 { unsupported("a value of type {ty}") }
   var total = 0
   for f in 0..l.shapes.at(k).types.len() {
-    let field = l.shapes.at(k).types.at(f)
+    let field = field_type(l, ty, k, f)
     total = total + words(l, field)
   }
   return total
@@ -256,7 +269,7 @@ fn owns(l: view Lower, ty: view String) -> Bool {
   let k = shape(l, ty)
   if k >= 0 {
     for f in 0..l.shapes.at(k).types.len() {
-      let field = l.shapes.at(k).types.at(f)
+      let field = field_type(l, ty, k, f)
       if owns(l, field) { return true }
     }
     return false
@@ -414,8 +427,8 @@ fn member(l: view Lower, ty: view String, name: view String) -> Member {
   if k < 0 { unsupported("a field of {ty}") }
   var offset = 0
   for f in 0..l.shapes.at(k).fields.len() {
-    let field = l.shapes.at(k).types.at(f)
-    if l.shapes.at(k).fields.at(f) == name { return Member { offset: offset, ty: String.from(field) } }
+    let field = field_type(l, ty, k, f)
+    if l.shapes.at(k).fields.at(f) == name { return Member { offset: offset, ty: move field } }
     offset = offset + 8 * words(l, field)
   }
   unsupported("the field {name} of {ty}")
@@ -1425,7 +1438,7 @@ fn holds(l: view Lower, ty: view String, goal: view String, seen: mut List<Strin
   if is_list(ty) { inside.push(element(ty)) }
   let k = shape(l, ty)
   if k >= 0 {
-    for f in 0..l.shapes.at(k).types.len() { inside.push(String.from(l.shapes.at(k).types.at(f))) }
+    for f in 0..l.shapes.at(k).types.len() { inside.push(field_type(l, ty, k, f)) }
   }
   let e = sum(l, ty)
   if e >= 0 {
@@ -1476,7 +1489,7 @@ fn drop_value(l: mut Lower, ty: view String, base: Int, offset: Int) {
   if k < 0 { unsupported("releasing a value of type {ty}") }
   var f = l.shapes.at(k).types.len() - 1
   while f >= 0 {
-    let field = String.from(l.shapes.at(k).types.at(f))
+    let field = field_type(l, ty, k, f)
     if owns(l, field) {
       let name = String.from(l.shapes.at(k).fields.at(f))
       let at = member(l, ty, name)
@@ -2418,7 +2431,6 @@ fn mark_lent(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
 }
 
 fn shape_of(tree: view List<ast.AstNode>, node: Int) -> Shape {
-  if children(tree, ast.child(tree, node, 1)) != 0 { unsupported("a generic struct") }
   var fields = List<String>.new()
   var written = List<String>.new()
   let list = ast.child(tree, node, 2)
@@ -2428,18 +2440,22 @@ fn shape_of(tree: view List<ast.AstNode>, node: Int) -> Shape {
     written.push(type_name(tree, ast.child(tree, at, 1)))
     at = tree.at(at).end
   }
-  return Shape { name: ast.name_at(tree, node, 0), fields: move fields, types: move written }
+  return Shape { name: ast.name_at(tree, node, 0), generics: generic_names(tree, ast.child(tree, node, 1)), fields: move fields, types: move written }
 }
 
-fn sum_of(tree: view List<ast.AstNode>, node: Int) -> Sum {
+fn generic_names(tree: view List<ast.AstNode>, names: Int) -> List<String> {
   var generics = List<String>.new()
-  let names = ast.child(tree, node, 1)
   var generic = names + 1
   while generic < tree.at(names).end {
-    if children(tree, ast.child(tree, generic, 1)) != 0 { unsupported("a bounded generic enum") }
+    if children(tree, ast.child(tree, generic, 1)) != 0 { unsupported("a bounded generic parameter") }
     generics.push(ast.name_at(tree, generic, 0))
     generic = tree.at(generic).end
   }
+  return generics
+}
+
+fn sum_of(tree: view List<ast.AstNode>, node: Int) -> Sum {
+  let generics = generic_names(tree, ast.child(tree, node, 1))
   var cases = List<Case>.new()
   let list = ast.child(tree, node, 2)
   var at = list + 1
