@@ -123,11 +123,12 @@ fn float_result(i: view ir.Inst) -> Int {
 }
 
 // Moves, loads and arithmetic read their first operand before they write the result (arithmetic() checks the second),
-// so both can live in the same register.
+// and an indexed load reads its index first: both can live in the same register.
 fn donates(i: view ir.Inst) -> Int {
   match i.kind {
     Mov => { return i.a }
     Load => { return i.a }
+    LoadIndexed => { return i.b }
     Binary => { return i.a }
     Number => { return i.a }
     _ => { return -1 }
@@ -184,19 +185,65 @@ fn write_at(live: mut Intervals, v: Int, block: Int, position: Int, weight: Int)
   if writes == 0 || live.written.at(v).at(writes - 1) != block { live.written.at(v).push(block) }
 }
 
-// how heavily the instructions of each block count: ten times more for every loop around it
-fn weights(f: view ir.Function) -> List<Int> {
+// How many loops each block is in. The optimizer lays loop copies after the code that follows them, so the order of
+// the blocks says nothing: a back edge is one into a block that the depth-first walk has not left yet, and its loop is
+// what reaches the edge without passing through that block.
+fn depths(f: view ir.Function) -> List<Int> {
+  var predecessors = List<List<Int>>.new()
+  var latches = List<List<Int>>.new()
   var depth = List<Int>.new()
-  for b in 0..f.blocks.len() { depth.push(0) }
+  // 0: not visited, 1: on the path being walked, 2: done
+  var state = List<Int>.new()
+  var taken = List<Int>.new()
   for b in 0..f.blocks.len() {
+    predecessors.push(List<Int>.new())
+    latches.push(List<Int>.new())
+    depth.push(0)
+    state.push(0)
+    taken.push(0)
+  }
+  var path = List<Int>.new()
+  path.push(0)
+  state.set(0, 1)
+  while path.len() > 0 {
+    let b = path.at(path.len() - 1)
     let next = successors(f.blocks.at(b).term)
-    for k in 0..next.len() {
-      let to = next.at(k)
-      if to <= b {
-        for inside in to..b + 1 { depth.set(inside, depth.at(inside) + 1) }
-      }
+    if taken.at(b) == next.len() {
+      state.set(b, 2)
+      let left = path.pop()
+      continue
+    }
+    let to = next.at(taken.at(b))
+    taken.set(b, taken.at(b) + 1)
+    predecessors.at(to).push(b)
+    if state.at(to) == 1 { latches.at(to).push(b) } else if state.at(to) == 0 {
+      state.set(to, 1)
+      path.push(to)
     }
   }
+  var inside = List<Int>.new()
+  for b in 0..f.blocks.len() { inside.push(-1) }
+  for header in 0..f.blocks.len() {
+    if latches.at(header).len() == 0 { continue }
+    inside.set(header, header)
+    depth.set(header, depth.at(header) + 1)
+    var pending = List<Int>.new()
+    for k in 0..latches.at(header).len() { pending.push(latches.at(header).at(k)) }
+    while pending.len() > 0 {
+      let b = pending.at(pending.len() - 1)
+      let done = pending.pop()
+      if inside.at(b) == header { continue }
+      inside.set(b, header)
+      depth.set(b, depth.at(b) + 1)
+      for k in 0..predecessors.at(b).len() { pending.push(predecessors.at(b).at(k)) }
+    }
+  }
+  return depth
+}
+
+// how heavily the instructions of each block count: ten times more for every loop around it
+fn weights(f: view ir.Function) -> List<Int> {
+  let depth = depths(f)
   var out = List<Int>.new()
   for b in 0..f.blocks.len() {
     var w = 1

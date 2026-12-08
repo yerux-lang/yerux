@@ -663,7 +663,7 @@ fn stack_handler(a: mut Asm, handler: Int, restorer: Int) {
 }
 
 // memcpy: rdi, rsi, rcx bytes that do not overlap. `rep movsb` is slow to start, so short copies go word by word,
-// the last word ending where the block ends.
+// the last word ending where the block ends; below 8 bytes, two moves of 4 or of 2 that may overlap.
 fn emit_copy(a: mut Asm, rt: view Runtime) {
   bind(a, rt.copy)
   let short = label(a)
@@ -671,6 +671,8 @@ fn emit_copy(a: mut Asm, rt: view Runtime) {
   let words = label(a)
   let tail = label(a)
   let done = label(a)
+  let tiny = label(a)
+  let byte_only = label(a)
   op(a, "48 83 f9 08")
   jcc(a, 2, short)
   op(a, "48 81 f9 00 01 00 00")
@@ -683,10 +685,17 @@ fn emit_copy(a: mut Asm, rt: view Runtime) {
   bind(a, tail)
   op(a, "48 8b 44 0e f8 48 89 44 0f f8 c3")
   bind(a, short)
+  op(a, "48 83 f9 04")
+  jcc(a, 2, tiny)
+  op(a, "8b 06 89 07 8b 44 0e fc 89 44 0f fc c3")
+  bind(a, tiny)
+  op(a, "48 83 f9 02")
+  jcc(a, 2, byte_only)
+  op(a, "0f b7 06 66 89 07 0f b7 44 0e fe 66 89 44 0f fe c3")
+  bind(a, byte_only)
   op(a, "48 85 c9")
   jcc(a, 4, done)
-  op(a, "8a 06 88 07 48 ff c6 48 ff c7 48 ff c9")
-  jmp(a, short)
+  op(a, "8a 06 88 07 c3")
   bind(a, long)
   op(a, "f3 a4")
   bind(a, done)
@@ -1506,10 +1515,15 @@ fn by_constant(a: view Asm, i: view ir.Inst) -> Bool {
 }
 
 // lea rax, [rax + rcx * scale]
-// mov between a register and the word at [base + offset]: code 139 loads it, 137 stores it
+// mov between a register and the word at [base + offset]: code 139 loads it, 137 stores it, 141 takes the address
 fn word_at(a: mut Asm, code: Int, reg: Int, base: Int, offset: Int) {
   extension3(a, true, reg, 0, base)
   byte(a, code)
+  memory(a, reg, base, offset)
+}
+
+// ModRM (and the rest) of [base + offset]
+fn memory(a: mut Asm, reg: Int, base: Int, offset: Int) {
   var mode = 128
   if offset >= -128 && offset < 128 { mode = 64 }
   byte(a, mode + (reg % 8) * 8 + base % 8)
@@ -1686,10 +1700,13 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       put(a, i.d, to)
     }
     Load8 => {
-      get(a, RAX, i.a)
-      op(a, "0f b6 80")
-      imm32(a, i.n)
-      put(a, i.d, RAX)
+      let base = register_of(a, i.a, RAX)
+      var to = a.home.at(i.d)
+      if to < 0 || to >= x64alloc.SPILLED { to = RAX }
+      extension3(a, false, to, 0, base)
+      op(a, "0f b6")
+      memory(a, to, base, i.n)
+      put(a, i.d, to)
     }
     Store => {
       if a.home.at(i.b) <= x64alloc.FLOAT {
@@ -1701,15 +1718,19 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       word_at(a, 137, value, base, i.n)
     }
     Store8 => {
-      get(a, RCX, i.a)
-      get(a, RAX, i.b)
-      op(a, "88 81")
-      imm32(a, i.n)
+      let base = register_of(a, i.a, RCX)
+      let value = register_of(a, i.b, RAX)
+      // sil and dil need the prefix even when it says nothing
+      if value >= 4 && value < 8 && base < 8 { byte(a, 64) } else { extension3(a, false, value, 0, base) }
+      byte(a, 136)
+      memory(a, value, base, i.n)
     }
     Lea => {
-      get(a, RAX, i.a)
-      plus(a, i.n)
-      put(a, i.d, RAX)
+      var to = a.home.at(i.d)
+      if to < 0 || to >= x64alloc.SPILLED { to = RAX }
+      let base = register_of(a, i.a, RAX)
+      word_at(a, 141, to, base, i.n)
+      put(a, i.d, to)
     }
     LeaIndexed => {
       let base = register_of(a, i.a, RAX)
@@ -1726,12 +1747,15 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
         element(a, false, i, i.d)
         return
       }
-      get(a, RAX, i.a)
-      get(a, RCX, i.b)
-      indexed(a, i.n)
       // scale 0 is a packed byte element
-      if i.n == 0 { op(a, "0f b6 00") } else { op(a, "48 8b 00") }
-      put(a, i.d, RAX)
+      let base = register_of(a, i.a, RAX)
+      let index = register_of(a, i.b, RCX)
+      var to = a.home.at(i.d)
+      if to < 0 || to >= x64alloc.SPILLED { to = RAX }
+      extension3(a, false, to, index, base)
+      op(a, "0f b6")
+      indexed_operand(a, to, base, index, 1)
+      put(a, i.d, to)
     }
     StoreIndexed => {
       if i.n != 0 {
