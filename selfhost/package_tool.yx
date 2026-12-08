@@ -261,7 +261,7 @@ fn resolve_edit(root: view String, old: view String, updated: view String) -> Re
 fn remove_dependency(name: view String) -> Result<Int, String> {
   let root = resolver.canonical(".")?
   let old = read_manifest(root)?
-  let updated = package_manifest.edit_dependency(old, name, None)?
+  let updated = package_manifest.edit_dependency(old, name, Option<String>.None)?
   let selected = resolve_edit(root, old, updated)?
   print("removed {name}")
   return Ok(0)
