@@ -1,0 +1,32 @@
+// `derive Clone` of structs and enums, lowered as the `impl` the Rust compiler writes
+struct Point { x: Int, name: String }
+derive Clone for Point
+
+enum Shape {
+  Empty,
+  Dot(Point),
+  Path(List<Point>, Int),
+}
+derive Clone for Shape
+
+struct Drawing { title: String, shapes: List<Shape>, origin: Point }
+derive Clone for Drawing
+
+fn weight(s: view Shape) -> Int {
+  match s {
+    Empty => { return 0 }
+    Dot(p) => { return p.x }
+    Path(points, n) => { return points.len() + n }
+  }
+}
+
+fn main() {
+  var shapes = List<Shape>.new()
+  shapes.push(Shape.Empty)
+  shapes.push(Shape.Dot(Point { x: 3, name: String.from("a") }))
+  let first = Drawing { title: String.from("t"), shapes: move shapes, origin: Point { x: 1, name: String.from("o") } }
+  let second = first.clone()
+  var total = second.origin.x
+  for s in second.shapes { total = total + weight(s) }
+  print("{total}")
+}
