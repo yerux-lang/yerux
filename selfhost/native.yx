@@ -1420,8 +1420,9 @@ fn main() {
       while at < file.nodes.at(items).end {
         let decl = ast.child(file.nodes, at, 2)
         if file.nodes.at(decl).tag == "Impl" {
-          let implemented = ast.name_at(file.nodes, ast.child(file.nodes, decl, 1), 0)
-          if implemented == "Drop" { unsupported("impl Drop") }
+          // an inherent `impl T { .. }` has no trait (`_`)
+          let implemented = ast.child(file.nodes, decl, 1)
+          if file.nodes.at(implemented).tag == "Type" && ast.name_at(file.nodes, implemented, 0).eq("Drop") { unsupported("impl Drop") }
         }
         if file.nodes.at(decl).tag == "Const" { e.consts.push(decl) }
         if file.nodes.at(decl).tag == "Enum" { e.enums.push(decl) }
