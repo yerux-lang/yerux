@@ -1512,6 +1512,11 @@ fn numeric_library_method(owner: view String, name: view String) -> String {
   if (owner == "Int" || owner.starts_with("Int<")) && (name == "min" || name == "max") {
     return "m__{name}_i64"
   }
+  if owner == "Float" && (name == "is_nan" || name == "is_inf" || name == "is_finite" || name == "floor" ||
+    name == "ceil" || name == "round" || name == "floor_int" || name == "ceil_int" || name == "round_int" ||
+    name == "abs" || name == "min" || name == "max") {
+    return "m__{name}"
+    }
   return String.new()
 }
 
@@ -1593,6 +1598,7 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     if (name == "float_from_bits" || name == "float32_from_bits") && children(tree, arguments) == 1 {
       return expression(l, tree, ast.child(tree, arguments, 0))
     }
+    if name == "assert" && children(tree, arguments) == 1 { return asserted(l, tree, ast.child(tree, arguments, 0)) }
     if name == "panic" && children(tree, arguments) == 1 { return stop_with(l, tree, ast.child(tree, arguments, 0)) }
     let owned_print = name == "std__print_owned"
     if (name != "print" && !owned_print) || children(tree, arguments) != 1 { unsupported("a call to {name}") }
@@ -1627,6 +1633,36 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   let nodes = call_nodes(tree, arguments, -1)
   return direct_call(l, tree, nodes, target)
+}
+
+// `assert(c)`; a compound condition branches once for each operand, as in an `if`
+fn asserted(l: mut Lower, tree: view List<ast.AstNode>, argument: Int) -> Int {
+  let kind = tag(tree, argument)
+  var compound = false
+  if kind == "Bin" {
+    let op = ast.name_at(tree, argument, 0)
+    compound = op == "&&" || op == "||"
+  } else if kind == "Un" {
+    compound = ast.name_at(tree, argument, 0) == "!"
+  }
+  var c = -1
+  var good = -1
+  if compound {
+    good = block(l)
+    let bad = block(l)
+    condition(l, tree, argument, good, bad)
+    l.current = bad
+    c = constant(l, 0)
+  } else {
+    c = expression(l, tree, argument)
+  }
+  mark_position(l)
+  emit(l, instruction(ir.Kind.Assert, -1, c, -1, 0))
+  if compound {
+    terminate(l, ir.Term.Unreachable)
+    l.current = good
+  }
+  return register(l)
 }
 
 fn stop_with(l: mut Lower, tree: view List<ast.AstNode>, argument: Int) -> Int {
