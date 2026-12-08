@@ -234,8 +234,11 @@ Estado:
   Con `target/debug/yerux ir --full --no-opt` como oráculo, el lexer (315 funciones),
   el parser (409) y el resolver (353) enlazados coinciden también en la tabla de archivos y las ubicaciones,
   con la normalización de `tests/lower_ir.sh` para rangos y nombres de auxiliares.
-  Las pruebas puntuales del AST enlazado de `types.yx` y `codegen.yx` se detienen en
-  `lower: unsupported: a value of type Box<Int>`.
+  `box.yx` verifica el layout y el lowering de `Box<T>` con `new`, `get`/`*b`, `take` y la
+  destrucción de cajas anidadas que poseen memoria. El ELF emitido coincide con el de Rust en la salida
+  y en el recuento de memoria (6 asignaciones, 6 liberaciones, 0 vivas). Quedan pendientes la limpieza
+  iterativa de tipos recursivos y `Box<dyn Trait>`. Con el lowerer compilado por la etapa 1,
+  los AST enlazados de `types.yx` y `codegen.yx` avanzan hasta `lower: unsupported: the List method clone`.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
   grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. La pasada completa de `native_matrix.sh` incluye los
   goldens de stdlib y concurrencia.

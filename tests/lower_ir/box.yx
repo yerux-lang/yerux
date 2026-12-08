@@ -1,0 +1,25 @@
+struct Pair {
+  first: Int,
+  second: String
+}
+
+fn read(box: view Box<Int>) -> Int {
+  return box.get()
+}
+
+fn main() {
+  var number = Box.new(5)
+  number.get() = 7
+  print(read(number))
+  print(* number)
+  print(number.take())
+  var pair = Box<Pair>.new(Pair { first: 9, second: String.from("inside") })
+  pair.get().first = 10
+  print(pair.get().first)
+  print(pair.get().second)
+  let extracted = pair.take()
+  print(extracted.second)
+  let message = String.from("drop both")
+  let nested = Box.new(Box.new(move message))
+  print(nested.get().get())
+}
