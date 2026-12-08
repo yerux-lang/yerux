@@ -5,6 +5,7 @@ import ast
 import locals
 import type_terms
 import ownership
+import comptime
 
 struct FieldType { name: String, ty: String }
 struct Variant { name: String, payload: List<String> }
@@ -57,6 +58,8 @@ pub struct Types {
   thread_bound: List<String>,
   externs: List<String>,
   cap_ids: List<Int>,
+  // bindings assigned or lent as `mut` so far, in order: what a closure body changes
+  mutations: List<Int>,
   cap_kinds: List<String>,
   in_drop: Bool,
   operand: Bool,
@@ -69,9 +72,7 @@ pub struct Types {
   // the patterns being checked belong to a `match move`
   moving_match: Bool,
   temporary_match: Bool,
-  // per binding: see mark_refined
-  narrowable: List<Bool>,
-  messages: List<String>,
+   messages: List<String>,
   // inside a `spawn` body: the captured bindings that are plain copies
   spawn_copies: List<Int>,
   // the function being checked belongs to the standard library or to the prelude (raw intrinsics allowed)
@@ -84,6 +85,9 @@ pub struct Types {
   closed: List<Int>,
   // what the last write to an integer binding left in it, while only straight-line statements follow
   facts: List<Fact>,
+  // `var`s nothing is assumed about, and code the facts prove unreachable
+  unstable: List<Int>,
+  dead: Bool,
 }
 struct Fact { id: Int, lo: Int, hi: Int }
 struct LoopFlow { label: String, breaks: List<Bool>, continues: List<Bool>, continued: Bool, broke: Bool, deferred: Int }
@@ -95,6 +99,14 @@ struct Returns {
 }
 
 fn unknown() -> String { return String.from("?") }
+// the indefinite article for a type name, as src/syntax.rs `article`
+fn article(name: view String) -> String {
+  if name.starts_with("Fn") || name.starts_with("a") || name.starts_with("e") || name.starts_with("i") ||
+      name.starts_with("o") || name.starts_with("A") || name.starts_with("E") || name.starts_with("I") ||
+      name.starts_with("O") { return String.from("an") }
+  return String.from("a")
+}
+
 fn unit() -> String { return String.from("nothing") }
 
 // The `Pos(line,col,length)` child of node `index`, as "line:col:length" ("" when the node has none)
@@ -1052,6 +1064,8 @@ fn record_loan(types: mut Types, tree: view List<ast.AstNode>, loans: mut List<o
     return
   }
   if mode == "Mut" {
+    unstable_from_here(types, id)
+    types.mutations.push(id)
     var why = immutable_reason(types, tree, id)
     // a lock hands out its value to `view` holders: `lock.locked_value()` is mutable interior state
     if through_lock(tree, node) { why = String.new() }
@@ -1070,6 +1084,28 @@ fn record_loan(types: mut Types, tree: view List<ast.AstNode>, loans: mut List<o
     }
   }
   loans.push(ownership.Loan { binding: id, exclusive: exclusive })
+}
+
+// A closure argument that borrows holds its captures for the whole call: exclusively those it changes
+// (`mutations` from `mark` on), shared those that own memory.
+fn lend_captures(types: mut Types, tree: view List<ast.AstNode>, loans: mut List<ownership.Loan>, closure: Int, mark: Int) {
+  for id in locals.capture_ids(types.captures, closure) {
+    var exclusive = false
+    for at in mark..types.mutations.len() { if types.mutations.at(at) == id { exclusive = true } }
+    if !exclusive && !owns_value(types, types.bindings.at(id)) { continue }
+    for prior in loans {
+      if prior.binding == id && (exclusive || prior.exclusive) {
+        let name = binding_name(types, tree, id)
+        point(types, tree, closure)
+        issue(types, "'{name}' appears twice in the same call and one use modifies or moves it")
+        let line = line_at(types, tree, closure)
+        note(types, "the closure on line {line} borrows '{name}' for the whole call")
+        note(types, "help: split the call in two steps, or pass a copy")
+        return
+      }
+    }
+    loans.push(ownership.Loan { binding: id, exclusive: exclusive })
+  }
 }
 
 fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: view String, sig: Int, owner: view String, receiver: Int) -> String {
@@ -1162,7 +1198,11 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
       }
     }
     if tree.at(i).tag == "Closure" && mode != "Own" && expected.starts_with("fn(") {
+      let mark = types.mutations.len()
       actual = closure_type(types, tree, i, hint, true)
+      if types.verify_ownership && tree.at(ast.child(tree, i, 0)).tag != "true" {
+        lend_captures(types, tree, loans, i, mark)
+      }
     } else if i == lead { actual = String.from(types.lead_type) }
     else if !rejected_move { actual = infer(types, tree, i, hint) }
     if sig >= 0 && i != lead {
@@ -1956,7 +1996,13 @@ fn binary(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view
   if op == "&&" || op == "||" {
     expect_type(types, boolean, infer(types, tree, left, boolean))
     let before = ownership.snapshot(types.moved)
+    // the right side only runs when the left one allows it
+    let facts = copy_facts(types.facts)
+    let was_dead = types.dead
+    assume(types, tree, left, op == "&&", 0)
     expect_type(types, boolean, infer(types, tree, right, boolean))
+    types.facts = move facts
+    types.dead = was_dead
     ownership.join(types.moved, before)
     return boolean
   }
@@ -2123,6 +2169,17 @@ fn propagate(types: mut Types, tree: view List<ast.AstNode>, node: Int) -> Strin
 
 fn closure_type(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view String,
     borrow_argument: Bool) -> String {
+  // nothing learned inside a closure outlives it
+  let facts = copy_facts(types.facts)
+  let was_dead = types.dead
+  let ty = closure_body_type(types, tree, index, hint, borrow_argument)
+  types.facts = move facts
+  types.dead = was_dead
+  return ty
+}
+
+fn closure_body_type(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view String,
+    borrow_argument: Bool) -> String {
   let hinted = value_signature(types, hint)
   let args = param_types(types, tree, ast.child(tree, index, 4), hinted, true)
   let ret = ast.child(tree, index, 5)
@@ -2212,9 +2269,11 @@ fn closure_type(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint
   for i in 0..captures.len() {
     let id = captures.at(i)
     types.modes.set(id, String.from(modes.at(i)))
-    if moving && owns_value(types, types.bindings.at(id)) {
+    // a borrowed slice cannot be kept either
+    let lent_slice = type_terms.base(types.bindings.at(id)).eq("Slice") && modes.at(i) != "Own"
+    if moving && (owns_value(types, types.bindings.at(id)) || lent_slice) {
       let name = binding_name(types, tree, id)
-      move_binding(types, tree, id, name, -1)
+      move_binding(types, tree, id, name, index)
     }
   }
   types.return_type = move outer
@@ -2222,7 +2281,8 @@ fn closure_type(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint
   var result = String.from(state.expected)
   if result == "?" { result = String.from(state.inferred) }
   if result != "nothing" && result != "?" && !body_returns(types, tree, body) {
-    issue(types, "this closure must return a {result} on every path")
+    issue(types, "this closure must return {article(result)} {result} on every path")
+    note(types, "help: add a `return` on every path, so every branch produces a value")
   }
   if result.contains("?") && !state.inferred.contains("?") {
     // the expected result had unresolved arguments (`Option<?>`): the body decides them
@@ -2244,6 +2304,18 @@ fn closure_type(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint
     types.borrowed_closures.set(index, borrowing)
   }
   return spelling
+}
+
+// what `Shared` and the locks hold is reachable from several threads
+fn check_shared_content(types: mut Types, tree: view List<ast.AstNode>, node: Int, made: view String) {
+  let family = type_terms.base(made)
+  if family != "Shared" && family != "Locked" { return }
+  let held = type_terms.first_argument(made)
+  var visited = List<String>.new()
+  if !transferable(types, held, visited) {
+    point(types, tree, node)
+    issue(types, "{type_terms.pretty(made)} cannot contain {type_terms.pretty(held)} because it is not thread-transferable")
+  }
 }
 
 fn binding_name(types: view Types, tree: view List<ast.AstNode>, id: Int) -> String {
@@ -2300,9 +2372,8 @@ fn const_type(types: mut Types, tree: view List<ast.AstNode>, name: view String)
   return unknown()
 }
 
-// Integer intervals, as [lo, hi], or empty when the expression's range is not known. Only facts that
-// cannot be refined by control flow are used: literals, immutable `let` and `for` variables over literal
-// bounds, variables declared `Int<lo..hi>`, and + - * of those.
+// Integer intervals, as [lo, hi], or empty when the expression's range is not known: literals, constants, flow
+// facts, declared `Int<lo..hi>`, immutable `let` and `for` variables, and + - * of those.
 fn bound_pair(spelling: view String) -> List<Int> {
   var pair = List<Int>.new()
   if !spelling.starts_with("Int<") || !spelling.ends_with(">") { return pair }
@@ -2332,34 +2403,402 @@ fn literal_value(tree: view List<ast.AstNode>, node: Int, out: mut Int) -> Bool 
   return false
 }
 
-// A variable whose value control flow can narrow or change: it is assigned, or it appears in a condition or
-// a `match` subject somewhere. Its interval is not a fact about every use, so no error is derived from it.
-// Marked once for the whole file: asking again for every range check made checking quadratic.
-fn mark_refined(types: mut Types, tree: view List<ast.AstNode>) {
-  for i in 0..types.declarations.len() { types.narrowable.push(false) }
-  for i in 0..tree.len() {
-    var head = -1
-    if tree.at(i).tag == "Bin" {
-      let op = ast.name_at(tree, i, 0)
-      if op == "<" || op == ">" || op == "<=" || op == ">=" || op == "==" || op == "!=" || op == "&&" || op == "||" {
-        head = i
-      }
-    } else if tree.at(i).tag == "If" || tree.at(i).tag == "IfExpr" || tree.at(i).tag == "While" ||
-        tree.at(i).tag == "Match" || tree.at(i).tag == "MatchExpr" || tree.at(i).tag == "Assign" ||
-        tree.at(i).tag == "Guard" {
-      if tree.at(i).end > i + 1 { head = ast.child(tree, i, 0) }
+// ── flow facts about integer variables (the Rust compiler's check_range.rs) ──
+// A fact narrows a variable at this point of the flow. A variable without one has its declared type (all of Int
+// for a plain `Int`). `lo > hi` marks an opaque fact: something the Rust compiler may know and this one cannot
+// compute, so nothing is reported about that variable.
+const UNBOUNDED: Int = 4000000000000000000
+
+fn fact_at(types: view Types, id: Int) -> Int {
+  for i in 0..types.facts.len() { if types.facts.at(i).id == id { return i } }
+  return -1
+}
+
+fn fact_set(types: mut Types, id: Int, lo: Int, hi: Int) {
+  let at = fact_at(types, id)
+  if at >= 0 { types.facts.set(at, Fact { id: id, lo: lo, hi: hi }) }
+  else { types.facts.push(Fact { id: id, lo: lo, hi: hi }) }
+}
+
+fn fact_opaque(types: mut Types, id: Int) { fact_set(types, id, 1, 0) }
+
+fn fact_drop(types: mut Types, id: Int) {
+  let at = fact_at(types, id)
+  if at < 0 { return }
+  var kept = List<Fact>.new()
+  for i in 0..types.facts.len() {
+    if i != at { kept.push(Fact { id: types.facts.at(i).id, lo: types.facts.at(i).lo, hi: types.facts.at(i).hi }) }
+  }
+  types.facts = move kept
+}
+
+fn copy_facts(facts: view List<Fact>) -> List<Fact> {
+  var copy = List<Fact>.new()
+  for fact in facts { copy.push(Fact { id: fact.id, lo: fact.lo, hi: fact.hi }) }
+  return copy
+}
+
+// Where two paths meet only what both prove survives (the hull of the two intervals).
+fn join_facts(left: view List<Fact>, right: view List<Fact>) -> List<Fact> {
+  var out = List<Fact>.new()
+  for a in left {
+    for b in right {
+      if a.id != b.id { continue }
+      if a.lo > a.hi || b.lo > b.hi { out.push(Fact { id: a.id, lo: 1, hi: 0 }) }
+      else { out.push(Fact { id: a.id, lo: min(a.lo, b.lo), hi: max(a.hi, b.hi) }) }
     }
-    if head >= 0 {
-      for j in head..tree.at(head).end {
-        let id = types.identities.at(j)
-        if id >= 0 { types.narrowable.set(id, true) }
-      }
+  }
+  return out
+}
+
+// Facts can be kept about immutable variables, and about a `var` that nothing changes behind the checker's back.
+fn stable(types: view Types, id: Int) -> Bool {
+  return id >= 0 && !types.unstable.contains(id)
+}
+
+// `var`s captured by a closure or a `defer`, marked once for the whole file.
+fn mark_unstable(types: mut Types, tree: view List<ast.AstNode>) {
+  for i in 0..tree.len() {
+    if tree.at(i).tag != "Closure" && tree.at(i).tag != "Defer" { continue }
+    for j in i + 1..tree.at(i).end {
+      let id = types.identities.at(j)
+      if id < 0 { continue }
+      let decl = types.declarations.at(id)
+      if (decl < i || decl >= tree.at(i).end) && mutable_binding(tree, decl) { types.unstable.push(id) }
     }
   }
 }
 
-fn refined(types: view Types, tree: view List<ast.AstNode>, id: Int) -> Bool {
-  return id >= 0 && types.narrowable.at(id)
+fn mutable_binding(tree: view List<ast.AstNode>, decl: Int) -> Bool {
+  return (tree.at(decl).tag == "Let" || tree.at(decl).tag == "UnpackBind") &&
+    tree.at(ast.child(tree, decl, 1)).tag == "true"
+}
+
+// `x` was lent as `mut`: from here on nothing is known about it
+fn unstable_from_here(types: mut Types, id: Int) {
+  if id < 0 { return }
+  if !types.unstable.contains(id) { types.unstable.push(id) }
+  fact_drop(types, id)
+}
+
+// The new interval of `id` after learning that it lies in `lo..hi`
+fn learn(types: mut Types, id: Int, lo: Int, hi: Int) {
+  var low = 0 - UNBOUNDED
+  var high = UNBOUNDED
+  let at = fact_at(types, id)
+  if at >= 0 {
+    low = types.facts.at(at).lo
+    high = types.facts.at(at).hi
+    if low > high { return }
+  } else {
+    let declared = bound_pair(types.bindings.at(id))
+    if declared.len() == 2 {
+      low = declared.at(0)
+      high = declared.at(1)
+    }
+  }
+  low = max(low, lo)
+  high = min(high, hi)
+  // the condition cannot hold: the code after it never runs, so anything may be assumed there
+  if low > high { types.dead = true }
+  else { fact_set(types, id, low, high) }
+}
+
+fn negated(op: view String) -> String {
+  if op == "<" { return String.from(">=") }
+  if op == "<=" { return String.from(">") }
+  if op == ">" { return String.from("<=") }
+  if op == ">=" { return String.from("<") }
+  if op == "==" { return String.from("!=") }
+  return String.from("==")
+}
+
+fn flipped(op: view String) -> String {
+  if op == "<" { return String.from(">") }
+  if op == "<=" { return String.from(">=") }
+  if op == ">" { return String.from("<") }
+  if op == ">=" { return String.from("<=") }
+  return String.from(op)
+}
+
+// `x op other` holds: narrow the variable at `node`
+fn constrain(types: mut Types, tree: view List<ast.AstNode>, node: Int, op: view String, other: Int) {
+  if tree.at(node).tag != "Var" { return }
+  let id = types.identities.at(node)
+  if !stable(types, id) || !integer(numeric_type(types.bindings.at(id))) { return }
+  let bound = interval(types, tree, other, 0)
+  let current = interval(types, tree, node, 0)
+  if bound.len() != 2 || current.len() != 2 {
+    fact_opaque(types, id)
+    return
+  }
+  let lo = bound.at(0)
+  let hi = bound.at(1)
+  if op == "<" { learn(types, id, 0 - UNBOUNDED, hi - 1) }
+  else if op == "<=" { learn(types, id, 0 - UNBOUNDED, hi) }
+  else if op == ">" { learn(types, id, lo + 1, UNBOUNDED) }
+  else if op == ">=" { learn(types, id, lo, UNBOUNDED) }
+  else if op == "==" { learn(types, id, lo, hi) }
+  else if lo == hi {
+    if lo == current.at(0) { learn(types, id, lo + 1, UNBOUNDED) }
+    else if lo == current.at(1) { learn(types, id, 0 - UNBOUNDED, lo - 1) }
+  }
+}
+
+// Narrow the variables a checked condition talks about, knowing that it evaluated to `truth`.
+fn assume(types: mut Types, tree: view List<ast.AstNode>, node: Int, truth: Bool, depth: Int) {
+  if depth > 32 { return }
+  if tree.at(node).tag == "Un" && ast.name_at(tree, node, 0).eq("!") {
+    assume(types, tree, ast.child(tree, node, 1), !truth, depth + 1)
+    return
+  }
+  if tree.at(node).tag != "Bin" { return }
+  let op = ast.name_at(tree, node, 0)
+  let left = ast.child(tree, node, 1)
+  let right = ast.child(tree, node, 2)
+  if op == "&&" || op == "||" {
+    if (op == "&&") == truth {
+      assume(types, tree, left, truth, depth + 1)
+      assume(types, tree, right, truth, depth + 1)
+      return
+    }
+    // one of the two sides decided it: only what both would prove holds
+    let before = copy_facts(types.facts)
+    let was_dead = types.dead
+    assume(types, tree, left, truth, depth + 1)
+    let first = copy_facts(types.facts)
+    let first_dead = types.dead
+    types.facts = copy_facts(before)
+    types.dead = was_dead
+    assume(types, tree, right, truth, depth + 1)
+    if types.dead && !was_dead && !first_dead {
+      types.facts = copy_facts(first)
+      types.dead = false
+    } else if !first_dead { types.facts = join_facts(first, types.facts) }
+    return
+  }
+  if op != "<" && op != "<=" && op != ">" && op != ">=" && op != "==" && op != "!=" { return }
+  var held = String.from(op)
+  if !truth { held = negated(op) }
+  constrain(types, tree, left, held, right)
+  constrain(types, tree, right, flipped(held), left)
+}
+
+// The variables a loop may change: assigned in it, or lent to a `mut` parameter
+fn loop_changes(types: view Types, tree: view List<ast.AstNode>, node: Int) -> List<Int> {
+  var changed = List<Int>.new()
+  for at in node..tree.at(node).end {
+    if tree.at(at).tag == "Assign" {
+      let target = ast.child(tree, at, 0)
+      if tree.at(target).tag == "Var" && types.identities.at(target) >= 0 { changed.push(types.identities.at(target)) }
+    } else if tree.at(at).tag == "Call" && types.identities.at(at) < 0 {
+      let name = ast.name_at(tree, at, 0)
+      let sig = signature_index(types, name, false)
+      if sig < 0 { continue }
+      let args = ast.child(tree, at, 1)
+      var arg = args + 1
+      var position = 0
+      while arg < tree.at(args).end {
+        if position < types.signatures.at(sig).args.len() && types.signatures.at(sig).args.at(position).mode == "Mut" &&
+            tree.at(arg).tag == "Var" && types.identities.at(arg) >= 0 {
+          changed.push(types.identities.at(arg))
+        }
+        position = position + 1
+        arg = tree.at(arg).end
+      }
+    }
+  }
+  return changed
+}
+
+fn has_break(tree: view List<ast.AstNode>, node: Int) -> Bool {
+  for at in node..tree.at(node).end { if tree.at(at).tag == "Break" { return true } }
+  return false
+}
+
+// The values a pattern accepts, as `lo, hi` (empty when it is not a set of integers)
+fn pattern_interval(tree: view List<ast.AstNode>, node: Int) -> List<Int> {
+  var out = List<Int>.new()
+  let tag = String.from(tree.at(node).tag)
+  var lo = 0 - UNBOUNDED
+  var hi = UNBOUNDED
+  if tag == "Int" {
+    if !tree.at(ast.child(tree, node, 0)).tag.parse_int(lo) { return out }
+    hi = lo
+  } else if tag == "PatRange" {
+    let low = String.from(tree.at(ast.child(tree, node, 1)).tag)
+    let high = String.from(tree.at(ast.child(tree, node, 2)).tag)
+    if low != "_" && !low.parse_int(lo) { return out }
+    if high != "_" && !high.parse_int(hi) { return out }
+  } else if tag == "Bind" {
+    let inner = ast.child(tree, node, 1)
+    if tree.at(inner).tag != "_" { return pattern_interval(tree, inner) }
+    return out
+  } else if tag == "Or" {
+    let items = ast.child(tree, node, 0)
+    var at = items + 1
+    var first = true
+    while at < tree.at(items).end {
+      let one = pattern_interval(tree, at)
+      if one.len() != 2 { return List<Int>.new() }
+      if first {
+        lo = one.at(0)
+        hi = one.at(1)
+        first = false
+      } else {
+        lo = min(lo, one.at(0))
+        hi = max(hi, one.at(1))
+      }
+      at = tree.at(at).end
+    }
+  } else { return out }
+  out.push(lo)
+  out.push(hi)
+  return out
+}
+
+// The interval left for a catch-all arm: what the earlier unguarded arms take from either end is gone
+fn narrow_rest(types: mut Types, tree: view List<ast.AstNode>, id: Int, arms: Int, arm: Int) {
+  var lo = 0 - UNBOUNDED
+  var hi = UNBOUNDED
+  let at = fact_at(types, id)
+  if at >= 0 {
+    lo = types.facts.at(at).lo
+    hi = types.facts.at(at).hi
+  } else {
+    let declared = bound_pair(types.bindings.at(id))
+    if declared.len() == 2 {
+      lo = declared.at(0)
+      hi = declared.at(1)
+    }
+  }
+  if lo > hi { return }
+  var moved = true
+  while moved {
+    moved = false
+    var other = arms + 1
+    while other < arm {
+      if tree.at(ast.child(tree, other, 1)).tag == "_" {
+        let taken = pattern_interval(tree, ast.child(tree, other, 0))
+        if taken.len() == 2 && taken.at(0) <= lo && taken.at(1) >= lo {
+          lo = taken.at(1) + 1
+          moved = true
+        }
+        if taken.len() == 2 && taken.at(1) >= hi && taken.at(0) <= hi {
+          hi = taken.at(0) - 1
+          moved = true
+        }
+      }
+      other = tree.at(other).end
+    }
+    if lo > hi {
+      types.dead = true
+      return
+    }
+  }
+  if lo != 0 - UNBOUNDED || hi != UNBOUNDED { fact_set(types, id, lo, hi) }
+}
+
+// Entering a `match` arm on the integer variable `id`
+fn narrow_arm(types: mut Types, tree: view List<ast.AstNode>, id: Int, arms: Int, arm: Int) {
+  let pat = ast.child(tree, arm, 0)
+  let taken = pattern_interval(tree, pat)
+  if taken.len() == 2 { learn(types, id, taken.at(0), taken.at(1)) }
+  else if tree.at(pat).tag == "Wild" || tree.at(pat).tag == "Bind" { narrow_rest(types, tree, id, arms, arm) }
+  // a name bound by the arm holds the same values as the matched variable
+  if tree.at(pat).tag == "Bind" {
+    let bound = types.identities.at(pat)
+    let at = fact_at(types, id)
+    if bound >= 0 && at >= 0 { fact_set(types, bound, types.facts.at(at).lo, types.facts.at(at).hi) }
+    else if bound >= 0 && taken.len() == 2 { fact_set(types, bound, taken.at(0), taken.at(1)) }
+  }
+}
+
+// The values of `Int<lo..hi>` that no unguarded arm takes (the first few)
+fn range_gaps(tree: view List<ast.AstNode>, arms: Int, lo: Int, hi: Int) -> List<String> {
+  var missing = List<String>.new()
+  var value = lo
+  while value <= hi && missing.len() < 3 {
+    var next = value
+    var taken = false
+    var arm = arms + 1
+    while arm < tree.at(arms).end {
+      if tree.at(ast.child(tree, arm, 1)).tag == "_" {
+        let pat = ast.child(tree, arm, 0)
+        var parts = List<Int>.new()
+        if tree.at(pat).tag == "Or" {
+          let items = ast.child(tree, pat, 0)
+          var at = items + 1
+          while at < tree.at(items).end {
+            parts.push(at)
+            at = tree.at(at).end
+          }
+        } else { parts.push(pat) }
+        for part in parts {
+          if tree.at(part).tag == "Wild" || (tree.at(part).tag == "Bind" && tree.at(ast.child(tree, part, 1)).tag == "_") {
+            return List<String>.new()
+          }
+          let span = pattern_interval(tree, part)
+          if span.len() == 2 && span.at(0) <= value && value <= span.at(1) {
+            taken = true
+            next = max(next, span.at(1))
+          }
+        }
+      }
+      arm = tree.at(arm).end
+    }
+    if !taken { missing.push("{value}") }
+    if next >= hi { break }
+    value = next + 1
+  }
+  return missing
+}
+
+fn range_text(lo: Int, hi: Int) -> String {
+  var low = "{lo}"
+  var high = "{hi}"
+  if lo <= 0 - UNBOUNDED { low = String.new() }
+  if hi >= UNBOUNDED { high = String.new() }
+  return "Int<{low}..{high}>"
+}
+
+// literals, arithmetic on them and unannotated `let`s of them: nothing here has a range type
+fn plain_constant(types: view Types, tree: view List<ast.AstNode>, node: Int, depth: Int) -> Bool {
+  if depth > 20 { return false }
+  let tag = String.from(tree.at(node).tag)
+  var n = 0
+  if literal_value(tree, node, n) { return true }
+  if tag == "Un" { return plain_constant(types, tree, ast.child(tree, node, 1), depth + 1) }
+  if tag == "Bin" {
+    return plain_constant(types, tree, ast.child(tree, node, 1), depth + 1)
+      && plain_constant(types, tree, ast.child(tree, node, 2), depth + 1)
+  }
+  if tag != "Var" { return false }
+  let id = types.identities.at(node)
+  if id < 0 || fact_at(types, id) >= 0 { return false }
+  let decl = types.declarations.at(id)
+  if decl < 0 || tree.at(decl).tag != "Let" || tree.at(ast.child(tree, decl, 1)).tag != "false" { return false }
+  let init = ast.child(tree, decl, 2)
+  return tree.at(init).tag != "Ascribe" && plain_constant(types, tree, init, depth + 1)
+}
+
+// `a + b` for intervals whose ends may be UNBOUNDED, which stays so; empty when a finite end gets too large
+fn sum_interval(a: Int, b: Int, c: Int, d: Int) -> List<Int> {
+  var out = List<Int>.new()
+  let far = 1000000000000000000
+  var lo = 0 - UNBOUNDED
+  var hi = UNBOUNDED
+  if a > 0 - UNBOUNDED && c > 0 - UNBOUNDED {
+    if a < 0 - far || a > far || c < 0 - far || c > far { return out }
+    lo = a + c
+  }
+  if b < UNBOUNDED && d < UNBOUNDED {
+    if b < 0 - far || b > far || d < 0 - far || d > far { return out }
+    hi = b + d
+  }
+  out.push(lo)
+  out.push(hi)
+  return out
 }
 
 fn interval(types: view Types, tree: view List<ast.AstNode>, node: Int, depth: Int) -> List<Int> {
@@ -2374,19 +2813,19 @@ fn interval(types: view Types, tree: view List<ast.AstNode>, node: Int, depth: I
   let tag = String.from(tree.at(node).tag)
   if tag == "Var" {
     let id = types.identities.at(node)
-    if id < 0 { return none }
-    if refined(types, tree, id) {
-      // only the value the last straight-line write left in it is known
-      var at = types.facts.len()
-      while at > 0 {
-        at = at - 1
-        if types.facts.at(at).id == id {
-          if types.facts.at(at).lo <= types.facts.at(at).hi {
-            none.push(types.facts.at(at).lo)
-            none.push(types.facts.at(at).hi)
-          }
-          break
-        }
+    if id < 0 {
+      var constant = 0
+      if ast.fold_const(tree, node, 0).parse_int(constant) {
+        none.push(constant)
+        none.push(constant)
+      }
+      return none
+    }
+    let at = fact_at(types, id)
+    if at >= 0 {
+      if types.facts.at(at).lo <= types.facts.at(at).hi {
+        none.push(types.facts.at(at).lo)
+        none.push(types.facts.at(at).hi)
       }
       return none
     }
@@ -2394,7 +2833,19 @@ fn interval(types: view Types, tree: view List<ast.AstNode>, node: Int, depth: I
     if declared.len() == 2 { return declared }
     let decl = types.declarations.at(id)
     if tree.at(decl).tag == "Let" && tree.at(ast.child(tree, decl, 1)).tag == "false" {
-      return interval(types, tree, ast.child(tree, decl, 2), depth + 1)
+      let init = ast.child(tree, decl, 2)
+      // constants do not narrow an unannotated `let`: `let n = 150` is just an Int
+      if tree.at(init).tag != "Ascribe" && plain_constant(types, tree, init, depth + 1) {
+        none.push(0 - UNBOUNDED)
+        none.push(UNBOUNDED)
+        return none
+      }
+      return interval(types, tree, init, depth + 1)
+    }
+    if types.bindings.at(id) == "Int" && (tree.at(decl).tag == "Param" || mutable_binding(tree, decl)) {
+      none.push(0 - UNBOUNDED)
+      none.push(UNBOUNDED)
+      return none
     }
     if tree.at(decl).tag == "For" && tree.at(ast.child(tree, decl, 2)).tag == "false" {
       let iter = ast.child(tree, decl, 3)
@@ -2419,31 +2870,22 @@ fn interval(types: view Types, tree: view List<ast.AstNode>, node: Int, depth: I
     let a = interval(types, tree, ast.child(tree, node, 1), depth + 1)
     let b = interval(types, tree, ast.child(tree, node, 2), depth + 1)
     if a.len() != 2 || b.len() != 2 { return none }
+    if op == "+" { return sum_interval(a.at(0), a.at(1), b.at(0), b.at(1)) }
+    if op == "-" { return sum_interval(a.at(0), a.at(1), 0 - b.at(1), 0 - b.at(0)) }
     // bounds this large are left unknown, so the arithmetic below cannot overflow
-    var limit = 1000000000000000000
-    if op == "*" { limit = 1000000000 }
+    var limit = 1000000000
     for bound in a { if bound < 0 - limit || bound > limit { return none } }
     for bound in b { if bound < 0 - limit || bound > limit { return none } }
-    var lo = 0
-    var hi = 0
-    if op == "+" {
-      lo = a.at(0) + b.at(0)
-      hi = a.at(1) + b.at(1)
-    } else if op == "-" {
-      lo = a.at(0) - b.at(1)
-      hi = a.at(1) - b.at(0)
-    } else {
-      var corners = List<Int>.new()
-      corners.push(a.at(0) * b.at(0))
-      corners.push(a.at(0) * b.at(1))
-      corners.push(a.at(1) * b.at(0))
-      corners.push(a.at(1) * b.at(1))
-      lo = corners.at(0)
-      hi = corners.at(0)
-      for c in corners {
-        if c < lo { lo = c }
-        if c > hi { hi = c }
-      }
+    var corners = List<Int>.new()
+    corners.push(a.at(0) * b.at(0))
+    corners.push(a.at(0) * b.at(1))
+    corners.push(a.at(1) * b.at(0))
+    corners.push(a.at(1) * b.at(1))
+    var lo = corners.at(0)
+    var hi = corners.at(0)
+    for c in corners {
+      if c < lo { lo = c }
+      if c > hi { hi = c }
     }
     if lo < 0 - 1000000000000000000 || hi > 1000000000000000000 { return none }
     none.push(lo)
@@ -2454,30 +2896,24 @@ fn interval(types: view Types, tree: view List<ast.AstNode>, node: Int, depth: I
 
 fn check_slot(types: mut Types, tree: view List<ast.AstNode>, node: Int, expected: view String) {
   let want = bound_pair(expected)
-  if want.len() != 2 { return }
+  if want.len() != 2 || types.dead { return }
   let have = interval(types, tree, node, 0)
   if have.len() != 2 { return }
   if have.at(0) >= want.at(0) && have.at(1) <= want.at(1) { return }
-  // one known value: written as a literal, or computed from what the last write left in a variable
-  var exact = false
-  var n = 0
-  if literal_value(tree, node, n) { exact = true }
-  else if have.at(0) == have.at(1) {
-    for at in node..tree.at(node).end {
-      let id = types.identities.at(at)
-      if id >= 0 && tree.at(at).tag == "Var" && refined(types, tree, id) { exact = true }
+  point(types, tree, node)
+  let exact = have.at(0) == have.at(1)
+  if exact { issue(types, "the value {have.at(0)} does not fit {expected}") }
+  else {
+    issue(types, "this value may be outside {expected}")
+    if have.at(0) <= 0 - UNBOUNDED && have.at(1) >= UNBOUNDED {
+      note(types, "it has type Int, so the compiler cannot prove that it fits {expected}")
+    } else {
+      note(types, "the compiler can only prove that it has type {range_text(have.at(0), have.at(1))}")
     }
   }
-  point(types, tree, node)
-  if exact { issue(types, "the value {have.at(0)} does not fit {expected}") }
-  else { issue(types, "this value may be outside {expected}") }
-  let holds = "{expected} holds the values from {want.at(0)} to {want.at(1)} (both ends included)"
-  if !exact {
-    let known = numeric_type(types.expressions.at(node))
-    if known == "Int" { note(types, "it has type Int, so the compiler cannot prove that it fits {expected}") }
-    else { note(types, "the compiler can only prove that it has type Int<{have.at(0)}..{have.at(1)}>") }
-  }
-  note(types, holds)
+  if want.at(1) >= UNBOUNDED { note(types, "{expected} holds the values from {want.at(0)} upwards") }
+  else if want.at(0) <= 0 - UNBOUNDED { note(types, "{expected} holds the values up to {want.at(1)}") }
+  else { note(types, "{expected} holds the values from {want.at(0)} to {want.at(1)} (both ends included)") }
 }
 
 fn infer(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view String) -> String {
@@ -2588,7 +3024,8 @@ fn bootstrap_call(types: mut Types, tree: view List<ast.AstNode>, name: view Str
   }
   if (name == "__thread_start" || name == "__thread_start_recover") && child_count(tree, args) == 1 {
     // a raw worker: the closure runs on a new thread, the result is its handle word
-    let entry = infer(types, tree, args + 1, unknown())
+    let word = add_signature(types, String.new(), List<Parameter>.new(), String.from("Int"))
+    let entry = infer(types, tree, args + 1, word)
     return String.from("Int")
   }
   var result = unknown()
@@ -2758,7 +3195,18 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
         let before = ownership.snapshot(types.moved)
         let result = String.from(types.return_type)
         var returns = Returns { expected: move result, inferred: unit(), want: false, hint: String.new(), value: String.new(), pending_none: List<Int>.new() }
-        if !check_body(types, returns, tree, otherwise) {
+        let facts = copy_facts(types.facts)
+        let was_dead = types.dead
+        let left = check_body(types, returns, tree, otherwise)
+        types.facts = move facts
+        types.dead = was_dead
+        // past the `else` the converted variable is known to fit
+        let source = ast.child(tree, index, 0)
+        let want = bound_pair(expected)
+        if tree.at(source).tag == "Var" && want.len() == 2 && stable(types, types.identities.at(source)) {
+          learn(types, types.identities.at(source), want.at(0), want.at(1))
+        }
+        if !left {
           point_last_call(types, tree, otherwise)
           issue(types, "the `else` block of `as {expected}` must not continue")
           note(types, "when the value does not fit there is no value to give, so the block has to leave: `return`, `break`, `continue` or `panic(..)`")
@@ -2879,7 +3327,9 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
         issue(types, "variable '{owner}' does not exist")
         return unknown()
       }
-      return member(types, tree, owner, name, args, -1, hint)
+      let made = member(types, tree, owner, name, args, -1, hint)
+      if name == "new" { check_shared_content(types, tree, index, made) }
+      return move made
     }
     let receiver = infer(types, tree, node, unknown())
     point(types, tree, index)
@@ -3001,6 +3451,7 @@ fn check_assignment(types: mut Types, tree: view List<ast.AstNode>, index: Int) 
   if id >= 0 && (target == root || types.verify_ownership) {
     let name = place_name(tree, target)
     if types.verify_ownership { check_frozen(types, id, name, true) }
+    types.mutations.push(id)
     let why = immutable_reason(types, tree, id)
     var cap = -1
     for k in 0..types.cap_ids.len() { if types.cap_ids.at(k) == id { cap = k } }
@@ -3387,10 +3838,22 @@ fn check_match(types: mut Types, returns: mut Returns, tree: view List<ast.AstNo
   }
   if types.errors == pattern_errors { check_reachable(types, tree, arms) }
   var arm = 0
+  // an integer variable being matched is narrowed inside each arm
+  var matched = -1
+  if tree.at(scrutinee).tag == "Var" && stable(types, types.identities.at(scrutinee)) && integer(numeric_type(subject)) {
+    matched = types.identities.at(scrutinee)
+  }
+  let facts = copy_facts(types.facts)
+  let was_dead = types.dead
+  var open_facts = List<Fact>.new()
+  var any_open = false
   i = arms + 1
   while i < tree.at(arms).end {
     let pat = ast.child(tree, i, 0)
     let guard = ast.child(tree, i, 1)
+    types.facts = copy_facts(facts)
+    types.dead = was_dead
+    if matched >= 0 { narrow_arm(types, tree, matched, arms, i) }
     types.moved = ownership.snapshot(before)
     let borrows = borrowing.at(arm)
     arm = arm + 1
@@ -3410,9 +3873,15 @@ fn check_match(types: mut Types, returns: mut Returns, tree: view List<ast.AstNo
     } else {
       let boolean = String.from("Bool")
       expect_type(types, boolean, infer(types, tree, guard, boolean))
+      assume(types, tree, guard, true, 0)
     }
     let exits = check_body(types, returns, tree, ast.child(tree, i, 2))
     if borrows { let unused = types.frozen.pop() }
+    if !exits && !types.dead {
+      if any_open { open_facts = join_facts(open_facts, types.facts) }
+      else { open_facts = copy_facts(types.facts) }
+      any_open = true
+    }
     if !exits {
       if falls_through { ownership.join(after, types.moved) }
       else { after = ownership.snapshot(types.moved) }
@@ -3422,6 +3891,9 @@ fn check_match(types: mut Types, returns: mut Returns, tree: view List<ast.AstNo
   }
   if falls_through { types.moved = move after }
   else { types.moved = ownership.snapshot(before) }
+  if any_open { types.facts = move open_facts }
+  else { types.facts = copy_facts(facts) }
+  types.dead = was_dead
   if covered { return !falls_through }
   if types.errors != errors { return false }
   var columns = List<String>.new()
@@ -3440,6 +3912,9 @@ fn check_match(types: mut Types, returns: mut Returns, tree: view List<ast.AstNo
     }
   } else if subject == "Bool" || boolean_tuple(subject) {
     let uncovered = missing_pattern(types, tree, rows, columns, missing)
+  } else if bound_pair(subject).len() == 2 {
+    let span = bound_pair(subject)
+    missing = range_gaps(tree, arms, span.at(0), span.at(1))
   }
   if missing.len() > 0 {
     let text = missing.join(", ")
@@ -3447,7 +3922,7 @@ fn check_match(types: mut Types, returns: mut Returns, tree: view List<ast.AstNo
     issue(types, "`match` is not exhaustive: missing {text}")
     return false
   }
-  return !falls_through && (shape >= 0 || subject == "Bool")
+  return !falls_through && (shape >= 0 || subject == "Bool" || bound_pair(subject).len() == 2)
 }
 
 fn check_loop(types: mut Types, returns: mut Returns, tree: view List<ast.AstNode>, index: Int) {
@@ -3557,7 +4032,18 @@ fn check_loop(types: mut Types, returns: mut Returns, tree: view List<ast.AstNod
         exclusive: tree.at(ast.child(tree, index, 2)).tag == "true", from_let: false, reading: true, line: line_at(types, tree, iter_node) })
     }
   }
+  // what the loop changes is unknown inside it, whichever iteration this is
+  let changed = loop_changes(types, tree, index)
+  for id in changed { fact_drop(types, id) }
+  let loop_facts = copy_facts(types.facts)
+  let was_dead = types.dead
+  if !for_loop { assume(types, tree, ast.child(tree, index, 1), true, 0) }
   let exits = check_body(types, returns, tree, body)
+  types.facts = move loop_facts
+  types.dead = was_dead
+  if has_break(tree, index) { for id in changed { fact_opaque(types, id) } }
+  else if !for_loop { assume(types, tree, ast.child(tree, index, 1), false, 0) }
+  types.dead = was_dead
   while types.frozen.len() > frozen_mark { let unused = types.frozen.pop() }
   if types.verify_ownership && types.scope_depth > 0 && !exits {
     // a handle made in the body and neither joined nor moved is dropped by every iteration: that waits for its worker
@@ -3699,23 +4185,13 @@ fn statement_returns(types: view Types, tree: view List<ast.AstNode>, node: Int)
   return types.closed.contains(node)
 }
 
-// Facts only survive statements without control flow, nested blocks, closures or calls (which could change a
-// variable lent as `mut`).
-fn straight_line(tree: view List<ast.AstNode>, node: Int) -> Bool {
-  let kind = String.from(tree.at(node).tag)
-  if kind != "Let" && kind != "Assign" && kind != "Expr" { return false }
-  for i in node + 1..tree.at(node).end {
-    let tag = String.from(tree.at(i).tag)
-    if tag == "If" || tag == "IfExpr" || tag == "Match" || tag == "MatchExpr" || tag == "While" || tag == "For" ||
-        tag == "Block" || tag == "Closure" || tag == "Call" || tag == "Method" || tag == "CallFn" { return false }
-  }
-  return true
-}
-
 // After `x = value` (or `var x = value`): remember the interval of the value, or that nothing is known.
+// What a write leaves in `id`: the interval of the value, or an opaque fact when it cannot be computed
 fn remember(types: mut Types, id: Int, known: view List<Int>) {
-  if known.len() == 2 { types.facts.push(Fact { id: id, lo: known.at(0), hi: known.at(1) }) }
-  else { types.facts.push(Fact { id: id, lo: 1, hi: 0 }) }
+  if !stable(types, id) { return }
+  if known.len() != 2 { fact_opaque(types, id) }
+  else if known.at(0) <= 0 - UNBOUNDED && known.at(1) >= UNBOUNDED { fact_drop(types, id) }
+  else { fact_set(types, id, known.at(0), known.at(1)) }
 }
 
 fn check_body(types: mut Types, returns: mut Returns, tree: view List<ast.AstNode>, index: Int) -> Bool {
@@ -3726,10 +4202,7 @@ fn check_body(types: mut Types, returns: mut Returns, tree: view List<ast.AstNod
       returns.want = false
     }
   }
-  let straight = straight_line(tree, index)
-  if !straight { types.facts.clear() }
   let exits = check_statement(types, returns, tree, index)
-  if !straight || exits { types.facts.clear() }
   returns.want = want
   return exits
 }
@@ -3817,7 +4290,9 @@ fn check_statement(types: mut Types, returns: mut Returns, tree: view List<ast.A
     var ty = infer(types, tree, initializer, unknown())
     // `let x = list.at(i)` borrows the element
     let id = types.identities.at(index)
-    if id >= 0 && integer(numeric_type(ty)) {
+    // an unannotated `let` records nothing: its range is that of its initializer
+    let keeps = tree.at(ast.child(tree, index, 1)).tag == "true" || tree.at(initializer).tag == "Ascribe"
+    if id >= 0 && keeps && integer(numeric_type(ty)) {
       var stored = initializer
       if tree.at(stored).tag == "Ascribe" { stored = ast.child(tree, stored, 1) }
       let known = interval(types, tree, stored, 0)
@@ -3902,6 +4377,10 @@ fn check_statement(types: mut Types, returns: mut Returns, tree: view List<ast.A
     if tree.at(value).tag == "Call" && types.identities.at(value) < 0 {
       let name = ast.name_at(tree, value, 0)
       if name == "panic" && signature_index(types, name, false) < 0 { return true }
+      if name == "assert" && signature_index(types, name, false) < 0 {
+        let args = ast.child(tree, value, 1)
+        if args + 1 < tree.at(args).end { assume(types, tree, args + 1, true, 0) }
+      }
     }
     if returns.want {
       if ty == "nothing" { issue(types, String.from("this branch of the value produces no value")) }
@@ -3912,10 +4391,24 @@ fn check_statement(types: mut Types, returns: mut Returns, tree: view List<ast.A
     let boolean = String.from("Bool")
     expect_type(types, boolean, infer(types, tree, ast.child(tree, index, 0), boolean))
     let before = ownership.snapshot(types.moved)
+    let condition = ast.child(tree, index, 0)
+    let facts = copy_facts(types.facts)
+    let was_dead = types.dead
+    assume(types, tree, condition, true, 0)
     let then_exits = check_body(types, returns, tree, ast.child(tree, index, 1))
     let then_moved = ownership.snapshot(types.moved)
+    let then_facts = copy_facts(types.facts)
+    let then_dead = types.dead
     types.moved = move before
+    types.facts = move facts
+    types.dead = was_dead
+    assume(types, tree, condition, false, 0)
     let else_exits = check_body(types, returns, tree, ast.child(tree, index, 2))
+    let then_open = !then_exits && !then_dead
+    let else_open = !else_exits && !types.dead
+    if then_open && else_open { types.facts = join_facts(then_facts, types.facts) }
+    else if then_open { types.facts = move then_facts }
+    types.dead = was_dead
     if !then_exits && else_exits { types.moved = move then_moved }
     else if !then_exits { ownership.join(types.moved, then_moved) }
     return then_exits && else_exits
@@ -4893,6 +5386,24 @@ fn check_link(types: mut Types, tree: view List<ast.AstNode>, decl: Int) {
   }
 }
 
+// every outermost `comptime e` is evaluated; a panic or something unavailable at compile time is an error
+fn check_comptime(types: mut Types, tree: view List<ast.AstNode>) {
+  var inside = 0
+  var code = comptime.program(types.identities, types.expressions, types.comptime_functions)
+  for node in 0..tree.len() {
+    if node < inside || tree.at(node).tag != "Call" || !ast.name_at(tree, node, 0).eq("__comptime") { continue }
+    inside = tree.at(node).end
+    var m = comptime.machine()
+    var value = 0
+    let folded = comptime.run(m, tree, code, node, value)
+    if !comptime.failed(m) { continue }
+    types.site_span = String.new()
+    point(types, tree, comptime.failed_node(m))
+    issue(types, comptime.failure(m))
+    for text in comptime.failure_notes(m) { note(types, text) }
+  }
+}
+
 pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, verify_ownership: Bool,
     trace: Bool, user_lines: Int) -> Types {
   var types = Types {
@@ -4907,8 +5418,8 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
     ordered_types: List<String>.new(), aliases: List<String>.new(),
     derived_clones: List<String>.new(), clone_impls: List<CloneImpl>.new(), drop_impls: List<DropImpl>.new(),
     borrowed_closures: List<Bool>.new(), box_places: List<Bool>.new(), spawn_copies: List<Int>.new(), trusted: false,
-    ever_moved: List<Bool>.new(), erased: List<String>.new(), closed: List<Int>.new(), facts: List<Fact>.new(),
-    slice_ok: false, scope_depth: 0, moving_match: false, temporary_match: false, narrowable: List<Bool>.new(), cap_ids: List<Int>.new(), cap_kinds: List<String>.new(),
+    ever_moved: List<Bool>.new(), erased: List<String>.new(), closed: List<Int>.new(), facts: List<Fact>.new(), unstable: List<Int>.new(), dead: false,
+    slice_ok: false, scope_depth: 0, moving_match: false, temporary_match: false, cap_ids: List<Int>.new(), mutations: List<Int>.new(), cap_kinds: List<String>.new(),
   }
   for i in 0..tree.len() { types.box_places.push(false) }
   if !trace {
@@ -4927,7 +5438,7 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
     types.moved_line.push(String.new())
     types.ever_moved.push(false)
   }
-  mark_refined(types, tree)
+  mark_unstable(types, tree)
   let items = ast.child(tree, 0, 0)
   declare_prelude(types)
   declare_shapes(types, tree, items)
@@ -5126,6 +5637,8 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
     types.generics = copy_names(types.signatures.at(fun.signature).generics)
     var state = Returns { expected: String.from(types.signatures.at(fun.signature).result), inferred: unit(), want: false, hint: String.new(), value: String.new(), pending_none: List<Int>.new() }
     types.return_type = String.from(state.expected)
+    types.facts.clear()
+    types.dead = false
     types.copy_params = copy_names(types.signatures.at(fun.signature).copy_params)
     types.ordered_params = copy_names(types.signatures.at(fun.signature).ordered_params)
     types.in_drop = has_drop(types, types.signatures.at(fun.signature).owner) &&
@@ -5135,12 +5648,14 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
     if state.expected != "nothing" && state.expected != "?" && !body_returns(types, tree, body) {
       let name = String.from(types.signatures.at(fun.signature).name)
       types.site_span = String.new()
-      issue(types, "function '{name}' must return a {state.expected} on every path")
+      issue(types, "function '{name}' must return {article(state.expected)} {state.expected} on every path")
+      note(types, "help: add a `return` on every path, so every branch produces a value")
     }
     types.in_drop = false
   }
   // calls are only resolved in a program that checks
   if types.errors == 0 && !trace { check_lock_waits(types, tree, functions, prelude) }
+  if types.errors == 0 { check_comptime(types, tree) }
   types.generics.clear()
   types.copy_params.clear()
   types.ordered_params.clear()
