@@ -86,7 +86,12 @@ fn main() {
   let args = env.args()
   print(args.at(1))
   match io.read_line() {
-    Ok(Some(line)) => { print(line.trim()) }
+    Ok(next) => {
+      match move next {
+        Some(line) => { print(line.trim()) }
+        None => { env.exit(1) }
+      }
+    }
     _ => { env.exit(1) }
   }
   env.exit(helper.status())
