@@ -2519,6 +2519,9 @@ fn literal_value(tree: view List<ast.AstNode>, node: Int, out: mut Int) -> Bool 
 // for a plain `Int`). `lo > hi` marks an opaque fact: something the Rust compiler may know and this one cannot
 // compute, so nothing is reported about that variable.
 const UNBOUNDED: Int = 4000000000000000000
+// An open end moved inwards by arithmetic (`MAX - 1`) is kept as `UNBOUNDED - 1`: anything past FAR_END counts
+// from the end of Int.
+const FAR_END: Int = 3000000000000000000
 
 fn fact_at(types: view Types, id: Int) -> Int {
   for i in 0..types.facts.len() { if types.facts.at(i).id == id { return i } }
@@ -2869,7 +2872,9 @@ fn range_text(lo: Int, hi: Int) -> String {
   var low = "{lo}"
   var high = "{hi}"
   if lo <= 0 - UNBOUNDED { low = String.new() }
+  else if lo <= 0 - FAR_END { low = "{0 - 9223372036854775807 - 1 + (lo + UNBOUNDED)}" }
   if hi >= UNBOUNDED { high = String.new() }
+  else if hi >= FAR_END { high = "{9223372036854775807 - (UNBOUNDED - hi)}" }
   return "Int<{low}..{high}>"
 }
 
@@ -2893,22 +2898,79 @@ fn plain_constant(types: view Types, tree: view List<ast.AstNode>, node: Int, de
   return tree.at(init).tag != "Ascribe" && plain_constant(types, tree, init, depth + 1)
 }
 
-// `a + b` for intervals whose ends may be UNBOUNDED, which stays so; empty when a finite end gets too large
+// `a + b` for intervals whose ends may be open, clamped like Int; empty when a finite end gets too large
 fn sum_interval(a: Int, b: Int, c: Int, d: Int) -> List<Int> {
   var out = List<Int>.new()
   let far = 1000000000000000000
-  var lo = 0 - UNBOUNDED
-  var hi = UNBOUNDED
-  if a > 0 - UNBOUNDED && c > 0 - UNBOUNDED {
+  var lo = 0
+  var hi = 0
+  if a <= 0 - FAR_END || c <= 0 - FAR_END {
+    var open = a
+    var other = c
+    if c <= 0 - FAR_END {
+      open = c
+      other = a
+    }
+    lo = 0 - UNBOUNDED
+    if other > 0 - FAR_END {
+      if other < 0 - far || other > far { return out }
+      let moved = open + other
+      if moved > lo { lo = moved }
+    }
+  } else {
     if a < 0 - far || a > far || c < 0 - far || c > far { return out }
     lo = a + c
   }
-  if b < UNBOUNDED && d < UNBOUNDED {
+  if b >= FAR_END || d >= FAR_END {
+    var open = b
+    var other = d
+    if d >= FAR_END {
+      open = d
+      other = b
+    }
+    hi = UNBOUNDED
+    if other < FAR_END {
+      if other < 0 - far || other > far { return out }
+      let moved = open + other
+      if moved < hi { hi = moved }
+    }
+  } else {
     if b < 0 - far || b > far || d < 0 - far || d > far { return out }
     hi = b + d
   }
   out.push(lo)
   out.push(hi)
+  return out
+}
+
+// `-bound`: Int has one more value below zero than above
+fn negated_end(bound: Int) -> Int {
+  if bound >= FAR_END { return 1 - bound }
+  if bound <= 0 - FAR_END {
+    let flipped_end = 1 - bound
+    if flipped_end > UNBOUNDED { return UNBOUNDED }
+    return flipped_end
+  }
+  return 0 - bound
+}
+
+// an interval with an open end times a positive constant: open ends stay open
+fn scaled_interval(lo: Int, hi: Int, factor: Int) -> List<Int> {
+  var out = List<Int>.new()
+  let limit = 1000000000
+  if factor <= 1 || factor > limit { return out }
+  var low = 0 - UNBOUNDED
+  var high = UNBOUNDED
+  if lo > 0 - FAR_END {
+    if lo < 0 - limit || lo > limit { return out }
+    low = lo * factor
+  }
+  if hi < FAR_END {
+    if hi < 0 - limit || hi > limit { return out }
+    high = hi * factor
+  }
+  out.push(low)
+  out.push(high)
   return out
 }
 
@@ -2981,8 +3043,18 @@ fn interval(types: view Types, tree: view List<ast.AstNode>, node: Int, depth: I
     let a = interval(types, tree, ast.child(tree, node, 1), depth + 1)
     let b = interval(types, tree, ast.child(tree, node, 2), depth + 1)
     if a.len() != 2 || b.len() != 2 { return none }
+    // arithmetic on a plain Int is a plain Int
+    if (a.at(0) <= 0 - UNBOUNDED && a.at(1) >= UNBOUNDED) || (b.at(0) <= 0 - UNBOUNDED && b.at(1) >= UNBOUNDED) {
+      none.push(0 - UNBOUNDED)
+      none.push(UNBOUNDED)
+      return none
+    }
     if op == "+" { return sum_interval(a.at(0), a.at(1), b.at(0), b.at(1)) }
-    if op == "-" { return sum_interval(a.at(0), a.at(1), 0 - b.at(1), 0 - b.at(0)) }
+    if op == "-" { return sum_interval(a.at(0), a.at(1), negated_end(b.at(1)), negated_end(b.at(0))) }
+    let a_open = a.at(0) <= 0 - FAR_END || a.at(1) >= FAR_END
+    let b_open = b.at(0) <= 0 - FAR_END || b.at(1) >= FAR_END
+    if a_open && b.at(0) == b.at(1) { return scaled_interval(a.at(0), a.at(1), b.at(0)) }
+    if b_open && a.at(0) == a.at(1) { return scaled_interval(b.at(0), b.at(1), a.at(0)) }
     // bounds this large are left unknown, so the arithmetic below cannot overflow
     var limit = 1000000000
     for bound in a { if bound < 0 - limit || bound > limit { return none } }
@@ -3020,6 +3092,7 @@ fn range_advice(types: mut Types, tree: view List<ast.AstNode>, node: Int, expec
   // the Rust compiler names the variable written where the error starts: `a` in `a + 5`
   var start = node
   while tree.at(start).tag == "Bin" { start = ast.child(tree, start, 1) }
+  if tree.at(start).tag == "Int" { name = String.from(tree.at(ast.child(tree, start, 0)).tag) }
   if tree.at(start).tag == "Var" {
     name = ast.name_at(tree, start, 0)
     let id = types.identities.at(start)
