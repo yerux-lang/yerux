@@ -453,7 +453,8 @@ fn after_name(p: mut Parser, name: view String) -> String {
   let empty_literal = sym_at(p, 1, "}}") && (generic != "_" || constructor_name(p, start, angle))
   let shorthand = is_name(p, 1) && (sym_at(p, 2, ",") || sym_at(p, 2, "}}")) && constructor_name(p, start, angle)
   if sym(p, "{{") && (has_fields || empty_literal || shorthand) {
-    return node3("StructLit", full_path, generic, fields(p))
+    let literal = node3("StructLit", full_path, generic, fields(p))
+    return spanned(p, move literal, start - 1)
   }
   if generic != "_" {
     expect(p, ".")
@@ -464,11 +465,15 @@ fn after_name(p: mut Parser, name: view String) -> String {
   }
   p.i = start
   if sym(p, "(") {
+    // the position of the called name, taken before the arguments move the cursor
+    let mark = span_pos(p, start - 1)
     let values = args(p)
     if name == hex("panic") || name == hex("assert") || name == hex("assert_eq") || name == hex("assert_ne") {
       return "Call({name},{values}{pos_of(p, start - 1)})"
     }
-    return call(p, name, values)
+    let node = call(p, name, values)
+    if mark.len() == 0 { return node }
+    return "{node.slice(0, node.len() - 1)}{mark})"
   }
   return positioned(p, node1("Var", name), start - 1)
 }

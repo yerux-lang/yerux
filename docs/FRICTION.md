@@ -773,3 +773,12 @@ like the Rust build.
 Two quadratic walks: `types.yx` rescanned the whole tree on every query for a narrowed type (73% of the code
 generation time), and `lexer.yx` recounted lines from the top of the file for every interpolation and the column
 from the start of the line for every token. `check selfhost/codegen.yx` went from 198 s to 7 s (80 MB).
+
+### 295. Open: self-host diagnostics still differ from the Rust compiler on many error programs
+
+Checker errors now carry notes and help lines, and underline whole expressions (H3, first slice): the light parity
+set went from 72 to 132 identical programs. Still different: declaration-level errors have no position (types in
+signatures and fields, `impl` blocks, consts, private items), some point at a neighbouring node, the
+lock-wait chain notes and the tuple / closure / type-parameter notes are missing, and the later errors of some
+programs are not reported.
+
