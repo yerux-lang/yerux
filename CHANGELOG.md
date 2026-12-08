@@ -4,6 +4,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `selfhost/lower.yx` lowers `to_bits` and itself: the linked `lower.yx` yields the same IR as Rust.
 - `selfhost/lower.yx` lowers `if` and `match` whose value is a `String`, a list or a struct; the linked
   `yerux-self.yx` now yields the same IR as Rust.
 - `yerux-self check` draws the position and notes of import, declaration, unreachable arm and moved-in-loop errors like
