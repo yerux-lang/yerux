@@ -167,7 +167,15 @@ Estado:
   `tests/lower_ir/interpolation*.yx` comprueba interpolación de `Int`, `Bool`, `Char`, `Text` y `String`,
   incluidos temporales y la transferencia de su propiedad al formateador.
   `tests/lower_ir/split*.yx` cubre `String.split` con separadores UTF-8, piezas vacías y el pánico de separador vacío.
-  La pasada focalizada con `Y=target/debug/yerux bash tests/lower_ir.sh` dio 23 idénticos, 0 distintos y 0 omitidos.
+  `trait_impl.yx` y `generic_trait_impl.yx` cubren traits propios y métodos de `Show`, `Equal` y `Ordered`.
+  `trait_drop.yx` comprueba que el destructor de un struct concreto corre una vez tras moverlo y antes de
+  destruir sus campos en orden inverso.
+  `constants.yx` cubre constantes enteras plegadas y el sombreado local.
+  `method_type_parameters.yx` verifica métodos de instancia y de tipo con parámetros genéricos propios.
+  `slices.yx` y `slice_bounds.yx` cubren préstamos de listas completas y subrangos, mutación y el pánico por
+  límites inválidos. `callback_parameters.yx` compara el IR de llamadas indirectas con un retorno agregado y
+  argumentos prestados. La pasada focalizada de `tests/lower_ir.sh` con `Y=target/debug/yerux` y las etapas del
+  front-end ya construidas dio 31 idénticos, 0 distintos y 0 omitidos.
 - **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
   clase de cada argumento), `link`, `main`, ubicaciones, rangos declarados y la marca de biblioteca;
   `selfhost/ir.yx` lo lee entero. No incluye la información de depuración (B9).
@@ -184,10 +192,12 @@ Estado:
   Medido con la máquina cargada: `fib` 1,26 a 1,29, `textops` 1,17 a 1,2, y `sort` y `strbuild`, que oscilan entre
   1,05 y 1,3 sin diferencia entre versiones del emisor. En `fib` el reparto de registros ya es casi el de Rust y la
   alineación del código no explica la diferencia: hace falta un perfilador antes de seguir.
-- **B5 desbloqueado, pendiente de B1:** el punto fijo nativo llega cuando `lower.yx` cubra lo que usan las etapas
-  del compilador. Al enlazar `selfhost/lexer.yx` con `yerux-self build --emit-ast` e intentar bajarlo, el primer
-  bloqueo observado es un `impl` de trait de la biblioteca enlazada (`lower: unsupported: a user trait impl`).
-  También quedan los genéricos propios de un método y los resultados `Self` que el front resuelve como `?`.
+- **B5 pendiente de B1:** al emitir el AST enlazado con `yerux-self build selfhost/lexer.yx --emit-ast` y pasarlo
+  a `lower`, ya se procesan los `impl` de la biblioteca, sus constantes y las firmas con slices o callbacks.
+  El primer bloqueo observado ahora es `lower: unsupported: a value of type Float` en las firmas de la
+  dependencia `std.text`. El IR de Rust para este lexer tiene 315 funciones, incluidas las de las dependencias
+  enlazadas. Siguen pendientes la creación y destrucción de closures, los destructores genéricos, los métodos por
+  defecto en traits y las ubicaciones de varios archivos.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
   grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. La pasada completa de `native_matrix.sh` incluye los
   goldens de stdlib y concurrencia.
