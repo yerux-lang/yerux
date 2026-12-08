@@ -1362,6 +1362,7 @@ fn str_value(p: mut Parser) -> String {
 }
 
 fn aggregate(p: mut Parser, is_struct: Bool) -> String {
+  let named = p.i
   let n = ident(p)
   var bound = 0
   let generic = bounded_generics(p, bound)
@@ -1400,8 +1401,8 @@ fn aggregate(p: mut Parser, is_struct: Bool) -> String {
   }
   expect(p, "}}")
   finish(entries)
-  if is_struct { return node3("Struct", n, generic, entries) }
-  return node3("Enum", n, generic, entries)
+  if is_struct { return positioned(p, node3("Struct", n, generic, entries), named) }
+  return positioned(p, node3("Enum", n, generic, entries), named)
 }
 
 fn item(p: mut Parser) -> String {
@@ -1464,6 +1465,7 @@ fn item(p: mut Parser) -> String {
     let n = ident(p)
     out = node2("Trait", n, functions(p, false, true, false))
   } else if eat_kw(p, "impl") {
+    let keyword = p.i - 1
     let generic = generics(p)
     var target = parse_type(p)
     var trait_type = missing()
@@ -1472,7 +1474,7 @@ fn item(p: mut Parser) -> String {
       target = parse_type(p)
     }
     let methods = functions(p, true, true, false)
-    out = "Impl({generic},{trait_type},{target},{methods})"
+    out = positioned(p, "Impl({generic},{trait_type},{target},{methods})", keyword)
   } else { let first = fail(p, "expected 'fn', 'struct', 'enum', 'trait' or 'impl'") }
   return "Item({public},{attribute},{out})"
 }

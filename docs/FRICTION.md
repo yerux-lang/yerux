@@ -856,3 +856,11 @@ on a name only the self-host denies. What the library declares is no longer writ
 reads it from `src/prelude*.yx` and `src/std` into `selfhost/names.yx`, and the same test fails when that file is
 stale; only what the compiler itself builds in is still listed in `types.yx`. Still accepted only by the self-host: `chunks`, `windows`, `split_at` with
 no arguments, `copy` and `slice` on a List<String>.
+
+### 305. Fixed: the self-host accepted invalid declarations
+
+Found by writing one program per Rust error message the self-host did not have (plan 2.0, H5). `yerux-self check`
+accepted a struct or enum that contains itself, `impl Copy`, a trait implemented twice, a generic `main`, `[value; N]`
+over a value that owns memory, and an impl whose method does not match the signature its trait declares. All are
+rejected now with the Rust compiler's message (`tests/e2407_struct_contains_itself.yx` to `tests/e2417_*`).
+

@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self check` rejects types that contain themselves, `impl Copy`, a trait implemented twice, a generic or
+  parametrised `main`, `[value; N]` over owned values and trait impls with the wrong signatures (friction 305).
 - `yerux-self` knows `s.hash()`, compiles `todo()` and `unreachable()`, and rejects names that do not exist such as
   `list.first()` or `s.rfind()` (friction 304); `tests/selfhost_names.sh` compares its name lists with the compiler. The String and
   List names the library declares are generated from it (`selfhost/gen_names.sh`).
