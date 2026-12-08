@@ -1335,7 +1335,9 @@ fn record_loan(types: mut Types, tree: view List<ast.AstNode>, loans: mut List<o
     issue(types, String.from("this function only borrows: remove `move`"))
     return
   }
-  let implicit = receiver && owns && mode == "Own" && tree.at(node).tag == "Var" && type_terms.base(ty) != "Iter"
+  let held = types.identities.at(node)
+  let implicit = receiver && owns && mode == "Own" && tree.at(node).tag == "Var" &&
+      !(held >= 0 && type_terms.base(types.bindings.at(held)).eq("Iter"))
   if mode == "Own" && !explicit && !implicit {
     require_value(types, tree, node, ty)
     return
@@ -2730,7 +2732,11 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
     let free = signature_index(types, "std__iter_{name}", false)
     if free >= 0 {
       // an adapter of a named `Iter` takes it: it has to be handed over with `move`
-      if type_terms.base(owner) == "Iter" && tree.at(receiver).tag == "Var" { require_value(types, tree, receiver, owner) }
+      // (a user iterator named here is turned into an `Iter` first, which takes it without `move`)
+      let held = types.identities.at(receiver)
+      if tree.at(receiver).tag == "Var" && held >= 0 && type_terms.base(types.bindings.at(held)).eq("Iter") {
+        require_value(types, tree, receiver, owner)
+      }
       types.lead = receiver
       types.lead_type = String.from(owner)
       return call_args(types, tree, args, name, free, "?", -1)
