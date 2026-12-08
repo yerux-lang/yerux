@@ -1899,11 +1899,19 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     if temporary && lends { unsupported("two temporaries in one method") }
     return with_temporary(l, tree, node, temporary)
   }
-  if (name == "len" || name == "clear") && count == 0 {
+  if (name == "len" || name == "raw_addr" || name == "clear") && count == 0 {
     let at = held_place(l, tree, receiver)
     if name == "len" { return load_header(l, at.base, at.offset + 8) }
+    if name == "raw_addr" { return load_header(l, at.base, at.offset) }
     let zero = constant(l, 0)
     store(l, at.base, at.offset + 8, zero)
+    return register(l)
+  }
+  if name == "push_raw" && count == 2 {
+    let start = expression(l, tree, argument)
+    let length = expression(l, tree, tree.at(argument).end)
+    let at = held_place(l, tree, receiver)
+    append(l, offset_by(l, at.base, at.offset), start, length)
     return register(l)
   }
   if count != 1 { unsupported("the String method {name}") }
