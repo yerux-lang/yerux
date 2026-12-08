@@ -731,6 +731,15 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   if kind == "Var" || kind == "Move" {
     let ty = expression_type(l, node)
+    if kind == "Var" && l.bound.identities.at(node) < 0 && (ty == "Int" || ty.starts_with("Int<")) {
+      let name = ast.name_at(tree, node, 0)
+      for k in 0..l.checked.constant_names.len() {
+        if l.checked.constant_names.at(k) == name {
+          let folded = l.checked.constant_values.at(k)
+          return constant(l, folded)
+        }
+      }
+    }
     // moved out: whoever receives it releases it
     if kind == "Move" && owns(l, ty) { give_up(l, tree, node) }
     let v = variable(l, tree, node)
@@ -3602,7 +3611,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>, source: view String) -> i
       }
     } else if tree.at(declaration).tag == "Trait" {
       check_trait_declaration(tree, declaration)
-    } else {
+    } else if tree.at(declaration).tag != "Const" {
       unsupported("the declaration {tree.at(declaration).tag}")
     }
     at = tree.at(at).end
