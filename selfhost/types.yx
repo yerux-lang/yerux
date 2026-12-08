@@ -106,6 +106,12 @@ fn span_of(tree: view List<ast.AstNode>, index: Int) -> String {
   return String.new()
 }
 
+// errors raised from here on are drawn at `node` (when it has a position)
+fn point(types: mut Types, tree: view List<ast.AstNode>, node: Int) {
+  let here = span_of(tree, node)
+  if here != "" { types.site_span = move here }
+}
+
 fn issue(types: mut Types, message: view String) {
   types.messages.push("error: {message}")
   // where it happened: the last expression with a position that the checker finished (codegen draws it)
@@ -878,6 +884,7 @@ fn read_place(types: mut Types, id: Int, name: view String, place: view String) 
 }
 
 fn move_binding(types: mut Types, tree: view List<ast.AstNode>, id: Int, name: view String, node: Int) {
+  if node >= 0 { point(types, tree, node) }
   if types.modes.at(id) != "Own" {
     issue(types, "cannot move '{name}': it is only borrowed")
     note(types, "help: whoever lent it is still the owner; only move what you own")
@@ -891,6 +898,7 @@ fn move_binding(types: mut Types, tree: view List<ast.AstNode>, id: Int, name: v
 
 fn require_value(types: mut Types, tree: view List<ast.AstNode>, node: Int, ty: view String) {
   if !owns_value(types, ty) { return }
+  point(types, tree, node)
   if tree.at(node).tag == "Ascribe" {
     require_value(types, tree, ast.child(tree, node, 1), ty)
     return
@@ -948,6 +956,7 @@ fn spawn_write(types: mut Types, tree: view List<ast.AstNode>, id: Int) {
 fn record_loan(types: mut Types, tree: view List<ast.AstNode>, loans: mut List<ownership.Loan>,
     node: Int, mode: view String, ty: view String, receiver: Bool) {
   if !types.verify_ownership { return }
+  point(types, tree, node)
   let owns = owns_value(types, ty)
   if mode != "Mut" && !owns {
     // a read-only slice of a value still conflicts with a `mut` use of it in the same call (plain values passed
@@ -2377,10 +2386,10 @@ fn check_slot(types: mut Types, tree: view List<ast.AstNode>, node: Int, expecte
 fn infer(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view String) -> String {
   let operand = types.operand
   types.operand = false
+  point(types, tree, index)
   let ty = infer_expr(types, tree, index, hint)
   if !operand && hint.starts_with("Int<") && integer(numeric_type(ty)) { check_slot(types, tree, index, hint) }
-  let here = span_of(tree, index)
-  if here != "" { types.site_span = move here }
+  point(types, tree, index)
   if !types.trace { types.expressions.set(index, String.from(ty)) }
   return ty
 }

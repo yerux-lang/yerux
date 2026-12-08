@@ -177,10 +177,31 @@ fn unary(p: view Parser, op: view String, value: view String) -> String {
 // `,Pos(line,col)` of token `at` when building with columns (the driver): where a panic of that node is reported
 fn pos_of(p: view Parser, at: Int) -> String {
   if !p.build || p.tokens.at(at).col == 0 { return String.new() }
+  return ",Pos({p.tokens.at(at).line},{p.tokens.at(at).col},{token_size(p, at)})"
+}
+
+fn token_size(p: view Parser, at: Int) -> Int {
+  if p.tokens.at(at).kind == "Num" { return p.tokens.at(at).value.len() }
   var size = p.tokens.at(at).value.len() / 2
-  if p.tokens.at(at).kind == "Num" { size = p.tokens.at(at).value.len() }
   if p.tokens.at(at).kind == "Str" { size = size + 2 }
-  return ",Pos({p.tokens.at(at).line},{p.tokens.at(at).col},{size})"
+  return size
+}
+
+// The position of a whole expression: from token `first` to the last token consumed, when both share the line
+fn span_pos(p: view Parser, first: Int) -> String {
+  if !p.build || p.tokens.at(first).col == 0 { return String.new() }
+  var size = token_size(p, first)
+  let last = p.i - 1
+  if last > first && p.tokens.at(last).line == p.tokens.at(first).line {
+    size = p.tokens.at(last).col + max(token_size(p, last), 1) - p.tokens.at(first).col
+  }
+  return ",Pos({p.tokens.at(first).line},{p.tokens.at(first).col},{size})"
+}
+
+fn spanned(p: view Parser, node: String, first: Int) -> String {
+  let mark = span_pos(p, first)
+  if mark.len() == 0 { return node }
+  return "{node.slice(0, node.len() - 1)}{mark})"
 }
 
 // `node` with the position of token `at` as its last child (columns mode only): diagnostics point there
@@ -486,11 +507,12 @@ fn tuple_or_group(p: mut Parser) -> String {
 }
 
 fn array(p: mut Parser) -> String {
+  let open = p.i - 1
   let first = parse_expr(p)
   if eat(p, ";") {
     let len = length(p)
     expect(p, "]")
-    return node2("ArrayFill", first, len)
+    return spanned(p, node2("ArrayFill", first, len), open)
   }
   var out = String.from("[")
   append(out, first)
@@ -499,7 +521,7 @@ fn array(p: mut Parser) -> String {
   }
   expect(p, "]")
   finish(out)
-  return node1("Array", out)
+  return spanned(p, node1("Array", out), open)
 }
 
 fn assignment_or_expr(p: mut Parser, value: view String, wrap: Bool) -> String {
@@ -596,7 +618,9 @@ fn primary(p: mut Parser) -> String {
   if sym(p, "|") || sym(p, "||") { return closure(p, false, false) }
   if eat_kw(p, "move") {
     if sym(p, "|") || sym(p, "||") { return closure(p, true, false) }
-    return node1("Move", ident(p))
+    let first = p.i - 1
+    let name = ident(p)
+    return spanned(p, node1("Move", name), first)
   }
   if eat_kw(p, "spawn") {
     if p.build && p.thread_scopes == 0 {
@@ -646,7 +670,6 @@ fn no_expression(p: mut Parser) {
 
 fn postfix(p: mut Parser, base: String, first: Int) -> String {
   var out = move base
-  let at = pos_of(p, first)
   while !p.failed {
     if sym(p, "(") && same_line(p) &&
         (out.starts_with("Call(") || out.starts_with("CallFn(") || out.starts_with("Method(")) {
@@ -660,10 +683,10 @@ fn postfix(p: mut Parser, base: String, first: Int) -> String {
         var hi = missing()
         if !sym(p, "]") { hi = parse_expr(p) }
         expect(p, "]")
-        out = "Slice({out},{lo},{hi}{at})"
+        out = "Slice({out},{lo},{hi}{span_pos(p, first)})"
       } else {
         expect(p, "]")
-        out = "Method({out},6174,[{lo}]{at})"
+        out = "Method({out},6174,[{lo}]{span_pos(p, first)})"
       }
     } else if eat(p, "?") {
       out = unary(p, String.from("3f"), out)
@@ -671,13 +694,13 @@ fn postfix(p: mut Parser, base: String, first: Int) -> String {
       if kind(p, "Num") {
         let index = bump(p)
         let field = "_{index}"
-        out = node2("Field", out, hex(field))
+        out = spanned(p, node2("Field", out, hex(field)), first)
       } else {
         let member = ident(p)
         if sym(p, "(") {
           let values = args(p)
-          out = "Method({out},{member},{values}{at})"
-        } else { out = node2("Field", out, member) }
+          out = "Method({out},{member},{values}{span_pos(p, first)})"
+        } else { out = spanned(p, node2("Field", out, member), first) }
       }
     } else { break }
   }
@@ -728,13 +751,14 @@ fn unary_inner(p: mut Parser) -> String {
 }
 
 fn binary(p: mut Parser, minimum: Int) -> String {
+  let first = p.i
   var left = parse_unary(p)
   while !p.failed && precedence(p) >= minimum {
     let next = precedence(p) + 1
     let op = bump(p)
     let right = binary(p, next)
     if p.legacy { left = "Bin({op}, {left}, {right})" }
-    else { left = node3("Bin", op, left, right) }
+    else { left = spanned(p, node3("Bin", op, left, right), first) }
   }
   return left
 }
