@@ -857,17 +857,27 @@ reads it from `src/prelude*.yx` and `src/std` into `selfhost/names.yx`, and the 
 stale; only what the compiler itself builds in is still listed in `types.yx`. Still accepted only by the self-host: `chunks`, `windows`, `split_at` with
 no arguments, `copy` and `slice` on a List<String>.
 
-### 305. Open: the self-host types every `x.show()` as `String`
+### 305. Fixed: the self-host accepted invalid declarations
+
+Found by writing one program per Rust error message the self-host did not have (plan 2.0, H5). `yerux-self check`
+accepted a struct or enum that contains itself, `impl Copy`, a trait implemented twice, a generic `main`, `[value; N]`
+over a value that owns memory, and an impl whose method does not match the signature its trait declares. All are
+rejected now with the Rust compiler's message (`tests/e2407_struct_contains_itself.yx` to `tests/e2417_*`).
+A second batch closed the same kind of hole in `match`: a name bound twice in a pattern, `name @ pattern` moving an
+owned value, `match` on a Float, a struct or a tuple that owns memory, and `match mut` on a temporary were accepted
+(`tests/e2418_*` to `tests/e2429_*`).
+
+### 306. Open: the self-host types every `x.show()` as `String`
 
 With `struct C { n: Int }` and a method `fn show(view self) -> Int`, `let s: Int = a.show()` passes `yerux check`
 and the self-hosted checker rejects it: it takes the name for the one of `Show`.
 
-### 306. Open: the self-host does not know what a `-> Self` method returns
+### 307. Open: the self-host does not know what a `-> Self` method returns
 
 With `fn new() -> Self` in `impl C`, `let d: Int = C.new()` is rejected by `yerux check` (`expected Int but this is
 C`). The self-hosted checker accepts it and leaves the type unknown, which later stages report as `type ?`.
 
-### 307. Open: the position of a call on a parenthesised receiver differs in the self-host
+### 308. Open: the position of a call on a parenthesised receiver differs in the self-host
 
 In `(n + 1023).to_uint64() * 5u64` the Rust compiler places the method and the product where the receiver starts, and
 the self-hosted parser one column before, at the parenthesis. Only a checked operation's position shows it.
