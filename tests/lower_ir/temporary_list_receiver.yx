@@ -1,0 +1,22 @@
+fn numbers() -> List<Int> {
+  print("receiver")
+  var values = List<Int>.new()
+  values.push(42)
+  return move values
+}
+
+fn index() -> Int {
+  print("index")
+  return 0
+}
+
+fn names() -> List<String> {
+  var values = List<String>.new()
+  values.push(String.from("hello"))
+  return move values
+}
+
+fn main() {
+  print(names().len())
+  print(numbers().get(index()))
+}

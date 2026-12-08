@@ -2545,6 +2545,23 @@ fn list_method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let name = ast.name_at(tree, node, 1)
   let ty = expression_type(l, receiver)
   let held = element(ty)
+  if is_stored(l, tree, receiver) { return list_call(l, tree, node, held, -1) }
+  // The checker binds a temporary receiver before evaluating the method's arguments.
+  // Only support results that can outlive the backing buffer here.
+  if name != "len" && !(name == "get" && is_scalar(held)) {
+    unsupported("the List method {name} on a temporary")
+  }
+  let mark = l.owned.len()
+  let home = keep_value(l, tree, receiver)
+  let flag = track(l, -1, home, ty)
+  let result = list_call(l, tree, node, held, home)
+  leave(l, mark)
+  return result
+}
+
+fn list_call(l: mut Lower, tree: view List<ast.AstNode>, node: Int, held: view String, temporary: Int) -> Int {
+  let receiver = ast.child(tree, node, 0)
+  let name = ast.name_at(tree, node, 1)
   // `get` of an element that owns memory would copy what the list still owns
   if owns(l, held) && name == "get" { unsupported("`{name}` on a list of {held}") }
   var wanted = -1
@@ -2567,8 +2584,11 @@ fn list_method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     k = k + 1
     at = tree.at(at).end
   }
-  let where_it_is = held_place(l, tree, receiver)
-  let list = offset_by(l, where_it_is.base, where_it_is.offset)
+  var list = temporary
+  if list < 0 {
+    let where_it_is = held_place(l, tree, receiver)
+    list = offset_by(l, where_it_is.base, where_it_is.offset)
+  }
   if name == "len" { return load_header(l, list, 8) }
   let size = element_bytes(l, held)
   var scale = 8

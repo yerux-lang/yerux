@@ -251,8 +251,9 @@ Estado:
   `owned_call_temporaries.yx` comprueba el orden de evaluación y la transferencia de propiedad cuando un
   argumento por valor precede a un temporal prestado. El ELF emitido coincide con Rust y libera sus cuatro
   asignaciones. Los AST enlazados de `types.yx` y `codegen.yx` superan el `for` sobre el array de `Text`
-  y la llamada a `add_signature` con temporales en `types.yx`. Ambos se detienen con
-  `lower: unsupported: a temporary used in place`.
+  y la llamada a `add_signature` con temporales en `types.yx`. `temporary_list_receiver.yx` cubre
+  `len()` y `get()` escalar sobre listas temporales, con salida idéntica a Rust y las tres asignaciones
+  liberadas. Ambos módulos superan `bound_pair(subject).len()` y ahora se detienen en `__atomic_load`.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
   grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. La pasada completa de `native_matrix.sh` incluye los
   goldens de stdlib y concurrencia.
