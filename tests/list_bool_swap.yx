@@ -1,0 +1,28 @@
+// `List<Bool>` packs one byte per element: `swap` must move just those two (friction 301)
+struct Flags { seen: List<Bool> }
+
+fn show(l: view List<Bool>) {
+  var s = String.new()
+  for b in l {
+    if b { s.push_str("1") } else { s.push_str("0") }
+  }
+  print(s)
+}
+
+fn main() {
+  var l = List<Bool>.new()
+  l.push(true)
+  l.push(false)
+  l.push(true)
+  l.push(true)
+  l.swap(0, 1)
+  show(l)
+  for i in 0..20 { l.push(i % 3 == 0) }
+  l.swap(2, 23)
+  l.swap(7, 7)
+  l.swap(22, 4)
+  show(l)
+  var f = Flags { seen: move l }
+  f.seen.swap(0, 1)
+  show(f.seen)
+}

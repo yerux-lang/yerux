@@ -816,9 +816,8 @@ by `yerux-self check`. The unreachable statements also get no types, so `selfhos
 `yerux-self check` (`'p' appears twice in the same call`). Workaround: copy into a variable first. Found writing a
 fixture for `selfhost/lower.yx`.
 
-### 301. Open: `swap` on a `List<Bool>` corrupts the list with the native backend
+### 301. Fixed: `swap` on a `List<Bool>` corrupted the list with the native backend
 
-`List<Bool>` packs one byte per element, but the native lowering of `swap` (`list_method` in `src/ir.rs`) loads and
-stores whole words. With `[true, false, true, true]`, `swap(0, 1)` prints `false true false true` with `--native` and
-`false true true true` with the C backend. The fix is `load_elem`/`put_elem` there. `selfhost/lower.yx` leaves the case
-uncovered until then.
+`List<Bool>` packs one byte per element, but the native lowering of `swap` (`list_method` in `src/ir.rs`) loaded and
+stored whole words: with `[true, false, true, true]`, `swap(0, 1)` printed `false true false true` with `--native` and
+`false true true true` with the C backend. It now moves one byte (`tests/list_bool_swap.yx`).

@@ -49,7 +49,10 @@ for program in "${programs[@]}"; do
     [[ $strict == 1 || -n ${VERBOSE:-} ]] && echo "SKIP $program: $(head -n1 "$tmp/err")"
     continue
   fi
-  grep -v '^  ranges:' "$tmp/rust.ir" >"$tmp/want.ir"
+  # the routines that release a list or an enum carry a number of each compiler's own table of types
+  unnumber='s/\(__drop_list\|__clear_list\|__drop_enum\)[0-9]*/\1/'
+  grep -v '^  ranges:' "$tmp/rust.ir" | sed "$unnumber" >"$tmp/want.ir"
+  sed -i "$unnumber" "$tmp/yx.ir"
   if [[ $code == 0 ]] && cmp -s "$tmp/want.ir" "$tmp/yx.ir"; then
     ok=$((ok + 1))
   else

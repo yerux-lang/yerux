@@ -20,6 +20,11 @@ fn fill(l: mut List<Point>, n: Int) {
 
 fn take(l: List<Int>) -> Int { return l.len() }
 
+fn flip(b: mut Bool, other: mut Int) {
+  b = !b
+  other = other + 1
+}
+
 fn sieve(n: Int) -> Int {
   var composite = List<Bool>.new()
   for i in 0..n { composite.push(false) }
@@ -34,6 +39,12 @@ fn sieve(n: Int) -> Int {
     }
   }
   print(composite.get(0))
+  var flips = squares(3)
+  flip(composite.at(1), flips.at(0))
+  flip(composite.at(2), flips.at(composite.len() - 1 - (n - 3)))
+  print(composite.at(1))
+  print(composite.at(2))
+  print(total(flips))
   let last = composite.pop()
   print(last)
   for c in composite {
