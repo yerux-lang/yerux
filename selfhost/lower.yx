@@ -4011,6 +4011,13 @@ fn unpack(l: mut Lower, tree: view List<ast.AstNode>, pattern: Int, from: Int, o
 fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   let kind = tag(tree, node)
   lend_functions(l, tree, node)
+  // what a block releases as it ends is placed at the statement the block belongs to
+  let around = l.site
+  if kind == "Scope" { keyword_position(l, tree, node, "scope") }
+  if kind == "For" { keyword_position(l, tree, node, "for") }
+  if kind == "While" { keyword_position(l, tree, node, "while") }
+  if kind == "If" { keyword_position(l, tree, node, "if") }
+  if kind == "Match" { keyword_position(l, tree, node, "match") }
   if kind == "Let" {
     if children(tree, node) != 3 { unsupported("this `let`") }
     let init = plain(tree, ast.child(tree, node, 2))
@@ -4133,10 +4140,7 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   } else if kind == "For" {
     for_range(l, tree, node)
   } else if kind == "Unsafe" || kind == "Scope" {
-    let saved = l.site
-    if kind == "Scope" { keyword_position(l, tree, node, "scope") }
     body(l, tree, ast.child(tree, node, 0), -1)
-    l.site = saved
   } else if kind == "Break" || kind == "Continue" {
     if tree.at(ast.child(tree, node, 0)).tag != "_" || l.loops.len() == 0 { unsupported("a labelled `{kind}`") }
     let innermost = l.loops.len() - 1
@@ -4187,6 +4191,7 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   } else {
     unsupported("the statement {kind}")
   }
+  l.site = around
 }
 
 fn set_element(l: mut Lower, list: Int, index: Int, value: Int, ty: view String) -> Int {
@@ -6510,6 +6515,7 @@ fn main() {
   let bound = locals.resolve(file.nodes)
   let checked = types.check_file(file.nodes, bound, true, false, 0)
   if checked.errors > 0 {
+    for row in checked.messages { io.eprintln(row) }
     io.eprintln("lower: the program has errors (see `yerux check`)")
     env.exit(1)
     return
