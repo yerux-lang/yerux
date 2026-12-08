@@ -63,6 +63,7 @@ ln -s "$tmp/gen2/yerux-self" "$tmp/bin/selfhost/yerux-self"
 cp "$seed" "$tmp/bin/yerux"
 unset YERUX_SELFHOST
 yerux=$tmp/bin/yerux
+YERUX="$yerux" bash tests/selfhost_test.sh "$tmp/gen2/yerux-self"
 YERUX_CC="$tmp/no-cc" "$yerux" check "$tmp/hello.yx" --selfhost | grep -Fx 'ok: no type or ownership errors'
 YERUX_CC="$tmp/no-cc" "$yerux" --selfhost c "$tmp/hello.yx" > "$tmp/standalone.c"
 "${YERUX_CC:-cc}" -std=gnu11 "$tmp/standalone.c" -o "$tmp/standalone" -pthread -lm

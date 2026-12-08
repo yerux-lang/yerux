@@ -401,12 +401,28 @@ Workflow:
 3. Before switching the default, ship the verified installation with
    releases, measure parity on diagnostics and programs beyond the current
    corpus, and cover the commands still provided by the Rust CLI. Those
-   include project dependency resolution and `--locked`, unit-test and
-   benchmark harnesses, installed formatter and LSP integration, module
+   include project dependency resolution and `--locked`, the benchmark
+   runner, the LSP front end, module
    objects, and the x86-64, aarch64 and PE native backends and IR options.
    `yerux fmt --selfhost --stdout FILE` and `yerux lsp --selfhost` share the
-   experimental formatter built from the checkout. The LSP builds it once
-   per session, on demand. Both reject changes to program tokens.
+   experimental formatter. Linux releases ship it beside the driver.
+   A source checkout can build it on demand. Both paths reject changes
+   to program tokens.
+
+### Run unit tests with selfhost
+
+`yerux --selfhost test [FILE.yx|DIR ...] [--filter TEXT] [--no-opt]` uses an
+installed selfhost driver on Linux. It can also be run as
+`target/selfhost/yerux-self test`. With no paths it searches the current
+directory. It discovers top-level test blocks, builds each selected block as
+a separate C-backend program, and prints captured output for failed runs.
+Each program has a 30-second timeout. Directory discovery uses `find`; test
+execution uses `timeout` and the selfhost C toolchain. Imports resolve
+relative to each test file, as in the selfhost build driver. Package locks
+and `--native` are still handled by the Rust runner.
+
+`YERUX=target/debug/yerux bash tests/selfhost_test.sh /path/to/yerux-self`
+checks an existing stage installation without rebuilding the stages.
 
 ### Compile time
 

@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Exercise the test runner with an existing stage installation.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+seed="$(realpath "${YERUX:-target/debug/yerux}")"
+driver="$(realpath "${1:-target/selfhost/yerux-self}")"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/cases/.hidden"
+cat >"$tmp/cases/a cases.yx" <<'YX'
+import helper
+
+fn main() { panic("tests must replace main") }
+
+test "suma ✓" { assert_eq(helper.add(3, 4), 7) }
+test "second" { assert_eq(helper.add(1, 0), 1) }
+YX
+cat >"$tmp/cases/helper.yx" <<'YX'
+pub fn add(a: Int, b: Int) -> Int { return a + b }
+YX
+printf '%s\n' '// test "not a test"' >"$tmp/cases/comment.yx"
+printf '%s\n' 'test "excluded" { panic("hidden directory") }' >"$tmp/cases/.hidden/test.yx"
+printf '%s\n' 'test "last" { assert(true) }' >"$tmp/cases/z.yx"
+
+"$seed" test "$tmp/cases" >"$tmp/rust.out"
+"$driver" test "$tmp/cases" >"$tmp/selfhost.out"
+cmp "$tmp/rust.out" "$tmp/selfhost.out"
+grep -Fxq 'test result: ok. 3 passed; 0 failed' "$tmp/selfhost.out"
+
+(cd "$tmp/cases" && YERUX_SELFHOST="$driver" "$seed" --selfhost test --filter 'suma ✓' --no-opt) >"$tmp/filtered"
+grep -Fxq '  ok    suma ✓' "$tmp/filtered"
+grep -Fxq 'test result: ok. 1 passed; 0 failed' "$tmp/filtered"
+"$driver" test "$tmp/cases/a cases.yx" --filter missing >"$tmp/empty"
+grep -Fq 'no tests found' "$tmp/empty"
+
+cat >"$tmp/fail.yx" <<'YX'
+test "panic" { print("before panic"); assert(false) }
+test "type error" { let wrong: Int = false }
+test "still runs" { assert(true) }
+YX
+status=0
+"$driver" test "$tmp/fail.yx" >"$tmp/failed" 2>"$tmp/stderr" || status=$?
+[[ "$status" == 1 ]]
+grep -Fxq '        | before panic' "$tmp/failed"
+grep -Fq 'assertion failed' "$tmp/failed"
+grep -Fxq '  FAIL  type error' "$tmp/failed"
+grep -Fxq '        does not compile' "$tmp/failed"
+grep -Fxq '  ok    still runs' "$tmp/failed"
+grep -Fxq 'test result: FAILED. 1 passed; 2 failed' "$tmp/failed"
+
+# Exercise process cleanup with the real timeout program and a short deadline.
+real_timeout="$(command -v timeout)"
+mkdir "$tmp/bin"
+cat >"$tmp/bin/timeout" <<'SH'
+#!/bin/sh
+[ "$1" = --kill-after=1s ] && [ "$2" = 30s ] || exit 125
+exec "$REAL_TIMEOUT" --kill-after=1s 0.05s "$3"
+SH
+chmod +x "$tmp/bin/timeout"
+printf '%s\n' 'test "never returns" { while true {} }' >"$tmp/timeout.yx"
+status=0
+REAL_TIMEOUT="$real_timeout" PATH="$tmp/bin:$PATH" "$driver" test "$tmp/timeout.yx" >"$tmp/timed-out" || status=$?
+[[ "$status" == 1 ]]
+grep -Fxq '        exit code 124' "$tmp/timed-out"
+grep -Fxq 'test result: FAILED. 0 passed; 1 failed' "$tmp/timed-out"
+
+status=0
+"$driver" test --filter >"$tmp/usage" || status=$?
+[[ "$status" == 2 ]]
+grep -Fq 'usage: yerux-self test' "$tmp/usage"
+printf 'selfhost test: directory parity, filtering, failures, timeout and usage ok\n'
