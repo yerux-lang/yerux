@@ -35,6 +35,15 @@ con el driver. Siguen pendientes el cambio de valor por defecto y los modos de e
 comparación del buffer sin guardar con la salida del CLI y el rechazo de
 una interpolación alterada. [Uso en el editor](../LSP.md).
 
+## Avance del runner de tests
+
+`yerux --selfhost test` ejecuta bloques de prueba en procesos aislados con el
+backend C, desde archivos o directorios y con filtro por nombre. El arnés
+puntual compara la salida con Rust para tres casos válidos y comprueba que
+el runner sigue tras errores de compilación y ejecución. Faltan el backend
+nativo propio, la resolución de paquetes y `--locked`.
+[Uso y prueba puntual](../SELFHOST.md#run-unit-tests-with-selfhost).
+
 ## Brechas y contratos que hay que conservar
 
 - **Frontend para herramientas.** Exponer diagnósticos estructurados con ID de

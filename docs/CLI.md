@@ -94,6 +94,7 @@ yerux test [FILE.yx|DIR ...] [--native] [--no-opt] [--filter TEXT] [--locked]
 ```
 
 Exit 0 when every test passes. --filter keeps the tests whose name contains TEXT.
+On Linux, yerux --selfhost test selects the experimental C-backend runner from an installed selfhost driver (no --native or --locked).
 
 
 ## `fmt`
