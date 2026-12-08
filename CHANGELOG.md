@@ -9,6 +9,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - Selfhost project builds, checks, and runs resolve path and Git dependencies and accept `--locked`.
 - Self-host now rejects a missing `Ordered` bound, a non-scalar `comptime` result, `.at` on a call result, taking
   apart an owned payload of a temporary in `match`, and a `move` that frees what another argument borrows.
+- Self-host follows integer ranges through conditions, `match`, `assert`, `as ... else` and loops, and rejects the
+  out-of-range values it used to accept.
 - Self-host errors show the notes and help lines of the Rust compiler and underline the whole expression.
 - Self-host: a panic inside an imported module (`std` included) names its file and line like the Rust compiler.
 - The experimental Yerux package tool reads simple dependency-free manifests and renders or validates format-1 locks.

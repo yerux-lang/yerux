@@ -139,8 +139,10 @@ sentencias; la paridad ligera pasa de 72 a 159 programas idénticos (de 438). Qu
 de bloques `impl` sin posición, operadores unarios, algunas notas y errores posteriores (fricción 296).
 
 H4, empezado: cotas `Ordered` en llamadas genéricas, resultado no escalar de `comptime`, `.at` sobre el resultado
-de una llamada, `match` sobre un temporal con payload propio y `move` dentro de otro argumento. Quedan sobre todo
-los rangos (13 programas que el selfhost acepta), `comptime`, closures que modifican lo prestado e hilos.
+de una llamada, `match` sobre un temporal con payload propio y `move` dentro de otro argumento. Los rangos siguen
+ya el flujo (condiciones, `match`, `assert`, `as ... else`, bucles) y ningún programa de rangos inválido del corpus
+se acepta; faltan las líneas `help:` propias de rangos y la nota que dice dónde se perdió un rango. Quedan
+`comptime`, closures que modifican lo prestado e hilos.
 
 ## 4. Riesgos
 
