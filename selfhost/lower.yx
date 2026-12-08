@@ -49,6 +49,7 @@ struct Signature {
   result: String,
   lent: List<Bool>,
   receiver: Bool,
+  lib: Bool,
   sub: type_terms.Substitution,
 }
 
@@ -767,7 +768,11 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
 }
 
 fn text_literal(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
-  l.texts.push(tag(tree, ast.child(tree, node, 0)))
+  return text_hex(l, tag(tree, ast.child(tree, node, 0)))
+}
+
+fn text_hex(l: mut Lower, hex: view String) -> Int {
+  l.texts.push(String.from(hex))
   let d = register(l)
   emit(l, instruction(ir.Kind.Text, d, -1, -1, l.texts.len() - 1))
   return d
@@ -957,6 +962,7 @@ fn direct_call(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>
   if result != "" && slot < 0 { d = register(l) }
   var i = instruction(ir.Kind.Call, d, -1, -1, target)
   i.args = move args
+  if l.signatures.at(target).lib { mark_position(l) }
   emit(l, move i)
   for c in 0..copied_to.len() {
     let after = load(l, copied_to.at(c), 0)
@@ -1028,35 +1034,145 @@ fn prints_temporary(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> B
   return expression_type(l, argument) == "String" && !is_stored(l, tree, argument)
 }
 
-// std__print_owned(string): print it and release it
-fn print_owned(l: mut Lower) -> ir.Function {
+// Library functions are queued by the checker, before these bodies are lowered and before the runtime helpers.
+fn library_signature(name: view String) -> Signature {
+  var lent = List<Bool>.new()
+  var result = String.from("String")
+  if name == "std__print_owned" { result.clear() }
+  if !name.starts_with("Show__") { lent.push(false) }
+  if name != "std__print_owned" {
+    lent.push(name == "std__fmt_val__String" || name == "Show__String__show")
+  }
+  return Signature {
+    name: String.from(name), result: move result, lent: move lent, receiver: false, lib: true, sub: type_terms.empty(),
+  }
+}
+
+fn library_function(l: mut Lower, index: Int) -> ir.Function {
+  let name = String.from(l.signatures.at(index).name)
   l.blocks = List<ir.Block>.new()
   l.closed = List<Bool>.new()
   l.marked = List<Int>.new()
   l.owned = List<Owned>.new()
+  l.slots = List<Int>.new()
   l.line = 0
   l.column = 0
-  l.registers = 1
+  var parameters = 3
+  if name == "std__print_owned" { parameters = 1 }
+  if name.starts_with("Show__") { parameters = 2 }
+  l.registers = parameters
   l.current = block(l)
-  let flag = track(l, -1, 0, "String")
-  let bytes = load_header(l, 0, 0)
-  let length = load_header(l, 0, 8)
-  emit(l, instruction(ir.Kind.PrintBytes, -1, bytes, length, 0))
-  // the value of `print`, which has none
-  let unused = register(l)
-  leave(l, 0)
-  terminate(l, ir.Term.Return(-1))
+  if name == "std__print_owned" {
+    let flag = track(l, -1, 0, "String")
+    let bytes = load_header(l, 0, 0)
+    let length = load_header(l, 0, 8)
+    emit(l, instruction(ir.Kind.PrintBytes, -1, bytes, length, 0))
+    let unused = register(l)
+    leave(l, 0)
+    terminate(l, ir.Term.Return(-1))
+  } else if name.starts_with("Show__") {
+    show_value(l, name)
+  } else {
+    format_value(l, name)
+  }
   var blocks = List<ir.Block>.new()
   swap_blocks(l, blocks)
+  var slots = List<Int>.new()
+  for slot in l.slots { slots.push(slot) }
   return ir.Function {
-    name: String.from("std__print_owned"),
-    params: 1,
-    registers: l.registers,
-    lib: true,
-    ranges: List<ir.Range>.new(),
-    slots: List<Int>.new(),
-    blocks: move blocks,
+    name: String.from(name), params: parameters, registers: l.registers, lib: true,
+    ranges: List<ir.Range>.new(), slots: move slots, blocks: move blocks,
   }
+}
+
+fn format_type(name: view String) -> String {
+  let prefix = String.from("std__fmt_val__")
+  if name == "std__fmt_lit" { return String.from("Text") }
+  return name.slice(prefix.len(), name.len())
+}
+
+fn format_value(l: mut Lower, name: view String) {
+  let flag = track(l, -1, 1, "String")
+  if name.starts_with("std__fmt_own__") { let own_argument = track(l, -1, 2, "String") }
+  var text = 2
+  var start = -1
+  var length = -1
+  if name == "std__fmt_lit" {
+    length = load(l, text, 0)
+    start = offset_by(l, text, 8)
+  } else {
+    text = new_slot(l, 3)
+    let ty = format_type(name)
+    var i = instruction(ir.Kind.Call, -1, -1, -1, named_target(l, "Show__{ty}__show"))
+    i.args.push(text)
+    i.args.push(2)
+    emit(l, move i)
+    let shown = track(l, -1, text, "String")
+    start = load(l, text, 0)
+    length = load(l, text, 8)
+  }
+  append(l, 1, start, length)
+  let unused = register(l)
+  emit(l, instruction(ir.Kind.Const, flag, -1, -1, 0))
+  finish_string(l, 1)
+}
+
+fn finish_string(l: mut Lower, address: Int) {
+  copy_words(l, 0, address, 3)
+  drop_from(l, 0)
+  terminate(l, ir.Term.Return(-1))
+  l.current = block(l)
+  drop_from(l, 0)
+  terminate(l, ir.Term.Unreachable)
+}
+
+fn show_text(l: mut Lower, hex: view String) {
+  let result = zero_slot(l, 3)
+  let text = text_hex(l, hex)
+  let length = load(l, text, 0)
+  let start = offset_by(l, text, 8)
+  append(l, result, start, length)
+  copy_words(l, 0, result, 3)
+  terminate(l, ir.Term.Return(-1))
+  l.current = block(l)
+}
+
+fn show_value(l: mut Lower, name: view String) {
+  if name == "Show__Bool__show" {
+    let yes = block(l)
+    let no = block(l)
+    let after = block(l)
+    terminate(l, ir.Term.Branch(1, yes, no))
+    l.current = yes
+    show_text(l, "74727565")
+    jump(l, after)
+    l.current = no
+    jump(l, after)
+    l.current = after
+    show_text(l, "66616c7365")
+    terminate(l, ir.Term.Unreachable)
+    return
+  }
+  let result = zero_slot(l, 3)
+  if name == "Show__Int__show" {
+    let flag = track(l, -1, result, "String")
+    var args = List<Int>.new()
+    args.push(result)
+    args.push(1)
+    call_helper(l, "__str_push_int", -1, args)
+    let unused = register(l)
+    emit(l, instruction(ir.Kind.Const, flag, -1, -1, 0))
+    finish_string(l, result)
+    return
+  }
+  if name == "Show__Text__show" {
+    let length = load(l, 1, 0)
+    append(l, result, offset_by(l, 1, 8), length)
+  } else {
+    let start = load(l, 1, 0)
+    append(l, result, start, load(l, 1, 8))
+  }
+  finish_string(l, result)
 }
 
 fn argument_value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
@@ -2583,7 +2699,7 @@ fn signature_of(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: vi
     result = type_terms.substitute(type_name(tree, declared), sub)
     let size = words(l, result)
   }
-  return Signature { name: String.from(name), result: move result, lent: move lent, receiver: receiver, sub: type_terms.copy(sub) }
+  return Signature { name: String.from(name), result: move result, lent: move lent, receiver: receiver, lib: false, sub: type_terms.copy(sub) }
 }
 
 // ---------- runtime routines ----------
@@ -2972,7 +3088,25 @@ fn instance_of(l: view Lower, tree: view List<ast.AstNode>, call: Int, index: In
   return Instance { node: template.node, name: move name, sub: move sub }
 }
 
+fn format_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
+  let held = ast.child(tree, ast.child(tree, node, 1), 1)
+  let ty = expression_type(l, held)
+  if ty != "Int" && ty != "Bool" && ty != "Text" && ty != "String" {
+    unsupported("interpolating {ty}")
+  }
+  if ty == "String" && !is_stored(l, tree, held) { return "std__fmt_own__{ty}" }
+  return "std__fmt_val__{ty}"
+}
+
+fn request_library(name: view String, pending: mut List<Instance>, seen: mut List<String>) {
+  if seen.contains(name) { return }
+  seen.push(String.from(name))
+  pending.push(Instance { node: -1, name: String.from(name), sub: type_terms.empty() })
+}
+
 fn function_target(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: view String) -> Int {
+  if name == "std__fmt_val" { return named_target(l, format_instance(l, tree, node)) }
+  if name == "std__print_owned" { return -1 }
   let index = template_index(l, name)
   if index < 0 { return named_target(l, name) }
   let found = instance_of(l, tree, node, index)
@@ -2982,13 +3116,21 @@ fn function_target(l: view Lower, tree: view List<ast.AstNode>, node: Int, name:
 // Discover requests inside a body in checker order: arguments before the call itself. Rust checks and
 // appends each requested body from the end of its pending stack, even when it requests more instances.
 fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut List<Instance>, seen: mut List<String>) {
+  let is_call = tree.at(node).tag == "Call"
+  var name = String.new()
+  if is_call {
+    name = ast.name_at(tree, node, 0)
+    if name == "std__fmt_lit" || name == "std__print_owned" { request_library(name, pending, seen) }
+  }
   var at = node + 1
   while at < tree.at(node).end {
     discover(l, tree, at, pending, seen)
     at = tree.at(at).end
   }
-  if tree.at(node).tag != "Call" { return }
-  let index = template_index(l, ast.name_at(tree, node, 0))
+  if !is_call { return }
+  if name == "std__fmt_val" { request_library(format_instance(l, tree, node), pending, seen) }
+  if name == "print" && prints_temporary(l, tree, node) { request_library("std__print_owned", pending, seen) }
+  let index = template_index(l, name)
   if index < 0 { return }
   let found = instance_of(l, tree, node, index)
   if seen.contains(found.name) { return }
@@ -3058,30 +3200,30 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>, source: view String) -> i
   while pending.len() > 0 {
     let found = pending.pop()
     declarations.push(found.node)
-    let signature = signature_of(l, tree, found.node, found.name, "", found.sub)
-    l.signatures.push(move signature)
-    l.current_sub = type_terms.copy(found.sub)
-    discover(l, tree, ast.child(tree, found.node, 4), pending, seen)
+    if found.node < 0 {
+      if found.name == "std__print_owned" { l.print_owned = l.signatures.len() }
+      l.signatures.push(library_signature(found.name))
+      if found.name.starts_with("std__fmt_") && found.name != "std__fmt_lit" {
+        let ty = format_type(found.name)
+        request_library("Show__{ty}__show", pending, seen)
+      }
+    } else {
+      let signature = signature_of(l, tree, found.node, found.name, "", found.sub)
+      l.signatures.push(move signature)
+      l.current_sub = type_terms.copy(found.sub)
+      discover(l, tree, ast.child(tree, found.node, 4), pending, seen)
+    }
   }
-  l.current_sub = type_terms.empty()
   if main < 0 { unsupported("a program without main") }
   var out = ir.empty()
   out.main = main
   out.files.push(String.from(source))
   l.first = declarations.len()
-  for node in 0..tree.len() {
-    if prints_temporary(l, tree, node) {
-      // where it goes among derived functions is not known
-      if names.len() > 0 && names.at(names.len() - 1).starts_with("Equal__") {
-        unsupported("printing a temporary with a derived `Equal`")
-      }
-      l.print_owned = declarations.len()
-      l.first = declarations.len() + 1
-      break
-    }
+  for k in 0..declarations.len() {
+    let node = declarations.at(k)
+    if node >= 0 { out.functions.push(function(l, tree, node, k)) }
+    else { out.functions.push(library_function(l, k)) }
   }
-  for k in 0..declarations.len() { out.functions.push(function(l, tree, declarations.at(k), k)) }
-  if l.print_owned >= 0 { out.functions.push(print_owned(l)) }
   // a routine may ask for another
   var k = 0
   while k < l.helpers.len() {
