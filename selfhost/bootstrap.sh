@@ -41,6 +41,13 @@ compile_selfhost() {
       return 1
     fi
   done
+  prepare_selfhost_runtime "$output"
+}
+
+# The files the driver reads next to the stages (headers, std and the preludes it links).
+prepare_selfhost_runtime() {
+  local output=$1
+  mkdir -p "$output/runtime"
   cp src/c_runtime.h src/c_selfhost_*.[ch] src/prelude_{atomic,parallel}.yx "$output/runtime/"
   cp -R src/std "$output/runtime/"
   { printf 'trait Hash { fn hash(view self) -> Int }\n'; cat src/prelude_map.yx; } >"$output/runtime/prelude_map.yx"
