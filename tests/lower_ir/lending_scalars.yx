@@ -1,0 +1,36 @@
+struct Tally { count: Int, last: Int, name: Text }
+
+fn bump(n: mut Int, by: Int) { n = n + by }
+
+fn twice(n: mut Int) {
+  bump(n, 1)
+  bump(n, 1)
+}
+
+fn from_value(n: Int) -> Int {
+  bump(n, 10)
+  return n
+}
+
+fn note(t: mut Tally, v: Int) {
+  bump(t.count, 1)
+  t.last = v
+}
+
+fn title(t: Tally) -> Text { return t.name }
+
+fn main() {
+  var total = 0
+  var flag = true
+  twice(total)
+  bump(total, total)
+  print(total)
+  total = total * 3
+  print(total + from_value(total))
+  var t = Tally { count: 0, last: 0, name: "tally" }
+  for i in 0..4 { note(t, i * i) }
+  print(t.count * 100 + t.last)
+  let s: Text = title(t)
+  print(s)
+  print(flag)
+}
