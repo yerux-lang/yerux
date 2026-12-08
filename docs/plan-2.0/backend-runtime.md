@@ -277,15 +277,20 @@ Estado:
   | `ast`, `comptime`, `fmt`, `ir`, `lexer`, `locals`, `names`, `native`, `ownership`, `parser`, `resolve`, `semver`, `type_terms` | IR idéntico |
   | `types`, `codegen` | IR idéntico (649 y 798 funciones) |
   | `package_manifest` | IR idéntico (236 funciones) |
-  | `package_git`, `package_resolve`, `package_tool` | Literal `14695981039346656037` |
+  | `package_git`, `package_resolve` | `match move` |
+  | `package_tool` | `Option.None` |
   | `lower` | `Float32.to_bits()` |
   | `prelude_spawn` | Instanciación genérica con `ThreadPanic`. Rust ya aporta `Show` para ese tipo y rechaza la implementación duplicada al importar este preámbulo directamente. |
-  | `x64`, `x64alloc` | `Array<Int, 11>.len()` |
+  | `x64`, `x64alloc` | `Array<Int, 11>.at()` |
   | `yerux-self` | `match` que produce `List<String>` |
 
   Los cuatro módulos de paquetes superaron `Derive` con implementaciones explícitas de `Clone` y
   `Option<Int>.is_some()` al cargar los métodos de `src/prelude_opt.yx`. `option_predicates.yx`
   cubre receptores guardados y temporales con valores copiables y valores que poseen memoria.
+  `uint64_literals.yx` comprueba el literal contextual `14695981039346656037` que usaba `package_git`,
+  el máximo de `UInt64` y el límite de `Int`. Los tres módulos pendientes superan ese literal.
+  `array_len.yx` comprueba longitudes fijas y la evaluación del receptor temporal. `x64` y `x64alloc`
+  superan `Array.len()` y se detienen al indexar un array.
   El inventario compara el IR de cada entrada enlazada. Queda pendiente compilar el controlador y las
   etapas con el backend nativo y comparar dos generaciones del ELF.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
