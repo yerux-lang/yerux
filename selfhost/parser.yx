@@ -477,7 +477,7 @@ fn after_name(p: mut Parser, name: view String) -> String {
     let values = args(p)
     let mark = span_pos(p, start - 1)
     if name == hex("panic") || name == hex("assert") || name == hex("assert_eq") || name == hex("assert_ne") {
-      return "Call({name},{values}{pos_of(p, start - 1)})"
+      return "Call({name},{values}{mark})"
     }
     let node = call(p, name, values)
     if mark.len() == 0 { return node }
@@ -716,7 +716,7 @@ fn postfix(p: mut Parser, base: String, first: Int) -> String {
         out = "Method({out},6174,[{lo}]{span_pos(p, first)})"
       }
     } else if eat(p, "?") {
-      out = unary(p, String.from("3f"), out)
+      out = spanned(p, unary(p, String.from("3f"), out), first)
     } else if eat(p, ".") {
       if kind(p, "Num") {
         let index = bump(p)

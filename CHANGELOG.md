@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self check` reports misused loops, `?` in `defer`, `panic` arity, `*` and operators it only caught while
+  generating C, and words the numeric errors like `yerux check` (friction 305).
 - `yerux-self check` rejects the invalid patterns and `match` subjects `yerux check` rejects, with the same messages
   (friction 305).
 - `yerux-self check` rejects types that contain themselves, `impl Copy`, a trait implemented twice, a generic or

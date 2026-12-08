@@ -866,4 +866,7 @@ rejected now with the Rust compiler's message (`tests/e2407_struct_contains_itse
 A second batch closed the same kind of hole in `match`: a name bound twice in a pattern, `name @ pattern` moving an
 owned value, `match` on a Float, a struct or a tuple that owns memory, and `match mut` on a temporary were accepted
 (`tests/e2418_*` to `tests/e2429_*`).
+A third batch: `step` over a list, loops over a temporary slice or `chars()`, and `?` inside `defer` were accepted;
+`panic` with two arguments, `*` on an Int, operators on a type parameter and `unchecked` of a Text came out as
+`codegen:` internal errors; the numeric messages differed (`tests/e2430_*` to `tests/e2445_*`).
 
