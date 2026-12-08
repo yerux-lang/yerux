@@ -1,0 +1,22 @@
+struct Value { n: Int }
+trait Score { fn score(view self) -> Int }
+impl Score for Value {
+  fn score(view self) -> Int { return self.n }
+}
+impl Equal for Value {
+  fn eq(view self, other: view Value) -> Bool { return self.n == other.n }
+}
+impl Show for Value {
+  fn show(view self) -> String { return "value {self.n}" }
+}
+fn read<T: Score>(x: view T) -> Int { return x.score() }
+fn main() {
+  let a = Value { n: 7 }
+  let b = Value { n: 3 }
+  print(a.score())
+  print(read(a))
+  print(a == b)
+  print(a != b)
+  let shown = a.show()
+  print(shown)
+}
