@@ -1,0 +1,13 @@
+// a scalar field of a temporary that owns memory: the temporary is released at once
+struct Addr { host: String, port: Int }
+
+fn make(n: Int) -> Addr {
+  return Addr { host: String.from("h"), port: n }
+}
+
+fn main() {
+  let port = make(8).port
+  var other = make(9).port
+  other = other + 1
+  print(port + other)
+}

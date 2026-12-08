@@ -8,6 +8,13 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   accepted (friction 312).
 - `yerux-self check` reports the same errors as `yerux check` in more programs: no repeated or cascading errors, and
   missing method, type argument count and non-exhaustive literal `match` errors (H6).
+- `selfhost/lower.yx` lowers `derive Clone` of non-generic structs and enums.
+- `selfhost/lower.yx` lowers the interpolation of `Float`, and with it `std.cli` and `std.json` programs.
+- `selfhost/lower.yx` lowers `for c in s.chars()`, `for` over a slice, array literals lent as slices and generic
+  instances over `Box`; it queues a method's instance before those its arguments ask for, as Rust does.
+- `selfhost/lower.yx` lowers `[v; n]`, element assignment, slices of arrays and scalar fields of owning
+  temporaries; `std.http.server` programs give the same IR as Rust. A field of an owning temporary no longer skips the
+  release silently.
 - `selfhost/lower.yx` lowers `Shared`, `Locked`, `Mutex`, `Atomic`, channels, thread pools, tuple destructuring,
   `match move`, methods on temporaries and the interpolation of every integer width.
 - `selfhost/lower.yx` lowers `assert`, scalar `assert_eq`, the library's `Float` functions, interpolation of types with

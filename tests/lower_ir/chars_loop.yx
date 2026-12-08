@@ -1,0 +1,19 @@
+// `for c in s.chars()` and a `for` over a slice parameter
+fn total(a: view [Int]) -> Int {
+  var s = 0
+  for x in a { s = s + x }
+  return s
+}
+
+fn main() {
+  var list = List<Int>.new()
+  list.push(255)
+  print(total(list[..]))
+  var t = 0
+  let s = String.from("hé")
+  for c in s.chars() {
+    if c.to_int() > 200 { continue }
+    t = t + c.to_int()
+  }
+  print(t)
+}

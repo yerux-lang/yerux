@@ -296,10 +296,13 @@ Estado:
 - **B5, concurrencia en `lower`.** Idénticos a Rust: `scope` y `spawn move` (`threads.yx`), `Shared`, `Locked`,
   `Mutex` y `Atomic` (`sync.yx`), canales con sus destructores genéricos (`channels.yx`), el grupo de hilos, y
   métodos sobre temporales (`temporary_receivers.yx`). De los 25 programas de `tests/` y `examples/` con `spawn`
-  que Rust compila, 23 dan el mismo IR; `http_server_loopback` y `http_server_fuzz` se detienen en
-  `derive Clone` de `std.http.server`.
-  Pendiente: `derive Clone` en `lower`, interpolar un `Float` o un temporal propio, y `assert_eq` de tipos que no
-  se comparan con una instrucción. No se ha ejecutado el IR con hilos a través de `x64.yx`.
+  que Rust compila, los 25 dan el mismo IR, incluidos `http_server_loopback` y `http_server_fuzz`: `derive Clone`
+  de structs y enums no genéricos (`derive_clone.yx`), arrays de tamaño fijo (`fixed_arrays.yx`) y campos escalares
+  de un temporal con memoria (`temporary_field.yx`).
+  Los programas de `tests/` sobre `std.cli`, `std.json` y `json.codec` dan el mismo IR.
+  Pendiente: `derive Clone` de genéricos, un campo de un temporal propio dentro de una expresión mayor, interpolar un
+  temporal propio, y `assert_eq` de tipos que no se comparan con una instrucción. No se ha ejecutado el
+  IR con hilos a través de `x64.yx`.
   `lower` deduce de las líneas de la fuente la posición de `scope`, `for`, `while`, `if`, `match`, `return` y
   `parallel`, que el AST no guarda.
   `prelude_spawn` no es un módulo aparte: `yerux-self` lo añade a los programas con `spawn` y Rust rechaza
