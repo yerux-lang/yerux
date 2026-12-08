@@ -1,0 +1,72 @@
+struct Label { text: String, id: Int }
+
+struct Pair { left: Label, right: String }
+
+fn make(prefix: Text, n: Int) -> String {
+  var s = String.from(prefix)
+  s.push_int(n)
+  return s
+}
+
+fn size(s: view String) -> Int { return s.len() }
+
+fn extend(s: mut String, other: view String) {
+  s.push_str("+")
+  s.push_str(other)
+}
+
+fn consume(s: String, keep: Bool) -> String {
+  if keep { return s }
+  return String.from("dropped")
+}
+
+fn label(n: Int) -> Label { return Label { text: make("l", n), id: n } }
+
+fn find(limit: Int) -> Int {
+  var total = 0
+  for i in 0..10 {
+    let s = make("item", i)
+    if i == 2 { continue }
+    if s.eq("item7") { break }
+    if i == limit { return s.len() * 100 + total }
+    total = total + s.len()
+  }
+  return total
+}
+
+fn main() {
+  var a = make("a", 1)
+  let b = make("b", -9223372036854775807)
+  extend(a, b)
+  print(a)
+  print(size(a))
+  let c = consume(move a, true)
+  let d = consume(String.from("x"), false)
+  print(c)
+  print(d)
+  var e = label(5)
+  e.text = make("again", 6)
+  e = label(7)
+  print(e.text)
+  print(e.text.len())
+  let inner = label(8)
+  var p = Pair { left: move inner, right: String.new() }
+  let source = String.from("l8")
+  p.right.push_str(source)
+  p.left.text.push_int(p.left.id)
+  print(p.right)
+  print(p.left.text)
+  print(p.right.eq(p.left.text))
+  print(p.right.byte(0))
+  p.right.clear()
+  print(p.right.len())
+  var n = 0
+  while n < 3 {
+    var s = String.from("loop")
+    let taken = move s
+    print(taken)
+    n = n + 1
+  }
+  print(find(4))
+  print(find(100))
+}

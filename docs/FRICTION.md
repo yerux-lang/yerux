@@ -809,3 +809,9 @@ backwards from the operand. A `Pos` on those nodes would remove the search; it c
 `fn f() -> Int { return 1\n return true }` is rejected by `yerux check` (`expected Int but this is Bool`) and accepted
 by `yerux-self check`. The unreachable statements also get no types, so `selfhost/lower.yx` refuses such a program
 (`a value of type ?`). Found while lowering `match` in `selfhost/lower.yx`; the fix belongs in `selfhost/types.yx`.
+
+### 300. Open: the self-host rejects lending one field while changing another in a method call
+
+`p.right.push_str(p.left)`, with two String fields of a `var p`, is accepted by `yerux check` and rejected by
+`yerux-self check` (`'p' appears twice in the same call`). Workaround: copy into a variable first. Found writing a
+fixture for `selfhost/lower.yx`.

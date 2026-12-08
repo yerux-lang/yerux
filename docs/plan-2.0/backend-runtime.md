@@ -143,14 +143,17 @@ Estado:
   sin ningún FAIL.
 - **B1 empezado:** `selfhost/ir.yx` tiene el modelo del IR, su volcado y un lector (`tests/ir_roundtrip.sh`), y
   `selfhost/lower.yx` baja el árbol enlazado y comprobado del front a ese IR. Cubre funciones sobre `Int`, `Bool`,
-  `Char`, `Text`, structs y enums compuestos de ellos, también genéricos, `Option` y `Result` (por valor, `view`,
+  `Char`, `Text`, `String`, structs y enums compuestos de ellos, también genéricos, `Option` y `Result` (por valor, `view`,
   `mut` y como resultado); variables, campos, literales de struct y variantes con datos; `match` con patrones
   anidados, literales, rangos, `|` y guardas (como valor, solo de una palabra); el `Equal` derivado; `if` (también
   como valor), `while`, `for` sobre rangos sin `step`, `break`, `continue`, `return`, operadores, llamadas y `print`.
+  De `String`: `new`, `from`, `len`, `push_str`, `push_int`, `eq`, `byte`, `clear` y su destrucción (marcas de
+  destrucción, `move`), con las rutinas de soporte como funciones del IR.
   `tests/lower_ir.sh` exige el mismo volcado, byte a byte, que `yerux ir --full --no-opt` sin sus líneas `ranges:`.
-  Medido en 104 programas de `tests/` sin colecciones ni `import`: 54 idénticos, 0 distintos y 50 fuera del
-  subconjunto (métodos, alias, funciones y structs genéricos, otros anchos numéricos, `step`, `unsafe`, `comptime`,
-  floats, `impl`). Tampoco cubre nombres dentro de `|`, patrones de tuplas ni el operador `?`.
+  Medido en 170 programas de `tests/` sin `List`, floats ni `import`: 57 idénticos, 0 distintos y 113 fuera del
+  subconjunto (structs y funciones genéricos, `trait`, `impl`, alias, otros anchos numéricos, `step`, `unsafe`,
+  `comptime`). Tampoco cubre nombres dentro de `|`, patrones de tuplas, el operador `?`, temporales con memoria usados
+  en el sitio ni enums que posean memoria.
 - **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
   clase de cada argumento), `link`, `main`, ubicaciones, rangos declarados y la marca de biblioteca;
   `selfhost/ir.yx` lo lee entero. No incluye la información de depuración (B9).
