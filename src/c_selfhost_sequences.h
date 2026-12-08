@@ -102,8 +102,8 @@ static inline C sc_split_##C(String *s, Str sep) { \
   C out = {0}; \
   int64_t start = 0; \
   for (int64_t i; (i = sc_find(nx_str_view(s), sep, start)) >= 0; start = i + sep.n) \
-    sc_push_##C(&out, sc_str_slice(s, start, i)); \
-  sc_push_##C(&out, sc_str_slice(s, start, s->len)); \
+    sc_push_##C(&out, sc_str_piece(s, start, i)); \
+  sc_push_##C(&out, sc_str_piece(s, start, s->len)); \
   return out; \
 } \
 static inline C sc_lines_##C(String *s) { \

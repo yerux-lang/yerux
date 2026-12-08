@@ -415,9 +415,15 @@ fn cache_source(build: mut Build, original: view String, key: view String, shown
   return true
 }
 
-fn cache_import(build: mut Build, name: view String) -> Bool {
+// the file of a module below its root; `std.http.server` lives next to `std/http.yx` (resolve.yx does the same)
+fn module_path(name: view String) -> String {
+  if name == "std.http.server" { return String.from("std/http_server.yx") }
   let parts = name.replace(".", "/")
-  let file = "{parts}.yx"
+  return "{parts}.yx"
+}
+
+fn cache_import(build: mut Build, name: view String) -> Bool {
+  let file = module_path(name)
   if name.starts_with("std.") {
     let source = path.join(build.runtime, file)
     if fs.is_file(source) { return cache_source(build, source, "src/{file}", source) }
@@ -504,7 +510,7 @@ fn imported_text(build: view Build, text: view String, depth: Int) -> String {
     var name = String.from(t.slice(7, t.len()).trim())
     let space = name.find(" ")
     if space > 0 { name = String.from(name.slice(0, space)) }
-    let file = "{name.replace(".", "/")}.yx"
+    let file = module_path(name)
     var location = path.join(build.root, file)
     if name.starts_with("std.") { location = path.join(build.runtime, file) }
     if !fs.is_file(location) { continue }
@@ -537,6 +543,12 @@ fn with_prelude(build: view Build, source: view String) -> String {
   if uses(scan, ".context(") || uses(scan, ".with_context(") || uses(scan, ".wrap(") {
     head.push_str(read_text(path.join(build.runtime, "prelude_error.yx")))
   }
+  var combinators = false
+  for needle in [".and_then(", ".unwrap_or_else(", ".filter(", ".is_some_and(", ".ok_or_else(", ".map(",
+      ".map_err(", ".is_ok_and(", ".is_err_and("] {
+    if uses(scan, needle) { combinators = true }
+  }
+  if combinators { head.push_str(read_text(path.join(build.runtime, "prelude_combinators.yx"))) }
   var synchronized = false
   for word in ["Sender", "Receiver", "Shared", "Locked", "Mutex", "RwLock", "thread_pool", "select2"] {
     if uses(scan, word) { synchronized = true }

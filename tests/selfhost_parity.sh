@@ -40,7 +40,9 @@ else bash selfhost/bootstrap.sh "$tmp/bins"; bins=$tmp/bins; fi
 export PARITY_RUST=$rust PARITY_SELF=$bins/yerux-self PARITY_TMP=$tmp
 
 sentinels='tests/selfhost_numeric_aliases.yx tests/modobj/app.yx tests/string_temp_compare.yx
-tests/const_text.yx tests/temp_in_condition.yx examples/01_lists.yx examples/06_string.yx'
+tests/const_text.yx tests/temp_in_condition.yx examples/01_lists.yx examples/06_string.yx
+tests/ptr_rw.yx tests/pe_ffi.yx tests/option_result_methods.yx tests/std_http_util.yx
+tests/split_non_utf8.yx examples/real/jsonq/main.yx'
 if ((all)); then
   git ls-files 'tests/*.yx' 'examples/*.yx' 'selfhost/*.yx' | grep -v '^tests/selfhost/' >"$tmp/files"
 else

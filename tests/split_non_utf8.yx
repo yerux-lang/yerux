@@ -1,0 +1,18 @@
+// `split` and `push_slice` work on bytes: a string that is not valid UTF-8 can be cut anywhere (self-host used to
+// panic with `String.slice start is not a character boundary`, friction 292).
+fn main() {
+  var s = String.from("key: ")
+  s.push_byte(169)
+  s.push_byte(58)
+  s.push_byte(32)
+  s.push_byte(195)
+  let parts = s.split(": ")
+  print("{parts.len()} {parts.at(0)} {parts.at(1).len()} {parts.at(2).len()}")
+  var middle = String.new()
+  middle.push_slice(s, 5, 7)
+  print("{middle.len()} {middle.byte(0)}")
+  var utf = String.from("a:é:b")
+  var half = String.new()
+  half.push_slice(utf, 2, 3)
+  print("{half.len()} {utf.split(":").len()}")
+}

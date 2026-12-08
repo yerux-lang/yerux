@@ -222,14 +222,30 @@ fn lex(src: view String, eof: Bool, first_line: Int, columns: Bool, ol: Int, oc:
   var line_start = 0
   let n = src.len()
   var i = 0
+  // positions only move forward: both counters go on from where they were instead of from the start
+  var column = 1
+  var column_at = 0
+  var column_line = 0
+  var seen = 0
+  var seen_line = 1
+  var seen_start = 0
   while i < n {
     let b = src.byte(i)
     var tokpos = line
     if columns && line > 0 {
-      var column = column_of(src, line_start, i)
+      if column_line != line_start || column_at > i {
+        column_line = line_start
+        column_at = line_start
+        column = 1
+      }
+      while column_at < i {
+        column = column + 1
+        column_at = column_at + src.char_size(column_at)
+      }
+      var shown = column
       // an interpolated expression starts at column `oc` of its file
-      if !eof { column = column + oc - 1 }
-      tokpos = line + 1000000 * column
+      if !eof { shown = shown + oc - 1 }
+      tokpos = line + 1000000 * shown
     }
     if (b >= 9 && b <= 13) || b == 32 {
       if b == 10 && line > 0 { line = line + 1; line_start = i + 1 }
@@ -448,9 +464,16 @@ fn lex(src: view String, eof: Bool, first_line: Int, columns: Bool, ol: Int, oc:
               parts.push(Part { expr: false, text: move value, line: 0, col: 0 })
               value = String.new()
             }
-            var expr_col = col_at(src, i + 1)
-            if line_at(src, i + 1) == 1 { expr_col = expr_col + oc - 1 }
-            parts.push(Part { expr: true, text: move expression, line: line_at(src, i + 1) + ol - 1, col: expr_col })
+            while seen < i + 1 {
+              if src.byte(seen) == 10 {
+                seen_line = seen_line + 1
+                seen_start = seen + 1
+              }
+              seen = seen + 1
+            }
+            var expr_col = column_of(src, seen_start, i + 1)
+            if seen_line == 1 { expr_col = expr_col + oc - 1 }
+            parts.push(Part { expr: true, text: move expression, line: seen_line + ol - 1, col: expr_col })
             interpolated = true
             i = j + 1
           } else {

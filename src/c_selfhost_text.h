@@ -16,11 +16,19 @@ static inline String sc_str_slice(String *s, int64_t start, int64_t end) {
   return nx_str_from((Str){s->d + start, end - start});
 }
 
+/* bytes, not characters: like the Rust runtime, only the range is checked (the source may be the destination) */
 static inline void sc_str_push_slice(String *dst, Str src, int64_t start, int64_t end) {
-  String view = {(char *)src.p, src.n, src.n};
-  String part = sc_str_slice(&view, start, end);
+  if (start < 0 || end < start || end > src.n) nx_panic("index out of range");
+  if (start == end) return;
+  String part = nx_str_from((Str){src.p + start, end - start});
   nx_str_push_str(dst, nx_str_view(&part));
   nx_str_free(&part);
+}
+
+static inline String sc_str_piece(String *s, int64_t start, int64_t end) {
+  String piece = nx_str_new();
+  sc_str_push_slice(&piece, nx_str_view(s), start, end);
+  return piece;
 }
 
 static inline bool sc_space(unsigned char b) { return b == 32 || (b >= 9 && b <= 13); }

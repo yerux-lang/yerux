@@ -41,6 +41,9 @@ struct Generator {
   pending_lists: List<Int>,
   box_payloads: List<String>,
   box_clones: List<String>,
+  // types whose copy is being expanded, and the recursive ones that need a helper function
+  cloning: List<String>,
+  value_clones: List<String>,
   layout_path: List<String>,
   sorted_elements: List<String>,
   globals: String,
@@ -309,8 +312,10 @@ fn emit_heap_drops(gen: mut Generator, tree: view List<ast.AstNode>, first_insta
   var list = 0
   var instance = first_instance
   var clone = 0
+  var value_clone = 0
   // Complete component payloads encountered through a Box even if the box is never allocated.
-  while list < gen.collections.len() || instance < gen.instances.len() || clone < gen.box_clones.len() {
+  while list < gen.collections.len() || instance < gen.instances.len() || clone < gen.box_clones.len() ||
+      value_clone < gen.value_clones.len() {
     if list < gen.collections.len() {
       let ty = String.from(gen.collections.at(list))
       var id = -1
@@ -332,9 +337,12 @@ fn emit_heap_drops(gen: mut Generator, tree: view List<ast.AstNode>, first_insta
     } else if instance < gen.instances.len() {
       emit_function(gen, tree, instance)
       instance = instance + 1
-    } else {
+    } else if clone < gen.box_clones.len() {
       emit_box_clone(gen, tree, clone)
       clone = clone + 1
+    } else {
+      emit_value_clone(gen, tree, value_clone)
+      value_clone = value_clone + 1
     }
   }
   for i in 0..components.len() { emit_drop_component(gen, tree, components.at(i), i) }
@@ -1722,8 +1730,9 @@ fn extern_call(gen: mut Generator, tree: view List<ast.AstNode>, fun: Int, args:
   while at < tree.at(args).end {
     let value = expression(gen, tree, at)
     if value.ty == "Text" { values.push(String.from(value.code)) }
-    else if integer_c(value.ty).len() != 0 || floating_c(value.ty).len() != 0 || value.ty == "Bool" || value.ty == "Char" ||
-        value.ty.starts_with("Ptr<") {
+    // the C headers declare their own pointer types (`char **` for `Ptr<Ptr<UInt8>>`): pass an untyped pointer
+    else if value.ty.starts_with("Ptr<") { values.push("(void *)({value.code})") }
+    else if integer_c(value.ty).len() != 0 || floating_c(value.ty).len() != 0 || value.ty == "Bool" || value.ty == "Char" {
       values.push("({value.code})")
     } else { unsupported("extern argument of type {value.ty}") }
     at = tree.at(at).end
@@ -2026,7 +2035,39 @@ fn array_literal(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, ty
   return move result
 }
 
+// The copy is written inline, except for a type that contains itself (`Json` holds a `List<Json>`): the inner
+// occurrence calls a helper function of the type.
 fn clone_value(gen: mut Generator, tree: view List<ast.AstNode>, source: view Value, trait_only: Bool) -> Value {
+  let ty = String.from(source.ty)
+  if gen.cloning.contains(ty) {
+    var id = gen.value_clones.index_of(ty)
+    if id < 0 {
+      id = gen.value_clones.len()
+      gen.value_clones.push(String.from(ty))
+      let c = c_type(gen, tree, ty)
+      gen.prototypes.push_str("static {c} sc_clone_value_{id}({c} source);\n")
+    }
+    return temp(gen, tree, ty, "sc_clone_value_{id}({source.code})")
+  }
+  gen.cloning.push(String.from(ty))
+  let copied = clone_expand(gen, tree, source, trait_only)
+  let done = gen.cloning.pop()
+  return copied
+}
+
+fn emit_value_clone(gen: mut Generator, tree: view List<ast.AstNode>, id: Int) {
+  let ty = String.from(gen.value_clones.at(id))
+  let c = c_type(gen, tree, ty)
+  line(gen, "static {c} sc_clone_value_{id}({c} source) {{")
+  gen.indent = gen.indent + 1
+  let source = Value { ty: move ty, code: String.from("source") }
+  let copied = clone_value(gen, tree, source, true)
+  line(gen, "return {transfer(gen, tree, copied)};")
+  gen.indent = gen.indent - 1
+  line(gen, String.from("}}"))
+}
+
+fn clone_expand(gen: mut Generator, tree: view List<ast.AstNode>, source: view Value, trait_only: Bool) -> Value {
   let ty = String.from(source.ty)
   if ty == "String" { return temp(gen, tree, ty, "nx_str_from({text_view(source)})") }
   if integer_c(ty).len() != 0 || ty == "Bool" || ty == "Text" || ty == "Float" || ty == "Float32" || ty == "Char" {
@@ -2526,10 +2567,18 @@ fn string_method(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, ty
         tree.at(tree.at(args + 1).end).tag == "Closure" {
       return emit_split_at(gen, tree, recv, args)
     }
-    if receiver_type.starts_with("Ptr<") && (name == "is_null" || name == "free") {
+    if receiver_type.starts_with("Ptr<") {
       let pointer = expression(gen, tree, recv)
       if name == "is_null" { return temp(gen, tree, ty, "(({pointer.code}) == 0)") }
-      return temp(gen, tree, ty, "free((void *)({pointer.code}))")
+      if name == "free" { return temp(gen, tree, ty, "free((void *)({pointer.code}))") }
+      if name == "read" { return temp(gen, tree, ty, "(*nx_ptr_chk({pointer.code}))") }
+      if name == "addr" { return temp(gen, tree, ty, "((int64_t)(intptr_t)({pointer.code}))") }
+      let operand = expression(gen, tree, args + 1)
+      if name == "write" { return temp(gen, tree, ty, "(void)(*nx_ptr_chk({pointer.code}) = {operand.code})") }
+      if name == "add" { return temp(gen, tree, ty, "(({pointer.code}) + ({operand.code}))") }
+      if name == "sub" { return temp(gen, tree, ty, "(({pointer.code}) - ({operand.code}))") }
+      if name == "offset_from" { return temp(gen, tree, ty, "((int64_t)(({pointer.code}) - ({operand.code})))") }
+      unsupported("Ptr method {name}")
     }
     let integer = integer_c(receiver_type)
     let float = floating_c(receiver_type)
@@ -2938,6 +2987,10 @@ fn expression(gen: mut Generator, tree: view List<ast.AstNode>, node: Int) -> Va
       let pointee = type_terms.arguments(ty)
       let element = c_type(gen, tree, pointee.at(0))
       return temp(gen, tree, ty, "(({c_type(gen, tree, ty)})nx_alloc(({count.code}) * sizeof({element})))")
+    }
+    if owner == "Ptr" && member == "from_addr" {
+      let address = expression(gen, tree, ast.child(tree, node, 3) + 1)
+      return temp(gen, tree, ty, "(({c_type(gen, tree, ty)})(intptr_t)({address.code}))")
     }
     if owner == "List" && member == "new" { return temp(gen, tree, ty, String.from("{{0}}")) }
     if owner == "Option" || owner == "Result" || find_named(tree, gen.enums, owner) >= 0 {
@@ -4070,7 +4123,7 @@ fn main() {
       var gen = Generator {
         checked: move checked, locals: move bindings, structs: List<Int>.new(), functions: List<Int>.new(),
         collections: List<String>.new(), collection_ready: List<Bool>.new(), pending_lists: List<Int>.new(),
-        layout_path: List<String>.new(), box_payloads: List<String>.new(), box_clones: List<String>.new(), sorted_elements: List<String>.new(), globals: String.new(),
+        layout_path: List<String>.new(), box_payloads: List<String>.new(), box_clones: List<String>.new(), cloning: List<String>.new(), value_clones: List<String>.new(), sorted_elements: List<String>.new(), globals: String.new(),
         enums: List<Int>.new(), enum_layouts: List<EnumLayout>.new(),
         traits: List<Int>.new(), heap_drops: List<String>.new(), dyn_tables: List<String>.new(),
         struct_layouts: List<StructLayout>.new(), methods: List<Method>.new(), clone_types: List<String>.new(), constants: List<Int>.new(), externs: List<Int>.new(),

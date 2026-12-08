@@ -67,6 +67,8 @@ pub struct Types {
   scope_depth: Int,
   // the patterns being checked belong to a `match move`
   moving_match: Bool,
+  // per binding: see mark_refined
+  narrowable: List<Bool>,
   messages: List<String>,
   // inside a `spawn` body: the captured bindings that are plain copies
   spawn_copies: List<Int>,
@@ -1449,8 +1451,13 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
       expect_type(types, size, infer(types, tree, args + 1, size))
       return String.from(owner)
     }
-    if receiver >= 0 && name == "is_null" && child_count(tree, args) == 0 { return String.from("Bool") }
-    if receiver >= 0 && name == "free" && child_count(tree, args) == 0 { return unit() }
+    if receiver < 0 && name == "from_addr" && child_count(tree, args) == 1 {
+      if !inside_unsafe(tree, args) { issue(types, "{owner}.from_addr(a) requires an unsafe block") }
+      let address = String.from("Int")
+      expect_type(types, address, infer(types, tree, args + 1, address))
+      return String.from(owner)
+    }
+    if receiver >= 0 { return ptr_member(types, tree, owner, name, args) }
   }
   if receiver >= 0 && (name == "split_at" || name == "split_at_mut") && child_count(tree, args) == 2 &&
       (owner.starts_with("Array<") || owner.starts_with("Slice<") || owner.starts_with("List<") || owner == "List") {
@@ -1707,6 +1714,40 @@ fn unknown_variable(types: view Types, tree: view List<ast.AstNode>, name: view 
   if name == "" || name.byte(0) < 97 || name.byte(0) > 122 || name.contains("__") { return false }
   return shape_index(types, name) < 0 && !types.generics.contains(name) && ast.alias_target(tree, name) < 0 &&
     !declared_name(tree, name)
+}
+
+// `p.read()`, `p.add(n)`..: everything but `is_null` needs `unsafe`, and elements are accessed in whole words or bytes
+fn ptr_member(types: mut Types, tree: view List<ast.AstNode>, owner: view String, name: view String,
+    args: Int) -> String {
+  var count = 0
+  if name == "write" || name == "add" || name == "sub" || name == "offset_from" { count = 1 }
+  else if name != "read" && name != "free" && name != "addr" && name != "is_null" {
+    issue(types, "Ptr has no method '{name}'")
+    return unknown()
+  }
+  let element = type_terms.first_argument(owner)
+  var result = unit()
+  if name == "is_null" { result = String.from("Bool") }
+  else if name == "read" { result = String.from(element) }
+  else if name == "add" || name == "sub" { result = String.from(owner) }
+  else if name == "offset_from" || name == "addr" { result = String.from("Int") }
+  if child_count(tree, args) != count {
+    issue(types, "'{name}' expects {count} argument(s)")
+    return result
+  }
+  if name != "is_null" && !inside_unsafe(tree, args) { issue(types, "p.{name}() requires an unsafe block") }
+  if name != "is_null" && name != "free" && name != "addr" && element != "?" && element != "Int" &&
+      element != "UInt64" && element != "UInt8" && !element.starts_with("Ptr<") && !types.generics.contains(element) {
+    let shown = type_terms.pretty(owner)
+    issue(types, "{shown}.{name}() needs an element type of Int, UInt64, UInt8 or Ptr, not {type_terms.pretty(element)}")
+  }
+  if count == 1 {
+    var want = String.from("Int")
+    if name == "write" { want = String.from(element) }
+    else if name == "offset_from" { want = String.from(owner) }
+    expect_type(types, want, infer(types, tree, args + 1, want))
+  }
+  return result
 }
 
 fn scalar_literal(tree: view List<ast.AstNode>, node: Int) -> Bool {
@@ -2131,30 +2172,32 @@ fn literal_value(tree: view List<ast.AstNode>, node: Int, out: mut Int) -> Bool 
 
 // A variable whose value control flow can narrow or change: it is assigned, or it appears in a condition or
 // a `match` subject somewhere. Its interval is not a fact about every use, so no error is derived from it.
-fn refined(types: view Types, tree: view List<ast.AstNode>, id: Int) -> Bool {
+// Marked once for the whole file: asking again for every range check made checking quadratic.
+fn mark_refined(types: mut Types, tree: view List<ast.AstNode>) {
+  for i in 0..types.declarations.len() { types.narrowable.push(false) }
   for i in 0..tree.len() {
-    let tag = String.from(tree.at(i).tag)
     var head = -1
-    if tag == "If" || tag == "IfExpr" || tag == "While" || tag == "Match" || tag == "MatchExpr" || tag == "Assign" ||
-        tag == "Bin" || tag == "Un" || tag == "Guard" {
-      if tree.at(i).end > i + 1 { head = ast.child(tree, i, 0) }
-    }
-    if tag == "Bin" || tag == "Un" {
-      head = -1
-      if tag == "Bin" {
-        let op = ast.name_at(tree, i, 0)
-        if op == "<" || op == ">" || op == "<=" || op == ">=" || op == "==" || op == "!=" || op == "&&" || op == "||" {
-          head = i
-        }
+    if tree.at(i).tag == "Bin" {
+      let op = ast.name_at(tree, i, 0)
+      if op == "<" || op == ">" || op == "<=" || op == ">=" || op == "==" || op == "!=" || op == "&&" || op == "||" {
+        head = i
       }
+    } else if tree.at(i).tag == "If" || tree.at(i).tag == "IfExpr" || tree.at(i).tag == "While" ||
+        tree.at(i).tag == "Match" || tree.at(i).tag == "MatchExpr" || tree.at(i).tag == "Assign" ||
+        tree.at(i).tag == "Guard" {
+      if tree.at(i).end > i + 1 { head = ast.child(tree, i, 0) }
     }
     if head >= 0 {
       for j in head..tree.at(head).end {
-        if types.identities.at(j) == id { return true }
+        let id = types.identities.at(j)
+        if id >= 0 { types.narrowable.set(id, true) }
       }
     }
   }
-  return false
+}
+
+fn refined(types: view Types, tree: view List<ast.AstNode>, id: Int) -> Bool {
+  return id >= 0 && types.narrowable.at(id)
 }
 
 fn interval(types: view Types, tree: view List<ast.AstNode>, node: Int, depth: Int) -> List<Int> {
@@ -4632,7 +4675,7 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
     derived_clones: List<String>.new(), clone_impls: List<CloneImpl>.new(), drop_impls: List<DropImpl>.new(),
     borrowed_closures: List<Bool>.new(), box_places: List<Bool>.new(), spawn_copies: List<Int>.new(), trusted: false,
     ever_moved: List<Bool>.new(), erased: List<String>.new(), closed: List<Int>.new(), facts: List<Fact>.new(),
-    slice_ok: false, scope_depth: 0, moving_match: false, cap_ids: List<Int>.new(), cap_kinds: List<String>.new(),
+    slice_ok: false, scope_depth: 0, moving_match: false, narrowable: List<Bool>.new(), cap_ids: List<Int>.new(), cap_kinds: List<String>.new(),
   }
   for i in 0..tree.len() { types.box_places.push(false) }
   if !trace {
@@ -4650,6 +4693,7 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
     if verify_ownership { types.moved.push(false) }
     types.ever_moved.push(false)
   }
+  mark_refined(types, tree)
   let items = ast.child(tree, 0, 0)
   declare_prelude(types)
   declare_shapes(types, tree, items)

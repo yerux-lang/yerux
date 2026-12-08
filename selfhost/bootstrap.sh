@@ -47,6 +47,16 @@ compile_selfhost() {
   cp src/prelude_arena.yx src/prelude_iter.yx src/prelude_error.yx selfhost/prelude_spawn.yx "$output/runtime/"
   # the selfhost knows JoinHandle/ThreadPanic/ThreadDone itself: link the rest (channels, Shared, locks, pool)
   sed -n '/^\/\/ Typed MPSC queue/,$p' src/prelude_threads.yx >"$output/runtime/prelude_sync.yx"
+  # the closure combinators of Option and Result that the selfhost does not lower by itself
+  awk -v opt=" and_then unwrap_or_else filter is_some_and ok_or_else " \
+      -v res=" map map_err and_then unwrap_or_else is_ok_and is_err_and " '
+    /^impl<T> Option<T> \{/ { want = opt; print; next }
+    /^impl<T, E> Result<T, E> \{/ { want = res; print; next }
+    want == "" || /^    \/\// { next }
+    /^}/ { print; want = ""; next }
+    /^    fn / { name = $2; sub(/[<(].*/, "", name); keep = index(want, " " name " ") > 0 }
+    keep { print; if ($0 == "    }") keep = 0 }
+  ' src/prelude_opt.yx >"$output/runtime/prelude_combinators.yx"
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
