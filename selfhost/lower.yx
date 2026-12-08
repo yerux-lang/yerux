@@ -128,7 +128,7 @@ fn instruction(kind: ir.Kind, d: Int, a: Int, b: Int, n: Int) -> ir.Inst {
 fn needs_location(i: view ir.Inst) -> Bool {
   match i.kind {
     Neg => { return true }
-    Number => { return i.name == "F2I" }
+    Number => { return i.name == "F2I" || i.name.starts_with("Chk(") }
     Binary => { return i.name == "Add" || i.name == "Sub" || i.name == "Mul" || i.name == "Div" || i.name == "Mod" }
     Check => { return true }
     CheckNonEmpty => { return true }
@@ -197,7 +197,7 @@ fn numeric(l: mut Lower, name: view String, a: Int, b: Int) -> Int {
 
 // the types whose values are one word
 fn is_scalar(ty: view String) -> Bool {
-  return ty == "Int" || ty == "Bool" || ty == "Char" || ty == "Text" || ty.starts_with("Int<") || is_float(ty)
+  return ty == "Int" || ty == "Bool" || ty == "Char" || ty == "Text" || ty.starts_with("Int<") || is_float(ty) || ty == "UInt8"
 }
 
 fn is_float(ty: view String) -> Bool { return ty == "Float" || ty == "Float32" }
@@ -728,7 +728,7 @@ fn operation(op: view String) -> String {
 
 fn scalar(l: view Lower, tree: view List<ast.AstNode>, node: Int) {
   let ty = expression_type(l, node)
-  if ty != "Int" && ty != "Bool" && ty != "Char" && !ty.starts_with("Int<") && !is_float(ty) {
+  if ty != "Int" && ty != "Bool" && ty != "Char" && !ty.starts_with("Int<") && !is_float(ty) && ty != "UInt8" {
     unsupported("an operand of type {ty} ({tree.at(node).tag})")
   }
 }
@@ -790,6 +790,9 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   if is_variant(l, tree, node) { return variant(l, tree, node) }
   if kind == "Int" || kind == "Char" { return constant(l, number(tree, ast.child(tree, node, 0))) }
   if kind == "Float" { return float_literal(l, tree, node) }
+  if kind == "NumT" && expression_type(l, node) == "UInt8" {
+    return constant(l, number(tree, ast.child(tree, node, 0)))
+  }
   if kind == "Bool" {
     if tree.at(ast.child(tree, node, 0)).tag == "true" { return constant(l, 1) }
     return constant(l, 0)
@@ -806,7 +809,7 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   if kind == "Var" || kind == "Move" {
     let ty = expression_type(l, node)
-    if kind == "Var" && l.bound.identities.at(node) < 0 && (ty == "Int" || ty.starts_with("Int<")) {
+    if kind == "Var" && l.bound.identities.at(node) < 0 && (ty == "Int" || ty.starts_with("Int<") || ty == "UInt8") {
       let name = ast.name_at(tree, node, 0)
       for k in 0..l.checked.constant_names.len() {
         if l.checked.constant_names.at(k) == name {
@@ -957,7 +960,14 @@ fn operator(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let ty = expression_type(l, left)
   if is_float(ty) { return float_binary(l, op, a, b, ty == "Float32") }
   let name = operation(op)
-  return binary(l, name, a, b)
+  let result = binary(l, name, a, b)
+  if ty == "UInt8" {
+    if op == "+" { return numeric(l, "Chk(U8, 0)", result, -1) }
+    if op == "-" { return numeric(l, "Chk(U8, 1)", result, -1) }
+    if op == "*" { return numeric(l, "Chk(U8, 2)", result, -1) }
+    if op == "/" { return numeric(l, "Chk(U8, 3)", result, -1) }
+  }
+  return result
 }
 
 fn float_binary(l: mut Lower, op: view String, a: Int, b: Int, narrow: Bool) -> Int {
@@ -1139,7 +1149,7 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     let v = expression(l, tree, argument)
     if ty == "Text" { emit(l, instruction(ir.Kind.PrintText, -1, v, -1, 0)) } else if ty == "Bool" {
       emit(l, instruction(ir.Kind.PrintBool, -1, v, -1, 0))
-    } else if ty == "Int" || ty.starts_with("Int<") {
+    } else if ty == "Int" || ty.starts_with("Int<") || ty == "UInt8" {
       emit(l, instruction(ir.Kind.PrintInt, -1, v, -1, 0))
     } else {
       unsupported("print of {ty}")
@@ -1757,6 +1767,14 @@ fn bytes_of(l: mut Lower, tree: view List<ast.AstNode>, node: Int, before: Int) 
   return Bytes { start: start, length: length }
 }
 
+fn conversion_position(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int) {
+  let at = first_position(tree, receiver)
+  if at >= 0 {
+    l.line = number(tree, ast.child(tree, at, 0))
+    l.column = number(tree, ast.child(tree, at, 1))
+  }
+}
+
 fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let receiver = ast.child(tree, node, 0)
   let name = ast.name_at(tree, node, 1)
@@ -1781,6 +1799,15 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let ty = expression_type(l, receiver)
   if count == 0 {
     let conversion = types.numeric_conversion(name)
+    if ty == "UInt8" && (conversion == "UInt8" || conversion == "Int") {
+      return expression(l, tree, receiver)
+    }
+    if conversion == "UInt8" && (ty == "Int" || ty.starts_with("Int<")) {
+      let value = expression(l, tree, receiver)
+      if name.starts_with("truncate_") { return numeric(l, "Ext(U8)", value, -1) }
+      conversion_position(l, tree, receiver)
+      return numeric(l, "Chk(U8, 5)", value, -1)
+    }
     if (is_float(ty) && (is_float(conversion) || conversion == "Int")) ||
         ((ty == "Int" || ty.starts_with("Int<")) && is_float(conversion)) {
       let v = expression(l, tree, receiver)
@@ -1795,12 +1822,20 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
       }
       var wide = v
       if ty == "Float32" { wide = numeric(l, "S2F", wide, -1) }
-      let at = first_position(tree, receiver)
-      if at >= 0 {
-        l.line = number(tree, ast.child(tree, at, 0))
-        l.column = number(tree, ast.child(tree, at, 1))
-      }
+      conversion_position(l, tree, receiver)
       return numeric(l, "F2I", wide, -1)
+    }
+  }
+  if ty == "UInt8" && count == 1 {
+    var op = String.new()
+    if name == "wrapping_add" { op = String.from("WAdd") }
+    else if name == "wrapping_sub" { op = String.from("WSub") }
+    else if name == "wrapping_mul" { op = String.from("WMul") }
+    if op != "" {
+      let a = expression(l, tree, receiver)
+      let b = expression(l, tree, argument)
+      let result = numeric(l, op, a, b)
+      return numeric(l, "Ext(U8)", result, -1)
     }
   }
   if is_list(ty) { return list_method(l, tree, node) }
