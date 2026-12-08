@@ -27,7 +27,7 @@ import std.path
 import std.text
 
 // where `break` and `continue` go, and how many owned variables are older than the loop
-struct Loop { brk: Int, cont: Int, mark: Int }
+struct Loop { brk: Int, cont: Int, mark: Int, deferred: Int }
 
 // a variable to release at the end of its scope while its flag is set
 struct Owned { flag: Int, addr: Int, ty: String }
@@ -94,6 +94,8 @@ struct Lower {
   boxed: List<Bool>,
   site: ir.Location,
   loops: List<Loop>,
+  deferred: List<Int>,
+  dead: Bool,
   // the owned variables of the open scopes, oldest first, and by binding its drop flag (-1 without one)
   owned: List<Owned>,
   flags: List<Int>,
@@ -999,6 +1001,7 @@ fn propagate(l: mut Lower, tree: view List<ast.AstNode>, operand: Int) -> Int {
       copy_words(l, field, error, words(l, ty))
     }
   }
+  defer_return(l, tree, fail_value, return_ty)
   copy_words(l, l.result, fail_value, returned_words)
   drop_from(l, 0)
   terminate(l, ir.Term.Return(-1))
@@ -3117,11 +3120,66 @@ fn leave(l: mut Lower, mark: Int) {
   }
 }
 
+// Pending defers borrow their lexical bindings and execute before owned locals are dropped.
+fn run_defers(l: mut Lower, tree: view List<ast.AstNode>, mark: Int) {
+  var i = l.deferred.len()
+  while i > mark {
+    i = i - 1
+    let action = l.deferred.at(i)
+    statement(l, tree, action)
+  }
+}
+
+// Rust saves the return value in a local before expanding defers, including the return generated for '?'.
+fn defer_return(l: mut Lower, tree: view List<ast.AstNode>, value: Int, ty: view String) -> Int {
+  if l.dead || l.deferred.len() == 0 { return value }
+  var saved = value
+  var flag = -1
+  if is_scalar(ty) { saved = register_copy(l, value) }
+  else if owns(l, ty) { flag = track(l, -1, value, ty) }
+  run_defers(l, tree, 0)
+  clear_flag(l, flag)
+  return saved
+}
+
+fn scope_exits(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
+  return tree.at(node).tag == "Block" && l.checked.closed.contains(ast.child(tree, node, 0))
+}
+
+fn statement_exits(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
+  let kind = tag(tree, node)
+  if kind == "Return" || kind == "Break" || kind == "Continue" { return true }
+  if kind == "Unsafe" { return scope_exits(l, tree, ast.child(tree, node, 0)) }
+  if kind == "If" {
+    return scope_exits(l, tree, ast.child(tree, node, 1)) && scope_exits(l, tree, ast.child(tree, node, 2))
+  }
+  if kind == "Match" {
+    let arms = ast.child(tree, node, 1)
+    var at = arms + 1
+    while at < tree.at(arms).end {
+      if !scope_exits(l, tree, ast.child(tree, at, 2)) { return false }
+      at = tree.at(at).end
+    }
+    return children(tree, arms) > 0
+  }
+  if kind == "Expr" {
+    let value = ast.child(tree, node, 0)
+    if tree.at(value).tag == "Call" && l.bound.identities.at(value) < 0 {
+      let name = ast.name_at(tree, value, 0)
+      return name == "panic" || name == "std__panic_owned" || name == "todo" || name == "unreachable"
+    }
+  }
+  return l.checked.closed.contains(node)
+}
+
 fn statements(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int) {
   let list = ast.child(tree, node, 0)
+  let mark = l.deferred.len()
+  let was_dead = l.dead
   var at = list + 1
   while at < tree.at(list).end {
     let last = tree.at(at).end == tree.at(list).end
+    if result >= 0 && tree.at(at).tag == "Defer" { unsupported("defer inside a value block") }
     if result >= 0 && last && tree.at(at).tag == "Expr" {
       let v = expression(l, tree, ast.child(tree, at, 0))
       copy(l, result, v)
@@ -3133,8 +3191,12 @@ fn statements(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int
     } else {
       statement(l, tree, at)
     }
+    if !l.dead && statement_exits(l, tree, at) { l.dead = true }
     at = tree.at(at).end
   }
+  if !l.dead && !l.checked.closed.contains(list) { run_defers(l, tree, mark) }
+  while l.deferred.len() > mark { let unused = l.deferred.pop() }
+  l.dead = was_dead
 }
 
 // `let name = v`: a register of its own for the variable, or a word of the frame when it is lent as `mut`
@@ -3243,7 +3305,7 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     l.current = head
     condition(l, tree, ast.child(tree, node, 1), inside, end)
     l.current = inside
-    l.loops.push(Loop { brk: end, cont: head, mark: l.owned.len() })
+    l.loops.push(Loop { brk: end, cont: head, mark: l.owned.len(), deferred: l.deferred.len() })
     body(l, tree, ast.child(tree, node, 2), -1)
     jump(l, head)
     let done = l.loops.pop()
@@ -3255,6 +3317,7 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   } else if kind == "Break" || kind == "Continue" {
     if tree.at(ast.child(tree, node, 0)).tag != "_" || l.loops.len() == 0 { unsupported("a labelled `{kind}`") }
     let innermost = l.loops.len() - 1
+    if !l.dead { run_defers(l, tree, l.loops.at(innermost).deferred) }
     drop_from(l, l.loops.at(innermost).mark)
     if kind == "Break" { jump(l, l.loops.at(innermost).brk) } else { jump(l, l.loops.at(innermost).cont) }
     l.current = block(l)
@@ -3264,21 +3327,28 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
       let ty = type_of(l, result)
       // `return x` moves the variable out
       if tree.at(result).tag == "Var" && owns(l, ty) && !is_variant(l, tree, result) { give_up(l, tree, result) }
-      let v = expression(l, tree, result)
+      var v = expression(l, tree, result)
+      if !l.dead && l.deferred.len() > 0 && !is_scalar(ty) && !fresh(l, tree, result) {
+        v = copy_temporary(l, v, ty)
+      }
+      let saved = defer_return(l, tree, v, ty)
       if is_scalar(ty) {
         drop_from(l, 0)
-        terminate(l, ir.Term.Return(v))
+        terminate(l, ir.Term.Return(saved))
       } else {
         let count = words(l, ty)
-        copy_words(l, l.result, v, count)
+        copy_words(l, l.result, saved, count)
         drop_from(l, 0)
         terminate(l, ir.Term.Return(-1))
       }
     } else {
+      if !l.dead { run_defers(l, tree, 0) }
       drop_from(l, 0)
       terminate(l, ir.Term.Return(-1))
     }
     l.current = block(l)
+  } else if kind == "Defer" {
+    if !l.dead { l.deferred.push(ast.child(tree, node, 0)) }
   } else {
     unsupported("the statement {kind}")
   }
@@ -3333,7 +3403,7 @@ fn for_range(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   let more = binary(l, test, counter, limit)
   terminate(l, ir.Term.Branch(more, inside, end))
   l.current = inside
-  l.loops.push(Loop { brk: end, cont: step, mark: l.owned.len() })
+  l.loops.push(Loop { brk: end, cont: step, mark: l.owned.len(), deferred: l.deferred.len() })
   // `for _` names nothing
   if ast.name_at(tree, node, 1) != "_" { declare(l, binding(l, tree, node), counter) }
   body(l, tree, ast.child(tree, node, 5), -1)
@@ -3394,7 +3464,7 @@ fn for_list(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   let more = binary(l, "Lt", counter, limit)
   terminate(l, ir.Term.Branch(more, inside, end))
   l.current = inside
-  l.loops.push(Loop { brk: end, cont: step, mark: l.owned.len() })
+  l.loops.push(Loop { brk: end, cont: step, mark: l.owned.len(), deferred: l.deferred.len() })
   let mark = l.owned.len()
   let again = place(l, tree, source)
   let list = offset_by(l, again.base, again.offset)
@@ -3479,6 +3549,7 @@ fn function(l: mut Lower, tree: view List<ast.AstNode>, node: Int, index: Int) -
   l.site = ir.Location { file: 0, line: 0, column: 0 }
   l.result = -1
   l.function_index = index
+  l.dead = false
   l.current_sub = type_terms.copy(l.signatures.at(index).sub)
   // Different instantiations reuse the same lexical binding IDs.
   for at in node..tree.at(node).end {
@@ -4405,6 +4476,8 @@ fn main() {
     boxed: List<Bool>.new(),
     site: ir.Location { file: 0, line: 0, column: 0 },
     loops: List<Loop>.new(),
+    deferred: List<Int>.new(),
+    dead: false,
     owned: List<Owned>.new(),
     flags: List<Int>.new(),
     helpers: List<Routine>.new(),
