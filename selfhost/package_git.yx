@@ -27,7 +27,16 @@ pub struct Pin {
   rev: String,
 }
 
-derive Clone for Pin
+impl Clone for Pin {
+  fn clone(view self) -> Pin {
+    return Pin {
+      kind: String.from(self.kind),
+      source: String.from(self.source),
+      tag: String.from(self.tag),
+      rev: String.from(self.rev),
+    }
+  }
+}
 
 fn revision(rev: view String) -> Bool {
   if rev.len() != 40 && rev.len() != 64 { return false }
