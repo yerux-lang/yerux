@@ -759,9 +759,11 @@ fn parse_unary(p: mut Parser) -> String {
 fn unary_inner(p: mut Parser) -> String {
   if p.failed { return String.new() }
   if sym(p, "!") || sym(p, "-") {
+    let sign = p.i
     let op = bump(p)
     let value = parse_unary(p)
-    return unary(p, op, value)
+    let made = unary(p, op, value)
+    return spanned(p, move made, sign)
   }
   if eat(p, "*") {
     let star = p.i - 1
@@ -1066,6 +1068,7 @@ fn loop_stmt(p: mut Parser, label: view String, is_parallel: Bool) -> String {
   }
   var parallel_at = p.i
   if is_parallel { parallel_at = p.i - 1 }
+  let keyword = p.i
   if !eat_kw(p, "for") {
     if is_parallel { let first = fail(p, "expected 'for' after 'parallel'") }
     else { p.failed = true }
@@ -1104,7 +1107,9 @@ fn loop_stmt(p: mut Parser, label: view String, is_parallel: Bool) -> String {
     let closure = "Closure(false,false,true,false,[Param({n},View,_)],_,{body})"
     return "Expr(Call(5f5f706172616c6c656c5f6c697374,[{first},{closure}]))"
   }
-  return "For({label},{n},{mutable},{iter},{step},{body})"
+  // positioned at the `for` itself: where the Rust compiler reports a panic of the loop
+  let made = "For({label},{n},{mutable},{iter},{step},{body})"
+  return positioned(p, move made, keyword)
 }
 
 // `if c { .. v } else { .. w }` where a value is wanted: both branches are required.

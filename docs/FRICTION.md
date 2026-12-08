@@ -797,11 +797,11 @@ the declaration needs an explicit type. Reproduced by the negative example in
 `let twice = 5; print(twice(twice))`, with `fn twice` declared, prints 10 with the Rust compiler; `yerux-self`
 reports that `twice` is a variable and cannot be called. Workaround: rename the variable. Found in `selfhost/x64.yx`.
 
-### 298. Open: the self-host tree gives no position for `for` or for a unary operator
+### 298. Fixed: the self-host tree gave no position for `for` or for a unary operator
 
-The linked tree carries `Pos` on expressions but not on `for` statements or on `-x` and `!x`, whose panic
-positions the Rust compiler reports. `selfhost/lower.yx` recovers the column by searching the source line
-backwards from the operand. A `Pos` on those nodes would remove the search; it changes the tree every stage reads.
+The linked tree carried `Pos` on expressions but not on `for` statements or on `-x` and `!x`, whose panic
+positions the Rust compiler reports. Both now carry one when building with columns: `for` at the keyword, a unary
+operator from its sign. `selfhost/lower.yx` still searches the source line and can read the `Pos` instead.
 
 
 ### 299. Open: the self-host does not type check statements after a `return`
