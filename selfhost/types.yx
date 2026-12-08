@@ -60,6 +60,7 @@ pub struct Types {
   cap_ids: List<Int>,
   // bindings assigned or lent as `mut` so far, in order: what a closure body changes
   mutations: List<Int>,
+  lost: List<Lost>,
   cap_kinds: List<String>,
   in_drop: Bool,
   operand: Bool,
@@ -90,6 +91,8 @@ pub struct Types {
   dead: Bool,
 }
 struct Fact { id: Int, lo: Int, hi: Int }
+// why a variable stopped being narrower, for the diagnostic
+struct Lost { id: Int, why: String, line: String }
 struct LoopFlow { label: String, breaks: List<Bool>, continues: List<Bool>, continued: Bool, broke: Bool, deferred: Int }
 struct PatternRow { nodes: List<Int> }
 // `want` marks the tail of an `if`/`match` used as a value: its last line produces `value`.
@@ -3002,6 +3005,42 @@ fn interval(types: view Types, tree: view List<ast.AstNode>, node: Int, depth: I
   return none
 }
 
+// the line of the first positioned node inside `node`
+fn first_line(tree: view List<ast.AstNode>, node: Int) -> String {
+  for at in node..tree.at(node).end {
+    if tree.at(at).tag == "Pos" { return String.from(tree.at(at + 1).tag) }
+  }
+  return String.new()
+}
+
+// the notes after what a range holds: where a narrower range was lost, and how to prove or convert the value
+fn range_advice(types: mut Types, tree: view List<ast.AstNode>, node: Int, expected: view String, lo: Int, hi: Int,
+    exact: Bool) {
+  var name = String.from("x")
+  // the Rust compiler names the variable written where the error starts: `a` in `a + 5`
+  var start = node
+  while tree.at(start).tag == "Bin" { start = ast.child(tree, start, 1) }
+  if tree.at(start).tag == "Var" {
+    name = ast.name_at(tree, start, 0)
+    let id = types.identities.at(start)
+    var latest = -1
+    for i in 0..types.lost.len() { if types.lost.at(i).id == id { latest = i } }
+    if id >= 0 && latest >= 0 {
+      var tail = String.new()
+      if types.lost.at(latest).why.starts_with("the loop") { tail = String.from(" may change it") }
+      let why = String.from(types.lost.at(latest).why)
+      let line = String.from(types.lost.at(latest).line)
+      note(types, "{name} was narrower earlier, but {why} {line}{tail}")
+    }
+  }
+  if exact { return }
+  var test = "{name} >= {lo} && {name} <= {hi}"
+  if hi >= UNBOUNDED { test = "{name} >= {lo}" }
+  else if lo <= 0 - UNBOUNDED { test = "{name} <= {hi}" }
+  note(types, "help: test it first: `if {test} {{ ... }}`; inside, the compiler knows the narrower range")
+  note(types, "help: or convert it explicitly: `{expected}.try_from({name})` gives a Result, `{expected}.from({name})` panics when it does not fit")
+}
+
 fn check_slot(types: mut Types, tree: view List<ast.AstNode>, node: Int, expected: view String) {
   let want = bound_pair(expected)
   if want.len() != 2 || types.dead { return }
@@ -3022,6 +3061,7 @@ fn check_slot(types: mut Types, tree: view List<ast.AstNode>, node: Int, expecte
   if want.at(1) >= UNBOUNDED { note(types, "{expected} holds the values from {want.at(0)} upwards") }
   else if want.at(0) <= 0 - UNBOUNDED { note(types, "{expected} holds the values up to {want.at(1)}") }
   else { note(types, "{expected} holds the values from {want.at(0)} to {want.at(1)} (both ends included)") }
+  range_advice(types, tree, node, expected, want.at(0), want.at(1), exact)
 }
 
 fn infer(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view String) -> String {
@@ -3567,6 +3607,9 @@ fn check_assignment(types: mut Types, tree: view List<ast.AstNode>, index: Int) 
   require_value(types, tree, value, right)
   if id >= 0 && target == root && integer(numeric_type(left)) {
     let known = interval(types, tree, value, 0)
+    if fact_at(types, id) >= 0 {
+      types.lost.push(Lost { id: id, why: String.from("it is assigned on line"), line: line_at(types, tree, target) })
+    }
     remember(types, id, known)
   }
   if id >= 0 && types.spawn_copies.contains(id) {
@@ -4160,7 +4203,12 @@ fn check_loop(types: mut Types, returns: mut Returns, tree: view List<ast.AstNod
   }
   // what the loop changes is unknown inside it, whichever iteration this is
   let changed = loop_changes(types, tree, index)
-  for id in changed { fact_drop(types, id) }
+  for id in changed {
+    if fact_at(types, id) >= 0 {
+      types.lost.push(Lost { id: id, why: String.from("the loop on line"), line: first_line(tree, index) })
+    }
+    fact_drop(types, id)
+  }
   let loop_facts = copy_facts(types.facts)
   let was_dead = types.dead
   if !for_loop { assume(types, tree, ast.child(tree, index, 1), true, 0) }
@@ -5545,7 +5593,7 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
     derived_clones: List<String>.new(), clone_impls: List<CloneImpl>.new(), drop_impls: List<DropImpl>.new(),
     borrowed_closures: List<Bool>.new(), box_places: List<Bool>.new(), spawn_copies: List<Int>.new(), trusted: false,
     ever_moved: List<Bool>.new(), erased: List<String>.new(), closed: List<Int>.new(), facts: List<Fact>.new(), unstable: List<Int>.new(), dead: false,
-    slice_ok: false, scope_depth: 0, moving_match: false, temporary_match: false, cap_ids: List<Int>.new(), mutations: List<Int>.new(), cap_kinds: List<String>.new(),
+    slice_ok: false, scope_depth: 0, moving_match: false, temporary_match: false, cap_ids: List<Int>.new(), mutations: List<Int>.new(), lost: List<Lost>.new(), cap_kinds: List<String>.new(),
   }
   for i in 0..tree.len() { types.box_places.push(false) }
   if !trace {
@@ -5766,6 +5814,7 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
     var state = Returns { expected: String.from(types.signatures.at(fun.signature).result), inferred: unit(), want: false, hint: String.new(), value: String.new(), pending_none: List<Int>.new() }
     types.return_type = String.from(state.expected)
     types.facts.clear()
+    types.lost.clear()
     types.dead = false
     types.copy_params = copy_names(types.signatures.at(fun.signature).copy_params)
     types.ordered_params = copy_names(types.signatures.at(fun.signature).ordered_params)
@@ -5776,6 +5825,7 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
     if state.expected != "nothing" && state.expected != "?" && !body_returns(types, tree, body) {
       let name = String.from(types.signatures.at(fun.signature).name)
       types.site_span = String.new()
+      point(types, tree, fun.node)
       issue(types, "function '{name}' must return {article(state.expected)} {state.expected} on every path")
       note(types, "help: add a `return` on every path, so every branch produces a value")
     }

@@ -1257,6 +1257,7 @@ fn bounded_generics(p: mut Parser, bound: mut Int) -> String {
 
 fn function(p: mut Parser, body: Bool, method: Bool, external: Bool) -> String {
   if !eat_kw(p, "fn") { p.failed = true; return String.new() }
+  let named = p.i
   let n = ident(p)
   let generic = generics(p)
   expect(p, "(")
@@ -1298,7 +1299,9 @@ fn function(p: mut Parser, body: Bool, method: Bool, external: Bool) -> String {
   var statements = missing()
   if body || (method && !external && sym(p, "{{")) { statements = block(p) }
   else { let semi = eat(p, ";") }
-  return "Fn({n},{generic},{params},{ret},{statements})"
+  // errors about the whole function are drawn at its name
+  let made = "Fn({n},{generic},{params},{ret},{statements})"
+  return positioned(p, move made, named)
 }
 
 fn duplicate(p: mut Parser, at: Int, what: Text) {

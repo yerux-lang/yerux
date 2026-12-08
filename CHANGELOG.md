@@ -10,6 +10,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - Selfhost project builds, checks, and runs resolve path and Git dependencies and accept `--locked`.
 - Self-host now rejects a missing `Ordered` bound, a non-scalar `comptime` result, `.at` on a call result, taking
   apart an owned payload of a temporary in `match`, and a `move` that frees what another argument borrows.
+- Self-host range errors say where a narrower range was lost and how to fix it; missing-return errors point at the
+  function name.
 - Self-host rejects `derive Clone` over a field without `clone`, assigning to `.at(i)`, lending a `Text` field of a
   temporary as `view String`, a receiver moved by its own argument and `mut` access through `Shared`.
 - Self-host rejects a closure that changes a value the same call borrows, a `move` closure keeping a borrowed slice,
