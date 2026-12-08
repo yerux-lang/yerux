@@ -407,10 +407,11 @@ Workflow:
    installed runtime and C toolchain.
 3. Before switching the default, ship the verified installation with
    releases, measure parity on diagnostics and programs beyond the current
-   corpus, and cover the commands still provided by the Rust CLI. Those
-   include project manifest editing, dependency-aware `test`, the benchmark
-   runner, the LSP front end, module
-   objects, and the x86-64, aarch64 and PE native backends and IR options.
+   corpus, and cover the commands still provided by the Rust CLI, including
+   the benchmark runner, the LSP front end, module objects, and the
+   x86-64, AArch64 and PE native backends and IR options. Project manifest
+   editing and dependency-aware `test` are available in the installed
+   selfhost driver.
    `yerux fmt --selfhost --stdout FILE` and `yerux lsp --selfhost` share the
    experimental formatter. Linux releases ship it beside the driver.
    A source checkout can build it on demand. Both paths reject changes
