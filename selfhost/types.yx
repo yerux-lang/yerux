@@ -62,6 +62,8 @@ pub struct Types {
   cap_ids: List<Int>,
   // bindings assigned or lent as `mut` so far, in order: what a closure body changes
   mutations: List<Int>,
+  // loops open when the code being checked became unreachable: a `break` there does not leave them
+  unreachable_loops: Int,
   // the function being checked, "" inside a closure
   current_function: String,
   lost: List<Lost>,
@@ -4762,6 +4764,7 @@ fn loop_exit(types: mut Types, tree: view List<ast.AstNode>, index: Int, stop: B
   while level > 0 {
     level = level - 1
     if label == "" || label == types.loops.at(level).label {
+      if level < types.unreachable_loops { return }
       let start = types.loops.at(level).deferred
       check_deferred(types, tree, start)
       let current = ownership.snapshot(types.moved)
@@ -5112,14 +5115,18 @@ fn check_statement(types: mut Types, returns: mut Returns, tree: view List<ast.A
     if tag == "Scope" { types.scope_depth = types.scope_depth + 1 }
     let tail = returns.want
     let frozen_before = types.frozen.len()
+    let reachable_loops = types.unreachable_loops
     while i < tree.at(index).end {
       returns.want = tail && tree.at(i).end == tree.at(index).end
       if check_body(types, returns, tree, i) {
+        // what follows never runs but is still checked, like the Rust compiler does; no range needs proving there
         exits = true
-        if types.verify_ownership { break }
+        types.dead = true
+        types.unreachable_loops = types.loops.len()
       }
       i = tree.at(i).end
     }
+    types.unreachable_loops = reachable_loops
     returns.want = tail
     // names borrowed from a list by `let x = l.at(i)` end with their block
     while types.frozen.len() > frozen_before { let unused = types.frozen.pop() }
@@ -6166,7 +6173,7 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
     derived_clones: List<String>.new(), clone_impls: List<CloneImpl>.new(), drop_impls: List<DropImpl>.new(),
     borrowed_closures: List<Bool>.new(), box_places: List<Bool>.new(), spawn_copies: List<Int>.new(), trusted: false,
     ever_moved: List<Bool>.new(), erased: List<String>.new(), closed: List<Int>.new(), facts: List<Fact>.new(), unstable: List<Int>.new(), dead: false,
-    slice_ok: false, scope_depth: 0, moving_match: false, temporary_match: false, cap_ids: List<Int>.new(), mutations: List<Int>.new(), current_function: String.new(), lost: List<Lost>.new(), cap_kinds: List<String>.new(),
+    slice_ok: false, scope_depth: 0, moving_match: false, temporary_match: false, cap_ids: List<Int>.new(), mutations: List<Int>.new(), unreachable_loops: 0, current_function: String.new(), lost: List<Lost>.new(), cap_kinds: List<String>.new(),
   }
   for i in 0..tree.len() { types.box_places.push(false) }
   if !trace {

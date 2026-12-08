@@ -804,8 +804,11 @@ positions the Rust compiler reports. Both now carry one when building with colum
 operator from its sign. `selfhost/lower.yx` still searches the source line and can read the `Pos` instead.
 
 
-### 299. Open: the self-host does not type check statements after a `return`
+### 299. Fixed: the self-host did not type check statements after a `return`
 
-`fn f() -> Int { return 1\n return true }` is rejected by `yerux check` (`expected Int but this is Bool`) and accepted
-by `yerux-self check`. The unreachable statements also get no types, so `selfhost/lower.yx` refuses such a program
-(`a value of type ?`). Found while lowering `match` in `selfhost/lower.yx`; the fix belongs in `selfhost/types.yx`.
+`fn f() -> Int { return 1\n return true }` was rejected by `yerux check` (`expected Int but this is Bool`) and accepted
+by `yerux-self check`, and the unreachable statements got no types, so `selfhost/lower.yx` refused such a program
+(`a value of type ?`). The checker now goes on after a statement that leaves the block (no range needs proving there,
+and a `break` or `continue` there does not reach its loop), as the Rust compiler does. The code generator also stopped
+counting such a `break`: `while true { return 1\n break }` needs no `return` after the loop
+(`tests/e2404_after_return.yx`, `tests/unreachable_break.yx`).

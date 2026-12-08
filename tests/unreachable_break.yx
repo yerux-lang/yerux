@@ -1,0 +1,22 @@
+// a `break` that is never reached does not leave the loop: no `return` is needed after it
+fn first() -> Int {
+  while true {
+    return 1
+    break
+  }
+}
+
+fn third() -> Int {
+  var x = 0
+  while true {
+    if x > 2 { return x }
+    x = x + 1
+    continue
+    break
+  }
+}
+
+fn main() {
+  print(first())
+  print(third())
+}
