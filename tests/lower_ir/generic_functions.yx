@@ -1,0 +1,14 @@
+fn id<T>(x: T) -> T { return x }
+
+fn wrap<T>(x: T) -> T { return id(move x) }
+
+fn unused<T>(x: T) -> T { return x }
+
+fn main() {
+  print(wrap(3))
+  print(id<Bool>(true))
+  print(id(false))
+  print(wrap(false))
+  let text = wrap(String.from("owned"))
+  print(text)
+}

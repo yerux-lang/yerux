@@ -161,6 +161,8 @@ Estado:
   operador `?`.
   `tests/lower_ir/generic_structs.yx` verifica el layout de structs genéricos anidados con campos que poseen memoria.
   `tests/lower_ir/methods.yx` comprueba métodos inherentes de structs, incluidos estáticos y receptores `view` y `mut`.
+  `tests/lower_ir/generic_functions.yx` verifica instanciación explícita e inferida, llamadas entre genéricos
+  y parámetros y retornos que poseen memoria.
 - **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
   clase de cada argumento), `link`, `main`, ubicaciones, rangos declarados y la marca de biblioteca;
   `selfhost/ir.yx` lo lee entero. No incluye la información de depuración (B9).
