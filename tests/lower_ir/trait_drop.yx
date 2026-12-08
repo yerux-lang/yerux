@@ -1,0 +1,22 @@
+struct Tag { id: Int }
+
+impl Drop for Tag {
+  fn drop(mut self) { print(self.id) }
+}
+
+struct Pair { left: Tag, right: Tag }
+
+impl Drop for Pair {
+  fn drop(mut self) { print(10) }
+}
+
+fn finish(pair: Pair) {
+  print(20)
+}
+
+fn main() {
+  let left = Tag { id: 1 }
+  let right = Tag { id: 2 }
+  let pair = Pair { left: move left, right: move right }
+  finish(move pair)
+}

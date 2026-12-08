@@ -1,0 +1,53 @@
+struct Guard { label: String }
+
+impl Drop for Guard {
+    fn drop(mut self) { print(self.label) }
+}
+
+fn divide(divisor: Int) -> Result<Int, String> {
+    if divisor == 0 { return Err(String.from("zero")) }
+    return Ok(12 / divisor)
+}
+
+fn calculation(divisor: Int) -> Result<Int, String> {
+    let guard = Guard { label: String.from("drop") }
+    defer print("outer")
+    let n = divide(divisor)?
+    defer print("inner")
+    return Ok(n + 1)
+}
+
+fn saved_scalar() -> Int {
+    var n = 7
+    defer n = 0
+    return n
+}
+
+fn loops() {
+    var i = 0
+    while i < 3 {
+        i = i + 1
+        defer print(i)
+        if i == 1 { continue }
+        if i == 2 { break }
+    }
+    unsafe {
+        let p = __alloc(8)
+        defer __free(p)
+        __store64(p, 9)
+        print(__load64(p))
+    }
+}
+
+fn main() {
+    match calculation(3) {
+        Ok(n) => { print(n) }
+        Err(error) => { print(error) }
+    }
+    match calculation(0) {
+        Ok(n) => { print(n) }
+        Err(error) => { print(error) }
+    }
+    print(saved_scalar())
+    loops()
+}

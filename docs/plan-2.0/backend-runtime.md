@@ -167,7 +167,20 @@ Estado:
   `tests/lower_ir/interpolation*.yx` comprueba interpolación de `Int`, `Bool`, `Char`, `Text` y `String`,
   incluidos temporales y la transferencia de su propiedad al formateador.
   `tests/lower_ir/split*.yx` cubre `String.split` con separadores UTF-8, piezas vacías y el pánico de separador vacío.
-  La pasada focalizada con `Y=target/debug/yerux bash tests/lower_ir.sh` dio 23 idénticos, 0 distintos y 0 omitidos.
+  `trait_impl.yx` y `generic_trait_impl.yx` cubren traits propios y métodos de `Show`, `Equal` y `Ordered`.
+  `trait_drop.yx` comprueba que el destructor de un struct concreto corre una vez tras moverlo y antes de
+  destruir sus campos en orden inverso.
+  `constants.yx` cubre constantes enteras plegadas y el sombreado local.
+  `method_type_parameters.yx` verifica métodos de instancia y de tipo con parámetros genéricos propios.
+  `slices.yx` y `slice_bounds.yx` cubren préstamos de listas completas y subrangos, mutación y el pánico por
+  límites inválidos. `callback_parameters.yx` compara el IR de llamadas indirectas con un retorno agregado y
+  argumentos prestados. Los casos de `Float` y `Float32` cubren aritmética y conversiones, incluido el pánico
+  al convertir a `Int`. Los de `UInt8` incluyen conversiones y aritmética comprobada y modular.
+  `raw_memory.yx` verifica bloques `unsafe`, memoria, globales y una llamada al sistema.
+  `string_raw.yx` cubre `String.raw_addr` y `push_raw` sobre campos con un fragmento UTF-8 multibyte.
+  La pasada focalizada de `tests/lower_ir.sh` con `Y=target/debug/yerux` y las etapas del front-end ya construidas
+  dio 44 idénticos, 0 distintos y 0 omitidos, incluido `multifile.yx` con un bucle y una negación en un módulo
+  importado.
 - **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
   clase de cada argumento), `link`, `main`, ubicaciones, rangos declarados y la marca de biblioteca;
   `selfhost/ir.yx` lo lee entero. No incluye la información de depuración (B9).
@@ -184,10 +197,30 @@ Estado:
   Medido con la máquina cargada: `fib` 1,26 a 1,29, `textops` 1,17 a 1,2, y `sort` y `strbuild`, que oscilan entre
   1,05 y 1,3 sin diferencia entre versiones del emisor. En `fib` el reparto de registros ya es casi el de Rust y la
   alineación del código no explica la diferencia: hace falta un perfilador antes de seguir.
-- **B5 desbloqueado, pendiente de B1:** el punto fijo nativo llega cuando `lower.yx` cubra lo que usan las etapas
-  del compilador. Al enlazar `selfhost/lexer.yx` con `yerux-self build --emit-ast` e intentar bajarlo, el primer
-  bloqueo observado es un `impl` de trait de la biblioteca enlazada (`lower: unsupported: a user trait impl`).
-  También quedan los genéricos propios de un método y los resultados `Self` que el front resuelve como `?`.
+- **B5, estado del lexer enlazado:** al emitir el AST enlazado con `yerux-self build selfhost/lexer.yx --emit-ast` y pasarlo
+  a `lower`, se registran los `impl` de la biblioteca y se procesan sus constantes, firmas con slices o
+  callbacks y primitivas de memoria. El preámbulo de concurrencia se carga por identificadores, de modo que la
+  mención de `Shared` en un comentario de `std.fs` ya no lo enlaza al lexer.
+  `lower` usa el `Pos` de los operadores unarios y de `for`, e incluye el archivo declarado en las ubicaciones
+  del IR. `propagate.yx` cubre `?` sobre `Option` y `Result`, la limpieza de variables al retornar temprano y la
+  conversión de error por una función nombrada. Quedan pendientes la conversión automática mediante `Show` y
+  los casos donde el retorno temprano debe liberar un operando anterior que aún no tiene un dueño registrado.
+  `string_slice.yx` cubre `String.slice` e `is_boundary` con UTF-8, incluido el pánico por cortar un carácter.
+  `int_minmax.yx` cubre las llamadas a `Int.min` y `Int.max`. Los 44 casos también coincidieron al ejecutar el
+  ELF x86-64 generado a partir del IR de `lower` compilado con `yerux-self build --stage`.
+  `defer.yx` cubre la limpieza LIFO antes de los destructores, con fin de ámbito, `return`, `?`, `break` y
+  `continue`. También prueba `defer __free(p)` como en `std.io.write_stdout_bytes`. Sigue pendiente `defer`
+  dentro de los bloques que producen un valor. `string_chars.yx` compara la lectura y escritura UTF-8,
+  incluidas las cuatro longitudes y el pánico por leer un byte de continuación. `char_conversion.yx` verifica
+  las conversiones entre `Int` y `Char`, incluido el rechazo de sustitutos UTF-16.
+  `string_push_slice.yx` cubre el préstamo de `String` y `Text`, un temporal y el pánico por un rango inválido.
+  El primer bloqueo observado en el lexer enlazado es `lower: unsupported: the String method starts_with`,
+  usado por `std.text.starts_with` y `std.text.strip_prefix`. El IR de Rust para el lexer tiene 315 funciones,
+  incluidas las dependencias.
+  El resolver aún pierde la posición de las llamadas calificadas que reescribe y no entrega una tabla de archivos
+  ordenada como Rust ([fricción 302](../FRICTION.md#302-open-linking-a-qualified-call-drops-its-source-position)).
+  Siguen pendientes la creación y destrucción de closures, los destructores genéricos y los métodos por defecto
+  en traits.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
   grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. La pasada completa de `native_matrix.sh` incluye los
   goldens de stdlib y concurrencia.

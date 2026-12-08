@@ -801,7 +801,7 @@ reports that `twice` is a variable and cannot be called. Workaround: rename the 
 
 The linked tree carried `Pos` on expressions but not on `for` statements or on `-x` and `!x`, whose panic
 positions the Rust compiler reports. Both now carry one when building with columns: `for` at the keyword, a unary
-operator from its sign. `selfhost/lower.yx` still searches the source line and can read the `Pos` instead.
+operator from its sign. `selfhost/lower.yx` reads that `Pos` and searches the entry source line for older artifacts.
 
 
 ### 299. Fixed: the self-host did not type check statements after a `return`
@@ -827,6 +827,23 @@ variable, as for a call to a function. Like the Rust compiler, it now only rejec
 stored whole words: with `[true, false, true, true]`, `swap(0, 1)` printed `false true false true` with `--native` and
 `false true true true` with the C backend. It now moves one byte (`tests/list_bool_swap.yx`).
 
+### 302. Partly fixed: linking a qualified call dropped its source position
+
+In `main.yx`, put `import counter` on line 1 and
+`fn main() { print(counter.total(3) + 1) }` on line 2, with `pub fn total(n: Int) -> Int { return n }`
+in the adjacent `counter.yx`. `yerux-self build main.yx --emit-ast` rewrites the parser's
+`Method(..., Pos(...))` to `Call(counter__total, [Int(...)])` (names decoded for readability).
+Consequently the checked addition points at column 13 (the enclosing `print`) in the lowered IR,
+while `yerux ir main.yx --full --no-opt` points at column 19 (the qualified call).
+
+The early return in `selfhost/resolve.yx`'s `linked_node` should carry the trailing `Pos` into the
+rewritten `Call` or `Var`, letting the normal `Pos` handling attach the calling module as needed.
+The linked artifact also lacks an ordered source table. Its per-node module tags identify where
+instructions came from, while a source table in import discovery order is needed for Rust's file
+numbering and entries with no emitted positions.
+
+`linked_node` now carries the `Pos` into the rewritten node; the ordered source table is still open.
+
 ### 304. Fixed: the self-host name lists did not match the library
 
 `yerux-self` lists the built-in methods and functions by hand. It denied `s.hash()`, answered `sqrt(x)` with a bad
@@ -836,4 +853,3 @@ names the Rust compiler does not know (`list.first()`, `s.rfind()`, `drop(s)`, `
 on a name only the self-host denies. Deriving the lists is not possible yet: the self-host does not link
 `prelude_string.yx` or `prelude_list.yx`. Still accepted only by the self-host: `chunks`, `windows`, `split_at` with
 no arguments, `copy` and `slice` on a List<String>.
-
