@@ -282,7 +282,7 @@ Estado:
   | `lower` | `Float32.to_bits()` |
   | `prelude_spawn` | Instanciación genérica con `ThreadPanic`. Rust ya aporta `Show` para ese tipo y rechaza la implementación duplicada al importar este preámbulo directamente. |
   | `x64`, `x64alloc` | `Array<Int, 11>.at()` |
-  | `yerux-self` | `match` que produce `List<String>` |
+  | `yerux-self` | IR idéntico (438 funciones); `if` y `match` con valor agregado (`value_aggregate.yx`) |
 
   Los cuatro módulos de paquetes superaron `Derive` con implementaciones explícitas de `Clone` y
   `Option<Int>.is_some()` al cargar los métodos de `src/prelude_opt.yx`. `option_predicates.yx`
