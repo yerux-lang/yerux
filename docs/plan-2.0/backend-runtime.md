@@ -174,8 +174,12 @@ Estado:
   `method_type_parameters.yx` verifica métodos de instancia y de tipo con parámetros genéricos propios.
   `slices.yx` y `slice_bounds.yx` cubren préstamos de listas completas y subrangos, mutación y el pánico por
   límites inválidos. `callback_parameters.yx` compara el IR de llamadas indirectas con un retorno agregado y
-  argumentos prestados. La pasada focalizada de `tests/lower_ir.sh` con `Y=target/debug/yerux` y las etapas del
-  front-end ya construidas dio 31 idénticos, 0 distintos y 0 omitidos.
+  argumentos prestados. Los casos de `Float` y `Float32` cubren aritmética y conversiones, incluido el pánico
+  al convertir a `Int`. Los de `UInt8` incluyen conversiones y aritmética comprobada y modular.
+  `raw_memory.yx` verifica bloques `unsafe`, memoria, globales y una llamada al sistema.
+  `string_raw.yx` cubre `String.raw_addr` y `push_raw` sobre campos con un fragmento UTF-8 multibyte.
+  La pasada focalizada de `tests/lower_ir.sh` con `Y=target/debug/yerux` y las etapas del front-end ya construidas
+  dio 36 idénticos, 0 distintos y 0 omitidos.
 - **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
   clase de cada argumento), `link`, `main`, ubicaciones, rangos declarados y la marca de biblioteca;
   `selfhost/ir.yx` lo lee entero. No incluye la información de depuración (B9).
@@ -193,11 +197,15 @@ Estado:
   1,05 y 1,3 sin diferencia entre versiones del emisor. En `fib` el reparto de registros ya es casi el de Rust y la
   alineación del código no explica la diferencia: hace falta un perfilador antes de seguir.
 - **B5 pendiente de B1:** al emitir el AST enlazado con `yerux-self build selfhost/lexer.yx --emit-ast` y pasarlo
-  a `lower`, ya se procesan los `impl` de la biblioteca, sus constantes y las firmas con slices o callbacks.
-  El primer bloqueo observado ahora es `lower: unsupported: a value of type Float` en las firmas de la
-  dependencia `std.text`. El IR de Rust para este lexer tiene 315 funciones, incluidas las de las dependencias
-  enlazadas. Siguen pendientes la creación y destrucción de closures, los destructores genéricos, los métodos por
-  defecto en traits y las ubicaciones de varios archivos.
+  a `lower`, se registran los `impl` de la biblioteca y se procesan sus constantes, firmas con slices o
+  callbacks y primitivas de memoria. El preámbulo de concurrencia se carga por identificadores, de modo que la
+  mención de `Shared` en un comentario de `std.fs` ya no lo enlaza al lexer.
+  El primer bloqueo observado es «`-` is not on the line of its operand». El AST enlazado conserva posiciones
+  de cada módulo, pero `lower` busca el operador en las líneas del archivo de entrada y asigna todas las
+  ubicaciones al archivo 0. El siguiente paso es conservar el archivo de origen al enlazar y resolver las
+  ubicaciones contra su texto. El IR de Rust para este lexer tiene 315 funciones, incluidas las dependencias.
+  Siguen pendientes la creación y destrucción de closures, los destructores genéricos y los métodos por defecto
+  en traits.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
   grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. La pasada completa de `native_matrix.sh` incluye los
   goldens de stdlib y concurrencia.
