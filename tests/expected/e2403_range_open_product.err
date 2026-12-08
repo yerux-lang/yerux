@@ -1,0 +1,11 @@
+error: this value may be outside Int<0..5>
+ --> tests/e2403_range_open_product.yx:3:22
+  |
+3 |   let p: Int<0..5> = n * 2
+  |                      ^^^^^
+  = the compiler can only prove that it has type Int<10..>
+  = Int<0..5> holds the values from 0 to 5 (both ends included)
+  = help: test it first: `if n >= 0 && n <= 5 { ... }`; inside, the compiler knows the narrower range
+  = help: or convert it explicitly: `Int<0..5>.try_from(n)` gives a Result, `Int<0..5>.from(n)` panics when it does not fit
+
+1 error(s). Nothing was generated.
