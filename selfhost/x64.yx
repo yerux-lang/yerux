@@ -4,14 +4,15 @@
 //   x64 FILE.ir -o BIN [--debug-alloc]
 //                               exit 3 when the program uses something this emitter does not support yet
 //
-// Code generation is the simplest possible: every virtual register lives in the stack frame and each instruction
-// loads its operands into rax / rcx. Arguments are pushed last first, so parameter i is at [rbp + 16 + 8i].
-// --debug-alloc counts blocks, reports a double free and prints the counts when `main` returns. Not supported: C calling back into Yerux. Frames
-// are much larger than in the Rust backend, so deep recursion overflows the stack sooner.
+// Each instruction loads its operands into rax / rcx / rdx from the registers and stack words x64alloc.yx assigned.
+// Functions follow the System V convention, so C could call them.
+// --debug-alloc counts blocks, reports a double free and prints the counts when `main` returns. The language has no
+// callbacks from C yet.
 import std.env
 import std.fs
 import std.io
 import ir
+import x64alloc
 
 // where the image is loaded and where the writable cells start (allocator state, then the global cells)
 const BASE: Int = 4194304
@@ -52,6 +53,10 @@ struct Asm {
   fixes: List<Fix>,
   blobs: List<Blob>,
   unsupported: String,
+  // where each virtual register of the current function lives (see x64alloc.yx)
+  home: List<Int>,
+  saved: Int,
+  values: List<Int>,
 }
 
 fn fail(a: mut Asm, what: view String) {
@@ -140,14 +145,60 @@ fn load_frame(a: mut Asm, reg: Int, disp: Int) {
   imm32(a, disp)
 }
 
-fn get(a: mut Asm, reg: Int, v: Int) { load_frame(a, reg, -8 * (v + 1)) }
+// mov to, from
+fn move_register(a: mut Asm, to: Int, from: Int) {
+  var prefix = 72
+  if from >= 8 { prefix = prefix + 4 }
+  if to >= 8 { prefix = prefix + 1 }
+  byte(a, prefix)
+  byte(a, 137)
+  byte(a, 192 + (from % 8) * 8 + to % 8)
+}
 
-// mov [rbp - 8(v+1)], reg
-fn put(a: mut Asm, v: Int, reg: Int) {
+// mov [rbp+disp], reg
+fn store_frame(a: mut Asm, reg: Int, disp: Int) {
   rex(a, reg)
   byte(a, 137)
   byte(a, 133 + (reg % 8) * 8)
-  imm32(a, -8 * (v + 1))
+  imm32(a, disp)
+}
+
+// the stack word of a spilled value, below the saved registers
+fn spill_slot(a: view Asm, home: Int, saved: Int) -> Int { return -8 * (saved + home - x64alloc.SPILLED + 1) }
+
+// the value of virtual register v into a machine register
+fn get(a: mut Asm, reg: Int, v: Int) {
+  let home = a.home.at(v)
+  if home == x64alloc.CONSTANT { small_constant(a, reg, a.values.at(v)) } else if home >= x64alloc.SPILLED { load_frame(a, reg, spill_slot(a, home, a.saved)) } else if home != reg { move_register(a, reg, home) }
+}
+
+// the shortest mov of a constant
+fn small_constant(a: mut Asm, reg: Int, value: Int) {
+  if value >= 0 && value < 4294967296 {
+    // mov r32, imm32 clears the upper half
+    if reg >= 8 { byte(a, 65) }
+    byte(a, 184 + reg % 8)
+    le(a.code, value, 4)
+  } else if value >= -2147483648 && value < 0 {
+    rex_extended(a, reg)
+    byte(a, 199)
+    byte(a, 192 + reg % 8)
+    le(a.code, value, 4)
+  } else {
+    constant(a, reg, value)
+  }
+}
+
+// REX.W with the register in the r/m field
+fn rex_extended(a: mut Asm, reg: Int) {
+  if reg >= 8 { byte(a, 73) } else { byte(a, 72) }
+}
+
+fn put(a: mut Asm, v: Int, reg: Int) {
+  let home = a.home.at(v)
+  // a result nobody reads has no home
+  if home < 0 { return }
+  if home >= x64alloc.SPILLED { store_frame(a, reg, spill_slot(a, home, a.saved)) } else if home != reg { move_register(a, home, reg) }
 }
 
 fn constant(a: mut Asm, reg: Int, value: Int) {
@@ -612,9 +663,9 @@ fn emit_runtime(a: mut Asm, rt: view Runtime) {
 
 // ---------- threads ----------
 
-// call the code in rax with the one argument in rdi
+// call the code in rax with the one argument already in rdi
 fn call_with_rdi(a: mut Asm) {
-  op(a, "57 ff d0 48 83 c4 08")
+  op(a, "ff d0")
 }
 
 // the control block of the current thread in r12
@@ -633,7 +684,8 @@ fn emit_threads(a: mut Asm, rt: view Runtime) {
 
   // start(rdi code, rsi environment, rdx recoverable) -> control block
   bind(a, rt.thread_start)
-  op(a, "57 56 52 be")
+  // rbx is preserved for the caller
+  op(a, "53 57 56 52 be")
   imm32(a, MAPPING)
   map_pages(a)
   op(a, "5a 5e 5f 48 85 c0")
@@ -688,13 +740,13 @@ fn emit_threads(a: mut Asm, rt: view Runtime) {
   control_block(a)
   op(a, "49 c7 44 24 28 00 00 00 00 49 8b 7c 24 10 48 85 ff")
   jcc(a, 4, leave)
-  op(a, "48 8b 07 6a 00 57 ff d0 48 83 c4 10")
+  op(a, "48 8b 07 31 f6 ff d0")
   bind(a, leave)
   // exit this thread; the kernel clears its id and wakes the joiner
   op(a, "31 ff b8 3c 00 00 00 0f 05")
 
   bind(a, parent)
-  op(a, "48 89 d8 c3")
+  op(a, "48 89 d8 5b c3")
 
   bind(a, failure)
   write_text(a, 2, "panic: could not start thread\n")
@@ -705,7 +757,7 @@ fn emit_threads(a: mut Asm, rt: view Runtime) {
   bind(a, rt.thread_join)
   let check = label(a)
   let complete = label(a)
-  op(a, "48 89 fb")
+  op(a, "53 48 89 fb")
   bind(a, check)
   op(a, "8b 13 85 d2")
   jcc(a, 4, complete)
@@ -714,7 +766,7 @@ fn emit_threads(a: mut Asm, rt: view Runtime) {
   bind(a, complete)
   op(a, "4c 8b 43 18 be")
   imm32(a, MAPPING)
-  op(a, "b8 0b 00 00 00 0f 05 4c 89 c0 c3")
+  op(a, "b8 0b 00 00 00 0f 05 4c 89 c0 5b c3")
 }
 
 // `d = thread.NAME [args]`
@@ -770,8 +822,8 @@ fn thread_operation(a: mut Asm, rt: view Runtime, name: view String, args: view 
 // ---------- extern calls ----------
 
 // System V: six integer and eight float registers, the rest on a stack aligned to 16; al holds the number of float
-// registers for variadic functions. rbx keeps the stack pointer across the call.
-fn extern_call(a: mut Asm, id: Int, args: view List<Int>, floats: view String) {
+// registers for variadic functions.
+fn extern_call(a: mut Asm, id: Int, args: view List<Int>, floats: view String, frame: Int) {
   if floats.len() != args.len() {
     fail(a, "an extern call without the class of each argument")
     return
@@ -796,7 +848,7 @@ fn extern_call(a: mut Asm, id: Int, args: view List<Int>, floats: view String) {
       integers = integers + 1
     }
   }
-  op(a, "48 89 e3 48 83 e4 f0")
+  op(a, "48 83 e4 f0")
   if stacked.len() > 0 {
     op(a, "48 81 ec")
     imm32(a, (stacked.len() + 1) / 2 * 16)
@@ -810,10 +862,10 @@ fn extern_call(a: mut Asm, id: Int, args: view List<Int>, floats: view String) {
     let register = in_register.at(k)
     if register < 0 { continue }
     if floats.byte(k) == 49 {
-      // movq xmmN, [rbp+disp]
-      op(a, "f3 0f 7e")
-      byte(a, 133 + register * 8)
-      imm32(a, -8 * (args.at(k) + 1))
+      // movq xmmN, value
+      get(a, RAX, args.at(k))
+      op(a, "66 48 0f 6e")
+      byte(a, 192 + register * 8)
     } else {
       get(a, register, args.at(k))
     }
@@ -823,7 +875,9 @@ fn extern_call(a: mut Asm, id: Int, args: view List<Int>, floats: view String) {
   // call [address of the import]
   op(a, "ff 14 25")
   imm32(a, DATA + GOT + 8 * id)
-  op(a, "48 89 dc")
+  // lea rsp, [rbp - frame]
+  op(a, "48 8d a5")
+  imm32(a, -frame)
 }
 
 // ---------- functions ----------
@@ -837,6 +891,8 @@ struct Frame {
   sites: List<Site>,
   location: Int,
   lib: Bool,
+  // bytes between rbp and rsp
+  size: Int,
 }
 
 // the line `  at FILE:LINE:COLUMN` of a location, empty for the runtime's own functions
@@ -990,6 +1046,8 @@ fn integer_at(name: view String, from: Int) -> Int {
 
 // `Ext(I8)` and the others: extend the low bits of rax; false for another operation
 fn extend(a: mut Asm, name: view String) -> Bool {
+  // a declared interval is as wide as a register
+  if name.starts_with("Ext(Iv(") || name == "Ext(NonNeg)" { return true }
   if name == "Ext(I8)" { op(a, "48 0f be c0") } else if name == "Ext(U8)" { op(a, "0f b6 c0") } else if name == "Ext(I16)" { op(a, "48 0f bf c0") } else if name == "Ext(U16)" { op(a, "0f b7 c0") } else if name == "Ext(I32)" { op(a, "48 63 c0") } else if name == "Ext(U32)" { op(a, "89 c0") } else { return false }
   return true
 }
@@ -1067,17 +1125,31 @@ fn plus(a: mut Asm, offset: Int) {
   }
 }
 
-fn push_arguments(a: mut Asm, args: view List<Int>) {
-  for k in 0..args.len() {
-    get(a, RAX, args.at(args.len() - 1 - k))
+// Yerux functions use the System V convention: six registers, the rest on the stack, rbx and r12..r15 preserved
+const ARGUMENT_REGISTERS: Int = 6
+
+fn argument_register(k: Int) -> Int {
+  let registers = [7, 6, 2, 1, 8, 9]
+  return registers.at(k)
+}
+
+fn pass_arguments(a: mut Asm, args: view List<Int>) {
+  var k = args.len() - 1
+  while k >= ARGUMENT_REGISTERS {
+    get(a, RAX, args.at(k))
     op(a, "50")
+    k = k - 1
+  }
+  while k >= 0 {
+    get(a, argument_register(k), args.at(k))
+    k = k - 1
   }
 }
 
 fn drop_arguments(a: mut Asm, count: Int) {
-  if count > 0 {
+  if count > ARGUMENT_REGISTERS {
     op(a, "48 81 c4")
-    imm32(a, count * 8)
+    imm32(a, (count - ARGUMENT_REGISTERS) * 8)
   }
 }
 
@@ -1085,8 +1157,11 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
   match i.kind {
     Loc => { f.location = i.n }
     Const => {
-      constant(a, RAX, i.n)
-      put(a, i.d, RAX)
+      let home = a.home.at(i.d)
+      if home >= 0 && home < x64alloc.SPILLED { small_constant(a, home, i.n) } else if home >= x64alloc.SPILLED {
+        small_constant(a, RAX, i.n)
+        put(a, i.d, RAX)
+      }
     }
     Text => {
       address_of(a, RAX, rt.texts.at(i.n))
@@ -1136,13 +1211,13 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
         let where = at_line(p, f, f.location)
         if where.len() > 0 { remember_caller(a, rt.workers, where) }
       }
-      push_arguments(a, i.args)
+      pass_arguments(a, i.args)
       call(a, rt.funcs.at(i.n))
       drop_arguments(a, i.args.len())
       if i.d >= 0 { put(a, i.d, RAX) }
     }
     CallInd => {
-      push_arguments(a, i.args)
+      pass_arguments(a, i.args)
       get(a, RAX, i.a)
       op(a, "ff d0")
       drop_arguments(a, i.args.len())
@@ -1277,9 +1352,10 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
     }
     Panic => {
       let where = at_line(p, f, f.location)
-      if f.lib { position_of_caller(a, rt.workers) } else { position(a, where) }
+      // the operands may live in r12 or r13, which hold the position
       get(a, RSI, i.a)
       get(a, RDX, i.b)
+      if f.lib { position_of_caller(a, rt.workers) } else { position(a, where) }
       jmp(a, rt.panic_bytes)
     }
     Syscall => {
@@ -1330,12 +1406,30 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       put(a, i.d, RAX)
     }
     CallExtern => {
-      extern_call(a, i.n, i.args, i.name)
+      extern_call(a, i.n, i.args, i.name, f.size)
       // a float result comes in xmm0
       if i.c == 1 { op(a, "66 48 0f 7e c0") }
       if i.d >= 0 { put(a, i.d, RAX) }
     }
   }
+}
+
+// the condition code of an integer comparison, -1 for any other instruction
+fn comparison(i: view ir.Inst) -> Int {
+  match i.kind {
+    Binary => {}
+    Number => {}
+    _ => { return -1 }
+  }
+  if i.name == "Lt" { return 12 }
+  if i.name == "Le" { return 14 }
+  if i.name == "Gt" { return 15 }
+  if i.name == "Ge" { return 13 }
+  if i.name == "Eq" { return 4 }
+  if i.name == "Ne" { return 5 }
+  if i.name == "ULt" { return 2 }
+  if i.name == "ULe" { return 6 }
+  return -1
 }
 
 fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
@@ -1345,9 +1439,19 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
     sites: List<Site>.new(),
     location: 0,
     lib: p.functions.at(index).lib,
+    size: 0,
   }
-  let registers = p.functions.at(index).registers
-  var words = registers
+  var allocation = x64alloc.allocate(p.functions.at(index))
+  var saved = List<Int>.new()
+  for k in 0..allocation.saved.len() { saved.push(allocation.saved.at(k)) }
+  a.saved = saved.len()
+  a.home = List<Int>.new()
+  a.values = List<Int>.new()
+  for v in 0..allocation.home.len() {
+    a.home.push(allocation.home.at(v))
+    a.values.push(allocation.values.at(v))
+  }
+  var words = saved.len() + allocation.spills
   for k in 0..p.functions.at(index).slots.len() {
     words = words + p.functions.at(index).slots.at(k)
     f.slots.push(-8 * words)
@@ -1356,27 +1460,63 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
 
   bind(a, rt.funcs.at(index))
   op(a, "55 48 89 e5 48 81 ec")
-  imm32(a, (words + 1) / 2 * 16)
+  f.size = (words + 1) / 2 * 16
+  imm32(a, f.size)
+  for k in 0..saved.len() { store_frame(a, saved.at(k), -8 * (k + 1)) }
   for v in 0..p.functions.at(index).params {
-    load_frame(a, RAX, 16 + 8 * v)
-    put(a, v, RAX)
+    if v < ARGUMENT_REGISTERS {
+      put(a, v, argument_register(v))
+    } else {
+      load_frame(a, RAX, 16 + 8 * (v - ARGUMENT_REGISTERS))
+      put(a, v, RAX)
+    }
   }
   for b in 0..p.functions.at(index).blocks.len() {
     bind(a, f.blocks.at(b))
     f.location = 0
-    for k in 0..p.functions.at(index).blocks.at(b).insts.len() {
-      instruction(a, p, rt, f, p.functions.at(index).blocks.at(b).insts.at(k))
+    let count = p.functions.at(index).blocks.at(b).insts.len()
+    // a comparison that only feeds the branch that follows it sets the flags the branch tests
+    var condition = -1
+    match p.functions.at(index).blocks.at(b).term {
+      Branch(v, yes, no) => {
+        if count > 0 && p.functions.at(index).blocks.at(b).insts.at(count - 1).d == v && allocation.reads.at(v) == 1 {
+          condition = comparison(p.functions.at(index).blocks.at(b).insts.at(count - 1))
+        }
+      }
+      _ => {}
+    }
+    for k in 0..count {
+      if k == count - 1 && condition >= 0 {
+        get(a, RAX, p.functions.at(index).blocks.at(b).insts.at(k).a)
+        get(a, RCX, p.functions.at(index).blocks.at(b).insts.at(k).b)
+        op(a, "48 39 c8")
+      } else {
+        instruction(a, p, rt, f, p.functions.at(index).blocks.at(b).insts.at(k))
+      }
     }
     match p.functions.at(index).blocks.at(b).term {
-      Jump(to) => { jmp(a, f.blocks.at(to)) }
+      Jump(to) => {
+        if to != b + 1 { jmp(a, f.blocks.at(to)) }
+      }
       Branch(v, yes, no) => {
-        get(a, RAX, v)
-        op(a, "48 85 c0")
-        jcc(a, 5, f.blocks.at(yes))
-        jmp(a, f.blocks.at(no))
+        var cc = condition
+        if cc < 0 {
+          get(a, RAX, v)
+          op(a, "48 85 c0")
+          cc = 5
+        }
+        if yes == b + 1 {
+          // the opposite condition has the lowest bit flipped
+          if cc % 2 == 0 { cc = cc + 1 } else { cc = cc - 1 }
+          jcc(a, cc, f.blocks.at(no))
+        } else {
+          jcc(a, cc, f.blocks.at(yes))
+          if no != b + 1 { jmp(a, f.blocks.at(no)) }
+        }
       }
       Return(v) => {
         if v >= 0 { get(a, RAX, v) }
+        for k in 0..saved.len() { load_frame(a, saved.at(k), -8 * (k + 1)) }
         op(a, "c9 c3")
       }
       Unreachable => { op(a, "0f 0b") }
@@ -1681,6 +1821,9 @@ fn main() {
     fixes: List<Fix>.new(),
     blobs: List<Blob>.new(),
     unsupported: String.new(),
+    home: List<Int>.new(),
+    saved: 0,
+    values: List<Int>.new(),
   }
   let entry = generate(a, program, debug)
   if a.unsupported.len() > 0 { die("unsupported: {a.unsupported}", 3) }

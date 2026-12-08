@@ -20,7 +20,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - `yerux ir --full` prints the whole IR program (literals, vtables, externs, source locations, ranges), and
   `selfhost/ir.yx` reads it back.
 - Plan 2.0: `selfhost/x64.yx`, a first x86-64/ELF emitter written in Yerux, runs integer, float, collection, trait,
-  thread and `extern` programs from that dump, with a heap that reuses blocks (`--debug-alloc` counts them) (column `yx` of `tests/native_matrix.sh`).
+  thread and `extern` programs from that dump, with a heap that reuses blocks (`--debug-alloc` counts them) and a linear-scan register allocator (column `yx` of `tests/native_matrix.sh`).
 - Plan 2.0: `tests/native_matrix.sh` compares the C, native and self-hosted native backends (B0), and
   `selfhost/ir.yx` models the native IR and reproduces the output of `yerux ir` (`tests/ir_roundtrip.sh`, first part
   of B1). The self-hosted `fmt` can corrupt strings inside interpolations (friction 295).

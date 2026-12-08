@@ -145,11 +145,14 @@ Estado:
 - **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
   clase de cada argumento), `link`, `main`, ubicaciones, rangos declarados y la marca de biblioteca;
   `selfhost/ir.yx` lo lee entero. No incluye la información de depuración (B9).
-- **B2 casi cerrado:** `selfhost/x64.yx` genera desde ese volcado un ELF x86-64, estático o enlazado a libc si hay
-  `extern`, con enteros, floats, hilos, pánicos con posición y desbordamiento de pila (registros en la pila). Faltan
-  los retornos de llamada desde C y una asignación de registros que reduzca los marcos (hoy la recursión profunda
-  desborda antes que en Rust). `tests/x64_yx.sh` lo compara con el backend de Rust y es la columna `yx` de
-  `native_matrix.sh`.
+- **B2 hecho salvo paridad completa:** `selfhost/x64.yx` genera desde ese volcado un ELF x86-64, estático o enlazado
+  a libc si hay `extern`, con enteros, floats, hilos, pánicos con posición y desbordamiento de pila.
+  `tests/x64_yx.sh` lo compara con el backend de Rust y es la columna `yx` de `native_matrix.sh`.
+- **Retornos de llamada desde C:** el lenguaje aún no los tiene (el comprobador rechaza `fn` en un `extern`; ver
+  `docs/FFI.md`). El emisor ya usa la convención System V entre funciones Yerux, así que no harán falta adaptadores.
+- **Asignación de registros (adelanto de B6):** `selfhost/x64alloc.yx`, exploración lineal con once registros,
+  constantes sin registro y comparación fundida con el salto. En `bench/src` queda en torno a 1,8 veces el tiempo
+  del backend de Rust (peor en coma flotante, que pasa por registros enteros); el objetivo de B6 es 1,15.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
   grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. Falta pasar los goldens completos de stdlib y
   concurrencia, que es una pasada pesada.

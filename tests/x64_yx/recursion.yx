@@ -1,0 +1,36 @@
+// Deep recursion must fit in the main stack, and more than six arguments must arrive in order.
+fn depth(n: Int, acc: Int) -> Int {
+  if n == 0 { return acc }
+  let a = n * 3
+  let b = a - n
+  return depth(n - 1, acc + b % 7) + (a - b - n)
+}
+
+fn nine(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, i: Int) -> Int {
+  return a * 100000000 + b * 10000000 + c * 1000000 + d * 100000 + e * 10000 + f * 1000 + g * 100 + h * 10 + i
+}
+
+// enough values live across calls to spill some
+fn spread(x: Int) -> Int {
+  let a = nine(x, 1, 2, 3, 4, 5, 6, 7, 8)
+  let b = a + x
+  let c = b * 3
+  let d = c - a
+  let e = d % 1000
+  let f = e + b
+  let g = f + c
+  let h = g + d
+  let i = nine(8, 7, 6, 5, 4, 3, 2, 1, x)
+  return a + b + c + d + e + f + g + h + i
+}
+
+fn main() {
+  print(depth(100000, 0))
+  print(nine(1, 2, 3, 4, 5, 6, 7, 8, 9))
+  var total = 0
+  for k in 0..10 {
+    let op: fn(Int) -> Int = spread
+    total = total + op(k) % 100003
+  }
+  print(total)
+}

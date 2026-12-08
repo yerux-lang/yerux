@@ -1,0 +1,373 @@
+// Register allocation of one IR function for selfhost/x64.yx: live intervals over the blocks in order, then a linear
+// scan. Callee-saved registers hold anything; the others only intervals that no clobbering instruction (a call, a
+// runtime routine, a block copy..) falls into, so that no value is ever saved around a call and the arguments of a
+// call can be loaded in any order.
+import ir
+
+// A home below SPILLED is a machine register, otherwise the stack word `home - SPILLED`; -1: the value never occurs.
+// A register written once, by a constant, needs no home: CONSTANT, and the value is loaded where it is read.
+pub const SPILLED: Int = 16
+pub const CONSTANT: Int = -2
+
+pub struct Allocation {
+  home: List<Int>,
+  // callee-saved registers the function uses
+  saved: List<Int>,
+  // stack words for spilled values
+  spills: Int,
+  // the value of each CONSTANT register, and how many times each register is read
+  values: List<Int>,
+  reads: List<Int>,
+}
+
+// the registers an instruction reads
+pub fn uses(i: view ir.Inst) -> List<Int> {
+  var out = List<Int>.new()
+  match i.kind {
+    Const => {}
+    Text => {}
+    VTable => {}
+    FnAddr => {}
+    Slot => {}
+    Global => {}
+    Loc => {}
+    Call => { for k in 0..i.args.len() { out.push(i.args.at(k)) } }
+    CallExtern => { for k in 0..i.args.len() { out.push(i.args.at(k)) } }
+    Syscall => { for k in 0..i.args.len() { out.push(i.args.at(k)) } }
+    Thread => { for k in 0..i.args.len() { out.push(i.args.at(k)) } }
+    Atomic => { for k in 0..i.args.len() { out.push(i.args.at(k)) } }
+    CallInd => {
+      out.push(i.a)
+      for k in 0..i.args.len() { out.push(i.args.at(k)) }
+    }
+    _ => {
+      if i.a >= 0 { out.push(i.a) }
+      if i.b >= 0 { out.push(i.b) }
+      if i.c >= 0 { out.push(i.c) }
+    }
+  }
+  return out
+}
+
+// instructions that destroy the registers a callee need not preserve
+fn clobbers(kind: view ir.Kind) -> Bool {
+  match kind {
+    Call => { return true }
+    CallInd => { return true }
+    CallExtern => { return true }
+    Syscall => { return true }
+    Thread => { return true }
+    Atomic => { return true }
+    PrintInt => { return true }
+    PrintBool => { return true }
+    PrintText => { return true }
+    PrintBytes => { return true }
+    Alloc => { return true }
+    Realloc => { return true }
+    Free => { return true }
+    ListFree => { return true }
+    ListPush => { return true }
+    ListGet => { return true }
+    CopyWords => { return true }
+    MemCopy => { return true }
+    Panic => { return true }
+    _ => { return false }
+  }
+}
+
+fn successors(t: view ir.Term) -> List<Int> {
+  var out = List<Int>.new()
+  match t {
+    Jump(to) => { out.push(to) }
+    Branch(v, yes, no) => {
+      out.push(yes)
+      out.push(no)
+    }
+    _ => {}
+  }
+  return out
+}
+
+struct Intervals {
+  low: List<Int>,
+  high: List<Int>,
+  weight: List<Int>,
+  // clobbering instructions at or before each position
+  clobbered: List<Int>,
+  // blocks that read a register before writing it, and blocks that write it
+  exposed: List<List<Int>>,
+  written: List<List<Int>>,
+}
+
+fn extend(live: mut Intervals, v: Int, position: Int) {
+  if live.low.at(v) < 0 || position < live.low.at(v) { live.low.set(v, position) }
+  if position > live.high.at(v) { live.high.set(v, position) }
+}
+
+fn read_at(live: mut Intervals, v: Int, block: Int, position: Int, weight: Int) {
+  extend(live, v, position)
+  live.weight.set(v, live.weight.at(v) + weight)
+  let writes = live.written.at(v).len()
+  if writes > 0 && live.written.at(v).at(writes - 1) == block { return }
+  let reads = live.exposed.at(v).len()
+  if reads == 0 || live.exposed.at(v).at(reads - 1) != block { live.exposed.at(v).push(block) }
+}
+
+fn write_at(live: mut Intervals, v: Int, block: Int, position: Int, weight: Int) {
+  extend(live, v, position)
+  live.weight.set(v, live.weight.at(v) + weight)
+  let writes = live.written.at(v).len()
+  if writes == 0 || live.written.at(v).at(writes - 1) != block { live.written.at(v).push(block) }
+}
+
+// how heavily the instructions of each block count: ten times more for every loop around it
+fn weights(f: view ir.Function) -> List<Int> {
+  var depth = List<Int>.new()
+  for b in 0..f.blocks.len() { depth.push(0) }
+  for b in 0..f.blocks.len() {
+    let next = successors(f.blocks.at(b).term)
+    for k in 0..next.len() {
+      let to = next.at(k)
+      if to <= b {
+        for inside in to..b + 1 { depth.set(inside, depth.at(inside) + 1) }
+      }
+    }
+  }
+  var out = List<Int>.new()
+  for b in 0..f.blocks.len() {
+    var w = 1
+    var d = depth.at(b)
+    while d > 0 && w < 100000 {
+      w = w * 10
+      d = d - 1
+    }
+    out.push(w)
+  }
+  return out
+}
+
+fn intervals(f: view ir.Function) -> Intervals {
+  var live = Intervals {
+    low: List<Int>.new(),
+    high: List<Int>.new(),
+    weight: List<Int>.new(),
+    clobbered: List<Int>.new(),
+    exposed: List<List<Int>>.new(),
+    written: List<List<Int>>.new(),
+  }
+  for v in 0..f.registers {
+    live.low.push(-1)
+    live.high.push(-1)
+    live.weight.push(0)
+    live.exposed.push(List<Int>.new())
+    live.written.push(List<Int>.new())
+  }
+  let weight = weights(f)
+  var first = List<Int>.new()
+  var last = List<Int>.new()
+  var predecessors = List<List<Int>>.new()
+  for b in 0..f.blocks.len() { predecessors.push(List<Int>.new()) }
+  var position = 0
+  var count = 0
+  for b in 0..f.blocks.len() {
+    first.push(position)
+    for k in 0..f.blocks.at(b).insts.len() {
+      let reads = uses(f.blocks.at(b).insts.at(k))
+      for r in 0..reads.len() { read_at(live, reads.at(r), b, position, weight.at(b)) }
+      let d = f.blocks.at(b).insts.at(k).d
+      if d >= 0 { write_at(live, d, b, position, weight.at(b)) }
+      if clobbers(f.blocks.at(b).insts.at(k).kind) { count = count + 1 }
+      live.clobbered.push(count)
+      position = position + 1
+    }
+    match f.blocks.at(b).term {
+      Branch(v, yes, no) => { read_at(live, v, b, position, weight.at(b)) }
+      Return(v) => {
+        if v >= 0 { read_at(live, v, b, position, weight.at(b)) }
+      }
+      _ => {}
+    }
+    live.clobbered.push(count)
+    last.push(position)
+    position = position + 1
+    let next = successors(f.blocks.at(b).term)
+    for k in 0..next.len() { predecessors.at(next.at(k)).push(b) }
+  }
+
+  // a register read before being written in a block is live in every block on the way back to its writes
+  var writes = List<Int>.new()
+  var reached = List<Int>.new()
+  for b in 0..f.blocks.len() {
+    writes.push(-1)
+    reached.push(-1)
+  }
+  for v in 0..f.registers {
+    if live.exposed.at(v).len() == 0 { continue }
+    for k in 0..live.written.at(v).len() { writes.set(live.written.at(v).at(k), v) }
+    var pending = List<Int>.new()
+    for k in 0..live.exposed.at(v).len() {
+      let b = live.exposed.at(v).at(k)
+      reached.set(b, v)
+      pending.push(b)
+    }
+    while pending.len() > 0 {
+      let b = pending.at(pending.len() - 1)
+      let taken = pending.pop()
+      extend(live, v, first.at(b))
+      for k in 0..predecessors.at(b).len() {
+        let p = predecessors.at(b).at(k)
+        extend(live, v, last.at(p))
+        if writes.at(p) != v && reached.at(p) != v {
+          reached.set(p, v)
+          pending.push(p)
+        }
+      }
+    }
+  }
+  return live
+}
+
+// fill `reads`, and mark the registers whose only write is a constant
+fn count_constants(f: view ir.Function, out: mut Allocation) {
+  var writes = List<Int>.new()
+  var constant = List<Bool>.new()
+  for v in 0..f.registers {
+    writes.push(0)
+    constant.push(false)
+  }
+  for v in 0..f.params { writes.set(v, 1) }
+  for b in 0..f.blocks.len() {
+    for k in 0..f.blocks.at(b).insts.len() {
+      let read = uses(f.blocks.at(b).insts.at(k))
+      for r in 0..read.len() { out.reads.set(read.at(r), out.reads.at(read.at(r)) + 1) }
+      let d = f.blocks.at(b).insts.at(k).d
+      if d >= 0 {
+        writes.set(d, writes.at(d) + 1)
+        match f.blocks.at(b).insts.at(k).kind {
+          Const => {
+            constant.set(d, true)
+            out.values.set(d, f.blocks.at(b).insts.at(k).n)
+          }
+          _ => {}
+        }
+      }
+    }
+    match f.blocks.at(b).term {
+      Branch(v, yes, no) => { out.reads.set(v, out.reads.at(v) + 1) }
+      Return(v) => {
+        if v >= 0 { out.reads.set(v, out.reads.at(v) + 1) }
+      }
+      _ => {}
+    }
+  }
+  for v in 0..f.registers {
+    if writes.at(v) == 1 && constant.at(v) { out.home.set(v, CONSTANT) }
+  }
+}
+
+pub fn allocate(f: view ir.Function) -> Allocation {
+  var live = intervals(f)
+  // parameters are written on entry
+  for v in 0..f.params {
+    if live.low.at(v) >= 0 { live.low.set(v, 0) }
+  }
+  var out = Allocation {
+    home: List<Int>.new(),
+    saved: List<Int>.new(),
+    spills: 0,
+    values: List<Int>.new(),
+    reads: List<Int>.new(),
+  }
+  for v in 0..f.registers {
+    out.home.push(-1)
+    out.values.push(0)
+    out.reads.push(0)
+  }
+  count_constants(f, out)
+
+  var starting = List<List<Int>>.new()
+  for position in 0..live.clobbered.len() { starting.push(List<Int>.new()) }
+  for v in 0..f.registers {
+    if live.low.at(v) >= 0 && out.home.at(v) != CONSTANT { starting.at(live.low.at(v)).push(v) }
+  }
+
+  // rbx and r12..r15 are preserved by calls; rsi, rdi and r8..r11 are not
+  let registers = [3, 12, 13, 14, 15, 6, 7, 8, 9, 10, 11]
+  let preserved = 5
+  var owner = List<Int>.new()
+  var used = List<Bool>.new()
+  for r in 0..registers.len() {
+    owner.push(-1)
+    used.push(false)
+  }
+  // spilled values still live, and the stack words nobody holds
+  var spilled = List<Int>.new()
+  var free = List<Int>.new()
+
+  for position in 0..starting.len() {
+    if starting.at(position).len() == 0 { continue }
+    var still = List<Int>.new()
+    for k in 0..spilled.len() {
+      let v = spilled.at(k)
+      if live.high.at(v) < position { free.push(out.home.at(v) - SPILLED) } else { still.push(v) }
+    }
+    spilled = move still
+    for r in 0..registers.len() {
+      if owner.at(r) >= 0 && live.high.at(owner.at(r)) < position { owner.set(r, -1) }
+    }
+    for k in 0..starting.at(position).len() {
+      let v = starting.at(position).at(k)
+      // a value written by a call may live in a register the call destroys
+      let crossed = live.clobbered.at(live.high.at(v)) - live.clobbered.at(position)
+      let scratch = crossed == 0 && v >= f.params
+      var chosen = -1
+      if scratch {
+        for r in preserved..registers.len() {
+          if chosen < 0 && owner.at(r) < 0 { chosen = r }
+        }
+      }
+      for r in 0..preserved {
+        if chosen < 0 && owner.at(r) < 0 { chosen = r }
+      }
+      var evicted = -1
+      if chosen < 0 {
+        // take the register of the least used value, if it is used less than this one
+        var limit = preserved
+        if scratch { limit = registers.len() }
+        var cheapest = live.weight.at(v)
+        for r in 0..limit {
+          if owner.at(r) >= 0 && live.weight.at(owner.at(r)) < cheapest {
+            cheapest = live.weight.at(owner.at(r))
+            chosen = r
+          }
+        }
+        if chosen >= 0 { evicted = owner.at(chosen) }
+      }
+      if evicted >= 0 {
+        // it has been live for a while: only a new stack word is surely free for all that time
+        out.home.set(evicted, SPILLED + out.spills)
+        out.spills = out.spills + 1
+        spilled.push(evicted)
+      }
+      if chosen >= 0 {
+        owner.set(chosen, v)
+        used.set(chosen, true)
+        out.home.set(v, registers.at(chosen))
+      } else {
+        if free.len() > 0 {
+          let word = free.at(free.len() - 1)
+          let taken = free.pop()
+          out.home.set(v, SPILLED + word)
+        } else {
+          out.home.set(v, SPILLED + out.spills)
+          out.spills = out.spills + 1
+        }
+        spilled.push(v)
+      }
+    }
+  }
+  for r in 0..preserved {
+    if used.at(r) { out.saved.push(registers.at(r)) }
+  }
+  return out
+}
