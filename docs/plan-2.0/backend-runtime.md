@@ -209,8 +209,8 @@ Estado:
   `int_minmax.yx` cubre las llamadas a `Int.min` y `Int.max`. Los 44 casos también coincidieron al ejecutar el
   ELF x86-64 generado a partir del IR de `lower` compilado con `yerux-self build --stage`.
   `defer.yx` cubre la limpieza LIFO antes de los destructores, con fin de ámbito, `return`, `?`, `break` y
-  `continue`. También prueba `defer __free(p)` como en `std.io.write_stdout_bytes`. Sigue pendiente `defer`
-  dentro de los bloques que producen un valor. `string_chars.yx` compara la lectura y escritura UTF-8,
+  `continue`. También prueba `defer __free(p)` como en `std.io.write_stdout_bytes`. `defer_value.yx` cubre
+  `defer` dentro de los bloques que producen un valor. `string_chars.yx` compara la lectura y escritura UTF-8,
   incluidas las cuatro longitudes y el pánico por leer un byte de continuación. `char_conversion.yx` verifica
   las conversiones entre `Int` y `Char`, incluido el rechazo de sustitutos UTF-16.
   `string_push_slice.yx` cubre el préstamo de `String` y `Text`, un temporal y el pánico por un rango inválido.

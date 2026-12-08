@@ -3098,7 +3098,6 @@ fn statements(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int
   var at = list + 1
   while at < tree.at(list).end {
     let last = tree.at(at).end == tree.at(list).end
-    if result >= 0 && tree.at(at).tag == "Defer" { unsupported("defer inside a value block") }
     if result >= 0 && last && tree.at(at).tag == "Expr" {
       let v = expression(l, tree, ast.child(tree, at, 0))
       copy(l, result, v)
