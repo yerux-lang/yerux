@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build only the package companion, using an already installed compiler.
+# Build only the package companion, using the same driver invocation as bootstrap.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -8,7 +8,7 @@ driver="$(realpath "${1:-target/selfhost/yerux-self}")"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-"$driver" build selfhost/package_tool.yx -o "$tmp/package-tool"
+"$driver" build selfhost/package_tool.yx --stage -o "$tmp/package-tool"
 mkdir "$tmp/project"
 cd "$tmp/project"
 cat > yerux.toml <<'TOML'

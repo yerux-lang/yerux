@@ -398,7 +398,11 @@ Workflow:
 1. Keep the Rust compiler as a bootstrap seed and use `--selfhost` for the
    Linux C pipeline. Run `YERUX_SEED=/path/to/yerux bash selfhost/bootstrap.sh
    target/selfhost` with a compatible seed binary to bootstrap without Cargo.
-   Omitting `YERUX_SEED` builds the seed from Rust.
+   Omitting `YERUX_SEED` builds the seed from Rust. The parser omits `derive`
+   when preparing ASTs for `--bootstrap-link`, so those compiler stages use
+   explicit copies. After rebuilding the driver, bootstrap builds
+   `package_tool` with `yerux-self build … --stage`. The driver invokes the
+   parser in `--build` mode, which preserves the package modules' derives.
 2. Use the installed compiler to build the next generation with
    `target/selfhost/yerux-self --stage2 -o target/stage2`. The command rebuilds
    the seven compiler stages and the package companion and retains their C, and takes `--sources DIR` to use
