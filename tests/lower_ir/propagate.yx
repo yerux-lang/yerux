@@ -1,0 +1,41 @@
+struct Failure { message: String }
+
+struct Guard { name: String }
+
+impl Drop for Guard {
+    fn drop(mut self) { print(self.name) }
+}
+
+fn failure_from_string(error: String) -> Failure {
+    return Failure { message: move error }
+}
+
+fn forward(value: Option<Int>) -> Option<Int> {
+    return Some(value? + 1)
+}
+
+fn checked(value: Result<String, String>) -> Result<Int, Failure> {
+    let guard = Guard { name: String.from("cleanup") }
+    let text = (move value)?
+    return Ok(text.len())
+}
+
+fn report(value: Result<Int, Failure>) {
+    match value {
+        Ok(size) => { print(size) }
+        Err(error) => { print(error.message) }
+    }
+}
+
+fn main() {
+    match forward(Some(4)) {
+        Some(n) => { print(n) }
+        None => { print("absent") }
+    }
+    match forward(None) {
+        Some(n) => { print(n) }
+        None => { print("absent") }
+    }
+    report(checked(Ok(String.from("value"))))
+    report(checked(Err(String.from("error"))))
+}

@@ -179,7 +179,7 @@ Estado:
   `raw_memory.yx` verifica bloques `unsafe`, memoria, globales y una llamada al sistema.
   `string_raw.yx` cubre `String.raw_addr` y `push_raw` sobre campos con un fragmento UTF-8 multibyte.
   La pasada focalizada de `tests/lower_ir.sh` con `Y=target/debug/yerux` y las etapas del front-end ya construidas
-  dio 37 idénticos, 0 distintos y 0 omitidos, incluido `multifile.yx` con un bucle y una negación en un módulo
+  dio 38 idénticos, 0 distintos y 0 omitidos, incluido `multifile.yx` con un bucle y una negación en un módulo
   importado.
 - **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
   clase de cada argumento), `link`, `main`, ubicaciones, rangos declarados y la marca de biblioteca;
@@ -202,8 +202,11 @@ Estado:
   callbacks y primitivas de memoria. El preámbulo de concurrencia se carga por identificadores, de modo que la
   mención de `Shared` en un comentario de `std.fs` ya no lo enlaza al lexer.
   `lower` usa el `Pos` de los operadores unarios y de `for`, e incluye el archivo declarado en las ubicaciones
-  del IR. Ya supera el fallo de posición del lexer enlazado. El primer bloqueo observado ahora es
-  `lower: unsupported: the operator ?`. El IR de Rust para este lexer tiene 315 funciones, incluidas las dependencias.
+  del IR. `propagate.yx` cubre `?` sobre `Option` y `Result`, la limpieza de variables al retornar temprano y la
+  conversión de error por una función nombrada. Quedan pendientes la conversión automática mediante `Show` y
+  los casos donde el retorno temprano debe liberar un operando anterior que aún no tiene un dueño registrado.
+  El primer bloqueo observado en el lexer enlazado es `lower: unsupported: the String method slice`.
+  El IR de Rust para este lexer tiene 315 funciones, incluidas las dependencias.
   El resolver aún pierde la posición de las llamadas calificadas que reescribe y no entrega una tabla de archivos
   ordenada como Rust ([fricción 302](../FRICTION.md#302-open-linking-a-qualified-call-drops-its-source-position)).
   Siguen pendientes la creación y destrucción de closures, los destructores genéricos y los métodos por defecto
