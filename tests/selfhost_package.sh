@@ -25,7 +25,7 @@ cmp yerux.lock "$tmp/rendered"
 "$tmp/package-tool" check-lock
 mkdir tests
 printf '%s\n' 'test "independent lock check" { assert(true) }' > tests/sample.yx
-YERUX_SELFHOST_PACKAGE_TOOL="$tmp/package-tool" "$driver" test --locked > "$tmp/run"
+"$driver" test --locked > "$tmp/run"
 grep -Fxq 'test result: ok. 1 passed; 0 failed' "$tmp/run"
 cmp yerux.lock "$tmp/rendered"
 
