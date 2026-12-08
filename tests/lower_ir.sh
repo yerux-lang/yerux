@@ -32,6 +32,8 @@ if [[ -z $bins ]]; then
   prepare_selfhost_runtime "$bins"
 fi
 "$Y" build selfhost/lower.yx -o "$tmp/lower" >/dev/null || { echo "lower_ir: cannot build lower.yx" >&2; exit 2; }
+# the library's methods are lowered from their source
+"$bins/yerux-self" build src/prelude_string.yx --emit-ast -o "$tmp/lib.ast" >/dev/null || { echo "lower_ir: cannot parse the library" >&2; exit 2; }
 
 ok=0 failed=0 skipped=0
 for program in "${programs[@]}"; do
@@ -42,7 +44,7 @@ for program in "${programs[@]}"; do
     skipped=$((skipped + 1))
     continue
   fi
-  timeout 60 "$tmp/lower" "$tmp/p.ast" "$program" >"$tmp/yx.ir" 2>"$tmp/err"
+  timeout 60 "$tmp/lower" "$tmp/p.ast" "$program" "$tmp/lib.ast" >"$tmp/yx.ir" 2>"$tmp/err"
   code=$?
   if [[ $code == 3 ]]; then
     skipped=$((skipped + 1))

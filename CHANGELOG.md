@@ -16,7 +16,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   299), and a `break` that is never reached no longer makes a `while true` loop need a `return` after it.
 - Fixed: `swap` on a `List<Bool>` spoiled neighbouring elements with `--native`.
 - `selfhost/lower.yx` (experimental) lowers programs over `Int`, `Bool`, `Text`, `String`, `List`, structs and enums (`Option` and `Result` included), with `match` and its patterns, from the self-hosted
-  front end to the backend IR, identical to `yerux ir --full --no-opt` (`tests/lower_ir.sh`).
+  front end to the backend IR, identical to `yerux ir --full --no-opt` (`tests/lower_ir.sh`). The `String` methods
+  are lowered from the library's own source, and `panic` is covered.
 - `selfhost/x64.yx` (experimental) generates faster code: values that die in an instruction hand their register to
   its result, loads and addresses work on registers directly, and loops start on 16-byte boundaries.
   Registers go first to the real inner loops, and short copies no longer move byte by byte.
