@@ -179,8 +179,8 @@ Estado:
   `raw_memory.yx` verifica bloques `unsafe`, memoria, globales y una llamada al sistema.
   `string_raw.yx` cubre `String.raw_addr` y `push_raw` sobre campos con un fragmento UTF-8 multibyte.
   La pasada focalizada de `tests/lower_ir.sh` con `Y=target/debug/yerux` y las etapas del front-end ya construidas
-  dio 44 idénticos, 0 distintos y 0 omitidos, incluido `multifile.yx` con un bucle y una negación en un módulo
-  importado.
+  dio 63 idénticos, 0 distintos y 0 omitidos. `source_order.yx` comprueba el orden de imports anidados y la
+  inclusión de un archivo sin posiciones emitidas.
 - **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
   clase de cada argumento), `link`, `main`, ubicaciones, rangos declarados y la marca de biblioteca;
   `selfhost/ir.yx` lo lee entero. No incluye la información de depuración (B9).
@@ -227,18 +227,15 @@ Estado:
   cubre las comparaciones de `Text` y `String`, que llaman a los `impl` de `src/prelude.yx` (ahora parte de la
   biblioteca que recibe `lower`). `concat.yx` cubre `String.concat` con temporales.
   `swap_owned.yx`, `reserve.yx`, `call_temporaries.yx` y
-  `parenthesized_receiver.yx` cubren lo último que faltaba al lexer enlazado: **ya baja entero**, con sus 315
-  funciones idénticas a las de Rust. Solo difiere el orden de la tabla de archivos (el árbol enlazado no lo trae),
-  así que `tests/lower_ir.sh` no puede compararlo tal cual. El ELF que `x64.yx` genera desde ese IR da la misma
-  salida que el lexer compilado por Rust en 61 archivos.
-  **El parser enlazado también baja entero**: 409 funciones y posiciones idénticas, y su ELF coincide con el de
-  Rust en 63 archivos. Le faltaban `src/prelude_num.yx` (`min`, `max`, `abs`) y `src/prelude_list.yx` en la
-  biblioteca, el `for` sobre una lista temporal (`for_temporary.yx`) y no bajar lo que `yerux-self` añade de sus
-  preludios sin usarse (`mentioned_prelude.yx`: basta con escribir `spawn` en una cadena).
-  El resolver aún pierde la posición de las llamadas calificadas que reescribe y no entrega una tabla de archivos
-  ordenada como Rust ([fricción 302](../FRICTION.md#302-open-linking-a-qualified-call-drops-its-source-position)).
-  Siguen pendientes la creación y destrucción de closures, los destructores genéricos y los métodos por defecto
-  en traits.
+  `parenthesized_receiver.yx` cubren lo último que faltaba al lexer enlazado. En las pruebas de ejecución, los ELF
+  que genera `x64.yx` coincidieron con Rust en 61 archivos para el lexer y 63 para el parser.
+  `lower.yx` ahora registra la línea `sources` del árbol antes de bajar los cuerpos
+  ([fricción 309](../FRICTION.md#309-fixed-the-linked-tree-had-no-ordered-table-of-source-files)).
+  Con `target/debug/yerux ir --full --no-opt` como oráculo, el lexer (315 funciones),
+  el parser (409) y el resolver (353) enlazados coinciden también en la tabla de archivos y las ubicaciones,
+  con la normalización de `tests/lower_ir.sh` para rangos y nombres de auxiliares.
+  Las pruebas puntuales del AST enlazado de `types.yx` y `codegen.yx` se detienen en
+  `lower: unsupported: a value of type Box<Int>`.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
   grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. La pasada completa de `native_matrix.sh` incluye los
   goldens de stdlib y concurrencia.
