@@ -85,6 +85,7 @@ struct Lower {
   // the words of each frame slot, and where an aggregate result goes (-1 without one)
   slots: List<Int>,
   result: Int,
+  function_index: Int,
   current: Int,
   registers: Int,
   // by binding, the register that holds it; the address when the variable lives in memory: a struct, or a scalar
@@ -456,8 +457,10 @@ fn variant(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   var at = arguments + 1
   var k = 0
   var offset = 8
+  var pending_owned = false
   while at < tree.at(arguments).end {
     let held = carried(l, ty, e, v, k)
+    pending_owned = check_early_return(l, tree, at, pending_owned)
     let x = expression(l, tree, at)
     let count = words(l, held)
     if is_scalar(held) { store(l, slot, offset, x) } else {
@@ -803,8 +806,10 @@ fn expression(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let start = placed(tree, node)
   if tree.at(start).tag == "Un" && !is_float(expression_type(l, start)) {
     let sign = ast.name_at(tree, start, 0)
-    if sign == "?" { unsupported("the operator ?") }
-    l.site = operator_position(l, tree, start, ast.child(tree, start, 1), sign)
+    let operand = ast.child(tree, start, 1)
+    if sign == "?" { position(l, tree, placed(tree, operand)) } else {
+      l.site = operator_position(l, tree, start, operand, sign)
+    }
   } else {
     position(l, tree, start)
   }
@@ -922,6 +927,7 @@ fn text_hex(l: mut Lower, hex: view String) -> Int {
 fn unary(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let op = ast.name_at(tree, node, 0)
   let operand = ast.child(tree, node, 1)
+  if op == "?" { return propagate(l, tree, operand) }
   // a negated literal has no type of its own
   scalar(l, tree, node)
   if op == "-" && tree.at(operand).tag == "Int" {
@@ -944,6 +950,117 @@ fn unary(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let d = register(l)
   emit(l, instruction(ir.Kind.Neg, d, inner, -1, 0))
   return d
+}
+
+// `?` names the enum, returns its failure variant, or takes the success payload.
+fn propagate(l: mut Lower, tree: view List<ast.AstNode>, operand: Int) -> Int {
+  let source_ty = type_of(l, operand)
+  if owns(l, source_ty) && is_stored(l, tree, operand) { unsupported("an owned operand of `?` without move") }
+  let return_ty = String.from(l.signatures.at(l.function_index).result)
+  let source = type_terms.arguments(source_ty)
+  let returned = type_terms.arguments(return_ty)
+  let is_result = type_terms.base(source_ty) == "Result"
+  var converter = -1
+  if is_result && source.at(1) != returned.at(1) {
+    let name = "{type_terms.snake(returned.at(1))}_from_{type_terms.snake(source.at(1))}"
+    converter = named_target(l, name)
+    if converter < 0 { unsupported("conversion from {source.at(1)} to {returned.at(1)} in `?`") }
+  }
+  let mark = l.owned.len()
+  let value = keep_value(l, tree, operand)
+  var flag = -1
+  if owns(l, source_ty) { flag = track(l, -1, value, source_ty) }
+  let failure = block(l)
+  let success = block(l)
+  let end = block(l)
+  let tag_value = load(l, value, 0)
+  let bad = with_constant(l, "Eq", tag_value, 1)
+  terminate(l, ir.Term.Branch(bad, failure, success))
+
+  l.current = failure
+  let failure_mark = l.owned.len()
+  var error = -1
+  var error_flag = -1
+  if is_result {
+    error = take_payload(l, value, source.at(1))
+    if owns(l, source.at(1)) { error_flag = track(l, -1, error, source.at(1)) }
+    clear_flag(l, flag)
+  }
+  let returned_words = words(l, return_ty)
+  let fail_value = new_slot(l, returned_words)
+  let fail_tag = constant(l, 1)
+  store(l, fail_value, 0, fail_tag)
+  if is_result {
+    clear_flag(l, error_flag)
+    let ty = returned.at(1)
+    if converter >= 0 { error = convert_error(l, converter, error, source.at(1), ty) }
+    if is_scalar(ty) { store(l, fail_value, 8, error) } else {
+      let field = offset_by(l, fail_value, 8)
+      copy_words(l, field, error, words(l, ty))
+    }
+  }
+  copy_words(l, l.result, fail_value, returned_words)
+  drop_from(l, 0)
+  terminate(l, ir.Term.Return(-1))
+  l.current = block(l)
+  leave(l, failure_mark)
+  jump(l, end)
+
+  l.current = success
+  jump(l, end)
+  l.current = end
+  let payload_ty = source.at(0)
+  let payload = take_payload(l, value, payload_ty)
+  var payload_flag = -1
+  if owns(l, payload_ty) { payload_flag = track(l, -1, payload, payload_ty) }
+  clear_flag(l, flag)
+  clear_flag(l, payload_flag)
+  leave(l, mark)
+  return payload
+}
+
+fn convert_error(l: mut Lower, target: Int, value: Int, source: view String, result: view String) -> Int {
+  var argument = value
+  if !is_scalar(source) { argument = copy_temporary(l, argument, source) }
+  var i = instruction(ir.Kind.Call, -1, -1, -1, target)
+  var returned = -1
+  if is_scalar(result) {
+    returned = register(l)
+    i.d = returned
+  } else {
+    returned = new_slot(l, words(l, result))
+    i.args.push(returned)
+  }
+  i.args.push(argument)
+  emit(l, move i)
+  return returned
+}
+
+fn take_payload(l: mut Lower, value: Int, ty: view String) -> Int {
+  if !is_scalar(ty) {
+    let payload = offset_by(l, value, 8)
+    return copy_temporary(l, payload, ty)
+  }
+  let payload = load(l, value, 8)
+  let held = register(l)
+  copy(l, held, payload)
+  return held
+}
+
+fn can_propagate(tree: view List<ast.AstNode>, node: Int) -> Bool {
+  var at = node
+  while at < tree.at(node).end {
+    if tree.at(at).tag == "Closure" { at = tree.at(at).end; continue }
+    if tree.at(at).tag == "Un" && ast.name_at(tree, at, 0) == "?" { return true }
+    at = at + 1
+  }
+  return false
+}
+
+// An earlier untracked temporary would leak on the early-return path.
+fn check_early_return(l: view Lower, tree: view List<ast.AstNode>, node: Int, pending_owned: Bool) -> Bool {
+  if pending_owned && can_propagate(tree, node) { unsupported("an owned operand before `?`") }
+  return pending_owned || owns(l, expression_type(l, node))
 }
 
 fn operator(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
@@ -1093,10 +1210,19 @@ fn resolved_method(l: view Lower, owner: view String, name: view String, trait_n
   return named_target(l, label)
 }
 
+fn numeric_library_method(owner: view String, name: view String) -> String {
+  if (owner == "Int" || owner.starts_with("Int<")) && (name == "min" || name == "max") {
+    return "m__{name}_i64"
+  }
+  return String.new()
+}
+
 fn method_target(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let owner = method_owner(l, tree, node)
   let name = method_name(tree, node)
-  if owner == "String" && name == "split" { return named_target(l, "String__split") }
+  if owner == "String" && has_string_library_method(name) { return named_target(l, "String__{name}") }
+  let numeric = numeric_library_method(owner, name)
+  if numeric != "" { return named_target(l, numeric) }
   let k = find_method(l, owner, name, "")
   if k >= 0 && l.templates.at(k).method_params.len() > 0 {
     let instance = generic_method_instance(l, tree, node, owner, k)
@@ -1257,6 +1383,15 @@ fn callback_loans(l: view Lower, ty: view String) -> List<Bool> {
 
 fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, target: Int, callee: Int,
     lent: view List<Bool>, result: view String, consumes: Bool, library: Bool) -> Int {
+  var pending_owned = false
+  for k in 0..nodes.len() {
+    if !lent.at(k) { pending_owned = check_early_return(l, tree, nodes.at(k), pending_owned) }
+  }
+  if pending_owned {
+    for k in 0..nodes.len() {
+      if lent.at(k) && can_propagate(tree, nodes.at(k)) { unsupported("an owned argument before `?` in a borrowed place") }
+    }
+  }
   // temporaries lent to the call live in variables of its own, released right after it
   let mark = l.owned.len()
   var early = List<Int>.new()
@@ -1405,15 +1540,30 @@ fn prints_temporary(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> B
   return expression_type(l, argument) == "String" && !is_stored(l, tree, argument)
 }
 
+fn has_string_library_method(name: view String) -> Bool {
+  return name == "split" || name == "slice" || name == "is_boundary"
+}
+
 // Library functions are queued by the checker, before these bodies are lowered and before the runtime helpers.
 fn library_signature(name: view String) -> Signature {
   var lent = List<Bool>.new()
   var result = String.from("String")
-  if name == "String__split" {
+  if name == "String__split" || name == "String__slice" || name == "String__is_boundary" {
     lent.push(true)
-    lent.push(true)
+    lent.push(name == "String__split")
+    if name == "String__slice" { lent.push(false) }
+    if name == "String__split" { result = String.from("List<String>") }
+    if name == "String__is_boundary" { result = String.from("Bool") }
     return Signature {
-      name: String.from(name), result: String.from("List<String>"), lent: move lent,
+      name: String.from(name), result: move result, lent: move lent,
+      receiver: true, consumes_receiver: false, lib: true, sub: type_terms.empty(),
+    }
+  }
+  if name == "m__min_i64" || name == "m__max_i64" {
+    lent.push(false)
+    lent.push(false)
+    return Signature {
+      name: String.from(name), result: String.from("Int"), lent: move lent,
       receiver: true, consumes_receiver: false, lib: true, sub: type_terms.empty(),
     }
   }
@@ -1438,6 +1588,8 @@ fn library_function(l: mut Lower, index: Int) -> ir.Function {
   var parameters = 3
   if name == "std__print_owned" { parameters = 1 }
   if name.starts_with("Show__") { parameters = 2 }
+  if name == "String__slice" { parameters = 4 }
+  if name == "String__is_boundary" || name == "m__min_i64" || name == "m__max_i64" { parameters = 2 }
   l.registers = parameters
   l.current = block(l)
   if name == "std__print_owned" {
@@ -1450,6 +1602,14 @@ fn library_function(l: mut Lower, index: Int) -> ir.Function {
     terminate(l, ir.Term.Return(-1))
   } else if name == "String__split" {
     split_string(l)
+  } else if name == "String__slice" {
+    slice_string(l)
+  } else if name == "String__is_boundary" {
+    string_boundary(l)
+  } else if name == "m__min_i64" {
+    select_int(l, "Lt")
+  } else if name == "m__max_i64" {
+    select_int(l, "Gt")
   } else if name == "String__find_from" {
     find_from(l)
   } else if name.starts_with("Show__") {
@@ -1603,13 +1763,7 @@ fn split_string(l: mut Lower) {
   let empty = with_constant(l, "Eq", sep_len, 0)
   terminate(l, ir.Term.Branch(empty, bad, valid))
   l.current = bad
-  let message = text_hex(l, "537472696e672e73706c697420736570617261746f7220697320656d707479")
-  let bytes = offset_by(l, message, 8)
-  let length = load(l, message, 0)
-  emit(l, instruction(ir.Kind.Panic, -1, bytes, length, 0))
-  let unused = register(l)
-  terminate(l, ir.Term.Unreachable)
-  l.current = block(l)
+  library_panic(l, "537472696e672e73706c697420736570617261746f7220697320656d707479")
   jump(l, start)
   l.current = valid
   jump(l, start)
@@ -1638,6 +1792,129 @@ fn split_string(l: mut Lower) {
   split_piece(l, out, first, -1, true)
   emit(l, instruction(ir.Kind.Const, flag, -1, -1, 0))
   finish_string(l, out)
+}
+
+fn library_panic(l: mut Lower, hex: view String) {
+  let message = text_hex(l, hex)
+  let bytes = offset_by(l, message, 8)
+  let length = load(l, message, 0)
+  emit(l, instruction(ir.Kind.Panic, -1, bytes, length, 0))
+  let unused = register(l)
+  terminate(l, ir.Term.Unreachable)
+  l.current = block(l)
+}
+
+// Short-circuit the two range checks before testing the byte at an endpoint.
+fn check_slice_boundary(l: mut Lower, endpoint: Int, message: view String) {
+  let accepted = block(l)
+  let outside = block(l)
+  let next = block(l)
+  let limited = block(l)
+  let nonnegative = with_constant(l, "Ge", endpoint, 0)
+  terminate(l, ir.Term.Branch(nonnegative, limited, outside))
+  l.current = limited
+  let within = binary(l, "Le", endpoint, load_header(l, 1, 8))
+  terminate(l, ir.Term.Branch(within, accepted, outside))
+  l.current = accepted
+  let d = register(l)
+  var call = instruction(ir.Kind.Call, d, -1, -1, named_target(l, "String__is_boundary"))
+  call.args.push(1)
+  call.args.push(endpoint)
+  emit(l, move call)
+  let bad = block(l)
+  let valid = block(l)
+  let after_check = block(l)
+  terminate(l, ir.Term.Branch(d, valid, bad))
+  l.current = bad
+  library_panic(l, message)
+  jump(l, after_check)
+  l.current = valid
+  jump(l, after_check)
+  l.current = after_check
+  jump(l, next)
+  l.current = outside
+  jump(l, next)
+  l.current = next
+}
+
+fn slice_string(l: mut Lower) {
+  let reversed = binary(l, "Gt", 2, 3)
+  let bad = block(l)
+  let valid = block(l)
+  let next = block(l)
+  terminate(l, ir.Term.Branch(reversed, bad, valid))
+  l.current = bad
+  // String.slice start is after end
+  library_panic(l, "537472696e672e736c69636520737461727420697320616674657220656e64")
+  jump(l, next)
+  l.current = valid
+  jump(l, next)
+  l.current = next
+  // String.slice start/end is not a character boundary
+  check_slice_boundary(l, 2, "537472696e672e736c696365207374617274206973206e6f7420612063686172616374657220626f756e64617279")
+  check_slice_boundary(l, 3, "537472696e672e736c69636520656e64206973206e6f7420612063686172616374657220626f756e64617279")
+  let result = zero_slot(l, 3)
+  let flag = track(l, -1, result, "String")
+  push_slice(l, result, 1, 2, 3)
+  clear_flag(l, flag)
+  finish_string(l, result)
+}
+
+// Lower the two comparisons in either of is_boundary's early returns.
+fn boundary_endpoint(l: mut Lower, first: view String, second: view String, value: Int) {
+  let yes = block(l)
+  let no = block(l)
+  let join = block(l)
+  let rhs = block(l)
+  let c = with_constant(l, first, 1, 0)
+  terminate(l, ir.Term.Branch(c, yes, rhs))
+  l.current = rhs
+  let other = binary(l, second, 1, load_header(l, 0, 8))
+  terminate(l, ir.Term.Branch(other, yes, no))
+  l.current = yes
+  let result = constant(l, value)
+  terminate(l, ir.Term.Return(result))
+  l.current = block(l)
+  jump(l, join)
+  l.current = no
+  jump(l, join)
+  l.current = join
+}
+
+fn string_boundary(l: mut Lower) {
+  boundary_endpoint(l, "Eq", "Eq", 1)
+  boundary_endpoint(l, "Lt", "Gt", 0)
+  let byte = register_copy(l, string_byte(l, 0, 1))
+  let result = register(l)
+  let ascii = with_constant(l, "Lt", byte, 128)
+  copy(l, result, ascii)
+  let rhs = block(l)
+  let join = block(l)
+  terminate(l, ir.Term.Branch(result, join, rhs))
+  l.current = rhs
+  copy(l, result, with_constant(l, "Ge", byte, 192))
+  jump(l, join)
+  l.current = join
+  terminate(l, ir.Term.Return(result))
+  l.current = block(l)
+  terminate(l, ir.Term.Unreachable)
+}
+
+fn select_int(l: mut Lower, comparison: view String) {
+  let better = binary(l, comparison, 1, 0)
+  let right = block(l)
+  let left = block(l)
+  let end = block(l)
+  terminate(l, ir.Term.Branch(better, right, left))
+  l.current = right
+  terminate(l, ir.Term.Return(1))
+  l.current = block(l)
+  jump(l, end)
+  l.current = left
+  end_when(l, end)
+  terminate(l, ir.Term.Return(0))
+  l.current = block(l)
+  terminate(l, ir.Term.Unreachable)
 }
 
 fn register_copy(l: mut Lower, value: Int) -> Int {
@@ -1763,10 +2040,13 @@ fn literal(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let slot = new_slot(l, size)
   let fields = ast.child(tree, node, 2)
   var at = fields + 1
+  var pending_owned = false
   while at < tree.at(fields).end {
     let name = ast.name_at(tree, at, 0)
     let field = member(l, ty, name)
-    let v = expression(l, tree, ast.child(tree, at, 1))
+    let field_value = ast.child(tree, at, 1)
+    pending_owned = check_early_return(l, tree, field_value, pending_owned)
+    let v = expression(l, tree, field_value)
     if is_scalar(field.ty) { store(l, slot, field.offset, v) } else {
       let to = offset_by(l, slot, field.offset)
       let count = words(l, field.ty)
@@ -2111,6 +2391,9 @@ fn list_method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   if name == "set" || name == "swap" { wanted = 2 }
   let arguments = ast.child(tree, node, 2)
   if children(tree, arguments) != wanted { unsupported("the List method {name}") }
+  if (name == "push" || name == "set") && owns(l, held) && can_propagate(tree, receiver) {
+    unsupported("an owned List argument before `?` in its receiver")
+  }
   // by-value arguments first, left to right, then the list
   var given = List<Int>.new()
   var at = arguments + 1
@@ -2209,7 +2492,11 @@ fn give_up(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   let id = l.bound.identities.at(node)
   if id < 0 || l.flags.at(id) < 0 { unsupported("moving {ast.name_at(tree, node, 0)}") }
   let flag = l.flags.at(id)
-  emit(l, instruction(ir.Kind.Const, flag, -1, -1, 0))
+  clear_flag(l, flag)
+}
+
+fn clear_flag(l: mut Lower, flag: Int) {
+  if flag >= 0 { emit(l, instruction(ir.Kind.Const, flag, -1, -1, 0)) }
 }
 
 // `id` is -1 for a variable the program does not name
@@ -2888,6 +3175,9 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   } else if kind == "Assign" {
     let target = ast.child(tree, node, 0)
     let init = ast.child(tree, node, 1)
+    if owns(l, expression_type(l, init)) && can_propagate(tree, target) {
+      unsupported("an owned assignment before `?` in its target")
+    }
     if is_element(l, tree, target) {
       let receiver = ast.child(tree, target, 0)
       let sequence = expression_type(l, receiver)
@@ -3188,6 +3478,7 @@ fn function(l: mut Lower, tree: view List<ast.AstNode>, node: Int, index: Int) -
   l.registers = 0
   l.site = ir.Location { file: 0, line: 0, column: 0 }
   l.result = -1
+  l.function_index = index
   l.current_sub = type_terms.copy(l.signatures.at(index).sub)
   // Different instantiations reuse the same lexical binding IDs.
   for at in node..tree.at(node).end {
@@ -3891,7 +4182,9 @@ fn request_method(l: view Lower, owner: view String, name: view String, trait_na
 fn discover_method(l: view Lower, tree: view List<ast.AstNode>, node: Int, pending: mut List<Instance>, seen: mut List<String>) {
   let owner = method_owner(l, tree, node)
   let name = method_name(tree, node)
-  if owner == "String" && name == "split" { request_library("String__split", pending, seen) }
+  if owner == "String" && has_string_library_method(name) { request_library("String__{name}", pending, seen) }
+  let numeric = numeric_library_method(owner, name)
+  if numeric != "" { request_library(numeric, pending, seen) }
   let k = find_method(l, owner, name, "")
   if k >= 0 && l.templates.at(k).method_params.len() > 0 {
     let instance = generic_method_instance(l, tree, node, owner, k)
@@ -4026,6 +4319,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
       if found.name == "std__print_owned" { l.print_owned = l.signatures.len() }
       l.signatures.push(library_signature(found.name))
       if found.name == "String__split" { request_library("String__find_from", pending, seen) }
+      if found.name == "String__slice" { request_library("String__is_boundary", pending, seen) }
       if found.name.starts_with("std__fmt_") && found.name != "std__fmt_lit" {
         let ty = format_type(found.name)
         request_library("Show__{ty}__show", pending, seen)
@@ -4104,6 +4398,7 @@ fn main() {
     marked: List<Int>.new(),
     slots: List<Int>.new(),
     result: -1,
+    function_index: -1,
     current: 0,
     registers: 0,
     values: List<Int>.new(),
