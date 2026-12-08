@@ -240,11 +240,14 @@ Estado:
   `box_recursive.yx` agrega una cadena de 50 000 nodos con cadenas propias y un árbol sesgado de 50 000
   ramas. El ELF emitido coincide con Rust con 128 KiB de pila (200 013 asignaciones, 200 013 liberaciones,
   0 vivas). La cadena usa un registro para la próxima celda y el árbol usa una lista de celdas pendientes.
-  Quedan los ciclos entre tipos de caja distintos o con listas, y `Box<dyn Trait>`.
+  `box_cycles.yx` y `box_generic_cycle.yx` cubren los ciclos entre tipos de caja distintos, los ciclos
+  entre una caja y una lista, y `clear()` seguido de reutilización. El ELF de `box_cycles.yx` coincide
+  con Rust con 128 KiB de pila y libera las 250 005 asignaciones. Queda pendiente `Box<dyn Trait>`.
   La biblioteca que recibe el lowerer incluye ahora `Clone for List<T>` desde `src/prelude_list.yx`.
   `list_clone.yx` compara el IR de la copia de listas de escalares y de cadenas, y modifica ambas copias.
-  Los AST enlazados de `types.yx` y `codegen.yx` avanzan hasta
-  `lower: unsupported: the method eq of a temporary`.
+  `eq_temporaries.yx` cubre `String.eq` con temporales de ambos lados, incluidos el orden de evaluación
+  y la liberación de los argumentos. Los AST enlazados de `types.yx` y `codegen.yx` avanzan hasta
+  `` lower: unsupported: a `for` over anything but a range without `step` ``.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
   grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. La pasada completa de `native_matrix.sh` incluye los
   goldens de stdlib y concurrencia.
