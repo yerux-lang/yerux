@@ -2,6 +2,8 @@
 import std.env
 import std.fs
 import std.io
+import std.path
+import package_git as git
 import package_manifest
 import package_resolve as resolver
 
@@ -45,6 +47,15 @@ fn package_command(command: view String, update: Bool) -> Result<Int, String> {
 
 fn main() {
   let args = env.args()
+  if args.len() >= 3 && args.at(1) == "__graph" {
+    let locked = args.len() == 4 && args.at(3) == "--locked"
+    if args.len() != 3 && !locked { env.exit(2); return }
+    match project_graph(args.at(2), locked) {
+      Ok(status) => { env.exit(status) }
+      Err(error) => { io.eprintln(error); env.exit(1) }
+    }
+    return
+  }
   let update = args.len() == 3 && args.at(1) == "render-lock" && args.at(2) == "--update"
   let ordinary = args.len() == 2 && (args.at(1) == "render-lock" || args.at(1) == "check-lock" ||
     args.at(1) == "__selfhost-test-lock")
@@ -57,4 +68,63 @@ fn main() {
     Ok(status) => { env.exit(status) }
     Err(error) => { io.eprintln(error); env.exit(1) }
   }
+}
+
+// Report the package roots and direct dependency names for the driver.
+fn graph_row(out: mut String, package: view package_manifest.Manifest, root: view String) {
+  out.push_str("{package.name}\t{root}")
+  for dep in package.dependencies { out.push_str("\t{dep.name}") }
+  out.push_byte(10)
+}
+
+fn publish_lock(root: view String, lock: view String) -> Result<Int, String> {
+  var args = List<String>.new()
+  args.push(String.from("--"))
+  args.push(path.join(root, ".yerux-lock.XXXXXX"))
+  let created = git.call("mktemp", args)?
+  let temp = created.slice(0, created.len() - 1)
+  match fs.write(temp, lock) {
+    Err(error) => {
+      let removed = fs.remove_file(temp)
+      return Err("cannot write yerux.lock: {error.message}")
+    }
+    Ok(written) => {}
+  }
+  match fs.rename(temp, path.join(root, "yerux.lock")) {
+    Err(error) => {
+      let removed = fs.remove_file(temp)
+      return Err("cannot publish yerux.lock: {error.message}")
+    }
+    Ok(published) => { return Ok(0) }
+  }
+  return Err(String.from("cannot publish yerux.lock"))
+}
+
+// The caller holds the same project lock as the Rust resolver.
+fn project_graph(input: view String, locked: Bool) -> Result<Int, String> {
+  let root = resolver.canonical(input)?
+  let package = resolver.read(root)?
+  var old = String.new()
+  match fs.read_to_string(path.join(root, "yerux.lock")) {
+    Err(error) => { if locked || error.code != 2 { return Err("cannot read yerux.lock: {error.message}") } }
+    Ok(text) => { old = move text }
+  }
+  let selected = resolver.resolve(root, package, old, locked)?
+  let rendered = resolver.render(package, selected)
+  if !old.eq(rendered) {
+    if locked {
+      if package.dependencies.len() > 0 { return Err(String.from("stale yerux.lock; run yerux lock")) }
+      let valid = package_manifest.check_lock(package, old)?
+    } else {
+      let published = publish_lock(root, rendered)?
+    }
+  }
+  var rows = String.new()
+  graph_row(rows, package, root)
+  for entry in selected { graph_row(rows, entry.manifest, entry.directory) }
+  match io.write_stdout(rows) {
+    Err(error) => { return Err(String.from(error.message)) }
+    Ok(written) => { return Ok(0) }
+  }
+  return Err(String.from("cannot write package graph"))
 }
