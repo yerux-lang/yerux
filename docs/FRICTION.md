@@ -878,6 +878,13 @@ loop label, an array of nothing, a field moved out of a temporary, `with` withou
 mistyped closure were missing (`tests/e2457_*` to `tests/e2476_*`). A name imported twice, a module used as a value
 and an untyped `pub const` no longer print the resolver's internal codes, but they still carry no position, like the
 other errors of the resolver.
+A sixth batch: a name imported twice, a module used as a value, an untyped `pub const`, an unqualified name of an
+imported module and a missing module now carry their position and notes (the last one used to print only a line of the
+driver). Methods that do not exist on numbers and function values, struct literals of `Shared` and the other runtime
+types, misused `JoinHandle`s, `impl` blocks on `List` and `String`, a value branch without a value and other programs
+were accepted or came out as `codegen:` errors (`tests/e2477_*` to `tests/e2503_*`).
+Fourteen messages of the Rust checker still have no program here: several look unreachable from user code, and a
+recursive generic still ends in `codegen: too many function specializations`.
 
 ### 306. Open: the self-host types every `x.show()` as `String`
 
@@ -904,3 +911,10 @@ The resolver writes the `sources` line after `File([..])`, with tab-separated mo
 `lower.yx` registers these entries before lowering, with the entry source at index 0.
 `tests/selfhost_sources.sh` checks the resolver's table. `tests/lower_ir/source_order.yx` checks nested imports and
 a file with no emitted positions against Rust IR, including the file indices in location records.
+
+### 310. Fixed: cloning an array of owned values could crash the compiler
+
+`fn f(b: view [String; 100]) { let c = b.clone() }`, and the clone of an array whose element does not implement
+`Clone`, ended in `internal error: entered unreachable code` (`src/check.rs`) instead of the error that had just been
+reported: the failed rewrite left a literal behind and the checker went on into it. It stops there now
+(`tests/e2501_clonebig.yx`, `tests/e2502_clonenc.yx`).

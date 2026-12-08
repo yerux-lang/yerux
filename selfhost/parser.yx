@@ -479,6 +479,7 @@ fn after_name(p: mut Parser, name: view String) -> String {
     let member = ident(p)
     var values = empty_list()
     if sym(p, "(") { values = args(p) }
+    else if p.build && !p.failed && p.structs.contains(name) { expect(p, "(") }
     return "GenericMember({full_path},{generic},{member},{values})"
   }
   p.i = start
@@ -806,11 +807,13 @@ fn binary(p: mut Parser, minimum: Int) -> String {
 }
 
 fn parse_expr(p: mut Parser) -> String {
+  let first = p.i
   let value = binary(p, 1)
   if !same_line(p) || !eat_kw(p, "as") { return value }
   let ty = parse_type(p)
   var otherwise = missing()
   if eat_kw(p, "else") { otherwise = block(p) }
+  if otherwise != missing() { return spanned(p, node3("Cast", value, ty, otherwise), first) }
   return node3("Cast", value, ty, otherwise)
 }
 
@@ -1135,6 +1138,7 @@ fn loop_stmt(p: mut Parser, label: view String, is_parallel: Bool) -> String {
 fn if_expr(p: mut Parser) -> String {
   let at = p.i
   let line = p.tokens.at(p.i).line
+  let keyword = p.i
   p.i = p.i + 1
   let cond = parse_expr(p)
   let yes = value_block(p)
@@ -1151,7 +1155,7 @@ fn if_expr(p: mut Parser) -> String {
     let inner = if_stmt_in(p, true)
     no = "Block([{inner}])"
   } else { no = value_block(p) }
-  return node3("IfExpr", cond, yes, no)
+  return positioned(p, node3("IfExpr", cond, yes, no), keyword)
 }
 
 fn match_value(p: mut Parser) -> String {
@@ -1441,6 +1445,7 @@ fn item(p: mut Parser) -> String {
   if kw(p, "fn") {
     out = function(p, true, false, false)
   } else if eat_kw(p, "import") {
+    let keyword = p.i - 1
     if p.build && !is_name(p, 0) && fail(p, "expected a module name after `import`") {
       note(p, "example: `import math` or `import utils.strings`")
     }
@@ -1454,8 +1459,8 @@ fn item(p: mut Parser) -> String {
     } else {
       p.imports.push(String.from(p.tokens.at(last).value))
     }
+    out = spanned(p, node2("Import", module_path, alias), keyword)
     let semi = eat(p, ";")
-    out = node2("Import", module_path, alias)
   } else if p.build && eat_kw(p, "derive") {
     let keyword = p.i - 1
     var traits = String.from("[")
@@ -1478,11 +1483,12 @@ fn item(p: mut Parser) -> String {
     let abi = str_value(p)
     out = node2("Extern", abi, functions(p, false, false, true))
   } else if eat_kw(p, "const") {
+    let named = p.i
     let n = ident(p)
     var ty = missing()
     if eat(p, ":") { ty = parse_type(p) }
     expect(p, "=")
-    out = node3("Const", n, ty, parse_expr(p))
+    out = positioned(p, node3("Const", n, ty, parse_expr(p)), named)
     let semi = eat(p, ";")
   } else if eat_kw(p, "type") {
     let n = ident(p)

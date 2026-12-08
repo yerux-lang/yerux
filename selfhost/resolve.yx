@@ -12,6 +12,8 @@ struct ImportRoute { from: String, name: String, target: String, source: String 
 struct Alias { name: String, module_id: Int, label: String }
 struct FileContext { module_id: Int, aliases: List<Alias>, shadowed: List<String> }
 struct Resolver {
+  // `line:column:length` of the next error, when it is known
+  site: String,
   cache: String, root: String, modules: List<Module>, errors: Int,
   link: Bool, bootstrap: Bool, project: Bool, routes: List<ImportRoute>, output: String, emitted_tuples: List<String>,
 }
@@ -54,6 +56,40 @@ fn mangle(owner: view String, name: view String) -> String {
   return "{prefix}__{name}"
 }
 
+// the next error is drawn at the position the parser left on `node`
+fn locate(resolver: mut Resolver, tree: view List<ast.AstNode>, node: Int) {
+  resolver.site.clear()
+  var i = node + 1
+  while i < tree.at(node).end {
+    if tree.at(i).tag == "Pos" {
+      let line = String.from(tree.at(i + 1).tag)
+      var column = String.from(tree.at(i + 2).tag)
+      var length = String.from(tree.at(i + 3).tag)
+      // the position of `move name` covers the keyword; the error is about the name
+      var start = 0
+      var size = 0
+      if tree.at(node).tag == "Move" && column.parse_int(start) && length.parse_int(size) {
+        let name = ast.name_at(tree, node, 0)
+        column = "{start + size - name.len()}"
+        length = "{name.len()}"
+      }
+      resolver.site = "{line}:{column}:{length}"
+    }
+    i = tree.at(i).end
+  }
+}
+
+// An error of the entry file with a position goes to `yerux-self` as the rows it draws; the rest is written here.
+fn explain(resolver: view Resolver, module_id: Int, message: view String, notes: view List<String>) {
+  if module_id == 0 && resolver.site.len() > 0 {
+    print("Error:{encoded(String.from(message))}:{resolver.site}")
+    for note in notes { print("Note:{encoded(String.from(note))}") }
+  } else {
+    io.eprintln("error: {message}")
+    for note in notes { io.eprintln("  = {note}") }
+  }
+}
+
 fn issue(resolver: mut Resolver, module_id: Int, message: view String) {
   let module = resolver.modules.at(module_id)
   var owner = String.from(module.owner)
@@ -67,14 +103,17 @@ fn issue(resolver: mut Resolver, module_id: Int, message: view String) {
     } else if parts.len() == 4 && parts.at(0) == "private-item" {
       io.eprintln("error: '{parts.at(3)}' is private in module '{parts.at(2)}'")
     } else if parts.len() == 3 && parts.at(0) == "duplicate-alias" {
-      io.eprintln("error: the name '{parts.at(1)}' is imported twice")
-      io.eprintln("  = help: rename one of them: `import {parts.at(2)} as other_name`")
+      var notes = List<String>.new()
+      notes.push("help: rename one of them: `import {parts.at(2)} as other_name`")
+      explain(resolver, module_id, "the name '{parts.at(1)}' is imported twice", notes)
     } else if parts.len() == 2 && parts.at(0) == "module-value" {
-      io.eprintln("error: '{parts.at(1)}' is a module, not a value")
-      io.eprintln("  = help: use one of its items: `{parts.at(1)}.name`")
+      var notes = List<String>.new()
+      notes.push("help: use one of its items: `{parts.at(1)}.name`")
+      explain(resolver, module_id, "'{parts.at(1)}' is a module, not a value", notes)
     } else if message == "pub-const-untyped" {
-      io.eprintln("error: a `pub const` needs an explicit type: `pub const N: Int = ...`")
-      io.eprintln("  = the type of a public constant is part of the module's interface, so it is written out")
+      var notes = List<String>.new()
+      notes.push(String.from("the type of a public constant is part of the module's interface, so it is written out"))
+      explain(resolver, module_id, String.from("a `pub const` needs an explicit type: `pub const N: Int = ...`"), notes)
     } else if message == "late-import" {
       io.eprintln("error: `import` must come before every other declaration")
       io.eprintln("  = help: move all `import` lines to the top of the file")
@@ -94,6 +133,7 @@ fn issue(resolver: mut Resolver, module_id: Int, message: view String) {
       io.eprintln("  = help: move what they share into a third module that both of them import")
     } else { io.eprintln(row) }
   } else { print(row) }
+  resolver.site.clear()
   resolver.errors = resolver.errors + 1
 }
 
@@ -129,6 +169,7 @@ fn import_module(resolver: mut Resolver, ctx: mut FileContext, tree: view List<a
   } else { alias = ast.decoded_name(tree, rename) }
 
   if alias_module(ctx, alias) >= 0 {
+    locate(resolver, tree, decl)
     issue(resolver, ctx.module_id, "duplicate-alias:{alias}:{dep}")
     return
   }
@@ -220,7 +261,17 @@ fn resolve_name(resolver: mut Resolver, ctx: view FileContext, name: view String
     if index >= 0 && resolver.modules.at(a.module_id).symbols.at(index).public &&
         !resolver.modules.at(a.module_id).symbols.at(index).is_const &&
         resolver.modules.at(a.module_id).symbols.at(index).is_function == (use_kind == "function") {
-      issue(resolver, ctx.module_id, "unqualified:{name}:{use_kind}")
+      let from = String.from(resolver.modules.at(a.module_id).key)
+      // the error underlines the name, not the whole call
+      let parts = resolver.site.split(":")
+      if parts.len() == 3 { resolver.site = "{parts.at(0)}:{parts.at(1)}:{name.len()}" }
+      if resolver.link {
+        var notes = List<String>.new()
+        notes.push("help: it comes from module '{from}': write `{a.name}.{name}`")
+        explain(resolver, ctx.module_id, "'{name}' is not defined in this file", notes)
+        resolver.site.clear()
+        resolver.errors = resolver.errors + 1
+      } else { issue(resolver, ctx.module_id, "unqualified:{name}:{use_kind}") }
       return
     }
   }
@@ -263,10 +314,14 @@ fn visit(resolver: mut Resolver, ctx: mut FileContext, tree: view List<ast.AstNo
     let explicit = after_args < tree.at(index).end && tree.at(after_args).tag == "ExplicitTypes"
     // Rust's source-resolution snapshot omits explicit calls. Linking resolves them as ordinary calls.
     if resolver.link || !explicit {
+      locate(resolver, tree, index)
       resolve_name(resolver, ctx, ast.name_at(tree, index, 0), "function")
+      resolver.site.clear()
     }
   } else if tag == "Var" || tag == "Move" {
+    locate(resolver, tree, index)
     resolve_name(resolver, ctx, ast.name_at(tree, index, 0), "value")
+    resolver.site.clear()
   } else if tag == "Let" {
     // the initializer still sees the module: the name is hidden only after it
     late_shadow = ast.name_at(tree, index, 0)
@@ -346,11 +401,15 @@ fn module_items(resolver: mut Resolver, ctx: mut FileContext, tree: view List<as
     } else {
       if tag != "Fn" && tag != "Struct" && tag != "Enum" && tag != "Trait" && tag != "Alias" && tag != "Const" && tag != "Impl" { break }
       if tag == "Const" && tree.at(ast.child(tree, scanned, 0)).tag == "true" && tree.at(ast.child(tree, decl, 1)).tag == "_" {
+        locate(resolver, tree, decl)
         issue(resolver, ctx.module_id, String.from("pub-const-untyped"))
       }
       if tag == "Const" || tag == "Alias" {
         let declared = ast.name_at(tree, decl, 0)
-        if alias_module(ctx, declared) >= 0 { issue(resolver, ctx.module_id, "module-value:{declared}") }
+        if alias_module(ctx, declared) >= 0 {
+          locate(resolver, tree, decl)
+          issue(resolver, ctx.module_id, "module-value:{declared}")
+        }
       }
       collect_symbol(symbols, tree, scanned, decl)
     }
@@ -567,7 +626,7 @@ fn main() {
   }
   var resolver = Resolver {
     cache: move cache, root: path.parent(entry), modules: List<Module>.new(), errors: 0,
-    link: link, bootstrap: bootstrap, project: project, routes: move routes, output: String.new(), emitted_tuples: List<String>.new(),
+    link: link, bootstrap: bootstrap, project: project, routes: move routes, site: String.new(), output: String.new(), emitted_tuples: List<String>.new(),
   }
   let id = load_module(resolver, key, String.from("@"), input, "")
   if resolver.errors > 0 { env.exit(1) }
