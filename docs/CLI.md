@@ -73,6 +73,12 @@ yerux build FILE.yx [-o OUT] [--native] [--target linux|aarch64|windows] [--debu
 Without --native the C backend is used (the C compiler is $YERUX_CC, else the first of cc, gcc, clang that runs; without one the native backend is used). --native emits a static ELF/PE directly. --target aarch64 builds a Linux AArch64 ELF, --target windows a PE32+ .exe. --debug is a native build with DWARF and no optimization, --release the default. --native-debug-alloc reports allocations on stderr at exit. With no FILE and a yerux.toml in the directory the project is built (--locked: fail when yerux.lock is out of date).
 
 
+With `--selfhost` on Linux, `build`, `check` and `run` accept project
+directories, `yerux.toml`, and source files inside projects. They resolve
+path and Git dependencies and accept `--locked` to require the existing
+lock. Install the selfhost driver and its package companion together.
+[Selfhost project usage](SELFHOST.md#experimental-package-metadata-tool).
+
 ## `run`
 
 Compile and run a program (or the project in the current directory).

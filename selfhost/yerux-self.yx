@@ -11,6 +11,9 @@ struct Build {
   stages: String,
   root: String,
   project_src: String,
+  packages: List<ProjectPackage>,
+  routes: String,
+  imported: String,
   work: String,
   seen: List<String>,
   keep_c: Bool,
@@ -18,6 +21,21 @@ struct Build {
   stage: Bool,
   debug: Bool,
   optimize: Bool,
+}
+
+struct ProjectPackage {
+  name: String,
+  root: String,
+  dependencies: List<String>,
+}
+
+struct ImportFile { source: String, key: String, owner: Int }
+
+fn project_key(package: view ProjectPackage, source: view String) -> String {
+  var start = package.root.len()
+  if source.byte(start) == 47 { start = start + 1 }
+  let rest = source.slice(start, source.len())
+  return "package-cache/{package.name}/{rest}"
 }
 
 fn report(step: view String, message: view String) {
@@ -36,6 +54,16 @@ fn invoke(program: view String, args: view List<String>, step: view String) -> O
       return None
     }
   }
+}
+
+fn working_directory() -> Option<String> {
+  var args = List<String>.new()
+  args.push(String.from("-P"))
+  match invoke("pwd", args, "locating working directory") {
+    None => { return None }
+    Some(output) => { return Some(output.slice(0, output.len() - 1)) }
+  }
+  return None
 }
 
 // Lexer and parser rejections arrive as `Error:message:line:col:length` (hex message) and `Note:` rows on
@@ -367,9 +395,10 @@ fn derived_source(build: view Build, source: view String, key: view String) -> S
 }
 
 // `shown`: the file named by diagnostics (the user's file when `original` is a generated copy with the preludes)
-fn cache_source(build: mut Build, original: view String, key: view String, shown: view String) -> Bool {
-  if build.seen.contains(key) { return true }
-  build.seen.push(String.from(key))
+fn cache_source(build: mut Build, original: view String, key: view String, shown: view String,
+    owner: Int, scan: Bool) -> Bool {
+  if scan && build.seen.contains(key) { return true }
+  if scan { build.seen.push(String.from(key)) }
   var source = String.from(original)
   let derived = derived_source(build, original, key)
   if derived.len() > 0 { source = String.from(derived) }
@@ -400,6 +429,7 @@ fn cache_source(build: mut Build, original: view String, key: view String, shown
         Some(ok) => { if !write(cache_path, contents) { return false } }
       }
 
+      if !scan { return true }
       let parsed = ast.decode(move contents)
       let items = ast.child(parsed.nodes, 0, 0)
       var at = items + 1
@@ -407,7 +437,7 @@ fn cache_source(build: mut Build, original: view String, key: view String, shown
         let declaration = ast.child(parsed.nodes, at, 2)
         if parsed.nodes.at(declaration).tag == "Import" {
           let module = ast.name_at(parsed.nodes, declaration, 0)
-          if !cache_import(build, module) { return false }
+          if !cache_import(build, module, key, shown, owner) { return false }
         }
         at = parsed.nodes.at(at).end
       }
@@ -431,15 +461,61 @@ fn local_import(build: view Build, file: view String) -> String {
   return source
 }
 
-fn cache_import(build: mut Build, name: view String) -> Bool {
+fn package_index(packages: view List<ProjectPackage>, name: view String) -> Int {
+  for i in 0..packages.len() {
+    if packages.at(i).name == name { return i }
+  }
+  return -1
+}
+
+fn locate_import(build: view Build, name: view String, shown: view String, owner: Int) -> ImportFile {
   let file = module_path(name)
   if name.starts_with("std.") {
     let source = path.join(build.runtime, file)
-    if fs.is_file(source) { return cache_source(build, source, "src/{file}", source) }
+    if fs.is_file(source) {
+      return ImportFile { source: move source, key: "src/{file}", owner: -1 }
+    }
   }
-  let source = local_import(build, file)
-  if fs.is_file(source) { return cache_source(build, source, file, source) }
-  report("resolving {name}", "source file not found: {source}")
+  if owner < 0 {
+    return ImportFile { source: local_import(build, file), key: String.from(file), owner: -1 }
+  }
+  let current = build.packages.at(owner)
+  let parts = name.split(".")
+  let first = parts.at(0)
+  var destination = owner
+  if current.dependencies.contains(first) { destination = package_index(build.packages, first) }
+  if destination < 0 { return ImportFile { source: String.new(), key: String.new(), owner: -1 } }
+  let package = build.packages.at(destination)
+  let src = path.join(package.root, "src")
+  var source = path.join(src, file)
+  if destination != owner {
+    if parts.len() == 1 {
+      if !fs.is_file(source) { source = path.join(src, "lib.yx") }
+    } else {
+      source = path.join(src, "{file.slice(first.len() + 1, file.len())}")
+    }
+  } else if owner == 0 && !shown.starts_with("{src}/") {
+    let local = path.join(build.root, file)
+    if fs.is_file(local) { source = String.from(local) }
+  }
+  let key = project_key(package, source)
+  return ImportFile { source: move source, key: move key, owner: destination }
+}
+
+fn cache_import(build: mut Build, name: view String, from: view String, shown: view String,
+    owner: Int) -> Bool {
+  let found = locate_import(build, name, shown, owner)
+  if fs.is_file(found.source) {
+    if build.packages.len() > 0 {
+      build.routes.push_str("{from}\t{name}\t{found.key}\t{found.source}\n")
+      if !build.seen.contains(found.key) {
+        build.imported.push_str(read_text(found.source))
+        build.imported.push_byte(10)
+      }
+    }
+    return cache_source(build, found.source, found.key, found.source, found.owner, true)
+  }
+  report("resolving {name}", "source file not found: {found.source}")
   return false
 }
 
@@ -533,7 +609,9 @@ fn imported_text(build: view Build, text: view String, depth: Int) -> String {
 
 fn with_prelude(build: view Build, source: view String) -> String {
   let text = read_text(source)
-  let scan = "{text}\n{imported_text(build, text, 0)}"
+  var imports = String.from(build.imported)
+  if build.packages.len() == 0 { imports = imported_text(build, text, 0) }
+  let scan = "{text}\n{imports}"
   var head = String.new()
   if uses_word(scan, "Atomic") {
     head.push_str(read_text(path.join(build.runtime, "prelude_atomic.yx")))
@@ -609,13 +687,22 @@ fn emit_c(build: view Build, body: view String, output: view String) -> Bool {
 }
 
 fn cache_entry(build: mut Build, source: view String, entry: view String) -> Bool {
+  let project = build.packages.len() > 0
+  var owner = -1
+  if project {
+    owner = 0
+    if !cache_source(build, source, entry, source, owner, true) { return false }
+    if !write(path.join(build.work, ".package-routes"), build.routes) { return false }
+  }
   let combined = with_prelude(build, source)
-  if combined.len() > 0 { return cache_source(build, combined, entry, source) }
-  return cache_source(build, source, entry, source)
+  if combined.len() > 0 { return cache_source(build, combined, entry, source, owner, !project) }
+  if project { return true }
+  return cache_source(build, source, entry, source, owner, true)
 }
 
 fn compile(build: mut Build, source: view String, output: view String, mode: view String) -> Bool {
-  let entry = path.file_name(source)
+  var entry = path.file_name(source)
+  if build.packages.len() > 0 { entry = project_key(build.packages.at(0), source) }
   if !cache_entry(build, source, entry) { return false }
   return compile_cached(build, source, entry, output, mode)
 }
@@ -625,7 +712,8 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
   let resolver = path.join(build.stages, "resolve")
   let linked_path = path.join(build.work, "linked.ast")
   var args = List<String>.new()
-  args.push(String.from("--link"))
+  if build.packages.len() > 0 { args.push(String.from("--project-link")) }
+  else { args.push(String.from("--link")) }
   args.push(String.from(build.work))
   args.push(String.from(entry))
   match invoke(resolver, args, "resolving {source}") {
@@ -716,51 +804,54 @@ fn move_output(file: view String, output: view String) -> Bool {
   }
 }
 
-fn valid_name(name: view String) -> Bool {
-  if name.len() == 0 { return false }
-  for i in 0..name.len() {
-    let c = name.byte(i)
-    if !(c >= 48 && c <= 57) && !(c >= 65 && c <= 90) && !(c >= 97 && c <= 122) &&
-        c != 45 && c != 95 { return false }
+fn project_root(input: view String) -> String {
+  var directory = path.parent(input)
+  while directory.len() > 0 {
+    if fs.is_file(path.join(directory, "yerux.toml")) { return directory }
+    let parent = path.parent(directory)
+    if parent == directory { break }
+    directory = String.from(parent)
   }
-  return true
+  return String.new()
 }
 
-fn package_name(manifest: view String) -> Option<String> {
-  match fs.read_to_string(manifest) {
-    Err(error) => { report(manifest, error.message); return None }
-    Ok(contents) => {
-      var section = String.new()
-      var name = String.new()
-      for raw in contents.split("\n") {
-        let row = raw.trim()
-        if row.len() == 0 || row.starts_with("#") { continue }
-        if row.starts_with("[") {
-          section = String.from(row)
-        } else if section == "[dependencies]" {
-          report(manifest, "package dependencies are unsupported")
-          return None
-        } else if section == "[package]" {
-          let sep = row.find("=")
-          if sep < 0 { continue }
-          let key = row.slice(0, sep).trim()
-          if key == "name" {
-            let value = row.slice(sep + 1, row.len()).trim()
-            if value.len() >= 2 && value.starts_with("\"") && value.ends_with("\"") {
-              name = value.slice(1, value.len() - 1)
-            }
-          }
-        }
+fn package_graph(stages: view String, root: view String, locked: Bool) -> List<ProjectPackage> {
+  var packages = List<ProjectPackage>.new()
+  let tool = path.join(stages, "package_tool")
+  if !fs.is_file(tool) { report(root, "install package_tool next to yerux-self"); return packages }
+  let state = path.join(root, ".yerux")
+  var args = List<String>.new()
+  args.push(String.from("-p"))
+  args.push(String.from("--"))
+  args.push(String.from(state))
+  match invoke("mkdir", args, "creating package state directory") {
+    None => { return packages }
+    Some(ok) => {}
+  }
+  args.clear()
+  args.push(String.from("-x"))
+  args.push(path.join(state, "resolve.lock"))
+  args.push(String.from(tool))
+  args.push(String.from("__graph"))
+  args.push(String.from(root))
+  if locked { args.push(String.from("--locked")) }
+  match invoke("flock", args, "resolving project {root}") {
+    None => { return packages }
+    Some(graph) => {
+      for line in graph.split("\n") {
+        if line.len() == 0 { continue }
+        let row = line.split("\t")
+        if row.len() < 2 { report(root, "invalid package graph row"); return List<ProjectPackage>.new() }
+        var deps = List<String>.new()
+        for i in 2..row.len() { deps.push(String.from(row.at(i))) }
+        packages.push(ProjectPackage { name: String.from(row.at(0)), root: String.from(row.at(1)),
+          dependencies: move deps })
       }
-      if valid_name(name) { return Some(move name) }
-      report(manifest, "expected a quoted package name with ASCII letters, digits, '-' or '_'")
-      return None
     }
   }
+  return packages
 }
 
-// Use the parser's item boundaries, so comments, strings and nested bodies cannot
-// be mistaken for tests. Keep each selected body verbatim, including its positions.
 fn test_program(parsed: view ast.AstReader, selected: Int) -> String {
   let items = ast.child(parsed.nodes, 0, 0)
   var out = String.from("File([")
@@ -927,10 +1018,9 @@ fn run_tests(cli: view List<String>) -> Int {
       None => { return 1 }
       Some(ok) => {}
     }
-    if !fs.is_dir("tests") { report("tests/", "test directory not found"); return 1 }
-    match env.current_dir() {
-      Err(error) => { report("locating project", error.message); return 1 }
-      Ok(root) => {
+    match working_directory() {
+      None => { return 1 }
+      Some(root) => {
         if !test_files(path.join(root, "tests"), files, true) { return 1 }
         project_src = path.join(root, "src")
       }
@@ -974,6 +1064,7 @@ fn run_tests(cli: view List<String>) -> Int {
       Some(created) => {
         var build = Build {
           runtime: String.from(runtime), stages: String.from(stages), root: path.parent(source), project_src: String.from(project_src),
+          packages: List<ProjectPackage>.new(), routes: String.new(), imported: String.new(),
           work: created.slice(0, created.len() - 1), seen: List<String>.new(),
           keep_c: false, stage: false, debug: false, optimize: optimize,
         }
@@ -1001,7 +1092,7 @@ fn run_tests(cli: view List<String>) -> Int {
 }
 
 fn usage() {
-  print("usage: yerux-self [build|check|c] [FILE.yx|PROJECT_DIR|yerux.toml] [-o OUTPUT] [--debug|--release] [--no-opt] [--runtime DIRECTORY] [--emit-ast] [--keep-c] | --stage2 [--sources DIR] [-o DIR]")
+  print("usage: yerux-self [build|check|c] [FILE.yx|PROJECT_DIR|yerux.toml] [-o OUTPUT] [--debug|--release] [--no-opt] [--runtime DIRECTORY] [--locked] [--emit-ast] [--keep-c] | --stage2 [--sources DIR] [-o DIR]")
   test_usage()
 }
 
@@ -1011,7 +1102,7 @@ fn usage() {
 fn build_stage2(stages: view String, runtime: view String, sources: view String, output: view String) {
   var out = String.from(output)
   if out.len() == 0 { out = String.from("target/stage2") }
-  let names = String.from("lexer,parser,resolve,types,codegen,fmt,yerux-self").split(",")
+  let names = String.from("lexer,parser,resolve,types,codegen,fmt,yerux-self,package_tool").split(",")
   var args = List<String>.new()
   args.push(String.from("-p"))
   args.push(String.from("--"))
@@ -1059,6 +1150,7 @@ fn main() {
   var debug = false
   var release = false
   var no_opt = false
+  var locked = false
   var stage2 = false
   var stage = false
   var sources = String.new()
@@ -1075,6 +1167,7 @@ fn main() {
     else if arg == "--debug" { debug = true }
     else if arg == "--release" { release = true }
     else if arg == "--no-opt" { no_opt = true }
+    else if arg == "--locked" { locked = true }
     else if arg == "--stage2" { stage2 = true }
     else if arg == "--stage" { stage = true }
     else if arg == "-o" || arg == "--runtime" || arg == "--sources" {
@@ -1092,7 +1185,7 @@ fn main() {
   }
   if (debug && release) || (mode == "check" && output.len() > 0) ||
       (keep_c && mode != "build") || (!stage2 && sources.len() > 0) ||
-      (stage2 && (input.len() > 0 || mode != "build" || keep_c || debug || release || no_opt)) {
+      (stage2 && (input.len() > 0 || mode != "build" || keep_c || debug || release || no_opt || locked)) {
     usage()
     env.exit(2)
     return
@@ -1117,36 +1210,72 @@ fn main() {
   }
 
   var args = List<String>.new()
-  if !input.ends_with(".yx") {
-    if input.len() == 0 { input = String.from(".") }
-    var manifest = path.join(input, "yerux.toml")
-    let base = path.file_name(input)
-    if base == "yerux.toml" {
-      manifest = String.from(input)
-      input = path.parent(input)
-    }
-    match package_name(manifest) {
+  let entry_file = input.ends_with(".yx")
+  var project = String.new()
+  var packages = List<ProjectPackage>.new()
+  var absolute = String.from(input)
+  if !path.is_absolute(input) {
+    match working_directory() {
       None => { env.exit(1); return }
-      Some(name) => {
-        if output.len() == 0 && (mode == "build" || mode == "ast") {
-          let target = path.join(input, "target")
-          args.push(String.from("-p"))
-          args.push(String.from("--"))
-          args.push(String.from(target))
-          match invoke("mkdir", args, "creating project target directory") {
-            None => { env.exit(1); return }
-            Some(ok) => {
-              output = path.join(target, name)
-              if mode == "ast" { output.push_str(".ast") }
+      Some(cwd) => { absolute = path.join(cwd, input) }
+    }
+  }
+  absolute = path.normalize(absolute)
+  if entry_file {
+    if !stage { project = project_root(absolute) }
+  }
+  else if path.file_name(absolute) == "yerux.toml" { project = path.parent(absolute) }
+  else { project = String.from(absolute) }
+  if project.len() == 0 && locked {
+    report("--locked", "a Yerux project is required")
+    env.exit(2)
+    return
+  }
+  if project.len() > 0 {
+    if !fs.is_file(path.join(project, "yerux.toml")) {
+      report(project, "yerux.toml not found")
+      env.exit(1)
+      return
+    }
+    packages = package_graph(stages, project, locked)
+    if packages.len() == 0 { env.exit(1); return }
+  }
+  if !entry_file {
+    let package = packages.at(0)
+    if output.len() == 0 && (mode == "build" || mode == "ast") {
+      let target = path.join(package.root, "target")
+      args.push(String.from("-p"))
+      args.push(String.from("--"))
+      args.push(String.from(target))
+      match invoke("mkdir", args, "creating project target directory") {
+        None => { env.exit(1); return }
+        Some(ok) => {}
+      }
+      output = path.join(target, package.name)
+      if mode == "ast" { output.push_str(".ast") }
+    }
+    input = path.join(package.root, "src/main.yx")
+  } else {
+    if output.len() == 0 {
+      if mode == "ast" { output = path.with_extension(input, "ast") }
+      if mode == "build" { output = path.with_extension(input, "") }
+    }
+    if project.len() > 0 {
+      let relative = path.relative(project, absolute)
+      match relative {
+        Err(error) => { report(input, error); env.exit(1); return }
+        Ok(file) => {
+          for i in 0..file.len() {
+            if file.byte(i) < 32 || file.byte(i) == 127 {
+              report(input, "unsupported control character in project source path")
+              env.exit(1)
+              return
             }
           }
+          input = path.join(packages.at(0).root, file)
         }
       }
     }
-    input = path.join(input, "src/main.yx")
-  } else if output.len() == 0 {
-    if mode == "ast" { output = path.with_extension(input, "ast") }
-    if mode == "build" { output = path.with_extension(input, "") }
   }
 
   args.clear()
@@ -1160,6 +1289,7 @@ fn main() {
     Some(created) => {
       var build = Build {
         runtime: move runtime, stages: move stages, root: path.parent(input), project_src: String.new(),
+        packages: move packages, routes: String.new(), imported: String.new(),
         work: created.slice(0, created.len() - 1), seen: List<String>.new(),
         keep_c: keep_c, stage: stage, debug: debug, optimize: !(debug || no_opt),
       }

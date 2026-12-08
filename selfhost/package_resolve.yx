@@ -16,6 +16,7 @@ derive Clone for Request
 pub struct Selected {
   manifest: manifest.Manifest,
   pin: git.Pin,
+  directory: String,
 }
 
 derive Clone for Selected
@@ -34,7 +35,7 @@ pub fn read(root: view String) -> Result<manifest.Manifest, String> {
   return Err("cannot read {file}")
 }
 
-fn canonical(source: view String) -> Result<String, String> {
+pub fn canonical(source: view String) -> Result<String, String> {
   var args = List<String>.new()
   args.push(String.from("-e"))
   args.push(String.from("--"))
@@ -139,7 +140,7 @@ fn accepts_manifest(edge: view manifest.Dependency, pin: view git.Pin, chosen: v
 
 fn add(ctx: view Context, request: view Request, pin: view git.Pin,
     selected: mut List<Selected>, queue: mut List<Request>) -> Result<Int, String> {
-  var directory = path.join(ctx.root, pin.source)
+  var directory = path.normalize(path.join(ctx.root, pin.source))
   var checkout = String.from(request.checkout)
   if !pin.kind.eq("path") {
     let fetched = git.checkout(ctx.root, pin)?
@@ -152,7 +153,7 @@ fn add(ctx: view Context, request: view Request, pin: view git.Pin,
     return Err("{request.edge.name} {chosen.version} does not satisfy {request.edge.requirement} at {pin.tag}")
   }
   pending(queue, directory, chosen, request.chain, checkout)
-  selected.push(Selected { manifest: move chosen, pin: pin.clone() })
+  selected.push(Selected { manifest: move chosen, pin: pin.clone(), directory: move directory })
   return Ok(0)
 }
 
