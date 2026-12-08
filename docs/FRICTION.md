@@ -748,11 +748,12 @@ The modules had no dedicated test files. Added: `tests/std_hex.yx`, `tests/std_f
 tests added: `tests/std_fmt_panic_base.yx`, `tests/std_fmt_panic_fixed.yx`,
 `tests/std_math_panic_clamp.yx`, `tests/std_math_panic_isqrt.yx`, `tests/std_rand_panic_range.yx`.
 
-### 291. Open: self-host drops the location of a panic raised inside a `std` module
+### 291. Fixed: self-host dropped the location of a panic raised inside an imported module
 
-Rust prints `at <std>/math.yx:117:5` after the message; self-host prints only the message, and where it does print a
-position it uses the user's file name with the module's line. `tests/selfhost_codegen.sh` reports the five
-`std_*_panic_*` tests as execution mismatches.
+Self-host had one file name for the whole program: a panic in `std` printed no `at` line (or the user's file with
+the module's line). The resolver now marks the positions of imported modules and the location table names each file
+like the Rust compiler (`<std>/math.yx`, or the path beside the entry). Test: `tests/mod_panic`. Left over: inside a
+`yerux.toml` project Rust prints the absolute module path, self-host the path beside the entry.
 
 ### 292. Fixed: `tests/http_server_fuzz.yx` panicked when built by self-host
 

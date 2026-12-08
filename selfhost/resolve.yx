@@ -453,6 +453,11 @@ fn linked_node(resolver: mut Resolver, ctx: view FileContext, tree: view List<as
     linked_node(resolver, ctx, tree, bindings, at, false)
     at = tree.at(at).end
   }
+  // a panic inside an imported module names that module's file: codegen reads the module from its positions
+  if tag == "Pos" && resolver.modules.at(ctx.module_id).owner != "@" {
+    resolver.output.push_str(",")
+    resolver.output.push_str(encoded(resolver.modules.at(ctx.module_id).owner))
+  }
   if tag == "[" { resolver.output.push_str("]") }
   else { resolver.output.push_str(")") }
 }

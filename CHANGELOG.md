@@ -4,10 +4,11 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Self-host: a panic inside an imported module (`std` included) names its file and line like the Rust compiler.
 - Self-host: programs that import `std.json` no longer run out of memory, `split` / `push_slice` no longer panic on
   a cut multi-byte character, and `check` is much faster (`selfhost/codegen.yx`: 198 s to 7 s). Frictions 292-294.
 - Self-host compiles `import std.http.server`, the closure combinators of `Option` / `Result` and the `Ptr<T>`
-  methods and `from_addr` (friction 291 lists what is still different).
+  methods and `from_addr`.
 - Self-host accepts `i64`, `u8`, `f32`.. in every type position again and rejects `Float64` like the Rust compiler.
   `tests/selfhost_parity.sh` fails when either checker drifts further apart than `tests/selfhost_parity.known` lists.
 - Fixed: a temporary made for `==` or for a `view String` parameter in a `while`, `&&`/`||` or `else if`
