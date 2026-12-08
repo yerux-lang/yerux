@@ -1002,7 +1002,7 @@ fn append_show(gen: mut Generator, tree: view List<ast.AstNode>, dst: view Value
   let method = match_method(gen, tree, value.ty, String.from("show"), true)
   if method >= 0 {
     let sub = call_substitution(gen, tree, method, value.ty)
-    let instance = schedule(gen, method, value.ty, move sub)
+    let instance = schedule(gen, tree, method, value.ty, move sub)
     var arg = String.from(value.code)
     if drop_fn(gen, tree, value.ty).len() != 0 { arg = "&({arg})" }
     let shown = temp(gen, tree, String.from("String"), "F{instance}({arg})")
@@ -1184,7 +1184,7 @@ fn propagate_result(gen: mut Generator, tree: view List<ast.AstNode>, operand: v
       let name = "{type_terms.snake(wanted.at(1))}_from_{type_terms.snake(error.ty)}"
       let fun = find_named(tree, gen.functions, name)
       if fun >= 0 {
-        let instance = schedule(gen, fun, String.new(), type_terms.empty())
+        let instance = schedule(gen, tree, fun, String.new(), type_terms.empty())
         converted = "F{instance}({transfer(gen, tree, error)})"
       } else if wanted.at(1) == "String" {
         let shown = temp(gen, tree, String.from("String"), "nx_str_new()")
@@ -1253,7 +1253,7 @@ fn indirect_call(gen: mut Generator, tree: view List<ast.AstNode>, callee: view 
 }
 
 fn function_value(gen: mut Generator, tree: view List<ast.AstNode>, fun: Int, ty: view String) -> Value {
-  let instance = schedule(gen, fun, String.new(), type_terms.empty())
+  let instance = schedule(gen, tree, fun, String.new(), type_terms.empty())
   if !gen.function_values.contains(instance) {
     var parts = type_terms.function_parts(ty)
     if parts.len() == 0 { unsupported("function value with signature {ty}") }
@@ -1277,7 +1277,7 @@ fn function_value(gen: mut Generator, tree: view List<ast.AstNode>, fun: Int, ty
 
 fn closure(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, ty: view String) -> Value {
   let worker = tree.at(ast.child(tree, node, 3)).tag == "true"
-  let instance = schedule(gen, node, ty, type_terms.copy(gen.sub))
+  let instance = schedule(gen, tree, node, ty, type_terms.copy(gen.sub))
   var entry = "F{instance}"
   if worker { entry = "P{instance}" }
   let captures = locals.environment_captures(gen.locals, tree, node)
@@ -1609,13 +1609,18 @@ fn bootstrap_call(gen: mut Generator, tree: view List<ast.AstNode>, name: view S
   return Value { ty: String.new(), code: String.new() }
 }
 
-fn schedule(gen: mut Generator, node: Int, owner: view String, sub: type_terms.Substitution) -> Int {
+fn schedule(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, owner: view String, sub: type_terms.Substitution) -> Int {
   let params = sub.values.join(", ")
   let key = "{node}:{owner}:{params}"
   for i in 0..gen.instances.len() {
     if gen.instances.at(i).key == key { return i }
   }
-  if gen.instances.len() == 1024 { unsupported("too many function specializations") }
+  if gen.instances.len() == 1024 {
+    let name = ast.name_at(tree, node, 0)
+    io.eprintln("error: '{name}' is instantiated over and over with ever-larger types")
+    io.eprintln("  = help: a generic function that calls itself with a bigger type each time (e.g. List<T> inside List<T>) never ends")
+    env.exit(1)
+  }
   let id = gen.instances.len()
   gen.instances.push(Instance { node: node, owner: String.from(owner), sub: move sub, key: move key })
   return id
@@ -1679,7 +1684,7 @@ fn call_substitution(gen: view Generator, tree: view List<ast.AstNode>, fun: Int
 fn comparison_call(gen: mut Generator, tree: view List<ast.AstNode>, method: Int,
     left: view Value, right: view Value) -> String {
   let sub = call_substitution(gen, tree, method, left.ty)
-  let instance = schedule(gen, method, left.ty, move sub)
+  let instance = schedule(gen, tree, method, left.ty, move sub)
   if by_reference(gen, tree, left.ty, String.from("View")) {
     return "F{instance}(&({left.code}), &({right.code}))"
   }
@@ -1825,7 +1830,7 @@ fn emit_call(gen: mut Generator, tree: view List<ast.AstNode>, fun: Int, owner: 
       values.set(i, move arg)
     }
   }
-  let instance = schedule(gen, fun, owner, move sub)
+  let instance = schedule(gen, tree, fun, owner, move sub)
   let list = values.join(", ")
   return temp(gen, tree, ty, "F{instance}({list})")
 }
@@ -1874,7 +1879,7 @@ fn sort_comparator(gen: mut Generator, tree: view List<ast.AstNode>, elem: view 
   let method = trait_method(gen, tree, elem, String.from("Ordered"), String.from("cmp"))
   var comparison = String.new()
   if method >= 0 {
-    let instance = schedule(gen, method, elem, call_substitution(gen, tree, method, elem))
+    let instance = schedule(gen, tree, method, elem, call_substitution(gen, tree, method, elem))
     var param = String.from(c)
     if by_reference(gen, tree, elem, String.from("View")) {
       param = "{c} *"
@@ -2129,7 +2134,7 @@ fn clone_expand(gen: mut Generator, tree: view List<ast.AstNode>, source: view V
   if !trait_only { user_clone = match_method(gen, tree, ty, "clone", true) }
   if user_clone >= 0 {
     let sub = call_substitution(gen, tree, user_clone, ty)
-    let instance = schedule(gen, user_clone, ty, move sub)
+    let instance = schedule(gen, tree, user_clone, ty, move sub)
     var arg = String.from(source.code)
     if drop_fn(gen, tree, ty).len() != 0 { arg = "&({arg})" }
     return temp(gen, tree, ty, "F{instance}({arg})")
@@ -2228,7 +2233,7 @@ fn dyn_table(gen: mut Generator, tree: view List<ast.AstNode>, trait_name: view 
     }
     let implementation = trait_method(gen, tree, owner, trait_name, name)
     if implementation < 0 { unsupported("{owner} does not implement {trait_name}.{name}") }
-    let instance = schedule(gen, implementation, owner, call_substitution(gen, tree, implementation, owner))
+    let instance = schedule(gen, tree, implementation, owner, call_substitution(gen, tree, implementation, owner))
     let slot = slots.len()
     let values = values.join(", ")
     gen.wrappers.push_str("static {ret} D{id}_{slot}({signature}) {{ return F{instance}({values}); }}\n")
@@ -3129,7 +3134,7 @@ fn emit_iterator(gen: mut Generator, tree: view List<ast.AstNode>, id: Int,
   let result = declared_for(tree, ast.child(tree, method, 3), sub)
   let base = type_terms.base(result)
   if base != "Option" { unsupported("iterator next must return Option<T>") }
-  let next = schedule(gen, method, iterator.ty, move sub)
+  let next = schedule(gen, tree, method, iterator.ty, move sub)
   line(gen, String.from("for (;;) {{"))
   loop_start(gen, label)
   let option = temp(gen, tree, result, "F{next}(&({iterator.code}))")
@@ -3757,7 +3762,7 @@ fn emit_struct(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, ty: 
     gen.struct_layouts.at(id).owned = true
     var method = -1
     if destructor >= 0 {
-      method = schedule(gen, destructor, ty, call_substitution(gen, tree, destructor, ty))
+      method = schedule(gen, tree, destructor, ty, call_substitution(gen, tree, destructor, ty))
       global(gen, "static void F{method}(S{id} *value);")
     }
     global(gen, "static inline void sc_drop_S{id}(S{id} *value) {{")
@@ -4089,7 +4094,7 @@ fn generate(gen: mut Generator, tree: view List<ast.AstNode>) {
   global(gen, String.from("static inline NxFn sc_take_NxFn(NxFn *value) {{"))
   global(gen, String.from("  NxFn result = *value; *value = (NxFn){{0}}; return result;"))
   global(gen, String.from("}}"))
-  let start = schedule(gen, entry, String.new(), type_terms.empty())
+  let start = schedule(gen, tree, entry, String.new(), type_terms.empty())
   var instance = 0
   while instance < gen.instances.len() {
     emit_function(gen, tree, instance)
