@@ -236,9 +236,15 @@ Estado:
   con la normalización de `tests/lower_ir.sh` para rangos y nombres de auxiliares.
   `box.yx` verifica el layout y el lowering de `Box<T>` con `new`, `get`/`*b`, `take` y la
   destrucción de cajas anidadas que poseen memoria. El ELF emitido coincide con el de Rust en la salida
-  y en el recuento de memoria (6 asignaciones, 6 liberaciones, 0 vivas). Quedan pendientes la limpieza
-  iterativa de tipos recursivos y `Box<dyn Trait>`. Con el lowerer compilado por la etapa 1,
-  los AST enlazados de `types.yx` y `codegen.yx` avanzan hasta `lower: unsupported: the List method clone`.
+  y en el recuento de memoria (6 asignaciones, 6 liberaciones, 0 vivas).
+  `box_recursive.yx` agrega una cadena de 50 000 nodos con cadenas propias y un árbol sesgado de 50 000
+  ramas. El ELF emitido coincide con Rust con 128 KiB de pila (200 013 asignaciones, 200 013 liberaciones,
+  0 vivas). La cadena usa un registro para la próxima celda y el árbol usa una lista de celdas pendientes.
+  Quedan los ciclos entre tipos de caja distintos o con listas, y `Box<dyn Trait>`.
+  La biblioteca que recibe el lowerer incluye ahora `Clone for List<T>` desde `src/prelude_list.yx`.
+  `list_clone.yx` compara el IR de la copia de listas de escalares y de cadenas, y modifica ambas copias.
+  Los AST enlazados de `types.yx` y `codegen.yx` avanzan hasta
+  `lower: unsupported: the method eq of a temporary`.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
   grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. La pasada completa de `native_matrix.sh` incluye los
   goldens de stdlib y concurrencia.
