@@ -144,7 +144,11 @@ Estado:
   que reproduce byte a byte `yerux ir` (con y sin optimizador). Falta el lowering, que depende del front.
 - **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
   clase de cada argumento), `link`, `main`, ubicaciones, rangos declarados y la marca de biblioteca;
-  `selfhost/ir.yx` lo lee entero. No incluye la información de depuración (B9). El emisor x86-64 no está empezado.
+  `selfhost/ir.yx` lo lee entero. No incluye la información de depuración (B9).
+- **B2 empezado:** `selfhost/x64.yx` genera un ELF x86-64 estático desde ese volcado (registros en la pila, asignador
+  que solo crece). En un muestreo de 89 programas ejecutables pasa 85 sin ningún resultado erróneo; salta 4 por
+  usar hilos. Faltan hilos, `extern`, el mensaje de conversión a `Int<lo..hi>`, el aviso de desbordamiento de pila y una
+  asignación de registros real. La columna `yx` de `native_matrix.sh` lo compara con los otros backends.
 
 Dependencias con las otras áreas: B1 necesita H2 (rendimiento y memoria) y la entrega de tipos del front de
 `selfhost.md`; su hito H9 y el paso 2 de `bootstrap-y-release.md` (bootstrap nativo) esperan a B4 y B5. B10 se
