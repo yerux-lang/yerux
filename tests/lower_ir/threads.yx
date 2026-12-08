@@ -1,0 +1,117 @@
+// `scope` and `spawn`: handles, joins, a handle left to its destructor, and owned values that a panic must release
+struct Tag { name: String }
+
+impl Drop for Tag {
+    fn drop(mut self) { print("drop") }
+}
+
+fn run(n: Int) -> Int {
+    var total = 0
+    let words = List<String>.new()
+    let tag = Tag { name: String.from("t") }
+    scope {
+        let a = spawn move || n + 1
+        let b = spawn move || { print("worker") }
+        let c = spawn move || String.from("left")
+        match a.join() {
+            Ok(v) => { total = v }
+            Err(e) => { print("panic") }
+        }
+        match b.join() {
+            Ok(done) => { print("done") }
+            Err(e) => { print("panic") }
+        }
+    }
+    var text = String.from("a")
+    text = String.from("b")
+    let moved = move text
+    return total + words.len() + moved.len()
+}
+
+fn early(items: List<String>, stop: Bool) -> Int {
+    if stop { return 0 }
+    var count = 0
+    for i in 0..items.len() {
+        let one = String.from("x")
+        if i > 1 { break }
+        count = count + one.len()
+    }
+    scope {
+        let h = spawn move || {
+            if count > 0 { return }
+            print("none")
+        }
+    }
+    return count
+}
+
+fn count(items: List<String>) -> Int {
+    return items.len()
+}
+
+// a worker owns what it captured and may move it on, replace it or hand it to a worker of its own
+fn owned(name: String) {
+    let other = String.from("o")
+    var items = List<String>.new()
+    items.push(String.from("a"))
+    scope {
+        let h = spawn move || {
+            var kept = move name
+            kept.push_str("!")
+            return count(move items)
+        }
+        let k = spawn move || {
+            var mine = move other
+            mine = String.from("again")
+            scope {
+                let inner = spawn move || mine.len()
+                match inner.join() {
+                    Ok(v) => { print(v) }
+                    Err(e) => { print("panic") }
+                }
+            }
+        }
+        match h.join() {
+            Ok(v) => { print(v) }
+            Err(e) => { print("panic") }
+        }
+    }
+}
+
+struct Pair { left: String, right: String, size: Int }
+enum Both { Two(String, String), One(String) }
+
+fn join_two(a: String, b: String) -> String {
+    a.push_str(b)
+    return move a
+}
+
+fn measure(owned: String, held: view String) -> Int {
+    return owned.len() + held.len()
+}
+
+// a computed operand after an owned one: each gets a variable of its own in case a later one panics
+fn guarded(n: Int) {
+    let joined = join_two(String.from("a"), String.from("b"))
+    let pair = Pair { left: move joined, right: String.from("c"), size: n + 1 }
+    let both = Both.Two(String.from(pair.left), String.from(pair.right))
+    let plain = Pair { left: String.from("d"), right: String.new(), size: 0 }
+    print(measure(String.from("e"), pair.right))
+    var many = List<String>.new()
+    many.push(String.from("f"))
+    var i = 0
+    print(measure(String.from("g"), many.at(i)))
+    print(measure(String.from("h"), many.at(i + 0)))
+    print(pair.size)
+    match both {
+        Two(a, b) => { print("{a}{b} {pair.size}") }
+        One(a) => { print(a) }
+    }
+}
+
+fn main() {
+    guarded(1)
+    owned(String.from("n"))
+    print(run(1))
+    print(early(List<String>.new(), false))
+}

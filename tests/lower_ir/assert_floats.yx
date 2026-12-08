@@ -1,0 +1,20 @@
+// `assert` with simple and compound conditions, and the library's functions of a Float
+fn check(a: Int, x: Float) {
+    assert(a > 0)
+    assert(a > 0 && a < 10)
+    assert(a == 1 || a == 2)
+    assert(!(a > 5))
+    let ok = a > 0
+    assert(ok)
+    assert_eq(a, 1)
+    assert_eq(a + 1, 2)
+    assert_eq(ok, true)
+    assert(!x.is_nan())
+    if x.is_finite() && !x.is_inf() { print(x.floor_int() + x.ceil_int() + x.round_int()) }
+    print(x.floor().to_int() + x.ceil().to_int() + x.round().to_int() + x.abs().to_int())
+    print(x.min(1.0).to_int() + x.max(1.0).to_int())
+}
+
+fn main() {
+    check(1, 2.5)
+}

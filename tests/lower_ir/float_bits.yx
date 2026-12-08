@@ -1,0 +1,22 @@
+// `to_bits` of Float and Float32 (the bits are the value), and the position of an operator after a typed literal
+struct P { a: Float32 }
+
+fn limit(value: UInt64, next: UInt64) -> Bool {
+    return value > (18446744073709551615u64 - next) / 10u64
+}
+
+fn main() {
+    let f = 1.5.to_float32()
+    let x = 2.5
+    let a = f.to_bits().to_int()
+    let b = x.to_bits().truncate_int()
+    print(a + b % 1000)
+    let p = P { a: f }
+    var l = List<Float32>.new()
+    l.push(f)
+    print(p.a.to_bits().to_int())
+    print(l.at(0).to_bits().to_int())
+    print((f + f).to_bits().to_int())
+    print(1.25.to_float32().to_bits().to_int())
+    if limit(a.to_uint64(), 3u64) { print("big") }
+}

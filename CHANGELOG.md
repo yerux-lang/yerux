@@ -6,6 +6,15 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 - `yerux-self check` reports the same errors as `yerux check` in more programs: no repeated or cascading errors, and
   missing method, type argument count and non-exhaustive literal `match` errors (H6).
+- `selfhost/lower.yx` lowers `Shared`, `Locked`, `Mutex`, `Atomic`, channels, thread pools, tuple destructuring,
+  `match move`, methods on temporaries and the interpolation of every integer width.
+- `selfhost/lower.yx` lowers `assert`, scalar `assert_eq`, the library's `Float` functions, interpolation of types with
+  their own `show` and, in programs with workers, the guard on operands already evaluated.
+- `selfhost/lower.yx` lowers `scope` and `spawn move`: panic cleanup records, `JoinHandle`, `join` and the thread
+  operations give the same IR as Rust. Channels and locks are not covered yet.
+- `selfhost/lower.yx` lowers `to_bits` and itself: the linked `lower.yx` yields the same IR as Rust.
+- `selfhost/lower.yx` lowers `if` and `match` whose value is a `String`, a list or a struct; the linked
+  `yerux-self.yx` now yields the same IR as Rust.
 - `yerux-self check` gives the notes and help lines of `yerux check`: number conversions, `?`, borrows and moves,
   closures, loops, constants, arrays, bounds and missing methods (H6).
 - `yerux-self check` points and underlines errors where `yerux check` does: borrows and `?`, closures that assign a

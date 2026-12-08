@@ -279,10 +279,10 @@ Estado:
   | `package_manifest` | IR idéntico (236 funciones) |
   | `package_git`, `package_resolve` | `match move` |
   | `package_tool` | `Option.None` |
-  | `lower` | `Float32.to_bits()` |
-  | `prelude_spawn` | Instanciación genérica con `ThreadPanic`. Rust ya aporta `Show` para ese tipo y rechaza la implementación duplicada al importar este preámbulo directamente. |
+  | `lower` | IR idéntico (989 funciones); `float_bits.yx` |
+  | `prelude_spawn` | No es un módulo: se añade a los programas con `spawn`, que ya bajan (`threads.yx`) |
   | `x64`, `x64alloc` | `Array<Int, 11>.at()` |
-  | `yerux-self` | `match` que produce `List<String>` |
+  | `yerux-self` | IR idéntico (438 funciones); `if` y `match` con valor agregado (`value_aggregate.yx`) |
 
   Los cuatro módulos de paquetes superaron `Derive` con implementaciones explícitas de `Clone` y
   `Option<Int>.is_some()` al cargar los métodos de `src/prelude_opt.yx`. `option_predicates.yx`
@@ -293,6 +293,17 @@ Estado:
   superan `Array.len()` y se detienen al indexar un array.
   El inventario compara el IR de cada entrada enlazada. Queda pendiente compilar el controlador y las
   etapas con el backend nativo y comparar dos generaciones del ELF.
+- **B5, concurrencia en `lower`.** Idénticos a Rust: `scope` y `spawn move` (`threads.yx`), `Shared`, `Locked`,
+  `Mutex` y `Atomic` (`sync.yx`), canales con sus destructores genéricos (`channels.yx`), el grupo de hilos, y
+  métodos sobre temporales (`temporary_receivers.yx`). De los 25 programas de `tests/` y `examples/` con `spawn`
+  que Rust compila, 23 dan el mismo IR; `http_server_loopback` y `http_server_fuzz` se detienen en
+  `derive Clone` de `std.http.server`.
+  Pendiente: `derive Clone` en `lower`, interpolar un `Float` o un temporal propio, y `assert_eq` de tipos que no
+  se comparan con una instrucción. No se ha ejecutado el IR con hilos a través de `x64.yx`.
+  `lower` deduce de las líneas de la fuente la posición de `scope`, `for`, `while`, `if`, `match`, `return` y
+  `parallel`, que el AST no guarda.
+  `prelude_spawn` no es un módulo aparte: `yerux-self` lo añade a los programas con `spawn` y Rust rechaza
+  importarlo.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
   grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. La pasada completa de `native_matrix.sh` incluye los
   goldens de stdlib y concurrencia.

@@ -891,7 +891,8 @@ pub fn has_drop(types: view Types, ty: view String) -> Bool {
 
 fn is_owned(types: view Types, ty: view String, visiting: mut List<String>) -> Bool {
   let base = type_terms.base(ty)
-  if base == "String" || base == "List" || ty.starts_with("fn(") { return true }
+  // a handle is owned also where the thread prelude declares it as a struct of one word
+  if base == "String" || base == "List" || base == "JoinHandle" || ty.starts_with("fn(") { return true }
   if types.generics.contains(ty) { return !types.copy_params.contains(ty) }
   let shape = shape_index(types, ty)
   if shape < 0 { return base == "Box" || base == "$dyn" || base == "JoinHandle" }
@@ -4248,6 +4249,11 @@ fn bootstrap_call(types: mut Types, tree: view List<ast.AstNode>, name: view Str
     let lock = infer(types, tree, args + 1, unknown())
     return "Box<{type_terms.first_argument(lock)}>"
   }
+  if name == "__thread_pack" && child_count(tree, args) == 1 {
+    // the thread prelude hands a boxed result to the runtime as its address
+    let ignored = infer(types, tree, args + 1, unknown())
+    return String.from("Int")
+  }
   if name == "__box_address" && child_count(tree, args) == 1 {
     let box = infer(types, tree, args + 1, unknown())
     let payload = type_terms.box_payload(box)
@@ -4611,7 +4617,8 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
         return nominal_constructor(types, tree, String.from("Result"), n, args, hint)
       }
     }
-    if id < 0 && sig < 0 {
+    // `spawn` stays built in where the thread prelude is written out: a body without a value answers `ThreadDone`
+    if id < 0 && (sig < 0 || n == "__spawn_owned") {
       let errors_before = types.errors
       let builtin = bootstrap_call(types, tree, n, args)
       if builtin != "?" { return builtin }
