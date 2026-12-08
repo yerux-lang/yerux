@@ -1,13 +1,19 @@
 // Register allocation of one IR function for selfhost/x64.yx: live intervals over the blocks in order, then a linear
-// scan. Callee-saved registers hold anything; the others only intervals that no clobbering instruction (a call, a
-// runtime routine, a block copy..) falls into, so that no value is ever saved around a call and the arguments of a
-// call can be loaded in any order.
+// scan. Callee-saved registers hold anything. The others (and the float registers) are destroyed by the clobbering
+// instructions (calls, runtime routines, block copies..): a value kept in one across such instructions is saved and
+// reloaded around each of them, which is only chosen when the value is used much more often than that.
+//
+// Positions: one for the start of each block (where the values live on entry begin), one per instruction and one
+// for the terminator.
 import ir
 
 // A home below SPILLED is a machine register, otherwise the stack word `home - SPILLED`; -1: the value never occurs.
 // A register written once, by a constant, needs no home: CONSTANT, and the value is loaded where it is read.
 pub const SPILLED: Int = 16
 pub const CONSTANT: Int = -2
+// A home of FLOAT - n is the register xmm n: for values mostly used as floats that no clobbering instruction falls
+// into (no call preserves these registers).
+pub const FLOAT: Int = -10
 
 pub struct Allocation {
   home: List<Int>,
@@ -18,6 +24,9 @@ pub struct Allocation {
   // the value of each CONSTANT register, and how many times each register is read
   values: List<Int>,
   reads: List<Int>,
+  // by position, the registers to save around that clobbering instruction, and the stack word of each of them
+  around: List<List<Int>>,
+  backup: List<Int>,
 }
 
 // the registers an instruction reads
@@ -75,6 +84,35 @@ fn clobbers(kind: view ir.Kind) -> Bool {
   }
 }
 
+// whether an instruction reads its operands as binary64 (1), as something else (-1) or only moves bits (0)
+fn float_use(i: view ir.Inst) -> Int {
+  match i.kind {
+    Mov => { return 0 }
+    Number => {
+      if i.name == "FAdd" || i.name == "FSub" || i.name == "FMul" || i.name == "FDiv" { return 1 }
+      if i.name == "FLt" || i.name == "FLe" || i.name == "FEq" || i.name == "FNe" { return 1 }
+      if i.name == "FSqrt" || i.name == "F2I" || i.name == "F2S" { return 1 }
+      return -1
+    }
+    _ => { return -1 }
+  }
+}
+
+// the same for what it writes
+fn float_result(i: view ir.Inst) -> Int {
+  match i.kind {
+    Mov => { return 0 }
+    Const => { return 0 }
+    Load => { return 0 }
+    Number => {
+      if i.name == "FAdd" || i.name == "FSub" || i.name == "FMul" || i.name == "FDiv" { return 1 }
+      if i.name == "FSqrt" || i.name == "I2F" || i.name == "S2F" { return 1 }
+      return -1
+    }
+    _ => { return -1 }
+  }
+}
+
 fn successors(t: view ir.Term) -> List<Int> {
   var out = List<Int>.new()
   match t {
@@ -92,8 +130,11 @@ struct Intervals {
   low: List<Int>,
   high: List<Int>,
   weight: List<Int>,
-  // clobbering instructions at or before each position
+  // positive when a register is used more as a float than as anything else
+  float: List<Int>,
+  // weight of the clobbering instructions at or before each position, and whether each position is one
   clobbered: List<Int>,
+  clobbering: List<Bool>,
   // blocks that read a register before writing it, and blocks that write it
   exposed: List<List<Int>>,
   written: List<List<Int>>,
@@ -151,7 +192,9 @@ fn intervals(f: view ir.Function) -> Intervals {
     low: List<Int>.new(),
     high: List<Int>.new(),
     weight: List<Int>.new(),
+    float: List<Int>.new(),
     clobbered: List<Int>.new(),
+    clobbering: List<Bool>.new(),
     exposed: List<List<Int>>.new(),
     written: List<List<Int>>.new(),
   }
@@ -159,6 +202,7 @@ fn intervals(f: view ir.Function) -> Intervals {
     live.low.push(-1)
     live.high.push(-1)
     live.weight.push(0)
+    live.float.push(0)
     live.exposed.push(List<Int>.new())
     live.written.push(List<Int>.new())
   }
@@ -171,13 +215,25 @@ fn intervals(f: view ir.Function) -> Intervals {
   var count = 0
   for b in 0..f.blocks.len() {
     first.push(position)
+    live.clobbered.push(count)
+    live.clobbering.push(false)
+    position = position + 1
     for k in 0..f.blocks.at(b).insts.len() {
       let reads = uses(f.blocks.at(b).insts.at(k))
-      for r in 0..reads.len() { read_at(live, reads.at(r), b, position, weight.at(b)) }
+      let reading = float_use(f.blocks.at(b).insts.at(k))
+      for r in 0..reads.len() {
+        read_at(live, reads.at(r), b, position, weight.at(b))
+        live.float.set(reads.at(r), live.float.at(reads.at(r)) + reading * weight.at(b))
+      }
       let d = f.blocks.at(b).insts.at(k).d
-      if d >= 0 { write_at(live, d, b, position, weight.at(b)) }
-      if clobbers(f.blocks.at(b).insts.at(k).kind) { count = count + 1 }
+      if d >= 0 {
+        write_at(live, d, b, position, weight.at(b))
+        live.float.set(d, live.float.at(d) + float_result(f.blocks.at(b).insts.at(k)) * weight.at(b))
+      }
+      let destroys = clobbers(f.blocks.at(b).insts.at(k).kind)
+      if destroys { count = count + weight.at(b) }
       live.clobbered.push(count)
+      live.clobbering.push(destroys)
       position = position + 1
     }
     match f.blocks.at(b).term {
@@ -188,6 +244,7 @@ fn intervals(f: view ir.Function) -> Intervals {
       _ => {}
     }
     live.clobbered.push(count)
+    live.clobbering.push(false)
     last.push(position)
     position = position + 1
     let next = successors(f.blocks.at(b).term)
@@ -265,6 +322,26 @@ fn count_constants(f: view ir.Function, out: mut Allocation) {
   }
 }
 
+// whether a home is a register that clobbering instructions destroy
+fn destroyed(home: Int) -> Bool {
+  if home <= FLOAT { return true }
+  return home >= 6 && home < SPILLED && home != 12 && home != 13 && home != 14 && home != 15
+}
+
+fn save_around(live: view Intervals, out: mut Allocation) {
+  for v in 0..out.home.len() {
+    if !destroyed(out.home.at(v)) { continue }
+    for position in live.low.at(v) + 1..live.high.at(v) + 1 {
+      if !live.clobbering.at(position) { continue }
+      if out.backup.at(v) < 0 {
+        out.backup.set(v, out.spills)
+        out.spills = out.spills + 1
+      }
+      out.around.at(position).push(v)
+    }
+  }
+}
+
 pub fn allocate(f: view ir.Function) -> Allocation {
   var live = intervals(f)
   // parameters are written on entry
@@ -277,8 +354,12 @@ pub fn allocate(f: view ir.Function) -> Allocation {
     spills: 0,
     values: List<Int>.new(),
     reads: List<Int>.new(),
+    around: List<List<Int>>.new(),
+    backup: List<Int>.new(),
   }
+  for position in 0..live.clobbered.len() { out.around.push(List<Int>.new()) }
   for v in 0..f.registers {
+    out.backup.push(-1)
     out.home.push(-1)
     out.values.push(0)
     out.reads.push(0)
@@ -300,6 +381,9 @@ pub fn allocate(f: view ir.Function) -> Allocation {
     owner.push(-1)
     used.push(false)
   }
+  // the value in each of xmm2..xmm15 (xmm0 and xmm1 are the emitter's)
+  var vector = List<Int>.new()
+  for r in 0..14 { vector.push(-1) }
   // spilled values still live, and the stack words nobody holds
   var spilled = List<Int>.new()
   var free = List<Int>.new()
@@ -317,17 +401,34 @@ pub fn allocate(f: view ir.Function) -> Allocation {
     }
     for k in 0..starting.at(position).len() {
       let v = starting.at(position).at(k)
-      // a value written by a call may live in a register the call destroys
+      // the instruction that starts the interval does not count: a value a call writes arrives after the call
       let crossed = live.clobbered.at(live.high.at(v)) - live.clobbered.at(position)
-      let scratch = crossed == 0 && v >= f.params
+      // parameters arrive in registers the caller does not preserve: moving them must not overwrite one another
+      let scratch = v >= f.params && (crossed == 0 || live.weight.at(v) > 3 * crossed)
+      if scratch && live.float.at(v) > 0 {
+        var found = -1
+        for r in 0..vector.len() {
+          if found < 0 && (vector.at(r) < 0 || live.high.at(vector.at(r)) < position) { found = r }
+        }
+        if found >= 0 {
+          vector.set(found, v)
+          out.home.set(v, FLOAT - (found + 2))
+          continue
+        }
+      }
       var chosen = -1
-      if scratch {
+      if scratch && crossed == 0 {
         for r in preserved..registers.len() {
           if chosen < 0 && owner.at(r) < 0 { chosen = r }
         }
       }
       for r in 0..preserved {
         if chosen < 0 && owner.at(r) < 0 { chosen = r }
+      }
+      if scratch {
+        for r in preserved..registers.len() {
+          if chosen < 0 && owner.at(r) < 0 { chosen = r }
+        }
       }
       var evicted = -1
       if chosen < 0 {
@@ -369,5 +470,6 @@ pub fn allocate(f: view ir.Function) -> Allocation {
   for r in 0..preserved {
     if used.at(r) { out.saved.push(registers.at(r)) }
   }
+  save_around(live, out)
   return out
 }
