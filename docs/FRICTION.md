@@ -772,3 +772,9 @@ like the Rust build.
 Two quadratic walks: `types.yx` rescanned the whole tree on every query for a narrowed type (73% of the code
 generation time), and `lexer.yx` recounted lines from the top of the file for every interpolation and the column
 from the start of the line for every token. `check selfhost/codegen.yx` went from 198 s to 7 s (80 MB).
+
+### 295. Open: the self-hosted `fmt` rewrites string literals inside an interpolation
+
+`print("a {id("")}|{id("v")}")` comes out of `selfhost/fmt` as `print("a {id(" ")}|{id(" v ")}")`, which still
+compiles and prints something else. The Rust `yerux fmt` leaves the line alone. Workaround: bind the call to a `let`
+before interpolating it. Found while writing `selfhost/ir.yx`.

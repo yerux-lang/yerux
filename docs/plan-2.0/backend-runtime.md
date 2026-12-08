@@ -136,6 +136,16 @@ Esfuerzo en días de un agente. Son estimaciones por tamaño de código, no medi
 | B9 | FFI dinámico, DWARF, símbolos | B4 | 7 | `ffi_native.sh` y `gdb_native.sh` con el compilador nuevo |
 | B10 | Distribución de la semilla, CI sin Rust ni `cc`, retirada del backend C como camino de usuario | B5, B7, B8 | 4 | un contenedor sin `rustc` ni `cc` compila y prueba el proyecto |
 
+Estado:
+
+- **B0 hecho:** `tests/native_matrix.sh` con línea base en `tests/native_matrix.pass`. La base cubre solo los 12
+  programas de `tests/selfhost/native`; ampliarla al corpus completo es una pasada pesada pendiente.
+- **B1 empezado:** `selfhost/ir.yx` tiene el modelo del IR, su volcado y un lector; `tests/ir_roundtrip.sh` comprueba
+  que reproduce byte a byte `yerux ir` (con y sin optimizador). Falta el lowering, que depende del front.
+- El volcado actual no basta para que B2 genere ejecutables: omite literales de texto, vtables, nombres `extern`,
+  ubicaciones, rangos declarados, la marca de biblioteca y la función `main`, e imprime las llamadas `extern` como
+  llamadas normales. Antes de B2 hay que ampliarlo en `src/ir.rs` y en `selfhost/ir.yx` a la vez.
+
 Dependencias con las otras áreas: B1 necesita H2 (rendimiento y memoria) y la entrega de tipos del front de
 `selfhost.md`; su hito H9 y el paso 2 de `bootstrap-y-release.md` (bootstrap nativo) esperan a B4 y B5. B10 se
 solapa con los pasos 3 a 5 de ese plan: la semilla, la firma y el empaquetado se cuentan allí.
