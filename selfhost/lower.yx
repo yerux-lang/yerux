@@ -2386,7 +2386,7 @@ fn list_method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let ty = expression_type(l, receiver)
   let held = element(ty)
   // `get` of an element that owns memory would copy what the list still owns
-  if owns(l, held) && (name == "get" || name == "swap") { unsupported("`{name}` on a list of {held}") }
+  if owns(l, held) && name == "get" { unsupported("`{name}` on a list of {held}") }
   var wanted = -1
   if name == "len" || name == "pop" || name == "clear" { wanted = 0 }
   if name == "push" || name == "get" { wanted = 1 }
