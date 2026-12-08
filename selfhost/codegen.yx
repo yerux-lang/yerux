@@ -4053,6 +4053,10 @@ fn generate(gen: mut Generator, tree: view List<ast.AstNode>) {
   let entry = find_named(tree, gen.functions, String.from("main"))
   if entry < 0 {
     io.eprintln("error: missing `fn main()`")
+    if gen.at_file.len() > 0 {
+      let drawn = draw_span(gen.at_file, read_source(gen.at_file), gen.user_lines, String.from("1:1:1"))
+      if drawn != "" { io.eprintln(drawn) }
+    }
     env.exit(1)
   }
   let params = ast.child(tree, entry, 2)

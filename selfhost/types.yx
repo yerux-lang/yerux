@@ -68,6 +68,7 @@ pub struct Types {
   scope_depth: Int,
   // the patterns being checked belong to a `match move`
   moving_match: Bool,
+  temporary_match: Bool,
   // per binding: see mark_refined
   narrowable: List<Bool>,
   messages: List<String>,
@@ -981,6 +982,24 @@ fn spawn_write(types: mut Types, tree: view List<ast.AstNode>, id: Int) {
   note(types, "help: share a counter with `Shared.new(Atomic<Int>.new(0))`, or work on a local `var` inside the worker")
 }
 
+fn moved_by_sibling(types: mut Types, tree: view List<ast.AstNode>, nodes: view List<Int>, borrowed: Int) {
+  let id = types.identities.at(borrowed)
+  if id < 0 { return }
+  for other in nodes {
+    if other == borrowed { continue }
+    // a `move` written directly as an argument is already compared by the loans
+    for at in other + 1..tree.at(other).end {
+      if tree.at(at).tag == "Move" && types.identities.at(at) == id {
+        let name = ast.name_at(tree, borrowed, 0)
+        point(types, tree, borrowed)
+        issue(types, "'{name}' appears twice in the same call and one use modifies or moves it")
+        note(types, "help: split the call in two steps, or pass a copy")
+        return
+      }
+    }
+  }
+}
+
 fn record_loan(types: mut Types, tree: view List<ast.AstNode>, loans: mut List<ownership.Loan>,
     node: Int, mode: view String, ty: view String, receiver: Bool) {
   if !types.verify_ownership { return }
@@ -1146,7 +1165,13 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
       actual = closure_type(types, tree, i, hint, true)
     } else if i == lead { actual = String.from(types.lead_type) }
     else if !rejected_move { actual = infer(types, tree, i, hint) }
-    if sig >= 0 && i != lead { record_loan(types, tree, loans, i, mode, actual, false) }
+    if sig >= 0 && i != lead {
+      record_loan(types, tree, loans, i, mode, actual, false)
+      // by-value arguments run first: a `move` buried in another argument would free what this one borrows
+      if types.verify_ownership && mode != "Own" && tree.at(i).tag == "Var" && owns_value(types, actual) {
+        moved_by_sibling(types, tree, nodes, i)
+      }
+    }
     type_terms.bind(sub, formal, actual)
     let resolved = type_terms.substitute(formal, sub)
     let wanted_trait = type_terms.dyn_trait(resolved)
@@ -1177,6 +1202,14 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
       }
       for at in 0..sub.names.len() {
         let param = String.from(sub.names.at(at))
+        if types.signatures.at(sig).ordered_params.contains(param) {
+          let actual = String.from(sub.values.at(at))
+          if actual != "?" && !ordered_type(types, actual) {
+            let shown = type_terms.pretty(actual)
+            issue(types, "{shown} does not implement Ordered, which '{name}' needs for {param}")
+            note(types, "help: add `impl Ordered for {shown} {{ fn cmp(view self, other: view {shown}) -> Int {{ .. }} }}`")
+          }
+        }
         if types.signatures.at(sig).copy_params.contains(param) {
           let actual = String.from(sub.values.at(at))
           var visiting = List<String>.new()
@@ -2627,7 +2660,15 @@ fn bootstrap_call(types: mut Types, tree: view List<ast.AstNode>, name: view Str
   }
   if name == "__comptime" && child_count(tree, args) == 1 {
     // `comptime e` has the type of `e`; the value is computed at run time here
-    return infer(types, tree, args + 1, unknown())
+    let ty = infer(types, tree, args + 1, unknown())
+    let scalar = numeric_type(ty)
+    if ty != "?" && ty != "nothing" && !integer(scalar) && ty != "Char" && ty != "Bool" {
+      point(types, tree, args + 1)
+      issue(types, "a `comptime` expression must be an Int, Char or Bool, found {type_terms.pretty(ty)} [E-K3]")
+      note(types, "why: for now only scalar values can leave compile time")
+      note(types, "fix: use comptime for the number or the condition, and build the aggregate at run time")
+    }
+    return ty
   }
   if name == "std__fmt_lit" || name == "std__fmt_val" {
     if child_count(tree, args) != 2 { return unknown() }
@@ -2848,6 +2889,12 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
       return unknown()
     }
     let handle = type_terms.base(receiver)
+    // an element is borrowed from a place: the result of a call is a temporary
+    if name == "at" && !types.trusted && (handle == "List" || handle == "Array") &&
+        (tree.at(node).tag == "Call" || tree.at(node).tag == "Method") && root_place(types, tree, node) < 0 {
+      issue(types, "expected a variable or a field here")
+      note(types, "this is the result of a call, a temporary: `.at(i)` and other borrowing accesses need a variable")
+    }
     if name == "drop" && child_count(tree, args) == 0 {
       if has_drop(types, receiver) || types.generics.contains(receiver) {
         issue(types, "`drop` of {type_terms.pretty(receiver)} cannot be called directly")
@@ -3073,9 +3120,14 @@ fn check_pattern(types: mut Types, tree: view List<ast.AstNode>, node: Int, subj
       let payload = instantiate(types.shapes.at(shape).variants.at(variant).payload.at(at),
         types.shapes.at(shape).generics, subject)
       // `match move` hands an owned payload to a name; it cannot be tested and moved at once
-      if types.moving_match && owns_value(types, payload) && tree.at(i).tag != "Wild" &&
+      if (types.moving_match || (types.temporary_match && tree.at(i).tag != "TuplePat")) &&
+          owns_value(types, payload) && tree.at(i).tag != "Wild" &&
           tree.at(i).tag != "_" && !(tree.at(i).tag == "Bind" && whole_pattern(tree, ast.child(tree, i, 1))) {
         issue(types, String.from("cannot look inside an owned payload in `match move`"))
+        note(types, "moving the payload out and testing its parts at the same time is not supported")
+        note(types, "help: bind the payload to a name and `match move` the name in the arm body: `Wrapped(v) => match move v {{ Str(t) => .. }}`")
+        note(types, "help: or move the work into a helper that takes the inner enum and matches it there: `fn show(v: Value)`, then `Wrapped(v) => show(v)`")
+        note(types, "help: or use `match e {{ .. }}` (no `move`) to borrow the payloads instead of moving them")
       }
       check_pattern(types, tree, i, payload, mode, borrows)
       i = tree.at(i).end
@@ -3325,8 +3377,11 @@ fn check_match(types: mut Types, returns: mut Returns, tree: view List<ast.AstNo
   while i < tree.at(arms).end {
     var borrows = false
     types.moving_match = tree.at(scrutinee).tag == "Move"
+    // a call result is owned by the `match`, like `match move`, except that tuple patterns borrow its parts
+    types.temporary_match = (tree.at(scrutinee).tag == "Call" || tree.at(scrutinee).tag == "Method") && root < 0
     check_pattern(types, tree, ast.child(tree, i, 0), subject, mode, borrows)
     types.moving_match = false
+    types.temporary_match = false
     borrowing.push(borrows)
     i = tree.at(i).end
   }
@@ -4853,7 +4908,7 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
     derived_clones: List<String>.new(), clone_impls: List<CloneImpl>.new(), drop_impls: List<DropImpl>.new(),
     borrowed_closures: List<Bool>.new(), box_places: List<Bool>.new(), spawn_copies: List<Int>.new(), trusted: false,
     ever_moved: List<Bool>.new(), erased: List<String>.new(), closed: List<Int>.new(), facts: List<Fact>.new(),
-    slice_ok: false, scope_depth: 0, moving_match: false, narrowable: List<Bool>.new(), cap_ids: List<Int>.new(), cap_kinds: List<String>.new(),
+    slice_ok: false, scope_depth: 0, moving_match: false, temporary_match: false, narrowable: List<Bool>.new(), cap_ids: List<Int>.new(), cap_kinds: List<String>.new(),
   }
   for i in 0..tree.len() { types.box_places.push(false) }
   if !trace {
