@@ -54,10 +54,11 @@ The C backend's translation unit on stdout (needs no C compiler).
 Print the optimized IR of the native backend.
 
 ```
-yerux ir FILE.yx
+yerux ir FILE.yx [--no-opt] [--full]
 ```
 
 A textual dump of the IR the native x86-64/AArch64/Windows backends compile.
+--full adds literals, vtables, externs and source locations.
 
 
 ## `build`

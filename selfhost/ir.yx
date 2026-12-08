@@ -1,10 +1,10 @@
 // The IR of the native backend in Yerux (plan 2.0, B1): the model, its textual form and a reader of that form.
 //
-//   ir FILE.ir      read the dump `yerux ir` writes and print it again; the two must be identical
+//   ir FILE.ir      read a dump of the Rust compiler and print it again; the two must be identical
 //
-// The textual form is the one of `ir::dump` in src/ir.rs. It does not carry text literals, vtables, extern names,
-// source locations or declared ranges, and it prints an extern call like a call, so it is enough to compare a
-// lowering against the Rust one but not to generate an executable.
+// The textual forms are the ones of src/ir.rs. `yerux ir` (`ir::dump`) is for comparing lowerings: it has no text
+// literals, vtables, extern names, locations or ranges, and prints an extern call like a call. `yerux ir --full`
+// (`ir::dump_full`) adds all of that, which is what a code generator needs; debug information is not included.
 import std.env
 import std.fs
 import std.io
@@ -52,11 +52,14 @@ pub enum Kind {
   StoreIndexed,
   LeaIndexed,
   Select,
+  CallExtern,
+  Loc,
 }
 
 // One instruction. `d` is the destination register (-1 when there is none), `a` `b` `c` are source registers,
 // `n` is the immediate (constant, offset, function, literal, scale) and `name` the operation of Binary, Number,
-// Thread and Atomic.
+// Thread and Atomic. For CallExtern `n` is the extern, `name` marks the float arguments (one `0` or `1` each) and
+// `c` is 1 for a float result.
 pub struct Inst {
   kind: Kind,
   d: Int,
@@ -77,7 +80,58 @@ pub enum Term {
 
 pub struct Block { insts: List<Inst>, term: Term }
 
-pub struct Function { name: String, params: Int, registers: Int, slots: List<Int>, blocks: List<Block> }
+// The declared interval of a register
+pub struct Range { register: Int, low: Int, high: Int }
+
+// A source position; `file` indexes `Program.files`
+pub struct Location { file: Int, line: Int, column: Int }
+
+pub struct Function {
+  name: String,
+  params: Int,
+  registers: Int,
+  lib: Bool,
+  ranges: List<Range>,
+  slots: List<Int>,
+  blocks: List<Block>,
+}
+
+// `main` is -1 for a dump without the program tables. Literals stay in hexadecimal, as written.
+pub struct Program {
+  main: Int,
+  files: List<String>,
+  locations: List<Location>,
+  texts: List<String>,
+  vtables: List<List<Int>>,
+  externs: List<String>,
+  links: List<String>,
+  functions: List<Function>,
+}
+
+pub fn empty() -> Program {
+  return Program {
+    main: -1,
+    files: List<String>.new(),
+    locations: List<Location>.new(),
+    texts: List<String>.new(),
+    vtables: List<List<Int>>.new(),
+    externs: List<String>.new(),
+    links: List<String>.new(),
+    functions: List<Function>.new(),
+  }
+}
+
+fn function() -> Function {
+  return Function {
+    name: String.new(),
+    params: 0,
+    registers: 0,
+    lib: false,
+    ranges: List<Range>.new(),
+    slots: List<Int>.new(),
+    blocks: List<Block>.new(),
+  }
+}
 
 fn inst(kind: Kind) -> Inst {
   return Inst { kind: kind, d: -1, a: -1, b: -1, c: -1, n: 0, name: String.new(), args: List<Int>.new() }
@@ -165,6 +219,12 @@ pub fn show_inst(i: view Inst) -> String {
     StoreIndexed => { return "store [v{i.a}+v{i.b}*{i.n}] = v{i.c}" }
     LeaIndexed => { return "v{i.d} = lea [v{i.a}+v{i.b}*{i.n}]" }
     Select => { return "v{i.d} = select v{i.a} ? v{i.b} : v{i.c}" }
+    CallExtern => {
+      let args = registers(i.args, "v")
+      if i.d < 0 { return "call_extern e{i.n}({args}) floats=[{i.name}] ret={i.c}" }
+      return "v{i.d} = call_extern e{i.n}({args}) floats=[{i.name}] ret={i.c}"
+    }
+    Loc => { return "loc#{i.n}" }
   }
 }
 
@@ -180,11 +240,48 @@ pub fn show_term(t: view Term) -> String {
   }
 }
 
-pub fn show(functions: view List<Function>) -> String {
+fn show_tables(p: view Program, out: mut String) {
+  out.push_str("program main=f{p.main}\n")
+  for i in 0..p.files.len() {
+    let file = p.files.at(i)
+    out.push_str("file {i} {file}\n")
+  }
+  for i in 0..p.locations.len() {
+    out.push_str("loc {i} {p.locations.at(i).file} {p.locations.at(i).line} {p.locations.at(i).column}\n")
+  }
+  for i in 0..p.texts.len() {
+    let hex = p.texts.at(i)
+    out.push_str("text {i} [{hex}]\n")
+  }
+  for i in 0..p.vtables.len() {
+    out.push_str("vtable {i}")
+    for k in 0..p.vtables.at(i).len() { out.push_str(" f{p.vtables.at(i).at(k)}") }
+    out.push_str("\n")
+  }
+  for i in 0..p.externs.len() {
+    let name = p.externs.at(i)
+    out.push_str("extern {i} {name}\n")
+  }
+  for i in 0..p.links.len() {
+    let name = p.links.at(i)
+    out.push_str("link {name}\n")
+  }
+}
+
+pub fn show(p: view Program) -> String {
   var out = String.new()
-  for index in 0..functions.len() {
-    let f = functions.at(index)
+  if p.main >= 0 { show_tables(p, out) }
+  for index in 0..p.functions.len() {
+    let f = p.functions.at(index)
     out.push_str("fn f{index} {f.name}({f.params} params, {f.registers} vregs)\n")
+    if f.lib { out.push_str("  lib\n") }
+    if f.ranges.len() > 0 {
+      out.push_str("  ranges:")
+      for k in 0..f.ranges.len() {
+        out.push_str(" v{f.ranges.at(k).register}={f.ranges.at(k).low}..{f.ranges.at(k).high}")
+      }
+      out.push_str("\n")
+    }
     if f.slots.len() > 0 {
       out.push_str("  frame:")
       for k in 0..f.slots.len() { out.push_str(" slot{k}={f.slots.at(k)}w") }
@@ -302,8 +399,26 @@ fn address(c: mut Cursor, i: mut Inst) -> Bool {
   return false
 }
 
+// everything after `call_extern `
+fn extern_call(c: mut Cursor, d: Int) -> Inst {
+  var i = inst(Kind.CallExtern)
+  i.d = d
+  expect(c, "e")
+  i.n = number(c)
+  expect(c, "(")
+  i.args = list(c, "v", ")")
+  expect(c, " floats=[")
+  let start = c.at
+  while c.at < c.line.len() && (c.line.byte(c.at) == 48 || c.line.byte(c.at) == 49) { c.at = c.at + 1 }
+  i.name = c.line.slice(start, c.at)
+  expect(c, "] ret=")
+  i.c = number(c)
+  return i
+}
+
 // everything after `vD = `
 fn definition(c: mut Cursor, d: Int) -> Inst {
+  if eat(c, "call_extern ") { return extern_call(c, d) }
   var i = inst(Kind.Const)
   i.d = d
   if eat(c, "text#") { i.kind = Kind.Text; i.n = number(c) } else if eat(c, "vtable#") { i.kind = Kind.VTable; i.n = number(c) } else if eat(c, "neg ") { i.kind = Kind.Neg; i.a = register(c) } else if eat(c, "not ") { i.kind = Kind.Not; i.a = register(c) } else if eat(c, "call f") {
@@ -375,8 +490,12 @@ fn definition(c: mut Cursor, d: Int) -> Inst {
 
 // an instruction that writes no register
 fn effect(c: mut Cursor) -> Inst {
+  if eat(c, "call_extern ") { return extern_call(c, -1) }
   var i = inst(Kind.PrintInt)
-  if eat(c, "print_int ") { i.a = register(c) } else if eat(c, "print_bool ") { i.kind = Kind.PrintBool; i.a = register(c) } else if eat(c, "print_text ") { i.kind = Kind.PrintText; i.a = register(c) } else if eat(c, "print_bytes ") {
+  if eat(c, "loc#") {
+    i.kind = Kind.Loc
+    i.n = number(c)
+  } else if eat(c, "print_int ") { i.a = register(c) } else if eat(c, "print_bool ") { i.kind = Kind.PrintBool; i.a = register(c) } else if eat(c, "print_text ") { i.kind = Kind.PrintText; i.a = register(c) } else if eat(c, "print_bytes ") {
     i.kind = Kind.PrintBytes
     i.a = register(c)
     expect(c, ", ")
@@ -443,14 +562,62 @@ fn effect(c: mut Cursor) -> Inst {
   return i
 }
 
+fn rest(c: mut Cursor) -> String {
+  let text = c.line.slice(c.at, c.line.len())
+  c.at = c.line.len()
+  return text
+}
+
+// the index a table row starts with, which must be the next one
+fn row_index(c: mut Cursor, next: Int) {
+  if number(c) != next { c.failed = true }
+}
+
+// one line of the program tables; false when the line is something else
+fn table(c: mut Cursor, p: mut Program) -> Bool {
+  if eat(c, "program main=f") { p.main = number(c) } else if p.main < 0 { return false } else if eat(c, "file ") {
+    row_index(c, p.files.len())
+    expect(c, " ")
+    p.files.push(rest(c))
+  } else if eat(c, "loc ") {
+    row_index(c, p.locations.len())
+    expect(c, " ")
+    let file = number(c)
+    expect(c, " ")
+    let line = number(c)
+    expect(c, " ")
+    let column = number(c)
+    p.locations.push(Location { file: file, line: line, column: column })
+  } else if eat(c, "text ") {
+    row_index(c, p.texts.len())
+    expect(c, " [")
+    let hex = rest(c)
+    if hex.len() == 0 || hex.byte(hex.len() - 1) != 93 { c.failed = true } else { p.texts.push(hex.slice(0, hex.len() - 1)) }
+  } else if eat(c, "vtable ") {
+    row_index(c, p.vtables.len())
+    var targets = List<Int>.new()
+    while !c.failed && eat(c, " f") { targets.push(number(c)) }
+    p.vtables.push(move targets)
+  } else if eat(c, "extern ") {
+    row_index(c, p.externs.len())
+    expect(c, " ")
+    p.externs.push(rest(c))
+  } else if eat(c, "link ") {
+    p.links.push(rest(c))
+  } else {
+    return false
+  }
+  return true
+}
+
 // the number of the first line that is not part of a dump, or 0
-pub fn read(source: view String, functions: mut List<Function>) -> Int {
+pub fn read(source: view String, p: mut Program) -> Int {
   let lines = source.split("\n")
   var row = 0
   var open = false
   var block = Block { insts: List<Inst>.new(), term: Term.Unreachable }
   var in_block = false
-  var current = Function { name: String.new(), params: 0, registers: 0, slots: List<Int>.new(), blocks: List<Block>.new() }
+  var current = function()
   for line in lines {
     row = row + 1
     if line.len() == 0 { continue }
@@ -491,6 +658,18 @@ pub fn read(source: view String, functions: mut List<Function>) -> Int {
         current.blocks.push(move block)
         block = Block { insts: List<Inst>.new(), term: Term.Unreachable }
       }
+    } else if eat(c, "  lib") {
+      if !open { return row }
+      current.lib = true
+    } else if eat(c, "  ranges:") {
+      while !c.failed && eat(c, " v") {
+        let register = number(c)
+        expect(c, "=")
+        let low = number(c)
+        expect(c, "..")
+        let high = number(c)
+        current.ranges.push(Range { register: register, low: low, high: high })
+      }
     } else if eat(c, "  frame:") {
       while !c.failed && eat(c, " slot") {
         let k = number(c)
@@ -505,10 +684,10 @@ pub fn read(source: view String, functions: mut List<Function>) -> Int {
       in_block = true
     } else if eat(c, "fn f") {
       if in_block { return row }
-      if open { functions.push(move current) }
-      current = Function { name: String.new(), params: 0, registers: 0, slots: List<Int>.new(), blocks: List<Block>.new() }
+      if open { p.functions.push(move current) }
+      current = function()
       open = true
-      if number(c) != functions.len() { return row }
+      if number(c) != p.functions.len() { return row }
       expect(c, " ")
       // the name ends at the last `(`
       var paren = c.line.len() - 1
@@ -520,13 +699,13 @@ pub fn read(source: view String, functions: mut List<Function>) -> Int {
       expect(c, " params, ")
       current.registers = number(c)
       expect(c, " vregs)")
-    } else {
+    } else if open || !table(c, p) {
       return row
     }
     if c.failed || (c.at != c.line.len()) { return row }
   }
   if in_block { return row }
-  if open { functions.push(move current) }
+  if open { p.functions.push(move current) }
   return 0
 }
 
@@ -542,13 +721,13 @@ fn main() {
       env.exit(2)
     }
     Ok(source) => {
-      var functions = List<Function>.new()
-      let bad = read(source, functions)
+      var program = empty()
+      let bad = read(source, program)
       if bad != 0 {
         io.eprintln("ir: line {bad} is not part of a dump")
         env.exit(1)
       }
-      let out = show(functions)
+      let out = show(program)
       match io.write_stdout(out) {
         Ok(n) => {}
         Err(e) => { env.exit(2) }

@@ -142,9 +142,9 @@ Estado:
   programas de `tests/selfhost/native`; ampliarla al corpus completo es una pasada pesada pendiente.
 - **B1 empezado:** `selfhost/ir.yx` tiene el modelo del IR, su volcado y un lector; `tests/ir_roundtrip.sh` comprueba
   que reproduce byte a byte `yerux ir` (con y sin optimizador). Falta el lowering, que depende del front.
-- El volcado actual no basta para que B2 genere ejecutables: omite literales de texto, vtables, nombres `extern`,
-  ubicaciones, rangos declarados, la marca de biblioteca y la función `main`, e imprime las llamadas `extern` como
-  llamadas normales. Antes de B2 hay que ampliarlo en `src/ir.rs` y en `selfhost/ir.yx` a la vez.
+- **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
+  clase de cada argumento), `link`, `main`, ubicaciones, rangos declarados y la marca de biblioteca;
+  `selfhost/ir.yx` lo lee entero. No incluye la información de depuración (B9). El emisor x86-64 no está empezado.
 
 Dependencias con las otras áreas: B1 necesita H2 (rendimiento y memoria) y la entrega de tipos del front de
 `selfhost.md`; su hito H9 y el paso 2 de `bootstrap-y-release.md` (bootstrap nativo) esperan a B4 y B5. B10 se
