@@ -253,7 +253,13 @@ Estado:
   asignaciones. Los AST enlazados de `types.yx` y `codegen.yx` superan el `for` sobre el array de `Text`
   y la llamada a `add_signature` con temporales en `types.yx`. `temporary_list_receiver.yx` cubre
   `len()` y `get()` escalar sobre listas temporales, con salida idéntica a Rust y las tres asignaciones
-  liberadas. Ambos módulos superan `bound_pair(subject).len()` y ahora se detienen en `__atomic_load`.
+  liberadas. Ambos módulos superan `bound_pair(subject).len()`. `atomic.yx` compara las cuatro operaciones
+  atómicas del prelude (`Load`, `Store`, `CompareExchange` y `FetchAdd`) con `Atomic<Int>` y
+  `Atomic<Bool>`. El ELF coincide con Rust y libera las dos asignaciones.
+  Los AST enlazados de `types.yx` y `codegen.yx` ya emiten IR completo. Frente a `yerux ir --full --no-opt`
+  con la normalización de `tests/lower_ir.sh`, coinciden 642/647 y 791/796 funciones respectivamente.
+  Las cinco diferencias de ambos módulos están en `types.yx`: `member`, `check_loop_subject`,
+  `check_impl_headers`, `trait_method` y `unify_targets`.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
   grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. La pasada completa de `native_matrix.sh` incluye los
   goldens de stdlib y concurrencia.

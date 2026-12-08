@@ -1637,6 +1637,24 @@ fn raw_call(l: mut Lower, tree: view List<ast.AstNode>, name: view String, args:
     if !is_box(l, expression_type(l, first)) { unsupported("a non-concrete argument to {name}") }
     return load(l, expression(l, tree, first), 0)
   }
+  var atomic = String.new()
+  if name == "__atomic_load" { atomic = String.from("Load") }
+  else if name == "__atomic_store" { atomic = String.from("Store") }
+  else if name == "__atomic_cmpxchg" { atomic = String.from("CompareExchange") }
+  else if name == "__atomic_fetch_add" { atomic = String.from("FetchAdd") }
+  if atomic != "" {
+    var i = instruction(ir.Kind.Atomic, -1, -1, -1, 0)
+    i.name = move atomic
+    var at = first
+    while at < tree.at(args).end {
+      i.args.push(expression(l, tree, at))
+      at = tree.at(at).end
+    }
+    let result = register(l)
+    i.d = result
+    emit(l, move i)
+    return result
+  }
   if name == "__alloc" || name == "__free" ||
     name == "__load8" || name == "__load64" || name == "__store8" || name == "__store64" {
     let address = expression(l, tree, first)
@@ -5530,6 +5548,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
   var names = List<String>.new()
   var owners = List<String>.new()
   var traits = List<String>.new()
+  var prelude_owners = List<String>.new()
   var main = -1
   // the types first: signatures name them
   l.sums.push(built_in("Option", "Some", "None"))
@@ -5537,6 +5556,9 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
   var at = items + 1
   while at < tree.at(items).end {
     let declaration = ast.child(tree, at, 2)
+    if tree.at(declaration).tag == "Struct" || tree.at(declaration).tag == "Enum" {
+      if appended(l, tree, declaration) { prelude_owners.push(ast.name_at(tree, declaration, 0)) }
+    }
     if tree.at(declaration).tag == "Struct" { l.shapes.push(shape_of(tree, declaration)) } else if
     tree.at(declaration).tag == "Enum" {
       l.sums.push(sum_of(tree, declaration))
@@ -5555,6 +5577,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
     } else if tree.at(declaration).tag == "Impl" {
       let target = ast.child(tree, declaration, 2)
       let owner = type_name(tree, target)
+      let library_owner = prelude_owners.contains(type_terms.base(owner)) || (shape(l, owner) < 0 && sum(l, owner) < 0)
       let implemented = ast.child(tree, declaration, 1)
       let generics = generic_names(tree, ast.child(tree, declaration, 0))
       var trait_name = String.new()
@@ -5564,8 +5587,8 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
       while method < tree.at(methods).end {
         let name = ast.name_at(tree, method, 0)
         let method_params = generic_names(tree, ast.child(tree, method, 1))
-        // a `derive` is written past the end too, but for a type the program declares
-        if appended(l, tree, method) && shape(l, owner) < 0 && sum(l, owner) < 0 { l.appended.push(method) }
+        // A derive is written past the end too, but the program declares its owner.
+        if appended(l, tree, method) && library_owner { l.appended.push(method) }
         if generics.len() == 0 && method_params.len() == 0 && !from_library(l, method) {
           declarations.push(method)
           owners.push(String.from(owner))
