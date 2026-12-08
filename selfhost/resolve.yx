@@ -475,6 +475,15 @@ fn linked_node(resolver: mut Resolver, ctx: view FileContext, tree: view List<as
           resolver.output.push_str("Var(")
           resolver.output.push_str(name)
         }
+        // keep the position: diagnostics and panics point at the call
+        var rest = node + 1
+        while rest < finish {
+          if tree.at(rest).tag == "Pos" {
+            resolver.output.push_str(",")
+            linked_node(resolver, ctx, tree, bindings, rest, false)
+          }
+          rest = tree.at(rest).end
+        }
         resolver.output.push_str(")")
         return
       }

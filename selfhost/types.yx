@@ -6,6 +6,7 @@ import locals
 import type_terms
 import ownership
 import comptime
+import names
 
 struct FieldType { name: String, ty: String }
 struct Variant { name: String, payload: List<String> }
@@ -398,6 +399,11 @@ fn check_object_safe(types: mut Types, tree: view List<ast.AstNode>, name: view 
             return
           }
         }
+        if params + 1 < tree.at(params).end && tree.at(params + 1).tag == "Param" &&
+            ast.name_at(tree, params + 1, 0).eq("self") && !mentions_self(tree, params + 1) {
+          issue_once(types, "trait '{name}' is not object-safe: method '{method_name}' declares a receiver type other than Self")
+          return
+        }
         var uses_self = mentions_self(tree, ast.child(tree, method, 3))
         var param = params + 1
         while param < tree.at(params).end {
@@ -439,7 +445,12 @@ fn read_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> Stri
   if tree.at(index).tag == "_" { return unknown() }
   if tree.at(index).tag == "DynType" {
     let name = ast.name_at(tree, index, 0)
+    // the Rust compiler underlines the `dyn` keyword
+    let parts = span_of(tree, index).split(":")
+    if parts.len() == 3 { types.site_span = "{parts.at(0)}:{parts.at(1)}:3" }
+    let errors_before = types.errors
     check_object_safe(types, tree, name)
+    if types.errors > errors_before { return unknown() }
     return "$dyn<{name}>"
   }
   if tree.at(index).tag == "BracketType" {
@@ -1264,7 +1275,9 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
       if tree.at(nodes.at(at)).tag == "Closure" { order.push(at) }
     }
   }
+  var argument_failed = false
   for at in order {
+    let errors_before = types.errors
     let i = nodes.at(at)
     var expected = unknown()
     var formal = unknown()
@@ -1347,6 +1360,7 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
       } else if generic { expect_type(types, formal, actual) }
       else { expect_type(types, resolved, actual) }
     }
+    if tree.at(i).tag != "Closure" && (actual == "?" || types.errors > errors_before) { argument_failed = true }
   }
   // by-value arguments run first: a `move` buried in one of them frees the receiver
   if sig >= 0 && receiver >= 0 && types.verify_ownership && tree.at(receiver).tag == "Var" &&
@@ -1372,11 +1386,15 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
         note(types, bound_help(bound, shown))
       }
     }
-    if owner == "?" && types.errors == before {
+    if owner == "?" && !argument_failed {
       for at in 0..sub.names.len() {
-        if sub.values.at(at) == "?" {
+        // a closure whose every `return` failed to type leaves "nothing" behind
+        if sub.values.at(at) == "?" || (sub.values.at(at) == "nothing" && types.errors > before) {
           let param = String.from(sub.names.at(at))
+          types.site_span = String.from(call_site)
           issue(types, "cannot infer the type parameter {param} of '{name}'")
+          note(types, "no argument has a type that mentions {param}")
+          note(types, "help: give the function a parameter of that type")
           return unknown()
         }
       }
@@ -1464,6 +1482,10 @@ fn struct_literal(types: mut Types, tree: view List<ast.AstNode>, index: Int, hi
   }
   let fields = ast.child(tree, index, 2)
   var appeared = List<String>.new()
+  // a tuple that does not fit the expected one is reported whole, not element by element
+  let tuple = n.starts_with("$tuple") && type_terms.base(hint).eq(n)
+  var held = List<String>.new()
+  var misfit = false
   var i = fields + 1
   while i < tree.at(fields).end {
     let name = ast.name_at(tree, i, 0)
@@ -1480,7 +1502,10 @@ fn struct_literal(types: mut Types, tree: view List<ast.AstNode>, index: Int, hi
     if shape >= 0 {
       if field < 0 { issue(types, "struct {n} has no field '{name}'") }
       else {
-        expect_type(types, type_terms.substitute(formal, sub), actual)
+        if tuple {
+          held.push(String.from(actual))
+          if !type_terms.compatible(type_terms.substitute(formal, sub), actual) { misfit = true }
+        } else { expect_type(types, type_terms.substitute(formal, sub), actual) }
         if appeared.contains(name) { issue(types, "field '{name}' is given twice") }
         else { appeared.push(String.from(name)) }
       }
@@ -1488,6 +1513,11 @@ fn struct_literal(types: mut Types, tree: view List<ast.AstNode>, index: Int, hi
     i = tree.at(i).end
   }
   if shape < 0 { return unknown() }
+  if misfit {
+    point(types, tree, index)
+    expect_type(types, hint, type_terms.apply(n, held))
+    return String.from(hint)
+  }
   var missing = List<String>.new()
   for f in types.shapes.at(shape).fields {
     if !appeared.contains(f.name) { missing.push(String.from(f.name)) }
@@ -1574,6 +1604,11 @@ fn nominal_constructor(types: mut Types, tree: view List<ast.AstNode>, owner: vi
   if missing.len() > 0 {
     let names = missing.join(", ")
     issue(types, "cannot infer the type argument(s) {names} of {base}.{name}")
+    note(types, "nothing here says what type it should hold")
+    var examples = List<String>.new()
+    for i in 0..sub.names.len() { examples.push(String.from("Int")) }
+    let written = "{base}<{examples.join(", ")}>"
+    note(types, "help: write them out, e.g. `{written}.{name}` (all {sub.names.len()} type argument(s), or give the variable a type: `let r: {written} = ..`)")
     return unknown()
   }
   return type_terms.apply(base, sub.values)
@@ -1707,6 +1742,7 @@ fn check_drop_signature(types: mut Types, tree: view List<ast.AstNode>, node: In
 
 // `derive Clone` needs a `clone` for every field and payload
 fn check_derived_clones(types: mut Types, tree: view List<ast.AstNode>, items: Int) {
+  let errors_before = types.errors
   var target = items + 1
   while target < tree.at(items).end {
     let decl = ast.child(tree, target, 2)
@@ -1718,6 +1754,8 @@ fn check_derived_clones(types: mut Types, tree: view List<ast.AstNode>, items: I
     issue(types, "unknown type '{name}'")
     note(types, "built-in types: Int, Char, Bool, Text, String, List<T>, Float, Float32, Int8, Int16, Int32, UInt8, UInt16, UInt32, UInt64")
   }
+  // like the Rust compiler, a `derive` for a type that does not exist hides what its siblings would report
+  if types.errors > errors_before { return }
   var item = items + 1
   while item < tree.at(items).end {
     let decl = ast.child(tree, item, 2)
@@ -1873,7 +1911,10 @@ fn distance(a: view String, b: view String) -> Int {
 fn unknown_builtin_method(types: mut Types, owner: view String, name: view String) -> Bool {
   let family = type_terms.base(owner)
   if family == "List" {
-    if listed("push pop len get at set clear swap insert remove sort extend contains index_of reverse truncate first last is_empty clone join sum show eq cmp swap_remove split_at split_at_mut chunks windows into_iter dedup append to_string is_sorted cloned copy heap_range insertion_range qsort sift_down slice", name) { return false }
+    // what the compiler builds in, plus what the library declares (names.yx is generated from it)
+    if listed("push pop len get at set clear swap split_at split_at_mut chunks windows to_string", name) ||
+        listed(names.list_library(), name) { return false }
+    if type_terms.element(owner) == "String" && listed(names.list_string_library(), name) { return false }
     issue(types, "List has no method '{name}'")
     note(types, "methods: push(x), pop(), len(), get(i), at(i), set(i, x), clear(), swap(i, j), and the library methods (insert, remove, sort, ...)")
     var module = String.new()
@@ -1881,9 +1922,9 @@ fn unknown_builtin_method(types: mut Types, owner: view String, name: view Strin
     if name == "sort_by" {
       module = String.from("sort")
       function = String.from("stable_by")
-    } else if listed("map for_each filter retain fold any all count position find enumerate take skip step_by sum product sum_float min max", name) {
+    } else if listed(names.iter_functions(), name) {
       module = String.from("iter")
-    } else if listed("unstable_by unstable stable_by stable is_sorted_by reverse dedup dedup_by lower_bound_by upper_bound_by binary_search_by binary_search lower_bound upper_bound", name) {
+    } else if listed(names.sort_functions(), name) {
       module = String.from("sort")
     }
     if name == "iter" {
@@ -1894,9 +1935,10 @@ fn unknown_builtin_method(types: mut Types, owner: view String, name: view Strin
     return true
   }
   if owner != "String" { return false }
-  if listed("len push_str push_int push_char push_byte push_slice push_raw reserve eq byte char_at char_size clear slice chars starts_with ends_with find rfind contains trim trim_start trim_end clone split replace repeat to_lower to_upper parse_int parse_float cmp show lines split_once to_string count is_blank pop truncate as_ptr from_raw change_case char_count find_from is_boundary is_empty raw_addr", name) { return false }
+  if listed("len push_str push_int push_char push_byte push_slice push_raw reserve byte char_at char_size clear raw_addr chars to_string as_ptr from_raw", name) ||
+      listed(names.string_library(), name) { return false }
   issue(types, "String has no method '{name}'")
-  if listed("chars char_offsets nth_char_offset reverse starts_with ends_with contains find rfind count is_blank all_ascii replace to_lower to_upper repeat trim trim_start trim_end strip_prefix strip_suffix capitalize split split_once rsplit_once split_ws lines parse_int_radix parse_int parse_bool parse_float", name) {
+  if listed(names.text_functions(), name) {
     note(types, "help: `{name}` is a function of std.text: add `import std.text` and write `text.{name}(s, ..)`")
   } else {
     var near = String.new()
@@ -2262,7 +2304,8 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
     let adapted = user_iterator(types, owner)
     if adapted != "" { return member(types, tree, adapted, name, args, receiver, hint) }
   }
-  if receiver >= 0 {
+  // the adapters of the iterator library are not methods of a List or a String
+  if receiver >= 0 && type_terms.base(owner) != "List" && owner != "String" {
     let free = signature_index(types, "std__iter_{name}", false)
     if free >= 0 {
       types.lead = receiver
@@ -3880,10 +3923,13 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
       }
     }
     if id < 0 && sig < 0 {
+      let errors_before = types.errors
       let builtin = bootstrap_call(types, tree, n, args)
       if builtin != "?" { return builtin }
+      // a builtin that already complained about its arguments exists
+      if types.errors > errors_before { return unknown() }
       if !types.trusted && !n.starts_with("__") && !n.starts_with("std__") && !n.contains("__") &&
-          !listed("print assert assert_eq panic todo unreachable unchecked min max abs drop sizeof float32_from_bits float_from_bits", n) &&
+          !listed("print assert assert_eq panic todo unreachable unchecked min max abs sizeof float32_from_bits float_from_bits", n) &&
           !declared_name(tree, n) {
         point(types, tree, index)
         issue(types, "function '{n}' does not exist")
@@ -5091,7 +5137,9 @@ fn check_statement(types: mut Types, returns: mut Returns, tree: view List<ast.A
     require_value(types, tree, value, ty)
     // any other owned result of a statement must be asked for
     if !returns.want && owns_value(types, ty) && !may_discard(tree, value) && root_place(types, tree, value) < 0 {
+      point(types, tree, value)
       issue(types, "this expression produces an owned {type_terms.pretty(ty)} value that must be used or explicitly discarded")
+      note(types, "help: bind the value with `let` or `var`, or discard it with `let _ = ...`")
     }
     if tree.at(value).tag == "Call" && types.identities.at(value) < 0 {
       let name = ast.name_at(tree, value, 0)

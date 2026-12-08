@@ -827,7 +827,7 @@ variable, as for a call to a function. Like the Rust compiler, it now only rejec
 stored whole words: with `[true, false, true, true]`, `swap(0, 1)` printed `false true false true` with `--native` and
 `false true true true` with the C backend. It now moves one byte (`tests/list_bool_swap.yx`).
 
-### 302. Open: linking a qualified call drops its source position
+### 302. Fixed: linking a qualified call dropped its source position
 
 In `main.yx`, put `import counter` on line 1 and
 `fn main() { print(counter.total(3) + 1) }` on line 2, with `pub fn total(n: Int) -> Int { return n }`
@@ -841,3 +841,18 @@ rewritten `Call` or `Var`, letting the normal `Pos` handling attach the calling 
 The linked artifact also lacks an ordered source table. Its per-node module tags identify where
 instructions came from, while a source table in import discovery order is needed for Rust's file
 numbering and entries with no emitted positions.
+
+Fixed: `linked_node` carries the `Pos` into the rewritten node, and the repro gives the same IR as `yerux ir`
+(`tests/lower_ir/qualified_call.yx`). Not covered by this fix: the linked artifact still has no ordered source table,
+which entries with no emitted positions would need to be numbered like the Rust compiler does.
+
+### 304. Fixed: the self-host name lists did not match the library
+
+`yerux-self` lists the built-in methods and functions by hand. It denied `s.hash()`, answered `sqrt(x)` with a bad
+argument with `function 'sqrt' does not exist`, could not compile a reached `todo()` or `unreachable()`, and accepted
+names the Rust compiler does not know (`list.first()`, `s.rfind()`, `drop(s)`, `list.map()`).
+`tests/selfhost_names.sh` now asks both compilers about every name the Rust checker and the library mention and fails
+on a name only the self-host denies. What the library declares is no longer written by hand: `selfhost/gen_names.sh`
+reads it from `src/prelude*.yx` and `src/std` into `selfhost/names.yx`, and the same test fails when that file is
+stale; only what the compiler itself builds in is still listed in `types.yx`. Still accepted only by the self-host: `chunks`, `windows`, `split_at` with
+no arguments, `copy` and `slice` on a List<String>.

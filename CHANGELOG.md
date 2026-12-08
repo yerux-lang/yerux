@@ -4,6 +4,12 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self` knows `s.hash()`, compiles `todo()` and `unreachable()`, and rejects names that do not exist such as
+  `list.first()` or `s.rfind()` (friction 304); `tests/selfhost_names.sh` compares its name lists with the compiler. The String and
+  List names the library declares are generated from it (`selfhost/gen_names.sh`).
+- `yerux-self check` lists its errors in source order and words more of them like `yerux check`: tuples of the wrong
+  element types, trait objects with a typed receiver, discarded values and calls into modules (now positioned), and
+  type parameters a failing closure leaves unknown.
 - `yerux-self check` accepts `p.right.push_str(p.left)` and the other built-in String methods over distinct parts of a
   value, like `yerux check` (friction 300).
 - `yerux-self check` type checks the statements after a `return`, `break` or `continue`, like `yerux check` (friction
