@@ -128,7 +128,7 @@ fn project_graph(input: view String, locked: Bool) -> Result<Int, String> {
 }
 
 fn is_manifest_command(command: view String) -> Bool {
-  return command == "new" || command == "add" || command == "lock" || command == "update"
+  return command == "new" || command == "add" || command == "remove" || command == "lock" || command == "update"
 }
 
 fn manifest_usage(command: view String) -> String {
@@ -136,6 +136,7 @@ fn manifest_usage(command: view String) -> String {
   if command == "add" {
     return String.from("usage: yerux-self add NAME --path DIR [--version REQ] | add NAME --git URL [--tag TAG | --version REQ]")
   }
+  if command == "remove" { return String.from("usage: yerux-self remove NAME") }
   if command == "update" { return String.from("usage: yerux-self update") }
   return String.from("usage: yerux-self lock [--locked | --update]")
 }
@@ -152,6 +153,10 @@ fn manifest_command(args: view List<String>) -> Result<Int, String> {
     return new_project(args.at(2))
   }
   if command == "add" { return add_dependency(args) }
+  if command == "remove" {
+    if args.len() != 3 || args.at(2).starts_with("-") { return Err(String.from(usage)) }
+    return remove_dependency(args.at(2))
+  }
   let locked = command == "lock" && args.len() == 3 && args.at(2) == "--locked"
   let update = command == "lock" && args.len() == 3 && args.at(2) == "--update"
   if args.len() != 2 && !locked && !update { return Err(String.from(usage)) }
@@ -239,6 +244,29 @@ fn add_options(args: view List<String>) -> Result<AddOptions, String> {
   return Ok(move opts)
 }
 
+fn read_manifest(root: view String) -> Result<String, String> {
+  let old = fs.read_to_string(path.join(root, "yerux.toml")).map_err(|error| "cannot read yerux.toml: {error.message}")?
+  let original = package_manifest.parse(old)?
+  return Ok(move old)
+}
+
+fn resolve_edit(root: view String, old: view String, updated: view String) -> Result<List<resolver.Selected>, String> {
+  let package = package_manifest.parse(updated)?
+  let lock = read_lock(root, false)?
+  let selected = resolver.resolve(root, package, lock, false)?
+  let published = edit(root, old, updated, package, selected, lock)?
+  return Ok(move selected)
+}
+
+fn remove_dependency(name: view String) -> Result<Int, String> {
+  let root = resolver.canonical(".")?
+  let old = read_manifest(root)?
+  let updated = package_manifest.edit_dependency(old, name, None)?
+  let selected = resolve_edit(root, old, updated)?
+  print("removed {name}")
+  return Ok(0)
+}
+
 // Resolution happens before publishing the manifest. Restore the old bytes if publishing the lock fails.
 fn edit(root: view String, old: view String, updated: view String, package: view package_manifest.Manifest,
     selected: view List<resolver.Selected>, lock: view String) -> Result<Int, String> {
@@ -262,20 +290,15 @@ fn edit(root: view String, old: view String, updated: view String, package: view
 fn add_dependency(args: view List<String>) -> Result<Int, String> {
   var opts = add_options(args)?
   let root = resolver.canonical(".")?
-  let manifest_file = path.join(root, "yerux.toml")
-  let old = fs.read_to_string(manifest_file).map_err(|error| "cannot read yerux.toml: {error.message}")?
-  let original = package_manifest.parse(old)?
+  let old = read_manifest(root)?
   if opts.kind == "git" && opts.tag.len() == 0 && opts.requirement.len() == 0 {
     opts.tag = resolver.latest_tag(root, opts.source)?
   }
   var value = "{opts.kind} = {package_manifest.quoted(opts.source)}"
   if opts.tag.len() > 0 { value.push_str(", tag = {package_manifest.quoted(opts.tag)}") }
   if opts.requirement.len() > 0 { value.push_str(", version = {package_manifest.quoted(opts.requirement)}") }
-  let updated = package_manifest.edit_dependency(old, opts.name, "{{ {value} }}")
-  let package = package_manifest.parse(updated)?
-  let lock = read_lock(root, false)?
-  let selected = resolver.resolve(root, package, lock, false)?
-  let published = edit(root, old, updated, package, selected, lock)?
+  let updated = package_manifest.edit_dependency(old, opts.name, Some("{{ {value} }}"))?
+  let selected = resolve_edit(root, old, updated)?
   for dep in selected {
     if dep.manifest.name != opts.name { continue }
     if opts.kind == "path" {
