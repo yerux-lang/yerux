@@ -58,9 +58,14 @@ struct Signature {
 
 // A declaration has either one body in the IR or one body per concrete call specialization.
 struct Template {
-  node: Int, name: String, owner: String, trait_name: String,
-  generics: List<String>, method_params: List<String>,
+  node: Int,
+  name: String,
+  owner: String,
+  trait_name: String,
+  generics: List<String>,
+  method_params: List<String>,
 }
+
 struct Instance { node: Int, name: String, owner: String, sub: type_terms.Substitution }
 
 struct Lower {
@@ -74,6 +79,9 @@ struct Lower {
   sums: List<Sum>,
   signatures: List<Signature>,
   templates: List<Template>,
+  // the first node of the library's declarations, and whether the function being lowered is one of them
+  library: Int,
+  in_library: Bool,
   current_sub: type_terms.Substitution,
   texts: List<String>,
   locations: List<ir.Location>,
@@ -133,7 +141,10 @@ fn instruction(kind: ir.Kind, d: Int, a: Int, b: Int, n: Int) -> ir.Inst {
 fn needs_location(i: view ir.Inst) -> Bool {
   match i.kind {
     Neg => { return true }
-    Number => { return i.name == "F2I" || i.name.starts_with("Chk(") }
+    Number => {
+      return i.name == "F2I" || i.name.starts_with("Chk(") || i.name == "UAdd" || i.name == "USub" ||
+        i.name == "UMul" || i.name == "UDiv" || i.name == "UMod"
+    }
     Binary => { return i.name == "Add" || i.name == "Sub" || i.name == "Mul" || i.name == "Div" || i.name == "Mod" }
     Check => { return true }
     CheckNonEmpty => { return true }
@@ -153,7 +164,8 @@ fn location(l: mut Lower) -> Int {
 
 // say where the next instruction comes from
 fn mark_position(l: mut Lower) {
-  if l.site.line == 0 { return }
+  // the library's bodies carry no positions
+  if l.in_library || l.site.line == 0 { return }
   let id = location(l)
   if l.marked.at(l.current) != id {
     l.blocks.at(l.current).insts.push(instruction(ir.Kind.Loc, -1, -1, -1, id))
@@ -203,10 +215,25 @@ fn numeric(l: mut Lower, name: view String, a: Int, b: Int) -> Int {
 
 // the types whose values are one word
 fn is_scalar(ty: view String) -> Bool {
-  return ty == "Int" || ty == "Bool" || ty == "Char" || ty == "Text" || ty.starts_with("Int<") || is_float(ty) || ty == "UInt8"
+  return ty == "Bool" || ty == "Char" || ty == "Text" || is_float(ty) || is_integer(ty)
 }
 
 fn is_float(ty: view String) -> Bool { return ty == "Float" || ty == "Float32" }
+
+fn is_integer(ty: view String) -> Bool {
+  return ty == "Int" || ty == "UInt64" || ty.starts_with("Int<") || narrow_range(ty) != ""
+}
+
+// the name the IR gives the range of an integer narrower than a word, or ""
+fn narrow_range(ty: view String) -> String {
+  if ty == "Int8" { return String.from("I8") }
+  if ty == "Int16" { return String.from("I16") }
+  if ty == "Int32" { return String.from("I32") }
+  if ty == "UInt8" { return String.from("U8") }
+  if ty == "UInt16" { return String.from("U16") }
+  if ty == "UInt32" { return String.from("U32") }
+  return String.new()
+}
 
 fn shape(l: view Lower, ty: view String) -> Int {
   let name = type_terms.base(ty)
@@ -336,7 +363,7 @@ fn expression_type(l: view Lower, node: Int) -> String {
 fn type_of(l: view Lower, node: Int) -> String {
   let ty = expression_type(l, node)
   if !is_scalar(ty) && ty != "String" && !is_list(ty) && !is_slice(ty) &&
-      !ty.starts_with("fn(") && shape(l, ty) < 0 && sum(l, ty) < 0 { unsupported("a value of type {ty}") }
+    !ty.starts_with("fn(") && shape(l, ty) < 0 && sum(l, ty) < 0 { unsupported("a value of type {ty}") }
   return ty
 }
 
@@ -388,7 +415,8 @@ fn fresh(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
     let nodes = method_nodes(l, tree, node, target)
     // A call with hidden borrowed temporaries is a block expression. The surrounding binding copies its result.
     for k in 0..nodes.len() {
-      if l.signatures.at(target).lent.at(k) && !is_stored(l, tree, nodes.at(k)) { return false }
+      if l.signatures.at(target).lent.at(k) &&
+        (!is_stored(l, tree, nodes.at(k)) || expression_type(l, nodes.at(k)) == "Text") { return false }
     }
     return true
   }
@@ -570,8 +598,7 @@ fn place_at(l: mut Lower, tree: view List<ast.AstNode>, node: Int, indexes: view
 }
 
 // Slices borrow the sequence storage through a list-shaped header with its own bounds.
-fn slice_place(l: mut Lower, tree: view List<ast.AstNode>, node: Int,
-    indexes: view List<Int>, next: mut Int) -> Place {
+fn slice_place(l: mut Lower, tree: view List<ast.AstNode>, node: Int, indexes: view List<Int>, next: mut Int) -> Place {
   let receiver = ast.child(tree, node, 0)
   let ty = expression_type(l, receiver)
   if !is_list(ty) && !is_slice(ty) { unsupported("a slice of {ty}") }
@@ -732,7 +759,7 @@ fn operation(op: view String) -> String {
 
 fn scalar(l: view Lower, tree: view List<ast.AstNode>, node: Int) {
   let ty = expression_type(l, node)
-  if ty != "Int" && ty != "Bool" && ty != "Char" && !ty.starts_with("Int<") && !is_float(ty) && ty != "UInt8" {
+  if !is_scalar(ty) || ty == "Text" {
     unsupported("an operand of type {ty} ({tree.at(node).tag})")
   }
 }
@@ -825,7 +852,7 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   if is_variant(l, tree, node) { return variant(l, tree, node) }
   if kind == "Int" || kind == "Char" { return constant(l, number(tree, ast.child(tree, node, 0))) }
   if kind == "Float" { return float_literal(l, tree, node) }
-  if kind == "NumT" && expression_type(l, node) == "UInt8" {
+  if kind == "NumT" && is_integer(expression_type(l, node)) {
     return constant(l, number(tree, ast.child(tree, node, 0)))
   }
   if kind == "Bool" {
@@ -844,7 +871,7 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   if kind == "Var" || kind == "Move" {
     let ty = expression_type(l, node)
-    if kind == "Var" && l.bound.identities.at(node) < 0 && (ty == "Int" || ty.starts_with("Int<") || ty == "UInt8") {
+    if kind == "Var" && l.bound.identities.at(node) < 0 && is_integer(ty) {
       let name = ast.name_at(tree, node, 0)
       for k in 0..l.checked.constant_names.len() {
         if l.checked.constant_names.at(k) == name {
@@ -951,6 +978,8 @@ fn unary(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   let d = register(l)
   emit(l, instruction(ir.Kind.Neg, d, inner, -1, 0))
+  let range = narrow_range(ty)
+  if range != "" { return numeric(l, "Chk({range}, 4)", d, -1) }
   return d
 }
 
@@ -1107,15 +1136,84 @@ fn operator(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let b = expression(l, tree, right)
   let ty = expression_type(l, left)
   if is_float(ty) { return float_binary(l, op, a, b, ty == "Float32") }
+  if ty == "UInt64" { return unsigned_binary(l, op, a, b) }
   let name = operation(op)
   let result = binary(l, name, a, b)
-  if ty == "UInt8" {
-    if op == "+" { return numeric(l, "Chk(U8, 0)", result, -1) }
-    if op == "-" { return numeric(l, "Chk(U8, 1)", result, -1) }
-    if op == "*" { return numeric(l, "Chk(U8, 2)", result, -1) }
-    if op == "/" { return numeric(l, "Chk(U8, 3)", result, -1) }
+  // exact in a word, then the range of the narrow type is checked
+  let range = narrow_range(ty)
+  if range != "" {
+    if op == "+" { return numeric(l, "Chk({range}, 0)", result, -1) }
+    if op == "-" { return numeric(l, "Chk({range}, 1)", result, -1) }
+    if op == "*" { return numeric(l, "Chk({range}, 2)", result, -1) }
+    if op == "/" { return numeric(l, "Chk({range}, 3)", result, -1) }
   }
   return result
+}
+
+fn wrap(l: mut Lower, op: view String, a: Int, b: Int, ty: view String) -> Int {
+  let result = numeric(l, op, a, b)
+  let range = narrow_range(ty)
+  if range != "" { return numeric(l, "Ext({range})", result, -1) }
+  return result
+}
+
+fn unsigned_binary(l: mut Lower, op: view String, a: Int, b: Int) -> Int {
+  if op == "<" { return numeric(l, "ULt", a, b) }
+  if op == "<=" { return numeric(l, "ULe", a, b) }
+  if op == ">" { return numeric(l, "ULt", b, a) }
+  if op == ">=" { return numeric(l, "ULe", b, a) }
+  if op == "==" || op == "!=" { return binary(l, operation(op), a, b) }
+  let name = operation(op)
+  return numeric(l, "U{name}", a, b)
+}
+
+// does every value of `from` fit in `to`?
+fn always_fits(from: view String, to: view String) -> Bool {
+  if from == "UInt64" { return false }
+  let signed = from == "Int" || from.starts_with("Int<") || from == "Int8" || from == "Int16" || from == "Int32"
+  if to == "UInt64" { return !signed }
+  if to == "Int" { return true }
+  if from == "Int8" { return to == "Int16" || to == "Int32" }
+  if from == "Int16" { return to == "Int32" }
+  if from == "UInt8" { return to == "Int16" || to == "Int32" || to == "UInt16" || to == "UInt32" }
+  if from == "UInt16" { return to == "Int32" || to == "UInt32" }
+  return false
+}
+
+// `x.to_int8()`, `x.truncate_uint32()`, `x.to_float()`...
+fn convert(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int, from: view String, to: view String, truncate: Bool) -> Int {
+  let v = expression(l, tree, receiver)
+  if from == to { return v }
+  if is_float(from) && is_float(to) {
+    if from == "Float32" { return numeric(l, "S2F", v, -1) }
+    return numeric(l, "F2S", v, -1)
+  }
+  if is_float(to) {
+    if from == "UInt64" { unsupported("a UInt64 made a float") }
+    if to == "Float32" { return numeric(l, "I2S", v, -1) }
+    return numeric(l, "I2F", v, -1)
+  }
+  let range = narrow_range(to)
+  if is_float(from) {
+    if to == "UInt64" { unsupported("a float made a UInt64") }
+    var wide = v
+    if from == "Float32" { wide = numeric(l, "S2F", wide, -1) }
+    conversion_position(l, tree, receiver)
+    let whole = numeric(l, "F2I", wide, -1)
+    if range != "" { return numeric(l, "Chk({range}, 6)", whole, -1) }
+    return whole
+  }
+  if truncate {
+    if range != "" { return numeric(l, "Ext({range})", v, -1) }
+    return v
+  }
+  if always_fits(from, to) { return v }
+  conversion_position(l, tree, receiver)
+  var checked = v
+  // a UInt64 above the largest Int looks negative
+  if from == "UInt64" { checked = numeric(l, "Chk(NonNeg, 5)", checked, -1) }
+  if range != "" { return numeric(l, "Chk({range}, 5)", checked, -1) }
+  return numeric(l, "Chk(NonNeg, 5)", checked, -1)
 }
 
 fn float_binary(l: mut Lower, op: view String, a: Int, b: Int, narrow: Bool) -> Int {
@@ -1223,7 +1321,6 @@ fn numeric_library_method(owner: view String, name: view String) -> String {
 fn method_target(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let owner = method_owner(l, tree, node)
   let name = method_name(tree, node)
-  if owner == "String" && has_string_library_method(name) { return named_target(l, "String__{name}") }
   let numeric = numeric_library_method(owner, name)
   if numeric != "" { return named_target(l, numeric) }
   let k = find_method(l, owner, name, "")
@@ -1284,6 +1381,11 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   if target < 0 {
     let raw = raw_call(l, tree, name, arguments)
     if raw >= 0 { return raw }
+    // the bits are the value: nothing to do
+    if (name == "float_from_bits" || name == "float32_from_bits") && children(tree, arguments) == 1 {
+      return expression(l, tree, ast.child(tree, arguments, 0))
+    }
+    if name == "panic" && children(tree, arguments) == 1 { return stop_with(l, tree, ast.child(tree, arguments, 0)) }
     let owned_print = name == "std__print_owned"
     if (name != "print" && !owned_print) || children(tree, arguments) != 1 { unsupported("a call to {name}") }
     let argument = ast.child(tree, arguments, 0)
@@ -1308,7 +1410,7 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     let v = expression(l, tree, argument)
     if ty == "Text" { emit(l, instruction(ir.Kind.PrintText, -1, v, -1, 0)) } else if ty == "Bool" {
       emit(l, instruction(ir.Kind.PrintBool, -1, v, -1, 0))
-    } else if ty == "Int" || ty.starts_with("Int<") || ty == "UInt8" {
+    } else if is_integer(ty) && ty != "UInt64" {
       emit(l, instruction(ir.Kind.PrintInt, -1, v, -1, 0))
     } else {
       unsupported("print of {ty}")
@@ -1317,6 +1419,30 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   let nodes = call_nodes(tree, arguments, -1)
   return direct_call(l, tree, nodes, target)
+}
+
+fn stop_with(l: mut Lower, tree: view List<ast.AstNode>, argument: Int) -> Int {
+  let ty = expression_type(l, argument)
+  var bytes = -1
+  var length = -1
+  if ty == "String" && tree.at(argument).tag != "Text" {
+    if !is_stored(l, tree, argument) { unsupported("panic with a temporary String") }
+    let at = held_place(l, tree, argument)
+    let whole = offset_by(l, at.base, at.offset)
+    bytes = load_header(l, whole, 0)
+    length = load_header(l, whole, 8)
+  } else {
+    var text = -1
+    if tree.at(argument).tag == "Text" { text = text_literal(l, tree, argument) } else { text = expression(l, tree, argument) }
+    bytes = offset_by(l, text, 8)
+    length = load(l, text, 0)
+  }
+  mark_position(l)
+  emit(l, instruction(ir.Kind.Panic, -1, bytes, length, 0))
+  let unused = register(l)
+  terminate(l, ir.Term.Unreachable)
+  l.current = block(l)
+  return -1
 }
 
 fn raw_call(l: mut Lower, tree: view List<ast.AstNode>, name: view String, args: Int) -> Int {
@@ -1340,7 +1466,7 @@ fn raw_call(l: mut Lower, tree: view List<ast.AstNode>, name: view String, args:
     return result
   }
   if name == "__alloc" || name == "__free" ||
-      name == "__load8" || name == "__load64" || name == "__store8" || name == "__store64" {
+    name == "__load8" || name == "__load64" || name == "__store8" || name == "__store64" {
     let address = expression(l, tree, first)
     if name == "__load8" { return load_byte(l, address, 0) }
     if name == "__load64" { return load(l, address, 0) }
@@ -1360,7 +1486,7 @@ fn raw_call(l: mut Lower, tree: view List<ast.AstNode>, name: view String, args:
       }
     }
     return register(l)
-  }
+    }
   return -1
 }
 
@@ -1384,8 +1510,7 @@ fn callback_loans(l: view Lower, ty: view String) -> List<Bool> {
   return move lent
 }
 
-fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, target: Int, callee: Int,
-    lent: view List<Bool>, result: view String, consumes: Bool, library: Bool) -> Int {
+fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, target: Int, callee: Int, lent: view List<Bool>, result: view String, consumes: Bool, library: Bool) -> Int {
   var pending_owned = false
   for k in 0..nodes.len() {
     if !lent.at(k) { pending_owned = check_early_return(l, tree, nodes.at(k), pending_owned) }
@@ -1509,10 +1634,12 @@ fn hoist(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, lent
   for k in 0..nodes.len() { early.push(-1) }
   for k in 0..nodes.len() {
     let node = nodes.at(k)
-    if !lent.at(k) || is_stored(l, tree, node) { continue }
+    // a Text variable is not a String: lending it as one makes a temporary too
+    let converted = lent.at(k) && tree.at(node).tag != "Text" && expression_type(l, node) == "Text"
+    if !lent.at(k) || (is_stored(l, tree, node) && !converted) { continue }
     // the copy of a literal is made without moving anything before it
     var earlier = k
-    if tree.at(node).tag == "Text" { earlier = 0 }
+    if tree.at(node).tag == "Text" || converted { earlier = 0 }
     for j in 0..earlier {
       if lent.at(j) || early.at(j) >= 0 { continue }
       let before = nodes.at(j)
@@ -1524,9 +1651,19 @@ fn hoist(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, lent
       let kept = keep_value(l, tree, before)
       early.set(j, kept)
     }
-    let ty = type_of(l, node)
-    if !owns(l, ty) { unsupported("a temporary lent as {ty}") }
-    let home = keep_value(l, tree, node)
+    var ty = String.from("String")
+    var home = -1
+    if converted {
+      home = zero_slot(l, 3)
+      let text = expression(l, tree, node)
+      let length = load(l, text, 0)
+      let start = offset_by(l, text, 8)
+      append(l, home, start, length)
+    } else {
+      ty = type_of(l, node)
+      if !owns(l, ty) { unsupported("a temporary lent as {ty}") }
+      home = keep_value(l, tree, node)
+    }
     let flag = track(l, -1, home, ty)
     early.set(k, home)
   }
@@ -1543,31 +1680,21 @@ fn prints_temporary(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> B
   return expression_type(l, argument) == "String" && !is_stored(l, tree, argument)
 }
 
-fn has_string_library_method(name: view String) -> Bool {
-  return name == "split" || name == "slice" || name == "is_boundary"
-}
-
 // Library functions are queued by the checker, before these bodies are lowered and before the runtime helpers.
 fn library_signature(name: view String) -> Signature {
   var lent = List<Bool>.new()
   var result = String.from("String")
-  if name == "String__split" || name == "String__slice" || name == "String__is_boundary" {
-    lent.push(true)
-    lent.push(name == "String__split")
-    if name == "String__slice" { lent.push(false) }
-    if name == "String__split" { result = String.from("List<String>") }
-    if name == "String__is_boundary" { result = String.from("Bool") }
-    return Signature {
-      name: String.from(name), result: move result, lent: move lent,
-      receiver: true, consumes_receiver: false, lib: true, sub: type_terms.empty(),
-    }
-  }
   if name == "m__min_i64" || name == "m__max_i64" {
     lent.push(false)
     lent.push(false)
     return Signature {
-      name: String.from(name), result: String.from("Int"), lent: move lent,
-      receiver: true, consumes_receiver: false, lib: true, sub: type_terms.empty(),
+      name: String.from(name),
+      result: String.from("Int"),
+      lent: move lent,
+      receiver: true,
+      consumes_receiver: false,
+      lib: true,
+      sub: type_terms.empty(),
     }
   }
   if name == "std__print_owned" { result.clear() }
@@ -1576,12 +1703,19 @@ fn library_signature(name: view String) -> Signature {
     lent.push(name == "std__fmt_val__String" || name == "Show__String__show")
   }
   return Signature {
-    name: String.from(name), result: move result, lent: move lent, receiver: false, consumes_receiver: false, lib: true, sub: type_terms.empty(),
+    name: String.from(name),
+    result: move result,
+    lent: move lent,
+    receiver: false,
+    consumes_receiver: false,
+    lib: true,
+    sub: type_terms.empty(),
   }
 }
 
 fn library_function(l: mut Lower, index: Int) -> ir.Function {
   let name = String.from(l.signatures.at(index).name)
+  l.in_library = true
   l.blocks = List<ir.Block>.new()
   l.closed = List<Bool>.new()
   l.marked = List<Int>.new()
@@ -1591,8 +1725,7 @@ fn library_function(l: mut Lower, index: Int) -> ir.Function {
   var parameters = 3
   if name == "std__print_owned" { parameters = 1 }
   if name.starts_with("Show__") { parameters = 2 }
-  if name == "String__slice" { parameters = 4 }
-  if name == "String__is_boundary" || name == "m__min_i64" || name == "m__max_i64" { parameters = 2 }
+  if name == "m__min_i64" || name == "m__max_i64" { parameters = 2 }
   l.registers = parameters
   l.current = block(l)
   if name == "std__print_owned" {
@@ -1603,18 +1736,10 @@ fn library_function(l: mut Lower, index: Int) -> ir.Function {
     let unused = register(l)
     leave(l, 0)
     terminate(l, ir.Term.Return(-1))
-  } else if name == "String__split" {
-    split_string(l)
-  } else if name == "String__slice" {
-    slice_string(l)
-  } else if name == "String__is_boundary" {
-    string_boundary(l)
   } else if name == "m__min_i64" {
     select_int(l, "Lt")
   } else if name == "m__max_i64" {
     select_int(l, "Gt")
-  } else if name == "String__find_from" {
-    find_from(l)
   } else if name.starts_with("Show__") {
     show_value(l, name)
   } else {
@@ -1704,8 +1829,7 @@ fn show_value(l: mut Lower, name: view String) {
     var args = List<Int>.new()
     args.push(result)
     args.push(1)
-    if name == "Show__Char__show" { call_helper(l, "__str_push_char", -1, args) }
-    else { call_helper(l, "__str_push_int", -1, args) }
+    if name == "Show__Char__show" { call_helper(l, "__str_push_char", -1, args) } else { call_helper(l, "__str_push_int", -1, args) }
     let unused = register(l)
     emit(l, instruction(ir.Kind.Const, flag, -1, -1, 0))
     finish_string(l, result)
@@ -1719,17 +1843,6 @@ fn show_value(l: mut Lower, name: view String) {
     append(l, result, start, load(l, 1, 8))
   }
   finish_string(l, result)
-}
-
-// String.split and String.find_from are lazy library methods, with the bodies in src/prelude_string.yx.
-fn find_piece(l: mut Lower, from: Int) -> Int {
-  let d = register(l)
-  var i = instruction(ir.Kind.Call, d, -1, -1, named_target(l, "String__find_from"))
-  i.args.push(1)
-  i.args.push(2)
-  i.args.push(from)
-  emit(l, move i)
-  return d
 }
 
 fn push_slice(l: mut Lower, dst: Int, src: Int, from: Int, to: Int) {
@@ -1749,58 +1862,6 @@ fn append_slice(l: mut Lower, dst: Int, address: Int, size: Int, from: Int, to: 
   let unused = register(l)
 }
 
-// Construct and move one piece into the output, retaining its cleared drop flag until the scope ends.
-fn split_piece(l: mut Lower, out: Int, from: Int, to: Int, last: Bool) {
-  let piece = zero_slot(l, 3)
-  let flag = track(l, -1, piece, "String")
-  var end = to
-  if last { end = load_header(l, 1, 8) }
-  push_slice(l, piece, 1, from, end)
-  emit(l, instruction(ir.Kind.Const, flag, -1, -1, 0))
-  let moved = copy_temporary(l, piece, "String")
-  push_element(l, out, moved, "String")
-  let unused = register(l)
-}
-
-fn split_string(l: mut Lower) {
-  let sep_len = register_copy(l, load_header(l, 2, 8))
-  let bad = block(l)
-  let valid = block(l)
-  let start = block(l)
-  let empty = with_constant(l, "Eq", sep_len, 0)
-  terminate(l, ir.Term.Branch(empty, bad, valid))
-  l.current = bad
-  library_panic(l, "537472696e672e73706c697420736570617261746f7220697320656d707479")
-  jump(l, start)
-  l.current = valid
-  jump(l, start)
-  l.current = start
-
-  let out = zero_slot(l, 3)
-  let flag = track(l, -1, out, "List<String>")
-  let first = register_copy(l, constant(l, 0))
-  let index = register_copy(l, find_piece(l, constant(l, 0)))
-  let head = block(l)
-  let inside = block(l)
-  let after = block(l)
-  jump(l, head)
-  l.current = head
-  let found = with_constant(l, "Ge", index, 0)
-  terminate(l, ir.Term.Branch(found, inside, after))
-  l.current = inside
-  let mark = l.owned.len()
-  split_piece(l, out, first, index, false)
-  copy(l, first, binary(l, "Add", index, sep_len))
-  copy(l, index, find_piece(l, first))
-  leave(l, mark)
-  jump(l, head)
-  l.current = after
-
-  split_piece(l, out, first, -1, true)
-  emit(l, instruction(ir.Kind.Const, flag, -1, -1, 0))
-  finish_string(l, out)
-}
-
 fn library_panic(l: mut Lower, hex: view String) {
   let message = text_hex(l, hex)
   let bytes = offset_by(l, message, 8)
@@ -1809,102 +1870,6 @@ fn library_panic(l: mut Lower, hex: view String) {
   let unused = register(l)
   terminate(l, ir.Term.Unreachable)
   l.current = block(l)
-}
-
-// Short-circuit the two range checks before testing the byte at an endpoint.
-fn check_slice_boundary(l: mut Lower, endpoint: Int, message: view String) {
-  let accepted = block(l)
-  let outside = block(l)
-  let next = block(l)
-  let limited = block(l)
-  let nonnegative = with_constant(l, "Ge", endpoint, 0)
-  terminate(l, ir.Term.Branch(nonnegative, limited, outside))
-  l.current = limited
-  let within = binary(l, "Le", endpoint, load_header(l, 1, 8))
-  terminate(l, ir.Term.Branch(within, accepted, outside))
-  l.current = accepted
-  let d = register(l)
-  var call = instruction(ir.Kind.Call, d, -1, -1, named_target(l, "String__is_boundary"))
-  call.args.push(1)
-  call.args.push(endpoint)
-  emit(l, move call)
-  let bad = block(l)
-  let valid = block(l)
-  let after_check = block(l)
-  terminate(l, ir.Term.Branch(d, valid, bad))
-  l.current = bad
-  library_panic(l, message)
-  jump(l, after_check)
-  l.current = valid
-  jump(l, after_check)
-  l.current = after_check
-  jump(l, next)
-  l.current = outside
-  jump(l, next)
-  l.current = next
-}
-
-fn slice_string(l: mut Lower) {
-  let reversed = binary(l, "Gt", 2, 3)
-  let bad = block(l)
-  let valid = block(l)
-  let next = block(l)
-  terminate(l, ir.Term.Branch(reversed, bad, valid))
-  l.current = bad
-  // String.slice start is after end
-  library_panic(l, "537472696e672e736c69636520737461727420697320616674657220656e64")
-  jump(l, next)
-  l.current = valid
-  jump(l, next)
-  l.current = next
-  // String.slice start/end is not a character boundary
-  check_slice_boundary(l, 2, "537472696e672e736c696365207374617274206973206e6f7420612063686172616374657220626f756e64617279")
-  check_slice_boundary(l, 3, "537472696e672e736c69636520656e64206973206e6f7420612063686172616374657220626f756e64617279")
-  let result = zero_slot(l, 3)
-  let flag = track(l, -1, result, "String")
-  push_slice(l, result, 1, 2, 3)
-  clear_flag(l, flag)
-  finish_string(l, result)
-}
-
-// Lower the two comparisons in either of is_boundary's early returns.
-fn boundary_endpoint(l: mut Lower, first: view String, second: view String, value: Int) {
-  let yes = block(l)
-  let no = block(l)
-  let join = block(l)
-  let rhs = block(l)
-  let c = with_constant(l, first, 1, 0)
-  terminate(l, ir.Term.Branch(c, yes, rhs))
-  l.current = rhs
-  let other = binary(l, second, 1, load_header(l, 0, 8))
-  terminate(l, ir.Term.Branch(other, yes, no))
-  l.current = yes
-  let result = constant(l, value)
-  terminate(l, ir.Term.Return(result))
-  l.current = block(l)
-  jump(l, join)
-  l.current = no
-  jump(l, join)
-  l.current = join
-}
-
-fn string_boundary(l: mut Lower) {
-  boundary_endpoint(l, "Eq", "Eq", 1)
-  boundary_endpoint(l, "Lt", "Gt", 0)
-  let byte = register_copy(l, string_byte(l, 0, 1))
-  let result = register(l)
-  let ascii = with_constant(l, "Lt", byte, 128)
-  copy(l, result, ascii)
-  let rhs = block(l)
-  let join = block(l)
-  terminate(l, ir.Term.Branch(result, join, rhs))
-  l.current = rhs
-  copy(l, result, with_constant(l, "Ge", byte, 192))
-  jump(l, join)
-  l.current = join
-  terminate(l, ir.Term.Return(result))
-  l.current = block(l)
-  terminate(l, ir.Term.Unreachable)
 }
 
 fn select_int(l: mut Lower, comparison: view String) {
@@ -1928,109 +1893,6 @@ fn register_copy(l: mut Lower, value: Int) -> Int {
   let d = register(l)
   copy(l, d, value)
   return d
-}
-
-fn find_from(l: mut Lower) {
-  let size = register_copy(l, load_header(l, 0, 8))
-  let sep_len = register_copy(l, load_header(l, 1, 8))
-  let neg = with_constant(l, "Lt", 2, 0)
-  let bad = block(l)
-  let valid = block(l)
-  let after_bad = block(l)
-  terminate(l, ir.Term.Branch(neg, bad, valid))
-  l.current = bad
-  let rejected = string_byte(l, 0, 2)
-  terminate(l, ir.Term.Return(rejected))
-  l.current = valid
-  jump(l, after_bad)
-  l.current = block(l)
-  jump(l, after_bad)
-  l.current = after_bad
-
-  let empty = with_constant(l, "Eq", sep_len, 0)
-  let no_sep = block(l)
-  let has_sep = block(l)
-  let search = block(l)
-  terminate(l, ir.Term.Branch(empty, no_sep, has_sep))
-  l.current = no_sep
-  let in_range = binary(l, "Le", 2, size)
-  let fits = block(l)
-  let too_far = block(l)
-  let missing = block(l)
-  terminate(l, ir.Term.Branch(in_range, fits, too_far))
-  l.current = fits
-  terminate(l, ir.Term.Return(2))
-  l.current = too_far
-  jump(l, missing)
-  l.current = block(l)
-  jump(l, missing)
-  l.current = missing
-  let absent = constant(l, -1)
-  terminate(l, ir.Term.Return(absent))
-  l.current = block(l)
-  jump(l, search)
-  l.current = has_sep
-  jump(l, search)
-
-  l.current = search
-  let first = register_copy(l, string_byte(l, 1, constant(l, 0)))
-  let last = register_copy(l, binary(l, "Sub", size, sep_len))
-  let i = register_copy(l, 2)
-  let head = block(l)
-  let at = block(l)
-  let done = block(l)
-  jump(l, head)
-  l.current = head
-  let more = binary(l, "Le", i, last)
-  terminate(l, ir.Term.Branch(more, at, done))
-  l.current = at
-  let starts = binary(l, "Eq", string_byte(l, 0, i), first)
-  let same = block(l)
-  let different = block(l)
-  let next = block(l)
-  terminate(l, ir.Term.Branch(starts, same, different))
-  l.current = same
-  let j = register_copy(l, constant(l, 1))
-  let compare = block(l)
-  let advance_j = block(l)
-  let compared = block(l)
-  jump(l, compare)
-  l.current = compare
-  let remaining = binary(l, "Lt", j, sep_len)
-  let check_byte = block(l)
-  terminate(l, ir.Term.Branch(remaining, check_byte, compared))
-  l.current = check_byte
-  let a = string_byte(l, 0, binary(l, "Add", i, j))
-  let b = string_byte(l, 1, j)
-  let equal = binary(l, "Eq", a, b)
-  terminate(l, ir.Term.Branch(equal, advance_j, compared))
-  l.current = advance_j
-  advance(l, j)
-  jump(l, compare)
-  l.current = compared
-  let found = binary(l, "Eq", j, sep_len)
-  let matched = block(l)
-  let mismatched = block(l)
-  let end_if = block(l)
-  terminate(l, ir.Term.Branch(found, matched, mismatched))
-  l.current = matched
-  terminate(l, ir.Term.Return(i))
-  l.current = mismatched
-  jump(l, end_if)
-  l.current = block(l)
-  jump(l, end_if)
-  l.current = end_if
-  jump(l, next)
-  l.current = different
-  jump(l, next)
-  l.current = next
-  advance(l, i)
-  jump(l, head)
-  l.current = done
-  let not_found = constant(l, -1)
-  terminate(l, ir.Term.Return(not_found))
-  l.current = block(l)
-  terminate(l, ir.Term.Unreachable)
 }
 
 fn argument_value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
@@ -2129,7 +1991,9 @@ fn bytes_of(l: mut Lower, tree: view List<ast.AstNode>, node: Int, before: Int) 
 }
 
 fn conversion_position(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int) {
-  let at = first_position(tree, receiver)
+  // the receiver's own position, or the first one inside it
+  var at = position_node(tree, receiver)
+  if at < 0 { at = first_position(tree, receiver) }
   l.site = read_position(l, tree, at)
 }
 
@@ -2155,11 +2019,11 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     return made
   }
   if count == 1 && method_owner(l, tree, node) == "Char" &&
-      tree.at(receiver).tag == "Var" && l.bound.identities.at(receiver) < 0 &&
-      (name == "from_int" || name == "is_valid") {
+    tree.at(receiver).tag == "Var" && l.bound.identities.at(receiver) < 0 &&
+    (name == "from_int" || name == "is_valid") {
     let value = expression(l, tree, argument)
     return scalar_character(l, name, value)
-  }
+    }
   let ty = expression_type(l, receiver)
   if ty == "Char" && count == 0 && (name == "to_int" || name == "utf8_len") {
     let value = expression(l, tree, receiver)
@@ -2172,43 +2036,17 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   if count == 0 {
     let conversion = types.numeric_conversion(name)
-    if ty == "UInt8" && (conversion == "UInt8" || conversion == "Int") {
-      return expression(l, tree, receiver)
-    }
-    if conversion == "UInt8" && (ty == "Int" || ty.starts_with("Int<")) {
-      let value = expression(l, tree, receiver)
-      if name.starts_with("truncate_") { return numeric(l, "Ext(U8)", value, -1) }
-      conversion_position(l, tree, receiver)
-      return numeric(l, "Chk(U8, 5)", value, -1)
-    }
-    if (is_float(ty) && (is_float(conversion) || conversion == "Int")) ||
-        ((ty == "Int" || ty.starts_with("Int<")) && is_float(conversion)) {
-      let v = expression(l, tree, receiver)
-      if ty == conversion { return v }
-      if conversion == "Float" {
-        if ty == "Float32" { return numeric(l, "S2F", v, -1) }
-        return numeric(l, "I2F", v, -1)
-      }
-      if conversion == "Float32" {
-        if ty == "Float" { return numeric(l, "F2S", v, -1) }
-        return numeric(l, "I2S", v, -1)
-      }
-      var wide = v
-      if ty == "Float32" { wide = numeric(l, "S2F", wide, -1) }
-      conversion_position(l, tree, receiver)
-      return numeric(l, "F2I", wide, -1)
+    if (is_integer(ty) || is_float(ty)) && (is_integer(conversion) || is_float(conversion)) {
+      return convert(l, tree, receiver, ty, conversion, name.starts_with("truncate_"))
     }
   }
-  if ty == "UInt8" && count == 1 {
+  if is_integer(ty) && count == 1 {
     var op = String.new()
-    if name == "wrapping_add" { op = String.from("WAdd") }
-    else if name == "wrapping_sub" { op = String.from("WSub") }
-    else if name == "wrapping_mul" { op = String.from("WMul") }
+    if name == "wrapping_add" { op = String.from("WAdd") } else if name == "wrapping_sub" { op = String.from("WSub") } else if name == "wrapping_mul" { op = String.from("WMul") }
     if op != "" {
       let a = expression(l, tree, receiver)
       let b = expression(l, tree, argument)
-      let result = numeric(l, op, a, b)
-      return numeric(l, "Ext(U8)", result, -1)
+      return wrap(l, op, a, b, ty)
     }
   }
   if is_list(ty) { return list_method(l, tree, node) }
@@ -2262,9 +2100,9 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     return d
   }
   if name != "push_int" && name != "push_char" && name != "byte" && name != "push_byte" &&
-      name != "char_at" && name != "char_size" {
+    name != "char_at" && name != "char_size" {
     unsupported("the String method {name}")
-  }
+    }
   let x = expression(l, tree, argument)
   if name == "push_byte" { return push_byte(l, tree, receiver, x) }
   let at = held_place(l, tree, receiver)
@@ -2354,8 +2192,7 @@ fn with_temporary(l: mut Lower, tree: view List<ast.AstNode>, node: Int, receivi
   let home = keep_value(l, tree, held)
   let flag = track(l, -1, home, "String")
   var d = -1
-  if receiving && name == "len" { d = load_header(l, home, 8) }
-  else if receiving && (name == "char_at" || name == "char_size") {
+  if receiving && name == "len" { d = load_header(l, home, 8) } else if receiving && (name == "char_at" || name == "char_size") {
     let index = expression(l, tree, ast.child(tree, arguments, 0))
     d = read_character(l, name, home, index)
   } else if receiving {
@@ -3218,8 +3055,7 @@ fn defer_return(l: mut Lower, tree: view List<ast.AstNode>, value: Int, ty: view
   if l.dead || l.deferred.len() == 0 { return value }
   var saved = value
   var flag = -1
-  if is_scalar(ty) { saved = register_copy(l, value) }
-  else if owns(l, ty) { flag = track(l, -1, value, ty) }
+  if is_scalar(ty) { saved = register_copy(l, value) } else if owns(l, ty) { flag = track(l, -1, value, ty) }
   run_defers(l, tree, 0)
   clear_flag(l, flag)
   return saved
@@ -3262,7 +3098,6 @@ fn statements(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int
   var at = list + 1
   while at < tree.at(list).end {
     let last = tree.at(at).end == tree.at(list).end
-    if result >= 0 && tree.at(at).tag == "Defer" { unsupported("defer inside a value block") }
     if result >= 0 && last && tree.at(at).tag == "Expr" {
       let v = expression(l, tree, ast.child(tree, at, 0))
       copy(l, result, v)
@@ -3467,7 +3302,7 @@ fn for_range(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   if tree.at(ast.child(tree, node, 0)).tag != "_" || tree.at(range).tag != "IterRange" ||
     tree.at(ast.child(tree, node, 4)).tag != "_" {
     unsupported("a `for` over anything but a range without `step`")
-  }
+    }
   let from = ast.child(tree, range, 0)
   let to = ast.child(tree, range, 1)
   let inclusive = tree.at(ast.child(tree, range, 2)).tag == "true"
@@ -3601,9 +3436,7 @@ fn type_name(tree: view List<ast.AstNode>, node: Int) -> String {
     while at < tree.at(params).end {
       let mode = tag(tree, ast.child(tree, at, 0))
       let ty = type_name(tree, ast.child(tree, at, 1))
-      if mode == "View" { parts.push("view {ty}") }
-      else if mode == "Mut" { parts.push("mut {ty}") }
-      else { parts.push(move ty) }
+      if mode == "View" { parts.push("view {ty}") } else if mode == "Mut" { parts.push("mut {ty}") } else { parts.push(move ty) }
       at = tree.at(at).end
     }
     let arguments = parts.join(", ")
@@ -3632,6 +3465,7 @@ fn function(l: mut Lower, tree: view List<ast.AstNode>, node: Int, index: Int) -
   l.site = ir.Location { file: 0, line: 0, column: 0 }
   l.result = -1
   l.function_index = index
+  l.in_library = l.signatures.at(index).lib
   l.dead = false
   l.current_sub = type_terms.copy(l.signatures.at(index).sub)
   // Different instantiations reuse the same lexical binding IDs.
@@ -3688,7 +3522,7 @@ fn function(l: mut Lower, tree: view List<ast.AstNode>, node: Int, index: Int) -
     name: String.from(l.signatures.at(index).name),
     params: count,
     registers: l.registers,
-    lib: false,
+    lib: l.in_library,
     ranges: List<ir.Range>.new(),
     slots: move slots,
     blocks: move blocks,
@@ -3721,7 +3555,7 @@ fn mark_lent(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     let nodes = call_nodes(tree, arguments, receiver)
     for k in 0..nodes.len() {
       let argument = nodes.at(k)
-      if lent.at(k) && tree.at(argument).tag == "Var" {
+      if lent.at(k) && tree.at(argument).tag == "Var" && expression_type(l, argument) != "Text" {
         l.boxed.set(l.bound.identities.at(argument), true)
       }
     }
@@ -3829,7 +3663,7 @@ fn signature_of(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: vi
     result = type_terms.substitute(type_name(tree, declared), sub)
     let size = words(l, result)
   }
-  return Signature { name: String.from(name), result: move result, lent: move lent, receiver: receiver, consumes_receiver: consumes_receiver, lib: false, sub: move sub }
+  return Signature { name: String.from(name), result: move result, lent: move lent, receiver: receiver, consumes_receiver: consumes_receiver, lib: node >= l.library, sub: move sub }
 }
 
 // ---------- runtime routines ----------
@@ -3865,7 +3699,7 @@ fn routine(l: mut Lower, k: Int) -> ir.Function {
   let ty = String.from(l.helpers.at(k).ty)
   var parameters = 3
   if name == "__str_push_int" || name == "__str_push_char" || name == "__list_grow" ||
-      name == "__str_char_at" || name == "__str_char_size" { parameters = 2 }
+    name == "__str_char_at" || name == "__str_char_size" { parameters = 2 }
   if ty != "" { parameters = 1 }
   l.registers = parameters
   l.current = block(l)
@@ -4123,9 +3957,7 @@ fn char_bytes(l: mut Lower, bytes: Int, size: Int, width: Int, limit: Int, prefi
     write_char_bytes(l, bytes, size, width, prefix)
     jump(l, join)
     l.current = no
-    if width == 1 { char_bytes(l, bytes, size, 2, 2048, 192) }
-    else if width == 2 { char_bytes(l, bytes, size, 3, 65536, 224) }
-    else { char_bytes(l, bytes, size, 4, 0, 240) }
+    if width == 1 { char_bytes(l, bytes, size, 2, 2048, 192) } else if width == 2 { char_bytes(l, bytes, size, 3, 65536, 224) } else { char_bytes(l, bytes, size, 4, 0, 240) }
     jump(l, join)
     l.current = join
   } else {
@@ -4243,8 +4075,7 @@ fn leading_prefix(l: mut Lower, result: Int, size: Int, width: Int, prefix: Int)
   emit(l, instruction(ir.Kind.Const, result, -1, -1, prefix))
   jump(l, end)
   l.current = no
-  if width == 2 { leading_prefix(l, result, size, 3, 224) }
-  else { emit(l, instruction(ir.Kind.Const, result, -1, -1, 240)) }
+  if width == 2 { leading_prefix(l, result, size, 3, 224) } else { emit(l, instruction(ir.Kind.Const, result, -1, -1, 240)) }
   jump(l, end)
   l.current = end
 }
@@ -4353,8 +4184,7 @@ fn instance_of(l: view Lower, tree: view List<ast.AstNode>, call: Int, index: In
   return Instance { node: template.node, name: move name, owner: String.new(), sub: move sub }
 }
 
-fn bind_call_types(l: view Lower, tree: view List<ast.AstNode>, arguments: Int,
-    call: Int, declaration: Int, sub: mut type_terms.Substitution) {
+fn bind_call_types(l: view Lower, tree: view List<ast.AstNode>, arguments: Int, call: Int, declaration: Int, sub: mut type_terms.Substitution) {
   let parameters = ast.child(tree, declaration, 2)
   var arg = arguments + 1
   var param = parameters + 1
@@ -4386,8 +4216,7 @@ fn instantiation_label(l: view Lower, base: view String, sub: view type_terms.Su
   return move label
 }
 
-fn generic_method_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int,
-    owner: view String, index: Int) -> Instance {
+fn generic_method_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int, owner: view String, index: Int) -> Instance {
   let template = l.templates.at(index)
   var sub = method_sub(template, owner)
   for parameter in template.method_params {
@@ -4425,11 +4254,11 @@ fn function_target(l: view Lower, tree: view List<ast.AstNode>, node: Int, name:
   return named_target(l, found.name)
 }
 
-fn request_method(l: view Lower, owner: view String, name: view String, trait_name: view String,
-    pending: mut List<Instance>, seen: mut List<String>) {
+fn request_method(l: view Lower, owner: view String, name: view String, trait_name: view String, pending: mut List<Instance>, seen: mut List<String>) {
   let k = find_method(l, owner, name, trait_name)
-  if k < 0 || l.templates.at(k).generics.len() == 0 { return }
+  if k < 0 { return }
   let template = l.templates.at(k)
+  if template.generics.len() == 0 && template.node < l.library { return }
   let label = method_label(l, owner, name, template.trait_name)
   if seen.contains(label) { return }
   seen.push(String.from(label))
@@ -4440,7 +4269,6 @@ fn request_method(l: view Lower, owner: view String, name: view String, trait_na
 fn discover_method(l: view Lower, tree: view List<ast.AstNode>, node: Int, pending: mut List<Instance>, seen: mut List<String>) {
   let owner = method_owner(l, tree, node)
   let name = method_name(tree, node)
-  if owner == "String" && has_string_library_method(name) { request_library("String__{name}", pending, seen) }
   let numeric = numeric_library_method(owner, name)
   if numeric != "" { request_library(numeric, pending, seen) }
   let k = find_method(l, owner, name, "")
@@ -4474,8 +4302,7 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
     let wanted = comparison_trait(ast.name_at(tree, node, 0))
     if wanted != "" {
       let owner = expression_type(l, ast.child(tree, node, 1))
-      if wanted == "Equal" { request_method(l, owner, "eq", wanted, pending, seen) }
-      else { request_method(l, owner, "cmp", wanted, pending, seen) }
+      if wanted == "Equal" { request_method(l, owner, "eq", wanted, pending, seen) } else { request_method(l, owner, "cmp", wanted, pending, seen) }
     }
   }
   if !is_call || l.bound.identities.at(node) >= 0 { return }
@@ -4517,7 +4344,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
     } else if tree.at(declaration).tag == "Fn" {
       let name = ast.name_at(tree, declaration, 0)
       let generics = generic_names(tree, ast.child(tree, declaration, 1))
-      if generics.len() > 0 {
+      if generics.len() > 0 || declaration >= l.library {
         l.templates.push(Template { node: declaration, name: move name, owner: String.new(), trait_name: String.new(), generics: move generics, method_params: List<String>.new() })
       } else {
         declarations.push(declaration)
@@ -4537,7 +4364,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
       while method < tree.at(methods).end {
         let name = ast.name_at(tree, method, 0)
         let method_params = generic_names(tree, ast.child(tree, method, 1))
-        if generics.len() == 0 && method_params.len() == 0 {
+        if generics.len() == 0 && method_params.len() == 0 && method < l.library {
           declarations.push(method)
           owners.push(String.from(owner))
           names.push(String.from(name))
@@ -4546,7 +4373,12 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
         var copied = List<String>.new()
         for parameter in generics { copied.push(String.from(parameter)) }
         l.templates.push(Template {
-          node: method, name: move name, owner: String.from(owner), trait_name: String.from(trait_name), generics: move copied, method_params: move method_params,
+          node: method,
+          name: move name,
+          owner: String.from(owner),
+          trait_name: String.from(trait_name),
+          generics: move copied,
+          method_params: move method_params,
         })
         method = tree.at(method).end
       }
@@ -4576,8 +4408,6 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
     if found.node < 0 {
       if found.name == "std__print_owned" { l.print_owned = l.signatures.len() }
       l.signatures.push(library_signature(found.name))
-      if found.name == "String__split" { request_library("String__find_from", pending, seen) }
-      if found.name == "String__slice" { request_library("String__is_boundary", pending, seen) }
       if found.name.starts_with("std__fmt_") && found.name != "std__fmt_lit" {
         let ty = format_type(found.name)
         request_library("Show__{ty}__show", pending, seen)
@@ -4595,8 +4425,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
   l.first = declarations.len()
   for k in 0..declarations.len() {
     let node = declarations.at(k)
-    if node >= 0 { out.functions.push(function(l, tree, node, k)) }
-    else { out.functions.push(library_function(l, k)) }
+    if node >= 0 { out.functions.push(function(l, tree, node, k)) } else { out.functions.push(library_function(l, k)) }
   }
   // a routine may ask for another
   var k = 0
@@ -4623,14 +4452,31 @@ fn read(name: view String) -> String {
   return String.new()
 }
 
+// `File([program items])` and `File([library items])` as one list
+fn with_library(program_text: view String, library_text: view String) -> String {
+  var last = program_text.len() - 2
+  while last > 0 && !(program_text.byte(last) == 93 && program_text.byte(last + 1) == 41) { last = last - 1 }
+  var joined = program_text.slice(0, last)
+  joined.push_str(",")
+  // 6 is the length of `File([`
+  joined.push_slice(library_text, 6, library_text.len())
+  return move joined
+}
+
 fn main() {
   let args = env.args()
-  if args.len() != 3 {
-    io.eprintln("usage: lower FILE.ast SOURCE.yx")
+  if args.len() != 4 {
+    io.eprintln("usage: lower FILE.ast SOURCE.yx LIBRARY.ast")
     env.exit(2)
     return
   }
-  let file = ast.decode_linked(read(args.at(1)))
+  let program_text = read(args.at(1))
+  // the library's declarations go after the program's, in the same tree
+  let own = ast.decode_linked(String.from(program_text))
+  // the node the first library declaration will take: the one after the program's last
+  let items = ast.child(own.nodes, 0, 0)
+  let library = own.nodes.at(items).end
+  let file = ast.decode_linked(with_library(program_text, read(args.at(3))))
   let bound = locals.resolve(file.nodes)
   let checked = types.check_file(file.nodes, bound, true, false, 0)
   if checked.errors > 0 {
@@ -4648,6 +4494,8 @@ fn main() {
     sums: List<Sum>.new(),
     signatures: List<Signature>.new(),
     templates: List<Template>.new(),
+    library: library,
+    in_library: false,
     current_sub: type_terms.empty(),
     texts: List<String>.new(),
     locations: List<ir.Location>.new(),

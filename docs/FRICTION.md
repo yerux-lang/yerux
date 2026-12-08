@@ -867,3 +867,17 @@ A second batch closed the same kind of hole in `match`: a name bound twice in a 
 owned value, `match` on a Float, a struct or a tuple that owns memory, and `match mut` on a temporary were accepted
 (`tests/e2418_*` to `tests/e2429_*`).
 
+### 306. Open: the self-host types every `x.show()` as `String`
+
+With `struct C { n: Int }` and a method `fn show(view self) -> Int`, `let s: Int = a.show()` passes `yerux check`
+and the self-hosted checker rejects it: it takes the name for the one of `Show`.
+
+### 307. Open: the self-host does not know what a `-> Self` method returns
+
+With `fn new() -> Self` in `impl C`, `let d: Int = C.new()` is rejected by `yerux check` (`expected Int but this is
+C`). The self-hosted checker accepts it and leaves the type unknown, which later stages report as `type ?`.
+
+### 308. Open: the position of a call on a parenthesised receiver differs in the self-host
+
+In `(n + 1023).to_uint64() * 5u64` the Rust compiler places the method and the product where the receiver starts, and
+the self-hosted parser one column before, at the parenthesis. Only a checked operation's position shows it.

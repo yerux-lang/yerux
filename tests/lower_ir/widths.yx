@@ -1,0 +1,42 @@
+// integers of every width: arithmetic, wrapping, comparisons and conversions
+fn narrow(a: Int8, b: Int8) -> Int8 {
+  let c = a + b
+  let d = c - a
+  let e = d * b
+  let f = e / b
+  let g = f % b
+  return (-g).wrapping_add(a).wrapping_sub(b.wrapping_mul(a))
+}
+
+fn wide(a: UInt64, b: UInt64) -> Bool {
+  let c = (a + b - a) * b / b % b
+  let w = c.wrapping_add(a.wrapping_mul(b))
+  return w < a || w <= b || w > a || w >= b || w == a || w != b
+}
+
+fn conversions(n: Int, u: UInt64, small: UInt16, x: Float) {
+  print(n.to_int8())
+  print(n.to_int16())
+  print(n.truncate_int32())
+  print(n.to_uint32())
+  print(small.to_int())
+  print(small.to_uint32())
+  print(small.to_int8())
+  print(u.to_int())
+  print(u.to_uint8())
+  print(u.truncate_uint16())
+  let big = n.to_uint64()
+  let kept = small.to_uint64()
+  print(big == kept)
+  print(x.to_int32())
+  print(x.to_int())
+}
+
+fn main() {
+  print(narrow(1i8, 2i8))
+  print(wide(10u64, 3u64))
+  conversions(7, 8u64, 9u16, 1.5)
+  let one = 4607182418800017408u64
+  print(float_from_bits(one).to_int())
+  print(float32_from_bits(1065353216u32).to_int())
+}

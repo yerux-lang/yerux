@@ -209,14 +209,18 @@ Estado:
   `int_minmax.yx` cubre las llamadas a `Int.min` y `Int.max`. Los 44 casos también coincidieron al ejecutar el
   ELF x86-64 generado a partir del IR de `lower` compilado con `yerux-self build --stage`.
   `defer.yx` cubre la limpieza LIFO antes de los destructores, con fin de ámbito, `return`, `?`, `break` y
-  `continue`. También prueba `defer __free(p)` como en `std.io.write_stdout_bytes`. Sigue pendiente `defer`
-  dentro de los bloques que producen un valor. `string_chars.yx` compara la lectura y escritura UTF-8,
+  `continue`. También prueba `defer __free(p)` como en `std.io.write_stdout_bytes`. `defer_value.yx` cubre
+  `defer` dentro de los bloques que producen un valor. `string_chars.yx` compara la lectura y escritura UTF-8,
   incluidas las cuatro longitudes y el pánico por leer un byte de continuación. `char_conversion.yx` verifica
   las conversiones entre `Int` y `Char`, incluido el rechazo de sustitutos UTF-16.
   `string_push_slice.yx` cubre el préstamo de `String` y `Text`, un temporal y el pánico por un rango inválido.
-  El primer bloqueo observado en el lexer enlazado es `lower: unsupported: the String method starts_with`,
-  usado por `std.text.starts_with` y `std.text.strip_prefix`. El IR de Rust para el lexer tiene 315 funciones,
-  incluidas las dependencias.
+  Los métodos de `String` ya no se escriben a mano en `lower`: se bajan desde `src/prelude_string.yx`, cuyo árbol
+  recibe como tercer argumento, cuando el programa los pide (`search.yx` y `library.yx` cubren `starts_with`,
+  `ends_with`, `contains`, `find`, `replace`, `trim`, `repeat`, `is_empty`, `char_count` y `panic`).
+  `widths.yx` cubre los enteros de ancho fijo (aritmética comprobada y modular, comparaciones de `UInt64`,
+  conversiones) y `float_from_bits`; faltan las conversiones entre `UInt64` y float y los literales mayores que
+  `Int`. `text_as_string.yx` cubre prestar un `Text` donde se pide un `view String`. El primer bloqueo del lexer
+  enlazado pasa a ser las closures.
   El resolver aún pierde la posición de las llamadas calificadas que reescribe y no entrega una tabla de archivos
   ordenada como Rust ([fricción 302](../FRICTION.md#302-open-linking-a-qualified-call-drops-its-source-position)).
   Siguen pendientes la creación y destrucción de closures, los destructores genéricos y los métodos por defecto
