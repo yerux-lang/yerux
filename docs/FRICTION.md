@@ -788,3 +788,8 @@ set went from 72 to 132 identical programs. Still different: declaration-level e
 signatures and fields, `impl` blocks, consts, private items), some point at a neighbouring node, the
 lock-wait chain notes and the tuple / closure / type-parameter notes are missing, and the later errors of some
 programs are not reported.
+
+### 297. Open: the self-host rejects calling a function that shares its name with a local variable
+
+`let twice = 5; print(twice(twice))`, with `fn twice` declared, prints 10 with the Rust compiler; `yerux-self`
+reports that `twice` is a variable and cannot be called. Workaround: rename the variable. Found in `selfhost/x64.yx`.

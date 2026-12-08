@@ -149,11 +149,15 @@ Estado:
 - **B2 hecho salvo paridad completa:** `selfhost/x64.yx` genera desde ese volcado un ELF x86-64, estático o enlazado
   a libc si hay `extern`, con enteros, floats, hilos, pánicos con posición y desbordamiento de pila.
   `tests/x64_yx.sh` lo compara con el backend de Rust y es la columna `yx` de `native_matrix.sh`.
-- **Retornos de llamada desde C:** el lenguaje aún no los tiene (el comprobador rechaza `fn` en un `extern`; ver
-  `docs/FFI.md`). El emisor ya usa la convención System V entre funciones Yerux, así que no harán falta adaptadores.
-- **Asignación de registros (adelanto de B6):** `selfhost/x64alloc.yx`, exploración lineal con once registros,
-  constantes sin registro y comparación fundida con el salto. En `bench/src` queda en torno a 1,8 veces el tiempo
-  del backend de Rust (peor en coma flotante, que pasa por registros enteros); el objetivo de B6 es 1,15.
+- **Decisión pendiente (usuario): retornos de llamada desde C.** El lenguaje no los tiene (el comprobador rechaza
+  `fn` en un `extern`; diseño en `docs/FFI.md`, hito F3). Añadirlos cambia el lenguaje, el comprobador y el backend C,
+  así que no se hace sin esa decisión. `x64.yx` ya usa la convención System V entre funciones Yerux.
+- **B6 empezado:** `selfhost/x64alloc.yx`, exploración lineal con registros enteros y XMM (guardados alrededor de las
+  llamadas cuando compensa), constantes sin registro, comparación fundida con el salto y división por constantes sin
+  `idiv`. En `bench/src` (22 programas) la media geométrica es 1,7 veces el backend de Rust; 3 cumplen el objetivo
+  de 1,15. Peores: `concurrency_alloc_pool` (8 veces; falta caché de bloques por hilo), `nbody`, `matmul`,
+  `structs` y `spectral_norm` (más de 2).
+- **B5 bloqueado:** el punto fijo nativo necesita el lowering en Yerux (B1), que depende del front.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
   grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. La pasada completa de `native_matrix.sh` incluye los
   goldens de stdlib y concurrencia.
