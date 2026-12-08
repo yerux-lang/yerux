@@ -246,8 +246,10 @@ Estado:
   La biblioteca que recibe el lowerer incluye ahora `Clone for List<T>` desde `src/prelude_list.yx`.
   `list_clone.yx` compara el IR de la copia de listas de escalares y de cadenas, y modifica ambas copias.
   `eq_temporaries.yx` cubre `String.eq` con temporales de ambos lados, incluidos el orden de evaluación
-  y la liberación de los argumentos. Los AST enlazados de `types.yx` y `codegen.yx` avanzan hasta
-  `` lower: unsupported: a `for` over anything but a range without `step` ``.
+  y la liberación de los argumentos. `for_array.yx` compara el IR de la iteración sobre literales y variables
+  de array con elementos copiables, incluidos `Bool` empaquetados y structs, con `break` y `continue`.
+  Los AST enlazados de `types.yx` y `codegen.yx` superan el `for` sobre el array de `Text` de
+  `types.yx:1599`. Ambos se detienen con `lower: unsupported: an owned argument before a temporary`.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
   grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. La pasada completa de `native_matrix.sh` incluye los
   goldens de stdlib y concurrencia.
