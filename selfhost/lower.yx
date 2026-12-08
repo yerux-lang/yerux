@@ -2139,7 +2139,7 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     call_helper(l, "__str_eq", d, args)
     return d
   }
-  if name != "push_int" && name != "push_char" && name != "byte" && name != "push_byte" &&
+  if name != "push_int" && name != "push_char" && name != "byte" && name != "push_byte" && name != "reserve" &&
     name != "char_at" && name != "char_size" {
     unsupported("the String method {name}")
     }
@@ -2147,7 +2147,7 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   if name == "push_byte" { return push_byte(l, tree, receiver, x) }
   let at = held_place(l, tree, receiver)
   let whole = offset_by(l, at.base, at.offset)
-  if name == "push_int" || name == "push_char" {
+  if name == "push_int" || name == "push_char" || name == "reserve" {
     var args = List<Int>.new()
     args.push(whole)
     args.push(x)
@@ -4170,13 +4170,13 @@ fn routine(l: mut Lower, tree: view List<ast.AstNode>, k: Int) -> ir.Function {
   let ty = String.from(l.helpers.at(k).ty)
   var parameters = 3
   if name == "__str_push_int" || name == "__str_push_char" || name == "__list_grow" ||
-    name == "__str_char_at" || name == "__str_char_size" { parameters = 2 }
+    name == "__str_char_at" || name == "__str_char_size" || name == "__str_reserve" { parameters = 2 }
   if ty != "" { parameters = 1 }
   if name == "__drop_env" { parameters = 2 }
   l.registers = parameters
   l.current = block(l)
   var result = -1
-  if name == "__str_push" { push_bytes(l) } else if name == "__str_push_int" { push_int(l) } else if
+  if name == "__str_reserve" { reserve_bytes(l) } else if name == "__str_push" { push_bytes(l) } else if name == "__str_push_int" { push_int(l) } else if
   name == "__str_push_char" {
     push_char(l)
   } else if name == "__str_char_at" {
@@ -4305,14 +4305,8 @@ fn grow_list(l: mut Lower) {
 }
 
 // __str_push(string, bytes, n): append, growing to capacities of 2^k - 8 (56 first)
-fn push_bytes(l: mut Lower) {
-  let zero = constant(l, 0)
-  let some = binary(l, "Ne", 2, zero)
-  let done = when(l, some)
-  let length = load_header(l, 0, 8)
-  let capacity = load_header(l, 0, 16)
-  let need = binary(l, "Add", length, 2)
-  let big = binary(l, "Gt", need, capacity)
+// make the buffer of the String v0 hold `need` bytes, when `big` says it does not
+fn grow_buffer(l: mut Lower, length: Int, capacity: Int, need: Int, big: Int) {
   let grown = when(l, big)
   let wanted = register(l)
   copy(l, wanted, capacity)
@@ -4342,6 +4336,30 @@ fn push_bytes(l: mut Lower) {
   store(l, 0, 0, buffer)
   store(l, 0, 16, wanted)
   end_when(l, grown)
+}
+
+// `__str_reserve(string, extra)`
+fn reserve_bytes(l: mut Lower) {
+  let zero = constant(l, 0)
+  let some = binary(l, "Gt", 1, zero)
+  let done = when(l, some)
+  let length = load_header(l, 0, 8)
+  let capacity = load_header(l, 0, 16)
+  let need = binary(l, "Add", length, 1)
+  let big = binary(l, "Gt", need, capacity)
+  grow_buffer(l, length, capacity, need, big)
+  end_when(l, done)
+}
+
+fn push_bytes(l: mut Lower) {
+  let zero = constant(l, 0)
+  let some = binary(l, "Ne", 2, zero)
+  let done = when(l, some)
+  let length = load_header(l, 0, 8)
+  let capacity = load_header(l, 0, 16)
+  let need = binary(l, "Add", length, 2)
+  let big = binary(l, "Gt", need, capacity)
+  grow_buffer(l, length, capacity, need, big)
   let start = load_header(l, 0, 0)
   let to = indexed(l, start, length, 1)
   var moved = instruction(ir.Kind.MemCopy, -1, to, 1, 0)
