@@ -813,11 +813,13 @@ and a `break` or `continue` there does not reach its loop), as the Rust compiler
 counting such a `break`: `while true { return 1\n break }` needs no `return` after the loop
 (`tests/e2404_after_return.yx`, `tests/unreachable_break.yx`).
 
-### 300. Open: the self-host rejects lending one field while changing another in a method call
+### 300. Fixed: the self-host rejected lending one field while changing another in a method call
 
-`p.right.push_str(p.left)`, with two String fields of a `var p`, is accepted by `yerux check` and rejected by
-`yerux-self check` (`'p' appears twice in the same call`). Workaround: copy into a variable first. Found writing a
-fixture for `selfhost/lower.yx`.
+`p.right.push_str(p.left)`, with two String fields of a `var p`, was accepted by `yerux check` and rejected by
+`yerux-self check` (`'p' appears twice in the same call`): it counted the loans of the built-in String methods by
+variable, as for a call to a function. Like the Rust compiler, it now only rejects appending the very place that grows
+(`cannot append 'p.left' here: it may be the string being modified`). `tests/append_other_field.yx`,
+`tests/e2405_append_own_field.yx`.
 
 ### 301. Fixed: `swap` on a `List<Bool>` corrupted the list with the native backend
 
