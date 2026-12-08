@@ -5,6 +5,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 ## Unreleased
 
 - Fixed: `swap` on a `List<Bool>` spoiled neighbouring elements with `--native`.
+- `yerux-self check` type checks the statements after a `return`, `break` or `continue`, like `yerux check` (friction
+  299), and a `break` that is never reached no longer makes a `while true` loop need a `return` after it.
 - `selfhost/lower.yx` (experimental) lowers programs over `Int`, `Bool`, `Text`, `String`, `List`, structs and enums (`Option` and `Result` included), with `match` and its patterns, from the self-hosted
   front end to the backend IR, identical to `yerux ir --full --no-opt` (`tests/lower_ir.sh`).
 - `selfhost/x64.yx` (experimental) generates faster code: values that die in an instruction hand their register to
@@ -16,6 +18,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - Selfhost project builds, checks, and runs resolve path and Git dependencies and accept `--locked`.
 - Self-host now rejects a missing `Ordered` bound, a non-scalar `comptime` result, `.at` on a call result, taking
   apart an owned payload of a temporary in `match`, and a `move` that frees what another argument borrows.
+- Self-host words about twenty more diagnostics like the Rust compiler (closures, `derive`, loops, imports, `*x`,
+  method bounds, `return` in a function without a result).
+- Self-host reports unknown methods and functions, unmet trait bounds and other errors that used to surface as an
+  internal `codegen:` message.
 - Self-host computes open-ended range arithmetic like the Rust compiler (`n * 2` after `n >= 5` was accepted).
 - Self-host range errors say where a narrower range was lost and how to fix it; missing-return errors point at the
   function name.
