@@ -867,6 +867,23 @@ fn source_file(l: mut Lower, module: String) -> Int {
   return l.files.len() - 1
 }
 
+// The source table follows the root on the second line. Older artifacts omit it.
+fn register_sources(l: mut Lower, tree: view ast.AstReader) {
+  let tail = tree.source.slice(tree.nodes.at(0).stop, tree.source.len())
+  let lines = tail.split("\n")
+  if lines.len() < 2 { return }
+  let line = lines.at(1)
+  if !line.starts_with("sources\t") { return }
+  let columns = line.split("\t")
+  for i in 1..columns.len() {
+    let entry = columns.at(i)
+    var stop = entry.len()
+    if stop > 0 && entry.byte(stop - 1) == 13 { stop = stop - 1 }
+    if stop == 0 { continue }
+    let index = source_file(l, entry.slice(0, stop))
+  }
+}
+
 fn read_position(l: mut Lower, tree: view List<ast.AstNode>, pos: Int) -> ir.Location {
   var file = 0
   if tree.at(pos).end > pos + 4 { file = source_file(l, ast.decoded_name(tree, pos + 4)) }
@@ -5082,7 +5099,9 @@ fn read(name: view String) -> String {
 
 // `File([program items])` and `File([library items])` as one list
 fn with_library(program_text: view String, library_text: view String) -> String {
+  let newline = program_text.find("\n")
   var last = program_text.len() - 2
+  if newline >= 0 { last = newline - 2 }
   while last > 0 && !(program_text.byte(last) == 93 && program_text.byte(last + 1) == 41) { last = last - 1 }
   var joined = program_text.slice(0, last)
   joined.push_str(",")
@@ -5161,6 +5180,7 @@ fn main() {
     l.flags.push(-1)
   }
   l.files.push(String.from(args.at(2)))
+  register_sources(l, own)
   let result = program(l, file.nodes)
   let text = ir.show(result)
   print(text.slice(0, text.len() - 1))
