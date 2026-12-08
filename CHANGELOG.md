@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self check` accepts `p.right.push_str(p.left)` and the other built-in String methods over distinct parts of a
+  value, like `yerux check` (friction 300).
 - `yerux-self check` type checks the statements after a `return`, `break` or `continue`, like `yerux check` (friction
   299), and a `break` that is never reached no longer makes a `while true` loop need a `return` after it.
 - Fixed: `swap` on a `List<Bool>` spoiled neighbouring elements with `--native`.

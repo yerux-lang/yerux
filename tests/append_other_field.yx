@@ -1,0 +1,19 @@
+// the built-in String methods may read one part of a struct while they change another (friction 300)
+struct Pair {
+  left: String,
+  right: String,
+  words: List<String>,
+}
+
+fn main() {
+  var p = Pair { left: String.from("ab"), right: String.from("cd"), words: List<String>.new() }
+  p.words.push(String.from("x"))
+  p.right.push_str(p.left)
+  p.right.push_slice(p.left, 0, 1)
+  p.right.push_str(p.words.at(0))
+  p.words.at(0).push_str(p.left)
+  p.right.push_int(p.right.len())
+  print(p.right.eq(p.right))
+  print(p.right)
+  print(p.words.at(0))
+}

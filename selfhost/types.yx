@@ -1062,6 +1062,33 @@ fn moved_receiver(types: mut Types, tree: view List<ast.AstNode>, args: view Lis
   }
 }
 
+// The fields and elements walked from the root variable of a place; `[]` stands for any element.
+fn place_path(types: view Types, tree: view List<ast.AstNode>, node: Int) -> String {
+  let tag = String.from(tree.at(node).tag)
+  if tag != "Field" && tag != "Method" && tag != "Slice" { return String.new() }
+  var path = place_path(types, tree, ast.child(tree, node, 0))
+  if tag == "Field" {
+    let field = ast.name_at(tree, node, 1)
+    path.push_str("{field}.")
+  } else if tag == "Method" { path.push_str("[].") }
+  return path
+}
+
+// `p.right.push_str(p.left)` is fine: only appending a part of the very string that grows is not
+fn check_append(types: mut Types, tree: view List<ast.AstNode>, receiver: Int, arg: Int) {
+  if !types.verify_ownership { return }
+  let grown = root_place(types, tree, receiver)
+  let added = root_place(types, tree, arg)
+  if grown < 0 || added < 0 || types.identities.at(grown) < 0 { return }
+  if types.identities.at(grown) != types.identities.at(added) { return }
+  let into = place_path(types, tree, receiver)
+  let from = place_path(types, tree, arg)
+  if !into.starts_with(from) && !from.starts_with(into) { return }
+  point(types, tree, arg)
+  issue(types, "cannot append '{place_name(tree, arg)}' here: it may be the string being modified")
+  note(types, "help: copy it first: `let c = String.from(x)` and append `c`")
+}
+
 fn record_loan(types: mut Types, tree: view List<ast.AstNode>, loans: mut List<ownership.Loan>,
     node: Int, mode: view String, ty: view String, receiver: Bool) {
   if !types.verify_ownership { return }
@@ -1208,6 +1235,9 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
   }
   let before = types.errors
   var loans = List<ownership.Loan>.new()
+  // the built-in String methods read their argument before they change anything: no loan spans the whole call
+  let builtin_string = receiver >= 0 && owner == "String" &&
+      listed("push_str push_slice push_int push_char push_byte push_raw reserve clear eq", name)
   if sig >= 0 && receiver >= 0 {
     let mode = String.from(types.signatures.at(sig).receiver)
     point(types, tree, receiver)
@@ -1271,7 +1301,11 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
     // an owned value for a `Copy` parameter is reported by the bound, not as a copy of the variable
     let copy_bound = sig >= 0 && owner == "?" && types.signatures.at(sig).copy_params.contains(formal)
     if sig >= 0 && i != lead && !copy_bound {
-      record_loan(types, tree, loans, i, mode, actual, false)
+      if builtin_string {
+        var alone = List<ownership.Loan>.new()
+        record_loan(types, tree, alone, i, mode, actual, false)
+        if at == 0 && (name == "push_str" || name == "push_slice") { check_append(types, tree, receiver, i) }
+      } else { record_loan(types, tree, loans, i, mode, actual, false) }
       // by-value arguments run first: a `move` buried in another argument would free what this one borrows
       if types.verify_ownership && mode != "Own" && tree.at(i).tag == "Var" && owns_value(types, actual) {
         moved_by_sibling(types, tree, nodes, i)
