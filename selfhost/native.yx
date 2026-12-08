@@ -870,6 +870,35 @@ fn call(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
     print_statement(e, tree, args)
     return
   }
+  if name == "assert" || name == "assert_eq" {
+    let first = args + 1
+    if first >= tree.at(args).end { unsupported("missing assertion argument") }
+    let second = tree.at(first).end
+    let ty = String.from(e.expr_types.at(first))
+    var condition = JNZ
+    if name == "assert" {
+      if second != tree.at(args).end || ty != "Bool" { unsupported("assert expects a Bool") }
+      expression(e, tree, first)
+      test_rax(e)
+    } else {
+      if second >= tree.at(args).end || tree.at(second).end != tree.at(args).end {
+        unsupported("assert_eq expects two arguments")
+      }
+      if !is_int_type(ty) && ty != "Bool" { unsupported("assert_eq of {ty}") }
+      expression(e, tree, first)
+      push_rax(e)
+      expression(e, tree, second)
+      mov_rcx_rax(e)
+      pop_rax(e)
+      bytes3(e, 72, 57, 200)
+      condition = JZ
+    }
+    let passed = jump_forward(e, condition)
+    panic_with(e, "assertion failed")
+    here(e, passed)
+    mov_rax_imm(e, 0)
+    return
+  }
   if name == "std__fmt_lit" || name == "std__fmt_val" {
     // string interpolation: an accumulator String, then a piece of text or a value
     let piece = args + 1

@@ -411,7 +411,7 @@ Workflow:
 
 ### Run unit tests with selfhost
 
-`yerux --selfhost test [FILE.yx|DIR ...] [--filter TEXT] [--no-opt]` uses an
+`yerux --selfhost test [FILE.yx|DIR ...] [--filter TEXT] [--native] [--no-opt]` uses an
 installed selfhost driver on Linux. It can also be run as
 `target/selfhost/yerux-self test`. With no paths it searches the current
 directory. It discovers top-level test blocks, builds each selected block as
@@ -419,7 +419,12 @@ a separate C-backend program, and prints captured output for failed runs.
 Each program has a 30-second timeout. Directory discovery uses `find`; test
 execution uses `timeout` and the selfhost C toolchain. Imports resolve
 relative to each test file, as in the selfhost build driver. Package locks
-and `--native` are still handled by the Rust runner.
+are still handled by the Rust runner.
+
+For `--native` on x86-64 Linux, install the experimental AST backend next
+to the driver with `yerux build selfhost/native.yx --native -o target/selfhost/native`.
+This backend accepts a subset of Yerux and supports Boolean assertions
+and integer or Boolean equality assertions. It emits an executable without cc.
 
 `YERUX=target/debug/yerux bash tests/selfhost_test.sh /path/to/yerux-self`
 checks an existing stage installation without rebuilding the stages.

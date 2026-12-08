@@ -626,6 +626,16 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
       if !write(linked_path, linked) { return false }
     }
   }
+  if mode == "native" {
+    args.clear()
+    args.push(move linked_path)
+    args.push(String.from("-o"))
+    args.push(String.from(output))
+    match invoke(path.join(build.stages, "native"), args, "compiling native code for {source}") {
+      None => { return false }
+      Some(ok) => { return true }
+    }
+  }
   let generator = path.join(build.stages, "codegen")
   let c_file = path.join(build.work, "program.c")
   args.clear()
@@ -800,7 +810,7 @@ fn run_test_program(exe: view String, name: view String, counts: mut TestCounts)
   }
 }
 
-fn test_file(build: mut Build, source: view String, filter: view String, counts: mut TestCounts) {
+fn test_file(build: mut Build, source: view String, filter: view String, mode: view String, counts: mut TestCounts) {
   let entry = path.file_name(source)
   if !cache_entry(build, source, entry) { counts.failed = counts.failed + 1; return }
   let cache = path.join(build.work, entry)
@@ -825,7 +835,7 @@ fn test_file(build: mut Build, source: view String, filter: view String, counts:
   let exe = path.join(build.work, "test-bin")
   for decl in wanted {
     let name = ast.name_at(parsed.nodes, decl, 0)
-    if write(cache, test_program(parsed, decl)) && compile_cached(build, source, entry, exe, "build") {
+    if write(cache, test_program(parsed, decl)) && compile_cached(build, source, entry, exe, mode) {
       run_test_program(exe, name, counts)
     } else {
       counts.failed = counts.failed + 1
@@ -867,13 +877,14 @@ fn test_files(input: view String, files: mut List<String>) -> Bool {
 }
 
 fn test_usage() {
-  print("usage: yerux-self test [FILE.yx|DIR ...] [--filter TEXT] [--no-opt]")
+  print("usage: yerux-self test [FILE.yx|DIR ...] [--filter TEXT] [--native] [--no-opt]")
 }
 
 fn run_tests(cli: view List<String>) -> Int {
   var files = List<String>.new()
   var filter = String.new()
   var optimize = true
+  var mode = String.from("build")
   var has_path = false
   var i = 2
   while i < cli.len() {
@@ -883,7 +894,8 @@ fn run_tests(cli: view List<String>) -> Int {
       i = i + 1
       if i >= cli.len() { test_usage(); return 2 }
       filter = String.from(cli.at(i))
-    } else if arg == "--no-opt" { optimize = false }
+    } else if arg == "--native" { mode = String.from("native") }
+    else if arg == "--no-opt" { optimize = false }
     else {
       if arg.starts_with("-") || !test_files(arg, files) { test_usage(); return 2 }
       has_path = true
@@ -900,6 +912,22 @@ fn run_tests(cli: view List<String>) -> Int {
   if !fs.is_file(path.join(runtime, "c_runtime.h")) { report(runtime, "runtime headers not found"); return 1 }
   var counts = TestCounts { passed: 0, failed: 0 }
   var args = List<String>.new()
+  if mode == "native" {
+    args.push(String.from("-m"))
+    match invoke("uname", args, "checking host architecture") {
+      None => { return 1 }
+      Some(machine) => {
+        if !machine.trim().eq("x86_64") {
+          report("--native", "the selfhost native backend requires x86-64 Linux")
+          return 2
+        }
+      }
+    }
+    if !fs.is_file(path.join(stages, "native")) {
+      report("--native", "install the experimental native stage next to yerux-self")
+      return 1
+    }
+  }
   for source in files {
     args.clear()
     args.push(String.from("-d"))
@@ -911,7 +939,7 @@ fn run_tests(cli: view List<String>) -> Int {
           work: created.slice(0, created.len() - 1), seen: List<String>.new(),
           keep_c: false, stage: false, debug: false, optimize: optimize,
         }
-        test_file(build, source, filter, counts)
+        test_file(build, source, filter, mode, counts)
         args.clear()
         args.push(String.from("-rf"))
         args.push(String.from("--"))
