@@ -301,6 +301,7 @@ fn field_type(l: view Lower, ty: view String, k: Int, f: Int) -> String {
 fn words(l: view Lower, ty: view String) -> Int {
   if is_scalar(ty) { return 1 }
   if ty.starts_with("fn(") { return 2 }
+  if is_box(l, ty) { return 1 }
   // pointer, length, capacity
   if ty == "String" || is_list(ty) || is_slice(ty) { return 3 }
   let e = sum(l, ty)
@@ -328,6 +329,16 @@ fn words(l: view Lower, ty: view String) -> Int {
 
 fn is_list(ty: view String) -> Bool { return ty == "List" || ty.starts_with("List<") }
 
+// A concrete Box is a one-word header that points to its heap payload.
+fn is_box(l: view Lower, ty: view String) -> Bool {
+  return ty.starts_with("Box<") && !ty.starts_with("Box<$dyn<") && shape(l, ty) < 0
+}
+
+fn box_place(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
+  return tree.at(node).tag == "Method" && ast.name_at(tree, node, 1) == "get" &&
+    children(tree, ast.child(tree, node, 2)) == 0 && is_box(l, expression_type(l, ast.child(tree, node, 0)))
+}
+
 fn is_slice(ty: view String) -> Bool { return ty.starts_with("Slice<") }
 
 // what a list holds; `List<Int>` is written `List`
@@ -346,7 +357,7 @@ fn element_bytes(l: view Lower, ty: view String) -> Int {
 
 // does a value of the type own heap memory?
 fn owns(l: view Lower, ty: view String) -> Bool {
-  if ty == "String" || is_list(ty) || ty.starts_with("fn(") { return true }
+  if ty == "String" || is_list(ty) || is_box(l, ty) || ty.starts_with("fn(") { return true }
   let k = shape(l, ty)
   if k >= 0 {
     let destructor = find_method(l, ty, "drop", "Drop")
@@ -379,7 +390,7 @@ fn expression_type(l: view Lower, node: Int) -> String {
 fn type_of(l: view Lower, node: Int) -> String {
   let ty = expression_type(l, node)
   if !is_scalar(ty) && ty != "String" && !is_list(ty) && !is_slice(ty) &&
-    !ty.starts_with("fn(") && shape(l, ty) < 0 && sum(l, ty) < 0 { unsupported("a value of type {ty}") }
+    !ty.starts_with("fn(") && !is_box(l, ty) && shape(l, ty) < 0 && sum(l, ty) < 0 { unsupported("a value of type {ty}") }
   return ty
 }
 
@@ -439,7 +450,13 @@ fn fresh(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
   if tree.at(node).tag == "Text" { return expression_type(l, node) == "String" }
   if tree.at(node).tag == "Method" {
     let target = method_target(l, tree, node)
-    if target < 0 { return ast.name_at(tree, node, 1) == "pop" }
+    if target < 0 {
+      let name = method_name(tree, node)
+      if name == "pop" { return true }
+      if name == "take" { return is_box(l, expression_type(l, ast.child(tree, node, 0))) }
+      return is_box(l, expression_type(l, node)) && method_owner(l, tree, node) == "Box" &&
+        (name == "new" || name == "from_runtime_word")
+    }
     let nodes = method_nodes(l, tree, node, target)
     // A call with hidden borrowed temporaries is a block expression. The surrounding binding copies its result.
     return !lends_temporaries(l, tree, nodes, target)
@@ -587,7 +604,7 @@ fn place(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Place {
 
 fn prepare(l: mut Lower, tree: view List<ast.AstNode>, node: Int, out: mut List<Int>) {
   if tree.at(node).tag == "Var" && !is_variant(l, tree, node) { return }
-  if tree.at(node).tag == "Field" && !is_variant(l, tree, node) {
+  if (tree.at(node).tag == "Field" && !is_variant(l, tree, node)) || box_place(l, tree, node) {
     prepare(l, tree, ast.child(tree, node, 0), out)
   } else if tree.at(node).tag == "Slice" {
     for k in 1..3 {
@@ -615,6 +632,10 @@ fn place_at(l: mut Lower, tree: view List<ast.AstNode>, node: Int, indexes: view
     let name = ast.name_at(tree, node, 1)
     let field = member(l, ty, name)
     return Place { base: outer.base, offset: outer.offset + field.offset }
+  }
+  if box_place(l, tree, node) {
+    let parent = place_at(l, tree, ast.child(tree, node, 0), indexes, next)
+    return Place { base: load(l, parent.base, parent.offset), offset: 0 }
   }
   if tree.at(node).tag == "Slice" { return slice_place(l, tree, node, indexes, next) }
   if is_element(l, tree, node) {
@@ -966,7 +987,7 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     if l.boxed.at(l.bound.identities.at(node)) && is_scalar(ty) { return load(l, v, 0) }
     return v
   }
-  if kind == "Field" {
+  if kind == "Field" || box_place(l, tree, node) {
     let ty = type_of(l, node)
     let at = place(l, tree, node)
     if is_scalar(ty) { return load(l, at.base, at.offset) }
@@ -987,6 +1008,9 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     if target >= 0 { return direct_call(l, tree, method_nodes(l, tree, node, target), target) }
     let name = ast.name_at(tree, node, 0)
     let member_name = ast.name_at(tree, node, 2)
+    if name == "Box" && is_box(l, expression_type(l, node)) {
+      return box_static(l, tree, node, member_name)
+    }
     if name != "List" || member_name != "new" { unsupported("{name}.{member_name}") }
     return zero_slot(l, 3)
   }
@@ -1557,6 +1581,10 @@ fn raw_call(l: mut Lower, tree: view List<ast.AstNode>, name: view String, args:
     emit(l, move i)
     return result
   }
+  if name == "__box_address" {
+    if !is_box(l, expression_type(l, first)) { unsupported("a non-concrete argument to {name}") }
+    return load(l, expression(l, tree, first), 0)
+  }
   if name == "__alloc" || name == "__free" ||
     name == "__load8" || name == "__load64" || name == "__store8" || name == "__store64" {
     let address = expression(l, tree, first)
@@ -1704,7 +1732,7 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
 fn is_stored(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
   let kind = tag(tree, node)
   if is_function_item(l, tree, node) { return false }
-  let stored = kind == "Var" || kind == "Field" || kind == "Slice" || is_element(l, tree, node)
+  let stored = kind == "Var" || kind == "Field" || kind == "Slice" || is_element(l, tree, node) || box_place(l, tree, node)
   return stored && !is_variant(l, tree, node)
 }
 
@@ -2061,6 +2089,27 @@ fn conversion_position(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int
   l.site = read_position(l, tree, at)
 }
 
+fn box_static(l: mut Lower, tree: view List<ast.AstNode>, node: Int, name: view String) -> Int {
+  let argument = ast.child(tree, method_arguments(tree, node), 0)
+  var address = -1
+  if name == "from_runtime_word" {
+    address = expression(l, tree, argument)
+  } else if name == "new" {
+    let payload = type_terms.box_payload(type_of(l, node))
+    let v = argument_value(l, tree, argument)
+    let size = words(l, payload)
+    let bytes = constant(l, 8 * max(1, size))
+    address = register(l)
+    emit(l, instruction(ir.Kind.Alloc, address, bytes, -1, 0))
+    if is_scalar(payload) { store(l, address, 0, v) } else { copy_words(l, address, v, size) }
+  } else {
+    unsupported("Box.{name}")
+  }
+  let slot = new_slot(l, 1)
+  store(l, slot, 0, address)
+  return slot
+}
+
 fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let receiver = ast.child(tree, node, 0)
   let name = ast.name_at(tree, node, 1)
@@ -2084,7 +2133,19 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     let value = expression(l, tree, argument)
     return scalar_character(l, name, value)
     }
+  if count == 1 && method_owner(l, tree, node) == "Box" && is_box(l, expression_type(l, node)) {
+    return box_static(l, tree, node, name)
+  }
   let ty = expression_type(l, receiver)
+  if count == 0 && name == "take" && is_box(l, ty) {
+    give_up(l, tree, receiver)
+    let cell = load(l, variable(l, tree, receiver), 0)
+    let payload = type_terms.box_payload(ty)
+    var result = -1
+    if is_scalar(payload) { result = load(l, cell, 0) } else { result = copy_temporary(l, cell, payload) }
+    emit(l, instruction(ir.Kind.Free, -1, cell, -1, 0))
+    return result
+  }
   if ty == "Char" && count == 0 && (name == "to_int" || name == "utf8_len") {
     let value = expression(l, tree, receiver)
     if name == "to_int" { return value }
@@ -2533,10 +2594,11 @@ fn track(l: mut Lower, id: Int, addr: Int, ty: view String) -> Int {
   return flag
 }
 
-// does a value of type `ty` hold, through lists or enums, another of type `goal`? `seen` stops the search
+// Does a value of type `ty` contain `goal`? `seen` stops the search.
 fn holds(l: view Lower, ty: view String, goal: view String, seen: mut List<String>) -> Bool {
   var inside = List<String>.new()
   if is_list(ty) { inside.push(element(ty)) }
+  if is_box(l, ty) { inside.push(type_terms.box_payload(ty)) }
   let k = shape(l, ty)
   if k >= 0 {
     for f in 0..l.shapes.at(k).types.len() { inside.push(field_type(l, ty, k, f)) }
@@ -2557,7 +2619,7 @@ fn holds(l: view Lower, ty: view String, goal: view String, seen: mut List<Strin
   return false
 }
 
-// the routine that releases a list of `ty` or an enum `ty`; recursive types are released another way
+// Recursive ownership graphs need the iterative cleanup path.
 fn release_routine(l: mut Lower, kind: view String, ty: view String) -> Int {
   var seen = List<String>.new()
   if holds(l, ty, ty, seen) { unsupported("releasing the recursive type {ty}") }
@@ -2575,13 +2637,15 @@ fn drop_value(l: mut Lower, ty: view String, base: Int, offset: Int) {
     emit(l, instruction(ir.Kind.ListFree, -1, whole, -1, 0))
     return
   }
-  if is_list(ty) || sum(l, ty) >= 0 {
+  if is_list(ty) || sum(l, ty) >= 0 || is_box(l, ty) {
     if !owns(l, ty) { return }
     let whole = offset_by(l, base, offset)
     var number_of = 0
     if is_list(ty) {
       let held = element(ty)
       number_of = release_routine(l, "__drop_list", held)
+    } else if is_box(l, ty) {
+      number_of = release_routine(l, "__drop_box", ty)
     } else {
       number_of = release_routine(l, "__drop_enum", ty)
     }
@@ -3284,7 +3348,7 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     let v = expression(l, tree, init)
     if tree.at(target).tag == "Var" && is_scalar(ty) && !l.boxed.at(l.bound.identities.at(target)) {
       copy(l, variable(l, tree, target), v)
-    } else if tree.at(target).tag == "Var" || tree.at(target).tag == "Field" {
+    } else if tree.at(target).tag == "Var" || tree.at(target).tag == "Field" || box_place(l, tree, target) {
       let at = place(l, tree, target)
       if is_scalar(ty) {
         store(l, at.base, at.offset, v)
@@ -4274,6 +4338,11 @@ fn routine(l: mut Lower, tree: view List<ast.AstNode>, k: Int) -> ir.Function {
     result = equal_bytes(l)
   } else if name == "__drop_env" {
     drop_environment(l, tree, ty)
+  } else if name == "__drop_box" {
+    let cell = load(l, 0, 0)
+    let payload = type_terms.box_payload(ty)
+    if owns(l, payload) { drop_value(l, payload, cell, 0) }
+    emit(l, instruction(ir.Kind.Free, -1, cell, -1, 0))
   } else if name == "__drop_enum" {
     drop_variant(l, ty)
   } else {
