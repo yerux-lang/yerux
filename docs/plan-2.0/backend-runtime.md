@@ -262,8 +262,10 @@ Estado:
   795/796 en `codegen.yx` sobre las mismas fuentes. `unequal_temporaries.yx` cubre el orden de
   evaluación y liberación. El problema afectaba a `member`, `check_loop_subject`,
   `check_impl_headers`, `trait_method` y `unify_targets`.
-  Con las fuentes de `5bb7b27`, coinciden 648/649 y 797/798 funciones respectivamente.
-  Solo queda `member`, donde se introduce una copia del literal `-1` antes del argumento temporal `unknown()`.
+  Con las fuentes de `0acf748`, quedaba una copia del literal `-1` en `member` antes del argumento
+  temporal `unknown()`. Al tratar el entero con signo como literal, el IR enlazado coincide byte a byte:
+  649/649 funciones en `types.yx` y 798/798 en `codegen.yx`. `signed_call_temporaries.yx` comprueba
+  el orden de evaluación con un literal y con una variable negada.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
   grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. La pasada completa de `native_matrix.sh` incluye los
   goldens de stdlib y concurrencia.
