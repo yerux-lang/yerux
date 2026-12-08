@@ -160,6 +160,7 @@ Estado:
   `comptime`, interpolación). Tampoco cubre tipos recursivos, nombres dentro de `|`, patrones de tuplas ni el
   operador `?`.
   `tests/lower_ir/generic_structs.yx` verifica el layout de structs genéricos anidados con campos que poseen memoria.
+  `tests/lower_ir/methods.yx` comprueba métodos inherentes de structs, incluidos estáticos y receptores `view` y `mut`.
 - **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
   clase de cada argumento), `link`, `main`, ubicaciones, rangos declarados y la marca de biblioteca;
   `selfhost/ir.yx` lo lee entero. No incluye la información de depuración (B9).
