@@ -51,9 +51,10 @@ Falta integrar el grafo de dependencias.
 El compañero en Yerux resuelve grafos transitivos por ruta y Git,
 incluidos rangos SemVer, etiquetas anotadas, revisión fijada, conflictos,
 retroceso y actualización. La prueba puntual compara locks byte a byte
-con Rust y verifica pins desde caché sin acceso al origen. El siguiente
-paso es integrar el grafo con el cargador y los comandos de proyecto,
-incluidas la edición de manifiestos y la escritura transaccional.
+con Rust y verifica pins desde caché sin acceso al origen. `build`,
+`check` y `run` de selfhost usan este grafo, preservan el ámbito de
+imports por paquete y publican el lock con una operación atómica en
+modo normal. Quedan la edición de manifiestos y `test` con dependencias.
 [Herramienta y alcance](../SELFHOST.md#experimental-package-metadata-tool).
 
 ## Brechas y contratos que hay que conservar

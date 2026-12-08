@@ -235,11 +235,18 @@ and standard modules from the installed `runtime` directory. Pass
 use `target/selfhost/yerux-self build FILE.yx` and execute the output.
 
 File builds default to the source filename with its `.yx` suffix removed.
-Project builds accept the project directory or its `yerux.toml` and default
-to the current directory when no input is supplied. The supported manifest
-uses `[package]` with a double-quoted `name` and an optional empty
-`[dependencies]` table. The driver builds `src/main.yx` into `target/NAME`.
-A failed build leaves any previous output in place.
+Project builds accept a directory or its `yerux.toml` and default to the
+current directory when no input is supplied. For an explicit `.yx` entry,
+the driver looks for the nearest enclosing manifest. `build`, `check` and
+`yerux --selfhost run` use the installed `package_tool` to resolve path and
+Git dependencies. Normal project commands atomically publish the format-1
+lock before compiling, under the same project lock as the Rust CLI
+(`flock`). Pass `--locked` to check the existing lock and leave it unchanged.
+Project builds default to `target/NAME` and compile `src/main.yx`.
+Standard-library modules have priority, then the importing package's direct
+dependencies, then its local modules. Dependencies cannot import packages
+they do not declare. Compilation publishes the executable on success.
+The compiler and resolver still use the supported selfhost language subset.
 
 Build the stages from the repository root and feed the positioned tokens
 to the parser. Compile the emitted C with GCC or Clang on Linux.
@@ -351,7 +358,7 @@ against Rust checks the compiled programs' stdout, stderr, and exit status.
 `bash tests/selfhost_stage2.sh` runs on Linux for pull requests and pushes to
 main through the fast and full CI suites. It builds generation 1 through
 `yerux --selfhost --stage2`, then calls generation 1 directly to build
-generation 2. CI compares the emitted C, all seven executables, and the
+generation 2. CI compares the emitted C, the stage and package executables, and the
 installed runtime between those generations on the same toolchain. It also
 checks that generation 2 handles source and project builds, checking, C
 output, program arguments and exit status, and compile failures.
@@ -394,14 +401,14 @@ Workflow:
    Omitting `YERUX_SEED` builds the seed from Rust.
 2. Use the installed compiler to build the next generation with
    `target/selfhost/yerux-self --stage2 -o target/stage2`. The command rebuilds
-   all seven stages and retains their C, and takes `--sources DIR` to use
+   the seven compiler stages and the package companion and retains their C, and takes `--sources DIR` to use
    another source directory. CI checks the next generation against a
    further rebuild. After the first generation, these rebuilds need the
    installed runtime and C toolchain.
 3. Before switching the default, ship the verified installation with
    releases, measure parity on diagnostics and programs beyond the current
    corpus, and cover the commands still provided by the Rust CLI. Those
-   include project dependency resolution and `--locked`, the benchmark
+   include project manifest editing, dependency-aware `test`, the benchmark
    runner, the LSP front end, module
    objects, and the x86-64, aarch64 and PE native backends and IR options.
    `yerux fmt --selfhost --stdout FILE` and `yerux lsp --selfhost` share the
@@ -462,9 +469,7 @@ AArch64 QEMU run previously covered a dependency-free lock.
 
 For an independent package check, set
 `YERUX_SELFHOST_PACKAGE_TOOL=/tmp/package-tool` when invoking
-`yerux-self test --locked` in a dependency-free project. Project imports,
-manifest editing, and publishing lockfiles through the main CLI still
-use the Rust resolver.
+`yerux-self test --locked` in a dependency-free project. Project `build`, `check` and `run` use this resolver through the selfhost\ndriver. The Rust CLI still handles manifest edits and tests with imports\nfrom dependencies.
 
 ### Compile time
 

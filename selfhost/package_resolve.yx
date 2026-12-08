@@ -140,7 +140,7 @@ fn accepts_manifest(edge: view manifest.Dependency, pin: view git.Pin, chosen: v
 
 fn add(ctx: view Context, request: view Request, pin: view git.Pin,
     selected: mut List<Selected>, queue: mut List<Request>) -> Result<Int, String> {
-  var directory = path.join(ctx.root, pin.source)
+  var directory = path.normalize(path.join(ctx.root, pin.source))
   var checkout = String.from(request.checkout)
   if !pin.kind.eq("path") {
     let fetched = git.checkout(ctx.root, pin)?

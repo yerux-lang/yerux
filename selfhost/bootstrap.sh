@@ -42,6 +42,7 @@ compile_selfhost() {
     fi
   done
   prepare_selfhost_runtime "$output"
+  "$output/yerux-self" build selfhost/package_tool.yx --stage -o "$output/package_tool"
 }
 
 # The files the driver reads next to the stages (headers, std and the preludes it links).
@@ -81,7 +82,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   trap 'rm -rf "$work"' EXIT
   seed_selfhost "$work/seed"
   compile_selfhost "$work/seed" "$work/rebuilt"
-  for stage in "${selfhost_stages[@]}"; do
+  for stage in "${selfhost_stages[@]}" package_tool; do
     install "$work/rebuilt/$stage" "$destination/$stage"
   done
   cp -R "$work/rebuilt/runtime" "$destination/"
