@@ -1340,9 +1340,16 @@ fn numeric_library_method(owner: view String, name: view String) -> String {
   return String.new()
 }
 
+// `s.eq(t)` on a String is the compiler's own, though `==` calls the library's
+fn built_in_equality(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
+  if tree.at(node).tag != "Method" || ast.name_at(tree, node, 1) != "eq" { return false }
+  return expression_type(l, ast.child(tree, node, 0)) == "String"
+}
+
 fn method_target(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let owner = method_owner(l, tree, node)
   let name = method_name(tree, node)
+  if built_in_equality(l, tree, node) { return -1 }
   let numeric = numeric_library_method(owner, name)
   if numeric != "" { return named_target(l, numeric) }
   let k = find_method(l, owner, name, "")
@@ -1363,7 +1370,8 @@ fn comparison_target(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> 
   let wanted = comparison_trait(ast.name_at(tree, node, 0))
   if wanted == "" { return -1 }
   let owner = expression_type(l, ast.child(tree, node, 1))
-  if is_scalar(owner) || owner == "String" { return -1 }
+  // numbers, Bool and Char are compared by the machine; texts and strings by the library
+  if is_scalar(owner) && owner != "Text" { return -1 }
   if wanted == "Equal" { return resolved_method(l, owner, "eq", wanted) }
   return resolved_method(l, owner, "cmp", wanted)
 }
@@ -4694,6 +4702,7 @@ fn request_method(l: view Lower, owner: view String, name: view String, trait_na
 fn discover_method(l: view Lower, tree: view List<ast.AstNode>, node: Int, pending: mut List<Instance>, seen: mut List<String>) {
   let owner = method_owner(l, tree, node)
   let name = method_name(tree, node)
+  if built_in_equality(l, tree, node) { return }
   let numeric = numeric_library_method(owner, name)
   if numeric != "" { request_library(numeric, pending, seen) }
   let k = find_method(l, owner, name, "")
@@ -4738,6 +4747,7 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
     let wanted = comparison_trait(ast.name_at(tree, node, 0))
     if wanted != "" {
       let owner = expression_type(l, ast.child(tree, node, 1))
+      if is_scalar(owner) && owner != "Text" { return }
       if wanted == "Equal" { request_method(l, owner, "eq", wanted, pending, seen) } else { request_method(l, owner, "cmp", wanted, pending, seen) }
     }
   }

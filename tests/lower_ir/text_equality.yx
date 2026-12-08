@@ -1,0 +1,23 @@
+// texts and strings are compared by the library's functions
+fn f(a: Text, s: view String) -> Bool {
+  let b = "x"
+  return a == b || a != "y" || s == "z" || s != a
+}
+
+fn order(a: Text, s: view String, t: view String) -> Bool {
+  return s < t || s >= t || a > "m" || a <= "n"
+}
+
+fn same<T: Equal>(a: view T, b: view T) -> Bool {
+  return a.eq(b)
+}
+
+fn main() {
+  let s = String.from("s")
+  print(f("y", s))
+  print(order("a", s, s))
+  print(s == s)
+  print(s.eq(s))
+  print(same(s, s))
+  print(same(1, 2))
+}

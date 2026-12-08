@@ -223,8 +223,9 @@ Estado:
   closures que toman prestadas variables durante una llamada o se quedan con ellas, funciones usadas como valor
   (thunks `__fnv`) y el destructor de entornos, con la numeración `closure__N` de Rust. `closures_owned.yx`
   cubre closures que poseen otras closures y thunks con parámetros que poseen memoria o resultado agregado.
-  Faltan `spawn` y las closures de la biblioteca. El primer bloqueo del lexer enlazado es ahora comparar dos
-  `Text` (`Equal__Text__eq` de la biblioteca).
+  Faltan `spawn` y las closures de la biblioteca. `text_equality.yx`
+  cubre las comparaciones de `Text` y `String`, que llaman a los `impl` de `src/prelude.yx` (ahora parte de la
+  biblioteca que recibe `lower`). El primer bloqueo del lexer enlazado es ahora `String.concat`.
   El resolver aún pierde la posición de las llamadas calificadas que reescribe y no entrega una tabla de archivos
   ordenada como Rust ([fricción 302](../FRICTION.md#302-open-linking-a-qualified-call-drops-its-source-position)).
   Siguen pendientes la creación y destrucción de closures, los destructores genéricos y los métodos por defecto
