@@ -133,6 +133,7 @@ fn jcc(a: mut Asm, cc: Int, l: Int) {
 const RAX: Int = 0
 const RCX: Int = 1
 const RDX: Int = 2
+const RBP: Int = 5
 const RSI: Int = 6
 const RDI: Int = 7
 
@@ -172,7 +173,7 @@ fn spill_slot(a: view Asm, home: Int, saved: Int) -> Int { return -8 * (saved + 
 // the value of virtual register v into a machine register
 fn get(a: mut Asm, reg: Int, v: Int) {
   let home = a.home.at(v)
-  if home <= x64alloc.FLOAT { from_xmm(a, reg, x64alloc.FLOAT - home) } else if home == x64alloc.CONSTANT { small_constant(a, reg, a.values.at(v)) } else if home >= x64alloc.SPILLED { load_frame(a, reg, spill_slot(a, home, a.saved)) } else if home != reg { move_register(a, reg, home) }
+  if home <= x64alloc.FLOAT { from_xmm(a, reg, x64alloc.FLOAT - home) } else if home == x64alloc.CONSTANT { small_constant(a, reg, a.values.at(v)) } else if home == x64alloc.SLOT { word_at(a, 141, reg, RBP, a.values.at(v)) } else if home >= x64alloc.SPILLED { load_frame(a, reg, spill_slot(a, home, a.saved)) } else if home != reg { move_register(a, reg, home) }
 }
 
 // the prefix of an instruction on two registers, left out when it would say nothing
@@ -1525,6 +1526,16 @@ fn word_at(a: mut Asm, code: Int, reg: Int, base: Int, offset: Int) {
   memory(a, reg, base, offset)
 }
 
+// the same through the address in register v, going straight to the frame when it is a slot
+fn access(a: mut Asm, code: Int, reg: Int, v: Int, scratch: Int, offset: Int) {
+  if a.home.at(v) == x64alloc.SLOT {
+    word_at(a, code, reg, RBP, a.values.at(v) + offset)
+  } else {
+    let base = register_of(a, v, scratch)
+    word_at(a, code, reg, base, offset)
+  }
+}
+
 // ModRM (and the rest) of [base + offset]
 fn memory(a: mut Asm, reg: Int, base: Int, offset: Int) {
   var mode = 128
@@ -1733,6 +1744,7 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       call(a, rt.print_bytes)
     }
     Slot => {
+      if a.home.at(i.d) == x64alloc.SLOT { return }
       op(a, "48 8d 85")
       imm32(a, f.slots.at(i.n))
       put(a, i.d, RAX)
@@ -1742,17 +1754,15 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
         get(a, RAX, i.a)
         if float_memory(a, false, RAX, i.n, i.d) { return }
       }
-      let base = register_of(a, i.a, RAX)
       var to = a.home.at(i.d)
       if to < 0 || to >= x64alloc.SPILLED { to = RAX }
-      word_at(a, 139, to, base, i.n)
+      access(a, 139, to, i.a, RAX, i.n)
       put(a, i.d, to)
     }
     LoadHeader => {
-      let base = register_of(a, i.a, RAX)
       var to = a.home.at(i.d)
       if to < 0 || to >= x64alloc.SPILLED { to = RAX }
-      word_at(a, 139, to, base, i.n)
+      access(a, 139, to, i.a, RAX, i.n)
       put(a, i.d, to)
     }
     Load8 => {
@@ -1769,9 +1779,8 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
         get(a, RCX, i.a)
         if float_memory(a, true, RCX, i.n, i.b) { return }
       }
-      let base = register_of(a, i.a, RCX)
       let value = register_of(a, i.b, RAX)
-      word_at(a, 137, value, base, i.n)
+      access(a, 137, value, i.a, RCX, i.n)
     }
     Store8 => {
       let base = register_of(a, i.a, RCX)
@@ -2132,7 +2141,18 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
     words = words + p.functions.at(index).slots.at(k)
     f.slots.push(-8 * words)
   }
-  for b in 0..p.functions.at(index).blocks.len() { f.blocks.push(label(a)) }
+  for b in 0..p.functions.at(index).blocks.len() {
+    f.blocks.push(label(a))
+    for k in 0..p.functions.at(index).blocks.at(b).insts.len() {
+      let d = p.functions.at(index).blocks.at(b).insts.at(k).d
+      match p.functions.at(index).blocks.at(b).insts.at(k).kind {
+        Slot => {
+          if a.home.at(d) == x64alloc.SLOT { a.values.set(d, f.slots.at(p.functions.at(index).blocks.at(b).insts.at(k).n)) }
+        }
+        _ => {}
+      }
+    }
+  }
 
   // as for loops: start on a 16-byte boundary
   while a.code.len() % 16 != 0 { byte(a, 144) }

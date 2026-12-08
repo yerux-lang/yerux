@@ -11,6 +11,8 @@ import ir
 // A register written once, by a constant, needs no home: CONSTANT, and the value is loaded where it is read.
 pub const SPILLED: Int = 16
 pub const CONSTANT: Int = -2
+// the same for the address of a frame slot: it is computed from rbp where it is read
+pub const SLOT: Int = -3
 // A home of FLOAT - n is the register xmm n: for values mostly used as floats that no clobbering instruction falls
 // into (no call preserves these registers).
 pub const FLOAT: Int = -10
@@ -374,9 +376,11 @@ fn intervals(f: view ir.Function) -> Intervals {
 fn count_constants(f: view ir.Function, out: mut Allocation) {
   var writes = List<Int>.new()
   var constant = List<Bool>.new()
+  var slot = List<Bool>.new()
   for v in 0..f.registers {
     writes.push(0)
     constant.push(false)
+    slot.push(false)
   }
   for v in 0..f.params { writes.set(v, 1) }
   for b in 0..f.blocks.len() {
@@ -391,6 +395,7 @@ fn count_constants(f: view ir.Function, out: mut Allocation) {
             constant.set(d, true)
             out.values.set(d, f.blocks.at(b).insts.at(k).n)
           }
+          Slot => { slot.set(d, true) }
           _ => {}
         }
       }
@@ -405,6 +410,7 @@ fn count_constants(f: view ir.Function, out: mut Allocation) {
   }
   for v in 0..f.registers {
     if writes.at(v) == 1 && constant.at(v) { out.home.set(v, CONSTANT) }
+    if writes.at(v) == 1 && slot.at(v) { out.home.set(v, SLOT) }
   }
 }
 
@@ -610,7 +616,7 @@ fn rename(f: mut ir.Function, from: Int, to: Int) {
 }
 
 // One register for both sides of a copy whose values are never needed at the same time: the copy then costs nothing
-// and the pair takes one machine register. A constant written once stays apart, since it needs no register at all.
+// and the pair takes one machine register. A constant or slot address written once stays apart: it needs no register.
 pub fn coalesce(f: mut ir.Function) {
   var predecessors = List<List<Int>>.new()
   for b in 0..f.blocks.len() { predecessors.push(List<Int>.new()) }
@@ -633,6 +639,7 @@ pub fn coalesce(f: mut ir.Function) {
         writes.set(d, writes.at(d) + 1)
         match f.blocks.at(b).insts.at(k).kind {
           Const => { constant.set(d, true) }
+          Slot => { constant.set(d, true) }
           _ => {}
         }
       }
@@ -685,7 +692,7 @@ pub fn allocate(f: view ir.Function) -> Allocation {
   var starting = List<List<Int>>.new()
   for position in 0..live.clobbered.len() { starting.push(List<Int>.new()) }
   for v in 0..f.registers {
-    if live.low.at(v) >= 0 && out.home.at(v) != CONSTANT { starting.at(live.low.at(v)).push(v) }
+    if live.low.at(v) >= 0 && out.home.at(v) != CONSTANT && out.home.at(v) != SLOT { starting.at(live.low.at(v)).push(v) }
   }
 
   // rbx and r12..r15 are preserved by calls; rsi, rdi and r8..r11 are not
