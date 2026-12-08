@@ -87,9 +87,21 @@ fn front_stage(program: view String, args: view List<String>, step: view String,
       if output.status.code == 0 { return Some(String.from(output.stdout)) }
       let rows = output.stdout.split("\n")
       var drawn = false
+      var other = String.new()
       for i in 0..rows.len() {
-        if rows.at(i).starts_with("Error:") {
-          draw_error(rows, i, source, shown)
+        let row = rows.at(i)
+        if row.starts_with("In:") {
+          // a module next to the entry file, or the path of a package source
+          var file = unhex(row.slice(3, row.len()))
+          if !file.starts_with("/") {
+            let relative = file.replace(".", "/")
+            file = path.join(path.parent(shown), "{relative}.yx")
+          }
+          other = move file
+        } else if row.starts_with("Error:") {
+          if other.len() > 0 { draw_error(rows, i, other, other) }
+          else { draw_error(rows, i, source, shown) }
+          other.clear()
           drawn = true
         }
       }

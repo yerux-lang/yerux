@@ -883,8 +883,25 @@ imported module and a missing module now carry their position and notes (the las
 driver). Methods that do not exist on numbers and function values, struct literals of `Shared` and the other runtime
 types, misused `JoinHandle`s, `impl` blocks on `List` and `String`, a value branch without a value and other programs
 were accepted or came out as `codegen:` errors (`tests/e2477_*` to `tests/e2503_*`).
-Fourteen messages of the Rust checker still have no program here: several look unreachable from user code, and a
-recursive generic still ends in `codegen: too many function specializations`.
+A seventh batch: indexing a number, `chunks` of one, `match move` over a tuple that owns memory, an or-pattern with
+too many alternatives, slicing a number for a generic parameter and calling `__spawn_owned` with a stored closure were
+accepted or came out as `codegen:` errors (`tests/e2504_*` to `tests/e2515_*`). A recursive generic now gives the
+compiler's message and help, but without the position and the notes that print the instantiated type.
+
+These messages of the Rust checker have no program in the self-host because none reaches them:
+
+- `thread result packing requires a Box`: only accepted from the prelude, which always passes a Box.
+- `Result is not available here`: `Result` is built in.
+- `§ is not an enum`: the branch is taken only for names already known to be generic enums.
+- `§ is not available for §`: every type a math function lacks is rejected earlier by its own message.
+- `type § has no methods`: every receiver tried gets `type § has no method 'm'` or `expected a variable or a field`.
+- `only a Box can be dereferenced`: `*x` and `x.get()` are rejected earlier.
+- `cannot bind '§' here`: the owned patterns that would arrive there are rejected earlier (tuples that own memory,
+  `name @ pattern`, payloads taken apart).
+- ``the `Drop` bounds for § depend on its own destructor``: a bound only asks about type arguments, which are smaller
+  than the type itself.
+
+The last five rest on the programs tried and on reading the checker, not on a proof.
 
 ### 306. Open: the self-host types every `x.show()` as `String`
 
@@ -918,3 +935,8 @@ a file with no emitted positions against Rust IR, including the file indices in 
 `Clone`, ended in `internal error: entered unreachable code` (`src/check.rs`) instead of the error that had just been
 reported: the failed rewrite left a literal behind and the checker went on into it. It stops there now
 (`tests/e2501_clonebig.yx`, `tests/e2502_clonenc.yx`).
+
+### 311. Open: the self-host cannot compile an or-pattern that moves owned payloads
+
+`match move e { E.A(s) | E.B(s) => {} _ => {} }` with `String` payloads passes `yerux check`; `yerux-self` answers
+`codegen: owned or borrowed bindings in alternative patterns`.

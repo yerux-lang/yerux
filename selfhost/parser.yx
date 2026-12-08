@@ -359,7 +359,10 @@ fn type_inner(p: mut Parser) -> String {
     finish(params)
     return node2("FnType", params, return_type(p))
   }
-  if eat_kw(p, "dyn") { return node1("DynType", path(p)) }
+  if eat_kw(p, "dyn") {
+    let keyword = p.i - 1
+    return positioned(p, node1("DynType", path(p)), keyword)
+  }
   if eat(p, "[") {
     let item = parse_type(p)
     var len = missing()
@@ -1290,13 +1293,18 @@ fn bounded_generics(p: mut Parser, bound: mut Int) -> String {
       append(out, node2("ConstParam", n, parse_type(p)))
     } else {
       var bounds = String.from("[")
+      var written = 0
       if eat(p, ":") {
+        written = p.i
         if bound == 0 { bound = p.i }
         append(bounds, path(p))
         while !p.failed && eat(p, "+") { append(bounds, path(p)) }
       }
       finish(bounds)
-      append(out, node2("Generic", n, bounds))
+      var parameter = node2("Generic", n, bounds)
+      // an unknown bound is reported at the first one written
+      if written != 0 { parameter = positioned(p, move parameter, written) }
+      append(out, parameter)
     }
     if !eat(p, ",") { break }
   }
@@ -1475,7 +1483,8 @@ fn item(p: mut Parser) -> String {
     out = node2("Test", n, block(p))
   } else if eat_kw(p, "link") {
     if !kind(p, "Str") { let first = fail(p, "expected a library name string after `link`") }
-    out = node1("Link", str_value(p))
+    let library = p.i
+    out = positioned(p, node1("Link", str_value(p)), library)
   } else if eat_kw(p, "extern") {
     if p.build && !(kind(p, "Str") && p.tokens.at(p.i).value == "43") {
       let first = fail_at(p, p.i - 1, "only `extern \"C\"` is supported")
