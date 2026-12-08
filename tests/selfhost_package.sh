@@ -58,11 +58,38 @@ sed -i 's/18446744073709551615.0.0/3.0.0/' yerux.toml
 reject check-lock 'stale yerux.lock'
 cmp yerux.lock "$tmp/rendered"
 printf '\n[dependencies]\nhelper = "../elsewhere"\n' >> yerux.toml
-reject render-lock 'package dependencies are unsupported'
+reject render-lock 'realpath:'
 rm yerux.lock
 sed -i '/^\[dependencies\]/,$d' yerux.toml
 reject check-lock 'cannot read yerux.lock'
 [[ ! -e yerux.lock ]]
+
+# A transitive path graph with a shared dependency, punctuation in a path,
+# and constraints from two manifests.
+mkdir "../leaf,# path" ../middle
+printf '[package]\nname = "leaf"\nversion = "1.2.0"\n' > '../leaf,# path/yerux.toml'
+cat > ../middle/yerux.toml <<'TOML'
+[package]
+name = "middle"
+version = "0.1.0"
+[dependencies]
+leaf = '../leaf,# path'
+TOML
+cat >> yerux.toml <<'TOML'
+[dependencies]
+middle = { path = "../middle" }
+leaf = { path = "../leaf,# path", version = ">=1.0, <2" } # other path
+TOML
+"$seed" lock
+"$tmp/package-tool" render-lock > "$tmp/rendered"
+cmp yerux.lock "$tmp/rendered"
+"$tmp/package-tool" check-lock
+sed -i 's/<2/<1.2/' yerux.toml
+reject check-lock 'does not satisfy'
+sed -i 's/<1.2/<2/' yerux.toml
+printf '[dependencies]\nmiddle = "../middle"\n' >> '../leaf,# path/yerux.toml'
+reject render-lock 'package dependency cycle'
+cmp yerux.lock "$tmp/rendered"
 
 # Feed the same versions through the module built by both compilers.
 cp "$root/selfhost/semver.yx" "$tmp/"

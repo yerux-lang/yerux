@@ -1,12 +1,24 @@
-// Dependency-free packages and their format-1 locks. Require the simple
-// table/key forms here so the TOML subset cannot hide an unsupported field.
+// Supported package manifest tables and dependency entries.
 import std.toml
 import semver
+
+pub struct Dependency {
+  name: String,
+  kind: String,
+  source: String,
+  tag: String,
+  requirement: String,
+}
+
+derive Clone for Dependency
 
 pub struct Manifest {
   name: String,
   version: String,
+  dependencies: List<Dependency>,
 }
+
+derive Clone for Manifest
 
 fn row_name(row: view String) -> String {
   let equals = row.find("=")
@@ -24,38 +36,129 @@ fn valid_name(name: view String) -> Bool {
   return true
 }
 
+fn valid_dependency(name: view String) -> Bool {
+  if !valid_name(name) || name.contains("-") || name.byte(0) < 65 || name == "std" { return false }
+  for word in ["fn", "let", "var", "if", "else", "while", "return", "move", "view", "mut", "true",
+    "false", "struct", "enum", "match", "defer", "trait", "dyn", "impl", "for", "in", "break",
+    "continue", "unsafe", "spawn", "parallel", "scope"] {
+    if name == word { return false }
+  }
+  return true
+}
+
+// Split only at unquoted delimiters. TOML validates the resulting assignments.
+fn uncomment(row: view String, assignments: Bool) -> String {
+  var out = String.new()
+  var quote = 0
+  var i = 0
+  while i < row.len() {
+    let b = row.byte(i)
+    if quote != 0 {
+      if b == 92 && quote == 34 && i + 1 < row.len() {
+        out.push_byte(b)
+        i = i + 1
+      } else if b == quote { quote = 0 }
+    } else if b == 34 || b == 39 { quote = b }
+    else if b == 35 { break }
+    else if assignments && b == 44 { out.push_byte(10); i = i + 1; continue }
+    out.push_byte(row.byte(i))
+    i = i + 1
+  }
+  return out
+}
+
+pub fn safe_path(text: view String) -> Bool {
+  if text.len() == 0 { return false }
+  for i in 0..text.len() {
+    if text.byte(i) < 32 || text.byte(i) == 127 { return false }
+  }
+  return true
+}
+
+fn dependency(name: view String, value: view String) -> Result<Dependency, String> {
+  if !valid_dependency(name) { return Err("invalid dependency name {name}") }
+  var data = "path = {value}"
+  if value.len() >= 2 && value.byte(0) == 123 && value.byte(value.len() - 1) == 125 {
+    let inner = value.slice(1, value.len() - 1)
+    if inner.trim_end().ends_with(",") { return Err("invalid inline table for {name}") }
+    data = uncomment(inner, true)
+    for assignment in data.split("\n") {
+      let key = row_name(assignment)
+      if !key.eq("path") && !key.eq("git") && !key.eq("tag") && !key.eq("version") {
+        return Err("invalid field for dependency {name}")
+      }
+    }
+  }
+  match toml.check(data) {
+    Err(error) => { return Err("dependency {name}: {error}") }
+    Ok(keys) => {}
+  }
+  var kind = String.from("path")
+  var source = toml.get_string(data, "path")
+  if toml.has(data, "git") {
+    if toml.has(data, "path") { return Err("dependency {name} needs exactly one path or git source") }
+    kind = String.from("git")
+    source = toml.get_string(data, "git")
+  }
+  if !safe_path(source) { return Err("dependency {name} needs a valid path or git source") }
+  let tag = toml.get_string(data, "tag")
+  if toml.has(data, "tag") && (kind == "path" || !safe_path(tag)) {
+    return Err("dependency {name}: tag applies only to git and must be nonempty")
+  }
+  let requirement = toml.get_string(data, "version")
+  if toml.has(data, "version") && semver.requirement(requirement).is_none() {
+    return Err("invalid version requirement for {name}")
+  }
+  return Ok(Dependency { name: String.from(name), kind: move kind, source: move source,
+    tag: move tag, requirement: move requirement })
+}
+
 pub fn parse(input: view String) -> Result<Manifest, String> {
-  match toml.check(input) {
+  var section = 0
+  var package_rows = String.new()
+  var dependencies = List<Dependency>.new()
+  var names = Set<String>.new()
+  var has_package = false
+  var has_dependencies = false
+  for line in input.split("\n") {
+    let clean = uncomment(line, false)
+    let row = clean.trim()
+    if row.len() == 0 { continue }
+    if row == "[package]" && !has_package {
+      has_package = true
+      section = 1
+    } else if row == "[dependencies]" && !has_dependencies {
+      has_dependencies = true
+      section = 2
+    } else if section == 1 && (row_name(row) == "name" || row_name(row) == "version") {
+      package_rows.push_str(row)
+      package_rows.push_byte(10)
+    } else if section == 2 {
+      let key = row_name(row)
+      if names.contains(key) { return Err("duplicate dependency {key}") }
+      let equals = row.find("=")
+      if equals < 0 { return Err(String.from("expected dependency assignment")) }
+      match dependency(key, row.slice(equals + 1, row.len()).trim()) {
+        Err(error) => { return Err(String.from(error)) }
+        Ok(dep) => { names.insert(key.clone()); dependencies.push(move dep) }
+      }
+    } else {
+      return Err(String.from("expected name and version in [package], and optional [dependencies]"))
+    }
+  }
+  match toml.check(package_rows) {
     Err(error) => { return Err(String.from(error)) }
     Ok(keys) => {}
   }
-  var section = 0
-  for line in input.split("\n") {
-    let row = line.trim()
-    if row.len() == 0 || row.starts_with("#") { continue }
-    let comment = row.find("#")
-    var header = String.from(row)
-    if comment >= 0 { header = String.from(row.slice(0, comment).trim()) }
-    if header == "[package]" { section = 1; continue }
-    if header == "[dependencies]" { section = 2; continue }
-    if section == 2 { return Err(String.from("package dependencies are unsupported by the Yerux package tool")) }
-    let key = row_name(row)
-    if section != 1 || (!key.eq("name") && !key.eq("version")) {
-      return Err(String.from("expected name and version in [package], and optional empty [dependencies]"))
-    }
-  }
-  let name = toml.get_string(input, "package.name")
+  let name = toml.get_string(package_rows, "name")
   if !valid_name(name) { return Err(String.from("missing or invalid package name")) }
-  let text = toml.get_string(input, "package.version")
+  let text = toml.get_string(package_rows, "version")
   match semver.parse(text) {
     None => { return Err(String.from("missing or invalid package version")) }
-    Some(version) => { return Ok(Manifest { name: move name, version: semver.render(version) }) }
+    Some(version) => { return Ok(Manifest { name: move name, version: semver.render(version),
+      dependencies: move dependencies }) }
   }
   return Err(String.from("invalid manifest"))
-}
-
-pub fn render_lock(manifest: view Manifest) -> String {
-  return "# Generated by yerux. Commit this file with yerux.toml.\nformat = 1\nname = \"{manifest.name}\"\nversion = \"{manifest.version}\"\ndependencies = []\n"
 }
 
 pub fn check_lock(manifest: view Manifest, input: view String) -> Result<Int, String> {

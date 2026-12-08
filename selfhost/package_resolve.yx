@@ -1,0 +1,161 @@
+import std.fs
+import std.io
+import std.path
+import std.process
+import package_manifest as manifest
+import semver
+
+struct Request {
+  owner: String,
+  edge: manifest.Dependency,
+  chain: List<String>,
+}
+
+derive Clone for Request
+
+pub struct Selected {
+  manifest: manifest.Manifest,
+  kind: String,
+  source: String,
+}
+
+derive Clone for Selected
+
+pub fn call(program: view String, args: view List<String>) -> Result<String, String> {
+  match process.run(program, args) {
+    Err(error) => { return Err("{program}: {error.message}") }
+    Ok(result) => {
+      if result.status.code != 0 || result.status.signal != 0 {
+        return Err("{program}: {result.stderr.trim_end()}")
+      }
+      if !io.valid_utf8(result.stdout) { return Err("{program} returned invalid UTF-8") }
+      return Ok(String.from(result.stdout))
+    }
+  }
+  return Err("cannot execute {program}")
+}
+
+pub fn read(root: view String) -> Result<manifest.Manifest, String> {
+  let file = path.join(root, "yerux.toml")
+  match fs.read_to_string(file) {
+    Err(error) => { return Err("{file}: {error.message}") }
+    Ok(text) => {
+      match manifest.parse(text) {
+        Err(error) => { return Err("{file}: {error}") }
+        Ok(package) => { return Ok(move package) }
+      }
+    }
+  }
+  return Err("cannot read {file}")
+}
+
+fn canonical(source: view String) -> Result<String, String> {
+  var args = List<String>.new()
+  args.push(String.from("-e"))
+  args.push(String.from("--"))
+  args.push(String.from(source))
+  match call("realpath", args) {
+    Err(error) => { return Err(String.from(error)) }
+    Ok(output) => {
+      let result = output.slice(0, output.len() - 1)
+      if !manifest.safe_path(result) { return Err(String.from("unsupported path in package graph")) }
+      return Ok(move result)
+    }
+  }
+  return Err("cannot resolve {source}")
+}
+
+fn pending(queue: mut List<Request>, root: view String, package: view manifest.Manifest,
+    parent: view List<String>) {
+  var chain = parent.clone()
+  chain.push(String.from(package.name))
+  var names = List<String>.new()
+  for edge in package.dependencies { names.push(String.from(edge.name)) }
+  names.sort()
+  var i = names.len()
+  while i > 0 {
+    i = i - 1
+    let name = names.at(i)
+    for edge in package.dependencies {
+      if edge.name == name {
+        queue.push(Request { owner: String.from(root), edge: edge.clone(), chain: chain.clone() })
+      }
+    }
+  }
+}
+
+fn accepts(edge: view manifest.Dependency, package: view manifest.Manifest) -> Bool {
+  if edge.requirement.len() == 0 { return true }
+  let requirement = semver.requirement(edge.requirement).unwrap()
+  let version = semver.parse(package.version).unwrap()
+  return semver.matches(requirement, version)
+}
+
+fn find(selected: view List<Selected>, name: view String) -> Int {
+  for i in 0..selected.len() {
+    if selected.at(i).manifest.name == name { return i }
+  }
+  return -1
+}
+
+pub fn resolve(root: view String, package: view manifest.Manifest) -> Result<List<Selected>, String> {
+  var selected = List<Selected>.new()
+  var queue = List<Request>.new()
+  let chain = List<String>.new()
+  pending(queue, root, package, chain)
+  while queue.len() > 0 {
+    let request = queue.pop()
+    let edge = request.edge.clone()
+    if request.chain.contains(edge.name) { return Err("package dependency cycle at {edge.name}") }
+    if !edge.kind.eq("path") { return Err("git dependencies are unsupported by the Yerux package tool") }
+    let joined = path.join(request.owner, edge.source)
+    let directory = canonical(joined)?
+    let source = path.relative(root, directory)?
+    let existing = find(selected, edge.name)
+    if existing >= 0 {
+      let found = selected.at(existing)
+      if !found.source.eq(source) || !accepts(edge, found.manifest) {
+        return Err("dependency conflict for {edge.name}")
+      }
+      continue
+    }
+    let chosen = read(directory)?
+    if !chosen.name.eq(edge.name) { return Err("{directory} is {chosen.name}, expected {edge.name}") }
+    if !accepts(edge, chosen) { return Err("{edge.name} {chosen.version} does not satisfy {edge.requirement}") }
+    pending(queue, directory, chosen, request.chain)
+    selected.push(Selected { manifest: move chosen, kind: String.from("path"), source: move source })
+  }
+  return Ok(move selected)
+}
+
+fn quoted(text: view String) -> String {
+  let escaped = text.replace("\\", "\\\\").replace("\"", "\\\"")
+  return "\"{escaped}\""
+}
+
+fn dependency_list(package: view manifest.Manifest) -> String {
+  if package.dependencies.len() == 0 { return String.from("dependencies = []\n") }
+  if package.dependencies.len() == 1 { return "dependencies = [\"{package.dependencies.at(0).name}\"]\n" }
+  var names = List<String>.new()
+  for dep in package.dependencies { names.push(String.from(dep.name)) }
+  names.sort()
+  var rows = String.from("dependencies = [\n")
+  for name in names { rows.push_str("    \"{name}\",\n") }
+  rows.push_str("]\n")
+  return rows
+}
+
+pub fn render(package: view manifest.Manifest, selected: view List<Selected>) -> String {
+  var out = "# Generated by yerux. Commit this file with yerux.toml.\nformat = 1\nname = \"{package.name}\"\nversion = \"{package.version}\"\n"
+  out.push_str(dependency_list(package))
+  var names = List<String>.new()
+  for entry in selected { names.push(String.from(entry.manifest.name)) }
+  names.sort()
+  for name in names {
+    let entry = selected.at(find(selected, name))
+    out.push_str("\n[[package]]\nname = \"{name}\"\nversion = \"{entry.manifest.version}\"\n")
+    out.push_str("kind = \"{entry.kind}\"\nsource = {quoted(entry.source)}\n")
+    out.push_str(dependency_list(entry.manifest))
+  }
+  return out
+}

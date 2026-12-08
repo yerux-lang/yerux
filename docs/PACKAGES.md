@@ -111,7 +111,7 @@ fuera del control de versiones.
 ## Port a Yerux (experimental)
 
 El [compañero de selfhost](SELFHOST.md#experimental-package-metadata-tool)
-lee manifiestos simples sin dependencias y genera o comprueba el lock de
-formato 1. El módulo SemVer valida versiones, compara su precedencia y
-evalúa rangos. La resolución de dependencias por ruta o Git sigue en el
-gestor Rust.
+lee manifiestos simples, resuelve dependencias transitivas por ruta y
+genera o comprueba el lock de formato 1. El módulo SemVer valida
+versiones, compara su precedencia y evalúa rangos. Los imports entre
+paquetes y la resolución Git siguen en el gestor Rust.

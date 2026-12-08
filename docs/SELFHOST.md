@@ -443,16 +443,17 @@ Build the companion with an installed driver:
 target/selfhost/yerux-self build selfhost/package_tool.yx -o /tmp/package-tool
 ```
 
-From a dependency-free project root, `/tmp/package-tool render-lock`
-prints the format-1 lock for a simple `[package]` with `name` and
-`version` and an optional empty `[dependencies]`. `check-lock` checks an
-existing lock without writing it. These are also the manifest and lock
+From a project root, `/tmp/package-tool render-lock` prints the format-1
+lock for a simple `[package]` with `name` and `version`. The optional
+`[dependencies]` table accepts path shorthand and inline tables with
+`path` and optional `version`. The resolver checks transitive versions,
+shared packages, and cycles. `check-lock` checks an existing lock
+without rewriting it, comparing canonical lock bytes for path graphs. These are also the manifest and lock
 features tested by `tests/selfhost_package.sh`. A local AArch64 QEMU
 run of the companion also rendered a lock identical to Rust’s and
 validated it. For an independent package check, set `YERUX_SELFHOST_PACKAGE_TOOL=/tmp/package-tool` when
 invoking `yerux-self test --locked`. The standard command continues to
-use the Rust resolver for package graphs and Git and path sources. The
-Yerux SemVer module already evaluates dependency version requirements.
+use the Rust resolver for project imports and Git sources.
 
 ### Compile time
 
