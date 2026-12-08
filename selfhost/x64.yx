@@ -1,11 +1,12 @@
 // A first x86-64 emitter and ELF writer in Yerux (plan 2.0, B2), fed by the Rust lowering.
 //
 //   yerux ir FILE.yx --full > FILE.ir
-//   x64 FILE.ir -o BIN          exit 3 when the program uses something this emitter does not support yet
+//   x64 FILE.ir -o BIN [--debug-alloc]
+//                               exit 3 when the program uses something this emitter does not support yet
 //
 // Code generation is the simplest possible: every virtual register lives in the stack frame and each instruction
 // loads its operands into rax / rcx. Arguments are pushed last first, so parameter i is at [rbp + 16 + 8i].
-// The heap only grows (`free` does nothing). Not supported: C calling back into Yerux. Frames
+// --debug-alloc counts blocks, reports a double free and prints the counts when `main` returns. Not supported: C calling back into Yerux. Frames
 // are much larger than in the Rust backend, so deep recursion overflows the stack sooner.
 import std.env
 import std.fs
@@ -22,11 +23,20 @@ const DYNAMIC_HEADERS: Int = 352
 const GOT: Int = 4096
 // writable cells: allocator (next, end), the main thread's block (self, recovery, unwinding, cleanup list, position of the
 // last call into the library),
-// heap and print locks, then the global cells
+// heap and print locks, then the allocator cells and the global cells
 const MAIN_TLS: Int = DATA + 16
 const HEAP_LOCK: Int = DATA + 64
 const PRINT_LOCK: Int = DATA + 72
-const GLOBALS: Int = DATA + 80
+// free-list heads of the block sizes 2^0 .. 2^16, then the counters of --debug-alloc
+const FREE_LISTS: Int = DATA + 80
+const ALLOCATIONS: Int = DATA + 224
+const FREES: Int = DATA + 232
+const GLOBALS: Int = DATA + 256
+// mapping the allocator bumps through, and the largest block served from it
+const ARENA: Int = 1048576
+const SMALL: Int = 65536
+// header bit of a free block (--debug-alloc)
+const FREED: Int = 4611686018427387904
 // A thread has one mapping: control block (kernel thread id, code, environment, result, then its TLS), a guard
 // page and the stack
 const TLS: Int = 32
@@ -179,7 +189,9 @@ struct Runtime {
   print_text: Int,
   print_bytes: Int,
   alloc: Int,
+  free: Int,
   realloc: Int,
+  debug: Bool,
   panic_bytes: Int,
   panic_exit: Int,
   double_panic: Int,
@@ -373,6 +385,162 @@ fn stack_handler(a: mut Asm, handler: Int, restorer: Int) {
   op(a, "b8 0f 00 00 00 0f 05")
 }
 
+// lock inc qword [address]
+fn count(a: mut Asm, address: Int) {
+  op(a, "f0 48 ff 04 25")
+  imm32(a, address)
+}
+
+// lea rdx, [rcx * 8 + FREE_LISTS]
+fn free_list(a: mut Asm) {
+  op(a, "48 8d 14 cd")
+  imm32(a, FREE_LISTS)
+}
+
+// A block is [size][payload]. Blocks up to 64 KiB have a power-of-two size, come from the free list of their size
+// or are bumped out of an arena; larger ones have their own mapping.
+fn emit_heap(a: mut Asm, rt: view Runtime) {
+  let out_of_memory = label(a)
+  let locked_out = label(a)
+  let large = label(a)
+  let bump = label(a)
+  let arena = label(a)
+  let done = label(a)
+
+  // alloc: rdi payload bytes -> rax
+  bind(a, rt.alloc)
+  constant(a, RCX, 70368744177664)
+  op(a, "48 39 cf")
+  jcc(a, 7, out_of_memory)
+  op(a, "48 83 c7 08 48 81 ff 00 00 01 00")
+  jcc(a, 7, large)
+  lock(a, HEAP_LOCK)
+  // rcx = log2 of the block size (at least 16), rsi = the size
+  op(a, "48 89 f9 48 ff c9 48 83 c9 0f 48 0f bd c9 48 ff c1 be 01 00 00 00 48 d3 e6")
+  free_list(a)
+  op(a, "48 8b 02 48 85 c0")
+  jcc(a, 4, bump)
+  op(a, "48 8b 08 48 89 0a")
+  if rt.debug { op(a, "48 89 70 f8") }
+  jmp(a, done)
+  bind(a, bump)
+  constant(a, RDX, DATA)
+  op(a, "48 8b 02 48 89 c1 48 01 f1 48 3b 4a 08")
+  jcc(a, 7, arena)
+  op(a, "48 89 0a 48 89 30 48 83 c0 08")
+  jmp(a, done)
+  bind(a, arena)
+  op(a, "56 be")
+  imm32(a, ARENA)
+  map_pages(a)
+  op(a, "5e 48 85 c0")
+  jcc(a, 8, locked_out)
+  constant(a, RDX, DATA)
+  op(a, "48 89 02 48 05")
+  imm32(a, ARENA)
+  op(a, "48 89 42 08")
+  jmp(a, bump)
+  bind(a, done)
+  if rt.debug { count(a, ALLOCATIONS) }
+  unlock(a, HEAP_LOCK)
+  op(a, "c3")
+  bind(a, large)
+  op(a, "48 81 c7 ff 0f 00 00 48 81 e7 00 f0 ff ff 48 89 fe 56")
+  map_pages(a)
+  op(a, "5e 48 85 c0")
+  jcc(a, 8, out_of_memory)
+  op(a, "48 89 30 48 83 c0 08")
+  if rt.debug { count(a, ALLOCATIONS) }
+  op(a, "c3")
+  bind(a, locked_out)
+  unlock(a, HEAP_LOCK)
+  bind(a, out_of_memory)
+  write_text(a, 2, "panic: out of memory\n")
+  no_position(a)
+  jmp(a, rt.panic_exit)
+
+  // free: rdi payload, null is ignored
+  let nothing = label(a)
+  let unmap = label(a)
+  bind(a, rt.free)
+  op(a, "48 85 ff")
+  jcc(a, 4, nothing)
+  op(a, "48 8b 77 f8")
+  if rt.debug {
+    let twice = label(a)
+    let first = label(a)
+    count(a, FREES)
+    constant(a, RAX, FREED)
+    op(a, "48 85 f0")
+    jcc(a, 4, first)
+    bind(a, twice)
+    write_text(a, 2, "panic: double free (debug)\n")
+    no_position(a)
+    jmp(a, rt.panic_exit)
+    bind(a, first)
+    // mark the header: or [rdi-8], rax
+    op(a, "48 09 47 f8")
+  }
+  op(a, "48 81 fe 00 00 01 00")
+  jcc(a, 7, unmap)
+  lock(a, HEAP_LOCK)
+  op(a, "48 0f bd ce")
+  free_list(a)
+  op(a, "48 8b 02 48 89 07 48 89 3a")
+  unlock(a, HEAP_LOCK)
+  bind(a, nothing)
+  op(a, "c3")
+  bind(a, unmap)
+  op(a, "48 83 ef 08 b8 0b 00 00 00 0f 05 c3")
+
+  // realloc: rdi old payload, rsi payload bytes, rdx bytes to keep -> rax
+  let fresh = label(a)
+  let same = label(a)
+  let move_block = label(a)
+  bind(a, rt.realloc)
+  op(a, "48 85 ff")
+  jcc(a, 4, fresh)
+  // the block is big enough already: rax = size, rcx = bytes needed
+  op(a, "48 8b 47 f8 48 8d 4e 08 48 39 c1")
+  jcc(a, 6, same)
+  op(a, "48 3d 00 00 01 00")
+  jcc(a, 6, move_block)
+  // an own mapping grows with mremap(block, size, new size, may move)
+  op(a, "48 8d 91 ff 0f 00 00 48 81 e2 00 f0 ff ff 48 89 c6 48 83 ef 08 52 41 ba 01 00 00 00")
+  op(a, "b8 19 00 00 00 0f 05 5a 48 85 c0")
+  jcc(a, 8, out_of_memory)
+  op(a, "48 89 10 48 83 c0 08 c3")
+  bind(a, same)
+  op(a, "48 89 f8 c3")
+  bind(a, fresh)
+  op(a, "48 89 f7")
+  jmp(a, rt.alloc)
+  bind(a, move_block)
+  op(a, "57 52 48 89 f7")
+  call(a, rt.alloc)
+  op(a, "59 5e 48 89 c7 50 56 f3 a4 5f")
+  call(a, rt.free)
+  op(a, "58 c3")
+}
+
+// "allocs: N", "frees: N" and "live: N" on stderr
+fn report_heap(a: mut Asm, rt: view Runtime) {
+  let names = ["allocs: ", "frees: ", "live: "]
+  for k in 0..3 {
+    let name = names.at(k)
+    write_text(a, 2, name)
+    // mov rax, [address]
+    op(a, "48 8b 04 25")
+    if k == 1 { imm32(a, FREES) } else { imm32(a, ALLOCATIONS) }
+    if k == 2 {
+      op(a, "48 2b 04 25")
+      imm32(a, FREES)
+    }
+    call(a, rt.error_int)
+    write_text(a, 2, "\n")
+  }
+}
+
 fn emit_runtime(a: mut Asm, rt: view Runtime) {
   // print_int: the value in rax
   bind(a, rt.print_int)
@@ -439,52 +607,7 @@ fn emit_runtime(a: mut Asm, rt: view Runtime) {
   write_text(a, 2, "panic: second panic during worker cleanup\n")
   exit_with(a, 101)
 
-  // alloc: rdi bytes -> rax. Bump allocation in chunks of at least 1 MiB; [DATA] next free, [DATA+8] end
-  bind(a, rt.alloc)
-  let out_of_memory = label(a)
-  let grow = label(a)
-  let retry = label(a)
-  constant(a, RCX, 70368744177664)
-  op(a, "48 39 cf")
-  jcc(a, 7, out_of_memory)
-  op(a, "48 83 c7 0f 48 83 e7 f0")
-  lock(a, HEAP_LOCK)
-  bind(a, retry)
-  constant(a, RDX, DATA)
-  op(a, "48 8b 02 48 89 c1 48 01 f9 48 3b 4a 08")
-  jcc(a, 7, grow)
-  op(a, "48 89 0a")
-  unlock(a, HEAP_LOCK)
-  op(a, "c3")
-  bind(a, grow)
-  op(a, "57 48 89 fe 48 81 fe 00 00 10 00")
-  let large = label(a)
-  jcc(a, 3, large)
-  op(a, "be 00 00 10 00")
-  bind(a, large)
-  op(a, "56")
-  map_pages(a)
-  op(a, "5e 48 85 c0")
-  jcc(a, 8, out_of_memory)
-  constant(a, RDX, DATA)
-  op(a, "48 89 02 48 01 f0 48 89 42 08 5f")
-  jmp(a, retry)
-  bind(a, out_of_memory)
-  unlock(a, HEAP_LOCK)
-  write_text(a, 2, "panic: out of memory\n")
-  no_position(a)
-  jmp(a, rt.panic_exit)
-
-  // realloc: rdi old, rsi bytes, rdx used -> rax
-  bind(a, rt.realloc)
-  op(a, "57 52 48 89 f7")
-  call(a, rt.alloc)
-  op(a, "59 5e 48 85 f6")
-  let done = label(a)
-  jcc(a, 4, done)
-  op(a, "48 89 c7 50 f3 a4 58")
-  bind(a, done)
-  op(a, "c3")
+  emit_heap(a, rt)
 }
 
 // ---------- threads ----------
@@ -1127,8 +1250,15 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       call(a, rt.realloc)
       put(a, i.d, RAX)
     }
-    Free => {}
-    ListFree => {}
+    Free => {
+      get(a, RDI, i.a)
+      call(a, rt.free)
+    }
+    ListFree => {
+      get(a, RAX, i.a)
+      op(a, "48 8b 38")
+      call(a, rt.free)
+    }
     Check => {
       get(a, RAX, i.a)
       get(a, RCX, i.b)
@@ -1319,7 +1449,7 @@ fn reachable(p: view ir.Program) -> List<Bool> {
 }
 
 // the code and data of the program; `entry` receives the position of the first instruction
-fn generate(a: mut Asm, p: view ir.Program) -> Int {
+fn generate(a: mut Asm, p: view ir.Program, debug: Bool) -> Int {
   let used = reachable(p)
   var rt = Runtime {
     print_int: label(a),
@@ -1328,7 +1458,9 @@ fn generate(a: mut Asm, p: view ir.Program) -> Int {
     print_text: label(a),
     print_bytes: label(a),
     alloc: label(a),
+    free: label(a),
     realloc: label(a),
+    debug: debug,
     panic_bytes: label(a),
     panic_exit: label(a),
     double_panic: label(a),
@@ -1367,6 +1499,7 @@ fn generate(a: mut Asm, p: view ir.Program) -> Int {
   let restorer = label(a)
   guard_stack(a, handler, restorer)
   call(a, rt.funcs.at(p.main))
+  if rt.debug { report_heap(a, rt) }
   exit_with(a, 0)
   emit_runtime(a, rt)
   emit_threads(a, rt)
@@ -1529,8 +1662,9 @@ fn die(message: view String, code: Int) {
 
 fn main() {
   let args = env.args()
-  if args.len() != 4 || args.at(2) != "-o" {
-    die("usage: x64 FILE.ir -o BIN", 2)
+  let debug = args.len() == 5 && args.at(4) == "--debug-alloc"
+  if !(args.len() == 4 || debug) || args.at(2) != "-o" {
+    die("usage: x64 FILE.ir -o BIN [--debug-alloc]", 2)
   }
   var program = ir.empty()
   match fs.read_to_string(args.at(1)) {
@@ -1548,7 +1682,7 @@ fn main() {
     blobs: List<Blob>.new(),
     unsupported: String.new(),
   }
-  let entry = generate(a, program)
+  let entry = generate(a, program, debug)
   if a.unsupported.len() > 0 { die("unsupported: {a.unsupported}", 3) }
   if a.code.len() >= DATA - BASE - 4096 { die("unsupported: code larger than 2 MiB", 3) }
   var out = List<UInt8>.new()

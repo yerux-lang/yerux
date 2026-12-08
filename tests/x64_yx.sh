@@ -51,5 +51,19 @@ for program in "${programs[@]}"; do
     diff <(head -n2 "$tmp/rust.err") <(head -n2 "$tmp/yx.err") | head -n6
   fi
 done
+if [[ $strict == 1 ]]; then
+  # the allocator reuses what it frees: bounded memory, and the same counts as the Rust backend
+  "$Y" build tests/x64_yx/heap.yx --native-debug-alloc -o "$tmp/rust" >/dev/null
+  "$Y" ir tests/x64_yx/heap.yx --full >"$tmp/p.ir"
+  "$tmp/x64" "$tmp/p.ir" -o "$tmp/yx" --debug-alloc
+  "$tmp/rust" >/dev/null 2>"$tmp/rust.err"
+  if (ulimit -v 65536; "$tmp/yx" >/dev/null 2>"$tmp/yx.err") && cmp -s "$tmp/rust.err" "$tmp/yx.err"; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1))
+    echo "FAIL heap counts or memory limit"
+    diff "$tmp/rust.err" "$tmp/yx.err"
+  fi
+fi
 echo "x64_yx: $pass passed, $fail failed, $skip skipped"
 [[ $fail == 0 && ($strict == 0 || $skip == 0) ]]

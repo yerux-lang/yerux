@@ -1,0 +1,15 @@
+// Blocks of many sizes are allocated and released: the heap must reuse them and end with nothing live.
+fn main() {
+  var total = 0
+  for round in 0..100000 {
+    var names = List<String>.new()
+    for i in 0..20 { names.push("item {round} {i}") }
+    var text = String.new()
+    for i in 0..(round % 50) { text.push_str("0123456789") }
+    total = total + names.len() + text.len()
+  }
+  var big = List<Int>.new()
+  for i in 0..300000 { big.push(i) }
+  print(total)
+  print(big.at(299999))
+}
