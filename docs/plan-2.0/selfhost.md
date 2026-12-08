@@ -137,7 +137,7 @@ urgencia: índices hash (`shape_index`, `signature_index`) y `check` sin generar
 H3, primera tanda: notas y ayudas, subrayado de la expresión completa y posición del nodo que se comprueba; la
 paridad ligera pasa de 72 a 132 programas idénticos (de 438). Queda: errores de declaración sin posición, notas de
 la cadena de espera con lock y de tuplas/closures/parámetros de tipo, y errores posteriores que faltan
-(fricción 295).
+(fricción 296).
 
 ## 4. Riesgos
 

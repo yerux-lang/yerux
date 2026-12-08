@@ -6,7 +6,7 @@
 const COMMANDS: &[(&str, &str, &str, &str)] = &[
     ("check", "type- and ownership-check a program; no output file", "yerux check FILE.yx", "Prints `ok: no type or ownership errors` or the diagnostics (exit 1). Follows `import`s relative to FILE."),
     ("c", "print the generated C", "yerux c FILE.yx", "The C backend's translation unit on stdout (needs no C compiler)."),
-    ("ir", "print the optimized IR of the native backend", "yerux ir FILE.yx", "A textual dump of the IR the native x86-64/AArch64/Windows backends compile."),
+    ("ir", "print the optimized IR of the native backend", "yerux ir FILE.yx [--no-opt] [--full]", "A textual dump of the IR the native x86-64/AArch64/Windows backends compile.\n--full adds literals, vtables, externs and source locations."),
     (
         "build",
         "compile a program (or the project in the current directory) to an executable",

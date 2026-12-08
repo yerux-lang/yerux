@@ -747,7 +747,12 @@ fn compile_file(args: &[String]) {
                 if !no_opt {
                     opt::run(&mut p);
                 }
-                print!("{}", ir::dump(&p))
+                if args.iter().any(|a| a == "--full") {
+                    p.files = source_files;
+                    print!("{}", ir::dump_full(&p))
+                } else {
+                    print!("{}", ir::dump(&p))
+                }
             }
             Err(e) => {
                 eprintln!("error: {}", e);
