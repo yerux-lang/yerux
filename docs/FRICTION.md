@@ -872,6 +872,12 @@ A third batch: `step` over a list, loops over a temporary slice or `chars()`, an
 A fourth batch of calls: a bare `return` where a value is due, an undefined function with `__` in its name, a missing
 static function of a struct and a generic function used as a value now give the compiler's errors
 (`tests/e2446_*` to `tests/e2456_*`).
+A fifth batch: owned tuple assignments, a generic struct's function without type arguments, `List { .. }`, a repeated
+loop label, an array of nothing, a field moved out of a temporary, `with` without a closure literal, `slice` of a
+`List<String>` and calls to `__parallel_range` were accepted or worded otherwise, and the second errors of a
+mistyped closure were missing (`tests/e2457_*` to `tests/e2476_*`). A name imported twice, a module used as a value
+and an untyped `pub const` no longer print the resolver's internal codes, but they still carry no position, like the
+other errors of the resolver.
 
 ### 306. Open: the self-host types every `x.show()` as `String`
 
@@ -889,9 +895,14 @@ In `(n + 1023).to_uint64() * 5u64` the Rust compiler places the method and the p
 the self-hosted parser one column before, at the parenthesis. Only a checked operation's position shows it.
 `lower.yx` corrects for it when it takes a position; the parser still differs.
 
-### 309. Open: the linked tree has no ordered table of source files
+### 309. Fixed: the linked tree had no ordered table of source files
 
 `yerux ir` numbers the files of a program in the order the imports are discovered. The tree `yerux-self build
 --emit-ast` writes only tags nodes with their module, so `lower.yx` numbers them as they first appear: the IR of the
 self-hosted lexer is the Rust one function for function and position for position, but its `file` lines are in another
 order and a byte comparison fails. `selfhost/resolve.yx` would have to write the table (it is part of the bootstrap).
+
+Fixed on the resolver's side: after the `File([..])` line, the linked tree has a second one, `sources` followed by the
+modules in discovery order separated by tabs (the entry file is left out; each name is the one its positions carry).
+A program of one file has no such line. `tests/selfhost_sources.sh` compares the table with `yerux ir`. `lower.yx`
+still has to register the files from it before it lowers anything.

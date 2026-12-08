@@ -8,6 +8,8 @@ struct Parser {
   structs: List<String>,
   imports: List<String>,
   tuple_arities: List<Int>,
+  // labels of the loops being parsed
+  loop_labels: List<String>,
   i: Int,
   failed: Bool,
   error_line: Int,
@@ -461,7 +463,14 @@ fn after_name(p: mut Parser, name: view String) -> String {
   // `N { move name }` is read as a literal so that it can be explained
   let moved = p.build && kw_at(p, 1, "move") && is_name(p, 2) && (sym_at(p, 3, ",") || sym_at(p, 3, "}}")) &&
     constructor_name(p, start, angle)
-  if sym(p, "{{") && (has_fields || empty_literal || shorthand || moved) {
+  if p.build && !p.failed && (name == hex("Option") || name == hex("Result")) && !sym(p, ".") &&
+      (generic != "_" || sym(p, "{{")) {
+    let shown = unhex(name)
+    let refused = fail(p, "expected '.Variant' after the enum {shown}")
+  }
+  // `List` is not a struct: `List {{` is the name followed by something else
+  let list_name = p.build && name == hex("List") && !p.structs.contains(name)
+  if sym(p, "{{") && !list_name && (has_fields || empty_literal || shorthand || moved) {
     let literal = node3("StructLit", full_path, generic, fields(p))
     return spanned(p, move literal, start - 1)
   }
@@ -570,7 +579,7 @@ fn closure(p: mut Parser, moved: Bool, worker: Bool) -> String {
       var m = String.from("Own")
       var t = missing()
       if eat(p, ":") { m = mode(p); t = parse_type(p) }
-      append(params, node3("Param", name, m, t))
+      append(params, positioned(p, node3("Param", name, m, t), at))
       if !eat(p, ",") { break }
     }
     if !sym(p, "|") && fail(p, "expected `|` to end the closure parameters") {
@@ -1214,9 +1223,17 @@ fn statement(p: mut Parser) -> String {
   } else if kw(p, "while") || kw(p, "for") {
     return loop_stmt(p, missing(), false)
   } else if is_name(p, 0) && sym_at(p, 1, ":") && (kw_at(p, 2, "while") || kw_at(p, 2, "for")) {
+    let at = p.i
     let label = ident(p)
     expect(p, ":")
-    return loop_stmt(p, label, false)
+    let repeated = p.build && !p.failed && p.loop_labels.contains(label)
+    p.loop_labels.push(String.from(label))
+    let made = loop_stmt(p, label, false)
+    let closed = p.loop_labels.pop()
+    if !repeated || p.failed { return made }
+    // reported by the checker, along with whatever else is wrong in the function
+    let mark = positioned(p, node1("Relabel", label), at)
+    return "{made.slice(0, made.len() - 1)},{mark})"
   } else if kw(p, "break") || kw(p, "continue") {
     let keyword = p.i
     let breaking = eat_kw(p, "break")
@@ -1431,6 +1448,7 @@ fn item(p: mut Parser) -> String {
     let last = p.i - 1
     var alias = missing()
     if eat_kw(p, "as") {
+      if p.build && !p.failed && !is_name(p, 0) { let refused = fail(p, "expected a name after `as`") }
       alias = ident(p)
       p.imports.push(String.from(alias))
     } else {
@@ -1650,7 +1668,7 @@ fn run(source: view String, build: Bool) {
     }
   }
   var p = Parser {
-    tokens: move tokens, structs: move structs, imports: List<String>.new(), tuple_arities: List<Int>.new(),
+    tokens: move tokens, structs: move structs, imports: List<String>.new(), tuple_arities: List<Int>.new(), loop_labels: List<String>.new(),
     i: 0, failed: false, error_line: 0, legacy: legacy, build: build, depth: 0, thread_scopes: 0, bare_at: 0,
     message: String.new(), notes: List<String>.new(), err_line: 0, err_col: 0, err_len: 0,
   }

@@ -4,6 +4,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- The linked tree of `yerux-self build --emit-ast` lists its source files in the order `yerux ir` numbers them
+  (friction 309).
+- `yerux-self check` rejects owned tuple assignments, repeated loop labels, generic functions of a struct without type
+  arguments and other programs `yerux check` rejects, and no longer prints internal codes for import errors (friction 305).
 - `yerux-self check` words the errors of calls, returns and imports like `yerux check` (friction 305).
 - `yerux-self check` reports misused loops, `?` in `defer`, `panic` arity, `*` and operators it only caught while
   generating C, and words the numeric errors like `yerux check` (friction 305).

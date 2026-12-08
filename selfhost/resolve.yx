@@ -66,6 +66,15 @@ fn issue(resolver: mut Resolver, module_id: Int, message: view String) {
       io.eprintln("error: module '{parts.at(2)}' has no item called '{parts.at(3)}'")
     } else if parts.len() == 4 && parts.at(0) == "private-item" {
       io.eprintln("error: '{parts.at(3)}' is private in module '{parts.at(2)}'")
+    } else if parts.len() == 3 && parts.at(0) == "duplicate-alias" {
+      io.eprintln("error: the name '{parts.at(1)}' is imported twice")
+      io.eprintln("  = help: rename one of them: `import {parts.at(2)} as other_name`")
+    } else if parts.len() == 2 && parts.at(0) == "module-value" {
+      io.eprintln("error: '{parts.at(1)}' is a module, not a value")
+      io.eprintln("  = help: use one of its items: `{parts.at(1)}.name`")
+    } else if message == "pub-const-untyped" {
+      io.eprintln("error: a `pub const` needs an explicit type: `pub const N: Int = ...`")
+      io.eprintln("  = the type of a public constant is part of the module's interface, so it is written out")
     } else if message == "late-import" {
       io.eprintln("error: `import` must come before every other declaration")
       io.eprintln("  = help: move all `import` lines to the top of the file")
@@ -581,5 +590,15 @@ fn main() {
       resolver.output.push_str(",Item(false,_,Struct({output},[],[FieldDef(737461747573,Type({status},[])),FieldDef(7374646f7574,Type({string},[])),FieldDef(737464657272,Type({string},[]))]))")
     }
     print("File([{resolver.output}])")
+    // the files in the order they were discovered, entry first and left out: how `yerux ir` numbers them
+    if resolver.modules.len() > 1 {
+      var table = String.from("sources")
+      for i in 1..resolver.modules.len() {
+        var name = String.from(resolver.modules.at(i).owner)
+        if resolver.modules.at(i).source.len() > 0 { name = String.from(resolver.modules.at(i).source) }
+        table.push_str("\t{name}")
+      }
+      print(table)
+    }
   }
 }
