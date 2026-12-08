@@ -49,13 +49,14 @@ struct Signature {
   result: String,
   lent: List<Bool>,
   receiver: Bool,
+  consumes_receiver: Bool,
   lib: Bool,
   sub: type_terms.Substitution,
 }
 
 // A declaration has either one body in the IR or one body per concrete call specialization.
-struct Template { node: Int, name: String, generics: List<String> }
-struct Instance { node: Int, name: String, sub: type_terms.Substitution }
+struct Template { node: Int, name: String, owner: String, generics: List<String> }
+struct Instance { node: Int, name: String, owner: String, sub: type_terms.Substitution }
 
 struct Lower {
   checked: types.Types,
@@ -751,6 +752,8 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   if kind == "Method" { return method(l, tree, node) }
   if kind == "GenericMember" {
+    let target = method_target(l, tree, node)
+    if target >= 0 { return direct_call(l, tree, method_nodes(l, tree, node, target), target) }
     let name = ast.name_at(tree, node, 0)
     let member_name = ast.name_at(tree, node, 2)
     if name != "List" || member_name != "new" { unsupported("{name}.{member_name}") }
@@ -842,16 +845,40 @@ fn named_target(l: view Lower, name: view String) -> Int {
   return -1
 }
 
-fn method_target(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
-  let receiver = ast.child(tree, node, 0)
-  let name = ast.name_at(tree, node, 1)
-  if tree.at(receiver).tag == "Var" && l.bound.identities.at(receiver) < 0 {
-    let owner = ast.name_at(tree, receiver, 0)
-    return named_target(l, "Y_{owner}__{name}")
+fn method_owner(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
+  if tree.at(node).tag == "GenericMember" {
+    let args = ast.child(tree, node, 1)
+    var at = args + 1
+    var concrete = List<String>.new()
+    while at < tree.at(args).end {
+      concrete.push(type_terms.substitute(type_name(tree, at), l.current_sub))
+      at = tree.at(at).end
+    }
+    return type_terms.apply(ast.name_at(tree, node, 0), concrete)
   }
-  let owner = expression_type(l, receiver)
+  let receiver = ast.child(tree, node, 0)
+  if tree.at(receiver).tag == "Var" && l.bound.identities.at(receiver) < 0 {
+    return ast.name_at(tree, receiver, 0)
+  }
+  return expression_type(l, receiver)
+}
+
+fn method_name(tree: view List<ast.AstNode>, node: Int) -> String {
+  if tree.at(node).tag == "GenericMember" { return ast.name_at(tree, node, 2) }
+  return ast.name_at(tree, node, 1)
+}
+
+fn method_arguments(tree: view List<ast.AstNode>, node: Int) -> Int {
+  if tree.at(node).tag == "GenericMember" { return ast.child(tree, node, 3) }
+  return ast.child(tree, node, 2)
+}
+
+fn method_target(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  let owner = method_owner(l, tree, node)
+  let name = method_name(tree, node)
   if owner == "String" && name == "split" { return named_target(l, "String__split") }
-  return named_target(l, "Y_{owner}__{name}")
+  if shape(l, owner) < 0 && sum(l, owner) < 0 { return -1 }
+  return named_target(l, "{mangle(l, owner)}__{name}")
 }
 
 fn call_nodes(tree: view List<ast.AstNode>, arguments: Int, receiver: Int) -> List<Int> {
@@ -868,7 +895,7 @@ fn call_nodes(tree: view List<ast.AstNode>, arguments: Int, receiver: Int) -> Li
 fn method_nodes(l: view Lower, tree: view List<ast.AstNode>, node: Int, target: Int) -> List<Int> {
   var receiver = -1
   if l.signatures.at(target).receiver { receiver = ast.child(tree, node, 0) }
-  return call_nodes(tree, ast.child(tree, node, 2), receiver)
+  return call_nodes(tree, method_arguments(tree, node), receiver)
 }
 
 fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
@@ -926,6 +953,10 @@ fn direct_call(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>
       values.push(-1)
       if early.at(k) < 0 { lent_nodes.push(at) }
     } else if early.at(k) < 0 {
+      if k == 0 && l.signatures.at(target).consumes_receiver && owns(l, expression_type(l, at)) && is_stored(l, tree, at) {
+        if tree.at(at).tag != "Var" { unsupported("moving a method receiver out of a field or element") }
+        give_up(l, tree, at)
+      }
       values.push(argument_value(l, tree, at))
     } else if is_scalar(expression_type(l, at)) {
       values.push(early.at(k))
@@ -1059,7 +1090,7 @@ fn library_signature(name: view String) -> Signature {
     lent.push(true)
     return Signature {
       name: String.from(name), result: String.from("List<String>"), lent: move lent,
-      receiver: true, lib: true, sub: type_terms.empty(),
+      receiver: true, consumes_receiver: false, lib: true, sub: type_terms.empty(),
     }
   }
   if name == "std__print_owned" { result.clear() }
@@ -1068,7 +1099,7 @@ fn library_signature(name: view String) -> Signature {
     lent.push(name == "std__fmt_val__String" || name == "Show__String__show")
   }
   return Signature {
-    name: String.from(name), result: move result, lent: move lent, receiver: false, lib: true, sub: type_terms.empty(),
+    name: String.from(name), result: move result, lent: move lent, receiver: false, consumes_receiver: false, lib: true, sub: type_terms.empty(),
   }
 }
 
@@ -2805,9 +2836,9 @@ fn mark_lent(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     if tree.at(at).tag == "Call" {
       target = function_target(l, tree, at, ast.name_at(tree, at, 0))
       arguments = ast.child(tree, at, 1)
-    } else if tree.at(at).tag == "Method" {
+    } else if tree.at(at).tag == "Method" || tree.at(at).tag == "GenericMember" {
       target = method_target(l, tree, at)
-      arguments = ast.child(tree, at, 2)
+      arguments = method_arguments(tree, at)
       if target >= 0 && l.signatures.at(target).receiver { receiver = ast.child(tree, at, 0) }
     }
     if target < 0 { continue }
@@ -2901,9 +2932,15 @@ fn derived_equal(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int 
 }
 
 // the signature of a function; parameters this lowering cannot pass stop it here. `name` is the one it gets
-fn signature_of(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: view String, owner: view String, sub: view type_terms.Substitution) -> Signature {
+fn signature_of(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: view String, owner: view String, replace: view type_terms.Substitution) -> Signature {
+  var sub = type_terms.copy(replace)
+  if owner != "" {
+    sub.names.push(String.from("Self"))
+    sub.values.push(String.from(owner))
+  }
   var lent = List<Bool>.new()
   var receiver = false
+  var consumes_receiver = false
   let parameters = ast.child(tree, node, 2)
   var at = parameters + 1
   while at < tree.at(parameters).end {
@@ -2916,6 +2953,7 @@ fn signature_of(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: vi
       by_address = tree.at(mode).tag == "View" && owns(l, ty)
     } else {
       receiver = true
+      consumes_receiver = tree.at(mode).tag == "Own"
       by_address = tree.at(mode).tag == "View" && owns(l, owner)
     }
     lent.push(by_address || tree.at(mode).tag == "Mut")
@@ -2927,7 +2965,7 @@ fn signature_of(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: vi
     result = type_terms.substitute(type_name(tree, declared), sub)
     let size = words(l, result)
   }
-  return Signature { name: String.from(name), result: move result, lent: move lent, receiver: receiver, lib: false, sub: type_terms.copy(sub) }
+  return Signature { name: String.from(name), result: move result, lent: move lent, receiver: receiver, consumes_receiver: consumes_receiver, lib: false, sub: move sub }
 }
 
 // ---------- runtime routines ----------
@@ -3273,7 +3311,7 @@ fn mangle(l: view Lower, ty: view String) -> String {
 
 fn template_index(l: view Lower, name: view String) -> Int {
   for i in 0..l.templates.len() {
-    if l.templates.at(i).name == name { return i }
+    if l.templates.at(i).name == name && l.templates.at(i).owner == "" { return i }
   }
   return -1
 }
@@ -3313,7 +3351,7 @@ fn instance_of(l: view Lower, tree: view List<ast.AstNode>, call: Int, index: In
     name.push_str("__")
     name.push_str(mangle(l, ty))
   }
-  return Instance { node: template.node, name: move name, sub: move sub }
+  return Instance { node: template.node, name: move name, owner: String.new(), sub: move sub }
 }
 
 fn format_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
@@ -3329,7 +3367,7 @@ fn format_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> St
 fn request_library(name: view String, pending: mut List<Instance>, seen: mut List<String>) {
   if seen.contains(name) { return }
   seen.push(String.from(name))
-  pending.push(Instance { node: -1, name: String.from(name), sub: type_terms.empty() })
+  pending.push(Instance { node: -1, name: String.from(name), owner: String.new(), sub: type_terms.empty() })
 }
 
 fn function_target(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: view String) -> Int {
@@ -3339,6 +3377,25 @@ fn function_target(l: view Lower, tree: view List<ast.AstNode>, node: Int, name:
   if index < 0 { return named_target(l, name) }
   let found = instance_of(l, tree, node, index)
   return named_target(l, found.name)
+}
+
+fn discover_method(l: view Lower, tree: view List<ast.AstNode>, node: Int, pending: mut List<Instance>, seen: mut List<String>) {
+  let owner = method_owner(l, tree, node)
+  let name = method_name(tree, node)
+  if owner == "String" && name == "split" { request_library("String__split", pending, seen) }
+  if shape(l, owner) < 0 && sum(l, owner) < 0 { return }
+  let base = type_terms.base(owner)
+  for template in l.templates {
+    if template.owner == "" || template.name != name || type_terms.base(template.owner) != base { continue }
+    var sub = type_terms.with_names(template.generics)
+    type_terms.bind(sub, template.owner, owner)
+    if sub.values.contains("?") || type_terms.substitute(template.owner, sub) != owner { continue }
+    let label = "{mangle(l, owner)}__{name}"
+    if seen.contains(label) { return }
+    seen.push(String.from(label))
+    pending.push(Instance { node: template.node, name: move label, owner: String.from(owner), sub: move sub })
+    return
+  }
 }
 
 // Discover requests inside a body in checker order: arguments before the call itself. Rust checks and
@@ -3355,9 +3412,8 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
     discover(l, tree, at, pending, seen)
     at = tree.at(at).end
   }
-  if tree.at(node).tag == "Method" && ast.name_at(tree, node, 1) == "split" {
-    let ty = expression_type(l, ast.child(tree, node, 0))
-    if ty == "String" { request_library("String__split", pending, seen) }
+  if tree.at(node).tag == "Method" || tree.at(node).tag == "GenericMember" {
+    discover_method(l, tree, node, pending, seen)
   }
   if !is_call { return }
   if name == "std__fmt_val" { request_library(format_instance(l, tree, node), pending, seen) }
@@ -3389,7 +3445,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>, source: view String) -> i
       let name = ast.name_at(tree, declaration, 0)
       let generics = generic_names(tree, ast.child(tree, declaration, 1))
       if generics.len() > 0 {
-        l.templates.push(Template { node: declaration, name: move name, generics: move generics })
+        l.templates.push(Template { node: declaration, name: move name, owner: String.new(), generics: move generics })
       } else {
         declarations.push(declaration)
         names.push(move name)
@@ -3399,7 +3455,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>, source: view String) -> i
       let target = ast.child(tree, declaration, 2)
       let owner = type_name(tree, target)
       let implemented = ast.child(tree, declaration, 1)
-      if children(tree, ast.child(tree, declaration, 0)) != 0 { unsupported("a generic impl") }
+      let generics = generic_names(tree, ast.child(tree, declaration, 0))
       if tree.at(implemented).tag != "_" && derived_equal(l, tree, declaration) < 0 {
         unsupported("a user trait impl")
       }
@@ -3408,10 +3464,17 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>, source: view String) -> i
       while method < tree.at(methods).end {
         let name = ast.name_at(tree, method, 0)
         if children(tree, ast.child(tree, method, 1)) != 0 { unsupported("a generic method") }
-        declarations.push(method)
-        owners.push(String.from(owner))
-        if tree.at(implemented).tag == "_" { names.push("Y_{owner}__{name}") }
-        else { names.push("Equal__Y_{owner}__{name}") }
+        if generics.len() == 0 {
+          declarations.push(method)
+          owners.push(String.from(owner))
+          // Shapes and sums are all collected before the final name is computed.
+          if tree.at(implemented).tag == "_" { names.push(move name) }
+          else { names.push(":Equal__{name}") }
+        } else {
+          var copied = List<String>.new()
+          for parameter in generics { copied.push(String.from(parameter)) }
+          l.templates.push(Template { node: method, name: move name, owner: String.from(owner), generics: move copied })
+        }
         method = tree.at(method).end
       }
     } else {
@@ -3420,7 +3483,16 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>, source: view String) -> i
     at = tree.at(at).end
   }
   for k in 0..declarations.len() {
-    let found = signature_of(l, tree, declarations.at(k), names.at(k), owners.at(k), l.current_sub)
+    var name = String.from(names.at(k))
+    let owner = owners.at(k)
+    if owner != "" {
+      let concrete = mangle(l, owner)
+      if name.starts_with(":Equal__") {
+        let method = name.slice(8, name.len())
+        name = "Equal__{concrete}__{method}"
+      } else { name = "{concrete}__{name}" }
+    }
+    let found = signature_of(l, tree, declarations.at(k), name, owner, l.current_sub)
     if found.name == "main" { main = k }
     l.signatures.push(move found)
   }
@@ -3441,7 +3513,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>, source: view String) -> i
         request_library("Show__{ty}__show", pending, seen)
       }
     } else {
-      let signature = signature_of(l, tree, found.node, found.name, "", found.sub)
+      let signature = signature_of(l, tree, found.node, found.name, found.owner, found.sub)
       l.signatures.push(move signature)
       l.current_sub = type_terms.copy(found.sub)
       discover(l, tree, ast.child(tree, found.node, 4), pending, seen)

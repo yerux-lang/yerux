@@ -160,13 +160,14 @@ Estado:
   `comptime`, interpolación). Tampoco cubre tipos recursivos, nombres dentro de `|`, patrones de tuplas ni el
   operador `?`.
   `tests/lower_ir/generic_structs.yx` verifica el layout de structs genéricos anidados con campos que poseen memoria.
-  `tests/lower_ir/methods.yx` comprueba métodos inherentes de structs, incluidos estáticos y receptores `view` y `mut`.
+  `tests/lower_ir/methods.yx` y `generic_methods.yx` comprueban métodos inherentes de structs normales y genéricos,
+  incluidos estáticos y receptores `view`, `mut` y por valor.
   `tests/lower_ir/generic_functions.yx` verifica instanciación explícita e inferida, llamadas entre genéricos
   y parámetros y retornos que poseen memoria.
   `tests/lower_ir/interpolation*.yx` comprueba interpolación de `Int`, `Bool`, `Text` y `String`,
   incluidos temporales y la transferencia de su propiedad al formateador.
   `tests/lower_ir/split*.yx` cubre `String.split` con separadores UTF-8, piezas vacías y el pánico de separador vacío.
-  La pasada focalizada con `Y=target/debug/yerux bash tests/lower_ir.sh` dio 21 idénticos, 0 distintos y 0 omitidos.
+  La pasada focalizada con `Y=target/debug/yerux bash tests/lower_ir.sh` dio 22 idénticos, 0 distintos y 0 omitidos.
 - **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
   clase de cada argumento), `link`, `main`, ubicaciones, rangos declarados y la marca de biblioteca;
   `selfhost/ir.yx` lo lee entero. No incluye la información de depuración (B9).
