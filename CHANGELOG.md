@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self check` reports the same errors as `yerux check` in more programs: no repeated or cascading errors, and
+  missing method, type argument count and non-exhaustive literal `match` errors (H6).
 - `yerux-self check` gives the notes and help lines of `yerux check`: number conversions, `?`, borrows and moves,
   closures, loops, constants, arrays, bounds and missing methods (H6).
 - `yerux-self check` points and underlines errors where `yerux check` does: borrows and `?`, closures that assign a

@@ -4193,9 +4193,18 @@ fn in_source_order(rows: view List<String>) -> List<String> {
     order.set(at, block)
   }
   var out = List<String>.new()
+  // like the Rust compiler, the same error at the same place is reported once
+  var previous = String.new()
   for block in order {
     var end = rows.len()
     if block + 1 < starts.len() { end = starts.at(block + 1) }
+    var place = String.new()
+    for i in starts.at(block)..end { if rows.at(i).starts_with("span:") { place = String.from(rows.at(i)) } }
+    if place != "" {
+      let seen = "{rows.at(starts.at(block))} {place}"
+      if seen == previous { continue }
+      previous = move seen
+    }
     for i in starts.at(block)..end { out.push(String.from(rows.at(i))) }
   }
   return out
