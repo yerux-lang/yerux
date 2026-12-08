@@ -32,6 +32,9 @@ struct Loop { brk: Int, cont: Int, mark: Int, deferred: Int }
 // a variable to release at the end of its scope while its flag is set
 struct Owned { flag: Int, addr: Int, ty: String }
 
+// An argument evaluated before the call. A captured by-value argument keeps its flag until transferred.
+struct EarlyArgument { value: Int, flag: Int }
+
 // a struct: its fields in order
 struct Shape { name: String, generics: List<String>, fields: List<String>, types: List<String> }
 
@@ -1691,7 +1694,7 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
   }
   // temporaries lent to the call live in variables of its own, released right after it
   let mark = l.owned.len()
-  var early = List<Int>.new()
+  var early = List<EarlyArgument>.new()
   hoist(l, tree, nodes, lent, early)
   // by-value arguments first, left to right; then the indexes of the lent ones; then the result slot; then the
   // addresses of the lent ones
@@ -1699,20 +1702,22 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
   var lent_nodes = List<Int>.new()
   for k in 0..nodes.len() {
     let at = nodes.at(k)
+    let kept = early.at(k).value
     if lent.at(k) {
       values.push(-1)
-      if early.at(k) < 0 { lent_nodes.push(at) }
-    } else if early.at(k) < 0 {
+      if kept < 0 { lent_nodes.push(at) }
+    } else if kept < 0 {
       if k == 0 && consumes && owns(l, expression_type(l, at)) && is_stored(l, tree, at) {
         if tree.at(at).tag != "Var" { unsupported("moving a method receiver out of a field or element") }
         give_up(l, tree, at)
       }
       values.push(argument_value(l, tree, at))
     } else if is_scalar(expression_type(l, at)) {
-      values.push(early.at(k))
+      values.push(kept)
     } else {
       let ty = type_of(l, at)
-      values.push(copy_temporary(l, early.at(k), ty))
+      clear_flag(l, early.at(k).flag)
+      values.push(copy_temporary(l, kept, ty))
     }
   }
   // one list of indexes for each lent argument, in a single run
@@ -1740,8 +1745,8 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
   var next = 0
   for k in 0..nodes.len() {
     let at = nodes.at(k)
-    if lent.at(k) && early.at(k) >= 0 {
-      args.push(early.at(k))
+    if lent.at(k) && early.at(k).value >= 0 {
+      args.push(early.at(k).value)
     } else if lent.at(k) {
       let lent = place_at(l, tree, at, indexes, next)
       if is_element(l, tree, at) && expression_type(l, at) == "Bool" {
@@ -1799,14 +1804,14 @@ fn keep_value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
 }
 
 // For each temporary lent to the call, a variable that owns it; the arguments written before it that are computed are
-// evaluated first, so they run left to right. `early` gets the register of each, or -1
-fn hoist(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, lent: view List<Bool>, early: mut List<Int>) {
-  for k in 0..nodes.len() { early.push(-1) }
+// evaluated first, so they run left to right.
+fn hoist(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, lent: view List<Bool>, early: mut List<EarlyArgument>) {
+  for k in 0..nodes.len() { early.push(EarlyArgument { value: -1, flag: -1 }) }
   for k in 0..nodes.len() {
     let node = nodes.at(k)
     let made = temporary_of(l, node)
     if made >= 0 {
-      early.set(k, made)
+      early.set(k, EarlyArgument { value: made, flag: -1 })
       continue
     }
     // a Text variable is not a String: lending it as one makes a temporary too
@@ -1816,15 +1821,17 @@ fn hoist(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, lent
     var earlier = k
     if tree.at(node).tag == "Text" || converted { earlier = 0 }
     for j in 0..earlier {
-      if lent.at(j) || early.at(j) >= 0 { continue }
+      if lent.at(j) || early.at(j).value >= 0 { continue }
       let before = nodes.at(j)
       let kind = tag(tree, before)
-      let trivial = kind == "Int" || kind == "Char" || kind == "Bool" || kind == "Var" || kind == "Move" ||
+      let trivial = kind == "Int" || kind == "Float" || kind == "Char" || kind == "Bool" || kind == "Var" || kind == "Move" ||
         (kind == "Text" && expression_type(l, before) == "Text")
       if trivial { continue }
-      if owns(l, expression_type(l, before)) { unsupported("an owned argument before a temporary") }
+      let ty = type_of(l, before)
       let kept = keep_value(l, tree, before)
-      early.set(j, kept)
+      var flag = -1
+      if owns(l, ty) { flag = track(l, -1, kept, ty) }
+      early.set(j, EarlyArgument { value: kept, flag: flag })
     }
     var ty = String.from("String")
     var home = -1
@@ -1840,7 +1847,7 @@ fn hoist(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, lent
       home = keep_value(l, tree, node)
     }
     let flag = track(l, -1, home, ty)
-    early.set(k, home)
+    early.set(k, EarlyArgument { value: home, flag: -1 })
   }
 }
 
