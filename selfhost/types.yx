@@ -396,6 +396,11 @@ fn check_object_safe(types: mut Types, tree: view List<ast.AstNode>, name: view 
             return
           }
         }
+        if params + 1 < tree.at(params).end && tree.at(params + 1).tag == "Param" &&
+            ast.name_at(tree, params + 1, 0).eq("self") && !mentions_self(tree, params + 1) {
+          issue_once(types, "trait '{name}' is not object-safe: method '{method_name}' declares a receiver type other than Self")
+          return
+        }
         var uses_self = mentions_self(tree, ast.child(tree, method, 3))
         var param = params + 1
         while param < tree.at(params).end {
@@ -437,7 +442,12 @@ fn read_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> Stri
   if tree.at(index).tag == "_" { return unknown() }
   if tree.at(index).tag == "DynType" {
     let name = ast.name_at(tree, index, 0)
+    // the Rust compiler underlines the `dyn` keyword
+    let parts = span_of(tree, index).split(":")
+    if parts.len() == 3 { types.site_span = "{parts.at(0)}:{parts.at(1)}:3" }
+    let errors_before = types.errors
     check_object_safe(types, tree, name)
+    if types.errors > errors_before { return unknown() }
     return "$dyn<{name}>"
   }
   if tree.at(index).tag == "BracketType" {
@@ -1262,7 +1272,9 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
       if tree.at(nodes.at(at)).tag == "Closure" { order.push(at) }
     }
   }
+  var argument_failed = false
   for at in order {
+    let errors_before = types.errors
     let i = nodes.at(at)
     var expected = unknown()
     var formal = unknown()
@@ -1345,6 +1357,7 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
       } else if generic { expect_type(types, formal, actual) }
       else { expect_type(types, resolved, actual) }
     }
+    if tree.at(i).tag != "Closure" && (actual == "?" || types.errors > errors_before) { argument_failed = true }
   }
   // by-value arguments run first: a `move` buried in one of them frees the receiver
   if sig >= 0 && receiver >= 0 && types.verify_ownership && tree.at(receiver).tag == "Var" &&
@@ -1370,11 +1383,15 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
         note(types, bound_help(bound, shown))
       }
     }
-    if owner == "?" && types.errors == before {
+    if owner == "?" && !argument_failed {
       for at in 0..sub.names.len() {
-        if sub.values.at(at) == "?" {
+        // a closure whose every `return` failed to type leaves "nothing" behind
+        if sub.values.at(at) == "?" || (sub.values.at(at) == "nothing" && types.errors > before) {
           let param = String.from(sub.names.at(at))
+          types.site_span = String.from(call_site)
           issue(types, "cannot infer the type parameter {param} of '{name}'")
+          note(types, "no argument has a type that mentions {param}")
+          note(types, "help: give the function a parameter of that type")
           return unknown()
         }
       }
@@ -1462,6 +1479,10 @@ fn struct_literal(types: mut Types, tree: view List<ast.AstNode>, index: Int, hi
   }
   let fields = ast.child(tree, index, 2)
   var appeared = List<String>.new()
+  // a tuple that does not fit the expected one is reported whole, not element by element
+  let tuple = n.starts_with("$tuple") && type_terms.base(hint).eq(n)
+  var held = List<String>.new()
+  var misfit = false
   var i = fields + 1
   while i < tree.at(fields).end {
     let name = ast.name_at(tree, i, 0)
@@ -1478,7 +1499,10 @@ fn struct_literal(types: mut Types, tree: view List<ast.AstNode>, index: Int, hi
     if shape >= 0 {
       if field < 0 { issue(types, "struct {n} has no field '{name}'") }
       else {
-        expect_type(types, type_terms.substitute(formal, sub), actual)
+        if tuple {
+          held.push(String.from(actual))
+          if !type_terms.compatible(type_terms.substitute(formal, sub), actual) { misfit = true }
+        } else { expect_type(types, type_terms.substitute(formal, sub), actual) }
         if appeared.contains(name) { issue(types, "field '{name}' is given twice") }
         else { appeared.push(String.from(name)) }
       }
@@ -1486,6 +1510,11 @@ fn struct_literal(types: mut Types, tree: view List<ast.AstNode>, index: Int, hi
     i = tree.at(i).end
   }
   if shape < 0 { return unknown() }
+  if misfit {
+    point(types, tree, index)
+    expect_type(types, hint, type_terms.apply(n, held))
+    return String.from(hint)
+  }
   var missing = List<String>.new()
   for f in types.shapes.at(shape).fields {
     if !appeared.contains(f.name) { missing.push(String.from(f.name)) }
@@ -1572,6 +1601,11 @@ fn nominal_constructor(types: mut Types, tree: view List<ast.AstNode>, owner: vi
   if missing.len() > 0 {
     let names = missing.join(", ")
     issue(types, "cannot infer the type argument(s) {names} of {base}.{name}")
+    note(types, "nothing here says what type it should hold")
+    var examples = List<String>.new()
+    for i in 0..sub.names.len() { examples.push(String.from("Int")) }
+    let written = "{base}<{examples.join(", ")}>"
+    note(types, "help: write them out, e.g. `{written}.{name}` (all {sub.names.len()} type argument(s), or give the variable a type: `let r: {written} = ..`)")
     return unknown()
   }
   return type_terms.apply(base, sub.values)
@@ -1705,6 +1739,7 @@ fn check_drop_signature(types: mut Types, tree: view List<ast.AstNode>, node: In
 
 // `derive Clone` needs a `clone` for every field and payload
 fn check_derived_clones(types: mut Types, tree: view List<ast.AstNode>, items: Int) {
+  let errors_before = types.errors
   var target = items + 1
   while target < tree.at(items).end {
     let decl = ast.child(tree, target, 2)
@@ -1716,6 +1751,8 @@ fn check_derived_clones(types: mut Types, tree: view List<ast.AstNode>, items: I
     issue(types, "unknown type '{name}'")
     note(types, "built-in types: Int, Char, Bool, Text, String, List<T>, Float, Float32, Int8, Int16, Int32, UInt8, UInt16, UInt32, UInt64")
   }
+  // like the Rust compiler, a `derive` for a type that does not exist hides what its siblings would report
+  if types.errors > errors_before { return }
   var item = items + 1
   while item < tree.at(items).end {
     let decl = ast.child(tree, item, 2)
@@ -5089,7 +5126,9 @@ fn check_statement(types: mut Types, returns: mut Returns, tree: view List<ast.A
     require_value(types, tree, value, ty)
     // any other owned result of a statement must be asked for
     if !returns.want && owns_value(types, ty) && !may_discard(tree, value) && root_place(types, tree, value) < 0 {
+      point(types, tree, value)
       issue(types, "this expression produces an owned {type_terms.pretty(ty)} value that must be used or explicitly discarded")
+      note(types, "help: bind the value with `let` or `var`, or discard it with `let _ = ...`")
     }
     if tree.at(value).tag == "Call" && types.identities.at(value) < 0 {
       let name = ast.name_at(tree, value, 0)

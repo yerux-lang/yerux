@@ -516,7 +516,7 @@ fn tuple_or_group(p: mut Parser) -> String {
   }
   finish(out)
   let name = tuple_name(p, n)
-  return node3("StructLit", name, missing(), out)
+  return spanned(p, node3("StructLit", name, missing(), out), open)
 }
 
 fn array(p: mut Parser) -> String {

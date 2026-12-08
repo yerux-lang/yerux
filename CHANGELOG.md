@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self check` lists its errors in source order and words more of them like `yerux check`: tuples of the wrong
+  element types, trait objects with a typed receiver, discarded values and calls into modules (now positioned), and
+  type parameters a failing closure leaves unknown.
 - `yerux-self check` accepts `p.right.push_str(p.left)` and the other built-in String methods over distinct parts of a
   value, like `yerux check` (friction 300).
 - `yerux-self check` type checks the statements after a `return`, `break` or `continue`, like `yerux check` (friction
