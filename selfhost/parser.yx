@@ -629,6 +629,7 @@ fn primary(p: mut Parser) -> String {
     return spanned(p, node1("Move", name), first)
   }
   if eat_kw(p, "spawn") {
+    let keyword = p.i - 1
     if p.build && p.thread_scopes == 0 {
       let first = fail_at(p, p.i - 1, "spawn can only be used inside a scope block")
     }
@@ -638,7 +639,7 @@ fn primary(p: mut Parser) -> String {
       let body = block(p)
       worker = "Closure(true,false,false,true,[],_,{body})"
     } else { worker = closure(p, true, true) }
-    return "Call(5f5f737061776e5f6f776e6564,[{worker}])"
+    return spanned(p, "Call(5f5f737061776e5f6f776e6564,[{worker}])", keyword)
   }
   if kw(p, "if") { return if_expr(p) }
   if kw(p, "match") { return match_value(p) }
@@ -1175,12 +1176,13 @@ fn statement(p: mut Parser) -> String {
     expect(p, ":")
     return loop_stmt(p, label, false)
   } else if kw(p, "break") || kw(p, "continue") {
+    let keyword = p.i
     let breaking = eat_kw(p, "break")
     if !breaking { p.i = p.i + 1 }
     var label = missing()
     if same_line(p) && is_name(p, 0) { label = ident(p) }
-    if breaking { out = node1("Break", label) }
-    else { out = node1("Continue", label) }
+    if breaking { out = positioned(p, node1("Break", label), keyword) }
+    else { out = positioned(p, node1("Continue", label), keyword) }
   } else if eat_kw(p, "defer") {
     if (kw(p, "let") || kw(p, "var") || kw(p, "return") || kw(p, "if") || kw(p, "while") || kw(p, "match") ||
         kw(p, "defer")) && fail(p, "`defer` takes a single call or assignment") {

@@ -3544,6 +3544,7 @@ fn check_loop(types: mut Types, returns: mut Returns, tree: view List<ast.AstNod
 }
 
 fn loop_exit(types: mut Types, tree: view List<ast.AstNode>, index: Int, stop: Bool) {
+  point(types, tree, index)
   let label_node = ast.child(tree, index, 0)
   var label = String.new()
   if tree.at(label_node).tag != "_" { label = ast.decoded_name(tree, label_node) }
@@ -4134,7 +4135,13 @@ fn declare_shapes(types: mut Types, tree: view List<ast.AstNode>, items: Int) {
       let field_type = String.from(types.shapes.at(at).fields.at(k).ty)
       if field_type.starts_with("Array<") {
         let element = type_terms.element(field_type)
-        if !array_holds(types, element) { issue_once(types, "an array cannot hold {type_terms.pretty(element)} values") }
+        if !array_holds(types, element) {
+          // the written type of that field
+          var field = ast.child(tree, declarations.at(index), 2) + 1
+          for earlier in 0..k { field = tree.at(field).end }
+          point(types, tree, ast.child(tree, field, 1))
+          issue_once(types, "an array cannot hold {type_terms.pretty(element)} values")
+        }
       }
     }
   }
@@ -4889,7 +4896,10 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
           let owner = source_type(types, tree, ast.child(tree, item, 2))
           if name == "Drop" {
             let shape = shape_index(types, owner)
-            if shape >= 0 && types.shapes.at(shape).is_enum { issue_once(types, "`Drop` can only be implemented for a struct, not for {owner}") }
+            if shape >= 0 && types.shapes.at(shape).is_enum {
+              point(types, tree, ast.child(tree, item, 2))
+              if issue_once(types, "`Drop` can only be implemented for a struct, not for {owner}") { note(types, "help: wrap the value in a struct and implement Drop for that struct") }
+            }
             else if shape >= 0 {
               var other = String.new()
               for earlier in types.drop_impls {
@@ -4911,7 +4921,10 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
               let owner_node = ast.child(tree, item, 2)
               if tree.at(owner_node).tag == "Type" {
                 let written = ast.name_at(tree, owner_node, 0)
-                if shape_index(types, written) < 0 { issue_once(types, "`Drop` can only be implemented for a struct, not for {written}") }
+                if shape_index(types, written) < 0 {
+                  point(types, tree, owner_node)
+                  if issue_once(types, "`Drop` can only be implemented for a struct, not for {written}") { note(types, "help: wrap the value in a struct and implement Drop for that struct") }
+                }
               }
             }
           } else if name == "Equal" { types.equal_types.push(String.from(owner)) }

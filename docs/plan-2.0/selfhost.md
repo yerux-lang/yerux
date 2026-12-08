@@ -134,10 +134,9 @@ H2, objetivo cumplido: `check selfhost/codegen.yx` en 7 s y 80 MB (antes 198 s; 
 `std.json` ya no agota la memoria (fricciones 293-294). Ya no quedan entradas `slow` en la paridad. Pendiente, sin
 urgencia: índices hash (`shape_index`, `signature_index`) y `check` sin generar C.
 
-H3, primera tanda: notas y ayudas, subrayado de la expresión completa y posición del nodo que se comprueba; la
-paridad ligera pasa de 72 a 132 programas idénticos (de 438). Queda: errores de declaración sin posición, notas de
-la cadena de espera con lock y de tuplas/closures/parámetros de tipo, y errores posteriores que faltan
-(fricción 296).
+H3: notas y ayudas, subrayado de la expresión completa y posiciones en declaraciones, tipos escritos y
+sentencias; la paridad ligera pasa de 72 a 159 programas idénticos (de 438). Queda la cola: errores del resolver y
+de bloques `impl` sin posición, operadores unarios, algunas notas y errores posteriores (fricción 296).
 
 ## 4. Riesgos
 
