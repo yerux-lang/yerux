@@ -23,6 +23,7 @@ import types
 import std.env
 import std.fs
 import std.io
+import std.text
 
 // where `break` and `continue` go, and how many owned variables are older than the loop
 struct Loop { brk: Int, cont: Int, mark: Int }
@@ -127,6 +128,7 @@ fn instruction(kind: ir.Kind, d: Int, a: Int, b: Int, n: Int) -> ir.Inst {
 fn needs_location(i: view ir.Inst) -> Bool {
   match i.kind {
     Neg => { return true }
+    Number => { return i.name == "F2I" }
     Binary => { return i.name == "Add" || i.name == "Sub" || i.name == "Mul" || i.name == "Div" || i.name == "Mod" }
     Check => { return true }
     CheckNonEmpty => { return true }
@@ -183,12 +185,22 @@ fn binary(l: mut Lower, name: view String, a: Int, b: Int) -> Int {
   return d
 }
 
+fn numeric(l: mut Lower, name: view String, a: Int, b: Int) -> Int {
+  let d = register(l)
+  var i = instruction(ir.Kind.Number, d, a, b, 0)
+  i.name = String.from(name)
+  emit(l, move i)
+  return d
+}
+
 // ---------- aggregates ----------
 
 // the types whose values are one word
 fn is_scalar(ty: view String) -> Bool {
-  return ty == "Int" || ty == "Bool" || ty == "Char" || ty == "Text" || ty.starts_with("Int<")
+  return ty == "Int" || ty == "Bool" || ty == "Char" || ty == "Text" || ty.starts_with("Int<") || is_float(ty)
 }
+
+fn is_float(ty: view String) -> Bool { return ty == "Float" || ty == "Float32" }
 
 fn shape(l: view Lower, ty: view String) -> Int {
   let name = type_terms.base(ty)
@@ -716,7 +728,7 @@ fn operation(op: view String) -> String {
 
 fn scalar(l: view Lower, tree: view List<ast.AstNode>, node: Int) {
   let ty = expression_type(l, node)
-  if ty != "Int" && ty != "Bool" && ty != "Char" && !ty.starts_with("Int<") {
+  if ty != "Int" && ty != "Bool" && ty != "Char" && !ty.starts_with("Int<") && !is_float(ty) {
     unsupported("an operand of type {ty} ({tree.at(node).tag})")
   }
 }
@@ -757,7 +769,7 @@ fn expression(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let line = l.line
   let column = l.column
   let start = placed(tree, node)
-  if tree.at(start).tag == "Un" {
+  if tree.at(start).tag == "Un" && !is_float(expression_type(l, start)) {
     // the tree has no position for the operator: it is just before the operand
     let at = first_position(tree, ast.child(tree, start, 1))
     l.line = number(tree, ast.child(tree, at, 0))
@@ -777,6 +789,7 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let kind = tag(tree, node)
   if is_variant(l, tree, node) { return variant(l, tree, node) }
   if kind == "Int" || kind == "Char" { return constant(l, number(tree, ast.child(tree, node, 0))) }
+  if kind == "Float" { return float_literal(l, tree, node) }
   if kind == "Bool" {
     if tree.at(ast.child(tree, node, 0)).tag == "true" { return constant(l, 1) }
     return constant(l, 0)
@@ -851,6 +864,19 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   return 0
 }
 
+fn float_literal(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  let spelling = ast.name_at(tree, node, 0)
+  let ty = expression_type(l, node)
+  match text.parse_float(spelling) {
+    Ok(value) => {
+      if ty == "Float32" { return constant(l, value.to_float32().to_bits().to_int()) }
+      return constant(l, value.to_bits().truncate_int())
+    }
+    Err(e) => { unsupported("the float literal {spelling}") }
+  }
+  return 0
+}
+
 fn text_literal(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   return text_hex(l, tag(tree, ast.child(tree, node, 0)))
 }
@@ -876,6 +902,13 @@ fn unary(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     let d = register(l)
     emit(l, instruction(ir.Kind.Not, d, inner, -1, 0))
     return d
+  }
+  let ty = expression_type(l, node)
+  if ty == "Float" { return numeric(l, "FNeg", inner, -1) }
+  if ty == "Float32" {
+    let wide = numeric(l, "S2F", inner, -1)
+    let negative = numeric(l, "FNeg", wide, -1)
+    return numeric(l, "F2S", negative, -1)
   }
   let d = register(l)
   emit(l, instruction(ir.Kind.Neg, d, inner, -1, 0))
@@ -921,8 +954,31 @@ fn operator(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   let a = expression(l, tree, left)
   let b = expression(l, tree, right)
+  let ty = expression_type(l, left)
+  if is_float(ty) { return float_binary(l, op, a, b, ty == "Float32") }
   let name = operation(op)
   return binary(l, name, a, b)
+}
+
+fn float_binary(l: mut Lower, op: view String, a: Int, b: Int, narrow: Bool) -> Int {
+  var left = a
+  var right = b
+  if narrow {
+    left = numeric(l, "S2F", left, -1)
+    right = numeric(l, "S2F", right, -1)
+  }
+  if op == ">" { return numeric(l, "FLt", right, left) }
+  if op == ">=" { return numeric(l, "FLe", right, left) }
+  let name = operation(op)
+  if name == "Lt" || name == "Le" || name == "Eq" || name == "Ne" {
+    return numeric(l, "F{name}", left, right)
+  }
+  if name != "Add" && name != "Sub" && name != "Mul" && name != "Div" {
+    unsupported("the float operator {op}")
+  }
+  let result = numeric(l, "F{name}", left, right)
+  if narrow { return numeric(l, "F2S", result, -1) }
+  return result
 }
 
 fn named_target(l: view Lower, name: view String) -> Int {
@@ -1723,6 +1779,30 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     return made
   }
   let ty = expression_type(l, receiver)
+  if count == 0 {
+    let conversion = types.numeric_conversion(name)
+    if (is_float(ty) && (is_float(conversion) || conversion == "Int")) ||
+        ((ty == "Int" || ty.starts_with("Int<")) && is_float(conversion)) {
+      let v = expression(l, tree, receiver)
+      if ty == conversion { return v }
+      if conversion == "Float" {
+        if ty == "Float32" { return numeric(l, "S2F", v, -1) }
+        return numeric(l, "I2F", v, -1)
+      }
+      if conversion == "Float32" {
+        if ty == "Float" { return numeric(l, "F2S", v, -1) }
+        return numeric(l, "I2S", v, -1)
+      }
+      var wide = v
+      if ty == "Float32" { wide = numeric(l, "S2F", wide, -1) }
+      let at = first_position(tree, receiver)
+      if at >= 0 {
+        l.line = number(tree, ast.child(tree, at, 0))
+        l.column = number(tree, ast.child(tree, at, 1))
+      }
+      return numeric(l, "F2I", wide, -1)
+    }
+  }
   if is_list(ty) { return list_method(l, tree, node) }
   if is_slice(ty) && name == "len" && count == 0 {
     let at = held_place(l, tree, receiver)
@@ -2990,7 +3070,7 @@ fn type_name(tree: view List<ast.AstNode>, node: Int) -> String {
     given.push(type_name(tree, at))
     at = tree.at(at).end
   }
-  let name = ast.name_at(tree, node, 0)
+  let name = type_terms.numeric_alias(ast.name_at(tree, node, 0))
   return type_terms.apply(name, given)
 }
 
