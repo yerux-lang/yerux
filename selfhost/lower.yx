@@ -1210,10 +1210,19 @@ fn resolved_method(l: view Lower, owner: view String, name: view String, trait_n
   return named_target(l, label)
 }
 
+fn numeric_library_method(owner: view String, name: view String) -> String {
+  if (owner == "Int" || owner.starts_with("Int<")) && (name == "min" || name == "max") {
+    return "m__{name}_i64"
+  }
+  return String.new()
+}
+
 fn method_target(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let owner = method_owner(l, tree, node)
   let name = method_name(tree, node)
   if owner == "String" && has_string_library_method(name) { return named_target(l, "String__{name}") }
+  let numeric = numeric_library_method(owner, name)
+  if numeric != "" { return named_target(l, numeric) }
   let k = find_method(l, owner, name, "")
   if k >= 0 && l.templates.at(k).method_params.len() > 0 {
     let instance = generic_method_instance(l, tree, node, owner, k)
@@ -1550,6 +1559,14 @@ fn library_signature(name: view String) -> Signature {
       receiver: true, consumes_receiver: false, lib: true, sub: type_terms.empty(),
     }
   }
+  if name == "m__min_i64" || name == "m__max_i64" {
+    lent.push(false)
+    lent.push(false)
+    return Signature {
+      name: String.from(name), result: String.from("Int"), lent: move lent,
+      receiver: true, consumes_receiver: false, lib: true, sub: type_terms.empty(),
+    }
+  }
   if name == "std__print_owned" { result.clear() }
   if !name.starts_with("Show__") { lent.push(false) }
   if name != "std__print_owned" {
@@ -1572,7 +1589,7 @@ fn library_function(l: mut Lower, index: Int) -> ir.Function {
   if name == "std__print_owned" { parameters = 1 }
   if name.starts_with("Show__") { parameters = 2 }
   if name == "String__slice" { parameters = 4 }
-  if name == "String__is_boundary" { parameters = 2 }
+  if name == "String__is_boundary" || name == "m__min_i64" || name == "m__max_i64" { parameters = 2 }
   l.registers = parameters
   l.current = block(l)
   if name == "std__print_owned" {
@@ -1589,6 +1606,10 @@ fn library_function(l: mut Lower, index: Int) -> ir.Function {
     slice_string(l)
   } else if name == "String__is_boundary" {
     string_boundary(l)
+  } else if name == "m__min_i64" {
+    select_int(l, "Lt")
+  } else if name == "m__max_i64" {
+    select_int(l, "Gt")
   } else if name == "String__find_from" {
     find_from(l)
   } else if name.starts_with("Show__") {
@@ -1875,6 +1896,23 @@ fn string_boundary(l: mut Lower) {
   jump(l, join)
   l.current = join
   terminate(l, ir.Term.Return(result))
+  l.current = block(l)
+  terminate(l, ir.Term.Unreachable)
+}
+
+fn select_int(l: mut Lower, comparison: view String) {
+  let better = binary(l, comparison, 1, 0)
+  let right = block(l)
+  let left = block(l)
+  let end = block(l)
+  terminate(l, ir.Term.Branch(better, right, left))
+  l.current = right
+  terminate(l, ir.Term.Return(1))
+  l.current = block(l)
+  jump(l, end)
+  l.current = left
+  end_when(l, end)
+  terminate(l, ir.Term.Return(0))
   l.current = block(l)
   terminate(l, ir.Term.Unreachable)
 }
@@ -4145,6 +4183,8 @@ fn discover_method(l: view Lower, tree: view List<ast.AstNode>, node: Int, pendi
   let owner = method_owner(l, tree, node)
   let name = method_name(tree, node)
   if owner == "String" && has_string_library_method(name) { request_library("String__{name}", pending, seen) }
+  let numeric = numeric_library_method(owner, name)
+  if numeric != "" { request_library(numeric, pending, seen) }
   let k = find_method(l, owner, name, "")
   if k >= 0 && l.templates.at(k).method_params.len() > 0 {
     let instance = generic_method_instance(l, tree, node, owner, k)
