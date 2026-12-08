@@ -12,7 +12,9 @@
 //     newlines inside parentheses are joined;
 //   * comments are kept as written (trailing comments stay on their line).
 // The result is idempotent, and `format_source` refuses to return text whose tokens differ from the input.
-use crate::syntax::{lex, Tok};
+use crate::selfhost::RunDirectory;
+use crate::syntax::{lex, Tok, Token};
+use std::{env, fs, path::Path, process::Command};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum K {
@@ -760,17 +762,26 @@ fn space(
 
 /// Canonical text for a Yerux source file.
 pub fn format_source(src: &str) -> Result<String, String> {
-    let before = lex(src).map_err(|d| format!("line {}: {}", d.pos.line, d.msg))?;
+    let before = source_tokens(src)?;
     let toks = tokenize(src)?;
     let out = format_tokens(&toks)?;
+    verify_tokens(before, &out)?;
+    Ok(out)
+}
+
+fn source_tokens(src: &str) -> Result<Vec<Token>, String> {
+    lex(src).map_err(|d| format!("line {}: {}", d.pos.line, d.msg))
+}
+
+fn verify_tokens(before: Vec<Token>, out: &str) -> Result<(), String> {
     // safety net: formatting must not change the program
-    let after = lex(&out).map_err(|d| {
+    let after = lex(out).map_err(|d| {
         format!(
             "internal error: the formatted text does not lex (line {}: {})",
             d.pos.line, d.msg
         )
     })?;
-    let strip = |v: Vec<crate::syntax::Token>| -> Vec<Tok> {
+    let strip = |v: Vec<Token>| -> Vec<Tok> {
         v.into_iter()
             .map(|t| t.t)
             .filter(|t| *t != Tok::Sym(";"))
@@ -781,7 +792,7 @@ pub fn format_source(src: &str) -> Result<String, String> {
             "internal error: formatting would change the program; nothing was written".into(),
         );
     }
-    Ok(out)
+    Ok(())
 }
 
 fn collect(path: &std::path::Path, out: &mut Vec<String>) {
@@ -895,26 +906,79 @@ fn run_selfhost_cli(args: &[String]) -> i32 {
         eprintln!("usage: yerux fmt --selfhost --stdout FILE");
         return 2;
     }
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let exe = std::env::temp_dir().join(format!("yerux_fmt_selfhost_{}_{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-    let built = std::process::Command::new(std::env::current_exe().unwrap())
-        .current_dir(root)
-        .args(["build", "selfhost/fmt.yx", "-o"])
-        .arg(&exe)
-        .output();
-    match built {
-        Ok(out) if out.status.success() => out,
-        Ok(out) => { eprint!("{}", String::from_utf8_lossy(&out.stderr)); return 1; }
-        Err(e) => { eprintln!("could not build selfhost formatter: {}", e); return 1; }
-    };
-    let out = std::process::Command::new(&exe).arg(paths[0]).output();
-    let _ = std::fs::remove_file(&exe);
-    match out {
+    let result = fs::read_to_string(paths[0])
+        .map_err(|error| format!("could not read {}: {error}", paths[0]))
+        .and_then(|src| SelfhostFormatter::default().format(&src));
+    match result {
         Ok(out) => {
-            print!("{}", String::from_utf8_lossy(&out.stdout));
-            if !out.status.success() { eprint!("{}", String::from_utf8_lossy(&out.stderr)); return 1; }
+            print!("{out}");
             0
         }
-        Err(e) => { eprintln!("could not run selfhost formatter: {}", e); 1 }
+        Err(error) => {
+            eprintln!("{error}");
+            1
+        }
+    }
+}
+
+/// Shared by the experimental CLI and LSP modes. Build once, on first use.
+#[derive(Default)]
+pub(crate) struct SelfhostFormatter {
+    workspace: Option<RunDirectory>,
+}
+
+impl SelfhostFormatter {
+    pub(crate) fn format(&mut self, src: &str) -> Result<String, String> {
+        let before = source_tokens(src)?;
+        match_braces(&tokenize(src)?)?;
+
+        let dir = match &self.workspace {
+            Some(dir) => dir,
+            None => self.workspace.insert(Self::build()?),
+        };
+        let input = dir.0.join("input.yx");
+        fs::write(&input, src).map_err(|error| format!("could not stage formatter input: {error}"))?;
+        let out = Command::new(dir.0.join(formatter_executable()))
+            .arg(&input)
+            .output();
+        let _ = fs::remove_file(&input);
+        let out = out.map_err(|error| format!("could not run selfhost formatter: {error}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "selfhost formatter exited with {}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        let formatted = String::from_utf8(out.stdout)
+            .map_err(|error| format!("selfhost formatter emitted invalid UTF-8: {error}"))?;
+        verify_tokens(before, &formatted)?;
+        Ok(formatted)
+    }
+
+    fn build() -> Result<RunDirectory, String> {
+        let dir = RunDirectory::create("selfhost-fmt")?;
+        let compiler = env::current_exe().map_err(|error| format!("could not locate yerux: {error}"))?;
+        let out = Command::new(compiler)
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")))
+            .args(["build", "selfhost/fmt.yx", "-o"])
+            .arg(dir.0.join(formatter_executable()))
+            .output()
+            .map_err(|error| format!("could not build selfhost formatter: {error}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "could not build selfhost formatter: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        Ok(dir)
+    }
+}
+
+fn formatter_executable() -> &'static str {
+    if cfg!(windows) {
+        "fmt.exe"
+    } else {
+        "fmt"
     }
 }

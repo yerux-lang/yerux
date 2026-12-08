@@ -588,8 +588,11 @@ fn real_main() {
         }
     }
     // `--stdio` is accepted (and ignored): LSP clients such as vscode-languageclient, Neovim and Helix append it.
-    if args.len() >= 2 && args[1] == "lsp" && args[2..].iter().all(|a| a == "--stdio") {
-        exit(lsp::run());
+    if args.len() >= 2
+        && args[1] == "lsp"
+        && args[2..].iter().all(|a| matches!(a.as_str(), "--stdio" | "--selfhost"))
+    {
+        exit(lsp::run(args[2..].iter().any(|a| a == "--selfhost")));
     }
     if args.len() >= 2 && args[1] == "fmt" {
         exit(fmt::run_cli(&args[2..]));
