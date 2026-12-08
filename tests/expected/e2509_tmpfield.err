@@ -1,0 +1,9 @@
+error: cannot take a field of a temporary S that owns memory
+ --> tests/e2509_tmpfield.yx:4:9
+  |
+4 |   print(f().zzz)
+  |         ^^^^^^^
+  = the rest of the value would be thrown away without being freed
+  = help: store it first: `let (a, b) = move value`, or `let v = value` and then borrow its fields
+
+1 error(s). Nothing was generated.

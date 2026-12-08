@@ -1,0 +1,16 @@
+error: 'a' is a List<String> and is not copied
+ --> tests/e2461_slicestr.yx:5:12
+  |
+5 |   b.extend(a)
+  |            ^
+  = help: use `move a` to hand it over, or pass it to a function that takes it as `view`/`mut`
+
+error: List<String> has no method 'slice' here
+ --> tests/e2461_slicestr.yx:6:11
+  |
+6 |   let c = a.slice(0, 1)
+  |           ^^^^^^^^^^^^^
+  = 'slice' needs T: Copy, but String does not implement Copy; String values are owned and cannot be copied
+  = help: borrow an element with `at(i)` or move it out with `pop()`
+
+2 error(s). Nothing was generated.

@@ -1,0 +1,7 @@
+trait T { fn f(view self, a: Int) -> Int }
+struct S { n: Int }
+impl T for S { fn f(view self, a: Int) -> Int { return a } }
+fn main() {
+  let b = Box<dyn T>.new(S { n: 1 })
+  print(b.f())
+}

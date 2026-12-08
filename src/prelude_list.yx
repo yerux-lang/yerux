@@ -215,3 +215,15 @@ impl<T: Ordered> List<T> {
         self.qsort(0, self.len() - 1, depth)
     }
 }
+
+impl<T: Clone> Clone for List<T> {
+    fn clone(view self) -> List<T> {
+        var r = List<T>.new()
+        var i = 0
+        while i < self.len() {
+            r.push(self.at(i).clone())
+            i = i + 1
+        }
+        return r
+    }
+}

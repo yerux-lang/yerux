@@ -4,6 +4,20 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self check` draws the position and notes of import, declaration, unreachable arm and moved-in-loop errors like
+  `yerux check` (H6).
+- `yerux-self check` rejects indexing a number, `match move` over a tuple that owns memory and other programs it
+  accepted or failed on while generating C (friction 305).
+- Cloning an array of more than 64 owned values, or of values without `Clone`, reports its error instead of crashing
+  the compiler (friction 310).
+- `yerux-self check` gives import errors their position and rejects more programs `yerux check` rejects (friction 305).
+- The linked tree of `yerux-self build --emit-ast` lists its source files in the order `yerux ir` numbers them
+  (friction 309).
+- `yerux-self check` rejects owned tuple assignments, repeated loop labels, generic functions of a struct without type
+  arguments and other programs `yerux check` rejects, and no longer prints internal codes for import errors (friction 305).
+- `yerux-self check` words the errors of calls, returns and imports like `yerux check` (friction 305).
+- `yerux-self check` reports misused loops, `?` in `defer`, `panic` arity, `*` and operators it only caught while
+  generating C, and words the numeric errors like `yerux check` (friction 305).
 - `yerux-self check` rejects the invalid patterns and `match` subjects `yerux check` rejects, with the same messages
   (friction 305).
 - `yerux-self check` rejects types that contain themselves, `impl Copy`, a trait implemented twice, a generic or

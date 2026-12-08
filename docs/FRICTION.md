@@ -843,8 +843,8 @@ instructions came from, while a source table in import discovery order is needed
 numbering and entries with no emitted positions.
 
 Fixed: `linked_node` carries the `Pos` into the rewritten node, and the repro gives the same IR as `yerux ir`
-(`tests/lower_ir/qualified_call.yx`). Not covered by this fix: the linked artifact still has no ordered source table,
-which entries with no emitted positions would need to be numbered like the Rust compiler does.
+(`tests/lower_ir/qualified_call.yx`). The ordered table of source files landed separately in
+[friction 309](#309-fixed-the-linked-tree-had-no-ordered-table-of-source-files).
 
 ### 304. Fixed: the self-host name lists did not match the library
 
@@ -866,6 +866,42 @@ rejected now with the Rust compiler's message (`tests/e2407_struct_contains_itse
 A second batch closed the same kind of hole in `match`: a name bound twice in a pattern, `name @ pattern` moving an
 owned value, `match` on a Float, a struct or a tuple that owns memory, and `match mut` on a temporary were accepted
 (`tests/e2418_*` to `tests/e2429_*`).
+A third batch: `step` over a list, loops over a temporary slice or `chars()`, and `?` inside `defer` were accepted;
+`panic` with two arguments, `*` on an Int, operators on a type parameter and `unchecked` of a Text came out as
+`codegen:` internal errors; the numeric messages differed (`tests/e2430_*` to `tests/e2445_*`).
+A fourth batch of calls: a bare `return` where a value is due, an undefined function with `__` in its name, a missing
+static function of a struct and a generic function used as a value now give the compiler's errors
+(`tests/e2446_*` to `tests/e2456_*`).
+A fifth batch: owned tuple assignments, a generic struct's function without type arguments, `List { .. }`, a repeated
+loop label, an array of nothing, a field moved out of a temporary, `with` without a closure literal, `slice` of a
+`List<String>` and calls to `__parallel_range` were accepted or worded otherwise, and the second errors of a
+mistyped closure were missing (`tests/e2457_*` to `tests/e2476_*`). A name imported twice, a module used as a value
+and an untyped `pub const` no longer print the resolver's internal codes, but they still carry no position, like the
+other errors of the resolver.
+A sixth batch: a name imported twice, a module used as a value, an untyped `pub const`, an unqualified name of an
+imported module and a missing module now carry their position and notes (the last one used to print only a line of the
+driver). Methods that do not exist on numbers and function values, struct literals of `Shared` and the other runtime
+types, misused `JoinHandle`s, `impl` blocks on `List` and `String`, a value branch without a value and other programs
+were accepted or came out as `codegen:` errors (`tests/e2477_*` to `tests/e2503_*`).
+A seventh batch: indexing a number, `chunks` of one, `match move` over a tuple that owns memory, an or-pattern with
+too many alternatives, slicing a number for a generic parameter and calling `__spawn_owned` with a stored closure were
+accepted or came out as `codegen:` errors (`tests/e2504_*` to `tests/e2515_*`). A recursive generic now gives the
+compiler's message and help, but without the position and the notes that print the instantiated type.
+
+These messages of the Rust checker have no program in the self-host because none reaches them:
+
+- `thread result packing requires a Box`: only accepted from the prelude, which always passes a Box.
+- `Result is not available here`: `Result` is built in.
+- `§ is not an enum`: the branch is taken only for names already known to be generic enums.
+- `§ is not available for §`: every type a math function lacks is rejected earlier by its own message.
+- `type § has no methods`: every receiver tried gets `type § has no method 'm'` or `expected a variable or a field`.
+- `only a Box can be dereferenced`: `*x` and `x.get()` are rejected earlier.
+- `cannot bind '§' here`: the owned patterns that would arrive there are rejected earlier (tuples that own memory,
+  `name @ pattern`, payloads taken apart).
+- ``the `Drop` bounds for § depend on its own destructor``: a bound only asks about type arguments, which are smaller
+  than the type itself.
+
+The last five rest on the programs tried and on reading the checker, not on a proof.
 
 ### 306. Open: the self-host types every `x.show()` as `String`
 
@@ -883,9 +919,24 @@ In `(n + 1023).to_uint64() * 5u64` the Rust compiler places the method and the p
 the self-hosted parser one column before, at the parenthesis. Only a checked operation's position shows it.
 `lower.yx` corrects for it when it takes a position; the parser still differs.
 
-### 309. Open: the linked tree has no ordered table of source files
+### 309. Fixed: the linked tree had no ordered table of source files
 
-`yerux ir` numbers the files of a program in the order the imports are discovered. The tree `yerux-self build
---emit-ast` writes only tags nodes with their module, so `lower.yx` numbers them as they first appear: the IR of the
-self-hosted lexer is the Rust one function for function and position for position, but its `file` lines are in another
-order and a byte comparison fails. `selfhost/resolve.yx` would have to write the table (it is part of the bootstrap).
+`yerux ir` numbers source files in import discovery order. The linked tree previously tagged individual positions
+with their module. That left `lower.yx` to number files by first use and omit imports without positions.
+
+The resolver writes the `sources` line after `File([..])`, with tab-separated module names or package source paths.
+`lower.yx` registers these entries before lowering, with the entry source at index 0.
+`tests/selfhost_sources.sh` checks the resolver's table. `tests/lower_ir/source_order.yx` checks nested imports and
+a file with no emitted positions against Rust IR, including the file indices in location records.
+
+### 310. Fixed: cloning an array of owned values could crash the compiler
+
+`fn f(b: view [String; 100]) { let c = b.clone() }`, and the clone of an array whose element does not implement
+`Clone`, ended in `internal error: entered unreachable code` (`src/check.rs`) instead of the error that had just been
+reported: the failed rewrite left a literal behind and the checker went on into it. It stops there now
+(`tests/e2501_clonebig.yx`, `tests/e2502_clonenc.yx`).
+
+### 311. Open: the self-host cannot compile an or-pattern that moves owned payloads
+
+`match move e { E.A(s) | E.B(s) => {} _ => {} }` with `String` payloads passes `yerux check`; `yerux-self` answers
+`codegen: owned or borrowed bindings in alternative patterns`.

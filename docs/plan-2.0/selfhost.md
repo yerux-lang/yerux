@@ -152,6 +152,24 @@ Paridad de diagnósticos (H5): los errores que solo veía el generador (`codegen
 distinto en `tests/e*.yx` dan ya el primer error de Rust. Quedan de ese grupo `e1517`, `e2202`, `e728` (objeto
 `dyn` con receptor de otro tipo) y `e984` (Rust da primero el resultado descartado; el selfhost, el tipo del argumento).
 
+### Arranque de H6 (propuesta, 2026-12-08)
+
+La salida completa de `yerux-self check` difiere de la de Rust en 153 `tests/e*.yx`, 21 `examples/e*` y 30 programas
+más (`tests/selfhost_parity.known`). Por primera diferencia, en `tests/e*`: sin `-->` 33, otra posición 31, subrayado
+24, notas o ayudas 45, número de errores 18. Orden propuesto, un lote por commit y `--update` tras cada uno:
+
+1. Sin posición: sobre todo errores del resolver (ítem inexistente o privado, módulos importados).
+2. Posición y subrayado: marcas `Pos` que faltan en el parser.
+3. Notas y ayudas.
+4. Errores de más o de menos (recuperación tras el primero).
+
+Antes del lote 1: una opción `--why` en `selfhost_parity.sh` que dé esa clasificación. Para cerrar H6: comparar contra
+`tests/expected/*.err` sin ejecutar el compilador Rust.
+
+Lote 1 (`selfhost_parity.sh --why`): de 35 programas sin posición quedan 12. Diez son «cannot wait or acquire a lock
+inside a with closure», que además pide la cadena de llamadas en las notas (el análisis del self-host no la guarda), y
+dos son casos sueltos: el presupuesto de `comptime` y un literal fuera de rango en una instancia.
+
 ## 4. Riesgos
 
 - **Blanco móvil**: cada función nueva del compilador Rust abre brecha (la ronda 26 encontró dos recién

@@ -1430,6 +1430,11 @@ impl<'a> Checker<'a> {
         }
         // arrays and slices: `==`, `<`, .., and `show()` go through the generic slice helpers of prelude_fmt.yx
         self.seq_rewrite(e);
+        // a literal can only come from a rewrite that already reported its error (numbers were handled above)
+        if matches!(e.k, EK::Int(_)) {
+            e.ty = Ty::Err;
+            return Ty::Err;
+        }
         // `x.m(..)` on a user type / built-in trait becomes a plain call `Trait__Type__m(x, ..)`
         if let EK::Method { recv, m, .. } = &e.k {
             if m != "at" && self.isp(recv) {

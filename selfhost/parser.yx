@@ -8,6 +8,8 @@ struct Parser {
   structs: List<String>,
   imports: List<String>,
   tuple_arities: List<Int>,
+  // labels of the loops being parsed
+  loop_labels: List<String>,
   i: Int,
   failed: Bool,
   error_line: Int,
@@ -357,7 +359,10 @@ fn type_inner(p: mut Parser) -> String {
     finish(params)
     return node2("FnType", params, return_type(p))
   }
-  if eat_kw(p, "dyn") { return node1("DynType", path(p)) }
+  if eat_kw(p, "dyn") {
+    let keyword = p.i - 1
+    return positioned(p, node1("DynType", path(p)), keyword)
+  }
   if eat(p, "[") {
     let item = parse_type(p)
     var len = missing()
@@ -444,7 +449,7 @@ fn after_name(p: mut Parser, name: view String) -> String {
     let function = p.build && start == angle && ((first >= 97 && first <= 122) || first == 95)
     if !p.failed && function && sym(p, "(") {
       let values = args(p)
-      return positioned(p, node3("Call", name, values, node1("ExplicitTypes", generic)), start - 1)
+      return spanned(p, node3("Call", name, values, node1("ExplicitTypes", generic)), start - 1)
     }
     if p.failed || !(sym(p, ".") || sym(p, "{{")) {
       p.i = angle
@@ -461,7 +466,14 @@ fn after_name(p: mut Parser, name: view String) -> String {
   // `N { move name }` is read as a literal so that it can be explained
   let moved = p.build && kw_at(p, 1, "move") && is_name(p, 2) && (sym_at(p, 3, ",") || sym_at(p, 3, "}}")) &&
     constructor_name(p, start, angle)
-  if sym(p, "{{") && (has_fields || empty_literal || shorthand || moved) {
+  if p.build && !p.failed && (name == hex("Option") || name == hex("Result")) && !sym(p, ".") &&
+      (generic != "_" || sym(p, "{{")) {
+    let shown = unhex(name)
+    let refused = fail(p, "expected '.Variant' after the enum {shown}")
+  }
+  // `List` is not a struct: `List {{` is the name followed by something else
+  let list_name = p.build && name == hex("List") && !p.structs.contains(name)
+  if sym(p, "{{") && !list_name && (has_fields || empty_literal || shorthand || moved) {
     let literal = node3("StructLit", full_path, generic, fields(p))
     return spanned(p, move literal, start - 1)
   }
@@ -470,14 +482,15 @@ fn after_name(p: mut Parser, name: view String) -> String {
     let member = ident(p)
     var values = empty_list()
     if sym(p, "(") { values = args(p) }
-    return "GenericMember({full_path},{generic},{member},{values})"
+    else if p.build && !p.failed && p.structs.contains(name) { expect(p, "(") }
+    return spanned(p, "GenericMember({full_path},{generic},{member},{values})", start - 1)
   }
   p.i = start
   if sym(p, "(") {
     let values = args(p)
     let mark = span_pos(p, start - 1)
     if name == hex("panic") || name == hex("assert") || name == hex("assert_eq") || name == hex("assert_ne") {
-      return "Call({name},{values}{pos_of(p, start - 1)})"
+      return "Call({name},{values}{mark})"
     }
     let node = call(p, name, values)
     if mark.len() == 0 { return node }
@@ -570,7 +583,7 @@ fn closure(p: mut Parser, moved: Bool, worker: Bool) -> String {
       var m = String.from("Own")
       var t = missing()
       if eat(p, ":") { m = mode(p); t = parse_type(p) }
-      append(params, node3("Param", name, m, t))
+      append(params, positioned(p, node3("Param", name, m, t), at))
       if !eat(p, ",") { break }
     }
     if !sym(p, "|") && fail(p, "expected `|` to end the closure parameters") {
@@ -716,7 +729,7 @@ fn postfix(p: mut Parser, base: String, first: Int) -> String {
         out = "Method({out},6174,[{lo}]{span_pos(p, first)})"
       }
     } else if eat(p, "?") {
-      out = unary(p, String.from("3f"), out)
+      out = spanned(p, unary(p, String.from("3f"), out), first)
     } else if eat(p, ".") {
       if kind(p, "Num") {
         let index = bump(p)
@@ -797,11 +810,13 @@ fn binary(p: mut Parser, minimum: Int) -> String {
 }
 
 fn parse_expr(p: mut Parser) -> String {
+  let first = p.i
   let value = binary(p, 1)
   if !same_line(p) || !eat_kw(p, "as") { return value }
   let ty = parse_type(p)
   var otherwise = missing()
   if eat_kw(p, "else") { otherwise = block(p) }
+  if otherwise != missing() { return spanned(p, node3("Cast", value, ty, otherwise), first) }
   return node3("Cast", value, ty, otherwise)
 }
 
@@ -1126,6 +1141,7 @@ fn loop_stmt(p: mut Parser, label: view String, is_parallel: Bool) -> String {
 fn if_expr(p: mut Parser) -> String {
   let at = p.i
   let line = p.tokens.at(p.i).line
+  let keyword = p.i
   p.i = p.i + 1
   let cond = parse_expr(p)
   let yes = value_block(p)
@@ -1142,7 +1158,7 @@ fn if_expr(p: mut Parser) -> String {
     let inner = if_stmt_in(p, true)
     no = "Block([{inner}])"
   } else { no = value_block(p) }
-  return node3("IfExpr", cond, yes, no)
+  return positioned(p, node3("IfExpr", cond, yes, no), keyword)
 }
 
 fn match_value(p: mut Parser) -> String {
@@ -1194,10 +1210,11 @@ fn statement(p: mut Parser) -> String {
     p.i = p.i + 1
     out = binding(p, mutable)
   } else if eat_kw(p, "return") {
+    let keyword = p.i - 1
     var value = missing()
     if !(sym(p, "}}") || sym(p, ";") || (p.legacy && kind(p, "Eof"))) { value = parse_expr(p) }
     if p.legacy && value == "_" { value = String.from("None") }
-    out = node1("Return", value)
+    out = positioned(p, node1("Return", value), keyword)
   } else if eat_kw(p, "unsafe") {
     out = node1("Unsafe", block(p))
   } else if eat_kw(p, "scope") {
@@ -1213,9 +1230,17 @@ fn statement(p: mut Parser) -> String {
   } else if kw(p, "while") || kw(p, "for") {
     return loop_stmt(p, missing(), false)
   } else if is_name(p, 0) && sym_at(p, 1, ":") && (kw_at(p, 2, "while") || kw_at(p, 2, "for")) {
+    let at = p.i
     let label = ident(p)
     expect(p, ":")
-    return loop_stmt(p, label, false)
+    let repeated = p.build && !p.failed && p.loop_labels.contains(label)
+    p.loop_labels.push(String.from(label))
+    let made = loop_stmt(p, label, false)
+    let closed = p.loop_labels.pop()
+    if !repeated || p.failed { return made }
+    // reported by the checker, along with whatever else is wrong in the function
+    let mark = positioned(p, node1("Relabel", label), at)
+    return "{made.slice(0, made.len() - 1)},{mark})"
   } else if kw(p, "break") || kw(p, "continue") {
     let keyword = p.i
     let breaking = eat_kw(p, "break")
@@ -1268,13 +1293,18 @@ fn bounded_generics(p: mut Parser, bound: mut Int) -> String {
       append(out, node2("ConstParam", n, parse_type(p)))
     } else {
       var bounds = String.from("[")
+      var written = 0
       if eat(p, ":") {
+        written = p.i
         if bound == 0 { bound = p.i }
         append(bounds, path(p))
         while !p.failed && eat(p, "+") { append(bounds, path(p)) }
       }
       finish(bounds)
-      append(out, node2("Generic", n, bounds))
+      var parameter = node2("Generic", n, bounds)
+      // an unknown bound is reported at the first one written
+      if written != 0 { parameter = positioned(p, move parameter, written) }
+      append(out, parameter)
     }
     if !eat(p, ",") { break }
   }
@@ -1423,17 +1453,22 @@ fn item(p: mut Parser) -> String {
   if kw(p, "fn") {
     out = function(p, true, false, false)
   } else if eat_kw(p, "import") {
+    let keyword = p.i - 1
+    if p.build && !is_name(p, 0) && fail(p, "expected a module name after `import`") {
+      note(p, "example: `import math` or `import utils.strings`")
+    }
     let module_path = path(p)
     let last = p.i - 1
     var alias = missing()
     if eat_kw(p, "as") {
+      if p.build && !p.failed && !is_name(p, 0) { let refused = fail(p, "expected a name after `as`") }
       alias = ident(p)
       p.imports.push(String.from(alias))
     } else {
       p.imports.push(String.from(p.tokens.at(last).value))
     }
+    out = spanned(p, node2("Import", module_path, alias), keyword)
     let semi = eat(p, ";")
-    out = node2("Import", module_path, alias)
   } else if p.build && eat_kw(p, "derive") {
     let keyword = p.i - 1
     var traits = String.from("[")
@@ -1448,7 +1483,8 @@ fn item(p: mut Parser) -> String {
     out = node2("Test", n, block(p))
   } else if eat_kw(p, "link") {
     if !kind(p, "Str") { let first = fail(p, "expected a library name string after `link`") }
-    out = node1("Link", str_value(p))
+    let library = p.i
+    out = positioned(p, node1("Link", str_value(p)), library)
   } else if eat_kw(p, "extern") {
     if p.build && !(kind(p, "Str") && p.tokens.at(p.i).value == "43") {
       let first = fail_at(p, p.i - 1, "only `extern \"C\"` is supported")
@@ -1456,11 +1492,12 @@ fn item(p: mut Parser) -> String {
     let abi = str_value(p)
     out = node2("Extern", abi, functions(p, false, false, true))
   } else if eat_kw(p, "const") {
+    let named = p.i
     let n = ident(p)
     var ty = missing()
     if eat(p, ":") { ty = parse_type(p) }
     expect(p, "=")
-    out = node3("Const", n, ty, parse_expr(p))
+    out = positioned(p, node3("Const", n, ty, parse_expr(p)), named)
     let semi = eat(p, ";")
   } else if eat_kw(p, "type") {
     let n = ident(p)
@@ -1646,7 +1683,7 @@ fn run(source: view String, build: Bool) {
     }
   }
   var p = Parser {
-    tokens: move tokens, structs: move structs, imports: List<String>.new(), tuple_arities: List<Int>.new(),
+    tokens: move tokens, structs: move structs, imports: List<String>.new(), tuple_arities: List<Int>.new(), loop_labels: List<String>.new(),
     i: 0, failed: false, error_line: 0, legacy: legacy, build: build, depth: 0, thread_scopes: 0, bare_at: 0,
     message: String.new(), notes: List<String>.new(), err_line: 0, err_col: 0, err_len: 0,
   }

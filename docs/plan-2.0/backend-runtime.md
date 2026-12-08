@@ -179,8 +179,8 @@ Estado:
   `raw_memory.yx` verifica bloques `unsafe`, memoria, globales y una llamada al sistema.
   `string_raw.yx` cubre `String.raw_addr` y `push_raw` sobre campos con un fragmento UTF-8 multibyte.
   La pasada focalizada de `tests/lower_ir.sh` con `Y=target/debug/yerux` y las etapas del front-end ya construidas
-  dio 44 idénticos, 0 distintos y 0 omitidos, incluido `multifile.yx` con un bucle y una negación en un módulo
-  importado.
+  dio 63 idénticos, 0 distintos y 0 omitidos. `source_order.yx` comprueba el orden de imports anidados y la
+  inclusión de un archivo sin posiciones emitidas.
 - **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
   clase de cada argumento), `link`, `main`, ubicaciones, rangos declarados y la marca de biblioteca;
   `selfhost/ir.yx` lo lee entero. No incluye la información de depuración (B9).
@@ -227,20 +227,75 @@ Estado:
   cubre las comparaciones de `Text` y `String`, que llaman a los `impl` de `src/prelude.yx` (ahora parte de la
   biblioteca que recibe `lower`). `concat.yx` cubre `String.concat` con temporales.
   `swap_owned.yx`, `reserve.yx`, `call_temporaries.yx` y
-  `parenthesized_receiver.yx` cubren lo último que faltaba al lexer enlazado: **ya baja entero**, con sus 315
-  funciones idénticas a las de Rust. Solo difiere el orden de la tabla de archivos (el árbol enlazado no lo trae),
-  así que `tests/lower_ir.sh` no puede compararlo tal cual. El ELF que `x64.yx` genera desde ese IR da la misma
-  salida que el lexer compilado por Rust en 61 archivos.
-  **El parser enlazado también baja entero**: 409 funciones y posiciones idénticas, y su ELF coincide con el de
-  Rust en 63 archivos. Le faltaban `src/prelude_num.yx` (`min`, `max`, `abs`) y `src/prelude_list.yx` en la
-  biblioteca, el `for` sobre una lista temporal (`for_temporary.yx`) y no bajar lo que `yerux-self` añade de sus
-  preludios sin usarse (`mentioned_prelude.yx`: basta con escribir `spawn` en una cadena).
-  El resolver aún pierde la posición de las llamadas calificadas que reescribe y no entrega una tabla de archivos
-  ordenada como Rust ([fricción 302](../FRICTION.md#302-open-linking-a-qualified-call-drops-its-source-position)).
-  Siguen pendientes los destructores genéricos y los métodos por defecto en traits.
+  `parenthesized_receiver.yx` cubren lo último que faltaba al lexer enlazado. En las pruebas de ejecución, los ELF
+  que genera `x64.yx` coincidieron con Rust en 61 archivos para el lexer y 63 para el parser.
+  `lower.yx` ahora registra la línea `sources` del árbol antes de bajar los cuerpos
+  ([fricción 309](../FRICTION.md#309-fixed-the-linked-tree-had-no-ordered-table-of-source-files)).
+  Con `target/debug/yerux ir --full --no-opt` como oráculo, el lexer (315 funciones),
+  el parser (409) y el resolver (353) enlazados coinciden también en la tabla de archivos y las ubicaciones,
+  con la normalización de `tests/lower_ir.sh` para rangos y nombres de auxiliares.
+  `box.yx` verifica el layout y el lowering de `Box<T>` con `new`, `get`/`*b`, `take` y la
+  destrucción de cajas anidadas que poseen memoria. El ELF emitido coincide con el de Rust en la salida
+  y en el recuento de memoria (6 asignaciones, 6 liberaciones, 0 vivas).
+  `box_recursive.yx` agrega una cadena de 50 000 nodos con cadenas propias y un árbol sesgado de 50 000
+  ramas. El ELF emitido coincide con Rust con 128 KiB de pila (200 013 asignaciones, 200 013 liberaciones,
+  0 vivas). La cadena usa un registro para la próxima celda y el árbol usa una lista de celdas pendientes.
+  `box_cycles.yx` y `box_generic_cycle.yx` cubren los ciclos entre tipos de caja distintos, los ciclos
+  entre una caja y una lista, y `clear()` seguido de reutilización. El ELF de `box_cycles.yx` coincide
+  con Rust con 128 KiB de pila y libera las 250 005 asignaciones. Queda pendiente `Box<dyn Trait>`.
+  La biblioteca que recibe el lowerer incluye ahora `Clone for List<T>` desde `src/prelude_list.yx`.
+  `list_clone.yx` compara el IR de la copia de listas de escalares y de cadenas, y modifica ambas copias.
+  `eq_temporaries.yx` cubre `String.eq` con temporales de ambos lados, incluidos el orden de evaluación
+  y la liberación de los argumentos. `for_array.yx` compara el IR de la iteración sobre literales y variables
+  de array con elementos copiables, incluidos `Bool` empaquetados y structs, con `break` y `continue`.
+  `owned_call_temporaries.yx` comprueba el orden de evaluación y la transferencia de propiedad cuando un
+  argumento por valor precede a un temporal prestado. El ELF emitido coincide con Rust y libera sus cuatro
+  asignaciones. Los AST enlazados de `types.yx` y `codegen.yx` superan el `for` sobre el array de `Text`
+  y la llamada a `add_signature` con temporales en `types.yx`. `temporary_list_receiver.yx` cubre
+  `len()` y `get()` escalar sobre listas temporales, con salida idéntica a Rust y las tres asignaciones
+  liberadas. Ambos módulos superan `bound_pair(subject).len()`. `atomic.yx` compara las cuatro operaciones
+  atómicas del prelude (`Load`, `Store`, `CompareExchange` y `FetchAdd`) con `Atomic<Int>` y
+  `Atomic<Bool>`. El ELF coincide con Rust y libera las dos asignaciones.
+  Los AST enlazados de `types.yx` y `codegen.yx` ya emiten IR completo. Frente a `yerux ir --full --no-opt`
+  con la normalización de `tests/lower_ir.sh`, conservar el temporal izquierdo de `!=` hasta después
+  de la negación mejora la coincidencia de 642/647 a 646/647 funciones en `types.yx` y de 791/796 a
+  795/796 en `codegen.yx` sobre las mismas fuentes. `unequal_temporaries.yx` cubre el orden de
+  evaluación y liberación. El problema afectaba a `member`, `check_loop_subject`,
+  `check_impl_headers`, `trait_method` y `unify_targets`.
+  Con las fuentes de `0acf748`, quedaba una copia del literal `-1` en `member` antes del argumento
+  temporal `unknown()`. Al tratar el entero con signo como literal, el IR enlazado coincide byte a byte:
+  649/649 funciones en `types.yx` y 798/798 en `codegen.yx`. `signed_call_temporaries.yx` comprueba
+  el orden de evaluación con un literal y con una variable negada.
+- **B5, inventario de los 24 módulos:** desde `937a155`, el IR idéntico subió de 15 a 16 módulos.
+  Se usó `yerux-self build FUENTE --emit-ast`, se ejecutó `lower AST FUENTE BIBLIOTECA.ast` con la
+  biblioteca de `tests/lower_ir.sh` y se comparó con `yerux ir FUENTE --full --no-opt` usando la misma
+  normalización. Para cada módulo sin `main`, la fuente fue un programa con `import MÓDULO` y un
+  `fn main() {}`.
+
+  | Módulos | Resultado o primer bloqueo |
+  | --- | --- |
+  | `ast`, `comptime`, `fmt`, `ir`, `lexer`, `locals`, `names`, `native`, `ownership`, `parser`, `resolve`, `semver`, `type_terms` | IR idéntico |
+  | `types`, `codegen` | IR idéntico (649 y 798 funciones) |
+  | `package_manifest` | IR idéntico (236 funciones) |
+  | `package_git`, `package_resolve` | `match move` |
+  | `package_tool` | `Option.None` |
+  | `lower` | `Float32.to_bits()` |
+  | `prelude_spawn` | Instanciación genérica con `ThreadPanic`. Rust ya aporta `Show` para ese tipo y rechaza la implementación duplicada al importar este preámbulo directamente. |
+  | `x64`, `x64alloc` | `Array<Int, 11>.at()` |
+  | `yerux-self` | `match` que produce `List<String>` |
+
+  Los cuatro módulos de paquetes superaron `Derive` con implementaciones explícitas de `Clone` y
+  `Option<Int>.is_some()` al cargar los métodos de `src/prelude_opt.yx`. `option_predicates.yx`
+  cubre receptores guardados y temporales con valores copiables y valores que poseen memoria.
+  `uint64_literals.yx` comprueba el literal contextual `14695981039346656037` que usaba `package_git`,
+  el máximo de `UInt64` y el límite de `Int`. Los tres módulos pendientes superan ese literal.
+  `array_len.yx` comprueba longitudes fijas y la evaluación del receptor temporal. `x64` y `x64alloc`
+  superan `Array.len()` y se detienen al indexar un array.
+  El inventario compara el IR de cada entrada enlazada. Queda pendiente compilar el controlador y las
+  etapas con el backend nativo y comparar dos generaciones del ELF.
 - **B5, hilos en `lower` (pendiente; se hará cuando el compilador o las pruebas lo pidan).** Medido con un programa
   mínimo de `spawn` y `join`; en este orden, cada paso probado aparte:
-  1. `Box<T>`, que se puede probar sin hilos.
+  1. `Box<T>`, que se puede probar sin hilos (hecho: `box*.yx`).
   2. Registro de limpieza ante pánico: un programa con hilos cambia el IR de todas sus funciones
      (`CleanupPush`/`Pop` y `__panic_drop` por cada valor que posee memoria).
   3. `JoinHandle` y su destructor.

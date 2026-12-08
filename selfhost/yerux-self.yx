@@ -86,9 +86,26 @@ fn front_stage(program: view String, args: view List<String>, step: view String,
       if output.stderr.len() > 0 { let written = io.write_stderr(output.stderr) }
       if output.status.code == 0 { return Some(String.from(output.stdout)) }
       let rows = output.stdout.split("\n")
-      var first = 0
-      while first < rows.len() && !rows.at(first).starts_with("Error:") { first = first + 1 }
-      if first < rows.len() { draw_error(rows, first, source, shown) }
+      var drawn = false
+      var other = String.new()
+      for i in 0..rows.len() {
+        let row = rows.at(i)
+        if row.starts_with("In:") {
+          // a module next to the entry file, or the path of a package source
+          var file = unhex(row.slice(3, row.len()))
+          if !file.starts_with("/") {
+            let relative = file.replace(".", "/")
+            file = path.join(path.parent(shown), "{relative}.yx")
+          }
+          other = move file
+        } else if row.starts_with("Error:") {
+          if other.len() > 0 { draw_error(rows, i, other, other) }
+          else { draw_error(rows, i, source, shown) }
+          other.clear()
+          drawn = true
+        }
+      }
+      if drawn {}
       else if output.stdout.len() > 0 { let written = io.write_stderr(output.stdout) }
       if output.status.signal != 0 { report(step, "signal {output.status.signal}") }
       else { report(step, "exit code {output.status.code}") }
@@ -194,6 +211,7 @@ fn draw_error(rows: view List<String>, first: Int, source: view String, shown: v
   io.eprintln("{number} | {text}")
   io.eprintln("{pad} | {marks}")
   for k in first + 1..rows.len() {
+    if rows.at(k).starts_with("Error:") { break }
     if rows.at(k).starts_with("Note:") {
       let row = rows.at(k)
       io.eprintln("{pad} = {unhex(row.slice(5, row.len()))}")
@@ -447,7 +465,10 @@ fn cache_source(build: mut Build, original: view String, key: view String, shown
         let declaration = ast.child(parsed.nodes, at, 2)
         if parsed.nodes.at(declaration).tag == "Import" {
           let module = ast.name_at(parsed.nodes, declaration, 0)
-          if !cache_import(build, module, key, shown, owner) { return false }
+          if !cache_import(build, module, key, shown, owner) {
+            missing_module(build, module, source, shown, parsed.nodes, declaration)
+            return false
+          }
         }
         at = parsed.nodes.at(at).end
       }
@@ -517,8 +538,58 @@ fn cache_import(build: mut Build, name: view String, from: view String, shown: v
     }
     return cache_source(build, found.source, found.key, found.source, found.owner, true)
   }
-  report("resolving {name}", "source file not found: {found.source}")
   return false
+}
+
+fn hexed(text: view String) -> String {
+  let digits = String.from("0123456789abcdef")
+  var out = String.new()
+  for i in 0..text.len() {
+    out.push_byte(digits.byte(text.byte(i) / 16))
+    out.push_byte(digits.byte(text.byte(i) % 16))
+  }
+  return out
+}
+
+// nothing to say when the module exists: its own stage already explained why it failed
+fn missing_module(build: view Build, name: view String, source: view String, shown: view String,
+    tree: view List<ast.AstNode>, declaration: Int) {
+  let found = locate_import(build, name, shown, -1)
+  if build.packages.len() > 0 || fs.is_file(found.source) { return }
+  var site = String.new()
+  var i = declaration + 1
+  while i < tree.at(declaration).end {
+    if tree.at(i).tag == "Pos" { site = "{tree.at(i + 1).tag}:{tree.at(i + 2).tag}:{tree.at(i + 3).tag}" }
+    i = tree.at(i).end
+  }
+  let file = module_path(name)
+  let looked = path.join(build.root, file)
+  var rows = List<String>.new()
+  rows.push("Error:{hexed("cannot find module '{name}'")}:{site}")
+  rows.push("Note:{hexed("looked for {looked}")}")
+  rows.push("Note:{hexed("help: `import {name}` loads {file} from the folder of the file you compile ({build.root}); create it, or fix the name")}")
+  let parts = name.split(".")
+  if parts.len() == 2 && parts.at(0) == "std" {
+    let guess = near_module(parts.at(1))
+    if guess != "" { rows.push("Note:{hexed("help: did you mean `import std.{guess}`?")}") }
+  }
+  draw_error(rows, 0, source, shown)
+}
+
+fn near_module(name: view String) -> Text {
+  if name == "random" || name == "rng" || name == "randomness" { return "rand" }
+  if name == "string" || name == "strings" || name == "str" { return "text" }
+  if name == "file" || name == "files" || name == "filesystem" { return "fs" }
+  if name == "os" || name == "sys" || name == "environment" { return "env" }
+  if name == "list" || name == "map" || name == "set" || name == "maps" || name == "lists" { return "collections" }
+  if name == "thread" || name == "threads" || name == "mutex" || name == "atomic" { return "sync" }
+  if name == "datetime" || name == "date" || name == "clock" { return "time" }
+  if name == "network" || name == "socket" || name == "tcp" { return "net" }
+  if name == "logging" { return "log" }
+  if name == "cli" || name == "argv" { return "args" }
+  if name == "maths" { return "math" }
+  if name == "sha" || name == "sha256" || name == "crc" || name == "md5" { return "hash" }
+  return ""
 }
 
 // Map, Set and Arena are written in Yerux (prelude_map.yx, prelude_arena.yx); a program that names them
@@ -743,7 +814,7 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
   else { args.push(String.from("--link")) }
   args.push(String.from(build.work))
   args.push(String.from(entry))
-  match invoke(resolver, args, "resolving {source}") {
+  match front_stage(resolver, args, "resolving {source}", source, source) {
     None => { return false }
     Some(linked) => {
       if mode == "ast" { return publish(linked_path, output, linked) }

@@ -6,6 +6,8 @@
 #   tests/selfhost_parity.sh --all           every tracked .yx of tests/, examples/ and selfhost/ (slow)
 #   tests/selfhost_parity.sh --update [..]   shrink the list: drop or lower the entries that improved
 #   tests/selfhost_parity.sh REGEX..         only the matching paths
+#   tests/selfhost_parity.sh --why [..]      also say what differs first in every program that is not `ok`:
+#       no-position, position, underline, notes, count (errors more or less) or text (anything else)
 #
 # Levels, best first (a program with no entry must be `ok`):
 #   ok       both accept, or both reject with the same output
@@ -20,11 +22,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C
 
-all=0 update=0 patterns=()
+all=0 update=0 why=0 patterns=()
 for arg in "$@"; do
   case $arg in
     --all) all=1 ;;
     --update) update=1 ;;
+    --why) why=1 ;;
     *) patterns+=("$arg") ;;
   esac
 done
@@ -72,9 +75,25 @@ classify() {
   elif [[ ${want%%$'\n'*} == "${got%%$'\n'*}" ]]; then level=text
   elif [[ $got == error:* ]]; then level=differs
   else level=other; fi
-  printf '%s %s\n' "$level" "$file"
+  local reason=
+  if [[ $PARITY_WHY == 1 && $level != ok ]]; then reason=" $(reason_of "$want" "$got")"; fi
+  printf '%s %s%s\n' "$level" "$file" "$reason"
 }
-export -f classify
+
+# the first way in which two rejections differ
+reason_of() {
+  local want=$1 got=$2 wa ga
+  wa=$(grep -m1 -- '-->' <<<"$want" || true)
+  ga=$(grep -m1 -- '-->' <<<"$got" || true)
+  if [[ -n $wa && -z $ga ]]; then echo no-position
+  elif [[ ${wa##* } != "${ga##* }" ]]; then echo position
+  elif [[ $(grep -c '^error' <<<"$want") != $(grep -c '^error' <<<"$got") ]]; then echo count
+  elif [[ $(grep '\^' <<<"$want") != $(grep '\^' <<<"$got") ]]; then echo underline
+  elif [[ $(grep '^ *= ' <<<"$want") != $(grep '^ *= ' <<<"$got") ]]; then echo notes
+  else echo text; fi
+}
+export -f classify reason_of
+export PARITY_WHY=$why
 xargs -r -P "${JOBS:-2}" -I{} bash -c 'classify "$1"' _ {} <"$tmp/run" | sort -k2 >"$tmp/now"
 
 touch "$known"
@@ -94,10 +113,12 @@ awk -v update="$update" -v add="${SELFHOST_PARITY_ADD:-0}" -v out="$tmp/known" '
       else printf "selfhost parity: better: %s is now `%s` (run with --update)\n", file, level
     }
     if (level == "ok") same++
+    if (NF == 3) { print "why: " $3 " " file; reasons[$3]++ }
   }
   END {
     close(out)
     for (file in was) print was[file], file | ("sort -k2 >>\"" out "\"")
+    for (reason in reasons) printf "selfhost parity: %d differ first in %s\n", reasons[reason], reason
     printf "selfhost parity: %d programs, %d identical, %d better than listed, %d worse\n", total, same, better, worse
     exit (worse && !(update && add)) ? 1 : 0
   }

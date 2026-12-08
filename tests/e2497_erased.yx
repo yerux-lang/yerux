@@ -1,0 +1,8 @@
+trait T { fn go(view self) }
+impl<A> T for JoinHandle<A> { fn go(view self) {} }
+fn main() {
+  scope {
+    let h = spawn move || 1
+    let b: Box<dyn T> = Box.new(move h)
+  }
+}
