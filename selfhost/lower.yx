@@ -857,16 +857,22 @@ fn scalar(l: view Lower, tree: view List<ast.AstNode>, node: Int) {
   }
 }
 
-fn comparison_branch(l: mut Lower, tree: view List<ast.AstNode>, node: Int, yes: Int, no: Int) {
+fn comparison_branch(l: mut Lower, tree: view List<ast.AstNode>, node: Int, target: Int, yes: Int, no: Int) {
   let saved = l.site
   position(l, tree, node)
   var operands = List<Int>.new()
   operands.push(ast.child(tree, node, 1))
   operands.push(ast.child(tree, node, 2))
-  let target = comparison_target(l, tree, node)
   let equal = direct_call(l, tree, operands, target)
   l.site = saved
   terminate(l, ir.Term.Branch(equal, yes, no))
+}
+
+// The checker gives a temporary String on the left its own scope before rewriting the comparison as a call.
+fn comparison_receiver(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
+  if expression_type(l, node) != "String" { return false }
+  if tree.at(node).tag == "Call" && l.bound.identities.at(node) < 0 { return true }
+  return is_static(l, tree, node) && method_name(tree, node) == "from"
 }
 
 // branch to `yes` or `no`, one test for each operand of `&&`, `||` and `!`
@@ -874,10 +880,13 @@ fn condition(l: mut Lower, tree: view List<ast.AstNode>, node: Int, yes: Int, no
   let kind = tag(tree, node)
   if kind == "Bin" {
     let op = ast.name_at(tree, node, 0)
-    // `a != b` through the library is `!(a == b)`
-    if op == "!=" && comparison_target(l, tree, node) >= 0 {
-      comparison_branch(l, tree, node, no, yes)
-      return
+    if op == "!=" {
+      let target = comparison_target(l, tree, node)
+      // Right-side temporaries are local to the equality call. The left-side scope wraps the negation too.
+      if target >= 0 && !comparison_receiver(l, tree, ast.child(tree, node, 1)) {
+        comparison_branch(l, tree, node, target, no, yes)
+        return
+      }
     }
     if op == "&&" || op == "||" {
       let middle = block(l)
@@ -1261,13 +1270,21 @@ fn operator(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     var operands = List<Int>.new()
     operands.push(left)
     operands.push(right)
-    let result = direct_call(l, tree, operands, target)
-    if op == "==" { return result }
     if op == "!=" {
+      let mark = l.owned.len()
+      var receiver = -1
+      if comparison_receiver(l, tree, left) {
+        receiver = keep_value(l, tree, left)
+        let flag = track(l, -1, receiver, "String")
+      }
+      let equal = invoke_direct(l, tree, operands, target, receiver)
       let d = register(l)
-      emit(l, instruction(ir.Kind.Not, d, result, -1, 0))
+      emit(l, instruction(ir.Kind.Not, d, equal, -1, 0))
+      leave(l, mark)
       return d
     }
+    let result = direct_call(l, tree, operands, target)
+    if op == "==" { return result }
     let zero = constant(l, 0)
     return binary(l, operation(op), result, zero)
   }
@@ -1543,7 +1560,7 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     if result != "nothing" { returned = move result }
     let nodes = call_nodes(tree, arguments, -1)
     let callee = variable(l, tree, node)
-    return invoke(l, tree, nodes, -1, callee, lent, returned, false, false)
+    return invoke(l, tree, nodes, -1, callee, lent, returned, false, false, -1)
   }
   let target = function_target(l, tree, node, name)
   if target < 0 {
@@ -1681,12 +1698,16 @@ fn raw_call(l: mut Lower, tree: view List<ast.AstNode>, name: view String, args:
 }
 
 fn direct_call(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, target: Int) -> Int {
+  return invoke_direct(l, tree, nodes, target, -1)
+}
+
+fn invoke_direct(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, target: Int, receiver: Int) -> Int {
   var lent = List<Bool>.new()
   for flag in l.signatures.at(target).lent { lent.push(flag) }
   let result = String.from(l.signatures.at(target).result)
   let consumes = l.signatures.at(target).consumes_receiver
   let library = l.signatures.at(target).lib
-  return invoke(l, tree, nodes, target, -1, lent, result, consumes, library)
+  return invoke(l, tree, nodes, target, -1, lent, result, consumes, library, receiver)
 }
 
 fn callback_loans(l: view Lower, ty: view String) -> List<Bool> {
@@ -1700,7 +1721,7 @@ fn callback_loans(l: view Lower, ty: view String) -> List<Bool> {
   return move lent
 }
 
-fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, target: Int, callee: Int, lent: view List<Bool>, result: view String, consumes: Bool, library: Bool) -> Int {
+fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, target: Int, callee: Int, lent: view List<Bool>, result: view String, consumes: Bool, library: Bool, receiver: Int) -> Int {
   var pending_owned = false
   for k in 0..nodes.len() {
     if !lent.at(k) { pending_owned = check_early_return(l, tree, nodes.at(k), pending_owned) }
@@ -1710,10 +1731,9 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
       if lent.at(k) && can_propagate(tree, nodes.at(k)) { unsupported("an owned argument before `?` in a borrowed place") }
     }
   }
-  // temporaries lent to the call live in variables of its own, released right after it
   let mark = l.owned.len()
   var early = List<EarlyArgument>.new()
-  hoist(l, tree, nodes, lent, early)
+  hoist(l, tree, nodes, lent, early, receiver)
   // by-value arguments first, left to right; then the indexes of the lent ones; then the result slot; then the
   // addresses of the lent ones
   var values = List<Int>.new()
@@ -1823,16 +1843,17 @@ fn keep_value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
 
 // For each temporary lent to the call, a variable that owns it; the arguments written before it that are computed are
 // evaluated first, so they run left to right.
-fn hoist(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, lent: view List<Bool>, early: mut List<EarlyArgument>) {
+fn hoist(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, lent: view List<Bool>, early: mut List<EarlyArgument>, receiver: Int) {
   for k in 0..nodes.len() { early.push(EarlyArgument { value: -1, flag: -1 }) }
   for k in 0..nodes.len() {
     let node = nodes.at(k)
-    let made = temporary_of(l, node)
+    var made = temporary_of(l, node)
+    if k == 0 && receiver >= 0 { made = receiver }
     if made >= 0 {
       early.set(k, EarlyArgument { value: made, flag: -1 })
       continue
     }
-    // a Text variable is not a String: lending it as one makes a temporary too
+    // A Text variable is converted to a temporary String when lent.
     let converted = lent.at(k) && tree.at(node).tag != "Text" && expression_type(l, node) == "Text"
     if !lent.at(k) || (is_stored(l, tree, node) && !converted) { continue }
     // the copy of a literal is made without moving anything before it

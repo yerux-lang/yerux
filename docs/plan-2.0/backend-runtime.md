@@ -257,9 +257,13 @@ Estado:
   atómicas del prelude (`Load`, `Store`, `CompareExchange` y `FetchAdd`) con `Atomic<Int>` y
   `Atomic<Bool>`. El ELF coincide con Rust y libera las dos asignaciones.
   Los AST enlazados de `types.yx` y `codegen.yx` ya emiten IR completo. Frente a `yerux ir --full --no-opt`
-  con la normalización de `tests/lower_ir.sh`, coinciden 642/647 y 791/796 funciones respectivamente.
-  Las cinco diferencias de ambos módulos están en `types.yx`: `member`, `check_loop_subject`,
+  con la normalización de `tests/lower_ir.sh`, conservar el temporal izquierdo de `!=` hasta después
+  de la negación mejora la coincidencia de 642/647 a 646/647 funciones en `types.yx` y de 791/796 a
+  795/796 en `codegen.yx` sobre las mismas fuentes. `unequal_temporaries.yx` cubre el orden de
+  evaluación y liberación. El problema afectaba a `member`, `check_loop_subject`,
   `check_impl_headers`, `trait_method` y `unify_targets`.
+  Con las fuentes de `5bb7b27`, coinciden 648/649 y 797/798 funciones respectivamente.
+  Solo queda `member`, donde se introduce una copia del literal `-1` antes del argumento temporal `unknown()`.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
   grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. La pasada completa de `native_matrix.sh` incluye los
   goldens de stdlib y concurrencia.
