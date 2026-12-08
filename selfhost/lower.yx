@@ -2178,12 +2178,10 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   if ty != "String" { unsupported("the method {name} of {ty}") }
   // a temporary receiver or argument lives in a variable of its own while the method runs
   let temporary = !is_stored(l, tree, receiver)
-  let lends = (name == "push_str" || name == "eq") && count == 1 && tree.at(argument).tag != "Text" &&
-    expression_type(l, argument) == "String" && !is_stored(l, tree, argument)
-  if temporary || lends {
-    if temporary && lends { unsupported("two temporaries in one method") }
-    return with_temporary(l, tree, node, temporary)
+  if count == 1 && (name == "eq" || (name == "push_str" && !temporary)) {
+    return string_text_method(l, tree, name, receiver, argument)
   }
+  if temporary { return with_temporary(l, tree, node) }
   if (name == "len" || name == "raw_addr" || name == "clear") && count == 0 {
     let at = held_place(l, tree, receiver)
     if name == "len" { return load_header(l, at.base, at.offset + 8) }
@@ -2203,23 +2201,6 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     return string_push_slice(l, tree, receiver, arguments)
   }
   if count != 1 { unsupported("the String method {name}") }
-  if name == "push_str" || name == "eq" {
-    let before = text_before(l, tree, argument)
-    let at = held_place(l, tree, receiver)
-    let whole = offset_by(l, at.base, at.offset)
-    let text = bytes_of(l, tree, argument, before)
-    if name == "push_str" {
-      append(l, whole, text.start, text.length)
-      return register(l)
-    }
-    let d = register(l)
-    var args = List<Int>.new()
-    args.push(whole)
-    args.push(text.start)
-    args.push(text.length)
-    call_helper(l, "__str_eq", d, args)
-    return d
-  }
   if name != "push_int" && name != "push_char" && name != "byte" && name != "push_byte" && name != "reserve" &&
     name != "char_at" && name != "char_size" {
     unsupported("the String method {name}")
@@ -2341,38 +2322,66 @@ fn string_byte(l: mut Lower, whole: Int, x: Int) -> Int {
   return d
 }
 
-// `make().len()` and `s.push_str(make())`
-fn with_temporary(l: mut Lower, tree: view List<ast.AstNode>, node: Int, receiving: Bool) -> Int {
+// Text arguments and String receivers may both be temporaries. Keep them alive through the call and release
+// them in reverse order. A Text argument is evaluated before forming the receiver's borrowed address.
+fn string_text_method(l: mut Lower, tree: view List<ast.AstNode>, name: view String, receiver: Int, argument: Int) -> Int {
+  let mark = l.owned.len()
+  var whole = -1
+  if !is_stored(l, tree, receiver) {
+    whole = keep_value(l, tree, receiver)
+    let flag = track(l, -1, whole, "String")
+  }
+  var temporary = -1
+  var before = -1
+  if is_temporary_string(l, tree, argument) {
+    temporary = keep_value(l, tree, argument)
+    let flag = track(l, -1, temporary, "String")
+  } else {
+    before = text_before(l, tree, argument)
+  }
+  if whole < 0 {
+    let at = held_place(l, tree, receiver)
+    whole = offset_by(l, at.base, at.offset)
+  }
+  var text = Bytes { start: -1, length: -1 }
+  if temporary >= 0 {
+    text.start = load(l, temporary, 0)
+    text.length = load(l, temporary, 8)
+  } else {
+    text = bytes_of(l, tree, argument, before)
+  }
+  var result = -1
+  if name == "push_str" {
+    append(l, whole, text.start, text.length)
+    result = register(l)
+  } else {
+    result = register(l)
+    var args = List<Int>.new()
+    args.push(whole)
+    args.push(text.start)
+    args.push(text.length)
+    call_helper(l, "__str_eq", result, args)
+  }
+  leave(l, mark)
+  return result
+}
+
+// Read-only String methods with a temporary receiver.
+fn with_temporary(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let receiver = ast.child(tree, node, 0)
   let name = ast.name_at(tree, node, 1)
-  let arguments = ast.child(tree, node, 2)
-  var held = receiver
-  if !receiving { held = ast.child(tree, arguments, 0) }
   let mark = l.owned.len()
-  let home = keep_value(l, tree, held)
+  let home = keep_value(l, tree, receiver)
   let flag = track(l, -1, home, "String")
   var d = -1
-  if receiving && name == "len" { d = load_header(l, home, 8) } else if receiving && (name == "char_at" || name == "char_size") {
+  if name == "len" {
+    d = load_header(l, home, 8)
+  } else if name == "char_at" || name == "char_size" {
+    let arguments = ast.child(tree, node, 2)
     let index = expression(l, tree, ast.child(tree, arguments, 0))
     d = read_character(l, name, home, index)
-  } else if receiving {
-    unsupported("the method {name} of a temporary")
   } else {
-    let at = held_place(l, tree, receiver)
-    let whole = offset_by(l, at.base, at.offset)
-    let start = load(l, home, 0)
-    let length = load(l, home, 8)
-    if name == "push_str" {
-      append(l, whole, start, length)
-      d = register(l)
-    } else {
-      d = register(l)
-      var args = List<Int>.new()
-      args.push(whole)
-      args.push(start)
-      args.push(length)
-      call_helper(l, "__str_eq", d, args)
-    }
+    unsupported("the method {name} of a temporary")
   }
   leave(l, mark)
   return d
