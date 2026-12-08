@@ -5,8 +5,8 @@
 //
 // Code generation is the simplest possible: every virtual register lives in the stack frame and each instruction
 // loads its operands into rax / rcx. Arguments are pushed last first, so parameter i is at [rbp + 16 + 8i].
-// The heap only grows (`free` does nothing). Not supported: threads, extern calls, the message of a
-// failed `Int<lo..hi>` conversion; a stack overflow is a plain SIGSEGV.
+// The heap only grows (`free` does nothing). Not supported: threads, extern calls. Frames
+// are much larger than in the Rust backend, so deep recursion overflows the stack sooner.
 import std.env
 import std.fs
 import std.io
@@ -159,6 +159,7 @@ fn text_blob(a: mut Asm, text: view String) -> Int {
 
 struct Runtime {
   print_int: Int,
+  error_int: Int,
   print_bool: Int,
   print_text: Int,
   print_bytes: Int,
@@ -190,15 +191,16 @@ fn exit_with(a: mut Asm, code: Int) {
   op(a, "b8 3c 00 00 00 0f 05")
 }
 
-fn emit_runtime(a: mut Asm, rt: view Runtime) {
-  // print_int: the value in rax
-  bind(a, rt.print_int)
+// a routine that writes the signed value in rax in decimal
+fn decimal(a: mut Asm, fd: Int, newline: Bool) {
   op(a, "48 83 ec 20 48 89 c7 48 85 c0")
   let positive = label(a)
   jcc(a, 9, positive)
   op(a, "48 f7 d8")
   bind(a, positive)
-  op(a, "48 8d 74 24 1f c6 06 0a b9 0a 00 00 00")
+  // rsi walks down from the end of the buffer
+  if newline { op(a, "48 8d 74 24 1f c6 06 0a") } else { op(a, "48 8d 74 24 20") }
+  op(a, "b9 0a 00 00 00")
   let digit = label(a)
   bind(a, digit)
   op(a, "31 d2 48 f7 f1 80 c2 30 48 ff ce 88 16 48 85 c0")
@@ -209,8 +211,61 @@ fn emit_runtime(a: mut Asm, rt: view Runtime) {
   op(a, "48 ff ce c6 06 2d")
   bind(a, unsigned)
   op(a, "48 8d 54 24 20 48 29 f2")
-  write_to(a, 1)
+  write_to(a, fd)
   op(a, "48 83 c4 20 c3")
+}
+
+// mmap(0, rsi, read | write, private | anonymous, -1, 0) -> rax
+fn map_pages(a: mut Asm) {
+  op(a, "31 ff ba 03 00 00 00 41 ba 22 00 00 00 49 c7 c0 ff ff ff ff 45 31 c9 b8 09 00 00 00 0f 05")
+}
+
+// rt_sigaction(SIGSEGV, [rsi], 0, 8)
+fn sigaction(a: mut Asm) {
+  op(a, "bf 0b 00 00 00 31 d2 41 ba 08 00 00 00 b8 0d 00 00 00 0f 05")
+}
+
+// Recursion past the end of the stack faults next to rsp: report it from a handler on its own stack
+fn guard_stack(a: mut Asm, handler: Int, restorer: Int) {
+  op(a, "be 00 00 01 00")
+  map_pages(a)
+  // stack_t at [rsp], struct sigaction at [rsp+24]
+  op(a, "48 83 ec 40 48 89 04 24 48 c7 44 24 08 00 00 00 00 48 c7 44 24 10 00 00 01 00")
+  op(a, "48 89 e7 31 f6 b8 83 00 00 00 0f 05")
+  address_of(a, RCX, handler)
+  // SA_SIGINFO | SA_ONSTACK | SA_RESTORER
+  op(a, "48 89 4c 24 18 b9 04 00 00 0c 48 89 4c 24 20")
+  address_of(a, RCX, restorer)
+  op(a, "48 89 4c 24 28 48 c7 44 24 30 00 00 00 00 48 8d 74 24 18")
+  sigaction(a)
+  op(a, "48 83 c4 40")
+}
+
+fn stack_handler(a: mut Asm, handler: Int, restorer: Int) {
+  // rsi = siginfo, rdx = context: an overflow faults in [rsp - 4 KiB, rsp + 16 MiB)
+  bind(a, handler)
+  let other = label(a)
+  op(a, "48 8b 46 10 48 8b 8a a0 00 00 00 48 29 c8 48 05 00 10 00 00 b9 00 00 00 01 48 39 c8")
+  jcc(a, 3, other)
+  write_text(a, 2, "panic: stack overflow\n")
+  exit_with(a, 101)
+  // anything else: back to the default action and fault again
+  bind(a, other)
+  op(a, "31 c9 51 51 51 51 48 89 e6")
+  sigaction(a)
+  op(a, "48 83 c4 20 c3")
+  bind(a, restorer)
+  op(a, "b8 0f 00 00 00 0f 05")
+}
+
+fn emit_runtime(a: mut Asm, rt: view Runtime) {
+  // print_int: the value in rax
+  bind(a, rt.print_int)
+  decimal(a, 1, true)
+
+  // the value in rax to stderr, without a newline
+  bind(a, rt.error_int)
+  decimal(a, 2, false)
 
   // print_bool: the value in rax
   bind(a, rt.print_bool)
@@ -267,8 +322,9 @@ fn emit_runtime(a: mut Asm, rt: view Runtime) {
   jcc(a, 3, large)
   op(a, "be 00 00 10 00")
   bind(a, large)
-  // mmap(0, rsi, read | write, private | anonymous, -1, 0)
-  op(a, "56 31 ff ba 03 00 00 00 41 ba 22 00 00 00 49 c7 c0 ff ff ff ff 45 31 c9 b8 09 00 00 00 0f 05 5e 48 85 c0")
+  op(a, "56")
+  map_pages(a)
+  op(a, "5e 48 85 c0")
   jcc(a, 8, out_of_memory)
   constant(a, RDX, DATA)
   op(a, "48 89 02 48 01 f0 48 89 42 08 5f")
@@ -291,7 +347,8 @@ fn emit_runtime(a: mut Asm, rt: view Runtime) {
 
 // ---------- functions ----------
 
-struct Site { label: Int, message: String, location: Int }
+// `range` is set for a failed `Int<lo..hi>` conversion, whose message includes the value left in rax
+struct Site { label: Int, message: String, location: Int, range: Bool }
 
 struct Frame {
   slots: List<Int>,
@@ -311,7 +368,7 @@ fn at_line(p: view ir.Program, f: view Frame, location: Int) -> String {
 // a jump to the out-of-line panic of the current location when `cc` holds
 fn panic_if(a: mut Asm, f: mut Frame, cc: Int, message: view String) {
   let l = label(a)
-  f.sites.push(Site { label: l, message: String.from(message), location: f.location })
+  f.sites.push(Site { label: l, message: String.from(message), location: f.location, range: false })
   jcc(a, cc, l)
 }
 
@@ -433,32 +490,88 @@ fn float_operation(a: mut Asm, f: mut Frame, name: view String) -> Bool {
   return true
 }
 
-// `Chk(U8, 5)`: rax must be inside the range; `Ext(I8)`: extend the low bits of rax
-fn range_operation(a: mut Asm, f: mut Frame, name: view String) {
-  if name == "Ext(I8)" { op(a, "48 0f be c0") } else if name == "Ext(U8)" { op(a, "0f b6 c0") } else if name == "Ext(I16)" { op(a, "48 0f bf c0") } else if name == "Ext(U16)" { op(a, "0f b7 c0") } else if name == "Ext(I32)" { op(a, "48 63 c0") } else if name == "Ext(U32)" { op(a, "89 c0") } else if name.starts_with("Chk(") && !name.starts_with("Chk(Iv(") {
-    let messages = ["integer overflow in addition", "integer overflow in subtraction", "integer overflow in multiplication", "integer overflow in division", "integer overflow in negation", "integer conversion out of range", "float is NaN or out of range for the integer type",]
-    let code = name.byte(name.len() - 2) - 48
-    if code < 0 || code >= messages.len() {
-      fail(a, "operation {name}")
-      return
-    }
-    var low = 0
-    var high = 0
-    if name.starts_with("Chk(I8,") { low = -128; high = 127 } else if name.starts_with("Chk(U8,") { high = 255 } else if name.starts_with("Chk(I16,") { low = -32768; high = 32767 } else if name.starts_with("Chk(U16,") { high = 65535 } else if name.starts_with("Chk(I32,") { low = -2147483648; high = 2147483647 } else if name.starts_with("Chk(U32,") { high = 4294967295 } else {
-      op(a, "48 85 c0")
-      panic_if(a, f, 8, messages.at(code))
-      return
-    }
-    // low <= rax <= high is (rax - low) <= (high - low) as unsigned
-    op(a, "48 89 c1")
-    constant(a, RDX, low)
-    op(a, "48 29 d1")
-    constant(a, RDX, high - low)
-    op(a, "48 39 d1")
-    panic_if(a, f, 7, messages.at(code))
-  } else if !float_operation(a, f, name) {
-    fail(a, "operation {name}")
+// the integer that starts at `from` in an operation name
+fn integer_at(name: view String, from: Int) -> Int {
+  var i = from
+  var negative = false
+  if i < name.len() && name.byte(i) == 45 {
+    negative = true
+    i = i + 1
   }
+  var value = 0
+  while i < name.len() && name.byte(i) >= 48 && name.byte(i) <= 57 {
+    value = value * 10 - (name.byte(i) - 48)
+    i = i + 1
+  }
+  if negative { return value }
+  return -value
+}
+
+// `Ext(I8)` and the others: extend the low bits of rax; false for another operation
+fn extend(a: mut Asm, name: view String) -> Bool {
+  if name == "Ext(I8)" { op(a, "48 0f be c0") } else if name == "Ext(U8)" { op(a, "0f b6 c0") } else if name == "Ext(I16)" { op(a, "48 0f bf c0") } else if name == "Ext(U16)" { op(a, "0f b7 c0") } else if name == "Ext(I32)" { op(a, "48 63 c0") } else if name == "Ext(U32)" { op(a, "89 c0") } else { return false }
+  return true
+}
+
+// `Chk(RANGE, CODE)`: rax must be inside the range, else the panic CODE names
+fn check_range(a: mut Asm, f: mut Frame, name: view String) {
+  let messages = ["integer overflow in addition", "integer overflow in subtraction", "integer overflow in multiplication", "integer overflow in division", "integer overflow in negation", "integer conversion out of range", "float is NaN or out of range for the integer type",]
+  let code = name.byte(name.len() - 2) - 48
+  if code < 0 || code >= messages.len() {
+    fail(a, "operation {name}")
+    return
+  }
+  if name.starts_with("Chk(NonNeg,") {
+    op(a, "48 85 c0")
+    panic_if(a, f, 8, messages.at(code))
+    return
+  }
+  var low = 0
+  var high = 0
+  let declared = name.starts_with("Chk(Iv(")
+  if declared {
+    var comma = 7
+    while comma < name.len() - 1 && name.byte(comma) != 44 { comma = comma + 1 }
+    low = integer_at(name, 7)
+    high = integer_at(name, comma + 2)
+  } else if name.starts_with("Chk(I8,") {
+    low = -128
+    high = 127
+  } else if name.starts_with("Chk(U8,") {
+    high = 255
+  } else if name.starts_with("Chk(I16,") {
+    low = -32768
+    high = 32767
+  } else if name.starts_with("Chk(U16,") {
+    high = 65535
+  } else if name.starts_with("Chk(I32,") {
+    low = -2147483648
+    high = 2147483647
+  } else if name.starts_with("Chk(U32,") {
+    high = 4294967295
+  } else {
+    fail(a, "operation {name}")
+    return
+  }
+  // low <= rax <= high is (rax - low) <= (high - low) as unsigned
+  op(a, "48 89 c1")
+  constant(a, RDX, low)
+  op(a, "48 29 d1")
+  constant(a, RDX, high.wrapping_sub(low))
+  op(a, "48 39 d1")
+  if declared && code == 5 {
+    // the message names the value and the interval
+    let l = label(a)
+    f.sites.push(Site { label: l, message: " not in {low}..{high}", location: f.location, range: true })
+    jcc(a, 7, l)
+  } else {
+    panic_if(a, f, 7, messages.at(code))
+  }
+}
+
+fn range_operation(a: mut Asm, f: mut Frame, name: view String) {
+  if extend(a, name) || float_operation(a, f, name) { return }
+  if name.starts_with("Chk(") { check_range(a, f, name) } else { fail(a, "operation {name}") }
 }
 
 // lea rax, [rax + rcx * scale]
@@ -775,7 +888,15 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
     bind(a, f.sites.at(k).label)
     let where = at_line(p, f, f.sites.at(k).location)
     let message = f.sites.at(k).message.clone()
-    write_text(a, 2, "panic: {message}\n{where}")
+    if f.sites.at(k).range {
+      op(a, "50")
+      write_text(a, 2, "panic: integer conversion out of range: ")
+      op(a, "58")
+      call(a, rt.error_int)
+      write_text(a, 2, "{message}\n{where}")
+    } else {
+      write_text(a, 2, "panic: {message}\n{where}")
+    }
     exit_with(a, 101)
   }
 }
@@ -812,6 +933,7 @@ fn reachable(p: view ir.Program) -> List<Bool> {
 fn generate(a: mut Asm, p: view ir.Program) -> Int {
   var rt = Runtime {
     print_int: label(a),
+    error_int: label(a),
     print_bool: label(a),
     print_text: label(a),
     print_bytes: label(a),
@@ -840,9 +962,13 @@ fn generate(a: mut Asm, p: view ir.Program) -> Int {
   let entry = a.code.len()
   constant(a, RAX, DATA + 64)
   op(a, "48 89 20")
+  let handler = label(a)
+  let restorer = label(a)
+  guard_stack(a, handler, restorer)
   call(a, rt.funcs.at(p.main))
   exit_with(a, 0)
   emit_runtime(a, rt)
+  stack_handler(a, handler, restorer)
 
   let used = reachable(p)
   for i in 0..p.functions.len() {

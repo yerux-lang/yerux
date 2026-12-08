@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# The x86-64 emitter written in Yerux (selfhost/x64.yx, plan 2.0, B2 and B3) against the Rust native backend: same
+# stdout, exit status and panic report.
+#
+#   tests/x64_yx.sh [PROGRAM.yx ...]      default: tests/x64_yx and tests/selfhost/native
+#
+# Y selects the compiler (default target/release/yerux). A program the emitter does not support is listed as SKIP and
+# is an error in the default set.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+export LC_ALL=C YX_IO_TEST=hello_env
+Y=${Y:-$PWD/target/release/yerux}
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+programs=("$@")
+strict=0
+if [[ ${#programs[@]} == 0 ]]; then
+  programs=(tests/x64_yx/*.yx tests/selfhost/native/*.yx)
+  strict=1
+fi
+"$Y" build selfhost/x64.yx -o "$tmp/x64" >/dev/null || exit 2
+
+pass=0 fail=0 skip=0
+for program in "${programs[@]}"; do
+  [[ -f $program ]] || { echo "x64_yx: no such program: $program" >&2; exit 2; }
+  # programs that must not compile are not for this test
+  "$Y" build "$program" --native -o "$tmp/rust" >/dev/null 2>&1 || continue
+  "$Y" ir "$program" --full >"$tmp/p.ir" 2>/dev/null || continue
+  if ! timeout 60 "$tmp/x64" "$tmp/p.ir" -o "$tmp/yx" 2>"$tmp/log"; then
+    skip=$((skip + 1))
+    echo "SKIP $program: $(head -n1 "$tmp/log")"
+    continue
+  fi
+  input=/dev/null args=()
+  [[ -f ${program%.yx}.stdin ]] && input=${program%.yx}.stdin
+  [[ -f ${program%.yx}.args ]] && mapfile -t args <"${program%.yx}.args"
+  timeout 20 "$tmp/rust" "${args[@]}" <"$input" >"$tmp/rust.out" 2>"$tmp/rust.err"
+  want=$?
+  timeout 20 "$tmp/yx" "${args[@]}" <"$input" >"$tmp/yx.out" 2>"$tmp/yx.err"
+  got=$?
+  # the first two lines of a report: the message and the position
+  if [[ $got == "$want" ]] && cmp -s "$tmp/rust.out" "$tmp/yx.out" &&
+     [[ $want != 101 || $(head -n2 "$tmp/rust.err") == "$(head -n2 "$tmp/yx.err")" ]]; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1))
+    echo "FAIL $program: exit $got, want $want"
+    diff "$tmp/rust.out" "$tmp/yx.out" | head -n4
+    diff <(head -n2 "$tmp/rust.err") <(head -n2 "$tmp/yx.err") | head -n6
+  fi
+done
+echo "x64_yx: $pass passed, $fail failed, $skip skipped"
+[[ $fail == 0 && ($strict == 0 || $skip == 0) ]]
