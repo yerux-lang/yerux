@@ -809,3 +809,16 @@ backwards from the operand. A `Pos` on those nodes would remove the search; it c
 `fn f() -> Int { return 1\n return true }` is rejected by `yerux check` (`expected Int but this is Bool`) and accepted
 by `yerux-self check`. The unreachable statements also get no types, so `selfhost/lower.yx` refuses such a program
 (`a value of type ?`). Found while lowering `match` in `selfhost/lower.yx`; the fix belongs in `selfhost/types.yx`.
+
+### 300. Open: the self-host rejects lending one field while changing another in a method call
+
+`p.right.push_str(p.left)`, with two String fields of a `var p`, is accepted by `yerux check` and rejected by
+`yerux-self check` (`'p' appears twice in the same call`). Workaround: copy into a variable first. Found writing a
+fixture for `selfhost/lower.yx`.
+
+### 301. Open: `swap` on a `List<Bool>` corrupts the list with the native backend
+
+`List<Bool>` packs one byte per element, but the native lowering of `swap` (`list_method` in `src/ir.rs`) loads and
+stores whole words. With `[true, false, true, true]`, `swap(0, 1)` prints `false true false true` with `--native` and
+`false true true true` with the C backend. The fix is `load_elem`/`put_elem` there. `selfhost/lower.yx` leaves the case
+uncovered until then.

@@ -1,0 +1,85 @@
+struct Point { x: Int, y: Int }
+
+struct Bag { items: List<Int>, points: List<Point>, name: String }
+
+fn squares(n: Int) -> List<Int> {
+  var l = List<Int>.new()
+  for i in 0..n { l.push(i * i) }
+  return l
+}
+
+fn total(l: view List<Int>) -> Int {
+  var t = 0
+  for x in l { t = t + x }
+  return t
+}
+
+fn fill(l: mut List<Point>, n: Int) {
+  for i in 0..n { l.push(Point { x: i, y: i + 1 }) }
+}
+
+fn take(l: List<Int>) -> Int { return l.len() }
+
+fn sieve(n: Int) -> Int {
+  var composite = List<Bool>.new()
+  for i in 0..n { composite.push(false) }
+  var count = 0
+  for i in 2..n {
+    if composite.at(i) { continue }
+    count = count + 1
+    var k = i * i
+    while k < n {
+      composite.set(k, true)
+      k = k + i
+    }
+  }
+  print(composite.get(0))
+  let last = composite.pop()
+  print(last)
+  for c in composite {
+    if c { break }
+  }
+  return count
+}
+
+fn main() {
+  var a = squares(40)
+  print(total(a))
+  print(a.at(3) + a.get(4))
+  a.set(0, 100)
+  a.swap(0, 39)
+  print(a.at(39) + a.at(1))
+  print(a.pop())
+  print(a.len())
+  a.clear()
+  print(a.len())
+  a = squares(3)
+  print(take(move a))
+  var ps = List<Point>.new()
+  fill(ps, 5)
+  ps.set(0, Point { x: 10, y: 20 })
+  ps.at(1).y = 50
+  ps.swap(0, 4)
+  var sum = 0
+  for p in ps { sum = sum + p.x * 100 + p.y }
+  print(sum)
+  let q = ps.pop()
+  print(q.y)
+  let r = ps.get(1)
+  print(r.y)
+  var bag = Bag { items: squares(4), points: move ps, name: String.from("bag") }
+  bag.items.push(99)
+  bag.points.push(r)
+  for x in bag.items {
+    let label = String.from("x")
+    if x == 4 { break }
+    print(x + label.len())
+  }
+  print(bag.points.at(bag.items.at(1)).x)
+  bag.items = squares(2)
+  print(total(bag.items))
+  print(sieve(200))
+  a = squares(3)
+  a.pop()
+  print(a.len())
+}
