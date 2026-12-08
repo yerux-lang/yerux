@@ -606,11 +606,12 @@ fn primary(p: mut Parser) -> String {
     return node2("NumT", raw.slice(0, split), raw.slice(split + 1, raw.len()))
   }
   if kind(p, "Float") {
+    let at = p.i
     let raw = bump(p)
     let split = raw.find(":")
     let value = raw.slice(0, split)
     if p.legacy { return node1("Float", value) }
-    return node2("Float", value, raw.slice(split + 1, raw.len()))
+    return positioned(p, node2("Float", value, raw.slice(split + 1, raw.len())), at)
   }
   if kind(p, "Str") {
     let at = p.i
@@ -846,7 +847,16 @@ fn pat_range(p: mut Parser, at: Int, lower: view String, is_char: Bool, inclusiv
   return "PatRange({range_char},{lower},{upper})"
 }
 
+// a pattern with its position (columns mode): its diagnostics point there
 fn pattern_atom(p: mut Parser) -> String {
+  let at = p.i
+  let value = pattern_primary(p)
+  if p.failed || value.len() == 0 || value.starts_with("Wild(") { return value }
+  if value.starts_with("TuplePat(") { return spanned(p, move value, at) }
+  return positioned(p, move value, at)
+}
+
+fn pattern_primary(p: mut Parser) -> String {
   if p.failed { return String.new() }
   let at = p.i
   if eat(p, "..=") { return pat_range(p, at, missing(), false, true) }
@@ -954,7 +964,7 @@ fn unpack(p: mut Parser, mutable: Bool) -> String {
     note(p, "example: `let (a, b) = pair`; use `_` for an element you do not need")
   }
   finish(out)
-  return node1("UnpackTuple", out)
+  return spanned(p, node1("UnpackTuple", out), open)
 }
 
 fn block(p: mut Parser) -> String {
@@ -1362,6 +1372,7 @@ fn str_value(p: mut Parser) -> String {
 }
 
 fn aggregate(p: mut Parser, is_struct: Bool) -> String {
+  let named = p.i
   let n = ident(p)
   var bound = 0
   let generic = bounded_generics(p, bound)
@@ -1400,8 +1411,8 @@ fn aggregate(p: mut Parser, is_struct: Bool) -> String {
   }
   expect(p, "}}")
   finish(entries)
-  if is_struct { return node3("Struct", n, generic, entries) }
-  return node3("Enum", n, generic, entries)
+  if is_struct { return positioned(p, node3("Struct", n, generic, entries), named) }
+  return positioned(p, node3("Enum", n, generic, entries), named)
 }
 
 fn item(p: mut Parser) -> String {
@@ -1464,6 +1475,7 @@ fn item(p: mut Parser) -> String {
     let n = ident(p)
     out = node2("Trait", n, functions(p, false, true, false))
   } else if eat_kw(p, "impl") {
+    let keyword = p.i - 1
     let generic = generics(p)
     var target = parse_type(p)
     var trait_type = missing()
@@ -1472,7 +1484,7 @@ fn item(p: mut Parser) -> String {
       target = parse_type(p)
     }
     let methods = functions(p, true, true, false)
-    out = "Impl({generic},{trait_type},{target},{methods})"
+    out = positioned(p, "Impl({generic},{trait_type},{target},{methods})", keyword)
   } else { let first = fail(p, "expected 'fn', 'struct', 'enum', 'trait' or 'impl'") }
   return "Item({public},{attribute},{out})"
 }
