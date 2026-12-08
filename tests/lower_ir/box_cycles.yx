@@ -1,0 +1,21 @@
+struct Left { member: Option<Box<Right>> }
+
+struct Right { label: String, member: Option<Box<Left>> }
+
+struct Node { branches: List<Box<Node>> }
+
+fn main() {
+  var chain: Option<Box<Left>> = None
+  var tree = Node { branches: List<Box<Node>>.new() }
+  for i in 0..50000 {
+    let right = Box.new(Right { label: String.from("right"), member: move chain })
+    chain = Some(Box.new(Left { member: Some(move right) }))
+    var branches = List<Box<Node>>.new()
+    branches.push(Box.new(move tree))
+    tree = Node { branches: move branches }
+  }
+  tree.branches.clear()
+  print(tree.branches.len())
+  tree.branches.push(Box.new(Node { branches: List<Box<Node>>.new() }))
+  print(tree.branches.len())
+}

@@ -1,0 +1,20 @@
+struct A<T> { next: Option<Box<B<T>>> }
+
+struct B<T> { next: Option<Box<C<T>>> }
+
+struct C<T> { next: Option<Box<A<T>>> }
+
+fn build<T>(marker: T) -> Box<A<T>> {
+  return Box.new(A<T> { next: None })
+}
+
+fn main() {
+  var a = Some(Box.new(A<Int> { next: None }))
+  for i in 0..5 {
+    let c = Box.new(C<Int> { next: move a })
+    let b = Box.new(B<Int> { next: Some(move c) })
+    a = Some(Box.new(A<Int> { next: Some(move b) }))
+  }
+  let inferred = build(false)
+  print("done")
+}
