@@ -1,12 +1,13 @@
 // A first x86-64 emitter and ELF writer in Yerux (plan 2.0, B2), fed by the Rust lowering.
 //
 //   yerux ir FILE.yx --full > FILE.ir
-//   x64 FILE.ir -o BIN          exit 3 when the program uses something this emitter does not support yet
+//   x64 FILE.ir -o BIN [--debug-alloc]
+//                               exit 3 when the program uses something this emitter does not support yet
 //
 // Code generation is the simplest possible: every virtual register lives in the stack frame and each instruction
 // loads its operands into rax / rcx. Arguments are pushed last first, so parameter i is at [rbp + 16 + 8i].
-// The heap only grows (`free` does nothing). Not supported: threads, extern calls, the message of a
-// failed `Int<lo..hi>` conversion; a stack overflow is a plain SIGSEGV.
+// --debug-alloc counts blocks, reports a double free and prints the counts when `main` returns. Not supported: C calling back into Yerux. Frames
+// are much larger than in the Rust backend, so deep recursion overflows the stack sooner.
 import std.env
 import std.fs
 import std.io
@@ -15,7 +16,31 @@ import ir
 // where the image is loaded and where the writable cells start (allocator state, then the global cells)
 const BASE: Int = 4194304
 const DATA: Int = 6291456
+// ELF header and program headers of a static and of a dynamically linked image
 const HEADERS: Int = 176
+const DYNAMIC_HEADERS: Int = 352
+// where the import addresses start in the writable segment of a dynamically linked image
+const GOT: Int = 4096
+// writable cells: allocator (next, end), the main thread's block (self, recovery, unwinding, cleanup list, position of the
+// last call into the library),
+// heap and print locks, then the allocator cells and the global cells
+const MAIN_TLS: Int = DATA + 16
+const HEAP_LOCK: Int = DATA + 64
+const PRINT_LOCK: Int = DATA + 72
+// free-list heads of the block sizes 2^0 .. 2^16, then the counters of --debug-alloc
+const FREE_LISTS: Int = DATA + 80
+const ALLOCATIONS: Int = DATA + 224
+const FREES: Int = DATA + 232
+const GLOBALS: Int = DATA + 256
+// mapping the allocator bumps through, and the largest block served from it
+const ARENA: Int = 1048576
+const SMALL: Int = 65536
+// header bit of a free block (--debug-alloc)
+const FREED: Int = 4611686018427387904
+// A thread has one mapping: control block (kernel thread id, code, environment, result, then its TLS), a guard
+// page and the stack
+const TLS: Int = 32
+const MAPPING: Int = 2105344
 
 struct Blob { label: Int, bytes: List<UInt8> }
 
@@ -159,12 +184,21 @@ fn text_blob(a: mut Asm, text: view String) -> Int {
 
 struct Runtime {
   print_int: Int,
+  error_int: Int,
   print_bool: Int,
   print_text: Int,
   print_bytes: Int,
   alloc: Int,
+  free: Int,
   realloc: Int,
+  debug: Bool,
   panic_bytes: Int,
+  panic_exit: Int,
+  double_panic: Int,
+  thread_start: Int,
+  thread_join: Int,
+  recover: Int,
+  workers: Bool,
   funcs: List<Int>,
   vtables: List<Int>,
   texts: List<Int>,
@@ -184,21 +218,116 @@ fn write_text(a: mut Asm, fd: Int, text: view String) {
   write_to(a, fd)
 }
 
+// exit_group: every thread ends
 fn exit_with(a: mut Asm, code: Int) {
   op(a, "bf")
   imm32(a, code)
-  op(a, "b8 3c 00 00 00 0f 05")
+  op(a, "b8 e7 00 00 00 0f 05")
 }
 
-fn emit_runtime(a: mut Asm, rt: view Runtime) {
-  // print_int: the value in rax
-  bind(a, rt.print_int)
+// mov reg, fs:[offset] and back
+fn load_tls(a: mut Asm, reg: Int, offset: Int) {
+  op(a, "64 48 8b")
+  byte(a, reg * 8 + 4)
+  op(a, "25")
+  imm32(a, offset)
+}
+
+fn store_tls(a: mut Asm, reg: Int, offset: Int) {
+  op(a, "64 48 89")
+  byte(a, reg * 8 + 4)
+  op(a, "25")
+  imm32(a, offset)
+}
+
+// panic_exit reports r13 bytes at r12 as the position
+fn position(a: mut Asm, line: view String) {
+  let l = text_blob(a, line)
+  address_of(a, 12, l)
+  constant(a, 13, line.len())
+}
+
+fn no_position(a: mut Asm) {
+  // xor r13d, r13d
+  op(a, "45 31 ed")
+}
+
+// the position of a panic inside the library: that of the last call into it (cells 32 and 40 of the thread)
+fn position_of_caller(a: mut Asm, workers: Bool) {
+  if workers {
+    op(a, "64 4c 8b 24 25 20 00 00 00 64 4c 8b 2c 25 28 00 00 00")
+    return
+  }
+  op(a, "4c 8b 24 25")
+  imm32(a, MAIN_TLS + 32)
+  op(a, "4c 8b 2c 25")
+  imm32(a, MAIN_TLS + 40)
+}
+
+// store rax in cell `offset` of the current thread
+fn store_cell(a: mut Asm, workers: Bool, offset: Int) {
+  if workers {
+    store_tls(a, RAX, offset)
+    return
+  }
+  op(a, "48 89 04 25")
+  imm32(a, MAIN_TLS + offset)
+}
+
+fn remember_caller(a: mut Asm, workers: Bool, line: view String) {
+  let l = text_blob(a, line)
+  address_of(a, RAX, l)
+  store_cell(a, workers, 32)
+  constant(a, RAX, line.len())
+  store_cell(a, workers, 40)
+}
+
+// a panic while a thread is already unwinding is fatal (rcx is clobbered)
+fn panic_enter(a: mut Asm, rt: view Runtime) {
+  if !rt.workers { return }
+  load_tls(a, RCX, 16)
+  op(a, "48 85 c9")
+  jcc(a, 5, rt.double_panic)
+}
+
+// spin (yielding) until the lock at `address` is taken; clobbers rax, rcx, r11
+fn lock(a: mut Asm, address: Int) {
+  let retry = label(a)
+  let held = label(a)
+  bind(a, retry)
+  // mov eax, 1; xchg [address], rax
+  op(a, "b8 01 00 00 00 48 87 04 25")
+  imm32(a, address)
+  op(a, "48 85 c0")
+  jcc(a, 4, held)
+  op(a, "b8 18 00 00 00 0f 05")
+  jmp(a, retry)
+  bind(a, held)
+}
+
+fn unlock(a: mut Asm, address: Int) {
+  op(a, "48 c7 04 25")
+  imm32(a, address)
+  imm32(a, 0)
+}
+
+// futex(rdi, operation, rdx, 0)
+fn futex(a: mut Asm, operation: Int) {
+  op(a, "be")
+  imm32(a, operation)
+  op(a, "45 31 d2 b8 ca 00 00 00 0f 05")
+}
+
+// a routine that writes the signed value in rax in decimal
+fn decimal(a: mut Asm, fd: Int, newline: Bool) {
   op(a, "48 83 ec 20 48 89 c7 48 85 c0")
   let positive = label(a)
   jcc(a, 9, positive)
   op(a, "48 f7 d8")
   bind(a, positive)
-  op(a, "48 8d 74 24 1f c6 06 0a b9 0a 00 00 00")
+  // rsi walks down from the end of the buffer
+  if newline { op(a, "48 8d 74 24 1f c6 06 0a") } else { op(a, "48 8d 74 24 20") }
+  op(a, "b9 0a 00 00 00")
   let digit = label(a)
   bind(a, digit)
   op(a, "31 d2 48 f7 f1 80 c2 30 48 ff ce 88 16 48 85 c0")
@@ -209,8 +338,217 @@ fn emit_runtime(a: mut Asm, rt: view Runtime) {
   op(a, "48 ff ce c6 06 2d")
   bind(a, unsigned)
   op(a, "48 8d 54 24 20 48 29 f2")
-  write_to(a, 1)
+  write_to(a, fd)
   op(a, "48 83 c4 20 c3")
+}
+
+// mmap(0, rsi, read | write, private | anonymous, -1, 0) -> rax
+fn map_pages(a: mut Asm) {
+  op(a, "31 ff ba 03 00 00 00 41 ba 22 00 00 00 49 c7 c0 ff ff ff ff 45 31 c9 b8 09 00 00 00 0f 05")
+}
+
+// rt_sigaction(SIGSEGV, [rsi], 0, 8)
+fn sigaction(a: mut Asm) {
+  op(a, "bf 0b 00 00 00 31 d2 41 ba 08 00 00 00 b8 0d 00 00 00 0f 05")
+}
+
+// Recursion past the end of the stack faults next to rsp: report it from a handler on its own stack
+fn guard_stack(a: mut Asm, handler: Int, restorer: Int) {
+  op(a, "be 00 00 01 00")
+  map_pages(a)
+  // stack_t at [rsp], struct sigaction at [rsp+24]
+  op(a, "48 83 ec 40 48 89 04 24 48 c7 44 24 08 00 00 00 00 48 c7 44 24 10 00 00 01 00")
+  op(a, "48 89 e7 31 f6 b8 83 00 00 00 0f 05")
+  address_of(a, RCX, handler)
+  // SA_SIGINFO | SA_ONSTACK | SA_RESTORER
+  op(a, "48 89 4c 24 18 b9 04 00 00 0c 48 89 4c 24 20")
+  address_of(a, RCX, restorer)
+  op(a, "48 89 4c 24 28 48 c7 44 24 30 00 00 00 00 48 8d 74 24 18")
+  sigaction(a)
+  op(a, "48 83 c4 40")
+}
+
+fn stack_handler(a: mut Asm, handler: Int, restorer: Int) {
+  // rsi = siginfo, rdx = context: an overflow faults in [rsp - 4 KiB, rsp + 16 MiB)
+  bind(a, handler)
+  let other = label(a)
+  op(a, "48 8b 46 10 48 8b 8a a0 00 00 00 48 29 c8 48 05 00 10 00 00 b9 00 00 00 01 48 39 c8")
+  jcc(a, 3, other)
+  write_text(a, 2, "panic: stack overflow\n")
+  exit_with(a, 101)
+  // anything else: back to the default action and fault again
+  bind(a, other)
+  op(a, "31 c9 51 51 51 51 48 89 e6")
+  sigaction(a)
+  op(a, "48 83 c4 20 c3")
+  bind(a, restorer)
+  op(a, "b8 0f 00 00 00 0f 05")
+}
+
+// lock inc qword [address]
+fn count(a: mut Asm, address: Int) {
+  op(a, "f0 48 ff 04 25")
+  imm32(a, address)
+}
+
+// lea rdx, [rcx * 8 + FREE_LISTS]
+fn free_list(a: mut Asm) {
+  op(a, "48 8d 14 cd")
+  imm32(a, FREE_LISTS)
+}
+
+// A block is [size][payload]. Blocks up to 64 KiB have a power-of-two size, come from the free list of their size
+// or are bumped out of an arena; larger ones have their own mapping.
+fn emit_heap(a: mut Asm, rt: view Runtime) {
+  let out_of_memory = label(a)
+  let locked_out = label(a)
+  let large = label(a)
+  let bump = label(a)
+  let arena = label(a)
+  let done = label(a)
+
+  // alloc: rdi payload bytes -> rax
+  bind(a, rt.alloc)
+  constant(a, RCX, 70368744177664)
+  op(a, "48 39 cf")
+  jcc(a, 7, out_of_memory)
+  op(a, "48 83 c7 08 48 81 ff 00 00 01 00")
+  jcc(a, 7, large)
+  lock(a, HEAP_LOCK)
+  // rcx = log2 of the block size (at least 16), rsi = the size
+  op(a, "48 89 f9 48 ff c9 48 83 c9 0f 48 0f bd c9 48 ff c1 be 01 00 00 00 48 d3 e6")
+  free_list(a)
+  op(a, "48 8b 02 48 85 c0")
+  jcc(a, 4, bump)
+  op(a, "48 8b 08 48 89 0a")
+  if rt.debug { op(a, "48 89 70 f8") }
+  jmp(a, done)
+  bind(a, bump)
+  constant(a, RDX, DATA)
+  op(a, "48 8b 02 48 89 c1 48 01 f1 48 3b 4a 08")
+  jcc(a, 7, arena)
+  op(a, "48 89 0a 48 89 30 48 83 c0 08")
+  jmp(a, done)
+  bind(a, arena)
+  op(a, "56 be")
+  imm32(a, ARENA)
+  map_pages(a)
+  op(a, "5e 48 85 c0")
+  jcc(a, 8, locked_out)
+  constant(a, RDX, DATA)
+  op(a, "48 89 02 48 05")
+  imm32(a, ARENA)
+  op(a, "48 89 42 08")
+  jmp(a, bump)
+  bind(a, done)
+  if rt.debug { count(a, ALLOCATIONS) }
+  unlock(a, HEAP_LOCK)
+  op(a, "c3")
+  bind(a, large)
+  op(a, "48 81 c7 ff 0f 00 00 48 81 e7 00 f0 ff ff 48 89 fe 56")
+  map_pages(a)
+  op(a, "5e 48 85 c0")
+  jcc(a, 8, out_of_memory)
+  op(a, "48 89 30 48 83 c0 08")
+  if rt.debug { count(a, ALLOCATIONS) }
+  op(a, "c3")
+  bind(a, locked_out)
+  unlock(a, HEAP_LOCK)
+  bind(a, out_of_memory)
+  write_text(a, 2, "panic: out of memory\n")
+  no_position(a)
+  jmp(a, rt.panic_exit)
+
+  // free: rdi payload, null is ignored
+  let nothing = label(a)
+  let unmap = label(a)
+  bind(a, rt.free)
+  op(a, "48 85 ff")
+  jcc(a, 4, nothing)
+  op(a, "48 8b 77 f8")
+  if rt.debug {
+    let twice = label(a)
+    let first = label(a)
+    count(a, FREES)
+    constant(a, RAX, FREED)
+    op(a, "48 85 f0")
+    jcc(a, 4, first)
+    bind(a, twice)
+    write_text(a, 2, "panic: double free (debug)\n")
+    no_position(a)
+    jmp(a, rt.panic_exit)
+    bind(a, first)
+    // mark the header: or [rdi-8], rax
+    op(a, "48 09 47 f8")
+  }
+  op(a, "48 81 fe 00 00 01 00")
+  jcc(a, 7, unmap)
+  lock(a, HEAP_LOCK)
+  op(a, "48 0f bd ce")
+  free_list(a)
+  op(a, "48 8b 02 48 89 07 48 89 3a")
+  unlock(a, HEAP_LOCK)
+  bind(a, nothing)
+  op(a, "c3")
+  bind(a, unmap)
+  op(a, "48 83 ef 08 b8 0b 00 00 00 0f 05 c3")
+
+  // realloc: rdi old payload, rsi payload bytes, rdx bytes to keep -> rax
+  let fresh = label(a)
+  let same = label(a)
+  let move_block = label(a)
+  bind(a, rt.realloc)
+  op(a, "48 85 ff")
+  jcc(a, 4, fresh)
+  // the block is big enough already: rax = size, rcx = bytes needed
+  op(a, "48 8b 47 f8 48 8d 4e 08 48 39 c1")
+  jcc(a, 6, same)
+  op(a, "48 3d 00 00 01 00")
+  jcc(a, 6, move_block)
+  // an own mapping grows with mremap(block, size, new size, may move)
+  op(a, "48 8d 91 ff 0f 00 00 48 81 e2 00 f0 ff ff 48 89 c6 48 83 ef 08 52 41 ba 01 00 00 00")
+  op(a, "b8 19 00 00 00 0f 05 5a 48 85 c0")
+  jcc(a, 8, out_of_memory)
+  op(a, "48 89 10 48 83 c0 08 c3")
+  bind(a, same)
+  op(a, "48 89 f8 c3")
+  bind(a, fresh)
+  op(a, "48 89 f7")
+  jmp(a, rt.alloc)
+  bind(a, move_block)
+  op(a, "57 52 48 89 f7")
+  call(a, rt.alloc)
+  op(a, "59 5e 48 89 c7 50 56 f3 a4 5f")
+  call(a, rt.free)
+  op(a, "58 c3")
+}
+
+// "allocs: N", "frees: N" and "live: N" on stderr
+fn report_heap(a: mut Asm, rt: view Runtime) {
+  let names = ["allocs: ", "frees: ", "live: "]
+  for k in 0..3 {
+    let name = names.at(k)
+    write_text(a, 2, name)
+    // mov rax, [address]
+    op(a, "48 8b 04 25")
+    if k == 1 { imm32(a, FREES) } else { imm32(a, ALLOCATIONS) }
+    if k == 2 {
+      op(a, "48 2b 04 25")
+      imm32(a, FREES)
+    }
+    call(a, rt.error_int)
+    write_text(a, 2, "\n")
+  }
+}
+
+fn emit_runtime(a: mut Asm, rt: view Runtime) {
+  // print_int: the value in rax
+  bind(a, rt.print_int)
+  decimal(a, 1, true)
+
+  // the value in rax to stderr, without a newline
+  bind(a, rt.error_int)
+  decimal(a, 2, false)
 
   // print_bool: the value in rax
   bind(a, rt.print_bool)
@@ -225,73 +563,273 @@ fn emit_runtime(a: mut Asm, rt: view Runtime) {
 
   // print_text: rax points to [length][bytes]
   bind(a, rt.print_text)
-  op(a, "48 8b 10 48 8d 70 08")
+  op(a, "50")
+  lock(a, PRINT_LOCK)
+  op(a, "58 48 8b 10 48 8d 70 08")
   write_to(a, 1)
   write_text(a, 1, "\n")
+  unlock(a, PRINT_LOCK)
   op(a, "c3")
 
   // print_bytes: rsi, rdx
   bind(a, rt.print_bytes)
+  lock(a, PRINT_LOCK)
   write_to(a, 1)
   write_text(a, 1, "\n")
+  unlock(a, PRINT_LOCK)
   op(a, "c3")
 
   // panic_bytes: message in rsi, rdx; the location line in r12, r13
   bind(a, rt.panic_bytes)
+  panic_enter(a, rt)
   op(a, "56 52")
   write_text(a, 2, "panic: ")
   op(a, "5a 5e")
   write_to(a, 2)
   write_text(a, 2, "\n")
+  jmp(a, rt.panic_exit)
+
+  // after the message: a recoverable thread unwinds, anything else ends the program
+  bind(a, rt.panic_exit)
+  if rt.workers {
+    load_tls(a, RAX, 0)
+    op(a, "48 2d")
+    imm32(a, TLS)
+    op(a, "48 83 78 28 01")
+    jcc(a, 4, rt.recover)
+  }
+  // the position is only reported when the program ends
   op(a, "4c 89 e6 4c 89 ea")
   write_to(a, 2)
   exit_with(a, 101)
 
-  // alloc: rdi bytes -> rax. Bump allocation in chunks of at least 1 MiB; [DATA] next free, [DATA+8] end
-  bind(a, rt.alloc)
-  let out_of_memory = label(a)
-  let grow = label(a)
-  let retry = label(a)
-  constant(a, RCX, 70368744177664)
-  op(a, "48 39 cf")
-  jcc(a, 7, out_of_memory)
-  op(a, "48 83 c7 0f 48 83 e7 f0")
-  bind(a, retry)
-  constant(a, RDX, DATA)
-  op(a, "48 8b 02 48 89 c1 48 01 f9 48 3b 4a 08")
-  jcc(a, 7, grow)
-  op(a, "48 89 0a c3")
-  bind(a, grow)
-  op(a, "57 48 89 fe 48 81 fe 00 00 10 00")
-  let large = label(a)
-  jcc(a, 3, large)
-  op(a, "be 00 00 10 00")
-  bind(a, large)
-  // mmap(0, rsi, read | write, private | anonymous, -1, 0)
-  op(a, "56 31 ff ba 03 00 00 00 41 ba 22 00 00 00 49 c7 c0 ff ff ff ff 45 31 c9 b8 09 00 00 00 0f 05 5e 48 85 c0")
-  jcc(a, 8, out_of_memory)
-  constant(a, RDX, DATA)
-  op(a, "48 89 02 48 01 f0 48 89 42 08 5f")
-  jmp(a, retry)
-  bind(a, out_of_memory)
-  write_text(a, 2, "panic: out of memory\n")
+  bind(a, rt.double_panic)
+  write_text(a, 2, "panic: second panic during worker cleanup\n")
   exit_with(a, 101)
 
-  // realloc: rdi old, rsi bytes, rdx used -> rax
-  bind(a, rt.realloc)
-  op(a, "57 52 48 89 f7")
-  call(a, rt.alloc)
-  op(a, "59 5e 48 85 f6")
-  let done = label(a)
-  jcc(a, 4, done)
-  op(a, "48 89 c7 50 f3 a4 58")
-  bind(a, done)
-  op(a, "c3")
+  emit_heap(a, rt)
+}
+
+// ---------- threads ----------
+
+// call the code in rax with the one argument in rdi
+fn call_with_rdi(a: mut Asm) {
+  op(a, "57 ff d0 48 83 c4 08")
+}
+
+// the control block of the current thread in r12
+fn control_block(a: mut Asm) {
+  load_tls(a, RAX, 0)
+  op(a, "48 2d")
+  imm32(a, TLS)
+  op(a, "49 89 c4")
+}
+
+fn emit_threads(a: mut Asm, rt: view Runtime) {
+  let failure = label(a)
+  let parent = label(a)
+  let finish = label(a)
+  let leave = label(a)
+
+  // start(rdi code, rsi environment, rdx recoverable) -> control block
+  bind(a, rt.thread_start)
+  op(a, "57 56 52 be")
+  imm32(a, MAPPING)
+  map_pages(a)
+  op(a, "5a 5e 5f 48 85 c0")
+  jcc(a, 8, failure)
+  op(a, "48 89 c3 48 89 7b 08 48 89 73 10 48 89 53 28")
+  // mprotect(rbx + 4096, 4096, none)
+  op(a, "48 8d bb 00 10 00 00 be 00 10 00 00 31 d2 b8 0a 00 00 00 0f 05 48 85 c0")
+  jcc(a, 8, failure)
+  // clone(flags, stack top, parent tid, child tid, tls)
+  op(a, "bf 00 0f 3d 00 48 8d b3")
+  imm32(a, MAPPING)
+  op(a, "48 89 da 49 89 da 4c 8d 43 20 4d 89 00 b8 38 00 00 00 0f 05 48 85 c0")
+  jcc(a, 8, failure)
+  jcc(a, 5, parent)
+  // the child: run the closure with its environment
+  op(a, "31 ed")
+  control_block(a)
+  op(a, "49 8b 44 24 08 49 8b 7c 24 10")
+  call_with_rdi(a)
+  op(a, "49 89 c5")
+  control_block(a)
+  op(a, "4d 89 6c 24 18")
+  jmp(a, finish)
+
+  // a panic of a recoverable thread: run the pending cleanups before dropping their frames
+  bind(a, rt.recover)
+  // r12 = rax; the second panic during cleanup must not recover
+  op(a, "49 89 c4 49 c7 44 24 28 00 00 00 00 b8 01 00 00 00")
+  store_tls(a, RAX, 16)
+  op(a, "48 83 e4 f0")
+  let cleanup = label(a)
+  let cleaned = label(a)
+  bind(a, cleanup)
+  load_tls(a, RCX, 24)
+  op(a, "48 85 c9")
+  jcc(a, 4, cleaned)
+  op(a, "48 8b 41 08")
+  store_tls(a, RAX, 24)
+  op(a, "48 83 39 00")
+  jcc(a, 4, cleanup)
+  op(a, "48 c7 01 00 00 00 00 48 8b 79 10 48 8b 41 18")
+  call_with_rdi(a)
+  jmp(a, cleanup)
+  bind(a, cleaned)
+  control_block(a)
+  op(a, "49 8d a4 24")
+  imm32(a, MAPPING)
+  op(a, "31 ed")
+
+  // drop the environment (its first word is the drop function, which takes it and a null worklist)
+  bind(a, finish)
+  control_block(a)
+  op(a, "49 c7 44 24 28 00 00 00 00 49 8b 7c 24 10 48 85 ff")
+  jcc(a, 4, leave)
+  op(a, "48 8b 07 6a 00 57 ff d0 48 83 c4 10")
+  bind(a, leave)
+  // exit this thread; the kernel clears its id and wakes the joiner
+  op(a, "31 ff b8 3c 00 00 00 0f 05")
+
+  bind(a, parent)
+  op(a, "48 89 d8 c3")
+
+  bind(a, failure)
+  write_text(a, 2, "panic: could not start thread\n")
+  no_position(a)
+  jmp(a, rt.panic_exit)
+
+  // join(rdi control block) -> result
+  bind(a, rt.thread_join)
+  let check = label(a)
+  let complete = label(a)
+  op(a, "48 89 fb")
+  bind(a, check)
+  op(a, "8b 13 85 d2")
+  jcc(a, 4, complete)
+  futex(a, 0)
+  jmp(a, check)
+  bind(a, complete)
+  op(a, "4c 8b 43 18 be")
+  imm32(a, MAPPING)
+  op(a, "b8 0b 00 00 00 0f 05 4c 89 c0 c3")
+}
+
+// `d = thread.NAME [args]`
+fn thread_operation(a: mut Asm, rt: view Runtime, name: view String, args: view List<Int>) {
+  if args.len() > 0 { get(a, RDI, args.at(0)) }
+  if name == "CleanupPush" {
+    // a record {armed, next, argument, function} on the stack of the thread
+    get(a, RSI, args.at(1))
+    get(a, RDX, args.at(2))
+    load_tls(a, RAX, 24)
+    op(a, "48 89 47 08 48 89 77 10 48 89 57 18")
+    store_tls(a, RDI, 24)
+  } else if name == "CleanupPop" {
+    op(a, "48 8b 47 08")
+    store_tls(a, RAX, 24)
+  } else if name == "DropEnter" {
+    load_tls(a, RAX, 8)
+    op(a, "b9 02 00 00 00")
+    store_tls(a, RCX, 8)
+  } else if name == "DropLeave" {
+    store_tls(a, RDI, 8)
+  } else if name == "Unlock" {
+    // a lock released while unwinding is left poisoned (3) and wakes everyone
+    let normal = label(a)
+    let exchange = label(a)
+    let done = label(a)
+    load_tls(a, RAX, 16)
+    op(a, "48 85 c0")
+    jcc(a, 4, normal)
+    op(a, "b8 03 00 00 00 ba ff ff ff 7f")
+    jmp(a, exchange)
+    bind(a, normal)
+    op(a, "ba 01 00 00 00")
+    bind(a, exchange)
+    op(a, "48 87 07 48 83 f8 02")
+    jcc(a, 5, done)
+    futex(a, 129)
+    bind(a, done)
+  } else if name == "Start" || name == "StartRecover" {
+    get(a, RSI, args.at(1))
+    if name == "Start" { constant(a, RDX, 0) } else { constant(a, RDX, 1) }
+    call(a, rt.thread_start)
+  } else if name == "Wait" {
+    call(a, rt.thread_join)
+  } else if name == "Park" || name == "Wake" {
+    get(a, RDX, args.at(1))
+    if name == "Park" { futex(a, 128) } else { futex(a, 129) }
+  } else {
+    fail(a, "thread.{name}")
+  }
+}
+
+// ---------- extern calls ----------
+
+// System V: six integer and eight float registers, the rest on a stack aligned to 16; al holds the number of float
+// registers for variadic functions. rbx keeps the stack pointer across the call.
+fn extern_call(a: mut Asm, id: Int, args: view List<Int>, floats: view String) {
+  if floats.len() != args.len() {
+    fail(a, "an extern call without the class of each argument")
+    return
+  }
+  let registers = [7, 6, 2, 1, 8, 9]
+  var integers = 0
+  var vectors = 0
+  var stacked = List<Int>.new()
+  var in_register = List<Int>.new()
+  for k in 0..args.len() {
+    if floats.byte(k) == 49 {
+      if vectors < 8 { in_register.push(vectors) } else {
+        in_register.push(-1)
+        stacked.push(args.at(k))
+      }
+      vectors = vectors + 1
+    } else {
+      if integers < 6 { in_register.push(registers.at(integers)) } else {
+        in_register.push(-1)
+        stacked.push(args.at(k))
+      }
+      integers = integers + 1
+    }
+  }
+  op(a, "48 89 e3 48 83 e4 f0")
+  if stacked.len() > 0 {
+    op(a, "48 81 ec")
+    imm32(a, (stacked.len() + 1) / 2 * 16)
+  }
+  for k in 0..stacked.len() {
+    get(a, RAX, stacked.at(k))
+    op(a, "48 89 84 24")
+    imm32(a, 8 * k)
+  }
+  for k in 0..args.len() {
+    let register = in_register.at(k)
+    if register < 0 { continue }
+    if floats.byte(k) == 49 {
+      // movq xmmN, [rbp+disp]
+      op(a, "f3 0f 7e")
+      byte(a, 133 + register * 8)
+      imm32(a, -8 * (args.at(k) + 1))
+    } else {
+      get(a, register, args.at(k))
+    }
+  }
+  op(a, "b8")
+  if vectors > 8 { imm32(a, 8) } else { imm32(a, vectors) }
+  // call [address of the import]
+  op(a, "ff 14 25")
+  imm32(a, DATA + GOT + 8 * id)
+  op(a, "48 89 dc")
 }
 
 // ---------- functions ----------
 
-struct Site { label: Int, message: String, location: Int }
+// `range` is set for a failed `Int<lo..hi>` conversion, whose message includes the value left in rax
+struct Site { label: Int, message: String, location: Int, range: Bool }
 
 struct Frame {
   slots: List<Int>,
@@ -311,7 +849,7 @@ fn at_line(p: view ir.Program, f: view Frame, location: Int) -> String {
 // a jump to the out-of-line panic of the current location when `cc` holds
 fn panic_if(a: mut Asm, f: mut Frame, cc: Int, message: view String) {
   let l = label(a)
-  f.sites.push(Site { label: l, message: String.from(message), location: f.location })
+  f.sites.push(Site { label: l, message: String.from(message), location: f.location, range: false })
   jcc(a, cc, l)
 }
 
@@ -433,32 +971,88 @@ fn float_operation(a: mut Asm, f: mut Frame, name: view String) -> Bool {
   return true
 }
 
-// `Chk(U8, 5)`: rax must be inside the range; `Ext(I8)`: extend the low bits of rax
-fn range_operation(a: mut Asm, f: mut Frame, name: view String) {
-  if name == "Ext(I8)" { op(a, "48 0f be c0") } else if name == "Ext(U8)" { op(a, "0f b6 c0") } else if name == "Ext(I16)" { op(a, "48 0f bf c0") } else if name == "Ext(U16)" { op(a, "0f b7 c0") } else if name == "Ext(I32)" { op(a, "48 63 c0") } else if name == "Ext(U32)" { op(a, "89 c0") } else if name.starts_with("Chk(") && !name.starts_with("Chk(Iv(") {
-    let messages = ["integer overflow in addition", "integer overflow in subtraction", "integer overflow in multiplication", "integer overflow in division", "integer overflow in negation", "integer conversion out of range", "float is NaN or out of range for the integer type",]
-    let code = name.byte(name.len() - 2) - 48
-    if code < 0 || code >= messages.len() {
-      fail(a, "operation {name}")
-      return
-    }
-    var low = 0
-    var high = 0
-    if name.starts_with("Chk(I8,") { low = -128; high = 127 } else if name.starts_with("Chk(U8,") { high = 255 } else if name.starts_with("Chk(I16,") { low = -32768; high = 32767 } else if name.starts_with("Chk(U16,") { high = 65535 } else if name.starts_with("Chk(I32,") { low = -2147483648; high = 2147483647 } else if name.starts_with("Chk(U32,") { high = 4294967295 } else {
-      op(a, "48 85 c0")
-      panic_if(a, f, 8, messages.at(code))
-      return
-    }
-    // low <= rax <= high is (rax - low) <= (high - low) as unsigned
-    op(a, "48 89 c1")
-    constant(a, RDX, low)
-    op(a, "48 29 d1")
-    constant(a, RDX, high - low)
-    op(a, "48 39 d1")
-    panic_if(a, f, 7, messages.at(code))
-  } else if !float_operation(a, f, name) {
-    fail(a, "operation {name}")
+// the integer that starts at `from` in an operation name
+fn integer_at(name: view String, from: Int) -> Int {
+  var i = from
+  var negative = false
+  if i < name.len() && name.byte(i) == 45 {
+    negative = true
+    i = i + 1
   }
+  var value = 0
+  while i < name.len() && name.byte(i) >= 48 && name.byte(i) <= 57 {
+    value = value * 10 - (name.byte(i) - 48)
+    i = i + 1
+  }
+  if negative { return value }
+  return -value
+}
+
+// `Ext(I8)` and the others: extend the low bits of rax; false for another operation
+fn extend(a: mut Asm, name: view String) -> Bool {
+  if name == "Ext(I8)" { op(a, "48 0f be c0") } else if name == "Ext(U8)" { op(a, "0f b6 c0") } else if name == "Ext(I16)" { op(a, "48 0f bf c0") } else if name == "Ext(U16)" { op(a, "0f b7 c0") } else if name == "Ext(I32)" { op(a, "48 63 c0") } else if name == "Ext(U32)" { op(a, "89 c0") } else { return false }
+  return true
+}
+
+// `Chk(RANGE, CODE)`: rax must be inside the range, else the panic CODE names
+fn check_range(a: mut Asm, f: mut Frame, name: view String) {
+  let messages = ["integer overflow in addition", "integer overflow in subtraction", "integer overflow in multiplication", "integer overflow in division", "integer overflow in negation", "integer conversion out of range", "float is NaN or out of range for the integer type",]
+  let code = name.byte(name.len() - 2) - 48
+  if code < 0 || code >= messages.len() {
+    fail(a, "operation {name}")
+    return
+  }
+  if name.starts_with("Chk(NonNeg,") {
+    op(a, "48 85 c0")
+    panic_if(a, f, 8, messages.at(code))
+    return
+  }
+  var low = 0
+  var high = 0
+  let declared = name.starts_with("Chk(Iv(")
+  if declared {
+    var comma = 7
+    while comma < name.len() - 1 && name.byte(comma) != 44 { comma = comma + 1 }
+    low = integer_at(name, 7)
+    high = integer_at(name, comma + 2)
+  } else if name.starts_with("Chk(I8,") {
+    low = -128
+    high = 127
+  } else if name.starts_with("Chk(U8,") {
+    high = 255
+  } else if name.starts_with("Chk(I16,") {
+    low = -32768
+    high = 32767
+  } else if name.starts_with("Chk(U16,") {
+    high = 65535
+  } else if name.starts_with("Chk(I32,") {
+    low = -2147483648
+    high = 2147483647
+  } else if name.starts_with("Chk(U32,") {
+    high = 4294967295
+  } else {
+    fail(a, "operation {name}")
+    return
+  }
+  // low <= rax <= high is (rax - low) <= (high - low) as unsigned
+  op(a, "48 89 c1")
+  constant(a, RDX, low)
+  op(a, "48 29 d1")
+  constant(a, RDX, high.wrapping_sub(low))
+  op(a, "48 39 d1")
+  if declared && code == 5 {
+    // the message names the value and the interval
+    let l = label(a)
+    f.sites.push(Site { label: l, message: " not in {low}..{high}", location: f.location, range: true })
+    jcc(a, 7, l)
+  } else {
+    panic_if(a, f, 7, messages.at(code))
+  }
+}
+
+fn range_operation(a: mut Asm, f: mut Frame, name: view String) {
+  if extend(a, name) || float_operation(a, f, name) { return }
+  if name.starts_with("Chk(") { check_range(a, f, name) } else { fail(a, "operation {name}") }
 }
 
 // lea rax, [rax + rcx * scale]
@@ -538,6 +1132,10 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       put(a, i.d, RAX)
     }
     Call => {
+      if !f.lib && p.functions.at(i.n).lib {
+        let where = at_line(p, f, f.location)
+        if where.len() > 0 { remember_caller(a, rt.workers, where) }
+      }
       push_arguments(a, i.args)
       call(a, rt.funcs.at(i.n))
       drop_arguments(a, i.args.len())
@@ -652,8 +1250,15 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       call(a, rt.realloc)
       put(a, i.d, RAX)
     }
-    Free => {}
-    ListFree => {}
+    Free => {
+      get(a, RDI, i.a)
+      call(a, rt.free)
+    }
+    ListFree => {
+      get(a, RAX, i.a)
+      op(a, "48 8b 38")
+      call(a, rt.free)
+    }
     Check => {
       get(a, RAX, i.a)
       get(a, RCX, i.b)
@@ -672,9 +1277,7 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
     }
     Panic => {
       let where = at_line(p, f, f.location)
-      let line = text_blob(a, where)
-      address_of(a, 12, line)
-      constant(a, 13, where.len())
+      if f.lib { position_of_caller(a, rt.workers) } else { position(a, where) }
       get(a, RSI, i.a)
       get(a, RDX, i.b)
       jmp(a, rt.panic_bytes)
@@ -710,7 +1313,7 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       put(a, i.d, RAX)
     }
     Global => {
-      constant(a, RAX, DATA + 64 + 8 * i.n)
+      constant(a, RAX, GLOBALS + 8 * i.n)
       put(a, i.d, RAX)
     }
     Select => {
@@ -722,8 +1325,16 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
     }
     ListPush => { fail(a, "list_push") }
     ListGet => { fail(a, "list_get") }
-    Thread => { fail(a, "threads") }
-    CallExtern => { fail(a, "extern calls") }
+    Thread => {
+      thread_operation(a, rt, i.name, i.args)
+      put(a, i.d, RAX)
+    }
+    CallExtern => {
+      extern_call(a, i.n, i.args, i.name)
+      // a float result comes in xmm0
+      if i.c == 1 { op(a, "66 48 0f 7e c0") }
+      if i.d >= 0 { put(a, i.d, RAX) }
+    }
   }
 }
 
@@ -775,9 +1386,38 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
     bind(a, f.sites.at(k).label)
     let where = at_line(p, f, f.sites.at(k).location)
     let message = f.sites.at(k).message.clone()
-    write_text(a, 2, "panic: {message}\n{where}")
-    exit_with(a, 101)
+    panic_enter(a, rt)
+    if f.sites.at(k).range {
+      op(a, "50")
+      write_text(a, 2, "panic: integer conversion out of range: ")
+      op(a, "58")
+      call(a, rt.error_int)
+      write_text(a, 2, "{message}\n")
+    } else {
+      write_text(a, 2, "panic: {message}\n")
+    }
+    if f.lib { position_of_caller(a, rt.workers) } else { position(a, where) }
+    jmp(a, rt.panic_exit)
   }
+}
+
+// whether some thread operation other than a futex wait or wake can run
+fn has_threads(p: view ir.Program, used: view List<Bool>) -> Bool {
+  for index in 0..p.functions.len() {
+    if !used.at(index) { continue }
+    for b in 0..p.functions.at(index).blocks.len() {
+      for k in 0..p.functions.at(index).blocks.at(b).insts.len() {
+        match p.functions.at(index).blocks.at(b).insts.at(k).kind {
+          Thread => {
+            let name = p.functions.at(index).blocks.at(b).insts.at(k).name.clone()
+            if name != "Park" && name != "Wake" { return true }
+          }
+          _ => {}
+        }
+      }
+    }
+  }
+  return false
 }
 
 // the functions `main` can reach: unused library functions may use unsupported instructions
@@ -809,15 +1449,25 @@ fn reachable(p: view ir.Program) -> List<Bool> {
 }
 
 // the code and data of the program; `entry` receives the position of the first instruction
-fn generate(a: mut Asm, p: view ir.Program) -> Int {
+fn generate(a: mut Asm, p: view ir.Program, debug: Bool) -> Int {
+  let used = reachable(p)
   var rt = Runtime {
     print_int: label(a),
+    error_int: label(a),
     print_bool: label(a),
     print_text: label(a),
     print_bytes: label(a),
     alloc: label(a),
+    free: label(a),
     realloc: label(a),
+    debug: debug,
     panic_bytes: label(a),
+    panic_exit: label(a),
+    double_panic: label(a),
+    thread_start: label(a),
+    thread_join: label(a),
+    recover: label(a),
+    workers: has_threads(p, used),
     funcs: List<Int>.new(),
     vtables: List<Int>.new(),
     texts: List<Int>.new(),
@@ -838,13 +1488,23 @@ fn generate(a: mut Asm, p: view ir.Program) -> Int {
 
   // _start: global cell 0 is the initial stack (argc, argv, environment), then main and exit(0)
   let entry = a.code.len()
-  constant(a, RAX, DATA + 64)
+  constant(a, RAX, GLOBALS)
   op(a, "48 89 20")
+  if rt.workers {
+    // arch_prctl(ARCH_SET_FS, main thread block), whose first word points to itself
+    constant(a, RSI, MAIN_TLS)
+    op(a, "48 89 36 bf 02 10 00 00 b8 9e 00 00 00 0f 05")
+  }
+  let handler = label(a)
+  let restorer = label(a)
+  guard_stack(a, handler, restorer)
   call(a, rt.funcs.at(p.main))
+  if rt.debug { report_heap(a, rt) }
   exit_with(a, 0)
   emit_runtime(a, rt)
+  emit_threads(a, rt)
+  stack_handler(a, handler, restorer)
 
-  let used = reachable(p)
   for i in 0..p.functions.len() {
     if used.at(i) { function(a, p, rt, i) }
   }
@@ -882,40 +1542,116 @@ fn finish(a: mut Asm, p: view ir.Program, vtables: view List<Int>, funcs: view L
   }
 }
 
-// a static executable: one read-execute segment with the whole file and one zeroed read-write segment
-fn image(code: view List<UInt8>, entry: Int) -> List<UInt8> {
+// the ELF header of an x86-64 executable; `entry` is its offset in the file
+fn elf_header(entry: Int, headers: Int) -> List<UInt8> {
   var out = List<UInt8>.new()
   for b in [127, 69, 76, 70, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0] { out.push(b.to_uint8()) }
   le(out, 2, 2)
   le(out, 62, 2)
   le(out, 1, 4)
-  le(out, BASE + HEADERS + entry, 8)
+  le(out, BASE + entry, 8)
   le(out, 64, 8)
   le(out, 0, 8)
   le(out, 0, 4)
   le(out, 64, 2)
   le(out, 56, 2)
-  le(out, 2, 2)
+  le(out, headers, 2)
   le(out, 0, 6)
-  // PT_LOAD r-x
-  le(out, 1, 4)
-  le(out, 5, 4)
-  le(out, 0, 8)
-  le(out, BASE, 8)
-  le(out, BASE, 8)
-  le(out, HEADERS + code.len(), 8)
-  le(out, HEADERS + code.len(), 8)
-  le(out, 4096, 8)
-  // PT_LOAD rw-
-  le(out, 1, 4)
-  le(out, 6, 4)
-  le(out, 0, 8)
-  le(out, DATA, 8)
-  le(out, DATA, 8)
-  le(out, 0, 8)
-  le(out, 65536, 8)
-  le(out, 4096, 8)
+  return out
+}
+
+// a static executable: one read-execute segment with the whole file and one zeroed read-write segment
+fn image(code: view List<UInt8>, entry: Int) -> List<UInt8> {
+  var out = elf_header(HEADERS + entry, 2)
+  program_header(out, 1, 5, 0, BASE, HEADERS + code.len(), HEADERS + code.len(), 4096)
+  program_header(out, 1, 6, 0, DATA, 0, 65536, 4096)
   for i in 0..code.len() { out.push(code.at(i)) }
+  return out
+}
+
+fn program_header(out: mut List<UInt8>, kind: Int, flags: Int, offset: Int, address: Int, size: Int, memory: Int, align: Int) {
+  le(out, kind, 4)
+  le(out, flags, 4)
+  le(out, offset, 8)
+  le(out, address, 8)
+  le(out, address, 8)
+  le(out, size, 8)
+  le(out, memory, 8)
+  le(out, align, 8)
+}
+
+fn add_name(table: mut List<UInt8>, name: view String) -> Int {
+  let at = table.len()
+  for i in 0..name.len() { table.push(name.byte(i).to_uint8()) }
+  table.push(0.to_uint8())
+  return at
+}
+
+// An executable the system loader binds to libc and the `link` libraries before it starts: the writable segment
+// holds, from GOT on, the import addresses, the dynamic table, the symbols, their names and the relocations
+fn dynamic_image(p: view ir.Program, code: view List<UInt8>, entry: Int) -> List<UInt8> {
+  var names = List<UInt8>.new()
+  names.push(0.to_uint8())
+  var libraries = List<String>.new()
+  libraries.push(String.from("libc.so.6"))
+  for i in 0..p.links.len() {
+    var known = false
+    for k in 0..libraries.len() {
+      if libraries.at(k) == p.links.at(i) { known = true }
+    }
+    if !known { libraries.push(p.links.at(i).clone()) }
+  }
+  var needed = List<Int>.new()
+  for i in 0..libraries.len() { needed.push(add_name(names, libraries.at(i))) }
+  let imports = p.externs.len()
+  var symbols = List<UInt8>.new()
+  le(symbols, 0, 24)
+  var relocations = List<UInt8>.new()
+  for i in 0..imports {
+    le(symbols, add_name(names, p.externs.at(i)), 4)
+    // a global function, undefined here
+    le(symbols, 18, 1)
+    le(symbols, 0, 19)
+    // R_X86_64_GLOB_DAT of symbol i + 1
+    le(relocations, DATA + GOT + 8 * i, 8)
+    le(relocations, (i + 1) * 4294967296 + 6, 8)
+    le(relocations, 0, 8)
+  }
+  let table_at = GOT + 8 * imports
+  let table_size = (needed.len() + 8) * 16
+  let symbols_at = table_at + table_size
+  let names_at = symbols_at + symbols.len()
+  let relocations_at = names_at + names.len()
+  let writable = relocations_at + relocations.len()
+  let loader = String.from("/lib64/ld-linux-x86-64.so.2")
+  let loader_at = DYNAMIC_HEADERS + code.len()
+  let writable_offset = (loader_at + loader.len() + 1 + 4095) / 4096 * 4096
+
+  var out = elf_header(DYNAMIC_HEADERS + entry, 5)
+  program_header(out, 3, 4, loader_at, BASE + loader_at, loader.len() + 1, loader.len() + 1, 1)
+  program_header(out, 1, 5, 0, BASE, writable_offset, writable_offset, 4096)
+  var memory = writable
+  if memory < 65536 { memory = 65536 }
+  program_header(out, 1, 6, writable_offset, DATA, writable, memory, 4096)
+  program_header(out, 2, 6, writable_offset + table_at, DATA + table_at, table_size, table_size, 8)
+  // PT_GNU_STACK: the stack is not executable
+  program_header(out, 1685382481, 6, 0, 0, 0, 0, 16)
+  while out.len() < DYNAMIC_HEADERS { out.push(0.to_uint8()) }
+  for i in 0..code.len() { out.push(code.at(i)) }
+  for i in 0..loader.len() { out.push(loader.byte(i).to_uint8()) }
+  while out.len() < writable_offset + table_at { out.push(0.to_uint8()) }
+  for i in 0..needed.len() {
+    le(out, 1, 8)
+    le(out, needed.at(i), 8)
+  }
+  // string table, symbol table, their sizes, relocations, then the end mark
+  for pair in [[5, DATA + names_at], [6, DATA + symbols_at], [10, names.len()], [11, 24], [7, DATA + relocations_at], [8, relocations.len()], [9, 24], [0, 0]] {
+    le(out, pair[0], 8)
+    le(out, pair[1], 8)
+  }
+  for i in 0..symbols.len() { out.push(symbols.at(i)) }
+  for i in 0..names.len() { out.push(names.at(i)) }
+  for i in 0..relocations.len() { out.push(relocations.at(i)) }
   return out
 }
 
@@ -926,8 +1662,9 @@ fn die(message: view String, code: Int) {
 
 fn main() {
   let args = env.args()
-  if args.len() != 4 || args.at(2) != "-o" {
-    die("usage: x64 FILE.ir -o BIN", 2)
+  let debug = args.len() == 5 && args.at(4) == "--debug-alloc"
+  if !(args.len() == 4 || debug) || args.at(2) != "-o" {
+    die("usage: x64 FILE.ir -o BIN [--debug-alloc]", 2)
   }
   var program = ir.empty()
   match fs.read_to_string(args.at(1)) {
@@ -945,10 +1682,11 @@ fn main() {
     blobs: List<Blob>.new(),
     unsupported: String.new(),
   }
-  let entry = generate(a, program)
+  let entry = generate(a, program, debug)
   if a.unsupported.len() > 0 { die("unsupported: {a.unsupported}", 3) }
-  if a.code.len() >= DATA - BASE - HEADERS { die("unsupported: code larger than 2 MiB", 3) }
-  let out = image(a.code, entry)
+  if a.code.len() >= DATA - BASE - 4096 { die("unsupported: code larger than 2 MiB", 3) }
+  var out = List<UInt8>.new()
+  if program.externs.len() == 0 { out = image(a.code, entry) } else { out = dynamic_image(program, a.code, entry) }
   match fs.write_bytes(args.at(3), out) {
     Err(e) => { die(e.message, 2) }
     Ok(_) => {}
