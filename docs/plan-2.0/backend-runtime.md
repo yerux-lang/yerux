@@ -148,12 +148,13 @@ Estado:
   anidados, literales, rangos, `|` y guardas (como valor, solo de una palabra); el `Equal` derivado; `if` (también
   como valor), `while`, `for` sobre rangos sin `step`, `break`, `continue`, `return`, operadores, llamadas y `print`.
   De `String`: `new`, `from`, `len`, `push_str`, `push_int`, `eq`, `byte`, `clear` y su destrucción (marcas de
-  destrucción, `move`), con las rutinas de soporte como funciones del IR.
+  destrucción, `move`), con las rutinas de soporte como funciones del IR. De `List`, con elementos que no poseen
+  memoria: `new`, `len`, `push`, `pop`, `at`, `get`, `set`, `swap`, `clear` y `for x in lista`.
   `tests/lower_ir.sh` exige el mismo volcado, byte a byte, que `yerux ir --full --no-opt` sin sus líneas `ranges:`.
-  Medido en 170 programas de `tests/` sin `List`, floats ni `import`: 57 idénticos, 0 distintos y 113 fuera del
-  subconjunto (structs y funciones genéricos, `trait`, `impl`, alias, otros anchos numéricos, `step`, `unsafe`,
-  `comptime`). Tampoco cubre nombres dentro de `|`, patrones de tuplas, el operador `?`, temporales con memoria usados
-  en el sitio ni enums que posean memoria.
+  Medido en 310 programas de `tests/` sin floats ni `import`: 68 idénticos, 0 distintos y 242 fuera del subconjunto
+  (structs y funciones genéricos, `trait`, `impl`, alias, otros anchos numéricos, `defer`, `step`, `unsafe`,
+  `comptime`). Tampoco cubre listas de elementos que posean memoria, enums que posean memoria, temporales con memoria
+  usados en el sitio, nombres dentro de `|`, patrones de tuplas ni el operador `?`.
 - **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
   clase de cada argumento), `link`, `main`, ubicaciones, rangos declarados y la marca de biblioteca;
   `selfhost/ir.yx` lo lee entero. No incluye la información de depuración (B9).
