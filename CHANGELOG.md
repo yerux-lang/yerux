@@ -5,6 +5,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 ## Unreleased
 
 - `selfhost/lower.yx` lowers `derive Clone` of non-generic structs and enums.
+- `selfhost/lower.yx` lowers the interpolation of `Float`, and with it `std.cli` and `std.json` programs.
 - `selfhost/lower.yx` lowers `[v; n]`, element assignment, slices of arrays and scalar fields of owning
   temporaries; `std.http.server` programs give the same IR as Rust. A field of an owning temporary no longer skips the
   release silently.

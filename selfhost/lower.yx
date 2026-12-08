@@ -4233,8 +4233,9 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     if owns(l, ty) { unsupported("a value that owns memory and is thrown away") }
     let v = expression(l, tree, inner)
     // `list.pop()` alone is `let _ = list.pop()`
+    // (the prelude is not rewritten that way)
     let popped = tree.at(inner).tag == "Method" && ast.name_at(tree, inner, 1) == "pop"
-    if popped && is_scalar(ty) {
+    if popped && is_scalar(ty) && !l.in_library {
       let unused = register(l)
       copy(l, unused, v)
     }
