@@ -152,11 +152,12 @@ Estado:
 - **Decisión pendiente (usuario): retornos de llamada desde C.** El lenguaje no los tiene (el comprobador rechaza
   `fn` en un `extern`; diseño en `docs/FFI.md`, hito F3). Añadirlos cambia el lenguaje, el comprobador y el backend C,
   así que no se hace sin esa decisión. `x64.yx` ya usa la convención System V entre funciones Yerux.
-- **B6 empezado:** `selfhost/x64alloc.yx`, exploración lineal con registros enteros y XMM (guardados alrededor de las
-  llamadas cuando compensa), constantes sin registro, comparación fundida con el salto y división por constantes sin
-  `idiv`. En `bench/src` (22 programas) la media geométrica es 1,7 veces el backend de Rust; 3 cumplen el objetivo
-  de 1,15. Peores: `concurrency_alloc_pool` (8 veces; falta caché de bloques por hilo), `nbody`, `matmul`,
-  `structs` y `spectral_norm` (más de 2).
+- **B6 cerca del objetivo:** `selfhost/x64alloc.yx` asigna registros enteros y XMM por exploración lineal (tras dar
+  nombre propio a los temporales que las copias de bucles reutilizan); `x64.yx` opera sobre esos registros, divide
+  por constantes sin `idiv`, copia bloques cortos sin `rep movs` y cachea un bloque libre por tamaño en cada hilo.
+  En `bench/src` (22 programas) la media geométrica es 1,20 veces el backend de Rust (era 1,7); 8 cumplen 1,15 y
+  ninguno pasa de 1,5. Los de coma flotante: `mandelbrot` 1,0, `nbody` 1,06, `spectral_norm` 1,2. Quedan
+  `strbuild`, `structs`, `alloc`, `json`, `textops` y `matmul` entre 1,39 y 1,49.
 - **B5 bloqueado:** el punto fijo nativo necesita el lowering en Yerux (B1), que depende del front.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
   grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. La pasada completa de `native_matrix.sh` incluye los
