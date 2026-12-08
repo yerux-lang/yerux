@@ -28,7 +28,16 @@ struct ProjectPackage {
   dependencies: List<String>,
 }
 
-derive Clone for ProjectPackage
+// no `derive` here: the bootstrap parser drops it, so the selfhost sources cannot use it
+fn copy_packages(packages: view List<ProjectPackage>) -> List<ProjectPackage> {
+  var copy = List<ProjectPackage>.new()
+  for package in packages {
+    var dependencies = List<String>.new()
+    for name in package.dependencies { dependencies.push(String.from(name)) }
+    copy.push(ProjectPackage { name: String.from(package.name), root: String.from(package.root), dependencies: move dependencies })
+  }
+  return copy
+}
 
 struct ImportFile { source: String, key: String, owner: Int }
 
@@ -1097,7 +1106,7 @@ fn run_tests(cli: view List<String>) -> Int {
       Some(created) => {
         var build = Build {
           runtime: String.from(runtime), stages: String.from(stages), root: path.parent(source),
-          packages: packages.clone(), routes: String.new(), imported: String.new(),
+          packages: copy_packages(packages), routes: String.new(), imported: String.new(),
           work: created.slice(0, created.len() - 1), seen: List<String>.new(),
           keep_c: false, stage: false, debug: false, optimize: optimize,
         }
