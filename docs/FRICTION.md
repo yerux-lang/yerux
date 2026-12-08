@@ -787,7 +787,10 @@ Checker errors now carry notes and help lines, and underline whole expressions (
 set went from 72 to 132 identical programs. Still different: declaration-level errors have no position (types in
 signatures and fields, `impl` blocks, consts, private items), some point at a neighbouring node, the
 lock-wait chain notes and the tuple / closure / type-parameter notes are missing, and the later errors of some
-programs are not reported.
+programs are not reported. For example, `pub const N = 3` is rejected with
+`pub-const-untyped` by selfhost, while Rust explains that the declaration
+needs an explicit type. Reproduced by the negative example in
+[book chapter 13](book/13-modules.md).
 
 ### 297. Open: the self-host rejects calling a function that shares its name with a local variable
 

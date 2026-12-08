@@ -124,6 +124,17 @@ not yet the whole language; the status and the remaining work are in [SELFHOST.m
 `tests/run_all.sh` runs it with the rest of the suite. If a snippet stops compiling, or prints something other
 than its `output` block, the test fails: fix the text or the compiler.
 
+To check the generated CLI reference and the table above, run
+`python3 scripts/gen_cli_doc.py --check`. To run this chapter's examples
+with an already installed selfhost driver and its C backend, use:
+
+```sh
+DOCTEST_BACKEND=selfhost DOCTEST_FILTER=16-tools bash tests/doctests.sh
+```
+
+Set `YERUX` to the path to `yerux-self` if the stages are installed
+outside `target/selfhost`.
+
 That is the end of the book. Where to go next: [GUIDE.md](../GUIDE.md) (tour with more detail on strings, `Map`,
 modules, `Box`, numbers), [SPEC.md](../../SPEC.md), the focused documents listed in the
 [README](../../README.md), and the `examples/` and `tests/` folders.

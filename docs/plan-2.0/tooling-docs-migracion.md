@@ -63,6 +63,20 @@ El manual de CLI y la tabla del libro se generan con Python desde
 `src/cli_commands.tsv`, también leído por la ayuda de Rust. Queda consumir
 esa tabla desde la futura ayuda en Yerux.
 
+## Avance en comprobaciones de documentación
+
+`python3 scripts/gen_cli_doc.py --check` comprueba la referencia CLI y la
+tabla del libro sin compilar. `DOCTEST_BACKEND=selfhost` ejecuta los
+bloques con un driver Yerux instalado y su backend C, sin invocar Cargo
+ni el compilador Rust. El filtro permite verificar un capítulo o bloque
+concreto sin correr todo el libro.
+
+Con el driver instalado, los capítulos 01, 03, 04 y 16 pasaron **13/13**.
+En el capítulo 13 pasaron **4/5**. Ambos compiladores rechazan un `pub const`
+sin anotación de tipo, pero el selfhost emite `pub-const-untyped` y el
+doctest exige el mensaje de Rust con `explicit type`.
+[Diagnósticos pendientes](../FRICTION.md#296-open-self-host-diagnostics-still-differ-from-the-rust-compiler-on-many-error-programs).
+
 ## Brechas y contratos que hay que conservar
 
 - **Frontend para herramientas.** Exponer diagnósticos estructurados con ID de
@@ -90,7 +104,7 @@ esa tabla desde la futura ayuda en Yerux.
 - **Paquetes.** Portar en Yerux lectura y escritura de manifiesto y lock,
   comparación SemVer con prereleases, resolución determinista de grafos,
   inicio y actualización de caché Git, diagnósticos de conflicto e importación
-  transitiva. Mantener `new`, `add`, `lock`, `update`, y los usos de
+  transitiva. Mantener `new`, `add`, `remove`, `lock`, `update` y los usos de
   `--locked` por proyectos y tooling. Un lock 1.x válido debe poder leerse
   sin reescribirlo en modo locked. La resolución con caché y locks fijados debe
   poder verificarse offline. El comando Git queda como requisito explícito
