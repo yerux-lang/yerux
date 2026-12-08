@@ -425,7 +425,13 @@ fn is_function_item(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> B
 
 // a value nobody else holds can be adopted without a copy
 fn fresh(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
-  if tree.at(node).tag == "StructLit" || is_variant(l, tree, node) || is_static(l, tree, node) { return true }
+  if is_static(l, tree, node) {
+    for argument in call_nodes(tree, ast.child(tree, node, 2), -1) {
+      if is_temporary_string(l, tree, argument) { return false }
+    }
+    return true
+  }
+  if tree.at(node).tag == "StructLit" || is_variant(l, tree, node) { return true }
   if tree.at(node).tag == "GenericMember" || tree.at(node).tag == "Closure" { return true }
   if is_function_item(l, tree, node) { return true }
   if tree.at(node).tag == "Text" { return expression_type(l, node) == "String" }
@@ -2049,12 +2055,8 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   if count > 0 { argument = ast.child(tree, arguments, 0) }
   if is_static(l, tree, node) {
     if name == "new" && count == 0 { return zero_slot(l, 3) }
-    if name != "from" || count != 1 { unsupported("String.{name}") }
-    let made = zero_slot(l, 3)
-    let before = text_before(l, tree, argument)
-    let text = bytes_of(l, tree, argument, before)
-    append(l, made, text.start, text.length)
-    return made
+    if !(name == "from" && count == 1) && !(name == "concat" && count == 2) { unsupported("String.{name}") }
+    return build_string(l, tree, arguments)
   }
   if count == 1 && method_owner(l, tree, node) == "Char" &&
     tree.at(receiver).tag == "Var" && l.bound.identities.at(receiver) < 0 &&
@@ -2154,6 +2156,45 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   if name == "char_at" || name == "char_size" { return read_character(l, name, whole, x) }
   return string_byte(l, whole, x)
+}
+
+// `String.from(a)` and `String.concat(a, b)`: the temporaries are made first and released right after
+fn build_string(l: mut Lower, tree: view List<ast.AstNode>, arguments: Int) -> Int {
+  let nodes = call_nodes(tree, arguments, -1)
+  let mark = l.owned.len()
+  var temporaries = List<Int>.new()
+  for node in nodes {
+    var home = -1
+    if is_temporary_string(l, tree, node) {
+      home = keep_value(l, tree, node)
+      let flag = track(l, -1, home, "String")
+    }
+    temporaries.push(home)
+  }
+  let made = zero_slot(l, 3)
+  var before = List<Int>.new()
+  for k in 0..nodes.len() {
+    var text = -1
+    if temporaries.at(k) < 0 { text = text_before(l, tree, nodes.at(k)) }
+    before.push(text)
+  }
+  for k in 0..nodes.len() {
+    let home = temporaries.at(k)
+    if home >= 0 {
+      let start = load(l, home, 0)
+      let length = load(l, home, 8)
+      append(l, made, start, length)
+    } else {
+      let text = bytes_of(l, tree, nodes.at(k), before.at(k))
+      append(l, made, text.start, text.length)
+    }
+  }
+  leave(l, mark)
+  return made
+}
+
+fn is_temporary_string(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
+  return tree.at(node).tag != "Text" && expression_type(l, node) == "String" && !is_stored(l, tree, node)
 }
 
 fn string_push_slice(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int, arguments: Int) -> Int {
