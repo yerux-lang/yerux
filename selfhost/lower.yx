@@ -130,6 +130,10 @@ struct Lower {
   recover: Bool,
   // inside a `spawn` body without a value, which answers `ThreadDone` instead
   worker_done: Bool,
+  // the closures run under a lock that answer `ThreadDone`
+  completed: List<Int>,
+  // the receivers that are a Shared standing for the value it holds
+  forwarded: List<Int>,
   choosing: Int,
   // the owned variables of the open scopes, oldest first, and by binding its drop flag (-1 without one)
   owned: List<Owned>,
@@ -351,9 +355,14 @@ fn is_box(l: view Lower, ty: view String) -> Bool {
   return ty.starts_with("Box<") && !ty.starts_with("Box<$dyn<") && shape(l, ty) < 0
 }
 
+// `box.get()`, `shared.get()` and the prelude's `locked.locked_value()` are places behind a pointer
 fn box_place(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
-  return tree.at(node).tag == "Method" && ast.name_at(tree, node, 1) == "get" &&
-    children(tree, ast.child(tree, node, 2)) == 0 && is_box(l, expression_type(l, ast.child(tree, node, 0)))
+  if tree.at(node).tag != "Method" || children(tree, ast.child(tree, node, 2)) != 0 { return false }
+  let name = ast.name_at(tree, node, 1)
+  if name != "get" && name != "locked_value" { return false }
+  let ty = expression_type(l, ast.child(tree, node, 0))
+  if name == "locked_value" { return ty.starts_with("Locked<") }
+  return is_box(l, ty) || ty.starts_with("Shared<")
 }
 
 fn is_slice(ty: view String) -> Bool { return ty.starts_with("Slice<") }
@@ -390,7 +399,7 @@ fn element_bytes(l: view Lower, ty: view String) -> Int {
 // does a value of the type own heap memory?
 fn owns(l: view Lower, ty: view String) -> Bool {
   if ty == "String" || is_list(ty) || is_box(l, ty) || ty.starts_with("fn(") ||
-    ty.starts_with("JoinHandle<") { return true }
+    ty.starts_with("JoinHandle<") || ty.starts_with("Shared<") || ty == "LockGuard" { return true }
   if is_array(ty) {
     let item = copy_array_element(l, ty)
     return false
@@ -635,10 +644,17 @@ fn variable(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
 }
 
 // `list.at(i)`
+// the type a method sees: a Shared standing for its value is that value
+fn receiver_type(l: view Lower, node: Int) -> String {
+  let ty = expression_type(l, node)
+  if l.forwarded.contains(node) { return type_terms.first_argument(ty) }
+  return move ty
+}
+
 fn is_element(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
   if tree.at(node).tag != "Method" || ast.name_at(tree, node, 1) != "at" { return false }
   let receiver = ast.child(tree, node, 0)
-  let ty = expression_type(l, receiver)
+  let ty = receiver_type(l, receiver)
   return is_list(ty) || is_slice(ty)
 }
 
@@ -671,6 +687,13 @@ fn prepare(l: mut Lower, tree: view List<ast.AstNode>, node: Int, out: mut List<
 }
 
 fn place_at(l: mut Lower, tree: view List<ast.AstNode>, node: Int, indexes: view List<Int>, next: mut Int,) -> Place {
+  let found = own_place(l, tree, node, indexes, next)
+  // a Shared lends the value in its cell to the methods it does not have
+  if l.forwarded.contains(node) { return Place { base: load(l, found.base, found.offset), offset: 8 } }
+  return found
+}
+
+fn own_place(l: mut Lower, tree: view List<ast.AstNode>, node: Int, indexes: view List<Int>, next: mut Int,) -> Place {
   if tree.at(node).tag == "Var" && !is_variant(l, tree, node) {
     return Place { base: variable(l, tree, node), offset: 0 }
   }
@@ -683,8 +706,14 @@ fn place_at(l: mut Lower, tree: view List<ast.AstNode>, node: Int, indexes: view
     return Place { base: outer.base, offset: outer.offset + field.offset }
   }
   if box_place(l, tree, node) {
-    let parent = place_at(l, tree, ast.child(tree, node, 0), indexes, next)
-    return Place { base: load(l, parent.base, parent.offset), offset: 0 }
+    let held = ast.child(tree, node, 0)
+    let parent = place_at(l, tree, held, indexes, next)
+    // a lock keeps its value's box after the mutex's; a shared cell keeps the count before the value
+    var from = parent.offset
+    if ast.name_at(tree, node, 1) == "locked_value" { from = from + 8 }
+    var past = 0
+    if expression_type(l, held).starts_with("Shared<") { past = 8 }
+    return Place { base: load(l, parent.base, from), offset: past }
   }
   if tree.at(node).tag == "Slice" { return slice_place(l, tree, node, indexes, next) }
   if is_element(l, tree, node) {
@@ -695,7 +724,7 @@ fn place_at(l: mut Lower, tree: view List<ast.AstNode>, node: Int, indexes: view
     let list = offset_by(l, outer.base, outer.offset)
     let index = indexes.at(next)
     next = next + 1
-    let ty = expression_type(l, receiver)
+    let ty = receiver_type(l, receiver)
     let held = element(ty)
     let at = element_address(l, list, index, held)
     l.site = saved
@@ -709,7 +738,7 @@ fn place_at(l: mut Lower, tree: view List<ast.AstNode>, node: Int, indexes: view
 // Slices borrow the sequence storage through a list-shaped header with its own bounds.
 fn slice_place(l: mut Lower, tree: view List<ast.AstNode>, node: Int, indexes: view List<Int>, next: mut Int) -> Place {
   let receiver = ast.child(tree, node, 0)
-  let ty = expression_type(l, receiver)
+  let ty = receiver_type(l, receiver)
   if !is_list(ty) && !is_slice(ty) { unsupported("a slice of {ty}") }
   var start = -1
   var end = -1
@@ -1285,7 +1314,7 @@ fn can_propagate(tree: view List<ast.AstNode>, node: Int) -> Bool {
 // With workers a later operand may panic, so Rust gives every operand a variable of its own when one that is
 // computed follows one that owns memory, or when something is borrowed from a place after one.
 fn guards(l: view Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, lent: view List<Bool>) -> Bool {
-  if !l.recover || l.in_library { return false }
+  if !l.recover { return false }
   var owned = false
   var needed = false
   var places = false
@@ -1525,9 +1554,15 @@ fn method_owner(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Strin
   }
   let receiver = ast.child(tree, node, 0)
   if tree.at(receiver).tag == "Var" && l.bound.identities.at(receiver) < 0 {
-    return ast.name_at(tree, receiver, 0)
+    // `Shared.new(v)` leaves its type arguments to the result
+    let name = ast.name_at(tree, receiver, 0)
+    let made = expression_type(l, node)
+    if (name == "Shared" || name == "Locked" || name == "Mutex" || name == "RwLock" || name == "Atomic") && made.starts_with("{name}<") {
+      return move made
+    }
+    return move name
   }
-  return expression_type(l, receiver)
+  return receiver_type(l, receiver)
 }
 
 fn method_name(tree: view List<ast.AstNode>, node: Int) -> String {
@@ -1594,13 +1629,17 @@ fn numeric_library_method(owner: view String, name: view String) -> String {
 // `s.eq(t)` on a String is the compiler's own, though `==` calls the library's
 fn built_in_equality(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
   if tree.at(node).tag != "Method" || ast.name_at(tree, node, 1) != "eq" { return false }
-  return expression_type(l, ast.child(tree, node, 0)) == "String"
+  return receiver_type(l, ast.child(tree, node, 0)) == "String"
 }
 
 fn method_target(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let owner = method_owner(l, tree, node)
   let name = method_name(tree, node)
   if built_in_equality(l, tree, node) { return -1 }
+  if locked_call(l, tree, node) {
+    let instance = locked_instance(l, tree, node)
+    return named_target(l, instance.name)
+  }
   let numeric = numeric_library_method(owner, name)
   if numeric != "" { return named_target(l, numeric) }
   let k = find_method(l, owner, name, "")
@@ -1638,10 +1677,30 @@ fn call_nodes(tree: view List<ast.AstNode>, arguments: Int, receiver: Int) -> Li
   return nodes
 }
 
+// `lock.with(f)` and `lock.with_view(f)` are functions of the prelude that take the lock first
+fn locked_call(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
+  if tree.at(node).tag != "Method" { return false }
+  let name = ast.name_at(tree, node, 1)
+  if name != "with" && name != "with_view" { return false }
+  return method_owner(l, tree, node).starts_with("Locked<")
+}
+
+fn locked_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Instance {
+  let index = template_index(l, "__locked_{ast.name_at(tree, node, 1)}")
+  if index < 0 { unsupported("a lock without its prelude") }
+  let template = l.templates.at(index)
+  var sub = type_terms.with_names(template.generics)
+  sub.values.set(0, type_terms.first_argument(method_owner(l, tree, node)))
+  sub.values.set(1, expression_type(l, node))
+  let name = instantiation_label(l, template.name, sub)
+  return Instance { node: template.node, name: move name, owner: String.new(), sub: move sub }
+}
+
 fn method_nodes(l: view Lower, tree: view List<ast.AstNode>, node: Int, target: Int) -> List<Int> {
   var receiver = -1
   // `x.min(y)` calls the library's function of two numbers
-  if l.signatures.at(target).receiver || numeric_library_method(method_owner(l, tree, node), method_name(tree, node)) != "" {
+  if l.signatures.at(target).receiver || locked_call(l, tree, node) ||
+    numeric_library_method(method_owner(l, tree, node), method_name(tree, node)) != "" {
     receiver = ast.child(tree, node, 0)
   }
   return call_nodes(tree, method_arguments(tree, node), receiver)
@@ -1796,6 +1855,16 @@ fn raw_call(l: mut Lower, tree: view List<ast.AstNode>, name: view String, args:
   if name == "__box_address" {
     if !is_box(l, expression_type(l, first)) { unsupported("a non-concrete argument to {name}") }
     return load(l, expression(l, tree, first), 0)
+  }
+  if name == "__check_shared_content" { return register(l) }
+  if name == "__locked_unbox" {
+    let lock = argument_value(l, tree, first)
+    let mutex = load(l, lock, 0)
+    let value = load(l, lock, 8)
+    emit(l, instruction(ir.Kind.Free, -1, mutex, -1, 0))
+    let slot = new_slot(l, 1)
+    store(l, slot, 0, value)
+    return slot
   }
   if name == "__thread_pack" { return load(l, expression(l, tree, first), 0) }
   if name == "__thread_start" || name == "__thread_start_recover" || name == "__thread_wait" {
@@ -2429,7 +2498,7 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let target = method_target(l, tree, node)
   if target >= 0 {
     let nodes = method_nodes(l, tree, node, target)
-    let ty = expression_type(l, receiver)
+    let ty = receiver_type(l, receiver)
     let optional = ty.starts_with("Option<") || ty.starts_with("Result<")
     if optional && l.signatures.at(target).receiver && !owns(l, ty) && !is_stored(l, tree, receiver) {
       // The checker binds the temporary receiver, then passes a copy of the binding by value.
@@ -2455,7 +2524,7 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   if count == 1 && method_owner(l, tree, node) == "Box" && is_box(l, expression_type(l, node)) {
     return box_static(l, tree, node, name)
   }
-  let ty = expression_type(l, receiver)
+  let ty = receiver_type(l, receiver)
   if count == 0 && name == "take" && is_box(l, ty) {
     give_up(l, tree, receiver)
     let cell = load(l, variable(l, tree, receiver), 0)
@@ -2814,7 +2883,7 @@ fn push_element(l: mut Lower, list: Int, value: Int, held: view String) {
 fn list_method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let receiver = ast.child(tree, node, 0)
   let name = ast.name_at(tree, node, 1)
-  let ty = expression_type(l, receiver)
+  let ty = receiver_type(l, receiver)
   let held = element(ty)
   if is_stored(l, tree, receiver) { return list_call(l, tree, node, held, -1) }
   // The checker binds a temporary receiver before evaluating the method's arguments.
@@ -3050,6 +3119,16 @@ fn drop_value(l: mut Lower, ty: view String, base: Int, offset: Int) {
     join_dropped(l, ty, base, offset)
     return
   }
+  if ty == "LockGuard" {
+    var args = List<Int>.new()
+    args.push(load(l, base, offset))
+    let unused = thread_op(l, "Unlock", move args)
+    return
+  }
+  if ty.starts_with("Shared<") {
+    shared_dropped(l, ty, base, offset)
+    return
+  }
   let destructor = resolved_method(l, ty, "drop", "Drop")
   if destructor >= 0 {
     let whole = offset_by(l, base, offset)
@@ -3074,6 +3153,26 @@ fn drop_value(l: mut Lower, ty: view String, base: Int, offset: Int) {
     }
     f = f - 1
   }
+}
+
+// one owner fewer: the last one releases the value and the cell
+fn shared_dropped(l: mut Lower, ty: view String, base: Int, offset: Int) {
+  var args = List<Int>.new()
+  let cell = load(l, base, offset)
+  let decrement = constant(l, -1)
+  let old = register(l)
+  var update = instruction(ir.Kind.Atomic, old, -1, -1, 0)
+  update.name = String.from("FetchAdd")
+  update.args.push(cell)
+  update.args.push(decrement)
+  emit(l, move update)
+  let one = constant(l, 1)
+  let last = binary(l, "Eq", old, one)
+  let join = when(l, last)
+  let payload = type_terms.first_argument(ty)
+  if owns(l, payload) { drop_value(l, payload, cell, 8) }
+  emit(l, instruction(ir.Kind.Free, -1, cell, -1, 0))
+  end_when(l, join)
 }
 
 // dropping a handle nobody joined waits for the worker and releases its result
@@ -3799,7 +3898,7 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     }
     if is_element(l, tree, target) {
       let receiver = ast.child(tree, target, 0)
-      let sequence = expression_type(l, receiver)
+      let sequence = receiver_type(l, receiver)
       if is_slice(sequence) {
         let index = expression(l, tree, ast.child(tree, ast.child(tree, target, 2), 0))
         let value = argument_value(l, tree, init)
@@ -3851,6 +3950,14 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   } else if kind == "Expr" {
     let inner = ast.child(tree, node, 0)
     let ty = expression_type(l, inner)
+    if tree.at(inner).tag == "Call" && ast.name_at(tree, inner, 0) == "__spawn_owned" {
+      // a handle nobody names is `let _worker = spawn ..`: the worker is joined at the end of the scope
+      let made = expression(l, tree, inner)
+      var home = made
+      if !fresh(l, tree, inner) { home = copy_temporary(l, made, ty) }
+      let flag = track(l, -1, home, ty)
+      return
+    }
     if owns(l, ty) { unsupported("a value that owns memory and is thrown away") }
     let v = expression(l, tree, inner)
     // `list.pop()` alone is `let _ = list.pop()`
@@ -4251,11 +4358,13 @@ fn function(l: mut Lower, tree: view List<ast.AstNode>, node: Int, index: Int) -
   while at < tree.at(parameters).end {
     // a scalar that arrives by value and is lent further moves to the frame
     let id = binding(l, tree, at)
-    let scalar_value = tree.at(at).tag == "Param" && is_scalar(type_terms.substitute(l.checked.bindings.at(id), l.current_sub))
+    let scalar_value = tree.at(at).tag == "Param" && !(closure && modes.at(ordinal) == "Mut") && is_scalar(type_terms.substitute(l.checked.bindings.at(id), l.current_sub))
     if l.boxed.at(id) && scalar_value && tree.at(ast.child(tree, at, 1)).tag != "Mut" {
       let arrived = l.values.at(id)
       declare(l, id, arrived)
     }
+    // a closure's `mut` parameter arrives as an address, as a function's does
+    if closure && modes.at(ordinal) == "Mut" { l.boxed.set(id, true) }
     // a parameter taken by value is released here
     var mode = ast.child(tree, at, 0)
     if tree.at(at).tag == "Param" { mode = ast.child(tree, at, 1) }
@@ -4272,7 +4381,7 @@ fn function(l: mut Lower, tree: view List<ast.AstNode>, node: Int, index: Int) -
     at = tree.at(at).end
     ordinal = ordinal + 1
   }
-  l.worker_done = closure && result == "ThreadDone" && tree.at(ast.child(tree, node, 3)).tag == "true"
+  l.worker_done = closure && result == "ThreadDone" && (tree.at(ast.child(tree, node, 3)).tag == "true" || l.completed.contains(node))
   statements(l, tree, written, -1)
   if l.worker_done && !scope_exits(l, tree, written) { finish_worker(l) }
   drop_from(l, 0)
@@ -4321,7 +4430,7 @@ fn mark_lent(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     } else if tree.at(at).tag == "Method" || tree.at(at).tag == "GenericMember" {
       target = method_target(l, tree, at)
       arguments = method_arguments(tree, at)
-      if target >= 0 && l.signatures.at(target).receiver { receiver = ast.child(tree, at, 0) }
+      if target >= 0 && (l.signatures.at(target).receiver || locked_call(l, tree, at)) { receiver = ast.child(tree, at, 0) }
     }
     var lent = List<Bool>.new()
     if target >= 0 {
@@ -4480,7 +4589,7 @@ fn closure_signature(l: view Lower, tree: view List<ast.AstNode>, k: Int) -> Sig
     lent: List<Bool>.new(),
     receiver: false,
     consumes_receiver: false,
-    lib: entry.target < 0 && from_library(l, entry.node),
+    lib: entry.target < 0 && (from_library(l, entry.node) || l.signatures.at(entry.host).lib),
     sub: type_terms.copy(entry.sub),
     takes: List<String>.new(),
   }
@@ -4751,7 +4860,7 @@ fn lend_functions(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   } else if tag == "Method" || tag == "GenericMember" {
     target = method_target(l, tree, node)
     arguments = method_arguments(tree, node)
-    if target >= 0 && l.signatures.at(target).receiver { receiver = ast.child(tree, node, 0) }
+    if target >= 0 && (l.signatures.at(target).receiver || locked_call(l, tree, node)) { receiver = ast.child(tree, node, 0) }
   }
   if target < 0 { return }
   let nodes = call_nodes(tree, arguments, receiver)
@@ -5760,6 +5869,11 @@ fn mangle(l: view Lower, ty: view String) -> String {
   }
   if shape(l, ty) < 0 && sum(l, ty) < 0 { unsupported("a generic instantiation with {ty}") }
   var name = "Y_{type_terms.base(ty)}"
+  // a tuple is written `$tuple2<..>` here and `Tuple2<..>` by Rust
+  if ty.starts_with("$tuple") {
+    let base = type_terms.base(ty)
+    name = "Y_Tuple{base.slice(6, base.len())}"
+  }
   let args = type_terms.arguments(ty)
   for arg in args {
     name.push_str("__")
@@ -5912,6 +6026,13 @@ fn discover_method(l: view Lower, tree: view List<ast.AstNode>, node: Int, pendi
   let owner = method_owner(l, tree, node)
   let name = method_name(tree, node)
   if built_in_equality(l, tree, node) { return }
+  if locked_call(l, tree, node) {
+    let instance = locked_instance(l, tree, node)
+    if seen.contains(instance.name) { return }
+    seen.push(String.from(instance.name))
+    pending.push(move instance)
+    return
+  }
   let numeric = numeric_library_method(owner, name)
   if numeric != "" { request_function(l, numeric, pending, seen) }
   let k = find_method(l, owner, name, "")
@@ -6228,6 +6349,8 @@ fn main() {
     threaded: false,
     recover: false,
     worker_done: false,
+    completed: List<Int>.new(),
+    forwarded: List<Int>.new(),
     choosing: -1,
     owned: List<Owned>.new(),
     flags: List<Int>.new(),
@@ -6250,6 +6373,27 @@ fn main() {
       l.threaded = true
       if l.checked.expressions.at(node) == "fn()" { l.checked.expressions.set(node, String.from("fn() -> ThreadDone")) }
     }
+  }
+  for node in 0..file.nodes.len() {
+    if file.nodes.at(node).tag != "Method" { continue }
+    let name = ast.name_at(file.nodes, node, 1)
+    if name == "clone" || name == "new" || name == "get" { continue }
+    let receiver = ast.child(file.nodes, node, 0)
+    if l.checked.expressions.at(receiver).starts_with("Shared<") { l.forwarded.push(receiver) }
+  }
+  // so does a closure run under a lock, and the call then answers `ThreadDone` too
+  for node in 0..file.nodes.len() {
+    if file.nodes.at(node).tag != "Method" { continue }
+    let name = ast.name_at(file.nodes, node, 1)
+    if name != "with" && name != "with_view" { continue }
+    let arguments = ast.child(file.nodes, node, 2)
+    if children(file.nodes, arguments) != 1 || file.nodes.at(arguments + 1).tag != "Closure" { continue }
+    if l.checked.expressions.at(node) != "nothing" { continue }
+    let closure = arguments + 1
+    let written = String.from(l.checked.expressions.at(closure))
+    l.checked.expressions.set(closure, "{written} -> ThreadDone")
+    l.checked.expressions.set(node, String.from("ThreadDone"))
+    l.completed.push(closure)
   }
   l.recover = l.threaded
   let result = program(l, file.nodes)

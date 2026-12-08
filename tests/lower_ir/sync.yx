@@ -1,0 +1,28 @@
+// Shared, Locked, Mutex and Atomic: locking closures with and without a value, and a Shared standing for what it holds
+fn main() {
+    let total = Shared.new(Locked.new(0))
+    let count = Shared.new(Atomic.new(0))
+    let names = Shared.new(String.from("abc"))
+    let pair = Shared.new(Mutex<(Int, Int)>.new((1, 2)))
+    scope {
+        let a = total.clone()
+        let c = count.clone()
+        let h = spawn move || {
+            a.get().with(|v| v = v + 1)
+            c.add(2)
+        }
+        spawn move || { print("unnamed") }
+        match h.join() {
+            Ok(v) => { print("done") }
+            Err(e) => { print("{e}") }
+        }
+    }
+    print(total.get().with_view(|v| v))
+    print(count.load())
+    print(names.len())
+    let sum = pair.with_view(|p| p.0 + p.1)
+    print(sum)
+    pair.update(|p| p.0 = 5)
+    let first = pair.with(|p| p.0)
+    print(first)
+}
