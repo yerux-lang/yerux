@@ -141,7 +141,10 @@ fn instruction(kind: ir.Kind, d: Int, a: Int, b: Int, n: Int) -> ir.Inst {
 fn needs_location(i: view ir.Inst) -> Bool {
   match i.kind {
     Neg => { return true }
-    Number => { return i.name == "F2I" || i.name.starts_with("Chk(") }
+    Number => {
+      return i.name == "F2I" || i.name.starts_with("Chk(") || i.name == "UAdd" || i.name == "USub" ||
+        i.name == "UMul" || i.name == "UDiv" || i.name == "UMod"
+    }
     Binary => { return i.name == "Add" || i.name == "Sub" || i.name == "Mul" || i.name == "Div" || i.name == "Mod" }
     Check => { return true }
     CheckNonEmpty => { return true }
@@ -212,10 +215,25 @@ fn numeric(l: mut Lower, name: view String, a: Int, b: Int) -> Int {
 
 // the types whose values are one word
 fn is_scalar(ty: view String) -> Bool {
-  return ty == "Int" || ty == "Bool" || ty == "Char" || ty == "Text" || ty.starts_with("Int<") || is_float(ty) || ty == "UInt8"
+  return ty == "Bool" || ty == "Char" || ty == "Text" || is_float(ty) || is_integer(ty)
 }
 
 fn is_float(ty: view String) -> Bool { return ty == "Float" || ty == "Float32" }
+
+fn is_integer(ty: view String) -> Bool {
+  return ty == "Int" || ty == "UInt64" || ty.starts_with("Int<") || narrow_range(ty) != ""
+}
+
+// the name the IR gives the range of an integer narrower than a word, or ""
+fn narrow_range(ty: view String) -> String {
+  if ty == "Int8" { return String.from("I8") }
+  if ty == "Int16" { return String.from("I16") }
+  if ty == "Int32" { return String.from("I32") }
+  if ty == "UInt8" { return String.from("U8") }
+  if ty == "UInt16" { return String.from("U16") }
+  if ty == "UInt32" { return String.from("U32") }
+  return String.new()
+}
 
 fn shape(l: view Lower, ty: view String) -> Int {
   let name = type_terms.base(ty)
@@ -397,7 +415,8 @@ fn fresh(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
     let nodes = method_nodes(l, tree, node, target)
     // A call with hidden borrowed temporaries is a block expression. The surrounding binding copies its result.
     for k in 0..nodes.len() {
-      if l.signatures.at(target).lent.at(k) && !is_stored(l, tree, nodes.at(k)) { return false }
+      if l.signatures.at(target).lent.at(k) &&
+        (!is_stored(l, tree, nodes.at(k)) || expression_type(l, nodes.at(k)) == "Text") { return false }
     }
     return true
   }
@@ -740,7 +759,7 @@ fn operation(op: view String) -> String {
 
 fn scalar(l: view Lower, tree: view List<ast.AstNode>, node: Int) {
   let ty = expression_type(l, node)
-  if ty != "Int" && ty != "Bool" && ty != "Char" && !ty.starts_with("Int<") && !is_float(ty) && ty != "UInt8" {
+  if !is_scalar(ty) || ty == "Text" {
     unsupported("an operand of type {ty} ({tree.at(node).tag})")
   }
 }
@@ -833,7 +852,7 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   if is_variant(l, tree, node) { return variant(l, tree, node) }
   if kind == "Int" || kind == "Char" { return constant(l, number(tree, ast.child(tree, node, 0))) }
   if kind == "Float" { return float_literal(l, tree, node) }
-  if kind == "NumT" && expression_type(l, node) == "UInt8" {
+  if kind == "NumT" && is_integer(expression_type(l, node)) {
     return constant(l, number(tree, ast.child(tree, node, 0)))
   }
   if kind == "Bool" {
@@ -852,7 +871,7 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   if kind == "Var" || kind == "Move" {
     let ty = expression_type(l, node)
-    if kind == "Var" && l.bound.identities.at(node) < 0 && (ty == "Int" || ty.starts_with("Int<") || ty == "UInt8") {
+    if kind == "Var" && l.bound.identities.at(node) < 0 && is_integer(ty) {
       let name = ast.name_at(tree, node, 0)
       for k in 0..l.checked.constant_names.len() {
         if l.checked.constant_names.at(k) == name {
@@ -959,6 +978,8 @@ fn unary(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   let d = register(l)
   emit(l, instruction(ir.Kind.Neg, d, inner, -1, 0))
+  let range = narrow_range(ty)
+  if range != "" { return numeric(l, "Chk({range}, 4)", d, -1) }
   return d
 }
 
@@ -1115,15 +1136,84 @@ fn operator(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let b = expression(l, tree, right)
   let ty = expression_type(l, left)
   if is_float(ty) { return float_binary(l, op, a, b, ty == "Float32") }
+  if ty == "UInt64" { return unsigned_binary(l, op, a, b) }
   let name = operation(op)
   let result = binary(l, name, a, b)
-  if ty == "UInt8" {
-    if op == "+" { return numeric(l, "Chk(U8, 0)", result, -1) }
-    if op == "-" { return numeric(l, "Chk(U8, 1)", result, -1) }
-    if op == "*" { return numeric(l, "Chk(U8, 2)", result, -1) }
-    if op == "/" { return numeric(l, "Chk(U8, 3)", result, -1) }
+  // exact in a word, then the range of the narrow type is checked
+  let range = narrow_range(ty)
+  if range != "" {
+    if op == "+" { return numeric(l, "Chk({range}, 0)", result, -1) }
+    if op == "-" { return numeric(l, "Chk({range}, 1)", result, -1) }
+    if op == "*" { return numeric(l, "Chk({range}, 2)", result, -1) }
+    if op == "/" { return numeric(l, "Chk({range}, 3)", result, -1) }
   }
   return result
+}
+
+fn wrap(l: mut Lower, op: view String, a: Int, b: Int, ty: view String) -> Int {
+  let result = numeric(l, op, a, b)
+  let range = narrow_range(ty)
+  if range != "" { return numeric(l, "Ext({range})", result, -1) }
+  return result
+}
+
+fn unsigned_binary(l: mut Lower, op: view String, a: Int, b: Int) -> Int {
+  if op == "<" { return numeric(l, "ULt", a, b) }
+  if op == "<=" { return numeric(l, "ULe", a, b) }
+  if op == ">" { return numeric(l, "ULt", b, a) }
+  if op == ">=" { return numeric(l, "ULe", b, a) }
+  if op == "==" || op == "!=" { return binary(l, operation(op), a, b) }
+  let name = operation(op)
+  return numeric(l, "U{name}", a, b)
+}
+
+// does every value of `from` fit in `to`?
+fn always_fits(from: view String, to: view String) -> Bool {
+  if from == "UInt64" { return false }
+  let signed = from == "Int" || from.starts_with("Int<") || from == "Int8" || from == "Int16" || from == "Int32"
+  if to == "UInt64" { return !signed }
+  if to == "Int" { return true }
+  if from == "Int8" { return to == "Int16" || to == "Int32" }
+  if from == "Int16" { return to == "Int32" }
+  if from == "UInt8" { return to == "Int16" || to == "Int32" || to == "UInt16" || to == "UInt32" }
+  if from == "UInt16" { return to == "Int32" || to == "UInt32" }
+  return false
+}
+
+// `x.to_int8()`, `x.truncate_uint32()`, `x.to_float()`...
+fn convert(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int, from: view String, to: view String, truncate: Bool) -> Int {
+  let v = expression(l, tree, receiver)
+  if from == to { return v }
+  if is_float(from) && is_float(to) {
+    if from == "Float32" { return numeric(l, "S2F", v, -1) }
+    return numeric(l, "F2S", v, -1)
+  }
+  if is_float(to) {
+    if from == "UInt64" { unsupported("a UInt64 made a float") }
+    if to == "Float32" { return numeric(l, "I2S", v, -1) }
+    return numeric(l, "I2F", v, -1)
+  }
+  let range = narrow_range(to)
+  if is_float(from) {
+    if to == "UInt64" { unsupported("a float made a UInt64") }
+    var wide = v
+    if from == "Float32" { wide = numeric(l, "S2F", wide, -1) }
+    conversion_position(l, tree, receiver)
+    let whole = numeric(l, "F2I", wide, -1)
+    if range != "" { return numeric(l, "Chk({range}, 6)", whole, -1) }
+    return whole
+  }
+  if truncate {
+    if range != "" { return numeric(l, "Ext({range})", v, -1) }
+    return v
+  }
+  if always_fits(from, to) { return v }
+  conversion_position(l, tree, receiver)
+  var checked = v
+  // a UInt64 above the largest Int looks negative
+  if from == "UInt64" { checked = numeric(l, "Chk(NonNeg, 5)", checked, -1) }
+  if range != "" { return numeric(l, "Chk({range}, 5)", checked, -1) }
+  return numeric(l, "Chk(NonNeg, 5)", checked, -1)
 }
 
 fn float_binary(l: mut Lower, op: view String, a: Int, b: Int, narrow: Bool) -> Int {
@@ -1291,6 +1381,10 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   if target < 0 {
     let raw = raw_call(l, tree, name, arguments)
     if raw >= 0 { return raw }
+    // the bits are the value: nothing to do
+    if (name == "float_from_bits" || name == "float32_from_bits") && children(tree, arguments) == 1 {
+      return expression(l, tree, ast.child(tree, arguments, 0))
+    }
     if name == "panic" && children(tree, arguments) == 1 { return stop_with(l, tree, ast.child(tree, arguments, 0)) }
     let owned_print = name == "std__print_owned"
     if (name != "print" && !owned_print) || children(tree, arguments) != 1 { unsupported("a call to {name}") }
@@ -1316,7 +1410,7 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     let v = expression(l, tree, argument)
     if ty == "Text" { emit(l, instruction(ir.Kind.PrintText, -1, v, -1, 0)) } else if ty == "Bool" {
       emit(l, instruction(ir.Kind.PrintBool, -1, v, -1, 0))
-    } else if ty == "Int" || ty.starts_with("Int<") || ty == "UInt8" {
+    } else if is_integer(ty) && ty != "UInt64" {
       emit(l, instruction(ir.Kind.PrintInt, -1, v, -1, 0))
     } else {
       unsupported("print of {ty}")
@@ -1540,10 +1634,12 @@ fn hoist(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, lent
   for k in 0..nodes.len() { early.push(-1) }
   for k in 0..nodes.len() {
     let node = nodes.at(k)
-    if !lent.at(k) || is_stored(l, tree, node) { continue }
+    // a Text variable is not a String: lending it as one makes a temporary too
+    let converted = lent.at(k) && tree.at(node).tag != "Text" && expression_type(l, node) == "Text"
+    if !lent.at(k) || (is_stored(l, tree, node) && !converted) { continue }
     // the copy of a literal is made without moving anything before it
     var earlier = k
-    if tree.at(node).tag == "Text" { earlier = 0 }
+    if tree.at(node).tag == "Text" || converted { earlier = 0 }
     for j in 0..earlier {
       if lent.at(j) || early.at(j) >= 0 { continue }
       let before = nodes.at(j)
@@ -1555,9 +1651,19 @@ fn hoist(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, lent
       let kept = keep_value(l, tree, before)
       early.set(j, kept)
     }
-    let ty = type_of(l, node)
-    if !owns(l, ty) { unsupported("a temporary lent as {ty}") }
-    let home = keep_value(l, tree, node)
+    var ty = String.from("String")
+    var home = -1
+    if converted {
+      home = zero_slot(l, 3)
+      let text = expression(l, tree, node)
+      let length = load(l, text, 0)
+      let start = offset_by(l, text, 8)
+      append(l, home, start, length)
+    } else {
+      ty = type_of(l, node)
+      if !owns(l, ty) { unsupported("a temporary lent as {ty}") }
+      home = keep_value(l, tree, node)
+    }
     let flag = track(l, -1, home, ty)
     early.set(k, home)
   }
@@ -1885,7 +1991,9 @@ fn bytes_of(l: mut Lower, tree: view List<ast.AstNode>, node: Int, before: Int) 
 }
 
 fn conversion_position(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int) {
-  let at = first_position(tree, receiver)
+  // the receiver's own position, or the first one inside it
+  var at = position_node(tree, receiver)
+  if at < 0 { at = first_position(tree, receiver) }
   l.site = read_position(l, tree, at)
 }
 
@@ -1928,41 +2036,17 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   if count == 0 {
     let conversion = types.numeric_conversion(name)
-    if ty == "UInt8" && (conversion == "UInt8" || conversion == "Int") {
-      return expression(l, tree, receiver)
+    if (is_integer(ty) || is_float(ty)) && (is_integer(conversion) || is_float(conversion)) {
+      return convert(l, tree, receiver, ty, conversion, name.starts_with("truncate_"))
     }
-    if conversion == "UInt8" && (ty == "Int" || ty.starts_with("Int<")) {
-      let value = expression(l, tree, receiver)
-      if name.starts_with("truncate_") { return numeric(l, "Ext(U8)", value, -1) }
-      conversion_position(l, tree, receiver)
-      return numeric(l, "Chk(U8, 5)", value, -1)
-    }
-    if (is_float(ty) && (is_float(conversion) || conversion == "Int")) ||
-      ((ty == "Int" || ty.starts_with("Int<")) && is_float(conversion)) {
-      let v = expression(l, tree, receiver)
-      if ty == conversion { return v }
-      if conversion == "Float" {
-        if ty == "Float32" { return numeric(l, "S2F", v, -1) }
-        return numeric(l, "I2F", v, -1)
-      }
-      if conversion == "Float32" {
-        if ty == "Float" { return numeric(l, "F2S", v, -1) }
-        return numeric(l, "I2S", v, -1)
-      }
-      var wide = v
-      if ty == "Float32" { wide = numeric(l, "S2F", wide, -1) }
-      conversion_position(l, tree, receiver)
-      return numeric(l, "F2I", wide, -1)
-      }
   }
-  if ty == "UInt8" && count == 1 {
+  if is_integer(ty) && count == 1 {
     var op = String.new()
     if name == "wrapping_add" { op = String.from("WAdd") } else if name == "wrapping_sub" { op = String.from("WSub") } else if name == "wrapping_mul" { op = String.from("WMul") }
     if op != "" {
       let a = expression(l, tree, receiver)
       let b = expression(l, tree, argument)
-      let result = numeric(l, op, a, b)
-      return numeric(l, "Ext(U8)", result, -1)
+      return wrap(l, op, a, b, ty)
     }
   }
   if is_list(ty) { return list_method(l, tree, node) }
@@ -3472,7 +3556,7 @@ fn mark_lent(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     let nodes = call_nodes(tree, arguments, receiver)
     for k in 0..nodes.len() {
       let argument = nodes.at(k)
-      if lent.at(k) && tree.at(argument).tag == "Var" {
+      if lent.at(k) && tree.at(argument).tag == "Var" && expression_type(l, argument) != "Text" {
         l.boxed.set(l.bound.identities.at(argument), true)
       }
     }

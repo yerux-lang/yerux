@@ -856,3 +856,18 @@ on a name only the self-host denies. What the library declares is no longer writ
 reads it from `src/prelude*.yx` and `src/std` into `selfhost/names.yx`, and the same test fails when that file is
 stale; only what the compiler itself builds in is still listed in `types.yx`. Still accepted only by the self-host: `chunks`, `windows`, `split_at` with
 no arguments, `copy` and `slice` on a List<String>.
+
+### 305. Open: the self-host types every `x.show()` as `String`
+
+With `struct C { n: Int }` and a method `fn show(view self) -> Int`, `let s: Int = a.show()` passes `yerux check`
+and the self-hosted checker rejects it: it takes the name for the one of `Show`.
+
+### 306. Open: the self-host does not know what a `-> Self` method returns
+
+With `fn new() -> Self` in `impl C`, `let d: Int = C.new()` is rejected by `yerux check` (`expected Int but this is
+C`). The self-hosted checker accepts it and leaves the type unknown, which later stages report as `type ?`.
+
+### 307. Open: the position of a call on a parenthesised receiver differs in the self-host
+
+In `(n + 1023).to_uint64() * 5u64` the Rust compiler places the method and the product where the receiver starts, and
+the self-hosted parser one column before, at the parenthesis. Only a checked operation's position shows it.

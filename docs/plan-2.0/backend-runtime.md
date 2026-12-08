@@ -216,8 +216,11 @@ Estado:
   `string_push_slice.yx` cubre el préstamo de `String` y `Text`, un temporal y el pánico por un rango inválido.
   Los métodos de `String` ya no se escriben a mano en `lower`: se bajan desde `src/prelude_string.yx`, cuyo árbol
   recibe como tercer argumento, cuando el programa los pide (`search.yx` y `library.yx` cubren `starts_with`,
-  `ends_with`, `contains`, `find`, `replace`, `trim`, `repeat`, `is_empty`, `char_count` y `panic`). El primer
-  bloqueo del lexer enlazado pasa a ser `float_from_bits`.
+  `ends_with`, `contains`, `find`, `replace`, `trim`, `repeat`, `is_empty`, `char_count` y `panic`).
+  `widths.yx` cubre los enteros de ancho fijo (aritmética comprobada y modular, comparaciones de `UInt64`,
+  conversiones) y `float_from_bits`; faltan las conversiones entre `UInt64` y float y los literales mayores que
+  `Int`. `text_as_string.yx` cubre prestar un `Text` donde se pide un `view String`. El primer bloqueo del lexer
+  enlazado pasa a ser las closures.
   El resolver aún pierde la posición de las llamadas calificadas que reescribe y no entrega una tabla de archivos
   ordenada como Rust ([fricción 302](../FRICTION.md#302-open-linking-a-qualified-call-drops-its-source-position)).
   Siguen pendientes la creación y destrucción de closures, los destructores genéricos y los métodos por defecto
