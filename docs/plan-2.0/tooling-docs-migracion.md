@@ -41,8 +41,9 @@ una interpolación alterada. [Uso en el editor](../LSP.md).
 backend C, desde archivos o directorios y con filtro por nombre. El arnés
 puntual compara la salida con Rust para tres casos válidos y comprueba que
 el runner sigue tras errores de compilación y ejecución. `--native` conecta
-el backend AST experimental x86-64, con cobertura limitada. Faltan la
-resolución de paquetes y `--locked`.
+el backend AST experimental x86-64, con cobertura limitada. `--locked`
+verifica proyectos sin dependencias con la semilla Rust y ejecuta sus tests.
+Falta integrar el grafo de dependencias.
 [Uso y prueba puntual](../SELFHOST.md#run-unit-tests-with-selfhost).
 
 ## Brechas y contratos que hay que conservar

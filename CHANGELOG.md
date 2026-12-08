@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- The selfhost test runner validates project locks with `--locked` in packages without dependencies.
+
 - The selfhost test runner supports `--native` with the experimental x86-64 AST backend.
 
 - On Linux, `yerux --selfhost test` discovers, filters and runs unit tests with the selfhost C backend.
