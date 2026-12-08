@@ -240,14 +240,15 @@ fn mode(p: mut Parser) -> String {
 }
 
 fn length(p: mut Parser) -> String {
-  if kind(p, "Num") { return node1("Int", bump(p)) }
+  let at = p.i
+  if kind(p, "Num") { return positioned(p, node1("Int", bump(p)), at) }
   let first = ident(p)
   // `module.CONST`
   if sym(p, ".") && is_name(p, 1) {
     p.i = p.i + 1
     return node2("Field", node1("Var", first), ident(p))
   }
-  return node1("Var", first)
+  return positioned(p, node1("Var", first), at)
 }
 
 fn bad_bound(p: mut Parser) {
@@ -409,9 +410,10 @@ fn fields(p: mut Parser) -> String {
         fail(p, "a field is written `name: move value`") {
       note(p, "help: the short form `Point {{ x }}` only copies; to hand a variable over write `x: move x`")
     }
+    let at = p.i
     let field = ident(p)
     if sym(p, ",") || sym(p, "}}") {
-      append(out, node2("FieldInit", field, node1("Var", field)))
+      append(out, node2("FieldInit", field, positioned(p, node1("Var", field), at)))
     } else {
       expect(p, ":")
       append(out, node2("FieldInit", field, parse_expr(p)))
@@ -1103,6 +1105,7 @@ fn loop_stmt(p: mut Parser, label: view String, is_parallel: Bool) -> String {
   if p.build && sym(p, "(") && fail(p, "a `for` loop takes a single name, not a tuple pattern") {
     note(p, "help: loop over the pair and read its elements: `for p in list {{ .. p.0 .. p.1 .. }}`")
   }
+  let binder = p.i
   let n = ident(p)
   if !eat_kw(p, "in") && fail(p, "expected `in` after the loop variable") {
     note(p, "example: `for i in 0..10 {{ .. }}` or `for x in list {{ .. }}`")
@@ -1127,13 +1130,17 @@ fn loop_stmt(p: mut Parser, label: view String, is_parallel: Bool) -> String {
     }
     if end != "_" {
       let closure = "Closure(false,false,true,false,[Param({n},Own,Type(496e74,[]))],_,{body})"
-      return "Expr(Call(5f5f706172616c6c656c5f72616e6765,[{first},{end},Bool({inclusive}),{closure}]))"
+      let marked = positioned(p, move closure, parallel_at)
+      return "Expr(Call(5f5f706172616c6c656c5f72616e6765,[{first},{end},Bool({inclusive}),{marked}]))"
     }
-    let closure = "Closure(false,false,true,false,[Param({n},View,_)],_,{body})"
+    let plain = "Closure(false,false,true,false,[Param({n},View,_)],_,{body})"
+    let closure = positioned(p, move plain, parallel_at)
     return "Expr(Call(5f5f706172616c6c656c5f6c697374,[{first},{closure}]))"
   }
   // positioned at the `for` itself: where the Rust compiler reports a panic of the loop
-  let made = "For({label},{n},{mutable},{iter},{step},{body})"
+  var made = "For({label},{n},{mutable},{iter},{step},{body})"
+  // `for mut x`: what is wrong with `mut` is reported at the loop variable
+  if mutable && p.build { made = "{made.slice(0, made.len() - 1)},Binder({positioned(p, node1("At", n), binder)}))" }
   return positioned(p, move made, keyword)
 }
 
@@ -1246,9 +1253,13 @@ fn statement(p: mut Parser) -> String {
     let breaking = eat_kw(p, "break")
     if !breaking { p.i = p.i + 1 }
     var label = missing()
-    if same_line(p) && is_name(p, 0) { label = ident(p) }
-    if breaking { out = positioned(p, node1("Break", label), keyword) }
-    else { out = positioned(p, node1("Continue", label), keyword) }
+    var at = keyword
+    if same_line(p) && is_name(p, 0) {
+      at = p.i
+      label = ident(p)
+    }
+    if breaking { out = positioned(p, node1("Break", label), at) }
+    else { out = positioned(p, node1("Continue", label), at) }
   } else if eat_kw(p, "defer") {
     if (kw(p, "let") || kw(p, "var") || kw(p, "return") || kw(p, "if") || kw(p, "while") || kw(p, "match") ||
         kw(p, "defer")) && fail(p, "`defer` takes a single call or assignment") {
@@ -1472,12 +1483,18 @@ fn item(p: mut Parser) -> String {
   } else if p.build && eat_kw(p, "derive") {
     let keyword = p.i - 1
     var traits = String.from("[")
+    var copied = -1
+    if p.tokens.at(p.i).text == "Copy" { copied = p.i }
     append(traits, path(p))
-    while eat(p, ",") { append(traits, path(p)) }
+    while eat(p, ",") {
+      if p.tokens.at(p.i).text == "Copy" { copied = p.i }
+      append(traits, path(p))
+    }
     finish(traits)
     if !eat_kw(p, "for") { p.failed = true }
     let derived = node2("Derive", ident(p), traits)
     out = positioned(p, move derived, keyword)
+    if copied >= 0 { out = "{out.slice(0, out.len() - 1)},Copied({positioned(p, node1("At", missing()), copied)}))" }
   } else if eat_kw(p, "test") {
     let n = str_value(p)
     out = node2("Test", n, block(p))
