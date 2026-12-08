@@ -114,13 +114,16 @@ fn dependency(name: view String, value: view String) -> Result<Dependency, Strin
 }
 
 pub fn parse(input: view String) -> Result<Manifest, String> {
+  if input.len() > 16777216 { return Err(String.from("manifest larger than 16 MiB")) }
   var section = 0
   var package_rows = String.new()
   var dependencies = List<Dependency>.new()
   var names = Set<String>.new()
   var has_package = false
   var has_dependencies = false
-  for line in input.split("\n") {
+  let lines = input.split("\n")
+  if lines.len() > 100000 { return Err(String.from("manifest has more than 100000 lines")) }
+  for line in lines {
     let clean = uncomment(line, false)
     let row = clean.trim()
     if row.len() == 0 { continue }

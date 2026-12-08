@@ -5,16 +5,24 @@ import std.io
 import package_manifest
 import package_resolve as resolver
 
-fn run(command: view String, manifest: view package_manifest.Manifest) -> Result<Int, String> {
+fn run(command: view String, manifest: view package_manifest.Manifest, update: Bool) -> Result<Int, String> {
   match env.current_dir() {
     Err(error) => { return Err(String.from(error.message)) }
-    Ok(root) => { return run_at(command, root, manifest) }
+    Ok(root) => { return run_at(command, root, manifest, update) }
   }
   return Err(String.from("cannot find project directory"))
 }
 
-fn run_at(command: view String, root: view String, manifest: view package_manifest.Manifest) -> Result<Int, String> {
-  let selected = resolver.resolve(root, manifest)?
+fn run_at(command: view String, root: view String, manifest: view package_manifest.Manifest, update: Bool) -> Result<Int, String> {
+  let locked = !command.eq("render-lock")
+  var old = String.new()
+  if !update {
+    match fs.read_to_string("yerux.lock") {
+      Err(error) => { if locked || error.code != 2 { return Err("cannot read yerux.lock: {error.message}") } }
+      Ok(text) => { old = move text }
+    }
+  }
+  let selected = resolver.resolve(root, manifest, old, locked)?
   let rendered = resolver.render(manifest, selected)
   if command == "render-lock" {
     match io.write_stdout(rendered) {
@@ -22,33 +30,30 @@ fn run_at(command: view String, root: view String, manifest: view package_manife
       Ok(written) => { return Ok(0) }
     }
   }
-  match fs.read_to_string("yerux.lock") {
-    Err(error) => { return Err("cannot read yerux.lock: {error.message}") }
-    Ok(text) => {
-      if manifest.dependencies.len() == 0 { return package_manifest.check_lock(manifest, text) }
-      if !text.eq(rendered) { return Err(String.from("stale yerux.lock; run yerux lock")) }
-      return Ok(0)
-    }
-  }
-  return Err(String.from("cannot verify yerux.lock"))
+  if manifest.dependencies.len() == 0 { return package_manifest.check_lock(manifest, old) }
+  if !old.eq(rendered) { return Err(String.from("stale yerux.lock; run yerux lock")) }
+  return Ok(0)
 }
 
-fn package_command(command: view String) -> Result<Int, String> {
+fn package_command(command: view String, update: Bool) -> Result<Int, String> {
   let manifest = resolver.read(".")?
   if command == "__selfhost-test-lock" && manifest.dependencies.len() > 0 {
     return Err(String.from("selfhost test --locked does not support package imports yet"))
   }
-  return run(command, manifest)
+  return run(command, manifest, update)
 }
 
 fn main() {
   let args = env.args()
-  if args.len() != 2 || !(args.at(1) == "render-lock" || args.at(1) == "check-lock" || args.at(1) == "__selfhost-test-lock") {
-    io.eprintln("usage: package-tool <render-lock|check-lock>")
+  let update = args.len() == 3 && args.at(1) == "render-lock" && args.at(2) == "--update"
+  let ordinary = args.len() == 2 && (args.at(1) == "render-lock" || args.at(1) == "check-lock" ||
+    args.at(1) == "__selfhost-test-lock")
+  if !update && !ordinary {
+    io.eprintln("usage: package-tool render-lock [--update] | check-lock")
     env.exit(2)
     return
   }
-  match package_command(args.at(1)) {
+  match package_command(args.at(1), update) {
     Ok(status) => { env.exit(status) }
     Err(error) => { io.eprintln(error); env.exit(1) }
   }

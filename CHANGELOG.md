@@ -4,7 +4,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
-- The experimental Yerux package tool reads simple dependency-free manifests and renders or validates format-1 locks.
+- The experimental Yerux package tool resolves path and Git dependency graphs with SemVer requirements and renders or validates format-1 locks.
 
 - The selfhost test runner validates project locks with `--locked` in packages without dependencies.
 
