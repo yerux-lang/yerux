@@ -1463,14 +1463,12 @@ fn call(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, ty: view St
         "{source.code}.tag == 1 ? ({c}){{ .tag = 1, .v1.p0 = {transfer(gen, tree, payload)} }} : ({c}){{ .tag = 2, .v2.p0 = {transfer(gen, tree, error)} }}")
     }
     if name == "__comptime" && tree.at(args).end > args + 1 && tree.at(args + 1).end == tree.at(args).end {
-      let folded = comptime.evaluate(gen.checked, tree, args + 1)
-      if folded.error != "" {
-        io.eprintln("error: {folded.error}")
-        env.exit(1)
-      }
-      if folded.supported {
+      var machine = comptime.machine()
+      var constant = 0
+      let code_view = comptime.program(gen.checked.identities, gen.checked.expressions, gen.checked.comptime_functions)
+      if comptime.run(machine, tree, code_view, args + 1, constant) {
         var code = String.new()
-        if ty != "nothing" { code = "{folded.value}" }
+        if ty != "nothing" { code = "{constant}" }
         return Value { ty: String.from(ty), code: move code }
       }
       return expression(gen, tree, args + 1)

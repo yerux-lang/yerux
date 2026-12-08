@@ -5,6 +5,7 @@ import ast
 import locals
 import type_terms
 import ownership
+import comptime
 
 struct FieldType { name: String, ty: String }
 struct Variant { name: String, payload: List<String> }
@@ -5329,6 +5330,24 @@ fn check_link(types: mut Types, tree: view List<ast.AstNode>, decl: Int) {
   }
 }
 
+// every outermost `comptime e` is evaluated; a panic or something unavailable at compile time is an error
+fn check_comptime(types: mut Types, tree: view List<ast.AstNode>) {
+  var inside = 0
+  var code = comptime.program(types.identities, types.expressions, types.comptime_functions)
+  for node in 0..tree.len() {
+    if node < inside || tree.at(node).tag != "Call" || !ast.name_at(tree, node, 0).eq("__comptime") { continue }
+    inside = tree.at(node).end
+    var m = comptime.machine()
+    var value = 0
+    let folded = comptime.run(m, tree, code, node, value)
+    if !comptime.failed(m) { continue }
+    types.site_span = String.new()
+    point(types, tree, comptime.failed_node(m))
+    issue(types, comptime.failure(m))
+    for text in comptime.failure_notes(m) { note(types, text) }
+  }
+}
+
 pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, verify_ownership: Bool,
     trace: Bool, user_lines: Int) -> Types {
   var types = Types {
@@ -5579,6 +5598,7 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
   }
   // calls are only resolved in a program that checks
   if types.errors == 0 && !trace { check_lock_waits(types, tree, functions, prelude) }
+  if types.errors == 0 { check_comptime(types, tree) }
   types.generics.clear()
   types.copy_params.clear()
   types.ordered_params.clear()
