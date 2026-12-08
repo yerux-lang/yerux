@@ -237,8 +237,15 @@ Estado:
   preludios sin usarse (`mentioned_prelude.yx`: basta con escribir `spawn` en una cadena).
   El resolver aún pierde la posición de las llamadas calificadas que reescribe y no entrega una tabla de archivos
   ordenada como Rust ([fricción 302](../FRICTION.md#302-open-linking-a-qualified-call-drops-its-source-position)).
-  Siguen pendientes la creación y destrucción de closures, los destructores genéricos y los métodos por defecto
-  en traits.
+  Siguen pendientes los destructores genéricos y los métodos por defecto en traits.
+- **B5, hilos en `lower` (pendiente; se hará cuando el compilador o las pruebas lo pidan).** Medido con un programa
+  mínimo de `spawn` y `join`; en este orden, cada paso probado aparte:
+  1. `Box<T>`, que se puede probar sin hilos.
+  2. Registro de limpieza ante pánico: un programa con hilos cambia el IR de todas sus funciones
+     (`CleanupPush`/`Pop` y `__panic_drop` por cada valor que posee memoria).
+  3. `JoinHandle` y su destructor.
+  4. Bajar `prelude_threads.yx` desde su fuente (`join`, `__spawn_owned`).
+  5. `spawn move` y las operaciones de hilo.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
   grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. La pasada completa de `native_matrix.sh` incluye los
   goldens de stdlib y concurrencia.
