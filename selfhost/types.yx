@@ -6,6 +6,7 @@ import locals
 import type_terms
 import ownership
 import comptime
+import names
 
 struct FieldType { name: String, ty: String }
 struct Variant { name: String, payload: List<String> }
@@ -1910,10 +1911,10 @@ fn distance(a: view String, b: view String) -> Int {
 fn unknown_builtin_method(types: mut Types, owner: view String, name: view String) -> Bool {
   let family = type_terms.base(owner)
   if family == "List" {
-    // Neither this list nor the String one is read from the library: tests/selfhost_names.sh holds them to what the
-    // Rust compiler accepts. `join` is only for a List<String>.
-    if listed("push pop len get at set clear swap insert remove sort extend contains index_of reverse truncate is_empty clone show eq cmp swap_remove split_at split_at_mut chunks windows into_iter to_string is_sorted cloned copy heap_range insertion_range qsort sift_down slice", name) { return false }
-    if name == "join" && type_terms.element(owner) == "String" { return false }
+    // what the compiler builds in, plus what the library declares (names.yx is generated from it)
+    if listed("push pop len get at set clear swap split_at split_at_mut chunks windows to_string", name) ||
+        listed(names.list_library(), name) { return false }
+    if type_terms.element(owner) == "String" && listed(names.list_string_library(), name) { return false }
     issue(types, "List has no method '{name}'")
     note(types, "methods: push(x), pop(), len(), get(i), at(i), set(i, x), clear(), swap(i, j), and the library methods (insert, remove, sort, ...)")
     var module = String.new()
@@ -1921,9 +1922,9 @@ fn unknown_builtin_method(types: mut Types, owner: view String, name: view Strin
     if name == "sort_by" {
       module = String.from("sort")
       function = String.from("stable_by")
-    } else if listed("map for_each filter retain fold any all count position find enumerate take skip step_by sum product sum_float min max", name) {
+    } else if listed(names.iter_functions(), name) {
       module = String.from("iter")
-    } else if listed("unstable_by unstable stable_by stable is_sorted_by reverse dedup dedup_by lower_bound_by upper_bound_by binary_search_by binary_search lower_bound upper_bound", name) {
+    } else if listed(names.sort_functions(), name) {
       module = String.from("sort")
     }
     if name == "iter" {
@@ -1934,9 +1935,10 @@ fn unknown_builtin_method(types: mut Types, owner: view String, name: view Strin
     return true
   }
   if owner != "String" { return false }
-  if listed("len push_str push_int push_char push_byte push_slice push_raw reserve eq byte char_at char_size clear slice chars starts_with ends_with find contains trim trim_start trim_end clone split replace repeat to_lower to_upper parse_int cmp show hash lines to_string as_ptr from_raw change_case char_count find_from is_boundary is_empty raw_addr", name) { return false }
+  if listed("len push_str push_int push_char push_byte push_slice push_raw reserve byte char_at char_size clear raw_addr chars to_string as_ptr from_raw", name) ||
+      listed(names.string_library(), name) { return false }
   issue(types, "String has no method '{name}'")
-  if listed("chars char_offsets nth_char_offset reverse starts_with ends_with contains find rfind count is_blank all_ascii replace to_lower to_upper repeat trim trim_start trim_end strip_prefix strip_suffix capitalize split split_once rsplit_once split_ws lines parse_int_radix parse_int parse_bool parse_float", name) {
+  if listed(names.text_functions(), name) {
     note(types, "help: `{name}` is a function of std.text: add `import std.text` and write `text.{name}(s, ..)`")
   } else {
     var near = String.new()

@@ -12,6 +12,10 @@ bins=${SELFHOST_BIN_DIR:-$PWD/target/selfhost}
 tmp=$(mktemp -d)
 trap 'rm -rf "${tmp:?}"' EXIT
 ulimit -s 262144 2>/dev/null || true
+if ! diff <(bash selfhost/gen_names.sh) selfhost/names.yx >&2; then
+  echo "selfhost names: selfhost/names.yx is stale: run selfhost/gen_names.sh >selfhost/names.yx" >&2
+  exit 1
+fi
 python3 -I - "$YERUX_RUST" "$bins/yerux-self" "$tmp" <<'PY'
 import glob, re, subprocess, sys
 rust, own, tmp = sys.argv[1:4]

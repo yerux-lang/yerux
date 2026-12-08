@@ -850,6 +850,7 @@ numbering and entries with no emitted positions.
 argument with `function 'sqrt' does not exist`, could not compile a reached `todo()` or `unreachable()`, and accepted
 names the Rust compiler does not know (`list.first()`, `s.rfind()`, `drop(s)`, `list.map()`).
 `tests/selfhost_names.sh` now asks both compilers about every name the Rust checker and the library mention and fails
-on a name only the self-host denies. Deriving the lists is not possible yet: the self-host does not link
-`prelude_string.yx` or `prelude_list.yx`. Still accepted only by the self-host: `chunks`, `windows`, `split_at` with
+on a name only the self-host denies. What the library declares is no longer written by hand: `selfhost/gen_names.sh`
+reads it from `src/prelude*.yx` and `src/std` into `selfhost/names.yx`, and the same test fails when that file is
+stale; only what the compiler itself builds in is still listed in `types.yx`. Still accepted only by the self-host: `chunks`, `windows`, `split_at` with
 no arguments, `copy` and `slice` on a List<String>.
