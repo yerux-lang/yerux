@@ -1,0 +1,14 @@
+struct Buffer {
+    marker: Int,
+    value: String,
+}
+
+fn main() {
+    let source = Buffer { marker: 1, value: String.from("aéz") }
+    var target = Buffer { marker: 2, value: String.from(">") }
+    unsafe {
+        let address = source.value.raw_addr()
+        target.value.push_raw(address + 1, source.value.len() - 2)
+    }
+    print(target.value)
+}

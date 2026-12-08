@@ -1,0 +1,24 @@
+struct Cell<T> { value: T }
+
+impl<T: Copy> Cell<T> {
+  fn replace<U>(view self, next: U) -> Cell<U> {
+    return Cell<U> { value: move next }
+  }
+}
+
+struct Factory {}
+
+impl Factory {
+  fn build<T>(value: T) -> Cell<T> {
+    return Cell<T> { value: move value }
+  }
+}
+
+fn main() {
+  let first = Factory.build(42)
+  let second = first.replace(true)
+  print(first.value)
+  print(second.value)
+  let third = second.replace(String.from("owned"))
+  print(third.value)
+}

@@ -609,6 +609,31 @@ fn imported_text(build: view Build, text: view String, depth: Int) -> String {
   return out
 }
 
+fn has_sync_name(text: view String) -> Bool {
+  for word in ["Sender", "Receiver", "Shared", "Locked", "Mutex", "RwLock", "thread_pool", "select2"] {
+    if text.contains(word) { return true }
+  }
+  return false
+}
+
+fn needs_sync_prelude(build: view Build, scan: view String) -> Bool {
+  if !has_sync_name(scan) { return false }
+  // The source scan is a prefilter. Only actual identifiers request the prelude.
+  let input = path.join(build.work, "prelude-scan.yx")
+  if !write(input, scan) { return true }
+  var args = List<String>.new()
+  args.push(move input)
+  match quietly(path.join(build.stages, "lexer"), args) {
+    None => { return true }
+    Some(tokens) => {
+      for row in tokens.split("\n") {
+        if row.starts_with("Id:") && has_sync_name(unhex(row.slice(3, row.len()))) { return true }
+      }
+    }
+  }
+  return false
+}
+
 fn with_prelude(build: view Build, source: view String) -> String {
   let text = read_text(source)
   var imports = String.from(build.imported)
@@ -638,11 +663,7 @@ fn with_prelude(build: view Build, source: view String) -> String {
     if uses(scan, needle) { combinators = true }
   }
   if combinators { head.push_str(read_text(path.join(build.runtime, "prelude_combinators.yx"))) }
-  var synchronized = false
-  for word in ["Sender", "Receiver", "Shared", "Locked", "Mutex", "RwLock", "thread_pool", "select2"] {
-    if uses(scan, word) { synchronized = true }
-  }
-  if synchronized { head.push_str(read_text(path.join(build.runtime, "prelude_sync.yx"))) }
+  if needs_sync_prelude(build, scan) { head.push_str(read_text(path.join(build.runtime, "prelude_sync.yx"))) }
   if uses_word(scan, "spawn") || uses_word(scan, "JoinHandle") || uses_word(scan, "ThreadPanic") {
     head.push_str(read_text(path.join(build.runtime, "prelude_spawn.yx")))
   }

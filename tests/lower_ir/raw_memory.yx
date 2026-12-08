@@ -1,0 +1,14 @@
+fn main() {
+    unsafe {
+        let before = String.from("memory")
+        let address = __alloc(8)
+        __store64(address, 1234)
+        print(__load64(address))
+        __store8(address, 59)
+        print(__load8(address))
+        __free(address)
+        print(__global(17) != 0)
+        print(__syscall(39, 0, 0, 0, 0, 0, 0) > 0)
+        print(before)
+    }
+}

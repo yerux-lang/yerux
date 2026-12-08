@@ -101,6 +101,18 @@ fn main() {
 }
 SOURCE
 "$driver" --runtime "$tmp/custom-runtime" --emit-ast "$tmp/std-api.yx" -o "$tmp/std-api.ast"
+# A std.fs comment and a string literal mention sync types, but only lexer identifiers request the prelude.
+cat >"$tmp/prelude-scan.yx" <<'SOURCE'
+import std.fs
+fn main() { print("Mutex") }
+SOURCE
+"$driver" --emit-ast "$tmp/prelude-scan.yx" -o "$tmp/prelude-scan.ast"
+if grep -q '546872656164506f6f6c5374617465' "$tmp/prelude-scan.ast"; then
+  printf 'selfhost driver included the sync prelude for a comment or text literal\n' >&2
+  exit 1
+fi
+"$driver" --emit-ast tests/concurrency_mutex.yx -o "$tmp/prelude-sync.ast"
+grep -q '546872656164506f6f6c5374617465' "$tmp/prelude-sync.ast"
 cat >"$tmp/std-private.yx" <<'SOURCE'
 import std.io as terminal
 fn main() { let hidden = terminal.source_private() }
