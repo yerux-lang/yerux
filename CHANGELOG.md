@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self check` draws the position and notes of import, declaration, unreachable arm and moved-in-loop errors like
+  `yerux check` (H6).
 - `yerux-self check` rejects indexing a number, `match move` over a tuple that owns memory and other programs it
   accepted or failed on while generating C (friction 305).
 - Cloning an array of more than 64 owned values, or of values without `Clone`, reports its error instead of crashing

@@ -79,15 +79,43 @@ fn locate(resolver: mut Resolver, tree: view List<ast.AstNode>, node: Int) {
   }
 }
 
-// An error of the entry file with a position goes to `yerux-self` as the rows it draws; the rest is written here.
+// An error with a position goes to `yerux-self` as the rows it draws (`In:` names a file other than the entry one);
+// without a position it is written here.
 fn explain(resolver: view Resolver, module_id: Int, message: view String, notes: view List<String>) {
-  if module_id == 0 && resolver.site.len() > 0 {
+  if resolver.site.len() > 0 {
+    if module_id != 0 {
+      var file = String.from(resolver.modules.at(module_id).key)
+      if resolver.modules.at(module_id).source.len() > 0 { file = String.from(resolver.modules.at(module_id).source) }
+      print("In:{encoded(file)}")
+    }
     print("Error:{encoded(String.from(message))}:{resolver.site}")
     for note in notes { print("Note:{encoded(String.from(note))}") }
   } else {
     io.eprintln("error: {message}")
     for note in notes { io.eprintln("  = {note}") }
   }
+}
+
+fn keyword(name: view String) -> Bool {
+  let words = "fn let var if else while return move view mut true false struct enum match defer trait dyn impl for in break continue unsafe spawn parallel scope"
+  return String.from(words).split(" ").contains(String.from(name))
+}
+
+fn public_items(resolver: view Resolver, key: view String) -> List<String> {
+  var names = List<String>.new()
+  let id = module_index(resolver, key)
+  if id < 0 { return names }
+  for symbol in resolver.modules.at(id).symbols {
+    if symbol.public { names.push(String.from(symbol.name)) }
+  }
+  return names
+}
+
+// `line:column` from the position of `node`, over `length` characters
+fn locate_name(resolver: mut Resolver, tree: view List<ast.AstNode>, node: Int, length: Int) {
+  locate(resolver, tree, node)
+  let parts = resolver.site.split(":")
+  if parts.len() == 3 { resolver.site = "{parts.at(0)}:{parts.at(1)}:{length}" }
 }
 
 fn issue(resolver: mut Resolver, module_id: Int, message: view String) {
@@ -99,9 +127,33 @@ fn issue(resolver: mut Resolver, module_id: Int, message: view String) {
     // linking for a build: the wording of the Rust compiler (the comparison rows above stay as they are)
     let parts = message.split(":")
     if parts.len() == 4 && parts.at(0) == "unknown-item" {
-      io.eprintln("error: module '{parts.at(2)}' has no item called '{parts.at(3)}'")
+      var notes = List<String>.new()
+      if keyword(parts.at(3)) {
+        notes.push("'{parts.at(3)}' is a reserved word, so no module can export an item with that name")
+      }
+      let exported = public_items(resolver, parts.at(2))
+      if exported.len() == 0 { notes.push("module '{parts.at(2)}' has no `pub` items") }
+      else { notes.push("public items of '{parts.at(2)}': {exported.join(", ")}") }
+      notes.push(String.from("help: check the module alias and exported item name; qualify the name with the correct module"))
+      explain(resolver, module_id, "module '{parts.at(2)}' has no item called '{parts.at(3)}'", notes)
     } else if parts.len() == 4 && parts.at(0) == "private-item" {
-      io.eprintln("error: '{parts.at(3)}' is private in module '{parts.at(2)}'")
+      var notes = List<String>.new()
+      var what = String.from("type")
+      var keyword_of = String.from("struct")
+      let owner_module = module_index(resolver, parts.at(2))
+      if owner_module >= 0 {
+        let index = symbol_index(resolver.modules.at(owner_module).symbols, parts.at(3))
+        if index >= 0 && resolver.modules.at(owner_module).symbols.at(index).is_function {
+          what = String.from("function")
+          keyword_of = String.from("fn")
+        } else if index >= 0 && resolver.modules.at(owner_module).symbols.at(index).is_const {
+          what = String.from("constant")
+          keyword_of = String.from("const")
+        }
+      }
+      let file = parts.at(2).replace(".", "/")
+      notes.push("help: add `pub` before the {what} in {file}.yx to share it: `pub {keyword_of} {parts.at(3)}`")
+      explain(resolver, module_id, "'{parts.at(3)}' is private in module '{parts.at(2)}'", notes)
     } else if parts.len() == 3 && parts.at(0) == "duplicate-alias" {
       var notes = List<String>.new()
       notes.push("help: rename one of them: `import {parts.at(2)} as other_name`")
@@ -115,8 +167,9 @@ fn issue(resolver: mut Resolver, module_id: Int, message: view String) {
       notes.push(String.from("the type of a public constant is part of the module's interface, so it is written out"))
       explain(resolver, module_id, String.from("a `pub const` needs an explicit type: `pub const N: Int = ...`"), notes)
     } else if message == "late-import" {
-      io.eprintln("error: `import` must come before every other declaration")
-      io.eprintln("  = help: move all `import` lines to the top of the file")
+      var notes = List<String>.new()
+      notes.push(String.from("help: move all `import` lines to the top of the file"))
+      explain(resolver, module_id, String.from("`import` must come before every other declaration"), notes)
     } else if parts.len() == 2 && parts.at(0) == "cycle" {
       // the modules still loading from the one imported again, up to this one
       var chain = String.from(parts.at(1))
@@ -128,9 +181,10 @@ fn issue(resolver: mut Resolver, module_id: Int, message: view String) {
         if known.loading && seen { chain.push_str(" -> {known.owner}") }
         if known.loading && (known.owner == parts.at(1) || (known.owner == "@" && !named)) { seen = true }
       }
-      io.eprintln("error: import cycle: {chain} -> {parts.at(1)}")
-      io.eprintln("  = modules cannot import each other, directly or through others")
-      io.eprintln("  = help: move what they share into a third module that both of them import")
+      var notes = List<String>.new()
+      notes.push(String.from("modules cannot import each other, directly or through others"))
+      notes.push(String.from("help: move what they share into a third module that both of them import"))
+      explain(resolver, module_id, "import cycle: {chain} -> {parts.at(1)}", notes)
     } else { io.eprintln(row) }
   } else { print(row) }
   resolver.site.clear()
@@ -189,6 +243,7 @@ fn import_module(resolver: mut Resolver, ctx: mut FileContext, tree: view List<a
   }
   var id = module_index(resolver, key)
   if id >= 0 && resolver.modules.at(id).loading {
+    locate(resolver, tree, decl)
     issue(resolver, ctx.module_id, "cycle:{dep}")
     return
   }
@@ -296,12 +351,17 @@ fn visit(resolver: mut Resolver, ctx: mut FileContext, tree: view List<ast.AstNo
     if tree.at(recv).tag == "Var" {
       let alias = ast.name_at(tree, recv, 0)
       let member = ast.name_at(tree, index, 1)
+      locate_name(resolver, tree, recv, alias.len() + 1 + member.len())
       if !ctx.shadowed.contains(alias) && resolve_qualified(resolver, ctx, alias, member) {
         first = tree.at(recv).end
       }
+      resolver.site.clear()
     }
   } else if tag == "Type" || tag == "DynType" || tag == "StructLit" {
-    resolve_path(resolver, ctx, ast.name_at(tree, index, 0), "type")
+    let written = ast.name_at(tree, index, 0)
+    locate_name(resolver, tree, index, written.len())
+    resolve_path(resolver, ctx, written, "type")
+    resolver.site.clear()
   } else if tag == "GenericMember" || tag == "Variant" {
     resolve_path(resolver, ctx, ast.name_at(tree, index, 0), "value")
   } else if tag == "Generic" {
@@ -370,6 +430,7 @@ fn module_items(resolver: mut Resolver, ctx: mut FileContext, tree: view List<as
   while i < end {
     let decl = ast.child(tree, i, 2)
     if tree.at(decl).tag == "Import" {
+      locate_name(resolver, tree, decl, 6)
       issue(resolver, ctx.module_id, String.from("late-import"))
       late = true
       break
@@ -380,6 +441,7 @@ fn module_items(resolver: mut Resolver, ctx: mut FileContext, tree: view List<as
   if !late {
     for node in start..end {
       if tree.at(node).tag == "Var" && tree.at(node + 1).tag == "696d706f7274" {
+        locate_name(resolver, tree, node, 6)
         issue(resolver, ctx.module_id, String.from("late-import"))
         break
       }
@@ -523,7 +585,13 @@ fn linked_node(resolver: mut Resolver, ctx: view FileContext, tree: view List<as
       let bound = ast.decoded_name(tree, i)
       resolver.output.push_str(encoded(linked_name(resolver, ctx, bound)))
     }
-    resolver.output.push_str("])")
+    resolver.output.push_str("]")
+    // the position of an entry file's parameter travels with it
+    let after = tree.at(bounds).end
+    if after < tree.at(node).end && resolver.modules.at(ctx.module_id).owner == "@" {
+      resolver.output.push_str(",Pos({tree.at(after + 1).tag},{tree.at(after + 2).tag},{tree.at(after + 3).tag})")
+    }
+    resolver.output.push_str(")")
     return
   }
   if tag == "Method" || tag == "Field" {

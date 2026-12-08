@@ -166,6 +166,10 @@ más (`tests/selfhost_parity.known`). Por primera diferencia, en `tests/e*`: sin
 Antes del lote 1: una opción `--why` en `selfhost_parity.sh` que dé esa clasificación. Para cerrar H6: comparar contra
 `tests/expected/*.err` sin ejecutar el compilador Rust.
 
+Lote 1 (`selfhost_parity.sh --why`): de 35 programas sin posición quedan 12. Diez son «cannot wait or acquire a lock
+inside a with closure», que además pide la cadena de llamadas en las notas (el análisis del self-host no la guarda), y
+dos son casos sueltos: el presupuesto de `comptime` y un literal fuera de rango en una instancia.
+
 ## 4. Riesgos
 
 - **Blanco móvil**: cada función nueva del compilador Rust abre brecha (la ronda 26 encontró dos recién
