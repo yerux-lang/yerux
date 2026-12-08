@@ -1,0 +1,65 @@
+// `if` and `match` whose value is an aggregate
+struct Point { x: Int, y: Int }
+
+fn find(n: Int) -> Option<List<String>> {
+    if n > 0 {
+        var found = List<String>.new()
+        found.push(String.from("a"))
+        return Some(move found)
+    }
+    return None
+}
+
+fn early(n: Int) -> Int {
+    var args = match find(n) {
+        None => { return 0 }
+        Some(guard) => move guard
+    }
+    args.push(String.from("x"))
+    return args.len()
+}
+
+fn pick(n: Int) -> String {
+    let text = if n > 1 { String.from("many") } else if n > 0 { String.from("one") } else { String.from("none") }
+    return move text
+}
+
+fn nested(n: Int, m: Int) -> String {
+    return match find(n) {
+        Some(a) => match m {
+            0 => String.from("zero"),
+            _ => String.from("other")
+        }
+        None => String.from("empty")
+    }
+}
+
+fn point(n: Int) -> Int {
+    let a = Point { x: 1, y: 2 }
+    let p = if n > 0 { a } else { Point { x: 3, y: 4 } }
+    return p.x + p.y
+}
+
+fn total(items: view List<String>) -> Int {
+    return items.len()
+}
+
+fn main() {
+    var args = match find(1) {
+        Some(a) => move a,
+        None => {
+            print("none")
+            List<String>.new()
+        }
+    }
+    print(args.len())
+    print(early(1))
+    print(pick(2))
+    print(nested(1, 0))
+    print(point(1))
+    let n = total(match find(0) {
+        Some(a) => move a,
+        None => List<String>.new()
+    })
+    print(n)
+}

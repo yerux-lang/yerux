@@ -282,7 +282,7 @@ Estado:
   | `lower` | `Float32.to_bits()` |
   | `prelude_spawn` | Instanciación genérica con `ThreadPanic`. Rust ya aporta `Show` para ese tipo y rechaza la implementación duplicada al importar este preámbulo directamente. |
   | `x64`, `x64alloc` | `Array<Int, 11>.at()` |
-  | `yerux-self` | `match` que produce `List<String>` |
+  | `yerux-self` | IR idéntico (438 funciones); `if` y `match` con valor agregado (`value_aggregate.yx`) |
 
   Los cuatro módulos de paquetes superaron `Derive` con implementaciones explícitas de `Clone` y
   `Option<Int>.is_some()` al cargar los métodos de `src/prelude_opt.yx`. `option_predicates.yx`
@@ -293,6 +293,14 @@ Estado:
   superan `Array.len()` y se detienen al indexar un array.
   El inventario compara el IR de cada entrada enlazada. Queda pendiente compilar el controlador y las
   etapas con el backend nativo y comparar dos generaciones del ELF.
+- **B5, hilos en `lower` (pendiente; se hará cuando el compilador o las pruebas lo pidan).** Medido con un programa
+  mínimo de `spawn` y `join`; en este orden, cada paso probado aparte:
+  1. `Box<T>`, que se puede probar sin hilos (hecho: `box*.yx`).
+  2. Registro de limpieza ante pánico: un programa con hilos cambia el IR de todas sus funciones
+     (`CleanupPush`/`Pop` y `__panic_drop` por cada valor que posee memoria).
+  3. `JoinHandle` y su destructor.
+  4. Bajar `prelude_threads.yx` desde su fuente (`join`, `__spawn_owned`).
+  5. `spawn move` y las operaciones de hilo.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
   grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. La pasada completa de `native_matrix.sh` incluye los
   goldens de stdlib y concurrencia.

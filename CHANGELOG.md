@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `selfhost/lower.yx` lowers `if` and `match` whose value is a `String`, a list or a struct; the linked
+  `yerux-self.yx` now yields the same IR as Rust.
 - `yerux-self check` draws the position and notes of import, declaration, unreachable arm and moved-in-loop errors like
   `yerux check` (H6).
 - `yerux-self check` rejects indexing a number, `match move` over a tuple that owns memory and other programs it

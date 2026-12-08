@@ -124,6 +124,7 @@ struct Lower {
   loops: List<Loop>,
   deferred: List<Int>,
   dead: Bool,
+  choosing: Int,
   // the owned variables of the open scopes, oldest first, and by binding its drop flag (-1 without one)
   owned: List<Owned>,
   flags: List<Int>,
@@ -1070,19 +1071,7 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   if kind == "Un" { return unary(l, tree, node) }
   if kind == "Bin" { return operator(l, tree, node) }
   if kind == "Call" { return call(l, tree, node) }
-  if kind == "IfExpr" {
-    scalar(l, tree, node)
-    let result = constant(l, 0)
-    branches(l, tree, node, result)
-    return result
-  }
-  if kind == "MatchExpr" {
-    let ty = expression_type(l, node)
-    if !is_scalar(ty) { unsupported("a `match` with a value of type {ty}") }
-    let result = constant(l, 0)
-    arms(l, tree, node, result)
-    return result
-  }
+  if kind == "IfExpr" || kind == "MatchExpr" { return chosen(l, tree, node) }
   unsupported("the expression {kind}")
   return 0
 }
@@ -2887,6 +2876,47 @@ fn plain_arms(tree: view List<ast.AstNode>, list: Int) -> Bool {
   return true
 }
 
+// An `if` or `match` used as a value is a hidden variable which each branch assigns and which is moved out at the
+// end. A scalar one is a register; an aggregate one starts as moved out, so the first assignment releases nothing.
+fn chosen(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  let ty = expression_type(l, node)
+  let mark = l.owned.len()
+  var result = -1
+  var flag = -1
+  if is_scalar(ty) { result = constant(l, 0) } else {
+    let count = words(l, ty)
+    result = new_slot(l, count)
+    if owns(l, ty) {
+      flag = track(l, -1, result, ty)
+      clear_flag(l, flag)
+    }
+  }
+  let outer = l.choosing
+  l.choosing = flag
+  if tag(tree, node) == "IfExpr" { branches(l, tree, node, result) } else { arms(l, tree, node, result) }
+  l.choosing = outer
+  clear_flag(l, flag)
+  leave(l, mark)
+  return result
+}
+
+// the last expression of a branch, into the hidden variable of its `if` or `match`
+fn choose(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int) {
+  let ty = expression_type(l, node)
+  let v = expression(l, tree, node)
+  if is_scalar(ty) {
+    copy(l, result, v)
+    return
+  }
+  if l.choosing >= 0 {
+    let flag = l.choosing
+    drop_if_live(l, flag, result, ty)
+    emit(l, instruction(ir.Kind.Const, flag, -1, -1, 1))
+  }
+  let count = words(l, ty)
+  copy_words(l, result, v, count)
+}
+
 // `match`: when `result` is a register, the last expression of the arm taken goes into it
 fn arms(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int) {
   let list = ast.child(tree, node, 1)
@@ -3418,13 +3448,12 @@ fn statements(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int
   while at < tree.at(list).end {
     let last = tree.at(at).end == tree.at(list).end
     if result >= 0 && last && tree.at(at).tag == "Expr" {
-      let v = expression(l, tree, ast.child(tree, at, 0))
-      copy(l, result, v)
+      choose(l, tree, ast.child(tree, at, 0), result)
     } else if result >= 0 && last && tree.at(at).tag == "If" {
       // `else if` of a value: each side goes into the same register
       branches(l, tree, at, result)
     } else if result >= 0 && last && tree.at(at).tag == "Match" {
-      unsupported("a `match` as the last statement of a value")
+      arms(l, tree, at, result)
     } else {
       statement(l, tree, at)
     }
@@ -5819,6 +5848,7 @@ fn main() {
     loops: List<Loop>.new(),
     deferred: List<Int>.new(),
     dead: false,
+    choosing: -1,
     owned: List<Owned>.new(),
     flags: List<Int>.new(),
     helpers: List<Routine>.new(),
