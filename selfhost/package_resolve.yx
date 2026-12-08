@@ -231,9 +231,15 @@ pub fn resolve(root: view String, package: view manifest.Manifest,
   return solve(ctx, move selected, move queue, 0)
 }
 
-fn quoted(text: view String) -> String {
-  let escaped = text.replace("\\", "\\\\").replace("\"", "\\\"")
-  return "\"{escaped}\""
+pub fn latest_tag(root: view String, url: view String) -> Result<String, String> {
+  let ctx = Context { root: String.from(root), locked: false, pins: List<git.LockedPin>.new() }
+  let edge = manifest.Dependency { name: String.new(), kind: String.from("git"),
+    source: String.from(url), tag: String.new(), requirement: String.from("*") }
+  let request = Request { owner: String.from(root), checkout: String.new(), edge: move edge, chain: List<String>.new() }
+  let source = pin_source(ctx, request)?
+  let candidates = git.candidates(root, source, request.edge)?
+  if candidates.len() > 0 { return Ok(String.from(candidates.at(0).tag)) }
+  return Ok(String.new())
 }
 
 fn dependency_list(package: view manifest.Manifest) -> String {
@@ -257,8 +263,8 @@ pub fn render(package: view manifest.Manifest, selected: view List<Selected>) ->
   for name in names {
     let entry = selected.at(find(selected, name))
     out.push_str("\n[[package]]\nname = \"{name}\"\nversion = \"{entry.manifest.version}\"\n")
-    out.push_str("kind = \"{entry.pin.kind}\"\nsource = {quoted(entry.pin.source)}\n")
-    if entry.pin.tag.len() > 0 { out.push_str("tag = {quoted(entry.pin.tag)}\n") }
+    out.push_str("kind = \"{entry.pin.kind}\"\nsource = {manifest.quoted(entry.pin.source)}\n")
+    if entry.pin.tag.len() > 0 { out.push_str("tag = {manifest.quoted(entry.pin.tag)}\n") }
     if entry.pin.rev.len() > 0 { out.push_str("rev = \"{entry.pin.rev}\"\n") }
     out.push_str(dependency_list(entry.manifest))
   }

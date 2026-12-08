@@ -42,8 +42,8 @@ backend C, desde archivos o directorios y con filtro por nombre. El arnés
 puntual compara la salida con Rust para tres casos válidos y comprueba que
 el runner sigue tras errores de compilación y ejecución. `--native` conecta
 el backend AST experimental x86-64, con cobertura limitada. `--locked`
-verifica proyectos sin dependencias con la semilla Rust y ejecuta sus tests.
-Falta integrar el grafo de dependencias.
+verifica el lock con el gestor en Yerux antes de ejecutar los tests del
+proyecto. Los tests usan el mismo grafo de dependencias que build.
 [Uso y prueba puntual](../SELFHOST.md#run-unit-tests-with-selfhost).
 
 ## Avance de paquetes
@@ -52,9 +52,11 @@ El compañero en Yerux resuelve grafos transitivos por ruta y Git,
 incluidos rangos SemVer, etiquetas anotadas, revisión fijada, conflictos,
 retroceso y actualización. La prueba puntual compara locks byte a byte
 con Rust y verifica pins desde caché sin acceso al origen. `build`,
-`check` y `run` de selfhost usan este grafo, preservan el ámbito de
+`check`, `run` y `test` de selfhost usan este grafo, preservan el ámbito de
 imports por paquete y publican el lock con una operación atómica en
-modo normal. Quedan la edición de manifiestos y `test` con dependencias.
+modo normal. `new`, `add`, `lock` y `update` usan el gestor en Yerux para
+los manifiestos que admite. Queda portar `remove` y medir la compatibilidad
+con proyectos 1.x más allá de los fixtures puntuales.
 [Herramienta y alcance](../SELFHOST.md#experimental-package-metadata-tool).
 
 ## Brechas y contratos que hay que conservar

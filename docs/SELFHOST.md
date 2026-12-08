@@ -420,19 +420,15 @@ Workflow:
 
 `yerux --selfhost test [FILE.yx|DIR ...] [--filter TEXT] [--native] [--no-opt] [--locked]` uses an
 installed selfhost driver on Linux. It can also be run as
-`target/selfhost/yerux-self test`. With no paths it searches the current
-directory. It discovers top-level test blocks, builds each selected block as
-a separate C-backend program, and prints captured output for failed runs.
-Each program has a 30-second timeout. Directory discovery uses `find`; test
-execution uses `timeout` and the selfhost C toolchain. Imports resolve
-relative to each test file, as in the selfhost build driver.
+`target/selfhost/yerux-self test`. From a project root, omitting paths runs top-level `tests/*.yx` with
+the same local and dependency imports as `build`. Outside a project,
+omitting paths recursively searches the current directory. Explicit files
+also use their enclosing project, when present. Each selected test is a
+separate program with a 30-second timeout and captured output on failure.
 
-With `--locked`, run from the root of a project without dependencies and
-omit explicit paths. The driver verifies `yerux.lock` with the Rust seed
-before running top-level `tests/*.yx`. Imports can also resolve from `src/`.
-A missing or stale lock fails without rewriting it. When invoking
-`yerux-self` directly, set `YERUX_SELFHOST_PACKAGE_TOOL` to a compatible
-`yerux` executable if this executable cannot be found on `PATH`.
+Run `--locked` from the project root without explicit paths. The installed
+`package_tool` verifies `yerux.lock` before running any tests. A missing or
+stale lock fails without rewriting it.
 
 For `--native` on x86-64 Linux, install the experimental AST backend next
 to the driver with `yerux build selfhost/native.yx --native -o target/selfhost/native`.
@@ -467,9 +463,12 @@ against Rust for path graphs and local Git repositories, including
 annotated tags, backtracking, updates, and offline cached pins. A local
 AArch64 QEMU run previously covered a dependency-free lock.
 
-For an independent package check, set
-`YERUX_SELFHOST_PACKAGE_TOOL=/tmp/package-tool` when invoking
-`yerux-self test --locked` in a dependency-free project. Project `build`, `check` and `run` use this resolver through the selfhost\ndriver. The Rust CLI still handles manifest edits and tests with imports\nfrom dependencies.
+Project `build`, `check`, `run` and `test` use this resolver through the
+selfhost driver. For supported manifests, `yerux --selfhost new` creates
+a project, `add` resolves and writes a path or Git dependency, and `lock`
+writes or verifies the lock. `update` is an alias for `lock --update`.
+These commands are also available directly through `yerux-self`. See
+[package commands](PACKAGES.md#port-a-yerux-experimental) for details.
 
 ### Compile time
 

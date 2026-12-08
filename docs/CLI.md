@@ -100,7 +100,7 @@ yerux test [FILE.yx|DIR ...] [--native] [--no-opt] [--filter TEXT] [--locked]
 ```
 
 Exit 0 when every test passes. --filter keeps the tests whose name contains TEXT.
-On Linux, yerux --selfhost test selects the experimental runner from an installed selfhost driver. Its --native uses the optional x86-64 selfhost backend. Its --locked verifies yerux.lock and runs project tests for packages without dependencies.
+On Linux, yerux --selfhost test selects the experimental runner from an installed selfhost driver. Its --native uses the optional x86-64 selfhost backend. Its --locked verifies yerux.lock before running project tests, including tests that import dependencies.
 
 
 ## `fmt`
@@ -156,7 +156,7 @@ Create a project.
 yerux new NAME
 ```
 
-Creates NAME/ with yerux.toml, src/main.yx and a tests/ directory.
+Creates NAME/ with yerux.toml, src/main.yx and a tests/ directory. With `--selfhost`, existing project files are preserved.
 
 
 ## `add`
@@ -168,7 +168,7 @@ yerux add NAME --path DIR [--version REQ]
        yerux add NAME --git URL [--tag TAG | --version REQ]
 ```
 
-Updates yerux.lock.
+Updates yerux.lock. Use `--selfhost` with an installed driver to resolve and write supported manifests in Yerux.
 
 
 ## `remove`
@@ -190,7 +190,9 @@ Write or verify yerux.lock.
 yerux lock [--locked | --update]
 ```
 
---locked fails if the lock file would change; --update re-resolves every dependency.
+`--locked` fails if the lock file would change. `--update` re-resolves every dependency.
+The selfhost driver also accepts `yerux --selfhost update` as an alias for
+`yerux --selfhost lock --update`.
 
 
 ## `obj`

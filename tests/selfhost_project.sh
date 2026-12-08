@@ -116,6 +116,24 @@ printf '44\nargument with spaces\nfrom stdin\n' > "$tmp/golden"
 cmp "$tmp/golden" "$tmp/self"
 cmp yerux.lock "$tmp/selfhost.lock"
 
+# The test runner resolves the same graph for project discovery and explicit files.
+mkdir tests
+cat > tests/dependencies.yx <<'YX'
+import left
+import right
+import util
+test "package graph" { assert_eq(left.amount() + right.amount() + util.amount(), 44) }
+YX
+"$seed" test --locked > "$tmp/rust-tests"
+"$driver" test --locked > "$tmp/self-tests"
+cmp "$tmp/rust-tests" "$tmp/self-tests"
+rm yerux.lock
+"$driver" test > "$tmp/self-unlocked-tests"
+cmp "$tmp/rust-tests" "$tmp/self-unlocked-tests"
+cmp yerux.lock "$tmp/selfhost.lock"
+"$driver" test tests/dependencies.yx --filter 'package graph' > "$tmp/explicit-tests"
+grep -Fxq 'test result: ok. 1 passed; 0 failed' "$tmp/explicit-tests"
+
 # Each package imports only the dependencies it declares.
 printf '%s\n' 'import engine' 'fn main() { print(engine.amount()) }' > src/transitive.yx
 reject 'resolving engine' "$driver" check src/transitive.yx
