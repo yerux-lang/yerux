@@ -480,7 +480,7 @@ fn after_name(p: mut Parser, name: view String) -> String {
     var values = empty_list()
     if sym(p, "(") { values = args(p) }
     else if p.build && !p.failed && p.structs.contains(name) { expect(p, "(") }
-    return "GenericMember({full_path},{generic},{member},{values})"
+    return spanned(p, "GenericMember({full_path},{generic},{member},{values})", start - 1)
   }
   p.i = start
   if sym(p, "(") {

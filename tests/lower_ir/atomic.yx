@@ -1,0 +1,20 @@
+fn offset() -> Int {
+  print("offset")
+  return -3
+}
+
+fn main() {
+  let count = Atomic<Int>.new(7)
+  print(count.load())
+  count.store(11)
+  print(count.compare_swap(10, 18))
+  print(count.compare_swap(11, 18))
+  print(count.add_wrapping(offset()))
+  print(count.load())
+
+  let ready = Atomic<Bool>.new(false)
+  print(ready.load())
+  ready.store(true)
+  print(ready.compare_swap(true, false))
+  print(ready.load())
+}
