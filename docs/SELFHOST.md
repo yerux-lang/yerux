@@ -451,8 +451,8 @@ features tested by `tests/selfhost_package.sh`. A local AArch64 QEMU
 run of the companion also rendered a lock identical to Rust’s and
 validated it. For an independent package check, set `YERUX_SELFHOST_PACKAGE_TOOL=/tmp/package-tool` when
 invoking `yerux-self test --locked`. The standard command continues to
-use the Rust resolver for package graphs, dependency version
-requirements, and Git and path sources.
+use the Rust resolver for package graphs and Git and path sources. The
+Yerux SemVer module already evaluates dependency version requirements.
 
 ### Compile time
 

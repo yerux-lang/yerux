@@ -75,7 +75,32 @@ fn compare(a: view String, b: view String) -> Int {
   return semver.compare(left, right)
 }
 
+fn satisfies(range: view String, text: view String) -> Bool {
+  let req = semver.requirement(range).unwrap()
+  let version = semver.parse(text).unwrap()
+  return semver.matches(req, version)
+}
+
 fn main() {
+  assert(satisfies("^0.0.3", "0.0.3"))
+  assert(!satisfies("^0.0.3", "0.0.4"))
+  assert(satisfies("^0.3", "0.3.9"))
+  assert(!satisfies("^0.3", "0.4.0"))
+  assert(satisfies(">= v1.2, <2", "1.9.0"))
+  assert(!satisfies(">1.2", "1.2.9"))
+  assert(satisfies("<=1.2", "1.2.9"))
+  assert(!satisfies(">=1.2.3-alpha, <2", "1.3.0-beta"))
+  assert(satisfies(">=1.2.3-alpha, <2", "1.2.3-beta"))
+  assert(!satisfies("*", "1.2.3-alpha"))
+  assert(satisfies("1.2.x", "1.2.3+build"))
+  assert(!satisfies("1.x", "2.0.0"))
+  assert(satisfies("~1.2", "1.2.9"))
+  assert(!satisfies("~1.2", "1.3.0"))
+  assert(satisfies("^18446744073709551615.0.0", "18446744073709551615.1.0"))
+  assert(semver.requirement("1.x.2").is_none())
+  assert(semver.requirement("*, <2").is_none())
+  assert(semver.requirement("1.0,").is_none())
+  assert(semver.requirement("é").is_none())
   let ordered = ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2",
     "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "2.0.0"]
   for i in 1..ordered.len() {

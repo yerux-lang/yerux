@@ -112,6 +112,6 @@ fuera del control de versiones.
 
 El [compañero de selfhost](SELFHOST.md#experimental-package-metadata-tool)
 lee manifiestos simples sin dependencias y genera o comprueba el lock de
-formato 1. El módulo SemVer valida versiones concretas y compara su
-precedencia. La resolución de rangos y de dependencias por ruta o Git
-sigue en el gestor Rust.
+formato 1. El módulo SemVer valida versiones, compara su precedencia y
+evalúa rangos. La resolución de dependencias por ruta o Git sigue en el
+gestor Rust.
