@@ -3717,8 +3717,10 @@ fn instance_of(l: view Lower, tree: view List<ast.AstNode>, call: Int, index: In
   let template = l.templates.at(index)
   var sub = type_terms.with_names(template.generics)
   // Explicit arguments fix parameters before inference from values.
-  let explicit = ast.child(tree, call, 2)
-  if tree.at(explicit).tag == "ExplicitTypes" {
+  // Calls rewritten by the linker can end at the argument list.
+  let arguments = ast.child(tree, call, 1)
+  let explicit = tree.at(arguments).end
+  if explicit < tree.at(call).end && tree.at(explicit).tag == "ExplicitTypes" {
     var i = 0
     let args = ast.child(tree, explicit, 0)
     var at = args + 1
@@ -3728,7 +3730,7 @@ fn instance_of(l: view Lower, tree: view List<ast.AstNode>, call: Int, index: In
       at = tree.at(at).end
     }
   }
-  bind_call_types(l, tree, ast.child(tree, call, 1), call, template.node, sub)
+  bind_call_types(l, tree, arguments, call, template.node, sub)
   let name = instantiation_label(l, template.name, sub)
   return Instance { node: template.node, name: move name, owner: String.new(), sub: move sub }
 }
