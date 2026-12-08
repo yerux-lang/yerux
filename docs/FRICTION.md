@@ -778,7 +778,8 @@ from the start of the line for every token. `check selfhost/codegen.yx` went fro
 
 `print("a {id("")}|{id("v")}")` comes out of `selfhost/fmt` as `print("a {id(" ")}|{id(" v ")}")`, which still
 compiles and prints something else. The Rust `yerux fmt` leaves the line alone. Workaround: bind the call to a `let`
-before interpolating it. Found while writing `selfhost/ir.yx`.
+before interpolating it. Found while writing `selfhost/ir.yx`. The CLI and LSP wrappers now reject the changed
+output. Running the standalone formatter directly still reproduces the bug.
 
 ### 296. Open: self-host diagnostics still differ from the Rust compiler on many error programs
 

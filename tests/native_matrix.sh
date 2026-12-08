@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Oracle matrix for the native backends (docs/plan-2.0/backend-runtime.md, milestone B0): every program is built with
-# the C backend, the Rust native backend and the self-hosted native backend, and each result is compared with the
-# golden (stdout and exit status; the first stderr line of a panic). Without a golden the C backend is the reference.
+# the C backend, the Rust native backend, the self-hosted native backend and the emitter in Yerux fed by the Rust
+# lowering (column yx: `yerux ir --full` + selfhost/x64.yx), and each result is compared with the golden (stdout and
+# exit status; the first stderr line of a panic). Without a golden the C backend is the reference.
 #
 #   tests/native_matrix.sh [-j N] [--out FILE.tsv] [--update] [PROGRAM.yx ...]
 #
@@ -22,7 +23,7 @@ while [[ $# -gt 0 ]]; do
     -j) jobs=$2; shift ;;
     --out) out=$2; shift ;;
     --update) update=1 ;;
-    -h|--help) sed -n 2,14p "$0"; exit 0 ;;
+    -h|--help) sed -n 2,15p "$0"; exit 0 ;;
     -*) echo "native_matrix: unknown option $1" >&2; exit 2 ;;
     *) files+=("$1") ;;
   esac
@@ -52,6 +53,7 @@ if [[ -z $bins ]]; then
   prepare_selfhost_runtime "$bins"
 fi
 "$Y" build selfhost/native.yx --native -o "$work/native" >/dev/null || { echo "native_matrix: cannot build native.yx" >&2; exit 2; }
+"$Y" build selfhost/x64.yx -o "$work/x64" >/dev/null || { echo "native_matrix: cannot build x64.yx" >&2; exit 2; }
 export Y bins work
 
 # the program's name for goldens: only tests/NAME.yx has them
@@ -85,7 +87,7 @@ one() {
     printf 'SKIP %s' "${line:-timeout}" | tr '\t' ' '
   }
 
-  local c rust self
+  local c rust self yx
   if [[ -n $gold ]]; then
     cp "$gold.out" "$t/ref.out"
     cat "$gold.code" >"$t/ref.code" 2>/dev/null || echo 0 >"$t/ref.code"
@@ -99,7 +101,7 @@ one() {
     c=$(cause "$t/c.log")
   fi
   if [[ ! -f $t/ref.out ]]; then
-    rust="SKIP no reference"; self="SKIP no reference"
+    rust="SKIP no reference"; self="SKIP no reference"; yx="SKIP no reference"
   else
     if timeout 120 "$Y" build "$file" --native -o "$t/rust.bin" >"$t/rust.log" 2>&1; then
       run "$t/rust.bin" rust; rust=$(verdict rust)
@@ -113,8 +115,15 @@ one() {
     else
       self=$(cause "$t/self.log")
     fi
+    if ! timeout 120 "$Y" ir "$file" --full >"$t/p.ir" 2>"$t/yx.log"; then
+      yx="$(cause "$t/yx.log") [front]"
+    elif timeout 120 "$work/x64" "$t/p.ir" -o "$t/yx.bin" >"$t/yx.log" 2>&1; then
+      run "$t/yx.bin" yx; yx=$(verdict yx)
+    else
+      yx=$(cause "$t/yx.log")
+    fi
   fi
-  printf '%s\t%s\t%s\t%s\n' "$file" "$c" "$rust" "$self" >"$t.row"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$file" "$c" "$rust" "$self" "$yx" >"$t.row"
   rm -rf "$t"
 }
 export -f one
@@ -131,26 +140,26 @@ fi
 status=0
 printf '%-8s %6s %6s %6s   (%d programs)\n' backend PASS FAIL SKIP "$rows"
 column=2
-for backend in c rust self; do
+for backend in c rust self yx; do
   awk -F'\t' -v c=$column -v b=$backend '{ split($c, w, " "); n[w[1]]++ }
     END { printf "%-8s %6d %6d %6d\n", b, n["PASS"], n["FAIL"], n["SKIP"] }' "$work/matrix.tsv"
   column=$((column + 1))
 done
 column=2
-for backend in c rust self; do
+for backend in c rust self yx; do
   if awk -F'\t' -v c=$column '$c ~ /^SKIP/' "$work/matrix.tsv" | grep -q .; then
     echo "-- $backend SKIP by cause"
     awk -F'\t' -v c=$column '$c ~ /^SKIP/ { print substr($c, 6) }' "$work/matrix.tsv" | sort | uniq -c | sort -rn | head -n 12
   fi
   column=$((column + 1))
 done
-if awk -F'\t' '$2 ~ /^FAIL/ || $3 ~ /^FAIL/ || $4 ~ /^FAIL/' "$work/matrix.tsv" | grep . >"$work/fails"; then
-  echo "-- FAIL (program, c, rust, self)"
+if awk -F'\t' '$2 ~ /^FAIL/ || $3 ~ /^FAIL/ || $4 ~ /^FAIL/ || $5 ~ /^FAIL/' "$work/matrix.tsv" | grep . >"$work/fails"; then
+  echo "-- FAIL (program, c, rust, self, yx)"
   cat "$work/fails"
   status=1
 fi
 
-awk -F'\t' '{ if ($2 == "PASS") print "c\t" $1; if ($3 == "PASS") print "rust\t" $1; if ($4 == "PASS") print "self\t" $1 }' \
+awk -F'\t' '{ if ($2 == "PASS") print "c\t" $1; if ($3 == "PASS") print "rust\t" $1; if ($4 == "PASS") print "self\t" $1; if ($5 == "PASS") print "yx\t" $1 }' \
   "$work/matrix.tsv" | sort >"$work/pass"
 baseline=tests/native_matrix.pass
 if [[ $update == 1 ]]; then

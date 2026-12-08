@@ -42,6 +42,15 @@ cross. Publica cinco archivos para el compilador (dos tarballs, dos sumas y
 sólo `bin/yerux`. El instalador local lee ese mismo ejecutable.
 [Pruebas de CI](../../tests/run_all.sh), [workflow de release](../../.github/workflows/release.yml).
 
+## Avance del empaquetado
+
+El paso 3 ya normaliza los tarballs. En Linux x86-64, dos empaquetados del mismo
+binario existente con `YERUX_RELEASE_BIN` y `SOURCE_DATE_EPOCH=0` dieron el mismo
+SHA-256 (`8a5c6327…`). Con el timestamp del commit, `bash tests/dist.sh` comprobó
+igualdad byte a byte del tarball y su suma entre dos horas de staging y dos
+máscaras de permisos. La reproducibilidad de la compilación del binario se
+verifica por separado. [Receta de empaquetado](../RELEASING.md).
+
 ## Huecos que bloquean el cambio
 
 - **Semilla y etapas.** `YERUX_SEED` evita Cargo si se suministra un binario compatible,
@@ -64,7 +73,7 @@ sólo `bin/yerux`. El instalador local lee ese mismo ejecutable.
   Faltan integrar o portar comandos de usuario (incluidos `test`, `fmt --check`,
   proyectos con lockfile y diagnóstico con posiciones) y verificar los de tooling
   como `lsp`, `doctor` y la compatibilidad de `obj` donde se ofrezca. La instalación depende de la distribución de un solo binario y todavía advierte que el backend por defecto
-  necesita cc. El binario Rust puede usar su propio backend cuando falta cc. El empaquetado de hoy carece de una regla de orden y metadatos reproducibles.
+  necesita cc. El binario Rust puede usar su propio backend cuando falta cc.
 
 ## Secuencia y estimación
 

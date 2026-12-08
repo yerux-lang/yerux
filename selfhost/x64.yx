@@ -1,0 +1,960 @@
+// A first x86-64 emitter and ELF writer in Yerux (plan 2.0, B2), fed by the Rust lowering.
+//
+//   yerux ir FILE.yx --full > FILE.ir
+//   x64 FILE.ir -o BIN          exit 3 when the program uses something this emitter does not support yet
+//
+// Code generation is the simplest possible: every virtual register lives in the stack frame and each instruction
+// loads its operands into rax / rcx. Arguments are pushed last first, so parameter i is at [rbp + 16 + 8i].
+// The heap only grows (`free` does nothing). Not supported: threads, extern calls, the message of a
+// failed `Int<lo..hi>` conversion; a stack overflow is a plain SIGSEGV.
+import std.env
+import std.fs
+import std.io
+import ir
+
+// where the image is loaded and where the writable cells start (allocator state, then the global cells)
+const BASE: Int = 4194304
+const DATA: Int = 6291456
+const HEADERS: Int = 176
+
+struct Blob { label: Int, bytes: List<UInt8> }
+
+struct Fix { at: Int, label: Int }
+
+struct Asm {
+  code: List<UInt8>,
+  labels: List<Int>,
+  fixes: List<Fix>,
+  blobs: List<Blob>,
+  unsupported: String,
+}
+
+fn fail(a: mut Asm, what: view String) {
+  if a.unsupported.len() == 0 { a.unsupported.push_str(what) }
+}
+
+fn label(a: mut Asm) -> Int {
+  a.labels.push(-1)
+  return a.labels.len() - 1
+}
+
+fn bind(a: mut Asm, l: Int) { a.labels.set(l, a.code.len()) }
+
+fn byte(a: mut Asm, b: Int) { a.code.push(b.to_uint8()) }
+
+fn le(out: mut List<UInt8>, x: Int, count: Int) {
+  var rest = x
+  for i in 0..count {
+    var low = rest % 256
+    if low < 0 { low = low + 256 }
+    out.push(low.to_uint8())
+    rest = (rest - low) / 256
+  }
+}
+
+fn imm32(a: mut Asm, x: Int) { le(a.code, x, 4) }
+
+fn nibble(c: Int) -> Int {
+  if c <= 57 { return c - 48 }
+  return c - 87
+}
+
+// machine code written as hexadecimal pairs separated by blanks
+fn op(a: mut Asm, hex: view String) {
+  var i = 0
+  while i + 1 < hex.len() {
+    if hex.byte(i) == 32 {
+      i = i + 1
+      continue
+    }
+    byte(a, nibble(hex.byte(i)) * 16 + nibble(hex.byte(i + 1)))
+    i = i + 2
+  }
+}
+
+// the 32-bit displacement of a jump, call or rip-relative address
+fn rel(a: mut Asm, l: Int) {
+  a.fixes.push(Fix { at: a.code.len(), label: l })
+  imm32(a, 0)
+}
+
+fn jmp(a: mut Asm, l: Int) {
+  op(a, "e9")
+  rel(a, l)
+}
+
+fn call(a: mut Asm, l: Int) {
+  op(a, "e8")
+  rel(a, l)
+}
+
+// conditions: 0 overflow, 2 below, 3 not below, 4 equal, 5 not equal, 6 below or equal, 7 above, 8 sign,
+// 12 less, 13 not less, 14 less or equal, 15 greater
+fn jcc(a: mut Asm, cc: Int, l: Int) {
+  op(a, "0f")
+  byte(a, 128 + cc)
+  rel(a, l)
+}
+
+// registers by their encoding
+const RAX: Int = 0
+const RCX: Int = 1
+const RDX: Int = 2
+const RSI: Int = 6
+const RDI: Int = 7
+
+fn rex(a: mut Asm, reg: Int) {
+  if reg >= 8 { byte(a, 76) } else { byte(a, 72) }
+}
+
+// mov reg, [rbp+disp]
+fn load_frame(a: mut Asm, reg: Int, disp: Int) {
+  rex(a, reg)
+  byte(a, 139)
+  byte(a, 133 + (reg % 8) * 8)
+  imm32(a, disp)
+}
+
+fn get(a: mut Asm, reg: Int, v: Int) { load_frame(a, reg, -8 * (v + 1)) }
+
+// mov [rbp - 8(v+1)], reg
+fn put(a: mut Asm, v: Int, reg: Int) {
+  rex(a, reg)
+  byte(a, 137)
+  byte(a, 133 + (reg % 8) * 8)
+  imm32(a, -8 * (v + 1))
+}
+
+fn constant(a: mut Asm, reg: Int, value: Int) {
+  if reg >= 8 {
+    byte(a, 73)
+    byte(a, 176 + reg)
+  } else {
+    byte(a, 72)
+    byte(a, 184 + reg)
+  }
+  le(a.code, value, 8)
+}
+
+fn address_of(a: mut Asm, reg: Int, l: Int) {
+  rex(a, reg)
+  byte(a, 141)
+  byte(a, 5 + (reg % 8) * 8)
+  rel(a, l)
+}
+
+fn blob(a: mut Asm, bytes: List<UInt8>) -> Int {
+  let l = label(a)
+  a.blobs.push(Blob { label: l, bytes: move bytes })
+  return l
+}
+
+fn text_blob(a: mut Asm, text: view String) -> Int {
+  var bytes = List<UInt8>.new()
+  for i in 0..text.len() { bytes.push(text.byte(i).to_uint8()) }
+  return blob(a, move bytes)
+}
+
+// ---------- runtime ----------
+
+struct Runtime {
+  print_int: Int,
+  print_bool: Int,
+  print_text: Int,
+  print_bytes: Int,
+  alloc: Int,
+  realloc: Int,
+  panic_bytes: Int,
+  funcs: List<Int>,
+  vtables: List<Int>,
+  texts: List<Int>,
+}
+
+// mov edi, fd; write(rdi, rsi, rdx)
+fn write_to(a: mut Asm, fd: Int) {
+  op(a, "bf")
+  imm32(a, fd)
+  op(a, "b8 01 00 00 00 0f 05")
+}
+
+fn write_text(a: mut Asm, fd: Int, text: view String) {
+  let l = text_blob(a, text)
+  address_of(a, RSI, l)
+  constant(a, RDX, text.len())
+  write_to(a, fd)
+}
+
+fn exit_with(a: mut Asm, code: Int) {
+  op(a, "bf")
+  imm32(a, code)
+  op(a, "b8 3c 00 00 00 0f 05")
+}
+
+fn emit_runtime(a: mut Asm, rt: view Runtime) {
+  // print_int: the value in rax
+  bind(a, rt.print_int)
+  op(a, "48 83 ec 20 48 89 c7 48 85 c0")
+  let positive = label(a)
+  jcc(a, 9, positive)
+  op(a, "48 f7 d8")
+  bind(a, positive)
+  op(a, "48 8d 74 24 1f c6 06 0a b9 0a 00 00 00")
+  let digit = label(a)
+  bind(a, digit)
+  op(a, "31 d2 48 f7 f1 80 c2 30 48 ff ce 88 16 48 85 c0")
+  jcc(a, 5, digit)
+  op(a, "48 85 ff")
+  let unsigned = label(a)
+  jcc(a, 9, unsigned)
+  op(a, "48 ff ce c6 06 2d")
+  bind(a, unsigned)
+  op(a, "48 8d 54 24 20 48 29 f2")
+  write_to(a, 1)
+  op(a, "48 83 c4 20 c3")
+
+  // print_bool: the value in rax
+  bind(a, rt.print_bool)
+  let no = label(a)
+  op(a, "48 85 c0")
+  jcc(a, 4, no)
+  write_text(a, 1, "true\n")
+  op(a, "c3")
+  bind(a, no)
+  write_text(a, 1, "false\n")
+  op(a, "c3")
+
+  // print_text: rax points to [length][bytes]
+  bind(a, rt.print_text)
+  op(a, "48 8b 10 48 8d 70 08")
+  write_to(a, 1)
+  write_text(a, 1, "\n")
+  op(a, "c3")
+
+  // print_bytes: rsi, rdx
+  bind(a, rt.print_bytes)
+  write_to(a, 1)
+  write_text(a, 1, "\n")
+  op(a, "c3")
+
+  // panic_bytes: message in rsi, rdx; the location line in r12, r13
+  bind(a, rt.panic_bytes)
+  op(a, "56 52")
+  write_text(a, 2, "panic: ")
+  op(a, "5a 5e")
+  write_to(a, 2)
+  write_text(a, 2, "\n")
+  op(a, "4c 89 e6 4c 89 ea")
+  write_to(a, 2)
+  exit_with(a, 101)
+
+  // alloc: rdi bytes -> rax. Bump allocation in chunks of at least 1 MiB; [DATA] next free, [DATA+8] end
+  bind(a, rt.alloc)
+  let out_of_memory = label(a)
+  let grow = label(a)
+  let retry = label(a)
+  constant(a, RCX, 70368744177664)
+  op(a, "48 39 cf")
+  jcc(a, 7, out_of_memory)
+  op(a, "48 83 c7 0f 48 83 e7 f0")
+  bind(a, retry)
+  constant(a, RDX, DATA)
+  op(a, "48 8b 02 48 89 c1 48 01 f9 48 3b 4a 08")
+  jcc(a, 7, grow)
+  op(a, "48 89 0a c3")
+  bind(a, grow)
+  op(a, "57 48 89 fe 48 81 fe 00 00 10 00")
+  let large = label(a)
+  jcc(a, 3, large)
+  op(a, "be 00 00 10 00")
+  bind(a, large)
+  // mmap(0, rsi, read | write, private | anonymous, -1, 0)
+  op(a, "56 31 ff ba 03 00 00 00 41 ba 22 00 00 00 49 c7 c0 ff ff ff ff 45 31 c9 b8 09 00 00 00 0f 05 5e 48 85 c0")
+  jcc(a, 8, out_of_memory)
+  constant(a, RDX, DATA)
+  op(a, "48 89 02 48 01 f0 48 89 42 08 5f")
+  jmp(a, retry)
+  bind(a, out_of_memory)
+  write_text(a, 2, "panic: out of memory\n")
+  exit_with(a, 101)
+
+  // realloc: rdi old, rsi bytes, rdx used -> rax
+  bind(a, rt.realloc)
+  op(a, "57 52 48 89 f7")
+  call(a, rt.alloc)
+  op(a, "59 5e 48 85 f6")
+  let done = label(a)
+  jcc(a, 4, done)
+  op(a, "48 89 c7 50 f3 a4 58")
+  bind(a, done)
+  op(a, "c3")
+}
+
+// ---------- functions ----------
+
+struct Site { label: Int, message: String, location: Int }
+
+struct Frame {
+  slots: List<Int>,
+  blocks: List<Int>,
+  sites: List<Site>,
+  location: Int,
+  lib: Bool,
+}
+
+// the line `  at FILE:LINE:COLUMN` of a location, empty for the runtime's own functions
+fn at_line(p: view ir.Program, f: view Frame, location: Int) -> String {
+  if f.lib || location <= 0 || location >= p.locations.len() { return String.new() }
+  let file = p.files.at(p.locations.at(location).file)
+  return "  at {file}:{p.locations.at(location).line}:{p.locations.at(location).column}\n"
+}
+
+// a jump to the out-of-line panic of the current location when `cc` holds
+fn panic_if(a: mut Asm, f: mut Frame, cc: Int, message: view String) {
+  let l = label(a)
+  f.sites.push(Site { label: l, message: String.from(message), location: f.location })
+  jcc(a, cc, l)
+}
+
+fn compare(a: mut Asm, cc: Int) {
+  op(a, "48 39 c8 0f")
+  byte(a, 144 + cc)
+  op(a, "c0 0f b6 c0")
+}
+
+// rax = rax <op> rcx
+fn binary(a: mut Asm, f: mut Frame, name: view String) {
+  if name == "Add" {
+    op(a, "48 01 c8")
+    panic_if(a, f, 0, "integer overflow in addition")
+  } else if name == "Sub" {
+    op(a, "48 29 c8")
+    panic_if(a, f, 0, "integer overflow in subtraction")
+  } else if name == "Mul" {
+    op(a, "48 0f af c1")
+    panic_if(a, f, 0, "integer overflow in multiplication")
+  } else if name == "AddU" || name == "WAdd" {
+    op(a, "48 01 c8")
+  } else if name == "SubU" || name == "WSub" {
+    op(a, "48 29 c8")
+  } else if name == "MulU" || name == "WMul" {
+    op(a, "48 0f af c1")
+  } else if name == "DivU" {
+    op(a, "48 99 48 f7 f9")
+  } else if name == "ModU" {
+    op(a, "48 99 48 f7 f9 48 89 d0")
+  } else if name == "Div" || name == "Mod" {
+    let divide = label(a)
+    let done = label(a)
+    op(a, "48 85 c9")
+    if name == "Div" { panic_if(a, f, 4, "division by zero") } else { panic_if(a, f, 4, "modulo by zero") }
+    // MIN / -1 does not fit and idiv would fault
+    op(a, "48 83 f9 ff")
+    jcc(a, 5, divide)
+    if name == "Div" {
+      op(a, "48 f7 d8")
+      panic_if(a, f, 0, "integer overflow in division")
+    } else {
+      op(a, "31 c0")
+    }
+    jmp(a, done)
+    bind(a, divide)
+    op(a, "48 99 48 f7 f9")
+    if name == "Mod" { op(a, "48 89 d0") }
+    bind(a, done)
+  } else if name == "Lt" { compare(a, 12) } else if name == "Le" { compare(a, 14) } else if name == "Gt" { compare(a, 15) } else if name == "Ge" { compare(a, 13) } else if name == "Eq" { compare(a, 4) } else if name == "Ne" { compare(a, 5) } else if name == "ULt" { compare(a, 2) } else if name == "ULe" { compare(a, 6) } else if name == "UAdd" {
+    op(a, "48 01 c8")
+    panic_if(a, f, 2, "integer overflow in addition")
+  } else if name == "USub" {
+    op(a, "48 29 c8")
+    panic_if(a, f, 2, "integer overflow in subtraction")
+  } else if name == "UMul" {
+    op(a, "48 f7 e1")
+    panic_if(a, f, 0, "integer overflow in multiplication")
+  } else if name == "UDiv" || name == "UMod" {
+    op(a, "48 85 c9")
+    if name == "UDiv" { panic_if(a, f, 4, "division by zero") } else { panic_if(a, f, 4, "modulo by zero") }
+    op(a, "31 d2 48 f7 f1")
+    if name == "UMod" { op(a, "48 89 d0") }
+  } else if !float_operation(a, f, name) {
+    fail(a, "operation {name}")
+  }
+}
+
+// binary64 values travel as their bits in rax / rcx, binary32 in the low half; false for another operation
+fn float_operation(a: mut Asm, f: mut Frame, name: view String) -> Bool {
+  // movq xmm0, rax; movq xmm1, rcx
+  let load = "66 48 0f 6e c0 66 48 0f 6e c9"
+  // movq rax, xmm0
+  let store = "66 48 0f 7e c0"
+  if name == "FAdd" || name == "FSub" || name == "FMul" || name == "FDiv" {
+    op(a, load)
+    if name == "FAdd" { op(a, "f2 0f 58 c1") } else if name == "FSub" { op(a, "f2 0f 5c c1") } else if name == "FMul" { op(a, "f2 0f 59 c1") } else { op(a, "f2 0f 5e c1") }
+    op(a, store)
+  } else if name == "FLt" || name == "FLe" {
+    // b > a and b >= a are false when unordered
+    op(a, load)
+    op(a, "66 0f 2e c8")
+    if name == "FLt" { op(a, "0f 97 c0 0f b6 c0") } else { op(a, "0f 93 c0 0f b6 c0") }
+  } else if name == "FEq" {
+    op(a, load)
+    op(a, "66 0f 2e c1 0f 94 c0 0f 9b c1 20 c8 0f b6 c0")
+  } else if name == "FNe" {
+    op(a, load)
+    op(a, "66 0f 2e c1 0f 95 c0 0f 9a c1 08 c8 0f b6 c0")
+  } else if name == "FNeg" {
+    op(a, "48 0f ba f8 3f")
+  } else if name == "FSqrt" {
+    op(a, "66 48 0f 6e c0 f2 0f 51 c0")
+    op(a, store)
+  } else if name == "I2F" {
+    op(a, "f2 48 0f 2a c0")
+    op(a, store)
+  } else if name == "I2S" {
+    op(a, "f3 48 0f 2a c0 66 0f 7e c0")
+  } else if name == "S2F" {
+    op(a, "66 0f 6e c0 f3 0f 5a c0")
+    op(a, store)
+  } else if name == "F2S" {
+    op(a, "66 48 0f 6e c0 f2 0f 5a c0 66 0f 7e c0")
+  } else if name == "F2I" {
+    // cvttsd2si answers MIN for NaN and for what does not fit; -2^63 itself does fit
+    op(a, "48 89 c2 66 48 0f 6e c0 f2 48 0f 2c c0")
+    constant(a, RCX, -9223372036854775807 - 1)
+    op(a, "48 39 c8")
+    let fits = label(a)
+    jcc(a, 5, fits)
+    constant(a, RCX, -4332462841530417152)
+    op(a, "48 39 ca")
+    panic_if(a, f, 5, "float is NaN or out of range for the integer type")
+    bind(a, fits)
+  } else {
+    return false
+  }
+  return true
+}
+
+// `Chk(U8, 5)`: rax must be inside the range; `Ext(I8)`: extend the low bits of rax
+fn range_operation(a: mut Asm, f: mut Frame, name: view String) {
+  if name == "Ext(I8)" { op(a, "48 0f be c0") } else if name == "Ext(U8)" { op(a, "0f b6 c0") } else if name == "Ext(I16)" { op(a, "48 0f bf c0") } else if name == "Ext(U16)" { op(a, "0f b7 c0") } else if name == "Ext(I32)" { op(a, "48 63 c0") } else if name == "Ext(U32)" { op(a, "89 c0") } else if name.starts_with("Chk(") && !name.starts_with("Chk(Iv(") {
+    let messages = ["integer overflow in addition", "integer overflow in subtraction", "integer overflow in multiplication", "integer overflow in division", "integer overflow in negation", "integer conversion out of range", "float is NaN or out of range for the integer type",]
+    let code = name.byte(name.len() - 2) - 48
+    if code < 0 || code >= messages.len() {
+      fail(a, "operation {name}")
+      return
+    }
+    var low = 0
+    var high = 0
+    if name.starts_with("Chk(I8,") { low = -128; high = 127 } else if name.starts_with("Chk(U8,") { high = 255 } else if name.starts_with("Chk(I16,") { low = -32768; high = 32767 } else if name.starts_with("Chk(U16,") { high = 65535 } else if name.starts_with("Chk(I32,") { low = -2147483648; high = 2147483647 } else if name.starts_with("Chk(U32,") { high = 4294967295 } else {
+      op(a, "48 85 c0")
+      panic_if(a, f, 8, messages.at(code))
+      return
+    }
+    // low <= rax <= high is (rax - low) <= (high - low) as unsigned
+    op(a, "48 89 c1")
+    constant(a, RDX, low)
+    op(a, "48 29 d1")
+    constant(a, RDX, high - low)
+    op(a, "48 39 d1")
+    panic_if(a, f, 7, messages.at(code))
+  } else if !float_operation(a, f, name) {
+    fail(a, "operation {name}")
+  }
+}
+
+// lea rax, [rax + rcx * scale]
+fn indexed(a: mut Asm, scale: Int) {
+  if scale == 2 { op(a, "48 8d 04 48") } else if scale == 4 { op(a, "48 8d 04 88") } else if scale == 8 { op(a, "48 8d 04 c8") } else { op(a, "48 8d 04 08") }
+}
+
+fn plus(a: mut Asm, offset: Int) {
+  if offset != 0 {
+    op(a, "48 05")
+    imm32(a, offset)
+  }
+}
+
+fn push_arguments(a: mut Asm, args: view List<Int>) {
+  for k in 0..args.len() {
+    get(a, RAX, args.at(args.len() - 1 - k))
+    op(a, "50")
+  }
+}
+
+fn drop_arguments(a: mut Asm, count: Int) {
+  if count > 0 {
+    op(a, "48 81 c4")
+    imm32(a, count * 8)
+  }
+}
+
+fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i: view ir.Inst) {
+  match i.kind {
+    Loc => { f.location = i.n }
+    Const => {
+      constant(a, RAX, i.n)
+      put(a, i.d, RAX)
+    }
+    Text => {
+      address_of(a, RAX, rt.texts.at(i.n))
+      put(a, i.d, RAX)
+    }
+    VTable => {
+      address_of(a, RAX, rt.vtables.at(i.n))
+      put(a, i.d, RAX)
+    }
+    FnAddr => {
+      address_of(a, RAX, rt.funcs.at(i.n))
+      put(a, i.d, RAX)
+    }
+    Mov => {
+      get(a, RAX, i.a)
+      put(a, i.d, RAX)
+    }
+    Neg => {
+      get(a, RAX, i.a)
+      op(a, "48 f7 d8")
+      panic_if(a, f, 0, "integer overflow in negation")
+      put(a, i.d, RAX)
+    }
+    Not => {
+      get(a, RAX, i.a)
+      op(a, "48 83 f0 01")
+      put(a, i.d, RAX)
+    }
+    Binary => {
+      get(a, RAX, i.a)
+      get(a, RCX, i.b)
+      binary(a, f, i.name)
+      put(a, i.d, RAX)
+    }
+    Number => {
+      get(a, RAX, i.a)
+      if i.b >= 0 {
+        get(a, RCX, i.b)
+        binary(a, f, i.name)
+      } else {
+        range_operation(a, f, i.name)
+      }
+      put(a, i.d, RAX)
+    }
+    Call => {
+      push_arguments(a, i.args)
+      call(a, rt.funcs.at(i.n))
+      drop_arguments(a, i.args.len())
+      if i.d >= 0 { put(a, i.d, RAX) }
+    }
+    CallInd => {
+      push_arguments(a, i.args)
+      get(a, RAX, i.a)
+      op(a, "ff d0")
+      drop_arguments(a, i.args.len())
+      if i.d >= 0 { put(a, i.d, RAX) }
+    }
+    PrintInt => {
+      get(a, RAX, i.a)
+      call(a, rt.print_int)
+    }
+    PrintBool => {
+      get(a, RAX, i.a)
+      call(a, rt.print_bool)
+    }
+    PrintText => {
+      get(a, RAX, i.a)
+      call(a, rt.print_text)
+    }
+    PrintBytes => {
+      get(a, RSI, i.a)
+      get(a, RDX, i.b)
+      call(a, rt.print_bytes)
+    }
+    Slot => {
+      op(a, "48 8d 85")
+      imm32(a, f.slots.at(i.n))
+      put(a, i.d, RAX)
+    }
+    Load => {
+      get(a, RAX, i.a)
+      op(a, "48 8b 80")
+      imm32(a, i.n)
+      put(a, i.d, RAX)
+    }
+    LoadHeader => {
+      get(a, RAX, i.a)
+      op(a, "48 8b 80")
+      imm32(a, i.n)
+      put(a, i.d, RAX)
+    }
+    Load8 => {
+      get(a, RAX, i.a)
+      op(a, "0f b6 80")
+      imm32(a, i.n)
+      put(a, i.d, RAX)
+    }
+    Store => {
+      get(a, RCX, i.a)
+      get(a, RAX, i.b)
+      op(a, "48 89 81")
+      imm32(a, i.n)
+    }
+    Store8 => {
+      get(a, RCX, i.a)
+      get(a, RAX, i.b)
+      op(a, "88 81")
+      imm32(a, i.n)
+    }
+    Lea => {
+      get(a, RAX, i.a)
+      plus(a, i.n)
+      put(a, i.d, RAX)
+    }
+    LeaIndexed => {
+      get(a, RAX, i.a)
+      get(a, RCX, i.b)
+      indexed(a, i.n)
+      put(a, i.d, RAX)
+    }
+    LoadIndexed => {
+      get(a, RAX, i.a)
+      get(a, RCX, i.b)
+      indexed(a, i.n)
+      // scale 0 is a packed byte element
+      if i.n == 0 { op(a, "0f b6 00") } else { op(a, "48 8b 00") }
+      put(a, i.d, RAX)
+    }
+    StoreIndexed => {
+      get(a, RAX, i.a)
+      get(a, RCX, i.b)
+      indexed(a, i.n)
+      get(a, RCX, i.c)
+      if i.n == 0 { op(a, "88 08") } else { op(a, "48 89 08") }
+    }
+    CopyWords => {
+      get(a, RDI, i.a)
+      get(a, RSI, i.b)
+      constant(a, RCX, i.n)
+      op(a, "f3 48 a5")
+    }
+    MemCopy => {
+      get(a, RDI, i.a)
+      get(a, RSI, i.b)
+      get(a, RCX, i.c)
+      op(a, "f3 a4")
+    }
+    Alloc => {
+      get(a, RDI, i.a)
+      call(a, rt.alloc)
+      put(a, i.d, RAX)
+    }
+    Realloc => {
+      get(a, RDI, i.a)
+      get(a, RSI, i.b)
+      get(a, RDX, i.c)
+      call(a, rt.realloc)
+      put(a, i.d, RAX)
+    }
+    Free => {}
+    ListFree => {}
+    Check => {
+      get(a, RAX, i.a)
+      get(a, RCX, i.b)
+      op(a, "48 39 c8")
+      panic_if(a, f, 3, "index out of range")
+    }
+    CheckNonEmpty => {
+      get(a, RAX, i.a)
+      op(a, "48 85 c0")
+      panic_if(a, f, 4, "pop from an empty list")
+    }
+    Assert => {
+      get(a, RAX, i.a)
+      op(a, "48 85 c0")
+      panic_if(a, f, 4, "assertion failed")
+    }
+    Panic => {
+      let where = at_line(p, f, f.location)
+      let line = text_blob(a, where)
+      address_of(a, 12, line)
+      constant(a, 13, where.len())
+      get(a, RSI, i.a)
+      get(a, RDX, i.b)
+      jmp(a, rt.panic_bytes)
+    }
+    Syscall => {
+      if i.args.len() != 7 {
+        fail(a, "syscall with {i.args.len()} values")
+        return
+      }
+      for k in 0..7 {
+        get(a, RAX, i.args.at(k))
+        op(a, "50")
+      }
+      // pop r9, r8, r10, rdx, rsi, rdi, rax
+      op(a, "41 59 41 58 41 5a 5a 5e 5f 58 0f 05")
+      put(a, i.d, RAX)
+    }
+    Atomic => {
+      get(a, RDI, i.args.at(0))
+      if i.name == "Load" {
+        op(a, "48 8b 07")
+      } else if i.name == "Store" {
+        get(a, RAX, i.args.at(1))
+        op(a, "48 87 07")
+      } else if i.name == "CompareExchange" {
+        get(a, RAX, i.args.at(1))
+        get(a, RSI, i.args.at(2))
+        op(a, "f0 48 0f b1 37")
+      } else {
+        get(a, RAX, i.args.at(1))
+        op(a, "f0 48 0f c1 07")
+      }
+      put(a, i.d, RAX)
+    }
+    Global => {
+      constant(a, RAX, DATA + 64 + 8 * i.n)
+      put(a, i.d, RAX)
+    }
+    Select => {
+      get(a, RAX, i.c)
+      get(a, RCX, i.b)
+      get(a, RDX, i.a)
+      op(a, "48 85 d2 48 0f 45 c1")
+      put(a, i.d, RAX)
+    }
+    ListPush => { fail(a, "list_push") }
+    ListGet => { fail(a, "list_get") }
+    Thread => { fail(a, "threads") }
+    CallExtern => { fail(a, "extern calls") }
+  }
+}
+
+fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
+  var f = Frame {
+    slots: List<Int>.new(),
+    blocks: List<Int>.new(),
+    sites: List<Site>.new(),
+    location: 0,
+    lib: p.functions.at(index).lib,
+  }
+  let registers = p.functions.at(index).registers
+  var words = registers
+  for k in 0..p.functions.at(index).slots.len() {
+    words = words + p.functions.at(index).slots.at(k)
+    f.slots.push(-8 * words)
+  }
+  for b in 0..p.functions.at(index).blocks.len() { f.blocks.push(label(a)) }
+
+  bind(a, rt.funcs.at(index))
+  op(a, "55 48 89 e5 48 81 ec")
+  imm32(a, (words + 1) / 2 * 16)
+  for v in 0..p.functions.at(index).params {
+    load_frame(a, RAX, 16 + 8 * v)
+    put(a, v, RAX)
+  }
+  for b in 0..p.functions.at(index).blocks.len() {
+    bind(a, f.blocks.at(b))
+    f.location = 0
+    for k in 0..p.functions.at(index).blocks.at(b).insts.len() {
+      instruction(a, p, rt, f, p.functions.at(index).blocks.at(b).insts.at(k))
+    }
+    match p.functions.at(index).blocks.at(b).term {
+      Jump(to) => { jmp(a, f.blocks.at(to)) }
+      Branch(v, yes, no) => {
+        get(a, RAX, v)
+        op(a, "48 85 c0")
+        jcc(a, 5, f.blocks.at(yes))
+        jmp(a, f.blocks.at(no))
+      }
+      Return(v) => {
+        if v >= 0 { get(a, RAX, v) }
+        op(a, "c9 c3")
+      }
+      Unreachable => { op(a, "0f 0b") }
+    }
+  }
+  for k in 0..f.sites.len() {
+    bind(a, f.sites.at(k).label)
+    let where = at_line(p, f, f.sites.at(k).location)
+    let message = f.sites.at(k).message.clone()
+    write_text(a, 2, "panic: {message}\n{where}")
+    exit_with(a, 101)
+  }
+}
+
+// the functions `main` can reach: unused library functions may use unsupported instructions
+fn reachable(p: view ir.Program) -> List<Bool> {
+  var seen = List<Bool>.new()
+  for i in 0..p.functions.len() { seen.push(false) }
+  var pending = List<Int>.new()
+  pending.push(p.main)
+  while pending.len() > 0 {
+    let index = pending.at(pending.len() - 1)
+    let last = pending.pop()
+    if seen.at(index) { continue }
+    seen.set(index, true)
+    for b in 0..p.functions.at(index).blocks.len() {
+      for k in 0..p.functions.at(index).blocks.at(b).insts.len() {
+        match p.functions.at(index).blocks.at(b).insts.at(k).kind {
+          Call => { pending.push(p.functions.at(index).blocks.at(b).insts.at(k).n) }
+          FnAddr => { pending.push(p.functions.at(index).blocks.at(b).insts.at(k).n) }
+          VTable => {
+            let table = p.functions.at(index).blocks.at(b).insts.at(k).n
+            for t in 0..p.vtables.at(table).len() { pending.push(p.vtables.at(table).at(t)) }
+          }
+          _ => {}
+        }
+      }
+    }
+  }
+  return seen
+}
+
+// the code and data of the program; `entry` receives the position of the first instruction
+fn generate(a: mut Asm, p: view ir.Program) -> Int {
+  var rt = Runtime {
+    print_int: label(a),
+    print_bool: label(a),
+    print_text: label(a),
+    print_bytes: label(a),
+    alloc: label(a),
+    realloc: label(a),
+    panic_bytes: label(a),
+    funcs: List<Int>.new(),
+    vtables: List<Int>.new(),
+    texts: List<Int>.new(),
+  }
+  for i in 0..p.functions.len() { rt.funcs.push(label(a)) }
+  for i in 0..p.vtables.len() { rt.vtables.push(label(a)) }
+  for i in 0..p.texts.len() {
+    // [length][bytes][0]
+    let hex = p.texts.at(i)
+    var bytes = List<UInt8>.new()
+    le(bytes, hex.len() / 2, 8)
+    for k in 0..hex.len() / 2 {
+      bytes.push((nibble(hex.byte(2 * k)) * 16 + nibble(hex.byte(2 * k + 1))).to_uint8())
+    }
+    le(bytes, 0, 1)
+    rt.texts.push(blob(a, move bytes))
+  }
+
+  // _start: global cell 0 is the initial stack (argc, argv, environment), then main and exit(0)
+  let entry = a.code.len()
+  constant(a, RAX, DATA + 64)
+  op(a, "48 89 20")
+  call(a, rt.funcs.at(p.main))
+  exit_with(a, 0)
+  emit_runtime(a, rt)
+
+  let used = reachable(p)
+  for i in 0..p.functions.len() {
+    if used.at(i) { function(a, p, rt, i) }
+  }
+  finish(a, p, rt.vtables, rt.funcs)
+  return entry
+}
+
+// data blobs and vtables after the code, then every displacement
+fn finish(a: mut Asm, p: view ir.Program, vtables: view List<Int>, funcs: view List<Int>) {
+  for i in 0..a.blobs.len() {
+    bind(a, a.blobs.at(i).label)
+    for k in 0..a.blobs.at(i).bytes.len() { a.code.push(a.blobs.at(i).bytes.at(k)) }
+  }
+  // a vtable entry is the distance from the table to the function
+  for t in 0..p.vtables.len() {
+    while a.code.len() % 8 != 0 { byte(a, 0) }
+    let table = a.code.len()
+    bind(a, vtables.at(t))
+    for k in 0..p.vtables.at(t).len() {
+      var target = a.labels.at(funcs.at(p.vtables.at(t).at(k)))
+      if target < 0 { target = table }
+      le(a.code, target - table, 8)
+    }
+  }
+  for i in 0..a.fixes.len() {
+    let at = a.fixes.at(i).at
+    let target = a.labels.at(a.fixes.at(i).label)
+    if target < 0 {
+      fail(a, "a reference to code that was not emitted")
+      continue
+    }
+    var bytes = List<UInt8>.new()
+    le(bytes, target - at - 4, 4)
+    for k in 0..4 { a.code.set(at + k, bytes.at(k)) }
+  }
+}
+
+// a static executable: one read-execute segment with the whole file and one zeroed read-write segment
+fn image(code: view List<UInt8>, entry: Int) -> List<UInt8> {
+  var out = List<UInt8>.new()
+  for b in [127, 69, 76, 70, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0] { out.push(b.to_uint8()) }
+  le(out, 2, 2)
+  le(out, 62, 2)
+  le(out, 1, 4)
+  le(out, BASE + HEADERS + entry, 8)
+  le(out, 64, 8)
+  le(out, 0, 8)
+  le(out, 0, 4)
+  le(out, 64, 2)
+  le(out, 56, 2)
+  le(out, 2, 2)
+  le(out, 0, 6)
+  // PT_LOAD r-x
+  le(out, 1, 4)
+  le(out, 5, 4)
+  le(out, 0, 8)
+  le(out, BASE, 8)
+  le(out, BASE, 8)
+  le(out, HEADERS + code.len(), 8)
+  le(out, HEADERS + code.len(), 8)
+  le(out, 4096, 8)
+  // PT_LOAD rw-
+  le(out, 1, 4)
+  le(out, 6, 4)
+  le(out, 0, 8)
+  le(out, DATA, 8)
+  le(out, DATA, 8)
+  le(out, 0, 8)
+  le(out, 65536, 8)
+  le(out, 4096, 8)
+  for i in 0..code.len() { out.push(code.at(i)) }
+  return out
+}
+
+fn die(message: view String, code: Int) {
+  io.eprintln("x64: {message}")
+  env.exit(code)
+}
+
+fn main() {
+  let args = env.args()
+  if args.len() != 4 || args.at(2) != "-o" {
+    die("usage: x64 FILE.ir -o BIN", 2)
+  }
+  var program = ir.empty()
+  match fs.read_to_string(args.at(1)) {
+    Err(e) => { die(e.message, 2) }
+    Ok(source) => {
+      let bad = ir.read(source, program)
+      if bad != 0 { die("line {bad} is not part of a dump", 2) }
+    }
+  }
+  if program.main < 0 { die("the dump has no program tables (use `yerux ir --full`)", 2) }
+  var a = Asm {
+    code: List<UInt8>.new(),
+    labels: List<Int>.new(),
+    fixes: List<Fix>.new(),
+    blobs: List<Blob>.new(),
+    unsupported: String.new(),
+  }
+  let entry = generate(a, program)
+  if a.unsupported.len() > 0 { die("unsupported: {a.unsupported}", 3) }
+  if a.code.len() >= DATA - BASE - HEADERS { die("unsupported: code larger than 2 MiB", 3) }
+  let out = image(a.code, entry)
+  match fs.write_bytes(args.at(3), out) {
+    Err(e) => { die(e.message, 2) }
+    Ok(_) => {}
+  }
+  match fs.set_permissions(args.at(3), 493) {
+    Err(e) => { die(e.message, 2) }
+    Ok(_) => {}
+  }
+}

@@ -797,6 +797,7 @@ struct Server {
     docs: HashMap<String, Doc>,
     paths: HashMap<String, String>,
     shutdown: bool,
+    selfhost_formatter: Option<crate::fmt::SelfhostFormatter>,
     /// documents whose diagnostics are waiting for the typing pause, and when it ends
     pending: Vec<String>,
     deadline: Option<Instant>,
@@ -1156,7 +1157,11 @@ impl Server {
                 let Some(d) = self.docs.get(&uri) else {
                     return true;
                 };
-                match crate::fmt::format_source(&d.text) {
+                let formatted = match &mut self.selfhost_formatter {
+                    Some(formatter) => formatter.format(&d.text),
+                    None => crate::fmt::format_source(&d.text),
+                };
+                match formatted {
                     Ok(out) if out == d.text => Some(Json::Arr(vec![])),
                     Ok(out) => {
                         let last = d.lines.len().saturating_sub(1);
@@ -1348,7 +1353,7 @@ fn byte_offset(text: &str, (line, col): (usize, usize)) -> usize {
     text.len()
 }
 
-pub fn run() -> i32 {
+pub fn run(use_selfhost_formatter: bool) -> i32 {
     // a reader thread feeds the main loop, which can then wake up for the typing-pause deadline
     let (tx, rx) = mpsc::channel::<Json>();
     std::thread::spawn(move || {
@@ -1360,7 +1365,14 @@ pub fn run() -> i32 {
             }
         }
     });
-    let mut server = Server { docs: HashMap::new(), paths: HashMap::new(), shutdown: false, pending: vec![], deadline: None };
+    let mut server = Server {
+        docs: HashMap::new(),
+        paths: HashMap::new(),
+        shutdown: false,
+        selfhost_formatter: use_selfhost_formatter.then(crate::fmt::SelfhostFormatter::default),
+        pending: vec![],
+        deadline: None,
+    };
     loop {
         let msg = match server.deadline {
             Some(d) => match rx.recv_timeout(d.saturating_duration_since(Instant::now())) {

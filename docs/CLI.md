@@ -123,10 +123,11 @@ One page per module plus an index, Markdown by default (HTML with --html), for t
 Language server on stdin/stdout.
 
 ```
-yerux lsp
+yerux lsp [--stdio] [--selfhost]
 ```
 
 Diagnostics, hover, definition, references, rename, completion, signature help, document symbols, formatting and semantic tokens (docs/LSP.md).
+--selfhost selects the experimental Yerux formatter from the source checkout.
 
 
 ## `bench`
