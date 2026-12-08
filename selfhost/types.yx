@@ -73,6 +73,7 @@ pub struct Types {
   current_function: String,
   lost: List<Lost>,
   cap_kinds: List<String>,
+  cap_sites: List<String>,
   in_drop: Bool,
   operand: Bool,
   trace: Bool,
@@ -148,6 +149,29 @@ fn point_last_call(types: mut Types, tree: view List<ast.AstNode>, node: Int) {
   if call < 0 { return }
   let parts = span_of(tree, call).split(":")
   if parts.len() == 3 { types.site_span = "{parts.at(0)}:{parts.at(1)}:{ast.name_at(tree, call, 0).len()}" }
+}
+
+// errors raised from here on are drawn at the position kept in the `tag` child of `node`, when there is one
+fn point_child(types: mut Types, tree: view List<ast.AstNode>, node: Int, tag: view String) {
+  var at = node + 1
+  while at < tree.at(node).end {
+    if tree.at(at).tag == tag { point(types, tree, at + 1) }
+    at = tree.at(at).end
+  }
+}
+
+// errors raised from here on are drawn from the start of `first` to the end of `last`
+fn point_through(types: mut Types, tree: view List<ast.AstNode>, first: Int, last: Int) {
+  point(types, tree, first)
+  let from = span_of(tree, first).split(":")
+  let to = span_of(tree, last).split(":")
+  var start = 0
+  var end = 0
+  var size = 0
+  if from.len() == 3 && to.len() == 3 && from.at(0) == to.at(0) && from.at(1).parse_int(start) &&
+      to.at(1).parse_int(end) && to.at(2).parse_int(size) && end > start {
+    types.site_span = "{from.at(0)}:{start}:{end + size - start}"
+  }
 }
 
 fn issue(types: mut Types, message: view String) {
@@ -1080,7 +1104,7 @@ fn moved_by_sibling(types: mut Types, tree: view List<ast.AstNode>, nodes: view 
     for at in other + 1..tree.at(other).end {
       if tree.at(at).tag == "Move" && types.identities.at(at) == id {
         let name = ast.name_at(tree, borrowed, 0)
-        point(types, tree, borrowed)
+        point(types, tree, other)
         issue(types, "'{name}' appears twice in the same call and one use modifies or moves it")
         note(types, "help: split the call in two steps, or pass a copy")
         return
@@ -1172,6 +1196,7 @@ fn record_loan(types: mut Types, tree: view List<ast.AstNode>, loans: mut List<o
   if explicit { root = node }
   if root < 0 {
     if mode == "Mut" && !(ty.starts_with("fn(") && tree.at(node).tag == "Closure") {
+      if tree.at(node).tag == "Slice" { point(types, tree, ast.child(tree, node, 0)) }
       issue(types, String.from("pass a variable here (the function borrows it)"))
       note(types, "help: store the value in a `var` first, then pass that variable")
     }
@@ -1199,7 +1224,7 @@ fn record_loan(types: mut Types, tree: view List<ast.AstNode>, loans: mut List<o
     let place = place_name(tree, node)
     check_frozen(types, id, place, true)
     if why != "" {
-      if receiver && type_terms.base(ty) == "List" {
+      if receiver && listed("List Array String", type_terms.base(ty)) {
         issue(types, "cannot modify '{place}': {why}")
         if why.starts_with("it was declared with `let`") { note(types, "help: declare it with `var` instead of `let`") }
         else { note(types, "help: declare the parameter as `mut` to be able to modify it") }
@@ -1299,7 +1324,9 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
       listed("push_str push_slice push_int push_char push_byte push_raw reserve clear eq", name)
   if sig >= 0 && receiver >= 0 {
     let mode = String.from(types.signatures.at(sig).receiver)
-    point(types, tree, receiver)
+    // the built-in collections are reported at the whole call, other receivers at themselves
+    if listed("List Array String", type_terms.base(owner)) { types.site_span = String.from(call_site) }
+    else { point(types, tree, receiver) }
     record_loan(types, tree, loans, receiver, mode, owner, true)
   }
   var nodes = List<Int>.new()
@@ -1340,6 +1367,7 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
     if sig >= 0 && at < types.signatures.at(sig).args.len() { mode = String.from(types.signatures.at(sig).args.at(at).mode) }
     var actual = unknown()
     if types.in_drop && mode == "Mut" && is_self_var(types, tree, i) {
+      point(types, tree, i)
       issue(types, String.from("cannot replace or mutably lend all of `self` during Drop"))
       note(types, "help: mutate or lend its individual fields instead")
     }
@@ -1881,6 +1909,7 @@ fn check_derived_clones(types: mut Types, tree: view List<ast.AstNode>, items: I
         if drop_declared(tree, items, name) {
           types.site_span = String.new()
           point(types, tree, decl)
+          point_child(types, tree, decl, "Copied")
           issue(types, "{type_terms.pretty(owner)} implements `Drop` and cannot derive or implement `Copy`")
           note(types, "a value with a destructor has a single owner")
         }
@@ -2143,6 +2172,7 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
     let erased = type_terms.dyn_trait(inner)
     var value_hint = String.from(inner)
     if erased != "" { value_hint = unknown() }
+    let whole = String.from(types.site_span)
     let actual = infer(types, tree, args + 1, value_hint)
     require_value(types, tree, args + 1, actual)
     if erased != "" && !types.trusted && actual.contains("JoinHandle<") {
@@ -2161,6 +2191,7 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
     }
     if inner != "?" && actual != "?" && !type_terms.compatible(inner, actual) {
       let boxed = "Box<{actual}>"
+      types.site_span = move whole
       expect_type(types, expected, boxed)
       return expected
     }
@@ -2546,6 +2577,7 @@ fn sequence_member(types: mut Types, tree: view List<ast.AstNode>, owner: view S
   }
   if child_count(tree, args) != count { return unknown() }
   if count == 0 { return integer_type }
+  let whole = String.from(types.site_span)
   expect_type(types, integer_type, infer(types, tree, args + 1, integer_type))
   if owner.starts_with("Array<") && (name == "at" || name == "set") {
     var position = 0
@@ -2557,6 +2589,7 @@ fn sequence_member(types: mut Types, tree: view List<ast.AstNode>, owner: view S
   }
   if count == 1 { return elem }
   var loans = List<ownership.Loan>.new()
+  types.site_span = move whole
   record_loan(types, tree, loans, receiver, String.from("Mut"), owner, true)
   var expected = String.from(elem)
   if name == "swap" { expected = String.from(integer_type) }
@@ -2740,6 +2773,7 @@ fn binary(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view
       return boolean
     }
     if integer(a) || floating(a) || a == "Char" || a == "Bool" || a == "String" || a == "Text" {
+      point(types, tree, right)
       if !((a == "String" && b == "Text") || (a == "Text" && b == "String")) { expect_type(types, a, b) }
     } else if (base_a == "Array" || base_a == "List") && shape_index(types, type_terms.element(a)) >= 0 &&
         !implements(types, tree, type_terms.element(a), "Equal") {
@@ -2758,10 +2792,12 @@ fn binary(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view
   if op == "+" && (a == "String" || b == "String") {
     let chain = tree.at(left).tag == "Bin" && ast.name_at(tree, left, 0).eq("+")
     if a == "String" && (root_place(types, tree, left) >= 0 || chain) {
+      point(types, tree, right)
       if b != "Text" { expect_type(types, a, b) }
       return a
     }
     if tree.at(left).tag == "Text" && b == "String" && root_place(types, tree, right) >= 0 { return b }
+    point(types, tree, left)
     issue(types, String.from("`+` joins strings only when the left side is a String variable"))
     return unknown()
   }
@@ -2782,6 +2818,8 @@ fn binary(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view
   }
   if !integer(a) && !floating(a) {
     if ordered {
+      // the Rust drawer stops the underline where a struct literal on the left closes
+      if tree.at(left).tag == "StructLit" { point(types, tree, left) }
       if !ordered_type(types, a) {
         issue(types, "cannot use `{op}` on values of type {a}: it does not implement Ordered")
       } else if root_place(types, tree, left) < 0 && (a == "Bool" || types.generics.contains(a) || types.ordered_types.contains(a)) {
@@ -2790,6 +2828,7 @@ fn binary(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view
       return boolean
     }
     if types.generics.contains(a) { return unknown() }
+    point(types, tree, left)
     expect_type(types, String.from("Int"), a)
     return unknown()
   }
@@ -2801,6 +2840,7 @@ fn binary(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view
     }
   }
   if a != b && integer(a) && floating(b) {
+    point(types, tree, left)
     expect_type(types, b, a)
     if ordered { return boolean }
     return b
@@ -2811,9 +2851,21 @@ fn binary(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view
   if ordered { return boolean }
   if op == "%" && floating(a) { issue(types, "`%` is not defined for {a}") }
   if (op == "/" || op == "%") && rhs.starts_with("Int<") && zero_in_range(rhs) {
+    point(types, tree, right)
     issue(types, String.from("the divisor may be 0"))
+    point(types, tree, index)
   }
   return a
+}
+
+// a deferred call is reported at the name it calls
+fn point_deferred(types: mut Types, tree: view List<ast.AstNode>, node: Int) {
+  for at in node..tree.at(node).end {
+    if tree.at(at).tag != "Call" { continue }
+    let parts = span_of(tree, at).split(":")
+    if parts.len() == 3 { types.site_span = "{parts.at(0)}:{parts.at(1)}:{ast.name_at(tree, at, 0).len()}" }
+    return
+  }
 }
 
 fn check_deferred(types: mut Types, tree: view List<ast.AstNode>, start: Int) {
@@ -2827,6 +2879,7 @@ fn check_deferred(types: mut Types, tree: view List<ast.AstNode>, start: Int) {
         if id >= 0 && types.moved.at(id) {
           let name = ast.name_at(tree, at, 0)
           let message = "this deferred statement uses '{name}', but '{name}' has already been moved when it runs"
+          point_deferred(types, tree, node)
           issue(types, message)
           break
         }
@@ -2835,15 +2888,17 @@ fn check_deferred(types: mut Types, tree: view List<ast.AstNode>, start: Int) {
   }
 }
 
-fn propagate(types: mut Types, tree: view List<ast.AstNode>, node: Int) -> String {
+fn propagate(types: mut Types, tree: view List<ast.AstNode>, whole: Int, node: Int) -> String {
   let operand = infer(types, tree, node, unknown())
   if operand == "?" { return unknown() }
+  point(types, tree, whole)
   let family = type_terms.base(operand)
   if family != "Result" && family != "Option" {
     issue(types, "`?` needs a Result or an Option, but this is {operand}")
     return unknown()
   }
   require_value(types, tree, node, operand)
+  point(types, tree, whole)
   let floor = types.defer_floor
   check_deferred(types, tree, floor)
   let ret = String.from(types.return_type)
@@ -2912,7 +2967,7 @@ fn closure_body_type(types: mut Types, tree: view List<ast.AstNode>, index: Int,
       if tree.at(param).tag == "Param" && tree.at(ast.child(tree, param, 2)).tag == "_" &&
           tree.at(ast.child(tree, index, 2)).tag != "true" {
         let name = ast.name_at(tree, param, 0)
-        point(types, tree, index)
+        point(types, tree, param)
         issue(types, "cannot infer the type of the closure parameter '{name}'")
         note(types, "a closure learns its parameter types from where it is used (an argument of a known function type)")
         note(types, "help: write the type: `|{name}: Int| ..`")
@@ -2974,6 +3029,7 @@ fn closure_body_type(types: mut Types, tree: view List<ast.AstNode>, index: Int,
     for id in locals.capture_ids(types.captures, index) {
       types.cap_ids.push(id)
       types.cap_kinds.push(String.from(kind))
+      types.cap_sites.push(span_of(tree, index))
     }
   }
   // a closure that keeps its own copy of a variable may change it; a borrowing one still changes the worker's
@@ -3040,6 +3096,7 @@ fn closure_body_type(types: mut Types, tree: view List<ast.AstNode>, index: Int,
   while types.cap_ids.len() > cap_mark {
     let dropped_id = types.cap_ids.pop()
     let dropped_kind = types.cap_kinds.pop()
+    let dropped_site = types.cap_sites.pop()
   }
   types.spawn_copies = move outer_copies
   for i in 0..captures.len() {
@@ -3830,6 +3887,8 @@ fn infer_field(types: mut Types, tree: view List<ast.AstNode>, index: Int, acces
     receiver = String.from(types.bindings.at(binding))
     let place = place_name(tree, access)
     let root = ast.name_at(tree, node, 0)
+    // a moved value is reported at its name, anything else at the whole access
+    if types.moved.at(binding) { point(types, tree, node) }
     read_place(types, binding, root, place)
   } else if tree.at(node).tag == "Field" {
     receiver = infer_field(types, tree, node, access, unknown())
@@ -3838,6 +3897,7 @@ fn infer_field(types: mut Types, tree: view List<ast.AstNode>, index: Int, acces
     // `move t.s` parses as `(move t).s`
     if tree.at(node).tag == "Move" && owns_value(types, receiver) {
       let held = ast.name_at(tree, node, 0)
+      point(types, tree, access)
       issue(types, "cannot move '{held}.{name}' out of '{held}': a field cannot be moved out of an owned {type_terms.pretty(receiver)}")
     }
   }
@@ -3987,7 +4047,7 @@ fn bootstrap_call(types: mut Types, tree: view List<ast.AstNode>, name: view Str
     let number = numeric_type(lhs)
     if !integer(number) && !floating(number) && lhs != "Bool" && lhs != "?" && lhs != "String" && lhs != "Text" {
       if shape_index(types, lhs) >= 0 && !equal_type(types, lhs) {
-        point(types, tree, args + 1)
+        point_through(types, tree, args + 1, tree.at(args + 1).end)
         issue(types, "cannot use `==` on values of type {lhs}: it does not implement Equal")
         note(types, bound_help("Equal", lhs))
       } else { issue(types, "assert_eq compares numbers, Bool or String values, not {lhs}") }
@@ -4311,6 +4371,9 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
           issue(types, "an array cannot hold {type_terms.pretty(value)} values")
           array_notes(types, type_terms.pretty(value))
         }
+      point(types, tree, index)
+      // a length that does not even fit is reported at the number
+      if folded.len() >= 19 { point(types, tree, len) }
       check_array_size(types, value, folded)
       return type_terms.bracket(value, folded)
     }
@@ -4391,6 +4454,7 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
     // an element is borrowed from a place: the result of a call is a temporary
     if name == "at" && !types.trusted && (handle == "List" || handle == "Array") &&
         (tree.at(node).tag == "Call" || tree.at(node).tag == "Method") && root_place(types, tree, node) < 0 {
+      point(types, tree, node)
       issue(types, "expected a variable or a field here")
       note(types, "this is the result of a call, a temporary: `.at(i)` and other borrowing accesses need a variable")
     }
@@ -4452,7 +4516,7 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
       expect_type(types, ty, infer(types, tree, value, ty))
       return ty
     }
-    if op == "?" { return propagate(types, tree, value) }
+    if op == "?" { return propagate(types, tree, index, value) }
     if op == "-" {
       if tree.at(value).tag == "Int" || tree.at(value).tag == "NumT" {
         return literal_integer(types, tree, value, hint, true)
@@ -4576,6 +4640,7 @@ fn check_assignment(types: mut Types, tree: view List<ast.AstNode>, index: Int) 
     remember(types, id, known)
   }
   if id >= 0 && types.spawn_copies.contains(id) {
+    point(types, tree, target)
     spawn_write(types, tree, id)
     return
   }
@@ -4589,6 +4654,8 @@ fn check_assignment(types: mut Types, tree: view List<ast.AstNode>, index: Int) 
     for k in 0..types.cap_ids.len() { if types.cap_ids.at(k) == id { cap = k } }
     if cap >= 0 && target == root {
       let kind = String.from(types.cap_kinds.at(cap))
+      // all three are drawn under the closure (a `parallel for`: under its `parallel`)
+      if types.cap_sites.at(cap) != "" { types.site_span = String.from(types.cap_sites.at(cap)) }
       if kind == "parallel" {
         issue(types, "parallel for cannot assign to captured variable '{name}'")
         return
@@ -4605,7 +4672,10 @@ fn check_assignment(types: mut Types, tree: view List<ast.AstNode>, index: Int) 
         // `xs[i] = v` changes the collection, not a name: the Rust compiler names the collection
         let whole = place_name(tree, root)
         issue(types, "cannot modify '{whole}': {why}")
-      } else { issue(types, "cannot reassign '{name}': {why}") }
+      } else {
+        if tree.at(target).tag == "Field" { point(types, tree, root) }
+        issue(types, "cannot reassign '{name}': {why}")
+      }
       if why.starts_with("it was declared with `let`") {
         if tree.at(target).tag == "Method" { note(types, "help: declare it with `var` instead of `let`") }
         else { note(types, "help: declare it with `var`") }
@@ -5298,6 +5368,7 @@ fn check_loop(types: mut Types, returns: mut Returns, tree: view List<ast.AstNod
       if iterable == "Chars" {
         element = String.from("Char")
         if tree.at(ast.child(tree, index, 2)).tag == "true" {
+          point_child(types, tree, index, "Binder")
           issue(types, String.from("a `for` over `chars()` cannot be `mut`: characters are read-only"))
         }
       }
@@ -5372,7 +5443,10 @@ fn check_loop(types: mut Types, returns: mut Returns, tree: view List<ast.AstNod
     let root = root_place(types, tree, mutated)
     if root >= 0 && types.identities.at(root) >= 0 {
       let why = immutable_reason(types, tree, types.identities.at(root))
-      if why != "" { issue(types, "cannot loop over '{place_name(tree, mutated)}' with `mut`: {why}") }
+      if why != "" {
+        point_child(types, tree, index, "Binder")
+        issue(types, "cannot loop over '{place_name(tree, mutated)}' with `mut`: {why}")
+      }
     }
   }
   if for_loop && types.verify_ownership {
@@ -5409,6 +5483,7 @@ fn check_loop(types: mut Types, returns: mut Returns, tree: view List<ast.AstNod
       let held = type_terms.base(types.bindings.at(id))
       if decl > index && decl < tree.at(index).end && held == "JoinHandle" && !types.moved.at(id) && tree.at(decl).tag == "Let" {
         let handle = ast.name_at(tree, decl, 0)
+        point(types, tree, index)
         issue(types, "the JoinHandle '{handle}' is dropped at the end of every iteration, which waits for its worker")
       }
     }
@@ -5489,6 +5564,7 @@ fn check_unpack(types: mut Types, tree: view List<ast.AstNode>, pattern: Int, ty
   let args = type_terms.arguments(ty)
   if !ty.starts_with("$tuple") || child_count(tree, fields) != args.len() {
     if ty.starts_with("$tuple") {
+      point(types, tree, pattern)
       issue(types, "this pattern has {child_count(tree, fields)} names but {type_terms.pretty(ty)} has {args.len()} elements")
     } else if ty != "?" {
       point(types, tree, pattern)
@@ -5618,7 +5694,10 @@ fn fold_checked(types: mut Types, tree: view List<ast.AstNode>, node: Int, names
         return true
       }
     }
-    if later.contains(name) { issue(types, "const '{name}' is used before its definition") }
+    if later.contains(name) {
+      point(types, tree, node)
+      issue(types, "const '{name}' is used before its definition")
+    }
     return false
   }
   if tag == "Un" {
@@ -7179,7 +7258,7 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
     derived_clones: List<String>.new(), clone_impls: List<CloneImpl>.new(), drop_impls: List<DropImpl>.new(),
     borrowed_closures: List<Bool>.new(), box_places: List<Bool>.new(), spawn_copies: List<Int>.new(), trusted: false, user_lines: user_lines,
     ever_moved: List<Bool>.new(), erased: List<String>.new(), closed: List<Int>.new(), facts: List<Fact>.new(), unstable: List<Int>.new(), dead: false,
-    slice_ok: false, scope_depth: 0, moving_match: false, temporary_match: false, cap_ids: List<Int>.new(), mutations: List<Int>.new(), unreachable_loops: 0, current_function: String.new(), lost: List<Lost>.new(), cap_kinds: List<String>.new(),
+    slice_ok: false, scope_depth: 0, moving_match: false, temporary_match: false, cap_ids: List<Int>.new(), mutations: List<Int>.new(), unreachable_loops: 0, current_function: String.new(), lost: List<Lost>.new(), cap_kinds: List<String>.new(), cap_sites: List<String>.new(),
   }
   for i in 0..tree.len() { types.box_places.push(false) }
   if !trace {
@@ -7227,7 +7306,7 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
           if name == "Drop" {
             let shape = shape_index(types, owner)
             if shape >= 0 && types.shapes.at(shape).is_enum {
-              point(types, tree, ast.child(tree, item, 2))
+              point(types, tree, ast.child(tree, item, 1))
               if issue_once(types, "`Drop` can only be implemented for a struct, not for {owner}") { note(types, "help: wrap the value in a struct and implement Drop for that struct") }
             }
             else if shape >= 0 {
@@ -7263,7 +7342,7 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
               if tree.at(owner_node).tag == "Type" {
                 let written = ast.name_at(tree, owner_node, 0)
                 if shape_index(types, written) < 0 {
-                  point(types, tree, owner_node)
+                  point(types, tree, ast.child(tree, item, 1))
                   if issue_once(types, "`Drop` can only be implemented for a struct, not for {written}") { note(types, "help: wrap the value in a struct and implement Drop for that struct") }
                 }
               }
