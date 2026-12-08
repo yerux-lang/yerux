@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Cloning an array of more than 64 owned values, or of values without `Clone`, reports its error instead of crashing
+  the compiler (friction 310).
+- `yerux-self check` gives import errors their position and rejects more programs `yerux check` rejects (friction 305).
 - The linked tree of `yerux-self build --emit-ast` lists its source files in the order `yerux ir` numbers them
   (friction 309).
 - `yerux-self check` rejects owned tuple assignments, repeated loop labels, generic functions of a struct without type
