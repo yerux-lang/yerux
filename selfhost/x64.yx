@@ -1558,9 +1558,27 @@ fn pass_arguments(a: mut Asm, args: view List<Int>) {
     op(a, "50")
     k = k - 1
   }
-  while k >= 0 {
-    get(a, argument_register(k), args.at(k))
-    k = k - 1
+  // loading one argument register must not overwrite a value still to be read: then go through the stack
+  var direct = true
+  for later in 0..k + 1 {
+    for earlier in 0..later {
+      if a.home.at(args.at(earlier)) == argument_register(later) { direct = false }
+    }
+  }
+  var loaded = k
+  while loaded >= 0 {
+    if direct { get(a, argument_register(loaded), args.at(loaded)) } else {
+      get(a, RAX, args.at(loaded))
+      op(a, "50")
+    }
+    loaded = loaded - 1
+  }
+  if !direct {
+    for popped in 0..k + 1 {
+      let to = argument_register(popped)
+      if to >= 8 { byte(a, 65) }
+      byte(a, 88 + to % 8)
+    }
   }
 }
 
@@ -1594,6 +1612,8 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       put(a, i.d, RAX)
     }
     Mov => {
+      // a coalesced copy
+      if i.d == i.a { return }
       if a.home.at(i.d) <= x64alloc.FLOAT || a.home.at(i.a) <= x64alloc.FLOAT {
         float_get(a, 0, i.a)
         float_put(a, i.d, 0)
@@ -1952,6 +1972,106 @@ fn loop_headers(f: view ir.Function) -> List<Bool> {
   return out
 }
 
+// whether a block only returns a parameter (or nothing): the parameter, -1, or -2 if it does anything else
+fn returns_parameter(f: view ir.Function, b: Int) -> Int {
+  for k in 0..f.blocks.at(b).insts.len() {
+    match f.blocks.at(b).insts.at(k).kind {
+      Loc => {}
+      _ => { return -2 }
+    }
+  }
+  match f.blocks.at(b).term {
+    Return(v) => {
+      if v < f.params && v < ARGUMENT_REGISTERS { return v }
+      return -2
+    }
+    _ => { return -2 }
+  }
+}
+
+// A function that starts by comparing a parameter with a constant and may just return does so before it builds its
+// frame: the base case of a recursion then costs no more than the comparison. The first block compares again.
+fn early_return(a: mut Asm, f: view ir.Function) {
+  if f.blocks.at(0).insts.len() != 2 { return }
+  match f.blocks.at(0).insts.at(0).kind {
+    Const => {}
+    _ => { return }
+  }
+  let limit = f.blocks.at(0).insts.at(0).n
+  let tested = f.blocks.at(0).insts.at(1).a
+  let cc = comparison(f.blocks.at(0).insts.at(1))
+  // signed comparisons and (in)equality of integers
+  if cc != 12 && cc != 13 && cc != 14 && cc != 15 && cc != 4 && cc != 5 { return }
+  if f.blocks.at(0).insts.at(1).b != f.blocks.at(0).insts.at(0).d { return }
+  if tested >= f.params || tested >= ARGUMENT_REGISTERS || limit < -2147483648 || limit >= 2147483648 { return }
+  var value = -2
+  // the condition under which the whole function has to run
+  var otherwise = 0
+  match f.blocks.at(0).term {
+    Branch(v, yes, no) => {
+      if v != f.blocks.at(0).insts.at(1).d { return }
+      value = returns_parameter(f, yes)
+      if cc % 2 == 0 { otherwise = cc + 1 } else { otherwise = cc - 1 }
+      if value == -2 {
+        value = returns_parameter(f, no)
+        otherwise = cc
+      }
+    }
+    _ => { return }
+  }
+  if value == -2 { return }
+  let full = label(a)
+  let register = argument_register(tested)
+  rex_extended(a, register)
+  byte(a, 129)
+  byte(a, 248 + register % 8)
+  imm32(a, limit)
+  jcc(a, otherwise, full)
+  if value >= 0 { move_register(a, RAX, argument_register(value)) }
+  op(a, "c3")
+  bind(a, full)
+}
+
+// If block `side` only copies one register into another and goes on to `join`, the index of that copy, else -1. A
+// branch to it needs no jump: it becomes a conditional move, which does not mispredict.
+fn lone_copy(a: view Asm, f: view ir.Function, side: Int, join: Int) -> Int {
+  if side == join { return -1 }
+  match f.blocks.at(side).term {
+    Jump(to) => {
+      if to != join { return -1 }
+    }
+    _ => { return -1 }
+  }
+  var found = -1
+  for k in 0..f.blocks.at(side).insts.len() {
+    match f.blocks.at(side).insts.at(k).kind {
+      Loc => {}
+      Mov => {
+        if found >= 0 { return -1 }
+        found = k
+      }
+      _ => { return -1 }
+    }
+  }
+  if found >= 0 && a.home.at(f.blocks.at(side).insts.at(found).d) < 0 { return -1 }
+  return found
+}
+
+// the copy `i` if the flags hold `cc` (loading the operands leaves the flags alone)
+fn conditional_move(a: mut Asm, cc: Int, i: view ir.Inst) {
+  let source = register_of(a, i.a, RCX)
+  var to = a.home.at(i.d)
+  if to >= x64alloc.SPILLED {
+    to = RAX
+    get(a, to, i.d)
+  }
+  extension(a, true, to, source)
+  op(a, "0f")
+  byte(a, 64 + cc)
+  byte(a, 192 + (to % 8) * 8 + source % 8)
+  put(a, i.d, to)
+}
+
 fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
   var f = Frame {
     slots: List<Int>.new(),
@@ -1978,7 +2098,10 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
   }
   for b in 0..p.functions.at(index).blocks.len() { f.blocks.push(label(a)) }
 
+  // as for loops: start on a 16-byte boundary
+  while a.code.len() % 16 != 0 { byte(a, 144) }
   bind(a, rt.funcs.at(index))
+  early_return(a, p.functions.at(index))
   op(a, "55 48 89 e5 48 81 ec")
   f.size = (words + 1) / 2 * 16
   imm32(a, f.size)
@@ -2051,7 +2174,17 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
           op(a, "48 85 c0")
           cc = 5
         }
-        if yes == b + 1 {
+        let then_copy = lone_copy(a, p.functions.at(index), yes, no)
+        let else_copy = lone_copy(a, p.functions.at(index), no, yes)
+        if then_copy >= 0 {
+          conditional_move(a, cc, p.functions.at(index).blocks.at(yes).insts.at(then_copy))
+          if no != b + 1 { jmp(a, f.blocks.at(no)) }
+        } else if else_copy >= 0 {
+          var opposite = cc + 1
+          if cc % 2 == 1 { opposite = cc - 1 }
+          conditional_move(a, opposite, p.functions.at(index).blocks.at(no).insts.at(else_copy))
+          if yes != b + 1 { jmp(a, f.blocks.at(yes)) }
+        } else if yes == b + 1 {
           // the opposite condition has the lowest bit flipped
           if cc % 2 == 0 { cc = cc + 1 } else { cc = cc - 1 }
           jcc(a, cc, f.blocks.at(no))
@@ -2362,7 +2495,10 @@ fn main() {
     }
   }
   if program.main < 0 { die("the dump has no program tables (use `yerux ir --full`)", 2) }
-  for i in 0..program.functions.len() { x64alloc.split_locals(program.functions.at(i)) }
+  for i in 0..program.functions.len() {
+    x64alloc.split_locals(program.functions.at(i))
+    x64alloc.coalesce(program.functions.at(i))
+  }
   var a = Asm {
     code: List<UInt8>.new(),
     labels: List<Int>.new(),
