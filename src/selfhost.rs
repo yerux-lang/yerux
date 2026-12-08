@@ -6,8 +6,8 @@ use std::{
 };
 
 pub fn dispatch(args: &[String]) -> Option<i32> {
-    // The formatter already owns its subcommand's `--selfhost` switch.
-    if args.first().is_some_and(|arg| arg == "fmt") {
+    // These subcommands select only the formatter, independently of the driver.
+    if args.first().is_some_and(|arg| matches!(arg.as_str(), "fmt" | "lsp")) {
         return None;
     }
     let end = args
@@ -100,7 +100,7 @@ fn invoke(args: &[String], output: Option<&Path>) -> Result<ExitStatus, String> 
     })
 }
 
-struct RunDirectory(PathBuf);
+pub(crate) struct RunDirectory(pub(crate) PathBuf);
 
 impl Drop for RunDirectory {
     fn drop(&mut self) {
@@ -108,23 +108,29 @@ impl Drop for RunDirectory {
     }
 }
 
-fn run(args: &[String], program_args: &[String]) -> Result<ExitStatus, String> {
-    let builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    let builder = {
-        use std::os::unix::fs::DirBuilderExt;
-        let mut builder = builder;
-        builder.mode(0o700);
-        builder
-    };
-    let dir = loop {
-        let path = crate::tmp_path("selfhost");
-        match builder.create(&path) {
-            Ok(()) => break RunDirectory(path),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(format!("cannot create {}: {error}", path.display())),
+impl RunDirectory {
+    pub(crate) fn create(label: &str) -> Result<Self, String> {
+        let builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        let builder = {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut builder = builder;
+            builder.mode(0o700);
+            builder
+        };
+        loop {
+            let path = crate::tmp_path(label);
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(format!("cannot create {}: {error}", path.display())),
+            }
         }
-    };
+    }
+}
+
+fn run(args: &[String], program_args: &[String]) -> Result<ExitStatus, String> {
+    let dir = RunDirectory::create("selfhost")?;
     let executable = dir.0.join("program");
     let built = invoke(args, Some(&executable))?;
     if !built.success() {

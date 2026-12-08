@@ -4,6 +4,13 @@
 part of the compiler binary and reuses the Rust front end; there is no new dependency (`src/json.rs` is a small
 JSON reader/writer, `src/lsp.rs` the server). The VS Code client is in [`editors/vscode`](../editors/vscode/README.md).
 
+From a compiler source checkout, `yerux lsp --selfhost` selects the experimental
+formatter used by `yerux fmt --selfhost --stdout FILE`. The server builds the
+formatter on the first formatting request and reuses it for later requests.
+It formats the current editor buffer, including unsaved edits, and rejects
+output that changes the program's tokens. The other LSP requests still use
+the Rust front end.
+
 ## What it does
 
 | Request / notification | Behaviour |
@@ -20,7 +27,7 @@ JSON reader/writer, `src/lsp.rs` the server). The VS Code client is in [`editors
 | `textDocument/references` | every use of a declaration in the open files, scope-aware (a shadowing `let` is another declaration) |
 | `textDocument/prepareRename`, `rename` | `WorkspaceEdit` over the open files; refused for std/prelude/builtin names, keywords, invalid names, members shared by several types, uses whose receiver type is unknown, and when the new name would clash (another local in scope, another item, or hiding an item) |
 | `textDocument/semanticTokens/full` | namespace, type, struct, enum, enumMember, function, method, parameter, variable, property, keyword, interface; modifiers `declaration` and `defaultLibrary` |
-| `textDocument/formatting` | one edit replacing the whole buffer with `yerux fmt --stdout`'s output (the same `fmt::format_source`); no edits when already formatted; an error response when the text does not parse |
+| `textDocument/formatting` | one edit replacing the whole buffer with the selected formatter's output, no edits when already formatted, or an error response if formatting fails |
 | `shutdown` / `exit` | exit code 0 after `shutdown`, 1 without it |
 
 Any other request gets a `-32601` error; an unparsable message is skipped.

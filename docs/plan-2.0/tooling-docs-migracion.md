@@ -22,6 +22,18 @@ Se comparó `"$tmp/fmt" tests/fmt/ugly.yx` con
 `target/release/yerux fmt --stdout tests/fmt/ugly.yx` y con su propia segunda
 pasada usando `cmp`. Las pruebas de esta tabla son parciales.
 
+## Avance del formatter
+
+`yerux fmt --selfhost --stdout FILE` y `yerux lsp --selfhost` comparten el
+formateador Yerux en modo experimental. El LSP lo compila la primera vez que
+lo necesita y le entrega el buffer sin guardar. Ambos rechazan resultados que
+cambien los tokens del programa. Siguen pendientes la distribución del
+formateador, el cambio de valor por defecto y los modos de escritura y
+`--check` del CLI selfhost. La prueba
+`cargo test -j1 --test lsp -- --test-threads=2` pasó 28/28, incluida la
+comparación del buffer sin guardar con la salida del CLI y el rechazo de
+una interpolación alterada. [Uso en el editor](../LSP.md).
+
 ## Brechas y contratos que hay que conservar
 
 - **Frontend para herramientas.** Exponer diagnósticos estructurados con ID de

@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Experimental `yerux lsp --selfhost` shares the formatter with `yerux fmt --selfhost` and refuses edits that change program tokens.
+
 - `yerux ir --full` prints the whole IR program (literals, vtables, externs, source locations, ranges), and
   `selfhost/ir.yx` reads it back.
 - Plan 2.0: `selfhost/x64.yx`, a first x86-64/ELF emitter written in Yerux, runs integer, float, collection and trait

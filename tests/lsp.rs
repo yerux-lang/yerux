@@ -14,8 +14,12 @@ struct Client {
 // a tiny JSON reader is not needed: responses are searched as text and parsed by hand where required
 impl Client {
     fn start() -> Client {
+        Self::start_with(&[])
+    }
+    fn start_with(args: &[&str]) -> Client {
         let mut child = Command::new(env!("CARGO_BIN_EXE_yerux"))
             .arg("lsp")
+            .args(args)
             .env("YERUX_LSP_DEBOUNCE_MS", "60")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -300,6 +304,38 @@ fn formatting_returns_one_edit_and_nothing_for_formatted_code() {
     c.open(uri, "fn main( {\n");
     let r = c.request("textDocument/formatting", &format!(r#"{{"textDocument":{{"uri":"{}"}},"options":{{}}}}"#, uri));
     assert!(r.contains(r#""error""#) && !r.contains("newText"), "{r}");
+    c.finish();
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn selfhost_formatting_matches_cli_and_rejects_changed_tokens() {
+    let fixture = "tests/fmt/ugly.yx";
+    let cli = Command::new(env!("CARGO_BIN_EXE_yerux"))
+        .args(["fmt", "--selfhost", "--stdout", fixture])
+        .output()
+        .unwrap();
+    assert!(cli.status.success(), "{}", String::from_utf8_lossy(&cli.stderr));
+    let expected = std::fs::read_to_string("tests/fmt/ugly.expected").unwrap();
+    assert_eq!(cli.stdout, expected.as_bytes());
+
+    let mut c = Client::start_with(&["--stdio", "--selfhost"]);
+    c.request("initialize", "{}");
+    let uri = "file:///tmp/yerux_lsp_unsaved_selfhost_fmt.yx";
+    let params = format!(r#"{{"textDocument":{{"uri":"{uri}"}},"options":{{}}}}"#);
+    c.open(uri, &std::fs::read_to_string(fixture).unwrap());
+    let edit = c.request("textDocument/formatting", &params);
+    let escaped = expected.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+    assert!(edit.contains(&format!(r#""newText":"{escaped}""#)), "{edit}");
+
+    c.change(uri, &expected);
+    let reply = c.request("textDocument/formatting", &params);
+    assert!(reply.contains(r#""result":[]"#), "{reply}");
+
+    // Friction 295: the Yerux formatter changes the string tokens in the interpolation.
+    c.change(uri, r#"fn main() { print("a {id("")}|{id("v")}") }"#);
+    let reply = c.request("textDocument/formatting", &params);
+    assert!(reply.contains("formatting would change the program") && !reply.contains("newText"), "{reply}");
     c.finish();
 }
 

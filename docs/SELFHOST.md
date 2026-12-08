@@ -404,8 +404,9 @@ Workflow:
    include project dependency resolution and `--locked`, unit-test and
    benchmark harnesses, installed formatter and LSP integration, module
    objects, and the x86-64, aarch64 and PE native backends and IR options.
-   The existing `yerux fmt --selfhost --stdout FILE` still builds its
-   formatter from the checkout.
+   `yerux fmt --selfhost --stdout FILE` and `yerux lsp --selfhost` share the
+   experimental formatter built from the checkout. The LSP builds it once
+   per session, on demand. Both reject changes to program tokens.
 
 ### Compile time
 
