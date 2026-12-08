@@ -465,8 +465,8 @@ AArch64 QEMU run previously covered a dependency-free lock.
 
 Project `build`, `check`, `run` and `test` use this resolver through the
 selfhost driver. For supported manifests, `yerux --selfhost new` creates
-a project, `add` resolves and writes a path or Git dependency, and `lock`
-writes or verifies the lock. `update` is an alias for `lock --update`.
+a project, `add` adds a path or Git dependency, `remove` removes a direct
+dependency, and `lock` writes or verifies the lock. `update` is an alias for `lock --update`.
 These commands are also available directly through `yerux-self`. See
 [package commands](PACKAGES.md#port-a-yerux-experimental) for details.
 

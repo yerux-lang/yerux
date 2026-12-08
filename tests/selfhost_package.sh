@@ -263,7 +263,38 @@ status=0
 "$driver" add direct --path > "$tmp/out" 2> "$tmp/error" || status=$?
 [[ "$status" == 2 ]]
 grep -Fq 'usage: yerux-self add' "$tmp/error"
-printf 'selfhost package: scaffold, edits, rollback, lock and update parity ok\n'
+# Remove only direct entries and retain Git packages still needed transitively.
+"$driver" add left --path ../left > "$tmp/added"
+cp yerux.toml "$tmp/before-remove.toml"
+cp yerux.lock "$tmp/before-remove.lock"
+if REAL_MKTEMP="$(command -v mktemp)" PATH="$tmp/fault:$PATH" \
+    "$driver" remove engine > "$tmp/out" 2> "$tmp/error"; then
+  exit 1
+fi
+grep -Fq 'injected lock write failure' "$tmp/error"
+cmp yerux.toml "$tmp/before-remove.toml"
+cmp yerux.lock "$tmp/before-remove.lock"
+"$driver" remove engine > "$tmp/out"
+grep -Fxq 'removed engine' "$tmp/out"
+grep -Fxq 'name = "engine"' yerux.lock
+grep -Fxq 'tag = "v1.3.0"' yerux.lock
+cp yerux.toml "$tmp/removed.toml"
+cp yerux.lock "$tmp/removed.lock"
+if "$driver" remove engine > "$tmp/out" 2> "$tmp/error"; then exit 1; fi
+grep -Fxq 'engine is not a dependency' "$tmp/error"
+cmp yerux.toml "$tmp/removed.toml"
+cmp yerux.lock "$tmp/removed.lock"
+cp "$tmp/before-remove.toml" yerux.toml
+cp "$tmp/before-remove.lock" yerux.lock
+"$seed" remove engine
+cmp yerux.toml "$tmp/removed.toml"
+cmp yerux.lock "$tmp/removed.lock"
+"$driver" remove left
+"$driver" remove direct
+"$driver" lock --locked
+grep -Fxq 'dependencies = []' yerux.lock
+if grep -Fq '[[package]]' yerux.lock; then exit 1; fi
+printf 'selfhost package: scaffold, add/remove, rollback, lock and update parity ok\n'
 
 # Feed the same versions through the module built by both compilers.
 cp "$root/selfhost/semver.yx" "$tmp/"

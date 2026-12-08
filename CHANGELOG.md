@@ -10,7 +10,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 - The selfhost test runner resolves path and Git package imports and verifies the lock with `--locked`.
 
-- Selfhost supports `new`, `add`, `lock`, and `update` for its supported package manifests.
+- Selfhost supports `new`, `add`, `remove`, `lock`, and `update` for its supported package manifests.
 
 - The selfhost test runner supports `--native` with the experimental x86-64 AST backend.
 
