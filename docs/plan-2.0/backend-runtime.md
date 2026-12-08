@@ -179,7 +179,7 @@ Estado:
   `raw_memory.yx` verifica bloques `unsafe`, memoria, globales y una llamada al sistema.
   `string_raw.yx` cubre `String.raw_addr` y `push_raw` sobre campos con un fragmento UTF-8 multibyte.
   La pasada focalizada de `tests/lower_ir.sh` con `Y=target/debug/yerux` y las etapas del front-end ya construidas
-  dio 38 idénticos, 0 distintos y 0 omitidos, incluido `multifile.yx` con un bucle y una negación en un módulo
+  dio 39 idénticos, 0 distintos y 0 omitidos, incluido `multifile.yx` con un bucle y una negación en un módulo
   importado.
 - **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
   clase de cada argumento), `link`, `main`, ubicaciones, rangos declarados y la marca de biblioteca;
@@ -205,7 +205,8 @@ Estado:
   del IR. `propagate.yx` cubre `?` sobre `Option` y `Result`, la limpieza de variables al retornar temprano y la
   conversión de error por una función nombrada. Quedan pendientes la conversión automática mediante `Show` y
   los casos donde el retorno temprano debe liberar un operando anterior que aún no tiene un dueño registrado.
-  El primer bloqueo observado en el lexer enlazado es `lower: unsupported: the String method slice`.
+  `string_slice.yx` cubre `String.slice` e `is_boundary` con UTF-8, incluido el pánico por cortar un carácter.
+  El primer bloqueo observado en el lexer enlazado es `lower: unsupported: the method min of Int`.
   El IR de Rust para este lexer tiene 315 funciones, incluidas las dependencias.
   El resolver aún pierde la posición de las llamadas calificadas que reescribe y no entrega una tabla de archivos
   ordenada como Rust ([fricción 302](../FRICTION.md#302-open-linking-a-qualified-call-drops-its-source-position)).
