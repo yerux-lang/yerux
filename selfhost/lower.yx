@@ -285,7 +285,11 @@ fn owns(l: view Lower, ty: view String) -> Bool {
   if ty == "String" || is_list(ty) { return true }
   let k = shape(l, ty)
   if k >= 0 {
-    if find_method(l, ty, "drop", "Drop") >= 0 { unsupported("destructor of {ty}") }
+    let destructor = find_method(l, ty, "drop", "Drop")
+    if destructor >= 0 && types.has_drop(l.checked, ty) {
+      if l.templates.at(destructor).generics.len() > 0 { unsupported("generic destructor of {ty}") }
+      return true
+    }
     for f in 0..l.shapes.at(k).types.len() {
       let field = field_type(l, ty, k, f)
       if owns(l, field) { return true }
@@ -1991,6 +1995,13 @@ fn drop_value(l: mut Lower, ty: view String, base: Int, offset: Int) {
   }
   let k = shape(l, ty)
   if k < 0 { unsupported("releasing a value of type {ty}") }
+  let destructor = resolved_method(l, ty, "drop", "Drop")
+  if destructor >= 0 {
+    let whole = offset_by(l, base, offset)
+    var call = instruction(ir.Kind.Call, -1, -1, -1, destructor)
+    call.args.push(whole)
+    emit(l, move call)
+  }
   var f = l.shapes.at(k).types.len() - 1
   while f >= 0 {
     let field = field_type(l, ty, k, f)
