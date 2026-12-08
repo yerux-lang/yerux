@@ -1,0 +1,66 @@
+enum Shape {
+  Dot,
+  Line(Int),
+  Rect(Int, Int),
+  Named(Point, Bool),
+}
+
+enum Color { Red, Green, Blue }
+
+struct Point { x: Int, y: Int }
+
+struct Item { shape: Shape, color: Color }
+
+fn area(s: Shape) -> Int {
+  match s {
+    Dot => { return 0 }
+    Line(n) => { return n }
+    Rect(w, h) => { return w * h }
+    Named(p, on) => {
+      if on { return p.x + p.y }
+      return 0
+    }
+  }
+}
+
+fn pick(n: Int) -> Shape {
+  if n == 0 { return Shape.Dot }
+  if n == 1 { return Shape.Line(7) }
+  if n == 2 { return Shape.Rect(3, n + 2) }
+  return Shape.Named(Point { x: n, y: n * 2 }, true)
+}
+
+fn next(c: Color) -> Color {
+  match c {
+    Red => { return Color.Green }
+    Green => { return Color.Blue }
+    _ => { return Color.Red }
+  }
+}
+
+fn main() {
+  var total = 0
+  for i in 0..4 { total = total + area(pick(i)) }
+  print(total)
+  var item = Item { shape: pick(2), color: Color.Red }
+  item.color = next(item.color)
+  var count = 0
+  match item.color {
+    Green => { count = 1 }
+    _ => {}
+  }
+  print(count + area(item.shape))
+  var s = Shape.Dot
+  s = pick(1)
+  let copy = s
+  match copy {
+    Line(len) => { print(len) }
+    _ => { print(-1) }
+  }
+  let word = match next(next(item.color)) {
+    Red => { "red" }
+    Green => { "green" }
+    Blue => { "blue" }
+  }
+  print(word)
+}

@@ -803,3 +803,9 @@ The linked tree carries `Pos` on expressions but not on `for` statements or on `
 positions the Rust compiler reports. `selfhost/lower.yx` recovers the column by searching the source line
 backwards from the operand. A `Pos` on those nodes would remove the search; it changes the tree every stage reads.
 
+
+### 299. Open: the self-host does not type check statements after a `return`
+
+`fn f() -> Int { return 1\n return true }` is rejected by `yerux check` (`expected Int but this is Bool`) and accepted
+by `yerux-self check`. The unreachable statements also get no types, so `selfhost/lower.yx` refuses such a program
+(`a value of type ?`). Found while lowering `match` in `selfhost/lower.yx`; the fix belongs in `selfhost/types.yx`.
