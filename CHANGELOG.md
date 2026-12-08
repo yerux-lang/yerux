@@ -13,6 +13,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - Selfhost project builds, checks, and runs resolve path and Git dependencies and accept `--locked`.
 - Self-host now rejects a missing `Ordered` bound, a non-scalar `comptime` result, `.at` on a call result, taking
   apart an owned payload of a temporary in `match`, and a `move` that frees what another argument borrows.
+- Self-host reports unknown methods and functions, unmet trait bounds and other errors that used to surface as an
+  internal `codegen:` message.
 - Self-host computes open-ended range arithmetic like the Rust compiler (`n * 2` after `n >= 5` was accepted).
 - Self-host range errors say where a narrower range was lost and how to fix it; missing-return errors point at the
   function name.
