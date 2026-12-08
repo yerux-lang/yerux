@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Generate the CLI reference and book table from src/cli_commands.tsv."""
 import argparse
+import sys
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("output", nargs="?", type=Path)
-parser.add_argument("--book", type=Path, help="refresh the CLI table in this chapter")
+parser.add_argument("--book", type=Path, help="use this file as the tools chapter")
+parser.add_argument("--check", action="store_true", help="report stale files without rewriting them")
 options = parser.parse_args()
 source = ROOT / "src/cli_commands.tsv"
 rows = [
@@ -46,8 +48,18 @@ out.append("""
 | 2 | a bad command line (unknown command or option, missing argument, unreadable path) |
 | 101 | a Yerux program panicked |
 """)
+def save(path, content):
+    if options.check:
+        if not path.is_file() or path.read_bytes() != content.encode("utf-8"):
+            print(f"{path}: stale CLI documentation (run python3 scripts/gen_cli_doc.py)", file=sys.stderr)
+            return False
+    else:
+        path.write_text(content, encoding="utf-8")
+    return True
+
+
 cli = options.output or ROOT / "docs/CLI.md"
-cli.write_text("\n".join(out), encoding="utf-8")
+up_to_date = save(cli, "\n".join(out))
 
 book = options.book
 if book is None and options.output is None:
@@ -62,4 +74,7 @@ if book is not None:
     table = ["| Command | What it does |", "|---|---|"]
     for name, summary, _, _ in rows:
         table.append(f"| [`yerux {name}`](../CLI.md#{name}) | {summary} |")
-    book.write_text(before + start + "\n" + "\n".join(table) + "\n" + end + after, encoding="utf-8")
+    content = before + start + "\n" + "\n".join(table) + "\n" + end + after
+    up_to_date = save(book, content) and up_to_date
+if not up_to_date:
+    sys.exit(1)
