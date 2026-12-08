@@ -770,6 +770,19 @@ fn number(tree: view List<ast.AstNode>, node: Int) -> Int {
   return value
 }
 
+// Large UInt64 literals arrive as decimal text. Constants in the IR carry their raw 64 bits.
+fn unsigned_literal(text: view String) -> Int {
+  var value = 0u64
+  for i in 0..text.len() {
+    let digit = text.byte(i) - 48
+    if digit < 0 || digit > 9 { unsupported("the literal {text}") }
+    let next = digit.to_uint64()
+    if value > (18446744073709551615u64 - next) / 10u64 { unsupported("the literal {text}") }
+    value = value * 10u64 + next
+  }
+  return value.truncate_int()
+}
+
 // the position child of an expression, or -1
 fn position_node(tree: view List<ast.AstNode>, node: Int) -> Int {
   var at = node + 1
@@ -989,8 +1002,11 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   if is_variant(l, tree, node) { return variant(l, tree, node) }
   if kind == "Int" || kind == "Char" { return constant(l, number(tree, ast.child(tree, node, 0))) }
   if kind == "Float" { return float_literal(l, tree, node) }
-  if kind == "NumT" && is_integer(expression_type(l, node)) {
-    return constant(l, number(tree, ast.child(tree, node, 0)))
+  if kind == "NumT" {
+    let ty = expression_type(l, node)
+    let digits = ast.child(tree, node, 0)
+    if ty == "UInt64" { return constant(l, unsigned_literal(tree.at(digits).tag)) }
+    if is_integer(ty) { return constant(l, number(tree, digits)) }
   }
   if kind == "Bool" {
     if tree.at(ast.child(tree, node, 0)).tag == "true" { return constant(l, 1) }
