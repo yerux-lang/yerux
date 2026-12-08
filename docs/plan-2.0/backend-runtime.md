@@ -293,13 +293,15 @@ Estado:
   superan `Array.len()` y se detienen al indexar un array.
   El inventario compara el IR de cada entrada enlazada. Queda pendiente compilar el controlador y las
   etapas con el backend nativo y comparar dos generaciones del ELF.
-- **B5, hilos en `lower` (primer corte hecho).** `scope` y `spawn move` bajan idénticos a Rust (`threads.yx`):
-  registros de limpieza ante pánico, `JoinHandle` y su destructor, `__spawn_owned` y `join` desde
-  `prelude_threads.yx`, palabra de «sigue vivo» por captura del trabajador y operaciones de hilo. Pendiente:
-  Después se cubrió la protección de los operandos ya evaluados de llamadas, variantes y structs, y la
-  interpolación de tipos con `Show` propio (`show_interpolation.yx`). Pendiente: el resto de
-  `prelude_threads.yx` (canales y sus destructores genéricos, `Shared`, `Locked`, `Mutex`, el grupo de hilos),
-  prestar un elemento de una lista que no sea de una variable o campo, e interpolar un temporal propio.
+- **B5, concurrencia en `lower`.** Idénticos a Rust: `scope` y `spawn move` (`threads.yx`), `Shared`, `Locked`,
+  `Mutex` y `Atomic` (`sync.yx`), canales con sus destructores genéricos (`channels.yx`), el grupo de hilos, y
+  métodos sobre temporales (`temporary_receivers.yx`). De los 25 programas de `tests/` y `examples/` con `spawn`
+  que Rust compila, 23 dan el mismo IR; `http_server_loopback` y `http_server_fuzz` se detienen en
+  `derive Clone` de `std.http.server`.
+  Pendiente: `derive Clone` en `lower`, interpolar un `Float` o un temporal propio, y `assert_eq` de tipos que no
+  se comparan con una instrucción. No se ha ejecutado el IR con hilos a través de `x64.yx`.
+  `lower` deduce de las líneas de la fuente la posición de `scope`, `for`, `while`, `if`, `match`, `return` y
+  `parallel`, que el AST no guarda.
   `prelude_spawn` no es un módulo aparte: `yerux-self` lo añade a los programas con `spawn` y Rust rechaza
   importarlo.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques

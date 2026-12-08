@@ -1943,6 +1943,18 @@ fn raw_call(l: mut Lower, tree: view List<ast.AstNode>, name: view String, args:
     return load(l, expression(l, tree, first), 0)
   }
   if name == "__check_shared_content" { return register(l) }
+  // a thread pool passes the address of a callback around and calls it on its workers
+  if name == "__parallel_address" { return expression(l, tree, first) }
+  if name == "__parallel_call" {
+    let body = expression(l, tree, first)
+    let index = expression(l, tree, tree.at(first).end)
+    let code = load(l, body, 0)
+    var call = instruction(ir.Kind.CallInd, -1, code, -1, 0)
+    call.args.push(load(l, body, 8))
+    call.args.push(index)
+    emit(l, move call)
+    return register(l)
+  }
   if name == "__locked_unbox" {
     let lock = argument_value(l, tree, first)
     let mutex = load(l, lock, 0)
@@ -4018,6 +4030,13 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   if kind == "While" { keyword_position(l, tree, node, "while") }
   if kind == "If" { keyword_position(l, tree, node, "if") }
   if kind == "Match" { keyword_position(l, tree, node, "match") }
+  // `parallel for` arrives as a call of the prelude without a position
+  if kind == "Expr" {
+    let inner = ast.child(tree, node, 0)
+    if tree.at(inner).tag == "Call" && ast.name_at(tree, inner, 0).starts_with("__parallel_") && position_node(tree, inner) < 0 {
+      keyword_position(l, tree, node, "parallel")
+    }
+  }
   if kind == "Let" {
     if children(tree, node) != 3 { unsupported("this `let`") }
     let init = plain(tree, ast.child(tree, node, 2))
@@ -6126,7 +6145,8 @@ fn format_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> St
   let ty = expression_type(l, held)
   if !formats_built_in(ty) {
     // the library's generic function calls the type's `show`
-    if shape(l, ty) < 0 && sum(l, ty) < 0 { unsupported("interpolating {ty}") }
+    // the other numbers have their `show` in the library too
+    if !is_integer(ty) && !is_float(ty) && shape(l, ty) < 0 && sum(l, ty) < 0 { unsupported("interpolating {ty}") }
     if owns(l, ty) && !is_stored(l, tree, held) { unsupported("interpolating a temporary {ty}") }
     return "std__fmt_val__{mangle(l, ty)}"
   }
