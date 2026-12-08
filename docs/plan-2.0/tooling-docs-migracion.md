@@ -46,6 +46,16 @@ verifica proyectos sin dependencias con la semilla Rust y ejecuta sus tests.
 Falta integrar el grafo de dependencias.
 [Uso y prueba puntual](../SELFHOST.md#run-unit-tests-with-selfhost).
 
+## Avance de paquetes
+
+`selfhost/package_tool.yx` lee manifiestos simples sin dependencias y
+genera o valida el lock v1. Una prueba puntual compara bytes con el lock
+de la semilla y ejecuta `test --locked` con el compañero como verificador.
+El módulo SemVer valida versiones concretas y compara precedencia.
+Quedan por portar los requisitos de versión, las fuentes por ruta y Git,
+el grafo y su integración con el cargador.
+[Herramienta y alcance](../SELFHOST.md#experimental-package-metadata-tool).
+
 ## Brechas y contratos que hay que conservar
 
 - **Frontend para herramientas.** Exponer diagnósticos estructurados con ID de

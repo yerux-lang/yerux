@@ -435,6 +435,25 @@ and integer or Boolean equality assertions. It emits an executable without cc.
 `YERUX=target/debug/yerux bash tests/selfhost_test.sh /path/to/yerux-self`
 checks an existing stage installation without rebuilding the stages.
 
+### Experimental package metadata tool
+
+Build the companion with an installed driver:
+
+```sh
+target/selfhost/yerux-self build selfhost/package_tool.yx -o /tmp/package-tool
+```
+
+From a dependency-free project root, `/tmp/package-tool render-lock`
+prints the format-1 lock for a simple `[package]` with `name` and
+`version` and an optional empty `[dependencies]`. `check-lock` checks an
+existing lock without writing it. These are also the manifest and lock
+features tested by `tests/selfhost_package.sh`. A local AArch64 QEMU
+run of the companion also rendered a lock identical to Rust’s and
+validated it. For an independent package check, set `YERUX_SELFHOST_PACKAGE_TOOL=/tmp/package-tool` when
+invoking `yerux-self test --locked`. The standard command continues to
+use the Rust resolver for package graphs, dependency version
+requirements, and Git and path sources.
+
 ### Compile time
 
 ```bash

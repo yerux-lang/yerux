@@ -67,6 +67,7 @@ if [[ $(uname -m) == x86_64 ]]; then
   "$seed" build selfhost/native.yx --native -o "$tmp/gen2/native" >/dev/null
 fi
 YERUX="$yerux" bash tests/selfhost_test.sh "$tmp/gen2/yerux-self"
+YERUX="$yerux" bash tests/selfhost_package.sh "$tmp/gen2/yerux-self"
 YERUX_CC="$tmp/no-cc" "$yerux" check "$tmp/hello.yx" --selfhost | grep -Fx 'ok: no type or ownership errors'
 YERUX_CC="$tmp/no-cc" "$yerux" --selfhost c "$tmp/hello.yx" > "$tmp/standalone.c"
 "${YERUX_CC:-cc}" -std=gnu11 "$tmp/standalone.c" -o "$tmp/standalone" -pthread -lm
