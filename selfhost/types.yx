@@ -3888,7 +3888,7 @@ fn infer_field(types: mut Types, tree: view List<ast.AstNode>, index: Int, acces
     let place = place_name(tree, access)
     let root = ast.name_at(tree, node, 0)
     // a moved value is reported at its name, anything else at the whole access
-    if types.moved.at(binding) { point(types, tree, node) }
+    if types.verify_ownership && types.moved.at(binding) { point(types, tree, node) }
     read_place(types, binding, root, place)
   } else if tree.at(node).tag == "Field" {
     receiver = infer_field(types, tree, node, access, unknown())
