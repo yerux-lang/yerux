@@ -778,7 +778,8 @@ pub fn has_drop(types: view Types, ty: view String) -> Bool {
 
 fn is_owned(types: view Types, ty: view String, visiting: mut List<String>) -> Bool {
   let base = type_terms.base(ty)
-  if base == "String" || base == "List" || ty.starts_with("fn(") { return true }
+  // a handle is owned also where the thread prelude declares it as a struct of one word
+  if base == "String" || base == "List" || base == "JoinHandle" || ty.starts_with("fn(") { return true }
   if types.generics.contains(ty) { return !types.copy_params.contains(ty) }
   let shape = shape_index(types, ty)
   if shape < 0 { return base == "Box" || base == "$dyn" || base == "JoinHandle" }

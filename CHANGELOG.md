@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `selfhost/lower.yx` lowers `Shared`, `Locked`, `Mutex`, `Atomic`, channels, thread pools, tuple destructuring,
+  `match move`, methods on temporaries and the interpolation of every integer width.
 - `selfhost/lower.yx` lowers `assert`, scalar `assert_eq`, the library's `Float` functions, interpolation of types with
   their own `show` and, in programs with workers, the guard on operands already evaluated.
 - `selfhost/lower.yx` lowers `scope` and `spawn move`: panic cleanup records, `JoinHandle`, `join` and the thread

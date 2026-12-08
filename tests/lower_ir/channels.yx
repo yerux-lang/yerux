@@ -1,0 +1,51 @@
+// channels: tuple destructuring, destructors of generic types, `Option<T>.None` and a bounded queue
+fn main() {
+    bounded()
+    let (tx, rx) = Sender<Int>.unbounded()
+    scope {
+        let t = tx.clone()
+        let h = spawn move || { t.send(1) }
+        match h.join() {
+            Ok(v) => { print("sent") }
+            Err(e) => { print("panic") }
+        }
+    }
+    tx.close()
+    while true {
+        match rx.recv() {
+            Some(v) => { print(v) }
+            None => { break }
+        }
+    }
+}
+
+fn drain(rx: Receiver<String>) -> Int {
+    var total = 0
+    while true {
+        match rx.recv() {
+            Some(text) => { total = total + text.len() }
+            None => { break }
+        }
+    }
+    return total
+}
+
+fn bounded() {
+    let (tx, rx) = Sender<String>.bounded(1)
+    var nothing = Option<String>.None
+    scope {
+        let h = spawn move || {
+            tx.send(String.from("ab"))
+            tx.send(String.from("c"))
+        }
+        print(drain(move rx))
+        match h.join() {
+            Ok(v) => { print("sent") }
+            Err(e) => { print("{e}") }
+        }
+    }
+    match nothing {
+        Some(v) => { print(v) }
+        None => { print("none") }
+    }
+}
