@@ -165,6 +165,8 @@ Estado:
   y parámetros y retornos que poseen memoria.
   `tests/lower_ir/interpolation*.yx` comprueba interpolación de `Int`, `Bool`, `Text` y `String`,
   incluidos temporales y la transferencia de su propiedad al formateador.
+  `tests/lower_ir/split*.yx` cubre `String.split` con separadores UTF-8, piezas vacías y el pánico de separador vacío.
+  La pasada focalizada con `Y=target/debug/yerux bash tests/lower_ir.sh` dio 21 idénticos, 0 distintos y 0 omitidos.
 - **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
   clase de cada argumento), `link`, `main`, ubicaciones, rangos declarados y la marca de biblioteca;
   `selfhost/ir.yx` lo lee entero. No incluye la información de depuración (B9).

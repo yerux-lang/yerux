@@ -351,7 +351,16 @@ fn fresh(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
   if tree.at(node).tag == "StructLit" || is_variant(l, tree, node) || is_static(l, tree, node) { return true }
   if tree.at(node).tag == "GenericMember" { return true }
   if tree.at(node).tag == "Text" { return expression_type(l, node) == "String" }
-  if tree.at(node).tag == "Method" { return method_target(l, tree, node) >= 0 || ast.name_at(tree, node, 1) == "pop" }
+  if tree.at(node).tag == "Method" {
+    let target = method_target(l, tree, node)
+    if target < 0 { return ast.name_at(tree, node, 1) == "pop" }
+    let nodes = method_nodes(l, tree, node, target)
+    // A call with hidden borrowed temporaries is a block expression. The surrounding binding copies its result.
+    for k in 0..nodes.len() {
+      if l.signatures.at(target).lent.at(k) && !is_stored(l, tree, nodes.at(k)) { return false }
+    }
+    return true
+  }
   if tree.at(node).tag != "Call" { return false }
   let name = ast.name_at(tree, node, 0)
   return name != "print" && name != "assert"
@@ -841,6 +850,7 @@ fn method_target(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int 
     return named_target(l, "Y_{owner}__{name}")
   }
   let owner = expression_type(l, receiver)
+  if owner == "String" && name == "split" { return named_target(l, "String__split") }
   return named_target(l, "Y_{owner}__{name}")
 }
 
@@ -853,6 +863,12 @@ fn call_nodes(tree: view List<ast.AstNode>, arguments: Int, receiver: Int) -> Li
     at = tree.at(at).end
   }
   return nodes
+}
+
+fn method_nodes(l: view Lower, tree: view List<ast.AstNode>, node: Int, target: Int) -> List<Int> {
+  var receiver = -1
+  if l.signatures.at(target).receiver { receiver = ast.child(tree, node, 0) }
+  return call_nodes(tree, ast.child(tree, node, 2), receiver)
 }
 
 fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
@@ -1038,6 +1054,14 @@ fn prints_temporary(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> B
 fn library_signature(name: view String) -> Signature {
   var lent = List<Bool>.new()
   var result = String.from("String")
+  if name == "String__split" {
+    lent.push(true)
+    lent.push(true)
+    return Signature {
+      name: String.from(name), result: String.from("List<String>"), lent: move lent,
+      receiver: true, lib: true, sub: type_terms.empty(),
+    }
+  }
   if name == "std__print_owned" { result.clear() }
   if !name.starts_with("Show__") { lent.push(false) }
   if name != "std__print_owned" {
@@ -1070,6 +1094,10 @@ fn library_function(l: mut Lower, index: Int) -> ir.Function {
     let unused = register(l)
     leave(l, 0)
     terminate(l, ir.Term.Return(-1))
+  } else if name == "String__split" {
+    split_string(l)
+  } else if name == "String__find_from" {
+    find_from(l)
   } else if name.starts_with("Show__") {
     show_value(l, name)
   } else {
@@ -1175,6 +1203,197 @@ fn show_value(l: mut Lower, name: view String) {
   finish_string(l, result)
 }
 
+// String.split and String.find_from are lazy library methods, with the bodies in src/prelude_string.yx.
+fn find_piece(l: mut Lower, from: Int) -> Int {
+  let d = register(l)
+  var i = instruction(ir.Kind.Call, d, -1, -1, named_target(l, "String__find_from"))
+  i.args.push(1)
+  i.args.push(2)
+  i.args.push(from)
+  emit(l, move i)
+  return d
+}
+
+fn push_slice(l: mut Lower, dst: Int, src: Int, from: Int, to: Int) {
+  let address = load(l, src, 0)
+  let size = load(l, src, 8)
+  let limit = with_constant(l, "Add", size, 1)
+  emit(l, instruction(ir.Kind.Check, -1, to, limit, 0))
+  let end = with_constant(l, "Add", to, 1)
+  emit(l, instruction(ir.Kind.Check, -1, from, end, 0))
+  let start = binary(l, "Add", address, from)
+  let length = binary(l, "Sub", to, from)
+  append(l, dst, start, length)
+  let unused = register(l)
+}
+
+// Construct and move one piece into the output, retaining its cleared drop flag until the scope ends.
+fn split_piece(l: mut Lower, out: Int, from: Int, to: Int, last: Bool) {
+  let piece = zero_slot(l, 3)
+  let flag = track(l, -1, piece, "String")
+  var end = to
+  if last { end = load_header(l, 1, 8) }
+  push_slice(l, piece, 1, from, end)
+  emit(l, instruction(ir.Kind.Const, flag, -1, -1, 0))
+  let moved = copy_temporary(l, piece, "String")
+  push_element(l, out, moved, "String")
+  let unused = register(l)
+}
+
+fn split_string(l: mut Lower) {
+  let sep_len = register_copy(l, load_header(l, 2, 8))
+  let bad = block(l)
+  let valid = block(l)
+  let start = block(l)
+  let empty = with_constant(l, "Eq", sep_len, 0)
+  terminate(l, ir.Term.Branch(empty, bad, valid))
+  l.current = bad
+  let message = text_hex(l, "537472696e672e73706c697420736570617261746f7220697320656d707479")
+  let bytes = offset_by(l, message, 8)
+  let length = load(l, message, 0)
+  emit(l, instruction(ir.Kind.Panic, -1, bytes, length, 0))
+  let unused = register(l)
+  terminate(l, ir.Term.Unreachable)
+  l.current = block(l)
+  jump(l, start)
+  l.current = valid
+  jump(l, start)
+  l.current = start
+
+  let out = zero_slot(l, 3)
+  let flag = track(l, -1, out, "List<String>")
+  let first = register_copy(l, constant(l, 0))
+  let index = register_copy(l, find_piece(l, constant(l, 0)))
+  let head = block(l)
+  let inside = block(l)
+  let after = block(l)
+  jump(l, head)
+  l.current = head
+  let found = with_constant(l, "Ge", index, 0)
+  terminate(l, ir.Term.Branch(found, inside, after))
+  l.current = inside
+  let mark = l.owned.len()
+  split_piece(l, out, first, index, false)
+  copy(l, first, binary(l, "Add", index, sep_len))
+  copy(l, index, find_piece(l, first))
+  leave(l, mark)
+  jump(l, head)
+  l.current = after
+
+  split_piece(l, out, first, -1, true)
+  emit(l, instruction(ir.Kind.Const, flag, -1, -1, 0))
+  finish_string(l, out)
+}
+
+fn register_copy(l: mut Lower, value: Int) -> Int {
+  let d = register(l)
+  copy(l, d, value)
+  return d
+}
+
+fn find_from(l: mut Lower) {
+  let size = register_copy(l, load_header(l, 0, 8))
+  let sep_len = register_copy(l, load_header(l, 1, 8))
+  let neg = with_constant(l, "Lt", 2, 0)
+  let bad = block(l)
+  let valid = block(l)
+  let after_bad = block(l)
+  terminate(l, ir.Term.Branch(neg, bad, valid))
+  l.current = bad
+  let rejected = string_byte(l, 0, 2)
+  terminate(l, ir.Term.Return(rejected))
+  l.current = valid
+  jump(l, after_bad)
+  l.current = block(l)
+  jump(l, after_bad)
+  l.current = after_bad
+
+  let empty = with_constant(l, "Eq", sep_len, 0)
+  let no_sep = block(l)
+  let has_sep = block(l)
+  let search = block(l)
+  terminate(l, ir.Term.Branch(empty, no_sep, has_sep))
+  l.current = no_sep
+  let in_range = binary(l, "Le", 2, size)
+  let fits = block(l)
+  let too_far = block(l)
+  let missing = block(l)
+  terminate(l, ir.Term.Branch(in_range, fits, too_far))
+  l.current = fits
+  terminate(l, ir.Term.Return(2))
+  l.current = too_far
+  jump(l, missing)
+  l.current = block(l)
+  jump(l, missing)
+  l.current = missing
+  let absent = constant(l, -1)
+  terminate(l, ir.Term.Return(absent))
+  l.current = block(l)
+  jump(l, search)
+  l.current = has_sep
+  jump(l, search)
+
+  l.current = search
+  let first = register_copy(l, string_byte(l, 1, constant(l, 0)))
+  let last = register_copy(l, binary(l, "Sub", size, sep_len))
+  let i = register_copy(l, 2)
+  let head = block(l)
+  let at = block(l)
+  let done = block(l)
+  jump(l, head)
+  l.current = head
+  let more = binary(l, "Le", i, last)
+  terminate(l, ir.Term.Branch(more, at, done))
+  l.current = at
+  let starts = binary(l, "Eq", string_byte(l, 0, i), first)
+  let same = block(l)
+  let different = block(l)
+  let next = block(l)
+  terminate(l, ir.Term.Branch(starts, same, different))
+  l.current = same
+  let j = register_copy(l, constant(l, 1))
+  let compare = block(l)
+  let advance_j = block(l)
+  let compared = block(l)
+  jump(l, compare)
+  l.current = compare
+  let remaining = binary(l, "Lt", j, sep_len)
+  let check_byte = block(l)
+  terminate(l, ir.Term.Branch(remaining, check_byte, compared))
+  l.current = check_byte
+  let a = string_byte(l, 0, binary(l, "Add", i, j))
+  let b = string_byte(l, 1, j)
+  let equal = binary(l, "Eq", a, b)
+  terminate(l, ir.Term.Branch(equal, advance_j, compared))
+  l.current = advance_j
+  advance(l, j)
+  jump(l, compare)
+  l.current = compared
+  let found = binary(l, "Eq", j, sep_len)
+  let matched = block(l)
+  let mismatched = block(l)
+  let end_if = block(l)
+  terminate(l, ir.Term.Branch(found, matched, mismatched))
+  l.current = matched
+  terminate(l, ir.Term.Return(i))
+  l.current = mismatched
+  jump(l, end_if)
+  l.current = block(l)
+  jump(l, end_if)
+  l.current = end_if
+  jump(l, next)
+  l.current = different
+  jump(l, next)
+  l.current = next
+  advance(l, i)
+  jump(l, head)
+  l.current = done
+  let not_found = constant(l, -1)
+  terminate(l, ir.Term.Return(not_found))
+  l.current = block(l)
+  terminate(l, ir.Term.Unreachable)
+}
+
 fn argument_value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let ty = type_of(l, node)
   let v = expression(l, tree, node)
@@ -1274,9 +1493,7 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let arguments = ast.child(tree, node, 2)
   let target = method_target(l, tree, node)
   if target >= 0 {
-    var instance = -1
-    if l.signatures.at(target).receiver { instance = receiver }
-    let nodes = call_nodes(tree, arguments, instance)
+    let nodes = method_nodes(l, tree, node, target)
     return direct_call(l, tree, nodes, target)
   }
   let count = children(tree, arguments)
@@ -1339,6 +1556,10 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     call_helper(l, "__str_push_int", -1, args)
     return register(l)
   }
+  return string_byte(l, whole, x)
+}
+
+fn string_byte(l: mut Lower, whole: Int, x: Int) -> Int {
   let length = load_header(l, whole, 8)
   emit(l, instruction(ir.Kind.Check, -1, x, length, 0))
   let start = load_header(l, whole, 0)
@@ -1436,6 +1657,35 @@ fn push_byte(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int, x: Int) 
   return register(l)
 }
 
+fn push_element(l: mut Lower, list: Int, value: Int, held: view String) {
+  let size = element_bytes(l, held)
+  var scale = 8
+  if held == "Bool" { scale = 0 }
+  let length = load_header(l, list, 8)
+  let capacity = load_header(l, list, 16)
+  let full = binary(l, "Eq", length, capacity)
+  let grow = helper(l, "__list_grow", "")
+  let grown = when(l, full)
+  let bytes = constant(l, size)
+  var i = instruction(ir.Kind.Call, -1, -1, -1, grow)
+  i.args.push(list)
+  i.args.push(bytes)
+  emit(l, move i)
+  end_when(l, grown)
+  let start = load_header(l, list, 0)
+  if is_scalar(held) {
+    var put = instruction(ir.Kind.StoreIndexed, -1, start, length, scale)
+    put.c = value
+    emit(l, move put)
+  } else {
+    let to = element_at(l, start, length, size)
+    let count = words(l, held)
+    copy_words(l, to, value, count)
+  }
+  let longer = with_constant(l, "AddU", length, 1)
+  store(l, list, 8, longer)
+}
+
 fn list_method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let receiver = ast.child(tree, node, 0)
   let name = ast.name_at(tree, node, 1)
@@ -1467,29 +1717,7 @@ fn list_method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   var scale = 8
   if held == "Bool" { scale = 0 }
   if name == "push" {
-    let length = load_header(l, list, 8)
-    let capacity = load_header(l, list, 16)
-    let full = binary(l, "Eq", length, capacity)
-    let grow = helper(l, "__list_grow", "")
-    let grown = when(l, full)
-    let bytes = constant(l, size)
-    var i = instruction(ir.Kind.Call, -1, -1, -1, grow)
-    i.args.push(list)
-    i.args.push(bytes)
-    emit(l, move i)
-    end_when(l, grown)
-    let start = load_header(l, list, 0)
-    if is_scalar(held) {
-      var put = instruction(ir.Kind.StoreIndexed, -1, start, length, scale)
-      put.c = given.at(0)
-      emit(l, move put)
-    } else {
-      let to = element_at(l, start, length, size)
-      let count = words(l, held)
-      copy_words(l, to, given.at(0), count)
-    }
-    let longer = with_constant(l, "AddU", length, 1)
-    store(l, list, 8, longer)
+    push_element(l, list, given.at(0), held)
     return register(l)
   }
   if name == "pop" {
@@ -3127,6 +3355,10 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
     discover(l, tree, at, pending, seen)
     at = tree.at(at).end
   }
+  if tree.at(node).tag == "Method" && ast.name_at(tree, node, 1) == "split" {
+    let ty = expression_type(l, ast.child(tree, node, 0))
+    if ty == "String" { request_library("String__split", pending, seen) }
+  }
   if !is_call { return }
   if name == "std__fmt_val" { request_library(format_instance(l, tree, node), pending, seen) }
   if name == "print" && prints_temporary(l, tree, node) { request_library("std__print_owned", pending, seen) }
@@ -3203,6 +3435,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>, source: view String) -> i
     if found.node < 0 {
       if found.name == "std__print_owned" { l.print_owned = l.signatures.len() }
       l.signatures.push(library_signature(found.name))
+      if found.name == "String__split" { request_library("String__find_from", pending, seen) }
       if found.name.starts_with("std__fmt_") && found.name != "std__fmt_lit" {
         let ty = format_type(found.name)
         request_library("Show__{ty}__show", pending, seen)
