@@ -2214,6 +2214,13 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let target = method_target(l, tree, node)
   if target >= 0 {
     let nodes = method_nodes(l, tree, node, target)
+    let ty = expression_type(l, receiver)
+    let optional = ty.starts_with("Option<") || ty.starts_with("Result<")
+    if optional && l.signatures.at(target).receiver && !owns(l, ty) && !is_stored(l, tree, receiver) {
+      // The checker binds the temporary receiver, then passes a copy of the binding by value.
+      let value = expression(l, tree, receiver)
+      return invoke_direct(l, tree, nodes, target, value)
+    }
     return direct_call(l, tree, nodes, target)
   }
   let count = children(tree, arguments)
