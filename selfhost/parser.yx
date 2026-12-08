@@ -479,7 +479,7 @@ fn after_name(p: mut Parser, name: view String) -> String {
     let member = ident(p)
     var values = empty_list()
     if sym(p, "(") { values = args(p) }
-    return "GenericMember({full_path},{generic},{member},{values})"
+    return spanned(p, "GenericMember({full_path},{generic},{member},{values})", start - 1)
   }
   p.i = start
   if sym(p, "(") {
