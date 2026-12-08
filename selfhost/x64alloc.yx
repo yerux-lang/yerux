@@ -11,6 +11,8 @@ import ir
 // A register written once, by a constant, needs no home: CONSTANT, and the value is loaded where it is read.
 pub const SPILLED: Int = 16
 pub const CONSTANT: Int = -2
+// the same for the address of a frame slot: it is computed from rbp where it is read
+pub const SLOT: Int = -3
 // A home of FLOAT - n is the register xmm n: for values mostly used as floats that no clobbering instruction falls
 // into (no call preserves these registers).
 pub const FLOAT: Int = -10
@@ -157,6 +159,9 @@ struct Intervals {
   // weight of the clobbering instructions at or before each position, and whether each position is one
   clobbered: List<Int>,
   clobbering: List<Bool>,
+  // the weight of the call at each position that is a direct call, else 0: pass_arguments in x64.yx reads the
+  // arguments before the call destroys anything, so a value that dies there does not cross it
+  calls: List<Int>,
   // by position, an operand whose register the result of that instruction may take if it dies there, or -1
   donor: List<Int>,
   // blocks that read a register before writing it, and blocks that write it
@@ -265,6 +270,7 @@ fn intervals(f: view ir.Function) -> Intervals {
     float: List<Int>.new(),
     clobbered: List<Int>.new(),
     clobbering: List<Bool>.new(),
+    calls: List<Int>.new(),
     donor: List<Int>.new(),
     exposed: List<List<Int>>.new(),
     written: List<List<Int>>.new(),
@@ -289,6 +295,7 @@ fn intervals(f: view ir.Function) -> Intervals {
     live.clobbered.push(count)
     live.clobbering.push(false)
     live.donor.push(-1)
+    live.calls.push(0)
     position = position + 1
     for k in 0..f.blocks.at(b).insts.len() {
       let reads = uses(f.blocks.at(b).insts.at(k))
@@ -307,6 +314,12 @@ fn intervals(f: view ir.Function) -> Intervals {
       live.clobbered.push(count)
       live.clobbering.push(destroys)
       live.donor.push(donates(f.blocks.at(b).insts.at(k)))
+      var called = 0
+      match f.blocks.at(b).insts.at(k).kind {
+        Call => { called = weight.at(b) }
+        _ => {}
+      }
+      live.calls.push(called)
       position = position + 1
     }
     match f.blocks.at(b).term {
@@ -319,6 +332,7 @@ fn intervals(f: view ir.Function) -> Intervals {
     live.clobbered.push(count)
     live.clobbering.push(false)
     live.donor.push(-1)
+    live.calls.push(0)
     last.push(position)
     position = position + 1
     let next = successors(f.blocks.at(b).term)
@@ -362,9 +376,11 @@ fn intervals(f: view ir.Function) -> Intervals {
 fn count_constants(f: view ir.Function, out: mut Allocation) {
   var writes = List<Int>.new()
   var constant = List<Bool>.new()
+  var slot = List<Bool>.new()
   for v in 0..f.registers {
     writes.push(0)
     constant.push(false)
+    slot.push(false)
   }
   for v in 0..f.params { writes.set(v, 1) }
   for b in 0..f.blocks.len() {
@@ -379,6 +395,7 @@ fn count_constants(f: view ir.Function, out: mut Allocation) {
             constant.set(d, true)
             out.values.set(d, f.blocks.at(b).insts.at(k).n)
           }
+          Slot => { slot.set(d, true) }
           _ => {}
         }
       }
@@ -393,6 +410,7 @@ fn count_constants(f: view ir.Function, out: mut Allocation) {
   }
   for v in 0..f.registers {
     if writes.at(v) == 1 && constant.at(v) { out.home.set(v, CONSTANT) }
+    if writes.at(v) == 1 && slot.at(v) { out.home.set(v, SLOT) }
   }
 }
 
@@ -407,6 +425,7 @@ fn save_around(live: view Intervals, out: mut Allocation) {
     if !destroyed(out.home.at(v)) { continue }
     for position in live.low.at(v) + 1..live.high.at(v) + 1 {
       if !live.clobbering.at(position) { continue }
+      if position == live.high.at(v) && live.calls.at(position) > 0 { continue }
       if out.backup.at(v) < 0 {
         out.backup.set(v, out.spills)
         out.spills = out.spills + 1
@@ -498,6 +517,154 @@ pub fn split_locals(f: mut ir.Function) {
   f.registers = next
 }
 
+// whether the terminator reads v
+fn tests(t: view ir.Term, v: Int) -> Bool {
+  match t {
+    Branch(x, yes, no) => { return x == v }
+    Return(x) => { return x == v }
+    _ => { return false }
+  }
+}
+
+fn reads_register(i: view ir.Inst, v: Int) -> Bool {
+  let read = uses(i)
+  for k in 0..read.len() {
+    if read.at(k) == v { return true }
+  }
+  return false
+}
+
+// by block, whether v is live where the block ends
+fn live_out(f: view ir.Function, predecessors: view List<List<Int>>, v: Int) -> List<Bool> {
+  var out = List<Bool>.new()
+  var entered = List<Bool>.new()
+  var written = List<Bool>.new()
+  var pending = List<Int>.new()
+  for b in 0..f.blocks.len() {
+    var first = false
+    var writes = false
+    for k in 0..f.blocks.at(b).insts.len() {
+      if !writes && reads_register(f.blocks.at(b).insts.at(k), v) { first = true }
+      if f.blocks.at(b).insts.at(k).d == v { writes = true }
+    }
+    if !writes && tests(f.blocks.at(b).term, v) { first = true }
+    out.push(false)
+    written.push(writes)
+    entered.push(first)
+    if first { pending.push(b) }
+  }
+  while pending.len() > 0 {
+    let b = pending.at(pending.len() - 1)
+    let taken = pending.pop()
+    for k in 0..predecessors.at(b).len() {
+      let p = predecessors.at(b).at(k)
+      out.set(p, true)
+      if !written.at(p) && !entered.at(p) {
+        entered.set(p, true)
+        pending.push(p)
+      }
+    }
+  }
+  return out
+}
+
+// whether some write of `written` happens while `other` is live; a copy of one into the other writes the same value
+fn overwrites(f: view ir.Function, predecessors: view List<List<Int>>, written: Int, other: Int) -> Bool {
+  let after = live_out(f, predecessors, other)
+  for b in 0..f.blocks.len() {
+    var live = after.at(b) || tests(f.blocks.at(b).term, other)
+    var k = f.blocks.at(b).insts.len() - 1
+    while k >= 0 {
+      let d = f.blocks.at(b).insts.at(k).d
+      if d == written && live {
+        var copy = false
+        match f.blocks.at(b).insts.at(k).kind {
+          Mov => { copy = f.blocks.at(b).insts.at(k).a == other }
+          _ => {}
+        }
+        if !copy { return true }
+      }
+      if d == other { live = false }
+      if reads_register(f.blocks.at(b).insts.at(k), other) { live = true }
+      k = k - 1
+    }
+  }
+  return false
+}
+
+fn rename(f: mut ir.Function, from: Int, to: Int) {
+  for b in 0..f.blocks.len() {
+    for k in 0..f.blocks.at(b).insts.len() {
+      if f.blocks.at(b).insts.at(k).d == from { f.blocks.at(b).insts.at(k).d = to }
+      if f.blocks.at(b).insts.at(k).a == from { f.blocks.at(b).insts.at(k).a = to }
+      if f.blocks.at(b).insts.at(k).b == from { f.blocks.at(b).insts.at(k).b = to }
+      if f.blocks.at(b).insts.at(k).c == from { f.blocks.at(b).insts.at(k).c = to }
+      for r in 0..f.blocks.at(b).insts.at(k).args.len() {
+        if f.blocks.at(b).insts.at(k).args.at(r) == from { f.blocks.at(b).insts.at(k).args.set(r, to) }
+      }
+    }
+    match f.blocks.at(b).term {
+      Branch(v, yes, no) => {
+        if v == from { f.blocks.at(b).term = ir.Term.Branch(to, yes, no) }
+      }
+      Return(v) => {
+        if v == from { f.blocks.at(b).term = ir.Term.Return(to) }
+      }
+      _ => {}
+    }
+  }
+}
+
+// One register for both sides of a copy whose values are never needed at the same time: the copy then costs nothing
+// and the pair takes one machine register. A constant or slot address written once stays apart: it needs no register.
+pub fn coalesce(f: mut ir.Function) {
+  var predecessors = List<List<Int>>.new()
+  for b in 0..f.blocks.len() { predecessors.push(List<Int>.new()) }
+  for b in 0..f.blocks.len() {
+    let next = successors(f.blocks.at(b).term)
+    for k in 0..next.len() { predecessors.at(next.at(k)).push(b) }
+  }
+  var writes = List<Int>.new()
+  var constant = List<Bool>.new()
+  for v in 0..f.registers {
+    writes.push(0)
+    constant.push(false)
+  }
+  var size = 0
+  for b in 0..f.blocks.len() {
+    size = size + f.blocks.at(b).insts.len()
+    for k in 0..f.blocks.at(b).insts.len() {
+      let d = f.blocks.at(b).insts.at(k).d
+      if d >= 0 {
+        writes.set(d, writes.at(d) + 1)
+        match f.blocks.at(b).insts.at(k).kind {
+          Const => { constant.set(d, true) }
+          Slot => { constant.set(d, true) }
+          _ => {}
+        }
+      }
+    }
+  }
+  // each candidate walks the whole function
+  var budget = 20000000
+  for b in 0..f.blocks.len() {
+    for k in 0..f.blocks.at(b).insts.len() {
+      match f.blocks.at(b).insts.at(k).kind {
+        Mov => {}
+        _ => { continue }
+      }
+      let to = f.blocks.at(b).insts.at(k).d
+      let from = f.blocks.at(b).insts.at(k).a
+      if to == from || to < f.params || budget < size { continue }
+      if writes.at(from) == 1 && constant.at(from) { continue }
+      budget = budget - size
+      if overwrites(f, predecessors, to, from) || overwrites(f, predecessors, from, to) { continue }
+      writes.set(from, writes.at(from) + writes.at(to))
+      rename(f, to, from)
+    }
+  }
+}
+
 pub fn allocate(f: view ir.Function) -> Allocation {
   var live = intervals(f)
   // parameters are written on entry
@@ -525,7 +692,7 @@ pub fn allocate(f: view ir.Function) -> Allocation {
   var starting = List<List<Int>>.new()
   for position in 0..live.clobbered.len() { starting.push(List<Int>.new()) }
   for v in 0..f.registers {
-    if live.low.at(v) >= 0 && out.home.at(v) != CONSTANT { starting.at(live.low.at(v)).push(v) }
+    if live.low.at(v) >= 0 && out.home.at(v) != CONSTANT && out.home.at(v) != SLOT { starting.at(live.low.at(v)).push(v) }
   }
 
   // rbx and r12..r15 are preserved by calls; rsi, rdi and r8..r11 are not
@@ -558,9 +725,9 @@ pub fn allocate(f: view ir.Function) -> Allocation {
     for k in 0..starting.at(position).len() {
       let v = starting.at(position).at(k)
       // the instruction that starts the interval does not count: a value a call writes arrives after the call
-      let crossed = live.clobbered.at(live.high.at(v)) - live.clobbered.at(position)
-      // parameters arrive in registers the caller does not preserve: moving them must not overwrite one another
-      let scratch = v >= f.params && (crossed == 0 || live.weight.at(v) > 3 * crossed)
+      var crossed = live.clobbered.at(live.high.at(v)) - live.clobbered.at(position)
+      if live.high.at(v) > position { crossed = crossed - live.calls.at(live.high.at(v)) }
+      let scratch = crossed == 0 || live.weight.at(v) > 3 * crossed
       if scratch && live.float.at(v) > 0 {
         var found = -1
         for r in 0..vector.len() {
