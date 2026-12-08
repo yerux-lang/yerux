@@ -78,7 +78,39 @@ fn owned(name: String) {
     }
 }
 
+struct Pair { left: String, right: String, size: Int }
+enum Both { Two(String, String), One(String) }
+
+fn join_two(a: String, b: String) -> String {
+    a.push_str(b)
+    return move a
+}
+
+fn measure(owned: String, held: view String) -> Int {
+    return owned.len() + held.len()
+}
+
+// a computed operand after an owned one: each gets a variable of its own in case a later one panics
+fn guarded(n: Int) {
+    let joined = join_two(String.from("a"), String.from("b"))
+    let pair = Pair { left: move joined, right: String.from("c"), size: n + 1 }
+    let both = Both.Two(String.from(pair.left), String.from(pair.right))
+    let plain = Pair { left: String.from("d"), right: String.new(), size: 0 }
+    print(measure(String.from("e"), pair.right))
+    var many = List<String>.new()
+    many.push(String.from("f"))
+    var i = 0
+    print(measure(String.from("g"), many.at(i)))
+    print(measure(String.from("h"), many.at(i + 0)))
+    print(pair.size)
+    match both {
+        Two(a, b) => { print("{a}{b} {pair.size}") }
+        One(a) => { print(a) }
+    }
+}
+
 fn main() {
+    guarded(1)
     owned(String.from("n"))
     print(run(1))
     print(early(List<String>.new(), false))

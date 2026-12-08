@@ -296,10 +296,10 @@ Estado:
 - **B5, hilos en `lower` (primer corte hecho).** `scope` y `spawn move` bajan idénticos a Rust (`threads.yx`):
   registros de limpieza ante pánico, `JoinHandle` y su destructor, `__spawn_owned` y `join` desde
   `prelude_threads.yx`, palabra de «sigue vivo» por captura del trabajador y operaciones de hilo. Pendiente:
-  1. Proteger los operandos ya evaluados de una llamada, variante o struct (`protect_worker_call` de Rust);
-     ahora se rechaza como no soportado.
-  2. Interpolar un tipo con `Show` propio (`ThreadPanic`, `IoError`), que no depende de los hilos.
-  3. El resto de `prelude_threads.yx`: canales (destructores genéricos), `Shared`, `Locked` y el grupo de hilos.
+  Después se cubrió la protección de los operandos ya evaluados de llamadas, variantes y structs, y la
+  interpolación de tipos con `Show` propio (`show_interpolation.yx`). Pendiente: el resto de
+  `prelude_threads.yx` (canales y sus destructores genéricos, `Shared`, `Locked`, `Mutex`, el grupo de hilos),
+  prestar un elemento de una lista que no sea de una variable o campo, e interpolar un temporal propio.
   `prelude_spawn` no es un módulo aparte: `yerux-self` lo añade a los programas con `spawn` y Rust rechaza
   importarlo.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques

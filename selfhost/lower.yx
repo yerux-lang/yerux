@@ -481,7 +481,9 @@ fn fresh(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
     }
     return true
   }
-  if tree.at(node).tag == "StructLit" || tree.at(node).tag == "Array" || is_variant(l, tree, node) { return true }
+  if tree.at(node).tag == "StructLit" { return !guards(l, tree, field_values(tree, node), List<Bool>.new()) }
+  if is_variant(l, tree, node) { return !guards(l, tree, variant_values(tree, node), List<Bool>.new()) }
+  if tree.at(node).tag == "Array" { return true }
   if tree.at(node).tag == "GenericMember" || tree.at(node).tag == "Closure" { return true }
   if is_function_item(l, tree, node) { return true }
   if tree.at(node).tag == "Text" { return expression_type(l, node) == "String" }
@@ -496,16 +498,16 @@ fn fresh(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
     }
     let nodes = method_nodes(l, tree, node, target)
     // A call with hidden borrowed temporaries is a block expression. The surrounding binding copies its result.
-    return !lends_temporaries(l, tree, nodes, target)
+    return !lends_temporaries(l, tree, nodes, target) && !guards(l, tree, nodes, l.signatures.at(target).lent)
   }
   if tree.at(node).tag != "Call" { return false }
   let name = ast.name_at(tree, node, 0)
-  if name == "print" || name == "assert" { return false }
+  if name == "print" || name == "assert" || name == "assert_eq" { return false }
   if l.bound.identities.at(node) >= 0 { return true }
   let target = function_target(l, tree, node, name)
   if target < 0 { return true }
   let nodes = call_nodes(tree, ast.child(tree, node, 1), -1)
-  return !lends_temporaries(l, tree, nodes, target)
+  return !lends_temporaries(l, tree, nodes, target) && !guards(l, tree, nodes, l.signatures.at(target).lent)
 }
 
 fn lends_temporaries(l: view Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, target: Int) -> Bool {
@@ -573,6 +575,9 @@ fn variant(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let name = ast.name_at(tree, node, which)
   let v = case_of(l, e, name)
   let size = words(l, ty)
+  let mark = l.owned.len()
+  let operands = variant_values(tree, node)
+  let held_values = guarded_values(l, tree, operands)
   let slot = new_slot(l, size)
   let number_of = constant(l, v)
   store(l, slot, 0, number_of)
@@ -584,7 +589,13 @@ fn variant(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   while at < tree.at(arguments).end {
     let held = carried(l, ty, e, v, k)
     pending_owned = check_early_return(l, tree, at, pending_owned)
-    let x = expression(l, tree, at)
+    var x = -1
+    if k < held_values.len() {
+      clear_flag(l, held_values.at(k).flag)
+      x = held_values.at(k).value
+    } else {
+      x = expression(l, tree, at)
+    }
     let count = words(l, held)
     if is_scalar(held) { store(l, slot, offset, x) } else {
       let to = offset_by(l, slot, offset)
@@ -594,6 +605,7 @@ fn variant(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     k = k + 1
     at = tree.at(at).end
   }
+  leave(l, mark)
   return slot
 }
 
@@ -1270,17 +1282,76 @@ fn can_propagate(tree: view List<ast.AstNode>, node: Int) -> Bool {
   return false
 }
 
-fn plain_operand(kind: view String) -> Bool {
-  return kind == "Int" || kind == "Float" || kind == "Char" || kind == "Bool" || kind == "Text" || kind == "Var" || kind == "Move"
+// With workers a later operand may panic, so Rust gives every operand a variable of its own when one that is
+// computed follows one that owns memory, or when something is borrowed from a place after one.
+fn guards(l: view Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, lent: view List<Bool>) -> Bool {
+  if !l.recover || l.in_library { return false }
+  var owned = false
+  var needed = false
+  var places = false
+  for k in 0..nodes.len() {
+    let node = nodes.at(k)
+    let kind = tag(tree, node)
+    if k < lent.len() && lent.at(k) {
+      if kind != "Var" { places = true }
+      continue
+    }
+    let literal = kind == "Un" && ast.name_at(tree, node, 0) == "-" && tree.at(ast.child(tree, node, 1)).tag == "Int"
+    let plain = kind == "Int" || kind == "Float" || kind == "Char" || kind == "Bool" || kind == "Text" || kind == "Var" ||
+      kind == "Move" || literal
+    if owned && !plain { needed = true }
+    if owns(l, expression_type(l, node)) { owned = true }
+  }
+  return needed || (owned && places)
+}
+
+// one operand held in a variable of its own, released if a later one does not finish
+fn guard_value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> EarlyArgument {
+  let ty = type_of(l, node)
+  let kept = keep_value(l, tree, node)
+  var flag = -1
+  if owns(l, ty) { flag = track(l, -1, kept, ty) }
+  return EarlyArgument { value: kept, flag: flag }
+}
+
+// the operands of a variant or a struct, when they have to be guarded (empty otherwise)
+fn guarded_values(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>) -> List<EarlyArgument> {
+  var held = List<EarlyArgument>.new()
+  if !guards(l, tree, nodes, List<Bool>.new()) { return move held }
+  for node in nodes { held.push(guard_value(l, tree, node)) }
+  return move held
+}
+
+// a variable, or a field of one: forming its address evaluates nothing
+fn field_chain(tree: view List<ast.AstNode>, node: Int) -> Bool {
+  var at = node
+  while tag(tree, at) == "Field" { at = ast.child(tree, at, 0) }
+  return tag(tree, at) == "Var"
+}
+
+fn field_values(tree: view List<ast.AstNode>, node: Int) -> List<Int> {
+  var values = List<Int>.new()
+  let fields = ast.child(tree, node, 2)
+  var at = fields + 1
+  while at < tree.at(fields).end {
+    values.push(ast.child(tree, at, 1))
+    at = tree.at(at).end
+  }
+  return move values
+}
+
+fn variant_values(tree: view List<ast.AstNode>, node: Int) -> List<Int> {
+  let kind = tag(tree, node)
+  var arguments = -1
+  if kind == "Method" { arguments = ast.child(tree, node, 2) }
+  if kind == "Call" { arguments = ast.child(tree, node, 1) }
+  if arguments < 0 { return List<Int>.new() }
+  return call_nodes(tree, arguments, -1)
 }
 
 // An earlier untracked temporary would leak on the early-return path.
 fn check_early_return(l: view Lower, tree: view List<ast.AstNode>, node: Int, pending_owned: Bool) -> Bool {
   if pending_owned && can_propagate(tree, node) { unsupported("an owned operand before `?`") }
-  // with workers a later operand may panic, and Rust then gives the earlier ones an owner of their own
-  if pending_owned && l.recover && !l.in_library && !plain_operand(tag(tree, node)) {
-    unsupported("an owned operand before a computed one in a program with workers")
-  }
   return pending_owned || owns(l, expression_type(l, node))
 }
 
@@ -1598,6 +1669,7 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     if (name == "float_from_bits" || name == "float32_from_bits") && children(tree, arguments) == 1 {
       return expression(l, tree, ast.child(tree, arguments, 0))
     }
+    if name == "assert_eq" && children(tree, arguments) == 2 { return asserted_equal(l, tree, arguments + 1) }
     if name == "assert" && children(tree, arguments) == 1 { return asserted(l, tree, ast.child(tree, arguments, 0)) }
     if name == "panic" && children(tree, arguments) == 1 { return stop_with(l, tree, ast.child(tree, arguments, 0)) }
     let owned_print = name == "std__print_owned"
@@ -1633,6 +1705,18 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   let nodes = call_nodes(tree, arguments, -1)
   return direct_call(l, tree, nodes, target)
+}
+
+// `assert_eq(a, b)` is `assert(a == b)`; only the types compared by one instruction are covered
+fn asserted_equal(l: mut Lower, tree: view List<ast.AstNode>, first: Int) -> Int {
+  let ty = expression_type(l, first)
+  if !is_integer(ty) && ty != "Bool" && ty != "Char" { unsupported("assert_eq of {ty}") }
+  let a = expression(l, tree, first)
+  let b = expression(l, tree, tree.at(first).end)
+  let equal = binary(l, "Eq", a, b)
+  mark_position(l)
+  emit(l, instruction(ir.Kind.Assert, -1, equal, -1, 0))
+  return register(l)
 }
 
 // `assert(c)`; a compound condition branches once for each operand, as in an `if`
@@ -1806,27 +1890,62 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
   for k in 0..nodes.len() {
     if !lent.at(k) { pending_owned = check_early_return(l, tree, nodes.at(k), pending_owned) }
   }
+  let guarded = guards(l, tree, nodes, lent)
   if pending_owned {
     for k in 0..nodes.len() {
-      if lent.at(k) && l.recover && !l.in_library && tree.at(nodes.at(k)).tag != "Var" {
-        unsupported("an owned argument before a borrowed place in a program with workers")
-      }
       if lent.at(k) && can_propagate(tree, nodes.at(k)) { unsupported("an owned argument before `?` in a borrowed place") }
     }
   }
   let mark = l.owned.len()
   var early = List<EarlyArgument>.new()
   hoist(l, tree, nodes, lent, early, receiver)
+  // by argument, the index of a borrowed element already evaluated
+  var guarded_indexes = List<Int>.new()
+  for k in 0..nodes.len() { guarded_indexes.push(-1) }
+  if guarded {
+    for k in 0..nodes.len() {
+      let node = nodes.at(k)
+      if lent.at(k) || early.at(k).value >= 0 { continue }
+      if k == 0 && consumes && owns(l, expression_type(l, node)) && is_stored(l, tree, node) { give_up(l, tree, node) }
+      let held = guard_value(l, tree, node)
+      early.set(k, held)
+    }
+    // the indexes of the borrowed places next; the places are checked while the variables above hold their values,
+    // and formed again for the call
+    for k in 0..nodes.len() {
+      let node = nodes.at(k)
+      if !lent.at(k) || early.at(k).value >= 0 || field_chain(tree, node) { continue }
+      if !is_element(l, tree, node) || !field_chain(tree, ast.child(tree, node, 0)) {
+        unsupported("a borrowed place of this kind after an owned argument in a program with workers")
+      }
+      let arguments = ast.child(tree, node, 2)
+      let index = keep_value(l, tree, ast.child(tree, arguments, 0))
+      guarded_indexes.set(k, index)
+    }
+    for k in 0..nodes.len() {
+      let node = nodes.at(k)
+      if !lent.at(k) || early.at(k).value >= 0 || tag(tree, node) == "Var" { continue }
+      var held = List<Int>.new()
+      if guarded_indexes.at(k) >= 0 { held.push(guarded_indexes.at(k)) }
+      var next = 0
+      let at = place_at(l, tree, node, held, next)
+      let checked = offset_by(l, at.base, at.offset)
+    }
+  }
   // by-value arguments first, left to right; then the indexes of the lent ones; then the result slot; then the
   // addresses of the lent ones
   var values = List<Int>.new()
   var lent_nodes = List<Int>.new()
+  var lent_indexes = List<Int>.new()
   for k in 0..nodes.len() {
     let at = nodes.at(k)
     let kept = early.at(k).value
     if lent.at(k) {
       values.push(-1)
-      if kept < 0 { lent_nodes.push(at) }
+      if kept < 0 {
+        lent_nodes.push(at)
+        lent_indexes.push(guarded_indexes.at(k))
+      }
     } else if kept < 0 {
       if k == 0 && consumes && owns(l, expression_type(l, at)) && is_stored(l, tree, at) {
         if tree.at(at).tag != "Var" { unsupported("moving a method receiver out of a field or element") }
@@ -1843,10 +1962,11 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
   }
   // one list of indexes for each lent argument, in a single run
   var indexes = List<Int>.new()
-  for one in lent_nodes {
+  for k in 0..lent_nodes.len() {
+    let one = lent_nodes.at(k)
     if expression_type(l, one) == "Text" { unsupported("a Text lent as a String") }
     must_be_stored(l, tree, one)
-    prepare(l, tree, one, indexes)
+    if lent_indexes.at(k) >= 0 { indexes.push(lent_indexes.at(k)) } else { prepare(l, tree, one, indexes) }
   }
   var args = List<Int>.new()
   var slot = -1
@@ -2178,16 +2298,27 @@ fn argument_value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int 
 fn literal(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let ty = type_of(l, node)
   let size = words(l, ty)
+  let mark = l.owned.len()
+  let operands = field_values(tree, node)
+  let held_values = guarded_values(l, tree, operands)
   let slot = new_slot(l, size)
   let fields = ast.child(tree, node, 2)
   var at = fields + 1
+  var k = 0
   var pending_owned = false
   while at < tree.at(fields).end {
     let name = ast.name_at(tree, at, 0)
     let field = member(l, ty, name)
     let field_value = ast.child(tree, at, 1)
     pending_owned = check_early_return(l, tree, field_value, pending_owned)
-    let v = expression(l, tree, field_value)
+    var v = -1
+    if k < held_values.len() {
+      clear_flag(l, held_values.at(k).flag)
+      v = held_values.at(k).value
+    } else {
+      v = expression(l, tree, field_value)
+    }
+    k = k + 1
     if is_scalar(field.ty) { store(l, slot, field.offset, v) } else {
       let to = offset_by(l, slot, field.offset)
       let count = words(l, field.ty)
@@ -2195,6 +2326,7 @@ fn literal(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     }
     at = tree.at(at).end
   }
+  leave(l, mark)
   return slot
 }
 
