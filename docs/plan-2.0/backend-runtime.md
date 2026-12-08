@@ -179,7 +179,7 @@ Estado:
   `raw_memory.yx` verifica bloques `unsafe`, memoria, globales y una llamada al sistema.
   `string_raw.yx` cubre `String.raw_addr` y `push_raw` sobre campos con un fragmento UTF-8 multibyte.
   La pasada focalizada de `tests/lower_ir.sh` con `Y=target/debug/yerux` y las etapas del front-end ya construidas
-  dio 40 idénticos, 0 distintos y 0 omitidos, incluido `multifile.yx` con un bucle y una negación en un módulo
+  dio 44 idénticos, 0 distintos y 0 omitidos, incluido `multifile.yx` con un bucle y una negación en un módulo
   importado.
 - **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
   clase de cada argumento), `link`, `main`, ubicaciones, rangos declarados y la marca de biblioteca;
@@ -206,13 +206,17 @@ Estado:
   conversión de error por una función nombrada. Quedan pendientes la conversión automática mediante `Show` y
   los casos donde el retorno temprano debe liberar un operando anterior que aún no tiene un dueño registrado.
   `string_slice.yx` cubre `String.slice` e `is_boundary` con UTF-8, incluido el pánico por cortar un carácter.
-  `int_minmax.yx` cubre las llamadas a `Int.min` y `Int.max`. Los 40 casos también coincidieron al ejecutar el
+  `int_minmax.yx` cubre las llamadas a `Int.min` y `Int.max`. Los 44 casos también coincidieron al ejecutar el
   ELF x86-64 generado a partir del IR de `lower` compilado con `yerux-self build --stage`.
-  El primer bloqueo observado en el lexer enlazado es `lower: unsupported: the statement Defer`.
-  El AST trae `defer __free(p)` en `std.io.write_stdout_bytes` y otros `defer` en `std.fs`.
-  El lowering debe ejecutar los diferidos en orden inverso al salir de cada ámbito y conservar el valor de
-  retorno antes de la limpieza, también al propagar un error con `?`. El IR de Rust para el lexer tiene 315
-  funciones, incluidas las dependencias.
+  `defer.yx` cubre la limpieza LIFO antes de los destructores, con fin de ámbito, `return`, `?`, `break` y
+  `continue`. También prueba `defer __free(p)` como en `std.io.write_stdout_bytes`. Sigue pendiente `defer`
+  dentro de los bloques que producen un valor. `string_chars.yx` compara la lectura y escritura UTF-8,
+  incluidas las cuatro longitudes y el pánico por leer un byte de continuación. `char_conversion.yx` verifica
+  las conversiones entre `Int` y `Char`, incluido el rechazo de sustitutos UTF-16.
+  `string_push_slice.yx` cubre el préstamo de `String` y `Text`, un temporal y el pánico por un rango inválido.
+  El primer bloqueo observado en el lexer enlazado es `lower: unsupported: the String method starts_with`,
+  usado por `std.text.starts_with` y `std.text.strip_prefix`. El IR de Rust para el lexer tiene 315 funciones,
+  incluidas las dependencias.
   El resolver aún pierde la posición de las llamadas calificadas que reescribe y no entrega una tabla de archivos
   ordenada como Rust ([fricción 302](../FRICTION.md#302-open-linking-a-qualified-call-drops-its-source-position)).
   Siguen pendientes la creación y destrucción de closures, los destructores genéricos y los métodos por defecto

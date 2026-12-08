@@ -27,7 +27,7 @@ import std.path
 import std.text
 
 // where `break` and `continue` go, and how many owned variables are older than the loop
-struct Loop { brk: Int, cont: Int, mark: Int }
+struct Loop { brk: Int, cont: Int, mark: Int, deferred: Int }
 
 // a variable to release at the end of its scope while its flag is set
 struct Owned { flag: Int, addr: Int, ty: String }
@@ -94,6 +94,8 @@ struct Lower {
   boxed: List<Bool>,
   site: ir.Location,
   loops: List<Loop>,
+  deferred: List<Int>,
+  dead: Bool,
   // the owned variables of the open scopes, oldest first, and by binding its drop flag (-1 without one)
   owned: List<Owned>,
   flags: List<Int>,
@@ -999,6 +1001,7 @@ fn propagate(l: mut Lower, tree: view List<ast.AstNode>, operand: Int) -> Int {
       copy_words(l, field, error, words(l, ty))
     }
   }
+  defer_return(l, tree, fail_value, return_ty)
   copy_words(l, l.result, fail_value, returned_words)
   drop_from(l, 0)
   terminate(l, ir.Term.Return(-1))
@@ -1732,6 +1735,10 @@ fn find_piece(l: mut Lower, from: Int) -> Int {
 fn push_slice(l: mut Lower, dst: Int, src: Int, from: Int, to: Int) {
   let address = load(l, src, 0)
   let size = load(l, src, 8)
+  append_slice(l, dst, address, size, from, to)
+}
+
+fn append_slice(l: mut Lower, dst: Int, address: Int, size: Int, from: Int, to: Int) {
   let limit = with_constant(l, "Add", size, 1)
   emit(l, instruction(ir.Kind.Check, -1, to, limit, 0))
   let end = with_constant(l, "Add", to, 1)
@@ -2147,7 +2154,22 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     append(l, made, text.start, text.length)
     return made
   }
+  if count == 1 && method_owner(l, tree, node) == "Char" &&
+      tree.at(receiver).tag == "Var" && l.bound.identities.at(receiver) < 0 &&
+      (name == "from_int" || name == "is_valid") {
+    let value = expression(l, tree, argument)
+    return scalar_character(l, name, value)
+  }
   let ty = expression_type(l, receiver)
+  if ty == "Char" && count == 0 && (name == "to_int" || name == "utf8_len") {
+    let value = expression(l, tree, receiver)
+    if name == "to_int" { return value }
+    var length = constant(l, 1)
+    for limit in [128, 2048, 65536] {
+      length = binary(l, "Add", length, with_constant(l, "Ge", value, limit))
+    }
+    return length
+  }
   if count == 0 {
     let conversion = types.numeric_conversion(name)
     if ty == "UInt8" && (conversion == "UInt8" || conversion == "Int") {
@@ -2218,6 +2240,9 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     append(l, offset_by(l, at.base, at.offset), start, length)
     return register(l)
   }
+  if name == "push_slice" && count == 3 {
+    return string_push_slice(l, tree, receiver, arguments)
+  }
   if count != 1 { unsupported("the String method {name}") }
   if name == "push_str" || name == "eq" {
     let before = text_before(l, tree, argument)
@@ -2236,19 +2261,76 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     call_helper(l, "__str_eq", d, args)
     return d
   }
-  if name != "push_int" && name != "byte" && name != "push_byte" { unsupported("the String method {name}") }
+  if name != "push_int" && name != "push_char" && name != "byte" && name != "push_byte" &&
+      name != "char_at" && name != "char_size" {
+    unsupported("the String method {name}")
+  }
   let x = expression(l, tree, argument)
   if name == "push_byte" { return push_byte(l, tree, receiver, x) }
   let at = held_place(l, tree, receiver)
   let whole = offset_by(l, at.base, at.offset)
-  if name == "push_int" {
+  if name == "push_int" || name == "push_char" {
     var args = List<Int>.new()
     args.push(whole)
     args.push(x)
-    call_helper(l, "__str_push_int", -1, args)
+    call_helper(l, "__str_{name}", -1, args)
     return register(l)
   }
+  if name == "char_at" || name == "char_size" { return read_character(l, name, whole, x) }
   return string_byte(l, whole, x)
+}
+
+fn string_push_slice(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int, arguments: Int) -> Int {
+  let source = ast.child(tree, arguments, 0)
+  let mark = l.owned.len()
+  var temporary = -1
+  if tree.at(source).tag != "Text" && expression_type(l, source) == "String" && !is_stored(l, tree, source) {
+    temporary = keep_value(l, tree, source)
+    let flag = track(l, -1, temporary, "String")
+  }
+  let from = expression(l, tree, ast.child(tree, arguments, 1))
+  let to = expression(l, tree, ast.child(tree, arguments, 2))
+  if temporary >= 0 {
+    let at = held_place(l, tree, receiver)
+    push_slice(l, offset_by(l, at.base, at.offset), temporary, from, to)
+  } else {
+    let before = text_before(l, tree, source)
+    let at = held_place(l, tree, receiver)
+    let whole = offset_by(l, at.base, at.offset)
+    let text = bytes_of(l, tree, source, before)
+    append_slice(l, whole, text.start, text.length, from, to)
+  }
+  leave(l, mark)
+  return -1
+}
+
+fn scalar_character(l: mut Lower, method: view String, value: Int) -> Int {
+  let zero = constant(l, 0)
+  let last = constant(l, 1114111)
+  let first_surrogate = constant(l, 55296)
+  let last_surrogate = constant(l, 57343)
+  let nonnegative = binary(l, "Ge", value, zero)
+  let below_end = binary(l, "Le", value, last)
+  let high = binary(l, "Ge", value, first_surrogate)
+  let low = binary(l, "Le", value, last_surrogate)
+  let surrogate = binary(l, "Mul", high, low)
+  let scalar = register(l)
+  emit(l, instruction(ir.Kind.Not, scalar, surrogate, -1, 0))
+  let in_range = binary(l, "Mul", nonnegative, below_end)
+  let valid = binary(l, "Mul", in_range, scalar)
+  if method == "is_valid" { return valid }
+  // invalid Unicode scalar value
+  assert_character(l, valid, "696e76616c696420556e69636f6465207363616c61722076616c7565", 28)
+  return value
+}
+
+fn read_character(l: mut Lower, method: view String, address: Int, index: Int) -> Int {
+  var args = List<Int>.new()
+  args.push(address)
+  args.push(index)
+  let d = register(l)
+  call_helper(l, "__str_{method}", d, args)
+  return d
 }
 
 fn string_byte(l: mut Lower, whole: Int, x: Int) -> Int {
@@ -2272,7 +2354,11 @@ fn with_temporary(l: mut Lower, tree: view List<ast.AstNode>, node: Int, receivi
   let home = keep_value(l, tree, held)
   let flag = track(l, -1, home, "String")
   var d = -1
-  if receiving && name == "len" { d = load_header(l, home, 8) } else if receiving {
+  if receiving && name == "len" { d = load_header(l, home, 8) }
+  else if receiving && (name == "char_at" || name == "char_size") {
+    let index = expression(l, tree, ast.child(tree, arguments, 0))
+    d = read_character(l, name, home, index)
+  } else if receiving {
     unsupported("the method {name} of a temporary")
   } else {
     let at = held_place(l, tree, receiver)
@@ -3117,11 +3203,66 @@ fn leave(l: mut Lower, mark: Int) {
   }
 }
 
+// Pending defers borrow their lexical bindings and execute before owned locals are dropped.
+fn run_defers(l: mut Lower, tree: view List<ast.AstNode>, mark: Int) {
+  var i = l.deferred.len()
+  while i > mark {
+    i = i - 1
+    let action = l.deferred.at(i)
+    statement(l, tree, action)
+  }
+}
+
+// Rust saves the return value in a local before expanding defers, including the return generated for '?'.
+fn defer_return(l: mut Lower, tree: view List<ast.AstNode>, value: Int, ty: view String) -> Int {
+  if l.dead || l.deferred.len() == 0 { return value }
+  var saved = value
+  var flag = -1
+  if is_scalar(ty) { saved = register_copy(l, value) }
+  else if owns(l, ty) { flag = track(l, -1, value, ty) }
+  run_defers(l, tree, 0)
+  clear_flag(l, flag)
+  return saved
+}
+
+fn scope_exits(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
+  return tree.at(node).tag == "Block" && l.checked.closed.contains(ast.child(tree, node, 0))
+}
+
+fn statement_exits(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
+  let kind = tag(tree, node)
+  if kind == "Return" || kind == "Break" || kind == "Continue" { return true }
+  if kind == "Unsafe" { return scope_exits(l, tree, ast.child(tree, node, 0)) }
+  if kind == "If" {
+    return scope_exits(l, tree, ast.child(tree, node, 1)) && scope_exits(l, tree, ast.child(tree, node, 2))
+  }
+  if kind == "Match" {
+    let arms = ast.child(tree, node, 1)
+    var at = arms + 1
+    while at < tree.at(arms).end {
+      if !scope_exits(l, tree, ast.child(tree, at, 2)) { return false }
+      at = tree.at(at).end
+    }
+    return children(tree, arms) > 0
+  }
+  if kind == "Expr" {
+    let value = ast.child(tree, node, 0)
+    if tree.at(value).tag == "Call" && l.bound.identities.at(value) < 0 {
+      let name = ast.name_at(tree, value, 0)
+      return name == "panic" || name == "std__panic_owned" || name == "todo" || name == "unreachable"
+    }
+  }
+  return l.checked.closed.contains(node)
+}
+
 fn statements(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int) {
   let list = ast.child(tree, node, 0)
+  let mark = l.deferred.len()
+  let was_dead = l.dead
   var at = list + 1
   while at < tree.at(list).end {
     let last = tree.at(at).end == tree.at(list).end
+    if result >= 0 && tree.at(at).tag == "Defer" { unsupported("defer inside a value block") }
     if result >= 0 && last && tree.at(at).tag == "Expr" {
       let v = expression(l, tree, ast.child(tree, at, 0))
       copy(l, result, v)
@@ -3133,8 +3274,12 @@ fn statements(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int
     } else {
       statement(l, tree, at)
     }
+    if !l.dead && statement_exits(l, tree, at) { l.dead = true }
     at = tree.at(at).end
   }
+  if !l.dead && !l.checked.closed.contains(list) { run_defers(l, tree, mark) }
+  while l.deferred.len() > mark { let unused = l.deferred.pop() }
+  l.dead = was_dead
 }
 
 // `let name = v`: a register of its own for the variable, or a word of the frame when it is lent as `mut`
@@ -3243,7 +3388,7 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     l.current = head
     condition(l, tree, ast.child(tree, node, 1), inside, end)
     l.current = inside
-    l.loops.push(Loop { brk: end, cont: head, mark: l.owned.len() })
+    l.loops.push(Loop { brk: end, cont: head, mark: l.owned.len(), deferred: l.deferred.len() })
     body(l, tree, ast.child(tree, node, 2), -1)
     jump(l, head)
     let done = l.loops.pop()
@@ -3255,6 +3400,7 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   } else if kind == "Break" || kind == "Continue" {
     if tree.at(ast.child(tree, node, 0)).tag != "_" || l.loops.len() == 0 { unsupported("a labelled `{kind}`") }
     let innermost = l.loops.len() - 1
+    if !l.dead { run_defers(l, tree, l.loops.at(innermost).deferred) }
     drop_from(l, l.loops.at(innermost).mark)
     if kind == "Break" { jump(l, l.loops.at(innermost).brk) } else { jump(l, l.loops.at(innermost).cont) }
     l.current = block(l)
@@ -3264,21 +3410,28 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
       let ty = type_of(l, result)
       // `return x` moves the variable out
       if tree.at(result).tag == "Var" && owns(l, ty) && !is_variant(l, tree, result) { give_up(l, tree, result) }
-      let v = expression(l, tree, result)
+      var v = expression(l, tree, result)
+      if !l.dead && l.deferred.len() > 0 && !is_scalar(ty) && !fresh(l, tree, result) {
+        v = copy_temporary(l, v, ty)
+      }
+      let saved = defer_return(l, tree, v, ty)
       if is_scalar(ty) {
         drop_from(l, 0)
-        terminate(l, ir.Term.Return(v))
+        terminate(l, ir.Term.Return(saved))
       } else {
         let count = words(l, ty)
-        copy_words(l, l.result, v, count)
+        copy_words(l, l.result, saved, count)
         drop_from(l, 0)
         terminate(l, ir.Term.Return(-1))
       }
     } else {
+      if !l.dead { run_defers(l, tree, 0) }
       drop_from(l, 0)
       terminate(l, ir.Term.Return(-1))
     }
     l.current = block(l)
+  } else if kind == "Defer" {
+    if !l.dead { l.deferred.push(ast.child(tree, node, 0)) }
   } else {
     unsupported("the statement {kind}")
   }
@@ -3333,7 +3486,7 @@ fn for_range(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   let more = binary(l, test, counter, limit)
   terminate(l, ir.Term.Branch(more, inside, end))
   l.current = inside
-  l.loops.push(Loop { brk: end, cont: step, mark: l.owned.len() })
+  l.loops.push(Loop { brk: end, cont: step, mark: l.owned.len(), deferred: l.deferred.len() })
   // `for _` names nothing
   if ast.name_at(tree, node, 1) != "_" { declare(l, binding(l, tree, node), counter) }
   body(l, tree, ast.child(tree, node, 5), -1)
@@ -3394,7 +3547,7 @@ fn for_list(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   let more = binary(l, "Lt", counter, limit)
   terminate(l, ir.Term.Branch(more, inside, end))
   l.current = inside
-  l.loops.push(Loop { brk: end, cont: step, mark: l.owned.len() })
+  l.loops.push(Loop { brk: end, cont: step, mark: l.owned.len(), deferred: l.deferred.len() })
   let mark = l.owned.len()
   let again = place(l, tree, source)
   let list = offset_by(l, again.base, again.offset)
@@ -3479,6 +3632,7 @@ fn function(l: mut Lower, tree: view List<ast.AstNode>, node: Int, index: Int) -
   l.site = ir.Location { file: 0, line: 0, column: 0 }
   l.result = -1
   l.function_index = index
+  l.dead = false
   l.current_sub = type_terms.copy(l.signatures.at(index).sub)
   // Different instantiations reuse the same lexical binding IDs.
   for at in node..tree.at(node).end {
@@ -3710,7 +3864,8 @@ fn routine(l: mut Lower, k: Int) -> ir.Function {
   var name = String.from(l.helpers.at(k).kind)
   let ty = String.from(l.helpers.at(k).ty)
   var parameters = 3
-  if name == "__str_push_int" || name == "__str_push_char" || name == "__list_grow" { parameters = 2 }
+  if name == "__str_push_int" || name == "__str_push_char" || name == "__list_grow" ||
+      name == "__str_char_at" || name == "__str_char_size" { parameters = 2 }
   if ty != "" { parameters = 1 }
   l.registers = parameters
   l.current = block(l)
@@ -3718,6 +3873,10 @@ fn routine(l: mut Lower, k: Int) -> ir.Function {
   if name == "__str_push" { push_bytes(l) } else if name == "__str_push_int" { push_int(l) } else if
   name == "__str_push_char" {
     push_char(l)
+  } else if name == "__str_char_at" {
+    result = decode_character(l)
+  } else if name == "__str_char_size" {
+    result = character_size(l)
   } else if name == "__list_grow" {
     grow_list(l)
   } else if name == "__str_eq" {
@@ -3989,6 +4148,105 @@ fn write_char_bytes(l: mut Lower, bytes: Int, size: Int, width: Int, prefix: Int
     emit(l, instruction(ir.Kind.Store8, -1, bytes, bits, k))
   }
   emit(l, instruction(ir.Kind.Const, size, -1, -1, width))
+}
+
+// The String invariant guarantees complete UTF-8 sequences. Check the index and reject a continuation
+// byte (or a byte outside the leading-byte range) before reading the rest of the character.
+fn character_size(l: mut Lower) -> Int {
+  let length = load(l, 0, 8)
+  emit(l, instruction(ir.Kind.Check, -1, 1, length, 0))
+  let start = binary(l, "Add", load(l, 0, 0), 1)
+  let byte = load_byte(l, start, 0)
+  let result = register(l)
+  let unused = constant(l, 0)
+  let ascii = with_constant(l, "Lt", byte, 128)
+  let single = block(l)
+  let multi = block(l)
+  let done = block(l)
+  terminate(l, ir.Term.Branch(ascii, single, multi))
+  l.current = single
+  emit(l, instruction(ir.Kind.Const, result, -1, -1, 1))
+  jump(l, done)
+  l.current = multi
+  // invalid UTF-8 leading byte
+  let message = String.from("696e76616c6964205554462d38206c656164696e672062797465")
+  assert_character(l, with_constant(l, "Ge", byte, 192), message, 26)
+  assert_character(l, with_constant(l, "Lt", byte, 248), message, 26)
+  let four = with_constant(l, "Ge", byte, 240)
+  let three = with_constant(l, "Ge", byte, 224)
+  let most = with_constant(l, "Add", three, 2)
+  copy(l, result, binary(l, "Add", most, four))
+  jump(l, done)
+  l.current = done
+  return result
+}
+
+fn assert_character(l: mut Lower, valid: Int, message: view String, count: Int) {
+  let bad = with_constant(l, "Eq", valid, 0)
+  let next = when(l, bad)
+  let literal = text_hex(l, message)
+  let bytes = offset_by(l, literal, 8)
+  let length = constant(l, count)
+  emit(l, instruction(ir.Kind.Panic, -1, bytes, length, 0))
+  terminate(l, ir.Term.Unreachable)
+  l.current = block(l)
+  end_when(l, next)
+}
+
+fn decode_character(l: mut Lower) -> Int {
+  let size = read_character(l, "char_size", 0, 1)
+  let start = binary(l, "Add", load(l, 0, 0), 1)
+  let byte = load_byte(l, start, 0)
+  let result = register(l)
+  let ascii = with_constant(l, "Eq", size, 1)
+  let single = block(l)
+  let multi = block(l)
+  let done = block(l)
+  terminate(l, ir.Term.Branch(ascii, single, multi))
+  l.current = single
+  copy(l, result, byte)
+  jump(l, done)
+  l.current = multi
+  let prefix = register(l)
+  leading_prefix(l, prefix, size, 2, 192)
+  let scalar = register(l)
+  copy(l, scalar, binary(l, "Sub", byte, prefix))
+  let index = constant(l, 1)
+  let head = block(l)
+  let read = block(l)
+  let after = block(l)
+  jump(l, head)
+  l.current = head
+  let more = binary(l, "Lt", index, size)
+  terminate(l, ir.Term.Branch(more, read, after))
+  l.current = read
+  let following = load_byte(l, binary(l, "Add", start, index), 0)
+  let shifted = with_constant(l, "Mul", scalar, 64)
+  let bits = with_constant(l, "Sub", following, 128)
+  copy(l, scalar, binary(l, "Add", shifted, bits))
+  copy(l, index, with_constant(l, "Add", index, 1))
+  jump(l, head)
+  l.current = after
+  copy(l, result, scalar)
+  jump(l, done)
+  l.current = done
+  return result
+}
+
+fn leading_prefix(l: mut Lower, result: Int, size: Int, width: Int, prefix: Int) {
+  let fits = with_constant(l, "Eq", size, width)
+  let yes = block(l)
+  let no = block(l)
+  let end = block(l)
+  terminate(l, ir.Term.Branch(fits, yes, no))
+  l.current = yes
+  emit(l, instruction(ir.Kind.Const, result, -1, -1, prefix))
+  jump(l, end)
+  l.current = no
+  if width == 2 { leading_prefix(l, result, size, 3, 224) }
+  else { emit(l, instruction(ir.Kind.Const, result, -1, -1, 240)) }
+  jump(l, end)
+  l.current = end
 }
 
 // __str_eq(string, bytes, n) -> Bool
@@ -4405,6 +4663,8 @@ fn main() {
     boxed: List<Bool>.new(),
     site: ir.Location { file: 0, line: 0, column: 0 },
     loops: List<Loop>.new(),
+    deferred: List<Int>.new(),
+    dead: false,
     owned: List<Owned>.new(),
     flags: List<Int>.new(),
     helpers: List<Routine>.new(),

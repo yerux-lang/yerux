@@ -1,0 +1,17 @@
+fn begin() -> Int { print("begin"); return 1 }
+fn end() -> Int { print("end"); return 3 }
+
+fn source() -> String {
+    print("source")
+    return String.from("zéz")
+}
+
+fn main() {
+    var out = String.new()
+    let text = String.from("zéz")
+    out.push_slice(text, begin(), end())
+    out.push_slice("-ok-", 1, 3)
+    out.push_slice(source(), begin(), end())
+    print(out)
+    out.push_slice(text, 0, 5)
+}
