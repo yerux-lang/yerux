@@ -400,7 +400,16 @@ fn check_range_bounds(types: mut Types, range: view String) {
   }
 }
 
+// errors about a written type point at it; the position in force before comes back afterwards
 fn source_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> String {
+  let saved = String.from(types.site_span)
+  point(types, tree, index)
+  let ty = read_type(types, tree, index)
+  types.site_span = String.from(saved)
+  return ty
+}
+
+fn read_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> String {
   if tree.at(index).tag == "_" { return unknown() }
   if tree.at(index).tag == "DynType" {
     let name = ast.name_at(tree, index, 0)

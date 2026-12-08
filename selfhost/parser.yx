@@ -336,9 +336,11 @@ fn return_type(p: mut Parser) -> String {
 
 fn parse_type(p: mut Parser) -> String {
   if p.failed || !enter(p) { return String.new() }
-  let value = type_inner(p)
+  let first = p.i
+  var value = type_inner(p)
   p.depth = p.depth - 1
-  return value
+  if p.failed { return value }
+  return spanned(p, move value, first)
 }
 
 fn type_inner(p: mut Parser) -> String {
