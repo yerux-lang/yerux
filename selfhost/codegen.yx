@@ -1978,9 +1978,12 @@ fn sequence_method(gen: mut Generator, tree: view List<ast.AstNode>, receiver: v
     return temp(gen, tree, ty, "sc_truncate_{c}({addr}, {arg.code})")
   }
   let index = temp(gen, tree, arg.ty, arg.code)
-  var stamped = String.from(index.code)
-  if gen.site != 0 { stamped = "(nx_cur_loc = {gen.site}, {index.code})" }
-  let dest = "(*sc_at_{c}({addr}, {stamped}))"
+  var dest = "(*sc_at_{c}({addr}, {index.code}))"
+  if gen.site != 0 {
+    // the location holds only while the access runs: a later panic without one of its own must not inherit it
+    let call = "sc_at_{c}({addr}, (nx_cur_loc = {gen.site}, {index.code}))"
+    dest = "(*({{ __typeof__(sc_at_{c}({addr}, {index.code})) at = {call}; nx_cur_loc = 0; at; }}))"
+  }
   let second = tree.at(first).end
   if second == end {
     if name == "at" { return Value { ty: move elem, code: move dest } }
