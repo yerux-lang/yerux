@@ -2291,6 +2291,12 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     }
   }
   if is_list(ty) { return list_method(l, tree, node) }
+  if is_array(ty) && name == "len" && count == 0 {
+    // Resolve the receiver even though its length is known from the type.
+    let at = place(l, tree, receiver)
+    let address = offset_by(l, at.base, at.offset)
+    return constant(l, array_length(ty))
+  }
   if is_slice(ty) && name == "len" && count == 0 {
     let at = held_place(l, tree, receiver)
     return load_header(l, at.base, at.offset + 8)
