@@ -80,7 +80,7 @@ if "$driver" "$tmp/missing.yx" 2>"$tmp/missing.err"; then
   printf 'selfhost driver accepted a missing module\n' >&2
   exit 1
 fi
-grep -qE 'resolving absent: source file not found' "$tmp/missing.err"
+grep -q "cannot find module 'absent'" "$tmp/missing.err"
 
 cp -R "$tmp/rebuilt/runtime" "$tmp/custom-runtime"
 cat >>"$tmp/custom-runtime/std/io.yx" <<'SOURCE'
