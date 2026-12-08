@@ -174,6 +174,10 @@ Lote 2: otra posición pasa de 29 a 7 programas y subrayado de 30 a 2 (424 de 55
 Quedan en otra posición tres esperas dentro de `with`, tres a los que les falta el segundo error (lote 4) y un genérico
 importado, que Rust señala en la llamada; en subrayado, una cadena interpolada y un índice constante negado.
 
+Lote 3: notas distintas pasa de 79 a 2 (502 de 551 idénticos). Quedan 12 sin posición y 24 con otro número de errores
+(lote 4). `selfhost_types.sh` entra en las comprobaciones ligeras: ejecuta la etapa `types` sin verificar propiedad y
+ahí falló el lote 2.
+
 ## 4. Riesgos
 
 - **Blanco móvil**: cada función nueva del compilador Rust abre brecha (la ronda 26 encontró dos recién
