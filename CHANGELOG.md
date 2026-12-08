@@ -4,7 +4,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
-- `selfhost/lower.yx` (experimental) lowers programs over `Int` and `Bool` from the self-hosted front end to the
+- `selfhost/lower.yx` (experimental) lowers programs over `Int`, `Bool`, `Text` and structs of them from the self-hosted front end to the
   backend IR, identical to `yerux ir --full --no-opt` (`tests/lower_ir.sh`).
 - `selfhost/x64.yx` (experimental) generates faster code: values that die in an instruction hand their register to
   its result, loads and addresses work on registers directly, and loops start on 16-byte boundaries.

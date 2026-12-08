@@ -1,0 +1,36 @@
+struct Point { x: Int, y: Int }
+struct Box2 { lo: Point, hi: Point, on: Bool }
+
+fn make(a: Int) -> Point {
+  return Point { y: a * 2, x: a }
+}
+
+fn len(p: Point) -> Int { return p.x + p.y }
+
+fn bump(p: mut Point) {
+  p.x = p.x + 1
+}
+
+fn grow(b: mut Box2, p: Point) {
+  b.hi = p
+  bump(b.lo)
+}
+
+fn main() {
+  var p = make(3)
+  let q = p
+  bump(p)
+  p.y = 9
+  var b = Box2 { lo: p, hi: make(4), on: true }
+  grow(b, q)
+  b.hi.x = b.lo.y
+  let r = b.hi
+  print(len(p))
+  print(len(q))
+  print(len(b.lo))
+  print(r.x + b.hi.y)
+  print(b.on)
+  print(len(make(1)))
+  p = make(7)
+  print(p.x)
+}

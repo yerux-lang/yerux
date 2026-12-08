@@ -142,12 +142,13 @@ Estado:
   completa (630 programas, `-j 2`, unos 7 minutos): C 630, nativo Rust 630, `native.yx` 65 (565 SKIP) y `yx` 630,
   sin ningún FAIL.
 - **B1 empezado:** `selfhost/ir.yx` tiene el modelo del IR, su volcado y un lector (`tests/ir_roundtrip.sh`), y
-  `selfhost/lower.yx` baja el árbol enlazado y comprobado del front a ese IR. Primer subconjunto: funciones sobre
-  `Int` y `Bool`, variables, `if` (también como valor), `while`, `for` sobre rangos sin `step`, `break`, `continue`,
-  `return`, aritmética, comparaciones, `&&`, `||`, llamadas y `print` de escalares y literales.
-  `tests/lower_ir.sh` exige el mismo volcado, byte a byte, que `yerux ir --full --no-opt` sin sus líneas `ranges:`.
-  Medido en 74 programas de `tests/` sin tipos compuestos: 46 idénticos, 0 distintos, 28 fuera del subconjunto
-  (parámetros que no son `Int` o `Bool`, genéricos, métodos, alias, `comptime`, floats, conversiones).
+  `selfhost/lower.yx` baja el árbol enlazado y comprobado del front a ese IR. Cubre funciones sobre `Int`, `Bool`,
+  `Text` y structs compuestos de ellos (por valor, `view`, `mut` y como resultado), variables, campos, literales de
+  struct, `if` (también como valor), `while`, `for` sobre rangos sin `step`, `break`, `continue`, `return`,
+  operadores, llamadas y `print`. `tests/lower_ir.sh` exige el mismo volcado, byte a byte, que
+  `yerux ir --full --no-opt` sin sus líneas `ranges:`. Medido en 97 programas de `tests/` sin colecciones, enums ni
+  `import`: 51 idénticos, 0 distintos y 46 fuera del subconjunto (métodos, alias, genéricos, otros anchos numéricos,
+  `step`, `unsafe`, `comptime`, floats).
 - **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
   clase de cada argumento), `link`, `main`, ubicaciones, rangos declarados y la marca de biblioteca;
   `selfhost/ir.yx` lo lee entero. No incluye la información de depuración (B9).
