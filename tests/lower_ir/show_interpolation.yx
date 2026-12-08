@@ -1,0 +1,26 @@
+// interpolating a type with its own `show`
+struct Name { text: String }
+struct Point { x: Int, y: Int }
+enum Colour { Red, Green }
+
+impl Show for Name {
+    fn show(view self) -> String { return String.from(self.text) }
+}
+impl Show for Point {
+    fn show(view self) -> String { return "({self.x}, {self.y})" }
+}
+impl Show for Colour {
+    fn show(view self) -> String {
+        match self {
+            Red => { return String.from("red") }
+            Green => { return String.from("green") }
+        }
+    }
+}
+
+fn main() {
+    let n = Name { text: String.from("a") }
+    let p = Point { x: 1, y: 2 }
+    let c = Colour.Green
+    print("{n} {p} {c} {p.x} {n}")
+}

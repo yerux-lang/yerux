@@ -4,6 +4,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `selfhost/lower.yx` lowers `assert`, scalar `assert_eq`, the library's `Float` functions, interpolation of types with
+  their own `show` and, in programs with workers, the guard on operands already evaluated.
+- `selfhost/lower.yx` lowers `scope` and `spawn move`: panic cleanup records, `JoinHandle`, `join` and the thread
+  operations give the same IR as Rust. Channels and locks are not covered yet.
 - `selfhost/lower.yx` lowers `to_bits` and itself: the linked `lower.yx` yields the same IR as Rust.
 - `selfhost/lower.yx` lowers `if` and `match` whose value is a `String`, a list or a struct; the linked
   `yerux-self.yx` now yields the same IR as Rust.
