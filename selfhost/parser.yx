@@ -465,9 +465,8 @@ fn after_name(p: mut Parser, name: view String) -> String {
   }
   p.i = start
   if sym(p, "(") {
-    // the position of the called name, taken before the arguments move the cursor
-    let mark = span_pos(p, start - 1)
     let values = args(p)
+    let mark = span_pos(p, start - 1)
     if name == hex("panic") || name == hex("assert") || name == hex("assert_eq") || name == hex("assert_ne") {
       return "Call({name},{values}{pos_of(p, start - 1)})"
     }
@@ -1112,6 +1111,7 @@ fn match_stmt(p: mut Parser) -> String {
 }
 
 fn match_arms(p: mut Parser, tag: Text, as_value: Bool) -> String {
+  let keyword = p.i - 1
   let mutable = eat_kw(p, "mut")
   var value = parse_expr(p)
   if mutable { value = node2("Un", String.from("6d7574"), value) }
@@ -1140,7 +1140,7 @@ fn match_arms(p: mut Parser, tag: Text, as_value: Bool) -> String {
   }
   expect(p, "}}")
   finish(arms)
-  return node2(tag, value, arms)
+  return positioned(p, node2(tag, value, arms), keyword)
 }
 
 fn statement(p: mut Parser) -> String {

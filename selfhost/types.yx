@@ -112,6 +112,15 @@ fn point(types: mut Types, tree: view List<ast.AstNode>, node: Int) {
   if here != "" { types.site_span = move here }
 }
 
+// the name of the last call written inside `node` (the Rust compiler underlines it, not the whole call)
+fn point_last_call(types: mut Types, tree: view List<ast.AstNode>, node: Int) {
+  var call = -1
+  for at in node..tree.at(node).end { if tree.at(at).tag == "Call" { call = at } }
+  if call < 0 { return }
+  let parts = span_of(tree, call).split(":")
+  if parts.len() == 3 { types.site_span = "{parts.at(0)}:{parts.at(1)}:{ast.name_at(tree, call, 0).len()}" }
+}
+
 fn issue(types: mut Types, message: view String) {
   types.messages.push("error: {message}")
   // where it happened: the last expression with a position that the checker finished (codegen draws it)
@@ -1250,6 +1259,7 @@ fn struct_literal(types: mut Types, tree: view List<ast.AstNode>, index: Int, hi
   }
   if missing.len() > 0 {
     let names = missing.join(", ")
+    point(types, tree, index)
     issue(types, "missing field(s) in {n}: {names}")
   }
   return type_terms.apply(n, sub.values)
@@ -1434,6 +1444,7 @@ fn check_const_indexes(types: mut Types, tree: view List<ast.AstNode>, owner: vi
         constant = true
       }
       if constant && (value < 0 || value >= length) {
+        point(types, tree, at)
         issue(types, "index {value} is out of bounds for the array {type_terms.pretty(owner)}")
         return
       }
@@ -1924,6 +1935,7 @@ fn binary(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view
   let b = numeric_type(rhs)
   let ordered = op == "<" || op == ">" || op == "<=" || op == ">="
   let equal = op == "==" || op == "!="
+  point(types, tree, index)
   if a == "?" || b == "?" {
     if ordered || equal { return boolean }
     return unknown()
@@ -2697,6 +2709,7 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
         let result = String.from(types.return_type)
         var returns = Returns { expected: move result, inferred: unit(), want: false, hint: String.new(), value: String.new(), pending_none: List<Int>.new() }
         if !check_body(types, returns, tree, otherwise) {
+          point_last_call(types, tree, otherwise)
           issue(types, "the `else` block of `as {expected}` must not continue")
           note(types, "when the value does not fit there is no value to give, so the block has to leave: `return`, `break`, `continue` or `panic(..)`")
           note(types, "help: to use a default instead, write `x.clamp(lo, hi)` or `Int<lo..hi>.try_from(x)` and `match` on the Result")
@@ -2772,6 +2785,7 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
       if folded.len() == 0 { return unknown() }
       let value = infer(types, tree, ast.child(tree, index, 0), expected)
       if !array_holds(types, value) {
+          point(types, tree, index)
           issue(types, "an array cannot hold {type_terms.pretty(value)} values")
           array_notes(types, type_terms.pretty(value))
         }
@@ -2789,6 +2803,7 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
       i = tree.at(i).end
     }
     if count > 0 && !array_holds(types, expected) {
+        point(types, tree, index)
         issue(types, "an array cannot hold {type_terms.pretty(expected)} values")
         array_notes(types, type_terms.pretty(expected))
       }
@@ -3364,6 +3379,7 @@ fn check_match(types: mut Types, returns: mut Returns, tree: view List<ast.AstNo
   }
   if missing.len() > 0 {
     let text = missing.join(", ")
+    point(types, tree, index)
     issue(types, "`match` is not exhaustive: missing {text}")
     return false
   }
