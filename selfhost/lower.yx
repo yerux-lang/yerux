@@ -825,7 +825,8 @@ fn first_position(tree: view List<ast.AstNode>, node: Int) -> Int {
 fn placed(tree: view List<ast.AstNode>, node: Int) -> Int {
   var at = node
   while true {
-    if tree.at(at).tag == "Bin" { at = ast.child(tree, at, 1) } else if tree.at(at).tag == "Method" &&
+    // a typed literal such as `1u64` has no position, so its operator's stands for it
+    if tree.at(at).tag == "Bin" && tree.at(ast.child(tree, at, 1)).tag != "NumT" { at = ast.child(tree, at, 1) } else if tree.at(at).tag == "Method" &&
       tree.at(ast.child(tree, at, 0)).tag == "Bin" {
       // `(a + b).m()` starts where `a` does: the self-hosted parser counts the parenthesis (friction 308)
       at = ast.child(tree, at, 0)
@@ -2264,6 +2265,8 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     }
     return length
   }
+  // the bits are the value: nothing to do
+  if count == 0 && name == "to_bits" && is_float(ty) { return expression(l, tree, receiver) }
   if count == 0 {
     let conversion = types.numeric_conversion(name)
     if (is_integer(ty) || is_float(ty)) && (is_integer(conversion) || is_float(conversion)) {

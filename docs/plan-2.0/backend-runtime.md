@@ -279,7 +279,7 @@ Estado:
   | `package_manifest` | IR idéntico (236 funciones) |
   | `package_git`, `package_resolve` | `match move` |
   | `package_tool` | `Option.None` |
-  | `lower` | `Float32.to_bits()` |
+  | `lower` | IR idéntico (989 funciones); `float_bits.yx` |
   | `prelude_spawn` | Instanciación genérica con `ThreadPanic`. Rust ya aporta `Show` para ese tipo y rechaza la implementación duplicada al importar este preámbulo directamente. |
   | `x64`, `x64alloc` | `Array<Int, 11>.at()` |
   | `yerux-self` | IR idéntico (438 funciones); `if` y `match` con valor agregado (`value_aggregate.yx`) |
