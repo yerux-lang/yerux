@@ -1,0 +1,32 @@
+// an array literal lent as a slice, and `for` over a slice
+fn total(a: view [Int]) -> Int {
+  var s = 0
+  for x in a { s = s + x }
+  return s
+}
+
+fn two() -> Int { return 2 }
+
+fn main() {
+  print(total([255, 2]))
+  let a = [1, two()]
+  print(total(a[..]))
+  print(total([two(); 3]))
+  more()
+}
+
+fn list(a: view [Int]) -> List<Int> {
+  var out = List<Int>.new()
+  for x in a { out.push(x) }
+  return out
+}
+
+fn both(n: Int, a: view [Int]) -> Int {
+  return n + total(a)
+}
+
+fn more() {
+  let made = list([two()])
+  print(made.len())
+  print(both(two(), [two(), 7]))
+}

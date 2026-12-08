@@ -34,7 +34,10 @@ fi
 "$Y" build selfhost/lower.yx -o "$tmp/lower" >/dev/null || { echo "lower_ir: cannot build lower.yx" >&2; exit 2; }
 # the library's methods are lowered from their source
 {
-  cat src/prelude.yx src/prelude_string.yx src/prelude_num.yx src/prelude_list.yx
+  cat src/prelude.yx src/prelude_string.yx
+  # the number formatting writes its bignums as bare `List`, which the front end only knows as `List<Int>`
+  sed -E '/^ *\/\//!{s/\bList\b([^<]|$)/List<Int>\1/g}' src/prelude_num.yx
+  cat src/prelude_list.yx
   # Option and Result are already known to the front end and the lowerer.
   sed -n '/^impl/,$p' src/prelude_opt.yx
   # the thread handle and `spawn`; the rest of that prelude is channels and locks

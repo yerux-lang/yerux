@@ -299,8 +299,9 @@ Estado:
   que Rust compila, los 25 dan el mismo IR, incluidos `http_server_loopback` y `http_server_fuzz`: `derive Clone`
   de structs y enums no genéricos (`derive_clone.yx`), arrays de tamaño fijo (`fixed_arrays.yx`) y campos escalares
   de un temporal con memoria (`temporary_field.yx`).
+  Los programas de `tests/` sobre `std.cli`, `std.json` y `json.codec` dan el mismo IR.
   Pendiente: `derive Clone` de genéricos, un campo de un temporal propio dentro de una expresión mayor, interpolar un
-  `Float` o un temporal propio, y `assert_eq` de tipos que no se comparan con una instrucción. No se ha ejecutado el
+  temporal propio, y `assert_eq` de tipos que no se comparan con una instrucción. No se ha ejecutado el
   IR con hilos a través de `x64.yx`.
   `lower` deduce de las líneas de la fuente la posición de `scope`, `for`, `while`, `if`, `match`, `return` y
   `parallel`, que el AST no guarda.
