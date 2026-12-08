@@ -491,7 +491,7 @@ fn fresh(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
   }
   if tree.at(node).tag == "StructLit" { return !guards(l, tree, field_values(tree, node), List<Bool>.new()) }
   if is_variant(l, tree, node) { return !guards(l, tree, variant_values(tree, node), List<Bool>.new()) }
-  if tree.at(node).tag == "Array" { return true }
+  if tree.at(node).tag == "Array" || tree.at(node).tag == "ArrayFill" { return true }
   if tree.at(node).tag == "GenericMember" || tree.at(node).tag == "Closure" { return true }
   if is_function_item(l, tree, node) { return true }
   if tree.at(node).tag == "Text" { return expression_type(l, node) == "String" }
@@ -671,7 +671,7 @@ fn is_element(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
   if tree.at(node).tag != "Method" || ast.name_at(tree, node, 1) != "at" { return false }
   let receiver = ast.child(tree, node, 0)
   let ty = receiver_type(l, receiver)
-  return is_list(ty) || is_slice(ty)
+  return is_list(ty) || is_slice(ty) || is_array(ty)
 }
 
 // Where a variable, a field, an element or a temporary struct is. The indexes are all evaluated first and the
@@ -742,7 +742,14 @@ fn own_place(l: mut Lower, tree: view List<ast.AstNode>, node: Int, indexes: vie
     next = next + 1
     let ty = receiver_type(l, receiver)
     let held = element(ty)
-    let at = element_address(l, list, index, held)
+    var at = -1
+    if is_array(ty) {
+      let length = constant(l, array_length(ty))
+      emit(l, instruction(ir.Kind.Check, -1, index, length, 0))
+      at = element_at(l, list, index, element_bytes(l, held))
+    } else {
+      at = element_address(l, list, index, held)
+    }
     l.site = saved
     return Place { base: at, offset: 0 }
   }
@@ -755,7 +762,7 @@ fn own_place(l: mut Lower, tree: view List<ast.AstNode>, node: Int, indexes: vie
 fn slice_place(l: mut Lower, tree: view List<ast.AstNode>, node: Int, indexes: view List<Int>, next: mut Int) -> Place {
   let receiver = ast.child(tree, node, 0)
   let ty = receiver_type(l, receiver)
-  if !is_list(ty) && !is_slice(ty) { unsupported("a slice of {ty}") }
+  if !is_list(ty) && !is_slice(ty) && !is_array(ty) { unsupported("a slice of {ty}") }
   var start = -1
   var end = -1
   if tree.at(ast.child(tree, node, 1)).tag != "_" {
@@ -768,8 +775,14 @@ fn slice_place(l: mut Lower, tree: view List<ast.AstNode>, node: Int, indexes: v
   }
   let parent = place_at(l, tree, receiver, indexes, next)
   let whole = offset_by(l, parent.base, parent.offset)
-  let ptr = load_header(l, whole, 0)
-  let len = load_header(l, whole, 8)
+  var ptr = whole
+  var len = -1
+  if is_array(ty) {
+    len = constant(l, array_length(ty))
+  } else {
+    ptr = load_header(l, whole, 0)
+    len = load_header(l, whole, 8)
+  }
   let bounded = start >= 0 || end >= 0
   if start < 0 { start = constant(l, 0) }
   if end < 0 { end = len }
@@ -875,6 +888,11 @@ fn column_of(l: view Lower, line: Int, column: Int, word: view String) -> Int {
   }
   unsupported("`{word}` is not on the line of its operand")
   return 0
+}
+
+// the position the tree gives a statement, in imported modules too; without one, the source is searched
+fn statement_position(l: mut Lower, tree: view List<ast.AstNode>, node: Int, word: view String) {
+  if position_node(tree, node) >= 0 { position(l, tree, node) } else { keyword_position(l, tree, node, word) }
 }
 
 // A destructor of the library called as a statement leaves a block is placed at the statement, which the tree gives
@@ -1140,6 +1158,10 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     if l.boxed.at(l.bound.identities.at(node)) && is_scalar(ty) { return load(l, v, 0) }
     return v
   }
+  if kind == "Field" && temporary_owner(l, tree, node) {
+    // the temporary lives as long as the expression around it, which is only known for a whole initializer
+    unsupported("a field of a temporary that owns memory inside an expression")
+  }
   if kind == "Field" || box_place(l, tree, node) {
     let ty = type_of(l, node)
     let at = place(l, tree, node)
@@ -1148,6 +1170,7 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   if kind == "StructLit" { return literal(l, tree, node) }
   if kind == "Array" { return array_literal(l, tree, node) }
+  if kind == "ArrayFill" { return array_fill(l, tree, node) }
   if kind == "Closure" { return closure_value(l, tree, node) }
   if is_element(l, tree, node) {
     let ty = type_of(l, node)
@@ -1198,6 +1221,63 @@ fn array_literal(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     at = tree.at(at).end
   }
   return home
+}
+
+// `[value; n]`: the value once, then a loop that stores it in every element
+fn array_fill(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  let ty = type_of(l, node)
+  let held = element(ty)
+  let value = expression(l, tree, ast.child(tree, node, 0))
+  let home = new_slot(l, words(l, ty))
+  let i = constant(l, 0)
+  let head = block(l)
+  let inside = block(l)
+  let done = block(l)
+  jump(l, head)
+  l.current = head
+  let length = constant(l, array_length(ty))
+  let more = binary(l, "Lt", i, length)
+  terminate(l, ir.Term.Branch(more, inside, done))
+  l.current = inside
+  let address = element_at(l, home, i, element_bytes(l, held))
+  if held == "Bool" {
+    emit(l, instruction(ir.Kind.Store8, -1, address, value, 0))
+  } else if is_scalar(held) {
+    store(l, address, 0, value)
+  } else {
+    copy_words(l, address, value, words(l, held))
+  }
+  let next = with_constant(l, "AddU", i, 1)
+  copy(l, i, next)
+  jump(l, head)
+  l.current = done
+  return home
+}
+
+// `make().field`, where what `make` returns owns memory
+fn temporary_owner(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
+  if tree.at(node).tag != "Field" || is_variant(l, tree, node) { return false }
+  let base = ast.child(tree, node, 0)
+  let tag = String.from(tree.at(base).tag)
+  if tag != "Call" && tag != "Method" && tag != "StructLit" { return false }
+  if is_element(l, tree, base) || box_place(l, tree, base) || is_variant(l, tree, base) { return false }
+  let ty = receiver_type(l, base)
+  return owns(l, ty)
+}
+
+// the field is read and the temporary it came from is released at once
+fn temporary_field(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  let base = ast.child(tree, node, 0)
+  let held = receiver_type(l, base)
+  let ty = type_of(l, node)
+  if !is_scalar(ty) { unsupported("a field {ty} of a temporary that owns memory") }
+  let mark = l.owned.len()
+  let home = keep_value(l, tree, base)
+  let flag = track(l, -1, home, held)
+  let field = member(l, held, ast.name_at(tree, node, 1))
+  let result = load(l, home, field.offset)
+  leave(l, mark)
+  return result
 }
 
 fn float_literal(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
@@ -2683,6 +2763,15 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     let address = offset_by(l, at.base, at.offset)
     return constant(l, array_length(ty))
   }
+  if is_array(ty) && name == "set" && count == 2 {
+    let arguments = ast.child(tree, node, 2)
+    let first = arguments + 1
+    let index = expression(l, tree, first)
+    let value = argument_value(l, tree, tree.at(first).end)
+    let at = held_place(l, tree, receiver)
+    let address = offset_by(l, at.base, at.offset)
+    return set_array(l, address, index, value, ty)
+  }
   if is_slice(ty) && name == "len" && count == 0 {
     let at = held_place(l, tree, receiver)
     return load_header(l, at.base, at.offset + 8)
@@ -4025,11 +4114,11 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   lend_functions(l, tree, node)
   // what a block releases as it ends is placed at the statement the block belongs to
   let around = l.site
-  if kind == "Scope" { keyword_position(l, tree, node, "scope") }
-  if kind == "For" { keyword_position(l, tree, node, "for") }
-  if kind == "While" { keyword_position(l, tree, node, "while") }
-  if kind == "If" { keyword_position(l, tree, node, "if") }
-  if kind == "Match" { keyword_position(l, tree, node, "match") }
+  if kind == "Scope" { statement_position(l, tree, node, "scope") }
+  if kind == "For" { statement_position(l, tree, node, "for") }
+  if kind == "While" { statement_position(l, tree, node, "while") }
+  if kind == "If" { statement_position(l, tree, node, "if") }
+  if kind == "Match" { statement_position(l, tree, node, "match") }
   // `parallel for` arrives as a call of the prelude without a position
   if kind == "Expr" {
     let inner = ast.child(tree, node, 0)
@@ -4041,6 +4130,11 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     if children(tree, node) != 3 { unsupported("this `let`") }
     let init = plain(tree, ast.child(tree, node, 2))
     let ty = type_of(l, init)
+    if temporary_owner(l, tree, init) {
+      let value = temporary_field(l, tree, init)
+      declare(l, binding(l, tree, node), value)
+      return
+    }
     // `let x = list.at(i)` of an element that owns memory names it where it is
     if is_element(l, tree, init) && owns(l, ty) {
       if tree.at(ast.child(tree, node, 1)).tag == "true" { unsupported("a `var` of an owned element") }
@@ -4068,19 +4162,25 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     if owns(l, expression_type(l, init)) && can_propagate(tree, target) {
       unsupported("an owned assignment before `?` in its target")
     }
+    // `x[i] = v` is `x.set(i, v)`
     if is_element(l, tree, target) {
       let receiver = ast.child(tree, target, 0)
       let sequence = receiver_type(l, receiver)
-      if is_slice(sequence) {
-        let index = expression(l, tree, ast.child(tree, ast.child(tree, target, 2), 0))
-        let value = argument_value(l, tree, init)
-        let at = held_place(l, tree, receiver)
-        let whole = offset_by(l, at.base, at.offset)
-        let held = element(sequence)
-        position(l, tree, target)
-        let unused = set_element(l, whole, index, value, held)
-        return
+      let held = element(sequence)
+      if is_list(sequence) && owns(l, held) && (can_propagate(tree, receiver) || (l.recover && !l.in_library)) {
+        unsupported("an owned element assigned with workers or before `?` in its list")
       }
+      let index = expression(l, tree, ast.child(tree, ast.child(tree, target, 2), 0))
+      let value = argument_value(l, tree, init)
+      let at = held_place(l, tree, receiver)
+      let whole = offset_by(l, at.base, at.offset)
+      position(l, tree, target)
+      if is_array(sequence) {
+        let unused = set_array(l, whole, index, value, sequence)
+      } else {
+        let unused = set_element(l, whole, index, value, held)
+      }
+      return
     }
     let ty = type_of(l, init)
     let v = expression(l, tree, init)
@@ -4169,7 +4269,7 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     l.current = block(l)
   } else if kind == "Return" {
     let outer_site = l.site
-    keyword_position(l, tree, node, "return")
+    statement_position(l, tree, node, "return")
     let own_site = l.site
     l.site = outer_site
     if children(tree, node) > 0 && tree.at(ast.child(tree, node, 0)).tag != "_" {
@@ -4211,6 +4311,24 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     unsupported("the statement {kind}")
   }
   l.site = around
+}
+
+// the same on an array `[T; n]`, whose length is known
+fn set_array(l: mut Lower, array: Int, index: Int, value: Int, ty: view String) -> Int {
+  let held = element(ty)
+  let length = constant(l, array_length(ty))
+  emit(l, instruction(ir.Kind.Check, -1, index, length, 0))
+  let address = element_at(l, array, index, element_bytes(l, held))
+  if owns(l, held) { drop_value(l, held, address, 0) }
+  if held == "Bool" {
+    emit(l, instruction(ir.Kind.Store8, -1, address, value, 0))
+  } else if is_scalar(held) {
+    store(l, address, 0, value)
+  } else {
+    let count = words(l, held)
+    copy_words(l, address, value, count)
+  }
+  return register(l)
 }
 
 fn set_element(l: mut Lower, list: Int, index: Int, value: Int, ty: view String) -> Int {
@@ -6445,6 +6563,13 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
   // The destructor of a generic type is called by no expression: the checker queues it as soon as a body names a new
   // instance, on top of what that body asked for.
   for k in 0..declarations.len() { signature_destructors(l, tree, declarations.at(k), pending, seen) }
+  // the checker reads the generic functions before any other body, so the instances they name come first
+  for k in 0..l.templates.len() {
+    let template = l.templates.at(k)
+    if from_library(l, template.node) || (template.generics.len() == 0 && template.method_params.len() == 0) { continue }
+    signature_destructors(l, tree, template.node, pending, seen)
+    destructors_of(l, tree, template.node, pending, seen)
+  }
   for k in 0..declarations.len() { destructors_of(l, tree, declarations.at(k), pending, seen) }
   while pending.len() > 0 {
     let found = pending.pop()
