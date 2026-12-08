@@ -843,8 +843,8 @@ instructions came from, while a source table in import discovery order is needed
 numbering and entries with no emitted positions.
 
 Fixed: `linked_node` carries the `Pos` into the rewritten node, and the repro gives the same IR as `yerux ir`
-(`tests/lower_ir/qualified_call.yx`). Not covered by this fix: the linked artifact still has no ordered source table,
-which entries with no emitted positions would need to be numbered like the Rust compiler does.
+(`tests/lower_ir/qualified_call.yx`). The ordered table of source files landed separately in
+[friction 309](#309-fixed-the-linked-tree-had-no-ordered-table-of-source-files).
 
 ### 304. Fixed: the self-host name lists did not match the library
 
@@ -897,12 +897,10 @@ the self-hosted parser one column before, at the parenthesis. Only a checked ope
 
 ### 309. Fixed: the linked tree had no ordered table of source files
 
-`yerux ir` numbers the files of a program in the order the imports are discovered. The tree `yerux-self build
---emit-ast` writes only tags nodes with their module, so `lower.yx` numbers them as they first appear: the IR of the
-self-hosted lexer is the Rust one function for function and position for position, but its `file` lines are in another
-order and a byte comparison fails. `selfhost/resolve.yx` would have to write the table (it is part of the bootstrap).
+`yerux ir` numbers source files in import discovery order. The linked tree previously tagged individual positions
+with their module. That left `lower.yx` to number files by first use and omit imports without positions.
 
-Fixed on the resolver's side: after the `File([..])` line, the linked tree has a second one, `sources` followed by the
-modules in discovery order separated by tabs (the entry file is left out; each name is the one its positions carry).
-A program of one file has no such line. `tests/selfhost_sources.sh` compares the table with `yerux ir`. `lower.yx`
-still has to register the files from it before it lowers anything.
+The resolver writes the `sources` line after `File([..])`, with tab-separated module names or package source paths.
+`lower.yx` registers these entries before lowering, with the entry source at index 0.
+`tests/selfhost_sources.sh` checks the resolver's table. `tests/lower_ir/source_order.yx` checks nested imports and
+a file with no emitted positions against Rust IR, including the file indices in location records.
