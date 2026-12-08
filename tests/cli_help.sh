@@ -19,8 +19,12 @@ for c in $cmds; do
   [ -s "$T/err" ] && note "FAIL $c --help wrote to stderr"
   grep -q "^## \`$c\`" docs/CLI.md || note "FAIL docs/CLI.md has no section for $c"
 done
-# docs/CLI.md is the generated page
-python3 scripts/gen_cli_doc.py "$T/CLI.md" && cmp -s "$T/CLI.md" docs/CLI.md || note "FAIL docs/CLI.md is not what scripts/gen_cli_doc.py writes (run it and commit)"
+# Regenerate both references from the shared command table.
+cp docs/book/16-tools.md "$T/16-tools.md"
+python3 scripts/gen_cli_doc.py "$T/CLI.md" --book "$T/16-tools.md" &&
+  cmp -s "$T/CLI.md" docs/CLI.md &&
+  cmp -s "$T/16-tools.md" docs/book/16-tools.md ||
+  note "FAIL CLI reference or book table is stale (run python3 scripts/gen_cli_doc.py and commit)"
 
 "$Y" >/dev/null 2>"$T/err"; [ $? = 2 ] || note "FAIL no arguments should exit 2"; grep -q '^usage:' "$T/err" || note "FAIL no usage on stderr"
 "$Y" frobnicate >/dev/null 2>"$T/err"; [ $? = 2 ] || note "FAIL unknown command should exit 2"; grep -q "unknown command 'frobnicate'" "$T/err" || note "FAIL unknown command message"
