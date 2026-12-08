@@ -14,7 +14,7 @@
 // The result is idempotent, and `format_source` refuses to return text whose tokens differ from the input.
 use crate::selfhost::RunDirectory;
 use crate::syntax::{lex, Tok, Token};
-use std::{env, fs, path::Path, process::Command};
+use std::{env, fs, path::{Path, PathBuf}, process::Command};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum K {
@@ -924,7 +924,12 @@ fn run_selfhost_cli(args: &[String]) -> i32 {
 /// Shared by the experimental CLI and LSP modes. Build once, on first use.
 #[derive(Default)]
 pub(crate) struct SelfhostFormatter {
-    workspace: Option<RunDirectory>,
+    session: Option<FormatterSession>,
+}
+
+struct FormatterSession {
+    workspace: RunDirectory,
+    executable: PathBuf,
 }
 
 impl SelfhostFormatter {
@@ -932,13 +937,13 @@ impl SelfhostFormatter {
         let before = source_tokens(src)?;
         match_braces(&tokenize(src)?)?;
 
-        let dir = match &self.workspace {
-            Some(dir) => dir,
-            None => self.workspace.insert(Self::build()?),
+        let session = match &self.session {
+            Some(session) => session,
+            None => self.session.insert(FormatterSession::start()?),
         };
-        let input = dir.0.join("input.yx");
+        let input = session.workspace.0.join("input.yx");
         fs::write(&input, src).map_err(|error| format!("could not stage formatter input: {error}"))?;
-        let out = Command::new(dir.0.join(formatter_executable()))
+        let out = Command::new(&session.executable)
             .arg(&input)
             .output();
         let _ = fs::remove_file(&input);
@@ -955,14 +960,22 @@ impl SelfhostFormatter {
         verify_tokens(before, &formatted)?;
         Ok(formatted)
     }
+}
 
-    fn build() -> Result<RunDirectory, String> {
-        let dir = RunDirectory::create("selfhost-fmt")?;
+impl FormatterSession {
+    fn start() -> Result<Self, String> {
+        let workspace = RunDirectory::create("selfhost-fmt")?;
         let compiler = env::current_exe().map_err(|error| format!("could not locate yerux: {error}"))?;
+        let suffix = env::consts::EXE_SUFFIX;
+        let installed = compiler.with_file_name(format!("yerux-fmt-{}{suffix}", crate::VERSION.trim()));
+        if installed.is_file() {
+            return Ok(Self { workspace, executable: installed });
+        }
+        let executable = workspace.0.join(format!("fmt{suffix}"));
         let out = Command::new(compiler)
             .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")))
             .args(["build", "selfhost/fmt.yx", "-o"])
-            .arg(dir.0.join(formatter_executable()))
+            .arg(&executable)
             .output()
             .map_err(|error| format!("could not build selfhost formatter: {error}"))?;
         if !out.status.success() {
@@ -971,14 +984,6 @@ impl SelfhostFormatter {
                 String::from_utf8_lossy(&out.stderr)
             ));
         }
-        Ok(dir)
-    }
-}
-
-fn formatter_executable() -> &'static str {
-    if cfg!(windows) {
-        "fmt.exe"
-    } else {
-        "fmt"
+        Ok(Self { workspace, executable })
     }
 }

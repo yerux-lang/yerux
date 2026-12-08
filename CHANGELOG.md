@@ -6,11 +6,20 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 - Self-host errors show the notes and help lines of the Rust compiler and underline the whole expression.
 - Self-host: a panic inside an imported module (`std` included) names its file and line like the Rust compiler.
+- The experimental Yerux package tool reads simple dependency-free manifests and renders or validates format-1 locks.
+
+- The selfhost test runner validates project locks with `--locked` in packages without dependencies.
+
+- The selfhost test runner supports `--native` with the experimental x86-64 AST backend.
+
+- On Linux, `yerux --selfhost test` discovers, filters and runs unit tests with the selfhost C backend.
+
+- Linux release archives and installers ship the native Yerux formatter for `fmt --selfhost` and `lsp --selfhost`.
 - Experimental `yerux lsp --selfhost` shares the formatter with `yerux fmt --selfhost` and refuses edits that change program tokens.
 - `yerux ir --full` prints the whole IR program (literals, vtables, externs, source locations, ranges), and
   `selfhost/ir.yx` reads it back.
-- Plan 2.0: `selfhost/x64.yx`, a first x86-64/ELF emitter written in Yerux, runs integer, float, collection and trait
-  programs from that dump (column `yx` of `tests/native_matrix.sh`).
+- Plan 2.0: `selfhost/x64.yx`, a first x86-64/ELF emitter written in Yerux, runs integer, float, collection, trait,
+  thread and `extern` programs from that dump, with a heap that reuses blocks (`--debug-alloc` counts them) (column `yx` of `tests/native_matrix.sh`).
 - Plan 2.0: `tests/native_matrix.sh` compares the C, native and self-hosted native backends (B0), and
   `selfhost/ir.yx` models the native IR and reproduces the output of `yerux ir` (`tests/ir_roundtrip.sh`, first part
   of B1). The self-hosted `fmt` can corrupt strings inside interpolations (friction 295).

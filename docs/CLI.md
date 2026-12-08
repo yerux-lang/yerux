@@ -94,6 +94,7 @@ yerux test [FILE.yx|DIR ...] [--native] [--no-opt] [--filter TEXT] [--locked]
 ```
 
 Exit 0 when every test passes. --filter keeps the tests whose name contains TEXT.
+On Linux, yerux --selfhost test selects the experimental runner from an installed selfhost driver. Its --native uses the optional x86-64 selfhost backend. Its --locked verifies yerux.lock and runs project tests for packages without dependencies.
 
 
 ## `fmt`
@@ -127,7 +128,7 @@ yerux lsp [--stdio] [--selfhost]
 ```
 
 Diagnostics, hover, definition, references, rename, completion, signature help, document symbols, formatting and semantic tokens (docs/LSP.md).
---selfhost selects the experimental Yerux formatter from the source checkout.
+--selfhost selects the experimental Yerux formatter. Linux releases include it.
 
 
 ## `bench`

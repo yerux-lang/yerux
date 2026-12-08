@@ -4,9 +4,10 @@
 part of the compiler binary and reuses the Rust front end; there is no new dependency (`src/json.rs` is a small
 JSON reader/writer, `src/lsp.rs` the server). The VS Code client is in [`editors/vscode`](../editors/vscode/README.md).
 
-From a compiler source checkout, `yerux lsp --selfhost` selects the experimental
-formatter used by `yerux fmt --selfhost --stdout FILE`. The server builds the
-formatter on the first formatting request and reuses it for later requests.
+`yerux lsp --selfhost` selects the experimental formatter used by
+`yerux fmt --selfhost --stdout FILE`. A Linux release includes the native
+formatter beside the compiler. From a source checkout without the companion,
+the server builds it on the first formatting request and reuses it later.
 It formats the current editor buffer, including unsaved edits, and rejects
 output that changes the program's tokens. The other LSP requests still use
 the Rust front end.

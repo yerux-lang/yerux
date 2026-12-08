@@ -27,12 +27,34 @@ pasada usando `cmp`. Las pruebas de esta tabla son parciales.
 `yerux fmt --selfhost --stdout FILE` y `yerux lsp --selfhost` comparten el
 formateador Yerux en modo experimental. El LSP lo compila la primera vez que
 lo necesita y le entrega el buffer sin guardar. Ambos rechazan resultados que
-cambien los tokens del programa. Siguen pendientes la distribución del
-formateador, el cambio de valor por defecto y los modos de escritura y
+cambien los tokens del programa. Los tarballs Linux ya incluyen un binario
+nativo del formateador; el instalador descarga o copia la versión que coincide
+con el driver. Siguen pendientes el cambio de valor por defecto y los modos de escritura y
 `--check` del CLI selfhost. La prueba
 `cargo test -j1 --test lsp -- --test-threads=2` pasó 28/28, incluida la
 comparación del buffer sin guardar con la salida del CLI y el rechazo de
 una interpolación alterada. [Uso en el editor](../LSP.md).
+
+## Avance del runner de tests
+
+`yerux --selfhost test` ejecuta bloques de prueba en procesos aislados con el
+backend C, desde archivos o directorios y con filtro por nombre. El arnés
+puntual compara la salida con Rust para tres casos válidos y comprueba que
+el runner sigue tras errores de compilación y ejecución. `--native` conecta
+el backend AST experimental x86-64, con cobertura limitada. `--locked`
+verifica proyectos sin dependencias con la semilla Rust y ejecuta sus tests.
+Falta integrar el grafo de dependencias.
+[Uso y prueba puntual](../SELFHOST.md#run-unit-tests-with-selfhost).
+
+## Avance de paquetes
+
+`selfhost/package_tool.yx` lee manifiestos simples sin dependencias y
+genera o valida el lock v1. Una prueba puntual compara bytes con el lock
+de la semilla y ejecuta `test --locked` con el compañero como verificador.
+El módulo SemVer valida versiones concretas y compara precedencia.
+Quedan por portar los requisitos de versión, las fuentes por ruta y Git,
+el grafo y su integración con el cargador.
+[Herramienta y alcance](../SELFHOST.md#experimental-package-metadata-tool).
 
 ## Brechas y contratos que hay que conservar
 

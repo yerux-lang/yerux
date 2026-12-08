@@ -27,7 +27,11 @@ from the checkout to check both workflows. Run `bash tests/dist.sh` to exercise
 the offline and download installers, the version commands, and checksum rejection.
 
 Each archive includes the compiler, its embedded standard library,
-documentation, and an offline installer. The default invocation of
+documentation, and an offline installer. Linux archives also ship
+`bin/yerux-fmt-VERSION`, built by the target's native backend and checked against
+the formatter golden. A local QEMU AArch64 run of the formatter matched the
+golden byte for byte and produced identical output on a second pass. The
+default invocation of
 `scripts/release.sh` packages a host build. The tagged Linux builds use
 Rust's musl targets and LLD. Compilation through the C backend requires a C
 toolchain on the machine running Yerux. On AArch64 Linux, use `--native`
@@ -55,7 +59,7 @@ bash tests/dist.sh
 `YERUX_RELEASE_BIN` skips Cargo and still checks the version and, for an
 explicit Linux target, runs the native smoke test. The tagged workflow builds
 its own binaries. `tests/dist.sh` uses the existing host release binary and
-checks byte identity, checksums and installation.
+checks byte identity, checksums and installation, including the Linux formatter.
 
 ## Publish a release
 
@@ -90,7 +94,9 @@ The second command selects the candidate explicitly once GitHub publishes it.
 
 The installer needs `curl`, `tar`, and `sha256sum` for downloads. It
 selects the Linux archive for the current CPU, verifies its SHA-256, and
-installs `yerux` in `~/.local/bin`. Use `sh -s -- --prefix DIR` to install
+installs `yerux` and its matching formatter in `~/.local/bin`. Archives from
+older releases install without the formatter. A versioned filename lets an
+older driver in the same prefix use its own companion. Use `sh -s -- --prefix DIR` to install
 into `DIR/bin`. For offline installation, verify the downloaded archive
 with its `.sha256` file, extract it, and run the included `./install.sh`.
 To test against a mirror or local fixtures, set `YERUX_RELEASE_BASE_URL` to

@@ -2,7 +2,7 @@
 # --version, `yerux doctor`, the release tarball and install.sh (into a throwaway HOME).
 set -uo pipefail
 cd "$(dirname "$0")/.."
-Y="$PWD/target/release/yerux"
+Y="$(realpath "${YERUX:-target/release/yerux}")"
 fails=0
 fail() { echo "FAIL: $*"; fails=$((fails+1)); }
 want="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
@@ -76,6 +76,31 @@ if [ -n "$tgz" ]; then
   YERUX_URL="file://$pinned/$asset" sh -s -- --prefix "$tmp/direct" < install.sh >/dev/null || fail "install direct URL"
   [ "$("$tmp/direct/bin/yerux" --version)" = "yerux $want" ] || fail "direct URL binary version"
 
+  if [ "$(uname -s)" = Linux ]; then
+    formatter="yerux-fmt-$want"
+    for bindir in "$tmp/home/.local/bin" "$tmp/pfx/bin" "$tmp/pinned/bin" "$tmp/direct/bin" "$(dirname "$installed")"; do
+      [ -x "$bindir/$formatter" ] || fail "formatter missing from $bindir"
+    done
+    # A compiler that would fail any source build proves the packaged companion is used.
+    cat >"$tmp/no-compile" <<'EOF'
+#!/bin/sh
+[ "$1" = --version ]
+EOF
+    chmod +x "$tmp/no-compile"
+    fixture="$PWD/tests/fmt/ugly.yx"
+    (cd "$tmp" && YERUX_CC="$tmp/no-compile" "$installed" fmt --selfhost --stdout "$fixture") >"$tmp/format.out" ||
+      fail "installed selfhost formatter"
+    cmp -s "$tmp/format.out" tests/fmt/ugly.expected || fail "installed formatter output differs"
+
+    # Downloads from older releases lack a companion and must still install.
+    mkdir "$tmp/legacy"
+    (cd "$tmp" && tar -czf "$tmp/legacy/$asset" "${asset%.tar.gz}/bin/yerux") || fail "legacy archive creation"
+    (cd "$tmp/legacy" && sha256sum "$asset" >"$asset.sha256") || fail "legacy archive checksum"
+    YERUX_URL="file://$tmp/legacy/$asset" sh -s -- --prefix "$tmp/legacy-prefix" < install.sh >/dev/null ||
+      fail "install legacy archive"
+    [ "$("$tmp/legacy-prefix/bin/yerux" --version)" = "yerux $want" ] || fail "legacy installed binary version"
+  fi
+
   for invalid in 0.9.0-rc0 0.9.0-rc01 0.9.0-beta1; do
     if YERUX_RELEASE_BASE_URL="file://$mirror" YERUX_VERSION="$invalid" \
         sh -s -- --prefix "$tmp/invalid" < install.sh >"$tmp/invalid.log" 2>&1; then
@@ -98,6 +123,10 @@ if [ -n "$tgz" ]; then
   fi
   grep -q 'checksum mismatch' "$tmp/tampered.log" || fail "no checksum mismatch diagnostic"
   cmp -s "$installed" "$tmp/home/.local/bin/yerux" || fail "failed upgrade changed the installed binary"
+  if [ "$(uname -s)" = Linux ]; then
+    cmp -s "$(dirname "$installed")/$formatter" "$tmp/home/.local/bin/$formatter" ||
+      fail "failed upgrade changed the installed formatter"
+  fi
 
 fi
 [ $fails -eq 0 ] && echo "dist: ok" || exit 1

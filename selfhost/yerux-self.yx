@@ -10,6 +10,7 @@ struct Build {
   runtime: String,
   stages: String,
   root: String,
+  project_src: String,
   work: String,
   seen: List<String>,
   keep_c: Bool,
@@ -422,13 +423,21 @@ fn module_path(name: view String) -> String {
   return "{parts}.yx"
 }
 
+fn local_import(build: view Build, file: view String) -> String {
+  let source = path.join(build.root, file)
+  if build.project_src.len() > 0 && !fs.is_file(source) {
+    return path.join(build.project_src, file)
+  }
+  return source
+}
+
 fn cache_import(build: mut Build, name: view String) -> Bool {
   let file = module_path(name)
   if name.starts_with("std.") {
     let source = path.join(build.runtime, file)
     if fs.is_file(source) { return cache_source(build, source, "src/{file}", source) }
   }
-  let source = path.join(build.root, file)
+  let source = local_import(build, file)
   if fs.is_file(source) { return cache_source(build, source, file, source) }
   report("resolving {name}", "source file not found: {source}")
   return false
@@ -511,7 +520,7 @@ fn imported_text(build: view Build, text: view String, depth: Int) -> String {
     let space = name.find(" ")
     if space > 0 { name = String.from(name.slice(0, space)) }
     let file = module_path(name)
-    var location = path.join(build.root, file)
+    var location = local_import(build, file)
     if name.starts_with("std.") { location = path.join(build.runtime, file) }
     if !fs.is_file(location) { continue }
     let module = read_text(location)
@@ -599,23 +608,41 @@ fn emit_c(build: view Build, body: view String, output: view String) -> Bool {
   }
 }
 
+fn cache_entry(build: mut Build, source: view String, entry: view String) -> Bool {
+  let combined = with_prelude(build, source)
+  if combined.len() > 0 { return cache_source(build, combined, entry, source) }
+  return cache_source(build, source, entry, source)
+}
+
 fn compile(build: mut Build, source: view String, output: view String, mode: view String) -> Bool {
   let entry = path.file_name(source)
-  var origin = String.from(source)
-  let combined = with_prelude(build, source)
-  if combined.len() > 0 { origin = String.from(combined) }
-  if !cache_source(build, origin, entry, source) { return false }
+  if !cache_entry(build, source, entry) { return false }
+  return compile_cached(build, source, entry, output, mode)
+}
+
+fn compile_cached(build: view Build, source: view String, entry: view String,
+    output: view String, mode: view String) -> Bool {
   let resolver = path.join(build.stages, "resolve")
   let linked_path = path.join(build.work, "linked.ast")
   var args = List<String>.new()
   args.push(String.from("--link"))
   args.push(String.from(build.work))
-  args.push(move entry)
+  args.push(String.from(entry))
   match invoke(resolver, args, "resolving {source}") {
     None => { return false }
     Some(linked) => {
       if mode == "ast" { return publish(linked_path, output, linked) }
       if !write(linked_path, linked) { return false }
+    }
+  }
+  if mode == "native" {
+    args.clear()
+    args.push(move linked_path)
+    args.push(String.from("-o"))
+    args.push(String.from(output))
+    match invoke(path.join(build.stages, "native"), args, "compiling native code for {source}") {
+      None => { return false }
+      Some(ok) => { return true }
     }
   }
   let generator = path.join(build.stages, "codegen")
@@ -732,8 +759,250 @@ fn package_name(manifest: view String) -> Option<String> {
   }
 }
 
+// Use the parser's item boundaries, so comments, strings and nested bodies cannot
+// be mistaken for tests. Keep each selected body verbatim, including its positions.
+fn test_program(parsed: view ast.AstReader, selected: Int) -> String {
+  let items = ast.child(parsed.nodes, 0, 0)
+  var out = String.from("File([")
+  var at = items + 1
+  var emitted = false
+  while at < parsed.nodes.at(items).end {
+    let decl = ast.child(parsed.nodes, at, 2)
+    let tag = String.from(parsed.nodes.at(decl).tag)
+    if decl == selected {
+      let body = ast.child(parsed.nodes, decl, 1)
+      let text = parsed.source.slice(parsed.nodes.at(body).start, parsed.nodes.at(body).stop)
+      if emitted { out.push_str(",") }
+      out.push_str("Item(false,_,Fn(6d61696e,[],[],_,{text}))")
+      emitted = true
+    } else if tag != "Test" && !(tag == "Fn" && ast.name_at(parsed.nodes, decl, 0) == "main") {
+      if emitted { out.push_str(",") }
+      out.push_str(parsed.source.slice(parsed.nodes.at(at).start, parsed.nodes.at(at).stop))
+      emitted = true
+    }
+    at = parsed.nodes.at(at).end
+  }
+  out.push_str("])")
+  return out
+}
+
+struct TestCounts { passed: Int, failed: Int }
+
+fn run_test_program(exe: view String, name: view String, counts: mut TestCounts) {
+  var args = List<String>.new()
+  args.push(String.from("--kill-after=1s"))
+  args.push(String.from("30s"))
+  args.push(String.from(exe))
+  match process.run("timeout", args) {
+    Err(error) => {
+      counts.failed = counts.failed + 1
+      print("  FAIL  {name}")
+      print("        {error.message}")
+    }
+    Ok(result) => {
+      if result.status.code == 0 {
+        counts.passed = counts.passed + 1
+        print("  ok    {name}")
+      } else {
+        counts.failed = counts.failed + 1
+        print("  FAIL  {name}")
+        if result.status.signal != 0 { print("        signal {result.status.signal}") }
+        else { print("        exit code {result.status.code}") }
+        for line in result.stdout.trim_end().split("\n") {
+          if line.len() > 0 { print("        | {line}") }
+        }
+        for line in result.stderr.trim_end().split("\n") {
+          if line.len() > 0 { print("        ! {line}") }
+        }
+      }
+    }
+  }
+}
+
+fn test_file(build: mut Build, source: view String, filter: view String, mode: view String, counts: mut TestCounts) {
+  let entry = path.file_name(source)
+  if !cache_entry(build, source, entry) { counts.failed = counts.failed + 1; return }
+  let cache = path.join(build.work, entry)
+  let parsed = ast.decode(read_text(cache))
+  let items = ast.child(parsed.nodes, 0, 0)
+  var wanted = List<Int>.new()
+  var at = items + 1
+  while at < parsed.nodes.at(items).end {
+    let decl = ast.child(parsed.nodes, at, 2)
+    if parsed.nodes.at(decl).tag == "Test" {
+      if parsed.nodes.at(ast.child(parsed.nodes, at, 0)).tag == "true" {
+        report(source, "`pub` cannot be used on a test")
+        counts.failed = counts.failed + 1
+        return
+      }
+      if ast.name_at(parsed.nodes, decl, 0).contains(filter) { wanted.push(decl) }
+    }
+    at = parsed.nodes.at(at).end
+  }
+  if wanted.len() == 0 { return }
+  print(source)
+  let exe = path.join(build.work, "test-bin")
+  for decl in wanted {
+    let name = ast.name_at(parsed.nodes, decl, 0)
+    if write(cache, test_program(parsed, decl)) && compile_cached(build, source, entry, exe, mode) {
+      run_test_program(exe, name, counts)
+    } else {
+      counts.failed = counts.failed + 1
+      print("  FAIL  {name}")
+      print("        does not compile")
+    }
+  }
+}
+
+fn test_files(input: view String, files: mut List<String>, project: Bool) -> Bool {
+  if fs.is_file(input) { files.push(String.from(input)); return true }
+  var root = String.from(input)
+  if !root.starts_with("/") && !root.starts_with("./") { root = "./{input}" }
+  var args = List<String>.new()
+  args.push(String.from("-H"))
+  args.push(move root)
+  if project {
+    args.push(String.from("-maxdepth"))
+    args.push(String.from("1"))
+  }
+  for arg in ["-mindepth", "1", "(", "-type", "d", "(", "-name", ".*", "-o", "-name", "target",
+      "-o", "-name", "node_modules", ")", "-prune", ")", "-o", "-type", "f", "-name", "*.yx", "-print0"] {
+    args.push(String.from(arg))
+  }
+  match invoke("find", args, "discovering tests in {input}") {
+    None => { return false }
+    Some(result) => {
+      var found = List<String>.new()
+      var start = 0
+      for i in 0..result.len() {
+        if result.byte(i) == 0 {
+          var file = result.slice(start, i)
+          if file.starts_with("./") { file = file.slice(2, file.len()) }
+          if project || uses_word(read_text(file), "test") { found.push(move file) }
+          start = i + 1
+        }
+      }
+      found.sort()
+      for file in found { files.push(String.from(file)) }
+      return true
+    }
+  }
+}
+
+fn test_usage() {
+  print("usage: yerux-self test [FILE.yx|DIR ...] [--filter TEXT] [--native] [--no-opt] [--locked]")
+}
+
+fn run_tests(cli: view List<String>) -> Int {
+  var files = List<String>.new()
+  var filter = String.new()
+  var optimize = true
+  var mode = String.from("build")
+  var paths = List<String>.new()
+  var locked = false
+  var i = 2
+  while i < cli.len() {
+    let arg = String.from(cli.at(i))
+    if arg == "--help" || arg == "-h" { test_usage(); return 0 }
+    if arg == "--filter" {
+      i = i + 1
+      if i >= cli.len() { test_usage(); return 2 }
+      filter = String.from(cli.at(i))
+    } else if arg == "--native" { mode = String.from("native") }
+    else if arg == "--no-opt" { optimize = false }
+    else if arg == "--locked" { locked = true }
+    else {
+      if arg.starts_with("-") { test_usage(); return 2 }
+      paths.push(move arg)
+    }
+    i = i + 1
+  }
+  var project_src = String.new()
+  if locked {
+    if paths.len() > 0 { test_usage(); return 2 }
+    let tool = env.get_or("YERUX_SELFHOST_PACKAGE_TOOL", "yerux")
+    var lock_args = List<String>.new()
+    lock_args.push(String.from("__selfhost-test-lock"))
+    match invoke(tool, lock_args, "checking yerux.lock") {
+      None => { return 1 }
+      Some(ok) => {}
+    }
+    if !fs.is_dir("tests") { report("tests/", "test directory not found"); return 1 }
+    match env.current_dir() {
+      Err(error) => { report("locating project", error.message); return 1 }
+      Ok(root) => {
+        if !test_files(path.join(root, "tests"), files, true) { return 1 }
+        project_src = path.join(root, "src")
+      }
+    }
+  } else {
+    if paths.len() == 0 { paths.push(String.from(".")) }
+    for input in paths {
+      if !test_files(input, files, false) { test_usage(); return 2 }
+    }
+  }
+  var stages = String.new()
+  match env.current_exe() {
+    Err(error) => { report("locating stage binaries", error.message); return 1 }
+    Ok(exe) => { stages = path.parent(exe) }
+  }
+  let runtime = path.join(stages, "runtime")
+  if !fs.is_file(path.join(runtime, "c_runtime.h")) { report(runtime, "runtime headers not found"); return 1 }
+  var counts = TestCounts { passed: 0, failed: 0 }
+  var args = List<String>.new()
+  if mode == "native" {
+    args.push(String.from("-m"))
+    match invoke("uname", args, "checking host architecture") {
+      None => { return 1 }
+      Some(machine) => {
+        if !machine.trim().eq("x86_64") {
+          report("--native", "the selfhost native backend requires x86-64 Linux")
+          return 2
+        }
+      }
+    }
+    if !fs.is_file(path.join(stages, "native")) {
+      report("--native", "install the experimental native stage next to yerux-self")
+      return 1
+    }
+  }
+  for source in files {
+    args.clear()
+    args.push(String.from("-d"))
+    match invoke("mktemp", args, "creating test directory") {
+      None => { return 1 }
+      Some(created) => {
+        var build = Build {
+          runtime: String.from(runtime), stages: String.from(stages), root: path.parent(source), project_src: String.from(project_src),
+          work: created.slice(0, created.len() - 1), seen: List<String>.new(),
+          keep_c: false, stage: false, debug: false, optimize: optimize,
+        }
+        test_file(build, source, filter, mode, counts)
+        args.clear()
+        args.push(String.from("-rf"))
+        args.push(String.from("--"))
+        args.push(String.from(build.work))
+        match invoke("rm", args, "removing test directory") {
+          None => { return 1 }
+          Some(ok) => {}
+        }
+      }
+    }
+  }
+  if counts.passed + counts.failed == 0 {
+    print("no tests found")
+    return 0
+  }
+  var outcome = String.from("ok")
+  if counts.failed > 0 { outcome = String.from("FAILED") }
+  print("\ntest result: {outcome}. {counts.passed} passed; {counts.failed} failed")
+  if counts.failed > 0 { return 1 }
+  return 0
+}
+
 fn usage() {
   print("usage: yerux-self [build|check|c] [FILE.yx|PROJECT_DIR|yerux.toml] [-o OUTPUT] [--debug|--release] [--no-opt] [--runtime DIRECTORY] [--emit-ast] [--keep-c] | --stage2 [--sources DIR] [-o DIR]")
+  test_usage()
 }
 
 // Rebuild every compiler stage (and this driver) from `sources` with the stages installed next to this
@@ -781,6 +1050,7 @@ fn build_stage2(stages: view String, runtime: view String, sources: view String,
 
 fn main() {
   let cli = env.args()
+  if cli.len() > 1 && cli.at(1) == "test" { env.exit(run_tests(cli)); return }
   var input = String.new()
   var output = String.new()
   var runtime = String.new()
@@ -889,7 +1159,7 @@ fn main() {
     None => { env.exit(1) }
     Some(created) => {
       var build = Build {
-        runtime: move runtime, stages: move stages, root: path.parent(input),
+        runtime: move runtime, stages: move stages, root: path.parent(input), project_src: String.new(),
         work: created.slice(0, created.len() - 1), seen: List<String>.new(),
         keep_c: keep_c, stage: stage, debug: debug, optimize: !(debug || no_opt),
       }
