@@ -55,7 +55,10 @@ struct Signature {
 }
 
 // A declaration has either one body in the IR or one body per concrete call specialization.
-struct Template { node: Int, name: String, owner: String, trait_name: String, generics: List<String> }
+struct Template {
+  node: Int, name: String, owner: String, trait_name: String,
+  generics: List<String>, method_params: List<String>,
+}
 struct Instance { node: Int, name: String, owner: String, sub: type_terms.Substitution }
 
 struct Lower {
@@ -941,6 +944,11 @@ fn method_target(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int 
   let owner = method_owner(l, tree, node)
   let name = method_name(tree, node)
   if owner == "String" && name == "split" { return named_target(l, "String__split") }
+  let k = find_method(l, owner, name, "")
+  if k >= 0 && l.templates.at(k).method_params.len() > 0 {
+    let instance = generic_method_instance(l, tree, node, owner, k)
+    return named_target(l, instance.name)
+  }
   return resolved_method(l, owner, name, "")
 }
 
@@ -3446,27 +3454,50 @@ fn instance_of(l: view Lower, tree: view List<ast.AstNode>, call: Int, index: In
       at = tree.at(at).end
     }
   }
-  let parameters = ast.child(tree, template.node, 2)
-  let arguments = ast.child(tree, call, 1)
+  bind_call_types(l, tree, ast.child(tree, call, 1), call, template.node, sub)
+  let name = instantiation_label(l, template.name, sub)
+  return Instance { node: template.node, name: move name, owner: String.new(), sub: move sub }
+}
+
+fn bind_call_types(l: view Lower, tree: view List<ast.AstNode>, arguments: Int,
+    call: Int, declaration: Int, sub: mut type_terms.Substitution) {
+  let parameters = ast.child(tree, declaration, 2)
   var arg = arguments + 1
   var param = parameters + 1
   while arg < tree.at(arguments).end && param < tree.at(parameters).end {
-    let formal = type_name(tree, ast.child(tree, param, 2))
-    let actual = expression_type(l, arg)
-    type_terms.bind(sub, formal, actual)
+    if tree.at(param).tag == "Param" {
+      let formal = type_name(tree, ast.child(tree, param, 2))
+      type_terms.bind(sub, formal, expression_type(l, arg))
+      arg = tree.at(arg).end
+    }
     param = tree.at(param).end
-    arg = tree.at(arg).end
   }
-  let result = ast.child(tree, template.node, 3)
+  let result = ast.child(tree, declaration, 3)
   if tree.at(result).tag != "_" {
     type_terms.bind(sub, type_name(tree, result), expression_type(l, call))
   }
-  var name = String.from(template.name)
+}
+
+fn instantiation_label(l: view Lower, base: view String, sub: view type_terms.Substitution) -> String {
+  var label = String.from(base)
   for ty in sub.values {
-    name.push_str("__")
-    name.push_str(mangle(l, ty))
+    label.push_str("__")
+    label.push_str(mangle(l, ty))
   }
-  return Instance { node: template.node, name: move name, owner: String.new(), sub: move sub }
+  return move label
+}
+
+fn generic_method_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int,
+    owner: view String, index: Int) -> Instance {
+  let template = l.templates.at(index)
+  var sub = method_sub(template, owner)
+  for parameter in template.method_params {
+    sub.names.push(String.from(parameter))
+    sub.values.push(String.from("?"))
+  }
+  bind_call_types(l, tree, method_arguments(tree, node), node, template.node, sub)
+  let name = instantiation_label(l, "__gm__{type_terms.base(owner)}__{template.name}", sub)
+  return Instance { node: template.node, name: move name, owner: String.from(owner), sub: move sub }
 }
 
 fn format_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
@@ -3510,7 +3541,15 @@ fn discover_method(l: view Lower, tree: view List<ast.AstNode>, node: Int, pendi
   let owner = method_owner(l, tree, node)
   let name = method_name(tree, node)
   if owner == "String" && name == "split" { request_library("String__split", pending, seen) }
-  request_method(l, owner, name, "", pending, seen)
+  let k = find_method(l, owner, name, "")
+  if k >= 0 && l.templates.at(k).method_params.len() > 0 {
+    let instance = generic_method_instance(l, tree, node, owner, k)
+    if seen.contains(instance.name) { return }
+    seen.push(String.from(instance.name))
+    pending.push(move instance)
+  } else {
+    request_method(l, owner, name, "", pending, seen)
+  }
 }
 
 // Discover requests inside a body in checker order: arguments before the call itself. Rust checks and
@@ -3577,7 +3616,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>, source: view String) -> i
       let name = ast.name_at(tree, declaration, 0)
       let generics = generic_names(tree, ast.child(tree, declaration, 1))
       if generics.len() > 0 {
-        l.templates.push(Template { node: declaration, name: move name, owner: String.new(), trait_name: String.new(), generics: move generics })
+        l.templates.push(Template { node: declaration, name: move name, owner: String.new(), trait_name: String.new(), generics: move generics, method_params: List<String>.new() })
       } else {
         declarations.push(declaration)
         names.push(move name)
@@ -3595,8 +3634,8 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>, source: view String) -> i
       var method = methods + 1
       while method < tree.at(methods).end {
         let name = ast.name_at(tree, method, 0)
-        if children(tree, ast.child(tree, method, 1)) != 0 { unsupported("a generic method") }
-        if generics.len() == 0 {
+        let method_params = generic_names(tree, ast.child(tree, method, 1))
+        if generics.len() == 0 && method_params.len() == 0 {
           declarations.push(method)
           owners.push(String.from(owner))
           names.push(String.from(name))
@@ -3605,7 +3644,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>, source: view String) -> i
         var copied = List<String>.new()
         for parameter in generics { copied.push(String.from(parameter)) }
         l.templates.push(Template {
-          node: method, name: move name, owner: String.from(owner), trait_name: String.from(trait_name), generics: move copied,
+          node: method, name: move name, owner: String.from(owner), trait_name: String.from(trait_name), generics: move copied, method_params: move method_params,
         })
         method = tree.at(method).end
       }
