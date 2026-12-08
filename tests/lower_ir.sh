@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# The lowering in Yerux (selfhost/lower.yx, plan 2.0 B1) against the Rust one: for each program, the dump it makes
+# from the self-hosted front end's tree must be `yerux ir --full --no-opt` without the `ranges:` lines, byte for byte.
+#
+#   tests/lower_ir.sh [PROGRAM.yx ...]      default: tests/lower_ir/*.yx, all of which must be covered
+#
+# With programs given, those outside the covered subset count as skipped. Y selects the compiler (default
+# target/release/yerux); SELFHOST_BIN_DIR reuses built selfhost stages.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+export LC_ALL=C
+Y=${Y:-$PWD/target/release/yerux}
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+strict=0
+programs=("$@")
+if [ ${#programs[@]} = 0 ]; then
+  programs=(tests/lower_ir/*.yx)
+  strict=1
+fi
+
+bins=${SELFHOST_BIN_DIR:-}
+if [[ -z $bins ]]; then
+  source selfhost/bootstrap.sh
+  set +e +u
+  bins=$tmp/stages
+  mkdir -p "$bins"
+  for stage in lexer parser resolve yerux-self; do
+    "$Y" build "selfhost/$stage.yx" --native -o "$bins/$stage" >/dev/null || { echo "lower_ir: cannot build $stage" >&2; exit 2; }
+  done
+  prepare_selfhost_runtime "$bins"
+fi
+"$Y" build selfhost/lower.yx -o "$tmp/lower" >/dev/null || { echo "lower_ir: cannot build lower.yx" >&2; exit 2; }
+
+ok=0 failed=0 skipped=0
+for program in "${programs[@]}"; do
+  [[ -f $program ]] || { echo "lower_ir: no such program: $program" >&2; exit 2; }
+  # programs that must not compile have no IR
+  "$Y" ir "$program" --full --no-opt >"$tmp/rust.ir" 2>/dev/null || continue
+  if ! "$bins/yerux-self" build "$program" --emit-ast -o "$tmp/p.ast" >"$tmp/err" 2>&1; then
+    skipped=$((skipped + 1))
+    continue
+  fi
+  timeout 60 "$tmp/lower" "$tmp/p.ast" "$program" >"$tmp/yx.ir" 2>"$tmp/err"
+  code=$?
+  if [[ $code == 3 ]]; then
+    skipped=$((skipped + 1))
+    [[ $strict == 1 || -n ${VERBOSE:-} ]] && echo "SKIP $program: $(head -n1 "$tmp/err")"
+    continue
+  fi
+  grep -v '^  ranges:' "$tmp/rust.ir" >"$tmp/want.ir"
+  if [[ $code == 0 ]] && cmp -s "$tmp/want.ir" "$tmp/yx.ir"; then
+    ok=$((ok + 1))
+  else
+    failed=$((failed + 1))
+    echo "FAIL $program (exit $code): $(head -n1 "$tmp/err")"
+    diff "$tmp/want.ir" "$tmp/yx.ir" | head -n8
+  fi
+done
+echo "lower_ir: $ok identical, $failed different, $skipped not covered"
+[[ $failed == 0 && $ok -gt 0 && ($strict == 0 || $skipped == 0) ]]
