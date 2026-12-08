@@ -329,8 +329,9 @@ fn compare_values(a: mut Asm, first: Int, second: Int) {
 fn arithmetic(a: mut Asm, f: mut Frame, i: view ir.Inst) -> Bool {
   var kind = -1
   if i.name == "Add" || i.name == "AddU" || i.name == "WAdd" { kind = 0 } else if i.name == "Sub" || i.name == "SubU" || i.name == "WSub" { kind = 1 } else if i.name == "Mul" || i.name == "MulU" || i.name == "WMul" { kind = 2 } else { return false }
-  let to = a.home.at(i.d)
-  if to < 0 || to >= x64alloc.SPILLED { return false }
+  // a result without a register is computed in rax
+  var to = a.home.at(i.d)
+  if to < 0 || to >= x64alloc.SPILLED { to = RAX }
   // loading the first operand must not overwrite the second
   if a.home.at(i.b) == to { return false }
   get(a, to, i.a)
@@ -358,6 +359,7 @@ fn arithmetic(a: mut Asm, f: mut Frame, i: view ir.Inst) -> Bool {
     }
   }
   if i.name == "Add" { panic_if(a, f, 0, "integer overflow in addition") } else if i.name == "Sub" { panic_if(a, f, 0, "integer overflow in subtraction") } else if i.name == "Mul" { panic_if(a, f, 0, "integer overflow in multiplication") }
+  put(a, i.d, to)
   return true
 }
 
@@ -1504,6 +1506,18 @@ fn by_constant(a: view Asm, i: view ir.Inst) -> Bool {
 }
 
 // lea rax, [rax + rcx * scale]
+// mov between a register and the word at [base + offset]: code 139 loads it, 137 stores it
+fn word_at(a: mut Asm, code: Int, reg: Int, base: Int, offset: Int) {
+  extension3(a, true, reg, 0, base)
+  byte(a, code)
+  var mode = 128
+  if offset >= -128 && offset < 128 { mode = 64 }
+  byte(a, mode + (reg % 8) * 8 + base % 8)
+  // rsp and r12 as a base need the extra byte
+  if base % 8 == 4 { byte(a, 36) }
+  if mode == 64 { byte(a, (offset + 256) % 256) } else { imm32(a, offset) }
+}
+
 fn indexed(a: mut Asm, scale: Int) {
   if scale == 2 { op(a, "48 8d 04 48") } else if scale == 4 { op(a, "48 8d 04 88") } else if scale == 8 { op(a, "48 8d 04 c8") } else { op(a, "48 8d 04 08") }
 }
@@ -1654,17 +1668,22 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       put(a, i.d, RAX)
     }
     Load => {
-      get(a, RAX, i.a)
-      if float_memory(a, false, RAX, i.n, i.d) { return }
-      op(a, "48 8b 80")
-      imm32(a, i.n)
-      put(a, i.d, RAX)
+      if a.home.at(i.d) <= x64alloc.FLOAT {
+        get(a, RAX, i.a)
+        if float_memory(a, false, RAX, i.n, i.d) { return }
+      }
+      let base = register_of(a, i.a, RAX)
+      var to = a.home.at(i.d)
+      if to < 0 || to >= x64alloc.SPILLED { to = RAX }
+      word_at(a, 139, to, base, i.n)
+      put(a, i.d, to)
     }
     LoadHeader => {
-      get(a, RAX, i.a)
-      op(a, "48 8b 80")
-      imm32(a, i.n)
-      put(a, i.d, RAX)
+      let base = register_of(a, i.a, RAX)
+      var to = a.home.at(i.d)
+      if to < 0 || to >= x64alloc.SPILLED { to = RAX }
+      word_at(a, 139, to, base, i.n)
+      put(a, i.d, to)
     }
     Load8 => {
       get(a, RAX, i.a)
@@ -1673,11 +1692,13 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       put(a, i.d, RAX)
     }
     Store => {
-      get(a, RCX, i.a)
-      if float_memory(a, true, RCX, i.n, i.b) { return }
-      get(a, RAX, i.b)
-      op(a, "48 89 81")
-      imm32(a, i.n)
+      if a.home.at(i.b) <= x64alloc.FLOAT {
+        get(a, RCX, i.a)
+        if float_memory(a, true, RCX, i.n, i.b) { return }
+      }
+      let base = register_of(a, i.a, RCX)
+      let value = register_of(a, i.b, RAX)
+      word_at(a, 137, value, base, i.n)
     }
     Store8 => {
       get(a, RCX, i.a)
@@ -1691,10 +1712,14 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       put(a, i.d, RAX)
     }
     LeaIndexed => {
-      get(a, RAX, i.a)
-      get(a, RCX, i.b)
-      indexed(a, i.n)
-      put(a, i.d, RAX)
+      let base = register_of(a, i.a, RAX)
+      let index = register_of(a, i.b, RCX)
+      var to = a.home.at(i.d)
+      if to < 0 || to >= x64alloc.SPILLED { to = RAX }
+      extension3(a, true, to, index, base)
+      byte(a, 141)
+      indexed_operand(a, to, base, index, i.n)
+      put(a, i.d, to)
     }
     LoadIndexed => {
       if i.n != 0 {
@@ -1884,6 +1909,25 @@ fn comparison(i: view ir.Inst) -> Int {
   return -1
 }
 
+// the blocks that a later one (or itself) jumps back to
+fn loop_headers(f: view ir.Function) -> List<Bool> {
+  var out = List<Bool>.new()
+  for b in 0..f.blocks.len() { out.push(false) }
+  for b in 0..f.blocks.len() {
+    match f.blocks.at(b).term {
+      Jump(to) => {
+        if to <= b { out.set(to, true) }
+      }
+      Branch(v, yes, no) => {
+        if yes <= b { out.set(yes, true) }
+        if no <= b { out.set(no, true) }
+      }
+      _ => {}
+    }
+  }
+  return out
+}
+
 fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
   var f = Frame {
     slots: List<Int>.new(),
@@ -1924,7 +1968,12 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
     }
   }
   var at = 0
+  let headers = loop_headers(p.functions.at(index))
   for b in 0..p.functions.at(index).blocks.len() {
+    // a loop that starts on a 16-byte boundary does not depend on where the code before it ends
+    if headers.at(b) {
+      while a.code.len() % 16 != 0 { byte(a, 144) }
+    }
     bind(a, f.blocks.at(b))
     f.location = 0
     // positions as x64alloc.yx counts them

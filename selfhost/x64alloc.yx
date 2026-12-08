@@ -122,6 +122,18 @@ fn float_result(i: view ir.Inst) -> Int {
   }
 }
 
+// Moves, loads and arithmetic read their first operand before they write the result (arithmetic() checks the second),
+// so both can live in the same register.
+fn donates(i: view ir.Inst) -> Int {
+  match i.kind {
+    Mov => { return i.a }
+    Load => { return i.a }
+    Binary => { return i.a }
+    Number => { return i.a }
+    _ => { return -1 }
+  }
+}
+
 fn successors(t: view ir.Term) -> List<Int> {
   var out = List<Int>.new()
   match t {
@@ -144,6 +156,8 @@ struct Intervals {
   // weight of the clobbering instructions at or before each position, and whether each position is one
   clobbered: List<Int>,
   clobbering: List<Bool>,
+  // by position, an operand whose register the result of that instruction may take if it dies there, or -1
+  donor: List<Int>,
   // blocks that read a register before writing it, and blocks that write it
   exposed: List<List<Int>>,
   written: List<List<Int>>,
@@ -204,6 +218,7 @@ fn intervals(f: view ir.Function) -> Intervals {
     float: List<Int>.new(),
     clobbered: List<Int>.new(),
     clobbering: List<Bool>.new(),
+    donor: List<Int>.new(),
     exposed: List<List<Int>>.new(),
     written: List<List<Int>>.new(),
   }
@@ -226,6 +241,7 @@ fn intervals(f: view ir.Function) -> Intervals {
     first.push(position)
     live.clobbered.push(count)
     live.clobbering.push(false)
+    live.donor.push(-1)
     position = position + 1
     for k in 0..f.blocks.at(b).insts.len() {
       let reads = uses(f.blocks.at(b).insts.at(k))
@@ -243,6 +259,7 @@ fn intervals(f: view ir.Function) -> Intervals {
       if destroys { count = count + weight.at(b) }
       live.clobbered.push(count)
       live.clobbering.push(destroys)
+      live.donor.push(donates(f.blocks.at(b).insts.at(k)))
       position = position + 1
     }
     match f.blocks.at(b).term {
@@ -254,6 +271,7 @@ fn intervals(f: view ir.Function) -> Intervals {
     }
     live.clobbered.push(count)
     live.clobbering.push(false)
+    live.donor.push(-1)
     last.push(position)
     position = position + 1
     let next = successors(f.blocks.at(b).term)
@@ -508,7 +526,16 @@ pub fn allocate(f: view ir.Function) -> Allocation {
         }
       }
       var chosen = -1
-      if scratch && crossed == 0 {
+      // the operand that dies here hands its register over
+      let donor = live.donor.at(position)
+      if donor >= 0 && live.high.at(donor) == position {
+        var limit = preserved
+        if scratch { limit = registers.len() }
+        for r in 0..limit {
+          if owner.at(r) == donor { chosen = r }
+        }
+      }
+      if chosen < 0 && scratch && crossed == 0 {
         for r in preserved..registers.len() {
           if chosen < 0 && owner.at(r) < 0 { chosen = r }
         }

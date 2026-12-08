@@ -155,9 +155,10 @@ Estado:
 - **B6 cerca del objetivo:** `selfhost/x64alloc.yx` asigna registros enteros y XMM por exploración lineal (tras dar
   nombre propio a los temporales que las copias de bucles reutilizan); `x64.yx` opera sobre esos registros, divide
   por constantes sin `idiv`, copia bloques cortos sin `rep movs` y cachea un bloque libre por tamaño en cada hilo.
-  En `bench/src` (22 programas) la media geométrica es 1,20 veces el backend de Rust (era 1,7); 8 cumplen 1,15 y
-  ninguno pasa de 1,5. Los de coma flotante: `mandelbrot` 1,0, `nbody` 1,06, `spectral_norm` 1,2. Quedan
-  `strbuild`, `structs`, `alloc`, `json`, `textops` y `matmul` entre 1,39 y 1,49.
+  En `bench/src` (22 programas) la media geométrica es 1,15 veces el backend de Rust (era 1,7); unos 12 cumplen 1,15
+  y ninguno pasa de 1,5. El resultado de una instrucción hereda el registro del operando que muere en ella, las cargas
+  y las direcciones usan los registros sin pasar por `rax`, y los bucles empiezan alineados a 16 bytes. Los peores:
+  `matmul` 1,45, `strbuild` 1,38, `fib`, `alloc`, `sort` y `select` 1,28, `textops` 1,26.
 - **B5 bloqueado:** el punto fijo nativo necesita el lowering en Yerux (B1), que depende del front.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
   grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. La pasada completa de `native_matrix.sh` incluye los

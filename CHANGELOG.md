@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `selfhost/x64.yx` (experimental) generates faster code: values that die in an instruction hand their register to
+  its result, loads and addresses work on registers directly, and loops start on 16-byte boundaries.
 - Selfhost project builds, checks, and runs resolve path and Git dependencies and accept `--locked`.
 - Self-host now rejects a missing `Ordered` bound, a non-scalar `comptime` result, `.at` on a call result, taking
   apart an owned payload of a temporary in `match`, and a `move` that frees what another argument borrows.
