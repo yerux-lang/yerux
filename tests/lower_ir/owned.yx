@@ -1,0 +1,124 @@
+struct Person { name: String, tags: List<String> }
+
+enum Value { Number(Int), Word(String), Many(List<String>, Int), Pair(String, String), Nothing }
+
+fn word(prefix: Text, n: Int) -> String {
+  var s = String.from(prefix)
+  s.push_int(n)
+  return s
+}
+
+fn names(n: Int) -> List<String> {
+  var l = List<String>.new()
+  for i in 0..n { l.push(word("n", i)) }
+  return l
+}
+
+fn make(k: Int) -> Value {
+  if k == 0 { return Value.Number(7) }
+  if k == 1 { return Value.Word(word("w", k)) }
+  if k == 2 { return Value.Many(names(k), k) }
+  if k == 3 { return Value.Pair(word("left", k), word("right", k)) }
+  return Value.Nothing
+}
+
+fn size(v: view Value) -> Int {
+  match v {
+    Value.Number(n) => { return n }
+    Value.Word(s) => { return s.len() }
+    Value.Many(l, n) if n > 1 => { return l.len() + n }
+    Value.Many(_, _) => { return -1 }
+    Value.Pair(a, b) => { return a.len() * 10 + b.len() }
+    Value.Nothing => { return 0 }
+  }
+}
+
+fn show(k: Int) {
+  match make(k) {
+    Value.Number(n) => { print(n) }
+    Value.Word(s) => { print(s) }
+    Value.Many(l, n) => {
+      for x in l { print(x) }
+      print(n)
+    }
+    Value.Pair(_, b) => { print(b) }
+    Value.Nothing => { print("nothing") }
+  }
+}
+
+fn keep(k: Int) -> String {
+  match make(k) {
+    Value.Word(s) => { return s }
+    other => { return word("size", size(other)) }
+  }
+}
+
+fn find(n: Int) -> Option<String> {
+  if n < 0 { return None }
+  return Some(word("found", n))
+}
+
+fn main() {
+  var l = names(4)
+  for x in l {
+    if x.eq("n2") { continue }
+    print(x)
+  }
+  if l.len() > 1 {
+    let second = l.at(1)
+    print(second)
+  }
+  l.set(0, "first")
+  l.set(1, word("again", 1))
+  let last = l.pop()
+  print(last)
+  for x in l { print(x) }
+  l.clear()
+  print(l.len())
+
+  var people = List<Person>.new()
+  people.push(Person { name: word("p", 1), tags: names(2) })
+  people.push(Person { name: "q", tags: names(0) })
+  for p in people {
+    print(p.name)
+    for t in p.tags { print(t) }
+  }
+  people.at(1).tags.push("late")
+  print(people.at(1).tags.len())
+
+  var grid = List<List<Int>>.new()
+  for i in 0..3 {
+    var row = List<Int>.new()
+    row.push(i)
+    grid.push(move row)
+  }
+  print(grid.at(2).at(0))
+
+  for k in 0..5 {
+    let v = make(k)
+    print(size(v))
+    match v {
+      Value.Word(s) => { print(s) }
+      Value.Pair(a, _) => { print(a) }
+      _ => { print(k) }
+    }
+    show(k)
+    let kept = keep(k)
+    print(kept)
+  }
+  var values = List<Value>.new()
+  for k in 0..5 { values.push(make(k)) }
+  var total = 0
+  for v in values { total = total + size(v) }
+  print(total)
+  values.set(0, make(1))
+  match find(3) {
+    Some(s) => { print(s) }
+    None => { print("none") }
+  }
+  let missing = find(-1)
+  match missing {
+    Some(s) => { print(s) }
+    None => { print("none") }
+  }
+}

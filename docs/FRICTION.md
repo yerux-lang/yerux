@@ -812,3 +812,15 @@ by `yerux-self check`, and the unreachable statements got no types, so `selfhost
 and a `break` or `continue` there does not reach its loop), as the Rust compiler does. The code generator also stopped
 counting such a `break`: `while true { return 1\n break }` needs no `return` after the loop
 (`tests/e2404_after_return.yx`, `tests/unreachable_break.yx`).
+
+### 300. Open: the self-host rejects lending one field while changing another in a method call
+
+`p.right.push_str(p.left)`, with two String fields of a `var p`, is accepted by `yerux check` and rejected by
+`yerux-self check` (`'p' appears twice in the same call`). Workaround: copy into a variable first. Found writing a
+fixture for `selfhost/lower.yx`.
+
+### 301. Fixed: `swap` on a `List<Bool>` corrupted the list with the native backend
+
+`List<Bool>` packs one byte per element, but the native lowering of `swap` (`list_method` in `src/ir.rs`) loaded and
+stored whole words: with `[true, false, true, true]`, `swap(0, 1)` printed `false true false true` with `--native` and
+`false true true true` with the C backend. It now moves one byte (`tests/list_bool_swap.yx`).
