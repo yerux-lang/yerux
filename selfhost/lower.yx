@@ -305,6 +305,10 @@ fn words(l: view Lower, ty: view String) -> Int {
   if is_box(l, ty) { return 1 }
   // pointer, length, capacity
   if ty == "String" || is_list(ty) || is_slice(ty) { return 3 }
+  if is_array(ty) {
+    let item = copy_array_element(l, ty)
+    return (element_bytes(l, item) * array_length(ty) + 7) / 8
+  }
   let e = sum(l, ty)
   if e >= 0 {
     var largest = 0
@@ -342,10 +346,25 @@ fn box_place(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
 
 fn is_slice(ty: view String) -> Bool { return ty.starts_with("Slice<") }
 
-// what a list holds; `List<Int>` is written `List`
+fn is_array(ty: view String) -> Bool { return ty.starts_with("Array<") }
+
+fn array_length(ty: view String) -> Int {
+  let args = type_terms.arguments(ty)
+  var length = 0
+  if !args.at(1).parse_int(length) { unsupported("the length of {ty}") }
+  return length
+}
+
+// what a sequence holds; `List<Int>` is written `List`
 fn element(ty: view String) -> String {
   if ty == "List" { return String.from("Int") }
   return type_terms.first_argument(ty)
+}
+
+fn copy_array_element(l: view Lower, ty: view String) -> String {
+  let item = element(ty)
+  if owns(l, item) { unsupported("an array of owned {item} values") }
+  return item
 }
 
 // the bytes an element takes: a Bool is packed, anything else takes whole words
@@ -359,6 +378,10 @@ fn element_bytes(l: view Lower, ty: view String) -> Int {
 // does a value of the type own heap memory?
 fn owns(l: view Lower, ty: view String) -> Bool {
   if ty == "String" || is_list(ty) || is_box(l, ty) || ty.starts_with("fn(") { return true }
+  if is_array(ty) {
+    let item = copy_array_element(l, ty)
+    return false
+  }
   let k = shape(l, ty)
   if k >= 0 {
     let destructor = find_method(l, ty, "drop", "Drop")
@@ -390,7 +413,7 @@ fn expression_type(l: view Lower, node: Int) -> String {
 // the type of an expression that has a value this lowering handles
 fn type_of(l: view Lower, node: Int) -> String {
   let ty = expression_type(l, node)
-  if !is_scalar(ty) && ty != "String" && !is_list(ty) && !is_slice(ty) &&
+  if !is_scalar(ty) && ty != "String" && !is_list(ty) && !is_slice(ty) && !is_array(ty) &&
     !ty.starts_with("fn(") && !is_box(l, ty) && shape(l, ty) < 0 && sum(l, ty) < 0 { unsupported("a value of type {ty}") }
   return ty
 }
@@ -445,7 +468,7 @@ fn fresh(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
     }
     return true
   }
-  if tree.at(node).tag == "StructLit" || is_variant(l, tree, node) { return true }
+  if tree.at(node).tag == "StructLit" || tree.at(node).tag == "Array" || is_variant(l, tree, node) { return true }
   if tree.at(node).tag == "GenericMember" || tree.at(node).tag == "Closure" { return true }
   if is_function_item(l, tree, node) { return true }
   if tree.at(node).tag == "Text" { return expression_type(l, node) == "String" }
@@ -995,6 +1018,7 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     return offset_by(l, at.base, at.offset)
   }
   if kind == "StructLit" { return literal(l, tree, node) }
+  if kind == "Array" { return array_literal(l, tree, node) }
   if kind == "Closure" { return closure_value(l, tree, node) }
   if is_element(l, tree, node) {
     let ty = type_of(l, node)
@@ -1033,6 +1057,30 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   unsupported("the expression {kind}")
   return 0
+}
+
+fn array_literal(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  let ty = type_of(l, node)
+  let held = element(ty)
+  let home = new_slot(l, words(l, ty))
+  let stride = element_bytes(l, held)
+  let items = ast.child(tree, node, 0)
+  var at = items + 1
+  var offset = 0
+  while at < tree.at(items).end {
+    let item = expression(l, tree, at)
+    if held == "Bool" {
+      emit(l, instruction(ir.Kind.Store8, -1, home, item, offset))
+    } else if is_scalar(held) {
+      store(l, home, offset, item)
+    } else {
+      let dst = offset_by(l, home, offset)
+      copy_words(l, dst, item, words(l, held))
+    }
+    offset = offset + stride
+    at = tree.at(at).end
+  }
+  return home
 }
 
 fn float_literal(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
@@ -3470,9 +3518,12 @@ fn set_element(l: mut Lower, list: Int, index: Int, value: Int, ty: view String)
 // the step that would pass the end
 fn for_range(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   let range = ast.child(tree, node, 3)
-  if tree.at(range).tag != "IterRange" && is_list(expression_type(l, range)) {
-    for_list(l, tree, node)
-    return
+  if tree.at(range).tag != "IterRange" {
+    let ty = expression_type(l, range)
+    if is_list(ty) || is_array(ty) {
+      for_sequence(l, tree, node, ty)
+      return
+    }
   }
   if tree.at(ast.child(tree, node, 0)).tag != "_" || tree.at(range).tag != "IterRange" ||
     tree.at(ast.child(tree, node, 4)).tag != "_" {
@@ -3582,28 +3633,37 @@ fn for_temporary(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   l.site = saved
 }
 
-// `for x in list` counts to the length the list had, and each turn `x` is a copy of an element
-fn for_list(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
+// A borrowed sequence counts to its original length. An array literal is kept in its own slot.
+fn for_sequence(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view String) {
   let source = ast.child(tree, node, 3)
   let plain_for = tree.at(ast.child(tree, node, 0)).tag == "_" && tree.at(ast.child(tree, node, 2)).tag == "false" &&
     tree.at(ast.child(tree, node, 4)).tag == "_"
   let temporary = tree.at(source).tag == "Call" || (tree.at(source).tag == "Method" && !is_element(l, tree, source))
+  let array = is_array(ty)
+  let literal = array && tree.at(source).tag == "Array"
   if !plain_for || ast.name_at(tree, node, 1) == "_" ||
-    (tree.at(source).tag != "Var" && tree.at(source).tag != "Field" && !temporary) {
-    unsupported("this `for` over a list")
-    }
-  if temporary {
+    (tree.at(source).tag != "Var" && tree.at(source).tag != "Field" && !literal && (array || !temporary)) {
+    unsupported("this `for` over {ty}")
+  }
+  if !array && temporary {
     for_temporary(l, tree, node)
     return
   }
-  let ty = expression_type(l, source)
-  let held = element(ty)
+  var held = element(ty)
+  if array { held = copy_array_element(l, ty) }
   let saved = l.site
   position(l, tree, source)
   let loop_site = l.site
   let first = place(l, tree, source)
   let whole = offset_by(l, first.base, first.offset)
-  let length = load_header(l, whole, 8)
+  var size = 0
+  var length = -1
+  if array {
+    size = array_length(ty)
+    length = constant(l, size)
+  } else {
+    length = load_header(l, whole, 8)
+  }
   let limit = register(l)
   copy(l, limit, length)
   let zero = constant(l, 0)
@@ -3620,9 +3680,21 @@ fn for_list(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   l.current = inside
   l.loops.push(Loop { brk: end, cont: step, mark: l.owned.len(), deferred: l.deferred.len() })
   let mark = l.owned.len()
-  let again = place(l, tree, source)
-  let list = offset_by(l, again.base, again.offset)
-  let address = element_address(l, list, counter, held)
+  var address = -1
+  if array {
+    var base = whole
+    if !literal {
+      let again = place(l, tree, source)
+      base = offset_by(l, again.base, again.offset)
+    }
+    let len = constant(l, size)
+    emit(l, instruction(ir.Kind.Check, -1, counter, len, 0))
+    address = element_at(l, base, counter, element_bytes(l, held))
+  } else {
+    let again = place(l, tree, source)
+    let list = offset_by(l, again.base, again.offset)
+    address = element_address(l, list, counter, held)
+  }
   let id = binding(l, tree, node)
   if owns(l, held) { l.values.set(id, address) } else if held == "Bool" {
     declare(l, id, load_byte(l, address, 0))
