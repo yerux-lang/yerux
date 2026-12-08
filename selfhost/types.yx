@@ -99,6 +99,14 @@ struct Returns {
 }
 
 fn unknown() -> String { return String.from("?") }
+// the indefinite article for a type name, as src/syntax.rs `article`
+fn article(name: view String) -> String {
+  if name.starts_with("Fn") || name.starts_with("a") || name.starts_with("e") || name.starts_with("i") ||
+      name.starts_with("o") || name.starts_with("A") || name.starts_with("E") || name.starts_with("I") ||
+      name.starts_with("O") { return String.from("an") }
+  return String.from("a")
+}
+
 fn unit() -> String { return String.from("nothing") }
 
 // The `Pos(line,col,length)` child of node `index`, as "line:col:length" ("" when the node has none)
@@ -2273,7 +2281,8 @@ fn closure_body_type(types: mut Types, tree: view List<ast.AstNode>, index: Int,
   var result = String.from(state.expected)
   if result == "?" { result = String.from(state.inferred) }
   if result != "nothing" && result != "?" && !body_returns(types, tree, body) {
-    issue(types, "this closure must return a {result} on every path")
+    issue(types, "this closure must return {article(result)} {result} on every path")
+    note(types, "help: add a `return` on every path, so every branch produces a value")
   }
   if result.contains("?") && !state.inferred.contains("?") {
     // the expected result had unresolved arguments (`Option<?>`): the body decides them
@@ -5639,7 +5648,8 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
     if state.expected != "nothing" && state.expected != "?" && !body_returns(types, tree, body) {
       let name = String.from(types.signatures.at(fun.signature).name)
       types.site_span = String.new()
-      issue(types, "function '{name}' must return a {state.expected} on every path")
+      issue(types, "function '{name}' must return {article(state.expected)} {state.expected} on every path")
+      note(types, "help: add a `return` on every path, so every branch produces a value")
     }
     types.in_drop = false
   }
