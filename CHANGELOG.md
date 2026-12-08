@@ -4,6 +4,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `selfhost/lower.yx` lowers `derive Clone` of non-generic structs and enums.
 - `selfhost/lower.yx` lowers `Shared`, `Locked`, `Mutex`, `Atomic`, channels, thread pools, tuple destructuring,
   `match move`, methods on temporaries and the interpolation of every integer width.
 - `selfhost/lower.yx` lowers `assert`, scalar `assert_eq`, the library's `Float` functions, interpolation of types with

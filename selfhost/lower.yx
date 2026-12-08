@@ -6413,7 +6413,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
       }
     } else if tree.at(declaration).tag == "Trait" {
       check_trait_declaration(tree, declaration)
-    } else if tree.at(declaration).tag != "Const" {
+    } else if tree.at(declaration).tag != "Const" && tree.at(declaration).tag != "Derive" {
       unsupported("the declaration {tree.at(declaration).tag}")
     }
     at = tree.at(at).end
@@ -6506,12 +6506,193 @@ fn read(name: view String) -> String {
 }
 
 // `File([program items])` and `File([library items])` as one list
-fn with_library(program_text: view String, library_text: view String) -> String {
+// the place a `derive` was written, as the tree writes positions
+fn written_position(tree: view List<ast.AstNode>, node: Int) -> String {
+  let found = position_node(tree, node)
+  if found < 0 { unsupported("a `derive` without a position") }
+  var out = String.from("Pos(")
+  var at = found + 1
+  while at < tree.at(found).end {
+    if at > found + 1 { out.push_str(",") }
+    out.push_str(tree.at(at).tag)
+    at = tree.at(at).end
+  }
+  out.push_str(")")
+  return move out
+}
+
+fn derives_clone(tree: view List<ast.AstNode>, node: Int) -> Bool {
+  let traits = ast.child(tree, node, 1)
+  var at = traits + 1
+  while at < tree.at(traits).end {
+    // `Clone`
+    if tree.at(at).tag == "436c6f6e65" { return true }
+    at = tree.at(at).end
+  }
+  return false
+}
+
+// the `i`th value of a variant in the generated pattern: `a0`, `a1`..
+fn payload_name(i: Int) -> String {
+  if i > 9 { unsupported("a derived variant of more than ten values") }
+  return "613{i}"
+}
+
+// `impl Clone for T`, as the Rust compiler writes it for `derive Clone for T`
+fn clone_impl(tree: view List<ast.AstNode>, declared: Int, pos: view String) -> String {
+  let name = String.from(tree.at(ast.child(tree, declared, 0)).tag)
+  if children(tree, ast.child(tree, declared, 1)) > 0 { unsupported("`derive Clone` of a generic type") }
+  // `self` and `clone`
+  let own = "Var(73656c66,{pos})"
+  var body = String.new()
+  let parts = ast.child(tree, declared, 2)
+  if tree.at(declared).tag == "Struct" {
+    body = "Return(StructLit({name},_,["
+    var at = parts + 1
+    var first = true
+    while at < tree.at(parts).end {
+      let field = String.from(tree.at(ast.child(tree, at, 0)).tag)
+      if !first { body.push_str(",") }
+      first = false
+      body.push_str("FieldInit({field},Method(Field({own},{field},{pos}),636c6f6e65,[],{pos}))")
+      at = tree.at(at).end
+    }
+    body.push_str("],{pos}))")
+  } else {
+    body = "Match({own},["
+    var at = parts + 1
+    var first = true
+    while at < tree.at(parts).end {
+      let variant = String.from(tree.at(ast.child(tree, at, 0)).tag)
+      let values = children(tree, ast.child(tree, at, 1))
+      var pattern = String.new()
+      var copies = String.new()
+      for i in 0..values {
+        if i > 0 {
+          pattern.push_str(",")
+          copies.push_str(",")
+        }
+        let held = payload_name(i)
+        pattern.push_str("Bind({held},_,{pos})")
+        copies.push_str("Method(Var({held},{pos}),636c6f6e65,[],{pos})")
+      }
+      var made = "Field(Var({name},{pos}),{variant},{pos})"
+      if values > 0 { made = "Method(Var({name},{pos}),{variant},[{copies}],{pos})" }
+      if !first { body.push_str(",") }
+      first = false
+      body.push_str("Arm(Variant({variant},[{pattern}],{pos}),_,Block([Return({made})]))")
+      at = tree.at(at).end
+    }
+    body.push_str("],{pos})")
+  }
+  let target = "Type({name},[],{pos})"
+  let method = "Fn(636c6f6e65,[],[Self(View)],{target},Block([{body}]),{pos})"
+  return "Item(false,_,Impl([],Type(436c6f6e65,[],{pos}),{target},[{method}],{pos}))"
+}
+
+// the module a declaration was written in, as the tree writes it; empty for the entry source
+fn module_of(tree: view List<ast.AstNode>, node: Int) -> String {
+  let found = position_node(tree, node)
+  if found < 0 || children(tree, found) < 4 { return String.new() }
+  return String.from(tree.at(ast.child(tree, found, 3)).tag)
+}
+
+// the `impl`s of the derived `Clone`s of one module, each preceded by a comma
+fn module_impls(tree: view List<ast.AstNode>, module: view String) -> String {
+  let items = ast.child(tree, 0, 0)
+  // the Rust compiler gives every generated `impl` the place of the module's last `derive`
+  var written = -1
+  var found = items + 1
+  while found < tree.at(items).end {
+    let item = ast.child(tree, found, 2)
+    let home = module_of(tree, item)
+    if tree.at(item).tag == "Derive" && home == module { written = item }
+    found = tree.at(found).end
+  }
+  var made = String.new()
+  if written < 0 { return move made }
+  let pos = written_position(tree, written)
+  var at = items + 1
+  while at < tree.at(items).end {
+    let item = ast.child(tree, at, 2)
+    let home = module_of(tree, item)
+    if tree.at(item).tag == "Derive" && home == module && derives_clone(tree, item) {
+      let name = String.from(tree.at(ast.child(tree, item, 0)).tag)
+      var other = items + 1
+      while other < tree.at(items).end {
+        let declared = ast.child(tree, other, 2)
+        let kind = String.from(tree.at(declared).tag)
+        if (kind == "Struct" || kind == "Enum") && tree.at(ast.child(tree, declared, 0)).tag == name {
+          let one = clone_impl(tree, declared, pos)
+          made.push_str(",")
+          made.push_str(one)
+        }
+        other = tree.at(other).end
+      }
+    }
+    at = tree.at(at).end
+  }
+  return move made
+}
+
+// the program's tree with an `impl` for each derived `Clone`, after everything its module declares
+fn with_derived(program_text: view String) -> String {
+  let own = ast.decode_linked(String.from(program_text))
+  let items = ast.child(own.nodes, 0, 0)
+  var homes = List<String>.new()
+  var derived = false
+  var at = items + 1
+  while at < own.nodes.at(items).end {
+    let item = ast.child(own.nodes, at, 2)
+    if own.nodes.at(item).tag == "Derive" { derived = true }
+    homes.push(module_of(own.nodes, item))
+    at = own.nodes.at(at).end
+  }
+  if !derived { return String.from(program_text) }
+  let last = items_end(program_text)
+  var joined = String.new()
+  var copied = 0
+  var depth = 0
+  var item = 0
+  // 6 is the length of `File([`; an item ends at a comma outside all brackets, or with the list
+  var here = 6
+  while here <= last {
+    var byte = 44
+    if here < last { byte = program_text.byte(here) }
+    if byte == 40 || byte == 91 { depth = depth + 1 }
+    if byte == 41 || byte == 93 { depth = depth - 1 }
+    if byte == 44 && depth == 0 {
+      let home = String.from(homes.at(item))
+      var closes = true
+      for later in item + 1..homes.len() {
+        let other = String.from(homes.at(later))
+        if other == home { closes = false }
+      }
+      if closes {
+        let made = module_impls(own.nodes, home)
+        joined.push_slice(program_text, copied, here)
+        joined.push_str(made)
+        copied = here
+      }
+      item = item + 1
+    }
+    here = here + 1
+  }
+  joined.push_slice(program_text, copied, program_text.len())
+  return move joined
+}
+
+// where the list of declarations of the tree closes
+fn items_end(program_text: view String) -> Int {
   let newline = program_text.find("\n")
   var last = program_text.len() - 2
   if newline >= 0 { last = newline - 2 }
   while last > 0 && !(program_text.byte(last) == 93 && program_text.byte(last + 1) == 41) { last = last - 1 }
-  var joined = program_text.slice(0, last)
+  return last
+}
+
+fn with_library(program_text: view String, library_text: view String) -> String {
+  var joined = program_text.slice(0, items_end(program_text))
   joined.push_str(",")
   // 6 is the length of `File([`
   joined.push_slice(library_text, 6, library_text.len())
@@ -6525,7 +6706,7 @@ fn main() {
     env.exit(2)
     return
   }
-  let program_text = read(args.at(1))
+  let program_text = with_derived(read(args.at(1)))
   // the library's declarations go after the program's, in the same tree
   let own = ast.decode_linked(String.from(program_text))
   // the node the first library declaration will take: the one after the program's last
