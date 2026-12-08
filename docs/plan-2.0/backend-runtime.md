@@ -143,12 +143,14 @@ Estado:
   sin ningún FAIL.
 - **B1 empezado:** `selfhost/ir.yx` tiene el modelo del IR, su volcado y un lector (`tests/ir_roundtrip.sh`), y
   `selfhost/lower.yx` baja el árbol enlazado y comprobado del front a ese IR. Cubre funciones sobre `Int`, `Bool`,
-  `Text` y structs compuestos de ellos (por valor, `view`, `mut` y como resultado), variables, campos, literales de
-  struct, `if` (también como valor), `while`, `for` sobre rangos sin `step`, `break`, `continue`, `return`,
+  `Text`, structs y enums compuestos de ellos (por valor, `view`, `mut` y como resultado), variables, campos, literales de
+  struct, variantes con datos, `match` sobre enums (también como valor de una palabra), el `Equal` derivado,
+  `if` (también como valor), `while`, `for` sobre rangos sin `step`, `break`, `continue`, `return`,
   operadores, llamadas y `print`. `tests/lower_ir.sh` exige el mismo volcado, byte a byte, que
-  `yerux ir --full --no-opt` sin sus líneas `ranges:`. Medido en 97 programas de `tests/` sin colecciones, enums ni
-  `import`: 51 idénticos, 0 distintos y 46 fuera del subconjunto (métodos, alias, genéricos, otros anchos numéricos,
-  `step`, `unsafe`, `comptime`, floats).
+  `yerux ir --full --no-opt` sin sus líneas `ranges:`. Medido en 104 programas de `tests/` sin colecciones ni
+  `import`: 54 idénticos, 0 distintos y 50 fuera del subconjunto (métodos, alias, genéricos, otros anchos numéricos,
+  `step`, `unsafe`, `comptime`, floats, `impl`). Quedan fuera de `match` los patrones sobre `Int`, anidados o con
+  guarda.
 - **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
   clase de cada argumento), `link`, `main`, ubicaciones, rangos declarados y la marca de biblioteca;
   `selfhost/ir.yx` lo lee entero. No incluye la información de depuración (B9).

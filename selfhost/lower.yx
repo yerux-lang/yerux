@@ -7,9 +7,10 @@
 // --full --no-opt` without its `ranges:` lines (facts for the optimizer). Registers and blocks are therefore
 // numbered in the order the Rust lowering (src/ir.rs) creates them. What is not covered yet exits with status 3.
 //
-// Covered: functions over Int, Bool, Text and structs made of them (by value, `view` or `mut`, and as results); `let`,
-// `var`, assignment to variables and fields; struct literals; `if`, `while`, `for` over a range, `break`,
-// `continue`, `return`; arithmetic, comparisons, `&&`, `||`, `!`, negation, `if` as a value; calls; `print`.
+// Covered: functions over Int, Bool, Text and structs and enums made of them (by value, `view` or `mut`, and as
+// results); `let`, `var`, assignment to variables and fields; struct literals and variants; `match` on an enum (also as
+// a value of one word); `if`, `while`, `for` over a range, `break`, `continue`, `return`; arithmetic, comparisons,
+// `&&`, `||`, `!`, negation, `if` as a value; calls; `print`; the derived `Equal` of enums.
 import ast
 import ir
 import locals
@@ -24,6 +25,12 @@ struct Loop { brk: Int, cont: Int }
 // a struct: its fields in order
 struct Shape { name: String, fields: List<String>, types: List<String> }
 
+// a variant of an enum: the types it carries
+struct Case { name: String, types: List<String> }
+
+// an enum: a word with the number of the variant, then room for the largest one
+struct Sum { name: String, cases: List<Case> }
+
 // a function: the type it returns ("" for none) and which parameters take the address of the argument
 struct Signature { name: String, result: String, lent: List<Bool> }
 
@@ -33,6 +40,7 @@ struct Lower {
   // the source, by line
   lines: List<String>,
   shapes: List<Shape>,
+  sums: List<Sum>,
   signatures: List<Signature>,
   texts: List<String>,
   locations: List<ir.Location>,
@@ -145,8 +153,28 @@ fn shape(l: view Lower, ty: view String) -> Int {
   return -1
 }
 
+fn sum(l: view Lower, ty: view String) -> Int {
+  for k in 0..l.sums.len() {
+    if l.sums.at(k).name == ty { return k }
+  }
+  return -1
+}
+
 fn words(l: view Lower, ty: view String) -> Int {
   if is_scalar(ty) { return 1 }
+  let e = sum(l, ty)
+  if e >= 0 {
+    var largest = 0
+    for v in 0..l.sums.at(e).cases.len() {
+      var size = 0
+      for f in 0..l.sums.at(e).cases.at(v).types.len() {
+        let field = l.sums.at(e).cases.at(v).types.at(f)
+        size = size + words(l, field)
+      }
+      if size > largest { largest = size }
+    }
+    return 1 + largest
+  }
   let k = shape(l, ty)
   if k < 0 { unsupported("a value of type {ty}") }
   var total = 0
@@ -160,7 +188,7 @@ fn words(l: view Lower, ty: view String) -> Int {
 // the type of an expression that has a value this lowering handles
 fn type_of(l: view Lower, node: Int) -> String {
   let ty = String.from(l.checked.expressions.at(node))
-  if !is_scalar(ty) && shape(l, ty) < 0 { unsupported("a value of type {ty}") }
+  if !is_scalar(ty) && shape(l, ty) < 0 && sum(l, ty) < 0 { unsupported("a value of type {ty}") }
   return ty
 }
 
@@ -203,10 +231,61 @@ fn copy_temporary(l: mut Lower, from: Int, ty: view String) -> Int {
 
 // a value nobody else holds can be adopted without a copy
 fn fresh(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
-  if tree.at(node).tag == "StructLit" { return true }
+  if tree.at(node).tag == "StructLit" || is_variant(l, tree, node) { return true }
   if tree.at(node).tag != "Call" { return false }
   let name = ast.name_at(tree, node, 0)
   return name != "print" && name != "assert"
+}
+
+// `Enum.Variant` or `Enum.Variant(..)`: what comes before the dot is not a variable
+fn is_variant(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
+  if tree.at(node).tag != "Field" && tree.at(node).tag != "Method" { return false }
+  let head = ast.child(tree, node, 0)
+  if tree.at(head).tag != "Var" || l.bound.identities.at(head) >= 0 { return false }
+  let name = ast.name_at(tree, head, 0)
+  return sum(l, name) >= 0
+}
+
+// the number of the variant a name (`V` or `Enum.V`) stands for
+fn case_of(l: view Lower, e: Int, name: view String) -> Int {
+  for v in 0..l.sums.at(e).cases.len() {
+    let short = String.from(l.sums.at(e).cases.at(v).name)
+    let long = "{l.sums.at(e).name}.{short}"
+    if short == name || long == name { return v }
+  }
+  unsupported("the variant {name}")
+  return 0
+}
+
+// a new slot: the number of the variant, then what it carries, in the order written
+fn variant(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  let ty = type_of(l, node)
+  let e = sum(l, ty)
+  if e < 0 { unsupported("a variant of {ty}") }
+  let name = ast.name_at(tree, node, 1)
+  let v = case_of(l, e, name)
+  let size = words(l, ty)
+  let slot = new_slot(l, size)
+  let number_of = constant(l, v)
+  store(l, slot, 0, number_of)
+  if tree.at(node).tag != "Method" { return slot }
+  let arguments = ast.child(tree, node, 2)
+  var at = arguments + 1
+  var k = 0
+  var offset = 8
+  while at < tree.at(arguments).end {
+    let carried = String.from(l.sums.at(e).cases.at(v).types.at(k))
+    let x = expression(l, tree, at)
+    let count = words(l, carried)
+    if is_scalar(carried) { store(l, slot, offset, x) } else {
+      let to = offset_by(l, slot, offset)
+      copy_words(l, to, x, count)
+    }
+    offset = offset + 8 * count
+    k = k + 1
+    at = tree.at(at).end
+  }
+  return slot
 }
 
 struct Place { base: Int, offset: Int }
@@ -237,7 +316,7 @@ fn variable(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
 // where a variable, a field or a temporary struct is
 fn place(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Place {
   if tree.at(node).tag == "Var" { return Place { base: variable(l, tree, node), offset: 0 } }
-  if tree.at(node).tag == "Field" {
+  if tree.at(node).tag == "Field" && !is_variant(l, tree, node) {
     let base = ast.child(tree, node, 0)
     let outer = place(l, tree, base)
     let ty = type_of(l, base)
@@ -413,6 +492,7 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     if l.boxed.at(l.bound.identities.at(node)) && is_scalar(ty) { return load(l, v, 0) }
     return v
   }
+  if is_variant(l, tree, node) { return variant(l, tree, node) }
   if kind == "Field" {
     let ty = type_of(l, node)
     let at = place(l, tree, node)
@@ -427,6 +507,13 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     scalar(l, tree, node)
     let result = constant(l, 0)
     branches(l, tree, node, result)
+    return result
+  }
+  if kind == "MatchExpr" {
+    let ty = String.from(l.checked.expressions.at(node))
+    if !is_scalar(ty) { unsupported("a `match` with a value of type {ty}") }
+    let result = constant(l, 0)
+    arms(l, tree, node, result)
     return result
   }
   unsupported("the expression {kind}")
@@ -588,6 +675,75 @@ fn branches(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int) 
   l.current = end
 }
 
+// `match` on an enum: test the arms in order against the number of the variant; when `result` is a register, the
+// last expression of the arm goes into it
+fn arms(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int) {
+  let scrutinee = ast.child(tree, node, 0)
+  let ty = String.from(l.checked.expressions.at(scrutinee))
+  let e = sum(l, ty)
+  if e < 0 { unsupported("a `match` on {ty}") }
+  let a = expression(l, tree, scrutinee)
+  let which = load(l, a, 0)
+  let end = block(l)
+  let list = ast.child(tree, node, 1)
+  var at = list + 1
+  while at < tree.at(list).end {
+    let pattern = ast.child(tree, at, 0)
+    if tree.at(ast.child(tree, at, 1)).tag != "_" { unsupported("a guard") }
+    let inside = block(l)
+    let next = block(l)
+    var v = -1
+    if tree.at(pattern).tag == "Variant" {
+      let name = ast.name_at(tree, pattern, 0)
+      v = case_of(l, e, name)
+      let wanted = constant(l, v)
+      let equal = binary(l, "Eq", which, wanted)
+      terminate(l, ir.Term.Branch(equal, inside, next))
+    } else if tree.at(pattern).tag == "Wild" {
+      jump(l, inside)
+    } else {
+      unsupported("the pattern {tree.at(pattern).tag}")
+    }
+    l.current = inside
+    if v >= 0 { payload(l, tree, pattern, a, e, v) }
+    body(l, tree, ast.child(tree, at, 2), result)
+    jump(l, end)
+    l.current = next
+    at = tree.at(at).end
+  }
+  // no arm matched: cannot happen
+  jump(l, end)
+  l.current = end
+}
+
+// what a variant carries, read into the names of its pattern
+fn payload(l: mut Lower, tree: view List<ast.AstNode>, pattern: Int, a: Int, e: Int, v: Int) {
+  let list = ast.child(tree, pattern, 1)
+  var at = list + 1
+  var k = 0
+  var offset = 8
+  while at < tree.at(list).end {
+    var id = -1
+    if tree.at(at).tag == "Bind" && tree.at(ast.child(tree, at, 1)).tag == "_" { id = binding(l, tree, at) } else if
+    tree.at(at).tag != "Wild" {
+      unsupported("a pattern inside a pattern")
+    }
+    let carried = String.from(l.sums.at(e).cases.at(v).types.at(k))
+    var place_of = -1
+    if !is_scalar(carried) {
+      let from = offset_by(l, a, offset)
+      place_of = copy_temporary(l, from, carried)
+    } else {
+      // the names of a pattern are immutable: never lent as `mut`
+      place_of = load(l, a, offset)
+    }
+    if id >= 0 { l.values.set(id, place_of) }
+    offset = offset + 8 * words(l, carried)
+    k = k + 1
+    at = tree.at(at).end
+  }
+}
+
 // ---------- statements ----------
 
 fn body(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int) {
@@ -601,6 +757,8 @@ fn body(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int) {
     } else if result >= 0 && last && tree.at(at).tag == "If" {
       // `else if` of a value: each side goes into the same register
       branches(l, tree, at, result)
+    } else if result >= 0 && last && tree.at(at).tag == "Match" {
+      unsupported("a `match` as the last statement of a value")
     } else {
       statement(l, tree, at)
     }
@@ -653,6 +811,8 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     let v = expression(l, tree, ast.child(tree, node, 0))
   } else if kind == "If" {
     branches(l, tree, node, -1)
+  } else if kind == "Match" {
+    arms(l, tree, node, -1)
   } else if kind == "While" {
     if tree.at(ast.child(tree, node, 0)).tag != "_" { unsupported("a labelled loop") }
     let head = block(l)
@@ -769,7 +929,7 @@ fn advance(l: mut Lower, counter: Int) {
 
 // ---------- functions ----------
 
-// a written type: `Int`, `Bool` or a struct name
+// a written type: `Int`, `Bool`, `Text` or the name of a struct or an enum
 fn type_name(tree: view List<ast.AstNode>, node: Int) -> String {
   if tree.at(node).tag != "Type" || children(tree, ast.child(tree, node, 1)) != 0 { unsupported("this type") }
   return ast.name_at(tree, node, 0)
@@ -801,8 +961,8 @@ fn function(l: mut Lower, tree: view List<ast.AstNode>, node: Int, index: Int) -
   while at < tree.at(parameters).end {
     // a scalar that arrives by value and is lent further moves to the frame
     let id = binding(l, tree, at)
-    let ty = type_name(tree, ast.child(tree, at, 2))
-    if l.boxed.at(id) && is_scalar(ty) && tree.at(ast.child(tree, at, 1)).tag != "Mut" {
+    let scalar_value = tree.at(at).tag == "Param" && is_scalar(type_name(tree, ast.child(tree, at, 2)))
+    if l.boxed.at(id) && scalar_value && tree.at(ast.child(tree, at, 1)).tag != "Mut" {
       let arrived = l.values.at(id)
       declare(l, id, arrived)
     }
@@ -815,7 +975,7 @@ fn function(l: mut Lower, tree: view List<ast.AstNode>, node: Int, index: Int) -
   var slots = List<Int>.new()
   for k in 0..l.slots.len() { slots.push(l.slots.at(k)) }
   return ir.Function {
-    name: ast.name_at(tree, node, 0),
+    name: String.from(l.signatures.at(index).name),
     params: count,
     registers: l.registers,
     lib: false,
@@ -849,7 +1009,9 @@ fn mark_lent(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   let parameters = ast.child(tree, node, 2)
   var at = parameters + 1
   while at < tree.at(parameters).end {
-    if tree.at(ast.child(tree, at, 1)).tag == "Mut" { l.boxed.set(binding(l, tree, at), true) }
+    if tree.at(at).tag == "Param" && tree.at(ast.child(tree, at, 1)).tag == "Mut" {
+      l.boxed.set(binding(l, tree, at), true)
+    }
     at = tree.at(at).end
   }
 }
@@ -868,16 +1030,50 @@ fn shape_of(tree: view List<ast.AstNode>, node: Int) -> Shape {
   return Shape { name: ast.name_at(tree, node, 0), fields: move fields, types: move written }
 }
 
-// the signature of a function; parameters this lowering cannot pass stop it here
-fn signature_of(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Signature {
+fn sum_of(tree: view List<ast.AstNode>, node: Int) -> Sum {
+  if children(tree, ast.child(tree, node, 1)) != 0 { unsupported("a generic enum") }
+  var cases = List<Case>.new()
+  let list = ast.child(tree, node, 2)
+  var at = list + 1
+  while at < tree.at(list).end {
+    var carried = List<String>.new()
+    let written = ast.child(tree, at, 1)
+    var one = written + 1
+    while one < tree.at(written).end {
+      carried.push(type_name(tree, one))
+      one = tree.at(one).end
+    }
+    cases.push(Case { name: ast.name_at(tree, at, 0), types: move carried })
+    at = tree.at(at).end
+  }
+  return Sum { name: ast.name_at(tree, node, 0), cases: move cases }
+}
+
+// The `Equal` the front end derives for an enum, written after the end of the source: its method, or -1 for any
+// other `impl`
+fn derived_equal(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  let wanted = ast.child(tree, node, 1)
+  if tree.at(wanted).tag != "Type" || ast.name_at(tree, wanted, 0) != "Equal" { return -1 }
+  let at = first_position(tree, wanted)
+  if number(tree, ast.child(tree, at, 0)) <= l.lines.len() { return -1 }
+  let methods = ast.child(tree, node, 3)
+  if children(tree, methods) != 1 { return -1 }
+  return ast.child(tree, methods, 0)
+}
+
+// the signature of a function; parameters this lowering cannot pass stop it here. `name` is the one it gets
+fn signature_of(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: view String) -> Signature {
   if children(tree, ast.child(tree, node, 1)) != 0 { unsupported("a generic function") }
   var lent = List<Bool>.new()
   let parameters = ast.child(tree, node, 2)
   var at = parameters + 1
   while at < tree.at(parameters).end {
-    let ty = type_name(tree, ast.child(tree, at, 2))
-    let mode = ast.child(tree, at, 1)
-    let size = words(l, ty)
+    var mode = ast.child(tree, at, 0)
+    if tree.at(at).tag == "Param" {
+      let ty = type_name(tree, ast.child(tree, at, 2))
+      mode = ast.child(tree, at, 1)
+      let size = words(l, ty)
+    }
     lent.push(tree.at(mode).tag == "Mut")
     at = tree.at(at).end
   }
@@ -887,7 +1083,7 @@ fn signature_of(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Signa
     result = type_name(tree, declared)
     let size = words(l, result)
   }
-  return Signature { name: ast.name_at(tree, node, 0), result: move result, lent: move lent }
+  return Signature { name: String.from(name), result: move result, lent: move lent }
 }
 
 // hand the finished blocks over
@@ -906,21 +1102,30 @@ fn swap_blocks(l: mut Lower, out: mut List<ir.Block>) {
 fn program(l: mut Lower, tree: view List<ast.AstNode>, source: view String) -> ir.Program {
   let items = ast.child(tree, 0, 0)
   var declarations = List<Int>.new()
+  var names = List<String>.new()
   var main = -1
-  // the structs first: signatures name them
+  // the types first: signatures name them
   var at = items + 1
   while at < tree.at(items).end {
     let declaration = ast.child(tree, at, 2)
     if tree.at(declaration).tag == "Struct" { l.shapes.push(shape_of(tree, declaration)) } else if
-    tree.at(declaration).tag == "Fn" {
+    tree.at(declaration).tag == "Enum" {
+      l.sums.push(sum_of(tree, declaration))
+    } else if tree.at(declaration).tag == "Fn" {
       declarations.push(declaration)
+      names.push(ast.name_at(tree, declaration, 0))
+    } else if tree.at(declaration).tag == "Impl" && derived_equal(l, tree, declaration) >= 0 {
+      let method = derived_equal(l, tree, declaration)
+      let target = ast.child(tree, declaration, 2)
+      declarations.push(method)
+      names.push("Equal__Y_{ast.name_at(tree, target, 0)}__{ast.name_at(tree, method, 0)}")
     } else {
       unsupported("the declaration {tree.at(declaration).tag}")
     }
     at = tree.at(at).end
   }
   for k in 0..declarations.len() {
-    let found = signature_of(l, tree, declarations.at(k))
+    let found = signature_of(l, tree, declarations.at(k), names.at(k))
     if found.name == "main" { main = k }
     l.signatures.push(move found)
   }
@@ -967,6 +1172,7 @@ fn main() {
     bound: move bound,
     lines: read(args.at(2)).split("\n"),
     shapes: List<Shape>.new(),
+    sums: List<Sum>.new(),
     signatures: List<Signature>.new(),
     texts: List<String>.new(),
     locations: List<ir.Location>.new(),
