@@ -231,6 +231,10 @@ Estado:
   funciones idénticas a las de Rust. Solo difiere el orden de la tabla de archivos (el árbol enlazado no lo trae),
   así que `tests/lower_ir.sh` no puede compararlo tal cual. El ELF que `x64.yx` genera desde ese IR da la misma
   salida que el lexer compilado por Rust en 61 archivos.
+  **El parser enlazado también baja entero**: 409 funciones y posiciones idénticas, y su ELF coincide con el de
+  Rust en 63 archivos. Le faltaban `src/prelude_num.yx` (`min`, `max`, `abs`) y `src/prelude_list.yx` en la
+  biblioteca, el `for` sobre una lista temporal (`for_temporary.yx`) y no bajar lo que `yerux-self` añade de sus
+  preludios sin usarse (`mentioned_prelude.yx`: basta con escribir `spawn` en una cadena).
   El resolver aún pierde la posición de las llamadas calificadas que reescribe y no entrega una tabla de archivos
   ordenada como Rust ([fricción 302](../FRICTION.md#302-open-linking-a-qualified-call-drops-its-source-position)).
   Siguen pendientes la creación y destrucción de closures, los destructores genéricos y los métodos por defecto

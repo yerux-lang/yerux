@@ -33,7 +33,7 @@ if [[ -z $bins ]]; then
 fi
 "$Y" build selfhost/lower.yx -o "$tmp/lower" >/dev/null || { echo "lower_ir: cannot build lower.yx" >&2; exit 2; }
 # the library's methods are lowered from their source
-cat src/prelude.yx src/prelude_string.yx >"$tmp/lib.yx"
+cat src/prelude.yx src/prelude_string.yx src/prelude_num.yx src/prelude_list.yx >"$tmp/lib.yx"
 "$bins/yerux-self" build "$tmp/lib.yx" --emit-ast -o "$tmp/lib.ast" >/dev/null || { echo "lower_ir: cannot parse the library" >&2; exit 2; }
 
 ok=0 failed=0 skipped=0
