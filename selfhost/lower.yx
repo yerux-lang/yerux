@@ -1863,8 +1863,10 @@ fn hoist(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, lent
       if lent.at(j) || early.at(j).value >= 0 { continue }
       let before = nodes.at(j)
       let kind = tag(tree, before)
+      // The checker folds a minus directly on an integer into the literal.
+      let signed_literal = kind == "Un" && ast.name_at(tree, before, 0) == "-" && tree.at(ast.child(tree, before, 1)).tag == "Int"
       let trivial = kind == "Int" || kind == "Float" || kind == "Char" || kind == "Bool" || kind == "Var" || kind == "Move" ||
-        (kind == "Text" && expression_type(l, before) == "Text")
+        signed_literal || (kind == "Text" && expression_type(l, before) == "Text")
       if trivial { continue }
       let ty = type_of(l, before)
       let kept = keep_value(l, tree, before)
