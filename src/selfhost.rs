@@ -21,14 +21,14 @@ pub fn dispatch(args: &[String]) -> Option<i32> {
     let command = forwarded.first().map(String::as_str).unwrap_or("--help");
     if !matches!(
         command,
-        "build" | "check" | "c" | "run" | "test" | "--stage2" | "--help" | "-h"
+        "build" | "check" | "c" | "run" | "test" | "new" | "add" | "lock" | "update" | "--stage2" | "--help" | "-h"
     ) || (command != "run" && end < args.len())
         || (command == "run"
             && forwarded
                 .iter()
                 .any(|arg| matches!(arg.as_str(), "-o" | "--emit-ast" | "--keep-c" | "--stage2")))
     {
-        eprintln!("usage: yerux --selfhost <build|check|c|run|test|--stage2> ...  (run: pass program arguments after --)");
+        eprintln!("usage: yerux --selfhost <build|check|c|run|test|new|add|lock|update|--stage2> ...  (run: pass program arguments after --)");
         return Some(2);
     }
     if !cfg!(target_os = "linux") {

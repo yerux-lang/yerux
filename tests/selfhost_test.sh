@@ -119,7 +119,7 @@ printf '%s\n' 'helper = "../elsewhere"' >>"$project/yerux.toml"
 status=0
 locked_test >"$tmp/deps-lock" 2>&1 || status=$?
 [[ "$status" == 1 ]]
-grep -Fq 'does not support package dependencies yet' "$tmp/deps-lock"
+grep -Fq 'realpath:' "$tmp/deps-lock"
 status=0
 locked_test tests/check.yx >"$tmp/file-locked" 2>&1 || status=$?
 [[ "$status" == 2 ]]

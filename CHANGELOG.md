@@ -4,9 +4,13 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Selfhost project builds, checks, and runs resolve path and Git dependencies and accept `--locked`.
+
 - The experimental Yerux package tool resolves path and Git dependency graphs with SemVer requirements and renders or validates format-1 locks.
 
-- The selfhost test runner validates project locks with `--locked` in packages without dependencies.
+- The selfhost test runner resolves path and Git package imports and verifies the lock with `--locked`.
+
+- Selfhost supports `new`, `add`, `lock`, and `update` for its supported package manifests.
 
 - The selfhost test runner supports `--native` with the experimental x86-64 AST backend.
 

@@ -114,5 +114,13 @@ El [compañero de selfhost](SELFHOST.md#experimental-package-metadata-tool)
 lee manifiestos simples, resuelve dependencias transitivas por ruta y
 Git, y genera o verifica el lock de formato 1. Comprueba rangos SemVer,
 retrocede al encontrar conflictos de revisión y reutiliza los pins
-compatibles. La integración del grafo con el cargador de módulos y los
-comandos de proyecto sigue en el gestor Rust.
+compatibles. `yerux --selfhost build`, `check`, `run` y `test` usan ese
+grafo para resolver imports y aceptan `--locked`.
+
+`yerux --selfhost new DIRECTORIO` crea el proyecto inicial y protege los
+archivos existentes. `yerux --selfhost add` admite las opciones de ruta y
+Git descritas arriba. Conserva los comentarios y resuelve el manifiesto
+editado antes de publicarlo. Desde la raíz del proyecto, `yerux --selfhost
+lock` conserva los pins compatibles, `lock --locked` verifica el lock y
+`update` equivale a `lock --update`. La edición con `remove` sigue en el
+gestor Rust.

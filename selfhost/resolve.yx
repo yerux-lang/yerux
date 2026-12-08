@@ -7,12 +7,13 @@ import ast
 import locals
 
 struct Symbol { name: String, is_function: Bool, is_const: Bool, public: Bool }
-struct Module { key: String, owner: String, loading: Bool, symbols: List<Symbol> }
-struct Alias { name: String, module_id: Int }
+struct Module { key: String, owner: String, source: String, loading: Bool, symbols: List<Symbol> }
+struct ImportRoute { from: String, name: String, target: String, source: String }
+struct Alias { name: String, module_id: Int, label: String }
 struct FileContext { module_id: Int, aliases: List<Alias>, shadowed: List<String> }
 struct Resolver {
   cache: String, root: String, modules: List<Module>, errors: Int,
-  link: Bool, bootstrap: Bool, output: String, emitted_tuples: List<String>,
+  link: Bool, bootstrap: Bool, project: Bool, routes: List<ImportRoute>, output: String, emitted_tuples: List<String>,
 }
 
 fn module_index(resolver: view Resolver, key: view String) -> Int {
@@ -54,7 +55,9 @@ fn mangle(owner: view String, name: view String) -> String {
 }
 
 fn issue(resolver: mut Resolver, module_id: Int, message: view String) {
-  let owner = String.from(resolver.modules.at(module_id).owner)
+  let module = resolver.modules.at(module_id)
+  var owner = String.from(module.owner)
+  if module.source.len() > 0 { owner = String.from(module.source) }
   let row = "error:{owner}:{message}"
   if resolver.link {
     // linking for a build: the wording of the Rust compiler (the comparison rows above stay as they are)
@@ -81,6 +84,15 @@ fn dependency_file(resolver: view Resolver, dep: view String) -> String {
   return path.join(resolver.cache, source)
 }
 
+fn import_route(resolver: view Resolver, ctx: view FileContext, name: view String) -> Int {
+  let key = String.from(resolver.modules.at(ctx.module_id).key)
+  for i in 0..resolver.routes.len() {
+    let route = resolver.routes.at(i)
+    if route.from == key && route.name == name { return i }
+  }
+  return -1
+}
+
 fn import_module(resolver: mut Resolver, ctx: mut FileContext, tree: view List<ast.AstNode>, decl: Int) {
   let dep = ast.name_at(tree, decl, 0)
   let rename = ast.child(tree, decl, 1)
@@ -94,22 +106,35 @@ fn import_module(resolver: mut Resolver, ctx: mut FileContext, tree: view List<a
     issue(resolver, ctx.module_id, "duplicate-alias:{alias}:{dep}")
     return
   }
-  var id = module_index(resolver, dep)
+  var key = String.from(dep)
+  var source = String.new()
+  var file = dependency_file(resolver, dep)
+  var namespace = String.from(dep)
+  if resolver.project {
+    let route = import_route(resolver, ctx, dep)
+    if route < 0 { issue(resolver, ctx.module_id, "missing-module:{dep}"); return }
+    let found = resolver.routes.at(route)
+    key = String.from(found.target)
+    source = String.from(found.source)
+    file = path.join(resolver.cache, key)
+    if key.starts_with("package-cache/") { namespace = "package_{encoded(key)}" }
+    else if !key.starts_with("src/std/") { namespace = "local_{encoded(key)}" }
+  }
+  var id = module_index(resolver, key)
   if id >= 0 && resolver.modules.at(id).loading {
     issue(resolver, ctx.module_id, "cycle:{dep}")
     return
   }
   if id < 0 {
-    let file = dependency_file(resolver, dep)
     if !fs.is_file(file) {
       issue(resolver, ctx.module_id, "missing-module:{dep}")
       return
     }
-    id = load_module(resolver, dep, dep, file)
+    id = load_module(resolver, key, namespace, file, source)
   }
   let owner = String.from(resolver.modules.at(ctx.module_id).owner)
   if !resolver.link { print("import:{owner}:{alias}:{dep}") }
-  ctx.aliases.push(Alias { name: move alias, module_id: id })
+  ctx.aliases.push(Alias { name: move alias, module_id: id, label: move dep })
 }
 
 fn collect_symbol(symbols: mut List<Symbol>, tree: view List<ast.AstNode>, item: Int, decl: Int) {
@@ -126,7 +151,12 @@ fn collect_symbol(symbols: mut List<Symbol>, tree: view List<ast.AstNode>, item:
 fn resolve_qualified(resolver: mut Resolver, ctx: view FileContext, alias: view String, name: view String) -> Bool {
   let id = alias_module(ctx, alias)
   if id < 0 { return false }
-  let dep = String.from(resolver.modules.at(id).key)
+  var dep = String.from(resolver.modules.at(id).key)
+  if resolver.project {
+    for binding in ctx.aliases {
+      if binding.name == alias { dep = String.from(binding.label); break }
+    }
+  }
   let index = symbol_index(resolver.modules.at(id).symbols, name)
   if index < 0 {
     issue(resolver, ctx.module_id, "unknown-item:{alias}:{dep}:{name}")
@@ -348,10 +378,11 @@ fn module_items(resolver: mut Resolver, ctx: mut FileContext, tree: view List<as
   }
 }
 
-fn load_module(resolver: mut Resolver, key: view String, owner: view String, file: view String) -> Int {
+fn load_module(resolver: mut Resolver, key: view String, owner: view String, file: view String,
+    source: view String) -> Int {
   let module_id = resolver.modules.len()
   resolver.modules.push(Module {
-    key: String.from(key), owner: String.from(owner), loading: true, symbols: List<Symbol>.new(),
+    key: String.from(key), owner: String.from(owner), source: String.from(source), loading: true, symbols: List<Symbol>.new(),
   })
   if !resolver.link { print("module:{owner}") }
   match fs.read_to_string(file) {
@@ -456,7 +487,9 @@ fn linked_node(resolver: mut Resolver, ctx: view FileContext, tree: view List<as
   // a panic inside an imported module names that module's file: codegen reads the module from its positions
   if tag == "Pos" && resolver.modules.at(ctx.module_id).owner != "@" {
     resolver.output.push_str(",")
-    resolver.output.push_str(encoded(resolver.modules.at(ctx.module_id).owner))
+    let module = resolver.modules.at(ctx.module_id)
+    if module.source.len() > 0 { resolver.output.push_str(encoded(module.source)) }
+    else { resolver.output.push_str(encoded(module.owner)) }
   }
   if tag == "[" { resolver.output.push_str("]") }
   else { resolver.output.push_str(")") }
@@ -465,9 +498,10 @@ fn linked_node(resolver: mut Resolver, ctx: view FileContext, tree: view List<as
 fn main() {
   let args = env.args()
   let bootstrap = args.len() == 4 && args.at(1) == "--bootstrap-link"
-  let link = bootstrap || (args.len() == 4 && args.at(1) == "--link")
+  let project = args.len() == 4 && args.at(1) == "--project-link"
+  let link = bootstrap || project || (args.len() == 4 && args.at(1) == "--link")
   if args.len() != 3 && !link {
-    ast.artifact_error("usage: resolve [--link|--bootstrap-link] AST_ROOT ENTRY.yx")
+    ast.artifact_error("usage: resolve [--link|--bootstrap-link|--project-link] AST_ROOT ENTRY.yx")
     return
   }
   var index = 1
@@ -479,12 +513,28 @@ fn main() {
   }
   let cache = String.from(args.at(index))
   let input = path.join(cache, entry)
-  let key = path.stem(entry)
+  var key = path.stem(entry)
+  var routes = List<ImportRoute>.new()
+  if project {
+    key = String.from(entry)
+    match fs.read_to_string(path.join(cache, ".package-routes")) {
+      Err(error) => { ast.artifact_error("could not read package import routes"); return }
+      Ok(text) => {
+        for line in text.split("\n") {
+          if line.len() == 0 { continue }
+          let fields = line.split("\t")
+          if fields.len() != 4 { ast.artifact_error("invalid package import route"); return }
+          routes.push(ImportRoute { from: String.from(fields.at(0)), name: String.from(fields.at(1)),
+            target: String.from(fields.at(2)), source: String.from(fields.at(3)) })
+        }
+      }
+    }
+  }
   var resolver = Resolver {
     cache: move cache, root: path.parent(entry), modules: List<Module>.new(), errors: 0,
-    link: link, bootstrap: bootstrap, output: String.new(), emitted_tuples: List<String>.new(),
+    link: link, bootstrap: bootstrap, project: project, routes: move routes, output: String.new(), emitted_tuples: List<String>.new(),
   }
-  let id = load_module(resolver, key, String.from("@"), input)
+  let id = load_module(resolver, key, String.from("@"), input, "")
   if resolver.errors > 0 { env.exit(1) }
   else if link {
     // Layouts used by the bootstrap C shims.

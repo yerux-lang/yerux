@@ -73,6 +73,12 @@ yerux build FILE.yx [-o OUT] [--native] [--target linux|aarch64|windows] [--debu
 Without --native the C backend is used (the C compiler is $YERUX_CC, else the first of cc, gcc, clang that runs; without one the native backend is used). --native emits a static ELF/PE directly. --target aarch64 builds a Linux AArch64 ELF, --target windows a PE32+ .exe. --debug is a native build with DWARF and no optimization, --release the default. --native-debug-alloc reports allocations on stderr at exit. With no FILE and a yerux.toml in the directory the project is built (--locked: fail when yerux.lock is out of date).
 
 
+With `--selfhost` on Linux, `build`, `check` and `run` accept project
+directories, `yerux.toml`, and source files inside projects. They resolve
+path and Git dependencies and accept `--locked` to require the existing
+lock. Install the selfhost driver and its package companion together.
+[Selfhost project usage](SELFHOST.md#experimental-package-metadata-tool).
+
 ## `run`
 
 Compile and run a program (or the project in the current directory).
@@ -94,7 +100,7 @@ yerux test [FILE.yx|DIR ...] [--native] [--no-opt] [--filter TEXT] [--locked]
 ```
 
 Exit 0 when every test passes. --filter keeps the tests whose name contains TEXT.
-On Linux, yerux --selfhost test selects the experimental runner from an installed selfhost driver. Its --native uses the optional x86-64 selfhost backend. Its --locked verifies yerux.lock and runs project tests for packages without dependencies.
+On Linux, yerux --selfhost test selects the experimental runner from an installed selfhost driver. Its --native uses the optional x86-64 selfhost backend. Its --locked verifies yerux.lock before running project tests, including tests that import dependencies.
 
 
 ## `fmt`
@@ -150,7 +156,7 @@ Create a project.
 yerux new NAME
 ```
 
-Creates NAME/ with yerux.toml, src/main.yx and a tests/ directory.
+Creates NAME/ with yerux.toml, src/main.yx and a tests/ directory. With `--selfhost`, existing project files are preserved.
 
 
 ## `add`
@@ -162,7 +168,7 @@ yerux add NAME --path DIR [--version REQ]
        yerux add NAME --git URL [--tag TAG | --version REQ]
 ```
 
-Updates yerux.lock.
+Updates yerux.lock. Use `--selfhost` with an installed driver to resolve and write supported manifests in Yerux.
 
 
 ## `remove`
@@ -184,7 +190,9 @@ Write or verify yerux.lock.
 yerux lock [--locked | --update]
 ```
 
---locked fails if the lock file would change; --update re-resolves every dependency.
+`--locked` fails if the lock file would change. `--update` re-resolves every dependency.
+The selfhost driver also accepts `yerux --selfhost update` as an alias for
+`yerux --selfhost lock --update`.
 
 
 ## `obj`
