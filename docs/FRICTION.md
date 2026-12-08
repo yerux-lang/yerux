@@ -863,4 +863,7 @@ Found by writing one program per Rust error message the self-host did not have (
 accepted a struct or enum that contains itself, `impl Copy`, a trait implemented twice, a generic `main`, `[value; N]`
 over a value that owns memory, and an impl whose method does not match the signature its trait declares. All are
 rejected now with the Rust compiler's message (`tests/e2407_struct_contains_itself.yx` to `tests/e2417_*`).
+A second batch closed the same kind of hole in `match`: a name bound twice in a pattern, `name @ pattern` moving an
+owned value, `match` on a Float, a struct or a tuple that owns memory, and `match mut` on a temporary were accepted
+(`tests/e2418_*` to `tests/e2429_*`).
 

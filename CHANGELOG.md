@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self check` rejects the invalid patterns and `match` subjects `yerux check` rejects, with the same messages
+  (friction 305).
 - `yerux-self check` rejects types that contain themselves, `impl Copy`, a trait implemented twice, a generic or
   parametrised `main`, `[value; N]` over owned values and trait impls with the wrong signatures (friction 305).
 - `yerux-self` knows `s.hash()`, compiles `todo()` and `unreachable()`, and rejects names that do not exist such as

@@ -3604,7 +3604,12 @@ fn infer_field(types: mut Types, tree: view List<ast.AstNode>, index: Int, acces
     if field >= 0 {
       return instantiate(types.shapes.at(shape).fields.at(field).ty, types.shapes.at(shape).generics, receiver)
     }
-    issue(types, "struct {receiver} has no field '{name}'")
+    if receiver.starts_with("$tuple") && name.starts_with("_") {
+      let count = types.shapes.at(shape).fields.len()
+      point(types, tree, index)
+      issue(types, "the tuple {type_terms.pretty(receiver)} has no element .{name.slice(1, name.len())}")
+      note(types, "it has {count} element(s): .0 to .{count - 1}")
+    } else { issue(types, "struct {receiver} has no field '{name}'") }
   } else if type_terms.base(receiver) == "Result" || type_terms.base(receiver) == "Option" {
     point(types, tree, index)
     issue(types, "type {type_terms.pretty(receiver)} has no fields")
@@ -4152,6 +4157,18 @@ fn check_assignment(types: mut Types, tree: view List<ast.AstNode>, index: Int) 
     note(types, "help: use `l.set(i, value)` to replace an element")
     return
   }
+  if tree.at(target).tag == "StructLit" && ast.name_at(tree, target, 0).starts_with("$tuple") {
+    // `(a, b) = value`: the value must be a tuple with as many elements
+    let places = child_count(tree, ast.child(tree, target, 2))
+    let value = ast.child(tree, index, 1)
+    if tree.at(value).tag == "StructLit" && child_count(tree, ast.child(tree, value, 2)) != places {
+      let found = infer(types, tree, value, unknown())
+      point(types, tree, value)
+      issue(types, "cannot assign {type_terms.pretty(found)} to a tuple of {places} places")
+      note(types, "the right side must be a tuple with the same number of elements")
+      return
+    }
+  }
   point(types, tree, target)
   if types.in_drop && is_self_var(types, tree, target) {
     issue(types, String.from("cannot replace or mutably lend all of `self` during Drop"))
@@ -4264,6 +4281,11 @@ fn pattern_names(tree: view List<ast.AstNode>, node: Int, out: mut List<String>)
 fn check_pattern(types: mut Types, tree: view List<ast.AstNode>, node: Int, subject: view String, mode: view String, borrows: mut Bool) {
   let tag = String.from(tree.at(node).tag)
   if tag == "Bind" {
+    if types.moving_match && tree.at(ast.child(tree, node, 1)).tag != "_" && owns_value(types, subject) {
+      point(types, tree, node)
+      issue(types, "a `name @ pattern` cannot move an owned value")
+      note(types, "help: bind the whole value with a plain name, then `match` it")
+    }
     let id = types.identities.at(node)
     if id >= 0 {
       types.bindings.set(id, String.from(subject))
@@ -4294,7 +4316,12 @@ fn check_pattern(types: mut Types, tree: view List<ast.AstNode>, node: Int, subj
     }
   } else if tag == "Variant" {
     let shape = shape_index(types, subject)
-    if shape < 0 || !types.shapes.at(shape).is_enum { return }
+    if shape < 0 || !types.shapes.at(shape).is_enum {
+      if integer(numeric_type(subject)) || subject == "Char" || subject == "Bool" || subject.starts_with("$tuple") {
+        pattern_mismatch(types, tree, node, "an enum variant", subject)
+      }
+      return
+    }
     let name = type_terms.last_name(ast.name_at(tree, node, 0))
     let variant = variant_index(types.shapes.at(shape), name)
     if variant < 0 {
@@ -4326,11 +4353,15 @@ fn check_pattern(types: mut Types, tree: view List<ast.AstNode>, node: Int, subj
       i = tree.at(i).end
     }
   } else if tag == "TuplePat" {
-    if !subject.starts_with("$tuple") { return }
+    if !subject.starts_with("$tuple") {
+      pattern_mismatch(types, tree, node, "a tuple", subject)
+      return
+    }
     let parts = type_terms.arguments(subject)
     let items = ast.child(tree, node, 0)
     if child_count(tree, items) != parts.len() {
-      issue(types, "the tuple pattern binds {child_count(tree, items)} value(s) but the tuple has {parts.len()}")
+      point(types, tree, node)
+      issue(types, "this pattern has {child_count(tree, items)} elements but {type_terms.pretty(subject)} has {parts.len()}")
       return
     }
     var i = items + 1
@@ -4340,14 +4371,108 @@ fn check_pattern(types: mut Types, tree: view List<ast.AstNode>, node: Int, subj
     }
   } else if tag == "PatRange" {
     let char = tree.at(ast.child(tree, node, 0)).tag == "true"
-    if char { expect_type(types, subject, String.from("Char")) }
-    else if !integer(subject) { expect_type(types, subject, String.from("Int")) }
+    if char { if subject != "Char" { pattern_mismatch(types, tree, node, "a Char", subject) } }
+    else if !integer(numeric_type(subject)) { pattern_mismatch(types, tree, node, "an Int", subject) }
   } else if tag == "Text" {
     if subject != "String" { expect_type(types, subject, String.from("Text")) }
   } else if tag == "Bool" || tag == "Int" || tag == "Char" {
-    var ty = String.from(tag)
-    if tag == "Int" && integer(subject) { ty = String.from(subject) }
-    expect_type(types, subject, ty)
+    if tag == "Int" {
+      if !integer(numeric_type(subject)) { pattern_mismatch(types, tree, node, "an Int", subject) }
+    } else if subject != tag {
+      var what: Text = "a Bool"
+      if tag == "Char" { what = "a Char" }
+      pattern_mismatch(types, tree, node, what, subject)
+    }
+  }
+}
+
+fn pattern_mismatch(types: mut Types, tree: view List<ast.AstNode>, node: Int, what: Text, subject: view String) {
+  if subject == "?" { return }
+  point(types, tree, node)
+  issue(types, "this pattern is {what} but the value being matched is {type_terms.pretty(subject)}")
+}
+
+// whether the patterns are the plain ones of an enum match: variants binding names, and `_`
+fn plain_arms(tree: view List<ast.AstNode>, arms: Int) -> Bool {
+  var i = arms + 1
+  while i < tree.at(arms).end {
+    if tree.at(ast.child(tree, i, 1)).tag != "_" || !flat_variant(tree, ast.child(tree, i, 0)) { return false }
+    i = tree.at(i).end
+  }
+  return true
+}
+
+// what `match` accepts as a value: enums, tuples of copyable values, integers, Char and Bool
+fn check_matchable(types: mut Types, tree: view List<ast.AstNode>, arms: Int, scrutinee: Int, subject: view String) {
+  if subject == "?" || subject == "nothing" { return }
+  let shape = shape_index(types, subject)
+  if subject.starts_with("$tuple") {
+    if owns_value(types, subject) && tree.at(scrutinee).tag != "Move" {
+      point(types, tree, scrutinee)
+      issue(types, String.from("cannot `match` on a tuple that owns memory"))
+      note(types, "help: take it apart first: `let (a, b) = move pair`")
+    }
+    return
+  }
+  if (shape >= 0 && types.shapes.at(shape).is_enum) || integer(numeric_type(subject)) || subject == "Char" ||
+      subject == "Bool" { return }
+  point(types, tree, scrutinee)
+  if plain_arms(tree, arms) {
+    issue(types, "`match` needs an enum value here, found {type_terms.pretty(subject)}")
+    note(types, "`match` also works on tuples, Int, Char and Bool when the arms are patterns such as `0`, `1..=9`, `'a'`, `(x, y)` or `n`")
+  } else {
+    issue(types, "cannot `match` on a value of type {type_terms.pretty(subject)}")
+    note(types, "`match` works on enums, tuples of copyable values, Int, Char and Bool")
+    note(types, "help: for Text and String compare with `==` or `.eq(..)` in an `if`")
+  }
+}
+
+// a pattern binds each name once; the alternatives of an or-pattern share theirs
+fn check_bound_once(types: mut Types, tree: view List<ast.AstNode>, node: Int, seen: mut List<String>) {
+  let tag = String.from(tree.at(node).tag)
+  if tag == "Bind" {
+    let name = ast.name_at(tree, node, 0)
+    if seen.contains(name) {
+      point(types, tree, node)
+      issue(types, "the name '{name}' is bound twice in this pattern")
+    }
+    seen.push(move name)
+    check_bound_once(types, tree, ast.child(tree, node, 1), seen)
+  } else if tag == "Or" {
+    check_bound_once(types, tree, ast.child(tree, node, 0) + 1, seen)
+  } else if tag == "Variant" || tag == "TuplePat" {
+    var items = ast.child(tree, node, 0)
+    if tag == "Variant" { items = ast.child(tree, node, 1) }
+    var i = items + 1
+    while i < tree.at(items).end {
+      check_bound_once(types, tree, i, seen)
+      i = tree.at(i).end
+    }
+  }
+}
+
+// a guard might fail after an owned payload was already moved into a name
+fn check_moving_guard(types: mut Types, tree: view List<ast.AstNode>, pat: Int, subject: view String) {
+  if tree.at(pat).tag != "Variant" { return }
+  let shape = shape_index(types, subject)
+  if shape < 0 { return }
+  let variant = variant_index(types.shapes.at(shape), type_terms.last_name(ast.name_at(tree, pat, 0)))
+  if variant < 0 { return }
+  let items = ast.child(tree, pat, 1)
+  var i = items + 1
+  var at = 0
+  while i < tree.at(items).end && at < types.shapes.at(shape).variants.at(variant).payload.len() {
+    let payload = instantiate(types.shapes.at(shape).variants.at(variant).payload.at(at),
+      types.shapes.at(shape).generics, subject)
+    if tree.at(i).tag == "Bind" && tree.at(ast.child(tree, i, 1)).tag == "_" && owns_value(types, payload) {
+      point(types, tree, i)
+      issue(types, "a guard (`if ..`) cannot be used on an arm that moves an owned payload")
+      note(types, "the guard might fail after the payload was already moved into the name, and the next arm could no longer use it")
+      note(types, "help: use `match e {{ .. }}` (borrow the payloads) for the guarded arms, or test inside the arm body")
+      return
+    }
+    at = at + 1
+    i = tree.at(i).end
   }
 }
 
@@ -4529,6 +4654,12 @@ fn check_match(types: mut Types, returns: mut Returns, tree: view List<ast.AstNo
   }
   let subject = infer(types, tree, scrutinee, unknown())
   let root = root_place(types, tree, scrutinee)
+  if mutable && root < 0 {
+    point(types, tree, scrutinee)
+    issue(types, "`match mut` needs a variable or a field to modify in place")
+    note(types, "help: store the value in a `var` first, then `match mut` that variable")
+  }
+  check_matchable(types, tree, ast.child(tree, index, 1), scrutinee, subject)
   var mode = String.from("Own")
   var id = -1
   if root >= 0 && types.verify_ownership {
@@ -4573,6 +4704,11 @@ fn check_match(types: mut Types, returns: mut Returns, tree: view List<ast.AstNo
     // a call result is owned by the `match`, like `match move`, except that tuple patterns borrow its parts
     types.temporary_match = (tree.at(scrutinee).tag == "Call" || tree.at(scrutinee).tag == "Method") && root < 0
     check_pattern(types, tree, ast.child(tree, i, 0), subject, mode, borrows)
+    var bound = List<String>.new()
+    check_bound_once(types, tree, ast.child(tree, i, 0), bound)
+    if types.moving_match && tree.at(ast.child(tree, i, 1)).tag != "_" {
+      check_moving_guard(types, tree, ast.child(tree, i, 0), subject)
+    }
     types.moving_match = false
     types.temporary_match = false
     borrowing.push(borrows)
@@ -4889,7 +5025,11 @@ fn check_unpack(types: mut Types, tree: view List<ast.AstNode>, pattern: Int, ty
   if !ty.starts_with("$tuple") || child_count(tree, fields) != args.len() {
     if ty.starts_with("$tuple") {
       issue(types, "this pattern has {child_count(tree, fields)} names but {type_terms.pretty(ty)} has {args.len()} elements")
-    } else if ty != "?" { issue(types, "tuple pattern does not match {type_terms.pretty(ty)}") }
+    } else if ty != "?" {
+      point(types, tree, pattern)
+      issue(types, "cannot destructure a value of type {type_terms.pretty(ty)}: only tuples can be taken apart this way")
+      note(types, "help: for a struct, read its fields: `let a = p.x`")
+    }
     return
   }
   var at = fields + 1
