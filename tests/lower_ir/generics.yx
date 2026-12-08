@@ -1,0 +1,76 @@
+struct Point { x: Int, y: Int }
+
+enum Tree<A, B> { Leaf, Pair(A, B) }
+
+struct Holder { first: Option<Int>, last: Result<Point, Text> }
+
+fn half(n: Int) -> Option<Int> {
+  if n % 2 == 0 { return Some(n / 2) }
+  return None
+}
+
+fn check(n: Int) -> Result<Point, Text> {
+  if n < 0 { return Err("negative") }
+  return Ok(Point { x: n, y: n + 1 })
+}
+
+fn wrap(n: Int) -> Option<Option<Int>> {
+  if n == 0 { return Option.None }
+  return Option.Some(half(n))
+}
+
+fn pick(n: Int) -> Tree<Int, Bool> {
+  if n == 0 { return Tree.Leaf }
+  return Tree.Pair(n, true)
+}
+
+fn count(o: view Option<Option<Int>>) -> Int {
+  match o {
+    Some(Some(x)) => { return x }
+    Some(None) => { return -1 }
+    None => { return -2 }
+  }
+}
+
+fn show(r: view Result<Point, Text>) {
+  match r {
+    Ok(p) => { print(p.x + p.y) }
+    Err(e) => { print(e) }
+  }
+}
+
+fn main() {
+  match half(4) {
+    Some(v) => { print(v) }
+    None => { print(-1) }
+  }
+  show(check(3))
+  show(check(-3))
+  match pick(2) {
+    Tree.Pair(a, _) => { print(a) }
+    Tree.Leaf => {}
+  }
+  for n in 0..4 { print(count(wrap(n))) }
+  var h = Holder { first: half(10), last: check(1) }
+  show(h.last)
+  h.first = None
+  let k = match h.first {
+    Option.Some(x) => x
+    Option.None => 42
+  }
+  print(k)
+  match wrap(2) {
+    Some(Some(x)) if x > 0 => { print(x) }
+    Some(Some(_) | None) => { print(8) }
+    None => { print(9) }
+  }
+  match h.first {
+    Some(1 | 2) => { print(1) }
+    _ => { print(0) }
+  }
+  let name = match check(5) {
+    Ok(_) => "ok"
+    Err(_) => "no"
+  }
+  print(name)
+}

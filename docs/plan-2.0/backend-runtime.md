@@ -141,8 +141,16 @@ Estado:
 - **B0 hecho:** `tests/native_matrix.sh` con línea base de todo el corpus en `tests/native_matrix.pass`. Pasada
   completa (630 programas, `-j 2`, unos 7 minutos): C 630, nativo Rust 630, `native.yx` 65 (565 SKIP) y `yx` 630,
   sin ningún FAIL.
-- **B1 empezado:** `selfhost/ir.yx` tiene el modelo del IR, su volcado y un lector; `tests/ir_roundtrip.sh` comprueba
-  que reproduce byte a byte `yerux ir` (con y sin optimizador). Falta el lowering, que depende del front.
+- **B1 empezado:** `selfhost/ir.yx` tiene el modelo del IR, su volcado y un lector (`tests/ir_roundtrip.sh`), y
+  `selfhost/lower.yx` baja el árbol enlazado y comprobado del front a ese IR. Cubre funciones sobre `Int`, `Bool`,
+  `Char`, `Text`, structs y enums compuestos de ellos, también genéricos, `Option` y `Result` (por valor, `view`,
+  `mut` y como resultado); variables, campos, literales de struct y variantes con datos; `match` con patrones
+  anidados, literales, rangos, `|` y guardas (como valor, solo de una palabra); el `Equal` derivado; `if` (también
+  como valor), `while`, `for` sobre rangos sin `step`, `break`, `continue`, `return`, operadores, llamadas y `print`.
+  `tests/lower_ir.sh` exige el mismo volcado, byte a byte, que `yerux ir --full --no-opt` sin sus líneas `ranges:`.
+  Medido en 104 programas de `tests/` sin colecciones ni `import`: 54 idénticos, 0 distintos y 50 fuera del
+  subconjunto (métodos, alias, funciones y structs genéricos, otros anchos numéricos, `step`, `unsafe`, `comptime`,
+  floats, `impl`). Tampoco cubre nombres dentro de `|`, patrones de tuplas ni el operador `?`.
 - **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
   clase de cada argumento), `link`, `main`, ubicaciones, rangos declarados y la marca de biblioteca;
   `selfhost/ir.yx` lo lee entero. No incluye la información de depuración (B9).
@@ -159,7 +167,8 @@ Estado:
   Medido con la máquina cargada: `fib` 1,26 a 1,29, `textops` 1,17 a 1,2, y `sort` y `strbuild`, que oscilan entre
   1,05 y 1,3 sin diferencia entre versiones del emisor. En `fib` el reparto de registros ya es casi el de Rust y la
   alineación del código no explica la diferencia: hace falta un perfilador antes de seguir.
-- **B5 bloqueado:** el punto fijo nativo necesita el lowering en Yerux (B1), que depende del front.
+- **B5 desbloqueado, pendiente de B1:** el punto fijo nativo llega cuando `lower.yx` cubra lo que usan las etapas
+  del compilador (structs, enums con datos, `String`, `List`, genéricos, destructores y la biblioteca estándar).
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
   grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. La pasada completa de `native_matrix.sh` incluye los
   goldens de stdlib y concurrencia.

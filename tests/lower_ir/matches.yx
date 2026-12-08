@@ -1,0 +1,49 @@
+struct Pair { a: Int, b: Int }
+
+enum Step { Stop, Add(Int), Both(Pair, Int), Skip(Pair) }
+
+enum Mode { Fast, Slow }
+
+fn run(s: view Step, mode: Mode) -> Int {
+  var total = 0
+  match s {
+    Step.Add(n) => {
+      total = n + 1
+    }
+    Step.Both(_, k) => { total = k }
+    Step.Skip(_) => {}
+    Step.Stop => { return -1 }
+  }
+  let factor = match mode {
+    Mode.Fast => match s {
+      Step.Stop => 3
+      _ => 4
+    }
+    Mode.Slow => if total > 2 { 1 } else { 2 }
+  }
+  return total * factor
+}
+
+fn change(s: mut Step) {
+  s = Step.Both(Pair { a: 1, b: 2 }, 9)
+}
+
+fn main() {
+  var s = Step.Add(4)
+  print(run(s, Mode.Fast))
+  print(run(s, Mode.Slow))
+  change(s)
+  print(run(s, Mode.Slow))
+  let p = Pair { a: 5, b: 6 }
+  print(run(Step.Skip(p), Mode.Fast))
+  print(run(Step.Stop, Mode.Slow))
+  for i in 0..3 {
+    match s {
+      Step.Both(q, k) => {
+        if i == 1 { continue }
+        print(q.b + k + i)
+      }
+      _ => { break }
+    }
+  }
+}
