@@ -147,7 +147,7 @@ for backend in c rust self yx; do
 done
 column=2
 for backend in c rust self yx; do
-  if awk -F'\t' -v c=$column '$c ~ /^SKIP/' "$work/matrix.tsv" | grep -q .; then
+  if awk -F'\t' -v c=$column '$c ~ /^SKIP/' "$work/matrix.tsv" | grep . >/dev/null; then
     echo "-- $backend SKIP by cause"
     awk -F'\t' -v c=$column '$c ~ /^SKIP/ { print substr($c, 6) }' "$work/matrix.tsv" | sort | uniq -c | sort -rn | head -n 12
   fi
