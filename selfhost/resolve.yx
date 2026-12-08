@@ -66,6 +66,23 @@ fn issue(resolver: mut Resolver, module_id: Int, message: view String) {
       io.eprintln("error: module '{parts.at(2)}' has no item called '{parts.at(3)}'")
     } else if parts.len() == 4 && parts.at(0) == "private-item" {
       io.eprintln("error: '{parts.at(3)}' is private in module '{parts.at(2)}'")
+    } else if message == "late-import" {
+      io.eprintln("error: `import` must come before every other declaration")
+      io.eprintln("  = help: move all `import` lines to the top of the file")
+    } else if parts.len() == 2 && parts.at(0) == "cycle" {
+      // the modules still loading from the one imported again, up to this one
+      var chain = String.from(parts.at(1))
+      // the entry module has no name of its own: it is the target when no loading module is called so
+      var named = false
+      for known in resolver.modules { if known.loading && known.owner == parts.at(1) { named = true } }
+      var seen = false
+      for known in resolver.modules {
+        if known.loading && seen { chain.push_str(" -> {known.owner}") }
+        if known.loading && (known.owner == parts.at(1) || (known.owner == "@" && !named)) { seen = true }
+      }
+      io.eprintln("error: import cycle: {chain} -> {parts.at(1)}")
+      io.eprintln("  = modules cannot import each other, directly or through others")
+      io.eprintln("  = help: move what they share into a third module that both of them import")
     } else { io.eprintln(row) }
   } else { print(row) }
   resolver.errors = resolver.errors + 1

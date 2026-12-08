@@ -3780,9 +3780,13 @@ fn breaks_out(tree: view List<ast.AstNode>, node: Int, nested: Bool) -> Bool {
   }
   var inside = nested
   if tag == "While" || tag == "For" { inside = true }
+  let sequence = tag == "Block" || tag == "[" || tag == "Scope" || tag == "Unsafe"
   var at = node + 1
   while at < tree.at(node).end {
     if breaks_out(tree, at, inside) { return true }
+    // a `break` written after the sequence already left is never reached
+    let statement = String.from(tree.at(at).tag)
+    if sequence && (statement == "Return" || statement == "Continue" || returns_value(tree, at)) { break }
     at = tree.at(at).end
   }
   return false

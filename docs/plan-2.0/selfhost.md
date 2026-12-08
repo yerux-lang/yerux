@@ -148,6 +148,10 @@ rechazan ya las closures que modifican lo prestado en la misma llamada o guardan
 `clone`, `.at(i) = v`, un `Text` de un temporal como `view String`, el receptor movido por un argumento y prestar
 como `mut` lo de un `Shared`, `tests/e*.yx` ya no tiene programas inválidos aceptados.
 
+Paridad de diagnósticos (H5): los errores que solo veía el generador (`codegen: ..`) y casi todos los de texto
+distinto en `tests/e*.yx` dan ya el primer error de Rust. Quedan de ese grupo `e1517`, `e2202`, `e728` (objeto
+`dyn` con receptor de otro tipo) y `e984` (Rust da primero el resultado descartado; el selfhost, el tipo del argumento).
+
 ## 4. Riesgos
 
 - **Blanco móvil**: cada función nueva del compilador Rust abre brecha (la ronda 26 encontró dos recién

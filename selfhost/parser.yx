@@ -400,6 +400,10 @@ fn fields(p: mut Parser) -> String {
   expect(p, "{{")
   var out = String.from("[")
   while !at_close(p, "}}") {
+    if p.build && kw(p, "move") && p.tokens.at(current(p, 1)).kind == "Id" && (sym_at(p, 2, ",") || sym_at(p, 2, "}}")) &&
+        fail(p, "a field is written `name: move value`") {
+      note(p, "help: the short form `Point {{ x }}` only copies; to hand a variable over write `x: move x`")
+    }
     let field = ident(p)
     if sym(p, ",") || sym(p, "}}") {
       append(out, node2("FieldInit", field, node1("Var", field)))
@@ -454,7 +458,10 @@ fn after_name(p: mut Parser, name: view String) -> String {
   let has_fields = is_name(p, 1) && sym_at(p, 2, ":") && !kw_at(p, 3, "while") && !kw_at(p, 3, "for")
   let empty_literal = sym_at(p, 1, "}}") && (generic != "_" || constructor_name(p, start, angle))
   let shorthand = is_name(p, 1) && (sym_at(p, 2, ",") || sym_at(p, 2, "}}")) && constructor_name(p, start, angle)
-  if sym(p, "{{") && (has_fields || empty_literal || shorthand) {
+  // `N { move name }` is read as a literal so that it can be explained
+  let moved = p.build && kw_at(p, 1, "move") && is_name(p, 2) && (sym_at(p, 3, ",") || sym_at(p, 3, "}}")) &&
+    constructor_name(p, start, angle)
+  if sym(p, "{{") && (has_fields || empty_literal || shorthand || moved) {
     let literal = node3("StructLit", full_path, generic, fields(p))
     return spanned(p, move literal, start - 1)
   }
@@ -715,7 +722,10 @@ fn postfix(p: mut Parser, base: String, first: Int) -> String {
         let field = "_{index}"
         out = spanned(p, node2("Field", out, hex(field)), first)
       } else {
-        let member = ident(p)
+        // `module.spawn(..)`: the resolver says that no module exports a reserved word
+        var member = String.new()
+        if p.build && kw(p, "spawn") { member = bump(p) }
+        else { member = ident(p) }
         if sym(p, "(") {
           let values = args(p)
           out = "Method({out},{member},{values}{span_pos(p, first)})"
@@ -749,13 +759,16 @@ fn parse_unary(p: mut Parser) -> String {
 fn unary_inner(p: mut Parser) -> String {
   if p.failed { return String.new() }
   if sym(p, "!") || sym(p, "-") {
+    let sign = p.i
     let op = bump(p)
     let value = parse_unary(p)
-    return unary(p, op, value)
+    let made = unary(p, op, value)
+    return spanned(p, move made, sign)
   }
   if eat(p, "*") {
+    let star = p.i - 1
     let value = parse_unary(p)
-    return "Method({value},676574,[])"
+    return spanned(p, "Method({value},676574,[])", star)
   }
   if kw(p, "comptime") && (p.tokens.at(current(p, 1)).kind == "Id" ||
       p.tokens.at(current(p, 1)).kind == "Num" || p.tokens.at(current(p, 1)).kind == "Char" ||
@@ -1055,12 +1068,16 @@ fn loop_stmt(p: mut Parser, label: view String, is_parallel: Bool) -> String {
   }
   var parallel_at = p.i
   if is_parallel { parallel_at = p.i - 1 }
+  let keyword = p.i
   if !eat_kw(p, "for") {
     if is_parallel { let first = fail(p, "expected 'for' after 'parallel'") }
     else { p.failed = true }
     return String.new()
   }
   let mutable = eat_kw(p, "mut")
+  if p.build && sym(p, "(") && fail(p, "a `for` loop takes a single name, not a tuple pattern") {
+    note(p, "help: loop over the pair and read its elements: `for p in list {{ .. p.0 .. p.1 .. }}`")
+  }
   let n = ident(p)
   if !eat_kw(p, "in") && fail(p, "expected `in` after the loop variable") {
     note(p, "example: `for i in 0..10 {{ .. }}` or `for x in list {{ .. }}`")
@@ -1090,7 +1107,9 @@ fn loop_stmt(p: mut Parser, label: view String, is_parallel: Bool) -> String {
     let closure = "Closure(false,false,true,false,[Param({n},View,_)],_,{body})"
     return "Expr(Call(5f5f706172616c6c656c5f6c697374,[{first},{closure}]))"
   }
-  return "For({label},{n},{mutable},{iter},{step},{body})"
+  // positioned at the `for` itself: where the Rust compiler reports a panic of the loop
+  let made = "For({label},{n},{mutable},{iter},{step},{body})"
+  return positioned(p, move made, keyword)
 }
 
 // `if c { .. v } else { .. w }` where a value is wanted: both branches are required.
