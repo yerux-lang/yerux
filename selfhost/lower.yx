@@ -1213,12 +1213,13 @@ fn show_value(l: mut Lower, name: view String) {
     return
   }
   let result = zero_slot(l, 3)
-  if name == "Show__Int__show" {
+  if name == "Show__Int__show" || name == "Show__Char__show" {
     let flag = track(l, -1, result, "String")
     var args = List<Int>.new()
     args.push(result)
     args.push(1)
-    call_helper(l, "__str_push_int", -1, args)
+    if name == "Show__Char__show" { call_helper(l, "__str_push_char", -1, args) }
+    else { call_helper(l, "__str_push_int", -1, args) }
     let unused = register(l)
     emit(l, instruction(ir.Kind.Const, flag, -1, -1, 0))
     finish_string(l, result)
@@ -3001,13 +3002,15 @@ fn routine(l: mut Lower, k: Int) -> ir.Function {
   var name = String.from(l.helpers.at(k).kind)
   let ty = String.from(l.helpers.at(k).ty)
   var parameters = 3
-  if name == "__str_push_int" || name == "__list_grow" { parameters = 2 }
+  if name == "__str_push_int" || name == "__str_push_char" || name == "__list_grow" { parameters = 2 }
   if ty != "" { parameters = 1 }
   l.registers = parameters
   l.current = block(l)
   var result = -1
   if name == "__str_push" { push_bytes(l) } else if name == "__str_push_int" { push_int(l) } else if
-  name == "__list_grow" {
+  name == "__str_push_char" {
+    push_char(l)
+  } else if name == "__list_grow" {
     grow_list(l)
   } else if name == "__str_eq" {
     result = equal_bytes(l)
@@ -3234,6 +3237,52 @@ fn push_int(l: mut Lower) {
   append(l, 0, start, length)
 }
 
+// __str_push_char(string, char): form the UTF-8 bytes in a one-word slot, then append them.
+fn push_char(l: mut Lower) {
+  let bytes = new_slot(l, 1)
+  let size = register(l)
+  char_bytes(l, bytes, size, 1, 128, 0)
+  append(l, 0, bytes, size)
+}
+
+fn char_bytes(l: mut Lower, bytes: Int, size: Int, width: Int, limit: Int, prefix: Int) {
+  if width < 4 {
+    let fits = with_constant(l, "Lt", 1, limit)
+    let yes = block(l)
+    let no = block(l)
+    let join = block(l)
+    terminate(l, ir.Term.Branch(fits, yes, no))
+    l.current = yes
+    write_char_bytes(l, bytes, size, width, prefix)
+    jump(l, join)
+    l.current = no
+    if width == 1 { char_bytes(l, bytes, size, 2, 2048, 192) }
+    else if width == 2 { char_bytes(l, bytes, size, 3, 65536, 224) }
+    else { char_bytes(l, bytes, size, 4, 0, 240) }
+    jump(l, join)
+    l.current = join
+  } else {
+    write_char_bytes(l, bytes, size, width, prefix)
+  }
+}
+
+fn write_char_bytes(l: mut Lower, bytes: Int, size: Int, width: Int, prefix: Int) {
+  for k in 0..width {
+    var factor = 1
+    for j in k + 1..width { factor = factor * 64 }
+    var bits = 1
+    if factor > 1 { bits = with_constant(l, "Div", bits, factor) }
+    if k > 0 {
+      bits = with_constant(l, "Mod", bits, 64)
+      bits = with_constant(l, "Add", bits, 128)
+    } else if prefix > 0 {
+      bits = with_constant(l, "Add", bits, prefix)
+    }
+    emit(l, instruction(ir.Kind.Store8, -1, bytes, bits, k))
+  }
+  emit(l, instruction(ir.Kind.Const, size, -1, -1, width))
+}
+
 // __str_eq(string, bytes, n) -> Bool
 fn equal_bytes(l: mut Lower) -> Int {
   let result = constant(l, 0)
@@ -3357,7 +3406,7 @@ fn instance_of(l: view Lower, tree: view List<ast.AstNode>, call: Int, index: In
 fn format_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
   let held = ast.child(tree, ast.child(tree, node, 1), 1)
   let ty = expression_type(l, held)
-  if ty != "Int" && ty != "Bool" && ty != "Text" && ty != "String" {
+  if ty != "Int" && ty != "Bool" && ty != "Text" && ty != "String" && ty != "Char" {
     unsupported("interpolating {ty}")
   }
   if ty == "String" && !is_stored(l, tree, held) { return "std__fmt_own__{ty}" }

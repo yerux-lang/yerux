@@ -164,10 +164,10 @@ Estado:
   incluidos estáticos y receptores `view`, `mut` y por valor.
   `tests/lower_ir/generic_functions.yx` verifica instanciación explícita e inferida, llamadas entre genéricos
   y parámetros y retornos que poseen memoria.
-  `tests/lower_ir/interpolation*.yx` comprueba interpolación de `Int`, `Bool`, `Text` y `String`,
+  `tests/lower_ir/interpolation*.yx` comprueba interpolación de `Int`, `Bool`, `Char`, `Text` y `String`,
   incluidos temporales y la transferencia de su propiedad al formateador.
   `tests/lower_ir/split*.yx` cubre `String.split` con separadores UTF-8, piezas vacías y el pánico de separador vacío.
-  La pasada focalizada con `Y=target/debug/yerux bash tests/lower_ir.sh` dio 22 idénticos, 0 distintos y 0 omitidos.
+  La pasada focalizada con `Y=target/debug/yerux bash tests/lower_ir.sh` dio 23 idénticos, 0 distintos y 0 omitidos.
 - **B2, preparación hecha:** `yerux ir --full` añade al volcado literales, vtables, `extern` (nombres, llamadas y
   clase de cada argumento), `link`, `main`, ubicaciones, rangos declarados y la marca de biblioteca;
   `selfhost/ir.yx` lo lee entero. No incluye la información de depuración (B9).
@@ -185,7 +185,9 @@ Estado:
   1,05 y 1,3 sin diferencia entre versiones del emisor. En `fib` el reparto de registros ya es casi el de Rust y la
   alineación del código no explica la diferencia: hace falta un perfilador antes de seguir.
 - **B5 desbloqueado, pendiente de B1:** el punto fijo nativo llega cuando `lower.yx` cubra lo que usan las etapas
-  del compilador (structs, enums con datos, `String`, `List`, genéricos, destructores y la biblioteca estándar).
+  del compilador. Al enlazar `selfhost/lexer.yx` con `yerux-self build --emit-ast` e intentar bajarlo, el primer
+  bloqueo observado es un `impl` de trait de la biblioteca enlazada (`lower: unsupported: a user trait impl`).
+  También quedan los genéricos propios de un método y los resultados `Self` que el front resuelve como `?`.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques
   grandes) y `--debug-alloc` cuenta como `--native-debug-alloc`. La pasada completa de `native_matrix.sh` incluye los
   goldens de stdlib y concurrencia.
