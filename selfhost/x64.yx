@@ -749,10 +749,13 @@ fn emit_heap(a: mut Asm, rt: view Runtime) {
     op(a, "c3")
     bind(a, shared)
   }
-  // the lock clobbers rcx
-  op(a, "51")
-  lock(a, HEAP_LOCK)
-  op(a, "59")
+  // without threads nobody else can reach the heap: no lock
+  if rt.workers {
+    // the lock clobbers rcx
+    op(a, "51")
+    lock(a, HEAP_LOCK)
+    op(a, "59")
+  }
   free_list(a)
   op(a, "48 8b 02 48 85 c0")
   jcc(a, 4, bump)
@@ -778,7 +781,7 @@ fn emit_heap(a: mut Asm, rt: view Runtime) {
   jmp(a, bump)
   bind(a, done)
   if rt.debug { count(a, ALLOCATIONS) }
-  unlock(a, HEAP_LOCK)
+  if rt.workers { unlock(a, HEAP_LOCK) }
   op(a, "c3")
   bind(a, large)
   op(a, "48 81 c7 ff 0f 00 00 48 81 e7 00 f0 ff ff 48 89 fe 56")
@@ -831,11 +834,11 @@ fn emit_heap(a: mut Asm, rt: view Runtime) {
     op(a, "c3")
     bind(a, shared)
   }
-  lock(a, HEAP_LOCK)
+  if rt.workers { lock(a, HEAP_LOCK) }
   op(a, "48 0f bd ce")
   free_list(a)
   op(a, "48 8b 02 48 89 07 48 89 3a")
-  unlock(a, HEAP_LOCK)
+  if rt.workers { unlock(a, HEAP_LOCK) }
   bind(a, nothing)
   op(a, "c3")
   bind(a, unmap)
@@ -1582,6 +1585,39 @@ fn pass_arguments(a: mut Asm, args: view List<Int>) {
   }
 }
 
+// move the parameters from where the caller left them to their homes
+fn take_parameters(a: mut Asm, count: Int) {
+  var passed = count
+  if passed > ARGUMENT_REGISTERS { passed = ARGUMENT_REGISTERS }
+  // a home that is the register of a later parameter would overwrite it: then go through the stack
+  var direct = true
+  for later in 0..passed {
+    for earlier in 0..later {
+      if a.home.at(earlier) == argument_register(later) { direct = false }
+    }
+  }
+  if direct {
+    for v in 0..passed { put(a, v, argument_register(v)) }
+  } else {
+    for v in 0..passed {
+      let from = argument_register(v)
+      if from >= 8 { byte(a, 65) }
+      byte(a, 80 + from % 8)
+    }
+    var v = passed - 1
+    while v >= 0 {
+      op(a, "58")
+      put(a, v, RAX)
+      v = v - 1
+    }
+  }
+  // the ones on the stack last, when no argument register holds anything unread
+  for v in passed..count {
+    load_frame(a, RAX, 16 + 8 * (v - ARGUMENT_REGISTERS))
+    put(a, v, RAX)
+  }
+}
+
 fn drop_arguments(a: mut Asm, count: Int) {
   if count > ARGUMENT_REGISTERS {
     op(a, "48 81 c4")
@@ -2106,14 +2142,7 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
   f.size = (words + 1) / 2 * 16
   imm32(a, f.size)
   for k in 0..saved.len() { store_frame(a, saved.at(k), -8 * (k + 1)) }
-  for v in 0..p.functions.at(index).params {
-    if v < ARGUMENT_REGISTERS {
-      put(a, v, argument_register(v))
-    } else {
-      load_frame(a, RAX, 16 + 8 * (v - ARGUMENT_REGISTERS))
-      put(a, v, RAX)
-    }
-  }
+  take_parameters(a, p.functions.at(index).params)
   var at = 0
   let headers = loop_headers(p.functions.at(index))
   for b in 0..p.functions.at(index).blocks.len() {

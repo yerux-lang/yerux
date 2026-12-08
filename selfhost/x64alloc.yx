@@ -648,8 +648,7 @@ pub fn coalesce(f: mut ir.Function) {
       }
       let to = f.blocks.at(b).insts.at(k).d
       let from = f.blocks.at(b).insts.at(k).a
-      // a parameter cannot live in the registers calls destroy: leave it alone
-      if to == from || to < f.params || from < f.params || budget < size { continue }
+      if to == from || to < f.params || budget < size { continue }
       if writes.at(from) == 1 && constant.at(from) { continue }
       budget = budget - size
       if overwrites(f, predecessors, to, from) || overwrites(f, predecessors, from, to) { continue }
@@ -721,8 +720,7 @@ pub fn allocate(f: view ir.Function) -> Allocation {
       // the instruction that starts the interval does not count: a value a call writes arrives after the call
       var crossed = live.clobbered.at(live.high.at(v)) - live.clobbered.at(position)
       if live.high.at(v) > position { crossed = crossed - live.calls.at(live.high.at(v)) }
-      // parameters arrive in registers the caller does not preserve: moving them must not overwrite one another
-      let scratch = v >= f.params && (crossed == 0 || live.weight.at(v) > 3 * crossed)
+      let scratch = crossed == 0 || live.weight.at(v) > 3 * crossed
       if scratch && live.float.at(v) > 0 {
         var found = -1
         for r in 0..vector.len() {
