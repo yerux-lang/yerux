@@ -239,6 +239,7 @@ fn field_type(l: view Lower, ty: view String, k: Int, f: Int) -> String {
 
 fn words(l: view Lower, ty: view String) -> Int {
   if is_scalar(ty) { return 1 }
+  if ty.starts_with("fn(") { return 2 }
   // pointer, length, capacity
   if ty == "String" || is_list(ty) || is_slice(ty) { return 3 }
   let e = sum(l, ty)
@@ -284,7 +285,7 @@ fn element_bytes(l: view Lower, ty: view String) -> Int {
 
 // does a value of the type own heap memory?
 fn owns(l: view Lower, ty: view String) -> Bool {
-  if ty == "String" || is_list(ty) { return true }
+  if ty == "String" || is_list(ty) || ty.starts_with("fn(") { return true }
   let k = shape(l, ty)
   if k >= 0 {
     let destructor = find_method(l, ty, "drop", "Drop")
@@ -316,7 +317,8 @@ fn expression_type(l: view Lower, node: Int) -> String {
 // the type of an expression that has a value this lowering handles
 fn type_of(l: view Lower, node: Int) -> String {
   let ty = expression_type(l, node)
-  if !is_scalar(ty) && ty != "String" && !is_list(ty) && !is_slice(ty) && shape(l, ty) < 0 && sum(l, ty) < 0 { unsupported("a value of type {ty}") }
+  if !is_scalar(ty) && ty != "String" && !is_list(ty) && !is_slice(ty) &&
+      !ty.starts_with("fn(") && shape(l, ty) < 0 && sum(l, ty) < 0 { unsupported("a value of type {ty}") }
   return ty
 }
 
@@ -1044,6 +1046,17 @@ fn method_nodes(l: view Lower, tree: view List<ast.AstNode>, node: Int, target: 
 fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let name = ast.name_at(tree, node, 0)
   let arguments = ast.child(tree, node, 1)
+  let id = l.bound.identities.at(node)
+  if id >= 0 {
+    let ty = type_terms.substitute(l.checked.bindings.at(id), l.current_sub)
+    let lent = callback_loans(l, ty)
+    let result = expression_type(l, node)
+    var returned = String.new()
+    if result != "nothing" { returned = move result }
+    let nodes = call_nodes(tree, arguments, -1)
+    let callee = variable(l, tree, node)
+    return invoke(l, tree, nodes, -1, callee, lent, returned, false, false)
+  }
   let target = function_target(l, tree, node, name)
   if target < 0 {
     let owned_print = name == "std__print_owned"
@@ -1082,21 +1095,42 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
 }
 
 fn direct_call(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, target: Int) -> Int {
+  var lent = List<Bool>.new()
+  for flag in l.signatures.at(target).lent { lent.push(flag) }
+  let result = String.from(l.signatures.at(target).result)
+  let consumes = l.signatures.at(target).consumes_receiver
+  let library = l.signatures.at(target).lib
+  return invoke(l, tree, nodes, target, -1, lent, result, consumes, library)
+}
+
+fn callback_loans(l: view Lower, ty: view String) -> List<Bool> {
+  if !ty.starts_with("fn(") { unsupported("an indirect call on {ty}") }
+  let parts = type_terms.function_parts(ty)
+  var lent = List<Bool>.new()
+  for k in 0..parts.len() - 1 {
+    let param = types.function_parameter(parts.at(k))
+    lent.push(param.mode == "Mut" || (param.mode == "View" && (owns(l, param.ty) || is_slice(param.ty))))
+  }
+  return move lent
+}
+
+fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, target: Int, callee: Int,
+    lent: view List<Bool>, result: view String, consumes: Bool, library: Bool) -> Int {
   // temporaries lent to the call live in variables of its own, released right after it
   let mark = l.owned.len()
   var early = List<Int>.new()
-  hoist(l, tree, nodes, target, early)
+  hoist(l, tree, nodes, lent, early)
   // by-value arguments first, left to right; then the indexes of the lent ones; then the result slot; then the
   // addresses of the lent ones
   var values = List<Int>.new()
   var lent_nodes = List<Int>.new()
   for k in 0..nodes.len() {
     let at = nodes.at(k)
-    if l.signatures.at(target).lent.at(k) {
+    if lent.at(k) {
       values.push(-1)
       if early.at(k) < 0 { lent_nodes.push(at) }
     } else if early.at(k) < 0 {
-      if k == 0 && l.signatures.at(target).consumes_receiver && owns(l, expression_type(l, at)) && is_stored(l, tree, at) {
+      if k == 0 && consumes && owns(l, expression_type(l, at)) && is_stored(l, tree, at) {
         if tree.at(at).tag != "Var" { unsupported("moving a method receiver out of a field or element") }
         give_up(l, tree, at)
       }
@@ -1115,7 +1149,6 @@ fn direct_call(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>
     must_be_stored(l, tree, one)
     prepare(l, tree, one, indexes)
   }
-  let result = String.from(l.signatures.at(target).result)
   var args = List<Int>.new()
   var slot = -1
   if result != "" && !is_scalar(result) {
@@ -1123,15 +1156,20 @@ fn direct_call(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>
     slot = new_slot(l, size)
     args.push(slot)
   }
+  var code = -1
+  if callee >= 0 {
+    code = load(l, callee, 0)
+    args.push(load(l, callee, 8))
+  }
   // a packed Bool element cannot be lent as a word: copy in, and out after the call
   var copied_from = List<Int>.new()
   var copied_to = List<Int>.new()
   var next = 0
   for k in 0..nodes.len() {
     let at = nodes.at(k)
-    if l.signatures.at(target).lent.at(k) && early.at(k) >= 0 {
+    if lent.at(k) && early.at(k) >= 0 {
       args.push(early.at(k))
-    } else if l.signatures.at(target).lent.at(k) {
+    } else if lent.at(k) {
       let lent = place_at(l, tree, at, indexes, next)
       if is_element(l, tree, at) && expression_type(l, at) == "Bool" {
         let aside = new_slot(l, 1)
@@ -1150,9 +1188,11 @@ fn direct_call(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>
   }
   var d = -1
   if result != "" && slot < 0 { d = register(l) }
-  var i = instruction(ir.Kind.Call, d, -1, -1, target)
+  var kind = ir.Kind.Call
+  if callee >= 0 { kind = ir.Kind.CallInd }
+  var i = instruction(kind, d, code, -1, target)
   i.args = move args
-  if l.signatures.at(target).lib { mark_position(l) }
+  if library { mark_position(l) }
   emit(l, move i)
   for c in 0..copied_to.len() {
     let after = load(l, copied_to.at(c), 0)
@@ -1186,16 +1226,16 @@ fn keep_value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
 
 // For each temporary lent to the call, a variable that owns it; the arguments written before it that are computed are
 // evaluated first, so they run left to right. `early` gets the register of each, or -1
-fn hoist(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, target: Int, early: mut List<Int>) {
+fn hoist(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, lent: view List<Bool>, early: mut List<Int>) {
   for k in 0..nodes.len() { early.push(-1) }
   for k in 0..nodes.len() {
     let node = nodes.at(k)
-    if !l.signatures.at(target).lent.at(k) || is_stored(l, tree, node) { continue }
+    if !lent.at(k) || is_stored(l, tree, node) { continue }
     // the copy of a literal is made without moving anything before it
     var earlier = k
     if tree.at(node).tag == "Text" { earlier = 0 }
     for j in 0..earlier {
-      if l.signatures.at(target).lent.at(j) || early.at(j) >= 0 { continue }
+      if lent.at(j) || early.at(j) >= 0 { continue }
       let before = nodes.at(j)
       let kind = tag(tree, before)
       let trivial = kind == "Int" || kind == "Char" || kind == "Bool" || kind == "Var" || kind == "Move" ||
@@ -2925,6 +2965,23 @@ fn type_name(tree: view List<ast.AstNode>, node: Int) -> String {
     let item = type_name(tree, ast.child(tree, node, 0))
     return "Slice<{item}>"
   }
+  if tree.at(node).tag == "FnType" {
+    let params = ast.child(tree, node, 0)
+    var parts = List<String>.new()
+    var at = params + 1
+    while at < tree.at(params).end {
+      let mode = tag(tree, ast.child(tree, at, 0))
+      let ty = type_name(tree, ast.child(tree, at, 1))
+      if mode == "View" { parts.push("view {ty}") }
+      else if mode == "Mut" { parts.push("mut {ty}") }
+      else { parts.push(move ty) }
+      at = tree.at(at).end
+    }
+    let arguments = parts.join(", ")
+    let result = ast.child(tree, node, 1)
+    if tree.at(result).tag == "_" { return "fn({arguments})" }
+    return "fn({arguments}) -> {type_name(tree, result)}"
+  }
   if tree.at(node).tag != "Type" { unsupported("the type node {tree.at(node).tag}") }
   var given = List<String>.new()
   let list = ast.child(tree, node, 1)
@@ -3022,11 +3079,19 @@ fn mark_lent(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
       arguments = method_arguments(tree, at)
       if target >= 0 && l.signatures.at(target).receiver { receiver = ast.child(tree, at, 0) }
     }
-    if target < 0 { continue }
+    var lent = List<Bool>.new()
+    if target >= 0 {
+      for flag in l.signatures.at(target).lent { lent.push(flag) }
+    } else {
+      let id = l.bound.identities.at(at)
+      if tree.at(at).tag != "Call" || id < 0 { continue }
+      let ty = type_terms.substitute(l.checked.bindings.at(id), l.current_sub)
+      lent = callback_loans(l, ty)
+    }
     let nodes = call_nodes(tree, arguments, receiver)
     for k in 0..nodes.len() {
       let argument = nodes.at(k)
-      if l.signatures.at(target).lent.at(k) && tree.at(argument).tag == "Var" {
+      if lent.at(k) && tree.at(argument).tag == "Var" {
         l.boxed.set(l.bound.identities.at(argument), true)
       }
     }
@@ -3616,6 +3681,7 @@ fn request_library(name: view String, pending: mut List<Instance>, seen: mut Lis
 }
 
 fn function_target(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: view String) -> Int {
+  if l.bound.identities.at(node) >= 0 { return -1 }
   if name == "std__fmt_val" { return named_target(l, format_instance(l, tree, node)) }
   if name == "std__print_owned" { return -1 }
   let index = template_index(l, name)
@@ -3675,7 +3741,7 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
       else { request_method(l, owner, "cmp", wanted, pending, seen) }
     }
   }
-  if !is_call { return }
+  if !is_call || l.bound.identities.at(node) >= 0 { return }
   if name == "std__fmt_val" { request_library(format_instance(l, tree, node), pending, seen) }
   if name == "print" && prints_temporary(l, tree, node) { request_library("std__print_owned", pending, seen) }
   let index = template_index(l, name)
