@@ -4,6 +4,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `selfhost/lower.yx` lowers `[T; n]` types, slice equality/ordering, list interpolation and stored arrays lent as slices; `life` and `asmvm` lower identical to Rust.
 - A variant matched twice is an error also when the enum owns memory; the second arm used to be dead code (friction 314).
 - `yerux-self check` rejects what it accepted or only stopped on in code generation: `print` of a list, `match` over a
   sized integer, map keys without `Hash`, types named like built-in ones and unknown functions of built-in types

@@ -1773,6 +1773,25 @@ fn method_target(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int 
   return resolved_method(l, owner, name, "")
 }
 
+// the library's comparison of two slices, `std__seq_eq<T>` or `std__seq_cmp<T>`
+fn sequence_label(l: view Lower, owner: view String, wanted: view String) -> String {
+  var base = String.from("std__seq_cmp")
+  if wanted == "Equal" { base = String.from("std__seq_eq") }
+  return "{base}__{mangle(l, element(owner))}"
+}
+
+fn sequence_instance(l: view Lower, owner: view String, wanted: view String) -> Instance {
+  var base = String.from("std__seq_cmp")
+  if wanted == "Equal" { base = String.from("std__seq_eq") }
+  let index = template_index(l, base)
+  if index < 0 { unsupported("the library function {base}") }
+  let template = l.templates.at(index)
+  var sub = type_terms.with_names(template.generics)
+  sub.values.set(0, String.from(element(owner)))
+  let name = instantiation_label(l, base, sub)
+  return Instance { node: template.node, name: move name, owner: String.new(), sub: move sub }
+}
+
 fn comparison_trait(op: view String) -> String {
   if op == "==" || op == "!=" { return String.from("Equal") }
   if op == "<" || op == "<=" || op == ">" || op == ">=" { return String.from("Ordered") }
@@ -1785,6 +1804,7 @@ fn comparison_target(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> 
   let owner = expression_type(l, ast.child(tree, node, 1))
   // numbers, Bool and Char are compared by the machine; texts and strings by the library
   if is_scalar(owner) && owner != "Text" { return -1 }
+  if is_slice(owner) { return named_target(l, sequence_label(l, owner, wanted)) }
   if wanted == "Equal" { return resolved_method(l, owner, "eq", wanted) }
   return resolved_method(l, owner, "cmp", wanted)
 }
@@ -2334,8 +2354,8 @@ fn hoist(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, lent
 
 // an array written where a slice is asked for: lent as the slice of all of it
 fn lent_array(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
-  if tree.at(node).tag != "Array" && tree.at(node).tag != "ArrayFill" { return false }
   let ty = type_of(l, node)
+  if !is_array(ty) { return false }
   return !owns(l, ty)
 }
 
@@ -6384,7 +6404,7 @@ fn format_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> St
   if !formats_built_in(ty) {
     // the library's generic function calls the type's `show`
     // the other numbers have their `show` in the library too
-    if !is_integer(ty) && !is_float(ty) && shape(l, ty) < 0 && sum(l, ty) < 0 { unsupported("interpolating {ty}") }
+    if !is_integer(ty) && !is_float(ty) && shape(l, ty) < 0 && sum(l, ty) < 0 && !is_list(ty) { unsupported("interpolating {ty}") }
     if owns(l, ty) && !is_stored(l, tree, held) { unsupported("interpolating a temporary {ty}") }
     return "std__fmt_val__{mangle(l, ty)}"
   }
@@ -6549,6 +6569,14 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
     if wanted != "" {
       let owner = expression_type(l, ast.child(tree, node, 1))
       if is_scalar(owner) && owner != "Text" { return }
+      if is_slice(owner) {
+        let instance = sequence_instance(l, owner, wanted)
+        if !seen.contains(instance.name) {
+          seen.push(String.from(instance.name))
+          pending.push(move instance)
+        }
+        return
+      }
       if wanted == "Equal" { request_method(l, owner, "eq", wanted, pending, seen) } else { request_method(l, owner, "cmp", wanted, pending, seen) }
     }
   }
