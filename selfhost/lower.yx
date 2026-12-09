@@ -1137,10 +1137,7 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     if l.boxed.at(l.bound.identities.at(node)) && is_scalar(ty) { return load(l, v, 0) }
     return v
   }
-  if kind == "Field" && temporary_owner(l, tree, node) {
-    // the temporary lives as long as the expression around it, which is only known for a whole initializer
-    unsupported("a field of a temporary that owns memory inside an expression")
-  }
+  if kind == "Field" && temporary_owner(l, tree, node) { return temporary_field(l, tree, node) }
   if kind == "Field" || box_place(l, tree, node) {
     let ty = type_of(l, node)
     let at = place(l, tree, node)
@@ -2758,6 +2755,18 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     let target = method_target(l, tree, node)
     return direct_call(l, tree, method_nodes(l, tree, node, target), target)
   }
+  // `make().name.len()`: the temporary is released once the length is read
+  if name == "len" && count == 0 && temporary_owner(l, tree, receiver) && (ty == "String" || is_list(ty)) {
+    let outer = ast.child(tree, receiver, 0)
+    let held = receiver_type(l, outer)
+    let mark = l.owned.len()
+    let home = keep_value(l, tree, outer)
+    let flag = track(l, -1, home, held)
+    let field = member(l, held, ast.name_at(tree, receiver, 1))
+    let length = load_header(l, home, field.offset + 8)
+    leave(l, mark)
+    return length
+  }
   if is_list(ty) { return list_method(l, tree, node) }
   if is_array(ty) && name == "len" && count == 0 {
     // Resolve the receiver even though its length is known from the type.
@@ -4130,11 +4139,6 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     if children(tree, node) != 3 { unsupported("this `let`") }
     let init = plain(tree, ast.child(tree, node, 2))
     let ty = type_of(l, init)
-    if temporary_owner(l, tree, init) {
-      let value = temporary_field(l, tree, init)
-      declare(l, binding(l, tree, node), value)
-      return
-    }
     // `let x = list.at(i)` of an element that owns memory names it where it is
     if is_element(l, tree, init) && owns(l, ty) {
       if tree.at(ast.child(tree, node, 1)).tag == "true" { unsupported("a `var` of an owned element") }
@@ -6747,7 +6751,21 @@ fn payload_name(i: Int) -> String {
 // `impl Clone for T`, as the Rust compiler writes it for `derive Clone for T`
 fn clone_impl(tree: view List<ast.AstNode>, declared: Int, pos: view String) -> String {
   let name = String.from(tree.at(ast.child(tree, declared, 0)).tag)
-  if children(tree, ast.child(tree, declared, 1)) > 0 { unsupported("`derive Clone` of a generic type") }
+  // `impl<T: Clone> Clone for Name<T>`
+  var parameters = String.new()
+  var arguments = String.new()
+  let generics = ast.child(tree, declared, 1)
+  var each = generics + 1
+  while each < tree.at(generics).end {
+    let one = String.from(tree.at(ast.child(tree, each, 0)).tag)
+    if parameters != "" {
+      parameters.push_str(",")
+      arguments.push_str(",")
+    }
+    parameters.push_str("Generic({one},[436c6f6e65],{pos})")
+    arguments.push_str("Type({one},[],{pos})")
+    each = tree.at(each).end
+  }
   // `self` and `clone`
   let own = "Var(73656c66,{pos})"
   var body = String.new()
@@ -6791,9 +6809,9 @@ fn clone_impl(tree: view List<ast.AstNode>, declared: Int, pos: view String) -> 
     }
     body.push_str("],{pos})")
   }
-  let target = "Type({name},[],{pos})"
+  let target = "Type({name},[{arguments}],{pos})"
   let method = "Fn(636c6f6e65,[],[Self(View)],{target},Block([{body}]),{pos})"
-  return "Item(false,_,Impl([],Type(436c6f6e65,[],{pos}),{target},[{method}],{pos}))"
+  return "Item(false,_,Impl([{parameters}],Type(436c6f6e65,[],{pos}),{target},[{method}],{pos}))"
 }
 
 // the module a declaration was written in, as the tree writes it; empty for the entry source

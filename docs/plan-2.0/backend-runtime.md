@@ -302,8 +302,7 @@ Estado:
   de structs y enums no genéricos (`derive_clone.yx`), arrays de tamaño fijo (`fixed_arrays.yx`) y campos escalares
   de un temporal con memoria (`temporary_field.yx`).
   Los programas de `tests/` sobre `std.cli`, `std.json` y `json.codec` dan el mismo IR.
-  Pendiente: `derive Clone` de genéricos, un campo de un temporal propio dentro de una expresión mayor, interpolar un
-  temporal propio, y `assert_eq` de tipos que no se comparan con una instrucción. No se ha ejecutado el
+  Pendiente: interpolar un temporal propio y `assert_eq` de tipos que no se comparan con una instrucción. No se ha ejecutado el
   IR con hilos a través de `x64.yx`.
   El parser emite la posición de `scope`, `for`, `while`, `if`, `match`, `return` y `parallel`; `lower` ya no la
   deduce de las líneas de la fuente.
