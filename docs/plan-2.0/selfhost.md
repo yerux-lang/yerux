@@ -178,6 +178,16 @@ Lote 3: notas distintas pasa de 79 a 2 (502 de 551 idénticos). Quedan 12 sin po
 (lote 4). `selfhost_types.sh` entra en las comprobaciones ligeras: ejecuta la etapa `types` sin verificar propiedad y
 ahí falló el lote 2.
 
+Lote 4: otro número de errores pasa de 24 a 2 programas (526 de 551 idénticos);
+salieron tres programas inválidos que el self-host aceptaba (fricción 312). Quedan de H6: 12 sin posición (diez son
+esperas dentro de `with`), 7 de posición, y casos sueltos de notas y subrayado.
+
+Cierre de H6: el análisis de esperas bajo un candado sigue a `src/lockwait.rs` (sitios, cadena más corta y notas).
+543 de 554 idénticos en el conjunto ligero. Los 11 que quedan se dejan: Rust señala en la llamada los errores de una
+instancia genérica y el self-host comprueba el cuerpo genérico una vez (`e1501`, `e2328`, `e968`); errores que Rust
+añade en cascada o por orden de fases (`e2331`, `e2069`, `e2176`, `e1037`); el presupuesto de `comptime` (`e53`);
+la nota de `Hash` en `Set` (`e37`) y dos subrayados (`e2330`, `e2343`).
+
 ## 4. Riesgos
 
 - **Blanco móvil**: cada función nueva del compilador Rust abre brecha (la ronda 26 encontró dos recién

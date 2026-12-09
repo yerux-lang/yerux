@@ -1,0 +1,9 @@
+error: a guard (`if ..`) cannot be used on an arm that moves an owned payload
+ --> tests/e2424_guard_on_moving_arm.yx:4:10
+  |
+4 |     Some(s) if s.len() > 0 => {}
+  |          ^
+  = the guard might fail after the payload was already moved into the name, and the next arm could no longer use it
+  = help: use `match e { .. }` (borrow the payloads) for the guarded arms, or test inside the arm body
+
+1 error(s). Nothing was generated.

@@ -141,7 +141,7 @@ printf '%s\n' 'import left' 'fn main() { print(left.hidden()) }' > src/private.y
 reject "'hidden' is private in module 'left'" "$driver" check src/private.yx
 printf '%s\n' 'import second' 'fn main() {}' > src/first.yx
 printf '%s\n' 'import first' > src/second.yx
-reject 'cycle:first' "$driver" check src/first.yx
+reject 'import cycle: app:src/first.yx -> app:src/second.yx -> app:src/first.yx' "$driver" check src/first.yx
 printf '%s\n' 'import left' 'fn main() { left.crash() }' > src/crash.yx
 code=0
 YERUX_SELFHOST="$driver" "$seed" --selfhost run src/crash.yx > "$tmp/out" 2> "$tmp/err" || code=$?

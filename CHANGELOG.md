@@ -4,6 +4,15 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- A variant matched twice is an error also when the enum owns memory; the second arm used to be dead code (friction 314).
+- `yerux-self check` rejects what it accepted or only stopped on in code generation: `print` of a list, `match` over a
+  sized integer, map keys without `Hash`, types named like built-in ones and unknown functions of built-in types
+  (friction 313, H7).
+- `yerux-self check` reports every wait under a lock where it happens, with the chain of calls that waits (H6).
+- `yerux-self check` rejects copying an array that owns memory and changing an immutable `match` binding, which it
+  accepted (friction 312).
+- `yerux-self check` reports the same errors as `yerux check` in more programs: no repeated or cascading errors, and
+  missing method, type argument count and non-exhaustive literal `match` errors (H6).
 - `selfhost/lower.yx` lowers `derive Clone` of non-generic structs and enums.
 - `selfhost/lower.yx` lowers the interpolation of `Float`, and with it `std.cli` and `std.json` programs.
 - `selfhost/lower.yx` lowers `for c in s.chars()`, `for` over a slice, array literals lent as slices and generic

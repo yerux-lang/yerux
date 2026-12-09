@@ -940,3 +940,24 @@ reported: the failed rewrite left a literal behind and the checker went on into 
 
 `match move e { E.A(s) | E.B(s) => {} _ => {} }` with `String` payloads passes `yerux check`; `yerux-self` answers
 `codegen: owned or borrowed bindings in alternative patterns`.
+
+### 312. Fixed: the self-host accepted copies of owned arrays and changes through immutable `match` bindings
+
+`let u = c` with `c: [String; 2]` (two owners of the same strings), and changing a name bound by `match move x` or by a
+`match` over a temporary, passed `yerux-self check`; `yerux check` rejects both. Found while comparing error counts for
+H6 (`tests/e2516_array_of_strings_copy.yx`, `tests/e2517_match_move_binding_immutable.yx`,
+`tests/e2518_temporary_match_binding_immutable.yx`).
+
+### 313. Fixed: the self-host accepted programs `yerux check` rejects (found by the H7 differential fuzzer)
+
+`print` of a `List`, a `Box` or a function name, `match` over a sized integer, a function name left alone as a statement,
+`Map<Float, V>.new()` and other keys without `Hash`, and a `struct`, `enum`, `trait` or alias named like a built-in type
+passed `yerux-self check` (some then stopped in code generation with `codegen: ...`). Functions that the built-in types
+do not have (`Int.new()`, `Char.from(..)`, `List<Int>.len()`) stopped in code generation without a diagnostic. Seeds
+700000 and 711000 of `tools/fuzz/fuzz_selfhost.py`, 300 cases each (`tests/e2519_*` to `tests/e2530_*`).
+
+### 314. Fixed: `yerux check` accepted the same variant twice when the matched enum owns memory
+
+A `match` over a copyable enum rejected a repeated arm (`variant 'A' is matched twice`); over an enum with a `String` or
+another owned payload the second arm was silently dead code. Both report it now (`tests/e2522_owned_enum_arm_twice.yx`).
+

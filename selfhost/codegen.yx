@@ -4149,7 +4149,12 @@ fn draw_span(name: view String, source: view String, limit: Int, span: view Stri
   var size = 0
   if !parts.at(0).parse_int(line) || !parts.at(1).parse_int(col) || !parts.at(2).parse_int(size) { return String.new() }
   let lines = source.split("\n")
-  if line < 1 || line > limit || line > lines.len() || col < 1 { return String.new() }
+  if line < 1 || line > limit || line > lines.len() || col < 0 { return String.new() }
+  // column 0: the `let` or `var` of the line
+  if col == 0 {
+    col = max(lines.at(line - 1).find("let "), lines.at(line - 1).find("var ")) + 1
+    if col < 1 { return String.new() }
+  }
   var number = String.new()
   number.push_int(line)
   var pad = String.new()
@@ -4193,9 +4198,18 @@ fn in_source_order(rows: view List<String>) -> List<String> {
     order.set(at, block)
   }
   var out = List<String>.new()
+  // like the Rust compiler, the same error at the same place is reported once
+  var previous = String.new()
   for block in order {
     var end = rows.len()
     if block + 1 < starts.len() { end = starts.at(block + 1) }
+    var place = String.new()
+    for i in starts.at(block)..end { if rows.at(i).starts_with("span:") { place = String.from(rows.at(i)) } }
+    if place != "" {
+      let seen = "{rows.at(starts.at(block))} {place}"
+      if seen == previous { continue }
+      previous = move seen
+    }
     for i in starts.at(block)..end { out.push(String.from(rows.at(i))) }
   }
   return out
