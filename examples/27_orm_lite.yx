@@ -1,0 +1,29 @@
+trait Entity {
+  fn id(view self) -> Int
+}
+
+struct User { key: Int, name: String }
+
+impl Entity for User {
+  fn id(view self) -> Int { return self.key }
+}
+
+fn find_id<T: Entity>(rows: view List<T>, key: Int) -> Option<Int> {
+  var i = 0
+  while i < rows.len() {
+    if rows.at(i).id() == key { return Some(i) }
+    i = i + 1
+  }
+  return None
+}
+
+fn main() {
+  var users = List<User>.new()
+  users.push(User { key: 10, name: String.from("Ada") })
+  users.push(User { key: 20, name: String.from("Lin") })
+  match find_id(users, 20) {
+    Some(index) => { print(users.at(index).name) }
+    None => { print("missing") }
+  }
+  print(find_id(users, 99).is_none())
+}

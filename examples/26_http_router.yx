@@ -1,0 +1,53 @@
+import std.net
+import std.io
+
+struct Route { path: String, body: String }
+
+fn route(routes: view List<Route>, path: view String) -> String {
+  for i in 0..routes.len() {
+    let item = routes.at(i)
+    if item.path == path { return String.from(item.body) }
+  }
+  return String.from("not found")
+}
+
+fn respond(stream: view net.TcpStream, status: view String, body: view String) -> Result<Int, io.IoError> {
+  let response = "HTTP/1.1 {status}\r\nContent-Length: {body.len()}\r\nConnection: close\r\n\r\n{body}"
+  return net.write(stream, response)
+}
+
+fn read_header(stream: view net.TcpStream) -> Result<String, io.IoError> {
+  var request = String.new()
+  while request.len() < 8192 && request.find("\r\n\r\n") < 0 {
+    let chunk = net.read(stream, 8192 - request.len())?
+    if chunk.is_empty() { break }
+    request.push_str(chunk)
+  }
+  return Ok(move request)
+}
+
+// One-request server loop for a real deployment; keep this demo offline by default.
+fn serve_once(port: Int, routes: view List<Route>) -> Result<Int, io.IoError> {
+  let addr = net.address("127.0.0.1", port)?
+  let listener = net.listen(addr)?
+  let stream = net.accept(listener)?
+  let request = read_header(stream)?
+  let lines = request.split("\r\n")
+  let line = lines.at(0)
+  let fields = line.split(" ")
+  var body = String.from("not found")
+  if fields.len() >= 2 { body = route(routes, fields.at(1)) }
+  let status = if body == "not found" { "404 Not Found" } else { "200 OK" }
+  let written = respond(stream, status, body)?
+  let _closed_stream = net.close_stream(move stream)?
+  let _closed_listener = net.close_listener(move listener)?
+  return Ok(written)
+}
+
+fn main() {
+  var routes = List<Route>.new()
+  routes.push(Route { path: String.from("/"), body: String.from("hello") })
+  routes.push(Route { path: String.from("/health"), body: String.from("ok") })
+  print(route(routes, "/health"))
+  print(route(routes, "/missing"))
+}

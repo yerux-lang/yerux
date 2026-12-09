@@ -1056,3 +1056,12 @@ a body as a late import, says `'t' is a Team and is not copied` for an owning st
 of a tuple `match` like the Rust checker (first variant of an uncovered enum column, `true` before `false`). Still open: the
 literal-range wording of `i = i + 9223372036854775808` (Rust names the range of `i`), and `fn f` defined twice in a program with
 no `main` (the parser stops at the duplicate before `missing fn main()`). Tests `tests/e2567_*` to `tests/e2577_*`.
+
+### 323. Open: `std.net.read` is a single socket read, not a complete request read
+
+The HTTP router example needs to assemble a header until `\r\n\r\n`; one call to `net.read(stream, limit)` returns only
+the bytes from one `read(2)` call. TCP can split a request header across reads, so parsing that returned string directly
+can miss the request target or reject a valid request. `net.read_into` has the same one-read behavior. Callers can loop
+and frame the protocol themselves, as `examples/26_http_router.yx` does for a bounded header, but `std.net` has no
+`read_exact`/`read_until` helper or buffered stream abstraction. A reusable HTTP server must also account for bytes read
+beyond the header, body framing, and timeout/EOF behavior.
