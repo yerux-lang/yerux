@@ -5130,7 +5130,7 @@ fn for_sequence(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view 
   var held = element(ty)
   if array { held = copy_array_element(l, ty) }
   // `for mut x in list` names the elements themselves
-  if mutable && (temporary || !owns(l, held)) { unsupported("this `for mut` over {ty}") }
+  if mutable && (temporary || held == "Bool") { unsupported("this `for mut` over {ty}") }
   let saved = l.site
   position(l, tree, source)
   let loop_site = l.site
@@ -5176,7 +5176,11 @@ fn for_sequence(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view 
     address = element_address(l, list, counter, held)
   }
   let id = binding(l, tree, node)
-  if owns(l, held) { l.values.set(id, address) } else if held == "Bool" {
+  if mutable && is_scalar(held) {
+    // `x` is the element: it is read and written where it is
+    l.boxed.set(id, true)
+    l.values.set(id, address)
+  } else if owns(l, held) || mutable { l.values.set(id, address) } else if held == "Bool" {
     declare(l, id, load_byte(l, address, 0))
   } else if is_scalar(held) {
     declare(l, id, load(l, address, 0))
