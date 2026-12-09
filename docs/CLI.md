@@ -97,7 +97,7 @@ yerux test [FILE.yx|DIR ...] [--native] [--no-opt] [--filter TEXT] [--locked]
 ```
 
 Exit 0 when every test passes. --filter keeps the tests whose name contains TEXT.
-On Linux, yerux --selfhost test selects the experimental runner from an installed selfhost driver. Its --native uses the optional x86-64 selfhost backend. Its --locked verifies yerux.lock before running project tests, including tests that import dependencies.
+On Linux, `yerux --selfhost test` selects the experimental runner from an installed selfhost driver. On x86-64 Linux, `build`, `run` and `test` can use `--selfhost --native` to emit ELF through the installed Yerux lowerer and emitter. See the [native installation instructions](SELFHOST.md). With `--locked`, project tests verify `yerux.lock` before running, including tests that import dependencies.
 
 
 ## `fmt`

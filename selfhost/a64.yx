@@ -1,0 +1,1157 @@
+// Linux AArch64 emitter for the shared IR. Stack slots hold the IR virtual registers.
+import std.env
+import std.fs
+import std.io
+import std.text
+import ir
+
+const BASE: Int = 4194304
+const DATA: Int = 268435456
+const HEADERS: Int = 176 // 64-byte ELF header and two 56-byte program headers
+
+struct Address { instruction: Int, reg: Int, offset: Int, code: Bool }
+struct Jump { instruction: Int, label: Int, op: Int }
+struct PanicSite { label: Int, start: Int, length: Int }
+
+struct Asm {
+  code: List<Int>,
+  data: List<UInt8>,
+  addresses: List<Address>,
+  jumps: List<Jump>,
+  texts: List<Int>,
+  vtables: List<Int>,
+  labels: List<Int>,
+  functions: List<Int>,
+  panics: List<PanicSite>,
+  print_int: Int,
+  print_bool: Int,
+  allocate: Int,
+  reallocate: Int,
+  free: Int,
+  memcpy: Int,
+}
+
+fn le(out: mut List<UInt8>, value: Int, size: Int) {
+  var rest = value
+  for i in 0..size {
+    out.push((rest % 256).to_uint8())
+    rest = rest / 256
+  }
+}
+
+fn image(code: view List<Int>, data: view List<UInt8>) -> List<UInt8> {
+  var out = List<UInt8>.new()
+  for byte in [127, 69, 76, 70, 2, 1, 1, 0] { out.push(byte.to_uint8()) }
+  le(out, 0, 8)
+  le(out, 2, 2)   // ET_EXEC
+  le(out, 183, 2) // EM_AARCH64
+  le(out, 1, 4)
+  le(out, BASE + HEADERS, 8)
+  le(out, 64, 8)
+  le(out, 0, 12) // no section table, no flags
+  le(out, 64, 2)
+  le(out, 56, 2)
+  le(out, 2, 2)
+  le(out, 0, 6)
+  let size = HEADERS + code.len() * 4 + data.len()
+  le(out, 1, 4)  // PT_LOAD
+  le(out, 5, 4)  // read and execute
+  le(out, 0, 8)
+  le(out, BASE, 8)
+  le(out, BASE, 8)
+  le(out, size, 8)
+  le(out, size, 8)
+  le(out, 65536, 8) // also loadable on hosts with 64 KiB pages
+  le(out, 1, 4) // PT_LOAD
+  le(out, 6, 4) // read and write
+  le(out, 0, 8)
+  le(out, DATA, 8)
+  le(out, DATA, 8)
+  le(out, 0, 8)
+  le(out, 65536, 8) // zero-filled globals
+  le(out, 65536, 8)
+  for word in code { le(out, word, 4) }
+  for byte in data { out.push(byte) }
+  return out
+}
+
+fn die(message: view String, status: Int) {
+  io.eprintln("a64: {message}")
+  env.exit(status)
+}
+
+fn unsupported(what: view String) { die("unsupported: {what}", 3) }
+
+fn hex_digit(byte: Int) -> Int {
+  if byte >= 48 && byte <= 57 { return byte - 48 }
+  if byte >= 97 && byte <= 102 { return byte - 87 }
+  die("invalid text literal in IR", 2)
+  return 0
+}
+
+fn movz(reg: Int, immediate: Int) -> Int { return 0xd2800000 + immediate * 32 + reg }
+fn movk(reg: Int, immediate: Int, half: Int) -> Int {
+  return 0xf2800000 + half * 2097152 + immediate * 32 + reg
+}
+
+fn constant(code: mut List<Int>, reg: Int, value: Int) {
+  var rest = value
+  for half in 0..4 {
+    let low = (rest % 65536 + 65536) % 65536
+    if half == 0 { code.push(movz(reg, low)) }
+    else if low != 0 { code.push(movk(reg, low, half)) }
+    rest = (rest - low) / 65536
+  }
+}
+
+fn load_from(code: mut List<Int>, reg: Int, base: Int, slot: Int) {
+  if slot < 0 || slot >= 4096 { die("invalid virtual register in IR", 2) }
+  code.push(0xf9400000 + slot * 1024 + base * 32 + reg)
+}
+
+fn load(code: mut List<Int>, reg: Int, slot: Int) { load_from(code, reg, 31, slot) }
+
+fn store(code: mut List<Int>, reg: Int, slot: Int) {
+  if slot < 0 || slot >= 4096 { die("invalid virtual register in IR", 2) }
+  code.push(0xf90003e0 + slot * 1024 + reg) // str xReg, [sp, #slot * 8]
+}
+
+fn reserve_address(a: mut Asm, reg: Int, offset: Int, code: Bool) {
+  a.addresses.push(Address { instruction: a.code.len(), reg: reg, offset: offset, code: code })
+  a.code.push(0)
+  a.code.push(0)
+}
+
+fn address(a: mut Asm, reg: Int, offset: Int) { reserve_address(a, reg, offset, false) }
+
+fn label(a: mut Asm) -> Int {
+  a.labels.push(-1)
+  return a.labels.len() - 1
+}
+
+fn bind(a: mut Asm, mark: Int) { a.labels.set(mark, a.code.len()) }
+
+fn transfer(a: mut Asm, to: Int, op: Int) {
+  a.jumps.push(Jump { instruction: a.code.len(), label: to, op: op })
+  a.code.push(0)
+}
+
+fn jump(a: mut Asm, to: Int) { transfer(a, to, 0x14000000) }
+
+fn call(a: mut Asm, to: Int) { transfer(a, to, 0x94000000) }
+
+fn invert(cond: Int) -> Int { return cond + 1 - 2 * (cond % 2) }
+
+fn jump_if(a: mut Asm, cond: Int, to: Int) {
+  a.code.push(0x54000040 + invert(cond)) // b.<inverse> +8
+  jump(a, to)
+}
+
+fn emit_exit(code: mut List<Int>, status: Int) {
+  code.push(movz(0, status))
+  svc(code, 93)
+}
+
+fn svc(code: mut List<Int>, number: Int) {
+  code.push(movz(8, number))
+  code.push(0xd4000001) // svc #0
+}
+
+fn mov(code: mut List<Int>, to: Int, from: Int) {
+  code.push(0xaa0003e0 + from * 65536 + to)
+}
+
+// Write the whole buffer in x1/x2, retrying short writes and EINTR.
+// The integer formatter passes its destination in x6.
+fn emit_write(a: mut Asm, fd: Int) {
+  let retry = label(a)
+  let done = label(a)
+  a.code.push(movz(8, 64))
+  bind(a, retry)
+  if fd >= 0 { a.code.push(movz(0, fd)) } else { mov(a.code, 0, 6) }
+  a.code.push(0xd4000001)
+  a.code.push(0xb100101f) // cmn x0, #4 (EINTR)
+  jump_if(a, 0, retry)
+  a.code.push(0xf100001f) // cmp x0, #0
+  jump_if(a, 13, done) // no progress
+  a.code.push(0x8b000021) // add x1, x1, x0
+  a.code.push(0xeb000042) // subs x2, x2, x0
+  jump_if(a, 1, retry)
+  bind(a, done)
+}
+
+fn data_string(a: mut Asm, text: view String) -> Int {
+  let start = a.data.len()
+  for i in 0..text.len() { a.data.push(text.byte(i).to_uint8()) }
+  return start
+}
+
+fn print_newline(a: mut Asm) {
+  address(a, 1, 0)
+  a.code.push(movz(2, 1))
+  emit_write(a, 1)
+}
+
+fn runtime_print_int(a: mut Asm) {
+  bind(a, a.print_int)
+  a.code.push(0xd10083ff) // sub sp, sp, #32 (sign, 20 digits, newline)
+  a.code.push(0xaa0003e3) // mov x3, x0 (original sign)
+  a.code.push(0xf100001f) // cmp x0, #0
+  a.code.push(0xda805400) // cneg x0, x0, mi; treat the magnitude as unsigned
+  a.code.push(0x91007fe1) // add x1, sp, #31
+  a.code.push(movz(2, 10))
+  a.code.push(0x39000022) // strb w2, [x1] ('\n')
+  let digit = label(a)
+  bind(a, digit)
+  a.code.push(0x9ac20804) // udiv x4, x0, x2
+  a.code.push(0x9b028085) // msub x5, x4, x2, x0
+  a.code.push(0x9100c0a5) // add x5, x5, #'0'
+  a.code.push(0xd1000421) // sub x1, x1, #1
+  a.code.push(0x39000025) // strb w5, [x1]
+  a.code.push(0xaa0403e0) // mov x0, x4
+  a.code.push(0xf100001f) // cmp x0, #0
+  jump_if(a, 1, digit)
+  let positive = label(a)
+  a.code.push(0xf100007f) // cmp x3, #0
+  jump_if(a, 5, positive)
+  a.code.push(0xd1000421) // sub x1, x1, #1
+  a.code.push(movz(4, 45))
+  a.code.push(0x39000024) // strb w4, [x1] ('-')
+  bind(a, positive)
+  a.code.push(0x910083e2) // add x2, sp, #32
+  a.code.push(0xcb010042) // sub x2, x2, x1
+  a.code.push(0xcb070042) // sub x2, x2, x7 (1 to omit the newline)
+  emit_write(a, -1)
+  a.code.push(0x910083ff) // add sp, sp, #32
+  a.code.push(0xd65f03c0) // ret
+}
+
+fn runtime_print_bool(a: mut Asm) {
+  bind(a, a.print_bool)
+  let show_false = label(a)
+  let write = label(a)
+  a.code.push(0xf100001f) // cmp x0, #0
+  jump_if(a, 0, show_false)
+  let yes = data_string(a, "true\n")
+  address(a, 1, yes)
+  a.code.push(movz(2, 5))
+  jump(a, write)
+  bind(a, show_false)
+  let no = data_string(a, "false\n")
+  address(a, 1, no)
+  a.code.push(movz(2, 6))
+  bind(a, write)
+  emit_write(a, 1)
+  a.code.push(0xd65f03c0) // ret
+}
+
+fn panic_position(p: view ir.Program, loc: Int) -> String {
+  if loc > 0 && loc < p.locations.len() {
+    let site = p.locations.at(loc)
+    if site.file >= 0 && site.file < p.files.len() && site.line > 0 {
+      let file = p.files.at(site.file)
+      let line = site.line
+      let column = site.column
+      return "  at {file}:{line}:{column}\n"
+    }
+  }
+  return String.new()
+}
+
+fn panic_if(a: mut Asm, cond: Int, message: view String, p: view ir.Program, loc: Int) {
+  let position = panic_position(p, loc)
+  let text = "panic: {message}\n{position}"
+  let start = data_string(a, text)
+  let target = label(a)
+  a.panics.push(PanicSite { label: target, start: start, length: text.len() })
+  jump_if(a, cond, target)
+}
+
+fn write_literal(a: mut Asm, fd: Int, text: view String) {
+  let start = data_string(a, text)
+  address(a, 1, start)
+  constant(a.code, 2, text.len())
+  emit_write(a, fd)
+}
+
+// Each allocation is a private mapping with its mapped length in the first word.
+fn runtime_heap(a: mut Asm, p: view ir.Program) {
+  bind(a, a.allocate)
+  a.code.push(0xf100001f) // cmp x0, #0
+  panic_if(a, 11, "out of memory", p, 0)
+  a.code.push(0xb1002001) // adds x1, x0, #8 (mapping size)
+  panic_if(a, 6, "out of memory", p, 0)
+  a.code.push(movz(0, 0))
+  a.code.push(movz(2, 3)) // PROT_READ | PROT_WRITE
+  a.code.push(movz(3, 34)) // MAP_PRIVATE | MAP_ANONYMOUS
+  a.code.push(0x92800004) // movn x4, #0 (no file)
+  a.code.push(movz(5, 0))
+  svc(a.code, 222) // mmap
+  a.code.push(0xf100001f) // cmp x0, #0
+  panic_if(a, 11, "out of memory", p, 0)
+  a.code.push(0xf9000001) // str x1, [x0]
+  a.code.push(0x91002000) // add x0, x0, #8
+  a.code.push(0xd65f03c0) // ret
+
+  bind(a, a.free)
+  let done = label(a)
+  a.code.push(0xf100001f) // cmp x0, #0
+  jump_if(a, 0, done)
+  a.code.push(0xd1002000) // sub x0, x0, #8
+  a.code.push(0xf9400001) // ldr x1, [x0]
+  svc(a.code, 215) // munmap
+  bind(a, done)
+  a.code.push(0xd65f03c0)
+
+  bind(a, a.memcpy)
+  let byte_loop = label(a)
+  let copied = label(a)
+  a.code.push(0xf100005f) // cmp x2, #0
+  jump_if(a, 0, copied)
+  bind(a, byte_loop)
+  a.code.push(0x38401423) // ldrb w3, [x1], #1
+  a.code.push(0x38001403) // strb w3, [x0], #1
+  a.code.push(0xf1000442) // subs x2, x2, #1
+  jump_if(a, 1, byte_loop)
+  bind(a, copied)
+  a.code.push(0xd65f03c0)
+
+  // realloc(old: x0, bytes: x1, keep: x2) allocates, copies the live prefix and frees old.
+  bind(a, a.reallocate)
+  a.code.push(0xa9bf7bfd) // stp x29, x30, [sp, #-16]!
+  adjust_stack(a.code, 32, 0xd10003ff)
+  store(a.code, 0, 0) // old
+  store(a.code, 2, 1) // bytes to keep
+  a.code.push(0xaa0103e0) // mov x0, x1
+  call(a, a.allocate)
+  store(a.code, 0, 2) // new
+  load(a.code, 1, 0)
+  load(a.code, 2, 1)
+  call(a, a.memcpy)
+  load(a.code, 0, 0)
+  call(a, a.free)
+  load(a.code, 0, 2)
+  adjust_stack(a.code, 32, 0x910003ff)
+  a.code.push(0xa8c17bfd) // ldp x29, x30, [sp], #16
+  a.code.push(0xd65f03c0)
+}
+
+fn literal(a: mut Asm, hex: view String) {
+  if hex.len() % 2 != 0 { die("invalid text literal in IR", 2) }
+  a.texts.push(a.data.len())
+  let length = hex.len() / 2
+  le(a.data, length, 8)
+  for i in 0..length {
+    a.data.push((hex_digit(hex.byte(i * 2)) * 16 + hex_digit(hex.byte(i * 2 + 1))).to_uint8())
+  }
+}
+
+fn comparison(name: view String) -> Int {
+  if name == "Eq" { return 0 }
+  if name == "Ne" { return 1 }
+  if name == "Ge" { return 10 }
+  if name == "Lt" { return 11 }
+  if name == "Gt" { return 12 }
+  if name == "Le" { return 13 }
+  if name == "ULt" { return 3 }
+  if name == "ULe" { return 9 }
+  return -1
+}
+
+fn divide(a: mut Asm, name: view String, p: view ir.Program, loc: Int) {
+  let remainder = name == "Mod" || name == "ModU" || name == "UMod"
+  let unsigned = name == "UDiv" || name == "UMod"
+  if name != "DivU" && name != "ModU" {
+    a.code.push(0xf100003f) // cmp x1, #0
+    if remainder { panic_if(a, 0, "modulo by zero", p, loc) }
+    else { panic_if(a, 0, "division by zero", p, loc) }
+  }
+  if unsigned { a.code.push(0x9ac10802) } // udiv x2, x0, x1
+  else { a.code.push(0x9ac10c02) } // sdiv x2, x0, x1
+  if name == "Div" {
+    let done = label(a)
+    a.code.push(0xb100043f) // cmn x1, #1
+    jump_if(a, 1, done) // divisor != -1
+    a.code.push(0xeb0003e0) // negs x0, x0
+    panic_if(a, 6, "integer overflow in division", p, loc)
+    bind(a, done)
+  }
+  if remainder { a.code.push(0x9b018040) } // msub x0, x2, x1, x0
+  else { a.code.push(0xaa0203e0) } // mov x0, x2
+}
+
+fn integer_bits(name: view String) -> Int {
+  if name == "I8" || name == "U8" { return 8 }
+  if name == "I16" || name == "U16" { return 16 }
+  if name == "I32" || name == "U32" { return 32 }
+  return 0
+}
+
+fn range_integer(s: view String) -> Int {
+  match text.parse_int(s) {
+    Ok(n) => { return n }
+    Err(_) => { die("invalid interval bound in IR", 2) }
+  }
+  return 0
+}
+
+fn interval_panic(a: mut Asm, low: Int, high: Int, p: view ir.Program, loc: Int) {
+  let valid = label(a)
+  jump_if(a, 9, valid) // LS: inside the interval
+  mov(a.code, 12, 0) // preserve the tested value across write
+  write_literal(a, 2, "panic: integer conversion out of range: ")
+  mov(a.code, 0, 12)
+  a.code.push(movz(6, 2))
+  a.code.push(movz(7, 1)) // no newline
+  call(a, a.print_int)
+  let position = panic_position(p, loc)
+  write_literal(a, 2, " not in {low}..{high}\n{position}")
+  emit_exit(a.code, 101)
+  bind(a, valid)
+}
+
+fn check_range(a: mut Asm, name: view String, p: view ir.Program, loc: Int) {
+  let messages = ["integer overflow in addition", "integer overflow in subtraction",
+    "integer overflow in multiplication", "integer overflow in division",
+    "integer overflow in negation", "integer conversion out of range",
+    "float is NaN or out of range for the integer type"]
+  let op = name.byte(name.len() - 2) - 48
+  if op < 0 || op >= messages.len() { unsupported("scalar operation {name}") }
+  let range = name.slice(4, name.len() - 4)
+  if range == "NonNeg" {
+    a.code.push(0xf100001f) // cmp x0, #0
+    panic_if(a, 11, messages[op], p, loc)
+    return
+  }
+  let bits = integer_bits(range)
+  var low = 0
+  var high = 0
+  let interval = range.starts_with("Iv(")
+  if interval {
+    let parts = range.slice(3, range.len() - 1).split(", ")
+    if parts.len() != 2 { die("invalid interval in IR", 2) }
+    low = range_integer(parts.at(0))
+    high = range_integer(parts.at(1))
+  } else {
+    if bits == 0 { unsupported("scalar operation {name}") }
+    var size = 1
+    for i in 0..bits { size = size * 2 }
+    if range.byte(0) == 73 { low = -size / 2 }
+    high = low + size - 1
+  }
+  constant(a.code, 1, low)
+  a.code.push(0xcb010002) // sub x2, x0, x1
+  constant(a.code, 1, high.wrapping_sub(low))
+  a.code.push(0xeb01005f) // cmp x2, x1
+  if interval && op == 5 { interval_panic(a, low, high, p, loc) }
+  else { panic_if(a, 8, messages[op], p, loc) }
+}
+
+fn float_arithmetic(name: view String) -> Int {
+  if name == "FAdd" { return 0x1e612800 }
+  if name == "FSub" { return 0x1e613800 }
+  if name == "FMul" { return 0x1e610800 }
+  if name == "FDiv" { return 0x1e611800 }
+  return 0
+}
+
+fn float_comparison(name: view String) -> Int {
+  // The unordered flags are NZCV=0011, so only FNe is true for NaN.
+  if name == "FLt" { return 4 } // MI
+  if name == "FLe" { return 9 } // LS
+  if name == "FEq" { return 0 } // EQ
+  if name == "FNe" { return 1 } // NE
+  return -1
+}
+
+fn floating(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int) -> Bool {
+  let arithmetic = float_arithmetic(i.name)
+  let cond = float_comparison(i.name)
+  if arithmetic != 0 || cond >= 0 {
+    load(a.code, 1, i.b)
+    a.code.push(0x9e670000) // fmov d0, x0
+    a.code.push(0x9e670021) // fmov d1, x1
+    if arithmetic != 0 {
+      a.code.push(arithmetic)
+      a.code.push(0x9e660000) // fmov x0, d0
+    } else {
+      a.code.push(0x1e612000) // fcmp d0, d1
+      a.code.push(0x9a9f07e0 + invert(cond) * 4096)
+    }
+  } else if i.name == "FNeg" {
+    constant(a.code, 1, -9223372036854775807 - 1)
+    a.code.push(0xca010000) // eor x0, x0, x1
+  } else if i.name == "FSqrt" {
+    a.code.push(0x9e670000)
+    a.code.push(0x1e61c000)
+    a.code.push(0x9e660000)
+  } else if i.name == "I2F" {
+    a.code.push(0x9e620000) // scvtf d0, x0
+    a.code.push(0x9e660000)
+  } else if i.name == "I2S" {
+    a.code.push(0x9e220000) // scvtf s0, x0
+    a.code.push(0x1e260000) // fmov w0, s0
+  } else if i.name == "S2F" {
+    a.code.push(0x1e270000) // fmov s0, w0
+    a.code.push(0x1e22c000) // fcvt d0, s0
+    a.code.push(0x9e660000)
+  } else if i.name == "F2S" {
+    a.code.push(0x9e670000)
+    a.code.push(0x1e624000) // fcvt s0, d0
+    a.code.push(0x1e260000)
+  } else if i.name == "F2I" {
+    let message = "float is NaN or out of range for the integer type"
+    a.code.push(0x9e670000)
+    constant(a.code, 1, 0x43e0000000000000) // binary64 +2^63
+    a.code.push(0x9e670021)
+    a.code.push(0x1e612000)
+    panic_if(a, 2, message, p, loc) // HS: >= +2^63 or unordered
+    constant(a.code, 1, -4332462841530417152) // binary64 -2^63
+    a.code.push(0x9e670021)
+    a.code.push(0x1e612000)
+    panic_if(a, 4, message, p, loc) // MI: < -2^63
+    a.code.push(0x9e780000) // fcvtzs x0, d0
+  } else { return false }
+  return true
+}
+
+fn binary(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int) {
+  load(a.code, 0, i.a)
+  if i.kind == ir.Kind.Number && floating(a, i, p, loc) {
+    store(a.code, 0, i.d)
+    return
+  }
+  if i.name.starts_with("Chk(") {
+    check_range(a, i.name, p, loc)
+    store(a.code, 0, i.d)
+    return
+  }
+  if i.name.starts_with("Ext(") {
+    let width = i.name.slice(4, i.name.len() - 1)
+    let bits = integer_bits(width)
+    if bits > 0 {
+      var op = 0xd3400000 // ubfm
+      if i.name.byte(4) == 73 { op = 0x93400000 } // sbfm
+      a.code.push(op + (bits - 1) * 1024)
+    } else if !i.name.starts_with("Ext(Iv(") && i.name != "Ext(NonNeg)" {
+      unsupported("scalar operation {i.name}")
+    }
+    store(a.code, 0, i.d)
+    return
+  }
+  if i.b < 0 { unsupported("scalar operation {i.name}") }
+  load(a.code, 1, i.b)
+  if i.name == "AddU" || i.name == "WAdd" { a.code.push(0x8b010000) }
+  else if i.name == "SubU" || i.name == "WSub" { a.code.push(0xcb010000) }
+  else if i.name == "MulU" || i.name == "WMul" { a.code.push(0x9b017c00) }
+  else if i.name == "Add" || i.name == "UAdd" {
+    a.code.push(0xab010000)
+    let cond = if i.name == "Add" { 6 } else { 2 }
+    panic_if(a, cond, "integer overflow in addition", p, loc)
+  } else if i.name == "Sub" || i.name == "USub" {
+    a.code.push(0xeb010000)
+    let cond = if i.name == "Sub" { 6 } else { 3 }
+    panic_if(a, cond, "integer overflow in subtraction", p, loc)
+  } else if i.name == "Mul" || i.name == "UMul" {
+    a.code.push(0x9b017c02) // mul x2, x0, x1
+    if i.name == "Mul" {
+      a.code.push(0x9b417c03) // smulh x3, x0, x1
+      a.code.push(0xeb82fc7f) // cmp x3, x2, asr #63
+    } else {
+      a.code.push(0x9bc17c03) // umulh x3, x0, x1
+      a.code.push(0xf100007f) // cmp x3, #0
+    }
+    panic_if(a, 1, "integer overflow in multiplication", p, loc)
+    a.code.push(0xaa0203e0) // mov x0, x2
+  } else if i.name == "Div" || i.name == "DivU" || i.name == "UDiv" ||
+      i.name == "Mod" || i.name == "ModU" || i.name == "UMod" {
+    divide(a, i.name, p, loc)
+  } else {
+    let cond = comparison(i.name)
+    if cond < 0 { unsupported("scalar operation {i.name}") }
+    a.code.push(0xeb01001f) // cmp x0, x1
+    a.code.push(0x9a9f07e0 + invert(cond) * 4096) // cset x0, cond
+  }
+  store(a.code, 0, i.d)
+}
+
+fn add_offset(code: mut List<Int>, result: Int, base: Int, offset: Int) {
+  if offset >= 0 && offset < 4096 {
+    code.push(0x91000000 + offset * 1024 + base * 32 + result)
+  } else {
+    constant(code, 9, offset)
+    code.push(0x8b296000 + base * 32 + result) // add xResult, xBase/sp, x9, uxtx
+  }
+}
+
+fn memory(a: mut Asm, i: view ir.Inst) {
+  let indexed = i.kind == ir.Kind.LoadIndexed || i.kind == ir.Kind.StoreIndexed || i.kind == ir.Kind.LeaIndexed
+  let bytes = i.kind == ir.Kind.Load8 || i.kind == ir.Kind.Store8 || (indexed && i.n == 0)
+  load(a.code, 1, i.a)
+  if indexed {
+    load(a.code, 2, i.b)
+    if i.n > 1 {
+      constant(a.code, 9, i.n)
+      a.code.push(0x9b097c42) // mul x2, x2, x9
+    }
+    a.code.push(0x8b020021) // add x1, x1, x2
+  } else if i.n != 0 {
+    add_offset(a.code, 1, 1, i.n)
+  }
+  match i.kind {
+    Store | Store8 | StoreIndexed => {
+      let value = if indexed { i.c } else { i.b }
+      load(a.code, 0, value)
+      if bytes { a.code.push(0x39000020) } // strb w0, [x1]
+      else { a.code.push(0xf9000020) } // str x0, [x1]
+    }
+    Lea | LeaIndexed => { store(a.code, 1, i.d) }
+    _ => {
+      if bytes { a.code.push(0x39400020) } // ldrb w0, [x1]
+      else { a.code.push(0xf9400020) } // ldr x0, [x1]
+      store(a.code, 0, i.d)
+    }
+  }
+}
+
+fn copy_words(a: mut Asm, i: view ir.Inst) {
+  if i.n < 0 { die("invalid word count in IR", 2) }
+  if i.n == 0 { return }
+  load(a.code, 1, i.a)
+  load(a.code, 2, i.b)
+  constant(a.code, 3, i.n)
+  let loop = label(a)
+  bind(a, loop)
+  a.code.push(0xf8408440) // ldr x0, [x2], #8
+  a.code.push(0xf8008420) // str x0, [x1], #8
+  a.code.push(0xf1000463) // subs x3, x3, #1
+  jump_if(a, 1, loop)
+}
+
+// The shared IR uses x86-64 Linux numbers. Only a proven constant is translated.
+fn syscall_numbers(func: view ir.Function) -> List<Int> {
+  var values = List<Int>.new()
+  var defined = List<Bool>.new()
+  for i in 0..func.registers {
+    values.push(-1)
+    defined.push(i < func.params)
+  }
+  for block in func.blocks {
+    for i in block.insts {
+      if i.d >= 0 {
+        if i.d >= func.registers { die("invalid virtual register in IR", 2) }
+        if !defined.at(i.d) && i.kind == ir.Kind.Const { values.set(i.d, i.n) }
+        else { values.set(i.d, -1) }
+        defined.set(i.d, true)
+      }
+    }
+  }
+  return values
+}
+
+fn open_flags(code: mut List<Int>) {
+  // x86-64 and arm64 place O_DIRECT/O_LARGEFILE and O_DIRECTORY/O_NOFOLLOW differently.
+  constant(code, 6, 49152)
+  code.push(0x8a060046) // and x6, x2, x6
+  code.push(0xd37ef4c6) // lsl x6, x6, #2
+  constant(code, 7, 196608)
+  code.push(0x8a070047) // and x7, x2, x7
+  code.push(0xd342fce7) // lsr x7, x7, #2
+  code.push(0xaa0700c6) // orr x6, x6, x7
+  constant(code, 7, -245761)
+  code.push(0x8a070042) // and x2, x2, x7
+  code.push(0xaa060042) // orr x2, x2, x6
+}
+
+fn remap_syscall(code: mut List<Int>, number: Int) -> Int {
+  if number == 57 {
+    // fork -> clone(SIGCHLD, NULL, NULL, NULL, NULL)
+    code.push(movz(0, 17))
+    for reg in 1..5 { code.push(movz(reg, 0)) }
+    return 220
+  }
+  if number == 2 || number == 21 || number == 83 || number == 89 || number == 90 {
+    mov(code, 3, 2)
+    mov(code, 2, 1)
+    mov(code, 1, 0)
+    constant(code, 0, -100) // AT_FDCWD
+    if number == 2 { open_flags(code); return 56 } // openat
+    if number == 21 { return 48 } // faccessat
+    if number == 83 { return 34 } // mkdirat
+    if number == 89 { return 78 } // readlinkat
+    return 53 // fchmodat
+  }
+  if number == 84 || number == 87 {
+    mov(code, 1, 0)
+    constant(code, 0, -100)
+    let flags = if number == 84 { 512 } else { 0 }
+    code.push(movz(2, flags))
+    return 35 // unlinkat
+  }
+  if number == 82 || number == 86 {
+    mov(code, 3, 1)
+    mov(code, 1, 0)
+    constant(code, 0, -100)
+    mov(code, 2, 0)
+    code.push(movz(4, 0))
+    if number == 82 { return 38 } // renameat
+    return 37 // linkat
+  }
+  if number == 88 {
+    mov(code, 2, 1)
+    constant(code, 1, -100)
+    return 36 // symlinkat
+  }
+  if number == 257 { open_flags(code); return 56 }
+  // Same argument layout on both architectures.
+  for pair in [[0, 63], [1, 64], [3, 57], [8, 62], [9, 222], [10, 226], [11, 215],
+      [13, 134], [25, 216], [35, 101], [39, 172], [41, 198], [42, 203], [43, 202],
+      [44, 206], [49, 200], [50, 201], [51, 204], [52, 205], [54, 208], [59, 221],
+      [60, 93], [61, 260], [62, 129], [72, 25], [74, 82], [77, 46], [79, 17],
+      [80, 49], [107, 175], [217, 61], [228, 113], [231, 94], [263, 35],
+      [271, 73], [293, 59], [332, 291]] {
+    if pair[0] == number { return pair[1] }
+  }
+  unsupported("Linux syscall {number}")
+  return 0
+}
+
+fn poll(a: mut Asm) {
+  // The x86-64 timeout is an int in milliseconds. ppoll needs a nullable timespec.
+  adjust_stack(a.code, 16, 0xd10003ff)
+  a.code.push(0x93407c43) // sxtw x3, w2
+  a.code.push(movz(2, 0))
+  a.code.push(0xf100007f) // cmp x3, #0
+  let ready = label(a)
+  jump_if(a, 11, ready)
+  constant(a.code, 4, 1000)
+  a.code.push(0x9ac40865) // udiv x5, x3, x4
+  a.code.push(0x9b048ca3) // msub x3, x5, x4, x3
+  constant(a.code, 4, 1000000)
+  a.code.push(0x9b047c63) // mul x3, x3, x4
+  store(a.code, 5, 0)
+  store(a.code, 3, 1)
+  a.code.push(0x910003e2) // mov x2, sp
+  bind(a, ready)
+  a.code.push(movz(3, 0)) // no signal mask
+  a.code.push(movz(4, 0))
+  svc(a.code, 73)
+  adjust_stack(a.code, 16, 0x910003ff)
+}
+
+fn dup2(a: mut Asm) {
+  // dup3 rejects equal descriptors. dup2 instead checks the descriptor and returns it.
+  let distinct = label(a)
+  let done = label(a)
+  a.code.push(0xeb01001f) // cmp x0, x1
+  jump_if(a, 1, distinct)
+  mov(a.code, 6, 0)
+  a.code.push(movz(1, 1)) // F_GETFD
+  svc(a.code, 25) // fcntl
+  a.code.push(0xf100001f) // cmp x0, #0
+  a.code.push(0x9a80a0c0) // csel x0, x6, x0, ge
+  jump(a, done)
+  bind(a, distinct)
+  a.code.push(movz(2, 0))
+  svc(a.code, 24) // dup3
+  bind(a, done)
+}
+
+fn ir_syscall(a: mut Asm, i: view ir.Inst, numbers: view List<Int>) {
+  let count = i.args.len()
+  if count < 1 || count > 7 { die("invalid syscall arguments in IR", 2) }
+  let argument = i.args.at(0)
+  if argument < 0 || argument >= numbers.len() { die("invalid syscall number in IR", 2) }
+  let number = numbers.at(argument)
+  if number < 0 { unsupported("dynamic Linux syscall number") }
+  for reg in 0..6 {
+    if reg + 1 < count { load(a.code, reg, i.args.at(reg + 1)) }
+    else { a.code.push(movz(reg, 0)) }
+  }
+  if number == 7 { poll(a) }
+  else if number == 33 { dup2(a) }
+  else {
+    let translated = remap_syscall(a.code, number)
+    svc(a.code, translated)
+  }
+  store(a.code, 0, i.d)
+}
+
+fn atomic(a: mut Asm, i: view ir.Inst) {
+  let count = i.args.len()
+  if count == 0 { die("missing atomic address in IR", 2) }
+  load(a.code, 3, i.args.at(0))
+  a.code.push(0xd5033bbf) // dmb ish
+  if i.name == "Load" && count == 1 { a.code.push(0xc8dffc60) } // ldar x0, [x3]
+  else {
+    if count < 2 { die("missing atomic operand in IR", 2) }
+    load(a.code, 1, i.args.at(1))
+    let retry = label(a)
+    let done = label(a)
+    var value = 1
+    if i.name == "CompareExchange" {
+      if count != 3 { die("invalid compare-exchange arguments in IR", 2) }
+      load(a.code, 2, i.args.at(2))
+      value = 2
+    }
+    bind(a, retry)
+    a.code.push(0xc85ffc60) // ldaxr x0, [x3]
+    if i.name == "CompareExchange" {
+      let matched = label(a)
+      a.code.push(0xeb01001f) // cmp x0, x1
+      jump_if(a, 0, matched)
+      a.code.push(0xd5033f5f) // clrex
+      jump(a, done)
+      bind(a, matched)
+    } else if i.name == "FetchAdd" && count == 2 {
+      a.code.push(0x8b010002) // add x2, x0, x1
+      value = 2
+    } else if i.name != "Store" || count != 2 {
+      unsupported("atomic operation {i.name}")
+    }
+    a.code.push(0xc804fc60 + value) // stlxr w4, xValue, [x3]
+    a.code.push(0xf100009f) // cmp x4, #0
+    jump_if(a, 1, retry)
+    bind(a, done)
+  }
+  a.code.push(0xd5033bbf)
+  store(a.code, 0, i.d)
+}
+
+fn stack_size(slots: Int) -> Int { return (slots * 8 + 15) / 16 * 16 }
+
+fn function_label(a: view Asm, index: Int) -> Int {
+  if index < 0 || index >= a.functions.len() { die("invalid callee in IR", 2) }
+  return a.functions.at(index)
+}
+
+fn ir_call(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
+  let count = i.args.len()
+  var target = -1
+  if i.kind == ir.Kind.Call {
+    target = function_label(a, i.n)
+    if count != p.functions.at(i.n).params { die("invalid argument count in IR", 2) }
+  } else { load(a.code, 15, i.a) }
+  if count > 4096 { unsupported("more than 4096 call arguments") }
+  var outgoing = 0
+  var base = 31
+  if count > 8 {
+    outgoing = stack_size(count - 8)
+    a.code.push(0x910003f1) // mov x17, sp (caller's virtual registers)
+    base = 17
+    adjust_stack(a.code, outgoing, 0xd10003ff)
+  }
+  for arg in 0..count {
+    let slot = i.args.at(arg)
+    if arg < 8 { load_from(a.code, arg, base, slot) }
+    else {
+      load_from(a.code, 16, base, slot)
+      store(a.code, 16, arg - 8)
+    }
+  }
+  if target >= 0 { call(a, target) }
+  else { a.code.push(0xd63f01e0) } // blr x15
+  adjust_stack(a.code, outgoing, 0x910003ff)
+  if i.d >= 0 { store(a.code, 0, i.d) }
+}
+
+fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots: view List<Int>, numbers: view List<Int>) {
+  match i.kind {
+    Loc => {}
+    Const => {
+      constant(a.code, 0, i.n)
+      store(a.code, 0, i.d)
+    }
+    Text => {
+      if i.n < 0 || i.n >= a.texts.len() { die("invalid text index in IR", 2) }
+      address(a, 0, a.texts.at(i.n))
+      store(a.code, 0, i.d)
+    }
+    Mov => {
+      load(a.code, 0, i.a)
+      store(a.code, 0, i.d)
+    }
+    Not => {
+      load(a.code, 0, i.a)
+      a.code.push(0xd2400000) // eor x0, x0, #1
+      store(a.code, 0, i.d)
+    }
+    Neg => {
+      load(a.code, 0, i.a)
+      a.code.push(0xeb0003e0) // negs x0, x0
+      panic_if(a, 6, "integer overflow in negation", p, loc)
+      store(a.code, 0, i.d)
+    }
+    Binary | Number => { binary(a, i, p, loc) }
+    Assert => {
+      load(a.code, 0, i.a)
+      a.code.push(0xf100001f) // cmp x0, #0
+      panic_if(a, 0, "assertion failed", p, loc)
+    }
+    Select => {
+      load(a.code, 0, i.a)
+      load(a.code, 1, i.b)
+      load(a.code, 2, i.c)
+      a.code.push(0xf100001f) // cmp x0, #0
+      a.code.push(0x9a821020) // csel x0, x1, x2, ne
+      store(a.code, 0, i.d)
+    }
+    Call | CallInd => { ir_call(a, i, p) }
+    FnAddr => {
+      reserve_address(a, 0, function_label(a, i.n), true)
+      store(a.code, 0, i.d)
+    }
+    VTable => {
+      if i.n < 0 || i.n >= a.vtables.len() { die("invalid vtable in IR", 2) }
+      address(a, 0, a.vtables.at(i.n))
+      store(a.code, 0, i.d)
+    }
+    Slot => {
+      if i.n < 0 || i.n >= slots.len() { die("invalid stack slot in IR", 2) }
+      add_offset(a.code, 0, 31, slots.at(i.n))
+      store(a.code, 0, i.d)
+    }
+    Load | LoadHeader | Load8 | Store | Store8 | Lea | LoadIndexed | StoreIndexed | LeaIndexed => {
+      memory(a, i)
+    }
+    Syscall => { ir_syscall(a, i, numbers) }
+    Atomic => { atomic(a, i) }
+    Global => {
+      if i.n < 0 || i.n >= 8192 { unsupported("global cell outside the data segment") }
+      constant(a.code, 0, DATA + i.n * 8)
+      store(a.code, 0, i.d)
+    }
+    CopyWords => { copy_words(a, i) }
+    Alloc | Realloc => {
+      load(a.code, 0, i.a)
+      if i.kind == ir.Kind.Alloc { call(a, a.allocate) }
+      else {
+        load(a.code, 1, i.b)
+        load(a.code, 2, i.c)
+        call(a, a.reallocate)
+      }
+      store(a.code, 0, i.d)
+    }
+    Free | ListFree => {
+      load(a.code, 0, i.a)
+      if i.kind == ir.Kind.ListFree { a.code.push(0xf9400000) } // ldr x0, [x0]
+      call(a, a.free)
+    }
+    MemCopy => {
+      load(a.code, 0, i.a)
+      load(a.code, 1, i.b)
+      load(a.code, 2, i.c)
+      call(a, a.memcpy)
+    }
+    Check => {
+      load(a.code, 0, i.a)
+      load(a.code, 1, i.b)
+      a.code.push(0xeb01001f) // cmp x0, x1
+      panic_if(a, 2, "index out of range", p, loc) // unsigned: negative indices fail too
+    }
+    CheckNonEmpty => {
+      load(a.code, 0, i.a)
+      a.code.push(0xf100001f) // cmp x0, #0
+      panic_if(a, 0, "pop from an empty list", p, loc)
+    }
+    PrintInt => {
+      load(a.code, 0, i.a)
+      a.code.push(movz(6, 1))
+      a.code.push(movz(7, 0))
+      call(a, a.print_int)
+    }
+    PrintBool => {
+      load(a.code, 0, i.a)
+      call(a, a.print_bool)
+    }
+    PrintText => {
+      load(a.code, 0, i.a)
+      a.code.push(0xf9400002) // ldr x2, [x0] (length)
+      a.code.push(0x91002001) // add x1, x0, #8 (bytes)
+      emit_write(a, 1)
+      print_newline(a)
+    }
+    PrintBytes => {
+      load(a.code, 1, i.a)
+      load(a.code, 2, i.b)
+      emit_write(a, 1)
+      print_newline(a)
+    }
+    Panic => {
+      write_literal(a, 2, "panic: ")
+      load(a.code, 1, i.a)
+      load(a.code, 2, i.b)
+      emit_write(a, 2)
+      let position = panic_position(p, loc)
+      write_literal(a, 2, "\n{position}")
+      emit_exit(a.code, 101)
+    }
+    _ => { unsupported("instruction {ir.show_inst(i)}") }
+  }
+}
+
+fn block_label(blocks: view List<Int>, block: Int) -> Int {
+  if block < 0 || block >= blocks.len() { die("invalid jump target in IR", 2) }
+  return blocks.at(block)
+}
+
+fn adjust_stack(code: mut List<Int>, size: Int, op: Int) {
+  if size >= 4096 { code.push(op + 4194304 + size / 4096 * 1024) }
+  if size % 4096 != 0 { code.push(op + size % 4096 * 1024) }
+}
+
+fn terminator(a: mut Asm, term: view ir.Term, blocks: view List<Int>, stack: Int) {
+  match term {
+    Jump(to) => { jump(a, block_label(blocks, to)) }
+    Branch(cond, yes, no) => {
+      load(a.code, 0, cond)
+      a.code.push(0xb4000040) // cbz x0, +8 (skip the first jump)
+      jump(a, block_label(blocks, yes))
+      jump(a, block_label(blocks, no))
+    }
+    Return(value) => {
+      if value >= 0 { load(a.code, 0, value) }
+      adjust_stack(a.code, stack, 0x910003ff) // add sp, sp, #imm
+      a.code.push(0xa8c17bfd) // ldp x29, x30, [sp], #16
+      a.code.push(0xd65f03c0) // ret
+    }
+    Unreachable => { a.code.push(0xd4200000) } // brk #0
+  }
+}
+
+fn function(a: mut Asm, p: view ir.Program, index: Int) {
+  let func = p.functions.at(index)
+  if func.registers > 4096 { unsupported("more than 4096 virtual registers") }
+  if func.params < 0 || func.params > func.registers { die("invalid parameter count in IR", 2) }
+  var blocks = List<Int>.new()
+  for block in func.blocks { blocks.push(label(a)) }
+  bind(a, a.functions.at(index))
+  var slots = List<Int>.new()
+  var words = func.registers
+  for size in func.slots {
+    if size < 0 || size > 2097150 - words { unsupported("stack frame above 16 MiB") }
+    slots.push(words * 8)
+    words = words + size
+  }
+  let stack = stack_size(words)
+  let numbers = syscall_numbers(func)
+  a.code.push(0xa9bf7bfd) // stp x29, x30, [sp, #-16]!
+  if func.params > 8 { a.code.push(0x910043f1) } // add x17, sp, #16 (incoming arguments)
+  adjust_stack(a.code, stack, 0xd10003ff) // sub sp, sp, #imm
+  for param in 0..func.params {
+    if param < 8 { store(a.code, param, param) }
+    else {
+      load_from(a.code, 16, 17, param - 8)
+      store(a.code, 16, param)
+    }
+  }
+  for block in 0..func.blocks.len() {
+    bind(a, blocks.at(block))
+    var loc = 0
+    for inst in func.blocks.at(block).insts {
+      if inst.kind == ir.Kind.Loc { loc = inst.n }
+      else { instruction(a, inst, p, loc, slots, numbers) }
+    }
+    terminator(a, func.blocks.at(block).term, blocks, stack)
+  }
+}
+
+fn generate(p: view ir.Program) -> List<UInt8> {
+  if p.externs.len() != 0 { unsupported("extern functions") }
+  if p.functions.at(p.main).params != 0 { unsupported("main with parameters") }
+  var a = Asm {
+    code: List<Int>.new(), data: List<UInt8>.new(), addresses: List<Address>.new(),
+    jumps: List<Jump>.new(), texts: List<Int>.new(), vtables: List<Int>.new(), labels: List<Int>.new(),
+    functions: List<Int>.new(), panics: List<PanicSite>.new(), print_int: -1, print_bool: -1,
+    allocate: -1, reallocate: -1, free: -1, memcpy: -1,
+  }
+  a.data.push(10.to_uint8()) // newline
+  for hex in p.texts { literal(a, hex) }
+  if p.vtables.len() > 0 {
+    while a.data.len() % 8 != 0 { a.data.push(0.to_uint8()) }
+    for table in p.vtables {
+      a.vtables.push(a.data.len())
+      for i in 0..table.len() { le(a.data, 0, 8) }
+    }
+  }
+  for i in 0..p.functions.len() { a.functions.push(label(a)) }
+  a.print_int = label(a)
+  a.print_bool = label(a)
+  a.allocate = label(a)
+  a.reallocate = label(a)
+  a.free = label(a)
+  a.memcpy = label(a)
+  constant(a.code, 0, DATA)
+  a.code.push(0x910003e1) // mov x1, sp (kernel argument and environment block)
+  a.code.push(0xf9000001) // str x1, [x0]
+  call(a, a.functions.at(p.main))
+  emit_exit(a.code, 0)
+  for i in 0..p.functions.len() { function(a, p, i) }
+  runtime_print_int(a)
+  runtime_print_bool(a)
+  runtime_heap(a, p)
+  for i in 0..a.panics.len() {
+    let mark = a.panics.at(i).label
+    let start = a.panics.at(i).start
+    let length = a.panics.at(i).length
+    bind(a, mark)
+    address(a, 1, start)
+    constant(a.code, 2, length)
+    emit_write(a, 2)
+    emit_exit(a.code, 101)
+  }
+  for fix in a.jumps {
+    let distance = a.labels.at(fix.label) - fix.instruction
+    if distance < -33554432 || distance >= 33554432 { unsupported("branch out of range") }
+    a.code.set(fix.instruction, fix.op + (distance + 67108864) % 67108864)
+  }
+  if p.vtables.len() > 0 && a.code.len() % 2 != 0 { a.code.push(0xd503201f) } // align vtables
+  let data_base = BASE + HEADERS + a.code.len() * 4
+  for t in 0..p.vtables.len() {
+    let table = p.vtables.at(t)
+    let start = a.vtables.at(t)
+    for i in 0..table.len() {
+      let target = function_label(a, table.at(i))
+      // The shared IR adds the table address to the signed displacement.
+      var value = BASE + HEADERS + a.labels.at(target) * 4 - (data_base + start)
+      for byte in 0..8 {
+        let low = (value % 256 + 256) % 256
+        a.data.set(start + i * 8 + byte, low.to_uint8())
+        value = (value - low) / 256
+      }
+    }
+  }
+  if data_base + a.data.len() >= DATA { unsupported("image overlaps the writable segment") }
+  for fix in a.addresses {
+    var value = data_base + fix.offset
+    if fix.code { value = BASE + HEADERS + a.labels.at(fix.offset) * 4 }
+    a.code.set(fix.instruction, movz(fix.reg, value % 65536))
+    a.code.set(fix.instruction + 1, movk(fix.reg, value / 65536, 1))
+  }
+  return image(a.code, a.data)
+}
+
+fn main() {
+  let args = env.args()
+  if args.len() != 4 || args.at(2) != "-o" { die("usage: a64 FILE.ir -o BIN", 2) }
+  var program = ir.empty()
+  match fs.read_to_string(args.at(1)) {
+    Err(error) => { die(error.message, 2) }
+    Ok(source) => {
+      let bad = ir.read(source, program)
+      if bad != 0 { die("line {bad} is not part of a dump", 2) }
+    }
+  }
+  if program.main < 0 || program.main >= program.functions.len() {
+    die("the dump has no valid entry point (use `yerux ir --full`)", 2)
+  }
+  let bytes = generate(program)
+  match fs.write_bytes(args.at(3), bytes) {
+    Err(error) => { die(error.message, 2) }
+    Ok(_) => {}
+  }
+  match fs.set_permissions(args.at(3), 493) {
+    Err(error) => { die(error.message, 2) }
+    Ok(_) => {}
+  }
+}

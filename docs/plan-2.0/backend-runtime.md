@@ -300,7 +300,10 @@ Estado:
   La primera generación reconstruyó los 12 ejecutables byte a byte: `lexer`, `parser`, `resolve`,
   `x64`, `lower`, `yerux-self`, `types`, `codegen`, `fmt`, `ir`, `package_tool` y `native`.
   La cadena de la segunda generación compiló y ejecutó la regresión `result_map_err_position.yx`.
-  Queda integrar esta cadena en el controlador y automatizar la comparación en CI.
+  El controlador usa esta cadena en `build --native` y `test --native`.
+  `selfhost/bootstrap-native.sh` instala las etapas a partir de Yerux 1.x.
+  La CI programa `tests/selfhost_elf_fixedpoint.sh` para comparar ambas generaciones vía la CLI,
+  sin cabeceras C y con un `PATH` que solo contiene utilidades del sistema.
 - **B5, concurrencia en `lower`.** Idénticos a Rust: `scope` y `spawn move` (`threads.yx`), `Shared`, `Locked`,
   `Mutex` y `Atomic` (`sync.yx`), canales con sus destructores genéricos (`channels.yx`), el grupo de hilos, y
   métodos sobre temporales (`temporary_receivers.yx`). De los 25 programas de `tests/` y `examples/` con `spawn`
@@ -320,6 +323,39 @@ Estado:
   goldens de stdlib y concurrencia.
 - **B4, paridad medida:** el emisor en Yerux pasa los 630 programas del corpus (stdout, código y primera línea de
   pánico). El lowering sigue siendo el de Rust. Falta comprobar fugas en todo el corpus con `--debug-alloc`.
+- **B7, primer ELF AArch64 en Yerux.** `selfhost/a64.yx` lee el IR común y genera un ELF estático
+  con registros virtuales en la pila, constantes de 64 bits, operaciones con desbordamiento
+  modular, aritmética comprobada de enteros y comparaciones, saltos y llamadas directas
+  con paso de argumentos en registros y pila.
+  `tests/a64_yx.sh` comprueba en QEMU
+  una salida con Unicode y una línea vacía, la igualdad byte a byte entre dos emisiones y
+  un bucle con comparaciones y desbordamiento. Los pánicos de la aritmética de enteros y
+  `assert` conservan la ubicación de la instrucción y el código 101. Pasa con IR de Rust
+  y con IR de `lower` si se indica una instalación en `SELFHOST_BIN_DIR`.
+  El runtime imprime texto, bytes, booleanos y enteros, incluido `Int.min`, con `write`
+  de Linux. Los fixtures `branches`, `structs` y `for_array` de `tests/lower_ir` coinciden
+  con el backend AArch64 de Rust. Los structs y arrays fijos usan slots en pila, copias de
+  palabras, direcciones indexadas y comprobaciones de límites.
+  `fixed_arrays`, `lists`, `strings`, `box`, `closures`, `closures_owned` y `concat`
+  también coinciden, con un heap inicial basado en `mmap`, `munmap` y realocación por copia.
+  Las llamadas indirectas usan direcciones de función reubicadas y el mismo convenio que las
+  llamadas directas. Se comprueba también un `panic` explícito con Unicode.
+  La tabla de syscalls Linux traduce números constantes del IR y rechaza los dinámicos.
+  `io_basic`, `io_stdin_all` e `io_exit` pasan sus goldens de stdout, stderr y código en QEMU
+  con IR de ambos compiladores. También pasan `fs_basic`, `fs_links`, `env_basic` y `time_clock`.
+  Las operaciones IEEE de `Float` y las conversiones de `Float32` coinciden en cuatro fixtures
+  de `tests/lower_ir`. QEMU también comprueba los límites de conversión a entero y NaN.
+  La traducción de `fork`, `dup2` y `poll` habilita `env_process`, `process_pipes`,
+  `process_timeout` y `std_net_accept` en QEMU. Las operaciones secuencialmente consistentes
+  de `Atomic` coinciden con Rust en `tests/lower_ir/atomic.yx`.
+  Las conversiones a intervalos también reproducen sus goldens, incluido `Int.min`.
+  Estos tres fixtures usan IR de Rust porque `lower` aún rechaza el nodo de tipo `Range`.
+  En un host Linux x86-64, `yerux-self build --native --target aarch64` usa `lower`
+  y el emisor `a64` instalado por `bootstrap-native.sh`. El smoke prueba la CLI y ejecuta
+  su ELF en QEMU con un `PATH` sin compiladores.
+  Seis goldens con despacho dinámico y destrucción de `Box<dyn Trait>` coinciden en
+  QEMU. Usan IR de Rust porque `lower` aún rechaza el nodo `DynType`.
+  Quedan clases de tamaño, hilos, FFI y medición del corpus.
 
 Dependencias con las otras áreas: B1 necesita H2 (rendimiento y memoria) y la entrega de tipos del front de
 `selfhost.md`; su hito H9 y el paso 2 de `bootstrap-y-release.md` (bootstrap nativo) esperan a B4 y B5. B10 se

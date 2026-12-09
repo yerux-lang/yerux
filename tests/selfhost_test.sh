@@ -65,7 +65,13 @@ REAL_TIMEOUT="$real_timeout" PATH="$tmp/bin:$PATH" "$driver" test "$tmp/timeout.
 grep -Fxq '        exit code 124' "$tmp/timed-out"
 grep -Fxq 'test result: FAILED. 0 passed; 1 failed' "$tmp/timed-out"
 
-if [[ -x "$(dirname "$driver")/native" && $(uname -m) == x86_64 ]]; then
+stages=$(dirname "$driver")
+native=0
+if [[ $(uname -sm) == 'Linux x86_64' && -x "$stages/lower" && -x "$stages/x64" &&
+    -s "$stages/runtime/native-library.ast" ]]; then
+  native=1
+fi
+if ((native)); then
   YERUX_CC="$tmp/no-cc" "$driver" test "$tmp/cases" --native >"$tmp/native"
   cmp "$tmp/rust.out" "$tmp/native"
   YERUX_SELFHOST="$driver" YERUX_CC="$tmp/no-cc" "$seed" test --selfhost --native \
@@ -105,7 +111,7 @@ cp "$project/yerux.lock" "$tmp/saved.lock"
 (cd "$project" && "$seed" test --locked) >"$tmp/locked-rust"
 locked_test >"$tmp/locked"
 cmp "$tmp/locked-rust" "$tmp/locked"
-if [[ -x "$(dirname "$driver")/native" && $(uname -m) == x86_64 ]]; then
+if ((native)); then
   locked_test --native --filter second >"$tmp/native-locked"
   grep -Fxq 'test result: ok. 1 passed; 0 failed' "$tmp/native-locked"
 fi

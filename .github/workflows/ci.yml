@@ -46,6 +46,21 @@ jobs:
           sudo apt-get install -y qemu-user libc6-arm64-cross
           echo "QEMU_LD_PREFIX=/usr/aarch64-linux-gnu" >> "$GITHUB_ENV"
       - run: tests/ci.sh
+      - name: Smoke the AArch64 emitter in Yerux
+        run: bash tests/a64_yx.sh
+  selfhost-elf:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare the 1.x seed
+        run: cargo build --release
+      - name: Install QEMU for the rebuilt driver's AArch64 smoke test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user
+      - name: Rebuild twice with the selfhost native driver
+        run: QEMU=qemu-aarch64 YERUX_SEED="$PWD/target/release/yerux" bash tests/selfhost_elf_fixedpoint.sh
   release-check:
     # the release tarball builds, installs into a throwaway HOME and `yerux doctor` passes
     if: github.event_name == 'push'

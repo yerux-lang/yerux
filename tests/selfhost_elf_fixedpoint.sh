@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Build two successive selfhost generations through the native driver and compare every ELF.
+# SELFHOST_BIN_DIR can supply an already installed native seed.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export LC_ALL=C
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+seed=${SELFHOST_BIN_DIR:-$work/seed}
+if [[ -z ${SELFHOST_BIN_DIR:-} ]]; then
+  bash selfhost/bootstrap-native.sh "$seed"
+fi
+seed=$(realpath -e "$seed")
+stages=(lexer parser resolve x64 a64 lower yerux-self types codegen fmt ir package_tool native)
+runner=$(type -P timeout)
+mkdir "$work/bin"
+for utility in pwd mkdir mv mktemp rm uname; do
+  ln -s "$(type -P "$utility")" "$work/bin/$utility"
+done
+# The tested phase has neither C headers nor any compiler outside the stages.
+mkdir "$work/runtime"
+cp -R "$seed/runtime/." "$work/runtime/"
+rm -f "$work/runtime/"*.h "$work/runtime/"*.c
+
+generate() {
+  local driver=$1 output=$2 stage
+  mkdir "$output"
+  ln -s "$work/runtime" "$output/runtime"
+  for stage in "${stages[@]}"; do
+    printf '%s: %s\n' "$(basename "$output")" "$stage"
+    PATH="$work/bin" YERUX_CC=/bin/false "$runner" "${B5_STEP_TIMEOUT:-240}" \
+      "$driver" build "selfhost/$stage.yx" --native --runtime "$work/runtime" -o "$output/$stage"
+  done
+}
+
+generate "$seed/yerux-self" "$work/g1"
+generate "$work/g1/yerux-self" "$work/g2"
+for stage in "${stages[@]}"; do
+  cmp "$work/g1/$stage" "$work/g2/$stage"
+done
+printf 'selfhost ELF fixed point: %d identical executables\n' "${#stages[@]}"
+
+if [[ -n ${QEMU:-} ]]; then
+  SELFHOST_BIN_DIR="$work/g2" Y="${YERUX_SEED:-$PWD/target/debug/yerux}" bash tests/a64_yx.sh
+fi
