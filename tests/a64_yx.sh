@@ -254,16 +254,8 @@ done
 for fixture in range_panic_extreme range_panic_sized range_panic_neg; do
   thread_case "$fixture"
 done
-for fixture in hard2_dyn_nested_drop hard2_dyn_holders dyn_shapes; do
+for fixture in hard2_dyn_nested_drop hard2_dyn_holders dyn_shapes dyn_handlers dyn_call_order hard2_dyn_generic_impls; do
   golden_case "$fixture"
-done
-# Keep testing the emitter while these cases have gaps in selfhost lowering.
-for fixture in dyn_handlers dyn_call_order hard2_dyn_generic_impls; do
-  if [[ $compile_only == 1 ]]; then
-    golden_case "$fixture"
-  else
-    SELFHOST_BIN_DIR= golden_case "$fixture"
-  fi
 done
 
 # The target loader and libc are required only for the FFI fixtures.

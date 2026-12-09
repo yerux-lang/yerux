@@ -1,0 +1,15 @@
+trait Counter {
+  fn add(mut self, amount: Int)
+  fn read(view self) -> Int
+}
+
+impl Counter for Int {
+  fn add(mut self, amount: Int) { self = self + amount }
+  fn read(view self) -> Int { return self }
+}
+
+fn main() {
+  var counter: Box<dyn Counter> = Box.new(7)
+  counter.add(3)
+  print(counter.read())
+}

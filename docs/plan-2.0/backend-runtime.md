@@ -380,17 +380,11 @@ Estado:
   y el emisor `a64` instalado por `bootstrap-native.sh`. El smoke prueba la CLI y ejecuta
   su ELF en QEMU con un `PATH` sin compiladores. También pasó el smoke del `yerux-self` compilado
   para AArch64: ejecutado bajo QEMU, compiló un programa y el ELF resultante imprimió la salida esperada.
-  Seis goldens con despacho dinámico y destrucción de `Box<dyn Trait>` coinciden en
-  QEMU con IR de Rust. Tres también pasan por la CLI selfhost (`hard2_dyn_nested_drop`,
-  `hard2_dyn_holders` y `dyn_shapes`). En `dyn_handlers`, `List.new()` dentro del literal
-  de `Prefix` detiene el lowering con código 3 y `the method new of ?`. Escribir
-  `List<Int>.new()` permite compilarlo y pasar el golden en QEMU.
-  `dyn_call_order` compila, pero el IR pasa el valor de `count` al parámetro `mut Int`
-  y evalúa `index()` antes que `input()`. QEMU termina con código 139.
-  `hard2_dyn_generic_impls` compila, pero `Item__Int__add` actualiza un registro local
-  en lugar de escribir a través de `mut self`; imprime `15, 19, 5, 7` y el golden espera
-  `15, 25, 5, 11`. Los dos fallos de ejecución se reproducen con el asignador anterior.
-  El smoke usa IR de Rust para los tres casos.
+  Los seis goldens con despacho dinámico y destrucción de `Box<dyn Trait>` tienen
+  paridad de IR con Rust. `dyn_handlers` prueba la inferencia de `List.new()` a partir
+  del campo de un struct. `dyn_call_order` comprueba el paso de `mut Int` por referencia
+  y el orden de evaluación de los argumentos. `hard2_dyn_generic_impls` comprueba que
+  una implementación escalar escribe a través de `mut self`.
   Los ELF estáticos usan `clone`, una página de guarda y `futex` para hilos, canales y
   mutex. Los trabajadores recuperables ejecutan los destructores pendientes y envenenan
   el mutex al desenrollar. Las impresiones de los trabajadores se sincronizan por línea.
@@ -411,8 +405,8 @@ Estado:
   TLS de libc. En QEMU, `ffi_worker_tls` conserva el `errno` separado en tres hilos
   y recupera el pánico del trabajador anidado.
   El inventario actual de `tests/a64_yx.sh` tiene 74 programas, incluido `heap_classes`.
-  La CLI selfhost compila 73/74 con `YERUX_CC=/bin/false` y 71/74 pasan en QEMU.
-  El smoke pasa los 74 con el IR de Rust para los tres casos descritos arriba.
+  Con `SELFHOST_BIN_DIR`, la CLI selfhost compila los 74 con `YERUX_CC=/bin/false`
+  y todos pasan en QEMU.
   El fallo inicial al compilar `lower.yx` se debía a ramas condicionales de alcance corto. El backend Rust
   ahora expande `b.cond`, `cbz` y `cbnz` a una condición inversa sobre un `b` de mayor alcance, con regresión
   de una rama que cruza 1 MiB en `tests/a64_yx/large_conditional.rs`. La CI instala `qemu-user` y
@@ -432,8 +426,8 @@ Estado:
   Para inventariar la compilación del smoke por la misma CLI en una instalación existente,
   usar `SELFHOST_BIN_DIR="$PWD/target/selfhost" bash tests/a64_yx.sh --compile-only`.
 
-  Quedan los tres casos de lowering anteriores, una medición actual del corpus completo
-  de `tests/a64_all.sh` y una corrida en hardware real.
+  Quedan una medición actual del corpus completo de `tests/a64_all.sh` y una corrida
+  en hardware real.
 
 Dependencias con las otras áreas: B1 necesita H2 (rendimiento y memoria) y la entrega de tipos del front de
 `selfhost.md`; su hito H9 y el paso 2 de `bootstrap-y-release.md` (bootstrap nativo) esperan a B4 y B5. B10 se

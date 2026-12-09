@@ -5253,7 +5253,9 @@ fn mark_lent(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   let parameters = ast.child(tree, node, 2)
   var at = parameters + 1
   while at < tree.at(parameters).end {
-    if tree.at(at).tag == "Param" && tree.at(ast.child(tree, at, 1)).tag == "Mut" {
+    var mode = ast.child(tree, at, 0)
+    if tree.at(at).tag == "Param" { mode = ast.child(tree, at, 1) }
+    if tree.at(mode).tag == "Mut" {
       l.boxed.set(binding(l, tree, at), true)
     }
     at = tree.at(at).end
