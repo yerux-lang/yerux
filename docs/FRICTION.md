@@ -1084,3 +1084,11 @@ names the element type in the arity error of `sort`, rejects a `String` method o
 'trim'`) and asks for `.name` after `Int<..>` in a value position. Still open (4 of 250 cases): calling a method of
 `Map<Float, Int>` statically when its bound is unmet, two print/generic errors reported in another order, a lone `Map<` (the
 driver appends the prelude), and the range of a negative literal past `Int`. Tests `tests/e2583_*` to `tests/e2589_*`.
+
+### 327. Fixed: three of the four differences left open by seed 780000 (H7, batch 10)
+
+`yerux-self check` says `Map<Float, Int> has no function 'get'` when a method of an `impl` whose bounds are not met is called
+on the type, gives no value to a generic call whose type parameter received two types (so `print` no longer complains about it
+first) and reads a negative literal past `Int` with the range of the variable beside it. Still open: a stray `}` at the end of
+a file that uses `Map` says `expected 'fn', ..` instead of `missing '{'`, because the driver appends the prelude after it.
+Tests `tests/e2590_*` to `tests/e2592_*`.
