@@ -135,6 +135,7 @@ struct Lower {
   // the receivers that are a Shared standing for the value it holds
   forwarded: List<Int>,
   choosing: Int,
+  texting: Bool,
   // the owned variables of the open scopes, oldest first, and by binding its drop flag (-1 without one)
   owned: List<Owned>,
   flags: List<Int>,
@@ -1111,7 +1112,7 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     return constant(l, 0)
   }
   if kind == "Text" {
-    if expression_type(l, node) != "String" { return text_literal(l, tree, node) }
+    if expression_type(l, node) != "String" || l.texting { return text_literal(l, tree, node) }
     // a literal where a String is expected is `String.from(..)`
     let made = zero_slot(l, 3)
     let text = text_literal(l, tree, node)
@@ -2630,7 +2631,35 @@ fn helper(l: mut Lower, kind: view String, ty: view String) -> Int {
 
 // An argument that is text, prepared before the receiver: a Text is evaluated now (-1 stands for a String, which is
 // read after)
+// an `if` or `match` whose every branch ends in a literal: its value is a Text, whatever the checker says
+fn text_valued(tree: view List<ast.AstNode>, node: Int) -> Bool {
+  let kind = String.from(tree.at(node).tag)
+  if kind == "Text" { return true }
+  if kind == "Block" {
+    let list = ast.child(tree, node, 0)
+    let last = tree.at(list).end
+    var at = list + 1
+    var value = -1
+    while at < last {
+      value = at
+      at = tree.at(at).end
+    }
+    if value < 0 || tree.at(value).tag != "Expr" { return false }
+    return text_valued(tree, ast.child(tree, value, 0))
+  }
+  if kind == "IfExpr" {
+    return text_valued(tree, ast.child(tree, node, 1)) && text_valued(tree, ast.child(tree, node, 2))
+  }
+  return false
+}
+
 fn text_before(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  if tree.at(node).tag == "IfExpr" && text_valued(tree, node) {
+    l.texting = true
+    let chosen_text = expression(l, tree, node)
+    l.texting = false
+    return chosen_text
+  }
   // a literal given to a String method is typed as a String, but it is used as the Text it is
   if tree.at(node).tag == "Text" { return text_literal(l, tree, node) }
   let ty = expression_type(l, node)
@@ -2839,7 +2868,7 @@ fn build_string(l: mut Lower, tree: view List<ast.AstNode>, arguments: Int) -> I
   var temporaries = List<Int>.new()
   for node in nodes {
     var home = -1
-    if is_temporary_string(l, tree, node) {
+    if is_temporary_string(l, tree, node) && !(tree.at(node).tag == "IfExpr" && text_valued(tree, node)) {
       home = keep_value(l, tree, node)
       let flag = track(l, -1, home, "String")
     }
@@ -3484,7 +3513,8 @@ fn plain_arms(tree: view List<ast.AstNode>, list: Int) -> Bool {
 // An `if` or `match` used as a value is a hidden variable which each branch assigns and which is moved out at the
 // end. A scalar one is a register; an aggregate one starts as moved out, so the first assignment releases nothing.
 fn chosen(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
-  let ty = expression_type(l, node)
+  var ty = expression_type(l, node)
+  if l.texting { ty = String.from("Text") }
   let mark = l.owned.len()
   var result = -1
   var flag = -1
@@ -3509,7 +3539,7 @@ fn chosen(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
 fn choose(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int) {
   let ty = expression_type(l, node)
   let v = expression(l, tree, node)
-  if is_scalar(ty) {
+  if is_scalar(ty) || l.texting {
     copy(l, result, v)
     return
   }
@@ -6988,6 +7018,7 @@ fn main() {
     completed: List<Int>.new(),
     forwarded: List<Int>.new(),
     choosing: -1,
+    texting: false,
     owned: List<Owned>.new(),
     flags: List<Int>.new(),
     capture_flags: List<Int>.new(),
