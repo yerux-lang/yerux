@@ -4020,6 +4020,24 @@ fn held_by(l: view Lower, s: view Subject, v: Int, k: Int) -> Subject {
   return part(s, offset, ty)
 }
 
+// whether a string literal is somewhere in the pattern
+fn has_text(tree: view List<ast.AstNode>, pattern: Int) -> Bool {
+  for at in pattern..tree.at(pattern).end {
+    if tree.at(at).tag == "Text" { return true }
+  }
+  return false
+}
+
+// whether a pattern of some arm holds a string literal (not the bodies)
+fn arms_have_text(tree: view List<ast.AstNode>, arms: Int) -> Bool {
+  var at = arms + 1
+  while at < tree.at(arms).end {
+    if has_text(tree, ast.child(tree, at, 0)) { return true }
+    at = tree.at(at).end
+  }
+  return false
+}
+
 // does every value match the pattern?
 fn irrefutable(tree: view List<ast.AstNode>, pattern: Int) -> Bool {
   let kind = tag(tree, pattern)
@@ -4053,6 +4071,42 @@ fn matches(l: mut Lower, tree: view List<ast.AstNode>, pattern: Int, s: view Sub
     matches(l, tree, ast.child(tree, pattern, 1), s, yes, no)
   } else if kind == "Int" || kind == "Char" {
     compare(l, s, "Eq", number(tree, ast.child(tree, pattern, 0)), yes, no)
+  } else if kind == "Text" {
+    // `subject == "text"` as the checker writes it
+    if s.ty == "Text" {
+      let literal = text_literal(l, tree, pattern)
+      let against = resolved_method(l, "Text", "eq", "Equal")
+      var pair = List<Int>.new()
+      pair.push(reach(l, s))
+      pair.push(literal)
+      let equal = register(l)
+      var test = instruction(ir.Kind.Call, equal, -1, -1, against)
+      test.args = move pair
+      if l.signatures.at(against).lib { mark_position(l) }
+      emit(l, move test)
+      terminate(l, ir.Term.Branch(equal, yes, no))
+      return
+    }
+    if s.ty != "String" { unsupported("a string pattern on {s.ty}") }
+    // the literal becomes a temporary String, released after the call
+    let mark = l.owned.len()
+    let home = zero_slot(l, 3)
+    let text = text_literal(l, tree, pattern)
+    let length = load(l, text, 0)
+    let start = offset_by(l, text, 8)
+    append(l, home, start, length)
+    let flag = track(l, -1, home, "String")
+    let target = resolved_method(l, "String", "eq", "Equal")
+    var args = List<Int>.new()
+    args.push(reach(l, s))
+    args.push(home)
+    let same = register(l)
+    var call = instruction(ir.Kind.Call, same, -1, -1, target)
+    call.args = move args
+    if l.signatures.at(target).lib { mark_position(l) }
+    emit(l, move call)
+    leave(l, mark)
+    terminate(l, ir.Term.Branch(same, yes, no))
   } else if kind == "Bool" {
     let v = reach(l, s)
     if tree.at(ast.child(tree, pattern, 0)).tag == "true" { terminate(l, ir.Term.Branch(v, yes, no)) } else {
@@ -4249,7 +4303,7 @@ fn names_of(l: mut Lower, tree: view List<ast.AstNode>, pattern: Int, s: view Su
 fn tested_arms(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int) {
   let scrutinee = matched(tree, node)
   let ty = expression_type(l, scrutinee)
-  if !is_scalar(ty) && sum(l, ty) < 0 { unsupported("a `match` on {ty}") }
+  if !is_scalar(ty) && sum(l, ty) < 0 && ty != "String" { unsupported("a `match` on {ty}") }
   let list = ast.child(tree, node, 1)
   var patterns = List<Int>.new()
   var guarded = false
@@ -4348,7 +4402,11 @@ fn chain(l: mut Lower, tree: view List<ast.AstNode>, patterns: view List<Int>, k
   let yes = block(l)
   let no = block(l)
   let end = block(l)
+  // a string pattern is a call, placed where the arm starts
+  let saved = l.site
+  if has_text(tree, pattern) { position(l, tree, arm) }
   matches(l, tree, pattern, s, yes, no)
+  l.site = saved
   l.current = yes
   taken(l, tree, arm, s, result, how)
   jump(l, end)
@@ -6994,6 +7052,11 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
         seen.push(String.from(instance.name))
         pending.push(move instance)
       }
+    }
+  } else if tree.at(node).tag == "Match" || tree.at(node).tag == "MatchExpr" {
+    // a string pattern compares with the library's `eq` of the type matched
+    if arms_have_text(tree, ast.child(tree, node, 1)) {
+      request_method(l, expression_type(l, matched(tree, node)), "eq", "Equal", pending, seen)
     }
   } else if tree.at(node).tag == "Bin" {
     let wanted = comparison_trait(ast.name_at(tree, node, 0))

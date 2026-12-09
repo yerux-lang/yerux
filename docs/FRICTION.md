@@ -1114,9 +1114,8 @@ example in `docs/NET.md` did not compile (the `Summary` of `serve` must be used:
   would read better.
 - (Fixed) `match` on a `String` or `Text` takes string literal patterns, alone or with `|`, and needs a `_` or name arm
   (`tests/match_string_patterns.yx`, `tests/e2601_string_match_not_exhaustive.yx`). The checker turns each literal into
-  `subject == "text"`, so the backends see nothing new. The self-host parses and checks it and `yerux-self` builds it
-  through C; its native lowering (`selfhost/lower.yx`) still answers `unsupported: a match on String`, because the Rust
-  IR compares through a temporary `String` and the same IR has not been reproduced there.
+  `subject == "text"`, so the backends see nothing new. The self-host parses, checks and lowers it (C and native;
+  `tests/lower_ir/match_string_patterns.yx` has the same IR as Rust, `tests/x64_yx/match_string_patterns.yx` the same output).
 - `server.param(m, "id")` is an `Option<String>`: forgetting `unwrap` shows `Some(7)` in the answer text, not an error.
   Not changed: showing an `Option` is legal on purpose and the compiler has no warnings (only errors); a lint would need
   that machinery first (`std.http.server` docs could return the text directly with a `param_or` instead).
