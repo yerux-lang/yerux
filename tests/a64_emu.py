@@ -186,12 +186,22 @@ def run_reference(src, tmp, extra, use_c):
     return r.returncode, r.stdout, r.stderr
 
 
-def a64_run(src, tmp, extra, check_decode=True, qemu=None):
+def a64_run(src, tmp, extra, check_decode=True, qemu=None, selfhost_emitter=None):
     """Build `src` for aarch64 and emulate it. Returns (code, stdout, stderr, err, decode_report)."""
     path = os.path.join(tmp, "out.a64")
-    p = build(src, path, ["--target", "aarch64"] + extra)
-    if p.returncode != 0:
-        return None, b"", p.stderr, "aarch64 build failed: " + p.stderr.decode(errors="replace")[:300], None
+    if selfhost_emitter:
+        listing = os.path.join(tmp, "out.ir")
+        with open(listing, "wb") as output:
+            p = subprocess.run([YERUX, "ir", src, "--full", "--no-opt"], stdout=output, stderr=subprocess.PIPE)
+        if p.returncode:
+            return None, b"", p.stderr, "Rust IR failed: " + p.stderr.decode(errors="replace")[:300], None
+        p = subprocess.run([selfhost_emitter, listing, "-o", path], capture_output=True)
+        if p.returncode:
+            return None, b"", p.stderr, "selfhost AArch64 emitter rejected IR: " + p.stderr.decode(errors="replace")[:300], None
+    else:
+        p = build(src, path, ["--target", "aarch64"] + extra)
+        if p.returncode:
+            return None, b"", p.stderr, "aarch64 build failed: " + p.stderr.decode(errors="replace")[:300], None
     if qemu:
         try:
             r = run_binary([qemu, path], src, 45)
@@ -208,7 +218,7 @@ def a64_run(src, tmp, extra, check_decode=True, qemu=None):
 
 
 def check_one(args):
-    f, debug, force_qemu = args
+    f, debug, force_qemu, selfhost_emitter = args
     name = os.path.basename(f)[:-3]
     needs_qemu = force_qemu or name in NETWORK + SYSTEM_EXAMPLES + SYSTEM_TESTS + PROCESS + THREADS + THREAD_EXAMPLES + FFI
     qemu = shutil.which("qemu-aarch64") if needs_qemu else None
@@ -228,8 +238,9 @@ def check_one(args):
             open(small, "w").write(open(src).read().replace(*SHRINK[name]))
             src = small
         extra = ["--native-debug-alloc"] if debug else []
-        if name == "ffi_text_contract":
-            # Exercise a function-returned Text with inlining disabled.
+        if selfhost_emitter or name == "ffi_text_contract":
+            # The selfhost emitter consumes unoptimized IR. For the Text ABI
+            # fixture, also keep its function call unoptimized in the reference.
             extra.append("--no-opt")
         use_c = name == WORKER_TLS
         reference = "C backend" if use_c else "x86-64 native"
@@ -238,7 +249,7 @@ def check_one(args):
             if needs_qemu:
                 return f, "FAIL", f"{reference} build failed"
             return f, "SKIP", "native backend rejects it"
-        ec, so, se, err, rep = a64_run(src, tmp, extra, qemu=qemu)
+        ec, so, se, err, rep = a64_run(src, tmp, extra, qemu=qemu, selfhost_emitter=selfhost_emitter)
         xc, xo, xe = x
         if err and not needs_qemu and "is not supported on the aarch64 target yet" in err:
             return f, "SKIP", "aarch64 target rejects it (documented limitation)"
@@ -288,9 +299,16 @@ def main():
     group.add_argument("--ffi", action="store_true", help="run C ABI fixtures under QEMU")
     group.add_argument("--qemu", action="store_true", help="run all selected programs under QEMU")
     ap.add_argument("--debug-alloc", action="store_true")
+    ap.add_argument("--selfhost-emitter", type=os.path.abspath, metavar="BINARY",
+                    help="compare an installed selfhost/a64.yx emitter under QEMU")
     ap.add_argument("-j", type=int, default=os.cpu_count() or 4)
     ap.add_argument("-k", default="")
     a = ap.parse_args()
+    if a.selfhost_emitter:
+        if a.debug_alloc:
+            ap.error("--selfhost-emitter does not support --debug-alloc")
+        if not os.path.isfile(a.selfhost_emitter) or not os.access(a.selfhost_emitter, os.X_OK):
+            ap.error("--selfhost-emitter needs an executable file")
     groups = {
         "network": NETWORK, "system": SYSTEM_TESTS, "process": PROCESS,
         "threads": THREADS, "ffi": FFI,
@@ -309,11 +327,12 @@ def main():
                     files.append(f"{d}/{fn}")
         files.append(WORKER_TLS_FIXTURE)
     files = [f for f in files if a.k in f]
+    force_qemu = a.qemu or bool(a.selfhost_emitter)
     with ProcessPoolExecutor(a.j) as ex:
-        res = list(ex.map(check_one, [(f, a.debug_alloc, a.qemu) for f in files]))
+        res = list(ex.map(check_one, [(f, a.debug_alloc, force_qemu, a.selfhost_emitter) for f in files]))
     fails = 0
     for f, st, msg in res:
-        if st != "SKIP" or selected or a.qemu:
+        if st != "SKIP" or selected or a.qemu or a.selfhost_emitter:
             print(f"{st:5} {f}: {msg}")
         fails += st == "FAIL"
     cnt = {s: sum(1 for r in res if r[1] == s) for s in ("PASS", "FAIL", "SKIP")}
