@@ -469,7 +469,7 @@ fn module_items(resolver: mut Resolver, ctx: mut FileContext, tree: view List<as
   // an `import` inside a body reads as the name `import` (hex 696d706f7274): the Rust loader rejects any `import` token after the items
   if !late {
     for node in start..end {
-      if tree.at(node).tag == "Var" && tree.at(node + 1).tag == "696d706f7274" {
+      if (tree.at(node).tag == "Var" || tree.at(node).tag == "Call") && tree.at(node + 1).tag == "696d706f7274" {
         locate_name(resolver, tree, node, 6)
         issue(resolver, ctx.module_id, String.from("late-import"))
         break

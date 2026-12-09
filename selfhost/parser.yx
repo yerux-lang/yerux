@@ -490,6 +490,8 @@ fn after_name(p: mut Parser, name: view String) -> String {
       let values = args(p)
       return spanned(p, node3("Call", name, values, node1("ExplicitTypes", generic)), start - 1)
     }
+    // `Int<` starts a range type, whose bounds must be integer literals: there is no comparison to fall back to
+    if p.build && p.failed && name == hex("Int") && p.message.starts_with("range bounds") { return String.new() }
     // a lower-case name is no type: `f<T>.x` reads as comparisons
     if p.failed || !(sym(p, ".") || sym(p, "{{")) || ((function || (p.build && name == hex("Slice"))) && sym(p, ".")) {
       p.i = angle

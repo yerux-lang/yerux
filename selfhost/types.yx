@@ -545,7 +545,13 @@ fn check_object_safe(types: mut Types, tree: view List<ast.AstNode>, name: view 
     at = tree.at(at).end
   }
   if name == "Drop" { issue_once(types, String.from("`Drop` is not object-safe: its method is called by the compiler")) }
-  else { issue_once(types, "unknown trait '{name}'") }
+  else if name == "Equal" || name == "Ordered" || name == "Clone" {
+    var method = String.from("eq")
+    if name == "Ordered" { method = String.from("cmp") }
+    else if name == "Clone" { method = String.from("clone") }
+    issue_once(types, "trait '{name}' is not object-safe: method '{method}' uses Self outside the receiver")
+  }
+  else if !listed("Show Hash", name) { issue_once(types, "unknown trait '{name}'") }
 }
 
 fn check_range_bounds(types: mut Types, range: view String) {
@@ -2668,6 +2674,13 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
     note(types, "help: `hash` is a method of trait Hash: write `impl Hash for {owner} {{ .. }}`")
     return unknown()
   }
+  // `x.to_string(1)`: the method takes no argument
+  if receiver >= 0 && name == "to_string" && child_count(tree, args) > 0 && !types.trusted &&
+      (listed("Bool Char Text String", owner) || integer(numeric_type(owner)) || floating(numeric_type(owner)) ||
+       type_terms.base(owner) == "List" || type_terms.base(owner) == "Option" || type_terms.base(owner) == "Result") {
+    issue(types, "method 'to_string' of {type_terms.pretty(owner)} expects 0 argument(s) besides the receiver but got {child_count(tree, args)}")
+    return unknown()
+  }
   // `x.to_string()` is `x.show()` for anything that implements Show
   if receiver >= 0 && name == "to_string" && child_count(tree, args) == 0 &&
       (listed("Bool Char Text String", owner) || integer(numeric_type(owner)) || floating(numeric_type(owner)) ||
@@ -3185,6 +3198,13 @@ fn binary(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view
     lhs = infer(types, tree, left, hint)
     types.operand = true
     rhs = infer(types, tree, right, lhs)
+  }
+  // arithmetic takes its operands by value: a struct that owns memory is not copied into it
+  if listed("+ - * / %", op) {
+    let before = types.errors
+    if shape_index(types, lhs) >= 0 && owns_value(types, lhs) { require_value(types, tree, left, lhs) }
+    if shape_index(types, rhs) >= 0 && owns_value(types, rhs) { require_value(types, tree, right, rhs) }
+    if types.errors > before { return unknown() }
   }
   let a = numeric_type(lhs)
   let b = numeric_type(rhs)
@@ -5646,8 +5666,19 @@ fn missing_pattern(types: view Types, tree: view List<ast.AstNode>, rows: view L
     columns: view List<String>, out: mut List<String>) -> Bool {
   if columns.len() == 0 { return rows.len() == 0 }
   if rows.len() == 0 {
-    for col in columns { out.push(String.from("_")) }
-    return true
+    // nothing covers this column: the Rust checker names the first variant of an enum
+    let first = shape_index(types, columns.at(0))
+    if first >= 0 && types.shapes.at(first).is_enum && types.shapes.at(first).variants.len() > 0 {
+      return variant_witness(types, tree, rows, columns, first, types.shapes.at(first).variants.at(0), out)
+    }
+    if columns.at(0).starts_with("$tuple") {
+      return specialized_witness(types, tree, rows, columns, String.from("$tuple"), type_terms.arguments(columns.at(0)), out)
+    }
+    out.push(String.from("_"))
+    if columns.len() == 1 { return true }
+    var rest = List<String>.new()
+    for i in 1..columns.len() { rest.push(String.from(columns.at(i))) }
+    return missing_pattern(types, tree, rows, rest, out)
   }
   // A column made exclusively of wildcards does not require constructor expansion.
   var wild = true
@@ -5667,8 +5698,8 @@ fn missing_pattern(types: view Types, tree: view List<ast.AstNode>, rows: view L
     return specialized_witness(types, tree, rows, columns, String.from("$tuple"), parts, out)
   }
   if !wild && columns.at(0) == "Bool" {
-    return specialized_witness(types, tree, rows, columns, String.from("false"), none, out) ||
-      specialized_witness(types, tree, rows, columns, String.from("true"), none, out)
+    return specialized_witness(types, tree, rows, columns, String.from("true"), none, out) ||
+      specialized_witness(types, tree, rows, columns, String.from("false"), none, out)
   }
   return specialized_witness(types, tree, rows, columns, String.new(), none, out)
 }
@@ -5894,7 +5925,11 @@ fn check_match(types: mut Types, returns: mut Returns, tree: view List<ast.AstNo
   if shape >= 0 && types.shapes.at(shape).is_enum {
     for variant in types.shapes.at(shape).variants {
       if flat {
-        if !seen.contains(variant.name) { missing.push(String.from(variant.name)) }
+        // the Rust checker spells a variant holding a function as a pattern with a hole
+        var hole = false
+        for held in variant.payload { if held.starts_with("fn(") { hole = true } }
+        if !seen.contains(variant.name) && hole { missing.push("{variant.name}(_)") }
+        else if !seen.contains(variant.name) { missing.push(String.from(variant.name)) }
       } else {
         var witness = List<String>.new()
         if variant_witness(types, tree, rows, columns, shape, variant, witness) {
@@ -8284,12 +8319,14 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
   var impl_owners = List<String>.new()
   var impl_firsts = List<Int>.new()
   var i = items + 1
+  var has_main = false
   while i < tree.at(items).end {
     let decl = ast.child(tree, i, 2)
     if tree.at(decl).tag == "Fn" {
       functions.push(declare_function(types, tree, decl, String.new(), -1))
       types.comptime_functions.push(decl)
       if ast.name_at(tree, decl, 0).eq("main") && !in_prelude(tree, decl, String.new(), user_lines) {
+        has_main = true
         check_main(types, tree, decl)
       }
     } else if tree.at(decl).tag == "Extern" {
@@ -8381,6 +8418,11 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
     }
   }
   check_bounds(types, tree)
+  if !has_main && types.verify_ownership {
+    types.site_span = String.from("1:1:1")
+    issue(types, String.from("missing `fn main()`"))
+    types.site_span = String.new()
+  }
   var const_names = List<String>.new()
   var const_values = List<Int>.new()
   var const_later = List<String>.new()
