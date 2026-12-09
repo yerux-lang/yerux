@@ -5,6 +5,12 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 ## Unreleased
 
 - `std.net`: added bounded `read_exact` and delimiter-based `read_until` with buffering for over-read bytes; the HTTP router example uses `read_until`.
+- `yerux-self check` agrees with `yerux check` on owned values in arithmetic and ranges, on the signature of `impl Show`
+  and on `String` methods called on numbers (friction 325).
+
+- `yerux-self check` words a literal past the end of `Int` with the range of the variable beside it, and reports a
+  duplicated function together with the other errors (friction 324).
+
 - `yerux-self check` reports a missing `main` first, counts the arguments of `to_string(x)`, treats `dyn Show` as a trait and
   builds the witness of a tuple `match` like `yerux check` (friction 322).
 
