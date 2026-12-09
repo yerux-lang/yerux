@@ -1,3 +1,6 @@
+// Dependency resolution and the lock file: from a manifest to one pinned version per package (path, git tag or revision).
+// Input: manifest + candidates from store.rs. Output: `Pin`s and the rendered lock. Not covered: reading manifests (manifest.rs)
+// or running git (store.rs). Mirror of selfhost/package_resolve.yx.
 use super::manifest::{self, Dependency, Location, Manifest};
 use super::store::{canonical, checkout, git_url, is_revision, relative, Refs};
 use semver::{Version, VersionReq};

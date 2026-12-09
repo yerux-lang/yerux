@@ -1,4 +1,8 @@
 // Yerux front end: diagnostics, lexer, AST and parser.
+// Input: source text. Output: tokens (`lex`), the `Program` AST and diagnostics (`PR`). Submodules: lexical (binding ids)
+// and surface (the pre-resolution tree dumped by `yerux ast-file`, the reference for selfhost/parser.yx).
+// Not covered: imports (modules.rs merges files into one token stream first), types and ownership (check.rs).
+// Note: the Rust lexer/parser and selfhost/lexer.yx + parser.yx must agree row for row (tests/selfhost_lexer.sh, selfhost_parser.sh).
 use crate::numeric::{self, Nk};
 use std::collections::{HashMap, HashSet};
 

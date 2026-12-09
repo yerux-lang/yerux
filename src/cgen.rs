@@ -1,4 +1,8 @@
 // Yerux C backend (temporary: it will be replaced by Cranelift/LLVM).
+// Input: the checked `Program` (syntax.rs/check.rs). Output: one C translation unit, compiled with `cc` against
+// src/c_runtime.h (`yerux c` prints it; sepc.rs splits it for `--separate`). Same observable behaviour as the native backends.
+// Not covered: the native path (ir.rs -> x64.rs / a64.rs); it shares no code with this file beyond dropscc.rs.
+// Note: Yerux output is judged against this backend by tests/run_all.sh (C vs native vs ASan). See BACKEND.md.
 use crate::check::Sigs;
 use crate::dropscc::HeapNode;
 use crate::numeric::Nk;

@@ -1,3 +1,6 @@
+// Project mode: `yerux.toml` / `yerux.lock` handling for `new`, `add`, `lock` and for building a project directory.
+// Input: a project root or entry file. Output: a `Graph` of resolved packages for modules.rs, or edits to the manifest/lock.
+// Not covered: parsing .yx (syntax.rs). Submodules: manifest (toml), resolve (versions), store (git, files). Mirror of selfhost/package_*.yx; docs/PACKAGES.md.
 mod manifest;
 mod resolve;
 mod store;

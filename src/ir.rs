@@ -1,5 +1,9 @@
 // Yerux IR: a small three-address code over virtual registers, organised in basic blocks.
 // Every backend (x86-64 today, aarch64/wasm later) consumes this and nothing else.
+// Input: the checked `Program`. Output: `IrProgram` (functions of blocks of `Inst`), after which opt.rs, regalloc.rs and
+// the backends take over; `yerux ir [--full] [--no-opt]` prints it and selfhost/ir.yx + selfhost/lower.yx reproduce it byte for byte.
+// Note: register and block numbering order is observable (tests/lower_ir.sh compares dumps): do not reorder creation.
+// Not covered: the C backend (cgen.rs). Plan: docs/plan-2.0/backend-runtime.md.
 use crate::dropscc::HeapNode;
 use crate::syntax::*;
 use std::collections::{HashMap, HashSet};

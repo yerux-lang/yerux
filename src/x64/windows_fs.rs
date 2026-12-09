@@ -1,4 +1,6 @@
 //! Translate Linux file position and directory reads to Win32.
+//! Input: Linux syscall numbers 8, 74, 77, 217 (lseek, fsync, ftruncate, getdents64) seen in the IR. Output: Win32 stubs.
+//! Not covered: other syscalls (the target rejects them). See docs/WINDOWS.md.
 use super::*;
 
 const SYSCALLS: [i64; 4] = [8, 74, 77, 217];

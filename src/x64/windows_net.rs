@@ -1,4 +1,6 @@
 //! Translate the Linux TCP calls used by std.net into Winsock calls.
+//! Input: the socket syscalls in the IR (`reachable` finds them). Output: Winsock initialization and stubs.
+//! Not covered: any socket call outside `SYSCALLS`. See docs/WINDOWS.md and docs/NET.md.
 use super::*;
 
 const SYSCALLS: [i64; 9] = [41, 42, 43, 44, 49, 50, 51, 52, 54];
