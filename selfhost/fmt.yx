@@ -337,10 +337,10 @@ fn format_tokens(src: view String, ts: view List<T>) -> String {
 fn format_source(src: view String) -> String { let ts = tokenize(src); return format_tokens(src, ts) }
 fn main() {
   match env.arg(1) {
-    None => { let ignored = io.write_stderr("usage: fmt.yx FILE\n") }
+    None => { io.eprintln("usage: fmt.yx FILE"); env.exit(2) }
     Some(path) => {
       match fs.read_to_string(path) {
-        Err(error) => { let ignored = io.write_stderr(error.message) }
+        Err(error) => { io.eprintln(error.message); env.exit(1) }
         Ok(source) => { let formatted = format_source(source); let ignored = io.write_stdout(formatted) }
       }
     }

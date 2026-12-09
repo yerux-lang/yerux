@@ -100,16 +100,16 @@ reject 'cannot read yerux.lock' "$driver" check --locked
 cp yerux.lock "$tmp/selfhost.lock"
 "$seed" lock --update
 cmp yerux.lock "$tmp/selfhost.lock"
-"$driver" build --locked
+"$driver" build --backend-c --locked
 test -x target/app
-"$driver" build "$tmp/app" --locked -o "$tmp/explicit"
+"$driver" build --backend-c "$tmp/app" --locked -o "$tmp/explicit"
 test -x "$tmp/explicit"
 "$driver" check src/main.yx --locked | grep -Fx 'ok: no type or ownership errors'
 
 expected=0
 actual=0
 printf 'from stdin\n' | "$seed" run src/main.yx -- 'argument with spaces' > "$tmp/rust" || expected=$?
-printf 'from stdin\n' | YERUX_SELFHOST="$driver" "$seed" --selfhost run --locked -- 'argument with spaces' > "$tmp/self" || actual=$?
+printf 'from stdin\n' | YERUX_SELFHOST="$driver" "$seed" --selfhost run --backend-c --locked -- 'argument with spaces' > "$tmp/self" || actual=$?
 [[ "$actual" == 7 && "$actual" == "$expected" ]]
 cmp "$tmp/rust" "$tmp/self"
 printf '44\nargument with spaces\nfrom stdin\n' > "$tmp/golden"
@@ -125,13 +125,13 @@ import util
 test "package graph" { assert_eq(left.amount() + right.amount() + util.amount(), 44) }
 YX
 "$seed" test --locked > "$tmp/rust-tests"
-"$driver" test --locked > "$tmp/self-tests"
+"$driver" test --backend-c --locked > "$tmp/self-tests"
 cmp "$tmp/rust-tests" "$tmp/self-tests"
 rm yerux.lock
-"$driver" test > "$tmp/self-unlocked-tests"
+"$driver" test --backend-c > "$tmp/self-unlocked-tests"
 cmp "$tmp/rust-tests" "$tmp/self-unlocked-tests"
 cmp yerux.lock "$tmp/selfhost.lock"
-"$driver" test tests/dependencies.yx --filter 'package graph' > "$tmp/explicit-tests"
+"$driver" test --backend-c tests/dependencies.yx --filter 'package graph' > "$tmp/explicit-tests"
 grep -Fxq 'test result: ok. 1 passed; 0 failed' "$tmp/explicit-tests"
 
 # Each package imports only the dependencies it declares.
@@ -144,11 +144,11 @@ printf '%s\n' 'import first' > src/second.yx
 reject 'import cycle: app:src/first.yx -> app:src/second.yx -> app:src/first.yx' "$driver" check src/first.yx
 printf '%s\n' 'import left' 'fn main() { left.crash() }' > src/crash.yx
 code=0
-YERUX_SELFHOST="$driver" "$seed" --selfhost run src/crash.yx > "$tmp/out" 2> "$tmp/err" || code=$?
+YERUX_SELFHOST="$driver" "$seed" --selfhost run --backend-c src/crash.yx > "$tmp/out" 2> "$tmp/err" || code=$?
 [[ "$code" == 101 ]]
 grep -Fxq 'panic: package panic' "$tmp/err"
 grep -Fq "$tmp/left/src/lib.yx:" "$tmp/err" || { cat "$tmp/err" >&2; exit 1; }
 sed -i 's/=1.0.0/=2.0.0/' yerux.toml
-reject 'does not satisfy' "$driver" build --locked
+reject 'does not satisfy' "$driver" build --backend-c --locked
 cmp yerux.lock "$tmp/selfhost.lock"
 printf 'selfhost project: module scope, build/check/run parity and locked failures ok\n'

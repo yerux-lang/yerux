@@ -90,9 +90,8 @@ if [[ $compile_only == 0 && -n ${SELFHOST_BIN_DIR:-} && -x $SELFHOST_BIN_DIR/a64
   driver build "$work/hello.yx" --native --target aarch64 -o "$work/cli"
   run_arm "$work/cli" >"$work/actual"
   cmp "$work/expected" "$work/actual"
-  status=0
-  driver build "$work/hello.yx" --target aarch64 -o "$work/invalid" >"$work/usage" || status=$?
-  [[ $status == 2 && ! -e $work/invalid ]]
+  driver build "$work/hello.yx" --target aarch64 -o "$work/default"
+  cmp "$work/cli" "$work/default"
 fi
 
 cat >"$work/flow.yx" <<'YX'

@@ -21,7 +21,7 @@ backend_flags=()
 case "${DOCTEST_BACKEND:-native}" in
   native) backend_flags+=(--native) ;;
   c) ;;
-  selfhost) YERUX="${YERUX:-target/selfhost/yerux-self}" ;;
+  selfhost) backend_flags+=(--backend-c); YERUX="${YERUX:-target/selfhost/yerux-self}" ;;
   *) echo "doctests: expected DOCTEST_BACKEND=native, c, or selfhost" >&2; exit 2 ;;
 esac
 if [ -z "${YERUX:-}" ]; then

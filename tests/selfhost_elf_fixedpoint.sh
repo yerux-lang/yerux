@@ -39,6 +39,7 @@ for stage in "${stages[@]}"; do
   cmp "$work/g1/$stage" "$work/g2/$stage"
 done
 printf 'selfhost ELF fixed point: %d identical executables\n' "${#stages[@]}"
+bash tests/selfhost_cli.sh "$work/g2/yerux-self"
 
 if [[ -n ${QEMU:-} ]]; then
   SELFHOST_BIN_DIR="$work/g2" Y="${YERUX_SEED:-$PWD/target/debug/yerux}" bash tests/a64_yx.sh
