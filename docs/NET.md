@@ -108,7 +108,7 @@ fn main() {
 | `Handler` | trait with `handle(view self, req: view Request) -> Response`; the handler is shared by all workers (`Shared<H>`), so changing state lives in `Atomic`, `Locked` or `Mutex` fields |
 | `Request` | `method`, `target`, `path` (percent-decoded), `raw_path`, `query`, `minor` (0 or 1), `headers`, `body`, `keep_alive`; `header(req, name)` and `query_param(req, name)` |
 | `Response` | `status`, `headers`, `body`, `close`; built with `text`, `json`, `response(status, type, body)`, `empty(status)`, `add_header` |
-| `router()`, `r.add(method, pattern, id)`, `r.route(req)` | patterns like `/kv/:key` and `/files/*rest`; a literal segment beats `:name`; `HEAD` uses the `GET` routes; the result is `Found(Match)` (`param(m, name)`, `m.id`), `NotFound` or `MethodNotAllowed(allow)`; `unrouted` is the standard 404/405 answer |
+| `router()`, `r.add(method, pattern, id)`, `r.route(req)` | patterns like `/kv/:key` and `/files/*rest`; a literal segment beats `:name`; `HEAD` uses the `GET` routes; the result is `Found(Match)` (`param(m, name) -> Option<String>`, `param_or(m, name, default) -> String`, `m.id`), `NotFound` or `MethodNotAllowed(allow)`; `unrouted` is the standard 404/405 answer |
 | `config()` | `Config`: `workers` 4, `queue` 16, `max_head` 8192, `max_headers` 64, `max_uri` 2048, `max_body` 1 MiB, `read_timeout_ms` / `write_timeout_ms` / `idle_timeout_ms` 5000, `max_requests` 100 per connection, `max_connections` 0 (no limit) |
 | `serve(listener, handler, cfg, stop)` | accept loop and worker pool; returns `Summary { connections, requests, per_worker }` when stopped |
 | `stop_handle()`, `stop.request()`, `stop.share()` | ordered stop |
@@ -142,6 +142,12 @@ block on its connection queue.) `stop.request()` (from any thread) ends acceptin
 answered, requests in progress finish with `Connection: close`, idle keep-alive connections are closed, the workers are
 joined and `serve` returns. A handler must not panic: a panic ends its worker thread (the answer is lost and the pool
 shrinks).
+
+**Framework example.** [`examples/33_web_middleware.yx`](../examples/33_web_middleware.yx) loads defaults from TOML,
+lets `YERUX_WEB_PORT` and `YERUX_WEB_LOG` override them, validates the resolved configuration, and wraps a `Handler`
+with access logging. Log levels filter events; 4xx responses are warnings and 5xx responses are errors. Its fixture is
+[`examples/33_web_middleware.toml`](../examples/33_web_middleware.toml), and `tests/run_all.sh '^33_web_middleware$'`
+checks the example on C, native, and ASan.
 
 **Tests.** `tests/http_server/parse.yx` (13 `yerux test` cases: acceptance, every refusal with its status, limits,
 smuggling shapes, prefixes of requests, routing, responses; C and native), `tests/http_server_loopback.yx` (the

@@ -1,0 +1,16 @@
+// mode: run
+// Showing Option<String> is visibly tagged; use match to choose an HTTP response body.
+fn main() {
+  let present: Option<String> = Some(String.from("ready"))
+  let absent: Option<String> = None
+  print("{present}")
+  print("{absent}")
+  match present {
+    Some(body) => { print(body) }
+    None => { print("not found") }
+  }
+  match absent {
+    Some(body) => { print(body) }
+    None => { print("not found") }
+  }
+}

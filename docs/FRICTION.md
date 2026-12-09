@@ -1110,15 +1110,15 @@ example in `docs/NET.md` did not compile (the `Summary` of `serve` must be used:
 
 ### 328. Partly fixed: small frictions of framework-style programs
 
-- A JSON literal in a string needs `{{` and `}}` (`"{{\"text\": \"hi\"}}"`); a raw string or a `json.object(..)` builder
-  would read better.
+- (Fixed) A JSON literal in a string needs `{{` and `}}` (`"{{\"text\": \"hi\"}}"`); `json.object(..)` and `json.member(..)`
+  now build JSON values without embedding the literal in a string (`tests/json_object_builder.yx`).
 - (Fixed) `match` on a `String` or `Text` takes string literal patterns, alone or with `|`, and needs a `_` or name arm
   (`tests/match_string_patterns.yx`, `tests/e2601_string_match_not_exhaustive.yx`). The checker turns each literal into
   `subject == "text"`, so the backends see nothing new. The self-host parses, checks and lowers it (C and native;
   `tests/lower_ir/match_string_patterns.yx` has the same IR as Rust, `tests/x64_yx/match_string_patterns.yx` the same output).
-- `server.param(m, "id")` is an `Option<String>`: forgetting `unwrap` shows `Some(7)` in the answer text, not an error.
-  Not changed: showing an `Option` is legal on purpose and the compiler has no warnings (only errors); a lint would need
-  that machinery first (`std.http.server` docs could return the text directly with a `param_or` instead).
+- (Fixed) `server.param(m, "id")` is an `Option<String>`: `server.param_or(m, "id", "")` returns the captured value or
+  a fallback string. `tests/http_server/parse.yx` covers both branches; `examples/real/webkv/app.yx` and
+  `examples/real/httpsuite/main.yx` use it instead of unwrapping captures. Showing an `Option` remains legal by design.
 - The router is rebuilt inside `handle` for every request; a `Router` kept in the handler struct was not tried.
 
 ### 329. Partly fixed: form frameworks must parse encoded fields and collect validation errors themselves
@@ -1145,8 +1145,10 @@ Tests `tests/e2590_*` to `tests/e2592_*`.
 `let x: Int = value` when `value` owns memory. The fuzzer compares against `target/release/yerux` by default: pass
 `--yerux target/debug/yerux` unless the release build is current. Tests `tests/e2593_*` to `tests/e2597_*`.
 
-### 328 (point 1). Fixed: constructing JSON objects was verbose
+### 332. Partly fixed: web middleware configuration and access logging need application glue
 
-Before this change, callers had to construct `json.Member` values and the `Value.Obj` variant directly. `std.json.member`
-now copies a key into an owned member, and `std.json.object` wraps an ordered `List<Member>` as a JSON object. The
-`tests/json_object_builder.yx` example builds and serializes a nested object and array on both backends.
+`examples/33_web_middleware.yx` demonstrates a generic `Handler` wrapper, TOML defaults overridden by environment
+variables, validation, and severity-filtered access logs. The basic pieces compose, but there is no standard config
+loader that merges files and environment variables, and `std.log` has no configured minimum level, structured fields,
+or selectable sink; the example implements these policies locally. Its test covers the default config on C, native, and
+ASan; environment override cases still need dedicated test-runner environment fixtures.
