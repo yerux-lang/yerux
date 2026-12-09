@@ -71,6 +71,33 @@ both Linux archives, and publishes a GitHub release. Its five assets are the
 two archives, their two `.sha256` files and the installer’s `VERSION` asset.
 A candidate tag publishes a prerelease with `--latest=false`.
 
+## Preview the release from a binary seed
+
+The manual `selfhost release preview` workflow verifies an x86-64 Linux seed,
+rebuilds the native stages without Cargo or a C toolchain, and packages the
+result as a workflow artifact. The tagged release workflow continues to
+produce the Rust-based Linux archives.
+
+The preview takes HTTPS URLs for a gzip tar archive of the seed directory's
+contents and its detached OpenSSH signature. It also takes the pinned SHA-256
+of the seed's `MANIFEST`. Configure `YERUX_SEED_PUBLIC_KEY` as a repository
+variable containing the trusted `ssh-ed25519 BASE64` public key without its
+comment. The signature covers the compressed archive bytes and uses the
+`yerux-binary-seed-v1` namespace. The private key stays with the signer.
+The verifier checks the signature before extraction and checks the pinned
+manifest before making the seed available to the bootstrap.
+
+To package a previously rebuilt installation locally:
+
+```sh
+YERUX_RELEASE_SELFHOST_DIR=/path/to/selfhost scripts/release.sh /tmp/yerux-preview
+```
+
+The preview archive has a distinct `yerux-self-VERSION-linux-x86_64` name.
+After verifying its checksum and extracting it, run `bin/yerux-self` in
+place with its sibling stages and runtime. For the seed format, see the
+[bootstrap plan](plan-2.0/bootstrap-y-release.md#prototipo-de-semilla-binaria-linux-x86-64).
+
 ## Checks on GitHub
 
 - Confirm the annotated tag triggers the workflow, and that the hosted runner

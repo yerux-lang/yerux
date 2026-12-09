@@ -197,6 +197,11 @@ x86-64 estáticos y regeneró el runtime nativo. Pasaron
 
 ### Diseño de firma y publicación
 
+El workflow manual de previsualización verifica una firma Ed25519 separada
+sobre el tarball de la semilla y exige el hash fijado de `MANIFEST`. Reconstruye
+y empaqueta la CLI sin Cargo y conserva el resultado como artefacto de CI.
+El índice firmado y la publicación de semillas siguen pendientes.
+
 1. Construir la semilla en un checkout limpio del commit completo fijado para
    el release. Registrar el objetivo, la receta, el commit de la semilla anterior
    y el SHA-256 de su manifiesto en el registro de construcción. Dos
