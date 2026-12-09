@@ -428,6 +428,13 @@ enum RP {
     Or(Vec<RP>),
 }
 
+struct ResolvedArm {
+    rp: RP,
+    guard: Option<Expr>,
+    body: Vec<Stmt>,
+    pos: Pos,
+}
+
 fn pat_has_bind(p: &Pat) -> bool {
     match p {
         Pat::Bind(..) => true,
@@ -2034,7 +2041,7 @@ impl<'a> Checker<'a> {
     }
 
     /// `Ptr<T>.null()`, `Ptr<T>.alloc(n)`: raw pointers made by the language (no `malloc` declaration needed).
-    fn ptr_static(&mut self, ty: Ty, f: &str, args: &mut Vec<Expr>, pos: Pos) -> Ty {
+    fn ptr_static(&mut self, ty: Ty, f: &str, args: &mut [Expr], pos: Pos) -> Ty {
         let Ty::Ptr(pi) = ty else { return Ty::Err };
         let tn = self.tn(ty);
         let nargs = match f {
@@ -2119,7 +2126,7 @@ impl<'a> Checker<'a> {
 
     /// Methods of `Ptr<T>`: `is_null()`, `free()`, and (unsafe only) `read()`, `write(v)`, `add(n)`, `sub(n)`,
     /// `offset_from(q)`, `addr()`. Offsets are in elements; read/write of null panic.
-    fn ptr_method(&mut self, m: &str, recv_ty: Ty, args: &mut Vec<Expr>, pos: Pos) -> Ty {
+    fn ptr_method(&mut self, m: &str, recv_ty: Ty, args: &mut [Expr], pos: Pos) -> Ty {
         let Ty::Ptr(pi) = recv_ty else { return Ty::Err };
         let (op, ret, nargs) = match m {
             "is_null" => ("__ptr_is_null", Ty::Bool, 0),
@@ -2870,7 +2877,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn char_method(&mut self, m: &str, args: &mut Vec<Expr>, pos: Pos) -> Ty {
+    fn char_method(&mut self, m: &str, args: &mut [Expr], pos: Pos) -> Ty {
         let ret = match m {
             "to_int" | "utf8_len" => Ty::Int,
             _ => {
@@ -2884,7 +2891,7 @@ impl<'a> Checker<'a> {
         ret
     }
 
-    fn method(&mut self, recv: &mut Expr, m: &str, args: &mut Vec<Expr>, pos: Pos) -> Ty {
+    fn method(&mut self, recv: &mut Expr, m: &str, args: &mut [Expr], pos: Pos) -> Ty {
         // a Char can be a receiver even when it is not a place: `s.char_at(i).to_int()`
         if !self.isp(recv) {
             let t = self.expr(recv);
@@ -3094,7 +3101,7 @@ impl<'a> Checker<'a> {
         p: PlaceInfo,
         recv: &mut Expr,
         m: &str,
-        args: &mut Vec<Expr>,
+        args: &mut [Expr],
         pos: Pos,
         elem: Ty,
         n: usize,
@@ -3298,7 +3305,7 @@ impl<'a> Checker<'a> {
         p: PlaceInfo,
         recv: &mut Expr,
         m: &str,
-        args: &mut Vec<Expr>,
+        args: &mut [Expr],
         pos: Pos,
         elem: Ty,
     ) -> Ty {
@@ -3372,7 +3379,7 @@ impl<'a> Checker<'a> {
         p: PlaceInfo,
         recv: &mut Expr,
         m: &str,
-        args: &mut Vec<Expr>,
+        args: &mut [Expr],
         pos: Pos,
     ) -> Ty {
         let (nargs, ret, mutates) = match m {
@@ -3452,7 +3459,7 @@ impl<'a> Checker<'a> {
     }
 
     /// `b.take()`: moves the value out of the Box (and frees the Box). Consumes `b`.
-    fn box_take(&mut self, recv: &mut Expr, args: &mut Vec<Expr>, pos: Pos) -> Ty {
+    fn box_take(&mut self, recv: &mut Expr, args: &mut [Expr], pos: Pos) -> Ty {
         if !args.is_empty() {
             self.err(diag("'take' expects 0 argument(s)", pos));
         }
@@ -3490,7 +3497,7 @@ impl<'a> Checker<'a> {
     }
 
     /// `Box.new(x)` / `Box<T>.new(x)`.
-    fn box_static(&mut self, ty: Ty, f: &str, args: &mut Vec<Expr>, pos: Pos) -> Ty {
+    fn box_static(&mut self, ty: Ty, f: &str, args: &mut [Expr], pos: Pos) -> Ty {
         if f == "from_runtime_word" && pos.line >= PRELUDE_LINE {
             if let Ty::Box(_) = ty {
                 if args.len() == 1 {
@@ -3545,7 +3552,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn static_call(&mut self, ty: Ty, f: &str, args: &mut Vec<Expr>, pos: Pos) -> Ty {
+    fn static_call(&mut self, ty: Ty, f: &str, args: &mut [Expr], pos: Pos) -> Ty {
         if matches!(ty, Ty::Ptr(_)) {
             return self.ptr_static(ty, f, args, pos);
         }
@@ -3943,14 +3950,12 @@ impl<'a> Checker<'a> {
 
     /// Check the arguments of a call against a (concrete) signature. `pre[k]` holds the type of an
     /// argument that was already checked while inferring type arguments.
-    fn call_args(&mut self, sig: Sig, args: &mut Vec<Expr>, mut pre: Vec<Option<Ty>>) -> Ty {
+    fn call_args(&mut self, sig: Sig, args: &mut [Expr], mut pre: Vec<Option<Ty>>) -> Ty {
         // (root variable, use kind: 0 read / 1 write / 2 move, position)
         let mut loans: Vec<(usize, u8, Pos)> = vec![];
         let nerr_call = self.errs.len();
-        for k in 0..args.len() {
-            let Some(&(mode, pty)) = sig.params.get(k) else {
-                break;
-            };
+        let nargs = args.len().min(sig.params.len());
+        for (k, (checked, &(mode, pty))) in pre[..nargs].iter_mut().zip(&sig.params).enumerate() {
             let (before, rest) = args.split_at_mut(k);
             let arg = &mut rest[0];
             let apos = arg.pos;
@@ -3960,7 +3965,7 @@ impl<'a> Checker<'a> {
                     mode,
                     pty,
                     selem,
-                    pre[k],
+                    *checked,
                     before,
                     &sig.params,
                     &mut loans,
@@ -3970,7 +3975,7 @@ impl<'a> Checker<'a> {
             // a function value (closure literal, function name, call result) for a `view fn` / `mut fn` parameter
             // is created in a hidden variable, which is then lent like any other variable
             if matches!(pty, Ty::Fn(_)) && mode != Mode::Own {
-                match pre[k] {
+                match *checked {
                     None => {
                         if self.needs_fn_temp(arg, mode, pty)
                             && self.hoist_fn_arg(arg, mode, pty).is_none()
@@ -3980,18 +3985,18 @@ impl<'a> Checker<'a> {
                     }
                     Some(t) if !is_place(arg) => {
                         self.hoist_temp(arg, t, mode);
-                        pre[k] = None;
+                        *checked = None;
                     }
                     _ => {}
                 }
-            } else if matches!(pty, Ty::Fn(_)) && pre[k].is_none() {
+            } else if matches!(pty, Ty::Fn(_)) && checked.is_none() {
                 self.norm_fn_arg(arg);
             }
-            if mode == Mode::View && pty == Ty::String && pre[k].is_none() {
+            if mode == Mode::View && pty == Ty::String && checked.is_none() {
                 self.hoist_text(arg);
             }
             let by_value = mode == Mode::Own || (mode == Mode::View && !self.types.owned(pty));
-            if by_value && pty == Ty::Text && pre[k].is_none() && self.isp(arg) && self.peek_ty(arg) == Some(Ty::String) {
+            if by_value && pty == Ty::Text && checked.is_none() && self.isp(arg) && self.peek_ty(arg) == Some(Ty::String) {
                 // `t.eq(s)` with a String `s`: not a copy problem, the parameter is simply a Text
                 self.err(
                     diag("expected Text but this is String", apos)
@@ -4001,8 +4006,8 @@ impl<'a> Checker<'a> {
                 );
                 continue;
             }
-            if by_value || pre[k].is_some() {
-                let t = match pre[k] {
+            if by_value || checked.is_some() {
+                let t = match *checked {
                     Some(t) => t,
                     None => {
                         self.hint = Some(pty);
@@ -4540,8 +4545,7 @@ impl<'a> Checker<'a> {
                 if t == Ty::Unit {
                     self.err(diag("this expression produces no value", init.pos));
                 }
-                let p = init.pos;
-                self.declare_unpack(pat, t, p);
+                self.declare_unpack(pat, t);
             }
             SK::Assign(target, val) => {
                 // the hidden result variable of an `if`/`match` value: the first branch value fixes its type
@@ -4668,7 +4672,6 @@ impl<'a> Checker<'a> {
                 let e = std::mem::replace(e, sx(EK::Int(0), pos));
                 s.k = SK::Let("_".into(), false, e, 0);
                 self.stmt(s);
-                return;
             }
             SK::ExprS(e) => {
                 let t = self.expr(e);
@@ -5673,14 +5676,8 @@ impl<'a> Checker<'a> {
                     .note("help: take it apart first: `let (a, b) = move pair`"),
             );
         } else {
-            struct G {
-                rp: RP,
-                guard: Option<Expr>,
-                body: Vec<Stmt>,
-                pos: Pos,
-            }
             let nerr0 = self.errs.len();
-            let mut gs: Vec<G> = vec![];
+            let mut gs: Vec<ResolvedArm> = vec![];
             for arm in arms {
                 let pat = arm.pat.clone().unwrap_or_else(|| {
                     // a plain arm mixed with general ones
@@ -5736,7 +5733,7 @@ impl<'a> Checker<'a> {
                     let rp = self.resolve_pat(&p, ty, &mut names);
                     // a bad or-pattern still counts for exhaustiveness; its body is not checked
                     let body = if bad { vec![] } else { arm.body.clone() };
-                    gs.push(G {
+                    gs.push(ResolvedArm {
                         rp,
                         guard: arm.guard.clone(),
                         body,
@@ -5821,11 +5818,11 @@ impl<'a> Checker<'a> {
             let any_guard = gs.iter().any(|g| g.guard.is_some());
             let all_exit = gs.iter().all(|g| always_returns(&g.body));
             // per arm: test, guard, bindings, body
-            let mut parts: Vec<(Option<Expr>, Option<Expr>, Vec<Stmt>, Vec<Stmt>)> = vec![];
+            type ArmParts = (Option<Expr>, Option<Expr>, Vec<Stmt>, Vec<Stmt>);
+            let mut parts: Vec<ArmParts> = vec![];
             for g in gs {
                 let test = self.pat_test(&g.rp, &subj, ty, g.pos);
-                let lets =
-                    self.arm_binds(&g.rp, &subj, ty, g.pos, kind, &nm, nm_id, g.guard.is_some());
+                let lets = self.arm_binds(&g, &subj, ty, kind, &nm, nm_id);
                 parts.push((test, g.guard, lets, g.body));
             }
             let n_parts = parts.len();
@@ -5872,15 +5869,15 @@ impl<'a> Checker<'a> {
     /// The statements that bind the names of one `match` arm, according to how the scrutinee is looked at.
     fn arm_binds(
         &mut self,
-        rp: &RP,
+        arm: &ResolvedArm,
         subj: &Expr,
         ty: Ty,
-        pos: Pos,
         kind: MK,
         nm: &str,
         nm_id: usize,
-        guarded: bool,
     ) -> Vec<Stmt> {
+        let rp = &arm.rp;
+        let pos = arm.pos;
         let mut out: Vec<Stmt> = vec![];
         let mut binds = vec![];
         match kind {
@@ -5924,7 +5921,7 @@ impl<'a> Checker<'a> {
                                         }
                                     }
                                     RP::Bind(n, bp, None) => {
-                                        if guarded {
+                                        if arm.guard.is_some() {
                                             self.err(
                                                 diag("a guard (`if ..`) cannot be used on an arm that moves an owned payload", *bp)
                                                     .note("the guard might fail after the payload was already moved into the name, and the next arm could no longer use it")
@@ -6569,7 +6566,7 @@ impl<'a> Checker<'a> {
         None
     }
 
-    fn declare_unpack(&mut self, pat: &mut UnpackPat, ty: Ty, pos: Pos) {
+    fn declare_unpack(&mut self, pat: &mut UnpackPat, ty: Ty) {
         match pat {
             UnpackPat::Bind(name, mutable, id, _) => {
                 *id = self.declare(name, ty, Mode::Own, *mutable)
@@ -6580,7 +6577,7 @@ impl<'a> Checker<'a> {
                 match elems {
                     Some(es) if es.len() == items.len() => {
                         for (it, et) in items.iter_mut().zip(es) {
-                            self.declare_unpack(it, et, pos);
+                            self.declare_unpack(it, et);
                         }
                     }
                     other => {
@@ -6595,7 +6592,7 @@ impl<'a> Checker<'a> {
                             self.err(d);
                         }
                         for it in items.iter_mut() {
-                            self.declare_unpack(it, Ty::Err, pos);
+                            self.declare_unpack(it, Ty::Err);
                         }
                     }
                 }
@@ -7994,7 +7991,7 @@ impl<'a> Checker<'a> {
     fn struct_lit(
         &mut self,
         sid: usize,
-        fields: &mut Vec<(String, Expr)>,
+        fields: &mut [(String, Expr)],
         pos: Pos,
         pre: Option<&[Ty]>,
     ) -> Ty {
@@ -8060,7 +8057,7 @@ impl<'a> Checker<'a> {
         &mut self,
         eid: usize,
         vname: &str,
-        args: &mut Vec<Expr>,
+        args: &mut [Expr],
         pos: Pos,
         pre: Option<&[Ty]>,
     ) -> (Ty, usize) {
@@ -8439,7 +8436,7 @@ impl<'a> Checker<'a> {
 
     /// Call of a generic function: infer the type arguments from the arguments, check the bounds,
     /// then call the instantiation (created and queued for checking on first use).
-    fn generic_call(&mut self, gi: usize, args: &mut Vec<Expr>, pos: Pos) -> Ty {
+    fn generic_call(&mut self, gi: usize, args: &mut [Expr], pos: Pos) -> Ty {
         let mut g = self.ps.gfns[gi].clone();
         if self.broken.contains(&g.name) {
             return Ty::Err; // its own errors are already reported

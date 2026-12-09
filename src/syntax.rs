@@ -4773,7 +4773,7 @@ impl Parser {
             let (args, end) = self.args()?;
             return self.postfix(mk(EK::Call(x, args), span(pos, end)));
         }
-        if self.is_sym("<") && x.chars().next().map_or(false, |c| c.is_lowercase() || c == '_') {
+        if self.is_sym("<") && x.chars().next().is_some_and(|c| c.is_lowercase() || c == '_') {
             // `id<Int>(5)`: explicit type arguments of a generic function. `a < b` is a comparison, so this is
             // only taken when a type list follows and is closed by `>` and a `(`
             let save = self.i;
