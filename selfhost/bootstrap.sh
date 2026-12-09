@@ -67,6 +67,22 @@ prepare_selfhost_runtime() {
   ' src/prelude_opt.yx >"$output/runtime/prelude_combinators.yx"
 }
 
+# The lowerer takes its source-level builtins from this linked tree.
+prepare_native_library() {
+  local driver=$1 output=$2 source=$3
+  {
+    cat src/prelude.yx src/prelude_string.yx
+    # The number formatting uses bare List for its bignums.
+    sed -E '/^ *\/\//!{s/\bList\b([^<]|$)/List<Int>\1/g}' src/prelude_num.yx
+    cat src/prelude_list.yx
+    # Option and Result themselves are builtins.
+    sed -n '/^impl/,$p' src/prelude_opt.yx
+    sed '/^impl Show for ThreadPanic/,$d' src/prelude_threads.yx
+    sed -n '/^fn std__fmt_val</,/^}/p;/^fn std__panic_owned/,/^}/p' src/prelude_fmt.yx
+  } >"$source"
+  "$driver" build "$source" --emit-ast -o "$output" >/dev/null
+}
+
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   if [[ $# != 1 ]]; then
     printf 'usage: %s OUTPUT_DIRECTORY\n' "$0" >&2

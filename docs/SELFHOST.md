@@ -435,10 +435,21 @@ Run `--locked` from the project root without explicit paths. The installed
 `package_tool` verifies `yerux.lock` before running any tests. A missing or
 stale lock fails without rewriting it.
 
-For `--native` on x86-64 Linux, install the experimental AST backend next
-to the driver with `yerux build selfhost/native.yx --native -o target/selfhost/native`.
-This backend accepts a subset of Yerux and supports Boolean assertions
-and integer or Boolean equality assertions. It emits an executable without cc.
+On x86-64 Linux, prepare a native installation from an existing 1.x compiler:
+
+```sh
+YERUX_SEED="$PWD/target/debug/yerux" bash selfhost/bootstrap-native.sh target/selfhost
+yerux --selfhost build --native main.yx -o main
+yerux --selfhost run --native main.yx
+yerux --selfhost test --native
+```
+
+The driver links an AST and calls `lower` and `x64` from its installation. They read
+`runtime/native-library.ast` and emit a Linux ELF without invoking `cc` or `rustc`.
+The native pipeline currently emits unoptimized code. Use a separate installation
+from the C bootstrap or install both into the same directory to have both backends.
+The Linux CI job `selfhost-elf` runs `tests/selfhost_elf_fixedpoint.sh`, which
+compares two successive generations of the 12 executables byte for byte.
 
 `YERUX=target/debug/yerux bash tests/selfhost_test.sh /path/to/yerux-self`
 checks an existing stage installation without rebuilding the stages.

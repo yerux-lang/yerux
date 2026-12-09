@@ -296,7 +296,10 @@ Estado:
   La primera generación reconstruyó los 12 ejecutables byte a byte: `lexer`, `parser`, `resolve`,
   `x64`, `lower`, `yerux-self`, `types`, `codegen`, `fmt`, `ir`, `package_tool` y `native`.
   La cadena de la segunda generación compiló y ejecutó la regresión `result_map_err_position.yx`.
-  Queda integrar esta cadena en el controlador y automatizar la comparación en CI.
+  El controlador usa esta cadena en `build --native` y `test --native`.
+  `selfhost/bootstrap-native.sh` instala las etapas a partir de Yerux 1.x.
+  La CI programa `tests/selfhost_elf_fixedpoint.sh` para comparar ambas generaciones vía la CLI,
+  sin cabeceras C y con un `PATH` que solo contiene utilidades del sistema.
 - **B5, concurrencia en `lower`.** Idénticos a Rust: `scope` y `spawn move` (`threads.yx`), `Shared`, `Locked`,
   `Mutex` y `Atomic` (`sync.yx`), canales con sus destructores genéricos (`channels.yx`), el grupo de hilos, y
   métodos sobre temporales (`temporary_receivers.yx`). De los 25 programas de `tests/` y `examples/` con `spawn`
