@@ -32,6 +32,13 @@ derive Clone for Member
 // Where and why a text is not valid JSON: a byte offset into the text and a message.
 pub struct Error { offset: Int, message: String }
 
+// "message at byte N", so `parse(text).unwrap()` and `?` into a Show error work
+impl Show for Error {
+  fn show(view self) -> String {
+    return "{self.message} at byte {self.offset}"
+  }
+}
+
 fn fault(offset: Int, message: view String) -> Error {
   return Error { offset: offset, message: String.from(message) }
 }
@@ -56,6 +63,26 @@ pub fn find(members: view List<Member>, key: view String) -> Int {
     if members.at(i).key.eq(key) { found = i }
   }
   return found
+}
+
+// The value of the last member called `key` when `v` is an object (a copy), else None.
+pub fn get(v: view Value, key: view String) -> Option<Value> {
+  match v {
+    Obj(members) => {
+      let at = find(members, key)
+      if at < 0 { return None }
+      return Some(members.at(at).value.clone())
+    }
+    _ => { return None }
+  }
+}
+
+// The text of a string value, else None.
+pub fn as_str(v: view Value) -> Option<String> {
+  match v {
+    Str(s) => { return Some(String.from(s)) }
+    _ => { return None }
+  }
 }
 
 // 1-based line and column of a byte offset. On malformed UTF-8, count columns in bytes.
