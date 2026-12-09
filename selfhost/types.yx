@@ -820,6 +820,12 @@ pub fn integer_literal_error(number: view String, ty: view String, negative: Boo
   else if ty == "UInt8" { lo = 0; hi = 255 }
   else if ty == "UInt16" { lo = 0; hi = 65535 }
   else if ty == "UInt32" { lo = 0; hi = 4294967295 }
+  else if ty.starts_with("Int<") {
+    let bounds = ty.slice(4, ty.len() - 1).split("..")
+    var value = 0
+    if bounds.at(0).parse_int(value) { lo = value }
+    if bounds.at(1).parse_int(value) { hi = value }
+  }
 
   var signed = String.from(number)
   if negative { signed = "-{number}" }
@@ -845,16 +851,21 @@ fn literal_integer(types: mut Types, tree: view List<ast.AstNode>, index: Int, h
   if tree.at(index).tag == "NumT" {
     ty = suffix_type(tree.at(ast.child(tree, index, 1)).tag)
   }
+  let number = ast.child(tree, index, 0)
+  // a literal past the end of Int next to a narrowed variable is read with that variable's range
+  var parsed = 0
+  let narrowed = hint.starts_with("Int<") && !tree.at(number).tag.parse_int(parsed)
   // an integer literal is never a float: numbers are not converted implicitly
   if ty == "?" {
-    if integer(hint) { ty = String.from(hint) }
+    if integer(hint) || narrowed { ty = String.from(hint) }
     else { ty = String.from("Int") }
   }
-  let number = ast.child(tree, index, 0)
   let before = types.errors
+  if integer_literal_error(tree.at(number).tag, ty, negative) != "" { point(types, tree, index) }
   let found = int_literal(types, tree.at(number).tag, ty, negative)
   if types.errors > before {
-    let from_hint = tree.at(index).tag != "NumT" && integer(hint)
+    let unsuffixed = tree.at(index).tag != "NumT" || suffix_type(tree.at(ast.child(tree, index, 1)).tag) == "?"
+    let from_hint = unsuffixed && (integer(hint) || narrowed)
     if from_hint { note(types, "a {ty} is expected here, so the literal is read as a {ty}") }
     var value = 0
     if negative && ty.starts_with("U") { note(types, "{ty} has no negative values") }
@@ -3154,6 +3165,20 @@ fn ordered_type(types: view Types, ty: view String) -> Bool {
   return element != "?" && ordered_type(types, element)
 }
 
+// how the Rust checker writes the range of a variable; an end past FAR_END counts from the end of Int
+fn range_name(lo: Int, hi: Int) -> String {
+  let least = -9223372036854775807 - 1
+  let most = 9223372036854775807
+  var low = lo
+  var high = hi
+  if lo <= 0 - FAR_END { low = least + max(0, lo + UNBOUNDED) }
+  if hi >= FAR_END { high = most - max(0, UNBOUNDED - hi) }
+  if low == least && high == most { return String.from("Int") }
+  if low == least { return "Int<..{high}>" }
+  if high == most { return "Int<{low}..>" }
+  return "Int<{low}..{high}>"
+}
+
 fn binary(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view String) -> String {
   let op = ast.name_at(tree, index, 0)
   let left = ast.child(tree, index, 1)
@@ -3196,8 +3221,15 @@ fn binary(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view
   } else {
     types.operand = true
     lhs = infer(types, tree, left, hint)
+    var beside = String.from(lhs)
+    var value = 0
+    if (tree.at(right).tag == "Int" || tree.at(right).tag == "NumT") && !tree.at(ast.child(tree, right, 0)).tag.parse_int(value) &&
+        lhs.starts_with("Int") {
+      let known = interval(types, tree, left, 0)
+      if known.len() == 2 { beside = range_name(known.at(0), known.at(1)) }
+    }
     types.operand = true
-    rhs = infer(types, tree, right, lhs)
+    rhs = infer(types, tree, right, beside)
   }
   // arithmetic takes its operands by value: a struct that owns memory is not copied into it
   if listed("+ - * / %", op) {
@@ -8330,10 +8362,21 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
   var impl_nodes = List<Int>.new()
   var impl_owners = List<String>.new()
   var impl_firsts = List<Int>.new()
+  var written = List<String>.new()
   var i = items + 1
   while i < tree.at(items).end {
     let decl = ast.child(tree, i, 2)
     if tree.at(decl).tag == "Fn" {
+      if !in_prelude(tree, decl, String.new(), user_lines) {
+        let name = ast.name_at(tree, decl, 0)
+        if written.contains(name) {
+          types.site_span = String.new()
+          point(types, tree, decl)
+          issue(types, "function '{ast.decoded_name(tree, decl + 1)}' is defined twice")
+          types.site_span = String.new()
+        }
+        written.push(move name)
+      }
       functions.push(declare_function(types, tree, decl, String.new(), -1))
       types.comptime_functions.push(decl)
       if ast.name_at(tree, decl, 0).eq("main") && !in_prelude(tree, decl, String.new(), user_lines) {

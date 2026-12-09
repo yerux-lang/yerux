@@ -1,0 +1,9 @@
+error: the literal 9223372036854775808 does not fit Int<..9223372036854775806> (-9223372036854775808 to 9223372036854775806)
+ --> tests/e2579_literal_past_int_after_loop_bound.yx:4:25
+  |
+4 |   while s < i { s = s + 9223372036854775808 }
+  |                         ^^^^^^^^^^^^^^^^^^^
+  = a Int<..9223372036854775806> is expected here, so the literal is read as a Int<..9223372036854775806>
+  = help: an integer above 9223372036854775807 needs a UInt64: write it with the suffix, e.g. `18446744073709551615u64`
+
+1 error(s). Nothing was generated.

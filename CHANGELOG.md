@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self check` words a literal past the end of `Int` with the range of the variable beside it, and reports a
+  duplicated function together with the other errors (friction 323).
+
 - `yerux-self check` reports a missing `main` first, counts the arguments of `to_string(x)`, treats `dyn Show` as a trait and
   builds the witness of a tuple `match` like `yerux check` (friction 322).
 

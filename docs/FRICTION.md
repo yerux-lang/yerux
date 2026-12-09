@@ -1056,3 +1056,10 @@ a body as a late import, says `'t' is a Team and is not copied` for an owning st
 of a tuple `match` like the Rust checker (first variant of an uncovered enum column, `true` before `false`). Still open: the
 literal-range wording of `i = i + 9223372036854775808` (Rust names the range of `i`), and `fn f` defined twice in a program with
 no `main` (the parser stops at the duplicate before `missing fn main()`). Tests `tests/e2567_*` to `tests/e2577_*`.
+
+### 323. Fixed: the two differences left open by seed 770000 (H7, batch 8)
+
+A literal past the end of `Int` next to a variable is read with the range the variable is known to hold, as the Rust checker
+does (`does not fit Int<0..0>`), and it is underlined at the literal: the parser dropped the position of an unsuffixed big
+literal. A function written twice is now a type-checking error instead of a parse error, so it is listed with the others and
+a missing `fn main()` still comes first. Tests `tests/e2578_*` to `tests/e2582_*`.

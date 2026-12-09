@@ -663,7 +663,10 @@ fn primary(p: mut Parser) -> String {
     let at = p.i
     let raw = bump(p)
     let split = raw.find(":")
-    return positioned(p, node2("NumT", raw.slice(0, split), raw.slice(split + 1, raw.len())), at)
+    // a literal past the end of Int has no suffix: `_` keeps the node whole, so its position is not lost
+    var suffix = raw.slice(split + 1, raw.len())
+    if p.build && suffix == "" { suffix = String.from("_") }
+    return positioned(p, node2("NumT", raw.slice(0, split), suffix), at)
   }
   if kind(p, "Float") {
     let at = p.i
@@ -1650,24 +1653,18 @@ fn check_braces(p: mut Parser) {
 
 // A second top-level type with a name fails where it is read. A second function is reported after the whole
 // file reads (the Rust checker finds it): `twice` keeps the token of its name.
-fn check_redefined(p: mut Parser, at: Int, functions: mut List<String>, types: mut List<String>, twice: mut Int) {
+// A type written twice stops here; a function written twice is a checking error, reported with the others (types.yx).
+fn check_redefined(p: mut Parser, at: Int, types: mut List<String>) {
   let word = String.from(p.tokens.at(at).text)
-  if !(word == "fn" || word == "struct" || word == "enum") || p.tokens.at(at + 1).kind != "Id" { return }
+  if !(word == "struct" || word == "enum") || p.tokens.at(at + 1).kind != "Id" { return }
   let name = String.from(p.tokens.at(at + 1).text)
-  if word == "fn" {
-    if twice == 0 && functions.contains(name) { twice = at + 1 }
-    functions.push(move name)
-  } else {
-    if types.contains(name) { let first = fail_at(p, at + 1, "type '{name}' is defined twice") }
-    types.push(move name)
-  }
+  if types.contains(name) { let first = fail_at(p, at + 1, "type '{name}' is defined twice") }
+  types.push(move name)
 }
 
 fn parse_file(p: mut Parser) -> String {
   var out = String.from("[")
-  var functions = List<String>.new()
   var types = List<String>.new()
-  var twice = 0
   if p.build { check_braces(p) }
   while !p.failed && !kind(p, "Eof") {
     if !p.build && eat_kw(p, "derive") {
@@ -1682,11 +1679,8 @@ fn parse_file(p: mut Parser) -> String {
       var at = p.i
       if kw(p, "pub") { at = at + 1 }
       append(out, item(p))
-      if p.build && !p.failed { check_redefined(p, at, functions, types, twice) }
+      if p.build && !p.failed { check_redefined(p, at, types) }
     }
-  }
-  if twice != 0 && fail_at(p, twice, "function '{p.tokens.at(twice).text}' is defined twice") {
-    p.error_line = p.err_line
   }
   for count in p.tuple_arities { append(out, tuple_declaration(count)) }
   finish(out)
