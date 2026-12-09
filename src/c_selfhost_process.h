@@ -1,4 +1,4 @@
-/* Process capture for the self-hosted compiler's std.process.run binding. */
+/* Process execution for the self-hosted compiler's std.process bindings. */
 #include <spawn.h>
 #include <fcntl.h>
 #include <sys/wait.h>
@@ -47,20 +47,21 @@ static inline bool sc_run_process(Str program, String *args, int64_t count,
     if (!argv[i + 1]) failure = EINVAL;
   }
 
+  bool capture = out != NULL && err != NULL;
   FILE *stdout_file = NULL, *stderr_file = NULL;
-  if (!failure && !(stdout_file = tmpfile())) failure = errno;
-  if (!failure && !(stderr_file = tmpfile())) failure = errno;
+  if (!failure && capture && !(stdout_file = tmpfile())) failure = errno;
+  if (!failure && capture && !(stderr_file = tmpfile())) failure = errno;
   posix_spawn_file_actions_t actions;
   bool initialized = false;
-  if (!failure) {
+  if (!failure && capture) {
     failure = posix_spawn_file_actions_init(&actions);
     initialized = failure == 0;
   }
-  if (!failure) failure = posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
-  if (!failure) failure = posix_spawn_file_actions_adddup2(&actions, fileno(stdout_file), 1);
-  if (!failure) failure = posix_spawn_file_actions_adddup2(&actions, fileno(stderr_file), 2);
+  if (!failure && capture) failure = posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+  if (!failure && capture) failure = posix_spawn_file_actions_adddup2(&actions, fileno(stdout_file), 1);
+  if (!failure && capture) failure = posix_spawn_file_actions_adddup2(&actions, fileno(stderr_file), 2);
   pid_t child;
-  if (!failure) failure = posix_spawnp(&child, argv[0], &actions, NULL, argv, environ);
+  if (!failure) failure = posix_spawnp(&child, argv[0], initialized ? &actions : NULL, NULL, argv, environ);
   if (initialized) posix_spawn_file_actions_destroy(&actions);
   if (!failure) {
     int status;
@@ -70,8 +71,10 @@ static inline bool sc_run_process(Str program, String *args, int64_t count,
     else {
       *code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
       *signal_number = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
-      failure = sc_capture(stdout_file, out);
-      if (!failure) failure = sc_capture(stderr_file, err);
+      if (capture) {
+        failure = sc_capture(stdout_file, out);
+        if (!failure) failure = sc_capture(stderr_file, err);
+      }
     }
   }
   if (stdout_file) fclose(stdout_file);
@@ -80,8 +83,10 @@ static inline bool sc_run_process(Str program, String *args, int64_t count,
   free(argv);
   if (!failure) return true;
 
-  nx_str_free(out);
-  nx_str_free(err);
+  if (capture) {
+    nx_str_free(out);
+    nx_str_free(err);
+  }
   String name = nx_str_from(program);
   *error = sc_read_error("run", &name, failure);
   nx_str_free(&name);
