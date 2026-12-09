@@ -1241,6 +1241,10 @@ fn immutable_reason(types: view Types, tree: view List<ast.AstNode>, id: Int) ->
     return String.from("it was declared with `let` (immutable)")
   }
   if tree.at(decl).tag == "Bind" && types.modes.at(id) == "Own" { return String.from("it was declared with `let` (immutable)") }
+  // the variable of a plain `for` loop is read-only
+  if tree.at(decl).tag == "For" && types.modes.at(id) == "Own" && tree.at(ast.child(tree, decl, 2)).tag == "false" {
+    return String.from("it was declared with `let` (immutable)")
+  }
   return String.new()
 }
 
@@ -1449,6 +1453,11 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
         // a method with type parameters of its own is named like a function
         let family = type_terms.base(owner)
         issue(types, "'{family}.{name}' expects {expected} argument(s) besides the receiver but got {count}")
+      } else if types.signatures.at(sig).receiver != "" &&
+          ((type_terms.base(owner) == "List" && listed("push pop len get at set clear swap", name)) ||
+           (owner == "String" && listed("len byte push_str push_int push_char push_byte push_slice reserve clear eq cmp char_at char_size raw_addr push_raw", name))) {
+        // the operations the compiler builds in
+        issue(types, "'{name}' expects {expected} argument(s)")
       } else if types.signatures.at(sig).receiver != "" {
         issue(types, "method '{name}' of {owner} expects {expected} argument(s) besides the receiver but got {count}")
       } else if receiver < 0 && lead < 0 && owner != "?" && owner != "" {
@@ -1910,8 +1919,8 @@ fn nominal_constructor(types: mut Types, tree: view List<ast.AstNode>, owner: vi
   let shape = shape_index(types, owner)
   let variant = variant_index(types.shapes.at(shape), name)
   if variant < 0 {
-    let base = String.from(types.shapes.at(shape).name)
-    issue(types, "enum {base} has no variant '{name}'")
+    let written = type_terms.pretty(owner)
+    issue(types, "enum {written} has no variant '{name}'")
     return unknown()
   }
   var sub = type_terms.with_names(types.shapes.at(shape).generics)
@@ -2190,6 +2199,21 @@ fn bounds_notes(types: mut Types, length: Int) {
   note(types, "help: keep the index between 0 and {last}; `a.len()` gives the length")
 }
 
+// a literal, or a `const` of the program, as the value of an index
+fn index_value(types: view Types, tree: view List<ast.AstNode>, node: Int, out: mut Int) -> Bool {
+  if literal_value(tree, node, out) { return true }
+  if tree.at(node).tag == "Var" && types.identities.at(node) < 0 {
+    let name = ast.name_at(tree, node, 0)
+    for i in 0..types.constant_names.len() {
+      if types.constant_names.at(i) == name && i < types.constant_values.len() {
+        out = types.constant_values.at(i)
+        return true
+      }
+    }
+  }
+  return false
+}
+
 // A literal index (or the negation of one) is checked against the length of an array, as in the Rust checker.
 fn check_const_indexes(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
     name: view String, args: Int) {
@@ -2201,7 +2225,7 @@ fn check_const_indexes(types: mut Types, tree: view List<ast.AstNode>, owner: vi
   while at < tree.at(args).end {
     if position == 0 || name == "swap" {
       var value = 0
-      var constant = literal_value(tree, at, value)
+      var constant = index_value(types, tree, at, value)
       if !constant && tree.at(at).tag == "Un" && ast.name_at(tree, at, 0).eq("-") &&
           literal_value(tree, ast.child(tree, at, 1), value) && value >= 0 - 9223372036854775807 {
         value = 0 - value
@@ -2596,6 +2620,12 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
   if receiver >= 0 && (owner.starts_with("Array<") || owner.starts_with("Slice<")) {
     return sequence_member(types, tree, owner, name, args, receiver)
   }
+  // only whole numbers, Bool, Char and text have a built-in `hash`
+  if receiver >= 0 && name == "hash" && !types.trusted && floating(numeric_type(owner)) {
+    issue(types, "type {owner} has no method 'hash'")
+    note(types, "help: `hash` is a method of trait Hash: write `impl Hash for {owner} {{ .. }}`")
+    return unknown()
+  }
   // `x.to_string()` is `x.show()` for anything that implements Show
   if receiver >= 0 && name == "to_string" && child_count(tree, args) == 0 &&
       (listed("Bool Char Text String", owner) || integer(numeric_type(owner)) || floating(numeric_type(owner)) ||
@@ -2769,7 +2799,9 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
   }
   if receiver >= 0 && (owner.starts_with("List<") || owner == "List") && name == "sort" {
     let element = type_terms.element(owner)
-    if child_count(tree, args) != 0 { issue(types, String.from("'sort' takes no arguments")) }
+    if child_count(tree, args) != 0 {
+      issue(types, "method 'sort' of {type_terms.base(owner)} expects 0 argument(s) besides the receiver but got {child_count(tree, args)}")
+    }
     if element != "?" && !ordered_type(types, element) {
       let shown = type_terms.pretty(owner)
       let held = type_terms.pretty(element)
@@ -2936,7 +2968,7 @@ fn sequence_member(types: mut Types, tree: view List<ast.AstNode>, owner: view S
     var position = 0
     var size = 0
     let parts = type_terms.arguments(owner)
-    if parts.len() == 2 && parts.at(1).parse_int(size) && literal_value(tree, args + 1, position) && (position < 0 || position >= size) {
+    if parts.len() == 2 && parts.at(1).parse_int(size) && index_value(types, tree, args + 1, position) && (position < 0 || position >= size) {
       issue(types, "index {position} is out of bounds for the array {type_terms.pretty(owner)}")
       bounds_notes(types, size)
     }
