@@ -5,6 +5,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 ## Unreleased
 
 - `match` accepts string literal patterns on a `String` or `Text` (friction 328); the checker rewrites them into `==` tests, and `selfhost/lower.yx` lowers them like Rust (native path without Rust).
+- `yerux-self check` agrees on `List<..>` used as a value, `print` with two arguments and the arity of `eq`/`cmp`
+  (friction 334).
+
 - `std.json`: `get(v, key)`, `as_str(v)` and `Show` for `json.Error` (friction 327).
 - Added `std.text.escape_html` for HTML text and quoted attributes, and `Receiver<T>.clone()` for shared worker queues (friction 326).
 - `std.http.server.param_or(m, name, default)` returns a captured route parameter or an owned fallback string.
