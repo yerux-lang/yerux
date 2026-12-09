@@ -1173,3 +1173,10 @@ real socket timing, connection state or worker behavior. Covered by `tests/std_h
 `yerux-self check` asks for `.name` after `List<..>` in a value position, reports `print expects exactly 1 argument` at the call
 and words the arity of `eq`/`cmp` on numbers, `Char` and `Bool` like `yerux check`. Still open (2 of 250 cases): a module item
 check that Rust makes before a parse error, and `fn Clone` after a `derive`. Tests `tests/e2598_*` to `tests/e2600_*`.
+
+### 335. Partly fixed: framework-style app composition
+
+`examples/real/frameworkapp/` composes config, routes, validation, signed cookies and logging, with an in-process end-to-end test.
+The app still spells out the mapping from request query values into domain validation and config keys into fields; there is no
+schema-driven request binding or config-to-struct loader. The example also uses one-request `test_client` calls and does not
+exercise socket lifecycle or multiple-worker behavior (see 333).
