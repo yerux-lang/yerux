@@ -1088,3 +1088,9 @@ UTF-8, rejects NUL and malformed escapes, and preserves repeated keys and empty 
 `Result<T, Errors>`; `tests/validation_errors.yx` checks multiple errors in one pass. The remaining friction is integration:
 `std.http.server.Request` exposes the body as a `String`, so applications still call the parser and map pairs into typed
 fields themselves. Field-specific rules remain application-defined.
+
+### 328. Fixed, point 1: constructing JSON objects was verbose
+
+Before this change, callers had to construct `json.Member` values and the `Value.Obj` variant directly. `std.json.member`
+now copies a key into an owned member, and `std.json.object` wraps an ordered `List<Member>` as a JSON object. The
+`tests/json_object_builder.yx` example builds and serializes a nested object and array on both backends.

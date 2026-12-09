@@ -1,0 +1,14 @@
+// mode: run
+// std.json object and member helpers build nested JSON values directly.
+import std.json
+
+fn main() {
+  var features = List<json.Value>.new()
+  features.push(json.Value.Str(String.from("safe")))
+  features.push(json.Value.Int(3))
+
+  var fields = List<json.Member>.new()
+  fields.push(json.member("name", json.Value.Str(String.from("Yerux"))))
+  fields.push(json.member("features", json.Value.Arr(move features)))
+  print(json.to_string(json.object(move fields)))
+}

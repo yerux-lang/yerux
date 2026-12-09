@@ -26,6 +26,16 @@ pub enum Value {
 
 pub struct Member { key: String, value: Value }
 
+// Build an object member without exposing the owned String conversion at each call site.
+pub fn member(key: view String, value: Value) -> Member {
+  return Member { key: String.from(key), value: move value }
+}
+
+// Build a JSON object from members in the order supplied.
+pub fn object(members: List<Member>) -> Value {
+  return Value.Obj(move members)
+}
+
 derive Clone for Value
 derive Clone for Member
 

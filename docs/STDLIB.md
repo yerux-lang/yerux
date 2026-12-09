@@ -994,6 +994,8 @@ manifest subset via dotted-key accessors.
 | Function | Notes |
 |----------|-------|
 | `parse(text: view String) -> Result<Value, Error>` | RFC 8259: any whitespace around the value, `\uXXXX` escapes with surrogate pairs, and validation of UTF-8 in string values and object keys. Invalid UTF-8 is reported at the string's opening quote. A number without fraction or exponent is `Int`, otherwise `Float`. Integer overflow and floating-point results that are not finite return errors. Leading zeros, a bare `-`, `1.`, `1e`, control characters in strings, trailing text and nesting deeper than 200 levels are errors |
+| `member(key: view String, value: Value) -> Member` | Build an object member, copying the key into its owned `String` |
+| `object(members: List<Member>) -> Value` | Build an object, preserving member order and duplicate keys |
 | `Error { offset: Int, message: String }` | `offset` is a byte offset into the text |
 | `to_string(v) -> String` | compact, one line |
 | `to_pretty(v) -> String` | two-space indent, one element per line; empty arrays and objects stay `[]` and `{}` |
@@ -1002,6 +1004,15 @@ manifest subset via dotted-key accessors.
 | `line_col(text, offset) -> (Int, Int)` | 1-based line and column for messages. Columns count characters for valid UTF-8 and bytes for malformed text |
 
 A `Float` that is NaN or infinite has no JSON spelling and is written as `null`.
+
+Build values with `json.object` and `json.member`, then serialize them with `json.to_string`:
+
+```yerux
+var fields = List<json.Member>.new()
+fields.push(json.member("active", json.Value.Bool(true)))
+let value = json.object(move fields)
+print(json.to_string(value)) // {"active":true}
+```
 
 The writers (`quote`, `to_string`, `to_pretty`) never panic and always produce UTF-8. A `String` can hold any bytes (`push_byte`); in a string value or an object key, each ill-formed sequence is written as U+FFFD, as the Unicode standard recommends (a truncated sequence is one U+FFFD; the bytes of a surrogate or an overlong form are replaced one by one). This loses the original bytes: check `io.valid_utf8(s)` first if that matters. `parse` stays strict and rejects ill-formed UTF-8. Tests: tests/std_json_invalid_utf8.yx, tests/std_json.yx (C and native); `examples/real/jql` is built on it.
 
