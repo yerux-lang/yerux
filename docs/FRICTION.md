@@ -1116,3 +1116,13 @@ example in `docs/NET.md` did not compile (the `Summary` of `serve` must be used:
   `if s.eq(..) else if` chain.
 - `server.param(m, "id")` is an `Option<String>`: forgetting `unwrap` shows `Some(7)` in the answer text, not an error.
 - The router is rebuilt inside `handle` for every request; a `Router` kept in the handler struct was not tried.
+
+### 329. Open: form frameworks must parse encoded fields and collect validation errors themselves
+
+`std.http.server.Request` exposes the body as a `String`, and `std.http.server.url_decode` decodes one value, but there is
+no `application/x-www-form-urlencoded` parser that handles `&`/`=` boundaries, duplicate names, malformed pairs and
+field decoding together. A form framework must assemble that layer before it can construct the typed struct, as this
+example does by starting from `Registration` directly. The validator returns `Result<T, String>`, so it reports only the
+first invalid field; presenting multiple field errors requires a custom error collection and validation flow.
+`examples/32_forms_orm.yx` demonstrates the typed validation and generic repository pieces without claiming to parse an
+HTTP request body.
