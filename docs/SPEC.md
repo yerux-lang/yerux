@@ -1051,7 +1051,7 @@ inside functions. Both use the language's own semantics; the compiler evaluates 
 ## 9. Standard library contract
 
 The standard library is two things: **prelude** types and methods, available without an import, and
-**`std.*` modules**, written in Yerux and embedded in the compiler (27 files in `src/std/`). The
+**`std.*` modules**, written in Yerux and embedded in the compiler (33 files in `src/std/`). The
 reference is [STDLIB.md](STDLIB.md). This section fixes only what the tests pin down. A function
 that no test calls is **no especificado** even if the reference lists it.
 
