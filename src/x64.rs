@@ -916,7 +916,9 @@ const CHK_PANIC: [usize; 7] = [P_ADD, P_SUB, P_MUL, P_DIV, P_NEG, P_CONV, P_F2I]
 const FREED: i64 = 1 << 62; // debug builds tag the header of a block sitting on a free list
 
 // Runtime heap state: a second, writable PT_LOAD segment (zero-filled, no bytes in the file).
-pub(crate) const G: i64 = 0x600000;
+// The writable segment starts 16 MiB above the image base (as selfhost/x64.yx does): code larger than 2 MiB used to run
+// into the old 0x600000 and a program the size of the self-hosted codegen crashed (tests/native_big_image.sh).
+pub(crate) const G: i64 = 0x1400000;
 const G_BUMP: i32 = 0; // next free byte of the current arena
 const G_END: i32 = 8; // end of the current arena
 const G_NALLOC: i32 = 16; // debug counters

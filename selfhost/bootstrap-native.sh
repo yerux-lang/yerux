@@ -11,9 +11,11 @@ cd "$(dirname "$0")/.."
 source selfhost/bootstrap.sh
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-stages=(lexer parser resolve lower x64 a64 yerux-self package_tool)
+stages=("${binary_seed_stages[@]}")
+"$seed" build selfhost/x64.yx --native --no-opt -o "$work/seed-emitter"
 for stage in "${stages[@]}"; do
-  "$seed" build "selfhost/$stage.yx" --native --no-opt -o "$work/$stage"
+  "$seed" ir "selfhost/$stage.yx" --full --no-opt >"$work/stage.ir"
+  YERUX_SELFHOST_STAGE_STACK=1 "$work/seed-emitter" "$work/stage.ir" -o "$work/$stage"
 done
 prepare_selfhost_runtime "$work"
 prepare_native_library "$work/yerux-self" "$work/runtime/native-library.ast" "$work/native-library.yx"

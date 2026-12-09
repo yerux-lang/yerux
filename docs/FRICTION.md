@@ -908,21 +908,24 @@ These messages of the Rust checker have no program in the self-host because none
 
 The last five rest on the programs tried and on reading the checker, not on a proof.
 
-### 306. Open: the self-host types every `x.show()` as `String`
+### 306. Fixed: the self-host typed every `x.show()` as `String`
 
 With `struct C { n: Int }` and a method `fn show(view self) -> Int`, `let s: Int = a.show()` passes `yerux check`
-and the self-hosted checker rejects it: it takes the name for the one of `Show`.
+and the self-hosted checker rejected it: it took the name for the one of `Show`. A `show` the type defines now wins
+(`tests/self_user_show.yx`).
 
-### 307. Open: the self-host does not know what a `-> Self` method returns
+### 307. Fixed: the self-host did not know what a `-> Self` method returns
 
 With `fn new() -> Self` in `impl C`, `let d: Int = C.new()` is rejected by `yerux check` (`expected Int but this is
-C`). The self-hosted checker accepts it and leaves the type unknown, which later stages report as `type ?`.
+C`). The self-hosted checker accepted it and left the type unknown, which later stages reported as `type ?`. `-> Self` is now
+the type of the impl (`tests/e2600_self_return_type.yx`).
 
-### 308. Open: the position of a call on a parenthesised receiver differs in the self-host
+### 308. Fixed: the position of a call on a parenthesised receiver differed in the self-host
 
 In `(n + 1023).to_uint64() * 5u64` the Rust compiler places the method and the product where the receiver starts, and
 the self-hosted parser one column before, at the parenthesis. Only a checked operation's position shows it.
-`lower.yx` corrects for it when it takes a position; the parser still differs.
+The parser now starts the postfix expression where the group's inner expression does, and `lower.yx` no longer
+corrects for it (`tests/lower_ir/parenthesized_receiver.yx`).
 
 ### 309. Fixed: the linked tree had no ordered table of source files
 
@@ -941,10 +944,11 @@ a file with no emitted positions against Rust IR, including the file indices in 
 reported: the failed rewrite left a literal behind and the checker went on into it. It stops there now
 (`tests/e2501_clonebig.yx`, `tests/e2502_clonenc.yx`).
 
-### 311. Open: the self-host cannot compile an or-pattern that moves owned payloads
+### 311. Fixed: the self-host could not compile an or-pattern that moves owned payloads
 
-`match move e { E.A(s) | E.B(s) => {} _ => {} }` with `String` payloads passes `yerux check`; `yerux-self` answers
-`codegen: owned or borrowed bindings in alternative patterns`.
+`match move e { E.A(s) | E.B(s) => {} _ => {} }` with `String` payloads passes `yerux check`; `yerux-self` answered
+`codegen: owned or borrowed bindings in alternative patterns`. The binding is now declared empty (with its cleanup) and
+filled by the alternative that matched (`tests/selfhost_or_owned.yx`).
 
 ### 312. Fixed: the self-host accepted copies of owned arrays and changes through immutable `match` bindings
 
@@ -1065,20 +1069,58 @@ can miss the request target or reject a valid request. `net.read_into` has the s
 `std.net.read_until` now reads through a delimiter with a bound and retains any over-read bytes in the stream;
 `read_exact` consumes exactly a requested byte count, including buffered bytes. Both report EOF and socket errors as `IoError`. `examples/26_http_router.yx` uses the bounded header reader,
 and `tests/net_read_complete.yx` checks fragmented headers and subsequent body reads on C and native backends.
+### 324. Fixed: the two differences left open by seed 770000 (H7, batch 8)
 
-### 326. Open: framework examples expose missing safe defaults in text rendering and worker pools
+A literal past the end of `Int` next to a variable is read with the range the variable is known to hold, as the Rust checker
+does (`does not fit Int<0..0>`), and it is underlined at the literal: the parser dropped the position of an unsuffixed big
+literal. A function written twice is now a type-checking error instead of a parse error, so it is listed with the others and
+a missing `fn main()` still comes first. Tests `tests/e2578_*` to `tests/e2582_*`.
 
-The template example must implement its own HTML escaping: `String.replace` is available, but `std.text` has no HTML
-encoder, and the correct encoding depends on whether a value lands in a text node, an attribute, a URL or script data.
-`examples/29_template_engine.yx` includes a deliberately narrow text-node helper; framework authors still need to define
-and enforce the contexts their templates allow. This is the higher-impact gap because raw interpolation can turn user
-input into executable markup.
+### 325. Fixed: first differences of fuzz seed 780000 (H7, batch 9)
 
-The worker-pool example creates a bounded channel per worker and routes jobs between them. `Receiver<T>` has no clone
-operation or multi-consumer/select abstraction, so a single shared work queue cannot be expressed directly; growing or
-resizing the pool requires manual channel setup and dispatch changes. See `examples/30_worker_pool.yx` for the workaround.
+`yerux-self check` now says `'n' is a String and is not copied` for a `String` or `Box` used as a range bound or in
+arithmetic, checks the signature of `impl Show` (`fn show(view self) -> String`), answers `Bool`/`Int` for `List.eq`/`cmp`,
+names the element type in the arity error of `sort`, rejects a `String` method on a number (`type UInt64 has no method
+'trim'`) and asks for `.name` after `Int<..>` in a value position. Still open (4 of 250 cases): calling a method of
+`Map<Float, Int>` statically when its bound is unmet, two print/generic errors reported in another order, a lone `Map<` (the
+driver appends the prelude), and the range of a negative literal past `Int`. Tests `tests/e2583_*` to `tests/e2589_*`.
+
+### 326. Fixed: HTML escaping and shared worker queues
+
+`std.text.escape_html` now handles HTML text and quoted attributes. The template
+example in `examples/29_template_engine.yx` uses it for text nodes. Frameworks
+still need separate validation or encoding for URL, script and style data.
+
+The worker-pool example now gives cloned receivers of one bounded channel to its
+workers. Dropping one clone leaves the others live. Dropping the last receiver
+or calling `close()` on any endpoint stops new sends. Existing `select2` polls
+two channels of the same element type. A future blocking selection across more
+channels would need to register a waiter with each queue, recheck queues after
+registration to avoid missed wakeups, and unregister after receipt or timeout.
 The test-runner example in `examples/31_test_runner.yx` shows that generic traits and callback closures are sufficient
 for a small runner, so it exposed no additional blocking friction.
+
+### 327. Fixed: reading a JSON request body took a hand-written `match`; `json.Error` was not `Show`
+
+A mini notes service (`std.http.server` router + `std.json`, GET/POST/DELETE) and a CLI with subcommands (`std.cli`)
+both worked at the first try apart from small things. Fixed: `json.get(v, key)` and `json.as_str(v)` read an object
+member without matching `Value.Obj` and calling `find` by hand (`tests/std_json_get.yx`); `json.Error` now implements
+`Show` ("unexpected end of JSON at byte 3"), so `json.parse(text).unwrap()` and `{e}` work; the `std.http.server`
+example in `docs/NET.md` did not compile (the `Summary` of `serve` must be used: `let _ = server.serve(..)`).
+
+### 328. Partly fixed: small frictions of framework-style programs
+
+- A JSON literal in a string needs `{{` and `}}` (`"{{\"text\": \"hi\"}}"`); a raw string or a `json.object(..)` builder
+  would read better.
+- (Fixed) `match` on a `String` or `Text` takes string literal patterns, alone or with `|`, and needs a `_` or name arm
+  (`tests/match_string_patterns.yx`, `tests/e2601_string_match_not_exhaustive.yx`). The checker turns each literal into
+  `subject == "text"`, so the backends see nothing new. The self-host parses and checks it and `yerux-self` builds it
+  through C; its native lowering (`selfhost/lower.yx`) still answers `unsupported: a match on String`, because the Rust
+  IR compares through a temporary `String` and the same IR has not been reproduced there.
+- `server.param(m, "id")` is an `Option<String>`: forgetting `unwrap` shows `Some(7)` in the answer text, not an error.
+  Not changed: showing an `Option` is legal on purpose and the compiler has no warnings (only errors); a lint would need
+  that machinery first (`std.http.server` docs could return the text directly with a `param_or` instead).
+- The router is rebuilt inside `handle` for every request; a `Router` kept in the handler struct was not tried.
 
 ### 329. Partly fixed: form frameworks must parse encoded fields and collect validation errors themselves
 
@@ -1088,15 +1130,24 @@ UTF-8, rejects NUL and malformed escapes, and preserves repeated keys and empty 
 `Result<T, Errors>`; `tests/validation_errors.yx` checks multiple errors in one pass. The remaining friction is integration:
 `std.http.server.Request` exposes the body as a `String`, so applications still call the parser and map pairs into typed
 fields themselves. Field-specific rules remain application-defined.
+### 330. Fixed: three of the four differences left open by seed 780000 (H7, batch 10)
 
-### 328. Fixed, points 1 and 3: JSON construction and optional response strings
+`yerux-self check` says `Map<Float, Int> has no function 'get'` when a method of an `impl` whose bounds are not met is called
+on the type, gives no value to a generic call whose type parameter received two types (so `print` no longer complains about it
+first) and reads a negative literal past `Int` with the range of the variable beside it. Still open: a stray `}` at the end of
+a file that uses `Map` says `expected 'fn', ..` instead of `missing '{'`, because the driver appends the prelude after it.
+Tests `tests/e2590_*` to `tests/e2592_*`.
+
+### 331. Fixed: first differences of fuzz seed 790000 (H7, batch 11)
+
+`yerux-self check` no longer rejects `Stack { items: List<Int>.new() }` (the element stayed unknown), names the element in
+`List<String> has no function 'at'`, rejects `Option`/`Result` written without type arguments, treats a `match` on a number,
+`Char` or text without a catch-all arm as not returning, and says `is not copied` for `-s` on a `String` and for
+`let x: Int = value` when `value` owns memory. The fuzzer compares against `target/release/yerux` by default: pass
+`--yerux target/debug/yerux` unless the release build is current. Tests `tests/e2593_*` to `tests/e2597_*`.
+
+### 328 (point 1). Fixed: constructing JSON objects was verbose
 
 Before this change, callers had to construct `json.Member` values and the `Value.Obj` variant directly. `std.json.member`
 now copies a key into an owned member, and `std.json.object` wraps an ordered `List<Member>` as a JSON object. The
 `tests/json_object_builder.yx` example builds and serializes a nested object and array on both backends.
-
-An `Option<String>` must be handled before it can be used as an HTTP response body: response functions take `String`, and
-the checker reports `expected String but this is Option<String>` (`tests/e328_option_string_response_body.yx`). Formatting
-an option is explicitly tagged (`Some(ready)` / `None`), so it cannot silently become a bare body; `tests/option_string_response.yx`
-checks the display and the explicit `match` path on both backends. Use `match` to select the response or status for the missing
-case, rather than relying on `unwrap`.

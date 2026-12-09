@@ -99,7 +99,7 @@ impl server.Handler for App {
 }
 fn main() {
   let l = net.listen(net.address("127.0.0.1", 8080).unwrap()).unwrap()
-  server.serve(l, Shared.new(App { hits: Atomic<Int>.new(0) }), server.config(), server.stop_handle())
+  let _ = server.serve(l, Shared.new(App { hits: Atomic<Int>.new(0) }), server.config(), server.stop_handle())
 }
 ```
 

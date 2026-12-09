@@ -1,0 +1,9 @@
+// mode: check-error
+enum Expr { Div(Box<Expr>), N }
+fn eval(e: view Expr) -> Int {
+  match e {
+    Div(a) => { let x = eval(*a) + a; return x }
+    N => { return 0 }
+  }
+}
+fn main() {}

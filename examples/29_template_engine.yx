@@ -1,18 +1,12 @@
 // A tiny server-rendered template layer: {{name}} placeholders are replaced
-// from a String map. This helper is for HTML text nodes; attribute and URL
-// contexts need their own encoding rules.
-fn escape_html_text(input: view String) -> String {
-  let escaped_amp = input.replace("&", "&amp;")
-  let escaped_lt = escaped_amp.replace("<", "&lt;")
-  let escaped_gt = escaped_lt.replace(">", "&gt;")
-  return escaped_gt
-}
+// from a String map. The placeholders in this example are HTML text nodes.
+import std.text
 
 fn render(template: view String, vars: view Map<String, String>) -> String {
   var page = String.from(template)
   for i in 0..vars.len() {
     let key = vars.keys.at(i)
-    let value = escape_html_text(vars.vals.at(i))
+    let value = text.escape_html(vars.vals.at(i))
     page = page.replace("{{{key}}}", value)
   }
   return page

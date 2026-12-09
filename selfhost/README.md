@@ -84,14 +84,21 @@ Generation 0 is built by the Rust compiler (the *seed*); the stages then build t
 
 ```sh
 bash selfhost/bootstrap.sh target/selfhost                 # seed (target/debug/yerux, or $YERUX_SEED) -> stages in target/selfhost
-YERUX_SEED=target/release/yerux bash selfhost/bootstrap-native.sh OUT   # native install: lexer parser resolve lower x64 a64 yerux-self package_tool
+YERUX_SEED=target/release/yerux bash selfhost/bootstrap-native.sh OUT
 target/selfhost/yerux-self check FILE.yx                   # the self-hosted compiler on a program
 ```
 
 `bootstrap.sh` builds `lexer parser resolve types codegen fmt yerux-self` with the seed, parses every
 `selfhost/*.yx` with the new parser, links each stage with `resolve --bootstrap-link`, lowers it with `codegen`
 and compiles the C with `cc`; `YERUX_CC` picks the compiler.
-`bootstrap-native.sh` does the same without C (`--native`, Linux x86-64 only).
+`bootstrap-native.sh` installs the native stages on Linux x86-64.
+`yerux-self build`, `run`, and `test` use those stages by default. Use
+`--backend-c` for these commands with an installation from `bootstrap.sh`.
+
+`bootstrap.sh --binary-seed SEED_DIR MANIFEST_SHA256 OUT` uses a verified
+native installation to rebuild the stages without Rust or a C toolchain.
+See the [binary seed prototype](../docs/plan-2.0/bootstrap-y-release.md#prototipo-de-semilla-binaria-linux-x86-64)
+for packaging and verification.
 
 ### Testing
 

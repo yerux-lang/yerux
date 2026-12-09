@@ -4,13 +4,33 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `match` accepts string literal patterns on a `String` or `Text` (friction 328); the checker rewrites them into `==` tests.
+- `std.json`: `get(v, key)`, `as_str(v)` and `Show` for `json.Error` (friction 327).
+- Added `std.text.escape_html` for HTML text and quoted attributes, and `Receiver<T>.clone()` for shared worker queues (friction 326).
 - `std.json.member` and `std.json.object` provide helpers for constructing JSON objects.
 - Added `std.validation.Errors` for ordered field-error accumulation and conversion to `Result<T, Errors>`.
 - `std.text.parse_urlencoded` parses form fields with plus/percent decoding, UTF-8 validation and duplicate-key preservation.
+- `yerux-self check` accepts `List<Int>.new()` inside a generic struct literal and agrees on five more first messages
+  (friction 331).
+
+- `yerux-self check` agrees on static calls with unmet bounds, failed generic calls and negative literals past `Int`
+  (friction 330).
+
 - `std.net`: added bounded `read_exact` and delimiter-based `read_until` with buffering for over-read bytes; the HTTP router example uses `read_until`.
+- `yerux-self check` agrees with `yerux check` on owned values in arithmetic and ranges, on the signature of `impl Show`
+  and on `String` methods called on numbers (friction 325).
+
+- `yerux-self check` words a literal past the end of `Int` with the range of the variable beside it, and reports a
+  duplicated function together with the other errors (friction 324).
+
 - `yerux-self check` reports a missing `main` first, counts the arguments of `to_string(x)`, treats `dyn Show` as a trait and
   builds the witness of a tuple `match` like `yerux check` (friction 322).
 
+- `yerux-self check` types a user-defined `show` by its own signature and `-> Self` as the type of the impl (frictions
+  306, 307).
+- The self-hosted parser places a call on a parenthesised receiver where the receiver's expression starts, as the Rust
+  one does (friction 308).
+- `yerux-self` compiles an or-pattern whose alternatives move owned or borrow payloads (friction 311).
 - `yerux-self check` rejects fields and unknown methods of `Box`/`List`/numbers, `Box` without a type argument, `Option`
   without `.Variant`, a float in a `const`, `==` on an unbounded type parameter and other first-message differences of the
   fuzz seed 760000; a compile-time overflow on `a <= MAX` is fixed (friction 321).

@@ -30,11 +30,11 @@ done
 diff -rq "$tmp/gen1/runtime" "$tmp/gen2/runtime" || status=1
 # The last generation works as a standalone compiler and through the selection flag.
 printf 'fn main() { print(6 * 7) }\n' >"$tmp/hello.yx"
-"$tmp/gen2/yerux-self" "$tmp/hello.yx" -o "$tmp/hello"
+"$tmp/gen2/yerux-self" build --backend-c "$tmp/hello.yx" -o "$tmp/hello"
 [[ $("$tmp/hello") == 42 ]] || { printf 'selfhost stage2: generation 2 miscompiled a program\n' >&2; status=1; }
 # Context and ownership cases from the Rust/selfhost differential audit.
 for name in conditional_drop const_parameter_width explicit_generic_call generic_closure_returns option_map tuple_concat; do
-  "$tmp/gen2/yerux-self" "tests/selfhost_$name.yx" -o "$tmp/context"
+  "$tmp/gen2/yerux-self" build --backend-c "tests/selfhost_$name.yx" -o "$tmp/context"
   "$tmp/context" >"$tmp/context.out"
   cmp "tests/expected/selfhost_$name.out" "$tmp/context.out"
 done
@@ -46,14 +46,14 @@ for name in e2326_selfhost_equal_signature e2327_selfhost_comptime_recursion e23
   expected=$(head -n 1 "tests/expected/$name.err")
   grep -Fxq -- "$expected" "$tmp/error"
 done
-"$tmp/gen2/yerux-self" tests/conf_comptime_depth_999.yx -o "$tmp/context"
+"$tmp/gen2/yerux-self" build --backend-c tests/conf_comptime_depth_999.yx -o "$tmp/context"
 "$tmp/context" >"$tmp/context.out"
 cmp tests/expected/conf_comptime_depth_999.out "$tmp/context.out"
 # Recursive Clone emits a finite set of helpers and mutations stay in the copy.
-"$tmp/gen2/yerux-self" tests/clone_box_tree.yx -o "$tmp/clone-box"
+"$tmp/gen2/yerux-self" build --backend-c tests/clone_box_tree.yx -o "$tmp/clone-box"
 "$tmp/clone-box" >"$tmp/clone-box.out"
 cmp tests/expected/clone_box_tree.out "$tmp/clone-box.out"
-if "$tmp/gen2/yerux-self" tests/e2132_box_clone_help.yx -o "$tmp/rejected-box" >"$tmp/error" 2>&1; then
+if "$tmp/gen2/yerux-self" build --backend-c tests/e2132_box_clone_help.yx -o "$tmp/rejected-box" >"$tmp/error" 2>&1; then
   printf 'selfhost stage2: cloned a Box with a non-Clone payload\n' >&2
   status=1
 fi
@@ -73,7 +73,7 @@ YERUX_CC="$tmp/no-cc" "$yerux" check "$tmp/hello.yx" --selfhost | grep -Fx 'ok: 
 YERUX_CC="$tmp/no-cc" "$yerux" --selfhost c "$tmp/hello.yx" > "$tmp/standalone.c"
 "${YERUX_CC:-cc}" -std=gnu11 "$tmp/standalone.c" -o "$tmp/standalone" -pthread -lm
 [[ $("$tmp/standalone") == 42 ]]
-"$yerux" build --selfhost "$tmp/hello.yx" --debug -o "$tmp/debug"
+"$yerux" build --selfhost --backend-c "$tmp/hello.yx" --debug -o "$tmp/debug"
 [[ $("$tmp/debug") == 42 ]]
 
 mkdir -p "$tmp/project/src"
@@ -98,17 +98,17 @@ fn main() {
 }
 YX
 printf 'pub fn status() -> Int { return 7 }\n' >"$tmp/project/src/helper.yx"
-(cd "$tmp/project" && "$yerux" --selfhost build)
+(cd "$tmp/project" && "$yerux" --selfhost build --backend-c)
 test -x "$tmp/project/target/sample"
 run_status=0
 printf 'hello stdin\n' >"$tmp/stdin"
-(cd "$tmp/project" && "$yerux" run --selfhost -- --selfhost 'two words') <"$tmp/stdin" >"$tmp/stdout" || run_status=$?
+(cd "$tmp/project" && "$yerux" run --selfhost --backend-c -- --selfhost 'two words') <"$tmp/stdin" >"$tmp/stdout" || run_status=$?
 [[ $run_status == 7 ]]
 printf '%s\n' --selfhost 'hello stdin' >"$tmp/expected"
 cmp "$tmp/expected" "$tmp/stdout"
 
 printf 'fn main() { let value: Bool = 42 }\n' >"$tmp/invalid.yx"
-if "$yerux" --selfhost build "$tmp/invalid.yx" -o "$tmp/debug" >"$tmp/error" 2>&1; then
+if "$yerux" --selfhost build --backend-c "$tmp/invalid.yx" -o "$tmp/debug" >"$tmp/error" 2>&1; then
   printf 'selfhost stage2: accepted an invalid program\n' >&2
   exit 1
 fi

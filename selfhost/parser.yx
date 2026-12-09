@@ -26,6 +26,9 @@ struct Parser {
   thread_scopes: Int,
   // the first bare `match` arm of the statement being read (token index + 1; 0: none)
   bare_at: Int,
+  // where the expression inside the last parenthesised group starts (token index; -1: none): the Rust compiler
+  // places `(a + b).m()` where `a` does, not at the parenthesis (friction 308)
+  group_at: Int,
   // the first diagnostic of the parse, worded like the Rust compiler (build mode prints it)
   message: String,
   notes: List<String>,
@@ -409,6 +412,14 @@ fn type_inner(p: mut Parser) -> String {
     }
     return String.new()
   }
+  if p.build && !sym(p, "<") && p.i == name_at + 1 && (name == hex("Option") || name == hex("Result")) && !p.structs.contains(name) {
+    let written = String.from(p.tokens.at(name_at).text)
+    if fail_at(p, name_at, "{written} is generic: it needs type arguments") {
+      if written == "Option" { note(p, "help: write Option<T>") }
+      else { note(p, "help: write Result<T, E>") }
+    }
+    return String.new()
+  }
   return node2("Type", name, type_args(p, name))
 }
 
@@ -491,6 +502,11 @@ fn after_name(p: mut Parser, name: view String) -> String {
       let values = args(p)
       return spanned(p, node3("Call", name, values, node1("ExplicitTypes", generic)), start - 1)
     }
+    // `Int<..>` is a type, so in a value position its `.name` is what is missing
+    if p.build && !p.failed && start == angle && name == hex("Int") && !sym(p, ".") && !sym(p, "{{") {
+      expect(p, ".")
+      return String.new()
+    }
     // `Int<` starts a range type, whose bounds must be integer literals: there is no comparison to fall back to
     if p.build && p.failed && name == hex("Int") && p.message.starts_with("range bounds") { return String.new() }
     // a lower-case name is no type: `f<T>.x` reads as comparisons
@@ -548,9 +564,11 @@ fn after_name(p: mut Parser, name: view String) -> String {
 fn tuple_or_group(p: mut Parser) -> String {
   let open = p.i - 1
   let line = p.tokens.at(p.i - 1).line
+  let inner = p.i
   let first = parse_expr(p)
   if !sym(p, ",") {
     expect(p, ")")
+    p.group_at = inner
     return first
   }
   var n = 1
@@ -663,7 +681,10 @@ fn primary(p: mut Parser) -> String {
     let at = p.i
     let raw = bump(p)
     let split = raw.find(":")
-    return positioned(p, node2("NumT", raw.slice(0, split), raw.slice(split + 1, raw.len())), at)
+    // a literal past the end of Int has no suffix: `_` keeps the node whole, so its position is not lost
+    var suffix = raw.slice(split + 1, raw.len())
+    if p.build && suffix == "" { suffix = String.from("_") }
+    return positioned(p, node2("NumT", raw.slice(0, split), suffix), at)
   }
   if kind(p, "Float") {
     let at = p.i
@@ -838,8 +859,10 @@ fn unary_inner(p: mut Parser) -> String {
     let value = parse_unary(p)
     return "Call(5f5f636f6d7074696d65,[{value}])"
   }
-  let first = p.i
+  var first = p.i
+  p.group_at = -1
   let base = primary(p)
+  if p.group_at == first + 1 { first = first + 1 }
   return postfix(p, move base, first)
 }
 
@@ -952,6 +975,7 @@ fn pattern_primary(p: mut Parser) -> String {
   if eat_kw(p, "true") { return String.from("Bool(true)") }
   if eat_kw(p, "false") { return String.from("Bool(false)") }
   if eat_kw(p, "_") { return String.from("Wild()") }
+  if kind(p, "Str") { return node1("Text", bump(p)) }
   if !is_name(p, 0) { no_pattern(p); return String.new() }
   let upper = uppercase(p.tokens.at(p.i).text)
   var name = ident(p)
@@ -979,13 +1003,8 @@ fn pattern_primary(p: mut Parser) -> String {
 }
 
 fn no_pattern(p: mut Parser) {
-  if kind(p, "Str") {
-    if fail(p, "a string cannot be a pattern") {
-      note(p, "patterns match enum variants, tuples, Int, Char and Bool")
-      note(p, "help: compare strings with `if s.eq(\"a\") {{ .. }} else if s.eq(\"b\") {{ .. }}`")
-    }
-  } else if fail(p, "expected a pattern") {
-    note(p, "patterns: `Variant(x)`, `_`, a name, `1`, `1..=9`, `'a'`, `true`, `(a, b)`, `A | B`, `n @ 1..=9`")
+  if fail(p, "expected a pattern") {
+    note(p, "patterns: `Variant(x)`, `_`, a name, `1`, `1..=9`, `'a'`, `true`, `(a, b)`, `A | B`, `n @ 1..=9`, `\"text\"`")
   }
 }
 
@@ -1650,24 +1669,18 @@ fn check_braces(p: mut Parser) {
 
 // A second top-level type with a name fails where it is read. A second function is reported after the whole
 // file reads (the Rust checker finds it): `twice` keeps the token of its name.
-fn check_redefined(p: mut Parser, at: Int, functions: mut List<String>, types: mut List<String>, twice: mut Int) {
+// A type written twice stops here; a function written twice is a checking error, reported with the others (types.yx).
+fn check_redefined(p: mut Parser, at: Int, types: mut List<String>) {
   let word = String.from(p.tokens.at(at).text)
-  if !(word == "fn" || word == "struct" || word == "enum") || p.tokens.at(at + 1).kind != "Id" { return }
+  if !(word == "struct" || word == "enum") || p.tokens.at(at + 1).kind != "Id" { return }
   let name = String.from(p.tokens.at(at + 1).text)
-  if word == "fn" {
-    if twice == 0 && functions.contains(name) { twice = at + 1 }
-    functions.push(move name)
-  } else {
-    if types.contains(name) { let first = fail_at(p, at + 1, "type '{name}' is defined twice") }
-    types.push(move name)
-  }
+  if types.contains(name) { let first = fail_at(p, at + 1, "type '{name}' is defined twice") }
+  types.push(move name)
 }
 
 fn parse_file(p: mut Parser) -> String {
   var out = String.from("[")
-  var functions = List<String>.new()
   var types = List<String>.new()
-  var twice = 0
   if p.build { check_braces(p) }
   while !p.failed && !kind(p, "Eof") {
     if !p.build && eat_kw(p, "derive") {
@@ -1682,11 +1695,8 @@ fn parse_file(p: mut Parser) -> String {
       var at = p.i
       if kw(p, "pub") { at = at + 1 }
       append(out, item(p))
-      if p.build && !p.failed { check_redefined(p, at, functions, types, twice) }
+      if p.build && !p.failed { check_redefined(p, at, types) }
     }
-  }
-  if twice != 0 && fail_at(p, twice, "function '{p.tokens.at(twice).text}' is defined twice") {
-    p.error_line = p.err_line
   }
   for count in p.tuple_arities { append(out, tuple_declaration(count)) }
   finish(out)
@@ -1753,7 +1763,7 @@ fn run(source: view String, build: Bool) {
   }
   var p = Parser {
     tokens: move tokens, structs: move structs, imports: List<String>.new(), tuple_arities: List<Int>.new(), loop_labels: List<String>.new(),
-    i: 0, failed: false, error_line: 0, legacy: legacy, build: build, depth: 0, thread_scopes: 0, bare_at: 0,
+    i: 0, failed: false, error_line: 0, legacy: legacy, build: build, depth: 0, thread_scopes: 0, bare_at: 0, group_at: -1,
     message: String.new(), notes: List<String>.new(), err_line: 0, err_col: 0, err_len: 0,
   }
   var ast = String.new()

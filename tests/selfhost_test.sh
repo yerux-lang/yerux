@@ -24,14 +24,14 @@ printf '%s\n' 'test "excluded" { panic("hidden directory") }' >"$tmp/cases/.hidd
 printf '%s\n' 'test "last" { assert(true) }' >"$tmp/cases/z.yx"
 
 "$seed" test "$tmp/cases" >"$tmp/rust.out"
-"$driver" test "$tmp/cases" >"$tmp/selfhost.out"
+"$driver" test --backend-c "$tmp/cases" >"$tmp/selfhost.out"
 cmp "$tmp/rust.out" "$tmp/selfhost.out"
 grep -Fxq 'test result: ok. 3 passed; 0 failed' "$tmp/selfhost.out"
 
-(cd "$tmp/cases" && YERUX_SELFHOST="$driver" "$seed" --selfhost test --filter 'suma ✓' --no-opt) >"$tmp/filtered"
+(cd "$tmp/cases" && YERUX_SELFHOST="$driver" "$seed" --selfhost test --backend-c --filter 'suma ✓' --no-opt) >"$tmp/filtered"
 grep -Fxq '  ok    suma ✓' "$tmp/filtered"
 grep -Fxq 'test result: ok. 1 passed; 0 failed' "$tmp/filtered"
-"$driver" test "$tmp/cases/a cases.yx" --filter missing >"$tmp/empty"
+"$driver" test --backend-c "$tmp/cases/a cases.yx" --filter missing >"$tmp/empty"
 grep -Fq 'no tests found' "$tmp/empty"
 
 cat >"$tmp/fail.yx" <<'YX'
@@ -40,7 +40,7 @@ test "type error" { let wrong: Int = false }
 test "still runs" { assert(true) }
 YX
 status=0
-"$driver" test "$tmp/fail.yx" >"$tmp/failed" 2>"$tmp/stderr" || status=$?
+"$driver" test --backend-c "$tmp/fail.yx" >"$tmp/failed" 2>"$tmp/stderr" || status=$?
 [[ "$status" == 1 ]]
 grep -Fxq '        | before panic' "$tmp/failed"
 grep -Fq 'assertion failed' "$tmp/failed"
@@ -60,7 +60,7 @@ SH
 chmod +x "$tmp/bin/timeout"
 printf '%s\n' 'test "never returns" { while true {} }' >"$tmp/timeout.yx"
 status=0
-REAL_TIMEOUT="$real_timeout" PATH="$tmp/bin:$PATH" "$driver" test "$tmp/timeout.yx" >"$tmp/timed-out" || status=$?
+REAL_TIMEOUT="$real_timeout" PATH="$tmp/bin:$PATH" "$driver" test --backend-c "$tmp/timeout.yx" >"$tmp/timed-out" || status=$?
 [[ "$status" == 1 ]]
 grep -Fxq '        exit code 124' "$tmp/timed-out"
 grep -Fxq 'test result: FAILED. 0 passed; 1 failed' "$tmp/timed-out"
@@ -102,14 +102,14 @@ locked_test() {
 }
 
 status=0
-locked_test >"$tmp/missing-lock" 2>&1 || status=$?
+locked_test --backend-c >"$tmp/missing-lock" 2>&1 || status=$?
 [[ "$status" == 1 ]]
 grep -Fq 'yerux.lock' "$tmp/missing-lock"
 [[ ! -e "$project/yerux.lock" ]]
 (cd "$project" && "$seed" lock)
 cp "$project/yerux.lock" "$tmp/saved.lock"
 (cd "$project" && "$seed" test --locked) >"$tmp/locked-rust"
-locked_test >"$tmp/locked"
+locked_test --backend-c >"$tmp/locked"
 cmp "$tmp/locked-rust" "$tmp/locked"
 if ((native)); then
   locked_test --native --filter second >"$tmp/native-locked"
@@ -117,13 +117,13 @@ if ((native)); then
 fi
 sed -i 's/1.0.0/2.0.0/' "$project/yerux.toml"
 status=0
-locked_test >"$tmp/stale-lock" 2>&1 || status=$?
+locked_test --backend-c >"$tmp/stale-lock" 2>&1 || status=$?
 [[ "$status" == 1 ]]
 grep -Fq 'yerux.lock' "$tmp/stale-lock"
 cmp "$tmp/saved.lock" "$project/yerux.lock"
 printf '%s\n' 'helper = "../elsewhere"' >>"$project/yerux.toml"
 status=0
-locked_test >"$tmp/deps-lock" 2>&1 || status=$?
+locked_test --backend-c >"$tmp/deps-lock" 2>&1 || status=$?
 [[ "$status" == 1 ]]
 grep -Fq 'realpath:' "$tmp/deps-lock"
 status=0

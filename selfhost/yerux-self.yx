@@ -1,6 +1,6 @@
 // Driver for the self-hosted compiler. The stage binaries are installed beside it.
 //
-//   yerux-self [build|check|c] FILE.yx [-o OUT] [--native] ...   yerux-self test ...   yerux-self new|add|remove|lock|update
+//   yerux-self build|run|test|check|fmt|c ...   yerux-self new|add|remove|lock|update
 //
 // It runs lexer -> parser -> resolve -> types -> codegen (or lower -> x64/a64) as separate programs and cleans up
 // between them; `--stage2` rebuilds the compiler itself (the fixpoint of tests/selfhost_stage2.sh). Not covered:
@@ -818,6 +818,17 @@ fn compile(build: mut Build, source: view String, output: view String, mode: vie
   return compile_cached(build, source, entry, output, mode)
 }
 
+fn run_program(exe: view String, args: view List<String>) -> Int {
+  match process.run_inherited(exe, args) {
+    Err(error) => { report("running the program", error.message); return 1 }
+    Ok(status) => {
+      if status.signal != 0 { return 128 + status.signal }
+      return status.code
+    }
+  }
+  return 1
+}
+
 fn check_native(stages: view String, runtime: view String, emitter: view String) -> Int {
   var args = List<String>.new()
   args.push(String.from("-sm"))
@@ -1146,14 +1157,14 @@ fn test_files(input: view String, files: mut List<String>, project: Bool) -> Boo
 }
 
 fn test_usage() {
-  print("usage: yerux-self test [FILE.yx|DIR ...] [--filter TEXT] [--native] [--no-opt] [--locked]")
+  print("usage: yerux-self test [FILE.yx|DIR ...] [--filter TEXT] [--native|--backend-c] [--no-opt] [--locked]")
 }
 
 fn run_tests(cli: view List<String>) -> Int {
   var files = List<String>.new()
   var filter = String.new()
   var optimize = true
-  var mode = String.from("build")
+  var mode = String.from("native")
   var paths = List<String>.new()
   var locked = false
   var i = 2
@@ -1165,6 +1176,7 @@ fn run_tests(cli: view List<String>) -> Int {
       if i >= cli.len() { test_usage(); return 2 }
       filter = String.from(cli.at(i))
     } else if arg == "--native" { mode = String.from("native") }
+    else if arg == "--backend-c" { mode = String.from("build") }
     else if arg == "--no-opt" { optimize = false }
     else if arg == "--locked" { locked = true }
     else {
@@ -1293,8 +1305,99 @@ fn run_package_command(cli: view List<String>) -> Int {
   return 1
 }
 
+fn fmt_usage() {
+  print("usage: yerux-self fmt [--check|--stdout] FILE.yx ...")
+}
+
+fn fmt_tokens(tokens: view String) -> String {
+  var significant = String.new()
+  for token in tokens.split("\n") {
+    // The formatter removes optional statement separators.
+    if token != "Sym:3b" {
+      significant.push_str(token)
+      significant.push_str("\n")
+    }
+  }
+  return significant
+}
+
+fn run_fmt(cli: view List<String>) -> Int {
+  var check = false
+  var stdout = false
+  var files = List<String>.new()
+  for i in 2..cli.len() {
+    let arg = cli.at(i)
+    if arg == "--help" || arg == "-h" { fmt_usage(); return 0 }
+    if arg == "--check" { check = true }
+    else if arg == "--stdout" { stdout = true }
+    else if arg.starts_with("-") { fmt_usage(); return 2 }
+    else { files.push(String.from(arg)) }
+  }
+  if files.len() == 0 || (stdout && (check || files.len() != 1)) { fmt_usage(); return 2 }
+  let stages = match env.current_exe() {
+    Err(error) => { report("locating stage binaries", error.message); return 1 }
+    Ok(exe) => path.parent(exe)
+  }
+  let formatter = path.join(stages, "fmt")
+  let lexer = path.join(stages, "lexer")
+  var result = 0
+  var args = List<String>.new()
+  args.push(String.from("-d"))
+  let work = match invoke("mktemp", args, "creating format directory") {
+    None => { return 1 }
+    Some(created) => created.slice(0, created.len() - 1)
+  }
+  let candidate = path.join(work, "formatted.yx")
+  for file in files {
+    args.clear()
+    args.push(String.from(file))
+    let original = match front_stage(lexer, args, "lexing {file}", file, file) {
+      None => { result = 1; continue }
+      Some(tokens) => move tokens
+    }
+    let formatted = match invoke(formatter, args, "formatting {file}") {
+      None => { result = 1; continue }
+      Some(output) => move output
+    }
+    if !write(candidate, formatted) { result = 1; continue }
+    args.set(0, String.from(candidate))
+    let tokens = match front_stage(lexer, args, "lexing formatted {file}", candidate, file) {
+      None => { result = 1; continue }
+      Some(output) => move output
+    }
+    if !fmt_tokens(tokens).eq(fmt_tokens(original)) {
+      report(file, "formatter changed program tokens")
+      result = 1
+      continue
+    }
+    if stdout {
+      match io.write_stdout(formatted) {
+        Err(error) => { report(file, error.message); result = 1 }
+        Ok(written) => {}
+      }
+    } else if !formatted.eq(read_text(file)) {
+      if check { print(file); result = 1 }
+      else if !write(file, formatted) { result = 1 }
+    }
+  }
+  if !remove_work(work) { return 1 }
+  return result
+}
+
+fn remove_work(work: view String) -> Bool {
+  var args = String.from("-rf,--").split(",")
+  args.push(String.from(work))
+  match invoke("rm", args, "removing work directory") {
+    None => { return false }
+    Some(ok) => { return true }
+  }
+  return false
+}
+
 fn usage() {
-  print("usage: yerux-self [build|check|c] [FILE.yx|PROJECT_DIR|yerux.toml] [-o OUTPUT] [--debug|--release] [--no-opt] [--runtime DIRECTORY] [--locked] [--native [--target x86-64|aarch64]|--emit-ast|--keep-c] | --stage2 [--sources DIR] [-o DIR]")
+  print("usage: yerux-self [build|check|c] [FILE.yx|PROJECT_DIR|yerux.toml] [-o OUTPUT] [--debug|--release] [--no-opt] [--runtime DIRECTORY] [--locked] [--native|--backend-c|--emit-ast|--keep-c] [--target x86-64|aarch64] | --stage2 [--sources DIR] [-o DIR]")
+  print("usage: yerux-self run [FILE.yx|PROJECT_DIR|yerux.toml] [--native|--backend-c] [-- PROGRAM_ARGS...]")
+  fmt_usage()
   test_usage()
   print("usage: yerux-self new|add|remove|lock|update [--help]")
 }
@@ -1345,6 +1448,7 @@ fn build_stage2(stages: view String, runtime: view String, sources: view String,
 fn main() {
   let cli = env.args()
   if cli.len() > 1 && cli.at(1) == "test" { env.exit(run_tests(cli)); return }
+  if cli.len() > 1 && cli.at(1) == "fmt" { env.exit(run_fmt(cli)); return }
   if cli.len() > 1 && (cli.at(1) == "new" || cli.at(1) == "add" || cli.at(1) == "remove" || cli.at(1) == "lock" || cli.at(1) == "update") {
     env.exit(run_package_command(cli))
     return
@@ -1362,16 +1466,26 @@ fn main() {
   var stage = false
   var sources = String.new()
   var target = String.new()
+  var backend_c = false
+  var native = false
+  var program_args = List<String>.new()
+  let run = cli.len() > 1 && cli.at(1) == "run"
   var i = 1
-  if i < cli.len() && (cli.at(i) == "build" || cli.at(i) == "check" || cli.at(i) == "c") {
+  if run { i = 2 }
+  if !run && i < cli.len() && (cli.at(i) == "build" || cli.at(i) == "check" || cli.at(i) == "c") {
     mode = String.from(cli.at(i))
     i = i + 1
   }
   while i < cli.len() {
     let arg = String.from(cli.at(i))
     if arg == "--help" || arg == "-h" { usage(); return }
-    if arg == "--emit-ast" && mode == "build" { mode = String.from("ast") }
-    else if arg == "--native" && mode == "build" { mode = String.from("native") }
+    if run && arg == "--" {
+      for at in (i + 1)..cli.len() { program_args.push(String.from(cli.at(at))) }
+      break
+    }
+    if arg == "--emit-ast" && mode == "build" && !run { mode = String.from("ast") }
+    else if arg == "--native" && mode == "build" { native = true }
+    else if arg == "--backend-c" && mode == "build" { backend_c = true }
     else if arg == "--keep-c" { keep_c = true }
     else if arg == "--debug" { debug = true }
     else if arg == "--release" { release = true }
@@ -1397,9 +1511,16 @@ fn main() {
     i = i + 1
   }
   if (debug && release) || (mode == "check" && output.len() > 0) ||
-      (keep_c && mode != "build") || (!stage2 && sources.len() > 0) ||
-      (target.len() > 0 && mode != "native") ||
-      (stage2 && (input.len() > 0 || mode != "build" || keep_c || debug || release || no_opt || locked)) {
+      ((keep_c || stage || backend_c || native) && mode != "build") ||
+      (native && (keep_c || stage || backend_c)) || (!stage2 && sources.len() > 0) ||
+      (run && (output.len() > 0 || keep_c || stage || stage2 || target.len() > 0)) ||
+      (stage2 && (input.len() > 0 || mode != "build" || keep_c || debug || release || no_opt || locked || native || backend_c || stage)) {
+    usage()
+    env.exit(2)
+    return
+  }
+  if mode == "build" && !backend_c && !keep_c && !stage && !stage2 { mode = String.from("native") }
+  if target.len() > 0 && mode != "native" {
     usage()
     env.exit(2)
     return
@@ -1415,7 +1536,7 @@ fn main() {
   if mode == "native" {
     let status = check_native(stages, runtime, emitter)
     if status != 0 { env.exit(status); return }
-  } else if mode != "ast" && !fs.is_file(path.join(runtime, "c_runtime.h")) {
+  } else if (mode == "c" || mode == "build") && !fs.is_file(path.join(runtime, "c_runtime.h")) {
     report(runtime, "runtime headers not found")
     env.exit(1)
     return
@@ -1460,7 +1581,7 @@ fn main() {
   }
   if !entry_file {
     let package = packages.at(0)
-    if output.len() == 0 && (mode == "build" || mode == "ast" || mode == "native") {
+    if !run && output.len() == 0 && (mode == "build" || mode == "ast" || mode == "native") {
       let target = path.join(package.root, "target")
       args.push(String.from("-p"))
       args.push(String.from("--"))
@@ -1474,7 +1595,7 @@ fn main() {
     }
     input = path.join(package.root, "src/main.yx")
   } else {
-    if output.len() == 0 {
+    if !run && output.len() == 0 {
       if mode == "ast" { output = path.with_extension(input, "ast") }
       if mode == "build" || mode == "native" { output = path.with_extension(input, "") }
     }
@@ -1501,15 +1622,14 @@ fn main() {
         work: created.slice(0, created.len() - 1), seen: List<String>.new(),
         keep_c: keep_c, stage: stage, debug: debug, optimize: !(debug || no_opt),
       }
-      let success = compile(build, input, output, mode)
-      args.clear()
-      args.push(String.from("-rf"))
-      args.push(String.from("--"))
-      args.push(String.from(build.work))
-      match invoke("rm", args, "removing build directory") {
-        None => { env.exit(1) }
-        Some(ok) => { if !success { env.exit(1) } }
+      if run { output = path.join(build.work, "run") }
+      var status = 1
+      if compile(build, input, output, mode) {
+        status = 0
+        if run { status = run_program(output, program_args) }
       }
+      if !remove_work(build.work) && status == 0 { status = 1 }
+      if status != 0 { env.exit(status) }
     }
   }
 }

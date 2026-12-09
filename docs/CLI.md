@@ -72,7 +72,7 @@ yerux build FILE.yx [-o OUT] [--native] [--target linux|aarch64|windows] [--debu
 ```
 
 Without --native the C backend is used (the C compiler is $YERUX_CC, else the first of cc, gcc, clang that runs; without one the native backend is used). --native emits a static ELF/PE directly. --target aarch64 builds a Linux AArch64 ELF, --target windows a PE32+ .exe. --debug is a native build with DWARF and no optimization, --release the default. --native-debug-alloc reports allocations on stderr at exit. With no FILE and a yerux.toml in the directory the project is built (--locked: fail when yerux.lock is out of date).
-On Linux, `yerux --selfhost build [FILE.yx|PROJECT_DIR|yerux.toml] [--locked]` uses the installed selfhost driver and package companion. Selfhost project builds default to target/NAME.
+On Linux, `yerux --selfhost build [FILE.yx|PROJECT_DIR|yerux.toml] [--locked]` uses the installed selfhost driver and package companion. The installed driver emits native Linux ELF by default, or uses C with --backend-c. Selfhost project builds default to target/NAME.
 
 
 ## `run`
@@ -85,7 +85,7 @@ yerux run FILE.yx [build flags] [-- ARGS...]
 ```
 
 Same flags as `build`. Everything after `--` is passed to the program; the program's exit status is yerux's.
-On Linux, `yerux --selfhost run [FILE.yx|PROJECT_DIR|yerux.toml] [--locked] [-- ARGS...]` also resolves project dependencies.
+On Linux, `yerux --selfhost run [FILE.yx|PROJECT_DIR|yerux.toml] [--locked] [-- ARGS...]` also resolves project dependencies. The standalone yerux-self run supports the same arguments.
 
 
 ## `test`
@@ -97,7 +97,7 @@ yerux test [FILE.yx|DIR ...] [--native] [--no-opt] [--filter TEXT] [--locked]
 ```
 
 Exit 0 when every test passes. --filter keeps the tests whose name contains TEXT.
-On Linux, yerux --selfhost test selects the experimental runner from an installed selfhost driver. Its --native uses the optional x86-64 selfhost backend. Its --locked verifies yerux.lock before running project tests, including tests that import dependencies.
+On Linux, yerux --selfhost test selects the experimental runner from an installed selfhost driver. The installed driver emits native code by default, or uses C with --backend-c. Its --locked verifies yerux.lock before running project tests, including tests that import dependencies.
 
 
 ## `fmt`
@@ -109,6 +109,7 @@ yerux fmt [--check|--stdout] FILE.yx|DIR ...
 ```
 
 --check lists the files that would change and exits 1; --stdout prints the formatted text of one file. `target/` and hidden directories are skipped. Formatting twice gives the same text and never changes what a program compiles to.
+Standalone yerux-self fmt supports explicit files with --check or --stdout.
 
 
 ## `doc`

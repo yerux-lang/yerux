@@ -734,8 +734,10 @@ returns a `JoinHandle<T>` whose `join()` gives `Result<T, ThreadPanic>` (`Thread
 `with_view(|v| ..)` = read-only view under the same exclusive lock as `with`, `take`), `Shared<T>` (`new`, `clone` = reference-count bump, `get`, and the methods of its
 content). `Mutex<T>` (facade over `Locked`: methods `update`, `with`, `with_view`, and the free functions `mutex_update`, `mutex_with`, `mutex_with_view` as aliases) and `RwLock<T>` (`rwlock_read`,
 `rwlock_write`; spinning, no fairness). Channels: `Sender<T>.bounded(n)` / `.unbounded()` return `(Sender<T>, Receiver<T>)`;
-`send(v) -> Bool`, `recv() -> Option<T>` (None when closed and drained), `recv_timeout(ms)`, `close()`, `clone()` on the sender,
-`select2(a, b, timeout_ms)`. `thread_pool_new(n)` with `parallel_for(a, b, f)`, `thread_pool_map` and an explicit `close()`.
+`send(v) -> Bool`, `recv() -> Option<T>` (None when closed and drained), `recv_timeout(ms)`, and `clone()` on either endpoint.
+Receivers compete for items in one queue. `close()` on any endpoint stops all sends, as does dropping the last sender
+or the last receiver. Remaining receivers can drain queued items. `select2(a, b, timeout_ms)` polls two receivers of the
+same item type. `thread_pool_new(n)` supports `parallel_for(a, b, f)`, `thread_pool_map` and an explicit `close()`.
 `parallel for i in a..b { .. }` / `parallel for x in list { .. }` runs iterations on worker lanes.
 
 ```yx
@@ -821,6 +823,7 @@ return validation.into_result(user, move errors)
 | `count(s, p) -> Int` | non-overlapping occurrences (0 for empty `p`) |
 | `is_blank(s)` `all_ascii(s)` | |
 | `replace` `to_lower` `to_upper` `repeat` `trim` `trim_start` `trim_end` | same as the `String` methods |
+| `escape_html(s: view String) -> String` | Escapes `&`, `<`, `>` and both quotes for HTML text and quoted attribute values. URL, CSS, and JavaScript data require their own validation or encoding. |
 | `strip_prefix(s, p)` `strip_suffix(s, p) -> Option<String>` | |
 | `capitalize(s) -> String` | first character to ASCII upper case |
 | `split(s, sep) -> List<String>` | keeps empty pieces; empty `sep` panics |
@@ -997,6 +1000,7 @@ manifest subset via dotted-key accessors.
 | `member(key: view String, value: Value) -> Member` | Build an object member, copying the key into its owned `String` |
 | `object(members: List<Member>) -> Value` | Build an object, preserving member order and duplicate keys |
 | `Error { offset: Int, message: String }` | `offset` is a byte offset into the text |
+| `get(v, key) -> Option<Value>` `as_str(v) -> Option<String>` | the last member `key` of an object (a copy); the text of a string value |
 | `to_string(v) -> String` | compact, one line |
 | `to_pretty(v) -> String` | two-space indent, one element per line; empty arrays and objects stay `[]` and `{}` |
 | `quote(s) -> String` | a JSON string literal with escapes (`\"`, `\\`, `\n`, `\t`, `\r`, other control characters as `\u00XX`). Bytes that are not UTF-8 become U+FFFD, one per ill-formed sequence |

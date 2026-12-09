@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Exercise the standalone selfhost commands using an installed native driver and a compiler-free PATH.
+set -euo pipefail
+if [[ $# != 1 ]]; then
+  echo "usage: $0 PATH/TO/yerux-self" >&2
+  exit 2
+fi
+driver=$(realpath -e "$1")
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/bin" "$work/tmp"
+for utility in pwd mkdir mv mktemp rm uname timeout flock realpath find; do
+  ln -s "$(type -P "$utility")" "$work/bin/$utility"
+done
+selfhost() {
+  PATH="$work/bin" TMPDIR="$work/tmp" YERUX_CC=/no/existe "$driver" "$@"
+}
+
+cat >"$work/main.yx" <<'YX'
+// mode: run
+import std.env
+import std.io
+fn main() {
+  print(env.arg_count())
+  match env.arg(1) { Some(arg) => { print(arg) } None => { print("no argument") } }
+  match io.read_all() {
+    Ok(text) => { let ignored = io.write_stdout(text) }
+    Err(error) => { panic(error.message) }
+  }
+  io.eprintln("program stderr")
+  env.exit(7)
+}
+YX
+selfhost build "$work/main.yx" -o "$work/executable"
+[[ $(od -An -tx1 -N4 "$work/executable" | tr -d ' \n') == 7f454c46 ]]
+[[ $(od -An -tu2 -j18 -N2 "$work/executable" | tr -d ' ') == 62 ]]
+status=0
+printf 'program stdin\n' | selfhost run "$work/main.yx" -- 'one argument' >"$work/run.out" 2>"$work/run.err" || status=$?
+[[ $status == 7 ]]
+printf '2\none argument\nprogram stdin\n' >"$work/want.out"
+printf 'program stderr\n' >"$work/want.err"
+cmp "$work/want.out" "$work/run.out"
+cmp "$work/want.err" "$work/run.err"
+[[ ! -e "$work/main" && -z $(ls -A "$work/tmp") ]]
+
+printf '%s\n' 'test "native default" { assert_eq(2 + 2, 4) }' >"$work/test.yx"
+selfhost test "$work/test.yx" >"$work/test.out"
+grep -Fxq 'test result: ok. 1 passed; 0 failed' "$work/test.out"
+selfhost check "$work/main.yx" >"$work/check.out"
+grep -Fxq 'ok: no type or ownership errors' "$work/check.out"
+printf '%s\n' '// mode: check-error' 'fn main() { let n: Int = false }' >"$work/bad.yx"
+status=0
+selfhost check "$work/bad.yx" >"$work/bad.out" 2>"$work/bad.err" || status=$?
+[[ $status == 1 ]]
+grep -Fq 'expected Int but this is Bool' "$work/bad.err"
+
+printf '%s\n' 'fn main(){print(42);}' >"$work/fmt.yx"
+status=0
+selfhost fmt --check "$work/fmt.yx" >"$work/fmt.out" || status=$?
+[[ $status == 1 ]]
+grep -Fxq "$work/fmt.yx" "$work/fmt.out"
+selfhost fmt --stdout "$work/fmt.yx" >"$work/formatted"
+! cmp -s "$work/fmt.yx" "$work/formatted"
+selfhost fmt "$work/fmt.yx"
+cmp "$work/fmt.yx" "$work/formatted"
+selfhost fmt --check "$work/fmt.yx"
+
+mkdir -p "$work/project/src" "$work/project/tests" "$work/dep/src"
+cat >"$work/project/yerux.toml" <<'TOML'
+[package]
+name = "cli_smoke"
+version = "1.0.0"
+[dependencies]
+dep = "../dep"
+TOML
+cat >"$work/dep/yerux.toml" <<'TOML'
+[package]
+name = "dep"
+version = "1.0.0"
+TOML
+printf '%s\n' 'pub fn answer() -> Int { return 42 }' >"$work/dep/src/lib.yx"
+printf '%s\n' 'import dep' 'fn main() { print(dep.answer()) }' >"$work/project/src/main.yx"
+printf '%s\n' 'import dep' 'test "path dependency" { assert_eq(dep.answer(), 42) }' >"$work/project/tests/dep.yx"
+(
+  cd "$work/project"
+  [[ $(selfhost run) == 42 ]]
+  selfhost check --locked >"$work/project-check.out"
+  grep -Fxq 'ok: no type or ownership errors' "$work/project-check.out"
+  selfhost test --locked >"$work/project-test.out"
+  grep -Fxq 'test result: ok. 1 passed; 0 failed' "$work/project-test.out"
+)
+printf 'selfhost CLI: build, run, test, check and fmt work without a C or Rust toolchain\n'

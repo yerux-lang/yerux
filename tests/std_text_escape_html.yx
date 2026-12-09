@@ -1,0 +1,10 @@
+// mode: run
+import std.text
+
+fn main() {
+  assert(text.escape_html("").eq(""))
+  assert(text.escape_html("plain café € 🐢").eq("plain café € 🐢"))
+  print(text.escape_html("<tag attr=\"x'y\">café & 🐢</tag>"))
+  print(text.escape_html("&lt;&amp;"))
+  print(text.escape_html("<<&&>>"))
+}
