@@ -1146,3 +1146,9 @@ Tests `tests/e2590_*` to `tests/e2592_*`.
 Before this change, callers had to construct `json.Member` values and the `Value.Obj` variant directly. `std.json.member`
 now copies a key into an owned member, and `std.json.object` wraps an ordered `List<Member>` as a JSON object. The
 `tests/json_object_builder.yx` example builds and serializes a nested object and array on both backends.
+
+### 333. Fixed: first differences of fuzz seed 800000 (H7, batch 12)
+
+`yerux-self check` asks for `.name` after `List<..>` in a value position, reports `print expects exactly 1 argument` at the call
+and words the arity of `eq`/`cmp` on numbers, `Char` and `Bool` like `yerux check`. Still open (2 of 250 cases): a module item
+check that Rust makes before a parse error, and `fn Clone` after a `derive`. Tests `tests/e2598_*` to `tests/e2600_*`.
