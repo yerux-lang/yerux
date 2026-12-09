@@ -27,7 +27,8 @@ import std.path
 import std.text
 
 // where `break` and `continue` go, and how many owned variables are older than the loop
-struct Loop { brk: Int, cont: Int, mark: Int, deferred: Int }
+// `label` is the written name (as the tree spells it), or "_"
+struct Loop { brk: Int, cont: Int, mark: Int, deferred: Int, label: String }
 
 // a variable to release at the end of its scope while its flag is set
 // `record` is the panic cleanup record of a program with workers, or -1
@@ -129,6 +130,8 @@ struct Lower {
   aliasing: Bool,
   site: ir.Location,
   loops: List<Loop>,
+  // the label of the loop statement being lowered, for the `Loop` it pushes
+  next_label: String,
   deferred: List<Int>,
   dead: Bool,
   // the program starts workers, so a panic may unwind them; `recover` is off inside the runtime routines
@@ -538,6 +541,14 @@ fn fresh(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
     if l.signatures.at(target).receiver && !is_stored(l, tree, ast.child(tree, node, 0)) { return false }
     // A call with hidden borrowed temporaries is a block expression. The surrounding binding copies its result.
     return !lends_temporaries(l, tree, nodes, target) && !guards(l, tree, nodes, l.signatures.at(target).lent)
+  }
+  // `a + b` on Strings is a call of the library
+  if tree.at(node).tag == "Bin" && ast.name_at(tree, node, 0) == "+" && expression_type(l, node) == "String" {
+    var operands = List<Int>.new()
+    operands.push(ast.child(tree, node, 1))
+    operands.push(ast.child(tree, node, 2))
+    let join = named_target(l, "std__concat")
+    return !lends_temporaries(l, tree, operands, join) && !guards(l, tree, operands, l.signatures.at(join).lent)
   }
   if tree.at(node).tag != "Call" { return false }
   let name = ast.name_at(tree, node, 0)
@@ -1217,7 +1228,7 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   if kind == "Bin" { return operator(l, tree, node) }
   if kind == "Call" { return call(l, tree, node) }
   if kind == "IfExpr" || kind == "MatchExpr" { return chosen(l, tree, node) }
-  unsupported("the expression {kind}")
+  unsupported("the expression {kind} ({expression_type(l, node)})")
   return 0
 }
 
@@ -1332,7 +1343,9 @@ fn unary(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   if op == "?" { return propagate(l, tree, operand) }
   // a negated literal has no type of its own
   scalar(l, tree, node)
-  if op == "-" && tree.at(operand).tag == "Int" {
+  if op == "-" && (tree.at(operand).tag == "Int" || tree.at(operand).tag == "NumT" && is_integer(expression_type(l, node))) {
+    // the smallest Int has no positive form
+    if tree.at(ast.child(tree, operand, 0)).tag == "9223372036854775808" { return constant(l, -9223372036854775807 - 1) }
     return constant(l, 0 - number(tree, ast.child(tree, operand, 0)))
   }
   if op != "-" && op != "!" { unsupported("the operator {op}") }
@@ -1577,6 +1590,15 @@ fn operator(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     if op == "==" { return result }
     let zero = constant(l, 0)
     return binary(l, operation(op), result, zero)
+  }
+  // `a + b` on Strings builds a new one in the library
+  if op == "+" && expression_type(l, node) == "String" {
+    let join = named_target(l, "std__concat")
+    if join < 0 { unsupported("`+` on Strings without the library") }
+    var operands = List<Int>.new()
+    operands.push(left)
+    operands.push(right)
+    return direct_call(l, tree, operands, join)
   }
   scalar(l, tree, left)
   if op == "&&" || op == "||" {
@@ -2072,6 +2094,17 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
       emit(l, instruction(ir.Kind.PrintBool, -1, v, -1, 0))
     } else if is_integer(ty) && ty != "UInt64" {
       emit(l, instruction(ir.Kind.PrintInt, -1, v, -1, 0))
+    } else if ty == "Char" {
+      // its UTF-8 bytes, formed in a temporary String
+      let text = zero_slot(l, 3)
+      var args = List<Int>.new()
+      args.push(text)
+      args.push(v)
+      call_helper(l, "__str_push_char", -1, args)
+      let bytes = load(l, text, 0)
+      let length = load(l, text, 8)
+      emit(l, instruction(ir.Kind.PrintBytes, -1, bytes, length, 0))
+      emit(l, instruction(ir.Kind.ListFree, -1, text, -1, 0))
     } else {
       unsupported("print of {ty}")
     }
@@ -3940,6 +3973,8 @@ fn chosen(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
 fn choose(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int) {
   let ty = expression_type(l, node)
   let v = expression(l, tree, node)
+  // an arm that only stops (`panic(..)`) gives the match no value
+  if ty == "nothing" { return }
   if is_scalar(ty) || l.texting {
     copy(l, result, v)
     return
@@ -4626,6 +4661,39 @@ fn unpack(l: mut Lower, tree: view List<ast.AstNode>, pattern: Int, from: Int, o
   }
 }
 
+fn assign_tuple(l: mut Lower, tree: view List<ast.AstNode>, target: Int, init: Int) {
+  let ty = type_of(l, init)
+  let held = expression(l, tree, init)
+  let parts = type_terms.arguments(ty)
+  let list = ast.child(tree, target, 2)
+  var field = list + 1
+  var k = 0
+  var past = 0
+  while field < tree.at(list).end {
+    if k >= parts.len() { unsupported("a tuple assignment of {ty}") }
+    let part = parts.at(k)
+    if owns(l, part) { unsupported("a tuple assignment of owned values") }
+    let item = ast.child(tree, field, 1)
+    if is_scalar(part) {
+      let x = load(l, held, past)
+      if tree.at(item).tag == "Var" && !l.boxed.at(l.bound.identities.at(item)) {
+        copy(l, variable(l, tree, item), x)
+      } else {
+        let at = place(l, tree, item)
+        store(l, at.base, at.offset, x)
+      }
+    } else {
+      let at = place(l, tree, item)
+      let to = offset_by(l, at.base, at.offset)
+      let from = offset_by(l, held, past)
+      copy_words(l, to, from, words(l, part))
+    }
+    past = past + 8 * words(l, part)
+    k = k + 1
+    field = tree.at(field).end
+  }
+}
+
 fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   let kind = tag(tree, node)
   lend_functions(l, tree, node)
@@ -4671,6 +4739,11 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     let init = ast.child(tree, node, 1)
     if owns(l, expression_type(l, init)) && can_propagate(tree, target) {
       unsupported("an owned assignment before `?` in its target")
+    }
+    // `(a, b) = value`: the whole value first, then each place takes its part
+    if tree.at(target).tag == "StructLit" && ast.name_at(tree, target, 0).starts_with("$tuple") {
+      assign_tuple(l, tree, target, init)
+      return
     }
     // `x[i] = v` is `x.set(i, v)`
     if is_element(l, tree, target) {
@@ -4758,7 +4831,7 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   } else if kind == "Match" {
     arms(l, tree, node, -1)
   } else if kind == "While" {
-    if tree.at(ast.child(tree, node, 0)).tag != "_" { unsupported("a labelled loop") }
+    l.next_label = String.from(tree.at(ast.child(tree, node, 0)).tag)
     let head = block(l)
     let inside = block(l)
     let end = block(l)
@@ -4766,18 +4839,25 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     l.current = head
     condition(l, tree, ast.child(tree, node, 1), inside, end)
     l.current = inside
-    l.loops.push(Loop { brk: end, cont: head, mark: l.owned.len(), deferred: l.deferred.len() })
+    l.loops.push(Loop { brk: end, cont: head, mark: l.owned.len(), deferred: l.deferred.len(), label: String.from(l.next_label) })
     body(l, tree, ast.child(tree, node, 2), -1)
     jump(l, head)
     let done = l.loops.pop()
     l.current = end
   } else if kind == "For" {
+    l.next_label = String.from(tree.at(ast.child(tree, node, 0)).tag)
     for_range(l, tree, node)
   } else if kind == "Unsafe" || kind == "Scope" {
     body(l, tree, ast.child(tree, node, 0), -1)
   } else if kind == "Break" || kind == "Continue" {
-    if tree.at(ast.child(tree, node, 0)).tag != "_" || l.loops.len() == 0 { unsupported("a labelled `{kind}`") }
-    let innermost = l.loops.len() - 1
+    if l.loops.len() == 0 { unsupported("`{kind}` outside a loop") }
+    // the innermost loop, or the closest one with the label written
+    var innermost = l.loops.len() - 1
+    let wanted = String.from(tree.at(ast.child(tree, node, 0)).tag)
+    if wanted != "_" {
+      while innermost >= 0 && l.loops.at(innermost).label != wanted { innermost = innermost - 1 }
+      if innermost < 0 { unsupported("a `{kind}` to an unknown label") }
+    }
     if !l.dead { run_defers(l, tree, l.loops.at(innermost).deferred) }
     drop_from(l, l.loops.at(innermost).mark)
     if kind == "Break" { jump(l, l.loops.at(innermost).brk) } else { jump(l, l.loops.at(innermost).cont) }
@@ -4787,7 +4867,13 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     statement_position(l, tree, node)
     let own_site = l.site
     l.site = outer_site
-    if children(tree, node) > 0 && tree.at(ast.child(tree, node, 0)).tag != "_" {
+    // a closure written `|x| list.push(x)` returns what has no value: it is only run
+    var valued = children(tree, node) > 0 && tree.at(ast.child(tree, node, 0)).tag != "_"
+    if valued && expression_type(l, ast.child(tree, node, 0)) == "nothing" {
+      let effect = expression(l, tree, ast.child(tree, node, 0))
+      valued = false
+    }
+    if valued {
       let result = ast.child(tree, node, 0)
       let ty = type_of(l, result)
       // `return x` moves the variable out
@@ -4880,7 +4966,7 @@ fn for_range(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
       return
     }
   }
-  if tree.at(ast.child(tree, node, 0)).tag != "_" || tree.at(range).tag != "IterRange" {
+  if tree.at(range).tag != "IterRange" {
     unsupported("a `for` over anything but a range")
   }
   let step_node = ast.child(tree, node, 4)
@@ -4917,7 +5003,7 @@ fn for_range(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   let more = binary(l, test, counter, limit)
   terminate(l, ir.Term.Branch(more, inside, end))
   l.current = inside
-  l.loops.push(Loop { brk: end, cont: step, mark: l.owned.len(), deferred: l.deferred.len() })
+  l.loops.push(Loop { brk: end, cont: step, mark: l.owned.len(), deferred: l.deferred.len(), label: String.from(l.next_label) })
   // `for _` names nothing
   if ast.name_at(tree, node, 1) != "_" { declare(l, binding(l, tree, node), counter) }
   body(l, tree, ast.child(tree, node, 5), -1)
@@ -4981,7 +5067,7 @@ fn while_elements(l: mut Lower, list: Int) -> Loop {
   let more = with_constant(l, "Gt", length, 0)
   terminate(l, ir.Term.Branch(more, inside, after))
   l.current = inside
-  return Loop { brk: after, cont: head, mark: l.owned.len(), deferred: l.deferred.len() }
+  return Loop { brk: after, cont: head, mark: l.owned.len(), deferred: l.deferred.len(), label: String.from(l.next_label) }
 }
 
 // `for x in make()` owns the list: its elements are turned around and then taken one by one, each `x` its own
@@ -5072,7 +5158,7 @@ fn for_sequence(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view 
   let more = binary(l, "Lt", counter, limit)
   terminate(l, ir.Term.Branch(more, inside, end))
   l.current = inside
-  l.loops.push(Loop { brk: end, cont: step, mark: l.owned.len(), deferred: l.deferred.len() })
+  l.loops.push(Loop { brk: end, cont: step, mark: l.owned.len(), deferred: l.deferred.len(), label: String.from(l.next_label) })
   let mark = l.owned.len()
   var address = -1
   if array {
@@ -5146,7 +5232,7 @@ fn for_chars(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   let more = binary(l, "Lt", counter, limit)
   terminate(l, ir.Term.Branch(more, inside, end))
   l.current = inside
-  l.loops.push(Loop { brk: end, cont: step, mark: l.owned.len(), deferred: l.deferred.len() })
+  l.loops.push(Loop { brk: end, cont: step, mark: l.owned.len(), deferred: l.deferred.len(), label: String.from(l.next_label) })
   let mark = l.owned.len()
   let at = held_place(l, tree, text)
   let whole = offset_by(l, at.base, at.offset)
@@ -7183,6 +7269,9 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
       request_method(l, expression_type(l, matched(tree, node)), "eq", "Equal", pending, seen)
     }
   } else if tree.at(node).tag == "Bin" {
+    if ast.name_at(tree, node, 0) == "+" && expression_type(l, node) == "String" {
+      request_function(l, "std__concat", pending, seen)
+    }
     let wanted = comparison_trait(ast.name_at(tree, node, 0))
     if wanted != "" {
       let owner = expression_type(l, ast.child(tree, node, 1))
@@ -7797,7 +7886,7 @@ fn main() {
     boxed: List<Bool>.new(),
     aliasing: false,
     site: ir.Location { file: 0, line: 0, column: 0 },
-    loops: List<Loop>.new(),
+    loops: List<Loop>.new(), next_label: String.new(),
     deferred: List<Int>.new(),
     dead: false,
     threaded: false,
