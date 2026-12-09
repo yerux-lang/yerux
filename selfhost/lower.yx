@@ -151,6 +151,8 @@ struct Lower {
   helpers: List<Routine>,
   // the traits declared, with their methods in order; the `Trait:Type` pairs made into `dyn Trait`, with their tables
   trait_names: List<String>,
+  // the traits made `dyn`, in the order the declarations name them: the labels count them
+  dyns: List<String>,
   trait_methods: List<List<String>>,
   trait_nodes: List<List<Int>>,
   // set for the call `invoke` makes next: the block of the `dyn` object it is made on, and the slot of its table
@@ -512,9 +514,14 @@ fn fresh(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
   if is_function_item(l, tree, node) { return true }
   if tree.at(node).tag == "Text" { return expression_type(l, node) == "String" }
   if tree.at(node).tag == "Method" {
+    // what a map holds is read where it is: the value is not the call's own
+    if method_name(tree, node) == "get" && type_terms.base(receiver_type(l, ast.child(tree, node, 0))) == "Map" { return false }
     let target = method_target(l, tree, node)
     if target < 0 {
       let name = method_name(tree, node)
+      // a call through the table of a `dyn` object
+      let held = receiver_type(l, ast.child(tree, node, 0))
+      if held.starts_with("$dyn<") || held.starts_with("Box<$dyn<") { return true }
       if name == "pop" { return true }
       if name == "take" { return is_box(l, expression_type(l, ast.child(tree, node, 0))) }
       return is_box(l, expression_type(l, node)) && method_owner(l, tree, node) == "Box" &&
@@ -6531,6 +6538,11 @@ fn swap_blocks(l: mut Lower, out: mut List<ir.Block>) {
 fn mangle(l: view Lower, ty: view String) -> String {
   if is_list(ty) { return "List_{mangle(l, element(ty))}" }
   if is_box(l, ty) { return "Box_{mangle(l, element(ty))}" }
+  if ty.starts_with("$dyn<") {
+    let k = l.dyns.index_of(type_terms.dyn_trait(ty))
+    if k < 0 { unsupported("a generic instantiation with {ty}") }
+    return "Dyn_{k}"
+  }
   if is_scalar(ty) || ty == "String" {
     if ty.starts_with("Int<") { unsupported("a generic instantiation with a range argument") }
     return String.from(ty)
@@ -7015,6 +7027,11 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
   var seen_heap_types = List<String>.new()
   record_heap_order(l, tree, items, seen_heap_types)
   order_derived(tree, items, declarations, names, owners, traits)
+  for at in 0..l.library {
+    if tree.at(at).tag != "DynType" { continue }
+    let name = ast.name_at(tree, at, 0)
+    if !l.dyns.contains(name) { l.dyns.push(String.from(name)) }
+  }
   for k in 0..declarations.len() {
     var name = String.from(names.at(k))
     let owner = owners.at(k)
@@ -7405,6 +7422,7 @@ fn main() {
     capture_flags: List<Int>.new(),
     helpers: List<Routine>.new(),
     trait_names: List<String>.new(),
+    dyns: List<String>.new(),
     trait_methods: List<List<String>>.new(),
     trait_nodes: List<List<Int>>.new(),
     dynamic: -1,
