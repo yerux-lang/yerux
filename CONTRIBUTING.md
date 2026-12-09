@@ -46,8 +46,12 @@ The documentation is tested too: every ```` ```yerux ```` block in `docs/GUIDE.m
 ```sh
 tests/doctests.sh                        # all blocks (DOCTEST_FILTER=text narrows, DOCTEST_BACKEND=c uses cc)
 python3 scripts/gen_cli_doc.py --check   # CLI reference and book table, without a compiler
+tests/api_check.sh                       # public std.* function signatures against api/yerux1.1.txt
 tests/fmt.sh                             # formatter: fixed point, idempotence, formatting never changes the C
 ```
+
+When a public `std.*` function is intentionally added or changed, regenerate the API snapshot with
+`python3 scripts/gen_api.py` and review the diff. Bump the snapshot filename when the stdlib minor version changes.
 
 `tests/fmt.sh --bless` rewrites `tests/fmt/ugly.expected` when a formatter change is intended. Keep the tree
 `cargo build --release`-clean of warnings: `tests/ci.sh` treats a warning as a failure.
