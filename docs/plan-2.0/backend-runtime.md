@@ -201,6 +201,17 @@ Estado:
   `textops` (1,19) y `binary_trees` (1,3, 40 ms de ejecución). Sin `perf` en la máquina, el siguiente paso es un
   muestreo con `gdb` de `sort` para ver si pesan más los registros derramados del bucle interior o el código del
   tiempo de ejecución.
+- **B6, inspección del código caliente:** `sort` calcula `x % 2147483648` en su generador de datos. `x64.yx`
+  optimizaba divisores potencia de dos, pero excluía el límite `2^31`, por lo que emitía `idiv` dentro del bucle.
+  Ahora ese caso usa la misma corrección de signo y máscara que las demás potencias de dos; se limita a `Div`/`Mod`
+  con signo. El fixture `tests/x64_yx/signed_div_pow2.yx` compara casos positivos, negativos y `Int.MIN` con Rust.
+  En una medición local de 5 ejecuciones de `sort`, el tiempo de usuario mediano de x64 pasó de 326,3 a 308,9 ms;
+  C fue 223,5 ms (1,46x a 1,38x). La dispersión fue alta, así que el tamaño de la mejora es orientativo.
+  El IR de `strbuild` muestra ocho millones de llamadas a `__str_push_int` y otras ocho millones a `__str_push`
+  desde `main`; cada `__str_push_int` llama además una vez a `__str_push`. C inlinea estos auxiliares. En `textops`,
+  `split` crea/copía cada fragmento y `join` vuelve a copiarlos,
+  mientras C recorre los separadores en una sola pasada; son trabajo/allocaciones de biblioteca, no spills del
+  emisor. Esas dos causas quedan pendientes para un cambio de inlining/biblioteca medido por separado.
 - **B5, estado del lexer enlazado:** al emitir el AST enlazado con `yerux-self build selfhost/lexer.yx --emit-ast` y pasarlo
   a `lower`, se registran los `impl` de la biblioteca y se procesan sus constantes, firmas con slices o
   callbacks y primitivas de memoria. El preámbulo de concurrencia se carga por identificadores, de modo que la
