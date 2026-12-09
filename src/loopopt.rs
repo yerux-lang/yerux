@@ -268,7 +268,7 @@ pub fn strength(f: &mut IrFunc) -> bool {
         }
         f.blocks[np].insts = pre;
         // apply bumps back to front per block so indices stay valid
-        bumps.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+        bumps.sort_by_key(|b| std::cmp::Reverse((b.0, b.1)));
         for (b, ix, ins) in bumps {
             for (o, i) in ins.into_iter().enumerate() {
                 f.blocks[b].insts.insert(ix + 1 + o, i);
@@ -455,9 +455,9 @@ pub fn hoist_header_loads(f: &mut IrFunc) -> bool {
             continue;
         }
         let mut ndefs = vec![0usize; f.nvregs];
-        for b in 0..nb {
+        for (b, block) in f.blocks.iter().enumerate() {
             if inb(b) {
-                for i in &f.blocks[b].insts {
+                for i in &block.insts {
                     if let Some(d) = def(i) {
                         ndefs[d] += 1;
                     }
@@ -465,22 +465,22 @@ pub fn hoist_header_loads(f: &mut IrFunc) -> bool {
             }
         }
         let cand = |i: &Inst| matches!(i, Inst::LoadH(d, a, _) if ndefs[*a] == 0 && ndefs[*d] == 1);
-        if !(0..nb).any(|b| inb(b) && f.blocks[b].insts.iter().any(|i| cand(i))) {
+        if !(0..nb).any(|b| inb(b) && f.blocks[b].insts.iter().any(&cand)) {
             continue;
         }
         let Some(pre) = make_preheader(f, &l) else { continue };
         let live = crate::opt::liveness(f);
         let mut hoisted = vec![];
-        for b in 0..nb {
+        for (b, block) in f.blocks[..nb].iter_mut().enumerate() {
             if !inb(b) {
                 continue;
             }
-            let insts = std::mem::take(&mut f.blocks[b].insts);
+            let insts = std::mem::take(&mut block.insts);
             for i in insts {
                 if cand(&i) && matches!(&i, Inst::LoadH(d, ..) if !live[pre][*d]) {
                     hoisted.push(i);
                 } else {
-                    f.blocks[b].insts.push(i);
+                    block.insts.push(i);
                 }
             }
         }

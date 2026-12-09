@@ -481,13 +481,14 @@ fn debug_line(d: &DebugInfo, locs: &[(u32, u32, u32)], files: &[String], va: u64
     const LINE_BASE: i64 = -5;
     const LINE_RANGE: i64 = 14;
     const OPCODE_BASE: u8 = 13;
-    let mut hdr = vec![];
-    hdr.push(1); // minimum instruction length
-    hdr.push(1); // maximum operations per instruction
-    hdr.push(1); // default is_stmt
-    hdr.push(LINE_BASE as i8 as u8);
-    hdr.push(LINE_RANGE as u8);
-    hdr.push(OPCODE_BASE);
+    let mut hdr = vec![
+        1, // minimum instruction length
+        1, // maximum operations per instruction
+        1, // default is_stmt
+        LINE_BASE as i8 as u8,
+        LINE_RANGE as u8,
+        OPCODE_BASE,
+    ];
     hdr.extend_from_slice(&[0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1]); // standard opcode lengths
     hdr.push(0); // no include directories
     for f in files {
@@ -651,8 +652,9 @@ pub fn append(elf: &mut Vec<u8>, d: &DebugInfo, ir: &IrProgram, va: u64, text_of
         symtab.extend_from_slice(&((f.end - f.start) as u64).to_le_bytes());
     }
     let (info, ranges, locs) = debug_info(d, ir, va, text_len, &name, &comp_dir);
-    let secs: Vec<(&str, u32, u64, Vec<u8>, u32, u32, u64, u64)> = vec![
-        // name, type, flags, bytes, link, info, align, entsize
+    // name, type, flags, bytes, link, info, align, entsize
+    type Section<'a> = (&'a str, u32, u64, Vec<u8>, u32, u32, u64, u64);
+    let secs: Vec<Section<'_>> = vec![
         (".debug_abbrev", 1, 0, debug_abbrev(), 0, 0, 1, 0),
         (".debug_info", 1, 0, info, 0, 0, 1, 0),
         (".debug_line", 1, 0, debug_line(d, &ir.locs, &ir.files, va), 0, 0, 1, 0),
@@ -669,7 +671,7 @@ pub fn append(elf: &mut Vec<u8>, d: &DebugInfo, ir: &IrProgram, va: u64, text_of
         name_off.push(shstr.len() as u32);
         cstr(&mut shstr, n);
     }
-    while elf.len() % 8 != 0 {
+    while !elf.len().is_multiple_of(8) {
         elf.push(0);
     }
     let mut offs = vec![];
@@ -679,7 +681,7 @@ pub fn append(elf: &mut Vec<u8>, d: &DebugInfo, ir: &IrProgram, va: u64, text_of
     }
     let shstr_off = elf.len() as u64;
     elf.extend_from_slice(&shstr);
-    while elf.len() % 8 != 0 {
+    while !elf.len().is_multiple_of(8) {
         elf.push(0);
     }
     let shoff = elf.len() as u64;

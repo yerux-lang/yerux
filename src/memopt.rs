@@ -126,8 +126,8 @@ fn analyse(f: &IrFunc) -> Option<Info> {
         }
     }
     // a parameter is implicitly defined on entry: an instruction assigning it is a second definition
-    for p in 0..f.nparams.min(nv) {
-        ndefs[p] += 1;
+    for ndef in &mut ndefs[..f.nparams.min(nv)] {
+        *ndef += 1;
     }
     // frame-derived: fixpoint over every kind of definition that can forward a pointer
     let mut derived = vec![false; nv];

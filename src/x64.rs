@@ -658,7 +658,7 @@ impl Asm {
         self.modrm_mem(x, base, disp);
     }
     /// scalar SSE op with a memory operand [base+index*scale+disp]
-    fn sse_sib(&mut self, prefix: u8, op: u8, x: u8, base: u8, index: u8, scale: u8, disp: i32) {
+    fn sse_sib(&mut self, [prefix, op]: [u8; 2], x: u8, base: u8, index: u8, scale: u8, disp: i32) {
         if prefix != 0 {
             self.raw(&[prefix]);
         }
@@ -1971,7 +1971,7 @@ impl<'a> G<'a> {
                     self.a.sse_rm(0xF2, 0x10, x, br, c);
                 } else {
                     let ir = self.reg(*i, RCX);
-                    self.a.sse_sib(0xF2, 0x10, x, br, ir, *k, e);
+                    self.a.sse_sib([0xF2, 0x10], x, br, ir, *k, e);
                 }
             }
             Inst::StoreX(b, i, k, v) if *k != 0 && matches!(self.loc(*v), Loc::Xmm(_)) => {
@@ -1981,7 +1981,7 @@ impl<'a> G<'a> {
                     self.a.sse_rm(0xF2, 0x11, x, br, c);
                 } else {
                     let ir = self.reg(*i, RCX);
-                    self.a.sse_sib(0xF2, 0x11, x, br, ir, *k, e);
+                    self.a.sse_sib([0xF2, 0x11], x, br, ir, *k, e);
                 }
             }
             Inst::LoadX(d, b, i, k) => {
@@ -3637,7 +3637,7 @@ fn build(ir: &IrProgram, debug_alloc: bool, os: Os, g: i64, win: WinLayout) -> B
         a.st(RBX, G_USER as i32, RSP);
     }
     if has_workers {
-        a.gaddr(RSI, G_MAIN_TLS as i64);
+        a.gaddr(RSI, G_MAIN_TLS);
         a.st(RSI, 0, RSI);
         match os {
             Os::Linux => {
@@ -3847,7 +3847,7 @@ fn build(ir: &IrProgram, debug_alloc: bool, os: Os, g: i64, win: WinLayout) -> B
         if os == Os::Linux {
             // YERUX_BACKTRACE in the environment (cell 0 holds the initial stack: argc, argv.., 0, envp.., 0)?
             let (l_env, l_envnext, l_bt) = (a.label(), a.label(), a.label());
-            a.gaddr(RAX, G_USER as i64);
+            a.gaddr(RAX, G_USER);
             a.ld(RAX, RAX, 0);
             a.test_rr(RAX);
             a.jcc(CC_E, done);
@@ -5588,9 +5588,9 @@ fn unwind_tables(recs: &[UnwindRec], text_rva: u64, xdata_rva: u64) -> (Vec<u8>,
                     prolog = pe as u8;
                     let f = frame as u32;
                     if frame > 0 {
-                        if (8..=128).contains(&f) && f % 8 == 0 {
+                        if (8..=128).contains(&f) && f.is_multiple_of(8) {
                             codes.extend_from_slice(&[pe as u8, (((f - 8) / 8) as u8) << 4 | 2]); // ALLOC_SMALL
-                        } else if f % 8 == 0 && f / 8 <= 0xFFFF {
+                        } else if f.is_multiple_of(8) && f / 8 <= 0xFFFF {
                             codes.extend_from_slice(&[pe as u8, 1]); // ALLOC_LARGE, size/8 in the next slot
                             codes.extend_from_slice(&((f / 8) as u16).to_le_bytes());
                         } else {
@@ -5599,7 +5599,7 @@ fn unwind_tables(recs: &[UnwindRec], text_rva: u64, xdata_rva: u64) -> (Vec<u8>,
                         }
                     }
                     codes.extend_from_slice(&[4, 3]); // SET_FPREG (rbp, offset 0) after `mov rbp, rsp`
-                    codes.extend_from_slice(&[1, (5 << 4) | 0]); // PUSH_NONVOL rbp after `push rbp`
+                    codes.extend_from_slice(&[1, 5 << 4]); // PUSH_NONVOL rbp after `push rbp`
                 }
                 let slots = codes.len() / 2;
                 xdata.push(1); // version 1, no flags
