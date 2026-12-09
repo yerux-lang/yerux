@@ -1099,3 +1099,20 @@ channels would need to register a waiter with each queue, recheck queues after
 registration to avoid missed wakeups, and unregister after receipt or timeout.
 The test-runner example in `examples/31_test_runner.yx` shows that generic traits and callback closures are sufficient
 for a small runner, so it exposed no additional blocking friction.
+
+### 327. Fixed: reading a JSON request body took a hand-written `match`; `json.Error` was not `Show`
+
+A mini notes service (`std.http.server` router + `std.json`, GET/POST/DELETE) and a CLI with subcommands (`std.cli`)
+both worked at the first try apart from small things. Fixed: `json.get(v, key)` and `json.as_str(v)` read an object
+member without matching `Value.Obj` and calling `find` by hand (`tests/std_json_get.yx`); `json.Error` now implements
+`Show` ("unexpected end of JSON at byte 3"), so `json.parse(text).unwrap()` and `{e}` work; the `std.http.server`
+example in `docs/NET.md` did not compile (the `Summary` of `serve` must be used: `let _ = server.serve(..)`).
+
+### 328. Open: small frictions of framework-style programs
+
+- A JSON literal in a string needs `{{` and `}}` (`"{{\"text\": \"hi\"}}"`); a raw string or a `json.object(..)` builder
+  would read better.
+- `match` has no string patterns (`"add" => ..` is rejected with a helpful help line): subcommand dispatch is an
+  `if s.eq(..) else if` chain.
+- `server.param(m, "id")` is an `Option<String>`: forgetting `unwrap` shows `Some(7)` in the answer text, not an error.
+- The router is rebuilt inside `handle` for every request; a `Router` kept in the handler struct was not tried.

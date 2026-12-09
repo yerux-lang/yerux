@@ -1,0 +1,18 @@
+// mode: run
+// json.get and json.as_str read an object member without matching the enum by hand.
+import std.json
+fn main() {
+  let v = json.parse("{{\"text\": \"hi\", \"n\": 3, \"text\": \"last\"}}").unwrap()
+  match json.get(v, "text") {
+    Some(t) => { print(json.as_str(t).unwrap_or("?")) }
+    None => { print("none") }
+  }
+  print(json.get(v, "n").is_some())
+  print(json.as_str(json.get(v, "n").unwrap()).is_none())
+  print(json.get(v, "q").is_none())
+  print(json.get(json.Value.Null, "q").is_none())
+  match json.parse("[1,") {
+    Ok(_) => { print("parsed") }
+    Err(e) => { print("{e}") }
+  }
+}

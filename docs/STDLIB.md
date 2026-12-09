@@ -982,6 +982,7 @@ manifest subset via dotted-key accessors.
 |----------|-------|
 | `parse(text: view String) -> Result<Value, Error>` | RFC 8259: any whitespace around the value, `\uXXXX` escapes with surrogate pairs, and validation of UTF-8 in string values and object keys. Invalid UTF-8 is reported at the string's opening quote. A number without fraction or exponent is `Int`, otherwise `Float`. Integer overflow and floating-point results that are not finite return errors. Leading zeros, a bare `-`, `1.`, `1e`, control characters in strings, trailing text and nesting deeper than 200 levels are errors |
 | `Error { offset: Int, message: String }` | `offset` is a byte offset into the text |
+| `get(v, key) -> Option<Value>` `as_str(v) -> Option<String>` | the last member `key` of an object (a copy); the text of a string value |
 | `to_string(v) -> String` | compact, one line |
 | `to_pretty(v) -> String` | two-space indent, one element per line; empty arrays and objects stay `[]` and `{}` |
 | `quote(s) -> String` | a JSON string literal with escapes (`\"`, `\\`, `\n`, `\t`, `\r`, other control characters as `\u00XX`). Bytes that are not UTF-8 become U+FFFD, one per ill-formed sequence |
