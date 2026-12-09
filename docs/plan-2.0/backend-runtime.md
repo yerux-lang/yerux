@@ -302,8 +302,9 @@ Estado:
   de structs y enums no genéricos (`derive_clone.yx`), arrays de tamaño fijo (`fixed_arrays.yx`) y campos escalares
   de un temporal con memoria (`temporary_field.yx`).
   Los programas de `tests/` sobre `std.cli`, `std.json` y `json.codec` dan el mismo IR.
-  Pendiente: interpolar un temporal propio y `assert_eq` de tipos que no se comparan con una instrucción. No se ha ejecutado el
-  IR con hilos a través de `x64.yx`.
+  Pendiente: interpolar un temporal propio y `assert_eq` de tipos que no se comparan con una instrucción. El IR con hilos (los 25 programas con
+  `spawn` de `tests/` y `examples/`) se ejecuta a través de `x64.yx` con la misma salida y código que el backend de
+  Rust: `tests/x64_yx.sh $(grep -lw spawn tests/*.yx tests/programs/*.yx examples/*.yx)`.
   El parser emite la posición de `scope`, `for`, `while`, `if`, `match`, `return` y `parallel`; `lower` ya no la
   deduce de las líneas de la fuente.
   `prelude_spawn` no es un módulo aparte: `yerux-self` lo añade a los programas con `spawn` y Rust rechaza
