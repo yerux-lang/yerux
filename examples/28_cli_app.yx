@@ -1,0 +1,22 @@
+import std.cli
+
+fn main() {
+  var command = cli.command("greet", "Print a greeting")
+  cli.add_flag(command, cli.short_flag("loud", "l", "uppercase greeting"))
+  cli.add_flag(command, cli.option("name", "NAME", "name to greet"))
+  var argv = List<String>.new()
+  argv.push(String.from("greet")) // argv[0] is the program name
+  argv.push(String.from("--name=Yerux"))
+  argv.push(String.from("-l"))
+  let args = cli.parse(command, argv)
+  if !cli.ok(args) {
+    print(cli.errors_text(args))
+    return
+  }
+  let name = cli.value_or(args, "name", "world")
+  if cli.has(args, "loud") {
+    print("HELLO, {name}!")
+  } else {
+    print("Hello, {name}!")
+  }
+}
