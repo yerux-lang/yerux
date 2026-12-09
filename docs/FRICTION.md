@@ -1114,9 +1114,8 @@ example in `docs/NET.md` did not compile (the `Summary` of `serve` must be used:
   now build JSON values without embedding the literal in a string (`tests/json_object_builder.yx`).
 - (Fixed) `match` on a `String` or `Text` takes string literal patterns, alone or with `|`, and needs a `_` or name arm
   (`tests/match_string_patterns.yx`, `tests/e2601_string_match_not_exhaustive.yx`). The checker turns each literal into
-  `subject == "text"`, so the backends see nothing new. The self-host parses and checks it and `yerux-self` builds it
-  through C; its native lowering (`selfhost/lower.yx`) still answers `unsupported: a match on String`, because the Rust
-  IR compares through a temporary `String` and the same IR has not been reproduced there.
+  `subject == "text"`, so the backends see nothing new. The self-host parses, checks and lowers it (C and native;
+  `tests/lower_ir/match_string_patterns.yx` has the same IR as Rust, `tests/x64_yx/match_string_patterns.yx` the same output).
 - (Fixed) `server.param(m, "id")` is an `Option<String>`: `server.param_or(m, "id", "")` returns the captured value or
   a fallback string. `tests/http_server/parse.yx` covers both branches; `examples/real/webkv/app.yx` and
   `examples/real/httpsuite/main.yx` use it instead of unwrapping captures. Showing an `Option` remains legal by design.

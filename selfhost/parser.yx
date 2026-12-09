@@ -1256,6 +1256,7 @@ fn match_arms(p: mut Parser, tag: Text, as_value: Bool) -> String {
   while !at_close(p, "}}") {
     if count >= 10000 { let first = fail(p, "this `match` has more than 10000 arms"); return String.new() }
     count = count + 1
+    let arm_start = p.i
     let pat = pattern(p)
     var guard = missing()
     if eat_kw(p, "if") { guard = parse_expr(p) }
@@ -1270,7 +1271,7 @@ fn match_arms(p: mut Parser, tag: Text, as_value: Bool) -> String {
       let value = parse_expr(p)
       body = "Block([Expr({value})])"
     } else if as_value { body = value_block(p) } else { body = block(p) }
-    append(arms, node3("Arm", pat, guard, body))
+    append(arms, positioned(p, node3("Arm", pat, guard, body), arm_start))
     let comma = eat(p, ",")
   }
   expect(p, "}}")
