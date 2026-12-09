@@ -130,6 +130,7 @@ AUX=(
   "selfhost_diagnostics|bash tests/selfhost_diagnostics.sh"
   "selfhost_parity|bash tests/selfhost_parity.sh"
   "selfhost_sources|bash tests/selfhost_sources.sh"
+  "selfhost_names|bash tests/selfhost_names.sh"
   "conv_panic_wording|bash tests/conv_panic_wording.sh"
   "webkv|bash tests/webkv.sh"
   "http_server|bash tests/http_server.sh"
