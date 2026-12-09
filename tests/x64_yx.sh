@@ -17,7 +17,8 @@ strict=0
 if [[ ${#programs[@]} == 0 ]]; then
   programs=(tests/x64_yx/*.yx tests/selfhost/native/*.yx tests/concurrency_mutex.yx tests/mutex_methods.yx
     tests/conc_channel_worker_panic.yx tests/drop_double_panic.yx tests/panic_result_error.yx
-    tests/ffi_basic.yx tests/ffi_variadic.yx tests/ffi_float32.yx)
+    tests/ffi_basic.yx tests/ffi_variadic.yx tests/ffi_float32.yx
+    examples/real/tablefmt/main.yx examples/real/schedsim/main.yx examples/real/webkv/main.yx)
   strict=1
 fi
 "$Y" build selfhost/x64.yx -o "$tmp/x64" >/dev/null || exit 2
