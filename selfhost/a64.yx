@@ -409,8 +409,80 @@ fn check_range(a: mut Asm, name: view String, p: view ir.Program, loc: Int) {
   panic_if(a, 8, messages[op], p, loc)
 }
 
+fn float_arithmetic(name: view String) -> Int {
+  if name == "FAdd" { return 0x1e612800 }
+  if name == "FSub" { return 0x1e613800 }
+  if name == "FMul" { return 0x1e610800 }
+  if name == "FDiv" { return 0x1e611800 }
+  return 0
+}
+
+fn float_comparison(name: view String) -> Int {
+  // The unordered flags are NZCV=0011, so only FNe is true for NaN.
+  if name == "FLt" { return 4 } // MI
+  if name == "FLe" { return 9 } // LS
+  if name == "FEq" { return 0 } // EQ
+  if name == "FNe" { return 1 } // NE
+  return -1
+}
+
+fn floating(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int) -> Bool {
+  let arithmetic = float_arithmetic(i.name)
+  let cond = float_comparison(i.name)
+  if arithmetic != 0 || cond >= 0 {
+    load(a.code, 1, i.b)
+    a.code.push(0x9e670000) // fmov d0, x0
+    a.code.push(0x9e670021) // fmov d1, x1
+    if arithmetic != 0 {
+      a.code.push(arithmetic)
+      a.code.push(0x9e660000) // fmov x0, d0
+    } else {
+      a.code.push(0x1e612000) // fcmp d0, d1
+      a.code.push(0x9a9f07e0 + invert(cond) * 4096)
+    }
+  } else if i.name == "FNeg" {
+    constant(a.code, 1, -9223372036854775807 - 1)
+    a.code.push(0xca010000) // eor x0, x0, x1
+  } else if i.name == "FSqrt" {
+    a.code.push(0x9e670000)
+    a.code.push(0x1e61c000)
+    a.code.push(0x9e660000)
+  } else if i.name == "I2F" {
+    a.code.push(0x9e620000) // scvtf d0, x0
+    a.code.push(0x9e660000)
+  } else if i.name == "I2S" {
+    a.code.push(0x9e220000) // scvtf s0, x0
+    a.code.push(0x1e260000) // fmov w0, s0
+  } else if i.name == "S2F" {
+    a.code.push(0x1e270000) // fmov s0, w0
+    a.code.push(0x1e22c000) // fcvt d0, s0
+    a.code.push(0x9e660000)
+  } else if i.name == "F2S" {
+    a.code.push(0x9e670000)
+    a.code.push(0x1e624000) // fcvt s0, d0
+    a.code.push(0x1e260000)
+  } else if i.name == "F2I" {
+    let message = "float is NaN or out of range for the integer type"
+    a.code.push(0x9e670000)
+    constant(a.code, 1, 0x43e0000000000000) // binary64 +2^63
+    a.code.push(0x9e670021)
+    a.code.push(0x1e612000)
+    panic_if(a, 2, message, p, loc) // HS: >= +2^63 or unordered
+    constant(a.code, 1, -4332462841530417152) // binary64 -2^63
+    a.code.push(0x9e670021)
+    a.code.push(0x1e612000)
+    panic_if(a, 4, message, p, loc) // MI: < -2^63
+    a.code.push(0x9e780000) // fcvtzs x0, d0
+  } else { return false }
+  return true
+}
+
 fn binary(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int) {
   load(a.code, 0, i.a)
+  if i.kind == ir.Kind.Number && floating(a, i, p, loc) {
+    store(a.code, 0, i.d)
+    return
+  }
   if i.name.starts_with("Chk(") {
     check_range(a, i.name, p, loc)
     store(a.code, 0, i.d)

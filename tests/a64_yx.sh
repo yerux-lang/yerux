@@ -19,7 +19,7 @@ lower_ir() {
   fi
 }
 
-run_arm() { timeout 10 "$QEMU" "$1"; }
+run_arm() { timeout 10 "$QEMU" "$@"; }
 
 cat >"$work/hello.yx" <<'YX'
 fn main() {
@@ -114,12 +114,16 @@ panic_case assertion 'fn main() { assert(false) }' 'assertion failed'
 panic_case bounds 'fn f(i: Int) -> Int { let xs = [1, 2]; return xs.at(i) }
 fn main() { let x = f(-1) }' 'index out of range'
 panic_case user_panic 'fn main() { panic("falló ✓") }' 'falló ✓'
+panic_case float_nan 'fn main() { let n = 0.0 / 0.0; print(n.to_int()) }' 'float is NaN or out of range for the integer type'
+panic_case float_high 'fn main() { let n = 9223372036854775808.0; print(n.to_int()) }' 'float is NaN or out of range for the integer type'
 
 cat >"$work/output.yx" <<'YX'
 fn main() {
   let max: Int = 9223372036854775807
   print(max)
   print(max.wrapping_add(1))
+  let low = -9223372036854775808.0
+  print(low.to_int())
   print(0)
   print(true)
   print(false)
@@ -128,7 +132,7 @@ YX
 lower_ir output >"$work/output.ir"
 "$work/a64" "$work/output.ir" -o "$work/output"
 run_arm "$work/output" >"$work/actual"
-printf '%s\n' 9223372036854775807 -9223372036854775808 0 true false >"$work/expected"
+printf '%s\n' 9223372036854775807 -9223372036854775808 -9223372036854775808 0 true false >"$work/expected"
 cmp "$work/expected" "$work/actual"
 
 parity_case() {
@@ -151,15 +155,21 @@ parity_case box
 parity_case closures
 parity_case closures_owned
 parity_case concat
+parity_case floats
+parity_case float_bits
+parity_case assert_floats
+parity_case float_interpolation
 
 golden_case() {
   local name=$1 status=0 stdin=/dev/null stderr=/dev/null
+  local args=()
   cp "tests/$name.yx" "$work/$name.yx"
   [[ ! -f "tests/$name.stdin" ]] || stdin="tests/$name.stdin"
   [[ ! -f "tests/expected/$name.stderr" ]] || stderr="tests/expected/$name.stderr"
+  [[ ! -f "tests/$name.args" ]] || mapfile -t args <"tests/$name.args"
   lower_ir "$name" >"$work/$name.ir"
   "$work/a64" "$work/$name.ir" -o "$work/$name"
-  run_arm "$work/$name" <"$stdin" >"$work/actual" 2>"$work/stderr" || status=$?
+  run_arm "$work/$name" "${args[@]}" <"$stdin" >"$work/actual" 2>"$work/stderr" || status=$?
   [[ $status == "$(cat "tests/expected/$name.code")" ]]
   cmp "tests/expected/$name.out" "$work/actual"
   cmp "$stderr" "$work/stderr"
@@ -167,6 +177,10 @@ golden_case() {
 (export YX_IO_TEST=hello_env; golden_case io_basic)
 golden_case io_stdin_all
 golden_case io_exit
+golden_case fs_basic
+golden_case fs_links
+(export YX_IO_TEST=hello_env; golden_case env_basic)
+golden_case time_clock
 
 cat >"$work/dynamic.ir" <<'IR'
 program main=f1
@@ -185,11 +199,4 @@ status=0
 [[ $status == 3 && ! -e "$work/dynamic" ]]
 grep -Fxq 'a64: unsupported: dynamic Linux syscall number' "$work/rejected"
 
-printf '%s\n' 'fn f(x: Float, y: Float) -> Float { return x + y }' \
-  'fn main() { let x = f(1.25, 2.75) }' >"$work/float.yx"
-"$Y" ir "$work/float.yx" --full --no-opt >"$work/float.ir"
-status=0
-"$work/a64" "$work/float.ir" -o "$work/float" 2>"$work/rejected" || status=$?
-[[ $status == 3 && ! -e "$work/float" ]]
-grep -q '^a64: unsupported:' "$work/rejected"
-echo 'a64_yx: deterministic ELF, scalar flow, calls, panics, heap and Linux I/O passed'
+echo 'a64_yx: deterministic ELF, scalar flow, calls, panics, heap and Linux services passed'
