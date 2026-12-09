@@ -1,0 +1,11 @@
+import std.fs
+fn make(p: view String) -> Result<Int, String> {
+  fs.create_dir_all(p)?
+  return Ok(1)
+}
+fn main() {
+  match make("target/none") {
+    Ok(n) => { print("{n}") }
+    Err(e) => { print(e) }
+  }
+}

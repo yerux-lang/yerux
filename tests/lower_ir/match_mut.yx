@@ -1,0 +1,14 @@
+struct Db {
+  file: Option<Int>,
+  n: Int,
+}
+fn work(db: mut Db) -> Int {
+  match mut db.file {
+    Some(f) => { return f + db.n }
+    None => { return 0 }
+  }
+}
+fn main() {
+  var d = Db { file: Some(3), n: 4 }
+  print("{work(d)}")
+}

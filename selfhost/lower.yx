@@ -121,6 +121,8 @@ struct Lower {
   // that is lent as `mut` somewhere
   values: List<Int>,
   boxed: List<Bool>,
+  // inside `match mut place`: the names stand for the parts of the place
+  aliasing: Bool,
   site: ir.Location,
   loops: List<Loop>,
   deferred: List<Int>,
@@ -1320,9 +1322,11 @@ fn propagate(l: mut Lower, tree: view List<ast.AstNode>, operand: Int) -> Int {
   let returned = type_terms.arguments(return_ty)
   let is_result = type_terms.base(source_ty) == "Result"
   var converter = -1
+  var shown = false
   if is_result && source.at(1) != returned.at(1) {
     let name = "{type_terms.snake(returned.at(1))}_from_{type_terms.snake(source.at(1))}"
     converter = named_target(l, name)
+    if converter < 0 && show_conversion(l, source_ty, return_ty) { shown = true; converter = named_target(l, show_error_instance(l, source.at(1)).name) }
     if converter < 0 { unsupported("conversion from {source.at(1)} to {returned.at(1)} in `?`") }
   }
   let mark = l.owned.len()
@@ -1353,7 +1357,7 @@ fn propagate(l: mut Lower, tree: view List<ast.AstNode>, operand: Int) -> Int {
   if is_result {
     clear_flag(l, error_flag)
     let ty = returned.at(1)
-    if converter >= 0 { error = convert_error(l, converter, error, source.at(1), ty) }
+    if converter >= 0 { error = convert_error(l, converter, error, source.at(1), ty, shown) }
     if is_scalar(ty) { store(l, fail_value, 8, error) } else {
       let field = offset_by(l, fail_value, 8)
       copy_words(l, field, error, words(l, ty))
@@ -1380,7 +1384,7 @@ fn propagate(l: mut Lower, tree: view List<ast.AstNode>, operand: Int) -> Int {
   return payload
 }
 
-fn convert_error(l: mut Lower, target: Int, value: Int, source: view String, result: view String) -> Int {
+fn convert_error(l: mut Lower, target: Int, value: Int, source: view String, result: view String, located: Bool) -> Int {
   var argument = value
   if !is_scalar(source) { argument = copy_temporary(l, argument, source) }
   var i = instruction(ir.Kind.Call, -1, -1, -1, target)
@@ -1393,6 +1397,7 @@ fn convert_error(l: mut Lower, target: Int, value: Int, source: view String, res
     i.args.push(returned)
   }
   i.args.push(argument)
+  if located { mark_position(l) }
   emit(l, move i)
   return returned
 }
@@ -1734,7 +1739,8 @@ fn resolved_method(l: view Lower, owner: view String, name: view String, trait_n
 }
 
 fn numeric_library_method(owner: view String, name: view String) -> String {
-  if (owner == "Int" || owner.starts_with("Int<")) && (name == "min" || name == "max") {
+  if (owner == "Int" || owner.starts_with("Int<")) && (name == "min" || name == "max" || name == "checked_add" || name == "checked_sub" ||
+    name == "checked_mul" || name == "saturating_add" || name == "saturating_sub" || name == "saturating_mul") {
     return "m__{name}_i64"
   }
   if owner == "Float" && (name == "is_nan" || name == "is_inf" || name == "is_finite" || name == "floor" ||
@@ -1788,6 +1794,27 @@ fn sequence_instance(l: view Lower, owner: view String, wanted: view String) -> 
   let template = l.templates.at(index)
   var sub = type_terms.with_names(template.generics)
   sub.values.set(0, String.from(element(owner)))
+  let name = instantiation_label(l, base, sub)
+  return Instance { node: template.node, name: move name, owner: String.new(), sub: move sub }
+}
+
+// `?` turns any error that can be shown into a `String` error through the library's `std__show_err`
+fn show_conversion(l: view Lower, source_ty: view String, result: view String) -> Bool {
+  if type_terms.base(source_ty) != "Result" || type_terms.base(result) != "Result" { return false }
+  let source = type_terms.arguments(source_ty)
+  let returned = type_terms.arguments(result)
+  if source.at(1) == returned.at(1) || returned.at(1) != "String" { return false }
+  let name = "{type_terms.snake(returned.at(1))}_from_{type_terms.snake(source.at(1))}"
+  return named_target(l, name) < 0
+}
+
+fn show_error_instance(l: view Lower, error: view String) -> Instance {
+  let base = "std__show_err"
+  let index = template_index(l, base)
+  if index < 0 { unsupported("the library function {base}") }
+  let template = l.templates.at(index)
+  var sub = type_terms.with_names(template.generics)
+  sub.values.set(0, String.from(error))
   let name = instantiation_label(l, base, sub)
   return Instance { node: template.node, name: move name, owner: String.new(), sub: move sub }
 }
@@ -2708,7 +2735,7 @@ fn bytes_of(l: mut Lower, tree: view List<ast.AstNode>, node: Int, before: Int) 
 
 fn conversion_position(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int) {
   // the receiver's own position, or the first one inside it
-  var at = position_node(tree, receiver)
+  var at = position_node(tree, placed(tree, receiver))
   if at < 0 { at = first_position(tree, receiver) }
   l.site = read_position(l, tree, at)
 }
@@ -3576,19 +3603,31 @@ fn choose(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int) {
   copy_words(l, result, v, count)
 }
 
+fn mut_scrutinee(tree: view List<ast.AstNode>, node: Int) -> Bool {
+  let first = ast.child(tree, node, 0)
+  return tree.at(first).tag == "Un" && ast.name_at(tree, first, 0) == "mut"
+}
+
+// `match mut place { .. }` binds the parts of the place itself
+fn matched(tree: view List<ast.AstNode>, node: Int) -> Int {
+  let first = ast.child(tree, node, 0)
+  if tree.at(first).tag == "Un" && ast.name_at(tree, first, 0) == "mut" { return ast.child(tree, first, 1) }
+  return first
+}
+
 // `match`: when `result` is a register, the last expression of the arm taken goes into it
 fn arms(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int) {
   let list = ast.child(tree, node, 1)
-  let scrutinee = ast.child(tree, node, 0)
+  let scrutinee = matched(tree, node)
   let ty = expression_type(l, scrutinee)
-  if plain_arms(tree, list) && !owns(l, ty) { switch_arms(l, tree, node, result) } else {
+  if plain_arms(tree, list) && !owns(l, ty) && !mut_scrutinee(tree, node) { switch_arms(l, tree, node, result) } else {
     tested_arms(l, tree, node, result)
   }
 }
 
 // on an enum, plain arms: test them in order against the number of the variant
 fn switch_arms(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int) {
-  let scrutinee = ast.child(tree, node, 0)
+  let scrutinee = matched(tree, node)
   let ty = expression_type(l, scrutinee)
   let e = sum(l, ty)
   if e < 0 || owns(l, ty) { unsupported("a `match` on {ty}") }
@@ -3813,7 +3852,7 @@ fn bind_parts(l: mut Lower, tree: view List<ast.AstNode>, pattern: Int, s: view 
   let kind = tag(tree, pattern)
   if kind == "Bind" {
     let id = binding(l, tree, pattern)
-    if borrowed && owns(l, s.ty) {
+    if borrowed && (owns(l, s.ty) || (l.aliasing && l.boxed.at(id))) {
       var offset = 0
       for k in 0..s.offsets.len() { offset = offset + s.offsets.at(k) }
       let address = offset_by(l, s.root, offset)
@@ -3916,7 +3955,7 @@ fn names_of(l: mut Lower, tree: view List<ast.AstNode>, pattern: Int, s: view Su
 }
 
 fn tested_arms(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int) {
-  let scrutinee = ast.child(tree, node, 0)
+  let scrutinee = matched(tree, node)
   let ty = expression_type(l, scrutinee)
   if !is_scalar(ty) && sum(l, ty) < 0 { unsupported("a `match` on {ty}") }
   let list = ast.child(tree, node, 1)
@@ -3933,7 +3972,8 @@ fn tested_arms(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: In
   var how = -2
   var v = -1
   let stored = tree.at(scrutinee).tag == "Var" || tree.at(scrutinee).tag == "Field" || is_element(l, tree, scrutinee) || box_place(l, tree, scrutinee)
-  if owns(l, ty) && stored && !is_variant(l, tree, scrutinee) {
+  let alias = mut_scrutinee(tree, node)
+  if (owns(l, ty) || alias) && stored && !is_variant(l, tree, scrutinee) {
     let where_it_is = place(l, tree, scrutinee)
     v = offset_by(l, where_it_is.base, where_it_is.offset)
     how = -1
@@ -3952,8 +3992,11 @@ fn tested_arms(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: In
     }
   }
   let s = Subject { root: v, offsets: List<Int>.new(), one_word: List<Bool>.new(), ty: move ty }
+  let outer = l.aliasing
+  l.aliasing = alias
   if !guarded {
     chain(l, tree, patterns, 0, s, result, how)
+    l.aliasing = outer
     leave(l, mark)
     return
   }
@@ -3993,6 +4036,7 @@ fn tested_arms(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: In
     jump(l, end)
     l.current = end
   }
+  l.aliasing = outer
 }
 
 fn run_arm(l: mut Lower, tree: view List<ast.AstNode>, arm: Int, done: Int, result: Int) {
@@ -4289,9 +4333,13 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     }
     if owns(l, ty) { unsupported("a value that owns memory and is thrown away") }
     let v = expression(l, tree, inner)
-    // `list.pop()` alone is `let _ = list.pop()`
+    // `list.pop()` alone is `let _ = list.pop()`, as are `remove`, `swap_remove`, `pop_front` and `pop_back`
     // (the prelude is not rewritten that way)
-    let popped = tree.at(inner).tag == "Method" && ast.name_at(tree, inner, 1) == "pop"
+    var popped = false
+    if tree.at(inner).tag == "Method" {
+      let taker = ast.name_at(tree, inner, 1)
+      popped = taker == "pop" || taker == "remove" || taker == "swap_remove" || taker == "pop_front" || taker == "pop_back"
+    }
     if popped && is_scalar(ty) && !l.in_library {
       let unused = register(l)
       copy(l, unused, v)
@@ -4876,6 +4924,21 @@ fn mark_lent(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
         let id = l.bound.identities.at(argument)
         if id >= 0 { l.boxed.set(id, true) }
       }
+    }
+  }
+  // the scalar names of a `match mut place` are the place's own parts
+  for at in node..tree.at(node).end {
+    if (tree.at(at).tag != "Match" && tree.at(at).tag != "MatchExpr") || !mut_scrutinee(tree, at) { continue }
+    let list = ast.child(tree, at, 1)
+    var arm = list + 1
+    while arm < tree.at(list).end {
+      let pattern = ast.child(tree, arm, 0)
+      for inner in pattern..tree.at(pattern).end {
+        if tree.at(inner).tag != "Bind" { continue }
+        let id = binding(l, tree, inner)
+        if is_scalar(type_terms.substitute(l.checked.bindings.at(id), l.current_sub)) { l.boxed.set(id, true) }
+      }
+      arm = tree.at(arm).end
     }
   }
   let parameters = ast.child(tree, node, 2)
@@ -6564,6 +6627,16 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
   if is_function_item(l, tree, node) { lift_item(l, tree, node) }
   if (tree.at(node).tag == "Method" && !early) || tree.at(node).tag == "GenericMember" {
     discover_method(l, tree, node, pending, seen)
+  } else if tree.at(node).tag == "Un" && ast.name_at(tree, node, 0) == "?" {
+    let source_ty = expression_type(l, ast.child(tree, node, 1))
+    if show_conversion(l, source_ty, l.signatures.at(l.host).result) {
+      let parts = type_terms.arguments(source_ty)
+      let instance = show_error_instance(l, parts.at(1))
+      if !seen.contains(instance.name) {
+        seen.push(String.from(instance.name))
+        pending.push(move instance)
+      }
+    }
   } else if tree.at(node).tag == "Bin" {
     let wanted = comparison_trait(ast.name_at(tree, node, 0))
     if wanted != "" {
@@ -7054,6 +7127,7 @@ fn main() {
     registers: 0,
     values: List<Int>.new(),
     boxed: List<Bool>.new(),
+    aliasing: false,
     site: ir.Location { file: 0, line: 0, column: 0 },
     loops: List<Loop>.new(),
     deferred: List<Int>.new(),
