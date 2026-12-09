@@ -1934,8 +1934,24 @@ fn nominal_constructor(types: mut Types, tree: view List<ast.AstNode>, owner: vi
   let shape = shape_index(types, owner)
   let variant = variant_index(types.shapes.at(shape), name)
   if variant < 0 {
-    let written = type_terms.pretty(owner)
-    issue(types, "enum {written} has no variant '{name}'")
+    // a generic enum named without type arguments is asked for them first
+    let generics = copy_names(types.shapes.at(shape).generics)
+    var given = type_terms.arguments(owner)
+    let kind = type_terms.base(owner)
+    if given.len() == 0 && kind == type_terms.base(hint) { given = type_terms.arguments(hint) }
+    if generics.len() > 0 && given.len() == 0 {
+      let names = generics.join(", ")
+      issue(types, "cannot infer the type argument(s) {names} of {kind}.{name}")
+      note(types, "nothing here says what type it should hold")
+      var examples = List<String>.new()
+      for i in 0..generics.len() { examples.push(String.from("Int")) }
+      let written = "{kind}<{examples.join(", ")}>"
+      note(types, "help: write them out, e.g. `{written}.{name}` (all {generics.len()} type argument(s), or give the variable a type: `let r: {written} = ..`)")
+      return unknown()
+    }
+    var shown = type_terms.pretty(owner)
+    if given.len() > 0 { shown = type_terms.pretty(type_terms.apply(kind, given)) }
+    issue(types, "enum {shown} has no variant '{name}'")
     return unknown()
   }
   var sub = type_terms.with_names(types.shapes.at(shape).generics)
@@ -2338,7 +2354,7 @@ fn unknown_builtin_method(types: mut Types, owner: view String, name: view Strin
   if owner != "String" { return false }
   if listed("len push_str push_int push_char push_byte push_slice push_raw reserve byte char_at char_size clear raw_addr chars to_string as_ptr from_raw", name) ||
       listed(names.string_library(), name) { return false }
-  issue(types, "String has no method '{name}'")
+  if name == "at" { issue(types, "type String has no method 'at'") } else { issue(types, "String has no method '{name}'") }
   if listed(names.text_functions(), name) {
     note(types, "help: `{name}` is a function of std.text: add `import std.text` and write `text.{name}(s, ..)`")
   } else {

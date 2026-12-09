@@ -990,3 +990,12 @@ parameter, passed `yerux-self check`; `x.hash()` on a `Float` stopped in code ge
 with `codegen: ...`; now they report what `yerux check` does. A value of the wrong type in `i = i + 1.5` is drawn where it
 is written and named by its first variable. Seed 750000 (`tests/e2545_*` to `tests/e2548_*`).
 
+
+### 319. Fixed: the three open first messages of the parser (H7, batch 5)
+
+`Option.label` / `Result.foo(1)` without type arguments now ask for them (`cannot infer the type argument(s) T of
+Option.label`) and `String.at` reads `type String has no method 'at'`, as `yerux check` does. `expected '{'` vs
+`missing '{'` was not a parser difference: the driver appends the prelude when the source names `Map`/`List`, which
+moves the point where the braces run out. Seed 760000 (250 cases, 235 matched) leaves 14 first-message differences open:
+`Box<..>` field/method access, `Int.new`/`Int.from` read as an array type, `Result` without `.Variant`, a missing `)`,
+a `const` computed from a non-literal, and the `Int<0..99>` range shown in `Option<..>`. Tests `tests/e2549_*` to `tests/e2551_*`.
