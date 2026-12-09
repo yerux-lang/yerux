@@ -1,0 +1,26 @@
+// mode: run
+import std.log
+
+fn main() {
+  let app = match log.configured("info", "stdout") {
+    Ok(value) => { move value }
+    Err(problem) => { panic(problem) }
+  }
+  app.debug("filtered")
+  app.info("started")
+  app.warn("slow")
+  let quiet = match log.configured("error", "stderr") {
+    Ok(value) => { move value }
+    Err(problem) => { panic(problem) }
+  }
+  quiet.warn("filtered")
+  quiet.error("failed")
+  match log.configured("trace", "stderr") {
+    Err(problem) => { print(problem) }
+    Ok(_) => { assert(false) }
+  }
+  match log.configured("info", "file") {
+    Err(problem) => { print(problem) }
+    Ok(_) => { assert(false) }
+  }
+}

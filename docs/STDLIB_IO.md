@@ -221,7 +221,15 @@ status. Tests: `tests/io_exit_drop.yx`, `tests/io_exit_skips_drop.yx`, `tests/io
 
 ## `std.log`
 
-`log.debug/info/warn/error(message)` write `[LEVEL] message` lines to stderr. Logging is best effort and does not return write errors. See `tests/std_log.yx`.
+`log.debug/info/warn/error(message)` write `[LEVEL] message` lines to stderr. For configured output, `log.configured(minimum, sink)` returns a `Logger` or an error. `minimum` is `debug`, `info`, `warn` or `error`; `sink` is `stderr` or `stdout`. The logger methods `debug`, `info`, `warn` and `error` drop events below the minimum level. Writes are best effort. See `tests/std_log.yx` and `tests/std_log_configured.yx`.
+
+## `std.config`
+
+`config.load(path)` reads and validates a TOML document once. `Config.string_or(key, env_name, default)` and
+`Config.int_or(key, env_name, default)` resolve a present environment variable first, then the TOML value, then the
+default. Wrong TOML types, malformed integer overrides, unreadable files and invalid TOML return `Err(String)`.
+Environment names are explicit so applications control their naming convention. See `tests/std_config.yx` and
+`examples/33_web_middleware.yx`.
 
 `fs.is_symlink(path)` checks the link itself with `lstat` semantics and returns false when metadata cannot be read. Directory entry metadata remains available through `read_dir_entries`. See `tests/std_fs_metadata.yx`.
 

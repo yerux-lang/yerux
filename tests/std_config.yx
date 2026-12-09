@@ -1,0 +1,26 @@
+// mode: run
+import std.config
+import std.env
+
+fn main() {
+  var loaded = config.load("tests/std_config.toml")
+  let settings = match move loaded { Ok(value) => { move value } Err(problem) => { panic(problem) } }
+  let port = settings.int_or("server.port", "YX_CONFIG_PORT", 8081)
+  match port { Ok(value) => { assert(value == 8081) } Err(_) => { assert(false) } }
+  let label = settings.string_or("app.name", "YX_CONFIG_NAME", "fallback")
+  match label { Ok(value) => { assert(value.eq("demo")) } Err(_) => { assert(false) } }
+  let fallback = settings.string_or("app.missing", "YX_CONFIG_MISSING", "fallback")
+  match fallback { Ok(value) => { assert(value.eq("fallback")) } Err(_) => { assert(false) } }
+  let _ = env.set("YX_CONFIG_PORT", "9090")
+  let override = settings.int_or("server.port", "YX_CONFIG_PORT", 8081)
+  match override { Ok(value) => { assert(value == 9090) } Err(_) => { assert(false) } }
+  let _ = env.set("YX_CONFIG_NAME", "environment")
+  let override_name = settings.string_or("app.name", "YX_CONFIG_NAME", "fallback")
+  match override_name { Ok(value) => { assert(value.eq("environment")) } Err(_) => { assert(false) } }
+  let _ = env.set("YX_CONFIG_PORT", "bad")
+  let invalid = settings.int_or("server.port", "YX_CONFIG_PORT", 8081)
+  match invalid { Err(problem) => { assert(problem.eq("environment variable YX_CONFIG_PORT must be an integer")) } _ => { assert(false) } }
+  print("TOML defaults, env overrides and typed errors ok")
+  let _ = env.remove("YX_CONFIG_PORT")
+  let _ = env.remove("YX_CONFIG_NAME")
+}
