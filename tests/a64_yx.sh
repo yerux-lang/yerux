@@ -111,6 +111,8 @@ fn main() { let x: Int = 9223372036854775807; let y = f(x.wrapping_add(1), -1) }
 panic_case modulo 'fn f(x: UInt64, y: UInt64) -> UInt64 { return x % y }
 fn main() { let x = f(1u64, 0u64) }' 'modulo by zero'
 panic_case assertion 'fn main() { assert(false) }' 'assertion failed'
+panic_case bounds 'fn f(i: Int) -> Int { let xs = [1, 2]; return xs.at(i) }
+fn main() { let x = f(-1) }' 'index out of range'
 
 cat >"$work/output.yx" <<'YX'
 fn main() {
@@ -128,13 +130,19 @@ run_arm "$work/output" >"$work/actual"
 printf '%s\n' 9223372036854775807 -9223372036854775808 0 true false >"$work/expected"
 cmp "$work/expected" "$work/actual"
 
-cp tests/lower_ir/branches.yx "$work/branches.yx"
-lower_ir branches >"$work/branches.ir"
-"$work/a64" "$work/branches.ir" -o "$work/branches"
-"$Y" build "$work/branches.yx" --native --target aarch64 --no-opt -o "$work/rust-branches" >/dev/null
-run_arm "$work/rust-branches" >"$work/expected"
-run_arm "$work/branches" >"$work/actual"
-cmp "$work/expected" "$work/actual"
+parity_case() {
+  local name=$1
+  cp "tests/lower_ir/$name.yx" "$work/$name.yx"
+  lower_ir "$name" >"$work/$name.ir"
+  "$work/a64" "$work/$name.ir" -o "$work/$name"
+  "$Y" build "$work/$name.yx" --native --target aarch64 --no-opt -o "$work/reference" >/dev/null
+  run_arm "$work/reference" >"$work/expected"
+  run_arm "$work/$name" >"$work/actual"
+  cmp "$work/expected" "$work/actual"
+}
+parity_case branches
+parity_case structs
+parity_case for_array
 
 printf '%s\n' 'fn f(x: Float, y: Float) -> Float { return x + y }' \
   'fn main() { let x = f(1.25, 2.75) }' >"$work/float.yx"

@@ -331,6 +331,59 @@ fn binary(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int) {
   store(a.code, 0, i.d)
 }
 
+fn add_offset(code: mut List<Int>, result: Int, base: Int, offset: Int) {
+  if offset >= 0 && offset < 4096 {
+    code.push(0x91000000 + offset * 1024 + base * 32 + result)
+  } else {
+    constant(code, 9, offset)
+    code.push(0x8b296000 + base * 32 + result) // add xResult, xBase/sp, x9, uxtx
+  }
+}
+
+fn memory(a: mut Asm, i: view ir.Inst) {
+  let indexed = i.kind == ir.Kind.LoadIndexed || i.kind == ir.Kind.StoreIndexed || i.kind == ir.Kind.LeaIndexed
+  let bytes = i.kind == ir.Kind.Load8 || i.kind == ir.Kind.Store8 || (indexed && i.n == 0)
+  load(a.code, 1, i.a)
+  if indexed {
+    load(a.code, 2, i.b)
+    if i.n > 1 {
+      constant(a.code, 9, i.n)
+      a.code.push(0x9b097c42) // mul x2, x2, x9
+    }
+    a.code.push(0x8b020021) // add x1, x1, x2
+  } else if i.n != 0 {
+    add_offset(a.code, 1, 1, i.n)
+  }
+  match i.kind {
+    Store | Store8 | StoreIndexed => {
+      let value = if indexed { i.c } else { i.b }
+      load(a.code, 0, value)
+      if bytes { a.code.push(0x39000020) } // strb w0, [x1]
+      else { a.code.push(0xf9000020) } // str x0, [x1]
+    }
+    Lea | LeaIndexed => { store(a.code, 1, i.d) }
+    _ => {
+      if bytes { a.code.push(0x39400020) } // ldrb w0, [x1]
+      else { a.code.push(0xf9400020) } // ldr x0, [x1]
+      store(a.code, 0, i.d)
+    }
+  }
+}
+
+fn copy_words(a: mut Asm, i: view ir.Inst) {
+  if i.n < 0 { die("invalid word count in IR", 2) }
+  if i.n == 0 { return }
+  load(a.code, 1, i.a)
+  load(a.code, 2, i.b)
+  constant(a.code, 3, i.n)
+  let loop = label(a)
+  bind(a, loop)
+  a.code.push(0xf8408440) // ldr x0, [x2], #8
+  a.code.push(0xf8008420) // str x0, [x1], #8
+  a.code.push(0xf1000463) // subs x3, x3, #1
+  jump_if(a, 1, loop)
+}
+
 fn stack_size(slots: Int) -> Int { return (slots * 8 + 15) / 16 * 16 }
 
 fn direct_call(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
@@ -358,7 +411,7 @@ fn direct_call(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
   if i.d >= 0 { store(a.code, 0, i.d) }
 }
 
-fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int) {
+fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots: view List<Int>) {
   match i.kind {
     Loc => {}
     Const => {
@@ -400,6 +453,26 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int) {
       store(a.code, 0, i.d)
     }
     Call => { direct_call(a, i, p) }
+    Slot => {
+      if i.n < 0 || i.n >= slots.len() { die("invalid stack slot in IR", 2) }
+      add_offset(a.code, 0, 31, slots.at(i.n))
+      store(a.code, 0, i.d)
+    }
+    Load | LoadHeader | Load8 | Store | Store8 | Lea | LoadIndexed | StoreIndexed | LeaIndexed => {
+      memory(a, i)
+    }
+    CopyWords => { copy_words(a, i) }
+    Check => {
+      load(a.code, 0, i.a)
+      load(a.code, 1, i.b)
+      a.code.push(0xeb01001f) // cmp x0, x1
+      panic_if(a, 2, "index out of range", p, loc) // unsigned: negative indices fail too
+    }
+    CheckNonEmpty => {
+      load(a.code, 0, i.a)
+      a.code.push(0xf100001f) // cmp x0, #0
+      panic_if(a, 0, "pop from an empty list", p, loc)
+    }
     PrintInt => {
       load(a.code, 0, i.a)
       call(a, a.print_int)
@@ -461,7 +534,14 @@ fn function(a: mut Asm, p: view ir.Program, index: Int) {
   var blocks = List<Int>.new()
   for block in func.blocks { blocks.push(label(a)) }
   bind(a, a.functions.at(index))
-  let stack = stack_size(func.registers)
+  var slots = List<Int>.new()
+  var words = func.registers
+  for size in func.slots {
+    if size < 0 || size > 2097150 - words { unsupported("stack frame above 16 MiB") }
+    slots.push(words * 8)
+    words = words + size
+  }
+  let stack = stack_size(words)
   a.code.push(0xa9bf7bfd) // stp x29, x30, [sp, #-16]!
   if func.params > 8 { a.code.push(0x910043f1) } // add x17, sp, #16 (incoming arguments)
   adjust_stack(a.code, stack, 0xd10003ff) // sub sp, sp, #imm
@@ -477,7 +557,7 @@ fn function(a: mut Asm, p: view ir.Program, index: Int) {
     var loc = 0
     for inst in func.blocks.at(block).insts {
       if inst.kind == ir.Kind.Loc { loc = inst.n }
-      else { instruction(a, inst, p, loc) }
+      else { instruction(a, inst, p, loc, slots) }
     }
     terminator(a, func.blocks.at(block).term, blocks, stack)
   }

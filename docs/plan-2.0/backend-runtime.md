@@ -329,7 +329,9 @@ Estado:
   `assert` conservan la ubicación de la instrucción y el código 101. Pasa con IR de Rust
   y con IR de `lower` si se indica una instalación en `SELFHOST_BIN_DIR`.
   El runtime imprime texto, bytes, booleanos y enteros, incluido `Int.min`, con `write`
-  de Linux. El fixture `tests/lower_ir/branches.yx` coincide con el binario AArch64 de Rust.
+  de Linux. Los fixtures `branches`, `structs` y `for_array` de `tests/lower_ir` coinciden
+  con el backend AArch64 de Rust. Los structs y arrays fijos usan slots en pila, copias de
+  palabras, direcciones indexadas y comprobaciones de límites.
   Quedan aritmética flotante, llamadas indirectas, heap, syscalls de stdlib y medición del corpus.
 
 Dependencias con las otras áreas: B1 necesita H2 (rendimiento y memoria) y la entrega de tipos del front de
