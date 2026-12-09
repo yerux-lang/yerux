@@ -991,14 +991,19 @@ with `codegen: ...`; now they report what `yerux check` does. A value of the wro
 is written and named by its first variable. Seed 750000 (`tests/e2545_*` to `tests/e2548_*`).
 
 
-### 319. Open: the self-hosted code generator cannot type a field of a generic impl's type parameter
+### 319. Open: generic impl field access loses the type returned by a generic method
 
-A generic `impl` body is checked per instantiation, so it may read a field of the concrete type argument. The Rust
-checker and both Rust backends accept this and print `true`; `yerux-self` stops with `codegen: method eq on ?`
-(`codegen: method len on ?` for `.name.len()`). The self-hosted type table leaves that field's type as `?`, so any
-method on it is rejected. Found while writing the `gradebook` example; the example routes the field through a trait
-method instead, and this reduced form stays as a test. Test: `tests/selfhost_generic_impl_field.yx` (C and native
-pass; recorded as `rejects` in `tests/selfhost_parity.known`).
+The Rust checker and both Rust backends accept the reduced case below; `yerux-self` fails with
+`codegen: method eq on ?`. The cause is in the self-hosted type checker, before code generation: `self.items` has type
+`List<T>`, and member inference correctly substitutes `List<T>.at`'s result to `T`. Then `infer_field` receives `T`
+as the receiver of `.name`. Since `shape_index` only resolves declared concrete shapes, it cannot find a shape for
+the symbolic type parameter `T`; it returns `?` without retaining the pending field access. The subsequent `.eq(n)`
+therefore has an unknown receiver and codegen rejects it. This checker does not re-check the generic method body for
+each concrete `Bench<Rec>` call, so codegen cannot reliably recover the field type from an instantiation after the
+type information has already been discarded. A complete fix needs deferred field resolution (or equivalent generic
+body checking against concrete substitutions), not just a codegen fallback. The related `.name.len()` form fails the
+same way. Repro: `tests/selfhost_generic_impl_field.yx` (Rust backends pass; the self-hosted compiler rejects it and
+it remains `rejects` in `tests/selfhost_parity.known`).
 
 ```yerux
 struct Rec { name: String }
