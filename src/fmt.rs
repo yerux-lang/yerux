@@ -554,13 +554,13 @@ fn format_tokens(toks: &[T]) -> Result<String, String> {
                 }
             } else if t.k == K::Word && t.s == "else" || is_sym(t, "{") {
                 // join
-            } else if is_sym(t, ".") {
-                b = B::Cont;
-            } else if pt.is_some_and(|p| {
-                p.k == K::Sym
-                    && BINOPS.contains(&p.s.as_str())
-                    && !(p.s == ">" && prev.is_some_and(|j| gen[j]))
-            }) {
+            } else if is_sym(t, ".")
+                || pt.is_some_and(|p| {
+                    p.k == K::Sym
+                        && BINOPS.contains(&p.s.as_str())
+                        && !(p.s == ">" && prev.is_some_and(|j| gen[j]))
+                })
+            {
                 b = B::Cont;
             } else if pt.is_some_and(|p| p.k == K::Sym && matches!(p.s.as_str(), "->" | "=>" | "."))
             {
