@@ -266,33 +266,32 @@ Estado:
   temporal `unknown()`. Al tratar el entero con signo como literal, el IR enlazado coincide byte a byte:
   649/649 funciones en `types.yx` y 798/798 en `codegen.yx`. `signed_call_temporaries.yx` comprueba
   el orden de evaluación con un literal y con una variable negada.
-- **B5, inventario de los 24 módulos:** desde `937a155`, el IR idéntico subió de 15 a 16 módulos.
+- **B5, inventario de los 24 archivos de `selfhost/`:** sobre `4d16bac` con los ajustes de préstamos y
+  ubicaciones de las llamadas a `Option` y `Result`, los 23 módulos compilables dan IR idéntico.
   Se usó `yerux-self build FUENTE --emit-ast`, se ejecutó `lower AST FUENTE BIBLIOTECA.ast` con la
   biblioteca de `tests/lower_ir.sh` y se comparó con `yerux ir FUENTE --full --no-opt` usando la misma
   normalización. Para cada módulo sin `main`, la fuente fue un programa con `import MÓDULO` y un
   `fn main() {}`.
 
-  | Módulos | Resultado o primer bloqueo |
+  | Módulos | IR idéntico a Rust |
   | --- | --- |
   | `ast`, `comptime`, `fmt`, `ir`, `lexer`, `locals`, `names`, `native`, `ownership`, `parser`, `resolve`, `semver`, `type_terms` | IR idéntico |
-  | `types`, `codegen` | IR idéntico (649 y 798 funciones) |
-  | `package_manifest` | IR idéntico (236 funciones) |
-  | `package_git`, `package_resolve` | `match move` |
-  | `package_tool` | `Option.None` |
-  | `lower` | IR idéntico (989 funciones); `float_bits.yx` |
-  | `prelude_spawn` | No es un módulo: se añade a los programas con `spawn`, que ya bajan (`threads.yx`) |
-  | `x64`, `x64alloc` | `Array<Int, 11>.at()` |
-  | `yerux-self` | IR idéntico (438 funciones); `if` y `match` con valor agregado (`value_aggregate.yx`) |
+  | `types`, `codegen` | 665 y 815 funciones |
+  | `package_manifest`, `package_git`, `package_resolve`, `package_tool` | 236, 470, 497 y 530 funciones |
+  | `lower` | 1046 funciones |
+  | `x64`, `x64alloc` | 456 y 344 funciones |
+  | `yerux-self` | 438 funciones |
 
   Los cuatro módulos de paquetes superaron `Derive` con implementaciones explícitas de `Clone` y
   `Option<Int>.is_some()` al cargar los métodos de `src/prelude_opt.yx`. `option_predicates.yx`
   cubre receptores guardados y temporales con valores copiables y valores que poseen memoria.
   `uint64_literals.yx` comprueba el literal contextual `14695981039346656037` que usaba `package_git`,
-  el máximo de `UInt64` y el límite de `Int`. Los tres módulos pendientes superan ese literal.
-  `array_len.yx` comprueba longitudes fijas y la evaluación del receptor temporal. `x64` y `x64alloc`
-  superan `Array.len()` y se detienen al indexar un array.
-  El inventario compara el IR de cada entrada enlazada. Queda pendiente compilar el controlador y las
-  etapas con el backend nativo y comparar dos generaciones del ELF.
+  el máximo de `UInt64` y el límite de `Int`. `array_len.yx` comprueba longitudes fijas y la evaluación
+  del receptor temporal. `result_map_err_position.yx` y `result_map_err_try.yx` comprueban las posiciones,
+  el orden de evaluación y la liberación de los argumentos prestados de `map_err`.
+  Queda pendiente reconstruir los ejecutables del compilador mediante
+  `yerux-self build FUENTE --emit-ast`, `lower AST FUENTE BIBLIOTECA.ast` y `x64 IR -o ELF`, y usar
+  esos ejecutables para repetir la cadena y comparar ambas generaciones byte a byte sin Rust ni `cc`.
 - **B5, concurrencia en `lower`.** Idénticos a Rust: `scope` y `spawn move` (`threads.yx`), `Shared`, `Locked`,
   `Mutex` y `Atomic` (`sync.yx`), canales con sus destructores genéricos (`channels.yx`), el grupo de hilos, y
   métodos sobre temporales (`temporary_receivers.yx`). De los 25 programas de `tests/` y `examples/` con `spawn`
