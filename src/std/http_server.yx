@@ -21,6 +21,7 @@
 import std.io
 import std.net
 import std.hash
+import std.text as textlib
 
 /// Size and time limits. `config()` gives the defaults; change fields of the returned value.
 pub struct Config {
@@ -348,6 +349,20 @@ pub fn query_param(req: view Request, name: Text) -> Option<String> {
     }
   }
   return None
+}
+
+/// Parse a URL-encoded form body after checking its Content-Type.
+pub fn form_urlencoded(req: view Request) -> Result<List<(String, String)>, String> {
+  let content_type = match header(req, "content-type") {
+    Some(value) => { move value }
+    None => { return Err("form request is missing Content-Type") }
+  }
+  let content_types = content_type.split(";")
+  let media_type = content_types.at(0).trim().to_lower()
+  if !media_type.eq("application/x-www-form-urlencoded") {
+    return Err("form Content-Type must be application/x-www-form-urlencoded")
+  }
+  return textlib.parse_urlencoded(req.body)
 }
 
 // ───────────────────────── the parser ─────────────────────────
