@@ -107,8 +107,26 @@ fn debug_abbrev() -> Vec<u8> {
     let ty = (0x49, 0x13); // ref4
     let size = (0x0b, 0x0f); // udata
     let pc = [(0x11, 0x01), (0x12, 0x07)]; // low_pc addr, high_pc data8
-    add(CU, 0x11, true, &[(0x25, 0x08), (0x13, 0x05), name, (0x1b, 0x08), pc[0], pc[1], (0x10, 0x17)]);
-    add(FUNCTION, 0x2e, true, &[name, pc[0], pc[1], (0x3f, 0x19), (0x40, 0x18)]);
+    add(
+        CU,
+        0x11,
+        true,
+        &[
+            (0x25, 0x08),
+            (0x13, 0x05),
+            name,
+            (0x1b, 0x08),
+            pc[0],
+            pc[1],
+            (0x10, 0x17),
+        ],
+    );
+    add(
+        FUNCTION,
+        0x2e,
+        true,
+        &[name, pc[0], pc[1], (0x3f, 0x19), (0x40, 0x18)],
+    );
     add(PARAMETER, 0x05, false, &[name, ty, (0x02, 0x17)]); // location sec_offset
     add(LOCAL, 0x34, false, &[name, ty, (0x02, 0x18)]); // location exprloc
     add(SCOPE, 0x0b, true, &[(0x55, 0x17)]); // ranges sec_offset
@@ -255,7 +273,13 @@ impl Dies<'_> {
                 Ty::Char => self.base("Char", 8, 0x07), // unsigned Unicode scalar
                 Ty::Bool => self.base("Bool", 1, 0x02), // boolean
                 Ty::Num(n) => {
-                    let encoding = if n.is_float() { 0x04 } else if n.signed() { 0x05 } else { 0x07 };
+                    let encoding = if n.is_float() {
+                        0x04
+                    } else if n.signed() {
+                        0x05
+                    } else {
+                        0x07
+                    };
                     self.base(n.name(), n.bits() as usize / 8, encoding);
                 }
                 Ty::Ptr(p) => self.emit_type(Pointer(types.ptrs[p])),
@@ -313,7 +337,11 @@ impl Dies<'_> {
                 }
                 Ty::Fn(_) | Ty::Dyn(_) => {
                     self.record(&types.name(ty), 16);
-                    let fields = if matches!(ty, Ty::Fn(_)) { ["code", "env"] } else { ["data", "vtable"] };
+                    let fields = if matches!(ty, Ty::Fn(_)) {
+                        ["code", "env"]
+                    } else {
+                        ["data", "vtable"]
+                    };
                     self.member(fields[0], OpaquePointer, 0);
                     self.member(fields[1], OpaquePointer, 8);
                     self.bytes.push(0);
@@ -359,7 +387,11 @@ fn scope_ranges(f: &FuncInfo, bindings: &DebugBindings) -> Vec<Vec<PcRange>> {
         }
         while scope != 0 {
             append_range(&mut ranges[scope], start, end);
-            scope = if scope == 1 { 0 } else { bindings.locals[scope - 2].0 };
+            scope = if scope == 1 {
+                0
+            } else {
+                bindings.locals[scope - 2].0
+            };
         }
     }
     ranges
@@ -391,7 +423,8 @@ fn function_bindings(
     for param in &bindings.params {
         dies.named(PARAMETER, &param.name);
         dies.type_ref(DebugType::Value(param.ty));
-        dies.bytes.extend_from_slice(&(locs.len() as u32).to_le_bytes());
+        dies.bytes
+            .extend_from_slice(&(locs.len() as u32).to_le_bytes());
         let expr = frame_expr(f, param);
         for &range in &by_scope[1] {
             pc_range(locs, range);
@@ -417,7 +450,8 @@ fn function_bindings(
         }
         let binding = &bindings.locals[scope - 2].1;
         dies.start(SCOPE);
-        dies.bytes.extend_from_slice(&(ranges.len() as u32).to_le_bytes());
+        dies.bytes
+            .extend_from_slice(&(ranges.len() as u32).to_le_bytes());
         for &range in &by_scope[scope] {
             pc_range(ranges, range);
         }
@@ -464,10 +498,16 @@ fn debug_info(
     b.extend_from_slice(&0u32.to_le_bytes()); // stmt_list: the only line program
     for (index, f) in d.funcs.iter().enumerate() {
         dies.named(FUNCTION, &f.name);
-        dies.bytes.extend_from_slice(&(va + f.start as u64).to_le_bytes());
-        dies.bytes.extend_from_slice(&((f.end - f.start) as u64).to_le_bytes());
+        dies.bytes
+            .extend_from_slice(&(va + f.start as u64).to_le_bytes());
+        dies.bytes
+            .extend_from_slice(&((f.end - f.start) as u64).to_le_bytes());
         dies.bytes.extend_from_slice(&[1, 0x9c]); // frame_base: DW_OP_call_frame_cfa
-        if let Some(bindings) = ir.debug.as_ref().and_then(|debug| debug.functions.get(index)) {
+        if let Some(bindings) = ir
+            .debug
+            .as_ref()
+            .and_then(|debug| debug.functions.get(index))
+        {
             function_bindings(&mut dies, f, bindings, &mut ranges, &mut locs);
         }
         dies.bytes.push(0); // end of function children
@@ -512,7 +552,9 @@ fn debug_line(d: &DebugInfo, locs: &[(u32, u32, u32)], files: &[String], va: u64
                 break;
             }
             rows.next();
-            let Some(&(lf, ll, lc)) = locs.get(*l as usize) else { continue };
+            let Some(&(lf, ll, lc)) = locs.get(*l as usize) else {
+                continue;
+            };
             if ll == 0 {
                 continue;
             }
@@ -632,12 +674,25 @@ fn debug_frame(d: &DebugInfo, va: u64) -> Vec<u8> {
 
 /// Append the debug sections and a section header table to the ELF image `elf` (a static executable whose code starts
 /// at file offset `text_off`, virtual address `va`, `text_len` bytes). Returns false when there is nothing to describe.
-pub fn append(elf: &mut Vec<u8>, d: &DebugInfo, ir: &IrProgram, va: u64, text_off: u64, text_len: usize) -> bool {
+pub fn append(
+    elf: &mut Vec<u8>,
+    d: &DebugInfo,
+    ir: &IrProgram,
+    va: u64,
+    text_off: u64,
+    text_len: usize,
+) -> bool {
     if d.funcs.is_empty() {
         return false;
     }
-    let comp_dir = std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    let name = ir.files.first().cloned().unwrap_or_else(|| "yerux".to_string());
+    let comp_dir = std::env::current_dir()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let name = ir
+        .files
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "yerux".to_string());
     // symbol table: null, then one global FUNC per function (shndx 1 = .text)
     let mut strtab = vec![0u8];
     let mut symtab = vec![0u8; 24];
@@ -657,7 +712,16 @@ pub fn append(elf: &mut Vec<u8>, d: &DebugInfo, ir: &IrProgram, va: u64, text_of
     let secs: Vec<Section<'_>> = vec![
         (".debug_abbrev", 1, 0, debug_abbrev(), 0, 0, 1, 0),
         (".debug_info", 1, 0, info, 0, 0, 1, 0),
-        (".debug_line", 1, 0, debug_line(d, &ir.locs, &ir.files, va), 0, 0, 1, 0),
+        (
+            ".debug_line",
+            1,
+            0,
+            debug_line(d, &ir.locs, &ir.files, va),
+            0,
+            0,
+            1,
+            0,
+        ),
         (".debug_frame", 1, 0, debug_frame(d, va), 0, 0, 8, 0),
         (".debug_ranges", 1, 0, ranges, 0, 0, 8, 0),
         (".debug_loc", 1, 0, locs, 0, 0, 8, 0),
@@ -667,7 +731,11 @@ pub fn append(elf: &mut Vec<u8>, d: &DebugInfo, ir: &IrProgram, va: u64, text_of
     // section header string table
     let mut shstr = vec![0u8];
     let mut name_off = vec![];
-    for n in [".text"].into_iter().chain(secs.iter().map(|s| s.0)).chain([".shstrtab"]) {
+    for n in [".text"]
+        .into_iter()
+        .chain(secs.iter().map(|s| s.0))
+        .chain([".shstrtab"])
+    {
         name_off.push(shstr.len() as u32);
         cstr(&mut shstr, n);
     }
@@ -685,7 +753,17 @@ pub fn append(elf: &mut Vec<u8>, d: &DebugInfo, ir: &IrProgram, va: u64, text_of
         elf.push(0);
     }
     let shoff = elf.len() as u64;
-    let sh = |o: &mut Vec<u8>, name: u32, ty: u32, flags: u64, addr: u64, off: u64, size: u64, link: u32, info: u32, align: u64, ent: u64| {
+    let sh = |o: &mut Vec<u8>,
+              name: u32,
+              ty: u32,
+              flags: u64,
+              addr: u64,
+              off: u64,
+              size: u64,
+              link: u32,
+              info: u32,
+              align: u64,
+              ent: u64| {
         o.extend_from_slice(&name.to_le_bytes());
         o.extend_from_slice(&ty.to_le_bytes());
         o.extend_from_slice(&flags.to_le_bytes());
@@ -698,11 +776,47 @@ pub fn append(elf: &mut Vec<u8>, d: &DebugInfo, ir: &IrProgram, va: u64, text_of
         o.extend_from_slice(&ent.to_le_bytes());
     };
     sh(elf, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    sh(elf, name_off[0], 1, 6, va, text_off, text_len as u64, 0, 0, 16, 0); // .text: PROGBITS, ALLOC|EXEC
+    sh(
+        elf,
+        name_off[0],
+        1,
+        6,
+        va,
+        text_off,
+        text_len as u64,
+        0,
+        0,
+        16,
+        0,
+    ); // .text: PROGBITS, ALLOC|EXEC
     for (k, s) in secs.iter().enumerate() {
-        sh(elf, name_off[k + 1], s.1, s.2, 0, offs[k], s.3.len() as u64, s.4, s.5, s.6, s.7);
+        sh(
+            elf,
+            name_off[k + 1],
+            s.1,
+            s.2,
+            0,
+            offs[k],
+            s.3.len() as u64,
+            s.4,
+            s.5,
+            s.6,
+            s.7,
+        );
     }
-    sh(elf, name_off[secs.len() + 1], 3, 0, 0, shstr_off, shstr.len() as u64, 0, 0, 1, 0);
+    sh(
+        elf,
+        name_off[secs.len() + 1],
+        3,
+        0,
+        0,
+        shstr_off,
+        shstr.len() as u64,
+        0,
+        0,
+        1,
+        0,
+    );
     let n = secs.len() as u16 + 3;
     elf[40..48].copy_from_slice(&shoff.to_le_bytes()); // e_shoff
     elf[60..62].copy_from_slice(&n.to_le_bytes()); // e_shnum

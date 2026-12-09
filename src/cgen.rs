@@ -54,7 +54,9 @@ pub fn generate(prog: &Program, sigs: Sigs) -> String {
 /// `unwrap`/`expect` family: its only failure is an explicit panic, so recording the caller's position before
 /// the call is cheap enough for every build (the other library calls only do it when FULL_LOCS).
 fn unwrap_like(name: &str) -> bool {
-    ["__unwrap", "__expect", "__unwrap_err", "__expect_err"].iter().any(|s| name.ends_with(s))
+    ["__unwrap", "__expect", "__unwrap_err", "__expect_err"]
+        .iter()
+        .any(|s| name.ends_with(s))
 }
 
 /// Keep per-site locations on arithmetic checks (see `Gen::loc_hot`).
@@ -263,7 +265,10 @@ fn generate_pass(
         if let Some(source_files) = source_files {
             let module = f.pos.line >> 20;
             let line = f.pos.line & ((1 << 20) - 1);
-            let source_file = source_files.get(module).map(String::as_str).unwrap_or("<yerux>");
+            let source_file = source_files
+                .get(module)
+                .map(String::as_str)
+                .unwrap_or("<yerux>");
             let escaped = source_file.replace('\\', "\\\\").replace('"', "\\\"");
             g.line(&format!("#line {} \"{}\"", line.max(1), escaped));
         }
@@ -279,10 +284,28 @@ fn generate_pass(
             .iter()
             .map(|f| format!("\"{}\"", f.replace('\\', "\\\\").replace('"', "\\\"")))
             .collect();
-        g.line(&format!("static const char *const nx_file_names[] = {{ {} }};", if files.is_empty() { "\"\"".to_string() } else { files.join(", ") }));
-        let rows: Vec<String> = g.locs.borrow().iter().map(|(f, l, c)| format!("{{{f},{l},{c}}}")).collect();
-        g.line(&format!("static const NxLoc nx_loc_table[] = {{ {} }};", rows.join(", ")));
-        g.line(&format!("const NxDebug nx_dbg = {{ nx_loc_table, {}, nx_file_names }};", rows.len()));
+        g.line(&format!(
+            "static const char *const nx_file_names[] = {{ {} }};",
+            if files.is_empty() {
+                "\"\"".to_string()
+            } else {
+                files.join(", ")
+            }
+        ));
+        let rows: Vec<String> = g
+            .locs
+            .borrow()
+            .iter()
+            .map(|(f, l, c)| format!("{{{f},{l},{c}}}"))
+            .collect();
+        g.line(&format!(
+            "static const NxLoc nx_loc_table[] = {{ {} }};",
+            rows.join(", ")
+        ));
+        g.line(&format!(
+            "const NxDebug nx_dbg = {{ nx_loc_table, {}, nx_file_names }};",
+            rows.len()
+        ));
     }
     let valued = g.valued.borrow().clone();
     (g.out, valued)
@@ -360,7 +383,11 @@ impl Gen<'_> {
         if !self.track || pos.line >= PRELUDE_LINE || pos.line == 0 {
             return "0".into();
         }
-        let key = ((pos.line >> 20) as u32, (pos.line & 0xFFFFF) as u32, pos.col as u32);
+        let key = (
+            (pos.line >> 20) as u32,
+            (pos.line & 0xFFFFF) as u32,
+            pos.col as u32,
+        );
         let mut ix = self.loc_ix.borrow_mut();
         if let Some(i) = ix.get(&key) {
             return i.to_string();
@@ -386,7 +413,12 @@ impl Gen<'_> {
     }
 
     fn loc_arg(&self, pos: Pos) -> Arg {
-        Arg { code: self.loc(pos), val: true, lit: true, impure: false }
+        Arg {
+            code: self.loc(pos),
+            val: true,
+            lit: true,
+            impure: false,
+        }
     }
 
     fn is_ref(&self, mode: Mode, ty: Ty) -> bool {
@@ -676,7 +708,9 @@ while (n) {{ NxWI it = w[--n]; switch (it.tag) {{{cases} default: break; }} }} f
                 self.line("  if (i < 0 || i >= l->len) nx_panic_at(\"index out of range\", L);");
                 self.line("  return &l->d[i];");
                 self.line("}");
-                self.line(&format!("static inline {et} nx_pop_{c}({c} *l, uint32_t L) {{"));
+                self.line(&format!(
+                    "static inline {et} nx_pop_{c}({c} *l, uint32_t L) {{"
+                ));
                 self.line("  if (l->len == 0) nx_panic_at(\"pop from an empty list\", L);");
                 self.line("  return l->d[--l->len];");
                 self.line("}");
@@ -881,7 +915,13 @@ while (n) {{ {cname} c = w[--n]; {body} free(c); }} free(w); }}"
             EK::Method { recv, args, .. } => {
                 let c = self.types.cty(recv.ty);
                 let list = self.place_with_indices(recv, index);
-                format!("(*nx_at_{}(&{}, {}, {}))", c, list, index(&args[0]), self.loc(e.pos))
+                format!(
+                    "(*nx_at_{}(&{}, {}, {}))",
+                    c,
+                    list,
+                    index(&args[0]),
+                    self.loc(e.pos)
+                )
             }
             EK::Deref(p) => format!("(*({} *)(intptr_t)({}))", self.types.cty(e.ty), self.ex(p)),
             _ => format!("({})", self.ex(e)), // a field of a temporary: `pair().0`
@@ -976,7 +1016,9 @@ while (n) {{ {cname} c = w[--n]; {body} free(c); }} free(w); }}"
         }
         let t = self.tfuncs.contains(&f.name);
         // only the library functions whose caller records its position (see `unwrap_like`) read it
-        self.in_t.set(t && (FULL_LOCS.load(std::sync::atomic::Ordering::Relaxed) || unwrap_like(&f.name)));
+        self.in_t.set(
+            t && (FULL_LOCS.load(std::sync::atomic::Ordering::Relaxed) || unwrap_like(&f.name)),
+        );
         let params = if ps.is_empty() {
             "void".to_string()
         } else {
@@ -1339,7 +1381,13 @@ while (n) {{ {cname} c = w[--n]; {body} free(c); }} free(w); }}"
                 }
             }
         }
-        format!("({{ {}nx_cur_loc = {}; {}({}); }})", pre, loc, f, names.join(", "))
+        format!(
+            "({{ {}nx_cur_loc = {}; {}({}); }})",
+            pre,
+            loc,
+            f,
+            names.join(", ")
+        )
     }
 
     fn cmp_c(&self, op: &str, args: Vec<Arg>) -> String {
@@ -1380,8 +1428,12 @@ while (n) {{ {cname} c = w[--n]; {body} free(c); }} free(w); }}"
         match &e.k {
             EK::Ascribe(_) => unreachable!("type ascriptions are erased by the checker"),
             EK::AsElse(..) => unreachable!("`as .. else` is rewritten by the checker"),
-            EK::IfExpr(..) | EK::MatchExpr(..) => unreachable!("`if`/`match` values are rewritten by the checker"),
-            EK::Uninit => unreachable!("an uninitialised variable only appears as a `let` initialiser"),
+            EK::IfExpr(..) | EK::MatchExpr(..) => {
+                unreachable!("`if`/`match` values are rewritten by the checker")
+            }
+            EK::Uninit => {
+                unreachable!("an uninitialised variable only appears as a `let` initialiser")
+            }
             EK::Sequence(stmts, result) => {
                 let mut nested = Gen {
                     out: String::new(),
@@ -1525,8 +1577,16 @@ while (n) {{ {cname} c = w[--n]; {body} free(c); }} free(w); }}"
                                 },
                             );
                         }
-                        if matches!(m.as_str(), "byte" | "push_byte" | "push_slice" | "char_at" | "char_size") {
-                            a.push(Arg { code: self.loc_hot(e.pos), val: true, lit: true, impure: false });
+                        if matches!(
+                            m.as_str(),
+                            "byte" | "push_byte" | "push_slice" | "char_at" | "char_size"
+                        ) {
+                            a.push(Arg {
+                                code: self.loc_hot(e.pos),
+                                val: true,
+                                lit: true,
+                                impure: false,
+                            });
                             self.call_c(&format!("nxl_str_{}", m), a)
                         } else {
                             self.call_c(&format!("nx_str_{}", m), a)
@@ -1575,7 +1635,11 @@ while (n) {{ {cname} c = w[--n]; {body} free(c); }} free(w); }}"
                 if f == "is_valid" {
                     format!("nx_char_valid({})", self.ex(&args[0]))
                 } else {
-                    format!("nxl_char_from_int({}, {})", self.ex(&args[0]), self.loc_hot(e.pos))
+                    format!(
+                        "nxl_char_from_int({}, {})",
+                        self.ex(&args[0]),
+                        self.loc_hot(e.pos)
+                    )
                 }
             }
             EK::Static { ty, f, args } => match ty {
@@ -1737,7 +1801,7 @@ while (n) {{ {cname} c = w[--n]; {body} free(c); }} free(w); }}"
                         }
                     }
                     self.valued.borrow_mut().insert(func.clone());
-                                        s += &format!("(NxFn){{ (void *)nx_f_{}, e_ }}; }})", func);
+                    s += &format!("(NxFn){{ (void *)nx_f_{}, e_ }}; }})", func);
                     s
                 }
             },
@@ -1840,9 +1904,15 @@ while (n) {{ {cname} c = w[--n]; {body} free(c); }} free(w); }}"
                 ),
                 "__ptr_add" => format!("({} + ({}))", self.ex(&args[0]), self.ex(&args[1])),
                 "__ptr_sub" => format!("({} - ({}))", self.ex(&args[0]), self.ex(&args[1])),
-                "__ptr_diff" => format!("((int64_t)({} - {}))", self.ex(&args[0]), self.ex(&args[1])),
+                "__ptr_diff" => {
+                    format!("((int64_t)({} - {}))", self.ex(&args[0]), self.ex(&args[1]))
+                }
                 "__ptr_addr" => format!("((int64_t)(intptr_t)({}))", self.ex(&args[0])),
-                "__ptr_from" => format!("(({})(intptr_t)({}))", self.types.cty(e.ty), self.ex(&args[0])),
+                "__ptr_from" => format!(
+                    "(({})(intptr_t)({}))",
+                    self.types.cty(e.ty),
+                    self.ex(&args[0])
+                ),
                 "__ptr_free" => format!("free((void *)({}))", self.ex(&args[0])),
                 "__ptr_is_null" => format!("(({}) == 0)", self.ex(&args[0])),
                 "__load8" | "__load64" | "__store8" | "__store64" => {
@@ -1905,7 +1975,8 @@ while (n) {{ {cname} c = w[--n]; {body} free(c); }} free(w); }}"
                     };
                     if self.tfuncs.contains(name)
                         && !self.in_t.get()
-                        && (FULL_LOCS.load(std::sync::atomic::Ordering::Relaxed) || unwrap_like(name))
+                        && (FULL_LOCS.load(std::sync::atomic::Ordering::Relaxed)
+                            || unwrap_like(name))
                     {
                         // the callee reports a failure at its caller's position (read only on the failure path)
                         self.call_c_at(&target, a, &self.loc(e.pos))
@@ -2025,7 +2096,13 @@ impl Gen<'_> {
                                 format!("INT64_C({})", n)
                             }
                         };
-                        format!("nxl_to_range((__int128)({}), {}, {}, {})", c, k(lo), k(hi), self.loc_hot(pos))
+                        format!(
+                            "nxl_to_range((__int128)({}), {}, {}, {})",
+                            c,
+                            k(lo),
+                            k(hi),
+                            self.loc_hot(pos)
+                        )
                     }
                 } else {
                     format!("nxl_to_{}({}, {})", nsfx(to), c, self.loc_hot(pos))
@@ -2033,7 +2110,12 @@ impl Gen<'_> {
             }
             (false, true) => format!("(({}){})", ct, c),
             (true, true) => format!("(({}){})", ct, c),
-            (true, false) => format!("nxl_f2i_{}((double)({}), {})", nsfx(to), c, self.loc_hot(pos)),
+            (true, false) => format!(
+                "nxl_f2i_{}((double)({}), {})",
+                nsfx(to),
+                c,
+                self.loc_hot(pos)
+            ),
         }
     }
 
@@ -2057,7 +2139,12 @@ impl Gen<'_> {
         };
         let checked = !f.starts_with('w');
         if checked {
-            args.push(Arg { code: self.loc_hot(pos), val: true, lit: true, impure: false });
+            args.push(Arg {
+                code: self.loc_hot(pos),
+                val: true,
+                lit: true,
+                impure: false,
+            });
         }
         let p = if checked { "nxl" } else { "nx" };
         let name = if matches!(t, Ty::Int | Ty::Range(..)) {

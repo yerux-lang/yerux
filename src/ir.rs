@@ -344,7 +344,11 @@ impl LocTab {
         }
     }
     fn intern(&mut self, pos: Pos, scope: usize) -> u32 {
-        let row = ((pos.line >> 20) as u32, (pos.line & 0xFFFFF) as u32, pos.col as u32);
+        let row = (
+            (pos.line >> 20) as u32,
+            (pos.line & 0xFFFFF) as u32,
+            pos.col as u32,
+        );
         let key = (row, scope);
         if let Some(i) = self.ix.get(&key) {
             return *i;
@@ -771,11 +775,12 @@ impl<'a> L<'a> {
         self.blocks.len() - 1
     }
     fn emit(&mut self, i: Inst) {
-        let wants = ALL_LOCS.load(std::sync::atomic::Ordering::Relaxed) || match &i {
-            Inst::Call(_, id, _) => self.lib_fn.get(*id).copied().unwrap_or(false),
-            Inst::CallInd(..) => false,
-            other => needs_loc(other),
-        };
+        let wants = ALL_LOCS.load(std::sync::atomic::Ordering::Relaxed)
+            || match &i {
+                Inst::Call(_, id, _) => self.lib_fn.get(*id).copied().unwrap_or(false),
+                Inst::CallInd(..) => false,
+                other => needs_loc(other),
+            };
         if self.debug.is_some() || wants && self.loc.line != 0 {
             self.mark_location();
         }
@@ -1870,31 +1875,31 @@ impl<'a> L<'a> {
     fn str_grow(&mut self, len: V, cap: V, need: V, big: V) -> LR<()> {
         let l = self;
         l.if_then(big, |l| {
-                        // capacities are 2^k - 8 (first 56): the block is a power of two
-                        let nc = l.v();
-                        l.emit(Inst::Mov(nc, cap));
-                        let z = l.konst(0);
-                        let isz = l.bin(Op::Eq, nc, z);
-                        l.if_then(isz, |l| {
-                            l.emit(Inst::Const(nc, 56));
-                            Ok(())
-                        })?;
-                        l.while_do(
-                            |l| Ok(l.bin(Op::Lt, nc, need)),
-                            |l| {
-                                let d = l.bink(Op::Mul, nc, 2);
-                                let d = l.bink(Op::Add, d, 8);
-                                l.emit(Inst::Mov(nc, d));
-                                Ok(())
-                            },
-                        )?;
-                        let old = l.hload(0, 0);
-                        let nb = l.v();
-                        l.emit(Inst::Realloc(nb, old, nc, len));
-                        l.emit(Inst::Store(0, 0, nb));
-                        l.emit(Inst::Store(0, 16, nc));
-                        Ok(())
-                    })
+            // capacities are 2^k - 8 (first 56): the block is a power of two
+            let nc = l.v();
+            l.emit(Inst::Mov(nc, cap));
+            let z = l.konst(0);
+            let isz = l.bin(Op::Eq, nc, z);
+            l.if_then(isz, |l| {
+                l.emit(Inst::Const(nc, 56));
+                Ok(())
+            })?;
+            l.while_do(
+                |l| Ok(l.bin(Op::Lt, nc, need)),
+                |l| {
+                    let d = l.bink(Op::Mul, nc, 2);
+                    let d = l.bink(Op::Add, d, 8);
+                    l.emit(Inst::Mov(nc, d));
+                    Ok(())
+                },
+            )?;
+            let old = l.hload(0, 0);
+            let nb = l.v();
+            l.emit(Inst::Realloc(nb, old, nc, len));
+            l.emit(Inst::Store(0, 0, nb));
+            l.emit(Inst::Store(0, 16, nc));
+            Ok(())
+        })
     }
 
     fn string_method(&mut self, recv: &Expr, m: &str, args: &[Expr]) -> LR<V> {
@@ -1904,9 +1909,8 @@ impl<'a> L<'a> {
         let mut pre_xs: Vec<V> = vec![];
         match m {
             "push_str" | "eq" => pre_apre = Some(self.str_prep(&args[0])?),
-            "push_int" | "byte" | "push_byte" | "push_char" | "char_at" | "char_size" | "reserve" => {
-                pre_x = Some(self.expr(&args[0])?)
-            }
+            "push_int" | "byte" | "push_byte" | "push_char" | "char_at" | "char_size"
+            | "reserve" => pre_x = Some(self.expr(&args[0])?),
             "push_slice" => {
                 // by-value arguments first (the two offsets), then the borrowed Text/String place
                 pre_xs = vec![self.expr(&args[1])?, self.expr(&args[2])?];
@@ -2310,8 +2314,12 @@ impl<'a> L<'a> {
         Ok(match &e.k {
             EK::Ascribe(_) => unreachable!("type ascriptions are erased by the checker"),
             EK::AsElse(..) => unreachable!("`as .. else` is rewritten by the checker"),
-            EK::IfExpr(..) | EK::MatchExpr(..) => unreachable!("`if`/`match` values are rewritten by the checker"),
-            EK::Uninit => unreachable!("an uninitialised variable only appears as a `let` initialiser"),
+            EK::IfExpr(..) | EK::MatchExpr(..) => {
+                unreachable!("`if`/`match` values are rewritten by the checker")
+            }
+            EK::Uninit => {
+                unreachable!("an uninitialised variable only appears as a `let` initialiser")
+            }
             EK::Sequence(stmts, result) => {
                 self.scopes.push(vec![]);
                 self.stmts(stmts)?;
@@ -2821,11 +2829,19 @@ impl<'a> L<'a> {
                         _ => 8,
                     };
                     if let Some(x) = x {
-                        self.emit(if size == 1 { Inst::Store8(p, 0, x) } else { Inst::Store(p, 0, x) });
+                        self.emit(if size == 1 {
+                            Inst::Store8(p, 0, x)
+                        } else {
+                            Inst::Store(p, 0, x)
+                        });
                         self.v()
                     } else {
                         let d = self.v();
-                        self.emit(if size == 1 { Inst::Load8(d, p, 0) } else { Inst::Load(d, p, 0) });
+                        self.emit(if size == 1 {
+                            Inst::Load8(d, p, 0)
+                        } else {
+                            Inst::Load(d, p, 0)
+                        });
                         d
                     }
                 }
@@ -2834,7 +2850,15 @@ impl<'a> L<'a> {
                     let n = self.expr(&args[1])?;
                     let size = self.expr(&args[2])?;
                     let bytes = self.bin(Op::Mul, n, size);
-                    self.bin(if name == "__ptr_add" { Op::Add } else { Op::Sub }, p, bytes)
+                    self.bin(
+                        if name == "__ptr_add" {
+                            Op::Add
+                        } else {
+                            Op::Sub
+                        },
+                        p,
+                        bytes,
+                    )
                 }
                 "__ptr_diff" => {
                     let p = self.expr(&args[0])?;
@@ -3950,7 +3974,11 @@ pub fn lower_with_debug(prog: &Program, debug: bool) -> Result<IrProgram, String
     let mut funcs = vec![];
     let mut debug_functions = vec![];
     let mut loc_tab = LocTab::new();
-    let lib_fn: Vec<bool> = prog.funcs.iter().map(|f| f.pos.line >= PRELUDE_LINE).collect();
+    let lib_fn: Vec<bool> = prog
+        .funcs
+        .iter()
+        .map(|f| f.pos.line >= PRELUDE_LINE)
+        .collect();
     let mut helpers = Helpers {
         base: prog.funcs.len(),
         all: vec![],
@@ -4357,7 +4385,8 @@ fn dump_program(p: &IrProgram, full: bool) -> String {
                     Inst::ExternCall(d, f, args, floats, ret_float) if full => {
                         let a: Vec<String> = args.iter().map(|x| format!("v{}", x)).collect();
                         let dst = d.map(|d| format!("v{} = ", d)).unwrap_or_default();
-                        let bits: String = floats.iter().map(|&x| if x { '1' } else { '0' }).collect();
+                        let bits: String =
+                            floats.iter().map(|&x| if x { '1' } else { '0' }).collect();
                         s += &format!(
                             "    {}call_extern e{}({}) floats=[{}] ret={}\n",
                             dst,
@@ -4407,7 +4436,12 @@ pub fn discard_unused_functions(ir: &mut IrProgram) {
     }
     // literals only unreachable code mentioned are dropped too; the rest keep their relative order
     let mut used = vec![false; ir.texts.len()];
-    for inst in ir.funcs.iter().flat_map(|f| &f.blocks).flat_map(|b| &b.insts) {
+    for inst in ir
+        .funcs
+        .iter()
+        .flat_map(|f| &f.blocks)
+        .flat_map(|b| &b.insts)
+    {
         if let Inst::Text(_, n) = inst {
             used[*n] = true;
         }
@@ -4428,7 +4462,12 @@ pub fn discard_unused_functions(ir: &mut IrProgram) {
             .filter(|(_, u)| **u)
             .map(|(t, _)| t)
             .collect();
-        for inst in ir.funcs.iter_mut().flat_map(|f| &mut f.blocks).flat_map(|b| &mut b.insts) {
+        for inst in ir
+            .funcs
+            .iter_mut()
+            .flat_map(|f| &mut f.blocks)
+            .flat_map(|b| &mut b.insts)
+        {
             if let Inst::Text(_, n) = inst {
                 *n = remap[*n];
             }

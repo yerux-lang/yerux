@@ -116,7 +116,11 @@ pub fn n(x: usize) -> Json {
 
 pub fn parse(text: &str) -> Result<Json, String> {
     let cs: Vec<char> = text.chars().collect();
-    let mut p = P { cs: &cs, i: 0, depth: 0 };
+    let mut p = P {
+        cs: &cs,
+        i: 0,
+        depth: 0,
+    };
     let v = p.value()?;
     p.ws();
     if p.i != cs.len() {
@@ -230,7 +234,12 @@ impl P<'_> {
         r
     }
     fn hex4(&mut self) -> Result<u32, String> {
-        let h: String = self.cs.get(self.i..self.i + 4).ok_or("bad \\u escape")?.iter().collect();
+        let h: String = self
+            .cs
+            .get(self.i..self.i + 4)
+            .ok_or("bad \\u escape")?
+            .iter()
+            .collect();
         self.i += 4;
         u32::from_str_radix(&h, 16).map_err(|_| "bad \\u escape".to_string())
     }
@@ -259,7 +268,9 @@ impl P<'_> {
                             if (0xD800..0xDC00).contains(&u) && self.cs.get(self.i) == Some(&'\\') {
                                 self.i += 2;
                                 let lo = self.hex4()?;
-                                u = 0x10000 + ((u - 0xD800) << 10) + (lo.wrapping_sub(0xDC00) & 0x3ff);
+                                u = 0x10000
+                                    + ((u - 0xD800) << 10)
+                                    + (lo.wrapping_sub(0xDC00) & 0x3ff);
                             }
                             out.push(char::from_u32(u).unwrap_or('\u{fffd}'));
                         }

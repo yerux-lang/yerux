@@ -579,27 +579,27 @@ impl LinuxSyscall {
             0 => Direct(63), // read
             1 => Direct(64), // write
             2 => OpenAt { has_dirfd: false },
-            3 => Direct(57),      // close
+            3 => Direct(57), // close
             7 => Poll,
-            8 => Direct(62),      // lseek
-            9 => Direct(222),     // mmap
-            10 => Direct(226),    // mprotect
-            11 => Direct(215),    // munmap
+            8 => Direct(62),   // lseek
+            9 => Direct(222),  // mmap
+            10 => Direct(226), // mprotect
+            11 => Direct(215), // munmap
             13 => Direct(134), // rt_sigaction
-            21 => At(48),         // access -> faccessat
-            25 => Direct(216),    // mremap
+            21 => At(48),      // access -> faccessat
+            25 => Direct(216), // mremap
             33 => Dup2,
-            35 => Direct(101),    // nanosleep
-            39 => Direct(172),    // getpid
-            41 => Direct(198),    // socket
-            42 => Direct(203),    // connect
-            43 => Direct(202),    // accept
-            44 => Direct(206),    // sendto
-            49 => Direct(200),    // bind
-            50 => Direct(201),    // listen
-            51 => Direct(204),    // getsockname
-            52 => Direct(205),    // getpeername
-            54 => Direct(208),    // setsockopt
+            35 => Direct(101), // nanosleep
+            39 => Direct(172), // getpid
+            41 => Direct(198), // socket
+            42 => Direct(203), // connect
+            43 => Direct(202), // accept
+            44 => Direct(206), // sendto
+            49 => Direct(200), // bind
+            50 => Direct(201), // listen
+            51 => Direct(204), // getsockname
+            52 => Direct(205), // getpeername
+            54 => Direct(208), // setsockopt
             57 => Fork,
             59 => Direct(221),    // execve
             60 => Direct(93),     // exit
@@ -625,7 +625,7 @@ impl LinuxSyscall {
             257 => OpenAt { has_dirfd: true },
             263 => Direct(35),  // unlinkat
             271 => Direct(73),  // ppoll
-            293 => Direct(59), // pipe2
+            293 => Direct(59),  // pipe2
             332 => Direct(291), // statx
             _ => return None,
         })
@@ -770,10 +770,14 @@ pub fn validate_syscalls(ir: &IrProgram) -> Result<(), String> {
 
 pub fn compile(ir: &IrProgram, debug_alloc: bool) -> Vec<u8> {
     let mut a = Asm::new();
-    let has_threads = ir.funcs.iter().flat_map(|f| &f.blocks)
-        .flat_map(|b| &b.insts).any(|i| matches!(i, Inst::Thread(..)));
-    let pthreads = (has_threads && !ir.externs.is_empty())
-        .then(|| threads::Pthreads::new(ir.externs.len()));
+    let has_threads = ir
+        .funcs
+        .iter()
+        .flat_map(|f| &f.blocks)
+        .flat_map(|b| &b.insts)
+        .any(|i| matches!(i, Inst::Thread(..)));
+    let pthreads =
+        (has_threads && !ir.externs.is_empty()).then(|| threads::Pthreads::new(ir.externs.len()));
     let thread_runtime = has_threads.then(|| threads::Runtime::new(&mut a, pthreads));
 
     let mut data: Vec<Vec<u8>> = vec![
@@ -889,7 +893,10 @@ pub fn compile(ir: &IrProgram, debug_alloc: bool) -> Vec<u8> {
     for (i, l) in l_panic.iter().enumerate() {
         a.bind(*l);
         let worker = thread_runtime.as_ref().filter(|_| {
-            !matches!(i, P_OOM | P_DOUBLE_FREE | P_THREAD_START | P_DOUBLE_PANIC | P_THREAD_WAIT)
+            !matches!(
+                i,
+                P_OOM | P_DOUBLE_FREE | P_THREAD_START | P_DOUBLE_PANIC | P_THREAD_WAIT
+            )
         });
         if let Some(rt) = worker {
             rt.panic_double(&mut a, l_panic[P_DOUBLE_PANIC]);
@@ -1151,7 +1158,12 @@ pub fn compile(ir: &IrProgram, debug_alloc: bool) -> Vec<u8> {
     a.svc();
     a.ret();
     if let Some(rt) = &thread_runtime {
-        rt.emit(&mut a, l_mmap, l_panic[P_THREAD_START], l_panic[P_THREAD_WAIT]);
+        rt.emit(
+            &mut a,
+            l_mmap,
+            l_panic[P_THREAD_START],
+            l_panic[P_THREAD_WAIT],
+        );
     }
 
     // rt_alloc: x0 = bytes -> x0 = payload pointer. Block = [size header][payload].
@@ -1472,17 +1484,18 @@ pub fn compile(ir: &IrProgram, debug_alloc: bool) -> Vec<u8> {
 
     // user functions
     // failure paths with a position: `mov x17, loc; b <shared stub>` per (target, location), after each function
-    let site = |a: &mut Asm, stubs: &mut Vec<(usize, usize, u32)>, target: usize, loc: u32| -> usize {
-        if !report || loc == 0 {
-            return target;
-        }
-        if let Some((l, _, _)) = stubs.iter().find(|(_, t, c)| *t == target && *c == loc) {
-            return *l;
-        }
-        let l = a.label();
-        stubs.push((l, target, loc));
-        l
-    };
+    let site =
+        |a: &mut Asm, stubs: &mut Vec<(usize, usize, u32)>, target: usize, loc: u32| -> usize {
+            if !report || loc == 0 {
+                return target;
+            }
+            if let Some((l, _, _)) = stubs.iter().find(|(_, t, c)| *t == target && *c == loc) {
+                return *l;
+            }
+            let l = a.label();
+            stubs.push((l, target, loc));
+            l
+        };
     for (fi, f) in ir.funcs.iter().enumerate() {
         let constants = crate::ir::syscall_constants(f);
         let (sf, flocs) = strip_locs(f);
@@ -1611,23 +1624,33 @@ pub fn compile(ir: &IrProgram, debug_alloc: bool) -> Vec<u8> {
                                 let ok = a.label();
                                 a.fmov_dx(0, X0);
                                 a.fcmp(0, 0);
-                                { let t = site(&mut a, &mut stubs, l_panic[P_F2I], cl); a.bcond(VS, t); }
+                                {
+                                    let t = site(&mut a, &mut stubs, l_panic[P_F2I], cl);
+                                    a.bcond(VS, t);
+                                }
                                 a.fcvtzs(X2, 0);
                                 a.mov_imm(X1, i64::MAX);
                                 a.cmp(X2, X1);
-                                { let t = site(&mut a, &mut stubs, l_panic[P_F2I], cl); a.bcond(EQ, t); }
+                                {
+                                    let t = site(&mut a, &mut stubs, l_panic[P_F2I], cl);
+                                    a.bcond(EQ, t);
+                                }
                                 a.mov_imm(X1, i64::MIN);
                                 a.cmp(X2, X1);
                                 a.bcond(NE, ok);
                                 a.mov_imm(X1, 0xC3E0_0000_0000_0000u64 as i64);
                                 a.cmp(X0, X1);
-                                { let t = site(&mut a, &mut stubs, l_panic[P_F2I], cl); a.bcond(NE, t); }
+                                {
+                                    let t = site(&mut a, &mut stubs, l_panic[P_F2I], cl);
+                                    a.bcond(NE, t);
+                                }
                                 a.bind(ok);
                                 a.mov(X0, X2);
                             }
                             NOp::Chk(rng, msg) => {
                                 let (lo, hi) = rng.bounds();
-                                let l = site(&mut a, &mut stubs, l_panic[CHK_PANIC[msg as usize]], cl);
+                                let l =
+                                    site(&mut a, &mut stubs, l_panic[CHK_PANIC[msg as usize]], cl);
                                 if rng == Rng::NonNeg {
                                     a.cmp(X0, XZR);
                                     a.bcond(MI, l);
@@ -1642,7 +1665,10 @@ pub fn compile(ir: &IrProgram, debug_alloc: bool) -> Vec<u8> {
                                     a.mov(X9, X0);
                                     a.mov_imm(X10, lo);
                                     a.mov_imm(X11, hi);
-                                    { let t = site(&mut a, &mut stubs, l_range_panic, cl); a.b(t); }
+                                    {
+                                        let t = site(&mut a, &mut stubs, l_range_panic, cl);
+                                        a.b(t);
+                                    }
                                     a.bind(l_ok);
                                 } else {
                                     a.mov_imm(X2, lo);
@@ -1666,20 +1692,37 @@ pub fn compile(ir: &IrProgram, debug_alloc: bool) -> Vec<u8> {
                             NOp::WMul => a.mul(X0, X0, X1),
                             NOp::UAdd => {
                                 a.adds(X0, X0, X1);
-                                { let t = site(&mut a, &mut stubs, l_panic[P_ADD], cl); a.bcond(HS, t); }
+                                {
+                                    let t = site(&mut a, &mut stubs, l_panic[P_ADD], cl);
+                                    a.bcond(HS, t);
+                                }
                             }
                             NOp::USub => {
                                 a.subs(X0, X0, X1);
-                                { let t = site(&mut a, &mut stubs, l_panic[P_SUB], cl); a.bcond(LO, t); }
+                                {
+                                    let t = site(&mut a, &mut stubs, l_panic[P_SUB], cl);
+                                    a.bcond(LO, t);
+                                }
                             }
                             NOp::UMul => {
                                 a.umulh(X2, X0, X1);
                                 a.mul(X0, X0, X1);
-                                { let t = site(&mut a, &mut stubs, l_panic[P_MUL], cl); a.cbnz(X2, t); }
+                                {
+                                    let t = site(&mut a, &mut stubs, l_panic[P_MUL], cl);
+                                    a.cbnz(X2, t);
+                                }
                             }
                             NOp::UDiv | NOp::UMod => {
                                 let is_div = *op == NOp::UDiv;
-                                { let t = site(&mut a, &mut stubs, l_panic[if is_div { P_DIV0 } else { P_MOD0 }], cl); a.cbz(X1, t); }
+                                {
+                                    let t = site(
+                                        &mut a,
+                                        &mut stubs,
+                                        l_panic[if is_div { P_DIV0 } else { P_MOD0 }],
+                                        cl,
+                                    );
+                                    a.cbz(X1, t);
+                                }
                                 a.udiv(X2, X0, X1);
                                 if is_div {
                                     a.mov(X0, X2);
@@ -1701,7 +1744,10 @@ pub fn compile(ir: &IrProgram, debug_alloc: bool) -> Vec<u8> {
                     Inst::Neg(d, s) => {
                         a.ldr(X0, SP, slot(*s));
                         a.subs(X0, XZR, X0);
-                        { let t = site(&mut a, &mut stubs, l_panic[P_NEG], cl); a.bcond(VS, t); }
+                        {
+                            let t = site(&mut a, &mut stubs, l_panic[P_NEG], cl);
+                            a.bcond(VS, t);
+                        }
                         a.str(X0, SP, slot(*d));
                     }
                     Inst::Not(d, s) => {
@@ -1715,29 +1761,49 @@ pub fn compile(ir: &IrProgram, debug_alloc: bool) -> Vec<u8> {
                         match op.checked() {
                             Op::Add => {
                                 a.adds(X0, X0, X1);
-                                { let t = site(&mut a, &mut stubs, l_panic[P_ADD], cl); a.bcond(VS, t); }
+                                {
+                                    let t = site(&mut a, &mut stubs, l_panic[P_ADD], cl);
+                                    a.bcond(VS, t);
+                                }
                             }
                             Op::Sub => {
                                 a.subs(X0, X0, X1);
-                                { let t = site(&mut a, &mut stubs, l_panic[P_SUB], cl); a.bcond(VS, t); }
+                                {
+                                    let t = site(&mut a, &mut stubs, l_panic[P_SUB], cl);
+                                    a.bcond(VS, t);
+                                }
                             }
                             Op::Mul => {
                                 // overflow iff high 64 bits != sign-extension of the low 64 bits
                                 a.mul(X2, X0, X1);
                                 a.smulh(X3, X0, X1);
                                 a.cmp_asr63(X3, X2);
-                                { let t = site(&mut a, &mut stubs, l_panic[P_MUL], cl); a.bcond(NE, t); }
+                                {
+                                    let t = site(&mut a, &mut stubs, l_panic[P_MUL], cl);
+                                    a.bcond(NE, t);
+                                }
                                 a.mov(X0, X2);
                             }
                             Op::Div | Op::Mod => {
                                 let is_div = op.checked() == Op::Div;
                                 let (l_do, l_done) = (a.label(), a.label());
-                                { let t = site(&mut a, &mut stubs, l_panic[if is_div { P_DIV0 } else { P_MOD0 }], cl); a.cbz(X1, t); }
+                                {
+                                    let t = site(
+                                        &mut a,
+                                        &mut stubs,
+                                        l_panic[if is_div { P_DIV0 } else { P_MOD0 }],
+                                        cl,
+                                    );
+                                    a.cbz(X1, t);
+                                }
                                 a.cmn_1(X1); // divisor == -1 ?
                                 a.bcond(NE, l_do);
                                 if is_div {
                                     a.subs(X0, XZR, X0); // x / -1 = -x
-                                    { let t = site(&mut a, &mut stubs, l_panic[P_DIV], cl); a.bcond(VS, t); }
+                                    {
+                                        let t = site(&mut a, &mut stubs, l_panic[P_DIV], cl);
+                                        a.bcond(VS, t);
+                                    }
                                 } else {
                                     a.mov_imm(X0, 0); // x % -1 == 0
                                 }
@@ -1829,12 +1895,12 @@ pub fn compile(ir: &IrProgram, debug_alloc: bool) -> Vec<u8> {
                         }
                         match ins {
                             Inst::Call(_, fid, _) => {
-                        // a failure inside a library function is reported at its caller's position
-                        if report && cl != 0 && ir.funcs[*fid].lib {
-                            a.mov_imm(X17, cl as i64);
-                        }
-                        a.bl(l_funcs[*fid])
-                    }
+                                // a failure inside a library function is reported at its caller's position
+                                if report && cl != 0 && ir.funcs[*fid].lib {
+                                    a.mov_imm(X17, cl as i64);
+                                }
+                                a.bl(l_funcs[*fid])
+                            }
                             Inst::CallInd(_, code, _) => {
                                 a.ldr(X16, SP, slot(*code) + sz);
                                 a.blr(X16);
@@ -1929,13 +1995,17 @@ pub fn compile(ir: &IrProgram, debug_alloc: bool) -> Vec<u8> {
                     Inst::ListPush(l, v) => {
                         a.ldr(X0, SP, slot(*l));
                         a.ldr(X1, SP, slot(*v));
-                        if report && cl != 0 { a.mov_imm(X17, cl as i64); }
+                        if report && cl != 0 {
+                            a.mov_imm(X17, cl as i64);
+                        }
                         a.bl(l_push);
                     }
                     Inst::ListGet(d, l, i) => {
                         a.ldr(X0, SP, slot(*l));
                         a.ldr(X1, SP, slot(*i));
-                        if report && cl != 0 { a.mov_imm(X17, cl as i64); }
+                        if report && cl != 0 {
+                            a.mov_imm(X17, cl as i64);
+                        }
                         a.bl(l_get);
                         a.str(X0, SP, slot(*d));
                     }
@@ -1984,22 +2054,33 @@ pub fn compile(ir: &IrProgram, debug_alloc: bool) -> Vec<u8> {
                     Inst::Panic(p, n) => {
                         a.ldr(X1, SP, slot(*p));
                         a.ldr(X2, SP, slot(*n));
-                        if report && cl != 0 { a.mov_imm(X17, cl as i64); }
+                        if report && cl != 0 {
+                            a.mov_imm(X17, cl as i64);
+                        }
                         a.bl(l_panic_bytes);
                     }
                     Inst::Check(i, n) => {
                         a.ldr(X0, SP, slot(*i));
                         a.ldr(X1, SP, slot(*n));
                         a.cmp(X0, X1);
-                        { let t = site(&mut a, &mut stubs, l_panic[P_INDEX], cl); a.bcond(HS, t); } // unsigned: negative indices fail too
+                        {
+                            let t = site(&mut a, &mut stubs, l_panic[P_INDEX], cl);
+                            a.bcond(HS, t);
+                        } // unsigned: negative indices fail too
                     }
                     Inst::CheckNonEmpty(n) => {
                         a.ldr(X0, SP, slot(*n));
-                        { let t = site(&mut a, &mut stubs, l_panic[P_POP], cl); a.cbz(X0, t); }
+                        {
+                            let t = site(&mut a, &mut stubs, l_panic[P_POP], cl);
+                            a.cbz(X0, t);
+                        }
                     }
                     Inst::Assert(n) => {
                         a.ldr(X0, SP, slot(*n));
-                        { let t = site(&mut a, &mut stubs, l_panic[P_ASSERT], cl); a.cbz(X0, t); }
+                        {
+                            let t = site(&mut a, &mut stubs, l_panic[P_ASSERT], cl);
+                            a.cbz(X0, t);
+                        }
                     }
                 }
             }

@@ -130,11 +130,15 @@ impl Parser {
             Tok::Num(n) => node("Int", [n.to_string()]),
             Tok::Id(n) if !KW.contains(&n.as_str()) => {
                 // `module.CONST`
-                if matches!(self.peek_at(1), Tok::Sym(".")) && matches!(self.peek_at(2), Tok::Id(_)) {
-                    let (first, second) = (n.clone(), match self.peek_at(2) {
-                        Tok::Id(m) => m.clone(),
-                        _ => unreachable!(),
-                    });
+                if matches!(self.peek_at(1), Tok::Sym(".")) && matches!(self.peek_at(2), Tok::Id(_))
+                {
+                    let (first, second) = (
+                        n.clone(),
+                        match self.peek_at(2) {
+                            Tok::Id(m) => m.clone(),
+                            _ => unreachable!(),
+                        },
+                    );
                     self.bump();
                     self.bump();
                     node("Field", [node("Var", [name(&first)]), name(&second)])
@@ -643,9 +647,10 @@ impl Parser {
         let expr = |x: &Expr| self.source_expr(x);
         let args = |items: &[Expr]| list(items.iter().map(expr));
         match &e.k {
-            EK::IfExpr(c, yes, no) => {
-                node("IfExpr", [expr(c), self.source_block(yes), self.source_block(no)])
-            }
+            EK::IfExpr(c, yes, no) => node(
+                "IfExpr",
+                [expr(c), self.source_block(yes), self.source_block(no)],
+            ),
             EK::MatchExpr(x, arms) => self.source_match("MatchExpr", x, arms),
             EK::Ascribe(x) => node("Ascribe", [self.source_ty_text(e.ty), expr(x)]),
             EK::AsElse(x, b) => node(

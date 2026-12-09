@@ -306,7 +306,8 @@ fn unmarked(insts: &[Inst]) -> usize {
 /// original loop with all its checks (so a panic still fires at exactly the same point, after the same side
 /// effects). The guard is a pure comparison on loop-invariant values, evaluated before the first iteration.
 pub fn version_checks(f: &mut IrFunc, cands: &[CheckInfo]) -> bool {
-    if cands.is_empty() || f.blocks.iter().map(|b| unmarked(&b.insts)).sum::<usize>() > VERSION_MAX_FUNC
+    if cands.is_empty()
+        || f.blocks.iter().map(|b| unmarked(&b.insts)).sum::<usize>() > VERSION_MAX_FUNC
     {
         return false;
     }
@@ -447,7 +448,9 @@ pub fn hoist_header_loads(f: &mut IrFunc) -> bool {
     let mut done: Vec<usize> = vec![];
     loop {
         let loops = find_loops(f);
-        let Some(l) = loops.into_iter().find(|l| !done.contains(&l.header)) else { break };
+        let Some(l) = loops.into_iter().find(|l| !done.contains(&l.header)) else {
+            break;
+        };
         done.push(l.header);
         let nb = f.blocks.len();
         let inb = |b: usize| l.body.get(b).copied().unwrap_or(false);
@@ -468,7 +471,9 @@ pub fn hoist_header_loads(f: &mut IrFunc) -> bool {
         if !(0..nb).any(|b| inb(b) && f.blocks[b].insts.iter().any(&cand)) {
             continue;
         }
-        let Some(pre) = make_preheader(f, &l) else { continue };
+        let Some(pre) = make_preheader(f, &l) else {
+            continue;
+        };
         let live = crate::opt::liveness(f);
         let mut hoisted = vec![];
         for (b, block) in f.blocks[..nb].iter_mut().enumerate() {
