@@ -1,0 +1,36 @@
+// native path: labelled loops, a Char printed, negated typed literals, tuple assignment,
+// `+` on Strings and a match arm that only stops
+struct Box { n: Int }
+
+fn pick(n: Int) -> Result<String, String> {
+  if n > 0 { return Ok(String.from("yes")) }
+  return Err(String.from("no"))
+}
+
+fn main() {
+  outer: for i in 0..4 {
+    for j in 0..4 {
+      if j == 2 { continue outer }
+      if i == 3 { break outer }
+      print(i * 10 + j)
+    }
+  }
+  print('y')
+  let low: Int8 = -128
+  print(low)
+  var (a, b) = (1, 2)
+  (a, b) = (b, a + b)
+  print(a)
+  print(b)
+  let s = String.from("na")
+  let t = s + "tive" + s
+  print(t)
+  print(s + s)
+  let word = match pick(1) {
+    Ok(v) => { move v }
+    Err(e) => { panic(e) }
+  }
+  print(word)
+  let box = Box { n: 3 }
+  print(box.n)
+}

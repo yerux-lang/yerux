@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `selfhost/lower.yx` (native path without Rust) also takes labelled loops, printing a `Char`, negated typed literals,
+  tuple assignment, `+` on Strings, closures and match arms that give no value, and programs that declare their own
+  `Box`.
 - `yerux-self` accepts `to_string()` on an impl's type parameter and rejects `dyn Trait` as a generic argument outside
   `Box`, like `yerux check` (friction 336).
 - `selfhost/lower.yx` (native path without Rust) takes `type` aliases, `for .. step`, `from`/`try_from` of ranges, printing
