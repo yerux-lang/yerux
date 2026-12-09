@@ -948,11 +948,7 @@ fn placed(tree: view List<ast.AstNode>, node: Int) -> Int {
   var at = node
   while true {
     // a typed literal such as `1u64` has no position, so its operator's stands for it
-    if tree.at(at).tag == "Bin" && tree.at(ast.child(tree, at, 1)).tag != "NumT" { at = ast.child(tree, at, 1) } else if tree.at(at).tag == "Method" &&
-      tree.at(ast.child(tree, at, 0)).tag == "Bin" {
-      // `(a + b).m()` starts where `a` does: the self-hosted parser counts the parenthesis (friction 308)
-      at = ast.child(tree, at, 0)
-      } else { return at }
+    if tree.at(at).tag == "Bin" && tree.at(ast.child(tree, at, 1)).tag != "NumT" { at = ast.child(tree, at, 1) } else { return at }
   }
   return at
 }

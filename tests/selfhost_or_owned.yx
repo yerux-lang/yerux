@@ -1,0 +1,30 @@
+// mode: run
+// An or-pattern whose alternatives move owned payloads out of the matched value.
+enum E { A(String), B(String), C(Int) }
+fn take(e: E) -> String {
+  match move e {
+    E.A(s) | E.B(s) => { return s }
+    E.C(n) => { return "n{n}" }
+  }
+}
+fn main() {
+  print(take(E.A(String.from("a"))))
+  print(take(E.B(String.from("b"))))
+  print(take(E.C(3)))
+  let x = E.B(String.from("kept"))
+  more()
+  match move x {
+    E.A(s) | E.B(s) => { print("{s}!") }
+    _ => {}
+  }
+}
+fn peek(e: view E) -> Int {
+  match e {
+    E.A(s) | E.B(s) => { return s.len() }
+    _ => { return 0 }
+  }
+}
+fn more() {
+  let e = E.A(String.from("xy"))
+  print("{peek(e)}")
+}

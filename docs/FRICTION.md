@@ -908,21 +908,24 @@ These messages of the Rust checker have no program in the self-host because none
 
 The last five rest on the programs tried and on reading the checker, not on a proof.
 
-### 306. Open: the self-host types every `x.show()` as `String`
+### 306. Fixed: the self-host typed every `x.show()` as `String`
 
 With `struct C { n: Int }` and a method `fn show(view self) -> Int`, `let s: Int = a.show()` passes `yerux check`
-and the self-hosted checker rejects it: it takes the name for the one of `Show`.
+and the self-hosted checker rejected it: it took the name for the one of `Show`. A `show` the type defines now wins
+(`tests/self_user_show.yx`).
 
-### 307. Open: the self-host does not know what a `-> Self` method returns
+### 307. Fixed: the self-host did not know what a `-> Self` method returns
 
 With `fn new() -> Self` in `impl C`, `let d: Int = C.new()` is rejected by `yerux check` (`expected Int but this is
-C`). The self-hosted checker accepts it and leaves the type unknown, which later stages report as `type ?`.
+C`). The self-hosted checker accepted it and left the type unknown, which later stages reported as `type ?`. `-> Self` is now
+the type of the impl (`tests/e2600_self_return_type.yx`).
 
-### 308. Open: the position of a call on a parenthesised receiver differs in the self-host
+### 308. Fixed: the position of a call on a parenthesised receiver differed in the self-host
 
 In `(n + 1023).to_uint64() * 5u64` the Rust compiler places the method and the product where the receiver starts, and
 the self-hosted parser one column before, at the parenthesis. Only a checked operation's position shows it.
-`lower.yx` corrects for it when it takes a position; the parser still differs.
+The parser now starts the postfix expression where the group's inner expression does, and `lower.yx` no longer
+corrects for it (`tests/lower_ir/parenthesized_receiver.yx`).
 
 ### 309. Fixed: the linked tree had no ordered table of source files
 
@@ -941,10 +944,11 @@ a file with no emitted positions against Rust IR, including the file indices in 
 reported: the failed rewrite left a literal behind and the checker went on into it. It stops there now
 (`tests/e2501_clonebig.yx`, `tests/e2502_clonenc.yx`).
 
-### 311. Open: the self-host cannot compile an or-pattern that moves owned payloads
+### 311. Fixed: the self-host could not compile an or-pattern that moves owned payloads
 
-`match move e { E.A(s) | E.B(s) => {} _ => {} }` with `String` payloads passes `yerux check`; `yerux-self` answers
-`codegen: owned or borrowed bindings in alternative patterns`.
+`match move e { E.A(s) | E.B(s) => {} _ => {} }` with `String` payloads passes `yerux check`; `yerux-self` answered
+`codegen: owned or borrowed bindings in alternative patterns`. The binding is now declared empty (with its cleanup) and
+filled by the alternative that matched (`tests/selfhost_or_owned.yx`).
 
 ### 312. Fixed: the self-host accepted copies of owned arrays and changes through immutable `match` bindings
 
