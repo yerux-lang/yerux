@@ -2763,6 +2763,12 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
     if types.function_params >= 0 && bounded_parameters(tree, types.function_params, "Show").contains(owner) { return String.from("String") }
     if name == "to_string" || bounded_name(tree, types.function_params, owner) {
       issue(types, "type {owner} has no method '{name}'")
+      let bounds = written_bounds(tree, types.function_params, owner)
+      if bounds == "" { note(types, "{owner} is a type parameter with no bounds: it only has the methods its bounds promise") }
+      else {
+        note(types, "{owner} is a type parameter with {bounds}: it only has the methods its bounds promise")
+        note(types, "help: add the bound `{owner}: Show` to the function's type parameters")
+      }
       return unknown()
     }
   }
@@ -5549,6 +5555,13 @@ fn check_pattern(types: mut Types, tree: view List<ast.AstNode>, node: Int, subj
     if variant < 0 {
       point(types, tree, node)
       issue(types, "enum {subject} has no variant '{name}'")
+      // like the Rust compiler, only an enum that owns memory lists what it does have
+      if owns_value(types, subject) {
+        var variants = List<String>.new()
+        for known in types.shapes.at(shape).variants { variants.push(String.from(known.name)) }
+        let all = variants.join(", ")
+        note(types, "variants: {all}")
+      }
       return
     }
     let items = ast.child(tree, node, 1)
@@ -6868,6 +6881,24 @@ fn declared_parameter(tree: view List<ast.AstNode>, generics: Int, name: view St
     i = tree.at(i).end
   }
   return false
+}
+
+// the bounds of the type parameter `name` as written, `A + B`
+fn written_bounds(tree: view List<ast.AstNode>, generics: Int, name: view String) -> String {
+  var written = List<String>.new()
+  var i = generics + 1
+  while i < tree.at(generics).end {
+    if tree.at(i).tag == "Generic" && ast.name_at(tree, i, 0).eq(name) {
+      let bounds = ast.child(tree, i, 1)
+      var j = bounds + 1
+      while j < tree.at(bounds).end {
+        written.push(ast.decoded_name(tree, j))
+        j = tree.at(j).end
+      }
+    }
+    i = tree.at(i).end
+  }
+  return written.join(" + ")
 }
 
 // whether the type parameter `name` declares any bound
