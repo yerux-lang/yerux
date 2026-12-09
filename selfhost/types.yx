@@ -8319,14 +8319,12 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
   var impl_owners = List<String>.new()
   var impl_firsts = List<Int>.new()
   var i = items + 1
-  var has_main = false
   while i < tree.at(items).end {
     let decl = ast.child(tree, i, 2)
     if tree.at(decl).tag == "Fn" {
       functions.push(declare_function(types, tree, decl, String.new(), -1))
       types.comptime_functions.push(decl)
       if ast.name_at(tree, decl, 0).eq("main") && !in_prelude(tree, decl, String.new(), user_lines) {
-        has_main = true
         check_main(types, tree, decl)
       }
     } else if tree.at(decl).tag == "Extern" {
@@ -8418,11 +8416,6 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
     }
   }
   check_bounds(types, tree)
-  if !has_main && types.verify_ownership {
-    types.site_span = String.from("1:1:1")
-    issue(types, String.from("missing `fn main()`"))
-    types.site_span = String.new()
-  }
   var const_names = List<String>.new()
   var const_values = List<Int>.new()
   var const_later = List<String>.new()

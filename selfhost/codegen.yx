@@ -4324,8 +4324,21 @@ fn main() {
       let bindings = locals.resolve(file.nodes)
       var limit = 0
       if args.len() == 4 && !args.at(3).parse_int(limit) { limit = 0 }
-      let checked = types.check_file(file.nodes, bindings, true, false, limit)
+      var checked = types.check_file(file.nodes, bindings, true, false, limit)
       if checked.errors > 0 {
+        // a program without `main` is reported first, wherever its other errors are
+        var has_main = false
+        let top = ast.child(file.nodes, 0, 0)
+        var item = top + 1
+        while item < file.nodes.at(top).end {
+          let decl = ast.child(file.nodes, item, 2)
+          if file.nodes.at(decl).tag == "Fn" && ast.name_at(file.nodes, decl, 0).eq("main") { has_main = true }
+          item = file.nodes.at(item).end
+        }
+        if !has_main {
+          checked.messages.push(String.from("error: missing `fn main()`"))
+          checked.messages.push(String.from("span:1:1:1"))
+        }
         var shown = String.new()
         if args.len() == 4 { shown = read_source(args.at(2)) }
         // each error: its span, its notes, and the generic help of the message when no note gives one
