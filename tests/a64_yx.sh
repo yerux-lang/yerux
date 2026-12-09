@@ -181,6 +181,10 @@ golden_case fs_basic
 golden_case fs_links
 (export YX_IO_TEST=hello_env; golden_case env_basic)
 golden_case time_clock
+golden_case env_process
+golden_case process_pipes
+golden_case process_timeout
+golden_case std_net_accept
 
 cat >"$work/dynamic.ir" <<'IR'
 program main=f1

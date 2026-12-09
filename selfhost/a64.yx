@@ -626,6 +626,12 @@ fn open_flags(code: mut List<Int>) {
 }
 
 fn remap_syscall(code: mut List<Int>, number: Int) -> Int {
+  if number == 57 {
+    // fork -> clone(SIGCHLD, NULL, NULL, NULL, NULL)
+    code.push(movz(0, 17))
+    for reg in 1..5 { code.push(movz(reg, 0)) }
+    return 220
+  }
   if number == 2 || number == 21 || number == 83 || number == 89 || number == 90 {
     mov(code, 3, 2)
     mov(code, 2, 1)
@@ -672,6 +678,47 @@ fn remap_syscall(code: mut List<Int>, number: Int) -> Int {
   return 0
 }
 
+fn poll(a: mut Asm) {
+  // The x86-64 timeout is an int in milliseconds. ppoll needs a nullable timespec.
+  adjust_stack(a.code, 16, 0xd10003ff)
+  a.code.push(0x93407c43) // sxtw x3, w2
+  a.code.push(movz(2, 0))
+  a.code.push(0xf100007f) // cmp x3, #0
+  let ready = label(a)
+  jump_if(a, 11, ready)
+  constant(a.code, 4, 1000)
+  a.code.push(0x9ac40865) // udiv x5, x3, x4
+  a.code.push(0x9b048ca3) // msub x3, x5, x4, x3
+  constant(a.code, 4, 1000000)
+  a.code.push(0x9b047c63) // mul x3, x3, x4
+  store(a.code, 5, 0)
+  store(a.code, 3, 1)
+  a.code.push(0x910003e2) // mov x2, sp
+  bind(a, ready)
+  a.code.push(movz(3, 0)) // no signal mask
+  a.code.push(movz(4, 0))
+  svc(a.code, 73)
+  adjust_stack(a.code, 16, 0x910003ff)
+}
+
+fn dup2(a: mut Asm) {
+  // dup3 rejects equal descriptors. dup2 instead checks the descriptor and returns it.
+  let distinct = label(a)
+  let done = label(a)
+  a.code.push(0xeb01001f) // cmp x0, x1
+  jump_if(a, 1, distinct)
+  mov(a.code, 6, 0)
+  a.code.push(movz(1, 1)) // F_GETFD
+  svc(a.code, 25) // fcntl
+  a.code.push(0xf100001f) // cmp x0, #0
+  a.code.push(0x9a80a0c0) // csel x0, x6, x0, ge
+  jump(a, done)
+  bind(a, distinct)
+  a.code.push(movz(2, 0))
+  svc(a.code, 24) // dup3
+  bind(a, done)
+}
+
 fn ir_syscall(a: mut Asm, i: view ir.Inst, numbers: view List<Int>) {
   let count = i.args.len()
   if count < 1 || count > 7 { die("invalid syscall arguments in IR", 2) }
@@ -683,8 +730,12 @@ fn ir_syscall(a: mut Asm, i: view ir.Inst, numbers: view List<Int>) {
     if reg + 1 < count { load(a.code, reg, i.args.at(reg + 1)) }
     else { a.code.push(movz(reg, 0)) }
   }
-  let translated = remap_syscall(a.code, number)
-  svc(a.code, translated)
+  if number == 7 { poll(a) }
+  else if number == 33 { dup2(a) }
+  else {
+    let translated = remap_syscall(a.code, number)
+    svc(a.code, translated)
+  }
   store(a.code, 0, i.d)
 }
 

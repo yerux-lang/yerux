@@ -341,7 +341,9 @@ Estado:
   con IR de ambos compiladores. También pasan `fs_basic`, `fs_links`, `env_basic` y `time_clock`.
   Las operaciones IEEE de `Float` y las conversiones de `Float32` coinciden en cuatro fixtures
   de `tests/lower_ir`. QEMU también comprueba los límites de conversión a entero y NaN.
-  Quedan clases de tamaño, procesos, concurrencia, FFI y medición del corpus.
+  La traducción de `fork`, `dup2` y `poll` habilita `env_process`, `process_pipes`,
+  `process_timeout` y `std_net_accept` en QEMU. Quedan clases de tamaño, concurrencia, FFI
+  y medición del corpus.
 
 Dependencias con las otras áreas: B1 necesita H2 (rendimiento y memoria) y la entrega de tipos del front de
 `selfhost.md`; su hito H9 y el paso 2 de `bootstrap-y-release.md` (bootstrap nativo) esperan a B4 y B5. B10 se
