@@ -54,7 +54,7 @@ done
 
 # Legal input close to the nesting limit goes through every stage.
 for name in nesting_near_limit; do
-  if ! "$driver" "tests/$name.yx" -o "$tmp/program" 2>"$tmp/err" || ! "$tmp/program" >"$tmp/out" ||
+  if ! "$driver" build --backend-c "tests/$name.yx" -o "$tmp/program" 2>"$tmp/err" || ! "$tmp/program" >"$tmp/out" ||
       ! cmp -s "tests/expected/$name.out" "$tmp/out"; then
     printf 'selfhost diagnostics: %s does not build and run\n' "$name" >&2
     head -n 5 "$tmp/err" >&2
@@ -65,7 +65,7 @@ done
 # The runtime assertion for a computed step uses the same source location as the Rust backend.
 name=step_zero_runtime
 status=0
-"$driver" build "tests/$name.yx" -o "$tmp/program" >/dev/null
+"$driver" build --backend-c "tests/$name.yx" -o "$tmp/program" >/dev/null
 "$tmp/program" >"$tmp/out" 2>"$tmp/err" || status=$?
 if [[ $status != "$(cat "tests/expected/$name.code")" ]] ||
     ! cmp -s "tests/expected/$name.out" "$tmp/out" ||

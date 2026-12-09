@@ -209,15 +209,14 @@ when their dependencies and constructs are supported.
 
 ### The `yerux-self` driver
 
-From the repository root, bootstrap the self-hosted compiler on Linux and select
-it from the normal CLI.
+From the repository root on x86-64 Linux, prepare the native stages with a 1.x
+seed. Run the installed driver directly after that.
 
 ```bash
-bash selfhost/bootstrap.sh target/selfhost
-target/debug/yerux --selfhost check examples/12_modules/main.yx
-target/debug/yerux c examples/12_modules/main.yx --selfhost > /tmp/hello.c
-target/debug/yerux --selfhost build examples/12_modules/main.yx -o /tmp/hello
-target/debug/yerux --selfhost run examples/project
+YERUX_SEED="$PWD/target/debug/yerux" bash selfhost/bootstrap-native.sh target/selfhost
+target/selfhost/yerux-self check examples/12_modules/main.yx
+target/selfhost/yerux-self build examples/12_modules/main.yx -o /tmp/hello
+target/selfhost/yerux-self run examples/project
 ```
 
 `--selfhost` selects the installed Yerux driver before Rust loads any source.
@@ -227,28 +226,33 @@ for Cargo's debug and release binaries, then searches PATH. Selection errors
 and selfhost diagnostics are returned directly. Keep the driver, its sibling
 stage binaries, and `runtime/` together when moving an installation.
 
-`yerux-self` drives its sibling `lexer`, `parser`, `resolve`, and `codegen`
-binaries from the original source through checking and C generation.
-`check` verifies that this pipeline succeeds. `c` writes a standalone C
-translation unit to stdout or to `-o FILE`. Both work without a C toolchain.
-`build` compiles the generated C with `cc` (or `YERUX_CC`), accepts
-`YERUX_CC_FLAGS`, `--no-opt`, and `--debug`, and publishes the executable
-when compilation succeeds. `run` uses the same build pipeline and keeps the
-program's standard streams and exit status. Arguments after `--` go to
-the program. These commands use Linux and the standard filesystem utilities
-(`mkdir`, `mktemp`, `mv`, `rm`, and `cp` for bootstrapping or `--keep-c`).
+`build`, `run`, and `test` emit native code by default. They use the sibling
+`lexer`, `parser`, `resolve`, `lower`, and `x64` stages. `run` builds a
+temporary executable, inherits the program's standard streams, and returns its
+exit status. Arguments after `--` go to the program.
+
+`check` validates the linked program using the checker in the `codegen` stage
+and works without a C compiler or runtime headers. `fmt FILE.yx ...` formats
+explicit files in place and checks that the tokens stay the same. Use `fmt
+--check FILE.yx ...` to list files that would change (exit 1), or `fmt --stdout
+FILE.yx` to print the formatted text of one file.
+
+The legacy installation from `bootstrap.sh` uses `--backend-c` for
+`build`, `run`, and `test`. This mode accepts `YERUX_CC`, `YERUX_CC_FLAGS`,
+`--no-opt`, and `--debug`. In either installation, `c` emits a C translation
+unit to stdout or `-o FILE` and needs the C runtime headers. The driver uses
+standard host utilities such as `mkdir`, `mktemp`, `mv`, and `rm`.
 
 The resolver loads local imports relative to the entry file's directory
 and standard modules from the installed `runtime` directory. Pass
 `--runtime DIRECTORY` to use another runtime directory, or use
-`build --emit-ast` to write the linked AST. To run without the Rust CLI,
-use `target/selfhost/yerux-self build FILE.yx` and execute the output.
+`build --emit-ast` to write the linked AST.
 
 File builds default to the source filename with its `.yx` suffix removed.
 Project builds accept a directory or its `yerux.toml` and default to the
 current directory when no input is supplied. For an explicit `.yx` entry,
 the driver looks for the nearest enclosing manifest. `build`, `check` and
-`yerux --selfhost run` use the installed `package_tool` to resolve path and
+`run` use the installed `package_tool` to resolve path and
 Git dependencies. Normal project commands atomically publish the format-1
 lock before compiling, under the same project lock as the Rust CLI
 (`flock`). Pass `--locked` to check the existing lock and leave it unchanged.
@@ -433,7 +437,7 @@ Workflow:
 
 ### Run unit tests with selfhost
 
-`yerux --selfhost test [FILE.yx|DIR ...] [--filter TEXT] [--native] [--no-opt] [--locked]` uses an
+`yerux --selfhost test [FILE.yx|DIR ...] [--filter TEXT] [--backend-c] [--no-opt] [--locked]` uses an
 installed selfhost driver on Linux. It can also be run as
 `target/selfhost/yerux-self test`. From a project root, omitting paths runs top-level `tests/*.yx` with
 the same local and dependency imports as `build`. Outside a project,
@@ -445,13 +449,13 @@ Run `--locked` from the project root without explicit paths. The installed
 `package_tool` verifies `yerux.lock` before running any tests. A missing or
 stale lock fails without rewriting it.
 
-On x86-64 Linux, prepare a native installation from an existing 1.x compiler:
+The native installation uses the Yerux lowering stage and emitter:
 
 ```sh
 YERUX_SEED="$PWD/target/debug/yerux" bash selfhost/bootstrap-native.sh target/selfhost
-yerux --selfhost build --native main.yx -o main
-yerux --selfhost run --native main.yx
-yerux --selfhost test --native
+target/selfhost/yerux-self build main.yx -o main
+target/selfhost/yerux-self run main.yx
+target/selfhost/yerux-self test
 ```
 
 The driver links an AST and calls `lower` and `x64` from its installation. They read
@@ -460,12 +464,14 @@ The native pipeline currently emits unoptimized code. Use a separate installatio
 from the C bootstrap or install both into the same directory to have both backends.
 The Linux CI job `selfhost-elf` runs `tests/selfhost_elf_fixedpoint.sh`, which
 compares two successive generations of the compiler executables byte for byte.
+It then runs `tests/selfhost_cli.sh` against the second generation with a PATH
+containing only host utilities and with `YERUX_CC=/no/existe`.
 
 The same installation can cross-compile from an x86-64 Linux host to AArch64
 Linux with the experimental `a64` emitter:
 
 ```sh
-yerux --selfhost build --native --target aarch64 main.yx -o main-arm64
+target/selfhost/yerux-self build --target aarch64 main.yx -o main-arm64
 qemu-aarch64 ./main-arm64
 ```
 

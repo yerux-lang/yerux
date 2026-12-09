@@ -25,7 +25,7 @@ cmp yerux.lock "$tmp/rendered"
 "$tmp/package-tool" check-lock
 mkdir tests
 printf '%s\n' 'test "independent lock check" { assert(true) }' > tests/sample.yx
-"$driver" test --locked > "$tmp/run"
+"$driver" test --backend-c --locked > "$tmp/run"
 grep -Fxq 'test result: ok. 1 passed; 0 failed' "$tmp/run"
 cmp yerux.lock "$tmp/rendered"
 
@@ -344,7 +344,7 @@ fn main() {
   print("SemVer precedence ok")
 }
 YX
-"$driver" build "$tmp/version_order.yx" -o "$tmp/order"
+"$driver" build --backend-c "$tmp/version_order.yx" -o "$tmp/order"
 "$tmp/order" > "$tmp/order.selfhost"
 "$seed" run "$tmp/version_order.yx" --native > "$tmp/order.native"
 cmp "$tmp/order.selfhost" "$tmp/order.native"

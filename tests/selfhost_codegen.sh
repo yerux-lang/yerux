@@ -28,7 +28,7 @@ spans=0
 for file in tests/selfhost/spans/bad_*.yx; do
   want="${file%.yx}.err"
   status=0
-  "$driver" "$file" -o "$tmp/span-out" >/dev/null 2>"$tmp/span.err" || status=$?
+  "$driver" build --backend-c "$file" -o "$tmp/span-out" >/dev/null 2>"$tmp/span.err" || status=$?
   grep -v '^yerux-self:' "$tmp/span.err" >"$tmp/span.got" || true
   if [[ $status == 0 ]] || ! cmp -s "$want" "$tmp/span.got"; then
     printf 'selfhost spans: %s differs from %s (exit %s)\n' "$file" "$want" "$status" >&2
@@ -47,7 +47,7 @@ same=0; differs=0; other=0; accepts=0; errors_total=0
 for file in tests/e[0-9]*.yx; do
   errors_total=$((errors_total + 1))
   want=$(timeout 20 "$rust" build "$file" -o "$tmp/err-rust" 2>&1 | grep -m1 '^error' || true)
-  got=$(timeout 20 "$driver" "$file" -o "$tmp/err-self" 2>&1 | grep -m1 -v '^yerux-self:\|^ \|^$' || true)
+  got=$(timeout 20 "$driver" build --backend-c "$file" -o "$tmp/err-self" 2>&1 | grep -m1 -v '^yerux-self:\|^ \|^$' || true)
   if [[ -z $want ]]; then kind=rust-accepts
   elif [[ -z $got ]]; then kind=self-accepts; accepts=$((accepts + 1))
   elif [[ $want == "$got" ]]; then kind=same; same=$((same + 1))
@@ -63,21 +63,21 @@ if [[ $same -lt ${SELFHOST_ERROR_FLOOR:-200} ]]; then
   exit 1
 fi
 cp -R examples/project "$tmp/project"
-"$driver" "$tmp/project/yerux.toml"
+"$driver" build --backend-c "$tmp/project/yerux.toml"
 "$tmp/project/target/hello-project" >"$tmp/project.out"
 "$rust" build "$tmp/project/src/main.yx" -o "$tmp/project-rust" >/dev/null
 "$tmp/project-rust" >"$tmp/project-rust.out"
 cmp "$tmp/project-rust.out" "$tmp/project.out"
 printf 'fn main() { print( }\n' >"$tmp/invalid.yx"
 printf 'existing output\n' >"$tmp/invalid"
-if "$driver" "$tmp/invalid.yx" 2>"$tmp/invalid.err"; then
+if "$driver" build --backend-c "$tmp/invalid.yx" 2>"$tmp/invalid.err"; then
   printf 'selfhost driver accepted invalid syntax\n' >&2
   exit 1
 fi
 grep -qE 'parsing .*invalid.yx' "$tmp/invalid.err"
 printf 'existing output\n' | cmp - "$tmp/invalid"
 printf 'import absent\nfn main() {}\n' >"$tmp/missing.yx"
-if "$driver" "$tmp/missing.yx" 2>"$tmp/missing.err"; then
+if "$driver" build --backend-c "$tmp/missing.yx" 2>"$tmp/missing.err"; then
   printf 'selfhost driver accepted a missing module\n' >&2
   exit 1
 fi
@@ -132,14 +132,14 @@ fn main() {
   consume(move text)
 }
 SOURCE
-if "$driver" "$tmp/deferred-move.yx" 2>"$tmp/deferred-move.err"; then
+if "$driver" build --backend-c "$tmp/deferred-move.yx" 2>"$tmp/deferred-move.err"; then
   printf 'selfhost driver accepted use after move in a deferred statement\n' >&2
   exit 1
 fi
 grep -q 'this deferred statement uses' "$tmp/deferred-move.err"
 
 for file in tests/e736_parallel_assign.yx tests/e737_parallel_mut_list.yx; do
-  if "$driver" "$file" -o "$tmp/invalid" 2>"$tmp/parallel.err"; then
+  if "$driver" build --backend-c "$file" -o "$tmp/invalid" 2>"$tmp/parallel.err"; then
     printf 'selfhost accepted a write through a parallel capture in %s\n' "$file" >&2
     exit 1
   fi
@@ -153,7 +153,7 @@ fn main() {
   print(word == Kind.Word)
 }
 SOURCE
-if "$driver" "$tmp/enum-empty-args.yx" -o "$tmp/invalid" 2>"$tmp/enum-empty-args.err"; then
+if "$driver" build --backend-c "$tmp/enum-empty-args.yx" -o "$tmp/invalid" 2>"$tmp/enum-empty-args.err"; then
   printf 'selfhost derived implicit Equal for a parenthesized variant\n' >&2
   exit 1
 fi
