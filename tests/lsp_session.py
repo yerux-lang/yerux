@@ -7,6 +7,7 @@ and a sample of renames (items and locals) whose WorkspaceEdit is applied to a c
 check. Then didChange sessions (a syntax error and a type error get diagnostics with the right line and a range,
 the fix clears them) and completion / signatureHelp / prepareRename on a small file.
 usage: tests/lsp_session.py [--all]   (default: a sample of renames per project; --all renames every item and local)
+       tests/lsp_session.py --syntax      (document sync and syntax diagnostics only)
        tests/lsp_session.py --transport   (JSON-RPC framing and lifecycle only)
 """
 import glob, json, os, queue, re, shutil, subprocess, sys, tempfile, threading, time
@@ -209,6 +210,54 @@ def transport_session():
             L.close()
 
 
+def syntax_session():
+    L = LSP()
+    try:
+        reply = L.req("initialize", {"capabilities": {}})
+        sync = reply["result"]["capabilities"].get("textDocumentSync", {})
+        if sync != {"openClose": True, "change": 2, "save": True}:
+            fail("initialize: incorrect textDocumentSync %r" % (sync,))
+        with tempfile.TemporaryDirectory(prefix="lsp_syntax_") as d:
+            path = os.path.join(d, "unsaved.yx")
+            source = 'fn main() { print("🙂") }'
+            u = L.open(path, source)
+            if L.diag(u) != []:
+                fail("didOpen: valid unsaved buffer had diagnostics")
+
+            def change(version, changes):
+                L.note("textDocument/didChange", {"textDocument": {"uri": u, "version": version},
+                                                 "contentChanges": changes})
+                return L.diag(u)
+
+            # Replace the closing parenthesis after a non-BMP character.
+            offset = len(source[:source.index(')', source.index('🙂'))].encode("utf-16-le")) // 2
+            span = {"start": {"line": 0, "character": offset},
+                    "end": {"line": 0, "character": offset + 1}}
+            errors = change(2, [{"range": span, "text": "]"}])
+            if errors != [{"range": span, "severity": 1, "source": "yerux", "message": "expected ')'"}]:
+                fail("didChange: incorrect UTF-16 diagnostic %r" % (errors,))
+            if change(3, [{"range": span, "text": ")"}]) != []:
+                fail("didChange: repairing incremental edit did not clear errors")
+            errors = change(4, [{"text": 'fn main() { let x = "unterminated'}])
+            expected = {"range": {"start": {"line": 0, "character": 20},
+                                  "end": {"line": 0, "character": 21}},
+                        "severity": 1, "source": "yerux", "message": "unterminated string"}
+            if errors != [expected]:
+                fail("didChange: incorrect lexer diagnostic %r" % (errors,))
+            if change(5, [{"text": source}]) != []:
+                fail("didChange: replacing buffer did not clear errors")
+            L.note("textDocument/didSave", {"textDocument": {"uri": u}})
+            if L.diag(u) != []:
+                fail("didSave: expected clean diagnostics")
+            L.note("textDocument/didClose", {"textDocument": {"uri": u}})
+            if L.diag(u) != []:
+                fail("didClose: diagnostics were not cleared")
+            if os.path.exists(path):
+                fail("language server wrote the unsaved buffer to disk")
+    finally:
+        L.close()
+
+
 def session(proj):
     files = project_files(proj)
     main = main_of(files) or files[0]
@@ -369,6 +418,10 @@ def small_session():
 
 
 if __name__ == "__main__":
+    if "--syntax" in sys.argv:
+        syntax_session()
+        print("lsp syntax: failures %d" % len(fails))
+        sys.exit(1 if fails else 0)
     if "--transport" in sys.argv:
         transport_session()
         print("lsp transport: failures %d" % len(fails))

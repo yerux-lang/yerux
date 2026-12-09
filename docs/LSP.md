@@ -21,10 +21,15 @@ reads, case-insensitive `Content-Length` headers and UTF-8 JSON. It skips
 invalid JSON bodies and closes the stream for invalid lengths, overlong
 headers (8 KiB) or bodies over 16 MiB.
 
+The server advertises incremental document sync and publishes lexer and parser
+diagnostics for the current buffer, including unsaved files. Diagnostic spans
+and edit offsets use UTF-16 columns. It checks synchronously on open, change
+and save, and clears diagnostics on close.
+
 `YERUX=/path/to/yerux-self python3 tests/lsp_session.py --transport` runs the
-shared Rust/selfhost transport session. Document sync and compiler diagnostics
-come next, followed by hover and definition. The transport stage advertises
-no editor capabilities.
+shared Rust/selfhost transport session. Use `--syntax` for buffer sync and
+diagnostic messages and ranges. Type checking, hover and definition still
+require the Rust server.
 
 ## What it does
 
