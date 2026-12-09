@@ -40,6 +40,10 @@ case "$name" in
     "$Y" check "$f" >"$T/stdout" 2>"$T/stderr"; rc=$?
     res=PASS
     if [ $rc -eq 0 ]; then res=FAIL
+    elif [ "${YERUX_SELFHOST:-0}" = 1 ]; then
+      # The bootstrap checker's diagnostic wire format is not Rust's user-facing
+      # golden format. In this mode these cases check rejection, not wording.
+      res=PASS
     elif [ "$BLESS" = 1 ]; then cp "$T/stderr" "$EXP/$name.err"
     elif [ ! -f "$EXP/$name.err" ]; then res=NOGOLD
     elif ! cmp -s "$T/stderr" "$EXP/$name.err"; then
