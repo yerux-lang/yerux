@@ -12,7 +12,7 @@ root = Path(sys.argv[1])
 link = re.compile(r'!?\[[^\]]*\]\(\s*(<[^>]+>|[^)]+?)\s*\)')
 errors = []
 for source in sorted(root.rglob('*.md')):
-    if any(part in {'.git', 'target'} for part in source.relative_to(root).parts):
+    if any(part in {'.git', 'target', '.worktrees'} for part in source.relative_to(root).parts):
         continue
     # This Markdown file is input data for the mdconv example, not repository documentation.
     if source.relative_to(root).as_posix() == 'examples/real/mdconv/sample.md':
