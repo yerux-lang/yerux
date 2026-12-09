@@ -2009,7 +2009,7 @@ fn check_range_member(types: mut Types, tree: view List<ast.AstNode>, range: vie
   let actual = numeric_type(infer(types, tree, args + 1, unknown()))
   if actual != "?" && !integer(actual) {
     issue(types, "{range}.{name}() converts an integer, but this is {actual}")
-    if floating(actual) { note(types, "help: convert a Float to an integer first: `x.to_int()`, `x.floor_int()`, ...") }
+    note(types, "help: convert a Float to an integer first: `x.to_int()`, `x.floor_int()`, ...")
     return unknown()
   }
   if name == "try_from" {
@@ -3685,7 +3685,7 @@ fn const_type(types: mut Types, tree: view List<ast.AstNode>, name: view String)
         let init = ast.child(tree, item, 2)
         var scan = init
         while scan < tree.at(init).end {
-          if tree.at(scan).tag == "Float" { return unknown() }
+          if tree.at(scan).tag == "Float" { return String.from("Int") }
           scan = scan + 1
         }
         return infer(types, tree, init, unknown())
