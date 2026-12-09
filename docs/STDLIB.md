@@ -816,6 +816,7 @@ Rules that follow from the language and apply to the calls below:
 | `parse_int(s) -> Result<Int, String>` | `[+-]digits`, overflow is an `Err` (Int.min parses) |
 | `parse_int_radix(s, base) -> Result<Int, String>` | base 2..36 |
 | `parse_bool(s) -> Result<Bool, String>` | `true` / `false` |
+| `parse_urlencoded(s) -> Result<List<(String, String)>, String>` | form fields in order; `+` is space, duplicates stay separate, empty `&` segments are ignored; malformed escapes, NUL and invalid UTF-8 return `Err` |
 | `parse_float(s) -> Result<Float, String>` | `[+-]digits[.digits][e[+-]digits]`, `inf`, `-inf`, `nan`. Rounds to the nearest binary64 value, with ties to even, including subnormals and signed zero. A magnitude too large gives `inf` or `-inf`, not an `Err` |
 
 ### `std.hex`, `std.base64`, and `std.hash`

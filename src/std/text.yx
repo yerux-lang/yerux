@@ -4,6 +4,7 @@
 //
 // Free functions over `view String` (methods cannot be added to String from a module). Everything is plain
 // Yerux over the String/List prelude. Offsets are byte offsets and always land on character boundaries.
+import std.io
 
 // ───────────────────────── character classification ─────────────────────────
 
@@ -288,6 +289,60 @@ pub fn capitalize(s: view String) -> String {
 /// Pieces of `s` separated by `sep` (non-empty); empty pieces are kept: `split("a,,b", ",")` is `a`, ``, `b`.
 pub fn split(s: view String, sep: view String) -> List<String> {
   return s.split(sep)
+}
+
+fn decode_form_component(s: view String) -> Result<String, String> {
+  var out = String.new()
+  var i = 0
+  while i < s.len() {
+    var b = s.byte(i)
+    if b == 37 { // '%'
+      if i + 2 >= s.len() { return Err("incomplete URL-encoded escape") }
+      let hi = form_hex_value(s.byte(i + 1))
+      let lo = form_hex_value(s.byte(i + 2))
+      if hi < 0 || lo < 0 { return Err("invalid URL-encoded escape") }
+      b = hi * 16 + lo
+      i = i + 3
+    } else {
+      if b == 43 { b = 32 } // '+'
+      i = i + 1
+    }
+    if b == 0 { return Err("URL-encoded field contains NUL") }
+    out.push_byte(b)
+  }
+  if !io.valid_utf8(out) { return Err("URL-encoded field is not valid UTF-8") }
+  return Ok(move out)
+}
+
+fn form_hex_value(b: Int) -> Int {
+  if b >= 48 && b <= 57 { return b - 48 }
+  if b >= 65 && b <= 70 { return b - 55 }
+  if b >= 97 && b <= 102 { return b - 87 }
+  return -1
+}
+
+/// Parse `application/x-www-form-urlencoded` fields. `+` decodes to space,
+/// percent escapes are UTF-8 checked, repeated keys and empty values are kept,
+/// and empty `&` segments are ignored.
+pub fn parse_urlencoded(s: view String) -> Result<List<(String, String)>, String> {
+  var fields = List<(String, String)>.new()
+  if s.is_empty() { return Ok(move fields) }
+  let pairs = s.split("&")
+  for i in 0..pairs.len() {
+    let pair = pairs.at(i)
+    if pair.is_empty() { continue }
+    let eq = pair.find("=")
+    var raw_key = String.from(pair)
+    var raw_value = String.new()
+    if eq >= 0 {
+      raw_key = pair.slice(0, eq)
+      raw_value = pair.slice(eq + 1, pair.len())
+    }
+    let key = decode_form_component(raw_key)?
+    let value = decode_form_component(raw_value)?
+    fields.push((move key, move value))
+  }
+  return Ok(move fields)
 }
 
 /// Pieces joined with `sep`.
