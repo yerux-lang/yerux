@@ -289,12 +289,14 @@ Estado:
   el máximo de `UInt64` y el límite de `Int`. `array_len.yx` comprueba longitudes fijas y la evaluación
   del receptor temporal. `result_map_err_position.yx` y `result_map_err_try.yx` comprueban las posiciones,
   el orden de evaluación y la liberación de los argumentos prestados de `map_err`.
-  La prueba de punto fijo sobre `2a282ad` encadenó `yerux-self build FUENTE --emit-ast`,
-  `lower AST FUENTE BIBLIOTECA.ast` y `x64 IR -o ELF` sin Rust ni `cc` durante la generación.
-  Emitió ELF para `lexer`, `parser`, `resolve` y `x64`. El IR de `lower.yx` se generó, pero su
-  ELF superó los 2 MiB reservados entre las direcciones fijas de los segmentos de código y datos.
-  Ampliar ese espacio o calcular la dirección de datos tras el código desbloquea la siguiente prueba.
-  La segunda generación y la comparación byte a byte quedan pendientes.
+- **B5, punto fijo ELF demostrado en Linux x86-64.** La reserva de 16 MiB de `0017b57` permite emitir
+  `lower` (2 614 751 bytes) y `codegen` (2 814 581 bytes). Desde una semilla preparada con Rust se
+  encadenaron `yerux-self build FUENTE --emit-ast`, `lower AST FUENTE BIBLIOTECA.ast` y `x64 IR -o ELF`.
+  Ambas generaciones usaron la misma biblioteca AST y un `PATH` limitado a utilidades del sistema.
+  La primera generación reconstruyó los 12 ejecutables byte a byte: `lexer`, `parser`, `resolve`,
+  `x64`, `lower`, `yerux-self`, `types`, `codegen`, `fmt`, `ir`, `package_tool` y `native`.
+  La cadena de la segunda generación compiló y ejecutó la regresión `result_map_err_position.yx`.
+  Queda integrar esta cadena en el controlador y automatizar la comparación en CI.
 - **B5, concurrencia en `lower`.** Idénticos a Rust: `scope` y `spawn move` (`threads.yx`), `Shared`, `Locked`,
   `Mutex` y `Atomic` (`sync.yx`), canales con sus destructores genéricos (`channels.yx`), el grupo de hilos, y
   métodos sobre temporales (`temporary_receivers.yx`). De los 25 programas de `tests/` y `examples/` con `spawn`
