@@ -915,11 +915,12 @@ With `fn new() -> Self` in `impl C`, `let d: Int = C.new()` is rejected by `yeru
 C`). The self-hosted checker accepted it and left the type unknown, which later stages reported as `type ?`. `-> Self` is now
 the type of the impl (`tests/e2600_self_return_type.yx`).
 
-### 308. Open: the position of a call on a parenthesised receiver differs in the self-host
+### 308. Fixed: the position of a call on a parenthesised receiver differed in the self-host
 
 In `(n + 1023).to_uint64() * 5u64` the Rust compiler places the method and the product where the receiver starts, and
 the self-hosted parser one column before, at the parenthesis. Only a checked operation's position shows it.
-`lower.yx` corrects for it when it takes a position; the parser still differs.
+The parser now starts the postfix expression where the group's inner expression does, and `lower.yx` no longer
+corrects for it (`tests/lower_ir/parenthesized_receiver.yx`).
 
 ### 309. Fixed: the linked tree had no ordered table of source files
 

@@ -6,6 +6,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 - `yerux-self check` types a user-defined `show` by its own signature and `-> Self` as the type of the impl (frictions
   306, 307).
+- The self-hosted parser places a call on a parenthesised receiver where the receiver's expression starts, as the Rust
+  one does (friction 308).
 - `yerux-self check` rejects fields and unknown methods of `Box`/`List`/numbers, `Box` without a type argument, `Option`
   without `.Variant`, a float in a `const`, `==` on an unbounded type parameter and other first-message differences of the
   fuzz seed 760000; a compile-time overflow on `a <= MAX` is fixed (friction 321).
