@@ -1,0 +1,113 @@
+// Standalone Yerux language server. Reads and writes Content-Length framed JSON-RPC over stdio.
+// This entry point is built beside yerux-self in a native installation.
+import std.io
+import std.json
+
+struct Input { bytes: [UInt8; 4096], at: Int, end: Int }
+
+fn next_byte(input: mut Input) -> Int {
+  if input.at == input.end {
+    match io.read_stdin_bytes(input.bytes) {
+      Err(error) => { return -1 }
+      Ok(count) => {
+        if count == 0 { return -1 }
+        input.at = 0
+        input.end = count
+      }
+    }
+  }
+  let byte = input.bytes.at(input.at).to_int()
+  input.at = input.at + 1
+  return byte
+}
+
+// Bound header and body size before reserving memory. Support partial reads and multiple frames per read.
+fn read_message(input: mut Input) -> Option<String> {
+  var length = -1
+  var line = String.new()
+  var remaining = 8192
+  while remaining > 0 {
+    let byte = next_byte(input)
+    if byte < 0 { return None }
+    remaining = remaining - 1
+    if byte != 10 { line.push_byte(byte); continue }
+    let header = line.trim_end()
+    if header.len() == 0 { break }
+    let colon = header.find(":")
+    if colon >= 0 && header.slice(0, colon).to_lower().eq("content-length") {
+      let value = header.slice(colon + 1, header.len()).trim()
+      if length >= 0 || value.len() == 0 { return None }
+      length = 0
+      for i in 0..value.len() {
+        let digit = value.byte(i) - 48
+        if digit < 0 || digit > 9 { return None }
+        length = length * 10 + digit
+        if length > 16777216 { return None }
+      }
+    }
+    line.clear()
+  }
+  if length < 0 || remaining == 0 { return None }
+  var body = String.new()
+  body.reserve(length)
+  for i in 0..length {
+    let byte = next_byte(input)
+    if byte < 0 { return None }
+    body.push_byte(byte)
+  }
+  return Some(move body)
+}
+
+fn send(body: view String) -> Bool {
+  match io.write_stdout("Content-Length: {body.len()}\r\n\r\n{body}") {
+    Ok(written) => { return true }
+    Err(error) => { return false }
+  }
+}
+
+fn run() -> Int {
+  var input = Input { bytes: [0u8; 4096], at: 0, end: 0 }
+  var shutdown = false
+  while true {
+    let frame = read_message(input)
+    let body = match move frame {
+      Some(raw) => move raw
+      None => { break }
+    }
+    if !io.valid_utf8(body) { continue }
+    let parsed = json.parse(body)
+    match move parsed {
+      Ok(message) => {
+        match message {
+          Obj(fields) => {
+            let method_index = json.find(fields, "method")
+            if method_index < 0 { continue }
+            let method = match fields.at(method_index).value {
+              Str(name) => String.from(name)
+              _ => { continue }
+            }
+            if method == "exit" { break }
+            let id_index = json.find(fields, "id")
+            if id_index < 0 { continue }
+            let id = json.to_string(fields.at(id_index).value)
+            if method == "initialize" {
+              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"capabilities\":{{}},\"serverInfo\":{{\"name\":\"yerux lsp\"}}}}}}") { return 1 }
+            } else if method == "shutdown" {
+              shutdown = true
+              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":null}}") { return 1 }
+            } else {
+              let description = json.quote("method not supported: {method}")
+              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{{\"code\":-32601,\"message\":{description}}}}}") { return 1 }
+            }
+          }
+          _ => {}
+        }
+      }
+      Err(error) => {}
+    }
+  }
+  if shutdown { return 0 }
+  return 1
+}
+
+fn main() { io.exit(run()) }

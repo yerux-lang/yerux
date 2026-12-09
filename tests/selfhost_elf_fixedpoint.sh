@@ -11,7 +11,7 @@ if [[ -z ${SELFHOST_BIN_DIR:-} ]]; then
   bash selfhost/bootstrap-native.sh "$seed"
 fi
 seed=$(realpath -e "$seed")
-stages=(lexer parser resolve x64 a64 lower yerux-self types codegen fmt ir package_tool native)
+stages=(lexer parser resolve x64 a64 lower yerux-self types codegen fmt ir package_tool native lsp)
 runner=$(type -P timeout)
 mkdir "$work/bin"
 for utility in pwd mkdir mv mktemp rm uname; do
@@ -40,6 +40,8 @@ for stage in "${stages[@]}"; do
 done
 printf 'selfhost ELF fixed point: %d identical executables\n' "${#stages[@]}"
 bash tests/selfhost_cli.sh "$work/g2/yerux-self"
+python=$(type -P python3)
+PATH="$work/bin" YERUX_CC=/no/existe YERUX="$work/g2/yerux-self" "$python" tests/lsp_session.py --transport
 bash tests/selfhost_binary_seed.sh "$work/g2"
 SELFHOST_BIN_DIR="$work/g2" bash tests/selfhost_diagnostics.sh
 

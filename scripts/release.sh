@@ -74,8 +74,8 @@ if [[ -n "$selfhost" ]]; then
   pack_binary_seed "$selfhost" "$stage/$name/bin" "$version" "$commit" >/dev/null
   find "$stage/$name/bin" -type d -exec chmod 755 {} +
   find "$stage/$name/bin" -type f -exec chmod 644 {} +
-  for executable in "${binary_seed_stages[@]}"; do
-    chmod 755 "$stage/$name/bin/$executable"
+  for executable in "${native_install_stages[@]}"; do
+    if [[ -f $stage/$name/bin/$executable ]]; then chmod 755 "$stage/$name/bin/$executable"; fi
   done
   bin="$stage/$name/bin/yerux-self"
 else

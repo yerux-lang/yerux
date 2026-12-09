@@ -12,6 +12,20 @@ It formats the current editor buffer, including unsaved edits, and rejects
 output that changes the program's tokens. The other LSP requests still use
 the Rust front end.
 
+## Selfhost progress
+
+`yerux-self lsp [--stdio]` runs the Yerux server installed beside the driver
+by the native bootstrap. It supports `initialize`, `initialized`,
+`shutdown` and `exit` without Rust or a C compiler. It accepts incremental
+reads, case-insensitive `Content-Length` headers and UTF-8 JSON. It skips
+invalid JSON bodies and closes the stream for invalid lengths, overlong
+headers (8 KiB) or bodies over 16 MiB.
+
+`YERUX=/path/to/yerux-self python3 tests/lsp_session.py --transport` runs the
+shared Rust/selfhost transport session. Document sync and compiler diagnostics
+come next, followed by hover and definition. The transport stage advertises
+no editor capabilities.
+
 ## What it does
 
 | Request / notification | Behaviour |
