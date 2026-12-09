@@ -5640,6 +5640,15 @@ impl<'a> Checker<'a> {
         }
         let ty = self.lookup(&nm).map(|i| self.vars[i].ty).unwrap_or(Ty::Err);
         let nm_id = self.lookup(&nm).unwrap_or(0);
+        // an owned enum with plain arms is lowered here: the same variant twice is as wrong as on a copyable one
+        if matches!(ty, Ty::Enum(_)) && arms.iter().all(|a| a.pat.is_none() && a.guard.is_none()) {
+            let mut seen: HashSet<&str> = HashSet::new();
+            for arm in arms.iter().filter(|a| a.vname != "_") {
+                if !seen.insert(&arm.vname) {
+                    self.err(diag(format!("variant '{}' is matched twice", arm.vname), arm.pos));
+                }
+            }
+        }
         let ok = matches!(
             ty,
             Ty::Int | Ty::Range(..) | Ty::Char | Ty::Bool | Ty::Enum(_)

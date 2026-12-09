@@ -14,6 +14,8 @@ struct FileContext { module_id: Int, aliases: List<Alias>, shadowed: List<String
 struct Resolver {
   // `line:column:length` of the next error, when it is known
   site: String,
+  // the module imported again, for the chain of an import cycle
+  repeated: Int,
   cache: String, root: String, modules: List<Module>, errors: Int,
   link: Bool, bootstrap: Bool, project: Bool, routes: List<ImportRoute>, output: String, emitted_tuples: List<String>,
 }
@@ -184,11 +186,31 @@ fn issue(resolver: mut Resolver, module_id: Int, message: view String) {
       var notes = List<String>.new()
       notes.push(String.from("modules cannot import each other, directly or through others"))
       notes.push(String.from("help: move what they share into a third module that both of them import"))
-      explain(resolver, module_id, "import cycle: {chain} -> {parts.at(1)}", notes)
+      var closing = String.from(parts.at(1))
+      if resolver.project && resolver.repeated >= 0 {
+        chain = package_file(resolver.modules.at(resolver.repeated).key)
+        closing = String.from(chain)
+        for i in resolver.repeated + 1..resolver.modules.len() {
+          if resolver.modules.at(i).loading {
+            let next = package_file(resolver.modules.at(i).key)
+            chain.push_str(" -> {next}")
+          }
+        }
+      }
+      explain(resolver, module_id, "import cycle: {chain} -> {closing}", notes)
     } else { io.eprintln(row) }
   } else { print(row) }
   resolver.site.clear()
   resolver.errors = resolver.errors + 1
+}
+
+// a module of a project as the Rust compiler names it: `package:src/file.yx`
+fn package_file(key: view String) -> String {
+  if !key.starts_with("package-cache/") { return String.from(key) }
+  let rest = key.slice(14, key.len())
+  let slash = rest.find("/")
+  if slash < 0 { return String.from(rest) }
+  return "{rest.slice(0, slash)}:{rest.slice(slash + 1, rest.len())}"
 }
 
 fn dependency_file(resolver: view Resolver, dep: view String) -> String {
@@ -244,6 +266,7 @@ fn import_module(resolver: mut Resolver, ctx: mut FileContext, tree: view List<a
   var id = module_index(resolver, key)
   if id >= 0 && resolver.modules.at(id).loading {
     locate(resolver, tree, decl)
+    resolver.repeated = id
     issue(resolver, ctx.module_id, "cycle:{dep}")
     return
   }
@@ -694,7 +717,7 @@ fn main() {
   }
   var resolver = Resolver {
     cache: move cache, root: path.parent(entry), modules: List<Module>.new(), errors: 0,
-    link: link, bootstrap: bootstrap, project: project, routes: move routes, site: String.new(), output: String.new(), emitted_tuples: List<String>.new(),
+    link: link, bootstrap: bootstrap, project: project, routes: move routes, site: String.new(), repeated: -1, output: String.new(), emitted_tuples: List<String>.new(),
   }
   let id = load_module(resolver, key, String.from("@"), input, "")
   if resolver.errors > 0 { env.exit(1) }

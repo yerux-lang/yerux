@@ -149,6 +149,21 @@ fn ident(p: mut Parser) -> String {
   return bump(p)
 }
 
+fn builtin_type(name: view String) -> Bool {
+  for known in String.from("Int Char Bool Text String List Int64 Int8 Int16 Int32 UInt8 UInt16 UInt32 UInt64 Float32 Float i8 i16 i32 i64 u8 u16 u32 u64 f32 f64").split(" ") {
+    if name == known { return true }
+  }
+  return false
+}
+
+// The name of a new struct, enum or trait: the built-in type names are taken.
+fn type_name(p: mut Parser) -> String {
+  let at = p.i
+  let name = ident(p)
+  if p.build && builtin_type(p.tokens.at(at).text) { let first = fail_at(p, at, "'{p.tokens.at(at).text}' is a built-in type name") }
+  return move name
+}
+
 // Whether a list ends here. At the end of the file the next element is read anyway and reports what it expected.
 fn at_close(p: view Parser, close: Text) -> Bool {
   return p.failed || sym(p, close)
@@ -1416,7 +1431,7 @@ fn str_value(p: mut Parser) -> String {
 
 fn aggregate(p: mut Parser, is_struct: Bool) -> String {
   let named = p.i
-  let n = ident(p)
+  let n = type_name(p)
   var bound = 0
   let generic = bounded_generics(p, bound)
   if p.build && bound != 0 && fail_at(p, bound, "type parameters of a struct or enum cannot have bounds") {
@@ -1519,7 +1534,9 @@ fn item(p: mut Parser) -> String {
     out = positioned(p, node3("Const", n, ty, parse_expr(p)), named)
     let semi = eat(p, ";")
   } else if eat_kw(p, "type") {
+    let at = p.i
     let n = ident(p)
+    if p.build && builtin_type(p.tokens.at(at).text) { let first = fail_at(p, at, "type '{p.tokens.at(at).text}' is already defined") }
     expect(p, "=")
     out = node2("Alias", n, parse_type(p))
     let semi = eat(p, ";")
@@ -1528,7 +1545,7 @@ fn item(p: mut Parser) -> String {
   } else if eat_kw(p, "enum") {
     out = aggregate(p, false)
   } else if eat_kw(p, "trait") {
-    let n = ident(p)
+    let n = type_name(p)
     out = node2("Trait", n, functions(p, false, true, false))
   } else if eat_kw(p, "impl") {
     let keyword = p.i - 1
