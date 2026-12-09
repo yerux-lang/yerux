@@ -5536,7 +5536,7 @@ fn check_pattern(types: mut Types, tree: view List<ast.AstNode>, node: Int, subj
     if char { if subject != "Char" { pattern_mismatch(types, tree, node, "a Char", subject) } }
     else if !integer(numeric_type(subject)) { pattern_mismatch(types, tree, node, "an Int", subject) }
   } else if tag == "Text" {
-    if subject != "String" { expect_type(types, subject, String.from("Text")) }
+    if subject != "String" && subject != "Text" { pattern_mismatch(types, tree, node, "a string", subject) }
   } else if tag == "Bool" || tag == "Int" || tag == "Char" {
     if tag == "Int" {
       if !integer(numeric_type(subject)) { pattern_mismatch(types, tree, node, "an Int", subject) }
@@ -5594,7 +5594,7 @@ fn plain_arms(tree: view List<ast.AstNode>, arms: Int) -> Bool {
   return true
 }
 
-// what `match` accepts as a value: enums, tuples of copyable values, integers, Char and Bool
+// what `match` accepts as a value: enums, tuples of copyable values, integers, Char, Bool, Text and String
 fn check_matchable(types: mut Types, tree: view List<ast.AstNode>, arms: Int, scrutinee: Int, subject: view String) {
   if subject == "?" || subject == "nothing" { return }
   let shape = shape_index(types, subject)
@@ -5609,15 +5609,14 @@ fn check_matchable(types: mut Types, tree: view List<ast.AstNode>, arms: Int, sc
   // sized integers are not matched, only Int and its ranges
   let number = numeric_type(subject)
   if (shape >= 0 && types.shapes.at(shape).is_enum) || number == "Int" || number.starts_with("Int<") ||
-      subject == "Char" || subject == "Bool" { return }
+      subject == "Char" || subject == "Bool" || subject == "String" || subject == "Text" { return }
   point(types, tree, scrutinee)
   if plain_arms(tree, arms) {
     issue(types, "`match` needs an enum value here, found {type_terms.pretty(subject)}")
     note(types, "`match` also works on tuples, Int, Char and Bool when the arms are patterns such as `0`, `1..=9`, `'a'`, `(x, y)` or `n`")
   } else {
     issue(types, "cannot `match` on a value of type {type_terms.pretty(subject)}")
-    note(types, "`match` works on enums, tuples of copyable values, Int, Char and Bool")
-    note(types, "help: for Text and String compare with `==` or `.eq(..)` in an `if`")
+    note(types, "`match` works on enums, tuples of copyable values, Int, Char, Bool, Text and String")
   }
 }
 

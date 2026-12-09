@@ -4,6 +4,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `match` accepts string literal patterns on a `String` or `Text` (friction 328); the checker rewrites them into `==` tests.
 - `std.json`: `get(v, key)`, `as_str(v)` and `Show` for `json.Error` (friction 327).
 - Added `std.text.escape_html` for HTML text and quoted attributes, and `Receiver<T>.clone()` for shared worker queues (friction 326).
 - `std.net`: added bounded `read_exact` and delimiter-based `read_until` with buffering for over-read bytes; the HTTP router example uses `read_until`.
