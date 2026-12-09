@@ -1,0 +1,40 @@
+// A two-worker job pool. Separate bounded queues keep each receiver owned by
+// exactly one worker; results return over a shared channel.
+struct Job { id: Int, value: Int }
+struct Answer { id: Int, value: Int }
+
+fn worker(rx: Receiver<Job>, tx: view Sender<Answer>) -> Int {
+  while true {
+    match rx.recv() {
+      Some(job) => { tx.send(Answer { id: job.id, value: job.value * job.value }) }
+      None => { return 0 }
+    }
+  }
+  return 0
+}
+
+fn main() {
+  let (tx_a, rx_a) = Sender<Job>.bounded(2)
+  let (tx_b, rx_b) = Sender<Job>.bounded(2)
+  let (answers, answer_rx) = Sender<Answer>.unbounded()
+  scope {
+    let out_a = answers.clone()
+    let out_b = answers.clone()
+    let a = spawn move { return worker(move rx_a, out_a) }
+    let b = spawn move { return worker(move rx_b, out_b) }
+    for id in 0..6 {
+      let job = Job { id: id, value: id + 1 }
+      if id % 2 == 0 { tx_a.send(move job) } else { tx_b.send(move job) }
+    }
+    tx_a.close()
+    tx_b.close()
+    var total = 0
+    for _ in 0..6 {
+      let answer = answer_rx.recv().unwrap()
+      total = total + answer.value
+    }
+    a.join()
+    b.join()
+    print("sum of squares: {total}")
+  }
+}

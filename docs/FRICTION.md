@@ -1084,3 +1084,17 @@ names the element type in the arity error of `sort`, rejects a `String` method o
 'trim'`) and asks for `.name` after `Int<..>` in a value position. Still open (4 of 250 cases): calling a method of
 `Map<Float, Int>` statically when its bound is unmet, two print/generic errors reported in another order, a lone `Map<` (the
 driver appends the prelude), and the range of a negative literal past `Int`. Tests `tests/e2583_*` to `tests/e2589_*`.
+
+### 326. Open: framework examples expose missing safe defaults in text rendering and worker pools
+
+The template example must implement its own HTML escaping: `String.replace` is available, but `std.text` has no HTML
+encoder, and the correct encoding depends on whether a value lands in a text node, an attribute, a URL or script data.
+`examples/29_template_engine.yx` includes a deliberately narrow text-node helper; framework authors still need to define
+and enforce the contexts their templates allow. This is the higher-impact gap because raw interpolation can turn user
+input into executable markup.
+
+The worker-pool example creates a bounded channel per worker and routes jobs between them. `Receiver<T>` has no clone
+operation or multi-consumer/select abstraction, so a single shared work queue cannot be expressed directly; growing or
+resizing the pool requires manual channel setup and dispatch changes. See `examples/30_worker_pool.yx` for the workaround.
+The test-runner example in `examples/31_test_runner.yx` shows that generic traits and callback closures are sufficient
+for a small runner, so it exposed no additional blocking friction.
