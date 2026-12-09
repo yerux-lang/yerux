@@ -58,7 +58,7 @@ impl server.Handler for KvApp {
       Found(m) => {
         if m.id == 1 { return text_reply(200, "ok") }
         if m.id == 2 { return server.json(200, stats_json(store.stats(self.st))) }
-        let key = server.param(m, "key").unwrap()
+        let key = server.param_or(m, "key", "")
         if !valid_key(key) { return text_reply(404, "no such route") }
         if m.id == 3 {
           match store.get(self.st, key) {

@@ -719,6 +719,14 @@ pub fn param(m: view Match, name: Text) -> Option<String> {
   return None
 }
 
+/// The captured route value, or `default` when the name is absent.
+pub fn param_or(m: view Match, name: Text, default: view String) -> String {
+  match param(m, name) {
+    Some(value) => { return value }
+    None => { return String.from(default) }
+  }
+}
+
 /// The standard answer for a route that did not match: 404, or 405 with an `Allow` header.
 pub fn unrouted(r: view Routed) -> Response {
   match r {

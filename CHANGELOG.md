@@ -7,6 +7,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - `match` accepts string literal patterns on a `String` or `Text` (friction 328); the checker rewrites them into `==` tests.
 - `std.json`: `get(v, key)`, `as_str(v)` and `Show` for `json.Error` (friction 327).
 - Added `std.text.escape_html` for HTML text and quoted attributes, and `Receiver<T>.clone()` for shared worker queues (friction 326).
+- `std.http.server.param_or(m, name, default)` returns a captured route parameter or an owned fallback string.
 - `std.json.member` and `std.json.object` provide helpers for constructing JSON objects.
 - Added `std.validation.Errors` for ordered field-error accumulation and conversion to `Result<T, Errors>`.
 - `std.text.parse_urlencoded` parses form fields with plus/percent decoding, UTF-8 validation and duplicate-key preservation.

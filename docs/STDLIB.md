@@ -463,7 +463,7 @@ Ordinary generic enums: `Option<T>` is `Some(T)` or `None`; `Result<T, E>` is `O
 | `with_context` | `fn with_context(self, f: fn() -> String) -> Result<T, String>` | Result only, consumes: the message is built only on failure |
 | `wrap` | `fn wrap(self, msg: view String) -> Result<T, String>` | Result: the older name for `context` |
 
-Also `Show` (`"{o}"` gives `Some(8)`, `None`, `Ok(42)`, `Err(text)`) when the payloads implement `Show`, and `Equal` for `Option<T: Equal>`.
+Also `Show` (`"{o}"` gives `Some(8)`, `None`, `Ok(42)`, `Err(text)`) when the payloads implement `Show`, and `Equal` for `Option<T: Equal>`. `Show` keeps the variant tag: formatting `Option<String>` produces `Some(text)` or `None`, never the bare response body. HTTP response body APIs require `String`; passing an `Option<String>` is a type error. Match it to choose a body or a not-found response, rather than unwrapping it.
 
 ```yx
 fn parse(s: view String) -> Result<Int, String> {
