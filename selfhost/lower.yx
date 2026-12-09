@@ -626,7 +626,7 @@ fn variant(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   var pending_owned = false
   while at < tree.at(arguments).end {
     let held = carried(l, ty, e, v, k)
-    pending_owned = check_early_return(l, tree, at, pending_owned)
+    if held_values.len() == 0 { pending_owned = check_early_return(l, tree, at, pending_owned) }
     var x = -1
     if k < held_values.len() {
       clear_flag(l, held_values.at(k).flag)
@@ -1421,25 +1421,27 @@ fn can_propagate(tree: view List<ast.AstNode>, node: Int) -> Bool {
 // With workers a later operand may panic, so Rust gives every operand a variable of its own when one that is
 // computed follows one that owns memory, or when something is borrowed from a place after one.
 fn guards(l: view Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, lent: view List<Bool>) -> Bool {
-  if !l.recover { return false }
   var owned = false
   var needed = false
   var places = false
+  var propagating = false
   for k in 0..nodes.len() {
     let node = nodes.at(k)
     let kind = tag(tree, node)
     if k < lent.len() && lent.at(k) {
       // a temporary lent is bound to a variable of its own first
       if kind != "Var" && is_stored(l, tree, node) { places = true }
+      if can_propagate(tree, node) { propagating = true }
       continue
     }
     let literal = kind == "Un" && ast.name_at(tree, node, 0) == "-" && tree.at(ast.child(tree, node, 1)).tag == "Int"
     let plain = kind == "Int" || kind == "Float" || kind == "Char" || kind == "Bool" || kind == "Text" || kind == "Var" ||
       kind == "Move" || literal
-    if owned && !plain { needed = true }
+    // a later operand may leave the function (`?`) or, in a program with workers, panic
+    if owned && ((l.recover && !plain) || can_propagate(tree, node)) { needed = true }
     if owns(l, expression_type(l, node)) { owned = true }
   }
-  return needed || (owned && places)
+  return needed || (owned && ((l.recover && places) || propagating))
 }
 
 // one operand held in a variable of its own, released if a later one does not finish
@@ -2113,10 +2115,10 @@ fn callback_loans(l: view Lower, ty: view String) -> List<Bool> {
 
 fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, target: Int, callee: Int, lent: view List<Bool>, result: view String, consumes: Bool, library: Bool, receiver: Int) -> Int {
   var pending_owned = false
-  for k in 0..nodes.len() {
-    if !lent.at(k) { pending_owned = check_early_return(l, tree, nodes.at(k), pending_owned) }
-  }
   let guarded = guards(l, tree, nodes, lent)
+  for k in 0..nodes.len() {
+    if !lent.at(k) && !guarded { pending_owned = check_early_return(l, tree, nodes.at(k), pending_owned) }
+  }
   if pending_owned {
     for k in 0..nodes.len() {
       if lent.at(k) && can_propagate(tree, nodes.at(k)) { unsupported("an owned argument before `?` in a borrowed place") }
@@ -2572,7 +2574,7 @@ fn literal(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     let name = ast.name_at(tree, at, 0)
     let field = member(l, ty, name)
     let field_value = ast.child(tree, at, 1)
-    pending_owned = check_early_return(l, tree, field_value, pending_owned)
+    if held_values.len() == 0 { pending_owned = check_early_return(l, tree, field_value, pending_owned) }
     var v = -1
     if k < held_values.len() {
       clear_flag(l, held_values.at(k).flag)
