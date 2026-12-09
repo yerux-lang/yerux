@@ -2826,7 +2826,8 @@ fn finish_tables(l: mut Lower) {
     row.push(helper(l, "__drop_dyn_data", "{number}:{concrete}"))
     let t = l.trait_names.index_of(trait_name)
     if t < 0 { unsupported("the trait {trait_name}") }
-    for name in l.trait_methods.at(t) {
+    for k in 0..l.trait_methods.at(t).len() {
+      let name = String.from(l.trait_methods.at(t).at(k))
       let target = named_target(l, method_label(l, concrete, name, trait_name))
       if target < 0 { unsupported("the method {name} of {concrete} as a dyn {trait_name}") }
       row.push(target)
