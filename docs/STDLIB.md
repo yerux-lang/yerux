@@ -4,6 +4,114 @@ All APIs below are from `src/prelude*.yx` — ordinary Yerux code compiled only 
 
 ---
 
+## Executable examples
+
+These examples exercise 25 commonly used symbols. Their `output` blocks are checked by `bash tests/doctests.sh` and included in the standard-library reference.
+
+### List
+
+```yerux
+fn main() {
+  var xs = List<Int>.new()
+  xs.push(3)
+  xs.push(1)
+  xs.sort()
+  print(xs.len())
+  print(xs.get(0))
+}
+```
+```output
+2
+1
+```
+
+### Map
+
+```yerux
+fn main() {
+  var ages = Map<String, Int>.new()
+  ages.insert(String.from("Ada"), 37)
+  let found = ages.contains("Ada")
+  let age = ages.get("Ada")
+  print(found)
+  print(age)
+}
+```
+```output
+true
+37
+```
+
+### String
+
+```yerux
+fn main() {
+  var greeting = String.from("hello")
+  greeting.push_str(" world")
+  let index = greeting.find("world")
+  let loud = greeting.to_upper()
+  print(index)
+  print(loud)
+}
+```
+```output
+6
+HELLO WORLD
+```
+
+### Option
+
+```yerux
+fn main() {
+  let maybe = Option.Some(4)
+  let present = maybe.is_some()
+  let doubled = maybe.map(|n: Int| -> Int { return n * 2 })
+  print(present)
+  print(doubled.unwrap())
+}
+```
+```output
+true
+8
+```
+
+### Result
+
+```yerux
+fn main() {
+  let parsed: Result<Int, String> = Result.Ok(12)
+  let success = parsed.is_ok()
+  let plus_one: Result<Int, String> = Result<Int, String>.Ok(3).map(|n: Int| -> Int { return n + 1 })
+  print(success)
+  print(plus_one.unwrap())
+}
+```
+```output
+true
+4
+```
+
+### `std.fmt`
+
+```yerux
+import std.fmt
+
+fn main() {
+  print(fmt.format_int(255, 16))
+  print(fmt.group(1234567, ","))
+  print(fmt.fixed(3.14159, 2))
+  print(fmt.pad_left("7", 3, '0'))
+}
+```
+```output
+ff
+1,234,567
+3.14
+007
+```
+
+---
+
 ## String
 
 `String` is an owned, growable UTF-8 heap string (pointer, length, capacity). Freed automatically at end of scope. Single owner; passed by `move`, `view`, or `mut`.
