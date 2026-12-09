@@ -221,6 +221,25 @@ impl String {
         if sep_len == 0 { panic("String.split separator is empty") }
         var out = List<String>.new()
         var start = 0
+        // The common one-byte separator can be scanned without repeatedly
+        // calling the general substring search routine.
+        if sep_len == 1 {
+            let separator = sep.byte(0)
+            var i = 0
+            while i < self.len() {
+                if self.byte(i) == separator {
+                    var piece = String.new()
+                    piece.push_slice(self, start, i)
+                    out.push(move piece)
+                    start = i + 1
+                }
+                i = i + 1
+            }
+            var last = String.new()
+            last.push_slice(self, start, self.len())
+            out.push(move last)
+            return out
+        }
         var i = self.find_from(sep, 0)
         // a match of a valid separator in a valid string starts and ends on character boundaries: no slice checks
         while i >= 0 {
@@ -392,15 +411,16 @@ impl List<String> {
         var r = String.new()
         var i = 0
         let n = self.len()
-        // many parts: one allocation for the whole result (a few short parts fit the first block anyway)
-        if n >= 8 {
-            var total = 0
-            while i < n {
-                total = total + self.at(i).len()
-                i = i + 1
-            }
-            r.reserve(total + sep.len() * (n - 1))
+        // Reserving also helps short joins: a few parts can exceed the initial
+        // string capacity and otherwise trigger a second allocation.
+        var total = 0
+        while i < n {
+            total = total + self.at(i).len()
+            i = i + 1
         }
+        var separator_bytes = 0
+        if n > 1 { separator_bytes = sep.len() * (n - 1) }
+        r.reserve(total + separator_bytes)
         i = 0
         while i < n {
             if i > 0 {
