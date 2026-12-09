@@ -1,10 +1,10 @@
 // Driver for the self-hosted compiler. The stage binaries are installed beside it.
 //
-//   yerux-self build|run|test|check|fmt|doc|c ...   yerux-self new|add|remove|lock|update
+//   yerux-self build|run|test|check|fmt|doc|lsp|c ...   yerux-self new|add|remove|lock|update
 //
 // It runs lexer -> parser -> resolve -> types -> codegen (or lower -> x64/a64) as separate programs and cleans up
 // between them; `--stage2` rebuilds the compiler itself (the fixpoint of tests/selfhost_stage2.sh). Not covered:
-// anything the Rust driver (src/main.rs) has beyond these commands, e.g. `lsp`, `bench`. Plan: docs/plan-2.0/selfhost.md.
+// anything the Rust driver (src/main.rs) has beyond these commands, e.g. `bench`. Plan: docs/plan-2.0/selfhost.md.
 import std.env
 import std.fs
 import std.io
@@ -1457,12 +1457,29 @@ fn run_doc(cli: view List<String>) -> Int {
   return doc.generate(names, files, output, html)
 }
 
+fn run_lsp(cli: view List<String>) -> Int {
+  for i in 2..cli.len() {
+    let arg = cli.at(i)
+    if arg == "--help" || arg == "-h" { print("usage: yerux-self lsp [--stdio]"); return 0 }
+    if arg != "--stdio" { report("lsp", "unknown option {arg}"); return 2 }
+  }
+  match env.current_exe() {
+    Err(error) => { report("locating stage binaries", error.message); return 1 }
+    Ok(exe) => {
+      let server = path.join(path.parent(exe), "lsp")
+      if !fs.is_file(server) { report("lsp", "install the native lsp executable next to yerux-self"); return 1 }
+      return run_program(server, List<String>.new())
+    }
+  }
+}
+
 fn usage() {
   print("usage: yerux-self [build|check|c] [FILE.yx|PROJECT_DIR|yerux.toml] [-o OUTPUT] [--debug|--release] [--no-opt] [--runtime DIRECTORY] [--locked] [--native|--backend-c|--emit-ast|--keep-c] [--target x86-64|aarch64] | --stage2 [--sources DIR] [-o DIR]")
   print("usage: yerux-self run [FILE.yx|PROJECT_DIR|yerux.toml] [--native|--backend-c] [-- PROGRAM_ARGS...]")
   fmt_usage()
   test_usage()
   doc_usage()
+  print("usage: yerux-self lsp [--stdio]")
   print("usage: yerux-self new|add|remove|lock|update [--help]")
 }
 
@@ -1514,6 +1531,7 @@ fn main() {
   if cli.len() > 1 && cli.at(1) == "test" { env.exit(run_tests(cli)); return }
   if cli.len() > 1 && cli.at(1) == "fmt" { env.exit(run_fmt(cli)); return }
   if cli.len() > 1 && cli.at(1) == "doc" { env.exit(run_doc(cli)); return }
+  if cli.len() > 1 && cli.at(1) == "lsp" { env.exit(run_lsp(cli)); return }
   if cli.len() > 1 && (cli.at(1) == "new" || cli.at(1) == "add" || cli.at(1) == "remove" || cli.at(1) == "lock" || cli.at(1) == "update") {
     env.exit(run_package_command(cli))
     return

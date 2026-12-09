@@ -72,6 +72,7 @@ if [ "${YERUX_SELFHOST:-0}" = 1 ]; then
   cp -R "$ROOT/target/selfhost/runtime/." "$YERUX_RUNTIME/"
   mkdir -p "$YERUX_RUNTIME/std"
   cp -R "$ROOT/src/std/." "$YERUX_RUNTIME/std/"
+  cp "$ROOT/src/c_runtime.h" "$ROOT"/src/c_selfhost_*.[ch] "$YERUX_RUNTIME/"
   export YERUX_RUNTIME
 fi
 

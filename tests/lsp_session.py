@@ -7,6 +7,8 @@ and a sample of renames (items and locals) whose WorkspaceEdit is applied to a c
 check. Then didChange sessions (a syntax error and a type error get diagnostics with the right line and a range,
 the fix clears them) and completion / signatureHelp / prepareRename on a small file.
 usage: tests/lsp_session.py [--all]   (default: a sample of renames per project; --all renames every item and local)
+       tests/lsp_session.py --syntax      (document sync and syntax diagnostics only)
+       tests/lsp_session.py --transport   (JSON-RPC framing and lifecycle only)
 """
 import glob, json, os, queue, re, shutil, subprocess, sys, tempfile, threading, time
 
@@ -23,9 +25,10 @@ def fail(msg):
 
 
 class LSP:
-    def __init__(self):
+    def __init__(self, *, stdio=False):
         env = dict(os.environ, YERUX_LSP_DEBOUNCE_MS="40")
-        self.p = subprocess.Popen([Y, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+        args = [Y, "lsp", "--stdio"] if stdio else [Y, "lsp"]
+        self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
         self.id = 0
         self.q = queue.Queue()
         self.diags = {}
@@ -165,6 +168,94 @@ def rename_check(L, files, main, f, pos, what, tmp_tree):
 def real_projects():
     out = sorted(glob.glob("examples/real/*.yx")) + sorted(d for d in glob.glob("examples/real/*") if os.path.isdir(d))
     return out
+
+
+def transport_session():
+    L = LSP(stdio=True)
+    try:
+        # A malformed body does not consume the next frame. Send a UTF-8 request
+        # with the body split across writes and a case-insensitive header.
+        L.p.stdin.write(b"Content-Length: 1\r\n\r\n{")
+        request_id = "id-é🙂"
+        body = json.dumps({"jsonrpc": "2.0", "id": request_id, "method": "initialize",
+                           "params": {"capabilities": {}}}, ensure_ascii=False).encode()
+        L.p.stdin.write(b"content-length: %d\r\n\r\n" % len(body) + body[:13])
+        L.p.stdin.flush()
+        L.p.stdin.write(body[13:])
+        L.p.stdin.flush()
+        reply = L.q.get(timeout=5)
+        if (reply is None or reply.get("jsonrpc") != "2.0" or reply.get("id") != request_id
+                or reply.get("result", {}).get("serverInfo", {}).get("name") != "yerux lsp"
+                or not isinstance(reply.get("result", {}).get("capabilities"), dict)):
+            fail("initialize: incorrect response %r" % (reply,))
+        L.note("initialized", {})
+        reply = L.req("yerux/unknownMethod", None, 5)
+        if reply.get("error") != {"code": -32601, "message": "method not supported: yerux/unknownMethod"}:
+            fail("JSON-RPC: incorrect unknown method response %r" % (reply,))
+        if L.req("shutdown", None, 5).get("result", False) is not None:
+            fail("shutdown: expected null")
+        L.note("exit", None)
+        if L.p.wait(5) != 0:
+            fail("exit after shutdown: expected status 0")
+    finally:
+        if L.p.poll() is None:
+            L.close()
+    L = LSP()
+    try:
+        L.note("exit", None)
+        if L.p.wait(5) != 1:
+            fail("exit before shutdown: expected status 1")
+    finally:
+        if L.p.poll() is None:
+            L.close()
+
+
+def syntax_session():
+    L = LSP()
+    try:
+        reply = L.req("initialize", {"capabilities": {}})
+        sync = reply["result"]["capabilities"].get("textDocumentSync", {})
+        if sync != {"openClose": True, "change": 2, "save": True}:
+            fail("initialize: incorrect textDocumentSync %r" % (sync,))
+        with tempfile.TemporaryDirectory(prefix="lsp_syntax_") as d:
+            path = os.path.join(d, "unsaved.yx")
+            source = 'fn main() { print("🙂") }'
+            u = L.open(path, source)
+            if L.diag(u) != []:
+                fail("didOpen: valid unsaved buffer had diagnostics")
+
+            def change(version, changes):
+                L.note("textDocument/didChange", {"textDocument": {"uri": u, "version": version},
+                                                 "contentChanges": changes})
+                return L.diag(u)
+
+            # Replace the closing parenthesis after a non-BMP character.
+            offset = len(source[:source.index(')', source.index('🙂'))].encode("utf-16-le")) // 2
+            span = {"start": {"line": 0, "character": offset},
+                    "end": {"line": 0, "character": offset + 1}}
+            errors = change(2, [{"range": span, "text": "]"}])
+            if errors != [{"range": span, "severity": 1, "source": "yerux", "message": "expected ')'"}]:
+                fail("didChange: incorrect UTF-16 diagnostic %r" % (errors,))
+            if change(3, [{"range": span, "text": ")"}]) != []:
+                fail("didChange: repairing incremental edit did not clear errors")
+            errors = change(4, [{"text": 'fn main() { let x = "unterminated'}])
+            expected = {"range": {"start": {"line": 0, "character": 20},
+                                  "end": {"line": 0, "character": 21}},
+                        "severity": 1, "source": "yerux", "message": "unterminated string"}
+            if errors != [expected]:
+                fail("didChange: incorrect lexer diagnostic %r" % (errors,))
+            if change(5, [{"text": source}]) != []:
+                fail("didChange: replacing buffer did not clear errors")
+            L.note("textDocument/didSave", {"textDocument": {"uri": u}})
+            if L.diag(u) != []:
+                fail("didSave: expected clean diagnostics")
+            L.note("textDocument/didClose", {"textDocument": {"uri": u}})
+            if L.diag(u) != []:
+                fail("didClose: diagnostics were not cleared")
+            if os.path.exists(path):
+                fail("language server wrote the unsaved buffer to disk")
+    finally:
+        L.close()
 
 
 def session(proj):
@@ -327,6 +418,14 @@ def small_session():
 
 
 if __name__ == "__main__":
+    if "--syntax" in sys.argv:
+        syntax_session()
+        print("lsp syntax: failures %d" % len(fails))
+        sys.exit(1 if fails else 0)
+    if "--transport" in sys.argv:
+        transport_session()
+        print("lsp transport: failures %d" % len(fails))
+        sys.exit(1 if fails else 0)
     t0 = time.time()
     tot_s = tot_r = 0
     projects = real_projects()

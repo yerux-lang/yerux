@@ -1,0 +1,367 @@
+// Standalone Yerux language server. Reads and writes Content-Length framed JSON-RPC over stdio.
+// This entry point is built beside yerux-self in a native installation.
+import std.env
+import std.fs
+import std.io
+import std.json
+import std.path
+import std.process
+
+struct Input { bytes: [UInt8; 4096], at: Int, end: Int }
+
+fn next_byte(input: mut Input) -> Int {
+  if input.at == input.end {
+    match io.read_stdin_bytes(input.bytes) {
+      Err(error) => { return -1 }
+      Ok(count) => {
+        if count == 0 { return -1 }
+        input.at = 0
+        input.end = count
+      }
+    }
+  }
+  let byte = input.bytes.at(input.at).to_int()
+  input.at = input.at + 1
+  return byte
+}
+
+// Bound header and body size before reserving memory. Support partial reads and multiple frames per read.
+fn read_message(input: mut Input) -> Option<String> {
+  var length = -1
+  var line = String.new()
+  var remaining = 8192
+  while remaining > 0 {
+    let byte = next_byte(input)
+    if byte < 0 { return None }
+    remaining = remaining - 1
+    if byte != 10 { line.push_byte(byte); continue }
+    let header = line.trim_end()
+    if header.len() == 0 { break }
+    let colon = header.find(":")
+    if colon >= 0 && header.slice(0, colon).to_lower().eq("content-length") {
+      let value = header.slice(colon + 1, header.len()).trim()
+      if length >= 0 || value.len() == 0 { return None }
+      length = 0
+      for i in 0..value.len() {
+        let digit = value.byte(i) - 48
+        if digit < 0 || digit > 9 { return None }
+        length = length * 10 + digit
+        if length > 16777216 { return None }
+      }
+    }
+    line.clear()
+  }
+  if length < 0 || remaining == 0 { return None }
+  var body = String.new()
+  body.reserve(length)
+  for i in 0..length {
+    let byte = next_byte(input)
+    if byte < 0 { return None }
+    body.push_byte(byte)
+  }
+  return Some(move body)
+}
+
+fn send(body: view String) -> Bool {
+  match io.write_stdout("Content-Length: {body.len()}\r\n\r\n{body}") {
+    Ok(written) => { return true }
+    Err(error) => { return false }
+  }
+}
+
+struct Document { uri: String, source: String }
+
+fn string_field(value: view json.Value, key: view String) -> String {
+  match value {
+    Obj(fields) => {
+      let i = json.find(fields, key)
+      if i >= 0 {
+        match fields.at(i).value {
+          Str(s) => { return String.from(s) }
+          _ => {}
+        }
+      }
+    }
+    _ => {}
+  }
+  return String.new()
+}
+
+fn int_field(value: view json.Value, key: view String) -> Int {
+  match value {
+    Obj(fields) => {
+      let i = json.find(fields, key)
+      if i >= 0 {
+        match fields.at(i).value {
+          Int(n) => { return n }
+          _ => {}
+        }
+      }
+    }
+    _ => {}
+  }
+  return -1
+}
+
+fn byte_offset(source: view String, position: view json.Value) -> Int {
+  let line = int_field(position, "line")
+  let column = int_field(position, "character")
+  if line < 0 || column < 0 { return -1 }
+  var at = 0
+  var row = 0
+  while row < line && at < source.len() {
+    if source.byte(at) == 10 { row = row + 1 }
+    at = at + 1
+  }
+  if row != line { return -1 }
+  var units = 0
+  while units < column && at < source.len() && source.byte(at) != 10 && source.byte(at) != 13 {
+    let size = source.char_size(at)
+    at = at + size
+    units = units + 1
+    if size == 4 { units = units + 1 }
+  }
+  if units != column { return -1 }
+  return at
+}
+
+fn position_offset(source: view String, range: view List<json.Member>, key: view String) -> Int {
+  let i = json.find(range, key)
+  if i < 0 { return -1 }
+  return byte_offset(source, range.at(i).value)
+}
+
+fn edit(document: mut Document, change: view json.Value) {
+  match change {
+    Obj(fields) => {
+      let replacement = string_field(change, "text")
+      let index = json.find(fields, "range")
+      if index < 0 {
+        document.source = String.from(replacement)
+        return
+      }
+      match fields.at(index).value {
+        Obj(range) => {
+          let from = position_offset(document.source, range, "start")
+          let to = position_offset(document.source, range, "end")
+          if from < 0 || to < from { return }
+          let prefix = document.source.slice(0, from)
+          let suffix = document.source.slice(to, document.source.len())
+          document.source = "{prefix}{replacement}{suffix}"
+        }
+        _ => {}
+      }
+    }
+    _ => {}
+  }
+}
+
+fn utf16_column(line: view String, column: Int) -> Int {
+  var at = 0
+  var units = 0
+  for i in 0..column {
+    if at >= line.len() { break }
+    let size = line.char_size(at)
+    at = at + size
+    units = units + 1
+    if size == 4 { units = units + 1 }
+  }
+  return units
+}
+
+fn hex_digit(byte: Int) -> Int {
+  if byte >= 48 && byte <= 57 { return byte - 48 }
+  if byte >= 97 && byte <= 102 { return byte - 87 }
+  return -1
+}
+
+fn diagnostic_rows(raw: view String, source: view String) -> String {
+  let lines = source.split("\n")
+  var diagnostics = String.new()
+  for row in raw.split("\n") {
+    let fields = row.split(":")
+    if fields.len() != 5 || fields.at(0) != "Error" { continue }
+    var line = 0
+    var column = 0
+    var size = 0
+    if !fields.at(2).parse_int(line) || !fields.at(3).parse_int(column) ||
+        !fields.at(4).parse_int(size) || line <= 0 || line > lines.len() { continue }
+    let hex = fields.at(1)
+    var message = String.new()
+    for i in 0..hex.len() / 2 {
+      let high = hex_digit(hex.byte(i * 2))
+      let low = hex_digit(hex.byte(i * 2 + 1))
+      if high < 0 || low < 0 { break }
+      message.push_byte(high * 16 + low)
+    }
+    if !io.valid_utf8(message) { continue }
+    let current = lines.at(line - 1)
+    if column < 1 { column = 1 }
+    if size < 1 { size = 1 }
+    let start = utf16_column(current, column - 1)
+    var end = utf16_column(current, column - 1 + size)
+    if end <= start { end = start + 1 }
+    let range = "{{\"start\":{{\"line\":{line - 1},\"character\":{start}}},\"end\":{{\"line\":{line - 1},\"character\":{end}}}}}"
+    if diagnostics.len() > 0 { diagnostics.push_byte(44) }
+    let quoted = json.quote(message)
+    diagnostics.push_str("{{\"range\":{range},\"severity\":1,\"source\":\"yerux\",\"message\":{quoted}}}")
+  }
+  return move diagnostics
+}
+
+fn syntax(stages: view String, work: view String, source: view String) -> Option<String> {
+  let file = path.join(work, "document.yx")
+  let tokens = path.join(work, "tokens")
+  if fs.write(file, source).is_err() { return None }
+  var args = List<String>.new()
+  args.push(String.from(file))
+  args.push(String.from("--positioned"))
+  args.push(String.from("--columns"))
+  match process.run(path.join(stages, "lexer"), args) {
+    Err(error) => { return None }
+    Ok(output) => {
+      if output.status.code != 0 { return Some(diagnostic_rows(output.stdout, source)) }
+      if fs.write(tokens, output.stdout).is_err() { return None }
+    }
+  }
+  args.clear()
+  args.push(String.from(tokens))
+  args.push(String.from("--build"))
+  match process.run(path.join(stages, "parser"), args) {
+    Err(error) => { return None }
+    Ok(output) => {
+      if output.status.code != 0 { return Some(diagnostic_rows(output.stdout, source)) }
+      return Some(String.new())
+    }
+  }
+}
+
+fn publish(uri: view String, diagnostics: view String) -> Bool {
+  let quoted = json.quote(uri)
+  return send("{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{{\"uri\":{quoted},\"diagnostics\":[{diagnostics}]}}}}")
+}
+
+fn document_event(method: view String, params: view json.Value, documents: mut List<Document>,
+    stages: view String, work: view String) -> Bool {
+  match params {
+    Obj(fields) => {
+      let index = json.find(fields, "textDocument")
+      if index >= 0 { return update_document(method, fields.at(index).value, fields, documents, stages, work) }
+    }
+    _ => {}
+  }
+  return true
+}
+
+fn update_document(method: view String, metadata: view json.Value, params: view List<json.Member>,
+    documents: mut List<Document>, stages: view String, work: view String) -> Bool {
+  let uri = string_field(metadata, "uri")
+  if uri.len() == 0 { return true }
+  var at = -1
+  for i in 0..documents.len() {
+    if documents.at(i).uri == uri { at = i; break }
+  }
+  if method == "textDocument/didClose" {
+    if at >= 0 { let removed = documents.remove(at) }
+    return publish(uri, "")
+  }
+  if method == "textDocument/didOpen" {
+    let source = string_field(metadata, "text")
+    if at < 0 {
+      at = documents.len()
+      documents.push(Document { uri: String.from(uri), source: move source })
+    } else { documents.set(at, Document { uri: String.from(uri), source: move source }) }
+  }
+  if at < 0 { return true }
+  if method == "textDocument/didChange" {
+    let index = json.find(params, "contentChanges")
+    if index < 0 { return true }
+    match params.at(index).value {
+      Arr(items) => {
+        var document = Document { uri: String.from(uri), source: String.from(documents.at(at).source) }
+        for change in items { edit(document, change) }
+        documents.set(at, move document)
+      }
+      _ => { return true }
+    }
+  }
+  match syntax(stages, work, documents.at(at).source) {
+    Some(diagnostics) => { return publish(uri, diagnostics) }
+    None => { return true }
+  }
+}
+
+fn run(stages: view String, work: view String) -> Int {
+  var documents = List<Document>.new()
+  var input = Input { bytes: [0u8; 4096], at: 0, end: 0 }
+  var shutdown = false
+  while true {
+    let frame = read_message(input)
+    let body = match move frame {
+      Some(raw) => move raw
+      None => { break }
+    }
+    if !io.valid_utf8(body) { continue }
+    let parsed = json.parse(body)
+    match move parsed {
+      Ok(message) => {
+        match message {
+          Obj(fields) => {
+            let method_index = json.find(fields, "method")
+            if method_index < 0 { continue }
+            let method = match fields.at(method_index).value {
+              Str(name) => String.from(name)
+              _ => { continue }
+            }
+            if method == "exit" { break }
+            let id_index = json.find(fields, "id")
+            if id_index < 0 {
+              if !shutdown && (method == "textDocument/didOpen" || method == "textDocument/didChange" ||
+                  method == "textDocument/didSave" || method == "textDocument/didClose") {
+                let params_index = json.find(fields, "params")
+                if params_index >= 0 && !document_event(method, fields.at(params_index).value, documents, stages, work) {
+                  return 1
+                }
+              }
+              continue
+            }
+            let id = json.to_string(fields.at(id_index).value)
+            if method == "initialize" {
+              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"capabilities\":{{\"textDocumentSync\":{{\"openClose\":true,\"change\":2,\"save\":true}}}},\"serverInfo\":{{\"name\":\"yerux lsp\"}}}}}}") { return 1 }
+            } else if method == "shutdown" {
+              shutdown = true
+              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":null}}") { return 1 }
+            } else {
+              let description = json.quote("method not supported: {method}")
+              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{{\"code\":-32601,\"message\":{description}}}}}") { return 1 }
+            }
+          }
+          _ => {}
+        }
+      }
+      Err(error) => {}
+    }
+  }
+  if shutdown { return 0 }
+  return 1
+}
+
+fn main() {
+  let executable = env.current_exe()
+  let stages = match move executable {
+    Ok(file) => path.parent(file)
+    Err(error) => { io.exit(1); return }
+  }
+  var args = List<String>.new()
+  args.push(String.from("-d"))
+  match process.run("mktemp", args) {
+    Err(error) => { io.exit(1) }
+    Ok(output) => {
+      if output.status.code != 0 { io.exit(1); return }
+      let work = output.stdout.trim_end()
+      let status = run(stages, work)
+      let removed = fs.remove_dir_all(work)
+      io.exit(status)
+    }
+  }
+}

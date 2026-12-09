@@ -2,6 +2,7 @@
 # Package and verify a native Linux x86-64 selfhost installation for offline bootstrap.
 
 binary_seed_stages=(lexer parser resolve lower x64 a64 codegen fmt yerux-self package_tool)
+native_install_stages=("${binary_seed_stages[@]}" lsp)
 
 seed_fail() {
   printf 'binary seed: %s\n' "$*" >&2
@@ -20,7 +21,10 @@ seed_manifest() (
   special=$(find . ! -type d ! -type f -print -quit) || return 1
   [[ -z $special ]] || { seed_fail 'expected only regular files and directories'; return 1; }
   [[ -s runtime/native-library.ast && -d runtime/std ]] || { seed_fail 'native runtime is incomplete'; return 1; }
-  for stage in "${binary_seed_stages[@]}"; do
+  # Keep existing format-1 seeds usable. New installs also carry the LSP.
+  local stages=("${binary_seed_stages[@]}")
+  if [[ -e lsp ]]; then stages+=(lsp); fi
+  for stage in "${stages[@]}"; do
     [[ -f $stage && -x $stage ]] || { seed_fail "missing executable $stage"; return 1; }
     header=$(od -An -tx1 -N7 "$stage" | tr -d ' \n') || return 1
     machine=$(od -An -tx1 -j18 -N2 "$stage" | tr -d ' \n') || return 1
@@ -90,6 +94,7 @@ pack_binary_seed() (
   for stage in "${binary_seed_stages[@]}"; do
     install "$installation/$stage" "$work/$stage"
   done
+  if [[ -f $installation/lsp ]]; then install "$installation/lsp" "$work/lsp"; fi
   cp -RP -- "$installation/runtime/"prelude_*.yx "$installation/runtime/native-library.ast" \
     "$installation/runtime/std" "$work/runtime/"
   seed_manifest "$work" "$version" "$commit" >"$work/MANIFEST"

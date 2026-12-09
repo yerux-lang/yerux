@@ -8,6 +8,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   `codegen: Show for T`, and agrees on six more diagnostics (friction 337).
 - `yerux-self` accepts `to_string()` on an impl's type parameter and rejects `dyn Trait` as a generic argument outside
   `Box`, like `yerux check` (friction 336).
+- `selfhost/lower.yx` (native path without Rust) takes `type` aliases, `for .. step`, `from`/`try_from` of ranges, printing
+  values of a range type and generic instantiations over ranges, with the same IR as Rust.
 - `match` accepts string literal patterns on a `String` or `Text` (friction 328); the checker rewrites them into `==` tests, and `selfhost/lower.yx` lowers them like Rust (native path without Rust).
 - `yerux-self check` agrees on `List<..>` used as a value, `print` with two arguments and the arity of `eq`/`cmp`
   (friction 334).
