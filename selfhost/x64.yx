@@ -1536,7 +1536,8 @@ fn divide_by(a: mut Asm, d: Int, remainder: Bool) {
 fn by_constant(a: view Asm, i: view ir.Inst) -> Bool {
   if !(i.name == "Div" || i.name == "Mod" || i.name == "DivU" || i.name == "ModU") { return false }
   if a.home.at(i.b) != x64alloc.CONSTANT { return false }
-  return a.values.at(i.b) >= 2 && a.values.at(i.b) < 2147483648
+  let d = a.values.at(i.b)
+  return d >= 2 && (d < 2147483648 || (d == 2147483648 && (i.name == "Div" || i.name == "Mod")))
 }
 
 // lea rax, [rax + rcx * scale]
