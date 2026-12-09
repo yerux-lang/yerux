@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
 # Writes selfhost/check/names.yx: the names the library gives to String and List, read from the library itself.
 #
-#   selfhost/gen_names.sh >selfhost/check/names.yx      (tests/selfhost_names.sh fails when the file is stale)
+#   selfhost/gen_names.sh --write                     (regenerate the checked-in table)
+#   selfhost/gen_names.sh                             (print it; tests/selfhost_names.sh checks freshness)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [ "${1:-}" = --write ]; then
+  exec >selfhost/check/names.yx
+elif [ "$#" -ne 0 ]; then
+  echo "usage: selfhost/gen_names.sh [--write]" >&2
+  exit 2
+fi
 export LC_ALL=C
 
 # methods (functions taking `self`) of the impls of one type in the preludes; $1 matches the type after `impl .. for`
