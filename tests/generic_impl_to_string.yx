@@ -1,0 +1,14 @@
+// mode: run
+// `to_string` on a value of an impl's type parameter, one instance per type
+trait Label { fn label(view self) -> String }
+struct Pair<A, B> { a: A, b: B }
+impl<T: Label> Label for Pair<T, T> {
+  fn label(view self) -> String { return "({self.a.label()}, {self.b.to_string()})" }
+}
+impl Label for Int { fn label(view self) -> String { return "i{self}" } }
+fn shown<T: Show>(x: view T) -> String { return x.to_string() }
+fn main() {
+  let p = Pair { a: 1, b: 2 }
+  print(p.label())
+  print(shown(7))
+}

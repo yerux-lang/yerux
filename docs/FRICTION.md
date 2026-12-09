@@ -1181,3 +1181,14 @@ check that Rust makes before a parse error, and `fn Clone` after a `derive`. Tes
 spells out mapping pairs and config getters into domain structs; there is no schema-driven request binding or config-to-struct
 loader. A design sketch for possible `FromForm`/`FromConfig` traits and derives is in [`REQUEST_BINDING.md`](REQUEST_BINDING.md).
 The example uses one-request `test_client` calls and does not exercise socket lifecycle or multiple-worker behavior (see 333).
+
+### 336. Fixed: findings of fuzz seed 810000 (H7, batch 13)
+
+`yerux-self` rejected a valid program with `codegen: type ?`: `to_string()` on an impl's type parameter. It also accepted
+`dyn Trait` as a generic argument of anything (`List<dyn Show>`, `Option<dyn Show>`), `l == 0` on a List, and
+`show()` on a function's type parameter whose bound does not promise it. First messages now match `yerux check` for
+a String or List next to a number or in `&&`/`||`, a variable called `print`, `Option()`, `Bool<..>`,
+`List<String>.from`, and an unknown variant on an enum that owns memory. Still different: a wrong `Option.concat(..)`
+and `Shared pop()` (both far-fetched fuzz inputs), a module item checked before a parse error, `fn Clone` after a
+`derive`, and `x.show()` on a type parameter whose concrete type has no `Show` (rejected as `codegen: Show for Q`).
+Tests `tests/e2602_*` to `tests/e2612_*`, `tests/generic_impl_to_string.yx`.
