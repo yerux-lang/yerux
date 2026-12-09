@@ -2830,7 +2830,12 @@ fn finish_tables(l: mut Lower) {
       let name = String.from(l.trait_methods.at(t).at(k))
       let target = named_target(l, method_label(l, concrete, name, trait_name))
       if target < 0 { unsupported("the method {name} of {concrete} as a dyn {trait_name}") }
-      row.push(target)
+      // Dyn methods receive a pointer to their erased object. A Copy scalar
+      // receiver is passed by value to its concrete implementation, so the
+      // table needs a thunk to load it from that pointer first.
+      if is_scalar(concrete) && !l.signatures.at(target).lent.at(0) {
+        row.push(helper(l, "__dyn_adapter", method_label(l, concrete, name, trait_name)))
+      } else { row.push(target) }
     }
     l.vtables.push(move row)
   }
@@ -5607,14 +5612,34 @@ fn routine(l: mut Lower, tree: view List<ast.AstNode>, k: Int) -> ir.Function {
   var parameters = 3
   if name == "__str_push_int" || name == "__str_push_char" || name == "__list_grow" ||
     name == "__str_char_at" || name == "__str_char_size" || name == "__str_reserve" { parameters = 2 }
-  if ty != "" { parameters = 1 }
+  if name == "__dyn_adapter" {
+    let target = named_target(l, ty)
+    let signature = l.signatures.at(target)
+    parameters = signature.lent.len()
+    if signature.result != "" && !is_scalar(signature.result) { parameters = parameters + 1 }
+  }
+  if ty != "" && name != "__dyn_adapter" { parameters = 1 }
   if name == "__drop_env" { parameters = 2 }
   if name == "__panic_drop" { parameters = 1 }
   l.recover = false
   l.registers = parameters
   l.current = block(l)
   var result = -1
-  if name == "__str_reserve" { reserve_bytes(l) } else if name == "__str_push" { push_bytes(l) } else if name == "__str_push_int" { push_int(l) } else if
+  if name == "__dyn_adapter" {
+    let target = named_target(l, ty)
+    let return_ty = String.from(l.signatures.at(target).result)
+    let aggregate_result = return_ty != "" && !is_scalar(return_ty)
+    let self_at = if aggregate_result { 1 } else { 0 }
+    let self_value = load(l, self_at, 0)
+    var args = List<Int>.new()
+    for argument in 0..parameters {
+      if argument == self_at { args.push(self_value) } else { args.push(argument) }
+    }
+    if return_ty != "" && !aggregate_result { result = register(l) }
+    var call = instruction(ir.Kind.Call, result, -1, -1, target)
+    for argument in args { call.args.push(argument) }
+    emit(l, move call)
+  } else if name == "__str_reserve" { reserve_bytes(l) } else if name == "__str_push" { push_bytes(l) } else if name == "__str_push_int" { push_int(l) } else if
   name == "__str_push_char" {
     push_char(l)
   } else if name == "__str_char_at" {
@@ -5646,7 +5671,8 @@ fn routine(l: mut Lower, tree: view List<ast.AstNode>, k: Int) -> ir.Function {
   var slots = List<Int>.new()
   for slot in 0..l.slots.len() { slots.push(l.slots.at(slot)) }
   // the Rust compiler numbers these by its own table of types; here, by the order they are asked for
-  if name == "__panic_drop" {
+  if name == "__dyn_adapter" { name.push_str("_"); name.push_str(ty) }
+  else if name == "__panic_drop" {
     var before = 0
     for j in 0..k {
       if l.helpers.at(j).kind == "__panic_drop" { before = before + 1 }
