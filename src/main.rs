@@ -1,5 +1,8 @@
 // yerux v0.2 — the Yerux compiler driver
 // Pipeline: lexer -> parser -> checker (types + ownership) -> C backend -> cc
+// Input: the command line (src/cli_commands.tsv describes every command). Output: the command's result on stdout, diagnostics
+// on stderr and its exit status (0 ok, 1 failed check/test/program, 2 usage). `--selfhost` hands over to selfhost.rs.
+// Not covered: the logic of any phase: each `mod` below owns one (syntax, check, ir, opt, backends, lsp, project). See docs/CLI.md.
 mod a64;
 mod bench;
 mod doc;

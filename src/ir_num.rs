@@ -1,4 +1,6 @@
 // IR lowering of the numeric types (see numeric.rs): literals, arithmetic, comparisons, conversions.
+// Input/output: methods of the IR lowering `L` in ir.rs (`use super::*`), not a standalone module.
+// Not covered: checking (check_num.rs) or the types themselves (numeric.rs).
 use super::*;
 use crate::numeric::*;
 

@@ -1,4 +1,6 @@
 //! The handle-relative filesystem operations used by std.fs.remove_dir_all.
+//! Input: openat/unlinkat-style syscalls (257, 263) in the IR. Output: Win32 stubs working on directory handles.
+//! Not covered: other relative operations. Note: only reachable stubs are emitted (`reachable`). See docs/WINDOWS.md.
 use super::*;
 
 const SYSCALLS: [i64; 2] = [257, 263];

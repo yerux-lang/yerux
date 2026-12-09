@@ -1,4 +1,10 @@
-// Linux AArch64 emitter for the shared IR. Stack slots hold the IR virtual registers.
+// Linux AArch64 emitter for the shared IR (plan: docs/plan-2.0/backend-runtime.md, B3). Stack slots hold the IR virtual registers.
+//
+//   a64 FILE.ir -o BIN
+//
+// FILE.ir is the textual IR read by selfhost/ir.yx; BIN is a static ELF. Mirrors src/a64.rs.
+// Not covered: register allocation (every vreg lives in a stack slot) and anything the encoder does not know:
+// that stops with `unsupported: ...` and exit status 3. Verified only under qemu-aarch64 (tests/a64_yx.sh).
 import std.env
 import std.fs
 import std.io

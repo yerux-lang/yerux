@@ -1,4 +1,7 @@
 // What `scope`/`spawn` programs need from the prelude: the error of a worker that panicked can be shown.
+//
+// Copied beside the runtime by bootstrap.sh; the selfhost knows JoinHandle/ThreadPanic itself, so only this
+// `Show` impl is missing. Not covered: the rest of src/prelude_threads.yx (linked as prelude_sync.yx).
 impl Show for ThreadPanic {
   fn show(view self) -> String { return String.from("worker panicked") }
 }

@@ -1,5 +1,7 @@
 // The embedded standard-library modules: `import std.io` loads src/std/io.yx from inside the compiler, so no
 // file has to exist next to the program. Everything else about a std module is an ordinary module (modules.rs).
+// Input: a module key such as `std.io`. Output: its embedded source text. Note: adding a module needs both `MODULES` and
+// a `source` arm, and selfhost/bootstrap.sh copies src/std for the self-hosted compiler. Not covered: loading or checking (modules.rs).
 
 /// Every embedded standard-library module.
 pub const MODULES: &[&str] = &["std.io", "std.text", "std.sort", "std.iter", "std.fmt", "std.args", "std.cli", "std.collections", "std.time", "std.path", "std.math", "std.fs", "std.env", "std.net", "std.process", "std.hex", "std.hash", "std.rand", "std.log", "std.http", "std.http.server", "std.unicode", "std.compress", "std.kv", "std.sync", "std.caps"];

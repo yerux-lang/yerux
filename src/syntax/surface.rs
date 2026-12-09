@@ -1,4 +1,6 @@
 // Source AST before module loading, name resolution and constant folding.
+// Input: source text. Output: the canonical text dump of `yerux ast-file` / `locals-file` (the reference of selfhost/parser.yx).
+// Not covered: running the checker. Note: types and array lengths are kept as spelling handles, so dumps show what was written.
 use super::{lexical::Lexical, *};
 
 #[derive(Default)]

@@ -1,5 +1,7 @@
 // Checker support for the numeric types (see numeric.rs): literals, operand typing, explicit conversions,
 // math built-ins and the lazily compiled prelude functions (src/prelude.yx: `m__*`).
+// Input/output: methods of the `Checker` in check.rs (`use super::*`), not a standalone module.
+// Not covered: the IR lowering of numerics (ir_num.rs) or the type definitions (numeric.rs).
 use super::*;
 use crate::numeric::*;
 

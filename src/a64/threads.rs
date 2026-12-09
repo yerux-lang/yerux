@@ -1,4 +1,6 @@
 //! Linux worker lifecycle, futexes, and AArch64 memory ordering.
+//! Input: the `Asm` of a64.rs. Output: instructions for locks, atomics and worker start/stop (futex, release/acquire barriers).
+//! Note: x19 holds the worker's control block; the offsets above are shared with the runtime in a64.rs. Mirrors x64's thread code.
 use super::*;
 
 const CODE: i32 = 8;

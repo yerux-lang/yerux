@@ -1,4 +1,7 @@
 //! Select an installed Yerux driver before entering the seed compiler's pipeline.
+//! `--selfhost` forwards a command to the installed self-hosted driver (selfhost/yerux-self.yx) instead of the Rust pipeline;
+//! `fmt` and `lsp` are never forwarded. Input: the argument list. Output: `Some(exit status)` when forwarded, `None` to continue.
+//! Not covered: building the self-hosted compiler (selfhost/bootstrap.sh). Plan: docs/plan-2.0/selfhost.md.
 use std::{
     env, fs, io,
     path::{Path, PathBuf},

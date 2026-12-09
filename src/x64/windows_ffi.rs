@@ -1,4 +1,6 @@
 //! Win64 calls to a subset of the Universal CRT with portable C signatures.
+//! Input: the `IrProgram`. Output: `validate` rejects what the Windows target cannot call; stubs for the listed CRT functions.
+//! Not covered: any other C function (rejected with a clear message). See docs/WINDOWS.md.
 use super::*;
 
 const CRT: [(&str, &str); 4] = [

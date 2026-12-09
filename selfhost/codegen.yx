@@ -1,4 +1,10 @@
-// Lower the checked source AST to C using the production C runtime.
+// Lower the checked source AST to C using the production C runtime (the "stage" path of the bootstrap).
+//
+//   codegen FILE.ast [SOURCE-NAME USER-LINES] > FILE.c
+//
+// FILE.ast is the linked tree of resolve.yx; it is checked first with types.yx, so a program that does not check
+// produces diagnostics and no C. Compile the C with src/c_selfhost_stage.c (selfhost/bootstrap.sh does).
+// Not covered: the native backends (lower.yx + x64.yx / a64.yx). Plan: docs/plan-2.0/selfhost.md.
 import std.env
 import std.fs
 import std.io

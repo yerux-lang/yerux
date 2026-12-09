@@ -129,6 +129,8 @@ fn unsupported(m: mut Machine, node: Int, what: view String, extra: Text) -> Val
 fn tick(m: mut Machine, node: Int) -> Bool {
   if m.state != RUNNING { return false }
   m.steps = m.steps + 1
+  // Why a budget: a `comptime` call that never ends would hang the compiler, so it is cut after STEP_BUDGET steps with
+  // a diagnostic; what finishes sooner is folded as a constant.
   if m.steps > STEP_BUDGET {
     stop(m, node, "compile-time evaluation ran too long (more than {STEP_BUDGET} steps) [E-K2]")
     m.notes.push(String.from("why: the compiler runs this code while compiling, so it must finish; it may never end for some inputs"))

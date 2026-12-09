@@ -1,0 +1,104 @@
+## Introduction to the self-hosted compiler
+
+`selfhost/` is the Yerux compiler written in Yerux. The reference is still the Rust compiler in `src/`: every
+stage here is checked against its Rust counterpart (same tokens, same tree, same diagnostics, same IR, same
+output), and the tests listed below are what keeps the two from drifting. Plans and status:
+[docs/SELFHOST.md](../docs/SELFHOST.md), [docs/plan-2.0/selfhost.md](../docs/plan-2.0/selfhost.md) and
+[docs/plan-2.0/backend-runtime.md](../docs/plan-2.0/backend-runtime.md).
+
+The compiler is split in the same phases as `cmd/compile` in Go: a front end (text to checked tree), an IR, and
+back ends (IR to machine code or C). Each stage is a separate program that reads the previous stage's output
+file and writes its own, so a stage can be run, diffed and tested alone.
+
+### 1. Front end: lexing, parsing, resolving
+
+| File | Does | Rust counterpart |
+|---|---|---|
+| `lexer.yx` | source -> token rows (`--positioned` adds lines) | `src/syntax/`, `yerux tokens` |
+| `parser.yx` | token rows -> canonical flat AST | `src/syntax.rs`, `yerux ast-file` |
+| `ast.yx` | the flat tree model: a node, its `end`, accessors | |
+| `resolve.yx` | imports and modules -> one linked tree (`--emit-ast`) | `src/modules.rs` |
+| `fmt.yx` | token-based formatter (keeps comments and line breaks) | `src/fmt.rs` |
+| `comptime.yx` | `comptime` evaluation | `src/comptime.rs` |
+
+### 2. Type checking
+
+| File | Does | Rust counterpart |
+|---|---|---|
+| `locals.yx` | binding identities and closure captures | `src/check.rs` |
+| `type_terms.yx` | canonical type spellings and substitutions | `src/check.rs` |
+| `ownership.yx` | moved-bits per binding, joined at control-flow merges | `src/check.rs` |
+| `types.yx` | the checker proper; diagnostics identical to `yerux check` | `src/check*.rs` |
+| `names.yx` | **generated** list of library method names (see below) | |
+
+### 3. IR construction
+
+| File | Does | Rust counterpart |
+|---|---|---|
+| `ir.yx` | the IR model, its textual form and a reader of it | `src/ir.rs` |
+| `lower.yx` | checked tree -> IR, byte for byte equal to `yerux ir --full --no-opt` | `src/ir.rs` |
+
+### 4. Back ends
+
+| File | Does | Rust counterpart |
+|---|---|---|
+| `codegen.yx` | checked tree -> C over the production C runtime (the *stage* path) | `src/cgen.rs` |
+| `x64.yx`, `x64alloc.yx` | IR -> x86-64 ELF; linear-scan register allocation | `src/x64.rs`, `src/regalloc.rs` |
+| `a64.yx` | IR -> Linux AArch64 ELF | `src/a64.rs` |
+| `native.yx` | first native backend straight from the tree (a subset; older than `lower` + `x64`) | `src/x64.rs` |
+
+### 5. Driver and packages
+
+| File | Does |
+|---|---|
+| `yerux-self.yx` | the driver: `build`, `check`, `c`, `test`, `new/add/remove/lock/update`, `--stage2`; the stage binaries are installed beside it |
+| `package_manifest.yx`, `package_resolve.yx`, `package_git.yx`, `package_tool.yx`, `semver.yx` | manifests, version resolution, git sources, `add`/`lock` commands |
+| `prelude_spawn.yx` | the piece of the prelude that `scope`/`spawn` programs need |
+
+### Generated files
+
+`names.yx` is written by `gen_names.sh` from `src/prelude*.yx` and `src/std`; it carries a
+`Generated ... do not edit` line and `tests/selfhost_names.sh` fails when it is stale:
+
+```sh
+selfhost/gen_names.sh >selfhost/names.yx
+```
+
+### Bootstrapping
+
+Generation 0 is built by the Rust compiler (the *seed*); the stages then build themselves.
+
+```sh
+bash selfhost/bootstrap.sh target/selfhost                 # seed (target/debug/yerux, or $YERUX_SEED) -> stages in target/selfhost
+YERUX_SEED=target/release/yerux bash selfhost/bootstrap-native.sh OUT   # native install: lexer parser resolve lower x64 a64 yerux-self package_tool
+target/selfhost/yerux-self check FILE.yx                   # the self-hosted compiler on a program
+```
+
+`bootstrap.sh` builds `lexer parser resolve types codegen fmt yerux-self` with the seed, parses every
+`selfhost/*.yx` with the new parser, links each stage with `resolve --bootstrap-link`, lowers it with `codegen`
+and compiles the C with `cc`; `YERUX_CC` picks the compiler.
+`bootstrap-native.sh` does the same without C (`--native`, Linux x86-64 only).
+
+### Testing
+
+Run a subset with `tests/run_all.sh REGEX`; the selfhost scripts are listed in `tests/run_all.sh`.
+
+| Test | What it pins |
+|---|---|
+| `selfhost_lexer`, `selfhost_parser` | tokens and AST equal to the Rust ones |
+| `selfhost_resolve`, `selfhost_sources` | linked tree and file order equal to the Rust ones |
+| `selfhost_types`, `selfhost_diagnostics`, `selfhost_parity` | accepts/rejects and diagnostics equal to `yerux check` (`selfhost_parity.known` is the ratchet) |
+| `selfhost_names` | `names.yx` is not stale and does not deny a name the Rust checker knows |
+| `selfhost_fmt` | formatter output |
+| `selfhost_codegen`, `selfhost_stage2` | generated C; generation 1 and 2 are byte-identical (the fixpoint) |
+| `ir_roundtrip`, `lower_ir` | `ir.yx` reads/prints what Rust emits; `lower.yx` equals `yerux ir --full --no-opt` |
+| `x64_yx`, `a64_yx`, `selfhost_native`, `selfhost_elf_fixedpoint` | emitted programs behave like the Rust native backend |
+| `selfhost_package`, `selfhost_project` | package and project tools |
+
+### Conventions
+
+* Every `selfhost/*.yx` starts with a header comment: what it does, input -> output, what it does **not**
+  cover, and the plan or doc that owns it. `lower.yx` is the model.
+* A change in a stage is done when its parity test still passes; a divergence from Rust is a bug in one of
+  the two, never an accepted difference (known gaps live in `tests/selfhost_parity.known`).
+* Comments say *why* (invariants, ordering that must match Rust, side effects), not what the next line does.

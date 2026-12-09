@@ -1,4 +1,8 @@
 // Canonical type spellings and substitutions for nominal generic types.
+//
+// Types are plain Strings here (`List<Int>`, `fn(Int) -> Bool`): this file takes them apart (`base`, `arguments`,
+// `function_parts`) and rebuilds them under a `Substitution` of generic parameters. Not covered: deciding whether
+// two types are compatible (types.yx). It knows nothing about the tree. Doc: docs/SELFHOST.md.
 pub struct Substitution { names: List<String>, values: List<String> }
 
 pub fn empty() -> Substitution {

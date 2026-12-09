@@ -1,3 +1,6 @@
+// Input: `IrProgram` after opt.rs and regalloc.rs. Output: a static ELF (Linux) or PE32+ (Windows), or the dynamic ELF of
+// elfdyn.rs when the program has FFI imports. `Built` is the code+data image shared with a64.rs. Windows differences
+// live in x64/windows_*.rs. Not covered: parsing, checking, optimizing. Selfhost twin: selfhost/x64.yx. See BACKEND.md.
 mod windows_ffi;
 mod windows_fs;
 mod windows_net;
