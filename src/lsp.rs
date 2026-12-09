@@ -648,6 +648,20 @@ fn enclosing_fn(doc: &Doc, i: usize) -> Option<&Sym> {
         .min_by_key(|s| s.end - s.start)
 }
 
+/// Does a semicolon end the declaration before the use on the same line?
+fn ends_before_use(toks: &[Token]) -> bool {
+    let mut depth = 0;
+    for t in toks {
+        match t.t {
+            Tok::Sym("(" | "[" | "{") => depth += 1,
+            Tok::Sym(")" | "]" | "}") => depth -= 1,
+            Tok::Sym(";") if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Declarations (token indices of their names) visible at token `i`, nearest first: the locals of the
 /// enclosing blocks of its function, then its parameters.
 fn visible_locals(doc: &Doc, i: usize) -> Vec<usize> {
@@ -683,7 +697,8 @@ fn visible_locals(doc: &Doc, i: usize) -> Vec<usize> {
             match decl_at(doc, j) {
                 Some(Decl::Param) | None => {}
                 // `let keys = keys(db)`: the new name is not visible in its own initializer
-                Some(Decl::Let) if toks[j].pos.line == toks[i].pos.line => {}
+                Some(Decl::Let)
+                    if t.pos.line == toks[i].pos.line && !ends_before_use(&toks[j + 1..i]) => {}
                 Some(Decl::Closure) => {
                     if let Some((_, close)) = closure_bars(toks, j) {
                         if i <= closure_end(toks, close) {
