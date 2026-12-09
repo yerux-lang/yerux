@@ -4644,6 +4644,39 @@ fn unpack(l: mut Lower, tree: view List<ast.AstNode>, pattern: Int, from: Int, o
   }
 }
 
+fn assign_tuple(l: mut Lower, tree: view List<ast.AstNode>, target: Int, init: Int) {
+  let ty = type_of(l, init)
+  let held = expression(l, tree, init)
+  let parts = type_terms.arguments(ty)
+  let list = ast.child(tree, target, 2)
+  var field = list + 1
+  var k = 0
+  var past = 0
+  while field < tree.at(list).end {
+    if k >= parts.len() { unsupported("a tuple assignment of {ty}") }
+    let part = parts.at(k)
+    if owns(l, part) { unsupported("a tuple assignment of owned values") }
+    let item = ast.child(tree, field, 1)
+    if is_scalar(part) {
+      let x = load(l, held, past)
+      if tree.at(item).tag == "Var" && !l.boxed.at(l.bound.identities.at(item)) {
+        copy(l, variable(l, tree, item), x)
+      } else {
+        let at = place(l, tree, item)
+        store(l, at.base, at.offset, x)
+      }
+    } else {
+      let at = place(l, tree, item)
+      let to = offset_by(l, at.base, at.offset)
+      let from = offset_by(l, held, past)
+      copy_words(l, to, from, words(l, part))
+    }
+    past = past + 8 * words(l, part)
+    k = k + 1
+    field = tree.at(field).end
+  }
+}
+
 fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   let kind = tag(tree, node)
   lend_functions(l, tree, node)
@@ -4689,6 +4722,11 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     let init = ast.child(tree, node, 1)
     if owns(l, expression_type(l, init)) && can_propagate(tree, target) {
       unsupported("an owned assignment before `?` in its target")
+    }
+    // `(a, b) = value`: the whole value first, then each place takes its part
+    if tree.at(target).tag == "StructLit" && ast.name_at(tree, target, 0).starts_with("$tuple") {
+      assign_tuple(l, tree, target, init)
+      return
     }
     // `x[i] = v` is `x.set(i, v)`
     if is_element(l, tree, target) {
