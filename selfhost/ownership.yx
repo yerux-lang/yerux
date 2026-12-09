@@ -1,4 +1,8 @@
 // A moved bit per lexical binding. A join keeps moves from either reachable path.
+//
+// Input: `List<Bool>` indexed by binding id (the ids of locals.yx). A branch takes a `snapshot`; where the paths
+// meet, `join` ORs them, so a value moved on either path is moved afterwards (what the Rust checker reports).
+// Not covered: deciding *when* something moves; that is types.yx, the only caller. Doc: docs/SELFHOST.md.
 pub fn snapshot(moved: view List<Bool>) -> List<Bool> {
   var copy = List<Bool>.new()
   for state in moved { copy.push(state) }

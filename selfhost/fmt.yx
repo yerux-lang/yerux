@@ -1,5 +1,10 @@
-// Token based Yerux formatter. Source positions and comments are kept because layout
+// Token based Yerux formatter (port of src/fmt.rs). Source positions and comments are kept because layout
 // decisions depend on line breaks, not on a parsed syntax tree.
+//
+//   fmt FILE.yx > FORMATTED
+//
+// Input: one source file. Output: the canonical layout on stdout. Not covered: option flags, checking in place,
+// or refusing to write when tokens change (the driver does that). Pinned by tests/selfhost_fmt.sh; see docs/SELFHOST.md.
 import std.env
 import std.fs
 import std.io

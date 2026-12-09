@@ -1,3 +1,8 @@
+// The flat syntax tree shared by every selfhost stage after the parser, and the reader of its text form.
+// A node is `AstNode { tag, end, start, stop }`: children immediately follow their parent in a List and `end`
+// is the index just past the subtree, so a subtree is skipped with `i = node.end` and never walked by pointer.
+// Input: the `.ast` text written by parser.yx / resolve.yx. Output: a List<AstNode> plus accessors (child, name_at..).
+// Not covered: producing the tree (parser.yx) or giving it meaning (types.yx). Format: docs/SELFHOST.md.
 import std.env
 
 // A flat syntax tree. Children immediately follow their parent; end skips a subtree.

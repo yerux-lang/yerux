@@ -1,4 +1,11 @@
 // Type checking over the source AST and its lexical binding identities.
+//
+//   types <locals|types|ownership> FILE.ast
+//
+// Input: the linked tree of resolve.yx. Output: the diagnostics of `yerux check`, character for character (that is
+// the contract), or nothing when the program is accepted. Mirrors src/check*.rs; the known differences are listed
+// in tests/selfhost_parity.known. Not covered: comptime evaluation of failures it cannot model (comptime.yx stops
+// silently). Library names come from names.yx. Plan: docs/plan-2.0/selfhost.md.
 import std.env
 import std.fs
 import ast

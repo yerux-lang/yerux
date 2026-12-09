@@ -51,7 +51,7 @@ file and writes its own, so a stage can be run, diffed and tested alone.
 
 | File | Does |
 |---|---|
-| `yerux-self.yx` | the driver: `check`, `build`, `fmt`, `--stage`, `--stage2`; the stage binaries are installed beside it |
+| `yerux-self.yx` | the driver: `build`, `check`, `c`, `test`, `new/add/remove/lock/update`, `--stage2`; the stage binaries are installed beside it |
 | `package_manifest.yx`, `package_resolve.yx`, `package_git.yx`, `package_tool.yx`, `semver.yx` | manifests, version resolution, git sources, `add`/`lock` commands |
 | `prelude_spawn.yx` | the piece of the prelude that `scope`/`spawn` programs need |
 

@@ -1,4 +1,10 @@
 // Source parser over the token rows emitted by lexer.yx.
+//
+//   parser TOKENS.txt > FILE.ast
+//
+// Input: positioned token rows. Output: the canonical flat AST of ast.yx, equal to `yerux ast-file` of the Rust
+// parser. Not covered: names, imports or types: a program can parse and still be rejected later. Rejections are
+// syntax errors only. Pinned by tests/selfhost_parser.sh; grammar summary in docs/SELFHOST.md.
 import std.env
 import std.fs
 

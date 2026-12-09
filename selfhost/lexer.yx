@@ -1,5 +1,11 @@
 // M7 bootstrap: a small source lexer whose output is compared to `yerux tokens`.
 // The token row format is documented in docs/SELFHOST.md.
+//
+//   lexer FILE.yx [--positioned]
+//
+// Input: a source file. Output: one canonical row per token (`--positioned` prefixes the line); a lexical
+// failure is an `Error` row, not an exit. Not covered: any grammar (parser.yx) or module loading (resolve.yx).
+// Pinned by tests/selfhost_lexer.sh.
 import std.env
 import std.fs
 

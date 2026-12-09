@@ -1,4 +1,10 @@
 // Driver for the self-hosted compiler. The stage binaries are installed beside it.
+//
+//   yerux-self [build|check|c] FILE.yx [-o OUT] [--native] ...   yerux-self test ...   yerux-self new|add|remove|lock|update
+//
+// It runs lexer -> parser -> resolve -> types -> codegen (or lower -> x64/a64) as separate programs and cleans up
+// between them; `--stage2` rebuilds the compiler itself (the fixpoint of tests/selfhost_stage2.sh). Not covered:
+// anything the Rust driver (src/main.rs) has beyond these commands, e.g. `doc`, `lsp`, `bench`. Plan: docs/plan-2.0/selfhost.md.
 import std.env
 import std.fs
 import std.io

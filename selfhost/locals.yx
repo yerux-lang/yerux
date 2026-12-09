@@ -1,4 +1,9 @@
 // Lexical binding identities and closure captures before checker lowering.
+//
+// Input: the tree of ast.yx. Output: `Locals`: for each node the binding it declares or uses (-1 for none), and for
+// each closure the bindings it captures. It decides what a name refers to and nothing else.
+// Not covered: types or ownership (types.yx, ownership.yx). Compared with the Rust side by `types` mode `locals`
+// (tests/selfhost_types.sh). Doc: docs/SELFHOST.md.
 import ast
 
 pub struct Binding { name: String, node: Int, depth: Int }
