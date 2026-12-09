@@ -54,7 +54,8 @@ tests/fmt.sh                             # formatter: fixed point, idempotence, 
 
 ## Add a test
 
-1. Write the program. A program that must succeed is `tests/<name>.yx` (it runs on both backends and under
+1. Write the program. Its first line says how it is treated: `// mode: run` or `// mode: check-error` (details and
+   where a test belongs: [tests/README.md](tests/README.md); `tests/check_mode.sh` checks it). A program that must succeed is `tests/<name>.yx` (it runs on both backends and under
    ASan, so it must not depend on the machine). A program the checker must **reject** is named `tests/e<number>_<name>.yx`
    — the leading `e` makes the runner call `yerux check` and compare the diagnostic instead of running it.
 2. Optional inputs: `tests/<name>.stdin` is fed to the program, `tests/<name>.args` holds its arguments one
