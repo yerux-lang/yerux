@@ -7,7 +7,7 @@ import ir
 const BASE: Int = 4194304
 const HEADERS: Int = 120 // 64-byte ELF header and one 56-byte program header
 
-struct Address { instruction: Int, reg: Int, offset: Int }
+struct Address { instruction: Int, reg: Int, offset: Int, code: Bool }
 struct Jump { instruction: Int, label: Int, op: Int }
 struct PanicSite { label: Int, start: Int, length: Int }
 
@@ -105,11 +105,13 @@ fn store(code: mut List<Int>, reg: Int, slot: Int) {
   code.push(0xf90003e0 + slot * 1024 + reg) // str xReg, [sp, #slot * 8]
 }
 
-fn address(a: mut Asm, reg: Int, offset: Int) {
-  a.addresses.push(Address { instruction: a.code.len(), reg: reg, offset: offset })
+fn reserve_address(a: mut Asm, reg: Int, offset: Int, code: Bool) {
+  a.addresses.push(Address { instruction: a.code.len(), reg: reg, offset: offset, code: code })
   a.code.push(0)
   a.code.push(0)
 }
+
+fn address(a: mut Asm, reg: Int, offset: Int) { reserve_address(a, reg, offset, false) }
 
 fn label(a: mut Asm) -> Int {
   a.labels.push(-1)
@@ -226,21 +228,33 @@ fn runtime_print_bool(a: mut Asm) {
   a.code.push(0xd65f03c0) // ret
 }
 
-fn panic_if(a: mut Asm, cond: Int, message: view String, p: view ir.Program, loc: Int) {
-  var text = "panic: {message}\n"
+fn panic_position(p: view ir.Program, loc: Int) -> String {
   if loc > 0 && loc < p.locations.len() {
     let site = p.locations.at(loc)
     if site.file >= 0 && site.file < p.files.len() && site.line > 0 {
       let file = p.files.at(site.file)
       let line = site.line
       let column = site.column
-      text.push_str("  at {file}:{line}:{column}\n")
+      return "  at {file}:{line}:{column}\n"
     }
   }
+  return String.new()
+}
+
+fn panic_if(a: mut Asm, cond: Int, message: view String, p: view ir.Program, loc: Int) {
+  let position = panic_position(p, loc)
+  let text = "panic: {message}\n{position}"
   let start = data_string(a, text)
   let target = label(a)
   a.panics.push(PanicSite { label: target, start: start, length: text.len() })
   jump_if(a, cond, target)
+}
+
+fn write_literal(a: mut Asm, fd: Int, text: view String) {
+  let start = data_string(a, text)
+  address(a, 1, start)
+  constant(a.code, 2, text.len())
+  emit_write(a, fd)
 }
 
 // Each allocation is a private mapping with its mapped length in the first word.
@@ -456,10 +470,19 @@ fn copy_words(a: mut Asm, i: view ir.Inst) {
 
 fn stack_size(slots: Int) -> Int { return (slots * 8 + 15) / 16 * 16 }
 
-fn direct_call(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
-  if i.n < 0 || i.n >= a.functions.len() { die("invalid callee in IR", 2) }
+fn function_label(a: view Asm, index: Int) -> Int {
+  if index < 0 || index >= a.functions.len() { die("invalid callee in IR", 2) }
+  return a.functions.at(index)
+}
+
+fn ir_call(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
   let count = i.args.len()
-  if count != p.functions.at(i.n).params { die("invalid argument count in IR", 2) }
+  var target = -1
+  if i.kind == ir.Kind.Call {
+    target = function_label(a, i.n)
+    if count != p.functions.at(i.n).params { die("invalid argument count in IR", 2) }
+  } else { load(a.code, 15, i.a) }
+  if count > 4096 { unsupported("more than 4096 call arguments") }
   var outgoing = 0
   var base = 31
   if count > 8 {
@@ -476,7 +499,8 @@ fn direct_call(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
       store(a.code, 16, arg - 8)
     }
   }
-  call(a, a.functions.at(i.n))
+  if target >= 0 { call(a, target) }
+  else { a.code.push(0xd63f01e0) } // blr x15
   adjust_stack(a.code, outgoing, 0x910003ff)
   if i.d >= 0 { store(a.code, 0, i.d) }
 }
@@ -522,7 +546,11 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
       a.code.push(0x9a821020) // csel x0, x1, x2, ne
       store(a.code, 0, i.d)
     }
-    Call => { direct_call(a, i, p) }
+    Call | CallInd => { ir_call(a, i, p) }
+    FnAddr => {
+      reserve_address(a, 0, function_label(a, i.n), true)
+      store(a.code, 0, i.d)
+    }
     Slot => {
       if i.n < 0 || i.n >= slots.len() { die("invalid stack slot in IR", 2) }
       add_offset(a.code, 0, 31, slots.at(i.n))
@@ -584,6 +612,15 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
       load(a.code, 2, i.b)
       emit_write(a, 1)
       print_newline(a)
+    }
+    Panic => {
+      write_literal(a, 2, "panic: ")
+      load(a.code, 1, i.a)
+      load(a.code, 2, i.b)
+      emit_write(a, 2)
+      let position = panic_position(p, loc)
+      write_literal(a, 2, "\n{position}")
+      emit_exit(a.code, 101)
     }
     _ => { unsupported("instruction {ir.show_inst(i)}") }
   }
@@ -696,7 +733,8 @@ fn generate(p: view ir.Program) -> List<UInt8> {
   let data_base = BASE + HEADERS + a.code.len() * 4
   if data_base + a.data.len() > 4294967296 { unsupported("image above the 32-bit address range") }
   for fix in a.addresses {
-    let value = data_base + fix.offset
+    var value = data_base + fix.offset
+    if fix.code { value = BASE + HEADERS + a.labels.at(fix.offset) * 4 }
     a.code.set(fix.instruction, movz(fix.reg, value % 65536))
     a.code.set(fix.instruction + 1, movk(fix.reg, value / 65536, 1))
   }

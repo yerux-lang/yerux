@@ -113,6 +113,7 @@ fn main() { let x = f(1u64, 0u64) }' 'modulo by zero'
 panic_case assertion 'fn main() { assert(false) }' 'assertion failed'
 panic_case bounds 'fn f(i: Int) -> Int { let xs = [1, 2]; return xs.at(i) }
 fn main() { let x = f(-1) }' 'index out of range'
+panic_case user_panic 'fn main() { panic("falló ✓") }' 'falló ✓'
 
 cat >"$work/output.yx" <<'YX'
 fn main() {
@@ -147,6 +148,9 @@ parity_case fixed_arrays
 parity_case lists
 parity_case strings
 parity_case box
+parity_case closures
+parity_case closures_owned
+parity_case concat
 
 printf '%s\n' 'fn f(x: Float, y: Float) -> Float { return x + y }' \
   'fn main() { let x = f(1.25, 2.75) }' >"$work/float.yx"
