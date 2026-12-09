@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self check` agrees with `yerux check` on owned values in arithmetic and ranges, on the signature of `impl Show`
+  and on `String` methods called on numbers (friction 324).
+
 - `yerux-self check` words a literal past the end of `Int` with the range of the variable beside it, and reports a
   duplicated function together with the other errors (friction 323).
 

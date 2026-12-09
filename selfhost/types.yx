@@ -1908,11 +1908,15 @@ pub fn overflow_aware(name: view String) -> Bool {
 
 // no built-in operation of numbers and no declared method is called `name`
 fn unknown_number_method(types: view Types, name: view String) -> Bool {
-  if listed("show eq cmp clone hash get min max abs pow clamp", name) || math_arity(name) != 0 || overflow_aware(name) { return false }
+  if listed("show eq cmp clone hash get min max abs pow clamp chars", name) || math_arity(name) != 0 || overflow_aware(name) { return false }
   for prefix in ["to_", "truncate_", "wrapping_", "checked_", "saturating_", "floor", "ceil", "round", "is_"] {
     if name.starts_with(prefix) { return false }
   }
-  for i in 0..types.signatures.len() { if types.signatures.at(i).name == name { return false } }
+  for i in 0..types.signatures.len() {
+    if types.signatures.at(i).name != name { continue }
+    let family = type_terms.base(types.signatures.at(i).owner)
+    if family != "String" && family != "List" { return false }
+  }
   return true
 }
 
@@ -2124,6 +2128,22 @@ fn drop_declared(tree: view List<ast.AstNode>, items: Int, name: view String) ->
         ast.name_at(tree, owner, 0).eq(name) { return true }
   }
   return false
+}
+
+// `impl Show` declares exactly `fn show(view self) -> String`
+fn check_show_signature(types: mut Types, tree: view List<ast.AstNode>, node: Int, sig: Int) {
+  if !types.signatures.at(sig).name.eq("show") { return }
+  let mode = String.from(types.signatures.at(sig).receiver)
+  let result = String.from(types.signatures.at(sig).result)
+  if mode == "View" && types.signatures.at(sig).args.len() == 0 && result == "String" { return }
+  types.site_span = String.new()
+  point(types, tree, node)
+  if !issue_once(types, "method 'show' does not match the signature in trait Show") { return }
+  note(types, "trait Show requires: fn show(view self) -> String")
+  let owner = String.from(types.signatures.at(sig).owner)
+  let got = show_method(types, tree, node, sig, owner)
+  note(types, "this impl declares: {got}")
+  note(types, "help: parameter modes (`view`/`mut`), types and the return type must be identical")
 }
 
 // `impl Drop` declares exactly `fn drop(mut self)`
@@ -2783,6 +2803,11 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
     note(types, "help: call it on the type, `{owner}.{name}(..)`, or give it `view self` / `mut self` / `self`")
     return unknown()
   }
+  if receiver >= 0 && (name == "cmp" || name == "eq") && type_terms.base(owner) == "List" && child_count(tree, args) == 1 {
+    let other = infer(types, tree, args + 1, owner)
+    if name == "eq" { return String.from("Bool") }
+    return String.from("Int")
+  }
   if receiver >= 0 && (name == "cmp" || name == "eq") {
     let number = numeric_type(owner)
     if integer(number) || floating(number) || owner == "Char" || (owner == "Bool" && name == "eq") {
@@ -2866,7 +2891,7 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
   if receiver >= 0 && (owner.starts_with("List<") || owner == "List") && name == "sort" {
     let element = type_terms.element(owner)
     if child_count(tree, args) != 0 {
-      issue(types, "method 'sort' of {type_terms.base(owner)} expects 0 argument(s) besides the receiver but got {child_count(tree, args)}")
+      issue(types, "method 'sort' of {type_terms.pretty(owner)} expects 0 argument(s) besides the receiver but got {child_count(tree, args)}")
     }
     if element != "?" && !ordered_type(types, element) {
       let shown = type_terms.pretty(owner)
@@ -2988,7 +3013,11 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
   }
   if receiver >= 0 && !types.trusted && (integer(owner) || floating(owner)) && unknown_number_method(types, name) {
     issue(types, "type {owner} has no method '{name}'")
-    note(types, "help: define it in an `impl` block, e.g. `impl Point {{ fn norm(view self) -> Int {{ .. }} }}`")
+    // a name the library gives to String or List is a mistake about the receiver
+    var elsewhere = false
+    for i in 0..types.signatures.len() { if types.signatures.at(i).name == name { elsewhere = true } }
+    if elsewhere { note(types, "help: check the receiver type and method name, or define the method in an `impl` block") }
+    else { note(types, "help: define it in an `impl` block, e.g. `impl Point {{ fn norm(view self) -> Int {{ .. }} }}`") }
     return unknown()
   }
   if receiver >= 0 && !types.trusted && owner.starts_with("fn(") {
@@ -3234,8 +3263,11 @@ fn binary(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view
   // arithmetic takes its operands by value: a struct that owns memory is not copied into it
   if listed("+ - * / %", op) {
     let before = types.errors
-    if shape_index(types, lhs) >= 0 && owns_value(types, lhs) { require_value(types, tree, left, lhs) }
-    if shape_index(types, rhs) >= 0 && owns_value(types, rhs) { require_value(types, tree, right, rhs) }
+    let boxed = type_terms.base(lhs) == "Box"
+    if (boxed || shape_index(types, lhs) >= 0) && owns_value(types, lhs) { require_value(types, tree, left, lhs) }
+    if (type_terms.base(rhs) == "Box" || shape_index(types, rhs) >= 0) && owns_value(types, rhs) {
+      require_value(types, tree, right, rhs)
+    }
     if types.errors > before { return unknown() }
   }
   let a = numeric_type(lhs)
@@ -6079,7 +6111,9 @@ fn check_loop(types: mut Types, returns: mut Returns, tree: view List<ast.AstNod
     if tree.at(iter).tag == "IterRange" {
       let lo = infer(types, tree, ast.child(tree, iter, 0), unknown())
       let hi = infer(types, tree, ast.child(tree, iter, 1), lo)
-      expect_type(types, lo, hi)
+      if lo == "String" { require_value(types, tree, ast.child(tree, iter, 0), lo) }
+      if hi == "String" { require_value(types, tree, ast.child(tree, iter, 1), hi) }
+      if lo != "String" && hi != "String" { expect_type(types, lo, hi) }
       element = numeric_type(lo)
       let step = ast.child(tree, index, 4)
       if tree.at(step).tag != "_" {
@@ -8441,6 +8475,7 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
           }
           let fn_decl = declare_function(types, tree, m, owner, impl_params)
           if trait_name == "Drop" { check_drop_signature(types, tree, m, fn_decl.signature) }
+          if trait_name == "Show" { check_show_signature(types, tree, m, fn_decl.signature) }
           if trait_name == "Equal" || trait_name == "Ordered" {
             types.site_span = span_of(tree, m)
             check_builtin_trait_method(types, tree, m, fn_decl.signature, trait_name)

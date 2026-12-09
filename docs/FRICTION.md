@@ -1063,3 +1063,12 @@ A literal past the end of `Int` next to a variable is read with the range the va
 does (`does not fit Int<0..0>`), and it is underlined at the literal: the parser dropped the position of an unsuffixed big
 literal. A function written twice is now a type-checking error instead of a parse error, so it is listed with the others and
 a missing `fn main()` still comes first. Tests `tests/e2578_*` to `tests/e2582_*`.
+
+### 324. Fixed: first differences of fuzz seed 780000 (H7, batch 9)
+
+`yerux-self check` now says `'n' is a String and is not copied` for a `String` or `Box` used as a range bound or in
+arithmetic, checks the signature of `impl Show` (`fn show(view self) -> String`), answers `Bool`/`Int` for `List.eq`/`cmp`,
+names the element type in the arity error of `sort`, rejects a `String` method on a number (`type UInt64 has no method
+'trim'`) and asks for `.name` after `Int<..>` in a value position. Still open (4 of 250 cases): calling a method of
+`Map<Float, Int>` statically when its bound is unmet, two print/generic errors reported in another order, a lone `Map<` (the
+driver appends the prelude), and the range of a negative literal past `Int`. Tests `tests/e2583_*` to `tests/e2589_*`.
