@@ -22,6 +22,8 @@ return an error. `write_bytes` takes a read-only byte slice. Interrupted reads
 and writes are retried, and broken socket writes are reported as errors
 without raising SIGPIPE.
 
+`read_exact(stream, count)` loops until it has exactly `count` bytes (0..1 MiB), returning `UnexpectedEof` if the peer closes early. `read_until(stream, delimiter, limit)` returns through the first nonempty delimiter, inclusive, and rejects input that exceeds `limit` (0..1 MiB). It buffers bytes received after the delimiter for later `read_exact` or `read_until` calls. These methods take `mut TcpStream` because they maintain that buffer. They are intended for byte-oriented protocol framing; use the complete-reader methods consistently once a stream has buffered data, since the lower-level `read` and `read_into` perform one socket read and do not consume the internal buffer.
+
 ## Timeouts and addresses
 
 `set_accept_timeout(listener, ms)` bounds how long `accept` waits (default 5000; on expiry it fails with a timeout error, code 110; 0 waits forever): a server uses a short one to notice a stop request.

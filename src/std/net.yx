@@ -5,7 +5,7 @@ import std.io
 pub struct SocketAddr { ip: String, port: Int }
 
 /// An owned TCP connection. Dropping it closes the descriptor.
-pub struct TcpStream { fd: Int }
+pub struct TcpStream { fd: Int, pending: String }
 
 /// An owned listening TCP socket. Dropping it closes the descriptor.
 pub struct TcpListener { fd: Int }
@@ -191,7 +191,7 @@ pub fn connect_timeout(a: view SocketAddr, timeout_ms: Int) -> Result<TcpStream,
   if n < 0 { return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: invalid address literal")) }
   let fd = __syscall(41, __load8(sa), 1, 0, 0, 0, 0)
   if fd < 0 { return Err(io.os_error("socket", a.ip, 0 - fd)) }
-  let stream = TcpStream { fd: fd }
+  let stream = TcpStream { fd: fd, pending: String.new() }
   // Linux applies SO_SNDTIMEO to blocking connect and reports expiry as EINPROGRESS.
   let timeout = set_timeout(fd, 21, timeout_ms)?
   let r = __syscall(42, fd, sa, n, 0, 0, 0)
@@ -233,7 +233,7 @@ pub fn set_accept_timeout(l: view TcpListener, timeout_ms: Int) -> Result<Int, i
 pub fn accept(l: view TcpListener) -> Result<TcpStream, io.IoError> {
   let fd = __syscall(43, l.fd, 0, 0, 0, 0, 0)
   if fd < 0 { return Err(socket_io_error("accept", fd)) }
-  let stream = TcpStream { fd: fd }
+  let stream = TcpStream { fd: fd, pending: String.new() }
   let defaults = set_default_timeouts(fd)?
   return Ok(move stream)
 }
@@ -311,6 +311,75 @@ pub fn read(s: view TcpStream, limit: Int) -> Result<String, io.IoError> {
   var out = String.new()
   out.push_raw(p, n)
   return Ok(move out)
+}
+
+/// Read exactly `count` bytes, retrying short socket reads. Returns UnexpectedEof if the peer closes early.
+/// After `read_until`, this also consumes bytes buffered beyond the delimiter.
+pub fn read_exact(s: mut TcpStream, count: Int) -> Result<String, io.IoError> {
+  if count < 0 || count > 1048576 { return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: exact read size must be 0..1048576")) }
+  var out = String.new()
+  if s.pending.len() > 0 {
+    let take = count.min(s.pending.len())
+    out.push_str(s.pending.slice(0, take))
+    s.pending = String.from(s.pending.slice(take, s.pending.len()))
+  }
+  while out.len() < count {
+    let chunk = match read(s, count - out.len()) {
+      Ok(data) => { data }
+      Err(e) => {
+        out.push_str(s.pending)
+        s.pending = move out
+        return Err(e)
+      }
+    }
+    if chunk.is_empty() {
+      out.push_str(s.pending)
+      s.pending = move out
+      return Err(io.custom_error(io.IoErrorKind.UnexpectedEof, "net: peer closed during exact read"))
+    }
+    out.push_str(chunk)
+  }
+  return Ok(move out)
+}
+
+/// Read through the first `delimiter`, including it in the result. Bytes read beyond it are kept for `read_exact`
+/// or a later `read_until`. `limit` bounds the returned bytes; EOF before the delimiter is UnexpectedEof.
+pub fn read_until(s: mut TcpStream, delimiter: view String, limit: Int) -> Result<String, io.IoError> {
+  if delimiter.is_empty() { return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: read delimiter must not be empty")) }
+  if limit < 0 || limit > 1048576 { return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: read limit must be 0..1048576")) }
+  var out = String.new()
+  while true {
+    if s.pending.len() > 0 {
+      out.push_str(s.pending)
+      s.pending = String.new()
+    }
+    let at = out.find(delimiter)
+    if at >= 0 {
+      let end = at + delimiter.len()
+      if end > limit {
+        s.pending = move out
+        return Err(io.custom_error(io.IoErrorKind.InvalidData, "net: delimiter not found within read limit"))
+      }
+      s.pending = String.from(out.slice(end, out.len()))
+      return Ok(String.from(out.slice(0, end)))
+    }
+    if out.len() >= limit {
+      s.pending = move out
+      return Err(io.custom_error(io.IoErrorKind.InvalidData, "net: delimiter not found within read limit"))
+    }
+    let chunk = match read(s, (limit - out.len()).min(8192)) {
+      Ok(data) => { data }
+      Err(e) => {
+        s.pending = move out
+        return Err(e)
+      }
+    }
+    if chunk.is_empty() {
+      s.pending = move out
+      return Err(io.custom_error(io.IoErrorKind.UnexpectedEof, "net: peer closed before read delimiter"))
+    }
+    out.push_str(chunk)
+  }
 }
 
 fn receive(s: view TcpStream, p: Int, limit: Int) -> Int {

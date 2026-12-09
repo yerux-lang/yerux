@@ -16,21 +16,15 @@ fn respond(stream: view net.TcpStream, status: view String, body: view String) -
   return net.write(stream, response)
 }
 
-fn read_header(stream: view net.TcpStream) -> Result<String, io.IoError> {
-  var request = String.new()
-  while request.len() < 8192 && request.find("\r\n\r\n") < 0 {
-    let chunk = net.read(stream, 8192 - request.len())?
-    if chunk.is_empty() { break }
-    request.push_str(chunk)
-  }
-  return Ok(move request)
+fn read_header(stream: mut net.TcpStream) -> Result<String, io.IoError> {
+  return net.read_until(stream, "\r\n\r\n", 8192)
 }
 
 // One-request server loop for a real deployment; keep this demo offline by default.
 fn serve_once(port: Int, routes: view List<Route>) -> Result<Int, io.IoError> {
   let addr = net.address("127.0.0.1", port)?
   let listener = net.listen(addr)?
-  let stream = net.accept(listener)?
+  var stream = net.accept(listener)?
   let request = read_header(stream)?
   let lines = request.split("\r\n")
   let line = lines.at(0)

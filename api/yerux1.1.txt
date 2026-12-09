@@ -287,7 +287,9 @@ pkg std.net, func listener_local_addr(l: view TcpListener) Result<SocketAddr, io
 pkg std.net, func local_addr(s: view TcpStream) Result<SocketAddr, io.IoError>
 pkg std.net, func peer_addr(s: view TcpStream) Result<SocketAddr, io.IoError>
 pkg std.net, func read(s: view TcpStream, limit: Int) Result<String, io.IoError>
+pkg std.net, func read_exact(s: mut TcpStream, count: Int) Result<String, io.IoError>
 pkg std.net, func read_into(s: view TcpStream, data: mut [UInt8]) Result<Int, io.IoError>
+pkg std.net, func read_until(s: mut TcpStream, delimiter: view String, limit: Int) Result<String, io.IoError>
 pkg std.net, func set_accept_timeout(l: view TcpListener, timeout_ms: Int) Result<Int, io.IoError>
 pkg std.net, func set_read_timeout(s: view TcpStream, timeout_ms: Int) Result<Int, io.IoError>
 pkg std.net, func set_write_timeout(s: view TcpStream, timeout_ms: Int) Result<Int, io.IoError>

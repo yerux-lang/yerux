@@ -781,6 +781,8 @@ Rules that follow from the language and apply to the calls below:
 | `std.fs`, `std.path`, `std.time` | files and directories, path strings, `Duration`/clocks/calendar | below, [STDLIB_IO.md](STDLIB_IO.md), [STDLIB_SYSTEM.md](STDLIB_SYSTEM.md) |
 | `std.process` | run and control child processes, pipes, signals | [STDLIB_PROCESS.md](STDLIB_PROCESS.md) |
 | `std.net`, `std.http` | blocking TCP sockets; small HTTP/1.1 client over them | [NET.md](NET.md), [HTTP.md](HTTP.md) |
+
+`std.net.read_exact(stream, count)` and `read_until(stream, delimiter, limit)` provide bounded complete reads for protocol framing; the latter retains bytes beyond its delimiter for subsequent complete reads.
 | `std.http.server` | HTTP/1.1 server: bounded strict parser, `Request`/`Response`, router with path parameters, worker pool, timeouts, ordered stop | [NET.md](NET.md#stdhttpserver) |
 | `std.caps` | `Fs`/`Net`/`Process`/`Env` capability values: narrowed grants with runtime checks over fs/net/process/env | [CAPABILITIES.md](CAPABILITIES.md) |
 | `std.sync` | `once()`, `barrier(n)`, `semaphore(n)` (spinning coordination primitives) | [STDLIB_SYNC.md](STDLIB_SYNC.md) |
