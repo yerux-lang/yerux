@@ -9,6 +9,7 @@ const HEADERS: Int = 120 // 64-byte ELF header and one 56-byte program header
 
 struct Address { instruction: Int, reg: Int, offset: Int }
 struct Jump { instruction: Int, label: Int, op: Int }
+struct PanicSite { label: Int, start: Int, length: Int }
 
 struct Asm {
   code: List<Int>,
@@ -18,6 +19,7 @@ struct Asm {
   texts: List<Int>,
   labels: List<Int>,
   functions: List<Int>,
+  panics: List<PanicSite>,
 }
 
 fn le(out: mut List<UInt8>, value: Int, size: Int) {
@@ -119,16 +121,41 @@ fn jump(a: mut Asm, to: Int) { transfer(a, to, 0x14000000) }
 
 fn call(a: mut Asm, to: Int) { transfer(a, to, 0x94000000) }
 
+fn invert(cond: Int) -> Int { return cond + 1 - 2 * (cond % 2) }
+
+fn jump_if(a: mut Asm, cond: Int, to: Int) {
+  a.code.push(0x54000040 + invert(cond)) // b.<inverse> +8
+  jump(a, to)
+}
+
 fn emit_exit(code: mut List<Int>, status: Int) {
   code.push(movz(0, status))
   code.push(movz(8, 93))
   code.push(0xd4000001) // svc #0
 }
 
-fn write_stdout(code: mut List<Int>) {
-  code.push(movz(0, 1))
+fn emit_write(code: mut List<Int>, fd: Int) {
+  code.push(movz(0, fd))
   code.push(movz(8, 64))
   code.push(0xd4000001)
+}
+
+fn panic_if(a: mut Asm, cond: Int, message: view String, p: view ir.Program, loc: Int) {
+  let start = a.data.len()
+  var text = "panic: {message}\n"
+  if loc > 0 && loc < p.locations.len() {
+    let site = p.locations.at(loc)
+    if site.file >= 0 && site.file < p.files.len() && site.line > 0 {
+      let file = p.files.at(site.file)
+      let line = site.line
+      let column = site.column
+      text.push_str("  at {file}:{line}:{column}\n")
+    }
+  }
+  for i in 0..text.len() { a.data.push(text.byte(i).to_uint8()) }
+  let target = label(a)
+  a.panics.push(PanicSite { label: target, start: start, length: text.len() })
+  jump_if(a, cond, target)
 }
 
 fn literal(a: mut Asm, hex: view String) {
@@ -153,8 +180,30 @@ fn comparison(name: view String) -> Int {
   return -1
 }
 
-fn binary(code: mut List<Int>, i: view ir.Inst) {
-  load(code, 0, i.a)
+fn divide(a: mut Asm, name: view String, p: view ir.Program, loc: Int) {
+  let remainder = name == "Mod" || name == "ModU" || name == "UMod"
+  let unsigned = name == "UDiv" || name == "UMod"
+  if name != "DivU" && name != "ModU" {
+    a.code.push(0xf100003f) // cmp x1, #0
+    if remainder { panic_if(a, 0, "modulo by zero", p, loc) }
+    else { panic_if(a, 0, "division by zero", p, loc) }
+  }
+  if unsigned { a.code.push(0x9ac10802) } // udiv x2, x0, x1
+  else { a.code.push(0x9ac10c02) } // sdiv x2, x0, x1
+  if name == "Div" {
+    let done = label(a)
+    a.code.push(0xb100043f) // cmn x1, #1
+    jump_if(a, 1, done) // divisor != -1
+    a.code.push(0xeb0003e0) // negs x0, x0
+    panic_if(a, 6, "integer overflow in division", p, loc)
+    bind(a, done)
+  }
+  if remainder { a.code.push(0x9b018040) } // msub x0, x2, x1, x0
+  else { a.code.push(0xaa0203e0) } // mov x0, x2
+}
+
+fn binary(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int) {
+  load(a.code, 0, i.a)
   if i.name.starts_with("Ext(") {
     let width = i.name.slice(5, i.name.len() - 1)
     var bits = 0
@@ -162,25 +211,47 @@ fn binary(code: mut List<Int>, i: view ir.Inst) {
     if bits > 0 && (i.name.byte(4) == 73 || i.name.byte(4) == 85) {
       var op = 0xd3400000 // ubfm
       if i.name.byte(4) == 73 { op = 0x93400000 } // sbfm
-      code.push(op + (bits - 1) * 1024)
+      a.code.push(op + (bits - 1) * 1024)
     } else if !i.name.starts_with("Ext(Iv(") && i.name != "Ext(NonNeg)" {
       unsupported("scalar operation {i.name}")
     }
-    store(code, 0, i.d)
+    store(a.code, 0, i.d)
     return
   }
   if i.b < 0 { unsupported("scalar operation {i.name}") }
-  load(code, 1, i.b)
-  if i.name == "AddU" || i.name == "WAdd" { code.push(0x8b010000) }
-  else if i.name == "SubU" || i.name == "WSub" { code.push(0xcb010000) }
-  else if i.name == "MulU" || i.name == "WMul" { code.push(0x9b017c00) }
-  else {
+  load(a.code, 1, i.b)
+  if i.name == "AddU" || i.name == "WAdd" { a.code.push(0x8b010000) }
+  else if i.name == "SubU" || i.name == "WSub" { a.code.push(0xcb010000) }
+  else if i.name == "MulU" || i.name == "WMul" { a.code.push(0x9b017c00) }
+  else if i.name == "Add" || i.name == "UAdd" {
+    a.code.push(0xab010000)
+    let cond = if i.name == "Add" { 6 } else { 2 }
+    panic_if(a, cond, "integer overflow in addition", p, loc)
+  } else if i.name == "Sub" || i.name == "USub" {
+    a.code.push(0xeb010000)
+    let cond = if i.name == "Sub" { 6 } else { 3 }
+    panic_if(a, cond, "integer overflow in subtraction", p, loc)
+  } else if i.name == "Mul" || i.name == "UMul" {
+    a.code.push(0x9b017c02) // mul x2, x0, x1
+    if i.name == "Mul" {
+      a.code.push(0x9b417c03) // smulh x3, x0, x1
+      a.code.push(0xeb82fc7f) // cmp x3, x2, asr #63
+    } else {
+      a.code.push(0x9bc17c03) // umulh x3, x0, x1
+      a.code.push(0xf100007f) // cmp x3, #0
+    }
+    panic_if(a, 1, "integer overflow in multiplication", p, loc)
+    a.code.push(0xaa0203e0) // mov x0, x2
+  } else if i.name == "Div" || i.name == "DivU" || i.name == "UDiv" ||
+      i.name == "Mod" || i.name == "ModU" || i.name == "UMod" {
+    divide(a, i.name, p, loc)
+  } else {
     let cond = comparison(i.name)
     if cond < 0 { unsupported("scalar operation {i.name}") }
-    code.push(0xeb01001f) // cmp x0, x1
-    code.push(0x9a9f07e0 + (cond + 1 - 2 * (cond % 2)) * 4096) // cset x0, cond
+    a.code.push(0xeb01001f) // cmp x0, x1
+    a.code.push(0x9a9f07e0 + invert(cond) * 4096) // cset x0, cond
   }
-  store(code, 0, i.d)
+  store(a.code, 0, i.d)
 }
 
 fn stack_size(slots: Int) -> Int { return (slots * 8 + 15) / 16 * 16 }
@@ -210,7 +281,7 @@ fn direct_call(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
   if i.d >= 0 { store(a.code, 0, i.d) }
 }
 
-fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
+fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int) {
   match i.kind {
     Loc => {}
     Const => {
@@ -231,7 +302,18 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
       a.code.push(0xd2400000) // eor x0, x0, #1
       store(a.code, 0, i.d)
     }
-    Binary | Number => { binary(a.code, i) }
+    Neg => {
+      load(a.code, 0, i.a)
+      a.code.push(0xeb0003e0) // negs x0, x0
+      panic_if(a, 6, "integer overflow in negation", p, loc)
+      store(a.code, 0, i.d)
+    }
+    Binary | Number => { binary(a, i, p, loc) }
+    Assert => {
+      load(a.code, 0, i.a)
+      a.code.push(0xf100001f) // cmp x0, #0
+      panic_if(a, 0, "assertion failed", p, loc)
+    }
     Select => {
       load(a.code, 0, i.a)
       load(a.code, 1, i.b)
@@ -245,10 +327,10 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
       load(a.code, 0, i.a)
       a.code.push(0xf9400002) // ldr x2, [x0] (length)
       a.code.push(0x91002001) // add x1, x0, #8 (bytes)
-      write_stdout(a.code)
+      emit_write(a.code, 1)
       address(a, 1, 0) // newline
       a.code.push(movz(2, 1))
-      write_stdout(a.code)
+      emit_write(a.code, 1)
     }
     _ => { unsupported("instruction {ir.show_inst(i)}") }
   }
@@ -303,7 +385,11 @@ fn function(a: mut Asm, p: view ir.Program, index: Int) {
   }
   for block in 0..func.blocks.len() {
     bind(a, blocks.at(block))
-    for inst in func.blocks.at(block).insts { instruction(a, inst, p) }
+    var loc = 0
+    for inst in func.blocks.at(block).insts {
+      if inst.kind == ir.Kind.Loc { loc = inst.n }
+      else { instruction(a, inst, p, loc) }
+    }
     terminator(a, func.blocks.at(block).term, blocks, stack)
   }
 }
@@ -314,7 +400,7 @@ fn generate(p: view ir.Program) -> List<UInt8> {
   var a = Asm {
     code: List<Int>.new(), data: List<UInt8>.new(), addresses: List<Address>.new(),
     jumps: List<Jump>.new(), texts: List<Int>.new(), labels: List<Int>.new(),
-    functions: List<Int>.new(),
+    functions: List<Int>.new(), panics: List<PanicSite>.new(),
   }
   a.data.push(10.to_uint8()) // newline
   for hex in p.texts { literal(a, hex) }
@@ -322,6 +408,16 @@ fn generate(p: view ir.Program) -> List<UInt8> {
   call(a, a.functions.at(p.main))
   emit_exit(a.code, 0)
   for i in 0..p.functions.len() { function(a, p, i) }
+  for i in 0..a.panics.len() {
+    let mark = a.panics.at(i).label
+    let start = a.panics.at(i).start
+    let length = a.panics.at(i).length
+    bind(a, mark)
+    address(a, 1, start)
+    constant(a.code, 2, length)
+    emit_write(a.code, 2)
+    emit_exit(a.code, 101)
+  }
   for fix in a.jumps {
     let distance = a.labels.at(fix.label) - fix.instruction
     if distance < -33554432 || distance >= 33554432 { unsupported("branch out of range") }

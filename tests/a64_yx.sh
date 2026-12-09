@@ -74,10 +74,46 @@ lower_ir calls >"$work/calls.ir"
 printf 'calls ok\n' >"$work/expected"
 cmp "$work/expected" "$work/actual"
 
+cat >"$work/checked.yx" <<'YX'
+fn calculate(x: Int, y: Int) -> Int { return -x + (x * y) / y - (x % y) }
+fn quotient(x: UInt64, y: UInt64) -> UInt64 { return (x - y) / y + x % y }
+fn main() {
+  assert(calculate(-7, 3) == 1)
+  assert(quotient(18446744073709551615u64, 2u64) == 9223372036854775807u64)
+  print("checked ok")
+}
+YX
+lower_ir checked >"$work/checked.ir"
+"$work/a64" "$work/checked.ir" -o "$work/checked"
+"$QEMU" "$work/checked" >"$work/actual"
+printf 'checked ok\n' >"$work/expected"
+cmp "$work/expected" "$work/actual"
+
+panic_case() {
+  local name=$1 source=$2 message=$3 status=0
+  printf '%s\n' "$source" >"$work/$name.yx"
+  lower_ir "$name" >"$work/$name.ir"
+  "$work/a64" "$work/$name.ir" -o "$work/$name"
+  "$QEMU" "$work/$name" >"$work/actual" 2>"$work/panic" || status=$?
+  [[ $status == 101 && ! -s "$work/actual" ]]
+  [[ $(head -n1 "$work/panic") == "panic: $message" ]]
+  grep -Fq "  at $work/$name.yx:" "$work/panic"
+}
+
+panic_case addition 'fn f(x: Int) -> Int { return x + 1 }
+fn main() { let x = f(9223372036854775807) }' 'integer overflow in addition'
+panic_case multiplication 'fn f(x: Int) -> Int { return x * -2 }
+fn main() { let x = f(9223372036854775807) }' 'integer overflow in multiplication'
+panic_case division 'fn f(x: Int, y: Int) -> Int { return x / y }
+fn main() { let x: Int = 9223372036854775807; let y = f(x.wrapping_add(1), -1) }' 'integer overflow in division'
+panic_case modulo 'fn f(x: UInt64, y: UInt64) -> UInt64 { return x % y }
+fn main() { let x = f(1u64, 0u64) }' 'modulo by zero'
+panic_case assertion 'fn main() { assert(false) }' 'assertion failed'
+
 printf '%s\n' 'fn main() { print(42) }' >"$work/integer.yx"
 "$Y" ir "$work/integer.yx" --full --no-opt >"$work/integer.ir"
 status=0
 "$work/a64" "$work/integer.ir" -o "$work/integer" 2>"$work/rejected" || status=$?
 [[ $status == 3 && ! -e "$work/integer" ]]
 grep -q '^a64: unsupported:' "$work/rejected"
-echo 'a64_yx: deterministic ELF, stdout, scalar control flow and unsupported instructions passed'
+echo 'a64_yx: deterministic ELF, stdout, scalar flow, calls, and checked arithmetic passed'
