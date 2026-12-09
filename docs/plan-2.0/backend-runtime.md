@@ -384,7 +384,11 @@ Estado:
   con IR de ambos compiladores. Incluyen pánico doble, spawn anidado y red loopback.
   El ELF con FFI enlaza símbolos con el cargador AArch64. Cinco goldens en QEMU
   cubren argumentos enteros y flotantes, retornos, variádicas y spill de ambos bancos
-  AAPCS64. Se ejecutan con un sysroot glibc (`QEMU_LD_PREFIX`) e IR de Rust.
+  AAPCS64. Se ejecutan con un sysroot glibc (`QEMU_LD_PREFIX`).
+  El lowering de `Extern` y `Link` produce el mismo IR que Rust en `extern_text`,
+  `ffi_float32` y `ffi_variadic`. Los tres pasan en QEMU con IR del selfhost.
+  Los otros fixtures de FFI conservan el IR de Rust por las colisiones entre
+  `sqrt` de C y del prelude, la impresión de `UInt64` y los métodos de `Ptr<T>`.
   Los ELF con FFI y trabajadores usan `pthread_create` y `pthread_join` para obtener
   TLS de libc. En QEMU, `ffi_worker_tls` conserva el `errno` separado en tres hilos
   y recupera el pánico del trabajador anidado.
@@ -402,7 +406,7 @@ Estado:
   done
   ```
 
-  Quedan el lowering de `Extern` y `Link`, clases de tamaño, el corpus completo
+  Quedan los casos de lowering anteriores, las clases de tamaño, el corpus completo
   y una corrida en hardware real.
 
 Dependencias con las otras áreas: B1 necesita H2 (rendimiento y memoria) y la entrega de tipos del front de

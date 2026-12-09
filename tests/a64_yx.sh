@@ -7,7 +7,11 @@ QEMU=${QEMU:-qemu-aarch64}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-"$Y" build selfhost/a64.yx --native --no-opt -o "$work/a64" >/dev/null
+if [[ -n ${SELFHOST_BIN_DIR:-} && -x "$SELFHOST_BIN_DIR/a64" ]]; then
+  ln -s "$(realpath "$SELFHOST_BIN_DIR/a64")" "$work/a64"
+else
+  "$Y" build selfhost/a64.yx --native --no-opt -o "$work/a64" >/dev/null
+fi
 lower_ir() {
   local name=$1
   local source=${2:-$work/$name.yx}
@@ -231,11 +235,15 @@ for fixture in dyn_shapes dyn_handlers dyn_call_order hard2_dyn_generic_impls ha
   SELFHOST_BIN_DIR= golden_case "$fixture"
 done
 
-# The target loader and libc are required only for the FFI fixtures. Rust IR
-# drives these until the selfhost lowerer handles Extern and Link declarations.
+# The target loader and libc are required only for the FFI fixtures.
 if [[ -f ${QEMU_LD_PREFIX:-/usr/aarch64-linux-gnu}/lib/ld-linux-aarch64.so.1 ]]; then
   export QEMU_LD_PREFIX=${QEMU_LD_PREFIX:-/usr/aarch64-linux-gnu}
-  for fixture in ffi_basic ffi_float32 ffi_text_contract ffi_variadic ptr_construct; do
+  parity_case extern_text
+  for fixture in ffi_float32 ffi_variadic; do
+    golden_case "$fixture"
+  done
+  # These fixtures still need features outside the lowering's current subset.
+  for fixture in ffi_basic ffi_text_contract ptr_construct; do
     SELFHOST_BIN_DIR= golden_case "$fixture"
   done
   SELFHOST_BIN_DIR= thread_case ffi_worker_tls tests/a64/ffi_worker_tls.yx

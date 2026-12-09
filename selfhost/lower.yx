@@ -62,6 +62,9 @@ struct Signature {
   takes: List<String>,
 }
 
+// A C symbol has no body and has its own numbering in the IR.
+struct Foreign { name: String, result: String, fixed: Int }
+
 // A declaration has either one body in the IR or one body per concrete call specialization.
 struct Template {
   node: Int,
@@ -89,6 +92,7 @@ struct Lower {
   sums: List<Sum>,
   heap_order: List<String>,
   signatures: List<Signature>,
+  foreign: List<Foreign>,
   templates: List<Template>,
   // the first node of the library's declarations, and whether the function being lowered is one of them
   library: Int,
@@ -264,7 +268,7 @@ fn numeric(l: mut Lower, name: view String, a: Int, b: Int) -> Int {
 
 // the types whose values are one word
 fn is_scalar(ty: view String) -> Bool {
-  return ty == "Bool" || ty == "Char" || ty == "Text" || is_float(ty) || is_integer(ty)
+  return ty == "Bool" || ty == "Char" || ty == "Text" || is_float(ty) || is_integer(ty) || ty.starts_with("Ptr<")
 }
 
 fn is_float(ty: view String) -> Bool { return ty == "Float" || ty == "Float32" }
@@ -1924,6 +1928,9 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   let target = function_target(l, tree, node, name)
   if target < 0 {
+    for id in 0..l.foreign.len() {
+      if l.foreign.at(id).name == name { return foreign_call(l, tree, arguments, id) }
+    }
     let raw = raw_call(l, tree, name, arguments)
     if raw >= 0 { return raw }
     // the bits are the value: nothing to do
@@ -1971,6 +1978,34 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   let nodes = call_nodes(tree, arguments, -1)
   return direct_call(l, tree, nodes, target)
+}
+
+fn foreign_call(l: mut Lower, tree: view List<ast.AstNode>, arguments: Int, target: Int) -> Int {
+  let nodes = call_nodes(tree, arguments, -1)
+  let fixed = l.foreign.at(target).fixed
+  var args = List<Int>.new()
+  var floats = String.new()
+  for k in 0..nodes.len() {
+    let node = nodes.at(k)
+    let ty = expression_type(l, node)
+    var value = expression(l, tree, node)
+    if k >= fixed && ty == "Float32" { value = numeric(l, "S2F", value, -1) }
+    args.push(value)
+    if is_float(ty) { floats.push_str("1") } else { floats.push_str("0") }
+  }
+  // Text uses a length header internally. C gets a pointer to the NUL-terminated bytes.
+  for k in 0..nodes.len() {
+    if expression_type(l, nodes.at(k)) == "Text" { args.set(k, offset_by(l, args.at(k), 8)) }
+  }
+  var d = -1
+  if l.foreign.at(target).result != "" { d = register(l) }
+  var i = instruction(ir.Kind.CallExtern, d, -1, -1, target)
+  if is_float(l.foreign.at(target).result) { i.c = 1 } else { i.c = 0 }
+  i.name = move floats
+  i.args = move args
+  emit(l, move i)
+  if d < 0 { return register(l) }
+  return d
 }
 
 // `assert_eq(a, b)` is `assert(a == b)`; only the types compared by one instruction are covered
@@ -6932,6 +6967,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
   var owners = List<String>.new()
   var traits = List<String>.new()
   var prelude_owners = List<String>.new()
+  var links = List<String>.new()
   var main = -1
   // the types first: signatures name them
   l.sums.push(built_in("Option", "Some", "None"))
@@ -6956,6 +6992,21 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
         names.push(move name)
         owners.push(String.new())
         traits.push(String.new())
+      }
+    } else if tree.at(declaration).tag == "Link" {
+      links.push(ast.name_at(tree, declaration, 0))
+    } else if tree.at(declaration).tag == "Extern" {
+      let functions = ast.child(tree, declaration, 1)
+      var symbol = functions + 1
+      while symbol < tree.at(functions).end {
+        let parameters = ast.child(tree, symbol, 2)
+        var fixed = children(tree, parameters)
+        if fixed > 0 && tree.at(ast.child(tree, parameters, fixed - 1)).tag == "Variadic" { fixed = fixed - 1 }
+        let declared = ast.child(tree, symbol, 3)
+        var result = String.new()
+        if tree.at(declared).tag != "_" { result = type_name(l, tree, declared) }
+        l.foreign.push(Foreign { name: ast.name_at(tree, symbol, 0), result: move result, fixed: fixed })
+        symbol = tree.at(symbol).end
       }
     } else if tree.at(declaration).tag == "Impl" {
       let target = ast.child(tree, declaration, 2)
@@ -7082,6 +7133,8 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
   if main < 0 { unsupported("a program without main") }
   var out = ir.empty()
   out.main = main
+  out.links = move links
+  for symbol in l.foreign { out.externs.push(String.from(symbol.name)) }
   for k in 0..l.lifted.len() {
     l.signatures.push(closure_signature(l, tree, k))
   }
@@ -7364,6 +7417,7 @@ fn main() {
     sums: List<Sum>.new(),
     heap_order: List<String>.new(),
     signatures: List<Signature>.new(),
+    foreign: List<Foreign>.new(),
     templates: List<Template>.new(),
     library: library,
     in_library: false,

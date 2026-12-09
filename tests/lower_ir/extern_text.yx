@@ -1,0 +1,18 @@
+link "libm.so.6"
+extern "C" {
+  fn strlen(value: Text) -> UInt64
+  fn pow(base: Float, exponent: Float) -> Float
+}
+
+fn message() -> Text {
+  return "café"
+}
+
+fn main() {
+  unsafe {
+    let saved = message()
+    print(strlen(saved) == 5u64)
+    print(strlen("") == 0u64)
+    print(pow(2.0, 3.0) == 8.0)
+  }
+}
