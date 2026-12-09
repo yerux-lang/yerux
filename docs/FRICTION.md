@@ -1177,6 +1177,7 @@ check that Rust makes before a parse error, and `fn Clone` after a `derive`. Tes
 ### 335. Partly fixed: framework-style app composition
 
 `examples/real/frameworkapp/` composes config, routes, validation, signed cookies and logging, with an in-process end-to-end test.
-The app still spells out the mapping from request query values into domain validation and config keys into fields; there is no
-schema-driven request binding or config-to-struct loader. The example also uses one-request `test_client` calls and does not
-exercise socket lifecycle or multiple-worker behavior (see 333).
+`std.http.server.form_urlencoded(req)` now validates the media type and decodes URL-encoded request bodies. The app still
+spells out mapping pairs and config getters into domain structs; there is no schema-driven request binding or config-to-struct
+loader. A design sketch for possible `FromForm`/`FromConfig` traits and derives is in [`REQUEST_BINDING.md`](REQUEST_BINDING.md).
+The example uses one-request `test_client` calls and does not exercise socket lifecycle or multiple-worker behavior (see 333).

@@ -115,6 +115,10 @@ fn main() {
 | `parse(buf, from, cfg)` | the pure parser behind it: `Need(expect_continue)`, `Done(Request, used)` or `Reject(status, message)`; no I/O, so it can be tested and fuzzed on byte strings |
 | `url_decode(s, plus)` | returns `Some(String)` for valid percent-decoded UTF-8 and `None` for malformed escapes, NUL or invalid UTF-8; `plus` decodes literal `+` as a space |
 
+`form_urlencoded(req)` checks for `application/x-www-form-urlencoded` (including optional parameters such as `charset`),
+then returns decoded ordered key/value pairs or an error. It builds on `std.text.parse_urlencoded`; applications still map
+the pairs into input structs and apply domain validation. See [request binding design](REQUEST_BINDING.md).
+
 `cookie(req, name)` reads the first matching request cookie. `set_session_cookie(response, name, value)` adds a host-only
 cookie with `Path=/; HttpOnly; SameSite=Lax`, rejecting unsafe bytes. This is a cookie transport helper, not a secure
 session store: applications must use unpredictable identifiers and protect server-side session data.
