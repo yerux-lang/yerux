@@ -301,6 +301,39 @@ fn data_string(a: mut Asm, text: view String) -> Int {
   return start
 }
 
+// Move off the initial stack after saving the kernel's argument block.
+fn map_stage_stack(a: mut Asm) {
+  let failed = label(a)
+  let ready = label(a)
+  let mapping = 272 * 1024 * 1024
+  a.code.push(movz(0, 0))
+  constant(a.code, 1, mapping) // 256 MiB of stack and a 16 MiB guard
+  a.code.push(movz(2, 3)) // PROT_READ | PROT_WRITE
+  a.code.push(movz(3, 34)) // MAP_PRIVATE | MAP_ANONYMOUS
+  a.code.push(0x92800004) // movn x4, #0
+  a.code.push(movz(5, 0))
+  svc(a.code, 222) // mmap
+  compare_zero(a.code, 0)
+  jump_if(a, 11, failed)
+  mov(a.code, 9, 0)
+  constant(a.code, 1, 16 * 1024 * 1024)
+  a.code.push(movz(2, 0)) // PROT_NONE
+  svc(a.code, 226) // mprotect
+  compare_zero(a.code, 0)
+  jump_if(a, 11, failed)
+  add_offset(a.code, 9, 9, mapping)
+  a.code.push(0x9100013f) // mov sp, x9
+  jump(a, ready)
+  bind(a, failed)
+  let text = String.from("panic: could not allocate compiler stage stack\n")
+  let message = data_string(a, text)
+  address(a, 1, message)
+  constant(a.code, 2, text.len())
+  emit_write(a, 2)
+  emit_exit(a.code, 101)
+  bind(a, ready)
+}
+
 fn print_newline(a: mut Asm) {
   address(a, 1, 0)
   a.code.push(movz(2, 1))
@@ -1682,7 +1715,7 @@ fn has_workers(p: view ir.Program) -> Bool {
   return false
 }
 
-fn generate(p: view ir.Program) -> List<UInt8> {
+fn generate(p: view ir.Program, stage_stack: Bool) -> List<UInt8> {
   let dynamic = p.externs.len() > 0
   let headers = if dynamic { DYNAMIC_HEADERS } else { HEADERS }
   let threaded = has_workers(p)
@@ -1737,10 +1770,21 @@ fn generate(p: view ir.Program) -> List<UInt8> {
     emit_exit(a.code, 127)
     bind(a, libc_main)
     save_c_frame(a.code)
+    if stage_stack {
+      store(a.code, 20, 3)
+      a.code.push(0x910003f4) // mov x20, sp
+    }
   }
+  if stage_stack { map_stage_stack(a) }
   constant(a.code, 19, THREAD_CONTEXT)
   call(a, a.functions.at(p.main))
-  if pthreads >= 0 { return_to_c(a.code) } else { emit_exit(a.code, 0) }
+  if pthreads >= 0 {
+    if stage_stack {
+      a.code.push(0x9100029f) // mov sp, x20
+      load(a.code, 20, 3)
+    }
+    return_to_c(a.code)
+  } else { emit_exit(a.code, 0) }
   for i in 0..p.functions.len() { function(a, p, i) }
   runtime_print_int(a)
   runtime_print_bool(a)
@@ -1816,7 +1860,7 @@ fn main() {
   if program.main < 0 || program.main >= program.functions.len() {
     die("the dump has no valid entry point (use `yerux ir --full`)", 2)
   }
-  let bytes = generate(program)
+  let bytes = generate(program, env.get("YERUX_SELFHOST_STAGE_STACK").unwrap_or(String.new()).eq("1"))
   match fs.write_bytes(args.at(3), bytes) {
     Err(error) => { die(error.message, 2) }
     Ok(_) => {}

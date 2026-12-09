@@ -310,10 +310,15 @@ like the Rust compiler, including the clipped window of a very long line. The
 parser words these like the Rust parser, walks over the braces of every item
 first, and also rejects repeated fields, variants, parameters, methods, types
 and functions. `tests/selfhost_diagnostics.sh` compares the whole text with the
-goldens in `tests/expected/`. The stages are linked with
-`src/c_selfhost_stage.c`, which runs them on a large stack (like the Rust
-compiler's 2 GiB thread), so the 2000-level nesting limit is reached before the
-stack ends. User programs are not changed.
+goldens in `tests/expected/`. The C bootstrap links stages with
+`src/c_selfhost_stage.c`, which runs them on a large stack. Native bootstraps
+emit the stages with a lazily committed 256 MiB stack and a 16 MiB guard on
+Linux x86-64 and AArch64. The entry point preserves the kernel argument and
+environment block before switching stacks. Emitters use this startup only
+with `YERUX_SELFHOST_STAGE_STACK=1`. The diagnostics script builds and runs
+`nesting_near_limit` with an 8 MiB process stack limit and selects native
+emission for a native installation. Its computed-zero-step fixture uses C
+until native lowering supports ranges with `step`.
 
 Diagnostics with spans: a type error found by the self-hosted stages is drawn
 like the Rust compiler's (`--> file:line:col`, the source line and `^^^^` under

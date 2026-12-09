@@ -646,6 +646,26 @@ fn map_pages(a: mut Asm) {
   op(a, "31 ff ba 03 00 00 00 41 ba 22 00 00 00 49 c7 c0 ff ff ff ff 45 31 c9 b8 09 00 00 00 0f 05")
 }
 
+// Keep the kernel's argc/argv block in GLOBALS. Run the compiler on a
+// separate, lazily committed 256 MiB stack with a 16 MiB guard below it.
+fn map_stage_stack(a: mut Asm) {
+  let failed = label(a)
+  let ready = label(a)
+  op(a, "be 00 00 00 11") // mov esi, 272 MiB
+  map_pages(a)
+  op(a, "48 85 c0") // test rax, rax
+  jcc(a, 8, failed)
+  op(a, "48 89 c7 be 00 00 00 01 31 d2 b8 0a 00 00 00 0f 05") // mprotect(rdi=base, 16 MiB, PROT_NONE)
+  op(a, "48 85 c0")
+  jcc(a, 8, failed)
+  op(a, "48 8d a7 00 00 00 11") // lea rsp, [rdi + 272 MiB]
+  jmp(a, ready)
+  bind(a, failed)
+  write_text(a, 2, "panic: could not allocate compiler stage stack\n")
+  exit_with(a, 101)
+  bind(a, ready)
+}
+
 // rt_sigaction(SIGSEGV, [rsi], 0, 8)
 fn sigaction(a: mut Asm) {
   op(a, "bf 0b 00 00 00 31 d2 41 ba 08 00 00 00 b8 0d 00 00 00 0f 05")
@@ -2405,7 +2425,7 @@ fn reachable(p: view ir.Program) -> List<Bool> {
 }
 
 // the code and data of the program; `entry` receives the position of the first instruction
-fn generate(a: mut Asm, p: view ir.Program, debug: Bool) -> Int {
+fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> Int {
   let used = reachable(p)
   var rt = Runtime {
     print_int: label(a),
@@ -2447,6 +2467,7 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool) -> Int {
   let entry = a.code.len()
   constant(a, RAX, GLOBALS)
   op(a, "48 89 20")
+  if stage_stack { map_stage_stack(a) }
   if rt.workers {
     // arch_prctl(ARCH_SET_FS, main thread block), whose first word points to itself
     constant(a, RSI, MAIN_TLS)
@@ -2646,7 +2667,7 @@ fn main() {
     saved: 0,
     values: List<Int>.new(),
   }
-  let entry = generate(a, program, debug)
+  let entry = generate(a, program, debug, env.get("YERUX_SELFHOST_STAGE_STACK").unwrap_or(String.new()).eq("1"))
   if a.unsupported.len() > 0 { die("unsupported: {a.unsupported}", 3) }
   if a.code.len() >= DATA - BASE - 4096 { die("unsupported: code larger than the space reserved before the data segment", 3) }
   var out = List<UInt8>.new()

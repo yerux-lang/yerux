@@ -99,8 +99,12 @@ bootstrap_binary_seed() (
   cp -RP -- "$input" "$work/seed"
   verify_binary_seed "$work/seed" "$digest"
   mkdir "$work/rebuilt"
+  # Upgrade the emitter in the private seed copy first. Older signed seeds can
+  # build the new emitter, but cannot request the larger stack in their output.
+  "$work/seed/yerux-self" build selfhost/x64.yx --native -o "$work/emitter"
+  mv -f -- "$work/emitter" "$work/seed/x64"
   for stage in "${binary_seed_stages[@]}"; do
-    "$work/seed/yerux-self" build "selfhost/$stage.yx" --native -o "$work/rebuilt/$stage"
+    YERUX_SELFHOST_STAGE_STACK=1 "$work/seed/yerux-self" build "selfhost/$stage.yx" --native -o "$work/rebuilt/$stage"
   done
   prepare_selfhost_runtime "$work/rebuilt" native-only
   prepare_native_library "$work/rebuilt/yerux-self" "$work/rebuilt/runtime/native-library.ast" "$work/native-library.yx"

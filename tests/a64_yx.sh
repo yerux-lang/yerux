@@ -92,6 +92,20 @@ if [[ $compile_only == 0 && -n ${SELFHOST_BIN_DIR:-} && -x $SELFHOST_BIN_DIR/a64
   cmp "$work/expected" "$work/actual"
   driver build "$work/hello.yx" --target aarch64 -o "$work/default"
   cmp "$work/cli" "$work/default"
+
+  cat >"$work/stage_stack.yx" <<'YX'
+// mode: run
+import std.env
+fn descend(n: Int) -> Int {
+  var frame = [0; 16384]
+  frame.set(0, n)
+  if n == 0 { return env.arg_count() }
+  return descend(n - 1) + frame.at(0)
+}
+fn main() { print(descend(80)) }
+YX
+  YERUX_SELFHOST_STAGE_STACK=1 driver build "$work/stage_stack.yx" --target aarch64 -o "$work/stage_stack"
+  [[ $(ulimit -S -s 8192 && run_arm "$work/stage_stack" one) == 3242 ]]
 fi
 
 cat >"$work/flow.yx" <<'YX'
