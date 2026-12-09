@@ -355,7 +355,12 @@ Estado:
   su ELF en QEMU con un `PATH` sin compiladores.
   Seis goldens con despacho dinámico y destrucción de `Box<dyn Trait>` coinciden en
   QEMU. Usan IR de Rust porque `lower` aún rechaza el nodo `DynType`.
-  Quedan clases de tamaño, hilos, FFI y medición del corpus.
+  Los ELF estáticos usan `clone`, una página de guarda y `futex` para hilos, canales y
+  mutex. Los trabajadores recuperables ejecutan los destructores pendientes y envenenan
+  el mutex al desenrollar. Las impresiones de los trabajadores se sincronizan por línea.
+  En 13 fixtures de concurrencia, QEMU dio el mismo stdout, stderr y código que Rust,
+  con IR de ambos compiladores. Incluyen pánico doble, spawn anidado y red loopback.
+  Quedan clases de tamaño, FFI y medición del corpus.
 
 Dependencias con las otras áreas: B1 necesita H2 (rendimiento y memoria) y la entrega de tipos del front de
 `selfhost.md`; su hito H9 y el paso 2 de `bootstrap-y-release.md` (bootstrap nativo) esperan a B4 y B5. B10 se

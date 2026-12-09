@@ -180,7 +180,7 @@ parity_case float_interpolation
 parity_case atomic
 
 golden_case() {
-  local name=$1 status=0 stdin=/dev/null stderr=/dev/null
+  local name=$1 stderr_mode=${2:-golden} status=0 stdin=/dev/null stderr=/dev/null
   local args=()
   [[ ! -f "tests/$name.stdin" ]] || stdin="tests/$name.stdin"
   [[ ! -f "tests/expected/$name.stderr" ]] || stderr="tests/expected/$name.stderr"
@@ -190,7 +190,7 @@ golden_case() {
   run_arm "$work/$name" "${args[@]}" <"$stdin" >"$work/actual" 2>"$work/stderr" || status=$?
   [[ $status == "$(cat "tests/expected/$name.code")" ]]
   cmp "tests/expected/$name.out" "$work/actual"
-  cmp "$stderr" "$work/stderr"
+  if [[ $stderr_mode == golden || -f $stderr ]]; then cmp "$stderr" "$work/stderr"; fi
 }
 (export YX_IO_TEST=hello_env; golden_case io_basic)
 golden_case io_stdin_all
@@ -203,6 +203,23 @@ golden_case env_process
 golden_case process_pipes
 golden_case process_timeout
 golden_case std_net_accept
+
+# Stdout and exit status use the existing goldens. Some successful recoveries
+# emit diagnostics only under native backends, so compare those to Rust AArch64.
+thread_case() {
+  local name=$1 reference_status=0
+  golden_case "$name" native_stderr
+  "$Y" build "tests/$name.yx" --native --target aarch64 --no-opt -o "$work/reference" >/dev/null
+  run_arm "$work/reference" >"$work/reference.out" 2>"$work/reference.stderr" || reference_status=$?
+  [[ $reference_status == "$(cat "tests/expected/$name.code")" ]]
+  cmp "$work/reference.out" "$work/actual"
+  cmp "$work/reference.stderr" "$work/stderr"
+}
+for fixture in conc_spawn concurrency_nested_spawn concurrency_channel concurrency_mutex conc_print \
+    drop_worker drop_double_panic drop_panic thread_panic_message conc_channel_worker_panic \
+    net_loopback concurrency_rwlock std_http_client; do
+  thread_case "$fixture"
+done
 # The selfhost front end does not yet lower the Range type node.
 SELFHOST_BIN_DIR= golden_case range_panic_extreme
 SELFHOST_BIN_DIR= golden_case range_panic_sized
@@ -229,4 +246,4 @@ status=0
 [[ $status == 3 && ! -e "$work/dynamic" ]]
 grep -Fxq 'a64: unsupported: dynamic Linux syscall number' "$work/rejected"
 
-echo 'a64_yx: deterministic ELF, scalar flow, calls, panics, heap and Linux services passed'
+echo 'a64_yx: deterministic ELF, scalar flow, calls, panics, heap, Linux services and threads passed'

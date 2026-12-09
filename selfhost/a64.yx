@@ -7,11 +7,22 @@ import ir
 
 const BASE: Int = 4194304
 const DATA: Int = 268435456
+const THREAD_CONTEXT: Int = DATA + 65536
+const PRINT_LOCK: Int = THREAD_CONTEXT + 64
+const THREAD_PAGE: Int = 65536
+const THREAD_MAPPING: Int = 2 * THREAD_PAGE + 2097152
+const THREAD_CODE: Int = 1 // offsets in words
+const THREAD_ENV: Int = 2
+const THREAD_RESULT: Int = 3
+const THREAD_RECOVERY: Int = 4
+const THREAD_UNWINDING: Int = 5
+const THREAD_CLEANUPS: Int = 6
+
 const HEADERS: Int = 176 // 64-byte ELF header and two 56-byte program headers
 
 struct Address { instruction: Int, reg: Int, offset: Int, code: Bool }
 struct Jump { instruction: Int, label: Int, op: Int }
-struct PanicSite { label: Int, start: Int, length: Int }
+struct PanicSite { label: Int, start: Int, length: Int, position: Int }
 
 struct Asm {
   code: List<Int>,
@@ -29,6 +40,13 @@ struct Asm {
   reallocate: Int,
   free: Int,
   memcpy: Int,
+  thread_start: Int,
+  thread_wait: Int,
+  thread_recover: Int,
+  thread_double_panic: Int,
+  print_lock: Int,
+  print_unlock: Int,
+  threaded: Bool,
 }
 
 fn le(out: mut List<UInt8>, value: Int, size: Int) {
@@ -68,7 +86,7 @@ fn image(code: view List<Int>, data: view List<UInt8>) -> List<UInt8> {
   le(out, DATA, 8)
   le(out, DATA, 8)
   le(out, 0, 8)
-  le(out, 65536, 8) // zero-filled globals
+  le(out, 131072, 8) // zero-filled globals and main thread context
   le(out, 65536, 8)
   for word in code { le(out, word, 4) }
   for byte in data { out.push(byte) }
@@ -149,7 +167,7 @@ fn jump_if(a: mut Asm, cond: Int, to: Int) {
 
 fn emit_exit(code: mut List<Int>, status: Int) {
   code.push(movz(0, status))
-  svc(code, 93)
+  svc(code, 94) // exit_group
 }
 
 fn svc(code: mut List<Int>, number: Int) {
@@ -260,11 +278,31 @@ fn panic_position(p: view ir.Program, loc: Int) -> String {
 
 fn panic_if(a: mut Asm, cond: Int, message: view String, p: view ir.Program, loc: Int) {
   let position = panic_position(p, loc)
-  let text = "panic: {message}\n{position}"
+  let text = "panic: {message}\n"
   let start = data_string(a, text)
+  let finish = data_string(a, position)
   let target = label(a)
-  a.panics.push(PanicSite { label: target, start: start, length: text.len() })
+  a.panics.push(PanicSite { label: target, start: start, length: finish - start, position: position.len() })
   jump_if(a, cond, target)
+}
+
+// x19 is reserved. Every generated function and runtime helper preserves it.
+fn store_at(code: mut List<Int>, reg: Int, base: Int, word: Int) {
+  code.push(0xf9000000 + word * 1024 + base * 32 + reg)
+}
+
+fn compare_zero(code: mut List<Int>, reg: Int) { code.push(0xf100001f + reg * 32) }
+
+fn check_double_panic(a: mut Asm) {
+  load_from(a.code, 15, 19, THREAD_UNWINDING)
+  compare_zero(a.code, 15)
+  jump_if(a, 1, a.thread_double_panic)
+}
+
+fn try_recover(a: mut Asm) {
+  load_from(a.code, 15, 19, THREAD_RECOVERY)
+  a.code.push(0xf10005ff) // cmp x15, #1
+  jump_if(a, 0, a.thread_recover)
 }
 
 fn write_literal(a: mut Asm, fd: Int, text: view String) {
@@ -336,6 +374,246 @@ fn runtime_heap(a: mut Asm, p: view ir.Program) {
   a.code.push(0xd65f03c0)
 }
 
+fn futex(code: mut List<Int>, operation: Int) {
+  code.push(movz(1, operation))
+  code.push(movz(3, 0)) // no timeout
+  svc(code, 98)
+}
+
+// The fast path stays entirely in user space. Under contention, sleep on the
+// lock word and recheck it after every wake (including spurious/EINTR wakes).
+fn runtime_print_lock(a: mut Asm) {
+  bind(a, a.print_lock)
+  let retry = label(a)
+  let slow = label(a)
+  let got = label(a)
+  constant(a.code, 10, PRINT_LOCK)
+  a.code.push(movz(12, 1))
+  bind(a, retry)
+  a.code.push(0xc85ffd4b) // ldaxr x11, [x10]
+  compare_zero(a.code, 11)
+  jump_if(a, 1, slow)
+  a.code.push(0xc80bfd4c) // stlxr w11, x12, [x10]
+  compare_zero(a.code, 11)
+  jump_if(a, 1, retry)
+  jump(a, got)
+
+  bind(a, slow)
+  a.code.push(movz(12, 2))
+  a.code.push(0xc85ffd4b) // ldaxr x11, [x10]
+  a.code.push(0xc80dfd4c) // stlxr w13, x12, [x10]
+  compare_zero(a.code, 13)
+  jump_if(a, 1, slow)
+  compare_zero(a.code, 11)
+  jump_if(a, 0, got)
+  mov(a.code, 0, 10)
+  a.code.push(movz(2, 2))
+  futex(a.code, 128)
+  jump(a, slow)
+  bind(a, got)
+  a.code.push(0xd65f03c0)
+
+  bind(a, a.print_unlock)
+  let release = label(a)
+  let done = label(a)
+  constant(a.code, 10, PRINT_LOCK)
+  bind(a, release)
+  a.code.push(0xc85ffd4b) // ldaxr x11, [x10]
+  a.code.push(0xc80dfd5f) // stlxr w13, xzr, [x10]
+  compare_zero(a.code, 13)
+  jump_if(a, 1, release)
+  a.code.push(0xf100097f) // cmp x11, #2
+  jump_if(a, 1, done)
+  mov(a.code, 0, 10)
+  a.code.push(movz(2, 1))
+  futex(a.code, 129)
+  bind(a, done)
+  a.code.push(0xd65f03c0)
+}
+
+fn lock_print(a: mut Asm) { if a.threaded { call(a, a.print_lock) } }
+fn unlock_print(a: mut Asm) { if a.threaded { call(a, a.print_unlock) } }
+
+fn thread_unmap(code: mut List<Int>) {
+  mov(code, 0, 9)
+  constant(code, 1, THREAD_MAPPING)
+  svc(code, 215)
+}
+
+fn runtime_threads(a: mut Asm, p: view ir.Program) {
+  let unmap = label(a)
+  let parent = label(a)
+  let cleanup = label(a)
+  let cleaned = label(a)
+  let drop_env = label(a)
+  let worker_exit = label(a)
+  let wait = label(a)
+  let joined = label(a)
+
+  // mmap holds the control block at the bottom and the stack at the top.
+  bind(a, a.thread_start)
+  adjust_stack(a.code, 32, 0xd10003ff)
+  for reg in 0..3 { store(a.code, reg, reg) }
+  store(a.code, 30, 3)
+  a.code.push(movz(0, 0))
+  constant(a.code, 1, THREAD_MAPPING)
+  a.code.push(movz(2, 3)) // PROT_READ | PROT_WRITE
+  a.code.push(movz(3, 34)) // MAP_PRIVATE | MAP_ANONYMOUS
+  a.code.push(0x92800004) // movn x4, #0
+  a.code.push(movz(5, 0))
+  svc(a.code, 222)
+  compare_zero(a.code, 0)
+  panic_if(a, 11, "could not start thread", p, 0)
+  mov(a.code, 9, 0)
+  load(a.code, 0, 0)
+  store_at(a.code, 0, 9, THREAD_CODE)
+  load(a.code, 0, 1)
+  store_at(a.code, 0, 9, THREAD_ENV)
+  load(a.code, 0, 2)
+  store_at(a.code, 0, 9, THREAD_RECOVERY)
+
+  add_offset(a.code, 0, 9, THREAD_PAGE)
+  constant(a.code, 1, THREAD_PAGE)
+  a.code.push(movz(2, 0)) // PROT_NONE guard page below the stack
+  svc(a.code, 226)
+  compare_zero(a.code, 0)
+  jump_if(a, 11, unmap)
+
+  constant(a.code, 0, 0x350f00) // VM/FS/FILES/SIGHAND/THREAD/SYSVSEM/PARENT_SETTID/CHILD_CLEARTID
+  add_offset(a.code, 1, 9, THREAD_MAPPING)
+  mov(a.code, 2, 9)   // parent_tid
+  a.code.push(movz(3, 0)) // no libc TLS in a static executable
+  mov(a.code, 4, 9)   // child_tid
+  svc(a.code, 220)
+  compare_zero(a.code, 0)
+  jump_if(a, 11, unmap)
+  jump_if(a, 1, parent)
+  mov(a.code, 19, 9)
+  load_from(a.code, 16, 19, THREAD_CODE)
+  load_from(a.code, 0, 19, THREAD_ENV)
+  a.code.push(0xd63f0200) // blr x16
+  store_at(a.code, 0, 19, THREAD_RESULT)
+  jump(a, drop_env)
+
+  // Run cleanups while their stack frames are still mapped and intact.
+  bind(a, a.thread_recover)
+  store_at(a.code, 31, 19, THREAD_RECOVERY)
+  a.code.push(movz(0, 1))
+  store_at(a.code, 0, 19, THREAD_UNWINDING)
+  bind(a, cleanup)
+  load_from(a.code, 1, 19, THREAD_CLEANUPS)
+  compare_zero(a.code, 1)
+  jump_if(a, 0, cleaned)
+  load_from(a.code, 0, 1, 1) // next record
+  store_at(a.code, 0, 19, THREAD_CLEANUPS)
+  load_from(a.code, 0, 1, 0) // active flag
+  compare_zero(a.code, 0)
+  jump_if(a, 0, cleanup)
+  store_at(a.code, 31, 1, 0)
+  load_from(a.code, 0, 1, 2)
+  load_from(a.code, 16, 1, 3)
+  a.code.push(0xd63f0200) // blr x16
+  jump(a, cleanup)
+  bind(a, cleaned)
+  add_offset(a.code, 0, 19, THREAD_MAPPING)
+  a.code.push(0x9100001f) // mov sp, x0
+
+  bind(a, drop_env)
+  store_at(a.code, 31, 19, THREAD_RECOVERY)
+  load_from(a.code, 0, 19, THREAD_ENV)
+  compare_zero(a.code, 0)
+  jump_if(a, 0, worker_exit)
+  load_from(a.code, 16, 0, 0) // environment drop glue
+  a.code.push(movz(1, 0)) // no worklist
+  a.code.push(0xd63f0200) // blr x16
+  bind(a, worker_exit)
+  a.code.push(0xd5033bbf) // dmb ish before the kernel clears TID
+  a.code.push(movz(0, 0))
+  svc(a.code, 93) // exit this thread
+
+  bind(a, parent)
+  load(a.code, 30, 3)
+  adjust_stack(a.code, 32, 0x910003ff)
+  mov(a.code, 0, 9)
+  a.code.push(0xd65f03c0)
+
+  bind(a, unmap)
+  thread_unmap(a.code)
+  // An unconditional branch to the same positioned diagnostic path.
+  a.code.push(0xeb1f03ff) // cmp xzr, xzr
+  panic_if(a, 0, "could not start thread", p, 0)
+
+  bind(a, a.thread_wait)
+  mov(a.code, 9, 0)
+  bind(a, wait)
+  a.code.push(0x88dffd22) // ldar w2, [x9]
+  compare_zero(a.code, 2)
+  jump_if(a, 0, joined)
+  mov(a.code, 0, 9)
+  futex(a.code, 0) // FUTEX_WAIT: kernel clear-child-tid uses a shared key
+  jump(a, wait)
+  bind(a, joined)
+  load_from(a.code, 10, 9, THREAD_RESULT)
+  thread_unmap(a.code)
+  mov(a.code, 0, 10)
+  a.code.push(0xd65f03c0)
+
+  bind(a, a.thread_double_panic)
+  write_literal(a, 2, "panic: second panic during worker cleanup\n")
+  emit_exit(a.code, 101)
+}
+
+fn thread_op(a: mut Asm, i: view ir.Inst) {
+  let count = i.args.len()
+  let expected = if i.name == "CleanupPush" { 3 }
+    else if i.name == "Start" || i.name == "StartRecover" || i.name == "Park" || i.name == "Wake" { 2 }
+    else if i.name == "DropEnter" { 0 }
+    else { 1 }
+  if count != expected { die("invalid thread arguments in IR", 2) }
+  for k in 0..count { load(a.code, k, i.args.at(k)) }
+  if i.name == "Start" || i.name == "StartRecover" {
+    a.code.push(movz(2, if i.name == "StartRecover" { 1 } else { 0 }))
+    call(a, a.thread_start)
+  } else if i.name == "Wait" { call(a, a.thread_wait) }
+  else if i.name == "Park" || i.name == "Wake" {
+    mov(a.code, 2, 1)
+    futex(a.code, if i.name == "Park" { 128 } else { 129 })
+  } else if i.name == "CleanupPush" {
+    load_from(a.code, 3, 19, THREAD_CLEANUPS)
+    store_at(a.code, 3, 0, 1)
+    store_at(a.code, 1, 0, 2)
+    store_at(a.code, 2, 0, 3)
+    store_at(a.code, 0, 19, THREAD_CLEANUPS)
+  } else if i.name == "CleanupPop" {
+    load_from(a.code, 0, 0, 1)
+    store_at(a.code, 0, 19, THREAD_CLEANUPS)
+  } else if i.name == "DropEnter" {
+    load_from(a.code, 0, 19, THREAD_RECOVERY)
+    a.code.push(movz(1, 2)) // a destructor panic is fatal
+    store_at(a.code, 1, 19, THREAD_RECOVERY)
+  } else if i.name == "DropLeave" { store_at(a.code, 0, 19, THREAD_RECOVERY) }
+  else if i.name == "Unlock" {
+    let exchange = label(a)
+    let done = label(a)
+    load_from(a.code, 3, 19, THREAD_UNWINDING)
+    a.code.push(movz(2, 1))
+    compare_zero(a.code, 3)
+    jump_if(a, 0, exchange)
+    a.code.push(movz(3, 3)) // poison the lock on unwind
+    constant(a.code, 2, 2147483647) // wake all
+    bind(a, exchange)
+    a.code.push(0xc85ffc04) // ldaxr x4, [x0]
+    a.code.push(0xc805fc03) // stlxr w5, x3, [x0]
+    compare_zero(a.code, 5)
+    jump_if(a, 1, exchange)
+    a.code.push(0xf100089f) // cmp x4, #2 (contended)
+    jump_if(a, 1, done)
+    futex(a.code, 129)
+    bind(a, done)
+  } else { unsupported("thread operation {i.name}") }
+  if i.d >= 0 { store(a.code, 0, i.d) }
+}
+
 fn literal(a: mut Asm, hex: view String) {
   if hex.len() % 2 != 0 { die("invalid text literal in IR", 2) }
   a.texts.push(a.data.len())
@@ -398,14 +676,21 @@ fn range_integer(s: view String) -> Int {
 fn interval_panic(a: mut Asm, low: Int, high: Int, p: view ir.Program, loc: Int) {
   let valid = label(a)
   jump_if(a, 9, valid) // LS: inside the interval
-  mov(a.code, 12, 0) // preserve the tested value across write
+  check_double_panic(a)
+  adjust_stack(a.code, 16, 0xd10003ff)
+  store(a.code, 0, 0)
+  lock_print(a)
   write_literal(a, 2, "panic: integer conversion out of range: ")
-  mov(a.code, 0, 12)
+  load(a.code, 0, 0)
+  adjust_stack(a.code, 16, 0x910003ff)
   a.code.push(movz(6, 2))
   a.code.push(movz(7, 1)) // no newline
   call(a, a.print_int)
   let position = panic_position(p, loc)
-  write_literal(a, 2, " not in {low}..{high}\n{position}")
+  write_literal(a, 2, " not in {low}..{high}\n")
+  unlock_print(a)
+  try_recover(a)
+  write_literal(a, 2, position)
   emit_exit(a.code, 101)
   bind(a, valid)
 }
@@ -579,8 +864,8 @@ fn add_offset(code: mut List<Int>, result: Int, base: Int, offset: Int) {
   if offset >= 0 && offset < 4096 {
     code.push(0x91000000 + offset * 1024 + base * 32 + result)
   } else {
-    constant(code, 9, offset)
-    code.push(0x8b296000 + base * 32 + result) // add xResult, xBase/sp, x9, uxtx
+    constant(code, 11, offset)
+    code.push(0x8b2b6000 + base * 32 + result) // add xResult, xBase/sp, x11, uxtx
   }
 }
 
@@ -773,6 +1058,14 @@ fn ir_syscall(a: mut Asm, i: view ir.Inst, numbers: view List<Int>) {
   else {
     let translated = remap_syscall(a.code, number)
     svc(a.code, translated)
+    if number == 57 && a.threaded {
+      let parent = label(a)
+      compare_zero(a.code, 0)
+      jump_if(a, 1, parent)
+      constant(a.code, 10, PRINT_LOCK)
+      store_at(a.code, 31, 10, 0)
+      bind(a, parent)
+    }
   }
   store(a.code, 0, i.d)
 }
@@ -916,6 +1209,7 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
     }
     Syscall => { ir_syscall(a, i, numbers) }
     Atomic => { atomic(a, i) }
+    Thread => { thread_op(a, i) }
     Global => {
       if i.n < 0 || i.n >= 8192 { unsupported("global cell outside the data segment") }
       constant(a.code, 0, DATA + i.n * 8)
@@ -955,35 +1249,48 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
       panic_if(a, 0, "pop from an empty list", p, loc)
     }
     PrintInt => {
+      lock_print(a)
       load(a.code, 0, i.a)
       a.code.push(movz(6, 1))
       a.code.push(movz(7, 0))
       call(a, a.print_int)
+      unlock_print(a)
     }
     PrintBool => {
+      lock_print(a)
       load(a.code, 0, i.a)
       call(a, a.print_bool)
+      unlock_print(a)
     }
     PrintText => {
+      lock_print(a)
       load(a.code, 0, i.a)
       a.code.push(0xf9400002) // ldr x2, [x0] (length)
       a.code.push(0x91002001) // add x1, x0, #8 (bytes)
       emit_write(a, 1)
       print_newline(a)
+      unlock_print(a)
     }
     PrintBytes => {
+      lock_print(a)
       load(a.code, 1, i.a)
       load(a.code, 2, i.b)
       emit_write(a, 1)
       print_newline(a)
+      unlock_print(a)
     }
     Panic => {
+      check_double_panic(a)
+      lock_print(a)
       write_literal(a, 2, "panic: ")
       load(a.code, 1, i.a)
       load(a.code, 2, i.b)
       emit_write(a, 2)
       let position = panic_position(p, loc)
-      write_literal(a, 2, "\n{position}")
+      write_literal(a, 2, "\n")
+      unlock_print(a)
+      try_recover(a)
+      write_literal(a, 2, position)
       emit_exit(a.code, 101)
     }
     _ => { unsupported("instruction {ir.show_inst(i)}") }
@@ -1056,6 +1363,17 @@ fn function(a: mut Asm, p: view ir.Program, index: Int) {
   }
 }
 
+fn has_workers(p: view ir.Program) -> Bool {
+  for func in p.functions {
+    for block in func.blocks {
+      for i in block.insts {
+        if i.kind == ir.Kind.Thread && (i.name == "Start" || i.name == "StartRecover") { return true }
+      }
+    }
+  }
+  return false
+}
+
 fn generate(p: view ir.Program) -> List<UInt8> {
   if p.externs.len() != 0 { unsupported("extern functions") }
   if p.functions.at(p.main).params != 0 { unsupported("main with parameters") }
@@ -1064,6 +1382,8 @@ fn generate(p: view ir.Program) -> List<UInt8> {
     jumps: List<Jump>.new(), texts: List<Int>.new(), vtables: List<Int>.new(), labels: List<Int>.new(),
     functions: List<Int>.new(), panics: List<PanicSite>.new(), print_int: -1, print_bool: -1,
     allocate: -1, reallocate: -1, free: -1, memcpy: -1,
+    thread_start: -1, thread_wait: -1, thread_recover: -1, thread_double_panic: -1,
+    print_lock: -1, print_unlock: -1, threaded: has_workers(p),
   }
   a.data.push(10.to_uint8()) // newline
   for hex in p.texts { literal(a, hex) }
@@ -1081,6 +1401,13 @@ fn generate(p: view ir.Program) -> List<UInt8> {
   a.reallocate = label(a)
   a.free = label(a)
   a.memcpy = label(a)
+  a.thread_start = label(a)
+  a.thread_wait = label(a)
+  a.thread_recover = label(a)
+  a.thread_double_panic = label(a)
+  a.print_lock = label(a)
+  a.print_unlock = label(a)
+  constant(a.code, 19, THREAD_CONTEXT)
   constant(a.code, 0, DATA)
   a.code.push(0x910003e1) // mov x1, sp (kernel argument and environment block)
   a.code.push(0xf9000001) // str x1, [x0]
@@ -1090,14 +1417,26 @@ fn generate(p: view ir.Program) -> List<UInt8> {
   runtime_print_int(a)
   runtime_print_bool(a)
   runtime_heap(a, p)
+  runtime_threads(a, p)
+  if a.threaded { runtime_print_lock(a) }
   for i in 0..a.panics.len() {
     let mark = a.panics.at(i).label
     let start = a.panics.at(i).start
     let length = a.panics.at(i).length
     bind(a, mark)
+    check_double_panic(a)
+    lock_print(a)
     address(a, 1, start)
     constant(a.code, 2, length)
     emit_write(a, 2)
+    unlock_print(a)
+    try_recover(a)
+    let position = a.panics.at(i).position
+    if position > 0 {
+      address(a, 1, start + length)
+      constant(a.code, 2, position)
+      emit_write(a, 2)
+    }
     emit_exit(a.code, 101)
   }
   for fix in a.jumps {
