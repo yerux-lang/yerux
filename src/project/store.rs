@@ -1,5 +1,5 @@
 // Side-effecting helpers of project mode: the git checkout cache, canonical/relative paths and atomic file writes.
-// Note: runs `git`; writes go through `atomic_write` so a crash never leaves a half-written lock. Mirror of selfhost/package_git.yx.
+// Note: runs `git`; writes go through `atomic_write` so a crash never leaves a half-written lock. Mirror of selfhost/pkg/package_git.yx.
 use super::resolve::{Kind, Pin};
 use std::{
     collections::BTreeMap,

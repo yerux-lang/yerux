@@ -1,5 +1,5 @@
 // `yerux.toml`: the supported tables, dependency entries and name/version rules; `edit` rewrites the text for add/remove.
-// Not covered: resolution (resolve.rs). Mirror of selfhost/package_manifest.yx; the two must accept the same manifests.
+// Not covered: resolution (resolve.rs). Mirror of selfhost/pkg/package_manifest.yx; the two must accept the same manifests.
 use semver::{Version, VersionReq};
 use serde::Deserialize;
 use std::{collections::BTreeMap, fs, path::Path};

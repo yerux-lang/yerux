@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Run the C backend's concurrency fixtures under ThreadSanitizer to detect data races.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 Y="$PWD/target/release/yerux"

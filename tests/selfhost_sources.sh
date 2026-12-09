@@ -23,7 +23,7 @@ printf 'import a\npub fn one() -> Int { return a.one() }\n' >"$tmp/app/c.yx"
 for program in "$tmp/app/main.yx" selfhost/lexer.yx selfhost/parser.yx; do
   "$bins/yerux-self" build "$program" --emit-ast -o "$tmp/p.ast" >/dev/null || { failed=1; continue; }
   table=$(sed -n '2s/^sources\t//p' "$tmp/p.ast" | tr '\t' '\n')
-  # `<std>/io.yx` is the module std.io, `selfhost/ast.yx` the module ast
+  # `<std>/io.yx` is the module std.io, `selfhost/front/ast.yx` the module ast
   wanted=$("$rust" ir "$program" --full --no-opt | sed -n 's/^file [1-9][0-9]* //p' |
     sed "s#^<std>/#std.#; s#^$(dirname "$program")/##; s#\.yx\$##; s#/#.#g")
   [[ -n $table && $table == "$wanted" ]] || {

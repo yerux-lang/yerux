@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Check token dump goldens for both lexers and the Rust CLI's error on invalid input.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)

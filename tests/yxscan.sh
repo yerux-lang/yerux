@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Check yxscan output and exit codes on C and native for search, byte input, paths and child processes.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

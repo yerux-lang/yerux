@@ -297,9 +297,9 @@ if grep -Fq '[[package]]' yerux.lock; then exit 1; fi
 printf 'selfhost package: scaffold, add/remove, rollback, lock and update parity ok\n'
 
 # Feed the same versions through the module built by both compilers.
-cp "$root/selfhost/semver.yx" "$tmp/"
+mkdir -p "$tmp/pkg"; cp "$root/selfhost/pkg/semver.yx" "$tmp/pkg/"
 cat > "$tmp/version_order.yx" <<'YX'
-import semver
+import pkg.semver
 
 fn compare(a: view String, b: view String) -> Int {
   let left = semver.parse(a).unwrap()

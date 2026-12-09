@@ -1,37 +1,55 @@
-## Tests
+# Tests
 
-How the regression suite is organised, and where a new test goes. How to run it and how to bless goldens:
-[CONTRIBUTING.md](../CONTRIBUTING.md#run-the-tests).
+## Run the suite
 
-### The mode line
+From the repository root, use a regular expression to run just the programs and scripts whose names match.
 
-A new `tests/<name>.yx` starts with one line that says how it is treated:
-
-```
-// mode: run             built and run (C backend, native backend, ASan); goldens tests/expected/<name>.out and .code
-// mode: check-error     `yerux check` must reject it; golden tests/expected/<name>.err; named e<number>_<name>.yx
+```sh
+tests/run_all.sh 'iter_|^e103'
+tests/run_all.sh --fast
+tests/run_all.sh
 ```
 
-The runner (`tests/run_one.sh`) still chooses by the file name (`e<number>_...` is a check-error test, as are the
-many scripts that skip them), so the line is documentation that `tests/check_mode.sh` keeps honest: it fails when
-the line and the name disagree, and `tests/check_mode.sh --new` (run by `tests/ci.sh`) fails when a test added on
-the branch has no line. Old tests are not rewritten. The line counts as line 1: line numbers in a golden `.err`
-start after it.
+See [CONTRIBUTING.md](../CONTRIBUTING.md#run-the-tests) for options, prerequisites and how to update goldens.
 
-### Where a test goes
+### Find a focused check
 
-| What it checks | Where |
+| Area | Scripts |
 |---|---|
-| A language or library behaviour, one program, no files around it | `tests/<name>.yx` + goldens in `tests/expected/` (the default) |
-| A program the checker must reject | `tests/e<number>_<name>.yx` + `tests/expected/<name>.err` |
-| A multi-file program or a module/import rule | a directory beside it: `tests/mod_ok/`, `tests/mod_err/`, `tests/modobj/`, `tests/extra_modules/` + a script (`tests/modules.sh`) |
-| One phase of the self-hosted compiler | `tests/selfhost/<phase>/` (inputs) driven by `tests/selfhost_<phase>.sh`; see [selfhost/README.md](../selfhost/README.md) |
-| A tool or a program that needs its own inputs | `tests/<tool>/` + `tests/<tool>.sh`, registered in `tests/run_all.sh` |
-| A Rust unit (a function of the compiler, no `.yx` program needed) | `#[cfg(test)]` next to the code in `src/` |
-| A command-line or LSP behaviour | `tests/*.rs` (`cargo test`), or a `tests/*.sh` script |
-| A snippet worth showing to users | `docs/GUIDE.md` or the book: the doctests run it |
-| A crash found by fuzzing | `tests/fuzz/` or `tests/bugs/` with the seed, then a regular test once fixed |
+| Modules and packages | [modules.sh](modules.sh), [packages.sh](packages.sh), [modobj.sh](modobj.sh) |
+| CLI, formatting and editor | [cli_help.sh](cli_help.sh), [fmt.sh](fmt.sh), [lsp_real.sh](lsp_real.sh) |
+| Documentation and public API | [doctests.sh](doctests.sh), [docs_links.sh](docs_links.sh), [api_check.sh](api_check.sh) |
+| Backend output and platform checks | [compare.sh](compare.sh), [a64_all.sh](a64_all.sh), [win_smoke.sh](win_smoke.sh) |
+| Programs and real examples | [programs.sh](programs.sh), [real_programs.sh](real_programs.sh) |
 
-Rule of thumb: **next to the module** when the test needs the module's internals (Rust `#[cfg(test)]`) or its own
-fixtures (a directory plus a script); **in `tests/`** when the whole program is the input and stdout, exit code or the
-diagnostic is the output, because then it also runs on every backend for free.
+## Add a test
+
+| What it checks | Where it goes |
+|---|---|
+| Language or library behavior in a standalone program | `tests/<name>.yx` with goldens in `tests/expected/` |
+| A program the checker must reject | `tests/e<number>_<name>.yx` with a matching `.err` golden in `tests/expected/` |
+| A multi-file program or a module/import rule | A fixture directory such as `tests/mod_ok/`, `tests/mod_err/`, `tests/modobj/` or `tests/extra_modules/`, with a script such as [modules.sh](modules.sh) |
+| One phase of the self-hosted compiler | `tests/selfhost/<phase>/` (inputs) driven by `tests/selfhost_<phase>.sh`. See [selfhost/README.md](../selfhost/README.md). |
+| A tool or program with its own inputs | `tests/<tool>/` and `tests/<tool>.sh`, registered in [run_all.sh](run_all.sh) |
+| A Rust compiler function that needs no Yerux program | `#[cfg(test)]` next to the code in `src/` |
+| Command-line or LSP behavior | `tests/*.rs` (run by `cargo test`) or a `tests/*.sh` script |
+| A snippet worth showing to users | `docs/GUIDE.md` or the book, where [doctests.sh](doctests.sh) runs it |
+| A crash found by fuzzing | Keep the seed in `tests/fuzz/` or `tests/bugs/` and add a regular regression test once fixed |
+
+Prefer a top-level test when a single program can exercise the behavior. The runner checks its output and exit
+status across backends where supported. Keep private Rust unit tests close to the code and group multi-file
+fixtures in their own directory.
+
+### Program modes and goldens
+
+Start every new top-level `.yx` test with one of these mode lines.
+
+| First line | Runner behavior | Goldens in `tests/expected/` |
+|---|---|---|
+| `// mode: run` | Build and run with C, native and ASan where supported | `<name>.out` and `<name>.code` |
+| `// mode: check-error` | Run `yerux check` and require rejection | `e<number>_<name>.err` |
+
+[run_one.sh](run_one.sh) selects error tests by the `e<number>_` filename prefix.
+[check_mode.sh](check_mode.sh) verifies that the mode line agrees with the filename.
+[ci.sh](ci.sh) runs `check_mode.sh --new` to require the line for new tests. The mode comment is line 1
+of the program, so include it when calculating line numbers for diagnostic goldens.

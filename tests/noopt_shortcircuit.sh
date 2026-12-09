@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Check that native short-circuit evaluation still works with --no-opt.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 2
