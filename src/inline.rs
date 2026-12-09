@@ -68,6 +68,13 @@ fn is_leaf(f: &IrFunc) -> bool {
     })
 }
 
+// Integer formatting is called in tight loops and otherwise adds a call for every formatted
+// integer. Leave its append helper out: inlining that reallocating helper creates too much register
+// pressure in callers that already format strings in a loop.
+fn is_string_append_helper(name: &str) -> bool {
+    name == "__str_push_int"
+}
+
 /// Per block: is it inside a loop (a back edge j -> i with i <= j covers blocks i..=j)?
 fn in_loop(f: &IrFunc) -> Vec<bool> {
     let n = f.blocks.len();
@@ -325,12 +332,16 @@ pub fn run(p: &mut IrProgram, optf: &mut dyn FnMut(&mut IrFunc)) {
                     } else {
                         let g = &p.funcs[callee_id];
                         let looped = in_loop(f)[bi];
+                        let string_helper = is_string_append_helper(&g.name);
                         !rec[callee_id]
-                            && !g.name.starts_with("__")
+                            && (!g.name.starts_with("__") || string_helper)
                             && callee_id != p.main
                             && g.nparams == nargs
                             && size(f) + size(g) <= cap
-                            && (size(g) <= SMALL || (looped && is_leaf(g) && size(g) <= LEAF_LOOP))
+                            && (size(g) <= SMALL
+                                || (looped
+                                    && (is_leaf(g) || string_helper)
+                                    && size(g) <= LEAF_LOOP))
                     };
                     if !ok {
                         ci += 1;

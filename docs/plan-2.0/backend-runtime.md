@@ -207,8 +207,11 @@ Estado:
   con signo. El fixture `tests/x64_yx/signed_div_pow2.yx` compara casos positivos, negativos y `Int.MIN` con Rust.
   En una medición local de 5 ejecuciones de `sort`, el tiempo de usuario mediano de x64 pasó de 326,3 a 308,9 ms;
   C fue 223,5 ms (1,46x a 1,38x). La dispersión fue alta, así que el tamaño de la mejora es orientativo.
-  El IR de `strbuild` muestra ocho millones de llamadas a `__str_push_int` y otras ocho millones a `__str_push`
-  desde `main`; cada `__str_push_int` llama además una vez a `__str_push`. C inlinea estos auxiliares. En `textops`,
+  El IR de `strbuild` mostraba ocho millones de llamadas a `__str_push_int` y otras ocho millones a `__str_push`
+  desde `main`; cada `__str_push_int` llamaba además una vez a `__str_push`. El inliner ahora permite insertar
+  `__str_push_int` en los bucles (conserva la llamada interna a `__str_push`): la mediana local de 3 ejecuciones
+  bajó de 266 a 216 ms; C fue 197 ms (1,35x a 1,10x). Las salidas coincidieron en Rust, x64 y C. Insertar también
+  `__str_push` causó un fallo en ejecución por la presión de registros, por eso queda como llamada. En `textops`,
   `split` crea/copía cada fragmento y `join` vuelve a copiarlos,
   mientras C recorre los separadores en una sola pasada; son trabajo/allocaciones de biblioteca, no spills del
   emisor. Esas dos causas quedan pendientes para un cambio de inlining/biblioteca medido por separado.
