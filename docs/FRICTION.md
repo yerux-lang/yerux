@@ -1082,9 +1082,9 @@ for a small runner, so it exposed no additional blocking friction.
 
 ### 329. Partly fixed: form frameworks must parse encoded fields and collect validation errors themselves
 
-`std.text.parse_urlencoded` now parses `application/x-www-form-urlencoded` pairs, applies plus/percent decoding, validates
-UTF-8, rejects NUL and malformed escapes, and preserves repeated keys and empty values. `tests/text_urlencoded.yx` covers
-those rules. It is a pure text parser; `std.http.server.Request` still exposes the body as a `String`, so applications must
-call the parser and map the resulting pairs into typed fields. The validator in `examples/32_forms_orm.yx` returns
-`Result<T, String>` and therefore reports only the first invalid field; collecting several field errors still requires a
-custom error collection and validation flow.
+`std.text.parse_urlencoded` parses `application/x-www-form-urlencoded` pairs, applies plus/percent decoding, validates
+UTF-8, rejects NUL and malformed escapes, and preserves repeated keys and empty values (`tests/text_urlencoded.yx`).
+`std.validation.Errors` now accumulates ordered `(field, message)` entries and can be returned through
+`Result<T, Errors>`; `tests/validation_errors.yx` checks multiple errors in one pass. The remaining friction is integration:
+`std.http.server.Request` exposes the body as a `String`, so applications still call the parser and map pairs into typed
+fields themselves. Field-specific rules remain application-defined.

@@ -1,0 +1,30 @@
+// mode: run
+import std.validation
+
+struct Signup { name: String, email: String }
+
+fn validate(form: view Signup) -> Result<Int, validation.Errors> {
+  var errors = validation.new()
+  if form.name.trim().is_empty() { validation.add(errors, "name", "is required") }
+  if form.email.find("@") < 1 { validation.add(errors, "email", "must include a local part and @") }
+  if form.email.find(".") < 0 { validation.add(errors, "email", "must include a domain suffix") }
+  return validation.into_result(form.name.len() + form.email.len(), move errors)
+}
+
+fn main() {
+  let invalid = Signup { name: String.new(), email: String.from("bad") }
+  match validate(invalid) {
+    Ok(_) => { print("unexpected valid form") }
+    Err(errors) => {
+      print("{validation.len(errors)} errors: {errors}")
+      for i in 0..validation.len(errors) {
+        print("{validation.field_at(errors, i)} => {validation.message_at(errors, i)}")
+      }
+    }
+  }
+  let valid = Signup { name: String.from("Ada"), email: String.from("ada@example.test") }
+  match validate(valid) {
+    Ok(size) => { print("valid payload: {size}") }
+    Err(errors) => { print("unexpected errors: {errors}") }
+  }
+}
