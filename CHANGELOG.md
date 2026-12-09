@@ -18,7 +18,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   accepted (friction 312).
 - `yerux-self check` reports the same errors as `yerux check` in more programs: no repeated or cascading errors, and
   missing method, type argument count and non-exhaustive literal `match` errors (H6).
-- `selfhost/lower.yx` lowers `derive Clone` of non-generic structs and enums.
+- `selfhost/lower.yx` lowers `derive Clone` of structs and enums, generic ones too, and scalar fields or lengths of owning temporaries inside any expression.
+- `selfhost/parser.yx` records the position of `scope`, `while`, `if` and `parallel for`; `lower.yx` no longer searches the source for them.
 - `selfhost/lower.yx` lowers the interpolation of `Float`, and with it `std.cli` and `std.json` programs.
 - `selfhost/lower.yx` lowers `for c in s.chars()`, `for` over a slice, array literals lent as slices and generic
   instances over `Box`; it queues a method's instance before those its arguments ask for, as Rust does.

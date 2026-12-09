@@ -289,12 +289,14 @@ Estado:
   el máximo de `UInt64` y el límite de `Int`. `array_len.yx` comprueba longitudes fijas y la evaluación
   del receptor temporal. `result_map_err_position.yx` y `result_map_err_try.yx` comprueban las posiciones,
   el orden de evaluación y la liberación de los argumentos prestados de `map_err`.
-  La prueba de punto fijo sobre `2a282ad` encadenó `yerux-self build FUENTE --emit-ast`,
-  `lower AST FUENTE BIBLIOTECA.ast` y `x64 IR -o ELF` sin Rust ni `cc` durante la generación.
-  Emitió ELF para `lexer`, `parser`, `resolve` y `x64`. El IR de `lower.yx` se generó, pero su
-  ELF superó los 2 MiB reservados entre las direcciones fijas de los segmentos de código y datos.
-  Ampliar ese espacio o calcular la dirección de datos tras el código desbloquea la siguiente prueba.
-  La segunda generación y la comparación byte a byte quedan pendientes.
+- **B5, punto fijo ELF demostrado en Linux x86-64.** La reserva de 16 MiB de `0017b57` permite emitir
+  `lower` (2 614 751 bytes) y `codegen` (2 814 581 bytes). Desde una semilla preparada con Rust se
+  encadenaron `yerux-self build FUENTE --emit-ast`, `lower AST FUENTE BIBLIOTECA.ast` y `x64 IR -o ELF`.
+  Ambas generaciones usaron la misma biblioteca AST y un `PATH` limitado a utilidades del sistema.
+  La primera generación reconstruyó los 12 ejecutables byte a byte: `lexer`, `parser`, `resolve`,
+  `x64`, `lower`, `yerux-self`, `types`, `codegen`, `fmt`, `ir`, `package_tool` y `native`.
+  La cadena de la segunda generación compiló y ejecutó la regresión `result_map_err_position.yx`.
+  Queda integrar esta cadena en el controlador y automatizar la comparación en CI.
 - **B5, concurrencia en `lower`.** Idénticos a Rust: `scope` y `spawn move` (`threads.yx`), `Shared`, `Locked`,
   `Mutex` y `Atomic` (`sync.yx`), canales con sus destructores genéricos (`channels.yx`), el grupo de hilos, y
   métodos sobre temporales (`temporary_receivers.yx`). De los 25 programas de `tests/` y `examples/` con `spawn`
@@ -302,11 +304,11 @@ Estado:
   de structs y enums no genéricos (`derive_clone.yx`), arrays de tamaño fijo (`fixed_arrays.yx`) y campos escalares
   de un temporal con memoria (`temporary_field.yx`).
   Los programas de `tests/` sobre `std.cli`, `std.json` y `json.codec` dan el mismo IR.
-  Pendiente: `derive Clone` de genéricos, un campo de un temporal propio dentro de una expresión mayor, interpolar un
-  temporal propio, y `assert_eq` de tipos que no se comparan con una instrucción. No se ha ejecutado el
-  IR con hilos a través de `x64.yx`.
-  `lower` deduce de las líneas de la fuente la posición de `scope`, `for`, `while`, `if`, `match`, `return` y
-  `parallel`, que el AST no guarda.
+  Pendiente: interpolar un temporal propio y `assert_eq` de tipos que no se comparan con una instrucción. El IR con hilos (los 25 programas con
+  `spawn` de `tests/` y `examples/`) se ejecuta a través de `x64.yx` con la misma salida y código que el backend de
+  Rust: `tests/x64_yx.sh $(grep -lw spawn tests/*.yx tests/programs/*.yx examples/*.yx)`.
+  El parser emite la posición de `scope`, `for`, `while`, `if`, `match`, `return` y `parallel`; `lower` ya no la
+  deduce de las líneas de la fuente.
   `prelude_spawn` no es un módulo aparte: `yerux-self` lo añade a los programas con `spawn` y Rust rechaza
   importarlo.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques

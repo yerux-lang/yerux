@@ -1,0 +1,15 @@
+// scalar fields and lengths read from temporaries that own memory, inside larger expressions
+struct Addr { host: String, port: Int }
+
+fn make(n: Int) -> Addr {
+  return Addr { host: String.from("h"), port: n }
+}
+
+fn plus(a: Int, b: Int) -> Int { return a + b }
+
+fn main() {
+  let a = make(1).port + make(2).port
+  print(plus(make(3).port, make(4).port))
+  if make(5).port > 4 { print("big") }
+  print(make(6).host.len())
+}
