@@ -160,7 +160,7 @@ fn builtin_type(name: view String) -> Bool {
 fn type_name(p: mut Parser) -> String {
   let at = p.i
   let name = ident(p)
-  if builtin_type(p.tokens.at(at).text) { let first = fail_at(p, at, "'{p.tokens.at(at).text}' is a built-in type name") }
+  if p.build && builtin_type(p.tokens.at(at).text) { let first = fail_at(p, at, "'{p.tokens.at(at).text}' is a built-in type name") }
   return move name
 }
 
@@ -1536,7 +1536,7 @@ fn item(p: mut Parser) -> String {
   } else if eat_kw(p, "type") {
     let at = p.i
     let n = ident(p)
-    if builtin_type(p.tokens.at(at).text) { let first = fail_at(p, at, "type '{p.tokens.at(at).text}' is already defined") }
+    if p.build && builtin_type(p.tokens.at(at).text) { let first = fail_at(p, at, "type '{p.tokens.at(at).text}' is already defined") }
     expect(p, "=")
     out = node2("Alias", n, parse_type(p))
     let semi = eat(p, ";")
