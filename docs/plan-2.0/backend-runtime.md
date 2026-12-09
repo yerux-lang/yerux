@@ -289,9 +289,12 @@ Estado:
   el máximo de `UInt64` y el límite de `Int`. `array_len.yx` comprueba longitudes fijas y la evaluación
   del receptor temporal. `result_map_err_position.yx` y `result_map_err_try.yx` comprueban las posiciones,
   el orden de evaluación y la liberación de los argumentos prestados de `map_err`.
-  Queda pendiente reconstruir los ejecutables del compilador mediante
-  `yerux-self build FUENTE --emit-ast`, `lower AST FUENTE BIBLIOTECA.ast` y `x64 IR -o ELF`, y usar
-  esos ejecutables para repetir la cadena y comparar ambas generaciones byte a byte sin Rust ni `cc`.
+  La prueba de punto fijo sobre `2a282ad` encadenó `yerux-self build FUENTE --emit-ast`,
+  `lower AST FUENTE BIBLIOTECA.ast` y `x64 IR -o ELF` sin Rust ni `cc` durante la generación.
+  Emitió ELF para `lexer`, `parser`, `resolve` y `x64`. El IR de `lower.yx` se generó, pero su
+  ELF superó los 2 MiB reservados entre las direcciones fijas de los segmentos de código y datos.
+  Ampliar ese espacio o calcular la dirección de datos tras el código desbloquea la siguiente prueba.
+  La segunda generación y la comparación byte a byte quedan pendientes.
 - **B5, concurrencia en `lower`.** Idénticos a Rust: `scope` y `spawn move` (`threads.yx`), `Shared`, `Locked`,
   `Mutex` y `Atomic` (`sync.yx`), canales con sus destructores genéricos (`channels.yx`), el grupo de hilos, y
   métodos sobre temporales (`temporary_receivers.yx`). De los 25 programas de `tests/` y `examples/` con `spawn`
