@@ -250,7 +250,7 @@ fn total(p: view Point, scale: Int) -> Int {
 
 fn main() {
   let origin = Point { x: 1, y: 2 }
-  let total = total(origin, 3)
+  let total = total(origin, 3); print(total)
   print(total)
 }
 '''
@@ -310,6 +310,11 @@ def small_session():
         pr = L.req("textDocument/prepareRename", {"textDocument": {"uri": u}, "position": {"line": 19, "character": 6}})
         if "error" in pr:
             fail("prepareRename on a local: %s" % pr["error"]["message"])
+        rn = L.req("textDocument/rename", {"textDocument": {"uri": u}, "position": {"line": 19, "character": 6}, "newName": "sum"})
+        edits = (rn.get("result") or {}).get("changes", {}).get(u, [])
+        expected = SMALL.replace("let total =", "let sum =").replace("print(total)", "print(sum)")
+        if apply_edits(SMALL, edits) != expected:
+            fail("rename must edit the use after the semicolon and preserve the initializer's call to total")
         pr = L.req("textDocument/rename", {"textDocument": {"uri": u}, "position": {"line": 19, "character": 6}, "newName": "fn"})
         if "error" not in pr:
             fail("rename to a keyword was accepted")
