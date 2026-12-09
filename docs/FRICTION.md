@@ -991,7 +991,7 @@ with `codegen: ...`; now they report what `yerux check` does. A value of the wro
 is written and named by its first variable. Seed 750000 (`tests/e2545_*` to `tests/e2548_*`).
 
 
-### 319. Fixed: the three open first messages of the parser (H7, batch 5)
+### 320. Fixed: the three open first messages of the parser (H7, batch 5)
 
 `Option.label` / `Result.foo(1)` without type arguments now ask for them (`cannot infer the type argument(s) T of
 Option.label`) and `String.at` reads `type String has no method 'at'`, as `yerux check` does. `expected '{'` vs
