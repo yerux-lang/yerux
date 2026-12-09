@@ -159,8 +159,7 @@ struct Lower {
   dyns: List<String>,
   trait_methods: List<List<String>>,
   trait_nodes: List<List<Int>>,
-  // set for the call `invoke` makes next: the block of the `dyn` object it is made on, and the slot of its table
-  dynamic: Int,
+  // the table slot for the dynamic call `invoke` makes next, or -1
   dynamic_slot: Int,
   // the frame slot the next call returns its value into, when it was set aside before the receiver was read
   result_slot: Int,
@@ -2260,10 +2259,9 @@ fn callback_loans(l: view Lower, ty: view String) -> List<Bool> {
 }
 
 fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, target: Int, callee: Int, lent: view List<Bool>, result: view String, consumes: Bool, library: Bool, receiver: Int) -> Int {
-  let dynamic = l.dynamic
   let dynamic_slot = l.dynamic_slot
   let reserved = l.result_slot
-  l.dynamic = -1
+  l.dynamic_slot = -1
   l.result_slot = -1
   var pending_owned = false
   let guarded = guards(l, tree, nodes, lent)
@@ -2376,12 +2374,6 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
   if callee >= 0 {
     code = load(l, callee, 0)
     args.push(load(l, callee, 8))
-  } else if dynamic >= 0 {
-    // the object's data goes first; the method is found in its table, relative to the table
-    args.push(load(l, dynamic, 0))
-    let table = load(l, dynamic, 8)
-    let relative = load(l, table, 8 * dynamic_slot)
-    code = binary(l, "AddU", table, relative)
   }
   // a packed Bool element cannot be lent as a word: copy in, and out after the call
   var copied_from = List<Int>.new()
@@ -2389,7 +2381,17 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
   var next = 0
   for k in 0..nodes.len() {
     let at = nodes.at(k)
-    if lent.at(k) && early.at(k).value >= 0 {
+    if k == 0 && dynamic_slot >= 0 {
+      var object = Place { base: early.at(k).value, offset: 0 }
+      if object.base < 0 { object = place_at(l, tree, at, indexes, next) }
+      if receiver_type(l, at).starts_with("Box<") {
+        object = Place { base: load(l, object.base, object.offset), offset: 0 }
+      }
+      args.push(load(l, object.base, object.offset))
+      let table = load(l, object.base, object.offset + 8)
+      let relative = load(l, table, 8 * dynamic_slot)
+      code = binary(l, "AddU", table, relative)
+    } else if lent.at(k) && early.at(k).value >= 0 {
       args.push(early.at(k).value)
     } else if lent.at(k) {
       var lent = place_at(l, tree, at, indexes, next)
@@ -2412,7 +2414,7 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
   var d = -1
   if result != "" && slot < 0 { d = register(l) }
   var kind = ir.Kind.Call
-  if callee >= 0 || dynamic >= 0 { kind = ir.Kind.CallInd }
+  if callee >= 0 || dynamic_slot >= 0 { kind = ir.Kind.CallInd }
   var i = instruction(kind, d, code, -1, target)
   i.args = move args
   if library { mark_position(l) }
@@ -2862,35 +2864,28 @@ fn conversion_position(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int
   l.site = read_position(l, tree, at)
 }
 
-// `object.method(..)` on a borrowed `dyn Trait`: the call goes through the table of the object
-fn dyn_call(l: mut Lower, tree: view List<ast.AstNode>, node: Int, receiver: Int, ty: view String) -> Int {
-  let name = ast.name_at(tree, node, 1)
-  var boxed = false
+// The trait declaration and table slot of a method on `dyn Trait` or `Box<dyn Trait>`.
+fn dyn_method(l: view Lower, ty: view String, name: view String) -> (Int, Int) {
   var trait_name = type_terms.dyn_trait(ty)
   if ty.starts_with("Box<") {
-    boxed = true
     trait_name = type_terms.dyn_trait(type_terms.box_payload(ty))
   }
+  if trait_name == "" { return (-1, -1) }
   let t = l.trait_names.index_of(trait_name)
   if t < 0 { unsupported("a dyn of an unknown trait") }
   let index = l.trait_methods.at(t).index_of(name)
   if index < 0 { unsupported("the method {name} of a dyn") }
-  let signature = signature_of(l, tree, l.trait_nodes.at(t).at(index), name, "", type_terms.empty())
-  var lent = List<Bool>.new()
-  for k in 1..signature.lent.len() { lent.push(signature.lent.at(k)) }
-  let nodes = call_nodes(tree, method_arguments(tree, node), -1)
-  // the room for the result comes first, then the object is found
-  l.result_slot = -1
-  if signature.result != "" && !is_scalar(signature.result) { l.result_slot = new_slot(l, words(l, signature.result)) }
-  let at = place(l, tree, receiver)
-  if boxed {
-    // a box holds the address of the object
-    l.dynamic = load(l, at.base, at.offset)
-  } else {
-    l.dynamic = offset_by(l, at.base, at.offset)
-  }
-  l.dynamic_slot = index + 1
-  return invoke(l, tree, nodes, -1, -1, lent, signature.result, false, false, -1)
+  return (l.trait_nodes.at(t).at(index), index + 1)
+}
+
+fn dyn_call(l: mut Lower, tree: view List<ast.AstNode>, node: Int, receiver: Int, ty: view String) -> Int {
+  let name = ast.name_at(tree, node, 1)
+  let (declaration, slot) = dyn_method(l, ty, name)
+  var signature = signature_of(l, tree, declaration, name, "", type_terms.empty())
+  signature.lent.set(0, true)
+  let nodes = call_nodes(tree, method_arguments(tree, node), receiver)
+  l.dynamic_slot = slot
+  return invoke(l, tree, nodes, -1, -1, signature.lent, signature.result, false, false, -1)
 }
 
 // the table of `concrete` as a `dyn trait_name`: the drop glue, then each method of the trait in order
@@ -5216,6 +5211,15 @@ fn mark_lent(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     var lent = List<Bool>.new()
     if target >= 0 {
       for flag in l.signatures.at(target).lent { lent.push(flag) }
+    } else if tree.at(at).tag == "Method" {
+      if box_place(l, tree, at) { continue }
+      receiver = ast.child(tree, at, 0)
+      let name = method_name(tree, at)
+      let (declaration, slot) = dyn_method(l, receiver_type(l, receiver), name)
+      if declaration < 0 { continue }
+      let signature = signature_of(l, tree, declaration, name, "", type_terms.empty())
+      lent.push(true)
+      for k in 1..signature.lent.len() { lent.push(signature.lent.at(k)) }
     } else {
       let id = l.bound.identities.at(at)
       if tree.at(at).tag != "Call" || id < 0 { continue }
@@ -7627,8 +7631,7 @@ fn main() {
     dyns: List<String>.new(),
     trait_methods: List<List<String>>.new(),
     trait_nodes: List<List<Int>>.new(),
-    dynamic: -1,
-    dynamic_slot: 0,
+    dynamic_slot: -1,
     result_slot: -1,
     tables: List<String>.new(),
     vtables: List<List<Int>>.new(),

@@ -1,0 +1,31 @@
+trait Update {
+  fn apply(view self, amount: Int, count: mut Int) -> String
+}
+
+struct Counter { base: Int }
+
+impl Update for Counter {
+  fn apply(view self, amount: Int, count: mut Int) -> String {
+    count = count + self.base + amount
+    return String.from("applied")
+  }
+}
+
+fn index() -> Int {
+  print("index")
+  return 0
+}
+
+fn amount() -> Int {
+  print("amount")
+  return 3
+}
+
+fn main() {
+  var handlers = List<Box<dyn Update>>.new()
+  handlers.push(Box.new(Counter { base: 7 }))
+  var count = 0
+  let output = handlers.at(index()).apply(amount(), count)
+  print(output)
+  print(count)
+}
