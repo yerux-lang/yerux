@@ -1,5 +1,19 @@
 ## Introduction to the self-hosted compiler
 
+### Folder map
+
+| Folder | Holds | Read |
+|---|---|---|
+| `selfhost/` | the stage entry points (`lexer`, `parser`, `resolve`, `types`, `codegen`, `fmt`, `lower`, `yerux-self`, `package_tool`) and the shared `ir.yx` | |
+| `front/` | `ast.yx`, `locals.yx`: the tree model and binding identities | [front/README.md](front/README.md) |
+| `check/` | `type_terms.yx`, `ownership.yx`, `comptime.yx`, `names.yx`: what `types.yx` and `codegen.yx` build on | [check/README.md](check/README.md) |
+| `backend/` | `x64alloc.yx`: register allocation for `x64.yx` | [backend/README.md](backend/README.md) |
+| `pkg/` | `semver.yx`, `package_*.yx`: manifests, resolution, git sources | [pkg/README.md](pkg/README.md) |
+
+Imports are written from the folder of the entry file: `import front.ast`, `import pkg.semver`; the code keeps
+calling `ast.child(..)`, `semver.parse(..)` (the last segment names the module). A stage that is an entry point
+stays in `selfhost/` (an entry inside a folder would not find the other folders).
+
 `selfhost/` is the Yerux compiler written in Yerux. The reference is still the Rust compiler in `src/`: every
 stage here is checked against its Rust counterpart (same tokens, same tree, same diagnostics, same IR, same
 output), and the tests listed below are what keeps the two from drifting. Plans and status:
@@ -16,20 +30,20 @@ file and writes its own, so a stage can be run, diffed and tested alone.
 |---|---|---|
 | `lexer.yx` | source -> token rows (`--positioned` adds lines) | `src/syntax/`, `yerux tokens` |
 | `parser.yx` | token rows -> canonical flat AST | `src/syntax.rs`, `yerux ast-file` |
-| `ast.yx` | the flat tree model: a node, its `end`, accessors | |
+| `front/ast.yx` | the flat tree model: a node, its `end`, accessors | |
 | `resolve.yx` | imports and modules -> one linked tree (`--emit-ast`) | `src/modules.rs` |
 | `fmt.yx` | token-based formatter (keeps comments and line breaks) | `src/fmt.rs` |
-| `comptime.yx` | `comptime` evaluation | `src/comptime.rs` |
+| `check/comptime.yx` | `comptime` evaluation | `src/comptime.rs` |
 
 ### 2. Type checking
 
 | File | Does | Rust counterpart |
 |---|---|---|
-| `locals.yx` | binding identities and closure captures | `src/check.rs` |
-| `type_terms.yx` | canonical type spellings and substitutions | `src/check.rs` |
-| `ownership.yx` | moved-bits per binding, joined at control-flow merges | `src/check.rs` |
+| `front/locals.yx` | binding identities and closure captures | `src/check.rs` |
+| `check/type_terms.yx` | canonical type spellings and substitutions | `src/check.rs` |
+| `check/ownership.yx` | moved-bits per binding, joined at control-flow merges | `src/check.rs` |
 | `types.yx` | the checker proper; diagnostics identical to `yerux check` | `src/check*.rs` |
-| `names.yx` | **generated** list of library method names (see below) | |
+| `check/names.yx` | **generated** list of library method names (see below) | |
 
 ### 3. IR construction
 
@@ -43,7 +57,7 @@ file and writes its own, so a stage can be run, diffed and tested alone.
 | File | Does | Rust counterpart |
 |---|---|---|
 | `codegen.yx` | checked tree -> C over the production C runtime (the *stage* path) | `src/cgen.rs` |
-| `x64.yx`, `x64alloc.yx` | IR -> x86-64 ELF; linear-scan register allocation | `src/x64.rs`, `src/regalloc.rs` |
+| `x64.yx`, `backend/x64alloc.yx` | IR -> x86-64 ELF; linear-scan register allocation | `src/x64.rs`, `src/regalloc.rs` |
 | `a64.yx` | IR -> Linux AArch64 ELF | `src/a64.rs` |
 | `native.yx` | first native backend straight from the tree (a subset; older than `lower` + `x64`) | `src/x64.rs` |
 
@@ -52,7 +66,7 @@ file and writes its own, so a stage can be run, diffed and tested alone.
 | File | Does |
 |---|---|
 | `yerux-self.yx` | the driver: `build`, `check`, `c`, `test`, `new/add/remove/lock/update`, `--stage2`; the stage binaries are installed beside it |
-| `package_manifest.yx`, `package_resolve.yx`, `package_git.yx`, `package_tool.yx`, `semver.yx` | manifests, version resolution, git sources, `add`/`lock` commands |
+| `pkg/package_manifest.yx`, `pkg/package_resolve.yx`, `pkg/package_git.yx`, `package_tool.yx`, `pkg/semver.yx` | manifests, version resolution, git sources, `add`/`lock` commands |
 | `prelude_spawn.yx` | the piece of the prelude that `scope`/`spawn` programs need |
 
 ### Generated files
@@ -88,7 +102,7 @@ Run a subset with `tests/run_all.sh REGEX`; the selfhost scripts are listed in `
 | `selfhost_lexer`, `selfhost_parser` | tokens and AST equal to the Rust ones |
 | `selfhost_resolve`, `selfhost_sources` | linked tree and file order equal to the Rust ones |
 | `selfhost_types`, `selfhost_diagnostics`, `selfhost_parity` | accepts/rejects and diagnostics equal to `yerux check` (`selfhost_parity.known` is the ratchet) |
-| `selfhost_names` | `names.yx` is not stale and does not deny a name the Rust checker knows |
+| `selfhost_names` | `check/names.yx` is not stale and does not deny a name the Rust checker knows |
 | `selfhost_fmt` | formatter output |
 | `selfhost_codegen`, `selfhost_stage2` | generated C; generation 1 and 2 are byte-identical (the fixpoint) |
 | `ir_roundtrip`, `lower_ir` | `ir.yx` reads/prints what Rust emits; `lower.yx` equals `yerux ir --full --no-opt` |

@@ -83,6 +83,16 @@ cannot reach resolution. Some module fixtures require a specific entry
 directory when compiling, so invoking each dependency directly can produce
 a module rejection. `tests/run_all.sh` runs the comparison.
 
+## Source layout
+
+The stage programs (`lexer`, `parser`, `resolve`, `types`, `codegen`, `fmt`, `lower`, `yerux-self`, `package_tool`) and
+`ir.yx`, `x64.yx`, `a64.yx`, `native.yx` are in `selfhost/`. The modules they share are in folders by role:
+`selfhost/front/` (`ast`, `locals`), `selfhost/check/` (`type_terms`, `ownership`, `comptime`, generated `names`),
+`selfhost/backend/` (`x64alloc`) and `selfhost/pkg/` (`semver`, `package_manifest`, `package_git`, `package_resolve`).
+Imports are relative to the folder of the entry file (`import front.ast`), so a stage that is an entry point stays in
+`selfhost/`. `bootstrap.sh` lexes and parses `selfhost/*.yx` and `selfhost/*/*.yx`; the cache mirrors the path. See
+[selfhost/README.md](../selfhost/README.md) for the map and each folder's README for the import order.
+
 ## Lexical resolution, type checking, and ownership
 
 `selfhost/front/locals.yx` assigns a source-order identity to each lexical binding.
