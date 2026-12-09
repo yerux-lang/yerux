@@ -542,6 +542,14 @@ fn fresh(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
     // A call with hidden borrowed temporaries is a block expression. The surrounding binding copies its result.
     return !lends_temporaries(l, tree, nodes, target) && !guards(l, tree, nodes, l.signatures.at(target).lent)
   }
+  // `a + b` on Strings is a call of the library
+  if tree.at(node).tag == "Bin" && ast.name_at(tree, node, 0) == "+" && expression_type(l, node) == "String" {
+    var operands = List<Int>.new()
+    operands.push(ast.child(tree, node, 1))
+    operands.push(ast.child(tree, node, 2))
+    let join = named_target(l, "std__concat")
+    return !lends_temporaries(l, tree, operands, join) && !guards(l, tree, operands, l.signatures.at(join).lent)
+  }
   if tree.at(node).tag != "Call" { return false }
   let name = ast.name_at(tree, node, 0)
   if name == "print" || name == "assert" || name == "assert_eq" { return false }
@@ -1582,6 +1590,15 @@ fn operator(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     if op == "==" { return result }
     let zero = constant(l, 0)
     return binary(l, operation(op), result, zero)
+  }
+  // `a + b` on Strings builds a new one in the library
+  if op == "+" && expression_type(l, node) == "String" {
+    let join = named_target(l, "std__concat")
+    if join < 0 { unsupported("`+` on Strings without the library") }
+    var operands = List<Int>.new()
+    operands.push(left)
+    operands.push(right)
+    return direct_call(l, tree, operands, join)
   }
   scalar(l, tree, left)
   if op == "&&" || op == "||" {
@@ -7252,6 +7269,9 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
       request_method(l, expression_type(l, matched(tree, node)), "eq", "Equal", pending, seen)
     }
   } else if tree.at(node).tag == "Bin" {
+    if ast.name_at(tree, node, 0) == "+" && expression_type(l, node) == "String" {
+      request_function(l, "std__concat", pending, seen)
+    }
     let wanted = comparison_trait(ast.name_at(tree, node, 0))
     if wanted != "" {
       let owner = expression_type(l, ast.child(tree, node, 1))
