@@ -903,15 +903,17 @@ These messages of the Rust checker have no program in the self-host because none
 
 The last five rest on the programs tried and on reading the checker, not on a proof.
 
-### 306. Open: the self-host types every `x.show()` as `String`
+### 306. Fixed: the self-host typed every `x.show()` as `String`
 
 With `struct C { n: Int }` and a method `fn show(view self) -> Int`, `let s: Int = a.show()` passes `yerux check`
-and the self-hosted checker rejects it: it takes the name for the one of `Show`.
+and the self-hosted checker rejected it: it took the name for the one of `Show`. A `show` the type defines now wins
+(`tests/self_user_show.yx`).
 
-### 307. Open: the self-host does not know what a `-> Self` method returns
+### 307. Fixed: the self-host did not know what a `-> Self` method returns
 
 With `fn new() -> Self` in `impl C`, `let d: Int = C.new()` is rejected by `yerux check` (`expected Int but this is
-C`). The self-hosted checker accepts it and leaves the type unknown, which later stages report as `type ?`.
+C`). The self-hosted checker accepted it and left the type unknown, which later stages reported as `type ?`. `-> Self` is now
+the type of the impl (`tests/e2600_self_return_type.yx`).
 
 ### 308. Open: the position of a call on a parenthesised receiver differs in the self-host
 

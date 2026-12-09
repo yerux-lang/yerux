@@ -2714,7 +2714,7 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
       return unknown()
     }
   }
-  if receiver >= 0 && name == "show" && child_count(tree, args) == 0 {
+  if receiver >= 0 && name == "show" && child_count(tree, args) == 0 && !has_method(types, owner, "show") {
     return String.from("String")
   }
   if receiver >= 0 && name == "clone" && (owner.starts_with("$tuple") || owner.starts_with("Array<")) && child_count(tree, args) == 0 {
@@ -7144,6 +7144,16 @@ fn declare_shapes(types: mut Types, tree: view List<ast.AstNode>, items: Int) {
   types.generics = List<String>.new()
 }
 
+// `-> Self` in an impl is the type the impl is for
+fn self_return(types: mut Types, tree: view List<ast.AstNode>, node: Int, owner: view String) -> String {
+  let written = ast.child(tree, node, 3)
+  let ret = return_type(types, tree, written)
+  if ret == "?" && owner != "" && owner != "Self" && written >= 0 && tree.at(written).tag == "Type" && ast.name_at(tree, written, 0) == "Self" {
+    return String.from(owner)
+  }
+  return ret
+}
+
 fn declare_function(types: mut Types, tree: view List<ast.AstNode>, node: Int, owner: view String,
     impl_params: Int) -> Function {
   let method_params = ast.child(tree, node, 1)
@@ -7166,7 +7176,7 @@ fn declare_function(types: mut Types, tree: view List<ast.AstNode>, node: Int, o
   }
   types.copy_params = copy_names(copy)
   let params = param_types(types, tree, params_node, -1, true)
-  let ret = return_type(types, tree, ast.child(tree, node, 3))
+  let ret = self_return(types, tree, node, owner)
   let name = ast.name_at(tree, node, 0)
   var seen = List<String>.new()
   for at in params_node + 1..tree.at(params_node).end {

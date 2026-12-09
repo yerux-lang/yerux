@@ -1,0 +1,13 @@
+// mode: check-error
+// `-> Self` is the type of the impl: `C.new()` is a `C`, not an `Int`.
+struct C { n: Int }
+impl C {
+  fn new() -> Self { return C { n: 1 } }
+  fn show(view self) -> Int { return self.n }
+}
+fn main() {
+  let a = C.new()
+  let s: Int = a.show()
+  let d: Int = C.new()
+  print("{s}")
+}
