@@ -181,6 +181,7 @@ parity_case floats
 parity_case float_bits
 parity_case assert_floats
 parity_case float_interpolation
+parity_case float_sqrt
 parity_case atomic
 
 golden_case() {
@@ -239,12 +240,10 @@ done
 if [[ -f ${QEMU_LD_PREFIX:-/usr/aarch64-linux-gnu}/lib/ld-linux-aarch64.so.1 ]]; then
   export QEMU_LD_PREFIX=${QEMU_LD_PREFIX:-/usr/aarch64-linux-gnu}
   parity_case extern_text
-  for fixture in ffi_float32 ffi_text_contract ffi_variadic ptr_construct ptr_rw; do
+  for fixture in ffi_basic ffi_float32 ffi_text_contract ffi_variadic ptr_construct ptr_rw; do
     golden_case "$fixture"
   done
   thread_case ptr_null_read
-  # The libc name sqrt still collides with a built-in used by the linked prelude.
-  SELFHOST_BIN_DIR= golden_case ffi_basic
   thread_case ffi_worker_tls tests/a64/ffi_worker_tls.yx
 else
   echo 'a64_yx: FFI fixtures skipped (no AArch64 libc sysroot)'

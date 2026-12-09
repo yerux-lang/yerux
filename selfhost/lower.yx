@@ -1938,6 +1938,9 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     if (name == "float_from_bits" || name == "float32_from_bits") && children(tree, arguments) == 1 {
       return expression(l, tree, ast.child(tree, arguments, 0))
     }
+    if name == "sqrt" && children(tree, arguments) == 1 {
+      return square_root(l, tree, ast.child(tree, arguments, 0))
+    }
     if name == "assert_eq" && children(tree, arguments) == 2 { return asserted_equal(l, tree, arguments + 1) }
     if name == "assert" && children(tree, arguments) == 1 { return asserted(l, tree, ast.child(tree, arguments, 0)) }
     if name == "panic" && panics_with_temporary(l, tree, node) {
@@ -2923,6 +2926,16 @@ fn pointer_width(ty: view String) -> Int {
   return 8
 }
 
+fn square_root(l: mut Lower, tree: view List<ast.AstNode>, operand: Int) -> Int {
+  let value = expression(l, tree, operand)
+  if expression_type(l, operand) == "Float32" {
+    let wide = numeric(l, "S2F", value, -1)
+    let root = numeric(l, "FSqrt", wide, -1)
+    return numeric(l, "F2S", root, -1)
+  }
+  return numeric(l, "FSqrt", value, -1)
+}
+
 fn pointer_static(l: mut Lower, tree: view List<ast.AstNode>, node: Int, name: view String) -> Int {
   if name == "null" { return constant(l, 0) }
   let argument = ast.child(tree, method_arguments(tree, node), 0)
@@ -3053,6 +3066,7 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   // the bits are the value: nothing to do
   if count == 0 && name == "to_bits" && is_float(ty) { return expression(l, tree, receiver) }
+  if count == 0 && name == "sqrt" && is_float(ty) { return square_root(l, tree, receiver) }
   if count == 0 {
     let conversion = types.numeric_conversion(name)
     if (is_integer(ty) || is_float(ty)) && (is_integer(conversion) || is_float(conversion)) {

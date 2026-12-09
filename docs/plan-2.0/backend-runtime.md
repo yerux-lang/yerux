@@ -390,7 +390,9 @@ Estado:
   En QEMU también pasan por la CLI selfhost `ffi_text_contract`, `ptr_construct`,
   `ptr_rw`, `ptr_null_read` y `ffi_worker_tls`. Cubren la impresión de
   `UInt64`, la aritmética y el acceso a punteros y el pánico al leer un puntero nulo.
-  `ffi_basic` conserva el IR de Rust por una colisión entre `sqrt` de C y el prelude.
+  El prelude usa el método numérico `sqrt` para que un `extern "C"` llamado
+  `sqrt` pueda coexistir con él. Los seis casos de `--ffi` pasan en QEMU
+  por la CLI selfhost, incluido `ffi_basic`.
   Los ELF con FFI y trabajadores usan `pthread_create` y `pthread_join` para obtener
   TLS de libc. En QEMU, `ffi_worker_tls` conserva el `errno` separado en tres hilos
   y recupera el pánico del trabajador anidado.

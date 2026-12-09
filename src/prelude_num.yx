@@ -838,11 +838,11 @@ fn m__atan2(y: Float, x: Float) -> Float {
 
 fn m__asin(x: Float) -> Float {
     if x != x || m__abs(x) > 1.0 { return m__nan() }
-    return m__atan2(x, sqrt((1.0 - x) * (1.0 + x)))
+    return m__atan2(x, ((1.0 - x) * (1.0 + x)).sqrt())
 }
 fn m__acos(x: Float) -> Float {
     if x != x || m__abs(x) > 1.0 { return m__nan() }
-    return m__atan2(sqrt((1.0 - x) * (1.0 + x)), x)
+    return m__atan2(((1.0 - x) * (1.0 + x)).sqrt(), x)
 }
 
 // x ^ n for an integer n >= 0 by squaring
