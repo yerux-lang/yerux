@@ -2075,6 +2075,17 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
       emit(l, instruction(ir.Kind.PrintBool, -1, v, -1, 0))
     } else if is_integer(ty) && ty != "UInt64" {
       emit(l, instruction(ir.Kind.PrintInt, -1, v, -1, 0))
+    } else if ty == "Char" {
+      // its UTF-8 bytes, formed in a temporary String
+      let text = zero_slot(l, 3)
+      var args = List<Int>.new()
+      args.push(text)
+      args.push(v)
+      call_helper(l, "__str_push_char", -1, args)
+      let bytes = load(l, text, 0)
+      let length = load(l, text, 8)
+      emit(l, instruction(ir.Kind.PrintBytes, -1, bytes, length, 0))
+      emit(l, instruction(ir.Kind.ListFree, -1, text, -1, 0))
     } else {
       unsupported("print of {ty}")
     }
