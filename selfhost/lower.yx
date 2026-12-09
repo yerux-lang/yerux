@@ -27,7 +27,8 @@ import std.path
 import std.text
 
 // where `break` and `continue` go, and how many owned variables are older than the loop
-struct Loop { brk: Int, cont: Int, mark: Int, deferred: Int }
+// `label` is the written name (as the tree spells it), or "_"
+struct Loop { brk: Int, cont: Int, mark: Int, deferred: Int, label: String }
 
 // a variable to release at the end of its scope while its flag is set
 // `record` is the panic cleanup record of a program with workers, or -1
@@ -129,6 +130,8 @@ struct Lower {
   aliasing: Bool,
   site: ir.Location,
   loops: List<Loop>,
+  // the label of the loop statement being lowered, for the `Loop` it pushes
+  next_label: String,
   deferred: List<Int>,
   dead: Bool,
   // the program starts workers, so a panic may unwind them; `recover` is off inside the runtime routines
@@ -4758,7 +4761,7 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   } else if kind == "Match" {
     arms(l, tree, node, -1)
   } else if kind == "While" {
-    if tree.at(ast.child(tree, node, 0)).tag != "_" { unsupported("a labelled loop") }
+    l.next_label = String.from(tree.at(ast.child(tree, node, 0)).tag)
     let head = block(l)
     let inside = block(l)
     let end = block(l)
@@ -4766,18 +4769,25 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     l.current = head
     condition(l, tree, ast.child(tree, node, 1), inside, end)
     l.current = inside
-    l.loops.push(Loop { brk: end, cont: head, mark: l.owned.len(), deferred: l.deferred.len() })
+    l.loops.push(Loop { brk: end, cont: head, mark: l.owned.len(), deferred: l.deferred.len(), label: String.from(l.next_label) })
     body(l, tree, ast.child(tree, node, 2), -1)
     jump(l, head)
     let done = l.loops.pop()
     l.current = end
   } else if kind == "For" {
+    l.next_label = String.from(tree.at(ast.child(tree, node, 0)).tag)
     for_range(l, tree, node)
   } else if kind == "Unsafe" || kind == "Scope" {
     body(l, tree, ast.child(tree, node, 0), -1)
   } else if kind == "Break" || kind == "Continue" {
-    if tree.at(ast.child(tree, node, 0)).tag != "_" || l.loops.len() == 0 { unsupported("a labelled `{kind}`") }
-    let innermost = l.loops.len() - 1
+    if l.loops.len() == 0 { unsupported("`{kind}` outside a loop") }
+    // the innermost loop, or the closest one with the label written
+    var innermost = l.loops.len() - 1
+    let wanted = String.from(tree.at(ast.child(tree, node, 0)).tag)
+    if wanted != "_" {
+      while innermost >= 0 && l.loops.at(innermost).label != wanted { innermost = innermost - 1 }
+      if innermost < 0 { unsupported("a `{kind}` to an unknown label") }
+    }
     if !l.dead { run_defers(l, tree, l.loops.at(innermost).deferred) }
     drop_from(l, l.loops.at(innermost).mark)
     if kind == "Break" { jump(l, l.loops.at(innermost).brk) } else { jump(l, l.loops.at(innermost).cont) }
@@ -4880,7 +4890,7 @@ fn for_range(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
       return
     }
   }
-  if tree.at(ast.child(tree, node, 0)).tag != "_" || tree.at(range).tag != "IterRange" {
+  if tree.at(range).tag != "IterRange" {
     unsupported("a `for` over anything but a range")
   }
   let step_node = ast.child(tree, node, 4)
@@ -4917,7 +4927,7 @@ fn for_range(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   let more = binary(l, test, counter, limit)
   terminate(l, ir.Term.Branch(more, inside, end))
   l.current = inside
-  l.loops.push(Loop { brk: end, cont: step, mark: l.owned.len(), deferred: l.deferred.len() })
+  l.loops.push(Loop { brk: end, cont: step, mark: l.owned.len(), deferred: l.deferred.len(), label: String.from(l.next_label) })
   // `for _` names nothing
   if ast.name_at(tree, node, 1) != "_" { declare(l, binding(l, tree, node), counter) }
   body(l, tree, ast.child(tree, node, 5), -1)
@@ -4981,7 +4991,7 @@ fn while_elements(l: mut Lower, list: Int) -> Loop {
   let more = with_constant(l, "Gt", length, 0)
   terminate(l, ir.Term.Branch(more, inside, after))
   l.current = inside
-  return Loop { brk: after, cont: head, mark: l.owned.len(), deferred: l.deferred.len() }
+  return Loop { brk: after, cont: head, mark: l.owned.len(), deferred: l.deferred.len(), label: String.from(l.next_label) }
 }
 
 // `for x in make()` owns the list: its elements are turned around and then taken one by one, each `x` its own
@@ -5072,7 +5082,7 @@ fn for_sequence(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view 
   let more = binary(l, "Lt", counter, limit)
   terminate(l, ir.Term.Branch(more, inside, end))
   l.current = inside
-  l.loops.push(Loop { brk: end, cont: step, mark: l.owned.len(), deferred: l.deferred.len() })
+  l.loops.push(Loop { brk: end, cont: step, mark: l.owned.len(), deferred: l.deferred.len(), label: String.from(l.next_label) })
   let mark = l.owned.len()
   var address = -1
   if array {
@@ -5146,7 +5156,7 @@ fn for_chars(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   let more = binary(l, "Lt", counter, limit)
   terminate(l, ir.Term.Branch(more, inside, end))
   l.current = inside
-  l.loops.push(Loop { brk: end, cont: step, mark: l.owned.len(), deferred: l.deferred.len() })
+  l.loops.push(Loop { brk: end, cont: step, mark: l.owned.len(), deferred: l.deferred.len(), label: String.from(l.next_label) })
   let mark = l.owned.len()
   let at = held_place(l, tree, text)
   let whole = offset_by(l, at.base, at.offset)
@@ -7797,7 +7807,7 @@ fn main() {
     boxed: List<Bool>.new(),
     aliasing: false,
     site: ir.Location { file: 0, line: 0, column: 0 },
-    loops: List<Loop>.new(),
+    loops: List<Loop>.new(), next_label: String.new(),
     deferred: List<Int>.new(),
     dead: false,
     threaded: false,
