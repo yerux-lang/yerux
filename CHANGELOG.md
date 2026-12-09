@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self check` reports a constant index past the end of an array, a `for` variable lent as `mut` and `hash()` on
+  a `Float`, and words the arity errors of built-in methods like `yerux check` (friction 317).
 - `yerux-self` supports `to_string()` on every type that has `show`, and follows `/` and `%` in integer ranges (friction 316).
 - Fuzzing: `tools/fuzz/reduce_selfhost.py` shrinks a case where the Rust and selfhost compilers disagree, and
   `tools/fuzz/mutators_semantic.py` adds mutators that break one rule of the language (modes, moves, arms, names).

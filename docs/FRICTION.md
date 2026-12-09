@@ -977,3 +977,10 @@ an array, a literal given to a generic `mut` parameter, and a value that the ran
 and `%` (`x = x / 10` under `match x { 1 => .. }`). Seed 730000 (`tests/e2537_*` to `tests/e2539_*`,
 `tests/to_string_show.yx`).
 
+### 317. Fixed: constant indexes, `for` variables lent as `mut`, and wording of built-in methods (H7)
+
+`a[N]` with a `const N` past the end of an array, and a `for` variable (`for c in s.chars() { f(c) }`) given to a `mut`
+parameter, passed `yerux-self check`; `x.hash()` on a `Float` stopped in code generation. The arity errors of the built-in
+`List` and `String` operations read `'at' expects 1 argument(s)`, and a generic enum names its arguments
+(`enum Option<Int> has no variant 'len'`). Seed 740000 (`tests/e2540_*` to `tests/e2544_*`).
+
