@@ -739,6 +739,47 @@ fn ir_syscall(a: mut Asm, i: view ir.Inst, numbers: view List<Int>) {
   store(a.code, 0, i.d)
 }
 
+fn atomic(a: mut Asm, i: view ir.Inst) {
+  let count = i.args.len()
+  if count == 0 { die("missing atomic address in IR", 2) }
+  load(a.code, 3, i.args.at(0))
+  a.code.push(0xd5033bbf) // dmb ish
+  if i.name == "Load" && count == 1 { a.code.push(0xc8dffc60) } // ldar x0, [x3]
+  else {
+    if count < 2 { die("missing atomic operand in IR", 2) }
+    load(a.code, 1, i.args.at(1))
+    let retry = label(a)
+    let done = label(a)
+    var value = 1
+    if i.name == "CompareExchange" {
+      if count != 3 { die("invalid compare-exchange arguments in IR", 2) }
+      load(a.code, 2, i.args.at(2))
+      value = 2
+    }
+    bind(a, retry)
+    a.code.push(0xc85ffc60) // ldaxr x0, [x3]
+    if i.name == "CompareExchange" {
+      let matched = label(a)
+      a.code.push(0xeb01001f) // cmp x0, x1
+      jump_if(a, 0, matched)
+      a.code.push(0xd5033f5f) // clrex
+      jump(a, done)
+      bind(a, matched)
+    } else if i.name == "FetchAdd" && count == 2 {
+      a.code.push(0x8b010002) // add x2, x0, x1
+      value = 2
+    } else if i.name != "Store" || count != 2 {
+      unsupported("atomic operation {i.name}")
+    }
+    a.code.push(0xc804fc60 + value) // stlxr w4, xValue, [x3]
+    a.code.push(0xf100009f) // cmp x4, #0
+    jump_if(a, 1, retry)
+    bind(a, done)
+  }
+  a.code.push(0xd5033bbf)
+  store(a.code, 0, i.d)
+}
+
 fn stack_size(slots: Int) -> Int { return (slots * 8 + 15) / 16 * 16 }
 
 fn function_label(a: view Asm, index: Int) -> Int {
@@ -831,6 +872,7 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
       memory(a, i)
     }
     Syscall => { ir_syscall(a, i, numbers) }
+    Atomic => { atomic(a, i) }
     Global => {
       if i.n < 0 || i.n >= 8192 { unsupported("global cell outside the data segment") }
       constant(a.code, 0, DATA + i.n * 8)

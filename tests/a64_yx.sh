@@ -159,6 +159,7 @@ parity_case floats
 parity_case float_bits
 parity_case assert_floats
 parity_case float_interpolation
+parity_case atomic
 
 golden_case() {
   local name=$1 status=0 stdin=/dev/null stderr=/dev/null
