@@ -6,16 +6,25 @@
 // (tests/selfhost_types.sh). Doc: docs/SELFHOST.md.
 import ast
 
+// `node` is the AST node that declares the binding; `depth` is the closure nesting at that point (`stack.len()`), so a use
+// found at a deeper level than the binding's is a capture.
 pub struct Binding { name: String, node: Int, depth: Int }
+// `closure` is the AST *node* of the closure (not its ordinal), `binding` an index into `Locals.bindings`.
 pub struct Capture { closure: Int, binding: Int }
 pub struct Locals {
   bindings: List<Binding>,
   // For each AST node, the binding id it declares or uses, or -1.
   identities: List<Int>,
+  // Scope stack of visible binding ids: a scope remembers `active.len()` and truncates back to it (pop_scope), which is
+  // how shadowing ends. Lookup runs from the back so the innermost binding wins.
   active: List<Int>,
+  // One entry per closure being walked (its ordinal); only its length is the current depth.
   stack: List<Int>,
+  // Each (closure, binding) pair once, in order of first use.
   captures: List<Capture>,
   closure_nodes: List<Int>,
+  // The lines of the Rust `locals-file` dump. Their order is compared byte for byte, so it is part of the contract:
+  // never push a row earlier or later than the Rust walk would.
   rows: List<String>,
 }
 
@@ -168,6 +177,8 @@ pub fn capture_ids(captures: view List<Capture>, node: Int) -> List<Int> {
 }
 
 // Environment destruction follows the Rust checker's order of first use.
+// Note: this is not `capture_ids` order (that is the order the walk found them); the destruction order is observable
+// (Drop output), so it replays the Rust checker's traversal, including `Assign` visiting its right side first.
 pub fn environment_captures(locals: view Locals, tree: view List<ast.AstNode>, node: Int) -> List<Int> {
   let ids = capture_ids(locals.captures, node)
   var ordered = List<Int>.new()

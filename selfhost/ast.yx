@@ -6,7 +6,16 @@
 import std.env
 
 // A flat syntax tree. Children immediately follow their parent; end skips a subtree.
+// Invariants (every consumer relies on them, nothing re-checks them):
+//   * `end` is the index of the first node after this subtree, so `children` of node i are i + 1, then `.end` of each,
+//     until `i.end`; a leaf has `end == i + 1`. This is why there are no child pointers.
+//   * `start`/`stop` are byte offsets of the node in the text it was decoded from (`stop` is past the closing
+//     bracket). They are only valid for that text: decode_linked re-decodes an edited text, so use the offsets of the
+//     tree you hold, never of the one you passed in.
+//   * `tag` of a name leaf is the name in lowercase hex (see decoded_name), so a name can hold any byte without
+//     escaping the row format.
 pub struct AstNode { tag: String, end: Int, start: Int, stop: Int }
+// `cursor` is the read position in `source`; only decode/read_node move it.
 pub struct AstReader { source: String, cursor: Int, nodes: List<AstNode> }
 
 // The bootstrap backend supplies C shims for these standard-library modules.
@@ -80,6 +89,9 @@ struct Edit { at: Int, stop: Int, text: String }
 
 // Trait default methods: a trait method with a body is copied into every `impl Trait for T` that does not
 // define it, and the trait keeps only the signature. Text edits on the AST source, applied back to front.
+// Why on the text and not on the nodes: the flat layout (`end` offsets) cannot take an insertion without renumbering
+// every later node, whereas re-decoding the edited text renumbers for free. Note: the returned tree's offsets refer
+// to the edited text, not to `source`.
 pub fn decode_linked(source: String) -> AstReader {
   let first = decode(String.from(source))
   let text = expand_defaults(first.nodes, first.source)
@@ -147,7 +159,7 @@ fn expand_defaults(nodes: view List<AstNode>, source: view String) -> String {
     }
     at = nodes.at(at).end
   }
-  // apply from the back: sort by position, descending
+  // Back to front, so the offsets of the edits still to apply are not shifted by the ones already made.
   var order = List<Int>.new()
   for i in 0..edits.len() { order.push(i) }
   var i = 1
