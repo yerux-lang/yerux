@@ -1220,7 +1220,7 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   if kind == "Bin" { return operator(l, tree, node) }
   if kind == "Call" { return call(l, tree, node) }
   if kind == "IfExpr" || kind == "MatchExpr" { return chosen(l, tree, node) }
-  unsupported("the expression {kind}")
+  unsupported("the expression {kind} ({expression_type(l, node)})")
   return 0
 }
 
@@ -1335,7 +1335,9 @@ fn unary(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   if op == "?" { return propagate(l, tree, operand) }
   // a negated literal has no type of its own
   scalar(l, tree, node)
-  if op == "-" && tree.at(operand).tag == "Int" {
+  if op == "-" && (tree.at(operand).tag == "Int" || tree.at(operand).tag == "NumT" && is_integer(expression_type(l, node))) {
+    // the smallest Int has no positive form
+    if tree.at(ast.child(tree, operand, 0)).tag == "9223372036854775808" { return constant(l, -9223372036854775807 - 1) }
     return constant(l, 0 - number(tree, ast.child(tree, operand, 0)))
   }
   if op != "-" && op != "!" { unsupported("the operator {op}") }
