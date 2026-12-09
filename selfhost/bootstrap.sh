@@ -59,7 +59,7 @@ prepare_selfhost_runtime() {
   { printf 'trait Hash { fn hash(view self) -> Int }\n'; cat src/prelude_map.yx; } >"$output/runtime/prelude_map.yx"
   cp src/prelude_arena.yx src/prelude_iter.yx src/prelude_error.yx selfhost/prelude_spawn.yx "$output/runtime/"
   # the selfhost knows JoinHandle/ThreadPanic/ThreadDone itself: link the rest (channels, Shared, locks, pool)
-  sed -n '/^\/\/ Typed MPSC queue/,$p' src/prelude_threads.yx >"$output/runtime/prelude_sync.yx"
+  sed -n '/^\/\/ Typed MPMC queue/,$p' src/prelude_threads.yx >"$output/runtime/prelude_sync.yx"
   # the closure combinators of Option and Result that the selfhost does not lower by itself
   awk -v opt=" and_then unwrap_or_else filter is_some_and ok_or_else " \
       -v res=" map map_err and_then unwrap_or_else is_ok_and is_err_and " '

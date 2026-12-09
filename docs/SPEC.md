@@ -804,9 +804,10 @@ section lists only what the tests fix. Anything not listed is **no especificado*
 
 - `Sender<T>.bounded(n)` and `Sender<T>.unbounded()` return `(sender, receiver)`. `send` returns
   `Bool`; `recv` returns `Option<T>`; `close` stops new sends (tests/concurrency_channel.yx).
-- When the last sender is dropped the channel closes after queued values are drained
-  (tests/concurrency_channel.yx). A send after the receiver is dropped returns `false`
-  (tests/concurrency_channel.yx).
+- Both endpoints support `clone()`. Receivers remove items from one FIFO queue, so
+  each item is delivered to one receiver. Dropping the last endpoint on either side
+  stops further sends. Any remaining receivers can drain queued items (tests/concurrency_channel.yx,
+  tests/concurrency_receiver_clone.yx).
 - `recv_timeout(ms)` returns `None` on timeout; `select2(a, b, ms)` returns `(index, value)`
   (tests/concurrency_channel.yx).
 - `thread_pool_new(n)`, `parallel_for`, `thread_pool_map` (ordered results) and `close()`
