@@ -1152,6 +1152,12 @@ Added `std.config` for validated TOML loading and typed getters with explicit en
 bad values and both logging sinks on C, native and ASan. Structured log fields and arbitrary sinks (files/callbacks)
 remain application-specific; the config loader also requires callers to name each key and environment variable.
 
+### 328 (point 1). Fixed: constructing JSON objects was verbose
+
+Before this change, callers had to construct `json.Member` values and the `Value.Obj` variant directly. `std.json.member`
+now copies a key into an owned member, and `std.json.object` wraps an ordered `List<Member>` as a JSON object. The
+`tests/json_object_builder.yx` example builds and serializes a nested object and array on both backends.
+
 ### 333. Partly fixed: cookie sessions and handler tests needed an in-process HTTP client
 
 `std.http.server.cookie` reads a named request cookie; `set_session_cookie` emits a constrained HttpOnly/SameSite cookie,
@@ -1161,9 +1167,6 @@ and `test_client(handler).request(raw)` dispatches one parsed request without so
 policy, encryption, key rotation or replay protection; callers must protect and rotate keys and store session data safely.
 Cookie names are capped at 256 bytes and values at 4096 bytes. The test client uses the same parser but does not simulate
 real socket timing, connection state or worker behavior. Covered by `tests/std_http_server_helpers.yx` on C, native and ASan.
-Before this change, callers had to construct `json.Member` values and the `Value.Obj` variant directly. `std.json.member`
-now copies a key into an owned member, and `std.json.object` wraps an ordered `List<Member>` as a JSON object. The
-`tests/json_object_builder.yx` example builds and serializes a nested object and array on both backends.
 
 ### 334. Fixed: first differences of fuzz seed 800000 (H7, batch 12)
 
