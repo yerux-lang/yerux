@@ -335,8 +335,11 @@ Estado:
   `fixed_arrays`, `lists`, `strings`, `box`, `closures`, `closures_owned` y `concat`
   también coinciden, con un heap inicial basado en `mmap`, `munmap` y realocación por copia.
   Las llamadas indirectas usan direcciones de función reubicadas y el mismo convenio que las
-  llamadas directas. Se comprueba también un `panic` explícito con Unicode. Quedan aritmética
-  flotante, clases de tamaño, syscalls de stdlib y medición del corpus.
+  llamadas directas. Se comprueba también un `panic` explícito con Unicode.
+  La tabla de syscalls Linux traduce números constantes del IR y rechaza los dinámicos.
+  `io_basic`, `io_stdin_all` e `io_exit` pasan sus goldens de stdout, stderr y código en QEMU
+  con IR de ambos compiladores. Quedan aritmética flotante, clases de tamaño, concurrencia,
+  FFI y medición del corpus.
 
 Dependencias con las otras áreas: B1 necesita H2 (rendimiento y memoria) y la entrega de tipos del front de
 `selfhost.md`; su hito H9 y el paso 2 de `bootstrap-y-release.md` (bootstrap nativo) esperan a B4 y B5. B10 se

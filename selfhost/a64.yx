@@ -5,7 +5,8 @@ import std.io
 import ir
 
 const BASE: Int = 4194304
-const HEADERS: Int = 120 // 64-byte ELF header and one 56-byte program header
+const DATA: Int = 268435456
+const HEADERS: Int = 176 // 64-byte ELF header and two 56-byte program headers
 
 struct Address { instruction: Int, reg: Int, offset: Int, code: Bool }
 struct Jump { instruction: Int, label: Int, op: Int }
@@ -48,7 +49,7 @@ fn image(code: view List<Int>, data: view List<UInt8>) -> List<UInt8> {
   le(out, 0, 12) // no section table, no flags
   le(out, 64, 2)
   le(out, 56, 2)
-  le(out, 1, 2)
+  le(out, 2, 2)
   le(out, 0, 6)
   let size = HEADERS + code.len() * 4 + data.len()
   le(out, 1, 4)  // PT_LOAD
@@ -59,6 +60,14 @@ fn image(code: view List<Int>, data: view List<UInt8>) -> List<UInt8> {
   le(out, size, 8)
   le(out, size, 8)
   le(out, 65536, 8) // also loadable on hosts with 64 KiB pages
+  le(out, 1, 4) // PT_LOAD
+  le(out, 6, 4) // read and write
+  le(out, 0, 8)
+  le(out, DATA, 8)
+  le(out, DATA, 8)
+  le(out, 0, 8)
+  le(out, 65536, 8) // zero-filled globals
+  le(out, 65536, 8)
   for word in code { le(out, word, 4) }
   for byte in data { out.push(byte) }
   return out
@@ -144,6 +153,10 @@ fn emit_exit(code: mut List<Int>, status: Int) {
 fn svc(code: mut List<Int>, number: Int) {
   code.push(movz(8, number))
   code.push(0xd4000001) // svc #0
+}
+
+fn mov(code: mut List<Int>, to: Int, from: Int) {
+  code.push(0xaa0003e0 + from * 65536 + to)
 }
 
 // Write the whole buffer in x1/x2, retrying short writes and EINTR.
@@ -363,13 +376,50 @@ fn divide(a: mut Asm, name: view String, p: view ir.Program, loc: Int) {
   else { a.code.push(0xaa0203e0) } // mov x0, x2
 }
 
+fn integer_bits(name: view String) -> Int {
+  if name == "I8" || name == "U8" { return 8 }
+  if name == "I16" || name == "U16" { return 16 }
+  if name == "I32" || name == "U32" { return 32 }
+  return 0
+}
+
+fn check_range(a: mut Asm, name: view String, p: view ir.Program, loc: Int) {
+  let messages = ["integer overflow in addition", "integer overflow in subtraction",
+    "integer overflow in multiplication", "integer overflow in division",
+    "integer overflow in negation", "integer conversion out of range",
+    "float is NaN or out of range for the integer type"]
+  let op = name.byte(name.len() - 2) - 48
+  if op < 0 || op >= messages.len() { unsupported("scalar operation {name}") }
+  let range = name.slice(4, name.len() - 4)
+  if range == "NonNeg" {
+    a.code.push(0xf100001f) // cmp x0, #0
+    panic_if(a, 11, messages[op], p, loc)
+    return
+  }
+  let bits = integer_bits(range)
+  if bits == 0 { unsupported("scalar operation {name}") }
+  var span = 1
+  for i in 0..bits { span = span * 2 }
+  var low = 0
+  if range.byte(0) == 73 { low = -span / 2 }
+  constant(a.code, 1, low)
+  a.code.push(0xcb010002) // sub x2, x0, x1
+  constant(a.code, 1, span - 1)
+  a.code.push(0xeb01005f) // cmp x2, x1
+  panic_if(a, 8, messages[op], p, loc)
+}
+
 fn binary(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int) {
   load(a.code, 0, i.a)
+  if i.name.starts_with("Chk(") {
+    check_range(a, i.name, p, loc)
+    store(a.code, 0, i.d)
+    return
+  }
   if i.name.starts_with("Ext(") {
-    let width = i.name.slice(5, i.name.len() - 1)
-    var bits = 0
-    if width == "8" { bits = 8 } else if width == "16" { bits = 16 } else if width == "32" { bits = 32 }
-    if bits > 0 && (i.name.byte(4) == 73 || i.name.byte(4) == 85) {
+    let width = i.name.slice(4, i.name.len() - 1)
+    let bits = integer_bits(width)
+    if bits > 0 {
       var op = 0xd3400000 // ubfm
       if i.name.byte(4) == 73 { op = 0x93400000 } // sbfm
       a.code.push(op + (bits - 1) * 1024)
@@ -468,6 +518,104 @@ fn copy_words(a: mut Asm, i: view ir.Inst) {
   jump_if(a, 1, loop)
 }
 
+// The shared IR uses x86-64 Linux numbers. Only a proven constant is translated.
+fn syscall_numbers(func: view ir.Function) -> List<Int> {
+  var values = List<Int>.new()
+  var defined = List<Bool>.new()
+  for i in 0..func.registers {
+    values.push(-1)
+    defined.push(i < func.params)
+  }
+  for block in func.blocks {
+    for i in block.insts {
+      if i.d >= 0 {
+        if i.d >= func.registers { die("invalid virtual register in IR", 2) }
+        if !defined.at(i.d) && i.kind == ir.Kind.Const { values.set(i.d, i.n) }
+        else { values.set(i.d, -1) }
+        defined.set(i.d, true)
+      }
+    }
+  }
+  return values
+}
+
+fn open_flags(code: mut List<Int>) {
+  // x86-64 and arm64 place O_DIRECT/O_LARGEFILE and O_DIRECTORY/O_NOFOLLOW differently.
+  constant(code, 6, 49152)
+  code.push(0x8a060046) // and x6, x2, x6
+  code.push(0xd37ef4c6) // lsl x6, x6, #2
+  constant(code, 7, 196608)
+  code.push(0x8a070047) // and x7, x2, x7
+  code.push(0xd342fce7) // lsr x7, x7, #2
+  code.push(0xaa0700c6) // orr x6, x6, x7
+  constant(code, 7, -245761)
+  code.push(0x8a070042) // and x2, x2, x7
+  code.push(0xaa060042) // orr x2, x2, x6
+}
+
+fn remap_syscall(code: mut List<Int>, number: Int) -> Int {
+  if number == 2 || number == 21 || number == 83 || number == 89 || number == 90 {
+    mov(code, 3, 2)
+    mov(code, 2, 1)
+    mov(code, 1, 0)
+    constant(code, 0, -100) // AT_FDCWD
+    if number == 2 { open_flags(code); return 56 } // openat
+    if number == 21 { return 48 } // faccessat
+    if number == 83 { return 34 } // mkdirat
+    if number == 89 { return 78 } // readlinkat
+    return 53 // fchmodat
+  }
+  if number == 84 || number == 87 {
+    mov(code, 1, 0)
+    constant(code, 0, -100)
+    let flags = if number == 84 { 512 } else { 0 }
+    code.push(movz(2, flags))
+    return 35 // unlinkat
+  }
+  if number == 82 || number == 86 {
+    mov(code, 3, 1)
+    mov(code, 1, 0)
+    constant(code, 0, -100)
+    mov(code, 2, 0)
+    code.push(movz(4, 0))
+    if number == 82 { return 38 } // renameat
+    return 37 // linkat
+  }
+  if number == 88 {
+    mov(code, 2, 1)
+    constant(code, 1, -100)
+    return 36 // symlinkat
+  }
+  if number == 257 { open_flags(code); return 56 }
+  // Same argument layout on both architectures.
+  for pair in [[0, 63], [1, 64], [3, 57], [8, 62], [9, 222], [10, 226], [11, 215],
+      [13, 134], [25, 216], [35, 101], [39, 172], [41, 198], [42, 203], [43, 202],
+      [44, 206], [49, 200], [50, 201], [51, 204], [52, 205], [54, 208], [59, 221],
+      [60, 93], [61, 260], [62, 129], [72, 25], [74, 82], [77, 46], [79, 17],
+      [80, 49], [107, 175], [217, 61], [228, 113], [231, 94], [263, 35],
+      [271, 73], [293, 59], [332, 291]] {
+    if pair[0] == number { return pair[1] }
+  }
+  unsupported("Linux syscall {number}")
+  return 0
+}
+
+fn ir_syscall(a: mut Asm, i: view ir.Inst, numbers: view List<Int>) {
+  let count = i.args.len()
+  if count < 1 || count > 7 { die("invalid syscall arguments in IR", 2) }
+  let argument = i.args.at(0)
+  if argument < 0 || argument >= numbers.len() { die("invalid syscall number in IR", 2) }
+  let number = numbers.at(argument)
+  if number < 0 { unsupported("dynamic Linux syscall number") }
+  for reg in 0..6 {
+    if reg + 1 < count { load(a.code, reg, i.args.at(reg + 1)) }
+    else { a.code.push(movz(reg, 0)) }
+  }
+  let translated = remap_syscall(a.code, number)
+  svc(a.code, translated)
+  store(a.code, 0, i.d)
+}
+
 fn stack_size(slots: Int) -> Int { return (slots * 8 + 15) / 16 * 16 }
 
 fn function_label(a: view Asm, index: Int) -> Int {
@@ -505,7 +653,7 @@ fn ir_call(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
   if i.d >= 0 { store(a.code, 0, i.d) }
 }
 
-fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots: view List<Int>) {
+fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots: view List<Int>, numbers: view List<Int>) {
   match i.kind {
     Loc => {}
     Const => {
@@ -558,6 +706,12 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
     }
     Load | LoadHeader | Load8 | Store | Store8 | Lea | LoadIndexed | StoreIndexed | LeaIndexed => {
       memory(a, i)
+    }
+    Syscall => { ir_syscall(a, i, numbers) }
+    Global => {
+      if i.n < 0 || i.n >= 8192 { unsupported("global cell outside the data segment") }
+      constant(a.code, 0, DATA + i.n * 8)
+      store(a.code, 0, i.d)
     }
     CopyWords => { copy_words(a, i) }
     Alloc | Realloc => {
@@ -670,6 +824,7 @@ fn function(a: mut Asm, p: view ir.Program, index: Int) {
     words = words + size
   }
   let stack = stack_size(words)
+  let numbers = syscall_numbers(func)
   a.code.push(0xa9bf7bfd) // stp x29, x30, [sp, #-16]!
   if func.params > 8 { a.code.push(0x910043f1) } // add x17, sp, #16 (incoming arguments)
   adjust_stack(a.code, stack, 0xd10003ff) // sub sp, sp, #imm
@@ -685,7 +840,7 @@ fn function(a: mut Asm, p: view ir.Program, index: Int) {
     var loc = 0
     for inst in func.blocks.at(block).insts {
       if inst.kind == ir.Kind.Loc { loc = inst.n }
-      else { instruction(a, inst, p, loc, slots) }
+      else { instruction(a, inst, p, loc, slots, numbers) }
     }
     terminator(a, func.blocks.at(block).term, blocks, stack)
   }
@@ -709,6 +864,9 @@ fn generate(p: view ir.Program) -> List<UInt8> {
   a.reallocate = label(a)
   a.free = label(a)
   a.memcpy = label(a)
+  constant(a.code, 0, DATA)
+  a.code.push(0x910003e1) // mov x1, sp (kernel argument and environment block)
+  a.code.push(0xf9000001) // str x1, [x0]
   call(a, a.functions.at(p.main))
   emit_exit(a.code, 0)
   for i in 0..p.functions.len() { function(a, p, i) }
@@ -731,7 +889,7 @@ fn generate(p: view ir.Program) -> List<UInt8> {
     a.code.set(fix.instruction, fix.op + (distance + 67108864) % 67108864)
   }
   let data_base = BASE + HEADERS + a.code.len() * 4
-  if data_base + a.data.len() > 4294967296 { unsupported("image above the 32-bit address range") }
+  if data_base + a.data.len() >= DATA { unsupported("image overlaps the writable segment") }
   for fix in a.addresses {
     var value = data_base + fix.offset
     if fix.code { value = BASE + HEADERS + a.labels.at(fix.offset) * 4 }

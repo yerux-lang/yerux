@@ -152,6 +152,39 @@ parity_case closures
 parity_case closures_owned
 parity_case concat
 
+golden_case() {
+  local name=$1 status=0 stdin=/dev/null stderr=/dev/null
+  cp "tests/$name.yx" "$work/$name.yx"
+  [[ ! -f "tests/$name.stdin" ]] || stdin="tests/$name.stdin"
+  [[ ! -f "tests/expected/$name.stderr" ]] || stderr="tests/expected/$name.stderr"
+  lower_ir "$name" >"$work/$name.ir"
+  "$work/a64" "$work/$name.ir" -o "$work/$name"
+  run_arm "$work/$name" <"$stdin" >"$work/actual" 2>"$work/stderr" || status=$?
+  [[ $status == "$(cat "tests/expected/$name.code")" ]]
+  cmp "tests/expected/$name.out" "$work/actual"
+  cmp "$stderr" "$work/stderr"
+}
+(export YX_IO_TEST=hello_env; golden_case io_basic)
+golden_case io_stdin_all
+golden_case io_exit
+
+cat >"$work/dynamic.ir" <<'IR'
+program main=f1
+fn f0 invoke(1 params, 2 vregs)
+  b0:
+    v1 = syscall v0
+    Ret(Some(1))
+fn f1 main(0 params, 2 vregs)
+  b0:
+    v0 = 39
+    v1 = call f0(v0)
+    Ret(None)
+IR
+status=0
+"$work/a64" "$work/dynamic.ir" -o "$work/dynamic" 2>"$work/rejected" || status=$?
+[[ $status == 3 && ! -e "$work/dynamic" ]]
+grep -Fxq 'a64: unsupported: dynamic Linux syscall number' "$work/rejected"
+
 printf '%s\n' 'fn f(x: Float, y: Float) -> Float { return x + y }' \
   'fn main() { let x = f(1.25, 2.75) }' >"$work/float.yx"
 "$Y" ir "$work/float.yx" --full --no-opt >"$work/float.ir"
@@ -159,4 +192,4 @@ status=0
 "$work/a64" "$work/float.ir" -o "$work/float" 2>"$work/rejected" || status=$?
 [[ $status == 3 && ! -e "$work/float" ]]
 grep -q '^a64: unsupported:' "$work/rejected"
-echo 'a64_yx: deterministic ELF, scalar flow, calls, panics, printing and heap passed'
+echo 'a64_yx: deterministic ELF, scalar flow, calls, panics, heap and Linux I/O passed'
