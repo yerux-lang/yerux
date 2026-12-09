@@ -317,7 +317,19 @@ fn type_args(p: mut Parser, name: view String) -> String {
     }
     return "[Range({lo},{hi})]"
   }
-  return types(p, ">")
+  var items = String.from("[")
+  while !at_close(p, ">") {
+    // only a Box (or a borrowing parameter) can hold a trait object
+    if p.build && name != hex("Box") && kw_at(p, 0, "dyn") {
+      let refused = fail_at(p, p.i, "dyn Trait requires Box or a view or mut parameter")
+    }
+    let item = parse_type(p)
+    append(items, item)
+    if !eat(p, ",") { break }
+  }
+  expect(p, ">")
+  finish(items)
+  return items
 }
 
 fn types(p: mut Parser, close: Text) -> String {
@@ -420,7 +432,17 @@ fn type_inner(p: mut Parser) -> String {
     }
     return String.new()
   }
+  // the built-in scalars are not generic: a `<` after one of them belongs to what follows
+  if p.build && p.i == name_at + 1 && scalar_name(p.tokens.at(name_at).text) && !p.structs.contains(name) {
+    return node2("Type", name, empty_list())
+  }
   return node2("Type", name, type_args(p, name))
+}
+
+fn scalar_name(written: view String) -> Bool {
+  return written == "Bool" || written == "Char" || written == "Text" || written == "String" || written == "Float" ||
+    written == "Float32" || written == "Int8" || written == "Int16" || written == "Int32" || written == "Int64" ||
+    written == "UInt8" || written == "UInt16" || written == "UInt32" || written == "UInt64"
 }
 
 fn precedence(p: view Parser) -> Int {
@@ -510,6 +532,8 @@ fn after_name(p: mut Parser, name: view String) -> String {
     }
     // `Int<` starts a range type, whose bounds must be integer literals: there is no comparison to fall back to
     if p.build && p.failed && name == hex("Int") && p.message.starts_with("range bounds") { return String.new() }
+    // no comparison has a `dyn` operand either
+    if p.build && p.failed && p.message.starts_with("dyn Trait requires") { return String.new() }
     // a lower-case name is no type: `f<T>.x` reads as comparisons
     if p.failed || !(sym(p, ".") || sym(p, "{{")) || ((function || (p.build && name == hex("Slice"))) && sym(p, ".")) {
       p.i = angle
@@ -530,7 +554,7 @@ fn after_name(p: mut Parser, name: view String) -> String {
   // `N { move name }` is read as a literal so that it can be explained
   let moved = p.build && kw_at(p, 1, "move") && is_name(p, 2) && (sym_at(p, 3, ",") || sym_at(p, 3, "}}")) &&
     constructor_name(p, start, angle)
-  if p.build && !p.failed && (name == hex("Option") || name == hex("Result")) && start == angle && !sym(p, ".") {
+  if p.build && !p.failed && (name == hex("Option") || name == hex("Result")) && start == angle && !sym(p, ".") && !sym(p, "(") {
     let shown = unhex(name)
     let refused = fail(p, "expected '.Variant' after the enum {shown}")
   }

@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self` accepts `to_string()` on an impl's type parameter and rejects `dyn Trait` as a generic argument outside
+  `Box`, like `yerux check` (friction 336).
 - `match` accepts string literal patterns on a `String` or `Text` (friction 328); the checker rewrites them into `==` tests, and `selfhost/lower.yx` lowers them like Rust (native path without Rust).
 - `yerux-self check` agrees on `List<..>` used as a value, `print` with two arguments and the arity of `eq`/`cmp`
   (friction 334).

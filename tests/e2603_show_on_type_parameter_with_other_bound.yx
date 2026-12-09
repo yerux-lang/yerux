@@ -1,0 +1,5 @@
+// mode: check-error
+trait Label { fn label(view self) -> String }
+impl Label for Int { fn label(view self) -> String { return "i" } }
+fn f<T: Label>(x: view T) -> String { return x.show() }
+fn main() { print(f(5)) }

@@ -1169,3 +1169,14 @@ now copies a key into an owned member, and `std.json.object` wraps an ordered `L
 `yerux-self check` asks for `.name` after `List<..>` in a value position, reports `print expects exactly 1 argument` at the call
 and words the arity of `eq`/`cmp` on numbers, `Char` and `Bool` like `yerux check`. Still open (2 of 250 cases): a module item
 check that Rust makes before a parse error, and `fn Clone` after a `derive`. Tests `tests/e2598_*` to `tests/e2600_*`.
+
+### 336. Fixed: findings of fuzz seed 810000 (H7, batch 13)
+
+`yerux-self` rejected a valid program with `codegen: type ?`: `to_string()` on an impl's type parameter. It also accepted
+`dyn Trait` as a generic argument of anything (`List<dyn Show>`, `Option<dyn Show>`), `l == 0` on a List, and
+`show()` on a function's type parameter whose bound does not promise it. First messages now match `yerux check` for
+a String or List next to a number or in `&&`/`||`, a variable called `print`, `Option()`, `Bool<..>`,
+`List<String>.from`, and an unknown variant on an enum that owns memory. Still different: a wrong `Option.concat(..)`
+and `Shared pop()` (both far-fetched fuzz inputs), a module item checked before a parse error, `fn Clone` after a
+`derive`, and `x.show()` on a type parameter whose concrete type has no `Show` (rejected as `codegen: Show for Q`).
+Tests `tests/e2602_*` to `tests/e2612_*`, `tests/generic_impl_to_string.yx`.

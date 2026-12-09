@@ -2380,7 +2380,8 @@ fn unknown_builtin_method(types: mut Types, owner: view String, name: view Strin
     if listed("push pop len get at set clear swap split_at split_at_mut chunks windows to_string", name) ||
         listed(names.list_library(), name) { return false }
     if type_terms.element(owner) == "String" && listed(names.list_string_library(), name) { return false }
-    issue(types, "List has no method '{name}'")
+    let shown = type_terms.pretty(owner)
+    issue(types, "{shown} has no method '{name}'")
     note(types, "methods: push(x), pop(), len(), get(i), at(i), set(i, x), clear(), swap(i, j), and the library methods (insert, remove, sort, ...)")
     var module = String.new()
     var function = String.from(name)
@@ -2751,6 +2752,18 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
         point(types, tree, receiver)
         return check_math(types, tree, name, args, owner, written)
       }
+    }
+  }
+  // `show`/`to_string` on a type parameter: an impl's is checked once per instance, where it may well be
+  // showable; a function's is checked here, and only `Show` (or a bound's own method) promises them
+  if receiver >= 0 && !types.trusted && (name == "to_string" || name == "show") && child_count(tree, args) == 0 &&
+      types.generics.contains(owner) && bound_method(types, tree, types.function_params, owner, name) < 0 &&
+      bound_method(types, tree, types.impl_params, owner, name) < 0 {
+    if types.impl_params >= 0 && declared_parameter(tree, types.impl_params, owner) { return String.from("String") }
+    if types.function_params >= 0 && bounded_parameters(tree, types.function_params, "Show").contains(owner) { return String.from("String") }
+    if name == "to_string" || bounded_name(tree, types.function_params, owner) {
+      issue(types, "type {owner} has no method '{name}'")
+      return unknown()
     }
   }
   // without any bound a type parameter has no methods at all
@@ -3242,13 +3255,13 @@ fn binary(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view
     }
   }
   if op == "&&" || op == "||" {
-    expect_type(types, boolean, infer(types, tree, left, boolean))
+    expect_condition(types, tree, left)
     let before = ownership.snapshot(types.moved)
     // the right side only runs when the left one allows it
     let facts = copy_facts(types.facts)
     let was_dead = types.dead
     assume(types, tree, left, op == "&&", 0)
-    expect_type(types, boolean, infer(types, tree, right, boolean))
+    expect_condition(types, tree, right)
     types.facts = move facts
     types.dead = was_dead
     ownership.join(types.moved, before)
@@ -3281,6 +3294,18 @@ fn binary(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view
     types.operand = true
     rhs = infer(types, tree, right, beside)
   }
+  // a variable that owns memory is not copied to stand next to a number or a Bool
+  if listed("+ - * / % == != < > <= >=", op) {
+    let before = types.errors
+    if (integer(numeric_type(lhs)) || floating(numeric_type(lhs)) || lhs == "Bool") && owns_value(types, rhs) &&
+        root_place(types, tree, right) >= 0 {
+      require_value(types, tree, right, rhs)
+    } else if (listed("- * / %", op) && (lhs == "String" || type_terms.base(lhs) == "List") ||
+        op == "+" && type_terms.base(lhs) == "List") && root_place(types, tree, left) >= 0 {
+      require_value(types, tree, left, lhs)
+    }
+    if types.errors > before { return unknown() }
+  }
   // arithmetic takes its operands by value: a struct that owns memory is not copied into it
   if listed("+ - * / %", op) {
     let before = types.errors
@@ -3309,6 +3334,11 @@ fn binary(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view
     }
     let base_a = type_terms.base(a)
     let base_b = type_terms.base(b)
+    if base_a == "List" && base_b != "List" {
+      point(types, tree, right)
+      expect_type(types, a, b)
+      return boolean
+    }
     if base_a == "Array" && base_b == "Array" && a != b {
       issue(types, "cannot compare {type_terms.pretty(a)} with {type_terms.pretty(b)}")
       note(types, "arrays are compared element by element and must have the same type; lend them as slices (`view [T]`) to compare different lengths")
@@ -4935,7 +4965,7 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
     let n = ast.name_at(tree, index, 0)
     let id = types.identities.at(index)
     var sig = -1
-    if id >= 0 {
+    if id >= 0 && n != "print" {
       read_binding(types, id, n)
       let ty = String.from(types.bindings.at(id))
       sig = value_signature(types, ty)
@@ -5928,12 +5958,17 @@ fn check_match(types: mut Types, returns: mut Returns, tree: view List<ast.AstNo
   var seen = List<String>.new()
   var flat = true
   var covered = false
+  var misspelled = false
   let errors = types.errors
   var i = arms + 1
   while i < tree.at(arms).end {
     let pat = ast.child(tree, i, 0)
     let guard = ast.child(tree, i, 1)
     if !flat_variant(tree, pat) || tree.at(guard).tag != "_" { flat = false }
+    if shape >= 0 && types.shapes.at(shape).is_enum && tree.at(pat).tag == "Variant" &&
+        variant_index(types.shapes.at(shape), type_terms.last_name(ast.name_at(tree, pat, 0))) < 0 {
+      misspelled = true
+    }
     i = tree.at(i).end
   }
   // every pattern first: an arm that can never run is reported before anything inside the arms
@@ -6026,6 +6061,8 @@ fn check_match(types: mut Types, returns: mut Returns, tree: view List<ast.AstNo
   else { types.facts = copy_facts(facts) }
   types.dead = was_dead
   if covered { return !falls_through }
+  // moving an owned value apart through a variant it does not have: the Rust checker stops there
+  if misspelled && owns_value(types, subject) { return false }
   // with plain arms of an enum the missing variants are certain whatever else is wrong
   if types.errors != errors && !(flat && shape >= 0 && types.shapes.at(shape).is_enum) { return false }
   var columns = List<String>.new()
@@ -6822,6 +6859,15 @@ fn bounded_parameters(tree: view List<ast.AstNode>, generics: Int, bound: Text) 
     i = tree.at(i).end
   }
   return move names
+}
+
+fn declared_parameter(tree: view List<ast.AstNode>, generics: Int, name: view String) -> Bool {
+  var i = generics + 1
+  while i < tree.at(generics).end {
+    if tree.at(i).tag == "Generic" && ast.name_at(tree, i, 0).eq(name) { return true }
+    i = tree.at(i).end
+  }
+  return false
 }
 
 // whether the type parameter `name` declares any bound
