@@ -52,6 +52,14 @@ for program in "${programs[@]}"; do
   fi
 done
 if [[ $strict == 1 ]]; then
+  # An unoptimized IR can have long chains and unreachable jump-only cycles.
+  if "$tmp/x64" tests/x64_yx/jump_chain.ir -o "$tmp/yx" &&
+     timeout 20 "$tmp/yx" >"$tmp/yx.out" && cmp -s "$tmp/yx.out" <(printf '42\n'); then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1))
+    echo "FAIL long jump chain and jump-only cycle"
+  fi
   # the allocator reuses what it frees: bounded memory, and the same counts as the Rust backend
   "$Y" build tests/x64_yx/heap.yx --native-debug-alloc -o "$tmp/rust" >/dev/null
   "$Y" ir tests/x64_yx/heap.yx --full >"$tmp/p.ir"
