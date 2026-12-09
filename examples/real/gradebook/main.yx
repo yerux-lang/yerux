@@ -1,0 +1,147 @@
+// gradebook: enrollments, scores and tags replayed from a fixed log.
+// A trait-bound generic roster with Drop, capturing callbacks, an owning
+// closure, nested string lists and match over an enum with payloads.
+
+trait Scored {
+  fn pct(view self) -> Int
+  fn letter(view self) -> String
+  fn title(view self) -> String
+}
+
+struct Student { name: String, tags: List<String>, scores: List<Int>, credits: Int }
+
+impl Scored for Student {
+  fn title(view self) -> String { return String.from(self.name) }
+  fn pct(view self) -> Int {
+    if self.scores.len() == 0 { return 0 }
+    var sum = 0
+    for i in 0..self.scores.len() { sum = sum + self.scores.at(i) }
+    return sum / self.scores.len()
+  }
+  fn letter(view self) -> String {
+    let p = self.pct()
+    if p >= 90 { return "A" }
+    if p >= 80 { return "B" }
+    if p >= 70 { return "C" }
+    if p >= 60 { return "D" }
+    return "F"
+  }
+}
+
+struct Roster<T> { title: String, students: List<T> }
+impl<T> Drop for Roster<T> {
+  fn drop(mut self) { print("roster {self.title}: {self.students.len()} students") }
+}
+impl<T: Scored> Roster<T> {
+  fn add(mut self, s: T) { self.students.push(move s) }
+  fn find(view self, name: view String) -> Int {
+    for i in 0..self.students.len() {
+      if self.students.at(i).title().eq(name) { return i }
+    }
+    return -1
+  }
+  fn average(view self) -> Int {
+    if self.students.len() == 0 { return 0 }
+    var sum = 0
+    for i in 0..self.students.len() { sum = sum + self.students.at(i).pct() }
+    return sum / self.students.len()
+  }
+}
+
+enum Entry { Enroll(Student), Record(String, Int), Tag(String, String), Review }
+
+fn for_each<T>(items: view List<T>, f: view fn(view T)) { for i in 0..items.len() { f(items.at(i)) } }
+fn best<T: Scored>(items: view List<T>) -> Int {
+  var top = 0
+  for i in 0..items.len() { if items.at(i).pct() > top { top = items.at(i).pct() } }
+  return top
+}
+fn make(name: Text, tags: List<String>, scores: List<Int>, credits: Int) -> Student {
+  return Student { name: String.from(name), tags: move tags, scores: move scores, credits: credits }
+}
+fn strs(a: Text, b: Text) -> List<String> {
+  var l = List<String>.new(); l.push(String.from(a)); l.push(String.from(b)); return move l
+}
+fn ints(a: Int, b: Int) -> List<Int> {
+  var l = List<Int>.new(); l.push(a); l.push(b); return move l
+}
+
+fn main() {
+  var log = List<Entry>.new()
+  log.push(Entry.Enroll(make("ada", strs("core", "math"), ints(92, 88), 4)))
+  log.push(Entry.Enroll(make("bob", strs("elective", "lab"), ints(75, 65), 3)))
+  log.push(Entry.Enroll(make("cy", strs("core", "art"), ints(55, 80), 4)))
+  log.push(Entry.Record(String.from("ada"), 100))
+  log.push(Entry.Record(String.from("bob"), 90))
+  log.push(Entry.Tag(String.from("cy"), String.from("core")))
+  log.push(Entry.Record(String.from("ghost"), 100))
+  log.push(Entry.Review)
+
+  var roster = Roster<Student> { title: String.from("term 1"), students: List<Student>.new() }
+  var recorded = 0
+  while log.len() > 0 {
+    let entry = log.remove(0)
+    match move entry {
+      Enroll(s) => {
+        print("enroll {s.name}")
+        roster.add(move s)
+      }
+      Record(name, score) => {
+        let i = roster.find(name)
+        if i < 0 { print("no student {name}") }
+        else {
+          print("record {score} for {name}")
+          roster.students.at(i).scores.push(score)
+          recorded = recorded + 1
+        }
+      }
+      Tag(name, tag) => {
+        let i = roster.find(name)
+        if i < 0 { print("no student {name}") }
+        else {
+          print("tag {name} as {tag}")
+          roster.students.at(i).tags.push(move tag)
+        }
+      }
+      Review => { print("review: average {roster.average()}, best {best(roster.students)}") }
+    }
+  }
+
+  var distinctions = 0
+  var credits = 0
+  for_each(roster.students, |s| {
+    if s.pct() >= 90 { distinctions = distinctions + 1 }
+    credits = credits + s.credits
+  })
+  print("recorded {recorded}, distinctions {distinctions}, credits {credits}")
+
+  var buckets = List<List<String>>.new()
+  for _ in 0..5 { buckets.push(List<String>.new()) }
+  for i in 0..roster.students.len() {
+    let s = roster.students.at(i)
+    let k = match s.letter().byte(0) {
+      65 => 0
+      66 => 1
+      67 => 2
+      68 => 3
+      _ => 4
+    }
+    buckets.at(k).push(String.from(s.name))
+  }
+  print("groups:")
+  for k in 0..buckets.len() {
+    if buckets.at(k).len() > 0 {
+      var line = String.new()
+      for j in 0..buckets.at(k).len() {
+        if j > 0 { line.push_str(", ") }
+        line.push_str(buckets.at(k).at(j))
+      }
+      print("  {k}: {line}")
+    }
+  }
+
+  let curve = 3
+  let curved = move |n: Int| n + curve
+  print("curved average {curved(roster.average())}")
+  print("done {roster.title}")
+}

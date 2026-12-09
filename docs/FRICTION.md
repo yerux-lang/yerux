@@ -990,3 +990,25 @@ parameter, passed `yerux-self check`; `x.hash()` on a `Float` stopped in code ge
 with `codegen: ...`; now they report what `yerux check` does. A value of the wrong type in `i = i + 1.5` is drawn where it
 is written and named by its first variable. Seed 750000 (`tests/e2545_*` to `tests/e2548_*`).
 
+
+### 319. Open: the self-hosted code generator cannot type a field of a generic impl's type parameter
+
+A generic `impl` body is checked per instantiation, so it may read a field of the concrete type argument. The Rust
+checker and both Rust backends accept this and print `true`; `yerux-self` stops with `codegen: method eq on ?`
+(`codegen: method len on ?` for `.name.len()`). The self-hosted type table leaves that field's type as `?`, so any
+method on it is rejected. Found while writing the `gradebook` example; the example routes the field through a trait
+method instead, and this reduced form stays as a test. Test: `tests/selfhost_generic_impl_field.yx` (C and native
+pass; recorded as `rejects` in `tests/selfhost_parity.known`).
+
+```yerux
+struct Rec { name: String }
+struct Bench<T> { items: List<T> }
+impl<T> Bench<T> {
+  fn has(view self, n: view String) -> Bool { return self.items.at(0).name.eq(n) }
+}
+fn main() {
+  var b = Bench<Rec> { items: List<Rec>.new() }
+  b.items.push(Rec { name: String.from("x") })
+  print(b.has("x"))
+}
+```

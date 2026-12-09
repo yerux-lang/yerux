@@ -1,0 +1,135 @@
+// digest: replays command blocks that build word rows and print them through
+// swappable formats. Uses a trait-bound generic stage with Drop, callbacks
+// that capture counters, an owning decorator closure, nested string lists and
+// match over an enum whose payload carries a list.
+
+trait Fmt {
+  fn render(view self, words: view List<String>) -> String
+  fn name(view self) -> String
+}
+
+struct Spaced { gap: String }
+impl Fmt for Spaced {
+  fn render(view self, words: view List<String>) -> String {
+    var s = String.new()
+    for i in 0..words.len() {
+      if i > 0 { s.push_str(self.gap) }
+      s.push_str(words.at(i))
+    }
+    return s
+  }
+  fn name(view self) -> String { return "spaced" }
+}
+
+struct Bracketed { open: String, close: String }
+impl Fmt for Bracketed {
+  fn render(view self, words: view List<String>) -> String {
+    var s = String.new()
+    s.push_str(self.open)
+    for i in 0..words.len() {
+      if i > 0 { s.push_str(",") }
+      s.push_str(words.at(i))
+    }
+    s.push_str(self.close)
+    return s
+  }
+  fn name(view self) -> String { return "bracketed" }
+}
+
+struct Stage<T> { label: String, fmt: T }
+impl<T> Drop for Stage<T> {
+  fn drop(mut self) { print("stage {self.label} closed") }
+}
+impl<T: Fmt> Stage<T> {
+  fn format(view self, words: view List<String>) -> String {
+    return "{self.label}/{self.fmt.name()}: {self.fmt.render(words)}"
+  }
+}
+
+enum Cmd { Put(List<String>), Cut(String), Select(String), Report }
+
+fn each_word(rows: view List<List<String>>, f: view fn(view String)) {
+  for i in 0..rows.len() {
+    for j in 0..rows.at(i).len() { f(rows.at(i).at(j)) }
+  }
+}
+
+fn without(words: view List<String>, target: view String) -> List<String> {
+  var out = List<String>.new()
+  for i in 0..words.len() {
+    if !words.at(i).eq(target) { out.push(String.from(words.at(i))) }
+  }
+  return move out
+}
+
+fn row2(a: Text, b: Text) -> List<String> {
+  var l = List<String>.new(); l.push(String.from(a)); l.push(String.from(b)); return move l
+}
+fn row3(a: Text, b: Text, c: Text) -> List<String> {
+  var l = List<String>.new()
+  l.push(String.from(a)); l.push(String.from(b)); l.push(String.from(c))
+  return move l
+}
+
+fn main() {
+  var cmds = List<Cmd>.new()
+  cmds.push(Cmd.Put(row3("alpha", "beta", "gamma")))
+  cmds.push(Cmd.Put(row2("delta", "beta")))
+  cmds.push(Cmd.Cut(String.from("beta")))
+  cmds.push(Cmd.Select(String.from("bracketed")))
+  cmds.push(Cmd.Put(row2("epsilon", "zeta")))
+  cmds.push(Cmd.Report)
+
+  var spaced = Stage<Spaced> { label: String.from("A"), fmt: Spaced { gap: String.from(" ") } }
+  var bracketed = Stage<Bracketed> {
+    label: String.from("B"),
+    fmt: Bracketed { open: String.from("["), close: String.from("]") },
+  }
+  var rows = List<List<String>>.new()
+  var use_brackets = false
+  var removed = 0
+  var last = String.new()
+
+  while cmds.len() > 0 {
+    let cmd = cmds.remove(0)
+    match move cmd {
+      Put(words) => {
+        print("put {words.len()} words")
+        rows.push(move words)
+      }
+      Cut(target) => {
+        for i in 0..rows.len() {
+          let before = rows.at(i).len()
+          rows.set(i, without(rows.at(i), target))
+          removed = removed + before - rows.at(i).len()
+        }
+      }
+      Select(which) => {
+        print("select {which}")
+        use_brackets = which.eq("bracketed")
+      }
+      Report => {
+        for i in 0..rows.len() {
+          if use_brackets {
+            last = bracketed.format(rows.at(i))
+          } else {
+            last = spaced.format(rows.at(i))
+          }
+          print("row {i}: {last}")
+        }
+      }
+    }
+  }
+
+  var letters = 0
+  each_word(rows, |w| letters = letters + w.len())
+  let mark = String.from("> ")
+  let decorate = move |s: view String| {
+    var out = String.from(mark)
+    out.push_str(s)
+    return out
+  }
+  print("rows {rows.len()}, letters {letters}, removed {removed}")
+  print(decorate(last))
+  print("done")
+}

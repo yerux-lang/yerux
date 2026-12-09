@@ -1435,3 +1435,20 @@ Four frictions from writing ordinary Yerux code, all about the compiler stopping
      is checked first, stored in a hidden variable (`cmp__N`) and compared from there; the temporary lives as
      long as the comparison (friction 268), so no borrow escapes. Test: `tests/string_temp_compare.yx` (a call, a method
      call, a chain, two uses in a row, and a `String` variable on the right).
+
+## Round 26: stockroom, gradebook, digest
+
+Three small programs that combine `impl Drop`, capturing closures, trait-bound generics, `match` over enums with
+payloads, and nested strings/lists. Built on the C, native and self-hosted C backends; stdout and exit status are
+identical, and each directory holds its `expected.out`.
+
+- [`stockroom`](../examples/real/stockroom/): a fixed event log updates a generic `Crate<T>` of tagged goods with a
+  destructor; a `view fn` callback and a moved closure summarize the crate.
+- [`gradebook`](../examples/real/gradebook/): a trait-bound `Roster<T>` with a destructor replays enrollments, records
+  and tags from an enum log, groups students into `List<List<String>>` and counts with a capturing callback. Looking a
+  student up by name goes through the `Scored.title` trait method; direct field access on the generic parameter hits
+  friction 319 in the self-hosted code generator.
+- [`digest`](../examples/real/digest/): commands carry `List<String>` rows through swappable `Fmt` stages whose
+  destructors print, while a nested walk and an owning decorator closure produce the report.
+
+These are covered by `tests/real_programs.sh`.
