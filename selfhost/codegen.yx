@@ -2401,7 +2401,7 @@ fn string_method(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, ty
   var helper = String.new()
   // a constant as receiver (`LIMIT.checked_add(1)`) is a value, not the name of a type
   let is_static = owner != "" && gen.locals.identities.at(recv) < 0 && !names_constant(gen, tree, owner)
-  var receiver_type = type_terms.substitute(gen.checked.expressions.at(recv), gen.sub)
+  var receiver_type = node_type(gen, tree, recv)
   if is_static { receiver_type = String.from(owner) }
   if !is_static && receiver_type.starts_with("JoinHandle<") && name == "join" {
     let handle = expression(gen, tree, recv)
@@ -2897,6 +2897,38 @@ fn simple_elements(array: view String) -> Bool {
   return integer_c(inner).len() != 0 || inner == "Bool"
 }
 
+// The type the checker found for `node`, with this instantiation's arguments put in. A field of a type parameter
+// (`self.items.at(0).name`) could not be read when the generic body was checked once: its type is found here, from the
+// concrete type of what it is a field of.
+fn node_type(gen: view Generator, tree: view List<ast.AstNode>, node: Int) -> String {
+  let ty = type_terms.substitute(gen.checked.expressions.at(node), gen.sub)
+  if ty != "?" { return ty }
+  if tree.at(node).tag == "Method" {
+    // a method of something that was unknown: the receiver's type is known now
+    let receiver = node_type(gen, tree, ast.child(tree, node, 0))
+    let name = ast.name_at(tree, node, 1)
+    if receiver == "String" || receiver == "Text" {
+      if name == "eq" || name == "contains" || name == "starts_with" || name == "ends_with" || name == "is_empty" { return String.from("Bool") }
+      if name == "len" || name == "cmp" { return String.from("Int") }
+      if name == "clone" || name == "trim" { return String.from("String") }
+    }
+    if receiver == "?" { return ty }
+    let method = match_method(gen, tree, receiver, name, true)
+    if method >= 0 {
+      let sub = call_substitution(gen, tree, method, receiver)
+      return type_terms.substitute(declared_type(tree, ast.child(tree, method, 3)), sub)
+    }
+    return ty
+  }
+  if tree.at(node).tag != "Field" { return ty }
+  let base = node_type(gen, tree, ast.child(tree, node, 0))
+  let shape = types.shape_index(gen.checked, base)
+  if shape < 0 || gen.checked.shapes.at(shape).is_enum { return ty }
+  let field = types.field_index(gen.checked.shapes.at(shape), ast.name_at(tree, node, 1))
+  if field < 0 { return ty }
+  return types.instantiate(gen.checked.shapes.at(shape).fields.at(field).ty, gen.checked.shapes.at(shape).generics, base)
+}
+
 fn expression(gen: mut Generator, tree: view List<ast.AstNode>, node: Int) -> Value {
   if node == gen.override_node {
     // the receiver of an adapted user iterator was already converted by `into_iter`
@@ -2904,7 +2936,7 @@ fn expression(gen: mut Generator, tree: view List<ast.AstNode>, node: Int) -> Va
     return Value { ty: String.from(gen.override_ty), code: String.from(gen.override_code) }
   }
   let tag = String.from(tree.at(node).tag)
-  let ty = type_terms.substitute(gen.checked.expressions.at(node), gen.sub)
+  let ty = node_type(gen, tree, node)
   if tag == "IfExpr" || tag == "MatchExpr" {
     if ty == "?" || ty == "nothing" { unsupported("value of {tag}") }
     prepare_type(gen, tree, ty)

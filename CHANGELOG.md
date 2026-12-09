@@ -4,6 +4,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self` generates code for fields of generic parameters inside `impl<T>` (`self.items.at(0).name.eq(n)`; friction 319).
 - `yerux-self check` reports a constant index past the end of an array, a `for` variable lent as `mut` and `hash()` on
   a `Float`, and words the arity errors of built-in methods like `yerux check` (friction 317).
 - `yerux-self` supports `to_string()` on every type that has `show`, and follows `/` and `%` in integer ranges (friction 316).
