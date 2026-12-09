@@ -4,7 +4,8 @@
 #   tests/run_all.sh --fast          representative subset, a couple of minutes (day-to-day use)
 #   tests/run_all.sh PATTERN...      only programs whose name matches one of the regexes (e.g. 'iter_|^e10')
 #                                    and auxiliary scripts whose name matches
-#   tests/run_all.sh --bless [PAT..] (re)generate goldens from the current C backend
+#   tests/run_all.sh --bless [PAT..] (re)generate goldens from the current backend
+#   YERUX_BIN=/path/to/yerux-self tests/run_all.sh  run programs with the selfhost ELF (no cargo/cc)
 #   Options: -j N / JOBS=N  parallel jobs (default: a third of the CPUs, at least 2)
 #            --times        print the per-row and per-script time table (slowest first)
 #            --serial       one job (debugging)
@@ -50,18 +51,34 @@ while [ $# -gt 0 ]; do
   shift
 done
 T_START=$SECONDS
-cargo build --release 2>&1 | tail -n 2 || exit 2
-Y="$ROOT/target/release/yerux"
+if [ -n "${YERUX_BIN:-}" ]; then
+  Y="$(command -v "$YERUX_BIN" 2>/dev/null || realpath "$YERUX_BIN" 2>/dev/null || echo "$YERUX_BIN")"
+  [ -x "$Y" ] || { echo "YERUX_BIN is not executable: $YERUX_BIN"; exit 2; }
+  export YERUX_SELFHOST=1 NO_ASAN=1
+else
+  cargo build --release 2>&1 | tail -n 2 || exit 2
+  Y="$ROOT/target/release/yerux"
+fi
 [ -x "$Y" ] || { echo "no yerux binary"; exit 2; }
 EXP=tests/expected
 mkdir -p "$EXP"
 RES="$(mktemp -d /tmp/yerux_runall.XXXXXX)"
 trap 'rm -rf "$RES"' EXIT
+if [ "${YERUX_SELFHOST:-0}" = 1 ]; then
+  # The selfhost driver's bundled runtime contains only its bootstrap modules.
+  # Overlay the current std sources so imports use this checkout's stdlib.
+  YERUX_RUNTIME="$RES/runtime"
+  mkdir -p "$YERUX_RUNTIME"
+  cp -R "$ROOT/target/selfhost/runtime/." "$YERUX_RUNTIME/"
+  mkdir -p "$YERUX_RUNTIME/std"
+  cp -R "$ROOT/src/std/." "$YERUX_RUNTIME/std/"
+  export YERUX_RUNTIME
+fi
 
 # timeout per run: 30s, scaled by the load average per CPU (other agents share this machine)
 LOAD="$(cut -d' ' -f1 /proc/loadavg 2>/dev/null || echo 0)"
 TO="$(awk -v l="$LOAD" -v n="$NCPU" 'BEGIN { f = l / n; if (f < 1) f = 1; printf "%d", 30 * f + 0.999 }')"
-export Y EXP RES TO BLESS
+export Y EXP RES TO BLESS ROOT
 [ "$FAST" = 1 ] && export NO_ASAN=0
 
 matches() { # name -> 0 when no pattern is given or one matches
@@ -116,6 +133,7 @@ AUX=(
   "conv_panic_wording|bash tests/conv_panic_wording.sh"
   "webkv|bash tests/webkv.sh"
   "http_server|bash tests/http_server.sh"
+  "framework_app|bash tests/framework_app.sh"
   "native_shake|bash tests/native_shake.sh"
   "minidb|bash tests/minidb.sh"
   "mdconv|bash tests/mdconv.sh"
@@ -182,11 +200,15 @@ AUX=(
 )
 FAST_AUX=" fuzz_compile mutate_compile runtime_hostile parser_depth win_smoke dist range_ir inline_ir modules modobj separate pe_layout fmt tokens_dump sumtool minimake_errors noopt_shortcircuit selfhost_stage2 "
 aux=()
+aux_skipped=()
 if [ "$BLESS" = 0 ]; then
   for a in "${AUX[@]}"; do
     n="${a%%|*}"
     if [ ${#PATS[@]} -gt 0 ]; then matches "$n" || continue
     elif [ "$FAST" = 1 ] && [[ "$FAST_AUX" != *" $n "* ]]; then continue; fi
+    # Auxiliary scripts currently own their compiler/toolchain setup. Keep this mode
+    # free of accidental cargo/cc invocations until each script accepts YERUX_BIN.
+    if [ "${YERUX_SELFHOST:-0}" = 1 ]; then aux_skipped+=("$n"); continue; fi
     aux+=("$a")
   done
 fi
@@ -203,7 +225,11 @@ echo "run_all: ${#progs[@]} programs + ${#aux[@]} scripts, $JOBS jobs, timeout $
 
 # ---- report (fixed order) ----
 echo
-printf '%-28s %-6s %-6s %-6s %-6s\n' PROGRAM C NATIVE ASAN ERR
+if [ "${YERUX_SELFHOST:-0}" = 1 ]; then
+  printf '%-28s %-9s %-6s %-6s %-6s\n' PROGRAM SELFHOST NATIVE ASAN ERR
+else
+  printf '%-28s %-6s %-6s %-6s %-6s\n' PROGRAM C NATIVE ASAN ERR
+fi
 fails=0
 failed=()
 for f in "${progs[@]}"; do
@@ -232,6 +258,9 @@ if [ ${#aux[@]} -gt 0 ]; then
   done
 fi
 if [ "$BLESS" = 1 ]; then echo "goldens (re)generated in $EXP"; fi
+if [ ${#aux_skipped[@]} -gt 0 ]; then
+  echo "auxiliary scripts skipped (not yet YERUX_BIN-aware; may invoke cargo/cc): ${aux_skipped[*]}"
+fi
 
 if [ "$TIMES" = 1 ]; then
   echo

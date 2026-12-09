@@ -50,6 +50,25 @@ case "$name" in
 esac
 
 c_res=PASS; n_res=PASS; a_res=PASS
+if [ "${YERUX_SELFHOST:-0}" = 1 ]; then
+  if ! "$Y" build "$f" --runtime "${YERUX_RUNTIME:-$ROOT/target/selfhost/runtime}" -o "$T/c.bin" >/dev/null 2>"$T/buildc.err"; then
+    c_res=FAIL; n_res=SKIP; a_res=SKIP
+    { echo "== $name: selfhost build failed"; head -n 8 "$T/buildc.err"; } >>"$LOG"
+  else
+    run_exe "$T/c.bin"
+    if [ "$BLESS" = 1 ]; then
+      cp "$T/stdout" "$EXP/$name.out"; echo "$CODE" >"$EXP/$name.code"
+    elif [ ! -f "$EXP/$name.out" ] || [ ! -f "$EXP/$name.code" ]; then
+      c_res=NOGOLD
+    elif ! cmp -s "$T/stdout" "$EXP/$name.out" || [ "$CODE" != "$(cat "$EXP/$name.code")" ]; then
+      c_res=FAIL; { echo "== $name: selfhost differs from golden (code $CODE)"; diff "$EXP/$name.out" "$T/stdout" | head -n 6; } >>"$LOG"
+    fi
+    if [ -f "$EXP/$name.stderr" ] && ! cmp -s "$T/stderr" "$EXP/$name.stderr"; then
+      c_res=FAIL; { echo "== $name: selfhost stderr differs from golden"; diff "$EXP/$name.stderr" "$T/stderr" | head -n 6; } >>"$LOG"
+    fi
+    n_res=SKIP; a_res=SKIP
+  fi
+else
 if ! "$Y" build "$f" -o "$T/c.bin" >/dev/null 2>"$T/buildc.err"; then
   c_res=FAIL; n_res=SKIP; a_res=SKIP
   { echo "== $name: C build failed"; head -n 5 "$T/buildc.err"; } >>"$LOG"
@@ -100,6 +119,7 @@ else
       a_res=FAIL; { echo "== $name: ASan build failed"; head -n 5 "$T/asanbuild.err"; } >>"$LOG"
     fi
   fi
+fi
 fi
 for r in "$c_res" "$n_res" "$a_res"; do
   case "$r" in FAIL|NOGOLD) fails=$((fails+1));; esac

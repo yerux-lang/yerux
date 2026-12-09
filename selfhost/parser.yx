@@ -503,7 +503,8 @@ fn after_name(p: mut Parser, name: view String) -> String {
       return spanned(p, node3("Call", name, values, node1("ExplicitTypes", generic)), start - 1)
     }
     // `Int<..>` is a type, so in a value position its `.name` is what is missing
-    if p.build && !p.failed && start == angle && name == hex("Int") && !sym(p, ".") && !sym(p, "{{") {
+    if p.build && !p.failed && start == angle && (name == hex("Int") || name == hex("List") && !p.structs.contains(name)) &&
+        !sym(p, ".") && !sym(p, "{{") {
       expect(p, ".")
       return String.new()
     }

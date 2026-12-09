@@ -167,3 +167,7 @@ limits are in `docs/REAL_PROGRAMS.md`; the tests are in `tests/datatool.sh`.
 `minidb/` is a persistent key-value store over one append-only log (binary records with CRC, in-memory index,
 compaction, recovery of a truncated or corrupted file) with a CLI and tests; see `docs/REAL_PROGRAMS.md` and
 `tests/minidb.sh`.
+
+## Framework style app
+
+[`frameworkapp`](frameworkapp/README.md) composes TOML/env config, HTTP routes, validation, signed session cookies and log middleware. Its in-process end-to-end check is `tests/framework_app.sh`.

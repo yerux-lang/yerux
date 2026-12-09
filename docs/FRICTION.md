@@ -1152,11 +1152,32 @@ Added `std.config` for validated TOML loading and typed getters with explicit en
 bad values and both logging sinks on C, native and ASan. Structured log fields and arbitrary sinks (files/callbacks)
 remain application-specific; the config loader also requires callers to name each key and environment variable.
 
+### 328 (point 1). Fixed: constructing JSON objects was verbose
+
+Before this change, callers had to construct `json.Member` values and the `Value.Obj` variant directly. `std.json.member`
+now copies a key into an owned member, and `std.json.object` wraps an ordered `List<Member>` as a JSON object. The
+`tests/json_object_builder.yx` example builds and serializes a nested object and array on both backends.
+
 ### 333. Partly fixed: cookie sessions and handler tests needed an in-process HTTP client
 
 `std.http.server.cookie` reads a named request cookie; `set_session_cookie` emits a constrained HttpOnly/SameSite cookie,
-and `test_client(handler).request(raw)` dispatches one parsed request without sockets. `examples/34_http_sessions.yx`
-shows a cookie-backed visit counter. There is no server-side session store, signing/encryption, expiry or `Secure` policy;
-the helper deliberately only transports a value, so applications must supply secure identifiers and storage. The test
-client uses the same parser but does not simulate real socket timing, connection state or worker behavior. Covered by
-`tests/std_http_server_helpers.yx` on C, native and ASan.
+and `test_client(handler).request(raw)` dispatches one parsed request without sockets. `set_signed_session_cookie` and
+`signed_session_cookie` add HMAC-SHA-256 authentication; `std.hash.hmac_sha256` provides the underlying primitive.
+`examples/34_http_sessions.yx` shows cookie-backed state. There is still no server-side session store, expiry, `Secure`
+policy, encryption, key rotation or replay protection; callers must protect and rotate keys and store session data safely.
+Cookie names are capped at 256 bytes and values at 4096 bytes. The test client uses the same parser but does not simulate
+real socket timing, connection state or worker behavior. Covered by `tests/std_http_server_helpers.yx` on C, native and ASan.
+
+### 334. Fixed: first differences of fuzz seed 800000 (H7, batch 12)
+
+`yerux-self check` asks for `.name` after `List<..>` in a value position, reports `print expects exactly 1 argument` at the call
+and words the arity of `eq`/`cmp` on numbers, `Char` and `Bool` like `yerux check`. Still open (2 of 250 cases): a module item
+check that Rust makes before a parse error, and `fn Clone` after a `derive`. Tests `tests/e2598_*` to `tests/e2600_*`.
+
+### 335. Partly fixed: framework-style app composition
+
+`examples/real/frameworkapp/` composes config, routes, validation, signed cookies and logging, with an in-process end-to-end test.
+`std.http.server.form_urlencoded(req)` now validates the media type and decodes URL-encoded request bodies. The app still
+spells out mapping pairs and config getters into domain structs; there is no schema-driven request binding or config-to-struct
+loader. A design sketch for possible `FromForm`/`FromConfig` traits and derives is in [`REQUEST_BINDING.md`](REQUEST_BINDING.md).
+The example uses one-request `test_client` calls and does not exercise socket lifecycle or multiple-worker behavior (see 333).

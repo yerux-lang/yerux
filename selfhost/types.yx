@@ -1764,7 +1764,10 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
     return type_terms.substitute(types.signatures.at(sig).result, sub)
   }
   if name == "print" {
-    if count != 1 { issue(types, String.from("print expects exactly 1 argument")) }
+    if count != 1 {
+      types.site_span = String.from(call_site)
+      issue(types, String.from("print expects exactly 1 argument"))
+    }
     else if !types.trace {
       let shown = String.from(types.expressions.at(args + 1))
       let plain = integer(shown) || floating(shown) || shown.starts_with("Int<") || shown == "Char" || shown == "Bool" ||
@@ -2817,7 +2820,7 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
     let number = numeric_type(owner)
     if integer(number) || floating(number) || owner == "Char" || (owner == "Bool" && name == "eq") {
       if child_count(tree, args) != 1 {
-        issue(types, "'cmp' expects 1 argument")
+        issue(types, "method '{name}' of {number} expects 1 argument(s) besides the receiver but got {child_count(tree, args)}")
         return unknown()
       }
       expect_type(types, number, infer(types, tree, args + 1, number))

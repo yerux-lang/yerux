@@ -115,10 +115,18 @@ fn main() {
 | `parse(buf, from, cfg)` | the pure parser behind it: `Need(expect_continue)`, `Done(Request, used)` or `Reject(status, message)`; no I/O, so it can be tested and fuzzed on byte strings |
 | `url_decode(s, plus)` | returns `Some(String)` for valid percent-decoded UTF-8 and `None` for malformed escapes, NUL or invalid UTF-8; `plus` decodes literal `+` as a space |
 
+`form_urlencoded(req)` checks for `application/x-www-form-urlencoded` (including optional parameters such as `charset`),
+then returns decoded ordered key/value pairs or an error. It builds on `std.text.parse_urlencoded`; applications still map
+the pairs into input structs and apply domain validation. See [request binding design](REQUEST_BINDING.md).
+
 `cookie(req, name)` reads the first matching request cookie. `set_session_cookie(response, name, value)` adds a host-only
 cookie with `Path=/; HttpOnly; SameSite=Lax`, rejecting unsafe bytes. This is a cookie transport helper, not a secure
-session store: applications must use unpredictable identifiers and protect server-side session data. The pure
-`test_client(handler).request(raw)` parses and dispatches exactly one complete request without binding a socket; it
+session store: applications must use unpredictable identifiers and protect server-side session data.
+`set_signed_session_cookie` and `signed_session_cookie` helpers append and verify an HMAC-SHA-256 tag; pass a secret key
+from a protected configuration source and rotate it deliberately. Cookie names are limited to 256 bytes and values to
+4096 bytes. Signed values are limited to 4029 bytes to leave room for the 64-character tag. These helpers do not add
+expiry, `Secure`, encryption, key rotation or replay protection. The pure `test_client(handler).request(raw)` parses
+and dispatches exactly one complete request without binding a socket; it
 returns `Err(String)` for malformed, incomplete or trailing input. See [`examples/34_http_sessions.yx`](../examples/34_http_sessions.yx)
 and `tests/std_http_server_helpers.yx`.
 

@@ -232,10 +232,12 @@ temporary executable, inherits the program's standard streams, and returns its
 exit status. Arguments after `--` go to the program.
 
 `check` validates the linked program using the checker in the `codegen` stage
-and works without a C compiler or runtime headers. `fmt FILE.yx ...` formats
-explicit files in place and checks that the tokens stay the same. Use `fmt
---check FILE.yx ...` to list files that would change (exit 1), or `fmt --stdout
-FILE.yx` to print the formatted text of one file.
+and works without a C compiler or runtime headers. `fmt [FILE.yx|DIR ...]`
+formats files in place and checks that the tokens stay the same. With no
+paths it walks the current directory. Recursive discovery skips hidden
+directories, `target` and `node_modules`. Use `fmt --check` to list files
+that would change (exit 1), or `fmt --stdout FILE.yx` to print the formatted
+text of one file.
 
 The legacy installation from `bootstrap.sh` uses `--backend-c` for
 `build`, `run`, and `test`. This mode accepts `YERUX_CC`, `YERUX_CC_FLAGS`,
@@ -485,6 +487,39 @@ for the measured coverage and remaining AArch64 work.
 
 `YERUX=target/debug/yerux bash tests/selfhost_test.sh /path/to/yerux-self`
 checks an existing stage installation without rebuilding the stages.
+
+#### Toolchain-free CLI audit
+
+On Linux x86-64, `tests/selfhost_cli.sh /path/to/yerux-self` exercises a native
+installation with no `cargo`, `rustc` or `cc` in PATH and
+`YERUX_CC=/no/existe`. The audit covers these entry points:
+
+| Command | Result with the native installation |
+| --- | --- |
+| `build`, `run`, `test` | Pass with default native ELF output. The smoke test covers exit status and standard streams, project imports and a locked dependency. |
+| `check` | Passes for valid input and reports a type error for invalid input. Uses the Yerux `codegen` executable's checker without running its C emitter. |
+| `fmt` | Passes for files and directory trees, including `--check` and single-file `--stdout`. Uses the installed Yerux formatter and lexer. |
+| `new` and package commands | `new`, `add`, `remove`, `lock` and `update` pass through the installed Yerux `package_tool`. There is no `pkg` command in either CLI. Path dependencies pass in the smoke test. A separate local Git dependency smoke passed with Git available in PATH. |
+| `doc`, `lsp` | No standalone implementation. The driver interprets these bare words as project paths and fails with `yerux.toml not found` when the paths are absent. The 1.x commands still live in the Rust driver. |
+| `c`, `--backend-c`, `--stage2` | `c` emits source with the legacy runtime headers and does not invoke a compiler. Explicit C builds fail at the `YERUX_CC` invocation when headers are available. `--stage2` is the legacy C bootstrap and also requires a C compiler. Use the binary-seed bootstrap for native installation. |
+
+Run executable documentation examples without either toolchain using
+`DOCTEST_BACKEND=selfhost-native YERUX=/path/to/yerux-self bash tests/doctests.sh`.
+The audit ran just the introduction and tools chapters.
+
+Remaining work, in order:
+
+1. Make verified binary-seed installations the primary release and CI path.
+   The manual `selfhost-release.yml` already builds from a signed seed,
+   while the `selfhost-elf` CI job still builds a Rust seed with Cargo.
+   Run the native ELF fixed-point check from the binary installation.
+   Keep the C stage2 check in the legacy pipeline while it still serves as
+   a parity oracle.
+2. Port `doc` to Yerux. Preserve public-item extraction, Markdown/HTML and
+   index generation, and compare against `tests/tool_doc.sh`.
+3. Port `lsp` in stages. Start with stdio framing, document sync and
+   diagnostics, then add symbol-aware editor features backed by the selfhost
+   frontend. See the [tooling plan](plan-2.0/tooling-docs-migracion.md).
 
 ### Experimental package metadata tool
 
