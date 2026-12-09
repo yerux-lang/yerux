@@ -12,6 +12,10 @@ struct Token { kind: String, value: String, text: String, line: Int, col: Int }
 struct Parser {
   tokens: List<Token>,
   structs: List<String>,
+  // lines of the program itself when libraries follow it, else 0
+  own_lines: Int,
+  // the ones declared with type parameters, and the library's handle types
+  generic_structs: List<String>,
   imports: List<String>,
   tuple_arities: List<Int>,
   // labels of the loops being parsed
@@ -491,6 +495,26 @@ fn fields(p: mut Parser) -> String {
   return out
 }
 
+// the Rust compiler looks for an `import` after the header before it parses, so that one wins over any syntax error
+fn prefer_late_import(p: mut Parser) {
+  var i = 0
+  while i < p.tokens.len() && p.tokens.at(i).text == "import" {
+    let line = p.tokens.at(i).line
+    while i < p.tokens.len() && p.tokens.at(i).line == line { i = i + 1 }
+  }
+  while i < p.tokens.len() {
+    if p.tokens.at(i).kind == "Id" && p.tokens.at(i).text == "import" {
+      p.failed = false
+      p.notes.clear()
+      if fail_at(p, i, "`import` must come before every other declaration") {
+        note(p, "help: move all `import` lines to the top of the file")
+      }
+      return
+    }
+    i = i + 1
+  }
+}
+
 fn uppercase(s: view String) -> Bool {
   if s.len() == 0 { return false }
   let b = s.byte(0)
@@ -582,6 +606,11 @@ fn after_name(p: mut Parser, name: view String) -> String {
     let node = call(p, name, values)
     if mark.len() == 0 { return node }
     return "{node.slice(0, node.len() - 1)}{mark})"
+  }
+  // the name of a generic struct is no value: only its literal and its `.function` can follow
+  if p.build && !p.failed && generic == "_" && p.i == start && !sym(p, ".") && !sym(p, "{{") && p.generic_structs.contains(name) {
+    let written = unhex(name)
+    let refused = fail(p, "expected '{{' with the fields of {written}")
   }
   return positioned(p, node1("Var", name), start - 1)
 }
@@ -1659,7 +1688,7 @@ fn tuple_declaration(count: Int) -> String {
 
 // The Rust parser first walks over every item to find the generic ones, so unbalanced braces are reported
 // before any other syntax error.
-fn check_braces(p: mut Parser) {
+fn check_braces(p: mut Parser, limit: Int) {
   var i = 0
   let end = p.tokens.len() - 1
   while i < end {
@@ -1679,8 +1708,16 @@ fn check_braces(p: mut Parser) {
       }
       i = i + 2
     }
+    let start = i
     while i < end && !(p.tokens.at(i).kind == "Sym" && p.tokens.at(i).text == "{{") { i = i + 1 }
     if i >= end { let first = fail_at(p, end, "missing '{{'"); return }
+    // an item of the program that only finds its brace in an added library has none
+    if limit > 0 && p.tokens.at(start).line <= limit && p.tokens.at(i).line > limit {
+      var last = start
+      while p.tokens.at(last + 1).line <= limit { last = last + 1 }
+      let first = fail_at(p, last, "missing '{{'")
+      return
+    }
     let open = i
     var depth = 0
     while i < end {
@@ -1709,7 +1746,7 @@ fn check_redefined(p: mut Parser, at: Int, types: mut List<String>) {
 fn parse_file(p: mut Parser) -> String {
   var out = String.from("[")
   var types = List<String>.new()
-  if p.build { check_braces(p) }
+  if p.build { check_braces(p, p.own_lines) }
   while !p.failed && !kind(p, "Eof") {
     if !p.build && eat_kw(p, "derive") {
       // `derive Clone, Equal for Name` generates impls in the real compiler; it adds no item to the AST
@@ -1743,14 +1780,20 @@ fn main() {
             Some(flag) => { build = flag == "--build" }
             None => {}
           }
-          run(source, build)
+          // the third argument: how many lines are the program's own when libraries were added after them
+          var limit = 0
+          match env.arg(3) {
+            Some(text) => { if !text.parse_int(limit) { limit = 0 } }
+            None => {}
+          }
+          run(source, build, limit)
         }
       }
     }
   }
 }
 
-fn run(source: view String, build: Bool) {
+fn run(source: view String, build: Bool, limit: Int) {
   var tokens = List<Token>.new()
   var legacy = true
   for row in source.split("\n") {
@@ -1784,13 +1827,20 @@ fn run(source: view String, build: Bool) {
     env.exit(2)
   }
   var structs = List<String>.new()
+  var generic_structs = List<String>.new()
+  generic_structs.push(hex("Shared"))
+  generic_structs.push(hex("Locked"))
+  generic_structs.push(hex("Atomic"))
   for i in 0..tokens.len() - 1 {
     if tokens.at(i).kind == "Id" && tokens.at(i).text == "struct" && tokens.at(i + 1).kind == "Id" {
       structs.push(String.from(tokens.at(i + 1).value))
+      if i + 2 < tokens.len() && tokens.at(i + 2).text == "<" { generic_structs.push(String.from(tokens.at(i + 1).value)) }
     }
   }
+  // `Map` is the library's even when nothing else made the driver add its source
+  if !structs.contains(hex("Map")) { generic_structs.push(hex("Map")) }
   var p = Parser {
-    tokens: move tokens, structs: move structs, imports: List<String>.new(), tuple_arities: List<Int>.new(), loop_labels: List<String>.new(),
+    tokens: move tokens, own_lines: limit, structs: move structs, generic_structs: move generic_structs, imports: List<String>.new(), tuple_arities: List<Int>.new(), loop_labels: List<String>.new(),
     i: 0, failed: false, error_line: 0, legacy: legacy, build: build, depth: 0, thread_scopes: 0, bare_at: 0, group_at: -1,
     message: String.new(), notes: List<String>.new(), err_line: 0, err_col: 0, err_len: 0,
   }
@@ -1800,6 +1850,7 @@ fn run(source: view String, build: Bool) {
     else { ast = parse_expr(p) }
   } else { ast = parse_file(p) }
   if p.failed || !kind(p, "Eof") {
+    if p.build { prefer_late_import(p) }
     var line = p.error_line
     if line == 0 { line = p.tokens.at(p.i).line }
     // the driver draws the same diagnostic as the Rust compiler from this row (`ast-file` has only the line)

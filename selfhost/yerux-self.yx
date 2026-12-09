@@ -452,6 +452,10 @@ fn cache_source(build: mut Build, original: view String, key: view String, shown
   args.clear()
   args.push(String.from(tokens_path))
   args.push(String.from("--build"))
+  if source != shown {
+    let own = read_text(shown).trim_end().split("\n").len()
+    args.push("{own}")
+  }
   match front_stage(parser, args, "parsing {source}", source, shown) {
     None => { return false }
     Some(contents) => {

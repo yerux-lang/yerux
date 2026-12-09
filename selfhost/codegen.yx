@@ -38,6 +38,9 @@ struct Generator {
   externs: List<Int>,
   instances: List<Instance>,
   active_instance: Int,
+  // the construct being rendered as text, so that a type without Show is reported at it
+  show_node: Int,
+  show_kind: String,
   sub: type_terms.Substitution,
   prototypes: String,
   function_values: List<Int>,
@@ -1069,7 +1072,10 @@ fn append_show(gen: mut Generator, tree: view List<ast.AstNode>, dst: view Value
     line(gen, "nx_str_push_str(&{dst.code}, {text_view(shown)});")
   } else if value.ty == "std__io__IoError" {
     line(gen, "nx_str_push_str(&{dst.code}, nx_str_view(&({value.code}).m6d657373616765));")
-  } else { unsupported("Show for {value.ty}") }
+  } else {
+    unshowable_instance(gen, tree, value.ty)
+    unsupported("Show for {value.ty}")
+  }
 }
 
 fn option_result_method(gen: mut Generator, tree: view List<ast.AstNode>, receiver: view Value,
@@ -1449,7 +1455,7 @@ fn call(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, ty: view St
       return temp(gen, tree, ty, "nx_from_bits{size}({value.code})")
     }
     if name.starts_with("std__") {
-      return bootstrap_call(gen, tree, name, args, ty)
+      return bootstrap_call(gen, tree, node, name, args, ty)
     }
     if name == "assert_eq" {
       let left = expression(gen, tree, args + 1)
@@ -1499,7 +1505,10 @@ fn call(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, ty: view St
       unsupported("{name} arity")
     }
     let value = expression(gen, tree, args + 1)
-    if name == "print" { emit_print(gen, tree, value) }
+    if name == "print" {
+      mark_show(gen, node, String.from("print"))
+      emit_print(gen, tree, value)
+    }
     else if name == "panic" {
       if gen.site != 0 { line(gen, "nxl_panic_str({text_view(value)}, {gen.site});") }
       else { line(gen, "nx_panic_str({text_view(value)});") }
@@ -1513,7 +1522,7 @@ fn call(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, ty: view St
   return emit_call(gen, tree, fun, String.new(), args, -1, ty, node)
 }
 
-fn bootstrap_call(gen: mut Generator, tree: view List<ast.AstNode>, name: view String, args: Int,
+fn bootstrap_call(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, name: view String, args: Int,
     ty: view String) -> Value {
   let first = args + 1
   let end = tree.at(args).end
@@ -1617,6 +1626,7 @@ fn bootstrap_call(gen: mut Generator, tree: view List<ast.AstNode>, name: view S
     if name == "std__fmt_lit" || name == "std__fmt_val" {
       let saved = temp(gen, tree, left.ty, transfer(gen, tree, left))
       let right = expression(gen, tree, second)
+      if name == "std__fmt_val" { mark_show(gen, node, String.from("fmt")) }
       append_show(gen, tree, saved, right)
       return move saved
     }
@@ -1635,26 +1645,69 @@ fn position_node(tree: view List<ast.AstNode>, node: Int) -> Int {
   return -1
 }
 
+// draws the source of `node` under an error and returns the indentation for the notes that follow
+fn draw_node(gen: view Generator, tree: view List<ast.AstNode>, node: Int) -> String {
+  var pad = String.from(" ")
+  let pos = position_node(tree, node)
+  if gen.at_file == "" || pos < 0 { return move pad }
+  var file = String.from(gen.at_file)
+  var limit = gen.user_lines
+  if tree.at(pos).end > pos + 4 {
+    file = module_label(gen.at_file, ast.decoded_name(tree, pos + 4))
+    limit = 9223372036854775807
+  }
+  let span = "{tree.at(pos + 1).tag}:{tree.at(pos + 2).tag}:{tree.at(pos + 3).tag}"
+  let drawn = draw_span(file, read_source(file), limit, span)
+  if drawn != "" {
+    io.eprintln(drawn)
+    pad.clear()
+    while pad.len() < drawn.find("-->") { pad.push_str(" ") }
+  }
+  return move pad
+}
+
+fn mark_show(gen: mut Generator, node: Int, kind: String) {
+  gen.show_node = node
+  gen.show_kind = move kind
+}
+
+// A generic `impl` is checked once per instance, by this stage: a type that turns out to have no text form is
+// reported like the Rust compiler does, at the call that made the instance. Returns when it is not that case.
+fn unshowable_instance(gen: view Generator, tree: view List<ast.AstNode>, ty: view String) {
+  if gen.active_instance < 0 || gen.show_node < 0 { return }
+  let active = gen.instances.at(gen.active_instance)
+  if active.origin < 0 || active.owner == "" { return }
+  let shown = type_terms.pretty(ty)
+  let kind = String.from(gen.show_kind)
+  if kind == "fmt" { io.eprintln("error: cannot put a {shown} inside `{{...}}` in a string: it does not implement Show") }
+  else if kind == "print" { io.eprintln("error: print only accepts numbers, Char, Bool, Text or String") }
+  else { io.eprintln("error: type {shown} has no method '{kind}'") }
+  let pad = draw_node(gen, tree, active.origin)
+  if kind == "fmt" {
+    io.eprintln("{pad} = `\"x = {{x}}\"` calls x.show() on every value, so its type needs `impl Show`")
+    io.eprintln("{pad} = help: add `impl Show for {shown} {{ fn show(view self) -> String {{ .. }} }}`")
+  } else if kind == "print" {
+    io.eprintln("{pad} = help: print a value inside a string: `print(\"{{x}}\")` (any type with Show)")
+  } else if kind == "show" {
+    io.eprintln("{pad} = help: `show` is a method of trait Show: write `impl Show for {shown} {{ .. }}`")
+  } else {
+    io.eprintln("{pad} = help: define it in an `impl` block, e.g. `impl Point {{ fn norm(view self) -> Int {{ .. }} }}`")
+  }
+  let inner = position_node(tree, gen.show_node)
+  if inner >= 0 {
+    let line = String.from(tree.at(inner + 1).tag)
+    io.eprintln("{pad} = instantiated code is defined at line {line}")
+  }
+  let owner = type_terms.pretty(active.owner)
+  io.eprintln("{pad} = while checking the generic impl for {owner}")
+  env.exit(1)
+}
+
 fn expansion_error(gen: view Generator, tree: view List<ast.AstNode>, node: Int, call: Int, origin: Int) {
   let name = ast.name_at(tree, node, 0)
   io.eprintln("error: '{name}' is instantiated over and over with ever-larger types")
-  var pad = String.from(" ")
   let pos = position_node(tree, origin)
-  if gen.at_file != "" && pos >= 0 {
-    var file = String.from(gen.at_file)
-    var limit = gen.user_lines
-    if tree.at(pos).end > pos + 4 {
-      file = module_label(gen.at_file, ast.decoded_name(tree, pos + 4))
-      limit = 9223372036854775807
-    }
-    let span = "{tree.at(pos + 1).tag}:{tree.at(pos + 2).tag}:{tree.at(pos + 3).tag}"
-    let drawn = draw_span(file, read_source(file), limit, span)
-    if drawn != "" {
-      io.eprintln(drawn)
-      pad.clear()
-      while pad.len() < drawn.find("-->") { pad.push_str(" ") }
-    }
-  }
+  let pad = draw_node(gen, tree, origin)
   io.eprintln("{pad} = help: a generic function that calls itself with a bigger type each time (e.g. List<T> inside List<T>) never ends")
   let inner = position_node(tree, call)
   if inner >= 0 && inner != pos {
@@ -2615,6 +2668,7 @@ fn string_method(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, ty
   if !is_static && (name == "show" || name == "to_string") && tree.at(args).end == args + 1 {
     let value = expression(gen, tree, recv)
     let shown = temp(gen, tree, ty, String.from("nx_str_new()"))
+    mark_show(gen, node, String.from(name))
     append_show(gen, tree, shown, value)
     return move shown
   }
@@ -4468,7 +4522,7 @@ fn main() {
         enums: List<Int>.new(), enum_layouts: List<EnumLayout>.new(),
         traits: List<Int>.new(), heap_drops: List<String>.new(), dyn_tables: List<String>.new(),
         struct_layouts: List<StructLayout>.new(), methods: List<Method>.new(), clone_types: List<String>.new(), constants: List<Int>.new(), externs: List<Int>.new(),
-        instances: List<Instance>.new(), active_instance: -1, sub: type_terms.empty(), prototypes: String.new(),
+        instances: List<Instance>.new(), active_instance: -1, show_node: -1, show_kind: String.new(), sub: type_terms.empty(), prototypes: String.new(),
         function_values: List<Int>.new(), closure_envs: List<Int>.new(), wrappers: String.new(),
         references: List<Bool>.new(), out: String.new(),
         indent: 0, temp: 0, loops: List<Loop>.new(), deferred: List<Int>.new(), result: String.new(),

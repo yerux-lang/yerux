@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self` reports a type without `Show` inside a generic `impl` like `yerux check` instead of
+  `codegen: Show for T`, and agrees on six more diagnostics (friction 337).
 - `yerux-self` accepts `to_string()` on an impl's type parameter and rejects `dyn Trait` as a generic argument outside
   `Box`, like `yerux check` (friction 336).
 - `match` accepts string literal patterns on a `String` or `Text` (friction 328); the checker rewrites them into `==` tests, and `selfhost/lower.yx` lowers them like Rust (native path without Rust).

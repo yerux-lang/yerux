@@ -1,0 +1,11 @@
+error: cannot put a Q inside `{...}` in a string: it does not implement Show
+ --> tests/e2614_impl_interpolation_needs_show.yx:9:9
+  |
+9 |   print(w.s())
+  |         ^^^^^
+  = `"x = {x}"` calls x.show() on every value, so its type needs `impl Show`
+  = help: add `impl Show for Q { fn show(view self) -> String { .. } }`
+  = instantiated code is defined at line 5
+  = while checking the generic impl for W<Q>
+
+1 error(s). Nothing was generated.

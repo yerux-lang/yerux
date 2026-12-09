@@ -1192,3 +1192,12 @@ a String or List next to a number or in `&&`/`||`, a variable called `print`, `O
 and `Shared pop()` (both far-fetched fuzz inputs), a module item checked before a parse error, `fn Clone` after a
 `derive`, and `x.show()` on a type parameter whose concrete type has no `Show` (rejected as `codegen: Show for Q`).
 Tests `tests/e2602_*` to `tests/e2612_*`, `tests/generic_impl_to_string.yx`.
+
+### 337. Fixed: remaining differences of seed 810000 and findings of seed 820000 (H7, batch 14)
+
+`yerux-self` now reports, with the Rust compiler's message, notes and position, a type without `Show` that reaches
+`to_string`, `show`, `{..}` or `print` inside a generic `impl` (it said `codegen: Show for Q`). It also matches
+`yerux check` on the name of a generic struct used as a value (`Shared pop()`), `Option.concat(c)` with an owned
+argument, `move` of a borrow inside a generic body, an `import` after the header next to a syntax error, and a stray
+`}` in a program that uses `Map`. Still different (1 of 250 cases in seed 820000): Rust reports an unknown type such
+as `fnInt` before the syntax error that follows it. Tests `tests/e2613_*` to `tests/e2621_*`.

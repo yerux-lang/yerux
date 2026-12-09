@@ -1,0 +1,10 @@
+// mode: check-error
+struct Q { n: Int }
+struct W<T> { v: T }
+impl<T> W<T> {
+  fn s(view self) -> String { return "x {self.v}" }
+}
+fn main() {
+  let w = W { v: Q { n: 1 } }
+  print(w.s())
+}
