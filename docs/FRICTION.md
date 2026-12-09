@@ -1108,13 +1108,18 @@ member without matching `Value.Obj` and calling `find` by hand (`tests/std_json_
 `Show` ("unexpected end of JSON at byte 3"), so `json.parse(text).unwrap()` and `{e}` work; the `std.http.server`
 example in `docs/NET.md` did not compile (the `Summary` of `serve` must be used: `let _ = server.serve(..)`).
 
-### 328. Open: small frictions of framework-style programs
+### 328. Partly fixed: small frictions of framework-style programs
 
 - A JSON literal in a string needs `{{` and `}}` (`"{{\"text\": \"hi\"}}"`); a raw string or a `json.object(..)` builder
   would read better.
-- `match` has no string patterns (`"add" => ..` is rejected with a helpful help line): subcommand dispatch is an
-  `if s.eq(..) else if` chain.
+- (Fixed) `match` on a `String` or `Text` takes string literal patterns, alone or with `|`, and needs a `_` or name arm
+  (`tests/match_string_patterns.yx`, `tests/e2601_string_match_not_exhaustive.yx`). The checker turns each literal into
+  `subject == "text"`, so the backends see nothing new. The self-host parses and checks it and `yerux-self` builds it
+  through C; its native lowering (`selfhost/lower.yx`) still answers `unsupported: a match on String`, because the Rust
+  IR compares through a temporary `String` and the same IR has not been reproduced there.
 - `server.param(m, "id")` is an `Option<String>`: forgetting `unwrap` shows `Some(7)` in the answer text, not an error.
+  Not changed: showing an `Option` is legal on purpose and the compiler has no warnings (only errors); a lint would need
+  that machinery first (`std.http.server` docs could return the text directly with a `param_or` instead).
 - The router is rebuilt inside `handle` for every request; a `Router` kept in the handler struct was not tried.
 
 ### 329. Partly fixed: form frameworks must parse encoded fields and collect validation errors themselves

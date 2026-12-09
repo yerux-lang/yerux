@@ -1521,6 +1521,8 @@ pub enum Pat {
     Int(i64, Pos),
     Char(i64, Pos),
     Bool(bool, Pos),
+    /// a string literal: matches a `String` or `Text` equal to it
+    Str(String, Pos),
     /// `lo..=hi` (inclusive ends already; either end may be open); the flag is set for Char bounds
     Range(Option<i64>, Option<i64>, bool, Pos),
     /// `Variant`, `Variant(p, ..)`, `Enum.Variant(p, ..)`
@@ -1652,6 +1654,7 @@ pub fn pat_pos(p: &Pat) -> Pos {
         | Pat::Int(_, p)
         | Pat::Char(_, p)
         | Pat::Bool(_, p)
+        | Pat::Str(_, p)
         | Pat::Range(_, _, _, p)
         | Pat::Variant(_, _, p)
         | Pat::Tuple(_, p)
@@ -4291,10 +4294,11 @@ impl Parser {
                 }
                 Ok(Pat::Bind(name, None, np))
             }
-            Tok::Str(_) => Err(diag("a string cannot be a pattern", pos)
-                .note("patterns match enum variants, tuples, Int, Char and Bool")
-                .note("help: compare strings with `if s.eq(\"a\") { .. } else if s.eq(\"b\") { .. }`")),
-            _ => Err(diag("expected a pattern", pos).note("patterns: `Variant(x)`, `_`, a name, `1`, `1..=9`, `'a'`, `true`, `(a, b)`, `A | B`, `n @ 1..=9`")),
+            Tok::Str(text) => {
+                self.i += 1;
+                Ok(Pat::Str(text, pos))
+            }
+            _ => Err(diag("expected a pattern", pos).note("patterns: `Variant(x)`, `_`, a name, `1`, `1..=9`, `'a'`, `true`, `(a, b)`, `A | B`, `n @ 1..=9`, `\"text\"`")),
         }
     }
 

@@ -555,6 +555,7 @@ fn source_pat(pat: &Pat) -> String {
         Pat::Int(n, _) => node("Int", [n.to_string()]),
         Pat::Char(n, _) => node("Char", [n.to_string()]),
         Pat::Bool(b, _) => node("Bool", [b.to_string()]),
+        Pat::Str(t, _) => node("Text", [name(t)]),
         Pat::Range(lo, hi, ch, _) => node(
             "PatRange",
             [

@@ -975,6 +975,7 @@ fn pattern_primary(p: mut Parser) -> String {
   if eat_kw(p, "true") { return String.from("Bool(true)") }
   if eat_kw(p, "false") { return String.from("Bool(false)") }
   if eat_kw(p, "_") { return String.from("Wild()") }
+  if kind(p, "Str") { return node1("Text", bump(p)) }
   if !is_name(p, 0) { no_pattern(p); return String.new() }
   let upper = uppercase(p.tokens.at(p.i).text)
   var name = ident(p)
@@ -1002,13 +1003,8 @@ fn pattern_primary(p: mut Parser) -> String {
 }
 
 fn no_pattern(p: mut Parser) {
-  if kind(p, "Str") {
-    if fail(p, "a string cannot be a pattern") {
-      note(p, "patterns match enum variants, tuples, Int, Char and Bool")
-      note(p, "help: compare strings with `if s.eq(\"a\") {{ .. }} else if s.eq(\"b\") {{ .. }}`")
-    }
-  } else if fail(p, "expected a pattern") {
-    note(p, "patterns: `Variant(x)`, `_`, a name, `1`, `1..=9`, `'a'`, `true`, `(a, b)`, `A | B`, `n @ 1..=9`")
+  if fail(p, "expected a pattern") {
+    note(p, "patterns: `Variant(x)`, `_`, a name, `1`, `1..=9`, `'a'`, `true`, `(a, b)`, `A | B`, `n @ 1..=9`, `\"text\"`")
   }
 }
 

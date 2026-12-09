@@ -1,0 +1,23 @@
+// mode: run
+// A string literal is a pattern: it matches a String or a Text equal to it.
+fn kind(s: view String) -> Int {
+  match s {
+    "add" | "new" => { return 1 }
+    "list" => { return 2 }
+    _ => { return 0 }
+  }
+}
+fn word(t: Text) -> Text {
+  match t {
+    "a" => { return "first" }
+    other => { return other }
+  }
+}
+fn main() {
+  print("{kind(String.from("add"))} {kind(String.from("new"))} {kind(String.from("list"))} {kind(String.from("zz"))}")
+  print(word("a"))
+  print(word("b"))
+  let n = String.from("list")
+  let r = match n { "list" => 10, _ => 20 }
+  print("{r} {n}")
+}

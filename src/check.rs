@@ -426,6 +426,8 @@ enum RP {
     /// inclusive bounds, either end open; true for Char bounds (a single literal has lo == hi)
     Range(Option<i64>, Option<i64>, bool),
     Bool(bool),
+    /// a string literal (never exhaustive on its own)
+    Str(String),
     Variant(usize, Vec<RP>),
     Tuple(Vec<RP>),
     Or(Vec<RP>),
@@ -5045,14 +5047,16 @@ impl<'a> Checker<'a> {
                     }
                 } else if self.isp(scrut) {
                     if let Some(t) = self.peek_ty(scrut) {
-                        if matches!(t, Ty::Enum(_)) && self.types.owned(t) {
+                        if (matches!(t, Ty::Enum(_)) && self.types.owned(t)) || t == Ty::String {
                             kind = MK::Borrow(Mode::View);
                         }
                     }
                 } else {
                     let t = self.expr(scrut);
                     checked = Some(t);
-                    if matches!(t, Ty::Enum(_)) && self.types.owned(t) {
+                    if t == Ty::String {
+                        kind = MK::Move;
+                    } else if matches!(t, Ty::Enum(_)) && self.types.owned(t) {
                         // a temporary: its payloads are moved out, unless an arm takes a payload apart with a
                         // nested pattern (`Some((a, b))`): then the hidden variable is matched like any other place
                         kind = if arms.iter().any(|a| a.pat.as_ref().is_some_and(pat_nests)) {
@@ -5360,6 +5364,12 @@ impl<'a> Checker<'a> {
                 }
                 RP::Range(*lo, *hi, *ch)
             }
+            Pat::Str(t, pos) => {
+                if !matches!(ty, Ty::String | Ty::Text) {
+                    return mismatch(self, "a string", *pos);
+                }
+                RP::Str(t.clone())
+            }
             Pat::Bool(b, pos) => {
                 if ty != Ty::Bool {
                     return mismatch(self, "a Bool", *pos);
@@ -5469,6 +5479,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            RP::Str(t) => Some(s_bin("==", subj.clone(), sx(EK::Text(t.clone()), pos), pos)),
             RP::Bool(true) => Some(subj.clone()),
             RP::Bool(false) => Some(sx(EK::Un("!", Box::new(subj.clone())), pos)),
             RP::Variant(vi, subs) => {
@@ -5801,7 +5812,7 @@ impl<'a> Checker<'a> {
         }
         let ok = matches!(
             ty,
-            Ty::Int | Ty::Range(..) | Ty::Char | Ty::Bool | Ty::Enum(_)
+            Ty::Int | Ty::Range(..) | Ty::Char | Ty::Bool | Ty::Enum(_) | Ty::Text | Ty::String
         ) || self.tuple_elems(ty).is_some();
         let mut exits = false;
         if !ok {
@@ -5810,14 +5821,11 @@ impl<'a> Checker<'a> {
                 self.err(
                     diag(format!("cannot `match` on a value of type {}", n), sp)
                         .note(
-                            "`match` works on enums, tuples of copyable values, Int, Char and Bool",
-                        )
-                        .note(
-                            "help: for Text and String compare with `==` or `.eq(..)` in an `if`",
+                            "`match` works on enums, tuples of copyable values, Int, Char, Bool, Text and String",
                         ),
                 );
             }
-        } else if self.types.owned(ty) && !matches!(ty, Ty::Enum(_)) {
+        } else if self.types.owned(ty) && !matches!(ty, Ty::Enum(_) | Ty::String) {
             self.err(
                 diag("cannot `match` on a tuple that owns memory", sp)
                     .note("help: take it apart first: `let (a, b) = move pair`"),
