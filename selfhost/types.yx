@@ -4788,7 +4788,7 @@ fn bootstrap_call(types: mut Types, tree: view List<ast.AstNode>, name: view Str
   else if name == "std__process__run" { result = String.from("Result<std__process__Output, std__io__IoError>") }
   else if name == "std__process__run_inherited" { result = String.from("Result<std__process__ExitStatus, std__io__IoError>") }
   else if name == "std__fs__write" || name == "std__io__write_stdout" || name == "std__io__write_stderr" { result = String.from("Result<Int, std__io__IoError>") }
-  else if name == "std__fs__is_file" { result = String.from("Bool") }
+  else if name == "std__fs__is_file" || name == "std__fs__is_dir" { result = String.from("Bool") }
   else { return result }
   var i = args + 1
   while i < tree.at(args).end {

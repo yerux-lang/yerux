@@ -88,10 +88,11 @@ a module rejection. `tests/run_all.sh` runs the comparison.
 The stage programs (`lexer`, `parser`, `resolve`, `types`, `codegen`, `fmt`, `lower`, `yerux-self`, `package_tool`) and
 `ir.yx`, `x64.yx`, `a64.yx`, `native.yx` are in `selfhost/`. The modules they share are in folders by role:
 `selfhost/front/` (`ast`, `locals`), `selfhost/check/` (`type_terms`, `ownership`, `comptime`, generated `names`),
-`selfhost/backend/` (`x64alloc`) and `selfhost/pkg/` (`semver`, `package_manifest`, `package_git`, `package_resolve`).
+`selfhost/backend/` (`x64alloc`), `selfhost/pkg/` (`semver`, `package_manifest`, `package_git`, `package_resolve`),
+and `selfhost/tooling/` (`doc`).
 Imports are relative to the folder of the entry file (`import front.ast`), so a stage that is an entry point stays in
-`selfhost/`. `bootstrap.sh` lexes and parses `selfhost/*.yx` and `selfhost/*/*.yx`; the cache mirrors the path. See
-[selfhost/README.md](../selfhost/README.md) for the map and each folder's README for the import order.
+`selfhost/`. `bootstrap.sh` lexes and parses `selfhost/*.yx` and `selfhost/*/*.yx`. The cache mirrors the path.
+See [selfhost/README.md](../selfhost/README.md) for the map.
 
 ## Lexical resolution, type checking, and ownership
 
@@ -500,12 +501,21 @@ installation with no `cargo`, `rustc` or `cc` in PATH and
 | `check` | Passes for valid input and reports a type error for invalid input. Uses the Yerux `codegen` executable's checker without running its C emitter. |
 | `fmt` | Passes for files and directory trees, including `--check` and single-file `--stdout`. Uses the installed Yerux formatter and lexer. |
 | `new` and package commands | `new`, `add`, `remove`, `lock` and `update` pass through the installed Yerux `package_tool`. There is no `pkg` command in either CLI. Path dependencies pass in the smoke test. A separate local Git dependency smoke passed with Git available in PATH. |
-| `doc`, `lsp` | No standalone implementation. The driver interprets these bare words as project paths and fails with `yerux.toml not found` when the paths are absent. The 1.x commands still live in the Rust driver. |
+| `doc` | Generates Markdown or HTML API pages and an index from source comments, including for files that do not compile. Uses the Yerux implementation linked into the driver. |
+| `lsp` | The server still lives in the Rust driver. The standalone driver interprets the bare word as a project path. |
 | `c`, `--backend-c`, `--stage2` | `c` emits source with the legacy runtime headers and does not invoke a compiler. Explicit C builds fail at the `YERUX_CC` invocation when headers are available. `--stage2` is the legacy C bootstrap and also requires a C compiler. Use the binary-seed bootstrap for native installation. |
 
 Run executable documentation examples without either toolchain using
 `DOCTEST_BACKEND=selfhost-native YERUX=/path/to/yerux-self bash tests/doctests.sh`.
 The audit ran just the introduction and tools chapters.
+
+Run `yerux-self doc [--html|--markdown] [-o DIR] [FILE.yx|DIR ...]` to
+generate the API reference. With no paths it scans `src/` in a project, or
+the current directory outside one. By default it writes to `target/doc`.
+Set `YERUX=/path/to/yerux-self` to run `tests/tool_doc.sh` against the
+selfhost implementation. The fixture and 33 standard library modules
+produced identical Markdown and HTML pages and indexes to Rust in a
+byte-for-byte comparison (677 items across 34 modules).
 
 Remaining work, in order:
 
@@ -515,9 +525,7 @@ Remaining work, in order:
    Run the native ELF fixed-point check from the binary installation.
    Keep the C stage2 check in the legacy pipeline while it still serves as
    a parity oracle.
-2. Port `doc` to Yerux. Preserve public-item extraction, Markdown/HTML and
-   index generation, and compare against `tests/tool_doc.sh`.
-3. Port `lsp` in stages. Start with stdio framing, document sync and
+2. Port `lsp` in stages. Start with stdio framing, document sync and
    diagnostics, then add symbol-aware editor features backed by the selfhost
    frontend. See the [tooling plan](plan-2.0/tooling-docs-migracion.md).
 

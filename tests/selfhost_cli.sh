@@ -65,6 +65,28 @@ selfhost fmt "$work/fmt.yx"
 cmp "$work/fmt.yx" "$work/formatted"
 selfhost fmt --check "$work/fmt.yx"
 
+mkdir -p "$work/doc-input/sub"
+cat >"$work/doc-input/sub/helpers.yx" <<'YX'
+//! Math <examples> & more.
+/// Sum of both arguments.
+pub fn add(
+  a: Int,
+  b: Int,
+) -> Int { return unknown_symbol }
+fn hidden() {}
+YX
+printf '%s\n' 'pub type Count = Int' >"$work/doc-input/a:b.yx"
+selfhost doc "$work/doc-input" -o "$work/doc-md" >"$work/doc.out"
+grep -Fq 'documented 2 items in 2 modules' "$work/doc.out"
+grep -Fxq 'fn add( a: Int, b: Int, ) -> Int' "$work/doc-md/sub.helpers.md"
+if grep -Eq 'unknown_symbol|hidden' "$work/doc-md/sub.helpers.md"; then exit 1; fi
+selfhost doc --html "$work/doc-input" -o "$work/doc-html" >"$work/doc.out"
+grep -Fq 'Math &lt;examples&gt; &amp; more.' "$work/doc-html/sub.helpers.html"
+grep -Fq 'href="a%3Ab.html"' "$work/doc-html/index.html"
+status=0
+selfhost doc "$work/missing.yx" >"$work/doc.out" 2>"$work/doc.err" || status=$?
+[[ $status == 2 ]]
+
 mkdir -p "$work/tree/src/nested" "$work/tree/.git" "$work/tree/target" "$work/tree/node_modules"
 for file in src/nested/main.yx .git/ignored.yx target/ignored.yx node_modules/ignored.yx; do
   printf '%s\n' 'fn main(){print(42);}' >"$work/tree/$file"
@@ -122,4 +144,4 @@ selfhost new "$work/generated" >"$work/new.out"
   cmp "$work/empty.lock" yerux.lock
   [[ $(selfhost run) == 'Hello from Yerux!' ]]
 )
-printf 'selfhost CLI: build, run, test, check, fmt and project commands work without a C or Rust toolchain\n'
+printf 'selfhost CLI: build, run, test, check, fmt, doc and project commands work without a C or Rust toolchain\n'
