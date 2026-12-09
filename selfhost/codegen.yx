@@ -3431,9 +3431,15 @@ fn bind_pattern(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, val
     for i in 0..first_nodes.len() {
       let id = id_at(gen, first_nodes.at(i))
       let ty = String.from(first_values.at(i).ty)
-      if drop_fn(gen, tree, ty).len() != 0 || mode != "Own" && mode != "View" { unsupported("owned or borrowed bindings in alternative patterns") }
-      gen.references.set(id, false)
-      line(gen, "{c_type(gen, tree, ty)} v{id};")
+      let drop = drop_fn(gen, tree, ty)
+      let ref = mode == "Mut" || (mode == "View" && drop != "")
+      gen.references.set(id, ref)
+      if ref { line(gen, "{c_type(gen, tree, ty)} *v{id};") }
+      else if drop != "" {
+        if guarded { unsupported("guard on a consuming pattern binding") }
+        // empty until an alternative matches; the zero value is what the cleanup of a taken slot sees too
+        declare_local(gen, tree, ty, "v{id}", "{{0}}")
+      } else { line(gen, "{c_type(gen, tree, ty)} v{id};") }
     }
     var at = items + 1
     var keyword = String.from("if")
@@ -3448,7 +3454,9 @@ fn bind_pattern(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, val
         for j in 0..first_nodes.len() {
           let other = ast.name_at(tree, first_nodes.at(j), 0)
           if other == name {
-            line(gen, "v{id_at(gen, first_nodes.at(j))} = {values.at(i).code};")
+            let target = id_at(gen, first_nodes.at(j))
+            if gen.references.at(target) { line(gen, "v{target} = &({values.at(i).code});") }
+            else { line(gen, "v{target} = {transfer(gen, tree, values.at(i))};") }
           }
         }
       }

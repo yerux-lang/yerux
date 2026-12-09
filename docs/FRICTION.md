@@ -939,10 +939,11 @@ a file with no emitted positions against Rust IR, including the file indices in 
 reported: the failed rewrite left a literal behind and the checker went on into it. It stops there now
 (`tests/e2501_clonebig.yx`, `tests/e2502_clonenc.yx`).
 
-### 311. Open: the self-host cannot compile an or-pattern that moves owned payloads
+### 311. Fixed: the self-host could not compile an or-pattern that moves owned payloads
 
-`match move e { E.A(s) | E.B(s) => {} _ => {} }` with `String` payloads passes `yerux check`; `yerux-self` answers
-`codegen: owned or borrowed bindings in alternative patterns`.
+`match move e { E.A(s) | E.B(s) => {} _ => {} }` with `String` payloads passes `yerux check`; `yerux-self` answered
+`codegen: owned or borrowed bindings in alternative patterns`. The binding is now declared empty (with its cleanup) and
+filled by the alternative that matched (`tests/selfhost_or_owned.yx`).
 
 ### 312. Fixed: the self-host accepted copies of owned arrays and changes through immutable `match` bindings
 
