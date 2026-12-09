@@ -476,7 +476,7 @@ fn after_name(p: mut Parser, name: view String) -> String {
       return spanned(p, node3("Call", name, values, node1("ExplicitTypes", generic)), start - 1)
     }
     // a lower-case name is no type: `f<T>.x` reads as comparisons
-    if p.failed || !(sym(p, ".") || sym(p, "{{")) || (function && sym(p, ".")) {
+    if p.failed || !(sym(p, ".") || sym(p, "{{")) || ((function || (p.build && name == hex("Slice"))) && sym(p, ".")) {
       p.i = angle
       p.failed = false
       p.error_line = 0

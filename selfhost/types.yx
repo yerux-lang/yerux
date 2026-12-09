@@ -155,6 +155,14 @@ fn point(types: mut Types, tree: view List<ast.AstNode>, node: Int) {
   } else if tag == "Float" {
     types.site_name = ast.name_at(tree, node, 0)
     types.named_span = String.from(here)
+  } else if tag == "Bin" {
+    // an expression is named by the variable written where it starts: `i` in `i + 1.5`
+    var start = node
+    while tree.at(start).tag == "Bin" { start = ast.child(tree, start, 1) }
+    if tree.at(start).tag == "Var" {
+      types.site_name = place_name(tree, start)
+      types.named_span = String.from(here)
+    } else if types.named_span == here { types.named_span.clear() }
   } else if types.named_span == here {
     types.named_span.clear()
   }
@@ -3008,6 +3016,7 @@ fn static_owner(types: view Types, tree: view List<ast.AstNode>, index: Int) -> 
 
 // `nmae.len()`: a lower-case receiver that is neither a local nor a type is a misspelled variable
 fn unknown_variable(types: view Types, tree: view List<ast.AstNode>, name: view String) -> Bool {
+  if name == "Self" && !types.generics.contains("Self") && shape_index(types, name) < 0 { return true }
   if name == "" || name.byte(0) < 97 || name.byte(0) > 122 || name.contains("__") { return false }
   return shape_index(types, name) < 0 && !types.generics.contains(name) && ast.alias_target(tree, name) < 0 &&
     !declared_name(tree, name)
@@ -4919,6 +4928,7 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
     let args = ast.child(tree, index, 2)
     if owner != "?" {
       if unknown_variable(types, tree, owner) {
+        if owner == "Self" { point(types, tree, node) }
         issue(types, "variable '{owner}' does not exist")
         return unknown()
       }
@@ -5226,6 +5236,8 @@ fn check_assignment(types: mut Types, tree: view List<ast.AstNode>, index: Int) 
     }
     if types.verify_ownership && target == root { types.moved.set(id, false) }
   }
+  // a value of the wrong type is drawn where it is written
+  if left != right { point(types, tree, value) }
   expect_type(types, left, right)
 }
 
@@ -5970,7 +5982,7 @@ fn check_loop(types: mut Types, returns: mut Returns, tree: view List<ast.AstNod
             }
           }
         }
-        if element == "?" && !looped && (integer(numeric_type(iterable)) || iterable == "Bool" || iterable_base == "Map" ||
+        if element == "?" && !looped && (integer(numeric_type(iterable)) || iterable == "Bool" || iterable_base == "Map" || iterable_base == "Box" ||
             (shape_index(types, iterable) >= 0 && iterable_base != "Iter")) {
           point(types, tree, iter)
           issue(types, "cannot loop over a value of type {type_terms.pretty(iterable)}")

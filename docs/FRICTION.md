@@ -984,3 +984,9 @@ parameter, passed `yerux-self check`; `x.hash()` on a `Float` stopped in code ge
 `List` and `String` operations read `'at' expects 1 argument(s)`, and a generic enum names its arguments
 (`enum Option<Int> has no variant 'len'`). Seed 740000 (`tests/e2540_*` to `tests/e2544_*`).
 
+### 318. Fixed: four more crashes in code generation and the place of a mistyped assignment (H7)
+
+`Self.f()` outside an `impl` of a trait, `for x in box`, `Slice<T>.f()` and a call on a `Float` stopped in code generation
+with `codegen: ...`; now they report what `yerux check` does. A value of the wrong type in `i = i + 1.5` is drawn where it
+is written and named by its first variable. Seed 750000 (`tests/e2545_*` to `tests/e2548_*`).
+
