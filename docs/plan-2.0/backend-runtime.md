@@ -197,8 +197,10 @@ Estado:
   `x64.yx` no emite los bloques que solo saltan a otro (los saltos van directos al destino) y usa las formas cortas
   (`imm8`, `disp8`) de `add`, `sub`, `cmp` y de los accesos al marco. Con eso `fib` pasó de 1,26 a 1,0 veces el
   backend de Rust, y en los 18 programas medidos de `bench/src` la media geométrica es 1,04 y 14 cumplen 1,15
-  (tiempo de usuario, mejor de 3, solo CPU). Quedan por encima de 1,15 `sort` (1,33), `strbuild` (1,26),
-  `textops` (1,19) y `binary_trees` (1,3, 40 ms de ejecución). Sin `perf` en la máquina, el siguiente paso es un
+  (tiempo de usuario, mejor de 3, solo CPU). En esa medición previa quedaban por encima de 1,15 `sort` (1,33),
+  `strbuild` (1,26), `textops` (1,19) y `binary_trees` (1,3, 40 ms de ejecución). Los cambios medidos después
+  bajaron `sort` a 308,9 ms frente a 223,5 ms de C (1,38x) y `strbuild` a 216 ms frente a 197 ms de C (1,10x).
+  `textops` quedó en 57 ms frente a 42 ms de C (1,36x). Sin `perf` en la máquina, el siguiente paso es un
   muestreo con `gdb` de `sort` para ver si pesan más los registros derramados del bucle interior o el código del
   tiempo de ejecución.
 - **B6, inspección del código caliente:** `sort` calcula `x % 2147483648` en su generador de datos. `x64.yx`
@@ -214,7 +216,11 @@ Estado:
   `__str_push` causó un fallo en ejecución por la presión de registros, por eso queda como llamada. En `textops`,
   `split` crea/copía cada fragmento y `join` vuelve a copiarlos,
   mientras C recorre los separadores en una sola pasada; son trabajo/allocaciones de biblioteca, no spills del
-  emisor. Esas dos causas quedan pendientes para un cambio de inlining/biblioteca medido por separado.
+  emisor. El perfil de 82 muestras de `textops` registró 21 en `__str_push`, 15 en `String.split` y 7 en
+  `List<String>.join`; el resultado nativo más reciente fue 57 ms frente a 42 ms en C. No se retuvo ningún
+  cambio del asignador/codegen para `textops`; una medición anterior dio 79,5 -> 83,1 ms en 7 pares y también
+  señaló que la variación del host supera el efecto de la prueba. El benchmark C no asigna campos de `split`,
+  así que la comparación identifica trabajo pendiente, no cuantifica una aceleración alcanzable.
 - **B5, estado del lexer enlazado:** al emitir el AST enlazado con `yerux-self build selfhost/lexer.yx --emit-ast` y pasarlo
   a `lower`, se registran los `impl` de la biblioteca y se procesan sus constantes, firmas con slices o
   callbacks y primitivas de memoria. El preámbulo de concurrencia se carga por identificadores, de modo que la
@@ -307,17 +313,18 @@ Estado:
   el máximo de `UInt64` y el límite de `Int`. `array_len.yx` comprueba longitudes fijas y la evaluación
   del receptor temporal. `result_map_err_position.yx` y `result_map_err_try.yx` comprueban las posiciones,
   el orden de evaluación y la liberación de los argumentos prestados de `map_err`.
-- **B5, punto fijo ELF demostrado en Linux x86-64.** La reserva de 16 MiB de `0017b57` permite emitir
+- **B5, punto fijo ELF demostrado en Linux x86-64 (13/13).** La reserva de 16 MiB de `0017b57` permite emitir
   `lower` (2 614 751 bytes) y `codegen` (2 814 581 bytes). Desde una semilla preparada con Rust se
   encadenaron `yerux-self build FUENTE --emit-ast`, `lower AST FUENTE BIBLIOTECA.ast` y `x64 IR -o ELF`.
   Ambas generaciones usaron la misma biblioteca AST y un `PATH` limitado a utilidades del sistema.
-  La primera generación reconstruyó los 12 ejecutables byte a byte: `lexer`, `parser`, `resolve`,
-  `x64`, `lower`, `yerux-self`, `types`, `codegen`, `fmt`, `ir`, `package_tool` y `native`.
+  La primera generación reconstruyó los 13 ejecutables byte a byte: `lexer`, `parser`, `resolve`, `x64`,
+  `a64`, `lower`, `yerux-self`, `types`, `codegen`, `fmt`, `ir`, `package_tool` y `native`.
   La cadena de la segunda generación compiló y ejecutó la regresión `result_map_err_position.yx`.
   El controlador usa esta cadena en `build --native` y `test --native`.
   `selfhost/bootstrap-native.sh` instala las etapas a partir de Yerux 1.x.
   La CI programa `tests/selfhost_elf_fixedpoint.sh` para comparar ambas generaciones vía la CLI,
-  sin cabeceras C y con un `PATH` que solo contiene utilidades del sistema.
+  sin cabeceras C y con un `PATH` que solo contiene utilidades del sistema. El job instala QEMU y repite
+  `tests/a64_yx.sh` con la instalación de segunda generación.
 - **B5, concurrencia en `lower`.** Idénticos a Rust: `scope` y `spawn move` (`threads.yx`), `Shared`, `Locked`,
   `Mutex` y `Atomic` (`sync.yx`), canales con sus destructores genéricos (`channels.yx`), el grupo de hilos, y
   métodos sobre temporales (`temporary_receivers.yx`). De los 25 programas de `tests/` y `examples/` con `spawn`
@@ -337,7 +344,7 @@ Estado:
   goldens de stdlib y concurrencia.
 - **B4, paridad medida:** el emisor en Yerux pasa los 630 programas del corpus (stdout, código y primera línea de
   pánico). El lowering sigue siendo el de Rust. Falta comprobar fugas en todo el corpus con `--debug-alloc`.
-- **B7, primer ELF AArch64 en Yerux.** `selfhost/a64.yx` lee el IR común y genera un ELF estático
+- **B7, ELF AArch64 en QEMU (68/68).** `selfhost/a64.yx` lee el IR común y genera un ELF estático
   con registros virtuales en la pila, constantes de 64 bits, operaciones con desbordamiento
   modular, aritmética comprobada de enteros y comparaciones, saltos y llamadas directas
   con paso de argumentos en registros y pila.
@@ -366,7 +373,8 @@ Estado:
   Estos tres fixtures usan IR de Rust porque `lower` aún rechaza el nodo de tipo `Range`.
   En un host Linux x86-64, `yerux-self build --native --target aarch64` usa `lower`
   y el emisor `a64` instalado por `bootstrap-native.sh`. El smoke prueba la CLI y ejecuta
-  su ELF en QEMU con un `PATH` sin compiladores.
+  su ELF en QEMU con un `PATH` sin compiladores. También pasó el smoke del `yerux-self` compilado
+  para AArch64: ejecutado bajo QEMU, compiló un programa y el ELF resultante imprimió la salida esperada.
   Seis goldens con despacho dinámico y destrucción de `Box<dyn Trait>` coinciden en
   QEMU. Usan IR de Rust porque `lower` aún rechaza el nodo `DynType`.
   Los ELF estáticos usan `clone`, una página de guarda y `futex` para hilos, canales y
@@ -380,8 +388,11 @@ Estado:
   Los ELF con FFI y trabajadores usan `pthread_create` y `pthread_join` para obtener
   TLS de libc. En QEMU, `ffi_worker_tls` conserva el `errno` separado en tres hilos
   y recupera el pánico del trabajador anidado.
-  Medición parcial, con IR de Rust, QEMU 10.0.13 y los goldens del repositorio:
-  red 4/4, servicios de sistema 34/34, procesos 8/8, hilos 24/24 y FFI 6/6.
+  El corpus `tests/a64_yx.sh` pasó 68/68 en QEMU, incluidos los seis fixtures FFI con el sysroot glibc;
+  el fallo inicial al compilar `lower.yx` se debía a ramas condicionales de alcance corto. El backend Rust
+  ahora expande `b.cond`, `cbz` y `cbnz` a una condición inversa sobre un `b` de mayor alcance, con regresión
+  de una rama que cruza 1 MiB en `tests/a64_yx/large_conditional.rs`. La CI instala `qemu-user` y
+  `libc6-arm64-cross` tanto para `tests/a64_yx.sh` como para el smoke AArch64 del punto fijo.
   Para repetir los grupos con un `a64` ya instalado y QEMU en el `PATH`:
 
   ```sh
