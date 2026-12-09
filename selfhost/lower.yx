@@ -1666,7 +1666,7 @@ fn method_owner(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Strin
     var at = args + 1
     var concrete = List<String>.new()
     while at < tree.at(args).end {
-      concrete.push(type_terms.substitute(type_name(tree, at), l.current_sub))
+      concrete.push(type_terms.substitute(type_name(l, tree, at), l.current_sub))
       at = tree.at(at).end
     }
     return type_terms.apply(ast.name_at(tree, node, 0), concrete)
@@ -4662,10 +4662,25 @@ fn advance(l: mut Lower, counter: Int) {
 // ---------- functions ----------
 
 // a written type: `Int`, a struct or enum name, or an instance such as `Option<Int>`
-fn type_name(tree: view List<ast.AstNode>, node: Int) -> String {
+fn type_name(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
   if tree.at(node).tag == "BracketType" && tree.at(ast.child(tree, node, 1)).tag == "_" {
-    let item = type_name(tree, ast.child(tree, node, 0))
+    let item = type_name(l, tree, ast.child(tree, node, 0))
     return "Slice<{item}>"
+  }
+  if tree.at(node).tag == "BracketType" {
+    // `[T; n]` with a written length
+    let size = ast.child(tree, node, 1)
+    var length = String.new()
+    if tree.at(size).tag == "Int" { length = String.from(tree.at(ast.child(tree, size, 0)).tag) } else if tree.at(size).tag == "Var" {
+      // a constant
+      let name = ast.name_at(tree, size, 0)
+      for k in 0..l.checked.constant_names.len() {
+        if l.checked.constant_names.at(k) == name { length = "{l.checked.constant_values.at(k)}" }
+      }
+    }
+    if length == "" { unsupported("an array length that is not a number or a constant") }
+    let item = type_name(l, tree, ast.child(tree, node, 0))
+    return "Array<{item}, {length}>"
   }
   if tree.at(node).tag == "FnType" {
     let params = ast.child(tree, node, 0)
@@ -4673,21 +4688,21 @@ fn type_name(tree: view List<ast.AstNode>, node: Int) -> String {
     var at = params + 1
     while at < tree.at(params).end {
       let mode = tag(tree, ast.child(tree, at, 0))
-      let ty = type_name(tree, ast.child(tree, at, 1))
+      let ty = type_name(l, tree, ast.child(tree, at, 1))
       if mode == "View" { parts.push("view {ty}") } else if mode == "Mut" { parts.push("mut {ty}") } else { parts.push(move ty) }
       at = tree.at(at).end
     }
     let arguments = parts.join(", ")
     let result = ast.child(tree, node, 1)
     if tree.at(result).tag == "_" { return "fn({arguments})" }
-    return "fn({arguments}) -> {type_name(tree, result)}"
+    return "fn({arguments}) -> {type_name(l, tree, result)}"
   }
   if tree.at(node).tag != "Type" { unsupported("the type node {tree.at(node).tag}") }
   var given = List<String>.new()
   let list = ast.child(tree, node, 1)
   var at = list + 1
   while at < tree.at(list).end {
-    given.push(type_name(tree, at))
+    given.push(type_name(l, tree, at))
     at = tree.at(at).end
   }
   let name = type_terms.numeric_alias(ast.name_at(tree, node, 0))
@@ -4853,14 +4868,14 @@ fn mark_lent(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   }
 }
 
-fn shape_of(tree: view List<ast.AstNode>, node: Int) -> Shape {
+fn shape_of(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Shape {
   var fields = List<String>.new()
   var written = List<String>.new()
   let list = ast.child(tree, node, 2)
   var at = list + 1
   while at < tree.at(list).end {
     fields.push(ast.name_at(tree, at, 0))
-    written.push(type_name(tree, ast.child(tree, at, 1)))
+    written.push(type_name(l, tree, ast.child(tree, at, 1)))
     at = tree.at(at).end
   }
   return Shape { name: ast.name_at(tree, node, 0), generics: generic_names(tree, ast.child(tree, node, 1)), fields: move fields, types: move written }
@@ -4876,7 +4891,7 @@ fn generic_names(tree: view List<ast.AstNode>, names: Int) -> List<String> {
   return generics
 }
 
-fn sum_of(tree: view List<ast.AstNode>, node: Int) -> Sum {
+fn sum_of(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Sum {
   let generics = generic_names(tree, ast.child(tree, node, 1))
   var cases = List<Case>.new()
   let list = ast.child(tree, node, 2)
@@ -4886,7 +4901,7 @@ fn sum_of(tree: view List<ast.AstNode>, node: Int) -> Sum {
     let written = ast.child(tree, at, 1)
     var one = written + 1
     while one < tree.at(written).end {
-      carried.push(type_name(tree, one))
+      carried.push(type_name(l, tree, one))
       one = tree.at(one).end
     }
     cases.push(Case { name: ast.name_at(tree, at, 0), types: move carried })
@@ -4929,7 +4944,7 @@ fn signature_of(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: vi
     var mode = ast.child(tree, at, 0)
     var by_address = false
     if tree.at(at).tag == "Param" {
-      let ty = type_terms.substitute(type_name(tree, ast.child(tree, at, 2)), sub)
+      let ty = type_terms.substitute(type_name(l, tree, ast.child(tree, at, 2)), sub)
       mode = ast.child(tree, at, 1)
       let size = words(l, ty)
       by_address = tree.at(mode).tag == "View" && (owns(l, ty) || is_slice(ty))
@@ -4948,7 +4963,7 @@ fn signature_of(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: vi
   let declared = ast.child(tree, node, 3)
   var result = String.new()
   if tree.at(declared).tag != "_" {
-    result = type_terms.substitute(type_name(tree, declared), sub)
+    result = type_terms.substitute(type_name(l, tree, declared), sub)
     let size = words(l, result)
   }
   return Signature { name: String.from(name), result: move result, lent: move lent, receiver: receiver, consumes_receiver: consumes_receiver, lib: from_library(l, node), sub: move sub, takes: move takes }
@@ -5617,7 +5632,7 @@ fn record_heap_order(l: mut Lower, tree: view List<ast.AstNode>, node: Int, seen
     at = tree.at(at).end
   }
   if item.tag == "Type" && children(tree, ast.child(tree, node, 1)) > 0 && named_type_tree(tree, node) {
-    let ty = type_terms.substitute(type_name(tree, node), l.current_sub)
+    let ty = type_terms.substitute(type_name(l, tree, node), l.current_sub)
     record_heap_type(l, ty, seen, 0)
   }
 }
@@ -6305,7 +6320,7 @@ fn instance_of(l: view Lower, tree: view List<ast.AstNode>, call: Int, index: In
     let args = ast.child(tree, explicit, 0)
     var at = args + 1
     while at < tree.at(args).end {
-      sub.values.set(i, type_terms.substitute(type_name(tree, at), l.current_sub))
+      sub.values.set(i, type_terms.substitute(type_name(l, tree, at), l.current_sub))
       i = i + 1
       at = tree.at(at).end
     }
@@ -6321,7 +6336,7 @@ fn bind_call_types(l: view Lower, tree: view List<ast.AstNode>, arguments: Int, 
   var param = parameters + 1
   while arg < tree.at(arguments).end && param < tree.at(parameters).end {
     if tree.at(param).tag == "Param" {
-      let formal = type_name(tree, ast.child(tree, param, 2))
+      let formal = type_name(l, tree, ast.child(tree, param, 2))
       let actual = expression_type(l, arg)
       if is_slice(formal) && is_list(actual) {
         type_terms.bind(sub, element(formal), element(actual))
@@ -6334,7 +6349,7 @@ fn bind_call_types(l: view Lower, tree: view List<ast.AstNode>, arguments: Int, 
   }
   let result = ast.child(tree, declaration, 3)
   if tree.at(result).tag != "_" {
-    type_terms.bind(sub, type_name(tree, result), expression_type(l, call))
+    type_terms.bind(sub, type_name(l, tree, result), expression_type(l, call))
   }
 }
 
@@ -6470,11 +6485,11 @@ fn signature_destructors(l: view Lower, tree: view List<ast.AstNode>, node: Int,
   let parameters = ast.child(tree, node, 2)
   var at = parameters + 1
   while at < tree.at(parameters).end {
-    if tree.at(at).tag == "Param" { destructors_in(l, type_name(tree, ast.child(tree, at, 2)), pending, seen) }
+    if tree.at(at).tag == "Param" { destructors_in(l, type_name(l, tree, ast.child(tree, at, 2)), pending, seen) }
     at = tree.at(at).end
   }
   let result = ast.child(tree, node, 3)
-  if tree.at(result).tag != "_" { destructors_in(l, type_name(tree, result), pending, seen) }
+  if tree.at(result).tag != "_" { destructors_in(l, type_name(l, tree, result), pending, seen) }
 }
 
 fn destructors_in(l: view Lower, ty: view String, pending: mut List<Instance>, seen: mut List<String>) {
@@ -6596,9 +6611,9 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
     if tree.at(declaration).tag == "Struct" || tree.at(declaration).tag == "Enum" {
       if appended(l, tree, declaration) { prelude_owners.push(ast.name_at(tree, declaration, 0)) }
     }
-    if tree.at(declaration).tag == "Struct" { l.shapes.push(shape_of(tree, declaration)) } else if
+    if tree.at(declaration).tag == "Struct" { l.shapes.push(shape_of(l, tree, declaration)) } else if
     tree.at(declaration).tag == "Enum" {
-      l.sums.push(sum_of(tree, declaration))
+      l.sums.push(sum_of(l, tree, declaration))
     } else if tree.at(declaration).tag == "Fn" {
       let name = ast.name_at(tree, declaration, 0)
       let generics = generic_names(tree, ast.child(tree, declaration, 1))
@@ -6613,7 +6628,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
       }
     } else if tree.at(declaration).tag == "Impl" {
       let target = ast.child(tree, declaration, 2)
-      let owner = type_name(tree, target)
+      let owner = type_name(l, tree, target)
       let base = type_terms.base(owner)
       // Option and Result are prelude types even though the lowerer already knows their layouts.
       let library_owner = base == "Option" || base == "Result" || prelude_owners.contains(base) ||
