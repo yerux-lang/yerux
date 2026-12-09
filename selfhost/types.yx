@@ -648,7 +648,7 @@ fn read_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> Stri
     }
     if !types.trusted && name != "Self" && name != "nothing" && !declared_name(tree, name) {
       if issue_once(types, "unknown type '{name}'") {
-        note(types, "built-in types: Int, Char, Bool, Text, String, List<T>, Map<K, V>, Set<T>, Float, Float32, Int8, Int16, Int32, UInt8, UInt16, UInt32, UInt64")
+        note(types, "built-in types: Int, Char, Bool, Text, String, List<T>, Float, Float32, Int8, Int16, Int32, UInt8, UInt16, UInt32, UInt64")
       }
     }
   }
@@ -1378,7 +1378,16 @@ fn record_loan(types: mut Types, tree: view List<ast.AstNode>, loans: mut List<o
   }
   let explicit = tree.at(node).tag == "Move"
   if explicit && mode != "Own" {
+    // in a generic body the Rust compiler also reports that what is borrowed cannot be moved, and first
+    let borrowed = types.identities.at(node)
+    if borrowed >= 0 && types.modes.at(borrowed) != "Own" && types.modes.at(borrowed) != "Capture" &&
+        type_terms.mentions(ty, types.generics) {
+      let name = place_name(tree, node)
+      move_binding(types, tree, borrowed, name, node)
+    }
+    point(types, tree, node)
     issue(types, String.from("this function only borrows: remove `move`"))
+    note(types, "the parameter is declared `view` or `mut`, so you remain the owner")
     return
   }
   let held = types.identities.at(node)
@@ -1971,6 +1980,19 @@ fn nominal_constructor(types: mut Types, tree: view List<ast.AstNode>, owner: vi
     let kind = type_terms.base(owner)
     if given.len() == 0 && kind == type_terms.base(hint) { given = type_terms.arguments(hint) }
     if generics.len() > 0 && given.len() == 0 {
+      // the values are looked at first, and an owned variable among them is not copied
+      let site = String.from(types.site_span)
+      if args >= 0 {
+        let before = types.errors
+        var node = args + 1
+        while node < tree.at(args).end {
+          let actual = infer(types, tree, node, unknown())
+          require_value(types, tree, node, actual)
+          node = tree.at(node).end
+        }
+        if types.errors > before { return unknown() }
+      }
+      types.site_span = move site
       let names = generics.join(", ")
       issue(types, "cannot infer the type argument(s) {names} of {kind}.{name}")
       note(types, "nothing here says what type it should hold")
@@ -2187,7 +2209,7 @@ fn check_derived_clones(types: mut Types, tree: view List<ast.AstNode>, items: I
     types.site_span = String.new()
     point(types, tree, decl)
     issue(types, "unknown type '{name}'")
-    note(types, "built-in types: Int, Char, Bool, Text, String, List<T>, Map<K, V>, Set<T>, Float, Float32, Int8, Int16, Int32, UInt8, UInt16, UInt32, UInt64")
+    note(types, "built-in types: Int, Char, Bool, Text, String, List<T>, Float, Float32, Int8, Int16, Int32, UInt8, UInt16, UInt32, UInt64")
   }
   // like the Rust compiler, a `derive` for a type that does not exist hides what its siblings would report
   if types.errors > errors_before { return }

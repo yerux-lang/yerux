@@ -1,0 +1,15 @@
+error: cannot move 'l': it is only borrowed
+ --> tests/e2619_generic_body_moves_a_borrow.yx:2:37
+  |
+2 | fn g<T>(l: mut List<T>, n: Int) { g(move l, n) }
+  |                                     ^^^^^^
+  = help: whoever lent it is still the owner; only move what you own
+
+error: this function only borrows: remove `move`
+ --> tests/e2619_generic_body_moves_a_borrow.yx:2:37
+  |
+2 | fn g<T>(l: mut List<T>, n: Int) { g(move l, n) }
+  |                                     ^^^^^^
+  = the parameter is declared `view` or `mut`, so you remain the owner
+
+2 error(s). Nothing was generated.
