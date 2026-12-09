@@ -2531,7 +2531,7 @@ fn string_method(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, ty
     if is_static { actual_receiver = -1 }
     return emit_call(gen, tree, method, receiver_type, args, actual_receiver, ty)
   }
-  if !is_static && name == "show" && tree.at(args).end == args + 1 {
+  if !is_static && (name == "show" || name == "to_string") && tree.at(args).end == args + 1 {
     let value = expression(gen, tree, recv)
     let shown = temp(gen, tree, ty, String.from("nx_str_new()"))
     append_show(gen, tree, shown, value)

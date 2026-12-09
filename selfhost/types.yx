@@ -1579,6 +1579,11 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
     else if !rejected_move { actual = infer(types, tree, i, hint) }
     // an owned value for a `Copy` parameter is reported by the bound, not as a copy of the variable
     let copy_bound = sig >= 0 && owner == "?" && types.signatures.at(sig).copy_params.contains(formal)
+    if copy_bound && mode == "Mut" && i != lead && !types.trusted && tree.at(i).tag != "Closure" &&
+        root_place(types, tree, i) < 0 {
+      point(types, tree, i)
+      issue(types, String.from("pass a variable here (the function borrows it)"))
+    }
     if sig >= 0 && i != lead && !copy_bound {
       if builtin_string {
         var alone = List<ownership.Loan>.new()
@@ -2591,6 +2596,18 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
   if receiver >= 0 && (owner.starts_with("Array<") || owner.starts_with("Slice<")) {
     return sequence_member(types, tree, owner, name, args, receiver)
   }
+  // `x.to_string()` is `x.show()` for anything that implements Show
+  if receiver >= 0 && name == "to_string" && child_count(tree, args) == 0 &&
+      (listed("Bool Char Text String", owner) || integer(numeric_type(owner)) || floating(numeric_type(owner)) ||
+       type_terms.base(owner) == "List") {
+    return String.from("String")
+  }
+  if receiver >= 0 && name == "to_string" && child_count(tree, args) == 0 && !owner.starts_with("$") &&
+      shape_index(types, owner) >= 0 &&
+      (!written_struct(tree, type_terms.base(owner), types.user_lines) || implements(types, tree, owner, "Show") ||
+       impl_written(tree, "Show", type_terms.base(owner))) {
+    return String.from("String")
+  }
   if receiver >= 0 {
     let number = numeric_type(owner)
     if integer(number) || floating(number) {
@@ -2904,6 +2921,10 @@ fn sequence_member(types: mut Types, tree: view List<ast.AstNode>, owner: view S
       issue(types, "{type_terms.pretty(owner)} has no method '{name}'")
       note(types, "a slice borrows elements of an array or a List: it can read and replace them, but never add, remove or reorder through library methods")
       note(types, "methods: len(), get(i), set(i, x), swap(i, j), `s[i]`, `s[i] = x`, `s[from..to]`, `for x in s`")
+    } else if owner.starts_with("Array<") && !types.trusted {
+      issue(types, "{type_terms.pretty(owner)} has no method '{name}'")
+      note(types, "methods: len(), get(i), set(i, x), swap(i, j); `a[i]`, `a[i] = x`, `a[from..to]` (for a `view [T]`/`mut [T]` parameter), `for x in a`")
+      note(types, "help: check the receiver type and method name, or define the method in an `impl` block")
     }
     return unknown()
   }
@@ -4078,6 +4099,11 @@ fn scaled_interval(lo: Int, hi: Int, factor: Int) -> List<Int> {
   return out
 }
 
+fn magnitude(n: Int) -> Int {
+  if n < 0 { return 0 - n }
+  return n
+}
+
 fn interval(types: view Types, tree: view List<ast.AstNode>, node: Int, depth: Int) -> List<Int> {
   var none = List<Int>.new()
   if depth > 8 { return none }
@@ -4143,7 +4169,7 @@ fn interval(types: view Types, tree: view List<ast.AstNode>, node: Int, depth: I
   }
   if tag == "Bin" {
     let op = ast.name_at(tree, node, 0)
-    if op != "+" && op != "-" && op != "*" { return none }
+    if op != "+" && op != "-" && op != "*" && op != "/" && op != "%" { return none }
     let a = interval(types, tree, ast.child(tree, node, 1), depth + 1)
     let b = interval(types, tree, ast.child(tree, node, 2), depth + 1)
     if a.len() != 2 || b.len() != 2 { return none }
@@ -4157,6 +4183,45 @@ fn interval(types: view Types, tree: view List<ast.AstNode>, node: Int, depth: I
     if op == "-" { return sum_interval(a.at(0), a.at(1), negated_end(b.at(1)), negated_end(b.at(0))) }
     let a_open = a.at(0) <= 0 - FAR_END || a.at(1) >= FAR_END
     let b_open = b.at(0) <= 0 - FAR_END || b.at(1) >= FAR_END
+    if op == "/" || op == "%" {
+      // both sides bounded; the quotient is monotone on each sign part of the divisor, the remainder stays below it
+      if a_open || b_open { return none }
+      var lo = 0
+      var hi = 0
+      if op == "/" {
+        var quotients = List<Int>.new()
+        if b.at(0) <= 0 - 1 {
+          let high = min(b.at(1), 0 - 1)
+          quotients.push(a.at(0) / b.at(0))
+          quotients.push(a.at(1) / b.at(0))
+          quotients.push(a.at(0) / high)
+          quotients.push(a.at(1) / high)
+        }
+        if b.at(1) >= 1 {
+          let low = max(b.at(0), 1)
+          quotients.push(a.at(0) / low)
+          quotients.push(a.at(1) / low)
+          quotients.push(a.at(0) / b.at(1))
+          quotients.push(a.at(1) / b.at(1))
+        }
+        if quotients.len() == 0 { return none }
+        lo = quotients.at(0)
+        hi = quotients.at(0)
+        for q in quotients {
+          if q < lo { lo = q }
+          if q > hi { hi = q }
+        }
+      } else {
+        var m = max(magnitude(b.at(0)), magnitude(b.at(1))) - 1
+        if m < 0 { m = 0 }
+        if a.at(0) >= 0 { lo = 0; hi = min(a.at(1), m) }
+        else if a.at(1) <= 0 { lo = max(a.at(0), 0 - m); hi = 0 }
+        else { lo = max(a.at(0), 0 - m); hi = min(a.at(1), m) }
+      }
+      none.push(lo)
+      none.push(hi)
+      return none
+    }
     if a_open && b.at(0) == b.at(1) { return scaled_interval(a.at(0), a.at(1), b.at(0)) }
     if b_open && a.at(0) == a.at(1) { return scaled_interval(b.at(0), b.at(1), a.at(0)) }
     // bounds this large are left unknown, so the arithmetic below cannot overflow

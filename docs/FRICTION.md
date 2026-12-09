@@ -969,3 +969,11 @@ was accepted; `f<T>.x`, `String.name` and a temporary given to a `mut` parameter
 list said `cannot modify` instead of `cannot lend .. as mut`. Found with the new semantic mutators of
 `tools/fuzz/mutators_semantic.py` (seed 720000); `tests/e2531_*` to `e2536_*`, `tests/number_eq_method.yx`.
 
+### 316. Fixed: valid programs the self-host rejected or could not generate, and four more accepted errors (H7)
+
+`x.to_string()` on numbers, `Bool`, `Char`, `Text`, `String`, `List`, `Option`, `Result` and user types with `Show` was
+rejected or stopped in code generation; `a.eq(b)` on `Char` and `Bool` too. Accepted without error: an unknown method of
+an array, a literal given to a generic `mut` parameter, and a value that the range analysis could not follow through `/`
+and `%` (`x = x / 10` under `match x { 1 => .. }`). Seed 730000 (`tests/e2537_*` to `tests/e2539_*`,
+`tests/to_string_show.yx`).
+
