@@ -143,6 +143,12 @@ answered, requests in progress finish with `Connection: close`, idle keep-alive 
 joined and `serve` returns. A handler must not panic: a panic ends its worker thread (the answer is lost and the pool
 shrinks).
 
+**Framework example.** [`examples/33_web_middleware.yx`](../examples/33_web_middleware.yx) loads defaults from TOML,
+lets `YERUX_WEB_PORT` and `YERUX_WEB_LOG` override them, validates the resolved configuration, and wraps a `Handler`
+with access logging. Log levels filter events; 4xx responses are warnings and 5xx responses are errors. Its fixture is
+[`examples/33_web_middleware.toml`](../examples/33_web_middleware.toml), and `tests/run_all.sh '^33_web_middleware$'`
+checks the example on C, native, and ASan.
+
 **Tests.** `tests/http_server/parse.yx` (13 `yerux test` cases: acceptance, every refusal with its status, limits,
 smuggling shapes, prefixes of requests, routing, responses; C and native), `tests/http_server_loopback.yx` (the
 `std.http` client and raw sockets against a live server: keep-alive, pipelining, chunked bodies, 100-continue, hostile
