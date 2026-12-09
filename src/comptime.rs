@@ -607,7 +607,7 @@ pub fn run(prog: &mut Program) -> Result<(), Vec<Diag>> {
 }
 
 fn remove_asserts(
-    b: &mut Vec<Stmt>,
+    b: &mut [Stmt],
     table: &HashMap<String, &Func>,
     types: &Types,
     errs: &mut Vec<Diag>,

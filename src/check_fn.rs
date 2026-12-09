@@ -508,7 +508,7 @@ impl<'a> Checker<'a> {
     }
 
     /// `f(args)` where `f` is a place of function type.
-    pub(super) fn call_value(&mut self, callee: &mut Expr, args: &mut Vec<Expr>, pos: Pos) -> Ty {
+    pub(super) fn call_value(&mut self, callee: &mut Expr, args: &mut [Expr], pos: Pos) -> Ty {
         if !is_place(callee) {
             // the function value is a temporary (`make_adder(1)(2)`): keep it in a hidden variable for the call
             let t = self.expr(callee);

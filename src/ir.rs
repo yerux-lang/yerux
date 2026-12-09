@@ -4255,7 +4255,7 @@ fn fmt_inst(i: &Inst) -> String {
         Inst::Free(p) => format!("free v{}", p),
         Inst::Realloc(d, o, n, u) => format!("v{} = realloc v{}, v{} bytes, keep v{}", d, o, n, u),
         Inst::MemCpy(d, s, n) => {
-            format!("memcpy [v{}] <- [v{}], {} bytes", d, s, format!("v{}", n))
+            format!("memcpy [v{}] <- [v{}], v{} bytes", d, s, n)
         }
         Inst::Load8(d, a, o) => format!("v{} = load8 [v{}{:+}]", d, a, o),
         Inst::Store8(a, o, v) => format!("store8 [v{}{:+}] = v{}", a, o, v),

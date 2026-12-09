@@ -11,6 +11,8 @@ use std::collections::{HashMap, HashSet};
 
 const C_HEADER: &str = concat!(include_str!("c_runtime.h"), "\n\n");
 
+type SourceLocIndex = HashMap<(u32, u32, u32), u32>;
+
 struct Gen<'a> {
     out: String,
     ind: usize,
@@ -25,7 +27,7 @@ struct Gen<'a> {
     loops: Vec<std::rc::Rc<CLoop>>,
     /// Source locations of the checked operations (index 0 = unknown), interned while the bodies are written.
     locs: std::rc::Rc<std::cell::RefCell<Vec<(u32, u32, u32)>>>,
-    loc_ix: std::rc::Rc<std::cell::RefCell<HashMap<(u32, u32, u32), u32>>>,
+    loc_ix: std::rc::Rc<std::cell::RefCell<SourceLocIndex>>,
     files: std::rc::Rc<Vec<String>>,
     track: bool,
     /// Library functions that report a failure at their caller's position: the caller stores it in `nx_cur_loc` just

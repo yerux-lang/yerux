@@ -441,7 +441,7 @@ impl<'a> Checker<'a> {
                     unreachable!()
                 };
                 if name == "float_from_bits" || name == "float32_from_bits" {
-                    return Some(self.from_bits(e, &name, args, pos));
+                    return Some(self.check_from_bits(e, &name, args, pos));
                 }
                 Some(self.math(e, &name, args, pos, hint, false))
             }
@@ -576,7 +576,7 @@ impl<'a> Checker<'a> {
         self.math(e, m, all, pos, hint, true)
     }
 
-    fn from_bits(&mut self, e: &mut Expr, name: &str, mut args: Vec<Expr>, pos: Pos) -> Ty {
+    fn check_from_bits(&mut self, e: &mut Expr, name: &str, mut args: Vec<Expr>, pos: Pos) -> Ty {
         let (want, ret) = if name == "float_from_bits" {
             (Ty::Num(Nk::U64), Ty::Num(Nk::F64))
         } else {

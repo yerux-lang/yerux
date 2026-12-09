@@ -1415,7 +1415,7 @@ fn main() {
   if mode == "native" {
     let status = check_native(stages, runtime, emitter)
     if status != 0 { env.exit(status); return }
-  } else if !fs.is_file(path.join(runtime, "c_runtime.h")) {
+  } else if mode != "ast" && !fs.is_file(path.join(runtime, "c_runtime.h")) {
     report(runtime, "runtime headers not found")
     env.exit(1)
     return

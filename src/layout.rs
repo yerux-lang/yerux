@@ -15,8 +15,8 @@ pub fn rotate_loops(f: &IrFunc) -> IrFunc {
             term: b.term.clone(),
         })
         .collect();
-    for p in 0..blocks.len() {
-        let h = match blocks[p].term {
+    for (p, block) in blocks.iter_mut().enumerate() {
+        let h = match block.term {
             Term::Jmp(h) if h < p => h,
             _ => continue,
         };
@@ -33,8 +33,8 @@ pub fn rotate_loops(f: &IrFunc) -> IrFunc {
             continue;
         }
         let copy = f.blocks[h].insts.clone();
-        blocks[p].insts.extend(copy);
-        blocks[p].term = f.blocks[h].term.clone();
+        block.insts.extend(copy);
+        block.term = f.blocks[h].term.clone();
     }
     IrFunc {
         name: f.name.clone(),
@@ -148,8 +148,8 @@ pub fn chain_layout(f: &IrFunc, cold: &[bool]) -> (IrFunc, Vec<bool>) {
     }
     // loop depth: a back edge p -> h (h <= p) makes everything that reaches p without crossing h part of the loop
     let mut depth = vec![0u32; n];
-    for p in 0..n {
-        if cold[p] {
+    for (p, &is_cold) in cold[..n].iter().enumerate() {
+        if is_cold {
             continue;
         }
         for h in succs(p) {

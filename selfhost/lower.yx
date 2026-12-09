@@ -62,6 +62,9 @@ struct Signature {
   takes: List<String>,
 }
 
+// A C symbol has no body and has its own numbering in the IR.
+struct Foreign { name: String, result: String, fixed: Int }
+
 // A declaration has either one body in the IR or one body per concrete call specialization.
 struct Template {
   node: Int,
@@ -89,6 +92,7 @@ struct Lower {
   sums: List<Sum>,
   heap_order: List<String>,
   signatures: List<Signature>,
+  foreign: List<Foreign>,
   templates: List<Template>,
   // the first node of the library's declarations, and whether the function being lowered is one of them
   library: Int,
@@ -266,7 +270,7 @@ fn numeric(l: mut Lower, name: view String, a: Int, b: Int) -> Int {
 
 // the types whose values are one word
 fn is_scalar(ty: view String) -> Bool {
-  return ty == "Bool" || ty == "Char" || ty == "Text" || is_float(ty) || is_integer(ty)
+  return ty == "Bool" || ty == "Char" || ty == "Text" || is_float(ty) || is_integer(ty) || ty.starts_with("Ptr<")
 }
 
 fn is_float(ty: view String) -> Bool { return ty == "Float" || ty == "Float32" }
@@ -1180,13 +1184,17 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   if kind == "Method" { return method(l, tree, node) }
   if kind == "GenericMember" {
-    let target = method_target(l, tree, node)
-    if target >= 0 { return direct_call(l, tree, method_nodes(l, tree, node, target), target) }
     let name = ast.name_at(tree, node, 0)
     let member_name = ast.name_at(tree, node, 2)
+    if name == "Int" && member_name == "from" {
+      return range_from(l, tree, node)
+    }
+    let target = method_target(l, tree, node)
+    if target >= 0 { return direct_call(l, tree, method_nodes(l, tree, node, target), target) }
     if name == "Box" && is_box(l, expression_type(l, node)) {
       return box_static(l, tree, node, member_name)
     }
+    if name == "Ptr" { return pointer_static(l, tree, node, member_name) }
     if name != "List" || member_name != "new" { unsupported("{name}.{member_name}") }
     return zero_slot(l, 3)
   }
@@ -1621,6 +1629,39 @@ fn always_fits(from: view String, to: view String) -> Bool {
   return false
 }
 
+struct Interval { low: Int, high: Int }
+
+fn integer_interval(ty: view String) -> Interval {
+  if ty == "Int8" { return Interval { low: -128, high: 127 } }
+  if ty == "Int16" { return Interval { low: -32768, high: 32767 } }
+  if ty == "Int32" { return Interval { low: -2147483648, high: 2147483647 } }
+  if ty == "UInt8" { return Interval { low: 0, high: 255 } }
+  if ty == "UInt16" { return Interval { low: 0, high: 65535 } }
+  if ty == "UInt32" { return Interval { low: 0, high: 4294967295 } }
+  var low = -9223372036854775807 - 1
+  var high = 9223372036854775807
+  if ty.starts_with("Int<") {
+    let bounds = ty.slice(4, ty.len() - 1).split("..")
+    if bounds.at(0) != "" && !bounds.at(0).parse_int(low) { unsupported("the range {ty}") }
+    if bounds.at(1) != "" && !bounds.at(1).parse_int(high) { unsupported("the range {ty}") }
+  }
+  return Interval { low: low, high: high }
+}
+
+fn range_from(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  let argument = ast.child(tree, method_arguments(tree, node), 0)
+  let from = expression_type(l, argument)
+  let to = integer_interval(expression_type(l, node))
+  var value = expression(l, tree, argument)
+  if from == "UInt64" {
+    value = numeric(l, "Chk(NonNeg, 5)", value, -1)
+  } else {
+    let fit = integer_interval(from)
+    if fit.low >= to.low && fit.high <= to.high { return value }
+  }
+  return numeric(l, "Chk(Iv({to.low}, {to.high}), 5)", value, -1)
+}
+
 // `x.to_int8()`, `x.truncate_uint32()`, `x.to_float()`...
 fn convert(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int, from: view String, to: view String, truncate: Bool) -> Int {
   let v = expression(l, tree, receiver)
@@ -1688,13 +1729,15 @@ fn named_target(l: view Lower, name: view String) -> Int {
 fn method_owner(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
   if tree.at(node).tag == "GenericMember" {
     let args = ast.child(tree, node, 1)
+    let name = ast.name_at(tree, node, 0)
+    if name == "Int" { return ast.range_type(tree, args) }
     var at = args + 1
     var concrete = List<String>.new()
     while at < tree.at(args).end {
       concrete.push(type_terms.substitute(type_name(l, tree, at), l.current_sub))
       at = tree.at(at).end
     }
-    return type_terms.apply(ast.name_at(tree, node, 0), concrete)
+    return type_terms.apply(name, concrete)
   }
   let receiver = ast.child(tree, node, 0)
   if tree.at(receiver).tag == "Var" && l.bound.identities.at(receiver) < 0 {
@@ -1931,11 +1974,17 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   let target = function_target(l, tree, node, name)
   if target < 0 {
+    for id in 0..l.foreign.len() {
+      if l.foreign.at(id).name == name { return foreign_call(l, tree, arguments, id) }
+    }
     let raw = raw_call(l, tree, name, arguments)
     if raw >= 0 { return raw }
     // the bits are the value: nothing to do
     if (name == "float_from_bits" || name == "float32_from_bits") && children(tree, arguments) == 1 {
       return expression(l, tree, ast.child(tree, arguments, 0))
+    }
+    if name == "sqrt" && children(tree, arguments) == 1 {
+      return square_root(l, tree, ast.child(tree, arguments, 0))
     }
     if name == "assert_eq" && children(tree, arguments) == 2 { return asserted_equal(l, tree, arguments + 1) }
     if name == "assert" && children(tree, arguments) == 1 { return asserted(l, tree, ast.child(tree, arguments, 0)) }
@@ -1949,6 +1998,8 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     if (name != "print" && !owned_print) || children(tree, arguments) != 1 { unsupported("a call to {name}") }
     let argument = ast.child(tree, arguments, 0)
     let ty = expression_type(l, argument)
+    let formatter = numeric_print(ty)
+    if formatter != "" { return direct_call(l, tree, call_nodes(tree, arguments, -1), named_target(l, formatter)) }
     if prints_temporary(l, tree, node) {
       // the library's function takes the String and releases it; calls into the library carry a position
       let v = argument_value(l, tree, argument)
@@ -1978,6 +2029,34 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   let nodes = call_nodes(tree, arguments, -1)
   return direct_call(l, tree, nodes, target)
+}
+
+fn foreign_call(l: mut Lower, tree: view List<ast.AstNode>, arguments: Int, target: Int) -> Int {
+  let nodes = call_nodes(tree, arguments, -1)
+  let fixed = l.foreign.at(target).fixed
+  var args = List<Int>.new()
+  var floats = String.new()
+  for k in 0..nodes.len() {
+    let node = nodes.at(k)
+    let ty = expression_type(l, node)
+    var value = expression(l, tree, node)
+    if k >= fixed && ty == "Float32" { value = numeric(l, "S2F", value, -1) }
+    args.push(value)
+    if is_float(ty) { floats.push_str("1") } else { floats.push_str("0") }
+  }
+  // Text uses a length header internally. C gets a pointer to the NUL-terminated bytes.
+  for k in 0..nodes.len() {
+    if expression_type(l, nodes.at(k)) == "Text" { args.set(k, offset_by(l, args.at(k), 8)) }
+  }
+  var d = -1
+  if l.foreign.at(target).result != "" { d = register(l) }
+  var i = instruction(ir.Kind.CallExtern, d, -1, -1, target)
+  if is_float(l.foreign.at(target).result) { i.c = 1 } else { i.c = 0 }
+  i.name = move floats
+  i.args = move args
+  emit(l, move i)
+  if d < 0 { return register(l) }
+  return d
 }
 
 // `assert_eq(a, b)` is `assert(a == b)`; only the types compared by one instruction are covered
@@ -2884,6 +2963,91 @@ fn box_static(l: mut Lower, tree: view List<ast.AstNode>, node: Int, name: view 
   return slot
 }
 
+fn pointer_width(ty: view String) -> Int {
+  let elem = type_terms.first_argument(ty)
+  if elem == "UInt8" || elem == "Int8" { return 1 }
+  if elem == "UInt16" || elem == "Int16" { return 2 }
+  if elem == "UInt32" || elem == "Int32" || elem == "Float32" { return 4 }
+  return 8
+}
+
+fn square_root(l: mut Lower, tree: view List<ast.AstNode>, operand: Int) -> Int {
+  let value = expression(l, tree, operand)
+  if expression_type(l, operand) == "Float32" {
+    let wide = numeric(l, "S2F", value, -1)
+    let root = numeric(l, "FSqrt", wide, -1)
+    return numeric(l, "F2S", root, -1)
+  }
+  return numeric(l, "FSqrt", value, -1)
+}
+
+fn pointer_static(l: mut Lower, tree: view List<ast.AstNode>, node: Int, name: view String) -> Int {
+  if name == "null" { return constant(l, 0) }
+  let argument = ast.child(tree, method_arguments(tree, node), 0)
+  let value = expression(l, tree, argument)
+  if name == "from_addr" { return value }
+  if name != "alloc" { unsupported("Ptr.{name}") }
+  let bytes = with_constant(l, "Mul", value, pointer_width(expression_type(l, node)))
+  let result = register(l)
+  emit(l, instruction(ir.Kind.Alloc, result, bytes, -1, 0))
+  return result
+}
+
+fn pointer_method(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int, argument: Int, ty: view String, name: view String) -> Int {
+  let address = expression(l, tree, receiver)
+  if name == "addr" { return address }
+  if name == "is_null" { return with_constant(l, "Eq", address, 0) }
+  if name == "free" {
+    let nonnull = with_constant(l, "Ne", address, 0)
+    let release = block(l)
+    let done = block(l)
+    terminate(l, ir.Term.Branch(nonnull, release, done))
+    l.current = release
+    emit(l, instruction(ir.Kind.Free, -1, address, -1, 0))
+    jump(l, done)
+    l.current = done
+    return register(l)
+  }
+  let width = pointer_width(ty)
+  if name == "read" || name == "write" {
+    // Check before evaluating the value passed to write, just like the Rust lowering.
+    let nonnull = with_constant(l, "Ne", address, 0)
+    let failed = with_constant(l, "Eq", nonnull, 0)
+    let bad = block(l)
+    let good = block(l)
+    terminate(l, ir.Term.Branch(failed, bad, good))
+    l.current = bad
+    let message = text_hex(l, "6e756c6c20706f696e7465722064657265666572656e6365")
+    let start = offset_by(l, message, 8)
+    let length = constant(l, 24)
+    emit(l, instruction(ir.Kind.Panic, -1, start, length, 0))
+    terminate(l, ir.Term.Unreachable)
+    l.current = block(l)
+    jump(l, good)
+    l.current = good
+    if name == "read" {
+      if width == 1 { return load_byte(l, address, 0) }
+      return load(l, address, 0)
+    }
+    let value = expression(l, tree, argument)
+    if width == 1 { emit(l, instruction(ir.Kind.Store8, -1, address, value, 0)) } else {
+      store(l, address, 0, value)
+    }
+    return register(l)
+  }
+  let value = expression(l, tree, argument)
+  if name == "offset_from" {
+    let stride = constant(l, width)
+    let distance = binary(l, "Sub", address, value)
+    return binary(l, "Div", distance, stride)
+  }
+  let offset = with_constant(l, "Mul", value, width)
+  if name == "add" { return binary(l, "Add", address, offset) }
+  if name == "sub" { return binary(l, "Sub", address, offset) }
+  unsupported("the method {name} of {ty}")
+  return -1
+}
+
 fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let receiver = ast.child(tree, node, 0)
   let name = ast.name_at(tree, node, 1)
@@ -2925,6 +3089,7 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     return box_static(l, tree, node, name)
   }
   let ty = receiver_type(l, receiver)
+  if ty.starts_with("Ptr<") { return pointer_method(l, tree, receiver, argument, ty, name) }
   if ty.starts_with("$dyn<") || ty.starts_with("Box<$dyn<") { return dyn_call(l, tree, node, receiver, ty) }
   if count == 0 && name == "take" && is_box(l, ty) {
     give_up(l, tree, receiver)
@@ -2946,6 +3111,7 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   // the bits are the value: nothing to do
   if count == 0 && name == "to_bits" && is_float(ty) { return expression(l, tree, receiver) }
+  if count == 0 && name == "sqrt" && is_float(ty) { return square_root(l, tree, receiver) }
   if count == 0 {
     let conversion = types.numeric_conversion(name)
     if (is_integer(ty) || is_float(ty)) && (is_integer(conversion) || is_float(conversion)) {
@@ -4900,14 +5066,15 @@ fn type_name(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
   }
   if tree.at(node).tag == "DynType" { return "$dyn<{ast.name_at(tree, node, 0)}>" }
   if tree.at(node).tag != "Type" { unsupported("the type node {tree.at(node).tag}") }
-  var given = List<String>.new()
+  let name = type_terms.numeric_alias(ast.name_at(tree, node, 0))
   let list = ast.child(tree, node, 1)
+  if name == "Int" { return ast.range_type(tree, list) }
+  var given = List<String>.new()
   var at = list + 1
   while at < tree.at(list).end {
     given.push(type_name(l, tree, at))
     at = tree.at(at).end
   }
-  let name = type_terms.numeric_alias(ast.name_at(tree, node, 0))
   return type_terms.apply(name, given)
 }
 
@@ -6639,6 +6806,13 @@ fn formats_built_in(ty: view String) -> Bool {
   return ty == "Int" || ty == "Bool" || ty == "Text" || ty == "String" || ty == "Char"
 }
 
+fn numeric_print(ty: view String) -> String {
+  if ty == "UInt64" { return String.from("m__print_u64") }
+  if ty == "Float" { return String.from("m__print_f64") }
+  if ty == "Float32" { return String.from("m__print_f32") }
+  return String.new()
+}
+
 fn format_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
   let held = ast.child(tree, ast.child(tree, node, 1), 1)
   let ty = expression_type(l, held)
@@ -6841,6 +7015,11 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
     let wanted = format_instance(l, tree, node)
   }
   if name == "print" && prints_temporary(l, tree, node) { request_library("std__print_owned", pending, seen) }
+  if name == "print" {
+    let ty = expression_type(l, ast.child(tree, ast.child(tree, node, 1), 0))
+    let formatter = numeric_print(ty)
+    if formatter != "" { request_function(l, formatter, pending, seen) }
+  }
   if name == "panic" && panics_with_temporary(l, tree, node) { request_function(l, "std__panic_owned", pending, seen) }
   let math = library_math(l, tree, node, name)
   if math != name { request_function(l, math, pending, seen) }
@@ -6944,6 +7123,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
   var owners = List<String>.new()
   var traits = List<String>.new()
   var prelude_owners = List<String>.new()
+  var links = List<String>.new()
   var main = -1
   // the types first: signatures name them
   l.sums.push(built_in("Option", "Some", "None"))
@@ -6968,6 +7148,21 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
         names.push(move name)
         owners.push(String.new())
         traits.push(String.new())
+      }
+    } else if tree.at(declaration).tag == "Link" {
+      links.push(ast.name_at(tree, declaration, 0))
+    } else if tree.at(declaration).tag == "Extern" {
+      let functions = ast.child(tree, declaration, 1)
+      var symbol = functions + 1
+      while symbol < tree.at(functions).end {
+        let parameters = ast.child(tree, symbol, 2)
+        var fixed = children(tree, parameters)
+        if fixed > 0 && tree.at(ast.child(tree, parameters, fixed - 1)).tag == "Variadic" { fixed = fixed - 1 }
+        let declared = ast.child(tree, symbol, 3)
+        var result = String.new()
+        if tree.at(declared).tag != "_" { result = type_name(l, tree, declared) }
+        l.foreign.push(Foreign { name: ast.name_at(tree, symbol, 0), result: move result, fixed: fixed })
+        symbol = tree.at(symbol).end
       }
     } else if tree.at(declaration).tag == "Impl" {
       let target = ast.child(tree, declaration, 2)
@@ -7099,6 +7294,8 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
   if main < 0 { unsupported("a program without main") }
   var out = ir.empty()
   out.main = main
+  out.links = move links
+  for symbol in l.foreign { out.externs.push(String.from(symbol.name)) }
   for k in 0..l.lifted.len() {
     l.signatures.push(closure_signature(l, tree, k))
   }
@@ -7381,6 +7578,7 @@ fn main() {
     sums: List<Sum>.new(),
     heap_order: List<String>.new(),
     signatures: List<Signature>.new(),
+    foreign: List<Foreign>.new(),
     templates: List<Template>.new(),
     library: library,
     in_library: false,

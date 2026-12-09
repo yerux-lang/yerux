@@ -196,8 +196,8 @@ pub fn allocate(f: &IrFunc, cold: &[bool], reserved: u16) -> Alloc {
     // ── definition / use counts, rematerialisable vregs ──
     let mut defs = vec![0usize; nv];
     let mut uses = vec![0usize; nv];
-    for p in 0..f.nparams.min(nv) {
-        defs[p] += 1;
+    for def in &mut defs[..f.nparams.min(nv)] {
+        *def += 1;
     }
     for b in &f.blocks {
         for i in &b.insts {
@@ -216,9 +216,7 @@ pub fn allocate(f: &IrFunc, cold: &[bool], reserved: u16) -> Alloc {
     let mut remat = vec![false; nv];
     let mut rloc: Vec<Option<Loc>> = vec![None; nv];
     let mut conflict = vec![false; nv];
-    for p in 0..f.nparams.min(nv) {
-        conflict[p] = true;
-    }
+    conflict[..f.nparams.min(nv)].fill(true);
     for b in &f.blocks {
         for i in &b.insts {
             let (d, l) = match i {
@@ -357,7 +355,7 @@ pub fn allocate(f: &IrFunc, cold: &[bool], reserved: u16) -> Alloc {
     let mut fw = vec![0u64; nv];
     let mut gw = vec![0u64; nv];
     let mut parent: Vec<usize> = (0..nv).collect();
-    fn find(p: &mut Vec<usize>, x: usize) -> usize {
+    fn find(p: &mut [usize], x: usize) -> usize {
         let mut r = x;
         while p[r] != r {
             r = p[r];
@@ -458,8 +456,8 @@ pub fn allocate(f: &IrFunc, cold: &[bool], reserved: u16) -> Alloc {
             }
         }
     }
-    for p in 0..f.nparams.min(nv) {
-        gw[p] += 1; // arrives in a GPR
+    for weight in &mut gw[..f.nparams.min(nv)] {
+        *weight += 1; // arrives in a GPR
     }
     let mut cf = vec![0u64; nv];
     let mut cg = vec![0u64; nv];
@@ -489,8 +487,8 @@ pub fn allocate(f: &IrFunc, cold: &[bool], reserved: u16) -> Alloc {
             pos += b.insts.len() + 2;
         }
     }
-    for p in 0..f.nparams.min(nv) {
-        ranges[p].push((0, 1));
+    for range in &mut ranges[..f.nparams.min(nv)] {
+        range.push((0, 1));
     }
     let mut open = vec![usize::MAX; nv];
     for (bi, b) in f.blocks.iter().enumerate() {

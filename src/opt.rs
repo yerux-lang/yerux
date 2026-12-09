@@ -944,8 +944,8 @@ fn cfg(f: &mut IrFunc) {
 fn compact_vregs(f: &mut IrFunc) {
     let mut map: Vec<Option<V>> = vec![None; f.nvregs];
     let mut next = 0;
-    for p in 0..f.nparams {
-        map[p] = Some(p);
+    for (p, mapped) in map[..f.nparams].iter_mut().enumerate() {
+        *mapped = Some(p);
         next += 1;
     }
     let mut get = |v: &mut V, map: &mut Vec<Option<V>>| {

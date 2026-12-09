@@ -122,8 +122,8 @@ pub fn run(f: &mut IrFunc) -> bool {
     }
     // definition counts (parameters count as one)
     let mut defs = vec![0usize; nv];
-    for p in 0..f.nparams.min(nv) {
-        defs[p] += 1;
+    for def in &mut defs[..f.nparams.min(nv)] {
+        *def += 1;
     }
     for b in &f.blocks {
         for i in &b.insts {

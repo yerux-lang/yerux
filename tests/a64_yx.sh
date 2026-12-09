@@ -7,7 +7,11 @@ QEMU=${QEMU:-qemu-aarch64}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-"$Y" build selfhost/a64.yx --native --no-opt -o "$work/a64" >/dev/null
+if [[ -n ${SELFHOST_BIN_DIR:-} && -x "$SELFHOST_BIN_DIR/a64" ]]; then
+  ln -s "$(realpath "$SELFHOST_BIN_DIR/a64")" "$work/a64"
+else
+  "$Y" build selfhost/a64.yx --native --no-opt -o "$work/a64" >/dev/null
+fi
 lower_ir() {
   local name=$1
   local source=${2:-$work/$name.yx}
@@ -177,7 +181,9 @@ parity_case floats
 parity_case float_bits
 parity_case assert_floats
 parity_case float_interpolation
+parity_case float_sqrt
 parity_case atomic
+parity_case range_from
 
 golden_case() {
   local name=$1 stderr_mode=${2:-golden} status=0 stdin=/dev/null stderr=/dev/null
@@ -222,23 +228,26 @@ for fixture in conc_spawn concurrency_nested_spawn concurrency_channel concurren
     net_loopback concurrency_rwlock std_http_client; do
   thread_case "$fixture"
 done
-# The selfhost front end does not yet lower the Range type node.
-SELFHOST_BIN_DIR= golden_case range_panic_extreme
-SELFHOST_BIN_DIR= golden_case range_panic_sized
-SELFHOST_BIN_DIR= golden_case range_panic_neg
-# Until the selfhost lowerer handles DynType, test dispatch and drop with Rust IR.
-for fixture in dyn_shapes dyn_handlers dyn_call_order hard2_dyn_generic_impls hard2_dyn_nested_drop hard2_dyn_holders; do
+for fixture in range_panic_extreme range_panic_sized range_panic_neg; do
+  thread_case "$fixture"
+done
+for fixture in hard2_dyn_nested_drop hard2_dyn_holders; do
+  golden_case "$fixture"
+done
+# These four still have differences in selfhost lowering of dynamic dispatch.
+for fixture in dyn_shapes dyn_handlers dyn_call_order hard2_dyn_generic_impls; do
   SELFHOST_BIN_DIR= golden_case "$fixture"
 done
 
-# The target loader and libc are required only for the FFI fixtures. Rust IR
-# drives these until the selfhost lowerer handles Extern and Link declarations.
+# The target loader and libc are required only for the FFI fixtures.
 if [[ -f ${QEMU_LD_PREFIX:-/usr/aarch64-linux-gnu}/lib/ld-linux-aarch64.so.1 ]]; then
   export QEMU_LD_PREFIX=${QEMU_LD_PREFIX:-/usr/aarch64-linux-gnu}
-  for fixture in ffi_basic ffi_float32 ffi_text_contract ffi_variadic ptr_construct; do
-    SELFHOST_BIN_DIR= golden_case "$fixture"
+  parity_case extern_text
+  for fixture in ffi_basic ffi_float32 ffi_text_contract ffi_variadic ptr_construct ptr_rw; do
+    golden_case "$fixture"
   done
-  SELFHOST_BIN_DIR= thread_case ffi_worker_tls tests/a64/ffi_worker_tls.yx
+  thread_case ptr_null_read
+  thread_case ffi_worker_tls tests/a64/ffi_worker_tls.yx
 else
   echo 'a64_yx: FFI fixtures skipped (no AArch64 libc sysroot)'
 fi

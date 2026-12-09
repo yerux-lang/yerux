@@ -92,7 +92,9 @@ impl<T> Array<T> {
 }
 ";
 
-static LIB_DOCS: OnceLock<Mutex<HashMap<String, (String, Arc<Doc>)>>> = OnceLock::new();
+type LibraryDocs = HashMap<String, (String, Arc<Doc>)>;
+
+static LIB_DOCS: OnceLock<Mutex<LibraryDocs>> = OnceLock::new();
 
 /// The standard-library module `key` (`std.io`) or the prelude (`""`) as a document backed by a real file in a
 /// cache directory, so every editor can open it for go-to-definition.
@@ -1032,7 +1034,7 @@ fn symbol_item(doc: &Doc, sym: &Sym) -> Option<Json> {
         SymKind::Variant => 20,
         SymKind::Impl => return None,
     };
-    let mut it = item(&sym.name, kind, &item_signature(doc, sym.name_tok).unwrap_or_default().lines().next().unwrap_or("").to_string());
+    let mut it = item(&sym.name, kind, item_signature(doc, sym.name_tok).unwrap_or_default().lines().next().unwrap_or(""));
     if sym.kind == SymKind::Fn {
         let p = fn_parts(doc, sym.name_tok, sym.start, sym.end);
         if let Json::Obj(kv) = &mut it {
@@ -1083,7 +1085,7 @@ pub fn module_names(importer_dir: &str, prefix: &str) -> Vec<String> {
 pub fn completion(ctx: &Ctx, line: usize, ch: usize) -> Json {
     let doc = ctx.doc(0);
     let t = &doc.toks;
-    let (l, c) = doc.from_lsp(line, ch);
+    let (l, c) = doc.source_position(line, ch);
     // identifier being typed: the token that touches the cursor
     let touching = t.iter().position(|x| matches!(x.t, Tok::Id(_)) && x.pos.line == l && x.pos.col <= c && c <= x.pos.col + x.pos.len);
     let prefix: String = touching.map_or(String::new(), |p| id_name(&t[p]).unwrap_or("").chars().take(c - t[p].pos.col).collect());
@@ -1094,7 +1096,7 @@ pub fn completion(ctx: &Ctx, line: usize, ch: usize) -> Json {
     let mut items: Vec<Json> = vec![];
     let mut seen: HashSet<String> = HashSet::new();
     let mut push = |items: &mut Vec<Json>, it: Json| {
-        let key = format!("{}", it.get("label").and_then(|x| x.str()).unwrap_or(""));
+        let key = it.get("label").and_then(|x| x.str()).unwrap_or("").to_string();
         if key.starts_with(&prefix) && seen.insert(key) {
             items.push(it);
         }
@@ -1117,9 +1119,8 @@ pub fn completion(ctx: &Ctx, line: usize, ch: usize) -> Json {
             if !ok || k == 0 || t[k].pos.line != l && k != b {
                 break;
             }
-            match &t[k].t {
-                Tok::Id(x) => path = format!("{}{}", x, if path.is_empty() { String::new() } else { format!(".{}", path) }),
-                _ => {}
+            if let Tok::Id(x) = &t[k].t {
+                path = if path.is_empty() { x.clone() } else { format!("{x}.{path}") };
             }
             k -= 1;
         }
@@ -1172,7 +1173,7 @@ pub fn completion(ctx: &Ctx, line: usize, ch: usize) -> Json {
     for j in visible_locals(doc, at) {
         if let Some(name) = id_name(&t[j]) {
             let d = describe(ctx, &Loc { doc: 0, tok: j, exact: true }).unwrap_or_default();
-            push(&mut items, item(name, if decl_at(doc, j) == Some(Decl::Param) { 6 } else { 6 }, &d));
+            push(&mut items, item(name, 6, &d));
         }
     }
     for sym in &doc.syms {
@@ -1222,7 +1223,7 @@ pub fn completion(ctx: &Ctx, line: usize, ch: usize) -> Json {
 pub fn signature_help(ctx: &Ctx, line: usize, ch: usize) -> Json {
     let doc = ctx.doc(0);
     let t = &doc.toks;
-    let (l, c) = doc.from_lsp(line, ch);
+    let (l, c) = doc.source_position(line, ch);
     let Some(last) = t.iter().rposition(|x| (x.pos.line, x.pos.col) < (l, c) && !matches!(x.t, Tok::Eof)) else {
         return Json::Null;
     };
@@ -1271,7 +1272,6 @@ pub fn signature_help(ctx: &Ctx, line: usize, ch: usize) -> Json {
     };
     let parts = fn_parts(target, sym.name_tok, sym.start, sym.end);
     let _ = method;
-    let mut active = active;
     if active >= parts.params.len() && !parts.params.is_empty() {
         active = parts.params.len() - 1;
     }
@@ -1435,7 +1435,7 @@ pub fn rename(server: &Server, uri: &str, ti: usize, new_name: &str) -> Result<J
         let d = c2.doc(0);
         let clash_local = visible_locals(d, *j).into_iter().any(|k| id_name(&d.toks[k]) == Some(new_name) && k != *j);
         let clash_item = d.syms.iter().any(|x| x.name == new_name && x.kind != SymKind::Impl);
-        let own_decl_is_item = ctx.docs[loc.doc].uri == *u && !matches!(decl_at(ctx.doc(loc.doc), loc.tok), Some(_));
+        let own_decl_is_item = ctx.docs[loc.doc].uri == *u && decl_at(ctx.doc(loc.doc), loc.tok).is_none();
         let item_clash = clash_item && (own_decl_is_item || decl_at(ctx.doc(loc.doc), loc.tok).is_none());
         if clash_local || item_clash && ctx.docs[loc.doc].uri == *u {
             return Err(RenameError::Msg(format!("'{}' already exists in that scope", new_name)));

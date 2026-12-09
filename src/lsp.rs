@@ -266,7 +266,7 @@ impl Doc {
         (l, u16)
     }
     /// The reverse: (1-based line, char column) of an LSP position.
-    fn from_lsp(&self, line: usize, u16col: usize) -> (usize, usize) {
+    fn source_position(&self, line: usize, u16col: usize) -> (usize, usize) {
         let mut acc = 0;
         let mut col = 0;
         if let Some(cs) = self.lines.get(line) {
@@ -320,12 +320,12 @@ impl Doc {
     }
     /// Index of the identifier token under an LSP position.
     fn id_at(&self, line: usize, u16col: usize) -> Option<usize> {
-        let (l, c) = self.from_lsp(line, u16col);
+        let (l, c) = self.source_position(line, u16col);
         // string interpolation is desugared into calls whose tokens carry the position of the whole literal: the
         // innermost (shortest) token under the cursor is the one the user wrote
         let mut best: Option<(usize, usize)> = None;
         for (k, t) in self.toks.iter().enumerate() {
-            if matches!(t.t, Tok::Id(_)) && t.pos.line == l && t.pos.col <= c && c <= t.pos.col + t.pos.len.max(1) - 1 && best.is_none_or(|(_, n)| t.pos.len < n) {
+            if matches!(t.t, Tok::Id(_)) && t.pos.line == l && t.pos.col <= c && c < t.pos.col + t.pos.len.max(1) && best.is_none_or(|(_, n)| t.pos.len < n) {
                 best = Some((k, t.pos.len));
             }
         }
@@ -624,11 +624,12 @@ fn visible_locals(doc: &Doc, i: usize) -> Vec<usize> {
             }
         }
     }
-    for j in f.start..i {
-        if is_sym(&toks[j], "{") {
+    for (offset, tok) in toks[f.start..i].iter().enumerate() {
+        let j = f.start + offset;
+        if is_sym(tok, "{") {
             break;
         }
-        if id_name(&toks[j]).is_some() && decl_at(doc, j) == Some(Decl::Param) {
+        if id_name(tok).is_some() && decl_at(doc, j) == Some(Decl::Param) {
             out.push(j);
         }
     }
@@ -711,7 +712,7 @@ fn parse_rendered(errs: &[String]) -> Vec<Problem> {
                     while j < lines.len() && !lines[j].starts_with("error: ") {
                         let l = lines[j];
                         if l.trim_start().starts_with('|') || l.contains(" | ") {
-                            let after = l.splitn(2, '|').nth(1).unwrap_or("");
+                            let after = l.split_once('|').map(|x| x.1).unwrap_or("");
                             let carets = after.chars().filter(|c| *c == '^').count();
                             if carets > 0 && after.trim().chars().all(|c| c == '^') {
                                 p.len = carets;
@@ -1262,7 +1263,7 @@ impl Server {
             if let (Some((line, ch)), Some(path)) = (self.cursor(params), self.paths.get(uri).cloned()) {
                 let doc = &self.docs[uri];
                 let cs: Vec<char> = doc.lines.get(line).cloned().unwrap_or_default();
-                let (_, c) = doc.from_lsp(line, ch);
+                let (_, c) = doc.source_position(line, ch);
                 let mut a = (c - 1).min(cs.len());
                 while a > 0 && (cs[a - 1].is_alphanumeric() || cs[a - 1] == '_') {
                     a -= 1;
@@ -1295,7 +1296,7 @@ impl Server {
         let Some(target) = ide::resolve(&ctx, 0, i) else {
             return Json::Arr(vec![]);
         };
-        let include = params.path("context.includeDeclaration").map_or(true, |b| *b != Json::Bool(false));
+        let include = params.path("context.includeDeclaration").is_none_or(|b| *b != Json::Bool(false));
         let turi = ctx.docs[target.doc].uri.clone();
         let mut out = vec![];
         let mut refs = ide::references(self, uri, &target, &ctx);

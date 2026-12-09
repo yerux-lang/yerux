@@ -369,14 +369,18 @@ Estado:
   La traducción de `fork`, `dup2` y `poll` habilita `env_process`, `process_pipes`,
   `process_timeout` y `std_net_accept` en QEMU. Las operaciones secuencialmente consistentes
   de `Atomic` coinciden con Rust en `tests/lower_ir/atomic.yx`.
-  Las conversiones a intervalos también reproducen sus goldens, incluido `Int.min`.
-  Estos tres fixtures usan IR de Rust porque `lower` aún rechaza el nodo de tipo `Range`.
+  El lowering de `Int<lo..hi>.from(x)` coincide con Rust en tres goldens de pánico
+  y un caso de ampliación de rangos. QEMU reproduce el valor y los límites
+  del pánico, incluido `Int.min`.
   En un host Linux x86-64, `yerux-self build --native --target aarch64` usa `lower`
   y el emisor `a64` instalado por `bootstrap-native.sh`. El smoke prueba la CLI y ejecuta
   su ELF en QEMU con un `PATH` sin compiladores. También pasó el smoke del `yerux-self` compilado
   para AArch64: ejecutado bajo QEMU, compiló un programa y el ELF resultante imprimió la salida esperada.
   Seis goldens con despacho dinámico y destrucción de `Box<dyn Trait>` coinciden en
-  QEMU. Usan IR de Rust porque `lower` aún rechaza el nodo `DynType`.
+  QEMU con IR de Rust. Con la CLI selfhost también pasan `hard2_dyn_nested_drop`
+  y `hard2_dyn_holders`. Quedan dos diferencias de salida (`dyn_shapes` y
+  `hard2_dyn_generic_impls`), un método `new` sin resolver (`dyn_handlers`)
+  y un fallo en la llamada dinámica con un argumento mutable (`dyn_call_order`).
   Los ELF estáticos usan `clone`, una página de guarda y `futex` para hilos, canales y
   mutex. Los trabajadores recuperables ejecutan los destructores pendientes y envenenan
   el mutex al desenrollar. Las impresiones de los trabajadores se sincronizan por línea.
@@ -384,7 +388,15 @@ Estado:
   con IR de ambos compiladores. Incluyen pánico doble, spawn anidado y red loopback.
   El ELF con FFI enlaza símbolos con el cargador AArch64. Cinco goldens en QEMU
   cubren argumentos enteros y flotantes, retornos, variádicas y spill de ambos bancos
-  AAPCS64. Se ejecutan con un sysroot glibc (`QEMU_LD_PREFIX`) e IR de Rust.
+  AAPCS64. Se ejecutan con un sysroot glibc (`QEMU_LD_PREFIX`).
+  El lowering de `Extern` y `Link` produce el mismo IR que Rust en `extern_text`,
+  `ffi_float32` y `ffi_variadic`. Los tres pasan en QEMU con IR del selfhost.
+  En QEMU también pasan por la CLI selfhost `ffi_text_contract`, `ptr_construct`,
+  `ptr_rw`, `ptr_null_read` y `ffi_worker_tls`. Cubren la impresión de
+  `UInt64`, la aritmética y el acceso a punteros y el pánico al leer un puntero nulo.
+  El prelude usa el método numérico `sqrt` para que un `extern "C"` llamado
+  `sqrt` pueda coexistir con él. Los seis casos de `--ffi` pasan en QEMU
+  por la CLI selfhost, incluido `ffi_basic`.
   Los ELF con FFI y trabajadores usan `pthread_create` y `pthread_join` para obtener
   TLS de libc. En QEMU, `ffi_worker_tls` conserva el `errno` separado en tres hilos
   y recupera el pánico del trabajador anidado.
@@ -402,7 +414,11 @@ Estado:
   done
   ```
 
-  Quedan el lowering de `Extern` y `Link`, clases de tamaño, el corpus completo
+  Para medir el corpus usando también el front-end y el lowering en Yerux, ejecutar
+  `bash tests/a64_all.sh --selfhost-driver target/selfhost/yerux-self -j 1`
+  con `YERUX`, QEMU y el sysroot configurados como arriba.
+
+  Quedan los casos de lowering anteriores, las clases de tamaño, el corpus completo
   y una corrida en hardware real.
 
 Dependencias con las otras áreas: B1 necesita H2 (rendimiento y memoria) y la entrega de tipos del front de

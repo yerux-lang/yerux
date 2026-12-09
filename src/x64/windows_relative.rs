@@ -159,7 +159,7 @@ impl Stubs {
         a.movzx8_mem(RAX, RCX, 0);
         a.test_rax();
         a.jcc(CC_E, name_end);
-        for byte in [b'/', b'\\', b':'] {
+        for byte in *b"/\\:" {
             a.cmp_imm(RAX, byte as i32);
             a.jcc(CC_E, invalid);
         }
