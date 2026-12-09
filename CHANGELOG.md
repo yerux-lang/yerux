@@ -4,6 +4,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `selfhost/lower.yx` lowers `dyn Trait`: `Box<dyn T>.new`, calls through the table, tables and drop glue, `for mut`; derived impls are numbered in the order of their `derive`s and the worker flags follow the checker's (`elevator`, `httprouter` identical).
 - `selfhost/lower.yx` also lowers `match mut place`, the `?` conversion of any shown error to a `String`, `Int.checked_*`/`saturating_*` and discarded `remove`/`pop_*` results; the seven programs with `[T; n]` types now lower identical to Rust.
 - `selfhost/lower.yx` lowers `[T; n]` types, slice equality/ordering, list interpolation and stored arrays lent as slices; `life` and `asmvm` lower identical to Rust.
 - A variant matched twice is an error also when the enum owns memory; the second arm used to be dead code (friction 314).

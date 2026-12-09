@@ -130,6 +130,8 @@ struct Lower {
   // the program starts workers, so a panic may unwind them; `recover` is off inside the runtime routines
   threaded: Bool,
   recover: Bool,
+  // a user `drop` runs between the marks that tell a worker's panic not to recover through it again; the helpers too
+  guard_drops: Bool,
   // inside a `spawn` body without a value, which answers `ThreadDone` instead
   worker_done: Bool,
   // the closures run under a lock that answer `ThreadDone`
@@ -147,6 +149,17 @@ struct Lower {
   print_owned: Int,
   // the runtime routines asked for, which become functions after the program's: `first` is the number of the first
   helpers: List<Routine>,
+  // the traits declared, with their methods in order; the `Trait:Type` pairs made into `dyn Trait`, with their tables
+  trait_names: List<String>,
+  trait_methods: List<List<String>>,
+  trait_nodes: List<List<Int>>,
+  // set for the call `invoke` makes next: the block of the `dyn` object it is made on, and the slot of its table
+  dynamic: Int,
+  dynamic_slot: Int,
+  // the frame slot the next call returns its value into, when it was set aside before the receiver was read
+  result_slot: Int,
+  tables: List<String>,
+  vtables: List<List<Int>>,
   first: Int,
 }
 
@@ -321,7 +334,7 @@ fn field_type(l: view Lower, ty: view String, k: Int, f: Int) -> String {
 fn words(l: view Lower, ty: view String) -> Int {
   if is_scalar(ty) { return 1 }
   if ty.starts_with("fn(") { return 2 }
-  if is_box(l, ty) { return 1 }
+  if is_box(l, ty) || ty.starts_with("$dyn<") { return 1 }
   // pointer, length, capacity
   if ty == "String" || is_list(ty) || is_slice(ty) { return 3 }
   if is_array(ty) {
@@ -355,7 +368,7 @@ fn is_list(ty: view String) -> Bool { return ty == "List" || ty.starts_with("Lis
 
 // A concrete Box is a one-word header that points to its heap payload.
 fn is_box(l: view Lower, ty: view String) -> Bool {
-  return ty.starts_with("Box<") && !ty.starts_with("Box<$dyn<") && shape(l, ty) < 0
+  return ty.starts_with("Box<") && shape(l, ty) < 0
 }
 
 // `box.get()`, `shared.get()` and the prelude's `locked.locked_value()` are places behind a pointer
@@ -438,7 +451,7 @@ fn expression_type(l: view Lower, node: Int) -> String {
 fn type_of(l: view Lower, node: Int) -> String {
   let ty = expression_type(l, node)
   if !is_scalar(ty) && ty != "String" && !is_list(ty) && !is_slice(ty) && !is_array(ty) &&
-    !ty.starts_with("fn(") && !is_box(l, ty) && shape(l, ty) < 0 && sum(l, ty) < 0 { unsupported("a value of type {ty}") }
+    !ty.starts_with("fn(") && !is_box(l, ty) && !ty.starts_with("$dyn<") && shape(l, ty) < 0 && sum(l, ty) < 0 { unsupported("a value of type {ty}") }
   return ty
 }
 
@@ -1443,10 +1456,10 @@ fn guards(l: view Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, le
     let plain = kind == "Int" || kind == "Float" || kind == "Char" || kind == "Bool" || kind == "Text" || kind == "Var" ||
       kind == "Move" || literal
     // a later operand may leave the function (`?`) or, in a program with workers, panic
-    if owned && ((l.recover && !plain) || can_propagate(tree, node)) { needed = true }
+    if owned && ((l.threaded && !plain) || can_propagate(tree, node)) { needed = true }
     if owns(l, expression_type(l, node)) { owned = true }
   }
-  return needed || (owned && ((l.recover && places) || propagating))
+  return needed || (owned && ((l.threaded && places) || propagating))
 }
 
 // one operand held in a variable of its own, released if a later one does not finish
@@ -1739,7 +1752,7 @@ fn resolved_method(l: view Lower, owner: view String, name: view String, trait_n
 }
 
 fn numeric_library_method(owner: view String, name: view String) -> String {
-  if (owner == "Int" || owner.starts_with("Int<")) && (name == "min" || name == "max" || name == "checked_add" || name == "checked_sub" ||
+  if (owner == "Int" || owner.starts_with("Int<")) && (name == "min" || name == "max" || name == "abs" || name == "checked_add" || name == "checked_sub" ||
     name == "checked_mul" || name == "saturating_add" || name == "saturating_sub" || name == "saturating_mul") {
     return "m__{name}_i64"
   }
@@ -1869,7 +1882,7 @@ fn locked_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> In
 // With workers, replacing an element that owns memory goes through a function of the prelude, which owns the new
 // value before a bad index can panic.
 fn worker_set(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
-  if !l.recover || l.in_library || tree.at(node).tag != "Method" || ast.name_at(tree, node, 1) != "set" { return false }
+  if !l.threaded || l.in_library || tree.at(node).tag != "Method" || ast.name_at(tree, node, 1) != "set" { return false }
   if children(tree, ast.child(tree, node, 2)) != 2 { return false }
   let ty = receiver_type(l, ast.child(tree, node, 0))
   return is_list(ty) && owns(l, element(ty))
@@ -2161,6 +2174,11 @@ fn callback_loans(l: view Lower, ty: view String) -> List<Bool> {
 }
 
 fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, target: Int, callee: Int, lent: view List<Bool>, result: view String, consumes: Bool, library: Bool, receiver: Int) -> Int {
+  let dynamic = l.dynamic
+  let dynamic_slot = l.dynamic_slot
+  let reserved = l.result_slot
+  l.dynamic = -1
+  l.result_slot = -1
   var pending_owned = false
   let guarded = guards(l, tree, nodes, lent)
   for k in 0..nodes.len() {
@@ -2175,10 +2193,12 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
   var early = List<EarlyArgument>.new()
   hoist(l, tree, nodes, lent, early, receiver)
   // a method that consumes a temporary receiver takes it from a variable of the call's own
+  var taken = false
   if consumes && nodes.len() > 0 && early.at(0).value < 0 && !is_stored(l, tree, nodes.at(0)) &&
     owns(l, expression_type(l, nodes.at(0))) {
     let held = guard_value(l, tree, nodes.at(0))
     early.set(0, held)
+    taken = true
     }
   // by argument, the index of a borrowed element already evaluated
   var guarded_indexes = List<Int>.new()
@@ -2186,6 +2206,15 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
   if guarded {
     for k in 0..nodes.len() {
       let node = nodes.at(k)
+      if k == 0 && taken {
+        // the operand is guarded once more: what the call's own variable held moves to another
+        let ty = type_of(l, node)
+        clear_flag(l, early.at(0).flag)
+        let home = copy_temporary(l, early.at(0).value, ty)
+        let flag = track(l, -1, home, ty)
+        early.set(0, EarlyArgument { value: home, flag: flag })
+        continue
+      }
       if lent.at(k) || early.at(k).value >= 0 { continue }
       if k == 0 && consumes && owns(l, expression_type(l, node)) && is_stored(l, tree, node) { give_up(l, tree, node) }
       let held = guard_value(l, tree, node)
@@ -2253,13 +2282,20 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
   var slot = -1
   if result != "" && !is_scalar(result) {
     let size = words(l, result)
-    slot = new_slot(l, size)
+    slot = reserved
+    if slot < 0 { slot = new_slot(l, size) }
     args.push(slot)
   }
   var code = -1
   if callee >= 0 {
     code = load(l, callee, 0)
     args.push(load(l, callee, 8))
+  } else if dynamic >= 0 {
+    // the object's data goes first; the method is found in its table, relative to the table
+    args.push(load(l, dynamic, 0))
+    let table = load(l, dynamic, 8)
+    let relative = load(l, table, 8 * dynamic_slot)
+    code = binary(l, "AddU", table, relative)
   }
   // a packed Bool element cannot be lent as a word: copy in, and out after the call
   var copied_from = List<Int>.new()
@@ -2290,7 +2326,7 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
   var d = -1
   if result != "" && slot < 0 { d = register(l) }
   var kind = ir.Kind.Call
-  if callee >= 0 { kind = ir.Kind.CallInd }
+  if callee >= 0 || dynamic >= 0 { kind = ir.Kind.CallInd }
   var i = instruction(kind, d, code, -1, target)
   i.args = move args
   if library { mark_position(l) }
@@ -2740,11 +2776,85 @@ fn conversion_position(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int
   l.site = read_position(l, tree, at)
 }
 
+// `object.method(..)` on a borrowed `dyn Trait`: the call goes through the table of the object
+fn dyn_call(l: mut Lower, tree: view List<ast.AstNode>, node: Int, receiver: Int, ty: view String) -> Int {
+  let name = ast.name_at(tree, node, 1)
+  var boxed = false
+  var trait_name = type_terms.dyn_trait(ty)
+  if ty.starts_with("Box<") {
+    boxed = true
+    trait_name = type_terms.dyn_trait(type_terms.box_payload(ty))
+  }
+  let t = l.trait_names.index_of(trait_name)
+  if t < 0 { unsupported("a dyn of an unknown trait") }
+  let index = l.trait_methods.at(t).index_of(name)
+  if index < 0 { unsupported("the method {name} of a dyn") }
+  let signature = signature_of(l, tree, l.trait_nodes.at(t).at(index), name, "", type_terms.empty())
+  var lent = List<Bool>.new()
+  for k in 1..signature.lent.len() { lent.push(signature.lent.at(k)) }
+  let nodes = call_nodes(tree, method_arguments(tree, node), -1)
+  // the room for the result comes first, then the object is found
+  l.result_slot = -1
+  if signature.result != "" && !is_scalar(signature.result) { l.result_slot = new_slot(l, words(l, signature.result)) }
+  let at = place(l, tree, receiver)
+  if boxed {
+    // a box holds the address of the object
+    l.dynamic = load(l, at.base, at.offset)
+  } else {
+    l.dynamic = offset_by(l, at.base, at.offset)
+  }
+  l.dynamic_slot = index + 1
+  return invoke(l, tree, nodes, -1, -1, lent, signature.result, false, false, -1)
+}
+
+// the table of `concrete` as a `dyn trait_name`: the drop glue, then each method of the trait in order
+fn dyn_table(l: mut Lower, trait_name: view String, concrete: view String) -> Int {
+  let key = "{trait_name}:{concrete}"
+  let found = l.tables.index_of(key)
+  if found >= 0 { return found }
+  l.tables.push(String.from(key))
+  return l.tables.len() - 1
+}
+
+// the rows of the tables, once every body is lowered: the drop glue of the data, then each method of the trait
+fn finish_tables(l: mut Lower) {
+  for number in 0..l.tables.len() {
+    let key = String.from(l.tables.at(number))
+    let trait_name = String.from(key.slice(0, key.find(":")))
+    let concrete = String.from(key.slice(key.find(":") + 1, key.len()))
+    var row = List<Int>.new()
+    row.push(helper(l, "__drop_dyn_data", "{number}:{concrete}"))
+    let t = l.trait_names.index_of(trait_name)
+    if t < 0 { unsupported("the trait {trait_name}") }
+    for name in l.trait_methods.at(t) {
+      let target = named_target(l, method_label(l, concrete, name, trait_name))
+      if target < 0 { unsupported("the method {name} of {concrete} as a dyn {trait_name}") }
+      row.push(target)
+    }
+    l.vtables.push(move row)
+  }
+}
+
 fn box_static(l: mut Lower, tree: view List<ast.AstNode>, node: Int, name: view String) -> Int {
   let argument = ast.child(tree, method_arguments(tree, node), 0)
   var address = -1
   if name == "from_runtime_word" {
     address = expression(l, tree, argument)
+  } else if name == "new" && type_terms.dyn_trait(type_terms.box_payload(type_of(l, node))) != "" {
+    let trait_name = type_terms.dyn_trait(type_terms.box_payload(type_of(l, node)))
+    let concrete = type_of(l, argument)
+    let v = argument_value(l, tree, argument)
+    let size = words(l, concrete)
+    let bytes = constant(l, 16 + 8 * max(1, size))
+    let block = register(l)
+    emit(l, instruction(ir.Kind.Alloc, block, bytes, -1, 0))
+    let data = offset_by(l, block, 16)
+    if is_scalar(concrete) { store(l, data, 0, v) } else { copy_words(l, data, v, size) }
+    store(l, block, 0, data)
+    let table = register(l)
+    emit(l, instruction(ir.Kind.VTable, table, -1, -1, dyn_table(l, trait_name, concrete)))
+    store(l, block, 8, table)
+    address = block
   } else if name == "new" {
     let payload = type_terms.box_payload(type_of(l, node))
     let v = argument_value(l, tree, argument)
@@ -2770,6 +2880,13 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     let nodes = method_nodes(l, tree, node, target)
     let ty = receiver_type(l, receiver)
     let optional = ty.starts_with("Option<") || ty.starts_with("Result<")
+    // a text that is computed is bound to a variable before the call, as the other temporaries are
+    if ty == "Text" && l.signatures.at(target).receiver && (tag(tree, receiver) == "Call" || tag(tree, receiver) == "Method") {
+      let value = expression(l, tree, receiver)
+      let held = register(l)
+      copy(l, held, value)
+      return invoke_direct(l, tree, nodes, target, held)
+    }
     if optional && l.signatures.at(target).receiver && !owns(l, ty) && !is_stored(l, tree, receiver) {
       // The checker binds the temporary receiver, then passes a copy of the binding by value.
       let value = expression(l, tree, receiver)
@@ -2795,6 +2912,7 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     return box_static(l, tree, node, name)
   }
   let ty = receiver_type(l, receiver)
+  if ty.starts_with("$dyn<") || ty.starts_with("Box<$dyn<") { return dyn_call(l, tree, node, receiver, ty) }
   if count == 0 && name == "take" && is_box(l, ty) {
     give_up(l, tree, receiver)
     let cell = load(l, variable(l, tree, receiver), 0)
@@ -3428,7 +3546,7 @@ fn drop_value(l: mut Lower, ty: view String, base: Int, offset: Int) {
   if destructor >= 0 {
     let whole = offset_by(l, base, offset)
     var saved = -1
-    if l.threaded { saved = thread_op(l, "DropEnter", List<Int>.new()) }
+    if l.guard_drops { saved = thread_op(l, "DropEnter", List<Int>.new()) }
     var call = instruction(ir.Kind.Call, -1, -1, -1, destructor)
     call.args.push(whole)
     if l.signatures.at(destructor).lib { mark_position(l) }
@@ -4268,7 +4386,7 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
       let receiver = ast.child(tree, target, 0)
       let sequence = receiver_type(l, receiver)
       let held = element(sequence)
-      if is_list(sequence) && owns(l, held) && (can_propagate(tree, receiver) || (l.recover && !l.in_library)) {
+      if is_list(sequence) && owns(l, held) && (can_propagate(tree, receiver) || (l.threaded && !l.in_library)) {
         unsupported("an owned element assigned with workers or before `?` in its list")
       }
       let index = expression(l, tree, ast.child(tree, ast.child(tree, target, 2), 0))
@@ -4582,8 +4700,8 @@ fn for_temporary(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
 // A borrowed sequence counts to its original length. An array literal is kept in its own slot.
 fn for_sequence(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view String) {
   let source = ast.child(tree, node, 3)
-  let plain_for = tree.at(ast.child(tree, node, 0)).tag == "_" && tree.at(ast.child(tree, node, 2)).tag == "false" &&
-    tree.at(ast.child(tree, node, 4)).tag == "_"
+  let mutable = tree.at(ast.child(tree, node, 2)).tag == "true"
+  let plain_for = tree.at(ast.child(tree, node, 0)).tag == "_" && tree.at(ast.child(tree, node, 4)).tag == "_"
   let temporary = tree.at(source).tag == "Call" || tree.at(source).tag == "Move" || (tree.at(source).tag == "Un" && ast.name_at(tree, source, 0) == "?") || (tree.at(source).tag == "Method" && !is_element(l, tree, source))
   let array = is_array(ty)
   let literal = array && tree.at(source).tag == "Array"
@@ -4597,6 +4715,8 @@ fn for_sequence(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view 
   }
   var held = element(ty)
   if array { held = copy_array_element(l, ty) }
+  // `for mut x in list` names the elements themselves
+  if mutable && (temporary || !owns(l, held)) { unsupported("this `for mut` over {ty}") }
   let saved = l.site
   position(l, tree, source)
   let loop_site = l.site
@@ -4765,6 +4885,7 @@ fn type_name(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
     if tree.at(result).tag == "_" { return "fn({arguments})" }
     return "fn({arguments}) -> {type_name(l, tree, result)}"
   }
+  if tree.at(node).tag == "DynType" { return "$dyn<{ast.name_at(tree, node, 0)}>" }
   if tree.at(node).tag != "Type" { unsupported("the type node {tree.at(node).tag}") }
   var given = List<String>.new()
   let list = ast.child(tree, node, 1)
@@ -5030,7 +5151,7 @@ fn signature_of(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: vi
       let ty = type_terms.substitute(type_name(l, tree, ast.child(tree, at, 2)), sub)
       mode = ast.child(tree, at, 1)
       let size = words(l, ty)
-      by_address = tree.at(mode).tag == "View" && (owns(l, ty) || is_slice(ty))
+      by_address = tree.at(mode).tag == "View" && (owns(l, ty) || is_slice(ty) || ty.starts_with("$dyn<"))
       var taken = String.new()
       if tree.at(mode).tag == "Own" && owns(l, ty) { taken = move ty }
       takes.push(move taken)
@@ -5509,6 +5630,9 @@ fn routine(l: mut Lower, tree: view List<ast.AstNode>, k: Int) -> ir.Function {
     drop_environment(l, tree, ty)
   } else if name == "__drop_box" {
     drop_box(l, ty)
+  } else if name == "__drop_dyn_data" {
+    let concrete = String.from(ty.slice(ty.find(":") + 1, ty.len()))
+    if owns(l, concrete) { drop_value(l, concrete, 0, 0) }
   } else if name == "__drop_enum" {
     let walk = DropWalk { ty: String.new(), members: List<String>.new(), next: -1, pending: -1, grow: -1, stride: -1 }
     drop_variant(l, ty, 0, 0, walk)
@@ -5527,6 +5651,8 @@ fn routine(l: mut Lower, tree: view List<ast.AstNode>, k: Int) -> ir.Function {
       if l.helpers.at(j).kind == "__panic_drop" { before = before + 1 }
     }
     name.push_int(before)
+  } else if name == "__drop_dyn_data" {
+    name.push_str(ty.slice(0, ty.find(":")))
   } else if ty != "" { name.push_int(k) }
   return ir.Function {
     name: move name,
@@ -5844,6 +5970,19 @@ fn release_heap_payload(l: mut Lower, ty: view String, base: Int, offset: Int, w
 }
 
 fn drop_box(l: mut Lower, ty: view String) {
+  if type_terms.dyn_trait(type_terms.box_payload(ty)) != "" {
+    // the table's own drop glue releases what the object holds
+    let cell = load(l, 0, 0)
+    let data = load(l, cell, 0)
+    let table = load(l, cell, 8)
+    let relative = load(l, table, 0)
+    let code = binary(l, "AddU", table, relative)
+    var call = instruction(ir.Kind.CallInd, -1, code, -1, 0)
+    call.args.push(data)
+    emit(l, move call)
+    emit(l, instruction(ir.Kind.Free, -1, cell, -1, 0))
+    return
+  }
   let members = drop_component(l, ty)
   if members.len() > 1 {
     let cell = load(l, 0, 0)
@@ -6695,6 +6834,70 @@ fn from_library(l: view Lower, node: Int) -> Bool {
   return node >= l.library || l.appended.contains(node)
 }
 
+// where the `derive` of the impl `trait_name` for `owner` is among the program's: -1 for a written impl
+fn derive_rank(tree: view List<ast.AstNode>, items: Int, owner: view String, trait_name: view String) -> Int {
+  var rank = 0
+  var at = items + 1
+  while at < tree.at(items).end {
+    let declaration = ast.child(tree, at, 2)
+    if tree.at(declaration).tag == "Derive" && ast.name_at(tree, declaration, 0) == owner {
+      let traits = ast.child(tree, declaration, 1)
+      var one = traits + 1
+      var k = 0
+      while one < tree.at(traits).end {
+        if ast.decoded_name(tree, one) == trait_name { return rank * 16 + k }
+        k = k + 1
+        one = tree.at(one).end
+      }
+    }
+    rank = rank + 1
+    at = tree.at(at).end
+  }
+  return -1
+}
+
+// The checker expands the derives in the order they are written, however the front end placed the impls
+fn order_derived(tree: view List<ast.AstNode>, items: Int, declarations: mut List<Int>, names: mut List<String>, owners: mut List<String>, traits: mut List<String>) {
+  var slots = List<Int>.new()
+  var ranks = List<Int>.new()
+  for k in 0..declarations.len() {
+    if owners.at(k) == "" || traits.at(k) == "" { continue }
+    let rank = derive_rank(tree, items, owners.at(k), traits.at(k))
+    if rank >= 0 {
+      slots.push(k)
+      ranks.push(rank)
+    }
+  }
+  if slots.len() < 2 { return }
+  // the order they should come in: by rank, the written order within a rank
+  var order = List<Int>.new()
+  for k in 0..slots.len() { order.push(k) }
+  for i in 1..order.len() {
+    var j = i
+    while j > 0 && ranks.at(order.at(j - 1)) > ranks.at(order.at(j)) {
+      order.swap(j - 1, j)
+      j = j - 1
+    }
+  }
+  var nodes = List<Int>.new()
+  var texts = List<String>.new()
+  var homes = List<String>.new()
+  var impls = List<String>.new()
+  for k in 0..order.len() {
+    let from = slots.at(order.at(k))
+    nodes.push(declarations.at(from))
+    texts.push(String.from(names.at(from)))
+    homes.push(String.from(owners.at(from)))
+    impls.push(String.from(traits.at(from)))
+  }
+  for k in 0..slots.len() {
+    declarations.set(slots.at(k), nodes.at(k))
+    names.set(slots.at(k), String.from(texts.at(k)))
+    owners.set(slots.at(k), String.from(homes.at(k)))
+    traits.set(slots.at(k), String.from(impls.at(k)))
+  }
+}
+
 fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
   let items = ast.child(tree, 0, 0)
   var declarations = List<Int>.new()
@@ -6765,6 +6968,18 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
       }
     } else if tree.at(declaration).tag == "Trait" {
       check_trait_declaration(tree, declaration)
+      var listed = List<String>.new()
+      var nodes = List<Int>.new()
+      let functions = ast.child(tree, declaration, 1)
+      var function_at = functions + 1
+      while function_at < tree.at(functions).end {
+        listed.push(ast.name_at(tree, function_at, 0))
+        nodes.push(function_at)
+        function_at = tree.at(function_at).end
+      }
+      l.trait_names.push(ast.name_at(tree, declaration, 0))
+      l.trait_methods.push(move listed)
+      l.trait_nodes.push(move nodes)
     } else if tree.at(declaration).tag != "Const" && tree.at(declaration).tag != "Derive" {
       unsupported("the declaration {tree.at(declaration).tag}")
     }
@@ -6772,6 +6987,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
   }
   var seen_heap_types = List<String>.new()
   record_heap_order(l, tree, items, seen_heap_types)
+  order_derived(tree, items, declarations, names, owners, traits)
   for k in 0..declarations.len() {
     var name = String.from(names.at(k))
     let owner = owners.at(k)
@@ -6825,6 +7041,17 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
       destructors_of(l, tree, found.node, pending, seen)
     }
   }
+  // a worker panic is recovered only when a body that is lowered starts one: a generic function nobody instantiates
+  // does not (the guards above go by the word `spawn` anywhere in the program)
+  for node in declarations {
+    if node < 0 { continue }
+    for inside in node..tree.at(node).end {
+      if tree.at(inside).tag == "Closure" && tree.at(ast.child(tree, inside, 3)).tag == "true" {
+        l.recover = true
+        l.guard_drops = true
+      }
+    }
+  }
   if main < 0 { unsupported("a program without main") }
   var out = ir.empty()
   out.main = main
@@ -6839,11 +7066,17 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
     if node >= 0 { out.functions.push(function(l, tree, node, k)) } else { out.functions.push(library_function(l, k)) }
   }
   for k in 0..l.lifted.len() { out.functions.push(lifted_function(l, tree, k)) }
+  finish_tables(l)
   // a routine may ask for another
   var k = 0
   while k < l.helpers.len() {
     out.functions.push(routine(l, tree, k))
     k = k + 1
+  }
+  for row in l.vtables {
+    var copied = List<Int>.new()
+    for entry in row { copied.push(entry) }
+    out.vtables.push(move copied)
   }
   for k in 0..l.locations.len() {
     out.locations.push(l.locations.at(k))
@@ -7134,6 +7367,7 @@ fn main() {
     dead: false,
     threaded: false,
     recover: false,
+    guard_drops: false,
     worker_done: false,
     completed: List<Int>.new(),
     forwarded: List<Int>.new(),
@@ -7143,6 +7377,14 @@ fn main() {
     flags: List<Int>.new(),
     capture_flags: List<Int>.new(),
     helpers: List<Routine>.new(),
+    trait_names: List<String>.new(),
+    trait_methods: List<List<String>>.new(),
+    trait_nodes: List<List<Int>>.new(),
+    dynamic: -1,
+    dynamic_slot: 0,
+    result_slot: -1,
+    tables: List<String>.new(),
+    vtables: List<List<Int>>.new(),
     first: 0,
     print_owned: -1,
   }
@@ -7182,7 +7424,6 @@ fn main() {
     l.checked.expressions.set(node, String.from("ThreadDone"))
     l.completed.push(closure)
   }
-  l.recover = l.threaded
   let result = program(l, file.nodes)
   let text = ir.show(result)
   print(text.slice(0, text.len() - 1))
