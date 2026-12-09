@@ -22,6 +22,10 @@ struct Asm {
   panics: List<PanicSite>,
   print_int: Int,
   print_bool: Int,
+  allocate: Int,
+  reallocate: Int,
+  free: Int,
+  memcpy: Int,
 }
 
 fn le(out: mut List<UInt8>, value: Int, size: Int) {
@@ -132,7 +136,11 @@ fn jump_if(a: mut Asm, cond: Int, to: Int) {
 
 fn emit_exit(code: mut List<Int>, status: Int) {
   code.push(movz(0, status))
-  code.push(movz(8, 93))
+  svc(code, 93)
+}
+
+fn svc(code: mut List<Int>, number: Int) {
+  code.push(movz(8, number))
   code.push(0xd4000001) // svc #0
 }
 
@@ -233,6 +241,68 @@ fn panic_if(a: mut Asm, cond: Int, message: view String, p: view ir.Program, loc
   let target = label(a)
   a.panics.push(PanicSite { label: target, start: start, length: text.len() })
   jump_if(a, cond, target)
+}
+
+// Each allocation is a private mapping with its mapped length in the first word.
+fn runtime_heap(a: mut Asm, p: view ir.Program) {
+  bind(a, a.allocate)
+  a.code.push(0xf100001f) // cmp x0, #0
+  panic_if(a, 11, "out of memory", p, 0)
+  a.code.push(0xb1002001) // adds x1, x0, #8 (mapping size)
+  panic_if(a, 6, "out of memory", p, 0)
+  a.code.push(movz(0, 0))
+  a.code.push(movz(2, 3)) // PROT_READ | PROT_WRITE
+  a.code.push(movz(3, 34)) // MAP_PRIVATE | MAP_ANONYMOUS
+  a.code.push(0x92800004) // movn x4, #0 (no file)
+  a.code.push(movz(5, 0))
+  svc(a.code, 222) // mmap
+  a.code.push(0xf100001f) // cmp x0, #0
+  panic_if(a, 11, "out of memory", p, 0)
+  a.code.push(0xf9000001) // str x1, [x0]
+  a.code.push(0x91002000) // add x0, x0, #8
+  a.code.push(0xd65f03c0) // ret
+
+  bind(a, a.free)
+  let done = label(a)
+  a.code.push(0xf100001f) // cmp x0, #0
+  jump_if(a, 0, done)
+  a.code.push(0xd1002000) // sub x0, x0, #8
+  a.code.push(0xf9400001) // ldr x1, [x0]
+  svc(a.code, 215) // munmap
+  bind(a, done)
+  a.code.push(0xd65f03c0)
+
+  bind(a, a.memcpy)
+  let byte_loop = label(a)
+  let copied = label(a)
+  a.code.push(0xf100005f) // cmp x2, #0
+  jump_if(a, 0, copied)
+  bind(a, byte_loop)
+  a.code.push(0x38401423) // ldrb w3, [x1], #1
+  a.code.push(0x38001403) // strb w3, [x0], #1
+  a.code.push(0xf1000442) // subs x2, x2, #1
+  jump_if(a, 1, byte_loop)
+  bind(a, copied)
+  a.code.push(0xd65f03c0)
+
+  // realloc(old: x0, bytes: x1, keep: x2) allocates, copies the live prefix and frees old.
+  bind(a, a.reallocate)
+  a.code.push(0xa9bf7bfd) // stp x29, x30, [sp, #-16]!
+  adjust_stack(a.code, 32, 0xd10003ff)
+  store(a.code, 0, 0) // old
+  store(a.code, 2, 1) // bytes to keep
+  a.code.push(0xaa0103e0) // mov x0, x1
+  call(a, a.allocate)
+  store(a.code, 0, 2) // new
+  load(a.code, 1, 0)
+  load(a.code, 2, 1)
+  call(a, a.memcpy)
+  load(a.code, 0, 0)
+  call(a, a.free)
+  load(a.code, 0, 2)
+  adjust_stack(a.code, 32, 0x910003ff)
+  a.code.push(0xa8c17bfd) // ldp x29, x30, [sp], #16
+  a.code.push(0xd65f03c0)
 }
 
 fn literal(a: mut Asm, hex: view String) {
@@ -462,6 +532,27 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
       memory(a, i)
     }
     CopyWords => { copy_words(a, i) }
+    Alloc | Realloc => {
+      load(a.code, 0, i.a)
+      if i.kind == ir.Kind.Alloc { call(a, a.allocate) }
+      else {
+        load(a.code, 1, i.b)
+        load(a.code, 2, i.c)
+        call(a, a.reallocate)
+      }
+      store(a.code, 0, i.d)
+    }
+    Free | ListFree => {
+      load(a.code, 0, i.a)
+      if i.kind == ir.Kind.ListFree { a.code.push(0xf9400000) } // ldr x0, [x0]
+      call(a, a.free)
+    }
+    MemCopy => {
+      load(a.code, 0, i.a)
+      load(a.code, 1, i.b)
+      load(a.code, 2, i.c)
+      call(a, a.memcpy)
+    }
     Check => {
       load(a.code, 0, i.a)
       load(a.code, 1, i.b)
@@ -570,17 +661,23 @@ fn generate(p: view ir.Program) -> List<UInt8> {
     code: List<Int>.new(), data: List<UInt8>.new(), addresses: List<Address>.new(),
     jumps: List<Jump>.new(), texts: List<Int>.new(), labels: List<Int>.new(),
     functions: List<Int>.new(), panics: List<PanicSite>.new(), print_int: -1, print_bool: -1,
+    allocate: -1, reallocate: -1, free: -1, memcpy: -1,
   }
   a.data.push(10.to_uint8()) // newline
   for hex in p.texts { literal(a, hex) }
   for i in 0..p.functions.len() { a.functions.push(label(a)) }
   a.print_int = label(a)
   a.print_bool = label(a)
+  a.allocate = label(a)
+  a.reallocate = label(a)
+  a.free = label(a)
+  a.memcpy = label(a)
   call(a, a.functions.at(p.main))
   emit_exit(a.code, 0)
   for i in 0..p.functions.len() { function(a, p, i) }
   runtime_print_int(a)
   runtime_print_bool(a)
+  runtime_heap(a, p)
   for i in 0..a.panics.len() {
     let mark = a.panics.at(i).label
     let start = a.panics.at(i).start

@@ -143,6 +143,10 @@ parity_case() {
 parity_case branches
 parity_case structs
 parity_case for_array
+parity_case fixed_arrays
+parity_case lists
+parity_case strings
+parity_case box
 
 printf '%s\n' 'fn f(x: Float, y: Float) -> Float { return x + y }' \
   'fn main() { let x = f(1.25, 2.75) }' >"$work/float.yx"
@@ -151,4 +155,4 @@ status=0
 "$work/a64" "$work/float.ir" -o "$work/float" 2>"$work/rejected" || status=$?
 [[ $status == 3 && ! -e "$work/float" ]]
 grep -q '^a64: unsupported:' "$work/rejected"
-echo 'a64_yx: deterministic ELF, scalar flow, calls, checked arithmetic and printing passed'
+echo 'a64_yx: deterministic ELF, scalar flow, calls, panics, printing and heap passed'
