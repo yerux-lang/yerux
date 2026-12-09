@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Compare selfhost with the Rust compiler on diagnostics, generated C and program behavior.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C

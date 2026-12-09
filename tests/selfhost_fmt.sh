@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Compare selfhost formatting with the Rust formatter and enforce the recorded parity floor.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"

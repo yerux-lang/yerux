@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Compare selfhost type checking and ownership diagnostics with the Rust compiler.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Compare selfhost module resolution with Rust on successful imports and rejected programs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C
