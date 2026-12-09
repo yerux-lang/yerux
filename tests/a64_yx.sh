@@ -174,6 +174,7 @@ parity_case fixed_arrays
 parity_case lists
 parity_case strings
 parity_case box
+parity_case heap_classes
 parity_case closures
 parity_case closures_owned
 parity_case concat
