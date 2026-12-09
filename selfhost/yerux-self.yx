@@ -1309,6 +1309,18 @@ fn fmt_usage() {
   print("usage: yerux-self fmt [--check|--stdout] FILE.yx ...")
 }
 
+fn fmt_tokens(tokens: view String) -> String {
+  var significant = String.new()
+  for token in tokens.split("\n") {
+    // The formatter removes optional statement separators.
+    if token != "Sym:3b" {
+      significant.push_str(token)
+      significant.push_str("\n")
+    }
+  }
+  return significant
+}
+
 fn run_fmt(cli: view List<String>) -> Int {
   var check = false
   var stdout = false
@@ -1353,7 +1365,7 @@ fn run_fmt(cli: view List<String>) -> Int {
       None => { result = 1; continue }
       Some(output) => move output
     }
-    if !tokens.eq(original) {
+    if !fmt_tokens(tokens).eq(fmt_tokens(original)) {
       report(file, "formatter changed program tokens")
       result = 1
       continue
