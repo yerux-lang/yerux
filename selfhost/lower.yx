@@ -1429,7 +1429,8 @@ fn guards(l: view Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, le
     let node = nodes.at(k)
     let kind = tag(tree, node)
     if k < lent.len() && lent.at(k) {
-      if kind != "Var" { places = true }
+      // a temporary lent is bound to a variable of its own first
+      if kind != "Var" && is_stored(l, tree, node) { places = true }
       continue
     }
     let literal = kind == "Un" && ast.name_at(tree, node, 0) == "-" && tree.at(ast.child(tree, node, 1)).tag == "Int"
@@ -3909,7 +3910,7 @@ fn tested_arms(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: In
   let mark = l.owned.len()
   var how = -2
   var v = -1
-  let stored = tree.at(scrutinee).tag == "Var" || tree.at(scrutinee).tag == "Field" || is_element(l, tree, scrutinee)
+  let stored = tree.at(scrutinee).tag == "Var" || tree.at(scrutinee).tag == "Field" || is_element(l, tree, scrutinee) || box_place(l, tree, scrutinee)
   if owns(l, ty) && stored && !is_variant(l, tree, scrutinee) {
     let where_it_is = place(l, tree, scrutinee)
     v = offset_by(l, where_it_is.base, where_it_is.offset)
