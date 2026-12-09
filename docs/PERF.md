@@ -239,6 +239,15 @@ A trustworthy per-operation profile is still needed before an allocation strateg
 change. Strings already use a geometric capacity growth policy in the runtime,
 so repeated append reallocations are not currently linear-growth reallocations.
 
+The next pass added a direct byte scan for one-byte `split` separators and made
+`join` reserve its exact output size even for short lists. On a three-run
+interleaved rerun (median seconds), the baseline -> updated results were C
+42 -> 42 ms, Yerux native 57 -> 57 ms, and Yerux C backend 44 -> 41 ms. The
+checksum remained `6957160`; the C backend change is small and should be treated
+as indicative on this shared host. The benchmark still combines all operations,
+and its C reference does not allocate split fields, so this does not measure
+split/join in isolation.
+
 
 ## Binary size and compile time (mean over benchmarks)
 
