@@ -194,9 +194,13 @@ Estado:
   nombre propio a los temporales que las copias de bucles reutilizan); `x64.yx` opera sobre esos registros, divide
   por constantes sin `idiv`, copia bloques cortos sin `rep movs` y cachea un bloque libre por tamaño en cada hilo.
   En `bench/src` (22 programas) la media geométrica es 1,06 veces el backend de Rust (era 1,7) y 18 cumplen 1,15.
-  Medido con la máquina cargada: `fib` 1,26 a 1,29, `textops` 1,17 a 1,2, y `sort` y `strbuild`, que oscilan entre
-  1,05 y 1,3 sin diferencia entre versiones del emisor. En `fib` el reparto de registros ya es casi el de Rust y la
-  alineación del código no explica la diferencia: hace falta un perfilador antes de seguir.
+  `x64.yx` no emite los bloques que solo saltan a otro (los saltos van directos al destino) y usa las formas cortas
+  (`imm8`, `disp8`) de `add`, `sub`, `cmp` y de los accesos al marco. Con eso `fib` pasó de 1,26 a 1,0 veces el
+  backend de Rust, y en los 18 programas medidos de `bench/src` la media geométrica es 1,04 y 14 cumplen 1,15
+  (tiempo de usuario, mejor de 3, solo CPU). Quedan por encima de 1,15 `sort` (1,33), `strbuild` (1,26),
+  `textops` (1,19) y `binary_trees` (1,3, 40 ms de ejecución). Sin `perf` en la máquina, el siguiente paso es un
+  muestreo con `gdb` de `sort` para ver si pesan más los registros derramados del bucle interior o el código del
+  tiempo de ejecución.
 - **B5, estado del lexer enlazado:** al emitir el AST enlazado con `yerux-self build selfhost/lexer.yx --emit-ast` y pasarlo
   a `lower`, se registran los `impl` de la biblioteca y se procesan sus constantes, firmas con slices o
   callbacks y primitivas de memoria. El preámbulo de concurrencia se carga por identificadores, de modo que la

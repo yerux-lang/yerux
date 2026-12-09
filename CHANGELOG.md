@@ -13,6 +13,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   accepted (friction 312).
 - `yerux-self check` reports the same errors as `yerux check` in more programs: no repeated or cascading errors, and
   missing method, type argument count and non-exhaustive literal `match` errors (H6).
+- `selfhost/x64.yx` skips blocks that only jump on and uses short immediates and displacements: `fib` runs as fast as the Rust backend (was 1.26x).
 - `selfhost/lower.yx` lowers `derive Clone` of structs and enums, generic ones too, and scalar fields or lengths of owning temporaries inside any expression.
 - `selfhost/lower.yx` lowers owned operands written before a `?`, `for` over `move list` or `call()?`, and `String.from(if c { "a" } else { "b" })`; the programs of `examples/real` that use `std.cli`/`std.json` lower like Rust except `apiserver` and `httprouter`.
 - `selfhost/parser.yx` records the position of `scope`, `while`, `if` and `parallel for`; `lower.yx` no longer searches the source for them.

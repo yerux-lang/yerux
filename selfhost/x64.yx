@@ -145,8 +145,32 @@ fn rex(a: mut Asm, reg: Int) {
 fn load_frame(a: mut Asm, reg: Int, disp: Int) {
   rex(a, reg)
   byte(a, 139)
-  byte(a, 133 + (reg % 8) * 8)
-  imm32(a, disp)
+  frame_displacement(a, reg, disp)
+}
+
+// the displacement of a frame word: one byte when it fits
+fn frame_displacement(a: mut Asm, reg: Int, disp: Int) {
+  if disp >= -128 && disp < 128 {
+    byte(a, 69 + (reg % 8) * 8)
+    byte(a, (disp + 256) % 256)
+  } else {
+    byte(a, 133 + (reg % 8) * 8)
+    imm32(a, disp)
+  }
+}
+
+// `add`, `sub` or `cmp` (extension 0, 5 or 7) of a register with a constant, in the short form when it fits
+fn alu_constant(a: mut Asm, extension: Int, reg: Int, value: Int) {
+  rex_extended(a, reg)
+  if value >= -128 && value < 128 {
+    byte(a, 131)
+    byte(a, 192 + extension * 8 + reg % 8)
+    byte(a, (value + 256) % 256)
+  } else {
+    byte(a, 129)
+    byte(a, 192 + extension * 8 + reg % 8)
+    imm32(a, value)
+  }
 }
 
 // mov to, from
@@ -163,8 +187,7 @@ fn move_register(a: mut Asm, to: Int, from: Int) {
 fn store_frame(a: mut Asm, reg: Int, disp: Int) {
   rex(a, reg)
   byte(a, 137)
-  byte(a, 133 + (reg % 8) * 8)
-  imm32(a, disp)
+  frame_displacement(a, reg, disp)
 }
 
 // the stack word of a spilled value, below the saved registers
@@ -314,10 +337,7 @@ fn immediate(a: view Asm, v: Int) -> Bool {
 fn compare_values(a: mut Asm, first: Int, second: Int) {
   let left = register_of(a, first, RAX)
   if immediate(a, second) {
-    rex_extended(a, left)
-    byte(a, 129)
-    byte(a, 248 + left % 8)
-    imm32(a, a.values.at(second))
+    alu_constant(a, 7, left, a.values.at(second))
     return
   }
   let right = register_of(a, second, RCX)
@@ -341,12 +361,12 @@ fn arithmetic(a: mut Asm, f: mut Frame, i: view ir.Inst) -> Bool {
       extension3(a, true, to, 0, to)
       byte(a, 105)
       byte(a, 192 + (to % 8) * 9)
+      imm32(a, a.values.at(i.b))
+    } else if kind == 0 {
+      alu_constant(a, 0, to, a.values.at(i.b))
     } else {
-      rex_extended(a, to)
-      byte(a, 129)
-      if kind == 0 { byte(a, 192 + to % 8) } else { byte(a, 232 + to % 8) }
+      alu_constant(a, 5, to, a.values.at(i.b))
     }
-    imm32(a, a.values.at(i.b))
   } else {
     let other = register_of(a, i.b, RCX)
     if kind == 2 {
