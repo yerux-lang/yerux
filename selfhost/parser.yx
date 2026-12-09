@@ -457,6 +457,11 @@ fn constructor_name(p: view Parser, start: Int, end: Int) -> Bool {
 
 fn after_name(p: mut Parser, name: view String) -> String {
   let start = p.i
+  // `String.name` and `Char.name` are calls of the built-in types
+  if p.build && (name == hex("String") || name == hex("Char")) && sym(p, ".") && is_name(p, 1) && !sym_at(p, 2, "(") {
+    let refused = fail_at(p, p.i + 2, "expected '('")
+    return String.new()
+  }
   var full_path = String.from(name)
   path_tail(p, full_path)
   let angle = p.i
@@ -470,7 +475,8 @@ fn after_name(p: mut Parser, name: view String) -> String {
       let values = args(p)
       return spanned(p, node3("Call", name, values, node1("ExplicitTypes", generic)), start - 1)
     }
-    if p.failed || !(sym(p, ".") || sym(p, "{{")) {
+    // a lower-case name is no type: `f<T>.x` reads as comparisons
+    if p.failed || !(sym(p, ".") || sym(p, "{{")) || (function && sym(p, ".")) {
       p.i = angle
       p.failed = false
       p.error_line = 0

@@ -61,3 +61,8 @@ temporales con plazos. El arnés es manual y queda fuera de la suite.
 `results.jsonl` tiene un registro por caso. Cada caso marcado conserva su fuente y sus diagnósticos en
 `case-<id>/`; en un desacuerdo de ejecución conserva también las salidas. Pasa uno o más archivos
 independientes como argumentos posicionales para repetir o reducir un hallazgo en un directorio de salida nuevo.
+
+Un caso con diferencias se reduce con `python3 tools/fuzz/reduce_selfhost.py case.yx -o reducido.yx` (corta por líneas y
+por tokens mientras el tipo de desacuerdo y los dos primeros mensajes no cambien; `--loose` solo exige el tipo).
+`tools/fuzz/mutators_semantic.py` reúne los mutadores que rompen una sola regla (modos, `move`, brazos de `match`,
+funciones de los tipos integrados, nombres reservados); `fuzz_selfhost.py` los usa como tercer mutador.

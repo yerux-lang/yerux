@@ -4,6 +4,11 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self` supports `to_string()` on every type that has `show`, and follows `/` and `%` in integer ranges (friction 316).
+- Fuzzing: `tools/fuzz/reduce_selfhost.py` shrinks a case where the Rust and selfhost compilers disagree, and
+  `tools/fuzz/mutators_semantic.py` adds mutators that break one rule of the language (modes, moves, arms, names).
+- `yerux-self` compiles `a.eq(b)` and `a.cmp(b)` on numbers, `Char` and `Bool`, and reports eight more diagnostics like
+  `yerux check` does (friction 315).
 - A variant matched twice is an error also when the enum owns memory; the second arm used to be dead code (friction 314).
 - `yerux-self check` rejects what it accepted or only stopped on in code generation: `print` of a list, `match` over a
   sized integer, map keys without `Hash`, types named like built-in ones and unknown functions of built-in types

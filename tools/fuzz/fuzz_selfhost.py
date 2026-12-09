@@ -19,6 +19,7 @@ import tempfile
 import fuzz_backends
 import fuzz_syntax
 import fuzz_valid
+import mutators_semantic
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -139,7 +140,7 @@ def generate(rust, seed, count):
     if not all(seeds.values()):
         raise ValueError("no valid standalone seeds in tests/ or examples/")
     profiles = tuple(fuzz_backends.GENERATORS)
-    mutators = (fuzz_valid.mutate, fuzz_syntax.mutate)
+    mutators = (fuzz_valid.mutate, fuzz_syntax.mutate, mutators_semantic.mutate)
     index = seed
     seen = set()
     while len(seen) < count:

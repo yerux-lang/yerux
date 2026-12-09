@@ -2531,7 +2531,7 @@ fn string_method(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, ty
     if is_static { actual_receiver = -1 }
     return emit_call(gen, tree, method, receiver_type, args, actual_receiver, ty)
   }
-  if !is_static && name == "show" && tree.at(args).end == args + 1 {
+  if !is_static && (name == "show" || name == "to_string") && tree.at(args).end == args + 1 {
     let value = expression(gen, tree, recv)
     let shown = temp(gen, tree, ty, String.from("nx_str_new()"))
     append_show(gen, tree, shown, value)
@@ -2595,6 +2595,14 @@ fn string_method(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, ty
       if name == "sub" { return temp(gen, tree, ty, "(({pointer.code}) - ({operand.code}))") }
       if name == "offset_from" { return temp(gen, tree, ty, "((int64_t)(({pointer.code}) - ({operand.code})))") }
       unsupported("Ptr method {name}")
+    }
+    if (receiver_type == "Char" || receiver_type == "Bool") && (name == "eq" || name == "cmp") {
+      let left = expression(gen, tree, recv)
+      let saved = temp(gen, tree, left.ty, left.code)
+      let right = expression(gen, tree, args + 1)
+      let other = temp(gen, tree, right.ty, right.code)
+      if name == "eq" { return temp(gen, tree, ty, "({saved.code} == {other.code})") }
+      return temp(gen, tree, ty, "({saved.code} < {other.code} ? -1 : {saved.code} > {other.code} ? 1 : 0)")
     }
     let integer = integer_c(receiver_type)
     let float = floating_c(receiver_type)
@@ -3570,6 +3578,8 @@ fn lower_statement(gen: mut Generator, tree: view List<ast.AstNode>, node: Int) 
     let tail = String.from(gen.value_target)
     var at = node + 1
     while at < tree.at(node).end {
+      // a `scope` carries the position of its keyword after the statements
+      if tree.at(at).tag == "Pos" { at = tree.at(at).end; continue }
       if tree.at(at).end == tree.at(node).end { gen.value_target = String.from(tail) }
       else { gen.value_target = String.new() }
       statement(gen, tree, at)
