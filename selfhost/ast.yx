@@ -19,10 +19,13 @@ pub struct AstNode { tag: String, end: Int, start: Int, stop: Int }
 pub struct AstReader { source: String, cursor: Int, nodes: List<AstNode> }
 
 // The bootstrap backend supplies C shims for these standard-library modules.
+// Note: depends on src/c_selfhost_*.h: a module listed here needs its C shim there.
 pub fn bootstrap_module(name: view String) -> Bool {
   return name == "std.io" || name == "std.fs" || name == "std.env" || name == "std.process"
 }
 
+// Note: does not return. A malformed tree means a stage upstream is broken, not that the user's program is wrong, so it
+// prints and exits 2 (the usage/internal status) instead of producing a diagnostic with a source position.
 pub fn artifact_error(message: Text) {
   print(message)
   env.exit(2)
