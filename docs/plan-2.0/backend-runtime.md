@@ -305,8 +305,8 @@ Estado:
   Pendiente: `derive Clone` de genéricos, un campo de un temporal propio dentro de una expresión mayor, interpolar un
   temporal propio, y `assert_eq` de tipos que no se comparan con una instrucción. No se ha ejecutado el
   IR con hilos a través de `x64.yx`.
-  `lower` deduce de las líneas de la fuente la posición de `scope`, `for`, `while`, `if`, `match`, `return` y
-  `parallel`, que el AST no guarda.
+  El parser emite la posición de `scope`, `for`, `while`, `if`, `match`, `return` y `parallel`; `lower` ya no la
+  deduce de las líneas de la fuente.
   `prelude_spawn` no es un módulo aparte: `yerux-self` lo añade a los programas con `spawn` y Rust rechaza
   importarlo.
 - **B3 casi cubierto en `x64.yx`:** el asignador libera y reutiliza (clases de tamaño, `mmap` aparte para bloques

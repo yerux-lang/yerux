@@ -1091,6 +1091,7 @@ fn if_stmt(p: mut Parser) -> String {
 
 // With `value`, the statement may give the value of the enclosing branch (see `value_block`).
 fn if_stmt_in(p: mut Parser, value: Bool) -> String {
+  let keyword = p.i - 1
   let cond = parse_expr(p)
   var yes = String.new()
   if value { yes = value_block(p) } else { yes = block(p) }
@@ -1101,14 +1102,15 @@ fn if_stmt_in(p: mut Parser, value: Bool) -> String {
       no = "Block([{inner}])"
     } else if value { no = value_block(p) } else { no = block(p) }
   }
-  return node3("If", cond, yes, no)
+  return positioned(p, node3("If", cond, yes, no), keyword)
 }
 
 fn loop_stmt(p: mut Parser, label: view String, is_parallel: Bool) -> String {
   let line = p.tokens.at(p.i).line
   if !is_parallel && eat_kw(p, "while") {
+    let at = p.i - 1
     let cond = parse_expr(p)
-    return node3("While", label, cond, block(p))
+    return positioned(p, node3("While", label, cond, block(p)), at)
   }
   var parallel_at = p.i
   if is_parallel { parallel_at = p.i - 1 }
@@ -1148,11 +1150,13 @@ fn loop_stmt(p: mut Parser, label: view String, is_parallel: Bool) -> String {
     if end != "_" {
       let closure = "Closure(false,false,true,false,[Param({n},Own,Type(496e74,[]))],_,{body})"
       let marked = positioned(p, move closure, parallel_at)
-      return "Expr(Call(5f5f706172616c6c656c5f72616e6765,[{first},{end},Bool({inclusive}),{marked}]))"
+      let call = positioned(p, "Call(5f5f706172616c6c656c5f72616e6765,[{first},{end},Bool({inclusive}),{marked}])", parallel_at)
+      return "Expr({call})"
     }
     let plain = "Closure(false,false,true,false,[Param({n},View,_)],_,{body})"
     let closure = positioned(p, move plain, parallel_at)
-    return "Expr(Call(5f5f706172616c6c656c5f6c697374,[{first},{closure}]))"
+    let call = positioned(p, "Call(5f5f706172616c6c656c5f6c697374,[{first},{closure}])", parallel_at)
+    return "Expr({call})"
   }
   // positioned at the `for` itself: where the Rust compiler reports a panic of the loop
   var made = "For({label},{n},{mutable},{iter},{step},{body})"
@@ -1242,8 +1246,9 @@ fn statement(p: mut Parser) -> String {
   } else if eat_kw(p, "unsafe") {
     out = node1("Unsafe", block(p))
   } else if eat_kw(p, "scope") {
+    let keyword = p.i - 1
     p.thread_scopes = p.thread_scopes + 1
-    out = node1("Scope", block(p))
+    out = positioned(p, node1("Scope", block(p)), keyword)
     p.thread_scopes = p.thread_scopes - 1
   } else if eat_kw(p, "if") {
     return if_stmt(p)

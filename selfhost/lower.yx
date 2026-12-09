@@ -902,42 +902,9 @@ fn column_of(l: view Lower, line: Int, column: Int, word: view String) -> Int {
   return 0
 }
 
-// the position the tree gives a statement, in imported modules too; without one, the source is searched
-fn statement_position(l: mut Lower, tree: view List<ast.AstNode>, node: Int, word: view String) {
-  if position_node(tree, node) >= 0 { position(l, tree, node) } else { keyword_position(l, tree, node, word) }
-}
-
-// A destructor of the library called as a statement leaves a block is placed at the statement, which the tree gives
-// no position: its keyword is the last `word` at or above what the statement holds.
-fn keyword_position(l: mut Lower, tree: view List<ast.AstNode>, node: Int, word: view String) {
-  var inside = -1
-  for at in node..tree.at(node).end {
-    if tree.at(at).tag == "Pos" { inside = at; break }
-  }
-  if inside < 0 { return }
-  var site = read_position(l, tree, inside)
-  if site.file != 0 || site.line < 1 || site.line > l.lines.len() { return }
-  var line = site.line
-  var limit = site.column - 1
-  while line >= 1 {
-    let text = l.lines.at(line - 1)
-    var at = min(limit, text.len()) - word.len()
-    while at >= 0 {
-      var same = true
-      for k in 0..word.len() {
-        if text.byte(at + k) != word.byte(k) { same = false }
-      }
-      if same {
-        site.line = line
-        site.column = at + 1
-        l.site = site
-        return
-      }
-      at = at - 1
-    }
-    line = line - 1
-    if line >= 1 { limit = l.lines.at(line - 1).len() }
-  }
+// the position the parser gives a statement: its keyword
+fn statement_position(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
+  if position_node(tree, node) >= 0 { position(l, tree, node) }
 }
 
 // the first position written inside `node`
@@ -4149,17 +4116,15 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   lend_functions(l, tree, node)
   // what a block releases as it ends is placed at the statement the block belongs to
   let around = l.site
-  if kind == "Scope" { statement_position(l, tree, node, "scope") }
-  if kind == "For" { statement_position(l, tree, node, "for") }
-  if kind == "While" { statement_position(l, tree, node, "while") }
-  if kind == "If" { statement_position(l, tree, node, "if") }
-  if kind == "Match" { statement_position(l, tree, node, "match") }
-  // `parallel for` arrives as a call of the prelude without a position
+  if kind == "Scope" { statement_position(l, tree, node) }
+  if kind == "For" { statement_position(l, tree, node) }
+  if kind == "While" { statement_position(l, tree, node) }
+  if kind == "If" { statement_position(l, tree, node) }
+  if kind == "Match" { statement_position(l, tree, node) }
+  // `parallel for` arrives as a call of the prelude, positioned at its keyword
   if kind == "Expr" {
     let inner = ast.child(tree, node, 0)
-    if tree.at(inner).tag == "Call" && ast.name_at(tree, inner, 0).starts_with("__parallel_") && position_node(tree, inner) < 0 {
-      keyword_position(l, tree, node, "parallel")
-    }
+    if tree.at(inner).tag == "Call" && ast.name_at(tree, inner, 0).starts_with("__parallel_") { statement_position(l, tree, inner) }
   }
   if kind == "Let" {
     if children(tree, node) != 3 { unsupported("this `let`") }
@@ -4305,7 +4270,7 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     l.current = block(l)
   } else if kind == "Return" {
     let outer_site = l.site
-    statement_position(l, tree, node, "return")
+    statement_position(l, tree, node)
     let own_site = l.site
     l.site = outer_site
     if children(tree, node) > 0 && tree.at(ast.child(tree, node, 0)).tag != "_" {
