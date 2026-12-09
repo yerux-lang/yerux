@@ -1017,3 +1017,24 @@ fn main() {
   print(b.has("x"))
 }
 ```
+### 320. Fixed: the three open first messages of the parser (H7, batch 5)
+
+`Option.label` / `Result.foo(1)` without type arguments now ask for them (`cannot infer the type argument(s) T of
+Option.label`) and `String.at` reads `type String has no method 'at'`, as `yerux check` does. `expected '{'` vs
+`missing '{'` was not a parser difference: the driver appends the prelude when the source names `Map`/`List`, which
+moves the point where the braces run out. Seed 760000 (250 cases, 235 matched) leaves 14 first-message differences open:
+`Box<..>` field/method access, `Int.new`/`Int.from` read as an array type, `Result` without `.Variant`, a missing `)`,
+a `const` computed from a non-literal, and the `Int<0..99>` range shown in `Option<..>`. Tests `tests/e2549_*` to `tests/e2551_*`.
+
+### 321. Fixed: the 14 open fuzz differences of seed 760000 (H7, batch 6)
+
+`yerux-self check` now rejects what `yerux check` rejects in these groups: a field of a `Box`, `List`, number, `Bool`, `Char` or
+`Text` (`type Box<Point> has no fields`), a method `Box` does not have, `Box`/`Ptr` written without a type argument (the parser,
+unless the program defines its own `Box`), `[Int; 3].new()` (one error, the missing variable `Int`), `Option`/`Result` named
+without `.Variant`, a name that is no struct followed by `{ id: 1 }` (`f(id { id: 1 })` closes at the name), `Point {,}`, a
+Float in a `const` initializer, `==`/`!=` on a type parameter without the `Equal` bound, and `Map<Int, Int>.new(5)` naming the
+full type. Type parameters, `Option` and array literals hold plain `Int` for a value of `Int<lo..hi>`. A compile-time panic
+(`integer overflow in addition`) on `a <= 9223372036854775807` in a condition is gone. Tests `tests/e2552_*` to `tests/e2566_*`.
+Seed 760000 now has 0 first-message differences; seed 770000 (250 cases) shows 10 new ones (`import` after a declaration, a
+non-constant range bound, missing patterns of a tuple/variant payload, `dyn Trait` outside `Box`, `to_string(x)` arity, the
+literal bound of `Int<..MAX-1>`).

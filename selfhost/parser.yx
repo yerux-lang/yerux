@@ -398,7 +398,16 @@ fn type_inner(p: mut Parser) -> String {
     return node2("BracketType", item, len)
   }
   if eat(p, "(") { return tuple_type(p) }
+  let name_at = p.i
   let name = path(p)
+  if p.build && !sym(p, "<") && p.i == name_at + 1 && (name == hex("Box") || name == hex("Ptr")) && !p.structs.contains(name) {
+    let written = String.from(p.tokens.at(name_at).text)
+    if fail_at(p, name_at, "{written} needs a type argument") {
+      if written == "Box" { note(p, "help: write Box<T>, e.g. `Box<Tree>`") }
+      else { note(p, "help: write Ptr<T>, for example Ptr<UInt8>") }
+    }
+    return String.new()
+  }
   return node2("Type", name, type_args(p, name))
 }
 
@@ -491,14 +500,17 @@ fn after_name(p: mut Parser, name: view String) -> String {
       generic = missing()
     }
   }
-  let has_fields = is_name(p, 1) && sym_at(p, 2, ":") && !kw_at(p, 3, "while") && !kw_at(p, 3, "for")
-  let empty_literal = sym_at(p, 1, "}}") && (generic != "_" || constructor_name(p, start, angle))
+  var has_fields = is_name(p, 1) && sym_at(p, 2, ":") && !kw_at(p, 3, "while") && !kw_at(p, 3, "for")
+  // a name that is no struct is not followed by a literal: `f(id {{ id: 1 }})` closes at the name
+  if p.build && has_fields && generic == "_" && !constructor_name(p, start, angle) { has_fields = false }
+  // `Point {{,}}` is a literal whose first field name is missing
+  let empty_literal = (sym_at(p, 1, "}}") && (generic != "_" || constructor_name(p, start, angle))) ||
+    (p.build && sym_at(p, 1, ",") && generic == "_" && constructor_name(p, start, angle))
   let shorthand = is_name(p, 1) && (sym_at(p, 2, ",") || sym_at(p, 2, "}}")) && constructor_name(p, start, angle)
   // `N { move name }` is read as a literal so that it can be explained
   let moved = p.build && kw_at(p, 1, "move") && is_name(p, 2) && (sym_at(p, 3, ",") || sym_at(p, 3, "}}")) &&
     constructor_name(p, start, angle)
-  if p.build && !p.failed && (name == hex("Option") || name == hex("Result")) && !sym(p, ".") &&
-      (generic != "_" || sym(p, "{{")) {
+  if p.build && !p.failed && (name == hex("Option") || name == hex("Result")) && start == angle && !sym(p, ".") {
     let shown = unhex(name)
     let refused = fail(p, "expected '.Variant' after the enum {shown}")
   }
