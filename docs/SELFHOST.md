@@ -726,4 +726,8 @@ fast run then had 121 remaining failures, all in accepted programs: 54 codegen
 gaps, 21 checker gaps, 21 missing stdlib items, 13 parser gaps, 8 panic-output
 mismatches, and 4 parser/diagnostic failures. This is a classification of the
 fast subset, not the full corpus; the largest remaining group is codegen, whose
-constructs do not share one small fix.
+constructs do not share one small fix. The generated recognition table in
+`selfhost/check/names.yx` has since been regenerated from the current stdlib;
+it now includes `std.text.escape_html` and `std.text.parse_urlencoded`, which
+were absent from the table. Verify future additions with
+`tests/selfhost_names.sh`.
