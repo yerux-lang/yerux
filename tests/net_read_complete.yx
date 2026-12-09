@@ -1,0 +1,40 @@
+// mode: run
+import std.net
+import std.io
+import std.time
+
+fn serve(listener: net.TcpListener) -> Result<Int, io.IoError> {
+  let peer = net.accept(listener)?
+  let sent_first = net.write(peer, "GET / HTTP/1.1\r\nX: ")?
+  time.sleep_ms(10)
+  let sent_rest = net.write(peer, "ok\r\n\r\nBODYabcdef")?
+  let closed_peer = net.close_stream(move peer)?
+  let closed_listener = net.close_listener(move listener)?
+  return Ok(sent_first + sent_rest)
+}
+
+fn run() -> Result<Int, io.IoError> {
+  let addr = net.address("127.0.0.1", 0)?
+  let listener = net.listen(addr)?
+  let bound = net.listener_local_addr(listener)?
+  scope {
+    let worker = spawn move || serve(move listener)
+    var stream = net.connect(bound)?
+    let header = net.read_until(stream, "\r\n\r\n", 128)?
+    print(header)
+    let body = net.read_exact(stream, 4)?
+    print(body)
+    let tail = net.read_exact(stream, 6)?
+    print(tail)
+    let closed = net.close_stream(move stream)?
+    print(worker.join().unwrap().unwrap())
+  }
+  return Ok(0)
+}
+
+fn main() {
+  match run() {
+    Ok(_) => {}
+    Err(e) => { print(e.message) }
+  }
+}
