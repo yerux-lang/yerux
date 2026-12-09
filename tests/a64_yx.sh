@@ -10,12 +10,13 @@ trap 'rm -rf "$work"' EXIT
 "$Y" build selfhost/a64.yx --native --no-opt -o "$work/a64" >/dev/null
 lower_ir() {
   local name=$1
+  local source=${2:-$work/$name.yx}
   if [[ -n ${SELFHOST_BIN_DIR:-} ]]; then
-    "$SELFHOST_BIN_DIR/yerux-self" build "$work/$name.yx" --emit-ast -o "$work/$name.ast"
-    "$SELFHOST_BIN_DIR/lower" "$work/$name.ast" "$work/$name.yx" \
+    "$SELFHOST_BIN_DIR/yerux-self" build "$source" --emit-ast -o "$work/$name.ast"
+    "$SELFHOST_BIN_DIR/lower" "$work/$name.ast" "$source" \
       "$SELFHOST_BIN_DIR/runtime/native-library.ast"
   else
-    "$Y" ir "$work/$name.yx" --full --no-opt
+    "$Y" ir "$source" --full --no-opt
   fi
 }
 
@@ -164,11 +165,10 @@ parity_case atomic
 golden_case() {
   local name=$1 status=0 stdin=/dev/null stderr=/dev/null
   local args=()
-  cp "tests/$name.yx" "$work/$name.yx"
   [[ ! -f "tests/$name.stdin" ]] || stdin="tests/$name.stdin"
   [[ ! -f "tests/expected/$name.stderr" ]] || stderr="tests/expected/$name.stderr"
   [[ ! -f "tests/$name.args" ]] || mapfile -t args <"tests/$name.args"
-  lower_ir "$name" >"$work/$name.ir"
+  lower_ir "$name" "tests/$name.yx" >"$work/$name.ir"
   "$work/a64" "$work/$name.ir" -o "$work/$name"
   run_arm "$work/$name" "${args[@]}" <"$stdin" >"$work/actual" 2>"$work/stderr" || status=$?
   [[ $status == "$(cat "tests/expected/$name.code")" ]]
@@ -186,6 +186,10 @@ golden_case env_process
 golden_case process_pipes
 golden_case process_timeout
 golden_case std_net_accept
+# The selfhost front end does not yet lower the Range type node.
+SELFHOST_BIN_DIR= golden_case range_panic_extreme
+SELFHOST_BIN_DIR= golden_case range_panic_sized
+SELFHOST_BIN_DIR= golden_case range_panic_neg
 
 cat >"$work/dynamic.ir" <<'IR'
 program main=f1

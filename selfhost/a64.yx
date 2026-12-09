@@ -2,6 +2,7 @@
 import std.env
 import std.fs
 import std.io
+import std.text
 import ir
 
 const BASE: Int = 4194304
@@ -160,12 +161,13 @@ fn mov(code: mut List<Int>, to: Int, from: Int) {
 }
 
 // Write the whole buffer in x1/x2, retrying short writes and EINTR.
+// The integer formatter passes its destination in x6.
 fn emit_write(a: mut Asm, fd: Int) {
   let retry = label(a)
   let done = label(a)
   a.code.push(movz(8, 64))
   bind(a, retry)
-  a.code.push(movz(0, fd))
+  if fd >= 0 { a.code.push(movz(0, fd)) } else { mov(a.code, 0, 6) }
   a.code.push(0xd4000001)
   a.code.push(0xb100101f) // cmn x0, #4 (EINTR)
   jump_if(a, 0, retry)
@@ -217,7 +219,8 @@ fn runtime_print_int(a: mut Asm) {
   bind(a, positive)
   a.code.push(0x910083e2) // add x2, sp, #32
   a.code.push(0xcb010042) // sub x2, x2, x1
-  emit_write(a, 1)
+  a.code.push(0xcb070042) // sub x2, x2, x7 (1 to omit the newline)
+  emit_write(a, -1)
   a.code.push(0x910083ff) // add sp, sp, #32
   a.code.push(0xd65f03c0) // ret
 }
@@ -383,6 +386,29 @@ fn integer_bits(name: view String) -> Int {
   return 0
 }
 
+fn range_integer(s: view String) -> Int {
+  match text.parse_int(s) {
+    Ok(n) => { return n }
+    Err(_) => { die("invalid interval bound in IR", 2) }
+  }
+  return 0
+}
+
+fn interval_panic(a: mut Asm, low: Int, high: Int, p: view ir.Program, loc: Int) {
+  let valid = label(a)
+  jump_if(a, 9, valid) // LS: inside the interval
+  mov(a.code, 12, 0) // preserve the tested value across write
+  write_literal(a, 2, "panic: integer conversion out of range: ")
+  mov(a.code, 0, 12)
+  a.code.push(movz(6, 2))
+  a.code.push(movz(7, 1)) // no newline
+  call(a, a.print_int)
+  let position = panic_position(p, loc)
+  write_literal(a, 2, " not in {low}..{high}\n{position}")
+  emit_exit(a.code, 101)
+  bind(a, valid)
+}
+
 fn check_range(a: mut Asm, name: view String, p: view ir.Program, loc: Int) {
   let messages = ["integer overflow in addition", "integer overflow in subtraction",
     "integer overflow in multiplication", "integer overflow in division",
@@ -397,16 +423,27 @@ fn check_range(a: mut Asm, name: view String, p: view ir.Program, loc: Int) {
     return
   }
   let bits = integer_bits(range)
-  if bits == 0 { unsupported("scalar operation {name}") }
-  var span = 1
-  for i in 0..bits { span = span * 2 }
   var low = 0
-  if range.byte(0) == 73 { low = -span / 2 }
+  var high = 0
+  let interval = range.starts_with("Iv(")
+  if interval {
+    let parts = range.slice(3, range.len() - 1).split(", ")
+    if parts.len() != 2 { die("invalid interval in IR", 2) }
+    low = range_integer(parts.at(0))
+    high = range_integer(parts.at(1))
+  } else {
+    if bits == 0 { unsupported("scalar operation {name}") }
+    var size = 1
+    for i in 0..bits { size = size * 2 }
+    if range.byte(0) == 73 { low = -size / 2 }
+    high = low + size - 1
+  }
   constant(a.code, 1, low)
   a.code.push(0xcb010002) // sub x2, x0, x1
-  constant(a.code, 1, span - 1)
+  constant(a.code, 1, high.wrapping_sub(low))
   a.code.push(0xeb01005f) // cmp x2, x1
-  panic_if(a, 8, messages[op], p, loc)
+  if interval && op == 5 { interval_panic(a, low, high, p, loc) }
+  else { panic_if(a, 8, messages[op], p, loc) }
 }
 
 fn float_arithmetic(name: view String) -> Int {
@@ -913,6 +950,8 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
     }
     PrintInt => {
       load(a.code, 0, i.a)
+      a.code.push(movz(6, 1))
+      a.code.push(movz(7, 0))
       call(a, a.print_int)
     }
     PrintBool => {

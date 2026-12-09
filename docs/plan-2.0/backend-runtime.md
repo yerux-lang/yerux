@@ -344,6 +344,8 @@ Estado:
   La traducción de `fork`, `dup2` y `poll` habilita `env_process`, `process_pipes`,
   `process_timeout` y `std_net_accept` en QEMU. Las operaciones secuencialmente consistentes
   de `Atomic` coinciden con Rust en `tests/lower_ir/atomic.yx`.
+  Las conversiones a intervalos también reproducen sus goldens, incluido `Int.min`.
+  Estos tres fixtures usan IR de Rust porque `lower` aún rechaza el nodo de tipo `Range`.
   Quedan clases de tamaño, hilos, FFI y medición del corpus.
 
 Dependencias con las otras áreas: B1 necesita H2 (rendimiento y memoria) y la entrega de tipos del front de
