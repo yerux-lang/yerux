@@ -17,7 +17,8 @@ strict=0
 if [[ ${#programs[@]} == 0 ]]; then
   programs=(tests/x64_yx/*.yx tests/selfhost/native/*.yx tests/concurrency_mutex.yx tests/mutex_methods.yx
     tests/conc_channel_worker_panic.yx tests/drop_double_panic.yx tests/panic_result_error.yx
-    tests/ffi_basic.yx tests/ffi_variadic.yx tests/ffi_float32.yx)
+    tests/ffi_basic.yx tests/ffi_variadic.yx tests/ffi_float32.yx
+    examples/real/tablefmt/main.yx examples/real/schedsim/main.yx examples/real/webkv/main.yx)
   strict=1
 fi
 "$Y" build selfhost/x64.yx -o "$tmp/x64" >/dev/null || exit 2
@@ -52,6 +53,14 @@ for program in "${programs[@]}"; do
   fi
 done
 if [[ $strict == 1 ]]; then
+  # An unoptimized IR can have long chains and unreachable jump-only cycles.
+  if "$tmp/x64" tests/x64_yx/jump_chain.ir -o "$tmp/yx" &&
+     timeout 20 "$tmp/yx" >"$tmp/yx.out" && cmp -s "$tmp/yx.out" <(printf '42\n'); then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1))
+    echo "FAIL long jump chain and jump-only cycle"
+  fi
   # the allocator reuses what it frees: bounded memory, and the same counts as the Rust backend
   "$Y" build tests/x64_yx/heap.yx --native-debug-alloc -o "$tmp/rust" >/dev/null
   "$Y" ir tests/x64_yx/heap.yx --full >"$tmp/p.ir"

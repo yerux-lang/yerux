@@ -46,15 +46,20 @@ The documentation is tested too: every ```` ```yerux ```` block in `docs/GUIDE.m
 ```sh
 tests/doctests.sh                        # all blocks (DOCTEST_FILTER=text narrows, DOCTEST_BACKEND=c uses cc)
 python3 scripts/gen_cli_doc.py --check   # CLI reference and book table, without a compiler
+tests/api_check.sh                       # public std.* function signatures against api/yerux1.1.txt
 tests/fmt.sh                             # formatter: fixed point, idempotence, formatting never changes the C
 ```
+
+When a public `std.*` function is intentionally added or changed, regenerate the API snapshot with
+`python3 scripts/gen_api.py` and review the diff. Bump the snapshot filename when the stdlib minor version changes.
 
 `tests/fmt.sh --bless` rewrites `tests/fmt/ugly.expected` when a formatter change is intended. Keep the tree
 `cargo build --release`-clean of warnings: `tests/ci.sh` treats a warning as a failure.
 
 ## Add a test
 
-1. Write the program. A program that must succeed is `tests/<name>.yx` (it runs on both backends and under
+1. Write the program. Its first line says how it is treated: `// mode: run` or `// mode: check-error` (details and
+   where a test belongs: [tests/README.md](tests/README.md); `tests/check_mode.sh` checks it). A program that must succeed is `tests/<name>.yx` (it runs on both backends and under
    ASan, so it must not depend on the machine). A program the checker must **reject** is named `tests/e<number>_<name>.yx`
    — the leading `e` makes the runner call `yerux check` and compare the diagnostic instead of running it.
 2. Optional inputs: `tests/<name>.stdin` is fed to the program, `tests/<name>.args` holds its arguments one

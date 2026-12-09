@@ -1,4 +1,10 @@
 // Resolve module names against the canonical source AST from parser.yx.
+//
+//   resolve [--link|--bootstrap-link|--project-link] AST_ROOT ENTRY.yx > LINKED.ast
+//
+// Input: the entry file and the parsed `.ast` of every module under AST_ROOT. Output: one linked tree whose last
+// section is the table of files in import-discovery order (tests/selfhost_sources.sh pins that order).
+// Not covered: type checking (types.yx). Side effects: reads files. Plan: docs/plan-2.0/selfhost.md.
 import std.env
 import std.fs
 import std.path

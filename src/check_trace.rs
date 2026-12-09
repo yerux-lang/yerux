@@ -1,4 +1,7 @@
 // Binding types from the production checker, before compile-time evaluation.
+// Input: a checked `Program` and the entry file's source. Output: `type:NAME:TYPE` rows (`binding_types`) for
+// `yerux` debugging output and the `Locals`-style comparison with selfhost/types.yx, and typed bindings for the LSP.
+// Not covered: synthetic lets (temporaries, closure environments, desugared loop variables): they are skipped on purpose.
 use crate::syntax::{lex, Program, Stmt, Tok, Ty, Types, PRELUDE_LINE, SK};
 use std::collections::{HashMap, HashSet};
 

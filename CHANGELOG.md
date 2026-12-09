@@ -4,6 +4,13 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self check` reports a constant index past the end of an array, a `for` variable lent as `mut` and `hash()` on
+  a `Float`, and words the arity errors of built-in methods like `yerux check` (friction 317).
+- `yerux-self` supports `to_string()` on every type that has `show`, and follows `/` and `%` in integer ranges (friction 316).
+- Fuzzing: `tools/fuzz/reduce_selfhost.py` shrinks a case where the Rust and selfhost compilers disagree, and
+  `tools/fuzz/mutators_semantic.py` adds mutators that break one rule of the language (modes, moves, arms, names).
+- `yerux-self` compiles `a.eq(b)` and `a.cmp(b)` on numbers, `Char` and `Bool`, and reports eight more diagnostics like
+  `yerux check` does (friction 315).
 - `selfhost/lower.yx` lowers `dyn Trait`: `Box<dyn T>.new`, calls through the table, tables and drop glue, `for mut`; derived impls are numbered in the order of their `derive`s and the worker flags follow the checker's (`elevator`, `httprouter` identical).
 - `selfhost/lower.yx` also lowers `match mut place`, the `?` conversion of any shown error to a `String`, `Int.checked_*`/`saturating_*` and discarded `remove`/`pop_*` results; the seven programs with `[T; n]` types now lower identical to Rust.
 - `selfhost/lower.yx` lowers `[T; n]` types, slice equality/ordering, list interpolation and stored arrays lent as slices; `life` and `asmvm` lower identical to Rust.

@@ -1,0 +1,263 @@
+#!/usr/bin/env bash
+# Smoke the AArch64 emitter in Yerux. SELFHOST_BIN_DIR also exercises selfhost lowering.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+Y=${Y:-$PWD/target/release/yerux}
+QEMU=${QEMU:-qemu-aarch64}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+"$Y" build selfhost/a64.yx --native --no-opt -o "$work/a64" >/dev/null
+lower_ir() {
+  local name=$1
+  local source=${2:-$work/$name.yx}
+  if [[ -n ${SELFHOST_BIN_DIR:-} ]]; then
+    "$SELFHOST_BIN_DIR/yerux-self" build "$source" --emit-ast -o "$work/$name.ast"
+    "$SELFHOST_BIN_DIR/lower" "$work/$name.ast" "$source" \
+      "$SELFHOST_BIN_DIR/runtime/native-library.ast"
+  else
+    "$Y" ir "$source" --full --no-opt
+  fi
+}
+
+run_arm() { timeout 10 "$QEMU" "$@"; }
+
+cat >"$work/hello.yx" <<'YX'
+fn main() {
+  print("AArch64 ✓")
+  print("")
+  print("Yerux")
+}
+YX
+lower_ir hello >"$work/hello.ir"
+"$work/a64" "$work/hello.ir" -o "$work/hello"
+"$work/a64" "$work/hello.ir" -o "$work/repeated"
+cmp "$work/hello" "$work/repeated"
+run_arm "$work/hello" >"$work/actual"
+printf 'AArch64 ✓\n\nYerux\n' >"$work/expected"
+cmp "$work/expected" "$work/actual"
+
+# An installed AArch64 stage can emit through the full driver under a compiler-free PATH.
+if [[ -n ${SELFHOST_BIN_DIR:-} && -x $SELFHOST_BIN_DIR/a64 ]]; then
+  mkdir "$work/bin"
+  for utility in pwd mkdir mv mktemp rm uname; do
+    ln -s "$(type -P "$utility")" "$work/bin/$utility"
+  done
+  driver() {
+    PATH="$work/bin" YERUX_CC=/bin/false "$SELFHOST_BIN_DIR/yerux-self" "$@"
+  }
+  driver build "$work/hello.yx" --native --target aarch64 -o "$work/cli"
+  run_arm "$work/cli" >"$work/actual"
+  cmp "$work/expected" "$work/actual"
+  status=0
+  driver build "$work/hello.yx" --target aarch64 -o "$work/invalid" >"$work/usage" || status=$?
+  [[ $status == 2 && ! -e $work/invalid ]]
+fi
+
+cat >"$work/flow.yx" <<'YX'
+fn main() {
+  var i = -3
+  var sum = 0
+  while i != 0 {
+    sum = sum.wrapping_add(i)
+    i = i.wrapping_add(1)
+  }
+  if !(sum < 0) { print("wrong sign") }
+  else if sum.wrapping_mul(3).wrapping_sub(1) == -19 { print("loop ok") }
+  else { print("wrong value") }
+  let max: Int = 9223372036854775807
+  if max.wrapping_add(1) < max { print("wrapped") }
+}
+YX
+lower_ir flow >"$work/flow.ir"
+"$work/a64" "$work/flow.ir" -o "$work/flow"
+run_arm "$work/flow" >"$work/actual"
+printf 'loop ok\nwrapped\n' >"$work/expected"
+cmp "$work/expected" "$work/actual"
+
+cat >"$work/calls.yx" <<'YX'
+fn sum(x: Int) -> Int {
+  if x == 0 { return 0 }
+  return x.wrapping_add(sum(x.wrapping_sub(1)))
+}
+fn mix(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, i: Int, j: Int) -> Int {
+  let tens = a.wrapping_add(h).wrapping_add(i)
+  return tens.wrapping_mul(10).wrapping_add(sum(j))
+}
+fn main() {
+  if mix(1, 2, 3, 4, 5, 6, 7, 8, 9, 3) == 186 { print("calls ok") }
+}
+YX
+lower_ir calls >"$work/calls.ir"
+"$work/a64" "$work/calls.ir" -o "$work/calls"
+run_arm "$work/calls" >"$work/actual"
+printf 'calls ok\n' >"$work/expected"
+cmp "$work/expected" "$work/actual"
+
+cat >"$work/checked.yx" <<'YX'
+fn calculate(x: Int, y: Int) -> Int { return -x + (x * y) / y - (x % y) }
+fn quotient(x: UInt64, y: UInt64) -> UInt64 { return (x - y) / y + x % y }
+fn main() {
+  assert(calculate(-7, 3) == 1)
+  assert(quotient(18446744073709551615u64, 2u64) == 9223372036854775807u64)
+  print("checked ok")
+}
+YX
+lower_ir checked >"$work/checked.ir"
+"$work/a64" "$work/checked.ir" -o "$work/checked"
+run_arm "$work/checked" >"$work/actual"
+printf 'checked ok\n' >"$work/expected"
+cmp "$work/expected" "$work/actual"
+
+panic_case() {
+  local name=$1 source=$2 message=$3 status=0
+  printf '%s\n' "$source" >"$work/$name.yx"
+  lower_ir "$name" >"$work/$name.ir"
+  "$work/a64" "$work/$name.ir" -o "$work/$name"
+  run_arm "$work/$name" >"$work/actual" 2>"$work/panic" || status=$?
+  [[ $status == 101 && ! -s "$work/actual" ]]
+  [[ $(head -n1 "$work/panic") == "panic: $message" ]]
+  grep -Fq "  at $work/$name.yx:" "$work/panic"
+}
+
+panic_case addition 'fn f(x: Int) -> Int { return x + 1 }
+fn main() { let x = f(9223372036854775807) }' 'integer overflow in addition'
+panic_case multiplication 'fn f(x: Int) -> Int { return x * -2 }
+fn main() { let x = f(9223372036854775807) }' 'integer overflow in multiplication'
+panic_case division 'fn f(x: Int, y: Int) -> Int { return x / y }
+fn main() { let x: Int = 9223372036854775807; let y = f(x.wrapping_add(1), -1) }' 'integer overflow in division'
+panic_case modulo 'fn f(x: UInt64, y: UInt64) -> UInt64 { return x % y }
+fn main() { let x = f(1u64, 0u64) }' 'modulo by zero'
+panic_case assertion 'fn main() { assert(false) }' 'assertion failed'
+panic_case bounds 'fn f(i: Int) -> Int { let xs = [1, 2]; return xs.at(i) }
+fn main() { let x = f(-1) }' 'index out of range'
+panic_case user_panic 'fn main() { panic("falló ✓") }' 'falló ✓'
+panic_case float_nan 'fn main() { let n = 0.0 / 0.0; print(n.to_int()) }' 'float is NaN or out of range for the integer type'
+panic_case float_high 'fn main() { let n = 9223372036854775808.0; print(n.to_int()) }' 'float is NaN or out of range for the integer type'
+
+cat >"$work/output.yx" <<'YX'
+fn main() {
+  let max: Int = 9223372036854775807
+  print(max)
+  print(max.wrapping_add(1))
+  let low = -9223372036854775808.0
+  print(low.to_int())
+  print(0)
+  print(true)
+  print(false)
+}
+YX
+lower_ir output >"$work/output.ir"
+"$work/a64" "$work/output.ir" -o "$work/output"
+run_arm "$work/output" >"$work/actual"
+printf '%s\n' 9223372036854775807 -9223372036854775808 -9223372036854775808 0 true false >"$work/expected"
+cmp "$work/expected" "$work/actual"
+
+parity_case() {
+  local name=$1
+  cp "tests/lower_ir/$name.yx" "$work/$name.yx"
+  lower_ir "$name" >"$work/$name.ir"
+  "$work/a64" "$work/$name.ir" -o "$work/$name"
+  "$Y" build "$work/$name.yx" --native --target aarch64 --no-opt -o "$work/reference" >/dev/null
+  run_arm "$work/reference" >"$work/expected"
+  run_arm "$work/$name" >"$work/actual"
+  cmp "$work/expected" "$work/actual"
+}
+parity_case branches
+parity_case structs
+parity_case for_array
+parity_case fixed_arrays
+parity_case lists
+parity_case strings
+parity_case box
+parity_case closures
+parity_case closures_owned
+parity_case concat
+parity_case floats
+parity_case float_bits
+parity_case assert_floats
+parity_case float_interpolation
+parity_case atomic
+
+golden_case() {
+  local name=$1 stderr_mode=${2:-golden} status=0 stdin=/dev/null stderr=/dev/null
+  local source=${3:-tests/$name.yx}
+  local args=()
+  [[ ! -f "tests/$name.stdin" ]] || stdin="tests/$name.stdin"
+  [[ ! -f "tests/expected/$name.stderr" ]] || stderr="tests/expected/$name.stderr"
+  [[ ! -f "tests/$name.args" ]] || mapfile -t args <"tests/$name.args"
+  lower_ir "$name" "$source" >"$work/$name.ir"
+  "$work/a64" "$work/$name.ir" -o "$work/$name"
+  run_arm "$work/$name" "${args[@]}" <"$stdin" >"$work/actual" 2>"$work/stderr" || status=$?
+  [[ $status == "$(cat "tests/expected/$name.code")" ]]
+  cmp "tests/expected/$name.out" "$work/actual"
+  if [[ $stderr_mode == golden || -f $stderr ]]; then cmp "$stderr" "$work/stderr"; fi
+}
+(export YX_IO_TEST=hello_env; golden_case io_basic)
+golden_case io_stdin_all
+golden_case io_exit
+golden_case fs_basic
+golden_case fs_links
+(export YX_IO_TEST=hello_env; golden_case env_basic)
+golden_case time_clock
+golden_case env_process
+golden_case process_pipes
+golden_case process_timeout
+golden_case std_net_accept
+
+# Stdout and exit status use the existing goldens. Some successful recoveries
+# emit diagnostics only under native backends, so compare those to Rust AArch64.
+thread_case() {
+  local name=$1 reference_status=0
+  local source=${2:-tests/$name.yx}
+  golden_case "$name" native_stderr "$source"
+  "$Y" build "$source" --native --target aarch64 --no-opt -o "$work/reference" >/dev/null
+  run_arm "$work/reference" >"$work/reference.out" 2>"$work/reference.stderr" || reference_status=$?
+  [[ $reference_status == "$(cat "tests/expected/$name.code")" ]]
+  cmp "$work/reference.out" "$work/actual"
+  cmp "$work/reference.stderr" "$work/stderr"
+}
+for fixture in conc_spawn concurrency_nested_spawn concurrency_channel concurrency_mutex conc_print \
+    drop_worker drop_double_panic drop_panic thread_panic_message conc_channel_worker_panic \
+    net_loopback concurrency_rwlock std_http_client; do
+  thread_case "$fixture"
+done
+# The selfhost front end does not yet lower the Range type node.
+SELFHOST_BIN_DIR= golden_case range_panic_extreme
+SELFHOST_BIN_DIR= golden_case range_panic_sized
+SELFHOST_BIN_DIR= golden_case range_panic_neg
+# Until the selfhost lowerer handles DynType, test dispatch and drop with Rust IR.
+for fixture in dyn_shapes dyn_handlers dyn_call_order hard2_dyn_generic_impls hard2_dyn_nested_drop hard2_dyn_holders; do
+  SELFHOST_BIN_DIR= golden_case "$fixture"
+done
+
+# The target loader and libc are required only for the FFI fixtures. Rust IR
+# drives these until the selfhost lowerer handles Extern and Link declarations.
+if [[ -f ${QEMU_LD_PREFIX:-/usr/aarch64-linux-gnu}/lib/ld-linux-aarch64.so.1 ]]; then
+  export QEMU_LD_PREFIX=${QEMU_LD_PREFIX:-/usr/aarch64-linux-gnu}
+  for fixture in ffi_basic ffi_float32 ffi_text_contract ffi_variadic ptr_construct; do
+    SELFHOST_BIN_DIR= golden_case "$fixture"
+  done
+  SELFHOST_BIN_DIR= thread_case ffi_worker_tls tests/a64/ffi_worker_tls.yx
+else
+  echo 'a64_yx: FFI fixtures skipped (no AArch64 libc sysroot)'
+fi
+
+cat >"$work/dynamic.ir" <<'IR'
+program main=f1
+fn f0 invoke(1 params, 2 vregs)
+  b0:
+    v1 = syscall v0
+    Ret(Some(1))
+fn f1 main(0 params, 2 vregs)
+  b0:
+    v0 = 39
+    v1 = call f0(v0)
+    Ret(None)
+IR
+status=0
+"$work/a64" "$work/dynamic.ir" -o "$work/dynamic" 2>"$work/rejected" || status=$?
+[[ $status == 3 && ! -e "$work/dynamic" ]]
+grep -Fxq 'a64: unsupported: dynamic Linux syscall number' "$work/rejected"
+
+echo 'a64_yx: deterministic ELF, scalar flow, calls, panics, heap, Linux services, threads and available FFI fixtures passed'

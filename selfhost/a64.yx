@@ -1,0 +1,1712 @@
+// Linux AArch64 emitter for the shared IR (plan: docs/plan-2.0/backend-runtime.md, B3). Stack slots hold the IR virtual registers.
+//
+//   a64 FILE.ir -o BIN
+//
+// FILE.ir is the textual IR read by selfhost/ir.yx; BIN is a static ELF. Mirrors src/a64.rs.
+// Not covered: register allocation (every vreg lives in a stack slot) and anything the encoder does not know:
+// that stops with `unsupported: ...` and exit status 3. Verified only under qemu-aarch64 (tests/a64_yx.sh).
+import std.env
+import std.fs
+import std.io
+import std.text
+import ir
+
+const BASE: Int = 4194304
+const DATA: Int = 268435456
+const THREAD_CONTEXT: Int = DATA + 65536
+const PRINT_LOCK: Int = THREAD_CONTEXT + 64
+const THREAD_PAGE: Int = 65536
+const THREAD_MAPPING: Int = 2 * THREAD_PAGE + 2097152
+const THREAD_CODE: Int = 1 // offsets in words
+const THREAD_ENV: Int = 2
+const THREAD_RESULT: Int = 3
+const THREAD_RECOVERY: Int = 4
+const THREAD_UNWINDING: Int = 5
+const THREAD_CLEANUPS: Int = 6
+const THREAD_ENTRY_STACK: Int = 7
+
+const HEADERS: Int = 176 // 64-byte ELF header and two 56-byte program headers
+const DYNAMIC_HEADERS: Int = 352 // five program headers and 8-byte code alignment
+const ELF_PAGE: Int = 65536
+const GOT: Int = 131072 // after globals and the main thread context
+
+struct Address { instruction: Int, reg: Int, offset: Int, code: Bool }
+struct Jump { instruction: Int, label: Int, op: Int }
+struct PanicSite { label: Int, start: Int, length: Int, position: Int }
+
+struct Asm {
+  code: List<Int>,
+  data: List<UInt8>,
+  addresses: List<Address>,
+  jumps: List<Jump>,
+  texts: List<Int>,
+  vtables: List<Int>,
+  labels: List<Int>,
+  functions: List<Int>,
+  panics: List<PanicSite>,
+  print_int: Int,
+  print_bool: Int,
+  allocate: Int,
+  reallocate: Int,
+  free: Int,
+  memcpy: Int,
+  thread_start: Int,
+  thread_wait: Int,
+  thread_recover: Int,
+  thread_double_panic: Int,
+  print_lock: Int,
+  print_unlock: Int,
+  threaded: Bool,
+  pthreads: Int,
+}
+
+fn le(out: mut List<UInt8>, value: Int, size: Int) {
+  var rest = value
+  for i in 0..size {
+    out.push((rest % 256).to_uint8())
+    rest = rest / 256
+  }
+}
+
+fn elf_header(headers: Int, segments: Int) -> List<UInt8> {
+  var out = List<UInt8>.new()
+  for byte in [127, 69, 76, 70, 2, 1, 1, 0] { out.push(byte.to_uint8()) }
+  le(out, 0, 8)
+  le(out, 2, 2)   // ET_EXEC
+  le(out, 183, 2) // EM_AARCH64
+  le(out, 1, 4)
+  le(out, BASE + headers, 8)
+  le(out, 64, 8)
+  le(out, 0, 12) // no section table, no flags
+  le(out, 64, 2)
+  le(out, 56, 2)
+  le(out, segments, 2)
+  le(out, 0, 6)
+  return out
+}
+
+fn segment(out: mut List<UInt8>, kind: Int, flags: Int, offset: Int,
+    vaddr: Int, file_size: Int, memory_size: Int, alignment: Int) {
+  le(out, kind, 4)
+  le(out, flags, 4)
+  le(out, offset, 8)
+  le(out, vaddr, 8)
+  le(out, vaddr, 8)
+  le(out, file_size, 8)
+  le(out, memory_size, 8)
+  le(out, alignment, 8)
+}
+
+fn image(code: view List<Int>, data: view List<UInt8>) -> List<UInt8> {
+  var out = elf_header(HEADERS, 2)
+  let size = HEADERS + code.len() * 4 + data.len()
+  segment(out, 1, 5, 0, BASE, size, size, ELF_PAGE)
+  segment(out, 1, 6, 0, DATA, 0, GOT, ELF_PAGE)
+  for word in code { le(out, word, 4) }
+  for byte in data { out.push(byte) }
+  return out
+}
+
+fn name_offset(names: mut List<UInt8>, name: view String) -> Int {
+  let offset = names.len()
+  for i in 0..name.len() { names.push(name.byte(i).to_uint8()) }
+  names.push(0.to_uint8())
+  return offset
+}
+
+// The system loader resolves the undefined symbols into the writable GOT.
+fn dynamic_image(p: view ir.Program, code: view List<Int>, data: view List<UInt8>, pthreads: Bool) -> List<UInt8> {
+  var libraries = List<String>.new()
+  libraries.push(String.from("libc.so.6"))
+  if pthreads { libraries.push(String.from("libpthread.so.0")) }
+  for lib in p.links {
+    var known = false
+    for prior in libraries { if lib == prior { known = true } }
+    if !known { libraries.push(String.from(lib)) }
+  }
+
+  var names = List<UInt8>.new()
+  names.push(0.to_uint8())
+  var needed = List<Int>.new()
+  for lib in libraries { needed.push(name_offset(names, lib)) }
+  var imports = List<String>.new()
+  for name in p.externs { imports.push(String.from(name)) }
+  if pthreads {
+    for name in ["__libc_start_main", "pthread_create", "pthread_join"] {
+      imports.push(String.from(name))
+    }
+  }
+  var symbols = List<UInt8>.new()
+  var relocations = List<UInt8>.new()
+  le(symbols, 0, 24) // symbol zero is reserved
+  for i in 0..imports.len() {
+    le(symbols, name_offset(names, imports.at(i)), 4)
+    le(symbols, 18, 1) // global, undefined function
+    le(symbols, 0, 19)
+    le(relocations, DATA + GOT + i * 8, 8)
+    le(relocations, (i + 1) * 4294967296 + 1025, 8) // R_AARCH64_GLOB_DAT
+    le(relocations, 0, 8)
+  }
+
+  let table_start = GOT + imports.len() * 8
+  let table_size = (needed.len() + 8) * 16
+  let symbols_start = table_start + table_size
+  let names_start = symbols_start + symbols.len()
+  let relocations_start = (names_start + names.len() + 7) / 8 * 8
+  let rw_size = relocations_start + relocations.len()
+  let interpreter = String.from("/lib/ld-linux-aarch64.so.1")
+  let interpreter_start = DYNAMIC_HEADERS + code.len() * 4 + data.len()
+  let interpreter_size = interpreter.len() + 1
+  let rw_offset = (interpreter_start + interpreter_size + ELF_PAGE - 1) / ELF_PAGE * ELF_PAGE
+  if BASE + rw_offset > DATA { unsupported("image overlaps the writable segment") }
+
+  var out = elf_header(DYNAMIC_HEADERS, 5)
+  segment(out, 3, 4, interpreter_start, BASE + interpreter_start, interpreter_size, interpreter_size, 1)
+  segment(out, 1, 5, 0, BASE, rw_offset, rw_offset, ELF_PAGE)
+  segment(out, 1, 6, rw_offset, DATA, rw_size, rw_size, ELF_PAGE)
+  segment(out, 2, 6, rw_offset + table_start, DATA + table_start, table_size, table_size, 8)
+  segment(out, 0x6474e551, 6, 0, 0, 0, 0, 16) // PT_GNU_STACK, no execute
+  while out.len() < DYNAMIC_HEADERS { out.push(0.to_uint8()) }
+  for word in code { le(out, word, 4) }
+  for byte in data { out.push(byte) }
+  let interpreter_name = name_offset(out, interpreter)
+  while out.len() < rw_offset + table_start { out.push(0.to_uint8()) }
+  for offset in needed { le(out, 1, 8); le(out, offset, 8) }
+  for pair in [[5, DATA + names_start], [6, DATA + symbols_start], [10, names.len()], [11, 24],
+      [7, DATA + relocations_start], [8, relocations.len()], [9, 24], [0, 0]] {
+    le(out, pair[0], 8)
+    le(out, pair[1], 8)
+  }
+  for byte in symbols { out.push(byte) }
+  for byte in names { out.push(byte) }
+  while out.len() < rw_offset + relocations_start { out.push(0.to_uint8()) }
+  for byte in relocations { out.push(byte) }
+  return out
+}
+
+fn die(message: view String, status: Int) {
+  io.eprintln("a64: {message}")
+  env.exit(status)
+}
+
+fn unsupported(what: view String) { die("unsupported: {what}", 3) }
+
+fn hex_digit(byte: Int) -> Int {
+  if byte >= 48 && byte <= 57 { return byte - 48 }
+  if byte >= 97 && byte <= 102 { return byte - 87 }
+  die("invalid text literal in IR", 2)
+  return 0
+}
+
+fn movz(reg: Int, immediate: Int) -> Int { return 0xd2800000 + immediate * 32 + reg }
+fn movk(reg: Int, immediate: Int, half: Int) -> Int {
+  return 0xf2800000 + half * 2097152 + immediate * 32 + reg
+}
+
+fn constant(code: mut List<Int>, reg: Int, value: Int) {
+  var rest = value
+  for half in 0..4 {
+    let low = (rest % 65536 + 65536) % 65536
+    if half == 0 { code.push(movz(reg, low)) }
+    else if low != 0 { code.push(movk(reg, low, half)) }
+    rest = (rest - low) / 65536
+  }
+}
+
+fn load_from(code: mut List<Int>, reg: Int, base: Int, slot: Int) {
+  if slot < 0 || slot >= 4096 { die("invalid virtual register in IR", 2) }
+  code.push(0xf9400000 + slot * 1024 + base * 32 + reg)
+}
+
+fn load(code: mut List<Int>, reg: Int, slot: Int) { load_from(code, reg, 31, slot) }
+
+fn store(code: mut List<Int>, reg: Int, slot: Int) {
+  if slot < 0 || slot >= 4096 { die("invalid virtual register in IR", 2) }
+  code.push(0xf90003e0 + slot * 1024 + reg) // str xReg, [sp, #slot * 8]
+}
+
+fn reserve_address(a: mut Asm, reg: Int, offset: Int, code: Bool) {
+  a.addresses.push(Address { instruction: a.code.len(), reg: reg, offset: offset, code: code })
+  a.code.push(0)
+  a.code.push(0)
+}
+
+fn address(a: mut Asm, reg: Int, offset: Int) { reserve_address(a, reg, offset, false) }
+
+fn label(a: mut Asm) -> Int {
+  a.labels.push(-1)
+  return a.labels.len() - 1
+}
+
+fn bind(a: mut Asm, mark: Int) { a.labels.set(mark, a.code.len()) }
+
+fn transfer(a: mut Asm, to: Int, op: Int) {
+  a.jumps.push(Jump { instruction: a.code.len(), label: to, op: op })
+  a.code.push(0)
+}
+
+fn jump(a: mut Asm, to: Int) { transfer(a, to, 0x14000000) }
+
+fn call(a: mut Asm, to: Int) { transfer(a, to, 0x94000000) }
+
+fn invert(cond: Int) -> Int { return cond + 1 - 2 * (cond % 2) }
+
+fn jump_if(a: mut Asm, cond: Int, to: Int) {
+  a.code.push(0x54000040 + invert(cond)) // b.<inverse> +8
+  jump(a, to)
+}
+
+fn emit_exit(code: mut List<Int>, status: Int) {
+  code.push(movz(0, status))
+  svc(code, 94) // exit_group
+}
+
+fn svc(code: mut List<Int>, number: Int) {
+  code.push(movz(8, number))
+  code.push(0xd4000001) // svc #0
+}
+
+fn mov(code: mut List<Int>, to: Int, from: Int) {
+  code.push(0xaa0003e0 + from * 65536 + to)
+}
+
+// Write the whole buffer in x1/x2, retrying short writes and EINTR.
+// The integer formatter passes its destination in x6.
+fn emit_write(a: mut Asm, fd: Int) {
+  let retry = label(a)
+  let done = label(a)
+  a.code.push(movz(8, 64))
+  bind(a, retry)
+  if fd >= 0 { a.code.push(movz(0, fd)) } else { mov(a.code, 0, 6) }
+  a.code.push(0xd4000001)
+  a.code.push(0xb100101f) // cmn x0, #4 (EINTR)
+  jump_if(a, 0, retry)
+  a.code.push(0xf100001f) // cmp x0, #0
+  jump_if(a, 13, done) // no progress
+  a.code.push(0x8b000021) // add x1, x1, x0
+  a.code.push(0xeb000042) // subs x2, x2, x0
+  jump_if(a, 1, retry)
+  bind(a, done)
+}
+
+fn data_string(a: mut Asm, text: view String) -> Int {
+  let start = a.data.len()
+  for i in 0..text.len() { a.data.push(text.byte(i).to_uint8()) }
+  return start
+}
+
+fn print_newline(a: mut Asm) {
+  address(a, 1, 0)
+  a.code.push(movz(2, 1))
+  emit_write(a, 1)
+}
+
+fn runtime_print_int(a: mut Asm) {
+  bind(a, a.print_int)
+  a.code.push(0xd10083ff) // sub sp, sp, #32 (sign, 20 digits, newline)
+  a.code.push(0xaa0003e3) // mov x3, x0 (original sign)
+  a.code.push(0xf100001f) // cmp x0, #0
+  a.code.push(0xda805400) // cneg x0, x0, mi; treat the magnitude as unsigned
+  a.code.push(0x91007fe1) // add x1, sp, #31
+  a.code.push(movz(2, 10))
+  a.code.push(0x39000022) // strb w2, [x1] ('\n')
+  let digit = label(a)
+  bind(a, digit)
+  a.code.push(0x9ac20804) // udiv x4, x0, x2
+  a.code.push(0x9b028085) // msub x5, x4, x2, x0
+  a.code.push(0x9100c0a5) // add x5, x5, #'0'
+  a.code.push(0xd1000421) // sub x1, x1, #1
+  a.code.push(0x39000025) // strb w5, [x1]
+  a.code.push(0xaa0403e0) // mov x0, x4
+  a.code.push(0xf100001f) // cmp x0, #0
+  jump_if(a, 1, digit)
+  let positive = label(a)
+  a.code.push(0xf100007f) // cmp x3, #0
+  jump_if(a, 5, positive)
+  a.code.push(0xd1000421) // sub x1, x1, #1
+  a.code.push(movz(4, 45))
+  a.code.push(0x39000024) // strb w4, [x1] ('-')
+  bind(a, positive)
+  a.code.push(0x910083e2) // add x2, sp, #32
+  a.code.push(0xcb010042) // sub x2, x2, x1
+  a.code.push(0xcb070042) // sub x2, x2, x7 (1 to omit the newline)
+  emit_write(a, -1)
+  a.code.push(0x910083ff) // add sp, sp, #32
+  a.code.push(0xd65f03c0) // ret
+}
+
+fn runtime_print_bool(a: mut Asm) {
+  bind(a, a.print_bool)
+  let show_false = label(a)
+  let write = label(a)
+  a.code.push(0xf100001f) // cmp x0, #0
+  jump_if(a, 0, show_false)
+  let yes = data_string(a, "true\n")
+  address(a, 1, yes)
+  a.code.push(movz(2, 5))
+  jump(a, write)
+  bind(a, show_false)
+  let no = data_string(a, "false\n")
+  address(a, 1, no)
+  a.code.push(movz(2, 6))
+  bind(a, write)
+  emit_write(a, 1)
+  a.code.push(0xd65f03c0) // ret
+}
+
+fn panic_position(p: view ir.Program, loc: Int) -> String {
+  if loc > 0 && loc < p.locations.len() {
+    let site = p.locations.at(loc)
+    if site.file >= 0 && site.file < p.files.len() && site.line > 0 {
+      let file = p.files.at(site.file)
+      let line = site.line
+      let column = site.column
+      return "  at {file}:{line}:{column}\n"
+    }
+  }
+  return String.new()
+}
+
+fn panic_if(a: mut Asm, cond: Int, message: view String, p: view ir.Program, loc: Int) {
+  let position = panic_position(p, loc)
+  let text = "panic: {message}\n"
+  let start = data_string(a, text)
+  let finish = data_string(a, position)
+  let target = label(a)
+  a.panics.push(PanicSite { label: target, start: start, length: finish - start, position: position.len() })
+  jump_if(a, cond, target)
+}
+
+// x19 is reserved. Every generated function and runtime helper preserves it.
+fn store_at(code: mut List<Int>, reg: Int, base: Int, word: Int) {
+  code.push(0xf9000000 + word * 1024 + base * 32 + reg)
+}
+
+fn compare_zero(code: mut List<Int>, reg: Int) { code.push(0xf100001f + reg * 32) }
+
+fn check_double_panic(a: mut Asm) {
+  load_from(a.code, 15, 19, THREAD_UNWINDING)
+  compare_zero(a.code, 15)
+  jump_if(a, 1, a.thread_double_panic)
+}
+
+fn try_recover(a: mut Asm) {
+  load_from(a.code, 15, 19, THREAD_RECOVERY)
+  a.code.push(0xf10005ff) // cmp x15, #1
+  jump_if(a, 0, a.thread_recover)
+}
+
+fn write_literal(a: mut Asm, fd: Int, text: view String) {
+  let start = data_string(a, text)
+  address(a, 1, start)
+  constant(a.code, 2, text.len())
+  emit_write(a, fd)
+}
+
+// Each allocation is a private mapping with its mapped length in the first word.
+fn runtime_heap(a: mut Asm, p: view ir.Program) {
+  bind(a, a.allocate)
+  a.code.push(0xf100001f) // cmp x0, #0
+  panic_if(a, 11, "out of memory", p, 0)
+  a.code.push(0xb1002001) // adds x1, x0, #8 (mapping size)
+  panic_if(a, 6, "out of memory", p, 0)
+  a.code.push(movz(0, 0))
+  a.code.push(movz(2, 3)) // PROT_READ | PROT_WRITE
+  a.code.push(movz(3, 34)) // MAP_PRIVATE | MAP_ANONYMOUS
+  a.code.push(0x92800004) // movn x4, #0 (no file)
+  a.code.push(movz(5, 0))
+  svc(a.code, 222) // mmap
+  a.code.push(0xf100001f) // cmp x0, #0
+  panic_if(a, 11, "out of memory", p, 0)
+  a.code.push(0xf9000001) // str x1, [x0]
+  a.code.push(0x91002000) // add x0, x0, #8
+  a.code.push(0xd65f03c0) // ret
+
+  bind(a, a.free)
+  let done = label(a)
+  a.code.push(0xf100001f) // cmp x0, #0
+  jump_if(a, 0, done)
+  a.code.push(0xd1002000) // sub x0, x0, #8
+  a.code.push(0xf9400001) // ldr x1, [x0]
+  svc(a.code, 215) // munmap
+  bind(a, done)
+  a.code.push(0xd65f03c0)
+
+  bind(a, a.memcpy)
+  let byte_loop = label(a)
+  let copied = label(a)
+  a.code.push(0xf100005f) // cmp x2, #0
+  jump_if(a, 0, copied)
+  bind(a, byte_loop)
+  a.code.push(0x38401423) // ldrb w3, [x1], #1
+  a.code.push(0x38001403) // strb w3, [x0], #1
+  a.code.push(0xf1000442) // subs x2, x2, #1
+  jump_if(a, 1, byte_loop)
+  bind(a, copied)
+  a.code.push(0xd65f03c0)
+
+  // realloc(old: x0, bytes: x1, keep: x2) allocates, copies the live prefix and frees old.
+  bind(a, a.reallocate)
+  a.code.push(0xa9bf7bfd) // stp x29, x30, [sp, #-16]!
+  adjust_stack(a.code, 32, 0xd10003ff)
+  store(a.code, 0, 0) // old
+  store(a.code, 2, 1) // bytes to keep
+  a.code.push(0xaa0103e0) // mov x0, x1
+  call(a, a.allocate)
+  store(a.code, 0, 2) // new
+  load(a.code, 1, 0)
+  load(a.code, 2, 1)
+  call(a, a.memcpy)
+  load(a.code, 0, 0)
+  call(a, a.free)
+  load(a.code, 0, 2)
+  adjust_stack(a.code, 32, 0x910003ff)
+  a.code.push(0xa8c17bfd) // ldp x29, x30, [sp], #16
+  a.code.push(0xd65f03c0)
+}
+
+fn futex(code: mut List<Int>, operation: Int) {
+  code.push(movz(1, operation))
+  code.push(movz(3, 0)) // no timeout
+  svc(code, 98)
+}
+
+// The fast path stays entirely in user space. Under contention, sleep on the
+// lock word and recheck it after every wake (including spurious/EINTR wakes).
+fn runtime_print_lock(a: mut Asm) {
+  bind(a, a.print_lock)
+  let retry = label(a)
+  let slow = label(a)
+  let got = label(a)
+  constant(a.code, 10, PRINT_LOCK)
+  a.code.push(movz(12, 1))
+  bind(a, retry)
+  a.code.push(0xc85ffd4b) // ldaxr x11, [x10]
+  compare_zero(a.code, 11)
+  jump_if(a, 1, slow)
+  a.code.push(0xc80bfd4c) // stlxr w11, x12, [x10]
+  compare_zero(a.code, 11)
+  jump_if(a, 1, retry)
+  jump(a, got)
+
+  bind(a, slow)
+  a.code.push(movz(12, 2))
+  a.code.push(0xc85ffd4b) // ldaxr x11, [x10]
+  a.code.push(0xc80dfd4c) // stlxr w13, x12, [x10]
+  compare_zero(a.code, 13)
+  jump_if(a, 1, slow)
+  compare_zero(a.code, 11)
+  jump_if(a, 0, got)
+  mov(a.code, 0, 10)
+  a.code.push(movz(2, 2))
+  futex(a.code, 128)
+  jump(a, slow)
+  bind(a, got)
+  a.code.push(0xd65f03c0)
+
+  bind(a, a.print_unlock)
+  let release = label(a)
+  let done = label(a)
+  constant(a.code, 10, PRINT_LOCK)
+  bind(a, release)
+  a.code.push(0xc85ffd4b) // ldaxr x11, [x10]
+  a.code.push(0xc80dfd5f) // stlxr w13, xzr, [x10]
+  compare_zero(a.code, 13)
+  jump_if(a, 1, release)
+  a.code.push(0xf100097f) // cmp x11, #2
+  jump_if(a, 1, done)
+  mov(a.code, 0, 10)
+  a.code.push(movz(2, 1))
+  futex(a.code, 129)
+  bind(a, done)
+  a.code.push(0xd65f03c0)
+}
+
+fn lock_print(a: mut Asm) { if a.threaded { call(a, a.print_lock) } }
+fn unlock_print(a: mut Asm) { if a.threaded { call(a, a.print_unlock) } }
+
+fn thread_unmap(code: mut List<Int>, mapping: Int) {
+  mov(code, 0, 9)
+  constant(code, 1, mapping)
+  svc(code, 215)
+}
+
+fn save_c_frame(code: mut List<Int>) {
+  adjust_stack(code, 32, 0xd10003ff)
+  store(code, 19, 0)
+  store(code, 29, 1)
+  store(code, 30, 2)
+}
+
+fn return_to_c(code: mut List<Int>) {
+  load(code, 19, 0)
+  load(code, 29, 1)
+  load(code, 30, 2)
+  adjust_stack(code, 32, 0x910003ff)
+  code.push(movz(0, 0))
+  code.push(0xd65f03c0)
+}
+
+fn runtime_threads(a: mut Asm, p: view ir.Program) {
+  let unmap = label(a)
+  let parent = label(a)
+  let cleanup = label(a)
+  let cleaned = label(a)
+  let drop_env = label(a)
+  let worker_exit = label(a)
+  let wait = label(a)
+  let joined = label(a)
+  let pthreads = a.pthreads >= 0
+  let mapping = if pthreads { THREAD_PAGE } else { THREAD_MAPPING }
+
+  // Static workers use the top of this mapping as their stack. With libc,
+  // pthread_create allocates the stack and installs the worker's C TLS.
+  bind(a, a.thread_start)
+  adjust_stack(a.code, 32, 0xd10003ff)
+  for reg in 0..3 { store(a.code, reg, reg) }
+  store(a.code, 30, 3)
+  a.code.push(movz(0, 0))
+  constant(a.code, 1, mapping)
+  a.code.push(movz(2, 3)) // PROT_READ | PROT_WRITE
+  a.code.push(movz(3, 34)) // MAP_PRIVATE | MAP_ANONYMOUS
+  a.code.push(0x92800004) // movn x4, #0
+  a.code.push(movz(5, 0))
+  svc(a.code, 222)
+  compare_zero(a.code, 0)
+  panic_if(a, 11, "could not start thread", p, 0)
+  mov(a.code, 9, 0)
+  load(a.code, 0, 0)
+  store_at(a.code, 0, 9, THREAD_CODE)
+  load(a.code, 0, 1)
+  store_at(a.code, 0, 9, THREAD_ENV)
+  load(a.code, 0, 2)
+  store_at(a.code, 0, 9, THREAD_RECOVERY)
+
+  if pthreads {
+    let child = label(a)
+    store(a.code, 9, 0)
+    mov(a.code, 0, 9) // pthread_t is the control block's first word
+    a.code.push(movz(1, 0))
+    reserve_address(a, 2, child, true)
+    mov(a.code, 3, 9)
+    call_import(a.code, a.pthreads + 1)
+    load(a.code, 9, 0)
+    a.code.push(0x7100001f) // cmp w0, #0 (C int result)
+    jump_if(a, 1, unmap)
+    jump(a, parent)
+    bind(a, child)
+    save_c_frame(a.code)
+    mov(a.code, 19, 0)
+    a.code.push(0x910003e0) // mov x0, sp
+    store_at(a.code, 0, 19, THREAD_ENTRY_STACK)
+  } else {
+    add_offset(a.code, 0, 9, THREAD_PAGE)
+    constant(a.code, 1, THREAD_PAGE)
+    a.code.push(movz(2, 0)) // PROT_NONE guard page below the stack
+    svc(a.code, 226)
+    compare_zero(a.code, 0)
+    jump_if(a, 11, unmap)
+
+    constant(a.code, 0, 0x350f00) // VM/FS/FILES/SIGHAND/THREAD/SYSVSEM/PARENT_SETTID/CHILD_CLEARTID
+    add_offset(a.code, 1, 9, THREAD_MAPPING)
+    mov(a.code, 2, 9)   // parent_tid
+    a.code.push(movz(3, 0)) // no libc TLS in a static executable
+    mov(a.code, 4, 9)   // child_tid
+    svc(a.code, 220)
+    compare_zero(a.code, 0)
+    jump_if(a, 11, unmap)
+    jump_if(a, 1, parent)
+    mov(a.code, 19, 9)
+  }
+  load_from(a.code, 16, 19, THREAD_CODE)
+  load_from(a.code, 0, 19, THREAD_ENV)
+  a.code.push(0xd63f0200) // blr x16
+  store_at(a.code, 0, 19, THREAD_RESULT)
+  jump(a, drop_env)
+
+  // Run cleanups while their stack frames are still mapped and intact.
+  bind(a, a.thread_recover)
+  store_at(a.code, 31, 19, THREAD_RECOVERY)
+  a.code.push(movz(0, 1))
+  store_at(a.code, 0, 19, THREAD_UNWINDING)
+  bind(a, cleanup)
+  load_from(a.code, 1, 19, THREAD_CLEANUPS)
+  compare_zero(a.code, 1)
+  jump_if(a, 0, cleaned)
+  load_from(a.code, 0, 1, 1) // next record
+  store_at(a.code, 0, 19, THREAD_CLEANUPS)
+  load_from(a.code, 0, 1, 0) // active flag
+  compare_zero(a.code, 0)
+  jump_if(a, 0, cleanup)
+  store_at(a.code, 31, 1, 0)
+  load_from(a.code, 0, 1, 2)
+  load_from(a.code, 16, 1, 3)
+  a.code.push(0xd63f0200) // blr x16
+  jump(a, cleanup)
+  bind(a, cleaned)
+  if pthreads { load_from(a.code, 0, 19, THREAD_ENTRY_STACK) }
+  else { add_offset(a.code, 0, 19, THREAD_MAPPING) }
+  a.code.push(0x9100001f) // mov sp, x0
+
+  bind(a, drop_env)
+  store_at(a.code, 31, 19, THREAD_RECOVERY)
+  load_from(a.code, 0, 19, THREAD_ENV)
+  compare_zero(a.code, 0)
+  jump_if(a, 0, worker_exit)
+  load_from(a.code, 16, 0, 0) // environment drop glue
+  a.code.push(movz(1, 0)) // no worklist
+  a.code.push(0xd63f0200) // blr x16
+  bind(a, worker_exit)
+  if pthreads { return_to_c(a.code) }
+  else {
+    a.code.push(0xd5033bbf) // dmb ish before the kernel clears TID
+    a.code.push(movz(0, 0))
+    svc(a.code, 93) // exit this thread
+  }
+
+  bind(a, parent)
+  load(a.code, 30, 3)
+  adjust_stack(a.code, 32, 0x910003ff)
+  mov(a.code, 0, 9)
+  a.code.push(0xd65f03c0)
+
+  bind(a, unmap)
+  thread_unmap(a.code, mapping)
+  // An unconditional branch to the same positioned diagnostic path.
+  a.code.push(0xeb1f03ff) // cmp xzr, xzr
+  panic_if(a, 0, "could not start thread", p, 0)
+
+  bind(a, a.thread_wait)
+  if pthreads {
+    adjust_stack(a.code, 16, 0xd10003ff)
+    store(a.code, 0, 0)
+    store(a.code, 30, 1)
+    load_from(a.code, 0, 0, 0)
+    a.code.push(movz(1, 0)) // Yerux saves the result in its control block
+    call_import(a.code, a.pthreads + 2)
+    a.code.push(0x7100001f) // cmp w0, #0 (C int result)
+    panic_if(a, 1, "could not join thread", p, 0)
+    load(a.code, 9, 0)
+    load(a.code, 30, 1)
+    adjust_stack(a.code, 16, 0x910003ff)
+    jump(a, joined)
+  }
+  mov(a.code, 9, 0)
+  bind(a, wait)
+  a.code.push(0x88dffd22) // ldar w2, [x9]
+  compare_zero(a.code, 2)
+  jump_if(a, 0, joined)
+  mov(a.code, 0, 9)
+  futex(a.code, 0) // FUTEX_WAIT: kernel clear-child-tid uses a shared key
+  jump(a, wait)
+  bind(a, joined)
+  load_from(a.code, 10, 9, THREAD_RESULT)
+  thread_unmap(a.code, mapping)
+  mov(a.code, 0, 10)
+  a.code.push(0xd65f03c0)
+
+  bind(a, a.thread_double_panic)
+  write_literal(a, 2, "panic: second panic during worker cleanup\n")
+  emit_exit(a.code, 101)
+}
+
+fn thread_op(a: mut Asm, i: view ir.Inst) {
+  let count = i.args.len()
+  let expected = if i.name == "CleanupPush" { 3 }
+    else if i.name == "Start" || i.name == "StartRecover" || i.name == "Park" || i.name == "Wake" { 2 }
+    else if i.name == "DropEnter" { 0 }
+    else { 1 }
+  if count != expected { die("invalid thread arguments in IR", 2) }
+  for k in 0..count { load(a.code, k, i.args.at(k)) }
+  if i.name == "Start" || i.name == "StartRecover" {
+    a.code.push(movz(2, if i.name == "StartRecover" { 1 } else { 0 }))
+    call(a, a.thread_start)
+  } else if i.name == "Wait" { call(a, a.thread_wait) }
+  else if i.name == "Park" || i.name == "Wake" {
+    mov(a.code, 2, 1)
+    futex(a.code, if i.name == "Park" { 128 } else { 129 })
+  } else if i.name == "CleanupPush" {
+    load_from(a.code, 3, 19, THREAD_CLEANUPS)
+    store_at(a.code, 3, 0, 1)
+    store_at(a.code, 1, 0, 2)
+    store_at(a.code, 2, 0, 3)
+    store_at(a.code, 0, 19, THREAD_CLEANUPS)
+  } else if i.name == "CleanupPop" {
+    load_from(a.code, 0, 0, 1)
+    store_at(a.code, 0, 19, THREAD_CLEANUPS)
+  } else if i.name == "DropEnter" {
+    load_from(a.code, 0, 19, THREAD_RECOVERY)
+    a.code.push(movz(1, 2)) // a destructor panic is fatal
+    store_at(a.code, 1, 19, THREAD_RECOVERY)
+  } else if i.name == "DropLeave" { store_at(a.code, 0, 19, THREAD_RECOVERY) }
+  else if i.name == "Unlock" {
+    let exchange = label(a)
+    let done = label(a)
+    load_from(a.code, 3, 19, THREAD_UNWINDING)
+    a.code.push(movz(2, 1))
+    compare_zero(a.code, 3)
+    jump_if(a, 0, exchange)
+    a.code.push(movz(3, 3)) // poison the lock on unwind
+    constant(a.code, 2, 2147483647) // wake all
+    bind(a, exchange)
+    a.code.push(0xc85ffc04) // ldaxr x4, [x0]
+    a.code.push(0xc805fc03) // stlxr w5, x3, [x0]
+    compare_zero(a.code, 5)
+    jump_if(a, 1, exchange)
+    a.code.push(0xf100089f) // cmp x4, #2 (contended)
+    jump_if(a, 1, done)
+    futex(a.code, 129)
+    bind(a, done)
+  } else { unsupported("thread operation {i.name}") }
+  if i.d >= 0 { store(a.code, 0, i.d) }
+}
+
+fn literal(a: mut Asm, hex: view String) {
+  if hex.len() % 2 != 0 { die("invalid text literal in IR", 2) }
+  a.texts.push(a.data.len())
+  let length = hex.len() / 2
+  le(a.data, length, 8)
+  for i in 0..length {
+    a.data.push((hex_digit(hex.byte(i * 2)) * 16 + hex_digit(hex.byte(i * 2 + 1))).to_uint8())
+  }
+  a.data.push(0.to_uint8()) // Text also supplies C-compatible bytes
+}
+
+fn comparison(name: view String) -> Int {
+  if name == "Eq" { return 0 }
+  if name == "Ne" { return 1 }
+  if name == "Ge" { return 10 }
+  if name == "Lt" { return 11 }
+  if name == "Gt" { return 12 }
+  if name == "Le" { return 13 }
+  if name == "ULt" { return 3 }
+  if name == "ULe" { return 9 }
+  return -1
+}
+
+fn divide(a: mut Asm, name: view String, p: view ir.Program, loc: Int) {
+  let remainder = name == "Mod" || name == "ModU" || name == "UMod"
+  let unsigned = name == "UDiv" || name == "UMod"
+  if name != "DivU" && name != "ModU" {
+    a.code.push(0xf100003f) // cmp x1, #0
+    if remainder { panic_if(a, 0, "modulo by zero", p, loc) }
+    else { panic_if(a, 0, "division by zero", p, loc) }
+  }
+  if unsigned { a.code.push(0x9ac10802) } // udiv x2, x0, x1
+  else { a.code.push(0x9ac10c02) } // sdiv x2, x0, x1
+  if name == "Div" {
+    let done = label(a)
+    a.code.push(0xb100043f) // cmn x1, #1
+    jump_if(a, 1, done) // divisor != -1
+    a.code.push(0xeb0003e0) // negs x0, x0
+    panic_if(a, 6, "integer overflow in division", p, loc)
+    bind(a, done)
+  }
+  if remainder { a.code.push(0x9b018040) } // msub x0, x2, x1, x0
+  else { a.code.push(0xaa0203e0) } // mov x0, x2
+}
+
+fn integer_bits(name: view String) -> Int {
+  if name == "I8" || name == "U8" { return 8 }
+  if name == "I16" || name == "U16" { return 16 }
+  if name == "I32" || name == "U32" { return 32 }
+  return 0
+}
+
+fn range_integer(s: view String) -> Int {
+  match text.parse_int(s) {
+    Ok(n) => { return n }
+    Err(_) => { die("invalid interval bound in IR", 2) }
+  }
+  return 0
+}
+
+fn interval_panic(a: mut Asm, low: Int, high: Int, p: view ir.Program, loc: Int) {
+  let valid = label(a)
+  jump_if(a, 9, valid) // LS: inside the interval
+  check_double_panic(a)
+  adjust_stack(a.code, 16, 0xd10003ff)
+  store(a.code, 0, 0)
+  lock_print(a)
+  write_literal(a, 2, "panic: integer conversion out of range: ")
+  load(a.code, 0, 0)
+  adjust_stack(a.code, 16, 0x910003ff)
+  a.code.push(movz(6, 2))
+  a.code.push(movz(7, 1)) // no newline
+  call(a, a.print_int)
+  let position = panic_position(p, loc)
+  write_literal(a, 2, " not in {low}..{high}\n")
+  unlock_print(a)
+  try_recover(a)
+  write_literal(a, 2, position)
+  emit_exit(a.code, 101)
+  bind(a, valid)
+}
+
+fn check_range(a: mut Asm, name: view String, p: view ir.Program, loc: Int) {
+  let messages = ["integer overflow in addition", "integer overflow in subtraction",
+    "integer overflow in multiplication", "integer overflow in division",
+    "integer overflow in negation", "integer conversion out of range",
+    "float is NaN or out of range for the integer type"]
+  let op = name.byte(name.len() - 2) - 48
+  if op < 0 || op >= messages.len() { unsupported("scalar operation {name}") }
+  let range = name.slice(4, name.len() - 4)
+  if range == "NonNeg" {
+    a.code.push(0xf100001f) // cmp x0, #0
+    panic_if(a, 11, messages[op], p, loc)
+    return
+  }
+  let bits = integer_bits(range)
+  var low = 0
+  var high = 0
+  let interval = range.starts_with("Iv(")
+  if interval {
+    let parts = range.slice(3, range.len() - 1).split(", ")
+    if parts.len() != 2 { die("invalid interval in IR", 2) }
+    low = range_integer(parts.at(0))
+    high = range_integer(parts.at(1))
+  } else {
+    if bits == 0 { unsupported("scalar operation {name}") }
+    var size = 1
+    for i in 0..bits { size = size * 2 }
+    if range.byte(0) == 73 { low = -size / 2 }
+    high = low + size - 1
+  }
+  constant(a.code, 1, low)
+  a.code.push(0xcb010002) // sub x2, x0, x1
+  constant(a.code, 1, high.wrapping_sub(low))
+  a.code.push(0xeb01005f) // cmp x2, x1
+  if interval && op == 5 { interval_panic(a, low, high, p, loc) }
+  else { panic_if(a, 8, messages[op], p, loc) }
+}
+
+fn float_arithmetic(name: view String) -> Int {
+  if name == "FAdd" { return 0x1e612800 }
+  if name == "FSub" { return 0x1e613800 }
+  if name == "FMul" { return 0x1e610800 }
+  if name == "FDiv" { return 0x1e611800 }
+  return 0
+}
+
+fn float_comparison(name: view String) -> Int {
+  // The unordered flags are NZCV=0011, so only FNe is true for NaN.
+  if name == "FLt" { return 4 } // MI
+  if name == "FLe" { return 9 } // LS
+  if name == "FEq" { return 0 } // EQ
+  if name == "FNe" { return 1 } // NE
+  return -1
+}
+
+fn floating(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int) -> Bool {
+  let arithmetic = float_arithmetic(i.name)
+  let cond = float_comparison(i.name)
+  if arithmetic != 0 || cond >= 0 {
+    load(a.code, 1, i.b)
+    a.code.push(0x9e670000) // fmov d0, x0
+    a.code.push(0x9e670021) // fmov d1, x1
+    if arithmetic != 0 {
+      a.code.push(arithmetic)
+      a.code.push(0x9e660000) // fmov x0, d0
+    } else {
+      a.code.push(0x1e612000) // fcmp d0, d1
+      a.code.push(0x9a9f07e0 + invert(cond) * 4096)
+    }
+  } else if i.name == "FNeg" {
+    constant(a.code, 1, -9223372036854775807 - 1)
+    a.code.push(0xca010000) // eor x0, x0, x1
+  } else if i.name == "FSqrt" {
+    a.code.push(0x9e670000)
+    a.code.push(0x1e61c000)
+    a.code.push(0x9e660000)
+  } else if i.name == "I2F" {
+    a.code.push(0x9e620000) // scvtf d0, x0
+    a.code.push(0x9e660000)
+  } else if i.name == "I2S" {
+    a.code.push(0x9e220000) // scvtf s0, x0
+    a.code.push(0x1e260000) // fmov w0, s0
+  } else if i.name == "S2F" {
+    a.code.push(0x1e270000) // fmov s0, w0
+    a.code.push(0x1e22c000) // fcvt d0, s0
+    a.code.push(0x9e660000)
+  } else if i.name == "F2S" {
+    a.code.push(0x9e670000)
+    a.code.push(0x1e624000) // fcvt s0, d0
+    a.code.push(0x1e260000)
+  } else if i.name == "F2I" {
+    let message = "float is NaN or out of range for the integer type"
+    a.code.push(0x9e670000)
+    constant(a.code, 1, 0x43e0000000000000) // binary64 +2^63
+    a.code.push(0x9e670021)
+    a.code.push(0x1e612000)
+    panic_if(a, 2, message, p, loc) // HS: >= +2^63 or unordered
+    constant(a.code, 1, -4332462841530417152) // binary64 -2^63
+    a.code.push(0x9e670021)
+    a.code.push(0x1e612000)
+    panic_if(a, 4, message, p, loc) // MI: < -2^63
+    a.code.push(0x9e780000) // fcvtzs x0, d0
+  } else { return false }
+  return true
+}
+
+fn binary(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int) {
+  load(a.code, 0, i.a)
+  if i.kind == ir.Kind.Number && floating(a, i, p, loc) {
+    store(a.code, 0, i.d)
+    return
+  }
+  if i.name.starts_with("Chk(") {
+    check_range(a, i.name, p, loc)
+    store(a.code, 0, i.d)
+    return
+  }
+  if i.name.starts_with("Ext(") {
+    let width = i.name.slice(4, i.name.len() - 1)
+    let bits = integer_bits(width)
+    if bits > 0 {
+      var op = 0xd3400000 // ubfm
+      if i.name.byte(4) == 73 { op = 0x93400000 } // sbfm
+      a.code.push(op + (bits - 1) * 1024)
+    } else if !i.name.starts_with("Ext(Iv(") && i.name != "Ext(NonNeg)" {
+      unsupported("scalar operation {i.name}")
+    }
+    store(a.code, 0, i.d)
+    return
+  }
+  if i.b < 0 { unsupported("scalar operation {i.name}") }
+  load(a.code, 1, i.b)
+  if i.name == "AddU" || i.name == "WAdd" { a.code.push(0x8b010000) }
+  else if i.name == "SubU" || i.name == "WSub" { a.code.push(0xcb010000) }
+  else if i.name == "MulU" || i.name == "WMul" { a.code.push(0x9b017c00) }
+  else if i.name == "Add" || i.name == "UAdd" {
+    a.code.push(0xab010000)
+    let cond = if i.name == "Add" { 6 } else { 2 }
+    panic_if(a, cond, "integer overflow in addition", p, loc)
+  } else if i.name == "Sub" || i.name == "USub" {
+    a.code.push(0xeb010000)
+    let cond = if i.name == "Sub" { 6 } else { 3 }
+    panic_if(a, cond, "integer overflow in subtraction", p, loc)
+  } else if i.name == "Mul" || i.name == "UMul" {
+    a.code.push(0x9b017c02) // mul x2, x0, x1
+    if i.name == "Mul" {
+      a.code.push(0x9b417c03) // smulh x3, x0, x1
+      a.code.push(0xeb82fc7f) // cmp x3, x2, asr #63
+    } else {
+      a.code.push(0x9bc17c03) // umulh x3, x0, x1
+      a.code.push(0xf100007f) // cmp x3, #0
+    }
+    panic_if(a, 1, "integer overflow in multiplication", p, loc)
+    a.code.push(0xaa0203e0) // mov x0, x2
+  } else if i.name == "Div" || i.name == "DivU" || i.name == "UDiv" ||
+      i.name == "Mod" || i.name == "ModU" || i.name == "UMod" {
+    divide(a, i.name, p, loc)
+  } else {
+    let cond = comparison(i.name)
+    if cond < 0 { unsupported("scalar operation {i.name}") }
+    a.code.push(0xeb01001f) // cmp x0, x1
+    a.code.push(0x9a9f07e0 + invert(cond) * 4096) // cset x0, cond
+  }
+  store(a.code, 0, i.d)
+}
+
+fn add_offset(code: mut List<Int>, result: Int, base: Int, offset: Int) {
+  if offset >= 0 && offset < 4096 {
+    code.push(0x91000000 + offset * 1024 + base * 32 + result)
+  } else {
+    constant(code, 11, offset)
+    code.push(0x8b2b6000 + base * 32 + result) // add xResult, xBase/sp, x11, uxtx
+  }
+}
+
+fn memory(a: mut Asm, i: view ir.Inst) {
+  let indexed = i.kind == ir.Kind.LoadIndexed || i.kind == ir.Kind.StoreIndexed || i.kind == ir.Kind.LeaIndexed
+  let bytes = i.kind == ir.Kind.Load8 || i.kind == ir.Kind.Store8 || (indexed && i.n == 0)
+  load(a.code, 1, i.a)
+  if indexed {
+    load(a.code, 2, i.b)
+    if i.n > 1 {
+      constant(a.code, 9, i.n)
+      a.code.push(0x9b097c42) // mul x2, x2, x9
+    }
+    a.code.push(0x8b020021) // add x1, x1, x2
+  } else if i.n != 0 {
+    add_offset(a.code, 1, 1, i.n)
+  }
+  match i.kind {
+    Store | Store8 | StoreIndexed => {
+      let value = if indexed { i.c } else { i.b }
+      load(a.code, 0, value)
+      if bytes { a.code.push(0x39000020) } // strb w0, [x1]
+      else { a.code.push(0xf9000020) } // str x0, [x1]
+    }
+    Lea | LeaIndexed => { store(a.code, 1, i.d) }
+    _ => {
+      if bytes { a.code.push(0x39400020) } // ldrb w0, [x1]
+      else { a.code.push(0xf9400020) } // ldr x0, [x1]
+      store(a.code, 0, i.d)
+    }
+  }
+}
+
+fn copy_words(a: mut Asm, i: view ir.Inst) {
+  if i.n < 0 { die("invalid word count in IR", 2) }
+  if i.n == 0 { return }
+  load(a.code, 1, i.a)
+  load(a.code, 2, i.b)
+  constant(a.code, 3, i.n)
+  let loop = label(a)
+  bind(a, loop)
+  a.code.push(0xf8408440) // ldr x0, [x2], #8
+  a.code.push(0xf8008420) // str x0, [x1], #8
+  a.code.push(0xf1000463) // subs x3, x3, #1
+  jump_if(a, 1, loop)
+}
+
+// The shared IR uses x86-64 Linux numbers. Only a proven constant is translated.
+fn syscall_numbers(func: view ir.Function) -> List<Int> {
+  var values = List<Int>.new()
+  var defined = List<Bool>.new()
+  for i in 0..func.registers {
+    values.push(-1)
+    defined.push(i < func.params)
+  }
+  for block in func.blocks {
+    for i in block.insts {
+      if i.d >= 0 {
+        if i.d >= func.registers { die("invalid virtual register in IR", 2) }
+        if !defined.at(i.d) && i.kind == ir.Kind.Const { values.set(i.d, i.n) }
+        else { values.set(i.d, -1) }
+        defined.set(i.d, true)
+      }
+    }
+  }
+  return values
+}
+
+fn open_flags(code: mut List<Int>) {
+  // x86-64 and arm64 place O_DIRECT/O_LARGEFILE and O_DIRECTORY/O_NOFOLLOW differently.
+  constant(code, 6, 49152)
+  code.push(0x8a060046) // and x6, x2, x6
+  code.push(0xd37ef4c6) // lsl x6, x6, #2
+  constant(code, 7, 196608)
+  code.push(0x8a070047) // and x7, x2, x7
+  code.push(0xd342fce7) // lsr x7, x7, #2
+  code.push(0xaa0700c6) // orr x6, x6, x7
+  constant(code, 7, -245761)
+  code.push(0x8a070042) // and x2, x2, x7
+  code.push(0xaa060042) // orr x2, x2, x6
+}
+
+fn remap_syscall(code: mut List<Int>, number: Int) -> Int {
+  if number == 57 {
+    // fork -> clone(SIGCHLD, NULL, NULL, NULL, NULL)
+    code.push(movz(0, 17))
+    for reg in 1..5 { code.push(movz(reg, 0)) }
+    return 220
+  }
+  if number == 2 || number == 21 || number == 83 || number == 89 || number == 90 {
+    mov(code, 3, 2)
+    mov(code, 2, 1)
+    mov(code, 1, 0)
+    constant(code, 0, -100) // AT_FDCWD
+    if number == 2 { open_flags(code); return 56 } // openat
+    if number == 21 { return 48 } // faccessat
+    if number == 83 { return 34 } // mkdirat
+    if number == 89 { return 78 } // readlinkat
+    return 53 // fchmodat
+  }
+  if number == 84 || number == 87 {
+    mov(code, 1, 0)
+    constant(code, 0, -100)
+    let flags = if number == 84 { 512 } else { 0 }
+    code.push(movz(2, flags))
+    return 35 // unlinkat
+  }
+  if number == 82 || number == 86 {
+    mov(code, 3, 1)
+    mov(code, 1, 0)
+    constant(code, 0, -100)
+    mov(code, 2, 0)
+    code.push(movz(4, 0))
+    if number == 82 { return 38 } // renameat
+    return 37 // linkat
+  }
+  if number == 88 {
+    mov(code, 2, 1)
+    constant(code, 1, -100)
+    return 36 // symlinkat
+  }
+  if number == 257 { open_flags(code); return 56 }
+  // Same argument layout on both architectures.
+  for pair in [[0, 63], [1, 64], [3, 57], [8, 62], [9, 222], [10, 226], [11, 215],
+      [13, 134], [25, 216], [35, 101], [39, 172], [41, 198], [42, 203], [43, 202],
+      [44, 206], [49, 200], [50, 201], [51, 204], [52, 205], [54, 208], [59, 221],
+      [60, 93], [61, 260], [62, 129], [72, 25], [74, 82], [77, 46], [79, 17],
+      [80, 49], [107, 175], [217, 61], [228, 113], [231, 94], [263, 35],
+      [271, 73], [293, 59], [332, 291]] {
+    if pair[0] == number { return pair[1] }
+  }
+  unsupported("Linux syscall {number}")
+  return 0
+}
+
+fn poll(a: mut Asm) {
+  // The x86-64 timeout is an int in milliseconds. ppoll needs a nullable timespec.
+  adjust_stack(a.code, 16, 0xd10003ff)
+  a.code.push(0x93407c43) // sxtw x3, w2
+  a.code.push(movz(2, 0))
+  a.code.push(0xf100007f) // cmp x3, #0
+  let ready = label(a)
+  jump_if(a, 11, ready)
+  constant(a.code, 4, 1000)
+  a.code.push(0x9ac40865) // udiv x5, x3, x4
+  a.code.push(0x9b048ca3) // msub x3, x5, x4, x3
+  constant(a.code, 4, 1000000)
+  a.code.push(0x9b047c63) // mul x3, x3, x4
+  store(a.code, 5, 0)
+  store(a.code, 3, 1)
+  a.code.push(0x910003e2) // mov x2, sp
+  bind(a, ready)
+  a.code.push(movz(3, 0)) // no signal mask
+  a.code.push(movz(4, 0))
+  svc(a.code, 73)
+  adjust_stack(a.code, 16, 0x910003ff)
+}
+
+fn dup2(a: mut Asm) {
+  // dup3 rejects equal descriptors. dup2 instead checks the descriptor and returns it.
+  let distinct = label(a)
+  let done = label(a)
+  a.code.push(0xeb01001f) // cmp x0, x1
+  jump_if(a, 1, distinct)
+  mov(a.code, 6, 0)
+  a.code.push(movz(1, 1)) // F_GETFD
+  svc(a.code, 25) // fcntl
+  a.code.push(0xf100001f) // cmp x0, #0
+  a.code.push(0x9a80a0c0) // csel x0, x6, x0, ge
+  jump(a, done)
+  bind(a, distinct)
+  a.code.push(movz(2, 0))
+  svc(a.code, 24) // dup3
+  bind(a, done)
+}
+
+fn ir_syscall(a: mut Asm, i: view ir.Inst, numbers: view List<Int>) {
+  let count = i.args.len()
+  if count < 1 || count > 7 { die("invalid syscall arguments in IR", 2) }
+  let argument = i.args.at(0)
+  if argument < 0 || argument >= numbers.len() { die("invalid syscall number in IR", 2) }
+  let number = numbers.at(argument)
+  if number < 0 { unsupported("dynamic Linux syscall number") }
+  for reg in 0..6 {
+    if reg + 1 < count { load(a.code, reg, i.args.at(reg + 1)) }
+    else { a.code.push(movz(reg, 0)) }
+  }
+  if number == 7 { poll(a) }
+  else if number == 33 { dup2(a) }
+  else {
+    let translated = remap_syscall(a.code, number)
+    svc(a.code, translated)
+    if number == 57 && a.threaded {
+      let parent = label(a)
+      compare_zero(a.code, 0)
+      jump_if(a, 1, parent)
+      constant(a.code, 10, PRINT_LOCK)
+      store_at(a.code, 31, 10, 0)
+      bind(a, parent)
+    }
+  }
+  store(a.code, 0, i.d)
+}
+
+fn atomic(a: mut Asm, i: view ir.Inst) {
+  let count = i.args.len()
+  if count == 0 { die("missing atomic address in IR", 2) }
+  load(a.code, 3, i.args.at(0))
+  a.code.push(0xd5033bbf) // dmb ish
+  if i.name == "Load" && count == 1 { a.code.push(0xc8dffc60) } // ldar x0, [x3]
+  else {
+    if count < 2 { die("missing atomic operand in IR", 2) }
+    load(a.code, 1, i.args.at(1))
+    let retry = label(a)
+    let done = label(a)
+    var value = 1
+    if i.name == "CompareExchange" {
+      if count != 3 { die("invalid compare-exchange arguments in IR", 2) }
+      load(a.code, 2, i.args.at(2))
+      value = 2
+    }
+    bind(a, retry)
+    a.code.push(0xc85ffc60) // ldaxr x0, [x3]
+    if i.name == "CompareExchange" {
+      let matched = label(a)
+      a.code.push(0xeb01001f) // cmp x0, x1
+      jump_if(a, 0, matched)
+      a.code.push(0xd5033f5f) // clrex
+      jump(a, done)
+      bind(a, matched)
+    } else if i.name == "FetchAdd" && count == 2 {
+      a.code.push(0x8b010002) // add x2, x0, x1
+      value = 2
+    } else if i.name != "Store" || count != 2 {
+      unsupported("atomic operation {i.name}")
+    }
+    a.code.push(0xc804fc60 + value) // stlxr w4, xValue, [x3]
+    a.code.push(0xf100009f) // cmp x4, #0
+    jump_if(a, 1, retry)
+    bind(a, done)
+  }
+  a.code.push(0xd5033bbf)
+  store(a.code, 0, i.d)
+}
+
+fn stack_size(slots: Int) -> Int { return (slots * 8 + 15) / 16 * 16 }
+
+fn function_label(a: view Asm, index: Int) -> Int {
+  if index < 0 || index >= a.functions.len() { die("invalid callee in IR", 2) }
+  return a.functions.at(index)
+}
+
+fn ir_call(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
+  let count = i.args.len()
+  var target = -1
+  if i.kind == ir.Kind.Call {
+    target = function_label(a, i.n)
+    if count != p.functions.at(i.n).params { die("invalid argument count in IR", 2) }
+  } else { load(a.code, 15, i.a) }
+  if count > 4096 { unsupported("more than 4096 call arguments") }
+  var outgoing = 0
+  var base = 31
+  if count > 8 {
+    outgoing = stack_size(count - 8)
+    a.code.push(0x910003f1) // mov x17, sp (caller's virtual registers)
+    base = 17
+    adjust_stack(a.code, outgoing, 0xd10003ff)
+  }
+  for arg in 0..count {
+    let slot = i.args.at(arg)
+    if arg < 8 { load_from(a.code, arg, base, slot) }
+    else {
+      load_from(a.code, 16, base, slot)
+      store(a.code, 16, arg - 8)
+    }
+  }
+  if target >= 0 { call(a, target) }
+  else { a.code.push(0xd63f01e0) } // blr x15
+  adjust_stack(a.code, outgoing, 0x910003ff)
+  if i.d >= 0 { store(a.code, 0, i.d) }
+}
+
+fn call_import(code: mut List<Int>, index: Int) {
+  constant(code, 16, DATA + GOT + index * 8)
+  load_from(code, 16, 16, 0)
+  code.push(0xd63f0200) // blr x16
+}
+
+fn ir_extern_call(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
+  let count = i.args.len()
+  if i.n < 0 || i.n >= p.externs.len() || i.name.len() != count { die("invalid extern call in IR", 2) }
+  if count > 4096 { unsupported("more than 4096 call arguments") }
+  var floats = 0
+  for k in 0..count { if i.name.byte(k) == 49 { floats = floats + 1 } }
+  let integers = count - floats
+  let spilled_fp = if floats > 8 { floats - 8 } else { 0 }
+  let spilled_gp = if integers > 8 { integers - 8 } else { 0 }
+  let outgoing = stack_size(spilled_fp + spilled_gp)
+  var base = 31
+  if outgoing != 0 {
+    a.code.push(0x910003f1) // mov x17, sp (virtual registers before allocating spills)
+    base = 17
+    adjust_stack(a.code, outgoing, 0xd10003ff)
+  }
+  var fp = 0
+  var gp = 0
+  var spill = 0
+  for k in 0..count {
+    let arg = i.args.at(k)
+    let float = i.name.byte(k) == 49
+    if float && fp < 8 {
+      load_from(a.code, 9, base, arg)
+      a.code.push(0x9e670120 + fp) // fmov dFP, x9
+      fp = fp + 1
+    } else if !float && gp < 8 {
+      load_from(a.code, gp, base, arg)
+      gp = gp + 1
+    } else {
+      load_from(a.code, 9, base, arg)
+      store(a.code, 9, spill)
+      spill = spill + 1
+    }
+  }
+  call_import(a.code, i.n)
+  adjust_stack(a.code, outgoing, 0x910003ff)
+  if i.d >= 0 {
+    if i.c == 1 { a.code.push(0x9e660000) } // fmov x0, d0
+    store(a.code, 0, i.d)
+  }
+}
+
+fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots: view List<Int>, numbers: view List<Int>) {
+  match i.kind {
+    Loc => {}
+    Const => {
+      constant(a.code, 0, i.n)
+      store(a.code, 0, i.d)
+    }
+    Text => {
+      if i.n < 0 || i.n >= a.texts.len() { die("invalid text index in IR", 2) }
+      address(a, 0, a.texts.at(i.n))
+      store(a.code, 0, i.d)
+    }
+    Mov => {
+      load(a.code, 0, i.a)
+      store(a.code, 0, i.d)
+    }
+    Not => {
+      load(a.code, 0, i.a)
+      a.code.push(0xd2400000) // eor x0, x0, #1
+      store(a.code, 0, i.d)
+    }
+    Neg => {
+      load(a.code, 0, i.a)
+      a.code.push(0xeb0003e0) // negs x0, x0
+      panic_if(a, 6, "integer overflow in negation", p, loc)
+      store(a.code, 0, i.d)
+    }
+    Binary | Number => { binary(a, i, p, loc) }
+    Assert => {
+      load(a.code, 0, i.a)
+      a.code.push(0xf100001f) // cmp x0, #0
+      panic_if(a, 0, "assertion failed", p, loc)
+    }
+    Select => {
+      load(a.code, 0, i.a)
+      load(a.code, 1, i.b)
+      load(a.code, 2, i.c)
+      a.code.push(0xf100001f) // cmp x0, #0
+      a.code.push(0x9a821020) // csel x0, x1, x2, ne
+      store(a.code, 0, i.d)
+    }
+    Call | CallInd => { ir_call(a, i, p) }
+    CallExtern => { ir_extern_call(a, i, p) }
+    FnAddr => {
+      reserve_address(a, 0, function_label(a, i.n), true)
+      store(a.code, 0, i.d)
+    }
+    VTable => {
+      if i.n < 0 || i.n >= a.vtables.len() { die("invalid vtable in IR", 2) }
+      address(a, 0, a.vtables.at(i.n))
+      store(a.code, 0, i.d)
+    }
+    Slot => {
+      if i.n < 0 || i.n >= slots.len() { die("invalid stack slot in IR", 2) }
+      add_offset(a.code, 0, 31, slots.at(i.n))
+      store(a.code, 0, i.d)
+    }
+    Load | LoadHeader | Load8 | Store | Store8 | Lea | LoadIndexed | StoreIndexed | LeaIndexed => {
+      memory(a, i)
+    }
+    Syscall => { ir_syscall(a, i, numbers) }
+    Atomic => { atomic(a, i) }
+    Thread => { thread_op(a, i) }
+    Global => {
+      if i.n < 0 || i.n >= 8192 { unsupported("global cell outside the data segment") }
+      constant(a.code, 0, DATA + i.n * 8)
+      store(a.code, 0, i.d)
+    }
+    CopyWords => { copy_words(a, i) }
+    Alloc | Realloc => {
+      load(a.code, 0, i.a)
+      if i.kind == ir.Kind.Alloc { call(a, a.allocate) }
+      else {
+        load(a.code, 1, i.b)
+        load(a.code, 2, i.c)
+        call(a, a.reallocate)
+      }
+      store(a.code, 0, i.d)
+    }
+    Free | ListFree => {
+      load(a.code, 0, i.a)
+      if i.kind == ir.Kind.ListFree { a.code.push(0xf9400000) } // ldr x0, [x0]
+      call(a, a.free)
+    }
+    MemCopy => {
+      load(a.code, 0, i.a)
+      load(a.code, 1, i.b)
+      load(a.code, 2, i.c)
+      call(a, a.memcpy)
+    }
+    Check => {
+      load(a.code, 0, i.a)
+      load(a.code, 1, i.b)
+      a.code.push(0xeb01001f) // cmp x0, x1
+      panic_if(a, 2, "index out of range", p, loc) // unsigned: negative indices fail too
+    }
+    CheckNonEmpty => {
+      load(a.code, 0, i.a)
+      a.code.push(0xf100001f) // cmp x0, #0
+      panic_if(a, 0, "pop from an empty list", p, loc)
+    }
+    PrintInt => {
+      lock_print(a)
+      load(a.code, 0, i.a)
+      a.code.push(movz(6, 1))
+      a.code.push(movz(7, 0))
+      call(a, a.print_int)
+      unlock_print(a)
+    }
+    PrintBool => {
+      lock_print(a)
+      load(a.code, 0, i.a)
+      call(a, a.print_bool)
+      unlock_print(a)
+    }
+    PrintText => {
+      lock_print(a)
+      load(a.code, 0, i.a)
+      a.code.push(0xf9400002) // ldr x2, [x0] (length)
+      a.code.push(0x91002001) // add x1, x0, #8 (bytes)
+      emit_write(a, 1)
+      print_newline(a)
+      unlock_print(a)
+    }
+    PrintBytes => {
+      lock_print(a)
+      load(a.code, 1, i.a)
+      load(a.code, 2, i.b)
+      emit_write(a, 1)
+      print_newline(a)
+      unlock_print(a)
+    }
+    Panic => {
+      check_double_panic(a)
+      lock_print(a)
+      write_literal(a, 2, "panic: ")
+      load(a.code, 1, i.a)
+      load(a.code, 2, i.b)
+      emit_write(a, 2)
+      let position = panic_position(p, loc)
+      write_literal(a, 2, "\n")
+      unlock_print(a)
+      try_recover(a)
+      write_literal(a, 2, position)
+      emit_exit(a.code, 101)
+    }
+    _ => { unsupported("instruction {ir.show_inst(i)}") }
+  }
+}
+
+fn block_label(blocks: view List<Int>, block: Int) -> Int {
+  if block < 0 || block >= blocks.len() { die("invalid jump target in IR", 2) }
+  return blocks.at(block)
+}
+
+fn adjust_stack(code: mut List<Int>, size: Int, op: Int) {
+  if size >= 4096 { code.push(op + 4194304 + size / 4096 * 1024) }
+  if size % 4096 != 0 { code.push(op + size % 4096 * 1024) }
+}
+
+fn terminator(a: mut Asm, term: view ir.Term, blocks: view List<Int>, stack: Int) {
+  match term {
+    Jump(to) => { jump(a, block_label(blocks, to)) }
+    Branch(cond, yes, no) => {
+      load(a.code, 0, cond)
+      a.code.push(0xb4000040) // cbz x0, +8 (skip the first jump)
+      jump(a, block_label(blocks, yes))
+      jump(a, block_label(blocks, no))
+    }
+    Return(value) => {
+      if value >= 0 { load(a.code, 0, value) }
+      adjust_stack(a.code, stack, 0x910003ff) // add sp, sp, #imm
+      a.code.push(0xa8c17bfd) // ldp x29, x30, [sp], #16
+      a.code.push(0xd65f03c0) // ret
+    }
+    Unreachable => { a.code.push(0xd4200000) } // brk #0
+  }
+}
+
+fn function(a: mut Asm, p: view ir.Program, index: Int) {
+  let func = p.functions.at(index)
+  if func.registers > 4096 { unsupported("more than 4096 virtual registers") }
+  if func.params < 0 || func.params > func.registers { die("invalid parameter count in IR", 2) }
+  var blocks = List<Int>.new()
+  for block in func.blocks { blocks.push(label(a)) }
+  bind(a, a.functions.at(index))
+  var slots = List<Int>.new()
+  var words = func.registers
+  for size in func.slots {
+    if size < 0 || size > 2097150 - words { unsupported("stack frame above 16 MiB") }
+    slots.push(words * 8)
+    words = words + size
+  }
+  let stack = stack_size(words)
+  let numbers = syscall_numbers(func)
+  a.code.push(0xa9bf7bfd) // stp x29, x30, [sp, #-16]!
+  if func.params > 8 { a.code.push(0x910043f1) } // add x17, sp, #16 (incoming arguments)
+  adjust_stack(a.code, stack, 0xd10003ff) // sub sp, sp, #imm
+  for param in 0..func.params {
+    if param < 8 { store(a.code, param, param) }
+    else {
+      load_from(a.code, 16, 17, param - 8)
+      store(a.code, 16, param)
+    }
+  }
+  for block in 0..func.blocks.len() {
+    bind(a, blocks.at(block))
+    var loc = 0
+    for inst in func.blocks.at(block).insts {
+      if inst.kind == ir.Kind.Loc { loc = inst.n }
+      else { instruction(a, inst, p, loc, slots, numbers) }
+    }
+    terminator(a, func.blocks.at(block).term, blocks, stack)
+  }
+}
+
+fn has_workers(p: view ir.Program) -> Bool {
+  for func in p.functions {
+    for block in func.blocks {
+      for i in block.insts {
+        if i.kind == ir.Kind.Thread && (i.name == "Start" || i.name == "StartRecover") { return true }
+      }
+    }
+  }
+  return false
+}
+
+fn generate(p: view ir.Program) -> List<UInt8> {
+  let dynamic = p.externs.len() > 0
+  let headers = if dynamic { DYNAMIC_HEADERS } else { HEADERS }
+  let threaded = has_workers(p)
+  let pthreads = if dynamic && threaded { p.externs.len() } else { -1 }
+  if p.functions.at(p.main).params != 0 { unsupported("main with parameters") }
+  var a = Asm {
+    code: List<Int>.new(), data: List<UInt8>.new(), addresses: List<Address>.new(),
+    jumps: List<Jump>.new(), texts: List<Int>.new(), vtables: List<Int>.new(), labels: List<Int>.new(),
+    functions: List<Int>.new(), panics: List<PanicSite>.new(), print_int: -1, print_bool: -1,
+    allocate: -1, reallocate: -1, free: -1, memcpy: -1,
+    thread_start: -1, thread_wait: -1, thread_recover: -1, thread_double_panic: -1,
+    print_lock: -1, print_unlock: -1, threaded: threaded, pthreads: pthreads,
+  }
+  a.data.push(10.to_uint8()) // newline
+  for hex in p.texts { literal(a, hex) }
+  if p.vtables.len() > 0 {
+    while a.data.len() % 8 != 0 { a.data.push(0.to_uint8()) }
+    for table in p.vtables {
+      a.vtables.push(a.data.len())
+      for i in 0..table.len() { le(a.data, 0, 8) }
+    }
+  }
+  for i in 0..p.functions.len() { a.functions.push(label(a)) }
+  a.print_int = label(a)
+  a.print_bool = label(a)
+  a.allocate = label(a)
+  a.reallocate = label(a)
+  a.free = label(a)
+  a.memcpy = label(a)
+  a.thread_start = label(a)
+  a.thread_wait = label(a)
+  a.thread_recover = label(a)
+  a.thread_double_panic = label(a)
+  a.print_lock = label(a)
+  a.print_unlock = label(a)
+  if pthreads >= 0 { mov(a.code, 5, 0) } // loader finalizer
+  constant(a.code, 0, DATA)
+  a.code.push(0x910003e1) // mov x1, sp (kernel argument and environment block)
+  a.code.push(0xf9000001) // str x1, [x0]
+  if pthreads >= 0 {
+    let libc_main = label(a)
+    reserve_address(a, 0, libc_main, true)
+    load(a.code, 1, 0) // argc
+    a.code.push(0x910023e2) // add x2, sp, #8 (argv)
+    a.code.push(movz(3, 0)) // legacy init
+    a.code.push(movz(4, 0)) // legacy fini
+    a.code.push(0x910003e6) // mov x6, sp (stack end)
+    call_import(a.code, pthreads)
+    emit_exit(a.code, 127)
+    bind(a, libc_main)
+    save_c_frame(a.code)
+  }
+  constant(a.code, 19, THREAD_CONTEXT)
+  call(a, a.functions.at(p.main))
+  if pthreads >= 0 { return_to_c(a.code) } else { emit_exit(a.code, 0) }
+  for i in 0..p.functions.len() { function(a, p, i) }
+  runtime_print_int(a)
+  runtime_print_bool(a)
+  runtime_heap(a, p)
+  runtime_threads(a, p)
+  if a.threaded { runtime_print_lock(a) }
+  for i in 0..a.panics.len() {
+    let mark = a.panics.at(i).label
+    let start = a.panics.at(i).start
+    let length = a.panics.at(i).length
+    bind(a, mark)
+    check_double_panic(a)
+    lock_print(a)
+    address(a, 1, start)
+    constant(a.code, 2, length)
+    emit_write(a, 2)
+    unlock_print(a)
+    try_recover(a)
+    let position = a.panics.at(i).position
+    if position > 0 {
+      address(a, 1, start + length)
+      constant(a.code, 2, position)
+      emit_write(a, 2)
+    }
+    emit_exit(a.code, 101)
+  }
+  for fix in a.jumps {
+    let distance = a.labels.at(fix.label) - fix.instruction
+    if distance < -33554432 || distance >= 33554432 { unsupported("branch out of range") }
+    a.code.set(fix.instruction, fix.op + (distance + 67108864) % 67108864)
+  }
+  if p.vtables.len() > 0 && a.code.len() % 2 != 0 { a.code.push(0xd503201f) } // align vtables
+  let data_base = BASE + headers + a.code.len() * 4
+  for t in 0..p.vtables.len() {
+    let table = p.vtables.at(t)
+    let start = a.vtables.at(t)
+    for i in 0..table.len() {
+      let target = function_label(a, table.at(i))
+      // The shared IR adds the table address to the signed displacement.
+      var value = BASE + headers + a.labels.at(target) * 4 - (data_base + start)
+      for byte in 0..8 {
+        let low = (value % 256 + 256) % 256
+        a.data.set(start + i * 8 + byte, low.to_uint8())
+        value = (value - low) / 256
+      }
+    }
+  }
+  if data_base + a.data.len() >= DATA { unsupported("image overlaps the writable segment") }
+  for fix in a.addresses {
+    var value = data_base + fix.offset
+    if fix.code { value = BASE + headers + a.labels.at(fix.offset) * 4 }
+    a.code.set(fix.instruction, movz(fix.reg, value % 65536))
+    a.code.set(fix.instruction + 1, movk(fix.reg, value / 65536, 1))
+  }
+  if dynamic { return dynamic_image(p, a.code, a.data, pthreads >= 0) }
+  return image(a.code, a.data)
+}
+
+fn main() {
+  let args = env.args()
+  if args.len() != 4 || args.at(2) != "-o" { die("usage: a64 FILE.ir -o BIN", 2) }
+  var program = ir.empty()
+  match fs.read_to_string(args.at(1)) {
+    Err(error) => { die(error.message, 2) }
+    Ok(source) => {
+      let bad = ir.read(source, program)
+      if bad != 0 { die("line {bad} is not part of a dump", 2) }
+    }
+  }
+  if program.main < 0 || program.main >= program.functions.len() {
+    die("the dump has no valid entry point (use `yerux ir --full`)", 2)
+  }
+  let bytes = generate(program)
+  match fs.write_bytes(args.at(3), bytes) {
+    Err(error) => { die(error.message, 2) }
+    Ok(_) => {}
+  }
+  match fs.set_permissions(args.at(3), 493) {
+    Err(error) => { die(error.message, 2) }
+    Ok(_) => {}
+  }
+}

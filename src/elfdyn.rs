@@ -1,4 +1,7 @@
 //! Minimal eager-binding ELF64 writer for Linux native imports.
+//! Input: the `Built` image of x64.rs or a64.rs plus the libraries/symbols of `extern` imports. Output: an ET_EXEC with
+//! the system dynamic loader as interpreter and eager GLOB_DAT relocations (used only when a program has FFI imports;
+//! pure programs get the static, libc-free image of x64.rs / a64.rs). Not covered: lazy binding, shared objects, PE. See docs/FFI.md.
 use crate::x64::{Built, G, G_SIZE};
 
 const BASE: u64 = 0x400000;

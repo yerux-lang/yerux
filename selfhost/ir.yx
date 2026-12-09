@@ -78,14 +78,22 @@ pub enum Term {
   Unreachable,
 }
 
+// A block is named by its index in `Function.blocks`; `Term` targets are those indices. Exactly one terminator, so a block
+// that falls off its end is a lowering bug, not valid IR.
 pub struct Block { insts: List<Inst>, term: Term }
 
-// The declared interval of a register
+// The declared interval of a register (`Int<lo..hi>` types): every definition of the register stays inside it, so the
+// optimizer may use it as a cap. Only an optimizer fact: the form without `--full` omits it, which is why lower.yx
+// never has to produce it.
 pub struct Range { register: Int, low: Int, high: Int }
 
 // A source position; `file` indexes `Program.files`
 pub struct Location { file: Int, line: Int, column: Int }
 
+// `registers` counts virtual registers: the first `params` of them are the parameters. Registers and blocks are numbered in
+// creation order of the Rust lowering and that order is visible in the dump, so tests/lower_ir.sh compares them as text.
+// `lib` marks a function of the built-in library: its panics are reported at the user's call, not inside it (Rust
+// `IrFunc.lib`), printed as a `  lib` line. `slots` are frame slots in words.
 pub struct Function {
   name: String,
   params: Int,

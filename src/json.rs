@@ -1,4 +1,6 @@
 // A small JSON reader/writer for the language server (the compiler has no dependencies).
+// Input: JSON text or a `Json` value. Output: the other one. Used only by lsp.rs and lsp/ide.rs.
+// Not covered: streaming, comments, or numbers beyond what the LSP exchanges. Design of the server: docs/LSP.md.
 use std::fmt::Write;
 
 #[derive(Clone, Debug, PartialEq)]

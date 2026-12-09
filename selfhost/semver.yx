@@ -1,5 +1,9 @@
 // Semantic versions as used by package manifests. Keep digits as text so
 // comparison can handle UInt64 core components and unbounded prerelease IDs.
+//
+// `parse`, `render`, `compare` and `requirement` / `matches` for the requirement forms the manifest accepts.
+// Not covered: ranges the manifest does not allow, and build metadata ordering (it is ignored, as in semver.org).
+// Used by package_manifest.yx and package_resolve.yx. Doc: docs/PACKAGES.md.
 pub struct Version {
   core: List<String>,
   prerelease: List<String>,

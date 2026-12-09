@@ -1,4 +1,10 @@
 // Driver for the self-hosted compiler. The stage binaries are installed beside it.
+//
+//   yerux-self [build|check|c] FILE.yx [-o OUT] [--native] ...   yerux-self test ...   yerux-self new|add|remove|lock|update
+//
+// It runs lexer -> parser -> resolve -> types -> codegen (or lower -> x64/a64) as separate programs and cleans up
+// between them; `--stage2` rebuilds the compiler itself (the fixpoint of tests/selfhost_stage2.sh). Not covered:
+// anything the Rust driver (src/main.rs) has beyond these commands, e.g. `doc`, `lsp`, `bench`. Plan: docs/plan-2.0/selfhost.md.
 import std.env
 import std.fs
 import std.io
@@ -9,6 +15,7 @@ import ast
 struct Build {
   runtime: String,
   stages: String,
+  native_emitter: String,
   root: String,
   packages: List<ProjectPackage>,
   routes: String,
@@ -811,6 +818,26 @@ fn compile(build: mut Build, source: view String, output: view String, mode: vie
   return compile_cached(build, source, entry, output, mode)
 }
 
+fn check_native(stages: view String, runtime: view String, emitter: view String) -> Int {
+  var args = List<String>.new()
+  args.push(String.from("-sm"))
+  match invoke("uname", args, "checking native host") {
+    None => { return 1 }
+    Some(host) => {
+      if !host.trim().eq("Linux x86_64") {
+        report("--native", "the selfhost native driver requires an x86-64 Linux host")
+        return 2
+      }
+    }
+  }
+  if !fs.is_file(path.join(stages, "lower")) || !fs.is_file(path.join(stages, emitter)) ||
+      !fs.is_file(path.join(runtime, "native-library.ast")) {
+    report("--native", "install the native stages and library with selfhost/bootstrap-native.sh")
+    return 1
+  }
+  return 0
+}
+
 fn compile_cached(build: view Build, source: view String, entry: view String,
     output: view String, mode: view String) -> Bool {
   let resolver = path.join(build.stages, "resolve")
@@ -828,13 +855,23 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
     }
   }
   if mode == "native" {
+    let listing = path.join(build.work, "program.ir")
+    let exe = path.join(build.work, "program")
     args.clear()
     args.push(move linked_path)
-    args.push(String.from("-o"))
-    args.push(String.from(output))
-    match invoke(path.join(build.stages, "native"), args, "compiling native code for {source}") {
+    args.push(String.from(source))
+    args.push(path.join(build.runtime, "native-library.ast"))
+    match invoke(path.join(build.stages, "lower"), args, "lowering {source}") {
       None => { return false }
-      Some(ok) => { return true }
+      Some(ir) => { if !write(listing, ir) { return false } }
+    }
+    args.clear()
+    args.push(move listing)
+    args.push(String.from("-o"))
+    args.push(String.from(exe))
+    match invoke(path.join(build.stages, build.native_emitter), args, "emitting a native executable for {source}") {
+      None => { return false }
+      Some(ok) => { return move_output(exe, output) }
     }
   }
   let generator = path.join(build.stages, "codegen")
@@ -1146,7 +1183,13 @@ fn run_tests(cli: view List<String>) -> Int {
     Ok(exe) => path.parent(exe)
   }
   let runtime = path.join(stages, "runtime")
-  if !fs.is_file(path.join(runtime, "c_runtime.h")) { report(runtime, "runtime headers not found"); return 1 }
+  if mode == "native" {
+    let status = check_native(stages, runtime, "x64")
+    if status != 0 { return status }
+  } else if !fs.is_file(path.join(runtime, "c_runtime.h")) {
+    report(runtime, "runtime headers not found")
+    return 1
+  }
   var project = String.new()
   var packages = List<ProjectPackage>.new()
   if paths.len() == 0 && fs.is_file(path.join(cwd, "yerux.toml")) {
@@ -1163,22 +1206,6 @@ fn run_tests(cli: view List<String>) -> Int {
   }
   var counts = TestCounts { passed: 0, failed: 0 }
   var args = List<String>.new()
-  if mode == "native" {
-    args.push(String.from("-m"))
-    match invoke("uname", args, "checking host architecture") {
-      None => { return 1 }
-      Some(machine) => {
-        if !machine.trim().eq("x86_64") {
-          report("--native", "the selfhost native backend requires x86-64 Linux")
-          return 2
-        }
-      }
-    }
-    if !fs.is_file(path.join(stages, "native")) {
-      report("--native", "install the experimental native stage next to yerux-self")
-      return 1
-    }
-  }
   for shown in files {
     var source = String.from(shown)
     let absolute = path.normalize(path.join(cwd, shown))
@@ -1203,7 +1230,8 @@ fn run_tests(cli: view List<String>) -> Int {
       None => { return 1 }
       Some(created) => {
         var build = Build {
-          runtime: String.from(runtime), stages: String.from(stages), root: path.parent(source),
+          runtime: String.from(runtime), stages: String.from(stages), native_emitter: String.from("x64"),
+          root: path.parent(source),
           packages: copy_packages(packages), routes: String.new(), imported: String.new(),
           work: created.slice(0, created.len() - 1), seen: List<String>.new(),
           keep_c: false, stage: false, debug: false, optimize: optimize,
@@ -1266,7 +1294,7 @@ fn run_package_command(cli: view List<String>) -> Int {
 }
 
 fn usage() {
-  print("usage: yerux-self [build|check|c] [FILE.yx|PROJECT_DIR|yerux.toml] [-o OUTPUT] [--debug|--release] [--no-opt] [--runtime DIRECTORY] [--locked] [--emit-ast] [--keep-c] | --stage2 [--sources DIR] [-o DIR]")
+  print("usage: yerux-self [build|check|c] [FILE.yx|PROJECT_DIR|yerux.toml] [-o OUTPUT] [--debug|--release] [--no-opt] [--runtime DIRECTORY] [--locked] [--native [--target x86-64|aarch64]|--emit-ast|--keep-c] | --stage2 [--sources DIR] [-o DIR]")
   test_usage()
   print("usage: yerux-self new|add|remove|lock|update [--help]")
 }
@@ -1333,6 +1361,7 @@ fn main() {
   var stage2 = false
   var stage = false
   var sources = String.new()
+  var target = String.new()
   var i = 1
   if i < cli.len() && (cli.at(i) == "build" || cli.at(i) == "check" || cli.at(i) == "c") {
     mode = String.from(cli.at(i))
@@ -1342,6 +1371,7 @@ fn main() {
     let arg = String.from(cli.at(i))
     if arg == "--help" || arg == "-h" { usage(); return }
     if arg == "--emit-ast" && mode == "build" { mode = String.from("ast") }
+    else if arg == "--native" && mode == "build" { mode = String.from("native") }
     else if arg == "--keep-c" { keep_c = true }
     else if arg == "--debug" { debug = true }
     else if arg == "--release" { release = true }
@@ -1349,11 +1379,15 @@ fn main() {
     else if arg == "--locked" { locked = true }
     else if arg == "--stage2" { stage2 = true }
     else if arg == "--stage" { stage = true }
-    else if arg == "-o" || arg == "--runtime" || arg == "--sources" {
+    else if arg == "-o" || arg == "--runtime" || arg == "--sources" || arg == "--target" {
       i = i + 1
       if i >= cli.len() { usage(); env.exit(2); return }
       if arg == "-o" { output = String.from(cli.at(i)) }
       else if arg == "--sources" { sources = String.from(cli.at(i)) }
+      else if arg == "--target" {
+        if cli.at(i) != "x86-64" && cli.at(i) != "aarch64" { usage(); env.exit(2); return }
+        target = String.from(cli.at(i))
+      }
       else { runtime = String.from(cli.at(i)) }
     } else if arg.starts_with("-") || input.len() != 0 {
       usage()
@@ -1364,6 +1398,7 @@ fn main() {
   }
   if (debug && release) || (mode == "check" && output.len() > 0) ||
       (keep_c && mode != "build") || (!stage2 && sources.len() > 0) ||
+      (target.len() > 0 && mode != "native") ||
       (stage2 && (input.len() > 0 || mode != "build" || keep_c || debug || release || no_opt || locked)) {
     usage()
     env.exit(2)
@@ -1376,7 +1411,11 @@ fn main() {
     Ok(exe) => { stages = path.parent(exe) }
   }
   if runtime.len() == 0 { runtime = path.join(stages, "runtime") }
-  if !fs.is_file(path.join(runtime, "c_runtime.h")) {
+  let emitter = if target == "aarch64" { String.from("a64") } else { String.from("x64") }
+  if mode == "native" {
+    let status = check_native(stages, runtime, emitter)
+    if status != 0 { env.exit(status); return }
+  } else if !fs.is_file(path.join(runtime, "c_runtime.h")) {
     report(runtime, "runtime headers not found")
     env.exit(1)
     return
@@ -1421,7 +1460,7 @@ fn main() {
   }
   if !entry_file {
     let package = packages.at(0)
-    if output.len() == 0 && (mode == "build" || mode == "ast") {
+    if output.len() == 0 && (mode == "build" || mode == "ast" || mode == "native") {
       let target = path.join(package.root, "target")
       args.push(String.from("-p"))
       args.push(String.from("--"))
@@ -1437,7 +1476,7 @@ fn main() {
   } else {
     if output.len() == 0 {
       if mode == "ast" { output = path.with_extension(input, "ast") }
-      if mode == "build" { output = path.with_extension(input, "") }
+      if mode == "build" || mode == "native" { output = path.with_extension(input, "") }
     }
     if project.len() > 0 {
       match project_source(project, packages.at(0).root, absolute) {
@@ -1457,7 +1496,7 @@ fn main() {
     None => { env.exit(1) }
     Some(created) => {
       var build = Build {
-        runtime: move runtime, stages: move stages, root: path.parent(input),
+        runtime: move runtime, stages: move stages, native_emitter: move emitter, root: path.parent(input),
         packages: move packages, routes: String.new(), imported: String.new(),
         work: created.slice(0, created.len() - 1), seen: List<String>.new(),
         keep_c: keep_c, stage: stage, debug: debug, optimize: !(debug || no_opt),

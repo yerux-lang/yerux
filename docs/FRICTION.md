@@ -961,3 +961,32 @@ do not have (`Int.new()`, `Char.from(..)`, `List<Int>.len()`) stopped in code ge
 A `match` over a copyable enum rejected a repeated arm (`variant 'A' is matched twice`); over an enum with a `String` or
 another owned payload the second arm was silently dead code. Both report it now (`tests/e2522_owned_enum_arm_twice.yx`).
 
+### 315. Fixed: more first-message differences and one valid program the self-host rejected (H7)
+
+`a.eq(b)` on numbers, `Char` and `Bool` ended in `codegen: type ?` (a valid program); assigning to a call (`f(1) = 2`)
+was accepted; `f<T>.x`, `String.name` and a temporary given to a `mut` parameter reported another error first; a boxed
+`Bool` in an `if` condition said `expected Bool`; the library's `List` mutators (`sort`, `reverse`, `insert`, ..) on a `let`
+list said `cannot modify` instead of `cannot lend .. as mut`. Found with the new semantic mutators of
+`tools/fuzz/mutators_semantic.py` (seed 720000); `tests/e2531_*` to `e2536_*`, `tests/number_eq_method.yx`.
+
+### 316. Fixed: valid programs the self-host rejected or could not generate, and four more accepted errors (H7)
+
+`x.to_string()` on numbers, `Bool`, `Char`, `Text`, `String`, `List`, `Option`, `Result` and user types with `Show` was
+rejected or stopped in code generation; `a.eq(b)` on `Char` and `Bool` too. Accepted without error: an unknown method of
+an array, a literal given to a generic `mut` parameter, and a value that the range analysis could not follow through `/`
+and `%` (`x = x / 10` under `match x { 1 => .. }`). Seed 730000 (`tests/e2537_*` to `tests/e2539_*`,
+`tests/to_string_show.yx`).
+
+### 317. Fixed: constant indexes, `for` variables lent as `mut`, and wording of built-in methods (H7)
+
+`a[N]` with a `const N` past the end of an array, and a `for` variable (`for c in s.chars() { f(c) }`) given to a `mut`
+parameter, passed `yerux-self check`; `x.hash()` on a `Float` stopped in code generation. The arity errors of the built-in
+`List` and `String` operations read `'at' expects 1 argument(s)`, and a generic enum names its arguments
+(`enum Option<Int> has no variant 'len'`). Seed 740000 (`tests/e2540_*` to `tests/e2544_*`).
+
+### 318. Fixed: four more crashes in code generation and the place of a mistyped assignment (H7)
+
+`Self.f()` outside an `impl` of a trait, `for x in box`, `Slice<T>.f()` and a call on a `Float` stopped in code generation
+with `codegen: ...`; now they report what `yerux check` does. A value of the wrong type in `i = i + 1.5` is drawn where it
+is written and named by its first variable. Seed 750000 (`tests/e2545_*` to `tests/e2548_*`).
+
