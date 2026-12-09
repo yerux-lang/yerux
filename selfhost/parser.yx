@@ -412,6 +412,14 @@ fn type_inner(p: mut Parser) -> String {
     }
     return String.new()
   }
+  if p.build && !sym(p, "<") && p.i == name_at + 1 && (name == hex("Option") || name == hex("Result")) && !p.structs.contains(name) {
+    let written = String.from(p.tokens.at(name_at).text)
+    if fail_at(p, name_at, "{written} is generic: it needs type arguments") {
+      if written == "Option" { note(p, "help: write Option<T>") }
+      else { note(p, "help: write Result<T, E>") }
+    }
+    return String.new()
+  }
   return node2("Type", name, type_args(p, name))
 }
 

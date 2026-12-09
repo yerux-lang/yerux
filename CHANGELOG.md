@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self check` accepts `List<Int>.new()` inside a generic struct literal and agrees on five more first messages
+  (friction 328).
+
 - `yerux-self check` agrees on static calls with unmet bounds, failed generic calls and negative literals past `Int`
   (friction 327).
 

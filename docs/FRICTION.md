@@ -1092,3 +1092,11 @@ on the type, gives no value to a generic call whose type parameter received two 
 first) and reads a negative literal past `Int` with the range of the variable beside it. Still open: a stray `}` at the end of
 a file that uses `Map` says `expected 'fn', ..` instead of `missing '{'`, because the driver appends the prelude after it.
 Tests `tests/e2590_*` to `tests/e2592_*`.
+
+### 328. Fixed: first differences of fuzz seed 790000 (H7, batch 11)
+
+`yerux-self check` no longer rejects `Stack { items: List<Int>.new() }` (the element stayed unknown), names the element in
+`List<String> has no function 'at'`, rejects `Option`/`Result` written without type arguments, treats a `match` on a number,
+`Char` or text without a catch-all arm as not returning, and says `is not copied` for `-s` on a `String` and for
+`let x: Int = value` when `value` owns memory. The fuzzer compares against `target/release/yerux` by default: pass
+`--yerux target/debug/yerux` unless the release build is current. Tests `tests/e2593_*` to `tests/e2597_*`.

@@ -1856,7 +1856,10 @@ fn struct_literal(types: mut Types, tree: view List<ast.AstNode>, index: Int, hi
       if field >= 0 { formal = String.from(types.shapes.at(shape).fields.at(field).ty) }
     }
     let value = ast.child(tree, i, 1)
-    let actual = infer(types, tree, value, type_terms.substitute(formal, sub))
+    // an element still unknown is no expectation: `List<Int>.new()` must not turn into `List<?>`
+    var wanted = type_terms.substitute(formal, sub)
+    if wanted == "List<?>" { wanted = unknown() }
+    let actual = infer(types, tree, value, wanted)
     let before = types.errors
     require_value(types, tree, value, actual)
     if types.errors > before && tree.at(value).tag == "Var" && ast.name_at(tree, value, 0).eq(name) &&
@@ -2470,9 +2473,7 @@ fn unknown_builtin_function(types: mut Types, tree: view List<ast.AstNode>, owne
   }
   if associated(types, base, name) { return false }
   // a name that is no method either is shown with the type arguments
-  if base == "List" && !has_method(types, base, name) && !listed("len at get set swap push pop", name) {
-    shown = type_terms.pretty(owner)
-  }
+  if base == "List" { shown = type_terms.pretty(owner) }
   issue(types, "{shown} has no function '{name}'")
   note(types, "functions: {functions}")
   return true
@@ -4920,7 +4921,11 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
     let shape = type_terms.arguments(expected)
     let unusable = type_terms.base(expected) == "Slice" ||
         type_terms.base(expected) == "Array" && shape.len() == 2 && shape.at(1) == "0"
-    if !unusable { expect_type(types, expected, actual) }
+    let before = types.errors
+    if !unusable && !type_terms.compatible(expected, actual) && shape_index(types, actual) >= 0 {
+      require_value(types, tree, ast.child(tree, index, 1), actual)
+    }
+    if !unusable && types.errors == before { expect_type(types, expected, actual) }
     return expected
   }
   if tag == "Call" {
@@ -5221,6 +5226,13 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
     }
     if op == "?" { return propagate(types, tree, index, value) }
     if op == "-" {
+      if tree.at(value).tag == "Var" {
+        let id = types.identities.at(value)
+        if id >= 0 && types.bindings.at(id) == "String" {
+          require_value(types, tree, value, String.from("String"))
+          return unknown()
+        }
+      }
       if tree.at(value).tag == "Int" || tree.at(value).tag == "NumT" {
         return literal_integer(types, tree, value, hint, true, index)
       }
@@ -6420,6 +6432,19 @@ fn statement_returns(types: view Types, tree: view List<ast.AstNode>, node: Int)
   }
   if tag == "Match" {
     let arms = ast.child(tree, node, 1)
+    // numbers, characters and text can only be matched completely with a catch-all arm
+    let subject = String.from(types.expressions.at(ast.child(tree, node, 0)))
+    if integer(subject) || subject == "Char" || subject == "String" || subject == "Text" {
+      var caught = false
+      var arm = arms + 1
+      while arm < tree.at(arms).end {
+        let pat = ast.child(tree, arm, 0)
+        if tree.at(ast.child(tree, arm, 1)).tag == "_" && (whole_pattern(tree, pat) ||
+            tree.at(pat).tag == "Bind" && whole_pattern(tree, ast.child(tree, pat, 1))) { caught = true }
+        arm = tree.at(arm).end
+      }
+      if !caught { return false }
+    }
     var i = arms + 1
     var any = false
     while i < tree.at(arms).end {
