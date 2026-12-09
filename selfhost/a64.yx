@@ -17,6 +17,7 @@ const THREAD_RESULT: Int = 3
 const THREAD_RECOVERY: Int = 4
 const THREAD_UNWINDING: Int = 5
 const THREAD_CLEANUPS: Int = 6
+const THREAD_ENTRY_STACK: Int = 7
 
 const HEADERS: Int = 176 // 64-byte ELF header and two 56-byte program headers
 const DYNAMIC_HEADERS: Int = 352 // five program headers and 8-byte code alignment
@@ -50,6 +51,7 @@ struct Asm {
   print_lock: Int,
   print_unlock: Int,
   threaded: Bool,
+  pthreads: Int,
 }
 
 fn le(out: mut List<UInt8>, value: Int, size: Int) {
@@ -107,9 +109,10 @@ fn name_offset(names: mut List<UInt8>, name: view String) -> Int {
 }
 
 // The system loader resolves the undefined symbols into the writable GOT.
-fn dynamic_image(p: view ir.Program, code: view List<Int>, data: view List<UInt8>) -> List<UInt8> {
+fn dynamic_image(p: view ir.Program, code: view List<Int>, data: view List<UInt8>, pthreads: Bool) -> List<UInt8> {
   var libraries = List<String>.new()
   libraries.push(String.from("libc.so.6"))
+  if pthreads { libraries.push(String.from("libpthread.so.0")) }
   for lib in p.links {
     var known = false
     for prior in libraries { if lib == prior { known = true } }
@@ -120,11 +123,18 @@ fn dynamic_image(p: view ir.Program, code: view List<Int>, data: view List<UInt8
   names.push(0.to_uint8())
   var needed = List<Int>.new()
   for lib in libraries { needed.push(name_offset(names, lib)) }
+  var imports = List<String>.new()
+  for name in p.externs { imports.push(String.from(name)) }
+  if pthreads {
+    for name in ["__libc_start_main", "pthread_create", "pthread_join"] {
+      imports.push(String.from(name))
+    }
+  }
   var symbols = List<UInt8>.new()
   var relocations = List<UInt8>.new()
   le(symbols, 0, 24) // symbol zero is reserved
-  for i in 0..p.externs.len() {
-    le(symbols, name_offset(names, p.externs.at(i)), 4)
+  for i in 0..imports.len() {
+    le(symbols, name_offset(names, imports.at(i)), 4)
     le(symbols, 18, 1) // global, undefined function
     le(symbols, 0, 19)
     le(relocations, DATA + GOT + i * 8, 8)
@@ -132,7 +142,7 @@ fn dynamic_image(p: view ir.Program, code: view List<Int>, data: view List<UInt8
     le(relocations, 0, 8)
   }
 
-  let table_start = GOT + p.externs.len() * 8
+  let table_start = GOT + imports.len() * 8
   let table_size = (needed.len() + 8) * 16
   let symbols_start = table_start + table_size
   let names_start = symbols_start + symbols.len()
@@ -509,10 +519,26 @@ fn runtime_print_lock(a: mut Asm) {
 fn lock_print(a: mut Asm) { if a.threaded { call(a, a.print_lock) } }
 fn unlock_print(a: mut Asm) { if a.threaded { call(a, a.print_unlock) } }
 
-fn thread_unmap(code: mut List<Int>) {
+fn thread_unmap(code: mut List<Int>, mapping: Int) {
   mov(code, 0, 9)
-  constant(code, 1, THREAD_MAPPING)
+  constant(code, 1, mapping)
   svc(code, 215)
+}
+
+fn save_c_frame(code: mut List<Int>) {
+  adjust_stack(code, 32, 0xd10003ff)
+  store(code, 19, 0)
+  store(code, 29, 1)
+  store(code, 30, 2)
+}
+
+fn return_to_c(code: mut List<Int>) {
+  load(code, 19, 0)
+  load(code, 29, 1)
+  load(code, 30, 2)
+  adjust_stack(code, 32, 0x910003ff)
+  code.push(movz(0, 0))
+  code.push(0xd65f03c0)
 }
 
 fn runtime_threads(a: mut Asm, p: view ir.Program) {
@@ -524,14 +550,17 @@ fn runtime_threads(a: mut Asm, p: view ir.Program) {
   let worker_exit = label(a)
   let wait = label(a)
   let joined = label(a)
+  let pthreads = a.pthreads >= 0
+  let mapping = if pthreads { THREAD_PAGE } else { THREAD_MAPPING }
 
-  // mmap holds the control block at the bottom and the stack at the top.
+  // Static workers use the top of this mapping as their stack. With libc,
+  // pthread_create allocates the stack and installs the worker's C TLS.
   bind(a, a.thread_start)
   adjust_stack(a.code, 32, 0xd10003ff)
   for reg in 0..3 { store(a.code, reg, reg) }
   store(a.code, 30, 3)
   a.code.push(movz(0, 0))
-  constant(a.code, 1, THREAD_MAPPING)
+  constant(a.code, 1, mapping)
   a.code.push(movz(2, 3)) // PROT_READ | PROT_WRITE
   a.code.push(movz(3, 34)) // MAP_PRIVATE | MAP_ANONYMOUS
   a.code.push(0x92800004) // movn x4, #0
@@ -547,23 +576,42 @@ fn runtime_threads(a: mut Asm, p: view ir.Program) {
   load(a.code, 0, 2)
   store_at(a.code, 0, 9, THREAD_RECOVERY)
 
-  add_offset(a.code, 0, 9, THREAD_PAGE)
-  constant(a.code, 1, THREAD_PAGE)
-  a.code.push(movz(2, 0)) // PROT_NONE guard page below the stack
-  svc(a.code, 226)
-  compare_zero(a.code, 0)
-  jump_if(a, 11, unmap)
+  if pthreads {
+    let child = label(a)
+    store(a.code, 9, 0)
+    mov(a.code, 0, 9) // pthread_t is the control block's first word
+    a.code.push(movz(1, 0))
+    reserve_address(a, 2, child, true)
+    mov(a.code, 3, 9)
+    call_import(a.code, a.pthreads + 1)
+    load(a.code, 9, 0)
+    a.code.push(0x7100001f) // cmp w0, #0 (C int result)
+    jump_if(a, 1, unmap)
+    jump(a, parent)
+    bind(a, child)
+    save_c_frame(a.code)
+    mov(a.code, 19, 0)
+    a.code.push(0x910003e0) // mov x0, sp
+    store_at(a.code, 0, 19, THREAD_ENTRY_STACK)
+  } else {
+    add_offset(a.code, 0, 9, THREAD_PAGE)
+    constant(a.code, 1, THREAD_PAGE)
+    a.code.push(movz(2, 0)) // PROT_NONE guard page below the stack
+    svc(a.code, 226)
+    compare_zero(a.code, 0)
+    jump_if(a, 11, unmap)
 
-  constant(a.code, 0, 0x350f00) // VM/FS/FILES/SIGHAND/THREAD/SYSVSEM/PARENT_SETTID/CHILD_CLEARTID
-  add_offset(a.code, 1, 9, THREAD_MAPPING)
-  mov(a.code, 2, 9)   // parent_tid
-  a.code.push(movz(3, 0)) // no libc TLS in a static executable
-  mov(a.code, 4, 9)   // child_tid
-  svc(a.code, 220)
-  compare_zero(a.code, 0)
-  jump_if(a, 11, unmap)
-  jump_if(a, 1, parent)
-  mov(a.code, 19, 9)
+    constant(a.code, 0, 0x350f00) // VM/FS/FILES/SIGHAND/THREAD/SYSVSEM/PARENT_SETTID/CHILD_CLEARTID
+    add_offset(a.code, 1, 9, THREAD_MAPPING)
+    mov(a.code, 2, 9)   // parent_tid
+    a.code.push(movz(3, 0)) // no libc TLS in a static executable
+    mov(a.code, 4, 9)   // child_tid
+    svc(a.code, 220)
+    compare_zero(a.code, 0)
+    jump_if(a, 11, unmap)
+    jump_if(a, 1, parent)
+    mov(a.code, 19, 9)
+  }
   load_from(a.code, 16, 19, THREAD_CODE)
   load_from(a.code, 0, 19, THREAD_ENV)
   a.code.push(0xd63f0200) // blr x16
@@ -590,7 +638,8 @@ fn runtime_threads(a: mut Asm, p: view ir.Program) {
   a.code.push(0xd63f0200) // blr x16
   jump(a, cleanup)
   bind(a, cleaned)
-  add_offset(a.code, 0, 19, THREAD_MAPPING)
+  if pthreads { load_from(a.code, 0, 19, THREAD_ENTRY_STACK) }
+  else { add_offset(a.code, 0, 19, THREAD_MAPPING) }
   a.code.push(0x9100001f) // mov sp, x0
 
   bind(a, drop_env)
@@ -602,9 +651,12 @@ fn runtime_threads(a: mut Asm, p: view ir.Program) {
   a.code.push(movz(1, 0)) // no worklist
   a.code.push(0xd63f0200) // blr x16
   bind(a, worker_exit)
-  a.code.push(0xd5033bbf) // dmb ish before the kernel clears TID
-  a.code.push(movz(0, 0))
-  svc(a.code, 93) // exit this thread
+  if pthreads { return_to_c(a.code) }
+  else {
+    a.code.push(0xd5033bbf) // dmb ish before the kernel clears TID
+    a.code.push(movz(0, 0))
+    svc(a.code, 93) // exit this thread
+  }
 
   bind(a, parent)
   load(a.code, 30, 3)
@@ -613,12 +665,26 @@ fn runtime_threads(a: mut Asm, p: view ir.Program) {
   a.code.push(0xd65f03c0)
 
   bind(a, unmap)
-  thread_unmap(a.code)
+  thread_unmap(a.code, mapping)
   // An unconditional branch to the same positioned diagnostic path.
   a.code.push(0xeb1f03ff) // cmp xzr, xzr
   panic_if(a, 0, "could not start thread", p, 0)
 
   bind(a, a.thread_wait)
+  if pthreads {
+    adjust_stack(a.code, 16, 0xd10003ff)
+    store(a.code, 0, 0)
+    store(a.code, 30, 1)
+    load_from(a.code, 0, 0, 0)
+    a.code.push(movz(1, 0)) // Yerux saves the result in its control block
+    call_import(a.code, a.pthreads + 2)
+    a.code.push(0x7100001f) // cmp w0, #0 (C int result)
+    panic_if(a, 1, "could not join thread", p, 0)
+    load(a.code, 9, 0)
+    load(a.code, 30, 1)
+    adjust_stack(a.code, 16, 0x910003ff)
+    jump(a, joined)
+  }
   mov(a.code, 9, 0)
   bind(a, wait)
   a.code.push(0x88dffd22) // ldar w2, [x9]
@@ -629,7 +695,7 @@ fn runtime_threads(a: mut Asm, p: view ir.Program) {
   jump(a, wait)
   bind(a, joined)
   load_from(a.code, 10, 9, THREAD_RESULT)
-  thread_unmap(a.code)
+  thread_unmap(a.code, mapping)
   mov(a.code, 0, 10)
   a.code.push(0xd65f03c0)
 
@@ -1504,7 +1570,7 @@ fn generate(p: view ir.Program) -> List<UInt8> {
   let dynamic = p.externs.len() > 0
   let headers = if dynamic { DYNAMIC_HEADERS } else { HEADERS }
   let threaded = has_workers(p)
-  if dynamic && threaded { unsupported("extern functions with workers") }
+  let pthreads = if dynamic && threaded { p.externs.len() } else { -1 }
   if p.functions.at(p.main).params != 0 { unsupported("main with parameters") }
   var a = Asm {
     code: List<Int>.new(), data: List<UInt8>.new(), addresses: List<Address>.new(),
@@ -1512,7 +1578,7 @@ fn generate(p: view ir.Program) -> List<UInt8> {
     functions: List<Int>.new(), panics: List<PanicSite>.new(), print_int: -1, print_bool: -1,
     allocate: -1, reallocate: -1, free: -1, memcpy: -1,
     thread_start: -1, thread_wait: -1, thread_recover: -1, thread_double_panic: -1,
-    print_lock: -1, print_unlock: -1, threaded: threaded,
+    print_lock: -1, print_unlock: -1, threaded: threaded, pthreads: pthreads,
   }
   a.data.push(10.to_uint8()) // newline
   for hex in p.texts { literal(a, hex) }
@@ -1536,12 +1602,26 @@ fn generate(p: view ir.Program) -> List<UInt8> {
   a.thread_double_panic = label(a)
   a.print_lock = label(a)
   a.print_unlock = label(a)
-  constant(a.code, 19, THREAD_CONTEXT)
+  if pthreads >= 0 { mov(a.code, 5, 0) } // loader finalizer
   constant(a.code, 0, DATA)
   a.code.push(0x910003e1) // mov x1, sp (kernel argument and environment block)
   a.code.push(0xf9000001) // str x1, [x0]
+  if pthreads >= 0 {
+    let libc_main = label(a)
+    reserve_address(a, 0, libc_main, true)
+    load(a.code, 1, 0) // argc
+    a.code.push(0x910023e2) // add x2, sp, #8 (argv)
+    a.code.push(movz(3, 0)) // legacy init
+    a.code.push(movz(4, 0)) // legacy fini
+    a.code.push(0x910003e6) // mov x6, sp (stack end)
+    call_import(a.code, pthreads)
+    emit_exit(a.code, 127)
+    bind(a, libc_main)
+    save_c_frame(a.code)
+  }
+  constant(a.code, 19, THREAD_CONTEXT)
   call(a, a.functions.at(p.main))
-  emit_exit(a.code, 0)
+  if pthreads >= 0 { return_to_c(a.code) } else { emit_exit(a.code, 0) }
   for i in 0..p.functions.len() { function(a, p, i) }
   runtime_print_int(a)
   runtime_print_bool(a)
@@ -1596,7 +1676,7 @@ fn generate(p: view ir.Program) -> List<UInt8> {
     a.code.set(fix.instruction, movz(fix.reg, value % 65536))
     a.code.set(fix.instruction + 1, movk(fix.reg, value / 65536, 1))
   }
-  if dynamic { return dynamic_image(p, a.code, a.data) }
+  if dynamic { return dynamic_image(p, a.code, a.data, pthreads >= 0) }
   return image(a.code, a.data)
 }
 

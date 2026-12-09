@@ -181,11 +181,12 @@ parity_case atomic
 
 golden_case() {
   local name=$1 stderr_mode=${2:-golden} status=0 stdin=/dev/null stderr=/dev/null
+  local source=${3:-tests/$name.yx}
   local args=()
   [[ ! -f "tests/$name.stdin" ]] || stdin="tests/$name.stdin"
   [[ ! -f "tests/expected/$name.stderr" ]] || stderr="tests/expected/$name.stderr"
   [[ ! -f "tests/$name.args" ]] || mapfile -t args <"tests/$name.args"
-  lower_ir "$name" "tests/$name.yx" >"$work/$name.ir"
+  lower_ir "$name" "$source" >"$work/$name.ir"
   "$work/a64" "$work/$name.ir" -o "$work/$name"
   run_arm "$work/$name" "${args[@]}" <"$stdin" >"$work/actual" 2>"$work/stderr" || status=$?
   [[ $status == "$(cat "tests/expected/$name.code")" ]]
@@ -208,8 +209,9 @@ golden_case std_net_accept
 # emit diagnostics only under native backends, so compare those to Rust AArch64.
 thread_case() {
   local name=$1 reference_status=0
-  golden_case "$name" native_stderr
-  "$Y" build "tests/$name.yx" --native --target aarch64 --no-opt -o "$work/reference" >/dev/null
+  local source=${2:-tests/$name.yx}
+  golden_case "$name" native_stderr "$source"
+  "$Y" build "$source" --native --target aarch64 --no-opt -o "$work/reference" >/dev/null
   run_arm "$work/reference" >"$work/reference.out" 2>"$work/reference.stderr" || reference_status=$?
   [[ $reference_status == "$(cat "tests/expected/$name.code")" ]]
   cmp "$work/reference.out" "$work/actual"
@@ -236,6 +238,7 @@ if [[ -f ${QEMU_LD_PREFIX:-/usr/aarch64-linux-gnu}/lib/ld-linux-aarch64.so.1 ]];
   for fixture in ffi_basic ffi_float32 ffi_text_contract ffi_variadic ptr_construct; do
     SELFHOST_BIN_DIR= golden_case "$fixture"
   done
+  SELFHOST_BIN_DIR= thread_case ffi_worker_tls tests/a64/ffi_worker_tls.yx
 else
   echo 'a64_yx: FFI fixtures skipped (no AArch64 libc sysroot)'
 fi
@@ -257,4 +260,4 @@ status=0
 [[ $status == 3 && ! -e "$work/dynamic" ]]
 grep -Fxq 'a64: unsupported: dynamic Linux syscall number' "$work/rejected"
 
-echo 'a64_yx: deterministic ELF, scalar flow, calls, panics, heap, Linux services and threads passed'
+echo 'a64_yx: deterministic ELF, scalar flow, calls, panics, heap, Linux services, threads and available FFI fixtures passed'

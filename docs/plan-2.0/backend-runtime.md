@@ -363,8 +363,10 @@ Estado:
   El ELF con FFI enlaza símbolos con el cargador AArch64. Cinco goldens en QEMU
   cubren argumentos enteros y flotantes, retornos, variádicas y spill de ambos bancos
   AAPCS64. Se ejecutan con un sysroot glibc (`QEMU_LD_PREFIX`) e IR de Rust.
-  El lowering de `Extern` y `Link`, el TLS de libc en trabajadores, las clases de
-  tamaño y la medición del corpus quedan pendientes.
+  Los ELF con FFI y trabajadores usan `pthread_create` y `pthread_join` para obtener
+  TLS de libc. En QEMU, `ffi_worker_tls` conserva el `errno` separado en tres hilos
+  y recupera el pánico del trabajador anidado. El lowering de `Extern` y `Link`,
+  las clases de tamaño y la medición del corpus quedan pendientes.
 
 Dependencias con las otras áreas: B1 necesita H2 (rendimiento y memoria) y la entrega de tipos del front de
 `selfhost.md`; su hito H9 y el paso 2 de `bootstrap-y-release.md` (bootstrap nativo) esperan a B4 y B5. B10 se
