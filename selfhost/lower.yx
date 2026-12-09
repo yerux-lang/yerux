@@ -504,6 +504,7 @@ fn is_function_item(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> B
 
 // a value nobody else holds can be adopted without a copy
 fn fresh(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
+  if range_static(l, tree, node) && ast.name_at(tree, node, 1) == "try_from" { return false }
   if is_static(l, tree, node) {
     for argument in call_nodes(tree, ast.child(tree, node, 2), -1) {
       if is_temporary_string(l, tree, argument) { return false }
@@ -513,6 +514,8 @@ fn fresh(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
   if tree.at(node).tag == "StructLit" { return !guards(l, tree, field_values(tree, node), List<Bool>.new()) }
   if is_variant(l, tree, node) { return !guards(l, tree, variant_values(tree, node), List<Bool>.new()) }
   if tree.at(node).tag == "Array" || tree.at(node).tag == "ArrayFill" { return true }
+  // `try_from` of a range is a block of its own: its result is copied where it is bound
+  if tree.at(node).tag == "GenericMember" && ast.name_at(tree, node, 2) == "try_from" { return false }
   if tree.at(node).tag == "GenericMember" || tree.at(node).tag == "Closure" { return true }
   if is_function_item(l, tree, node) { return true }
   if tree.at(node).tag == "Text" { return expression_type(l, node) == "String" }
@@ -595,6 +598,22 @@ fn is_static(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
   let head = ast.child(tree, node, 0)
   if tree.at(head).tag != "Var" || l.bound.identities.at(head) >= 0 { return false }
   return ast.name_at(tree, head, 0) == "String"
+}
+
+// `Int`, or a `type` name for a range of it
+fn names_range(l: view Lower, tree: view List<ast.AstNode>, name: view String) -> Bool {
+  if name == "Int" { return true }
+  let target = ast.alias_target(tree, name)
+  return target >= 0 && type_name(l, tree, target).starts_with("Int<")
+}
+
+// `Pct.from(x)` or `Pct.try_from(x)`, which the parser reads as a method of a name
+fn range_static(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
+  if tree.at(node).tag != "Method" { return false }
+  let head = ast.child(tree, node, 0)
+  if tree.at(head).tag != "Var" || l.bound.identities.at(head) >= 0 { return false }
+  let name = ast.name_at(tree, node, 1)
+  return (name == "from" || name == "try_from") && names_range(l, tree, ast.name_at(tree, head, 0))
 }
 
 // does `module.Enum.V`, with or without the module, name the variant `long` (`module__Enum.V`)?
@@ -1181,9 +1200,10 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   if kind == "GenericMember" {
     let name = ast.name_at(tree, node, 0)
     let member_name = ast.name_at(tree, node, 2)
-    if name == "Int" && member_name == "from" {
-      return range_from(l, tree, node)
-    }
+    // `Int<a..b>.from(x)` and `.try_from(x)`, also through a `type` name for the range
+    let ranged = names_range(l, tree, name)
+    if ranged && member_name == "from" { return range_from(l, tree, node) }
+    if ranged && member_name == "try_from" { return range_try_from(l, tree, node) }
     let target = method_target(l, tree, node)
     if target >= 0 { return direct_call(l, tree, method_nodes(l, tree, node, target), target) }
     if name == "Box" && is_box(l, expression_type(l, node)) {
@@ -1655,6 +1675,41 @@ fn range_from(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     if fit.low >= to.low && fit.high <= to.high { return value }
   }
   return numeric(l, "Chk(Iv({to.low}, {to.high}), 5)", value, -1)
+}
+
+// `Err(x)` unless `x` is inside the bounds, then `Ok(x)`
+fn range_try_from(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  let argument = ast.child(tree, method_arguments(tree, node), 0)
+  if expression_type(l, argument) == "UInt64" { unsupported("a range tried from a UInt64") }
+  let ty = expression_type(l, node)
+  let to = integer_interval(type_terms.first_argument(ty))
+  let value = register_for(l, tree, argument)
+  let result = new_slot(l, words(l, ty))
+  let failed = constant(l, 1)
+  store(l, result, 0, failed)
+  store(l, result, 8, value)
+  let good = block(l)
+  let no = block(l)
+  let join = block(l)
+  let second = block(l)
+  let low = constant(l, to.low)
+  let above = binary(l, "Ge", value, low)
+  terminate(l, ir.Term.Branch(above, second, no))
+  l.current = second
+  let high = constant(l, to.high)
+  let below = binary(l, "Le", value, high)
+  terminate(l, ir.Term.Branch(below, good, no))
+  l.current = good
+  let made = new_slot(l, words(l, ty))
+  let passed = constant(l, 0)
+  store(l, made, 0, passed)
+  store(l, made, 8, value)
+  copy_words(l, result, made, words(l, ty))
+  jump(l, join)
+  l.current = no
+  jump(l, join)
+  l.current = join
+  return result
 }
 
 // `x.to_int8()`, `x.truncate_uint32()`, `x.to_float()`...
@@ -3043,6 +3098,10 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let receiver = ast.child(tree, node, 0)
   let name = ast.name_at(tree, node, 1)
   let arguments = ast.child(tree, node, 2)
+  if range_static(l, tree, node) {
+    if name == "from" { return range_from(l, tree, node) }
+    return range_try_from(l, tree, node)
+  }
   let target = method_target(l, tree, node)
   if target >= 0 {
     let nodes = method_nodes(l, tree, node, target)
@@ -4821,10 +4880,13 @@ fn for_range(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
       return
     }
   }
-  if tree.at(ast.child(tree, node, 0)).tag != "_" || tree.at(range).tag != "IterRange" ||
-    tree.at(ast.child(tree, node, 4)).tag != "_" {
-    unsupported("a `for` over anything but a range without `step`")
-    }
+  if tree.at(ast.child(tree, node, 0)).tag != "_" || tree.at(range).tag != "IterRange" {
+    unsupported("a `for` over anything but a range")
+  }
+  let step_node = ast.child(tree, node, 4)
+  let stepped = tree.at(step_node).tag != "_"
+  // a written number is made again at each turn; anything else is computed once and must be positive
+  let written = stepped && tree.at(step_node).tag == "Int"
   let from = ast.child(tree, range, 0)
   let to = ast.child(tree, range, 1)
   let inclusive = tree.at(ast.child(tree, range, 2)).tag == "true"
@@ -4832,6 +4894,18 @@ fn for_range(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   let loop_site = operator_position(l, tree, node, from, "for")
   let counter = register_for(l, tree, from)
   let limit = register_for(l, tree, to)
+  var by = -1
+  if stepped && !written {
+    by = register_for(l, tree, step_node)
+    let zero = constant(l, 0)
+    let positive = binary(l, "Gt", by, zero)
+    let before = l.site
+    position(l, tree, step_node)
+    mark_position(l)
+    emit(l, instruction(ir.Kind.Assert, -1, positive, -1, 0))
+    l.site = before
+    let taken = register(l)
+  }
   let head = block(l)
   let inside = block(l)
   let end = block(l)
@@ -4851,7 +4925,29 @@ fn for_range(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   l.current = step
   let saved = l.site
   l.site = loop_site
-  if inclusive {
+  if stepped {
+    // stop when the next value would not fit
+    let largest = constant(l, 9223372036854775807)
+    var amount = by
+    if written { amount = expression(l, tree, step_node) }
+    let room = binary(l, "Sub", largest, amount)
+    let over = binary(l, "Gt", counter, room)
+    let yes = block(l)
+    let no = block(l)
+    let join = block(l)
+    terminate(l, ir.Term.Branch(over, yes, no))
+    l.current = yes
+    jump(l, end)
+    l.current = block(l)
+    jump(l, join)
+    l.current = no
+    jump(l, join)
+    l.current = join
+    var added = by
+    if written { added = expression(l, tree, step_node) }
+    let next = binary(l, "Add", counter, added)
+    copy(l, counter, next)
+  } else if inclusive {
     let yes = block(l)
     let no = block(l)
     let join = block(l)
@@ -5122,6 +5218,11 @@ fn type_name(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
   let name = type_terms.numeric_alias(ast.name_at(tree, node, 0))
   let list = ast.child(tree, node, 1)
   if name == "Int" { return ast.range_type(tree, list) }
+  // `type Name = ..` stands for what it was written with (the checker refuses cycles)
+  if tree.at(list).end == list + 1 {
+    let target = ast.alias_target(tree, name)
+    if target >= 0 { return type_name(l, tree, target) }
+  }
   var given = List<String>.new()
   var at = list + 1
   while at < tree.at(list).end {
@@ -6775,7 +6876,23 @@ fn mangle(l: view Lower, ty: view String) -> String {
     return "Dyn_{k}"
   }
   if is_scalar(ty) || ty == "String" {
-    if ty.starts_with("Int<") { unsupported("a generic instantiation with a range argument") }
+    if ty.starts_with("Int<") {
+      // `Range_lo_hi` as Rust labels it, a minus written `m`
+      let bounds = ty.slice(4, ty.len() - 1).split("..")
+      if bounds.len() != 2 || bounds.at(0).len() == 0 || bounds.at(1).len() == 0 {
+        unsupported("a generic instantiation with an open range")
+      }
+      var label = String.from("Range_")
+      for k in 0..2 {
+        if k == 1 { label.push_str("_") }
+        let bound = bounds.at(k)
+        if bound.starts_with("-") {
+          label.push_str("m")
+          label.push_str(bound.slice(1, bound.len()))
+        } else { label.push_str(bound) }
+      }
+      return label
+    }
     return String.from(ty)
   }
   if shape(l, ty) < 0 && sum(l, ty) < 0 { unsupported("a generic instantiation with {ty}") }
@@ -6877,9 +6994,16 @@ fn numeric_print(ty: view String) -> String {
   return String.new()
 }
 
+// a value of a range type is printed as the Int it is
+fn printed_type(l: view Lower, node: Int) -> String {
+  let ty = expression_type(l, node)
+  if ty.starts_with("Int<") { return String.from("Int") }
+  return ty
+}
+
 fn format_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
   let held = ast.child(tree, ast.child(tree, node, 1), 1)
-  let ty = expression_type(l, held)
+  let ty = printed_type(l, held)
   if !formats_built_in(ty) {
     // the library's generic function calls the type's `show`
     // the other numbers have their `show` in the library too
@@ -7077,7 +7201,7 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
   if !is_call || l.bound.identities.at(node) >= 0 { return }
   if name == "std__fmt_val" {
     let held = ast.child(tree, ast.child(tree, node, 1), 1)
-    if formats_built_in(expression_type(l, held)) {
+    if formats_built_in(printed_type(l, held)) {
       request_library(format_instance(l, tree, node), pending, seen)
       return
     }
@@ -7283,7 +7407,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
       l.trait_names.push(ast.name_at(tree, declaration, 0))
       l.trait_methods.push(move listed)
       l.trait_nodes.push(move nodes)
-    } else if tree.at(declaration).tag != "Const" && tree.at(declaration).tag != "Derive" {
+    } else if tree.at(declaration).tag != "Const" && tree.at(declaration).tag != "Derive" && tree.at(declaration).tag != "Alias" {
       unsupported("the declaration {tree.at(declaration).tag}")
     }
     at = tree.at(at).end
