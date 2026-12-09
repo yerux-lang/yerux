@@ -1140,3 +1140,9 @@ Tests `tests/e2590_*` to `tests/e2592_*`.
 `Char` or text without a catch-all arm as not returning, and says `is not copied` for `-s` on a `String` and for
 `let x: Int = value` when `value` owns memory. The fuzzer compares against `target/release/yerux` by default: pass
 `--yerux target/debug/yerux` unless the release build is current. Tests `tests/e2593_*` to `tests/e2597_*`.
+
+### 328 (point 1). Fixed: constructing JSON objects was verbose
+
+Before this change, callers had to construct `json.Member` values and the `Value.Obj` variant directly. `std.json.member`
+now copies a key into an owned member, and `std.json.object` wraps an ordered `List<Member>` as a JSON object. The
+`tests/json_object_builder.yx` example builds and serializes a nested object and array on both backends.
