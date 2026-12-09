@@ -1155,8 +1155,9 @@ remain application-specific; the config loader also requires callers to name eac
 ### 333. Partly fixed: cookie sessions and handler tests needed an in-process HTTP client
 
 `std.http.server.cookie` reads a named request cookie; `set_session_cookie` emits a constrained HttpOnly/SameSite cookie,
-and `test_client(handler).request(raw)` dispatches one parsed request without sockets. `examples/34_http_sessions.yx`
-shows a cookie-backed visit counter. There is no server-side session store, signing/encryption, expiry or `Secure` policy;
-the helper deliberately only transports a value, so applications must supply secure identifiers and storage. The test
-client uses the same parser but does not simulate real socket timing, connection state or worker behavior. Covered by
-`tests/std_http_server_helpers.yx` on C, native and ASan.
+and `test_client(handler).request(raw)` dispatches one parsed request without sockets. `set_signed_session_cookie` and
+`signed_session_cookie` add HMAC-SHA-256 authentication; `std.hash.hmac_sha256` provides the underlying primitive.
+`examples/34_http_sessions.yx` shows cookie-backed state. There is still no server-side session store, expiry, `Secure`
+policy, encryption, key rotation or replay protection; callers must protect and rotate keys and store session data safely.
+Cookie names are capped at 256 bytes and values at 4096 bytes. The test client uses the same parser but does not simulate
+real socket timing, connection state or worker behavior. Covered by `tests/std_http_server_helpers.yx` on C, native and ASan.

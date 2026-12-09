@@ -855,6 +855,8 @@ standard SHA-256 digest as 64 lowercase hexadecimal characters. All three hash t
 `fnv1a32_bytes(data)`, `crc32_bytes(data)`, and `sha256_bytes(data)` take `data: view [UInt8]`
 and return the same result types. Pass a `List<UInt8>` (for example from `fs.read_bytes`), an array,
 or a slice to any of these functions or to `hex.encode_bytes`.
+`hmac_sha256(key, message)` computes HMAC-SHA-256 over UTF-8 text and returns lowercase hex. Keep the key secret;
+this primitive provides message authentication, not encryption or key management.
 
 ### `std.rand`
 

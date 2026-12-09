@@ -117,8 +117,12 @@ fn main() {
 
 `cookie(req, name)` reads the first matching request cookie. `set_session_cookie(response, name, value)` adds a host-only
 cookie with `Path=/; HttpOnly; SameSite=Lax`, rejecting unsafe bytes. This is a cookie transport helper, not a secure
-session store: applications must use unpredictable identifiers and protect server-side session data. The pure
-`test_client(handler).request(raw)` parses and dispatches exactly one complete request without binding a socket; it
+session store: applications must use unpredictable identifiers and protect server-side session data.
+`set_signed_session_cookie` and `signed_session_cookie` helpers append and verify an HMAC-SHA-256 tag; pass a secret key
+from a protected configuration source and rotate it deliberately. Cookie names are limited to 256 bytes and values to
+4096 bytes. Signed values are limited to 4029 bytes to leave room for the 64-character tag. These helpers do not add
+expiry, `Secure`, encryption, key rotation or replay protection. The pure `test_client(handler).request(raw)` parses
+and dispatches exactly one complete request without binding a socket; it
 returns `Err(String)` for malformed, incomplete or trailing input. See [`examples/34_http_sessions.yx`](../examples/34_http_sessions.yx)
 and `tests/std_http_server_helpers.yx`.
 

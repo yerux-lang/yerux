@@ -1,5 +1,6 @@
 // mode: run
 import std.http.server
+import std.hash
 
 struct Visits {}
 impl server.Handler for Visits {
@@ -32,6 +33,17 @@ fn main() {
   assert(second.body.eq("visits:2"))
   var bad_response = server.empty(200)
   assert(!server.set_session_cookie(bad_response, "bad;name", "x"))
+  assert(hash.hmac_sha256("key", "The quick brown fox jumps over the lazy dog").eq("f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"))
+  var signed_response = server.empty(200)
+  assert(server.set_signed_session_cookie(signed_response, "sid", "abc", "secret"))
+  let signed_header = signed_response.headers.at(0).1.clone()
+  let signed_value = signed_header.slice(4, signed_header.len())
+  let signed_request = "GET / HTTP/1.1\r\nHost: local\r\nCookie: sid={signed_value}\r\n\r\n"
+  let verified = match server.parse(signed_request, 0, server.config()) {
+    server.Step.Done(request, _) => { match server.signed_session_cookie(request, "sid", "secret") { Some(value) => { move value } None => { assert(false); String.new() } } }
+    _ => { assert(false); String.new() }
+  }
+  assert(verified.eq("abc"))
   match client.request("GET / HTTP/1.1\r\nHost: local\r\n") {
     Err(problem) => { assert(problem.eq("test client request is incomplete")) }
     Ok(_) => { assert(false) }

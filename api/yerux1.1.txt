@@ -154,6 +154,7 @@ pkg std.hash, func crc32(s: view String) Int
 pkg std.hash, func crc32_bytes(data: view [UInt8]) Int
 pkg std.hash, func fnv1a32(s: view String) Int
 pkg std.hash, func fnv1a32_bytes(data: view [UInt8]) Int
+pkg std.hash, func hmac_sha256(key: view String, message: view String) String
 pkg std.hash, func sha256(s: view String) String
 pkg std.hash, func sha256_bytes(bytes: view [UInt8]) String
 pkg std.hex, func decode(s: view String) Result<String, String>
@@ -180,6 +181,8 @@ pkg std.http_server, func response(status: Int, content_type: Text, body: view S
 pkg std.http_server, func router() Router
 pkg std.http_server, func serve<H: Handler>(listener: view net.TcpListener, handler: Shared<H>, cfg: view Config, stop: view Stop) Summary
 pkg std.http_server, func set_session_cookie(r: mut Response, name: view String, value: view String) Bool
+pkg std.http_server, func set_signed_session_cookie(r: mut Response, name: view String, value: view String, key: view String) Bool
+pkg std.http_server, func signed_session_cookie(req: view Request, name: view String, key: view String) Option<String>
 pkg std.http_server, func stop_handle() Stop
 pkg std.http_server, func test_client<H: Handler>(handler: H) TestClient<H>
 pkg std.http_server, func text(status: Int, body: view String) Response
