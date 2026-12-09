@@ -1,0 +1,9 @@
+error: struct S contains itself
+ --> tests/e2407_struct_contains_itself.yx:1:8
+  |
+1 | struct S { next: S }
+  |        ^
+  = a value cannot hold itself directly: it would have infinite size
+  = help: put it behind a heap indirection: a field of type `Box<Self>`, or a `List<Self>` for any number of children
+
+1 error(s). Nothing was generated.
