@@ -1,0 +1,15 @@
+error: function 'f' must return a Text on every path
+ --> tests/e2596_text_match_missing_return.yx:2:4
+  |
+2 | fn f(n: Int) -> Text { match n { 1 => { return "a" } } }
+  |    ^
+  = help: add a `return` on every path, so every branch produces a value
+
+error: `match` is not exhaustive: missing other values
+ --> tests/e2596_text_match_missing_return.yx:2:24
+  |
+2 | fn f(n: Int) -> Text { match n { 1 => { return "a" } } }
+  |                        ^^^^^
+  = help: add the missing arms, or a catch-all arm `_ => { }`
+
+2 error(s). Nothing was generated.

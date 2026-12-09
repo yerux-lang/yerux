@@ -8,6 +8,12 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - Added `std.text.escape_html` for HTML text and quoted attributes, and `Receiver<T>.clone()` for shared worker queues (friction 326).
 - Added `std.validation.Errors` for ordered field-error accumulation and conversion to `Result<T, Errors>`.
 - `std.text.parse_urlencoded` parses form fields with plus/percent decoding, UTF-8 validation and duplicate-key preservation.
+- `yerux-self check` accepts `List<Int>.new()` inside a generic struct literal and agrees on five more first messages
+  (friction 331).
+
+- `yerux-self check` agrees on static calls with unmet bounds, failed generic calls and negative literals past `Int`
+  (friction 330).
+
 - `std.net`: added bounded `read_exact` and delimiter-based `read_until` with buffering for over-read bytes; the HTTP router example uses `read_until`.
 - `yerux-self check` agrees with `yerux check` on owned values in arithmetic and ranges, on the signature of `impl Show`
   and on `String` methods called on numbers (friction 325).

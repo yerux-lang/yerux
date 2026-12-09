@@ -846,7 +846,7 @@ fn int_literal(types: mut Types, number: view String, ty: view String, negative:
   return String.from(ty)
 }
 
-fn literal_integer(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view String, negative: Bool) -> String {
+fn literal_integer(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view String, negative: Bool, site: Int) -> String {
   var ty = unknown()
   if tree.at(index).tag == "NumT" {
     ty = suffix_type(tree.at(ast.child(tree, index, 1)).tag)
@@ -861,7 +861,7 @@ fn literal_integer(types: mut Types, tree: view List<ast.AstNode>, index: Int, h
     else { ty = String.from("Int") }
   }
   let before = types.errors
-  if integer_literal_error(tree.at(number).tag, ty, negative) != "" { point(types, tree, index) }
+  if integer_literal_error(tree.at(number).tag, ty, negative) != "" { point(types, tree, site) }
   let found = int_literal(types, tree.at(number).tag, ty, negative)
   if types.errors > before {
     let unsuffixed = tree.at(index).tag != "NumT" || suffix_type(tree.at(ast.child(tree, index, 1)).tag) == "?"
@@ -1474,6 +1474,8 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
   let call_site = String.from(types.site_span)
   var count = child_count(tree, args)
   if lead >= 0 { count = count + 1 }
+  // a type parameter given two types leaves the call without a result
+  var conflicted = false
   if sig >= 0 {
     let expected = types.signatures.at(sig).args.len()
     let variadic = types.variadics.contains(name) && count > expected
@@ -1665,6 +1667,7 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
     if !text_argument && !slice_argument && !type_terms.compatible(resolved, actual) {
       if generic && sub.names.contains(formal) {
         let ordinal = at + 1
+        conflicted = true
         issue(types, "argument {ordinal} of '{name}' is {actual}, but {formal} was already fixed to {resolved} by an earlier argument")
         note(types, "every parameter declared as `{formal}` must receive the same type")
       } else if generic { expect_type(types, formal, actual) }
@@ -1757,6 +1760,7 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
       }
       if types.errors != before { return unknown() }
     }
+    if conflicted { return unknown() }
     return type_terms.substitute(types.signatures.at(sig).result, sub)
   }
   if name == "print" {
@@ -1852,7 +1856,10 @@ fn struct_literal(types: mut Types, tree: view List<ast.AstNode>, index: Int, hi
       if field >= 0 { formal = String.from(types.shapes.at(shape).fields.at(field).ty) }
     }
     let value = ast.child(tree, i, 1)
-    let actual = infer(types, tree, value, type_terms.substitute(formal, sub))
+    // an element still unknown is no expectation: `List<Int>.new()` must not turn into `List<?>`
+    var wanted = type_terms.substitute(formal, sub)
+    if wanted == "List<?>" { wanted = unknown() }
+    let actual = infer(types, tree, value, wanted)
     let before = types.errors
     require_value(types, tree, value, actual)
     if types.errors > before && tree.at(value).tag == "Var" && ast.name_at(tree, value, 0).eq(name) &&
@@ -2466,9 +2473,7 @@ fn unknown_builtin_function(types: mut Types, tree: view List<ast.AstNode>, owne
   }
   if associated(types, base, name) { return false }
   // a name that is no method either is shown with the type arguments
-  if base == "List" && !has_method(types, base, name) && !listed("len at get set swap push pop", name) {
-    shown = type_terms.pretty(owner)
-  }
+  if base == "List" { shown = type_terms.pretty(owner) }
   issue(types, "{shown} has no function '{name}'")
   note(types, "functions: {functions}")
   return true
@@ -2871,6 +2876,12 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
     let formal = String.from(types.signatures.at(i).owner)
     let mode = String.from(types.signatures.at(i).receiver)
     if types.signatures.at(i).required_trait != "" { continue }
+    // `Map<Float, Int>.get()`: a method of an impl whose bounds are not met is no function either
+    if receiver < 0 && mode != "" && types.signatures.at(i).name == name && !types.trusted && owner.contains("<") &&
+        types.signatures.at(i).generics.len() > 0 && type_terms.base(formal) == type_terms.base(owner) &&
+        unmet_impl_bound(types, tree, i, owner, name, false) {
+      return unknown()
+    }
     if types.signatures.at(i).name == name && ((receiver >= 0) == (mode != "")) {
       if formal == method_owner {
         if !types.trace && method_owner != owner { types.expressions.set(receiver, String.from(method_owner)) }
@@ -3252,8 +3263,15 @@ fn binary(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view
     lhs = infer(types, tree, left, hint)
     var beside = String.from(lhs)
     var value = 0
-    if (tree.at(right).tag == "Int" || tree.at(right).tag == "NumT") && !tree.at(ast.child(tree, right, 0)).tag.parse_int(value) &&
-        lhs.starts_with("Int") {
+    var written = right
+    var below = false
+    if tree.at(right).tag == "Un" && ast.name_at(tree, right, 0) == "-" {
+      written = ast.child(tree, right, 1)
+      below = true
+    }
+    if (tree.at(written).tag == "Int" || tree.at(written).tag == "NumT") && lhs.starts_with("Int") &&
+        (!tree.at(ast.child(tree, written, 0)).tag.parse_int(value) ||
+          below && tree.at(ast.child(tree, written, 0)).tag == "9223372036854775809") {
       let known = interval(types, tree, left, 0)
       if known.len() == 2 { beside = range_name(known.at(0), known.at(1)) }
     }
@@ -4779,7 +4797,7 @@ fn bootstrap_call(types: mut Types, tree: view List<ast.AstNode>, name: view Str
 
 fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view String) -> String {
   let tag = String.from(tree.at(index).tag)
-  if tag == "Int" || tag == "NumT" { return literal_integer(types, tree, index, hint, false) }
+  if tag == "Int" || tag == "NumT" { return literal_integer(types, tree, index, hint, false, index) }
   if tag == "Float" {
     let suffix = ast.child(tree, index, 1)
     let explicit = suffix_type(tree.at(suffix).tag)
@@ -4903,7 +4921,11 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
     let shape = type_terms.arguments(expected)
     let unusable = type_terms.base(expected) == "Slice" ||
         type_terms.base(expected) == "Array" && shape.len() == 2 && shape.at(1) == "0"
-    if !unusable { expect_type(types, expected, actual) }
+    let before = types.errors
+    if !unusable && !type_terms.compatible(expected, actual) && shape_index(types, actual) >= 0 {
+      require_value(types, tree, ast.child(tree, index, 1), actual)
+    }
+    if !unusable && types.errors == before { expect_type(types, expected, actual) }
     return expected
   }
   if tag == "Call" {
@@ -5204,8 +5226,15 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
     }
     if op == "?" { return propagate(types, tree, index, value) }
     if op == "-" {
+      if tree.at(value).tag == "Var" {
+        let id = types.identities.at(value)
+        if id >= 0 && types.bindings.at(id) == "String" {
+          require_value(types, tree, value, String.from("String"))
+          return unknown()
+        }
+      }
       if tree.at(value).tag == "Int" || tree.at(value).tag == "NumT" {
-        return literal_integer(types, tree, value, hint, true)
+        return literal_integer(types, tree, value, hint, true, index)
       }
       types.operand = true
       let ty = numeric_type(infer(types, tree, value, hint))
@@ -6403,6 +6432,19 @@ fn statement_returns(types: view Types, tree: view List<ast.AstNode>, node: Int)
   }
   if tag == "Match" {
     let arms = ast.child(tree, node, 1)
+    // numbers, characters and text can only be matched completely with a catch-all arm
+    let subject = String.from(types.expressions.at(ast.child(tree, node, 0)))
+    if integer(subject) || subject == "Char" || subject == "String" || subject == "Text" {
+      var caught = false
+      var arm = arms + 1
+      while arm < tree.at(arms).end {
+        let pat = ast.child(tree, arm, 0)
+        if tree.at(ast.child(tree, arm, 1)).tag == "_" && (whole_pattern(tree, pat) ||
+            tree.at(pat).tag == "Bind" && whole_pattern(tree, ast.child(tree, pat, 1))) { caught = true }
+        arm = tree.at(arm).end
+      }
+      if !caught { return false }
+    }
     var i = arms + 1
     var any = false
     while i < tree.at(arms).end {
