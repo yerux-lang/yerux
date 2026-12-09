@@ -991,7 +991,7 @@ with `codegen: ...`; now they report what `yerux check` does. A value of the wro
 is written and named by its first variable. Seed 750000 (`tests/e2545_*` to `tests/e2548_*`).
 
 
-### 319. Open: generic impl field access loses the type returned by a generic method
+### 319. Fixed: generic impl field access loses the type returned by a generic method
 
 The Rust checker and both Rust backends accept the reduced case below; `yerux-self` fails with
 `codegen: method eq on ?`. The cause is in the self-hosted type checker, before code generation: `self.items` has type
@@ -1004,6 +1004,9 @@ type information has already been discarded. A complete fix needs deferred field
 body checking against concrete substitutions), not just a codegen fallback. The related `.name.len()` form fails the
 same way. Repro: `tests/selfhost_generic_impl_field.yx` (Rust backends pass; the self-hosted compiler rejects it and
 it remains `rejects` in `tests/selfhost_parity.known`).
+
+Fixed in `selfhost/codegen.yx` (`node_type`): the type of a field of a type parameter, and of a method called on it, is read
+from the concrete type of the receiver when the instance is generated, so no deferred resolution is needed in the checker.
 
 ```yerux
 struct Rec { name: String }
