@@ -55,6 +55,25 @@ lower_ir flow >"$work/flow.ir"
 printf 'loop ok\nwrapped\n' >"$work/expected"
 cmp "$work/expected" "$work/actual"
 
+cat >"$work/calls.yx" <<'YX'
+fn sum(x: Int) -> Int {
+  if x == 0 { return 0 }
+  return x.wrapping_add(sum(x.wrapping_sub(1)))
+}
+fn mix(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, i: Int, j: Int) -> Int {
+  let tens = a.wrapping_add(h).wrapping_add(i)
+  return tens.wrapping_mul(10).wrapping_add(sum(j))
+}
+fn main() {
+  if mix(1, 2, 3, 4, 5, 6, 7, 8, 9, 3) == 186 { print("calls ok") }
+}
+YX
+lower_ir calls >"$work/calls.ir"
+"$work/a64" "$work/calls.ir" -o "$work/calls"
+"$QEMU" "$work/calls" >"$work/actual"
+printf 'calls ok\n' >"$work/expected"
+cmp "$work/expected" "$work/actual"
+
 printf '%s\n' 'fn main() { print(42) }' >"$work/integer.yx"
 "$Y" ir "$work/integer.yx" --full --no-opt >"$work/integer.ir"
 status=0

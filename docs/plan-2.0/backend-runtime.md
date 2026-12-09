@@ -321,11 +321,12 @@ Estado:
   pánico). El lowering sigue siendo el de Rust. Falta comprobar fugas en todo el corpus con `--debug-alloc`.
 - **B7, primer ELF AArch64 en Yerux.** `selfhost/a64.yx` lee el IR común y genera un ELF estático
   con registros virtuales en la pila, constantes de 64 bits, operaciones con desbordamiento
-  modular, comparaciones y saltos dentro de `main`. `tests/a64_yx.sh` comprueba en QEMU
+  modular, comparaciones, saltos y llamadas directas con paso de argumentos en registros y pila.
+  `tests/a64_yx.sh` comprueba en QEMU
   una salida con Unicode y una línea vacía, la igualdad byte a byte entre dos emisiones y
   un bucle con comparaciones y desbordamiento. Pasa con IR de Rust y con IR de `lower`
-  si se indica una instalación en `SELFHOST_BIN_DIR`. Quedan aritmética comprobada, llamadas,
-  runtime y medición del corpus.
+  si se indica una instalación en `SELFHOST_BIN_DIR`. Quedan aritmética comprobada, llamadas
+  indirectas, runtime y medición del corpus.
 
 Dependencias con las otras áreas: B1 necesita H2 (rendimiento y memoria) y la entrega de tipos del front de
 `selfhost.md`; su hito H9 y el paso 2 de `bootstrap-y-release.md` (bootstrap nativo) esperan a B4 y B5. B10 se

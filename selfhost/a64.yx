@@ -8,7 +8,7 @@ const BASE: Int = 4194304
 const HEADERS: Int = 120 // 64-byte ELF header and one 56-byte program header
 
 struct Address { instruction: Int, reg: Int, offset: Int }
-struct Jump { instruction: Int, block: Int }
+struct Jump { instruction: Int, label: Int, op: Int }
 
 struct Asm {
   code: List<Int>,
@@ -16,7 +16,8 @@ struct Asm {
   addresses: List<Address>,
   jumps: List<Jump>,
   texts: List<Int>,
-  blocks: List<Int>,
+  labels: List<Int>,
+  functions: List<Int>,
 }
 
 fn le(out: mut List<UInt8>, value: Int, size: Int) {
@@ -84,10 +85,12 @@ fn constant(code: mut List<Int>, reg: Int, value: Int) {
   }
 }
 
-fn load(code: mut List<Int>, reg: Int, slot: Int) {
+fn load_from(code: mut List<Int>, reg: Int, base: Int, slot: Int) {
   if slot < 0 || slot >= 4096 { die("invalid virtual register in IR", 2) }
-  code.push(0xf94003e0 + slot * 1024 + reg) // ldr xReg, [sp, #slot * 8]
+  code.push(0xf9400000 + slot * 1024 + base * 32 + reg)
 }
+
+fn load(code: mut List<Int>, reg: Int, slot: Int) { load_from(code, reg, 31, slot) }
 
 fn store(code: mut List<Int>, reg: Int, slot: Int) {
   if slot < 0 || slot >= 4096 { die("invalid virtual register in IR", 2) }
@@ -100,10 +103,21 @@ fn address(a: mut Asm, reg: Int, offset: Int) {
   a.code.push(0)
 }
 
-fn jump(a: mut Asm, block: Int) {
-  a.jumps.push(Jump { instruction: a.code.len(), block: block })
+fn label(a: mut Asm) -> Int {
+  a.labels.push(-1)
+  return a.labels.len() - 1
+}
+
+fn bind(a: mut Asm, mark: Int) { a.labels.set(mark, a.code.len()) }
+
+fn transfer(a: mut Asm, to: Int, op: Int) {
+  a.jumps.push(Jump { instruction: a.code.len(), label: to, op: op })
   a.code.push(0)
 }
+
+fn jump(a: mut Asm, to: Int) { transfer(a, to, 0x14000000) }
+
+fn call(a: mut Asm, to: Int) { transfer(a, to, 0x94000000) }
 
 fn emit_exit(code: mut List<Int>, status: Int) {
   code.push(movz(0, status))
@@ -169,7 +183,34 @@ fn binary(code: mut List<Int>, i: view ir.Inst) {
   store(code, 0, i.d)
 }
 
-fn instruction(a: mut Asm, i: view ir.Inst) {
+fn stack_size(slots: Int) -> Int { return (slots * 8 + 15) / 16 * 16 }
+
+fn direct_call(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
+  if i.n < 0 || i.n >= a.functions.len() { die("invalid callee in IR", 2) }
+  let count = i.args.len()
+  if count != p.functions.at(i.n).params { die("invalid argument count in IR", 2) }
+  var outgoing = 0
+  var base = 31
+  if count > 8 {
+    outgoing = stack_size(count - 8)
+    a.code.push(0x910003f1) // mov x17, sp (caller's virtual registers)
+    base = 17
+    adjust_stack(a.code, outgoing, 0xd10003ff)
+  }
+  for arg in 0..count {
+    let slot = i.args.at(arg)
+    if arg < 8 { load_from(a.code, arg, base, slot) }
+    else {
+      load_from(a.code, 16, base, slot)
+      store(a.code, 16, arg - 8)
+    }
+  }
+  call(a, a.functions.at(i.n))
+  adjust_stack(a.code, outgoing, 0x910003ff)
+  if i.d >= 0 { store(a.code, 0, i.d) }
+}
+
+fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
   match i.kind {
     Loc => {}
     Const => {
@@ -191,6 +232,15 @@ fn instruction(a: mut Asm, i: view ir.Inst) {
       store(a.code, 0, i.d)
     }
     Binary | Number => { binary(a.code, i) }
+    Select => {
+      load(a.code, 0, i.a)
+      load(a.code, 1, i.b)
+      load(a.code, 2, i.c)
+      a.code.push(0xf100001f) // cmp x0, #0
+      a.code.push(0x9a821020) // csel x0, x1, x2, ne
+      store(a.code, 0, i.d)
+    }
+    Call => { direct_call(a, i, p) }
     PrintText => {
       load(a.code, 0, i.a)
       a.code.push(0xf9400002) // ldr x2, [x0] (length)
@@ -204,45 +254,78 @@ fn instruction(a: mut Asm, i: view ir.Inst) {
   }
 }
 
-fn terminator(a: mut Asm, term: view ir.Term) {
+fn block_label(blocks: view List<Int>, block: Int) -> Int {
+  if block < 0 || block >= blocks.len() { die("invalid jump target in IR", 2) }
+  return blocks.at(block)
+}
+
+fn adjust_stack(code: mut List<Int>, size: Int, op: Int) {
+  if size >= 4096 { code.push(op + 4194304 + size / 4096 * 1024) }
+  if size % 4096 != 0 { code.push(op + size % 4096 * 1024) }
+}
+
+fn terminator(a: mut Asm, term: view ir.Term, blocks: view List<Int>, stack: Int) {
   match term {
-    Jump(to) => { jump(a, to) }
+    Jump(to) => { jump(a, block_label(blocks, to)) }
     Branch(cond, yes, no) => {
       load(a.code, 0, cond)
       a.code.push(0xb4000040) // cbz x0, +8 (skip the first jump)
-      jump(a, yes)
-      jump(a, no)
+      jump(a, block_label(blocks, yes))
+      jump(a, block_label(blocks, no))
     }
-    Return(-1) => { emit_exit(a.code, 0) }
+    Return(value) => {
+      if value >= 0 { load(a.code, 0, value) }
+      adjust_stack(a.code, stack, 0x910003ff) // add sp, sp, #imm
+      a.code.push(0xa8c17bfd) // ldp x29, x30, [sp], #16
+      a.code.push(0xd65f03c0) // ret
+    }
     Unreachable => { a.code.push(0xd4200000) } // brk #0
-    _ => { unsupported("terminator other than a void return") }
+  }
+}
+
+fn function(a: mut Asm, p: view ir.Program, index: Int) {
+  let func = p.functions.at(index)
+  if func.registers > 4096 { unsupported("more than 4096 virtual registers") }
+  if func.params < 0 || func.params > func.registers { die("invalid parameter count in IR", 2) }
+  var blocks = List<Int>.new()
+  for block in func.blocks { blocks.push(label(a)) }
+  bind(a, a.functions.at(index))
+  let stack = stack_size(func.registers)
+  a.code.push(0xa9bf7bfd) // stp x29, x30, [sp, #-16]!
+  if func.params > 8 { a.code.push(0x910043f1) } // add x17, sp, #16 (incoming arguments)
+  adjust_stack(a.code, stack, 0xd10003ff) // sub sp, sp, #imm
+  for param in 0..func.params {
+    if param < 8 { store(a.code, param, param) }
+    else {
+      load_from(a.code, 16, 17, param - 8)
+      store(a.code, 16, param)
+    }
+  }
+  for block in 0..func.blocks.len() {
+    bind(a, blocks.at(block))
+    for inst in func.blocks.at(block).insts { instruction(a, inst, p) }
+    terminator(a, func.blocks.at(block).term, blocks, stack)
   }
 }
 
 fn generate(p: view ir.Program) -> List<UInt8> {
-  if p.functions.len() != 1 || p.externs.len() != 0 { unsupported("function calls") }
-  let func = p.functions.at(p.main)
-  if func.params != 0 { unsupported("main with parameters") }
-  if func.registers > 4096 { unsupported("more than 4096 virtual registers") }
+  if p.externs.len() != 0 { unsupported("extern functions") }
+  if p.functions.at(p.main).params != 0 { unsupported("main with parameters") }
   var a = Asm {
     code: List<Int>.new(), data: List<UInt8>.new(), addresses: List<Address>.new(),
-    jumps: List<Jump>.new(), texts: List<Int>.new(), blocks: List<Int>.new(),
+    jumps: List<Jump>.new(), texts: List<Int>.new(), labels: List<Int>.new(),
+    functions: List<Int>.new(),
   }
   a.data.push(10.to_uint8()) // newline
   for hex in p.texts { literal(a, hex) }
-  let stack = (func.registers * 8 + 15) / 16 * 16
-  if stack >= 4096 { a.code.push(0xd14003ff + stack / 4096 * 1024) }
-  if stack % 4096 != 0 { a.code.push(0xd10003ff + stack % 4096 * 1024) }
-  for block in func.blocks {
-    a.blocks.push(a.code.len())
-    for inst in block.insts { instruction(a, inst) }
-    terminator(a, block.term)
-  }
+  for i in 0..p.functions.len() { a.functions.push(label(a)) }
+  call(a, a.functions.at(p.main))
+  emit_exit(a.code, 0)
+  for i in 0..p.functions.len() { function(a, p, i) }
   for fix in a.jumps {
-    if fix.block < 0 || fix.block >= a.blocks.len() { die("invalid jump target in IR", 2) }
-    let distance = a.blocks.at(fix.block) - fix.instruction
+    let distance = a.labels.at(fix.label) - fix.instruction
     if distance < -33554432 || distance >= 33554432 { unsupported("branch out of range") }
-    a.code.set(fix.instruction, 0x14000000 + (distance + 67108864) % 67108864)
+    a.code.set(fix.instruction, fix.op + (distance + 67108864) % 67108864)
   }
   let data_base = BASE + HEADERS + a.code.len() * 4
   if data_base + a.data.len() > 4294967296 { unsupported("image above the 32-bit address range") }
