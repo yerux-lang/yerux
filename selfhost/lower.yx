@@ -6589,7 +6589,10 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
     } else if tree.at(declaration).tag == "Impl" {
       let target = ast.child(tree, declaration, 2)
       let owner = type_name(tree, target)
-      let library_owner = prelude_owners.contains(type_terms.base(owner)) || (shape(l, owner) < 0 && sum(l, owner) < 0)
+      let base = type_terms.base(owner)
+      // Option and Result are prelude types even though the lowerer already knows their layouts.
+      let library_owner = base == "Option" || base == "Result" || prelude_owners.contains(base) ||
+        (shape(l, owner) < 0 && sum(l, owner) < 0)
       let implemented = ast.child(tree, declaration, 1)
       let generics = generic_names(tree, ast.child(tree, declaration, 0))
       var trait_name = String.new()
