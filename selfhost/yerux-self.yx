@@ -466,7 +466,7 @@ fn cache_source(build: mut Build, original: view String, key: view String, shown
         if parsed.nodes.at(declaration).tag == "Import" {
           let module = ast.name_at(parsed.nodes, declaration, 0)
           if !cache_import(build, module, key, shown, owner) {
-            missing_module(build, module, source, shown, parsed.nodes, declaration)
+            missing_module(build, module, source, shown, parsed.nodes, declaration, owner)
             return false
           }
         }
@@ -553,9 +553,10 @@ fn hexed(text: view String) -> String {
 
 // nothing to say when the module exists: its own stage already explained why it failed
 fn missing_module(build: view Build, name: view String, source: view String, shown: view String,
-    tree: view List<ast.AstNode>, declaration: Int) {
-  let found = locate_import(build, name, shown, -1)
-  if build.packages.len() > 0 || fs.is_file(found.source) { return }
+    tree: view List<ast.AstNode>, declaration: Int, owner: Int) {
+  let found = locate_import(build, name, shown, owner)
+  if fs.is_file(found.source) { return }
+  let project = build.packages.len() > 0
   var site = String.new()
   var i = declaration + 1
   while i < tree.at(declaration).end {
@@ -563,17 +564,22 @@ fn missing_module(build: view Build, name: view String, source: view String, sho
     i = tree.at(i).end
   }
   let file = module_path(name)
-  let looked = path.join(build.root, file)
+  var looked = path.join(build.root, file)
+  if project && found.source.len() > 0 { looked = String.from(found.source) }
   var rows = List<String>.new()
   rows.push("Error:{hexed("cannot find module '{name}'")}:{site}")
   rows.push("Note:{hexed("looked for {looked}")}")
-  rows.push("Note:{hexed("help: `import {name}` loads {file} from the folder of the file you compile ({build.root}); create it, or fix the name")}")
+  if project { rows.push("Note:{hexed("help: imports can use local modules and directly declared dependencies")}") }
+  else {
+    rows.push("Note:{hexed("help: `import {name}` loads {file} from the folder of the file you compile ({build.root}); create it, or fix the name")}")
+  }
   let parts = name.split(".")
   if parts.len() == 2 && parts.at(0) == "std" {
     let guess = near_module(parts.at(1))
     if guess != "" { rows.push("Note:{hexed("help: did you mean `import std.{guess}`?")}") }
   }
   draw_error(rows, 0, source, shown)
+  if project { report("resolving {name}", "source file not found: {looked}") }
 }
 
 fn near_module(name: view String) -> Text {
