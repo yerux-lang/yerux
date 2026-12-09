@@ -87,11 +87,11 @@ spin-based and does not guarantee fairness. A panic inside a callback can
 leave the lock held; panic-safe release for `RwLock` is not implemented.
 The prelude atomics remain `Atomic<Int>` and `Atomic<Bool>` with sequentially
 consistent operations. `Sender<T>.bounded(capacity)` and
-`Sender<T>.unbounded()` create typed MPSC endpoints. `send`, `recv` and `close`
+`Sender<T>.unbounded()` create typed multi-producer, multi-consumer endpoints. `send`, `recv` and `close`
 are available. Bounded sends and empty receives spin while they wait; queues
 share one exclusive lock, and removing from the queue front is linear in queue
 length. Dropping the final sender closes the channel after queued values are
-drained. Dropping the receiver makes later sends return `false`.
+drained. Dropping the last receiver makes later sends return `false`.
 `recv_timeout(ms)` returns `None` on timeout or when the closed channel is
 drained. `select2(left, right, timeout_ms)` polls two receivers with the same
 element type and returns the chosen index and value. `thread_pool_new(n)` starts `n` persistent
@@ -154,17 +154,17 @@ prelude APIs. Run them with `tests/run_all.sh --fast` (or
 
 ### Channels
 
-`Sender<T>.bounded(capacity)` and `Sender<T>.unbounded()` return a sender and
-single receiver. `send(value)` returns `Bool`; `recv()` returns `Option<T>`.
-The sender may be cloned for multiple producers. Call `close()` on a sender to
-stop new sends from every clone of it (the channel is closed, not just that handle: closing the original before its
-clones have sent makes their later sends return `false`), or let the final sender drop. The receiver drains queued values
-and then gets `None`. Closing or dropping the receiver makes later sends return
-`false`. `recv_timeout(ms)` returns `None` if it times out or the closed channel
+`Sender<T>.bounded(capacity)` and `Sender<T>.unbounded()` return a sender and a
+receiver. `send(value)` returns `Bool`; `recv()` returns `Option<T>`.
+Clone either endpoint to add producers or consumers. Receivers compete for
+items in one FIFO queue, with no guarantee about which receiver gets each item.
+`close()` on any endpoint or dropping the final handle on either side stops all
+new sends. Any remaining receiver can drain the queue and then gets `None`.
+`recv_timeout(ms)` returns `None` if it times out or the closed channel
 is drained. `select2(left, right, timeout_ms)` waits on two receivers with the
 same item type and returns `(0, value)` or `(1, value)`; it polls left first if
 both have queued items.
-`tests/concurrency_channel.yx` and `examples/concurrency_channels.yx` show
+`tests/concurrency_channel.yx`, `tests/concurrency_receiver_clone.yx` and `examples/concurrency_channels.yx` show
 bounded back-pressure, unbounded transfer, and draining after close. Both
 `send` on a full bounded queue and `recv` on an empty open queue spin until
 progress is possible. Queue removal from the front is linear in queue length.
@@ -355,7 +355,9 @@ scope {
   spawn move { while let Some(j) = rx.recv() { run(j) } }
 }
 ```
-- `Sender<T>` and `Receiver<T>` are owned, non-Copy values; `send(move x)` transfers ownership of `x` across threads (hence `T` must be thread-safe, section 6). `Sender` is `clone()`-able (multi-producer); `Receiver` is single consumer and has no `share()`: to feed several workers, give each worker its own channel and deal the items round-robin (as `examples/real/pipeline` does), or use a pool from the library. A multi-consumer handle is not planned for 1.0.
+- `Sender<T>` and `Receiver<T>` are owned, non-Copy values. `send(move x)`
+  transfers ownership of `x` across threads, so `T` must be thread-safe
+  (section 6). Both endpoints support explicit `clone()`.
 - `recv() -> Option<T>`: `None` when closed and drained. `try_recv`, `recv_timeout(ms)`. `send` returns `Result<(), Closed<T>>` giving the value back when the receiver is gone.
 - Bounded by default to give back-pressure. Unbounded: `Channel<T>.unbounded()` (explicit, because it hides memory growth).
 - Planned for the library on top of `Locked<Queue<T>>` + a futex-backed condition (section 12); it is not implemented yet.

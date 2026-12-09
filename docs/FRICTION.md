@@ -1085,16 +1085,17 @@ names the element type in the arity error of `sort`, rejects a `String` method o
 `Map<Float, Int>` statically when its bound is unmet, two print/generic errors reported in another order, a lone `Map<` (the
 driver appends the prelude), and the range of a negative literal past `Int`. Tests `tests/e2583_*` to `tests/e2589_*`.
 
-### 326. Open: framework examples expose missing safe defaults in text rendering and worker pools
+### 326. Fixed: HTML escaping and shared worker queues
 
-The template example must implement its own HTML escaping: `String.replace` is available, but `std.text` has no HTML
-encoder, and the correct encoding depends on whether a value lands in a text node, an attribute, a URL or script data.
-`examples/29_template_engine.yx` includes a deliberately narrow text-node helper; framework authors still need to define
-and enforce the contexts their templates allow. This is the higher-impact gap because raw interpolation can turn user
-input into executable markup.
+`std.text.escape_html` now handles HTML text and quoted attributes. The template
+example in `examples/29_template_engine.yx` uses it for text nodes. Frameworks
+still need separate validation or encoding for URL, script and style data.
 
-The worker-pool example creates a bounded channel per worker and routes jobs between them. `Receiver<T>` has no clone
-operation or multi-consumer/select abstraction, so a single shared work queue cannot be expressed directly; growing or
-resizing the pool requires manual channel setup and dispatch changes. See `examples/30_worker_pool.yx` for the workaround.
+The worker-pool example now gives cloned receivers of one bounded channel to its
+workers. Dropping one clone leaves the others live. Dropping the last receiver
+or calling `close()` on any endpoint stops new sends. Existing `select2` polls
+two channels of the same element type. A future blocking selection across more
+channels would need to register a waiter with each queue, recheck queues after
+registration to avoid missed wakeups, and unregister after receipt or timeout.
 The test-runner example in `examples/31_test_runner.yx` shows that generic traits and callback closures are sufficient
 for a small runner, so it exposed no additional blocking friction.

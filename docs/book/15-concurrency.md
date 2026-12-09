@@ -141,10 +141,11 @@ fn main() {
 
 ## Channels
 
-`Sender<T>.bounded(n)` and `Sender<T>.unbounded()` return a `(Sender<T>, Receiver<T>)` pair (MPSC: clone the sender for
-several producers). `send(v)` returns `false` once the receiver is gone or the channel is closed; `recv()` returns
+`Sender<T>.bounded(n)` and `Sender<T>.unbounded()` return a `(Sender<T>, Receiver<T>)` pair. Clone either endpoint
+for several producers or consumers. Each item goes to one receiver. `send(v)` returns `false` once the last receiver
+is gone or the channel is closed. `recv()` returns
 `None` when the channel is closed **and** drained; `recv_timeout(ms)` also gives `None` on timeout; `close()` stops
-new sends. Dropping the last sender closes the channel. A bounded `send` on a full queue and a `recv` on an empty
+new sends from every sender. Dropping the last sender or receiver closes the channel. A bounded `send` on a full queue and a `recv` on an empty
 one wait (spinning) until progress is possible.
 
 ```yerux

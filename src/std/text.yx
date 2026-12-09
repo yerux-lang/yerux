@@ -232,6 +232,24 @@ pub fn replace(s: view String, from: view String, to: view String) -> String {
   return s.replace(from, to)
 }
 
+/// Escapes HTML text and quoted attribute values. URL, CSS and script contexts need their own encoding.
+pub fn escape_html(s: view String) -> String {
+  var out = String.new()
+  var i = 0
+  while i < s.len() {
+    match s.char_at(i) {
+      '&' => { out.push_str("&amp;") }
+      '<' => { out.push_str("&lt;") }
+      '>' => { out.push_str("&gt;") }
+      '"' => { out.push_str("&quot;") }
+      '\'' => { out.push_str("&#39;") }
+      c => { out.push_char(c) }
+    }
+    i = i + s.char_size(i)
+  }
+  return out
+}
+
 pub fn to_lower(s: view String) -> String {
   return s.to_lower()
 }

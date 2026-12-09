@@ -1,0 +1,57 @@
+// mode: run
+
+fn keep_clone<T>(original: Receiver<T>) -> Receiver<T> {
+  return original.clone()
+}
+
+fn consume(rx: Receiver<Int>) -> List<Int> {
+  var seen = List<Int>.new()
+  for _ in 0..12 { seen.push(0) }
+  while true {
+    match rx.recv() {
+      Some(item) => {
+        seen.set(item, seen.at(item) + 1)
+      }
+      None => { return seen }
+    }
+  }
+  return seen
+}
+
+fn close_peer() {
+  let (tx, original) = Sender<String>.unbounded()
+  let rx = keep_clone(move original)
+  assert(tx.send(String.from("owned")))
+  let peer = rx.clone()
+  peer.close()
+  assert(!tx.send(String.from("closed")))
+  let item = rx.recv_timeout(0).unwrap()
+  assert(item.eq("owned"))
+  assert(peer.recv().is_none())
+}
+
+fn drop_receivers(live: view Sender<Int>, listener: Receiver<Int>) {
+  let last = keep_clone(move listener)
+  assert(live.send(42))
+  assert_eq(last.recv().unwrap(), 42)
+}
+
+fn main() {
+  close_peer()
+  let (live, listener) = Sender<Int>.bounded(1)
+  drop_receivers(live, move listener)
+  assert(!live.send(1))
+
+  let (jobs, rx) = Sender<Int>.bounded(2)
+  scope {
+    let peer = rx.clone()
+    let first = spawn move { return consume(move rx) }
+    let second = spawn move { return consume(move peer) }
+    for i in 0..12 { assert(jobs.send(i)) }
+    jobs.close()
+    let a = first.join().unwrap()
+    let b = second.join().unwrap()
+    for i in 0..12 { assert_eq(a.at(i) + b.at(i), 1) }
+  }
+  print("receiver clones share work and close")
+}
