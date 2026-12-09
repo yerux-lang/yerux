@@ -571,12 +571,24 @@ fn is_static(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
   return ast.name_at(tree, head, 0) == "String"
 }
 
+// does `module.Enum.V`, with or without the module, name the variant `long` (`module__Enum.V`)?
+fn qualified(long: view String, name: view String) -> Bool {
+  var dot = name.len() - 1
+  while dot >= 0 && name.byte(dot) != 46 { dot = dot - 1 }
+  var start = dot - 1
+  while start >= 0 && name.byte(start) != 46 { start = start - 1 }
+  let tail = name.slice(start + 1, name.len())
+  return long.ends_with("__{tail}")
+}
+
 // the number of the variant a name (`V` or `Enum.V`) stands for
 fn case_of(l: view Lower, e: Int, name: view String) -> Int {
   for v in 0..l.sums.at(e).cases.len() {
     let short = String.from(l.sums.at(e).cases.at(v).name)
     let long = "{l.sums.at(e).name}.{short}"
-    if short == name || long == name { return v }
+    // an imported enum keeps in these names what was written: `Enum.V` or `module.Enum.V`
+    let written = "{type_terms.base(long)}"
+    if short == name || long == name || (name.contains(".") && qualified(written, name)) { return v }
   }
   unsupported("the variant {name}")
   return 0
@@ -1758,7 +1770,7 @@ fn numeric_library_method(owner: view String, name: view String) -> String {
   }
   if owner == "Float" && (name == "is_nan" || name == "is_inf" || name == "is_finite" || name == "floor" ||
     name == "ceil" || name == "round" || name == "floor_int" || name == "ceil_int" || name == "round_int" ||
-    name == "abs" || name == "min" || name == "max") {
+    name == "abs" || name == "min" || name == "max" || name == "trunc") {
     return "m__{name}"
     }
   return String.new()
