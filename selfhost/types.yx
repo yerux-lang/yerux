@@ -2454,6 +2454,10 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
     return unknown()
   }
   var payload = unknown()
+  if receiver < 0 && owner == "List" && name == "new" && child_count(tree, args) == 0 &&
+      hint.starts_with("List<") && shape_index(types, owner) < 0 {
+    return String.from(hint)
+  }
   let builtin_box = shape_index(types, String.from("Box")) < 0
   if builtin_box { payload = type_terms.box_payload(owner) }
   if receiver >= 0 && owner.starts_with("JoinHandle<") && name == "join" {
