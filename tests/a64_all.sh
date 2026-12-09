@@ -2,9 +2,12 @@
 # AArch64 backend check under Unicorn and, when available, QEMU user-mode emulation.
 #   Goldens (examples + tests), debug-alloc stderr, and differential fuzzing against x86-64.
 #   Pass --system, --network, --process, --threads, or --ffi to run a QEMU fixture group.
+#   Set YERUX to use an existing compiler.
 set -eo pipefail
 cd "$(dirname "$0")/.."
-cargo build --release 2>&1 | tail -n 1
+if [[ -z ${YERUX:-} ]]; then
+  cargo build --release 2>&1 | tail -n 1
+fi
 if [ "$#" -gt 0 ]; then
   exec python3 tests/a64_emu.py "$@"
 fi

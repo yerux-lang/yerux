@@ -180,17 +180,18 @@ parity_case float_interpolation
 parity_case atomic
 
 golden_case() {
-  local name=$1 status=0 stdin=/dev/null stderr=/dev/null
+  local name=$1 stderr_mode=${2:-golden} status=0 stdin=/dev/null stderr=/dev/null
+  local source=${3:-tests/$name.yx}
   local args=()
   [[ ! -f "tests/$name.stdin" ]] || stdin="tests/$name.stdin"
   [[ ! -f "tests/expected/$name.stderr" ]] || stderr="tests/expected/$name.stderr"
   [[ ! -f "tests/$name.args" ]] || mapfile -t args <"tests/$name.args"
-  lower_ir "$name" "tests/$name.yx" >"$work/$name.ir"
+  lower_ir "$name" "$source" >"$work/$name.ir"
   "$work/a64" "$work/$name.ir" -o "$work/$name"
   run_arm "$work/$name" "${args[@]}" <"$stdin" >"$work/actual" 2>"$work/stderr" || status=$?
   [[ $status == "$(cat "tests/expected/$name.code")" ]]
   cmp "tests/expected/$name.out" "$work/actual"
-  cmp "$stderr" "$work/stderr"
+  if [[ $stderr_mode == golden || -f $stderr ]]; then cmp "$stderr" "$work/stderr"; fi
 }
 (export YX_IO_TEST=hello_env; golden_case io_basic)
 golden_case io_stdin_all
@@ -203,6 +204,24 @@ golden_case env_process
 golden_case process_pipes
 golden_case process_timeout
 golden_case std_net_accept
+
+# Stdout and exit status use the existing goldens. Some successful recoveries
+# emit diagnostics only under native backends, so compare those to Rust AArch64.
+thread_case() {
+  local name=$1 reference_status=0
+  local source=${2:-tests/$name.yx}
+  golden_case "$name" native_stderr "$source"
+  "$Y" build "$source" --native --target aarch64 --no-opt -o "$work/reference" >/dev/null
+  run_arm "$work/reference" >"$work/reference.out" 2>"$work/reference.stderr" || reference_status=$?
+  [[ $reference_status == "$(cat "tests/expected/$name.code")" ]]
+  cmp "$work/reference.out" "$work/actual"
+  cmp "$work/reference.stderr" "$work/stderr"
+}
+for fixture in conc_spawn concurrency_nested_spawn concurrency_channel concurrency_mutex conc_print \
+    drop_worker drop_double_panic drop_panic thread_panic_message conc_channel_worker_panic \
+    net_loopback concurrency_rwlock std_http_client; do
+  thread_case "$fixture"
+done
 # The selfhost front end does not yet lower the Range type node.
 SELFHOST_BIN_DIR= golden_case range_panic_extreme
 SELFHOST_BIN_DIR= golden_case range_panic_sized
@@ -211,6 +230,18 @@ SELFHOST_BIN_DIR= golden_case range_panic_neg
 for fixture in dyn_shapes dyn_handlers dyn_call_order hard2_dyn_generic_impls hard2_dyn_nested_drop hard2_dyn_holders; do
   SELFHOST_BIN_DIR= golden_case "$fixture"
 done
+
+# The target loader and libc are required only for the FFI fixtures. Rust IR
+# drives these until the selfhost lowerer handles Extern and Link declarations.
+if [[ -f ${QEMU_LD_PREFIX:-/usr/aarch64-linux-gnu}/lib/ld-linux-aarch64.so.1 ]]; then
+  export QEMU_LD_PREFIX=${QEMU_LD_PREFIX:-/usr/aarch64-linux-gnu}
+  for fixture in ffi_basic ffi_float32 ffi_text_contract ffi_variadic ptr_construct; do
+    SELFHOST_BIN_DIR= golden_case "$fixture"
+  done
+  SELFHOST_BIN_DIR= thread_case ffi_worker_tls tests/a64/ffi_worker_tls.yx
+else
+  echo 'a64_yx: FFI fixtures skipped (no AArch64 libc sysroot)'
+fi
 
 cat >"$work/dynamic.ir" <<'IR'
 program main=f1
@@ -229,4 +260,4 @@ status=0
 [[ $status == 3 && ! -e "$work/dynamic" ]]
 grep -Fxq 'a64: unsupported: dynamic Linux syscall number' "$work/rejected"
 
-echo 'a64_yx: deterministic ELF, scalar flow, calls, panics, heap and Linux services passed'
+echo 'a64_yx: deterministic ELF, scalar flow, calls, panics, heap, Linux services, threads and available FFI fixtures passed'
