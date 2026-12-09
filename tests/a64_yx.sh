@@ -19,6 +19,8 @@ lower_ir() {
   fi
 }
 
+run_arm() { timeout 10 "$QEMU" "$1"; }
+
 cat >"$work/hello.yx" <<'YX'
 fn main() {
   print("AArch64 ✓")
@@ -30,7 +32,7 @@ lower_ir hello >"$work/hello.ir"
 "$work/a64" "$work/hello.ir" -o "$work/hello"
 "$work/a64" "$work/hello.ir" -o "$work/repeated"
 cmp "$work/hello" "$work/repeated"
-"$QEMU" "$work/hello" >"$work/actual"
+run_arm "$work/hello" >"$work/actual"
 printf 'AArch64 ✓\n\nYerux\n' >"$work/expected"
 cmp "$work/expected" "$work/actual"
 
@@ -51,7 +53,7 @@ fn main() {
 YX
 lower_ir flow >"$work/flow.ir"
 "$work/a64" "$work/flow.ir" -o "$work/flow"
-"$QEMU" "$work/flow" >"$work/actual"
+run_arm "$work/flow" >"$work/actual"
 printf 'loop ok\nwrapped\n' >"$work/expected"
 cmp "$work/expected" "$work/actual"
 
@@ -70,7 +72,7 @@ fn main() {
 YX
 lower_ir calls >"$work/calls.ir"
 "$work/a64" "$work/calls.ir" -o "$work/calls"
-"$QEMU" "$work/calls" >"$work/actual"
+run_arm "$work/calls" >"$work/actual"
 printf 'calls ok\n' >"$work/expected"
 cmp "$work/expected" "$work/actual"
 
@@ -85,7 +87,7 @@ fn main() {
 YX
 lower_ir checked >"$work/checked.ir"
 "$work/a64" "$work/checked.ir" -o "$work/checked"
-"$QEMU" "$work/checked" >"$work/actual"
+run_arm "$work/checked" >"$work/actual"
 printf 'checked ok\n' >"$work/expected"
 cmp "$work/expected" "$work/actual"
 
@@ -94,7 +96,7 @@ panic_case() {
   printf '%s\n' "$source" >"$work/$name.yx"
   lower_ir "$name" >"$work/$name.ir"
   "$work/a64" "$work/$name.ir" -o "$work/$name"
-  "$QEMU" "$work/$name" >"$work/actual" 2>"$work/panic" || status=$?
+  run_arm "$work/$name" >"$work/actual" 2>"$work/panic" || status=$?
   [[ $status == 101 && ! -s "$work/actual" ]]
   [[ $(head -n1 "$work/panic") == "panic: $message" ]]
   grep -Fq "  at $work/$name.yx:" "$work/panic"
@@ -110,10 +112,35 @@ panic_case modulo 'fn f(x: UInt64, y: UInt64) -> UInt64 { return x % y }
 fn main() { let x = f(1u64, 0u64) }' 'modulo by zero'
 panic_case assertion 'fn main() { assert(false) }' 'assertion failed'
 
-printf '%s\n' 'fn main() { print(42) }' >"$work/integer.yx"
-"$Y" ir "$work/integer.yx" --full --no-opt >"$work/integer.ir"
+cat >"$work/output.yx" <<'YX'
+fn main() {
+  let max: Int = 9223372036854775807
+  print(max)
+  print(max.wrapping_add(1))
+  print(0)
+  print(true)
+  print(false)
+}
+YX
+lower_ir output >"$work/output.ir"
+"$work/a64" "$work/output.ir" -o "$work/output"
+run_arm "$work/output" >"$work/actual"
+printf '%s\n' 9223372036854775807 -9223372036854775808 0 true false >"$work/expected"
+cmp "$work/expected" "$work/actual"
+
+cp tests/lower_ir/branches.yx "$work/branches.yx"
+lower_ir branches >"$work/branches.ir"
+"$work/a64" "$work/branches.ir" -o "$work/branches"
+"$Y" build "$work/branches.yx" --native --target aarch64 --no-opt -o "$work/rust-branches" >/dev/null
+run_arm "$work/rust-branches" >"$work/expected"
+run_arm "$work/branches" >"$work/actual"
+cmp "$work/expected" "$work/actual"
+
+printf '%s\n' 'fn f(x: Float, y: Float) -> Float { return x + y }' \
+  'fn main() { let x = f(1.25, 2.75) }' >"$work/float.yx"
+"$Y" ir "$work/float.yx" --full --no-opt >"$work/float.ir"
 status=0
-"$work/a64" "$work/integer.ir" -o "$work/integer" 2>"$work/rejected" || status=$?
-[[ $status == 3 && ! -e "$work/integer" ]]
+"$work/a64" "$work/float.ir" -o "$work/float" 2>"$work/rejected" || status=$?
+[[ $status == 3 && ! -e "$work/float" ]]
 grep -q '^a64: unsupported:' "$work/rejected"
-echo 'a64_yx: deterministic ELF, stdout, scalar flow, calls, and checked arithmetic passed'
+echo 'a64_yx: deterministic ELF, scalar flow, calls, checked arithmetic and printing passed'

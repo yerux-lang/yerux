@@ -328,7 +328,9 @@ Estado:
   un bucle con comparaciones y desbordamiento. Los pánicos de la aritmética de enteros y
   `assert` conservan la ubicación de la instrucción y el código 101. Pasa con IR de Rust
   y con IR de `lower` si se indica una instalación en `SELFHOST_BIN_DIR`.
-  Quedan aritmética flotante, llamadas indirectas, runtime y medición del corpus.
+  El runtime imprime texto, bytes, booleanos y enteros, incluido `Int.min`, con `write`
+  de Linux. El fixture `tests/lower_ir/branches.yx` coincide con el binario AArch64 de Rust.
+  Quedan aritmética flotante, llamadas indirectas, heap, syscalls de stdlib y medición del corpus.
 
 Dependencias con las otras áreas: B1 necesita H2 (rendimiento y memoria) y la entrega de tipos del front de
 `selfhost.md`; su hito H9 y el paso 2 de `bootstrap-y-release.md` (bootstrap nativo) esperan a B4 y B5. B10 se

@@ -20,6 +20,8 @@ struct Asm {
   labels: List<Int>,
   functions: List<Int>,
   panics: List<PanicSite>,
+  print_int: Int,
+  print_bool: Int,
 }
 
 fn le(out: mut List<UInt8>, value: Int, size: Int) {
@@ -134,14 +136,89 @@ fn emit_exit(code: mut List<Int>, status: Int) {
   code.push(0xd4000001) // svc #0
 }
 
-fn emit_write(code: mut List<Int>, fd: Int) {
-  code.push(movz(0, fd))
-  code.push(movz(8, 64))
-  code.push(0xd4000001)
+// Write the whole buffer in x1/x2, retrying short writes and EINTR.
+fn emit_write(a: mut Asm, fd: Int) {
+  let retry = label(a)
+  let done = label(a)
+  a.code.push(movz(8, 64))
+  bind(a, retry)
+  a.code.push(movz(0, fd))
+  a.code.push(0xd4000001)
+  a.code.push(0xb100101f) // cmn x0, #4 (EINTR)
+  jump_if(a, 0, retry)
+  a.code.push(0xf100001f) // cmp x0, #0
+  jump_if(a, 13, done) // no progress
+  a.code.push(0x8b000021) // add x1, x1, x0
+  a.code.push(0xeb000042) // subs x2, x2, x0
+  jump_if(a, 1, retry)
+  bind(a, done)
+}
+
+fn data_string(a: mut Asm, text: view String) -> Int {
+  let start = a.data.len()
+  for i in 0..text.len() { a.data.push(text.byte(i).to_uint8()) }
+  return start
+}
+
+fn print_newline(a: mut Asm) {
+  address(a, 1, 0)
+  a.code.push(movz(2, 1))
+  emit_write(a, 1)
+}
+
+fn runtime_print_int(a: mut Asm) {
+  bind(a, a.print_int)
+  a.code.push(0xd10083ff) // sub sp, sp, #32 (sign, 20 digits, newline)
+  a.code.push(0xaa0003e3) // mov x3, x0 (original sign)
+  a.code.push(0xf100001f) // cmp x0, #0
+  a.code.push(0xda805400) // cneg x0, x0, mi; treat the magnitude as unsigned
+  a.code.push(0x91007fe1) // add x1, sp, #31
+  a.code.push(movz(2, 10))
+  a.code.push(0x39000022) // strb w2, [x1] ('\n')
+  let digit = label(a)
+  bind(a, digit)
+  a.code.push(0x9ac20804) // udiv x4, x0, x2
+  a.code.push(0x9b028085) // msub x5, x4, x2, x0
+  a.code.push(0x9100c0a5) // add x5, x5, #'0'
+  a.code.push(0xd1000421) // sub x1, x1, #1
+  a.code.push(0x39000025) // strb w5, [x1]
+  a.code.push(0xaa0403e0) // mov x0, x4
+  a.code.push(0xf100001f) // cmp x0, #0
+  jump_if(a, 1, digit)
+  let positive = label(a)
+  a.code.push(0xf100007f) // cmp x3, #0
+  jump_if(a, 5, positive)
+  a.code.push(0xd1000421) // sub x1, x1, #1
+  a.code.push(movz(4, 45))
+  a.code.push(0x39000024) // strb w4, [x1] ('-')
+  bind(a, positive)
+  a.code.push(0x910083e2) // add x2, sp, #32
+  a.code.push(0xcb010042) // sub x2, x2, x1
+  emit_write(a, 1)
+  a.code.push(0x910083ff) // add sp, sp, #32
+  a.code.push(0xd65f03c0) // ret
+}
+
+fn runtime_print_bool(a: mut Asm) {
+  bind(a, a.print_bool)
+  let show_false = label(a)
+  let write = label(a)
+  a.code.push(0xf100001f) // cmp x0, #0
+  jump_if(a, 0, show_false)
+  let yes = data_string(a, "true\n")
+  address(a, 1, yes)
+  a.code.push(movz(2, 5))
+  jump(a, write)
+  bind(a, show_false)
+  let no = data_string(a, "false\n")
+  address(a, 1, no)
+  a.code.push(movz(2, 6))
+  bind(a, write)
+  emit_write(a, 1)
+  a.code.push(0xd65f03c0) // ret
 }
 
 fn panic_if(a: mut Asm, cond: Int, message: view String, p: view ir.Program, loc: Int) {
-  let start = a.data.len()
   var text = "panic: {message}\n"
   if loc > 0 && loc < p.locations.len() {
     let site = p.locations.at(loc)
@@ -152,7 +229,7 @@ fn panic_if(a: mut Asm, cond: Int, message: view String, p: view ir.Program, loc
       text.push_str("  at {file}:{line}:{column}\n")
     }
   }
-  for i in 0..text.len() { a.data.push(text.byte(i).to_uint8()) }
+  let start = data_string(a, text)
   let target = label(a)
   a.panics.push(PanicSite { label: target, start: start, length: text.len() })
   jump_if(a, cond, target)
@@ -323,14 +400,26 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int) {
       store(a.code, 0, i.d)
     }
     Call => { direct_call(a, i, p) }
+    PrintInt => {
+      load(a.code, 0, i.a)
+      call(a, a.print_int)
+    }
+    PrintBool => {
+      load(a.code, 0, i.a)
+      call(a, a.print_bool)
+    }
     PrintText => {
       load(a.code, 0, i.a)
       a.code.push(0xf9400002) // ldr x2, [x0] (length)
       a.code.push(0x91002001) // add x1, x0, #8 (bytes)
-      emit_write(a.code, 1)
-      address(a, 1, 0) // newline
-      a.code.push(movz(2, 1))
-      emit_write(a.code, 1)
+      emit_write(a, 1)
+      print_newline(a)
+    }
+    PrintBytes => {
+      load(a.code, 1, i.a)
+      load(a.code, 2, i.b)
+      emit_write(a, 1)
+      print_newline(a)
     }
     _ => { unsupported("instruction {ir.show_inst(i)}") }
   }
@@ -400,14 +489,18 @@ fn generate(p: view ir.Program) -> List<UInt8> {
   var a = Asm {
     code: List<Int>.new(), data: List<UInt8>.new(), addresses: List<Address>.new(),
     jumps: List<Jump>.new(), texts: List<Int>.new(), labels: List<Int>.new(),
-    functions: List<Int>.new(), panics: List<PanicSite>.new(),
+    functions: List<Int>.new(), panics: List<PanicSite>.new(), print_int: -1, print_bool: -1,
   }
   a.data.push(10.to_uint8()) // newline
   for hex in p.texts { literal(a, hex) }
   for i in 0..p.functions.len() { a.functions.push(label(a)) }
+  a.print_int = label(a)
+  a.print_bool = label(a)
   call(a, a.functions.at(p.main))
   emit_exit(a.code, 0)
   for i in 0..p.functions.len() { function(a, p, i) }
+  runtime_print_int(a)
+  runtime_print_bool(a)
   for i in 0..a.panics.len() {
     let mark = a.panics.at(i).label
     let start = a.panics.at(i).start
@@ -415,7 +508,7 @@ fn generate(p: view ir.Program) -> List<UInt8> {
     bind(a, mark)
     address(a, 1, start)
     constant(a.code, 2, length)
-    emit_write(a.code, 2)
+    emit_write(a, 2)
     emit_exit(a.code, 101)
   }
   for fix in a.jumps {
