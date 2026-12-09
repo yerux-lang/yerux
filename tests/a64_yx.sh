@@ -229,6 +229,17 @@ for fixture in dyn_shapes dyn_handlers dyn_call_order hard2_dyn_generic_impls ha
   SELFHOST_BIN_DIR= golden_case "$fixture"
 done
 
+# The target loader and libc are required only for the FFI fixtures. Rust IR
+# drives these until the selfhost lowerer handles Extern and Link declarations.
+if [[ -f ${QEMU_LD_PREFIX:-/usr/aarch64-linux-gnu}/lib/ld-linux-aarch64.so.1 ]]; then
+  export QEMU_LD_PREFIX=${QEMU_LD_PREFIX:-/usr/aarch64-linux-gnu}
+  for fixture in ffi_basic ffi_float32 ffi_text_contract ffi_variadic ptr_construct; do
+    SELFHOST_BIN_DIR= golden_case "$fixture"
+  done
+else
+  echo 'a64_yx: FFI fixtures skipped (no AArch64 libc sysroot)'
+fi
+
 cat >"$work/dynamic.ir" <<'IR'
 program main=f1
 fn f0 invoke(1 params, 2 vregs)

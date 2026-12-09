@@ -19,6 +19,9 @@ const THREAD_UNWINDING: Int = 5
 const THREAD_CLEANUPS: Int = 6
 
 const HEADERS: Int = 176 // 64-byte ELF header and two 56-byte program headers
+const DYNAMIC_HEADERS: Int = 352 // five program headers and 8-byte code alignment
+const ELF_PAGE: Int = 65536
+const GOT: Int = 131072 // after globals and the main thread context
 
 struct Address { instruction: Int, reg: Int, offset: Int, code: Bool }
 struct Jump { instruction: Int, label: Int, op: Int }
@@ -57,39 +60,111 @@ fn le(out: mut List<UInt8>, value: Int, size: Int) {
   }
 }
 
-fn image(code: view List<Int>, data: view List<UInt8>) -> List<UInt8> {
+fn elf_header(headers: Int, segments: Int) -> List<UInt8> {
   var out = List<UInt8>.new()
   for byte in [127, 69, 76, 70, 2, 1, 1, 0] { out.push(byte.to_uint8()) }
   le(out, 0, 8)
   le(out, 2, 2)   // ET_EXEC
   le(out, 183, 2) // EM_AARCH64
   le(out, 1, 4)
-  le(out, BASE + HEADERS, 8)
+  le(out, BASE + headers, 8)
   le(out, 64, 8)
   le(out, 0, 12) // no section table, no flags
   le(out, 64, 2)
   le(out, 56, 2)
-  le(out, 2, 2)
+  le(out, segments, 2)
   le(out, 0, 6)
+  return out
+}
+
+fn segment(out: mut List<UInt8>, kind: Int, flags: Int, offset: Int,
+    vaddr: Int, file_size: Int, memory_size: Int, alignment: Int) {
+  le(out, kind, 4)
+  le(out, flags, 4)
+  le(out, offset, 8)
+  le(out, vaddr, 8)
+  le(out, vaddr, 8)
+  le(out, file_size, 8)
+  le(out, memory_size, 8)
+  le(out, alignment, 8)
+}
+
+fn image(code: view List<Int>, data: view List<UInt8>) -> List<UInt8> {
+  var out = elf_header(HEADERS, 2)
   let size = HEADERS + code.len() * 4 + data.len()
-  le(out, 1, 4)  // PT_LOAD
-  le(out, 5, 4)  // read and execute
-  le(out, 0, 8)
-  le(out, BASE, 8)
-  le(out, BASE, 8)
-  le(out, size, 8)
-  le(out, size, 8)
-  le(out, 65536, 8) // also loadable on hosts with 64 KiB pages
-  le(out, 1, 4) // PT_LOAD
-  le(out, 6, 4) // read and write
-  le(out, 0, 8)
-  le(out, DATA, 8)
-  le(out, DATA, 8)
-  le(out, 0, 8)
-  le(out, 131072, 8) // zero-filled globals and main thread context
-  le(out, 65536, 8)
+  segment(out, 1, 5, 0, BASE, size, size, ELF_PAGE)
+  segment(out, 1, 6, 0, DATA, 0, GOT, ELF_PAGE)
   for word in code { le(out, word, 4) }
   for byte in data { out.push(byte) }
+  return out
+}
+
+fn name_offset(names: mut List<UInt8>, name: view String) -> Int {
+  let offset = names.len()
+  for i in 0..name.len() { names.push(name.byte(i).to_uint8()) }
+  names.push(0.to_uint8())
+  return offset
+}
+
+// The system loader resolves the undefined symbols into the writable GOT.
+fn dynamic_image(p: view ir.Program, code: view List<Int>, data: view List<UInt8>) -> List<UInt8> {
+  var libraries = List<String>.new()
+  libraries.push(String.from("libc.so.6"))
+  for lib in p.links {
+    var known = false
+    for prior in libraries { if lib == prior { known = true } }
+    if !known { libraries.push(String.from(lib)) }
+  }
+
+  var names = List<UInt8>.new()
+  names.push(0.to_uint8())
+  var needed = List<Int>.new()
+  for lib in libraries { needed.push(name_offset(names, lib)) }
+  var symbols = List<UInt8>.new()
+  var relocations = List<UInt8>.new()
+  le(symbols, 0, 24) // symbol zero is reserved
+  for i in 0..p.externs.len() {
+    le(symbols, name_offset(names, p.externs.at(i)), 4)
+    le(symbols, 18, 1) // global, undefined function
+    le(symbols, 0, 19)
+    le(relocations, DATA + GOT + i * 8, 8)
+    le(relocations, (i + 1) * 4294967296 + 1025, 8) // R_AARCH64_GLOB_DAT
+    le(relocations, 0, 8)
+  }
+
+  let table_start = GOT + p.externs.len() * 8
+  let table_size = (needed.len() + 8) * 16
+  let symbols_start = table_start + table_size
+  let names_start = symbols_start + symbols.len()
+  let relocations_start = (names_start + names.len() + 7) / 8 * 8
+  let rw_size = relocations_start + relocations.len()
+  let interpreter = String.from("/lib/ld-linux-aarch64.so.1")
+  let interpreter_start = DYNAMIC_HEADERS + code.len() * 4 + data.len()
+  let interpreter_size = interpreter.len() + 1
+  let rw_offset = (interpreter_start + interpreter_size + ELF_PAGE - 1) / ELF_PAGE * ELF_PAGE
+  if BASE + rw_offset > DATA { unsupported("image overlaps the writable segment") }
+
+  var out = elf_header(DYNAMIC_HEADERS, 5)
+  segment(out, 3, 4, interpreter_start, BASE + interpreter_start, interpreter_size, interpreter_size, 1)
+  segment(out, 1, 5, 0, BASE, rw_offset, rw_offset, ELF_PAGE)
+  segment(out, 1, 6, rw_offset, DATA, rw_size, rw_size, ELF_PAGE)
+  segment(out, 2, 6, rw_offset + table_start, DATA + table_start, table_size, table_size, 8)
+  segment(out, 0x6474e551, 6, 0, 0, 0, 0, 16) // PT_GNU_STACK, no execute
+  while out.len() < DYNAMIC_HEADERS { out.push(0.to_uint8()) }
+  for word in code { le(out, word, 4) }
+  for byte in data { out.push(byte) }
+  let interpreter_name = name_offset(out, interpreter)
+  while out.len() < rw_offset + table_start { out.push(0.to_uint8()) }
+  for offset in needed { le(out, 1, 8); le(out, offset, 8) }
+  for pair in [[5, DATA + names_start], [6, DATA + symbols_start], [10, names.len()], [11, 24],
+      [7, DATA + relocations_start], [8, relocations.len()], [9, 24], [0, 0]] {
+    le(out, pair[0], 8)
+    le(out, pair[1], 8)
+  }
+  for byte in symbols { out.push(byte) }
+  for byte in names { out.push(byte) }
+  while out.len() < rw_offset + relocations_start { out.push(0.to_uint8()) }
+  for byte in relocations { out.push(byte) }
   return out
 }
 
@@ -622,6 +697,7 @@ fn literal(a: mut Asm, hex: view String) {
   for i in 0..length {
     a.data.push((hex_digit(hex.byte(i * 2)) * 16 + hex_digit(hex.byte(i * 2 + 1))).to_uint8())
   }
+  a.data.push(0.to_uint8()) // Text also supplies C-compatible bytes
 }
 
 fn comparison(name: view String) -> Int {
@@ -1148,6 +1224,55 @@ fn ir_call(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
   if i.d >= 0 { store(a.code, 0, i.d) }
 }
 
+fn call_import(code: mut List<Int>, index: Int) {
+  constant(code, 16, DATA + GOT + index * 8)
+  load_from(code, 16, 16, 0)
+  code.push(0xd63f0200) // blr x16
+}
+
+fn ir_extern_call(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
+  let count = i.args.len()
+  if i.n < 0 || i.n >= p.externs.len() || i.name.len() != count { die("invalid extern call in IR", 2) }
+  if count > 4096 { unsupported("more than 4096 call arguments") }
+  var floats = 0
+  for k in 0..count { if i.name.byte(k) == 49 { floats = floats + 1 } }
+  let integers = count - floats
+  let spilled_fp = if floats > 8 { floats - 8 } else { 0 }
+  let spilled_gp = if integers > 8 { integers - 8 } else { 0 }
+  let outgoing = stack_size(spilled_fp + spilled_gp)
+  var base = 31
+  if outgoing != 0 {
+    a.code.push(0x910003f1) // mov x17, sp (virtual registers before allocating spills)
+    base = 17
+    adjust_stack(a.code, outgoing, 0xd10003ff)
+  }
+  var fp = 0
+  var gp = 0
+  var spill = 0
+  for k in 0..count {
+    let arg = i.args.at(k)
+    let float = i.name.byte(k) == 49
+    if float && fp < 8 {
+      load_from(a.code, 9, base, arg)
+      a.code.push(0x9e670120 + fp) // fmov dFP, x9
+      fp = fp + 1
+    } else if !float && gp < 8 {
+      load_from(a.code, gp, base, arg)
+      gp = gp + 1
+    } else {
+      load_from(a.code, 9, base, arg)
+      store(a.code, 9, spill)
+      spill = spill + 1
+    }
+  }
+  call_import(a.code, i.n)
+  adjust_stack(a.code, outgoing, 0x910003ff)
+  if i.d >= 0 {
+    if i.c == 1 { a.code.push(0x9e660000) } // fmov x0, d0
+    store(a.code, 0, i.d)
+  }
+}
+
 fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots: view List<Int>, numbers: view List<Int>) {
   match i.kind {
     Loc => {}
@@ -1190,6 +1315,7 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
       store(a.code, 0, i.d)
     }
     Call | CallInd => { ir_call(a, i, p) }
+    CallExtern => { ir_extern_call(a, i, p) }
     FnAddr => {
       reserve_address(a, 0, function_label(a, i.n), true)
       store(a.code, 0, i.d)
@@ -1375,7 +1501,10 @@ fn has_workers(p: view ir.Program) -> Bool {
 }
 
 fn generate(p: view ir.Program) -> List<UInt8> {
-  if p.externs.len() != 0 { unsupported("extern functions") }
+  let dynamic = p.externs.len() > 0
+  let headers = if dynamic { DYNAMIC_HEADERS } else { HEADERS }
+  let threaded = has_workers(p)
+  if dynamic && threaded { unsupported("extern functions with workers") }
   if p.functions.at(p.main).params != 0 { unsupported("main with parameters") }
   var a = Asm {
     code: List<Int>.new(), data: List<UInt8>.new(), addresses: List<Address>.new(),
@@ -1383,7 +1512,7 @@ fn generate(p: view ir.Program) -> List<UInt8> {
     functions: List<Int>.new(), panics: List<PanicSite>.new(), print_int: -1, print_bool: -1,
     allocate: -1, reallocate: -1, free: -1, memcpy: -1,
     thread_start: -1, thread_wait: -1, thread_recover: -1, thread_double_panic: -1,
-    print_lock: -1, print_unlock: -1, threaded: has_workers(p),
+    print_lock: -1, print_unlock: -1, threaded: threaded,
   }
   a.data.push(10.to_uint8()) // newline
   for hex in p.texts { literal(a, hex) }
@@ -1445,14 +1574,14 @@ fn generate(p: view ir.Program) -> List<UInt8> {
     a.code.set(fix.instruction, fix.op + (distance + 67108864) % 67108864)
   }
   if p.vtables.len() > 0 && a.code.len() % 2 != 0 { a.code.push(0xd503201f) } // align vtables
-  let data_base = BASE + HEADERS + a.code.len() * 4
+  let data_base = BASE + headers + a.code.len() * 4
   for t in 0..p.vtables.len() {
     let table = p.vtables.at(t)
     let start = a.vtables.at(t)
     for i in 0..table.len() {
       let target = function_label(a, table.at(i))
       // The shared IR adds the table address to the signed displacement.
-      var value = BASE + HEADERS + a.labels.at(target) * 4 - (data_base + start)
+      var value = BASE + headers + a.labels.at(target) * 4 - (data_base + start)
       for byte in 0..8 {
         let low = (value % 256 + 256) % 256
         a.data.set(start + i * 8 + byte, low.to_uint8())
@@ -1463,10 +1592,11 @@ fn generate(p: view ir.Program) -> List<UInt8> {
   if data_base + a.data.len() >= DATA { unsupported("image overlaps the writable segment") }
   for fix in a.addresses {
     var value = data_base + fix.offset
-    if fix.code { value = BASE + HEADERS + a.labels.at(fix.offset) * 4 }
+    if fix.code { value = BASE + headers + a.labels.at(fix.offset) * 4 }
     a.code.set(fix.instruction, movz(fix.reg, value % 65536))
     a.code.set(fix.instruction + 1, movk(fix.reg, value / 65536, 1))
   }
+  if dynamic { return dynamic_image(p, a.code, a.data) }
   return image(a.code, a.data)
 }
 

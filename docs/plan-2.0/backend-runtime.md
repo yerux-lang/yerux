@@ -360,7 +360,11 @@ Estado:
   el mutex al desenrollar. Las impresiones de los trabajadores se sincronizan por línea.
   En 13 fixtures de concurrencia, QEMU dio el mismo stdout, stderr y código que Rust,
   con IR de ambos compiladores. Incluyen pánico doble, spawn anidado y red loopback.
-  Quedan clases de tamaño, FFI y medición del corpus.
+  El ELF con FFI enlaza símbolos con el cargador AArch64. Cinco goldens en QEMU
+  cubren argumentos enteros y flotantes, retornos, variádicas y spill de ambos bancos
+  AAPCS64. Se ejecutan con un sysroot glibc (`QEMU_LD_PREFIX`) e IR de Rust.
+  El lowering de `Extern` y `Link`, el TLS de libc en trabajadores, las clases de
+  tamaño y la medición del corpus quedan pendientes.
 
 Dependencias con las otras áreas: B1 necesita H2 (rendimiento y memoria) y la entrega de tipos del front de
 `selfhost.md`; su hito H9 y el paso 2 de `bootstrap-y-release.md` (bootstrap nativo) esperan a B4 y B5. B10 se
