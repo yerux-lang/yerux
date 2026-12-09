@@ -325,11 +325,11 @@ pub fn read_exact(s: mut TcpStream, count: Int) -> Result<String, io.IoError> {
   }
   while out.len() < count {
     let chunk = match read(s, count - out.len()) {
-      Ok(data) => { data }
+      Ok(data) => { move data }
       Err(e) => {
         out.push_str(s.pending)
         s.pending = move out
-        return Err(e)
+        return Err(move e)
       }
     }
     if chunk.is_empty() {
@@ -368,10 +368,10 @@ pub fn read_until(s: mut TcpStream, delimiter: view String, limit: Int) -> Resul
       return Err(io.custom_error(io.IoErrorKind.InvalidData, "net: delimiter not found within read limit"))
     }
     let chunk = match read(s, (limit - out.len()).min(8192)) {
-      Ok(data) => { data }
+      Ok(data) => { move data }
       Err(e) => {
         s.pending = move out
-        return Err(e)
+        return Err(move e)
       }
     }
     if chunk.is_empty() {
