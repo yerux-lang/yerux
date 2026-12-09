@@ -406,6 +406,10 @@ Estado:
   done
   ```
 
+  Para medir el corpus usando también el front-end y el lowering en Yerux, ejecutar
+  `bash tests/a64_all.sh --selfhost-driver target/selfhost/yerux-self -j 1`
+  con `YERUX`, QEMU y el sysroot configurados como arriba.
+
   Quedan los casos de lowering anteriores, las clases de tamaño, el corpus completo
   y una corrida en hardware real.
 
