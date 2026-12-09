@@ -54,7 +54,7 @@ selfhost check "$work/bad.yx" >"$work/bad.out" 2>"$work/bad.err" || status=$?
 [[ $status == 1 ]]
 grep -Fq 'expected Int but this is Bool' "$work/bad.err"
 
-printf '%s\n' 'fn main(){print(42)}' >"$work/fmt.yx"
+printf '%s\n' 'fn main(){print(42);}' >"$work/fmt.yx"
 status=0
 selfhost fmt --check "$work/fmt.yx" >"$work/fmt.out" || status=$?
 [[ $status == 1 ]]

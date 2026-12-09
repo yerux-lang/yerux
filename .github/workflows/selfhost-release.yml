@@ -1,0 +1,59 @@
+name: selfhost release preview
+on:
+  workflow_dispatch:
+    inputs:
+      seed_url:
+        description: HTTPS URL of the signed x86-64 seed tar.gz
+        required: true
+        type: string
+      signature_url:
+        description: HTTPS URL of the detached OpenSSH signature
+        required: true
+        type: string
+      manifest_sha256:
+        description: Pinned SHA-256 of the seed MANIFEST
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and unpack the seed
+        env:
+          SEED_URL: ${{ inputs.seed_url }}
+          SIGNATURE_URL: ${{ inputs.signature_url }}
+          MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+          SEED_PUBLIC_KEY: ${{ vars.YERUX_SEED_PUBLIC_KEY }}
+        run: |
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+            -- "$SEED_URL" > "$RUNNER_TEMP/seed.tar.gz"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+            -- "$SIGNATURE_URL" > "$RUNNER_TEMP/seed.sig"
+          bash selfhost/binary-seed.sh unpack-signed "$RUNNER_TEMP/seed.tar.gz" \
+            "$RUNNER_TEMP/seed.sig" "$SEED_PUBLIC_KEY" "$MANIFEST_SHA256" "$RUNNER_TEMP/seed"
+      - name: Build and package without compiler tools
+        env:
+          MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+          YERUX_CC: /no/existe
+        run: |
+          tools="$RUNNER_TEMP/host-tools"
+          mkdir "$tools"
+          for utility in awk cat chmod cmp cp dirname env find git grep gzip install mkdir mktemp mv od pwd realpath rm sed sha256sum sort tar tr uname xargs; do
+            ln -s "$(type -P "$utility")" "$tools/$utility"
+          done
+          export PATH="$tools"
+          installed="$RUNNER_TEMP/selfhost"
+          /bin/bash selfhost/bootstrap.sh --binary-seed "$RUNNER_TEMP/seed" "$MANIFEST_SHA256" "$installed"
+          YERUX_RELEASE_SELFHOST_DIR="$installed" /bin/bash scripts/release.sh "$RUNNER_TEMP/dist"
+          (cd "$RUNNER_TEMP/dist" && sha256sum -c ./*.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yerux-self-linux-x86_64
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
