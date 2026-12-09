@@ -9,6 +9,7 @@ both the production driver and the reference implementation for the self-hosted 
 |---|---|
 | `src/` | Rust CLI, parser and checker, project/LSP support, C and native backends, runtime interfaces, and stdlib sources |
 | `selfhost/` | Lexer through driver, C code generator, IR lowerer, and x86-64/AArch64 native backends, all written in Yerux |
+| `selfhost/front/`, `check/`, `backend/`, `pkg/` | Parts of `selfhost/` by role: tree model (`ast`, `locals`); checker helpers (`type_terms`, `ownership`, `comptime`, generated `names`); register allocation (`x64alloc`); packages (`semver`, `package_*`). Each has a README with its modules and import order |
 | `tests/` | Programs, expected outputs, and shell scripts that pin language and compiler behavior |
 | `examples/` | Small language examples and larger real programs |
 | `docs/` | User, contributor, implementation, and migration documentation |
