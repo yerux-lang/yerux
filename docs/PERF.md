@@ -248,6 +248,23 @@ as indicative on this shared host. The benchmark still combines all operations,
 and its C reference does not allocate split fields, so this does not measure
 split/join in isolation.
 
+### Native x64 textops profile
+
+A coarse GDB interrupt-sample profile of the native x64 binary collected 82
+samples: 21 in `__str_push`, 15 in `String.split`, 7 in `List<String>.join`,
+1 in `__list_grow`, 12 in `main`, and 26 in emitted runtime code. This points
+to string building and split as the largest individual regions; the sample is
+too small and too coarse to attribute all runtime samples more precisely.
+The allocator reports 14 spills in `String.split` (152 virtual registers),
+17 in `main` (129), and none in `join` (36). A spill-cost heuristic reduced
+those first two counts by one each but regressed the single-workload timing,
+so it was discarded. A tail-call emission experiment also showed no measurable
+change in `textops` (7 paired runs: native x64 median 79.5 -> 83.1 ms; C
+reference 49.4 -> 51.3 ms, with substantial host noise) and was discarded.
+No x64 allocator/codegen change is retained: the profile implicates allocation
+and copy work in split and append, but does not identify a safe backend-only
+reduction yet.
+
 
 ## Binary size and compile time (mean over benchmarks)
 
