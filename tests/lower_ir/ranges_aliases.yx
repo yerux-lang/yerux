@@ -1,0 +1,31 @@
+// mode: run
+// `type` aliases, `for .. step`, `from` and `try_from` of ranges, and values of a range type.
+type Id = Int
+type Names = List<String>
+type Pct = Int<0..101>
+
+fn next(i: Id) -> Id { return i + 1 }
+
+fn stepped(n: Int, s: Int) -> Int {
+  var t = 0
+  for i in 0..n step s { t = t + i }
+  for j in 0..=n step 4 { t = t + j }
+  return t
+}
+
+fn main() {
+  var n: Names = List<String>.new()
+  n.push(String.from("a"))
+  print("{next(2)} {n.len()} {stepped(10, 3)}")
+  var l = List<Int<0..10>>.new()
+  l.push(3)
+  for v in l { print("{v}") }
+  let x = 70
+  let y = Pct.from(x)
+  match Pct.try_from(x) {
+    Ok(v) => { print("{v} {y}") }
+    Err(e) => { print("{e}") }
+  }
+  let t = Int<0..5>.try_from(x)
+  print("{t.is_ok()}")
+}
