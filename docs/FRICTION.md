@@ -1085,7 +1085,7 @@ names the element type in the arity error of `sort`, rejects a `String` method o
 `Map<Float, Int>` statically when its bound is unmet, two print/generic errors reported in another order, a lone `Map<` (the
 driver appends the prelude), and the range of a negative literal past `Int`. Tests `tests/e2583_*` to `tests/e2589_*`.
 
-### 327. Fixed: three of the four differences left open by seed 780000 (H7, batch 10)
+### 330. Fixed: three of the four differences left open by seed 780000 (H7, batch 10)
 
 `yerux-self check` says `Map<Float, Int> has no function 'get'` when a method of an `impl` whose bounds are not met is called
 on the type, gives no value to a generic call whose type parameter received two types (so `print` no longer complains about it
@@ -1093,7 +1093,7 @@ first) and reads a negative literal past `Int` with the range of the variable be
 a file that uses `Map` says `expected 'fn', ..` instead of `missing '{'`, because the driver appends the prelude after it.
 Tests `tests/e2590_*` to `tests/e2592_*`.
 
-### 328. Fixed: first differences of fuzz seed 790000 (H7, batch 11)
+### 331. Fixed: first differences of fuzz seed 790000 (H7, batch 11)
 
 `yerux-self check` no longer rejects `Stack { items: List<Int>.new() }` (the element stayed unknown), names the element in
 `List<String> has no function 'at'`, rejects `Option`/`Result` written without type arguments, treats a `match` on a number,

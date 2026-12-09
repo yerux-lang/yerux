@@ -5,10 +5,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 ## Unreleased
 
 - `yerux-self check` accepts `List<Int>.new()` inside a generic struct literal and agrees on five more first messages
-  (friction 328).
+  (friction 331).
 
 - `yerux-self check` agrees on static calls with unmet bounds, failed generic calls and negative literals past `Int`
-  (friction 327).
+  (friction 330).
 
 - `std.net`: added bounded `read_exact` and delimiter-based `read_until` with buffering for over-read bytes; the HTTP router example uses `read_until`.
 - `yerux-self check` agrees with `yerux check` on owned values in arithmetic and ranges, on the signature of `impl Show`
