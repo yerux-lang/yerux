@@ -387,8 +387,10 @@ Estado:
   AAPCS64. Se ejecutan con un sysroot glibc (`QEMU_LD_PREFIX`).
   El lowering de `Extern` y `Link` produce el mismo IR que Rust en `extern_text`,
   `ffi_float32` y `ffi_variadic`. Los tres pasan en QEMU con IR del selfhost.
-  Los otros fixtures de FFI conservan el IR de Rust por las colisiones entre
-  `sqrt` de C y del prelude, la impresión de `UInt64` y los métodos de `Ptr<T>`.
+  En QEMU también pasan por la CLI selfhost `ffi_text_contract`, `ptr_construct`,
+  `ptr_rw`, `ptr_null_read` y `ffi_worker_tls`. Cubren la impresión de
+  `UInt64`, la aritmética y el acceso a punteros y el pánico al leer un puntero nulo.
+  `ffi_basic` conserva el IR de Rust por una colisión entre `sqrt` de C y el prelude.
   Los ELF con FFI y trabajadores usan `pthread_create` y `pthread_join` para obtener
   TLS de libc. En QEMU, `ffi_worker_tls` conserva el `errno` separado en tres hilos
   y recupera el pánico del trabajador anidado.

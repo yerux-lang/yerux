@@ -1184,6 +1184,7 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     if name == "Box" && is_box(l, expression_type(l, node)) {
       return box_static(l, tree, node, member_name)
     }
+    if name == "Ptr" { return pointer_static(l, tree, node, member_name) }
     if name != "List" || member_name != "new" { unsupported("{name}.{member_name}") }
     return zero_slot(l, 3)
   }
@@ -1949,6 +1950,8 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     if (name != "print" && !owned_print) || children(tree, arguments) != 1 { unsupported("a call to {name}") }
     let argument = ast.child(tree, arguments, 0)
     let ty = expression_type(l, argument)
+    let formatter = numeric_print(ty)
+    if formatter != "" { return direct_call(l, tree, call_nodes(tree, arguments, -1), named_target(l, formatter)) }
     if prints_temporary(l, tree, node) {
       // the library's function takes the String and releases it; calls into the library carry a position
       let v = argument_value(l, tree, argument)
@@ -2912,6 +2915,81 @@ fn box_static(l: mut Lower, tree: view List<ast.AstNode>, node: Int, name: view 
   return slot
 }
 
+fn pointer_width(ty: view String) -> Int {
+  let elem = type_terms.first_argument(ty)
+  if elem == "UInt8" || elem == "Int8" { return 1 }
+  if elem == "UInt16" || elem == "Int16" { return 2 }
+  if elem == "UInt32" || elem == "Int32" || elem == "Float32" { return 4 }
+  return 8
+}
+
+fn pointer_static(l: mut Lower, tree: view List<ast.AstNode>, node: Int, name: view String) -> Int {
+  if name == "null" { return constant(l, 0) }
+  let argument = ast.child(tree, method_arguments(tree, node), 0)
+  let value = expression(l, tree, argument)
+  if name == "from_addr" { return value }
+  if name != "alloc" { unsupported("Ptr.{name}") }
+  let bytes = with_constant(l, "Mul", value, pointer_width(expression_type(l, node)))
+  let result = register(l)
+  emit(l, instruction(ir.Kind.Alloc, result, bytes, -1, 0))
+  return result
+}
+
+fn pointer_method(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int, argument: Int, ty: view String, name: view String) -> Int {
+  let address = expression(l, tree, receiver)
+  if name == "addr" { return address }
+  if name == "is_null" { return with_constant(l, "Eq", address, 0) }
+  if name == "free" {
+    let nonnull = with_constant(l, "Ne", address, 0)
+    let release = block(l)
+    let done = block(l)
+    terminate(l, ir.Term.Branch(nonnull, release, done))
+    l.current = release
+    emit(l, instruction(ir.Kind.Free, -1, address, -1, 0))
+    jump(l, done)
+    l.current = done
+    return register(l)
+  }
+  let width = pointer_width(ty)
+  if name == "read" || name == "write" {
+    // Check before evaluating the value passed to write, just like the Rust lowering.
+    let nonnull = with_constant(l, "Ne", address, 0)
+    let failed = with_constant(l, "Eq", nonnull, 0)
+    let bad = block(l)
+    let good = block(l)
+    terminate(l, ir.Term.Branch(failed, bad, good))
+    l.current = bad
+    let message = text_hex(l, "6e756c6c20706f696e7465722064657265666572656e6365")
+    let start = offset_by(l, message, 8)
+    let length = constant(l, 24)
+    emit(l, instruction(ir.Kind.Panic, -1, start, length, 0))
+    terminate(l, ir.Term.Unreachable)
+    l.current = block(l)
+    jump(l, good)
+    l.current = good
+    if name == "read" {
+      if width == 1 { return load_byte(l, address, 0) }
+      return load(l, address, 0)
+    }
+    let value = expression(l, tree, argument)
+    if width == 1 { emit(l, instruction(ir.Kind.Store8, -1, address, value, 0)) } else {
+      store(l, address, 0, value)
+    }
+    return register(l)
+  }
+  let value = expression(l, tree, argument)
+  if name == "offset_from" {
+    let stride = constant(l, width)
+    let distance = binary(l, "Sub", address, value)
+    return binary(l, "Div", distance, stride)
+  }
+  let offset = with_constant(l, "Mul", value, width)
+  if name == "add" { return binary(l, "Add", address, offset) }
+  if name == "sub" { return binary(l, "Sub", address, offset) }
+  unsupported("the method {name} of {ty}")
+  return -1
+}
+
 fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let receiver = ast.child(tree, node, 0)
   let name = ast.name_at(tree, node, 1)
@@ -2953,6 +3031,7 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     return box_static(l, tree, node, name)
   }
   let ty = receiver_type(l, receiver)
+  if ty.starts_with("Ptr<") { return pointer_method(l, tree, receiver, argument, ty, name) }
   if ty.starts_with("$dyn<") || ty.starts_with("Box<$dyn<") { return dyn_call(l, tree, node, receiver, ty) }
   if count == 0 && name == "take" && is_box(l, ty) {
     give_up(l, tree, receiver)
@@ -6662,6 +6741,13 @@ fn formats_built_in(ty: view String) -> Bool {
   return ty == "Int" || ty == "Bool" || ty == "Text" || ty == "String" || ty == "Char"
 }
 
+fn numeric_print(ty: view String) -> String {
+  if ty == "UInt64" { return String.from("m__print_u64") }
+  if ty == "Float" { return String.from("m__print_f64") }
+  if ty == "Float32" { return String.from("m__print_f32") }
+  return String.new()
+}
+
 fn format_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
   let held = ast.child(tree, ast.child(tree, node, 1), 1)
   let ty = expression_type(l, held)
@@ -6864,6 +6950,11 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
     let wanted = format_instance(l, tree, node)
   }
   if name == "print" && prints_temporary(l, tree, node) { request_library("std__print_owned", pending, seen) }
+  if name == "print" {
+    let ty = expression_type(l, ast.child(tree, ast.child(tree, node, 1), 0))
+    let formatter = numeric_print(ty)
+    if formatter != "" { request_function(l, formatter, pending, seen) }
+  }
   if name == "panic" && panics_with_temporary(l, tree, node) { request_function(l, "std__panic_owned", pending, seen) }
   let math = library_math(l, tree, node, name)
   if math != name { request_function(l, math, pending, seen) }
