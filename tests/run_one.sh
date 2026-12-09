@@ -55,7 +55,7 @@ esac
 
 c_res=PASS; n_res=PASS; a_res=PASS
 if [ "${YERUX_SELFHOST:-0}" = 1 ]; then
-  if ! "$Y" build "$f" --runtime "${YERUX_RUNTIME:-$ROOT/target/selfhost/runtime}" -o "$T/c.bin" >/dev/null 2>"$T/buildc.err"; then
+  if ! "$Y" build "$f" --backend-c --runtime "${YERUX_RUNTIME:-$ROOT/target/selfhost/runtime}" -o "$T/c.bin" >/dev/null 2>"$T/buildc.err"; then
     c_res=FAIL; n_res=SKIP; a_res=SKIP
     { echo "== $name: selfhost build failed"; head -n 8 "$T/buildc.err"; } >>"$LOG"
   else
