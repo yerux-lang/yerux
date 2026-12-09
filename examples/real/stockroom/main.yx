@@ -1,0 +1,128 @@
+// stockroom: a fixed event log updates a generic crate of tagged goods.
+// Exercises a trait on a data struct, a generic container with Drop, a
+// borrowed callback, an owning closure and match over an enum with payloads.
+
+trait Good {
+  fn label(view self) -> String
+  fn value(view self) -> Int
+}
+
+struct Item {
+  name: String,
+  tags: List<String>,
+  qty: Int,
+  unit: Int,
+}
+
+impl Good for Item {
+  fn label(view self) -> String {
+    var trail = String.new()
+    for i in 0..self.tags.len() {
+      if i > 0 { trail.push_str("/") }
+      trail.push_str(self.tags.at(i))
+    }
+    return "{self.name}[{trail}] x{self.qty}"
+  }
+  fn value(view self) -> Int { return self.qty * self.unit }
+}
+
+struct Crate<T> {
+  title: String,
+  goods: List<T>,
+}
+
+impl<T> Drop for Crate<T> {
+  fn drop(mut self) {
+    print("closing {self.title}: {self.goods.len()} goods")
+  }
+}
+
+impl<T: Good> Crate<T> {
+  fn put(mut self, x: T) { self.goods.push(move x) }
+  fn total(view self) -> Int {
+    var sum = 0
+    for i in 0..self.goods.len() { sum = sum + self.goods.at(i).value() }
+    return sum
+  }
+  fn report(view self) {
+    for i in 0..self.goods.len() { print("  {self.goods.at(i).label()}") }
+  }
+}
+
+enum Event {
+  Receive(Item),
+  Issue(String, Int),
+  Rename(String),
+  Audit,
+}
+
+fn for_each<T>(items: view List<T>, f: view fn(view T)) {
+  for i in 0..items.len() { f(items.at(i)) }
+}
+
+fn biggest<T: Good>(items: view List<T>) -> Int {
+  var best = 0
+  for i in 0..items.len() {
+    let v = items.at(i).value()
+    if v > best { best = v }
+  }
+  return best
+}
+
+fn make_item(name: Text, tags: view List<String>, qty: Int, unit: Int) -> Item {
+  var copy = List<String>.new()
+  for i in 0..tags.len() { copy.push(String.from(tags.at(i))) }
+  return Item { name: String.from(name), tags: move copy, qty: qty, unit: unit }
+}
+
+fn main() {
+  var food = List<String>.new()
+  food.push(String.from("dry"))
+  food.push(String.from("bulk"))
+  var cold = List<String>.new()
+  cold.push(String.from("fresh"))
+
+  var events = List<Event>.new()
+  events.push(Event.Receive(make_item("rice", food, 8, 3)))
+  events.push(Event.Receive(make_item("milk", cold, 4, 5)))
+  events.push(Event.Issue(String.from("rice"), 3))
+  events.push(Event.Rename(String.from("north warehouse")))
+  events.push(Event.Audit)
+
+  var crate = Crate<Item> { title: String.from("loading dock"), goods: List<Item>.new() }
+  var received = 0
+  var shipped = 0
+  while events.len() > 0 {
+    let event = events.remove(0)
+    match move event {
+      Receive(item) => {
+        print("receive {item.name}")
+        received = received + item.qty
+        crate.put(move item)
+      }
+      Issue(name, n) => {
+        print("issue {n} of {name}")
+        shipped = shipped + n
+      }
+      Rename(name) => {
+        print("rename to {name}")
+        crate.title = move name
+      }
+      Audit => {
+        print("audit")
+        crate.report()
+        print("total value {crate.total()}")
+      }
+    }
+  }
+
+  let scale = 2
+  let doubled = move |n: Int| n * scale
+  print("received {received}, shipped {shipped}, value {doubled(crate.total())}")
+  var heavy = 0
+  for_each(crate.goods, |g| {
+    if g.value() >= 20 { heavy = heavy + 1 }
+  })
+  print("heavy goods {heavy}, biggest {biggest(crate.goods)}")
+  print("end")
+}
