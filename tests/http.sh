@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Run the HTTP loopback fixture with C, native allocation tracking and ASan/UBSan.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 Y="$PWD/target/release/yerux"

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Check the diagnostic for a source file that imports itself.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 Y="${Y:-$ROOT/target/release/yerux}"

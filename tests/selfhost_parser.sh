@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Compare selfhost ASTs and parser diagnostics with Rust for fragments and full programs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

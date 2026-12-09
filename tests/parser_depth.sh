@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Check that the parser diagnoses excessive expression and type nesting and accepts a deep valid expression.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 Y="$PWD/target/release/yerux"

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Check the JSON CLI's formatting, round trips and error diagnostics with C, native and ASan/UBSan.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 Y="$PWD/target/release/yerux"

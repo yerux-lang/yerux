@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Compare selfhost token dumps and lexical errors with the Rust lexer.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
