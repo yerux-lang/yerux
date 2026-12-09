@@ -1079,3 +1079,13 @@ operation or multi-consumer/select abstraction, so a single shared work queue ca
 resizing the pool requires manual channel setup and dispatch changes. See `examples/30_worker_pool.yx` for the workaround.
 The test-runner example in `examples/31_test_runner.yx` shows that generic traits and callback closures are sufficient
 for a small runner, so it exposed no additional blocking friction.
+
+### 329. Open: form frameworks must parse encoded fields and collect validation errors themselves
+
+`std.http.server.Request` exposes the body as a `String`, and `std.http.server.url_decode` decodes one value, but there is
+no `application/x-www-form-urlencoded` parser that handles `&`/`=` boundaries, duplicate names, malformed pairs and
+field decoding together. A form framework must assemble that layer before it can construct the typed struct, as this
+example does by starting from `Registration` directly. The validator returns `Result<T, String>`, so it reports only the
+first invalid field; presenting multiple field errors requires a custom error collection and validation flow.
+`examples/32_forms_orm.yx` demonstrates the typed validation and generic repository pieces without claiming to parse an
+HTTP request body.
