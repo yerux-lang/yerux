@@ -1,0 +1,54 @@
+// File-backed application configuration with explicit environment overrides.
+import std.env
+import std.fs
+import std.text
+import std.toml
+
+pub struct Config { document: String }
+
+/// Reads and validates a TOML config document once; environment overrides are resolved by the typed getters.
+pub fn load(path: view String) -> Result<Config, String> {
+  let document = match fs.read_to_string(path) {
+    Ok(value) => { move value }
+    Err(problem) => { return Err("cannot read config {path}: {problem.message}") }
+  }
+  match toml.check(document) {
+    Ok(_) => { return Ok(Config { document: move document }) }
+    Err(problem) => { return Err("invalid config {path}: {problem}") }
+  }
+}
+
+impl Config {
+  /// Returns environment value first, then the TOML string, then the supplied default.
+  fn string_or(view self, key: view String, env_name: view String, default: view String) -> Result<String, String> {
+    match env.get(env_name) {
+      Some(value) => { return Ok(move value) }
+      None => {}
+    }
+    match toml.get_string_opt(self.document, key) {
+      Some(value) => { return Ok(move value) }
+      None => {}
+    }
+    if toml.has(self.document, key) { return Err("config key {key} must be a string") }
+    return Ok(String.from(default))
+  }
+
+  /// Returns a decimal integer environment value first, then the TOML integer, then the default.
+  fn int_or(view self, key: view String, env_name: view String, default: Int) -> Result<Int, String> {
+    match env.get(env_name) {
+      Some(value) => {
+        match text.parse_int(value) {
+          Ok(number) => { return Ok(number) }
+          Err(_) => { return Err("environment variable {env_name} must be an integer") }
+        }
+      }
+      None => {}
+    }
+    match toml.get_int_opt(self.document, key) {
+      Some(value) => { return Ok(value) }
+      None => {}
+    }
+    if toml.has(self.document, key) { return Err("config key {key} must be an integer") }
+    return Ok(default)
+  }
+}

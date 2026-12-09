@@ -1148,8 +1148,7 @@ Tests `tests/e2590_*` to `tests/e2592_*`.
 
 ### 332. Partly fixed: web middleware configuration and access logging need application glue
 
-`examples/33_web_middleware.yx` demonstrates a generic `Handler` wrapper, TOML defaults overridden by environment
-variables, validation, and severity-filtered access logs. The basic pieces compose, but there is no standard config
-loader that merges files and environment variables, and `std.log` has no configured minimum level, structured fields,
-or selectable sink; the example implements these policies locally. Its test covers the default config on C, native, and
-ASan; environment override cases still need dedicated test-runner environment fixtures.
+Added `std.config` for validated TOML loading and typed getters with explicit environment-variable precedence, and
+`std.log.configured` for minimum-level filtering and stdout/stderr selection. Tests cover TOML defaults, env overrides,
+bad values and both logging sinks on C, native and ASan. Structured log fields and arbitrary sinks (files/callbacks)
+remain application-specific; the config loader also requires callers to name each key and environment variable.
