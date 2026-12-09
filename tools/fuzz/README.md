@@ -66,3 +66,19 @@ Un caso con diferencias se reduce con `python3 tools/fuzz/reduce_selfhost.py cas
 por tokens mientras el tipo de desacuerdo y los dos primeros mensajes no cambien; `--loose` solo exige el tipo).
 `tools/fuzz/mutators_semantic.py` reúne los mutadores que rompen una sola regla (modos, `move`, brazos de `match`,
 funciones de los tipos integrados, nombres reservados); `fuzz_selfhost.py` los usa como tercer mutador.
+
+## Rust, nativo y selfhost en operaciones de colección
+
+`fuzz_collections.py` genera un programa reproducible con casos independientes de `String`, `List`, `Map` y
+`Option`, incluidos valores vacíos, Unicode y los límites de `Int64`; compara stdout, stderr y estado de salida de
+Rust-C, Rust-nativo y selfhost-C. Los casos se compilan y ejecutan en serie. Ante una diferencia guarda la fuente
+completa y cada función divergente como `repro_caseNNNN.yx` en `--out`.
+
+```sh
+cargo build --release
+YERUX_SELF=target/selfhost/yerux-self python3 tools/fuzz/fuzz_collections.py --count 200 --seed 600201
+```
+
+`YERUX_RUST` y `YERUX_SELF` permiten elegir drivers ya compilados; el driver selfhost debe estar construido con
+la versión actual del compilador y tener su runtime al lado. Corrida de referencia: seed `600201`, 200 casos, 0
+divergencias en los tres drivers. El fuzzer es manual y no forma parte de la suite.
