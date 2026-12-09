@@ -95,6 +95,11 @@ and compiles the C with `cc`; `YERUX_CC` picks the compiler.
 `yerux-self build`, `run`, and `test` use those stages by default. Use
 `--backend-c` for these commands with an installation from `bootstrap.sh`.
 
+`bootstrap.sh --binary-seed SEED_DIR MANIFEST_SHA256 OUT` uses a verified
+native installation to rebuild the stages without Rust or a C toolchain.
+See the [binary seed prototype](../docs/plan-2.0/bootstrap-y-release.md#prototipo-de-semilla-binaria-linux-x86-64)
+for packaging and verification.
+
 ### Testing
 
 Run a subset with `tests/run_all.sh REGEX`; the selfhost scripts are listed in `tests/run_all.sh`.

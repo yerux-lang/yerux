@@ -40,6 +40,7 @@ for stage in "${stages[@]}"; do
 done
 printf 'selfhost ELF fixed point: %d identical executables\n' "${#stages[@]}"
 bash tests/selfhost_cli.sh "$work/g2/yerux-self"
+bash tests/selfhost_binary_seed.sh "$work/g2"
 
 if [[ -n ${QEMU:-} ]]; then
   SELFHOST_BIN_DIR="$work/g2" Y="${YERUX_SEED:-$PWD/target/debug/yerux}" bash tests/a64_yx.sh

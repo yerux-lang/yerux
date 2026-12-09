@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Build the compiler stages next to the driver and make the runtime available.
+# Build the compiler stages from a native binary seed or from the 1.x C path.
 set -euo pipefail
 
+source "$(dirname "${BASH_SOURCE[0]}")/binary-seed.sh"
 selfhost_stages=(lexer parser resolve types codegen fmt yerux-self)
 
 seed_selfhost() {
@@ -50,7 +51,10 @@ compile_selfhost() {
 prepare_selfhost_runtime() {
   local output=$1
   mkdir -p "$output/runtime"
-  cp src/c_runtime.h src/c_selfhost_*.[ch] src/prelude_{atomic,parallel}.yx "$output/runtime/"
+  if [[ ${2:-} != native-only ]]; then
+    cp src/c_runtime.h src/c_selfhost_*.[ch] "$output/runtime/"
+  fi
+  cp src/prelude_{atomic,parallel}.yx "$output/runtime/"
   cp -R src/std "$output/runtime/"
   { printf 'trait Hash { fn hash(view self) -> Int }\n'; cat src/prelude_map.yx; } >"$output/runtime/prelude_map.yx"
   cp src/prelude_arena.yx src/prelude_iter.yx src/prelude_error.yx selfhost/prelude_spawn.yx "$output/runtime/"
@@ -84,9 +88,37 @@ prepare_native_library() {
   "$driver" build "$source" --emit-ast -o "$output" >/dev/null
 }
 
+bootstrap_binary_seed() (
+  local input=$1 digest=$2 output=$3 work stage
+  [[ $(uname -sm) == 'Linux x86_64' ]] || { seed_fail 'bootstrap requires Linux x86-64'; return 1; }
+  input=$(realpath -e "$input")
+  output=$(realpath -m "$output")
+  cd "$(dirname "${BASH_SOURCE[0]}")/.."
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  cp -RP -- "$input" "$work/seed"
+  verify_binary_seed "$work/seed" "$digest"
+  mkdir "$work/rebuilt"
+  for stage in "${binary_seed_stages[@]}"; do
+    "$work/seed/yerux-self" build "selfhost/$stage.yx" --native -o "$work/rebuilt/$stage"
+  done
+  prepare_selfhost_runtime "$work/rebuilt" native-only
+  prepare_native_library "$work/rebuilt/yerux-self" "$work/rebuilt/runtime/native-library.ast" "$work/native-library.yx"
+  mkdir -p "$output"
+  for stage in "${binary_seed_stages[@]}"; do
+    install "$work/rebuilt/$stage" "$output/$stage"
+  done
+  cp -R "$work/rebuilt/runtime" "$output/"
+)
+
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  if [[ $# == 4 && $1 == --binary-seed ]]; then
+    bootstrap_binary_seed "$2" "$3" "$4"
+    exit
+  fi
   if [[ $# != 1 ]]; then
     printf 'usage: %s OUTPUT_DIRECTORY\n' "$0" >&2
+    printf '       %s --binary-seed SEED_DIR MANIFEST_SHA256 OUTPUT_DIRECTORY\n' "$0" >&2
     exit 2
   fi
   mkdir -p "$1"
