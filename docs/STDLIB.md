@@ -769,7 +769,7 @@ Rules that follow from the language and apply to the calls below:
 - Function arguments are `view fn(..)`: write the closure in place (`|x: view Int| -> Int { return x + 1 }`) or pass a variable holding a function; it may capture local variables.
 - Offsets are byte offsets and always on character boundaries.
 
-**Index** (all 32 modules of `src/std/`; each one is a file of Yerux):
+**Index** (all 33 modules of `src/std/`; each one is a file of Yerux):
 
 | Module | What | Detailed reference |
 |---|---|---|
@@ -801,7 +801,7 @@ field names stay in insertion order. Use `len`, `is_empty`, `field_at`, `message
 collection implements `Show`, and `validation.into_result(value, errors)` returns `Ok(value)` when empty or
 `Err(errors)` otherwise. This lets a validator report several issues in one pass:
 
-```yerux
+```yerux ignore
 var errors = validation.new()
 if name.is_empty() { validation.add(errors, "name", "is required") }
 if email.find("@") < 1 { validation.add(errors, "email", "is invalid") }
@@ -1013,10 +1013,17 @@ A `Float` that is NaN or infinite has no JSON spelling and is written as `null`.
 Build values with `json.object` and `json.member`, then serialize them with `json.to_string`:
 
 ```yerux
-var fields = List<json.Member>.new()
-fields.push(json.member("active", json.Value.Bool(true)))
-let value = json.object(move fields)
-print(json.to_string(value)) // {"active":true}
+import std.json
+
+fn main() {
+  var fields = List<json.Member>.new()
+  fields.push(json.member("active", json.Value.Bool(true)))
+  let value = json.object(move fields)
+  print(json.to_string(value))
+}
+```
+```output
+{"active":true}
 ```
 
 The writers (`quote`, `to_string`, `to_pretty`) never panic and always produce UTF-8. A `String` can hold any bytes (`push_byte`); in a string value or an object key, each ill-formed sequence is written as U+FFFD, as the Unicode standard recommends (a truncated sequence is one U+FFFD; the bytes of a surrogate or an overlong form are replaced one by one). This loses the original bytes: check `io.valid_utf8(s)` first if that matters. `parse` stays strict and rejects ill-formed UTF-8. Tests: tests/std_json_invalid_utf8.yx, tests/std_json.yx (C and native); `examples/real/jql` is built on it.
