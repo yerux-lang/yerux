@@ -369,14 +369,18 @@ Estado:
   La traducción de `fork`, `dup2` y `poll` habilita `env_process`, `process_pipes`,
   `process_timeout` y `std_net_accept` en QEMU. Las operaciones secuencialmente consistentes
   de `Atomic` coinciden con Rust en `tests/lower_ir/atomic.yx`.
-  Las conversiones a intervalos también reproducen sus goldens, incluido `Int.min`.
-  Estos tres fixtures usan IR de Rust porque `lower` aún rechaza el nodo de tipo `Range`.
+  El lowering de `Int<lo..hi>.from(x)` coincide con Rust en tres goldens de pánico
+  y un caso de ampliación de rangos. QEMU reproduce el valor y los límites
+  del pánico, incluido `Int.min`.
   En un host Linux x86-64, `yerux-self build --native --target aarch64` usa `lower`
   y el emisor `a64` instalado por `bootstrap-native.sh`. El smoke prueba la CLI y ejecuta
   su ELF en QEMU con un `PATH` sin compiladores. También pasó el smoke del `yerux-self` compilado
   para AArch64: ejecutado bajo QEMU, compiló un programa y el ELF resultante imprimió la salida esperada.
   Seis goldens con despacho dinámico y destrucción de `Box<dyn Trait>` coinciden en
-  QEMU. Usan IR de Rust porque `lower` aún rechaza el nodo `DynType`.
+  QEMU con IR de Rust. Con la CLI selfhost también pasan `hard2_dyn_nested_drop`
+  y `hard2_dyn_holders`. Quedan dos diferencias de salida (`dyn_shapes` y
+  `hard2_dyn_generic_impls`), un método `new` sin resolver (`dyn_handlers`)
+  y un fallo en la llamada dinámica con un argumento mutable (`dyn_call_order`).
   Los ELF estáticos usan `clone`, una página de guarda y `futex` para hilos, canales y
   mutex. Los trabajadores recuperables ejecutan los destructores pendientes y envenenan
   el mutex al desenrollar. Las impresiones de los trabajadores se sincronizan por línea.

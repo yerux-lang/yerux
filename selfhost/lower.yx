@@ -1177,10 +1177,13 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   if kind == "Method" { return method(l, tree, node) }
   if kind == "GenericMember" {
-    let target = method_target(l, tree, node)
-    if target >= 0 { return direct_call(l, tree, method_nodes(l, tree, node, target), target) }
     let name = ast.name_at(tree, node, 0)
     let member_name = ast.name_at(tree, node, 2)
+    if name == "Int" && member_name == "from" {
+      return range_from(l, tree, node)
+    }
+    let target = method_target(l, tree, node)
+    if target >= 0 { return direct_call(l, tree, method_nodes(l, tree, node, target), target) }
     if name == "Box" && is_box(l, expression_type(l, node)) {
       return box_static(l, tree, node, member_name)
     }
@@ -1619,6 +1622,39 @@ fn always_fits(from: view String, to: view String) -> Bool {
   return false
 }
 
+struct Interval { low: Int, high: Int }
+
+fn integer_interval(ty: view String) -> Interval {
+  if ty == "Int8" { return Interval { low: -128, high: 127 } }
+  if ty == "Int16" { return Interval { low: -32768, high: 32767 } }
+  if ty == "Int32" { return Interval { low: -2147483648, high: 2147483647 } }
+  if ty == "UInt8" { return Interval { low: 0, high: 255 } }
+  if ty == "UInt16" { return Interval { low: 0, high: 65535 } }
+  if ty == "UInt32" { return Interval { low: 0, high: 4294967295 } }
+  var low = -9223372036854775807 - 1
+  var high = 9223372036854775807
+  if ty.starts_with("Int<") {
+    let bounds = ty.slice(4, ty.len() - 1).split("..")
+    if bounds.at(0) != "" && !bounds.at(0).parse_int(low) { unsupported("the range {ty}") }
+    if bounds.at(1) != "" && !bounds.at(1).parse_int(high) { unsupported("the range {ty}") }
+  }
+  return Interval { low: low, high: high }
+}
+
+fn range_from(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  let argument = ast.child(tree, method_arguments(tree, node), 0)
+  let from = expression_type(l, argument)
+  let to = integer_interval(expression_type(l, node))
+  var value = expression(l, tree, argument)
+  if from == "UInt64" {
+    value = numeric(l, "Chk(NonNeg, 5)", value, -1)
+  } else {
+    let fit = integer_interval(from)
+    if fit.low >= to.low && fit.high <= to.high { return value }
+  }
+  return numeric(l, "Chk(Iv({to.low}, {to.high}), 5)", value, -1)
+}
+
 // `x.to_int8()`, `x.truncate_uint32()`, `x.to_float()`...
 fn convert(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int, from: view String, to: view String, truncate: Bool) -> Int {
   let v = expression(l, tree, receiver)
@@ -1686,13 +1722,15 @@ fn named_target(l: view Lower, name: view String) -> Int {
 fn method_owner(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
   if tree.at(node).tag == "GenericMember" {
     let args = ast.child(tree, node, 1)
+    let name = ast.name_at(tree, node, 0)
+    if name == "Int" { return ast.range_type(tree, args) }
     var at = args + 1
     var concrete = List<String>.new()
     while at < tree.at(args).end {
       concrete.push(type_terms.substitute(type_name(l, tree, at), l.current_sub))
       at = tree.at(at).end
     }
-    return type_terms.apply(ast.name_at(tree, node, 0), concrete)
+    return type_terms.apply(name, concrete)
   }
   let receiver = ast.child(tree, node, 0)
   if tree.at(receiver).tag == "Var" && l.bound.identities.at(receiver) < 0 {
@@ -5021,14 +5059,15 @@ fn type_name(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
   }
   if tree.at(node).tag == "DynType" { return "$dyn<{ast.name_at(tree, node, 0)}>" }
   if tree.at(node).tag != "Type" { unsupported("the type node {tree.at(node).tag}") }
-  var given = List<String>.new()
+  let name = type_terms.numeric_alias(ast.name_at(tree, node, 0))
   let list = ast.child(tree, node, 1)
+  if name == "Int" { return ast.range_type(tree, list) }
+  var given = List<String>.new()
   var at = list + 1
   while at < tree.at(list).end {
     given.push(type_name(l, tree, at))
     at = tree.at(at).end
   }
-  let name = type_terms.numeric_alias(ast.name_at(tree, node, 0))
   return type_terms.apply(name, given)
 }
 
