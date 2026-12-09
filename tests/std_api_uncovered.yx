@@ -1,0 +1,27 @@
+// Exercises currently uncovered public std.cli and std.sort functions.
+import std.cli
+import std.sort
+
+fn main() {
+  var app = cli.command("tool", "API coverage")
+  var run = cli.command("run", "Run a task")
+  cli.add_flag(run, cli.flag("active", "Enable task"))
+  cli.add_flag(run, cli.option("count", "N", "Task count"))
+  cli.add_subcommand(app, move run)
+
+  let m = cli.parse_process(app)
+  print(cli.ok(m))
+  print(cli.path_text(m))
+  print(cli.usage(app))
+  print(cli.help(app))
+  print(cli.value_bool(m, "active", false))
+  print(cli.value_int(m, "count").unwrap())
+  print(cli.value_int_or(m, "missing", 99))
+
+  var values = List<Int>.new()
+  for n in [1, 3, 5, 7] { values.push(n) }
+  match sort.binary_search(values, 5) {
+    Ok(i) => { print(i) }
+    Err(i) => { print(-i - 1) }
+  }
+}
