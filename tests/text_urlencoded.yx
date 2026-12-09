@@ -1,0 +1,23 @@
+// mode: run
+import std.text
+
+fn show(input: view String) {
+  match text.parse_urlencoded(input) {
+    Ok(fields) => {
+      print("{fields.len()} field(s)")
+      for i in 0..fields.len() {
+        print("{fields.at(i).0}=[{fields.at(i).1}]")
+      }
+    }
+    Err(message) => { print("error: {message}") }
+  }
+}
+
+fn main() {
+  show("name=Ada+Lovelace&tag=one&tag=two&empty=&bare&&city=Montr%C3%A9al&encoded=a%26b%3Dc")
+  show("")
+  show("x=%")
+  show("x=%G0")
+  show("x=%00")
+  show("x=%FF")
+}
