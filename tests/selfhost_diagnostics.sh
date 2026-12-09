@@ -12,7 +12,7 @@ else bash selfhost/bootstrap.sh "$tmp/bins"; bins=$tmp/bins; fi
 driver="$bins/yerux-self"
 failures=0
 
-# Lexer, parser and redefinition diagnostics: the whole text.
+# Lexer, parser and checker diagnostics: the whole text.
 full=(
   e38_interp_unclosed e39_interp_lone_brace e40_bad_escape e52_ffi_variadic_pos e53_tuple_big
   e742_spawn_requires_move e767_range_bound_not_literal e953_duplicate_closure_param e954_empty_char
@@ -26,6 +26,7 @@ full=(
   e2200_bare_arm_not_last e2201_const_does_not_hide_syntax e2324_empty_hex_digits e2325_invalid_binary_digit
   e2340_pattern_range_mixed e2341_duplicate_field e2342_item_without_body e2343_interpolation_column
   e2344_nesting_parentheses e2346_empty_generic_list
+  e2567_step_zero e2568_step_typed_zero e2569_generic_expansion
 )
 for name in "${full[@]}"; do
   status=0
@@ -60,6 +61,19 @@ for name in nesting_near_limit; do
     failures=$((failures + 1))
   fi
 done
+
+# The runtime assertion for a computed step uses the same source location as the Rust backend.
+name=step_zero_runtime
+status=0
+"$driver" build "tests/$name.yx" -o "$tmp/program" >/dev/null
+"$tmp/program" >"$tmp/out" 2>"$tmp/err" || status=$?
+if [[ $status != "$(cat "tests/expected/$name.code")" ]] ||
+    ! cmp -s "tests/expected/$name.out" "$tmp/out" ||
+    ! cmp -s "tests/expected/$name.stderr" "$tmp/err"; then
+  printf 'selfhost diagnostics: %s differs (exit %s)\n' "$name" "$status" >&2
+  diff -u "tests/expected/$name.stderr" "$tmp/err" >&2 || true
+  failures=$((failures + 1))
+fi
 
 printf 'selfhost diagnostics: %d full diagnostics, %d failures\n' "${#full[@]}" "$failures"
 [[ $failures == 0 ]]

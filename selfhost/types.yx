@@ -3731,6 +3731,19 @@ fn literal_value(tree: view List<ast.AstNode>, node: Int, out: mut Int) -> Bool 
   return false
 }
 
+// Rust treats suffixed integer literals as literals for the range-step check too.
+fn nonpositive_step(tree: view List<ast.AstNode>, step: Int) -> Bool {
+  var number = step
+  var negative = false
+  if tree.at(step).tag == "Un" && ast.name_at(tree, step, 0) == "-" {
+    number = ast.child(tree, step, 1)
+    negative = true
+  }
+  if tree.at(number).tag != "Int" && tree.at(number).tag != "NumT" { return false }
+  let digits = ast.child(tree, number, 0)
+  return negative || tree.at(digits).tag == "0"
+}
+
 // ── flow facts about integer variables (the Rust compiler's check_range.rs) ──
 // A fact narrows a variable at this point of the flow. A variable without one has its declared type (all of Int
 // for a plain `Int`). `lo > hi` marks an opaque fact: something the Rust compiler may know and this one cannot
@@ -6004,8 +6017,7 @@ fn check_loop(types: mut Types, returns: mut Returns, tree: view List<ast.AstNod
       let step = ast.child(tree, index, 4)
       if tree.at(step).tag != "_" {
         expect_type(types, element, infer(types, tree, step, element))
-        var literal_step = 1
-        if literal_value(tree, step, literal_step) && literal_step <= 0 {
+        if nonpositive_step(tree, step) {
           point(types, tree, step)
           issue(types, String.from("the step of a `for` loop must be positive"))
           note(types, "ranges always count upwards from the start towards the end")

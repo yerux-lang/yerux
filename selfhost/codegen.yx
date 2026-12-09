@@ -19,7 +19,10 @@ struct Variant { name: String, payload: List<String> }
 struct EnumLayout { ty: String, variants: List<Variant>, owned: Bool, ready: Bool }
 struct StructLayout { ty: String, owned: Bool, ready: Bool, destructor: Bool }
 struct Method { owner: String, node: Int, params: Int, trait_name: String }
-struct Instance { node: Int, owner: String, sub: type_terms.Substitution, key: String }
+struct Instance {
+  node: Int, owner: String, sub: type_terms.Substitution, key: String,
+  origin: Int, depth: Int,
+}
 struct Loop { label: String, id: Int, deferred: Int }
 struct Generator {
   checked: types.Types,
@@ -34,6 +37,7 @@ struct Generator {
   constants: List<Int>,
   externs: List<Int>,
   instances: List<Instance>,
+  active_instance: Int,
   sub: type_terms.Substitution,
   prototypes: String,
   function_values: List<Int>,
@@ -1506,7 +1510,7 @@ fn call(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, ty: view St
     }
     return Value { ty: String.from("nothing"), code: String.new() }
   }
-  return emit_call(gen, tree, fun, String.new(), args, -1, ty)
+  return emit_call(gen, tree, fun, String.new(), args, -1, ty, node)
 }
 
 fn bootstrap_call(gen: mut Generator, tree: view List<ast.AstNode>, name: view String, args: Int,
@@ -1615,20 +1619,85 @@ fn bootstrap_call(gen: mut Generator, tree: view List<ast.AstNode>, name: view S
   return Value { ty: String.new(), code: String.new() }
 }
 
+fn position_node(tree: view List<ast.AstNode>, node: Int) -> Int {
+  if node < 0 { return -1 }
+  var at = node + 1
+  while at < tree.at(node).end {
+    if tree.at(at).tag == "Pos" { return at }
+    at = tree.at(at).end
+  }
+  return -1
+}
+
+fn expansion_error(gen: view Generator, tree: view List<ast.AstNode>, node: Int, call: Int, origin: Int) {
+  let name = ast.name_at(tree, node, 0)
+  io.eprintln("error: '{name}' is instantiated over and over with ever-larger types")
+  var pad = String.from(" ")
+  let pos = position_node(tree, origin)
+  if gen.at_file != "" && pos >= 0 {
+    var file = String.from(gen.at_file)
+    var limit = gen.user_lines
+    if tree.at(pos).end > pos + 4 {
+      file = module_label(gen.at_file, ast.decoded_name(tree, pos + 4))
+      limit = 9223372036854775807
+    }
+    let span = "{tree.at(pos + 1).tag}:{tree.at(pos + 2).tag}:{tree.at(pos + 3).tag}"
+    let drawn = draw_span(file, read_source(file), limit, span)
+    if drawn != "" {
+      io.eprintln(drawn)
+      pad.clear()
+      while pad.len() < drawn.find("-->") { pad.push_str(" ") }
+    }
+  }
+  io.eprintln("{pad} = help: a generic function that calls itself with a bigger type each time (e.g. List<T> inside List<T>) never ends")
+  let inner = position_node(tree, call)
+  if inner >= 0 && inner != pos {
+    let line = String.from(tree.at(inner + 1).tag)
+    var number = 0
+    if tree.at(inner).end == inner + 4 && line.parse_int(number) && gen.user_lines > 0 && number > gen.user_lines {
+      io.eprintln("{pad} = instantiated code is defined in the built-in library")
+    } else { io.eprintln("{pad} = instantiated code is defined at line {line}") }
+  }
+  if gen.active_instance >= 0 {
+    let active = gen.instances.at(gen.active_instance)
+    if active.sub.names.len() > 0 && tree.at(active.node).tag == "Fn" {
+      let active_name = ast.name_at(tree, active.node, 0)
+      var args = List<String>.new()
+      for i in 0..active.sub.names.len() {
+        args.push("{active.sub.names.at(i)} = {type_terms.pretty(active.sub.values.at(i))}")
+      }
+      io.eprintln("{pad} = while checking `{active_name}` with {args.join(", ")}")
+    }
+  }
+  env.exit(1)
+}
+
 fn schedule(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, owner: view String, sub: type_terms.Substitution) -> Int {
+  return schedule_at(gen, tree, node, owner, move sub, -1)
+}
+
+fn schedule_at(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, owner: view String,
+    sub: type_terms.Substitution, call: Int) -> Int {
   let params = sub.values.join(", ")
   let key = "{node}:{owner}:{params}"
   for i in 0..gen.instances.len() {
     if gen.instances.at(i).key == key { return i }
   }
-  if gen.instances.len() == 1024 {
-    let name = ast.name_at(tree, node, 0)
-    io.eprintln("error: '{name}' is instantiated over and over with ever-larger types")
-    io.eprintln("  = help: a generic function that calls itself with a bigger type each time (e.g. List<T> inside List<T>) never ends")
-    env.exit(1)
+  var origin = call
+  var depth = 0
+  if gen.active_instance >= 0 {
+    let active = gen.instances.at(gen.active_instance)
+    depth = active.depth
+    if active.origin >= 0 { origin = active.origin }
   }
+  if sub.names.len() > 0 && tree.at(node).tag == "Fn" { depth = depth + 1 }
+  else if tree.at(node).tag == "Fn" { origin = -1; depth = 0 }
+  // The Rust checker allows 400 instantiations. Apply that bound to an expansion chain here,
+  // where scheduling also sees ordinary functions, closures and compiler-generated calls.
+  if depth > 400 || gen.instances.len() == 1024 { expansion_error(gen, tree, node, call, origin) }
   let id = gen.instances.len()
-  gen.instances.push(Instance { node: node, owner: String.from(owner), sub: move sub, key: move key })
+  gen.instances.push(Instance { node: node, owner: String.from(owner), sub: move sub, key: move key,
+    origin: origin, depth: depth })
   return id
 }
 
@@ -1758,7 +1827,7 @@ fn extern_call(gen: mut Generator, tree: view List<ast.AstNode>, fun: Int, args:
 }
 
 fn emit_call(gen: mut Generator, tree: view List<ast.AstNode>, fun: Int, owner: view String,
-    args: Int, receiver: Int, ty: view String) -> Value {
+    args: Int, receiver: Int, ty: view String, call: Int) -> Value {
   let skip_args = gen.no_args
   gen.no_args = false
   if gen.externs.contains(fun) { return extern_call(gen, tree, fun, args, ty) }
@@ -1836,7 +1905,7 @@ fn emit_call(gen: mut Generator, tree: view List<ast.AstNode>, fun: Int, owner: 
       values.set(i, move arg)
     }
   }
-  let instance = schedule(gen, tree, fun, owner, move sub)
+  let instance = schedule_at(gen, tree, fun, owner, move sub, call)
   let list = values.join(", ")
   return temp(gen, tree, ty, "F{instance}({list})")
 }
@@ -2508,7 +2577,7 @@ fn string_method(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, ty
       let into_sub = call_substitution(gen, tree, into, receiver_type)
       let iter_type = type_terms.substitute(declared_type(tree, ast.child(tree, into, 3)), into_sub)
       gen.no_args = true
-      let converted = emit_call(gen, tree, into, receiver_type, args, recv, iter_type)
+      let converted = emit_call(gen, tree, into, receiver_type, args, recv, iter_type, node)
       gen.override_node = recv
       gen.override_ty = String.from(iter_type)
       gen.override_code = String.from(converted.code)
@@ -2517,8 +2586,8 @@ fn string_method(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, ty
       let own = match_method(gen, tree, iter_type, name, true)
       let adapter = find_named(tree, gen.functions, "std__iter_{name}")
       var adapted = Value { ty: String.new(), code: String.new() }
-      if own >= 0 { adapted = emit_call(gen, tree, own, iter_type, args, recv, ty) }
-      else if adapter >= 0 { adapted = emit_call(gen, tree, adapter, String.new(), args, recv, ty) }
+      if own >= 0 { adapted = emit_call(gen, tree, own, iter_type, args, recv, ty, node) }
+      else if adapter >= 0 { adapted = emit_call(gen, tree, adapter, String.new(), args, recv, ty, node) }
       else { unsupported("iterator method {name} on {receiver_type}") }
       gen.checked.expressions.set(recv, move before)
       return move adapted
@@ -2526,16 +2595,16 @@ fn string_method(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, ty
   }
   if method < 0 && !is_static && family == "Locked" && (name == "with" || name == "with_view") {
     let locked = find_named(tree, gen.functions, "__locked_{name}")
-    if locked >= 0 { return emit_call(gen, tree, locked, String.new(), args, recv, ty) }
+    if locked >= 0 { return emit_call(gen, tree, locked, String.new(), args, recv, ty, node) }
   }
   if method < 0 && !is_static {
     let free = find_named(tree, gen.functions, "std__iter_{name}")
-    if free >= 0 { return emit_call(gen, tree, free, String.new(), args, recv, ty) }
+    if free >= 0 { return emit_call(gen, tree, free, String.new(), args, recv, ty, node) }
   }
   if method >= 0 {
     var actual_receiver = recv
     if is_static { actual_receiver = -1 }
-    return emit_call(gen, tree, method, receiver_type, args, actual_receiver, ty)
+    return emit_call(gen, tree, method, receiver_type, args, actual_receiver, ty, node)
   }
   if !is_static && (name == "show" || name == "to_string") && tree.at(args).end == args + 1 {
     let value = expression(gen, tree, recv)
@@ -2804,13 +2873,17 @@ fn module_label(entry: view String, module: view String) -> String {
 // id of the program's table (0 = none). Sites in the prelude, past the user's lines, are skipped: a panic there
 // reports the caller's site.
 fn site_loc(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, index: Int) -> Int {
-  if gen.at_file.len() == 0 { return 0 }
   var at = node + 1
   for k in 0..index {
     if at >= tree.at(node).end { return 0 }
     at = tree.at(at).end
   }
   if at >= tree.at(node).end || tree.at(at).tag != "Pos" { return 0 }
+  return position_loc(gen, tree, at)
+}
+
+fn position_loc(gen: mut Generator, tree: view List<ast.AstNode>, at: Int) -> Int {
+  if gen.at_file == "" || at < 0 { return 0 }
   var line = 0
   var col = 0
   let l = String.from(tree.at(at + 1).tag)
@@ -3096,7 +3169,7 @@ fn expression(gen: mut Generator, tree: view List<ast.AstNode>, node: Int) -> Va
     }
     let method = match_method(gen, tree, concrete, member, false)
     if method >= 0 {
-      return emit_call(gen, tree, method, concrete, ast.child(tree, node, 3), -1, ty)
+      return emit_call(gen, tree, method, concrete, ast.child(tree, node, 3), -1, ty, node)
     }
     unsupported("generic member {owner}.{member}")
   }
@@ -3255,7 +3328,9 @@ fn emit_for(gen: mut Generator, tree: view List<ast.AstNode>, node: Int) {
       let value = expression(gen, tree, step)
       let saved = temp(gen, tree, value.ty, value.code)
       stride = String.from(saved.code)
-      line(gen, "if ({stride} <= 0) nx_panic(\"assertion failed\");")
+      let loc = position_loc(gen, tree, position_node(tree, step))
+      if loc != 0 { line(gen, "if ({stride} <= 0) {{ nx_cur_loc = {loc}; nx_panic(\"assertion failed\"); }}") }
+      else { line(gen, "if ({stride} <= 0) nx_panic(\"assertion failed\");") }
     }
     // A widened iterator can step past INT64_MAX in an inclusive range.
     line(gen, "for (__int128 i{id} = {lo.code}; i{id} {compare} {hi.code}; i{id} += {stride}) {{")
@@ -3894,6 +3969,9 @@ fn returns_value(tree: view List<ast.AstNode>, node: Int) -> Bool {
 }
 
 fn emit_function(gen: mut Generator, tree: view List<ast.AstNode>, instance: Int) {
+  let previous = gen.active_instance
+  gen.active_instance = instance
+  defer gen.active_instance = previous
   let node = gen.instances.at(instance).node
   let owner = String.from(gen.instances.at(instance).owner)
   gen.sub = type_terms.copy(gen.instances.at(instance).sub)
@@ -4363,7 +4441,7 @@ fn main() {
         enums: List<Int>.new(), enum_layouts: List<EnumLayout>.new(),
         traits: List<Int>.new(), heap_drops: List<String>.new(), dyn_tables: List<String>.new(),
         struct_layouts: List<StructLayout>.new(), methods: List<Method>.new(), clone_types: List<String>.new(), constants: List<Int>.new(), externs: List<Int>.new(),
-        instances: List<Instance>.new(), sub: type_terms.empty(), prototypes: String.new(),
+        instances: List<Instance>.new(), active_instance: -1, sub: type_terms.empty(), prototypes: String.new(),
         function_values: List<Int>.new(), closure_envs: List<Int>.new(), wrappers: String.new(),
         references: List<Bool>.new(), out: String.new(),
         indent: 0, temp: 0, loops: List<Loop>.new(), deferred: List<Int>.new(), result: String.new(),

@@ -885,8 +885,13 @@ types, misused `JoinHandle`s, `impl` blocks on `List` and `String`, a value bran
 were accepted or came out as `codegen:` errors (`tests/e2477_*` to `tests/e2503_*`).
 A seventh batch: indexing a number, `chunks` of one, `match move` over a tuple that owns memory, an or-pattern with
 too many alternatives, slicing a number for a generic parameter and calling `__spawn_owned` with a stored closure were
-accepted or came out as `codegen:` errors (`tests/e2504_*` to `tests/e2515_*`). A recursive generic now gives the
-compiler's message and help, but without the position and the notes that print the instantiated type.
+accepted or came out as `codegen:` errors (`tests/e2504_*` to `tests/e2515_*`).
+The C pipeline now reports a growing generic at the call that started its expansion and includes the recursive
+call's line and instantiated type (`tests/e2569_generic_expansion.yx`). Its limit of 400 applies along an expansion
+chain, while Rust counts instantiations across the whole program.
+A literal zero step, including `0i64`, points to the offending expression. A computed zero step panics at the
+step expression in the self-hosted C pipeline, matching the Rust backends
+(`tests/e2567_step_zero.yx`, `tests/e2568_step_typed_zero.yx`, `tests/step_zero_runtime.yx`).
 
 These messages of the Rust checker have no program in the self-host because none reaches them:
 
