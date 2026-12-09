@@ -1046,3 +1046,13 @@ full type. Type parameters, `Option` and array literals hold plain `Int` for a v
 Seed 760000 now has 0 first-message differences; seed 770000 (250 cases) shows 10 new ones (`import` after a declaration, a
 non-constant range bound, missing patterns of a tuple/variant payload, `dyn Trait` outside `Box`, `to_string(x)` arity, the
 literal bound of `Int<..MAX-1>`).
+
+### 322. Fixed: eight of the ten open fuzz differences of seed 770000 (H7, batch 7)
+
+`yerux-self check` now names `missing \`fn main()\`` first when a program has no `main` (it was only found after code generation),
+keeps `Int<{}` as a range-bound error, accepts `dyn Show`/`dyn Hash` as traits (and reports `Equal`/`Ordered`/`Clone` as not
+object-safe), counts the arguments of `x.to_string(a)`, spells a variant that holds a function `Run(_)`, reports `import(..)` in
+a body as a late import, says `'t' is a Team and is not copied` for an owning struct used in arithmetic, and builds the witness
+of a tuple `match` like the Rust checker (first variant of an uncovered enum column, `true` before `false`). Still open: the
+literal-range wording of `i = i + 9223372036854775808` (Rust names the range of `i`), and `fn f` defined twice in a program with
+no `main` (the parser stops at the duplicate before `missing fn main()`). Tests `tests/e2567_*` to `tests/e2577_*`.

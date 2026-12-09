@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self check` reports a missing `main` first, counts the arguments of `to_string(x)`, treats `dyn Show` as a trait and
+  builds the witness of a tuple `match` like `yerux check` (friction 322).
+
 - `yerux-self check` rejects fields and unknown methods of `Box`/`List`/numbers, `Box` without a type argument, `Option`
   without `.Variant`, a float in a `const`, `==` on an unbounded type parameter and other first-message differences of the
   fuzz seed 760000; a compile-time overflow on `a <= MAX` is fixed (friction 321).
