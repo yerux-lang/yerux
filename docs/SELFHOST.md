@@ -699,3 +699,31 @@ the second); the other 421 are reported as outside it. The script fails if that 
 remaining first blockers are generic functions (34), `__load8` (30), `Vec`-style `new` (22), parameter types other than
 Int and Bool (21), `to_int` (20), `get` (20) and `Err` (17). `native.yx` is built by the Rust compiler; it is not one of the seven
 bootstrap stages yet.
+
+## `run_all.sh` with the selfhost ELF driver
+
+`YERUX_BIN=target/selfhost/yerux-self bash tests/run_all.sh --fast` runs selected
+program tests through the selfhost ELF, supplies the current `src/std` sources
+as its runtime, and skips ASAN (which requires a C compiler). Auxiliary scripts
+are skipped until they accept the driver override; many currently build their
+own compiler or invoke `cc`.
+
+Baseline classification from the 261-program `--fast` run (242 failures):
+
+| Cause | Count | Notes |
+| --- | ---: | --- |
+| Negative-test diagnostic goldens differ | 121 | The selfhost checker rejects these inputs but emits its own diagnostic format. |
+| Codegen does not support a construct | 54 | Includes traits, unpacking, and other unsupported declarations/statements. |
+| Selfhost type checking disagrees or lacks a rule | 21 | Includes numeric context, generic constraints, and ownership cases. |
+| Standard-library items absent from selfhost tables | 21 | Bootstrap checker/runtime does not know current `std.io`, `std.fs`, and `std.text` APIs. |
+| Parser rejects valid source syntax | 13 | Syntax errors while parsing otherwise accepted corpus programs. |
+| Panic stderr differs from golden | 8 | Selfhost binaries omit source locations expected by the C golden. |
+| Parser/diagnostic output is malformed for the test | 4 | Parser failure returns token rows instead of the expected diagnostic. |
+
+The `121` diagnostic-only cases are now counted as rejected in selfhost mode;
+that mode deliberately does not claim message or span parity for them. The same
+fast run then had 121 remaining failures, all in accepted programs: 54 codegen
+gaps, 21 checker gaps, 21 missing stdlib items, 13 parser gaps, 8 panic-output
+mismatches, and 4 parser/diagnostic failures. This is a classification of the
+fast subset, not the full corpus; the largest remaining group is codegen, whose
+constructs do not share one small fix.
