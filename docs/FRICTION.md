@@ -1151,3 +1151,12 @@ Added `std.config` for validated TOML loading and typed getters with explicit en
 `std.log.configured` for minimum-level filtering and stdout/stderr selection. Tests cover TOML defaults, env overrides,
 bad values and both logging sinks on C, native and ASan. Structured log fields and arbitrary sinks (files/callbacks)
 remain application-specific; the config loader also requires callers to name each key and environment variable.
+
+### 333. Partly fixed: cookie sessions and handler tests needed an in-process HTTP client
+
+`std.http.server.cookie` reads a named request cookie; `set_session_cookie` emits a constrained HttpOnly/SameSite cookie,
+and `test_client(handler).request(raw)` dispatches one parsed request without sockets. `examples/34_http_sessions.yx`
+shows a cookie-backed visit counter. There is no server-side session store, signing/encryption, expiry or `Secure` policy;
+the helper deliberately only transports a value, so applications must supply secure identifiers and storage. The test
+client uses the same parser but does not simulate real socket timing, connection state or worker behavior. Covered by
+`tests/std_http_server_helpers.yx` on C, native and ASan.

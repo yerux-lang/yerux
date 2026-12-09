@@ -225,6 +225,48 @@ pub fn header(req: view Request, name: Text) -> Option<String> {
   return None
 }
 
+// A cookie name is an HTTP token. Cookie values here use the visible ASCII subset excluding separators and quoting
+// characters; reject instead of emitting a value that could add another cookie attribute.
+fn cookie_name_byte(b: Int) -> Bool {
+  return token_char(b)
+}
+
+fn cookie_value_byte(b: Int) -> Bool {
+  return b >= 33 && b <= 126 && b != 34 && b != 44 && b != 59 && b != 92
+}
+
+/// The first value for `name` in the Cookie header, or None when absent or malformed.
+pub fn cookie(req: view Request, name: view String) -> Option<String> {
+  if name.is_empty() { return None }
+  for i in 0..name.len() { if !cookie_name_byte(name.byte(i)) { return None } }
+  let raw = match header(req, "cookie") { Some(value) => { move value } None => { return None } }
+  let pairs = raw.split(";")
+  for i in 0..pairs.len() {
+    let item = pairs.at(i).trim()
+    let eq = item.find("=")
+    if eq < 0 { continue }
+    let key = item.slice(0, eq).trim()
+    if !key.eq(name) { continue }
+    let value = item.slice(eq + 1, item.len())
+    for j in 0..value.len() { if !cookie_value_byte(value.byte(j)) { return None } }
+    return Some(move value)
+  }
+  return None
+}
+
+/// Adds a host-only session cookie with Path=/, HttpOnly and SameSite=Lax. Returns false for unsafe name/value bytes.
+pub fn set_session_cookie(r: mut Response, name: view String, value: view String) -> Bool {
+  if name.is_empty() || value.is_empty() { return false }
+  for i in 0..name.len() { if !cookie_name_byte(name.byte(i)) { return false } }
+  for i in 0..value.len() { if !cookie_value_byte(value.byte(i)) { return false } }
+  var line = String.from(name)
+  line.push_byte(61)
+  line.push_str(value)
+  line.push_str("; Path=/; HttpOnly; SameSite=Lax")
+  add_header(r, "Set-Cookie", line)
+  return true
+}
+
 fn hex_val(b: Int) -> Int {
   if b >= 48 && b <= 57 { return b - 48 }
   if b >= 65 && b <= 70 { return b - 55 }
@@ -593,6 +635,27 @@ pub fn parse(buf: view String, from: Int, cfg: view Config) -> Step {
     keep_alive: !close,
   }
   return Step.Done(move req, used)
+}
+
+/// An in-process client for handler tests. It parses one complete raw HTTP request and dispatches without a socket.
+pub struct TestClient<H> { handler: H }
+
+pub fn test_client<H: Handler>(handler: H) -> TestClient<H> {
+  return TestClient { handler: move handler }
+}
+
+impl<H: Handler> TestClient<H> {
+  /// Dispatches one complete HTTP/1.1 request. Malformed, incomplete or trailing input returns Err(String).
+  fn request(view self, raw: view String) -> Result<Response, String> {
+    match parse(raw, 0, config()) {
+      Done(req, used) => {
+        if used != raw.len() { return Err("test client accepts exactly one request") }
+        return Ok(self.handler.handle(req))
+      }
+      Need(_) => { return Err("test client request is incomplete") }
+      Reject(status, message) => { return Err("test client request rejected: {status} {message}") }
+    }
+  }
 }
 
 // ───────────────────────── router ─────────────────────────
