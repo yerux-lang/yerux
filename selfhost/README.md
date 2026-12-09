@@ -61,7 +61,7 @@ file and writes its own, so a stage can be run, diffed and tested alone.
 `Generated ... do not edit` line and `tests/selfhost_names.sh` fails when it is stale:
 
 ```sh
-selfhost/gen_names.sh >selfhost/names.yx
+selfhost/gen_names.sh >selfhost/check/names.yx
 ```
 
 ### Bootstrapping

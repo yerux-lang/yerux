@@ -14,7 +14,7 @@ compile_selfhost "$tmp/bootstrap" "$tmp/rebuilt" "$tmp/bootstrap"
 for suite in lexer parser resolve types; do
   SELFHOST_BIN_DIR="$tmp/rebuilt" bash "tests/selfhost_$suite.sh"
 done
-for source in selfhost/ast.yx examples/06_string.yx tests/selfhost/codegen/*.yx; do
+for source in selfhost/front/ast.yx examples/06_string.yx tests/selfhost/codegen/*.yx; do
   timeout 20 "$tmp/fmt" "$source" >"$tmp/rust-fmt"
   timeout 20 "$tmp/rebuilt/fmt" "$source" >"$tmp/self-fmt"
   cmp "$tmp/rust-fmt" "$tmp/self-fmt"

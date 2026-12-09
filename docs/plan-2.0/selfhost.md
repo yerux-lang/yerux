@@ -142,7 +142,7 @@ H4, empezado: cotas `Ordered` en llamadas genéricas, resultado no escalar de `c
 de una llamada, `match` sobre un temporal con payload propio y `move` dentro de otro argumento. Los rangos siguen
 ya el flujo (condiciones, `match`, `assert`, `as ... else`, bucles) y ningún programa de rangos inválido del corpus
 se acepta; sus errores llevan las mismas notas y líneas `help:` que los de Rust. `comptime`
-se evalúa ya al comprobar (`selfhost/comptime.yx`, compartido con el generador) y falla como en Rust. También se
+se evalúa ya al comprobar (`selfhost/check/comptime.yx`, compartido con el generador) y falla como en Rust. También se
 rechazan ya las closures que modifican lo prestado en la misma llamada o guardan un slice ajeno, la firma de
 `__thread_start` y `Shared`/`Locked` con un valor que no puede cruzar hilos. Con `derive Clone` de campos sin
 `clone`, `.at(i) = v`, un `Text` de un temporal como `view String`, el receptor movido por un argumento y prestar

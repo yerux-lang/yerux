@@ -1,5 +1,5 @@
 // Lexical identities in source order, before checker desugaring introduces temporaries.
-// Input: the surface parse. Output: `rows` of binding ids and closure captures, compared with selfhost/locals.yx.
+// Input: the surface parse. Output: `rows` of binding ids and closure captures, compared with selfhost/front/locals.yx.
 // Not covered: types or ownership; ids follow source order, so desugaring temporaries never get one.
 use super::*;
 
