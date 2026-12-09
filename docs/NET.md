@@ -115,6 +115,13 @@ fn main() {
 | `parse(buf, from, cfg)` | the pure parser behind it: `Need(expect_continue)`, `Done(Request, used)` or `Reject(status, message)`; no I/O, so it can be tested and fuzzed on byte strings |
 | `url_decode(s, plus)` | returns `Some(String)` for valid percent-decoded UTF-8 and `None` for malformed escapes, NUL or invalid UTF-8; `plus` decodes literal `+` as a space |
 
+`cookie(req, name)` reads the first matching request cookie. `set_session_cookie(response, name, value)` adds a host-only
+cookie with `Path=/; HttpOnly; SameSite=Lax`, rejecting unsafe bytes. This is a cookie transport helper, not a secure
+session store: applications must use unpredictable identifiers and protect server-side session data. The pure
+`test_client(handler).request(raw)` parses and dispatches exactly one complete request without binding a socket; it
+returns `Err(String)` for malformed, incomplete or trailing input. See [`examples/34_http_sessions.yx`](../examples/34_http_sessions.yx)
+and `tests/std_http_server_helpers.yx`.
+
 **Parser.** Strict and bounded; nothing past the limits is read or kept. A request line is `METHOD SP target SP
 HTTP/1.0|1.1` (an origin-form target, `*` for OPTIONS, or an absolute `http://` target; CONNECT is 501, other versions
 505). Header fields: a token name, no space before the colon, no obsolete line folding, no control bytes, bare CR or

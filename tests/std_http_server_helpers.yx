@@ -1,0 +1,40 @@
+// mode: run
+import std.http.server
+
+struct Visits {}
+impl server.Handler for Visits {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    var count = 0
+    match server.cookie(req, "sid") {
+      Some(value) => { let parsed = value.parse_int(count) }
+      None => {}
+    }
+    count = count + 1
+    var answer = server.text(200, "visits:{count}")
+    assert(server.set_session_cookie(answer, "sid", "{count}"))
+    return answer
+  }
+}
+
+fn main() {
+  let client = server.test_client(Visits {})
+  let first = match client.request("GET / HTTP/1.1\r\nHost: local\r\n\r\n") {
+    Ok(response) => { move response }
+    Err(_) => { assert(false); return }
+  }
+  assert(first.status == 200)
+  assert(first.body.eq("visits:1"))
+  assert(first.headers.at(1).1.eq("sid=1; Path=/; HttpOnly; SameSite=Lax"))
+  let second = match client.request("GET / HTTP/1.1\r\nHost: local\r\nCookie: theme=dark; sid=1\r\n\r\n") {
+    Ok(response) => { move response }
+    Err(_) => { assert(false); return }
+  }
+  assert(second.body.eq("visits:2"))
+  var bad_response = server.empty(200)
+  assert(!server.set_session_cookie(bad_response, "bad;name", "x"))
+  match client.request("GET / HTTP/1.1\r\nHost: local\r\n") {
+    Err(problem) => { assert(problem.eq("test client request is incomplete")) }
+    Ok(_) => { assert(false) }
+  }
+  print("cookies, session counter, and in-process handler client ok")
+}
