@@ -1,4 +1,4 @@
-// Linux AArch64 emitter for the shared IR. Start with straight-line literal output.
+// Linux AArch64 emitter for the shared IR. Stack slots hold the IR virtual registers.
 import std.env
 import std.fs
 import std.io
@@ -7,7 +7,17 @@ import ir
 const BASE: Int = 4194304
 const HEADERS: Int = 120 // 64-byte ELF header and one 56-byte program header
 
-struct Address { instruction: Int, offset: Int }
+struct Address { instruction: Int, reg: Int, offset: Int }
+struct Jump { instruction: Int, block: Int }
+
+struct Asm {
+  code: List<Int>,
+  data: List<UInt8>,
+  addresses: List<Address>,
+  jumps: List<Jump>,
+  texts: List<Int>,
+  blocks: List<Int>,
+}
 
 fn le(out: mut List<UInt8>, value: Int, size: Int) {
   var rest = value
@@ -60,60 +70,188 @@ fn hex_digit(byte: Int) -> Int {
 }
 
 fn movz(reg: Int, immediate: Int) -> Int { return 0xd2800000 + immediate * 32 + reg }
-fn movk16(reg: Int, immediate: Int) -> Int { return 0xf2a00000 + immediate * 32 + reg }
+fn movk(reg: Int, immediate: Int, half: Int) -> Int {
+  return 0xf2800000 + half * 2097152 + immediate * 32 + reg
+}
+
+fn constant(code: mut List<Int>, reg: Int, value: Int) {
+  var rest = value
+  for half in 0..4 {
+    let low = (rest % 65536 + 65536) % 65536
+    if half == 0 { code.push(movz(reg, low)) }
+    else if low != 0 { code.push(movk(reg, low, half)) }
+    rest = (rest - low) / 65536
+  }
+}
+
+fn load(code: mut List<Int>, reg: Int, slot: Int) {
+  if slot < 0 || slot >= 4096 { die("invalid virtual register in IR", 2) }
+  code.push(0xf94003e0 + slot * 1024 + reg) // ldr xReg, [sp, #slot * 8]
+}
+
+fn store(code: mut List<Int>, reg: Int, slot: Int) {
+  if slot < 0 || slot >= 4096 { die("invalid virtual register in IR", 2) }
+  code.push(0xf90003e0 + slot * 1024 + reg) // str xReg, [sp, #slot * 8]
+}
+
+fn address(a: mut Asm, reg: Int, offset: Int) {
+  a.addresses.push(Address { instruction: a.code.len(), reg: reg, offset: offset })
+  a.code.push(0)
+  a.code.push(0)
+}
+
+fn jump(a: mut Asm, block: Int) {
+  a.jumps.push(Jump { instruction: a.code.len(), block: block })
+  a.code.push(0)
+}
+
+fn emit_exit(code: mut List<Int>, status: Int) {
+  code.push(movz(0, status))
+  code.push(movz(8, 93))
+  code.push(0xd4000001) // svc #0
+}
+
+fn write_stdout(code: mut List<Int>) {
+  code.push(movz(0, 1))
+  code.push(movz(8, 64))
+  code.push(0xd4000001)
+}
+
+fn literal(a: mut Asm, hex: view String) {
+  if hex.len() % 2 != 0 { die("invalid text literal in IR", 2) }
+  a.texts.push(a.data.len())
+  let length = hex.len() / 2
+  le(a.data, length, 8)
+  for i in 0..length {
+    a.data.push((hex_digit(hex.byte(i * 2)) * 16 + hex_digit(hex.byte(i * 2 + 1))).to_uint8())
+  }
+}
+
+fn comparison(name: view String) -> Int {
+  if name == "Eq" { return 0 }
+  if name == "Ne" { return 1 }
+  if name == "Ge" { return 10 }
+  if name == "Lt" { return 11 }
+  if name == "Gt" { return 12 }
+  if name == "Le" { return 13 }
+  if name == "ULt" { return 3 }
+  if name == "ULe" { return 9 }
+  return -1
+}
+
+fn binary(code: mut List<Int>, i: view ir.Inst) {
+  load(code, 0, i.a)
+  if i.name.starts_with("Ext(") {
+    let width = i.name.slice(5, i.name.len() - 1)
+    var bits = 0
+    if width == "8" { bits = 8 } else if width == "16" { bits = 16 } else if width == "32" { bits = 32 }
+    if bits > 0 && (i.name.byte(4) == 73 || i.name.byte(4) == 85) {
+      var op = 0xd3400000 // ubfm
+      if i.name.byte(4) == 73 { op = 0x93400000 } // sbfm
+      code.push(op + (bits - 1) * 1024)
+    } else if !i.name.starts_with("Ext(Iv(") && i.name != "Ext(NonNeg)" {
+      unsupported("scalar operation {i.name}")
+    }
+    store(code, 0, i.d)
+    return
+  }
+  if i.b < 0 { unsupported("scalar operation {i.name}") }
+  load(code, 1, i.b)
+  if i.name == "AddU" || i.name == "WAdd" { code.push(0x8b010000) }
+  else if i.name == "SubU" || i.name == "WSub" { code.push(0xcb010000) }
+  else if i.name == "MulU" || i.name == "WMul" { code.push(0x9b017c00) }
+  else {
+    let cond = comparison(i.name)
+    if cond < 0 { unsupported("scalar operation {i.name}") }
+    code.push(0xeb01001f) // cmp x0, x1
+    code.push(0x9a9f07e0 + (cond + 1 - 2 * (cond % 2)) * 4096) // cset x0, cond
+  }
+  store(code, 0, i.d)
+}
+
+fn instruction(a: mut Asm, i: view ir.Inst) {
+  match i.kind {
+    Loc => {}
+    Const => {
+      constant(a.code, 0, i.n)
+      store(a.code, 0, i.d)
+    }
+    Text => {
+      if i.n < 0 || i.n >= a.texts.len() { die("invalid text index in IR", 2) }
+      address(a, 0, a.texts.at(i.n))
+      store(a.code, 0, i.d)
+    }
+    Mov => {
+      load(a.code, 0, i.a)
+      store(a.code, 0, i.d)
+    }
+    Not => {
+      load(a.code, 0, i.a)
+      a.code.push(0xd2400000) // eor x0, x0, #1
+      store(a.code, 0, i.d)
+    }
+    Binary | Number => { binary(a.code, i) }
+    PrintText => {
+      load(a.code, 0, i.a)
+      a.code.push(0xf9400002) // ldr x2, [x0] (length)
+      a.code.push(0x91002001) // add x1, x0, #8 (bytes)
+      write_stdout(a.code)
+      address(a, 1, 0) // newline
+      a.code.push(movz(2, 1))
+      write_stdout(a.code)
+    }
+    _ => { unsupported("instruction {ir.show_inst(i)}") }
+  }
+}
+
+fn terminator(a: mut Asm, term: view ir.Term) {
+  match term {
+    Jump(to) => { jump(a, to) }
+    Branch(cond, yes, no) => {
+      load(a.code, 0, cond)
+      a.code.push(0xb4000040) // cbz x0, +8 (skip the first jump)
+      jump(a, yes)
+      jump(a, no)
+    }
+    Return(-1) => { emit_exit(a.code, 0) }
+    Unreachable => { a.code.push(0xd4200000) } // brk #0
+    _ => { unsupported("terminator other than a void return") }
+  }
+}
 
 fn generate(p: view ir.Program) -> List<UInt8> {
   if p.functions.len() != 1 || p.externs.len() != 0 { unsupported("function calls") }
   let func = p.functions.at(p.main)
-  if func.blocks.len() != 1 || func.params != 0 { unsupported("control flow or parameters") }
-  let block = func.blocks.at(0)
-  match block.term {
-    Return(-1) => {}
-    _ => { unsupported("terminator other than a void return") }
+  if func.params != 0 { unsupported("main with parameters") }
+  if func.registers > 4096 { unsupported("more than 4096 virtual registers") }
+  var a = Asm {
+    code: List<Int>.new(), data: List<UInt8>.new(), addresses: List<Address>.new(),
+    jumps: List<Jump>.new(), texts: List<Int>.new(), blocks: List<Int>.new(),
   }
-  var registers = List<Int>.new()
-  for i in 0..func.registers { registers.push(-1) }
-  var code = List<Int>.new()
-  var data = List<UInt8>.new()
-  var addresses = List<Address>.new()
-  for inst in block.insts {
-    match inst.kind {
-      Loc => {}
-      Text => { registers.set(inst.d, inst.n) }
-      PrintText => {
-        let id = registers.at(inst.a)
-        if id < 0 || id >= p.texts.len() { unsupported("nonliteral text") }
-        let hex = p.texts.at(id)
-        if hex.len() % 2 != 0 { die("invalid text literal in IR", 2) }
-        let length = hex.len() / 2 + 1
-        if length > 4294967295 { unsupported("literal size above 4 GiB") }
-        code.push(movz(0, 1))
-        addresses.push(Address { instruction: code.len(), offset: data.len() })
-        code.push(0) // relocated movz x1
-        code.push(0) // relocated movk x1, lsl #16
-        code.push(movz(2, length % 65536))
-        code.push(movk16(2, length / 65536))
-        code.push(movz(8, 64)) // Linux write
-        code.push(0xd4000001) // svc #0
-        for i in 0..length - 1 {
-          data.push((hex_digit(hex.byte(i * 2)) * 16 + hex_digit(hex.byte(i * 2 + 1))).to_uint8())
-        }
-        data.push(10.to_uint8())
-      }
-      _ => { unsupported("instruction other than literal text or print_text") }
-    }
+  a.data.push(10.to_uint8()) // newline
+  for hex in p.texts { literal(a, hex) }
+  let stack = (func.registers * 8 + 15) / 16 * 16
+  if stack >= 4096 { a.code.push(0xd14003ff + stack / 4096 * 1024) }
+  if stack % 4096 != 0 { a.code.push(0xd10003ff + stack % 4096 * 1024) }
+  for block in func.blocks {
+    a.blocks.push(a.code.len())
+    for inst in block.insts { instruction(a, inst) }
+    terminator(a, block.term)
   }
-  code.push(movz(0, 0))
-  code.push(movz(8, 93)) // Linux exit
-  code.push(0xd4000001)
-  let data_base = BASE + HEADERS + code.len() * 4
-  if data_base + data.len() > 4294967296 { unsupported("image above the 32-bit address range") }
-  for fix in addresses {
-    let address = data_base + fix.offset
-    code.set(fix.instruction, movz(1, address % 65536))
-    code.set(fix.instruction + 1, movk16(1, address / 65536))
+  for fix in a.jumps {
+    if fix.block < 0 || fix.block >= a.blocks.len() { die("invalid jump target in IR", 2) }
+    let distance = a.blocks.at(fix.block) - fix.instruction
+    if distance < -33554432 || distance >= 33554432 { unsupported("branch out of range") }
+    a.code.set(fix.instruction, 0x14000000 + (distance + 67108864) % 67108864)
   }
-  return image(code, data)
+  let data_base = BASE + HEADERS + a.code.len() * 4
+  if data_base + a.data.len() > 4294967296 { unsupported("image above the 32-bit address range") }
+  for fix in a.addresses {
+    let value = data_base + fix.offset
+    a.code.set(fix.instruction, movz(fix.reg, value % 65536))
+    a.code.set(fix.instruction + 1, movk(fix.reg, value / 65536, 1))
+  }
+  return image(a.code, a.data)
 }
 
 fn main() {

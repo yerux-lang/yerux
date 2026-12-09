@@ -8,6 +8,17 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 "$Y" build selfhost/a64.yx --native --no-opt -o "$work/a64" >/dev/null
+lower_ir() {
+  local name=$1
+  if [[ -n ${SELFHOST_BIN_DIR:-} ]]; then
+    "$SELFHOST_BIN_DIR/yerux-self" build "$work/$name.yx" --emit-ast -o "$work/$name.ast"
+    "$SELFHOST_BIN_DIR/lower" "$work/$name.ast" "$work/$name.yx" \
+      "$SELFHOST_BIN_DIR/runtime/native-library.ast"
+  else
+    "$Y" ir "$work/$name.yx" --full --no-opt
+  fi
+}
+
 cat >"$work/hello.yx" <<'YX'
 fn main() {
   print("AArch64 ✓")
@@ -15,18 +26,33 @@ fn main() {
   print("Yerux")
 }
 YX
-if [[ -n ${SELFHOST_BIN_DIR:-} ]]; then
-  "$SELFHOST_BIN_DIR/yerux-self" build "$work/hello.yx" --emit-ast -o "$work/hello.ast"
-  "$SELFHOST_BIN_DIR/lower" "$work/hello.ast" "$work/hello.yx" \
-    "$SELFHOST_BIN_DIR/runtime/native-library.ast" >"$work/hello.ir"
-else
-  "$Y" ir "$work/hello.yx" --full --no-opt >"$work/hello.ir"
-fi
+lower_ir hello >"$work/hello.ir"
 "$work/a64" "$work/hello.ir" -o "$work/hello"
 "$work/a64" "$work/hello.ir" -o "$work/repeated"
 cmp "$work/hello" "$work/repeated"
 "$QEMU" "$work/hello" >"$work/actual"
 printf 'AArch64 ✓\n\nYerux\n' >"$work/expected"
+cmp "$work/expected" "$work/actual"
+
+cat >"$work/flow.yx" <<'YX'
+fn main() {
+  var i = -3
+  var sum = 0
+  while i != 0 {
+    sum = sum.wrapping_add(i)
+    i = i.wrapping_add(1)
+  }
+  if !(sum < 0) { print("wrong sign") }
+  else if sum.wrapping_mul(3).wrapping_sub(1) == -19 { print("loop ok") }
+  else { print("wrong value") }
+  let max: Int = 9223372036854775807
+  if max.wrapping_add(1) < max { print("wrapped") }
+}
+YX
+lower_ir flow >"$work/flow.ir"
+"$work/a64" "$work/flow.ir" -o "$work/flow"
+"$QEMU" "$work/flow" >"$work/actual"
+printf 'loop ok\nwrapped\n' >"$work/expected"
 cmp "$work/expected" "$work/actual"
 
 printf '%s\n' 'fn main() { print(42) }' >"$work/integer.yx"
@@ -35,4 +61,4 @@ status=0
 "$work/a64" "$work/integer.ir" -o "$work/integer" 2>"$work/rejected" || status=$?
 [[ $status == 3 && ! -e "$work/integer" ]]
 grep -q '^a64: unsupported:' "$work/rejected"
-echo 'a64_yx: deterministic ELF, stdout and unsupported instruction check passed'
+echo 'a64_yx: deterministic ELF, stdout, scalar control flow and unsupported instructions passed'
