@@ -46,7 +46,7 @@ y local extraían únicamente `bin/yerux`.
 
 | Paso | Qué se desbloqueó | Qué falta para cerrarlo |
 |---|---|---|
-| 1. Contrato de semillas | El prototipo Linux x86-64 empaqueta la instalación nativa con un manifiesto versionado que fija sus archivos por SHA-256. `bootstrap.sh --binary-seed` valida una copia contra el hash fijado antes de ejecutar el driver. | Completar la prueba de reconstrucción con una semilla empaquetada, publicar una por arquitectura y fijar su procedencia y firma. |
+| 1. Contrato de semillas | El prototipo Linux x86-64 valida la semilla contra el hash fijado y reconstruyó las 10 etapas nativas en 46 s desde una copia aislada, sin Rust ni C. | Publicar una semilla por arquitectura con procedencia verificada y firma. |
 | 2. Bootstrap nativo inicial | Se puede preparar la integración x86-64 con el emisor Yerux `selfhost/x64.yx` y su entrada IR. La [matriz registrada en B4](backend-runtime.md#hitos) pasó **630/630** programas con ese emisor y el lowering de Rust (commit `49ab94a`). El resultado pertenece a ese corpus y no se volvió a medir aquí. | Lowering en Yerux, enlace y reconstrucción de todas las etapas con el emisor propio. El bootstrap de producción sigue en C. |
 | 3. Punto fijo reproducible | El empaquetado normalizado está hecho. En Linux x86-64, dos empaquetados del mismo binario con `YERUX_RELEASE_BIN` y `SOURCE_DATE_EPOCH=0` dieron el mismo SHA-256 (`8a5c6327…`). `bash tests/dist.sh` también comprobó los tarballs y sus checksums con dos horas de staging y máscaras de permisos distintas. | Reproducibilidad de builds nativos independientes e igualdad byte a byte de B2 y B3. La igualdad de los tarballs anteriores reutilizaba el mismo binario. |
 | 4. CI y paquetes por plataforma | La receta de archivos y checksums y el flujo Linux de x86-64 y AArch64 ya se pueden reutilizar. El formateador nativo independiente se construye, empaqueta e instala al lado de `yerux` como precedente para otros componentes. [Receta y pruebas](../RELEASING.md). | CI del punto fijo con semillas fijadas, build AArch64 propio, auditoría del entorno sin compiladores externos y promoción de los mismos artefactos verificados. |
@@ -187,3 +187,37 @@ de salida `42` y la de argumentos, stdin, stdout, stderr y código de salida 7.
 el driver empaquetado puede emitir un ELF sin compiladores externos y que la
 verificación rechaza hashes incorrectos, archivos extra, enlaces simbólicos
 y binarios alterados.
+
+En una copia aislada de `ac31e1c` creada con `git archive`, una ejecución de
+`bootstrap.sh --binary-seed` terminó con código 0 en 46 s. Usó la
+instalación de pruebas previa empaquetada como semilla, `YERUX_CC=/no/existe`
+y un PATH que contenía solo las utilidades del sistema. Instaló diez ELF
+x86-64 estáticos y regeneró el runtime nativo. Pasaron
+`tests/selfhost_cli.sh` y `tests/selfhost_binary_seed.sh` sobre esa instalación.
+
+### Diseño de firma y publicación
+
+1. Construir la semilla en un checkout limpio del commit completo fijado para
+   el release. Registrar el objetivo, la receta, el commit de la semilla anterior
+   y el SHA-256 de su manifiesto en el registro de construcción. Dos
+   reconstrucciones independientes deben producir los mismos binarios, el
+   mismo manifiesto y el mismo tarball normalizado por objetivo. Publicar
+   exactamente el tarball verificado en ese gate.
+2. Preparar un índice de release con versión, commit, objetivo, nombre del
+   tarball, SHA-256 del tarball y SHA-256 de su `MANIFEST`. Firmar los bytes del
+   índice con una clave Ed25519 de release fuera de CI. El verificador usa una
+   clave pública fijada en el checkout o instalador de confianza. La clave y
+   la identidad de firma no provienen del espejo. Para rotar la clave,
+   distribuir la nueva huella a través de una actualización autenticada
+   antes de usarla para firmar el siguiente release.
+3. Adjuntar el tarball, el índice y su firma a un release inmutable. Un espejo
+   local puede proporcionar esos mismos tres archivos. El consumidor verifica
+   primero la firma, selecciona la versión y el objetivo explícitos y valida el
+   hash del tarball antes de extraerlo. Después pasa el hash de `MANIFEST` que
+   figura en el índice a `bootstrap.sh --binary-seed`. CI fija versión y digest
+   por objetivo para que el espejo no pueda escoger otra versión.
+4. Probar el flujo offline en un checkout limpio sin compiladores instalados.
+   Incluir rechazos por firma, clave, versión, objetivo y hashes incorrectos.
+   Mantener accesibles la semilla anterior, su índice y la receta durante la
+   transición. Linux x86-64 es el primer objetivo. La publicación para AArch64
+   requiere verificar una reconstrucción del compilador en ese host.
