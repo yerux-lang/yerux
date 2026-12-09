@@ -1349,6 +1349,7 @@ fn propagate(l: mut Lower, tree: view List<ast.AstNode>, operand: Int) -> Int {
     if converter < 0 { unsupported("conversion from {source.at(1)} to {returned.at(1)} in `?`") }
   }
   let mark = l.owned.len()
+  lend_functions(l, tree, operand)
   let value = keep_value(l, tree, operand)
   var flag = -1
   if owns(l, source_ty) { flag = track(l, -1, value, source_ty) }
@@ -4730,7 +4731,6 @@ fn function(l: mut Lower, tree: view List<ast.AstNode>, node: Int, index: Int) -
   let count = l.registers
   mark_lent(l, tree, node)
   l.owned = List<Owned>.new()
-  if closure { bind_captures(l, tree, node, environment) }
   var ordinal = 0
   at = parameters + 1
   while at < tree.at(parameters).end {
@@ -4759,6 +4759,7 @@ fn function(l: mut Lower, tree: view List<ast.AstNode>, node: Int, index: Int) -
     at = tree.at(at).end
     ordinal = ordinal + 1
   }
+  if closure { bind_captures(l, tree, node, environment) }
   l.worker_done = closure && result == "ThreadDone" && (tree.at(ast.child(tree, node, 3)).tag == "true" || l.completed.contains(node))
   statements(l, tree, written, -1)
   if l.worker_done && !scope_exits(l, tree, written) { finish_worker(l) }
@@ -5223,19 +5224,29 @@ fn temporary_of(l: view Lower, node: Int) -> Int {
 // A closure or a function given to a `view fn` parameter becomes a variable of the scope, made before the statement
 fn lend_functions(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   if tree.at(node).tag == "Closure" { return }
+  // The checker creates these temporaries inside the scope of the operand of `?`.
+  if tree.at(node).tag == "Un" && ast.name_at(tree, node, 0) == "?" { return }
+  // A method on a temporary receiver binds it before evaluating its other arguments.
+  let kind = String.from(tree.at(node).tag)
+  if kind == "Method" || kind == "GenericMember" {
+    let receiver = ast.child(tree, node, 0)
+    if !is_stored(l, tree, receiver) {
+      let target = method_target(l, tree, node)
+      if target >= 0 && l.signatures.at(target).receiver { return }
+    }
+  }
   var at = node + 1
   while at < tree.at(node).end {
     if tree.at(at).tag != "Block" { lend_functions(l, tree, at) }
     at = tree.at(at).end
   }
-  let tag = String.from(tree.at(node).tag)
   var target = -1
   var arguments = -1
   var receiver = -1
-  if tag == "Call" && l.bound.identities.at(node) < 0 {
+  if kind == "Call" && l.bound.identities.at(node) < 0 {
     target = function_target(l, tree, node, ast.name_at(tree, node, 0))
     arguments = ast.child(tree, node, 1)
-  } else if tag == "Method" || tag == "GenericMember" {
+  } else if kind == "Method" || kind == "GenericMember" {
     target = method_target(l, tree, node)
     arguments = method_arguments(tree, node)
     if target >= 0 && (l.signatures.at(target).receiver || locked_call(l, tree, node)) { receiver = ast.child(tree, node, 0) }
@@ -6589,7 +6600,10 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
     } else if tree.at(declaration).tag == "Impl" {
       let target = ast.child(tree, declaration, 2)
       let owner = type_name(tree, target)
-      let library_owner = prelude_owners.contains(type_terms.base(owner)) || (shape(l, owner) < 0 && sum(l, owner) < 0)
+      let base = type_terms.base(owner)
+      // Option and Result are prelude types even though the lowerer already knows their layouts.
+      let library_owner = base == "Option" || base == "Result" || prelude_owners.contains(base) ||
+        (shape(l, owner) < 0 && sum(l, owner) < 0)
       let implemented = ast.child(tree, declaration, 1)
       let generics = generic_names(tree, ast.child(tree, declaration, 0))
       var trait_name = String.new()

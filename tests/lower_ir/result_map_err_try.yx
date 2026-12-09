@@ -1,0 +1,14 @@
+fn input() -> Result<Int, String> {
+  return Err("invalid")
+}
+
+fn convert(stored: Result<Int, String>) -> Result<Int, String> {
+  let first = input().map_err(|error| String.from(error))?
+  let next = stored.map_err(|error| String.from(error))?
+  return Ok(first + next)
+}
+
+fn main() {
+  let result = convert(Ok(10))
+  print(result.is_err())
+}

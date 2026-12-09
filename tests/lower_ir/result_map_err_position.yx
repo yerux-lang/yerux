@@ -1,0 +1,12 @@
+fn convert(input: Result<Int, Int>, shift: Int) -> Result<Int, Int> {
+  return input.map_err(|error| error + shift)
+}
+
+fn main() {
+  let mapped = convert(Err(20), 2)
+  print(mapped.is_err())
+}
+
+fn annotate(input: Result<Int, String>, prefix: view String) -> Result<Int, String> {
+  return input.map_err(|error| String.concat(prefix, error))
+}
