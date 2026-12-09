@@ -4810,7 +4810,13 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     statement_position(l, tree, node)
     let own_site = l.site
     l.site = outer_site
-    if children(tree, node) > 0 && tree.at(ast.child(tree, node, 0)).tag != "_" {
+    // a closure written `|x| list.push(x)` returns what has no value: it is only run
+    var valued = children(tree, node) > 0 && tree.at(ast.child(tree, node, 0)).tag != "_"
+    if valued && expression_type(l, ast.child(tree, node, 0)) == "nothing" {
+      let effect = expression(l, tree, ast.child(tree, node, 0))
+      valued = false
+    }
+    if valued {
       let result = ast.child(tree, node, 0)
       let ty = type_of(l, result)
       // `return x` moves the variable out
