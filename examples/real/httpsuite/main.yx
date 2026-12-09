@@ -86,12 +86,12 @@ fn answer(id: Int, m: view server.Match, req: view server.Request) -> server.Res
     }
   }
   if id == 2 {
-    let item = server.param(m, "id").unwrap()
+    let item = server.param_or(m, "id", "")
     return server.json(200, "{{\"id\":{json.quote(item)}}}")
   }
   if id == 3 { return create(req.body) }
   if id == 4 {
-    let item = server.param(m, "id").unwrap()
+    let item = server.param_or(m, "id", "")
     return server.json(200, "{{\"id\":{json.quote(item)},\"body\":{json.quote(req.body)}}}")
   }
   if id == 5 { return server.empty(204) }

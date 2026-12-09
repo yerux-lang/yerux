@@ -241,6 +241,8 @@ test "routing" {
     Found(m) => {
       assert(m.id == 1)
       assert(server.param(m, "key").unwrap().eq("a b"))
+      assert(server.param_or(m, "key", "fallback").eq("a b"))
+      assert(server.param_or(m, "missing", "fallback").eq("fallback"))
     }
     _ => { assert(false) }
   }

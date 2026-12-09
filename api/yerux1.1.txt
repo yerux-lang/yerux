@@ -169,6 +169,7 @@ pkg std.http_server, func empty(status: Int) Response
 pkg std.http_server, func header(req: view Request, name: Text) Option<String>
 pkg std.http_server, func json(status: Int, body: view String) Response
 pkg std.http_server, func param(m: view Match, name: Text) Option<String>
+pkg std.http_server, func param_or(m: view Match, name: Text, default: view String) String
 pkg std.http_server, func parse(buf: view String, from: Int, cfg: view Config) Step
 pkg std.http_server, func query_param(req: view Request, name: Text) Option<String>
 pkg std.http_server, func reason(status: Int) Text
@@ -237,7 +238,9 @@ pkg std.iter, func sum(l: view List<Int>) Int
 pkg std.iter, func sum_float(l: view List<Float>) Float
 pkg std.iter, func take<T: Copy>(l: view List<T>, n: Int) List<T>
 pkg std.iter, func zip<A: Copy, B: Copy>(a: view List<A>, b: view List<B>) List<(A, B)>
+pkg std.json, func as_str(v: view Value) Option<String>
 pkg std.json, func find(members: view List<Member>, key: view String) Int
+pkg std.json, func get(v: view Value, key: view String) Option<Value>
 pkg std.json, func line_col(src: view String, offset: Int) (Int, Int)
 pkg std.json, func member(key: view String, value: Value) Member
 pkg std.json, func object(members: List<Member>) Value
