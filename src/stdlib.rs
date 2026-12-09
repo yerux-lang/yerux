@@ -7,6 +7,7 @@
 pub const MODULES: &[&str] = &[
     "std.io",
     "std.text",
+    "std.validation",
     "std.sort",
     "std.iter",
     "std.fmt",
@@ -38,6 +39,7 @@ pub fn source(key: &str) -> Option<&'static str> {
     match key {
         "std.io" => Some(include_str!("std/io.yx")),
         "std.text" => Some(include_str!("std/text.yx")),
+        "std.validation" => Some(include_str!("std/validation.yx")),
         "std.sort" => Some(include_str!("std/sort.yx")),
         "std.iter" => Some(include_str!("std/iter.yx")),
         "std.fmt" => Some(include_str!("std/fmt.yx")),

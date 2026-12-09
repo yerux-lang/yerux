@@ -1,0 +1,54 @@
+// std.validation: collect field errors and return them as one Result error.
+// Import as `import std.validation` and use `validation.new()` / `validation.add(..)`.
+
+/// A collected set of form or domain validation errors.
+pub struct Errors { fields: List<String>, messages: List<String> }
+
+/// Start an empty error collection.
+pub fn new() -> Errors {
+  return Errors { fields: List<String>.new(), messages: List<String>.new() }
+}
+
+/// Append one field error. Repeated field names are retained in insertion order.
+pub fn add(errors: mut Errors, field: view String, message: view String) {
+  errors.fields.push(String.from(field))
+  errors.messages.push(String.from(message))
+}
+
+/// Number of collected errors.
+pub fn len(errors: view Errors) -> Int { return errors.fields.len() }
+
+/// Whether the collection has no errors.
+pub fn is_empty(errors: view Errors) -> Bool { return errors.fields.is_empty() }
+
+/// Copy the field name at `index`.
+pub fn field_at(errors: view Errors, index: Int) -> String {
+  return String.from(errors.fields.at(index))
+}
+
+/// Copy the message at `index`.
+pub fn message_at(errors: view Errors, index: Int) -> String {
+  return String.from(errors.messages.at(index))
+}
+
+/// Format all errors as `field: message`, separated by `; `.
+pub fn display(errors: view Errors) -> String {
+  var out = String.new()
+  for i in 0..errors.fields.len() {
+    if i > 0 { out.push_str("; ") }
+    out.push_str(errors.fields.at(i))
+    out.push_str(": ")
+    out.push_str(errors.messages.at(i))
+  }
+  return move out
+}
+
+/// Return `Ok(value)` when there are no errors, otherwise return all errors.
+pub fn into_result<T>(value: T, errors: Errors) -> Result<T, Errors> {
+  if errors.fields.is_empty() { return Ok(move value) }
+  return Err(move errors)
+}
+
+impl Show for Errors {
+  fn show(view self) -> String { return display(self) }
+}

@@ -769,11 +769,12 @@ Rules that follow from the language and apply to the calls below:
 - Function arguments are `view fn(..)`: write the closure in place (`|x: view Int| -> Int { return x + 1 }`) or pass a variable holding a function; it may capture local variables.
 - Offsets are byte offsets and always on character boundaries.
 
-**Index** (all 31 modules of `src/std/`; each one is a file of Yerux):
+**Index** (all 32 modules of `src/std/`; each one is a file of Yerux):
 
 | Module | What | Detailed reference |
 |---|---|---|
 | `std.text`, `std.fmt`, `std.unicode` | strings, number formatting, Unicode scalar helpers | below, [UNICODE.md](UNICODE.md) |
+| `std.validation` | ordered field-error collection and `Result<T, Errors>` conversion | below |
 | `std.math`, `std.rand` | integer helpers and constants; deterministic generator | below |
 | `std.collections`, `std.sort`, `std.iter` | queues/heaps/ordered maps, sorting and searching, list helpers | below |
 | `std.hash`, `std.hex`, `std.base64` | FNV-1a/CRC-32/SHA-256, hex, base64 | below |
@@ -791,6 +792,20 @@ Rules that follow from the language and apply to the calls below:
 | `std.log` | `debug`/`info`/`warn`/`error`: `[LEVEL] message` on stderr | [STDLIB_IO.md](STDLIB_IO.md) |
 | `std.kv` | persistent string/int/bool store in one file (atomic updates, single writer) | [STDLIB_KV.md](STDLIB_KV.md) |
 | `std.compress` | byte-oriented run-length encoding (`compress`/`decompress`) | [STDLIB_COMPRESS.md](STDLIB_COMPRESS.md) |
+
+### `std.validation`
+
+`validation.new()` creates an empty `Errors`. Add each issue with `validation.add(errors, field, message)`; repeated
+field names stay in insertion order. Use `len`, `is_empty`, `field_at`, `message_at` or `display` to inspect it. The
+collection implements `Show`, and `validation.into_result(value, errors)` returns `Ok(value)` when empty or
+`Err(errors)` otherwise. This lets a validator report several issues in one pass:
+
+```yerux
+var errors = validation.new()
+if name.is_empty() { validation.add(errors, "name", "is required") }
+if email.find("@") < 1 { validation.add(errors, "email", "is invalid") }
+return validation.into_result(user, move errors)
+```
 
 ### `std.text`
 | Function | Notes |
