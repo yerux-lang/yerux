@@ -1,0 +1,20 @@
+trait Value {
+    fn value(view self) -> Int
+}
+
+impl Value for Int {
+    fn value(view self) -> Int { return self }
+}
+
+fn erase<T: Value>(value: T) -> Box<dyn Value> {
+    return Box.new(move value)
+}
+
+fn read<T: Value>(value: T) -> Int {
+    let erased = erase(move value)
+    return erased.value()
+}
+
+fn main() {
+    assert(read(42) == 42)
+}
