@@ -2077,6 +2077,42 @@ fn early_return(a: mut Asm, f: view ir.Function) {
   bind(a, full)
 }
 
+// whether a block does nothing but jump on: its copies are coalesced away (or are `Loc` marks)
+fn is_trampoline(a: view Asm, f: view ir.Function, b: Int) -> Bool {
+  match f.blocks.at(b).term {
+    Jump(to) => {
+      if to == b { return false }
+    }
+    _ => { return false }
+  }
+  for k in 0..f.blocks.at(b).insts.len() {
+    let i = f.blocks.at(b).insts.at(k)
+    match i.kind {
+      Loc => {}
+      Mov => {
+        let same = a.home.at(i.d) == a.home.at(i.a) && a.home.at(i.d) >= 0 && a.home.at(i.d) < x64alloc.SPILLED
+        if i.d != i.a && !same { return false }
+      }
+      _ => { return false }
+    }
+  }
+  return true
+}
+
+// where a jump to `b` really lands: past the blocks that only jump on
+fn thread(f: view ir.Function, trampoline: view List<Bool>, b: Int) -> Int {
+  var at = b
+  var steps = 0
+  while trampoline.at(at) && steps < 8 {
+    match f.blocks.at(at).term {
+      Jump(to) => { at = to }
+      _ => { return at }
+    }
+    steps = steps + 1
+  }
+  return at
+}
+
 // If block `side` only copies one register into another and goes on to `join`, the index of that copy, else -1. A
 // branch to it needs no jump: it becomes a conditional move, which does not mispredict.
 fn lone_copy(a: view Asm, f: view ir.Function, side: Int, join: Int) -> Int {
@@ -2165,7 +2201,28 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
   take_parameters(a, p.functions.at(index).params)
   var at = 0
   let headers = loop_headers(p.functions.at(index))
+  // blocks that only jump on are not emitted: what jumps to them jumps past them
+  var trampoline = List<Bool>.new()
   for b in 0..p.functions.at(index).blocks.len() {
+    trampoline.push(b > 0 && is_trampoline(a, p.functions.at(index), b))
+  }
+  var skipped = List<Bool>.new()
+  for b in 0..p.functions.at(index).blocks.len() { skipped.push(trampoline.at(b)) }
+  // the block that follows `b` in the code
+  var following = List<Int>.new()
+  var coming = p.functions.at(index).blocks.len()
+  for b in 0..p.functions.at(index).blocks.len() { following.push(coming) }
+  var back = p.functions.at(index).blocks.len() - 1
+  while back >= 0 {
+    following.set(back, coming)
+    if !skipped.at(back) { coming = back }
+    back = back - 1
+  }
+  for b in 0..p.functions.at(index).blocks.len() {
+    if skipped.at(b) {
+      at = at + 2 + p.functions.at(index).blocks.at(b).insts.len()
+      continue
+    }
     // a loop that starts on a 16-byte boundary does not depend on where the code before it ends
     if headers.at(b) {
       while a.code.len() % 16 != 0 { byte(a, 144) }
@@ -2214,7 +2271,8 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
     at = at + 1
     match p.functions.at(index).blocks.at(b).term {
       Jump(to) => {
-        if to != b + 1 { jmp(a, f.blocks.at(to)) }
+        let landing = thread(p.functions.at(index), trampoline, to)
+        if landing != following.at(b) { jmp(a, f.blocks.at(landing)) }
       }
       Branch(v, yes, no) => {
         var cc = condition
@@ -2223,23 +2281,31 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
           op(a, "48 85 c0")
           cc = 5
         }
-        let then_copy = lone_copy(a, p.functions.at(index), yes, no)
-        let else_copy = lone_copy(a, p.functions.at(index), no, yes)
+        let function = p.functions.at(index)
+        let yes_at = thread(function, trampoline, yes)
+        let no_at = thread(function, trampoline, no)
+        let next = following.at(b)
+        var then_copy = -1
+        var else_copy = -1
+        if !trampoline.at(yes) && !trampoline.at(no) {
+          then_copy = lone_copy(a, function, yes, no)
+          else_copy = lone_copy(a, function, no, yes)
+        }
         if then_copy >= 0 {
-          conditional_move(a, cc, p.functions.at(index).blocks.at(yes).insts.at(then_copy))
-          if no != b + 1 { jmp(a, f.blocks.at(no)) }
+          conditional_move(a, cc, function.blocks.at(yes).insts.at(then_copy))
+          if no_at != next { jmp(a, f.blocks.at(no_at)) }
         } else if else_copy >= 0 {
           var opposite = cc + 1
           if cc % 2 == 1 { opposite = cc - 1 }
-          conditional_move(a, opposite, p.functions.at(index).blocks.at(no).insts.at(else_copy))
-          if yes != b + 1 { jmp(a, f.blocks.at(yes)) }
-        } else if yes == b + 1 {
+          conditional_move(a, opposite, function.blocks.at(no).insts.at(else_copy))
+          if yes_at != next { jmp(a, f.blocks.at(yes_at)) }
+        } else if yes_at == next {
           // the opposite condition has the lowest bit flipped
           if cc % 2 == 0 { cc = cc + 1 } else { cc = cc - 1 }
-          jcc(a, cc, f.blocks.at(no))
+          jcc(a, cc, f.blocks.at(no_at))
         } else {
-          jcc(a, cc, f.blocks.at(yes))
-          if no != b + 1 { jmp(a, f.blocks.at(no)) }
+          jcc(a, cc, f.blocks.at(yes_at))
+          if no_at != next { jmp(a, f.blocks.at(no_at)) }
         }
       }
       Return(v) => {
