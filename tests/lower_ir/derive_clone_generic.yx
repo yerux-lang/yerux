@@ -1,0 +1,24 @@
+// `derive Clone` of generic structs and enums
+struct Pair<T> { a: T, b: T }
+derive Clone for Pair
+
+enum Maybe<T> { Nothing, Just(T) }
+derive Clone for Maybe
+
+struct Two<A, B> { first: A, second: B }
+derive Clone for Two
+
+fn main() {
+  let p = Pair { a: 1, b: 2 }
+  let q = p.clone()
+  print(q.a + q.b)
+  let m = Maybe.Just(String.from("x"))
+  let n = m.clone()
+  match n {
+    Nothing => { print("none") }
+    Just(s) => { print(s) }
+  }
+  let t = Two { first: 3, second: String.from("y") }
+  let u = t.clone()
+  print("{u.first} {u.second}")
+}
