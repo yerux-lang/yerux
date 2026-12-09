@@ -1,0 +1,27 @@
+trait Shape {
+  fn area(view self) -> Int
+  fn grow(mut self, by: Int)
+}
+struct Square { side: Int }
+impl Shape for Square {
+  fn area(view self) -> Int { return self.side * self.side }
+  fn grow(mut self, by: Int) { self.side = self.side + by }
+}
+struct Rect { w: Int, h: Int }
+impl Shape for Rect {
+  fn area(view self) -> Int { return self.w * self.h }
+  fn grow(mut self, by: Int) { self.w = self.w + by }
+}
+fn total(s: view dyn Shape) -> Int { return s.area() }
+fn bump(s: mut dyn Shape) { s.grow(2) }
+fn main() {
+  var shapes = List<Box<dyn Shape>>.new()
+  shapes.push(Box<dyn Shape>.new(Square { side: 4 }))
+  shapes.push(Box<dyn Shape>.new(Rect { w: 2, h: 3 }))
+  var sum = 0
+  for i in 0..shapes.len() {
+    bump(shapes.at(i).get())
+    sum = sum + total(shapes.at(i).get())
+  }
+  print("{sum}")
+}

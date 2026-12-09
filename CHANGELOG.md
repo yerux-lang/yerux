@@ -9,6 +9,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   `tools/fuzz/mutators_semantic.py` adds mutators that break one rule of the language (modes, moves, arms, names).
 - `yerux-self` compiles `a.eq(b)` and `a.cmp(b)` on numbers, `Char` and `Bool`, and reports eight more diagnostics like
   `yerux check` does (friction 315).
+- `selfhost/lower.yx` lowers `dyn Trait`: `Box<dyn T>.new`, calls through the table, tables and drop glue, `for mut`; derived impls are numbered in the order of their `derive`s and the worker flags follow the checker's (`elevator`, `httprouter` identical).
+- `selfhost/lower.yx` also lowers `match mut place`, the `?` conversion of any shown error to a `String`, `Int.checked_*`/`saturating_*` and discarded `remove`/`pop_*` results; the seven programs with `[T; n]` types now lower identical to Rust.
+- `selfhost/lower.yx` lowers `[T; n]` types, slice equality/ordering, list interpolation and stored arrays lent as slices; `life` and `asmvm` lower identical to Rust.
 - A variant matched twice is an error also when the enum owns memory; the second arm used to be dead code (friction 314).
 - `yerux-self check` rejects what it accepted or only stopped on in code generation: `print` of a list, `match` over a
   sized integer, map keys without `Hash`, types named like built-in ones and unknown functions of built-in types
@@ -18,7 +21,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   accepted (friction 312).
 - `yerux-self check` reports the same errors as `yerux check` in more programs: no repeated or cascading errors, and
   missing method, type argument count and non-exhaustive literal `match` errors (H6).
+- `selfhost/x64.yx` skips blocks that only jump on and uses short immediates and displacements: `fib` runs as fast as the Rust backend (was 1.26x).
 - `selfhost/lower.yx` lowers `derive Clone` of structs and enums, generic ones too, and scalar fields or lengths of owning temporaries inside any expression.
+- `selfhost/lower.yx` lowers owned operands written before a `?`, `for` over `move list` or `call()?`, and `String.from(if c { "a" } else { "b" })`; the programs of `examples/real` that use `std.cli`/`std.json` lower like Rust except `apiserver` and `httprouter`.
 - `selfhost/parser.yx` records the position of `scope`, `while`, `if` and `parallel for`; `lower.yx` no longer searches the source for them.
 - `selfhost/lower.yx` lowers the interpolation of `Float`, and with it `std.cli` and `std.json` programs.
 - `selfhost/lower.yx` lowers `for c in s.chars()`, `for` over a slice, array literals lent as slices and generic

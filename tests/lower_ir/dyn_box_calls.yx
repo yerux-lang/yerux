@@ -1,0 +1,13 @@
+trait Shape {
+  fn area(view self) -> Int
+}
+struct Square { side: Int }
+impl Shape for Square {
+  fn area(view self) -> Int { return self.side * self.side }
+}
+struct Holder { s: Box<dyn Shape> }
+fn main() {
+  let h = Holder { s: Box<dyn Shape>.new(Square { side: 3 }) }
+  let b = Box<dyn Shape>.new(Square { side: 2 })
+  print("{h.s.area() + b.area()}")
+}

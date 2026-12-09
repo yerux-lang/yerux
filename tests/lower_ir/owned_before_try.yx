@@ -1,0 +1,23 @@
+// an owned operand written before a `?`: it is released if the `?` leaves the function
+struct Pair { name: String, size: Int }
+
+fn name_of(n: Int) -> Result<String, String> {
+  if n < 0 { return Err("negative") }
+  return Ok(String.from("n"))
+}
+
+fn size_of(n: Int) -> Result<Int, String> {
+  if n > 5 { return Err("big") }
+  return Ok(n)
+}
+
+fn build(n: Int) -> Result<Pair, String> {
+  return Ok(Pair { name: name_of(n)?, size: size_of(n)? })
+}
+
+fn main() {
+  match build(2) {
+    Ok(p) => { print("{p.name} {p.size}") }
+    Err(e) => { print(e) }
+  }
+}
