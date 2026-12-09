@@ -109,7 +109,13 @@ pub fn apply(name: view String, args: view List<String>) -> String {
   return "{name}<{values}>"
 }
 
+// A type parameter given a value of a range type holds plain `Int`; inside a type (`List<Int<0..9>>`) the range stays.
 pub fn bind(sub: mut Substitution, pattern: view String, actual: view String) {
+  if actual.starts_with("Int<") && sub.names.contains(pattern) { bind_inner(sub, pattern, "Int"); return }
+  bind_inner(sub, pattern, actual)
+}
+
+fn bind_inner(sub: mut Substitution, pattern: view String, actual: view String) {
   if actual == "?" { return }
   if sub.names.contains(pattern) {
     let index = sub.names.index_of(pattern)
@@ -119,7 +125,7 @@ pub fn bind(sub: mut Substitution, pattern: view String, actual: view String) {
   let mode = parameter_prefix(pattern)
   if mode != 0 || parameter_prefix(actual) != 0 {
     if mode == parameter_prefix(actual) {
-      bind(sub, pattern.slice(mode, pattern.len()), actual.slice(mode, actual.len()))
+      bind_inner(sub, pattern.slice(mode, pattern.len()), actual.slice(mode, actual.len()))
     }
     return
   }
@@ -127,7 +133,7 @@ pub fn bind(sub: mut Substitution, pattern: view String, actual: view String) {
     let formal = function_parts(pattern)
     let concrete = function_parts(actual)
     if formal.len() == concrete.len() {
-      for i in 0..formal.len() { bind(sub, formal.at(i), concrete.at(i)) }
+      for i in 0..formal.len() { bind_inner(sub, formal.at(i), concrete.at(i)) }
     }
     return
   }
@@ -137,7 +143,7 @@ pub fn bind(sub: mut Substitution, pattern: view String, actual: view String) {
   var concrete = arguments(actual)
   if actual == "List" && formal.len() == 1 { concrete.push(String.from("Int")) }
   if formal.len() == concrete.len() {
-    for i in 0..formal.len() { bind(sub, formal.at(i), concrete.at(i)) }
+    for i in 0..formal.len() { bind_inner(sub, formal.at(i), concrete.at(i)) }
   }
 }
 
