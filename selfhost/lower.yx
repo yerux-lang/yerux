@@ -4514,7 +4514,7 @@ fn for_sequence(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view 
   let source = ast.child(tree, node, 3)
   let plain_for = tree.at(ast.child(tree, node, 0)).tag == "_" && tree.at(ast.child(tree, node, 2)).tag == "false" &&
     tree.at(ast.child(tree, node, 4)).tag == "_"
-  let temporary = tree.at(source).tag == "Call" || (tree.at(source).tag == "Method" && !is_element(l, tree, source))
+  let temporary = tree.at(source).tag == "Call" || tree.at(source).tag == "Move" || (tree.at(source).tag == "Un" && ast.name_at(tree, source, 0) == "?") || (tree.at(source).tag == "Method" && !is_element(l, tree, source))
   let array = is_array(ty)
   let literal = array && tree.at(source).tag == "Array"
   if !plain_for || ast.name_at(tree, node, 1) == "_" ||

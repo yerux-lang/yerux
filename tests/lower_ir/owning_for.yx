@@ -1,0 +1,27 @@
+// `for` over an owned list: `move list` and `call()?`
+fn items(n: Int) -> Result<List<String>, String> {
+  if n < 0 { return Err("neg") }
+  var out = List<String>.new()
+  out.push(String.from("a"))
+  return Ok(move out)
+}
+
+fn count(n: Int) -> Result<Int, String> {
+  var total = 0
+  for item in items(n)? {
+    total = total + item.len()
+  }
+  return Ok(total)
+}
+
+fn main() {
+  var ops = List<String>.new()
+  ops.push(String.from("a"))
+  var sum = 0
+  for op in move ops { sum = sum + op.len() }
+  print(sum)
+  match count(1) {
+    Ok(v) => { print(v) }
+    Err(e) => { print(e) }
+  }
+}
