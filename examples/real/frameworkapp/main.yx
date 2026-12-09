@@ -1,0 +1,103 @@
+// A small framework-shaped app: TOML/env config, route dispatch, validation, signed cookie sessions and log middleware.
+import std.config
+import std.http.server
+import std.log
+import std.validation
+
+struct Settings { port: Int, log_level: String, session_key: String }
+struct App { routes: server.Router, settings: Settings }
+
+fn validate_name(name: view String) -> Result<String, validation.Errors> {
+  var errors = validation.new()
+  if name.trim().is_empty() { validation.add(errors, "name", "is required") }
+  if name.len() > 40 { validation.add(errors, "name", "must be at most 40 bytes") }
+  return validation.into_result(String.from(name.trim()), move errors)
+}
+
+impl server.Handler for App {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    match self.routes.route(req) {
+      server.Routed.Found(route) => {
+        if route.id == 1 { return server.text(200, "healthy on {self.settings.port}") }
+        if route.id == 2 {
+          let name = match server.query_param(req, "name") {
+            Some(value) => { move value }
+            None => { return server.text(400, "name: is required") }
+          }
+          match validate_name(name) {
+            Ok(valid) => {
+              var response = server.text(200, "signed in: {valid}")
+              let _ = server.set_signed_session_cookie(response, "sid", valid, self.settings.session_key)
+              return response
+            }
+            Err(problems) => { return server.text(400, validation.display(problems)) }
+          }
+        }
+        if route.id == 3 {
+          match server.signed_session_cookie(req, "sid", self.settings.session_key) {
+            Some(user) => { return server.text(200, "profile: {user}") }
+            None => { return server.text(401, "sign in required") }
+          }
+        }
+        return server.text(404, "not found")
+      }
+      _ => { return server.unrouted(self.routes.route(req)) }
+    }
+  }
+}
+
+struct Logging<H> { next: H, logger: log.Logger }
+impl<H: server.Handler> server.Handler for Logging<H> {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    self.logger.info("{req.method} {req.path}")
+    let response = self.next.handle(req)
+    self.logger.info("status {response.status}")
+    return response
+  }
+}
+
+fn dispatch<H: server.Handler>(client: view server.TestClient<H>, raw: view String) -> server.Response {
+  match client.request(raw) {
+    Ok(response) => { return move response }
+    Err(problem) => { panic("test request failed: {problem}") }
+  }
+}
+
+fn main() {
+  let source = match config.load("examples/real/frameworkapp/app.toml") {
+    Ok(value) => { move value }
+    Err(problem) => { print(problem); return }
+  }
+  let port = match source.int_or("server.port", "YERUX_APP_PORT", 8080) {
+    Ok(value) => { value }
+    Err(problem) => { print(problem); return }
+  }
+  let level = match source.string_or("logging.level", "YERUX_APP_LOG", "info") {
+    Ok(value) => { move value }
+    Err(problem) => { print(problem); return }
+  }
+  let key = match source.string_or("session.key", "YERUX_APP_SESSION_KEY", "local-demo-secret-change-me") {
+    Ok(value) => { move value }
+    Err(problem) => { print(problem); return }
+  }
+  if port < 1 || port > 65535 || key.is_empty() { print("invalid application configuration"); return }
+  let logger = match log.configured(level, "stdout") {
+    Ok(value) => { move value }
+    Err(problem) => { print(problem); return }
+  }
+  var routes = server.router()
+  routes.add("GET", "/health", 1)
+  routes.add("POST", "/login", 2)
+  routes.add("GET", "/profile", 3)
+  let app = Logging { next: App { routes: move routes, settings: Settings { port: port, log_level: String.from(level), session_key: move key } }, logger: move logger }
+  let client = server.test_client(move app)
+  let health = dispatch(client, "GET /health HTTP/1.1\r\nHost: local\r\n\r\n")
+  print("health: {health.status} {health.body}")
+  let rejected = dispatch(client, "POST /login?name=%20%20 HTTP/1.1\r\nHost: local\r\n\r\n")
+  print("invalid: {rejected.status} {rejected.body}")
+  let login = dispatch(client, "POST /login?name=Ada HTTP/1.1\r\nHost: local\r\n\r\n")
+  print("login: {login.status} {login.body}")
+  let cookie = login.headers.at(1).1.clone()
+  let profile = dispatch(client, "GET /profile HTTP/1.1\r\nHost: local\r\nCookie: {cookie}\r\n\r\n")
+  print("profile: {profile.status} {profile.body}")
+}
