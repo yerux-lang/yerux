@@ -47,6 +47,39 @@ verify_binary_seed() {
     seed_fail 'seed contents differ from MANIFEST'
 }
 
+unpack_signed_binary_seed() (
+  set -euo pipefail
+  local archive=$1 signature=$2 public_key=$3 digest=$4 output=$5 work
+  [[ ! -e $output && ! -L $output ]] || seed_fail 'output already exists'
+  [[ $public_key =~ ^ssh-ed25519[[:blank:]]+[A-Za-z0-9+/]+=*$ ]] ||
+    seed_fail 'expected a pinned ssh-ed25519 public key without a comment'
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  # Verify and extract the same bytes from a private copy.
+  cp -- "$archive" "$work/archive.tar.gz"
+  printf 'yerux-seed namespaces="yerux-binary-seed-v1" %s\n' "$public_key" >"$work/allowed_signers"
+  ssh-keygen -Y verify -f "$work/allowed_signers" -I yerux-seed \
+    -n yerux-binary-seed-v1 -s "$signature" <"$work/archive.tar.gz" >&2
+  mkdir "$work/seed"
+  python3 - "$work/archive.tar.gz" "$work/seed" <<'PY'
+import sys
+import tarfile
+from pathlib import PurePosixPath
+
+with tarfile.open(sys.argv[1], "r:gz") as archive:
+    seen = set()
+    for member in archive:
+        path = PurePosixPath(member.name)
+        if (path.is_absolute() or ".." in path.parts or path in seen
+                or not (member.isfile() or member.isdir())):
+            sys.exit(f"binary seed: unsafe or duplicate archive member: {member.name!r}")
+        seen.add(path)
+        archive.extract(member, sys.argv[2], filter="data")
+PY
+  verify_binary_seed "$work/seed" "$digest"
+  mv -T -- "$work/seed" "$output"
+)
+
 pack_binary_seed() (
   set -euo pipefail
   local installation=$1 output=$2 version=$3 commit=$4 work stage
@@ -70,9 +103,12 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     pack_binary_seed "$2" "$3" "$4" "$5"
   elif [[ $# == 3 && $1 == verify ]]; then
     verify_binary_seed "$2" "$3"
+  elif [[ $# == 6 && $1 == unpack-signed ]]; then
+    unpack_signed_binary_seed "$2" "$3" "$4" "$5" "$6"
   else
     printf 'usage: %s pack NATIVE_INSTALL SEED_DIR VERSION SOURCE_COMMIT\n' "$0" >&2
     printf '       %s verify SEED_DIR MANIFEST_SHA256\n' "$0" >&2
+    printf '       %s unpack-signed ARCHIVE SIGNATURE ED25519_PUBLIC_KEY MANIFEST_SHA256 SEED_DIR\n' "$0" >&2
     exit 2
   fi
 fi
