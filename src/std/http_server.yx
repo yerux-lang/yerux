@@ -20,6 +20,7 @@
 // buffered beyond the limits of `Config`.
 import std.io
 import std.net
+import std.hash
 
 /// Size and time limits. `config()` gives the defaults; change fields of the returned value.
 pub struct Config {
@@ -237,7 +238,7 @@ fn cookie_value_byte(b: Int) -> Bool {
 
 /// The first value for `name` in the Cookie header, or None when absent or malformed.
 pub fn cookie(req: view Request, name: view String) -> Option<String> {
-  if name.is_empty() { return None }
+  if name.is_empty() || name.len() > 256 { return None }
   for i in 0..name.len() { if !cookie_name_byte(name.byte(i)) { return None } }
   let raw = match header(req, "cookie") { Some(value) => { move value } None => { return None } }
   let pairs = raw.split(";")
@@ -248,6 +249,7 @@ pub fn cookie(req: view Request, name: view String) -> Option<String> {
     let key = item.slice(0, eq).trim()
     if !key.eq(name) { continue }
     let value = item.slice(eq + 1, item.len())
+    if value.len() > 4096 { return None }
     for j in 0..value.len() { if !cookie_value_byte(value.byte(j)) { return None } }
     return Some(move value)
   }
@@ -256,7 +258,7 @@ pub fn cookie(req: view Request, name: view String) -> Option<String> {
 
 /// Adds a host-only session cookie with Path=/, HttpOnly and SameSite=Lax. Returns false for unsafe name/value bytes.
 pub fn set_session_cookie(r: mut Response, name: view String, value: view String) -> Bool {
-  if name.is_empty() || value.is_empty() { return false }
+  if name.is_empty() || name.len() > 256 || value.is_empty() || value.len() > 4096 { return false }
   for i in 0..name.len() { if !cookie_name_byte(name.byte(i)) { return false } }
   for i in 0..value.len() { if !cookie_value_byte(value.byte(i)) { return false } }
   var line = String.from(name)
@@ -265,6 +267,33 @@ pub fn set_session_cookie(r: mut Response, name: view String, value: view String
   line.push_str("; Path=/; HttpOnly; SameSite=Lax")
   add_header(r, "Set-Cookie", line)
   return true
+}
+
+/// Adds a cookie whose value is authenticated with HMAC-SHA-256. The signing key must be secret and stable.
+pub fn set_signed_session_cookie(r: mut Response, name: view String, value: view String, key: view String) -> Bool {
+  if key.is_empty() || value.len() > 4029 { return false }
+  let signed = "{value}.{hash.hmac_sha256(key, value)}"
+  return set_session_cookie(r, name, signed)
+}
+
+/// Reads and authenticates an HMAC-SHA-256 cookie, returning None for absent, malformed or invalid signatures.
+pub fn signed_session_cookie(req: view Request, name: view String, key: view String) -> Option<String> {
+  if key.is_empty() { return None }
+  let signed = match cookie(req, name) { Some(value) => { move value } None => { return None } }
+  if signed.len() < 65 { return None }
+  var dot = -1
+  for i in 0..signed.len() { if signed.byte(i) == 46 { dot = i } }
+  if dot < 0 || signed.len() - dot != 65 { return None }
+  let value = signed.slice(0, dot)
+  let tag = signed.slice(dot + 1, signed.len())
+  let expected = hash.hmac_sha256(key, value)
+  var difference = 0
+  for i in 0..64 {
+    let delta = tag.byte(i) - expected.byte(i)
+    difference = difference + delta * delta
+  }
+  if difference != 0 { return None }
+  return Some(move value)
 }
 
 fn hex_val(b: Int) -> Int {
