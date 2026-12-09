@@ -2525,7 +2525,8 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
       hint.starts_with("List<") && shape_index(types, owner) < 0 {
     return String.from(hint)
   }
-  let builtin_box = shape_index(types, String.from("Box")) < 0
+  // the library (`trusted`) means the built-in Box even when the program declares a `Box` of its own
+  let builtin_box = shape_index(types, String.from("Box")) < 0 || types.trusted && !has_method(types, owner, name)
   if builtin_box { payload = type_terms.box_payload(owner) }
   if receiver >= 0 && owner.starts_with("JoinHandle<") && name == "join" {
     if child_count(tree, args) != 0 || tree.at(receiver).tag != "Var" {
