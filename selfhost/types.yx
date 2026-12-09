@@ -2709,6 +2709,7 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
         }
         if !types.trusted && child_count(tree, args) == 1 && tree.at(args + 1).tag == "Closure" &&
             waits_directly(tree, args + 1) {
+          point(types, tree, args + 1)
           issue(types, String.from("cannot wait or acquire a lock inside a with closure"))
         }
         types.lead = receiver
@@ -4917,6 +4918,10 @@ fn check_assignment(types: mut Types, tree: view List<ast.AstNode>, index: Int) 
       if owns_value(types, ty) { holds = true }
       field = tree.at(field).end
     }
+    // the places may be plain numbers while the value on the right holds memory
+    if !holds && !types.trusted && tree.at(value).tag == "Call" && owns_value(types, infer(types, tree, value, unknown())) {
+      holds = true
+    }
     if holds && !types.trusted {
       let before = types.errors
       let found = infer(types, tree, value, unknown())
@@ -7122,12 +7127,13 @@ fn waits_directly(tree: view List<ast.AstNode>, node: Int) -> Bool {
   return false
 }
 
-// The calls under a node. A function value counts where it is handed to a call or called, not where it is only
-// stored. `closures` and `functions` are what runs while a lock is held; `params` are the function-typed parameters
-// used, which only matter under a lock.
-struct LockWalk {
-  calls: List<String>, closures: List<Int>, functions: List<String>, params: List<String>, bounded: List<String>,
-}
+// The calls of a body, where they are written. A function value counts where it is handed to a call or called, not
+// where it is only stored. `handed` is what the call may run, `locked` what it runs while holding a lock; `dropped`
+// names the value whose destructor this is.
+struct Site { callee: String, span: String, dropped: String, handed: List<String>, locked: List<String> }
+
+// `params` are the calls through function-typed parameters, which only matter under a lock.
+struct LockWalk { sites: List<Site>, params: List<Site>, bounded: List<String> }
 
 // What an expression of function type may hold
 struct Held { closures: List<Int>, functions: List<String>, param: Bool, stored: Bool }
@@ -7136,8 +7142,12 @@ struct Held { closures: List<Int>, functions: List<String>, param: Bool, stored:
 struct Writes { ids: List<Int>, values: List<Int> }
 
 fn new_walk() -> LockWalk {
-  return LockWalk { calls: List<String>.new(), closures: List<Int>.new(), functions: List<String>.new(),
-    params: List<String>.new(), bounded: List<String>.new() }
+  return LockWalk { sites: List<Site>.new(), params: List<Site>.new(), bounded: List<String>.new() }
+}
+
+fn plain_site(callee: view String, span: view String) -> Site {
+  return Site { callee: String.from(callee), span: String.from(span), dropped: String.new(), handed: List<String>.new(),
+    locked: List<String>.new() }
 }
 
 fn holds(types: view Types, tree: view List<ast.AstNode>, writes: view Writes, node: Int, depth: Int, out: mut Held) {
@@ -7182,49 +7192,36 @@ fn new_held() -> Held {
   return Held { closures: List<Int>.new(), functions: List<String>.new(), param: false, stored: false }
 }
 
-// A function value is used: handed to a call or called. `locking`: the callee runs it while holding a lock.
-fn use_value(types: view Types, tree: view List<ast.AstNode>, writes: view Writes, held: view Held, ty: view String,
-    locking: Bool, walk: mut LockWalk) {
-  let some = "fnvalue:{ty}"
-  for closure in held.closures {
-    if locking { walk.closures.push(closure) }
-    walk_closure(types, tree, writes, closure, walk)
-  }
-  for name in held.functions {
-    if locking { walk.functions.push(String.from(name)) }
-    walk.calls.push(String.from(name))
-  }
-  if held.stored {
-    if locking { walk.functions.push(String.from(some)) }
-    walk.calls.push(String.from(some))
-  }
-  if held.param {
-    if locking { walk.functions.push(String.from(some)) }
-    walk.params.push(String.from(some))
-  }
+// the closures and functions a value is known to be
+fn known_values(held: view Held) -> List<String> {
+  var out = List<String>.new()
+  for closure in held.closures { out.push("closure:{closure}") }
+  for name in held.functions { out.push(String.from(name)) }
+  return out
 }
 
-fn lock_call(types: view Types, tree: view List<ast.AstNode>, writes: view Writes, key: view String, args: Int,
-    walk: mut LockWalk) {
-  walk.calls.push(String.from(key))
-  let locking = takes_lock(key)
+// The arguments of a call: walks them and tells what function values they hand over
+fn handed_values(types: view Types, tree: view List<ast.AstNode>, writes: view Writes, args: Int, span: view String,
+    handed: mut List<String>, locked: mut List<String>, walk: mut LockWalk) {
   var at = args + 1
   while at < tree.at(args).end {
-    let tag = String.from(tree.at(at).tag)
     let ty = String.from(types.expressions.at(at))
-    if tag == "Closure" {
-      if locking { walk.closures.push(at) }
-      walk_closure(types, tree, writes, at, walk)
-    } else if (tag == "Var" || tag == "Move") && ty.starts_with("fn(") {
-      var held = new_held()
-      holds(types, tree, writes, at, 0, held)
-      use_value(types, tree, writes, held, ty, locking, walk)
-      walk_calls(types, tree, writes, at, walk)
+    if tree.at(at).tag == "Closure" {
+      let key = "closure:{at}"
+      handed.push(String.from(key))
+      locked.push(move key)
     } else {
       if ty.starts_with("fn(") {
         var held = new_held()
-        held.stored = true
-        use_value(types, tree, writes, held, ty, locking, walk)
+        holds(types, tree, writes, at, 0, held)
+        for key in known_values(held) {
+          handed.push(String.from(key))
+          locked.push(String.from(key))
+        }
+        let some = "fnvalue:{ty}"
+        if held.stored { handed.push(String.from(some)) }
+        if held.param { walk.params.push(plain_site(some, span)) }
+        if held.stored || held.param { locked.push(move some) }
       }
       walk_calls(types, tree, writes, at, walk)
     }
@@ -7232,8 +7229,36 @@ fn lock_call(types: view Types, tree: view List<ast.AstNode>, writes: view Write
   }
 }
 
-fn walk_closure(types: view Types, tree: view List<ast.AstNode>, writes: view Writes, node: Int, walk: mut LockWalk) {
-  walk_calls(types, tree, writes, ast.child(tree, node, 6), walk)
+fn lock_call(types: view Types, tree: view List<ast.AstNode>, writes: view Writes, key: view String, args: Int,
+    node: Int, walk: mut LockWalk) {
+  let span = span_of(tree, node)
+  var handed = List<String>.new()
+  var locked = List<String>.new()
+  handed_values(types, tree, writes, args, span, handed, locked, walk)
+  if !takes_lock(key) { locked.clear() }
+  walk.sites.push(Site { callee: String.from(key), span: move span, dropped: String.new(), handed: move handed,
+    locked: move locked })
+}
+
+// a call of a function value: what it may be runs, and so does what it is handed
+fn value_call(types: view Types, tree: view List<ast.AstNode>, writes: view Writes, held: view Held, ty: view String,
+    args: Int, node: Int, walk: mut LockWalk) {
+  let span = span_of(tree, node)
+  let some = "fnvalue:{ty}"
+  if held.stored { walk.sites.push(plain_site(some, span)) }
+  if held.param { walk.params.push(plain_site(some, span)) }
+  for key in known_values(held) { walk.sites.push(plain_site(key, span)) }
+  var handed = List<String>.new()
+  var locked = List<String>.new()
+  handed_values(types, tree, writes, args, span, handed, locked, walk)
+  for key in handed { walk.sites.push(plain_site(key, span)) }
+}
+
+// the `let` of a binding: the tree keeps no position for it, so column 0 asks the drawer to find it on that line
+fn keyword_span(tree: view List<ast.AstNode>, node: Int) -> String {
+  let parts = span_of(tree, ast.child(tree, node, 2)).split(":")
+  if parts.len() != 3 { return String.new() }
+  return "{parts.at(0)}:0:3"
 }
 
 // The destructors that run when a value of type `ty` is dropped
@@ -7272,11 +7297,15 @@ fn droppers(types: view Types, ty: view String, seen: mut List<String>, out: mut
   }
 }
 
-fn drop_value(types: view Types, ty: view String, walk: mut LockWalk) {
+fn drop_value(types: view Types, ty: view String, span: view String, what: view String, walk: mut LockWalk) {
   var seen = List<String>.new()
   var found = List<String>.new()
   droppers(types, ty, seen, found)
-  for key in found { walk.calls.push(String.from(key)) }
+  for key in found {
+    var site = plain_site(key, span)
+    site.dropped = String.from(what)
+    walk.sites.push(move site)
+  }
 }
 
 fn walk_calls(types: view Types, tree: view List<ast.AstNode>, writes: view Writes, node: Int, walk: mut LockWalk) {
@@ -7288,18 +7317,16 @@ fn walk_calls(types: view Types, tree: view List<ast.AstNode>, writes: view Writ
     if id >= 0 {
       var held = new_held()
       holds_binding(types, tree, writes, id, 0, held)
-      use_value(types, tree, writes, held, types.bindings.at(id), false, walk)
-      lock_call(types, tree, writes, String.new(), ast.child(tree, node, 1), walk)
-    } else { lock_call(types, tree, writes, name, ast.child(tree, node, 1), walk) }
+      value_call(types, tree, writes, held, types.bindings.at(id), ast.child(tree, node, 1), node, walk)
+    } else { lock_call(types, tree, writes, name, ast.child(tree, node, 1), node, walk) }
     return
   }
   if tag == "CallFn" {
     let callee = ast.child(tree, node, 0)
     var held = new_held()
     holds(types, tree, writes, callee, 0, held)
-    use_value(types, tree, writes, held, types.expressions.at(callee), false, walk)
     if tree.at(callee).tag != "Closure" { walk_calls(types, tree, writes, callee, walk) }
-    lock_call(types, tree, writes, String.new(), ast.child(tree, node, 1), walk)
+    value_call(types, tree, writes, held, types.expressions.at(callee), ast.child(tree, node, 1), node, walk)
     return
   }
   if tag == "Method" {
@@ -7324,7 +7351,9 @@ fn walk_calls(types: view Types, tree: view List<ast.AstNode>, writes: view Writ
       if erased != "" { key = "dyn:{erased}.{name}" }
       let kind = type_terms.base(ty)
       if kind == "Sender" && name == "send" { key = "send:{type_terms.first_argument(ty)}" }
-      if kind == "List" && (name == "set" || name == "clear" || name == "truncate") { drop_value(types, ty, walk) }
+      if kind == "List" && (name == "set" || name == "clear" || name == "truncate") {
+        drop_value(types, ty, span_of(tree, node), "value", walk)
+      }
       let shape = shape_index(types, ty)
       if shape >= 0 && !types.shapes.at(shape).is_enum {
         let field = field_index(types.shapes.at(shape), name)
@@ -7337,30 +7366,39 @@ fn walk_calls(types: view Types, tree: view List<ast.AstNode>, writes: view Writ
     } else { walk_calls(types, tree, writes, receiver, walk) }
     if key == "" { key = "{owner}.{name}" }
     if key == "Sender.bounded" { note_bounded(types, node, walk) }
-    lock_call(types, tree, writes, key, args, walk)
+    lock_call(types, tree, writes, key, args, node, walk)
     return
   }
   if tag == "GenericMember" {
     let owner = ast.name_at(tree, node, 0)
     let name = ast.name_at(tree, node, 2)
     if owner == "Sender" && name == "bounded" { note_bounded(types, node, walk) }
-    lock_call(types, tree, writes, "{owner}.{name}", ast.child(tree, node, 3), walk)
+    lock_call(types, tree, writes, "{owner}.{name}", ast.child(tree, node, 3), node, walk)
     return
   }
   if tag == "Let" || tag == "UnpackBind" {
     let id = types.identities.at(node)
-    if id >= 0 && !types.ever_moved.at(id) { drop_value(types, types.bindings.at(id), walk) }
+    if id >= 0 && !types.ever_moved.at(id) {
+      let name = ast.name_at(tree, node, 0)
+      var here = String.new()
+      if tag == "Let" { here = keyword_span(tree, node) }
+      drop_value(types, types.bindings.at(id), here, name, walk)
+    }
   }
   if tag == "Expr" {
     let value = ast.child(tree, node, 0)
     let kind = String.from(tree.at(value).tag)
-    if kind != "Var" && kind != "Field" && kind != "Move" { drop_value(types, types.expressions.at(value), walk) }
+    if kind != "Var" && kind != "Field" && kind != "Move" {
+      drop_value(types, types.expressions.at(value), span_of(tree, value), "value", walk)
+    }
   }
   if tag == "Assign" {
     let target = ast.child(tree, node, 0)
     let id = types.identities.at(target)
-    if id >= 0 && tree.at(target).tag == "Var" { drop_value(types, types.bindings.at(id), walk) }
-    else { drop_value(types, types.expressions.at(target), walk) }
+    if id >= 0 && tree.at(target).tag == "Var" {
+      let name = ast.name_at(tree, target, 0)
+      drop_value(types, types.bindings.at(id), span_of(tree, target), name, walk)
+    } else { drop_value(types, types.expressions.at(target), span_of(tree, target), "value", walk) }
   }
   var at = node + 1
   while at < tree.at(node).end {
@@ -7375,16 +7413,135 @@ fn note_bounded(types: view Types, node: Int, walk: mut LockWalk) {
   walk.bounded.push(type_terms.first_argument(pair))
 }
 
-fn any_waits(calls: view List<String>, waiting: view List<String>, bounded: view List<String>) -> Bool {
-  for call in calls {
-    if waits(call, bounded) || waiting.contains(String.from(call)) { return true }
-  }
-  return false
-}
-
 fn starts_thread(name: view String) -> Bool {
   return name == "__spawn_owned" || name == "__thread_start" || name == "__thread_start_recover" ||
     name == "__parallel_range" || name == "__parallel_list"
+}
+
+// The bodies that can run, by name, and for each one that may wait the next step of a shortest chain to a primitive
+struct WaitGraph { keys: List<String>, walks: List<LockWalk>, bounded: List<String>, waiting: List<String>, next: List<String> }
+
+fn body_of(graph: view WaitGraph, key: view String) -> Int {
+  for i in 0..graph.keys.len() { if graph.keys.at(i) == key { return i } }
+  return -1
+}
+
+fn may_wait(graph: view WaitGraph, key: view String) -> Bool {
+  return waits(key, graph.bounded) || graph.waiting.contains(String.from(key))
+}
+
+fn first_waiting(graph: view WaitGraph, site: view Site) -> String {
+  if may_wait(graph, site.callee) { return String.from(site.callee) }
+  for key in site.handed { if may_wait(graph, key) { return String.from(key) } }
+  return String.new()
+}
+
+// breadth first: each round adds the bodies one call further from a primitive
+fn find_waiting(graph: mut WaitGraph) {
+  var changed = true
+  while changed {
+    changed = false
+    var names = List<String>.new()
+    var steps = List<String>.new()
+    for i in 0..graph.walks.len() {
+      let key = String.from(graph.keys.at(i))
+      if may_wait(graph, key) || names.contains(String.from(key)) { continue }
+      var step = String.new()
+      for site in graph.walks.at(i).sites {
+        step = first_waiting(graph, site)
+        if step != "" { break }
+      }
+      if step != "" {
+        names.push(move key)
+        steps.push(move step)
+      }
+    }
+    for i in 0..names.len() {
+      graph.waiting.push(String.from(names.at(i)))
+      graph.next.push(String.from(steps.at(i)))
+      changed = true
+    }
+  }
+}
+
+// a name as the source would write it
+fn shown_key(key: view String) -> String {
+  if key.starts_with("closure:") { return String.from("a closure") }
+  if key.starts_with("fnvalue:") { return String.from("a function value") }
+  if key.starts_with("dyn:") {
+    let rest = key.slice(4, key.len())
+    return "dyn {rest}"
+  }
+  if key == "__join_on_drop" { return String.from("JoinHandle drop (join)") }
+  if key == "__locked_with" { return String.from("Locked.with") }
+  if key == "__locked_with_view" { return String.from("Locked.with_view") }
+  if key == "__spawn_owned" { return String.from("spawn") }
+  if key == "__parallel_range" || key == "__parallel_list" { return String.from("parallel for") }
+  return key.replace("__", ".")
+}
+
+fn wait_error(types: mut Types, graph: view WaitGraph, site: view Site, first: view String) {
+  var chain = List<String>.new()
+  chain.push(shown_key(first))
+  var at = String.from(first)
+  while chain.len() < 32 {
+    var step = String.new()
+    for i in 0..graph.waiting.len() { if graph.waiting.at(i) == at { step = String.from(graph.next.at(i)) } }
+    if step == "" { break }
+    chain.push(shown_key(step))
+    at = move step
+  }
+  types.site_span = String.from(site.span)
+  issue(types, String.from("cannot wait or acquire a lock inside a with closure"))
+  var rest = List<String>.new()
+  for i in 1..chain.len() { rest.push(String.from(chain.at(i))) }
+  let whole = chain.join(" -> ")
+  let tail = rest.join(" -> ")
+  if site.dropped != "" {
+    note(types, "'{site.dropped}' is dropped here and its destructor may wait: {whole}")
+  } else if first.starts_with("fnvalue:") {
+    note(types, "the function called here is not known; one of the same type may wait: {tail}")
+  } else if first.starts_with("closure:") && chain.len() > 1 {
+    note(types, "the closure used here may wait: {tail}")
+  } else if first.starts_with("send:") {
+    note(types, "the program creates a bounded channel of this type: `send` waits while it is full")
+  } else if chain.len() > 1 {
+    note(types, "'{chain.at(0)}' may wait: {whole}")
+  }
+  note(types, "why: waiting while a lock is held can deadlock every thread that needs the lock")
+  note(types, "help: copy what you need out of the closure, return from `with`, then call it")
+}
+
+// what runs under a lock: the closure `target` and the closures it hands on
+fn check_locked(types: mut Types, graph: view WaitGraph, lock: view Site, target: view String) {
+  if target.starts_with("fnvalue:") {
+    if may_wait(graph, target) { wait_error(types, graph, lock, target) }
+    return
+  }
+  let body = body_of(graph, target)
+  if body < 0 { return }
+  for site in graph.walks.at(body).sites {
+    let first = first_waiting(graph, site)
+    if first != "" { wait_error(types, graph, site, first) }
+  }
+  // parameters called under the lock, also from the closures nested in it
+  var inside = List<Int>.new()
+  inside.push(body)
+  var k = 0
+  while k < inside.len() {
+    let x = inside.at(k)
+    k = k + 1
+    for site in graph.walks.at(x).params {
+      if may_wait(graph, site.callee) { wait_error(types, graph, site, site.callee) }
+    }
+    for site in graph.walks.at(x).sites {
+      for key in site.handed {
+        if !key.starts_with("closure:") { continue }
+        let nested = body_of(graph, key)
+        if nested >= 0 && !inside.contains(nested) { inside.push(nested) }
+      }
+    }
+  }
 }
 
 // A closure that runs under a lock must not reach a wait or another lock through any chain of calls
@@ -7400,8 +7557,12 @@ fn check_lock_waits(types: mut Types, tree: view List<ast.AstNode>, functions: v
       }
     }
   }
-  var walks = List<LockWalk>.new()
-  var keys = List<String>.new()
+  var graph = WaitGraph { keys: List<String>.new(), walks: List<LockWalk>.new(), bounded: List<String>.new(),
+    waiting: List<String>.new(), next: List<String>.new() }
+  // closures consumed by the runtime: nothing else can call them
+  var consumed = List<Int>.new()
+  var made = List<Int>.new()
+  var closures = List<Int>.new()
   for i in 0..functions.len() {
     var walk = new_walk()
     let node = functions.at(i).node
@@ -7416,90 +7577,84 @@ fn check_lock_waits(types: mut Types, tree: view List<ast.AstNode>, functions: v
         var offset = 1
         if kind == "Self" { offset = 0 }
         if id >= 0 && tree.at(ast.child(tree, at, offset)).tag == "Own" && !types.ever_moved.at(id) {
-          drop_value(types, types.bindings.at(id), walk)
+          var name = String.from("self")
+          if kind != "Self" { name = ast.name_at(tree, at, 0) }
+          drop_value(types, types.bindings.at(id), span_of(tree, node), name, walk)
         }
         at = tree.at(at).end
       }
-    }
-    walks.push(move walk)
-    keys.push(function_key(types, functions.at(i).signature))
-  }
-  // the function values the program can pass around, by type
-  var consumed = List<Int>.new()
-  var made = List<Int>.new()
-  for i in 0..functions.len() {
-    if prelude.at(i) { continue }
-    let node = functions.at(i).node
-    var at = node + 1
-    while at < tree.at(node).end {
-      let tag = String.from(tree.at(at).tag)
-      if tag == "Call" && types.identities.at(at) < 0 {
-        let name = ast.name_at(tree, at, 0)
-        if starts_thread(name) {
-          let args = ast.child(tree, at, 1)
-          var arg = args + 1
-          while arg < tree.at(args).end {
-            consumed.push(arg)
-            arg = tree.at(arg).end
+      for inner in node + 1..tree.at(node).end {
+        let tag = String.from(tree.at(inner).tag)
+        if tag == "Closure" { closures.push(inner) }
+        if tag == "Call" && types.identities.at(inner) < 0 {
+          let name = ast.name_at(tree, inner, 0)
+          if starts_thread(name) {
+            let args = ast.child(tree, inner, 1)
+            var arg = args + 1
+            while arg < tree.at(args).end {
+              consumed.push(arg)
+              arg = tree.at(arg).end
+            }
           }
         }
+        if tag == "Closure" || (tag == "Var" && types.identities.at(inner) < 0 &&
+            types.expressions.at(inner).starts_with("fn(")) { made.push(inner) }
       }
-      if tag == "Closure" || (tag == "Var" && types.identities.at(at) < 0 &&
-          types.expressions.at(at).starts_with("fn(")) { made.push(at) }
-      at = at + 1
     }
+    graph.walks.push(move walk)
+    graph.keys.push(function_key(types, functions.at(i).signature))
   }
+  for closure in closures {
+    var walk = new_walk()
+    walk_calls(types, tree, writes, ast.child(tree, closure, 6), walk)
+    graph.walks.push(move walk)
+    graph.keys.push("closure:{closure}")
+  }
+  // stand-ins for "some function of this type" ...
+  var types_seen = List<String>.new()
   for node in made {
     if consumed.contains(node) { continue }
     let ty = String.from(types.expressions.at(node))
-    if !ty.starts_with("fn(") { continue }
-    var walk = new_walk()
-    if tree.at(node).tag == "Closure" { walk_closure(types, tree, writes, node, walk) }
-    else { walk.calls.push(ast.name_at(tree, node, 0)) }
-    walks.push(move walk)
-    keys.push("fnvalue:{ty}")
+    if ty.starts_with("fn(") && !types_seen.contains(ty) { types_seen.push(move ty) }
   }
-  // the implementations behind every trait object
-  let known = keys.len()
+  for ty in types_seen {
+    var walk = new_walk()
+    for node in made {
+      if consumed.contains(node) || types.expressions.at(node) != ty { continue }
+      if tree.at(node).tag == "Closure" { walk.sites.push(plain_site("closure:{node}", "")) }
+      else { walk.sites.push(plain_site(ast.name_at(tree, node, 0), "")) }
+    }
+    graph.walks.push(move walk)
+    graph.keys.push("fnvalue:{ty}")
+  }
+  // ... and "some implementation of this method"
   for pair in types.erased {
     let parts = pair.split(":")
     if parts.len() != 2 { continue }
     let prefix = "{parts.at(1)}."
     for i in 0..functions.len() {
-      if keys.at(i).starts_with(prefix) {
-        var walk = new_walk()
-        walk.calls.push(String.from(keys.at(i)))
-        let method = String.from(keys.at(i).slice(prefix.len(), keys.at(i).len()))
-        walks.push(move walk)
-        keys.push("dyn:{parts.at(0)}.{method}")
+      if graph.keys.at(i).starts_with(prefix) {
+        let method = String.from(graph.keys.at(i).slice(prefix.len(), graph.keys.at(i).len()))
+        let stand = "dyn:{parts.at(0)}.{method}"
+        var found = body_of(graph, stand)
+        if found < 0 {
+          found = graph.keys.len()
+          graph.walks.push(new_walk())
+          graph.keys.push(move stand)
+        }
+        let implementation = plain_site(graph.keys.at(i), "")
+        graph.walks.at(found).sites.push(move implementation)
       }
     }
   }
-  var bounded = List<String>.new()
-  for walk in walks {
-    for element in walk.bounded { bounded.push(String.from(element)) }
+  for walk in graph.walks {
+    for element in walk.bounded { graph.bounded.push(String.from(element)) }
   }
-  var waiting = List<String>.new()
-  var changed = true
-  while changed {
-    changed = false
-    for i in 0..walks.len() {
-      if !waiting.contains(String.from(keys.at(i))) && any_waits(walks.at(i).calls, waiting, bounded) {
-        waiting.push(String.from(keys.at(i)))
-        changed = true
-      }
-    }
-  }
-  for i in 0..walks.len() {
-    var bad = any_waits(walks.at(i).functions, waiting, bounded)
-    for closure in walks.at(i).closures {
-      var inner = new_walk()
-      walk_closure(types, tree, writes, closure, inner)
-      if any_waits(inner.calls, waiting, bounded) || any_waits(inner.params, waiting, bounded) { bad = true }
-    }
-    if bad {
-      issue(types, String.from("cannot wait or acquire a lock inside a with closure"))
-      return
+  find_waiting(graph)
+  // collected first: the graph is not changed while errors are reported
+  for i in 0..graph.walks.len() {
+    for lock in graph.walks.at(i).sites {
+      for target in lock.locked { check_locked(types, graph, lock, target) }
     }
   }
 }

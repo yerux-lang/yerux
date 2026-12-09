@@ -4,6 +4,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self check` reports every wait under a lock where it happens, with the chain of calls that waits (H6).
 - `yerux-self check` rejects copying an array that owns memory and changing an immutable `match` binding, which it
   accepted (friction 312).
 - `yerux-self check` reports the same errors as `yerux check` in more programs: no repeated or cascading errors, and
