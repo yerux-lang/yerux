@@ -2,7 +2,7 @@
 
 Start here according to what you are doing:
 
-- **Using Yerux:** [Getting started](book/01-getting-started.md), then the [book](book/README.md) or the short [guide](GUIDE.md). Use the [CLI reference](CLI.md), [standard library reference](STDLIB.md), and [glossary](GLOSSARY.md) as lookups.
+- **Using Yerux:** start with the [guided tour](TOUR.md), then [getting started](book/01-getting-started.md), the [book](book/README.md), or the short [guide](GUIDE.md). Use the [CLI reference](CLI.md), [standard library reference](STDLIB.md), and [glossary](GLOSSARY.md) as lookups.
 - **Contributing:** read [CONTRIBUTING.md](../CONTRIBUTING.md), [testing](TESTING.md), and [compatibility policy](COMPATIBILITY.md). For a bug, check the [friction log](FRICTION.md); for release work, see [releasing](RELEASING.md).
 - **Implementing the compiler:** begin with the root [architecture overview](../ARCHITECTURE.md), then [backend status](../BACKEND.md), [backend design](BACKEND.md), [self-host status](SELFHOST.md), and the [2.0 migration plans](plan-2.0/tooling-docs-migracion.md).
 
@@ -24,6 +24,8 @@ Start here according to what you are doing:
 - [Release process](RELEASING.md) · [changelog](../CHANGELOG.md) · [API compatibility snapshot](../api/yerux1.1.txt)
 
 ## Tutorial book
+
+The [guided tour](TOUR.md) gives a concise, doctested overview of the language.
 
 The [book contents](book/README.md) link the chapters in order. It starts with [installation and a first program](book/01-getting-started.md), then covers [values and types](book/02-values-and-types.md), [functions](book/03-functions.md), [control flow](book/04-control-flow.md), [structs and enums](book/05-structs-enums-match.md), [ownership](book/06-ownership.md), [Drop](book/07-drop.md), [generics and traits](book/08-generics-and-traits.md), [Clone](book/09-derive-and-clone.md), [closures and iterators](book/10-closures-and-iterators.md), [errors](book/11-errors.md), [collections](book/12-collections.md), [modules](book/13-modules.md), [stdlib](book/14-stdlib.md), [concurrency](book/15-concurrency.md), [tools](book/16-tools.md), and [platforms](book/17-windows-and-targets.md).
 

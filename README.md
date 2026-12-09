@@ -53,6 +53,7 @@ The VS Code extension lives in `editors/vscode`.
 
 ## Documentation
 
+- [Yerux Tour](docs/TOUR.md): a guided, doctested overview of the language.
 - **[The Yerux Book](docs/book/README.md)**: a 17-chapter tutorial; every code block is compiled and run by
   `tests/doctests.sh`, so it cannot drift from the compiler.
 - [Guide](docs/GUIDE.md): the one-page tour (also doc-tested).
