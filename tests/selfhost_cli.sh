@@ -65,6 +65,24 @@ selfhost fmt "$work/fmt.yx"
 cmp "$work/fmt.yx" "$work/formatted"
 selfhost fmt --check "$work/fmt.yx"
 
+mkdir -p "$work/tree/src/nested" "$work/tree/.git" "$work/tree/target" "$work/tree/node_modules"
+for file in src/nested/main.yx .git/ignored.yx target/ignored.yx node_modules/ignored.yx; do
+  printf '%s\n' 'fn main(){print(42);}' >"$work/tree/$file"
+done
+(
+  cd "$work/tree"
+  status=0
+  selfhost fmt --check >"$work/tree-check.out" || status=$?
+  [[ $status == 1 ]]
+  [[ $(cat "$work/tree-check.out") == src/nested/main.yx ]]
+  selfhost fmt src
+  cmp src/nested/main.yx "$work/formatted"
+  selfhost fmt --check
+  status=0
+  selfhost fmt --stdout src >"$work/tree-stdout.out" || status=$?
+  [[ $status == 2 ]]
+)
+
 mkdir -p "$work/project/src" "$work/project/tests" "$work/dep/src"
 cat >"$work/project/yerux.toml" <<'TOML'
 [package]
@@ -89,4 +107,19 @@ printf '%s\n' 'import dep' 'test "path dependency" { assert_eq(dep.answer(), 42)
   selfhost test --locked >"$work/project-test.out"
   grep -Fxq 'test result: ok. 1 passed; 0 failed' "$work/project-test.out"
 )
-printf 'selfhost CLI: build, run, test, check and fmt work without a C or Rust toolchain\n'
+
+selfhost new "$work/generated" >"$work/new.out"
+(
+  cd "$work/generated"
+  selfhost lock
+  cp yerux.lock "$work/empty.lock"
+  selfhost add dep --path ../dep
+  grep -Fxq 'name = "dep"' yerux.lock
+  selfhost lock --locked
+  selfhost update
+  selfhost remove dep
+  selfhost lock --locked
+  cmp "$work/empty.lock" yerux.lock
+  [[ $(selfhost run) == 'Hello from Yerux!' ]]
+)
+printf 'selfhost CLI: build, run, test, check, fmt and project commands work without a C or Rust toolchain\n'

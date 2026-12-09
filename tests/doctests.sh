@@ -13,7 +13,7 @@
 #   ```yerux file=helper.yx       a module written next to the document's programs (imported with `import helper`), not run
 #   ```output                     directly after a yerux block: its exact stdout (trailing newlines ignored)
 #
-# DOCTEST_BACKEND=native (default), c, or selfhost (installed Yerux driver with its C backend).
+# DOCTEST_BACKEND=native (default), c, selfhost-native, or selfhost (legacy C build mode).
 # YERUX=path overrides the default executable. DOCTEST_FILTER=text narrows by filename or filename:line.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -21,8 +21,9 @@ backend_flags=()
 case "${DOCTEST_BACKEND:-native}" in
   native) backend_flags+=(--native) ;;
   c) ;;
+  selfhost-native) backend_flags+=(--native); YERUX="${YERUX:-target/selfhost/yerux-self}" ;;
   selfhost) backend_flags+=(--backend-c); YERUX="${YERUX:-target/selfhost/yerux-self}" ;;
-  *) echo "doctests: expected DOCTEST_BACKEND=native, c, or selfhost" >&2; exit 2 ;;
+  *) echo "doctests: expected DOCTEST_BACKEND=native, c, selfhost-native, or selfhost" >&2; exit 2 ;;
 esac
 if [ -z "${YERUX:-}" ]; then
   cargo build -q || exit 1
