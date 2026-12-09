@@ -648,7 +648,7 @@ fn read_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> Stri
     }
     if !types.trusted && name != "Self" && name != "nothing" && !declared_name(tree, name) {
       if issue_once(types, "unknown type '{name}'") {
-        note(types, "built-in types: Int, Char, Bool, Text, String, List<T>, Map<K, V>, Set<T>, Float, Float32, Int8, Int16, Int32, UInt8, UInt16, UInt32, UInt64")
+        note(types, "built-in types: Int, Char, Bool, Text, String, List<T>, Float, Float32, Int8, Int16, Int32, UInt8, UInt16, UInt32, UInt64")
       }
     }
   }
@@ -2209,7 +2209,7 @@ fn check_derived_clones(types: mut Types, tree: view List<ast.AstNode>, items: I
     types.site_span = String.new()
     point(types, tree, decl)
     issue(types, "unknown type '{name}'")
-    note(types, "built-in types: Int, Char, Bool, Text, String, List<T>, Map<K, V>, Set<T>, Float, Float32, Int8, Int16, Int32, UInt8, UInt16, UInt32, UInt64")
+    note(types, "built-in types: Int, Char, Bool, Text, String, List<T>, Float, Float32, Int8, Int16, Int32, UInt8, UInt16, UInt32, UInt64")
   }
   // like the Rust compiler, a `derive` for a type that does not exist hides what its siblings would report
   if types.errors > errors_before { return }
