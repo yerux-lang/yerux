@@ -349,6 +349,8 @@ Estado:
   En un host Linux x86-64, `yerux-self build --native --target aarch64` usa `lower`
   y el emisor `a64` instalado por `bootstrap-native.sh`. El smoke prueba la CLI y ejecuta
   su ELF en QEMU con un `PATH` sin compiladores.
+  Seis goldens con despacho dinámico y destrucción de `Box<dyn Trait>` coinciden en
+  QEMU. Usan IR de Rust porque `lower` aún rechaza el nodo `DynType`.
   Quedan clases de tamaño, hilos, FFI y medición del corpus.
 
 Dependencias con las otras áreas: B1 necesita H2 (rendimiento y memoria) y la entrega de tipos del front de

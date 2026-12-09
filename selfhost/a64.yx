@@ -19,6 +19,7 @@ struct Asm {
   addresses: List<Address>,
   jumps: List<Jump>,
   texts: List<Int>,
+  vtables: List<Int>,
   labels: List<Int>,
   functions: List<Int>,
   panics: List<PanicSite>,
@@ -900,6 +901,11 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
       reserve_address(a, 0, function_label(a, i.n), true)
       store(a.code, 0, i.d)
     }
+    VTable => {
+      if i.n < 0 || i.n >= a.vtables.len() { die("invalid vtable in IR", 2) }
+      address(a, 0, a.vtables.at(i.n))
+      store(a.code, 0, i.d)
+    }
     Slot => {
       if i.n < 0 || i.n >= slots.len() { die("invalid stack slot in IR", 2) }
       add_offset(a.code, 0, 31, slots.at(i.n))
@@ -1055,12 +1061,19 @@ fn generate(p: view ir.Program) -> List<UInt8> {
   if p.functions.at(p.main).params != 0 { unsupported("main with parameters") }
   var a = Asm {
     code: List<Int>.new(), data: List<UInt8>.new(), addresses: List<Address>.new(),
-    jumps: List<Jump>.new(), texts: List<Int>.new(), labels: List<Int>.new(),
+    jumps: List<Jump>.new(), texts: List<Int>.new(), vtables: List<Int>.new(), labels: List<Int>.new(),
     functions: List<Int>.new(), panics: List<PanicSite>.new(), print_int: -1, print_bool: -1,
     allocate: -1, reallocate: -1, free: -1, memcpy: -1,
   }
   a.data.push(10.to_uint8()) // newline
   for hex in p.texts { literal(a, hex) }
+  if p.vtables.len() > 0 {
+    while a.data.len() % 8 != 0 { a.data.push(0.to_uint8()) }
+    for table in p.vtables {
+      a.vtables.push(a.data.len())
+      for i in 0..table.len() { le(a.data, 0, 8) }
+    }
+  }
   for i in 0..p.functions.len() { a.functions.push(label(a)) }
   a.print_int = label(a)
   a.print_bool = label(a)
@@ -1092,7 +1105,22 @@ fn generate(p: view ir.Program) -> List<UInt8> {
     if distance < -33554432 || distance >= 33554432 { unsupported("branch out of range") }
     a.code.set(fix.instruction, fix.op + (distance + 67108864) % 67108864)
   }
+  if p.vtables.len() > 0 && a.code.len() % 2 != 0 { a.code.push(0xd503201f) } // align vtables
   let data_base = BASE + HEADERS + a.code.len() * 4
+  for t in 0..p.vtables.len() {
+    let table = p.vtables.at(t)
+    let start = a.vtables.at(t)
+    for i in 0..table.len() {
+      let target = function_label(a, table.at(i))
+      // The shared IR adds the table address to the signed displacement.
+      var value = BASE + HEADERS + a.labels.at(target) * 4 - (data_base + start)
+      for byte in 0..8 {
+        let low = (value % 256 + 256) % 256
+        a.data.set(start + i * 8 + byte, low.to_uint8())
+        value = (value - low) / 256
+      }
+    }
+  }
   if data_base + a.data.len() >= DATA { unsupported("image overlaps the writable segment") }
   for fix in a.addresses {
     var value = data_base + fix.offset

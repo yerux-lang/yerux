@@ -207,6 +207,10 @@ golden_case std_net_accept
 SELFHOST_BIN_DIR= golden_case range_panic_extreme
 SELFHOST_BIN_DIR= golden_case range_panic_sized
 SELFHOST_BIN_DIR= golden_case range_panic_neg
+# Until the selfhost lowerer handles DynType, test dispatch and drop with Rust IR.
+for fixture in dyn_shapes dyn_handlers dyn_call_order hard2_dyn_generic_impls hard2_dyn_nested_drop hard2_dyn_holders; do
+  SELFHOST_BIN_DIR= golden_case "$fixture"
+done
 
 cat >"$work/dynamic.ir" <<'IR'
 program main=f1
