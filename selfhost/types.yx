@@ -62,6 +62,8 @@ pub struct Types {
   defer_floor: Int,
   frozen: List<Frozen>,
   site_span: String,
+  // the call being lent to is a method the library writes in Yerux (`sort`), not a built-in operation
+  library_call: Bool,
   // the source text of the operand at `named_span` (for "write `x.to_float()`" help)
   site_name: String,
   named_span: String,
@@ -1132,6 +1134,14 @@ fn move_binding(types: mut Types, tree: view List<ast.AstNode>, id: Int, name: v
   }
 }
 
+// a condition is a Bool: a variable that owns something is reported as not copied, as everywhere else
+fn expect_condition(types: mut Types, tree: view List<ast.AstNode>, node: Int) {
+  let boolean = String.from("Bool")
+  let found = infer(types, tree, node, boolean)
+  if found != boolean && owns_value(types, found) && root_place(types, tree, node) >= 0 { require_value(types, tree, node, found) }
+  else { expect_type(types, boolean, found) }
+}
+
 fn require_value(types: mut Types, tree: view List<ast.AstNode>, node: Int, ty: view String) {
   if !owns_value(types, ty) { return }
   point(types, tree, node)
@@ -1376,7 +1386,7 @@ fn record_loan(types: mut Types, tree: view List<ast.AstNode>, loans: mut List<o
     let place = place_name(tree, node)
     check_frozen(types, id, place, true)
     if why != "" {
-      if receiver && listed("List Array String", type_terms.base(ty)) {
+      if receiver && !types.library_call && listed("List Array String", type_terms.base(ty)) {
         issue(types, "cannot modify '{place}': {why}")
         if why.starts_with("it was declared with `let`") { note(types, "help: declare it with `var` instead of `let`") }
         else { note(types, "help: declare the parameter as `mut` to be able to modify it") }
@@ -1485,9 +1495,11 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
   if sig >= 0 && receiver >= 0 {
     let mode = String.from(types.signatures.at(sig).receiver)
     // the built-in collections are reported at the whole call, other receivers at themselves
-    if listed("List Array String", type_terms.base(owner)) { types.site_span = String.from(call_site) }
+    types.library_call = type_terms.base(owner) == "List" && listed("insert remove swap_remove truncate extend reverse sort", name)
+    if listed("List Array String", type_terms.base(owner)) && !types.library_call { types.site_span = String.from(call_site) }
     else { point(types, tree, receiver) }
     record_loan(types, tree, loans, receiver, mode, owner, true)
+    types.library_call = false
   }
   var nodes = List<Int>.new()
   var order = List<Int>.new()
@@ -1556,6 +1568,14 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
       issue(types, String.from("a slice needs an array, a List or a slice variable (or field) before `[..]`"))
       return unknown()
     } else if i == lead { actual = String.from(types.lead_type) }
+    else if mode == "Mut" && sig >= 0 && !types.trusted && (tree.at(i).tag == "Method" || tree.at(i).tag == "Call") &&
+        root_place(types, tree, i) < 0 && (hint != "?") &&
+        !(tree.at(i).tag == "Method" && listed("get locked_value at", ast.name_at(tree, i, 1))) {
+      // a temporary cannot be borrowed as `mut`: that is said before anything inside it is looked at
+      point(types, tree, i)
+      issue(types, String.from("pass a variable here (the function borrows it)"))
+      actual = String.from(hint)
+    }
     else if !rejected_move { actual = infer(types, tree, i, hint) }
     // an owned value for a `Copy` parameter is reported by the bound, not as a copy of the variable
     let copy_bound = sig >= 0 && owner == "?" && types.signatures.at(sig).copy_params.contains(formal)
@@ -1698,13 +1718,13 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
     else if !types.trace {
       let shown = String.from(types.expressions.at(args + 1))
       let plain = integer(shown) || floating(shown) || shown.starts_with("Int<") || shown == "Char" || shown == "Bool" ||
-        shown == "Text" || shown == "String" || shown == "?" || shown == "nothing"
+        shown == "Text" || shown == "String" || shown == "?" || (shown == "nothing" && types.errors > 0)
       // a function is not a value `print` can borrow
       if tree.at(args + 1).tag == "Var" && types.identities.at(args + 1) < 0 &&
           signature_index(types, ast.name_at(tree, args + 1, 0), false) >= 0 {
         let function = ast.name_at(tree, args + 1, 0)
         issue(types, "variable '{function}' does not exist")
-      } else if !plain && (shape_index(types, shown) >= 0 || listed("List Box", type_terms.base(shown)) ||
+      } else if !plain && (shape_index(types, shown) >= 0 || shown == "nothing" || listed("List Box", type_terms.base(shown)) ||
           shown.starts_with("fn(")) {
         issue(types, String.from("print only accepts numbers, Char, Bool, Text or String"))
         note(types, "help: print a value inside a string: `print(\"{{x}}\")` (any type with Show)")
@@ -2650,14 +2670,15 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
     note(types, "help: call it on the type, `{owner}.{name}(..)`, or give it `view self` / `mut self` / `self`")
     return unknown()
   }
-  if receiver >= 0 && name == "cmp" {
+  if receiver >= 0 && (name == "cmp" || name == "eq") {
     let number = numeric_type(owner)
-    if integer(number) || floating(number) {
+    if integer(number) || floating(number) || owner == "Char" || (owner == "Bool" && name == "eq") {
       if child_count(tree, args) != 1 {
         issue(types, "'cmp' expects 1 argument")
         return unknown()
       }
       expect_type(types, number, infer(types, tree, args + 1, number))
+      if name == "eq" { return String.from("Bool") }
       return String.from("Int")
     }
   }
@@ -2740,7 +2761,10 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
       note(types, "help: add `impl Ordered for {held} {{ .. }}`")
     }
     var loans = List<ownership.Loan>.new()
+    types.library_call = true
+    point(types, tree, receiver)
     record_loan(types, tree, loans, receiver, String.from("Mut"), owner, true)
+    types.library_call = false
     return unit()
   }
   if receiver >= 0 {
@@ -4990,6 +5014,18 @@ fn check_assignment(types: mut Types, tree: view List<ast.AstNode>, index: Int) 
       return
     }
   }
+  let shape_of_target = String.from(tree.at(target).tag)
+  if !types.trusted && root_place(types, tree, target) < 0 &&
+      (shape_of_target == "Call" || shape_of_target == "Method" || shape_of_target == "Int" || shape_of_target == "Float" ||
+       shape_of_target == "Text" || shape_of_target == "Bool" || shape_of_target == "Bin") {
+    point(types, tree, target)
+    issue(types, "expected a variable or a field here")
+    if shape_of_target == "Call" || shape_of_target == "Method" {
+      note(types, "this is the result of a call, a temporary: `.at(i)` and other borrowing accesses need a variable")
+      note(types, "help: store it first, `let parts = s.split(\" \")`, then use `parts.at(0)` (quotes inside `{{..}}` of a string are fine)")
+    }
+    return
+  }
   point(types, tree, target)
   if types.in_drop && is_self_var(types, tree, target) {
     issue(types, String.from("cannot replace or mutably lend all of `self` during Drop"))
@@ -5651,7 +5687,7 @@ fn check_match(types: mut Types, returns: mut Returns, tree: view List<ast.AstNo
       if whole_pattern(tree, pattern_head(tree, pat)) { covered = true }
     } else {
       let boolean = String.from("Bool")
-      expect_type(types, boolean, infer(types, tree, guard, boolean))
+      expect_condition(types, tree, guard)
       assume(types, tree, guard, true, 0)
     }
     let exits = check_body(types, returns, tree, ast.child(tree, i, 2))
@@ -5866,7 +5902,7 @@ fn check_loop(types: mut Types, returns: mut Returns, tree: view List<ast.AstNod
     body = ast.child(tree, index, 5)
   } else {
     let boolean = String.from("Bool")
-    expect_type(types, boolean, infer(types, tree, ast.child(tree, index, 1), boolean))
+    expect_condition(types, tree, ast.child(tree, index, 1))
   }
   let entry = ownership.snapshot(types.moved)
   var iteration = ownership.snapshot(before)
@@ -6349,7 +6385,7 @@ fn check_statement(types: mut Types, returns: mut Returns, tree: view List<ast.A
     }
   } else if tag == "If" || tag == "IfExpr" {
     let boolean = String.from("Bool")
-    expect_type(types, boolean, infer(types, tree, ast.child(tree, index, 0), boolean))
+    expect_condition(types, tree, ast.child(tree, index, 0))
     let before = ownership.snapshot(types.moved)
     let condition = ast.child(tree, index, 0)
     let facts = copy_facts(types.facts)
@@ -7925,7 +7961,7 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
     function_params: -1, impl_params: -1, return_type: unknown(),
     verify_ownership: verify_ownership, copy_params: List<String>.new(), ordered_params: List<String>.new(),
     modes: List<String>.new(), moved: List<Bool>.new(), moved_line: List<String>.new(), moved_site: List<String>.new(),
-    loops: List<LoopFlow>.new(), deferred: List<Int>.new(), defer_floor: 0, frozen: List<Frozen>.new(), site_span: String.new(), site_name: String.new(), named_span: String.new(), thread_bound: List<String>.new(), externs: List<String>.new(), in_drop: false, operand: false,
+    loops: List<LoopFlow>.new(), deferred: List<Int>.new(), defer_floor: 0, frozen: List<Frozen>.new(), site_span: String.new(), library_call: false, site_name: String.new(), named_span: String.new(), thread_bound: List<String>.new(), externs: List<String>.new(), in_drop: false, operand: false,
     trace: trace, expressions: List<String>.new(), messages: List<String>.new(), equal_types: List<String>.new(), lead: -1, variadics: List<String>.new(), lead_type: String.new(), shown_types: List<String>.new(),
     ordered_types: List<String>.new(), aliases: List<String>.new(),
     derived_clones: List<String>.new(), clone_impls: List<CloneImpl>.new(), drop_impls: List<DropImpl>.new(),
