@@ -1,0 +1,142 @@
+// Linux AArch64 emitter for the shared IR. Start with straight-line literal output.
+import std.env
+import std.fs
+import std.io
+import ir
+
+const BASE: Int = 4194304
+const HEADERS: Int = 120 // 64-byte ELF header and one 56-byte program header
+
+struct Address { instruction: Int, offset: Int }
+
+fn le(out: mut List<UInt8>, value: Int, size: Int) {
+  var rest = value
+  for i in 0..size {
+    out.push((rest % 256).to_uint8())
+    rest = rest / 256
+  }
+}
+
+fn image(code: view List<Int>, data: view List<UInt8>) -> List<UInt8> {
+  var out = List<UInt8>.new()
+  for byte in [127, 69, 76, 70, 2, 1, 1, 0] { out.push(byte.to_uint8()) }
+  le(out, 0, 8)
+  le(out, 2, 2)   // ET_EXEC
+  le(out, 183, 2) // EM_AARCH64
+  le(out, 1, 4)
+  le(out, BASE + HEADERS, 8)
+  le(out, 64, 8)
+  le(out, 0, 12) // no section table, no flags
+  le(out, 64, 2)
+  le(out, 56, 2)
+  le(out, 1, 2)
+  le(out, 0, 6)
+  let size = HEADERS + code.len() * 4 + data.len()
+  le(out, 1, 4)  // PT_LOAD
+  le(out, 5, 4)  // read and execute
+  le(out, 0, 8)
+  le(out, BASE, 8)
+  le(out, BASE, 8)
+  le(out, size, 8)
+  le(out, size, 8)
+  le(out, 65536, 8) // also loadable on hosts with 64 KiB pages
+  for word in code { le(out, word, 4) }
+  for byte in data { out.push(byte) }
+  return out
+}
+
+fn die(message: view String, status: Int) {
+  io.eprintln("a64: {message}")
+  env.exit(status)
+}
+
+fn unsupported(what: view String) { die("unsupported: {what}", 3) }
+
+fn hex_digit(byte: Int) -> Int {
+  if byte >= 48 && byte <= 57 { return byte - 48 }
+  if byte >= 97 && byte <= 102 { return byte - 87 }
+  die("invalid text literal in IR", 2)
+  return 0
+}
+
+fn movz(reg: Int, immediate: Int) -> Int { return 0xd2800000 + immediate * 32 + reg }
+fn movk16(reg: Int, immediate: Int) -> Int { return 0xf2a00000 + immediate * 32 + reg }
+
+fn generate(p: view ir.Program) -> List<UInt8> {
+  if p.functions.len() != 1 || p.externs.len() != 0 { unsupported("function calls") }
+  let func = p.functions.at(p.main)
+  if func.blocks.len() != 1 || func.params != 0 { unsupported("control flow or parameters") }
+  let block = func.blocks.at(0)
+  match block.term {
+    Return(-1) => {}
+    _ => { unsupported("terminator other than a void return") }
+  }
+  var registers = List<Int>.new()
+  for i in 0..func.registers { registers.push(-1) }
+  var code = List<Int>.new()
+  var data = List<UInt8>.new()
+  var addresses = List<Address>.new()
+  for inst in block.insts {
+    match inst.kind {
+      Loc => {}
+      Text => { registers.set(inst.d, inst.n) }
+      PrintText => {
+        let id = registers.at(inst.a)
+        if id < 0 || id >= p.texts.len() { unsupported("nonliteral text") }
+        let hex = p.texts.at(id)
+        if hex.len() % 2 != 0 { die("invalid text literal in IR", 2) }
+        let length = hex.len() / 2 + 1
+        if length > 4294967295 { unsupported("literal size above 4 GiB") }
+        code.push(movz(0, 1))
+        addresses.push(Address { instruction: code.len(), offset: data.len() })
+        code.push(0) // relocated movz x1
+        code.push(0) // relocated movk x1, lsl #16
+        code.push(movz(2, length % 65536))
+        code.push(movk16(2, length / 65536))
+        code.push(movz(8, 64)) // Linux write
+        code.push(0xd4000001) // svc #0
+        for i in 0..length - 1 {
+          data.push((hex_digit(hex.byte(i * 2)) * 16 + hex_digit(hex.byte(i * 2 + 1))).to_uint8())
+        }
+        data.push(10.to_uint8())
+      }
+      _ => { unsupported("instruction other than literal text or print_text") }
+    }
+  }
+  code.push(movz(0, 0))
+  code.push(movz(8, 93)) // Linux exit
+  code.push(0xd4000001)
+  let data_base = BASE + HEADERS + code.len() * 4
+  if data_base + data.len() > 4294967296 { unsupported("image above the 32-bit address range") }
+  for fix in addresses {
+    let address = data_base + fix.offset
+    code.set(fix.instruction, movz(1, address % 65536))
+    code.set(fix.instruction + 1, movk16(1, address / 65536))
+  }
+  return image(code, data)
+}
+
+fn main() {
+  let args = env.args()
+  if args.len() != 4 || args.at(2) != "-o" { die("usage: a64 FILE.ir -o BIN", 2) }
+  var program = ir.empty()
+  match fs.read_to_string(args.at(1)) {
+    Err(error) => { die(error.message, 2) }
+    Ok(source) => {
+      let bad = ir.read(source, program)
+      if bad != 0 { die("line {bad} is not part of a dump", 2) }
+    }
+  }
+  if program.main < 0 || program.main >= program.functions.len() {
+    die("the dump has no valid entry point (use `yerux ir --full`)", 2)
+  }
+  let bytes = generate(program)
+  match fs.write_bytes(args.at(3), bytes) {
+    Err(error) => { die(error.message, 2) }
+    Ok(_) => {}
+  }
+  match fs.set_permissions(args.at(3), 493) {
+    Err(error) => { die(error.message, 2) }
+    Ok(_) => {}
+  }
+}

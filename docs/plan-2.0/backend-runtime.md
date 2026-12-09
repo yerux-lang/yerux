@@ -319,6 +319,12 @@ Estado:
   goldens de stdlib y concurrencia.
 - **B4, paridad medida:** el emisor en Yerux pasa los 630 programas del corpus (stdout, código y primera línea de
   pánico). El lowering sigue siendo el de Rust. Falta comprobar fugas en todo el corpus con `--debug-alloc`.
+- **B7, primer ELF AArch64 en Yerux.** `selfhost/a64.yx` lee el IR común y genera un ELF estático
+  para un `main` lineal con impresiones de texto literal. `tests/a64_yx.sh` comprueba en QEMU
+  una salida con Unicode y una línea vacía, la igualdad byte a byte entre dos emisiones y
+  el rechazo de una instrucción fuera del subconjunto. Pasa con IR de Rust y con IR de `lower`
+  si se indica una instalación en `SELFHOST_BIN_DIR`. Quedan registros, operaciones escalares,
+  saltos y llamadas antes de portar el runtime y medir el corpus.
 
 Dependencias con las otras áreas: B1 necesita H2 (rendimiento y memoria) y la entrega de tipos del front de
 `selfhost.md`; su hito H9 y el paso 2 de `bootstrap-y-release.md` (bootstrap nativo) esperan a B4 y B5. B10 se
