@@ -1,0 +1,27 @@
+// mode: run
+import std.http.server
+
+fn parsed(raw: view String) -> server.Request {
+  match server.parse(raw, 0, server.config()) {
+    server.Step.Done(req, _) => { return move req }
+    _ => { panic("test request did not parse") }
+  }
+}
+
+fn main() {
+  let req = parsed("POST /register HTTP/1.1\r\nHost: local\r\nContent-Type: Application/X-Www-Form-Urlencoded; charset=utf-8\r\nContent-Length: 21\r\n\r\nname=Ada+Lovelace&x=1")
+  let fields = match server.form_urlencoded(req) {
+    Ok(value) => { move value }
+    Err(problem) => { panic(problem) }
+  }
+  assert(fields.len() == 2)
+  assert(fields.at(0).0.eq("name"))
+  assert(fields.at(0).1.eq("Ada Lovelace"))
+  assert(fields.at(1).1.eq("1"))
+  let bad_type = parsed("POST / HTTP/1.1\r\nHost: local\r\nContent-Type: text/plain\r\nContent-Length: 3\r\n\r\nx=1")
+  match server.form_urlencoded(bad_type) {
+    Err(problem) => { assert(problem.eq("form Content-Type must be application/x-www-form-urlencoded")) }
+    Ok(_) => { assert(false) }
+  }
+  print("request form decoding ok")
+}
