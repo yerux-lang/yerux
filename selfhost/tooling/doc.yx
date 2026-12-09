@@ -1,0 +1,381 @@
+// Extract public API documentation from source, even when the source does not compile.
+import std.fs
+import std.io
+import std.path
+import std.process
+
+struct Item {
+  kind: String,
+  name: String,
+  signature: String,
+  doc: String,
+  owner: String,
+}
+
+struct Module {
+  name: String,
+  doc: String,
+  items: List<Item>,
+}
+
+fn without_prefix(value: view String, prefix: view String) -> String {
+  if value.starts_with(prefix) { return value.slice(prefix.len(), value.len()) }
+  return String.from(value)
+}
+
+// Ignore braces and comment markers inside a string, and ignore trailing comments.
+fn code_of(line: view String) -> String {
+  var code = String.new()
+  var quoted = false
+  var escaped = false
+  for i in 0..line.len() {
+    let byte = line.byte(i)
+    if quoted {
+      if escaped { escaped = false }
+      else if byte == 92 { escaped = true }
+      else if byte == 34 { quoted = false; code.push_byte(byte) }
+    } else if byte == 34 {
+      quoted = true
+      code.push_byte(byte)
+    } else if byte == 47 && i + 1 < line.len() && line.byte(i + 1) == 47 {
+      break
+    } else { code.push_byte(byte) }
+  }
+  return code
+}
+
+fn depth_delta(code: view String) -> Int {
+  var depth = 0
+  for i in 0..code.len() {
+    if code.byte(i) == 123 { depth = depth + 1 }
+    else if code.byte(i) == 125 { depth = depth - 1 }
+  }
+  return depth
+}
+
+fn identifier(value: view String) -> String {
+  var end = 0
+  while end < value.len() {
+    let c = value.byte(end)
+    if c != 95 && !(c >= 48 && c <= 57) && !(c >= 65 && c <= 90) && !(c >= 97 && c <= 122) {
+      break
+    }
+    end = end + 1
+  }
+  return value.slice(0, end)
+}
+
+fn declaration_kind(line: view String) -> String {
+  for kind in ["fn", "struct", "enum", "trait", "const", "type"] {
+    if line.starts_with("{kind} ") { return String.from(kind) }
+  }
+  return String.new()
+}
+
+fn declaration_name(line: view String, kind: view String) -> String {
+  return identifier(line.slice(kind.len(), line.len()).trim_start())
+}
+
+fn signature(lines: view List<String>, start: Int) -> String {
+  var result = String.new()
+  var depth = 0
+  for i in start..lines.len() {
+    let line = code_of(lines.at(i)).trim()
+    if result.len() > 0 { result.push_byte(32) }
+    for j in 0..line.len() {
+      let b = line.byte(j)
+      if b == 40 || b == 60 { depth = depth + 1 }
+      else if b == 41 || (b == 62 && (j == 0 || line.byte(j - 1) != 45)) { depth = depth - 1 }
+      else if b == 123 && depth <= 0 {
+        result.push_str(line.slice(0, j).trim())
+        return result
+      }
+    }
+    result.push_str(line)
+    if depth <= 0 && !line.ends_with(",") && !line.ends_with("(") { break }
+  }
+  return result
+}
+
+fn type_body(lines: view List<String>, start: Int) -> String {
+  var result = String.new()
+  var depth = 0
+  var opened = false
+  for i in start..lines.len() {
+    let line = code_of(lines.at(i)).trim_end()
+    depth = depth + depth_delta(line)
+    opened = opened || line.contains("{{")
+    if line.trim().len() > 0 {
+      if result.len() > 0 { result.push_byte(10) }
+      result.push_str(line)
+      if !opened && !line.ends_with(",") { break }
+    }
+    if opened && depth <= 0 { break }
+  }
+  return result
+}
+
+fn impl_owner(line: view String) -> String {
+  var head = line.slice(4, line.len())
+  let brace = head.find("{{")
+  if brace >= 0 { head = head.slice(0, brace) }
+  let parts = head.split(" for ")
+  return identifier(parts.at(parts.len() - 1).trim())
+}
+
+fn extract(name: view String, source: view String) -> Module {
+  let lines = source.lines()
+  var module_doc = String.new()
+  var pending = List<String>.new()
+  var depth = 0
+  var owner = String.new()
+  var public_types = List<String>.new()
+  var candidates = List<Item>.new()
+  for i in 0..lines.len() {
+    let raw = lines.at(i)
+    let line = raw.trim()
+    if line.starts_with("//!") {
+      module_doc.push_str(without_prefix(line.slice(3, line.len()), " "))
+      module_doc.push_byte(10)
+    } else if line.starts_with("///") {
+      pending.push(without_prefix(line.slice(3, line.len()), " "))
+    } else if line.len() == 0 { pending.clear() }
+    else if !line.starts_with("//") && !line.starts_with("@") {
+      let doc = pending.join("\n")
+      pending.clear()
+      let public_item = line.starts_with("pub ")
+      let rest = without_prefix(line, "pub ").trim_start()
+      let kind = declaration_kind(rest)
+      if depth == 0 {
+        if kind.len() > 0 {
+          let item_name = declaration_name(rest, kind)
+          if item_name.len() > 0 {
+            if kind == "trait" && public_item { owner = String.from(item_name) }
+            if public_item {
+              if kind == "struct" || kind == "enum" || kind == "trait" {
+                public_types.push(String.from(item_name))
+              }
+              let sig = if kind == "struct" || kind == "enum" { type_body(lines, i) } else { signature(lines, i) }
+              candidates.push(Item {
+                kind: String.from(kind), name: String.from(item_name), doc: String.from(doc),
+                signature: without_prefix(sig, "pub "), owner: String.new(),
+              })
+            }
+          }
+        } else if rest.starts_with("impl") { owner = impl_owner(rest) }
+      } else if depth == 1 && owner.len() > 0 && kind == "fn" {
+        let method = declaration_name(rest, kind)
+        if method.len() > 0 {
+          candidates.push(Item {
+            kind: String.from("method"), name: "{owner}.{method}", doc: String.from(doc),
+            signature: without_prefix(signature(lines, i), "pub "), owner: String.from(owner),
+          })
+        }
+      }
+      depth = depth + depth_delta(code_of(raw))
+      if depth <= 0 { depth = 0; owner.clear() }
+    }
+  }
+  if module_doc.trim().len() == 0 {
+    for raw in lines {
+      let line = raw.trim()
+      if line.starts_with("///") || !line.starts_with("//") { break }
+      module_doc.push_str(without_prefix(line.slice(2, line.len()), " "))
+      module_doc.push_byte(10)
+    }
+  }
+  var items = List<Item>.new()
+  for item in candidates {
+    var visible = item.owner.len() == 0
+    for public_type in public_types {
+      if public_type.eq(item.owner) { visible = true; break }
+    }
+    if visible {
+      items.push(Item {
+        kind: String.from(item.kind), name: String.from(item.name), doc: String.from(item.doc),
+        signature: String.from(item.signature), owner: String.from(item.owner),
+      })
+    }
+  }
+  return Module { name: String.from(name), doc: move module_doc, items: move items }
+}
+
+fn escape_html(value: view String) -> String {
+  return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+fn page_url(stem: view String, ext: view String) -> String {
+  let hex = String.from("0123456789ABCDEF")
+  var url = String.new()
+  for i in 0..stem.len() {
+    let b = stem.byte(i)
+    if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+       b == 45 || b == 46 || b == 95 || b == 126 {
+      url.push_byte(b)
+    } else {
+      url.push_byte(37)
+      url.push_byte(hex.byte(b / 16))
+      url.push_byte(hex.byte(b % 16))
+    }
+  }
+  url.push_str(".{ext}")
+  return url
+}
+
+fn inline_html(value: view String) -> String {
+  let escaped = escape_html(value)
+  var out = String.new()
+  var code = false
+  for part in escaped.split("`") {
+    if code { out.push_str("<code>{part}</code>") }
+    else { out.push_str(part) }
+    code = !code
+  }
+  return out
+}
+
+fn flush_paragraph(out: mut String, paragraph: mut List<String>) {
+  if paragraph.len() == 0 { return }
+  out.push_str("<p>{inline_html(paragraph.join(" "))}</p>\n")
+  paragraph.clear()
+}
+
+fn doc_html(doc: view String) -> String {
+  var out = String.new()
+  var paragraph = List<String>.new()
+  var fence = false
+  for line in doc.lines() {
+    let trimmed = line.trim()
+    if trimmed.starts_with("```") {
+      flush_paragraph(out, paragraph)
+      if fence { out.push_str("</code></pre>\n") }
+      else { out.push_str("<pre><code>") }
+      fence = !fence
+    } else if fence {
+      out.push_str(escape_html(line))
+      out.push_byte(10)
+    } else if trimmed.len() == 0 { flush_paragraph(out, paragraph) }
+    else { paragraph.push(String.from(trimmed)) }
+  }
+  flush_paragraph(out, paragraph)
+  if fence { out.push_str("</code></pre>\n") }
+  return out
+}
+
+fn html_page(title: view String, body: view String) -> String {
+  let css = "body{{font-family:sans-serif;max-width:50rem;margin:2rem auto;padding:0 1rem;line-height:1.5}}pre{{background:#f4f4f4;padding:.6rem;overflow:auto}}code{{background:#f4f4f4}}h3,h4{{font-family:monospace}}"
+  return "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>{escape_html(title)}</title><style>{css}</style></head><body>\n{body}</body></html>\n"
+}
+
+fn render_item(out: mut String, item: view Item, html: Bool, method: Bool) {
+  if html {
+    let level = if method { 4 } else { 3 }
+    let name = escape_html(item.name)
+    out.push_str("<h{level} id=\"{name}\">{name}</h{level}>\n")
+    out.push_str("<pre><code>{escape_html(item.signature)}</code></pre>\n")
+    out.push_str(doc_html(item.doc))
+  } else {
+    let heading = if method { String.from("####") } else { String.from("###") }
+    out.push_str("{heading} `{item.name}`\n\n```yerux\n{item.signature}\n```\n\n")
+    let description = item.doc.trim()
+    if description.len() > 0 { out.push_str("{description}\n\n") }
+  }
+}
+
+fn module_page(module: view Module, html: Bool) -> String {
+  var out = String.new()
+  if html {
+    out.push_str("<p><a href=\"index.html\">index</a></p>\n<h1>Module <code>{escape_html(module.name)}</code></h1>\n")
+    out.push_str(doc_html(module.doc))
+  } else {
+    out.push_str("# Module `{module.name}`\n\n")
+    let description = module.doc.trim()
+    if description.len() > 0 { out.push_str("{description}\n\n") }
+  }
+  let kinds = ["struct", "enum", "trait", "type", "const", "fn"]
+  let titles = ["Structs", "Enums", "Traits", "Types", "Constants", "Functions"]
+  for i in 0..6 {
+    var started = false
+    for item in module.items {
+      if !item.kind.eq(kinds.at(i)) { continue }
+      if !started {
+        let title = titles.at(i)
+        if html { out.push_str("<h2>{title}</h2>\n") }
+        else { out.push_str("## {title}\n\n") }
+        started = true
+      }
+      render_item(out, item, html, false)
+      for method in module.items {
+        if method.kind == "method" && method.owner.eq(item.name) {
+          render_item(out, method, html, true)
+        }
+      }
+    }
+  }
+  if html { return html_page("Module {module.name}", out) }
+  return out
+}
+
+fn summary(doc: view String) -> String {
+  for line in doc.lines() {
+    let value = line.trim()
+    if value.len() > 0 { return value }
+  }
+  return String.new()
+}
+
+fn write_page(file: view String, contents: view String) -> Bool {
+  match fs.write(file, contents) {
+    Err(error) => { io.eprintln("could not write {file}: {error.message}"); return false }
+    Ok(count) => { return true }
+  }
+}
+
+pub fn generate(names: view List<String>, sources: view List<String>, output: view String, html: Bool) -> Int {
+  if names.len() == 0 { io.eprintln("no .yx files to document"); return 1 }
+  var modules = List<Module>.new()
+  for i in 0..names.len() {
+    let file = sources.at(i)
+    match fs.read_to_string(file) {
+      Err(error) => { io.eprintln("could not read {file}: {error.message}"); return 1 }
+      Ok(source) => { modules.push(extract(names.at(i), source)) }
+    }
+  }
+  var args = String.from("-p,--").split(",")
+  args.push(String.from(output))
+  match process.run("mkdir", args) {
+    Err(error) => { io.eprintln("could not create {output}: {error.message}"); return 1 }
+    Ok(created) => {
+      if created.status.code != 0 || created.status.signal != 0 {
+        io.eprintln("could not create {output}: {created.stderr.trim()}")
+        return 1
+      }
+    }
+  }
+  let ext = if html { String.from("html") } else { String.from("md") }
+  let title = "API documentation"
+  var index = String.new()
+  if html {
+    index.push_str("<h1>{title}</h1>\n<table>\n<tr><th>Module</th><th>Summary</th><th>Items</th></tr>\n")
+  } else { index.push_str("# {title}\n\n| Module | Summary | Items |\n|---|---|---|\n") }
+  var count = 0
+  for module in modules {
+    let stem = String.from(module.name)
+    let items = module.items.len()
+    count = count + items
+    if !write_page(path.join(output, "{stem}.{ext}"), module_page(module, html)) { return 1 }
+    let description = summary(module.doc)
+    let url = page_url(stem, ext)
+    if html {
+      index.push_str("<tr><td><a href=\"{url}\"><code>{escape_html(stem)}</code></a></td>")
+      index.push_str("<td>{inline_html(description)}</td><td>{items}</td></tr>\n")
+    } else { index.push_str("| [`{stem}`]({url}) | {description} | {items} |\n") }
+  }
+  if html {
+    index.push_str("</table>\n")
+    index = html_page(title, index)
+  }
+  if !write_page(path.join(output, "index.{ext}"), index) { return 1 }
+  print("documented {count} items in {modules.len()} modules -> {output}/index.{ext}")
+  return 0
+}

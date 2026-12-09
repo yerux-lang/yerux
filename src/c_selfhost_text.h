@@ -318,15 +318,17 @@ static inline bool sc_read_file(String *path, String *data, String *error) {
   return true;
 }
 
-static inline bool sc_is_file(String *path) {
+static inline bool sc_path_is(String *path, bool directory) {
   if (path->len && memchr(path->d, 0, (size_t)path->len)) return false;
   String name = nx_str_from(nx_str_view(path));
   nx_str_push_byte(&name, 0);
   struct stat st;
-  bool found = stat(name.d, &st) == 0 && S_ISREG(st.st_mode);
+  bool found = stat(name.d, &st) == 0 && (directory ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode));
   nx_str_free(&name);
   return found;
 }
+
+static inline bool sc_is_file(String *path) { return sc_path_is(path, false); }
 
 static inline void sc_eprint(Str s) {
   fflush(stdout);

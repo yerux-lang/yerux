@@ -9,6 +9,7 @@
 | `check/` | `type_terms.yx`, `ownership.yx`, `comptime.yx`, `names.yx`: what `types.yx` and `codegen.yx` build on | [check/README.md](check/README.md) |
 | `backend/` | `x64alloc.yx`: register allocation for `x64.yx` | [backend/README.md](backend/README.md) |
 | `pkg/` | `semver.yx`, `package_*.yx`: manifests, resolution, git sources | [pkg/README.md](pkg/README.md) |
+| `tooling/` | `doc.yx` extracts API documentation and renders Markdown and HTML | [docs/SELFHOST.md](../docs/SELFHOST.md#toolchain-free-cli-audit) |
 
 Imports are written from the folder of the entry file: `import front.ast`, `import pkg.semver`; the code keeps
 calling `ast.child(..)`, `semver.parse(..)` (the last segment names the module). A stage that is an entry point
@@ -65,7 +66,7 @@ file and writes its own, so a stage can be run, diffed and tested alone.
 
 | File | Does |
 |---|---|
-| `yerux-self.yx` | the driver: `build`, `check`, `c`, `test`, `new/add/remove/lock/update`, `--stage2`; the stage binaries are installed beside it |
+| `yerux-self.yx` | the driver for `build`, `run`, `check`, `c`, `test`, `fmt`, `doc`, `new/add/remove/lock/update` and `--stage2`. Install the stage binaries beside it. |
 | `pkg/package_manifest.yx`, `pkg/package_resolve.yx`, `pkg/package_git.yx`, `package_tool.yx`, `pkg/semver.yx` | manifests, version resolution, git sources, `add`/`lock` commands |
 | `prelude_spawn.yx` | the piece of the prelude that `scope`/`spawn` programs need |
 

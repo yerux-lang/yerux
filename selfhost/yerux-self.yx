@@ -1,16 +1,17 @@
 // Driver for the self-hosted compiler. The stage binaries are installed beside it.
 //
-//   yerux-self build|run|test|check|fmt|c ...   yerux-self new|add|remove|lock|update
+//   yerux-self build|run|test|check|fmt|doc|c ...   yerux-self new|add|remove|lock|update
 //
 // It runs lexer -> parser -> resolve -> types -> codegen (or lower -> x64/a64) as separate programs and cleans up
 // between them; `--stage2` rebuilds the compiler itself (the fixpoint of tests/selfhost_stage2.sh). Not covered:
-// anything the Rust driver (src/main.rs) has beyond these commands, e.g. `doc`, `lsp`, `bench`. Plan: docs/plan-2.0/selfhost.md.
+// anything the Rust driver (src/main.rs) has beyond these commands, e.g. `lsp`, `bench`. Plan: docs/plan-2.0/selfhost.md.
 import std.env
 import std.fs
 import std.io
 import std.path
 import std.process
 import front.ast
+import tooling.doc
 
 struct Build {
   runtime: String,
@@ -1337,7 +1338,6 @@ fn run_fmt(cli: view List<String>) -> Int {
   if paths.len() == 0 { paths.push(String.from(".")) }
   var files = List<String>.new()
   for input in paths {
-    if !fs.exists(input) { report("fmt", "could not read {input}"); return 2 }
     if !source_files(input, files, false, false) { return 2 }
   }
   let stages = match env.current_exe() {
@@ -1400,11 +1400,65 @@ fn remove_work(work: view String) -> Bool {
   return false
 }
 
+fn doc_usage() {
+  print("usage: yerux-self doc [--html|--markdown] [-o DIRECTORY] [FILE.yx|DIR ...]")
+}
+
+fn run_doc(cli: view List<String>) -> Int {
+  var html = false
+  var output = String.from("target/doc")
+  var paths = List<String>.new()
+  var i = 2
+  while i < cli.len() {
+    let arg = cli.at(i)
+    if arg == "--help" || arg == "-h" { doc_usage(); return 0 }
+    if arg == "--html" { html = true }
+    else if arg == "--markdown" { html = false }
+    else if arg == "-o" {
+      i = i + 1
+      if i == cli.len() { io.eprintln("-o needs a directory"); doc_usage(); return 2 }
+      output = String.from(cli.at(i))
+    } else if arg.starts_with("-") {
+      io.eprintln("unknown option {arg}")
+      doc_usage()
+      return 2
+    } else { paths.push(String.from(arg)) }
+    i = i + 1
+  }
+  if paths.len() == 0 {
+    if fs.is_file("yerux.toml") && fs.is_dir("src") { paths.push(String.from("src")) }
+    else { paths.push(String.from(".")) }
+  }
+  var names = List<String>.new()
+  var files = List<String>.new()
+  for input in paths {
+    if fs.is_file(input) {
+      files.push(String.from(input))
+      names.push(path.stem(input))
+    } else if fs.is_dir(input) {
+      let start = files.len()
+      if !source_files(input, files, false, false) { return 1 }
+      for at in start..files.len() {
+        let file = files.at(at)
+        match path.relative(input, file) {
+          Err(error) => { report(file, error); return 1 }
+          Ok(relative) => { names.push(path.with_extension(relative, "").replace("/", ".").replace("\\", ".")) }
+        }
+      }
+    } else {
+      io.eprintln("could not read {input}")
+      return 2
+    }
+  }
+  return doc.generate(names, files, output, html)
+}
+
 fn usage() {
   print("usage: yerux-self [build|check|c] [FILE.yx|PROJECT_DIR|yerux.toml] [-o OUTPUT] [--debug|--release] [--no-opt] [--runtime DIRECTORY] [--locked] [--native|--backend-c|--emit-ast|--keep-c] [--target x86-64|aarch64] | --stage2 [--sources DIR] [-o DIR]")
   print("usage: yerux-self run [FILE.yx|PROJECT_DIR|yerux.toml] [--native|--backend-c] [-- PROGRAM_ARGS...]")
   fmt_usage()
   test_usage()
+  doc_usage()
   print("usage: yerux-self new|add|remove|lock|update [--help]")
 }
 
@@ -1455,6 +1509,7 @@ fn main() {
   let cli = env.args()
   if cli.len() > 1 && cli.at(1) == "test" { env.exit(run_tests(cli)); return }
   if cli.len() > 1 && cli.at(1) == "fmt" { env.exit(run_fmt(cli)); return }
+  if cli.len() > 1 && cli.at(1) == "doc" { env.exit(run_doc(cli)); return }
   if cli.len() > 1 && (cli.at(1) == "new" || cli.at(1) == "add" || cli.at(1) == "remove" || cli.at(1) == "lock" || cli.at(1) == "update") {
     env.exit(run_package_command(cli))
     return

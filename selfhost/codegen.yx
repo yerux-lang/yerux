@@ -1571,9 +1571,10 @@ fn bootstrap_call(gen: mut Generator, tree: view List<ast.AstNode>, name: view S
     if name == "std__io__eprintln" { return temp(gen, tree, ty, "sc_eprintln({text_view(left)})") }
     if name == "std__io__eprint" { return temp(gen, tree, ty, "sc_eprint({text_view(left)})") }
     if name == "std__env__exit" || name == "std__io__exit" || name == "std__io__exit_clean" { return temp(gen, tree, ty, "exit((int)({left.code}))") }
-    if name == "std__fs__is_file" || name == "std__fs__read_to_string" {
+    if name == "std__fs__is_file" || name == "std__fs__is_dir" || name == "std__fs__read_to_string" {
       let path = coerce(gen, tree, move left, String.from("String"))
       if name == "std__fs__is_file" { return temp(gen, tree, ty, "sc_is_file(&({path.code}))") }
+      if name == "std__fs__is_dir" { return temp(gen, tree, ty, "sc_path_is(&({path.code}), true)") }
       let result = temp(gen, tree, ty, String.from("{{0}}"))
       line(gen, "if (sc_read_file(&({path.code}), &{result.code}.v1.p0, &{result.code}.v2.p0.m6d657373616765)) {{")
       line(gen, "{result.code}.tag = 1;")

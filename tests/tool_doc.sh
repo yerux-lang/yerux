@@ -2,7 +2,8 @@
 # yerux doc: Markdown/HTML API pages with a module index, built from `///` comments of public items only.
 set -u
 cd "$(dirname "$0")/.."
-Y="$(pwd)/${YERUX:-target/debug/yerux}"
+Y="${YERUX:-target/debug/yerux}"
+case "$Y" in /*) ;; *) Y="$PWD/$Y" ;; esac
 [ -x "$Y" ] || Y="$(pwd)/target/release/yerux"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
