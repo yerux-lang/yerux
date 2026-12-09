@@ -773,6 +773,8 @@ fn no_expression(p: mut Parser) {
       return
     }
   }
+  // the rejection is at this token, even if the parse goes on past it
+  if !p.failed && p.error_line == 0 { p.error_line = p.tokens.at(p.i).line }
   let first = fail(p, "expected an expression")
 }
 
