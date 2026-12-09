@@ -15,6 +15,10 @@ const BASE: Int = 4194304
 const DATA: Int = 268435456
 const THREAD_CONTEXT: Int = DATA + 65536
 const PRINT_LOCK: Int = THREAD_CONTEXT + 64
+const HEAP_LOCK: Int = THREAD_CONTEXT + 72
+const HEAP_STATE: Int = THREAD_CONTEXT + 128 // bump, end, then free-list heads indexed by class
+const HEAP_SMALL_MAX: Int = 65536
+const HEAP_ARENA: Int = 1048576
 const THREAD_PAGE: Int = 65536
 const THREAD_MAPPING: Int = 2 * THREAD_PAGE + 2097152
 const THREAD_CODE: Int = 1 // offsets in words
@@ -56,6 +60,8 @@ struct Asm {
   thread_double_panic: Int,
   print_lock: Int,
   print_unlock: Int,
+  heap_lock: Int,
+  heap_unlock: Int,
   threaded: Bool,
   pthreads: Int,
 }
@@ -403,20 +409,106 @@ fn write_literal(a: mut Asm, fd: Int, text: view String) {
   emit_write(a, fd)
 }
 
-// Each allocation is a private mapping with its mapped length in the first word.
+// mmap an anonymous region of length x1 and return its address in x0.
+fn heap_map(code: mut List<Int>) {
+  code.push(movz(0, 0))
+  code.push(movz(2, 3)) // PROT_READ | PROT_WRITE
+  code.push(movz(3, 34)) // MAP_PRIVATE | MAP_ANONYMOUS
+  code.push(0x92800004) // movn x4, #0 (no file)
+  code.push(movz(5, 0))
+  svc(code, 222)
+}
+
+fn lock_heap(a: mut Asm) {
+  if a.threaded {
+    a.code.push(0xa9bf7be0) // stp x0, x30, [sp, #-16]!
+    call(a, a.heap_lock)
+    load(a.code, 0, 0)
+  }
+}
+
+fn unlock_heap(a: mut Asm) {
+  if a.threaded {
+    store(a.code, 0, 0)
+    call(a, a.heap_unlock)
+    a.code.push(0xa8c17be0) // ldp x0, x30, [sp], #16
+  }
+}
+
+// Each block starts with its size. Small blocks share arenas and use power-of-two
+// classes (16 through 65536 bytes); large blocks keep their own mappings.
 fn runtime_heap(a: mut Asm, p: view ir.Program) {
+  let large = label(a)
+  let classify = label(a)
+  let bump = label(a)
+  let new_arena = label(a)
+  let small_done = label(a)
+  let small_oom = label(a)
   bind(a, a.allocate)
-  a.code.push(0xf100001f) // cmp x0, #0
+  compare_zero(a.code, 0)
   panic_if(a, 11, "out of memory", p, 0)
-  a.code.push(0xb1002001) // adds x1, x0, #8 (mapping size)
+  a.code.push(0xb1002000) // adds x0, x0, #8 (include the header)
   panic_if(a, 6, "out of memory", p, 0)
-  a.code.push(movz(0, 0))
-  a.code.push(movz(2, 3)) // PROT_READ | PROT_WRITE
-  a.code.push(movz(3, 34)) // MAP_PRIVATE | MAP_ANONYMOUS
-  a.code.push(0x92800004) // movn x4, #0 (no file)
-  a.code.push(movz(5, 0))
-  svc(a.code, 222) // mmap
-  a.code.push(0xf100001f) // cmp x0, #0
+  constant(a.code, 1, HEAP_SMALL_MAX)
+  a.code.push(0xeb01001f) // cmp x0, x1
+  jump_if(a, 8, large)
+  lock_heap(a)
+  mov(a.code, 1, 0)
+  a.code.push(0xf100401f) // cmp x0, #16
+  jump_if(a, 8, classify)
+  a.code.push(movz(1, 16))
+  bind(a, classify)
+  a.code.push(0xd1000422) // sub x2, x1, #1
+  a.code.push(0xdac01042) // clz x2, x2
+  a.code.push(movz(3, 64))
+  a.code.push(0xcb020062) // sub x2, x3, x2 (class)
+  a.code.push(movz(1, 1))
+  a.code.push(0x9ac22021) // lslv x1, x1, x2 (block size)
+  constant(a.code, 4, HEAP_STATE)
+  a.code.push(0x8b020c83) // add x3, x4, x2, lsl #3 (head slot)
+  load_from(a.code, 0, 3, 0)
+  compare_zero(a.code, 0)
+  jump_if(a, 0, bump)
+  load_from(a.code, 5, 0, 0)
+  store_at(a.code, 5, 3, 0)
+  jump(a, small_done)
+
+  bind(a, bump)
+  load_from(a.code, 0, 4, 0)
+  load_from(a.code, 6, 4, 1)
+  compare_zero(a.code, 0)
+  jump_if(a, 0, new_arena)
+  a.code.push(0x8b010005) // add x5, x0, x1 (next bump)
+  a.code.push(0xeb0600bf) // cmp x5, x6
+  jump_if(a, 8, new_arena)
+  store_at(a.code, 5, 4, 0)
+  store_at(a.code, 1, 0, 0)
+  a.code.push(0x91002000) // add x0, x0, #8
+  bind(a, small_done)
+  unlock_heap(a)
+  a.code.push(0xd65f03c0)
+
+  bind(a, new_arena)
+  mov(a.code, 9, 1)
+  constant(a.code, 1, HEAP_ARENA)
+  heap_map(a.code)
+  compare_zero(a.code, 0)
+  jump_if(a, 11, small_oom)
+  constant(a.code, 4, HEAP_STATE)
+  store_at(a.code, 0, 4, 0)
+  a.code.push(0x8b010005) // add x5, x0, x1
+  store_at(a.code, 5, 4, 1)
+  mov(a.code, 1, 9)
+  jump(a, bump)
+  bind(a, small_oom)
+  unlock_heap(a)
+  compare_zero(a.code, 0)
+  panic_if(a, 11, "out of memory", p, 0)
+
+  bind(a, large)
+  mov(a.code, 1, 0)
+  heap_map(a.code)
+  compare_zero(a.code, 0)
   panic_if(a, 11, "out of memory", p, 0)
   a.code.push(0xf9000001) // str x1, [x0]
   a.code.push(0x91002000) // add x0, x0, #8
@@ -424,8 +516,26 @@ fn runtime_heap(a: mut Asm, p: view ir.Program) {
 
   bind(a, a.free)
   let done = label(a)
-  a.code.push(0xf100001f) // cmp x0, #0
+  let unmap = label(a)
+  compare_zero(a.code, 0)
   jump_if(a, 0, done)
+  a.code.push(0xf85f8001) // ldur x1, [x0, #-8]
+  constant(a.code, 2, HEAP_SMALL_MAX)
+  a.code.push(0xeb02003f) // cmp x1, x2
+  jump_if(a, 8, unmap)
+  lock_heap(a)
+  a.code.push(0xf85f8001) // ldur x1, [x0, #-8]
+  a.code.push(0xdac01022) // clz x2, x1
+  a.code.push(movz(3, 63))
+  a.code.push(0xcb020062) // sub x2, x3, x2 (class)
+  constant(a.code, 4, HEAP_STATE)
+  a.code.push(0x8b020c83) // add x3, x4, x2, lsl #3 (head slot)
+  load_from(a.code, 5, 3, 0)
+  store_at(a.code, 5, 0, 0)
+  store_at(a.code, 0, 3, 0)
+  unlock_heap(a)
+  a.code.push(0xd65f03c0)
+  bind(a, unmap)
   a.code.push(0xd1002000) // sub x0, x0, #8
   a.code.push(0xf9400001) // ldr x1, [x0]
   svc(a.code, 215) // munmap
@@ -473,12 +583,12 @@ fn futex(code: mut List<Int>, operation: Int) {
 
 // The fast path stays entirely in user space. Under contention, sleep on the
 // lock word and recheck it after every wake (including spurious/EINTR wakes).
-fn runtime_print_lock(a: mut Asm) {
-  bind(a, a.print_lock)
+fn runtime_lock(a: mut Asm, lock: Int, unlock: Int, addr: Int) {
+  bind(a, lock)
   let retry = label(a)
   let slow = label(a)
   let got = label(a)
-  constant(a.code, 10, PRINT_LOCK)
+  constant(a.code, 10, addr)
   a.code.push(movz(12, 1))
   bind(a, retry)
   a.code.push(0xc85ffd4b) // ldaxr x11, [x10]
@@ -504,10 +614,10 @@ fn runtime_print_lock(a: mut Asm) {
   bind(a, got)
   a.code.push(0xd65f03c0)
 
-  bind(a, a.print_unlock)
+  bind(a, unlock)
   let release = label(a)
   let done = label(a)
-  constant(a.code, 10, PRINT_LOCK)
+  constant(a.code, 10, addr)
   bind(a, release)
   a.code.push(0xc85ffd4b) // ldaxr x11, [x10]
   a.code.push(0xc80dfd5f) // stlxr w13, xzr, [x10]
@@ -1584,7 +1694,8 @@ fn generate(p: view ir.Program) -> List<UInt8> {
     functions: List<Int>.new(), panics: List<PanicSite>.new(), print_int: -1, print_bool: -1,
     allocate: -1, reallocate: -1, free: -1, memcpy: -1,
     thread_start: -1, thread_wait: -1, thread_recover: -1, thread_double_panic: -1,
-    print_lock: -1, print_unlock: -1, threaded: threaded, pthreads: pthreads,
+    print_lock: -1, print_unlock: -1, heap_lock: -1, heap_unlock: -1,
+    threaded: threaded, pthreads: pthreads,
   }
   a.data.push(10.to_uint8()) // newline
   for hex in p.texts { literal(a, hex) }
@@ -1608,6 +1719,8 @@ fn generate(p: view ir.Program) -> List<UInt8> {
   a.thread_double_panic = label(a)
   a.print_lock = label(a)
   a.print_unlock = label(a)
+  a.heap_lock = label(a)
+  a.heap_unlock = label(a)
   if pthreads >= 0 { mov(a.code, 5, 0) } // loader finalizer
   constant(a.code, 0, DATA)
   a.code.push(0x910003e1) // mov x1, sp (kernel argument and environment block)
@@ -1633,7 +1746,10 @@ fn generate(p: view ir.Program) -> List<UInt8> {
   runtime_print_bool(a)
   runtime_heap(a, p)
   runtime_threads(a, p)
-  if a.threaded { runtime_print_lock(a) }
+  if a.threaded {
+    runtime_lock(a, a.print_lock, a.print_unlock, PRINT_LOCK)
+    runtime_lock(a, a.heap_lock, a.heap_unlock, HEAP_LOCK)
+  }
   for i in 0..a.panics.len() {
     let mark = a.panics.at(i).label
     let start = a.panics.at(i).start

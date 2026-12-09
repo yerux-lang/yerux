@@ -121,7 +121,8 @@ impl Scan {
                 fields.iter().for_each(|(_, f)| self.expr(f))
             }
             EK::Closure { params, body, .. } => {
-                self.scopes.push(params.iter().map(|p| p.name.clone()).collect());
+                self.scopes
+                    .push(params.iter().map(|p| p.name.clone()).collect());
                 self.stmts(body);
                 self.scopes.pop();
             }
@@ -1001,7 +1002,11 @@ impl<'a> Checker<'a> {
             let n = self.tn(ret_ty);
             self.err(
                 diag(
-                    format!("this closure must return {} {} on every path", article(&n), n),
+                    format!(
+                        "this closure must return {} {} on every path",
+                        article(&n),
+                        n
+                    ),
                     pos,
                 )
                 .note("help: add a `return` on every path, so every branch produces a value"),

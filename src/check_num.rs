@@ -85,8 +85,11 @@ impl<'a> Checker<'a> {
                     ret: f.ret,
                 };
                 self.sigs.insert(name.to_string(), sig.clone());
-                self.queue
-                    .push((f, "the built-in numeric library".to_string(), self.inst_origin));
+                self.queue.push((
+                    f,
+                    "the built-in numeric library".to_string(),
+                    self.inst_origin,
+                ));
                 Some(sig)
             }
             Err(d) => {
@@ -101,9 +104,9 @@ impl<'a> Checker<'a> {
     pub(super) fn num_mismatch_notes(&mut self, d: Diag, got: Ty, want: Ty, pos: Pos) -> Diag {
         let (g, w) = (self.tn(got), self.tn(want));
         let name = self.pos_names.get(&(pos.line, pos.col)).cloned();
-        let lit = name.as_ref().is_some_and(|n| {
-            n.chars().next().is_some_and(|c| c.is_ascii_digit())
-        });
+        let lit = name
+            .as_ref()
+            .is_some_and(|n| n.chars().next().is_some_and(|c| c.is_ascii_digit()));
         let mut d = d.note(format!(
             "{} and {} are different types: numbers are never converted implicitly",
             g, w

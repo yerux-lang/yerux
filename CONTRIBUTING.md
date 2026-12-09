@@ -33,7 +33,7 @@ the programs and scripts whose name matches.
 tests/run_all.sh 'iter_|^e103'     # a subset: seconds
 tests/run_all.sh --fast             # example programs + every 7th test + tests/fast.list: under a minute
 tests/run_all.sh                    # everything, the pre-push gate (a few minutes on 12 CPUs)
-tests/ci.sh                         # no-warning build + cargo test + the full suite: what CI runs
+tests/ci.sh                         # Rust checks + build + cargo test + the full suite: what CI runs
 ```
 
 Options: `-j N` (or `JOBS=N`), `--times` (slowest first), `--serial`, `--bless [PATTERN]` (rewrite goldens).
@@ -53,8 +53,9 @@ tests/fmt.sh                             # formatter: fixed point, idempotence, 
 When a public `std.*` function is intentionally added or changed, regenerate the API snapshot with
 `python3 scripts/gen_api.py` and review the diff. Bump the snapshot filename when the stdlib minor version changes.
 
-`tests/fmt.sh --bless` rewrites `tests/fmt/ugly.expected` when a formatter change is intended. Keep the tree
-`cargo build --release`-clean of warnings: `tests/ci.sh` treats a warning as a failure.
+`tests/fmt.sh --bless` rewrites `tests/fmt/ugly.expected` when a Yerux formatter change is intended.
+For Rust changes, run `cargo fmt` and `cargo clippy -- -D warnings`. Install the components locally
+with `rustup component add clippy rustfmt`. The CI script checks both before building the release binary.
 
 ## Add a test
 

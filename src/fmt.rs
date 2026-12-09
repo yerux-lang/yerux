@@ -14,7 +14,11 @@
 // The result is idempotent, and `format_source` refuses to return text whose tokens differ from the input.
 use crate::selfhost::RunDirectory;
 use crate::syntax::{lex, Tok, Token};
-use std::{env, fs, path::{Path, PathBuf}, process::Command};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum K {
@@ -942,10 +946,9 @@ impl SelfhostFormatter {
             None => self.session.insert(FormatterSession::start()?),
         };
         let input = session.workspace.0.join("input.yx");
-        fs::write(&input, src).map_err(|error| format!("could not stage formatter input: {error}"))?;
-        let out = Command::new(&session.executable)
-            .arg(&input)
-            .output();
+        fs::write(&input, src)
+            .map_err(|error| format!("could not stage formatter input: {error}"))?;
+        let out = Command::new(&session.executable).arg(&input).output();
         let _ = fs::remove_file(&input);
         let out = out.map_err(|error| format!("could not run selfhost formatter: {error}"))?;
         if !out.status.success() {
@@ -965,11 +968,16 @@ impl SelfhostFormatter {
 impl FormatterSession {
     fn start() -> Result<Self, String> {
         let workspace = RunDirectory::create("selfhost-fmt")?;
-        let compiler = env::current_exe().map_err(|error| format!("could not locate yerux: {error}"))?;
+        let compiler =
+            env::current_exe().map_err(|error| format!("could not locate yerux: {error}"))?;
         let suffix = env::consts::EXE_SUFFIX;
-        let installed = compiler.with_file_name(format!("yerux-fmt-{}{suffix}", crate::VERSION.trim()));
+        let installed =
+            compiler.with_file_name(format!("yerux-fmt-{}{suffix}", crate::VERSION.trim()));
         if installed.is_file() {
-            return Ok(Self { workspace, executable: installed });
+            return Ok(Self {
+                workspace,
+                executable: installed,
+            });
         }
         let executable = workspace.0.join(format!("fmt{suffix}"));
         let out = Command::new(compiler)
@@ -984,6 +992,9 @@ impl FormatterSession {
                 String::from_utf8_lossy(&out.stderr)
             ));
         }
-        Ok(Self { workspace, executable })
+        Ok(Self {
+            workspace,
+            executable,
+        })
     }
 }

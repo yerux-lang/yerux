@@ -22,7 +22,13 @@ const REC_ROUND_MAX: usize = 70; // ... while the body stays below this size
 fn size(f: &IrFunc) -> usize {
     f.blocks
         .iter()
-        .map(|b| b.insts.iter().filter(|i| !matches!(i, Inst::Loc(_))).count() + 1)
+        .map(|b| {
+            b.insts
+                .iter()
+                .filter(|i| !matches!(i, Inst::Loc(_)))
+                .count()
+                + 1
+        })
         .sum()
 }
 

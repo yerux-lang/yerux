@@ -1,0 +1,37 @@
+// Two live allocations in the same size class are adjacent, even when their
+// requested sizes differ. Freed small blocks are reused in LIFO order.
+fn main() {
+  unsafe {
+    let first = __alloc(1)
+    let second = __alloc(8)
+    assert(second == first + 16)
+    __free(first)
+    __free(second)
+    let reused_second = __alloc(4)
+    let reused_first = __alloc(2)
+    assert(reused_second == second)
+    assert(reused_first == first)
+    __free(reused_second)
+    __free(reused_first)
+
+    // Keep more than one arena's worth of blocks live and check both ends.
+    var blocks = List<Int>.new()
+    for i in 0..18 {
+      let block = __alloc(65528)
+      __store8(block, i)
+      __store8(block + 65527, i + 1)
+      blocks.push(block)
+    }
+    let large = __alloc(65529)
+    __store8(large + 65528, 200)
+    for i in 0..18 {
+      let block = blocks.at(i)
+      assert(__load8(block) == i)
+      assert(__load8(block + 65527) == i + 1)
+      __free(block)
+    }
+    assert(__load8(large + 65528) == 200)
+    __free(large)
+  }
+  print("heap classes ok")
+}

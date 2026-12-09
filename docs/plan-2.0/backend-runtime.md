@@ -344,7 +344,7 @@ Estado:
   goldens de stdlib y concurrencia.
 - **B4, paridad medida:** el emisor en Yerux pasa los 630 programas del corpus (stdout, código y primera línea de
   pánico). El lowering sigue siendo el de Rust. Falta comprobar fugas en todo el corpus con `--debug-alloc`.
-- **B7, ELF AArch64 en QEMU (68/68).** `selfhost/a64.yx` lee el IR común y genera un ELF estático
+- **B7, ELF AArch64 en QEMU.** `selfhost/a64.yx` lee el IR común y genera un ELF estático
   con registros virtuales en la pila, constantes de 64 bits, operaciones con desbordamiento
   modular, aritmética comprobada de enteros y comparaciones, saltos y llamadas directas
   con paso de argumentos en registros y pila.
@@ -358,7 +358,11 @@ Estado:
   con el backend AArch64 de Rust. Los structs y arrays fijos usan slots en pila, copias de
   palabras, direcciones indexadas y comprobaciones de límites.
   `fixed_arrays`, `lists`, `strings`, `box`, `closures`, `closures_owned` y `concat`
-  también coinciden, con un heap inicial basado en `mmap`, `munmap` y realocación por copia.
+  también coinciden. El asignador reutiliza bloques de 16 a 65 536 bytes (cabecera incluida),
+  en clases de potencias de dos y arenas de 1 MiB que se conservan durante el proceso.
+  Las reservas mayores usan `mmap` y `munmap` por bloque. El acceso a las listas libres
+  y a la arena se sincroniza entre hilos. `heap_classes` cubre reutilización, varias arenas
+  y ambos lados del umbral; la realocación sigue copiando el prefijo vivo.
   Las llamadas indirectas usan direcciones de función reubicadas y el mismo convenio que las
   llamadas directas. Se comprueba también un `panic` explícito con Unicode.
   La tabla de syscalls Linux traduce números constantes del IR y rechaza los dinámicos.
@@ -376,11 +380,11 @@ Estado:
   y el emisor `a64` instalado por `bootstrap-native.sh`. El smoke prueba la CLI y ejecuta
   su ELF en QEMU con un `PATH` sin compiladores. También pasó el smoke del `yerux-self` compilado
   para AArch64: ejecutado bajo QEMU, compiló un programa y el ELF resultante imprimió la salida esperada.
-  Seis goldens con despacho dinámico y destrucción de `Box<dyn Trait>` coinciden en
-  QEMU con IR de Rust. Con la CLI selfhost también pasan `hard2_dyn_nested_drop`
-  y `hard2_dyn_holders`. Quedan dos diferencias de salida (`dyn_shapes` y
-  `hard2_dyn_generic_impls`), un método `new` sin resolver (`dyn_handlers`)
-  y un fallo en la llamada dinámica con un argumento mutable (`dyn_call_order`).
+  Los seis goldens con despacho dinámico y destrucción de `Box<dyn Trait>` tienen
+  paridad de IR con Rust. `dyn_handlers` prueba la inferencia de `List.new()` a partir
+  del campo de un struct. `dyn_call_order` comprueba el paso de `mut Int` por referencia
+  y el orden de evaluación de los argumentos. `hard2_dyn_generic_impls` comprueba que
+  una implementación escalar escribe a través de `mut self`.
   Los ELF estáticos usan `clone`, una página de guarda y `futex` para hilos, canales y
   mutex. Los trabajadores recuperables ejecutan los destructores pendientes y envenenan
   el mutex al desenrollar. Las impresiones de los trabajadores se sincronizan por línea.
@@ -400,8 +404,10 @@ Estado:
   Los ELF con FFI y trabajadores usan `pthread_create` y `pthread_join` para obtener
   TLS de libc. En QEMU, `ffi_worker_tls` conserva el `errno` separado en tres hilos
   y recupera el pánico del trabajador anidado.
-  El corpus `tests/a64_yx.sh` pasó 68/68 en QEMU, incluidos los seis fixtures FFI con el sysroot glibc;
-  el fallo inicial al compilar `lower.yx` se debía a ramas condicionales de alcance corto. El backend Rust
+  El inventario actual de `tests/a64_yx.sh` tiene 74 programas, incluido `heap_classes`.
+  Con `SELFHOST_BIN_DIR`, la CLI selfhost compila los 74 con `YERUX_CC=/bin/false`
+  y todos pasan en QEMU.
+  El fallo inicial al compilar `lower.yx` se debía a ramas condicionales de alcance corto. El backend Rust
   ahora expande `b.cond`, `cbz` y `cbnz` a una condición inversa sobre un `b` de mayor alcance, con regresión
   de una rama que cruza 1 MiB en `tests/a64_yx/large_conditional.rs`. La CI instala `qemu-user` y
   `libc6-arm64-cross` tanto para `tests/a64_yx.sh` como para el smoke AArch64 del punto fijo.
@@ -417,9 +423,11 @@ Estado:
   Para medir el corpus usando también el front-end y el lowering en Yerux, ejecutar
   `bash tests/a64_all.sh --selfhost-driver target/selfhost/yerux-self -j 1`
   con `YERUX`, QEMU y el sysroot configurados como arriba.
+  Para inventariar la compilación del smoke por la misma CLI en una instalación existente,
+  usar `SELFHOST_BIN_DIR="$PWD/target/selfhost" bash tests/a64_yx.sh --compile-only`.
 
-  Quedan los casos de lowering anteriores, las clases de tamaño, el corpus completo
-  y una corrida en hardware real.
+  Quedan una medición actual del corpus completo de `tests/a64_all.sh` y una corrida
+  en hardware real.
 
 Dependencias con las otras áreas: B1 necesita H2 (rendimiento y memoria) y la entrega de tipos del front de
 `selfhost.md`; su hito H9 y el paso 2 de `bootstrap-y-release.md` (bootstrap nativo) esperan a B4 y B5. B10 se

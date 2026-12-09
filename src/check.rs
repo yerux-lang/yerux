@@ -45,7 +45,8 @@ fn list_function_note(m: &str) -> Option<String> {
                             .and_then(|rest| rest.strip_prefix(m))
                             .is_some_and(|rest| {
                                 (rest.starts_with('<') || rest.starts_with('('))
-                                    && (rest.contains("l: view List<") || rest.contains("l: mut List<"))
+                                    && (rest.contains("l: view List<")
+                                        || rest.contains("l: mut List<"))
                             })
                     })
                 })
@@ -297,7 +298,9 @@ fn show_gm(text: &str) -> String {
 fn is_bare_variant(e: &Expr) -> bool {
     match &e.k {
         EK::Var(n, _) => n == "None",
-        EK::GenVariant { targs: None, args, .. } => args.is_empty(),
+        EK::GenVariant {
+            targs: None, args, ..
+        } => args.is_empty(),
         _ => false,
     }
 }
@@ -555,8 +558,14 @@ fn rp_rows(row: &[RP], out: &mut Vec<Vec<RP>>) {
 }
 
 fn self_through_type(ty: &str, m: &str, pos: Pos) -> Diag {
-    diag(format!("'{}' of {} takes `self`: call it on a value", m, ty), pos)
-        .note(format!("help: write `value.{}(..)`; `{}.name(..)` calls the functions without `self`", m, ty))
+    diag(
+        format!("'{}' of {} takes `self`: call it on a value", m, ty),
+        pos,
+    )
+    .note(format!(
+        "help: write `value.{}(..)`; `{}.name(..)` calls the functions without `self`",
+        m, ty
+    ))
 }
 
 struct Checker<'a> {
@@ -602,7 +611,7 @@ struct Checker<'a> {
     in_generic: bool, // checking a generic body with abstract type parameters
     queue: Vec<(Func, String, Option<Pos>)>, // instantiations and their first user-visible call sites
     inst_origin: Option<Pos>, // user-visible origin while checking an instantiated body
-    split_ok: bool,   // checking `std__split_at*`: its two halves of one slice may be lent together
+    split_ok: bool, // checking `std__split_at*`: its two halves of one slice may be lent together
     inst_fns: HashMap<(String, Vec<Ty>), (String, Sig)>,
     hint: Option<Ty>, // expected type of the next expression (to infer `Maybe.None`)
     /// hidden result variables of `if`/`match` values whose type is fixed by their first branch value
@@ -646,10 +655,10 @@ struct Checker<'a> {
     /// inside a `spawn` body: the captures that are plain copies (changing one would be lost)
     spawn_copies: HashSet<usize>,
     closure_borrow_pos: HashSet<(usize, usize)>, // positions of closure literals that borrow variables
-    ret_free: bool,        // checking a closure whose result type is not known yet
+    ret_free: bool, // checking a closure whose result type is not known yet
     explicit_targs: Option<Vec<Ty>>, // type arguments written at the call being checked (`f<Int>(x)`)
     static_self: Option<Ty>, // the type written in `Type.name(..)` for a generic function of its impl
-    pending_bare: usize,   // `return None`-like returns of a closure whose result type was still unknown
+    pending_bare: usize, // `return None`-like returns of a closure whose result type was still unknown
     free_pids: Vec<usize>, // type parameters of the generic callee that are still unknown
     closure_loans: HashMap<usize, Vec<(usize, u8, Pos)>>, // hidden closure variable -> what it borrows
 }
@@ -846,15 +855,29 @@ impl<'a> Checker<'a> {
                         // moves into a hidden variable that lives as long as the enclosing expression, so the
                         // rest of the value is freed at its end instead of leaking
                         let copy_field = match t {
-                            Ty::Struct(s) => self.types.structs[s].fields.iter().find(|(fname, _)| fname == f).map(|x| x.1),
+                            Ty::Struct(s) => self.types.structs[s]
+                                .fields
+                                .iter()
+                                .find(|(fname, _)| fname == f)
+                                .map(|x| x.1),
                             _ => None,
                         };
                         if copy_field.is_some() {
                             let bpos = base.pos;
                             let name = format!("tmp__{}", self.vars.len());
                             let id = self.declare(&name, t, Mode::Own, false);
-                            let init = std::mem::replace(&mut **base, Expr { k: EK::Var(name.clone(), id), pos: bpos, ty: t });
-                            self.arg_temps.push(Stmt { k: SK::Let(name, false, init, id), pos: bpos });
+                            let init = std::mem::replace(
+                                &mut **base,
+                                Expr {
+                                    k: EK::Var(name.clone(), id),
+                                    pos: bpos,
+                                    ty: t,
+                                },
+                            );
+                            self.arg_temps.push(Stmt {
+                                k: SK::Let(name, false, init, id),
+                                pos: bpos,
+                            });
                             return self.place_inner(e, check_moved);
                         }
                         self.err(
@@ -1133,7 +1156,9 @@ impl<'a> Checker<'a> {
         match &e.k {
             EK::Bin("+", a, b) => {
                 (self.isp(a) && self.peek_ty(a) == Some(Ty::String))
-                    || (matches!(a.k, EK::Text(_)) && self.isp(b) && self.peek_ty(b) == Some(Ty::String))
+                    || (matches!(a.k, EK::Text(_))
+                        && self.isp(b)
+                        && self.peek_ty(b) == Some(Ty::String))
                     || self.concat_chain(a)
             }
             _ => false,
@@ -1500,8 +1525,12 @@ impl<'a> Checker<'a> {
         // `a + b` on a String variable: a new String (`std__concat`); b is a String variable or a Text.
         // A Text literal on the left (`"(" + s`) concatenates the same way: the literal is lent as a hidden String.
         if let EK::Bin("+", a, b) = &e.k {
-            let lit_left = matches!(a.k, EK::Text(_)) && self.isp(b) && self.peek_ty(b) == Some(Ty::String);
-            if lit_left || (self.isp(a) && self.peek_ty(a) == Some(Ty::String)) || self.concat_chain(a) {
+            let lit_left =
+                matches!(a.k, EK::Text(_)) && self.isp(b) && self.peek_ty(b) == Some(Ty::String);
+            if lit_left
+                || (self.isp(a) && self.peek_ty(a) == Some(Ty::String))
+                || self.concat_chain(a)
+            {
                 let k = std::mem::replace(&mut e.k, EK::Int(0));
                 if let EK::Bin(_, a, b) = k {
                     e.k = EK::Call("std__concat".into(), vec![*a, *b]);
@@ -1541,7 +1570,7 @@ impl<'a> Checker<'a> {
             let lit = if matches!(a.k, EK::Text(_)) {
                 Some(Ty::Text)
             } else if let EK::Variant { eid, args, .. } = &a.k {
-                if args.is_empty()  {
+                if args.is_empty() {
                     Some(Ty::Enum(*eid))
                 } else {
                     None
@@ -1589,15 +1618,19 @@ impl<'a> Checker<'a> {
                         diag(format!("cannot move '{}' out of its Box", n), pos)
                             .note("help: `b.take()` moves the value out and frees the Box; or borrow it (`b.get().len()`, or pass `b.get()` to a `view`/`mut` parameter)")
                     } else if matches!(e.k, EK::Field(..)) {
-                        let why = if let EK::Field(b, _) = &e.k { self.types.drop_reason(b.ty) } else { None };
+                        let why = if let EK::Field(b, _) = &e.k {
+                            self.types.drop_reason(b.ty)
+                        } else {
+                            None
+                        };
                         let mut d = diag(format!("cannot move '{}' out of its struct", n), pos);
                         if let Some(w) = why {
                             d = d.note(w).note("a struct with a destructor must be dropped whole, so none of its fields can be taken out");
                         }
                         let tuple = match &e.k {
-                            EK::Field(_, f) => {
-                                f.strip_prefix('_').is_some_and(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()))
-                            }
+                            EK::Field(_, f) => f.strip_prefix('_').is_some_and(|d| {
+                                !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit())
+                            }),
                             _ => false,
                         };
                         if tuple {
@@ -1627,7 +1660,8 @@ impl<'a> Checker<'a> {
                             format!("'{}' is a {} and is not copied", n, self.tn(p.ty)),
                             pos,
                         );
-                        if matches!(p.ty, Ty::Struct(id) if self.types.user_drop.contains_key(&id)) {
+                        if matches!(p.ty, Ty::Struct(id) if self.types.user_drop.contains_key(&id))
+                        {
                             d = d.note("its type implements `Drop`, so it has a single owner");
                         }
                         if let Ty::Param(i) = p.ty {
@@ -1675,7 +1709,9 @@ impl<'a> Checker<'a> {
             EK::Var(..) | EK::Field(..) => unreachable!(),
             EK::Ascribe(..) => unreachable!("handled at the top of expr"),
             EK::AsElse(..) => unreachable!("handled at the top of expr"),
-            EK::IfExpr(..) | EK::MatchExpr(..) | EK::Uninit => unreachable!("handled at the top of expr"),
+            EK::IfExpr(..) | EK::MatchExpr(..) | EK::Uninit => {
+                unreachable!("handled at the top of expr")
+            }
             EK::Int(_) | EK::Float(..) | EK::Conv(..) => unreachable!("handled by try_numeric"),
             EK::IsVariant(b, _) => {
                 self.expr_base(b);
@@ -1787,7 +1823,11 @@ impl<'a> Checker<'a> {
                                     .note("help: `c.to_int()` gives its Unicode number and `Char.from_int(n)` turns a number back into a Char"),
                             );
                             Ty::Int
-                        } else if op == "+" && (ta == Ty::String || tb == Ty::String) && ta != Ty::Err && tb != Ty::Err {
+                        } else if op == "+"
+                            && (ta == Ty::String || tb == Ty::String)
+                            && ta != Ty::Err
+                            && tb != Ty::Err
+                        {
                             let at = if ta == Ty::String { a.pos } else { b.pos };
                             self.err(
                                 diag("`+` joins strings only when the left side is a String variable", at)
@@ -1969,9 +2009,18 @@ impl<'a> Checker<'a> {
                 }
             }
             EK::Sequence(..) => e.ty,
-            EK::GenVariant { targs: Some(_), vname, .. } if vname.is_empty() => {
+            EK::GenVariant {
+                targs: Some(_),
+                vname,
+                ..
+            } if vname.is_empty() => {
                 // `f<A, B>(x)`: a call with explicit type arguments
-                let EK::GenVariant { name, targs, args, .. } = std::mem::replace(&mut e.k, EK::Int(0)) else { unreachable!() };
+                let EK::GenVariant {
+                    name, targs, args, ..
+                } = std::mem::replace(&mut e.k, EK::Int(0))
+                else {
+                    unreachable!()
+                };
                 let explicit = targs.unwrap_or_default();
                 let mut args = args;
                 let t = match self.ps.gfns.iter().position(|g| g.name == name) {
@@ -2020,7 +2069,9 @@ impl<'a> Checker<'a> {
 
     /// Turn a checked `Ptr` method/static call into its intrinsic call (`ptr_op` was set by the check).
     fn apply_ptr_op(&mut self, e: &mut Expr, pos: Pos) -> bool {
-        let Some((op, size)) = self.ptr_op.take() else { return false };
+        let Some((op, size)) = self.ptr_op.take() else {
+            return false;
+        };
         let mut args = match std::mem::replace(&mut e.k, EK::Int(0)) {
             EK::Method { recv, args, .. } => {
                 let mut a = vec![*recv];
@@ -2034,7 +2085,11 @@ impl<'a> Checker<'a> {
             }
         };
         if let Some(n) = size {
-            args.push(Expr { k: EK::Int(n), pos, ty: Ty::Int });
+            args.push(Expr {
+                k: EK::Int(n),
+                pos,
+                ty: Ty::Int,
+            });
         }
         e.k = EK::Call(op.into(), args);
         true
@@ -2068,8 +2123,10 @@ impl<'a> Checker<'a> {
         }
         if f == "from_addr" {
             if self.unsafe_depth == 0 {
-                self.err(diag(format!("{}.from_addr(a) requires an unsafe block", tn), pos)
-                    .note("help: the compiler cannot check that the address is valid"));
+                self.err(
+                    diag(format!("{}.from_addr(a) requires an unsafe block", tn), pos)
+                        .note("help: the compiler cannot check that the address is valid"),
+                );
             }
             let t = self.expr(&mut args[0]);
             self.expect(t, Ty::Int, args[0].pos);
@@ -2116,8 +2173,14 @@ impl<'a> Checker<'a> {
             other => {
                 let (tn, n) = (self.tn(Ty::Ptr(pi)), self.tn(other));
                 self.err(
-                    diag(format!("{}.{}() needs an element type of Int, UInt64, UInt8 or Ptr, not {}", tn, m, n), pos)
-                        .note("help: read other types through a Ptr<UInt8> byte by byte"),
+                    diag(
+                        format!(
+                            "{}.{}() needs an element type of Int, UInt64, UInt8 or Ptr, not {}",
+                            tn, m, n
+                        ),
+                        pos,
+                    )
+                    .note("help: read other types through a Ptr<UInt8> byte by byte"),
                 );
                 8
             }
@@ -2176,12 +2239,16 @@ impl<'a> Checker<'a> {
     /// `it.map(f)` on a user iterator (a type with `next` and a generated `into_iter`) that has no `map`:
     /// becomes `it.into_iter().map(f)`. `moved` hands a hoisted temporary over.
     fn adapt_user_iter(&mut self, e: &mut Expr, rt: Ty, moved: bool) -> bool {
-        let EK::Method { m, .. } = &e.k else { return false };
+        let EK::Method { m, .. } = &e.k else {
+            return false;
+        };
         let m = m.clone();
         if m == "next" || m == "into_iter" || self.iter_next(rt).is_none() {
             return false;
         }
-        if self.method_target(rt, None, &m).is_some() || self.method_target(rt, None, "into_iter").is_none() {
+        if self.method_target(rt, None, &m).is_some()
+            || self.method_target(rt, None, "into_iter").is_none()
+        {
             return false;
         }
         let pos = e.pos;
@@ -2194,8 +2261,19 @@ impl<'a> Checker<'a> {
                 recv.k = EK::Move(n.clone(), 0);
             }
         }
-        let inner = sx(EK::Method { recv: Box::new(recv), m: "into_iter".into(), args: vec![] }, pos);
-        e.k = EK::Method { recv: Box::new(inner), m, args };
+        let inner = sx(
+            EK::Method {
+                recv: Box::new(recv),
+                m: "into_iter".into(),
+                args: vec![],
+            },
+            pos,
+        );
+        e.k = EK::Method {
+            recv: Box::new(inner),
+            m,
+            args,
+        };
         true
     }
 
@@ -2442,12 +2520,24 @@ impl<'a> Checker<'a> {
         let target = |p: Pos| sx(EK::Var(name.to_string(), id), p);
         let marker = |p: Pos| s_stmt(SK::Assign(target(p), sx(EK::Uninit, p)), p);
         match b.pop() {
-            Some(Stmt { k: SK::ExprS(x), pos: sp }) => b.push(s_stmt(SK::Assign(target(sp), x), sp)),
-            Some(Stmt { k: SK::If(c, t, Some(el)), pos: sp }) => {
-                let (t, el) = (self.branch_to_assign(t, name, id, sp), self.branch_to_assign(el, name, id, sp));
+            Some(Stmt {
+                k: SK::ExprS(x),
+                pos: sp,
+            }) => b.push(s_stmt(SK::Assign(target(sp), x), sp)),
+            Some(Stmt {
+                k: SK::If(c, t, Some(el)),
+                pos: sp,
+            }) => {
+                let (t, el) = (
+                    self.branch_to_assign(t, name, id, sp),
+                    self.branch_to_assign(el, name, id, sp),
+                );
                 b.push(s_stmt(SK::If(c, t, Some(el)), sp));
             }
-            Some(Stmt { k: SK::Match(x, arms), pos: sp }) => {
+            Some(Stmt {
+                k: SK::Match(x, arms),
+                pos: sp,
+            }) => {
                 let arms = self.arms_to_assign(arms, name, id, sp);
                 b.push(s_stmt(SK::Match(x, arms), sp));
             }
@@ -2484,12 +2574,24 @@ impl<'a> Checker<'a> {
         self.st.moved.insert(id, pos);
         let let_at = 0;
         let mut out = vec![s_stmt(
-            SK::Let(name.clone(), true, Expr { k: EK::Uninit, pos, ty: Ty::Err }, id),
+            SK::Let(
+                name.clone(),
+                true,
+                Expr {
+                    k: EK::Uninit,
+                    pos,
+                    ty: Ty::Err,
+                },
+                id,
+            ),
             pos,
         )];
         let kind = match std::mem::replace(&mut e.k, EK::Int(0)) {
             EK::IfExpr(c, t, el) => {
-                let (t, el) = (self.branch_to_assign(t, &name, id, pos), self.branch_to_assign(el, &name, id, pos));
+                let (t, el) = (
+                    self.branch_to_assign(t, &name, id, pos),
+                    self.branch_to_assign(el, &name, id, pos),
+                );
                 SK::If(*c, t, Some(el))
             }
             EK::MatchExpr(x, arms) => SK::Match(*x, self.arms_to_assign(arms, &name, id, pos)),
@@ -2509,8 +2611,10 @@ impl<'a> Checker<'a> {
             if !self.errs.is_empty() {
                 return Ty::Err;
             }
-            self.err(diag("this `if`/`match` never produces a value", pos)
-                .note("every branch ends with `return`, `panic` or `break`"));
+            self.err(
+                diag("this `if`/`match` never produces a value", pos)
+                    .note("every branch ends with `return`, `panic` or `break`"),
+            );
             return Ty::Err;
         }
         let k = if self.types.owned(ty) {
@@ -3171,8 +3275,9 @@ impl<'a> Checker<'a> {
                 // a temporary array or List (`first([4, 5][0..1])`): it lives in a hidden variable for the call
                 if mode == Mode::Mut {
                     self.err(
-                        diag("pass a variable here (the function borrows it)", b.pos)
-                            .note("help: store the value in a `var` first, then pass that variable"),
+                        diag("pass a variable here (the function borrows it)", b.pos).note(
+                            "help: store the value in a `var` first, then pass that variable",
+                        ),
                     );
                     return;
                 }
@@ -3400,7 +3505,11 @@ impl<'a> Checker<'a> {
             _ => {
                 let in_text = crate::stdlib::source("std.text").is_some_and(|src| {
                     let head = format!("pub fn {}(", m);
-                    src.lines().any(|l| l.starts_with(&head) && l[head.len()..].contains(": view String") && l[head.len()..].starts_with(|c: char| c.is_alphabetic()))
+                    src.lines().any(|l| {
+                        l.starts_with(&head)
+                            && l[head.len()..].contains(": view String")
+                            && l[head.len()..].starts_with(|c: char| c.is_alphabetic())
+                    })
                 });
                 let mut d = diag(format!("String has no method '{}'", m), pos);
                 if in_text {
@@ -3996,7 +4105,12 @@ impl<'a> Checker<'a> {
                 self.hoist_text(arg);
             }
             let by_value = mode == Mode::Own || (mode == Mode::View && !self.types.owned(pty));
-            if by_value && pty == Ty::Text && checked.is_none() && self.isp(arg) && self.peek_ty(arg) == Some(Ty::String) {
+            if by_value
+                && pty == Ty::Text
+                && checked.is_none()
+                && self.isp(arg)
+                && self.peek_ty(arg) == Some(Ty::String)
+            {
                 // `t.eq(s)` with a String `s`: not a copy problem, the parameter is simply a Text
                 self.err(
                     diag("expected Text but this is String", apos)
@@ -4086,9 +4200,17 @@ impl<'a> Checker<'a> {
                     // a Text result (`pat()`, an array element) lent to a `view String`: turned into a String held for the call
                     let old = std::mem::replace(
                         arg,
-                        Expr { k: EK::Int(0), pos: apos, ty: Ty::String },
+                        Expr {
+                            k: EK::Int(0),
+                            pos: apos,
+                            ty: Ty::String,
+                        },
                     );
-                    arg.k = EK::Static { ty: Ty::String, f: "from".into(), args: vec![old] };
+                    arg.k = EK::Static {
+                        ty: Ty::String,
+                        f: "from".into(),
+                        args: vec![old],
+                    };
                     self.hoist_view_temp(arg, Ty::String, before, &sig.params);
                 } else if t != Ty::Err {
                     self.expect(t, pty, apos);
@@ -4181,7 +4303,9 @@ impl<'a> Checker<'a> {
     fn hoist_text(&mut self, arg: &mut Expr) {
         let is_text = match &arg.k {
             EK::Text(_) => true,
-            EK::Var(..) | EK::Field(..) | EK::Call(..) | EK::Method { .. } => self.peek_ty(arg) == Some(Ty::Text),
+            EK::Var(..) | EK::Field(..) | EK::Call(..) | EK::Method { .. } => {
+                self.peek_ty(arg) == Some(Ty::Text)
+            }
             _ => false,
         };
         if !is_text {
@@ -4223,7 +4347,9 @@ impl<'a> Checker<'a> {
         if self.lookup(n).is_some() {
             return;
         }
-        let Some((text, t)) = self.types.text_consts.get(n) else { return };
+        let Some((text, t)) = self.types.text_consts.get(n) else {
+            return;
+        };
         let (text, t, pos) = (text.clone(), *t, e.pos);
         e.k = if t == Ty::String {
             EK::Static {
@@ -4431,7 +4557,9 @@ impl<'a> Checker<'a> {
                 if is_at(init) {
                     let mut probe = init.clone();
                     let errs = self.errs.len();
-                    let owned = self.place(&mut probe).is_some_and(|p| self.types.owned(p.ty));
+                    let owned = self
+                        .place(&mut probe)
+                        .is_some_and(|p| self.types.owned(p.ty));
                     self.errs.truncate(errs);
                     if owned {
                         if let EK::Method { recv, .. } = &init.k {
@@ -4589,7 +4717,11 @@ impl<'a> Checker<'a> {
                         };
                     }
                 }
-                let t = if matches!(t, Ty::Range(..)) && infer.is_some() { Ty::Int } else { t };
+                let t = if matches!(t, Ty::Range(..)) && infer.is_some() {
+                    Ty::Int
+                } else {
+                    t
+                };
                 if pos.line < PRELUDE_LINE && self.types.contains_join_handle(t) {
                     self.err(diag("a JoinHandle cannot be stored by assignment", val.pos));
                     return;
@@ -4667,7 +4799,10 @@ impl<'a> Checker<'a> {
                     *ty = self.vars[i].ty;
                 }
             }
-            SK::ExprS(e) if matches!(&e.k, EK::Method { m, .. } if matches!(m.as_str(), "remove" | "pop" | "swap_remove" | "pop_front" | "pop_back")) && pos.line < PRELUDE_LINE => {
+            SK::ExprS(e)
+                if matches!(&e.k, EK::Method { m, .. } if matches!(m.as_str(), "remove" | "pop" | "swap_remove" | "pop_front" | "pop_back"))
+                    && pos.line < PRELUDE_LINE =>
+            {
                 // `list.remove(i)` / `list.pop()` as a statement: the element is dropped (explicit `let _ =`)
                 let e = std::mem::replace(e, sx(EK::Int(0), pos));
                 s.k = SK::Let("_".into(), false, e, 0);
@@ -4962,7 +5097,11 @@ impl<'a> Checker<'a> {
                         } else {
                             // no clone of the enum here: it may have thousands of variants (and so may the matches)
                             let def_name = self.types.enums[e].name.clone();
-                            match self.types.enums[e].variants.iter().position(|v| v.0 == arm.vname) {
+                            match self.types.enums[e]
+                                .variants
+                                .iter()
+                                .position(|v| v.0 == arm.vname)
+                            {
                                 None => self.err(diag(
                                     format!("enum {} has no variant '{}'", def_name, arm.vname),
                                     arm.pos,
@@ -5064,7 +5203,10 @@ impl<'a> Checker<'a> {
                             if let Some(nt) = self.fn_borrow_note(cty) {
                                 d = d.note(nt);
                             }
-                            if self.lookup(&n).is_some_and(|i| self.match_bound.contains(&i)) {
+                            if self
+                                .lookup(&n)
+                                .is_some_and(|i| self.match_bound.contains(&i))
+                            {
                                 d = d.note("help: this name was bound by `match x { .. }`, which only borrows the payload: write `match move x { .. }` and `return move name` to take it out, or copy it (`String.from(name)`)");
                             }
                             self.err(d);
@@ -5137,7 +5279,9 @@ impl<'a> Checker<'a> {
                             format!("this function must return {} {}", article(&n), n),
                             pos,
                         )
-                        .note(format!("help: write `return <value>` here (the function returns {n})")),
+                        .note(format!(
+                            "help: write `return <value>` here (the function returns {n})"
+                        )),
                     );
                 }
                 self.st.dead = true;
@@ -5648,7 +5792,10 @@ impl<'a> Checker<'a> {
             let mut seen: HashSet<&str> = HashSet::new();
             for arm in arms.iter().filter(|a| a.vname != "_") {
                 if !seen.insert(&arm.vname) {
-                    self.err(diag(format!("variant '{}' is matched twice", arm.vname), arm.pos));
+                    self.err(diag(
+                        format!("variant '{}' is matched twice", arm.vname),
+                        arm.pos,
+                    ));
                 }
             }
         }
@@ -6790,7 +6937,14 @@ fn drop_impls_overlap(types: &Types, a: &ImplDef, b: &ImplDef) -> bool {
         }
         t
     }
-    fn go(types: &Types, x: Ty, y: Ty, vars: &[usize], sub: &mut HashMap<usize, Ty>, depth: usize) -> bool {
+    fn go(
+        types: &Types,
+        x: Ty,
+        y: Ty,
+        vars: &[usize],
+        sub: &mut HashMap<usize, Ty>,
+        depth: usize,
+    ) -> bool {
         if depth > 32 {
             return true;
         }
@@ -6811,12 +6965,15 @@ fn drop_impls_overlap(types: &Types, a: &ImplDef, b: &ImplDef) -> bool {
             }
         }
         match (x, y) {
-            (Ty::List(i), Ty::List(j)) => go(types, types.lists[i], types.lists[j], vars, sub, depth + 1),
+            (Ty::List(i), Ty::List(j)) => {
+                go(types, types.lists[i], types.lists[j], vars, sub, depth + 1)
+            }
             (Ty::Struct(i), Ty::Struct(j)) => {
                 match (&types.structs[i].origin, &types.structs[j].origin) {
-                    (Some((n, xs)), Some((m, ys))) if n == m && xs.len() == ys.len() => {
-                        xs.iter().zip(ys).all(|(p, q)| go(types, *p, *q, vars, sub, depth + 1))
-                    }
+                    (Some((n, xs)), Some((m, ys))) if n == m && xs.len() == ys.len() => xs
+                        .iter()
+                        .zip(ys)
+                        .all(|(p, q)| go(types, *p, *q, vars, sub, depth + 1)),
                     _ => false,
                 }
             }
@@ -7071,7 +7228,10 @@ impl<'a> Checker<'a> {
         if start == end {
             return;
         }
-        let candidates: Vec<_> = self.ps.impls.iter()
+        let candidates: Vec<_> = self
+            .ps
+            .impls
+            .iter()
             .filter(|im| {
                 matches!(im.self_ty, Ty::Struct(_))
                     && im.trait_name.as_deref() == Some("Drop")
@@ -7502,7 +7662,11 @@ impl<'a> Checker<'a> {
                         f,
                         format!(
                             "the {} {} for {}",
-                            if self.ps.impls[ii].prelude { "built-in" } else { "generic" },
+                            if self.ps.impls[ii].prelude {
+                                "built-in"
+                            } else {
+                                "generic"
+                            },
                             tn.as_deref().unwrap_or("impl"),
                             self.types.name(ty)
                         ),
@@ -7629,7 +7793,10 @@ impl<'a> Checker<'a> {
         }
         let mut target = self.method_target(rt, None, &m);
         self.inst_origin = previous_origin;
-        if target.as_ref().is_some_and(|(name, _)| name.starts_with("$Drop__")) {
+        if target
+            .as_ref()
+            .is_some_and(|(name, _)| name.starts_with("$Drop__"))
+        {
             self.direct_drop_error(&tyn, pos);
             return Err(());
         }
@@ -7637,7 +7804,10 @@ impl<'a> Checker<'a> {
             // `x.to_string()` is `x.show()` for anything that implements Show
             target = self.method_target(rt, Some("Show"), "show");
         }
-        if target.as_ref().is_some_and(|(name, _)| self.assoc_fns.contains(name)) {
+        if target
+            .as_ref()
+            .is_some_and(|(name, _)| self.assoc_fns.contains(name))
+        {
             self.err(
                 diag(format!("'{}' of {} takes no `self`: it cannot be called on a value", m, tyn), pos)
                     .note(format!("help: call it on the type, `{}.{}(..)`, or give it `view self` / `mut self` / `self`", tyn, m)),
@@ -7657,7 +7827,10 @@ impl<'a> Checker<'a> {
                 }
                 return Ok(()); // the built-in path explains
             }
-            None if self.generic_method_fn(rt, &m).is_some_and(|f| !self.has_receiver(&f)) => {
+            None if self
+                .generic_method_fn(rt, &m)
+                .is_some_and(|f| !self.has_receiver(&f)) =>
+            {
                 self.err(
                     diag(format!("'{}' of {} takes no `self`: it cannot be called on a value", m, tyn), pos)
                         .note(format!("help: call it on the type, `{}.{}(..)`, or give it `view self` / `mut self` / `self`", tyn, m)),
@@ -7667,7 +7840,13 @@ impl<'a> Checker<'a> {
             None if self.generic_method_fn(rt, &m).is_some() => {
                 // `opt.map(f)` -> `__gm__Option__map(opt, f)`: a method with type parameters of its own
                 let f = self.generic_method_fn(rt, &m).unwrap_or_default();
-                let consumes = self.ps.gfns.iter().find(|g| g.name == f).and_then(|g| g.params.first().map(|p| p.0)) == Some(Mode::Own);
+                let consumes = self
+                    .ps
+                    .gfns
+                    .iter()
+                    .find(|g| g.name == f)
+                    .and_then(|g| g.params.first().map(|p| p.0))
+                    == Some(Mode::Own);
                 let EK::Method { recv, args, .. } = std::mem::replace(&mut e.k, EK::Int(0)) else {
                     return Err(());
                 };
@@ -7675,7 +7854,11 @@ impl<'a> Checker<'a> {
                 if let EK::Var(n, _) = &recv.k {
                     if n.starts_with('$') || (consumes && self.types.owned(rt)) {
                         let (n, p, t) = (n.clone(), recv.pos, recv.ty);
-                        recv = Expr { k: EK::Move(n, 0), pos: p, ty: t };
+                        recv = Expr {
+                            k: EK::Move(n, 0),
+                            pos: p,
+                            ty: t,
+                        };
                     }
                 }
                 let mut all = vec![recv];
@@ -7752,7 +7935,11 @@ impl<'a> Checker<'a> {
                 } else if matches!(rt, Ty::Text)
                     && crate::stdlib::source("std.text").is_some_and(|src| {
                         let head = format!("pub fn {}(", m);
-                        src.lines().any(|l| l.starts_with(&head) && l[head.len()..].contains(": view String") && l[head.len()..].starts_with(|c: char| c.is_alphabetic()))
+                        src.lines().any(|l| {
+                            l.starts_with(&head)
+                                && l[head.len()..].contains(": view String")
+                                && l[head.len()..].starts_with(|c: char| c.is_alphabetic())
+                        })
                     })
                 {
                     d = d.note(format!("help: `{m}` is a function of std.text: add `import std.text` and write `text.{m}(s, ..)`"));
@@ -7764,7 +7951,9 @@ impl<'a> Checker<'a> {
                 }
                 if matches!(rt, Ty::Text) {
                     d = d.note("a Text is an immutable literal: it has no `len()`, `repeat()` or other String methods");
-                    d = d.note("help: make a String first, `String.from(t)`, then call the method on that");
+                    d = d.note(
+                        "help: make a String first, `String.from(t)`, then call the method on that",
+                    );
                 }
                 self.err(d);
                 return Err(());
@@ -7886,14 +8075,25 @@ impl<'a> Checker<'a> {
                 if m == "clone"
                     && args.is_empty()
                     && self.isp(recv)
-                    && self.peek_ty(recv).is_some_and(|t| self.types.array_of(t).is_some()) =>
+                    && self
+                        .peek_ty(recv)
+                        .is_some_and(|t| self.types.array_of(t).is_some()) =>
             {
                 let t = self.peek_ty(recv).unwrap_or(Ty::Err);
                 let (el, n) = self.types.array_of(t).unwrap_or((Ty::Err, 0));
                 if !self.implements(el, "Clone") {
                     let en = self.tn(el);
-                    self.err(diag(format!("cannot clone {}: {} does not implement Clone", self.tn(t), en), pos)
-                        .note(format!("help: add `impl Clone for {} {{ .. }}`", en)));
+                    self.err(
+                        diag(
+                            format!(
+                                "cannot clone {}: {} does not implement Clone",
+                                self.tn(t),
+                                en
+                            ),
+                            pos,
+                        )
+                        .note(format!("help: add `impl Clone for {} {{ .. }}`", en)),
+                    );
                     e.k = EK::Int(0);
                     return;
                 }
@@ -7916,7 +8116,14 @@ impl<'a> Checker<'a> {
                                 },
                                 pos,
                             );
-                            sx(EK::Method { recv: Box::new(at), m: "clone".into(), args: vec![] }, pos)
+                            sx(
+                                EK::Method {
+                                    recv: Box::new(at),
+                                    m: "clone".into(),
+                                    args: vec![],
+                                },
+                                pos,
+                            )
                         })
                         .collect();
                     e.k = EK::ArrayLit(items);
@@ -8354,7 +8561,14 @@ impl<'a> Checker<'a> {
     }
 
     /// `Type.name(args)` and `Type<A>.name(args)`: a function of the type, found in its impls.
-    fn type_call(&mut self, ty: Ty, vname: &str, mut args: Vec<Expr>, checked: Vec<Option<Ty>>, pos: Pos) -> (Ty, EK) {
+    fn type_call(
+        &mut self,
+        ty: Ty,
+        vname: &str,
+        mut args: Vec<Expr>,
+        checked: Vec<Option<Ty>>,
+        pos: Pos,
+    ) -> (Ty, EK) {
         let tyn = self.tn(ty);
         if vname == "new" {
             if let Some(payload) = self
@@ -8421,7 +8635,9 @@ impl<'a> Checker<'a> {
     fn takes_self(&mut self, ty: Ty, m: &str) -> bool {
         match self.method_target(ty, None, m) {
             Some((name, _)) => !self.assoc_fns.contains(&name),
-            None => self.generic_method_fn(ty, m).is_some_and(|f| self.has_receiver(&f)),
+            None => self
+                .generic_method_fn(ty, m)
+                .is_some_and(|f| self.has_receiver(&f)),
         }
     }
 
@@ -8431,7 +8647,11 @@ impl<'a> Checker<'a> {
         if self.lookup(n).is_some() || self.types.consts.contains_key(n) {
             return None;
         }
-        self.ps.names.get(n).copied().filter(|t| matches!(t, Ty::Struct(_)))
+        self.ps
+            .names
+            .get(n)
+            .copied()
+            .filter(|t| matches!(t, Ty::Struct(_)))
     }
 
     /// Call of a generic function: infer the type arguments from the arguments, check the bounds,
@@ -8449,7 +8669,11 @@ impl<'a> Checker<'a> {
                     "'{}' expects {} argument(s){} but got {}",
                     g.name,
                     g.params.len() - skip,
-                    if skip == 1 { " besides the receiver" } else { "" },
+                    if skip == 1 {
+                        " besides the receiver"
+                    } else {
+                        ""
+                    },
                     args.len().saturating_sub(skip)
                 ),
                 pos,
@@ -8493,7 +8717,12 @@ impl<'a> Checker<'a> {
         let mut bind: Vec<Option<Ty>> = vec![None; g.pids.len()];
         if let (Some(ty), Some(tok)) = (self.static_self.take(), g.self_tok) {
             // `Heap<Int>.make(..)`: the written type fixes the parameters of the impl
-            let subst = g.tparams.iter().map(|p| p.name.clone()).zip(g.pids.iter().map(|p| Ty::Param(*p))).collect();
+            let subst = g
+                .tparams
+                .iter()
+                .map(|p| p.name.clone())
+                .zip(g.pids.iter().map(|p| Ty::Param(*p)))
+                .collect();
             let fits = match self.with_ps(|ps| ps.self_ty_at(tok, subst)) {
                 Ok(pat) => unify(&self.types, pat, ty, &g.pids, &mut bind).is_ok(),
                 Err(_) => false,
@@ -8512,7 +8741,11 @@ impl<'a> Checker<'a> {
                         "'{}' has {} type parameter(s) ({}) but {} type argument(s) were given",
                         g.name,
                         g.pids.len(),
-                        g.tparams.iter().map(|t| t.name.clone()).collect::<Vec<_>>().join(", "),
+                        g.tparams
+                            .iter()
+                            .map(|t| t.name.clone())
+                            .collect::<Vec<_>>()
+                            .join(", "),
                         explicit.len()
                     ),
                     pos,
@@ -9083,7 +9316,10 @@ pub fn check_program(p: &mut Program, ps: &mut Parser) -> Result<Sigs, Vec<Diag>
     for id in ck.drop_cycles {
         let def = &p.types.structs[id];
         errs.push(diag(
-            format!("the `Drop` bounds for {} depend on its own destructor", def.name),
+            format!(
+                "the `Drop` bounds for {} depend on its own destructor",
+                def.name
+            ),
             def.pos,
         ));
     }
@@ -9202,8 +9438,14 @@ impl<'a> Checker<'a> {
             };
             if tn == "Copy" {
                 let d = if matches!(ty, Ty::Struct(id) if self.types.user_drop.contains_key(&id)) {
-                    diag(format!("{} implements `Drop` and cannot derive or implement `Copy`", tyn), tpos)
-                        .note("a value with a destructor has a single owner")
+                    diag(
+                        format!(
+                            "{} implements `Drop` and cannot derive or implement `Copy`",
+                            tyn
+                        ),
+                        tpos,
+                    )
+                    .note("a value with a destructor has a single owner")
                 } else {
                     diag("`Copy` cannot be derived or implemented by hand", tpos)
                         .note("Copy is inferred for types without owned fields or a destructor")
@@ -9294,7 +9536,9 @@ impl<'a> Checker<'a> {
                 let want = self.trait_header(&tn, mn, ty);
                 let subst = if tn == "Drop" {
                     let im = &self.ps.impls[ii];
-                    im.generics.iter().zip(&im.pids)
+                    im.generics
+                        .iter()
+                        .zip(&im.pids)
                         .map(|(param, id)| (param.name.clone(), Ty::Param(*id)))
                         .collect()
                 } else {
@@ -9356,8 +9600,25 @@ impl<'a> Checker<'a> {
 
 /// Built-in String methods, for the "did you mean" hint of an unknown method.
 const STRING_METHODS: &[&str] = &[
-    "len", "push_str", "push_int", "push_char", "push_byte", "push_slice", "reserve", "eq", "byte", "char_at",
-    "char_size", "clear", "slice", "chars", "starts_with", "find", "contains", "trim", "clone",
+    "len",
+    "push_str",
+    "push_int",
+    "push_char",
+    "push_byte",
+    "push_slice",
+    "reserve",
+    "eq",
+    "byte",
+    "char_at",
+    "char_size",
+    "clear",
+    "slice",
+    "chars",
+    "starts_with",
+    "find",
+    "contains",
+    "trim",
+    "clone",
 ];
 
 /// The candidate closest to `m` (edit distance at most 2, and at most a third of its length), if any.

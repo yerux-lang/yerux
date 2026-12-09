@@ -57,7 +57,10 @@ pub fn split(c: &str, modules: &HashSet<String>) -> Option<Split> {
     let mut i = first;
     while i < lines.len() && (is_proto(lines[i]) || lines[i].is_empty()) {
         if !lines[i].is_empty() {
-            protos.push((fn_name(lines[i])?.to_string(), lines[i].replacen("static ", "", 1)));
+            protos.push((
+                fn_name(lines[i])?.to_string(),
+                lines[i].replacen("static ", "", 1),
+            ));
         }
         i += 1;
     }
@@ -99,19 +102,48 @@ pub fn split(c: &str, modules: &HashSet<String>) -> Option<Split> {
             }
             return fail(2);
         }
-        let text = format!("{}{}", std::mem::take(&mut pending), lines[start..i.min(lines.len())].join("\n"));
-        let unit = match (l.starts_with("static ") && l.contains(" nx_f_")).then(|| fn_name(l)).flatten() {
+        let text = format!(
+            "{}{}",
+            std::mem::take(&mut pending),
+            lines[start..i.min(lines.len())].join("\n")
+        );
+        let unit = match (l.starts_with("static ") && l.contains(" nx_f_"))
+            .then(|| fn_name(l))
+            .flatten()
+        {
             Some(n) => {
-                let p = n.trim_start_matches("nx_f_").split("__").next().unwrap_or("");
-                let key = if modules.contains(p) { p.to_string() } else { "main".to_string() };
+                let p = n
+                    .trim_start_matches("nx_f_")
+                    .split("__")
+                    .next()
+                    .unwrap_or("");
+                let key = if modules.contains(p) {
+                    p.to_string()
+                } else {
+                    "main".to_string()
+                };
                 (key, text.replacen("static ", "", 1))
             }
             None if l.starts_with("int main(") || l.ends_with(';') => ("main".to_string(), text),
-            None if l.starts_with("static ") && l.contains('(') && (l.ends_with('{') || l.contains(") {")) => {
+            None if l.starts_with("static ")
+                && l.contains('(')
+                && (l.ends_with('{') || l.contains(") {")) =>
+            {
                 // a generated helper (drop glue, dyn thunk): shared by name, so it is global in the main unit
-                let sig = l.split(" {").next().unwrap_or(l).trim_end_matches('{').trim_end();
-                let name = sig[..sig.find('(').unwrap()].rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
-                protos.push((name.to_string(), format!("{};", sig.replacen("static ", "", 1))));
+                let sig = l
+                    .split(" {")
+                    .next()
+                    .unwrap_or(l)
+                    .trim_end_matches('{')
+                    .trim_end();
+                let name = sig[..sig.find('(').unwrap()]
+                    .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .next()
+                    .unwrap_or("");
+                protos.push((
+                    name.to_string(),
+                    format!("{};", sig.replacen("static ", "", 1)),
+                ));
                 ("main".to_string(), text.replacen("static ", "", 1))
             }
             None => return fail(3),
@@ -170,7 +202,8 @@ pub fn build(
     out: &str,
     cache: &Path,
 ) -> Result<(usize, usize), String> {
-    std::fs::create_dir_all(cache).map_err(|e| format!("could not create {}: {e}", cache.display()))?;
+    std::fs::create_dir_all(cache)
+        .map_err(|e| format!("could not create {}: {e}", cache.display()))?;
     let fl = flags.join(" ");
     let mut objs = vec![];
     let mut todo = vec![];
@@ -190,7 +223,8 @@ pub fn build(
         let (cc, flags) = (cc.to_string(), flags.to_vec());
         let cfile = cache.join(format!("{name}-{}.c", std::process::id()));
         handles.push(std::thread::spawn(move || -> Result<(), String> {
-            std::fs::write(&cfile, &text).map_err(|e| format!("could not write {}: {e}", cfile.display()))?;
+            std::fs::write(&cfile, &text)
+                .map_err(|e| format!("could not write {}: {e}", cfile.display()))?;
             let tmp = o.with_extension("o.tmp");
             let st = Command::new(&cc)
                 .args(&flags)
@@ -208,7 +242,8 @@ pub fn build(
         }));
     }
     for h in handles {
-        h.join().map_err(|_| "compiler thread panicked".to_string())??;
+        h.join()
+            .map_err(|_| "compiler thread panicked".to_string())??;
     }
     let st = Command::new(cc)
         .args(flags.iter().filter(|f| f.starts_with("-pthread")))

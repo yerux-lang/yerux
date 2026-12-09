@@ -163,7 +163,13 @@ impl<'a> Checker<'a> {
 
     /// `depth` bounds the walk: a very long `a && b && c ..` chain would otherwise make every `&&` re-walk its
     /// whole left side (quadratic). Facts are only an optimisation, so giving up on deep conditions is safe.
-    fn cond_facts_d(&self, c: &Expr, truth: bool, out: &mut Vec<(usize, (i128, i128))>, depth: usize) {
+    fn cond_facts_d(
+        &self,
+        c: &Expr,
+        truth: bool,
+        out: &mut Vec<(usize, (i128, i128))>,
+        depth: usize,
+    ) {
         if depth > 64 {
             return;
         }

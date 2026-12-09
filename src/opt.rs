@@ -78,7 +78,9 @@ fn fuse_byte_loads(f: &mut IrFunc) -> bool {
         let mut fuse: Vec<usize> = vec![];
         for k in (0..n).rev() {
             if k >= 1 {
-                if let (Inst::LeaX(a, _, _, 1), Inst::Load8(d, a2, 0)) = (&f.blocks[b].insts[k - 1], &f.blocks[b].insts[k]) {
+                if let (Inst::LeaX(a, _, _, 1), Inst::Load8(d, a2, 0)) =
+                    (&f.blocks[b].insts[k - 1], &f.blocks[b].insts[k])
+                {
                     if a == a2 && a != d && !live[*a] {
                         fuse.push(k - 1);
                     }
@@ -104,7 +106,6 @@ fn fuse_byte_loads(f: &mut IrFunc) -> bool {
     }
     did
 }
-
 
 /// Debug switch: `YERUX_OPT_OFF=constprop,copyprop,sroa,memopt,rangeopt,coalesce,dce,cfg,inline,versioning,strength` disables the
 /// named passes (used by the optimizer differential fuzzer to bisect a miscompile to one pass).
@@ -1125,7 +1126,12 @@ fn refine(st: &mut RState, op: Op, a: V, b: V) -> bool {
                 return false;
             }
             // a <= b and b < n  =>  a < n
-            let up: Vec<V> = st.lt.iter().filter(|&&(p, _)| p == b).map(|&(_, q)| q).collect();
+            let up: Vec<V> = st
+                .lt
+                .iter()
+                .filter(|&&(p, _)| p == b)
+                .map(|&(_, q)| q)
+                .collect();
             for q in up {
                 if q != a {
                     st.lt.insert((a, q));
@@ -1374,7 +1380,11 @@ fn rstep(i: &Inst, st: &mut RState) -> Rew {
                     st.lt.extend(rels.into_iter().filter(|&(p, q)| p != q));
                     // the value is already in `s`: reuse it (copy propagation then merges the two, so every
                     // fact about one holds for the other, e.g. a check against a re-read length)
-                    return if pass_off("loadcse") { Rew::Keep } else { Rew::To(Inst::Mov(*d, s)) };
+                    return if pass_off("loadcse") {
+                        Rew::Keep
+                    } else {
+                        Rew::To(Inst::Mov(*d, s))
+                    };
                 }
             }
             set(st, *d, TOP);
@@ -1413,7 +1423,10 @@ fn rstep(i: &Inst, st: &mut RState) -> Rew {
 
 /// `state_join(old, new) == *old`, decided without building the join.
 fn state_absorbs(old: &RState, new: &RState) -> bool {
-    old.r.iter().zip(&new.r).all(|(x, y)| y.0 >= x.0 && y.1 <= x.1)
+    old.r
+        .iter()
+        .zip(&new.r)
+        .all(|(x, y)| y.0 >= x.0 && y.1 <= x.1)
         && old.lt.iter().all(|k| new.lt.contains(k))
         && old.conds.iter().all(|(k, v)| new.conds.get(k) == Some(v))
         && old.loads.iter().all(|(k, v)| new.loads.get(k) == Some(v))

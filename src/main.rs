@@ -5,16 +5,17 @@
 // Not covered: the logic of any phase: each `mod` below owns one (syntax, check, ir, opt, backends, lsp, project). See docs/CLI.md.
 mod a64;
 mod bench;
-mod doc;
 mod cgen;
 mod check;
 mod check_trace;
+mod cli_help;
 mod comptime;
+mod doc;
 mod dropscc;
+mod dwarf;
 mod elfdyn;
 mod fmt;
 mod inline;
-mod dwarf;
 mod ir;
 mod json;
 mod layout;
@@ -27,9 +28,8 @@ mod modules;
 mod numeric;
 mod opt;
 mod project;
-mod selfhost;
-mod cli_help;
 mod regalloc;
+mod selfhost;
 mod sepc;
 mod sroa;
 mod stdlib;
@@ -156,9 +156,14 @@ fn cc_flags(debug: bool) -> Vec<String> {
     .map(|s| s.to_string())
     .collect();
     // with YERUX_BACKTRACE set at build time every Yerux function keeps its own frame, so the panic stack is complete
-    let bt = env::var("YERUX_BACKTRACE").map(|v| !v.is_empty() && v != "0").unwrap_or(false);
+    let bt = env::var("YERUX_BACKTRACE")
+        .map(|v| !v.is_empty() && v != "0")
+        .unwrap_or(false);
     if bt {
-        v.extend(["-fno-inline".to_string(), "-fno-optimize-sibling-calls".to_string()]);
+        v.extend([
+            "-fno-inline".to_string(),
+            "-fno-optimize-sibling-calls".to_string(),
+        ]);
     }
     if bt || debug {
         v.push("-DNX_BACKTRACE".to_string());
@@ -184,7 +189,13 @@ fn link_flags(links: &[String]) -> Vec<String> {
 
 /// `--separate`: compile the generated C as one unit per user module, reusing cached objects (src/sepc.rs).
 /// Falls back to the single-unit build when the C has a shape the splitter does not know.
-fn c_compile_separate(c: &str, out: &str, links: &[String], debug: bool, source_files: &[String]) -> Result<(), String> {
+fn c_compile_separate(
+    c: &str,
+    out: &str,
+    links: &[String],
+    debug: bool,
+    source_files: &[String],
+) -> Result<(), String> {
     let cc = find_c_compiler().ok_or_else(|| NO_CC.to_string())?;
     let mut mods = std::collections::HashSet::new();
     for f in source_files {
@@ -197,7 +208,10 @@ fn c_compile_separate(c: &str, out: &str, links: &[String], debug: bool, source_
         }
     }
     mods.remove("main");
-    let entry_stem = source_files.first().and_then(|f| std::path::Path::new(f).file_stem()).map(|s| s.to_string_lossy().into_owned());
+    let entry_stem = source_files
+        .first()
+        .and_then(|f| std::path::Path::new(f).file_stem())
+        .map(|s| s.to_string_lossy().into_owned());
     if let Some(e) = entry_stem {
         mods.remove(&e);
     }
@@ -209,9 +223,19 @@ fn c_compile_separate(c: &str, out: &str, links: &[String], debug: bool, source_
         Ok(d) if !d.is_empty() => std::path::PathBuf::from(d),
         _ => std::path::PathBuf::from(format!("{out}.cache")),
     };
-    match sepc::build(&split, &cc, &cc_flags(debug), &link_flags(links), out, &cache) {
+    match sepc::build(
+        &split,
+        &cc,
+        &cc_flags(debug),
+        &link_flags(links),
+        out,
+        &cache,
+    ) {
         Ok((n, hit)) => {
-            eprintln!("separate: {n} unit(s), {hit} reused from {}", cache.display());
+            eprintln!(
+                "separate: {n} unit(s), {hit} reused from {}",
+                cache.display()
+            );
             Ok(())
         }
         Err(e) => {
@@ -227,7 +251,11 @@ fn c_compile_mode(c: &str, out: &str, links: &[String], debug: bool) -> Result<(
     let cfile = tmp_path("c");
     fs::write(&cfile, c).map_err(|_| "could not write the temporary C file".to_string())?;
     let mut cmd = Command::new(&cc);
-    cmd.args(cc_flags(debug)).arg("-o").arg(out).arg(&cfile).arg("-lm");
+    cmd.args(cc_flags(debug))
+        .arg("-o")
+        .arg(out)
+        .arg(&cfile)
+        .arg("-lm");
     cmd.args(link_flags(links));
     let st = cmd
         .status()
@@ -408,12 +436,26 @@ fn dump_ast(file: &str, parse: fn(&str) -> Result<String, syntax::Diag>) {
 fn exit_quietly_on_broken_pipe() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let msg = info.payload().downcast_ref::<String>().map(String::as_str).unwrap_or("");
+        let msg = info
+            .payload()
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .unwrap_or("");
         // 32 is EPIPE; Windows reports ERROR_BROKEN_PIPE (109) or ERROR_NO_DATA (232)
-        let codes: &[&str] = if cfg!(windows) { &["(os error 109)", "(os error 232)"] } else { &["(os error 32)"] };
+        let codes: &[&str] = if cfg!(windows) {
+            &["(os error 109)", "(os error 232)"]
+        } else {
+            &["(os error 32)"]
+        };
         if msg.starts_with("failed printing to std") && codes.iter().any(|c| msg.ends_with(c)) {
             let verdict = matches!(env::args().nth(1).as_deref(), Some("test" | "bench"));
-            exit(if msg.starts_with("failed printing to stdout") && !verdict { 0 } else { 1 });
+            exit(
+                if msg.starts_with("failed printing to stdout") && !verdict {
+                    0
+                } else {
+                    1
+                },
+            );
         }
         default(info);
     }));
@@ -593,7 +635,9 @@ fn real_main() {
     // `--stdio` is accepted (and ignored): LSP clients such as vscode-languageclient, Neovim and Helix append it.
     if args.len() >= 2
         && args[1] == "lsp"
-        && args[2..].iter().all(|a| matches!(a.as_str(), "--stdio" | "--selfhost"))
+        && args[2..]
+            .iter()
+            .all(|a| matches!(a.as_str(), "--stdio" | "--selfhost"))
     {
         exit(lsp::run(args[2..].iter().any(|a| a == "--selfhost")));
     }
@@ -610,7 +654,9 @@ fn real_main() {
         }
         return;
     }
-    if args.get(1).is_some_and(|cmd| matches!(cmd.as_str(), "build" | "run" | "test"))
+    if args
+        .get(1)
+        .is_some_and(|cmd| matches!(cmd.as_str(), "build" | "run" | "test"))
         && (args.len() == 2 || (args.len() == 3 && args[2] == "--locked"))
     {
         match project::run(&args[1], args.len() == 3) {
@@ -638,7 +684,11 @@ fn real_main() {
         }
     }
     if args.len() >= 2 && matches!(args[1].as_str(), "add" | "remove") {
-        let r = if args[1] == "add" { project::add(&args[2..]) } else { project::remove(&args[2..]) };
+        let r = if args[1] == "add" {
+            project::add(&args[2..])
+        } else {
+            project::remove(&args[2..])
+        };
         match r {
             Ok(msg) => println!("{msg}"),
             Err(e) => {
@@ -656,7 +706,10 @@ fn real_main() {
             // a module is only packed once it type-checks
             // (a library module has no `main`: that is the only error that does not count)
             if let Err(msgs) = checked_frontend(&args[3], modules::Mode::Normal) {
-                let real: Vec<String> = msgs.into_iter().filter(|m| !m.starts_with("error: missing `fn main()`")).collect();
+                let real: Vec<String> = msgs
+                    .into_iter()
+                    .filter(|m| !m.starts_with("error: missing `fn main()`"))
+                    .collect();
                 if !real.is_empty() {
                     report_errors(&real);
                 }
@@ -677,13 +730,21 @@ fn compile_file(args: &[String]) {
     if args.len() < 3 {
         match args.get(1).and_then(|c| cli_help::usage_of(c)) {
             Some(u) => eprintln!("{}", u),
-            None if args.len() == 2 => eprintln!("yerux: unknown command '{}'\n{}", args[1], cli_help::usage()),
+            None if args.len() == 2 => eprintln!(
+                "yerux: unknown command '{}'\n{}",
+                args[1],
+                cli_help::usage()
+            ),
             None => eprintln!("{}", cli_help::usage()),
         }
         exit(2);
     }
     if cli_help::usage_of(&args[1]).is_none() {
-        eprintln!("yerux: unknown command '{}'\n{}", args[1], cli_help::usage());
+        eprintln!(
+            "yerux: unknown command '{}'\n{}",
+            args[1],
+            cli_help::usage()
+        );
         exit(2);
     }
     let (cmd, file) = (args[1].as_str(), &args[2]);
@@ -691,7 +752,11 @@ fn compile_file(args: &[String]) {
         eprintln!("could not read {}: {}", file, e);
         exit(2);
     }
-    let objs: Vec<String> = args.windows(2).filter(|w| w[0] == "--obj").map(|w| w[1].clone()).collect();
+    let objs: Vec<String> = args
+        .windows(2)
+        .filter(|w| w[0] == "--obj")
+        .map(|w| w[1].clone())
+        .collect();
     if let Err(e) = modobj::install(&objs, file) {
         eprintln!("error: {e}");
         exit(1);
@@ -714,7 +779,10 @@ fn compile_file(args: &[String]) {
         ir::ALL_LOCS.store(true, std::sync::atomic::Ordering::Relaxed);
         x64::DWARF.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    if debug || std::env::var_os("YERUX_BACKTRACE").is_some() || std::env::var_os("YERUX_LOCS").is_some() {
+    if debug
+        || std::env::var_os("YERUX_BACKTRACE").is_some()
+        || std::env::var_os("YERUX_LOCS").is_some()
+    {
         cgen::FULL_LOCS.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     if args.iter().any(|a| a == "--check-ranges") {
@@ -905,8 +973,7 @@ fn build_block_exe(
         if optimize {
             opt::run(&mut ir);
         }
-        let bytes =
-            compile_native_ir(&mut ir, host_native_target(), false).map_err(|e| vec![e])?;
+        let bytes = compile_native_ir(&mut ir, host_native_target(), false).map_err(|e| vec![e])?;
         fs::write(&exe, &bytes).map_err(|e| vec![format!("error: {}", e)])?;
         #[cfg(unix)]
         {
@@ -986,7 +1053,11 @@ fn run_tests(args: &[String]) -> i32 {
                 filter = args.get(i).cloned();
             }
             a if a.starts_with("--") => {
-                eprintln!("unknown option {}\n{}", a, cli_help::usage_of("test").unwrap_or_default());
+                eprintln!(
+                    "unknown option {}\n{}",
+                    a,
+                    cli_help::usage_of("test").unwrap_or_default()
+                );
                 return 2;
             }
             a => paths.push(a.to_string()),

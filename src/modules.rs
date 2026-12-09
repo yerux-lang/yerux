@@ -53,7 +53,7 @@ pub struct Loaded {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
     Func,
-    Type, // struct, enum, trait or `type` alias
+    Type,  // struct, enum, trait or `type` alias
     Const, // `const NAME[: T] = expr`
 }
 
@@ -207,7 +207,10 @@ fn display_key(key: &str) -> &str {
 
 fn module_name(key: &str) -> &str {
     if let Some((_, path)) = key.strip_prefix('#').and_then(|key| key.split_once(':')) {
-        Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or(path)
+        Path::new(path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(path)
     } else {
         key.rsplit('.').next().unwrap_or(key)
     }
@@ -248,7 +251,12 @@ fn norm(p: &str) -> &str {
 }
 
 fn overlay_get(path: &str) -> Option<String> {
-    OVERLAY.lock().unwrap().iter().find(|(p, _)| norm(p) == norm(path)).map(|(_, t)| t.clone())
+    OVERLAY
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(p, _)| norm(p) == norm(path))
+        .map(|(_, t)| t.clone())
 }
 
 fn read_source(path: &str) -> std::io::Result<String> {
@@ -300,7 +308,10 @@ fn load_with(
     };
     let packages = PACKAGES.get().or(discovered.as_ref());
     let key = packages.map_or(stem, |graph| {
-        let absolute = path.canonicalize().or_else(|_| std::path::absolute(path)).unwrap_or_else(|_| path.to_owned());
+        let absolute = path
+            .canonicalize()
+            .or_else(|_| std::path::absolute(path))
+            .unwrap_or_else(|_| path.to_owned());
         package_key(graph, None, &absolute)
     });
     let mut l = Loader {
@@ -374,14 +385,21 @@ impl Loader<'_> {
                 None,
             );
         }
-        let Some(graph) = self.packages.filter(|_| !self.files[file].path.starts_with("<std>/")) else {
+        let Some(graph) = self
+            .packages
+            .filter(|_| !self.files[file].path.starts_with("<std>/"))
+        else {
             return (local.into(), self.root.join(&rel), None);
         };
         let (dest, path) = if let Some(root) = graph.dependency(owner, &segments[0]) {
             let src = root.join("src");
             let path = if segments.len() == 1 {
                 let named = src.join(format!("{}.yx", segments[0]));
-                if source_exists(&named) { named } else { src.join("lib.yx") }
+                if source_exists(&named) {
+                    named
+                } else {
+                    src.join("lib.yx")
+                }
             } else {
                 src.join(format!("{}.yx", segments[1..].join("/")))
             };
@@ -389,14 +407,19 @@ impl Loader<'_> {
         } else {
             let src = graph.package_root(owner).join("src");
             let local = self.root.join(&rel);
-            let in_src = std::path::absolute(&self.files[file].path).is_ok_and(|path| path.starts_with(&src));
+            let in_src = std::path::absolute(&self.files[file].path)
+                .is_ok_and(|path| path.starts_with(&src));
             if owner.is_some() || in_src || !source_exists(&local) {
                 (owner, src.join(&rel))
             } else {
                 (owner, std::path::absolute(&local).unwrap_or(local))
             }
         };
-        (package_key(graph, dest, &path), path, dest.map(str::to_owned))
+        (
+            package_key(graph, dest, &path),
+            path,
+            dest.map(str::to_owned),
+        )
     }
 
     fn trace(&mut self, file: usize, tag: &str, fields: &[&str]) {
@@ -436,9 +459,11 @@ impl Loader<'_> {
         });
         self.imports.push(vec![]);
         if let Some(trace) = &mut self.trace {
-            trace
-                .owners
-                .push(if entry { "@".into() } else { display_key(key).into() });
+            trace.owners.push(if entry {
+                "@".into()
+            } else {
+                display_key(key).into()
+            });
         }
         self.trace(file, "module", &[]);
         let lex_start = std::time::Instant::now();
@@ -465,7 +490,14 @@ impl Loader<'_> {
         ok
     }
 
-    fn module_body(&mut self, key: &str, file: usize, toks: Vec<Token>, entry: bool, owner: Option<&str>) -> bool {
+    fn module_body(
+        &mut self,
+        key: &str,
+        file: usize,
+        toks: Vec<Token>,
+        entry: bool,
+        owner: Option<&str>,
+    ) -> bool {
         let ekey = if entry {
             String::new()
         } else {
@@ -538,7 +570,10 @@ impl Loader<'_> {
                 let entry_path = Path::new(&self.files[file].path);
                 let is_test_entry = entry_path.parent().and_then(Path::file_name)
                     == Some(std::ffi::OsStr::new("tests"));
-                let stem = entry_path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                let stem = entry_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("");
                 let is_diagnostic_fixture = stem
                     .strip_prefix('e')
                     .and_then(|tail| tail.split_once('_'))
@@ -617,7 +652,10 @@ impl Loader<'_> {
         let mut items: HashMap<String, Item> = HashMap::new();
         let mut export_list: Vec<(String, Kind)> = vec![];
         for sp in &spans {
-            if sp.kind == Kind::Const && sp.public && !toks.get(sp.head + 2).is_some_and(|t| is_sym(t, ":")) {
+            if sp.kind == Kind::Const
+                && sp.public
+                && !toks.get(sp.head + 2).is_some_and(|t| is_sym(t, ":"))
+            {
                 self.trace(file, "error", &["pub-const-untyped"]);
                 self.report(
                     file,
@@ -634,8 +672,11 @@ impl Loader<'_> {
                     self.trace(file, "error", &["module-value", n]);
                     self.report(
                         file,
-                        diag(format!("'{}' is a module, not a value", n), toks[sp.head + 1].pos)
-                            .note(format!("help: use one of its items: `{}.name`", n)),
+                        diag(
+                            format!("'{}' is a module, not a value", n),
+                            toks[sp.head + 1].pos,
+                        )
+                        .note(format!("help: use one of its items: `{}.name`", n)),
                     );
                 }
             }
@@ -685,10 +726,8 @@ impl Loader<'_> {
         }
         if !entry {
             for n in items.keys() {
-                self.names.push((
-                    mangle(&ekey, n),
-                    format!("{}.{}", module_name(key), n),
-                ));
+                self.names
+                    .push((mangle(&ekey, n), format!("{}.{}", module_name(key), n)));
             }
         }
         self.exports.insert(key.to_string(), export_list);
@@ -910,7 +949,8 @@ impl Loader<'_> {
                 let is_pattern_bind = {
                     let name_at = matches!(next, Some(n) if is_sym(n, "@"));
                     let bare_arm = matches!(next, Some(n) if is_sym(n, "=>") || is_id(n, "if"));
-                    let or_arm = matches!(next, Some(n) if is_sym(n, "|")) && arm_arrow_ahead(toks, j);
+                    let or_arm =
+                        matches!(next, Some(n) if is_sym(n, "|")) && arm_arrow_ahead(toks, j);
                     let in_payload = matches!(prev, Some(p) if is_sym(p, "(") || is_sym(p, ","))
                         && matches!(next, Some(n) if is_sym(n, ")") || is_sym(n, ",") || is_sym(n, "@"));
                     name_at && arm_arrow_ahead(toks, j)
@@ -919,7 +959,10 @@ impl Loader<'_> {
                         || (in_payload && (arm_arrow_ahead(toks, j) || unpack_bind_ahead(toks, j)))
                 };
                 if is_let || is_for || is_param || is_closure_param || is_pattern_bind {
-                    let like_let = is_let || (is_pattern_bind && unpack_bind_ahead(toks, j) && !arm_arrow_ahead(toks, j));
+                    let like_let = is_let
+                        || (is_pattern_bind
+                            && unpack_bind_ahead(toks, j)
+                            && !arm_arrow_ahead(toks, j));
                     shadows.push(Shadow {
                         name: x.clone(),
                         level: if like_let { l } else { l + 1 },
@@ -1084,7 +1127,9 @@ impl Loader<'_> {
                 if self.trace.is_some() && it.kind == Kind::Func && call && !prev_fn {
                     self.trace(file, "call", &[&x, &mangle(ekey, &x)]);
                 }
-                if !ekey.is_empty() && (it.kind != Kind::Func || call || (!prev_fn && !bound_names.contains(&x))) {
+                if !ekey.is_empty()
+                    && (it.kind != Kind::Func || call || (!prev_fn && !bound_names.contains(&x)))
+                {
                     out.push(Token {
                         t: Tok::Id(mangle(ekey, &x)),
                         pos: t.pos,
@@ -1169,10 +1214,15 @@ fn scan_items(toks: &[Token], start: usize) -> Vec<Span> {
                 (Kind::Func, None, None)
             }
             // `const NAME[: T] = expr` and `type NAME = T`: one declaration on one line (no body)
-            Tok::Id(w) if (w == "const" || w == "type") && toks.get(i + 1).and_then(id_of).is_some() => {
+            Tok::Id(w)
+                if (w == "const" || w == "type") && toks.get(i + 1).and_then(id_of).is_some() =>
+            {
                 let line = item.pos.line;
                 let mut end = i + 2;
-                while end < toks.len() && !matches!(toks[end].t, Tok::Eof) && toks[end].pos.line == line {
+                while end < toks.len()
+                    && !matches!(toks[end].t, Tok::Eof)
+                    && toks[end].pos.line == line
+                {
                     end += 1;
                 }
                 if end < toks.len() && is_sym(&toks[end], ";") {
@@ -1184,7 +1234,11 @@ fn scan_items(toks: &[Token], start: usize) -> Vec<Span> {
                     public,
                     head,
                     name: toks.get(i + 1).and_then(id_of).map(|n| n.to_string()),
-                    kind: if w == "const" { Kind::Const } else { Kind::Type },
+                    kind: if w == "const" {
+                        Kind::Const
+                    } else {
+                        Kind::Type
+                    },
                     test: None,
                     bench: false,
                 });
@@ -1307,7 +1361,10 @@ impl Loaded {
                         if found {
                             notes.push(format!(
                                 "help: '{}' is defined in module '{}': write `{}.{}`",
-                                name, display_key(dep), alias, name
+                                name,
+                                display_key(dep),
+                                alias,
+                                name
                             ));
                         }
                     }

@@ -12,21 +12,25 @@ struct Command {
 // Commands are shared with the documentation generator. The last two fields
 // use a literal \n for a line break in the help output.
 fn commands() -> impl Iterator<Item = Command> {
-    include_str!("cli_commands.tsv").lines().skip(1).map(|line| {
-        let mut fields = line.split('\t');
-        Command {
-            name: fields.next().expect("command name"),
-            summary: fields.next().expect("command summary"),
-            usage: fields.next().expect("command usage"),
-            details: fields.next().expect("command details"),
-        }
-    })
+    include_str!("cli_commands.tsv")
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let mut fields = line.split('\t');
+            Command {
+                name: fields.next().expect("command name"),
+                summary: fields.next().expect("command summary"),
+                usage: fields.next().expect("command usage"),
+                details: fields.next().expect("command details"),
+            }
+        })
 }
 
 fn find(name: &str) -> Option<Command> {
     let name = match name {
         "-V" | "--version" => "version",
-        "tokens-positioned" | "ast-file" | "ast-expr" | "ast-stmt" | "resolve-file" | "locals-file" | "types-file" => "tokens",
+        "tokens-positioned" | "ast-file" | "ast-expr" | "ast-stmt" | "resolve-file"
+        | "locals-file" | "types-file" => "tokens",
         n => n,
     };
     commands().find(|c| c.name == name)
@@ -44,7 +48,12 @@ pub fn overview() -> String {
 
 /// The help of one command, or None when there is no such command.
 pub fn command(name: &str) -> Option<String> {
-    let Command { name, summary, usage, details } = find(name)?;
+    let Command {
+        name,
+        summary,
+        usage,
+        details,
+    } = find(name)?;
     let usage = usage.replace("\\n", "\n");
     let mut s = format!("yerux {name}: {summary}\n\nusage: {usage}\n");
     if !details.is_empty() {

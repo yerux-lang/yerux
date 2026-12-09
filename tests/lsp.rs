@@ -28,7 +28,13 @@ impl Client {
             .unwrap();
         let to = child.stdin.take().unwrap();
         let from = BufReader::new(child.stdout.take().unwrap());
-        Client { child, to, from, next_id: 1, diags_seen: 0 }
+        Client {
+            child,
+            to,
+            from,
+            next_id: 1,
+            diags_seen: 0,
+        }
     }
     fn send(&mut self, body: &str) {
         write!(self.to, "Content-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
@@ -38,7 +44,10 @@ impl Client {
         let mut len = 0usize;
         loop {
             let mut l = String::new();
-            assert!(self.from.read_line(&mut l).unwrap() > 0, "server closed the pipe");
+            assert!(
+                self.from.read_line(&mut l).unwrap() > 0,
+                "server closed the pipe"
+            );
             let l = l.trim_end();
             if l.is_empty() {
                 break;
@@ -55,19 +64,26 @@ impl Client {
     fn request(&mut self, method: &str, params: &str) -> String {
         let id = self.next_id;
         self.next_id += 1;
-        self.send(&format!(r#"{{"jsonrpc":"2.0","id":{},"method":"{}","params":{}}}"#, id, method, params));
+        self.send(&format!(
+            r#"{{"jsonrpc":"2.0","id":{},"method":"{}","params":{}}}"#,
+            id, method, params
+        ));
         loop {
             let m = self.read();
             if m.contains("publishDiagnostics") {
                 self.diags_seen += 1;
             }
-            if m.contains(&format!(r#""id":{},"#, id)) || m.ends_with(&format!(r#""id":{}}}"#, id)) {
+            if m.contains(&format!(r#""id":{},"#, id)) || m.ends_with(&format!(r#""id":{}}}"#, id))
+            {
                 return m;
             }
         }
     }
     fn notify(&mut self, method: &str, params: &str) {
-        self.send(&format!(r#"{{"jsonrpc":"2.0","method":"{}","params":{}}}"#, method, params));
+        self.send(&format!(
+            r#"{{"jsonrpc":"2.0","method":"{}","params":{}}}"#,
+            method, params
+        ));
     }
     /// Wait for the next publishDiagnostics notification.
     fn diagnostics(&mut self) -> String {
@@ -80,15 +96,24 @@ impl Client {
         }
     }
     fn open(&mut self, uri: &str, text: &str) -> String {
-        let t = text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+        let t = text
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n");
         self.notify(
             "textDocument/didOpen",
-            &format!(r#"{{"textDocument":{{"uri":"{}","languageId":"yerux","version":1,"text":"{}"}}}}"#, uri, t),
+            &format!(
+                r#"{{"textDocument":{{"uri":"{}","languageId":"yerux","version":1,"text":"{}"}}}}"#,
+                uri, t
+            ),
         );
         self.diagnostics()
     }
     fn change(&mut self, uri: &str, text: &str) -> String {
-        let t = text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+        let t = text
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n");
         self.notify(
             "textDocument/didChange",
             &format!(r#"{{"textDocument":{{"uri":"{}","version":2}},"contentChanges":[{{"text":"{}"}}]}}"#, uri, t),
@@ -98,14 +123,20 @@ impl Client {
     fn at(&mut self, method: &str, uri: &str, line: usize, ch: usize) -> String {
         self.request(
             method,
-            &format!(r#"{{"textDocument":{{"uri":"{}"}},"position":{{"line":{},"character":{}}}}}"#, uri, line, ch),
+            &format!(
+                r#"{{"textDocument":{{"uri":"{}"}},"position":{{"line":{},"character":{}}}}}"#,
+                uri, line, ch
+            ),
         )
     }
     fn finish(mut self) {
         let r = self.request("shutdown", "null");
         assert!(r.contains(r#""result":null"#), "{r}");
         self.notify("exit", "null");
-        assert!(self.child.wait().unwrap().success(), "exit after shutdown must be 0");
+        assert!(
+            self.child.wait().unwrap().success(),
+            "exit after shutdown must be 0"
+        );
     }
 }
 
@@ -118,8 +149,17 @@ fn fixture(name: &str) -> (String, String) {
 #[test]
 fn initialize_advertises_the_capabilities() {
     let mut c = Client::start();
-    let r = c.request("initialize", r#"{"processId":null,"rootUri":null,"capabilities":{}}"#);
-    for cap in ["documentSymbolProvider", "definitionProvider", "hoverProvider", "documentFormattingProvider", "textDocumentSync"] {
+    let r = c.request(
+        "initialize",
+        r#"{"processId":null,"rootUri":null,"capabilities":{}}"#,
+    );
+    for cap in [
+        "documentSymbolProvider",
+        "definitionProvider",
+        "hoverProvider",
+        "documentFormattingProvider",
+        "textDocumentSync",
+    ] {
         assert!(r.contains(cap), "{cap} missing in {r}");
     }
     c.notify("initialized", "{}");
@@ -133,10 +173,19 @@ fn lsp_hover_docs_and_code_actions_work_over_json_rpc() {
     c.open(uri, "/// Adds two values.\nfn add(a: Int, b: Int) -> Int { return a + b }\nstruct Pair { a: Int }\nfn main() { print(add(1, 2)) }\n");
     let r = c.at("textDocument/hover", uri, 1, 4);
     assert!(r.contains("Adds two values."), "{r}");
-    let p = format!(r#"{{"textDocument":{{"uri":"{}"}},"range":{{"start":{{"line":0,"character":0}},"end":{{"line":0,"character":1}}}},"context":{{"diagnostics":[{{"message":"variable 'read_to_string' does not exist"}},{{"message":"Pair does not implement Clone"}}]}}}}"#, uri);
+    let p = format!(
+        r#"{{"textDocument":{{"uri":"{}"}},"range":{{"start":{{"line":0,"character":0}},"end":{{"line":0,"character":1}}}},"context":{{"diagnostics":[{{"message":"variable 'read_to_string' does not exist"}},{{"message":"Pair does not implement Clone"}}]}}}}"#,
+        uri
+    );
     let r = c.request("textDocument/codeAction", &p);
-    assert!(r.contains("Import read_to_string from std.fs") && r.contains("Derive Clone for Pair"), "{r}");
-    assert!(r.contains("import std.fs\\n") && r.contains("derive Clone for Pair"), "{r}");
+    assert!(
+        r.contains("Import read_to_string from std.fs") && r.contains("Derive Clone for Pair"),
+        "{r}"
+    );
+    assert!(
+        r.contains("import std.fs\\n") && r.contains("derive Clone for Pair"),
+        "{r}"
+    );
     c.finish();
 }
 
@@ -159,9 +208,15 @@ fn clean_file_has_no_diagnostics_and_errors_have_ranges() {
     // an unknown name on line 30 (0-based 29): `origin` -> `orgin`
     let broken = text.replace("scale(origin, 2)", "scale(orgin, 2)");
     let d = c.change(&uri, &broken);
-    assert!(d.contains(r#""severity":1"#) && d.contains(r#""source":"yerux""#), "{d}");
+    assert!(
+        d.contains(r#""severity":1"#) && d.contains(r#""source":"yerux""#),
+        "{d}"
+    );
     assert!(d.contains("orgin"), "{d}");
-    assert!(d.contains(r#""start":{"line":29,"character":"#), "range of the error: {d}");
+    assert!(
+        d.contains(r#""start":{"line":29,"character":"#),
+        "range of the error: {d}"
+    );
     // fixing the buffer clears them (nothing was saved to disk)
     let d = c.change(&uri, &text);
     assert!(d.contains(r#""diagnostics":[]"#), "{d}");
@@ -200,7 +255,10 @@ fn an_unsaved_import_is_seen_through_the_open_buffer() {
     assert!(d.contains(r#""diagnostics":[]"#), "{d}");
     // rename `double` in the open helper buffer: main.yx must now fail
     c.change(&huri, &htext.replace("double", "twice"));
-    c.notify("textDocument/didSave", &format!(r#"{{"textDocument":{{"uri":"{}"}}}}"#, muri));
+    c.notify(
+        "textDocument/didSave",
+        &format!(r#"{{"textDocument":{{"uri":"{}"}}}}"#, muri),
+    );
     let d = c.diagnostics();
     assert!(d.contains("double"), "{d}");
     assert!(!d.contains(r#""diagnostics":[]"#), "{d}");
@@ -213,12 +271,31 @@ fn document_symbols_cover_items_and_their_members() {
     c.request("initialize", "{}");
     let (uri, text) = fixture("main.yx");
     c.open(&uri, &text);
-    let r = c.request("textDocument/documentSymbol", &format!(r#"{{"textDocument":{{"uri":"{}"}}}}"#, uri));
+    let r = c.request(
+        "textDocument/documentSymbol",
+        &format!(r#"{{"textDocument":{{"uri":"{}"}}}}"#, uri),
+    );
     // SymbolKind: Struct 23, Enum 10, Interface 11, Class 5 (impl), Function 12, Method 6, Field 8, EnumMember 22
-    for (name, kind) in [("Point", 23), ("Shape", 10), ("Area", 11), ("scale", 12), ("main", 12), ("area", 6), ("x", 8), ("Circle", 22), ("Dot", 22)] {
-        assert!(r.contains(&format!(r#""name":"{}","kind":{}"#, name, kind)), "{name}/{kind} in {r}");
+    for (name, kind) in [
+        ("Point", 23),
+        ("Shape", 10),
+        ("Area", 11),
+        ("scale", 12),
+        ("main", 12),
+        ("area", 6),
+        ("x", 8),
+        ("Circle", 22),
+        ("Dot", 22),
+    ] {
+        assert!(
+            r.contains(&format!(r#""name":"{}","kind":{}"#, name, kind)),
+            "{name}/{kind} in {r}"
+        );
     }
-    assert!(r.contains(r#""name":"impl Area for Point","kind":5"#), "{r}");
+    assert!(
+        r.contains(r#""name":"impl Area for Point","kind":5"#),
+        "{r}"
+    );
     assert!(r.contains(r#""selectionRange""#), "{r}");
     c.finish();
 }
@@ -246,7 +323,10 @@ fn definition_finds_locals_params_items_fields_and_module_items() {
     assert!(r.contains(r#""start":{"line":3,"character":4}"#), "{r}");
     // `helper.double` -> the other file
     let r = c.at("textDocument/definition", &uri, 24, 20);
-    assert!(r.contains("tests/lsp/helper.yx") && r.contains(r#""start":{"line":0,"character":7}"#), "{r}");
+    assert!(
+        r.contains("tests/lsp/helper.yx") && r.contains(r#""start":{"line":0,"character":7}"#),
+        "{r}"
+    );
     // nothing under the cursor
     let r = c.at("textDocument/definition", &uri, 1, 0);
     assert!(r.contains(r#""result":null"#), "{r}");
@@ -281,7 +361,10 @@ fn hover_and_symbols_survive_a_file_that_does_not_compile() {
     c.request("initialize", "{}");
     let (uri, text) = fixture("main.yx");
     c.open(&uri, &text.replace("scale(origin, 2)", "scale(orgin, 2)"));
-    let r = c.request("textDocument/documentSymbol", &format!(r#"{{"textDocument":{{"uri":"{}"}}}}"#, uri));
+    let r = c.request(
+        "textDocument/documentSymbol",
+        &format!(r#"{{"textDocument":{{"uri":"{}"}}}}"#, uri),
+    );
     assert!(r.contains(r#""name":"scale""#), "{r}");
     let r = c.at("textDocument/hover", &uri, 29, 12);
     assert!(r.contains("fn scale"), "{r}");
@@ -294,15 +377,27 @@ fn formatting_returns_one_edit_and_nothing_for_formatted_code() {
     c.request("initialize", "{}");
     let uri = "file:///tmp/yerux_lsp_test_fmt.yx";
     c.open(uri, "fn main(){\nlet x=1+2\nprint(x)\n}\n");
-    let r = c.request("textDocument/formatting", &format!(r#"{{"textDocument":{{"uri":"{}"}},"options":{{"tabSize":4,"insertSpaces":true}}}}"#, uri));
+    let r = c.request(
+        "textDocument/formatting",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{}"}},"options":{{"tabSize":4,"insertSpaces":true}}}}"#,
+            uri
+        ),
+    );
     assert!(r.contains("newText") && r.contains("let x = 1 + 2"), "{r}");
     assert!(r.contains(r#""start":{"line":0,"character":0}"#), "{r}");
     c.open(uri, "fn main() {\n  let x = 1 + 2\n  print(x)\n}\n");
-    let r = c.request("textDocument/formatting", &format!(r#"{{"textDocument":{{"uri":"{}"}},"options":{{}}}}"#, uri));
+    let r = c.request(
+        "textDocument/formatting",
+        &format!(r#"{{"textDocument":{{"uri":"{}"}},"options":{{}}}}"#, uri),
+    );
     assert!(r.contains(r#""result":[]"#), "{r}");
     // text that does not parse cannot be formatted: an error response, not an edit
     c.open(uri, "fn main( {\n");
-    let r = c.request("textDocument/formatting", &format!(r#"{{"textDocument":{{"uri":"{}"}},"options":{{}}}}"#, uri));
+    let r = c.request(
+        "textDocument/formatting",
+        &format!(r#"{{"textDocument":{{"uri":"{}"}},"options":{{}}}}"#, uri),
+    );
     assert!(r.contains(r#""error""#) && !r.contains("newText"), "{r}");
     c.finish();
 }
@@ -315,7 +410,11 @@ fn selfhost_formatting_matches_cli_and_rejects_changed_tokens() {
         .args(["fmt", "--selfhost", "--stdout", fixture])
         .output()
         .unwrap();
-    assert!(cli.status.success(), "{}", String::from_utf8_lossy(&cli.stderr));
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
     let expected = std::fs::read_to_string("tests/fmt/ugly.expected").unwrap();
     assert_eq!(cli.stdout, expected.as_bytes());
 
@@ -325,8 +424,14 @@ fn selfhost_formatting_matches_cli_and_rejects_changed_tokens() {
     let params = format!(r#"{{"textDocument":{{"uri":"{uri}"}},"options":{{}}}}"#);
     c.open(uri, &std::fs::read_to_string(fixture).unwrap());
     let edit = c.request("textDocument/formatting", &params);
-    let escaped = expected.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
-    assert!(edit.contains(&format!(r#""newText":"{escaped}""#)), "{edit}");
+    let escaped = expected
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n");
+    assert!(
+        edit.contains(&format!(r#""newText":"{escaped}""#)),
+        "{edit}"
+    );
 
     c.change(uri, &expected);
     let reply = c.request("textDocument/formatting", &params);
@@ -335,7 +440,10 @@ fn selfhost_formatting_matches_cli_and_rejects_changed_tokens() {
     // Friction 295: the Yerux formatter changes the string tokens in the interpolation.
     c.change(uri, r#"fn main() { print("a {id("")}|{id("v")}") }"#);
     let reply = c.request("textDocument/formatting", &params);
-    assert!(reply.contains("formatting would change the program") && !reply.contains("newText"), "{reply}");
+    assert!(
+        reply.contains("formatting would change the program") && !reply.contains("newText"),
+        "{reply}"
+    );
     c.finish();
 }
 
@@ -371,7 +479,10 @@ fn open_rich(c: &mut Client) -> (String, String) {
     c.request("initialize", "{}");
     let (uri, text) = rich();
     let d = c.open(&uri, &text);
-    assert!(d.contains(r#""diagnostics":[]"#), "the fixture must compile: {d}");
+    assert!(
+        d.contains(r#""diagnostics":[]"#),
+        "the fixture must compile: {d}"
+    );
     (uri, text)
 }
 
@@ -390,7 +501,15 @@ fn complete_typing(from: &str, to: &str, line: usize, ch: usize) -> String {
 fn initialize_advertises_phase_two_capabilities() {
     let mut c = Client::start();
     let r = c.request("initialize", "{}");
-    for cap in ["completionProvider", "referencesProvider", "renameProvider", "prepareProvider", "signatureHelpProvider", "semanticTokensProvider", "tokenTypes"] {
+    for cap in [
+        "completionProvider",
+        "referencesProvider",
+        "renameProvider",
+        "prepareProvider",
+        "signatureHelpProvider",
+        "semanticTokensProvider",
+        "tokenTypes",
+    ] {
         assert!(r.contains(cap), "{cap} missing in {r}");
     }
     assert!(r.contains(r#""change":2"#), "incremental sync: {r}");
@@ -400,11 +519,24 @@ fn initialize_advertises_phase_two_capabilities() {
 #[test]
 fn completion_after_dot_uses_the_type_of_the_receiver() {
     // `p` is a Point: its fields and its impl methods, nothing from List
-    let r = complete_typing("    print(total)\n    print(ok)", "    p.\n    print(ok)", 46, 6);
-    assert!(has_label(&r, "x") && has_label(&r, "y") && has_label(&r, "sum"), "{r}");
+    let r = complete_typing(
+        "    print(total)\n    print(ok)",
+        "    p.\n    print(ok)",
+        46,
+        6,
+    );
+    assert!(
+        has_label(&r, "x") && has_label(&r, "y") && has_label(&r, "sum"),
+        "{r}"
+    );
     assert!(!has_label(&r, "push") && !has_label(&r, "len"), "{r}");
     // the prefix filters
-    let r = complete_typing("    print(total)\n    print(ok)", "    p.s\n    print(ok)", 46, 7);
+    let r = complete_typing(
+        "    print(total)\n    print(ok)",
+        "    p.s\n    print(ok)",
+        46,
+        7,
+    );
     assert!(has_label(&r, "sum") && !has_label(&r, "x"), "{r}");
     // `names` is a List<String>: compiler builtins and prelude methods
     let r = complete_typing("names.push(\"a\")", "names.", 40, 10);
@@ -413,37 +545,72 @@ fn completion_after_dot_uses_the_type_of_the_receiver() {
     }
     assert!(!has_label(&r, "sum"), "{r}");
     // a call in the chain: `names.len()` is an Int
-    let r = complete_typing("    print(total)\n    print(ok)", "    names.len().\n    print(ok)", 46, 16);
+    let r = complete_typing(
+        "    print(total)\n    print(ok)",
+        "    names.len().\n    print(ok)",
+        46,
+        16,
+    );
     assert!(has_label(&r, "show") && !has_label(&r, "push"), "{r}");
     // snippet insert text with the parameters as placeholders
     let r = complete_typing("names.push(\"a\")", "names.", 40, 10);
-    assert!(r.contains(r#""insertText":"push(${1:x})""#) && r.contains(r#""insertTextFormat":2"#), "{r}");
+    assert!(
+        r.contains(r#""insertText":"push(${1:x})""#) && r.contains(r#""insertTextFormat":2"#),
+        "{r}"
+    );
 }
 
 #[test]
 fn completion_of_modules_types_and_scope() {
     // `fs.` lists the public items of std.fs
-    let r = complete_typing("    print(total)\n    print(ok)", "    fs.\n    print(ok)", 46, 7);
+    let r = complete_typing(
+        "    print(total)\n    print(ok)",
+        "    fs.\n    print(ok)",
+        46,
+        7,
+    );
     for m in ["exists", "read_to_string", "File", "open"] {
         assert!(has_label(&r, m), "{m} in {r}");
     }
     // `Shape.` lists the variants
-    let r = complete_typing("    print(total)\n    print(ok)", "    Shape.\n    print(ok)", 46, 10);
+    let r = complete_typing(
+        "    print(total)\n    print(ok)",
+        "    Shape.\n    print(ok)",
+        46,
+        10,
+    );
     for m in ["Circle", "Rect", "Dot"] {
         assert!(has_label(&r, m), "{m} in {r}");
     }
     // a plain name: locals in scope (not those of other functions), items, imports, keywords, snippets
-    let r = complete_typing("    print(total)\n    print(ok)", "    \n    print(ok)", 46, 4);
-    for m in ["total", "left", "right", "names", "area", "fs", "helper", "Point", "match", "while", "Some"] {
+    let r = complete_typing(
+        "    print(total)\n    print(ok)",
+        "    \n    print(ok)",
+        46,
+        4,
+    );
+    for m in [
+        "total", "left", "right", "names", "area", "fs", "helper", "Point", "match", "while",
+        "Some",
+    ] {
         assert!(has_label(&r, m), "{m} in {r}");
     }
-    assert!(!has_label(&r, "r") && !has_label(&r, "w"), "match-arm names of another function leak: {r}");
-    assert!(r.contains(r#""kind":15"#) && r.contains("match ${1:value}"), "snippets: {r}");
+    assert!(
+        !has_label(&r, "r") && !has_label(&r, "w"),
+        "match-arm names of another function leak: {r}"
+    );
+    assert!(
+        r.contains(r#""kind":15"#) && r.contains("match ${1:value}"),
+        "snippets: {r}"
+    );
     // `import ` offers modules, `import std.` the standard library
     let r = complete_typing("import std.fs", "import ", 0, 7);
     assert!(has_label(&r, "std") && has_label(&r, "helper"), "{r}");
     let r = complete_typing("import std.fs", "import std.", 0, 11);
-    assert!(has_label(&r, "fs") && has_label(&r, "process") && !has_label(&r, "helper"), "{r}");
+    assert!(
+        has_label(&r, "fs") && has_label(&r, "process") && !has_label(&r, "helper"),
+        "{r}"
+    );
 }
 
 #[test]
@@ -456,11 +623,23 @@ fn definition_and_hover_reach_the_standard_library_and_builtins() {
     let start = r.find("file://").unwrap() + 7;
     let end = r[start..].find('"').unwrap() + start;
     let std_file = std::fs::read_to_string(&r[start..end]).unwrap();
-    assert!(std_file.contains("pub fn exists(path: view String) -> Bool"), "std file content");
-    let line = std_file.lines().position(|l| l.starts_with("pub fn exists(")).unwrap();
-    assert!(r.contains(&format!(r#""start":{{"line":{line},"character":7}}"#)), "{r}");
+    assert!(
+        std_file.contains("pub fn exists(path: view String) -> Bool"),
+        "std file content"
+    );
+    let line = std_file
+        .lines()
+        .position(|l| l.starts_with("pub fn exists("))
+        .unwrap();
+    assert!(
+        r.contains(&format!(r#""start":{{"line":{line},"character":7}}"#)),
+        "{r}"
+    );
     let r = c.at("textDocument/hover", &uri, 44, 21);
-    assert!(r.contains("pub fn exists(path: view String) -> Bool"), "{r}");
+    assert!(
+        r.contains("pub fn exists(path: view String) -> Bool"),
+        "{r}"
+    );
     // a method of a compiler builtin: the generated signature file
     let r = c.at("textDocument/definition", &uri, 40, 11);
     assert!(r.contains("builtins.yx"), "{r}");
@@ -471,9 +650,15 @@ fn definition_and_hover_reach_the_standard_library_and_builtins() {
     assert!(r.contains("fn len(view self) -> Int"), "{r}");
     // a field and a method of a user type resolve by the type of the receiver
     let r = c.at("textDocument/definition", &uri, 42, 27);
-    assert!(r.contains(r#""start":{"line":4,"character":4}"#), "p.x -> the field: {r}");
+    assert!(
+        r.contains(r#""start":{"line":4,"character":4}"#),
+        "p.x -> the field: {r}"
+    );
     let r = c.at("textDocument/definition", &uri, 45, 18);
-    assert!(r.contains(r#""start":{"line":15,"character":7}"#), "p.sum -> the method: {r}");
+    assert!(
+        r.contains(r#""start":{"line":15,"character":7}"#),
+        "p.sum -> the method: {r}"
+    );
     // the type of a variable bound to a struct literal
     let r = c.at("textDocument/hover", &uri, 45, 16);
     assert!(r.contains("let p: Point"), "{r}");
@@ -528,17 +713,32 @@ fn references_are_scope_aware() {
     let (uri, _) = open_rich(&mut c);
     let ctx = r#","context":{"includeDeclaration":true}"#;
     let refs = |c: &mut Client, line: usize, ch: usize, decl: bool| {
-        let extra = if decl { ctx.to_string() } else { r#","context":{"includeDeclaration":false}"#.to_string() };
+        let extra = if decl {
+            ctx.to_string()
+        } else {
+            r#","context":{"includeDeclaration":false}"#.to_string()
+        };
         c.request(
             "textDocument/references",
-            &format!(r#"{{"textDocument":{{"uri":"{}"}},"position":{{"line":{},"character":{}}}{}}}"#, uri, line, ch, extra),
+            &format!(
+                r#"{{"textDocument":{{"uri":"{}"}},"position":{{"line":{},"character":{}}}{}}}"#,
+                uri, line, ch, extra
+            ),
         )
     };
     // the local `p`: declaration + three uses
     let r = refs(&mut c, 41, 8, true);
-    assert_eq!(locations(&r), vec![(41, 8), (42, 25), (42, 30), (45, 16)], "{r}");
+    assert_eq!(
+        locations(&r),
+        vec![(41, 8), (42, 25), (42, 30), (45, 16)],
+        "{r}"
+    );
     let r = refs(&mut c, 45, 16, false);
-    assert_eq!(locations(&r), vec![(42, 25), (42, 30), (45, 16)], "without the declaration: {r}");
+    assert_eq!(
+        locations(&r),
+        vec![(42, 25), (42, 30), (45, 16)],
+        "without the declaration: {r}"
+    );
     // `r` of `Circle(r)` is not the `r` of anything else, and `n` the closure parameter has two sites
     let r = refs(&mut c, 26, 15, true);
     assert_eq!(locations(&r).len(), 3, "{r}");
@@ -571,18 +771,30 @@ fn rename_is_safe() {
     assert_eq!(r.matches(r#""newText":"Pt""#).count(), 3, "{r}");
     // refused: clash with another local of the scope, a keyword, a bad name, std, builtin members
     let r = ren(&mut c, 41, 8, "ok");
-    assert!(r.contains(r#""error""#) && r.contains("already exists"), "{r}");
+    assert!(
+        r.contains(r#""error""#) && r.contains("already exists"),
+        "{r}"
+    );
     // `let total = p.sum() ..` does not see its own `total` while it is initialised: renaming `p` to `total` is safe
     let r = ren(&mut c, 41, 8, "total");
     assert!(r.contains(r#""changes""#), "{r}");
     let r = ren(&mut c, 41, 8, "match");
     assert!(r.contains(r#""error""#), "{r}");
     let r = ren(&mut c, 41, 8, "9lives");
-    assert!(r.contains(r#""error""#) && r.contains("not a valid name"), "{r}");
+    assert!(
+        r.contains(r#""error""#) && r.contains("not a valid name"),
+        "{r}"
+    );
     let r = ren(&mut c, 44, 21, "present");
-    assert!(r.contains(r#""error""#) && r.contains("standard library"), "{r}");
+    assert!(
+        r.contains(r#""error""#) && r.contains("standard library"),
+        "{r}"
+    );
     let r = ren(&mut c, 40, 11, "append");
-    assert!(r.contains(r#""error""#) && r.contains("standard library"), "{r}");
+    assert!(
+        r.contains(r#""error""#) && r.contains("standard library"),
+        "{r}"
+    );
     // a local must not take the name of an item that is used in its scope
     let r = ren(&mut c, 42, 9, "apply");
     assert!(r.contains(r#""error""#), "{r}");
@@ -598,7 +810,10 @@ fn rename_is_safe() {
 fn renaming_a_local_keeps_the_field_of_a_struct_shorthand() {
     let mut c = Client::start();
     c.request("initialize", "{}");
-    let uri = format!("file://{}/tests/lsp/shorthand.yx", env!("CARGO_MANIFEST_DIR"));
+    let uri = format!(
+        "file://{}/tests/lsp/shorthand.yx",
+        env!("CARGO_MANIFEST_DIR")
+    );
     let text = "struct P { x: Int }\n\nfn id(x: Int) -> Int { return x }\n\nfn main() {\n  let x = 1\n  let p = P { x }\n  let n = if p.x > 0 { id(x) } else { x }\n  print(n)\n}\n";
     c.open(&uri, text);
     let r = c.request(
@@ -631,7 +846,10 @@ fn rename_edits_every_open_file_that_uses_the_item() {
         "textDocument/rename",
         &format!(r#"{{"textDocument":{{"uri":"{}"}},"position":{{"line":0,"character":8}},"newName":"twice"}}"#, huri),
     );
-    assert!(r.contains(&format!(r#""{}""#, muri)) && r.contains(&format!(r#""{}""#, huri)), "{r}");
+    assert!(
+        r.contains(&format!(r#""{}""#, muri)) && r.contains(&format!(r#""{}""#, huri)),
+        "{r}"
+    );
     assert_eq!(r.matches(r#""newText":"twice""#).count(), 2, "{r}");
     // and from the use site
     let r = c.request(
@@ -648,9 +866,15 @@ fn signature_help_names_the_active_parameter() {
     let (uri, _) = open_rich(&mut c);
     // `apply(|n| n * 2, left)`: cursor in the second argument
     let r = c.at("textDocument/signatureHelp", &uri, 43, 35);
-    assert!(r.contains("fn apply(f: fn(Int) -> Int, v: Int) -> Int"), "{r}");
+    assert!(
+        r.contains("fn apply(f: fn(Int) -> Int, v: Int) -> Int"),
+        "{r}"
+    );
     assert!(r.contains(r#""activeParameter":1"#), "{r}");
-    assert!(r.contains(r#"{"label":"f: fn(Int) -> Int"}"#) && r.contains(r#"{"label":"v: Int"}"#), "{r}");
+    assert!(
+        r.contains(r#"{"label":"f: fn(Int) -> Int"}"#) && r.contains(r#"{"label":"v: Int"}"#),
+        "{r}"
+    );
     // first argument
     let r = c.at("textDocument/signatureHelp", &uri, 43, 24);
     assert!(r.contains(r#""activeParameter":0"#), "{r}");
@@ -658,7 +882,10 @@ fn signature_help_names_the_active_parameter() {
     let r = c.at("textDocument/signatureHelp", &uri, 44, 25);
     assert!(r.contains("fn exists(path: view String) -> Bool"), "{r}");
     let r = c.at("textDocument/signatureHelp", &uri, 40, 15);
-    assert!(r.contains("fn push(mut self, x: T)") && r.contains(r#"{"label":"x: T"}"#), "{r}");
+    assert!(
+        r.contains("fn push(mut self, x: T)") && r.contains(r#"{"label":"x: T"}"#),
+        "{r}"
+    );
     // outside any call: nothing
     let r = c.at("textDocument/signatureHelp", &uri, 46, 4);
     assert!(r.contains(r#""result":null"#), "{r}");
@@ -691,11 +918,24 @@ fn incremental_changes_are_applied_and_diagnostics_are_debounced() {
     let d = c.diagnostics();
     assert!(d.contains(r#""diagnostics":[]"#), "{d}");
     assert_eq!(c.diags_seen, before + 1);
-    let r = c.request("textDocument/documentSymbol", &format!(r#"{{"textDocument":{{"uri":"{}"}}}}"#, uri));
-    assert!(r.contains(r#""name":"extra""#), "ranged edits were applied: {r}");
+    let r = c.request(
+        "textDocument/documentSymbol",
+        &format!(r#"{{"textDocument":{{"uri":"{}"}}}}"#, uri),
+    );
+    assert!(
+        r.contains(r#""name":"extra""#),
+        "ranged edits were applied: {r}"
+    );
     std::thread::sleep(std::time::Duration::from_millis(250));
-    c.request("textDocument/documentSymbol", &format!(r#"{{"textDocument":{{"uri":"{}"}}}}"#, uri));
-    assert_eq!(c.diags_seen, before + 1, "no extra publication after the pause");
+    c.request(
+        "textDocument/documentSymbol",
+        &format!(r#"{{"textDocument":{{"uri":"{}"}}}}"#, uri),
+    );
+    assert_eq!(
+        c.diags_seen,
+        before + 1,
+        "no extra publication after the pause"
+    );
     // a ranged edit that deletes text and one that spans lines
     c.notify(
         "textDocument/didChange",
@@ -707,8 +947,14 @@ fn incremental_changes_are_applied_and_diagnostics_are_debounced() {
         ),
     );
     let d = c.diagnostics();
-    assert!(d.contains("helper"), "the import of helper was cut out by the second change: {d}");
-    let r = c.request("textDocument/documentSymbol", &format!(r#"{{"textDocument":{{"uri":"{}"}}}}"#, uri));
+    assert!(
+        d.contains("helper"),
+        "the import of helper was cut out by the second change: {d}"
+    );
+    let r = c.request(
+        "textDocument/documentSymbol",
+        &format!(r#"{{"textDocument":{{"uri":"{}"}}}}"#, uri),
+    );
     assert!(!r.contains(r#""name":"extra""#), "{r}");
     c.finish();
 }
@@ -728,8 +974,17 @@ fn incremental_edit_offsets_count_utf16_units() {
         ),
     );
     let d = c.diagnostics();
-    assert!(d.contains(r#""diagnostics":[]"#), "the literal must stay intact: {d}");
-    let r = c.request("textDocument/hover", &format!(r#"{{"textDocument":{{"uri":"{}"}},"position":{{"line":2,"character":8}}}}"#, uri));
+    assert!(
+        d.contains(r#""diagnostics":[]"#),
+        "the literal must stay intact: {d}"
+    );
+    let r = c.request(
+        "textDocument/hover",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{}"}},"position":{{"line":2,"character":8}}}}"#,
+            uri
+        ),
+    );
     assert!(r.contains("let t: Int"), "{r}");
     c.finish();
 }
@@ -738,7 +993,10 @@ fn incremental_edit_offsets_count_utf16_units() {
 fn semantic_tokens_classify_names() {
     let mut c = Client::start();
     let (uri, _) = open_rich(&mut c);
-    let r = c.request("textDocument/semanticTokens/full", &format!(r#"{{"textDocument":{{"uri":"{}"}}}}"#, uri));
+    let r = c.request(
+        "textDocument/semanticTokens/full",
+        &format!(r#"{{"textDocument":{{"uri":"{}"}}}}"#, uri),
+    );
     let data: Vec<usize> = r
         .split(r#""data":["#)
         .nth(1)
@@ -758,8 +1016,25 @@ fn semantic_tokens_classify_names() {
         ch = if t[0] == 0 { ch + t[1] } else { t[1] };
         toks.push((l, ch, t[2], t[3], t[4]));
     }
-    let types = ["namespace", "type", "struct", "enum", "enumMember", "function", "method", "parameter", "variable", "property", "keyword", "interface"];
-    let kind = |line: usize, col: usize| toks.iter().find(|t| t.0 == line && t.1 == col).map(|t| (types[t.3], t.4));
+    let types = [
+        "namespace",
+        "type",
+        "struct",
+        "enum",
+        "enumMember",
+        "function",
+        "method",
+        "parameter",
+        "variable",
+        "property",
+        "keyword",
+        "interface",
+    ];
+    let kind = |line: usize, col: usize| {
+        toks.iter()
+            .find(|t| t.0 == line && t.1 == col)
+            .map(|t| (types[t.3], t.4))
+    };
     assert_eq!(kind(0, 0), Some(("keyword", 0)), "import");
     assert_eq!(kind(0, 7), Some(("namespace", 0)), "fs in the import");
     assert_eq!(kind(3, 7), Some(("struct", 1)), "struct declaration");
@@ -773,7 +1048,11 @@ fn semantic_tokens_classify_names() {
     assert_eq!(kind(26, 15), Some(("variable", 1)), "match binding");
     assert_eq!(kind(41, 8), Some(("variable", 1)), "let");
     assert_eq!(kind(44, 13), Some(("namespace", 0)), "fs.exists: the alias");
-    assert_eq!(kind(44, 16), Some(("function", 2)), "fs.exists: a standard-library function");
+    assert_eq!(
+        kind(44, 16),
+        Some(("function", 2)),
+        "fs.exists: a standard-library function"
+    );
     assert_eq!(kind(45, 18), Some(("method", 0)), "p.sum");
     assert_eq!(kind(42, 25), Some(("variable", 0)), "p");
     assert_eq!(kind(42, 27), Some(("property", 0)), "p.x");

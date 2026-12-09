@@ -1,30 +1,67 @@
 #!/usr/bin/env bash
-# Smoke the AArch64 emitter in Yerux. SELFHOST_BIN_DIR also exercises selfhost lowering.
+# Smoke the AArch64 emitter in Yerux. SELFHOST_BIN_DIR selects the selfhost driver.
+# --compile-only inventories all source cases, including any that fail to build.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 Y=${Y:-$PWD/target/release/yerux}
 QEMU=${QEMU:-qemu-aarch64}
+compile_only=0
+if [[ ${1:-} == --compile-only && $# == 1 && -n ${SELFHOST_BIN_DIR:-} ]]; then
+  compile_only=1
+elif [[ $# != 0 ]]; then
+  echo 'usage: tests/a64_yx.sh [--compile-only (requires SELFHOST_BIN_DIR)]' >&2
+  exit 2
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-if [[ -n ${SELFHOST_BIN_DIR:-} && -x "$SELFHOST_BIN_DIR/a64" ]]; then
-  ln -s "$(realpath "$SELFHOST_BIN_DIR/a64")" "$work/a64"
-else
-  "$Y" build selfhost/a64.yx --native --no-opt -o "$work/a64" >/dev/null
+if [[ $compile_only == 0 ]]; then
+  if [[ -n ${SELFHOST_BIN_DIR:-} && -x "$SELFHOST_BIN_DIR/a64" ]]; then
+    ln -s "$(realpath "$SELFHOST_BIN_DIR/a64")" "$work/a64"
+  else
+    "$Y" build selfhost/a64.yx --native --no-opt -o "$work/a64" >/dev/null
+  fi
 fi
-lower_ir() {
+compiled=0
+failed=0
+driver_build() {
+  YERUX_CC=/bin/false "$SELFHOST_BIN_DIR/yerux-self" build "$1" \
+    --native --target aarch64 --no-opt -o "$2"
+}
+
+emit_case() {
   local name=$1
   local source=${2:-$work/$name.yx}
-  if [[ -n ${SELFHOST_BIN_DIR:-} ]]; then
-    "$SELFHOST_BIN_DIR/yerux-self" build "$source" --emit-ast -o "$work/$name.ast"
-    "$SELFHOST_BIN_DIR/lower" "$work/$name.ast" "$source" \
-      "$SELFHOST_BIN_DIR/runtime/native-library.ast"
-  else
-    "$Y" ir "$source" --full --no-opt
+  if [[ $compile_only == 1 ]]; then
+    if driver_build "$source" "$work/$name" >"$work/build.log" 2>&1; then
+      compiled=$((compiled + 1))
+    else
+      failed=$((failed + 1))
+      printf 'FAIL %s\n' "$name"
+      cat "$work/build.log"
+    fi
+    return 0
   fi
+  if [[ -n ${SELFHOST_BIN_DIR:-} ]]; then
+    driver_build "$source" "$work/$name"
+  else
+    "$Y" ir "$source" --full --no-opt >"$work/$name.ir"
+    "$work/a64" "$work/$name.ir" -o "$work/$name"
+  fi
+  compiled=$((compiled + 1))
 }
 
 run_arm() { timeout 10 "$QEMU" "$@"; }
+
+output_case() {
+  local name=$1
+  shift
+  emit_case "$name"
+  if [[ $compile_only == 1 ]]; then return 0; fi
+  run_arm "$work/$name" >"$work/actual"
+  printf '%s\n' "$@" >"$work/expected"
+  cmp "$work/expected" "$work/actual"
+}
 
 cat >"$work/hello.yx" <<'YX'
 fn main() {
@@ -33,16 +70,16 @@ fn main() {
   print("Yerux")
 }
 YX
-lower_ir hello >"$work/hello.ir"
-"$work/a64" "$work/hello.ir" -o "$work/hello"
-"$work/a64" "$work/hello.ir" -o "$work/repeated"
-cmp "$work/hello" "$work/repeated"
-run_arm "$work/hello" >"$work/actual"
-printf 'AArch64 ✓\n\nYerux\n' >"$work/expected"
-cmp "$work/expected" "$work/actual"
+output_case hello 'AArch64 ✓' '' Yerux
+if [[ $compile_only == 0 ]]; then
+  mv "$work/hello" "$work/repeated"
+  emit_case hello
+  compiled=$((compiled - 1))
+  cmp "$work/hello" "$work/repeated"
+fi
 
 # An installed AArch64 stage can emit through the full driver under a compiler-free PATH.
-if [[ -n ${SELFHOST_BIN_DIR:-} && -x $SELFHOST_BIN_DIR/a64 ]]; then
+if [[ $compile_only == 0 && -n ${SELFHOST_BIN_DIR:-} && -x $SELFHOST_BIN_DIR/a64 ]]; then
   mkdir "$work/bin"
   for utility in pwd mkdir mv mktemp rm uname; do
     ln -s "$(type -P "$utility")" "$work/bin/$utility"
@@ -73,11 +110,7 @@ fn main() {
   if max.wrapping_add(1) < max { print("wrapped") }
 }
 YX
-lower_ir flow >"$work/flow.ir"
-"$work/a64" "$work/flow.ir" -o "$work/flow"
-run_arm "$work/flow" >"$work/actual"
-printf 'loop ok\nwrapped\n' >"$work/expected"
-cmp "$work/expected" "$work/actual"
+output_case flow 'loop ok' wrapped
 
 cat >"$work/calls.yx" <<'YX'
 fn sum(x: Int) -> Int {
@@ -92,11 +125,7 @@ fn main() {
   if mix(1, 2, 3, 4, 5, 6, 7, 8, 9, 3) == 186 { print("calls ok") }
 }
 YX
-lower_ir calls >"$work/calls.ir"
-"$work/a64" "$work/calls.ir" -o "$work/calls"
-run_arm "$work/calls" >"$work/actual"
-printf 'calls ok\n' >"$work/expected"
-cmp "$work/expected" "$work/actual"
+output_case calls 'calls ok'
 
 cat >"$work/checked.yx" <<'YX'
 fn calculate(x: Int, y: Int) -> Int { return -x + (x * y) / y - (x % y) }
@@ -107,17 +136,13 @@ fn main() {
   print("checked ok")
 }
 YX
-lower_ir checked >"$work/checked.ir"
-"$work/a64" "$work/checked.ir" -o "$work/checked"
-run_arm "$work/checked" >"$work/actual"
-printf 'checked ok\n' >"$work/expected"
-cmp "$work/expected" "$work/actual"
+output_case checked 'checked ok'
 
 panic_case() {
   local name=$1 source=$2 message=$3 status=0
   printf '%s\n' "$source" >"$work/$name.yx"
-  lower_ir "$name" >"$work/$name.ir"
-  "$work/a64" "$work/$name.ir" -o "$work/$name"
+  emit_case "$name"
+  if [[ $compile_only == 1 ]]; then return 0; fi
   run_arm "$work/$name" >"$work/actual" 2>"$work/panic" || status=$?
   [[ $status == 101 && ! -s "$work/actual" ]]
   [[ $(head -n1 "$work/panic") == "panic: $message" ]]
@@ -151,17 +176,13 @@ fn main() {
   print(false)
 }
 YX
-lower_ir output >"$work/output.ir"
-"$work/a64" "$work/output.ir" -o "$work/output"
-run_arm "$work/output" >"$work/actual"
-printf '%s\n' 9223372036854775807 -9223372036854775808 -9223372036854775808 0 true false >"$work/expected"
-cmp "$work/expected" "$work/actual"
+output_case output 9223372036854775807 -9223372036854775808 -9223372036854775808 0 true false
 
 parity_case() {
   local name=$1
   cp "tests/lower_ir/$name.yx" "$work/$name.yx"
-  lower_ir "$name" >"$work/$name.ir"
-  "$work/a64" "$work/$name.ir" -o "$work/$name"
+  emit_case "$name"
+  if [[ $compile_only == 1 ]]; then return 0; fi
   "$Y" build "$work/$name.yx" --native --target aarch64 --no-opt -o "$work/reference" >/dev/null
   run_arm "$work/reference" >"$work/expected"
   run_arm "$work/$name" >"$work/actual"
@@ -174,6 +195,7 @@ parity_case fixed_arrays
 parity_case lists
 parity_case strings
 parity_case box
+parity_case heap_classes
 parity_case closures
 parity_case closures_owned
 parity_case concat
@@ -192,19 +214,19 @@ golden_case() {
   [[ ! -f "tests/$name.stdin" ]] || stdin="tests/$name.stdin"
   [[ ! -f "tests/expected/$name.stderr" ]] || stderr="tests/expected/$name.stderr"
   [[ ! -f "tests/$name.args" ]] || mapfile -t args <"tests/$name.args"
-  lower_ir "$name" "$source" >"$work/$name.ir"
-  "$work/a64" "$work/$name.ir" -o "$work/$name"
+  emit_case "$name" "$source"
+  if [[ $compile_only == 1 ]]; then return 0; fi
   run_arm "$work/$name" "${args[@]}" <"$stdin" >"$work/actual" 2>"$work/stderr" || status=$?
   [[ $status == "$(cat "tests/expected/$name.code")" ]]
   cmp "tests/expected/$name.out" "$work/actual"
   if [[ $stderr_mode == golden || -f $stderr ]]; then cmp "$stderr" "$work/stderr"; fi
 }
-(export YX_IO_TEST=hello_env; golden_case io_basic)
+YX_IO_TEST=hello_env golden_case io_basic
 golden_case io_stdin_all
 golden_case io_exit
 golden_case fs_basic
 golden_case fs_links
-(export YX_IO_TEST=hello_env; golden_case env_basic)
+YX_IO_TEST=hello_env golden_case env_basic
 golden_case time_clock
 golden_case env_process
 golden_case process_pipes
@@ -217,6 +239,7 @@ thread_case() {
   local name=$1 reference_status=0
   local source=${2:-tests/$name.yx}
   golden_case "$name" native_stderr "$source"
+  if [[ $compile_only == 1 ]]; then return 0; fi
   "$Y" build "$source" --native --target aarch64 --no-opt -o "$work/reference" >/dev/null
   run_arm "$work/reference" >"$work/reference.out" 2>"$work/reference.stderr" || reference_status=$?
   [[ $reference_status == "$(cat "tests/expected/$name.code")" ]]
@@ -231,16 +254,12 @@ done
 for fixture in range_panic_extreme range_panic_sized range_panic_neg; do
   thread_case "$fixture"
 done
-for fixture in hard2_dyn_nested_drop hard2_dyn_holders; do
+for fixture in hard2_dyn_nested_drop hard2_dyn_holders dyn_shapes dyn_handlers dyn_call_order hard2_dyn_generic_impls; do
   golden_case "$fixture"
-done
-# These four still have differences in selfhost lowering of dynamic dispatch.
-for fixture in dyn_shapes dyn_handlers dyn_call_order hard2_dyn_generic_impls; do
-  SELFHOST_BIN_DIR= golden_case "$fixture"
 done
 
 # The target loader and libc are required only for the FFI fixtures.
-if [[ -f ${QEMU_LD_PREFIX:-/usr/aarch64-linux-gnu}/lib/ld-linux-aarch64.so.1 ]]; then
+if [[ $compile_only == 1 || -f ${QEMU_LD_PREFIX:-/usr/aarch64-linux-gnu}/lib/ld-linux-aarch64.so.1 ]]; then
   export QEMU_LD_PREFIX=${QEMU_LD_PREFIX:-/usr/aarch64-linux-gnu}
   parity_case extern_text
   for fixture in ffi_basic ffi_float32 ffi_text_contract ffi_variadic ptr_construct ptr_rw; do
@@ -250,6 +269,11 @@ if [[ -f ${QEMU_LD_PREFIX:-/usr/aarch64-linux-gnu}/lib/ld-linux-aarch64.so.1 ]];
   thread_case ffi_worker_tls tests/a64/ffi_worker_tls.yx
 else
   echo 'a64_yx: FFI fixtures skipped (no AArch64 libc sysroot)'
+fi
+
+if [[ $compile_only == 1 ]]; then
+  echo "a64_yx: $compiled compiled, $failed failed"
+  exit "$((failed != 0))"
 fi
 
 cat >"$work/dynamic.ir" <<'IR'
@@ -269,4 +293,4 @@ status=0
 [[ $status == 3 && ! -e "$work/dynamic" ]]
 grep -Fxq 'a64: unsupported: dynamic Linux syscall number' "$work/rejected"
 
-echo 'a64_yx: deterministic ELF, scalar flow, calls, panics, heap, Linux services, threads and available FFI fixtures passed'
+echo "a64_yx: $compiled programs compiled and passed QEMU"

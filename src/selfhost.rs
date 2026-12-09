@@ -10,7 +10,10 @@ use std::{
 
 pub fn dispatch(args: &[String]) -> Option<i32> {
     // These subcommands select only the formatter, independently of the driver.
-    if args.first().is_some_and(|arg| matches!(arg.as_str(), "fmt" | "lsp")) {
+    if args
+        .first()
+        .is_some_and(|arg| matches!(arg.as_str(), "fmt" | "lsp"))
+    {
         return None;
     }
     let end = args
@@ -24,7 +27,19 @@ pub fn dispatch(args: &[String]) -> Option<i32> {
     let command = forwarded.first().map(String::as_str).unwrap_or("--help");
     if !matches!(
         command,
-        "build" | "check" | "c" | "run" | "test" | "new" | "add" | "remove" | "lock" | "update" | "--stage2" | "--help" | "-h"
+        "build"
+            | "check"
+            | "c"
+            | "run"
+            | "test"
+            | "new"
+            | "add"
+            | "remove"
+            | "lock"
+            | "update"
+            | "--stage2"
+            | "--help"
+            | "-h"
     ) || (command != "run" && end < args.len())
         || (command == "run"
             && forwarded
