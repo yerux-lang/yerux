@@ -1,0 +1,33 @@
+// A small test runner: traits provide reusable assertions, while callbacks
+// let each suite choose how to report results.
+trait Check {
+  fn check(view self) -> Bool
+  fn label(view self) -> String
+}
+
+struct EqualInts { name: String, left: Int, right: Int }
+impl Check for EqualInts {
+  fn check(view self) -> Bool { return self.left == self.right }
+  fn label(view self) -> String { return String.from(self.name) }
+}
+
+fn run<T: Check>(cases: view List<T>, report: view fn(view String, Bool)) -> Int {
+  var failures = 0
+  for case in cases {
+    let ok = case.check()
+    report(case.label(), ok)
+    if !ok { failures = failures + 1 }
+  }
+  return failures
+}
+
+fn main() {
+  var cases = List<EqualInts>.new()
+  cases.push(EqualInts { name: String.from("addition"), left: 2 + 2, right: 4 })
+  cases.push(EqualInts { name: String.from("multiplication"), left: 3 * 3, right: 9 })
+  cases.push(EqualInts { name: String.from("deliberate failure"), left: 1, right: 0 })
+  let failures = run(cases, |name: view String, ok: Bool| {
+    if ok { print("PASS {name}") } else { print("FAIL {name}") }
+  })
+  print("{failures} failure(s)")
+}
