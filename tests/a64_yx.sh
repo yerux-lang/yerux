@@ -37,6 +37,23 @@ run_arm "$work/hello" >"$work/actual"
 printf 'AArch64 ✓\n\nYerux\n' >"$work/expected"
 cmp "$work/expected" "$work/actual"
 
+# An installed AArch64 stage can emit through the full driver under a compiler-free PATH.
+if [[ -n ${SELFHOST_BIN_DIR:-} && -x $SELFHOST_BIN_DIR/a64 ]]; then
+  mkdir "$work/bin"
+  for utility in pwd mkdir mv mktemp rm uname; do
+    ln -s "$(type -P "$utility")" "$work/bin/$utility"
+  done
+  driver() {
+    PATH="$work/bin" YERUX_CC=/bin/false "$SELFHOST_BIN_DIR/yerux-self" "$@"
+  }
+  driver build "$work/hello.yx" --native --target aarch64 -o "$work/cli"
+  run_arm "$work/cli" >"$work/actual"
+  cmp "$work/expected" "$work/actual"
+  status=0
+  driver build "$work/hello.yx" --target aarch64 -o "$work/invalid" >"$work/usage" || status=$?
+  [[ $status == 2 && ! -e $work/invalid ]]
+fi
+
 cat >"$work/flow.yx" <<'YX'
 fn main() {
   var i = -3

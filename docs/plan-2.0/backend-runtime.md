@@ -346,6 +346,9 @@ Estado:
   de `Atomic` coinciden con Rust en `tests/lower_ir/atomic.yx`.
   Las conversiones a intervalos también reproducen sus goldens, incluido `Int.min`.
   Estos tres fixtures usan IR de Rust porque `lower` aún rechaza el nodo de tipo `Range`.
+  En un host Linux x86-64, `yerux-self build --native --target aarch64` usa `lower`
+  y el emisor `a64` instalado por `bootstrap-native.sh`. El smoke prueba la CLI y ejecuta
+  su ELF en QEMU con un `PATH` sin compiladores.
   Quedan clases de tamaño, hilos, FFI y medición del corpus.
 
 Dependencias con las otras áreas: B1 necesita H2 (rendimiento y memoria) y la entrega de tipos del front de

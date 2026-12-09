@@ -449,7 +449,18 @@ The driver links an AST and calls `lower` and `x64` from its installation. They 
 The native pipeline currently emits unoptimized code. Use a separate installation
 from the C bootstrap or install both into the same directory to have both backends.
 The Linux CI job `selfhost-elf` runs `tests/selfhost_elf_fixedpoint.sh`, which
-compares two successive generations of the 12 executables byte for byte.
+compares two successive generations of the compiler executables byte for byte.
+
+The same installation can cross-compile from an x86-64 Linux host to AArch64
+Linux with the experimental `a64` emitter:
+
+```sh
+yerux --selfhost build --native --target aarch64 main.yx -o main-arm64
+qemu-aarch64 ./main-arm64
+```
+
+The cross-target option applies to `build`. See the [backend plan](plan-2.0/backend-runtime.md)
+for the measured coverage and remaining AArch64 work.
 
 `YERUX=target/debug/yerux bash tests/selfhost_test.sh /path/to/yerux-self`
 checks an existing stage installation without rebuilding the stages.

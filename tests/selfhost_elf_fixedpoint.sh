@@ -11,7 +11,7 @@ if [[ -z ${SELFHOST_BIN_DIR:-} ]]; then
   bash selfhost/bootstrap-native.sh "$seed"
 fi
 seed=$(realpath -e "$seed")
-stages=(lexer parser resolve x64 lower yerux-self types codegen fmt ir package_tool native)
+stages=(lexer parser resolve x64 a64 lower yerux-self types codegen fmt ir package_tool native)
 runner=$(type -P timeout)
 mkdir "$work/bin"
 for utility in pwd mkdir mv mktemp rm uname; do
@@ -39,3 +39,7 @@ for stage in "${stages[@]}"; do
   cmp "$work/g1/$stage" "$work/g2/$stage"
 done
 printf 'selfhost ELF fixed point: %d identical executables\n' "${#stages[@]}"
+
+if [[ -n ${QEMU:-} ]]; then
+  SELFHOST_BIN_DIR="$work/g2" Y="${YERUX_SEED:-$PWD/target/debug/yerux}" bash tests/a64_yx.sh
+fi
