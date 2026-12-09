@@ -1145,3 +1145,11 @@ Tests `tests/e2590_*` to `tests/e2592_*`.
 `Char` or text without a catch-all arm as not returning, and says `is not copied` for `-s` on a `String` and for
 `let x: Int = value` when `value` owns memory. The fuzzer compares against `target/release/yerux` by default: pass
 `--yerux target/debug/yerux` unless the release build is current. Tests `tests/e2593_*` to `tests/e2597_*`.
+
+### 332. Partly fixed: web middleware configuration and access logging need application glue
+
+`examples/33_web_middleware.yx` demonstrates a generic `Handler` wrapper, TOML defaults overridden by environment
+variables, validation, and severity-filtered access logs. The basic pieces compose, but there is no standard config
+loader that merges files and environment variables, and `std.log` has no configured minimum level, structured fields,
+or selectable sink; the example implements these policies locally. Its test covers the default config on C, native, and
+ASan; environment override cases still need dedicated test-runner environment fixtures.

@@ -1,0 +1,97 @@
+// Small framework-style composition: TOML supplies defaults, environment variables override them,
+// and a generic Handler wrapper adds access logging around an application.
+import std.env
+import std.fs
+import std.http.server
+import std.log
+import std.toml
+
+struct Config { port: Int, level: String }
+derive Clone for Config
+
+fn load_config(path: view String) -> Result<Config, String> {
+  let doc = match fs.read_to_string(path) {
+    Ok(text) => { move text }
+    Err(problem) => { return Err("cannot read {path}: {problem.message}") }
+  }
+  match toml.check(doc) {
+    Ok(_) => {}
+    Err(problem) => { return Err("invalid config: {problem}") }
+  }
+
+  var port = 8080
+  if toml.has(doc, "server.port") { port = toml.get_int(doc, "server.port") }
+  var level = String.from("info")
+  if toml.has(doc, "logging.level") { level = toml.get_string(doc, "logging.level") }
+
+  match env.get_int("YERUX_WEB_PORT") {
+    Ok(Some(value)) => { port = value }
+    Ok(None) => {}
+    Err(problem) => { return Err("YERUX_WEB_PORT: {problem}") }
+  }
+  match env.get("YERUX_WEB_LOG") {
+    Some(value) => { level = move value }
+    None => {}
+  }
+  if port < 1 || port > 65535 { return Err("server.port must be in 1..65535") }
+  if !level.eq("debug") && !level.eq("info") && !level.eq("warn") && !level.eq("error") {
+    return Err("logging.level must be debug, info, warn or error")
+  }
+  return Ok(Config { port: port, level: move level })
+}
+
+struct App { config: Config }
+impl server.Handler for App {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    if req.path.eq("/health") { return server.text(200, "ok:{self.config.port}") }
+    return server.text(404, "not found")
+  }
+}
+
+// Middleware stays a normal Handler, so it composes with server.serve's existing API.
+fn log_rank(level: view String) -> Int {
+  if level.eq("error") { return 0 }
+  if level.eq("warn") { return 1 }
+  if level.eq("info") { return 2 }
+  return 3
+}
+
+fn log_event(config_level: view String, event_level: view String, message: view String) {
+  if log_rank(event_level) > log_rank(config_level) { return }
+  if event_level.eq("debug") { log.debug(message) }
+  else if event_level.eq("info") { log.info(message) }
+  else if event_level.eq("warn") { log.warn(message) }
+  else { log.error(message) }
+}
+
+struct AccessLog<H> { next: H, level: String }
+impl<H: server.Handler> server.Handler for AccessLog<H> {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    log_event(self.level, "info", "request {req.method} {req.path}")
+    let response = self.next.handle(req)
+    var severity = String.from("info")
+    if response.status >= 500 { severity = String.from("error") }
+    else if response.status >= 400 { severity = String.from("warn") }
+    log_event(self.level, severity, "response {response.status} {req.path}")
+    return response
+  }
+}
+
+fn request(raw: view String) -> server.Request {
+  match server.parse(raw, 0, server.config()) {
+    Done(req, _) => { return move req }
+    Need(_) => { panic("incomplete demo request") }
+    Reject(status, message) => { panic("demo request rejected: {status} {message}") }
+  }
+}
+
+fn main() {
+  let config = match load_config("examples/33_web_middleware.toml") {
+    Ok(value) => { move value }
+    Err(problem) => { print("config error: {problem}"); return }
+  }
+  print("listening on 127.0.0.1:{config.port} ({config.level})")
+  let middleware = AccessLog { next: App { config: config.clone() }, level: String.from(config.level) }
+  let answer = middleware.handle(request("GET /health HTTP/1.1\r\nHost: local\r\n\r\n"))
+  print("response {answer.status}: {answer.body}")
+}
