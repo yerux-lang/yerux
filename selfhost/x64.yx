@@ -16,7 +16,8 @@ import x64alloc
 
 // where the image is loaded and where the writable cells start (allocator state, then the global cells)
 const BASE: Int = 4194304
-const DATA: Int = 6291456
+// Leave room for the compiler's own code and literals before the writable segment.
+const DATA: Int = BASE + 16777216
 // ELF header and program headers of a static and of a dynamically linked image
 const HEADERS: Int = 176
 const DYNAMIC_HEADERS: Int = 352
@@ -2646,7 +2647,7 @@ fn main() {
   }
   let entry = generate(a, program, debug)
   if a.unsupported.len() > 0 { die("unsupported: {a.unsupported}", 3) }
-  if a.code.len() >= DATA - BASE - 4096 { die("unsupported: code larger than 2 MiB", 3) }
+  if a.code.len() >= DATA - BASE - 4096 { die("unsupported: code larger than the space reserved before the data segment", 3) }
   var out = List<UInt8>.new()
   if program.externs.len() == 0 { out = image(a.code, entry) } else { out = dynamic_image(program, a.code, entry) }
   match fs.write_bytes(args.at(3), out) {
