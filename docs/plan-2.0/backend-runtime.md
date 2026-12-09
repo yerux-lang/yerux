@@ -190,7 +190,7 @@ Estado:
 - **Decisión pendiente (usuario): retornos de llamada desde C.** El lenguaje no los tiene (el comprobador rechaza
   `fn` en un `extern`; diseño en `docs/FFI.md`, hito F3). Añadirlos cambia el lenguaje, el comprobador y el backend C,
   así que no se hace sin esa decisión. `x64.yx` ya usa la convención System V entre funciones Yerux.
-- **B6 cerca del objetivo:** `selfhost/x64alloc.yx` asigna registros enteros y XMM por exploración lineal (tras dar
+- **B6 cerca del objetivo:** `selfhost/backend/x64alloc.yx` asigna registros enteros y XMM por exploración lineal (tras dar
   nombre propio a los temporales que las copias de bucles reutilizan); `x64.yx` opera sobre esos registros, divide
   por constantes sin `idiv`, copia bloques cortos sin `rep movs` y cachea un bloque libre por tamaño en cada hilo.
   En `bench/src` (22 programas) la media geométrica es 1,06 veces el backend de Rust (era 1,7) y 18 cumplen 1,15.

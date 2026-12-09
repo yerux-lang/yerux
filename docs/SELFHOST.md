@@ -85,7 +85,7 @@ a module rejection. `tests/run_all.sh` runs the comparison.
 
 ## Lexical resolution, type checking, and ownership
 
-`selfhost/locals.yx` assigns a source-order identity to each lexical binding.
+`selfhost/front/locals.yx` assigns a source-order identity to each lexical binding.
 It tracks function and closure parameters, blocks, `let`/`var`, tuple
 destructuring, loop variables, and match patterns and guards. Initializers
 see the bindings already in scope, and shadowing introduces a fresh identity.
