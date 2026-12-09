@@ -52,7 +52,6 @@ const LE: u32 = 13;
 #[derive(Clone, Copy)]
 enum Fix {
     B26, // b / bl: imm26 words
-    B19, // b.cond / cbz / cbnz: imm19 words
 }
 
 // ───────────────────────── Encoder ─────────────────────────
@@ -64,6 +63,10 @@ pub struct Asm {
     dfix: Vec<(usize, usize)>,     // (position of ADRP; ADD follows, data blob id)
     lfix: Vec<(usize, usize)>, // (position of ADRP; ADD follows, code label): address of a function
 }
+
+#[cfg(test)]
+#[path = "../tests/a64_yx/large_conditional.rs"]
+mod large_conditional_test;
 
 impl Asm {
     pub fn new() -> Asm {
@@ -384,20 +387,22 @@ impl Asm {
         self.emit(0x9400_0000);
     }
     pub fn bcond(&mut self, cond: u32, l: usize) {
-        self.fix.push((self.code.len(), Fix::B19, l));
-        self.emit(0x5400_0000 | cond);
+        // A conditional branch has a 1 MiB range. Keep only a local inverted
+        // branch here and let the following B use the wider 128 MiB range.
+        self.emit(0x5400_0040 | (cond ^ 1));
+        self.b(l);
     }
     pub fn cbz(&mut self, rt: u32, l: usize) {
-        self.fix.push((self.code.len(), Fix::B19, l));
-        self.emit(0xB400_0000 | rt);
+        self.emit(0xB500_0040 | rt);
+        self.b(l);
     }
     pub fn cbnz(&mut self, rt: u32, l: usize) {
-        self.fix.push((self.code.len(), Fix::B19, l));
-        self.emit(0xB500_0000 | rt);
+        self.emit(0xB400_0040 | rt);
+        self.b(l);
     }
     fn cbnz_word(&mut self, rt: u32, l: usize) {
-        self.fix.push((self.code.len(), Fix::B19, l));
-        self.emit(0x3500_0000 | rt);
+        self.emit(0x3400_0040 | rt);
+        self.b(l);
     }
     pub fn ret(&mut self) {
         self.emit(0xD65F_03C0);
@@ -454,13 +459,6 @@ impl Asm {
                         "branch out of range"
                     );
                     w |= (words as u32) & 0x03FF_FFFF;
-                }
-                Fix::B19 => {
-                    assert!(
-                        (-(1 << 18)..(1 << 18)).contains(&words),
-                        "conditional branch out of range"
-                    );
-                    w |= ((words as u32) & 0x7FFFF) << 5;
                 }
             }
             self.code[p..p + 4].copy_from_slice(&w.to_le_bytes());
