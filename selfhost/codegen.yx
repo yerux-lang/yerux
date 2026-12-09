@@ -3578,6 +3578,8 @@ fn lower_statement(gen: mut Generator, tree: view List<ast.AstNode>, node: Int) 
     let tail = String.from(gen.value_target)
     var at = node + 1
     while at < tree.at(node).end {
+      // a `scope` carries the position of its keyword after the statements
+      if tree.at(at).tag == "Pos" { at = tree.at(at).end; continue }
       if tree.at(at).end == tree.at(node).end { gen.value_target = String.from(tail) }
       else { gen.value_target = String.new() }
       statement(gen, tree, at)
