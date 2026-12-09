@@ -1089,8 +1089,14 @@ UTF-8, rejects NUL and malformed escapes, and preserves repeated keys and empty 
 `std.http.server.Request` exposes the body as a `String`, so applications still call the parser and map pairs into typed
 fields themselves. Field-specific rules remain application-defined.
 
-### 328. Fixed, point 1: constructing JSON objects was verbose
+### 328. Fixed, points 1 and 3: JSON construction and optional response strings
 
 Before this change, callers had to construct `json.Member` values and the `Value.Obj` variant directly. `std.json.member`
 now copies a key into an owned member, and `std.json.object` wraps an ordered `List<Member>` as a JSON object. The
 `tests/json_object_builder.yx` example builds and serializes a nested object and array on both backends.
+
+An `Option<String>` must be handled before it can be used as an HTTP response body: response functions take `String`, and
+the checker reports `expected String but this is Option<String>` (`tests/e328_option_string_response_body.yx`). Formatting
+an option is explicitly tagged (`Some(ready)` / `None`), so it cannot silently become a bare body; `tests/option_string_response.yx`
+checks the display and the explicit `match` path on both backends. Use `match` to select the response or status for the missing
+case, rather than relying on `unwrap`.
