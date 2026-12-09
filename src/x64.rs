@@ -143,8 +143,30 @@ pub fn validate_windows(ir: &IrProgram) -> Result<(), String> {
         for inst in f.blocks.iter().flat_map(|b| &b.insts) {
             let unsupported = match inst {
                 Inst::Syscall(_, args) => match constants[args[0]] {
-                    Some(0 | 1 | 2 | 3 | 21 | 35 | 39 | 60 | 79 | 80 | 82..=84 | 87 | 228 | 231 | 332) => continue,
-                    Some(n) if windows_net::supports(n) || windows_fs::supports(n) || windows_relative::supports(n) => continue,
+                    Some(
+                        0
+                        | 1
+                        | 2
+                        | 3
+                        | 21
+                        | 35
+                        | 39
+                        | 60
+                        | 79
+                        | 80
+                        | 82..=84
+                        | 87
+                        | 228
+                        | 231
+                        | 332,
+                    ) => continue,
+                    Some(n)
+                        if windows_net::supports(n)
+                            || windows_fs::supports(n)
+                            || windows_relative::supports(n) =>
+                    {
+                        continue
+                    }
                     Some(n) => format!("raw system call {n}"),
                     None => "raw system call with a dynamic number".into(),
                 },
@@ -439,7 +461,10 @@ impl Asm {
     }
     /// mov r64, [base+disp]
     fn ld(&mut self, r: u8, base: u8, disp: i32) {
-        if base == RBP && self.last_store == (disp, r, self.code.len()) && self.last_bind != self.code.len() {
+        if base == RBP
+            && self.last_store == (disp, r, self.code.len())
+            && self.last_bind != self.code.len()
+        {
             return; // `r` still holds the value that was just stored to this frame slot
         }
         self.rm(0x8B, r, base, disp);
@@ -2010,7 +2035,9 @@ impl<'a> G<'a> {
                 // when the comparison that made `c` was the last thing emitted, its flags are still live (movs
                 // do not touch them): cmp + cmovcc, no setcc/test round trip
                 let rec = self.a.cmp_rec;
-                let flags = (rec.0 == *c && rec.2 == self.a.code.len() && self.a.last_bind != rec.2).then_some(rec.1);
+                let flags =
+                    (rec.0 == *c && rec.2 == self.a.code.len() && self.a.last_bind != rec.2)
+                        .then_some(rec.1);
                 self.mov_to(RAX, *b);
                 let ar = self.reg(*a, RDX);
                 match flags {
@@ -2413,7 +2440,14 @@ fn ifconv(f: &IrFunc) -> Option<IrFunc> {
         vranges: f.vranges.clone(),
         nvregs: f.nvregs,
         slots: f.slots.clone(),
-        blocks: f.blocks.iter().map(|b| Block { insts: b.insts.clone(), term: b.term.clone() }).collect(),
+        blocks: f
+            .blocks
+            .iter()
+            .map(|b| Block {
+                insts: b.insts.clone(),
+                term: b.term.clone(),
+            })
+            .collect(),
     };
     let mut changed = false;
     for bi in 0..n {
@@ -2427,9 +2461,19 @@ fn ifconv(f: &IrFunc) -> Option<IrFunc> {
                 return None;
             }
             let blk = &g.blocks[x];
-            let insts: Vec<Inst> = blk.insts.iter().filter(|i| !matches!(i, Inst::Loc(_))).cloned().collect();
+            let insts: Vec<Inst> = blk
+                .insts
+                .iter()
+                .filter(|i| !matches!(i, Inst::Loc(_)))
+                .cloned()
+                .collect();
             match blk.term {
-                Term::Jmp(j) if insts.len() == 1 && matches!(insts[0], Inst::Mov(d, s) if d != s) || matches!(insts.first(), Some(Inst::Const(..)) if insts.len() == 1) => Some((insts, j)),
+                Term::Jmp(j)
+                    if insts.len() == 1 && matches!(insts[0], Inst::Mov(d, s) if d != s)
+                        || matches!(insts.first(), Some(Inst::Const(..)) if insts.len() == 1) =>
+                {
+                    Some((insts, j))
+                }
                 _ => None,
             }
         };
@@ -2459,8 +2503,12 @@ fn ifconv(f: &IrFunc) -> Option<IrFunc> {
                 _ => unreachable!(),
             }
         };
-        let tm = ta.as_ref().map(|(i, _)| src_of(&i[0], &mut prep, &mut next));
-        let em = ea.as_ref().map(|(i, _)| src_of(&i[0], &mut prep, &mut next));
+        let tm = ta
+            .as_ref()
+            .map(|(i, _)| src_of(&i[0], &mut prep, &mut next));
+        let em = ea
+            .as_ref()
+            .map(|(i, _)| src_of(&i[0], &mut prep, &mut next));
         match (tm, em) {
             (Some((d1, s1)), Some((d2, s2))) if d1 == d2 => {
                 sels.push(Inst::Sel(d1, c, s1, s2));
@@ -2506,7 +2554,11 @@ fn gen_func(
     debug_scopes: &[usize],
     reserved: u16,
 ) -> (Vec<i32>, Vec<(usize, usize)>) {
-    let converted = if std::env::var_os("YERUX_NO_IFCONV").is_some() || f.debug_bindings { None } else { ifconv(f) };
+    let converted = if std::env::var_os("YERUX_NO_IFCONV").is_some() || f.debug_bindings {
+        None
+    } else {
+        ifconv(f)
+    };
     let f = converted.as_ref().unwrap_or(f);
     let (laid, cold) = if std::env::var_os("YERUX_NO_COLD").is_some() {
         (None, vec![false; f.blocks.len()])
@@ -2563,13 +2615,19 @@ fn gen_func(
         .any(|b| b.insts.iter().any(|i| matches!(i, Inst::ExternCall(..))));
     // (on Linux a function that calls has a frame record too: the panic routine walks the rbp chain)
     let has_call = a.report
-        && f.blocks
-            .iter()
-            .any(|b| b.insts.iter().any(|i| matches!(i, Inst::Call(..) | Inst::CallInd(..))));
+        && f.blocks.iter().any(|b| {
+            b.insts
+                .iter()
+                .any(|i| matches!(i, Inst::Call(..) | Inst::CallInd(..)))
+        });
     let frameless = frame == 0 && f.nparams <= ARG_REGS.len() && !has_extern && !has_call;
     let callee: Vec<u8> = al.callee_used.clone();
     let nb = f.blocks.len();
-    let early = if frameless || a.os == Os::Windows || f.debug_bindings || std::env::var_os("YERUX_NO_SHRINKWRAP").is_some() {
+    let early = if frameless
+        || a.os == Os::Windows
+        || f.debug_bindings
+        || std::env::var_os("YERUX_NO_SHRINKWRAP").is_some()
+    {
         vec![false; nb]
     } else {
         early_blocks(f, &al)
@@ -2769,7 +2827,14 @@ fn gen_func(
         }
         if g.a.dwarf {
             let at = g.a.code.len();
-            g.a.cfi.push((at, if frameless || early[bi] { crate::dwarf::CFA_ENTRY } else { crate::dwarf::CFA_FRAME }));
+            g.a.cfi.push((
+                at,
+                if frameless || early[bi] {
+                    crate::dwarf::CFA_ENTRY
+                } else {
+                    crate::dwarf::CFA_FRAME
+                },
+            ));
         }
         g.no_frame = frameless || early[bi];
         // early blocks run before the prologue: parameters are still in their argument registers
@@ -2880,7 +2945,14 @@ fn gen_func(
     }
     if g.a.dwarf {
         let at = g.a.code.len();
-        g.a.cfi.push((at, if frameless { crate::dwarf::CFA_ENTRY } else { crate::dwarf::CFA_FRAME }));
+        g.a.cfi.push((
+            at,
+            if frameless {
+                crate::dwarf::CFA_ENTRY
+            } else {
+                crate::dwarf::CFA_FRAME
+            },
+        ));
     }
     for (l, r, lo, hi, loc, fix) in std::mem::take(&mut g.stubs) {
         g.a.bind(l);
@@ -3099,7 +3171,12 @@ pub fn compile_os(ir: &IrProgram, debug_alloc: bool, os: Os) -> Vec<u8> {
                 WinLayout::default(),
             );
             let (_, xdata_len) = unwind_tables(&probe.unwind, 0, 0);
-            let lay = pe_layout(probe.code.len(), probe.blob.len(), probe.unwind.len(), xdata_len);
+            let lay = pe_layout(
+                probe.code.len(),
+                probe.blob.len(),
+                probe.unwind.len(),
+                xdata_len,
+            );
             let b = build(
                 ir,
                 debug_alloc,
@@ -3380,13 +3457,14 @@ fn build(ir: &IrProgram, debug_alloc: bool, os: Os, g: i64, win: WinLayout) -> B
     a.gbase = g;
     a.win_data_rel = win.data_rel;
     // panic reports (position, backtrace) exist when some user code has a checked operation or calls the library
-    a.report = ir
-        .funcs
-        .iter()
-        .any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::Loc(_)))));
+    a.report = ir.funcs.iter().any(|f| {
+        f.blocks
+            .iter()
+            .any(|b| b.insts.iter().any(|i| matches!(i, Inst::Loc(_))))
+    });
     let report = a.report;
-    let sockets = (os == Os::Windows && windows_net::reachable(ir))
-        .then(|| windows_net::Stubs::new(&mut a));
+    let sockets =
+        (os == Os::Windows && windows_net::reachable(ir)).then(|| windows_net::Stubs::new(&mut a));
     let relative_files = (os == Os::Windows && windows_relative::reachable(ir))
         .then(|| windows_relative::Stubs::new(&mut a));
     let ffi = (os == Os::Windows).then(|| windows_ffi::Stubs::new(&mut a, ir));
@@ -3482,12 +3560,24 @@ fn build(ir: &IrProgram, debug_alloc: bool, os: Os, g: i64, win: WinLayout) -> B
         a.raw(&[0xB9]); // mov ecx, 65001
         a.imm32(65001);
         a.call_iat(IMP_SETCONSOLEOUTPUTCP);
-        if ir.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::Global(..))))) {
+        if ir.funcs.iter().any(|f| {
+            f.blocks
+                .iter()
+                .any(|b| b.insts.iter().any(|i| matches!(i, Inst::Global(..))))
+        }) {
             // global cell 0: the process arguments and environment laid out like the Linux initial stack
             // (argc, argv.., 0, envp.., 0) in one VirtualAlloc'd block; the command line is split on blanks
             // outside double quotes (the quotes are dropped; backslash escapes are not interpreted)
             let (skip, skip_adv, tok, chr, inq, lit, end_ws, end_nul, done_args) = (
-                a.label(), a.label(), a.label(), a.label(), a.label(), a.label(), a.label(), a.label(), a.label(),
+                a.label(),
+                a.label(),
+                a.label(),
+                a.label(),
+                a.label(),
+                a.label(),
+                a.label(),
+                a.label(),
+                a.label(),
             );
             let (eloop, scan, edone) = (a.label(), a.label(), a.label());
             a.mov_imm(RCX, 0);
@@ -3758,15 +3848,21 @@ fn build(ir: &IrProgram, debug_alloc: bool, os: Os, g: i64, win: WinLayout) -> B
         a.exit(101);
     }
 
-
     // report: called by the panic routines after the message. r12 = where the return address of the
     // panic site is on the stack (0: the panic came from the runtime), r13 = rbp. Prints "  at file:line:col" (the
     // first return address on the stack, the site and then the rbp chain, that is in the site table: library code
     // has none, so its panics are reported at the user call that led to them), then, on Linux with YERUX_BACKTRACE set,
     // the Yerux function of every frame. The tables are the `dbg` blob (u64 words), see below.
     if report {
-        let (done, l_find, l_scan, l_hit, l_next, l_noloc, l_ok) =
-            (a.label(), a.label(), a.label(), a.label(), a.label(), a.label(), a.label());
+        let (done, l_find, l_scan, l_hit, l_next, l_noloc, l_ok) = (
+            a.label(),
+            a.label(),
+            a.label(),
+            a.label(),
+            a.label(),
+            a.label(),
+            a.label(),
+        );
         a.bind(l_report);
         a.test_rr(R12);
         a.jcc(CC_E, done);
@@ -3882,8 +3978,14 @@ fn build(ir: &IrProgram, debug_alloc: bool, os: Os, g: i64, win: WinLayout) -> B
             a.lea_data(RSI, d_bt_hdr);
             a.mov_imm(RDX, 17);
             a.call(l_write2);
-            let (l_frame, l_fscan, l_fdone, l_fnext, l_fok, l_pad) =
-                (a.label(), a.label(), a.label(), a.label(), a.label(), a.label());
+            let (l_frame, l_fscan, l_fdone, l_fnext, l_fok, l_pad) = (
+                a.label(),
+                a.label(),
+                a.label(),
+                a.label(),
+                a.label(),
+                a.label(),
+            );
             a.ld(RBX, R12, 0);
             a.mov_rr(R8, R13);
             a.mov_imm(R9, 64); // frames left
@@ -4212,8 +4314,14 @@ fn build(ir: &IrProgram, debug_alloc: bool, os: Os, g: i64, win: WinLayout) -> B
     // Small blocks (<= 64 KiB) are power-of-two size classes served from per-class free lists,
     // then bumped out of 1 MiB arenas. Larger blocks get their own mmap (page rounded).
     {
-        let (l_large, l_bump, l_newarena, l_release, l_done, l_shared) =
-            (a.label(), a.label(), a.label(), a.label(), a.label(), a.label());
+        let (l_large, l_bump, l_newarena, l_release, l_done, l_shared) = (
+            a.label(),
+            a.label(),
+            a.label(),
+            a.label(),
+            a.label(),
+            a.label(),
+        );
         a.bind(l_alloc);
         // a negative size is a bug in the caller: the C backend and this runtime must agree on failing
         a.raw(&[0x48, 0x85, 0xFF]); // test rdi, rdi
@@ -4591,9 +4699,16 @@ fn build(ir: &IrProgram, debug_alloc: bool, os: Os, g: i64, win: WinLayout) -> B
     };
     let cold_fn: Vec<bool> = ir.funcs.iter().map(|f| f.name == "__list_grow").collect();
     // Keep the Windows runtime TLS base in a nonvolatile register when used.
-    let reserved = if os == Os::Windows && has_workers { 1 << R15 } else { 0 };
+    let reserved = if os == Os::Windows && has_workers {
+        1 << R15
+    } else {
+        0
+    };
     let mut dbg_info = crate::dwarf::DebugInfo::default();
-    let debug_scopes = ir.debug.as_ref().map_or(&[][..], |debug| debug.scopes.as_slice());
+    let debug_scopes = ir
+        .debug
+        .as_ref()
+        .map_or(&[][..], |debug| debug.scopes.as_slice());
     for (fi, f) in ir.funcs.iter().enumerate() {
         // functions start on 16 bytes (strbuild: -15% CPU time; padding is never executed)
         if std::env::var_os("YERUX_NO_FALIGN").is_none() {
@@ -4615,7 +4730,11 @@ fn build(ir: &IrProgram, debug_alloc: bool, os: Os, g: i64, win: WinLayout) -> B
         if os == Os::Windows {
             let frame = a.func_unwind.take().map(|(fr, pe)| (fr, pe - start));
             let end = a.code.len();
-            a.unwind.push(UnwindRec { begin: start, end, frame });
+            a.unwind.push(UnwindRec {
+                begin: start,
+                end,
+                frame,
+            });
         }
         if a.dwarf {
             dbg_info.funcs.push(crate::dwarf::FuncInfo {
@@ -4657,7 +4776,16 @@ fn build(ir: &IrProgram, debug_alloc: bool, os: Os, g: i64, win: WinLayout) -> B
         let off_names = off_funcs + 12 * fn_rows.len() as u32;
         let mut blob: Vec<u8> = vec![];
         let put = |blob: &mut Vec<u8>, w: u32| blob.extend_from_slice(&w.to_le_bytes());
-        for w in [sites.len() as u32, fn_rows.len() as u32, off_sites, off_locs, off_files, off_funcs, off_names, 0] {
+        for w in [
+            sites.len() as u32,
+            fn_rows.len() as u32,
+            off_sites,
+            off_locs,
+            off_files,
+            off_funcs,
+            off_names,
+            0,
+        ] {
             put(&mut blob, w);
         }
         for (at, loc) in &sites {
@@ -4688,7 +4816,10 @@ fn build(ir: &IrProgram, debug_alloc: bool, os: Os, g: i64, win: WinLayout) -> B
     if os == Os::Windows {
         // Both console I/O stubs take fd/buffer/count in rdi/rsi/rdx.
         // Keep the Linux convention used by std.io: byte count or negative errno.
-        for (read, label, import) in [(true, l_osread, IMP_READFILE), (false, l_oswrite, IMP_WRITEFILE)] {
+        for (read, label, import) in [
+            (true, l_osread, IMP_READFILE),
+            (false, l_oswrite, IMP_WRITEFILE),
+        ] {
             let (bad_fd, error, broken_pipe, eof, done) =
                 (a.label(), a.label(), a.label(), a.label(), a.label());
             a.bind(label);
@@ -4699,7 +4830,7 @@ fn build(ir: &IrProgram, debug_alloc: bool, os: Os, g: i64, win: WinLayout) -> B
             }
             a.win_prologue(if read { 64 } else { 48 });
             a.st(RSP, 48, RDX); // save the original count
-            // The panic reporter keeps the source column and file index across writes.
+                                // The panic reporter keeps the source column and file index across writes.
             a.st(RSP, 56, R8);
             a.st(RSP, 64, R9);
             let (use_fd, have) = (a.label(), a.label());
@@ -4732,7 +4863,8 @@ fn build(ir: &IrProgram, debug_alloc: bool, os: Os, g: i64, win: WinLayout) -> B
             a.raw(&[0x89, 0xC0]); // zero-extend eax (DWORD)
             a.cmp_imm(RAX, 38); // ERROR_HANDLE_EOF
             a.jcc(CC_E, eof);
-            for code in [109, 232, 233] { // BROKEN_PIPE, NO_DATA, PIPE_NOT_CONNECTED
+            for code in [109, 232, 233] {
+                // BROKEN_PIPE, NO_DATA, PIPE_NOT_CONNECTED
                 a.cmp_imm(RAX, code);
                 a.jcc(CC_E, broken_pipe);
             }
@@ -4785,7 +4917,8 @@ fn build(ir: &IrProgram, debug_alloc: bool, os: Os, g: i64, win: WinLayout) -> B
         let (access, getcwd, chdir, mkdir, rmdir) =
             (a.label(), a.label(), a.label(), a.label(), a.label());
         let statx = a.label();
-        let (open, close, unlink, rename, winerr) = (a.label(), a.label(), a.label(), a.label(), a.label());
+        let (open, close, unlink, rename, winerr) =
+            (a.label(), a.label(), a.label(), a.label(), a.label());
         if let Some(sockets) = &sockets {
             sockets.emit_dispatch(&mut a);
         }
@@ -4832,16 +4965,16 @@ fn build(ir: &IrProgram, debug_alloc: bool, os: Os, g: i64, win: WinLayout) -> B
         a.bind(winerr);
         {
             let errors: [(i64, &[i32]); 10] = [
-                (2, &[2, 3]),       // ENOENT
-                (17, &[80, 183]),   // EEXIST
-                (13, &[5, 32]),     // EACCES
-                (20, &[267]),       // ENOTDIR
-                (22, &[87, 131]),    // EINVAL (including ERROR_NEGATIVE_SEEK)
-                (28, &[112]),        // ENOSPC
-                (34, &[122]),       // ERANGE
-                (36, &[206]),       // ENAMETOOLONG
-                (39, &[145]),       // ENOTEMPTY
-                (84, &[1113]),      // EILSEQ
+                (2, &[2, 3]),     // ENOENT
+                (17, &[80, 183]), // EEXIST
+                (13, &[5, 32]),   // EACCES
+                (20, &[267]),     // ENOTDIR
+                (22, &[87, 131]), // EINVAL (including ERROR_NEGATIVE_SEEK)
+                (28, &[112]),     // ENOSPC
+                (34, &[122]),     // ERANGE
+                (36, &[206]),     // ENAMETOOLONG
+                (39, &[145]),     // ENOTEMPTY
+                (84, &[1113]),    // EILSEQ
             ];
             a.win_prologue(0);
             a.call_iat(IMP_GETLASTERROR);
@@ -4956,8 +5089,15 @@ fn build(ir: &IrProgram, debug_alloc: bool, os: Os, g: i64, win: WinLayout) -> B
         // or an existing handle with AT_EMPTY_PATH. Other dir-fd paths fail.
         a.bind(statx);
         {
-            let (bad_args, query, handle, api_error, closed, encode, date) =
-                (a.label(), a.label(), a.label(), a.label(), a.label(), a.label(), a.label());
+            let (bad_args, query, handle, api_error, closed, encode, date) = (
+                a.label(),
+                a.label(),
+                a.label(),
+                a.label(),
+                a.label(),
+                a.label(),
+                a.label(),
+            );
             const INFO: i32 = 56; // BY_HANDLE_FILE_INFORMATION, 52 bytes
             a.win_prologue(80);
             a.mov_rr(RBX, R8); // destination statx
@@ -5078,8 +5218,16 @@ fn build(ir: &IrProgram, debug_alloc: bool, os: Os, g: i64, win: WinLayout) -> B
         // open(path, flags, mode): CreateFileA with the O_* flags mapped; the handle is the descriptor
         a.bind(open);
         {
-            let (acc_done, acc_w, noapp, nocreat, c1, c2, disp_done, fail) =
-                (a.label(), a.label(), a.label(), a.label(), a.label(), a.label(), a.label(), a.label());
+            let (acc_done, acc_w, noapp, nocreat, c1, c2, disp_done, fail) = (
+                a.label(),
+                a.label(),
+                a.label(),
+                a.label(),
+                a.label(),
+                a.label(),
+                a.label(),
+                a.label(),
+            );
             let ret = a.label();
             a.win_prologue(80);
             a.st(RSP, 64, RDX);
@@ -5589,7 +5737,8 @@ fn unwind_tables(recs: &[UnwindRec], text_rva: u64, xdata_rva: u64) -> (Vec<u8>,
                     let f = frame as u32;
                     if frame > 0 {
                         if (8..=128).contains(&f) && f.is_multiple_of(8) {
-                            codes.extend_from_slice(&[pe as u8, (((f - 8) / 8) as u8) << 4 | 2]); // ALLOC_SMALL
+                            codes.extend_from_slice(&[pe as u8, (((f - 8) / 8) as u8) << 4 | 2]);
+                        // ALLOC_SMALL
                         } else if f.is_multiple_of(8) && f / 8 <= 0xFFFF {
                             codes.extend_from_slice(&[pe as u8, 1]); // ALLOC_LARGE, size/8 in the next slot
                             codes.extend_from_slice(&((f / 8) as u16).to_le_bytes());
@@ -5677,7 +5826,10 @@ fn pe64(code: &[u8], blob: &[u8], entry_off: usize, l: &PeLayout, unwind: &[Unwi
     o.push(14); // linker version (informational)
     o.push(0);
     put32(&mut o, raw_text as u32); // SizeOfCode
-    put32(&mut o, (raw_rdata + raw_data + raw_idata + raw_pdata + raw_xdata + raw_reloc) as u32); // SizeOfInitializedData
+    put32(
+        &mut o,
+        (raw_rdata + raw_data + raw_idata + raw_pdata + raw_xdata + raw_reloc) as u32,
+    ); // SizeOfInitializedData
     put32(&mut o, 0); // SizeOfUninitializedData
     put32(&mut o, (l.text_rva + entry_off as u64) as u32); // AddressOfEntryPoint
     put32(&mut o, l.text_rva as u32); // BaseOfCode
@@ -5695,7 +5847,7 @@ fn pe64(code: &[u8], blob: &[u8], entry_off: usize, l: &PeLayout, unwind: &[Unwi
     put32(&mut o, PE_HDR_SIZE as u32); // SizeOfHeaders
     put32(&mut o, 0); // CheckSum (not verified for user-mode exes)
     put16(&mut o, 3); // Subsystem: WINDOWS_CUI (console)
-    // DllCharacteristics: HIGH_ENTROPY_VA | DYNAMIC_BASE (ASLR) | NX_COMPAT | TERMINAL_SERVER_AWARE
+                      // DllCharacteristics: HIGH_ENTROPY_VA | DYNAMIC_BASE (ASLR) | NX_COMPAT | TERMINAL_SERVER_AWARE
     put16(&mut o, 0x0020 | 0x0040 | 0x0100 | 0x8000);
     put64(&mut o, PE_STACK); // SizeOfStackReserve
     put64(&mut o, PE_STACK); // SizeOfStackCommit
@@ -5759,9 +5911,30 @@ fn pe64(code: &[u8], blob: &[u8], entry_off: usize, l: &PeLayout, unwind: &[Unwi
         ptr_idata,
         0xC000_0040,
     );
-    sect(b".pdata\0\0", l.pdata_size.max(1), l.pdata_rva, raw_pdata, ptr_pdata, 0x4000_0040); // initialized | read
-    sect(b".xdata\0\0", l.xdata_size.max(1), l.xdata_rva, raw_xdata, ptr_xdata, 0x4000_0040);
-    sect(b".reloc\0\0", PE_RELOC_SIZE, l.reloc_rva, raw_reloc, ptr_reloc, 0x4200_0040); // initialized | discardable | read
+    sect(
+        b".pdata\0\0",
+        l.pdata_size.max(1),
+        l.pdata_rva,
+        raw_pdata,
+        ptr_pdata,
+        0x4000_0040,
+    ); // initialized | read
+    sect(
+        b".xdata\0\0",
+        l.xdata_size.max(1),
+        l.xdata_rva,
+        raw_xdata,
+        ptr_xdata,
+        0x4000_0040,
+    );
+    sect(
+        b".reloc\0\0",
+        PE_RELOC_SIZE,
+        l.reloc_rva,
+        raw_reloc,
+        ptr_reloc,
+        0x4200_0040,
+    ); // initialized | discardable | read
     assert!(o.len() as u64 <= PE_HDR_SIZE);
     o.resize(PE_HDR_SIZE as usize, 0);
     let put_sect = |o: &mut Vec<u8>, bytes: &[u8], raw: u64| {

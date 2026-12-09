@@ -399,7 +399,7 @@ fn suffix_type(suffix: view String) -> String {
   return unknown()
 }
 
-fn shape_index(types: view Types, name: view String) -> Int {
+pub fn shape_index(types: view Types, name: view String) -> Int {
   let base = type_terms.base(name)
   for i in 0..types.shapes.len() {
     if types.shapes.at(i).name == base { return i }
@@ -407,7 +407,7 @@ fn shape_index(types: view Types, name: view String) -> Int {
   return -1
 }
 
-fn field_index(shape: view Shape, name: view String) -> Int {
+pub fn field_index(shape: view Shape, name: view String) -> Int {
   for i in 0..shape.fields.len() {
     if shape.fields.at(i).name == name { return i }
   }
@@ -762,7 +762,7 @@ fn copy_names(names: view List<String>) -> List<String> {
   return move copy
 }
 
-fn instantiate(ty: view String, names: view List<String>, actual: view String) -> String {
+pub fn instantiate(ty: view String, names: view List<String>, actual: view String) -> String {
   var sub = type_terms.with_names(names)
   let args = type_terms.arguments(actual)
   for i in 0..min(args.len(), names.len()) {
@@ -2475,6 +2475,10 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
     return unknown()
   }
   var payload = unknown()
+  if receiver < 0 && owner == "List" && name == "new" && child_count(tree, args) == 0 &&
+      hint.starts_with("List<") && shape_index(types, owner) < 0 {
+    return String.from(hint)
+  }
   let builtin_box = shape_index(types, String.from("Box")) < 0
   if builtin_box { payload = type_terms.box_payload(owner) }
   if receiver >= 0 && owner.starts_with("JoinHandle<") && name == "join" {

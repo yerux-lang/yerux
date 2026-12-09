@@ -47,7 +47,10 @@ impl Ctx<'_> {
         self.docs.len() - 1
     }
     pub fn module_of(&self, from: usize, alias: &str) -> Option<usize> {
-        self.links.iter().find(|(f, a, _)| *f == from && a == alias).map(|l| l.2)
+        self.links
+            .iter()
+            .find(|(f, a, _)| *f == from && a == alias)
+            .map(|l| l.2)
     }
 }
 
@@ -109,7 +112,10 @@ pub fn lib_doc(key: &str) -> Option<(String, Arc<Doc>)> {
     } else if key.is_empty() {
         ("prelude.yx".into(), syntax::PRELUDE.to_string())
     } else {
-        (format!("{}.yx", key.replace('.', "/")), crate::stdlib::source(key)?.to_string())
+        (
+            format!("{}.yx", key.replace('.', "/")),
+            crate::stdlib::source(key)?.to_string(),
+        )
     };
     let path = cache_dir().join(&rel);
     if std::fs::read_to_string(&path).map_or(true, |old| old != text) {
@@ -127,29 +133,43 @@ pub fn lib_doc(key: &str) -> Option<(String, Arc<Doc>)> {
 impl Server {
     pub fn ctx<'a>(&'a self, uri: &str) -> Option<Ctx<'a>> {
         let cur = self.docs.get(uri)?;
-        let mut docs = vec![Entry { uri: uri.to_string(), doc: DocRef::Open(cur), lib: false }];
+        let mut docs = vec![Entry {
+            uri: uri.to_string(),
+            doc: DocRef::Open(cur),
+            lib: false,
+        }];
         let mut links = vec![];
         let mut i = 0;
         while i < docs.len() && docs.len() < 40 {
             let imps = imports(&docs[i].doc);
             let importer = uri_to_path(&docs[i].uri);
             for (alias, module) in imps {
-                let found = if module.starts_with("std.") && crate::stdlib::source(&module).is_some() {
-                    lib_doc(&module).map(|(u, d)| (u, DocRef::Shared(d), true))
-                } else {
-                    let root = std::path::Path::new(&importer).parent().map(|p| p.to_path_buf()).unwrap_or_default();
-                    let file = root.join(format!("{}.yx", module.replace('.', "/")));
-                    let furi = path_to_uri(&file.to_string_lossy());
-                    match self.docs.get(&furi) {
-                        Some(d) => Some((furi, DocRef::Open(d), false)),
-                        None => std::fs::read_to_string(&file).ok().map(|t| (furi, DocRef::Own(Doc::new(t)), false)),
-                    }
-                };
+                let found =
+                    if module.starts_with("std.") && crate::stdlib::source(&module).is_some() {
+                        lib_doc(&module).map(|(u, d)| (u, DocRef::Shared(d), true))
+                    } else {
+                        let root = std::path::Path::new(&importer)
+                            .parent()
+                            .map(|p| p.to_path_buf())
+                            .unwrap_or_default();
+                        let file = root.join(format!("{}.yx", module.replace('.', "/")));
+                        let furi = path_to_uri(&file.to_string_lossy());
+                        match self.docs.get(&furi) {
+                            Some(d) => Some((furi, DocRef::Open(d), false)),
+                            None => std::fs::read_to_string(&file)
+                                .ok()
+                                .map(|t| (furi, DocRef::Own(Doc::new(t)), false)),
+                        }
+                    };
                 if let Some((furi, d, lib)) = found {
                     let idx = match docs.iter().position(|e| e.uri == furi) {
                         Some(k) => k,
                         None => {
-                            docs.push(Entry { uri: furi, doc: d, lib });
+                            docs.push(Entry {
+                                uri: furi,
+                                doc: d,
+                                lib,
+                            });
                             docs.len() - 1
                         }
                     };
@@ -159,10 +179,18 @@ impl Server {
             i += 1;
         }
         if let Some((u, d)) = lib_doc("!builtins") {
-            docs.push(Entry { uri: u, doc: DocRef::Shared(d), lib: true });
+            docs.push(Entry {
+                uri: u,
+                doc: DocRef::Shared(d),
+                lib: true,
+            });
         }
         if let Some((u, d)) = lib_doc("") {
-            docs.push(Entry { uri: u, doc: DocRef::Shared(d), lib: true });
+            docs.push(Entry {
+                uri: u,
+                doc: DocRef::Shared(d),
+                lib: true,
+            });
         }
         Some(Ctx { docs, links })
     }
@@ -192,7 +220,14 @@ pub fn split_ty(t: &str) -> (String, Vec<String>) {
         Some(p) if t.ends_with('>') => (&t[..p], Some(&t[p + 1..t.len() - 1])),
         _ => (t, None),
     };
-    let head = head.rsplit("__").next().unwrap_or(head).rsplit('.').next().unwrap_or(head).trim();
+    let head = head
+        .rsplit("__")
+        .next()
+        .unwrap_or(head)
+        .rsplit('.')
+        .next()
+        .unwrap_or(head)
+        .trim();
     (head.to_string(), rest.map(split_top).unwrap_or_default())
 }
 
@@ -294,9 +329,20 @@ pub fn fn_parts(doc: &Doc, name_tok: usize, start: usize, end: usize) -> FnParts
             if (d == 1 && is_sym(u, ",")) || at_end {
                 if k > seg_start {
                     let text = doc.slice(seg_start, k - 1);
-                    let first_ids: Vec<&str> = (seg_start..k).filter_map(|x| id_name(&t[x])).take(3).collect();
-                    let is_self = first_ids.iter().take_while(|w| matches!(**w, "mut" | "view" | "move")).count() < first_ids.len()
-                        && first_ids[first_ids.iter().take_while(|w| matches!(**w, "mut" | "view" | "move")).count()] == "self"
+                    let first_ids: Vec<&str> = (seg_start..k)
+                        .filter_map(|x| id_name(&t[x]))
+                        .take(3)
+                        .collect();
+                    let is_self = first_ids
+                        .iter()
+                        .take_while(|w| matches!(**w, "mut" | "view" | "move"))
+                        .count()
+                        < first_ids.len()
+                        && first_ids[first_ids
+                            .iter()
+                            .take_while(|w| matches!(**w, "mut" | "view" | "move"))
+                            .count()]
+                            == "self"
                         && !(seg_start..k).any(|x| is_sym(&t[x], ":"));
                     if is_self {
                         has_self = true;
@@ -326,7 +372,12 @@ pub fn fn_parts(doc: &Doc, name_tok: usize, start: usize, end: usize) -> FnParts
         }
     }
     let sig = doc.slice(start, sig_end.max(start));
-    FnParts { params, has_self, ret, sig }
+    FnParts {
+        params,
+        has_self,
+        ret,
+        sig,
+    }
 }
 
 pub struct ImplInfo {
@@ -379,10 +430,21 @@ pub fn impl_info(doc: &Doc, sym: &Sym) -> ImplInfo {
     }
     let tg = match for_at {
         Some(f) => doc.slice(f + 1, e - 1),
-        None => if e > j { doc.slice(j, e - 1) } else { String::new() },
+        None => {
+            if e > j {
+                doc.slice(j, e - 1)
+            } else {
+                String::new()
+            }
+        }
     };
     let (target, target_args) = split_ty(&tg);
-    ImplInfo { generics, target, target_text: tg, target_args, }
+    ImplInfo {
+        generics,
+        target,
+        target_text: tg,
+        target_args,
+    }
 }
 
 #[derive(Clone)]
@@ -407,10 +469,14 @@ pub fn members_of(ctx: &Ctx, ty: &str) -> Vec<Member> {
             match sym.kind {
                 SymKind::Struct if sym.name == base => {
                     let gens = generic_names(doc, sym);
-                    let map: Vec<(String, String)> = gens.into_iter().zip(args.iter().cloned()).collect();
+                    let map: Vec<(String, String)> =
+                        gens.into_iter().zip(args.iter().cloned()).collect();
                     for f in &sym.children {
                         let text = doc.slice(f.start, f.end);
-                        let tyt = text.split_once(':').map(|x| x.1.trim().to_string()).unwrap_or_default();
+                        let tyt = text
+                            .split_once(':')
+                            .map(|x| x.1.trim().to_string())
+                            .unwrap_or_default();
                         out.push(Member {
                             name: f.name.clone(),
                             is_field: true,
@@ -503,7 +569,13 @@ pub enum Cur {
 }
 
 fn matching_close(t: &[Token], open: usize) -> usize {
-    let (o, c) = if is_sym(&t[open], "(") { ("(", ")") } else if is_sym(&t[open], "[") { ("[", "]") } else { ("{", "}") };
+    let (o, c) = if is_sym(&t[open], "(") {
+        ("(", ")")
+    } else if is_sym(&t[open], "[") {
+        ("[", "]")
+    } else {
+        ("{", "}")
+    };
     let mut d = 0;
     for (i, x) in t.iter().enumerate().skip(open) {
         if is_sym(x, o) {
@@ -519,7 +591,13 @@ fn matching_close(t: &[Token], open: usize) -> usize {
 }
 
 fn matching_open(t: &[Token], close: usize) -> usize {
-    let (o, c) = if is_sym(&t[close], ")") { ("(", ")") } else if is_sym(&t[close], "]") { ("[", "]") } else { ("{", "}") };
+    let (o, c) = if is_sym(&t[close], ")") {
+        ("(", ")")
+    } else if is_sym(&t[close], "]") {
+        ("[", "]")
+    } else {
+        ("{", "}")
+    };
     let mut d = 0;
     let mut i = close + 1;
     while i > 0 {
@@ -568,7 +646,10 @@ pub fn chain_start(doc: &Doc, end: usize) -> Option<usize> {
             let ty = o.checked_sub(1)?;
             id_name(&t[ty]).filter(|x| x.chars().next().is_some_and(|c| c.is_uppercase()))?;
             ty
-        } else if matches!(t[j].t, Tok::Id(_) | Tok::Str(_) | Tok::Num(_) | Tok::NumT(..) | Tok::Float(..) | Tok::Char(_)) {
+        } else if matches!(
+            t[j].t,
+            Tok::Id(_) | Tok::Str(_) | Tok::Num(_) | Tok::NumT(..) | Tok::Float(..) | Tok::Char(_)
+        ) {
             j
         } else {
             return None;
@@ -582,7 +663,10 @@ pub fn chain_start(doc: &Doc, end: usize) -> Option<usize> {
 }
 
 fn self_type(doc: &Doc, i: usize) -> Option<String> {
-    let imp = doc.syms.iter().find(|s| s.kind == SymKind::Impl && s.start <= i && i <= s.end)?;
+    let imp = doc
+        .syms
+        .iter()
+        .find(|s| s.kind == SymKind::Impl && s.start <= i && i <= s.end)?;
     Some(impl_info(doc, imp).target_text)
 }
 
@@ -595,7 +679,10 @@ pub fn var_type(ctx: &Ctx, di: usize, decl: usize) -> Option<String> {
             if di == 0 {
                 if let Some(rows) = &doc.types {
                     let kw = &t[decl - 1];
-                    if let Some(r) = rows.iter().find(|r| r.0 == kw.pos.line && r.1 == kw.pos.col) {
+                    if let Some(r) = rows
+                        .iter()
+                        .find(|r| r.0 == kw.pos.line && r.1 == kw.pos.col)
+                    {
                         return Some(r.3.clone());
                     }
                 }
@@ -674,7 +761,9 @@ pub fn var_type(ctx: &Ctx, di: usize, decl: usize) -> Option<String> {
             match chain_type(ctx, di, start, e - 1)? {
                 Cur::Ty(x) => {
                     let (b, a) = split_ty(&x);
-                    matches!(b.as_str(), "List" | "Array").then(|| a.first().cloned()).flatten()
+                    matches!(b.as_str(), "List" | "Array")
+                        .then(|| a.first().cloned())
+                        .flatten()
                 }
                 _ => None,
             }
@@ -684,7 +773,9 @@ pub fn var_type(ctx: &Ctx, di: usize, decl: usize) -> Option<String> {
 }
 
 fn find_fn<'a>(doc: &'a Doc, name: &str) -> Option<&'a Sym> {
-    doc.syms.iter().find(|s| s.kind == SymKind::Fn && s.name == name)
+    doc.syms
+        .iter()
+        .find(|s| s.kind == SymKind::Fn && s.name == name)
 }
 
 /// The type of the expression `toks[start..=end]` when it is a chain of names, calls, fields, methods and indexing.
@@ -718,14 +809,22 @@ pub fn chain_type(ctx: &Ctx, di: usize, start: usize, end: usize) -> Option<Cur>
                 Cur::Ty(self_type(doc, i)?)
             } else if call {
                 let close = matching_close(t, i + 1);
-                let f = find_fn(doc, name).map(|s| (di, s)).or_else(|| find_fn(ctx.doc(ctx.prelude()), name).map(|s| (ctx.prelude(), s)))?;
+                let f = find_fn(doc, name).map(|s| (di, s)).or_else(|| {
+                    find_fn(ctx.doc(ctx.prelude()), name).map(|s| (ctx.prelude(), s))
+                })?;
                 let parts = fn_parts(ctx.doc(f.0), f.1.name_tok, f.1.start, f.1.end);
                 i = close;
                 Cur::Ty(parts.ret?)
-            } else if i < end && is_sym(&t[i + 1], "{") && name.chars().next().is_some_and(|c| c.is_uppercase()) {
+            } else if i < end
+                && is_sym(&t[i + 1], "{")
+                && name.chars().next().is_some_and(|c| c.is_uppercase())
+            {
                 i = matching_close(t, i + 1);
                 Cur::Ty(name.to_string())
-            } else if let Some(d) = visible_locals(doc, i).into_iter().find(|&j| id_name(&t[j]) == Some(name)) {
+            } else if let Some(d) = visible_locals(doc, i)
+                .into_iter()
+                .find(|&j| id_name(&t[j]) == Some(name))
+            {
                 Cur::Ty(var_type(ctx, di, d)?)
             } else if let Some(m) = ctx.module_of(di, name) {
                 Cur::Module(m)
@@ -797,26 +896,40 @@ fn step(ctx: &Ctx, cur: &Cur, name: &str, call: bool) -> Option<Cur> {
     match cur {
         Cur::Module(m) => {
             let doc = ctx.doc(*m);
-            let sym = doc.syms.iter().find(|s| s.name == name && s.kind != SymKind::Impl)?;
+            let sym = doc
+                .syms
+                .iter()
+                .find(|s| s.name == name && s.kind != SymKind::Impl)?;
             match sym.kind {
-                SymKind::Fn if call => Some(Cur::Ty(fn_parts(doc, sym.name_tok, sym.start, sym.end).ret?)),
-                SymKind::Struct | SymKind::Enum | SymKind::Trait | SymKind::Alias => Some(Cur::TypeRef(name.to_string())),
+                SymKind::Fn if call => Some(Cur::Ty(
+                    fn_parts(doc, sym.name_tok, sym.start, sym.end).ret?,
+                )),
+                SymKind::Struct | SymKind::Enum | SymKind::Trait | SymKind::Alias => {
+                    Some(Cur::TypeRef(name.to_string()))
+                }
                 _ => None,
             }
         }
         Cur::TypeRef(ty) => {
             for e in &ctx.docs {
                 for s in &e.doc.syms {
-                    if s.kind == SymKind::Enum && s.name == split_ty(ty).0 && s.children.iter().any(|c| c.name == name) {
+                    if s.kind == SymKind::Enum
+                        && s.name == split_ty(ty).0
+                        && s.children.iter().any(|c| c.name == name)
+                    {
                         return Some(Cur::Ty(ty.clone()));
                     }
                 }
             }
-            let m = members_of(ctx, ty).into_iter().find(|m| m.name == name && !m.has_self && !m.is_field)?;
+            let m = members_of(ctx, ty)
+                .into_iter()
+                .find(|m| m.name == name && !m.has_self && !m.is_field)?;
             Some(Cur::Ty(m.ret?))
         }
         Cur::Ty(ty) => {
-            let m = members_of(ctx, ty).into_iter().find(|m| m.name == name && m.is_field != call)?;
+            let m = members_of(ctx, ty)
+                .into_iter()
+                .find(|m| m.name == name && m.is_field != call)?;
             Some(Cur::Ty(m.ret?))
         }
     }
@@ -850,7 +963,11 @@ fn literal_type(doc: &Doc, ti: usize) -> Option<String> {
         } else if is_sym(&t[j], "{") {
             if depth == 0 {
                 let name = id_name(t.get(j.checked_sub(1)?)?)?;
-                return name.chars().next().is_some_and(|c| c.is_uppercase()).then(|| name.to_string());
+                return name
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_uppercase())
+                    .then(|| name.to_string());
             }
             depth -= 1;
         }
@@ -863,37 +980,68 @@ pub fn resolve(ctx: &Ctx, di: usize, ti: usize) -> Option<Loc> {
     let t = &doc.toks;
     let name = id_name(&t[ti])?;
     if decl_at(doc, ti).is_some() {
-        return Some(Loc { doc: di, tok: ti, exact: true });
+        return Some(Loc {
+            doc: di,
+            tok: ti,
+            exact: true,
+        });
     }
     // the name of an item is its own declaration
     let mut flat = vec![];
     all_syms(&doc.syms, &mut flat);
-    if flat.iter().any(|x| x.name_tok == ti && x.kind != SymKind::Impl) {
-        return Some(Loc { doc: di, tok: ti, exact: true });
+    if flat
+        .iter()
+        .any(|x| x.name_tok == ti && x.kind != SymKind::Impl)
+    {
+        return Some(Loc {
+            doc: di,
+            tok: ti,
+            exact: true,
+        });
     }
     if ti >= 2 && is_sym(&t[ti - 1], ".") {
         let found = chain_start(doc, ti - 2).and_then(|st| chain_type(ctx, di, st, ti - 2));
         match found {
             Some(Cur::Module(m)) => {
-                let s = ctx.doc(m).syms.iter().find(|s| s.name == name && s.kind != SymKind::Impl)?;
-                return Some(Loc { doc: m, tok: s.name_tok, exact: true });
+                let s = ctx
+                    .doc(m)
+                    .syms
+                    .iter()
+                    .find(|s| s.name == name && s.kind != SymKind::Impl)?;
+                return Some(Loc {
+                    doc: m,
+                    tok: s.name_tok,
+                    exact: true,
+                });
             }
             Some(Cur::Ty(ty)) => {
                 let m = members_of(ctx, &ty).into_iter().find(|m| m.name == name)?;
-                return Some(Loc { doc: m.doc, tok: m.tok, exact: true });
+                return Some(Loc {
+                    doc: m.doc,
+                    tok: m.tok,
+                    exact: true,
+                });
             }
             Some(Cur::TypeRef(ty)) => {
                 for (k, e) in ctx.docs.iter().enumerate() {
                     for s in &e.doc.syms {
                         if s.kind == SymKind::Enum && s.name == split_ty(&ty).0 {
                             if let Some(c) = s.children.iter().find(|c| c.name == name) {
-                                return Some(Loc { doc: k, tok: c.name_tok, exact: true });
+                                return Some(Loc {
+                                    doc: k,
+                                    tok: c.name_tok,
+                                    exact: true,
+                                });
                             }
                         }
                     }
                 }
                 let m = members_of(ctx, &ty).into_iter().find(|m| m.name == name)?;
-                return Some(Loc { doc: m.doc, tok: m.tok, exact: true });
+                return Some(Loc {
+                    doc: m.doc,
+                    tok: m.tok,
+                    exact: true,
+                });
             }
             None => {
                 // unknown receiver type: the first member of the file with that name
@@ -902,41 +1050,89 @@ pub fn resolve(ctx: &Ctx, di: usize, ti: usize) -> Option<Loc> {
                 return flat
                     .iter()
                     .find(|s| s.name == name && matches!(s.kind, SymKind::Method | SymKind::Field))
-                    .map(|s| Loc { doc: di, tok: s.name_tok, exact: false });
+                    .map(|s| Loc {
+                        doc: di,
+                        tok: s.name_tok,
+                        exact: false,
+                    });
             }
         }
     }
     // `Type { field: value }` (literal or pattern): the name before `:` is a field of `Type`, not a local or a function
-    if ti > 0 && ti + 1 < t.len() && is_sym(&t[ti + 1], ":") && (is_sym(&t[ti - 1], "{") || is_sym(&t[ti - 1], ",")) {
+    if ti > 0
+        && ti + 1 < t.len()
+        && is_sym(&t[ti + 1], ":")
+        && (is_sym(&t[ti - 1], "{") || is_sym(&t[ti - 1], ","))
+    {
         if let Some(ty) = literal_type(doc, ti) {
-            let m = members_of(ctx, &ty).into_iter().find(|m| m.is_field && m.name == name)?;
-            return Some(Loc { doc: m.doc, tok: m.tok, exact: true });
+            let m = members_of(ctx, &ty)
+                .into_iter()
+                .find(|m| m.is_field && m.name == name)?;
+            return Some(Loc {
+                doc: m.doc,
+                tok: m.tok,
+                exact: true,
+            });
         }
     }
-    if let Some(j) = visible_locals(doc, ti).into_iter().find(|&j| id_name(&t[j]) == Some(name)) {
-        return Some(Loc { doc: di, tok: j, exact: true });
+    if let Some(j) = visible_locals(doc, ti)
+        .into_iter()
+        .find(|&j| id_name(&t[j]) == Some(name))
+    {
+        return Some(Loc {
+            doc: di,
+            tok: j,
+            exact: true,
+        });
     }
     let mut order = vec![di];
     order.push(ctx.prelude());
     for k in order {
         let d = ctx.doc(k);
-        if let Some(s) = d.syms.iter().find(|s| s.name == name && s.kind != SymKind::Impl) {
-            return Some(Loc { doc: k, tok: s.name_tok, exact: true });
+        if let Some(s) = d
+            .syms
+            .iter()
+            .find(|s| s.name == name && s.kind != SymKind::Impl)
+        {
+            return Some(Loc {
+                doc: k,
+                tok: s.name_tok,
+                exact: true,
+            });
         }
         for s in &d.syms {
-            if let Some(c) = s.children.iter().find(|c| c.kind == SymKind::Variant && c.name == name) {
-                return Some(Loc { doc: k, tok: c.name_tok, exact: true });
+            if let Some(c) = s
+                .children
+                .iter()
+                .find(|c| c.kind == SymKind::Variant && c.name == name)
+            {
+                return Some(Loc {
+                    doc: k,
+                    tok: c.name_tok,
+                    exact: true,
+                });
             }
         }
-        if let Some(s) = d.syms.iter().find(|s| s.kind == SymKind::Impl && impl_info(d, s).target == name) {
-            return Some(Loc { doc: k, tok: s.start, exact: true });
+        if let Some(s) = d
+            .syms
+            .iter()
+            .find(|s| s.kind == SymKind::Impl && impl_info(d, s).target == name)
+        {
+            return Some(Loc {
+                doc: k,
+                tok: s.start,
+                exact: true,
+            });
         }
     }
     None
 }
 
 pub fn loc_json(ctx: &Ctx, l: &Loc) -> Json {
-    obj(vec![("uri", s(&ctx.docs[l.doc].uri)), ("range", ctx.doc(l.doc).tok_range(l.tok))])
+    obj(vec![
+        ("uri", s(&ctx.docs[l.doc].uri)),
+        ("range", ctx.doc(l.doc).tok_range(l.tok)),
+    ])
 }
 
 /// Text shown for a declaration (hover, completion detail).
@@ -945,7 +1141,11 @@ pub fn describe(ctx: &Ctx, l: &Loc) -> Option<String> {
     let name = id_name(&doc.toks[l.tok])?;
     let signature = match decl_at(doc, l.tok) {
         Some(Decl::Let) => {
-            let kw = if is_id(&doc.toks[l.tok - 1], "var") { "var" } else { "let" };
+            let kw = if is_id(&doc.toks[l.tok - 1], "var") {
+                "var"
+            } else {
+                "let"
+            };
             Some(match var_type(ctx, l.doc, l.tok) {
                 Some(ty) => format!("{} {}: {}", kw, name, ty),
                 None => format!("{} {}", kw, name),
@@ -972,49 +1172,98 @@ pub fn describe(ctx: &Ctx, l: &Loc) -> Option<String> {
         let trimmed = raw.trim_start();
         if let Some(text) = trimmed.strip_prefix("///") {
             comments.push(text.strip_prefix(' ').unwrap_or(text));
-            if i == 0 { break; }
+            if i == 0 {
+                break;
+            }
             i -= 1;
         } else if trimmed.is_empty() && comments.is_empty() {
-            if i == 0 { break; }
+            if i == 0 {
+                break;
+            }
             i -= 1;
-        } else { break; }
+        } else {
+            break;
+        }
     }
     comments.reverse();
-    if comments.is_empty() { Some(signature) } else { Some(format!("{}\n\n{}", signature, comments.join("\n"))) }
+    if comments.is_empty() {
+        Some(signature)
+    } else {
+        Some(format!("{}\n\n{}", signature, comments.join("\n")))
+    }
 }
 
 // ───────────────────────── completion ─────────────────────────
 
 const KEYWORDS: &[&str] = &[
-    "fn", "let", "var", "if", "else", "while", "for", "in", "return", "match", "struct", "enum", "trait", "impl", "import", "pub", "move",
-    "view", "mut", "defer", "break", "continue", "unsafe", "spawn", "parallel", "scope", "true", "false", "const", "type", "test", "as",
-    "dyn", "derive", "extern", "link", "comptime",
+    "fn", "let", "var", "if", "else", "while", "for", "in", "return", "match", "struct", "enum",
+    "trait", "impl", "import", "pub", "move", "view", "mut", "defer", "break", "continue",
+    "unsafe", "spawn", "parallel", "scope", "true", "false", "const", "type", "test", "as", "dyn",
+    "derive", "extern", "link", "comptime",
 ];
 
 const SNIPPETS: &[(&str, &str, &str)] = &[
     ("fn", "function", "fn ${1:name}(${2}) {\n\t$0\n}"),
-    ("fnr", "function with a result", "fn ${1:name}(${2}) -> ${3:Int} {\n\t$0\n}"),
-    ("struct", "struct", "struct ${1:Name} {\n\t${2:field}: ${3:Int},\n}"),
-    ("enum", "enum", "enum ${1:Name} {\n\t${2:First},\n\t${3:Second},\n}"),
-    ("match", "match", "match ${1:value} {\n\t${2:pattern} => {\n\t\t$0\n\t}\n}"),
+    (
+        "fnr",
+        "function with a result",
+        "fn ${1:name}(${2}) -> ${3:Int} {\n\t$0\n}",
+    ),
+    (
+        "struct",
+        "struct",
+        "struct ${1:Name} {\n\t${2:field}: ${3:Int},\n}",
+    ),
+    (
+        "enum",
+        "enum",
+        "enum ${1:Name} {\n\t${2:First},\n\t${3:Second},\n}",
+    ),
+    (
+        "match",
+        "match",
+        "match ${1:value} {\n\t${2:pattern} => {\n\t\t$0\n\t}\n}",
+    ),
     ("for", "for loop", "for ${1:x} in ${2:xs} {\n\t$0\n}"),
-    ("forr", "for over a range", "for ${1:i} in 0..${2:n} {\n\t$0\n}"),
+    (
+        "forr",
+        "for over a range",
+        "for ${1:i} in 0..${2:n} {\n\t$0\n}",
+    ),
     ("if", "if", "if ${1:cond} {\n\t$0\n}"),
     ("while", "while", "while ${1:cond} {\n\t$0\n}"),
     ("impl", "impl block", "impl ${1:Type} {\n\t$0\n}"),
-    ("trait", "trait", "trait ${1:Name} {\n\tfn ${2:method}(self) -> ${3:Int}\n}"),
+    (
+        "trait",
+        "trait",
+        "trait ${1:Name} {\n\tfn ${2:method}(self) -> ${3:Int}\n}",
+    ),
     ("test", "test block", "test \"${1:name}\" {\n\t$0\n}"),
 ];
 
 fn item(label: &str, kind: usize, detail: &str) -> Json {
-    obj(vec![("label", s(label)), ("kind", n(kind)), ("detail", s(detail))])
+    obj(vec![
+        ("label", s(label)),
+        ("kind", n(kind)),
+        ("detail", s(detail)),
+    ])
 }
 
 fn call_snippet(name: &str, params: &[String]) -> String {
     let inner: Vec<String> = params
         .iter()
         .enumerate()
-        .map(|(k, p)| format!("${{{}:{}}}", k + 1, p.split(':').next().unwrap_or("x").trim().replace(['$', '}', '\\'], "")))
+        .map(|(k, p)| {
+            format!(
+                "${{{}:{}}}",
+                k + 1,
+                p.split(':')
+                    .next()
+                    .unwrap_or("x")
+                    .trim()
+                    .replace(['$', '}', '\\'], "")
+            )
+        })
         .collect();
     format!("{}({})", name, inner.join(", "))
 }
@@ -1034,7 +1283,15 @@ fn symbol_item(doc: &Doc, sym: &Sym) -> Option<Json> {
         SymKind::Variant => 20,
         SymKind::Impl => return None,
     };
-    let mut it = item(&sym.name, kind, item_signature(doc, sym.name_tok).unwrap_or_default().lines().next().unwrap_or(""));
+    let mut it = item(
+        &sym.name,
+        kind,
+        item_signature(doc, sym.name_tok)
+            .unwrap_or_default()
+            .lines()
+            .next()
+            .unwrap_or(""),
+    );
     if sym.kind == SymKind::Fn {
         let p = fn_parts(doc, sym.name_tok, sym.start, sym.end);
         if let Json::Obj(kv) = &mut it {
@@ -1087,16 +1344,30 @@ pub fn completion(ctx: &Ctx, line: usize, ch: usize) -> Json {
     let t = &doc.toks;
     let (l, c) = doc.source_position(line, ch);
     // identifier being typed: the token that touches the cursor
-    let touching = t.iter().position(|x| matches!(x.t, Tok::Id(_)) && x.pos.line == l && x.pos.col <= c && c <= x.pos.col + x.pos.len);
-    let prefix: String = touching.map_or(String::new(), |p| id_name(&t[p]).unwrap_or("").chars().take(c - t[p].pos.col).collect());
+    let touching = t.iter().position(|x| {
+        matches!(x.t, Tok::Id(_)) && x.pos.line == l && x.pos.col <= c && c <= x.pos.col + x.pos.len
+    });
+    let prefix: String = touching.map_or(String::new(), |p| {
+        id_name(&t[p])
+            .unwrap_or("")
+            .chars()
+            .take(c - t[p].pos.col)
+            .collect()
+    });
     let before = match touching {
         Some(p) => p.checked_sub(1),
-        None => t.iter().rposition(|x| (x.pos.line, x.pos.col) < (l, c) && !matches!(x.t, Tok::Eof)),
+        None => t
+            .iter()
+            .rposition(|x| (x.pos.line, x.pos.col) < (l, c) && !matches!(x.t, Tok::Eof)),
     };
     let mut items: Vec<Json> = vec![];
     let mut seen: HashSet<String> = HashSet::new();
     let mut push = |items: &mut Vec<Json>, it: Json| {
-        let key = it.get("label").and_then(|x| x.str()).unwrap_or("").to_string();
+        let key = it
+            .get("label")
+            .and_then(|x| x.str())
+            .unwrap_or("")
+            .to_string();
         if key.starts_with(&prefix) && seen.insert(key) {
             items.push(it);
         }
@@ -1108,26 +1379,42 @@ pub fn completion(ctx: &Ctx, line: usize, ch: usize) -> Json {
         let mut path = String::new();
         loop {
             if is_id(&t[k], "import") {
-                let dir = std::path::Path::new(&uri_to_path(&ctx.docs[0].uri)).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-                let pre = if path.is_empty() { String::new() } else { format!("{}.", path.trim_end_matches('.')) };
+                let dir = std::path::Path::new(&uri_to_path(&ctx.docs[0].uri))
+                    .parent()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let pre = if path.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}.", path.trim_end_matches('.'))
+                };
                 for m in module_names(&dir, &pre) {
                     push(&mut items, item(&m, 9, "module"));
                 }
-                return obj(vec![("isIncomplete", Json::Bool(false)), ("items", Json::Arr(items))]);
+                return obj(vec![
+                    ("isIncomplete", Json::Bool(false)),
+                    ("items", Json::Arr(items)),
+                ]);
             }
             let ok = (matches!(t[k].t, Tok::Id(_)) && !is_id(&t[k], "as")) || is_sym(&t[k], ".");
             if !ok || k == 0 || t[k].pos.line != l && k != b {
                 break;
             }
             if let Tok::Id(x) = &t[k].t {
-                path = if path.is_empty() { x.clone() } else { format!("{x}.{path}") };
+                path = if path.is_empty() {
+                    x.clone()
+                } else {
+                    format!("{x}.{path}")
+                };
             }
             k -= 1;
         }
     }
     // after a dot: members of the receiver's type / items of a module / variants of a type
     if let Some(b) = before.filter(|b| is_sym(&t[*b], ".")) {
-        let cur = b.checked_sub(1).and_then(|e| chain_start(doc, e).and_then(|st| chain_type(ctx, 0, st, e)));
+        let cur = b
+            .checked_sub(1)
+            .and_then(|e| chain_start(doc, e).and_then(|st| chain_type(ctx, 0, st, e)));
         match cur {
             Some(Cur::Ty(ty)) => {
                 for m in members_of(ctx, &ty) {
@@ -1165,14 +1452,28 @@ pub fn completion(ctx: &Ctx, line: usize, ch: usize) -> Json {
             }
             None => {}
         }
-        return obj(vec![("isIncomplete", Json::Bool(false)), ("items", Json::Arr(items))]);
+        return obj(vec![
+            ("isIncomplete", Json::Bool(false)),
+            ("items", Json::Arr(items)),
+        ]);
     }
     let _ = prev;
     // plain identifier: locals, items, modules, prelude, keywords, snippets
-    let at = touching.or(before.map(|b| b + 1)).unwrap_or(0).min(t.len().saturating_sub(1));
+    let at = touching
+        .or(before.map(|b| b + 1))
+        .unwrap_or(0)
+        .min(t.len().saturating_sub(1));
     for j in visible_locals(doc, at) {
         if let Some(name) = id_name(&t[j]) {
-            let d = describe(ctx, &Loc { doc: 0, tok: j, exact: true }).unwrap_or_default();
+            let d = describe(
+                ctx,
+                &Loc {
+                    doc: 0,
+                    tok: j,
+                    exact: true,
+                },
+            )
+            .unwrap_or_default();
             push(&mut items, item(name, 6, &d));
         }
     }
@@ -1182,7 +1483,10 @@ pub fn completion(ctx: &Ctx, line: usize, ch: usize) -> Json {
         }
         for ch in &sym.children {
             if ch.kind == SymKind::Variant {
-                push(&mut items, item(&ch.name, 20, &format!("{}.{}", sym.name, ch.name)));
+                push(
+                    &mut items,
+                    item(&ch.name, 20, &format!("{}.{}", sym.name, ch.name)),
+                );
             }
         }
     }
@@ -1196,11 +1500,17 @@ pub fn completion(ctx: &Ctx, line: usize, ch: usize) -> Json {
         }
         if sym.kind == SymKind::Enum {
             for ch in &sym.children {
-                push(&mut items, item(&ch.name, 20, &format!("{}.{}", sym.name, ch.name)));
+                push(
+                    &mut items,
+                    item(&ch.name, 20, &format!("{}.{}", sym.name, ch.name)),
+                );
             }
         }
     }
-    for ty in ["Int", "Float", "Bool", "Char", "String", "Text", "List", "Map", "Option", "Result", "UInt8", "Int64", "UInt64", "Float32"] {
+    for ty in [
+        "Int", "Float", "Bool", "Char", "String", "Text", "List", "Map", "Option", "Result",
+        "UInt8", "Int64", "UInt64", "Float32",
+    ] {
         push(&mut items, item(ty, 7, "type"));
     }
     for (label, detail, body) in SNIPPETS {
@@ -1215,7 +1525,10 @@ pub fn completion(ctx: &Ctx, line: usize, ch: usize) -> Json {
     for k in KEYWORDS {
         push(&mut items, item(k, 14, "keyword"));
     }
-    obj(vec![("isIncomplete", Json::Bool(false)), ("items", Json::Arr(items))])
+    obj(vec![
+        ("isIncomplete", Json::Bool(false)),
+        ("items", Json::Arr(items)),
+    ])
 }
 
 // ───────────────────────── signature help ─────────────────────────
@@ -1224,7 +1537,10 @@ pub fn signature_help(ctx: &Ctx, line: usize, ch: usize) -> Json {
     let doc = ctx.doc(0);
     let t = &doc.toks;
     let (l, c) = doc.source_position(line, ch);
-    let Some(last) = t.iter().rposition(|x| (x.pos.line, x.pos.col) < (l, c) && !matches!(x.t, Tok::Eof)) else {
+    let Some(last) = t
+        .iter()
+        .rposition(|x| (x.pos.line, x.pos.col) < (l, c) && !matches!(x.t, Tok::Eof))
+    else {
         return Json::Null;
     };
     // the innermost unclosed `(` before the cursor, counting the commas at its level
@@ -1267,7 +1583,10 @@ pub fn signature_help(ctx: &Ctx, line: usize, ch: usize) -> Json {
     let target = ctx.doc(loc.doc);
     let mut flat = vec![];
     all_syms(&target.syms, &mut flat);
-    let Some(sym) = flat.into_iter().find(|s| s.name_tok == loc.tok && matches!(s.kind, SymKind::Fn | SymKind::Method)) else {
+    let Some(sym) = flat
+        .into_iter()
+        .find(|s| s.name_tok == loc.tok && matches!(s.kind, SymKind::Fn | SymKind::Method))
+    else {
         return Json::Null;
     };
     let parts = fn_parts(target, sym.name_tok, sym.start, sym.end);
@@ -1275,11 +1594,18 @@ pub fn signature_help(ctx: &Ctx, line: usize, ch: usize) -> Json {
     if active >= parts.params.len() && !parts.params.is_empty() {
         active = parts.params.len() - 1;
     }
-    let params: Vec<Json> = parts.params.iter().map(|p| obj(vec![("label", s(p.clone()))])).collect();
+    let params: Vec<Json> = parts
+        .params
+        .iter()
+        .map(|p| obj(vec![("label", s(p.clone()))]))
+        .collect();
     obj(vec![
         (
             "signatures",
-            Json::Arr(vec![obj(vec![("label", s(parts.sig)), ("parameters", Json::Arr(params))])]),
+            Json::Arr(vec![obj(vec![
+                ("label", s(parts.sig)),
+                ("parameters", Json::Arr(params)),
+            ])]),
         ),
         ("activeSignature", n(0)),
         ("activeParameter", n(active)),
@@ -1289,7 +1615,12 @@ pub fn signature_help(ctx: &Ctx, line: usize, ch: usize) -> Json {
 // ───────────────────────── references and rename ─────────────────────────
 
 /// Every use of the declaration `target` (document uri + name token) in the open documents.
-pub fn references(server: &Server, uri: &str, target: &Loc, ctx: &Ctx) -> Vec<(String, usize, bool)> {
+pub fn references(
+    server: &Server,
+    uri: &str,
+    target: &Loc,
+    ctx: &Ctx,
+) -> Vec<(String, usize, bool)> {
     let tdoc = ctx.doc(target.doc);
     let name = id_name(&tdoc.toks[target.tok]).unwrap_or("").to_string();
     let turi = ctx.docs[target.doc].uri.clone();
@@ -1318,7 +1649,10 @@ pub fn references(server: &Server, uri: &str, target: &Loc, ctx: &Ctx) -> Vec<(S
 
 fn valid_ident(x: &str) -> bool {
     let mut cs = x.chars();
-    cs.next().is_some_and(|c| c.is_alphabetic() || c == '_') && cs.all(|c| c.is_alphanumeric() || c == '_') && !syntax::KW.contains(&x) && !KEYWORDS.contains(&x)
+    cs.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+        && cs.all(|c| c.is_alphanumeric() || c == '_')
+        && !syntax::KW.contains(&x)
+        && !KEYWORDS.contains(&x)
 }
 
 pub enum RenameError {
@@ -1331,12 +1665,21 @@ pub fn prepare_rename(ctx: &Ctx, ti: usize) -> Result<(Loc, Json), RenameError> 
     if KEYWORDS.contains(&name) || syntax::KW.contains(&name) {
         return Err(RenameError::Msg("cannot rename a keyword".into()));
     }
-    let loc = resolve(ctx, 0, ti).ok_or(RenameError::Msg(format!("cannot find the declaration of '{}'", name)))?;
+    let loc = resolve(ctx, 0, ti).ok_or(RenameError::Msg(format!(
+        "cannot find the declaration of '{}'",
+        name
+    )))?;
     if ctx.docs[loc.doc].lib {
-        return Err(RenameError::Msg(format!("'{}' belongs to the standard library or the prelude and cannot be renamed", name)));
+        return Err(RenameError::Msg(format!(
+            "'{}' belongs to the standard library or the prelude and cannot be renamed",
+            name
+        )));
     }
     if !loc.exact {
-        return Err(RenameError::Msg(format!("the type of the receiver is unknown, so '{}' cannot be renamed safely", name)));
+        return Err(RenameError::Msg(format!(
+            "the type of the receiver is unknown, so '{}' cannot be renamed safely",
+            name
+        )));
     }
     // a member name defined by several types is ambiguous without types for every use
     let d = ctx.doc(loc.doc);
@@ -1344,8 +1687,19 @@ pub fn prepare_rename(ctx: &Ctx, ti: usize) -> Result<(Loc, Json), RenameError> 
     all_syms(&d.syms, &mut flat);
     let me = flat.iter().find(|s| s.name_tok == loc.tok);
     if let Some(sym) = me {
-        if matches!(sym.kind, SymKind::Method | SymKind::Field) && flat.iter().filter(|s| s.name == sym.name && matches!(s.kind, SymKind::Method | SymKind::Field)).count() > 1 {
-            return Err(RenameError::Msg(format!("'{}' is a member of several types: rename it by hand", name)));
+        if matches!(sym.kind, SymKind::Method | SymKind::Field)
+            && flat
+                .iter()
+                .filter(|s| {
+                    s.name == sym.name && matches!(s.kind, SymKind::Method | SymKind::Field)
+                })
+                .count()
+                > 1
+        {
+            return Err(RenameError::Msg(format!(
+                "'{}' is a member of several types: rename it by hand",
+                name
+            )));
         }
         if sym.kind == SymKind::Impl {
             return Err(RenameError::Msg("cannot rename an impl".into()));
@@ -1409,54 +1763,85 @@ fn shorthand_struct(ctx: &Ctx, j: usize) -> Option<Loc> {
 }
 
 pub fn rename(server: &Server, uri: &str, ti: usize, new_name: &str) -> Result<Json, RenameError> {
-    let ctx = server.ctx(uri).ok_or(RenameError::Msg("unknown document".into()))?;
+    let ctx = server
+        .ctx(uri)
+        .ok_or(RenameError::Msg("unknown document".into()))?;
     if !valid_ident(new_name) {
-        return Err(RenameError::Msg(format!("'{}' is not a valid name", new_name)));
+        return Err(RenameError::Msg(format!(
+            "'{}' is not a valid name",
+            new_name
+        )));
     }
     let (loc, _) = prepare_rename(&ctx, ti)?;
-    let old = id_name(&ctx.doc(loc.doc).toks[loc.tok]).unwrap_or("").to_string();
+    let old = id_name(&ctx.doc(loc.doc).toks[loc.tok])
+        .unwrap_or("")
+        .to_string();
     if old == new_name {
         return Ok(obj(vec![("changes", Json::Obj(vec![]))]));
     }
     let mut refs = references(server, uri, &loc, &ctx);
     let turi = ctx.docs[loc.doc].uri.clone();
-    if server.docs.contains_key(&turi) && !refs.iter().any(|(u, j, _)| *u == turi && *j == loc.tok) {
+    if server.docs.contains_key(&turi) && !refs.iter().any(|(u, j, _)| *u == turi && *j == loc.tok)
+    {
         refs.push((turi.clone(), loc.tok, true));
     }
     if refs.iter().any(|(_, _, exact)| !exact) {
-        return Err(RenameError::Msg("some uses could not be resolved exactly".into()));
+        return Err(RenameError::Msg(
+            "some uses could not be resolved exactly".into(),
+        ));
     }
     if !server.docs.contains_key(&turi) {
-        return Err(RenameError::Msg("the declaration is in a file that is not open: open it to rename".into()));
+        return Err(RenameError::Msg(
+            "the declaration is in a file that is not open: open it to rename".into(),
+        ));
     }
     // conflicts: another declaration with the new name visible where the old one is used or declared
     for (u, j, _) in &refs {
-        let c2 = server.ctx(u).ok_or(RenameError::Msg("unknown document".into()))?;
+        let c2 = server
+            .ctx(u)
+            .ok_or(RenameError::Msg("unknown document".into()))?;
         let d = c2.doc(0);
-        let clash_local = visible_locals(d, *j).into_iter().any(|k| id_name(&d.toks[k]) == Some(new_name) && k != *j);
-        let clash_item = d.syms.iter().any(|x| x.name == new_name && x.kind != SymKind::Impl);
-        let own_decl_is_item = ctx.docs[loc.doc].uri == *u && decl_at(ctx.doc(loc.doc), loc.tok).is_none();
-        let item_clash = clash_item && (own_decl_is_item || decl_at(ctx.doc(loc.doc), loc.tok).is_none());
+        let clash_local = visible_locals(d, *j)
+            .into_iter()
+            .any(|k| id_name(&d.toks[k]) == Some(new_name) && k != *j);
+        let clash_item = d
+            .syms
+            .iter()
+            .any(|x| x.name == new_name && x.kind != SymKind::Impl);
+        let own_decl_is_item =
+            ctx.docs[loc.doc].uri == *u && decl_at(ctx.doc(loc.doc), loc.tok).is_none();
+        let item_clash =
+            clash_item && (own_decl_is_item || decl_at(ctx.doc(loc.doc), loc.tok).is_none());
         if clash_local || item_clash && ctx.docs[loc.doc].uri == *u {
-            return Err(RenameError::Msg(format!("'{}' already exists in that scope", new_name)));
+            return Err(RenameError::Msg(format!(
+                "'{}' already exists in that scope",
+                new_name
+            )));
         }
         if !clash_local && clash_item && decl_at(ctx.doc(loc.doc), loc.tok).is_some() {
             // a local renamed to the name of an item would hide the item from its own scope
-            return Err(RenameError::Msg(format!("'{}' would hide the item with that name", new_name)));
+            return Err(RenameError::Msg(format!(
+                "'{}' would hide the item with that name",
+                new_name
+            )));
         }
     }
     let local = decl_at(ctx.doc(loc.doc), loc.tok).is_some();
     // a field is also named by every `Name { field }` of its struct, where the token resolves to the variable
     let mut flat = vec![];
     all_syms(&ctx.doc(loc.doc).syms, &mut flat);
-    let owner = flat.iter().find(|x| x.kind == SymKind::Struct && x.children.iter().any(|f| f.name_tok == loc.tok)).map(|x| x.name_tok);
+    let owner = flat
+        .iter()
+        .find(|x| x.kind == SymKind::Struct && x.children.iter().any(|f| f.name_tok == loc.tok))
+        .map(|x| x.name_tok);
     let mut field_uses = vec![];
     if let Some(owner) = owner {
         for u in server.docs.keys() {
             let Some(c2) = server.ctx(u) else { continue };
             for (j, tk) in c2.doc(0).toks.iter().enumerate() {
                 let same = id_name(tk) == Some(old.as_str())
-                    && shorthand_struct(&c2, j).is_some_and(|l| l.tok == owner && c2.docs[l.doc].uri == turi);
+                    && shorthand_struct(&c2, j)
+                        .is_some_and(|l| l.tok == owner && c2.docs[l.doc].uri == turi);
                 if same {
                     field_uses.push((u.clone(), j));
                 }
@@ -1476,18 +1861,37 @@ pub fn rename(server: &Server, uri: &str, ti: usize, new_name: &str) -> Result<J
         } else {
             new_name.to_string()
         };
-        let edit = obj(vec![("range", c2.doc(0).tok_range(*j)), ("newText", s(text))]);
+        let edit = obj(vec![
+            ("range", c2.doc(0).tok_range(*j)),
+            ("newText", s(text)),
+        ]);
         match by_uri.iter_mut().find(|(x, _)| x == u) {
             Some((_, v)) => v.push(edit),
             None => by_uri.push((u.clone(), vec![edit])),
         }
     }
-    Ok(obj(vec![("changes", Json::Obj(by_uri.into_iter().map(|(u, v)| (u, Json::Arr(v))).collect()))]))
+    Ok(obj(vec![(
+        "changes",
+        Json::Obj(by_uri.into_iter().map(|(u, v)| (u, Json::Arr(v))).collect()),
+    )]))
 }
 
 // ───────────────────────── semantic tokens ─────────────────────────
 
-pub const TOKEN_TYPES: &[&str] = &["namespace", "type", "struct", "enum", "enumMember", "function", "method", "parameter", "variable", "property", "keyword", "interface"];
+pub const TOKEN_TYPES: &[&str] = &[
+    "namespace",
+    "type",
+    "struct",
+    "enum",
+    "enumMember",
+    "function",
+    "method",
+    "parameter",
+    "variable",
+    "property",
+    "keyword",
+    "interface",
+];
 pub const TOKEN_MODIFIERS: &[&str] = &["declaration", "defaultLibrary"];
 
 /// Whether the token at `i` is a keyword: every reserved or contextual word, except a member
@@ -1529,14 +1933,18 @@ pub fn semantic_tokens(ctx: &Ctx) -> Json {
         let Some(name) = id_name(tk) else { continue };
         let after_dot = i > 0 && is_sym(&t[i - 1], ".");
         let next_call = i + 1 < t.len() && is_sym(&t[i + 1], "(");
-        let on_import_line = (0..i).rev().take_while(|k| t[*k].pos.line == tk.pos.line).any(|k| is_id(&t[k], "import"));
+        let on_import_line = (0..i)
+            .rev()
+            .take_while(|k| t[*k].pos.line == tk.pos.line)
+            .any(|k| is_id(&t[k], "import"));
         let (ty, mods) = if on_import_line && !is_id(tk, "import") && name != "as" {
             (0, 0)
         } else if keyword_at(doc, i, name, after_dot) {
             (10, 0)
         } else if after_dot {
             // a name after a dot: a module item, or a member (kind judged by the call parentheses)
-            let module_item = i >= 2 && id_name(&t[i - 2]).is_some_and(|a| imports_here.iter().any(|x| x == a));
+            let module_item =
+                i >= 2 && id_name(&t[i - 2]).is_some_and(|a| imports_here.iter().any(|x| x == a));
             if module_item {
                 match resolve(ctx, 0, i) {
                     Some(l) => (kind_of(ctx, &l), lib_bit(ctx, &l)),
@@ -1545,7 +1953,11 @@ pub fn semantic_tokens(ctx: &Ctx) -> Json {
             } else {
                 (if next_call { 6 } else { 9 }, 0)
             }
-        } else if imports_here.iter().any(|a| a == name) && i + 1 < t.len() && is_sym(&t[i + 1], ".") && decl_at(doc, i).is_none() {
+        } else if imports_here.iter().any(|a| a == name)
+            && i + 1 < t.len()
+            && is_sym(&t[i + 1], ".")
+            && decl_at(doc, i).is_none()
+        {
             (0, 0)
         } else {
             match resolve(ctx, 0, i) {
@@ -1591,7 +2003,11 @@ fn kind_of(ctx: &Ctx, l: &Loc) -> usize {
     }
     let mut flat = vec![];
     all_syms(&d.syms, &mut flat);
-    match flat.iter().find(|s| s.name_tok == l.tok || (s.kind == SymKind::Impl && s.start == l.tok)).map(|s| s.kind) {
+    match flat
+        .iter()
+        .find(|s| s.name_tok == l.tok || (s.kind == SymKind::Impl && s.start == l.tok))
+        .map(|s| s.kind)
+    {
         Some(SymKind::Fn) => 5,
         Some(SymKind::Method) => 6,
         Some(SymKind::Struct) => 2,

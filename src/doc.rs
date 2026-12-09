@@ -53,14 +53,28 @@ fn code_of(line: &str) -> String {
 }
 
 fn depth_delta(code: &str) -> i32 {
-    code.chars().map(|c| if c == '{' { 1 } else if c == '}' { -1 } else { 0 }).sum()
+    code.chars()
+        .map(|c| {
+            if c == '{' {
+                1
+            } else if c == '}' {
+                -1
+            } else {
+                0
+            }
+        })
+        .sum()
 }
 
 fn item_kind(rest: &str) -> Option<(&'static str, String)> {
     for kw in ["fn", "struct", "enum", "trait", "const", "type"] {
         if let Some(after) = rest.strip_prefix(kw) {
             if after.starts_with(' ') {
-                let name: String = after.trim_start().chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                let name: String = after
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
                 if !name.is_empty() {
                     return Some((kw, name));
                 }
@@ -137,7 +151,10 @@ fn type_body(lines: &[&str], at: usize) -> String {
 
 pub fn extract(name: &str, src: &str) -> Module {
     let lines: Vec<&str> = src.lines().collect();
-    let mut m = Module { name: name.to_string(), ..Default::default() };
+    let mut m = Module {
+        name: name.to_string(),
+        ..Default::default()
+    };
     let mut pending: Vec<String> = vec![];
     let mut depth = 0i32;
     // the block we are in at depth 1: ("impl"|"trait", type name, public)
@@ -171,9 +188,21 @@ pub fn extract(name: &str, src: &str) -> Module {
                         if kind == "struct" || kind == "enum" || kind == "trait" {
                             pub_types.push(iname.clone());
                         }
-                        let sig = if kind == "struct" || kind == "enum" { type_body(&lines, i) } else { signature(&lines, i) };
+                        let sig = if kind == "struct" || kind == "enum" {
+                            type_body(&lines, i)
+                        } else {
+                            signature(&lines, i)
+                        };
                         let sig = sig.strip_prefix("pub ").unwrap_or(&sig).to_string();
-                        items.push((Item { kind: kind.into(), name: iname.clone(), signature: sig, doc }, None));
+                        items.push((
+                            Item {
+                                kind: kind.into(),
+                                name: iname.clone(),
+                                signature: sig,
+                                doc,
+                            },
+                            None,
+                        ));
                     }
                     if kind == "trait" {
                         block = Some(("trait".into(), iname, is_pub));
@@ -182,7 +211,10 @@ pub fn extract(name: &str, src: &str) -> Module {
                     // `impl Type {` or `impl Trait for Type {`
                     let head = h.split('{').next().unwrap_or("").trim();
                     let ty = head.rsplit(" for ").next().unwrap_or(head).trim();
-                    let ty: String = ty.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                    let ty: String = ty
+                        .chars()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_')
+                        .collect();
                     block = Some(("impl".into(), ty, true));
                 }
             } else if depth == 1 {
@@ -191,10 +223,19 @@ pub fn extract(name: &str, src: &str) -> Module {
                     if let Some(("fn", fname)) = item_kind(rest) {
                         let sig = signature(&lines, i);
                         let sig = sig.strip_prefix("pub ").unwrap_or(&sig).to_string();
-                        let owner = if *bk == "impl" || *bpub { Some(bty.clone()) } else { None };
+                        let owner = if *bk == "impl" || *bpub {
+                            Some(bty.clone())
+                        } else {
+                            None
+                        };
                         if let Some(o) = owner {
                             items.push((
-                                Item { kind: "method".into(), name: format!("{}.{}", bty, fname), signature: sig, doc },
+                                Item {
+                                    kind: "method".into(),
+                                    name: format!("{}.{}", bty, fname),
+                                    signature: sig,
+                                    doc,
+                                },
                                 Some(o),
                             ));
                         }
@@ -233,7 +274,9 @@ pub fn extract(name: &str, src: &str) -> Module {
 }
 
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn inline_html(s: &str) -> String {
@@ -261,7 +304,11 @@ fn doc_html(doc: &str) -> String {
     for l in doc.lines() {
         if l.trim_start().starts_with("```") {
             flush(&mut out, &mut para);
-            out.push_str(if fence { "</code></pre>\n" } else { "<pre><code>" });
+            out.push_str(if fence {
+                "</code></pre>\n"
+            } else {
+                "<pre><code>"
+            });
             fence = !fence;
         } else if fence {
             out.push_str(&esc(l));
@@ -280,12 +327,22 @@ fn doc_html(doc: &str) -> String {
 }
 
 fn summary(doc: &str) -> String {
-    let first = doc.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    let first = doc
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
     first.to_string()
 }
 
-const KINDS: [(&str, &str); 6] =
-    [("struct", "Structs"), ("enum", "Enums"), ("trait", "Traits"), ("type", "Types"), ("const", "Constants"), ("fn", "Functions")];
+const KINDS: [(&str, &str); 6] = [
+    ("struct", "Structs"),
+    ("enum", "Enums"),
+    ("trait", "Traits"),
+    ("type", "Types"),
+    ("const", "Constants"),
+    ("fn", "Functions"),
+];
 
 pub fn module_markdown(m: &Module) -> String {
     let mut s = format!("# Module `{}`\n\n", m.name);
@@ -300,13 +357,23 @@ pub fn module_markdown(m: &Module) -> String {
         }
         s.push_str(&format!("## {}\n\n", title));
         for it in group {
-            s.push_str(&format!("### `{}`\n\n```yerux\n{}\n```\n\n", it.name, it.signature));
+            s.push_str(&format!(
+                "### `{}`\n\n```yerux\n{}\n```\n\n",
+                it.name, it.signature
+            ));
             if !it.doc.trim().is_empty() {
                 s.push_str(it.doc.trim());
                 s.push_str("\n\n");
             }
-            for me in m.items.iter().filter(|x| x.kind == "method" && x.name.starts_with(&format!("{}.", it.name))) {
-                s.push_str(&format!("#### `{}`\n\n```yerux\n{}\n```\n\n", me.name, me.signature));
+            for me in m
+                .items
+                .iter()
+                .filter(|x| x.kind == "method" && x.name.starts_with(&format!("{}.", it.name)))
+            {
+                s.push_str(&format!(
+                    "#### `{}`\n\n```yerux\n{}\n```\n\n",
+                    me.name, me.signature
+                ));
                 if !me.doc.trim().is_empty() {
                     s.push_str(me.doc.trim());
                     s.push_str("\n\n");
@@ -324,7 +391,10 @@ fn page(title: &str, body: &str) -> String {
 }
 
 pub fn module_html(m: &Module) -> String {
-    let mut s = format!("<p><a href=\"index.html\">index</a></p>\n<h1>Module <code>{}</code></h1>\n", esc(&m.name));
+    let mut s = format!(
+        "<p><a href=\"index.html\">index</a></p>\n<h1>Module <code>{}</code></h1>\n",
+        esc(&m.name)
+    );
     s.push_str(&doc_html(&m.doc));
     for (kind, title) in KINDS {
         let group: Vec<&Item> = m.items.iter().filter(|i| i.kind == kind).collect();
@@ -333,10 +403,22 @@ pub fn module_html(m: &Module) -> String {
         }
         s.push_str(&format!("<h2>{}</h2>\n", title));
         for it in group {
-            s.push_str(&format!("<h3 id=\"{0}\">{0}</h3>\n<pre><code>{1}</code></pre>\n", esc(&it.name), esc(&it.signature)));
+            s.push_str(&format!(
+                "<h3 id=\"{0}\">{0}</h3>\n<pre><code>{1}</code></pre>\n",
+                esc(&it.name),
+                esc(&it.signature)
+            ));
             s.push_str(&doc_html(&it.doc));
-            for me in m.items.iter().filter(|x| x.kind == "method" && x.name.starts_with(&format!("{}.", it.name))) {
-                s.push_str(&format!("<h4 id=\"{0}\">{0}</h4>\n<pre><code>{1}</code></pre>\n", esc(&me.name), esc(&me.signature)));
+            for me in m
+                .items
+                .iter()
+                .filter(|x| x.kind == "method" && x.name.starts_with(&format!("{}.", it.name)))
+            {
+                s.push_str(&format!(
+                    "<h4 id=\"{0}\">{0}</h4>\n<pre><code>{1}</code></pre>\n",
+                    esc(&me.name),
+                    esc(&me.signature)
+                ));
                 s.push_str(&doc_html(&me.doc));
             }
         }
@@ -349,15 +431,26 @@ fn counts(m: &Module) -> usize {
 }
 
 pub fn index_markdown(title: &str, mods: &[Module]) -> String {
-    let mut s = format!("# {}\n\n| Module | Summary | Items |\n|---|---|---|\n", title);
+    let mut s = format!(
+        "# {}\n\n| Module | Summary | Items |\n|---|---|---|\n",
+        title
+    );
     for m in mods {
-        s.push_str(&format!("| [`{0}`]({0}.md) | {1} | {2} |\n", m.name, summary(&m.doc), counts(m)));
+        s.push_str(&format!(
+            "| [`{0}`]({0}.md) | {1} | {2} |\n",
+            m.name,
+            summary(&m.doc),
+            counts(m)
+        ));
     }
     s
 }
 
 pub fn index_html(title: &str, mods: &[Module]) -> String {
-    let mut s = format!("<h1>{}</h1>\n<table>\n<tr><th>Module</th><th>Summary</th><th>Items</th></tr>\n", esc(title));
+    let mut s = format!(
+        "<h1>{}</h1>\n<table>\n<tr><th>Module</th><th>Summary</th><th>Items</th></tr>\n",
+        esc(title)
+    );
     for m in mods {
         s.push_str(&format!(
             "<tr><td><a href=\"{0}.html\"><code>{0}</code></a></td><td>{1}</td><td>{2}</td></tr>\n",
@@ -377,7 +470,10 @@ fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
     };
     es.sort();
     for p in es {
-        let n = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let n = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
         if p.is_dir() {
             if !n.starts_with('.') && n != "target" && n != "node_modules" {
                 collect(root, &p, out);
@@ -430,7 +526,10 @@ pub fn run_cli(args: &[String]) -> i32 {
         if pa.is_dir() {
             collect(pa, pa, &mut files);
         } else if pa.is_file() {
-            let stem = pa.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let stem = pa
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
             files.push((stem, p.clone()));
         } else {
             eprintln!("could not read {}", p);
@@ -468,17 +567,31 @@ pub fn run_cli(args: &[String]) -> i32 {
         }
     };
     for m in &mods {
-        let text = if html { module_html(m) } else { module_markdown(m) };
+        let text = if html {
+            module_html(m)
+        } else {
+            module_markdown(m)
+        };
         if !write(&format!("{}.{}", m.name, ext), text) {
             return 1;
         }
     }
-    let idx = if html { index_html(title, &mods) } else { index_markdown(title, &mods) };
+    let idx = if html {
+        index_html(title, &mods)
+    } else {
+        index_markdown(title, &mods)
+    };
     if !write(&format!("index.{}", ext), idx) {
         return 1;
     }
     let n: usize = mods.iter().map(counts).sum();
-    println!("documented {} items in {} modules -> {}/index.{}", n, mods.len(), outdir, ext);
+    println!(
+        "documented {} items in {} modules -> {}/index.{}",
+        n,
+        mods.len(),
+        outdir,
+        ext
+    );
     0
 }
 
@@ -502,13 +615,19 @@ mod tests {
 
     #[test]
     fn leading_plain_comments_describe_the_module() {
-        let m = extract("m", "// std.m: things.\n//\n//   import std.m\n\npub fn f() {}\n");
+        let m = extract(
+            "m",
+            "// std.m: things.\n//\n//   import std.m\n\npub fn f() {}\n",
+        );
         assert_eq!(summary(&m.doc), "std.m: things.");
     }
 
     #[test]
     fn braces_in_strings_do_not_confuse_depth() {
-        let m = extract("m", "pub fn a() {\n  print(\"}}\")\n}\n/// b\npub fn b() {}\n");
+        let m = extract(
+            "m",
+            "pub fn a() {\n  print(\"}}\")\n}\n/// b\npub fn b() {}\n",
+        );
         assert_eq!(m.items.len(), 2);
         assert_eq!(m.items[1].doc, "b");
     }
@@ -517,7 +636,11 @@ mod tests {
     fn renders_markdown_and_html() {
         let m = extract("geo", SRC);
         let md = module_markdown(&m);
-        assert!(md.contains("# Module `geo`") && md.contains("## Structs") && md.contains("#### `Point.total`"));
+        assert!(
+            md.contains("# Module `geo`")
+                && md.contains("## Structs")
+                && md.contains("#### `Point.total`")
+        );
         let h = module_html(&m);
         assert!(h.contains("<h3 id=\"add\">add</h3>") && h.contains("<p>Adds.</p>"));
         assert!(index_markdown("T", &[m]).contains("| [`geo`](geo.md) | Geometry helpers. | 4 |"));

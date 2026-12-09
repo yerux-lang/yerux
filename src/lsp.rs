@@ -115,7 +115,11 @@ fn parse_items(toks: &[Token], lo: usize, hi: usize, in_impl: bool) -> Vec<Sym> 
                 if let Some(name) = id_name(&toks[i + 1]) {
                     out.push(Sym {
                         name: name.to_string(),
-                        kind: if in_impl { SymKind::Method } else { SymKind::Fn },
+                        kind: if in_impl {
+                            SymKind::Method
+                        } else {
+                            SymKind::Fn
+                        },
                         name_tok: i + 1,
                         start,
                         end,
@@ -146,7 +150,14 @@ fn parse_items(toks: &[Token], lo: usize, hi: usize, in_impl: bool) -> Vec<Sym> 
                     SymKind::Enum => variants(toks, j + 1, end),
                     _ => parse_items(toks, j + 1, end, true),
                 };
-                out.push(Sym { name, kind, name_tok, start, end, children });
+                out.push(Sym {
+                    name,
+                    kind,
+                    name_tok,
+                    start,
+                    end,
+                    children,
+                });
                 i = end + 1;
             }
             "const" | "type" if i + 1 < hi && id_name(&toks[i + 1]).is_some() => {
@@ -157,7 +168,11 @@ fn parse_items(toks: &[Token], lo: usize, hi: usize, in_impl: bool) -> Vec<Sym> 
                 }
                 out.push(Sym {
                     name: id_name(&toks[i + 1]).unwrap().to_string(),
-                    kind: if kw == "const" { SymKind::Const } else { SymKind::Alias },
+                    kind: if kw == "const" {
+                        SymKind::Const
+                    } else {
+                        SymKind::Alias
+                    },
                     name_tok: i + 1,
                     start,
                     end: j - 1,
@@ -253,15 +268,28 @@ impl Doc {
     fn new(text: String) -> Doc {
         let lines = text.split('\n').map(|l| l.chars().collect()).collect();
         let toks = syntax::lex(&text).unwrap_or_default();
-        let syms = if toks.is_empty() { vec![] } else { parse_items(&toks, 0, toks.len() - 1, false) };
-        Doc { text, lines, toks, syms, types: None }
+        let syms = if toks.is_empty() {
+            vec![]
+        } else {
+            parse_items(&toks, 0, toks.len() - 1, false)
+        };
+        Doc {
+            text,
+            lines,
+            toks,
+            syms,
+            types: None,
+        }
     }
 
     /// LSP position (0-based line, UTF-16 column) of a token position (1-based line, char column).
     fn to_lsp(&self, line: usize, col: usize) -> (usize, usize) {
         let l = line.saturating_sub(1);
         let u16 = self.lines.get(l).map_or(col.saturating_sub(1), |cs| {
-            cs.iter().take(col.saturating_sub(1)).map(|c| c.len_utf16()).sum()
+            cs.iter()
+                .take(col.saturating_sub(1))
+                .map(|c| c.len_utf16())
+                .sum()
         });
         (l, u16)
     }
@@ -308,7 +336,11 @@ impl Doc {
         for line in pa.line..=pb.line {
             let cs = &self.lines[line - 1];
             let from = if line == pa.line { pa.col - 1 } else { 0 };
-            let to = if line == pb.line { (pb.col - 1 + pb.len.max(1)).min(cs.len()) } else { cs.len() };
+            let to = if line == pb.line {
+                (pb.col - 1 + pb.len.max(1)).min(cs.len())
+            } else {
+                cs.len()
+            };
             if from < to {
                 out.extend(&cs[from..to]);
             }
@@ -325,7 +357,12 @@ impl Doc {
         // innermost (shortest) token under the cursor is the one the user wrote
         let mut best: Option<(usize, usize)> = None;
         for (k, t) in self.toks.iter().enumerate() {
-            if matches!(t.t, Tok::Id(_)) && t.pos.line == l && t.pos.col <= c && c < t.pos.col + t.pos.len.max(1) && best.is_none_or(|(_, n)| t.pos.len < n) {
+            if matches!(t.t, Tok::Id(_))
+                && t.pos.line == l
+                && t.pos.col <= c
+                && c < t.pos.col + t.pos.len.max(1)
+                && best.is_none_or(|(_, n)| t.pos.len < n)
+            {
                 best = Some((k, t.pos.len));
             }
         }
@@ -350,7 +387,9 @@ pub enum Decl {
 
 fn is_operand_end(t: &Token) -> bool {
     match &t.t {
-        Tok::Id(s) => !syntax::KW.contains(&s.as_str()) || s == "self" || s == "true" || s == "false",
+        Tok::Id(s) => {
+            !syntax::KW.contains(&s.as_str()) || s == "self" || s == "true" || s == "false"
+        }
         Tok::Num(_) | Tok::NumT(..) | Tok::Float(..) | Tok::Str(_) | Tok::Char(_) => true,
         Tok::Sym(s) => *s == ")" || *s == "]",
         Tok::Eof => false,
@@ -456,12 +495,17 @@ fn decl_at(doc: &Doc, i: usize) -> Option<Decl> {
     }
     // `for x in xs` (not `derive Show for T` / `impl Trait for T`: there the name is followed by no `in`)
     if i > 0
-        && (is_id(&toks[i - 1], "for") || (is_id(&toks[i - 1], "mut") && i > 1 && is_id(&toks[i - 2], "for")))
+        && (is_id(&toks[i - 1], "for")
+            || (is_id(&toks[i - 1], "mut") && i > 1 && is_id(&toks[i - 2], "for")))
         && toks.get(i + 1).is_some_and(|t| is_id(t, "in"))
     {
         return Some(Decl::For);
     }
-    if i + 1 < toks.len() && is_sym(&toks[i + 1], ":") && i > 0 && (is_sym(&toks[i - 1], "(") || is_sym(&toks[i - 1], ",")) {
+    if i + 1 < toks.len()
+        && is_sym(&toks[i + 1], ":")
+        && i > 0
+        && (is_sym(&toks[i - 1], "(") || is_sym(&toks[i - 1], ","))
+    {
         // a parameter: inside the parentheses of a `fn` header
         let mut d = 0i32;
         let mut j = i;
@@ -472,7 +516,10 @@ fn decl_at(doc: &Doc, i: usize) -> Option<Decl> {
             } else if is_sym(&toks[j], "(") {
                 if d == 0 {
                     // `fn name (` or `fn name <T> (`
-                    if (j >= 2 && is_id(&toks[j - 2], "fn")) || (j >= 1 && is_id(&toks[j - 1], "fn")) || header_before(toks, j) {
+                    if (j >= 2 && is_id(&toks[j - 2], "fn"))
+                        || (j >= 1 && is_id(&toks[j - 1], "fn"))
+                        || header_before(toks, j)
+                    {
                         return Some(Decl::Param);
                     }
                     break;
@@ -484,12 +531,18 @@ fn decl_at(doc: &Doc, i: usize) -> Option<Decl> {
         }
     }
     // `let (a, b)` / `for (a, b) in`
-    if i > 0 && (is_sym(&toks[i - 1], "(") || is_sym(&toks[i - 1], ",") || is_id(&toks[i - 1], "mut")) {
+    if i > 0
+        && (is_sym(&toks[i - 1], "(") || is_sym(&toks[i - 1], ",") || is_id(&toks[i - 1], "mut"))
+    {
         let mut open = pattern_open(toks, i + 1);
         while let Some(o) = open {
             let before = o.checked_sub(1).map(|b| &toks[b]);
             if let Some(b) = before {
-                if is_id(b, "let") || is_id(b, "var") || is_id(b, "for") || (is_id(b, "mut") && o >= 2 && is_id(&toks[o - 2], "for")) {
+                if is_id(b, "let")
+                    || is_id(b, "var")
+                    || is_id(b, "for")
+                    || (is_id(b, "mut") && o >= 2 && is_id(&toks[o - 2], "for"))
+                {
                     return Some(Decl::Tuple);
                 }
                 if is_sym(b, "(") || is_sym(b, ",") {
@@ -522,13 +575,26 @@ fn decl_at(doc: &Doc, i: usize) -> Option<Decl> {
     // match-arm binding: lowercase name inside a pattern that ends with `=>`
     let first = name.chars().next().unwrap_or('A');
     if (first.is_lowercase() || first == '_') && name != "_" && name != "self" {
-        let next_ok = i + 1 < toks.len() && !(is_sym(&toks[i + 1], "(") || is_sym(&toks[i + 1], ".") || is_sym(&toks[i + 1], "{") || is_sym(&toks[i + 1], ":"));
+        let next_ok = i + 1 < toks.len()
+            && !(is_sym(&toks[i + 1], "(")
+                || is_sym(&toks[i + 1], ".")
+                || is_sym(&toks[i + 1], "{")
+                || is_sym(&toks[i + 1], ":"));
         let prev_ok = i > 0 && !is_sym(&toks[i - 1], ".");
         if next_ok && prev_ok {
-            let pat = |t: &Token| matches!(&t.t, Tok::Id(_) | Tok::Num(_) | Tok::Str(_) | Tok::Char(_)) || [",", "(", ")", "|", "..", "..=", "."].iter().any(|s| is_sym(t, s));
+            let pat = |t: &Token| {
+                matches!(&t.t, Tok::Id(_) | Tok::Num(_) | Tok::Str(_) | Tok::Char(_))
+                    || [",", "(", ")", "|", "..", "..=", "."]
+                        .iter()
+                        .any(|s| is_sym(t, s))
+            };
             // forward to `=>` through pattern tokens
             let mut e = i + 1;
-            while e < toks.len() && pat(&toks[e]) && !is_id(&toks[e], "if") && toks[e].pos.line == toks[i].pos.line {
+            while e < toks.len()
+                && pat(&toks[e])
+                && !is_id(&toks[e], "if")
+                && toks[e].pos.line == toks[i].pos.line
+            {
                 e += 1;
             }
             if e < toks.len() && is_sym(&toks[e], "=>") {
@@ -602,12 +668,17 @@ fn visible_locals(doc: &Doc, i: usize) -> Vec<usize> {
             if depth > 0 {
                 depth -= 1;
                 // a struct literal (`Point { x: 1 }`) is not a block with a header of its own
-                let literal = j > 0 && id_name(&toks[j - 1]).is_some_and(|x| x.chars().next().is_some_and(|c| c.is_uppercase()));
+                let literal = j > 0
+                    && id_name(&toks[j - 1])
+                        .is_some_and(|x| x.chars().next().is_some_and(|c| c.is_uppercase()));
                 if depth == 0 && !literal {
                     skip_line = t.pos.line;
                 }
             }
-        } else if depth == 0 && id_name(t).is_some() && (t.pos.line != skip_line || decl_at(doc, j) == Some(Decl::Let)) {
+        } else if depth == 0
+            && id_name(t).is_some()
+            && (t.pos.line != skip_line || decl_at(doc, j) == Some(Decl::Let))
+        {
             // (a `let x = if c { a } else { b }` on the line of a closed block still declares `x`)
             match decl_at(doc, j) {
                 Some(Decl::Param) | None => {}
@@ -693,12 +764,21 @@ fn parse_rendered(errs: &[String]) -> Vec<Problem> {
             if let Some(first) = lines[k].strip_prefix("error: ") {
                 let mut msg = first.to_string();
                 let mut j = k + 1;
-                while j < lines.len() && !lines[j].trim_start().starts_with("--> ") && !lines[j].starts_with("error: ") {
+                while j < lines.len()
+                    && !lines[j].trim_start().starts_with("--> ")
+                    && !lines[j].starts_with("error: ")
+                {
                     msg.push('\n');
                     msg.push_str(lines[j]);
                     j += 1;
                 }
-                let mut p = Problem { path: String::new(), line: 1, col: 1, len: 1, msg };
+                let mut p = Problem {
+                    path: String::new(),
+                    line: 1,
+                    col: 1,
+                    len: 1,
+                    msg,
+                };
                 if j < lines.len() && lines[j].trim_start().starts_with("--> ") {
                     let loc = lines[j].trim_start().trim_start_matches("--> ");
                     let mut it = loc.rsplitn(3, ':');
@@ -743,7 +823,12 @@ struct Analysis {
 }
 
 /// Run the compiler front end on the document at `path` with the open buffers overlaid.
-fn analyze(path: &str, docs: &HashMap<String, Doc>, uri_paths: &HashMap<String, String>, replace: Option<String>) -> Analysis {
+fn analyze(
+    path: &str,
+    docs: &HashMap<String, Doc>,
+    uri_paths: &HashMap<String, String>,
+    replace: Option<String>,
+) -> Analysis {
     let mut overlay: Vec<(String, String)> = docs
         .iter()
         .filter_map(|(u, d)| uri_paths.get(u).map(|p| (p.clone(), d.text.clone())))
@@ -843,14 +928,21 @@ fn send(v: &Json) {
 }
 
 fn reply(id: &Json, result: Json) {
-    send(&obj(vec![("jsonrpc", s("2.0")), ("id", id.clone()), ("result", result)]));
+    send(&obj(vec![
+        ("jsonrpc", s("2.0")),
+        ("id", id.clone()),
+        ("result", result),
+    ]));
 }
 
 fn reply_err(id: &Json, code: i64, msg: &str) {
     send(&obj(vec![
         ("jsonrpc", s("2.0")),
         ("id", id.clone()),
-        ("error", obj(vec![("code", Json::Num(code as f64)), ("message", s(msg))])),
+        (
+            "error",
+            obj(vec![("code", Json::Num(code as f64)), ("message", s(msg))]),
+        ),
     ]));
 }
 
@@ -910,7 +1002,10 @@ fn symbol_json(doc: &Doc, sym: &Sym) -> Json {
         ("kind", n(kind_code(sym.kind))),
         ("range", doc.tok_span(sym.start, sym.end)),
         ("selectionRange", doc.tok_range(sym.name_tok)),
-        ("children", Json::Arr(sym.children.iter().map(|c| symbol_json(doc, c)).collect())),
+        (
+            "children",
+            Json::Arr(sym.children.iter().map(|c| symbol_json(doc, c)).collect()),
+        ),
     ])
 }
 
@@ -921,55 +1016,140 @@ fn item_signature(doc: &Doc, name_tok: usize) -> Option<String> {
     let sym = flat.iter().find(|s| s.name_tok == name_tok)?;
     let t = &doc.toks;
     Some(match sym.kind {
-        SymKind::Fn | SymKind::Method | SymKind::Struct | SymKind::Enum | SymKind::Trait | SymKind::Impl => {
+        SymKind::Fn
+        | SymKind::Method
+        | SymKind::Struct
+        | SymKind::Enum
+        | SymKind::Trait
+        | SymKind::Impl => {
             let mut e = sym.start;
             while e < sym.end && !is_sym(&t[e], "{") {
                 e += 1;
             }
-            let head_end = if is_sym(&t[e], "{") { e.saturating_sub(1).max(sym.start) } else { e };
+            let head_end = if is_sym(&t[e], "{") {
+                e.saturating_sub(1).max(sym.start)
+            } else {
+                e
+            };
             let mut text = doc.slice(sym.start, head_end);
             if matches!(sym.kind, SymKind::Struct | SymKind::Enum) {
                 text = doc.slice(sym.start, sym.end);
             }
             text
         }
-        SymKind::Field | SymKind::Variant => {
-            doc.slice(sym.start, sym.end)
-        }
+        SymKind::Field | SymKind::Variant => doc.slice(sym.start, sym.end),
         SymKind::Const | SymKind::Alias => doc.slice(sym.start, sym.end),
     })
 }
 
 impl Server {
     fn code_actions(&self, uri: &str, params: &Json) -> Json {
-        let Some(doc) = self.docs.get(uri) else { return Json::Arr(vec![]) };
-        let diagnostics = params.get("context").and_then(|c| c.get("diagnostics")).and_then(Json::arr).unwrap_or(&[]);
+        let Some(doc) = self.docs.get(uri) else {
+            return Json::Arr(vec![]);
+        };
+        let diagnostics = params
+            .get("context")
+            .and_then(|c| c.get("diagnostics"))
+            .and_then(Json::arr)
+            .unwrap_or(&[]);
         let mut actions = Vec::new();
         for diagnostic in diagnostics {
             let message = diagnostic.get("message").and_then(Json::str).unwrap_or("");
             if let Some((ty, trait_name)) = message.split_once(" does not implement ") {
                 let ty = ty.rsplit(' ').next().unwrap_or(ty).trim_matches('`');
-                let trait_name = trait_name.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("");
-                if ["Clone", "Equal", "Show"].contains(&trait_name) && doc.syms.iter().any(|sym| sym.name == ty && matches!(sym.kind, SymKind::Struct | SymKind::Enum)) && !doc.text.contains(&format!("derive {} for {}", trait_name, ty)) {
+                let trait_name = trait_name
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap_or("");
+                if ["Clone", "Equal", "Show"].contains(&trait_name)
+                    && doc.syms.iter().any(|sym| {
+                        sym.name == ty && matches!(sym.kind, SymKind::Struct | SymKind::Enum)
+                    })
+                    && !doc
+                        .text
+                        .contains(&format!("derive {} for {}", trait_name, ty))
+                {
                     let line = doc.lines.len().saturating_sub(1);
-                    let column = doc.lines.last().map_or(0, |chars| chars.iter().map(|c| c.len_utf16()).sum());
-                    let edit = obj(vec![("changes", obj(vec![(uri, Json::Arr(vec![obj(vec![
-                        ("range", obj(vec![("start", obj(vec![("line", n(line)), ("character", n(column))])), ("end", obj(vec![("line", n(line)), ("character", n(column))]))])),
-                        ("newText", s(format!("\nderive {} for {}\n", trait_name, ty))),
-                    ])]))]))]);
-                    actions.push(obj(vec![("title", s(format!("Derive {} for {}", trait_name, ty))), ("kind", s("quickfix")), ("edit", edit)]));
+                    let column = doc
+                        .lines
+                        .last()
+                        .map_or(0, |chars| chars.iter().map(|c| c.len_utf16()).sum());
+                    let edit = obj(vec![(
+                        "changes",
+                        obj(vec![(
+                            uri,
+                            Json::Arr(vec![obj(vec![
+                                (
+                                    "range",
+                                    obj(vec![
+                                        (
+                                            "start",
+                                            obj(vec![("line", n(line)), ("character", n(column))]),
+                                        ),
+                                        (
+                                            "end",
+                                            obj(vec![("line", n(line)), ("character", n(column))]),
+                                        ),
+                                    ]),
+                                ),
+                                (
+                                    "newText",
+                                    s(format!("\nderive {} for {}\n", trait_name, ty)),
+                                ),
+                            ])]),
+                        )]),
+                    )]);
+                    actions.push(obj(vec![
+                        ("title", s(format!("Derive {} for {}", trait_name, ty))),
+                        ("kind", s("quickfix")),
+                        ("edit", edit),
+                    ]));
                 }
             }
-            let Some(name) = message.strip_prefix("variable '").and_then(|m| m.split_once("' does not exist").map(|x| x.0)) else { continue };
+            let Some(name) = message
+                .strip_prefix("variable '")
+                .and_then(|m| m.split_once("' does not exist").map(|x| x.0))
+            else {
+                continue;
+            };
             for module in crate::stdlib::MODULES {
-                let Some(source) = crate::stdlib::source(module) else { continue };
-                if !source.lines().any(|line| line.trim_start().starts_with(&format!("pub fn {}(", name))) { continue; }
-                if doc.text.lines().any(|line| line.trim() == format!("import {}", module)) { continue; }
-                let edit = obj(vec![("changes", obj(vec![(uri, Json::Arr(vec![obj(vec![
-                    ("range", obj(vec![("start", obj(vec![("line", n(0)), ("character", n(0))])), ("end", obj(vec![("line", n(0)), ("character", n(0))]))])),
-                    ("newText", s(format!("import {}\n", module))),
-                ])]))]))]);
-                actions.push(obj(vec![("title", s(format!("Import {} from {}", name, module))), ("kind", s("quickfix")), ("edit", edit)]));
+                let Some(source) = crate::stdlib::source(module) else {
+                    continue;
+                };
+                if !source
+                    .lines()
+                    .any(|line| line.trim_start().starts_with(&format!("pub fn {}(", name)))
+                {
+                    continue;
+                }
+                if doc
+                    .text
+                    .lines()
+                    .any(|line| line.trim() == format!("import {}", module))
+                {
+                    continue;
+                }
+                let edit = obj(vec![(
+                    "changes",
+                    obj(vec![(
+                        uri,
+                        Json::Arr(vec![obj(vec![
+                            (
+                                "range",
+                                obj(vec![
+                                    ("start", obj(vec![("line", n(0)), ("character", n(0))])),
+                                    ("end", obj(vec![("line", n(0)), ("character", n(0))])),
+                                ]),
+                            ),
+                            ("newText", s(format!("import {}\n", module))),
+                        ])]),
+                    )]),
+                )]);
+                actions.push(obj(vec![
+                    ("title", s(format!("Import {} from {}", name, module))),
+                    ("kind", s("quickfix")),
+                    ("edit", edit),
+                ]));
             }
         }
         Json::Arr(actions)
@@ -983,7 +1163,10 @@ impl Server {
         let an = analyze(&path, &self.docs, &self.paths, None);
         let mut diags = vec![];
         if let Some(doc) = self.docs.get_mut(uri) {
-            let has_main = doc.syms.iter().any(|s| s.name == "main" && s.kind == SymKind::Fn);
+            let has_main = doc
+                .syms
+                .iter()
+                .any(|s| s.name == "main" && s.kind == SymKind::Fn);
             for p in &an.problems {
                 // a library file has no `main`: not an error for the editor
                 if !has_main && p.msg.starts_with("missing `fn main()`") {
@@ -993,7 +1176,12 @@ impl Server {
                     (p.line, p.col, p.len, p.msg.clone())
                 } else {
                     // a problem in another file: report it on the import chain's entry, naming the file
-                    (1, 1, 1, format!("{}:{}:{}: {}", p.path, p.line, p.col, p.msg))
+                    (
+                        1,
+                        1,
+                        1,
+                        format!("{}:{}:{}: {}", p.path, p.line, p.col, p.msg),
+                    )
                 };
                 diags.push(obj(vec![
                     ("range", doc.range(line, col, len)),
@@ -1007,7 +1195,10 @@ impl Server {
         send(&obj(vec![
             ("jsonrpc", s("2.0")),
             ("method", s("textDocument/publishDiagnostics")),
-            ("params", obj(vec![("uri", s(uri)), ("diagnostics", Json::Arr(diags))])),
+            (
+                "params",
+                obj(vec![("uri", s(uri)), ("diagnostics", Json::Arr(diags))]),
+            ),
         ]));
     }
 
@@ -1032,7 +1223,11 @@ impl Server {
         let method = msg.get("method").and_then(|m| m.str()).unwrap_or("");
         let id = msg.get("id");
         let params = msg.get("params").cloned().unwrap_or(Json::Null);
-        let uri = params.path("textDocument.uri").and_then(|u| u.str()).unwrap_or("").to_string();
+        let uri = params
+            .path("textDocument.uri")
+            .and_then(|u| u.str())
+            .unwrap_or("")
+            .to_string();
         let result = match method {
             "initialize" => Some(obj(vec![
                 (
@@ -1040,26 +1235,49 @@ impl Server {
                     obj(vec![
                         (
                             "textDocumentSync",
-                            obj(vec![("openClose", Json::Bool(true)), ("change", n(2)), ("save", Json::Bool(true))]),
+                            obj(vec![
+                                ("openClose", Json::Bool(true)),
+                                ("change", n(2)),
+                                ("save", Json::Bool(true)),
+                            ]),
                         ),
                         (
                             "completionProvider",
-                            obj(vec![("triggerCharacters", Json::Arr(vec![s(".")])), ("resolveProvider", Json::Bool(false))]),
+                            obj(vec![
+                                ("triggerCharacters", Json::Arr(vec![s(".")])),
+                                ("resolveProvider", Json::Bool(false)),
+                            ]),
                         ),
                         (
                             "signatureHelpProvider",
                             obj(vec![("triggerCharacters", Json::Arr(vec![s("("), s(",")]))]),
                         ),
                         ("referencesProvider", Json::Bool(true)),
-                        ("renameProvider", obj(vec![("prepareProvider", Json::Bool(true))])),
+                        (
+                            "renameProvider",
+                            obj(vec![("prepareProvider", Json::Bool(true))]),
+                        ),
                         (
                             "semanticTokensProvider",
                             obj(vec![
                                 (
                                     "legend",
                                     obj(vec![
-                                        ("tokenTypes", Json::Arr(ide::TOKEN_TYPES.iter().map(|x| s(*x)).collect())),
-                                        ("tokenModifiers", Json::Arr(ide::TOKEN_MODIFIERS.iter().map(|x| s(*x)).collect())),
+                                        (
+                                            "tokenTypes",
+                                            Json::Arr(
+                                                ide::TOKEN_TYPES.iter().map(|x| s(*x)).collect(),
+                                            ),
+                                        ),
+                                        (
+                                            "tokenModifiers",
+                                            Json::Arr(
+                                                ide::TOKEN_MODIFIERS
+                                                    .iter()
+                                                    .map(|x| s(*x))
+                                                    .collect(),
+                                            ),
+                                        ),
                                     ]),
                                 ),
                                 ("full", Json::Bool(true)),
@@ -1072,7 +1290,13 @@ impl Server {
                         ("documentFormattingProvider", Json::Bool(true)),
                     ]),
                 ),
-                ("serverInfo", obj(vec![("name", s("yerux lsp")), ("version", s(env!("CARGO_PKG_VERSION")))])),
+                (
+                    "serverInfo",
+                    obj(vec![
+                        ("name", s("yerux lsp")),
+                        ("version", s(env!("CARGO_PKG_VERSION"))),
+                    ]),
+                ),
             ])),
             "shutdown" => {
                 self.shutdown = true;
@@ -1080,19 +1304,32 @@ impl Server {
             }
             "exit" => return false,
             "textDocument/didOpen" => {
-                let text = params.path("textDocument.text").and_then(|t| t.str()).unwrap_or("").to_string();
+                let text = params
+                    .path("textDocument.text")
+                    .and_then(|t| t.str())
+                    .unwrap_or("")
+                    .to_string();
                 self.open(&uri, text);
                 None
             }
             "textDocument/didChange" => {
                 if let Some(doc) = self.docs.get(&uri) {
                     let mut text = doc.text.clone();
-                    for ch in params.get("contentChanges").and_then(|c| c.arr()).unwrap_or(&[]) {
-                        let Some(new) = ch.get("text").and_then(|x| x.str()) else { continue };
+                    for ch in params
+                        .get("contentChanges")
+                        .and_then(|c| c.arr())
+                        .unwrap_or(&[])
+                    {
+                        let Some(new) = ch.get("text").and_then(|x| x.str()) else {
+                            continue;
+                        };
                         match ch.get("range") {
                             Some(r) => {
                                 let pos = |k: &str| -> Option<(usize, usize)> {
-                                    Some((r.path(&format!("{}.line", k))?.int()? as usize, r.path(&format!("{}.character", k))?.int()? as usize))
+                                    Some((
+                                        r.path(&format!("{}.line", k))?.int()? as usize,
+                                        r.path(&format!("{}.character", k))?.int()? as usize,
+                                    ))
                                 };
                                 if let (Some(a), Some(b)) = (pos("start"), pos("end")) {
                                     let (oa, ob) = (byte_offset(&text, a), byte_offset(&text, b));
@@ -1125,7 +1362,10 @@ impl Server {
                 send(&obj(vec![
                     ("jsonrpc", s("2.0")),
                     ("method", s("textDocument/publishDiagnostics")),
-                    ("params", obj(vec![("uri", s(&uri)), ("diagnostics", Json::Arr(vec![]))])),
+                    (
+                        "params",
+                        obj(vec![("uri", s(&uri)), ("diagnostics", Json::Arr(vec![]))]),
+                    ),
                 ]));
                 None
             }
@@ -1135,7 +1375,9 @@ impl Server {
             }),
             "textDocument/definition" => Some(self.definition(&uri, &params)),
             "textDocument/completion" => Some(self.completion(&uri, &params)),
-            "textDocument/signatureHelp" => Some(self.at_cursor(&uri, &params, ide::signature_help)),
+            "textDocument/signatureHelp" => {
+                Some(self.at_cursor(&uri, &params, ide::signature_help))
+            }
             "textDocument/references" => Some(self.references(&uri, &params)),
             "textDocument/prepareRename" | "textDocument/rename" => {
                 let r = self.rename(&uri, &params, method == "textDocument/rename");
@@ -1166,13 +1408,19 @@ impl Server {
                     Ok(out) if out == d.text => Some(Json::Arr(vec![])),
                     Ok(out) => {
                         let last = d.lines.len().saturating_sub(1);
-                        let end_col: usize = d.lines.last().map_or(0, |l| l.iter().map(|c| c.len_utf16()).sum());
+                        let end_col: usize = d
+                            .lines
+                            .last()
+                            .map_or(0, |l| l.iter().map(|c| c.len_utf16()).sum());
                         Some(Json::Arr(vec![obj(vec![
                             (
                                 "range",
                                 obj(vec![
                                     ("start", obj(vec![("line", n(0)), ("character", n(0))])),
-                                    ("end", obj(vec![("line", n(last)), ("character", n(end_col))])),
+                                    (
+                                        "end",
+                                        obj(vec![("line", n(last)), ("character", n(end_col))]),
+                                    ),
                                 ]),
                             ),
                             ("newText", s(out)),
@@ -1200,7 +1448,10 @@ impl Server {
     }
 
     fn cursor(&self, params: &Json) -> Option<(usize, usize)> {
-        Some((params.path("position.line")?.int()? as usize, params.path("position.character")?.int()? as usize))
+        Some((
+            params.path("position.line")?.int()? as usize,
+            params.path("position.character")?.int()? as usize,
+        ))
     }
 
     fn id_under_cursor(&self, uri: &str, params: &Json) -> Option<usize> {
@@ -1250,7 +1501,13 @@ impl Server {
             return Json::Null;
         };
         obj(vec![
-            ("contents", obj(vec![("kind", s("markdown")), ("value", s(format!("```yerux\n{}\n```", text)))])),
+            (
+                "contents",
+                obj(vec![
+                    ("kind", s("markdown")),
+                    ("value", s(format!("```yerux\n{}\n```", text))),
+                ]),
+            ),
             ("range", ctx.doc(0).tok_range(i)),
         ])
     }
@@ -1260,7 +1517,9 @@ impl Server {
         // typing `p.na` leaves a file that does not compile; the types come from the text without the
         // member being typed
         if self.docs.get(uri).is_some_and(|d| d.types.is_none()) {
-            if let (Some((line, ch)), Some(path)) = (self.cursor(params), self.paths.get(uri).cloned()) {
+            if let (Some((line, ch)), Some(path)) =
+                (self.cursor(params), self.paths.get(uri).cloned())
+            {
                 let doc = &self.docs[uri];
                 let cs: Vec<char> = doc.lines.get(line).cloned().unwrap_or_default();
                 let (_, c) = doc.source_position(line, ch);
@@ -1296,11 +1555,15 @@ impl Server {
         let Some(target) = ide::resolve(&ctx, 0, i) else {
             return Json::Arr(vec![]);
         };
-        let include = params.path("context.includeDeclaration").is_none_or(|b| *b != Json::Bool(false));
+        let include = params
+            .path("context.includeDeclaration")
+            .is_none_or(|b| *b != Json::Bool(false));
         let turi = ctx.docs[target.doc].uri.clone();
         let mut out = vec![];
         let mut refs = ide::references(self, uri, &target, &ctx);
-        if self.docs.contains_key(&turi) && !refs.iter().any(|(u, j, _)| *u == turi && *j == target.tok) {
+        if self.docs.contains_key(&turi)
+            && !refs.iter().any(|(u, j, _)| *u == turi && *j == target.tok)
+        {
             refs.push((turi.clone(), target.tok, true));
         }
         refs.sort();
@@ -1308,13 +1571,18 @@ impl Server {
             if !include && u == turi && j == target.tok {
                 continue;
             }
-            out.push(obj(vec![("uri", s(&u)), ("range", self.docs[&u].tok_range(j))]));
+            out.push(obj(vec![
+                ("uri", s(&u)),
+                ("range", self.docs[&u].tok_range(j)),
+            ]));
         }
         Json::Arr(out)
     }
 
     fn rename(&self, uri: &str, params: &Json, apply: bool) -> Result<Json, String> {
-        let i = self.id_under_cursor(uri, params).ok_or("nothing to rename here")?;
+        let i = self
+            .id_under_cursor(uri, params)
+            .ok_or("nothing to rename here")?;
         let ctx = self.ctx(uri).ok_or("unknown document")?;
         let fail = |e: ide::RenameError| match e {
             ide::RenameError::Msg(m) => m,
@@ -1324,14 +1592,20 @@ impl Server {
             let name = id_name(&ctx.doc(0).toks[i]).unwrap_or("").to_string();
             return Ok(obj(vec![("range", range), ("placeholder", s(name))]));
         }
-        let new = params.get("newName").and_then(|x| x.str()).ok_or("missing newName")?;
+        let new = params
+            .get("newName")
+            .and_then(|x| x.str())
+            .ok_or("missing newName")?;
         ide::rename(self, uri, i, new).map_err(fail)
     }
 }
 
 /// Typing pause before diagnostics are recomputed (`YERUX_LSP_DEBOUNCE_MS` overrides it).
 fn debounce() -> Duration {
-    let ms = std::env::var("YERUX_LSP_DEBOUNCE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
+    let ms = std::env::var("YERUX_LSP_DEBOUNCE_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(150);
     Duration::from_millis(ms)
 }
 

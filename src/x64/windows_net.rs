@@ -153,17 +153,7 @@ impl Stubs {
     }
 
     pub(super) fn emit(&self, a: &mut Asm) {
-        let [
-            socket,
-            connect,
-            accept,
-            send,
-            bind,
-            listen,
-            local,
-            peer,
-            set,
-        ] = self.calls;
+        let [socket, connect, accept, send, bind, listen, local, peer, set] = self.calls;
         let (error, map_error, option, wait) = (a.label(), a.label(), a.label(), a.label());
         emit_error(a, error, map_error);
         emit_get_option(a, option, error);

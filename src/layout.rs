@@ -25,7 +25,12 @@ pub fn rotate_loops(f: &IrFunc) -> IrFunc {
             _ => continue,
         };
         // only worth it when one way out of the copy falls through to the next block
-        if f.blocks[h].insts.iter().filter(|i| !matches!(i, Inst::Loc(_))).count() > MAX_HEADER_INSTS
+        if f.blocks[h]
+            .insts
+            .iter()
+            .filter(|i| !matches!(i, Inst::Loc(_)))
+            .count()
+            > MAX_HEADER_INSTS
             || (t != p + 1 && e != p + 1)
             || t == h
             || e == h
@@ -186,7 +191,10 @@ pub fn chain_layout(f: &IrFunc, cold: &[bool]) -> (IrFunc, Vec<bool>) {
             if depth[cur] == 0 {
                 break; // straight-line code outside loops keeps its order
             }
-            let cand: Vec<usize> = succs(cur).into_iter().filter(|s| !placed[*s] && !cold[*s] && depth[*s] > 0).collect();
+            let cand: Vec<usize> = succs(cur)
+                .into_iter()
+                .filter(|s| !placed[*s] && !cold[*s] && depth[*s] > 0)
+                .collect();
             let next = match cand.len() {
                 0 => break,
                 1 => cand[0],
@@ -195,9 +203,17 @@ pub fn chain_layout(f: &IrFunc, cold: &[bool]) -> (IrFunc, Vec<bool>) {
                     if a == b {
                         a
                     } else if depth[a] != depth[b] {
-                        if depth[a] > depth[b] { a } else { b }
+                        if depth[a] > depth[b] {
+                            a
+                        } else {
+                            b
+                        }
                     } else if (preds[a] == 1) != (preds[b] == 1) {
-                        if preds[a] == 1 { a } else { b }
+                        if preds[a] == 1 {
+                            a
+                        } else {
+                            b
+                        }
                     } else {
                         a.min(b)
                     }
@@ -222,7 +238,10 @@ pub fn chain_layout(f: &IrFunc, cold: &[bool]) -> (IrFunc, Vec<bool>) {
     };
     let blocks: Vec<Block> = order
         .iter()
-        .map(|o| Block { insts: f.blocks[*o].insts.clone(), term: map(&f.blocks[*o].term) })
+        .map(|o| Block {
+            insts: f.blocks[*o].insts.clone(),
+            term: map(&f.blocks[*o].term),
+        })
         .collect();
     let newcold: Vec<bool> = order.iter().map(|o| cold[*o]).collect();
     (

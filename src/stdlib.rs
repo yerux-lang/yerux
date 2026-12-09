@@ -4,7 +4,34 @@
 // a `source` arm, and selfhost/bootstrap.sh copies src/std for the self-hosted compiler. Not covered: loading or checking (modules.rs).
 
 /// Every embedded standard-library module.
-pub const MODULES: &[&str] = &["std.io", "std.text", "std.sort", "std.iter", "std.fmt", "std.args", "std.cli", "std.collections", "std.time", "std.path", "std.math", "std.fs", "std.env", "std.net", "std.process", "std.hex", "std.hash", "std.rand", "std.log", "std.http", "std.http.server", "std.unicode", "std.compress", "std.kv", "std.sync", "std.caps"];
+pub const MODULES: &[&str] = &[
+    "std.io",
+    "std.text",
+    "std.sort",
+    "std.iter",
+    "std.fmt",
+    "std.args",
+    "std.cli",
+    "std.collections",
+    "std.time",
+    "std.path",
+    "std.math",
+    "std.fs",
+    "std.env",
+    "std.net",
+    "std.process",
+    "std.hex",
+    "std.hash",
+    "std.rand",
+    "std.log",
+    "std.http",
+    "std.http.server",
+    "std.unicode",
+    "std.compress",
+    "std.kv",
+    "std.sync",
+    "std.caps",
+];
 
 /// Source text of the standard-library module `key` (`std.io`), if there is one.
 pub fn source(key: &str) -> Option<&'static str> {

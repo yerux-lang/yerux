@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pre-push gate: build without warnings, unit tests, full regression suite. Exit 0 only when all pass.
+# Pre-push gate: Rust formatting and lints, warning-free build, unit tests and full regression suite.
 #   tests/ci.sh            everything
 #   tests/ci.sh --fast     the same but with `run_all.sh --fast` (quick sanity, not a pre-push gate)
 set -uo pipefail
@@ -8,6 +8,12 @@ FAST=""
 [ "${1:-}" = "--fast" ] && FAST="--fast"
 t0=$SECONDS
 step() { echo; echo "== $*"; }
+
+step "cargo fmt --check"
+cargo fmt --check || { echo "CI FAILED: Rust formatting"; exit 1; }
+
+step "cargo clippy -- -D warnings"
+cargo clippy -- -D warnings || { echo "CI FAILED: Clippy"; exit 1; }
 
 step "cargo build --release (no warnings allowed)"
 touch src/main.rs

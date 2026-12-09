@@ -205,7 +205,9 @@ fn diagnostic_hint(msg: &str) -> Option<String> {
         "match the call arguments to the function value's parameter list"
     } else if msg.contains("is a variable of type ") && msg.ends_with("so it cannot be called") {
         "call a function value, or use the variable as a value instead"
-    } else if msg.starts_with("the slice type ") && msg.contains("can only be the type of a `view` or `mut` parameter") {
+    } else if msg.starts_with("the slice type ")
+        && msg.contains("can only be the type of a `view` or `mut` parameter")
+    {
         "use the slice in a `view` or `mut` parameter, or use `List<T>` for an owned collection"
     } else if msg.starts_with("duplicate ") {
         "rename or remove the repeated declaration"
@@ -323,7 +325,9 @@ fn type_argument_spans(t: &[Token]) -> Vec<std::ops::Range<usize>> {
             match &t[k].t {
                 Tok::Sym("<") => angles += 1,
                 Tok::Sym(">") => angles -= 1,
-                Tok::Id(_) | Tok::Num(_) | Tok::Sym("," | "." | "(" | ")" | "[" | "]" | ";" | "->" | "..") => {}
+                Tok::Id(_)
+                | Tok::Num(_)
+                | Tok::Sym("," | "." | "(" | ")" | "[" | "]" | ";" | "->" | "..") => {}
                 _ => break,
             }
             if angles == 0 {
@@ -400,7 +404,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
             }
             i += 1;
             let body = i;
-            let closes = |k: usize| cs[k] == '"' && (1..=hashes).all(|h| cs.get(k + h) == Some(&'#'));
+            let closes =
+                |k: usize| cs[k] == '"' && (1..=hashes).all(|h| cs.get(k + h) == Some(&'#'));
             while i < cs.len() && cs[i] != '\n' && !closes(i) {
                 i += 1;
             }
@@ -623,7 +628,9 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
                             match &t.t {
                                 Tok::Sym("(" | "[") => depth += 1,
                                 Tok::Sym(")" | "]") => depth -= 1,
-                                Tok::Sym(",") if depth == 0 && !generic.iter().any(|g| g.contains(&k)) => {
+                                Tok::Sym(",")
+                                    if depth == 0 && !generic.iter().any(|g| g.contains(&k)) =>
+                                {
                                     return Err(diag(
                                         "a `{}` in a string holds one expression",
                                         Pos {
@@ -944,7 +951,10 @@ pub const CONST_BOUND: &str = "$const";
 fn too_long(n: i64, pos: Pos) -> PR<()> {
     if n >= 0 && n as usize >= CONST_LEN {
         return Err(diag(
-            format!("this array is too large: {} elements take more than {} bytes", n, MAX_ARRAY_BYTES),
+            format!(
+                "this array is too large: {} elements take more than {} bytes",
+                n, MAX_ARRAY_BYTES
+            ),
             pos,
         )
         .note("help: use `List<T>` for large buffers"));
@@ -1156,12 +1166,18 @@ impl Types {
             return Some(format!("'{}' implements Drop: its `drop` runs when it goes out of scope and needs all its fields", nm));
         }
         if self.is_lock_guard(i) {
-            return Some(format!("'{}' is a lock guard: releasing the lock needs the whole value", nm));
+            return Some(format!(
+                "'{}' is a lock guard: releasing the lock needs the whole value",
+                nm
+            ));
         }
         for (fname, f) in &self.structs[i].fields {
             if let Ty::Struct(k) = f {
                 if self.drop_reason(*f).is_some() {
-                    return Some(format!("'{}' owns a Drop resource in field '{}' (a '{}')", nm, fname, self.structs[*k].name));
+                    return Some(format!(
+                        "'{}' owns a Drop resource in field '{}' (a '{}')",
+                        nm, fname, self.structs[*k].name
+                    ));
                 }
             }
         }
@@ -1179,7 +1195,9 @@ impl Types {
                 self.is_lock_guard(i)
                     || has_drop(i)
                     || self.join_payload(i).is_some()
-                    || self.structs[i].fields.iter()
+                    || self.structs[i]
+                        .fields
+                        .iter()
                         .any(|(_, f)| self.owned_with_drop(*f, has_drop))
             }
             Ty::Enum(i) => self.enums[i]
@@ -1670,14 +1688,22 @@ fn dump_expr(e: &Expr) -> String {
         EK::Bin(op, l, r) => format!("Bin({}, {}, {})", dump_hex(op), dump_expr(l), dump_expr(r)),
         EK::Call(n, args) => format!("Call({}, {})", dump_hex(n), dump_exprs(args)),
         EK::Field(x, n) => format!("Field({}, {})", dump_expr(x), dump_hex(n)),
-        EK::Method { recv, m, args } => format!("Method({}, {}, {})", dump_expr(recv), dump_hex(m), dump_exprs(args)),
+        EK::Method { recv, m, args } => format!(
+            "Method({}, {}, {})",
+            dump_expr(recv),
+            dump_hex(m),
+            dump_exprs(args)
+        ),
         EK::ArrayLit(items) => format!("Array({})", dump_exprs(items)),
         _ => "Unsupported".into(),
     }
 }
 
 fn dump_exprs(es: &[Expr]) -> String {
-    format!("[{}]", es.iter().map(dump_expr).collect::<Vec<_>>().join(","))
+    format!(
+        "[{}]",
+        es.iter().map(dump_expr).collect::<Vec<_>>().join(",")
+    )
 }
 
 fn dump_stmt(s: &Stmt) -> String {
@@ -1874,8 +1900,16 @@ pub const PRELUDE: &str = concat!(
 /// Key of a user or library struct/enum for the names of its generic methods (`Option`, `Stack`).
 pub fn type_key(types: &Types, ty: Ty) -> String {
     match ty {
-        Ty::Struct(s) => types.structs[s].origin.as_ref().map(|o| o.0.clone()).unwrap_or_else(|| types.structs[s].name.clone()),
-        Ty::Enum(e) => types.enums[e].origin.as_ref().map(|o| o.0.clone()).unwrap_or_else(|| types.enums[e].name.clone()),
+        Ty::Struct(s) => types.structs[s]
+            .origin
+            .as_ref()
+            .map(|o| o.0.clone())
+            .unwrap_or_else(|| types.structs[s].name.clone()),
+        Ty::Enum(e) => types.enums[e]
+            .origin
+            .as_ref()
+            .map(|o| o.0.clone())
+            .unwrap_or_else(|| types.enums[e].name.clone()),
         _ => types.name(ty),
     }
 }
@@ -1910,7 +1944,11 @@ impl Parser {
         } else {
             (vec![], 0)
         };
-        t.extend(if with_prelude { expand_derives(user) } else { user });
+        t.extend(if with_prelude {
+            expand_derives(user)
+        } else {
+            user
+        });
         let mut names = HashMap::new();
         let mut types = Types::default();
         let blank = |n: &str| (n.to_string(), Pos::default());
@@ -2710,11 +2748,17 @@ impl Parser {
     /// read, so that it does not hide a syntax error elsewhere; a placeholder keeps its name usable.
     fn register_const(&mut self) -> PR<()> {
         let start = self.i;
-        let Err(error) = self.const_item(true) else { return Ok(()) };
+        let Err(error) = self.const_item(true) else {
+            return Ok(());
+        };
         self.i = start;
         self.bump();
         let (name, _) = self.ident()?;
-        let ty = if self.eat_sym(":") { Some(self.ty()?) } else { None };
+        let ty = if self.eat_sym(":") {
+            Some(self.ty()?)
+        } else {
+            None
+        };
         self.i = start;
         if self.const_item(false).is_err() {
             return Err(error);
@@ -2739,7 +2783,9 @@ impl Parser {
                 continue;
             }
             // `type Name = T` has no body: skip its line (skip_item would swallow the next item)
-            if matches!(self.peek(), Tok::Id(k) if k == "type") && matches!(self.peek_at(1), Tok::Id(_)) {
+            if matches!(self.peek(), Tok::Id(k) if k == "type")
+                && matches!(self.peek_at(1), Tok::Id(_))
+            {
                 let line = self.pos().line;
                 while !matches!(self.peek(), Tok::Eof) && self.pos().line == line {
                     self.bump();
@@ -2849,7 +2895,10 @@ impl Parser {
                         t: Tok::Str(lib),
                         pos,
                     } => {
-                        if lib.is_empty() || lib.starts_with('-') || lib.chars().any(char::is_whitespace) {
+                        if lib.is_empty()
+                            || lib.starts_with('-')
+                            || lib.chars().any(char::is_whitespace)
+                        {
                             return Err(diag(
                                 "`link` needs a library name such as \"libm.so.6\" (not empty, no spaces, no leading `-`)",
                                 pos,
@@ -2995,12 +3044,17 @@ impl Parser {
             let (h, body) = self.parse_fn_at(g.tok, subst, self_ty, g.tok < self.prelude_len)?;
             self.gfns[gi].params = h.params.iter().map(|p| (p.mode, p.ty)).collect();
             self.gfns[gi].ret = h.ret;
-            self.gfns[gi].receiver = g.self_tok.is_some() && h.params.first().is_some_and(|p| p.name == "self");
+            self.gfns[gi].receiver =
+                g.self_tok.is_some() && h.params.first().is_some_and(|p| p.name == "self");
             if g.tok < self.prelude_len {
                 continue; // the built-in library is trusted: only its instantiations are checked
             }
             templates.push(Func {
-                name: if g.self_tok.is_some() { g.name.clone() } else { h.name },
+                name: if g.self_tok.is_some() {
+                    g.name.clone()
+                } else {
+                    h.name
+                },
                 params: h.params,
                 ret: h.ret,
                 body: body.unwrap_or_default(),
@@ -3174,7 +3228,10 @@ impl Parser {
         while !self.is_sym("}") {
             let (v, vp) = self.ident()?;
             if variants.len() >= MAX_VARIANTS {
-                return Err(diag(format!("this enum has more than {} variants", MAX_VARIANTS), vp));
+                return Err(diag(
+                    format!("this enum has more than {} variants", MAX_VARIANTS),
+                    vp,
+                ));
             }
             if variants.iter().any(|(n, _)| *n == v) {
                 return Err(diag(format!("duplicate variant '{}'", v), vp));
@@ -3334,7 +3391,10 @@ impl Parser {
                 }
                 let name = format!("__gm__{}__{}", type_key(&self.types, self_ty), h.name);
                 if self.gfns.iter().any(|g| g.name == name) {
-                    return Err(diag(format!("method '{}' is defined twice in this impl", h.name), h.pos));
+                    return Err(diag(
+                        format!("method '{}' is defined twice in this impl", h.name),
+                        h.pos,
+                    ));
                 }
                 self.skip_item()?;
                 let mut tparams = generics.clone();
@@ -3413,18 +3473,34 @@ impl Parser {
     fn complete_trait_defaults(&mut self, funcs: &mut Vec<Func>) -> PR<()> {
         for ii in 0..self.impls.len() {
             let im = &self.impls[ii];
-            let Some(tn) = im.trait_name.clone() else { continue };
-            let defaults: Vec<(String, usize)> = self.traits.iter().find(|t| t.name == tn)
-                .map(|t| t.methods.iter().filter(|m| m.default && !im.methods.iter().any(|have| have.name == m.name))
-                    .map(|m| (m.name.clone(), m.tok)).collect())
+            let Some(tn) = im.trait_name.clone() else {
+                continue;
+            };
+            let defaults: Vec<(String, usize)> = self
+                .traits
+                .iter()
+                .find(|t| t.name == tn)
+                .map(|t| {
+                    t.methods
+                        .iter()
+                        .filter(|m| m.default && !im.methods.iter().any(|have| have.name == m.name))
+                        .map(|m| (m.name.clone(), m.tok))
+                        .collect()
+                })
                 .unwrap_or_default();
-            if defaults.is_empty() { continue; }
+            if defaults.is_empty() {
+                continue;
+            }
             let ty = im.self_ty;
             let prelude = im.prelude;
             let lazy = prelude || !im.generics.is_empty();
             let ipos = im.pos;
-            let subst: Vec<(String, Ty)> = im.generics.iter().map(|g| g.name.clone())
-                .zip(im.pids.iter().map(|id| Ty::Param(*id))).collect();
+            let subst: Vec<(String, Ty)> = im
+                .generics
+                .iter()
+                .map(|g| g.name.clone())
+                .zip(im.pids.iter().map(|id| Ty::Param(*id)))
+                .collect();
             for (name, tok) in defaults {
                 if !lazy {
                     let (h, body) = self.parse_fn_at(tok, subst.clone(), Some(ty), false)?;
@@ -3436,7 +3512,13 @@ impl Parser {
                         pos: h.pos,
                     });
                 }
-                self.impls[ii].methods.push(ImplMethod { name, tok, parsed: !lazy, has_self: true, pos: ipos });
+                self.impls[ii].methods.push(ImplMethod {
+                    name,
+                    tok,
+                    parsed: !lazy,
+                    has_self: true,
+                    pos: ipos,
+                });
             }
         }
         Ok(())
@@ -3608,7 +3690,10 @@ impl Parser {
             } else {
                 let pos = self.pos();
                 let (scrut, arms) = self.match_arms(true)?;
-                Stmt { k: SK::Match(scrut, arms), pos }
+                Stmt {
+                    k: SK::Match(scrut, arms),
+                    pos,
+                }
             };
             // bare arms need a value, so the statement that holds them must end the block
             if let Some(arm) = self.bare_arm {
@@ -3886,13 +3971,21 @@ impl Parser {
         let pos = self.pos();
         self.bump();
         let c = self.expr()?;
-        let t = if value { self.value_block()? } else { self.block()? };
+        let t = if value {
+            self.value_block()?
+        } else {
+            self.block()?
+        };
         let e = if self.is_kw("else") {
             self.bump();
             if self.is_kw("if") {
                 Some(vec![self.if_stmt_in(value)?])
             } else {
-                Some(if value { self.value_block()? } else { self.block()? })
+                Some(if value {
+                    self.value_block()?
+                } else {
+                    self.block()?
+                })
             }
         } else {
             None
@@ -3955,7 +4048,10 @@ impl Parser {
         while !self.is_sym("}") {
             let apos = self.pos();
             if arms.len() >= MAX_ARMS {
-                return Err(diag(format!("this `match` has more than {} arms", MAX_ARMS), apos));
+                return Err(diag(
+                    format!("this `match` has more than {} arms", MAX_ARMS),
+                    apos,
+                ));
             }
             let pat = self.pat()?;
             let guard = if self.is_kw("if") {
@@ -3981,11 +4077,16 @@ impl Parser {
                 if !as_value && !self.is_sym("{") {
                     return Err(bare_arm_error(self.pos()));
                 }
-                if as_value { self.value_block()? } else { self.block()? }
+                if as_value {
+                    self.value_block()?
+                } else {
+                    self.block()?
+                }
             };
             self.eat_sym(",");
             // plain `Variant(a, b)` / `_` arms keep the original representation
-            let plain = self.surface.is_none() && guard.is_none()
+            let plain = self.surface.is_none()
+                && guard.is_none()
                 && match &pat {
                     Pat::Wild(_) => true,
                     Pat::Variant(_, subs, _) => subs
@@ -4620,7 +4721,12 @@ impl Parser {
                 }
                 _ if KW.contains(&x.as_str()) => {
                     let mut d = diag(format!("unexpected keyword '{}' here", x), pos);
-                    let prev = self.t.iter().position(|t| t.pos == pos).and_then(|k| k.checked_sub(1)).map(|k| &self.t[k].t);
+                    let prev = self
+                        .t
+                        .iter()
+                        .position(|t| t.pos == pos)
+                        .and_then(|k| k.checked_sub(1))
+                        .map(|k| &self.t[k].t);
                     if x == "let" && matches!(prev, Some(Tok::Id(p)) if p == "if" || p == "while") {
                         d = d.note("there is no `if let` or `while let`");
                         d = d.note("help: use `match value { Some(x) => { .. } None => {} }` (in a loop: `while true` with `None => { break }`)");
@@ -4631,11 +4737,23 @@ impl Parser {
             },
             Tok::Sym("=") => {
                 // `n += 2`: the operator was taken as binary and its right side is the `=` that follows
-                let prev = self.t.iter().position(|t| t.pos == pos).and_then(|k| k.checked_sub(1)).map(|k| &self.t[k]);
-                if let Some(Token { t: Tok::Sym(op @ ("+" | "-" | "*" | "/" | "%")), pos: op_pos }) = prev {
+                let prev = self
+                    .t
+                    .iter()
+                    .position(|t| t.pos == pos)
+                    .and_then(|k| k.checked_sub(1))
+                    .map(|k| &self.t[k]);
+                if let Some(Token {
+                    t: Tok::Sym(op @ ("+" | "-" | "*" | "/" | "%")),
+                    pos: op_pos,
+                }) = prev
+                {
                     if op_pos.line == pos.line && op_pos.col + 1 == pos.col {
-                        return Err(diag(format!("`{}=` does not exist: assignment has no compound form", op), *op_pos)
-                            .note("help: write the operation out: `n = n + 2`"));
+                        return Err(diag(
+                            format!("`{}=` does not exist: assignment has no compound form", op),
+                            *op_pos,
+                        )
+                        .note("help: write the operation out: `n = n + 2`"));
                     }
                 }
                 Err(diag("expected an expression", pos))
@@ -4773,7 +4891,11 @@ impl Parser {
             let (args, end) = self.args()?;
             return self.postfix(mk(EK::Call(x, args), span(pos, end)));
         }
-        if self.is_sym("<") && x.chars().next().is_some_and(|c| c.is_lowercase() || c == '_') {
+        if self.is_sym("<")
+            && x.chars()
+                .next()
+                .is_some_and(|c| c.is_lowercase() || c == '_')
+        {
             // `id<Int>(5)`: explicit type arguments of a generic function. `a < b` is a comparison, so this is
             // only taken when a type list follows and is closed by `>` and a `(`
             let save = self.i;
@@ -4783,7 +4905,12 @@ impl Parser {
                     // encoded as a generic-variant literal with an empty variant name: the checker turns it
                     // into a call that carries the type arguments
                     return self.postfix(mk(
-                        EK::GenVariant { name: x, targs: Some(targs), vname: String::new(), args },
+                        EK::GenVariant {
+                            name: x,
+                            targs: Some(targs),
+                            vname: String::new(),
+                            args,
+                        },
                         span(pos, end),
                     ));
                 }
@@ -5049,10 +5176,9 @@ pub fn expand_derives(user: Vec<Token>) -> Vec<Token> {
                     j += 1;
                 }
             }
-            if let (Some(Tok::Id(f)), Some(Tok::Id(name))) = (
-                user.get(j).map(|t| &t.t),
-                user.get(j + 1).map(|t| &t.t),
-            ) {
+            if let (Some(Tok::Id(f)), Some(Tok::Id(name))) =
+                (user.get(j).map(|t| &t.t), user.get(j + 1).map(|t| &t.t))
+            {
                 if f == "for" && !traits.is_empty() {
                     at = user[i].pos;
                     for (tr, pos) in &traits {
@@ -5137,7 +5263,12 @@ fn auto_enum_equal(user: &[Token]) -> Vec<String> {
                             Tok::Sym("{") => d += 1,
                             Tok::Sym("}") => d -= 1,
                             Tok::Sym("(") => payload = true,
-                            Tok::Id(_) if d == 1 && matches!(user[j - 1].t, Tok::Sym("{") | Tok::Sym(",")) => variants += 1,
+                            Tok::Id(_)
+                                if d == 1
+                                    && matches!(user[j - 1].t, Tok::Sym("{") | Tok::Sym(",")) =>
+                            {
+                                variants += 1
+                            }
                             _ => {}
                         }
                         if d == 0 {
@@ -5175,7 +5306,10 @@ fn derive_impl(
         (format!("impl {tr}"), name.to_string())
     } else {
         let bs: Vec<String> = gp.iter().map(|g| format!("{g}: {tr}")).collect();
-        (format!("impl<{}> {tr}", bs.join(", ")), format!("{name}<{}>", gp.join(", ")))
+        (
+            format!("impl<{}> {tr}", bs.join(", ")),
+            format!("{name}<{}>", gp.join(", ")),
+        )
     };
     if tr == "Copy" {
         return format!("{ih} for {ty} {{ }}\n");
@@ -5184,15 +5318,19 @@ fn derive_impl(
         // field names: `name: Type`
         let fields: Vec<String> = parts(body)
             .iter()
-            .filter_map(|p| match (p.first().map(|t| &t.t), p.get(1).map(|t| &t.t)) {
-                (Some(Tok::Id(n)), Some(Tok::Sym(":"))) => Some(n.clone()),
-                _ => None,
-            })
+            .filter_map(
+                |p| match (p.first().map(|t| &t.t), p.get(1).map(|t| &t.t)) {
+                    (Some(Tok::Id(n)), Some(Tok::Sym(":"))) => Some(n.clone()),
+                    _ => None,
+                },
+            )
             .collect();
         match tr {
             "Clone" => {
-                let init: Vec<String> =
-                    fields.iter().map(|f| format!("{f}: self.{f}.clone()")).collect();
+                let init: Vec<String> = fields
+                    .iter()
+                    .map(|f| format!("{f}: self.{f}.clone()"))
+                    .collect();
                 format!(
                     "{ih} for {ty} {{ fn clone(view self) -> {ty} {{ return {name} {{ {} }} }} }}\n",
                     init.join(", ")
@@ -5206,14 +5344,18 @@ fn derive_impl(
                 format!("{ih} for {ty} {{ fn eq(view self, other: view {ty}) -> Bool {{\n{b}return true }} }}\n")
             }
             "Show" => {
-                let items: Vec<String> =
-                    fields.iter().map(|f| format!("{f}: {{self.{f}}}")).collect();
+                let items: Vec<String> = fields
+                    .iter()
+                    .map(|f| format!("{f}: {{self.{f}}}"))
+                    .collect();
                 let text = if items.is_empty() {
                     name.to_string()
                 } else {
                     format!("{name} {{{{ {} }}}}", items.join(", "))
                 };
-                format!("{ih} for {ty} {{ fn show(view self) -> String {{ return \"{text}\" }} }}\n")
+                format!(
+                    "{ih} for {ty} {{ fn show(view self) -> String {{ return \"{text}\" }} }}\n"
+                )
             }
             _ => format!("impl {tr} for {name} {{ }}\n"),
         }
@@ -5233,9 +5375,14 @@ fn derive_impl(
                 Some((v.clone(), n))
             })
             .collect();
-        let names = |pre: &str, n: usize| -> Vec<String> { (0..n).map(|k| format!("{pre}{k}")).collect() };
+        let names =
+            |pre: &str, n: usize| -> Vec<String> { (0..n).map(|k| format!("{pre}{k}")).collect() };
         let pat = |v: &str, ns: &[String]| {
-            if ns.is_empty() { v.to_string() } else { format!("{v}({})", ns.join(", ")) }
+            if ns.is_empty() {
+                v.to_string()
+            } else {
+                format!("{v}({})", ns.join(", "))
+            }
         };
         match tr {
             "Clone" => {
@@ -5243,7 +5390,11 @@ fn derive_impl(
                 for (v, n) in &vars {
                     let a = names("a", *n);
                     let args: Vec<String> = a.iter().map(|x| format!("{x}.clone()")).collect();
-                    let val = if *n == 0 { format!("{name}.{v}") } else { format!("{name}.{v}({})", args.join(", ")) };
+                    let val = if *n == 0 {
+                        format!("{name}.{v}")
+                    } else {
+                        format!("{name}.{v}({})", args.join(", "))
+                    };
                     arms += &format!("{} => {{ return {val} }}\n", pat(v, &a));
                 }
                 format!("{ih} for {ty} {{ fn clone(view self) -> {ty} {{ match self {{\n{arms}}} }} }}\n")
@@ -5252,9 +5403,16 @@ fn derive_impl(
                 let mut arms = String::new();
                 for (v, n) in &vars {
                     let (a, b) = (names("a", *n), names("b", *n));
-                    let cmp: Vec<String> =
-                        a.iter().zip(&b).map(|(x, y)| format!("{x} == {y}")).collect();
-                    let r = if cmp.is_empty() { "true".to_string() } else { cmp.join(" && ") };
+                    let cmp: Vec<String> = a
+                        .iter()
+                        .zip(&b)
+                        .map(|(x, y)| format!("{x} == {y}"))
+                        .collect();
+                    let r = if cmp.is_empty() {
+                        "true".to_string()
+                    } else {
+                        cmp.join(" && ")
+                    };
                     arms += &format!(
                         "{} => {{ match other {{ {} => {{ return {r} }} _ => {{ return false }} }} }}\n",
                         pat(v, &a),
@@ -5308,7 +5466,8 @@ fn auto_into_iter(user: &[Token]) -> String {
                     }
                 }
                 Tok::Id(w) if d == 1 && w == "fn" => {
-                    if matches!(user.get(k + 1).map(|t| &t.t), Some(Tok::Id(n)) if n == "into_iter") {
+                    if matches!(user.get(k + 1).map(|t| &t.t), Some(Tok::Id(n)) if n == "into_iter")
+                    {
                         done.push(cur.clone());
                     }
                 }
@@ -5338,14 +5497,16 @@ fn auto_into_iter(user: &[Token]) -> String {
                     _ => {}
                 }
                 if d == 1 && matches!(&user[j].t, Tok::Id(k) if k == "fn") {
-                    if matches!(user.get(j + 1).map(|t| &t.t), Some(Tok::Id(n)) if n == "into_iter") {
+                    if matches!(user.get(j + 1).map(|t| &t.t), Some(Tok::Id(n)) if n == "into_iter")
+                    {
                         has_into = true;
                     }
                     // fn next ( mut self ) -> Option < ITEM >
                     let pat = ["next", "(", "mut", "self", ")", "->", "Option", "<"];
-                    let ok = pat.iter().enumerate().all(|(k, p)| {
-                        user.get(j + 1 + k).is_some_and(|t| txt(t) == *p)
-                    });
+                    let ok = pat
+                        .iter()
+                        .enumerate()
+                        .all(|(k, p)| user.get(j + 1 + k).is_some_and(|t| txt(t) == *p));
                     if ok {
                         let (mut a, mut k) = (1i32, j + 1 + pat.len());
                         let mut s = String::new();
@@ -5419,8 +5580,12 @@ fn strip_derives(user: Vec<Token>) -> Vec<Token> {
 
 /// `X` of "variable 'X' does not exist" when X is a numeric type name (`UInt8.from(0)`).
 fn numeric_type_name(msg: &str) -> Option<&str> {
-    let name = msg.strip_prefix("variable '")?.strip_suffix("' does not exist")?;
+    let name = msg
+        .strip_prefix("variable '")?
+        .strip_suffix("' does not exist")?;
     let bits = ["8", "16", "32", "64"];
-    let known = bits.iter().any(|b| name == format!("Int{b}") || name == format!("UInt{b}"));
+    let known = bits
+        .iter()
+        .any(|b| name == format!("Int{b}") || name == format!("UInt{b}"));
     known.then_some(name)
 }

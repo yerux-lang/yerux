@@ -160,7 +160,11 @@ impl Runtime {
         let parent = a.label();
         let child_exit = a.label();
         let child_cleanup = a.label();
-        let mapping = if self.pthreads.is_some() { PAGE } else { MAPPING };
+        let mapping = if self.pthreads.is_some() {
+            PAGE
+        } else {
+            MAPPING
+        };
 
         // start(code, env, recover) -> control block. Only the parent reloads
         // these registers: the kernel or libc supplies a new stack to the child.
