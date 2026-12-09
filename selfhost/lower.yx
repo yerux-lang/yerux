@@ -3956,6 +3956,8 @@ fn chosen(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
 fn choose(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int) {
   let ty = expression_type(l, node)
   let v = expression(l, tree, node)
+  // an arm that only stops (`panic(..)`) gives the match no value
+  if ty == "nothing" { return }
   if is_scalar(ty) || l.texting {
     copy(l, result, v)
     return
