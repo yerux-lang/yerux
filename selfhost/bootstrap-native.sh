@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 source selfhost/bootstrap.sh
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-stages=("${binary_seed_stages[@]}")
+stages=("${native_install_stages[@]}")
 "$seed" build selfhost/x64.yx --native --no-opt -o "$work/seed-emitter"
 for stage in "${stages[@]}"; do
   "$seed" ir "selfhost/$stage.yx" --full --no-opt >"$work/stage.ir"

@@ -502,7 +502,7 @@ installation with no `cargo`, `rustc` or `cc` in PATH and
 | `fmt` | Passes for files and directory trees, including `--check` and single-file `--stdout`. Uses the installed Yerux formatter and lexer. |
 | `new` and package commands | `new`, `add`, `remove`, `lock` and `update` pass through the installed Yerux `package_tool`. There is no `pkg` command in either CLI. Path dependencies pass in the smoke test. A separate local Git dependency smoke passed with Git available in PATH. |
 | `doc` | Generates Markdown or HTML API pages and an index from source comments, including for files that do not compile. Uses the Yerux implementation linked into the driver. |
-| `lsp` | The server still lives in the Rust driver. The standalone driver interprets the bare word as a project path. |
+| `lsp` | A native installation supports stdio JSON-RPC, incremental document sync and syntax diagnostics. Type diagnostics and navigation still use the Rust server. See [LSP](LSP.md#selfhost-progress). |
 | `c`, `--backend-c`, `--stage2` | `c` emits source with the legacy runtime headers and does not invoke a compiler. Explicit C builds fail at the `YERUX_CC` invocation when headers are available. `--stage2` is the legacy C bootstrap and also requires a C compiler. Use the binary-seed bootstrap for native installation. |
 
 Run executable documentation examples without either toolchain using
@@ -525,9 +525,9 @@ Remaining work, in order:
    Run the native ELF fixed-point check from the binary installation.
    Keep the C stage2 check in the legacy pipeline while it still serves as
    a parity oracle.
-2. Port `lsp` in stages. Start with stdio framing, document sync and
-   diagnostics, then add symbol-aware editor features backed by the selfhost
-   frontend. See the [tooling plan](plan-2.0/tooling-docs-migracion.md).
+2. Add document sync and diagnostics to the selfhost LSP, then add hover and
+   definition backed by the selfhost frontend. See the
+   [tooling plan](plan-2.0/tooling-docs-migracion.md).
 
 ### Experimental package metadata tool
 
