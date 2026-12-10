@@ -788,6 +788,10 @@ impl<'a> Checker<'a> {
         self.err(d);
     }
     fn unknown(&mut self, name: &str, pos: Pos) {
+        // a generic function used as a value was already refused where it is written
+        if !self.errs.is_empty() && self.ps.gfns.iter().any(|g| g.name == name) {
+            return;
+        }
         self.err(diag(format!("variable '{}' does not exist", name), pos));
     }
     fn check_moved(&mut self, id: usize, pos: Pos) {

@@ -1521,12 +1521,18 @@ also needs field names and selected values. Yerux has no user-defined derives or
 `Question` declares its projection with `impl admin.Model`; the table is generated from that projection and the
 registered columns.
 
-### 367. An explicitly specialized function is not a function value
+### 367. Open: an explicitly specialized function is not a function value
 
 Given `fn identity<T>(x: T) -> T { return move x }` and `fn use(f: view fn(Int) -> Int) { print(f(1)) }`,
-`use(identity<Int>)` fails to parse and `use(identity)` reports both “cannot be used as a value yet” and
-“variable 'identity' does not exist”. In `yurt.as_view` a non-capturing closure supplies the concrete call
-and can be stored as a `shared fn`. Related to the diagnostic parity in 305.
+`use(identity<Int>)` and `let g = identity<Int>` fail with “expected an expression”. A closure (`|x| identity(x)`,
+which the diagnostic of `use(identity)` suggests) does the job, including as a `shared fn` in `yurt.as_view`.
+The second, false “variable 'identity' does not exist” that followed that diagnostic is fixed
+(`tests/e2635_generic_function_as_argument.yx`).
+
+Proposal: parse `name<Types>` not followed by `(`, `.` or `{` as a function item with explicit type arguments (the
+parsers already back out of `a < b` when no `>` closes a type list); the checker instantiates it as a call with
+`ExplicitTypes` would and builds the same thunk as for a plain named function. It touches both parsers, both checkers
+and the self-hosted monomorphiser, so it is a feature rather than a fix.
 
 ### 368. A library cannot return a borrowed row
 
