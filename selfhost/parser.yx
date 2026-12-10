@@ -914,9 +914,10 @@ fn unary_inner(p: mut Parser) -> String {
   if kw(p, "comptime") && (p.tokens.at(current(p, 1)).kind == "Id" ||
       p.tokens.at(current(p, 1)).kind == "Num" || p.tokens.at(current(p, 1)).kind == "Char" ||
       sym_at(p, 1, "(") || sym_at(p, 1, "-") || sym_at(p, 1, "!")) {
+    let marker = p.i
     p.i = p.i + 1
     let value = parse_unary(p)
-    return "Call(5f5f636f6d7074696d65,[{value}])"
+    return spanned(p, "Call(5f5f636f6d7074696d65,[{value}])", marker)
   }
   var first = p.i
   p.group_at = -1
