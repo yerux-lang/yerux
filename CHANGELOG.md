@@ -8,6 +8,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   publishes one yet).
 - `frameworks/yurt`: a standalone web framework with named routing, model snapshots, migrations, forms and editable admin.
 - `selfhost/lower.yx` copies a by-value aggregate in the thunk of a function used as a value, like Rust.
+- Fixes: a variant named after a struct of its module keeps its name in patterns; a generic function passed as an
+  argument gives one error, not two; with workers, tuple literals given to `List.set` get their element type (and
+  the self-hosted native stages accept the replacement); in a package, `tests/x.yx` with `import x` means `src/x.yx`.
 
 ## 2.0.0-rc3
 
