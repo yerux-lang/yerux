@@ -4,6 +4,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `std.json`: `get_str`/`get_int`/`get_bool`/`get_float`, `as_int`/`as_bool`/`as_float` and `record()` to write an
+  object member by member. `std.http.server`: `query_pairs` (bind a query with `derive FromForm`), `bearer_token`,
+  `bearer_required`, `json_error` and `Config.json_errors` (the server's own 400/408/413/431 as JSON).
+- Selfhost C backend: `clone()` of a value of a type parameter no longer needs the `let` to say its type.
 - A type of a module that was not imported (`io.IoError`) is named whole and the missing `import` suggested.
   `yerux build`, `run`, `check` and `c` accept their options before the file.
 - `std.http.server`: `Routes<K>` (routes name your enum; 404/405 come back as the response), `Config.limit_body`

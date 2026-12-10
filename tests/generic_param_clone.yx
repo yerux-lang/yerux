@@ -1,0 +1,31 @@
+// mode: run
+// `clone` of a value of a type parameter, bound with `let` and put in a generic struct (the self-hosted C backend
+// once did not know its type).
+struct Hit<K> { page: K, n: Int }
+struct T<K> { pages: List<K> }
+impl<K: Clone> T<K> {
+  fn new() -> T<K> { return T { pages: List<K>.new() } }
+  fn on(mut self, page: K) { self.pages.push(move page) }
+  fn find(view self, i: Int) -> Result<Hit<K>, Int> {
+    if i < self.pages.len() {
+      let page = self.pages.at(i).clone()
+      return Ok(Hit { page: move page, n: i })
+    }
+    return Err(i)
+  }
+}
+fn twice<V: Clone>(value: view V) -> (V, V) {
+  let first = value.clone()
+  let second = value.clone()
+  return (move first, move second)
+}
+
+enum Page { A, B }
+derive Clone for Page
+fn main() {
+  let pair = twice<String>(String.from("x"))
+  print("{pair.0}{pair.1}")
+  var t = T<Page>.new()
+  t.on(Page.B)
+  match t.find(0) { Ok(h) => { match h.page { A => { print("A") } B => { print("B") } } } Err(e) => { print(e) } }
+}

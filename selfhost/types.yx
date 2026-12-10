@@ -2873,6 +2873,11 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
   if receiver >= 0 && name == "clone" && (owner.starts_with("$tuple") || owner.starts_with("Array<")) && child_count(tree, args) == 0 {
     return String.from(owner)
   }
+  // `clone` of a value of a type parameter gives that type (the C backend needs it written down)
+  if receiver >= 0 && name == "clone" && types.generics.contains(owner) && child_count(tree, args) == 0 &&
+      (bounded_name(tree, types.function_params, owner) || bounded_name(tree, types.impl_params, owner)) {
+    return String.from(owner)
+  }
   let shape = shape_index(types, owner)
   if receiver >= 0 && (name == "wrapping_add" || name == "wrapping_sub" || name == "wrapping_mul") {
     let number = numeric_type(owner)

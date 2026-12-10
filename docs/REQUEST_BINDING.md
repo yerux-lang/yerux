@@ -26,7 +26,8 @@ derive FromConfig for ServerSettings
 
 ### Forms
 
-`from_form` takes the pairs of `server.form_urlencoded(req)` (or of `text.parse_urlencoded`).
+`from_form` takes the pairs of `server.form_urlencoded(req)`, of `server.query_pairs(req)` for a query string (or of
+`text.parse_urlencoded`).
 
 - A name used twice (`duplicate field`) and a name the struct does not have (`unknown field`, the first eight)
   are errors.

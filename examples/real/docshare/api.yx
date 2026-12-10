@@ -4,6 +4,7 @@ import std.hash
 import std.http.server
 import std.json
 import std.time
+import std.validation
 
 struct Document { id: Int, owner: String, title: String, filename: String, content_type: String, data: String }
 
@@ -41,41 +42,28 @@ pub fn build(key: view String, password: view String, root: view String) -> Resu
 pub fn limits() -> server.Config {
   var cfg = server.config()
   cfg.max_body = 4096
+  cfg.json_errors = true
   cfg.limit_body("POST", "/api/documents", 327680)
   return move cfg
 }
 
 // ───────────────────────── answers ─────────────────────────
 
-fn error(status: Int, message: view String) -> server.Response {
-  var members = List<json.Member>.new()
-  members.push(json.member("error", json.Value.Str(String.from(message))))
-  return server.json(status, json.to_string(json.object(move members)))
+fn described(id: Int, title: view String, filename: view String, content_type: view String, size: Int) -> json.Value {
+  var o = json.record()
+  o.put_int("id", id)
+  o.put_str("title", title)
+  o.put_str("filename", filename)
+  o.put_str("content_type", content_type)
+  o.put_int("size", size)
+  return o.value()
 }
 
-fn described(id: Int, title: view String, filename: view String, content_type: view String, size: Int) -> json.Value {
-  var members = List<json.Member>.new()
-  members.push(json.member("id", json.Value.Int(id)))
-  members.push(json.member("title", json.Value.Str(String.from(title))))
-  members.push(json.member("filename", json.Value.Str(String.from(filename))))
-  members.push(json.member("content_type", json.Value.Str(String.from(content_type))))
-  members.push(json.member("size", json.Value.Int(size)))
-  return json.object(move members)
-}
+// the paging of a list, bound from the query string
+struct Paging { page: Option<Int>, per_page: Option<Int> }
+derive FromForm for Paging
 
 fn now_s() -> Int { return time.unix_nanos() / 1000000000 }
-
-// a query parameter that is a number between 1 and `most`, or `otherwise` when it is not given
-fn number(req: view server.Request, name: Text, otherwise: Int, most: Int) -> Option<Int> {
-  match server.query_param(req, name) {
-    Some(value) => {
-      var n = 0
-      if value.parse_int(n) && n >= 1 && n <= most { return Some(n) }
-      return None
-    }
-    None => { return Some(otherwise) }
-  }
-}
 
 fn at_of(library: view Library, id: Int, owner: view String) -> Int {
   for i in 0..library.documents.len() {
@@ -94,12 +82,10 @@ impl Api {
   }
 
   fn bearer(view self, req: view server.Request) -> Option<(String, String)> {
-    let header = match server.header(req, "authorization") {
+    let token = match server.bearer_token(req) {
       Some(value) => { move value }
       None => { return None }
     }
-    if !header.starts_with("Bearer ") { return None }
-    let token = header.slice(7, header.len())
     let pieces = token.split(".")
     if pieces.len() != 3 { return None }
     var expires = 0
@@ -113,24 +99,16 @@ impl Api {
   fn login(view self, req: view server.Request) -> server.Response {
     let body = match json.parse(req.body) {
       Ok(value) => { move value }
-      Err(problem) => { return error(400, "{problem}") }
+      Err(problem) => { return server.json_error(400, "{problem}") }
     }
-    let name = match json.get(body, "user") {
-      Some(value) => { json.as_str(value) }
-      None => { Option<String>.None }
-    }
-    let password = match json.get(body, "password") {
-      Some(value) => { json.as_str(value) }
-      None => { Option<String>.None }
-    }
-    let user = match name { Some(value) => { String.from(value) } None => { String.new() } }
-    let secret = match password { Some(value) => { String.from(value) } None => { String.new() } }
-    if user.is_empty() || user.contains(".") || user.len() > 32 { return error(422, "a user name of 1 to 32 bytes without dots") }
-    if !crypto.constant_time_eq(secret, self.password) { return error(401, "wrong name or password") }
-    var members = List<json.Member>.new()
-    members.push(json.member("token", json.Value.Str(self.token(user, now_s() + 3600))))
-    members.push(json.member("expires_in", json.Value.Int(3600)))
-    return server.json(200, json.to_string(json.object(move members)))
+    let user = match json.get_str(body, "user") { Some(value) => { String.from(value) } None => { String.new() } }
+    let secret = match json.get_str(body, "password") { Some(value) => { String.from(value) } None => { String.new() } }
+    if user.is_empty() || user.contains(".") || user.len() > 32 { return server.json_error(422, "a user name of 1 to 32 bytes without dots") }
+    if !crypto.constant_time_eq(secret, self.password) { return server.json_error(401, "wrong name or password") }
+    var answer = json.record()
+    answer.put_str("token", self.token(user, now_s() + 3600))
+    answer.put_int("expires_in", 3600)
+    return server.json(200, answer.to_json())
   }
 
   fn logout(view self, token: view String) -> server.Response {
@@ -144,8 +122,18 @@ impl Api {
   // ───────────────────────── documents ─────────────────────────
 
   fn list(view self, req: view server.Request, user: view String) -> server.Response {
-    let page = match number(req, "page", 1, 1000000) { Some(value) => { value } None => { return error(422, "page must be a positive number") } }
-    let size = match number(req, "per_page", 10, 100) { Some(value) => { value } None => { return error(422, "per_page must be 1 to 100") } }
+    let pairs = match server.query_pairs(req) {
+      Ok(found) => { move found }
+      Err(problem) => { return server.json_error(400, problem) }
+    }
+    let asked = match Paging.from_form(pairs) {
+      Ok(found) => { move found }
+      Err(errors) => { return server.json_error(422, validation.display(errors)) }
+    }
+    let page = match asked.page { Some(value) => { value } None => { 1 } }
+    let size = match asked.per_page { Some(value) => { value } None => { 10 } }
+    if page < 1 || page > 1000000 { return server.json_error(422, "page must be a positive number") }
+    if size < 1 || size > 100 { return server.json_error(422, "per_page must be 1 to 100") }
     let listing = self.library.with(|library| {
       var items = List<json.Value>.new()
       var total = 0
@@ -156,13 +144,13 @@ impl Api {
         }
         total = total + 1
       }
-      var members = List<json.Member>.new()
-      members.push(json.member("items", json.Value.Arr(move items)))
-      members.push(json.member("page", json.Value.Int(page)))
-      members.push(json.member("per_page", json.Value.Int(size)))
-      members.push(json.member("total", json.Value.Int(total)))
-      members.push(json.member("pages", json.Value.Int((total + size - 1) / size)))
-      return json.to_string(json.object(move members))
+      var answer = json.record()
+      answer.put("items", json.Value.Arr(move items))
+      answer.put_int("page", page)
+      answer.put_int("per_page", size)
+      answer.put_int("total", total)
+      answer.put_int("pages", (total + size - 1) / size)
+      return answer.to_json()
     })
     return server.json(200, listing)
   }
@@ -170,7 +158,7 @@ impl Api {
   fn upload(view self, req: view server.Request, user: view String) -> server.Response {
     let parts = match server.multipart(req, 8) {
       Ok(value) => { move value }
-      Err(problem) => { return error(415, problem) }
+      Err(problem) => { return server.json_error(415, problem) }
     }
     var title = String.new()
     var filename = String.new()
@@ -184,9 +172,9 @@ impl Api {
         data = parts.at(i).data.clone()
       }
     }
-    if title.is_empty() || title.len() > 100 { return error(422, "a title of 1 to 100 bytes") }
-    if filename.is_empty() || filename.len() > 100 || filename.contains("\"") || filename.contains("/") { return error(422, "a file with a plain name") }
-    if data.len() > 262144 { return error(413, "files up to 256 KiB") }
+    if title.is_empty() || title.len() > 100 { return server.json_error(422, "a title of 1 to 100 bytes") }
+    if filename.is_empty() || filename.len() > 100 || filename.contains("\"") || filename.contains("/") { return server.json_error(422, "a file with a plain name") }
+    if data.len() > 262144 { return server.json_error(413, "files up to 256 KiB") }
     let made = self.library.with(|library| {
       if library.documents.len() >= 1000 { return String.new() }
       let id = library.next
@@ -195,7 +183,7 @@ impl Api {
       library.documents.push(Document { id: id, owner: String.from(user), title: title.clone(), filename: filename.clone(), content_type: kind.clone(), data: data.clone() })
       return move answer
     })
-    if made.is_empty() { return error(507, "the store is full") }
+    if made.is_empty() { return server.json_error(507, "the store is full") }
     return server.json(201, made)
   }
 
@@ -205,7 +193,7 @@ impl Api {
       if at < 0 { return String.new() }
       return json.to_string(described(id, library.documents.at(at).title, library.documents.at(at).filename, library.documents.at(at).content_type, library.documents.at(at).data.len()))
     })
-    if found.is_empty() { return error(404, "no such document") }
+    if found.is_empty() { return server.json_error(404, "no such document") }
     return server.json(200, found)
   }
 
@@ -216,7 +204,7 @@ impl Api {
       let _ = library.documents.remove(at)
       return true
     })
-    if !gone { return error(404, "no such document") }
+    if !gone { return server.json_error(404, "no such document") }
     return server.empty(204)
   }
 
@@ -226,7 +214,7 @@ impl Api {
       if at < 0 { return (String.new(), String.new()) }
       return (String.from(library.documents.at(at).filename), library.documents.at(at).data.clone())
     })
-    if found.0.is_empty() { return error(404, "no such document") }
+    if found.0.is_empty() { return server.json_error(404, "no such document") }
     // always an attachment: what a user uploaded is never rendered by the browser
     var answer = server.response(200, "application/octet-stream", found.1)
     server.add_header(answer, "Content-Disposition", "attachment; filename=\"{found.0}\"")
@@ -251,14 +239,12 @@ impl server.Handler for Api {
     let (user, token) = match self.bearer(req) {
       Some(found) => { move found }
       None => {
-        var refused = error(401, "sign in first")
-        server.add_header(refused, "WWW-Authenticate", "Bearer")
-        return move refused
+        return server.bearer_required("sign in first")
       }
     }
     var id = 0
     let wanted = server.param_or(hit.params, "id", "0")
-    if !wanted.parse_int(id) { return error(404, "no such document") }
+    if !wanted.parse_int(id) { return server.json_error(404, "no such document") }
     match hit.page {
       Logout => { return self.logout(token) }
       List => { return self.list(req, user) }
@@ -266,7 +252,7 @@ impl server.Handler for Api {
       Show => { return self.show(id, user) }
       Delete => { return self.delete(id, user) }
       Download => { return self.download(id, user) }
-      _ => { return error(404, "no such page") }
+      _ => { return server.json_error(404, "no such page") }
     }
   }
 }
