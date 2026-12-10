@@ -1,0 +1,12 @@
+// two modules that own neither type give the same conversion: `?` does not pick one
+import one
+import two
+import types
+
+fn run() -> Result<Int, types.Reply> {
+  let r: Result<Int, types.Bad> = Err(types.Bad { why: 1 })
+  let v = (move r)?
+  return Ok(v)
+}
+
+fn main() { let _ = run() }

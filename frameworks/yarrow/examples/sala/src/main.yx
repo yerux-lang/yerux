@@ -1,0 +1,35 @@
+import yarrow
+import sala
+import std.env
+import std.http.server
+
+fn main() { env.exit(run()) }
+
+fn run() -> Int {
+  let args = env.args()
+  var port = 0
+  var key = String.from("only used by the in-process yarrow demo")
+  if args.len() > 1 {
+    if args.len() != 3 || !args.at(1).eq("serve") || !args.at(2).parse_int(port) || port < 1 || port > 65535 {
+      print("usage: yerux run src/main.yx -- serve PORT")
+      return 2
+    }
+    key = match env.get("YARROW_SESSION_KEY") {
+      Some(value) => { move value }
+      None => { print("set YARROW_SESSION_KEY to a private secret of at least 32 bytes"); return 2 }
+    }
+  }
+  let site = match sala.application(key) {
+    Ok(value) => { move value }
+    Err(problem) => { print(problem); return 1 }
+  }
+  if port > 0 { return yarrow.serve(move site, port) }
+  let client = server.test_client(move site)
+  let answer = match client.request("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n") {
+    Ok(value) => { move value }
+    Err(problem) => { print(problem); return 1 }
+  }
+  if answer.status != 200 { print(answer.body); return 1 }
+  print(answer.body)
+  return 0
+}

@@ -1,0 +1,112 @@
+import yarrow
+import yarrow.testing
+import yarrow.ui
+import std.http.server
+import sala
+
+fn client() -> server.TestClient<yarrow.App<sala.Demo>> {
+  var app = sala.application("local test session key, not a deployed secret").unwrap()
+  app.live_for(0)
+  return server.test_client(move app)
+}
+
+test "counter events are fragments and state is private per session" {
+  let app = client()
+  var first = testing.browser()
+  var second = testing.browser()
+  let initial = testing.open(app, first, "/")
+  assert(initial.body.contains("Count: 0"))
+  assert(initial.body.contains("data-rx-click=\"increment\""))
+  assert(initial.body.contains("root.replaceChildren(template.content)"))
+  assert(testing.header(initial, "Set-Cookie").contains("HttpOnly"))
+  assert(testing.header(initial, "Content-Security-Policy").contains("script-src 'nonce-"))
+  let untouched = testing.open(app, second, "/")
+  assert(untouched.body.contains("Count: 0"))
+  assert(!first.cookie.eq(second.cookie))
+  let update = testing.send(app, first, "/", "click", "increment", "")
+  assert(update.status == 200)
+  assert(update.body.contains("Count: 1"))
+  assert(!update.body.contains("<script"))
+  let first_again = testing.open(app, first, "/")
+  assert(first_again.body.contains("Count: 1"))
+  let second_again = testing.open(app, second, "/")
+  assert(second_again.body.contains("Count: 0"))
+  let foreign = testing.post(app, second, "/", "__rx_token={first.token}&__rx_kind=click&__rx_action=increment")
+  assert(foreign.status == 403)
+  let bad = testing.send(app, first, "/", "click", "increment", "__rx_action=reset")
+  assert(bad.status == 400)
+  let missing = testing.open(app, first, "/unknown")
+  assert(missing.status == 404)
+}
+
+test "to-do form, computed count, toggle and removal" {
+  let app = client()
+  var visitor = testing.browser()
+  let page = testing.open(app, visitor, "/todos")
+  assert(page.body.contains("No tasks yet."))
+  assert(page.body.contains("data-rx-submit=\"add\""))
+  let added = testing.send(app, visitor, "/todos", "submit", "add", "title=Read+%3Cb%3EYerux%3C%2Fb%3E")
+  assert(added.status == 200)
+  assert(added.body.contains("Read &lt;b&gt;Yerux&lt;/b&gt;"))
+  assert(added.body.contains("1 remaining"))
+  let toggle = testing.send(app, visitor, "/todos", "click", "toggle", "__rx_value=1")
+  assert(toggle.status == 200)
+  assert(toggle.body.contains("0 remaining"))
+  assert(toggle.body.contains("text-decoration:line-through"))
+  let removed = testing.send(app, visitor, "/todos", "click", "remove", "__rx_value=1")
+  assert(removed.status == 200)
+  assert(removed.body.contains("No tasks yet."))
+  let invalid = testing.send(app, visitor, "/todos", "submit", "add", "title=+")
+  assert(invalid.status == 422)
+}
+
+test "change event and validated form" {
+  let app = client()
+  var visitor = testing.browser()
+  let signup = testing.open(app, visitor, "/signup")
+  assert(signup.body.contains("data-rx-change=\"preview_name\""))
+  let change = testing.send(app, visitor, "/signup", "change", "preview_name", "__rx_value=Ada")
+  assert(change.status == 200)
+  assert(change.body.contains("Preview: Ada"))
+  let bad = testing.send(app, visitor, "/signup", "submit", "signup", "name=Ada&email=no")
+  assert(bad.body.contains("email: enter an email address"))
+  let good = testing.send(app, visitor, "/signup", "submit", "signup", "name=Ada&email=ada%40example.test")
+  assert(good.body.contains("Signed up."))
+  let reloaded = testing.open(app, visitor, "/signup")
+  assert(reloaded.body.contains("Signed up."))
+}
+
+test "components escape text and attributes and reject non-local links" {
+  var screen = ui.stack()
+  screen.styled(ui.props("custom", "color:teal"))
+  screen.append(ui.text("<b>& \"unicode ✓\""))
+  screen.append(ui.button("Send", "say\"hi", "a&b"))
+  screen.append(ui.link("Leave", "//example.test"))
+  let html = ui.render(screen)
+  assert(html.contains("class=\"rx-stack custom\""))
+  assert(html.contains("style=\"color:teal\""))
+  assert(html.contains("&lt;b&gt;&amp; &quot;unicode ✓&quot;"))
+  assert(html.contains("data-rx-click=\"say&quot;hi\""))
+  assert(html.contains("data-rx-value=\"a&amp;b\""))
+  assert(!html.contains("href="))
+}
+
+test "a message reaches the other visitors through the event stream" {
+  let app = client()
+  var ada = testing.browser()
+  var bob = testing.browser()
+  let first = testing.open(app, ada, "/chat")
+  assert(first.body.contains("data-rx-live"))
+  let second = testing.open(app, bob, "/chat")
+  assert(second.body.contains("Nothing said yet."))
+  assert(testing.send(app, ada, "/chat", "submit", "message", "message=early").status == 422)
+  assert(testing.send(app, ada, "/chat", "submit", "join", "nick=Ada").status == 200)
+  let said = testing.send(app, ada, "/chat", "submit", "message", "message=Hola+%3Cb%3E+%F0%9F%91%8B")
+  assert(said.body.contains("Ada: Hola &lt;b&gt; 👋"))
+  let pushed = testing.listen(app, bob, "/chat")
+  assert(pushed.status == 200)
+  assert(testing.header(pushed, "Content-Type").eq("text/event-stream"))
+  assert(pushed.body.contains("event: render"))
+  assert(pushed.body.contains("Ada: Hola &lt;b&gt; 👋"))
+  assert(testing.listen(app, testing.browser(), "/chat").status == 401)
+}

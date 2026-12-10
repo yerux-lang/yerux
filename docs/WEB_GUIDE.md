@@ -4,6 +4,7 @@ A step by step guide with what the standard library has today: `std.http.server`
 sessions, middleware, typed tables, `std.config`, `std.log`, `sync.select`, `std.json` and `std.crypto`. Every `yerux` block below is
 compiled, and run unless marked otherwise, by `tests/doctests.sh`. The finished application that puts the pieces
 together is [`examples/real/panel/`](../examples/real/panel/README.md).
+For larger examples built on the same library, see the [framework index](../frameworks/README.md).
 
 1. [A handler and its routes](#1-a-handler-and-its-routes)
 2. [Forms](#2-forms)
@@ -588,6 +589,8 @@ are signed and expire; [`docshare`](../examples/real/docshare/README.md) adds pa
 
 ## Where the rough edges are
 
+Server-sent events (`Handler.stream`) and compressed answers (`server.gzip_response`) are in
+[NET.md](NET.md#streaming-answers-and-compression). There is no WebSocket.
 Uploads (`server.multipart`) and static files (`server.static_file`) are in `std.http.server`;
 [`examples/real/docshare`](../examples/real/docshare/README.md) uses both
 ([351](FRICTION.md#351-examplesrealdocshare-an-api-with-tokens-uploads-and-static-files-and-what-is-missing)).

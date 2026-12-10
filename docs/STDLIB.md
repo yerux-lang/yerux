@@ -793,7 +793,7 @@ Rules that follow from the language and apply to the calls below:
 | `std.sync` | `once()`, `barrier(n)`, `semaphore(n)` (spinning coordination primitives) | [STDLIB_SYNC.md](STDLIB_SYNC.md) |
 | `std.log` | minimum-level logger with stdout/stderr sink, plus convenience functions to stderr | [STDLIB_IO.md](STDLIB_IO.md#stdlog) |
 | `std.kv` | persistent string/int/bool store in one file (atomic updates, single writer) | [STDLIB_KV.md](STDLIB_KV.md) |
-| `std.compress` | byte-oriented run-length encoding (`compress`/`decompress`) | [STDLIB_COMPRESS.md](STDLIB_COMPRESS.md) |
+| `std.compress` | gzip (`gzip`/`gunzip`) and run-length encoding (`compress`/`decompress`) | [STDLIB_COMPRESS.md](STDLIB_COMPRESS.md) |
 
 ### `std.validation`
 

@@ -695,7 +695,11 @@ Rules:
    error type, or a conversion must exist. Two conversions are accepted, in order:
    - a user-written function named `<target>_from_<source>`, for example
      `fn parse_error_from_string(e: String) -> ParseError` (verified: `(move value)?` turns
-     `Err(String)` into `Err(ParseError)`, and `print(e.message)` prints `bad input`);
+     `Err(String)` into `Err(ParseError)`, and `print(e.message)` prints `bad input`). The name uses the types
+     without their modules (`rejection_from_errors` turns a `validation.Errors` into an `axum.Rejection`) and the
+     function may be in any module, `pub` or not, like a trait implementation: the program's own file is preferred,
+     then the module of the target type, then that of the source type; two others that fit are an error
+     (tests/mod_ok/conversion_across_modules, tests/mod_err/conversion_rivals);
    - in a function returning `Result<_, String>`, any error type that implements `Show` is
      converted to its `show()` text (verified: `Result<Int, Int>` `?` in a `Result<Int, String>`
      function type-checks).

@@ -1485,11 +1485,13 @@ struct's name, not the field.
 With `shared fn` (360) the router is built once, as in Axum. No layer has needed phase 2: CORS origins, limits,
 timeouts and static folders are values the library interprets.
 
-### 363. Open: `?` can not use a conversion across modules
+### 363. Fixed: `?` could not use a conversion across modules
 
 A handler returns `Result<_, axum.Rejection>` and fails with the application's own error: `?` asks for a function
 named `pkg_236178756d3a6178756d2e7978_rejection_from_auth_error`, which nobody can write. The conversion is looked up
-under the mangled name of the target type. The same blocks `?` on `validation.Errors`. `.map_err(f)?` works.
+under the mangled name of the target type, in both compilers. Now the name uses the types without their modules and
+the function is found in any module (SPEC.md 4.2); two that fit and belong to neither type's module are an error.
+`yerux-self` also says now when a function of that name has the wrong signature, as `yerux` did.
 
 ### 364. Open: a variant with the name of a struct of its module
 
@@ -1498,8 +1500,116 @@ module rewriter qualifies the variant in a pattern too. The struct is `CorsRules
 
 ### 365. Open: missing for a web framework
 
-- No streaming body (server-sent events), no connection upgrade (WebSocket) in `std.http.server`.
-- `std.compress` is a run-length code, not gzip or deflate: there is no compression layer.
+- Closed: server-sent events (`Handler.streams`/`stream`) and gzip (`compress.gzip`/`gunzip`,
+  `server.gzip_response`). A stream holds one of the `workers`; many idle subscribers need an event loop.
+- No connection upgrade (WebSocket). A design that fits: a third default method, `upgrades(req) -> Bool` with
+  `upgraded(req, socket: mut WebSocket)`, the handshake (SHA-1 and base64 of the key; std has no SHA-1) in
+  `std.http.server` and `recv() -> Option<Message>`/`send` over the framing. It holds a worker like a stream, so it
+  is useful for a few connections only until the server has an event loop; that is why it is not done.
 - A running call can not be cancelled, so a timeout only replaces a late answer.
 - `derive FromForm` is not a trait: a generic `query<T>(req)` can not be written.
 - No generic type alias (`type Handler<S> = shared fn(..)`), so the handler signature is written out in the library.
+
+## Rewriting Django (`frameworks/django-like`)
+
+### 366. Model projections cannot be derived in a library
+
+The typed table works with `derive Clone for Question` and forms with `derive FromForm for VoteForm`. The admin
+also needs field names and selected values. Yerux has no user-defined derives or field reflection (SPEC §8.4), so
+`Question` declares its projection with `impl admin.Model`; the table is generated from that projection and the
+registered columns.
+
+### 367. An explicitly specialized function is not a function value
+
+Given `fn identity<T>(x: T) -> T { return move x }` and `fn use(f: view fn(Int) -> Int) { print(f(1)) }`,
+`use(identity<Int>)` fails to parse and `use(identity)` reports both “cannot be used as a value yet” and
+“variable 'identity' does not exist”. In `django.as_view` a non-capturing closure supplies the concrete call
+and can be stored as a `shared fn`. Related to the diagnostic parity in 305.
+
+### 368. A library cannot return a borrowed row
+
+`fn at(view self, index: Int) -> view R { return self.rows.at(index) }` in a `QuerySet<R>`
+is rejected at `view`. Unlike the built-in list accessor, a user method cannot tie the lifetime of its
+return value to `self`. The toolkit exposes `rows.at(index)` on the snapshot and clones for `get()`.
+
+### 369. Tuple literals can lose Text-to-String coercion through List.set
+
+The routing test in `examples/polls/tests/tutorial.yx` accepts
+`args.push(("id", "42"))` for `List<(String, String)>`. In that test, replacing the explicit
+`String.from` calls in `args.set(0, (String.from("id"), String.from("x")))` with literals produces
+“argument 3 of '__worker_list_set' is (Text, Text), but T was already fixed to (String, String)”.
+The comparable standalone `main` is accepted.
+
+### 370. An interpolated integer can be inferred as the app's generic parameter
+
+Adding `print("listening on http://localhost:{port}")` before `server.serve` in
+`frameworks/django-like/src/django.yx` failed while checking the module. It says argument 2 of
+`std__fmt_val` is Int but T was already fixed to S. An isolated generic function that interpolates
+a port works. The generic server wrapper leaves the startup message to the caller.
+
+### 371. A test with the same basename as a src module imports itself
+
+`examples/polls/tests/polls.yx` with `import polls` gives an import cycle on the test file, even though
+the package module lives at `src/polls.yx`. This follows the current local-before-src search order
+(SPEC §6.4). The tutorial tests use `tests/tutorial.yx`.
+
+### 372. The Rust CLI separates project locks from native tests and run arguments
+
+In the Polls package, `yerux test --locked` works, but `yerux test --native --locked` rejects
+`--locked` despite listing the two flags together. The CLI routes those invocations to separate runners.
+Likewise, the project form of `run` takes no program arguments. The tutorial runs
+`yerux test --native` separately and passes server arguments via `yerux run src/main.yx -- serve 8000`.
+
+## Rewriting Reflex (`frameworks/yarrow`)
+
+### 373. Embedding generated JavaScript requires escaped line-by-line literals
+
+A quoted string that spans multiple source lines raises “unterminated string”, and braces in string literals
+must be doubled to disable interpolation (see 358). `client_script` in `frameworks/yarrow/src/yarrow.yx`
+builds its dependency-free browser client one escaped line at a time. A raw multiline string would make it
+possible to check and edit the same JavaScript directly without a second build input.
+
+### 374. A tuple element of a borrowed list cannot be named as a borrowed local
+
+In the form reader, `let key = form.at(i).0` asks to move a String out of the tuple. Binding the whole
+borrowed tuple with `let pair = form.at(i)` and using `pair.0` directly works. The framework only clones
+the fields it stores in the event. A local borrow annotation would retain the name without cloning or moving.
+
+### 375. Closed: no streaming transport for reactive views
+
+`std.http.server` now streams answers (365); `yarrow` pushes live pages over server-sent events. A WebSocket is
+still missing, and each open stream holds a worker thread.
+
+## Rewriting Flutter (`frameworks/yonder`)
+
+### 376. A public value type cannot hide individual fields
+
+Following the field-visibility decision in 70, `pub struct Widget { ... }` exposes its fields and a struct
+field cannot use a visibility annotation. An attempted wrapper still permits `w.data.x = 2` in an
+importer when `pub struct Widget { data: Data }` wraps a private `struct Data { x: Int }`.
+Widget factories and modifiers return descriptions by value, and the mounted tree only borrows them.
+
+### 377. `match move` on a method result can try to move its receiver
+
+With `ui: mut Tree`, `match move ui.pointer_up(x, y) { Some(event) => { ... } None => {} }` reports
+that `ui` is borrowed and cannot be moved, even though the method returns an owned `Option<Event>`.
+Binding the result separately and using `match move outcome` works and leaves the tree available.
+
+### 378. `!=` still requires a named String on the left
+
+`nav.current() != route` fails with “the left side is a String value that is not a variable”.
+`!nav.current().eq(route)` works. The existing change for equality on a temporary (the
+`eq_on_temporary` regression) does not cover this form.
+
+## Making yarrow a package of its own
+
+### 400. A method on a field of a temporary does not see the library methods
+
+`assert(testing.open(app, visitor, "/chat").body.contains("x"))` is "String has no method 'contains'" (add
+`import std.text`), while `let page = testing.open(..)` then `page.body.contains("x")` works with the same imports.
+
+### 401. A test file named like a module of its package imports itself
+
+With `src/hola.yx` and `tests/hola.yx`, `import hola` in the test is "import cycle: tests/hola.yx ->
+tests/hola.yx". The message does not say that the file's own name shadows the module under `src/`.
+

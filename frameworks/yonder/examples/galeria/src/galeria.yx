@@ -1,0 +1,217 @@
+import yonder as ui
+import yonder.motion
+
+pub struct Task { id: Int, title: String, done: Bool }
+
+impl ui.StatelessWidget for Task {
+  fn build(view self) -> ui.Widget {
+    var prefix = "[ ]"
+    if self.done { prefix = "[x]" }
+    let theme = ui.material()
+    return ui.keyed("task-{self.id}", ui.elevated_button(theme, "{prefix} {self.title}", "task-{self.id}"))
+  }
+}
+
+pub struct GalleryState {
+  count: Int,
+  next_task: Int,
+  tasks: List<Task>,
+  draft: String,
+  name: String,
+  feedback: String,
+  valid: Bool,
+  motion: motion.Scheduler,
+  dark: Bool,
+}
+
+pub fn initial() -> GalleryState {
+  return GalleryState {
+    count: 0,
+    next_task: 1,
+    tasks: List<Task>.new(),
+    draft: String.new(),
+    name: String.new(),
+    feedback: String.new(),
+    valid: false,
+    motion: motion.scheduler(),
+    dark: false
+  }
+}
+
+pub fn routes() -> ui.Navigator {
+  var nav = ui.navigator("counter")
+  nav.register("todos")
+  nav.register("form")
+  nav.register("motion")
+  return move nav
+}
+
+fn open(nav: mut ui.Navigator, route: view String) {
+  if !nav.current().eq(route) { let _ = nav.push(route) }
+}
+
+fn navigation() -> ui.Widget {
+  let theme = ui.material()
+  var buttons = List<ui.Widget>.new()
+  buttons.push(ui.elevated_button(theme, "Counter", "counter"))
+  buttons.push(ui.elevated_button(theme, "Todos", "todos"))
+  buttons.push(ui.elevated_button(theme, "Form", "form"))
+  buttons.push(ui.elevated_button(theme, "Back", "back"))
+  buttons.push(ui.elevated_button(theme, "Motion", "motion"))
+  return ui.row(move buttons, 1)
+}
+
+fn counter_page(count: Int) -> ui.Widget {
+  let theme = ui.material()
+  var actions = List<ui.Widget>.new()
+  actions.push(ui.elevated_button(theme, "+", "increment"))
+  actions.push(ui.elevated_button(theme, "-", "decrement"))
+  var children = List<ui.Widget>.new()
+  children.push(ui.text("Count: {count}"))
+  children.push(ui.row(move actions, 1))
+  return ui.column(move children, 1)
+}
+
+fn todos_page(state: view GalleryState) -> ui.Widget {
+  let theme = ui.material()
+  var rows = List<ui.Widget>.new()
+  var remaining = 0
+  for i in 0..state.tasks.len() {
+    let task = state.tasks.at(i)
+    if !task.done { remaining = remaining + 1 }
+    rows.push(task.build())
+  }
+  var children = List<ui.Widget>.new()
+  var caption = String.from("New item")
+  if !state.draft.is_empty() { caption = state.draft.clone() }
+  children.push(ui.sized_box(22, 1, ui.text_field(theme, "new-task", caption, "draft")))
+  children.push(ui.text("Remaining: {remaining}"))
+  children.push(ui.expanded(1, ui.list_view(move rows, 0)))
+  return ui.column(move children, 0)
+}
+
+fn form_page(state: view GalleryState) -> ui.Widget {
+  let theme = ui.material()
+  var caption = String.from("Your name")
+  if !state.name.is_empty() { caption = state.name.clone() }
+  var children = List<ui.Widget>.new()
+  children.push(ui.sized_box(22, 1, ui.text_field(theme, "name-field", caption, "name")))
+  children.push(ui.elevated_button(theme, "Save", "save"))
+  var ink = ui.Ink.Error
+  if state.valid { ink = theme.on_surface }
+  children.push(ui.colored_text(state.feedback, ink))
+  return ui.column(move children, 1)
+}
+
+fn motion_page(state: view GalleryState) -> ui.Widget {
+  let theme = ui.material()
+  let percent = state.motion.value("load", 0)
+  var children = List<ui.Widget>.new()
+  children.push(ui.text("Loading: {percent}%"))
+  children.push(ui.progress(theme, 20, percent))
+  var actions = List<ui.Widget>.new()
+  actions.push(ui.elevated_button(theme, "Start", "start"))
+  actions.push(ui.elevated_button(theme, if state.dark { "Light" } else { "Dark" }, "theme"))
+  children.push(ui.row(move actions, 1))
+  return ui.column(move children, 1)
+}
+
+fn validate_name(state: mut GalleryState, name: view String) {
+  let trimmed = name.trim()
+  state.valid = !trimmed.is_empty() && trimmed.char_size(0) < trimmed.len()
+  state.feedback = String.from("Enter at least two characters")
+  if state.valid { state.feedback = String.from("Welcome, {trimmed}!") }
+}
+
+fn add_task(state: mut GalleryState, title: view String) {
+  let trimmed = title.trim()
+  if trimmed.is_empty() { return }
+  state.tasks.push(Task { id: state.next_task, title: move trimmed, done: false })
+  state.next_task = state.next_task + 1
+  state.draft.clear()
+}
+
+fn toggle_task(state: mut GalleryState, action: view String) {
+  for i in 0..state.tasks.len() {
+    let id = state.tasks.at(i).id
+    if action == "task-{id}" {
+      let updated = Task { id: id, title: state.tasks.at(i).title.clone(), done: !state.tasks.at(i).done }
+      state.tasks.set(i, move updated)
+      return
+    }
+  }
+}
+
+impl ui.StatefulWidget for GalleryState {
+  fn build(view self, nav: view ui.Navigator) -> ui.Widget {
+    let route = nav.current()
+    var body = List<ui.Widget>.new()
+    body.push(navigation())
+    if route == "todos" {
+      body.push(ui.expanded(1, ui.keyed("todos", todos_page(self))))
+    } else if route == "form" {
+      body.push(ui.keyed("form", form_page(self)))
+    } else if route == "motion" {
+      body.push(ui.keyed("motion", motion_page(self)))
+    } else {
+      body.push(ui.keyed("counter", counter_page(self.count)))
+    }
+    let theme = ui.material()
+    return ui.scaffold(theme, ui.app_bar(theme, "Yerux Gallery"), ui.padding(1, ui.column(move body, 1)))
+  }
+
+  fn set_state(mut self, event: view ui.Event, nav: mut ui.Navigator) {
+    let route = nav.current()
+    if event.kind == ui.EventKind.Tap {
+      if event.action == "counter" || event.action == "todos" || event.action == "form" || event.action == "motion" {
+        open(nav, event.action)
+      } else if event.action == "back" {
+        let _ = nav.pop()
+      } else if route == "counter" {
+        if event.action == "increment" { self.count = self.count + 1 }
+        if event.action == "decrement" { self.count = self.count - 1 }
+      } else if route == "todos" {
+        toggle_task(self, event.action)
+      } else if route == "motion" && event.action == "start" {
+        self.motion.start("load", 0, 100, 10, motion.Curve.EaseInOut)
+      } else if route == "motion" && event.action == "theme" {
+        self.dark = !self.dark
+      } else if route == "form" && event.action == "save" {
+        let name = self.name.clone()
+        validate_name(self, name)
+      }
+    } else if route == "todos" && event.action == "draft" {
+      self.draft = event.value.clone()
+      if event.kind == ui.EventKind.Submit { add_task(self, event.value) }
+    } else if route == "form" && event.action == "name" {
+      self.name = event.value.clone()
+      if event.kind == ui.EventKind.Submit { validate_name(self, event.value) }
+    }
+  }
+
+  fn tick(mut self) -> Bool { return self.motion.tick() }
+}
+
+/// Drive the same pointer and input API a window or terminal host would use.
+pub fn demo(page: view String) -> ui.Tree {
+  var nav = routes()
+  let _ = nav.push(page)
+  var state = initial()
+  var frame = ui.tree(state.build(nav), 42, 12)
+  if page == "todos" {
+    let _ = ui.tap(state, nav, frame, 2, 6)
+    let _ = ui.edit(state, nav, frame, "Read <Yerux>", true)
+    let _ = ui.edit(state, nav, frame, "Bake bread", true)
+    let _ = ui.tap(state, nav, frame, 2, 8)
+  } else if page == "form" {
+    let _ = ui.tap(state, nav, frame, 2, 6)
+    let _ = ui.edit(state, nav, frame, "Ada", true)
+  } else if page == "motion" {
+    let started = ui.press(state, nav, frame, "start")
+    for _ in 0..5 { let moved = ui.frame(state, nav, frame) }
+  } else {
+    let _ = ui.tap(state, nav, frame, 2, 8)
+    let _ = ui.tap(state, nav, frame, 2, 8)
+  }
+  return move frame
+}

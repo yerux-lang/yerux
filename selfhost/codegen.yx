@@ -1202,8 +1202,9 @@ fn propagate_result(gen: mut Generator, tree: view List<ast.AstNode>, operand: v
     let wanted = type_terms.arguments(result)
     var converted = transfer(gen, tree, error)
     if wanted.len() == 2 && wanted.at(1) != error.ty {
-      let name = "{type_terms.snake(wanted.at(1))}_from_{type_terms.snake(error.ty)}"
-      let fun = find_named(tree, gen.functions, name)
+      let chosen = types.conversions(gen.checked, error.ty, wanted.at(1))
+      var fun = -1
+      if chosen.len() == 1 { fun = find_named(tree, gen.functions, chosen.at(0)) }
       if fun >= 0 {
         let instance = schedule(gen, tree, fun, String.new(), type_terms.empty())
         converted = "F{instance}({transfer(gen, tree, error)})"

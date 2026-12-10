@@ -1,0 +1,31 @@
+// The smallest yarrow application: one page, one button.
+import yarrow
+import yarrow.ui
+
+pub struct State { greetings: Int }
+
+derive Clone for State
+
+fn initial() -> State { return State { greetings: 0 } }
+
+fn home(state: view State) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(ui.heading("Hola"))
+  screen.append(ui.paragraph("Greeted {state.greetings} times"))
+  screen.append(ui.button("Greet", "greet", ""))
+  return move screen
+}
+
+impl yarrow.State for State {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    if !event.action.eq("greet") { return Err("unknown action") }
+    self.greetings = self.greetings + 1
+    return Ok(true)
+  }
+}
+
+pub fn application(secret: view String) -> Result<yarrow.App<State>, String> {
+  var routes = yarrow.pages < State > ()
+  let added = routes.add("/", "Hola", home)?
+  return yarrow.app(move routes, initial, secret)
+}

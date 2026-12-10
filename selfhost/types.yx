@@ -3639,22 +3639,70 @@ fn propagate(types: mut Types, tree: view List<ast.AstNode>, whole: Int, node: I
   if family == "Result" && args.len() == 2 && returned.len() == 2 && args.at(1) != returned.at(1) {
     let from_type = String.from(args.at(1))
     let to_type = String.from(returned.at(1))
-    let conversion = "{type_terms.snake(to_type)}_from_{type_terms.snake(from_type)}"
-    var found = false
-    for i in 0..types.signatures.len() {
-      if types.signatures.at(i).name == conversion && types.signatures.at(i).owner == "" { found = true }
+    let wanted = type_terms.conversion_name(from_type, to_type)
+    let chosen = conversions(types, from_type, to_type)
+    if chosen.len() > 1 {
+      let first = type_terms.pretty(from_type)
+      let second = type_terms.pretty(to_type)
+      issue(types, "two functions turn {first} into {second}: `{chosen.at(0)}` and `{chosen.at(1)}`")
+      note(types, "help: keep one of them, or convert by hand with `.map_err(..)?`")
+      return unknown()
     }
+    let found = chosen.len() == 1
     let displayable = integer(numeric_type(from_type)) || floating(from_type) || from_type == "Bool" ||
       from_type == "Char" || from_type == "Text" || types.shown_types.contains(from_type)
     if !found && !(to_type == "String" && displayable) {
       issue(types, "`?` cannot turn the error {from_type} into the {to_type} this function returns")
       note(types, "the function returns {ret}, but this value fails with {from_type}")
-      note(types, "help: write the conversion: `fn {conversion}(e: {from_type}) -> {to_type} {{ .. }}` and `?` will call it")
+      if named_like(types, wanted) {
+        note(types, "a function named `{wanted}` exists, but it must be `fn {wanted}(e: {from_type}) -> {to_type}`")
+      }
+      note(types, "help: write the conversion: `fn {wanted}(e: {from_type}) -> {to_type} {{ .. }}` and `?` will call it")
       if to_type == "String" { note(types, "or implement Show for {from_type}: a Show-able error becomes the String message automatically") }
       return unknown()
     }
   }
   return String.from(args.at(0))
+}
+
+fn named_like(types: view Types, bare: view String) -> Bool {
+  let ending = "__{bare}"
+  for i in 0..types.signatures.len() {
+    if types.signatures.at(i).owner == "" && (types.signatures.at(i).name == bare || types.signatures.at(i).name.ends_with(ending)) {
+      return true
+    }
+  }
+  return false
+}
+
+// The functions `?` can call to turn the error `from` into `to`: named after the two, in any module, taking the one
+// and giving the other. The program's own comes first, then that of the module of `to`, then of `from`; so the
+// list is one name, or none, or two that are rivals.
+pub fn conversions(types: view Types, from: view String, to: view String) -> List<String> {
+  let bare = type_terms.conversion_name(from, to)
+  let ending = "__{bare}"
+  var found = List<String>.new()
+  for i in 0..types.signatures.len() {
+    if types.signatures.at(i).owner != "" || types.signatures.at(i).args.len() != 1 { continue }
+    if types.signatures.at(i).name != bare && !types.signatures.at(i).name.ends_with(ending) { continue }
+    if types.signatures.at(i).args.at(0).mode != "Own" || types.signatures.at(i).args.at(0).ty != from { continue }
+    if types.signatures.at(i).result != to || found.contains(types.signatures.at(i).name) { continue }
+    found.push(types.signatures.at(i).name.clone())
+  }
+  var preferred = List<String>.new()
+  preferred.push(String.from(bare))
+  let to_module = type_terms.module_of(to)
+  preferred.push("{to_module}{bare}")
+  let from_module = type_terms.module_of(from)
+  preferred.push("{from_module}{bare}")
+  for k in 0..preferred.len() {
+    if found.contains(preferred.at(k)) {
+      var one = List<String>.new()
+      one.push(preferred.at(k).clone())
+      return move one
+    }
+  }
+  return move found
 }
 
 fn closure_type(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view String,

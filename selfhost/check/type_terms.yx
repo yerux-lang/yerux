@@ -307,6 +307,47 @@ pub fn last_name(name: view String) -> String {
   return String.from(components.at(components.len() - 1))
 }
 
+// The `web__` of `web__Reply`: what a module adds before the name of a type.
+pub fn module_of(ty: view String) -> String {
+  var end = 0
+  var i = 0
+  while i < ty.len() && ty.byte(i) != 60 {
+    if i + 1 < ty.len() && ty.byte(i) == 95 && ty.byte(i + 1) == 95 { end = i + 2 }
+    i = i + 1
+  }
+  return ty.slice(0, end)
+}
+
+// A type name with the module of every name in it taken away: `web__Page<web__Item>` -> `Page<Item>`.
+pub fn unqualified(ty: view String) -> String {
+  var out = String.new()
+  var start = 0
+  var i = 0
+  while i <= ty.len() {
+    var in_word = false
+    if i < ty.len() {
+      let b = ty.byte(i)
+      in_word = b == 95 || (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+    }
+    if !in_word {
+      var from = start
+      for k in start..i {
+        if k + 1 < i && ty.byte(k) == 95 && ty.byte(k + 1) == 95 { from = k + 2 }
+      }
+      out.push_slice(ty, from, i)
+      if i < ty.len() { out.push_byte(ty.byte(i)) }
+      start = i + 1
+    }
+    i = i + 1
+  }
+  return move out
+}
+
+// What `?` calls to turn the error `from` into `to` is named after the two without their modules.
+pub fn conversion_name(from: view String, to: view String) -> String {
+  return "{snake(unqualified(to))}_from_{snake(unqualified(from))}"
+}
+
 // The same spelling the production checker uses for `<target>_from_<source>` error conversions.
 pub fn snake(name: view String) -> String {
   var out = String.new()

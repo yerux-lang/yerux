@@ -1,0 +1,244 @@
+import yarrow
+import yarrow.ui
+import std.validation
+
+struct Task { id: Int, title: String, done: Bool }
+
+derive Clone for Task
+
+struct Signup { name: String, email: String }
+
+derive FromForm for Signup
+
+pub struct Demo {
+  counter: Int,
+  tasks: List<Task>,
+  next_task: Int,
+  signup_name: String,
+  signup_email: String,
+  signup_message: String,
+  nick: String,
+}
+
+derive Clone for Demo
+
+fn initial() -> Demo {
+  return Demo {
+    counter: 0,
+    tasks: List<Task>.new(),
+    next_task: 1,
+    signup_name: String.new(),
+    signup_email: String.new(),
+    signup_message: String.new(),
+    nick: String.new(),
+  }
+}
+
+pub fn application(secret: view String) -> Result<yarrow.App<Demo>, String> {
+  var routes = yarrow.pages < Demo > ()
+  let _ = routes.add("/", "Counter", counter)?
+  let _ = routes.add("/todos", "To-do list", todos)?
+  let _ = routes.add("/signup", "Sign-up form", signup)?
+  let _ = routes.live("/chat", "Chat", chat)?
+  return yarrow.app(move routes, initial, secret)
+}
+
+fn layout(title: view String) -> ui.Node {
+  var screen = ui.stack()
+  var navigation = ui.div()
+  navigation.styled(ui.props("", "display:flex;gap:1rem;flex-wrap:wrap"))
+  navigation.append(ui.link("Counter", "/"))
+  navigation.append(ui.link("To-do list", "/todos"))
+  navigation.append(ui.link("Sign-up", "/signup"))
+  navigation.append(ui.link("Chat", "/chat"))
+  screen.append(move navigation)
+  screen.append(ui.heading(title))
+  return move screen
+}
+
+fn counter(state: view Demo) -> ui.Node {
+  var screen = layout("Counter")
+  screen.append(ui.paragraph("Count: {state.counter}"))
+  var actions = ui.div()
+  actions.styled(ui.props("", "display:flex;gap:.5rem"))
+  actions.append(ui.button("−1", "decrement", ""))
+  actions.append(ui.button("+1", "increment", ""))
+  actions.append(ui.button("Reset", "reset", ""))
+  screen.append(move actions)
+  return move screen
+}
+
+fn remaining(state: view Demo) -> Int {
+  var count = 0
+  for i in 0..state.tasks.len() { if !state.tasks.at(i).done { count = count + 1 } }
+  return count
+}
+
+fn todos(state: view Demo) -> ui.Node {
+  var screen = layout("To-do list")
+  screen.append(ui.paragraph("{remaining(state)} remaining"))
+  var creator = ui.form("add")
+  creator.append(ui.field("Task ", "title", "", ""))
+  creator.append(ui.button("Add task", "", ""))
+  screen.append(move creator)
+  if state.tasks.is_empty() { screen.append(ui.paragraph("No tasks yet.")); return move screen }
+  var list = ui.items()
+  for i in 0..state.tasks.len() {
+    let task = state.tasks.at(i)
+    let id = String.from("{task.id}")
+    var row = ui.item()
+    var title = ui.text(task.title)
+    if task.done {
+      title = ui.paragraph(task.title)
+      title.styled(ui.props("", "text-decoration:line-through"))
+    }
+    row.append(move title)
+    let action = if task.done { "Reopen" } else { "Complete" }
+    row.append(ui.button(action, "toggle", id))
+    row.append(ui.button("Remove", "remove", id))
+    list.append(move row)
+  }
+  screen.append(move list)
+  return move screen
+}
+
+fn signup(state: view Demo) -> ui.Node {
+  var screen = layout("Sign-up form")
+  var form = ui.form("signup")
+  form.append(ui.field("Name ", "name", state.signup_name, "preview_name"))
+  form.append(ui.field("Email ", "email", state.signup_email, "preview_email"))
+  form.append(ui.button("Sign up", "", ""))
+  screen.append(move form)
+  if !state.signup_name.is_empty() { screen.append(ui.paragraph("Preview: {state.signup_name.trim()}")) }
+  if !state.signup_message.is_empty() { screen.append(ui.paragraph(state.signup_message)) }
+  return move screen
+}
+
+fn chat(state: view Demo, lines: view List<String>) -> ui.Node {
+  var screen = layout("Chat")
+  if state.nick.is_empty() {
+    var join = ui.form("join")
+    join.append(ui.field("Your name ", "nick", "", ""))
+    join.append(ui.button("Join", "", ""))
+    screen.append(move join)
+  } else {
+    screen.append(ui.paragraph("You are {state.nick}"))
+  }
+  if lines.is_empty() { screen.append(ui.paragraph("Nothing said yet.")) }
+  var messages = ui.items()
+  for i in 0..lines.len() {
+    var bubble = ui.item()
+    bubble.append(ui.text(lines.at(i)))
+    messages.append(move bubble)
+  }
+  screen.append(move messages)
+  if !state.nick.is_empty() {
+    var form = ui.form("message")
+    form.append(ui.field("Message ", "message", "", ""))
+    form.append(ui.button("Send", "", ""))
+    screen.append(move form)
+  }
+  return move screen
+}
+
+fn count_event(state: mut Demo, event: view yarrow.Event) -> Result<Bool, String> {
+  if !event.kind.eq("click") { return Err("expected a button click") }
+  if event.action.eq("increment") && state.counter < 999999 { state.counter = state.counter + 1 } else if event.action.eq("decrement") && state.counter > -999999 { state.counter = state.counter - 1 } else if event.action.eq("reset") { state.counter = 0 } else { return Err("unknown or out-of-range counter action") }
+  return Ok(true)
+}
+
+fn todo_event(state: mut Demo, event: view yarrow.Event) -> Result<Bool, String> {
+  if event.kind.eq("submit") && event.action.eq("add") {
+    let supplied = match event.field("title") {
+      Some(value) => { move value }
+      None => { return Err("enter one task") }
+    }
+    let title = supplied.trim()
+    if title.is_empty() || title.len() > 200 { return Err("enter a task of 1 to 200 bytes") }
+    if state.tasks.len() >= 100 || state.next_task >= 2147483647 { return Err("task limit reached") }
+    state.tasks.push(Task { id: state.next_task, title: move title, done: false })
+    state.next_task = state.next_task + 1
+    return Ok(true)
+  }
+  if !event.kind.eq("click") { return Err("unknown task action") }
+  var id = 0
+  if !event.value.parse_int(id) { return Err("invalid task number") }
+  for i in 0..state.tasks.len() {
+    if state.tasks.at(i).id != id { continue }
+    if event.action.eq("toggle") {
+      state.tasks[i].done = !state.tasks.at(i).done
+      return Ok(true)
+    }
+    if event.action.eq("remove") {
+      let _ = state.tasks.remove(i)
+      return Ok(true)
+    }
+    return Err("unknown task action")
+  }
+  return Err("task not found")
+}
+
+fn signup_event(state: mut Demo, event: view yarrow.Event) -> Result<Bool, String> {
+  if event.kind.eq("change") {
+    if event.value.len() > 160 { return Err("the field is too long") }
+    if event.action.eq("preview_name") { state.signup_name = event.value.clone() } else if event.action.eq("preview_email") { state.signup_email = event.value.clone() } else { return Err("unknown form action") }
+    return Ok(true)
+  }
+  if !event.kind.eq("submit") || !event.action.eq("signup") { return Err("unknown form action") }
+  let input = match Signup.from_form(event.fields) {
+    Ok(value) => { move value }
+    Err(errors) => { return Err(validation.display(errors)) }
+  }
+  let name = input.name.trim()
+  let email = input.email.trim()
+  if name.len() > 80 || email.len() > 160 { return Err("the submitted fields are too long") }
+  var problems = validation.new()
+  if name.is_empty() { validation.add(problems, "name", "is required") }
+  let at = email.find("@")
+  if at <= 0 || at == email.len() - 1 || email.contains(" ") { validation.add(problems, "email", "enter an email address") }
+  state.signup_name = move name
+  state.signup_email = move email
+  if validation.is_empty(problems) { state.signup_message = String.from("Signed up.") } else { state.signup_message = validation.display(problems) }
+  return Ok(true)
+}
+
+// the one value of a text field, trimmed, of 1 to `most` bytes
+fn typed(event: view yarrow.Event, name: view String, most: Int) -> Result<String, String> {
+  let supplied = match event.field(name) {
+    Some(value) => { move value }
+    None => { return Err("enter one {name}") }
+  }
+  let value = String.from(supplied.trim())
+  if value.is_empty() || value.len() > most { return Err("enter a {name} of 1 to {most} bytes") }
+  return Ok(move value)
+}
+
+fn chat_event(state: mut Demo, event: view yarrow.Event) -> Result<Bool, String> {
+  if !event.kind.eq("submit") { return Err("unknown chat action") }
+  if event.action.eq("join") {
+    state.nick = typed(event, "nick", 30)?
+    return Ok(true)
+  }
+  if !event.action.eq("message") { return Err("unknown chat action") }
+  if state.nick.is_empty() { return Err("join first") }
+  let message = typed(event, "message", 400)?
+  return Ok(true)
+}
+
+impl yarrow.State for Demo {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    if page.eq("/") { return count_event(self, event) }
+    if page.eq("/todos") { return todo_event(self, event) }
+    if page.eq("/signup") { return signup_event(self, event) }
+    if page.eq("/chat") { return chat_event(self, event) }
+    return Err("unknown page")
+  }
+
+  fn announce(view self, page: view String, event: view yarrow.Event) -> Option<String> {
+    if !page.eq("/chat") || !event.action.eq("message") { return None }
+    match typed(event, "message", 400) {
+      Ok(message) => { return Some("{self.nick}: {message}") }
+      Err(_) => { return None }
+    }
+  }
+}

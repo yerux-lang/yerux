@@ -1,0 +1,136 @@
+import std.text as strings
+
+pub struct Props { class_name: String, style: String }
+
+pub fn props(class_name: view String, style: view String) -> Props {
+  return Props { class_name: class_name.clone(), style: style.clone() }
+}
+
+pub enum Kind { TextNode, Div, Paragraph, Heading, Button, Input, Form, Stack, Items, Item, Label, Link }
+
+pub struct Node {
+  kind: Kind,
+  value: String,
+  name: String,
+  event: String,
+  settings: Props,
+  children: List<Node>,
+}
+
+fn node(kind: Kind, value: view String, name: view String, event: view String) -> Node {
+  return Node {
+    kind: kind,
+    value: value.clone(),
+    name: name.clone(),
+    event: event.clone(),
+    settings: props("", ""),
+    children: List<Node>.new()
+  }
+}
+
+pub fn text(value: view String) -> Node { return node(Kind.TextNode, value, "", "") }
+
+pub fn div() -> Node { return node(Kind.Div, "", "", "") }
+
+pub fn paragraph(value: view String) -> Node { return node(Kind.Paragraph, value, "", "") }
+
+pub fn heading(value: view String) -> Node { return node(Kind.Heading, value, "", "") }
+
+pub fn button(label: view String, action: view String, value: view String) -> Node {
+  return node(Kind.Button, label, value, action)
+}
+
+/// Empty action makes this input passive until the enclosing form is submitted.
+pub fn input(name: view String, value: view String, on_change: view String) -> Node {
+  return node(Kind.Input, value, name, on_change)
+}
+
+pub fn form(on_submit: view String) -> Node { return node(Kind.Form, "", "", on_submit) }
+
+pub fn stack() -> Node { return node(Kind.Stack, "", "", "") }
+
+pub fn items() -> Node { return node(Kind.Items, "", "", "") }
+
+pub fn item() -> Node { return node(Kind.Item, "", "", "") }
+
+pub fn label(value: view String) -> Node { return node(Kind.Label, value, "", "") }
+
+pub fn link(caption: view String, path: view String) -> Node { return node(Kind.Link, caption, path, "") }
+
+/// A labelled text input: the component most forms are made of.
+pub fn field(caption: view String, name: view String, value: view String, on_change: view String) -> Node {
+  var group = label(caption)
+  group.children.push(input(name, value, on_change))
+  return move group
+}
+
+impl Node {
+  fn append(mut self, child: Node) { self.children.push(move child) }
+
+  fn styled(mut self, settings: Props) { self.settings = move settings }
+}
+
+fn attr(out: mut String, name: view String, value: view String) {
+  out.push_str(" {name}=\"{strings.escape_html(value)}\"")
+}
+
+fn local_path(path: view String) -> Bool {
+  if !path.starts_with("/") || path.starts_with("//") || path.contains("\\") { return false }
+  for i in 0..path.len() { if path.byte(i) < 32 || path.byte(i) == 127 { return false } }
+  return true
+}
+
+fn tag(kind: Kind) -> String {
+  match kind {
+    Kind.Div => { return String.from("div") }
+    Kind.Paragraph => { return String.from("p") }
+    Kind.Heading => { return String.from("h1") }
+    Kind.Button => { return String.from("button") }
+    Kind.Input => { return String.from("input") }
+    Kind.Form => { return String.from("form") }
+    Kind.Stack => { return String.from("div") }
+    Kind.Items => { return String.from("ul") }
+    Kind.Item => { return String.from("li") }
+    Kind.Label => { return String.from("label") }
+    Kind.Link => { return String.from("a") }
+    Kind.TextNode => { return String.new() }
+  }
+}
+
+fn write_node(out: mut String, n: view Node, depth: Int) {
+  if depth >= 128 { return }
+  if n.kind == Kind.TextNode { out.push_str(strings.escape_html(n.value)); return }
+  let name = tag(n.kind)
+  out.push_str("<{name}")
+  if n.kind == Kind.Stack {
+    if n.settings.class_name.is_empty() { attr(out, "class", "rx-stack") } else { attr(out, "class", "rx-stack {n.settings.class_name}") }
+  } else if !n.settings.class_name.is_empty() { attr(out, "class", n.settings.class_name) }
+  if !n.settings.style.is_empty() { attr(out, "style", n.settings.style) }
+  if n.kind == Kind.Link && local_path(n.name) { attr(out, "href", n.name) }
+  if n.kind == Kind.Button {
+    if n.event.is_empty() { attr(out, "type", "submit") } else {
+      attr(out, "type", "button")
+      attr(out, "data-rx-click", n.event)
+      attr(out, "data-rx-value", n.name)
+    }
+  }
+  if n.kind == Kind.Input {
+    attr(out, "type", "text")
+    attr(out, "name", n.name)
+    attr(out, "value", n.value)
+    if !n.event.is_empty() { attr(out, "data-rx-change", n.event) }
+    out.push_str(">")
+    return
+  }
+  if n.kind == Kind.Form { attr(out, "method", "post"); attr(out, "data-rx-submit", n.event) }
+  out.push_str(">")
+  out.push_str(strings.escape_html(n.value))
+  for i in 0..n.children.len() { write_node(out, n.children.at(i), depth + 1) }
+  out.push_str("</{name}>")
+}
+
+pub fn render(root: view Node) -> String {
+  var out = String.new()
+  write_node(out, root, 0)
+  return move out
+}

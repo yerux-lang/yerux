@@ -1,0 +1,79 @@
+import std.sort
+
+/// An in-memory table. An application that shares it across requests wraps it in Locked.
+pub struct Table<R> { rows: List<R>, version: Int }
+
+pub fn table<R>() -> Table<R> { return Table<R> { rows: List<R>.new(), version: 0 } }
+
+/// Eager independent snapshots. Comparators use the sign of their integer result.
+pub struct QuerySet<R> { rows: List<R> }
+
+pub enum GetError { DoesNotExist, MultipleObjects }
+
+impl Show for GetError {
+  fn show(view self) -> String {
+    match self {
+      GetError.DoesNotExist => { return String.from("the query matched no rows") }
+      GetError.MultipleObjects => { return String.from("the query matched multiple rows") }
+    }
+  }
+}
+
+impl < R: Clone > Table<R> {
+  fn insert(mut self, row: R) { self.rows.push(move row) }
+
+  fn all(view self) -> QuerySet<R> { return QuerySet<R> { rows: self.rows.clone() } }
+}
+
+impl < R: Clone > QuerySet<R> {
+  fn filter(view self, predicate: view fn(view R) -> Bool) -> QuerySet<R> {
+    var rows = List<R>.new()
+    for i in 0..self.rows.len() {
+      if predicate(self.rows.at(i)) { rows.push(self.rows.at(i).clone()) }
+    }
+    return QuerySet<R> { rows: move rows }
+  }
+
+  fn exclude(view self, predicate: view fn(view R) -> Bool) -> QuerySet<R> {
+    var rows = List<R>.new()
+    for i in 0..self.rows.len() {
+      if !predicate(self.rows.at(i)) { rows.push(self.rows.at(i).clone()) }
+    }
+    return QuerySet<R> { rows: move rows }
+  }
+
+  fn order_by(view self, compare: view fn(view R, view R) -> Int) -> QuerySet<R> {
+    var rows = self.rows.clone()
+    sort.stable_by(rows, compare)
+    return QuerySet<R> { rows: move rows }
+  }
+
+  fn get(view self) -> Result<R, GetError> {
+    if self.rows.is_empty() { return Err(GetError.DoesNotExist) }
+    if self.rows.len() != 1 { return Err(GetError.MultipleObjects) }
+    return Ok(self.rows.at(0).clone())
+  }
+
+  fn count(view self) -> Int { return self.rows.len() }
+}
+
+/// A forward, numbered data migration. The application prepares the table before sharing it.
+pub struct Migration<R> { version: Int, apply: fn(mut List<R>) -> Result<Bool, String> }
+
+/// Apply a complete ordered plan atomically to one table. An error leaves rows and version intact.
+pub fn migrate<R: Clone>(target: mut Table<R>, plan: view List<Migration<R>>) -> Result<Int, String> {
+  if target.version < 0 { return Err("invalid table version") }
+  if target.version > plan.len() { return Err("migration plan is older than the table") }
+  for i in 0..plan.len() {
+    if plan.at(i).version != i + 1 { return Err("migration plan must start at 1 and be consecutive") }
+  }
+  if target.version == plan.len() { return Ok(target.version) }
+  var rows = target.rows.clone()
+  for i in target.version..plan.len() {
+    let migration = plan.at(i)
+    if !migration.apply(rows)? { return Err("migration {migration.version} refused") }
+  }
+  target.rows = move rows
+  target.version = plan.len()
+  return Ok(target.version)
+}

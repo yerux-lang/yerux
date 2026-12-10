@@ -1,0 +1,45 @@
+// A browser in the process, for tests: it keeps the cookie and the event token of one visitor.
+import yarrow
+import std.http.server
+
+pub struct Browser { cookie: String, token: String }
+
+pub fn browser() -> Browser { return Browser { cookie: String.new(), token: String.new() } }
+
+pub fn header(answer: view server.Response, name: view String) -> String {
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.eq(name) { return answer.headers.at(i).1.clone() }
+  }
+  return String.new()
+}
+
+fn request<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S>>, raw: view String) -> server.Response {
+  return client.request(raw).unwrap()
+}
+
+/// GET `path`, remembering the cookie and the token of the page.
+pub fn open<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S>>, visitor: mut Browser, path: view String) -> server.Response {
+  let answer = request(client, "GET {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {visitor.cookie}\r\n\r\n")
+  if answer.status != 200 { return move answer }
+  let set = header(answer, "Set-Cookie")
+  if !set.is_empty() { visitor.cookie = set.slice(0, set.find(";")) }
+  let prefix = String.from("data-rx-token=\"")
+  let at = answer.body.find(prefix)
+  if at >= 0 { visitor.token = answer.body.slice(at + prefix.len(), at + prefix.len() + 64) }
+  return move answer
+}
+
+/// POST a urlencoded body as it is.
+pub fn post<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S>>, visitor: view Browser, path: view String, body: view String) -> server.Response {
+  return request(client, "POST {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {visitor.cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {body.len()}\r\n\r\n{body}")
+}
+
+/// An event as the page sends it: `kind` is "click", "change" or "submit"; `fields` is `a=1&b=2`.
+pub fn send<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S>>, visitor: view Browser, path: view String, kind: view String, action: view String, fields: view String) -> server.Response {
+  return post(client, visitor, path, "__rx_token={visitor.token}&__rx_kind={kind}&__rx_action={action}&{fields}")
+}
+
+/// The event stream of a live page; give the app `live_for(0)` so that it ends.
+pub fn listen<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S>>, visitor: view Browser, path: view String) -> server.Response {
+  return request(client, "GET {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {visitor.cookie}\r\nAccept: text/event-stream\r\n\r\n")
+}

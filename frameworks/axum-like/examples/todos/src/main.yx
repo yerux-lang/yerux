@@ -34,7 +34,7 @@ fn position(todos: view Todos, id: Int) -> Int {
 }
 
 fn index(db: view Db, req: mut axum.Request) -> Result<axum.Response, axum.Rejection> {
-  let page = Pagination.from_form(req.query).map_err(axum.invalid)?
+  let page = Pagination.from_form(req.query)?
   let offset = page.offset.unwrap_or(0)
   let limit = page.limit.unwrap_or(100)
   let listed = db.todos.with(|todos| {

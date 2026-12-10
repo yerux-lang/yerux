@@ -34,8 +34,8 @@ impl axum.IntoResponse for AuthError {
   }
 }
 
-// `.map_err(denied)?` on an AuthError answers with it
-fn denied(error: AuthError) -> axum.Rejection {
+// `?` on an AuthError answers with it
+fn rejection_from_auth_error(error: AuthError) -> axum.Rejection {
   return axum.reject_with(error.into_response())
 }
 
@@ -122,9 +122,9 @@ fn credentials(body: view json.Value) -> Result < (String, String), AuthError > 
 
 fn authorize(auth: view Auth, req: mut axum.Request) -> Result<axum.Response, axum.Rejection> {
   let body = req.json_body()?
-  let sent = credentials(body).map_err(denied)?
+  let sent = credentials(body)?
   // a real application looks the client up
-  if !sent.0.eq("foo") || !sent.1.eq("bar") { return Err(denied(AuthError.WrongCredentials)) }
+  if !sent.0.eq("foo") || !sent.1.eq("bar") { return Err(rejection_from_auth_error(AuthError.WrongCredentials)) }
   var out = json.record()
   out.put_str("access_token", issue_token(auth.secret, sent.0, 3600))
   out.put_str("token_type", "Bearer")

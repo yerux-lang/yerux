@@ -1,0 +1,31 @@
+// `?` finds the conversion `<target>_from_<source>` in another module, named without the module of either type.
+import handlers
+import web
+
+struct Mine { n: Int }
+
+fn reply_from_mine(e: Mine) -> web.Reply { return web.Reply { code: e.n } }
+
+fn own() -> Result<Int, web.Reply> {
+  let r: Result<Int, Mine> = Err(Mine { n: 7 })
+  let v = (move r)?
+  return Ok(v)
+}
+
+fn theirs() -> Result<Int, web.Reply> {
+  let v = web.failing()?
+  return Ok(v)
+}
+
+fn show(r: Result<Int, web.Reply>) {
+  match r {
+    Ok(_) => { print("ok") }
+    Err(e) => { print(e.code) }
+  }
+}
+
+fn main() {
+  show(own())
+  show(theirs())
+  show(handlers.checked())
+}
