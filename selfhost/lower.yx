@@ -4945,15 +4945,14 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   } else if kind == "Expr" {
     let inner = ast.child(tree, node, 0)
     let ty = expression_type(l, inner)
-    if tree.at(inner).tag == "Call" && ast.name_at(tree, inner, 0) == "__spawn_owned" {
-      // a handle nobody names is `let _worker = spawn ..`: the worker is joined at the end of the scope
+    if owns(l, ty) {
+      // a value nobody names is `let _x = ..`: it lives until the end of the scope (a worker handle is joined there)
       let made = expression(l, tree, inner)
       var home = made
       if !fresh(l, tree, inner) { home = copy_temporary(l, made, ty) }
       let flag = track(l, -1, home, ty)
       return
     }
-    if owns(l, ty) { unsupported("a value that owns memory and is thrown away") }
     let v = expression(l, tree, inner)
     // `list.pop()` alone is `let _ = list.pop()`, as are `remove`, `swap_remove`, `pop_front` and `pop_back`
     // (the prelude is not rewritten that way)
