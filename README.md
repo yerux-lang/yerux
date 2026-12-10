@@ -4,7 +4,7 @@ Yerux is an experimental compiled language with explicit ownership, second-class
 arithmetic, traits and generics (monomorphised), closures, iterators, `Drop`, OS threads, and a standard library
 written in Yerux itself. The released compiler is written in Rust (`src/`). A second one, written in Yerux
 (`selfhost/`), builds itself and, once installed on Linux x86-64, needs neither Rust nor a C compiler; it does not
-yet build every program ([details](docs/TOOLCHAIN_FREE.md)). Current version: **1.1.0** ([CHANGELOG.md](CHANGELOG.md)).
+yet build every program ([details](docs/TOOLCHAIN_FREE.md)). Current version: **2.0.0-rc3** ([CHANGELOG.md](CHANGELOG.md)).
 
 Two backends share one front end: a C backend (the default, through `cc`; it is the test oracle) and a native
 backend that writes x86-64 Linux ELF files by itself, plus Linux AArch64 and Windows x86-64 (PE) targets.
@@ -14,7 +14,7 @@ backend that writes x86-64 Linux ELF files by itself, plus Linux AArch64 and Win
 Install the latest stable release (Linux x86-64 or AArch64):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/yervix10/yerux/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | sh
 ```
 
 The installer verifies the archive's SHA-256 and puts `yerux` in `~/.local/bin` (add it to your `PATH`);
@@ -24,7 +24,7 @@ See [Releasing Yerux](docs/RELEASING.md) for pinned and offline installs.
 Or build the compiler from source (Rust 1.89 or newer; the default backend also needs a C compiler):
 
 ```sh
-git clone https://github.com/yervix10/yerux && cd yerux
+git clone https://github.com/yerux-lang/yerux && cd yerux
 cargo build --release                 # target/release/yerux
 export PATH="$PWD/target/release:$PATH"
 yerux doctor                          # what this installation can do (C compiler, wine, both backends)

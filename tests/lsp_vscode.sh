@@ -39,7 +39,7 @@ a="$("$Y" lsp </dev/null 2>&1; echo $?)"; b="$("$Y" lsp --stdio </dev/null 2>&1;
 node -e '
 const p = require("./package.json");
 if (p.license !== "MIT OR Apache-2.0") throw new Error("license must match the project: " + p.license);
-if (!p.repository || !/github\.com\/yervix10\/yerux/.test(p.repository.url)) throw new Error("repository link missing");
+if (!p.repository || !/github\.com\/yerux-lang\/yerux/.test(p.repository.url)) throw new Error("repository link missing");
 if (!p.bugs || !p.homepage || !p.icon) throw new Error("bugs, homepage and icon are required");
 const fs = require("fs");
 for (const f of [p.icon, "LICENSE", "LICENSE-APACHE", "README.md"]) if (!fs.existsSync(f)) throw new Error("missing file: " + f);

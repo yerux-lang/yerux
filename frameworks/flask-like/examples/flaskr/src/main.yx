@@ -1,0 +1,112 @@
+// Flaskr, the blog of Flask's tutorial.
+//
+//   yerux run                  a tour of the application, in the process
+//   yerux run -- serve 5000    serves it on http://127.0.0.1:5000
+//
+// FLASK_SECRET_KEY signs the sessions; without it a random key is made, and the logins end with the process.
+import auth
+import blog
+import db
+import flask
+import flask.testing
+import std.crypto
+import std.env
+
+impl flask.Application for db.Flaskr {
+  fn setup(view self, app: mut flask.App<db.Flaskr>) {
+    app.register_blueprint("", "blog", blog.register_routes)
+    app.register_blueprint("/auth", "auth", auth.register_routes)
+  }
+}
+
+fn configuration() -> flask.Config {
+  var key = String.new()
+  match env.get("FLASK_SECRET_KEY") {
+    Some(value) => { key = move value }
+    None => {
+      match crypto.random_hex(32) {
+        Ok(value) => { key = move value }
+        Err(problem) => { panic("no random bytes: {problem.message}") }
+      }
+    }
+  }
+  var cfg = flask.configure(key)
+  cfg.template_folder = String.from("templates")
+  cfg.static_folder = String.from("static")
+  return move cfg
+}
+
+fn field(name: view String, value: view String) -> (String, String) { return (name.clone(), value.clone()) }
+
+fn form(a: view String, x: view String, b: view String, y: view String) -> List < (String, String) > {
+  var out = List < (String, String) >.new()
+  out.push(field(a, x))
+  out.push(field(b, y))
+  return move out
+}
+
+// the lines of a page that say what happened
+fn show(step: view String, answer: view flask.Response) {
+  let location = testing.header(answer, "Location")
+  if !location.is_empty() {
+    print("{step}: {answer.status} -> {location}")
+    return
+  }
+  print("{step}: {answer.status}")
+  let lines = answer.body.split("\n")
+  for i in 0..lines.len() {
+    let line = String.from(lines.at(i).trim())
+    if line.starts_with("<div class=\"flash\">") || line.starts_with("<h1>") && !line.contains("<a ") || line.starts_with("<p") || line.starts_with("<li><span>") {
+      print("    {line}")
+    }
+  }
+}
+
+fn tour() {
+  var client = testing.client(db.open(1000), configuration())
+  let none = List < (String, String) >.new()
+  show("the empty blog", client.get("/"))
+  show("writing without an account", client.get("/create"))
+  show("register", client.post_form("/auth/register", form("username", "ada", "password", "engine")))
+  show("register again", client.post_form("/auth/register", form("username", "ada", "password", "x")))
+  show("wrong password", client.post_form("/auth/login", form("username", "ada", "password", "x")))
+  show("log in", client.post_form("/auth/login", form("username", "ada", "password", "engine")))
+  show("a post without a title", client.post_form("/create", form("title", "", "body", "?")))
+  show("a post", client.post_form("/create", form("title", "Notes", "body", "On the <analytical> engine")))
+  show("the blog", client.get("/"))
+  show("edit it", client.post_form("/2/update", form("title", "Notes G", "body", "Bernoulli numbers")))
+  show("the blog", client.get("/"))
+  show("a post that is not there", client.get("/99/update"))
+  show("log out", client.get("/auth/logout"))
+  show("register another", client.post_form("/auth/register", form("username", "bob", "password", "builder")))
+  show("log in as another", client.post_form("/auth/login", form("username", "bob", "password", "builder")))
+  show("delete a post of someone else", client.post_form("/2/delete", none))
+  show("the stylesheet", client.get("/static/style.css"))
+}
+
+fn main() {
+  let given = env.args()
+  if given.len() >= 2 && given.at(1).eq("serve") {
+    var port = 5000
+    if given.len() >= 3 && !given.at(2).parse_int(port) { panic("not a port") }
+    let _ = flask.run(db.open(crypto.PASSWORD_ITERATIONS), configuration(), port)
+  } else {
+    tour()
+  }
+}
+
+test "only the author changes a post" {
+  var client = testing.client(db.open(1000), configuration())
+  let none = List < (String, String) >.new()
+  assert(client.post_form("/auth/register", form("username", "ada", "password", "engine")).status == 302)
+  assert(client.post_form("/auth/login", form("username", "ada", "password", "engine")).status == 302)
+  assert(client.post_form("/create", form("title", "Notes", "body", "text")).status == 302)
+  assert(client.get("/2/update").status == 200)
+  let _ = client.get("/auth/logout")
+  assert(testing.header(client.post_form("/2/delete", none), "Location").eq("/auth/login"))
+  let _ = client.post_form("/auth/register", form("username", "bob", "password", "builder"))
+  let _ = client.post_form("/auth/login", form("username", "bob", "password", "builder"))
+  assert(client.post_form("/2/delete", none).status == 403)
+  let page = client.get("/")
+  assert(page.body.contains("Notes"))
+}

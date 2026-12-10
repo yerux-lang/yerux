@@ -1380,3 +1380,44 @@ second resolver that works without a tree.
   record's is `to_json`.
 - The selfhost C backend now types `clone()` of a type parameter (352).
 
+## Rewriting Flask (`frameworks/flask-like`)
+
+### 355. Fixed: a `type` alias could not be used before its line
+
+`struct S { r: A }` followed by `type A = Int` said `unknown type 'A'`, while a struct may be used before it is
+written. Worse, generic types are checked first, so a generic struct could never name an alias: the framework's
+`App<S>` failed on `fn(view S) -> Response`, with `Response` re-exported from `std.http.server`. The Rust compiler now
+resolves aliases before that (aliases of generic types keep the order of the file); `yerux-self` already did. Test
+`tests/type_alias_forward.yx`.
+
+### 356. Fixed: `impl Trait for module.Type` said `unknown type`
+
+The module rewriter took the `for` for a loop and `module` for its variable, which hides the import. Only the Rust
+compiler had it. Test `tests/mod_ok/impl_module_type`.
+
+### 357. Open: there is no way to keep a route table in a server
+
+Function values and `dyn` can not go to another thread, and a handler is shared by all of them. The framework rebuilds
+the table for each request (`Application.setup`). A kind of function value that captures nothing and may be shared
+would remove that, and is what a decorator would be here.
+
+### 358. Open: smaller frictions of the same work
+
+- A literal brace in a string is written `{{` / `}}`; `"{%"` and `"{{{{"` make a template engine hard to read.
+  There is no raw string.
+- A name that is a keyword (`scope`) gives `expected a name`, which does not say why.
+- A method cannot have the name of an imported module (`fn json`, `fn template`): `'json' is a module, not a value`.
+- `derive FromConfig` wants `import std.config` without `as`, and then no function of the module may be named
+  `config`. The message says the import is missing when it is only renamed.
+- A package whose root is `src/lib.yx` can not be imported by its own other modules (`import flask` looks for
+  `src/flask.yx`).
+- `yerux test` in a package looks only in `tests/`, and says `cannot read tests/` when the tests are in `src/`.
+- The standard library has no HTML escape and no percent encoder (the framework has both).
+- Added: `Router.add_owned`, because `Router.add` takes only literals (`Text`).
+
+
+### 359. Open: a library String method on a field of a temporary is "not a method"
+
+`mk().s.contains("b")` and `client.get("/").body.find("x")` say `String has no method 'find'`, and the note below
+lists `find` among the methods. With the value in a variable first it works. The message should at least ask for the
+variable, as the one for `.at(i)` on a temporary does.

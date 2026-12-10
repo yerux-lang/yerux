@@ -1,8 +1,8 @@
 # Yerux for VS Code
 
-Support for [Yerux](https://github.com/yervix10/yerux), a compiled language with ownership and borrow checking.
+Support for [Yerux](https://github.com/yerux-lang/yerux), a compiled language with ownership and borrow checking.
 
-![Yerux](https://raw.githubusercontent.com/yervix10/yerux/main/editors/vscode/icons/yerux.png)
+![Yerux](https://raw.githubusercontent.com/yerux-lang/yerux/main/editors/vscode/icons/yerux.png)
 
 ## What you get
 
@@ -16,7 +16,7 @@ Support for [Yerux](https://github.com/yervix10/yerux), a compiled language with
 The extension does **not** include the compiler. Install `yerux` (Linux x86-64 and AArch64):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/yervix10/yerux/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | sh
 yerux doctor        # checks the installation
 ```
 
@@ -39,15 +39,15 @@ If VS Code cannot see `yerux` (typical when it is started from the application l
 * **"the yerux compiler was not found":** install it (above) or set `yerux.serverPath`, then run
   *Yerux: Restart language server*.
 * **Anything else:** open *View → Output → Yerux Language Server* and include what it says when you
-  [report a problem](https://github.com/yervix10/yerux/issues).
+  [report a problem](https://github.com/yerux-lang/yerux/issues).
 
 ## Install without a marketplace
 
-Each [release](https://github.com/yervix10/yerux/releases) of Yerux has the `.vsix`:
+Each [release](https://github.com/yerux-lang/yerux/releases) of Yerux has the `.vsix`:
 
 ```sh
-curl -fsSLO https://github.com/yervix10/yerux/releases/download/v1.1.0/yerux-0.3.1.vsix
-code --install-extension yerux-0.3.1.vsix
+curl -fsSLO https://github.com/yerux-lang/yerux/releases/download/v2.0.0-rc3/yerux-0.4.0.vsix
+code --install-extension yerux-0.4.0.vsix
 ```
 
 ## Building it yourself
@@ -60,7 +60,7 @@ npm run package                 # writes yerux-<version>.vsix
 code --install-extension yerux-*.vsix
 ```
 
-The language server itself is documented in [docs/LSP.md](https://github.com/yervix10/yerux/blob/main/docs/LSP.md).
+The language server itself is documented in [docs/LSP.md](https://github.com/yerux-lang/yerux/blob/main/docs/LSP.md).
 
 ## License
 

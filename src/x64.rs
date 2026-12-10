@@ -4,6 +4,7 @@
 mod windows_ffi;
 mod windows_fs;
 mod windows_net;
+mod windows_random;
 mod windows_relative;
 
 // Yerux native backend for x86-64 (Linux and Windows).
@@ -163,6 +164,7 @@ pub fn validate_windows(ir: &IrProgram) -> Result<(), String> {
                     Some(n)
                         if windows_net::supports(n)
                             || windows_fs::supports(n)
+                            || windows_random::supports(n)
                             || windows_relative::supports(n) =>
                     {
                         continue
@@ -3478,6 +3480,9 @@ fn build(ir: &IrProgram, debug_alloc: bool, os: Os, g: i64, win: WinLayout) -> B
     let relative_files = (os == Os::Windows && windows_relative::reachable(ir))
         .then(|| windows_relative::Stubs::new(&mut a));
     let ffi = (os == Os::Windows).then(|| windows_ffi::Stubs::new(&mut a, ir));
+    let random = (os == Os::Windows)
+        .then(|| windows_random::Stub::new(&mut a, ir))
+        .flatten();
     let has_workers = ir.funcs.iter().any(|f| {
         f.blocks.iter().any(|b| {
             b.insts.iter().any(|i| {
@@ -3780,6 +3785,9 @@ fn build(ir: &IrProgram, debug_alloc: bool, os: Os, g: i64, win: WinLayout) -> B
     }
     if let Some(ffi) = &ffi {
         ffi.emit_init(&mut a, &mut data);
+    }
+    if let Some(random) = &random {
+        random.emit_init(&mut a, &mut data);
     }
     // Startup may append strings for Windows API discovery. The vtables and
     // Float constants follow all such strings in the read-only data section.
@@ -4937,6 +4945,9 @@ fn build(ir: &IrProgram, debug_alloc: bool, os: Os, g: i64, win: WinLayout) -> B
         if let Some(relative_files) = &relative_files {
             relative_files.emit_dispatch(&mut a);
         }
+        if let Some(random) = &random {
+            random.emit_dispatch(&mut a);
+        }
         for (number, stub) in [
             (0, l_osread),
             (1, l_oswrite),
@@ -4966,6 +4977,9 @@ fn build(ir: &IrProgram, debug_alloc: bool, os: Os, g: i64, win: WinLayout) -> B
         }
 
         files.emit(&mut a, winerr);
+        if let Some(random) = &random {
+            random.emit(&mut a);
+        }
         let dos_errno = a.label();
         if let Some(relative_files) = &relative_files {
             relative_files.emit(&mut a, winerr, dos_errno);

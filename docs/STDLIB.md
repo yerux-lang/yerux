@@ -880,8 +880,8 @@ expected one with `crypto.constant_time_eq` (below).
 ### `std.crypto`
 
 `constant_time_eq(a, b)` compares two strings in a time that depends on their lengths only; use it for signatures,
-tokens and password hashes. `random_bytes(n)` and `random_hex(n)` read the kernel's generator (`/dev/urandom`) and
-return a `Result` with an `io.IoError`.
+tokens and password hashes. `random_bytes(n)` and `random_hex(n)` read the system's generator (the getrandom system
+call; `RtlGenRandom` on Windows) and return a `Result` with an `io.IoError`.
 
 `hash_password(password)` returns a line `pbkdf2-sha256$600000$salt$hash` with a random salt, to be stored;
 `verify_password(password, line)` checks one. The iteration count follows OWASP and costs one to three seconds per

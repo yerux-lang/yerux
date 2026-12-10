@@ -101,8 +101,8 @@ The extension in `editors/vscode/` adds the syntax highlighting and starts the s
 
 ```sh
 cd editors/vscode
-npm install && npm run package          # writes yerux-0.3.1.vsix
-code --install-extension yerux-0.3.1.vsix
+npm install && npm run package          # writes yerux-0.4.0.vsix
+code --install-extension yerux-0.4.0.vsix
 ```
 
 If `yerux` is not on the `PATH` VS Code sees, set `yerux.serverPath`. Full design and limits:

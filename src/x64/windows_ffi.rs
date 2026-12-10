@@ -10,7 +10,8 @@ const CRT: [(&str, &str); 4] = [
     ("snprintf", "__stdio_common_vsprintf"),
 ];
 const API_BASE: i64 = windows_relative::API_END;
-const _: () = assert!(API_BASE + 8 * CRT.len() as i64 <= G_SIZE as i64);
+pub(super) const API_END: i64 = API_BASE + 8 * CRT.len() as i64;
+const _: () = assert!(API_END <= G_SIZE as i64);
 
 fn calls(ir: &IrProgram) -> impl Iterator<Item = usize> + '_ {
     ir.funcs

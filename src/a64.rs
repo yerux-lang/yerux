@@ -626,6 +626,7 @@ impl LinuxSyscall {
             263 => Direct(35),  // unlinkat
             271 => Direct(73),  // ppoll
             293 => Direct(59),  // pipe2
+            318 => Direct(278), // getrandom
             332 => Direct(291), // statx
             _ => return None,
         })

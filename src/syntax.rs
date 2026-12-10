@@ -1838,6 +1838,8 @@ pub struct Parser {
     pub types: Types,
     gtypes: HashMap<String, GenType>,
     pub gfns: Vec<GenFn>,
+    alias_items: Vec<usize>,
+    early_aliases: HashSet<usize>,
     pub traits: Vec<TraitDef>,
     pub impls: Vec<ImplDef>,
     /// files (module load order) of the standard library, set by the driver for the checker
@@ -1995,6 +1997,8 @@ impl Parser {
             types,
             gtypes: HashMap::new(),
             gfns: vec![],
+            alias_items: vec![],
+            early_aliases: HashSet::new(),
             traits: vec![],
             impls: vec![],
             std_files: Default::default(),
@@ -2810,6 +2814,7 @@ impl Parser {
                 && matches!(self.peek_at(1), Tok::Id(_))
             {
                 let line = self.pos().line;
+                self.alias_items.push(self.i);
                 while !matches!(self.peek(), Tok::Eof) && self.pos().line == line {
                     self.bump();
                 }
@@ -2866,6 +2871,59 @@ impl Parser {
         Ok(())
     }
 
+    // `type Name = T` may be used before its line, like a struct: a generic type that is instantiated first, or a
+    // field written above, must find it. Aliases of generic types are left to the declaration order.
+    fn register_aliases(&mut self) {
+        let mut waiting = std::mem::take(&mut self.alias_items);
+        let names: HashSet<String> = waiting
+            .iter()
+            .filter_map(|&at| match &self.t[at + 1].t {
+                Tok::Id(n) => Some(n.clone()),
+                _ => None,
+            })
+            .collect();
+        loop {
+            let before = waiting.len();
+            waiting.retain(|&at| {
+                let Tok::Id(name) = self.t[at + 1].t.clone() else {
+                    return false;
+                };
+                if self.names.contains_key(&name)
+                    || BUILTIN_TYPES.contains(&name.as_str())
+                    || numeric::NUMERIC_TYPE_NAMES.contains(&name.as_str())
+                {
+                    return false; // reported at its line
+                }
+                let line = self.t[at].pos.line;
+                let blocked = self.t[at + 2..]
+                    .iter()
+                    .take_while(|t| t.pos.line == line)
+                    .any(|t| match &t.t {
+                        Tok::Id(n) => {
+                            self.gtypes.contains_key(n)
+                                || (names.contains(n) && !self.names.contains_key(n))
+                        }
+                        _ => false,
+                    });
+                if blocked || self.t[at + 2].t != Tok::Sym("=") {
+                    return true;
+                }
+                self.i = at + 3;
+                match self.ty() {
+                    Ok(alias) => {
+                        self.names.insert(name, alias);
+                        self.early_aliases.insert(at + 1);
+                        false
+                    }
+                    Err(_) => true,
+                }
+            });
+            if waiting.len() == before {
+                break;
+            }
+        }
+    }
+
     pub fn program(&mut self) -> PR<Program> {
         let program = self.program_items()?;
         match self.const_error.take() {
@@ -2876,6 +2934,7 @@ impl Parser {
 
     fn program_items(&mut self) -> PR<Program> {
         self.register_generics()?;
+        self.register_aliases();
         self.i = 0;
         let mut funcs = vec![];
         let mut externs = vec![];
@@ -2898,8 +2957,9 @@ impl Parser {
             }
             if matches!(self.peek(), Tok::Id(n) if n == "type") {
                 self.bump();
+                let early = self.early_aliases.contains(&self.i);
                 let (name, pos) = self.ident()?;
-                if self.names.contains_key(&name)
+                if !early && self.names.contains_key(&name)
                     || BUILTIN_TYPES.contains(&name.as_str())
                     || numeric::NUMERIC_TYPE_NAMES.contains(&name.as_str())
                 {
@@ -5262,7 +5322,9 @@ fn unfinished_item(tokens: &[Token]) -> bool {
         }
     }
     (tail..tokens.len()).any(|i| {
-        let Tok::Id(word) = &tokens[i].t else { return false };
+        let Tok::Id(word) = &tokens[i].t else {
+            return false;
+        };
         match word.as_str() {
             "struct" | "enum" | "trait" | "impl" | "let" => true,
             "fn" => !matches!(tokens.get(i + 1).map(|t| &t.t), Some(Tok::Sym("("))),
@@ -5522,8 +5584,7 @@ fn derive_from(
     if !*is_struct {
         return refuse("struct__");
     }
-    let word =
-        |k: usize, w: &str| matches!(user.get(k).map(|t| &t.t), Some(Tok::Id(x)) if x == w);
+    let word = |k: usize, w: &str| matches!(user.get(k).map(|t| &t.t), Some(Tok::Id(x)) if x == w);
     let imported = (0..user.len()).any(|k| {
         word(k, "import")
             && word(k + 1, "std")

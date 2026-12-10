@@ -3,7 +3,6 @@
 //   import std.crypto      then      crypto.hash_password("secret")?      crypto.verify_password("secret", stored)
 //
 // The hashes themselves (SHA-256, HMAC-SHA-256) are in std.hash. std.rand is not a source of secrets: use this.
-import std.fs
 import std.hash
 import std.hex
 import std.io
@@ -25,16 +24,25 @@ pub fn constant_time_eq(a: view String, b: view String) -> Bool {
   return seen == 0
 }
 
-/// `n` bytes from the kernel's random generator (/dev/urandom).
+/// `n` bytes from the system's random generator: the getrandom system call (the same source as /dev/urandom), and
+/// RtlGenRandom on Windows.
 pub fn random_bytes(n: Int) -> Result<List<UInt8>, io.IoError> {
   var out = List<UInt8>.new()
   if n <= 0 { return Ok(move out) }
-  var source = fs.open("/dev/urandom")?
+  let size = 4096
+  let buffer = __alloc(size)
   while out.len() < n {
-    let got = source.read_bytes(n - out.len())?
-    if got.len() == 0 { return Err(io.custom_error(io.IoErrorKind.Other, "/dev/urandom: no more random bytes")) }
-    for i in 0..got.len() { out.push(got[i]) }
+    var want = n - out.len()
+    if want > size { want = size }
+    let got = __syscall(318, buffer, want, 0, 0, 0, 0)
+    if got == -4 { continue } // interrupted
+    if got <= 0 {
+      __free(buffer)
+      return Err(io.os_error("getrandom", "the system generator", 0 - got))
+    }
+    for i in 0..got { out.push(__load8(buffer + i).to_uint8()) }
   }
+  __free(buffer)
   return Ok(move out)
 }
 

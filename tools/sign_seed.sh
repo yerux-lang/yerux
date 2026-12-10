@@ -6,6 +6,7 @@
 # SEED_DIR is the output of `selfhost/binary-seed.sh pack`. Writes ARCHIVE.tar.gz, ARCHIVE.tar.gz.sig (OpenSSH
 # signature) and ARCHIVE.tar.gz.sha256, checks the signature against the committed public key and prints the SHA-256 of
 # the seed's MANIFEST, which whoever bootstraps from it pins. Nothing leaves this machine.
+# With YERUX_SIGN_AGENT_SOCK=path the key is taken from an ssh-agent that already holds it.
 source "$(dirname "${BASH_SOURCE[0]}")/seed_keys.sh"
 source "$seed_root/selfhost/binary-seed.sh"
 
@@ -25,7 +26,12 @@ verify_binary_seed "$seed" "$digest"
 
 env -u TAR_OPTIONS LC_ALL=C tar -C "$seed" --format=ustar --sort=name --mtime="@${SOURCE_DATE_EPOCH:-0}" \
   --owner=0 --group=0 --numeric-owner -cf - . | env -u GZIP gzip -n >"$archive"
-ssh-keygen -q -Y sign -f "$private_key" -n "$namespace" <"$archive" >"$archive.sig"
+if [[ -n ${YERUX_SIGN_AGENT_SOCK:-} ]]; then
+  # the key is loaded in an ssh-agent (ssh-add asked the passphrase there); sign through it
+  SSH_AUTH_SOCK=$YERUX_SIGN_AGENT_SOCK ssh-keygen -q -Y sign -U -f "$private_key.pub" -n "$namespace" "$archive"
+else
+  ssh-keygen -q -Y sign -f "$private_key" -n "$namespace" "$archive"
+fi
 (cd "$(dirname "$archive")" && sha256sum -- "$(basename "$archive")" >"$(basename "$archive").sha256")
 # the key that signed must be the one the repository publishes
 if ! "$seed_root/tools/verify_seed.sh" "$archive" >/dev/null; then
