@@ -3,7 +3,7 @@ const vscode = require("vscode");
 const { LanguageClient } = require("vscode-languageclient/node");
 const { probe } = require("./server");
 
-const INSTALL_URL = "https://github.com/yervix10/yerux#install-and-run";
+const INSTALL_URL = "https://github.com/yerux-lang/yerux#install-and-run";
 
 let client;
 

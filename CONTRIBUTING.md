@@ -8,7 +8,7 @@ reproduces the problem (see the issue templates), and a test that pins the fix.
 Rust **1.89 or newer**; the default (C) backend also needs a C compiler on the machine that runs the compiler.
 
 ```sh
-git clone https://github.com/yervix10/yerux && cd yerux
+git clone https://github.com/yerux-lang/yerux && cd yerux
 cargo build --release          # target/release/yerux, standard library embedded
 export PATH="$PWD/target/release:$PATH"
 yerux doctor                   # C compiler, wine, both backends: says whether the installation is complete

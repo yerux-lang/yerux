@@ -116,8 +116,8 @@ place with its sibling stages and runtime. For the seed format, see the
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/yervix10/yerux/main/install.sh | sh
-curl -fsSL https://raw.githubusercontent.com/yervix10/yerux/main/install.sh | YERUX_VERSION=1.1.0 sh
+curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | YERUX_VERSION=1.1.0 sh
 ```
 
 The second command selects the candidate explicitly once GitHub publishes it.

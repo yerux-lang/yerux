@@ -102,7 +102,7 @@ else
     aarch64|arm64) arch=aarch64 ;;
     *) die "unsupported CPU architecture: $(uname -m)" ;;
   esac
-  base="${YERUX_RELEASE_BASE_URL:-https://github.com/yervix10/yerux/releases}"
+  base="${YERUX_RELEASE_BASE_URL:-https://github.com/yerux-lang/yerux/releases}"
   base="${base%/}"
   url="${YERUX_URL:-}"
   version="${YERUX_VERSION:-}"
@@ -204,5 +204,5 @@ printf '\n%sNext steps%s\n' "$b" "$z"
 printf '    %syerux doctor%s                       %scheck what this installation can do%s\n' "$c" "$z" "$d" "$z"
 printf '    %syerux new hello && cd hello%s        %sa project: yerux.toml + src/main.yx%s\n' "$c" "$z" "$d" "$z"
 printf '    %syerux run%s                          %sbuild and run it%s\n' "$c" "$z" "$d" "$z"
-printf '  Guide: %shttps://github.com/yervix10/yerux/blob/main/docs/GUIDE.md%s\n' "$bl" "$z"
-printf '  Bugs:  %shttps://github.com/yervix10/yerux/issues%s\n' "$bl" "$z"
+printf '  Guide: %shttps://github.com/yerux-lang/yerux/blob/main/docs/GUIDE.md%s\n' "$bl" "$z"
+printf '  Bugs:  %shttps://github.com/yerux-lang/yerux/issues%s\n' "$bl" "$z"
