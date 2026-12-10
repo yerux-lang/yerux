@@ -74,6 +74,8 @@ struct Template {
   trait_name: String,
   generics: List<String>,
   method_params: List<String>,
+  // the impl's parameters bounded `Copy`: a conditional `Drop` applies only to arguments that own nothing
+  copies: List<String>,
 }
 
 struct Instance { node: Int, name: String, owner: String, sub: type_terms.Substitution }
@@ -1860,6 +1862,50 @@ fn method_sub(template: view Template, owner: view String) -> type_terms.Substit
   return sub
 }
 
+fn copy_bounded(tree: view List<ast.AstNode>, generics: Int) -> List<String> {
+  var names = List<String>.new()
+  var at = generics + 1
+  while at < tree.at(generics).end {
+    if tree.at(at).tag == "Generic" {
+      let bounds = ast.child(tree, at, 1)
+      var bound = bounds + 1
+      while bound < tree.at(bounds).end {
+        if ast.decoded_name(tree, bound) == "Copy" { names.push(ast.name_at(tree, at, 0)) }
+        bound = tree.at(bound).end
+      }
+    }
+    at = tree.at(at).end
+  }
+  return move names
+}
+
+// does a field of the type own memory, whatever destructors it has?
+fn owns_fields(l: view Lower, ty: view String) -> Bool {
+  if ty == "String" || is_list(ty) || is_box(l, ty) || ty.starts_with("fn(") ||
+    ty.starts_with("JoinHandle<") || ty.starts_with("Shared<") || ty == "LockGuard" { return true }
+  let k = shape(l, ty)
+  if k >= 0 {
+    for f in 0..l.shapes.at(k).types.len() { if owns_fields(l, field_type(l, ty, k, f)) { return true } }
+    return false
+  }
+  let e = sum(l, ty)
+  if e < 0 { return false }
+  for v in 0..l.sums.at(e).cases.len() {
+    for f in 0..l.sums.at(e).cases.at(v).types.len() { if owns_fields(l, carried(l, ty, e, v, f)) { return true } }
+  }
+  return false
+}
+
+// Do the arguments meet the `T: Copy` bounds of a conditional `Drop`? The fields are asked first: asking about
+// destructors first could come back to this very type.
+fn drop_applies(l: view Lower, candidate: view Template, sub: view type_terms.Substitution) -> Bool {
+  for name in candidate.copies {
+    let given = type_terms.substitute(name, sub)
+    if owns_fields(l, given) || owns(l, given) { return false }
+  }
+  return true
+}
+
 fn find_method(l: view Lower, owner: view String, name: view String, trait_name: view String) -> Int {
   let base = type_terms.base(owner)
   for pass in 0..2 {
@@ -1872,7 +1918,8 @@ fn find_method(l: view Lower, owner: view String, name: view String, trait_name:
         if candidate.owner == owner { return k }
       } else {
         let sub = method_sub(candidate, owner)
-        if !sub.values.contains("?") && type_terms.substitute(candidate.owner, sub) == owner { return k }
+        if !sub.values.contains("?") && type_terms.substitute(candidate.owner, sub) == owner &&
+          (candidate.trait_name != "Drop" || drop_applies(l, candidate, sub)) { return k }
       }
     }
   }
@@ -7687,7 +7734,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
       let generics = generic_names(tree, ast.child(tree, declaration, 1))
       if appended(l, tree, declaration) { l.appended.push(declaration) }
       if generics.len() > 0 || from_library(l, declaration) {
-        l.templates.push(Template { node: declaration, name: move name, owner: String.new(), trait_name: String.new(), generics: move generics, method_params: List<String>.new() })
+        l.templates.push(Template { node: declaration, name: move name, owner: String.new(), trait_name: String.new(), generics: move generics, method_params: List<String>.new(), copies: List<String>.new() })
       } else {
         declarations.push(declaration)
         names.push(move name)
@@ -7742,6 +7789,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
           trait_name: String.from(trait_name),
           generics: move copied,
           method_params: move method_params,
+          copies: copy_bounded(tree, ast.child(tree, declaration, 0)),
         })
         method = tree.at(method).end
       }
