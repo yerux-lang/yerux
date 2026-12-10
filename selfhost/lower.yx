@@ -547,8 +547,9 @@ fn fresh(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
         (name == "new" || name == "from_runtime_word")
     }
     let nodes = method_nodes(l, tree, node, target)
-    // a temporary receiver gets a variable around the call, so the whole thing is a block too
-    if l.signatures.at(target).receiver && !is_stored(l, tree, ast.child(tree, node, 0)) { return false }
+    // a temporary receiver gets a variable around the call, so the whole thing is a block too; an adapter takes
+    // `self` though its instance is a plain function
+    if (l.signatures.at(target).receiver || iter_adapter(l, tree, node) >= 0) && !is_stored(l, tree, ast.child(tree, node, 0)) { return false }
     // A call with hidden borrowed temporaries is a block expression. The surrounding binding copies its result.
     return !lends_temporaries(l, tree, nodes, target) && !guards(l, tree, nodes, l.signatures.at(target).lent)
   }
@@ -5859,7 +5860,6 @@ fn for_iterator(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view 
   if target < 0 { unsupported("a `for` over {ty}") }
   let result = String.from(l.signatures.at(target).result)
   let item = type_terms.first_argument(result)
-  if owns(l, item) { unsupported("a `for` over an iterator of {item}") }
   let e = sum(l, result)
   if e < 0 { unsupported("a `for` over {ty}") }
   let saved = l.site
@@ -5892,35 +5892,58 @@ fn for_iterator(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view 
   call.args.push(receiver)
   if l.signatures.at(target).lib { mark_position(l) }
   emit(l, move call)
+  // an item with memory of its own: what `next` gave is a temporary the name takes it from
+  var whole = -1
+  if owns(l, result) { whole = track(l, -1, out, result) }
+  let inner = l.owned.len()
   let which = load(l, out, 0)
-  let join = block(l)
+  // as a `match` over a temporary that owns memory, the join comes after the arms
+  var join = -1
+  if whole < 0 { join = block(l) }
   let some = block(l)
   let next = block(l)
+  if whole >= 0 { join = block(l) }
   let wanted = constant(l, case_of(l, e, "Some"))
   let equal = binary(l, "Eq", which, wanted)
   terminate(l, ir.Term.Branch(equal, some, next))
   l.current = some
   if ast.name_at(tree, node, 1) != "_" {
     let id = binding(l, tree, node)
-    if is_scalar(item) && !l.boxed.at(id) { l.values.set(id, load(l, out, 8)) } else if is_scalar(item) { declare(l, id, load(l, out, 8)) } else {
+    if owns(l, item) {
+      var offsets = List<Int>.new()
+      var one_word = List<Bool>.new()
+      offsets.push(8)
+      one_word.push(false)
+      let s = Subject { root: out, offsets: move offsets, one_word: move one_word, ty: String.from(item) }
+      move_out(l, id, s)
+      clear_flag(l, whole)
+    } else if is_scalar(item) && !l.boxed.at(id) { l.values.set(id, load(l, out, 8)) } else if is_scalar(item) { declare(l, id, load(l, out, 8)) } else {
       let part = offset_by(l, out, 8)
       l.values.set(id, copy_temporary(l, part, item))
     }
   }
   statements(l, tree, ast.child(tree, node, 5), -1)
-  leave(l, mark)
+  leave(l, inner)
   jump(l, join)
   l.current = next
-  let stop = block(l)
-  let never = block(l)
-  jump(l, stop)
-  l.current = stop
-  jump(l, end)
-  l.current = block(l)
-  jump(l, join)
-  l.current = never
-  jump(l, join)
+  if whole >= 0 {
+    drop_from(l, mark)
+    jump(l, end)
+    l.current = block(l)
+    jump(l, join)
+  } else {
+    let stop = block(l)
+    let never = block(l)
+    jump(l, stop)
+    l.current = stop
+    jump(l, end)
+    l.current = block(l)
+    jump(l, join)
+    l.current = never
+    jump(l, join)
+  }
   l.current = join
+  leave(l, mark)
   jump(l, head)
   let done = l.loops.pop()
   l.current = end
@@ -8231,8 +8254,8 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
         pending.push(move instance)
       }
     }
-  } else if tree.at(node).tag == "For" && tree.at(ast.child(tree, node, 3)).tag != "IterRange" &&
-      iterates(l, expression_type(l, ast.child(tree, node, 3))) {
+  } else if tree.at(node).tag == "For" && tree.at(ast.child(tree, node, 3)).tag != "IterRange" {
+    // the iterator's shape may not be made yet: only the method is looked for
     request_method(l, expression_type(l, ast.child(tree, node, 3)), "next", "", pending, seen)
   } else if tree.at(node).tag == "Match" || tree.at(node).tag == "MatchExpr" {
     // a string pattern compares with the library's `eq` of the type matched

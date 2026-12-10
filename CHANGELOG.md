@@ -5,7 +5,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 ## Unreleased
 
 - `selfhost/lower.yx` folds `comptime` expressions (the compile-time evaluator also takes `[v; N]` with a named `N`) and
-  takes `get`, `swap`, `split_at` and `clone` of arrays and slices; a fixed-size array parameter is lent the array.
+  takes `get`, `swap`, `split_at` and `clone` of arrays and slices, and `for` over iterators whose items own memory; a
+  fixed-size array parameter is lent the array.
 - `tools/gen_release_key.sh`, `tools/sign_seed.sh` and `tools/verify_seed.sh` prepare a signed binary seed locally;
   `unpack-signed` now checks every step even when its function is sourced and called in a condition.
 - `yerux-self` reports panic positions like `yerux` (all of them under `YERUX_LOCS`, `YERUX_BACKTRACE` or `--debug`),
