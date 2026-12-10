@@ -1210,8 +1210,12 @@ fn if_stmt_in(p: mut Parser, value: Bool) -> String {
 
 fn loop_stmt(p: mut Parser, label: view String, is_parallel: Bool) -> String {
   let line = p.tokens.at(p.i).line
+  // a labelled loop is placed at its label (`name :` before the keyword), like the Rust compiler does
+  var start = p.i
+  if label != "_" { start = p.i - 2 }
   if !is_parallel && eat_kw(p, "while") {
-    let at = p.i - 1
+    var at = p.i - 1
+    if label != "_" { at = start }
     let cond = parse_expr(p)
     return positioned(p, node3("While", label, cond, block(p)), at)
   }
@@ -1265,7 +1269,9 @@ fn loop_stmt(p: mut Parser, label: view String, is_parallel: Bool) -> String {
   var made = "For({label},{n},{mutable},{iter},{step},{body})"
   // `for mut x`: what is wrong with `mut` is reported at the loop variable
   if mutable && p.build { made = "{made.slice(0, made.len() - 1)},Binder({positioned(p, node1("At", n), binder)}))" }
-  return positioned(p, move made, keyword)
+  var placed_at = keyword
+  if label != "_" { placed_at = start }
+  return positioned(p, move made, placed_at)
 }
 
 // `if c { .. v } else { .. w }` where a value is wanted: both branches are required.

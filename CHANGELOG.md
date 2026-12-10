@@ -8,6 +8,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   and `tests/run_all.sh` with `YERUX_BIN` builds a fresh selfhost runtime: the `--fast` run passes (friction 338).
 - `yerux-self` reports a type without `Show` inside a generic `impl` like `yerux check` instead of
   `codegen: Show for T`, and agrees on six more diagnostics (friction 337).
+- `selfhost/lower.yx` (native path without Rust) also takes labelled loops, printing a `Char`, negated typed literals,
+  tuple assignment, `+` on Strings, closures and match arms that give no value, and programs that declare their own
+  `Box`.
 - `yerux-self` accepts `to_string()` on an impl's type parameter and rejects `dyn Trait` as a generic argument outside
   `Box`, like `yerux check` (friction 336).
 - `selfhost/lower.yx` (native path without Rust) takes `type` aliases, `for .. step`, `from`/`try_from` of ranges, printing
