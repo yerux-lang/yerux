@@ -3,8 +3,8 @@
 // live in x64/windows_*.rs. Not covered: parsing, checking, optimizing. Selfhost twin: selfhost/x64.yx. See BACKEND.md.
 mod windows_ffi;
 mod windows_fs;
-mod windows_random;
 mod windows_net;
+mod windows_random;
 mod windows_relative;
 
 // Yerux native backend for x86-64 (Linux and Windows).
