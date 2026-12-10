@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self build` compiles every example natively: `for` over a list that is an element (`grid.at(i)`) and
+  `byte` of a temporary String are lowered (friction 348).
 - `yerux-self` has `version` and `doctor`, and `test` runs without `timeout` in `PATH`. `yerux new` writes a file
   that `fmt --check` accepts (friction 347).
 - `yerux-self build` compiles server programs natively: in a program with workers, any borrowed place (a field of a

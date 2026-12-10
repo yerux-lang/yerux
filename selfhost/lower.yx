@@ -3989,6 +3989,9 @@ fn with_temporary(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int 
     let arguments = ast.child(tree, node, 2)
     let index = expression(l, tree, ast.child(tree, arguments, 0))
     d = read_character(l, name, home, index)
+  } else if name == "byte" {
+    let arguments = ast.child(tree, node, 2)
+    d = string_byte(l, home, expression(l, tree, ast.child(tree, arguments, 0)))
   } else {
     unsupported("the method {name} of a temporary")
   }
@@ -5772,7 +5775,8 @@ fn for_sequence(l: mut Lower, tree: view List<ast.AstNode>, node: Int, given: vi
   let array = is_array(ty)
   let literal = array && tree.at(source).tag == "Array"
   if !plain_for || ast.name_at(tree, node, 1) == "_" ||
-    (tree.at(source).tag != "Var" && tree.at(source).tag != "Field" && !literal && (array || !temporary)) {
+    (tree.at(source).tag != "Var" && tree.at(source).tag != "Field" && !literal && !is_element(l, tree, source) &&
+      (array || !temporary)) {
     unsupported("this `for` over {ty}")
   }
   if part && tree.at(source).tag != "Var" && tree.at(source).tag != "Field" { unsupported("this `for` over a slice") }

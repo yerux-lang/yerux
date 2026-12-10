@@ -1297,5 +1297,10 @@ Fixed: both `new` templates indent with 2 spaces, as `fmt` does; `yerux-self ver
 (installed with the runtime and kept in binary seeds) and `yerux-self doctor` checks the stages and host tools;
 `yerux-self test` runs the tests without a limit, and says so, when `timeout` is missing; `docs/CLI.md` no longer
 says that `yerux-self fmt` takes explicit files only; `tests/selfhost_diagnostics.sh` runs `step_zero_runtime` on the
-default backend. Still open: `rxdfa` (a `for` over a `List`) and `gradebook` (a method of a temporary) do not
-lower natively.
+default backend.
+
+### 348. The last two examples that did not build natively
+
+`rxdfa` iterates a list that is an element of another (`for pc in d.raw.at(s)`) and `gradebook` takes a byte of a
+returned String (`s.letter().byte(0)`). `selfhost/lower.yx` now lowers both, with the same IR as Rust
+(`tests/lower_ir/for_element_list.yx`), so every numbered and `examples/real/` program builds natively.
