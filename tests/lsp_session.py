@@ -7,6 +7,7 @@ and a sample of renames (items and locals) whose WorkspaceEdit is applied to a c
 check. Then didChange sessions (a syntax error and a type error get diagnostics with the right line and a range,
 the fix clears them) and completion / signatureHelp / prepareRename on a small file.
 usage: tests/lsp_session.py [--all]   (default: a sample of renames per project; --all renames every item and local)
+       tests/lsp_session.py --hover       (same-file top-level signatures)
        tests/lsp_session.py --definition  (same-file top-level go-to-definition)
        tests/lsp_session.py --syntax      (document sync and syntax diagnostics only)
        tests/lsp_session.py --transport   (JSON-RPC framing and lifecycle only)
@@ -304,6 +305,42 @@ def definition_session():
         L.close()
 
 
+def hover_session():
+    L = LSP()
+    try:
+        init = L.req("initialize", {"capabilities": {}})["result"]
+        if not init["capabilities"].get("hoverProvider"):
+            fail("initialize: hoverProvider missing")
+        with tempfile.TemporaryDirectory(prefix="lsp_hover_") as d:
+            source = ('pub fn twice(\n  n: Int\n) -> Int { return n * 2 }\n'
+                      'struct Pair { n: Int }\n'
+                      'fn main() { print("🙂 twice"); print(twice(Pair { n: 3 }.n)) }\n')
+            u = L.open(os.path.join(d, "unsaved.yx"), source)
+
+            def check(text, name, signature, *, literal=False):
+                line = text.splitlines()[-1]
+                at = line.index(name) if literal else line.rindex(name)
+                column = len(line[:at].encode("utf-16-le")) // 2
+                start = {"line": 4, "character": column}
+                reply = L.req("textDocument/hover", {"textDocument": {"uri": u}, "position": start})
+                expected = None
+                if signature is not None:
+                    expected = {"contents": {"kind": "markdown", "value": "```yerux\n" + signature + "\n```"},
+                                "range": {"start": start, "end": {"line": 4, "character": column + len(name)}}}
+                if reply.get("result", reply) != expected:
+                    fail("hover on %s: expected %r, got %r" % (name, expected, reply))
+
+            check(source, "twice", "pub fn twice(\n  n: Int\n) -> Int")
+            check(source, "Pair", "struct Pair { n: Int }")
+            check(source, "twice", None, literal=True)
+            changed = source.replace("n: Int\n", "value: Int\n").replace("return n * 2", "return value * 2")
+            L.note("textDocument/didChange", {"textDocument": {"uri": u, "version": 2},
+                                             "contentChanges": [{"text": changed}]})
+            check(changed, "twice", "pub fn twice(\n  value: Int\n) -> Int")
+    finally:
+        L.close()
+
+
 def session(proj):
     files = project_files(proj)
     main = main_of(files) or files[0]
@@ -464,6 +501,10 @@ def small_session():
 
 
 if __name__ == "__main__":
+    if "--hover" in sys.argv:
+        hover_session()
+        print("lsp hover: failures %d" % len(fails))
+        sys.exit(1 if fails else 0)
     if "--definition" in sys.argv:
         definition_session()
         print("lsp definition: failures %d" % len(fails))

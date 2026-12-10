@@ -247,7 +247,73 @@ fn syntax(stages: view String, work: view String, source: view String) -> Option
   }
 }
 
-struct Declaration { name: String, line: Int, start: Int }
+struct Declaration { name: String, line: Int, start: Int, head: Int, keyword: Int }
+
+fn line_range(line: Int, start: Int, end: Int) -> String {
+  return "{{\"start\":{{\"line\":{line},\"character\":{start}}},\"end\":{{\"line\":{line},\"character\":{end}}}}}"
+}
+
+fn symbol_depth(depth: Int, symbol: view String) -> Int {
+  if symbol == "{{" || symbol == "(" || symbol == "[" { return depth + 1 }
+  if depth > 0 && (symbol == "}}" || symbol == ")" || symbol == "]") { return depth - 1 }
+  return depth
+}
+
+fn token_offset(fields: view List<String>, lines: view List<String>) -> Int {
+  var line = 0
+  var column = 0
+  fields.at(0).parse_int(line)
+  fields.at(1).parse_int(column)
+  if line < 1 || line > lines.len() || column < 1 { return -1 }
+  var offset = 0
+  for i in 0..(line - 1) { offset = offset + lines.at(i).len() + 1 }
+  let text = lines.at(line - 1)
+  var at = 0
+  for i in 1..column {
+    if at >= text.len() { break }
+    at = at + text.char_size(at)
+  }
+  return offset + at
+}
+
+fn item_signature(source: view String, lines: view List<String>, rows: view List<String>,
+    declaration: view Declaration) -> String {
+  let keyword_row = rows.at(declaration.keyword).split(":")
+  let keyword = unhex(keyword_row.at(3))
+  let head = rows.at(declaration.head).split(":")
+  let start = token_offset(head, lines)
+  if start < 0 { return String.new() }
+  if keyword == "const" || keyword == "type" {
+    let line = source.slice(start, source.len())
+    let newline = line.find("\n")
+    if newline < 0 { return line.trim_end() }
+    return line.slice(0, newline).trim_end()
+  }
+
+  let include_body = keyword == "struct" || keyword == "enum"
+  var depth = 0
+  var body = false
+  for i in (declaration.keyword + 2)..rows.len() {
+    let fields = rows.at(i).split(":")
+    if fields.len() != 4 || fields.at(2) != "Sym" { continue }
+    let symbol = unhex(fields.at(3))
+    if depth == 0 && symbol == "{{" {
+      if !include_body {
+        let end = token_offset(fields, lines)
+        if end > start { return source.slice(start, end).trim_end() }
+        break
+      }
+      body = true
+    }
+    depth = symbol_depth(depth, symbol)
+    if depth == 0 && body {
+      let end = token_offset(fields, lines)
+      if end > start && end < source.len() { return source.slice(start, end + 1) }
+      break
+    }
+  }
+  return "{keyword} {declaration.name}"
+}
 
 fn is_item_keyword(name: view String) -> Bool {
   return name == "fn" || name == "struct" || name == "enum" || name == "trait" ||
@@ -255,18 +321,23 @@ fn is_item_keyword(name: view String) -> Bool {
 }
 
 // Scan positioned lexer rows so comments and strings cannot look like declarations.
-fn find_definition(document: view Document, position: view json.Value, raw: view String) -> String {
+fn lookup_item(document: view Document, position: view json.Value, raw: view String, hover: Bool) -> String {
   let requested_line = int_field(position, "line")
   let requested_column = int_field(position, "character")
   let lines = document.source.split("\n")
   if requested_line < 0 || requested_line >= lines.len() || requested_column < 0 { return String.from("null") }
   var declarations = List<Declaration>.new()
   var selected = String.new()
+  var selected_start = 0
+  var keyword = -1
+  var public = -1
+  var head = -1
   var depth = 0
   var expect_name = false
   var qualified = false
-  for row in raw.split("\n") {
-    let fields = row.split(":")
+  let rows = raw.split("\n")
+  for i in 0..rows.len() {
+    let fields = rows.at(i).split(":")
     if fields.len() != 4 { continue }
     let tag = fields.at(2)
     if tag != "Id" {
@@ -275,8 +346,7 @@ fn find_definition(document: view Document, position: view json.Value, raw: view
       if tag == "Sym" {
         let spelling = unhex(fields.at(3))
         qualified = spelling == "." || spelling == "::"
-        if spelling == "{{" || spelling == "(" || spelling == "[" { depth = depth + 1 }
-        if depth > 0 && (spelling == "}}" || spelling == ")" || spelling == "]") { depth = depth - 1 }
+        depth = symbol_depth(depth, spelling)
       }
       continue
     }
@@ -287,27 +357,41 @@ fn find_definition(document: view Document, position: view json.Value, raw: view
         line < 1 || line > lines.len() || column < 1 { continue }
     if expect_name || (line - 1 == requested_line && !qualified) {
       let start = utf16_column(lines.at(line - 1), column - 1)
-      if expect_name { declarations.push(Declaration { name: String.from(spelling), line: line - 1, start: start }) }
+      if expect_name {
+        declarations.push(Declaration { name: String.from(spelling), line: line - 1, start: start, head: head, keyword: keyword })
+      }
       if line - 1 == requested_line && !qualified &&
           requested_column >= start && requested_column < start + spelling.len() {
         selected = String.from(spelling)
+        selected_start = start
       }
     }
     expect_name = depth == 0 && !qualified && is_item_keyword(spelling)
+    if expect_name {
+      keyword = i
+      head = i
+      if public == i - 1 && public >= 0 { head = public }
+    }
+    if depth == 0 && spelling == "pub" { public = i }
     qualified = false
   }
   for declaration in declarations {
     if selected != declaration.name { continue }
+    if hover {
+      let signature = item_signature(document.source, lines, rows, declaration)
+      let value = json.quote("```yerux\n{signature}\n```")
+      let range = line_range(requested_line, selected_start, selected_start + selected.len())
+      return "{{\"contents\":{{\"kind\":\"markdown\",\"value\":{value}}},\"range\":{range}}}"
+    }
     let uri = json.quote(document.uri)
-    let line = declaration.line
-    let start = declaration.start
-    let end = start + declaration.name.len()
-    return "{{\"uri\":{uri},\"range\":{{\"start\":{{\"line\":{line},\"character\":{start}}},\"end\":{{\"line\":{line},\"character\":{end}}}}}}}"
+    let range = line_range(declaration.line, declaration.start, declaration.start + declaration.name.len())
+    return "{{\"uri\":{uri},\"range\":{range}}}"
   }
   return String.from("null")
 }
 
-fn definition(params: view json.Value, documents: view List<Document>, stages: view String, work: view String) -> String {
+fn item_request(params: view json.Value, documents: view List<Document>, stages: view String,
+    work: view String, hover: Bool) -> String {
   match params {
     Obj(fields) => {
       let metadata = json.find(fields, "textDocument")
@@ -318,7 +402,7 @@ fn definition(params: view json.Value, documents: view List<Document>, stages: v
           if document.uri != uri { continue }
           match lex_source(stages, work, document.source) {
             Some(output) => {
-              if output.status.code == 0 { return find_definition(document, fields.at(position).value, output.stdout) }
+              if output.status.code == 0 { return lookup_item(document, fields.at(position).value, output.stdout, hover) }
             }
             None => {}
           }
@@ -422,11 +506,11 @@ fn run(stages: view String, work: view String) -> Int {
             }
             let id = json.to_string(fields.at(id_index).value)
             if method == "initialize" {
-              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"capabilities\":{{\"definitionProvider\":true,\"textDocumentSync\":{{\"openClose\":true,\"change\":2,\"save\":true}}}},\"serverInfo\":{{\"name\":\"yerux lsp\"}}}}}}") { return 1 }
-            } else if method == "textDocument/definition" {
+              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"capabilities\":{{\"definitionProvider\":true,\"hoverProvider\":true,\"textDocumentSync\":{{\"openClose\":true,\"change\":2,\"save\":true}}}},\"serverInfo\":{{\"name\":\"yerux lsp\"}}}}}}") { return 1 }
+            } else if method == "textDocument/definition" || method == "textDocument/hover" {
               let params = json.find(fields, "params")
               var result = String.from("null")
-              if params >= 0 { result = definition(fields.at(params).value, documents, stages, work) }
+              if params >= 0 { result = item_request(fields.at(params).value, documents, stages, work, method == "textDocument/hover") }
               if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{result}}}") { return 1 }
             } else if method == "shutdown" {
               shutdown = true
