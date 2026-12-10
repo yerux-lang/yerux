@@ -1421,3 +1421,31 @@ would remove that, and is what a decorator would be here.
 `mk().s.contains("b")` and `client.get("/").body.find("x")` say `String has no method 'find'`, and the note below
 lists `find` among the methods. With the value in a variable first it works. The message should at least ask for the
 variable, as the one for `.at(i)` on a temporary does.
+
+### 360. Proposal: `shared fn(..)`, a function value that can cross threads (see 357)
+
+**Today.** `Ty::Fn` is never thread-transferable (`thread_transferable`, `src/check_fn.rs`): the type `fn(A) -> B` says
+nothing about what the environment holds. So no handler, router or middleware chain can keep functions, and a web
+framework has to rebuild its table in every request (flask-like) or make the user `match` on route ids. Axum's
+`Router::new().route("/x", get(handler))`, built once, can not be written. The message is also poor: it says
+`Shared<T> cannot contain T`, naming neither the field nor the function value.
+
+**Proposed.** A second function type, `shared fn(A, view B) -> C`, with `shared` a contextual word only before `fn`
+in a type.
+
+- It is thread-transferable; `fn(..)` stays as it is.
+- It is made where that type is expected: from a named function (Yerux has no mutable globals, so one is safe to call
+  from any thread), or from a closure. Phase 1: only closures that capture nothing. Phase 2: `move` closures whose
+  captures are all thread-transferable and never assigned, lent as `mut` or moved out in the body (the rules `spawn`
+  already has, plus no mutation: today `move || { n = n + 1 .. }` keeps state, which two threads would race on).
+- `shared fn` converts to `fn` of the same signature (the guarantee is dropped); never the other way.
+- Calls, layout and drop are unchanged (the same code and environment pair), so no backend changes: parser, type
+  interning, one conversion, `thread_transferable` and diagnostics, in both compilers.
+
+**Not proposed.** Inferring it from the value (the type of a field would depend on every assignment to it), or a
+separate code-only pointer type (smaller, but middleware such as a timeout or a CORS origin wants captured values, and
+it would become a third kind of function). `dyn Trait` has the same limit and could take the same word later; it is
+not needed for routes.
+
+**What it gives.** `Router<S> { routes: List<shared fn(view S, Request) -> Response> }` built once in `main`, put in
+`Shared`, with the same for layers.
