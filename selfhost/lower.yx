@@ -1903,6 +1903,11 @@ fn built_in_equality(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> 
   return receiver_type(l, ast.child(tree, node, 0)) == "String"
 }
 
+// `x.to_string()` of a type without one is its `show()`
+fn shows_as_string(l: view Lower, owner: view String, name: view String) -> Bool {
+  return name == "to_string" && find_method(l, owner, "to_string", "") < 0
+}
+
 fn method_target(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let owner = method_owner(l, tree, node)
   let name = method_name(tree, node)
@@ -1914,6 +1919,10 @@ fn method_target(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int 
   if locked_call(l, tree, node) {
     let instance = locked_instance(l, tree, node)
     return named_target(l, instance.name)
+  }
+  if shows_as_string(l, owner, name) {
+    if formats_built_in(owner) { return named_target(l, "Show__{owner}__show") }
+    return resolved_method(l, owner, "show", "")
   }
   let numeric = numeric_library_method(owner, name)
   if numeric != "" { return named_target(l, numeric) }
@@ -2156,10 +2165,22 @@ fn foreign_call(l: mut Lower, tree: view List<ast.AstNode>, arguments: Int, targ
 // `assert_eq(a, b)` is `assert(a == b)`; only the types compared by one instruction are covered
 fn asserted_equal(l: mut Lower, tree: view List<ast.AstNode>, first: Int) -> Int {
   let ty = expression_type(l, first)
-  if !is_integer(ty) && ty != "Bool" && ty != "Char" { unsupported("assert_eq of {ty}") }
-  let a = expression(l, tree, first)
-  let b = expression(l, tree, tree.at(first).end)
-  let equal = binary(l, "Eq", a, b)
+  var equal = -1
+  if ty == "String" || ty == "Text" {
+    var operands = List<Int>.new()
+    operands.push(first)
+    operands.push(tree.at(first).end)
+    // the comparison is placed at its first operand
+    let saved = l.site
+    position(l, tree, first)
+    equal = direct_call(l, tree, operands, resolved_method(l, ty, "eq", "Equal"))
+    l.site = saved
+  } else {
+    if !is_integer(ty) && ty != "Bool" && ty != "Char" { unsupported("assert_eq of {ty}") }
+    let a = expression(l, tree, first)
+    let b = expression(l, tree, tree.at(first).end)
+    equal = binary(l, "Eq", a, b)
+  }
   mark_position(l)
   emit(l, instruction(ir.Kind.Assert, -1, equal, -1, 0))
   return register(l)
@@ -7397,6 +7418,12 @@ fn discover_method(l: view Lower, tree: view List<ast.AstNode>, node: Int, pendi
     pending.push(move instance)
     return
   }
+  if shows_as_string(l, owner, name) {
+    if formats_built_in(owner) { request_library("Show__{owner}__show", pending, seen) } else {
+      request_method(l, owner, "show", "", pending, seen)
+    }
+    return
+  }
   let numeric = numeric_library_method(owner, name)
   if numeric != "" { request_function(l, numeric, pending, seen) }
   let k = find_method(l, owner, name, "")
@@ -7523,6 +7550,10 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
       return
     }
     let wanted = format_instance(l, tree, node)
+  }
+  if name == "assert_eq" {
+    let compared = expression_type(l, ast.child(tree, ast.child(tree, node, 1), 0))
+    if compared == "String" || compared == "Text" { request_method(l, compared, "eq", "Equal", pending, seen) }
   }
   if name == "print" && prints_temporary(l, tree, node) { request_library("std__print_owned", pending, seen) }
   if name == "print" {
