@@ -43,6 +43,7 @@ bash tests/selfhost_cli.sh "$work/g2/yerux-self"
 python=$(type -P python3)
 PATH="$work/bin" YERUX_CC=/no/existe YERUX="$work/g2/yerux-self" "$python" tests/lsp_session.py --transport
 PATH="$work/bin" YERUX_CC=/no/existe YERUX="$work/g2/yerux-self" "$python" tests/lsp_session.py --syntax
+PATH="$work/bin" YERUX_CC=/no/existe YERUX="$work/g2/yerux-self" "$python" tests/lsp_session.py --definition
 bash tests/selfhost_binary_seed.sh "$work/g2"
 SELFHOST_BIN_DIR="$work/g2" bash tests/selfhost_diagnostics.sh
 

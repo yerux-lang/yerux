@@ -28,7 +28,9 @@ and save, and clears diagnostics on close.
 
 `YERUX=/path/to/yerux-self python3 tests/lsp_session.py --transport` runs the
 shared Rust/selfhost transport session. Use `--syntax` for buffer sync and
-diagnostic messages and ranges. Type checking, hover and definition still
+diagnostic messages and ranges. Use `--definition` for jumps by name to
+top-level declarations in the same open buffer. This lookup is lexical.
+Local bindings, cross-file navigation, type diagnostics and hover still
 require the Rust server.
 
 ## What it does
