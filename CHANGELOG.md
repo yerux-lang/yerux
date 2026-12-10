@@ -2,7 +2,7 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
-## Unreleased
+## 2.0.0-rc1
 
 - Docs: the web guide has a section on JSON APIs with bearer tokens, with `examples/37_bearer_json_api.yx`.
 - `std.json`: `get_str`/`get_int`/`get_bool`/`get_float`, `as_int`/`as_bool`/`as_float` and `record()` to write an
