@@ -1,0 +1,13 @@
+import yarrow
+import yarrow.testing
+import hola
+import std.http.server
+
+test "the button greets" {
+  let app = server.test_client(hola.application("a demo secret, replace it with your own").unwrap())
+  var visitor = testing.browser()
+  let page = testing.open(app, visitor, "/")
+  assert(page.body.starts_with("<!doctype html>"))
+  let after = testing.send(app, visitor, "/", "click", "greet", "")
+  assert(after.body.find("Greeted 1 times") >= 0)
+}

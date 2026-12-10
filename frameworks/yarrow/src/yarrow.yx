@@ -1,0 +1,462 @@
+// yarrow: reactive web interfaces rendered on the server. See ../README.md.
+import ui
+import std.crypto
+import std.hash
+import std.http.server
+import std.net
+import std.text as strings
+import std.time
+
+pub struct Event { kind: String, action: String, value: String, fields: List < (String, String) > }
+
+impl Event {
+  /// Missing or duplicate ordinary form fields have no single value.
+  fn field(view self, name: view String) -> Option<String> {
+    var at = -1
+    for i in 0..self.fields.len() {
+      if !self.fields.at(i).0.eq(name) { continue }
+      if at >= 0 { return None }
+      at = i
+    }
+    if at < 0 { return None }
+    return Some(self.fields.at(at).1.clone())
+  }
+}
+
+/// Work on a copy of the session state. Ok(true) commits it; Ok(false) and Err discard it.
+pub trait State {
+  fn update(mut self, page: view String, event: view Event) -> Result<Bool, String>
+
+  /// A line for everyone on this page, asked after a committed event; live pages show it at once.
+  fn announce(view self, page: view String, event: view Event) -> Option<String> { return None }
+}
+
+enum Display<S> {
+  Own(shared fn(view S) -> ui.Node),
+  Live(shared fn(view S, view List<String>) -> ui.Node),
+}
+
+struct Page<S> { path: String, title: String, display: Display<S> }
+
+pub struct Pages<S> { entries: List<Page<S>> }
+
+pub fn pages<S>() -> Pages<S> { return Pages<S> { entries: List<Page<S>>.new() } }
+
+impl < S > Pages<S> {
+  fn add(mut self, path: view String, title: view String, display: shared fn(view S) -> ui.Node) -> Result<Bool, String> {
+    return self.register(path, title, Display<S>.Own(move display))
+  }
+
+  /// A page that also shows what everyone on it announced (the second argument) and is pushed to the browser,
+  /// over server-sent events, each time something is announced.
+  fn live(mut self, path: view String, title: view String, display: shared fn(view S, view List<String>) -> ui.Node) -> Result<Bool, String> {
+    return self.register(path, title, Display<S>.Live(move display))
+  }
+
+  fn register(mut self, path: view String, title: view String, display: Display<S>) -> Result<Bool, String> {
+    if !path.starts_with("/") || path.starts_with("//") || path.contains("?") || path.contains("#") || path.contains("\\") {
+      return Err("invalid page path")
+    }
+    if self.find(path) >= 0 { return Err("duplicate page path: {path}") }
+    self.entries.push(Page<S> { path: path.clone(), title: title.clone(), display: move display })
+    return Ok(true)
+  }
+
+  fn find(view self, path: view String) -> Int {
+    for i in 0..self.entries.len() {
+      if self.entries.at(i).path.eq(path) { return i }
+    }
+    return -1
+  }
+}
+
+struct Session<S> { state: S, touched: Int }
+
+// what was announced on a live page
+struct Feed { version: Int, lines: List<String> }
+
+pub struct App<S> {
+  routes: Pages<S>,
+  init: shared fn() -> S,
+  states: Locked<Map<String,
+  Session<S>>>,
+  cookie_key: String,
+  csrf_key: String,
+  idle_ms: Int,
+  maximum: Int,
+  feeds: Locked<Map<String,
+  Feed>>,
+  /// open event streams, each of which holds a worker
+  streaming: Atomic<Int>,
+  max_streams: Int,
+  stream_ms: Int,
+}
+
+pub fn app<S>(routes: Pages<S>, init: shared fn() -> S, secret: view String) -> Result<App<S>, String> {
+  if secret.len() < 32 { return Err("the session key needs at least 32 bytes") }
+  return Ok(App<S> {
+    routes: move routes, init: move init, states: Locked.new(Map<String, Session<S>>.new()),
+    cookie_key: hash.hmac_sha256(secret, "yerux-yarrow-cookie"),
+    csrf_key: hash.hmac_sha256(secret, "yerux-yarrow-csrf"),
+    idle_ms: 1800000, maximum: 1024, feeds: Locked.new(Map<String, Feed>.new()), streaming: Atomic<Int>.new(0),
+    max_streams: 32, stream_ms: 60000,
+  })
+}
+
+impl < S > App<S> {
+  /// How many event streams may be open at once; `serve` has this many workers on top of those for pages.
+  fn limit_streams(mut self, count: Int) { self.max_streams = count }
+
+  /// How long an event stream stays open before the browser opens another; 0 sends the page once and closes.
+  fn live_for(mut self, milliseconds: Int) { self.stream_ms = milliseconds }
+}
+
+fn now_ms() -> Int { return time.monotonic_ns() / 1000000 }
+
+fn csrf<S>(app: view App<S>, id: view String) -> String { return hash.hmac_sha256(app.csrf_key, id) }
+
+fn cookie<S>(app: view App<S>, req: view server.Request) -> Option<String> {
+  return server.signed_session_cookie(req, "yarrow_sid", app.cookie_key)
+}
+
+fn snapshot<S: Clone>(app: view App<S>, id: view String) -> Option<S> {
+  let now = now_ms()
+  return app.states.with(|states| {
+    let at = states.find(id)
+    if at < 0 { return Option<S>.None }
+    if now - states.vals.at(at).touched > app.idle_ms {
+      let _ = states.remove(id)
+      return Option<S>.None
+    }
+    states.vals[at].touched = now
+    return Some(states.vals.at(at).state.clone())
+  })
+}
+
+fn register<S: Clone>(app: view App<S>, id: view String, initial: view S) -> Bool {
+  let now = now_ms()
+  return app.states.with(|states| {
+    if states.len() >= app.maximum {
+      var expired = List<String>.new()
+      for i in 0..states.len() {
+        if now - states.vals.at(i).touched > app.idle_ms { expired.push(states.keys.at(i).clone()) }
+      }
+      for i in 0..expired.len() { let _ = states.remove(expired.at(i)) }
+    }
+    if states.len() >= app.maximum || states.contains(id) { return false }
+    states.insert(id.clone(), Session<S> { state: initial.clone(), touched: now })
+    return true
+  })
+}
+
+struct Payload { event: Event, token: String }
+
+fn payload(req: view server.Request) -> Result<Payload, String> {
+  let form = server.form_urlencoded(req)?
+  var info = Payload { event: Event { kind: String.new(), action: String.new(), value: String.new(), fields: List < (String, String) >.new() }, token: String.new() }
+  var seen = List<String>.new()
+  for i in 0..form.len() {
+    let pair = form.at(i)
+    if !pair.0.starts_with("__rx_") {
+      info.event.fields.push((pair.0.clone(), pair.1.clone()))
+      continue
+    }
+    if seen.contains(pair.0) { return Err("duplicate event metadata") }
+    seen.push(pair.0.clone())
+    if pair.0.eq("__rx_kind") { info.event.kind = pair.1.clone() } else if pair.0.eq("__rx_action") { info.event.action = pair.1.clone() } else if pair.0.eq("__rx_value") { info.event.value = pair.1.clone() } else if pair.0.eq("__rx_token") { info.token = pair.1.clone() } else { return Err("unknown event metadata") }
+  }
+  if info.event.action.is_empty() || info.event.action.len() > 64 { return Err("invalid event action") }
+  let kind = info.event.kind.clone()
+  if !kind.eq("click") && !kind.eq("change") && !kind.eq("submit") { return Err("unknown event kind") }
+  return Ok(move info)
+}
+
+enum Updated<S> { Gone, Rejected(String), Value(S, Option<String>) }
+
+fn change<S: Clone + State>(app: view App<S>, id: view String, page: view String, event: view Event) -> Updated<S> {
+  let now = now_ms()
+  return app.states.with(|states| {
+    let at = states.find(id)
+    if at < 0 { return Updated<S>.Gone }
+    if now - states.vals.at(at).touched > app.idle_ms {
+      let _ = states.remove(id)
+      return Updated<S>.Gone
+    }
+    var candidate = states.vals.at(at).state.clone()
+    match candidate.update(page, event) {
+      Ok(commit) => {
+        var said: Option<String> = None
+        if commit {
+          said = candidate.announce(page, event)
+          states.vals[at].state = move candidate
+        }
+        states.vals[at].touched = now
+        return Updated<S>.Value(states.vals.at(at).state.clone(), move said)
+      }
+      Err(message) => { return Updated<S>.Rejected(move message) }
+    }
+  })
+}
+
+const FEED_LINES: Int = 100
+
+fn publish<S>(app: view App<S>, topic: view String, line: view String) {
+  app.feeds.with(|feeds| {
+    if !feeds.contains(topic) { feeds.insert(String.from(topic), Feed { version: 0, lines: List<String>.new() }) }
+    let at = feeds.find(topic)
+    if feeds.vals.at(at).lines.len() >= FEED_LINES { let _ = feeds.vals[at].lines.remove(0) }
+    feeds.vals[at].lines.push(String.from(line))
+    feeds.vals[at].version = feeds.vals.at(at).version + 1
+  })
+}
+
+fn feed_version<S>(app: view App<S>, topic: view String) -> Int {
+  return app.feeds.with(|feeds| {
+    let at = feeds.find(topic)
+    if at < 0 { return 0 }
+    return feeds.vals.at(at).version
+  })
+}
+
+fn feed_lines<S>(app: view App<S>, topic: view String) -> List<String> {
+  return app.feeds.with(|feeds| {
+    var out = List<String>.new()
+    let at = feeds.find(topic)
+    if at >= 0 {
+      for i in 0..feeds.vals.at(at).lines.len() { out.push(feeds.vals.at(at).lines.at(i).clone()) }
+    }
+    return move out
+  })
+}
+
+fn document(title: view String, nonce: view String, token: view String, fragment: view String, live: Bool) -> String {
+  var page = String.from("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{strings.escape_html(title)}</title>")
+  page.push_str("<style>.rx-stack{{display:flex;flex-direction:column;gap:.75rem}} body{{max-width:42rem;margin:3rem auto;padding:0 1rem;font:1rem system-ui}} nav a{{margin-right:1rem}} button,input{{font:inherit;padding:.35rem .6rem}} form{{display:flex;gap:.5rem;flex-wrap:wrap;align-items:baseline}} li{{margin:.4rem 0}} #rx-status:empty{{display:none}} #rx-status:not(:empty){{color:#a11432}}</style></head>")
+  let marker = if live { " data-rx-live" } else { "" }
+  page.push_str("<body><p id=\"rx-status\" role=\"status\"></p><main id=\"rx-root\" data-rx-token=\"{token}\"{marker}>{fragment}</main><script nonce=\"{nonce}\">")
+  page.push_str(client_script())
+  page.push_str("</script></body></html>")
+  return move page
+}
+
+fn client_script() -> String {
+  var script = String.new()
+  script.push_str("(function() {{\n")
+  script.push_str("const root = document.getElementById('rx-root');\n")
+  script.push_str("const status = document.getElementById('rx-status');\n")
+  script.push_str("let pending = Promise.resolve();\n")
+  script.push_str("function swap(html, keep) {{\n")
+  script.push_str("  const template = document.createElement('template');\n")
+  script.push_str("  template.innerHTML = html;\n")
+  script.push_str("  const active = document.activeElement;\n")
+  script.push_str("  const typing = active?.tagName === 'INPUT' && root.contains(active);\n")
+  script.push_str("  const field = typing && [...template.content.querySelectorAll('input')].find(input => input.name === active.name);\n")
+  script.push_str("  if (field && (keep || active.value !== active.defaultValue)) field.value = active.value;\n")
+  script.push_str("  const caret = field ? [active.selectionStart, active.selectionEnd] : null;\n")
+  script.push_str("  root.replaceChildren(template.content);\n")
+  script.push_str("  if (field) {{ field.focus(); field.setSelectionRange(...caret); }}\n")
+  script.push_str("}}\n")
+  script.push_str("if (root.hasAttribute('data-rx-live')) {{\n")
+  script.push_str("  const source = new EventSource(location.pathname);\n")
+  script.push_str("  source.addEventListener('render', event => swap(event.data, false));\n")
+  script.push_str("}}\n")
+  script.push_str("function send(kind, action, value, form) {{\n")
+  script.push_str("  const fields = form ? new URLSearchParams(new FormData(form)) : new URLSearchParams();\n")
+  script.push_str("  fields.set('__rx_kind', kind);\n")
+  script.push_str("  fields.set('__rx_action', action);\n")
+  script.push_str("  fields.set('__rx_value', value);\n")
+  script.push_str("  fields.set('__rx_token', root.dataset.rxToken);\n")
+  script.push_str("  pending = pending.then(async () => {{\n")
+  script.push_str("    root.setAttribute('aria-busy', 'true');\n")
+  script.push_str("    status.textContent = '';\n")
+  script.push_str("    try {{\n")
+  script.push_str("      const response = await fetch(location.pathname + location.search, {{method:'POST',body:fields,credentials:'same-origin'}});\n")
+  script.push_str("      if (!response.ok) {{\n")
+  script.push_str("        status.textContent = response.status === 401 ? 'Session expired. Reload this page.' : await response.text();\n")
+  script.push_str("        return;\n")
+  script.push_str("      }}\n")
+  script.push_str("      swap(await response.text(), kind === 'change');\n")
+  script.push_str("    }} catch (_) {{\n")
+  script.push_str("      status.textContent = 'Could not send the event.';\n")
+  script.push_str("    }} finally {{\n")
+  script.push_str("      root.removeAttribute('aria-busy');\n")
+  script.push_str("    }}\n")
+  script.push_str("  }});\n")
+  script.push_str("}}\n")
+  script.push_str("root.addEventListener('click', event => {{\n")
+  script.push_str("  const item = event.target.closest('[data-rx-click]');\n")
+  script.push_str("  if (item) send('click', item.dataset.rxClick, item.dataset.rxValue, null);\n")
+  script.push_str("}});\n")
+  script.push_str("root.addEventListener('change', event => {{\n")
+  script.push_str("  const item = event.target;\n")
+  script.push_str("  if (item.dataset.rxChange) send('change', item.dataset.rxChange, item.value, null);\n")
+  script.push_str("}});\n")
+  script.push_str("root.addEventListener('submit', event => {{\n")
+  script.push_str("  const form = event.target;\n")
+  script.push_str("  if (!form.hasAttribute('data-rx-submit')) return;\n")
+  script.push_str("  event.preventDefault();\n")
+  script.push_str("  send('submit', form.dataset.rxSubmit, '', form);\n")
+  script.push_str("}});\n")
+  script.push_str("}})();\n")
+  return move script
+}
+
+fn fresh() -> Option<String> {
+  match crypto.random_hex(24) {
+    Ok(id) => { return Some(move id) }
+    Err(_) => { return None }
+  }
+}
+
+fn fragment<S>(app: view App<S>, page: view Page<S>, state: view S) -> String {
+  match page.display {
+    Own(display) => { return ui.render(display(state)) }
+    Live(display) => { return ui.render(display(state, feed_lines(app, page.path))) }
+  }
+}
+
+fn is_live<S>(page: view Page<S>) -> Bool {
+  match page.display {
+    Live(_) => { return true }
+    Own(_) => { return false }
+  }
+}
+
+fn show<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, state: view S, new_cookie: Bool) -> server.Response {
+  let nonce = match fresh() {
+    Some(value) => { move value }
+    None => { return server.text(503, "session service unavailable") }
+  }
+  let html = document(page.title, nonce, csrf(app, id), fragment(app, page, state), is_live(page))
+  var answer = server.response(200, "text/html; charset=utf-8", html)
+  server.add_header(answer, "Content-Security-Policy", "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+  if new_cookie { let _ = server.set_signed_session_cookie(answer, "yarrow_sid", id, app.cookie_key) }
+  return move answer
+}
+
+fn page_get<S: Clone>(app: view App<S>, page: view Page<S>, req: view server.Request) -> server.Response {
+  match cookie(app, req) {
+    Some(id) => {
+      match snapshot(app, id) {
+        Some(state) => { return show(app, page, id, state, false) }
+        None => {}
+      }
+    }
+    None => {}
+  }
+  let id = match fresh() {
+    Some(value) => { move value }
+    None => { return server.text(503, "session service unavailable") }
+  }
+  let initial = app.init()
+  if !register(app, id, initial) { return server.text(503, "session service unavailable") }
+  return show(app, page, id, initial, true)
+}
+
+fn page_post<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view server.Request) -> server.Response {
+  let id = match cookie(app, req) {
+    Some(value) => { move value }
+    None => { return server.text(401, "session required") }
+  }
+  let data = match payload(req) {
+    Ok(value) => { move value }
+    Err(problem) => { return server.text(400, problem) }
+  }
+  if !crypto.constant_time_eq(data.token, csrf(app, id)) { return server.text(403, "invalid event token") }
+  match change(app, id, page.path, data.event) {
+    Updated.Gone => { return server.text(401, "session expired") }
+    Updated.Rejected(problem) => { return server.text(422, problem) }
+    Updated.Value(state, said) => {
+      match said {
+        Some(line) => { publish(app, page.path, line) }
+        None => {}
+      }
+      return server.response(200, "text/html; charset=utf-8", fragment(app, page, state))
+    }
+  }
+}
+
+// sends the page again each time something is announced on it, until the client leaves or the stream is old enough
+fn push<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, out: mut server.Stream) {
+  if !out.start(200, "text/event-stream") { return }
+  let started = now_ms()
+  var pinged = started
+  var seen = -1
+  while out.open() {
+    let version = feed_version(app, page.path)
+    if version != seen {
+      seen = version
+      match snapshot(app, id) {
+        Some(state) => { if !out.event("render", fragment(app, page, state)) { return } }
+        None => { return }
+      }
+    }
+    if now_ms() - started >= app.stream_ms { return }
+    if now_ms() - pinged >= 1000 {
+      pinged = now_ms()
+      if !out.send(": ping\n\n") { return }
+    }
+    time.sleep(time.millis(100))
+  }
+}
+
+impl < S: Clone + State > server.Handler for App<S> {
+  fn streams(view self, req: view server.Request) -> Bool {
+    if !req.method.eq("GET") { return false }
+    let index = self.routes.find(req.path)
+    if index < 0 || !is_live(self.routes.entries.at(index)) { return false }
+    match server.header(req, "accept") {
+      Some(accept) => { return accept.contains("text/event-stream") }
+      None => { return false }
+    }
+  }
+
+  fn stream(view self, req: view server.Request, out: mut server.Stream) {
+    let page = self.routes.entries.at(self.routes.find(req.path))
+    let id = match cookie(self, req) {
+      Some(value) => { move value }
+      None => {
+        let refused = out.start(401, "text/plain")
+        return
+      }
+    }
+    if self.streaming.add(1) >= self.max_streams {
+      let refused = out.start(503, "text/plain")
+    } else {
+      push(self, page, id, out)
+    }
+    let before = self.streaming.add(-1)
+  }
+
+  fn handle(view self, req: view server.Request) -> server.Response {
+    let index = self.routes.find(req.path)
+    if index < 0 { return server.text(404, "no such page") }
+    let page = self.routes.entries.at(index)
+    var answer = if req.method.eq("GET") || req.method.eq("HEAD") {
+      page_get(self, page, req)
+    } else if req.method.eq("POST") {
+      page_post(self, page, req)
+    } else {
+      server.empty(405)
+    }
+    if answer.status == 405 { server.add_header(answer, "Allow", "GET, HEAD, POST") }
+    server.add_header(answer, "Cache-Control", "no-store")
+    server.add_header(answer, "X-Content-Type-Options", "nosniff")
+    return move answer
+  }
+}
+
+pub fn serve<S: Clone + State>(site: App<S>, port: Int) -> Int {
+  let address = match net.address("127.0.0.1", port) {
+    Ok(value) => { move value }
+    Err(_) => { return 2 }
+  }
+  let listener = match net.listen(address) {
+    Ok(value) => { move value }
+    Err(problem) => { print(problem.message); return 1 }
+  }
+  var limits = server.config()
+  limits.workers = site.max_streams + 8
+  let _ = server.serve(listener, Shared.new(move site), limits, server.stop_handle())
+  return 0
+}

@@ -1,0 +1,122 @@
+// A task list split into reusable components, with a filter kept in the session and two routes.
+import yarrow
+import yarrow.ui
+
+pub struct Task { id: Int, title: String, done: Bool }
+
+derive Clone for Task
+
+pub struct State { tasks: List<Task>, next: Int, hide_done: Bool }
+
+derive Clone for State
+
+fn initial() -> State { return State { tasks: List<Task>.new(), next: 1, hide_done: false } }
+
+// ── components: functions from data to a tree ──
+
+fn navigation() -> ui.Node {
+  var bar = ui.div()
+  bar.styled(ui.props("", "display:flex;gap:1rem"))
+  bar.append(ui.link("Tasks", "/"))
+  bar.append(ui.link("Summary", "/summary"))
+  return move bar
+}
+
+fn page_of(title: view String, content: ui.Node) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(navigation())
+  screen.append(ui.heading(title))
+  screen.append(move content)
+  return move screen
+}
+
+fn task_row(task: view Task) -> ui.Node {
+  let id = String.from("{task.id}")
+  var row = ui.item()
+  var title = ui.text(task.title)
+  if task.done {
+    title = ui.paragraph(task.title)
+    title.styled(ui.props("", "text-decoration:line-through"))
+  }
+  row.append(move title)
+  row.append(ui.button(if task.done { "Reopen" } else { "Done" }, "toggle", id))
+  row.append(ui.button("Remove", "remove", id))
+  return move row
+}
+
+fn creator() -> ui.Node {
+  var form = ui.form("add")
+  form.append(ui.field("New task ", "title", "", ""))
+  form.append(ui.button("Add", "", ""))
+  return move form
+}
+
+// ── pages ──
+
+fn open_count(state: view State) -> Int {
+  var count = 0
+  for i in 0..state.tasks.len() { if !state.tasks.at(i).done { count = count + 1 } }
+  return count
+}
+
+fn tasks_page(state: view State) -> ui.Node {
+  var content = ui.stack()
+  content.append(creator())
+  content.append(ui.button(if state.hide_done { "Show done" } else { "Hide done" }, "filter", ""))
+  var list = ui.items()
+  for i in 0..state.tasks.len() {
+    if state.hide_done && state.tasks.at(i).done { continue }
+    list.append(task_row(state.tasks.at(i)))
+  }
+  content.append(move list)
+  return page_of("Tasks", move content)
+}
+
+fn summary_page(state: view State) -> ui.Node {
+  return page_of("Summary", ui.paragraph("{open_count(state)} open of {state.tasks.len()}"))
+}
+
+// ── events ──
+
+impl yarrow.State for State {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    if !page.eq("/") { return Err("nothing to do on this page") }
+    if event.kind.eq("submit") && event.action.eq("add") {
+      let title = match event.field("title") {
+        Some(value) => { String.from(value.trim()) }
+        None => { return Err("enter a task") }
+      }
+      if title.is_empty() || title.len() > 200 { return Err("enter a task of 1 to 200 bytes") }
+      if self.tasks.len() >= 100 { return Err("task limit reached") }
+      self.tasks.push(Task { id: self.next, title: move title, done: false })
+      self.next = self.next + 1
+      return Ok(true)
+    }
+    if !event.kind.eq("click") { return Err("unknown action") }
+    if event.action.eq("filter") {
+      self.hide_done = !self.hide_done
+      return Ok(true)
+    }
+    var id = 0
+    if !event.value.parse_int(id) { return Err("invalid task number") }
+    for i in 0..self.tasks.len() {
+      if self.tasks.at(i).id != id { continue }
+      if event.action.eq("toggle") {
+        self.tasks[i].done = !self.tasks.at(i).done
+        return Ok(true)
+      }
+      if event.action.eq("remove") {
+        let gone = self.tasks.remove(i)
+        return Ok(true)
+      }
+    }
+    return Err("task not found")
+  }
+}
+
+pub fn application(secret: view String) -> Result<yarrow.App<State>, String> {
+  var routes = yarrow.pages < State > ()
+  let first = routes.add("/", "Tasks", tasks_page)?
+  let second = routes.add("/summary", "Summary", summary_page)?
+  return yarrow.app(move routes, initial, secret)
+}

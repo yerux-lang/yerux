@@ -1,0 +1,80 @@
+// Animations driven by ticks: nothing here reads a clock, so a host decides how long a tick lasts and a test
+// advances them one by one. Values are whole cells or percentages.
+pub enum Curve { Linear, EaseIn, EaseOut, EaseInOut }
+
+struct Animation { name: String, from: Int, to: Int, ticks: Int, elapsed: Int, curve: Curve, repeats: Bool }
+
+pub struct Scheduler { animations: List<Animation> }
+
+pub fn scheduler() -> Scheduler { return Scheduler { animations: List<Animation>.new() } }
+
+// progress `at` of `ticks`, in thousandths, bent by the curve
+fn eased(curve: Curve, at: Int, ticks: Int) -> Int {
+  let t = at * 1000 / ticks
+  match curve {
+    Curve.Linear => { return t }
+    Curve.EaseIn => { return t * t / 1000 }
+    Curve.EaseOut => { return 1000 - (1000 - t) * (1000 - t) / 1000 }
+    Curve.EaseInOut => {
+      if t < 500 { return 2 * t * t / 1000 }
+      return 1000 - 2 * (1000 - t) * (1000 - t) / 1000
+    }
+  }
+}
+
+impl Scheduler {
+  fn find(view self, name: view String) -> Int {
+    for i in 0..self.animations.len() {
+      if self.animations.at(i).name.eq(name) { return i }
+    }
+    return -1
+  }
+
+  /// Starts (or restarts) `name`: from `from` to `to` in `ticks` ticks.
+  fn start(mut self, name: view String, from: Int, to: Int, ticks: Int, curve: Curve) {
+    let animation = Animation { name: String.from(name), from: from, to: to, ticks: if ticks < 1 { 1 } else { ticks }, elapsed: 0, curve: curve, repeats: false }
+    let at = self.find(name)
+    if at < 0 { self.animations.push(move animation) } else { self.animations.set(at, move animation) }
+  }
+
+  /// Makes `name` start over each time it arrives.
+  fn repeat(mut self, name: view String) {
+    let at = self.find(name)
+    if at >= 0 { self.animations[at].repeats = true }
+  }
+
+  fn stop(mut self, name: view String) {
+    let at = self.find(name)
+    if at >= 0 { let gone = self.animations.remove(at) }
+  }
+
+  /// One tick; false when nothing was moving.
+  fn tick(mut self) -> Bool {
+    var moved = false
+    for i in 0..self.animations.len() {
+      if self.animations.at(i).elapsed >= self.animations.at(i).ticks {
+        if !self.animations.at(i).repeats { continue }
+        self.animations[i].elapsed = 0
+      } else {
+        self.animations[i].elapsed = self.animations.at(i).elapsed + 1
+      }
+      moved = true
+    }
+    return moved
+  }
+
+  /// Where `name` is now; `otherwise` when it was never started. A finished animation stays at its end.
+  fn value(view self, name: view String, otherwise: Int) -> Int {
+    let at = self.find(name)
+    if at < 0 { return otherwise }
+    let a = self.animations.at(at)
+    return a.from + (a.to - a.from) * eased(a.curve, a.elapsed, a.ticks) / 1000
+  }
+
+  fn running(view self) -> Bool {
+    for i in 0..self.animations.len() {
+      if self.animations.at(i).repeats || self.animations.at(i).elapsed < self.animations.at(i).ticks { return true }
+    }
+    return false
+  }
+}

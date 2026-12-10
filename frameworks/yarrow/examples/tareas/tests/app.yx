@@ -1,0 +1,21 @@
+import yarrow
+import yarrow.testing
+import std.http.server
+import tareas
+
+test "add, finish, filter and sum up" {
+  let app = server.test_client(tareas.application("a demo secret, replace it with your own").unwrap())
+  var visitor = testing.browser()
+  let page = testing.open(app, visitor, "/")
+  assert(page.status == 200)
+  let added = testing.send(app, visitor, "/", "submit", "add", "title=Water+the+plants")
+  assert(added.body.find("Water the plants") >= 0)
+  let done = testing.send(app, visitor, "/", "click", "toggle", "__rx_value=1")
+  assert(done.body.find("line-through") >= 0)
+  let hidden = testing.send(app, visitor, "/", "click", "filter", "")
+  assert(hidden.body.find("Water the plants") < 0)
+  let summary = testing.open(app, visitor, "/summary")
+  assert(summary.body.find("0 open of 1") >= 0)
+  let blank = testing.send(app, visitor, "/", "submit", "add", "title=+")
+  assert(blank.status == 422)
+}
