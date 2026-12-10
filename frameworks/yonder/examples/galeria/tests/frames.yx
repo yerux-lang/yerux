@@ -1,0 +1,68 @@
+import yonder as ui
+import yonder.painting as paint
+import std.fs as fs
+import galeria
+
+fn golden(page: view String) {
+  let frame = galeria.demo(page)
+  let display = paint.display(frame.render)
+  let ascii = fs.read_to_string("golden/{page}.ascii").unwrap()
+  let svg = fs.read_to_string("golden/{page}.svg").unwrap()
+  assert(paint.ascii(display).eq(ascii))
+  assert(paint.svg(display).eq(svg))
+}
+
+test "counter and todo interaction match both display backends" {
+  golden("counter")
+  golden("todos")
+}
+
+test "form validates independently and keeps application state across navigation" {
+  golden("form")
+  var state = galeria.initial()
+  var nav = galeria.routes()
+  assert(!nav.pop())
+  assert(!nav.push("missing"))
+  var frame = ui.tree(state.build(nav), 42, 12)
+  assert(ui.tap(state, nav, frame, 2, 8))
+  assert(ui.tap(state, nav, frame, 21, 4))
+  assert(nav.current().eq("form"))
+  assert(!ui.tap(state, nav, frame, 2, 6))
+  assert(ui.edit(state, nav, frame, "é", true))
+  let invalid = paint.display(frame.render)
+  assert(paint.ascii(invalid).contains("Enter at least two characters"))
+  assert(ui.edit(state, nav, frame, "éx", true))
+  let valid = paint.display(frame.render)
+  assert(paint.svg(valid).contains("Welcome, éx!"))
+  assert(ui.tap(state, nav, frame, 27, 4))
+  assert(nav.current().eq("counter"))
+  let original = paint.display(frame.render)
+  assert(paint.ascii(original).contains("Count: 1"))
+  assert(!ui.edit(state, nav, frame, "lost focus", false))
+}
+
+test "Unicode captions are preserved in XML and made ASCII safe" {
+  let root = ui.text("<é&\n")
+  let frame = ui.tree(root, 8, 1)
+  let display = paint.display(frame.render)
+  assert(paint.svg(display).contains("&lt;é&amp;?"))
+  assert(paint.ascii(display).eq("|<?&?    |\n"))
+}
+
+test "ticks move the progress bar to its end and stop, and a theme changes the colors" {
+  var state = galeria.initial()
+  var nav = galeria.routes()
+  assert(nav.push("motion"))
+  var frame = ui.tree(state.build(nav), 42, 12)
+  assert(!ui.frame(state, nav, frame))
+  assert(ui.press(state, nav, frame, "start"))
+  var ticks = 0
+  while ui.frame(state, nav, frame) { ticks = ticks + 1 }
+  assert(ticks == 10)
+  let done = paint.display(frame.render)
+  assert(paint.ascii(done).contains("Loading: 100%"))
+  assert(paint.ascii(done).contains("####################"))
+  assert(paint.svg(done).contains("#245463"))
+  assert(paint.svg_with(done, paint.dark()).contains("#7fd0e0"))
+  assert(!ui.press(state, nav, frame, "missing"))
+}

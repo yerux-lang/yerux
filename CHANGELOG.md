@@ -316,6 +316,8 @@ First stable release. The Rust compiler is the official implementation; the self
 
 ## Unreleased
 
+- `frameworks/flutter-like` is now `frameworks/yonder`, a package of its own: tick animations, SVG palettes and
+  three examples.
 - `frameworks/reflex-like` is now `frameworks/yarrow`, a package of its own: live pages over SSE and three
   examples.
 - `std.compress.gzip`/`gunzip`; `std.http.server` streams answers (`Handler.streams`/`stream`, server-sent

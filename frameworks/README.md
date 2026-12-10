@@ -9,7 +9,7 @@ to the language and standard-library issues it exposed. Use a compiler built fro
 | [Axum-like](axum-like/README.md) | A typed router shared by workers, middleware and layers, request helpers, typed rejections and an in-process client. | Handlers request data explicitly. Timeouts replace late responses, and this wrapper serves buffered responses. | [363–365](../docs/FRICTION.md#rewriting-axum-frameworksaxum-like), including cross-module `?` conversions, variant names and HTTP extensions. |
 | [Django-like](django-like/README.md) | Named route reversal, function and typed views, in-memory models, chainable queries, migrations, forms, template inheritance, sessions and admin. | Models and migration history live in memory. There is no SQL backend or generated edit UI. | [366–372](../docs/FRICTION.md#rewriting-django-frameworksdjango-like), including model projections, borrowed returns and project CLI flags. |
 | [yarrow](yarrow/README.md) (after Reflex) | Reusable server-rendered components, typed per-session state, routes, browser events and live pages pushed over SSE. | State lives in memory; no WebSocket; paths are exact. | [373–375](../docs/FRICTION.md#rewriting-reflex-frameworksyarrow) and [400–401](../docs/FRICTION.md#making-yarrow-a-package-of-its-own). |
-| [Flutter-like](flutter-like/README.md) | A widget and element tree, keyed reconciliation, box layout, Material widgets, tap and text input, navigation and SVG/ASCII painting. | Headless gallery with scripted input. Text uses fixed cells and there is no platform window, IME or animation scheduler. | [376–378](../docs/FRICTION.md#rewriting-flutter-frameworksflutter-like), including field visibility, method results in `match move` and temporary String comparisons. |
+| [yonder](yonder/README.md) (after Flutter) | Widgets, keyed reconciliation, box layout, tap and text input, navigation, tick animations and SVG/ASCII painting with palettes. | No platform window or IME; text uses fixed cells. | [376–378](../docs/FRICTION.md#rewriting-flutter-frameworksyonder). |
 
 ## Run the examples
 
@@ -26,7 +26,9 @@ Change into each example directory before running its commands. Web servers list
 | [yarrow/examples/hola](yarrow/examples/hola/) | `yerux run` serves one counter on port 8000. |
 | [yarrow/examples/tareas](yarrow/examples/tareas/) | `yerux run` serves a task list on port 8000. |
 | [yarrow/examples/sala](yarrow/examples/sala/) | `yerux run` prints the counter page. Set `YARROW_SESSION_KEY` to a private random secret of at least 32 bytes, then `yerux run src/main.yx -- serve 8000` for the counter, to-dos, form and live chat. |
-| [flutter-like/examples/gallery](flutter-like/examples/gallery/) | `yerux run --locked` prints the counter, to-do and form frames. `yerux run src/main.yx -- todos svg` emits an SVG of the to-do page. |
+| [yonder/examples/hola](yonder/examples/hola/) | `yerux run` prints a counter after two taps. |
+| [yonder/examples/lista](yonder/examples/lista/) | `yerux run` prints a shopping list after a scripted session. |
+| [yonder/examples/galeria](yonder/examples/galeria/) | `yerux run` prints every page. `yerux run src/main.yx -- todos svg` emits an SVG of the to-do page. |
 
 Run [`tests/frameworks.sh`](../tests/frameworks.sh) from the repository root to test all framework packages and examples.
 See the [test runner options](../tests/README.md#framework-packages).

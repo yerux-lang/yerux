@@ -1580,7 +1580,7 @@ the fields it stores in the event. A local borrow annotation would retain the na
 `std.http.server` now streams answers (365); `yarrow` pushes live pages over server-sent events. A WebSocket is
 still missing, and each open stream holds a worker thread.
 
-## Rewriting Flutter (`frameworks/flutter-like`)
+## Rewriting Flutter (`frameworks/yonder`)
 
 ### 376. A public value type cannot hide individual fields
 

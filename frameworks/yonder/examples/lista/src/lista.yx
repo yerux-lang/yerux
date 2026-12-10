@@ -1,0 +1,115 @@
+// A shopping list on two screens: the list, scrolled by buttons, and a form that adds to it.
+import yonder as ui
+import std.text
+
+pub struct Item { id: Int, name: String, bought: Bool }
+
+pub struct Shop { items: List<Item>, next: Int, draft: String, offset: Int, error: String }
+
+pub fn initial() -> Shop {
+  return Shop { items: List<Item>.new(), next: 1, draft: String.new(), offset: 0, error: String.new() }
+}
+
+pub fn routes() -> ui.Navigator {
+  var nav = ui.navigator("list")
+  nav.register("add")
+  return move nav
+}
+
+// ── reusable components ──
+
+fn button(label: view String, action: view String) -> ui.Widget { return ui.elevated_button(ui.material(), label, action) }
+
+fn item_row(item: view Item) -> ui.Widget {
+  let mark = if item.bought { "x" } else { " " }
+  return ui.keyed("item-{item.id}", button("[{mark}] {item.name}", "item-{item.id}"))
+}
+
+fn screen(title: view String, body: ui.Widget) -> ui.Widget {
+  let theme = ui.material()
+  return ui.scaffold(theme, ui.app_bar(theme, title), ui.padding(1, move body))
+}
+
+// ── screens ──
+
+fn list_screen(shop: view Shop) -> ui.Widget {
+  var rows = List<ui.Widget>.new()
+  var left = 0
+  for i in 0..shop.items.len() {
+    if !shop.items.at(i).bought { left = left + 1 }
+    rows.push(item_row(shop.items.at(i)))
+  }
+  var actions = List<ui.Widget>.new()
+  actions.push(button("Add", "new"))
+  actions.push(button("Up", "up"))
+  actions.push(button("Down", "down"))
+  var children = List<ui.Widget>.new()
+  children.push(ui.text("{left} to buy"))
+  children.push(ui.row(move actions, 1))
+  children.push(ui.expanded(1, ui.list_view(move rows, shop.offset)))
+  return screen("Shopping", ui.column(move children, 0))
+}
+
+fn add_screen(shop: view Shop) -> ui.Widget {
+  var caption = String.from("What?")
+  if !shop.draft.is_empty() { caption = shop.draft.clone() }
+  var children = List<ui.Widget>.new()
+  children.push(ui.sized_box(24, 1, ui.text_field(ui.material(), "name", caption, "name")))
+  var actions = List<ui.Widget>.new()
+  actions.push(button("Save", "save"))
+  actions.push(button("Cancel", "cancel"))
+  children.push(ui.row(move actions, 1))
+  children.push(ui.colored_text(shop.error, ui.Ink.Error))
+  return screen("New item", ui.column(move children, 1))
+}
+
+// ── events ──
+
+fn save(shop: mut Shop, nav: mut ui.Navigator) {
+  let name = String.from(shop.draft.trim())
+  if name.is_empty() {
+    shop.error = String.from("Write a name first")
+    return
+  }
+  shop.items.push(Item { id: shop.next, name: move name, bought: false })
+  shop.next = shop.next + 1
+  shop.draft.clear()
+  shop.error.clear()
+  let back = nav.pop()
+}
+
+fn toggle(shop: mut Shop, action: view String) {
+  for i in 0..shop.items.len() {
+    let wanted = String.from("item-{shop.items.at(i).id}")
+    if action.eq(wanted) { shop.items[i].bought = !shop.items.at(i).bought }
+  }
+}
+
+impl ui.StatefulWidget for Shop {
+  fn build(view self, nav: view ui.Navigator) -> ui.Widget {
+    let route = nav.current()
+    if route.eq("add") { return ui.keyed("add", add_screen(self)) }
+    return ui.keyed("list", list_screen(self))
+  }
+
+  fn set_state(mut self, event: view ui.Event, nav: mut ui.Navigator) {
+    if event.action.eq("name") {
+      self.draft = event.value.clone()
+      if event.kind == ui.EventKind.Submit { save(self, nav) }
+    } else if event.action.eq("new") {
+      let pushed = nav.push("add")
+    } else if event.action.eq("cancel") {
+      self.draft.clear()
+      self.error.clear()
+      let popped = nav.pop()
+    } else if event.action.eq("save") {
+      save(self, nav)
+    } else if event.action.eq("up") {
+      if self.offset > 0 { self.offset = self.offset - 1 }
+    } else if event.action.eq("down") {
+      if self.offset + 1 < self.items.len() { self.offset = self.offset + 1 }
+    } else {
+      toggle(self, event.action)
+    }
+  }
+}
