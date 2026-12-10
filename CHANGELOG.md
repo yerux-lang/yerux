@@ -14,6 +14,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   hashing. `std.hash` is several times faster (it uses a new internal AND instruction of both compilers).
 - `examples/real/docshare`: a JSON API with bearer tokens, pages, multipart uploads and static files; what the
   library is missing for it is in `docs/FRICTION.md` (351).
+- An unfinished last item in a file with `derive` is reported where it is, not at the `derive` line, and `yerux-self`
+  reports an unknown lowercase type before the syntax error that follows it (friction 353).
 - `yerux-self build` compiles natively every program of `tests/` and `examples/` that the Rust compiler builds:
   arrays in comparisons, `show` and `for`, `clone` of a tuple, adapters on user iterators, generic impls that read a
   type parameter's fields, and an owned assignment before `?`. A fixed array in a struct or returned by a call is now

@@ -1360,3 +1360,16 @@ self-hosted native driver. What the app had to carry or work around:
   parameter bounded by `Clone` inside a generic method unless the `let` says it (`expected ?, got Page`); the library
   annotates it. Still open.
 - Still missing from 351: JSON helpers, typed query parameters, a bearer-token helper and a JSON `413`.
+
+### 353. Fixed: two of the three differences left by the diagnostics fuzzer (H7)
+
+The Rust compiler appends the impls of `derive` (and of enums that are `Equal` by themselves) after the program. An
+unfinished last item took them as its continuation, so `fn m` at the end of a file was reported at the `derive` line
+(`expected '('` instead of `missing '{'`). It now appends nothing after an unfinished item. `yerux-self` reported the
+syntax error after an unknown lowercase type such as `fnInt`; like `yerux`, it now reports the type. Tests
+`tests/e2627_*` and `tests/e2628_*`.
+
+Left as it is: in a file that is both truncated and names a module item that does not exist (`text.c` and then the
+end of the file), `yerux` says there is no such item, because it rewrites qualified names before parsing, and
+`yerux-self` says a `}` is missing, because it resolves modules from the tree. Both are true; matching would need a
+second resolver that works without a tree.

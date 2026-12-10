@@ -39,6 +39,9 @@ struct Parser {
   err_line: Int,
   err_col: Int,
   err_len: Int,
+  // the token of the first type, written as one, whose name nothing declares (-1: none)
+  unknown_at: Int,
+  declared_types: List<String>,
 }
 
 fn hex(s: view String) -> String {
@@ -440,7 +443,62 @@ fn type_inner(p: mut Parser) -> String {
   if p.build && p.i == name_at + 1 && scalar_name(p.tokens.at(name_at).text) && !p.structs.contains(name) {
     return node2("Type", name, empty_list())
   }
+  if p.build && p.i == name_at + 1 { note_unknown_type(p, name_at) }
   return node2("Type", name, type_args(p, name))
+}
+
+// the names a lowercase type may have: `struct`, `enum`, `trait`, `type` and the generic parameters
+fn declare_types(p: mut Parser) {
+  var i = 0
+  while i + 1 < p.tokens.len() {
+    let word = String.from(p.tokens.at(i).text)
+    if (word == "struct" || word == "enum" || word == "trait" || word == "type") && p.tokens.at(i + 1).kind == "Id" {
+      p.declared_types.push(String.from(p.tokens.at(i + 1).text))
+    }
+    if word == "fn" || word == "struct" || word == "enum" || word == "trait" || word == "impl" {
+      var at = i + 1
+      var open = 0
+      while at < p.tokens.len() {
+        let next = String.from(p.tokens.at(at).text)
+        if next == "(" || next == "{{" { break }
+        if next == "<" { open = open + 1 }
+        else if next == ">" { open = open - 1 }
+        else if open > 0 && p.tokens.at(at).kind == "Id" { p.declared_types.push(move next) }
+        at = at + 1
+      }
+    }
+    i = i + 1
+  }
+}
+
+// Only lowercase names (`fnInt`, `viewInt`, `int`): every type of the library is capitalized, and only the types
+// stage knows them all. Only where a type must be: after `:`, `->`, `view` or `mut`.
+fn note_unknown_type(p: mut Parser, at: Int) {
+  if p.unknown_at >= 0 || p.failed || at == 0 { return }
+  let before = String.from(p.tokens.at(at - 1).text)
+  if before != ":" && before != "->" && before != "view" && before != "mut" { return }
+  let written = String.from(p.tokens.at(at).text)
+  if written.len() == 0 || written.byte(0) < 97 || written.byte(0) > 122 { return }
+  if written == "nothing" || written == "fn" || written == "dyn" || sym_at_token(p, at + 1, ".") { return }
+  if p.declared_types.contains(written) { return }
+  p.unknown_at = at
+}
+
+fn sym_at_token(p: view Parser, at: Int, symbol: view String) -> Bool {
+  return at < p.tokens.len() && p.tokens.at(at).text == symbol
+}
+
+// the Rust compiler rejects an unknown type while it parses, so before a syntax error that follows it
+fn prefer_unknown_type(p: mut Parser) {
+  if p.unknown_at < 0 { return }
+  let written = String.from(p.tokens.at(p.unknown_at).text)
+  p.failed = false
+  p.notes.clear()
+  p.error_line = 0
+  if fail_span(p, p.unknown_at, p.unknown_at, "unknown type '{written}'") {
+    note(p, "built-in types: Int, Char, Bool, Text, String, List<T>, Float, Float32, Int8, Int16, Int32, UInt8, UInt16, UInt32, UInt64")
+    note(p, "help: check the type name, then define it or import the module that exports it")
+  }
 }
 
 fn scalar_name(written: view String) -> Bool {
@@ -1853,14 +1911,19 @@ fn run(source: view String, build: Bool, limit: Int) {
     tokens: move tokens, own_lines: limit, structs: move structs, generic_structs: move generic_structs, imports: List<String>.new(), tuple_arities: List<Int>.new(), loop_labels: List<String>.new(),
     i: 0, failed: false, error_line: 0, legacy: legacy, build: build, depth: 0, thread_scopes: 0, bare_at: 0, group_at: -1,
     message: String.new(), notes: List<String>.new(), err_line: 0, err_col: 0, err_len: 0,
+    unknown_at: -1, declared_types: List<String>.new(),
   }
+  declare_types(p)
   var ast = String.new()
   if legacy {
     if kw(p, "let") || kw(p, "var") || kw(p, "return") { ast = statement(p) }
     else { ast = parse_expr(p) }
   } else { ast = parse_file(p) }
   if p.failed || !kind(p, "Eof") {
-    if p.build { prefer_late_import(p) }
+    if p.build {
+      prefer_unknown_type(p)
+      prefer_late_import(p)
+    }
     var line = p.error_line
     if line == 0 { line = p.tokens.at(p.i).line }
     // the driver draws the same diagnostic as the Rust compiler from this row (`ast-file` has only the line)
