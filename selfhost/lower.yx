@@ -2155,6 +2155,15 @@ fn method_target(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int 
     let instance = sequence_method_instance(l, owner, name)
     return named_target(l, instance.name)
   }
+  let adapted = user_adapter(l, tree, node)
+  if adapted != "" {
+    let own = resolved_method(l, adapted, name, "")
+    if own >= 0 { return own }
+    let index = template_index(l, "std__iter_{name}")
+    if index < 0 { return -1 }
+    let instance = adapter_instance_of(l, tree, node, index, adapted)
+    return named_target(l, instance.name)
+  }
   if built_in_equality(l, tree, node) { return -1 }
   let adapter = iter_adapter(l, tree, node)
   if adapter >= 0 {
@@ -2302,16 +2311,37 @@ fn iter_adapter(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   return template_index(l, "std__iter_{name}")
 }
 
+// The `Iter<T>` a user iterator turns into, when the method of `node` is one only `Iter` has: `it.map(f)` is
+// `it.into_iter().map(f)`. "" for any other call
+fn user_adapter(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
+  if tree.at(node).tag != "Method" { return String.new() }
+  let head = ast.child(tree, node, 0)
+  if tree.at(head).tag == "Var" && l.bound.identities.at(head) < 0 && constant_item(l, tree, head) < 0 { return String.new() }
+  let owner = receiver_type(l, head)
+  let name = method_name(tree, node)
+  if name == "next" || name == "into_iter" || (shape(l, owner) < 0 && sum(l, owner) < 0) { return String.new() }
+  if find_method(l, owner, name, "") >= 0 || find_method(l, owner, "next", "") < 0 { return String.new() }
+  let into = find_method(l, owner, "into_iter", "")
+  if into < 0 || l.templates.at(into).generics.len() > 0 { return String.new() }
+  return type_name(l, tree, ast.child(tree, l.templates.at(into).node, 3))
+}
+
 fn adapter_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int, index: Int) -> Instance {
+  let actual = receiver_type(l, ast.child(tree, node, 0))
+  return adapter_instance_of(l, tree, node, index, actual)
+}
+
+// the instance of the library's adapter `index` for the call at `node`, its first argument of type `first`
+fn adapter_instance_of(l: view Lower, tree: view List<ast.AstNode>, node: Int, index: Int, first: view String) -> Instance {
   let template = l.templates.at(index)
   var sub = type_terms.with_names(template.generics)
   let parameters = ast.child(tree, template.node, 2)
   let arguments = method_arguments(tree, node)
   var param = parameters + 1
   var arg = arguments + 1
-  var actual = receiver_type(l, ast.child(tree, node, 0))
+  var actual = String.from(first)
   // an array or a List is lent as a slice of itself
-  if is_sequence(actual) { actual = "Slice<{element(receiver_type(l, ast.child(tree, node, 0)))}>" }
+  if is_sequence(actual) { actual = "Slice<{element(first)}>" }
   while param < tree.at(parameters).end {
     type_terms.bind(sub, type_name(l, tree, ast.child(tree, param, 2)), actual)
     param = tree.at(param).end
@@ -2494,6 +2524,25 @@ fn request_clones(l: view Lower, ty: view String, pending: mut List<Instance>, s
   } else {
     request_method(l, ty, "clone", "Clone", pending, seen)
   }
+}
+
+// the call of an `Iter` method on a user iterator: `into_iter` takes the receiver, then the method takes the result
+fn through_iterator(l: mut Lower, tree: view List<ast.AstNode>, node: Int, target: Int, iter: view String) -> Int {
+  let receiver = ast.child(tree, node, 0)
+  var taken = List<Int>.new()
+  taken.push(receiver)
+  let into = resolved_method(l, receiver_type(l, receiver), "into_iter", "")
+  if into < 0 { unsupported("a user iterator without `into_iter`") }
+  let converted = direct_call(l, tree, taken, into)
+  let mark = l.owned.len()
+  // a method of `Iter` that borrows it leaves it to be released here; the others take it over
+  if resolved_method(l, iter, method_name(tree, node), "") >= 0 && !l.signatures.at(target).consumes_receiver {
+    let flag = track(l, -1, converted, iter)
+  }
+  let nodes = call_nodes(tree, method_arguments(tree, node), receiver)
+  let result = invoke_direct(l, tree, nodes, target, converted)
+  leave(l, mark)
+  return result
 }
 
 fn method_nodes(l: view Lower, tree: view List<ast.AstNode>, node: Int, target: Int) -> List<Int> {
@@ -3789,6 +3838,8 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     // the library's function takes the sequence as its first argument
     return direct_call(l, tree, call_nodes(tree, arguments, receiver), target)
   }
+  let adapted = user_adapter(l, tree, node)
+  if target >= 0 && adapted != "" { return through_iterator(l, tree, node, target, adapted) }
   if target >= 0 {
     let nodes = method_nodes(l, tree, node, target)
     let ty = receiver_type(l, receiver)
@@ -8420,6 +8471,21 @@ fn discover_method(l: view Lower, tree: view List<ast.AstNode>, node: Int, pendi
     return
   }
   if built_in_equality(l, tree, node) { return }
+  let adapted = user_adapter(l, tree, node)
+  if adapted != "" {
+    request_method(l, owner, "into_iter", "", pending, seen)
+    if find_method(l, adapted, name, "") >= 0 {
+      request_method(l, adapted, name, "", pending, seen)
+      return
+    }
+    let index = template_index(l, "std__iter_{name}")
+    if index < 0 { return }
+    let instance = adapter_instance_of(l, tree, node, index, adapted)
+    if seen.contains(instance.name) { return }
+    seen.push(String.from(instance.name))
+    pending.push(move instance)
+    return
+  }
   if name == "clone" && owner.starts_with("$tuple") && find_method(l, owner, name, "") < 0 {
     request_clones(l, owner, pending, seen)
     return
