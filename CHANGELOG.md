@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `std.crypto`: `constant_time_eq`, `random_bytes`/`random_hex` from `/dev/urandom`, PBKDF2-HMAC-SHA256 password
+  hashing. `std.hash` is several times faster (it uses a new internal AND instruction of both compilers).
 - `examples/real/docshare`: a JSON API with bearer tokens, pages, multipart uploads and static files; what the
   library is missing for it is in `docs/FRICTION.md` (351).
 - `yerux-self build` compiles natively every program of `tests/` and `examples/` that the Rust compiler builds:

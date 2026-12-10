@@ -73,6 +73,13 @@ pkg std.config, func field_opt_int(source: view Config, problems: mut List<Strin
 pkg std.config, func field_opt_string(source: view Config, problems: mut List<String>, section: view String, env_prefix: view String, name: view String) Option<String>
 pkg std.config, func field_string(source: view Config, problems: mut List<String>, section: view String, env_prefix: view String, name: view String) String
 pkg std.config, func load(path: view String) Result<Config, String>
+pkg std.crypto, func constant_time_eq(a: view String, b: view String) Bool
+pkg std.crypto, func hash_password(password: view String) Result<String, io.IoError>
+pkg std.crypto, func hash_password_with(password: view String, iterations: Int) Result<String, io.IoError>
+pkg std.crypto, func pbkdf2_sha256(password: view String, salt: view String, iterations: Int, length: Int) String
+pkg std.crypto, func random_bytes(n: Int) Result<List<UInt8>, io.IoError>
+pkg std.crypto, func random_hex(n: Int) Result<String, io.IoError>
+pkg std.crypto, func verify_password(password: view String, stored: view String) Bool
 pkg std.csv, func parse(input: view String) List<List<String>>
 pkg std.csv, func parse_checked(input: view String) Result<List<List<String>>, String>
 pkg std.csv, func write(rows: view List<List<String>>) String
@@ -163,6 +170,8 @@ pkg std.hash, func fnv1a32_bytes(data: view [UInt8]) Int
 pkg std.hash, func hmac_sha256(key: view String, message: view String) String
 pkg std.hash, func sha256(s: view String) String
 pkg std.hash, func sha256_bytes(bytes: view [UInt8]) String
+pkg std.hash, func sha256_compress(state: mut [Int; 8], w: mut [Int; 64]) ()
+pkg std.hash, func sha256_start() [Int; 8]
 pkg std.hex, func decode(s: view String) Result<String, String>
 pkg std.hex, func decode_bytes(s: view String) Result<List<UInt8>, String>
 pkg std.hex, func encode(s: view String) String
