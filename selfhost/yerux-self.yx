@@ -606,7 +606,9 @@ fn locate_import(build: view Build, name: view String, shown: view String, owner
     }
   } else if owner == 0 && !shown.starts_with("{src}/") {
     let local = path.join(build.root, file)
-    if fs.is_file(local) { source = String.from(local) }
+    // `tests/polls.yx` with `import polls` means `src/polls.yx`: a file never imports itself this way
+    let itself = local == shown && fs.is_file(source)
+    if fs.is_file(local) && !itself { source = String.from(local) }
   }
   let key = project_key(package, source)
   return ImportFile { source: move source, key: move key, owner: destination }

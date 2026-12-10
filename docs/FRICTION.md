@@ -1555,11 +1555,12 @@ with “argument 2 of `std__fmt_val` is Int but T was already fixed to S”. It 
 builds with the Polls example. `tests/mod_ok/generic_interpolation` keeps the case (an imported generic function that
 interpolates an integer, in a program with workers).
 
-### 371. A test with the same basename as a src module imports itself
+### 371. Fixed: a test with the same basename as a `src` module imported itself
 
-`examples/polls/tests/polls.yx` with `import polls` gives an import cycle on the test file, even though
-the package module lives at `src/polls.yx`. This follows the current local-before-src search order
-(SPEC §6.4). The tutorial tests use `tests/tutorial.yx`.
+`tests/polls.yx` with `import polls` gave an import cycle on the test file, although the package module is
+`src/polls.yx`: the local-before-`src` search order (SPEC §6.4) found the importing file itself. In a package, both
+compilers now take the `src` module in that case. Outside a package, a file that imports itself is still an error.
+Tests: `tests/project_self_import.sh`, `tests/selfhost_test.sh`.
 
 ### 372. The Rust CLI separates project locks from native tests and run arguments
 

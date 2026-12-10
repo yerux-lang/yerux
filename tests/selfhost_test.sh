@@ -132,6 +132,14 @@ locked_test tests/check.yx >"$tmp/file-locked" 2>&1 || status=$?
 grep -Fq 'usage: yerux-self test' "$tmp/file-locked"
 printf 'selfhost test: locked discovery, imports and immutable lockfile ok\n'
 
+# friction 371: in a package, `tests/polls.yx` importing `polls` means `src/polls.yx`
+mkdir -p "$tmp/polls/src" "$tmp/polls/tests"
+printf '[package]\nname = "polls"\nversion = "0.1.0"\n' >"$tmp/polls/yerux.toml"
+echo 'pub fn one() -> Int { return 1 }' >"$tmp/polls/src/polls.yx"
+printf 'import polls\ntest "one" { assert_eq(polls.one(), 1) }\n' >"$tmp/polls/tests/polls.yx"
+(cd "$tmp/polls" && "$driver" test --backend-c) >"$tmp/polls.out"
+grep -Fxq 'test result: ok. 1 passed; 0 failed' "$tmp/polls.out"
+
 status=0
 "$driver" test --filter >"$tmp/usage" || status=$?
 [[ "$status" == 2 ]]
