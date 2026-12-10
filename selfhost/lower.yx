@@ -2451,6 +2451,51 @@ fn clone_array(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view S
   return home
 }
 
+// a copy of the value at `from`, of its own, written at `to`
+fn clone_into(l: mut Lower, ty: view String, from: Int, to: Int) {
+  if !owns(l, ty) {
+    copy_words(l, to, from, words(l, ty))
+  } else if ty.starts_with("$tuple") {
+    var offset = 0
+    for part in type_terms.arguments(ty) {
+      let source = offset_by(l, from, offset)
+      let target = offset_by(l, to, offset)
+      clone_into(l, part, source, target)
+      offset = offset + 8 * words(l, part)
+    }
+  } else if is_array(ty) {
+    let held = element(ty)
+    let stride = element_bytes(l, held)
+    for i in 0..array_length(ty) {
+      let source = offset_by(l, from, i * stride)
+      let target = offset_by(l, to, i * stride)
+      clone_into(l, held, source, target)
+    }
+  } else {
+    let method = resolved_method(l, ty, "clone", "Clone")
+    if method < 0 { unsupported("cloning a {ty}") }
+    let made = new_slot(l, words(l, ty))
+    var call = instruction(ir.Kind.Call, -1, -1, -1, method)
+    call.args.push(made)
+    call.args.push(from)
+    if l.signatures.at(method).lib { mark_position(l) }
+    emit(l, move call)
+    copy_words(l, to, made, words(l, ty))
+  }
+}
+
+// the `clone` methods that cloning a value of `ty` calls
+fn request_clones(l: view Lower, ty: view String, pending: mut List<Instance>, seen: mut List<String>) {
+  if !owns(l, ty) { return }
+  if ty.starts_with("$tuple") {
+    for part in type_terms.arguments(ty) { request_clones(l, part, pending, seen) }
+  } else if is_array(ty) {
+    request_clones(l, element(ty), pending, seen)
+  } else {
+    request_method(l, ty, "clone", "Clone", pending, seen)
+  }
+}
+
 fn method_nodes(l: view Lower, tree: view List<ast.AstNode>, node: Int, target: Int) -> List<Int> {
   var receiver = -1
   // `x.min(y)` calls the library's function of two numbers
@@ -3880,6 +3925,14 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     return element_method(l, tree, node, ty)
   }
   if is_array(ty) && name == "clone" && count == 0 { return clone_array(l, tree, node, ty) }
+  if ty.starts_with("$tuple") && name == "clone" && count == 0 {
+    // the parts are cloned one by one into a tuple of the statement's own
+    let from = held_place(l, tree, receiver)
+    let whole = offset_by(l, from.base, from.offset)
+    let home = new_slot(l, words(l, ty))
+    clone_into(l, ty, whole, home)
+    return home
+  }
   if is_slice(ty) && name == "len" && count == 0 {
     let at = held_place(l, tree, receiver)
     return load_header(l, at.base, at.offset + 8)
@@ -8137,6 +8190,22 @@ fn mangle(l: view Lower, ty: view String) -> String {
     return String.from(ty)
   }
   if is_array(ty) { return "Y_Arr__{mangle(l, element(ty))}__{array_length(ty)}" }
+  // a function value: `Fn_`, the parameters with their modes, and the result
+  if ty.starts_with("fn(") {
+    let parts = type_terms.function_parts(ty)
+    var label = String.from("Fn_")
+    for k in 0..parts.len() - 1 {
+      if k > 0 { label.push_str("_") }
+      let param = types.function_parameter(parts.at(k))
+      if param.mode == "View" { label.push_str("v") }
+      if param.mode == "Mut" { label.push_str("m") }
+      label.push_str(mangle(l, param.ty))
+    }
+    label.push_str("_R")
+    let result = parts.at(parts.len() - 1)
+    if result == "nothing" { label.push_str("void") } else { label.push_str(mangle(l, result)) }
+    return label
+  }
   if shape(l, ty) < 0 && sum(l, ty) < 0 { unsupported("a generic instantiation with {ty}") }
   var name = "Y_{type_terms.base(ty)}"
   // a tuple is written `$tuple2<..>` here and `Tuple2<..>` by Rust
@@ -8351,6 +8420,10 @@ fn discover_method(l: view Lower, tree: view List<ast.AstNode>, node: Int, pendi
     return
   }
   if built_in_equality(l, tree, node) { return }
+  if name == "clone" && owner.starts_with("$tuple") && find_method(l, owner, name, "") < 0 {
+    request_clones(l, owner, pending, seen)
+    return
+  }
   if name == "clone" && is_array(owner) {
     if owns(l, element(owner)) { request_method(l, element(owner), "clone", "Clone", pending, seen) }
     return
