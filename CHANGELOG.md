@@ -2,6 +2,10 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
+## Unreleased
+
+- `selfhost/lower.yx` copies a by-value aggregate in the thunk of a function used as a value, like Rust.
+
 ## 2.0.0-rc3
 
 - New logo: a raspberry shield with a black leaf-shaped Y with a keyhole, for the organization and the VS Code extension (0.4.0, new icon).
@@ -316,7 +320,6 @@ First stable release. The Rust compiler is the official implementation; the self
 
 ## Unreleased
 
-- `selfhost/lower.yx` copies a by-value aggregate in the thunk of a function used as a value, like Rust.
 - `frameworks/flask-like`: a micro-framework in the style of Flask, written in Yerux, with Flask's tutorial blog.
 - A `type` alias may be used before its line, and inside generic types; `impl Trait for module.Type` works.
 - `std.http.server`: `Router.add_owned` takes a method and a pattern made at run time.
