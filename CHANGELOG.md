@@ -4,6 +4,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self build` compiles natively every program of `tests/` and `examples/` that the Rust compiler builds:
+  arrays in comparisons, `show` and `for`, `clone` of a tuple, adapters on user iterators, generic impls that read a
+  type parameter's fields, and an owned assignment before `?`. A fixed array in a struct or returned by a call is now
+  lent as a slice correctly (friction 350).
 - `yerux-self build` lowers the math functions of Float32, UInt64 to and from the floats, `unchecked(x)` and
   or-patterns that name payloads (friction 349).
 - `yerux-self build` compiles every example natively: `for` over a list that is an element (`grid.at(i)`) and

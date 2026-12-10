@@ -661,6 +661,17 @@ remaining first blockers are generic functions (34), `__load8` (30), `Vec`-style
 Int and Bool (21), `to_int` (20), `get` (20) and `Err` (17). `native.yx` is built by the Rust compiler; it is not one of the seven
 bootstrap stages yet.
 
+## Native lowering: known differences from the Rust IR
+
+`yerux-self build` lowers with `selfhost/lower.yx`, whose IR is compared byte for byte with `yerux ir --full
+--no-opt` by `tests/lower_ir.sh` over `tests/lower_ir/*.yx`. In two cases the programs behave the same but the IR
+differs, so they have no fixture there:
+
+| Case | Example | Difference |
+|---|---|---|
+| `clone` of a tuple | `tests/derive_basic.yx` | Rust calls `Clone__Y_Tuple2__..` from the prelude's `impl`s; `lower.yx` has no such `impl` for a tuple and clones its parts in place. |
+| a method of `Iter` on a user iterator (`it.map(f)`, `it.sum()`) | `tests/iter_more.yx` | Both call `into_iter` first. Rust also binds the receiver and the result of `into_iter` to hidden variables with drop flags; `lower.yx` passes the value straight on, so frame slots and registers differ. |
+
 ## `run_all.sh` with the selfhost ELF driver
 
 `YERUX_BIN=target/selfhost/yerux-self bash tests/run_all.sh --fast` runs selected

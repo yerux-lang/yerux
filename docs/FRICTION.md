@@ -1314,3 +1314,11 @@ arrays in `==` and interpolation (2), `clone` of a derived tuple holding an arra
 parameter in a generic impl (2), a user iterator's `map`, a nested pattern over a moved payload, a generic `sort`
 with a named function, and an owned assignment before `?` in its target.
 
+### 350. The last 9 test programs that did not build natively
+
+All of friction 349's open list now lowers. Two were wrong code, not only missing cases: a fixed array field lent as a
+slice started at the struct, and an owned array returned by a call and lent was passed without a header and never
+released. Generic impl bodies are typed per instance in `selfhost/lower.yx` (`retype`), only for fields, methods and
+operators; a `let` of a value of a type parameter still has no type there. The IR that still differs
+from Rust's with the same behaviour (`clone` of a tuple, `Iter` methods on a user iterator) is listed in
+`docs/SELFHOST.md`.
