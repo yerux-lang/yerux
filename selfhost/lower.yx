@@ -168,6 +168,10 @@ struct Lower {
   dynamic_slot: Int,
   // the field whose function the call under way runs: it is read after the arguments
   field_callee: Int,
+  // what of that place is computed before the arguments (an element's index)
+  callee_indexes: List<Int>,
+  // or the temporary closure it runs, likewise read after the arguments
+  held_callee: Int,
   // the array or slice whose value, where it is next evaluated, is the String that shows it
   shown: Int,
   // the frame slot the next call returns its value into, when it was set aside before the receiver was read
@@ -553,6 +557,7 @@ fn fresh(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
     let join = named_target(l, "std__concat")
     return !lends_temporaries(l, tree, operands, join) && !guards(l, tree, operands, l.signatures.at(join).lent)
   }
+  if tree.at(node).tag == "CallFn" || field_function(l, tree, node) != "" { return true }
   if tree.at(node).tag != "Call" { return false }
   let name = ast.name_at(tree, node, 0)
   if name == "print" || name == "assert" || name == "assert_eq" { return false }
@@ -1236,6 +1241,7 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     return offset_by(l, at.base, at.offset)
   }
   if kind == "StructLit" { return literal(l, tree, node) }
+  if kind == "CallFn" { return call_value(l, tree, node) }
   if kind == "Array" { return array_literal(l, tree, node) }
   if kind == "ArrayFill" { return array_fill(l, tree, node) }
   if kind == "Closure" { return closure_value(l, tree, node) }
@@ -2164,6 +2170,42 @@ fn field_function(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Str
   return String.new()
 }
 
+// where the closure of `x.f(a)` or `xs.at(i)(a)` is
+fn callee_place(l: mut Lower, tree: view List<ast.AstNode>, node: Int, indexes: view List<Int>) -> Int {
+  var next = 0
+  if tree.at(node).tag == "Method" && field_function(l, tree, node) != "" {
+    let head = ast.child(tree, node, 0)
+    let outer = place_at(l, tree, head, indexes, next)
+    let field = member(l, receiver_type(l, head), method_name(tree, node))
+    return offset_by(l, outer.base, outer.offset + field.offset)
+  }
+  let at = place_at(l, tree, node, indexes, next)
+  return offset_by(l, at.base, at.offset)
+}
+
+// `f(..)(..)`: a function value that is itself an expression
+fn call_value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  let callee = ast.child(tree, node, 0)
+  let ty = expression_type(l, callee)
+  let lent = callback_loans(l, ty)
+  let result = expression_type(l, node)
+  var returned = String.new()
+  if result != "nothing" { returned = move result }
+  let stored = tree.at(callee).tag == "Var" || tree.at(callee).tag == "Field" || is_element(l, tree, callee)
+  var held = -1
+  if !stored {
+    // a temporary is made before the arguments and released with the scope
+    held = keep_value(l, tree, callee)
+    let flag = track(l, -1, held, ty)
+  }
+  var indexes = List<Int>.new()
+  if stored { prepare(l, tree, callee, indexes) }
+  l.callee_indexes = move indexes
+  let nodes = call_nodes(tree, ast.child(tree, node, 1), -1)
+  if stored { l.field_callee = callee } else { l.held_callee = held }
+  return invoke(l, tree, nodes, -1, -1, lent, returned, false, false, -1)
+}
+
 fn method_nodes(l: view Lower, tree: view List<ast.AstNode>, node: Int, target: Int) -> List<Int> {
   var receiver = -1
   // `x.min(y)` calls the library's function of two numbers
@@ -2515,7 +2557,9 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
   let dynamic_slot = l.dynamic_slot
   let reserved = l.result_slot
   let late = l.field_callee
+  let temporary = l.held_callee
   l.field_callee = -1
+  l.held_callee = -1
   l.dynamic_slot = -1
   l.result_slot = -1
   var pending_owned = false
@@ -2666,11 +2710,13 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
       args.push(values.at(k))
     }
   }
-  if late >= 0 {
-    let head = ast.child(tree, late, 0)
-    let outer = place(l, tree, head)
-    let field = member(l, receiver_type(l, head), method_name(tree, late))
-    let closure = offset_by(l, outer.base, outer.offset + field.offset)
+  if late >= 0 || temporary >= 0 {
+    var closure = temporary
+    if late >= 0 {
+      var indexes = List<Int>.new()
+      for index in l.callee_indexes { indexes.push(index) }
+      closure = callee_place(l, tree, late, indexes)
+    }
     code = load(l, closure, 0)
     let env = load(l, closure, 8)
     // the environment goes before the arguments, after the place of the result
@@ -2687,7 +2733,7 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
   var d = -1
   if result != "" && slot < 0 { d = register(l) }
   var kind = ir.Kind.Call
-  if callee >= 0 || dynamic_slot >= 0 || late >= 0 { kind = ir.Kind.CallInd }
+  if callee >= 0 || dynamic_slot >= 0 || late >= 0 || temporary >= 0 { kind = ir.Kind.CallInd }
   var i = instruction(kind, d, code, -1, target)
   i.args = move args
   if library { mark_position(l) }
@@ -3436,6 +3482,9 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     let result = expression_type(l, node)
     var returned = String.new()
     if result != "nothing" { returned = move result }
+    var indexes = List<Int>.new()
+    prepare(l, tree, receiver, indexes)
+    l.callee_indexes = move indexes
     l.field_callee = node
     let nodes = call_nodes(tree, arguments, -1)
     return invoke(l, tree, nodes, -1, -1, lent, returned, false, false, -1)
@@ -8655,6 +8704,8 @@ fn main() {
     trait_nodes: List<List<Int>>.new(),
     dynamic_slot: -1,
     field_callee: -1,
+    callee_indexes: List<Int>.new(),
+    held_callee: -1,
     shown: -1,
     result_slot: -1,
     tables: List<String>.new(),
