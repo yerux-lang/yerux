@@ -13,5 +13,5 @@ curl -s -d '{"user":"ada","password":"change-me-please"}' http://127.0.0.1:8080/
 curl -s -H "Authorization: Bearer $TOKEN" -F title=Report -F file=@report.pdf http://127.0.0.1:8080/api/documents
 ```
 
-It is a demo: one shared password, no rate limit and no TLS. The multipart parser and the static files are the app's
-own (`multipart.yx`, `assets.yx`) because the standard library has neither (see `docs/FRICTION.md`, 351).
+It is a demo: one shared password, no rate limit and no TLS. Uploads use `server.multipart` and the files
+`server.static_file`.

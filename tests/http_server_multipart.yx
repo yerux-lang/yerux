@@ -1,0 +1,98 @@
+// mode: run
+// std.http.server: multipart/form-data and static files, through the handler functions (no socket).
+import std.env
+import std.fs
+import std.http.server
+import std.io
+import std.path
+
+fn request(method: view String, content_type: view String, tags: view String, body: view String) -> server.Request {
+  var headers = List<(String, String)>.new()
+  if !content_type.is_empty() { headers.push((String.from("Content-Type"), String.from(content_type))) }
+  if !tags.is_empty() { headers.push((String.from("If-None-Match"), String.from(tags))) }
+  return server.Request { method: String.from(method), target: String.from("/"), path: String.from("/"), raw_path: String.from("/"), query: String.new(), minor: 1, headers: move headers, body: String.from(body), keep_alive: false }
+}
+
+fn parts(content_type: view String, body: view String, most: Int) {
+  match server.multipart(request("POST", content_type, "", body), most) {
+    Ok(found) => {
+      var line = String.from("{found.len()} part(s):")
+      for i in 0..found.len() {
+        line.push_str(" [{found.at(i).name}|{found.at(i).filename}|{found.at(i).content_type}|{found.at(i).data.len()}]")
+      }
+      print(line)
+    }
+    Err(problem) => { print("error: {problem}") }
+  }
+}
+
+fn header_of(answer: view server.Response, name: view String) -> String {
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.eq(name) { return answer.headers.at(i).1.clone() }
+  }
+  return String.new()
+}
+
+fn file(root: view String, method: view String, relative: view String) {
+  let answer = server.static_file(request(method, "", "", ""), root, relative)
+  let kind = header_of(answer, "Content-Type")
+  print("{method} '{relative}': {answer.status} {answer.body.len()} {kind}")
+}
+
+fn done(result: Result<Int, io.IoError>) {
+  match result {
+    Ok(_) => {}
+    Err(problem) => { panic(problem.message) }
+  }
+}
+
+fn main() {
+  let kind = "multipart/form-data; boundary=XX"
+  var body = String.from("preamble\r\n--XX\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nhello\r\n")
+  body.push_str("--XX  \r\nContent-Disposition: form-data; name=\"file\"; filename=\"a;\\\"b\\\".bin\"\r\ncontent-type: image/png\r\n\r\n")
+  body.push_byte(0)
+  body.push_byte(255)
+  body.push_str("\r\n--X\r\n--XX--\r\nepilogue")
+  parts(kind, body, 8)
+  parts("multipart/form-data; charset=utf-8; boundary=\"XX\"", "--XX--\r\n", 8)
+  parts(kind, body, 1)
+  parts("text/plain", body, 8)
+  parts("multipart/form-data", body, 8)
+  parts(kind, "nothing here", 8)
+  parts(kind, "--XX\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nno end", 8)
+  parts(kind, "--XX\r\nContent-Disposition: form-data\r\n\r\nx\r\n--XX--", 8)
+  parts(kind, "--XX\r\nbroken\r\n\r\nx\r\n--XX--", 8)
+
+  let root = path.join(env.temp_dir(), "yerux-static-{env.pid()}")
+  done(fs.create_dir_all(path.join(root, "sub")))
+  done(fs.write(path.join(root, "index.html"), "<p>home</p>"))
+  done(fs.write(path.join(root, "sub/index.html"), "<p>sub</p>"))
+  done(fs.write(path.join(root, "app.JS"), "let a = 1"))
+  done(fs.write(path.join(root, ".env"), "SECRET=1"))
+  var bytes = List<UInt8>.new()
+  bytes.push(0.to_uint8())
+  bytes.push(200.to_uint8())
+  done(fs.write_bytes(path.join(root, "dot.png"), bytes))
+  done(fs.symlink("/etc", path.join(root, "link")))
+  file(root, "GET", "")
+  file(root, "GET", "sub")
+  file(root, "GET", "sub/")
+  file(root, "HEAD", "app.JS")
+  file(root, "GET", "dot.png")
+  file(root, "GET", "missing")
+  file(root, "GET", ".env")
+  file(root, "GET", "../yerux")
+  file(root, "GET", "sub/../index.html")
+  file(root, "GET", "/etc/passwd")
+  file(root, "GET", "sub//index.html")
+  file(root, "GET", "link/hostname")
+  file(root, "POST", "index.html")
+  let first = server.static_file(request("GET", "", "", ""), root, "app.JS")
+  let tag = header_of(first, "ETag")
+  assert(!tag.is_empty())
+  assert(server.static_file(request("GET", "", tag, ""), root, "app.JS").status == 304)
+  assert(server.static_file(request("GET", "", "\"x\", W/{tag}", ""), root, "app.JS").status == 304)
+  assert(server.static_file(request("GET", "", "\"other\"", ""), root, "app.JS").status == 200)
+  done(fs.remove_dir_all(root))
+  print("ok")
+}

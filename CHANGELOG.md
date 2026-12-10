@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `std.http.server`: `multipart` for `multipart/form-data` uploads, `static_file` (types by extension, `ETag`/`304`,
+  no path escapes) and `content_type`. `examples/real/docshare` uses them instead of its own.
 - `std.crypto`: `constant_time_eq`, `random_bytes`/`random_hex` from `/dev/urandom`, PBKDF2-HMAC-SHA256 password
   hashing. `std.hash` is several times faster (it uses a new internal AND instruction of both compilers).
 - `examples/real/docshare`: a JSON API with bearer tokens, pages, multipart uploads and static files; what the

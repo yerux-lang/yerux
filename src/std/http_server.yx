@@ -18,8 +18,10 @@
 //
 // Hostile input never panics: every violation is a 4xx/5xx answer and the connection is closed. Nothing is read or
 // buffered beyond the limits of `Config`.
+import std.fs
 import std.io
 import std.net
+import std.path
 import std.hash
 import std.text as textlib
 import std.time
@@ -567,6 +569,226 @@ pub fn form_urlencoded(req: view Request) -> Result<List<(String, String)>, Stri
     return Err("form Content-Type must be application/x-www-form-urlencoded")
   }
   return textlib.parse_urlencoded(req.body)
+}
+
+// ───────────────────────── multipart/form-data ─────────────────────────
+
+/// One part of a `multipart/form-data` body. `name`, `filename` and `content_type` are UTF-8; `data` is the bytes as
+/// sent, which for a file need not be text (do not `slice` it). `filename` is what the client chose to say: never use
+/// it as a path.
+pub struct Part {
+  name: String,
+  /// "" for a plain field
+  filename: String,
+  /// "text/plain" when the part does not say
+  content_type: String,
+  data: String,
+}
+
+// the value of the parameter `key` of a header value such as `form-data; name="a"; filename="b;c.txt"`
+fn header_parameter(value: view String, key: view String) -> Option<String> {
+  var i = value.find(";")
+  if i < 0 { return None }
+  while i < value.len() {
+    // at a ';' or at blank space between parameters
+    while i < value.len() && (value.byte(i) == 59 || value.byte(i) == 32 || value.byte(i) == 9) { i = i + 1 }
+    let start = i
+    while i < value.len() && value.byte(i) != 61 && value.byte(i) != 59 { i = i + 1 }
+    let name = trim_ows(sub(value, start, i)).to_lower()
+    var found = String.new()
+    if i < value.len() && value.byte(i) == 61 {
+      i = i + 1
+      if i < value.len() && value.byte(i) == 34 {
+        i = i + 1
+        while i < value.len() && value.byte(i) != 34 {
+          // only `\"` and `\\` are escapes: browsers send a backslash in a file name as it is
+          if value.byte(i) == 92 && i + 1 < value.len() && (value.byte(i + 1) == 34 || value.byte(i + 1) == 92) { i = i + 1 }
+          found.push_byte(value.byte(i))
+          i = i + 1
+        }
+        while i < value.len() && value.byte(i) != 59 { i = i + 1 }
+      } else {
+        let from = i
+        while i < value.len() && value.byte(i) != 59 { i = i + 1 }
+        found = trim_ows(sub(value, from, i))
+      }
+    }
+    if name.eq(key) { return Some(move found) }
+  }
+  return None
+}
+
+// a part from its header lines and its data
+fn part_of(head: view String, data: String) -> Result<Part, String> {
+  var part = Part { name: String.new(), filename: String.new(), content_type: String.from("text/plain"), data: move data }
+  if !io.valid_utf8(head) { return Err("a part header is not UTF-8") }
+  var named = false
+  let lines = head.split("\r\n")
+  for i in 0..lines.len() {
+    let colon = lines.at(i).find(":")
+    if colon < 0 { return Err("a part header without a colon") }
+    let name = sub(lines.at(i), 0, colon).to_lower()
+    let value = trim_ows(sub(lines.at(i), colon + 1, lines.at(i).len()))
+    if name.eq("content-type") { part.content_type = value.clone() }
+    if name.eq("content-disposition") {
+      match header_parameter(value, "name") { Some(found) => { part.name = move found
+        named = true } None => {} }
+      match header_parameter(value, "filename") { Some(found) => { part.filename = move found } None => {} }
+    }
+  }
+  if !named { return Err("a part without a name") }
+  return Ok(move part)
+}
+
+/// The parts of a `multipart/form-data` request, in order, at most `max_parts` of them. The error says what is wrong
+/// with the request (answer 400, or 415 when the `Content-Type` is another one). The body's size is bounded by
+/// `Config.max_body`.
+pub fn multipart(req: view Request, max_parts: Int) -> Result<List<Part>, String> {
+  let content_type = match header(req, "content-type") {
+    Some(value) => { move value }
+    None => { return Err("missing Content-Type") }
+  }
+  if !content_type.to_lower().starts_with("multipart/form-data") { return Err("expected multipart/form-data") }
+  let boundary = match header_parameter(content_type, "boundary") {
+    Some(value) => { move value }
+    None => { return Err("missing boundary") }
+  }
+  if boundary.is_empty() || boundary.len() > 70 { return Err("bad boundary") }
+  let delimiter = "--{boundary}"
+  let closing = "\r\n--{boundary}"
+  var out = List<Part>.new()
+  // text before the first delimiter is ignored (RFC 2046)
+  var at = delimiter.len()
+  if !req.body.starts_with(delimiter) {
+    let first = req.body.find(closing)
+    if first < 0 { return Err("the body does not have the boundary") }
+    at = first + closing.len()
+  }
+  while true {
+    // "--" ends the body; CRLF (after optional blanks) starts a part
+    if at + 2 > req.body.len() { return Err("the body ends early") }
+    if req.body.byte(at) == 45 && req.body.byte(at + 1) == 45 { return Ok(move out) }
+    while at < req.body.len() && (req.body.byte(at) == 32 || req.body.byte(at) == 9) { at = at + 1 }
+    if at + 2 > req.body.len() || req.body.byte(at) != 13 || req.body.byte(at + 1) != 10 { return Err("bad delimiter line") }
+    at = at + 2
+    let head_end = req.body.find_from("\r\n\r\n", at)
+    if head_end < 0 || head_end - at > 8192 { return Err("a part without a blank line after its headers") }
+    let data_end = req.body.find_from(closing, head_end + 4)
+    if data_end < 0 { return Err("a part without a closing boundary") }
+    if out.len() >= max_parts { return Err("too many parts") }
+    let part = part_of(sub(req.body, at, head_end), sub(req.body, head_end + 4, data_end))?
+    out.push(move part)
+    at = data_end + closing.len()
+  }
+  return Err("unreachable")
+}
+
+// ───────────────────────── static files ─────────────────────────
+
+/// The largest file `static_file` sends (it is read into memory).
+pub const MAX_STATIC_FILE: Int = 16777216
+
+/// The `Content-Type` for a file name, by its extension; `application/octet-stream` when it is not a common web one.
+pub fn content_type(name: view String) -> Text {
+  let extension = path.extension(name).to_lower()
+  if extension.eq("html") || extension.eq("htm") { return "text/html; charset=utf-8" }
+  if extension.eq("css") { return "text/css; charset=utf-8" }
+  if extension.eq("js") || extension.eq("mjs") { return "text/javascript; charset=utf-8" }
+  if extension.eq("json") || extension.eq("map") { return "application/json" }
+  if extension.eq("txt") || extension.eq("md") { return "text/plain; charset=utf-8" }
+  if extension.eq("csv") { return "text/csv; charset=utf-8" }
+  if extension.eq("xml") { return "application/xml" }
+  if extension.eq("svg") { return "image/svg+xml" }
+  if extension.eq("png") { return "image/png" }
+  if extension.eq("jpg") || extension.eq("jpeg") { return "image/jpeg" }
+  if extension.eq("gif") { return "image/gif" }
+  if extension.eq("webp") { return "image/webp" }
+  if extension.eq("ico") { return "image/x-icon" }
+  if extension.eq("woff") { return "font/woff" }
+  if extension.eq("woff2") { return "font/woff2" }
+  if extension.eq("wasm") { return "application/wasm" }
+  if extension.eq("pdf") { return "application/pdf" }
+  return "application/octet-stream"
+}
+
+// The file `relative` names under `root`, or None: it must be a relative path of plain names (no `..`, no name
+// starting with a dot) with no symbolic link on the way.
+fn file_under(root: view String, relative: view String) -> Option<String> {
+  if relative.starts_with("/") || relative.contains("\\") { return None }
+  var file = String.from(root)
+  let segments = relative.split("/")
+  for i in 0..segments.len() {
+    let segment = segments.at(i)
+    if segment.is_empty() {
+      // "" and "dir/" mean the directory
+      if i + 1 < segments.len() { return None }
+      continue
+    }
+    if segment.starts_with(".") { return None }
+    for k in 0..segment.len() { if segment.byte(k) == 0 { return None } }
+    file = path.join(file, segment)
+    if fs.is_symlink(file) { return None }
+  }
+  if fs.is_dir(file) {
+    file = path.join(file, "index.html")
+    if fs.is_symlink(file) { return None }
+  }
+  if !fs.is_file(file) { return None }
+  return Some(move file)
+}
+
+// does `If-None-Match` name `tag`?
+fn tag_matches(req: view Request, tag: view String) -> Bool {
+  match header(req, "if-none-match") {
+    Some(value) => {
+      let tags = value.split(",")
+      for i in 0..tags.len() {
+        var seen = trim_ows(String.from(tags.at(i)))
+        if seen.starts_with("W/") { seen = sub(seen, 2, seen.len()) }
+        if seen.eq("*") || seen.eq(tag) { return true }
+      }
+      return false
+    }
+    None => { return false }
+  }
+}
+
+/// The answer for the file `relative` (from the request: `server.param_or(m, "path", "")` of a `*path` route) under
+/// the directory `root`: its bytes with a type by extension and an `ETag`, `304` when the client has that version,
+/// `404` for a path that is not a plain file inside `root` (`..`, hidden names and symbolic links are refused), `405`
+/// for a method other than GET or HEAD, and `413` over `MAX_STATIC_FILE`. A directory answers with its `index.html`.
+/// Do not point it at a directory that people you do not trust can write to.
+pub fn static_file(req: view Request, root: view String, relative: view String) -> Response {
+  if !req.method.eq("GET") && !req.method.eq("HEAD") {
+    var refused = text(405, "method not allowed")
+    add_header(refused, "Allow", "GET, HEAD")
+    return move refused
+  }
+  let file = match file_under(root, relative) {
+    Some(found) => { move found }
+    None => { return text(404, "no such file") }
+  }
+  let info = match fs.metadata(file) {
+    Ok(found) => { move found }
+    Err(_) => { return text(404, "no such file") }
+  }
+  if info.size > MAX_STATIC_FILE { return text(413, "file too large") }
+  // the version is the size and the time of the last change, so a 304 does not read the file
+  let tag = "\"{info.size}-{info.modified_ns}\""
+  if tag_matches(req, tag) {
+    var unchanged = empty(304)
+    add_header(unchanged, "ETag", tag)
+    return move unchanged
+  }
+  var body = String.new()
+  match fs.read_bytes(file) {
+    Ok(bytes) => { for i in 0..bytes.len() { body.push_byte(bytes[i].to_int()) } }
+    Err(_) => { return text(404, "no such file") }
+  }
+  var answer = response(200, content_type(file), body)
+  add_header(answer, "ETag", tag)
+  add_header(answer, "X-Content-Type-Options", "nosniff")
+  return move answer
 }
 
 // ───────────────────────── the parser ─────────────────────────

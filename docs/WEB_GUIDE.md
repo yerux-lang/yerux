@@ -513,8 +513,8 @@ Before exposing it:
 
 ## Where the rough edges are
 
-There is no `multipart/form-data` parser and no static file serving in `std.http.server`;
-[`examples/real/docshare`](../examples/real/docshare/README.md) shows both written in the application
+Uploads (`server.multipart`) and static files (`server.static_file`) are in `std.http.server`;
+[`examples/real/docshare`](../examples/real/docshare/README.md) uses both
 ([351](FRICTION.md#351-examplesrealdocshare-an-api-with-tokens-uploads-and-static-files-and-what-is-missing)).
 
 The [friction log](FRICTION.md) records what building these pieces ran into:

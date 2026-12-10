@@ -182,11 +182,13 @@ pkg std.http, func post_json(addr: view net.SocketAddr, host: view String, path:
 pkg std.http, func put_json(addr: view net.SocketAddr, host: view String, path: view String, headers: view List<(String, String)>, json: view String) Result<Response, io.IoError>
 pkg std.http_server, func add_header(r: mut Response, name: view String, value: view String) ()
 pkg std.http_server, func config() Config
+pkg std.http_server, func content_type(name: view String) Text
 pkg std.http_server, func cookie(req: view Request, name: view String) Option<String>
 pkg std.http_server, func empty(status: Int) Response
 pkg std.http_server, func form_urlencoded(req: view Request) Result<List<(String, String)>, String>
 pkg std.http_server, func header(req: view Request, name: Text) Option<String>
 pkg std.http_server, func json(status: Int, body: view String) Response
+pkg std.http_server, func multipart(req: view Request, max_parts: Int) Result<List<Part>, String>
 pkg std.http_server, func param(m: view Match, name: Text) Option<String>
 pkg std.http_server, func param_or(m: view Match, name: Text, default: view String) String
 pkg std.http_server, func parse(buf: view String, from: Int, cfg: view Config) Step
@@ -201,6 +203,7 @@ pkg std.http_server, func session_store(key: view String, cfg: view SessionConfi
 pkg std.http_server, func set_session_cookie(r: mut Response, name: view String, value: view String) Bool
 pkg std.http_server, func set_signed_session_cookie(r: mut Response, name: view String, value: view String, key: view String) Bool
 pkg std.http_server, func signed_session_cookie(req: view Request, name: view String, key: view String) Option<String>
+pkg std.http_server, func static_file(req: view Request, root: view String, relative: view String) Response
 pkg std.http_server, func stop_handle() Stop
 pkg std.http_server, func test_client<H: Handler>(handler: H) TestClient<H>
 pkg std.http_server, func text(status: Int, body: view String) Response
