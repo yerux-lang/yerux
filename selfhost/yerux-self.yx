@@ -1606,13 +1606,10 @@ fn run_lsp(cli: view List<String>) -> Int {
 
 // whether a program of the host is in PATH
 fn on_path(name: view String) -> Bool {
-  match env.get("PATH") {
-    None => { return false }
-    Some(dirs) => {
-      for dir in dirs.split(":") {
-        if dir.len() > 0 && fs.is_file(path.join(dir, name)) { return true }
-      }
-    }
+  // `get_or`: the C backend of the self-hosted compiler lowers no `env.get`
+  let dirs = env.get_or("PATH", "")
+  for dir in dirs.split(":") {
+    if dir.len() > 0 && fs.is_file(path.join(dir, name)) { return true }
   }
   return false
 }
@@ -1655,13 +1652,10 @@ fn run_about(command: view String) -> Int {
     if on_path(tool) { print("  {tool}: ok") }
     else { print("  {tool}: not found (optional: {parts.at(1)})") }
   }
-  var cc = String.new()
-  match env.get("YERUX_CC") {
-    Some(chosen) => { cc = move chosen }
-    None => {
-      for name in String.from("cc,gcc,clang").split(",") {
-        if cc.len() == 0 && on_path(name) { cc = String.from(name) }
-      }
+  var cc = env.get_or("YERUX_CC", "")
+  if cc.len() == 0 {
+    for name in String.from("cc,gcc,clang").split(",") {
+      if cc.len() == 0 && on_path(name) { cc = String.from(name) }
     }
   }
   if cc.len() > 0 { print("  C compiler:  {cc} (only for --backend-c)") }
