@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `tools/gen_release_key.sh`, `tools/sign_seed.sh` and `tools/verify_seed.sh` prepare a signed binary seed locally;
+  `unpack-signed` now checks every step even when its function is sourced and called in a condition.
 - `yerux-self` reports panic positions like `yerux` (all of them under `YERUX_LOCS`, `YERUX_BACKTRACE` or `--debug`),
   and `tests/run_all.sh` with `YERUX_BIN` builds a fresh selfhost runtime: the `--fast` run passes (friction 338).
 - `selfhost/lower.yx` also takes `for mut` over lists, `for` over a slice, `const` generic array lengths, constants that
