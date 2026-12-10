@@ -1,0 +1,56 @@
+// mode: run
+// `sync.select` / `sync.select_timeout`: one wait over a list of channels.
+import std.sync
+import std.time
+
+fn produce(tx: Sender<Int>, base: Int, count: Int) {
+  for i in 0..count {
+    time.sleep(time.millis(20))
+    assert(tx.send(base + i))
+  }
+}
+
+fn main() {
+  var senders = List<Sender<Int>>.new()
+  var receivers = List<Receiver<Int>>.new()
+  for i in 0..4 {
+    let (tx, rx) = Sender<Int>.unbounded()
+    senders.push(move tx)
+    receivers.push(move rx)
+  }
+  print(sync.select_timeout(receivers, 5).is_none())
+
+  // lower indices first when several are ready
+  assert(senders.at(3).send(30))
+  assert(senders.at(1).send(10))
+  let first = sync.select(receivers).unwrap()
+  print("{first.0} {first.1}")
+  let second = sync.select_timeout(receivers, 5).unwrap()
+  print("{second.0} {second.1}")
+
+  // blocks until another thread sends; a closed channel does not end the wait while others are open
+  senders.at(0).close()
+  let late = senders.at(2).clone()
+  var total = 0
+  scope {
+    spawn move {
+      produce(move late, 200, 3)
+      return 0
+    }
+    for i in 0..3 {
+      let got = sync.select(receivers).unwrap()
+      assert(got.0 == 2)
+      total = total + got.1
+    }
+  }
+  print(total)
+
+  // values queued before the close are still delivered, then None
+  assert(senders.at(2).send(7))
+  for i in 0..4 { senders.at(i).close() }
+  let last = sync.select(receivers).unwrap()
+  print("{last.0} {last.1}")
+  print(sync.select(receivers).is_none())
+  print(sync.select_timeout(receivers, 1000).is_none())
+  print(sync.select(List<Receiver<Int>>.new()).is_none())
+}

@@ -362,6 +362,8 @@ pkg std.sort, func upper_bound<T: Ordered>(l: view List<T>, x: view T) Int
 pkg std.sort, func upper_bound_by<T>(l: view List<T>, probe: view fn(view T) -> Int) Int
 pkg std.sync, func barrier(parties: Int) Barrier
 pkg std.sync, func once() Once
+pkg std.sync, func select<T>(receivers: view List<Receiver<T>>) Option<(Int, T)>
+pkg std.sync, func select_timeout<T>(receivers: view List<Receiver<T>>, timeout_ms: Int) Option<(Int, T)>
 pkg std.sync, func semaphore(permits: Int) Semaphore
 pkg std.text, func all_ascii(s: view String) Bool
 pkg std.text, func capitalize(s: view String) String

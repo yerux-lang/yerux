@@ -163,7 +163,8 @@ new sends. Any remaining receiver can drain the queue and then gets `None`.
 `recv_timeout(ms)` returns `None` if it times out or the closed channel
 is drained. `select2(left, right, timeout_ms)` waits on two receivers with the
 same item type and returns `(0, value)` or `(1, value)`; it polls left first if
-both have queued items.
+both have queued items. For any number of receivers use `sync.select` / `sync.select_timeout`
+([STDLIB_SYNC.md](STDLIB_SYNC.md)).
 `tests/concurrency_channel.yx`, `tests/concurrency_receiver_clone.yx` and `examples/concurrency_channels.yx` show
 bounded back-pressure, unbounded transfer, and draining after close. Both
 `send` on a full bounded queue and `recv` on an empty open queue spin until

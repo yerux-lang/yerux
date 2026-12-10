@@ -1235,3 +1235,11 @@ that in memory. Found on the way:
 - Nothing combines a read and a write of a session atomically: a visit counter built on `get` and `set` can lose an
   increment between two requests of the same client.
 
+### 341. Added: `sync.select` over any number of channels
+
+`select2` only takes two receivers. `std.sync` now has `select` and `select_timeout` over a `List<Receiver<T>>`.
+They live in a module and not next to `select2` in the prelude on purpose: both checkers treat prelude functions as
+leaves and name the ones that wait (`src/lockwait.rs`, `selfhost/types.yx`), so a new waiting prelude function is
+accepted inside a `with` closure until it is added to both lists. Module functions are followed down to the
+`io.sleep_ns` they call, with no compiler change. Not covered: heterogeneous element types and `send` arms.
+
