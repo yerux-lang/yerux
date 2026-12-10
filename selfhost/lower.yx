@@ -412,7 +412,6 @@ fn element(ty: view String) -> String {
 
 fn copy_array_element(l: view Lower, ty: view String) -> String {
   let item = element(ty)
-  if owns(l, item) { unsupported("an array of owned {item} values") }
   return item
 }
 
@@ -428,10 +427,7 @@ fn element_bytes(l: view Lower, ty: view String) -> Int {
 fn owns(l: view Lower, ty: view String) -> Bool {
   if ty == "String" || is_list(ty) || is_box(l, ty) || ty.starts_with("fn(") ||
     ty.starts_with("JoinHandle<") || ty.starts_with("Shared<") || ty == "LockGuard" { return true }
-  if is_array(ty) {
-    let item = copy_array_element(l, ty)
-    return false
-  }
+  if is_array(ty) { return array_length(ty) > 0 && owns(l, element(ty)) }
   let k = shape(l, ty)
   if k >= 0 {
     let destructor = find_method(l, ty, "drop", "Drop")
@@ -4037,7 +4033,40 @@ fn holds(l: view Lower, ty: view String, goal: view String, seen: mut List<Strin
 }
 
 // release the heap memory of the value at `base + offset`
+// each element of an array that owns memory, in order; a loop beyond a few
+fn drop_array(l: mut Lower, ty: view String, base: Int, offset: Int) {
+  let held = element(ty)
+  if !owns(l, held) { return }
+  let count = array_length(ty)
+  let whole = offset_by(l, base, offset)
+  let size = element_bytes(l, held)
+  if count <= 4 {
+    for k in 0..count { drop_value(l, held, whole, size * k) }
+    return
+  }
+  let i = constant(l, 0)
+  let head = block(l)
+  let inside = block(l)
+  let after = block(l)
+  jump(l, head)
+  l.current = head
+  let length = constant(l, count)
+  let more = binary(l, "Lt", i, length)
+  terminate(l, ir.Term.Branch(more, inside, after))
+  l.current = inside
+  let address = element_at(l, whole, i, size)
+  drop_value(l, held, address, 0)
+  let next = with_constant(l, "AddU", i, 1)
+  copy(l, i, next)
+  jump(l, head)
+  l.current = after
+}
+
 fn drop_value(l: mut Lower, ty: view String, base: Int, offset: Int) {
+  if is_array(ty) {
+    drop_array(l, ty, base, offset)
+    return
+  }
   if ty.starts_with("fn(") {
     drop_function(l, base, offset)
     return
