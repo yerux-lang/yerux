@@ -1,0 +1,25 @@
+import flutter.painting as paint
+import std.env as env
+import std.io as io
+import gallery
+
+fn show(page: view String, vector: Bool) {
+  let frame = gallery.demo(page)
+  let display = paint.display(frame.render)
+  if vector {
+    let _ = io.write_stdout(paint.svg(display))
+  } else {
+    let _ = io.write_stdout(paint.ascii(display))
+  }
+}
+
+fn main() {
+  let args = env.args()
+  if args.len() >= 2 {
+    show(args.at(1), args.len() >= 3 && args.at(2) == "svg")
+  } else {
+    show("counter", false)
+    show("todos", false)
+    show("form", false)
+  }
+}

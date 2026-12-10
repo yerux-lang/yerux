@@ -1574,3 +1574,24 @@ the fields it stores in the event. A local borrow annotation would retain the na
 As in 365, `std.http.server` renders a complete response. `reflex-like` sends actions with POST and receives
 an HTML fragment. This handles browser-local updates but leaves server-initiated messages and shared live chat
 without a transport in this version.
+
+## Rewriting Flutter (`frameworks/flutter-like`)
+
+### 376. A public value type cannot hide individual fields
+
+Following the field-visibility decision in 70, `pub struct Widget { ... }` exposes its fields and a struct
+field cannot use a visibility annotation. An attempted wrapper still permits `w.data.x = 2` in an
+importer when `pub struct Widget { data: Data }` wraps a private `struct Data { x: Int }`.
+Widget factories and modifiers return descriptions by value, and the mounted tree only borrows them.
+
+### 377. `match move` on a method result can try to move its receiver
+
+With `ui: mut Tree`, `match move ui.pointer_up(x, y) { Some(event) => { ... } None => {} }` reports
+that `ui` is borrowed and cannot be moved, even though the method returns an owned `Option<Event>`.
+Binding the result separately and using `match move outcome` works and leaves the tree available.
+
+### 378. `!=` still requires a named String on the left
+
+`nav.current() != route` fails with “the left side is a String value that is not a variable”.
+`!nav.current().eq(route)` works. The existing change for equality on a temporary (the
+`eq_on_temporary` regression) does not cover this form.
