@@ -1322,3 +1322,16 @@ released. Generic impl bodies are typed per instance in `selfhost/lower.yx` (`re
 operators; a `let` of a value of a type parameter still has no type there. The IR that still differs
 from Rust's with the same behaviour (`clone` of a tuple, `Iter` methods on a user iterator) is listed in
 `docs/SELFHOST.md`.
+
+### 351. Fixed: two of the three differences left by the diagnostics fuzzer (H7)
+
+The Rust compiler appends the impls of `derive` (and of enums that are `Equal` by themselves) after the program. An
+unfinished last item took them as its continuation, so `fn m` at the end of a file was reported at the `derive` line
+(`expected '('` instead of `missing '{'`). It now appends nothing after an unfinished item. `yerux-self` reported the
+syntax error after an unknown lowercase type such as `fnInt`; like `yerux`, it now reports the type. Tests
+`tests/e2627_*` and `tests/e2628_*`.
+
+Left as it is: in a file that is both truncated and names a module item that does not exist (`text.c` and then the
+end of the file), `yerux` says there is no such item, because it rewrites qualified names before parsing, and
+`yerux-self` says a `}` is missing, because it resolves modules from the tree. Both are true; matching would need a
+second resolver that works without a tree.

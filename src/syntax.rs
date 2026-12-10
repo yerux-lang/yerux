@@ -5206,7 +5206,9 @@ pub fn expand_derives(user: Vec<Token>) -> Vec<Token> {
         out.push(user[i].clone());
         i += 1;
     }
-    if gen.is_empty() && copy_derives.is_empty() {
+    // An unfinished last item would swallow the generated impls, and its error would point at the `derive` line:
+    // leave it to be rejected as written (the program cannot parse anyway).
+    if (gen.is_empty() && copy_derives.is_empty()) || unfinished_item(&out) {
         return out;
     }
     let eof = out.pop();
@@ -5221,6 +5223,32 @@ pub fn expand_derives(user: Vec<Token>) -> Vec<Token> {
     }
     out.extend(eof);
     out
+}
+
+/// Whether a `fn`, `struct`, `enum`, `trait`, `impl` or `let` follows the last `}` that closed a top-level block.
+/// Every such item ends in a `}`, except a `fn` that is a type (`type F = fn(Int)`).
+fn unfinished_item(tokens: &[Token]) -> bool {
+    let (mut depth, mut tail) = (0i32, 0);
+    for (i, t) in tokens.iter().enumerate() {
+        match t.t {
+            Tok::Sym("{") => depth += 1,
+            Tok::Sym("}") => {
+                depth -= 1;
+                if depth == 0 {
+                    tail = i + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    (tail..tokens.len()).any(|i| {
+        let Tok::Id(word) = &tokens[i].t else { return false };
+        match word.as_str() {
+            "struct" | "enum" | "trait" | "impl" | "let" => true,
+            "fn" => !matches!(tokens.get(i + 1).map(|t| &t.t), Some(Tok::Sym("("))),
+            _ => false,
+        }
+    })
 }
 
 /// Non-generic enums whose variants carry no payload are `Equal` without a `derive` line: `==` / `!=` just
