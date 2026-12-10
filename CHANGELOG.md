@@ -2,6 +2,10 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
+## 2.0.0-rc3
+
+- New logo: a raspberry shield with a black leaf-shaped Y with a keyhole, for the organization and the VS Code extension (0.4.0, new icon).
+
 ## 2.0.0-rc2
 
 - Docs: the web guide has a section on JSON APIs with bearer tokens, with `examples/37_bearer_json_api.yx`.

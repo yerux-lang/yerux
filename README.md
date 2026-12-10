@@ -4,7 +4,7 @@ Yerux is an experimental compiled language with explicit ownership, second-class
 arithmetic, traits and generics (monomorphised), closures, iterators, `Drop`, OS threads, and a standard library
 written in Yerux itself. The released compiler is written in Rust (`src/`). A second one, written in Yerux
 (`selfhost/`), builds itself and, once installed on Linux x86-64, needs neither Rust nor a C compiler; it does not
-yet build every program ([details](docs/TOOLCHAIN_FREE.md)). Current version: **2.0.0-rc2** ([CHANGELOG.md](CHANGELOG.md)).
+yet build every program ([details](docs/TOOLCHAIN_FREE.md)). Current version: **2.0.0-rc3** ([CHANGELOG.md](CHANGELOG.md)).
 
 Two backends share one front end: a C backend (the default, through `cc`; it is the test oracle) and a native
 backend that writes x86-64 Linux ELF files by itself, plus Linux AArch64 and Windows x86-64 (PE) targets.
