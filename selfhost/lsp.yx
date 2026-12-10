@@ -171,6 +171,7 @@ fn utf16_column(line: view String, column: Int) -> Int {
 
 fn hex_digit(byte: Int) -> Int {
   if byte >= 48 && byte <= 57 { return byte - 48 }
+  if byte >= 65 && byte <= 70 { return byte - 55 }
   if byte >= 97 && byte <= 102 { return byte - 87 }
   return -1
 }
@@ -245,6 +246,51 @@ fn syntax(stages: view String, work: view String, source: view String) -> Option
       return Some(String.new())
     }
   }
+}
+
+fn document_directory(uri: view String) -> Option<String> {
+  if !uri.starts_with("file:///") { return None }
+  var filename = String.new()
+  var i = 7
+  while i < uri.len() {
+    var byte = uri.byte(i)
+    i = i + 1
+    if byte == 37 {
+      if i + 1 >= uri.len() { return None }
+      let high = hex_digit(uri.byte(i))
+      let low = hex_digit(uri.byte(i + 1))
+      if high < 0 || low < 0 { return None }
+      byte = high * 16 + low
+      i = i + 2
+    }
+    if byte == 0 { return None }
+    filename.push_byte(byte)
+  }
+  if !io.valid_utf8(filename) { return None }
+  return Some(path.parent(filename))
+}
+
+fn check_document(stages: view String, work: view String, document: view Document) -> Option<String> {
+  match syntax(stages, work, document.source) {
+    None => { return None }
+    Some(errors) => { if errors.len() > 0 { return Some(String.from(errors)) } }
+  }
+  match document_directory(document.uri) {
+    None => { return Some(String.new()) }
+    Some(directory) => {
+      var args = List<String>.new()
+      args.push(String.from("__lsp-check"))
+      args.push(String.from(directory))
+      args.push(path.join(work, "document.yx"))
+      match process.run(path.join(stages, "yerux-self"), args) {
+        Ok(output) => {
+          if output.status.code == 0 { return Some(diagnostic_rows(output.stdout, document.source)) }
+        }
+        Err(error) => {}
+      }
+    }
+  }
+  return Some(String.new())
 }
 
 struct Declaration { name: String, line: Int, start: Int, head: Int, keyword: Int }
@@ -464,7 +510,7 @@ fn update_document(method: view String, metadata: view json.Value, params: view 
       _ => { return true }
     }
   }
-  match syntax(stages, work, documents.at(at).source) {
+  match check_document(stages, work, documents.at(at)) {
     Some(diagnostics) => { return publish(uri, diagnostics) }
     None => { return true }
   }

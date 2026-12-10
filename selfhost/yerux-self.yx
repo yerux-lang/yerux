@@ -898,6 +898,13 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
   let user_lines = read_text(source).split("\n").len()
   args.push(String.from(source))
   args.push("{user_lines}")
+  if mode == "diagnostics" {
+    args.push(String.from("--diagnostics"))
+    match invoke(generator, args, "checking {source}") {
+      None => { return false }
+      Some(rows) => { return io.write_stdout(rows).is_ok() }
+    }
+  }
   if build.debug { args.push(String.from("full")) }
   match invoke(generator, args, "checking and generating C for {source}") {
     None => { return false }
@@ -1458,6 +1465,34 @@ fn run_doc(cli: view List<String>) -> Int {
   return doc.generate(names, files, output, html)
 }
 
+// Check an editor buffer using the original file's directory for imports.
+fn run_lsp_check(cli: view List<String>) -> Int {
+  if cli.len() != 4 { return 2 }
+  let source = cli.at(3)
+  let root = cli.at(2)
+  let stages = match env.current_exe() {
+    Ok(exe) => path.parent(exe)
+    Err(error) => { return 1 }
+  }
+  var args = List<String>.new()
+  args.push(String.from("-d"))
+  match invoke("mktemp", args, "creating check directory") {
+    None => { return 1 }
+    Some(created) => {
+      var build = Build {
+        runtime: path.join(stages, "runtime"), stages: String.from(stages), native_emitter: String.new(),
+        root: String.from(root), packages: List<ProjectPackage>.new(), routes: String.new(), imported: String.new(),
+        work: created.trim_end(), seen: List<String>.new(), keep_c: false, stage: false, debug: false, optimize: false,
+      }
+      // '@' cannot appear in an import name, so this key cannot shadow a module.
+      var status = 1
+      if cache_entry(build, source, "@.yx") && compile_cached(build, source, "@.yx", "", "diagnostics") { status = 0 }
+      if !remove_work(build.work) { return 1 }
+      return status
+    }
+  }
+}
+
 fn run_lsp(cli: view List<String>) -> Int {
   for i in 2..cli.len() {
     let arg = cli.at(i)
@@ -1533,6 +1568,7 @@ fn main() {
   if cli.len() > 1 && cli.at(1) == "fmt" { env.exit(run_fmt(cli)); return }
   if cli.len() > 1 && cli.at(1) == "doc" { env.exit(run_doc(cli)); return }
   if cli.len() > 1 && cli.at(1) == "lsp" { env.exit(run_lsp(cli)); return }
+  if cli.len() > 1 && cli.at(1) == "__lsp-check" { env.exit(run_lsp_check(cli)); return }
   if cli.len() > 1 && (cli.at(1) == "new" || cli.at(1) == "add" || cli.at(1) == "remove" || cli.at(1) == "lock" || cli.at(1) == "update") {
     env.exit(run_package_command(cli))
     return
