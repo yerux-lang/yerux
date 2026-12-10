@@ -5202,6 +5202,10 @@ fn for_range(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
       for_sequence(l, tree, node, ty)
       return
     }
+    if iterates(l, ty) {
+      for_iterator(l, tree, node, ty)
+      return
+    }
   }
   if tree.at(range).tag != "IterRange" {
     unsupported("a `for` over anything but a range")
@@ -5462,6 +5466,89 @@ fn for_sequence(l: mut Lower, tree: view List<ast.AstNode>, node: Int, given: vi
   l.site = saved
   let done = l.loops.pop()
   l.current = end
+}
+
+// a struct or enum with `next(mut self) -> Option<T>` is an iterator
+fn iterates(l: view Lower, ty: view String) -> Bool {
+  return (shape(l, ty) >= 0 || sum(l, ty) >= 0) && find_method(l, ty, "next", "") >= 0
+}
+
+// `for x in it`: `while true { match it.next() { Some(x) => body, _ => break } }`
+fn for_iterator(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view String) {
+  let source = ast.child(tree, node, 3)
+  if tree.at(ast.child(tree, node, 0)).tag != "_" || tree.at(ast.child(tree, node, 4)).tag != "_" ||
+    tree.at(ast.child(tree, node, 2)).tag == "true" { unsupported("this `for` over {ty}") }
+  let target = resolved_method(l, ty, "next", "")
+  if target < 0 { unsupported("a `for` over {ty}") }
+  let result = String.from(l.signatures.at(target).result)
+  let item = type_terms.first_argument(result)
+  if owns(l, item) { unsupported("a `for` over an iterator of {item}") }
+  let e = sum(l, result)
+  if e < 0 { unsupported("a `for` over {ty}") }
+  let saved = l.site
+  let outer = l.owned.len()
+  // a variable is iterated where it is; any other iterator is kept in a hidden one
+  let stored = tree.at(source).tag == "Var" || tree.at(source).tag == "Field"
+  var held = -1
+  if !stored {
+    held = keep_value(l, tree, source)
+    if owns(l, ty) { let flag = track(l, -1, held, ty) }
+  }
+  let head = block(l)
+  let inside = block(l)
+  let end = block(l)
+  jump(l, head)
+  l.current = head
+  let always = constant(l, 1)
+  terminate(l, ir.Term.Branch(always, inside, end))
+  l.current = inside
+  l.loops.push(Loop { brk: end, cont: head, mark: l.owned.len(), deferred: l.deferred.len(), label: String.from(l.next_label) })
+  let mark = l.owned.len()
+  let out = new_slot(l, words(l, result))
+  var receiver = held
+  if stored {
+    let at = place(l, tree, source)
+    receiver = offset_by(l, at.base, at.offset)
+  }
+  var call = instruction(ir.Kind.Call, -1, -1, -1, target)
+  call.args.push(out)
+  call.args.push(receiver)
+  if l.signatures.at(target).lib { mark_position(l) }
+  emit(l, move call)
+  let which = load(l, out, 0)
+  let join = block(l)
+  let some = block(l)
+  let next = block(l)
+  let wanted = constant(l, case_of(l, e, "Some"))
+  let equal = binary(l, "Eq", which, wanted)
+  terminate(l, ir.Term.Branch(equal, some, next))
+  l.current = some
+  if ast.name_at(tree, node, 1) != "_" {
+    let id = binding(l, tree, node)
+    if is_scalar(item) && !l.boxed.at(id) { l.values.set(id, load(l, out, 8)) } else if is_scalar(item) { declare(l, id, load(l, out, 8)) } else {
+      let part = offset_by(l, out, 8)
+      l.values.set(id, copy_temporary(l, part, item))
+    }
+  }
+  statements(l, tree, ast.child(tree, node, 5), -1)
+  leave(l, mark)
+  jump(l, join)
+  l.current = next
+  let stop = block(l)
+  let never = block(l)
+  jump(l, stop)
+  l.current = stop
+  jump(l, end)
+  l.current = block(l)
+  jump(l, join)
+  l.current = never
+  jump(l, join)
+  l.current = join
+  jump(l, head)
+  let done = l.loops.pop()
+  l.current = end
+  leave(l, outer)
+  l.site = saved
 }
 
 fn is_pieces(name: view String) -> Bool { return name == "chunks" || name == "windows" }
@@ -7718,6 +7805,9 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
         pending.push(move instance)
       }
     }
+  } else if tree.at(node).tag == "For" && tree.at(ast.child(tree, node, 3)).tag != "IterRange" &&
+      iterates(l, expression_type(l, ast.child(tree, node, 3))) {
+    request_method(l, expression_type(l, ast.child(tree, node, 3)), "next", "", pending, seen)
   } else if tree.at(node).tag == "Match" || tree.at(node).tag == "MatchExpr" {
     // a string pattern compares with the library's `eq` of the type matched
     if arms_have_text(tree, ast.child(tree, node, 1)) {
