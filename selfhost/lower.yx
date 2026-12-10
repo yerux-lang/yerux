@@ -1885,11 +1885,9 @@ fn numeric_library_method(owner: view String, name: view String) -> String {
     name == "checked_mul" || name == "saturating_add" || name == "saturating_sub" || name == "saturating_mul") {
     return "m__{name}_i64"
   }
-  if owner == "Float" && (name == "is_nan" || name == "is_inf" || name == "is_finite" || name == "floor" ||
-    name == "ceil" || name == "round" || name == "floor_int" || name == "ceil_int" || name == "round_int" ||
-    name == "abs" || name == "min" || name == "max" || name == "trunc") {
+  if owner == "Float" && (float_function(name) || name == "abs" || name == "min" || name == "max") {
     return "m__{name}"
-    }
+  }
   return String.new()
 }
 
@@ -7208,11 +7206,20 @@ fn request_function(l: view Lower, name: view String, pending: mut List<Instance
 }
 
 // `min(a, b)`, `max` and `abs` of numbers are functions of the library, unless the program has its own
+// the functions of Float alone that the library writes in Yerux (`sqrt` is the machine's)
+fn float_function(name: view String) -> Bool {
+  return name == "sin" || name == "cos" || name == "tan" || name == "asin" || name == "acos" || name == "atan" ||
+    name == "atan2" || name == "exp" || name == "ln" || name == "pow" || name == "copysign" || name == "floor" ||
+    name == "ceil" || name == "round" || name == "trunc" || name == "floor_int" || name == "ceil_int" ||
+    name == "round_int" || name == "is_nan" || name == "is_inf" || name == "is_finite"
+}
+
 fn library_math(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: view String) -> String {
-  if (name != "min" && name != "max" && name != "abs") || l.bound.identities.at(node) >= 0 ||
+  if (name != "min" && name != "max" && name != "abs" && !float_function(name)) || l.bound.identities.at(node) >= 0 ||
     named_target(l, name) >= 0 || template_index(l, name) >= 0 { return String.from(name) }
   let ty = expression_type(l, ast.child(tree, ast.child(tree, node, 1), 0))
   if ty == "Float" { return "m__{name}" }
+  if float_function(name) { return String.from(name) }
   if ty == "Int" || ty.starts_with("Int<") { return "m__{name}_i64" }
   return String.from(name)
 }
