@@ -1,0 +1,115 @@
+// mode: run
+// `server.SessionStore`: the cookie carries a signed id only, values stay in the server, sessions expire.
+import std.http.server
+import std.time
+
+fn request(cookie: view String) -> server.Request {
+  var raw = String.from("GET / HTTP/1.1\r\nHost: local\r\n")
+  if !cookie.is_empty() { raw.push_str("Cookie: {cookie}\r\n") }
+  raw.push_str("\r\n")
+  match server.parse(raw, 0, server.config()) {
+    server.Step.Done(req, _) => { return move req }
+    _ => { panic("test request did not parse") }
+  }
+}
+
+// `name=value` of the Set-Cookie an answer carries
+fn sent(answer: view server.Response) -> String {
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.eq("Set-Cookie") {
+      let parts = answer.headers.at(i).1.split(";")
+      return String.from(parts.at(0))
+    }
+  }
+  return String.new()
+}
+
+fn store(idle_ms: Int, lifetime_ms: Int, max: Int) -> server.SessionStore {
+  var cfg = server.session_config()
+  cfg.idle_ms = idle_ms
+  cfg.lifetime_ms = lifetime_ms
+  cfg.max_sessions = max
+  match server.session_store("0123456789abcdef0123456789abcdef", cfg) {
+    Ok(s) => { return move s }
+    Err(problem) => { panic(problem) }
+  }
+}
+
+fn known(s: view server.SessionStore, cookie: view String) -> Bool {
+  return s.id(request(cookie)).is_some()
+}
+
+fn main() {
+  match server.session_store("short", server.session_config()) {
+    Ok(_) => { assert(false) }
+    Err(problem) => { print(problem) }
+  }
+  let s = store(60000, 60000, 3)
+  var answer = server.text(200, "")
+  let id = s.create(answer).unwrap()
+  let cookie = sent(answer)
+  assert(id.len() == 64)
+  assert(cookie.starts_with("sid={id}."))
+  assert(answer.headers.at(1).1.contains("HttpOnly; SameSite=Lax; Secure"))
+  assert(known(s, cookie))
+  assert(!known(s, ""))
+  assert(!known(s, "sid={id}"))
+  var forged = String.from(cookie.slice(0, cookie.len() - 1))
+  if cookie.ends_with("0") { forged.push_str("1") } else { forged.push_str("0") }
+  assert(!known(s, forged))
+  assert(s.set(id, "user", "ada"))
+  print("user: {s.get(id, "user").unwrap()}")
+  assert(s.get(id, "missing").is_none())
+  s.unset(id, "user")
+  assert(s.get(id, "user").is_none())
+  assert(s.set(id, "user", "ada"))
+
+  var login = server.text(200, "")
+  let renewed = s.rotate(id, login).unwrap()
+  assert(!renewed.eq(id))
+  assert(!known(s, cookie))
+  assert(known(s, sent(login)))
+  assert(s.get(renewed, "user").unwrap().eq("ada"))
+
+  var logout = server.text(200, "")
+  s.destroy(renewed, logout)
+  assert(logout.headers.at(1).1.starts_with("sid=; "))
+  assert(logout.headers.at(1).1.contains("Max-Age=0"))
+  assert(!known(s, sent(login)))
+  assert(!s.set(renewed, "user", "eve"))
+  assert(s.rotate(renewed, logout).is_none())
+  assert(s.len() == 0)
+
+  var many = server.text(200, "")
+  assert(s.create(many).is_some())
+  assert(s.create(many).is_some())
+  assert(s.create(many).is_some())
+  var full = server.text(200, "")
+  assert(s.create(full).is_none())
+  assert(sent(full).is_empty())
+  print("full at {s.len()}")
+
+  // idle expiry: use keeps a session alive, silence ends it
+  let quick = store(150, 60000, 2)
+  var first = server.text(200, "")
+  let _ = quick.create(first)
+  for i in 0..4 {
+    time.sleep(time.millis(50))
+    assert(known(quick, sent(first)))
+  }
+  time.sleep(time.millis(200))
+  assert(!known(quick, sent(first)))
+  assert(quick.len() == 0)
+
+  // absolute lifetime: use does not extend it; a full store makes room from the dead
+  let brief = store(60000, 100, 1)
+  var old = server.text(200, "")
+  let _ = brief.create(old)
+  time.sleep(time.millis(150))
+  var again = server.text(200, "")
+  assert(brief.create(again).is_some())
+  assert(!known(brief, sent(old)))
+  time.sleep(time.millis(150))
+  print("purged {brief.purge()}")
+  print("sessions ok")
+}

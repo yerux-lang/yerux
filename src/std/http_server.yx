@@ -22,6 +22,7 @@ import std.io
 import std.net
 import std.hash
 import std.text as textlib
+import std.time
 
 /// Size and time limits. `config()` gives the defaults; change fields of the returned value.
 pub struct Config {
@@ -295,6 +296,209 @@ pub fn signed_session_cookie(req: view Request, name: view String, key: view Str
   }
   if difference != 0 { return None }
   return Some(move value)
+}
+
+// ───────────────────────── server-side sessions ─────────────────────────
+
+/// Settings of a `SessionStore`. `session_config()` gives the defaults.
+pub struct SessionConfig {
+  cookie_name: String,
+  /// a session not used for this long is gone
+  idle_ms: Int,
+  /// a session is gone this long after it was created, used or not
+  lifetime_ms: Int,
+  /// sessions alive at once; `create` refuses beyond it
+  max_sessions: Int,
+  /// add `Secure` to the cookie (the browser then sends it over HTTPS and to localhost only)
+  secure: Bool,
+}
+
+pub fn session_config() -> SessionConfig {
+  return SessionConfig { cookie_name: String.from("sid"), idle_ms: 1800000, lifetime_ms: 43200000, max_sessions: 10000, secure: true }
+}
+
+struct SessionEntry { data: Map<String, String>, created_ms: Int, used_ms: Int }
+
+struct SessionTable { sessions: Map<String, SessionEntry>, issued: Int }
+
+/// Sessions kept in the server's memory: the cookie carries only a signed random-looking id. It is shared by the
+/// workers like the rest of a `Handler`, and it is empty again after a restart.
+pub struct SessionStore {
+  key: String,
+  cookie_name: String,
+  idle_ms: Int,
+  lifetime_ms: Int,
+  max_sessions: Int,
+  secure: Bool,
+  table: Locked<SessionTable>,
+}
+
+/// A store signing with `key`, a secret of at least 32 bytes that the ids and the cookie signature depend on.
+pub fn session_store(key: view String, cfg: view SessionConfig) -> Result<SessionStore, String> {
+  if key.len() < 32 { return Err("the session key needs at least 32 bytes") }
+  if cfg.cookie_name.is_empty() || cfg.cookie_name.len() > 256 { return Err("invalid session cookie name") }
+  for i in 0..cfg.cookie_name.len() {
+    if !cookie_name_byte(cfg.cookie_name.byte(i)) { return Err("invalid session cookie name") }
+  }
+  if cfg.idle_ms <= 0 || cfg.lifetime_ms <= 0 || cfg.max_sessions <= 0 {
+    return Err("session limits must be positive")
+  }
+  return Ok(SessionStore {
+    key: String.from(key), cookie_name: String.from(cfg.cookie_name), idle_ms: cfg.idle_ms,
+    lifetime_ms: cfg.lifetime_ms, max_sessions: cfg.max_sessions, secure: cfg.secure,
+    table: Locked.new(SessionTable { sessions: Map<String, SessionEntry>.new(), issued: 0 }),
+  })
+}
+
+fn session_clock_ms() -> Int {
+  return time.monotonic_ns() / 1000000
+}
+
+fn session_expired(entry: view SessionEntry, now: Int, idle_ms: Int, lifetime_ms: Int) -> Bool {
+  return now - entry.used_ms >= idle_ms || now - entry.created_ms >= lifetime_ms
+}
+
+// The position of the live session `id`, or -1; a session found expired is removed on the way.
+fn session_find(table: mut SessionTable, id: view String, now: Int, idle_ms: Int, lifetime_ms: Int) -> Int {
+  let at = table.sessions.find(id)
+  if at < 0 { return -1 }
+  if session_expired(table.sessions.vals.at(at), now, idle_ms, lifetime_ms) {
+    let _ = table.sessions.remove(id)
+    return -1
+  }
+  return at
+}
+
+fn session_purge(table: mut SessionTable, now: Int, idle_ms: Int, lifetime_ms: Int) -> Int {
+  var dead = List<String>.new()
+  for i in 0..table.sessions.len() {
+    if session_expired(table.sessions.vals.at(i), now, idle_ms, lifetime_ms) {
+      dead.push(String.from(table.sessions.keys.at(i)))
+    }
+  }
+  for i in 0..dead.len() { let _ = table.sessions.remove(dead.at(i)) }
+  return dead.len()
+}
+
+impl SessionStore {
+  /// A fresh id: unpredictable to whoever does not know the key.
+  fn fresh_id(view self) -> String {
+    let n = self.table.with(|table| {
+      table.issued = table.issued + 1
+      return table.issued
+    })
+    return hash.hmac_sha256(self.key, "yerux-session-id:{n}:{time.unix_nanos()}:{time.monotonic_ns()}")
+  }
+
+  fn send_cookie(view self, answer: mut Response, value: view String, extra: view String) {
+    var line = "{self.cookie_name}={value}; Path=/; HttpOnly; SameSite=Lax{extra}"
+    if self.secure { line.push_str("; Secure") }
+    add_header(answer, "Set-Cookie", line)
+  }
+
+  /// Start an empty session and set its cookie on `answer`. None when the store is full.
+  fn create(view self, answer: mut Response) -> Option<String> {
+    let id = self.fresh_id()
+    let now = session_clock_ms()
+    let stored = self.table.with(|table| {
+      if table.sessions.len() >= self.max_sessions {
+        let _ = session_purge(table, now, self.idle_ms, self.lifetime_ms)
+      }
+      if table.sessions.len() >= self.max_sessions { return false }
+      table.sessions.insert(String.from(id), SessionEntry { data: Map<String, String>.new(), created_ms: now, used_ms: now })
+      return true
+    })
+    if !stored { return None }
+    self.send_cookie(answer, "{id}.{hash.hmac_sha256(self.key, id)}", "")
+    return Some(move id)
+  }
+
+  /// The id of the live session the request's cookie names; using it restarts its idle time.
+  fn id(view self, req: view Request) -> Option<String> {
+    let found = match signed_session_cookie(req, self.cookie_name, self.key) {
+      Some(value) => { move value }
+      None => { return None }
+    }
+    let now = session_clock_ms()
+    let live = self.table.with(|table| {
+      let at = session_find(table, found, now, self.idle_ms, self.lifetime_ms)
+      if at < 0 { return false }
+      table.sessions.vals[at].used_ms = now
+      return true
+    })
+    if !live { return None }
+    return Some(move found)
+  }
+
+  /// The value stored under `name` in the session `id`.
+  fn get(view self, id: view String, name: view String) -> Option<String> {
+    let now = session_clock_ms()
+    return self.table.with(|table| {
+      let at = session_find(table, id, now, self.idle_ms, self.lifetime_ms)
+      if at < 0 { return Option<String>.None }
+      let slot = table.sessions.vals.at(at).data.find(name)
+      if slot < 0 { return Option<String>.None }
+      return Some(String.from(table.sessions.vals.at(at).data.vals.at(slot)))
+    })
+  }
+
+  /// Store a value in a live session. False when the session is gone.
+  fn set(view self, id: view String, name: view String, value: view String) -> Bool {
+    let now = session_clock_ms()
+    return self.table.with(|table| {
+      let at = session_find(table, id, now, self.idle_ms, self.lifetime_ms)
+      if at < 0 { return false }
+      table.sessions.vals[at].data.insert(String.from(name), String.from(value))
+      return true
+    })
+  }
+
+  /// Forget one value of a session.
+  fn unset(view self, id: view String, name: view String) {
+    let now = session_clock_ms()
+    self.table.with(|table| {
+      let at = session_find(table, id, now, self.idle_ms, self.lifetime_ms)
+      if at >= 0 { let _ = table.sessions.vals[at].data.remove(name) }
+      return true
+    })
+  }
+
+  /// Give a live session a new id (do it when the user signs in, so an id seen before is worthless), keeping its
+  /// values and its creation time. None when the session is gone.
+  fn rotate(view self, id: view String, answer: mut Response) -> Option<String> {
+    let next = self.fresh_id()
+    let now = session_clock_ms()
+    let moved = self.table.with(|table| {
+      if session_find(table, id, now, self.idle_ms, self.lifetime_ms) < 0 { return false }
+      var entry = table.sessions.take(id)
+      entry.used_ms = now
+      table.sessions.insert(String.from(next), move entry)
+      return true
+    })
+    if !moved { return None }
+    self.send_cookie(answer, "{next}.{hash.hmac_sha256(self.key, next)}", "")
+    return Some(move next)
+  }
+
+  /// Drop the session and tell the client to drop the cookie.
+  fn destroy(view self, id: view String, answer: mut Response) {
+    self.table.with(|table| {
+      let _ = table.sessions.remove(id)
+      return true
+    })
+    self.send_cookie(answer, "", "; Max-Age=0")
+  }
+
+  /// Remove the expired sessions now (`create` does it when the store is full); returns how many.
+  fn purge(view self) -> Int {
+    let now = session_clock_ms()
+    return self.table.with(|table| session_purge(table, now, self.idle_ms, self.lifetime_ms))
+  }
+
+  /// Sessions held, expired ones not yet removed included.
+  fn len(view self) -> Int {
+    return self.table.with(|table| table.sessions.len())
+  }
 }
 
 fn hex_val(b: Int) -> Int {

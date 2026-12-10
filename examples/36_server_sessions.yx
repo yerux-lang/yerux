@@ -1,0 +1,86 @@
+// Sign-in with server-side sessions: the cookie holds a signed id, the user name and the visit count stay in the
+// server. The in-process test client exercises the exact Handler without opening a socket.
+import std.http.server
+
+struct App { sessions: server.SessionStore }
+
+impl server.Handler for App {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    if req.path.eq("/login") {
+      let name = match server.query_param(req, "name") {
+        Some(value) => { move value }
+        None => { return server.text(400, "name is required") }
+      }
+      var answer = server.text(200, "welcome {name}")
+      // a new id at every sign-in: one planted in the browser beforehand is worth nothing
+      let id = match self.sessions.id(req) {
+        Some(old) => { self.sessions.rotate(old, answer) }
+        None => { self.sessions.create(answer) }
+      }
+      match id {
+        Some(live) => { let _ = self.sessions.set(live, "user", name) }
+        None => { return server.text(503, "try again later") }
+      }
+      return answer
+    }
+    let id = match self.sessions.id(req) {
+      Some(value) => { move value }
+      None => { return server.text(401, "sign in required") }
+    }
+    if req.path.eq("/logout") {
+      var answer = server.text(200, "bye")
+      self.sessions.destroy(id, answer)
+      return answer
+    }
+    var visits = 0
+    match self.sessions.get(id, "visits") {
+      Some(value) => { let _ = value.parse_int(visits) }
+      None => {}
+    }
+    visits = visits + 1
+    let _ = self.sessions.set(id, "visits", "{visits}")
+    let user = match self.sessions.get(id, "user") { Some(value) => { move value } None => { String.from("?") } }
+    return server.text(200, "{user}: visit {visits}")
+  }
+}
+
+// the `name=value` a browser would send back
+fn cookie_of(answer: view server.Response) -> String {
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.eq("Set-Cookie") {
+      let parts = answer.headers.at(i).1.split(";")
+      return String.from(parts.at(0))
+    }
+  }
+  return String.new()
+}
+
+fn send(client: view server.TestClient<App>, path: view String, cookie: view String) -> server.Response {
+  let raw = "GET {path} HTTP/1.1\r\nHost: local\r\nCookie: {cookie}\r\n\r\n"
+  match client.request(raw) {
+    Ok(response) => { return move response }
+    Err(problem) => { panic("test request failed: {problem}") }
+  }
+}
+
+fn show(label: view String, answer: view server.Response) {
+  print("{label}: {answer.status} {answer.body}")
+}
+
+fn main() {
+  // in a real program the key comes from the configuration, never from the source
+  let sessions = match server.session_store("example-only-key-of-32-bytes-or-more", server.session_config()) {
+    Ok(value) => { move value }
+    Err(problem) => { print(problem); return }
+  }
+  let client = server.test_client(App { sessions: move sessions })
+  show("anonymous", send(client, "/", ""))
+  let login = send(client, "/login?name=ada", "")
+  show("login", login)
+  let cookie = cookie_of(login)
+  show("first", send(client, "/", cookie))
+  show("second", send(client, "/", cookie))
+  show("forged", send(client, "/", "sid=ada"))
+  show("logout", send(client, "/logout", cookie))
+  show("after", send(client, "/", cookie))
+}

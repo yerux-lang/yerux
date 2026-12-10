@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `std.http.server` has server-side sessions: `session_store(key, session_config())` keeps the values in memory with
+  idle and absolute expiry, and the cookie carries a signed id (`examples/36_server_sessions.yx`, friction 340).
 - `derive FromForm for T` and `derive FromConfig for T` write `T.from_form(fields)` and
   `T.from_config(config, section, env_prefix)`, with the new helpers `validation.form_*` and `config.field_*`
   (`docs/REQUEST_BINDING.md`, friction 339).

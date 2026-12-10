@@ -187,6 +187,8 @@ pkg std.http_server, func render(r: view Response, head_only: Bool, close: Bool)
 pkg std.http_server, func response(status: Int, content_type: Text, body: view String) Response
 pkg std.http_server, func router() Router
 pkg std.http_server, func serve<H: Handler>(listener: view net.TcpListener, handler: Shared<H>, cfg: view Config, stop: view Stop) Summary
+pkg std.http_server, func session_config() SessionConfig
+pkg std.http_server, func session_store(key: view String, cfg: view SessionConfig) Result<SessionStore, String>
 pkg std.http_server, func set_session_cookie(r: mut Response, name: view String, value: view String) Bool
 pkg std.http_server, func set_signed_session_cookie(r: mut Response, name: view String, value: view String, key: view String) Bool
 pkg std.http_server, func signed_session_cookie(req: view Request, name: view String, key: view String) Option<String>
