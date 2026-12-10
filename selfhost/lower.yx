@@ -114,6 +114,9 @@ struct Lower {
   temporary_nodes: List<Int>,
   temporary_slots: List<Int>,
   current_sub: type_terms.Substitution,
+  // the expressions of a generic body typed for the instance being read, and what the type stage had recorded
+  retyped_nodes: List<Int>,
+  retyped_before: List<String>,
   texts: List<String>,
   locations: List<ir.Location>,
   // the function being lowered
@@ -460,6 +463,58 @@ fn owns(l: view Lower, ty: view String) -> Bool {
     }
   }
   return false
+}
+
+// The type stage checks a generic body once, so what it reads from a value of a type parameter (a field, a method)
+// has no type there. For the instance being read it follows from the parts, which come after their expression
+fn retype(l: mut Lower, tree: view List<ast.AstNode>, body: Int) {
+  while l.retyped_nodes.len() > 0 {
+    let node = l.retyped_nodes.pop()
+    let before = l.retyped_before.pop()
+    l.checked.expressions.set(node, move before)
+  }
+  if l.current_sub.names.len() == 0 { return }
+  var at = tree.at(body).end - 1
+  while at >= body {
+    let kind = String.from(tree.at(at).tag)
+    if (kind == "Field" || kind == "Method" || kind == "Bin") && expression_type(l, at).contains("?") {
+      let found = part_type(l, tree, at)
+      if found.len() > 0 {
+        l.retyped_nodes.push(at)
+        l.retyped_before.push(String.from(l.checked.expressions.at(at)))
+        l.checked.expressions.set(at, move found)
+      }
+    }
+    at = at - 1
+  }
+}
+
+// the type of a field, a method call or an operator from the types of its parts, or ""
+fn part_type(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
+  let kind = tag(tree, node)
+  if kind == "Bin" {
+    let op = ast.name_at(tree, node, 0)
+    if comparison_trait(op) != "" || op == "&&" || op == "||" { return String.from("Bool") }
+    return expression_type(l, ast.child(tree, node, 1))
+  }
+  let head = ast.child(tree, node, 0)
+  let owner = receiver_type(l, head)
+  if owner.contains("?") { return String.new() }
+  let name = ast.name_at(tree, node, 1)
+  if kind == "Field" {
+    let k = shape(l, owner)
+    if k < 0 { return String.new() }
+    for f in 0..l.shapes.at(k).fields.len() {
+      if l.shapes.at(k).fields.at(f) == name { return field_type(l, owner, k, f) }
+    }
+    return String.new()
+  }
+  if (name == "at" || name == "get") && (is_list(owner) || is_slice(owner) || is_array(owner)) { return String.from(element(owner)) }
+  if name == "len" && (is_sequence(owner) || owner == "String") { return String.from("Int") }
+  if name == "eq" { return String.from("Bool") }
+  if name == "to_string" || name == "show" { return String.from("String") }
+  if name == "clone" { return String.from(owner) }
+  return String.new()
 }
 
 fn expression_type(l: view Lower, node: Int) -> String {
@@ -6587,6 +6642,7 @@ fn function(l: mut Lower, tree: view List<ast.AstNode>, node: Int, index: Int) -
   l.in_library = l.signatures.at(index).lib
   l.dead = false
   l.current_sub = type_terms.copy(l.signatures.at(index).sub)
+  retype(l, tree, node)
   // Different instantiations reuse the same lexical binding IDs.
   for at in node..tree.at(node).end {
     let id = l.bound.identities.at(at)
@@ -8933,6 +8989,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
       let signature = signature_of(l, tree, found.node, found.name, found.owner, found.sub)
       l.signatures.push(move signature)
       l.current_sub = type_terms.copy(found.sub)
+      retype(l, tree, found.node)
       if found.sub.names.len() > 0 { record_heap_order(l, tree, found.node, seen_heap_types) }
       l.host = l.signatures.len() - 1
       discover(l, tree, ast.child(tree, found.node, 4), pending, seen)
@@ -9249,6 +9306,8 @@ fn main() {
     temporary_nodes: List<Int>.new(),
     temporary_slots: List<Int>.new(),
     current_sub: type_terms.empty(),
+    retyped_nodes: List<Int>.new(),
+    retyped_before: List<String>.new(),
     texts: List<String>.new(),
     locations: List<ir.Location>.new(),
     blocks: List<ir.Block>.new(),

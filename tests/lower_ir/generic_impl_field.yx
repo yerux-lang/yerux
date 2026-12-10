@@ -1,0 +1,16 @@
+// mode: run
+// A generic impl is typed per instance, so its body may use the fields of a concrete type argument
+struct Rec { name: String }
+struct Bench<T> { items: List<T> }
+
+impl<T> Bench<T> {
+  fn has(view self, n: view String) -> Bool {
+    return self.items.at(0).name.eq(n)
+  }
+}
+
+fn main() {
+  var b = Bench<Rec> { items: List<Rec>.new() }
+  b.items.push(Rec { name: String.from("x") })
+  print(b.has("x"))
+}
