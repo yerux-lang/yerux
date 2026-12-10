@@ -8743,6 +8743,10 @@ pub fn check_file_located(tree: view List<ast.AstNode>, bindings: view locals.Lo
     let key = function_key(types, fun.signature)
     prelude.push(in_prelude(tree, fun.node, key, user_lines))
     types.trusted = prelude.at(prelude.len() - 1) || key.starts_with("std__")
+    // the library's `split_at` lends the two halves of one slice together, as no program may
+    let lends_halves = types.signatures.at(fun.signature).name.starts_with("std__split_at") && types.trusted
+    let verified = types.verify_ownership
+    if lends_halves { types.verify_ownership = false }
     types.function_params = ast.child(tree, fun.node, 1)
     types.impl_params = fun.impl_params
     types.generics = copy_names(types.signatures.at(fun.signature).generics)
@@ -8759,6 +8763,7 @@ pub fn check_file_located(tree: view List<ast.AstNode>, bindings: view locals.Lo
     point_file(types, tree, fun.node)
     let body = ast.child(tree, fun.node, 4)
     let exits = check_body(types, state, tree, body)
+    types.verify_ownership = verified
     if state.expected != "nothing" && state.expected != "?" && !body_returns(types, tree, body) {
       let name = String.from(types.signatures.at(fun.signature).name)
       types.site_span = String.new()

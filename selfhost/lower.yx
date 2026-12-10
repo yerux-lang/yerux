@@ -61,6 +61,8 @@ struct Signature {
   sub: type_terms.Substitution,
   // by parameter, the type it takes by value and must release, or ""
   takes: List<String>,
+  // by parameter, whether it is an array of a fixed length: the array itself is lent to it, not a slice of it
+  fixed: List<Bool>,
 }
 
 // A C symbol has no body and has its own numbering in the IR.
@@ -2199,8 +2201,10 @@ fn iter_adapter(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let head = ast.child(tree, node, 0)
   if tree.at(head).tag == "Var" && l.bound.identities.at(head) < 0 && constant_item(l, tree, head) < 0 { return -1 }
   let owner = receiver_type(l, head)
-  if !owner.starts_with("Iter<") || find_method(l, owner, method_name(tree, node), "") >= 0 { return -1 }
-  return template_index(l, "std__iter_{method_name(tree, node)}")
+  let name = method_name(tree, node)
+  if is_sequence(owner) && (name == "split_at" || name == "split_at_mut") { return template_index(l, "std__{name}") }
+  if !owner.starts_with("Iter<") || find_method(l, owner, name, "") >= 0 { return -1 }
+  return template_index(l, "std__iter_{name}")
 }
 
 fn adapter_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int, index: Int) -> Instance {
@@ -2211,6 +2215,8 @@ fn adapter_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int, inde
   var param = parameters + 1
   var arg = arguments + 1
   var actual = receiver_type(l, ast.child(tree, node, 0))
+  // an array or a List is lent as a slice of itself
+  if is_sequence(actual) { actual = "Slice<{element(receiver_type(l, ast.child(tree, node, 0)))}>" }
   while param < tree.at(parameters).end {
     type_terms.bind(sub, type_name(l, tree, ast.child(tree, param, 2)), actual)
     param = tree.at(param).end
@@ -2275,6 +2281,79 @@ fn call_value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let nodes = call_nodes(tree, ast.child(tree, node, 1), -1)
   if stored { l.field_callee = callee } else { l.held_callee = held }
   return invoke(l, tree, nodes, -1, -1, lent, returned, false, false, -1)
+}
+
+// the address of element `index` of the array or slice at `whole`, the bounds checked
+fn sequence_address(l: mut Lower, whole: Int, index: Int, ty: view String) -> Int {
+  if !is_array(ty) { return element_address(l, whole, index, element(ty)) }
+  let length = constant(l, array_length(ty))
+  emit(l, instruction(ir.Kind.Check, -1, index, length, 0))
+  return element_at(l, whole, index, element_bytes(l, element(ty)))
+}
+
+// `get(i)` and `swap(i, j)` of an array or a slice
+fn element_method(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view String) -> Int {
+  let receiver = ast.child(tree, node, 0)
+  let arguments = ast.child(tree, node, 2)
+  var given = List<Int>.new()
+  var at = arguments + 1
+  while at < tree.at(arguments).end {
+    given.push(expression(l, tree, at))
+    at = tree.at(at).end
+  }
+  let found = held_place(l, tree, receiver)
+  let whole = offset_by(l, found.base, found.offset)
+  let held = element(ty)
+  let a = sequence_address(l, whole, given.at(0), ty)
+  if ast.name_at(tree, node, 1) == "get" {
+    if held == "Bool" { return load_byte(l, a, 0) }
+    if is_scalar(held) { return load(l, a, 0) }
+    return a
+  }
+  let b = sequence_address(l, whole, given.at(1), ty)
+  if !is_scalar(held) {
+    let aside = copy_temporary(l, a, held)
+    let count = words(l, held)
+    copy_words(l, a, b, count)
+    copy_words(l, b, aside, count)
+  } else if held == "Bool" {
+    let x = load_byte(l, a, 0)
+    let y = load_byte(l, b, 0)
+    emit(l, instruction(ir.Kind.Store8, -1, a, y, 0))
+    emit(l, instruction(ir.Kind.Store8, -1, b, x, 0))
+  } else {
+    let x = load(l, a, 0)
+    let y = load(l, b, 0)
+    store(l, a, 0, y)
+    store(l, b, 0, x)
+  }
+  return register(l)
+}
+
+// `a.clone()`: the array itself when its elements own nothing, else `[a[0].clone(), ..]`
+fn clone_array(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view String) -> Int {
+  let receiver = ast.child(tree, node, 0)
+  let held = element(ty)
+  if !owns(l, held) { return expression(l, tree, receiver) }
+  let target = resolved_method(l, held, "clone", "Clone")
+  if target < 0 { unsupported("cloning an array of {held}") }
+  let home = new_slot(l, words(l, ty))
+  let stride = element_bytes(l, held)
+  for i in 0..array_length(ty) {
+    let index = constant(l, i)
+    let made = new_slot(l, words(l, held))
+    let found = held_place(l, tree, receiver)
+    let whole = offset_by(l, found.base, found.offset)
+    let from = sequence_address(l, whole, index, ty)
+    var call = instruction(ir.Kind.Call, -1, -1, -1, target)
+    call.args.push(made)
+    call.args.push(from)
+    if l.signatures.at(target).lib { mark_position(l) }
+    emit(l, move call)
+    let to = offset_by(l, home, i * stride)
+    copy_words(l, to, made, words(l, held))
+  }
+  return home
 }
 
 fn method_nodes(l: view Lower, tree: view List<ast.AstNode>, node: Int, target: Int) -> List<Int> {
@@ -2765,7 +2844,7 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
       args.push(early.at(k).value)
     } else if lent.at(k) {
       var lent = place_at(l, tree, at, indexes, next)
-      if lent_array(l, tree, at) { lent = Place { base: whole_array(l, lent.base, type_of(l, at)), offset: 0 } }
+      if lent_array(l, tree, at) && !takes_array(l, target, k) { lent = Place { base: whole_array(l, lent.base, type_of(l, at)), offset: 0 } }
       if is_element(l, tree, at) && expression_type(l, at) == "Bool" {
         let aside = new_slot(l, 1)
         let byte = offset_by(l, lent.base, lent.offset)
@@ -2978,6 +3057,11 @@ fn hoist(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, lent
 }
 
 // an array written where a slice is asked for: lent as the slice of all of it
+fn takes_array(l: view Lower, target: Int, k: Int) -> Bool {
+  if target < 0 || k >= l.signatures.at(target).fixed.len() { return false }
+  return l.signatures.at(target).fixed.at(k)
+}
+
 fn lent_array(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
   let ty = type_of(l, node)
   return is_array(ty)
@@ -3033,6 +3117,7 @@ fn library_signature(name: view String) -> Signature {
     lib: true,
     sub: type_terms.empty(),
     takes: List<String>.new(),
+    fixed: List<Bool>.new(),
   }
 }
 
@@ -3542,7 +3627,7 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
       let value = expression(l, tree, receiver)
       return invoke_direct(l, tree, nodes, target, value)
     }
-    if iter_adapter(l, tree, node) >= 0 {
+    if iter_adapter(l, tree, node) >= 0 && !is_sequence(ty) {
       // the adapter takes the iterator over, as a method that consumes its receiver does
       var lent = List<Bool>.new()
       for flag in l.signatures.at(target).lent { lent.push(flag) }
@@ -3658,6 +3743,10 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     let address = offset_by(l, at.base, at.offset)
     return set_array(l, address, index, value, ty)
   }
+  if (is_array(ty) || is_slice(ty)) && (name == "get" && count == 1 || name == "swap" && count == 2) {
+    return element_method(l, tree, node, ty)
+  }
+  if is_array(ty) && name == "clone" && count == 0 { return clone_array(l, tree, node, ty) }
   if is_slice(ty) && name == "len" && count == 0 {
     let at = held_place(l, tree, receiver)
     return load_header(l, at.base, at.offset + 8)
@@ -6390,6 +6479,7 @@ fn signature_of(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: vi
   }
   var lent = List<Bool>.new()
   var takes = List<String>.new()
+  var fixed = List<Bool>.new()
   var receiver = false
   var consumes_receiver = false
   let parameters = ast.child(tree, node, 2)
@@ -6402,10 +6492,12 @@ fn signature_of(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: vi
       mode = ast.child(tree, at, 1)
       let size = words(l, ty)
       by_address = tree.at(mode).tag == "View" && (owns(l, ty) || is_slice(ty) || ty.starts_with("$dyn<"))
+      fixed.push(is_array(ty))
       var taken = String.new()
       if tree.at(mode).tag == "Own" && owns(l, ty) { taken = move ty }
       takes.push(move taken)
     } else {
+      fixed.push(is_array(owner))
       takes.push(String.new())
       receiver = true
       consumes_receiver = tree.at(mode).tag == "Own"
@@ -6420,7 +6512,7 @@ fn signature_of(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: vi
     result = type_terms.substitute(type_name(l, tree, declared), sub)
     let size = words(l, result)
   }
-  return Signature { name: String.from(name), result: move result, lent: move lent, receiver: receiver, consumes_receiver: consumes_receiver, lib: from_library(l, node), sub: move sub, takes: move takes }
+  return Signature { name: String.from(name), result: move result, lent: move lent, receiver: receiver, consumes_receiver: consumes_receiver, lib: from_library(l, node), sub: move sub, takes: move takes, fixed: move fixed }
 }
 
 // ---------- function values ----------
@@ -6454,6 +6546,7 @@ fn closure_signature(l: view Lower, tree: view List<ast.AstNode>, k: Int) -> Sig
     lib: entry.target < 0 && (from_library(l, entry.node) || l.signatures.at(entry.host).lib),
     sub: type_terms.copy(entry.sub),
     takes: List<String>.new(),
+    fixed: List<Bool>.new(),
   }
 }
 
@@ -7991,6 +8084,10 @@ fn discover_method(l: view Lower, tree: view List<ast.AstNode>, node: Int, pendi
   let owner = method_owner(l, tree, node)
   let name = method_name(tree, node)
   if built_in_equality(l, tree, node) { return }
+  if name == "clone" && is_array(owner) {
+    if owns(l, element(owner)) { request_method(l, element(owner), "clone", "Clone", pending, seen) }
+    return
+  }
   let adapter = iter_adapter(l, tree, node)
   if adapter >= 0 {
     let instance = adapter_instance(l, tree, node, adapter)
