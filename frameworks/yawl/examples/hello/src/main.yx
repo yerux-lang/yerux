@@ -1,0 +1,28 @@
+import yawl
+import yawl.testing
+
+struct Site {}
+
+fn hello(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let name = req.param("name")?
+  return Ok(yawl.text("Hello, {name}!"))
+}
+
+fn application() -> yawl.App<Site> {
+  var routes = yawl.router<Site>()
+  routes.get("/hello/:name", hello)
+  return yawl.app(Site {}, move routes)
+}
+
+test "named path segment" {
+  let client = testing.client(application())
+  let answer = client.get("/hello/Yerux")
+  assert(answer.status == 200)
+  assert(answer.body.eq("Hello, Yerux!"))
+}
+
+fn main() {
+  let client = testing.client(application())
+  let answer = client.get("/hello/Yerux")
+  print(answer.body)
+}

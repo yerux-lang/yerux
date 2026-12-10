@@ -1480,22 +1480,22 @@ struct's name, not the field.
 - `yerux-self` follows fewer function values into lock closures than `yerux`: a captured one is "not known".
 
 
-## Rewriting Axum (`frameworks/axum-like`)
+## Rewriting Axum (`frameworks/yawl`)
 
 With `shared fn` (360) the router is built once, as in Axum. No layer has needed phase 2: CORS origins, limits,
 timeouts and static folders are values the library interprets.
 
 ### 363. Fixed: `?` could not use a conversion across modules
 
-A handler returns `Result<_, axum.Rejection>` and fails with the application's own error: `?` asks for a function
-named `pkg_236178756d3a6178756d2e7978_rejection_from_auth_error`, which nobody can write. The conversion is looked up
+A handler returns `Result<_, yawl.Rejection>` and fails with the application's own error: `?` asks for a function
+with a compiler-generated package prefix, which application code cannot name. The conversion is looked up
 under the mangled name of the target type, in both compilers. Now the name uses the types without their modules and
 the function is found in any module (SPEC.md 4.2); two that fit and belong to neither type's module are an error.
 `yerux-self` also says now when a function of that name has the wrong signature, as `yerux` did.
 
 ### 364. Open: a variant with the name of a struct of its module
 
-`enum Layer { Cors(Cors) }` with `struct Cors` in a module gives `enum axum.Layer<S> has no variant 'axum.Cors'`: the
+`enum Layer { Cors(Cors) }` with `struct Cors` in a module gives `enum yawl.Layer<S> has no variant 'yawl.Cors'`: the
 module rewriter qualifies the variant in a pattern too. The struct is `CorsRules`.
 
 ### 365. Open: missing for a web framework
@@ -1622,6 +1622,13 @@ channel would permit persistent web updates without allowing arbitrary I/O under
 Flaskr's upload handler now checks `io.valid_utf8` before saving a text draft. Splitting binary bodies into a
 byte-buffer API would distinguish file data from validated text and make it harder to pass a file
 accidentally to a text function.
+
+### 382. Streaming responses cannot set their own HTTP headers
+
+`std.http.server.Stream.start(status, content_type)` writes a fixed header set. For example, a Yawl SSE
+handler cannot attach `Access-Control-Allow-Origin` for a permitted browser origin. Yawl applies buffered
+response middleware to buffered routes and authorizes streams in their callbacks. A streaming start API that
+accepts validated response headers would let both styles share CORS policy.
 
 ## Making yarrow a package of its own
 

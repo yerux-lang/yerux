@@ -2,8 +2,8 @@
 //
 //   yerux run                 a tour in the process
 //   yerux run -- serve 3000   on http://127.0.0.1:3000
-import axum
-import axum.testing
+import yawl
+import yawl.testing
 import std.env
 import std.json
 import std.validation
@@ -33,7 +33,7 @@ fn position(todos: view Todos, id: Int) -> Int {
   return -1
 }
 
-fn index(db: view Db, req: mut axum.Request) -> Result<axum.Response, axum.Rejection> {
+fn index(db: view Db, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
   let page = Pagination.from_form(req.query)?
   let offset = page.offset.unwrap_or(0)
   let limit = page.limit.unwrap_or(100)
@@ -44,18 +44,18 @@ fn index(db: view Db, req: mut axum.Request) -> Result<axum.Response, axum.Rejec
     }
     return json.Value.Arr(move out)
   })
-  return Ok(axum.json_response(listed))
+  return Ok(yawl.json_response(listed))
 }
 
 // the `text` of a body
-fn text_of(body: view json.Value) -> Result<String, axum.Rejection> {
+fn text_of(body: view json.Value) -> Result<String, yawl.Rejection> {
   match json.get_str(body, "text") {
     Some(text) => { return Ok(text.clone()) }
-    None => { return Err(axum.reject(422, "missing field `text`")) }
+    None => { return Err(yawl.reject(422, "missing field `text`")) }
   }
 }
 
-fn create(db: view Db, req: mut axum.Request) -> Result<axum.Response, axum.Rejection> {
+fn create(db: view Db, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
   let body = req.json_body()?
   let text = text_of(body)?
   let made = db.todos.with(|todos| {
@@ -65,10 +65,10 @@ fn create(db: view Db, req: mut axum.Request) -> Result<axum.Response, axum.Reje
     todos.items.push(move todo)
     return move out
   })
-  return Ok(axum.status(201, axum.json_response(made)))
+  return Ok(yawl.status(201, yawl.json_response(made)))
 }
 
-fn update(db: view Db, req: mut axum.Request) -> Result<axum.Response, axum.Rejection> {
+fn update(db: view Db, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
   let id = req.param_int("id")?
   let body = req.json_body()?
   let found = db.todos.with(|todos| {
@@ -85,12 +85,12 @@ fn update(db: view Db, req: mut axum.Request) -> Result<axum.Response, axum.Reje
     return described(todos.items.at(at))
   })
   match found {
-    Null => { return Err(axum.reject(404, "no such todo")) }
-    _ => { return Ok(axum.json_response(found)) }
+    Null => { return Err(yawl.reject(404, "no such todo")) }
+    _ => { return Ok(yawl.json_response(found)) }
   }
 }
 
-fn remove(db: view Db, req: mut axum.Request) -> Result<axum.Response, axum.Rejection> {
+fn remove(db: view Db, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
   let id = req.param_int("id")?
   let removed = db.todos.with(|todos| {
     let at = position(todos, id)
@@ -98,20 +98,20 @@ fn remove(db: view Db, req: mut axum.Request) -> Result<axum.Response, axum.Reje
     let _ = todos.items.remove(at)
     return true
   })
-  if !removed { return Err(axum.reject(404, "no such todo")) }
-  return Ok(axum.empty(204))
+  if !removed { return Err(yawl.reject(404, "no such todo")) }
+  return Ok(yawl.empty(204))
 }
 
-fn application(traced: Bool) -> axum.App<Db> {
-  var routes = axum.router < Db > ()
+fn application(traced: Bool) -> yawl.App<Db> {
+  var routes = yawl.router < Db > ()
   routes.get("/todos", index)
   routes.post("/todos", create)
   routes.patch("/todos/:id", update)
   routes.delete("/todos/:id", remove)
-  routes.layer(axum.Layer<Db>.Timeout(10000))
-  if traced { routes.layer(axum.Layer<Db>.Trace) }
+  routes.layer(yawl.Layer<Db>.Timeout(10000))
+  if traced { routes.layer(yawl.Layer<Db>.Trace) }
   let todos = Todos { items: List<Todo>.new(), last: 0 }
-  return axum.app(Db { todos: Locked.new(move todos) }, move routes)
+  return yawl.app(Db { todos: Locked.new(move todos) }, move routes)
 }
 
 fn todo_text(text: view String) -> json.Value {
@@ -148,7 +148,7 @@ fn main() {
   if given.len() >= 2 && given.at(1).eq("serve") {
     var port = 3000
     if given.len() >= 3 && !given.at(2).parse_int(port) { panic("not a port") }
-    let _ = axum.serve(application(true), port)
+    let _ = yawl.serve(application(true), port)
     return
   }
   let client = testing.client(application(false))

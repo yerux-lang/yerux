@@ -328,7 +328,7 @@ First stable release. The Rust compiler is the official implementation; the self
 - `std.compress.gzip`/`gunzip`; `std.http.server` streams answers (`Handler.streams`/`stream`, server-sent
   events) and compresses them on request (`gzip_response`).
 - `?` finds the error conversion `<target>_from_<source>` across modules (it asked for a mangled name).
-- `frameworks/axum-like`: a framework in the style of Axum with a router built once, and three of its examples.
+- `frameworks/yawl`: a standalone typed HTTP router with middleware, gzip, server-sent events and graceful shutdown.
 - `shared fn(..)`: a function value that crosses threads, made from a named function or a closure without captures.
 - `yerux-self`: returning a named function lowers; the lock check sees through a `let` with a type.
 - `frameworks/yoke`: a standalone web microframework with blueprints, signed sessions, optional CSRF and a Flaskr example.

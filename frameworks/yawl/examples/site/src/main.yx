@@ -3,8 +3,8 @@
 //
 //   yerux run                 a tour in the process
 //   yerux run -- serve 3000   on http://127.0.0.1:3000
-import axum
-import axum.testing
+import yawl
+import yawl.testing
 import std.env
 import std.validation
 
@@ -18,67 +18,67 @@ fn escape(s: view String) -> String {
   return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 }
 
-fn show_form(site: view Site, req: mut axum.Request) -> Result<axum.Response, axum.Rejection> {
-  return Ok(axum.html("<form action=\"/\" method=\"post\"><input name=\"name\"><input name=\"email\"><input type=\"submit\"></form>"))
+fn show_form(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.html("<form action=\"/\" method=\"post\"><input name=\"name\"><input name=\"email\"><input type=\"submit\"></form>"))
 }
 
-fn accept_form(site: view Site, req: mut axum.Request) -> Result<axum.Response, axum.Rejection> {
+fn accept_form(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
   let fields = req.form()?
   let input = Input.from_form(fields)?
-  return Ok(axum.text("email='{escape(input.email)}' name='{escape(input.name)}'"))
+  return Ok(yawl.text("email='{escape(input.email)}' name='{escape(input.name)}'"))
 }
 
-fn upload(site: view Site, req: mut axum.Request) -> Result<axum.Response, axum.Rejection> {
+fn upload(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
   let parts = req.multipart()?
   var out = String.new()
   for i in 0..parts.len() {
     out.push_str("{parts.at(i).name} ({parts.at(i).filename}): {parts.at(i).data.len()} bytes\n")
   }
-  return Ok(axum.text(out))
+  return Ok(yawl.text(out))
 }
 
-fn version(site: view Site, req: mut axum.Request) -> Result<axum.Response, axum.Rejection> {
+fn version(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
   let wanted = req.param("version")?
-  if !wanted.eq("v1") && !wanted.eq("v2") { return Err(axum.reject(404, "unknown version")) }
-  return Ok(axum.text("received request with version {wanted}"))
+  if !wanted.eq("v1") && !wanted.eq("v2") { return Err(yawl.reject(404, "unknown version")) }
+  return Ok(yawl.text("received request with version {wanted}"))
 }
 
-fn count(site: view Site, req: mut axum.Request) -> Result<axum.Response, axum.Rejection> {
-  return Ok(axum.text("{site.served.load()} requests so far"))
+fn count(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text("{site.served.load()} requests so far"))
 }
 
-fn not_found(site: view Site, req: mut axum.Request) -> Result<axum.Response, axum.Rejection> {
-  return Ok(axum.status(404, axum.html("<h1>Nothing to see at {escape(req.path)}</h1>")))
+fn not_found(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.status(404, yawl.html("<h1>Nothing to see at {escape(req.path)}</h1>")))
 }
 
 // a middleware with state: counts, and numbers the requests that bring no id of their own
-fn request_id(site: view Site, req: mut axum.Request, next: view axum.Next<Site>) -> axum.Response {
+fn request_id(site: view Site, req: mut yawl.Request, next: view yawl.Next<Site>) -> yawl.Response {
   let number = site.served.add(1)
   let id = match req.header("x-request-id") {
     Some(value) => { move value }
     None => { "req-{number}" }
   }
   var answer = next.run(site, req)
-  axum.header(answer, "x-request-id", id)
+  yawl.header(answer, "x-request-id", id)
   return move answer
 }
 
-fn application() -> axum.App<Site> {
-  var api = axum.router < Site > ()
+fn application() -> yawl.App<Site> {
+  var api = yawl.router < Site > ()
   api.get("/:version/foo", version)
   api.get("/count", count)
-  api.layer(axum.Layer<Site>.Cors(axum.cors("http://localhost:4000")))
-  var routes = axum.router < Site > ()
+  api.layer(yawl.Layer<Site>.Cors(yawl.cors("http://localhost:4000")))
+  var routes = yawl.router < Site > ()
   routes.get("/", show_form)
   routes.post("/", accept_form)
   routes.post("/upload", upload)
-  routes.layer(axum.Layer<Site>.BodyLimit(2048))
+  routes.layer(yawl.Layer<Site>.BodyLimit(2048))
   routes.serve_dir("/assets", "assets")
   routes.nest("/api", move api)
   routes.fallback(not_found)
-  routes.layer(axum.Layer<Site>.SetHeader(String.from("x-frame-options"), String.from("DENY")))
-  routes.layer(axum.Layer<Site>.FromFn(request_id))
-  return axum.app(Site { served: Atomic.new(0) }, move routes)
+  routes.layer(yawl.Layer<Site>.SetHeader(String.from("x-frame-options"), String.from("DENY")))
+  routes.layer(yawl.Layer<Site>.FromFn(request_id))
+  return yawl.app(Site { served: Atomic.new(0) }, move routes)
 }
 
 test "forms" {
@@ -137,7 +137,7 @@ fn main() {
   if given.len() >= 2 && given.at(1).eq("serve") {
     var port = 3000
     if given.len() >= 3 && !given.at(2).parse_int(port) { panic("not a port") }
-    let _ = axum.serve(application(), port)
+    let _ = yawl.serve(application(), port)
     return
   }
   let client = testing.client(application())

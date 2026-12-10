@@ -1,11 +1,11 @@
-// axum.testing: requests in the process, without a socket.
-import axum
+// yawl.testing: requests in the process, without a socket.
+import yawl
 import std.http.server
 import std.json
 
-pub struct Client<S> { inner: server.TestClient<axum.App<S>> }
+pub struct Client<S> { inner: server.TestClient<yawl.App<S>> }
 
-pub fn client<S>(site: axum.App<S>) -> Client<S> {
+pub fn client<S>(site: yawl.App<S>) -> Client<S> {
   return Client<S> { inner: server.test_client(move site) }
 }
 

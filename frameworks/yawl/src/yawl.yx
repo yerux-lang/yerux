@@ -1,13 +1,13 @@
-// axum: a web framework in the style of Axum, over std.http.server.
+// yawl: a web framework in the style of Axum, over std.http.server.
 //
 //   struct Site {}
-//   fn hello(site: view Site, req: mut axum.Request) -> Result<axum.Response, axum.Rejection> {
-//     return Ok(axum.text("Hello, {req.param("name")?}!"))
+//   fn hello(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+//     return Ok(yawl.text("Hello, {req.param("name")?}!"))
 //   }
 //   fn main() {
-//     var router = axum.router<Site>()
+//     var router = yawl.router<Site>()
 //     router.get("/hello/:name", hello)
-//     let _ = axum.serve(axum.app(Site {}, move router), 3000)
+//     let _ = yawl.serve(yawl.app(Site {}, move router), 3000)
 //   }
 //
 // The router is built once and shared by the workers: handlers and middleware are `shared fn` values.
@@ -208,6 +208,7 @@ pub enum Target<S> {
   Call(shared fn(view S, mut Request) -> Result<Response, Rejection>),
   /// the files of a directory, under the `*file` segment of the route
   Dir(String),
+  Stream(shared fn(view S, view Request, mut server.Stream)),
 }
 
 /// Which origins a browser may call from.
@@ -224,6 +225,42 @@ pub fn cors(origin: view String) -> CorsRules {
   }
 }
 
+struct Window { started_ms: Int, used: Int }
+
+/// A fixed window for rate limiting. Share it to count requests across routes.
+pub struct RateLimit { window: Locked<Window>, maximum: Int, duration_ms: Int }
+
+pub fn rate_limit(maximum: Int, duration_ms: Int) -> RateLimit {
+  assert(maximum > 0 && duration_ms > 0)
+  return RateLimit { window: Locked.new(Window { started_ms: 0, used: 0 }), maximum: maximum, duration_ms: duration_ms }
+}
+
+impl RateLimit {
+  fn allow(view self) -> Bool { return self.allow_at(time.monotonic_ns() / 1000000) }
+
+  fn allow_at(view self, now: Int) -> Bool {
+    let maximum = self.maximum
+    let duration = self.duration_ms
+    return self.window.with(|window| {
+      if window.used == 0 || now - window.started_ms >= duration {
+        window.started_ms = now
+        window.used = 0
+      }
+      if window.used >= maximum { return false }
+      window.used = window.used + 1
+      return true
+    })
+  }
+}
+
+test "fixed rate window permits requests again after the deadline" {
+  let limit = rate_limit(2, 100)
+  assert(limit.allow_at(1000))
+  assert(limit.allow_at(1001))
+  assert(!limit.allow_at(1099))
+  assert(limit.allow_at(1100))
+}
+
 pub enum Layer<S> {
   /// logs method, path, status and time of every request
   Trace,
@@ -232,6 +269,8 @@ pub enum Layer<S> {
   /// 413 for a larger body, in bytes
   BodyLimit(Int),
   Cors(CorsRules),
+  Rate(Shared<RateLimit>),
+  Gzip,
   SetHeader(String, String),
   /// runs around the handler: `next.run(state, req)` goes on
   FromFn(shared fn(view S, mut Request, view Next<S>) -> Response),
@@ -277,6 +316,11 @@ impl < S > Router<S> {
     self.route("GET", pattern, move handler)
   }
 
+  /// Register a streaming GET. Its callback applies its own admission policy before writing headers.
+  fn get_stream(mut self, pattern: view String, handler: shared fn(view S, view Request, mut server.Stream)) {
+    self.add("GET", pattern, Target<S>.Stream(move handler))
+  }
+
   fn post(mut self, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) {
     self.route("POST", pattern, move handler)
   }
@@ -303,19 +347,28 @@ impl < S > Router<S> {
     self.fallbacks.push(move handler)
   }
 
-  /// Wraps every route added so far, and the fallback. The layer added last runs first.
+  /// Wraps buffered routes added so far and the fallback. The layer added last runs first.
   fn layer(mut self, layer: Layer<S>) {
     let id = self.layers.len()
     self.layers.push(move layer)
-    for i in 0..self.entries.len() { self.entries.at(i).layers.push(id) }
+    self.apply_buffered_layer(id)
     self.outer.push(id)
   }
 
-  /// Wraps the routes added so far, not the fallback nor the unmatched requests.
+  /// Wraps buffered routes added so far, excluding the fallback.
   fn route_layer(mut self, layer: Layer<S>) {
     let id = self.layers.len()
     self.layers.push(move layer)
-    for i in 0..self.entries.len() { self.entries.at(i).layers.push(id) }
+    self.apply_buffered_layer(id)
+  }
+
+  fn apply_buffered_layer(mut self, id: Int) {
+    for i in 0..self.entries.len() {
+      match self.entries.at(i).target {
+        Stream(_) => {}
+        _ => { self.entries.at(i).layers.push(id) }
+      }
+    }
   }
 
   /// The routes of `other` under `prefix`, each with the layers it had.
@@ -383,6 +436,7 @@ fn arrive<S>(table: view Router<S>, state: view S, req: mut Request, entry: Int)
   }
   match table.entries.at(entry).target {
     Call(handler) => { return answered(handler(state, req)) }
+    Stream(_) => { return server.empty(405) }
     Dir(folder) => {
       let file = match lookup(req.params, "file") { Some(value) => { move value } None => { String.new() } }
       return server.static_file(req.raw(), folder, file)
@@ -413,6 +467,16 @@ fn step<S>(table: view Router<S>, state: view S, req: mut Request, next: view Ne
     Cors(rules) => {
       var answer = step(table, state, req, rest)
       allow(answer, rules, req)
+      return move answer
+    }
+    Rate(limit) => {
+      if !limit.get().allow() { return server.text(429, "request rate exceeded") }
+      return step(table, state, req, rest)
+    }
+    Gzip => {
+      var answer = step(table, state, req, rest)
+      let raw = req.raw()
+      let _ = server.gzip_response(raw, answer)
       return move answer
     }
     SetHeader(name, value) => {
@@ -463,6 +527,13 @@ fn request_of(raw: view server.Request, query: List < (String, String) >) -> Req
     extensions: Map<String,
     String>.new(),
   }
+}
+
+fn set_match(req: mut Request, found: view server.Match, pattern: view String) {
+  for i in 0..found.params.len() {
+    req.params.push((found.params.at(i).0.clone(), found.params.at(i).1.clone()))
+  }
+  req.matched = pattern.clone()
 }
 
 // the layers of a route in the order they run
@@ -523,6 +594,42 @@ impl < S > App<S> {
 }
 
 impl < S > server.Handler for App<S> {
+  fn streams(view self, raw: view server.Request) -> Bool {
+    if !raw.method.eq("GET") { return false }
+    match self.paths.route(raw) {
+      Found(found) => {
+        match self.table.get().entries.at(found.id).target {
+          Stream(_) => { return true }
+          _ => {}
+        }
+      }
+      _ => {}
+    }
+    return false
+  }
+
+  fn stream(view self, raw: view server.Request, out: mut server.Stream) {
+    let query = match server.query_pairs(raw) {
+      Ok(pairs) => { move pairs }
+      Err(problem) => {
+        if out.start(400, "text/plain; charset=utf-8") { let _ = out.send(problem) }
+        return
+      }
+    }
+    match self.paths.route(raw) {
+      Found(found) => {
+        let entry = self.table.get().entries.at(found.id)
+        var req = request_of(raw, move query)
+        set_match(req, found, entry.pattern)
+        match entry.target {
+          Stream(handler) => { handler(self.state, req, out) }
+          _ => { let _ = out.start(404, "text/plain") }
+        }
+      }
+      _ => { let _ = out.start(404, "text/plain") }
+    }
+  }
+
   fn handle(view self, raw: view server.Request) -> Response {
     let query = match server.query_pairs(raw) {
       Ok(pairs) => { move pairs }
@@ -535,8 +642,7 @@ impl < S > server.Handler for App<S> {
     }
     match self.paths.route(raw) {
       Found(found) => {
-        for i in 0..found.params.len() { req.params.push((found.params.at(i).0.clone(), found.params.at(i).1.clone())) }
-        req.matched = self.table.get().entries.at(found.id).pattern.clone()
+        set_match(req, found, self.table.get().entries.at(found.id).pattern)
         return self.run(req, found.id)
       }
       NotFound => { return self.run(req, -1) }
@@ -555,6 +661,11 @@ pub fn serve<S>(site: App<S>, port: Int) -> Int {
 }
 
 pub fn serve_with<S>(site: App<S>, port: Int, limits: server.Config) -> Int {
+  return serve_until(move site, port, limits, server.stop_handle())
+}
+
+/// Stop accepting when a worker requests shutdown; wait for active workers before returning.
+pub fn serve_until<S>(site: App<S>, port: Int, limits: view server.Config, stop: view server.Stop) -> Int {
   let address = match net.address("127.0.0.1", port) {
     Ok(value) => { move value }
     Err(_) => { print("bad port"); return 2 }
@@ -564,6 +675,6 @@ pub fn serve_with<S>(site: App<S>, port: Int, limits: server.Config) -> Int {
     Err(problem) => { print(problem.message); return 1 }
   }
   print("listening on http://127.0.0.1:{port}")
-  let _ = server.serve(listener, Shared.new(move site), limits, server.stop_handle())
+  let _ = server.serve(listener, Shared.new(move site), limits, stop)
   return 0
 }
