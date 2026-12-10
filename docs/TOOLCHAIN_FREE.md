@@ -3,8 +3,22 @@
 The compiler written in Yerux (`selfhost/`) installs as `yerux-self`, a driver with its stage executables and a
 `runtime/` directory beside it. Once installed on Linux x86-64 it compiles to native ELF by itself.
 
-The releases on GitHub ship the Rust compiler (`yerux`), not this installation. Today you build it yourself, once.
-The state below was checked on 2026-12-09 with a `PATH` that had no `cargo`, `rustc` or `cc`.
+The releases on GitHub ship the Rust compiler (`yerux`), not this installation, and **no release publishes a
+signed seed yet**. Today you build it yourself, once. The state below was checked on 2026-12-10 with a `PATH` that
+had no `cargo`, `rustc` or `cc`.
+
+## What `install.sh` installs
+
+| | `sh install.sh` (default) | `YERUX_SELFHOST=1 sh install.sh` |
+|---|---|---|
+| compiler | the Rust one, `DIR/bin/yerux` (and `yerux-fmt-VERSION` when the release has it) | the one written in Yerux, `DIR/lib/yerux-self/`, linked as `DIR/bin/yerux-self` |
+| from | the release archive, checked by SHA-256; or an unpacked release | the release's `seed.tar.gz`, checked by its OpenSSH signature and its `MANIFEST` |
+| platforms | Linux x86-64 and AArch64 | Linux x86-64 |
+| needs to install | `curl`, `tar`, `sha256sum` | `curl`, `ssh-keygen`, `tar`, `sha256sum` |
+| needs a C compiler | yes for the default backend, no for `--native` | no; only for `--backend-c` |
+| available today | yes | **no**: the installer stops until a release attaches the seed |
+
+The two do not touch each other: the selfhost mode installs no `yerux` command.
 
 ## What works
 
@@ -55,8 +69,14 @@ Keep the driver, the stages and `runtime/` together when you move the directory.
 ## The signed binary seed
 
 A *seed* is such an installation packed with a `MANIFEST` of SHA-256 digests, which can rebuild the compiler on a
-machine with neither Rust nor `cc`. **No signed seed has been published yet**, and the repository does not yet
-hold a release public key (`keys/yerux-seed.pub`).
+machine with neither Rust nor `cc`. The release public key is `keys/yerux-seed.pub` (`install.sh` carries a copy),
+and **no signed seed has been published yet**.
+
+A release offers the selfhost install by attaching two files named `seed.tar.gz` and `seed.tar.gz.sig` (the output
+of `tools/sign_seed.sh SEED_DIR seed.tar.gz`). `install.sh` verifies the signature, unpacks, checks every file
+against the `MANIFEST` and installs the seed's own executables: nothing is compiled. The signature is what is
+trusted; set `YERUX_SEED_MANIFEST_SHA256` to pin the manifest too, `YERUX_SEED_URL` for another place, and
+`YERUX_SEED_PUBKEY` for another key. `bash tests/install_selfhost.sh` checks this with a throwaway key.
 
 When one is published you need three things from a channel you trust: the archive with its `.sig` and `.sha256`
 files, the public key (committed in `keys/`), and the SHA-256 of the seed's `MANIFEST`. Verifying needs `bash`,

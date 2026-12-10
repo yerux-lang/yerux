@@ -20,6 +20,15 @@ yerux --version                  # yerux 1.1.0
 yerux doctor                     # what this installation can do
 ```
 
+This installs the Rust compiler, `yerux`; the same script piped from the repository downloads the latest release.
+The default backend needs a C compiler, `--native` does not.
+
+`YERUX_SELFHOST=1 sh install.sh` installs the compiler written in Yerux instead: `yerux-self`, in
+`~/.local/lib/yerux-self` with a link in `~/.local/bin` (Linux x86-64 only; it needs `curl`, `ssh-keygen`, `tar`
+and `sha256sum`, and no C compiler). It is installed from the release's signed binary seed, which **no release
+publishes yet**: until one does, the installer stops and says so. See
+[using Yerux without Rust or cc](../TOOLCHAIN_FREE.md) for what it can and can not build.
+
 `yerux doctor` prints the version and binary path, the C compiler it found (or why it is missing), whether
 `wine` is available, the temp directory, and **compiles and runs a program with each backend**; it exits with 1
 only when no backend works.

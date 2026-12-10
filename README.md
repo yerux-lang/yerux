@@ -21,6 +21,19 @@ The installer verifies the archive's SHA-256 and puts `yerux` in `~/.local/bin` 
 `sh install.sh --prefix DIR` installs elsewhere. The standard library is built into the binary.
 See [Releasing Yerux](docs/RELEASING.md) for pinned and offline installs.
 
+That is the Rust compiler. Its default backend needs a C compiler (`cc`, `gcc` or `clang`); `--native` does not.
+
+On Linux x86-64 you can install the compiler written in Yerux instead, as `yerux-self`, which needs no C compiler
+(only `--backend-c` does). It is opt-in and comes from the release's signed binary seed, verified with
+`ssh-keygen`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | YERUX_SELFHOST=1 sh
+```
+
+**No release publishes that seed yet**, so today this stops with a message saying so;
+[build it from source](docs/TOOLCHAIN_FREE.md#build-an-installation-from-source) meanwhile.
+
 Or build the compiler from source (Rust 1.89 or newer; the default backend also needs a C compiler):
 
 ```sh
