@@ -175,6 +175,17 @@ fn hex_digit(byte: Int) -> Int {
   return -1
 }
 
+fn unhex(hex: view String) -> String {
+  var decoded = String.new()
+  for i in 0..hex.len() / 2 {
+    let high = hex_digit(hex.byte(i * 2))
+    let low = hex_digit(hex.byte(i * 2 + 1))
+    if high < 0 || low < 0 { return String.new() }
+    decoded.push_byte(high * 16 + low)
+  }
+  return move decoded
+}
+
 fn diagnostic_rows(raw: view String, source: view String) -> String {
   let lines = source.split("\n")
   var diagnostics = String.new()
@@ -186,14 +197,7 @@ fn diagnostic_rows(raw: view String, source: view String) -> String {
     var size = 0
     if !fields.at(2).parse_int(line) || !fields.at(3).parse_int(column) ||
         !fields.at(4).parse_int(size) || line <= 0 || line > lines.len() { continue }
-    let hex = fields.at(1)
-    var message = String.new()
-    for i in 0..hex.len() / 2 {
-      let high = hex_digit(hex.byte(i * 2))
-      let low = hex_digit(hex.byte(i * 2 + 1))
-      if high < 0 || low < 0 { break }
-      message.push_byte(high * 16 + low)
-    }
+    let message = unhex(fields.at(1))
     if !io.valid_utf8(message) { continue }
     let current = lines.at(line - 1)
     if column < 1 { column = 1 }
@@ -209,9 +213,8 @@ fn diagnostic_rows(raw: view String, source: view String) -> String {
   return move diagnostics
 }
 
-fn syntax(stages: view String, work: view String, source: view String) -> Option<String> {
+fn lex_source(stages: view String, work: view String, source: view String) -> Option<process.Output> {
   let file = path.join(work, "document.yx")
-  let tokens = path.join(work, "tokens")
   if fs.write(file, source).is_err() { return None }
   var args = List<String>.new()
   args.push(String.from(file))
@@ -219,12 +222,20 @@ fn syntax(stages: view String, work: view String, source: view String) -> Option
   args.push(String.from("--columns"))
   match process.run(path.join(stages, "lexer"), args) {
     Err(error) => { return None }
-    Ok(output) => {
+    Ok(output) => { return Some(move output) }
+  }
+}
+
+fn syntax(stages: view String, work: view String, source: view String) -> Option<String> {
+  let tokens = path.join(work, "tokens")
+  match lex_source(stages, work, source) {
+    None => { return None }
+    Some(output) => {
       if output.status.code != 0 { return Some(diagnostic_rows(output.stdout, source)) }
       if fs.write(tokens, output.stdout).is_err() { return None }
     }
   }
-  args.clear()
+  var args = List<String>.new()
   args.push(String.from(tokens))
   args.push(String.from("--build"))
   match process.run(path.join(stages, "parser"), args) {
@@ -234,6 +245,90 @@ fn syntax(stages: view String, work: view String, source: view String) -> Option
       return Some(String.new())
     }
   }
+}
+
+struct Declaration { name: String, line: Int, start: Int }
+
+fn is_item_keyword(name: view String) -> Bool {
+  return name == "fn" || name == "struct" || name == "enum" || name == "trait" ||
+      name == "type" || name == "const"
+}
+
+// Scan positioned lexer rows so comments and strings cannot look like declarations.
+fn find_definition(document: view Document, position: view json.Value, raw: view String) -> String {
+  let requested_line = int_field(position, "line")
+  let requested_column = int_field(position, "character")
+  let lines = document.source.split("\n")
+  if requested_line < 0 || requested_line >= lines.len() || requested_column < 0 { return String.from("null") }
+  var declarations = List<Declaration>.new()
+  var selected = String.new()
+  var depth = 0
+  var expect_name = false
+  var qualified = false
+  for row in raw.split("\n") {
+    let fields = row.split(":")
+    if fields.len() != 4 { continue }
+    let tag = fields.at(2)
+    if tag != "Id" {
+      expect_name = false
+      qualified = false
+      if tag == "Sym" {
+        let spelling = unhex(fields.at(3))
+        qualified = spelling == "." || spelling == "::"
+        if spelling == "{{" || spelling == "(" || spelling == "[" { depth = depth + 1 }
+        if depth > 0 && (spelling == "}}" || spelling == ")" || spelling == "]") { depth = depth - 1 }
+      }
+      continue
+    }
+    let spelling = unhex(fields.at(3))
+    var line = 0
+    var column = 0
+    if !fields.at(0).parse_int(line) || !fields.at(1).parse_int(column) ||
+        line < 1 || line > lines.len() || column < 1 { continue }
+    if expect_name || (line - 1 == requested_line && !qualified) {
+      let start = utf16_column(lines.at(line - 1), column - 1)
+      if expect_name { declarations.push(Declaration { name: String.from(spelling), line: line - 1, start: start }) }
+      if line - 1 == requested_line && !qualified &&
+          requested_column >= start && requested_column < start + spelling.len() {
+        selected = String.from(spelling)
+      }
+    }
+    expect_name = depth == 0 && !qualified && is_item_keyword(spelling)
+    qualified = false
+  }
+  for declaration in declarations {
+    if selected != declaration.name { continue }
+    let uri = json.quote(document.uri)
+    let line = declaration.line
+    let start = declaration.start
+    let end = start + declaration.name.len()
+    return "{{\"uri\":{uri},\"range\":{{\"start\":{{\"line\":{line},\"character\":{start}}},\"end\":{{\"line\":{line},\"character\":{end}}}}}}}"
+  }
+  return String.from("null")
+}
+
+fn definition(params: view json.Value, documents: view List<Document>, stages: view String, work: view String) -> String {
+  match params {
+    Obj(fields) => {
+      let metadata = json.find(fields, "textDocument")
+      let position = json.find(fields, "position")
+      if metadata >= 0 && position >= 0 {
+        let uri = string_field(fields.at(metadata).value, "uri")
+        for document in documents {
+          if document.uri != uri { continue }
+          match lex_source(stages, work, document.source) {
+            Some(output) => {
+              if output.status.code == 0 { return find_definition(document, fields.at(position).value, output.stdout) }
+            }
+            None => {}
+          }
+          break
+        }
+      }
+    }
+    _ => {}
+  }
+  return String.from("null")
 }
 
 fn publish(uri: view String, diagnostics: view String) -> Bool {
@@ -327,7 +422,12 @@ fn run(stages: view String, work: view String) -> Int {
             }
             let id = json.to_string(fields.at(id_index).value)
             if method == "initialize" {
-              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"capabilities\":{{\"textDocumentSync\":{{\"openClose\":true,\"change\":2,\"save\":true}}}},\"serverInfo\":{{\"name\":\"yerux lsp\"}}}}}}") { return 1 }
+              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"capabilities\":{{\"definitionProvider\":true,\"textDocumentSync\":{{\"openClose\":true,\"change\":2,\"save\":true}}}},\"serverInfo\":{{\"name\":\"yerux lsp\"}}}}}}") { return 1 }
+            } else if method == "textDocument/definition" {
+              let params = json.find(fields, "params")
+              var result = String.from("null")
+              if params >= 0 { result = definition(fields.at(params).value, documents, stages, work) }
+              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{result}}}") { return 1 }
             } else if method == "shutdown" {
               shutdown = true
               if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":null}}") { return 1 }

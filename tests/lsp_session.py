@@ -7,6 +7,7 @@ and a sample of renames (items and locals) whose WorkspaceEdit is applied to a c
 check. Then didChange sessions (a syntax error and a type error get diagnostics with the right line and a range,
 the fix clears them) and completion / signatureHelp / prepareRename on a small file.
 usage: tests/lsp_session.py [--all]   (default: a sample of renames per project; --all renames every item and local)
+       tests/lsp_session.py --definition  (same-file top-level go-to-definition)
        tests/lsp_session.py --syntax      (document sync and syntax diagnostics only)
        tests/lsp_session.py --transport   (JSON-RPC framing and lifecycle only)
 """
@@ -258,6 +259,51 @@ def syntax_session():
         L.close()
 
 
+def definition_session():
+    L = LSP()
+    try:
+        reply = L.req("initialize", {"capabilities": {}})
+        if not reply["result"]["capabilities"].get("definitionProvider"):
+            fail("initialize: definitionProvider missing")
+        with tempfile.TemporaryDirectory(prefix="lsp_definition_") as d:
+            source = ('pub fn twice(n: Int) -> Int { return n * 2 }\n'
+                      'struct Pair { n: Int }\n'
+                      '// fn twice(n: Int) -> Int { return n }\n'
+                      'fn main() { print("🙂 twice"); print(twice(Pair { n: 3 }.n)) }\n')
+            u = L.open(os.path.join(d, "unsaved.yx"), source)
+
+            def definition(row, text, use, last=False):
+                line = text.splitlines()[row]
+                at = line.rindex(use) if last else line.index(use)
+                col = len(line[:at].encode("utf-16-le")) // 2
+                reply = L.req("textDocument/definition", {"textDocument": {"uri": u},
+                                                         "position": {"line": row, "character": col}})
+                return reply.get("result", reply)
+
+            def location(line, start, end):
+                return {"uri": u, "range": {"start": {"line": line, "character": start},
+                                            "end": {"line": line, "character": end}}}
+
+            got = definition(3, source, "twice", last=True)
+            if got != location(0, 7, 12):
+                fail("definition after an emoji: %r" % (got,))
+            got = definition(3, source, "Pair")
+            if got != location(1, 7, 11):
+                fail("struct definition: %r" % (got,))
+            for row in (2, 3):
+                got = definition(row, source, "twice")
+                if got is not None:
+                    fail("definition in a comment or literal: %r" % (got,))
+            changed = "// new first line\n" + source
+            L.note("textDocument/didChange", {"textDocument": {"uri": u, "version": 2},
+                                             "contentChanges": [{"text": changed}]})
+            got = definition(4, changed, "twice", last=True)
+            if got != location(1, 7, 12):
+                fail("definition after buffer edit: %r" % (got,))
+    finally:
+        L.close()
+
+
 def session(proj):
     files = project_files(proj)
     main = main_of(files) or files[0]
@@ -418,6 +464,10 @@ def small_session():
 
 
 if __name__ == "__main__":
+    if "--definition" in sys.argv:
+        definition_session()
+        print("lsp definition: failures %d" % len(fails))
+        sys.exit(1 if fails else 0)
     if "--syntax" in sys.argv:
         syntax_session()
         print("lsp syntax: failures %d" % len(fails))
