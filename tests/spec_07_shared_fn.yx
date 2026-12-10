@@ -1,0 +1,19 @@
+// mode: run
+// docs/SPEC.md section 2.8: function values that cross threads
+fn double(x: Int) -> Int { return x * 2 }
+struct Table { ops: List<shared fn(Int) -> Int> }
+
+fn main() {
+  var table = Table { ops: List<shared fn(Int) -> Int>.new() }
+  table.ops.push(double)
+  table.ops.push(|x| x + 1)
+  let held = Shared.new(move table)
+  let other = held.clone()
+  scope {
+    let worker = spawn move || {
+      for i in 0..other.get().ops.len() { print(other.get().ops.at(i)(10)) }   // 20, then 11
+      return 0
+    }
+    let _ = worker.join()
+  }
+}

@@ -1,0 +1,9 @@
+// mode: check-error
+// a value already typed `fn` says nothing about what it holds, so it does not become a `shared fn`
+fn inc(x: Int) -> Int { return x + 1 }
+
+fn main() {
+  let plain: fn(Int) -> Int = inc
+  let add: shared fn(Int) -> Int = move plain
+  print(add(1))
+}

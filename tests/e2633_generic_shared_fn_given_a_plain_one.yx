@@ -1,0 +1,8 @@
+// mode: check-error
+// a parameter `shared fn(T) -> T` keeps its demand in a generic function
+fn run<T>(f: shared fn(T) -> T, x: T) -> T { return f(move x) }
+
+fn main() {
+  let plain: fn(Int) -> Int = |x| x
+  print(run(move plain, 1))
+}

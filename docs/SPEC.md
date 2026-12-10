@@ -180,7 +180,7 @@ expr         = literal | name | path_call | expr binop expr | unop expr | "(" ex
 closure      = [ "move" ] ( "||" | "|" [ cparam { "," cparam } ] "|" ) [ "->" type ] ( expr | block )
 type         = name [ "<" type { "," type } ">" ] | "Int" "<" range_bound ".." range_bound ">"
              | "(" type "," type { "," type } ")" | "[" type ";" expr "]"
-             | "fn" "(" [ type { "," type } ] ")" [ "->" type ] | "view" type | "mut" type
+             | [ "shared" ] "fn" "(" [ type { "," type } ] ")" [ "->" type ] | "view" type | "mut" type
              | "dyn" name | "Box" "<" "dyn" name ">"
 ```
 
@@ -436,6 +436,47 @@ fn main() {
   print(apply(double, 4))              // 8
   let k = 100
   print(apply(|x| x + k, 5))           // 105 (borrows k for the call)
+}
+```
+
+#### `shared fn`: function values that cross threads
+
+A `fn(..)` value may hold anything its closure captured, so it is not thread-transferable: it can not be captured by
+`spawn`, nor be inside `Shared<T>` or `Locked<T>`. `shared fn(Param, ...) -> Result` is the function type that can
+(tests/shared_fn.yx).
+
+- `shared` is a word only immediately before `fn(` on the same line in a type. Anywhere else it is an ordinary name
+  (tests/shared_fn_word.yx, tests/mod_ok/shared_fn_word).
+- A `shared fn` value is made where that type is expected, from a named function or from a closure that captures
+  nothing. A closure that uses a variable from around it is an error (tests/e2629_shared_fn_closure_captures.yx).
+- A `shared fn` converts to the `fn` of the same signature, not the other way: a value already typed `fn(..)` says
+  nothing about what it holds (tests/e2630_plain_fn_is_not_shared.yx,
+  tests/e2633_generic_shared_fn_given_a_plain_one.yx). The conversion applies to a value, not inside another type:
+  `List<shared fn()>` is not a `List<fn()>`.
+- It is not lent to a `mut fn` parameter, which could write a plain value into the variable
+  (tests/e2631_shared_fn_lent_as_mut_fn.yx).
+- A struct that holds a plain `fn` is still not thread-transferable (tests/e2632_plain_fn_in_shared.yx).
+- Locks see through the conversion: a `shared fn` that may wait is rejected under a lock like any other
+  (tests/e2634_waiting_shared_fn_under_lock.yx).
+- Like every function value it is owned, not copied, and calling it, its layout and its drop are those of `fn`.
+
+```yx
+fn double(x: Int) -> Int { return x * 2 }
+struct Table { ops: List<shared fn(Int) -> Int> }
+
+fn main() {
+  var table = Table { ops: List<shared fn(Int) -> Int>.new() }
+  table.ops.push(double)
+  table.ops.push(|x| x + 1)
+  let held = Shared.new(move table)
+  let other = held.clone()
+  scope {
+    let worker = spawn move || {
+      for i in 0..other.get().ops.len() { print(other.get().ops.at(i)(10)) }   // 20, then 11
+      return 0
+    }
+    let _ = worker.join()
+  }
 }
 ```
 
@@ -1155,6 +1196,7 @@ backend and on `--native` by `tests/run_all.sh`.
 | 1.3 Literals | literal forms and escapes | tests/spec_01_literals.yx | tests/expected/spec_01_literals.out |
 | 2.6 Range integers | widening, `try_from`, out-of-range `from` | tests/spec_02_range_int.yx | tests/expected/spec_02_range_int.out, `.code` = 101 |
 | 2.8 Function values | named functions, generic inference, `view fn` parameters, borrowed capture | tests/spec_03_closures.yx, tests/named_fn_sort.yx | tests/expected/spec_03_closures.out, tests/expected/named_fn_sort.out |
+| 2.8 `shared fn` | a table of functions read by a worker | tests/spec_07_shared_fn.yx | tests/expected/spec_07_shared_fn.out |
 | 3.3 Temporaries | `move`, owned parameter, borrowed `String` argument | tests/spec_04_ownership.yx | tests/expected/spec_04_ownership.out |
 | 4.2 `?` operator | `?` with `defer` on success and on error | tests/spec_05_result_defer.yx | tests/expected/spec_05_result_defer.out |
 | 4.3 Inspecting results | `context` with `?` and `unwrap` | tests/spec_06_context.yx | tests/expected/spec_06_context.out |

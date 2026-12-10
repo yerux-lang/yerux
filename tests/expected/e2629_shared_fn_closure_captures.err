@@ -1,0 +1,9 @@
+error: a `shared fn` closure cannot capture variables: this one uses 'step'
+ --> tests/e2629_shared_fn_closure_captures.yx:5:36
+  |
+5 |   let add: shared fn(Int) -> Int = |x| x + step
+  |                                    ^^^^^^^^^^^^
+  = a `shared fn` value may run on several threads, so it carries nothing with it
+  = help: pass what it needs as a parameter, or use a plain `fn` if it stays on this thread
+
+1 error(s). Nothing was generated.

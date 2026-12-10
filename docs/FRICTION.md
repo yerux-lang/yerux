@@ -1422,7 +1422,7 @@ would remove that, and is what a decorator would be here.
 lists `find` among the methods. With the value in a variable first it works. The message should at least ask for the
 variable, as the one for `.at(i)` on a temporary does.
 
-### 360. Proposal: `shared fn(..)`, a function value that can cross threads (see 357)
+### 360. Phase 1 done: `shared fn(..)`, a function value that can cross threads (see 357)
 
 **Today.** `Ty::Fn` is never thread-transferable (`thread_transferable`, `src/check_fn.rs`): the type `fn(A) -> B` says
 nothing about what the environment holds. So no handler, router or middleware chain can keep functions, and a web
@@ -1449,3 +1449,33 @@ not needed for routes.
 
 **What it gives.** `Router<S> { routes: List<shared fn(view S, Request) -> Response> }` built once in `main`, put in
 `Shared`, with the same for layers.
+
+**Done (phase 1)** in both compilers, as approved: named functions and closures that capture nothing. Rules and tests in
+[SPEC.md](SPEC.md) section 2.8. A survey of `check` over every program in the repository gives the same output before
+and after, with both compilers.
+
+**Phase 2 waits for a layer that needs captured configuration.** The criterion: a framework or library has to keep, in
+something shared between threads, a function whose behaviour depends on values known only at run time, and neither of
+these does it without distorting the API: (a) keeping the values in the shared state the function already receives,
+(b) a data type (`enum Layer { Timeout(Int), .. }`) that the library interprets. A CORS origin or a timeout passes
+with (b); a user's own `from_fn` middleware with its own captured values would not.
+
+Also left: the message of `Shared.new` on a struct that holds a plain `fn` says `Shared<T> cannot contain T` or the
+struct's name, not the field.
+
+### 361. Fixed in the self-hosted compiler: two things met on the way
+
+- `return name_of_a_function` failed to lower (`unsupported: moving double`).
+- `let f: fn(..) = value` was not followed by the lock check (the annotation hid the value), so it said "the function
+  called here is not known" where `yerux` names it.
+
+### 362. Open
+
+- `x.get().f(2)`, a call of a function field through `get()`, is `type T has no method 'f'`; through a `view`
+  parameter it works. Both compilers.
+- `yerux-self`: a program with its own `struct T` gets "not thread-transferable" and "'T' is not defined" errors from
+  the prelude, whose type parameters are also named `T`.
+- A named function that waits is `'wait.fnv' may wait` in `yerux` (the thunk's name shows) and `'wait' may wait` in
+  `yerux-self`.
+- `yerux-self` follows fewer function values into lock closures than `yerux`: a captured one is "not known".
+

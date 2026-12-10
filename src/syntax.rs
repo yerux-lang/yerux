@@ -908,6 +908,8 @@ pub struct ParamDef {
 pub struct FnTy {
     pub params: Vec<(Mode, Ty)>,
     pub ret: Ty,
+    /// `shared fn(..)`: the value captures nothing, so it may cross threads.
+    pub shared: bool,
 }
 
 #[derive(Clone)]
@@ -929,6 +931,8 @@ pub struct Types {
     pub params: Vec<ParamDef>,
     pub thread_bound: HashSet<String>,
     pub fns: Vec<FnTy>, // every function type named in the program (interned)
+    /// for each of `fns`, the index of the same signature without `shared`: what the two have in common
+    pub fn_plain: Vec<usize>,
     /// Fixed-size arrays `[T; N]`: struct id -> (element, length). An array is a struct with one hidden
     /// field `$elem` (so ownership/recursion queries see the element type); its layout is N elements.
     pub arrays: HashMap<usize, (Ty, usize)>,
@@ -1147,10 +1151,11 @@ impl Types {
                         Mode::Mut => format!("mut {}", self.name(*t)),
                     })
                     .collect();
+                let word = if f.shared { "shared " } else { "" };
                 if f.ret == Ty::Unit {
-                    format!("fn({})", ps.join(", "))
+                    format!("{word}fn({})", ps.join(", "))
                 } else {
-                    format!("fn({}) -> {}", ps.join(", "), self.name(f.ret))
+                    format!("{word}fn({}) -> {}", ps.join(", "), self.name(f.ret))
                 }
             }
             Ty::Unit => "nothing".into(),
@@ -1335,20 +1340,34 @@ impl Types {
                         )
                     })
                     .collect();
-                format!("Fn_{}_R{}", ps.join("_"), self.mangle(f.ret))
+                let word = if f.shared { "S" } else { "" };
+                format!("{word}Fn_{}_R{}", ps.join("_"), self.mangle(f.ret))
             }
             _ => "void".into(),
         }
     }
     /// The one function type with these parameters and result (created on first use).
     pub fn intern_fn(&mut self, f: FnTy) -> Ty {
-        match self.fns.iter().position(|x| *x == f) {
-            Some(i) => Ty::Fn(i),
-            None => {
-                self.fns.push(f);
-                Ty::Fn(self.fns.len() - 1)
-            }
+        if let Some(i) = self.fns.iter().position(|x| *x == f) {
+            return Ty::Fn(i);
         }
+        let plain = f.shared.then(|| {
+            self.intern_fn(FnTy {
+                shared: false,
+                ..f.clone()
+            })
+        });
+        let at = self.fns.len();
+        self.fns.push(f);
+        self.fn_plain.push(match plain {
+            Some(Ty::Fn(i)) => i,
+            _ => at,
+        });
+        Ty::Fn(at)
+    }
+    /// May a `got` value be used where `want` is expected, because `want` only forgets that it is `shared`?
+    pub fn forgets_shared(&self, got: Ty, want: Ty) -> bool {
+        matches!((got, want), (Ty::Fn(g), Ty::Fn(w)) if g != w && self.fn_plain[g] == w)
     }
     pub fn cty(&self, t: Ty) -> String {
         match t {
@@ -2126,7 +2145,7 @@ impl Parser {
         Ok(v)
     }
     /// After the keyword `fn` in a type position: `(view A, B) -> R`.
-    fn fn_ty(&mut self) -> PR<Ty> {
+    fn fn_ty(&mut self, shared: bool) -> PR<Ty> {
         self.expect_sym("(")?;
         let mut params = vec![];
         while !self.is_sym(")") {
@@ -2155,7 +2174,11 @@ impl Parser {
         } else {
             Ty::Unit
         };
-        Ok(self.types.intern_fn(FnTy { params, ret }))
+        Ok(self.types.intern_fn(FnTy {
+            params,
+            ret,
+            shared,
+        }))
     }
 
     fn ty(&mut self) -> PR<Ty> {
@@ -2229,7 +2252,20 @@ impl Parser {
         }
         if self.is_kw("fn") {
             self.bump();
-            return self.fn_ty();
+            return self.fn_ty(false);
+        }
+        // `shared` is a word only here, right before `fn(` on its line: a type or a name `shared` still means itself
+        if self.is_kw("shared")
+            && matches!(self.peek_at(1), Tok::Id(k) if k == "fn")
+            && *self.peek_at(2) == Tok::Sym("(")
+        {
+            let line = self.pos().line;
+            self.bump();
+            if self.pos().line == line {
+                self.bump();
+                return self.fn_ty(true);
+            }
+            self.i -= 1;
         }
         if self.is_sym("[") {
             return self.bracket_ty(false);
@@ -3400,6 +3436,7 @@ impl Parser {
             let sig = FnTy {
                 params: h.params.iter().map(|p| (p.mode, p.ty)).collect(),
                 ret: h.ret,
+                shared: false,
             };
             methods.push(TraitMethod {
                 name: h.name,

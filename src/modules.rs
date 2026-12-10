@@ -932,6 +932,15 @@ impl Loader<'_> {
                 }
             };
             let next = toks.get(j + 1);
+            // the `shared` of `shared fn(..)` is not a name, whatever the module calls `shared`
+            if x == "shared"
+                && next.is_some_and(|n| is_id(n, "fn") && n.pos.line == t.pos.line)
+                && toks.get(j + 2).is_some_and(|n| is_sym(n, "("))
+            {
+                out.push(t.clone());
+                j += 1;
+                continue;
+            }
             // a declaration of a local that hides the module alias `x`
             if aliases.contains_key(&x) {
                 let prev = if j > 0 { Some(&toks[j - 1]) } else { None };

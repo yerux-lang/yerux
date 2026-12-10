@@ -402,15 +402,22 @@ impl Droppers<'_> {
     }
 }
 
-fn fn_value(ty: Ty) -> Option<String> {
+// `shared fn(..)` and `fn(..)` of one signature are one set of values: the first converts to the second
+fn fn_value(ty: Ty, types: &Types) -> Option<String> {
     match ty {
-        Ty::Fn(i) => Some(format!("fnvalue:{}", i)),
+        Ty::Fn(i) => Some(format!("fnvalue:{}", types.fn_plain[i])),
         _ => None,
     }
 }
 
 /// The sites of one function. `values` says what its variables of function type may hold.
-fn sites(func: &mut Func, facts: &Facts, values: &Values, droppers: &Droppers) -> Body {
+fn sites(
+    func: &mut Func,
+    facts: &Facts,
+    values: &Values,
+    droppers: &Droppers,
+    types: &Types,
+) -> Body {
     let classify = |a: &Expr| -> Value {
         match &a.k {
             EK::MkClosure { func, .. } => Value {
@@ -441,7 +448,7 @@ fn sites(func: &mut Func, facts: &Facts, values: &Values, droppers: &Droppers) -
             },
             EK::CallFn(callee, args) => {
                 let v = classify(callee);
-                if let Some(pseudo) = fn_value(callee.ty) {
+                if let Some(pseudo) = fn_value(callee.ty, types) {
                     if v.stored {
                         out.sites.push(plain(pseudo.clone(), e.pos));
                     }
@@ -459,7 +466,7 @@ fn sites(func: &mut Func, facts: &Facts, values: &Values, droppers: &Droppers) -
         let mut handed = vec![];
         let mut locked = vec![];
         for a in args {
-            let Some(pseudo) = fn_value(a.ty) else {
+            let Some(pseudo) = fn_value(a.ty, types) else {
                 continue;
             };
             let v = classify(a);
@@ -591,7 +598,11 @@ fn variable_values(funcs: &mut [Func], found: &[Facts]) -> Vec<Values> {
 /// The function values the program can pass around, by type, and the environments of its closures.
 type Targets = BTreeMap<String, Vec<(String, Pos)>>;
 
-fn closures(funcs: &mut [Func], found: &[Facts]) -> (Targets, HashMap<Ty, Vec<usize>>) {
+fn closures(
+    funcs: &mut [Func],
+    found: &[Facts],
+    types: &Types,
+) -> (Targets, HashMap<Ty, Vec<usize>>) {
     let mut made: Vec<(String, String, Pos)> = vec![];
     // closures consumed by the runtime: nothing else can call them
     let mut runtime: HashSet<String> = HashSet::new();
@@ -612,7 +623,7 @@ fn closures(funcs: &mut [Func], found: &[Facts]) -> (Targets, HashMap<Ty, Vec<us
         let _ = walk_stmts(&mut f.body, &mut |e: &mut Expr| {
             match &e.k {
                 EK::MkClosure { func, env, .. } => {
-                    if let Some(pseudo) = fn_value(e.ty) {
+                    if let Some(pseudo) = fn_value(e.ty, types) {
                         made.push((pseudo, func.clone(), e.pos));
                     }
                     if let Some(env) = env {
@@ -669,7 +680,7 @@ pub fn check(funcs: &mut [Func], types: &Types) -> Vec<Diag> {
             }
         })
         .collect();
-    let (values, envs) = closures(funcs, &found);
+    let (values, envs) = closures(funcs, &found, types);
     let droppers = Droppers { types, envs };
     let held = variable_values(funcs, &found);
     let mut names: Vec<String> = funcs.iter().map(|f| f.name.clone()).collect();
@@ -680,7 +691,7 @@ pub fn check(funcs: &mut [Func], types: &Types) -> Vec<Diag> {
             if f.pos.line >= PRELUDE_LINE {
                 Body::default()
             } else {
-                sites(f, &found[i], &held[i], &droppers)
+                sites(f, &found[i], &held[i], &droppers, types)
             }
         })
         .collect();

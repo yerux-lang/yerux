@@ -336,7 +336,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The function item `name` used as a value: a function value whose code is a thunk `name__fnv(env, args..)`.
-    pub(super) fn fn_item(&mut self, name: &str, pos: Pos) -> Option<(Ty, EK)> {
+    pub(super) fn fn_item(&mut self, name: &str, pos: Pos, hint: Option<Ty>) -> Option<(Ty, EK)> {
         if self.ps.gfns.iter().any(|g| g.name == name) {
             self.err(
                 diag(format!("the generic function '{}' cannot be used as a value yet", name), pos)
@@ -355,9 +355,11 @@ impl<'a> Checker<'a> {
                 None
             }
         })?;
+        // a named function captures nothing, so it is whichever of the two the place asks for
         let ty = self.types.intern_fn(FnTy {
             params: sig.params.clone(),
             ret: sig.ret,
+            shared: self.asks_shared(hint),
         });
         let thunk = format!("{}__fnv", name);
         if !self.in_generic && self.thunks.insert(thunk.clone()) {
@@ -423,8 +425,13 @@ impl<'a> Checker<'a> {
         ))
     }
 
+    /// Is the expected type a `shared fn`?
+    fn asks_shared(&self, hint: Option<Ty>) -> bool {
+        matches!(hint, Some(Ty::Fn(i)) if self.types.fns[i].shared)
+    }
+
     /// `Var(name)` where `name` is a function and not a variable: rewrite it to a function value.
-    pub(super) fn norm_fn_arg(&mut self, arg: &mut Expr) {
+    pub(super) fn norm_fn_arg(&mut self, arg: &mut Expr, hint: Option<Ty>) {
         if let EK::Var(n, _) = &arg.k {
             if self.lookup(n).is_none() && !self.types.consts.contains_key(n) {
                 let n = n.clone();
@@ -432,7 +439,7 @@ impl<'a> Checker<'a> {
                     || self.ps.gfns.iter().any(|g| g.name == n)
                     || self.lazy_known(&n)
                 {
-                    if let Some((ty, k)) = self.fn_item(&n, arg.pos) {
+                    if let Some((ty, k)) = self.fn_item(&n, arg.pos, hint) {
                         arg.k = k;
                         arg.ty = ty;
                     }
@@ -455,7 +462,7 @@ impl<'a> Checker<'a> {
         if mode == Mode::Own || !matches!(pty, Ty::Fn(_)) {
             return false;
         }
-        self.norm_fn_arg(arg);
+        self.norm_fn_arg(arg, Some(pty));
         !is_place(arg)
     }
 
@@ -569,7 +576,8 @@ impl<'a> Checker<'a> {
             return true;
         }
         match ty {
-            Ty::Fn(_) | Ty::Dyn(_) => false,
+            Ty::Fn(i) => self.types.fns[i].shared,
+            Ty::Dyn(_) => false,
             Ty::List(i) => self.thread_transferable(self.types.lists[i], seen),
             Ty::Box(i) => self.thread_transferable(self.types.boxes[i], seen),
             Ty::Struct(i) => {
@@ -896,6 +904,7 @@ impl<'a> Checker<'a> {
         // ── the environment type ──
         self.nclos += 1;
         let cid = self.nclos;
+        let first_capture = caps.first().map(|c| c.name.clone());
         let sid = if caps.is_empty() {
             None
         } else {
@@ -1061,9 +1070,21 @@ impl<'a> Checker<'a> {
         }
         body.splice(0..0, binds);
         let name = format!("closure__{}", cid);
+        let shared = exp.as_ref().is_some_and(|x| x.shared);
+        if shared {
+            if let Some(c) = &first_capture {
+                self.err(
+                    diag(format!("a `shared fn` closure cannot capture variables: this one uses '{c}'"), pos)
+                        .note("a `shared fn` value may run on several threads, so it carries nothing with it")
+                        .note("help: pass what it needs as a parameter, or use a plain `fn` if it stays on this thread"),
+                );
+                return Ty::Err;
+            }
+        }
         let fty = self.types.intern_fn(FnTy {
             params: ptys,
             ret: ret_ty,
+            shared,
         });
         let sig = Sig {
             params: fparams.iter().map(|p| (p.mode, p.ty)).collect(),
@@ -1139,7 +1160,11 @@ impl<'a> Checker<'a> {
                     .map(|(m, t)| (*m, self.subst_known(*t, pids, bind)))
                     .collect();
                 let ret = self.subst_known(f.ret, pids, bind);
-                self.types.intern_fn(FnTy { params, ret })
+                self.types.intern_fn(FnTy {
+                    params,
+                    ret,
+                    shared: f.shared,
+                })
             }
             _ => t,
         }

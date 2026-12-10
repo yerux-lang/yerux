@@ -1,0 +1,50 @@
+// mode: run
+// `shared fn(..)`: made from a named function or a closure that captures nothing, it crosses threads and is a
+// `fn(..)` too.
+type Op = shared fn(Int) -> Int
+
+struct Table { ops: List<Op>, first: Option<Op> }
+
+fn double(x: Int) -> Int { return x * 2 }
+
+fn pick(negate: Bool) -> Op {
+  if negate { return |x| 0 - x }
+  return double
+}
+
+fn apply(f: fn(Int) -> Int, x: Int) -> Int { return f(x) }
+
+fn lend(f: view fn(Int) -> Int, x: Int) -> Int { return f(x) }
+
+fn take(f: Op, x: Int) -> Int { return f(x) }
+
+fn generic<T>(f: shared fn(T) -> T, x: T) -> T { return f(move x) }
+
+fn main() {
+  var table = Table { ops: List<Op>.new(), first: Some(double) }
+  table.ops.push(double)
+  table.ops.push(|x| x + 1)
+  table.ops.push(pick(true))
+  let held = Shared.new(move table)
+  let other = held.clone()
+  scope {
+    let worker = spawn move || {
+      for i in 0..other.get().ops.len() { print(other.get().ops.at(i)(10)) }
+      return 0
+    }
+    match worker.join() {
+      Ok(_) => {}
+      Err(_) => { print("failed") }
+    }
+  }
+  let k: Op = |x| x + 100
+  print(lend(k, 2))
+  print(apply(move k, 1))
+  var plain: fn(Int) -> Int = double
+  let other_op: Op = pick(false)
+  plain = move other_op
+  print(plain(7))
+  print(take(double, 3))
+  print(take(|x| x * x, 4))
+  print(generic(double, 5))
+}
