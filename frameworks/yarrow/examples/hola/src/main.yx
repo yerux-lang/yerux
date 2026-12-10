@@ -1,0 +1,11 @@
+// `yerux run` serves http://127.0.0.1:8000. The secret signs the session cookie: use your own outside a demo.
+import yarrow
+import hola
+import std.env
+
+fn main() {
+  match hola.application("a demo secret, replace it with your own") {
+    Ok(site) => { env.exit(yarrow.serve(move site, 8000)) }
+    Err(problem) => { print(problem) }
+  }
+}

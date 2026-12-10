@@ -57,6 +57,13 @@ pub fn label(value: view String) -> Node { return node(Kind.Label, value, "", ""
 
 pub fn link(caption: view String, path: view String) -> Node { return node(Kind.Link, caption, path, "") }
 
+/// A labelled text input: the component most forms are made of.
+pub fn field(caption: view String, name: view String, value: view String, on_change: view String) -> Node {
+  var group = label(caption)
+  group.children.push(input(name, value, on_change))
+  return move group
+}
+
 impl Node {
   fn append(mut self, child: Node) { self.children.push(move child) }
 

@@ -1560,12 +1560,12 @@ In the Polls package, `yerux test --locked` works, but `yerux test --native --lo
 Likewise, the project form of `run` takes no program arguments. The tutorial runs
 `yerux test --native` separately and passes server arguments via `yerux run src/main.yx -- serve 8000`.
 
-## Rewriting Reflex (`frameworks/reflex-like`)
+## Rewriting Reflex (`frameworks/yarrow`)
 
 ### 373. Embedding generated JavaScript requires escaped line-by-line literals
 
 A quoted string that spans multiple source lines raises “unterminated string”, and braces in string literals
-must be doubled to disable interpolation (see 358). `client_script` in `frameworks/reflex-like/src/reflex.yx`
+must be doubled to disable interpolation (see 358). `client_script` in `frameworks/yarrow/src/yarrow.yx`
 builds its dependency-free browser client one escaped line at a time. A raw multiline string would make it
 possible to check and edit the same JavaScript directly without a second build input.
 
@@ -1575,11 +1575,10 @@ In the form reader, `let key = form.at(i).0` asks to move a String out of the tu
 borrowed tuple with `let pair = form.at(i)` and using `pair.0` directly works. The framework only clones
 the fields it stores in the event. A local borrow annotation would retain the name without cloning or moving.
 
-### 375. No streaming or upgraded HTTP transport for reactive views
+### 375. Closed: no streaming transport for reactive views
 
-As in 365, `std.http.server` renders a complete response. `reflex-like` sends actions with POST and receives
-an HTML fragment. This handles browser-local updates but leaves server-initiated messages and shared live chat
-without a transport in this version.
+`std.http.server` now streams answers (365); `yarrow` pushes live pages over server-sent events. A WebSocket is
+still missing, and each open stream holds a worker thread.
 
 ## Rewriting Flutter (`frameworks/flutter-like`)
 
@@ -1601,3 +1600,16 @@ Binding the result separately and using `match move outcome` works and leaves th
 `nav.current() != route` fails with “the left side is a String value that is not a variable”.
 `!nav.current().eq(route)` works. The existing change for equality on a temporary (the
 `eq_on_temporary` regression) does not cover this form.
+
+## Making yarrow a package of its own
+
+### 400. A method on a field of a temporary does not see the library methods
+
+`assert(testing.open(app, visitor, "/chat").body.contains("x"))` is "String has no method 'contains'" (add
+`import std.text`), while `let page = testing.open(..)` then `page.body.contains("x")` works with the same imports.
+
+### 401. A test file named like a module of its package imports itself
+
+With `src/hola.yx` and `tests/hola.yx`, `import hola` in the test is "import cycle: tests/hola.yx ->
+tests/hola.yx". The message does not say that the file's own name shadows the module under `src/`.
+
