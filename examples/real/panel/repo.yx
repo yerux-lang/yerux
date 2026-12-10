@@ -1,0 +1,37 @@
+// A small ORM: typed tables over any struct that knows its id. The table assigns ids and never reuses them.
+
+pub trait Entity {
+  fn key(view self) -> Int
+  fn set_key(mut self, key: Int)
+}
+
+pub struct Table<T> { rows: List<T>, last: Int }
+
+pub fn table<T: Entity>() -> Table<T> {
+  return Table<T> { rows: List<T>.new(), last: 0 }
+}
+
+impl<T: Entity> Table<T> {
+  /// Stores `row` under a new id, which is returned.
+  fn insert(mut self, row: T) -> Int {
+    self.last = self.last + 1
+    row.set_key(self.last)
+    self.rows.push(move row)
+    return self.last
+  }
+
+  /// The position of the row `id` in `rows`, or -1.
+  fn position(view self, id: Int) -> Int {
+    for i in 0..self.rows.len() {
+      if self.rows.at(i).key() == id { return i }
+    }
+    return -1
+  }
+
+  fn delete(mut self, id: Int) -> Bool {
+    let at = self.position(id)
+    if at < 0 { return false }
+    self.rows.remove(at)
+    return true
+  }
+}

@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `examples/real/panel/`: a web panel with sign-in, using `derive FromForm`, server sessions, middleware, typed
+  tables and `sync.select`. `yerux-self` accepts `module.function<T>(..)` (friction 343).
 - A statement `x.remove(..)` or `x.pop()` calling a method of the program that returns nothing compiles
   (friction 342).
 - `std.sync` has `select` and `select_timeout` over a list of receivers: they sleep between polls (friction 341).

@@ -11,6 +11,11 @@ printf '2 * (3 + 4)\n1 / 0\n' | /tmp/yerux-calc
 printf 'SET color azul oscuro\nGET color\nQUIT\n' | /tmp/yerux-kv
 ```
 
+## Mini panel with sign-in
+
+[`panel/`](panel/README.md) is a web application with forms, server-side sessions, middleware, typed tables and an
+audit thread.
+
 ## Integer calculator
 
 `calc.yx` evaluates one expression per line with a precedence-climbing parser.

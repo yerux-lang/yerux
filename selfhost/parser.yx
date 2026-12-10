@@ -544,9 +544,12 @@ fn after_name(p: mut Parser, name: view String) -> String {
     let spelling = unhex(name)
     let first = spelling.byte(0)
     let function = p.build && start == angle && ((first >= 97 && first <= 122) || first == 95)
-    if !p.failed && function && sym(p, "(") {
+    // `module.function<T>(..)`
+    let qualified = p.build && angle == start + 2 && p.imports.contains(p.tokens.at(start - 1).value) &&
+      !uppercase(p.tokens.at(angle - 1).text)
+    if !p.failed && (function || qualified) && sym(p, "(") {
       let values = args(p)
-      return spanned(p, node3("Call", name, values, node1("ExplicitTypes", generic)), start - 1)
+      return spanned(p, node3("Call", full_path, values, node1("ExplicitTypes", generic)), start - 1)
     }
     // `Int<..>` is a type, so in a value position its `.name` is what is missing
     if p.build && !p.failed && start == angle && (name == hex("Int") || name == hex("List") && !p.structs.contains(name)) &&

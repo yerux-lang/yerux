@@ -1,0 +1,23 @@
+// The audit log runs on its own thread: the handlers send, `sync.select` takes from whichever channel has an event.
+import std.sync
+
+/// Reads both channels until they are closed and drained, and returns the summary. `echo` prints each event as it
+/// arrives (for a running server).
+pub fn collect(channels: view List<Receiver<String>>, echo: Bool) -> String {
+  var requests = 0
+  var security = String.new()
+  var alerts = 0
+  while true {
+    let (from, line) = match sync.select(channels) {
+      Some(event) => { move event }
+      None => { break }
+    }
+    if from == 0 { requests = requests + 1 }
+    else {
+      alerts = alerts + 1
+      security.push_str("\n  {line}")
+    }
+    if echo { print(line) }
+  }
+  return "audit: {requests} requests, {alerts} security events{security}"
+}

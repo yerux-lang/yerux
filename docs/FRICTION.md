@@ -1250,3 +1250,13 @@ by method name alone, so a method of the program with that name and no result wa
 produces no value`. `yerux-self` accepted it, which is the right answer: the rewrite now falls back to a plain call
 when there is no value. A written `let _ =` of nothing is still an error.
 
+### 343. Added: `examples/real/panel/`, and what it found
+
+- `yerux-self` rejected explicit type arguments on a function of another module (`repo.table<User>()`:
+  `expected an expression`); only unqualified calls were read as generic. Fixed in `selfhost/parser.yx`,
+  `tests/module_generic_call.yx`.
+- A handler cannot read another handler's state, so a middleware that needs the sessions gets its own
+  `Shared<server.SessionStore>`. Nesting middleware also spells the whole type (`Audit<SecurityHeaders<Csrf<Panel>>>`)
+  wherever it is named; the app wraps it in one struct.
+- The standard library has no password KDF and no secure random source; the example says so.
+

@@ -1,0 +1,338 @@
+// The panel: routes over the two tables, and the middleware around them (audit, security headers, CSRF).
+import audit
+import models
+import repo
+import std.hash
+import std.http.server
+import std.time
+import std.validation
+
+pub struct Db { users: repo.Table<models.User>, notes: repo.Table<models.Note> }
+
+// failed sign-ins of one name since `since_ms`
+pub struct Attempts { count: Int, since_ms: Int }
+
+pub struct Panel {
+  key: String,
+  db: Locked<Db>,
+  failures: Locked<Map<String, Attempts>>,
+  sessions: Shared<server.SessionStore>,
+  security: Sender<String>,
+}
+
+// ───────────────────────── small answers ─────────────────────────
+
+fn problems(errors: view validation.Errors) -> server.Response {
+  return server.text(422, validation.display(errors))
+}
+
+fn csrf_token(key: view String, session: view String) -> String {
+  return hash.hmac_sha256(key, "csrf:{session}")
+}
+
+fn now_ms() -> Int { return time.monotonic_ns() / 1000000 }
+
+// the decoded pairs of a form post, or the answer that refuses it
+fn form(req: view server.Request) -> Result<List<(String, String)>, server.Response> {
+  match server.form_urlencoded(req) {
+    Ok(fields) => { return Ok(move fields) }
+    Err(problem) => { return Err(server.text(415, problem)) }
+  }
+}
+
+// ───────────────────────── accounts ─────────────────────────
+
+impl Panel {
+  /// Adds a user. The id, or None when the name is taken.
+  fn add_user(view self, name: view String, password: view String, admin: Bool) -> Option<Int> {
+    let digest = models.password_hash(self.key, name, password)
+    return self.db.with(|db| {
+      for i in 0..db.users.rows.len() {
+        if db.users.rows.at(i).name.eq(name) { return Option<Int>.None }
+      }
+      return Some(db.users.insert(models.User { id: 0, name: String.from(name), password: String.from(digest), admin: admin }))
+    })
+  }
+
+  // the user id of a correct name and password, or -1
+  fn verify(view self, name: view String, password: view String) -> Int {
+    let digest = models.password_hash(self.key, name, password)
+    return self.db.with(|db| {
+      for i in 0..db.users.rows.len() {
+        if db.users.rows.at(i).name.eq(name) && db.users.rows.at(i).password.eq(digest) { return db.users.rows.at(i).id }
+      }
+      return -1
+    })
+  }
+
+  // five wrong passwords block a name for a minute
+  fn blocked(view self, name: view String) -> Bool {
+    let now = now_ms()
+    return self.failures.with(|all| {
+      let at = all.find(name)
+      if at < 0 { return false }
+      if now - all.vals.at(at).since_ms >= 60000 {
+        let _ = all.remove(name)
+        return false
+      }
+      return all.vals.at(at).count >= 5
+    })
+  }
+
+  fn failed(view self, name: view String) {
+    let now = now_ms()
+    self.failures.with(|all| {
+      let at = all.find(name)
+      if at >= 0 { all.vals[at].count = all.vals.at(at).count + 1 }
+      else if all.len() < 10000 { all.insert(String.from(name), Attempts { count: 1, since_ms: now }) }
+      return true
+    })
+  }
+
+  fn login(view self, req: view server.Request) -> server.Response {
+    let fields = match form(req) { Ok(value) => { move value } Err(answer) => { return move answer } }
+    let posted = match models.LoginForm.from_form(fields) {
+      Ok(value) => { move value }
+      Err(errors) => { return problems(errors) }
+    }
+    if self.blocked(posted.name) { return server.text(429, "too many attempts, wait a minute") }
+    let user = self.verify(posted.name, posted.password)
+    if user < 0 {
+      self.failed(posted.name)
+      let _ = self.security.send("failed sign-in for {posted.name}")
+      return server.text(401, "wrong name or password")
+    }
+    // a new id at every sign-in: whatever session the browser had ends here
+    match self.sessions.get().id(req) {
+      Some(old) => {
+        var discarded = server.empty(204)
+        self.sessions.get().destroy(old, discarded)
+      }
+      None => {}
+    }
+    var answer = server.text(200, "")
+    let id = match self.sessions.get().create(answer) {
+      Some(value) => { move value }
+      None => { return server.text(503, "try again later") }
+    }
+    let _ = self.sessions.get().set(id, "user", "{user}")
+    answer.body = "csrf={csrf_token(self.key, id)}"
+    return answer
+  }
+
+  // ───────────────────────── notes ─────────────────────────
+
+  fn list_notes(view self, user: Int) -> server.Response {
+    let listing = self.db.with(|db| {
+      var out = String.new()
+      for i in 0..db.notes.rows.len() {
+        if db.notes.rows.at(i).owner == user {
+          out.push_str("{db.notes.rows.at(i).id} {db.notes.rows.at(i).title}\n")
+        }
+      }
+      return move out
+    })
+    return server.text(200, listing)
+  }
+
+  fn add_note(view self, req: view server.Request, user: Int) -> server.Response {
+    let fields = match form(req) { Ok(value) => { move value } Err(answer) => { return move answer } }
+    let posted = match models.NoteForm.from_form(fields) {
+      Ok(value) => { move value }
+      Err(errors) => { return problems(errors) }
+    }
+    let errors = models.check_note(posted)
+    if !validation.is_empty(errors) { return problems(errors) }
+    let body = match posted.body { Some(text) => { String.from(text) } None => { String.new() } }
+    let id = self.db.with(|db| {
+      return db.notes.insert(models.Note { id: 0, owner: user, title: String.from(posted.title.trim()), body: String.from(body) })
+    })
+    return server.text(201, "note {id}")
+  }
+
+  // the owner or an administrator; for anybody else the note does not exist
+  fn delete_note(view self, id: Int, user: Int, admin: Bool) -> server.Response {
+    let gone = self.db.with(|db| {
+      let at = db.notes.position(id)
+      if at < 0 { return false }
+      if db.notes.rows.at(at).owner != user && !admin { return false }
+      return db.notes.delete(id)
+    })
+    if !gone { return server.text(404, "no such note") }
+    return server.text(200, "deleted {id}")
+  }
+
+  // ───────────────────────── administration ─────────────────────────
+
+  fn list_users(view self) -> server.Response {
+    let listing = self.db.with(|db| {
+      var out = String.new()
+      for i in 0..db.users.rows.len() {
+        var role = String.from("user")
+        if db.users.rows.at(i).admin { role = String.from("admin") }
+        out.push_str("{db.users.rows.at(i).id} {db.users.rows.at(i).name} {role}\n")
+      }
+      return move out
+    })
+    return server.text(200, listing)
+  }
+
+  fn create_user(view self, req: view server.Request) -> server.Response {
+    let fields = match form(req) { Ok(value) => { move value } Err(answer) => { return move answer } }
+    let posted = match models.UserForm.from_form(fields) {
+      Ok(value) => { move value }
+      Err(errors) => { return problems(errors) }
+    }
+    let errors = models.check_user(posted)
+    if !validation.is_empty(errors) { return problems(errors) }
+    let admin = match posted.admin { Some(value) => { value } None => { false } }
+    match self.add_user(posted.name, posted.password, admin) {
+      Some(id) => {
+        let _ = self.security.send("user {posted.name} created")
+        return server.text(201, "user {id}")
+      }
+      None => { return server.text(409, "that name is taken") }
+    }
+  }
+}
+
+// ───────────────────────── routes ─────────────────────────
+
+impl server.Handler for Panel {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    var routes = server.router()
+    routes.add("GET", "/health", 1)
+    routes.add("POST", "/login", 2)
+    routes.add("POST", "/logout", 3)
+    routes.add("GET", "/notes", 4)
+    routes.add("POST", "/notes", 5)
+    routes.add("POST", "/notes/:id/delete", 6)
+    routes.add("GET", "/admin/users", 7)
+    routes.add("POST", "/admin/users", 8)
+    let routed = routes.route(req)
+    match routed {
+      server.Routed.Found(found) => { return self.dispatch(req, found) }
+      _ => { return server.unrouted(routed) }
+    }
+  }
+}
+
+impl Panel {
+  fn dispatch(view self, req: view server.Request, found: view server.Match) -> server.Response {
+    if found.id == 1 { return server.text(200, "ok") }
+    if found.id == 2 { return self.login(req) }
+
+    // everything else needs a session whose user still exists
+    let session = match self.sessions.get().id(req) {
+      Some(value) => { move value }
+      None => { return server.text(401, "sign in required") }
+    }
+    var user = -1
+    match self.sessions.get().get(session, "user") {
+      Some(value) => { let _ = value.parse_int(user) }
+      None => {}
+    }
+    let role = self.db.with(|db| {
+      let at = db.users.position(user)
+      if at < 0 { return -1 }
+      if db.users.rows.at(at).admin { return 1 }
+      return 0
+    })
+    if role < 0 { return server.text(401, "sign in required") }
+    let admin = role == 1
+
+    if found.id == 3 {
+      var answer = server.text(200, "signed out")
+      self.sessions.get().destroy(session, answer)
+      return answer
+    }
+    if found.id == 4 { return self.list_notes(user) }
+    if found.id == 5 { return self.add_note(req, user) }
+    if found.id == 6 {
+      var id = 0
+      match server.param(found, "id") {
+        Some(value) => { if !value.parse_int(id) { return server.text(404, "no such note") } }
+        None => {}
+      }
+      return self.delete_note(id, user, admin)
+    }
+    if !admin {
+      let _ = self.security.send("user {user} refused at {req.path}")
+      return server.text(403, "administrators only")
+    }
+    if found.id == 7 { return self.list_users() }
+    return self.create_user(req)
+  }
+}
+
+// ───────────────────────── middleware ─────────────────────────
+
+/// A post of a signed-in browser must carry the token handed out at sign-in.
+pub struct Csrf<H> { next: H, key: String, sessions: Shared<server.SessionStore> }
+
+impl<H: server.Handler> server.Handler for Csrf<H> {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    if req.method.eq("POST") && !req.path.eq("/login") {
+      match self.sessions.get().id(req) {
+        Some(session) => {
+          let sent = match server.header(req, "x-csrf-token") { Some(value) => { move value } None => { String.new() } }
+          if !sent.eq(csrf_token(self.key, session)) { return server.text(403, "missing or wrong CSRF token") }
+        }
+        None => {} // the handler answers 401
+      }
+    }
+    return self.next.handle(req)
+  }
+}
+
+pub struct SecurityHeaders<H> { next: H }
+
+impl<H: server.Handler> server.Handler for SecurityHeaders<H> {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    var answer = self.next.handle(req)
+    server.add_header(answer, "Cache-Control", "no-store")
+    server.add_header(answer, "X-Content-Type-Options", "nosniff")
+    server.add_header(answer, "X-Frame-Options", "DENY")
+    return answer
+  }
+}
+
+/// One audit event per request, with the status that went out.
+pub struct Audit<H> { next: H, access: Sender<String> }
+
+impl<H: server.Handler> server.Handler for Audit<H> {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    let answer = self.next.handle(req)
+    let _ = self.access.send("{req.method} {req.path} {answer.status}")
+    return answer
+  }
+}
+
+// ───────────────────────── assembly ─────────────────────────
+
+pub struct Wired { handler: Audit<SecurityHeaders<Csrf<Panel>>> }
+
+impl server.Handler for Wired {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    return self.handler.handle(req)
+  }
+}
+
+/// The whole application: an administrator `admin` with `password`, events going to the two senders.
+pub fn build(key: view String, password: view String, access: Sender<String>, security: Sender<String>) -> Result<Wired, String> {
+  let store = match server.session_store(key, server.session_config()) {
+    Ok(value) => { move value }
+    Err(problem) => { return Err(move problem) }
+  }
+  let sessions = Shared.new(move store)
+  let panel = Panel {
+    key: String.from(key),
+    db: Locked.new(Db { users: repo.table<models.User>(), notes: repo.table<models.Note>() }),
+    failures: Locked.new(Map<String, Attempts>.new()),
+    sessions: sessions.clone(),
+    security: move security,
+  }
+  let _ = panel.add_user("admin", password, true)
+  let guarded = Csrf { next: move panel, key: String.from(key), sessions: move sessions }
+  return Ok(Wired { handler: Audit { next: SecurityHeaders { next: move guarded }, access: move access } })
+}

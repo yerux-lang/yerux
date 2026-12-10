@@ -1,0 +1,174 @@
+// yerux test examples/real/panel/tests.yx
+// The panel through its handler, and once over a real socket.
+import app
+import audit
+import client
+import std.http.server
+import std.net
+
+struct Harness { panel: server.TestClient<app.Wired>, access: Sender<String>, security: Sender<String>, access_log: Receiver<String>, security_log: Receiver<String> }
+
+fn harness() -> Harness {
+  let (access, access_log) = Sender<String>.unbounded()
+  let (security, security_log) = Sender<String>.unbounded()
+  let wired = match app.build("test-only-key-of-32-bytes-or-more!", "test-password", access.clone(), security.clone()) {
+    Ok(value) => { move value }
+    Err(problem) => { panic(problem) }
+  }
+  return Harness { panel: server.test_client(move wired), access: move access, security: move security, access_log: move access_log, security_log: move security_log }
+}
+
+fn send(h: view Harness, method: view String, path: view String, form: view String, cookie: view String, token: view String) -> server.Response {
+  match h.panel.request(client.request(method, path, form, cookie, token)) {
+    Ok(answer) => { return move answer }
+    Err(problem) => { panic(problem) }
+  }
+}
+
+fn status(h: view Harness, method: view String, path: view String, form: view String, cookie: view String, token: view String) -> Int {
+  let answer = send(h, method, path, form, cookie, token)
+  return answer.status
+}
+
+fn header(answer: view server.Response, name: view String) -> String {
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.eq(name) { return String.from(answer.headers.at(i).1) }
+  }
+  return String.new()
+}
+
+// (cookie, CSRF token)
+fn sign_in(h: view Harness, name: view String, password: view String, old: view String) -> (String, String) {
+  let answer = send(h, "POST", "/login", "name={name}&password={password}", old, "")
+  assert(answer.status == 200)
+  assert(answer.body.starts_with("csrf="))
+  let set = header(answer, "Set-Cookie")
+  assert(set.contains("HttpOnly") && set.contains("SameSite=Lax") && set.contains("Secure"))
+  let parts = set.split(";")
+  return (String.from(parts.at(0)), answer.body.slice(5, answer.body.len()))
+}
+
+test "every answer carries the security headers" {
+  let h = harness()
+  let answer = send(h, "GET", "/health", "", "", "")
+  assert(answer.status == 200)
+  assert(header(answer, "Cache-Control").eq("no-store"))
+  assert(header(answer, "X-Frame-Options").eq("DENY"))
+  assert(header(answer, "Content-Type").starts_with("text/plain"))
+}
+
+test "pages need a session and posts need its token" {
+  let h = harness()
+  assert(status(h, "GET", "/notes", "", "", "") == 401)
+  assert(status(h, "GET", "/notes", "", "sid=forged", "") == 401)
+  assert(status(h, "GET", "/nowhere", "", "", "") == 404)
+  let admin = sign_in(h, "admin", "test-password", "")
+  assert(status(h, "GET", "/notes", "", admin.0, "") == 200)
+  assert(status(h, "POST", "/notes", "title=a", admin.0, "") == 403)
+  assert(status(h, "POST", "/notes", "title=a", admin.0, "00") == 403)
+  assert(status(h, "POST", "/notes", "title=a", admin.0, admin.1) == 201)
+  assert(status(h, "POST", "/notes", "title=a&title=b", admin.0, admin.1) == 422)
+  assert(status(h, "POST", "/logout", "", admin.0, admin.1) == 200)
+  assert(status(h, "GET", "/notes", "", admin.0, "") == 401)
+}
+
+test "signing in again ends the previous session" {
+  let h = harness()
+  let first = sign_in(h, "admin", "test-password", "")
+  let second = sign_in(h, "admin", "test-password", first.0)
+  assert(!first.0.eq(second.0))
+  assert(status(h, "GET", "/notes", "", first.0, "") == 401)
+  assert(status(h, "GET", "/notes", "", second.0, "") == 200)
+}
+
+test "notes belong to their owner and users to the administrator" {
+  let h = harness()
+  let admin = sign_in(h, "admin", "test-password", "")
+  assert(status(h, "POST", "/admin/users", "name=bea&password=bea-password", admin.0, admin.1) == 201)
+  assert(status(h, "POST", "/admin/users", "name=bea&password=bea-password", admin.0, admin.1) == 409)
+  assert(status(h, "POST", "/admin/users", "name=cid&password=short", admin.0, admin.1) == 422)
+  let bea = sign_in(h, "bea", "bea-password", "")
+  assert(status(h, "GET", "/admin/users", "", bea.0, "") == 403)
+  assert(status(h, "POST", "/admin/users", "name=x&password=xxxxxxxx", bea.0, bea.1) == 403)
+  assert(status(h, "POST", "/notes", "title=mine", bea.0, bea.1) == 201)
+  assert(status(h, "POST", "/notes", "title=boss", admin.0, admin.1) == 201)
+  assert(status(h, "POST", "/notes/2/delete", "", bea.0, bea.1) == 404)
+  let listing = send(h, "GET", "/notes", "", bea.0, "")
+  assert(listing.body.eq("1 mine\n"))
+  // an administrator may delete any note; an id is not reused
+  assert(status(h, "POST", "/notes/1/delete", "", admin.0, admin.1) == 200)
+  assert(status(h, "POST", "/notes/x/delete", "", admin.0, admin.1) == 404)
+  let created = send(h, "POST", "/notes", "title=next", bea.0, bea.1)
+  assert(created.body.eq("note 3"))
+}
+
+test "five wrong passwords block the name, not the others" {
+  let h = harness()
+  for i in 0..5 { assert(status(h, "POST", "/login", "name=admin&password=nope", "", "") == 401) }
+  assert(status(h, "POST", "/login", "name=admin&password=test-password", "", "") == 429)
+  assert(status(h, "POST", "/login", "name=other&password=nope", "", "") == 401)
+}
+
+test "the audit thread selects over both channels" {
+  let h = harness()
+  let _ = send(h, "GET", "/health", "", "", "")
+  let _ = send(h, "POST", "/login", "name=admin&password=nope", "", "")
+  h.access.close()
+  h.security.close()
+  var channels = List<Receiver<String>>.new()
+  channels.push(h.access_log.clone())
+  channels.push(h.security_log.clone())
+  assert(audit.collect(channels, false).eq("audit: 2 requests, 1 security events\n  failed sign-in for admin"))
+}
+
+// one request per connection: write it and read until the server closes
+fn over_socket(address: view net.SocketAddr, raw: view String) -> String {
+  let stream = match net.connect(address) { Ok(value) => { move value } Err(problem) => { panic(problem.message) } }
+  match net.write(stream, raw) { Ok(_) => {} Err(problem) => { panic(problem.message) } }
+  var answer = String.new()
+  while true {
+    match net.read(stream, 4096) {
+      Ok(chunk) => {
+        if chunk.is_empty() { break }
+        answer.push_str(chunk)
+      }
+      Err(problem) => { panic(problem.message) }
+    }
+  }
+  return move answer
+}
+
+test "the server answers over a real socket" {
+  let (access, access_log) = Sender<String>.unbounded()
+  let (security, security_log) = Sender<String>.unbounded()
+  let wired = match app.build("test-only-key-of-32-bytes-or-more!", "test-password", move access, move security) {
+    Ok(value) => { move value }
+    Err(problem) => { panic(problem) }
+  }
+  let any = match net.address("127.0.0.1", 0) { Ok(value) => { move value } Err(_) => { panic("address") } }
+  let listener = match net.listen(any) { Ok(value) => { move value } Err(problem) => { panic(problem.message) } }
+  let address = match net.listener_local_addr(listener) { Ok(value) => { move value } Err(problem) => { panic(problem.message) } }
+  var config = server.config()
+  config.workers = 2
+  config.max_connections = 3
+  scope {
+    let serving = spawn move {
+      let summary = server.serve(listener, Shared.new(move wired), config, server.stop_handle())
+      return summary.requests
+    }
+    let health = over_socket(address, client.request("GET", "/health", "", "", ""))
+    assert(health.starts_with("HTTP/1.1 200 OK"))
+    assert(health.contains("X-Content-Type-Options: nosniff"))
+    let login = over_socket(address, client.request("POST", "/login", "name=admin&password=test-password", "", ""))
+    assert(login.contains("Set-Cookie: sid="))
+    let start = login.find("Set-Cookie: ") + 12
+    let rest = login.slice(start, login.len())
+    let cookie = rest.slice(0, rest.find(";"))
+    let notes = over_socket(address, client.request("GET", "/notes", "", cookie, ""))
+    assert(notes.starts_with("HTTP/1.1 200 OK"))
+    match serving.join() {
+      Ok(requests) => { assert(requests == 3) }
+      Err(_) => { panic("the server thread panicked") }
+    }
+  }
+}
