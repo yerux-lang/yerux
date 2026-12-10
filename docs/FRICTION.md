@@ -1346,3 +1346,17 @@ self-hosted native driver. What the app had to carry or work around:
   after the file.
 - **Self-hosted lowering:** for this program the table of panic texts in the IR differs from the Rust one (4 lines);
   the program's output is the same. Not reduced yet.
+
+### 352. The gaps of 351 closed in the library and the compiler
+
+- `std.crypto` (constant-time comparison, `/dev/urandom` bytes, PBKDF2-HMAC-SHA256). Yerux has no bit operators, so
+  both compilers got an internal `__and`; without it a hash took seconds per thousand iterations. With 600000
+  iterations a `hash_password` still costs one to three seconds.
+- `server.multipart`, `server.static_file`, `server.Routes<K>`, `Config.limit_body`.
+- A table of handler functions cannot live in a `Handler`: a function value may be a closure, so it does not cross
+  threads. `Routes<K>` names an enum instead.
+- The two diagnostics: the missing import is suggested, and options may precede the file.
+- Found on the way, in the self-hosted compiler: its C backend does not know the type of `clone()` on a type
+  parameter bounded by `Clone` inside a generic method unless the `let` says it (`expected ?, got Page`); the library
+  annotates it. Still open.
+- Still missing from 351: JSON helpers, typed query parameters, a bearer-token helper and a JSON `413`.

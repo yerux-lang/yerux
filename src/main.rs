@@ -726,6 +726,28 @@ fn real_main() {
     compile_file(&args);
 }
 
+// `args` with the first argument that is not an option (nor the value of one) moved to the place of the file
+fn file_first(args: &[String]) -> Vec<String> {
+    let mut at = 2;
+    while at < args.len() && args[at] != "--" {
+        if matches!(args[at].as_str(), "-o" | "--obj" | "--target") {
+            at += 2;
+        } else if args[at].starts_with('-') {
+            at += 1;
+        } else {
+            let mut moved = args.to_vec();
+            let file = moved.remove(at);
+            moved.insert(2, file);
+            return moved;
+        }
+    }
+    eprintln!("yerux {}: no source file among the arguments", args[1]);
+    if let Some(usage) = cli_help::usage_of(&args[1]) {
+        eprintln!("{usage}");
+    }
+    exit(2);
+}
+
 fn compile_file(args: &[String]) {
     if args.len() < 3 {
         match args.get(1).and_then(|c| cli_help::usage_of(c)) {
@@ -747,6 +769,14 @@ fn compile_file(args: &[String]) {
         );
         exit(2);
     }
+    // options may come before the file: `yerux build --native main.yx`
+    let reordered;
+    let args = if args[2].starts_with('-') {
+        reordered = file_first(args);
+        &reordered[..]
+    } else {
+        args
+    };
     let (cmd, file) = (args[1].as_str(), &args[2]);
     if let Err(e) = fs::metadata(file) {
         eprintln!("could not read {}: {}", file, e);

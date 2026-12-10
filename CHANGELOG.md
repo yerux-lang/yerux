@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- A type of a module that was not imported (`io.IoError`) is named whole and the missing `import` suggested.
+  `yerux build`, `run`, `check` and `c` accept their options before the file.
 - `std.http.server`: `Routes<K>` (routes name your enum; 404/405 come back as the response), `Config.limit_body`
   for a body limit per route, and `test_client_with` to test with a configuration.
 - `std.http.server`: `multipart` for `multipart/form-data` uploads, `static_file` (types by extension, `ETag`/`304`,

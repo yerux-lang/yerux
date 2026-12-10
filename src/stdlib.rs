@@ -36,6 +36,16 @@ pub const MODULES: &[&str] = &[
     "std.caps",
 ];
 
+/// The standard module an `import` binds to `alias` (`io` is `std.io`, `server` is `std.http.server`).
+pub fn module_named(alias: &str) -> Option<String> {
+    let key = if alias == "server" {
+        "std.http.server".to_string()
+    } else {
+        format!("std.{alias}")
+    };
+    source(&key).map(|_| key)
+}
+
 /// Source text of the standard-library module `key` (`std.io`), if there is one.
 pub fn source(key: &str) -> Option<&'static str> {
     match key {

@@ -669,6 +669,8 @@ fn read_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> Stri
     if !types.trusted && name != "Self" && name != "nothing" && !declared_name(tree, name) {
       if issue_once(types, "unknown type '{name}'") {
         note(types, "built-in types: Int, Char, Bool, Text, String, List<T>, Float, Float32, Int8, Int16, Int32, UInt8, UInt16, UInt32, UInt64")
+        let module = module_named(name)
+        if module != "" { note(types, "help: add `import {module}`") }
       }
     }
   }
@@ -699,6 +701,17 @@ fn source_types(types: mut Types, tree: view List<ast.AstNode>, list: Int) -> Li
 }
 
 // a type parameter or a trait of that name (shapes and aliases are looked up before this)
+// for `alias.Item`, the standard module an `import` binds to `alias`; "" when there is none
+fn module_named(name: view String) -> String {
+  let dot = name.find(".")
+  if dot <= 0 { return String.new() }
+  let alias = name.slice(0, dot)
+  if alias == "server" { return String.from("std.http.server") }
+  let known = String.from(" io text validation sort iter fmt args cli collections time path math fs env net process hex base64 hash crypto rand log config http unicode compress kv sync caps regex csv toml json ")
+  if known.contains(" {alias} ") { return "std.{alias}" }
+  return String.new()
+}
+
 fn declared_name(tree: view List<ast.AstNode>, name: view String) -> Bool {
   for node in 0..tree.len() {
     if (tree.at(node).tag == "Generic" || tree.at(node).tag == "ConstParam" || tree.at(node).tag == "Trait") &&
