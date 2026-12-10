@@ -9,29 +9,40 @@ struct Document { id: Int, owner: String, title: String, filename: String, conte
 
 pub struct Library { documents: List<Document>, next: Int, revoked: Map<String, Bool> }
 
+enum Page { Login, Logout, List, Upload, Show, Delete, Download, Asset, Home }
+derive Clone for Page
+
 pub struct Api {
   key: String,
   /// the one password every demo user signs in with
   password: String,
   root: String,
   library: Locked<Library>,
-  router: server.Router,
+  routes: server.Routes<Page>,
 }
 
 pub fn build(key: view String, password: view String, root: view String) -> Result<Api, String> {
   if key.len() < 32 { return Err("the key needs 32 bytes or more") }
-  var router = server.router()
-  router.add("POST", "/api/login", 1)
-  router.add("POST", "/api/logout", 2)
-  router.add("GET", "/api/documents", 3)
-  router.add("POST", "/api/documents", 4)
-  router.add("GET", "/api/documents/:id", 5)
-  router.add("DELETE", "/api/documents/:id", 6)
-  router.add("GET", "/api/documents/:id/file", 7)
-  router.add("GET", "/static/*path", 8)
-  router.add("GET", "/", 9)
+  var routes = server.Routes<Page>.new()
+  routes.on("POST", "/api/login", Page.Login)
+  routes.on("POST", "/api/logout", Page.Logout)
+  routes.on("GET", "/api/documents", Page.List)
+  routes.on("POST", "/api/documents", Page.Upload)
+  routes.on("GET", "/api/documents/:id", Page.Show)
+  routes.on("DELETE", "/api/documents/:id", Page.Delete)
+  routes.on("GET", "/api/documents/:id/file", Page.Download)
+  routes.on("GET", "/static/*path", Page.Asset)
+  routes.on("GET", "/", Page.Home)
   let library = Library { documents: List<Document>.new(), next: 1, revoked: Map<String, Bool>.new() }
-  return Ok(Api { key: String.from(key), password: String.from(password), root: String.from(root), library: Locked.new(move library), router: move router })
+  return Ok(Api { key: String.from(key), password: String.from(password), root: String.from(root), library: Locked.new(move library), routes: move routes })
+}
+
+/// Small bodies everywhere, room for a file on the upload route only.
+pub fn limits() -> server.Config {
+  var cfg = server.config()
+  cfg.max_body = 4096
+  cfg.limit_body("POST", "/api/documents", 327680)
+  return move cfg
 }
 
 // ───────────────────────── answers ─────────────────────────
@@ -226,30 +237,36 @@ impl Api {
 
 impl server.Handler for Api {
   fn handle(view self, req: view server.Request) -> server.Response {
-    let route = self.router.route(req)
-    match route {
-      Found(m) => {
-        if m.id == 1 { return self.login(req) }
-        if m.id == 8 { return server.static_file(req, self.root, server.param_or(m, "path", "")) }
-        if m.id == 9 { return server.static_file(req, self.root, "index.html") }
-        let (user, token) = match self.bearer(req) {
-          Some(found) => { move found }
-          None => {
-            var refused = error(401, "sign in first")
-            server.add_header(refused, "WWW-Authenticate", "Bearer")
-            return move refused
-          }
-        }
-        if m.id == 2 { return self.logout(token) }
-        if m.id == 3 { return self.list(req, user) }
-        if m.id == 4 { return self.upload(req, user) }
-        var id = 0
-        if !server.param_or(m, "id", "").parse_int(id) { return error(404, "no such document") }
-        if m.id == 5 { return self.show(id, user) }
-        if m.id == 6 { return self.delete(id, user) }
-        return self.download(id, user)
+    let hit = match self.routes.find(req) {
+      Err(refused) => { return move refused }
+      Ok(found) => { move found }
+    }
+    // the pages anyone may ask for
+    match hit.page {
+      Login => { return self.login(req) }
+      Asset => { return server.static_file(req, self.root, server.param_or(hit.params, "path", "")) }
+      Home => { return server.static_file(req, self.root, "index.html") }
+      _ => {}
+    }
+    let (user, token) = match self.bearer(req) {
+      Some(found) => { move found }
+      None => {
+        var refused = error(401, "sign in first")
+        server.add_header(refused, "WWW-Authenticate", "Bearer")
+        return move refused
       }
-      _ => { return server.unrouted(route) }
+    }
+    var id = 0
+    let wanted = server.param_or(hit.params, "id", "0")
+    if !wanted.parse_int(id) { return error(404, "no such document") }
+    match hit.page {
+      Logout => { return self.logout(token) }
+      List => { return self.list(req, user) }
+      Upload => { return self.upload(req, user) }
+      Show => { return self.show(id, user) }
+      Delete => { return self.delete(id, user) }
+      Download => { return self.download(id, user) }
+      _ => { return error(404, "no such page") }
     }
   }
 }

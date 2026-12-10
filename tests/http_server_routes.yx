@@ -1,0 +1,72 @@
+// mode: run
+// std.http.server: routes that name an enum, and a body limit per route.
+import std.http.server
+
+enum Page { Hello, Store }
+derive Clone for Page
+
+struct App { name: String, routes: server.Routes<Page> }
+
+impl server.Handler for App {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    match self.routes.find(req) {
+      Err(refused) => { return move refused }
+      Ok(hit) => {
+        match hit.page {
+          Hello => { return server.text(200, "{self.name}: hello {server.param_or(hit.params, "who", "?")}") }
+          Store => { return server.text(201, "{self.name}: stored {req.body.len()}") }
+        }
+      }
+    }
+  }
+}
+
+fn post(path: view String, body: view String) -> String {
+  return "POST {path} HTTP/1.1\r\nHost: t\r\nContent-Length: {body.len()}\r\n\r\n{body}"
+}
+
+fn chunked(path: view String, body: view String) -> String {
+  return "POST {path} HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n{hex(body.len())}\r\n{body}\r\n0\r\n\r\n"
+}
+
+fn hex(n: Int) -> String {
+  var out = String.new()
+  let digits = String.from("0123456789abcdef")
+  if n >= 16 { out.push_byte(digits.byte(n / 16)) }
+  out.push_byte(digits.byte(n % 16))
+  return move out
+}
+
+fn send(client: view server.TestClient<App>, raw: view String) {
+  match client.request(raw) {
+    Ok(answer) => {
+      let line = "{answer.status} {answer.body}"
+      print(line)
+    }
+    Err(problem) => { print(problem) }
+  }
+}
+
+fn main() {
+  var routes = server.Routes<Page>.new()
+  routes.on("GET", "/hello/:who", Page.Hello)
+  routes.on("POST", "/files/:name", Page.Store)
+  routes.on("POST", "/notes", Page.Store)
+  let app = App { name: String.from("demo"), routes: move routes }
+
+  var cfg = server.config()
+  cfg.max_body = 8
+  cfg.limit_body("POST", "/files/:name", 32)
+  let client = server.test_client_with(move app, cfg)
+
+  send(client, "GET /hello/ada HTTP/1.1\r\nHost: t\r\n\r\n")
+  send(client, "GET /hello/a%20b HTTP/1.1\r\nHost: t\r\n\r\n")
+  send(client, "GET /nowhere HTTP/1.1\r\nHost: t\r\n\r\n")
+  send(client, "DELETE /notes HTTP/1.1\r\nHost: t\r\n\r\n")
+  send(client, post("/notes", "12345678"))
+  send(client, post("/notes", "123456789"))
+  send(client, post("/files/a", "123456789012345678901234567890"))
+  send(client, post("/files/a?x=1", "123456789012345678901234567890123"))
+  send(client, chunked("/files/a", "123456789012"))
+  send(client, chunked("/notes", "123456789012"))
+}

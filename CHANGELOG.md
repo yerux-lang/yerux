@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `std.http.server`: `Routes<K>` (routes name your enum; 404/405 come back as the response), `Config.limit_body`
+  for a body limit per route, and `test_client_with` to test with a configuration.
 - `std.http.server`: `multipart` for `multipart/form-data` uploads, `static_file` (types by extension, `ETag`/`304`,
   no path escapes) and `content_type`. `examples/real/docshare` uses them instead of its own.
 - `std.crypto`: `constant_time_eq`, `random_bytes`/`random_hex` from `/dev/urandom`, PBKDF2-HMAC-SHA256 password

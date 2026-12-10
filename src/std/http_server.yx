@@ -38,8 +38,11 @@ pub struct Config {
   max_headers: Int,
   /// request target length (414 beyond it)
   max_uri: Int,
-  /// body bytes, after chunked decoding (413 beyond it)
+  /// body bytes, after chunked decoding (413 beyond it); `limit_body` changes it for a route
   max_body: Int,
+  /// the routes with a limit of their own, and the limits, in the order of the route ids
+  body_routes: Router,
+  body_limits: List<Int>,
   /// time to receive the rest of a request once it started, in ms (408 beyond it)
   read_timeout_ms: Int,
   /// time to send a response, in ms
@@ -54,6 +57,25 @@ pub struct Config {
 
 derive Clone for Config
 
+impl Config {
+  /// Another `max_body` for the requests of one route: `cfg.limit_body("POST", "/api/files", 8388608)` lets that one
+  /// take 8 MiB while the rest keep `max_body`. The pattern is a router's (`:name`, `*rest`). It is applied while the
+  /// request is read, before the handler runs.
+  fn limit_body(mut self, method: Text, pattern: Text, bytes: Int) {
+    self.body_routes.add(method, pattern, self.body_limits.len())
+    self.body_limits.push(bytes)
+  }
+
+  // the body limit of a request for `raw_path`
+  fn body_limit(view self, method: view String, raw_path: view String) -> Int {
+    if self.body_limits.len() == 0 { return self.max_body }
+    match self.body_routes.find(method, raw_path) {
+      Found(found) => { return self.body_limits.at(found.id) }
+      _ => { return self.max_body }
+    }
+  }
+}
+
 pub fn config() -> Config {
   return Config {
     workers: 4,
@@ -62,6 +84,8 @@ pub fn config() -> Config {
     max_headers: 64,
     max_uri: 2048,
     max_body: 1048576,
+    body_routes: router(),
+    body_limits: List<Int>.new(),
     read_timeout_ms: 5000,
     write_timeout_ms: 5000,
     idle_timeout_ms: 5000,
@@ -877,7 +901,7 @@ fn find_crlf(buf: view String, from: Int, to: Int) -> Int {
 
 // Chunked body starting at `start`: Ok((body, next)) when complete, Err(0) when more bytes are needed, Err(status)
 // for a malformed or oversized body.
-fn decode_chunked(buf: view String, start: Int, cfg: view Config) -> Result<(String, Int), Int> {
+fn decode_chunked(buf: view String, start: Int, cfg: view Config, max_body: Int) -> Result<(String, Int), Int> {
   var body = String.new()
   var p = start
   while true {
@@ -915,7 +939,7 @@ fn decode_chunked(buf: view String, start: Int, cfg: view Config) -> Result<(Str
         p = teol + 2
       }
     }
-    if body.len() + size > cfg.max_body { return Err(413) }
+    if body.len() + size > max_body { return Err(413) }
     if buf.len() < p + size + 2 { return Err(0) }
     if buf.byte(p + size) != 13 || buf.byte(p + size + 1) != 10 { return Err(400) }
     body.push_str(sub(buf, p, p + size))
@@ -1072,10 +1096,11 @@ pub fn parse(buf: view String, from: Int, cfg: view Config) -> Step {
   if has_te && length >= 0 { return reject(400, "Transfer-Encoding and Content-Length together") }
   var body = String.new()
   var used = head_end + 4
+  let max_body = cfg.body_limit(method, raw_path)
   if has_te {
     if minor == 0 { return reject(400, "Transfer-Encoding needs HTTP/1.1") }
     if !te.eq("chunked") { return reject(501, "only the chunked transfer coding is supported") }
-    match decode_chunked(buf, head_end + 4, cfg) {
+    match decode_chunked(buf, head_end + 4, cfg, max_body) {
       Ok(r) => {
         body = r.0.clone()
         used = r.1
@@ -1088,7 +1113,7 @@ pub fn parse(buf: view String, from: Int, cfg: view Config) -> Step {
       }
     }
   } else if length > 0 {
-    if length > cfg.max_body { return reject(413, "request body too large") }
+    if length > max_body { return reject(413, "request body too large") }
     if buf.len() < head_end + 4 + length { return Step.Need(expect_continue && buf.len() == head_end + 4) }
     body = sub(buf, head_end + 4, head_end + 4 + length)
     used = head_end + 4 + length
@@ -1108,16 +1133,21 @@ pub fn parse(buf: view String, from: Int, cfg: view Config) -> Step {
 }
 
 /// An in-process client for handler tests. It parses one complete raw HTTP request and dispatches without a socket.
-pub struct TestClient<H> { handler: H }
+pub struct TestClient<H> { handler: H, cfg: Config }
 
 pub fn test_client<H: Handler>(handler: H) -> TestClient<H> {
-  return TestClient { handler: move handler }
+  return TestClient { handler: move handler, cfg: config() }
+}
+
+/// A test client that reads requests with `cfg`'s limits (`max_body`, `limit_body`, ...).
+pub fn test_client_with<H: Handler>(handler: H, cfg: view Config) -> TestClient<H> {
+  return TestClient { handler: move handler, cfg: cfg.clone() }
 }
 
 impl<H: Handler> TestClient<H> {
   /// Dispatches one complete HTTP/1.1 request. Malformed, incomplete or trailing input returns Err(String).
   fn request(view self, raw: view String) -> Result<Response, String> {
-    match parse(raw, 0, config()) {
+    match parse(raw, 0, self.cfg) {
       Done(req, used) => {
         if used != raw.len() { return Err("test client accepts exactly one request") }
         return Ok(self.handler.handle(req))
@@ -1136,12 +1166,16 @@ struct Route {
   id: Int,
 }
 
+derive Clone for Route
+
 /// Routes by method and path pattern. A pattern is `/`-separated: a literal segment, `:name` (one segment, any text)
 /// or `*name` (the rest of the path, last). `add` returns nothing; `route` gives the `id` you chose, so the handler
 /// `match`es on small integers.
 pub struct Router {
   routes: List<Route>,
 }
+
+derive Clone for Router
 
 /// A matched route: its id and the decoded values of the `:name` and `*name` segments.
 pub struct Match {
@@ -1177,7 +1211,12 @@ impl Router {
 
   /// Find the route of a request.
   fn route(view self, req: view Request) -> Routed {
-    let segs = segments_of(req.raw_path)
+    return self.find(req.method, req.raw_path)
+  }
+
+  // the route for a method and a path as it was received
+  fn find(view self, method: view String, raw_path: view String) -> Routed {
+    let segs = segments_of(raw_path)
     var allow = List<String>.new()
     var best = -1
     var best_score = -1
@@ -1225,7 +1264,7 @@ impl Router {
       if ok && i == route.segments.len() && i < segs.len() { ok = false }
       if ok && i == route.segments.len() + 1 { ok = true }
       if !ok { continue }
-      let same = route.method.eq(req.method) || (req.method.eq("HEAD") && route.method.eq("GET"))
+      let same = route.method.eq(method) || (method.eq("HEAD") && route.method.eq("GET"))
       if same {
         if score > best_score {
           best = route.id
@@ -1240,6 +1279,57 @@ impl Router {
     if allow.is_empty() { return Routed.NotFound }
     allow.sort()
     return Routed.MethodNotAllowed(allow.join(", "))
+  }
+}
+
+/// A router whose routes name values of your own type, normally an enum, instead of numbers: the `match` over them
+/// is checked, so a route cannot be left without code, and a request that matches none comes back as the answer to
+/// send.
+///
+///   enum Page { Users, User }
+///   var routes = server.Routes<Page>.new()
+///   routes.on("GET", "/users", Page.Users)
+///   routes.on("GET", "/users/:id", Page.User)
+///   // in `Handler.handle`:
+///   match self.routes.find(req) {
+///     Err(refused) => { return move refused }       // 404, or 405 with `Allow`
+///     Ok(hit) => { match hit.page { Users => { .. } User => { .. } } }   // and `hit.params` is a `Match`
+///   }
+///
+/// (A table of handler functions cannot be kept in a `Handler`: function values may be closures, which do not cross
+/// threads.)
+pub struct Routes<K> {
+  router: Router,
+  pages: List<K>,
+}
+
+/// A request that matched: the value given to `on`, and the captured `:name` and `*name` segments.
+pub struct Hit<K> {
+  page: K,
+  params: Match,
+}
+
+impl<K: Clone> Routes<K> {
+  fn new() -> Routes<K> {
+    return Routes { router: router(), pages: List<K>.new() }
+  }
+
+  /// `method pattern` (a router's pattern) means `page`.
+  fn on(mut self, method: Text, pattern: Text, page: K) {
+    self.router.add(method, pattern, self.pages.len())
+    self.pages.push(move page)
+  }
+
+  /// The route of a request, or the 404 / 405 answer for it.
+  fn find(view self, req: view Request) -> Result<Hit<K>, Response> {
+    match self.router.route(req) {
+      Found(m) => {
+        let page = self.pages.at(m.id).clone()
+        return Ok(Hit { page: move page, params: move m })
+      }
+      NotFound => { return Err(unrouted(Routed.NotFound)) }
+      MethodNotAllowed(allow) => { return Err(unrouted(Routed.MethodNotAllowed(move allow))) }
+    }
   }
 }
 

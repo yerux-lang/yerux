@@ -65,6 +65,11 @@ fn tour(app: view server.TestClient<api.Api>) {
   show("wrong method", send(app, client.request("DELETE", "/api/login", ada, "", "")))
   show("sign out", send(app, client.request("POST", "/api/logout", ada, "", "")))
   show("after", send(app, client.request("GET", "/api/documents", ada, "", "")))
+  let big = "{{\"user\": \"{String.from("x").repeat(5000)}\"}}"
+  match app.request(client.request("POST", "/api/login", "", "application/json", big)) {
+    Ok(_) => { print("large sign in: accepted") }
+    Err(problem) => { print("large sign in: {problem}") }
+  }
   show("index", send(app, client.request("GET", "/", "", "", "")))
   let logo = send(app, client.request("GET", "/static/img/dot.bin", "", "", ""))
   print("binary file: {logo.status} {logo.body.len()} bytes")
@@ -90,7 +95,7 @@ fn demo() {
   bytes.push(128.to_uint8())
   written(fs.write_bytes(path.join(root, "img/dot.bin"), bytes))
   match api.build("demo-only-key-of-32-bytes-or-more!", "demo-password", root) {
-    Ok(app) => { tour(server.test_client(move app)) }
+    Ok(app) => { tour(server.test_client_with(move app, api.limits())) }
     Err(problem) => { print(problem) }
   }
   written(fs.remove_dir_all(root))
@@ -111,7 +116,7 @@ fn serve(port: Int, root: view String) -> Int {
     Err(problem) => { print(problem.message); return 1 }
   }
   print("docshare on http://127.0.0.1:{port}")
-  let _ = server.serve(listener, Shared.new(move app), server.config(), server.stop_handle())
+  let _ = server.serve(listener, Shared.new(move app), api.limits(), server.stop_handle())
   return 0
 }
 
