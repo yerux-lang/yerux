@@ -1459,6 +1459,13 @@ impl<'a> Checker<'a> {
                             };
                             let mut all = vec![*recv];
                             all.extend(args);
+                            // the value is typed by the list, as `set` types it: literals become what it holds
+                            let value = all.pop().unwrap();
+                            all.push(Expr {
+                                pos: value.pos,
+                                ty: self.types.lists[i],
+                                k: EK::Ascribe(Box::new(value)),
+                            });
                             e.k = EK::Call("__worker_list_set".into(), all);
                         }
                     }

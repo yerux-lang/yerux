@@ -1532,13 +1532,13 @@ and can be stored as a `shared fn`. Related to the diagnostic parity in 305.
 is rejected at `view`. Unlike the built-in list accessor, a user method cannot tie the lifetime of its
 return value to `self`. The toolkit exposes `rows.at(index)` on the snapshot and clones for `get()`.
 
-### 369. Tuple literals can lose Text-to-String coercion through List.set
+### 369. Fixed: tuple literals lost their Text-to-String coercion through `List.set`
 
-The routing test in `examples/polls/tests/tutorial.yx` accepts
-`args.push(("id", "42"))` for `List<(String, String)>`. In that test, replacing the explicit
-`String.from` calls in `args.set(0, (String.from("id"), String.from("x")))` with literals produces
-“argument 3 of '__worker_list_set' is (Text, Text), but T was already fixed to (String, String)”.
-The comparable standalone `main` is accepted.
+With workers, `list.set(i, v)` of an element that owns memory becomes a call of a generic library function, which did
+not type `v` by the list: `args.set(0, ("id", "x"))` was rejected in `yerux`. The value is now typed by the list.
+`yerux-self` native code could not build such a program either (the function was cut from the library it links).
+Test `tests/worker_list_set_literals.yx`. The IR of `set` in this case still differs between the two lowerers, with
+the same behaviour.
 
 ### 370. An interpolated integer can be inferred as the app's generic parameter
 

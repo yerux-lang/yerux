@@ -1,0 +1,12 @@
+// mode: run
+// With workers, `set` of a list that owns memory goes through the library: literals still take the element type (369).
+fn main() {
+  var args = List<(String, String)>.new()
+  args.push(("id", "42"))
+  scope {
+    let t = spawn move || { print(1) }
+    t.join()
+    args.set(0, ("id", "x"))
+  }
+  print(args.at(0).1)
+}
