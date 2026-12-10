@@ -122,7 +122,7 @@ the pairs into input structs (`derive FromForm for T` writes that mapping) and a
 
 `cookie(req, name)` reads the first matching request cookie. `set_session_cookie(response, name, value)` adds a host-only
 cookie with `Path=/; HttpOnly; SameSite=Lax`, rejecting unsafe bytes. This is a cookie transport helper, not a secure
-session store: applications must use unpredictable identifiers and protect server-side session data.
+session store (see server-side sessions below).
 `set_signed_session_cookie` and `signed_session_cookie` helpers append and verify an HMAC-SHA-256 tag; pass a secret key
 from a protected configuration source and rotate it deliberately. Cookie names are limited to 256 bytes and values to
 4096 bytes. Signed values are limited to 4029 bytes to leave room for the 64-character tag. These helpers do not add
@@ -130,6 +130,16 @@ expiry, `Secure`, encryption, key rotation or replay protection. The pure `test_
 and dispatches exactly one complete request without binding a socket; it
 returns `Err(String)` for malformed, incomplete or trailing input. See [`examples/34_http_sessions.yx`](../examples/34_http_sessions.yx)
 and `tests/std_http_server_helpers.yx`.
+
+**Server-side sessions.** `session_store(key, session_config())` returns a `SessionStore` to keep in the `Handler`:
+the cookie carries only a signed id, and the values stay in the server's memory. `create(answer)` starts a session and
+sets the cookie, `id(req)` returns the live session of a request, `get`/`set`/`unset` work on its string values,
+`rotate(id, answer)` changes the id (do it at sign-in) and `destroy(id, answer)` signs out. `SessionConfig` sets
+`cookie_name` (`sid`), `idle_ms` (30 minutes), `lifetime_ms` (12 hours), `max_sessions` (10000; `create` returns `None`
+when full) and `secure` (true: `Secure` is added to the cookie). The key needs at least 32 bytes. Ids are
+HMAC-SHA-256 of a counter and the clocks under that key, so they are only as secret as the key. Sessions are lost on
+restart and are not shared between processes. Each call is atomic, a read followed by a write is not. See
+[`examples/36_server_sessions.yx`](../examples/36_server_sessions.yx) and `tests/http_server_sessions.yx`.
 
 **Parser.** Strict and bounded; nothing past the limits is read or kept. A request line is `METHOD SP target SP
 HTTP/1.0|1.1` (an origin-form target, `*` for OPTIONS, or an absolute `http://` target; CONNECT is 501, other versions

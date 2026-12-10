@@ -1,4 +1,6 @@
-// std.sync: small atomic coordination helpers (busy-waiting).
+// std.sync: small atomic coordination helpers (busy-waiting) and `select` over several channels.
+import std.io
+
 pub struct Once { state: Atomic<Int> }
 pub struct Barrier { parties: Int, arrived: Atomic<Int>, generation: Atomic<Int> }
 pub struct Semaphore { permits: Atomic<Int> }
@@ -44,4 +46,54 @@ impl Semaphore {
         }
     }
     fn release(view self) { self.permits.add(1) }
+}
+
+// One pass over the receivers: (all closed and drained, the first item found with its index).
+fn scan<T>(receivers: view List<Receiver<T>>) -> (Bool, Option<(Int, T)>) {
+    var done = true
+    for i in 0..receivers.len() {
+        let (closed, item) = __channel_try_recv(receivers.at(i).state.get())
+        if item.is_some() { return (false, Some((i, item.unwrap()))) }
+        if !closed { done = false }
+    }
+    return (done, Option<(Int, T)>.None)
+}
+
+// The pause after the `round`th empty pass: none at first, then doubling from 1 us up to 1 ms.
+fn pause(round: Int) {
+    if round < 64 { return }
+    var ns = 1000
+    for i in 64..round {
+        if ns >= 1000000 { break }
+        ns = ns * 2
+    }
+    io.sleep_ns(ns)
+}
+
+/// Wait, without a limit, for the first item of any of the receivers and return it with the index of its receiver;
+/// lower indices are polled first. None once every channel is closed and drained (at once for an empty list).
+pub fn select<T>(receivers: view List<Receiver<T>>) -> Option<(Int, T)> {
+    var round = 0
+    while true {
+        let (done, found) = scan(receivers)
+        if done || found.is_some() { return found }
+        pause(round)
+        round = round + 1
+    }
+    return None
+}
+
+/// `select` with a limit: None also when `timeout_ms` passes with nothing to receive.
+pub fn select_timeout<T>(receivers: view List<Receiver<T>>, timeout_ms: Int) -> Option<(Int, T)> {
+    if timeout_ms < 0 { panic("channel timeout cannot be negative") }
+    let deadline = io.monotonic_ns() + timeout_ms * 1000000
+    var round = 0
+    while true {
+        let (done, found) = scan(receivers)
+        if done || found.is_some() { return found }
+        if io.monotonic_ns() >= deadline { return None }
+        pause(round)
+        round = round + 1
+    }
+    return None
 }

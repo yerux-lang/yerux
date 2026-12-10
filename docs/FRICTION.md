@@ -1223,3 +1223,23 @@ derives write that mapping (see `docs/REQUEST_BINDING.md`). Found on the way:
   place of the `derive`: the `loc` table of a program with a `derive Show` already differs between them. Only panic
   positions inside derived code are affected. Left as it is.
 
+### 340. Added: server-side sessions in `std.http.server`
+
+The cookie helpers signed a value, but every app had to invent the id, the table and the expiry. `SessionStore` does
+that in memory. Found on the way:
+
+- `yerux` rejects a statement call of a user method named `remove` that returns nothing (`this expression produces no
+  value`); `yerux-self check` accepts it. The method is called `unset` to avoid it. Open (compiler).
+- The standard library has no secure random source (`std.rand` is a simulation generator), so ids are an HMAC of a
+  counter and the clocks under the store's key.
+- Nothing combines a read and a write of a session atomically: a visit counter built on `get` and `set` can lose an
+  increment between two requests of the same client.
+
+### 341. Added: `sync.select` over any number of channels
+
+`select2` only takes two receivers. `std.sync` now has `select` and `select_timeout` over a `List<Receiver<T>>`.
+They live in a module and not next to `select2` in the prelude on purpose: both checkers treat prelude functions as
+leaves and name the ones that wait (`src/lockwait.rs`, `selfhost/types.yx`), so a new waiting prelude function is
+accepted inside a `with` closure until it is added to both lists. Module functions are followed down to the
+`io.sleep_ns` they call, with no compiler change. Not covered: heterogeneous element types and `send` arms.
+
