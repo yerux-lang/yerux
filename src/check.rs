@@ -740,7 +740,8 @@ impl<'a> Checker<'a> {
         }
     }
     fn expect(&mut self, got: Ty, want: Ty, pos: Pos) {
-        if got == Ty::Err || want == Ty::Err || got == want || self.types.forgets_shared(got, want) {
+        if got == Ty::Err || want == Ty::Err || got == want || self.types.forgets_shared(got, want)
+        {
             return;
         }
         if matches!(got, Ty::Range(..)) && matches!(want, Ty::Int | Ty::Range(..)) {
