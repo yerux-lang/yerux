@@ -2730,8 +2730,14 @@ impl<'a> Checker<'a> {
             let (fname, rivals) = self.conversion(&bare_name, targs[1], rargs[1]);
             if rivals.len() > 1 {
                 self.err(
-                    diag(format!("two functions turn {e1} into {e2}: `{}` and `{}`", rivals[0], rivals[1]), pos)
-                        .note("help: keep one of them, or convert by hand with `.map_err(..)?`"),
+                    diag(
+                        format!(
+                            "two functions turn {e1} into {e2}: `{}` and `{}`",
+                            rivals[0], rivals[1]
+                        ),
+                        pos,
+                    )
+                    .note("help: keep one of them, or convert by hand with `.map_err(..)?`"),
                 );
                 return Ty::Err;
             }
@@ -7407,7 +7413,10 @@ impl<'a> Checker<'a> {
             }
         }
         match found.len() {
-            0 => (names.into_iter().next().unwrap_or_else(|| bare.to_string()), vec![]),
+            0 => (
+                names.into_iter().next().unwrap_or_else(|| bare.to_string()),
+                vec![],
+            ),
             1 => (found.remove(0), vec![]),
             _ => (found[0].clone(), found),
         }
