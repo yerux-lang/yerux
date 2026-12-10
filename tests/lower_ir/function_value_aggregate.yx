@@ -1,0 +1,33 @@
+// a function used as a value takes aggregates by value: its thunk hands the function a copy
+struct Square { side: Int, other: Int }
+fn a(s: view Square) -> Int { return s.side }
+fn b(s: Square) -> Square { return s }
+fn c(t: Text) -> Int { return 1 }
+fn d(s: view String) -> Int { return s.len() }
+fn e(x: view [Int]) -> Int { return x.len() }
+fn f(x: [Int; 3]) -> Int { return x[1] }
+fn g(p: (Int, Int)) -> Int { return p.1 }
+fn h(s: mut Square) { s.side = 9 }
+fn i(n: Int, c: Char) -> Int { return n }
+fn j(s: String) -> Int { return s.len() }
+fn k(s: view Square) {}
+fn main() {
+  let fa = a
+  let fb = b
+  let fc = c
+  let fd = d
+  let fe = e
+  let ff = f
+  let fg = g
+  let fh = h
+  let fi = i
+  let fj = j
+  let fk = k
+  var s = Square { side: 3, other: 4 }
+  print(fa(s) + fb(s).other + fc("ab") + fd(String.from("abc")))
+  let xs = [1, 2, 3]
+  print(fe(xs) + ff(xs) + fg((1, 2)))
+  fh(s)
+  fk(s)
+  print(s.side + fi(1, 'a') + fj(String.from("xy")))
+}
