@@ -502,7 +502,7 @@ installation with no `cargo`, `rustc` or `cc` in PATH and
 | `fmt` | Passes for files and directory trees, including `--check` and single-file `--stdout`. Uses the installed Yerux formatter and lexer. |
 | `new` and package commands | `new`, `add`, `remove`, `lock` and `update` pass through the installed Yerux `package_tool`. There is no `pkg` command in either CLI. Path dependencies pass in the smoke test. A separate local Git dependency smoke passed with Git available in PATH. |
 | `doc` | Generates Markdown or HTML API pages and an index from source comments, including for files that do not compile. Uses the Yerux implementation linked into the driver. |
-| `lsp` | A native installation supports stdio JSON-RPC, incremental document sync, syntax diagnostics plus same-file definition and hover for top-level declarations. Type diagnostics and project-wide navigation still use the Rust server. See [LSP](LSP.md#selfhost-progress). |
+| `lsp` | A native installation supports stdio JSON-RPC, incremental document sync, syntax and checker diagnostics, plus same-file definition and hover for top-level declarations. Project-wide diagnostics and navigation still use the Rust server. See [LSP](LSP.md#selfhost-progress). |
 | `c`, `--backend-c`, `--stage2` | `c` emits source with the legacy runtime headers and does not invoke a compiler. Explicit C builds fail at the `YERUX_CC` invocation when headers are available. `--stage2` is the legacy C bootstrap and also requires a C compiler. Use the binary-seed bootstrap for native installation. |
 
 Run executable documentation examples without either toolchain using
