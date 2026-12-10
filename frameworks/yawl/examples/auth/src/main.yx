@@ -279,11 +279,47 @@ test "typed REST, gzip, CORS and authenticated event stream" {
   assert(stop.requested())
 }
 
+test "CORS preflight validates the requested method and headers without spending quota" {
+  let client = testing.client(demo(server.stop_handle(), 1))
+  var headers = List<String>.new()
+  headers.push(String.from("Origin: http://localhost:3000"))
+  headers.push(String.from("Access-Control-Request-Method: GET"))
+  headers.push(String.from("Access-Control-Request-Headers: Authorization, Content-Type"))
+  let accepted = client.send("OPTIONS", "/report/8", headers, "")
+  assert(accepted.status == 204)
+  assert(testing.header(accepted, "Access-Control-Allow-Origin").eq("http://localhost:3000"))
+  assert(testing.header(accepted, "Vary").eq("Origin, Access-Control-Request-Method, Access-Control-Request-Headers"))
+  headers.set(2, String.from("Access-Control-Request-Headers: Authorization, X-Unknown"))
+  let bad_header = client.send("OPTIONS", "/report/8", headers, "")
+  assert(bad_header.status == 403)
+  assert(testing.header(bad_header, "Access-Control-Allow-Origin").is_empty())
+  headers.set(2, String.from("Access-Control-Request-Headers: authorization"))
+  headers.set(0, String.from("Origin: https://other.example"))
+  let bad_origin = client.send("OPTIONS", "/report/8", headers, "")
+  assert(bad_origin.status == 403)
+  assert(testing.header(bad_origin, "Access-Control-Allow-Methods").is_empty())
+  headers.set(0, String.from("Origin: http://localhost:3000"))
+  let first_request = client.get("/protected")
+  assert(first_request.status == 401)
+  assert(testing.header(first_request, "Vary").eq("Origin"))
+  let stream = client.send("OPTIONS", "/events", headers, "")
+  assert(stream.status != 204 && testing.header(stream, "Access-Control-Allow-Methods").is_empty())
+  headers.set(1, String.from("Access-Control-Request-Method: DELETE"))
+  assert(client.send("OPTIONS", "/report/8", headers, "").status != 204)
+}
+
 test "rate quota is shared across buffered and streaming routes" {
   let client = testing.client(demo(server.stop_handle(), 2))
   assert(client.get("/protected").status == 401)
   assert(client.get("/missing").status == 404)
-  assert(client.get("/protected").status == 429)
+  var headers = List<String>.new()
+  headers.push(String.from("Origin: http://localhost:3000"))
+  let limited = client.send("GET", "/protected", headers, "")
+  assert(limited.status == 429)
+  assert(testing.header(limited, "Access-Control-Allow-Origin").eq("http://localhost:3000"))
+  var retry = 0
+  let after = testing.header(limited, "Retry-After")
+  assert(after.parse_int(retry) && retry > 0 && retry <= 60)
   assert(client.get("/events").status == 429)
 }
 
