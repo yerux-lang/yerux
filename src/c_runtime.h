@@ -217,22 +217,22 @@ static inline int64_t nxl_str_byte(String *s, int64_t i, uint32_t l) {
   if (i < 0 || i >= s->len) nx_panic_at("index out of range", l);
   return (unsigned char)s->d[i];
 }
-static inline int64_t nx_str_byte(String *s, int64_t i) { return nxl_str_byte(s, i, 0); }
+static inline int64_t nx_str_byte(String *s, int64_t i) { return nxl_str_byte(s, i, NX_LOC0); }
 static inline void nx_str_clear(String *s) { s->len = 0; }
 static inline void nxl_str_push_byte(String *s, int64_t b, uint32_t l) {
   if (b < 0 || b > 255) nx_panic_at("byte value out of range (0..255)", l);
   char c = (char)b; Str x = { &c, 1 }; nx_str_push_str(s, x);
 }
-static inline void nx_str_push_byte(String *s, int64_t b) { nxl_str_push_byte(s, b, 0); }
+static inline void nx_str_push_byte(String *s, int64_t b) { nxl_str_push_byte(s, b, NX_LOC0); }
 static inline void nxl_str_push_slice(String *s, Str x, int64_t a, int64_t b, uint32_t l) {
   if (b < 0 || b > x.n || a < 0 || a > b) nx_panic_at("index out of range", l);
   if (a == b) return;
   Str y = { x.p + a, b - a }; nx_str_push_str(s, y);
 }
-static inline void nx_str_push_slice(String *s, Str x, int64_t a, int64_t b) { nxl_str_push_slice(s, x, a, b, 0); }
+static inline void nx_str_push_slice(String *s, Str x, int64_t a, int64_t b) { nxl_str_push_slice(s, x, a, b, NX_LOC0); }
 static inline bool nx_char_valid(int64_t i) { return i >= 0 && i <= 0x10FFFF && !(i >= 0xD800 && i <= 0xDFFF); }
 static inline int64_t nxl_char_from_int(int64_t i, uint32_t l) { if (!nx_char_valid(i)) nx_panic_at("invalid Unicode scalar value", l); return i; }
-static inline int64_t nx_char_from_int(int64_t i) { return nxl_char_from_int(i, 0); }
+static inline int64_t nx_char_from_int(int64_t i) { return nxl_char_from_int(i, NX_LOC0); }
 static inline int64_t nx_char_utf8_len(int64_t c) { return c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4; }
 static inline int nx_char_encode(int64_t c, char *b) {
   if (c < 0x80) { b[0] = (char)c; return 1; }
@@ -262,7 +262,7 @@ static inline int64_t nxl_str_char_size(String *s, int64_t i, uint32_t l) {
   }
   return n;
 }
-static inline int64_t nx_str_char_size(String *s, int64_t i) { return nxl_str_char_size(s, i, 0); }
+static inline int64_t nx_str_char_size(String *s, int64_t i) { return nxl_str_char_size(s, i, NX_LOC0); }
 static inline int64_t nxl_str_char_at(String *s, int64_t i, uint32_t l) {
   int64_t n = nxl_str_char_size(s, i, l);
   int64_t b = (unsigned char)s->d[i];
@@ -271,7 +271,7 @@ static inline int64_t nxl_str_char_at(String *s, int64_t i, uint32_t l) {
   for (int64_t k = 1; k < n; k++) c = c * 64 + ((unsigned char)s->d[i + k] - 0x80);
   return c;
 }
-static inline int64_t nx_str_char_at(String *s, int64_t i) { return nxl_str_char_at(s, i, 0); }
+static inline int64_t nx_str_char_at(String *s, int64_t i) { return nxl_str_char_at(s, i, NX_LOC0); }
 static inline void nx_print_char(int64_t c) { char b[4]; int n = nx_char_encode(c, b); flockfile(stdout); fwrite(b, 1, (size_t)n, stdout); putchar('\n'); funlockfile(stdout); }
 static inline void nx_str_free(String *s) { free(s->d); s->d = 0; s->len = s->cap = 0; }
 static inline void nx_print_str(Str x) { flockfile(stdout); if (x.n > 0) fwrite(x.p, 1, (size_t)x.n, stdout); putchar('\n'); funlockfile(stdout); }
@@ -304,17 +304,17 @@ static inline void nx_store64(int64_t p, int64_t v) { *(int64_t *)(intptr_t)p = 
 static inline void nxl_assert(bool c, uint32_t l) { if (!c) nx_panic_at("assertion failed", l); }
 static inline void nx_assert(bool c) { nxl_assert(c, NX_LOC0); }
 static inline int64_t nxl_add(int64_t a, int64_t b, uint32_t l) { int64_t r; if (__builtin_add_overflow(a, b, &r)) nx_panic_at("integer overflow in addition", l); return r; }
-static inline int64_t nx_add(int64_t a, int64_t b) { return nxl_add(a, b, 0); }
+static inline int64_t nx_add(int64_t a, int64_t b) { return nxl_add(a, b, NX_LOC0); }
 static inline int64_t nxl_sub(int64_t a, int64_t b, uint32_t l) { int64_t r; if (__builtin_sub_overflow(a, b, &r)) nx_panic_at("integer overflow in subtraction", l); return r; }
-static inline int64_t nx_sub(int64_t a, int64_t b) { return nxl_sub(a, b, 0); }
+static inline int64_t nx_sub(int64_t a, int64_t b) { return nxl_sub(a, b, NX_LOC0); }
 static inline int64_t nxl_mul(int64_t a, int64_t b, uint32_t l) { int64_t r; if (__builtin_mul_overflow(a, b, &r)) nx_panic_at("integer overflow in multiplication", l); return r; }
-static inline int64_t nx_mul(int64_t a, int64_t b) { return nxl_mul(a, b, 0); }
+static inline int64_t nx_mul(int64_t a, int64_t b) { return nxl_mul(a, b, NX_LOC0); }
 static inline int64_t nxl_div(int64_t a, int64_t b, uint32_t l) { if (b == 0) nx_panic_at("division by zero", l); if (a == INT64_MIN && b == -1) nx_panic_at("integer overflow in division", l); return a / b; }
-static inline int64_t nx_div(int64_t a, int64_t b) { return nxl_div(a, b, 0); }
+static inline int64_t nx_div(int64_t a, int64_t b) { return nxl_div(a, b, NX_LOC0); }
 static inline int64_t nxl_mod(int64_t a, int64_t b, uint32_t l) { if (b == 0) nx_panic_at("modulo by zero", l); if (a == INT64_MIN && b == -1) return 0; return a % b; }
-static inline int64_t nx_mod(int64_t a, int64_t b) { return nxl_mod(a, b, 0); }
+static inline int64_t nx_mod(int64_t a, int64_t b) { return nxl_mod(a, b, NX_LOC0); }
 static inline int64_t nxl_neg(int64_t a, uint32_t l) { if (a == INT64_MIN) nx_panic_at("integer overflow in negation", l); return -a; }
-static inline int64_t nx_neg(int64_t a) { return nxl_neg(a, 0); }
+static inline int64_t nx_neg(int64_t a) { return nxl_neg(a, NX_LOC0); }
 
 /* ---- numbers: sized integers (checked like Int), floats (IEEE-754, no traps) ---- */
 #define NX_INT(S, T, MINV, LO, HI, LOF, HIF) \
@@ -326,14 +326,14 @@ static inline T nxl_mod_##S(T a, T b, uint32_t l) { if (b == 0) nx_panic_at("mod
 static inline T nxl_neg_##S(T a, uint32_t l) { if ((MINV) != 0 && a == (T)(MINV)) nx_panic_at("integer overflow in negation", l); return (T)(-a); } \
 static inline T nxl_to_##S(__int128 v, uint32_t l) { if (v < (__int128)(LO) || v > (__int128)(HI)) nx_panic_at("integer conversion out of range", l); return (T)v; } \
 static inline T nxl_f2i_##S(double v, uint32_t l) { if (!(LOF && v < (HIF))) nx_panic_at("float is NaN or out of range for the integer type", l); return (T)v; } \
-static inline T nx_add_##S(T a, T b) { return nxl_add_##S(a, b, 0); } \
-static inline T nx_sub_##S(T a, T b) { return nxl_sub_##S(a, b, 0); } \
-static inline T nx_mul_##S(T a, T b) { return nxl_mul_##S(a, b, 0); } \
-static inline T nx_div_##S(T a, T b) { return nxl_div_##S(a, b, 0); } \
-static inline T nx_mod_##S(T a, T b) { return nxl_mod_##S(a, b, 0); } \
-static inline T nx_neg_##S(T a) { return nxl_neg_##S(a, 0); } \
-static inline T nx_to_##S(__int128 v) { return nxl_to_##S(v, 0); } \
-static inline T nx_f2i_##S(double v) { return nxl_f2i_##S(v, 0); } \
+static inline T nx_add_##S(T a, T b) { return nxl_add_##S(a, b, NX_LOC0); } \
+static inline T nx_sub_##S(T a, T b) { return nxl_sub_##S(a, b, NX_LOC0); } \
+static inline T nx_mul_##S(T a, T b) { return nxl_mul_##S(a, b, NX_LOC0); } \
+static inline T nx_div_##S(T a, T b) { return nxl_div_##S(a, b, NX_LOC0); } \
+static inline T nx_mod_##S(T a, T b) { return nxl_mod_##S(a, b, NX_LOC0); } \
+static inline T nx_neg_##S(T a) { return nxl_neg_##S(a, NX_LOC0); } \
+static inline T nx_to_##S(__int128 v) { return nxl_to_##S(v, NX_LOC0); } \
+static inline T nx_f2i_##S(double v) { return nxl_f2i_##S(v, NX_LOC0); } \
 static inline T nx_wadd_##S(T a, T b) { return (T)((uint64_t)a + (uint64_t)b); } \
 static inline T nx_wsub_##S(T a, T b) { return (T)((uint64_t)a - (uint64_t)b); } \
 static inline T nx_wmul_##S(T a, T b) { return (T)((uint64_t)a * (uint64_t)b); }
@@ -348,7 +348,7 @@ static inline int64_t nx_wadd(int64_t a, int64_t b) { return (int64_t)((uint64_t
 static inline int64_t nx_wsub(int64_t a, int64_t b) { return (int64_t)((uint64_t)a - (uint64_t)b); }
 static inline int64_t nx_wmul(int64_t a, int64_t b) { return (int64_t)((uint64_t)a * (uint64_t)b); }
 static inline int64_t nxl_to_i64(__int128 v, uint32_t l) { if (v < (__int128)INT64_MIN || v > (__int128)INT64_MAX) nx_panic_at("integer conversion out of range", l); return (int64_t)v; }
-static inline int64_t nx_to_i64(__int128 v) { return nxl_to_i64(v, 0); }
+static inline int64_t nx_to_i64(__int128 v) { return nxl_to_i64(v, NX_LOC0); }
 __attribute__((noreturn, noinline)) static void nx_range_panic(__int128 v, int64_t lo, int64_t hi, uint32_t l) {
   nx_try_worker_panic("integer conversion out of range");
   if (v < (__int128)INT64_MIN || v > (__int128)INT64_MAX) fprintf(stderr, "panic: integer conversion out of range\n");
@@ -356,9 +356,9 @@ __attribute__((noreturn, noinline)) static void nx_range_panic(__int128 v, int64
   nx_panic_tail(l);
 }
 static inline int64_t nxl_to_range(__int128 v, int64_t lo, int64_t hi, uint32_t l) { if (v < (__int128)lo || v > (__int128)hi) nx_range_panic(v, lo, hi, l); return (int64_t)v; }
-static inline int64_t nx_to_range(__int128 v, int64_t lo, int64_t hi) { return nxl_to_range(v, lo, hi, 0); }
+static inline int64_t nx_to_range(__int128 v, int64_t lo, int64_t hi) { return nxl_to_range(v, lo, hi, NX_LOC0); }
 static inline int64_t nxl_f2i_i64(double v, uint32_t l) { if (!(v >= -9223372036854775808.0 && v < 9223372036854775808.0)) nx_panic_at("float is NaN or out of range for the integer type", l); return (int64_t)v; }
-static inline int64_t nx_f2i_i64(double v) { return nxl_f2i_i64(v, 0); }
+static inline int64_t nx_f2i_i64(double v) { return nxl_f2i_i64(v, NX_LOC0); }
 static inline double nx_sqrt(double x) { return __builtin_sqrt(x); }
 static inline uint64_t nx_bits64(double x) { uint64_t u; memcpy(&u, &x, 8); return u; }
 static inline uint32_t nx_bits32(float x) { uint32_t u; memcpy(&u, &x, 4); return u; }
