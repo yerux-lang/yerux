@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- A statement `x.remove(..)` or `x.pop()` calling a method of the program that returns nothing compiles
+  (friction 342).
 - `std.sync` has `select` and `select_timeout` over a list of receivers: they sleep between polls (friction 341).
 - `std.http.server` has server-side sessions: `session_store(key, session_config())` keeps the values in memory with
   idle and absolute expiry, and the cookie carries a signed id (`examples/36_server_sessions.yx`, friction 340).

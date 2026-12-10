@@ -1,0 +1,13 @@
+// mode: check-error
+// Only the statement form accepts a `remove` without a result: `let _ =` still needs a value.
+struct Bag { total: Int }
+impl Bag {
+  fn remove(mut self, n: Int) { self.total = self.total - n }
+}
+
+fn main() {
+  var bag = Bag { total: 3 }
+  bag.remove(1)
+  let _ = bag.remove(1)
+  print(bag.total)
+}

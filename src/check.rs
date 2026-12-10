@@ -652,6 +652,8 @@ struct Checker<'a> {
     thunks: HashSet<String>, // function items already given a thunk
     nclos: usize,
     unit_ret: bool,
+    /// the `let _` being checked was a statement `x.remove(..)` / `x.pop()` in the source
+    discarding: bool,
     closure_depth: usize,
     capture_ids: HashSet<usize>, // variables that are captures inside a closure body
     /// inside a `spawn` body: the captures that are plain copies (changing one would be lost)
@@ -4533,6 +4535,7 @@ impl<'a> Checker<'a> {
     }
 
     fn stmt_inner(&mut self, s: &mut Stmt) {
+        let discard = std::mem::take(&mut self.discarding);
         let pos = s.pos;
         if matches!(&s.k, SK::ExprS(Expr { k: EK::Call(name, args), .. })
             if name == "__spawn_owned" && matches!(args.first().map(|arg| &arg.k), Some(EK::Closure { worker: true, .. })))
@@ -4586,6 +4589,11 @@ impl<'a> Checker<'a> {
                     _ => None,
                 };
                 let t = self.expr(init);
+                if discard && t == Ty::Unit {
+                    let e = std::mem::replace(init, sx(EK::Int(0), pos));
+                    s.k = SK::ExprS(e);
+                    return;
+                }
                 let ty = if t == Ty::Unit {
                     self.err(diag("this expression produces no value", init.pos));
                     Ty::Err
@@ -4806,8 +4814,10 @@ impl<'a> Checker<'a> {
                     && pos.line < PRELUDE_LINE =>
             {
                 // `list.remove(i)` / `list.pop()` as a statement: the element is dropped (explicit `let _ =`)
+                // (a method of the program with one of these names may return nothing: the flag keeps that a statement)
                 let e = std::mem::replace(e, sx(EK::Int(0), pos));
                 s.k = SK::Let("_".into(), false, e, 0);
+                self.discarding = true;
                 self.stmt(s);
             }
             SK::ExprS(e) => {
@@ -9247,6 +9257,7 @@ pub fn check_program(p: &mut Program, ps: &mut Parser) -> Result<Sigs, Vec<Diag>
         thunks: HashSet::new(),
         nclos: 0,
         unit_ret: false,
+        discarding: false,
         closure_depth: 0,
         capture_ids: HashSet::new(),
         spawn_copies: HashSet::new(),

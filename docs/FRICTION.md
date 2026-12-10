@@ -1229,7 +1229,7 @@ The cookie helpers signed a value, but every app had to invent the id, the table
 that in memory. Found on the way:
 
 - `yerux` rejects a statement call of a user method named `remove` that returns nothing (`this expression produces no
-  value`); `yerux-self check` accepts it. The method is called `unset` to avoid it. Open (compiler).
+  value`); `yerux-self check` accepts it. The method is called `unset` to avoid it. Fixed in 342.
 - The standard library has no secure random source (`std.rand` is a simulation generator), so ids are an HMAC of a
   counter and the clocks under the store's key.
 - Nothing combines a read and a write of a session atomically: a visit counter built on `get` and `set` can lose an
@@ -1242,4 +1242,11 @@ They live in a module and not next to `select2` in the prelude on purpose: both 
 leaves and name the ones that wait (`src/lockwait.rs`, `selfhost/types.yx`), so a new waiting prelude function is
 accepted inside a `with` closure until it is added to both lists. Module functions are followed down to the
 `io.sleep_ns` they call, with no compiler change. Not covered: heterogeneous element types and `send` arms.
+
+### 342. Fixed: a method called `remove` or `pop` without a result could not be a statement
+
+To let `list.remove(i)` and `list.pop()` drop the element, the checker rewrote every such statement to `let _ = ...`
+by method name alone, so a method of the program with that name and no result was rejected with `this expression
+produces no value`. `yerux-self` accepted it, which is the right answer: the rewrite now falls back to a plain call
+when there is no value. A written `let _ =` of nothing is still an error.
 
