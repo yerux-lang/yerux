@@ -142,6 +142,7 @@ pub enum NOp {
     WAdd,         // wrapping 64-bit arithmetic
     WSub,
     WMul,
+    BitAnd,
     UAdd, // UInt64: checked add/sub/mul/div/mod (panic on overflow / zero divisor)
     USub,
     UMul,
@@ -2667,6 +2668,12 @@ impl<'a> L<'a> {
                     } else {
                         a // reinterpretation: the bit pattern already is the value
                     }
+                }
+                // bitwise AND, for the standard library (std.hash, std.crypto)
+                "__and" => {
+                    let a = self.expr(&args[0])?;
+                    let b = self.expr(&args[1])?;
+                    self.n2(NOp::BitAnd, a, b)
                 }
                 "assert" => {
                     if matches!(&args[0].k, EK::Bin(op, ..) if *op == "&&" || *op == "||")

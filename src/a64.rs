@@ -1690,6 +1690,7 @@ pub fn compile(ir: &IrProgram, debug_alloc: bool) -> Vec<u8> {
                             NOp::WAdd => a.add_reg(X0, X0, X1),
                             NOp::WSub => a.sub_reg(X0, X0, X1),
                             NOp::WMul => a.mul(X0, X0, X1),
+                            NOp::BitAnd => a.and_reg(X0, X0, X1),
                             NOp::UAdd => {
                                 a.adds(X0, X0, X1);
                                 {

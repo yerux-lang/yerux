@@ -1929,6 +1929,7 @@ while (n) {{ {cname} c = w[--n]; {body} free(c); }} free(w); }}"
                             .join(", ")
                     )
                 }
+                "__and" => format!("(({}) & ({}))", self.ex(&args[0]), self.ex(&args[1])),
                 "__sqrt" => format!("nx_sqrt({})", self.ex(&args[0])),
                 "__bits" => format!(
                     "nx_bits{}({})",

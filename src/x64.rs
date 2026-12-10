@@ -1739,6 +1739,14 @@ impl<'a> G<'a> {
             NOp::WAdd => self.arith(d, Op::AddU, a, b),
             NOp::WSub => self.arith(d, Op::SubU, a, b),
             NOp::WMul => self.arith(d, Op::MulU, a, b),
+            NOp::BitAnd => {
+                self.mov_to(RAX, a);
+                let br = self.reg(b, RCX);
+                self.a.alu(0x21, RAX, br);
+                let dr = self.dreg(d, RAX);
+                self.a.mov_rr(dr, RAX);
+                self.fin(d, dr);
+            }
             NOp::UAdd | NOp::USub => {
                 // unsigned carry / borrow
                 let dr = self.dreg(d, RAX);

@@ -1,47 +1,19 @@
 // std.hash: byte-oriented FNV-1a, CRC-32/ISO-HDLC and SHA-256.
 import std.hex
 
-fn xor32(a0: Int, b0: Int) -> Int {
-  var a = a0
-  var b = b0
-  var p = 1
-  var r = 0
-  for _ in 0..32 {
-    if a % 2 != b % 2 { r = r + p }
-    a = a / 2
-    b = b / 2
-    p = p * 2
-  }
-  return r
-}
+// `a / p + a % p * q` with p = 2^n and q = 2^(32 - n) is `a` rotated right by n; it is written out with literals so
+// that it becomes shifts. There are no bit operators: xor follows from `+` and the AND of the machine
+fn xor32(a: Int, b: Int) -> Int { return a + b - 2 * __and(a, b) }
 
-fn and32(a0: Int, b0: Int) -> Int {
-  var a = a0
-  var b = b0
-  var p = 1
-  var r = 0
-  for _ in 0..32 {
-    if a % 2 == 1 && b % 2 == 1 { r = r + p }
-    a = a / 2
-    b = b / 2
-    p = p * 2
-  }
-  return r
-}
+fn and32(a: Int, b: Int) -> Int { return __and(a, b) }
 
 fn not32(a: Int) -> Int { return 4294967295 - a }
 
+// 2 to the n, n in 0..64 as far as the callers go (56 at most)
 fn pow2(n: Int) -> Int {
   var r = 1
   for _ in 0..n { r = r * 2 }
   return r
-}
-
-fn shr(a: Int, n: Int) -> Int { return a / pow2(n) }
-
-fn rotr(a: Int, n: Int) -> Int {
-  let p = pow2(n)
-  return a / p + (a % p) * pow2(32 - n)
 }
 
 fn add2(a: Int, b: Int) -> Int { return (a + b) % 4294967296 }
@@ -68,19 +40,7 @@ pub fn fnv1a32_bytes(data: view [UInt8]) -> Int {
   return h
 }
 
-fn xor8(a0: Int, b0: Int) -> Int {
-  var a = a0
-  var b = b0
-  var p = 1
-  var r = 0
-  for _ in 0..8 {
-    if a % 2 != b % 2 { r = r + p }
-    a = a / 2
-    b = b / 2
-    p = p * 2
-  }
-  return r
-}
+fn xor8(a: Int, b: Int) -> Int { return a + b - 2 * __and(a, b) }
 
 // the 256 entries of the reflected CRC-32 table (polynomial 0xEDB88320)
 fn crc_table() -> [Int; 256] {
@@ -140,8 +100,6 @@ pub fn crc32_bytes(data: view [UInt8]) -> Int {
   return xor32(c, 4294967295)
 }
 
-fn k_at(k: [Int; 64], i: Int) -> Int { return k[i] }
-
 /// SHA-256 digest of the UTF-8 bytes, returned as 64 lower-case hexadecimal digits.
 pub fn sha256(s: view String) -> String {
   var data = List<Int>.new()
@@ -190,8 +148,57 @@ pub fn hmac_sha256(key: view String, message: view String) -> String {
   return sha256(outer)
 }
 
-fn sha256_digest(data: mut List<Int>) -> String {
+/// The eight words a SHA-256 computation starts from.
+pub fn sha256_start() -> [Int; 8] {
+  return [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
+}
+
+/// Mix one 64-byte block, given as sixteen big-endian words in `w[0..16]`, into `state`. The rest of `w` is scratch.
+/// The building block of `sha256` and of std.crypto; nothing else should need it.
+pub fn sha256_compress(state: mut [Int; 8], w: mut [Int; 64]) {
   let k = [1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221, 3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580, 3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986, 2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895, 666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037, 2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344, 430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779, 1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298]
+  for i in 16..64 {
+    let x = w[i - 15]
+    let y = w[i - 2]
+    let s0 = xor32(xor32((x / 128 + x % 128 * 33554432), (x / 262144 + x % 262144 * 16384)), x / 8)
+    let s1 = xor32(xor32((y / 131072 + y % 131072 * 32768), (y / 524288 + y % 524288 * 8192)), y / 1024)
+    w[i] = add4(w[i - 16], s0, w[i - 7], s1)
+  }
+  var a = state[0]
+  var b = state[1]
+  var c = state[2]
+  var d = state[3]
+  var e = state[4]
+  var f = state[5]
+  var g = state[6]
+  var h = state[7]
+  for i in 0..64 {
+    let s1 = xor32(xor32((e / 64 + e % 64 * 67108864), (e / 2048 + e % 2048 * 2097152)), (e / 33554432 + e % 33554432 * 128))
+    let ch = xor32(and32(e, f), and32(not32(e), g))
+    let t1 = add5(h, s1, ch, k[i], w[i])
+    let s0 = xor32(xor32((a / 4 + a % 4 * 1073741824), (a / 8192 + a % 8192 * 524288)), (a / 4194304 + a % 4194304 * 1024))
+    let maj = xor32(xor32(and32(a, b), and32(a, c)), and32(b, c))
+    let t2 = add2(s0, maj)
+    h = g
+    g = f
+    f = e
+    e = add2(d, t1)
+    d = c
+    c = b
+    b = a
+    a = add2(t1, t2)
+  }
+  state[0] = add2(state[0], a)
+  state[1] = add2(state[1], b)
+  state[2] = add2(state[2], c)
+  state[3] = add2(state[3], d)
+  state[4] = add2(state[4], e)
+  state[5] = add2(state[5], f)
+  state[6] = add2(state[6], g)
+  state[7] = add2(state[7], h)
+}
+
+fn sha256_digest(data: mut List<Int>) -> String {
   let bits = data.len() * 8
   data.push(128)
   while data.len() % 64 != 56 { data.push(0) }
@@ -199,64 +206,20 @@ fn sha256_digest(data: mut List<Int>) -> String {
     let shift = (7 - i) * 8
     data.push((bits / pow2(shift)) % 256)
   }
-  var h0 = 1779033703
-  var h1 = 3144134277
-  var h2 = 1013904242
-  var h3 = 2773480762
-  var h4 = 1359893119
-  var h5 = 2600822924
-  var h6 = 528734635
-  var h7 = 1541459225
+  var state = sha256_start()
+  var w = [0; 64]
   var block = 0
   while block < data.len() {
-    var w = List<Int>.new()
     for i in 0..16 {
       let at = block + i * 4
-      w.push(data.get(at) * 16777216 + data.get(at + 1) * 65536 + data.get(at + 2) * 256 + data.get(at + 3))
+      w[i] = data.get(at) * 16777216 + data.get(at + 1) * 65536 + data.get(at + 2) * 256 + data.get(at + 3)
     }
-    for i in 16..64 {
-      let x = w.get(i - 15)
-      let y = w.get(i - 2)
-      let s0 = xor32(xor32(rotr(x, 7), rotr(x, 18)), shr(x, 3))
-      let s1 = xor32(xor32(rotr(y, 17), rotr(y, 19)), shr(y, 10))
-      w.push(add4(w.get(i - 16), s0, w.get(i - 7), s1))
-    }
-    var a = h0
-    var b = h1
-    var c = h2
-    var d = h3
-    var e = h4
-    var f = h5
-    var g = h6
-    var h = h7
-    for i in 0..64 {
-      let s1 = xor32(xor32(rotr(e, 6), rotr(e, 11)), rotr(e, 25))
-      let ch = xor32(and32(e, f), and32(not32(e), g))
-      let t1 = add5(h, s1, ch, k_at(k, i), w.get(i))
-      let s0 = xor32(xor32(rotr(a, 2), rotr(a, 13)), rotr(a, 22))
-      let maj = xor32(xor32(and32(a, b), and32(a, c)), and32(b, c))
-      let t2 = add2(s0, maj)
-      h = g
-      g = f
-      f = e
-      e = add2(d, t1)
-      d = c
-      c = b
-      b = a
-      a = add2(t1, t2)
-    }
-    h0 = add2(h0, a)
-    h1 = add2(h1, b)
-    h2 = add2(h2, c)
-    h3 = add2(h3, d)
-    h4 = add2(h4, e)
-    h5 = add2(h5, f)
-    h6 = add2(h6, g)
-    h7 = add2(h7, h)
+    sha256_compress(state, w)
     block = block + 64
   }
   var bytes = String.new()
-  for v in [h0, h1, h2, h3, h4, h5, h6, h7] {
+  for i in 0..8 {
+    let v = state[i]
     bytes.push_byte(v / 16777216)
     bytes.push_byte((v / 65536) % 256)
     bytes.push_byte((v / 256) % 256)

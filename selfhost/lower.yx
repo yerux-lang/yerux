@@ -2927,6 +2927,11 @@ fn raw_call(l: mut Lower, tree: view List<ast.AstNode>, name: view String, args:
     emit(l, move i)
     return result
   }
+  if name == "__and" {
+    let left = expression(l, tree, first)
+    let right = expression(l, tree, tree.at(first).end)
+    return numeric(l, "BitAnd", left, right)
+  }
   if name == "__alloc" || name == "__free" ||
     name == "__load8" || name == "__load64" || name == "__store8" || name == "__store64" {
     let address = expression(l, tree, first)

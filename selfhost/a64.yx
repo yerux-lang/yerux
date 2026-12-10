@@ -1120,6 +1120,7 @@ fn binary(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int) {
   if i.name == "AddU" || i.name == "WAdd" { a.code.push(0x8b010000) }
   else if i.name == "SubU" || i.name == "WSub" { a.code.push(0xcb010000) }
   else if i.name == "MulU" || i.name == "WMul" { a.code.push(0x9b017c00) }
+  else if i.name == "BitAnd" { a.code.push(0x8a010000) }
   else if i.name == "Add" || i.name == "UAdd" {
     a.code.push(0xab010000)
     let cond = if i.name == "Add" { 6 } else { 2 }
