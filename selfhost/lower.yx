@@ -64,6 +64,8 @@ struct Signature {
   takes: List<String>,
   // by parameter, whether it is an array of a fixed length: the array itself is lent to it, not a slice of it
   fixed: List<Bool>,
+  // by parameter, the type of an aggregate that owns nothing and is passed by value (the caller hands over a copy)
+  copied: List<String>,
 }
 
 // A C symbol has no body and has its own numbering in the IR.
@@ -3411,6 +3413,7 @@ fn library_signature(name: view String) -> Signature {
     sub: type_terms.empty(),
     takes: List<String>.new(),
     fixed: List<Bool>.new(),
+    copied: List<String>.new(),
   }
 }
 
@@ -6916,6 +6919,7 @@ fn signature_of(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: vi
   var lent = List<Bool>.new()
   var takes = List<String>.new()
   var fixed = List<Bool>.new()
+  var copied = List<String>.new()
   var receiver = false
   var consumes_receiver = false
   let parameters = ast.child(tree, node, 2)
@@ -6929,12 +6933,16 @@ fn signature_of(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: vi
       let size = words(l, ty)
       by_address = tree.at(mode).tag == "View" && (owns(l, ty) || is_slice(ty) || ty.starts_with("$dyn<"))
       fixed.push(is_array(ty))
+      var plain = String.new()
+      if tree.at(mode).tag != "Mut" && !is_scalar(ty) && !owns(l, ty) && !is_slice(ty) && ty != "Text" { plain = String.from(ty) }
+      copied.push(move plain)
       var taken = String.new()
       if tree.at(mode).tag == "Own" && owns(l, ty) { taken = move ty }
       takes.push(move taken)
     } else {
       fixed.push(is_array(owner))
       takes.push(String.new())
+      copied.push(String.new())
       receiver = true
       consumes_receiver = tree.at(mode).tag == "Own"
       by_address = tree.at(mode).tag == "View" && owns(l, owner)
@@ -6948,7 +6956,7 @@ fn signature_of(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: vi
     result = type_terms.substitute(type_name(l, tree, declared), sub)
     let size = words(l, result)
   }
-  return Signature { name: String.from(name), result: move result, lent: move lent, receiver: receiver, consumes_receiver: consumes_receiver, lib: from_library(l, node), sub: move sub, takes: move takes, fixed: move fixed }
+  return Signature { name: String.from(name), result: move result, lent: move lent, receiver: receiver, consumes_receiver: consumes_receiver, lib: from_library(l, node), sub: move sub, takes: move takes, fixed: move fixed, copied: move copied }
 }
 
 // ---------- function values ----------
@@ -6983,6 +6991,7 @@ fn closure_signature(l: view Lower, tree: view List<ast.AstNode>, k: Int) -> Sig
     sub: type_terms.copy(entry.sub),
     takes: List<String>.new(),
     fixed: List<Bool>.new(),
+    copied: List<String>.new(),
   }
 }
 
@@ -7313,7 +7322,8 @@ fn thunk(l: mut Lower, target: Int) -> ir.Function {
   for k in first..count {
     let at = k - first
     let ty = String.from(l.signatures.at(target).takes.at(at))
-    if ty == "" { values.push(k) } else {
+    let plain = String.from(l.signatures.at(target).copied.at(at))
+    if plain != "" { values.push(copy_temporary(l, k, plain)) } else if ty == "" { values.push(k) } else {
       clear_flag(l, flags.at(at))
       values.push(copy_temporary(l, k, ty))
     }

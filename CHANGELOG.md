@@ -2,6 +2,10 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
+## Unreleased
+
+- `selfhost/lower.yx` copies a by-value aggregate in the thunk of a function used as a value, like Rust.
+
 ## 2.0.0-rc3
 
 - New logo: a raspberry shield with a black leaf-shaped Y with a keyhole, for the organization and the VS Code extension (0.4.0, new icon).

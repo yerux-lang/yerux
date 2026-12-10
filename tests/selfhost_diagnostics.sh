@@ -31,6 +31,7 @@ full=(
   e2340_pattern_range_mixed e2341_duplicate_field e2342_item_without_body e2343_interpolation_column
   e2344_nesting_parentheses e2346_empty_generic_list
   e2567_step_zero e2568_step_typed_zero e2569_generic_expansion
+  e2627_type_of_a_module_not_imported e2627_unfinished_item_after_derive e2628_unknown_type_before_a_syntax_error
 )
 for name in "${full[@]}"; do
   status=0

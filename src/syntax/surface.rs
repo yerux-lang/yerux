@@ -155,6 +155,14 @@ impl Parser {
     }
 
     pub(super) fn source_type(&mut self) -> PR<Ty> {
+        // `shared fn(..)`: a word only here, right before `fn(` on its line
+        let shared = self.is_kw("shared")
+            && matches!(self.peek_at(1), Tok::Id(k) if k == "fn")
+            && *self.peek_at(2) == Tok::Sym("(")
+            && self.t[self.i + 1].pos.line == self.pos().line;
+        if shared {
+            self.bump();
+        }
         let text = if self.source_eat_kw("fn") {
             self.expect_sym("(")?;
             let params = self.source_list(")", |p| {
@@ -165,7 +173,8 @@ impl Parser {
                     [mode_name(mode).into(), p.source_ty_text(ty)],
                 ))
             })?;
-            node("FnType", [list(params), self.source_ret()?])
+            let tag = if shared { "SharedFnType" } else { "FnType" };
+            node(tag, [list(params), self.source_ret()?])
         } else if self.source_eat_kw("dyn") {
             node("DynType", [name(&self.source_path()?)])
         } else if self.eat_sym("[") {
