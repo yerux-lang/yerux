@@ -5257,8 +5257,20 @@ fn for_temporary(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
 }
 
 // A borrowed sequence counts to its original length. An array literal is kept in its own slot.
-fn for_sequence(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view String) {
-  let source = ast.child(tree, node, 3)
+fn for_sequence(l: mut Lower, tree: view List<ast.AstNode>, node: Int, given: view String) {
+  var source = ast.child(tree, node, 3)
+  // `for x in v[from..to]` walks part of `v` in place
+  var from = -1
+  var to = -1
+  let part = tree.at(source).tag == "Slice"
+  if part {
+    from = ast.child(tree, source, 1)
+    to = ast.child(tree, source, 2)
+    source = ast.child(tree, source, 0)
+  }
+  let slice_site = ast.child(tree, node, 3)
+  var ty = String.from(given)
+  if part { ty = receiver_type(l, source) }
   let mutable = tree.at(ast.child(tree, node, 2)).tag == "true"
   let plain_for = tree.at(ast.child(tree, node, 0)).tag == "_" && tree.at(ast.child(tree, node, 4)).tag == "_"
   let temporary = tree.at(source).tag == "Call" || tree.at(source).tag == "Move" || (tree.at(source).tag == "Un" && ast.name_at(tree, source, 0) == "?") || (tree.at(source).tag == "Method" && !is_element(l, tree, source))
@@ -5268,6 +5280,7 @@ fn for_sequence(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view 
     (tree.at(source).tag != "Var" && tree.at(source).tag != "Field" && !literal && (array || !temporary)) {
     unsupported("this `for` over {ty}")
   }
+  if part && tree.at(source).tag != "Var" && tree.at(source).tag != "Field" { unsupported("this `for` over a slice") }
   if !array && temporary {
     for_temporary(l, tree, node)
     return
@@ -5277,23 +5290,37 @@ fn for_sequence(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view 
   // `for mut x in list` names the elements themselves
   if mutable && (temporary || held == "Bool") { unsupported("this `for mut` over {ty}") }
   let saved = l.site
-  position(l, tree, source)
+  position(l, tree, slice_site)
   let loop_site = l.site
+  var counter = -1
+  var limit = -1
+  if part {
+    if tree.at(from).tag == "_" {
+      let zero = constant(l, 0)
+      counter = register(l)
+      copy(l, counter, zero)
+    } else { counter = register_for(l, tree, from) }
+    if tree.at(to).tag != "_" { limit = register_for(l, tree, to) }
+  }
   let first = place(l, tree, source)
   let whole = offset_by(l, first.base, first.offset)
   var size = 0
   var length = -1
   if array {
     size = array_length(ty)
-    length = constant(l, size)
-  } else {
+    if limit < 0 { length = constant(l, size) }
+  } else if limit < 0 {
     length = load_header(l, whole, 8)
   }
-  let limit = register(l)
-  copy(l, limit, length)
-  let zero = constant(l, 0)
-  let counter = register(l)
-  copy(l, counter, zero)
+  if limit < 0 {
+    limit = register(l)
+    copy(l, limit, length)
+  }
+  if part { check_part(l, tree, source, counter, limit, size) } else {
+    let zero = constant(l, 0)
+    counter = register(l)
+    copy(l, counter, zero)
+  }
   let head = block(l)
   let inside = block(l)
   let end = block(l)
@@ -5343,6 +5370,43 @@ fn for_sequence(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view 
   l.site = saved
   let done = l.loops.pop()
   l.current = end
+}
+
+// `from <= to <= len`, or the loop does not start
+fn check_part(l: mut Lower, tree: view List<ast.AstNode>, source: Int, from: Int, to: Int, size: Int) {
+  let outside = block(l)
+  let inside = block(l)
+  let after = block(l)
+  let last = block(l)
+  let middle = block(l)
+  let zero = constant(l, 0)
+  let negative = binary(l, "Lt", from, zero)
+  terminate(l, ir.Term.Branch(negative, outside, middle))
+  l.current = middle
+  let crossed = binary(l, "Gt", from, to)
+  terminate(l, ir.Term.Branch(crossed, outside, last))
+  l.current = last
+  var length = -1
+  if size > 0 { length = constant(l, size) } else {
+    let at = place(l, tree, source)
+    let whole = offset_by(l, at.base, at.offset)
+    length = load_header(l, whole, 8)
+  }
+  let past = binary(l, "Gt", to, length)
+  terminate(l, ir.Term.Branch(past, outside, inside))
+  l.current = outside
+  let message = text_hex(l, "696e646578206f7574206f662072616e6765")
+  let bytes = offset_by(l, message, 8)
+  let count = load(l, message, 0)
+  mark_position(l)
+  emit(l, instruction(ir.Kind.Panic, -1, bytes, count, 0))
+  let unused = register(l)
+  terminate(l, ir.Term.Unreachable)
+  l.current = block(l)
+  jump(l, after)
+  l.current = inside
+  jump(l, after)
+  l.current = after
 }
 
 fn register_for(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
