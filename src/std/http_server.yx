@@ -18,6 +18,7 @@
 //
 // Hostile input never panics: every violation is a 4xx/5xx answer and the connection is closed. Nothing is read or
 // buffered beyond the limits of `Config`.
+import std.compress
 import std.fs
 import std.io
 import std.json as jsonlib
@@ -128,6 +129,13 @@ pub struct Response {
 /// changes lives in `Locked`, `Mutex` or `Atomic` fields.
 pub trait Handler {
   fn handle(view self, req: view Request) -> Response
+
+  /// Whether `stream` answers this request instead of `handle`.
+  fn streams(view self, req: view Request) -> Bool { return false }
+
+  /// An answer written as it is made (server-sent events, a long download). The connection closes when it returns;
+  /// until then it occupies one of the `workers`.
+  fn stream(view self, req: view Request, out: mut Stream) {}
 }
 
 // ───────────────────────── responses ─────────────────────────
@@ -1204,6 +1212,14 @@ impl<H: Handler> TestClient<H> {
     match parse(raw, 0, self.cfg) {
       Done(req, used) => {
         if used != raw.len() { return Err("test client accepts exactly one request") }
+        if self.handler.streams(req) {
+          var out = new_stream(None, stop_handle(), self.cfg)
+          self.handler.stream(req, out)
+          var answer = empty(out.status)
+          add_header(answer, "Content-Type", out.content_type)
+          answer.body = out.written.clone()
+          return Ok(move answer)
+        }
         return Ok(self.handler.handle(req))
       }
       Need(_) => { return Err("test client request is incomplete") }
@@ -1214,6 +1230,109 @@ impl<H: Handler> TestClient<H> {
       }
     }
   }
+}
+
+// ───────────────────────── streaming ─────────────────────────
+
+/// The connection of an answer that `Handler.stream` writes piece by piece.
+pub struct Stream {
+  conn: Option<net.TcpStream>,
+  /// the body so far, when there is no socket (the test client)
+  written: String,
+  status: Int,
+  content_type: String,
+  stop: Stop,
+  write_timeout_ms: Int,
+  failed: Bool,
+}
+
+fn new_stream(conn: Option<net.TcpStream>, stop: view Stop, cfg: view Config) -> Stream {
+  return Stream {
+    conn: move conn, written: String.new(), status: 0, content_type: String.new(), stop: stop.share(),
+    write_timeout_ms: cfg.write_timeout_ms, failed: false,
+  }
+}
+
+impl Stream {
+  fn write(mut self, data: view String) -> Bool {
+    if self.failed { return false }
+    var sent = true
+    var socket = false
+    match self.conn {
+      Some(conn) => {
+        socket = true
+        let t = net.set_write_timeout(conn, self.write_timeout_ms)
+        match net.write(conn, data) {
+          Ok(_) => {}
+          Err(_) => { sent = false }
+        }
+      }
+      None => {}
+    }
+    if !socket { self.written.push_str(data) }
+    if !sent { self.failed = true }
+    return sent
+  }
+
+  /// Sends the status and the headers; the body is what `send` writes until `stream` returns.
+  fn start(mut self, status: Int, content_type: view String) -> Bool {
+    self.status = status
+    self.content_type = content_type.clone()
+    if self.conn.is_none() { return true }
+    return self.write("HTTP/1.1 {status} {reason(status)}\r\nServer: yerux\r\nContent-Type: {clean(content_type)}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n")
+  }
+
+  /// A piece of the body; false when the client has gone.
+  fn send(mut self, data: view String) -> Bool { return self.write(data) }
+
+  /// One server-sent event (`name` "" is the default, "message"), of as many `data:` lines as `data` has; false
+  /// when the client has gone. Start the answer with `start(200, "text/event-stream")`.
+  fn event(mut self, name: view String, data: view String) -> Bool {
+    var out = String.new()
+    if !name.is_empty() { out.push_str("event: {clean(name)}\n") }
+    let lines = data.split("\n")
+    for i in 0..lines.len() { out.push_str("data: {clean(lines.at(i))}\n") }
+    out.push_str("\n")
+    return self.write(out)
+  }
+
+  /// False once a write failed or the server was asked to stop: a loop of events ends then.
+  fn open(view self) -> Bool { return !self.failed && !self.stop.requested() }
+}
+
+// whether the client says it takes `coding`
+fn accepts(req: view Request, coding: view String) -> Bool {
+  match header(req, "accept-encoding") {
+    Some(value) => {
+      let parts = value.to_lower().split(",")
+      for i in 0..parts.len() {
+        let pieces = parts.at(i).split(";")
+        if !pieces.at(0).trim().eq(coding) { continue }
+        if pieces.len() < 2 { return true }
+        let weight = String.from(pieces.at(1).trim())
+        return !(weight.eq("q=0") || weight.eq("q=0.0") || weight.eq("q=0.00") || weight.eq("q=0.000"))
+      }
+    }
+    None => {}
+  }
+  return false
+}
+
+/// Compresses the body of `r` with gzip when the client takes it, the body is text of 256 bytes or more and it
+/// is not encoded already; true when it did.
+pub fn gzip_response(req: view Request, r: mut Response) -> Bool {
+  if r.body.len() < 256 || !accepts(req, "gzip") { return false }
+  var kind = String.new()
+  for i in 0..r.headers.len() {
+    let name = r.headers.at(i).0.to_lower()
+    if name.eq("content-encoding") { return false }
+    if name.eq("content-type") { kind = r.headers.at(i).1.to_lower() }
+  }
+  if !(kind.starts_with("text/") || textlib.contains(kind, "json") || textlib.contains(kind, "javascript") || textlib.contains(kind, "xml")) { return false }
+  r.body = compress.gzip(r.body)
+  add_header(r, "Content-Encoding", "gzip")
+  add_header(r, "Vary", "Accept-Encoding")
+  return true
 }
 
 // ───────────────────────── router ─────────────────────────
@@ -1481,6 +1600,11 @@ fn serve_connection<H: Handler>(stream: net.TcpStream, handler: view H, cfg: vie
         continued = false
         started = 0
         served = served + 1
+        if handler.streams(req) {
+          var out = new_stream(Some(move stream), stop, cfg)
+          handler.stream(req, out)
+          return served
+        }
         var resp = handler.handle(req)
         var close = resp.close || !req.keep_alive || served >= cfg.max_requests || stop.requested()
         let head_only = req.method.eq("HEAD")

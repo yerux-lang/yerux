@@ -66,6 +66,8 @@ pkg std.collections, func vecdeque_push_back<T>(q: mut List<T>, value: T) ()
 pkg std.collections, func vecdeque_push_front<T>(q: mut List<T>, value: T) ()
 pkg std.compress, func compress(input: view String) String
 pkg std.compress, func decompress(input: view String) Result<String, String>
+pkg std.compress, func gunzip(input: view String) Result<String, String>
+pkg std.compress, func gzip(input: view String) String
 pkg std.config, func field_bool(source: view Config, problems: mut List<String>, section: view String, env_prefix: view String, name: view String) Bool
 pkg std.config, func field_int(source: view Config, problems: mut List<String>, section: view String, env_prefix: view String, name: view String) Int
 pkg std.config, func field_opt_bool(source: view Config, problems: mut List<String>, section: view String, env_prefix: view String, name: view String) Option<Bool>
@@ -188,6 +190,7 @@ pkg std.http_server, func content_type(name: view String) Text
 pkg std.http_server, func cookie(req: view Request, name: view String) Option<String>
 pkg std.http_server, func empty(status: Int) Response
 pkg std.http_server, func form_urlencoded(req: view Request) Result<List<(String, String)>, String>
+pkg std.http_server, func gzip_response(req: view Request, r: mut Response) Bool
 pkg std.http_server, func header(req: view Request, name: Text) Option<String>
 pkg std.http_server, func json(status: Int, body: view String) Response
 pkg std.http_server, func json_error(status: Int, message: view String) Response

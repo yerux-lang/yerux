@@ -1,0 +1,55 @@
+// mode: run
+// `compress.gzip` and `gunzip`: round trips (text, repeats, bytes that do not compress, nothing), the bytes the
+// system `gzip` makes of "hello hello hello\n" (a fixed block) read back, and what is refused.
+import std.compress
+
+fn round(label: Text, data: view String) {
+  let packed = compress.gzip(data)
+  match compress.gunzip(packed) {
+    Ok(plain) => { print("{label}: {data.len()} bytes, packed smaller: {packed.len() < data.len()}, same: {plain.eq(data)}") }
+    Err(problem) => { print("{label}: {problem}") }
+  }
+}
+
+fn refused(data: view String) {
+  match compress.gunzip(data) {
+    Ok(plain) => { print("read {plain.len()} bytes") }
+    Err(problem) => { print(problem) }
+  }
+}
+
+fn from_bytes(bytes: view [Int]) -> String {
+  var out = String.new()
+  for i in 0..bytes.len() { out.push_byte(bytes[i]) }
+  return move out
+}
+
+fn main() {
+  var text = String.new()
+  for i in 0..200 { text.push_str("line {i % 7} of the text\n") }
+  round("text", text)
+  var noise = String.new()
+  var seed = 1
+  for i in 0..70000 {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    noise.push_byte(seed / 65536 % 256)
+  }
+  round("noise", noise)
+  round("empty", "")
+  round("one", "x")
+  let theirs = from_bytes([31, 139, 8, 0, 0, 0, 0, 0, 2, 3, 203, 72, 205, 201, 201, 87, 200, 64, 144, 92, 0, 59, 124, 138, 223, 18, 0, 0, 0])
+  match compress.gunzip(theirs) {
+    Ok(plain) => { print(plain) }
+    Err(problem) => { print(problem) }
+  }
+  refused("junk")
+  var short = String.new()
+  short.push_slice(theirs, 0, 20)
+  refused(short)
+  // the checksum changed
+  var wrong = String.new()
+  for i in 0..theirs.len() {
+    if i == theirs.len() - 6 { wrong.push_byte((theirs.byte(i) + 1) % 256) } else { wrong.push_byte(theirs.byte(i)) }
+  }
+  refused(wrong)
+}

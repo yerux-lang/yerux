@@ -1500,8 +1500,12 @@ module rewriter qualifies the variant in a pattern too. The struct is `CorsRules
 
 ### 365. Open: missing for a web framework
 
-- No streaming body (server-sent events), no connection upgrade (WebSocket) in `std.http.server`.
-- `std.compress` is a run-length code, not gzip or deflate: there is no compression layer.
+- Closed: server-sent events (`Handler.streams`/`stream`) and gzip (`compress.gzip`/`gunzip`,
+  `server.gzip_response`). A stream holds one of the `workers`; many idle subscribers need an event loop.
+- No connection upgrade (WebSocket). A design that fits: a third default method, `upgrades(req) -> Bool` with
+  `upgraded(req, socket: mut WebSocket)`, the handshake (SHA-1 and base64 of the key; std has no SHA-1) in
+  `std.http.server` and `recv() -> Option<Message>`/`send` over the framing. It holds a worker like a stream, so it
+  is useful for a few connections only until the server has an event loop; that is why it is not done.
 - A running call can not be cancelled, so a timeout only replaces a late answer.
 - `derive FromForm` is not a trait: a generic `query<T>(req)` can not be written.
 - No generic type alias (`type Handler<S> = shared fn(..)`), so the handler signature is written out in the library.

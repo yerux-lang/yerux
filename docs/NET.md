@@ -191,3 +191,27 @@ socket; `tests/http_server.sh` runs a 15000-input pass in `run_all`). Measured: 
 1172197 fragments and 8831 live-server exchanges with 0 invariant violations, 0 verdicts that changed with more bytes and 0 answers that differ from the parser's verdict. The fuzzer found one real bug
 in the first version (the `String.slice` panic above) and one design flaw (a too-large head and a malformed request line
 were refused differently depending on how the bytes were split).
+
+## Streaming answers and compression
+
+A handler that returns `true` from `streams(req)` answers that request in `stream(req, out: mut server.Stream)`
+instead of `handle`. `out.start(status, content_type)` sends the head, `out.send(data)` a piece of the body and
+`out.event(name, data)` one server-sent event; each returns `false` when the client has gone. `out.open()` is
+`false` after a failed write or once the server is stopping, so a loop of events ends on it. The connection
+closes when `stream` returns (no chunked encoding), and the worker that runs it serves nothing else meanwhile:
+`cfg.workers` bounds the number of open streams.
+
+```yerux
+fn streams(view self, req: view server.Request) -> Bool { return req.path.eq("/events") }
+
+fn stream(view self, req: view server.Request, out: mut server.Stream) {
+  if !out.start(200, "text/event-stream") { return }
+  for i in 0..10 {
+    if !out.open() || !out.event("tick", "{i}") { return }
+  }
+}
+```
+
+`server.gzip_response(req, answer)` compresses the body of an answer when the request accepts gzip, the body is
+text, JSON, JavaScript or XML of 256 bytes or more and has no `Content-Encoding`. Call it at the end of
+`handle`. Do not use it on answers that echo a secret next to text the requester chose (BREACH).

@@ -316,6 +316,8 @@ First stable release. The Rust compiler is the official implementation; the self
 
 ## Unreleased
 
+- `std.compress.gzip`/`gunzip`; `std.http.server` streams answers (`Handler.streams`/`stream`, server-sent
+  events) and compresses them on request (`gzip_response`).
 - `?` finds the error conversion `<target>_from_<source>` across modules (it asked for a mangled name).
 - `frameworks/axum-like`: a framework in the style of Axum with a router built once, and three of its examples.
 - `shared fn(..)`: a function value that crosses threads, made from a named function or a closure without captures.

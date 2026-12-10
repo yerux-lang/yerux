@@ -1,0 +1,63 @@
+// mode: run
+// `Handler.streams`/`stream`: server-sent events through the test client, and `gzip_response`.
+import std.compress
+import std.http.server
+
+struct Site {}
+
+impl server.Handler for Site {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    var body = String.new()
+    for i in 0..40 { body.push_str("the same line {i % 3}\n") }
+    var answer = server.text(200, body)
+    let _ = server.gzip_response(req, answer)
+    return move answer
+  }
+
+  fn streams(view self, req: view server.Request) -> Bool { return req.path.eq("/events") }
+
+  fn stream(view self, req: view server.Request, out: mut server.Stream) {
+    if !out.start(200, "text/event-stream") { return }
+    for i in 0..3 {
+      if !out.open() || !out.event("tick", "{i}") { return }
+    }
+    let _ = out.event("", "two\nlines")
+  }
+}
+
+fn encoding(answer: view server.Response) -> String {
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.eq("Content-Encoding") { return answer.headers.at(i).1.clone() }
+  }
+  return String.from("none")
+}
+
+fn main() {
+  let client = server.test_client(Site {})
+  match client.request("GET /events HTTP/1.1\r\nHost: x\r\n\r\n") {
+    Ok(answer) => {
+      print(answer.status)
+      print(answer.body)
+    }
+    Err(problem) => { print(problem) }
+  }
+  for accept in 0..3 {
+    var line = String.from("")
+    if accept == 1 { line = String.from("Accept-Encoding: br, gzip\r\n") }
+    if accept == 2 { line = String.from("Accept-Encoding: gzip;q=0\r\n") }
+    match client.request("GET / HTTP/1.1\r\nHost: x\r\n{line}\r\n") {
+      Ok(answer) => {
+        let coding = encoding(answer)
+        if coding.eq("gzip") {
+          match compress.gunzip(answer.body) {
+            Ok(plain) => { print("gzip, smaller: {answer.body.len() < plain.len()}, {plain.len()} bytes inside") }
+            Err(problem) => { print(problem) }
+          }
+        } else {
+          print("{coding}: {answer.body.len()} bytes")
+        }
+      }
+      Err(problem) => { print(problem) }
+    }
+  }
+}

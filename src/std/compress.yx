@@ -1,5 +1,7 @@
-// std.compress: small, dependency-free byte-oriented run-length encoding.
-// Format: repeated (count, byte) pairs, count in 1..255. This is not gzip/deflate.
+// std.compress: `gzip`/`gunzip` (RFC 1952 and 1951, what HTTP and the `gzip` tool use), and a byte-oriented
+// run-length encoding, `compress`/`decompress`, of (count, byte) pairs with count in 1..255.
+import std.hash
+
 pub fn compress(input: view String) -> String {
     var out = String.new()
     var i = 0
@@ -46,4 +48,389 @@ pub fn decompress(input: view String) -> Result<String, String> {
         i = i + 2
     }
     return Ok(move out)
+}
+
+// ───────────────────────── gzip ─────────────────────────
+
+// the lengths and distances of RFC 1951 3.2.5: the smallest value of each code and its extra bits
+fn length_bases() -> List<Int> {
+  var out = List<Int>.new()
+  var value = 3
+  for code in 0..28 {
+    out.push(value)
+    value = value + power(length_extra(code))
+  }
+  out.push(258)
+  return move out
+}
+
+fn length_extra(code: Int) -> Int {
+  if code < 8 || code == 28 { return 0 }
+  return code / 4 - 1
+}
+
+fn distance_bases() -> List<Int> {
+  var out = List<Int>.new()
+  var value = 1
+  for code in 0..30 {
+    out.push(value)
+    value = value + power(distance_extra(code))
+  }
+  return move out
+}
+
+fn distance_extra(code: Int) -> Int {
+  if code < 4 { return 0 }
+  return code / 2 - 1
+}
+
+fn power(bits: Int) -> Int {
+  var n = 1
+  for i in 0..bits { n = n * 2 }
+  return n
+}
+
+struct BitWriter { out: String, held: Int, count: Int }
+
+impl BitWriter {
+  // `width` bits of `value`, the lowest first
+  fn bits(mut self, value: Int, width: Int) {
+    self.held = self.held + value * power(self.count)
+    self.count = self.count + width
+    while self.count >= 8 {
+      self.out.push_byte(self.held % 256)
+      self.held = self.held / 256
+      self.count = self.count - 8
+    }
+  }
+
+  // a Huffman code goes with its highest bit first
+  fn code(mut self, value: Int, width: Int) {
+    var rest = value
+    var turned = 0
+    for i in 0..width {
+      turned = turned * 2 + rest % 2
+      rest = rest / 2
+    }
+    self.bits(turned, width)
+  }
+
+  // a literal or length symbol of the fixed code
+  fn symbol(mut self, value: Int) {
+    if value < 144 { self.code(48 + value, 8) }
+    else if value < 256 { self.code(400 + value - 144, 9) }
+    else if value < 280 { self.code(value - 256, 7) }
+    else { self.code(192 + value - 280, 8) }
+  }
+
+  fn finish(mut self) {
+    if self.count > 0 { self.out.push_byte(self.held % 256) }
+    self.held = 0
+    self.count = 0
+  }
+}
+
+fn hash3(input: view String, at: Int) -> Int {
+  return (input.byte(at) * 1024 + input.byte(at + 1) * 32 + input.byte(at + 2)) % 32768
+}
+
+// one block with the fixed Huffman code, repeats found by chains of the positions that start with the same 3 bytes
+fn deflate(w: mut BitWriter, input: view String) {
+  let lengths = length_bases()
+  let distances = distance_bases()
+  var head = List<Int>.new()
+  var previous = List<Int>.new()
+  for i in 0..32768 {
+    head.push(-1)
+    previous.push(-1)
+  }
+  w.bits(1, 1)
+  w.bits(1, 2)
+  var at = 0
+  while at < input.len() {
+    var best = 0
+    var distance = 0
+    if at + 2 < input.len() {
+      var most = input.len() - at
+      if most > 258 { most = 258 }
+      var from = head.at(hash3(input, at))
+      var tries = 64
+      while from >= 0 && at - from <= 32768 && tries > 0 {
+        var n = 0
+        while n < most && input.byte(from + n) == input.byte(at + n) { n = n + 1 }
+        if n > best {
+          best = n
+          distance = at - from
+          if n == most { break }
+        }
+        let older = previous.at(from % 32768)
+        if older >= from { break }
+        from = older
+        tries = tries - 1
+      }
+    }
+    var taken = 1
+    if best >= 3 {
+      var code = 28
+      while lengths.at(code) > best { code = code - 1 }
+      w.symbol(257 + code)
+      w.bits(best - lengths.at(code), length_extra(code))
+      var far = 29
+      while distances.at(far) > distance { far = far - 1 }
+      w.code(far, 5)
+      w.bits(distance - distances.at(far), distance_extra(far))
+      taken = best
+    } else {
+      w.symbol(input.byte(at))
+    }
+    for k in 0..taken {
+      if at + 2 < input.len() {
+        let h = hash3(input, at)
+        previous.set(at % 32768, head.at(h))
+        head.set(h, at)
+      }
+      at = at + 1
+    }
+  }
+  w.symbol(256)
+  w.finish()
+}
+
+// stored blocks of at most 65535 bytes, each after its byte of flags and its length twice (once inverted)
+fn store(out: mut String, input: view String) {
+  var at = 0
+  while true {
+    var length = input.len() - at
+    if length > 65535 { length = 65535 }
+    if at + length == input.len() { out.push_byte(1) } else { out.push_byte(0) }
+    out.push_byte(length % 256)
+    out.push_byte(length / 256)
+    out.push_byte((65535 - length) % 256)
+    out.push_byte((65535 - length) / 256)
+    out.push_slice(input, at, at + length)
+    at = at + length
+    if at == input.len() { break }
+  }
+}
+
+fn push_le(out: mut String, value: Int) {
+  var rest = value
+  for i in 0..4 {
+    out.push_byte(rest % 256)
+    rest = rest / 256
+  }
+}
+
+/// `input` in the gzip format (RFC 1952): what `Content-Encoding: gzip` means and `gunzip` reads.
+pub fn gzip(input: view String) -> String {
+  var w = BitWriter { out: String.new(), held: 0, count: 0 }
+  // magic, deflate, no flags, no time, no hints, unknown system
+  w.out.push_byte(31)
+  w.out.push_byte(139)
+  w.out.push_byte(8)
+  for i in 0..6 { w.out.push_byte(0) }
+  w.out.push_byte(255)
+  deflate(w, input)
+  // data that does not repeat grows under the fixed code: then it is stored as it is
+  if w.out.len() - 10 > input.len() + 5 * (input.len() / 65535 + 1) {
+    // (not `slice`: these are bytes, not text)
+    var header = String.new()
+    header.push_slice(w.out, 0, 10)
+    store(header, input)
+    w.out = move header
+  }
+  push_le(w.out, hash.crc32(input))
+  push_le(w.out, input.len() % 4294967296)
+  return w.out.clone()
+}
+
+struct BitReader { at: Int, end: Int, held: Int, count: Int, failed: Bool }
+
+impl BitReader {
+  fn bits(mut self, input: view String, width: Int) -> Int {
+    while self.count < width {
+      if self.at >= self.end {
+        self.failed = true
+        return 0
+      }
+      self.held = self.held + input.byte(self.at) * power(self.count)
+      self.at = self.at + 1
+      self.count = self.count + 8
+    }
+    let scale = power(width)
+    let value = self.held % scale
+    self.held = self.held / scale
+    self.count = self.count - width
+    return value
+  }
+}
+
+// a canonical Huffman code: how many codes have each length, and the symbols in the order of their codes
+struct Code { counts: List<Int>, symbols: List<Int> }
+
+// None when the lengths ask for more codes than there are
+fn code_of(lengths: view List<Int>, first: Int, n: Int) -> Option<Code> {
+  var counts = List<Int>.new()
+  for i in 0..16 { counts.push(0) }
+  for i in first..first + n { counts.set(lengths.at(i), counts.at(lengths.at(i)) + 1) }
+  var left = 1
+  for width in 1..16 {
+    left = left * 2 - counts.at(width)
+    if left < 0 { return None }
+  }
+  var symbols = List<Int>.new()
+  for width in 1..16 {
+    for i in 0..n {
+      if lengths.at(first + i) == width { symbols.push(i) }
+    }
+  }
+  return Some(Code { counts: move counts, symbols: move symbols })
+}
+
+fn next_symbol(r: mut BitReader, input: view String, code: view Code) -> Int {
+  var value = 0
+  var first = 0
+  var index = 0
+  for width in 1..16 {
+    value = value + r.bits(input, 1)
+    if r.failed { return -1 }
+    let count = code.counts.at(width)
+    if value - first < count { return code.symbols.at(index + value - first) }
+    index = index + count
+    first = (first + count) * 2
+    value = value * 2
+  }
+  r.failed = true
+  return -1
+}
+
+const GUNZIP_LIMIT: Int = 67108864
+
+// the symbols of a block, up to its end mark
+fn inflate_block(r: mut BitReader, input: view String, out: mut String, literals: view Code, far: view Code) -> Bool {
+  let lengths = length_bases()
+  let distances = distance_bases()
+  while true {
+    let symbol = next_symbol(r, input, literals)
+    if symbol < 0 || out.len() > GUNZIP_LIMIT { return false }
+    if symbol == 256 { return true }
+    if symbol < 256 {
+      out.push_byte(symbol)
+      continue
+    }
+    if symbol > 285 { return false }
+    let length = lengths.at(symbol - 257) + r.bits(input, length_extra(symbol - 257))
+    let code = next_symbol(r, input, far)
+    if code < 0 || code > 29 { return false }
+    let distance = distances.at(code) + r.bits(input, distance_extra(code))
+    if r.failed || distance > out.len() { return false }
+    // byte by byte: a repeat may overlap itself
+    for k in 0..length {
+      let b = out.byte(out.len() - distance)
+      out.push_byte(b)
+    }
+  }
+  return false
+}
+
+fn fixed_block(r: mut BitReader, input: view String, out: mut String) -> Bool {
+  var lengths = List<Int>.new()
+  for i in 0..288 {
+    if i < 144 { lengths.push(8) }
+    else if i < 256 { lengths.push(9) }
+    else if i < 280 { lengths.push(7) }
+    else { lengths.push(8) }
+  }
+  for i in 0..30 { lengths.push(5) }
+  let literals = match code_of(lengths, 0, 288) { Some(c) => { move c } None => { return false } }
+  let far = match code_of(lengths, 288, 30) { Some(c) => { move c } None => { return false } }
+  return inflate_block(r, input, out, literals, far)
+}
+
+// the block that carries its own codes, themselves Huffman coded
+fn dynamic_block(r: mut BitReader, input: view String, out: mut String) -> Bool {
+  let literal_count = r.bits(input, 5) + 257
+  let far_count = r.bits(input, 5) + 1
+  let meta_count = r.bits(input, 4) + 4
+  if r.failed || literal_count > 286 || far_count > 30 { return false }
+  let order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+  var meta = List<Int>.new()
+  for i in 0..19 { meta.push(0) }
+  for i in 0..meta_count { meta.set(order[i], r.bits(input, 3)) }
+  let widths = match code_of(meta, 0, 19) { Some(c) => { move c } None => { return false } }
+  var lengths = List<Int>.new()
+  while lengths.len() < literal_count + far_count {
+    let symbol = next_symbol(r, input, widths)
+    if symbol < 0 { return false }
+    if symbol < 16 {
+      lengths.push(symbol)
+      continue
+    }
+    var value = 0
+    var times = 0
+    if symbol == 16 {
+      if lengths.len() == 0 { return false }
+      value = lengths.at(lengths.len() - 1)
+      times = 3 + r.bits(input, 2)
+    } else if symbol == 17 { times = 3 + r.bits(input, 3) }
+    else { times = 11 + r.bits(input, 7) }
+    if lengths.len() + times > literal_count + far_count { return false }
+    for k in 0..times { lengths.push(value) }
+  }
+  let literals = match code_of(lengths, 0, literal_count) { Some(c) => { move c } None => { return false } }
+  let far = match code_of(lengths, literal_count, far_count) { Some(c) => { move c } None => { return false } }
+  return inflate_block(r, input, out, literals, far)
+}
+
+fn stored_block(r: mut BitReader, input: view String, out: mut String) -> Bool {
+  r.held = 0
+  r.count = 0
+  let length = r.bits(input, 16)
+  let check = r.bits(input, 16)
+  if r.failed || length + check != 65535 || r.at + length > r.end || out.len() + length > GUNZIP_LIMIT { return false }
+  out.push_slice(input, r.at, r.at + length)
+  r.at = r.at + length
+  return true
+}
+
+fn le32(input: view String, at: Int) -> Int {
+  return input.byte(at) + input.byte(at + 1) * 256 + input.byte(at + 2) * 65536 + input.byte(at + 3) * 16777216
+}
+
+/// The bytes a gzip member holds. An error for anything else, for a wrong checksum or length, and for more than
+/// 64 MiB of output.
+pub fn gunzip(input: view String) -> Result<String, String> {
+  if input.len() < 18 || input.byte(0) != 31 || input.byte(1) != 139 || input.byte(2) != 8 {
+    return Err(String.from("not a gzip stream"))
+  }
+  let flags = input.byte(3)
+  if flags >= 32 { return Err(String.from("not a gzip stream")) }
+  var at = 10
+  // the optional header fields: extra, name, comment, header checksum
+  if flags / 4 % 2 == 1 { at = at + 2 + input.byte(10) + input.byte(11) * 256 }
+  for flag in 0..2 {
+    var present = flags / 8 % 2 == 1
+    if flag == 1 { present = flags / 16 % 2 == 1 }
+    if !present { continue }
+    while at < input.len() && input.byte(at) != 0 { at = at + 1 }
+    at = at + 1
+  }
+  if flags / 2 % 2 == 1 { at = at + 2 }
+  if at > input.len() - 8 { return Err(String.from("truncated gzip stream")) }
+  var r = BitReader { at: at, end: input.len() - 8, held: 0, count: 0, failed: false }
+  var out = String.new()
+  while true {
+    let last = r.bits(input, 1)
+    let kind = r.bits(input, 2)
+    var fine = false
+    if kind == 0 { fine = stored_block(r, input, out) }
+    else if kind == 1 { fine = fixed_block(r, input, out) }
+    else if kind == 2 { fine = dynamic_block(r, input, out) }
+    if !fine || r.failed { return Err(String.from("invalid gzip data")) }
+    if last == 1 { break }
+  }
+  if r.at != r.end || le32(input, r.end) != hash.crc32(out) || le32(input, r.end + 4) != out.len() % 4294967296 {
+    return Err(String.from("gzip checksum or length does not match"))
+  }
+  return Ok(move out)
 }
