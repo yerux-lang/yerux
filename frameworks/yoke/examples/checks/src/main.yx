@@ -1,0 +1,143 @@
+// What the flaskr tutorial does not touch: JSON, headers, cookies, uploads, error handlers, hooks, nested
+// blueprints, typed segments, configuration from TOML and the limits.
+import yoke
+import yoke.testing
+import std.json
+
+struct Site {}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.route("GET,POST", "/echo", "echo", echo)
+    app.get("/items/<int:id>", "item", item)
+    app.get("/files/<path:rest>", "file", file)
+    app.post("/upload", "upload", upload)
+    app.get("/links", "links", links)
+    app.get("/teapot", "teapot", teapot)
+    app.register_blueprint("/api", "api", api)
+    app.after_request(stamp)
+    app.errorhandler(404, not_found)
+  }
+}
+
+fn api(app: mut yoke.App<Site>) {
+  app.register_blueprint("/v1", "v1", v1)
+}
+
+fn v1(app: mut yoke.App<Site>) {
+  app.get("/ping", "ping", ping)
+}
+
+fn stamp(self: view Site, c: mut yoke.Context, answer: mut yoke.Response) {
+  yoke.header(answer, "X-Endpoint", c.endpoint)
+}
+
+fn not_found(self: view Site, c: mut yoke.Context, a: view yoke.Abort) -> Result<yoke.Response, yoke.Abort> {
+  var body = json.record()
+  body.put_str("error", "nothing at {c.path}")
+  return Ok(yoke.json_response(body.value()))
+}
+
+fn echo(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  var out = json.record()
+  match c.arg("q") {
+    Some(value) => { out.put_str("q", value) }
+    None => {}
+  }
+  match c.cookie("theme") {
+    Some(value) => { out.put_str("theme", value) }
+    None => {}
+  }
+  match c.header("User-Agent") {
+    Some(value) => { out.put_str("agent", value) }
+    None => {}
+  }
+  if c.method.eq("POST") {
+    let body = c.json_body()?
+    out.put("got", body.clone())
+  }
+  return Ok(yoke.json_response(out.value()))
+}
+
+fn item(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("item {c.view_int("id")}"))
+}
+
+fn file(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text(c.view_arg("rest")))
+}
+
+fn upload(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  if c.files.len() == 0 { return Err(yoke.abort_with(400, "no file")) }
+  return Ok(yoke.status(201, yoke.text("{c.files.at(0).filename}: {c.files.at(0).data.len()} bytes, note={c.form("note")}")))
+}
+
+fn links(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let one = c.url_with("item", "id", "7")?
+  let two = c.url_for("api.v1.ping")?
+  let three = c.url_with("echo", "q", "a b&c")?
+  return Ok(yoke.text("{one} {two} {three}"))
+}
+
+fn teapot(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Err(yoke.abort_with(418, "short and <stout>"))
+}
+
+fn ping(self: view Site, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("pong"))
+}
+
+fn settings() -> yoke.Config {
+  var cfg = yoke.configure("")
+  match cfg.from_toml("app.toml") {
+    Ok(_) => {}
+    Err(problem) => { panic(problem) }
+  }
+  return move cfg
+}
+
+test "routes, converters and url_for" {
+  var client = testing.client(Site {}, settings())
+  assert(client.get("/items/42").body.eq("item 42"))
+  assert(client.get("/items/x").status == 404)
+  assert(client.get("/files/a/b.txt").body.eq("a/b.txt"))
+  assert(client.get("/api/v1/ping").body.eq("pong"))
+  let made = client.get("/links")
+  assert(made.body.eq("/items/7 /api/v1/ping /echo?q=a%20b%26c"))
+  assert(testing.header(made, "X-Endpoint").eq("links"))
+}
+
+test "request, JSON and errors" {
+  var client = testing.client(Site {}, settings())
+  var sent = json.record()
+  sent.put_int("n", 3)
+  let echoed = client.post_json("/echo?q=hola+mundo", sent.value())
+  assert(echoed.body.eq("{{\"q\":\"hola mundo\",\"got\":{{\"n\":3}}}}"))
+  let broken = client.request("POST", "/echo", "application/json", "{{")
+  assert(broken.status == 400)
+  let missing = client.get("/nowhere")
+  assert(missing.status == 404)
+  assert(missing.body.eq("{{\"error\":\"nothing at /nowhere\"}}"))
+  let wrong = client.request("DELETE", "/echo", "", "")
+  assert(wrong.status == 405)
+  assert(!testing.header(wrong, "Allow").is_empty())
+  let teapot = client.get("/teapot")
+  assert(teapot.status == 418)
+  assert(teapot.body.contains("short and &lt;stout&gt;"))
+}
+
+test "uploads and limits" {
+  var client = testing.client(Site {}, settings())
+  let body = "--B\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nhi\r\n--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n\r\nabc\r\n--B--\r\n"
+  let sent = client.request("POST", "/upload", "multipart/form-data; boundary=B", body)
+  assert(sent.status == 201)
+  assert(sent.body.eq("a.txt: 3 bytes, note=hi"))
+  var big = String.from("x")
+  while big.len() < 5000 { big.push_str("xxxxxxxxxxxxxxxx") }
+  assert(client.request("POST", "/echo", "text/plain", big).status == 413)
+}
+
+fn main() {
+  var client = testing.client(Site {}, settings())
+  print(client.get("/links").body)
+}

@@ -1,0 +1,747 @@
+// yoke: a small web framework in the style of Flask, over std.http.server.
+//
+//   struct Hello {}
+//   impl yoke.Application for Hello {
+//     fn setup(view self, app: mut yoke.App<Hello>) { app.get("/hello/<name>", "hello", hello) }
+//   }
+//   fn hello(self: view Hello, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+//     return Ok(yoke.html("<p>Hello, {yoke.escape(c.view_arg("name"))}!</p>"))
+//   }
+//   fn main() { yoke.run(Hello {}, yoke.configure("at least 32 bytes of secret key!!"), 5000) }
+//
+// A handler shared by threads can not hold function values, so the application keeps no route table: `setup`
+// builds it for each request from the routes it names.
+import std.base64
+import std.config
+import std.crypto
+import std.env
+import std.fs
+import std.http.server
+import std.json
+import std.net
+import std.path
+import std.time
+import template
+
+pub type Response = server.Response
+
+pub fn escape(s: view String) -> String { return template.escape(s) }
+
+// ───────────────────────── answers ─────────────────────────
+
+pub fn html(body: view String) -> Response { return server.response(200, "text/html; charset=utf-8", body) }
+
+pub fn text(body: view String) -> Response { return server.text(200, body) }
+
+pub fn json_response(value: view json.Value) -> Response { return server.json(200, json.to_string(value)) }
+
+pub fn status(code: Int, answer: Response) -> Response {
+  answer.status = code
+  return move answer
+}
+
+pub fn header(answer: mut Response, name: view String, value: view String) { server.add_header(answer, name, value) }
+
+/// `302 Found` to `location`.
+pub fn redirect(location: view String) -> Response {
+  var answer = server.empty(302)
+  server.add_header(answer, "Location", location)
+  return move answer
+}
+
+/// What a view returns instead of an answer: an HTTP error, or a redirect from a helper (`?` carries it out).
+pub struct Abort { status: Int, message: String, location: String }
+
+pub fn abort(code: Int) -> Abort { return Abort { status: code, message: String.new(), location: String.new() } }
+
+pub fn abort_with(code: Int, message: view String) -> Abort {
+  return Abort { status: code, message: String.from(message), location: String.new() }
+}
+
+pub fn redirect_instead(location: view String) -> Abort {
+  return Abort { status: 302, message: String.new(), location: String.from(location) }
+}
+
+fn error_page(a: view Abort) -> Response {
+  let reason = String.from(server.reason(a.status))
+  var message = a.message.clone()
+  if message.is_empty() { message = reason.clone() }
+  let page = "<!doctype html>\n<title>{a.status} {reason}</title>\n<h1>{reason}</h1>\n<p>{template.escape(message)}</p>\n"
+  return server.response(a.status, "text/html; charset=utf-8", page)
+}
+
+// ───────────────────────── configuration ─────────────────────────
+
+pub struct Config {
+  /// signs the session cookie: 32 bytes or more, from the environment or a file out of version control
+  secret_key: String,
+  /// directory served under /static/, "" for none
+  static_folder: String,
+  /// directory of the templates, "" for none
+  template_folder: String,
+  /// templates given as text, besides the folder's
+  templates: template.Templates,
+  session_cookie: String,
+  session_lifetime_s: Int,
+  /// adds `Secure` to the session cookie: turn it on when the site is served over HTTPS
+  secure_cookies: Bool,
+  csrf: Bool,
+  /// largest request body
+  max_body: Int,
+}
+
+pub fn configure(secret_key: view String) -> Config {
+  return Config {
+    secret_key: String.from(secret_key),
+    static_folder: String.new(),
+    template_folder: String.new(),
+    templates: template.templates(),
+    session_cookie: String.from("session"),
+    session_lifetime_s: 2678400,
+    secure_cookies: false,
+    csrf: false,
+    max_body: 1048576,
+  }
+}
+
+struct Settings { secret_key: Option<String>, static_folder: Option<String>, template_folder: Option<String>, session_lifetime: Option<Int>, secure_cookies: Option<Bool>, csrf: Option<Bool>, max_body: Option<Int> }
+
+derive FromConfig for Settings
+
+fn apply(c: mut Config, found: view Settings) {
+  match found.secret_key { Some(value) => { c.secret_key = value.clone() } None => {} }
+  match found.static_folder { Some(value) => { c.static_folder = value.clone() } None => {} }
+  match found.template_folder { Some(value) => { c.template_folder = value.clone() } None => {} }
+  match found.csrf { Some(value) => { c.csrf = value } None => {} }
+  match found.secure_cookies { Some(value) => { c.secure_cookies = value } None => {} }
+  match found.session_lifetime { Some(value) => { c.session_lifetime_s = value } None => {} }
+  match found.max_body { Some(value) => { c.max_body = value } None => {} }
+}
+
+impl Config {
+  /// Settings from the `[yoke]` table of a TOML file; `YOKE_SECRET_KEY` and the like in the environment win.
+  fn from_toml(mut self, file: view String) -> Result<Bool, String> {
+    let source = config.load(file)?
+    let found = Settings.from_config(source, "yoke", "FLASK")?
+    apply(self, found)
+    return Ok(true)
+  }
+
+  /// `YOKE_SECRET_KEY`, `YOKE_STATIC_FOLDER`, `YOKE_TEMPLATE_FOLDER`.
+  fn from_env(mut self) {
+    match env.get("YOKE_SECRET_KEY") { Some(value) => { self.secret_key = move value } None => {} }
+    match env.get("YOKE_STATIC_FOLDER") { Some(value) => { self.static_folder = move value } None => {} }
+    match env.get("YOKE_TEMPLATE_FOLDER") { Some(value) => { self.template_folder = move value } None => {} }
+  }
+
+  /// A template given as text.
+  fn add_template(mut self, name: view String, source: view String) {
+    self.templates.add(name, source)
+  }
+}
+
+// every file under `folder`, named by its path inside it
+fn load_folder(templates: mut template.Templates, folder: view String, prefix: view String) -> Result<Bool, String> {
+  let entries = match fs.read_dir_entries(folder) {
+    Ok(found) => { move found }
+    Err(problem) => { return Err("cannot read the templates in {folder}: {problem.message}") }
+  }
+  for i in 0..entries.len() {
+    let full = path.join(folder, entries.at(i).name)
+    var name = String.from(prefix)
+    name.push_str(entries.at(i).name)
+    if fs.is_dir(full) {
+      name.push_str("/")
+      load_folder(templates, full, name)?
+      continue
+    }
+    match fs.read_to_string(full) {
+      Ok(source) => { templates.add(name, source) }
+      Err(problem) => { return Err("cannot read {full}: {problem.message}") }
+    }
+  }
+  return Ok(true)
+}
+
+// ───────────────────────── the application ─────────────────────────
+
+pub struct App<S> {
+  router: server.Router,
+  endpoints: List<String>,
+  integers: List<List<String>>,
+  views: List<fn(view S, mut Context) -> Result<Response,
+  Abort>>,
+  links: List<template.Link>,
+  before: List<fn(view S, mut Context) -> Result<Option<Response>,
+  Abort>>,
+  after: List<fn(view S, mut Context, mut Response)>,
+  error_codes: List<Int>,
+  error_views: List<fn(view S, mut Context, view Abort) -> Result<Response,
+  Abort>>,
+  prefix: String,
+  name: String,
+}
+
+/// An application names its routes and hooks here.
+pub trait Application {
+  fn setup(view self, app: mut App<Self>)
+}
+
+fn new_app<S>() -> App<S> {
+  return App<S> {
+    router: server.router(),
+    endpoints: List<String>.new(),
+    integers: List<List<String>>.new(),
+    views: List<fn(view S, mut Context) -> Result<Response, Abort>>.new(),
+    links: List<template.Link>.new(),
+    before: List<fn(view S, mut Context) -> Result<Option<Response>, Abort>>.new(),
+    after: List<fn(view S, mut Context, mut Response)>.new(),
+    error_codes: List<Int>.new(),
+    error_views: List<fn(view S, mut Context, view Abort) -> Result<Response, Abort>>.new(),
+    prefix: String.new(),
+    name: String.new(),
+  }
+}
+
+// Flask's `/post/<int:id>` is the router's `/post/:id`, with `id` to be checked
+fn router_pattern(rule: view String, integers: mut List<String>) -> String {
+  var out = String.new()
+  let segments = rule.split("/")
+  for i in 0..segments.len() {
+    if i > 0 { out.push_str("/") }
+    let segment = String.from(segments.at(i))
+    if !segment.starts_with("<") || !segment.ends_with(">") {
+      out.push_str(segment)
+      continue
+    }
+    var name = segment.slice(1, segment.len() - 1)
+    var mark = ":"
+    let colon = name.find(":")
+    if colon >= 0 {
+      let kind = name.slice(0, colon)
+      name = name.slice(colon + 1, name.len())
+      if kind.eq("path") { mark = "*" }
+      if kind.eq("int") { integers.push(name.clone()) }
+    }
+    out.push_str(mark)
+    out.push_str(name)
+  }
+  return move out
+}
+
+impl < S > App<S> {
+  /// `methods` is a list such as "GET,POST"; `rule` such as "/post/<int:id>/edit"; `endpoint` names it for url_for
+  /// (a blueprint puts its name in front).
+  fn route(mut self, methods: Text, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context) -> Result<Response, Abort>) {
+    var full = self.prefix.clone()
+    full.push_str(String.from(rule))
+    var named = self.name.clone()
+    if !named.is_empty() { named.push_str(".") }
+    named.push_str(String.from(endpoint))
+    var integers = List<String>.new()
+    let pattern = router_pattern(full, integers)
+    let id = self.views.len()
+    let wanted = String.from(methods).split(",")
+    for i in 0..wanted.len() { self.router.add_owned(wanted.at(i).trim(), pattern, id) }
+    self.links.push(template.Link { endpoint: named.clone(), rule: move full })
+    self.endpoints.push(move named)
+    self.integers.push(move integers)
+    self.views.push(move view_fn)
+  }
+
+  fn get(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context) -> Result<Response, Abort>) {
+    self.route("GET", rule, endpoint, move view_fn)
+  }
+
+  fn post(mut self, rule: Text, endpoint: Text, view_fn: fn(view S, mut Context) -> Result<Response, Abort>) {
+    self.route("POST", rule, endpoint, move view_fn)
+  }
+
+  /// The routes `register` adds, under `url_prefix` and with endpoints `name.endpoint`.
+  fn register_blueprint(mut self, url_prefix: Text, name: Text, register: fn(mut App<S>)) {
+    let outer_prefix = self.prefix.clone()
+    let outer_name = self.name.clone()
+    self.prefix.push_str(String.from(url_prefix))
+    if !self.name.is_empty() { self.name.push_str(".") }
+    self.name.push_str(String.from(name))
+    register(self)
+    self.prefix = outer_prefix.clone()
+    self.name = outer_name.clone()
+  }
+
+  /// Runs before every view; `Some(answer)` answers instead of the view.
+  fn before_request(mut self, hook: fn(view S, mut Context) -> Result<Option<Response>, Abort>) {
+    self.before.push(move hook)
+  }
+
+  fn after_request(mut self, hook: fn(view S, mut Context, mut Response)) {
+    self.after.push(move hook)
+  }
+
+  /// The page of an error status.
+  fn errorhandler(mut self, code: Int, view_fn: fn(view S, mut Context, view Abort) -> Result<Response, Abort>) {
+    self.error_codes.push(code)
+    self.error_views.push(move view_fn)
+  }
+}
+
+// ───────────────────────── the request ─────────────────────────
+
+const FLASHES: Text = "_flashes"
+
+/// One request: what Flask calls `request`, `session` and `g`.
+pub struct Context {
+  method: String,
+  path: String,
+  endpoint: String,
+  headers: List < (String, String) >,
+  body: String,
+  /// the query parameters
+  args: List < (String, String) >,
+  /// the fields of a posted form
+  fields: List < (String, String) >,
+  files: List<server.Part>,
+  view_args: List < (String, String) >,
+  globals: List<json.Member>,
+  session: Map<String,
+  String>,
+  session_changed: Bool,
+  csrf_enabled: Bool,
+  links: List<template.Link>,
+  templates: Shared<template.Templates>,
+}
+
+fn first(pairs: view List < (String, String) >, name: view String) -> Option<String> {
+  for i in 0..pairs.len() {
+    if pairs.at(i).0.eq(name) { return Some(pairs.at(i).1.clone()) }
+  }
+  return None
+}
+
+fn or_empty(found: Option<String>) -> String {
+  match move found {
+    Some(value) => { return move value }
+    None => { return String.new() }
+  }
+}
+
+impl Context {
+  /// A query parameter.
+  fn arg(view self, name: view String) -> Option<String> { return first(self.args, name) }
+
+  /// A field of the posted form, "" when it is not there.
+  fn form(view self, name: view String) -> String { return or_empty(first(self.fields, name)) }
+
+  /// A `<name>` of the rule that matched.
+  fn view_arg(view self, name: view String) -> String { return or_empty(first(self.view_args, name)) }
+
+  /// A `<int:name>` of the rule that matched.
+  fn view_int(view self, name: view String) -> Int {
+    var n = 0
+    let value = or_empty(first(self.view_args, name))
+    if !value.parse_int(n) { return 0 }
+    return n
+  }
+
+  fn header(view self, name: view String) -> Option<String> {
+    let wanted = name.to_lower()
+    for i in 0..self.headers.len() {
+      if self.headers.at(i).0.to_lower().eq(wanted) { return Some(self.headers.at(i).1.clone()) }
+    }
+    return None
+  }
+
+  fn cookie(view self, name: view String) -> Option<String> {
+    let line = or_empty(self.header("cookie"))
+    let pairs = line.split(";")
+    for i in 0..pairs.len() {
+      let pair = String.from(pairs.at(i).trim())
+      let equals = pair.find("=")
+      if equals > 0 && pair.slice(0, equals).eq(name) { return Some(pair.slice(equals + 1, pair.len())) }
+    }
+    return None
+  }
+
+  /// The body read as JSON; a 400 when it is not.
+  fn json_body(view self) -> Result<json.Value, Abort> {
+    match json.parse(self.body) {
+      Ok(value) => { return Ok(move value) }
+      Err(problem) => { return Err(abort_with(400, "the body is not JSON: {problem}")) }
+    }
+  }
+
+  // ── g ──
+
+  /// Keeps a value for the rest of the request; templates see it as `g.name`.
+  fn set_g(mut self, name: view String, value: json.Value) {
+    self.globals.push(json.member(name, move value))
+  }
+
+  fn g(view self, name: view String) -> Option<json.Value> {
+    var k = self.globals.len() - 1
+    while k >= 0 {
+      if self.globals.at(k).key.eq(name) { return Some(self.globals.at(k).value.clone()) }
+      k = k - 1
+    }
+    return None
+  }
+
+  // ── the session ──
+
+  fn session_get(view self, key: view String) -> Option<String> {
+    let at = self.session.find(key)
+    if at < 0 { return None }
+    return Some(self.session.vals.at(at).clone())
+  }
+
+  fn session_set(mut self, key: view String, value: view String) {
+    self.session.insert(String.from(key), String.from(value))
+    self.session_changed = true
+  }
+
+  fn session_pop(mut self, key: view String) {
+    if self.session.remove(key) { self.session_changed = true }
+  }
+
+  fn session_clear(mut self) {
+    if self.session.len() > 0 { self.session_changed = true }
+    self.session.clear()
+  }
+
+  /// Provide a token for forms when the application enables CSRF protection.
+  fn csrf_token(mut self) -> Result<String, Abort> {
+    let existing = self.session_get("_csrf")
+    match move existing {
+      Some(value) => { return Ok(move value) }
+      None => {}
+    }
+    match crypto.random_hex(32) {
+      Ok(value) => { self.session_set("_csrf", value); return Ok(move value) }
+      Err(_) => { return Err(abort_with(503, "could not create form token")) }
+    }
+  }
+
+  fn csrf_valid(view self) -> Bool {
+    if !self.csrf_enabled || self.method.eq("GET") || self.method.eq("HEAD") || self.method.eq("OPTIONS") { return true }
+    let expected = or_empty(self.session_get("_csrf"))
+    if expected.len() != 64 { return false }
+    var supplied = String.new()
+    var count = 0
+    for i in 0..self.fields.len() {
+      let pair = self.fields.at(i)
+      if pair.0.eq("csrf_token") { supplied = pair.1.clone(); count = count + 1 }
+    }
+    for i in 0..self.headers.len() {
+      let pair = self.headers.at(i)
+      if pair.0.to_lower().eq("x-csrf-token") { supplied = pair.1.clone(); count = count + 1 }
+    }
+    return count == 1 && supplied.len() == 64 && crypto.constant_time_eq(expected, supplied)
+  }
+
+  /// A message for the next page that shows `messages`.
+  fn flash(mut self, message: view String) {
+    var list = self.pending()
+    list.push(json.Value.Str(String.from(message)))
+    let encoded = json.to_string(json.Value.Arr(move list))
+    self.session_set(String.from(FLASHES), encoded)
+  }
+
+  fn pending(view self) -> List<json.Value> {
+    let stored = or_empty(self.session_get(String.from(FLASHES)))
+    match json.parse(stored) {
+      Ok(value) => {
+        match value {
+          Arr(items) => { return items.clone() }
+          _ => {}
+        }
+      }
+      Err(_) => {}
+    }
+    return List<json.Value>.new()
+  }
+
+  // ── URLs and templates ──
+
+  fn url_for(view self, endpoint: view String) -> Result<String, Abort> {
+    let none = List < (String, String) >.new()
+    return self.url_params(endpoint, none)
+  }
+
+  fn url_with(view self, endpoint: view String, name: view String, value: view String) -> Result<String, Abort> {
+    var params = List < (String, String) >.new()
+    params.push((String.from(name), String.from(value)))
+    return self.url_params(endpoint, params)
+  }
+
+  fn url_params(view self, endpoint: view String, params: view List < (String, String) >) -> Result<String, Abort> {
+    match template.url(self.links, endpoint, params) {
+      Ok(made) => { return Ok(move made) }
+      Err(problem) => { return Err(abort_with(500, problem)) }
+    }
+  }
+
+  /// A redirect to a route.
+  fn redirect_to(view self, endpoint: view String) -> Result<Response, Abort> {
+    let location = self.url_for(endpoint)?
+    return Ok(redirect(location))
+  }
+
+  /// The page of a template. `data` is an object; the template also sees `g`, `session`, `request` and
+  /// `messages` (the flashed ones, which this takes).
+  fn render(mut self, name: view String, data: json.Value) -> Result<Response, Abort> {
+    var members = List<json.Member>.new()
+    match data {
+      Obj(given) => { members = given.clone() }
+      _ => {}
+    }
+    if self.csrf_enabled {
+      let token = self.csrf_token()?
+      members.push(json.member("csrf_token", json.Value.Str(move token)))
+    }
+    members.push(json.member("g", json.object(self.globals.clone())))
+    var session = List<json.Member>.new()
+    for i in 0..self.session.len() { session.push(json.member(self.session.keys.at(i), json.Value.Str(self.session.vals.at(i).clone()))) }
+    members.push(json.member("session", json.object(move session)))
+    var request = json.record()
+    request.put_str("method", self.method)
+    request.put_str("path", self.path)
+    request.put_str("endpoint", self.endpoint)
+    var form = List<json.Member>.new()
+    for i in 0..self.fields.len() { form.push(json.member(self.fields.at(i).0, json.Value.Str(self.fields.at(i).1.clone()))) }
+    request.put("form", json.object(move form))
+    members.push(json.member("request", request.value()))
+    members.push(json.member("messages", json.Value.Arr(self.pending())))
+    self.session_pop(String.from(FLASHES))
+    match template.render(self.templates.get(), name, json.object(move members), self.links) {
+      Ok(page) => { return Ok(html(page)) }
+      Err(problem) => { return Err(abort_with(500, "template {name}: {problem}")) }
+    }
+  }
+}
+
+// ───────────────────────── sessions ─────────────────────────
+
+fn now_s() -> Int { return time.unix_nanos() / 1000000000 }
+
+// the cookie holds {"v": {..}, "x": expiry} in base64, signed: the client can read it and can not change it
+fn read_session(req: view server.Request, cfg: view Config) -> Map<String, String> {
+  var out = Map<String, String>.new()
+  let stored = match server.signed_session_cookie(req, cfg.session_cookie, cfg.secret_key) {
+    Some(value) => { move value }
+    None => { return move out }
+  }
+  let decoded = match base64.decode(stored) {
+    Ok(value) => { move value }
+    Err(_) => { return move out }
+  }
+  let payload = match json.parse(decoded) {
+    Ok(value) => { move value }
+    Err(_) => { return move out }
+  }
+  match json.get_int(payload, "x") {
+    Some(expires) => { if expires < now_s() { return move out } }
+    None => { return move out }
+  }
+  match json.get(payload, "v") {
+    Some(values) => {
+      match values {
+        Obj(members) => {
+          for i in 0..members.len() {
+            match json.as_str(members.at(i).value) {
+              Some(text) => { out.insert(members.at(i).key.clone(), text.clone()) }
+              None => {}
+            }
+          }
+        }
+        _ => {}
+      }
+    }
+    None => {}
+  }
+  return move out
+}
+
+fn write_session(answer: mut Response, cfg: view Config, values: view Map<String, String>) -> Bool {
+  if values.len() == 0 {
+    let gone = "{cfg.session_cookie}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
+    server.add_header(answer, "Set-Cookie", gone)
+    return true
+  }
+  var members = List<json.Member>.new()
+  for i in 0..values.len() { members.push(json.member(values.keys.at(i), json.Value.Str(values.vals.at(i).clone()))) }
+  var payload = json.record()
+  payload.put("v", json.object(move members))
+  payload.put_int("x", now_s() + cfg.session_lifetime_s)
+  if !server.set_signed_session_cookie(answer, cfg.session_cookie, base64.encode(payload.to_json()), cfg.secret_key) { return false }
+  if cfg.secure_cookies {
+    let set = answer.headers.pop()
+    var line = set.1.clone()
+    line.push_str("; Secure")
+    answer.headers.push((set.0.clone(), move line))
+  }
+  return true
+}
+
+// ───────────────────────── serving ─────────────────────────
+
+/// The application with its configuration: a `server.Handler`.
+pub struct Server<S> {
+  app: S,
+  cfg: Config,
+  templates: Shared<template.Templates>,
+}
+
+pub fn server_for<S: Application>(app: S, cfg: Config) -> Result<Server<S>, String> {
+  if cfg.secret_key.len() < 32 { return Err("the secret key needs 32 bytes or more") }
+  var templates = template.templates()
+  for i in 0..cfg.templates.names.len() { templates.add(cfg.templates.names.at(i), cfg.templates.sources.at(i)) }
+  if !cfg.template_folder.is_empty() { load_folder(templates, cfg.template_folder, "")? }
+  return Ok(Server { app: move app, cfg: move cfg, templates: Shared.new(move templates) })
+}
+
+impl < S: Application > Server<S> {
+  fn context(view self, req: view server.Request, links: List<template.Link>) -> Result<Context, Abort> {
+    let args = match server.query_pairs(req) {
+      Ok(found) => { move found }
+      Err(problem) => { return Err(abort_with(400, problem)) }
+    }
+    var fields = List < (String, String) >.new()
+    var files = List<server.Part>.new()
+    let kind = or_empty(server.header(req, "content-type")).to_lower()
+    if kind.starts_with("application/x-www-form-urlencoded") {
+      match server.form_urlencoded(req) {
+        Ok(found) => { fields = move found }
+        Err(problem) => { return Err(abort_with(400, problem)) }
+      }
+    } else if kind.starts_with("multipart/form-data") {
+      let parts = match server.multipart(req, 64) {
+        Ok(found) => { move found }
+        Err(problem) => { return Err(abort_with(400, problem)) }
+      }
+      for i in 0..parts.len() {
+        if parts.at(i).filename.is_empty() { fields.push((parts.at(i).name.clone(), parts.at(i).data.clone())) } else {
+          files.push(server.Part { name: parts.at(i).name.clone(), filename: parts.at(i).filename.clone(), content_type: parts.at(i).content_type.clone(), data: parts.at(i).data.clone() })
+        }
+      }
+    }
+    var headers = List < (String, String) >.new()
+    for i in 0..req.headers.len() { headers.push((req.headers.at(i).0.clone(), req.headers.at(i).1.clone())) }
+    return Ok(Context {
+      method: req.method.clone(),
+      path: req.path.clone(),
+      endpoint: String.new(),
+      headers: move headers,
+      body: req.body.clone(),
+      args: move args,
+      fields: move fields,
+      files: move files,
+      view_args: List < (String, String) >.new(),
+      globals: List<json.Member>.new(),
+      session: read_session(req, self.cfg),
+      session_changed: false,
+      csrf_enabled: self.cfg.csrf,
+      links: move links,
+      templates: self.templates.clone(),
+    })
+  }
+
+  // the page of an error: the application's handler for the status, or the plain one
+  fn failed(view self, app: view App<S>, c: mut Context, a: view Abort) -> Response {
+    if !a.location.is_empty() { return redirect(a.location) }
+    for i in 0..app.error_codes.len() {
+      if app.error_codes.at(i) == a.status {
+        match app.error_views.at(i)(self.app, c, a) {
+          Ok(answer) => { return status(a.status, move answer) }
+          Err(other) => { return error_page(other) }
+        }
+      }
+    }
+    return error_page(a)
+  }
+
+  // the answer of the hooks and the view of the route that matched
+  fn run_view(view self, app: view App<S>, c: mut Context, id: Int) -> Result<Response, Abort> {
+    if !c.csrf_valid() { return Err(abort_with(403, "invalid CSRF token")) }
+    for i in 0..app.before.len() {
+      match app.before.at(i)(self.app, c)? {
+        Some(answer) => { return Ok(move answer) }
+        None => {}
+      }
+    }
+    return app.views.at(id)(self.app, c)
+  }
+}
+
+impl < S: Application > server.Handler for Server<S> {
+  fn handle(view self, req: view server.Request) -> Response {
+    if !self.cfg.static_folder.is_empty() && req.path.starts_with("/static/") {
+      return server.static_file(req, self.cfg.static_folder, req.path.slice(8, req.path.len()))
+    }
+    var app = new_app < S > ()
+    self.app.setup(app)
+    if !self.cfg.static_folder.is_empty() {
+      app.links.push(template.Link { endpoint: String.from("static"), rule: String.from("/static/<path:filename>") })
+    }
+    var links = List<template.Link>.new()
+    for i in 0..app.links.len() { links.push(template.Link { endpoint: app.links.at(i).endpoint.clone(), rule: app.links.at(i).rule.clone() }) }
+    var c = match self.context(req, move links) {
+      Ok(found) => { move found }
+      Err(problem) => { return error_page(problem) }
+    }
+    var answer = server.empty(200)
+    match app.router.route(req) {
+      Found(found) => {
+        let id = found.id
+        c.endpoint = app.endpoints.at(id).clone()
+        var typed = true
+        for i in 0..found.params.len() {
+          var n = 0
+          if app.integers.at(id).contains(found.params.at(i).0) && (!found.params.at(i).1.parse_int(n) || n < 0) { typed = false }
+          c.view_args.push((found.params.at(i).0.clone(), found.params.at(i).1.clone()))
+        }
+        if !typed {
+          answer = self.failed(app, c, abort(404))
+        } else {
+          match self.run_view(app, c, id) {
+            Ok(made) => { answer = move made }
+            Err(problem) => { answer = self.failed(app, c, problem) }
+          }
+        }
+      }
+      NotFound => { answer = self.failed(app, c, abort(404)) }
+      MethodNotAllowed(allow) => {
+        answer = self.failed(app, c, abort(405))
+        server.add_header(answer, "Allow", allow)
+      }
+    }
+    for i in 0..app.after.len() { app.after.at(i)(self.app, c, answer) }
+    if self.cfg.csrf { server.add_header(answer, "Cache-Control", "no-store") }
+    if c.session_changed {
+      if !write_session(answer, self.cfg, c.session) {
+        return error_page(abort_with(500, "the session does not fit in a cookie"))
+      }
+    }
+    return move answer
+  }
+}
+
+/// Serves on 127.0.0.1 until the process is stopped; the exit code.
+pub fn run<S: Application>(app: S, cfg: Config, port: Int) -> Int {
+  var limits = server.config()
+  limits.max_body = cfg.max_body
+  let made = match server_for(move app, move cfg) {
+    Ok(value) => { move value }
+    Err(problem) => { print(problem); return 2 }
+  }
+  let address = match net.address("127.0.0.1", port) {
+    Ok(value) => { move value }
+    Err(_) => { print("bad port"); return 2 }
+  }
+  let listener = match net.listen(address) {
+    Ok(value) => { move value }
+    Err(problem) => { print(problem.message); return 1 }
+  }
+  print(" * Running on http://127.0.0.1:{port}")
+  let _ = server.serve(listener, Shared.new(move made), limits, server.stop_handle())
+  return 0
+}

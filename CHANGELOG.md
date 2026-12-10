@@ -331,7 +331,7 @@ First stable release. The Rust compiler is the official implementation; the self
 - `frameworks/axum-like`: a framework in the style of Axum with a router built once, and three of its examples.
 - `shared fn(..)`: a function value that crosses threads, made from a named function or a closure without captures.
 - `yerux-self`: returning a named function lowers; the lock check sees through a `let` with a type.
-- `frameworks/flask-like`: a micro-framework in the style of Flask, written in Yerux, with Flask's tutorial blog.
+- `frameworks/yoke`: a standalone web microframework with blueprints, signed sessions, optional CSRF and a Flaskr example.
 - A `type` alias may be used before its line, and inside generic types; `impl Trait for module.Type` works.
 - `std.http.server`: `Router.add_owned` takes a method and a pattern made at run time.
 - `std.crypto` random bytes work on Windows (they opened `/dev/urandom`, which is not there): getrandom, and

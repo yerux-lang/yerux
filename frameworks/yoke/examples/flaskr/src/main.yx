@@ -1,0 +1,170 @@
+// Flaskr, the blog of Flask's tutorial.
+//
+//   yerux run                  a tour of the application, in the process
+//   yerux run src/main.yx -- serve 5000    serves it on http://127.0.0.1:5000
+//
+// YOKE_SECRET_KEY signs the sessions; without it a random key is made, and the logins end with the process.
+import auth
+import blog
+import db
+import yoke
+import yoke.testing
+import std.crypto
+import std.env
+import std.json
+
+impl yoke.Application for db.Flaskr {
+  fn setup(view self, app: mut yoke.App<db.Flaskr>) {
+    app.register_blueprint("", "blog", blog.register_routes)
+    app.errorhandler(404, missing_page)
+    app.register_blueprint("/auth", "auth", auth.register_routes)
+  }
+}
+
+fn missing_page(_site: view db.Flaskr, _c: mut yoke.Context, problem: view yoke.Abort) -> Result<yoke.Response, yoke.Abort> {
+  var body = json.record()
+  body.put_str("error", "not found")
+  body.put_int("status", problem.status)
+  return Ok(yoke.json_response(body.value()))
+}
+
+fn configuration() -> yoke.Config {
+  var key = String.new()
+  match env.get("YOKE_SECRET_KEY") {
+    Some(value) => { key = move value }
+    None => {
+      match crypto.random_hex(32) {
+        Ok(value) => { key = move value }
+        Err(problem) => { panic("no random bytes: {problem.message}") }
+      }
+    }
+  }
+  var cfg = yoke.configure(key)
+  cfg.template_folder = String.from("templates")
+  cfg.static_folder = String.from("static")
+  cfg.from_env()
+  cfg.csrf = true
+  return move cfg
+}
+
+fn field(name: view String, value: view String) -> (String, String) { return (name.clone(), value.clone()) }
+
+fn form(a: view String, x: view String, b: view String, y: view String) -> List < (String, String) > {
+  var out = List < (String, String) >.new()
+  out.push(field(a, x))
+  out.push(field(b, y))
+  return move out
+}
+
+// the lines of a page that say what happened
+fn show(step: view String, answer: view yoke.Response) {
+  let location = testing.header(answer, "Location")
+  if !location.is_empty() {
+    print("{step}: {answer.status} -> {location}")
+    return
+  }
+  print("{step}: {answer.status}")
+  let lines = answer.body.split("\n")
+  for i in 0..lines.len() {
+    let line = String.from(lines.at(i).trim())
+    if line.starts_with("<div class=\"flash\">") || line.starts_with("<h1>") && !line.contains("<a ") || line.starts_with("<p") || line.starts_with("<li><span>") {
+      print("    {line}")
+    }
+  }
+}
+
+fn csrf(client: mut testing.Client<db.Flaskr>) -> String {
+  let page = client.get("/")
+  let marker = String.from("name=\"csrf-token\" content=\"")
+  let start = page.body.find(marker)
+  assert(start >= 0)
+  return page.body.slice(start + marker.len(), start + marker.len() + 64)
+}
+
+fn signed_post(client: mut testing.Client<db.Flaskr>, path: view String, supplied: view List<(String, String)>) -> yoke.Response {
+  var fields = supplied.clone()
+  let token = csrf(client)
+  fields.push((String.from("csrf_token"), move token))
+  return client.post_form(path, fields)
+}
+
+fn tour() {
+  var client = testing.client(db.open(1000), configuration())
+  let none = List < (String, String) >.new()
+  show("the empty blog", client.get("/"))
+  show("writing without an account", client.get("/create"))
+  show("register", signed_post(client, "/auth/register", form("username", "ada", "password", "engine")))
+  show("register again", signed_post(client, "/auth/register", form("username", "ada", "password", "x")))
+  show("wrong password", signed_post(client, "/auth/login", form("username", "ada", "password", "x")))
+  show("log in", signed_post(client, "/auth/login", form("username", "ada", "password", "engine")))
+  show("a post without a title", signed_post(client, "/create", form("title", "", "body", "?")))
+  show("a post", signed_post(client, "/create", form("title", "Notes", "body", "On the <analytical> engine")))
+  show("the blog", client.get("/"))
+  show("edit it", signed_post(client, "/2/update", form("title", "Notes G", "body", "Bernoulli numbers")))
+  show("the blog", client.get("/"))
+  show("a post that is not there", client.get("/99/update"))
+  show("log out", signed_post(client, "/auth/logout", none))
+  show("register another", signed_post(client, "/auth/register", form("username", "bob", "password", "builder")))
+  show("log in as another", signed_post(client, "/auth/login", form("username", "bob", "password", "builder")))
+  show("delete a post of someone else", signed_post(client, "/2/delete", none))
+  show("the stylesheet", client.get("/static/style.css"))
+}
+
+fn main() { env.exit(run()) }
+
+fn run() -> Int {
+  let given = env.args()
+  if given.len() == 1 { tour(); return 0 }
+  if given.at(1).eq("--help") { print("usage: flaskr [serve PORT | check-config]"); return 0 }
+  if given.at(1).eq("check-config") && given.len() == 2 {
+    match yoke.server_for(db.open(1000), configuration()) {
+      Ok(_) => { print("configuration ok"); return 0 }
+      Err(problem) => { print(problem); return 1 }
+    }
+  }
+  if given.at(1).eq("serve") && given.len() == 3 {
+    var port = 0
+    if given.at(2).parse_int(port) && port > 0 && port <= 65535 {
+      return yoke.run(db.open(crypto.PASSWORD_ITERATIONS), configuration(), port)
+    }
+  }
+  print("usage: flaskr [serve PORT | check-config]")
+  return 2
+}
+
+test "only the author changes a post" {
+  var client = testing.client(db.open(1000), configuration())
+  let none = List < (String, String) >.new()
+  assert(signed_post(client, "/auth/register", form("username", "ada", "password", "engine")).status == 302)
+  assert(signed_post(client, "/auth/login", form("username", "ada", "password", "engine")).status == 302)
+  assert(signed_post(client, "/create", form("title", "Notes", "body", "text")).status == 302)
+  assert(client.get("/2/update").status == 200)
+  let _ = signed_post(client, "/auth/logout", none)
+  assert(testing.header(signed_post(client, "/2/delete", none), "Location").eq("/auth/login"))
+  let _ = signed_post(client, "/auth/register", form("username", "bob", "password", "builder"))
+  let _ = signed_post(client, "/auth/login", form("username", "bob", "password", "builder"))
+  assert(signed_post(client, "/2/delete", none).status == 403)
+  let page = client.get("/")
+  assert(page.body.contains("Notes"))
+}
+
+test "JSON API and uploads require the right session and form token" {
+  var client = testing.client(db.open(8), configuration())
+  let blank = List<(String, String)>.new()
+  assert(client.post_form("/auth/register", blank).status == 403)
+  assert(signed_post(client, "/auth/register", form("username", "ada", "password", "engine")).status == 302)
+  assert(signed_post(client, "/auth/login", form("username", "ada", "password", "engine")).status == 302)
+  let token = csrf(client)
+  let payload = "--B\r\nContent-Disposition: form-data; name=\"csrf_token\"\r\n\r\n{token}\r\n--B\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nUploaded\r\n--B\r\nContent-Disposition: form-data; name=\"draft\"; filename=\"note.txt\"\r\nContent-Type: text/plain\r\n\r\nhello\r\n--B--\r\n"
+  assert(client.request("POST", "/upload", "multipart/form-data; boundary=B", payload).status == 302)
+  var invalid = String.new()
+  invalid.push_byte(255)
+  let invalid_payload = payload.replace("hello", invalid)
+  assert(client.request("POST", "/upload", "multipart/form-data; boundary=B", invalid_payload).status == 422)
+  let records = client.get("/api/posts")
+  assert(records.status == 200 && records.body.contains("Uploaded") && records.body.contains("hello"))
+  let missing = client.get("/missing")
+  assert(missing.status == 404 && missing.body.contains("not found"))
+  let mutating_get = client.get("/auth/logout")
+  assert(mutating_get.status == 405)
+}

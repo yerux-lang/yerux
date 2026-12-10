@@ -1,0 +1,24 @@
+import yoke
+import yoke.testing
+
+struct Hello {}
+
+impl yoke.Application for Hello {
+  fn setup(view self, app: mut yoke.App<Hello>) { app.get("/", "hello", greet) }
+}
+
+fn greet(_site: view Hello, _request: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("Hello from Yoke"))
+}
+
+fn main() {
+  var client = testing.client(Hello {}, yoke.configure("hello example, only used in process"))
+  let answer = client.get("/")
+  print(answer.body)
+}
+
+test "hello route" {
+  var client = testing.client(Hello {}, yoke.configure("hello example, only used in process"))
+  let answer = client.get("/")
+  assert(answer.status == 200 && answer.body.eq("Hello from Yoke"))
+}

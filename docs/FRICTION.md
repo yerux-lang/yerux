@@ -1380,7 +1380,7 @@ second resolver that works without a tree.
   record's is `to_json`.
 - The selfhost C backend now types `clone()` of a type parameter (352).
 
-## Rewriting Flask (`frameworks/flask-like`)
+## Rewriting Flask (`frameworks/yoke`)
 
 ### 355. Fixed: a `type` alias could not be used before its line
 
@@ -1409,8 +1409,8 @@ would remove that, and is what a decorator would be here.
 - A method cannot have the name of an imported module (`fn json`, `fn template`): `'json' is a module, not a value`.
 - `derive FromConfig` wants `import std.config` without `as`, and then no function of the module may be named
   `config`. The message says the import is missing when it is only renamed.
-- A package whose root is `src/lib.yx` can not be imported by its own other modules (`import flask` looks for
-  `src/flask.yx`).
+- A package whose root is `src/lib.yx` can not be imported by its own other modules (`import yoke` looks for
+  `src/yoke.yx`).
 - `yerux test` in a package looks only in `tests/`, and says `cannot read tests/` when the tests are in `src/`.
 - The standard library has no HTML escape and no percent encoder (the framework has both).
 - Added: `Router.add_owned`, because `Router.add` takes only literals (`Text`).
@@ -1426,7 +1426,7 @@ variable, as the one for `.at(i)` on a temporary does.
 
 **Today.** `Ty::Fn` is never thread-transferable (`thread_transferable`, `src/check_fn.rs`): the type `fn(A) -> B` says
 nothing about what the environment holds. So no handler, router or middleware chain can keep functions, and a web
-framework has to rebuild its table in every request (flask-like) or make the user `match` on route ids. Axum's
+framework has to rebuild its table in every request (yoke) or make the user `match` on route ids. Axum's
 `Router::new().route("/x", get(handler))`, built once, can not be written. The message is also poor: it says
 `Shared<T> cannot contain T`, naming neither the field nor the function value.
 
@@ -1615,6 +1615,13 @@ In Polls, `questions.with(|table| storage.save(store, "polls", table))` is rejec
 may wait via `std.fs.write`. This is an intentional deadlock check. Yurt keeps live web mutations in
 memory and exposes offline writes. A dedicated writer owning the table and handling requests through a
 channel would permit persistent web updates without allowing arbitrary I/O under a lock.
+
+### 381. Multipart uploads carry arbitrary bytes in String
+
+`std.http.server.Part.data` is a `String` containing the original bytes, even when they are not UTF-8.
+Flaskr's upload handler now checks `io.valid_utf8` before saving a text draft. Splitting binary bodies into a
+byte-buffer API would distinguish file data from validated text and make it harder to pass a file
+accidentally to a text function.
 
 ## Making yarrow a package of its own
 
