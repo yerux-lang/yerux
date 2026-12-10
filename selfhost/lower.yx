@@ -74,6 +74,8 @@ struct Template {
   trait_name: String,
   generics: List<String>,
   method_params: List<String>,
+  // the impl's parameters bounded `Copy`: a conditional `Drop` applies only to arguments that own nothing
+  copies: List<String>,
 }
 
 struct Instance { node: Int, name: String, owner: String, sub: type_terms.Substitution }
@@ -164,6 +166,14 @@ struct Lower {
   trait_nodes: List<List<Int>>,
   // the table slot for the dynamic call `invoke` makes next, or -1
   dynamic_slot: Int,
+  // the field whose function the call under way runs: it is read after the arguments
+  field_callee: Int,
+  // what of that place is computed before the arguments (an element's index)
+  callee_indexes: List<Int>,
+  // or the temporary closure it runs, likewise read after the arguments
+  held_callee: Int,
+  // the array or slice whose value, where it is next evaluated, is the String that shows it
+  shown: Int,
   // the frame slot the next call returns its value into, when it was set aside before the receiver was read
   result_slot: Int,
   tables: List<String>,
@@ -408,7 +418,6 @@ fn element(ty: view String) -> String {
 
 fn copy_array_element(l: view Lower, ty: view String) -> String {
   let item = element(ty)
-  if owns(l, item) { unsupported("an array of owned {item} values") }
   return item
 }
 
@@ -424,10 +433,7 @@ fn element_bytes(l: view Lower, ty: view String) -> Int {
 fn owns(l: view Lower, ty: view String) -> Bool {
   if ty == "String" || is_list(ty) || is_box(l, ty) || ty.starts_with("fn(") ||
     ty.starts_with("JoinHandle<") || ty.starts_with("Shared<") || ty == "LockGuard" { return true }
-  if is_array(ty) {
-    let item = copy_array_element(l, ty)
-    return false
-  }
+  if is_array(ty) { return array_length(ty) > 0 && owns(l, element(ty)) }
   let k = shape(l, ty)
   if k >= 0 {
     let destructor = find_method(l, ty, "drop", "Drop")
@@ -551,6 +557,7 @@ fn fresh(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
     let join = named_target(l, "std__concat")
     return !lends_temporaries(l, tree, operands, join) && !guards(l, tree, operands, l.signatures.at(join).lent)
   }
+  if tree.at(node).tag == "CallFn" || field_function(l, tree, node) != "" { return true }
   if tree.at(node).tag != "Call" { return false }
   let name = ast.name_at(tree, node, 0)
   if name == "print" || name == "assert" || name == "assert_eq" { return false }
@@ -850,6 +857,9 @@ fn slice_place(l: mut Lower, tree: view List<ast.AstNode>, node: Int, indexes: v
   }
   let parent = place_at(l, tree, receiver, indexes, next)
   let whole = offset_by(l, parent.base, parent.offset)
+  let bounded = start >= 0 || end >= 0
+  var from = start
+  var to = end
   var ptr = whole
   var len = -1
   if is_array(ty) {
@@ -858,25 +868,42 @@ fn slice_place(l: mut Lower, tree: view List<ast.AstNode>, node: Int, indexes: v
     ptr = load_header(l, whole, 0)
     len = load_header(l, whole, 8)
   }
-  let bounded = start >= 0 || end >= 0
-  if start < 0 { start = constant(l, 0) }
-  if end < 0 { end = len }
-  if bounded {
-    let saved = l.site
-    position(l, tree, node)
-    let limit = with_constant(l, "AddU", len, 1)
-    emit(l, instruction(ir.Kind.Check, -1, end, limit, 0))
-    let upper = with_constant(l, "AddU", end, 1)
-    emit(l, instruction(ir.Kind.Check, -1, start, upper, 0))
-    l.site = saved
+  if from < 0 { from = constant(l, 0) }
+  if to < 0 { to = len }
+  let saved = l.site
+  if bounded { position(l, tree, node) }
+  let header = slice_of(l, ptr, len, element(ty), from, to, bounded)
+  l.site = saved
+  return Place { base: header, offset: 0 }
+}
+
+// the header of `whole[from..to]`, the bounds checked
+fn slice_header(l: mut Lower, whole: Int, ty: view String, from: Int, to: Int, bounded: Bool) -> Int {
+  var ptr = whole
+  var len = -1
+  if is_array(ty) {
+    len = constant(l, array_length(ty))
+  } else {
+    ptr = load_header(l, whole, 0)
+    len = load_header(l, whole, 8)
   }
-  let size = binary(l, "SubU", end, start)
-  let base = element_at(l, ptr, start, element_bytes(l, element(ty)))
+  return slice_of(l, ptr, len, element(ty), from, to, bounded)
+}
+
+fn slice_of(l: mut Lower, ptr: Int, len: Int, item: view String, from: Int, to: Int, bounded: Bool) -> Int {
+  if bounded {
+    let limit = with_constant(l, "AddU", len, 1)
+    emit(l, instruction(ir.Kind.Check, -1, to, limit, 0))
+    let upper = with_constant(l, "AddU", to, 1)
+    emit(l, instruction(ir.Kind.Check, -1, from, upper, 0))
+  }
+  let size = binary(l, "SubU", to, from)
+  let base = element_at(l, ptr, from, element_bytes(l, item))
   let header = new_slot(l, 3)
   store(l, header, 0, base)
   store(l, header, 8, size)
   store(l, header, 16, size)
-  return Place { base: header, offset: 0 }
+  return header
 }
 
 // the address of element `index` (no check) of a buffer
@@ -1137,6 +1164,10 @@ fn operator_position(l: mut Lower, tree: view List<ast.AstNode>, node: Int, oper
 }
 
 fn expression(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  if node == l.shown {
+    l.shown = -1
+    return sequence_string(l, tree, node, expression_type(l, node))
+  }
   let saved = l.site
   let start = placed(tree, node)
   if tree.at(start).tag == "Un" && !is_float(expression_type(l, start)) {
@@ -1210,6 +1241,8 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     return offset_by(l, at.base, at.offset)
   }
   if kind == "StructLit" { return literal(l, tree, node) }
+  if kind == "CallFn" { return call_value(l, tree, node) }
+  if kind == "Cast" { return cast(l, tree, node) }
   if kind == "Array" { return array_literal(l, tree, node) }
   if kind == "ArrayFill" { return array_fill(l, tree, node) }
   if kind == "Closure" { return closure_value(l, tree, node) }
@@ -1699,7 +1732,51 @@ fn integer_interval(ty: view String) -> Interval {
 }
 
 fn range_from(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
-  let argument = ast.child(tree, method_arguments(tree, node), 0)
+  return checked_range(l, tree, node, ast.child(tree, method_arguments(tree, node), 0))
+}
+
+// `x as Int<lo..hi>`, and with `else { .. }` the block taken when it does not fit
+fn cast(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  let argument = ast.child(tree, node, 0)
+  let otherwise = ast.child(tree, node, 2)
+  if tree.at(otherwise).tag == "_" {
+    let saved = l.site
+    position(l, tree, argument)
+    let checked = checked_range(l, tree, node, argument)
+    l.site = saved
+    return checked
+  }
+  let from = expression_type(l, argument)
+  if from == "UInt64" { unsupported("a UInt64 cast with `else`") }
+  let to = integer_interval(expression_type(l, node))
+  let fit = integer_interval(from)
+  let value = register_for(l, tree, argument)
+  for upper in 0..2 {
+    if upper == 0 && fit.low >= to.low { continue }
+    if upper == 1 && fit.high <= to.high { continue }
+    let outside = block(l)
+    let inside = block(l)
+    let after = block(l)
+    var bad = -1
+    if upper == 0 {
+      let low = constant(l, to.low)
+      bad = binary(l, "Lt", value, low)
+    } else {
+      let high = constant(l, to.high)
+      bad = binary(l, "Gt", value, high)
+    }
+    terminate(l, ir.Term.Branch(bad, outside, inside))
+    l.current = outside
+    body(l, tree, otherwise, -1)
+    jump(l, after)
+    l.current = inside
+    jump(l, after)
+    l.current = after
+  }
+  return value
+}
+
+fn checked_range(l: mut Lower, tree: view List<ast.AstNode>, node: Int, argument: Int) -> Int {
   let from = expression_type(l, argument)
   let to = integer_interval(expression_type(l, node))
   var value = expression(l, tree, argument)
@@ -1860,6 +1937,50 @@ fn method_sub(template: view Template, owner: view String) -> type_terms.Substit
   return sub
 }
 
+fn copy_bounded(tree: view List<ast.AstNode>, generics: Int) -> List<String> {
+  var names = List<String>.new()
+  var at = generics + 1
+  while at < tree.at(generics).end {
+    if tree.at(at).tag == "Generic" {
+      let bounds = ast.child(tree, at, 1)
+      var bound = bounds + 1
+      while bound < tree.at(bounds).end {
+        if ast.decoded_name(tree, bound) == "Copy" { names.push(ast.name_at(tree, at, 0)) }
+        bound = tree.at(bound).end
+      }
+    }
+    at = tree.at(at).end
+  }
+  return move names
+}
+
+// does a field of the type own memory, whatever destructors it has?
+fn owns_fields(l: view Lower, ty: view String) -> Bool {
+  if ty == "String" || is_list(ty) || is_box(l, ty) || ty.starts_with("fn(") ||
+    ty.starts_with("JoinHandle<") || ty.starts_with("Shared<") || ty == "LockGuard" { return true }
+  let k = shape(l, ty)
+  if k >= 0 {
+    for f in 0..l.shapes.at(k).types.len() { if owns_fields(l, field_type(l, ty, k, f)) { return true } }
+    return false
+  }
+  let e = sum(l, ty)
+  if e < 0 { return false }
+  for v in 0..l.sums.at(e).cases.len() {
+    for f in 0..l.sums.at(e).cases.at(v).types.len() { if owns_fields(l, carried(l, ty, e, v, f)) { return true } }
+  }
+  return false
+}
+
+// Do the arguments meet the `T: Copy` bounds of a conditional `Drop`? The fields are asked first: asking about
+// destructors first could come back to this very type.
+fn drop_applies(l: view Lower, candidate: view Template, sub: view type_terms.Substitution) -> Bool {
+  for name in candidate.copies {
+    let given = type_terms.substitute(name, sub)
+    if owns_fields(l, given) || owns(l, given) { return false }
+  }
+  return true
+}
+
 fn find_method(l: view Lower, owner: view String, name: view String, trait_name: view String) -> Int {
   let base = type_terms.base(owner)
   for pass in 0..2 {
@@ -1872,7 +1993,8 @@ fn find_method(l: view Lower, owner: view String, name: view String, trait_name:
         if candidate.owner == owner { return k }
       } else {
         let sub = method_sub(candidate, owner)
-        if !sub.values.contains("?") && type_terms.substitute(candidate.owner, sub) == owner { return k }
+        if !sub.values.contains("?") && type_terms.substitute(candidate.owner, sub) == owner &&
+          (candidate.trait_name != "Drop" || drop_applies(l, candidate, sub)) { return k }
       }
     }
   }
@@ -1912,6 +2034,11 @@ fn method_target(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int 
   let owner = method_owner(l, tree, node)
   let name = method_name(tree, node)
   if built_in_equality(l, tree, node) { return -1 }
+  let adapter = iter_adapter(l, tree, node)
+  if adapter >= 0 {
+    let instance = adapter_instance(l, tree, node, adapter)
+    return named_target(l, instance.name)
+  }
   if worker_set(l, tree, node) {
     let instance = worker_set_instance(l, tree, node)
     return named_target(l, instance.name)
@@ -2040,10 +2167,94 @@ fn worker_set_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int) -
   return Instance { node: template.node, name: move name, owner: String.new(), sub: move sub }
 }
 
+// `it.map(f)` on an `Iter<T>` calls the free function `std__iter_map(it, f)`
+fn iter_adapter(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  if tree.at(node).tag != "Method" { return -1 }
+  let head = ast.child(tree, node, 0)
+  if tree.at(head).tag == "Var" && l.bound.identities.at(head) < 0 && constant_item(l, tree, head) < 0 { return -1 }
+  let owner = receiver_type(l, head)
+  if !owner.starts_with("Iter<") || find_method(l, owner, method_name(tree, node), "") >= 0 { return -1 }
+  return template_index(l, "std__iter_{method_name(tree, node)}")
+}
+
+fn adapter_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int, index: Int) -> Instance {
+  let template = l.templates.at(index)
+  var sub = type_terms.with_names(template.generics)
+  let parameters = ast.child(tree, template.node, 2)
+  let arguments = method_arguments(tree, node)
+  var param = parameters + 1
+  var arg = arguments + 1
+  var actual = receiver_type(l, ast.child(tree, node, 0))
+  while param < tree.at(parameters).end {
+    type_terms.bind(sub, type_name(l, tree, ast.child(tree, param, 2)), actual)
+    param = tree.at(param).end
+    if param >= tree.at(parameters).end || arg >= tree.at(arguments).end { break }
+    actual = expression_type(l, arg)
+    arg = tree.at(arg).end
+  }
+  let result = ast.child(tree, template.node, 3)
+  if tree.at(result).tag != "_" { type_terms.bind(sub, type_name(l, tree, result), expression_type(l, node)) }
+  let name = instantiation_label(l, template.name, sub)
+  return Instance { node: template.node, name: move name, owner: String.new(), sub: move sub }
+}
+
+// the type of the field `x.f` of a method call that names no method, when it holds a function; "" otherwise
+fn field_function(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
+  if tree.at(node).tag != "Method" { return String.new() }
+  let head = ast.child(tree, node, 0)
+  if tree.at(head).tag == "Var" && l.bound.identities.at(head) < 0 { return String.new() }
+  let owner = receiver_type(l, head)
+  let k = shape(l, owner)
+  if k < 0 || find_method(l, owner, method_name(tree, node), "") >= 0 { return String.new() }
+  for f in 0..l.shapes.at(k).fields.len() {
+    if l.shapes.at(k).fields.at(f) == method_name(tree, node) {
+      let field = field_type(l, owner, k, f)
+      if field.starts_with("fn(") { return move field }
+    }
+  }
+  return String.new()
+}
+
+// where the closure of `x.f(a)` or `xs.at(i)(a)` is
+fn callee_place(l: mut Lower, tree: view List<ast.AstNode>, node: Int, indexes: view List<Int>) -> Int {
+  var next = 0
+  if tree.at(node).tag == "Method" && field_function(l, tree, node) != "" {
+    let head = ast.child(tree, node, 0)
+    let outer = place_at(l, tree, head, indexes, next)
+    let field = member(l, receiver_type(l, head), method_name(tree, node))
+    return offset_by(l, outer.base, outer.offset + field.offset)
+  }
+  let at = place_at(l, tree, node, indexes, next)
+  return offset_by(l, at.base, at.offset)
+}
+
+// `f(..)(..)`: a function value that is itself an expression
+fn call_value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  let callee = ast.child(tree, node, 0)
+  let ty = expression_type(l, callee)
+  let lent = callback_loans(l, ty)
+  let result = expression_type(l, node)
+  var returned = String.new()
+  if result != "nothing" { returned = move result }
+  let stored = tree.at(callee).tag == "Var" || tree.at(callee).tag == "Field" || is_element(l, tree, callee)
+  var held = -1
+  if !stored {
+    // a temporary is made before the arguments and released with the scope
+    held = keep_value(l, tree, callee)
+    let flag = track(l, -1, held, ty)
+  }
+  var indexes = List<Int>.new()
+  if stored { prepare(l, tree, callee, indexes) }
+  l.callee_indexes = move indexes
+  let nodes = call_nodes(tree, ast.child(tree, node, 1), -1)
+  if stored { l.field_callee = callee } else { l.held_callee = held }
+  return invoke(l, tree, nodes, -1, -1, lent, returned, false, false, -1)
+}
+
 fn method_nodes(l: view Lower, tree: view List<ast.AstNode>, node: Int, target: Int) -> List<Int> {
   var receiver = -1
   // `x.min(y)` calls the library's function of two numbers
-  if l.signatures.at(target).receiver || locked_call(l, tree, node) || worker_set(l, tree, node) ||
+  if l.signatures.at(target).receiver || locked_call(l, tree, node) || worker_set(l, tree, node) || iter_adapter(l, tree, node) >= 0 ||
     numeric_library_method(method_owner(l, tree, node), method_name(tree, node)) != "" {
     receiver = ast.child(tree, node, 0)
   }
@@ -2065,6 +2276,11 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     return invoke(l, tree, nodes, -1, callee, lent, returned, false, false, -1)
   }
   let target = function_target(l, tree, node, name)
+  if name == "std__fmt_val" {
+    let held = ast.child(tree, ast.child(tree, node, 1), 1)
+    let ty = expression_type(l, held)
+    if is_array(ty) || is_slice(ty) { l.shown = held }
+  }
   if target < 0 {
     for id in 0..l.foreign.len() {
       if l.foreign.at(id).name == name { return foreign_call(l, tree, arguments, id) }
@@ -2090,6 +2306,14 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     if (name != "print" && !owned_print) || children(tree, arguments) != 1 { unsupported("a call to {name}") }
     let argument = ast.child(tree, arguments, 0)
     let ty = expression_type(l, argument)
+    if is_array(ty) || is_slice(ty) {
+      let shown = sequence_string(l, tree, argument, ty)
+      var print_it = instruction(ir.Kind.Call, -1, -1, -1, l.print_owned)
+      print_it.args.push(shown)
+      mark_position(l)
+      emit(l, move print_it)
+      return register(l)
+    }
     let formatter = numeric_print(ty)
     if formatter != "" { return direct_call(l, tree, call_nodes(tree, arguments, -1), named_target(l, formatter)) }
     if prints_temporary(l, tree, node) {
@@ -2377,6 +2601,10 @@ fn callback_loans(l: view Lower, ty: view String) -> List<Bool> {
 fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, target: Int, callee: Int, lent: view List<Bool>, result: view String, consumes: Bool, library: Bool, receiver: Int) -> Int {
   let dynamic_slot = l.dynamic_slot
   let reserved = l.result_slot
+  let late = l.field_callee
+  let temporary = l.held_callee
+  l.field_callee = -1
+  l.held_callee = -1
   l.dynamic_slot = -1
   l.result_slot = -1
   var pending_owned = false
@@ -2527,10 +2755,30 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
       args.push(values.at(k))
     }
   }
+  if late >= 0 || temporary >= 0 {
+    var closure = temporary
+    if late >= 0 {
+      var indexes = List<Int>.new()
+      for index in l.callee_indexes { indexes.push(index) }
+      closure = callee_place(l, tree, late, indexes)
+    }
+    code = load(l, closure, 0)
+    let env = load(l, closure, 8)
+    // the environment goes before the arguments, after the place of the result
+    var ordered = List<Int>.new()
+    var before = 0
+    if slot >= 0 {
+      ordered.push(slot)
+      before = 1
+    }
+    ordered.push(env)
+    for k in before..args.len() { ordered.push(args.at(k)) }
+    args = move ordered
+  }
   var d = -1
   if result != "" && slot < 0 { d = register(l) }
   var kind = ir.Kind.Call
-  if callee >= 0 || dynamic_slot >= 0 { kind = ir.Kind.CallInd }
+  if callee >= 0 || dynamic_slot >= 0 || late >= 0 || temporary >= 0 { kind = ir.Kind.CallInd }
   var i = instruction(kind, d, code, -1, target)
   i.args = move args
   if library { mark_position(l) }
@@ -2700,8 +2948,7 @@ fn hoist(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, lent
 // an array written where a slice is asked for: lent as the slice of all of it
 fn lent_array(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
   let ty = type_of(l, node)
-  if !is_array(ty) { return false }
-  return !owns(l, ty)
+  return is_array(ty)
 }
 
 fn whole_array(l: mut Lower, items: Int, ty: view String) -> Int {
@@ -3263,7 +3510,29 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
       let value = expression(l, tree, receiver)
       return invoke_direct(l, tree, nodes, target, value)
     }
+    if iter_adapter(l, tree, node) >= 0 {
+      // the adapter takes the iterator over, as a method that consumes its receiver does
+      var lent = List<Bool>.new()
+      for flag in l.signatures.at(target).lent { lent.push(flag) }
+      let result = String.from(l.signatures.at(target).result)
+      let library = l.signatures.at(target).lib
+      return invoke(l, tree, nodes, target, -1, lent, result, true, library, -1)
+    }
     return direct_call(l, tree, nodes, target)
+  }
+  // `x.f(a)` where `f` is a field holding a function
+  if field_function(l, tree, node) != "" {
+    let ty = field_function(l, tree, node)
+    let lent = callback_loans(l, ty)
+    let result = expression_type(l, node)
+    var returned = String.new()
+    if result != "nothing" { returned = move result }
+    var indexes = List<Int>.new()
+    prepare(l, tree, receiver, indexes)
+    l.callee_indexes = move indexes
+    l.field_callee = node
+    let nodes = call_nodes(tree, arguments, -1)
+    return invoke(l, tree, nodes, -1, -1, lent, returned, false, false, -1)
   }
   let count = children(tree, arguments)
   var argument = -1
@@ -3876,7 +4145,40 @@ fn holds(l: view Lower, ty: view String, goal: view String, seen: mut List<Strin
 }
 
 // release the heap memory of the value at `base + offset`
+// each element of an array that owns memory, in order; a loop beyond a few
+fn drop_array(l: mut Lower, ty: view String, base: Int, offset: Int) {
+  let held = element(ty)
+  if !owns(l, held) { return }
+  let count = array_length(ty)
+  let whole = offset_by(l, base, offset)
+  let size = element_bytes(l, held)
+  if count <= 4 {
+    for k in 0..count { drop_value(l, held, whole, size * k) }
+    return
+  }
+  let i = constant(l, 0)
+  let head = block(l)
+  let inside = block(l)
+  let after = block(l)
+  jump(l, head)
+  l.current = head
+  let length = constant(l, count)
+  let more = binary(l, "Lt", i, length)
+  terminate(l, ir.Term.Branch(more, inside, after))
+  l.current = inside
+  let address = element_at(l, whole, i, size)
+  drop_value(l, held, address, 0)
+  let next = with_constant(l, "AddU", i, 1)
+  copy(l, i, next)
+  jump(l, head)
+  l.current = after
+}
+
 fn drop_value(l: mut Lower, ty: view String, base: Int, offset: Int) {
+  if is_array(ty) {
+    drop_array(l, ty, base, offset)
+    return
+  }
   if ty.starts_with("fn(") {
     drop_function(l, base, offset)
     return
@@ -5121,6 +5423,10 @@ fn set_element(l: mut Lower, list: Int, index: Int, value: Int, ty: view String)
 // the step that would pass the end
 fn for_range(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   let range = ast.child(tree, node, 3)
+  if tree.at(range).tag == "Method" && is_pieces(ast.name_at(tree, range, 1)) && is_sequence(receiver_type(l, ast.child(tree, range, 0))) {
+    for_pieces(l, tree, node)
+    return
+  }
   if tree.at(range).tag == "Method" && ast.name_at(tree, range, 1) == "chars" {
     for_chars(l, tree, node)
     return
@@ -5129,6 +5435,10 @@ fn for_range(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     let ty = expression_type(l, range)
     if is_list(ty) || is_array(ty) || is_slice(ty) {
       for_sequence(l, tree, node, ty)
+      return
+    }
+    if iterates(l, ty) {
+      for_iterator(l, tree, node, ty)
       return
     }
   }
@@ -5387,6 +5697,247 @@ fn for_sequence(l: mut Lower, tree: view List<ast.AstNode>, node: Int, given: vi
   l.current = step
   l.site = loop_site
   advance(l, counter)
+  jump(l, head)
+  l.site = saved
+  let done = l.loops.pop()
+  l.current = end
+}
+
+// a struct or enum with `next(mut self) -> Option<T>` is an iterator
+fn iterates(l: view Lower, ty: view String) -> Bool {
+  return (shape(l, ty) >= 0 || sum(l, ty) >= 0) && find_method(l, ty, "next", "") >= 0
+}
+
+// `for x in it`: `while true { match it.next() { Some(x) => body, _ => break } }`
+fn for_iterator(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view String) {
+  let source = ast.child(tree, node, 3)
+  if tree.at(ast.child(tree, node, 0)).tag != "_" || tree.at(ast.child(tree, node, 4)).tag != "_" ||
+    tree.at(ast.child(tree, node, 2)).tag == "true" { unsupported("this `for` over {ty}") }
+  let target = resolved_method(l, ty, "next", "")
+  if target < 0 { unsupported("a `for` over {ty}") }
+  let result = String.from(l.signatures.at(target).result)
+  let item = type_terms.first_argument(result)
+  if owns(l, item) { unsupported("a `for` over an iterator of {item}") }
+  let e = sum(l, result)
+  if e < 0 { unsupported("a `for` over {ty}") }
+  let saved = l.site
+  let outer = l.owned.len()
+  // a variable is iterated where it is; any other iterator is kept in a hidden one
+  let stored = tree.at(source).tag == "Var" || tree.at(source).tag == "Field"
+  var held = -1
+  if !stored {
+    held = keep_value(l, tree, source)
+    if owns(l, ty) { let flag = track(l, -1, held, ty) }
+  }
+  let head = block(l)
+  let inside = block(l)
+  let end = block(l)
+  jump(l, head)
+  l.current = head
+  let always = constant(l, 1)
+  terminate(l, ir.Term.Branch(always, inside, end))
+  l.current = inside
+  l.loops.push(Loop { brk: end, cont: head, mark: l.owned.len(), deferred: l.deferred.len(), label: String.from(l.next_label) })
+  let mark = l.owned.len()
+  let out = new_slot(l, words(l, result))
+  var receiver = held
+  if stored {
+    let at = place(l, tree, source)
+    receiver = offset_by(l, at.base, at.offset)
+  }
+  var call = instruction(ir.Kind.Call, -1, -1, -1, target)
+  call.args.push(out)
+  call.args.push(receiver)
+  if l.signatures.at(target).lib { mark_position(l) }
+  emit(l, move call)
+  let which = load(l, out, 0)
+  let join = block(l)
+  let some = block(l)
+  let next = block(l)
+  let wanted = constant(l, case_of(l, e, "Some"))
+  let equal = binary(l, "Eq", which, wanted)
+  terminate(l, ir.Term.Branch(equal, some, next))
+  l.current = some
+  if ast.name_at(tree, node, 1) != "_" {
+    let id = binding(l, tree, node)
+    if is_scalar(item) && !l.boxed.at(id) { l.values.set(id, load(l, out, 8)) } else if is_scalar(item) { declare(l, id, load(l, out, 8)) } else {
+      let part = offset_by(l, out, 8)
+      l.values.set(id, copy_temporary(l, part, item))
+    }
+  }
+  statements(l, tree, ast.child(tree, node, 5), -1)
+  leave(l, mark)
+  jump(l, join)
+  l.current = next
+  let stop = block(l)
+  let never = block(l)
+  jump(l, stop)
+  l.current = stop
+  jump(l, end)
+  l.current = block(l)
+  jump(l, join)
+  l.current = never
+  jump(l, join)
+  l.current = join
+  jump(l, head)
+  let done = l.loops.pop()
+  l.current = end
+  leave(l, outer)
+  l.site = saved
+}
+
+fn seq_show_instance(l: view Lower, ty: view String) -> Instance {
+  let base = "std__seq_show"
+  let index = template_index(l, base)
+  if index < 0 { unsupported("the library function {base}") }
+  let template = l.templates.at(index)
+  var sub = type_terms.with_names(template.generics)
+  sub.values.set(0, String.from(element(ty)))
+  let name = instantiation_label(l, base, sub)
+  return Instance { node: template.node, name: move name, owner: String.new(), sub: move sub }
+}
+
+fn request_seq_show(l: view Lower, ty: view String, pending: mut List<Instance>, seen: mut List<String>) {
+  let instance = seq_show_instance(l, ty)
+  if seen.contains(instance.name) { return }
+  seen.push(String.from(instance.name))
+  pending.push(move instance)
+}
+
+// `[a, b]` as a String: the sequence lent to `std__seq_show`
+fn sequence_string(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view String) -> Int {
+  var operands = List<Int>.new()
+  operands.push(node)
+  let instance = seq_show_instance(l, ty)
+  // the call the checker writes is placed at what it shows
+  let saved = l.site
+  position(l, tree, node)
+  let shown = direct_call(l, tree, operands, named_target(l, instance.name))
+  l.site = saved
+  return shown
+}
+
+fn is_pieces(name: view String) -> Bool { return name == "chunks" || name == "windows" }
+
+fn is_sequence(ty: view String) -> Bool { return is_list(ty) || is_array(ty) || is_slice(ty) }
+
+// `if bad { panic(..) }` as the checker writes it into a loop
+fn stop_when(l: mut Lower, bad: Int, hex: view String) {
+  let outside = block(l)
+  let inside = block(l)
+  let after = block(l)
+  terminate(l, ir.Term.Branch(bad, outside, inside))
+  l.current = outside
+  let message = text_hex(l, hex)
+  let bytes = offset_by(l, message, 8)
+  let count = load(l, message, 0)
+  mark_position(l)
+  emit(l, instruction(ir.Kind.Panic, -1, bytes, count, 0))
+  let unused = register(l)
+  terminate(l, ir.Term.Unreachable)
+  l.current = block(l)
+  jump(l, after)
+  l.current = inside
+  jump(l, after)
+  l.current = after
+}
+
+// `for c in xs.chunks(k)` / `xs.windows(k)`: each `c` is a slice of `xs`
+fn for_pieces(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
+  let source = ast.child(tree, node, 3)
+  let receiver = ast.child(tree, source, 0)
+  let chunks = ast.name_at(tree, source, 1) == "chunks"
+  let ty = receiver_type(l, receiver)
+  if (tree.at(receiver).tag != "Var" && tree.at(receiver).tag != "Field") ||
+    tree.at(ast.child(tree, node, 0)).tag != "_" || tree.at(ast.child(tree, node, 4)).tag != "_" ||
+    ast.name_at(tree, node, 1) == "_" {
+    unsupported("this `for` over pieces")
+  }
+  let saved = l.site
+  position(l, tree, source)
+  let loop_site = l.site
+  let k = register_for(l, tree, ast.child(tree, method_arguments(tree, source), 0))
+  let zero = constant(l, 0)
+  let none = binary(l, "Le", k, zero)
+  var message = "77696e646f772073697a65206d75737420626520706f736974697665"
+  if chunks { message = "6368756e6b2073697a65206d75737420626520706f736974697665" }
+  stop_when(l, none, message)
+  var length = -1
+  if is_array(ty) { length = constant(l, array_length(ty)) } else {
+    let first = place(l, tree, receiver)
+    let whole = offset_by(l, first.base, first.offset)
+    length = load_header(l, whole, 8)
+  }
+  let n = register(l)
+  copy(l, n, length)
+  let start = constant(l, 0)
+  let i = register(l)
+  copy(l, i, start)
+  let head = block(l)
+  let inside = block(l)
+  let end = block(l)
+  let step = block(l)
+  jump(l, head)
+  l.current = head
+  var more = -1
+  if chunks { more = binary(l, "Lt", i, n) } else {
+    let left = binary(l, "Sub", n, i)
+    more = binary(l, "Le", k, left)
+  }
+  terminate(l, ir.Term.Branch(more, inside, end))
+  l.current = inside
+  l.loops.push(Loop { brk: end, cont: step, mark: l.owned.len(), deferred: l.deferred.len(), label: String.from(l.next_label) })
+  let mark = l.owned.len()
+  var e = -1
+  if chunks {
+    e = register(l)
+    copy(l, e, n)
+    let left = binary(l, "Sub", n, i)
+    let shorter = binary(l, "Lt", k, left)
+    let yes = block(l)
+    let no = block(l)
+    let join = block(l)
+    terminate(l, ir.Term.Branch(shorter, yes, no))
+    l.current = yes
+    let sum = binary(l, "Add", i, k)
+    copy(l, e, sum)
+    jump(l, join)
+    l.current = no
+    jump(l, join)
+    l.current = join
+  } else {
+    let sum = binary(l, "Add", i, k)
+    e = register(l)
+    copy(l, e, sum)
+  }
+  let at = place(l, tree, receiver)
+  let whole = offset_by(l, at.base, at.offset)
+  let header = slice_header(l, whole, ty, i, e, true)
+  l.values.set(binding(l, tree, node), header)
+  l.site = saved
+  statements(l, tree, ast.child(tree, node, 5), -1)
+  leave(l, mark)
+  jump(l, step)
+  l.current = step
+  l.site = loop_site
+  if chunks {
+    let left = binary(l, "Sub", n, i)
+    let shorter = binary(l, "Lt", k, left)
+    let yes = block(l)
+    let no = block(l)
+    let join = block(l)
+    terminate(l, ir.Term.Branch(shorter, yes, no))
+    l.current = yes
+    let next = binary(l, "Add", i, k)
+    copy(l, i, next)
+    jump(l, join)
+    l.current = no
+    copy(l, i, n)
+    jump(l, join)
+    l.current = join
+  } else {
+    advance(l, i)
+  }
   jump(l, head)
   l.site = saved
   let done = l.loops.pop()
@@ -7329,6 +7880,8 @@ fn printed_type(l: view Lower, node: Int) -> String {
 fn format_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
   let held = ast.child(tree, ast.child(tree, node, 1), 1)
   let ty = printed_type(l, held)
+  // an array or a slice is first made a String by the library, which the formatter takes
+  if is_array(ty) || is_slice(ty) { return String.from("std__fmt_own__String") }
   if !formats_built_in(ty) {
     // the library's generic function calls the type's `show`
     // the other numbers have their `show` in the library too
@@ -7406,6 +7959,14 @@ fn discover_method(l: view Lower, tree: view List<ast.AstNode>, node: Int, pendi
   let owner = method_owner(l, tree, node)
   let name = method_name(tree, node)
   if built_in_equality(l, tree, node) { return }
+  let adapter = iter_adapter(l, tree, node)
+  if adapter >= 0 {
+    let instance = adapter_instance(l, tree, node, adapter)
+    if seen.contains(instance.name) { return }
+    seen.push(String.from(instance.name))
+    pending.push(move instance)
+    return
+  }
   if worker_set(l, tree, node) {
     let instance = worker_set_instance(l, tree, node)
     if seen.contains(instance.name) { return }
@@ -7520,6 +8081,9 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
         pending.push(move instance)
       }
     }
+  } else if tree.at(node).tag == "For" && tree.at(ast.child(tree, node, 3)).tag != "IterRange" &&
+      iterates(l, expression_type(l, ast.child(tree, node, 3))) {
+    request_method(l, expression_type(l, ast.child(tree, node, 3)), "next", "", pending, seen)
   } else if tree.at(node).tag == "Match" || tree.at(node).tag == "MatchExpr" {
     // a string pattern compares with the library's `eq` of the type matched
     if arms_have_text(tree, ast.child(tree, node, 1)) {
@@ -7547,7 +8111,13 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
   if !is_call || l.bound.identities.at(node) >= 0 { return }
   if name == "std__fmt_val" {
     let held = ast.child(tree, ast.child(tree, node, 1), 1)
-    if formats_built_in(printed_type(l, held)) {
+    let shown = printed_type(l, held)
+    if is_array(shown) || is_slice(shown) {
+      request_seq_show(l, shown, pending, seen)
+      request_library("std__fmt_own__String", pending, seen)
+      return
+    }
+    if formats_built_in(shown) {
       request_library(format_instance(l, tree, node), pending, seen)
       return
     }
@@ -7556,6 +8126,14 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
   if name == "assert_eq" {
     let compared = expression_type(l, ast.child(tree, ast.child(tree, node, 1), 0))
     if compared == "String" || compared == "Text" { request_method(l, compared, "eq", "Equal", pending, seen) }
+  }
+  if name == "print" {
+    let ty = expression_type(l, ast.child(tree, ast.child(tree, node, 1), 0))
+    if is_array(ty) || is_slice(ty) {
+      request_seq_show(l, ty, pending, seen)
+      request_library("std__print_owned", pending, seen)
+      return
+    }
   }
   if name == "print" && prints_temporary(l, tree, node) { request_library("std__print_owned", pending, seen) }
   if name == "print" {
@@ -7687,7 +8265,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
       let generics = generic_names(tree, ast.child(tree, declaration, 1))
       if appended(l, tree, declaration) { l.appended.push(declaration) }
       if generics.len() > 0 || from_library(l, declaration) {
-        l.templates.push(Template { node: declaration, name: move name, owner: String.new(), trait_name: String.new(), generics: move generics, method_params: List<String>.new() })
+        l.templates.push(Template { node: declaration, name: move name, owner: String.new(), trait_name: String.new(), generics: move generics, method_params: List<String>.new(), copies: List<String>.new() })
       } else {
         declarations.push(declaration)
         names.push(move name)
@@ -7742,6 +8320,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
           trait_name: String.from(trait_name),
           generics: move copied,
           method_params: move method_params,
+          copies: copy_bounded(tree, ast.child(tree, declaration, 0)),
         })
         method = tree.at(method).end
       }
@@ -8169,6 +8748,10 @@ fn main() {
     trait_methods: List<List<String>>.new(),
     trait_nodes: List<List<Int>>.new(),
     dynamic_slot: -1,
+    field_callee: -1,
+    callee_indexes: List<Int>.new(),
+    held_callee: -1,
+    shown: -1,
     result_slot: -1,
     tables: List<String>.new(),
     vtables: List<List<Int>>.new(),
