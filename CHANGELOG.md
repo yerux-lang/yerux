@@ -4,6 +4,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `docs/WEB_GUIDE.md` builds a web application step by step; its blocks are doc-tested (friction 344).
 - `examples/real/panel/`: a web panel with sign-in, using `derive FromForm`, server sessions, middleware, typed
   tables and `sync.select`. `yerux-self` accepts `module.function<T>(..)` (friction 343).
 - A statement `x.remove(..)` or `x.pop()` calling a method of the program that returns nothing compiles
