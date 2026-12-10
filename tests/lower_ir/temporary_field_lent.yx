@@ -1,0 +1,12 @@
+// a field of a temporary lent to a call: the temporary lives in a variable until the call is over
+struct I { name: String, n: Int }
+fn make() -> I { return I { name: String.from("a"), n: 1 } }
+fn take(s: view String) -> Int { return s.len() }
+fn main() {
+  var c = -1
+  c = take(make().name)
+  let d = take(make().name)
+  print(take(make().name))
+  if d > 0 { c = take(make().name) }
+  print(c + d)
+}

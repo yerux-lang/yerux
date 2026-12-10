@@ -574,6 +574,7 @@ fn lends_temporaries(l: view Lower, tree: view List<ast.AstNode>, nodes: view Li
     if !l.signatures.at(target).lent.at(k) || expression_type(l, node).starts_with("fn(") { continue }
     // a lent scalar variable is `mut`: its address is lent, nothing is made
     if !is_stored(l, tree, node) || (expression_type(l, node) == "Text" && tree.at(node).tag != "Text") { return true }
+    if in_temporary(l, tree, node) { return true }
   }
   return false
 }
@@ -1342,6 +1343,31 @@ fn temporary_owner(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bo
   if is_element(l, tree, base) || box_place(l, tree, base) || is_variant(l, tree, base) { return false }
   let ty = receiver_type(l, base)
   return owns(l, ty)
+}
+
+// `make().name`, or a field of it: a place inside a temporary that owns memory
+fn in_temporary(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
+  var at = node
+  while tree.at(at).tag == "Field" && !is_variant(l, tree, at) {
+    if temporary_owner(l, tree, at) { return true }
+    at = ast.child(tree, at, 0)
+  }
+  return false
+}
+
+// lent to a call, such a field keeps the whole temporary in a variable of its own until the call is over
+fn temporary_member(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  let base = ast.child(tree, node, 0)
+  let held = receiver_type(l, base)
+  var home = -1
+  if temporary_owner(l, tree, node) {
+    home = keep_value(l, tree, base)
+    let flag = track(l, -1, home, held)
+  } else {
+    home = temporary_member(l, tree, base)
+  }
+  let field = member(l, held, ast.name_at(tree, node, 1))
+  return offset_by(l, home, field.offset)
 }
 
 // the field is read and the temporary it came from is released at once
@@ -2906,7 +2932,8 @@ fn hoist(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, lent
     }
     // A Text variable, or a literal typed as Text (`"(" + s`), is converted to a temporary String when lent.
     let converted = lent.at(k) && expression_type(l, node) == "Text"
-    if !lent.at(k) || (is_stored(l, tree, node) && !converted) { continue }
+    let inside = lent.at(k) && !converted && in_temporary(l, tree, node) && !is_scalar(expression_type(l, node))
+    if !lent.at(k) || (is_stored(l, tree, node) && !converted && !inside) { continue }
     // the copy of a literal is made without moving anything before it
     var earlier = k
     if tree.at(node).tag == "Text" || converted { earlier = 0 }
@@ -2924,6 +2951,11 @@ fn hoist(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, lent
       var flag = -1
       if owns(l, ty) { flag = track(l, -1, kept, ty) }
       early.set(j, EarlyArgument { value: kept, flag: flag })
+    }
+    if inside {
+      let address = temporary_member(l, tree, node)
+      early.set(k, EarlyArgument { value: address, flag: -1 })
+      continue
     }
     // the array itself stays where it is written: its slice is formed with the other borrowed places
     if lent_array(l, tree, node) { continue }
