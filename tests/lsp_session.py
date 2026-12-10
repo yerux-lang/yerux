@@ -7,7 +7,7 @@ and a sample of renames (items and locals) whose WorkspaceEdit is applied to a c
 check. Then didChange sessions (a syntax error and a type error get diagnostics with the right line and a range,
 the fix clears them) and completion / signatureHelp / prepareRename on a small file.
 usage: tests/lsp_session.py [--all]   (default: a sample of renames per project; --all renames every item and local)
-       tests/lsp_session.py --imports    (same-package go-to-definition)
+       tests/lsp_session.py --imports    (same-package navigation and diagnostics)
        tests/lsp_session.py --types      (editor type diagnostics)
        tests/lsp_session.py --hover       (same-file top-level signatures)
        tests/lsp_session.py --definition  (same-file top-level go-to-definition)
@@ -399,6 +399,8 @@ def imports_session():
             u = entry.as_uri()
             L.note("textDocument/didOpen", {"textDocument": {"uri": u, "text": source,
                                                            "languageId": "yerux", "version": 1}})
+            if L.diag(u) != []:
+                fail("clean import: expected no diagnostics")
             prefix = source.splitlines()[1].split("answer")[0]
             column = len(prefix.encode("utf-16-le")) // 2
             params = {"textDocument": {"uri": u}, "position": {"line": 1, "character": column}}
@@ -411,6 +413,23 @@ def imports_session():
                                                               "end": {"line": row, "character": 13}}}
                 if reply.get("result") != expected:
                     fail("imported definition (row %d): %r" % (row, reply))
+            L.note("textDocument/didClose", {"textDocument": {"uri": module.as_uri()}})
+            for version, broken, message in (
+                (2, definition.replace("42", '"wrong"'), "expected Int"),
+                (3, definition.replace("42 }", '"wrong'), "unterminated string"),
+                (4, definition, None),
+            ):
+                module.write_text(broken)
+                L.note("textDocument/didChange", {"textDocument": {"uri": u, "version": version},
+                                                 "contentChanges": [{"text": source}]})
+                errors = L.diag(u)
+                if message is None:
+                    if errors != []:
+                        fail("fixed import: expected no diagnostics, got %r" % (errors,))
+                elif (not errors or errors[0]["range"]["start"] != {"line": 0, "character": 0}
+                      or not errors[0]["message"].startswith(f"{module}:1:")
+                      or message not in errors[0]["message"]):
+                    fail("diagnostic in imported module: %r" % (errors,))
     finally:
         L.close()
 

@@ -4437,9 +4437,13 @@ fn in_source_order(rows: view List<String>) -> List<String> {
     var end = rows.len()
     if block + 1 < starts.len() { end = starts.at(block + 1) }
     var place = String.new()
-    for i in starts.at(block)..end { if rows.at(i).starts_with("span:") { place = String.from(rows.at(i)) } }
+    var file = String.new()
+    for i in starts.at(block)..end {
+      if rows.at(i).starts_with("span:") { place = String.from(rows.at(i)) }
+      if rows.at(i).starts_with("file:") { file = String.from(rows.at(i)) }
+    }
     if place != "" {
-      let seen = "{rows.at(starts.at(block))} {place}"
+      let seen = "{rows.at(starts.at(block))} {place} {file}"
       if seen == previous { continue }
       previous = move seen
     }
@@ -4511,16 +4515,26 @@ fn diagnostic_hex(message: view String) -> String {
 fn diagnostic_output(rows: view List<String>) {
   var message = String.new()
   var span = String.from("1:1:1")
+  var file = String.new()
   for row in in_source_order(rows) {
     if row.starts_with("error: ") {
-      if message.len() > 0 { print("Error:{message}:{span}") }
+      if message.len() > 0 {
+        if file.len() > 0 { print("In:{file}") }
+        print("Error:{message}:{span}")
+      }
       message = diagnostic_hex(row.slice(7, row.len()))
       span = String.from("1:1:1")
+      file.clear()
     } else if row.starts_with("span:") {
       span = row.slice(5, row.len())
+    } else if row.starts_with("file:") {
+      file = diagnostic_hex(row.slice(5, row.len()))
     }
   }
-  if message.len() > 0 { print("Error:{message}:{span}") }
+  if message.len() > 0 {
+    if file.len() > 0 { print("In:{file}") }
+    print("Error:{message}:{span}")
+  }
 }
 
 fn main() {
@@ -4538,7 +4552,7 @@ fn main() {
       let diagnostics = args.len() == 5 && args.at(4) == "--diagnostics"
       var limit = 0
       if (args.len() == 4 || diagnostics) && !args.at(3).parse_int(limit) { limit = 0 }
-      var checked = types.check_file(file.nodes, bindings, true, false, limit)
+      var checked = types.check_file_located(file.nodes, bindings, true, false, limit, diagnostics)
       if diagnostics {
         diagnostic_output(checked.messages)
         return

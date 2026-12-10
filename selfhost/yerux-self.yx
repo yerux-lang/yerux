@@ -24,6 +24,7 @@ struct Build {
   work: String,
   seen: List<String>,
   keep_c: Bool,
+  diagnostics: Bool,
   // the program is one of the compiler stages: it runs on a large stack (c_selfhost_stage.c)
   stage: Bool,
   debug: Bool,
@@ -87,13 +88,20 @@ fn working_directory() -> Option<String> {
 // Lexer and parser rejections arrive as `Error:message:line:col:length` (hex message) and `Note:` rows on
 // stdout, like `yerux tokens`; draw them like the Rust compiler does.
 fn front_stage(program: view String, args: view List<String>, step: view String, source: view String,
-    shown: view String) -> Option<String> {
+    shown: view String, diagnostics: Bool, origin: view String) -> Option<String> {
   match process.run(program, args) {
     Err(error) => { report(step, error.message); return None }
     Ok(output) => {
       if output.stderr.len() > 0 { let written = io.write_stderr(output.stderr) }
       if output.status.code == 0 { return Some(String.from(output.stdout)) }
       let rows = output.stdout.split("\n")
+      if diagnostics {
+        for row in rows {
+          if row.starts_with("Error:") && origin.len() > 0 { print("In:{hexed(origin)}") }
+          if row.starts_with("Error:") || row.starts_with("In:") { print(row) }
+        }
+        return None
+      }
       var drawn = false
       var other = String.new()
       for i in 0..rows.len() {
@@ -444,7 +452,9 @@ fn cache_source(build: mut Build, original: view String, key: view String, shown
   args.push(String.from(source))
   args.push(String.from("--positioned"))
   args.push(String.from("--columns"))
-  match front_stage(lexer, args, "lexing {source}", source, shown) {
+  var origin = String.new()
+  if build.diagnostics && key != "@.yx" { origin = String.from(shown) }
+  match front_stage(lexer, args, "lexing {source}", source, shown, build.diagnostics, origin) {
     None => { return false }
     Some(tokens) => { if !write(tokens_path, tokens) { return false } }
   }
@@ -456,7 +466,7 @@ fn cache_source(build: mut Build, original: view String, key: view String, shown
     let own = read_text(shown).trim_end().split("\n").len()
     args.push("{own}")
   }
-  match front_stage(parser, args, "parsing {source}", source, shown) {
+  match front_stage(parser, args, "parsing {source}", source, shown, build.diagnostics, origin) {
     None => { return false }
     Some(contents) => {
       let cache_path = path.join(build.work, key)
@@ -478,7 +488,7 @@ fn cache_source(build: mut Build, original: view String, key: view String, shown
         if parsed.nodes.at(declaration).tag == "Import" {
           let module = ast.name_at(parsed.nodes, declaration, 0)
           if !cache_import(build, module, key, shown, owner) {
-            missing_module(build, module, source, shown, parsed.nodes, declaration, owner)
+            missing_module(build, module, source, shown, parsed.nodes, declaration, owner, origin)
             return false
           }
         }
@@ -565,7 +575,7 @@ fn hexed(text: view String) -> String {
 
 // nothing to say when the module exists: its own stage already explained why it failed
 fn missing_module(build: view Build, name: view String, source: view String, shown: view String,
-    tree: view List<ast.AstNode>, declaration: Int, owner: Int) {
+    tree: view List<ast.AstNode>, declaration: Int, owner: Int, origin: view String) {
   let found = locate_import(build, name, shown, owner)
   if fs.is_file(found.source) { return }
   let project = build.packages.len() > 0
@@ -589,6 +599,11 @@ fn missing_module(build: view Build, name: view String, source: view String, sho
   if parts.len() == 2 && parts.at(0) == "std" {
     let guess = near_module(parts.at(1))
     if guess != "" { rows.push("Note:{hexed("help: did you mean `import std.{guess}`?")}") }
+  }
+  if build.diagnostics {
+    if origin.len() > 0 { print("In:{hexed(origin)}") }
+    print(rows.at(0))
+    return
   }
   draw_error(rows, 0, source, shown)
   if project { report("resolving {name}", "source file not found: {looked}") }
@@ -863,7 +878,7 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
   else { args.push(String.from("--link")) }
   args.push(String.from(build.work))
   args.push(String.from(entry))
-  match front_stage(resolver, args, "resolving {source}", source, source) {
+  match front_stage(resolver, args, "resolving {source}", source, source, build.diagnostics, "") {
     None => { return false }
     Some(linked) => {
       if mode == "ast" { return publish(linked_path, output, linked) }
@@ -1259,7 +1274,7 @@ fn run_tests(cli: view List<String>) -> Int {
           root: path.parent(source),
           packages: copy_packages(packages), routes: String.new(), imported: String.new(),
           work: created.slice(0, created.len() - 1), seen: List<String>.new(),
-          keep_c: false, stage: false, debug: false, optimize: optimize,
+          keep_c: false, diagnostics: false, stage: false, debug: false, optimize: optimize,
         }
         test_file(build, source, shown, filter, mode, counts)
         args.clear()
@@ -1369,7 +1384,7 @@ fn run_fmt(cli: view List<String>) -> Int {
   for file in files {
     args.clear()
     args.push(String.from(file))
-    let original = match front_stage(lexer, args, "lexing {file}", file, file) {
+    let original = match front_stage(lexer, args, "lexing {file}", file, file, false, "") {
       None => { result = 1; continue }
       Some(tokens) => move tokens
     }
@@ -1379,7 +1394,7 @@ fn run_fmt(cli: view List<String>) -> Int {
     }
     if !write(candidate, formatted) { result = 1; continue }
     args.set(0, String.from(candidate))
-    let tokens = match front_stage(lexer, args, "lexing formatted {file}", candidate, file) {
+    let tokens = match front_stage(lexer, args, "lexing formatted {file}", candidate, file, false, "") {
       None => { result = 1; continue }
       Some(output) => move output
     }
@@ -1469,7 +1484,9 @@ fn run_doc(cli: view List<String>) -> Int {
 fn run_lsp_check(cli: view List<String>) -> Int {
   if cli.len() != 4 { return 2 }
   let source = cli.at(3)
-  let root = cli.at(2)
+  let filename = cli.at(2)
+  let project = project_root(filename)
+  let root = if project.len() > 0 { path.join(project, "src") } else { path.parent(filename) }
   let stages = match env.current_exe() {
     Ok(exe) => path.parent(exe)
     Err(error) => { return 1 }
@@ -1482,7 +1499,7 @@ fn run_lsp_check(cli: view List<String>) -> Int {
       var build = Build {
         runtime: path.join(stages, "runtime"), stages: String.from(stages), native_emitter: String.new(),
         root: String.from(root), packages: List<ProjectPackage>.new(), routes: String.new(), imported: String.new(),
-        work: created.trim_end(), seen: List<String>.new(), keep_c: false, stage: false, debug: false, optimize: false,
+        work: created.trim_end(), seen: List<String>.new(), keep_c: false, diagnostics: true, stage: false, debug: false, optimize: false,
       }
       // '@' cannot appear in an import name, so this key cannot shadow a module.
       var status = 1
@@ -1740,7 +1757,7 @@ fn main() {
         runtime: move runtime, stages: move stages, native_emitter: move emitter, root: path.parent(input),
         packages: move packages, routes: String.new(), imported: String.new(),
         work: created.slice(0, created.len() - 1), seen: List<String>.new(),
-        keep_c: keep_c, stage: stage, debug: debug, optimize: !(debug || no_opt),
+        keep_c: keep_c, diagnostics: false, stage: stage, debug: debug, optimize: !(debug || no_opt),
       }
       if run { output = path.join(build.work, "run") }
       var status = 1

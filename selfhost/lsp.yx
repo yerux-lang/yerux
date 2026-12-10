@@ -187,19 +187,33 @@ fn unhex(hex: view String) -> String {
   return move decoded
 }
 
-fn diagnostic_rows(raw: view String, source: view String) -> String {
+fn diagnostic_rows(raw: view String, source: view String, filename: view String) -> String {
   let lines = source.split("\n")
   var diagnostics = String.new()
+  var module = String.new()
   for row in raw.split("\n") {
+    if row.starts_with("In:") {
+      module = unhex(row.slice(3, row.len()))
+      continue
+    }
     let fields = row.split(":")
     if fields.len() != 5 || fields.at(0) != "Error" { continue }
     var line = 0
     var column = 0
     var size = 0
     if !fields.at(2).parse_int(line) || !fields.at(3).parse_int(column) ||
-        !fields.at(4).parse_int(size) || line <= 0 || line > lines.len() { continue }
-    let message = unhex(fields.at(1))
-    if !io.valid_utf8(message) { continue }
+        !fields.at(4).parse_int(size) || line <= 0 { continue }
+    var message = unhex(fields.at(1))
+    if module.len() > 0 {
+      var file = String.from(module)
+      if !path.is_absolute(module) { file = local_module(filename, module.replace(".", "/")) }
+      message = "{file}:{line}:{column}: {message}"
+      module.clear()
+      line = 1
+      column = 1
+      size = 1
+    }
+    if !io.valid_utf8(message) || line > lines.len() { continue }
     let current = lines.at(line - 1)
     if column < 1 { column = 1 }
     if size < 1 { size = 1 }
@@ -232,7 +246,7 @@ fn syntax(stages: view String, work: view String, source: view String) -> Option
   match lex_source(stages, work, source) {
     None => { return None }
     Some(output) => {
-      if output.status.code != 0 { return Some(diagnostic_rows(output.stdout, source)) }
+      if output.status.code != 0 { return Some(diagnostic_rows(output.stdout, source, "")) }
       if fs.write(tokens, output.stdout).is_err() { return None }
     }
   }
@@ -242,7 +256,7 @@ fn syntax(stages: view String, work: view String, source: view String) -> Option
   match process.run(path.join(stages, "parser"), args) {
     Err(error) => { return None }
     Ok(output) => {
-      if output.status.code != 0 { return Some(diagnostic_rows(output.stdout, source)) }
+      if output.status.code != 0 { return Some(diagnostic_rows(output.stdout, source, "")) }
       return Some(String.new())
     }
   }
@@ -280,11 +294,13 @@ fn check_document(stages: view String, work: view String, document: view Documen
     Some(filename) => {
       var args = List<String>.new()
       args.push(String.from("__lsp-check"))
-      args.push(path.parent(filename))
+      args.push(String.from(filename))
       args.push(path.join(work, "document.yx"))
       match process.run(path.join(stages, "yerux-self"), args) {
         Ok(output) => {
-          if output.status.code == 0 { return Some(diagnostic_rows(output.stdout, document.source)) }
+          if output.status.code == 0 || output.status.code == 1 {
+            return Some(diagnostic_rows(output.stdout, document.source, filename))
+          }
         }
         Err(error) => {}
       }
