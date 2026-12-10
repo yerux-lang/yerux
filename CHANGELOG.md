@@ -9,11 +9,6 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   of the library, `todo()` and `unreachable()`.
 - `yerux-self` reports panic positions like `yerux` (all of them under `YERUX_LOCS`, `YERUX_BACKTRACE` or `--debug`),
   and `tests/run_all.sh` with `YERUX_BIN` builds a fresh selfhost runtime: the `--fast` run passes (friction 338).
-- `yerux-self` reports panic positions like `yerux` (all of them under `YERUX_LOCS`, `YERUX_BACKTRACE` or `--debug`),
-  and `tests/run_all.sh` with `YERUX_BIN` builds a fresh selfhost runtime: the `--fast` run passes (friction 338).
-- `selfhost/lower.yx` also takes `for mut` over lists, `for` over a slice, `const` generic array lengths, constants that
-  are not `Int`, tuple patterns, interpolated temporaries, `to_string()`, `assert_eq` of strings, the `Float` functions
-  of the library, `todo()` and `unreachable()`.
 - `yerux-self` reports a type without `Show` inside a generic `impl` like `yerux check` instead of
   `codegen: Show for T`, and agrees on six more diagnostics (friction 337).
 - `selfhost/lower.yx` (native path without Rust) also takes labelled loops, printing a `Char`, negated typed literals,
