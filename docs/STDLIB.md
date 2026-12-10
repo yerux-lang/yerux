@@ -821,6 +821,10 @@ fn main() {
 }
 ```
 
+`derive FromForm for T` binds a posted form to a struct and reports every bad field in one `Errors`
+([REQUEST_BINDING.md](REQUEST_BINDING.md)). It is written with `validation.form_known` and the
+`form_string`/`form_int`/`form_float`/`form_bool` readers (`form_opt_*` for optional fields), usable by hand.
+
 ### `std.text`
 | Function | Notes |
 |----------|-------|

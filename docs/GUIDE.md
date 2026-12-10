@@ -1241,7 +1241,8 @@ yerux lsp                            # language server on stdin/stdout (editors/
 
 ## 24. `derive` and `Clone`
 
-`derive Trait, Trait for Name` writes `Clone`, `Equal` and `Show` for you; `x.clone()` is a deep copy of an owned value.
+`derive Trait, Trait for Name` writes `Clone`, `Equal` and `Show` for you (and `FromForm` / `FromConfig`, see
+[REQUEST_BINDING.md](REQUEST_BINDING.md)); `x.clone()` is a deep copy of an owned value.
 
 ```yx
 struct Person { name: String, tags: List<String>, age: Int }

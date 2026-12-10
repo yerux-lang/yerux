@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `derive FromForm for T` and `derive FromConfig for T` write `T.from_form(fields)` and
+  `T.from_config(config, section, env_prefix)`, with the new helpers `validation.form_*` and `config.field_*`
+  (`docs/REQUEST_BINDING.md`, friction 339).
 - `tools/gen_release_key.sh`, `tools/sign_seed.sh` and `tools/verify_seed.sh` prepare a signed binary seed locally;
   `unpack-signed` now checks every step even when its function is sourced and called in a condition.
 - `yerux-self` reports panic positions like `yerux` (all of them under `YERUX_LOCS`, `YERUX_BACKTRACE` or `--debug`),

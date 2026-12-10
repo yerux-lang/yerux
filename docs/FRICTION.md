@@ -1208,3 +1208,18 @@ as `fnInt` before the syntax error that follows it. Tests `tests/e2613_*` to `te
 programs linked against old preludes (no `Shared`, channels, `thread_pool_new`, `Result.context`, closure
 combinators). The runner now builds the runtime from the checkout. The other ten printed no `at file:line:col` under
 `YERUX_LOCS`: the C backend only knew the positions of a plain build.
+
+### 339. Added: `derive FromForm` and `derive FromConfig`
+
+Every handler and every settings loader mapped decoded pairs and config getters into a struct by hand. The two
+derives write that mapping (see `docs/REQUEST_BINDING.md`). Found on the way:
+
+- `derive` is expanded twice, on tokens in `src/syntax.rs` and as source text appended by `yerux-self`, so each
+  new derive is written twice and has to agree.
+- Neither expansion can report an error of its own. A derive that cannot be generated writes
+  `impl derive_error__<Trait>__<why> for T {}` and the checker turns that name into the message. The selfhost
+  linked tree has no `import`s, so only the front end can know that one is missing.
+- The IR of `yerux-self` gives derived code its own positions, past the end of the file, while `yerux` gives it the
+  place of the `derive`: the `loc` table of a program with a `derive Show` already differs between them. Only panic
+  positions inside derived code are affected. Left as it is.
+
