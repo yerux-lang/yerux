@@ -1621,9 +1621,9 @@ outside the lock and publishes the new table after the write succeeds.
 ### 381. Multipart uploads carry arbitrary bytes in String
 
 `std.http.server.Part.data` is a `String` containing the original bytes, even when they are not UTF-8.
-Flaskr's upload handler now checks `io.valid_utf8` before saving a text draft. Splitting binary bodies into a
-byte-buffer API would distinguish file data from validated text and make it harder to pass a file
-accidentally to a text function.
+Yoke validates textual multipart fields and preserves file bytes when saving attachments. Flaskr
+also validates its text draft before saving it. A byte-buffer API would distinguish file data from
+validated text and make it harder to pass a file accidentally to a text function.
 
 ### 382. Streaming responses cannot set their own HTTP headers
 

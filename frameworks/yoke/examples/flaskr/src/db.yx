@@ -9,12 +9,12 @@ pub struct Post { id: Int, author_id: Int, created: String, title: String, body:
 pub struct Db { users: List<User>, posts: List<Post>, last_id: Int }
 
 /// What every request shares: the application of the tutorial.
-pub struct Flaskr { db: Locked<Db>, password_iterations: Int }
+pub struct Flaskr { db: Locked<Db>, password_iterations: Int, upload_directory: String }
 
 /// `password_iterations` is `crypto.PASSWORD_ITERATIONS` for real use; the tests ask for fewer.
 pub fn open(password_iterations: Int) -> Flaskr {
   let db = Db { users: List<User>.new(), posts: List<Post>.new(), last_id: 0 }
-  return Flaskr { db: Locked.new(move db), password_iterations: password_iterations }
+  return Flaskr { db: Locked.new(move db), password_iterations: password_iterations, upload_directory: String.new() }
 }
 
 impl Db {
