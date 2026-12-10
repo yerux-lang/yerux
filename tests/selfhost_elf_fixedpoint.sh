@@ -45,6 +45,7 @@ PATH="$work/bin" YERUX_CC=/no/existe YERUX="$work/g2/yerux-self" "$python" tests
 PATH="$work/bin" YERUX_CC=/no/existe YERUX="$work/g2/yerux-self" "$python" tests/lsp_session.py --syntax
 PATH="$work/bin" YERUX_CC=/no/existe YERUX="$work/g2/yerux-self" "$python" tests/lsp_session.py --types
 PATH="$work/bin" YERUX_CC=/no/existe YERUX="$work/g2/yerux-self" "$python" tests/lsp_session.py --definition
+PATH="$work/bin" YERUX_CC=/no/existe YERUX="$work/g2/yerux-self" "$python" tests/lsp_session.py --imports
 PATH="$work/bin" YERUX_CC=/no/existe YERUX="$work/g2/yerux-self" "$python" tests/lsp_session.py --hover
 bash tests/selfhost_binary_seed.sh "$work/g2"
 SELFHOST_BIN_DIR="$work/g2" bash tests/selfhost_diagnostics.sh

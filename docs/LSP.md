@@ -35,7 +35,10 @@ shared Rust/selfhost transport session. Use `--syntax` for buffer sync and
 diagnostic messages and ranges, and `--types` for checker diagnostics in an
 unsaved buffer. Use `--definition` for jumps by name to
 top-level declarations in the same open buffer and `--hover` for their
-source signatures. Both use lexical lookup. Local bindings and cross-file navigation still require the Rust server.
+source signatures. Definition also follows qualified names through imports
+within the same package. It reads an open module buffer before consulting
+disk. Use `--imports` to exercise both paths. Local bindings and navigation
+across package dependencies still require the Rust server.
 
 ## What it does
 
