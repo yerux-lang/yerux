@@ -7363,6 +7363,8 @@ fn float_function(name: view String) -> Bool {
 fn library_math(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: view String) -> String {
   if (name != "min" && name != "max" && name != "abs" && !float_function(name)) || l.bound.identities.at(node) >= 0 ||
     named_target(l, name) >= 0 || template_index(l, name) >= 0 { return String.from(name) }
+  // a C function of the same name is the program's own
+  for symbol in l.foreign { if symbol.name == name { return String.from(name) } }
   let ty = expression_type(l, ast.child(tree, ast.child(tree, node, 1), 0))
   if ty == "Float" { return "m__{name}" }
   if float_function(name) { return String.from(name) }

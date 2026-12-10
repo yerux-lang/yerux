@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `selfhost/lower.yx` also takes `for mut` over lists, `for` over a slice, `const` generic array lengths, constants that
+  are not `Int`, tuple patterns, interpolated temporaries, `to_string()`, `assert_eq` of strings, the `Float` functions
+  of the library, `todo()` and `unreachable()`.
 - `yerux-self` reports a type without `Show` inside a generic `impl` like `yerux check` instead of
   `codegen: Show for T`, and agrees on six more diagnostics (friction 337).
 - `selfhost/lower.yx` (native path without Rust) also takes labelled loops, printing a `Char`, negated typed literals,
