@@ -1304,3 +1304,13 @@ default backend.
 `rxdfa` iterates a list that is an element of another (`for pc in d.raw.at(s)`) and `gradebook` takes a byte of a
 returned String (`s.letter().byte(0)`). `selfhost/lower.yx` now lowers both, with the same IR as Rust
 (`tests/lower_ir/for_element_list.yx`), so every numbered and `examples/real/` program builds natively.
+
+### 349. Test programs that did not build natively
+
+A survey of `tests/` and `examples/` (without the `e*` ones) found 14 programs that the Rust compiler builds and
+native lowering rejected. Fixed, with the same IR as Rust: math functions of Float32, conversions between UInt64 and
+the floats, `unchecked(x)` (the type stage left it without a type) and `A(s) | B(s)` patterns. Open, 9:
+arrays in `==` and interpolation (2), `clone` of a derived tuple holding an array, a field or `to_string` of a type
+parameter in a generic impl (2), a user iterator's `map`, a nested pattern over a moved payload, a generic `sort`
+with a named function, and an owned assignment before `?` in its target.
+

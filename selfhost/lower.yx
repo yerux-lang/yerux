@@ -2473,6 +2473,8 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     if (name == "float_from_bits" || name == "float32_from_bits") && children(tree, arguments) == 1 {
       return expression(l, tree, ast.child(tree, arguments, 0))
     }
+    // the type stage trusts the range: the value is the argument
+    if name == "unchecked" && children(tree, arguments) == 1 { return expression(l, tree, arguments + 1) }
     if name == "sqrt" && children(tree, arguments) == 1 {
       return square_root(l, tree, ast.child(tree, arguments, 0))
     }
@@ -5047,13 +5049,43 @@ fn move_parts(l: mut Lower, tree: view List<ast.AstNode>, pattern: Int, s: view 
   if moves { clear_flag(l, whole) }
 }
 
-// an `|` that names something becomes one arm for each alternative: not covered
-fn check_alternatives(tree: view List<ast.AstNode>, pattern: Int) {
-  for at in pattern..tree.at(pattern).end {
-    if tree.at(at).tag != "Or" { continue }
-    for inner in at..tree.at(at).end {
-      if tree.at(inner).tag == "Bind" { unsupported("a name inside `|`") }
+// An `|` that names something is one arm for each alternative, with the same body. The body knows the names by
+// the first alternative's bindings, so the others take those. Only an `|` around the whole pattern is covered
+fn alternatives(l: mut Lower, tree: view List<ast.AstNode>, arm: Int, patterns: mut List<Int>, arms: mut List<Int>) {
+  let pattern = ast.child(tree, arm, 0)
+  var named = false
+  if tree.at(pattern).tag == "Or" {
+    for at in pattern..tree.at(pattern).end {
+      if tree.at(at).tag == "Bind" { named = true }
+      if at != pattern && tree.at(at).tag == "Or" && named { unsupported("a name inside `|`") }
     }
+  }
+  if !named {
+    for at in pattern..tree.at(pattern).end {
+      if tree.at(at).tag != "Or" { continue }
+      for inner in at..tree.at(at).end {
+        if tree.at(inner).tag == "Bind" { unsupported("a name inside `|`") }
+      }
+    }
+    patterns.push(pattern)
+    arms.push(arm)
+    return
+  }
+  let list = ast.child(tree, pattern, 0)
+  let first = list + 1
+  var at = first
+  while at < tree.at(list).end {
+    for inner in at..tree.at(at).end {
+      if tree.at(inner).tag != "Bind" || at == first { continue }
+      for named_first in first..tree.at(first).end {
+        if tree.at(named_first).tag == "Bind" && ast.name_at(tree, named_first, 0) == ast.name_at(tree, inner, 0) {
+          l.bound.identities.set(inner, binding(l, tree, named_first))
+        }
+      }
+    }
+    patterns.push(at)
+    arms.push(arm)
+    at = tree.at(at).end
   }
 }
 
@@ -5069,12 +5101,12 @@ fn tested_arms(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: In
   if !is_scalar(ty) && sum(l, ty) < 0 && ty != "String" && !ty.starts_with("$tuple") { unsupported("a `match` on {ty}") }
   let list = ast.child(tree, node, 1)
   var patterns = List<Int>.new()
+  var arm_of = List<Int>.new()
   var guarded = false
   var at = list + 1
   while at < tree.at(list).end {
-    check_alternatives(tree, ast.child(tree, at, 0))
+    alternatives(l, tree, at, patterns, arm_of)
     if tree.at(ast.child(tree, at, 1)).tag != "_" { guarded = true }
-    patterns.push(at)
     at = tree.at(at).end
   }
   let mark = l.owned.len()
@@ -5104,7 +5136,7 @@ fn tested_arms(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: In
   let outer = l.aliasing
   l.aliasing = alias
   if !guarded {
-    chain(l, tree, patterns, 0, s, result, how)
+    chain(l, tree, patterns, arm_of, 0, s, result, how)
     l.aliasing = outer
     leave(l, mark)
     return
@@ -5114,8 +5146,8 @@ fn tested_arms(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: In
   let done = register(l)
   copy(l, done, no_arm)
   for k in 0..patterns.len() {
-    let arm = patterns.at(k)
-    let pattern = ast.child(tree, arm, 0)
+    let arm = arm_of.at(k)
+    let pattern = patterns.at(k)
     let guard = ast.child(tree, arm, 1)
     let yes = block(l)
     let no = block(l)
@@ -5176,11 +5208,11 @@ fn every(l: mut Lower, tree: view List<ast.AstNode>, tested: view List<Int>, pos
   matches(l, tree, tested.at(count - 1), inner, yes, no)
 }
 
-fn chain(l: mut Lower, tree: view List<ast.AstNode>, patterns: view List<Int>, k: Int, s: view Subject, result: Int, how: Int,) {
-  let arm = patterns.at(k)
-  let pattern = ast.child(tree, arm, 0)
+fn chain(l: mut Lower, tree: view List<ast.AstNode>, patterns: view List<Int>, arm_of: view List<Int>, k: Int, s: view Subject, result: Int, how: Int,) {
+  let arm = arm_of.at(k)
+  let pattern = patterns.at(k)
   if k + 1 == patterns.len() || irrefutable(tree, pattern) {
-    taken(l, tree, arm, s, result, how)
+    taken(l, tree, arm, pattern, s, result, how)
     return
   }
   let yes = block(l)
@@ -5192,18 +5224,18 @@ fn chain(l: mut Lower, tree: view List<ast.AstNode>, patterns: view List<Int>, k
   matches(l, tree, pattern, s, yes, no)
   l.site = saved
   l.current = yes
-  taken(l, tree, arm, s, result, how)
+  taken(l, tree, arm, pattern, s, result, how)
   jump(l, end)
   l.current = no
-  chain(l, tree, patterns, k + 1, s, result, how)
+  chain(l, tree, patterns, arm_of, k + 1, s, result, how)
   jump(l, end)
   l.current = end
 }
 
 // the names of an arm and its body, in one scope
-fn taken(l: mut Lower, tree: view List<ast.AstNode>, arm: Int, s: view Subject, result: Int, how: Int) {
+fn taken(l: mut Lower, tree: view List<ast.AstNode>, arm: Int, pattern: Int, s: view Subject, result: Int, how: Int) {
   let mark = l.owned.len()
-  names_of(l, tree, ast.child(tree, arm, 0), s, how)
+  names_of(l, tree, pattern, s, how)
   statements(l, tree, ast.child(tree, arm, 2), result)
   leave(l, mark)
 }

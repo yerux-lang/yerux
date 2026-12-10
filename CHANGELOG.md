@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self build` lowers the math functions of Float32, UInt64 to and from the floats, `unchecked(x)` and
+  or-patterns that name payloads (friction 349).
 - `yerux-self build` compiles every example natively: `for` over a list that is an element (`grid.at(i)`) and
   `byte` of a temporary String are lowered (friction 348).
 - `yerux-self` has `version` and `doctor`, and `test` runs without `timeout` in `PATH`. `yerux new` writes a file
