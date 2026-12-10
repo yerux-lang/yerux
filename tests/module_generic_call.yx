@@ -1,0 +1,12 @@
+// mode: run
+// `module.function<T>(..)`: explicit type arguments on a function of another module.
+import std.sort
+
+fn main() {
+  var l = List<Int>.new()
+  for x in [1, 3, 5, 7] { l.push(x) }
+  print(sort.lower_bound<Int>(l, 5))
+  print(sort.upper_bound<Int>(l, 5))
+  // a comparison of a module value is still a comparison
+  print(sort.lower_bound(l, 7) < l.len())
+}

@@ -1,0 +1,132 @@
+// Mini panel with sign-in. Without arguments: a scripted tour through the handler, no socket.
+// `serve PORT`: the real server on 127.0.0.1, with PANEL_KEY (32 bytes or more) and PANEL_PASSWORD from the
+// environment.
+import app
+import audit
+import client
+import std.env
+import std.http.server
+import std.net
+
+struct Session { cookie: String, token: String }
+
+fn send(panel: view server.TestClient<app.Wired>, method: view String, path: view String, form: view String, who: view Session) -> server.Response {
+  match panel.request(client.request(method, path, form, who.cookie, who.token)) {
+    Ok(answer) => { return move answer }
+    Err(problem) => { panic("test request failed: {problem}") }
+  }
+}
+
+fn show(label: view String, answer: view server.Response) {
+  let line = "{label}: {answer.status} {answer.body.trim()}"
+  print(line.trim())
+}
+
+fn nobody() -> Session {
+  return Session { cookie: String.new(), token: String.new() }
+}
+
+fn sign_in(panel: view server.TestClient<app.Wired>, name: view String, password: view String) -> Session {
+  let who = nobody()
+  let answer = send(panel, "POST", "/login", "name={name}&password={password}", who)
+  var found = nobody()
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.eq("Set-Cookie") {
+      let parts = answer.headers.at(i).1.split(";")
+      found.cookie = String.from(parts.at(0))
+    }
+  }
+  if answer.body.starts_with("csrf=") { found.token = answer.body.slice(5, answer.body.len()) }
+  print("sign in {name}: {answer.status}")
+  return move found
+}
+
+fn tour(panel: view server.TestClient<app.Wired>) {
+  let anon = nobody()
+  show("health", send(panel, "GET", "/health", "", anon))
+  show("anonymous", send(panel, "GET", "/notes", "", anon))
+  let _ = sign_in(panel, "admin", "wrong-password")
+  let admin = sign_in(panel, "admin", "demo-password")
+  show("no token", send(panel, "POST", "/notes", "title=x", Session { cookie: String.from(admin.cookie), token: String.new() }))
+  show("bad form", send(panel, "POST", "/notes", "title=%20&color=red", admin))
+  show("blank title", send(panel, "POST", "/notes", "title=%20", admin))
+  show("note", send(panel, "POST", "/notes", "title=Ship+2.0&body=soon", admin))
+  show("weak user", send(panel, "POST", "/admin/users", "name=eve&password=123", admin))
+  show("user", send(panel, "POST", "/admin/users", "name=bea&password=bea-password", admin))
+  show("duplicate", send(panel, "POST", "/admin/users", "name=bea&password=other-password", admin))
+  show("users", send(panel, "GET", "/admin/users", "", admin))
+
+  let bea = sign_in(panel, "bea", "bea-password")
+  show("bea's notes", send(panel, "GET", "/notes", "", bea))
+  show("bea deletes admin's", send(panel, "POST", "/notes/1/delete", "", bea))
+  show("bea in admin", send(panel, "GET", "/admin/users", "", bea))
+  show("admin's notes", send(panel, "GET", "/notes", "", admin))
+  show("delete", send(panel, "POST", "/notes/1/delete", "", admin))
+  show("sign out", send(panel, "POST", "/logout", "", admin))
+  show("after", send(panel, "GET", "/notes", "", admin))
+}
+
+fn demo() {
+  let (access, access_log) = Sender<String>.unbounded()
+  let (security, security_log) = Sender<String>.unbounded()
+  var channels = List<Receiver<String>>.new()
+  channels.push(move access_log)
+  channels.push(move security_log)
+  let end_access = access.clone()
+  let end_security = security.clone()
+  let wired = match app.build("demo-only-key-of-32-bytes-or-more!", "demo-password", move access, move security) {
+    Ok(value) => { move value }
+    Err(problem) => { print(problem); return }
+  }
+  scope {
+    let log = spawn move { return audit.collect(channels, false) }
+    let panel = server.test_client(move wired)
+    tour(panel)
+    end_access.close()
+    end_security.close()
+    match log.join() {
+      Ok(summary) => { print(summary) }
+      Err(_) => { panic("the audit thread panicked") }
+    }
+  }
+}
+
+// the exit code
+fn serve(port: Int) -> Int {
+  let key = match env.get("PANEL_KEY") { Some(value) => { move value } None => { String.new() } }
+  let password = match env.get("PANEL_PASSWORD") { Some(value) => { move value } None => { String.new() } }
+  if password.len() < 8 { print("set PANEL_PASSWORD (8 bytes or more) and PANEL_KEY (32 or more)"); return 2 }
+  let (access, access_log) = Sender<String>.unbounded()
+  let (security, security_log) = Sender<String>.unbounded()
+  var channels = List<Receiver<String>>.new()
+  channels.push(move access_log)
+  channels.push(move security_log)
+  let wired = match app.build(key, password, move access, move security) {
+    Ok(value) => { move value }
+    Err(problem) => { print(problem); return 2 }
+  }
+  let address = match net.address("127.0.0.1", port) { Ok(value) => { move value } Err(_) => { print("bad port"); return 2 } }
+  let listener = match net.listen(address) {
+    Ok(value) => { move value }
+    Err(problem) => { print(problem.message); return 1 }
+  }
+  scope {
+    let log = spawn move { return audit.collect(channels, true) }
+    print("panel on http://127.0.0.1:{port}")
+    let _ = server.serve(listener, Shared.new(move wired), server.config(), server.stop_handle())
+    let _ = log.join()
+  }
+  return 0
+}
+
+fn main() {
+  let args = env.args()
+  if args.len() == 1 {
+    demo()
+    return
+  }
+  var port = 0
+  if args.len() == 3 && args.at(1).eq("serve") && args.at(2).parse_int(port) { env.exit(serve(port)) }
+  print("usage: panel [serve PORT]")
+  env.exit(2)
+}

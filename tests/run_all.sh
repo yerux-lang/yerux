@@ -154,6 +154,7 @@ AUX=(
   "sudoku|bash tests/sudoku.sh"
   "bcvm|bash tests/bcvm.sh"
   "chat|bash tests/chat.sh"
+  "panel_app|bash tests/panel_app.sh"
   "programs|bash tests/programs.sh"
   "real_programs|bash tests/real_programs.sh"
   "broken_pipe|bash tests/broken_pipe.sh"

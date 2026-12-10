@@ -1,0 +1,37 @@
+// mode: run
+// A statement `x.remove(..)` / `x.pop()` on a type of the program is an ordinary call, whatever it returns.
+struct Log { n: Atomic<Int> }
+impl Log {
+  fn remove(view self, k: view String, v: view String) { let _ = self.n.add(k.len() + v.len()) }
+  fn pop(view self) { let _ = self.n.add(100) }
+  fn swap_remove(view self) -> Int { return self.n.add(1) }
+  fn pop_front(view self) -> String { let _ = self.n.add(1000)
+    return String.from("front") }
+  fn pop_back<T>(view self, x: view T) { let _ = self.n.add(10000) }
+}
+trait Bag { fn remove(mut self, i: Int) }
+struct B { total: Int }
+impl Bag for B { fn remove(mut self, i: Int) { self.total = self.total + i } }
+fn drain<T: Bag>(b: mut T) { b.remove(5) }
+
+fn apply(f: view fn()) { f() }
+
+fn main() {
+  let log = Log { n: Atomic<Int>.new(0) }
+  log.remove("a", "bb")
+  log.pop()
+  log.swap_remove()
+  log.pop_front()
+  log.pop_back(1)
+  var b = B { total: 0 }
+  b.remove(2)
+  drain(b)
+  var l = List<String>.new()
+  l.push(String.from("x"))
+  l.push(String.from("y"))
+  l.remove(0)
+  l.pop()
+  apply(|| log.pop())
+  if true { log.pop() }
+  print("{log.n.load()} {b.total} {l.len()}")
+}

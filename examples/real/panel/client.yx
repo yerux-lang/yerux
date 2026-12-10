@@ -1,0 +1,13 @@
+// The requests a browser would make, as bytes, for the demo and the tests.
+
+/// `session` is the `name=value` cookie and `token` the CSRF token ("" for none).
+pub fn request(method: view String, path: view String, form: view String, session: view String, token: view String) -> String {
+  var raw = String.from("{method} {path} HTTP/1.1\r\nHost: local\r\nConnection: close\r\n")
+  if !session.is_empty() { raw.push_str("Cookie: {session}\r\n") }
+  if !token.is_empty() { raw.push_str("X-CSRF-Token: {token}\r\n") }
+  if method.eq("POST") {
+    raw.push_str("Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {form.len()}\r\n")
+  }
+  raw.push_str("\r\n{form}")
+  return move raw
+}

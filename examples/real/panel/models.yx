@@ -1,0 +1,46 @@
+// The rows of the panel and the forms that create them. Forms are bound by `derive FromForm`; the rules that are
+// more than "the field is there and has the type" are ordinary code.
+import repo
+import std.hash
+import std.validation
+
+pub struct User { id: Int, name: String, password: String, admin: Bool }
+pub struct Note { id: Int, owner: Int, title: String, body: String }
+
+impl repo.Entity for User {
+  fn key(view self) -> Int { return self.id }
+  fn set_key(mut self, key: Int) { self.id = key }
+}
+
+impl repo.Entity for Note {
+  fn key(view self) -> Int { return self.id }
+  fn set_key(mut self, key: Int) { self.id = key }
+}
+
+pub struct LoginForm { name: String, password: String }
+pub struct NoteForm { title: String, body: Option<String> }
+pub struct UserForm { name: String, password: String, admin: Option<Bool> }
+derive FromForm for LoginForm
+derive FromForm for NoteForm
+derive FromForm for UserForm
+
+pub fn check_note(form: view NoteForm) -> validation.Errors {
+  var errors = validation.new()
+  if form.title.trim().is_empty() { validation.add(errors, "title", "is required") }
+  if form.title.len() > 80 { validation.add(errors, "title", "is too long") }
+  return move errors
+}
+
+pub fn check_user(form: view UserForm) -> validation.Errors {
+  var errors = validation.new()
+  if form.name.trim().is_empty() || form.name.len() > 32 { validation.add(errors, "name", "needs 1 to 32 bytes") }
+  if form.password.len() < 8 { validation.add(errors, "password", "needs at least 8 bytes") }
+  return move errors
+}
+
+/// A salted, iterated HMAC. The standard library has no password KDF: a real service needs a slow, memory-hard one.
+pub fn password_hash(pepper: view String, name: view String, password: view String) -> String {
+  var digest = hash.hmac_sha256(pepper, "salt:{name}:{password}")
+  for i in 0..200 { digest = hash.hmac_sha256(pepper, digest) }
+  return move digest
+}
