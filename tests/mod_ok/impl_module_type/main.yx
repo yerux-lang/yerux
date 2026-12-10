@@ -1,0 +1,17 @@
+// `impl Trait for module.Type` (the `for` is not a loop that hides the module), and a public alias inside a function
+// type of a generic struct.
+import shapes
+
+impl shapes.Area for shapes.Square {
+  fn area(view self) -> Int { return self.side * self.side }
+}
+
+fn side(s: view shapes.Square) -> shapes.Side { return s.side }
+
+fn main() {
+  let square = shapes.Square { side: 3 }
+  var row = shapes.row < shapes.Square > ()
+  row.sides.push(side)
+  print(square.area())
+  print(row.sides.at(0)(square))
+}

@@ -872,7 +872,8 @@ impl Loader<'_> {
             if dotted {
                 continue;
             }
-            let b = matches!(prev, Some(p) if is_id(p, "let") || is_id(p, "var") || is_id(p, "for") || is_id(p, "mut") || is_sym(p, "|"))
+            let b = matches!(prev, Some(p) if is_id(p, "let") || is_id(p, "var") || is_id(p, "mut") || is_sym(p, "|"))
+                || (matches!(prev, Some(p) if is_id(p, "for")) && !matches!(nx, Some(x) if is_sym(x, ".")))
                 || matches!(nx, Some(x) if is_sym(x, ":") || is_sym(x, "@") || is_sym(x, "=>") || is_sym(x, "|"))
                 || (matches!(prev, Some(p) if is_sym(p, "(") || is_sym(p, ","))
                     && matches!(nx, Some(x) if is_sym(x, ")") || is_sym(x, ","))
@@ -935,9 +936,11 @@ impl Loader<'_> {
                 let prev = if j > 0 { Some(&toks[j - 1]) } else { None };
                 let prev2 = if j > 1 { Some(&toks[j - 2]) } else { None };
                 let is_let = matches!(prev, Some(p) if is_id(p, "let") || is_id(p, "var"));
-                let is_for = matches!(prev, Some(p) if is_id(p, "for"))
-                    || (matches!(prev, Some(p) if is_id(p, "mut"))
-                        && matches!(prev2, Some(p) if is_id(p, "for")));
+                // `for x in ..` binds `x`; `impl Trait for x.Type` names the module
+                let is_for = !matches!(next, Some(n) if is_sym(n, "."))
+                    && (matches!(prev, Some(p) if is_id(p, "for"))
+                        || (matches!(prev, Some(p) if is_id(p, "mut"))
+                            && matches!(prev2, Some(p) if is_id(p, "for"))));
                 let is_param = fn_header
                     && paren == 1
                     && matches!(next, Some(n) if is_sym(n, ":"))
