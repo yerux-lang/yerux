@@ -52,20 +52,22 @@ verify_binary_seed() {
 }
 
 unpack_signed_binary_seed() (
+  # every step is checked by hand: bash ignores `set -e` in a function called as part of `||` or `if`, and a
+  # skipped signature check must never reach the `mv`
   set -euo pipefail
   local archive=$1 signature=$2 public_key=$3 digest=$4 output=$5 work
-  [[ ! -e $output && ! -L $output ]] || seed_fail 'output already exists'
+  [[ ! -e $output && ! -L $output ]] || seed_fail 'output already exists' || return 1
   [[ $public_key =~ ^ssh-ed25519[[:blank:]]+[A-Za-z0-9+/]+=*$ ]] ||
-    seed_fail 'expected a pinned ssh-ed25519 public key without a comment'
-  work=$(mktemp -d)
+    seed_fail 'expected a pinned ssh-ed25519 public key without a comment' || return 1
+  work=$(mktemp -d) || return 1
   trap 'rm -rf -- "$work"' EXIT
   # Verify and extract the same bytes from a private copy.
-  cp -- "$archive" "$work/archive.tar.gz"
-  printf 'yerux-seed namespaces="yerux-binary-seed-v1" %s\n' "$public_key" >"$work/allowed_signers"
+  cp -- "$archive" "$work/archive.tar.gz" || return 1
+  printf 'yerux-seed namespaces="yerux-binary-seed-v1" %s\n' "$public_key" >"$work/allowed_signers" || return 1
   ssh-keygen -Y verify -f "$work/allowed_signers" -I yerux-seed \
-    -n yerux-binary-seed-v1 -s "$signature" <"$work/archive.tar.gz" >&2
-  mkdir "$work/seed"
-  python3 - "$work/archive.tar.gz" "$work/seed" <<'PY'
+    -n yerux-binary-seed-v1 -s "$signature" <"$work/archive.tar.gz" >&2 || return 1
+  mkdir "$work/seed" || return 1
+  python3 -I - "$work/archive.tar.gz" "$work/seed" <<'PY' || return 1
 import sys
 import tarfile
 from pathlib import PurePosixPath
@@ -80,7 +82,7 @@ with tarfile.open(sys.argv[1], "r:gz") as archive:
         seen.add(path)
         archive.extract(member, sys.argv[2], filter="data")
 PY
-  verify_binary_seed "$work/seed" "$digest"
+  verify_binary_seed "$work/seed" "$digest" || return 1
   mv -T -- "$work/seed" "$output"
 )
 

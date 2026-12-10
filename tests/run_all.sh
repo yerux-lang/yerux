@@ -128,6 +128,7 @@ AUX=(
   "selfhost_parity|bash tests/selfhost_parity.sh"
   "selfhost_sources|bash tests/selfhost_sources.sh"
   "selfhost_names|bash tests/selfhost_names.sh"
+  "seed_signing|bash tests/seed_signing.sh"
   "conv_panic_wording|bash tests/conv_panic_wording.sh"
   "webkv|bash tests/webkv.sh"
   "http_server|bash tests/http_server.sh"

@@ -87,6 +87,9 @@ comment. The signature covers the compressed archive bytes and uses the
 The verifier checks the signature before extraction and checks the pinned
 manifest before making the seed available to the bootstrap.
 
+To make the key, sign a seed and rehearse these steps without publishing, see
+[SELFHOST](SELFHOST.md#signing-and-rehearsing-a-binary-seed-release).
+
 To package a previously rebuilt installation locally:
 
 ```sh

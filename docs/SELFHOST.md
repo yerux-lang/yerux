@@ -593,6 +593,54 @@ The ten examples are the first ten numbered programs in `examples/`.
 The sum of the medians was 1.263 s for Rust and 1.268 s for the self-hosted
 driver, a difference of 0.4% in this run.
 
+## Signing and rehearsing a binary seed release
+
+Everything here runs on one x86-64 Linux machine and publishes nothing. The seed format is described in the
+[bootstrap plan](plan-2.0/bootstrap-y-release.md#prototipo-de-semilla-binaria-linux-x86-64), and the preview
+workflow in [RELEASING](RELEASING.md#preview-the-release-from-a-binary-seed).
+
+### The release key, once
+
+```sh
+tools/gen_release_key.sh            # asks for a passphrase
+```
+
+It writes the private key to `~/.yerux-keys/seed_ed25519` (mode 600; `YERUX_KEY_DIR` moves it, but never into a
+checkout) and the public key to `keys/yerux-seed.pub`. Commit that file and set the repository variable
+`YERUX_SEED_PUBLIC_KEY` to its line. Back up the private key: without it a new one has to be published. To rotate,
+move both files away and run the script again.
+
+### From a 1.x seed to a signed archive
+
+```sh
+cargo build
+YERUX_SEED="$PWD/target/debug/yerux" bash selfhost/bootstrap-native.sh /tmp/rel/install
+bash selfhost/binary-seed.sh pack /tmp/rel/install /tmp/rel/seed "$(cat VERSION)" "$(git rev-parse HEAD)"
+tools/sign_seed.sh /tmp/rel/seed /tmp/rel/seed.tar.gz
+```
+
+`sign_seed.sh` writes `seed.tar.gz`, `seed.tar.gz.sig` and `seed.tar.gz.sha256`, refuses a key that does not match
+`keys/yerux-seed.pub`, and prints the SHA-256 of the seed's `MANIFEST`. That digest is the third thing the workflow
+asks for; whoever bootstraps pins it.
+
+### What the workflow does, locally
+
+```sh
+tools/verify_seed.sh /tmp/rel/seed.tar.gz                               # checksum and signature
+tools/verify_seed.sh /tmp/rel/seed.tar.gz MANIFEST_SHA256 /tmp/rel/unpacked
+YERUX_CC=/no/existe bash selfhost/bootstrap.sh --binary-seed /tmp/rel/unpacked MANIFEST_SHA256 /tmp/rel/installed
+YERUX_RELEASE_SELFHOST_DIR=/tmp/rel/installed bash scripts/release.sh /tmp/rel/dist
+(cd /tmp/rel/dist && sha256sum -c ./*.sha256)
+```
+
+The workflow also runs the last three with a `PATH` that has only coreutils, `awk`, `grep`, `sed`, `find`, `tar`,
+`gzip`, `xargs`, `od` and `git`. `bash tests/seed_signing.sh` checks the three scripts with a throwaway key.
+
+Rehearsed this way (with that restricted `PATH`), every step passes. The stages rebuilt from the seed are
+byte-identical to the seed's except `lower`: the seed's is compiled from the Rust compiler's IR and the rebuilt one
+from `selfhost/lower.yx`'s own, which still differ in the function `propagate`. A third generation, built from the
+second, is byte-identical to it.
+
 ## Remaining work
 
 The parser's source AST remains local to each file. In particular, source
