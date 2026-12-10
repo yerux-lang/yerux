@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Doc-tests: every ```yerux (or ```yx) block of docs/book/*.md, docs/TOUR.md, docs/GUIDE.md and docs/STDLIB.md is compiled and run, so the
+# Doc-tests: every ```yerux (or ```yx) block of docs/book/*.md, docs/TOUR.md, docs/GUIDE.md, docs/STDLIB.md and docs/WEB_GUIDE.md is compiled and run, so the
 # documentation cannot drift from the compiler.
 #
 #   ```yerux                      must compile and run; exit code 0
@@ -36,7 +36,7 @@ fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-files=(docs/TOUR.md docs/GUIDE.md docs/STDLIB.md)
+files=(docs/TOUR.md docs/GUIDE.md docs/STDLIB.md docs/WEB_GUIDE.md)
 for f in docs/book/*.md; do [ -e "$f" ] && files+=("$f"); done
 
 # 1. cut the documents into blocks: $tmp/<n>.yx, <n>.attrs, <n>.out (expected stdout, when given), <n>.id
@@ -98,7 +98,7 @@ for src in "$tmp"/d*/[0-9][0-9][0-9][0-9].yx; do
     continue
   fi
   if [ $istest -eq 1 ]; then
-    out=$("$YERUX" test "$src" 2>&1) || { echo "FAIL $id: yerux test failed:"; echo "$out" | head -12 | sed 's/^/    /'; fail=$((fail+1)); continue; }
+    out=$("$YERUX" test "$src" "${backend_flags[@]}" 2>&1) || { echo "FAIL $id: yerux test failed:"; echo "$out" | head -12 | sed 's/^/    /'; fail=$((fail+1)); continue; }
     pass=$((pass+1)); continue
   fi
   if [ $check -eq 1 ]; then

@@ -1260,3 +1260,10 @@ when there is no value. A written `let _ =` of nothing is still an error.
   wherever it is named; the app wraps it in one struct.
 - The standard library has no password KDF and no secure random source; the example says so.
 
+### 344. Added: the web application guide
+
+Writing `docs/WEB_GUIDE.md` with every block compiled showed no new compiler problem. What a guide has to work
+around: each block is a program of its own, so a handler that only needs a test client still spells the request
+text by hand (there is no helper that builds a form post or reads a `Set-Cookie` back), and every example repeats
+that code.
+
