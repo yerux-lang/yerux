@@ -1,0 +1,13 @@
+// mode: check-error
+// a `mut fn` parameter could write a plain value into the variable, so a `shared fn` is not lent to it
+fn inc(x: Int) -> Int { return x + 1 }
+
+fn replace(slot: mut fn(Int) -> Int) {
+  slot = |x| x
+}
+
+fn main() {
+  var add: shared fn(Int) -> Int = inc
+  replace(add)
+  print(add(1))
+}

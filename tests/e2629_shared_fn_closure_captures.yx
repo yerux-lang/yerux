@@ -1,0 +1,7 @@
+// mode: check-error
+// a `shared fn` closure carries nothing: using a variable from around it is a capture
+fn main() {
+  let step = 1
+  let add: shared fn(Int) -> Int = |x| x + step
+  print(add(1))
+}

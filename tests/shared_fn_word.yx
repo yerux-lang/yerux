@@ -1,0 +1,17 @@
+// mode: run
+// `shared` is a word only before `fn(` in a type: as a name of a type, a function, a field or a variable it is
+// what it was.
+struct shared { shared: Int }
+
+fn read(shared: view shared) -> Int { return shared.shared }
+
+fn bump(x: Int) -> Int { return x + 1 }
+
+struct Holder { f: shared fn(Int) -> Int, other: shared }
+
+fn main() {
+  let shared = shared { shared: 4 }
+  print(read(shared))
+  let holder = Holder { f: bump, other: move shared }
+  print(holder.f(holder.other.shared))
+}

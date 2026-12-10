@@ -152,7 +152,7 @@ fn walk(locals: mut Locals, tree: view List<ast.AstNode>, index: Int) {
     walk(locals, tree, ast.child(tree, index, 1))
   } else if tag == "ArrayFill" {
     walk(locals, tree, ast.child(tree, index, 0))
-  } else if tag != "Type" && tag != "BracketType" && tag != "FnType" &&
+  } else if tag != "Type" && tag != "BracketType" && tag != "FnType" && tag != "SharedFnType" &&
       tag != "DynType" && tag != "TupleType" {
     children(locals, tree, index)
   }

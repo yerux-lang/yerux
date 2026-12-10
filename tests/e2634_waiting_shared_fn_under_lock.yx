@@ -1,0 +1,23 @@
+// mode: check-error
+// handing a `shared fn` on as a plain `fn` does not hide that it waits
+fn wait(n: Int) -> Int {
+  let (tx, rx) = Sender<Int>.unbounded()
+  tx.close()
+  match rx.recv() {
+    Some(got) => { return got + n }
+    None => { return n }
+  }
+}
+
+fn apply(f: view fn(Int) -> Int) -> Int {
+  return f(1)
+}
+
+fn main() {
+  let lock = Locked.new(0)
+  let sum = lock.with(|v| {
+    let job: shared fn(Int) -> Int = |n| wait(n)
+    return v + apply(job)
+  })
+  print(sum)
+}

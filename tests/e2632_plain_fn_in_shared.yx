@@ -1,0 +1,10 @@
+// mode: check-error
+// only `shared fn` crosses threads: a struct holding a plain `fn` can not go into `Shared`
+struct Table { run: fn(Int) -> Int }
+
+fn inc(x: Int) -> Int { return x + 1 }
+
+fn main() {
+  let table = Shared.new(Table { run: inc })
+  print(1)
+}

@@ -1421,3 +1421,85 @@ would remove that, and is what a decorator would be here.
 `mk().s.contains("b")` and `client.get("/").body.find("x")` say `String has no method 'find'`, and the note below
 lists `find` among the methods. With the value in a variable first it works. The message should at least ask for the
 variable, as the one for `.at(i)` on a temporary does.
+
+### 360. Phase 1 done: `shared fn(..)`, a function value that can cross threads (see 357)
+
+**Today.** `Ty::Fn` is never thread-transferable (`thread_transferable`, `src/check_fn.rs`): the type `fn(A) -> B` says
+nothing about what the environment holds. So no handler, router or middleware chain can keep functions, and a web
+framework has to rebuild its table in every request (flask-like) or make the user `match` on route ids. Axum's
+`Router::new().route("/x", get(handler))`, built once, can not be written. The message is also poor: it says
+`Shared<T> cannot contain T`, naming neither the field nor the function value.
+
+**Proposed.** A second function type, `shared fn(A, view B) -> C`, with `shared` a contextual word only before `fn`
+in a type.
+
+- It is thread-transferable; `fn(..)` stays as it is.
+- It is made where that type is expected: from a named function (Yerux has no mutable globals, so one is safe to call
+  from any thread), or from a closure. Phase 1: only closures that capture nothing. Phase 2: `move` closures whose
+  captures are all thread-transferable and never assigned, lent as `mut` or moved out in the body (the rules `spawn`
+  already has, plus no mutation: today `move || { n = n + 1 .. }` keeps state, which two threads would race on).
+- `shared fn` converts to `fn` of the same signature (the guarantee is dropped); never the other way.
+- Calls, layout and drop are unchanged (the same code and environment pair), so no backend changes: parser, type
+  interning, one conversion, `thread_transferable` and diagnostics, in both compilers.
+
+**Not proposed.** Inferring it from the value (the type of a field would depend on every assignment to it), or a
+separate code-only pointer type (smaller, but middleware such as a timeout or a CORS origin wants captured values, and
+it would become a third kind of function). `dyn Trait` has the same limit and could take the same word later; it is
+not needed for routes.
+
+**What it gives.** `Router<S> { routes: List<shared fn(view S, Request) -> Response> }` built once in `main`, put in
+`Shared`, with the same for layers.
+
+**Done (phase 1)** in both compilers, as approved: named functions and closures that capture nothing. Rules and tests in
+[SPEC.md](SPEC.md) section 2.8. A survey of `check` over every program in the repository gives the same output before
+and after, with both compilers.
+
+**Phase 2 waits for a layer that needs captured configuration.** The criterion: a framework or library has to keep, in
+something shared between threads, a function whose behaviour depends on values known only at run time, and neither of
+these does it without distorting the API: (a) keeping the values in the shared state the function already receives,
+(b) a data type (`enum Layer { Timeout(Int), .. }`) that the library interprets. A CORS origin or a timeout passes
+with (b); a user's own `from_fn` middleware with its own captured values would not.
+
+Also left: the message of `Shared.new` on a struct that holds a plain `fn` says `Shared<T> cannot contain T` or the
+struct's name, not the field.
+
+### 361. Fixed in the self-hosted compiler: two things met on the way
+
+- `return name_of_a_function` failed to lower (`unsupported: moving double`).
+- `let f: fn(..) = value` was not followed by the lock check (the annotation hid the value), so it said "the function
+  called here is not known" where `yerux` names it.
+
+### 362. Open
+
+- `x.get().f(2)`, a call of a function field through `get()`, is `type T has no method 'f'`; through a `view`
+  parameter it works. Both compilers.
+- `yerux-self`: a program with its own `struct T` gets "not thread-transferable" and "'T' is not defined" errors from
+  the prelude, whose type parameters are also named `T`.
+- A named function that waits is `'wait.fnv' may wait` in `yerux` (the thunk's name shows) and `'wait' may wait` in
+  `yerux-self`.
+- `yerux-self` follows fewer function values into lock closures than `yerux`: a captured one is "not known".
+
+
+## Rewriting Axum (`frameworks/axum-like`)
+
+With `shared fn` (360) the router is built once, as in Axum. No layer has needed phase 2: CORS origins, limits,
+timeouts and static folders are values the library interprets.
+
+### 363. Open: `?` can not use a conversion across modules
+
+A handler returns `Result<_, axum.Rejection>` and fails with the application's own error: `?` asks for a function
+named `pkg_236178756d3a6178756d2e7978_rejection_from_auth_error`, which nobody can write. The conversion is looked up
+under the mangled name of the target type. The same blocks `?` on `validation.Errors`. `.map_err(f)?` works.
+
+### 364. Open: a variant with the name of a struct of its module
+
+`enum Layer { Cors(Cors) }` with `struct Cors` in a module gives `enum axum.Layer<S> has no variant 'axum.Cors'`: the
+module rewriter qualifies the variant in a pattern too. The struct is `CorsRules`.
+
+### 365. Open: missing for a web framework
+
+- No streaming body (server-sent events), no connection upgrade (WebSocket) in `std.http.server`.
+- `std.compress` is a run-length code, not gzip or deflate: there is no compression layer.
+- A running call can not be cancelled, so a timeout only replaces a late answer.
+- `derive FromForm` is not a trait: a generic `query<T>(req)` can not be written.
+- No generic type alias (`type Handler<S> = shared fn(..)`), so the handler signature is written out in the library.

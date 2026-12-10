@@ -1,0 +1,10 @@
+error: cannot wait or acquire a lock inside a with closure
+  --> tests/e2634_waiting_shared_fn_under_lock.yx:20:16
+   |
+20 |     return v + apply(job)
+   |                ^^^^^^^^^^
+   = the closure used here may wait: wait -> Receiver.recv
+   = why: waiting while a lock is held can deadlock every thread that needs the lock
+   = help: copy what you need out of the closure, return from `with`, then call it
+
+1 error(s). Nothing was generated.

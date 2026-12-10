@@ -740,7 +740,8 @@ impl<'a> Checker<'a> {
         }
     }
     fn expect(&mut self, got: Ty, want: Ty, pos: Pos) {
-        if got == Ty::Err || want == Ty::Err || got == want {
+        if got == Ty::Err || want == Ty::Err || got == want || self.types.forgets_shared(got, want)
+        {
             return;
         }
         if matches!(got, Ty::Range(..)) && matches!(want, Ty::Int | Ty::Range(..)) {
@@ -1307,7 +1308,7 @@ impl<'a> Checker<'a> {
             if self.lookup(n).is_none() {
                 let n = n.clone();
                 if self.lazy_known(&n) || self.ps.gfns.iter().any(|g| g.name == n) {
-                    return match self.fn_item(&n, pos) {
+                    return match self.fn_item(&n, pos, hint) {
                         Some((t, k)) => {
                             e.k = k;
                             e.ty = t;
@@ -3818,6 +3819,7 @@ impl<'a> Checker<'a> {
                 let ft = self.types.intern_fn(FnTy {
                     params: vec![(Mode::Own, Ty::Int)],
                     ret: Ty::Unit,
+                    shared: false,
                 });
                 return self.call_args(
                     Sig {
@@ -3883,6 +3885,7 @@ impl<'a> Checker<'a> {
                     self.types.intern_fn(FnTy {
                         params: vec![],
                         ret: Ty::Int,
+                        shared: false,
                     })
                 } else {
                     Ty::Int
@@ -4106,7 +4109,7 @@ impl<'a> Checker<'a> {
                     _ => {}
                 }
             } else if matches!(pty, Ty::Fn(_)) && checked.is_none() {
-                self.norm_fn_arg(arg);
+                self.norm_fn_arg(arg, Some(pty));
             }
             if mode == Mode::View && pty == Ty::String && checked.is_none() {
                 self.hoist_text(arg);
@@ -4175,7 +4178,16 @@ impl<'a> Checker<'a> {
             // borrow (`view` of an owned type, or any `mut`): the argument must be a place
             if self.isp(arg) {
                 if let Some(p) = self.place(arg) {
-                    self.expect(p.ty, pty, apos);
+                    // a `mut` loan can write the variable: forgetting `shared` would let a plain value into it
+                    if mode == Mode::Mut && self.types.forgets_shared(p.ty, pty) {
+                        let (w, g) = (self.tn(pty), self.tn(p.ty));
+                        self.err(
+                            diag(format!("expected {w} but this is {g}"), apos)
+                                .note("a `mut` parameter writes into the variable, which must keep its `shared`"),
+                        );
+                    } else {
+                        self.expect(p.ty, pty, apos);
+                    }
                     if mode == Mode::Mut && !p.mutable {
                         let n = place_str(arg);
                         let why = self.immutable_reason(p.root_mode);
@@ -7073,7 +7085,8 @@ fn unify(
         },
         (Ty::Fn(a), Ty::Fn(b)) => {
             let (fa, fb) = (&types.fns[a], &types.fns[b]);
-            if fa.params.len() != fb.params.len()
+            if fa.shared && !fb.shared
+                || fa.params.len() != fb.params.len()
                 || fa.params.iter().zip(&fb.params).any(|(x, y)| x.0 != y.0)
             {
                 return Err(None);
@@ -8791,7 +8804,7 @@ impl<'a> Checker<'a> {
             let (pmode, pat) = g.params[k];
             // A named function is a value even when the whole parameter type is inferred.
             if matches!(pat, Ty::Fn(_) | Ty::Param(_)) {
-                self.norm_fn_arg(arg);
+                self.norm_fn_arg(arg, Some(pat));
             }
             let t = if let EK::Closure { is_move, .. } = &arg.k {
                 let borrowing = pmode != Mode::Own && !*is_move;

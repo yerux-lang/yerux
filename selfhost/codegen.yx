@@ -621,7 +621,7 @@ fn declared_type_inner(tree: view List<ast.AstNode>, node: Int, aliases: mut Lis
     if length.len() == 0 { unsupported("nonliteral array length") }
     return type_terms.bracket(elem, length)
   }
-  if tree.at(node).tag == "FnType" {
+  if tree.at(node).tag == "FnType" || tree.at(node).tag == "SharedFnType" {
     let params = ast.child(tree, node, 0)
     var parts = List<String>.new()
     var at = params + 1
@@ -635,8 +635,10 @@ fn declared_type_inner(tree: view List<ast.AstNode>, node: Int, aliases: mut Lis
     }
     let args = parts.join(", ")
     let ret = declared_type_inner(tree, ast.child(tree, node, 1), aliases)
-    if ret == "nothing" { return "fn({args})" }
-    return "fn({args}) -> {ret}"
+    var text = String.from("fn({args})")
+    if ret != "nothing" { text = "fn({args}) -> {ret}" }
+    if tree.at(node).tag == "SharedFnType" { return type_terms.as_shared(text) }
+    return move text
   }
   if tree.at(node).tag != "Type" { unsupported("type {tree.at(node).tag}") }
   let args = ast.child(tree, node, 1)
@@ -745,7 +747,8 @@ fn coerce(gen: mut Generator, tree: view List<ast.AstNode>, value: Value, expect
       (expected == "Int" || expected.starts_with("Int<")) {
     return Value { ty: String.from(expected), code: String.from(value.code) }
   }
-  if value.ty != expected { unsupported("expected {expected}, got {value.ty}") }
+  // a `shared fn` is laid out as the `fn` it converts to
+  if value.ty != expected && type_terms.plain(value.ty) != type_terms.plain(expected) { unsupported("expected {expected}, got {value.ty}") }
   return move value
 }
 

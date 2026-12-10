@@ -79,6 +79,60 @@ pub fn dyn_trait(ty: view String) -> String {
   return ty.slice(5, ty.len() - 1)
 }
 
+// `shared fn(..)` is spelled `fn(..)~`: every test for "a function type" holds for both, and the mark right
+// after the parameter list says which of the two it is.
+fn parameters_end(ty: view String) -> Int {
+  var depth = 1
+  for i in 3..ty.len() {
+    let b = ty.byte(i)
+    if b == 40 { depth = depth + 1 }
+    if b == 41 { depth = depth - 1 }
+    if depth == 0 { return i }
+  }
+  return -1
+}
+
+pub fn shared_fn(ty: view String) -> Bool {
+  if !ty.starts_with("fn(") { return false }
+  let end = parameters_end(ty)
+  return end >= 0 && end + 1 < ty.len() && ty.byte(end + 1) == 126
+}
+
+// The `shared` form of a function type.
+pub fn as_shared(ty: view String) -> String {
+  if !ty.starts_with("fn(") || shared_fn(ty) { return String.from(ty) }
+  let end = parameters_end(ty)
+  let head = ty.slice(0, end + 1)
+  let tail = ty.slice(end + 1, ty.len())
+  return "{head}~{tail}"
+}
+
+// The same type with no `shared` anywhere: the set of values a `fn` of that signature can hold.
+pub fn plain(ty: view String) -> String { return ty.replace("~", "") }
+
+// A type with its marks written back as the word.
+pub fn spelled(ty: view String) -> String {
+  if !ty.contains("~") { return String.from(ty) }
+  var out = String.from(ty)
+  while out.contains("~") {
+    var mark = 0
+    while out.byte(mark) != 126 { mark = mark + 1 }
+    var depth = 0
+    var open = mark - 1
+    while open >= 0 {
+      if out.byte(open) == 41 { depth = depth + 1 }
+      if out.byte(open) == 40 { depth = depth - 1 }
+      if depth == 0 { break }
+      open = open - 1
+    }
+    let head = out.slice(0, open - 2)
+    let body = out.slice(open - 2, mark)
+    let tail = out.slice(mark + 1, out.len())
+    out = "{head}shared {body}{tail}"
+  }
+  return move out
+}
+
 // The last component is the result. The other components preserve parameter modes.
 pub fn function_parts(ty: view String) -> List<String> {
   var depth = 1
@@ -88,8 +142,10 @@ pub fn function_parts(ty: view String) -> List<String> {
     if b == 41 { depth = depth - 1 }
     if depth == 0 {
       var parts = split_types(ty, 3, i)
-      if i + 1 == ty.len() { parts.push(String.from("nothing")) }
-      else { parts.push(ty.slice(i + 5, ty.len())) }
+      var after = i + 1
+      if after < ty.len() && ty.byte(after) == 126 { after = after + 1 }
+      if after == ty.len() { parts.push(String.from("nothing")) }
+      else { parts.push(ty.slice(after + 4, ty.len())) }
       return move parts
     }
   }
@@ -162,8 +218,10 @@ pub fn substitute(ty: view String, sub: view Substitution) -> String {
     var params = List<String>.new()
     for part in parts { params.push(substitute(part, sub)) }
     let text = params.join(", ")
-    if result == "nothing" { return "fn({text})" }
-    return "fn({text}) -> {result}"
+    var mark = ""
+    if shared_fn(ty) { mark = "~" }
+    if result == "nothing" { return "fn({text}){mark}" }
+    return "fn({text}){mark} -> {result}"
   }
   let args = arguments(ty)
   if args.len() == 0 { return String.from(ty) }
@@ -206,6 +264,9 @@ fn compatible_type(expected: view String, actual: view String, exact_ranges: Boo
   var b = List<String>.new()
   var strict = exact_ranges
   if expected.starts_with("fn(") && actual.starts_with("fn(") {
+    // a `shared fn` is a `fn` too, not the other way round; inside another type the two are not interchangeable
+    if shared_fn(expected) && !shared_fn(actual) { return false }
+    if exact_ranges && shared_fn(expected) != shared_fn(actual) { return false }
     strict = true
     a = function_parts(expected)
     b = function_parts(actual)
@@ -281,7 +342,7 @@ pub fn pretty(ty: view String) -> String {
     return out
   }
   let name = base(ty)
-  if name.len() == ty.len() { return String.from(ty) }
+  if name.len() == ty.len() { return spelled(ty) }
   let args = arguments(ty)
   var shown = List<String>.new()
   for arg in args { shown.push(pretty(arg)) }
