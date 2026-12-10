@@ -26,6 +26,8 @@ jobs:
           restore-keys: cargo-${{ runner.os }}-
       - run: rustup component add clippy rustfmt
       - run: tests/ci.sh --fast
+      # not in the fast list of run_all.sh, and cheap; the full job runs it through tests/ci.sh
+      - run: bash tests/install_selfhost.sh
   full:
     # full suite on every push to main
     if: github.event_name == 'push'
