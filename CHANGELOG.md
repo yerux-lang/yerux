@@ -4,6 +4,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Docs: the web guide has a section on JSON APIs with bearer tokens, with `examples/37_bearer_json_api.yx`.
 - `std.json`: `get_str`/`get_int`/`get_bool`/`get_float`, `as_int`/`as_bool`/`as_float` and `record()` to write an
   object member by member. `std.http.server`: `query_pairs` (bind a query with `derive FromForm`), `bearer_token`,
   `bearer_required`, `json_error` and `Config.json_errors` (the server's own 400/408/413/431 as JSON).
