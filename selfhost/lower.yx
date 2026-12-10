@@ -1242,6 +1242,7 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   }
   if kind == "StructLit" { return literal(l, tree, node) }
   if kind == "CallFn" { return call_value(l, tree, node) }
+  if kind == "Cast" { return cast(l, tree, node) }
   if kind == "Array" { return array_literal(l, tree, node) }
   if kind == "ArrayFill" { return array_fill(l, tree, node) }
   if kind == "Closure" { return closure_value(l, tree, node) }
@@ -1731,7 +1732,51 @@ fn integer_interval(ty: view String) -> Interval {
 }
 
 fn range_from(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
-  let argument = ast.child(tree, method_arguments(tree, node), 0)
+  return checked_range(l, tree, node, ast.child(tree, method_arguments(tree, node), 0))
+}
+
+// `x as Int<lo..hi>`, and with `else { .. }` the block taken when it does not fit
+fn cast(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  let argument = ast.child(tree, node, 0)
+  let otherwise = ast.child(tree, node, 2)
+  if tree.at(otherwise).tag == "_" {
+    let saved = l.site
+    position(l, tree, argument)
+    let checked = checked_range(l, tree, node, argument)
+    l.site = saved
+    return checked
+  }
+  let from = expression_type(l, argument)
+  if from == "UInt64" { unsupported("a UInt64 cast with `else`") }
+  let to = integer_interval(expression_type(l, node))
+  let fit = integer_interval(from)
+  let value = register_for(l, tree, argument)
+  for upper in 0..2 {
+    if upper == 0 && fit.low >= to.low { continue }
+    if upper == 1 && fit.high <= to.high { continue }
+    let outside = block(l)
+    let inside = block(l)
+    let after = block(l)
+    var bad = -1
+    if upper == 0 {
+      let low = constant(l, to.low)
+      bad = binary(l, "Lt", value, low)
+    } else {
+      let high = constant(l, to.high)
+      bad = binary(l, "Gt", value, high)
+    }
+    terminate(l, ir.Term.Branch(bad, outside, inside))
+    l.current = outside
+    body(l, tree, otherwise, -1)
+    jump(l, after)
+    l.current = inside
+    jump(l, after)
+    l.current = after
+  }
+  return value
+}
+
+fn checked_range(l: mut Lower, tree: view List<ast.AstNode>, node: Int, argument: Int) -> Int {
   let from = expression_type(l, argument)
   let to = integer_interval(expression_type(l, node))
   var value = expression(l, tree, argument)
