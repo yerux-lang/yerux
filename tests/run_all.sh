@@ -129,6 +129,7 @@ AUX=(
   "selfhost_sources|bash tests/selfhost_sources.sh"
   "selfhost_names|bash tests/selfhost_names.sh"
   "seed_signing|bash tests/seed_signing.sh"
+  "install_selfhost|bash tests/install_selfhost.sh"
   "conv_panic_wording|bash tests/conv_panic_wording.sh"
   "webkv|bash tests/webkv.sh"
   "http_server|bash tests/http_server.sh"
