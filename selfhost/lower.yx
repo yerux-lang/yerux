@@ -1874,16 +1874,16 @@ fn convert(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int, from: view
     return numeric(l, "F2S", v, -1)
   }
   if is_float(to) {
-    if from == "UInt64" { unsupported("a UInt64 made a float") }
+    if from == "UInt64" { return unsigned_to_float(l, v, to == "Float32") }
     if to == "Float32" { return numeric(l, "I2S", v, -1) }
     return numeric(l, "I2F", v, -1)
   }
   let range = narrow_range(to)
   if is_float(from) {
-    if to == "UInt64" { unsupported("a float made a UInt64") }
     var wide = v
     if from == "Float32" { wide = numeric(l, "S2F", wide, -1) }
     conversion_position(l, tree, receiver)
+    if to == "UInt64" { return float_to_unsigned(l, wide) }
     let whole = numeric(l, "F2I", wide, -1)
     if range != "" { return numeric(l, "Chk({range}, 6)", whole, -1) }
     return whole
@@ -1899,6 +1899,66 @@ fn convert(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int, from: view
   if from == "UInt64" { checked = numeric(l, "Chk(NonNeg, 5)", checked, -1) }
   if range != "" { return numeric(l, "Chk({range}, 5)", checked, -1) }
   return numeric(l, "Chk(NonNeg, 5)", checked, -1)
+}
+
+// a UInt64 to a float with one rounding: with the high bit set, halve keeping the dropped bit, convert and double
+fn unsigned_to_float(l: mut Lower, v: Int, narrow: Bool) -> Int {
+  let result = register(l)
+  let zero = constant(l, 0)
+  let big = binary(l, "Lt", v, zero)
+  let high = block(l)
+  let low = block(l)
+  let end = block(l)
+  terminate(l, ir.Term.Branch(big, high, low))
+  l.current = high
+  let two = constant(l, 2)
+  let half = numeric(l, "UDiv", v, two)
+  let sticky = numeric(l, "UMod", v, two)
+  let odd = numeric(l, "UMod", half, two)
+  let both = numeric(l, "WMul", odd, sticky)
+  let extra = numeric(l, "WSub", sticky, both)
+  let rounded = numeric(l, "WAdd", half, extra)
+  if narrow {
+    let single = numeric(l, "I2S", rounded, -1)
+    let wide = numeric(l, "S2F", single, -1)
+    let twice = numeric(l, "FAdd", wide, wide)
+    copy(l, result, numeric(l, "F2S", twice, -1))
+  } else {
+    let near = numeric(l, "I2F", rounded, -1)
+    copy(l, result, numeric(l, "FAdd", near, near))
+  }
+  jump(l, end)
+  l.current = low
+  var name = String.from("I2F")
+  if narrow { name = String.from("I2S") }
+  copy(l, result, numeric(l, name, v, -1))
+  jump(l, end)
+  l.current = end
+  return result
+}
+
+// a Float to a UInt64 (its bits), truncating; panics on NaN or outside 0..2^64
+fn float_to_unsigned(l: mut Lower, v: Int) -> Int {
+  let result = register(l)
+  // 2^63 as the bits of a Float
+  let limit = constant(l, 4890909195324358656)
+  let above = numeric(l, "FLe", limit, v)
+  let high = block(l)
+  let low = block(l)
+  let end = block(l)
+  terminate(l, ir.Term.Branch(above, high, low))
+  l.current = high
+  let rest = numeric(l, "FSub", v, limit)
+  let whole = numeric(l, "F2I", rest, -1)
+  let top = constant(l, -9223372036854775807 - 1)
+  copy(l, result, numeric(l, "WAdd", whole, top))
+  jump(l, end)
+  l.current = low
+  let small = numeric(l, "F2I", v, -1)
+  copy(l, result, numeric(l, "Chk(NonNeg, 6)", small, -1))
+  jump(l, end)
+  l.current = end
+  return result
 }
 
 fn float_binary(l: mut Lower, op: view String, a: Int, b: Int, narrow: Bool) -> Int {
@@ -2394,6 +2454,10 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     return invoke(l, tree, nodes, -1, callee, lent, returned, false, false, -1)
   }
   let target = function_target(l, tree, node, name)
+  if target >= 0 && float_function(name) && library_math(l, tree, node, name) != name &&
+    expression_type(l, ast.child(tree, arguments, 0)) == "Float32" {
+    return narrow_math(l, tree, arguments, target)
+  }
   if name == "std__fmt_val" {
     let held = ast.child(tree, ast.child(tree, node, 1), 1)
     let ty = expression_type(l, held)
@@ -8098,6 +8162,23 @@ fn request_function(l: view Lower, name: view String, pending: mut List<Instance
   pending.push(Instance { node: node, name: String.from(name), owner: String.new(), sub: type_terms.empty() })
 }
 
+// a math function of Float32: the library computes in Float, and a Float result is rounded back
+fn narrow_math(l: mut Lower, tree: view List<ast.AstNode>, arguments: Int, target: Int) -> Int {
+  var values = List<Int>.new()
+  var at = arguments + 1
+  while at < tree.at(arguments).end {
+    values.push(numeric(l, "S2F", expression(l, tree, at), -1))
+    at = tree.at(at).end
+  }
+  let result = register(l)
+  var call = instruction(ir.Kind.Call, result, -1, -1, target)
+  for value in values { call.args.push(value) }
+  if l.signatures.at(target).lib { mark_position(l) }
+  emit(l, move call)
+  if l.signatures.at(target).result != "Float" { return result }
+  return numeric(l, "F2S", result, -1)
+}
+
 // `min(a, b)`, `max` and `abs` of numbers are functions of the library, unless the program has its own
 // the functions of Float alone that the library writes in Yerux (`sqrt` is the machine's)
 fn float_function(name: view String) -> Bool {
@@ -8113,7 +8194,7 @@ fn library_math(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: vi
   // a C function of the same name is the program's own
   for symbol in l.foreign { if symbol.name == name { return String.from(name) } }
   let ty = expression_type(l, ast.child(tree, ast.child(tree, node, 1), 0))
-  if ty == "Float" { return "m__{name}" }
+  if ty == "Float" || (ty == "Float32" && float_function(name)) { return "m__{name}" }
   if float_function(name) { return String.from(name) }
   if ty == "Int" || ty.starts_with("Int<") { return "m__{name}_i64" }
   return String.from(name)
