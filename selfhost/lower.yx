@@ -168,6 +168,8 @@ struct Lower {
   dynamic_slot: Int,
   // the field whose function the call under way runs: it is read after the arguments
   field_callee: Int,
+  // the array or slice whose value, where it is next evaluated, is the String that shows it
+  shown: Int,
   // the frame slot the next call returns its value into, when it was set aside before the receiver was read
   result_slot: Int,
   tables: List<String>,
@@ -1157,6 +1159,10 @@ fn operator_position(l: mut Lower, tree: view List<ast.AstNode>, node: Int, oper
 }
 
 fn expression(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  if node == l.shown {
+    l.shown = -1
+    return sequence_string(l, tree, node, expression_type(l, node))
+  }
   let saved = l.site
   let start = placed(tree, node)
   if tree.at(start).tag == "Un" && !is_float(expression_type(l, start)) {
@@ -2183,6 +2189,11 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     return invoke(l, tree, nodes, -1, callee, lent, returned, false, false, -1)
   }
   let target = function_target(l, tree, node, name)
+  if name == "std__fmt_val" {
+    let held = ast.child(tree, ast.child(tree, node, 1), 1)
+    let ty = expression_type(l, held)
+    if is_array(ty) || is_slice(ty) { l.shown = held }
+  }
   if target < 0 {
     for id in 0..l.foreign.len() {
       if l.foreign.at(id).name == name { return foreign_call(l, tree, arguments, id) }
@@ -2208,6 +2219,14 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     if (name != "print" && !owned_print) || children(tree, arguments) != 1 { unsupported("a call to {name}") }
     let argument = ast.child(tree, arguments, 0)
     let ty = expression_type(l, argument)
+    if is_array(ty) || is_slice(ty) {
+      let shown = sequence_string(l, tree, argument, ty)
+      var print_it = instruction(ir.Kind.Call, -1, -1, -1, l.print_owned)
+      print_it.args.push(shown)
+      mark_position(l)
+      emit(l, move print_it)
+      return register(l)
+    }
     let formatter = numeric_print(ty)
     if formatter != "" { return direct_call(l, tree, call_nodes(tree, arguments, -1), named_target(l, formatter)) }
     if prints_temporary(l, tree, node) {
@@ -2838,8 +2857,7 @@ fn hoist(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, lent
 // an array written where a slice is asked for: lent as the slice of all of it
 fn lent_array(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
   let ty = type_of(l, node)
-  if !is_array(ty) { return false }
-  return !owns(l, ty)
+  return is_array(ty)
 }
 
 fn whole_array(l: mut Lower, items: Int, ty: view String) -> Int {
@@ -5674,6 +5692,37 @@ fn for_iterator(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view 
   l.site = saved
 }
 
+fn seq_show_instance(l: view Lower, ty: view String) -> Instance {
+  let base = "std__seq_show"
+  let index = template_index(l, base)
+  if index < 0 { unsupported("the library function {base}") }
+  let template = l.templates.at(index)
+  var sub = type_terms.with_names(template.generics)
+  sub.values.set(0, String.from(element(ty)))
+  let name = instantiation_label(l, base, sub)
+  return Instance { node: template.node, name: move name, owner: String.new(), sub: move sub }
+}
+
+fn request_seq_show(l: view Lower, ty: view String, pending: mut List<Instance>, seen: mut List<String>) {
+  let instance = seq_show_instance(l, ty)
+  if seen.contains(instance.name) { return }
+  seen.push(String.from(instance.name))
+  pending.push(move instance)
+}
+
+// `[a, b]` as a String: the sequence lent to `std__seq_show`
+fn sequence_string(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view String) -> Int {
+  var operands = List<Int>.new()
+  operands.push(node)
+  let instance = seq_show_instance(l, ty)
+  // the call the checker writes is placed at what it shows
+  let saved = l.site
+  position(l, tree, node)
+  let shown = direct_call(l, tree, operands, named_target(l, instance.name))
+  l.site = saved
+  return shown
+}
+
 fn is_pieces(name: view String) -> Bool { return name == "chunks" || name == "windows" }
 
 fn is_sequence(ty: view String) -> Bool { return is_list(ty) || is_array(ty) || is_slice(ty) }
@@ -7737,6 +7786,8 @@ fn printed_type(l: view Lower, node: Int) -> String {
 fn format_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
   let held = ast.child(tree, ast.child(tree, node, 1), 1)
   let ty = printed_type(l, held)
+  // an array or a slice is first made a String by the library, which the formatter takes
+  if is_array(ty) || is_slice(ty) { return String.from("std__fmt_own__String") }
   if !formats_built_in(ty) {
     // the library's generic function calls the type's `show`
     // the other numbers have their `show` in the library too
@@ -7966,7 +8017,13 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
   if !is_call || l.bound.identities.at(node) >= 0 { return }
   if name == "std__fmt_val" {
     let held = ast.child(tree, ast.child(tree, node, 1), 1)
-    if formats_built_in(printed_type(l, held)) {
+    let shown = printed_type(l, held)
+    if is_array(shown) || is_slice(shown) {
+      request_seq_show(l, shown, pending, seen)
+      request_library("std__fmt_own__String", pending, seen)
+      return
+    }
+    if formats_built_in(shown) {
       request_library(format_instance(l, tree, node), pending, seen)
       return
     }
@@ -7975,6 +8032,14 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
   if name == "assert_eq" {
     let compared = expression_type(l, ast.child(tree, ast.child(tree, node, 1), 0))
     if compared == "String" || compared == "Text" { request_method(l, compared, "eq", "Equal", pending, seen) }
+  }
+  if name == "print" {
+    let ty = expression_type(l, ast.child(tree, ast.child(tree, node, 1), 0))
+    if is_array(ty) || is_slice(ty) {
+      request_seq_show(l, ty, pending, seen)
+      request_library("std__print_owned", pending, seen)
+      return
+    }
   }
   if name == "print" && prints_temporary(l, tree, node) { request_library("std__print_owned", pending, seen) }
   if name == "print" {
@@ -8590,6 +8655,7 @@ fn main() {
     trait_nodes: List<List<Int>>.new(),
     dynamic_slot: -1,
     field_callee: -1,
+    shown: -1,
     result_slot: -1,
     tables: List<String>.new(),
     vtables: List<List<Int>>.new(),
