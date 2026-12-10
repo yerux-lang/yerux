@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self build` compiles server programs natively: in a program with workers, any borrowed place (a field of a
+  list element, nested elements, a slice) can follow an owned argument. The C backend no longer fails on a slice
+  there (friction 346).
 - `docs/TOOLCHAIN_FREE.md` says what works without Rust or `cc`, what does not, and how to verify a binary seed;
   stale self-hosting claims are gone from the other pages (friction 345).
 - `docs/WEB_GUIDE.md` builds a web application step by step; its blocks are doc-tested (friction 344).

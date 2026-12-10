@@ -1,0 +1,42 @@
+// In a program with workers, the operands before a borrowed place are held while its indexes are evaluated and the
+// place is checked: a field of an element, an element of a field of one, a field of a Box and a slice
+struct Row {
+  name: String,
+  tags: List<String>,
+}
+
+struct Db {
+  rows: List<Row>,
+}
+
+fn label(n: Int) -> String { return "row {n}" }
+
+fn show(prefix: String, name: view String) { print(prefix + name) }
+
+fn both(prefix: String, a: view String, b: view String) { print("{prefix} {a} {b}") }
+
+fn many(prefix: String, items: view [String]) { print("{prefix} {items.len()}") }
+
+fn from() -> Int { return 0 }
+
+fn main() {
+  var rows = List<Row>.new()
+  for k in 0..3 {
+    var tags = List<String>.new()
+    tags.push("t{k}")
+    rows.push(Row { name: "n{k}", tags: move tags })
+  }
+  let db = Db { rows: move rows }
+  scope {
+    let done = spawn move {
+      print("worker")
+    }
+    done.join()
+  }
+  show(label(1), db.rows.at(1).name)
+  both(label(2), db.rows.at(2).tags.at(0), db.rows.at(0).name)
+  show(label(3), db.rows.at(2).tags.at(0))
+  let boxed = Box.new(Row { name: String.from("boxed"), tags: List<String>.new() })
+  show(label(4), boxed.get().name)
+  many(label(5), db.rows.at(1).tags[from()..1])
+}

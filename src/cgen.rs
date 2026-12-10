@@ -1784,6 +1784,10 @@ while (n) {{ {cname} c = w[--n]; {body} free(c); }} free(w); }}"
                 )
             }
             EK::Closure { .. } => unreachable!("closure literal left by the checker"),
+            // a slice is a header made on the spot: evaluating it checks the bounds, and there is no address to take
+            EK::AddrOf(p, _) if matches!(p.k, EK::SliceOf(..)) => {
+                format!("((void)({}), (int64_t)0)", self.ex(p))
+            }
             EK::AddrOf(p, _) => format!("((int64_t)(intptr_t)&{})", self.place_c(p)),
             EK::Deref(_) => self.place_c(e),
             EK::MkClosure { func, env, caps } => match env {

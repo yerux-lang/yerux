@@ -24,9 +24,9 @@ and `timeout` (coreutils), `find`, `flock`, and `git` for Git dependencies.
 
 ## What does not work yet
 
-- **The native backend does not build every program.** 86 of the 98 numbered and `examples/real/` programs built.
-  Most of the others use worker threads, such as the HTTP server examples; they stop with `lower: unsupported: ...`
-  and exit status 3.
+- **The native backend does not build every program.** 96 of the 98 numbered and `examples/real/` programs built;
+  the HTTP servers are among them. The other two (a `for` over a `List`, a method of a temporary) stop with
+  `lower: unsupported: ...` and exit status 3.
   Build those with the Rust compiler, or with `yerux-self build --backend-c`, which needs a C compiler.
 - There is no `bench`, `obj`, `ir`, `doctor` or `version` command, no Windows target and no `--dwarf`.
 - The language server needs the Rust one to check and navigate across package dependencies and to jump to local

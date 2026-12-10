@@ -1280,3 +1280,13 @@ Checked with a native installation and no toolchain in `PATH` (`docs/TOOLCHAIN_F
 - Without `timeout` in `PATH`, `yerux-self test` reports each test as failed.
 - `tests/selfhost_diagnostics.sh` still runs `step_zero_runtime` on the C backend, saying native lowering lacks ranges
   with a step; the native build now gives the same output.
+
+### 346. Native selfhost lowering stopped at server programs
+
+With workers, the operands before a borrowed place are held while its indexes are evaluated and the place is checked.
+`selfhost/lower.yx` only handled a variable, a field chain, or one element of one, so `request.headers` of a list
+element stopped 10 examples with `a borrowed place of this kind after an owned argument`. It now mirrors
+`capture_place_inputs` of the Rust checker: every element index in the chain is evaluated once, and what is under a
+slice is left to the place itself. The reproducer also showed that the C backend emitted `&` of a slice header there
+(`lvalue required`); the check now evaluates the slice. Tests: `tests/lower_ir/worker_borrowed_places.yx`,
+`tests/worker_borrowed_slice.yx`.

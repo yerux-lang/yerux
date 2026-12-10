@@ -789,6 +789,32 @@ fn prepare(l: mut Lower, tree: view List<ast.AstNode>, node: Int, out: mut List<
   }
 }
 
+// The element indexes of a borrowed place, evaluated once, innermost first. Slice bounds and what is under a slice
+// are left to the place itself
+fn capture_indexes(l: mut Lower, tree: view List<ast.AstNode>, node: Int, out: mut List<Int>) {
+  if (tree.at(node).tag == "Field" && !is_variant(l, tree, node)) || box_place(l, tree, node) {
+    capture_indexes(l, tree, ast.child(tree, node, 0), out)
+  } else if is_element(l, tree, node) {
+    capture_indexes(l, tree, ast.child(tree, node, 0), out)
+    let arguments = ast.child(tree, node, 2)
+    out.push(keep_value(l, tree, ast.child(tree, arguments, 0)))
+  }
+}
+
+// `prepare` for a place whose element indexes `capture_indexes` already evaluated, taken from `kept` at `used`
+fn prepare_captured(l: mut Lower, tree: view List<ast.AstNode>, node: Int, kept: view List<Int>, used: mut Int, out: mut List<Int>) {
+  if tree.at(node).tag == "Var" && !is_variant(l, tree, node) { return }
+  if (tree.at(node).tag == "Field" && !is_variant(l, tree, node)) || box_place(l, tree, node) {
+    prepare_captured(l, tree, ast.child(tree, node, 0), kept, used, out)
+  } else if is_element(l, tree, node) {
+    prepare_captured(l, tree, ast.child(tree, node, 0), kept, used, out)
+    out.push(kept.at(used))
+    used = used + 1
+  } else {
+    prepare(l, tree, node, out)
+  }
+}
+
 fn place_at(l: mut Lower, tree: view List<ast.AstNode>, node: Int, indexes: view List<Int>, next: mut Int,) -> Place {
   let found = own_place(l, tree, node, indexes, next)
   // a Shared lends the value in its cell to the methods it does not have
@@ -1596,21 +1622,6 @@ fn guarded_values(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<I
   if !guards(l, tree, nodes, List<Bool>.new()) { return move held }
   for node in nodes { held.push(guard_value(l, tree, node)) }
   return move held
-}
-
-// a variable, a field of one or what a pointer in one reaches: forming its address evaluates nothing
-fn field_chain(tree: view List<ast.AstNode>, node: Int) -> Bool {
-  var at = node
-  while true {
-    let kind = tag(tree, at)
-    if kind == "Field" { at = ast.child(tree, at, 0); continue }
-    if kind == "Method" {
-      let name = ast.name_at(tree, at, 1)
-      if name == "get" || name == "locked_value" { at = ast.child(tree, at, 0); continue }
-    }
-    return kind == "Var"
-  }
-  return false
 }
 
 fn field_values(tree: view List<ast.AstNode>, node: Int) -> List<Int> {
@@ -2745,9 +2756,15 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
     early.set(0, held)
     taken = true
     }
-  // by argument, the index of a borrowed element already evaluated
+  // the indexes inside borrowed places, already evaluated: for argument k, `index_count.at(k)` of them from
+  // `index_from.at(k)`
   var guarded_indexes = List<Int>.new()
-  for k in 0..nodes.len() { guarded_indexes.push(-1) }
+  var index_from = List<Int>.new()
+  var index_count = List<Int>.new()
+  for k in 0..nodes.len() {
+    index_from.push(0)
+    index_count.push(0)
+  }
   if guarded {
     for k in 0..nodes.len() {
       let node = nodes.at(k)
@@ -2769,19 +2786,17 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
     // and formed again for the call
     for k in 0..nodes.len() {
       let node = nodes.at(k)
-      if !lent.at(k) || early.at(k).value >= 0 || field_chain(tree, node) { continue }
-      if !is_element(l, tree, node) || !field_chain(tree, ast.child(tree, node, 0)) {
-        unsupported("a borrowed place of this kind after an owned argument in a program with workers")
-      }
-      let arguments = ast.child(tree, node, 2)
-      let index = keep_value(l, tree, ast.child(tree, arguments, 0))
-      guarded_indexes.set(k, index)
+      if !lent.at(k) || early.at(k).value >= 0 { continue }
+      index_from.set(k, guarded_indexes.len())
+      capture_indexes(l, tree, node, guarded_indexes)
+      index_count.set(k, guarded_indexes.len() - index_from.at(k))
     }
     for k in 0..nodes.len() {
       let node = nodes.at(k)
       if !lent.at(k) || early.at(k).value >= 0 || tag(tree, node) == "Var" { continue }
       var held = List<Int>.new()
-      if guarded_indexes.at(k) >= 0 { held.push(guarded_indexes.at(k)) }
+      var used = index_from.at(k)
+      prepare_captured(l, tree, node, guarded_indexes, used, held)
       var next = 0
       let at = place_at(l, tree, node, held, next)
       let checked = offset_by(l, at.base, at.offset)
@@ -2791,7 +2806,7 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
   // addresses of the lent ones
   var values = List<Int>.new()
   var lent_nodes = List<Int>.new()
-  var lent_indexes = List<Int>.new()
+  var lent_positions = List<Int>.new()
   for k in 0..nodes.len() {
     let at = nodes.at(k)
     let kept = early.at(k).value
@@ -2799,7 +2814,7 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
       values.push(-1)
       if kept < 0 {
         lent_nodes.push(at)
-        lent_indexes.push(guarded_indexes.at(k))
+        lent_positions.push(k)
       }
     } else if kept < 0 {
       if k == 0 && consumes && owns(l, expression_type(l, at)) && is_stored(l, tree, at) {
@@ -2821,7 +2836,13 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
     let one = lent_nodes.at(k)
     if expression_type(l, one) == "Text" { unsupported("a Text lent as a String") }
     if !lent_array(l, tree, one) { must_be_stored(l, tree, one) }
-    if lent_indexes.at(k) >= 0 { indexes.push(lent_indexes.at(k)) } else { prepare(l, tree, one, indexes) }
+    let position_of = lent_positions.at(k)
+    if index_count.at(position_of) > 0 {
+      var used = index_from.at(position_of)
+      prepare_captured(l, tree, one, guarded_indexes, used, indexes)
+    } else {
+      prepare(l, tree, one, indexes)
+    }
   }
   var args = List<Int>.new()
   var slot = -1
