@@ -1493,10 +1493,12 @@ under the mangled name of the target type, in both compilers. Now the name uses 
 the function is found in any module (SPEC.md 4.2); two that fit and belong to neither type's module are an error.
 `yerux-self` also says now when a function of that name has the wrong signature, as `yerux` did.
 
-### 364. Open: a variant with the name of a struct of its module
+### 364. Fixed: a variant with the name of a struct of its module
 
-`enum Layer { Cors(Cors) }` with `struct Cors` in a module gives `enum yawl.Layer<S> has no variant 'yawl.Cors'`: the
-module rewriter qualifies the variant in a pattern too. The struct is `CorsRules`.
+`enum Layer { Cors(Cors) }` with `struct Cors` in a module gave `enum yawl.Layer<S> has no variant 'yawl.Cors'`: the
+Rust module rewriter qualified the variant in a pattern too. `Name(..)` is never a use of a struct (structs are built
+with braces), nor is a unit variant nested in a pattern, so both keep their name. The self-hosted resolver did not have
+the bug. Test: `tests/mod_ok/variant_type_names`.
 
 ### 365. Open: missing for a web framework
 

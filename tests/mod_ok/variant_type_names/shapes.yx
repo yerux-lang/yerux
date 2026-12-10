@@ -36,3 +36,20 @@ impl File {
     return helpers.twice(self.name.len())
   }
 }
+
+pub struct Tag { n: Int }
+
+// a variant that carries the struct it is named after, and a unit variant nested in a pattern
+pub enum Wrap { Tag(Tag), Of(Option<Kind>), No }
+
+pub fn unwrap_all() -> Int {
+  var total = 0
+  for w in [Wrap.Tag(Tag { n: 7 }), Wrap.Of(Some(Kind.File)), Wrap.No] {
+    match w {
+      Tag(t) => { total = total + t.n }
+      Of(Some(File)) => { total = total + 100 }
+      _ => { total = total + 1 }
+    }
+  }
+  return total
+}

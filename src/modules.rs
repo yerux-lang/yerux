@@ -1118,7 +1118,13 @@ impl Loader<'_> {
                 let arm = matches!(next, Some(n) if is_sym(n, "=>"))
                     || (matches!(next, Some(n) if is_sym(n, "|"))
                         && !matches!(prev, Some(p) if is_sym(p, ":") || is_sym(p, "<") || is_sym(p, ">") || is_sym(p, "->") || is_id(p, "view") || is_id(p, "mut")));
-                decl || arm
+                // `Name(..)` is never the type (structs are built with braces): it builds or matches the variant;
+                // and a unit variant nested in a pattern (`Some(File) =>`)
+                let payload = matches!(next, Some(n) if is_sym(n, "("));
+                let nested = matches!(prev, Some(p) if is_sym(p, "(") || is_sym(p, ","))
+                    && matches!(next, Some(n) if is_sym(n, ")") || is_sym(n, ",") || is_sym(n, "@"))
+                    && arm_arrow_ahead(toks, j);
+                decl || arm || payload || nested
             };
             if let Some(it) = own
                 .get(&x)
