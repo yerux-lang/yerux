@@ -215,8 +215,10 @@ pub fn name_at(tree: view List<AstNode>, parent: Int, offset: Int) -> String {
 }
 
 // A field type that `derive FromForm` / `derive FromConfig` maps: `T` or `Option<T>`, T a scalar.
-// ("", false) for anything else.
-pub fn derive_field(tree: view List<AstNode>, ty: Int, form: Bool) -> (String, Bool) {
+// An empty `scalar` for anything else. A struct, not a tuple: the C backend of the self-hosted compiler lowers no tuples.
+pub struct DeriveField { scalar: String, optional: Bool }
+
+pub fn derive_field(tree: view List<AstNode>, ty: Int, form: Bool) -> DeriveField {
   var at = ty
   var optional = false
   if tree.at(at).tag == "Type" && name_at(tree, at, 0) == "Option" {
@@ -231,10 +233,10 @@ pub fn derive_field(tree: view List<AstNode>, ty: Int, form: Bool) -> (String, B
     let name = name_at(tree, at, 0)
     if args + 1 == tree.at(args).end &&
         (name == "String" || name == "Int" || name == "Bool" || (form && name == "Float")) {
-      return (move name, optional)
+      return DeriveField { scalar: move name, optional: optional }
     }
   }
-  return (String.new(), false)
+  return DeriveField { scalar: String.new(), optional: false }
 }
 
 // Whether the file imports `std.<module>` under its own name.
@@ -266,7 +268,7 @@ pub fn derive_refusal(tree: view List<AstNode>, def: Int, kind: view String) -> 
   var at = fields + 1
   while at < tree.at(fields).end {
     let found = derive_field(tree, child(tree, at, 1), form)
-    if found.0 == "" { return "field__{name_at(tree, at, 0)}" }
+    if found.scalar == "" { return "field__{name_at(tree, at, 0)}" }
     at = tree.at(at).end
   }
   return String.new()
