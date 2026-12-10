@@ -14,9 +14,9 @@
 import std.base64
 import std.config
 import std.crypto
-import std.env
 import std.fs
 import std.http.server
+import std.io
 import std.json
 import std.net
 import std.path
@@ -26,6 +26,26 @@ import template
 pub type Response = server.Response
 
 pub fn escape(s: view String) -> String { return template.escape(s) }
+
+/// Save a binary upload in a private, existing directory under a generated name.
+pub fn save_upload(part: view server.Part, directory: view String, max_bytes: Int) -> Result<String, Abort> {
+  if part.data.len() > max_bytes { return Err(abort_with(413, "attachment exceeds its size limit")) }
+  let name = crypto.random_hex(16).map_err(|_| abort_with(503, "could not allocate attachment name"))?
+  let destination = path.join(directory, name)
+  var options = fs.options()
+  options.read = false
+  options.write = true
+  options.create_new = true
+  options.mode = 384
+  var file = fs.open_with(destination, options).map_err(|_| abort_with(503, "could not create attachment"))?
+  let written = file.write_str(part.data)
+  let closed = fs.close(move file)
+  if written.is_err() || closed.is_err() {
+    let _ = fs.remove_file(destination)
+    return Err(abort_with(503, "could not write attachment"))
+  }
+  return Ok(move name)
+}
 
 // ───────────────────────── answers ─────────────────────────
 
@@ -108,7 +128,9 @@ struct Settings { secret_key: Option<String>, static_folder: Option<String>, tem
 
 derive FromConfig for Settings
 
-fn apply(c: mut Config, found: view Settings) {
+fn apply(c: mut Config, found: view Settings) -> Result<Bool, String> {
+  if found.session_lifetime.unwrap_or(c.session_lifetime_s) <= 0 { return Err("session_lifetime must be positive") }
+  if found.max_body.unwrap_or(c.max_body) <= 0 { return Err("max_body must be positive") }
   match found.secret_key { Some(value) => { c.secret_key = value.clone() } None => {} }
   match found.static_folder { Some(value) => { c.static_folder = value.clone() } None => {} }
   match found.template_folder { Some(value) => { c.template_folder = value.clone() } None => {} }
@@ -116,22 +138,22 @@ fn apply(c: mut Config, found: view Settings) {
   match found.secure_cookies { Some(value) => { c.secure_cookies = value } None => {} }
   match found.session_lifetime { Some(value) => { c.session_lifetime_s = value } None => {} }
   match found.max_body { Some(value) => { c.max_body = value } None => {} }
+  return Ok(true)
 }
 
 impl Config {
   /// Settings from the `[yoke]` table of a TOML file; `YOKE_SECRET_KEY` and the like in the environment win.
   fn from_toml(mut self, file: view String) -> Result<Bool, String> {
     let source = config.load(file)?
-    let found = Settings.from_config(source, "yoke", "FLASK")?
-    apply(self, found)
-    return Ok(true)
+    let found = Settings.from_config(source, "yoke", "YOKE")?
+    return apply(self, found)
   }
 
-  /// `YOKE_SECRET_KEY`, `YOKE_STATIC_FOLDER`, `YOKE_TEMPLATE_FOLDER`.
-  fn from_env(mut self) {
-    match env.get("YOKE_SECRET_KEY") { Some(value) => { self.secret_key = move value } None => {} }
-    match env.get("YOKE_STATIC_FOLDER") { Some(value) => { self.static_folder = move value } None => {} }
-    match env.get("YOKE_TEMPLATE_FOLDER") { Some(value) => { self.template_folder = move value } None => {} }
+  /// Apply typed YOKE_* overrides to the current config.
+  fn from_env(mut self) -> Result<Bool, String> {
+    let source = config.Config { document: String.new() }
+    let found = Settings.from_config(source, "yoke", "YOKE")?
+    return apply(self, found)
   }
 
   /// A template given as text.
@@ -619,7 +641,10 @@ impl < S: Application > Server<S> {
         Err(problem) => { return Err(abort_with(400, problem)) }
       }
       for i in 0..parts.len() {
-        if parts.at(i).filename.is_empty() { fields.push((parts.at(i).name.clone(), parts.at(i).data.clone())) } else {
+        if parts.at(i).filename.is_empty() {
+          if !io.valid_utf8(parts.at(i).data) { return Err(abort_with(400, "multipart form field must be UTF-8")) }
+          fields.push((parts.at(i).name.clone(), parts.at(i).data.clone()))
+        } else {
           files.push(server.Part { name: parts.at(i).name.clone(), filename: parts.at(i).filename.clone(), content_type: parts.at(i).content_type.clone(), data: parts.at(i).data.clone() })
         }
       }

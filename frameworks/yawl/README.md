@@ -72,3 +72,8 @@ CORS, compression and rate limiting, apply to buffered routes. Stream headers ar
 authenticated stop endpoint. `Timeout` changes the status of a late buffered response after the handler
 returns. TLS termination, WebSockets, automatic extractor injection and per-client rate limiting are outside
 the package scope.
+
+CORS preflight checks the buffered route selected by the requested method, and validates the origin
+and requested header names before permitting it. Buffered 429 responses from the rate layer carry
+`Retry-After` in whole seconds. Wrap the rate layer in CORS if browsers should receive CORS headers on
+those responses. Streaming routes share the quota when their callbacks use the same `RateLimit`.

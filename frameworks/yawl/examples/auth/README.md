@@ -14,3 +14,8 @@ random secrets of at least 32 bytes and run `yerux run src/main.yx -- serve 3000
 
 The fixed window allows 120 requests per minute across the process. This is a loopback deployment
 example with one configured client. The streaming callback checks the token and shares the buffered middleware’s request quota and the server emits a finite stream.
+
+Buffered requests above the quota get HTTP 429 and a `Retry-After` in whole seconds.
+Browser preflight to a buffered route is accepted without spending quota when its origin,
+requested method and headers match policy. Accepted and rejected preflights vary by those three
+headers. SSE is intended for same-origin clients because the streaming API cannot set CORS headers.

@@ -11,6 +11,7 @@ import yoke
 import yoke.testing
 import std.crypto
 import std.env
+import std.fs
 import std.json
 
 impl yoke.Application for db.Flaskr {
@@ -28,7 +29,7 @@ fn missing_page(_site: view db.Flaskr, _c: mut yoke.Context, problem: view yoke.
   return Ok(yoke.json_response(body.value()))
 }
 
-fn configuration() -> yoke.Config {
+fn configuration() -> Result<yoke.Config, String> {
   var key = String.new()
   match env.get("YOKE_SECRET_KEY") {
     Some(value) => { key = move value }
@@ -42,9 +43,9 @@ fn configuration() -> yoke.Config {
   var cfg = yoke.configure(key)
   cfg.template_folder = String.from("templates")
   cfg.static_folder = String.from("static")
-  cfg.from_env()
+  let _ = cfg.from_env()?
   cfg.csrf = true
-  return move cfg
+  return Ok(move cfg)
 }
 
 fn field(name: view String, value: view String) -> (String, String) { return (name.clone(), value.clone()) }
@@ -89,7 +90,7 @@ fn signed_post(client: mut testing.Client<db.Flaskr>, path: view String, supplie
 }
 
 fn tour() {
-  var client = testing.client(db.open(1000), configuration())
+  var client = testing.client(db.open(1000), configuration().unwrap())
   let none = List < (String, String) >.new()
   show("the empty blog", client.get("/"))
   show("writing without an account", client.get("/create"))
@@ -110,6 +111,15 @@ fn tour() {
   show("the stylesheet", client.get("/static/style.css"))
 }
 
+fn deployment_site(password_iterations: Int) -> Result<db.Flaskr, String> {
+  var site = db.open(password_iterations)
+  site.upload_directory = env.get_or("YOKE_UPLOAD_DIR", "")
+  if !site.upload_directory.is_empty() && !fs.is_dir(site.upload_directory) {
+    return Err("YOKE_UPLOAD_DIR must name an existing directory")
+  }
+  return Ok(move site)
+}
+
 fn main() { env.exit(run()) }
 
 fn run() -> Int {
@@ -117,7 +127,15 @@ fn run() -> Int {
   if given.len() == 1 { tour(); return 0 }
   if given.at(1).eq("--help") { print("usage: flaskr [serve PORT | check-config]"); return 0 }
   if given.at(1).eq("check-config") && given.len() == 2 {
-    match yoke.server_for(db.open(1000), configuration()) {
+    let cfg = match configuration() {
+      Ok(value) => { move value }
+      Err(problem) => { print(problem); return 1 }
+    }
+    let site = match deployment_site(1000) {
+      Ok(value) => { move value }
+      Err(problem) => { print(problem); return 1 }
+    }
+    match yoke.server_for(move site, move cfg) {
       Ok(_) => { print("configuration ok"); return 0 }
       Err(problem) => { print(problem); return 1 }
     }
@@ -125,7 +143,15 @@ fn run() -> Int {
   if given.at(1).eq("serve") && given.len() == 3 {
     var port = 0
     if given.at(2).parse_int(port) && port > 0 && port <= 65535 {
-      return yoke.run(db.open(crypto.PASSWORD_ITERATIONS), configuration(), port)
+      let cfg = match configuration() {
+        Ok(value) => { move value }
+        Err(problem) => { print(problem); return 1 }
+      }
+      let site = match deployment_site(crypto.PASSWORD_ITERATIONS) {
+        Ok(value) => { move value }
+        Err(problem) => { print(problem); return 1 }
+      }
+      return yoke.run(move site, move cfg, port)
     }
   }
   print("usage: flaskr [serve PORT | check-config]")
@@ -133,7 +159,7 @@ fn run() -> Int {
 }
 
 test "only the author changes a post" {
-  var client = testing.client(db.open(1000), configuration())
+  var client = testing.client(db.open(1000), configuration().unwrap())
   let none = List < (String, String) >.new()
   assert(signed_post(client, "/auth/register", form("username", "ada", "password", "engine")).status == 302)
   assert(signed_post(client, "/auth/login", form("username", "ada", "password", "engine")).status == 302)
@@ -149,7 +175,7 @@ test "only the author changes a post" {
 }
 
 test "JSON API and uploads require the right session and form token" {
-  var client = testing.client(db.open(8), configuration())
+  var client = testing.client(db.open(8), configuration().unwrap())
   let blank = List<(String, String)>.new()
   assert(client.post_form("/auth/register", blank).status == 403)
   assert(signed_post(client, "/auth/register", form("username", "ada", "password", "engine")).status == 302)
@@ -167,4 +193,65 @@ test "JSON API and uploads require the right session and form token" {
   assert(missing.status == 404 && missing.body.contains("not found"))
   let mutating_get = client.get("/auth/logout")
   assert(mutating_get.status == 405)
+}
+
+test "binary attachments keep NUL and non-UTF-8 bytes under a generated filename" {
+  let nonce = crypto.random_hex(8).unwrap()
+  let directory = "/tmp/yoke-attachments-{nonce}"
+  let _ = fs.create_dir(directory).unwrap()
+  var site = db.open(8)
+  site.upload_directory = directory.clone()
+  var client = testing.client(move site, configuration().unwrap())
+  assert(signed_post(client, "/auth/register", form("username", "ada", "password", "engine")).status == 302)
+  assert(signed_post(client, "/auth/login", form("username", "ada", "password", "engine")).status == 302)
+  let page = client.get("/create")
+  assert(page.body.contains("action=\"/attachments\""))
+  let token = csrf(client)
+  let kind = String.from("multipart/form-data; boundary=B")
+  let header = String.from("--B\r\nContent-Disposition: form-data; name=\"attachment\"; filename=\"../outside.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n")
+  let end = String.from("\r\n--B--\r\n")
+  var body = "{header}__BYTES__{end}"
+  assert(client.request("POST", "/attachments", kind, body).status == 403)
+  body = "--B\r\nContent-Disposition: form-data; name=\"csrf_token\"\r\n\r\n{token}\r\n{header}__BYTES__{end}"
+  var bytes = String.new()
+  bytes.push_byte(0)
+  bytes.push_byte(255)
+  bytes.push_byte(10)
+  let answer = client.request("POST", "/attachments", kind, body.replace("__BYTES__", bytes))
+  assert(answer.status == 201)
+  let data = json.parse(answer.body).unwrap()
+  let id = json.get_str(data, "id").unwrap()
+  assert(id.len() == 32)
+  assert(json.get_int(data, "bytes").unwrap() == 3)
+  let file = "{directory}/{id}"
+  let saved = fs.read_bytes(file).unwrap()
+  assert(saved.len() == 3 && saved.at(0) == 0u8 && saved.at(1) == 255u8 && saved.at(2) == 10u8)
+  var invalid = String.new()
+  invalid.push_byte(255)
+  let bad_form = body.replace(token, invalid)
+  assert(client.request("POST", "/attachments", kind, bad_form).status == 400)
+  var oversized = String.new()
+  for _i in 0..262145 { oversized.push_byte(65) }
+  assert(client.request("POST", "/attachments", kind, body.replace("__BYTES__", oversized)).status == 413)
+  let _ = fs.remove_file(file).unwrap()
+  let _ = fs.remove_dir(directory).unwrap()
+}
+
+test "typed YOKE environment values override TOML and failed overrides keep configuration intact" {
+  let nonce = crypto.random_hex(8).unwrap()
+  let file = "/tmp/yoke-config-{nonce}.toml"
+  let _ = fs.write(file, "[yoke]\nmax_body = 7000\nsecure_cookies = false\n").unwrap()
+  let _ = env.set("YOKE_MAX_BODY", "12345").unwrap()
+  let _ = env.set("YOKE_SECURE_COOKIES", "true").unwrap()
+  let _ = env.set("YOKE_SESSION_LIFETIME", "90").unwrap()
+  var cfg = yoke.configure("a test secret at least thirty-two bytes long")
+  assert(cfg.from_toml(file).unwrap())
+  assert(cfg.max_body == 12345 && cfg.secure_cookies && cfg.session_lifetime_s == 90)
+  let _ = env.set("YOKE_MAX_BODY", "4096").unwrap()
+  assert(cfg.from_env().unwrap() && cfg.max_body == 4096)
+  let _ = env.set("YOKE_MAX_BODY", "0").unwrap()
+  assert(cfg.from_env().is_err() && cfg.max_body == 4096)
+  let _ = env.set("YOKE_MAX_BODY", "not-a-number").unwrap()
+  assert(cfg.from_env().is_err() && cfg.max_body == 4096)
+  let _ = fs.remove_file(file).unwrap()
 }

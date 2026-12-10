@@ -40,6 +40,14 @@ fn main() { let _ = yoke.run(Hello {}, yoke.configure("a secret of 32 bytes or m
 | `app.config`, `from_file` | `yoke.configure(key)`, `cfg.from_toml(file)`, `cfg.from_env()` |
 | `app.test_client()` | `import yoke.testing`, `testing.client(app, cfg)` |
 
+`cfg.from_env()` returns a result and applies typed overrides for `YOKE_SECRET_KEY`, `YOKE_STATIC_FOLDER`,
+`YOKE_TEMPLATE_FOLDER`, `YOKE_MAX_BODY`, `YOKE_SESSION_LIFETIME`, `YOKE_SECURE_COOKIES` and `YOKE_CSRF`.
+`cfg.from_toml(file)` reads `[yoke]` and applies the same environment precedence. Maximum body size
+is in bytes, session lifetime in seconds, and both must be positive.
+
+`yoke.save_upload(part, directory, max_bytes)` writes raw multipart file bytes to a new private file
+in an existing directory and returns the generated name. Choose a directory outside any static root.
+
 ## Templates
 
 `{{ a.b }}`, `{{ a['b'] }}`, `{{ x|safe }}`, `url_for('name', k=expr)`, `if`/`elif`/`else`, `for` (with `loop.index`,

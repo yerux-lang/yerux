@@ -1605,23 +1605,25 @@ Binding the result separately and using `match move outcome` works and leaves th
 
 ### 379. Yurt has no standard SQLite driver
 
-The standard library has `std.kv` and filesystem primitives, but no SQLite module. Yurt saves typed,
-versioned snapshots in KV, and the Polls commands demonstrate migrations and offline writes without an
-external executable or shared library. A standard SQLite binding would add queries, constraints and transactions.
+Polls has an opt-in Linux adapter using the system SQLite library through C FFI. It commits the
+versioned snapshot with a bound parameter, and KV remains available without external dependencies.
+A portable `std.sqlite` could expose prepared statements, typed parameters and scoped transactions
+with one connection owner. Then Yurt could map records to SQL rows, query them without copying whole
+tables, and import the KV snapshot and migration version in one transaction.
 
 ### 380. File writes cannot run in a Locked.with closure
 
 In Polls, `questions.with(|table| storage.save(store, "polls", table))` is rejected because `std.kv.set`
-may wait via `std.fs.write`. This is an intentional deadlock check. Yurt keeps live web mutations in
-memory and exposes offline writes. A dedicated writer owning the table and handling requests through a
-channel would permit persistent web updates without allowing arbitrary I/O under a lock.
+may wait via `std.fs.write`. This deadlock check stays in place. Polls now serializes each read/modify/write
+operation with a process-local atomic gate. It takes a copy under the table lock, writes the replacement
+outside the lock and publishes the new table after the write succeeds.
 
 ### 381. Multipart uploads carry arbitrary bytes in String
 
 `std.http.server.Part.data` is a `String` containing the original bytes, even when they are not UTF-8.
-Flaskr's upload handler now checks `io.valid_utf8` before saving a text draft. Splitting binary bodies into a
-byte-buffer API would distinguish file data from validated text and make it harder to pass a file
-accidentally to a text function.
+Yoke validates textual multipart fields and preserves file bytes when saving attachments. Flaskr
+also validates its text draft before saving it. A byte-buffer API would distinguish file data from
+validated text and make it harder to pass a file accidentally to a text function.
 
 ### 382. Streaming responses cannot set their own HTTP headers
 
@@ -1629,6 +1631,39 @@ accidentally to a text function.
 handler cannot attach `Access-Control-Allow-Origin` for a permitted browser origin. Yawl applies buffered
 response middleware to buffered routes and authorizes streams in their callbacks. A streaming start API that
 accepts validated response headers would let both styles share CORS policy.
+
+### 383. x86-64 native programs with workers replace libc TLS
+
+Polls with SQLite uses the C backend. On Linux x86-64, native programs containing a worker set
+the main thread's FS base to the Yerux thread context at startup. SQLite can then fault inside
+libc's open wrapper when it reads the libc thread descriptor. The following prints 0 through
+the C backend and crashes with `--native` on the tested glibc. Removing the `scope` makes
+both backends work.
+
+```yerux
+link "libsqlite3.so.0"
+extern "C" {
+  fn sqlite3_open(path: Text, output: Ptr<Ptr<UInt8>>) -> Int32
+  fn sqlite3_close(db: Ptr<UInt8>) -> Int32
+}
+fn main() {
+  scope {
+    let worker = spawn move { return 1 }
+    assert(worker.join().unwrap() == 1)
+  }
+  unsafe {
+    let output = Ptr<Ptr<UInt8>>.alloc(1)
+    let status = sqlite3_open("/tmp/yerux-sqlite-repro.db", output)
+    print(status.to_int())
+    let _ = sqlite3_close(output.read())
+    output.free()
+  }
+}
+```
+
+For ELF with libc, preserve its thread pointer and store the Yerux runtime context separately.
+Start FFI-capable workers through pthread so each worker receives initialized libc TLS, similar
+to the AArch64 dynamic lane.
 
 ## Making yarrow a package of its own
 

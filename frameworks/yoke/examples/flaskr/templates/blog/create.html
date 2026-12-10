@@ -19,4 +19,11 @@
     <label>Text draft <input type="file" name="draft" accept="text/plain" required></label>
     <button>Upload draft</button>
   </form>
+  {% if attachments_enabled %}
+  <form method="post" enctype="multipart/form-data" action="{{ url_for('blog.attachments') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Attachment <input type="file" name="attachment" required></label>
+    <button>Upload attachment</button>
+  </form>
+  {% endif %}
 {% endblock %}

@@ -9,6 +9,7 @@ pub fn register_routes(app: mut yoke.App<db.Flaskr>) {
   app.get("/", "index", index)
   app.get("/api/posts", "api", api)
   app.post("/upload", "upload", upload)
+  app.post("/attachments", "attachments", attachment)
   app.route("GET,POST", "/create", "create", create)
   app.route("GET,POST", "/<int:id>/update", "update", update)
   app.post("/<int:id>/delete", "delete", delete)
@@ -50,7 +51,8 @@ fn create(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yo
       return c.redirect_to("blog.index")
     }
   }
-  let data = json.record()
+  var data = json.record()
+  data.put_bool("attachments_enabled", !site.upload_directory.is_empty())
   return c.render("blog/create.html", data.value())
 }
 
@@ -103,4 +105,20 @@ fn upload(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yo
   let content = document.data.clone()
   let _ = site.db.with(|data| { data.add_post(user, title, content); return 0 })
   return c.redirect_to("blog.index")
+}
+
+fn attachment(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let _ = auth.login_required(c)?
+  if site.upload_directory.is_empty() { return Err(yoke.abort_with(503, "attachments are disabled")) }
+  if c.files.len() != 1 || !c.files.at(0).name.eq("attachment") {
+    return Err(yoke.abort_with(422, "provide one attachment"))
+  }
+  let part = c.files.at(0)
+  let name = yoke.save_upload(part, site.upload_directory, 262144)?
+  var reply = json.record()
+  reply.put_str("id", name)
+  reply.put_int("bytes", part.data.len())
+  var response = yoke.json_response(reply.value())
+  response.status = 201
+  return Ok(move response)
 }

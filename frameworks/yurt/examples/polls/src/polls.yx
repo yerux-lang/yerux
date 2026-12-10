@@ -5,10 +5,12 @@ import yurt.forms
 import yurt.models
 import yurt.templates
 import yurt.storage
+import yurt.views
 import std.kv
 import std.crypto
 import std.http.server
 import std.json
+import std.time
 import std.validation
 
 pub struct Choice { id: Int, label: String, votes: Int }
@@ -42,6 +44,9 @@ impl admin.Model for Question {
 
 pub struct Polls {
   questions: Locked<models.Table<Question>>,
+  database: String,
+  save: shared fn(view String, view models.Table<Question>) -> Bool,
+  writing: Atomic<Bool>,
   staff_hash: String,
   panel: admin.Admin,
 }
@@ -65,13 +70,17 @@ pub fn application(secret: view String, staff_hash: view String) -> Result<yurt.
 }
 
 pub fn application_on(secret: view String, staff_hash: view String, database: view String) -> Result<yurt.App<Polls>, String> {
+  return application_with(secret, staff_hash, database, open_table, persist)
+}
+
+pub fn application_with(secret: view String, staff_hash: view String, database: view String, read_table: view fn(view String) -> Result<models.Table<Question>, String>, save: shared fn(view String, view models.Table<Question>) -> Bool) -> Result<yurt.App<Polls>, String> {
   let accounts = auth.configure(secret, server.session_config())?
   var pages = templates.registry()
   let _ = templates.load(pages, "base.html", "templates/base.html")?
   let _ = templates.load(pages, "index.html", "templates/index.html")?
   let _ = templates.load(pages, "detail.html", "templates/detail.html")?
   let _ = templates.load(pages, "login.html", "templates/login.html")?
-  let questions = open_table(database)?
+  let questions = read_table(database)?
   var panel = admin.site()
   var columns = List<String>.new()
   columns.push("id")
@@ -80,6 +89,8 @@ pub fn application_on(secret: view String, staff_hash: view String, database: vi
   let _ = panel.register("Questions", "admin:questions", "polls.view_question", move columns)?
   var router = yurt.router < Polls > ()
   let _ = router.on("GET", "/", "polls:index", index_page)?
+  let _ = router.on("GET", "/api/polls/", "polls:api_list", api_list)?
+  let _ = router.on("GET", "/api/polls/<int:id>/", "polls:api_detail", api_detail)?
   let _ = router.route("/polls/<int:id>/", "polls:detail", yurt.as_view < Polls > ())?
   let _ = router.on("GET", "/accounts/login/", "accounts:login_form", login_form)?
   let _ = router.on("POST", "/accounts/sign-in/", "accounts:login", login)?
@@ -91,7 +102,7 @@ pub fn application_on(secret: view String, staff_hash: view String, database: vi
   let _ = router.route("/admin/questions/", "admin:questions", move editors)?
   router.before_request(reject_trace)
   router.after_request(no_store)
-  let state = Polls { questions: Locked.new(move questions), staff_hash: staff_hash.clone(), panel: move panel }
+  let state = Polls { questions: Locked.new(move questions), database: database.clone(), save: move save, writing: Atomic<Bool>.new(false), staff_hash: staff_hash.clone(), panel: move panel }
   return Ok(yurt.app(move state, move accounts, move pages, move router))
 }
 
@@ -139,6 +150,20 @@ fn index_page(state: view Polls, services: view yurt.Services, _context: view yu
   var data = json.record()
   data.put("polls", json.Value.Arr(move items))
   return templates.html(services.templates, "index.html", data.value())
+}
+
+fn question_json(question: view Question) -> json.Value { return question.encode() }
+
+fn api_list(state: view Polls, _services: view yurt.Services, _context: view yurt.Context, _request: view server.Request) -> server.Response {
+  let rows = state.questions.with(|table| table.all())
+  return views.list<Question>(rows, question_json)
+}
+
+fn api_detail(state: view Polls, _services: view yurt.Services, context: view yurt.Context, _request: view server.Request) -> server.Response {
+  let id = poll_id(context)
+  let rows = state.questions.with(|table| table.all())
+  let selected = rows.filter(|row| row.id == id)
+  return views.detail<Question>(selected, question_json)
 }
 
 fn poll_id(context: view yurt.Context) -> Int {
@@ -201,7 +226,7 @@ impl yurt.View for Polls {
     }
     let id = poll_id(context)
     let choice = form.choice
-    let status = self.questions.with(|table| {
+    let status = update_table(self, |table| {
       for q in 0..table.rows.len() {
         if table.rows.at(q).id != id { continue }
         for c in 0..table.rows.at(q).choices.len() {
@@ -216,6 +241,7 @@ impl yurt.View for Polls {
     })
     if status == 404 { return server.text(404, "no such question") }
     if status == 409 { return server.text(409, "vote counter is full") }
+    if status == 503 { return server.text(503, "could not record vote") }
     if status != 200 {
       var errors = validation.new()
       validation.add(errors, "choice", "is not one of this question's choices")
@@ -224,6 +250,25 @@ impl yurt.View for Polls {
     let args = id_arg(id)
     return yurt.redirect_to(services, "polls:detail", args)
   }
+}
+
+fn release_writer(writing: view Atomic<Bool>) { writing.store(false) }
+
+// Keep reads on the previous snapshot while a writer commits. The gate serializes the full
+// read/modify/write sequence. The Locked closures never perform filesystem operations.
+fn update_table(state: view Polls, change: view fn(mut models.Table<Question>) -> Int) -> Int {
+  let started = time.monotonic_ns()
+  while !state.writing.compare_swap(false, true) {
+    if time.monotonic_ns() - started >= 2000000000 { return 503 }
+    time.sleep_ms(1)
+  }
+  defer release_writer(state.writing)
+  var candidate = state.questions.with(|table| models.Table<Question> { rows: table.rows.clone(), version: table.version })
+  let status = change(candidate)
+  if status != 200 { return status }
+  if !state.save(state.database, candidate) { return 503 }
+  state.questions.with(|table| { table.rows = candidate.rows.clone() })
+  return 200
 }
 
 fn login_form(_state: view Polls, services: view yurt.Services, context: view yurt.Context, request: view server.Request) -> server.Response {
@@ -323,7 +368,7 @@ fn save_question(state: view Polls, services: view yurt.Services, context: view 
   let title = form.title.trim()
   if title.is_empty() || title.len() > 256 { return server.text(422, "title must contain 1–256 bytes") }
   let id = edit_id(request)
-  let status = state.questions.with(|table| {
+  let status = update_table(state, |table| {
     for i in 0..table.rows.len() {
       if table.rows.at(i).id != id { continue }
       table.rows[i].title = title.clone()
@@ -354,7 +399,7 @@ impl storage.Record for Question {
   }
 }
 
-fn read_question(value: view json.Value) -> Result<Question, String> {
+pub fn read_question(value: view json.Value) -> Result<Question, String> {
   let id = json.get_int(value, "id").ok_or("missing question id")?
   let title = json.get_str(value, "title").ok_or("missing question title")?
   var choices = List<Choice>.new()
@@ -380,21 +425,21 @@ pub fn open_table(database: view String) -> Result<models.Table<Question>, Strin
     let store = kv.open(database)?
     rows = storage.load<Question>(store, "polls", read_question)?
   }
+  if migrate(rows)? && !persist(database, rows) { return Err("could not persist migration") }
+  return Ok(move rows)
+}
+
+pub fn migrate(rows: mut models.Table<Question>) -> Result<Bool, String> {
   let original = rows.version
   var changes = List<models.Migration<Question>>.new()
   changes.push(models.Migration<Question> { version: 1, apply: seed })
   changes.push(models.Migration<Question> { version: 2, apply: rename_first_choice })
-  let migrated = models.migrate(rows, changes)?
-  if migrated != original && !persist(database, rows) { return Err("could not persist migration") }
-  return Ok(move rows)
+  return Ok(models.migrate(rows, changes)? != original)
 }
 
 fn persist(database: view String, rows: view models.Table<Question>) -> Bool {
   if database.is_empty() { return true }
-  match kv.open(database) {
-    Ok(store) => { return storage.save<Question>(store, "polls", rows).is_ok() }
-    Err(_) => { return false }
-  }
+  return storage.replace_snapshot<Question>(database, "polls", rows).is_ok()
 }
 
 

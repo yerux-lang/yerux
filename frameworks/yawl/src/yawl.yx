@@ -219,7 +219,7 @@ pub fn cors(origin: view String) -> CorsRules {
   origins.push(origin.clone())
   return CorsRules {
     origins: move origins,
-    methods: String.from("GET, POST, PUT, PATCH, DELETE"),
+    methods: String.from("GET, HEAD, POST, PUT, PATCH, DELETE"),
     headers: String.from("content-type, authorization"),
     max_age_s: 600,
   }
@@ -236,19 +236,27 @@ pub fn rate_limit(maximum: Int, duration_ms: Int) -> RateLimit {
 }
 
 impl RateLimit {
-  fn allow(view self) -> Bool { return self.allow_at(time.monotonic_ns() / 1000000) }
+  fn allow(view self) -> Bool { return self.retry_after() == 0 }
 
-  fn allow_at(view self, now: Int) -> Bool {
+  fn allow_at(view self, now: Int) -> Bool { return self.retry_after_at(now) == 0 }
+
+  /// Consume a request, or return the whole seconds to the next window, rounded up.
+  fn retry_after(view self) -> Int { return self.retry_after_at(time.monotonic_ns() / 1000000) }
+
+  fn retry_after_at(view self, now: Int) -> Int {
     let maximum = self.maximum
     let duration = self.duration_ms
     return self.window.with(|window| {
-      if window.used == 0 || now - window.started_ms >= duration {
+      var elapsed = 0
+      if now > window.started_ms { elapsed = now - window.started_ms }
+      if window.used == 0 || elapsed >= duration {
         window.started_ms = now
         window.used = 0
+        elapsed = 0
       }
-      if window.used >= maximum { return false }
+      if window.used >= maximum { return 1 + (duration - elapsed - 1) / 1000 }
       window.used = window.used + 1
-      return true
+      return 0
     })
   }
 }
@@ -257,8 +265,12 @@ test "fixed rate window permits requests again after the deadline" {
   let limit = rate_limit(2, 100)
   assert(limit.allow_at(1000))
   assert(limit.allow_at(1001))
-  assert(!limit.allow_at(1099))
+  assert(limit.retry_after_at(1099) == 1)
   assert(limit.allow_at(1100))
+  let longer = rate_limit(1, 2001)
+  assert(longer.retry_after_at(2000) == 0)
+  assert(longer.retry_after_at(2000) == 3)
+  assert(longer.retry_after_at(2001) == 2)
 }
 
 pub enum Layer<S> {
@@ -470,7 +482,12 @@ fn step<S>(table: view Router<S>, state: view S, req: mut Request, next: view Ne
       return move answer
     }
     Rate(limit) => {
-      if !limit.get().allow() { return server.text(429, "request rate exceeded") }
+      let wait = limit.get().retry_after()
+      if wait > 0 {
+        var answer = server.text(429, "request rate exceeded")
+        server.add_header(answer, "Retry-After", "{wait}")
+        return move answer
+      }
       return step(table, state, req, rest)
     }
     Gzip => {
@@ -488,20 +505,43 @@ fn step<S>(table: view Router<S>, state: view S, req: mut Request, next: view Ne
   }
 }
 
-// the CORS headers of an answer, when the origin of the request is one of the allowed
-fn allow(answer: mut Response, rules: view CorsRules, req: view Request) {
-  let origin = match req.header("origin") { Some(value) => { move value } None => { return } }
+fn allowed_origin(rules: view CorsRules, req: view Request) -> String {
+  let origin = match req.header("origin") { Some(value) => { move value } None => { return String.new() } }
+  if origin.is_empty() { return String.new() }
   for i in 0..rules.origins.len() {
-    if rules.origins.at(i).eq("*") {
-      server.add_header(answer, "Access-Control-Allow-Origin", "*")
-      return
-    }
-    if rules.origins.at(i).eq(origin) {
-      server.add_header(answer, "Access-Control-Allow-Origin", origin)
-      server.add_header(answer, "Vary", "Origin")
-      return
-    }
+    if rules.origins.at(i).eq("*") { return String.from("*") }
+    if rules.origins.at(i).eq(origin) { return move origin }
   }
+  return String.new()
+}
+
+fn allow(answer: mut Response, rules: view CorsRules, req: view Request) {
+  server.add_header(answer, "Vary", "Origin")
+  if !permits(req.method, rules.methods) { return }
+  let origin = allowed_origin(rules, req)
+  if !origin.is_empty() { server.add_header(answer, "Access-Control-Allow-Origin", origin) }
+}
+
+fn permits(value: view String, allowed: view String) -> Bool {
+  let tokens = allowed.split(",")
+  for i in 0..tokens.len() {
+    if tokens.at(i).trim().eq(value) { return true }
+  }
+  return false
+}
+
+fn headers_permitted(req: view Request, rules: view CorsRules) -> Bool {
+  let requested = match req.header("access-control-request-headers") {
+    Some(value) => { move value }
+    None => { return true }
+  }
+  let names = requested.to_lower().split(",")
+  let allowed = rules.headers.to_lower()
+  for i in 0..names.len() {
+    let name = names.at(i).trim()
+    if name.is_empty() || !permits(name, allowed) { return false }
+  }
+  return true
 }
 
 // ───────────────────────── the application ─────────────────────────
@@ -553,28 +593,39 @@ fn chain_of<S>(table: view Router<S>, entry: Int) -> List<Int> {
 }
 
 // the answer to the preflight of a browser, by the CORS layer of the route it asks about
-fn preflight<S>(table: view Router<S>, entry: Int, req: view Request) -> Response {
-  var answer = server.empty(204)
+fn preflight<S>(table: view Router<S>, entry: Int, req: view Request) -> Option<Response> {
+  // Stream.start cannot send the allow-origin header on the subsequent response.
+  match table.entries.at(entry).target {
+    Stream(_) => { return None }
+    _ => {}
+  }
   let chain = chain_of(table, entry)
   for i in 0..chain.len() {
     match table.layers.at(chain.at(i)) {
       Cors(rules) => {
-        allow(answer, rules, req)
-        server.add_header(answer, "Access-Control-Allow-Methods", rules.methods)
-        server.add_header(answer, "Access-Control-Allow-Headers", rules.headers)
-        server.add_header(answer, "Access-Control-Max-Age", "{rules.max_age_s}")
-        return move answer
+        let origin = allowed_origin(rules, req)
+        let method = req.header("access-control-request-method").unwrap_or(String.new())
+        var answer = server.text(403, "CORS preflight denied")
+        if !origin.is_empty() && permits(method, rules.methods) && headers_permitted(req, rules) {
+          answer = server.empty(204)
+          server.add_header(answer, "Access-Control-Allow-Origin", origin)
+          server.add_header(answer, "Access-Control-Allow-Methods", rules.methods)
+          server.add_header(answer, "Access-Control-Allow-Headers", rules.headers)
+          server.add_header(answer, "Access-Control-Max-Age", "{rules.max_age_s}")
+        }
+        server.add_header(answer, "Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+        return Some(move answer)
       }
       _ => {}
     }
   }
-  return move answer
+  return None
 }
 
 impl < S > App<S> {
   // the route of a request that asks, before calling, whether it may
   fn asked_about(view self, raw: view server.Request) -> Option<Int> {
-    if !raw.method.eq("OPTIONS") { return None }
+    if !raw.method.eq("OPTIONS") || server.header(raw, "origin").is_none() { return None }
     let method = match server.header(raw, "access-control-request-method") {
       Some(value) => { move value }
       None => { return None }
@@ -637,7 +688,12 @@ impl < S > server.Handler for App<S> {
     }
     var req = request_of(raw, move query)
     match self.asked_about(raw) {
-      Some(entry) => { return preflight(self.table.get(), entry, req) }
+      Some(entry) => {
+        match preflight(self.table.get(), entry, req) {
+          Some(answer) => { return move answer }
+          None => {}
+        }
+      }
       None => {}
     }
     match self.paths.route(raw) {
