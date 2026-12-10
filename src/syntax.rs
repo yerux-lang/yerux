@@ -5262,7 +5262,9 @@ fn unfinished_item(tokens: &[Token]) -> bool {
         }
     }
     (tail..tokens.len()).any(|i| {
-        let Tok::Id(word) = &tokens[i].t else { return false };
+        let Tok::Id(word) = &tokens[i].t else {
+            return false;
+        };
         match word.as_str() {
             "struct" | "enum" | "trait" | "impl" | "let" => true,
             "fn" => !matches!(tokens.get(i + 1).map(|t| &t.t), Some(Tok::Sym("("))),
@@ -5522,8 +5524,7 @@ fn derive_from(
     if !*is_struct {
         return refuse("struct__");
     }
-    let word =
-        |k: usize, w: &str| matches!(user.get(k).map(|t| &t.t), Some(Tok::Id(x)) if x == w);
+    let word = |k: usize, w: &str| matches!(user.get(k).map(|t| &t.t), Some(Tok::Id(x)) if x == w);
     let imported = (0..user.len()).any(|k| {
         word(k, "import")
             && word(k + 1, "std")

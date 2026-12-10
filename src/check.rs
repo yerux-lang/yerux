@@ -3899,13 +3899,16 @@ impl<'a> Checker<'a> {
             // ---- raw intrinsics (docs/STDLIB_IO.md): the building blocks of the std.io module ----
             "__syscall" | "__global" | "__alloc" | "__free" | "__load8" | "__load64"
             | "__store8" | "__store64" | "__atomic_load" | "__atomic_store"
-            | "__atomic_cmpxchg" | "__atomic_fetch_add" | "__futex_park" | "__futex_wake" | "__and" => {
+            | "__atomic_cmpxchg" | "__atomic_fetch_add" | "__futex_park" | "__futex_wake"
+            | "__and" => {
                 let (want, ret) = match name {
                     "__syscall" => (7, Ty::Int),
                     "__global" | "__alloc" | "__load8" | "__load64" => (1, Ty::Int),
                     "__atomic_load" => (1, Ty::Int),
                     "__atomic_cmpxchg" => (3, Ty::Int),
-                    "__atomic_fetch_add" | "__futex_park" | "__futex_wake" | "__and" => (2, Ty::Int),
+                    "__atomic_fetch_add" | "__futex_park" | "__futex_wake" | "__and" => {
+                        (2, Ty::Int)
+                    }
                     "__free" => (1, Ty::Unit),
                     _ => (2, Ty::Unit),
                 };
