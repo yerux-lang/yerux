@@ -4,6 +4,7 @@ Start here according to what you are doing:
 
 - **Using Yerux:** start with the [guided tour](TOUR.md), then [getting started](book/01-getting-started.md), the [book](book/README.md), or the short [guide](GUIDE.md). Use the [CLI reference](CLI.md), [standard library reference](STDLIB.md), and [glossary](GLOSSARY.md) as lookups.
 - **Contributing:** read [CONTRIBUTING.md](../CONTRIBUTING.md), [testing](TESTING.md), and [compatibility policy](COMPATIBILITY.md). For a bug, check the [friction log](FRICTION.md); for release work, see [releasing](RELEASING.md).
+- **Without Rust or a C compiler:** [what `yerux-self` does today](TOOLCHAIN_FREE.md).
 - **Implementing the compiler:** begin with the root [architecture overview](../ARCHITECTURE.md), then [backend status](../BACKEND.md), [backend design](BACKEND.md), [self-host status](SELFHOST.md), and the [2.0 migration plans](plan-2.0/tooling-docs-migracion.md).
 
 ## Project and language

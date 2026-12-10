@@ -1,4 +1,9 @@
-# Self-hosted front end
+# Self-hosting
+
+This page describes how the compiler written in Yerux is built and verified. For what it can do today without Rust
+or a C compiler, read [TOOLCHAIN_FREE.md](TOOLCHAIN_FREE.md).
+
+## Self-hosted front end
 
 `selfhost/lexer.yx` lexes Yerux source independently of the Rust compiler.
 `yerux tokens file.yx` exposes the Rust lexer for comparison. Both emit one
@@ -42,12 +47,10 @@ tuple literals and parallel loops, and are reflected in both dumps.
 
 Run `bash tests/selfhost_parser.sh`. It compares positioned token streams and
 ASTs for every Git-tracked `.yx` file, including benchmarks, the prelude, the
-standard library, and the self-hosted sources themselves. The current run
-matches 916 ASTs across 935 files with zero mismatches, 8 lexical
-rejections, and 11 syntax rejections. Lexical rejections compare the
-complete diagnostic rows. Syntax
-rejections compare exit status and source line. The script also compares the
-10 expression and statement fragments. `tests/run_all.sh` runs this test and
+standard library, and the self-hosted sources themselves, with no mismatch
+tolerated. Lexical rejections compare the complete diagnostic rows. Syntax
+rejections compare exit status and source line. The script also compares
+expression and statement fragments. `tests/run_all.sh` runs this test and
 the original lexer and token-format tests.
 
 ## Module and name resolution
@@ -77,11 +80,8 @@ Each cached file contains the output of `parser` on the positioned token
 stream. Exit status is 0 for a resolved module graph, 1 for module errors,
 and 2 for an unreadable or malformed AST artifact.
 
-The test covered **935 files** with 896 matching resolution snapshots,
-20 matching module rejections, and 19 source rejections that
-cannot reach resolution. Some module fixtures require a specific entry
-directory when compiling, so invoking each dependency directly can produce
-a module rejection. `tests/run_all.sh` runs the comparison.
+Some module fixtures require a specific entry directory when compiling, so invoking each dependency directly can
+produce a module rejection. `tests/run_all.sh` runs the comparison.
 
 ## Source layout
 
@@ -146,9 +146,9 @@ for inferred binding types and type errors, or `types ownership FILE.ast`
 for type and ownership errors. The input comes from the self-hosted parser
 using positioned tokens. `yerux types-file file.yx` exposes the production
 Rust checker's binding types before compile-time evaluation.
-`tests/selfhost_types.sh` compares sorted binding rows on 5 accepted type
-fixtures and 4 accepted ownership fixtures, and principal diagnostic
-messages on 21 type rejections and 13 ownership rejections.
+`tests/selfhost_types.sh` compares sorted binding rows on accepted type and
+ownership fixtures, and principal diagnostic messages on type and ownership
+rejections.
 `tests/run_all.sh` includes the harness.
 
 ## C code generation
@@ -285,7 +285,7 @@ artifact or invocation error, and 3 for an unsupported construct.
 
 Run `bash tests/selfhost_codegen.sh` to bootstrap the compiler. It first
 uses the Rust compiler to build seed binaries, then feeds the source for
-all seven executables in `selfhost/` through the seed lexer, parser, linker
+the stage executables in `selfhost/` through the seed lexer, parser, linker
 and checker/emitter. It compiles their C with `cc` and uses those binaries to
 build the same executables again. The two generations must emit
 byte-identical C. The rebuilt stages run the lexer, parser, resolver and
@@ -293,18 +293,8 @@ type parity suites. The harness also compares formatter output against
 the seed and checks that rebuilt codegen emits the same C and diagnostics
 as the seed on its corpus. It compares the resulting programs' stdout,
 stderr, and exit statuses against runs from the Rust C backend.
-The bootstrap rebuilt 7 of 7 executables with byte-identical C. The
-latest run matched **503 of 512 candidates**, including 105 runtime
-panics, with zero mismatches. Eight candidates are outside the supported
-subset, one expected type rejection (`rejected_types.yx`) is the 512th. The
-eight are programs for features the Rust compiler gained after these stages
-were written: closure return typing (`closure_return_none_first`), explicit
-generic arguments (`generic_explicit_args`), `std.http.server`
-(`http_server_fuzz`, `http_server_loopback`), `Option.map` and friends
-(`option_result_methods`), raw `Ptr` reads and writes (`ptr_null_read`,
-`ptr_rw`) and `"literal" + string` (`string_concat_literal_left`). The gate
-fails if that number grows. The previous run, before those programs existed,
-matched 494 of 495 with none outside the subset.
+The script prints how many programs of the corpus the self-hosted C route
+matched and fails if that number drops.
 
 Lexer and parser diagnostics: both stages report their first rejection as an
 `Error:message:line:col:length` row with `Note:` rows (the parser only in
@@ -320,8 +310,7 @@ Linux x86-64 and AArch64. The entry point preserves the kernel argument and
 environment block before switching stacks. Emitters use this startup only
 with `YERUX_SELFHOST_STAGE_STACK=1`. The diagnostics script builds and runs
 `nesting_near_limit` with an 8 MiB process stack limit and selects native
-emission for a native installation. Its computed-zero-step fixture uses C
-until native lowering supports ranges with `step`.
+emission for a native installation.
 
 Diagnostics with spans: a type error found by the self-hosted stages is drawn
 like the Rust compiler's (`--> file:line:col`, the source line and `^^^^` under
@@ -333,34 +322,11 @@ draws it. Limits: the span is the token of that expression, not the whole
 expression; errors in imported modules and in the prelude are printed without a
 span. `tests/selfhost/spans/bad_*.yx` with `.err` files fix three drawings.
 
-Error corpus (`tests/e*.yx`, 236 programs the Rust compiler rejects): the
-self-hosted driver gives the **same first error as the Rust compiler for 100 of the 236**
-programs now in the corpus, rejects 36 with different wording, fails another way on 52 (parser errors that
-print `SyntaxError:N`, C compiler errors, bootstrap `codegen:` limits) and
-**accepts 48**. Newly implemented in the type stage: provable `Int<a..b>`
-range violations (literals, immutable `let`s, `for` variables over literal
-bounds and `+ - *` of those, at returns, arguments, fields, `push` and
-annotated `let`s; a variable that is assigned or appears in a condition or
-`match` subject is never judged, so flow narrowing stays sound), `const`
-evaluation (calls rejected, forward use, checked overflow and division by
-zero), moving a field out of an owned struct, calling `drop` directly,
-negative `for` steps, `for mut` over `chars()`, and or-patterns that bind
-different names. Round 4 added `unsafe` for calls to extern functions,
-`Ptr<T>.alloc` and `unchecked(x)`, and the Drop rule that `self` cannot be
-replaced or lent as `mut` inside `drop`. Round 3 added `dyn` rules (unknown trait, `self` by value,
-`Self` outside the receiver, a bare `dyn Trait` parameter) and
-`@thread_bound` types in `spawn` captures (the resolver now keeps item
-attributes). Still accepted: flow-sensitive range facts (`if n > 5`
-narrowing, `var` increments), slice type placement, `Drop` self-replacement,
-`Shared`/lock-with-thread-bound and `spawn` outside a `scope` (the latter
-needs to tell the root file from the library), `unsafe` for FFI. Limit:
-`derive Clone` on a recursive enum (`std.json.Value`) is not generated yet
-(the clone is inlined, so it would not terminate); the corpus test of
-`std.json` avoids `clone`.
-Round 24 added the lexer and parser diagnostics above: the first error now
-matches for 214 of the 369 programs in the corpus.
-`tests/selfhost_codegen.sh` prints these counts and fails if the matching
-number falls below 200 (the program floor is now 503, with at most 8 outside the subset).
+Error corpus: `tests/selfhost_parity.sh` compares the first error of
+`yerux-self check` with `yerux check` on every program the Rust compiler
+rejects or accepts. The programs that differ are listed in
+`tests/selfhost_parity.known`, and a program that gets worse than listed fails
+the test.
 
 The driver links the typed `Atomic<Int>` and `Atomic<Bool>` prelude and can
 build `std.sync`. It also links the four-lane `parallel for` scheduler for
@@ -385,63 +351,31 @@ installed runtime between those generations on the same toolchain. It also
 checks that generation 2 handles source and project builds, checking, C
 output, program arguments and exit status, and compile failures.
 
-No program is outside the supported subset now. The first diagnostic for any future rejection
-comes from `SELFHOST_REJECTIONS=/tmp/rejections.tsv bash tests/selfhost_codegen.sh`.
-
-| Group | Programs | What is missing |
-|---|---|---|
-| Concurrency and synchronization (0) | - | (All 14 required programs compile and match the Rust C backend's execution. The driver links `prelude_sync.yx` for channels, `Shared`, `Locked`, `Mutex`, `RwLock` and thread pools.) |
-| Enum equality, deep recursive drops (0) | - | (`enum_implicit_equal` and `own_deep_scc_drop` compile now: payload-free enums derive equality and recursive list layouts get heap drops.) |
-| Ownership of names borrowed from lists (0) | - | (`let x = l.at(i)` of an owned element freezes `l` until the end of the block, as in the Rust checker; `bad_let_borrow_change.yx` and `let_borrow_scope.yx` cover both sides.) |
-| Iterators and errors (0) | - | (`arr_const` now compiles: `const K: Int` generic parameters bind from array lengths and work as values. `iter_basic`, `iter_more`, `err_context` now compile: the driver links the Map/Set prelude with `Iter`, adds `into_iter` to user types with `next`, and links `prelude_error.yx` for `context`/`with_context`/`wrap`.) |
-| JSON (0) | - | (`json_edge_*` compile: the driver links the preludes the imported modules use.) |
-| Source syntax (0) | - | (`consts_types` compiles: `[Int; geo.SIDES]` lengths are parsed as `Field(Var(geo),SIDES)`. Trait default methods work: the parser keeps the body in the trait and `ast.decode_linked` copies it into each impl that does not define it.) |
+`SELFHOST_REJECTIONS=/tmp/rejections.tsv bash tests/selfhost_codegen.sh` keeps the first diagnostic of any
+program the C route can not compile.
 
 Set `SELFHOST_REJECTIONS=/tmp/rejections.tsv` to retain the first diagnostic
 and category for each unsupported file.
 
 ### Migration to the default compiler
 
-As of 2026-11-23, the driver compiles all seven `selfhost/*.yx` stages
-and itself without the Rust compiler (`--stage2`), and reproduces itself
-byte for byte. It builds `examples/project` and matches 483 program executions in the corpus.
-Replacing the default compiler requires closing these gaps.
+Replacing the Rust compiler as the default needs:
 
-1. native
-   x86-64/aarch64/PE backends, `--check-ranges`, `yerux fmt/lsp/doctor` and
-   the package manager, which exist only in the Rust binary;
-2. diagnostics: the self-hosted stages print their own messages and no spans;
-3. the stages still need `cc` and the C headers in `runtime/`;
-4. the seed: a fresh checkout needs the Rust compiler once to build the
-   first generation.
+1. the native backend to build every program the Rust one builds
+   ([current gap](TOOLCHAIN_FREE.md#what-does-not-work-yet));
+2. a published signed seed, so that a fresh machine does not need Rust;
+3. releases that ship the self-hosted installation;
+4. the commands that only the Rust CLI has: the benchmark runner, module
+   objects, `ir`, `doctor`, the Windows target and DWARF.
 
-Workflow:
-
-1. Keep the Rust compiler as a bootstrap seed and use `--selfhost` for the
-   Linux C pipeline. Run `YERUX_SEED=/path/to/yerux bash selfhost/bootstrap.sh
-   target/selfhost` with a compatible seed binary to bootstrap without Cargo.
-   Omitting `YERUX_SEED` builds the seed from Rust. The parser omits `derive`
-   when preparing ASTs for `--bootstrap-link`, so those compiler stages use
-   explicit copies. After rebuilding the driver, bootstrap builds
-   `package_tool` with `yerux-self build … --stage`. The driver invokes the
-   parser in `--build` mode, which preserves the package modules' derives.
-2. Use the installed compiler to build the next generation with
-   `target/selfhost/yerux-self --stage2 -o target/stage2`. The command rebuilds
-   the seven compiler stages and the package companion and retains their C, and takes `--sources DIR` to use
-   another source directory. CI checks the next generation against a
-   further rebuild. After the first generation, these rebuilds need the
-   installed runtime and C toolchain.
-3. Before switching the default, ship the verified installation with
-   releases, measure parity on diagnostics and programs beyond the current
-   corpus, and cover the commands still provided by the Rust CLI, including
-   the benchmark runner, the LSP front end, module objects, and the
-   x86-64, AArch64 and PE native backends and IR options. Project manifest
-   editing and dependency-aware `test` are available in the installed
-   selfhost driver.
-   `yerux fmt --selfhost --stdout FILE` and `yerux lsp --selfhost` share the
-   experimental formatter. Linux releases ship it beside the driver.
-   A source checkout can build it on demand. Both paths reject changes
-   to program tokens.
+The C bootstrap (`selfhost/bootstrap.sh`, `--stage2`) stays as a parity oracle.
+It needs a C compiler: use `YERUX_SEED=/path/to/yerux bash selfhost/bootstrap.sh
+target/selfhost` with a compatible seed binary to bootstrap without Cargo, and
+`target/selfhost/yerux-self --stage2 -o target/stage2` to build the next
+generation. The parser omits `derive` when preparing ASTs for
+`--bootstrap-link`, so those compiler stages use explicit copies.
+`yerux fmt --selfhost --stdout FILE` and `yerux lsp --selfhost` share the
+self-hosted formatter; Linux releases ship it beside the Rust driver.
 
 ### Run unit tests with selfhost
 
@@ -517,17 +451,9 @@ selfhost implementation. The fixture and 33 standard library modules
 produced identical Markdown and HTML pages and indexes to Rust in a
 byte-for-byte comparison (677 items across 34 modules).
 
-Remaining work, in order:
-
-1. Make verified binary-seed installations the primary release and CI path.
-   The manual `selfhost-release.yml` already builds from a signed seed,
-   while the `selfhost-elf` CI job still builds a Rust seed with Cargo.
-   Run the native ELF fixed-point check from the binary installation.
-   Keep the C stage2 check in the legacy pipeline while it still serves as
-   a parity oracle.
-2. Add document sync and diagnostics to the selfhost LSP, then add hover and
-   definition backed by the selfhost frontend. See the
-   [tooling plan](plan-2.0/tooling-docs-migracion.md).
+Making verified binary-seed installations the release and CI path is pending: the manual
+`selfhost-release.yml` builds from a signed seed, while the `selfhost-elf` CI job still builds a Rust seed with
+Cargo.
 
 ### Experimental package metadata tool
 
@@ -636,38 +562,17 @@ YERUX_RELEASE_SELFHOST_DIR=/tmp/rel/installed bash scripts/release.sh /tmp/rel/d
 The workflow also runs the last three with a `PATH` that has only coreutils, `awk`, `grep`, `sed`, `find`, `tar`,
 `gzip`, `xargs`, `od` and `git`. `bash tests/seed_signing.sh` checks the three scripts with a throwaway key.
 
-Rehearsed this way (with that restricted `PATH`), every step passes. The stages rebuilt from the seed are
-byte-identical to the seed's except `lower`: the seed's is compiled from the Rust compiler's IR and the rebuilt one
-from `selfhost/lower.yx`'s own, which still differ in the function `propagate`. A third generation, built from the
-second, is byte-identical to it.
+Rehearsed this way (with that restricted `PATH`), every step passes, and the stages rebuilt from the seed are
+byte-identical to the seed's.
 
 ## Remaining work
 
-The parser's source AST remains local to each file. In particular, source
-mode uses the local declarations to
-identify empty struct literals. For qualified empty literals it uses a known
-import alias and an uppercase type name, because the definition is in another
-file. The dumps omit AST spans, and parser diagnostic messages and notes have
-yet to be ported.
+The parser's source AST remains local to each file. In particular, source mode uses the local declarations to
+identify empty struct literals; for qualified empty literals it uses a known import alias and an uppercase type
+name, because the definition is in another file.
 
-The self-hosted compiler covers the sources required to rebuild its
-stages. Unbounded inherent generic impls, structural `derive Clone`, and
-iteration through a user type's `next(mut self) -> Option<T>` are supported.
-Every corpus program compiles now (threads, channels, method-syntax iterator
-adapters, `__comptime` and recursive list layouts included). Full parity still
-requires the language surface the corpus does not exercise (slices as
-bindings, `extern` declarations, generic function items as values, precise
-loans for nested calls and projections), full diagnostic spans and notes, and
-replacing the bootstrap C bindings with compiled standard-library
-implementations.
-Done since the last revision: `Map`/`Set`/`Arena` (the Yerux preludes, injected
-by the driver), `derive Equal`/`Show` (expanded to source by the driver, like
-the Rust compiler), tuple patterns and tuple assignment, owned arrays,
-`const` items, `unsafe`/`unchecked`, `?` error conversion, `cmp` on numbers
-and strings, comparison of lists and arrays, `defer`, labeled loops and `step`.
-
-These constraints do not prevent writing the parser and checker as runtime
-Yerux programs, but they make a feature-for-feature port a separate milestone.
+The open gaps against the Rust compiler are what [TOOLCHAIN_FREE.md](TOOLCHAIN_FREE.md#what-does-not-work-yet)
+lists for the native route and `tests/selfhost_parity.known` for diagnostics.
 
 ## Self-hosted formatter bootstrap
 

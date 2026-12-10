@@ -43,6 +43,9 @@ graph.
 
 ## Measured status (version 0.9.0-rc1)
 
+This is a snapshot taken at 0.9.0-rc1 and has not been re-measured. For the self-hosted compiler today, see
+[TOOLCHAIN_FREE.md](TOOLCHAIN_FREE.md).
+
 Method: each milestone's deliverables are the items listed in its "Contents" cell above (100 in total). An item
 counts as 1 when it is implemented and covered by a test in the suite, 0.5 when it exists but only partially (the
 gap is named), 0 otherwise. The percentages are item counts, **not** effort-weighted: M4-M6 and M8-M11 are the
@@ -108,9 +111,10 @@ wording, 49 fail another way and 52 are still accepted (flow-sensitive range
 analysis, lock and `JoinHandle` escape rules and similar checks are missing). Slices
 held in variables and generic function items used as values are compile errors
 of the language itself (`e1003_slice_variable`), so there is nothing to lower.
-Left before it can be called self-hosted: the missing checks above, `extern`
-beyond the corpus programs, precise loans for nested calls, the native
-backends and tools that exist only in the Rust binary.
+Left at that measurement: the missing checks above, `extern` beyond the corpus
+programs, precise loans for nested calls, and native backends and tools that
+then existed only in the Rust binary (the self-hosted driver has since gained
+native backends, an LSP server, packages and documentation).
 The milestone remains at 0.5 while the self-hosted compiler covers a subset
 of the language and standard library.
 

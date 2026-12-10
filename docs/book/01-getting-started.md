@@ -1,7 +1,8 @@
 # 1. Installing, `yerux new`, your first program
 
 Yerux is a compiled language; its compiler is a Rust program in this repository (`src/`). You can build it with
-Cargo, or install a release tarball.
+Cargo, or install a release tarball. (A compiler written in Yerux also exists; see
+[using Yerux without Rust or cc](../TOOLCHAIN_FREE.md).)
 
 ```sh
 git clone <this repository> && cd yerux

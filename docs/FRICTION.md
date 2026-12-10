@@ -1267,3 +1267,16 @@ around: each block is a program of its own, so a handler that only needs a test 
 text by hand (there is no helper that builds a form post or reads a `Set-Cookie` back), and every example repeats
 that code.
 
+### 345. Audit: using Yerux without Rust or `cc`
+
+Checked with a native installation and no toolchain in `PATH` (`docs/TOOLCHAIN_FREE.md`). Open, all in the compiler:
+
+- `yerux-self build` stops with `lower: unsupported: a borrowed place of this kind after an owned argument in a
+  program with workers` for the server examples (10 of the 12 `examples/` that fail; the other two are `for`
+  over a `List` in `rxdfa` and a method of a temporary in `gradebook`).
+- `yerux new` and `yerux-self new` write a `src/main.yx` that their own `fmt --check` rejects.
+- `yerux-self version` and `doctor` are taken as a file name (`yerux.toml not found`).
+- `docs/CLI.md`, generated from `src/cli_commands.tsv`, still says that `yerux-self fmt` takes explicit files only.
+- Without `timeout` in `PATH`, `yerux-self test` reports each test as failed.
+- `tests/selfhost_diagnostics.sh` still runs `step_zero_runtime` on the C backend, saying native lowering lacks ranges
+  with a step; the native build now gives the same output.
