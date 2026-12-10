@@ -75,7 +75,7 @@ pub fn new_project(name: &str) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     fs::write(
         root.join("src/main.yx"),
-        "fn main() {\n    print(\"Hello from Yerux!\")\n}\n",
+        "fn main() {\n  print(\"Hello from Yerux!\")\n}\n",
     )
     .map_err(|e| e.to_string())?;
     Ok(())

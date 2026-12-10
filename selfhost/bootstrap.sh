@@ -51,6 +51,7 @@ compile_selfhost() {
 prepare_selfhost_runtime() {
   local output=$1
   mkdir -p "$output/runtime"
+  cp VERSION "$output/runtime/"
   if [[ ${2:-} != native-only ]]; then
     cp src/c_runtime.h src/c_selfhost_*.[ch] "$output/runtime/"
   fi

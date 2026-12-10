@@ -366,7 +366,7 @@ Replacing the Rust compiler as the default needs:
 2. a published signed seed, so that a fresh machine does not need Rust;
 3. releases that ship the self-hosted installation;
 4. the commands that only the Rust CLI has: the benchmark runner, module
-   objects, `ir`, `doctor`, the Windows target and DWARF.
+   objects, `ir`, the Windows target and DWARF.
 
 The C bootstrap (`selfhost/bootstrap.sh`, `--stage2`) stays as a parity oracle.
 It needs a C compiler: use `YERUX_SEED=/path/to/yerux bash selfhost/bootstrap.sh
@@ -385,7 +385,7 @@ installed selfhost driver on Linux. It can also be run as
 the same local and dependency imports as `build`. Outside a project,
 omitting paths recursively searches the current directory. Explicit files
 also use their enclosing project, when present. Each selected test is a
-separate program with a 30-second timeout and captured output on failure.
+separate program with a 30-second timeout (when `timeout` is in `PATH`) and captured output on failure.
 
 Run `--locked` from the project root without explicit paths. The installed
 `package_tool` verifies `yerux.lock` before running any tests. A missing or

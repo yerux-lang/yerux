@@ -1269,7 +1269,7 @@ that code.
 
 ### 345. Audit: using Yerux without Rust or `cc`
 
-Checked with a native installation and no toolchain in `PATH` (`docs/TOOLCHAIN_FREE.md`). Open, all in the compiler:
+Checked with a native installation and no toolchain in `PATH` (`docs/TOOLCHAIN_FREE.md`). Found, all in the compiler (fixed by 346 and 347):
 
 - `yerux-self build` stops with `lower: unsupported: a borrowed place of this kind after an owned argument in a
   program with workers` for the server examples (10 of the 12 `examples/` that fail; the other two are `for`
@@ -1290,3 +1290,12 @@ element stopped 10 examples with `a borrowed place of this kind after an owned a
 slice is left to the place itself. The reproducer also showed that the C backend emitted `&` of a slice header there
 (`lvalue required`); the check now evaluates the slice. Tests: `tests/lower_ir/worker_borrowed_places.yx`,
 `tests/worker_borrowed_slice.yx`.
+
+### 347. Toolchain-free gaps found by the audit of friction 345
+
+Fixed: both `new` templates indent with 2 spaces, as `fmt` does; `yerux-self version` reads `runtime/VERSION`
+(installed with the runtime and kept in binary seeds) and `yerux-self doctor` checks the stages and host tools;
+`yerux-self test` runs the tests without a limit, and says so, when `timeout` is missing; `docs/CLI.md` no longer
+says that `yerux-self fmt` takes explicit files only; `tests/selfhost_diagnostics.sh` runs `step_zero_runtime` on the
+default backend. Still open: `rxdfa` (a `for` over a `List`) and `gradebook` (a method of a temporary) do not
+lower natively.

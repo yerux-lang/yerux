@@ -99,6 +99,8 @@ pack_binary_seed() (
   if [[ -f $installation/lsp ]]; then install "$installation/lsp" "$work/lsp"; fi
   cp -RP -- "$installation/runtime/"prelude_*.yx "$installation/runtime/native-library.ast" \
     "$installation/runtime/std" "$work/runtime/"
+  # older installations have no VERSION
+  if [[ -f $installation/runtime/VERSION ]]; then cp -- "$installation/runtime/VERSION" "$work/runtime/"; fi
   seed_manifest "$work" "$version" "$commit" >"$work/MANIFEST"
   mv -T -- "$work" "$output"
   sha256sum "$output/MANIFEST"

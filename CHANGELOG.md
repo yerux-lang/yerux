@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self` has `version` and `doctor`, and `test` runs without `timeout` in `PATH`. `yerux new` writes a file
+  that `fmt --check` accepts (friction 347).
 - `yerux-self build` compiles server programs natively: in a program with workers, any borrowed place (a field of a
   list element, nested elements, a slice) can follow an owned argument. The C backend no longer fails on a slice
   there (friction 346).

@@ -109,7 +109,7 @@ yerux fmt [--check|--stdout] FILE.yx|DIR ...
 ```
 
 --check lists the files that would change and exits 1; --stdout prints the formatted text of one file. `target/` and hidden directories are skipped. Formatting twice gives the same text and never changes what a program compiles to.
-Standalone yerux-self fmt supports explicit files with --check or --stdout.
+Standalone yerux-self fmt takes the same arguments.
 
 
 ## `doc`

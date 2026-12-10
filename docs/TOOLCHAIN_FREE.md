@@ -20,7 +20,8 @@ The state below was checked on 2026-12-09 with a `PATH` that had no `cargo`, `ru
 | `yerux-self c` | writes the C translation unit; it does not compile it |
 
 The driver runs a few host programs: `mkdir`, `mktemp`, `mv`, `rm`, `cp`, `pwd`, `uname`, `env`, `realpath`, `test`
-and `timeout` (coreutils), `find`, `flock`, and `git` for Git dependencies.
+and `timeout` (coreutils), `find`, `flock`, and `git` for Git dependencies. `yerux-self doctor` lists the ones that
+are missing; without `timeout`, tests run without a time limit.
 
 ## What does not work yet
 
@@ -28,7 +29,7 @@ and `timeout` (coreutils), `find`, `flock`, and `git` for Git dependencies.
   the HTTP servers are among them. The other two (a `for` over a `List`, a method of a temporary) stop with
   `lower: unsupported: ...` and exit status 3.
   Build those with the Rust compiler, or with `yerux-self build --backend-c`, which needs a C compiler.
-- There is no `bench`, `obj`, `ir`, `doctor` or `version` command, no Windows target and no `--dwarf`.
+- There is no `bench`, `obj` or `ir` command, no Windows target and no `--dwarf`.
 - The language server needs the Rust one to check and navigate across package dependencies and to jump to local
   bindings.
 
