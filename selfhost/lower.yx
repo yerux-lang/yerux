@@ -8587,7 +8587,8 @@ fn discover_method(l: view Lower, tree: view List<ast.AstNode>, node: Int, pendi
     pending.push(move instance)
     return
   }
-  if worker_set(l, tree, node) {
+  // (`in_library` is only set while lowering: here the function being read says it)
+  if !l.signatures.at(l.host).lib && worker_set(l, tree, node) {
     let instance = worker_set_instance(l, tree, node)
     if seen.contains(instance.name) { return }
     seen.push(String.from(instance.name))

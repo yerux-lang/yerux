@@ -664,13 +664,14 @@ bootstrap stages yet.
 ## Native lowering: known differences from the Rust IR
 
 `yerux-self build` lowers with `selfhost/lower.yx`, whose IR is compared byte for byte with `yerux ir --full
---no-opt` by `tests/lower_ir.sh` over `tests/lower_ir/*.yx`. In two cases the programs behave the same but the IR
+--no-opt` by `tests/lower_ir.sh` over `tests/lower_ir/*.yx`. In three cases the programs behave the same but the IR
 differs, so they have no fixture there:
 
 | Case | Example | Difference |
 |---|---|---|
 | `clone` of a tuple | `tests/derive_basic.yx` | Rust calls `Clone__Y_Tuple2__..` from the prelude's `impl`s; `lower.yx` has no such `impl` for a tuple and clones its parts in place. |
 | a method of `Iter` on a user iterator (`it.map(f)`, `it.sum()`) | `tests/iter_more.yx` | Both call `into_iter` first. Rust also binds the receiver and the result of `into_iter` to hidden variables with drop flags; `lower.yx` passes the value straight on, so frame slots and registers differ. |
+| a large server program | `examples/real/panel/main.yx` | Two instances (a `Receiver` destructor and a `Locked.with` one) come out in the other order, which renumbers the functions, and two source positions are missing from the table. Not reduced yet. |
 
 ## `run_all.sh` with the selfhost ELF driver
 
