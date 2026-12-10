@@ -1,4 +1,6 @@
 // File-backed application configuration with explicit environment overrides.
+// The `field_*` helpers are what `derive FromConfig for T` calls: `section` is a TOML table ("" for the top
+// level) and `env_prefix` enables `PREFIX_NAME` environment overrides ("" disables them).
 import std.env
 import std.fs
 import std.text
@@ -50,5 +52,120 @@ impl Config {
     }
     if toml.has(self.document, key) { return Err("config key {key} must be an integer") }
     return Ok(default)
+  }
+}
+
+fn field_key(section: view String, name: view String) -> String {
+  if section.is_empty() { return String.from(name) }
+  return "{section}.{name}"
+}
+
+fn field_env(env_prefix: view String, name: view String) -> String {
+  if env_prefix.is_empty() { return String.new() }
+  return "{env_prefix}_{name.to_upper()}"
+}
+
+fn env_value(env_name: view String) -> Option<String> {
+  if env_name.is_empty() { return None }
+  return env.get(env_name)
+}
+
+/// An optional string field: the environment override, else the TOML string.
+pub fn field_opt_string(source: view Config, problems: mut List<String>, section: view String, env_prefix: view String, name: view String) -> Option<String> {
+  let env_name = field_env(env_prefix, name)
+  match env_value(env_name) {
+    Some(value) => { return Some(move value) }
+    None => {}
+  }
+  let key = field_key(section, name)
+  match toml.get_string_opt(source.document, key) {
+    Some(value) => { return Some(move value) }
+    None => {}
+  }
+  if toml.has(source.document, key) { problems.push("config key {key} must be a string") }
+  return None
+}
+
+/// A required string field.
+pub fn field_string(source: view Config, problems: mut List<String>, section: view String, env_prefix: view String, name: view String) -> String {
+  let before = problems.len()
+  match field_opt_string(source, problems, section, env_prefix, name) {
+    Some(value) => { return move value }
+    None => {
+      if problems.len() == before { problems.push("config key {field_key(section, name)} is required") }
+      return String.new()
+    }
+  }
+}
+
+/// An optional integer field: the environment override, else the TOML integer.
+pub fn field_opt_int(source: view Config, problems: mut List<String>, section: view String, env_prefix: view String, name: view String) -> Option<Int> {
+  let env_name = field_env(env_prefix, name)
+  match env_value(env_name) {
+    Some(value) => {
+      match text.parse_int(value) {
+        Ok(number) => { return Some(number) }
+        Err(_) => {
+          problems.push("environment variable {env_name} must be an integer")
+          return None
+        }
+      }
+    }
+    None => {}
+  }
+  let key = field_key(section, name)
+  match toml.get_int_opt(source.document, key) {
+    Some(value) => { return Some(value) }
+    None => {}
+  }
+  if toml.has(source.document, key) { problems.push("config key {key} must be an integer") }
+  return None
+}
+
+/// A required integer field.
+pub fn field_int(source: view Config, problems: mut List<String>, section: view String, env_prefix: view String, name: view String) -> Int {
+  let before = problems.len()
+  match field_opt_int(source, problems, section, env_prefix, name) {
+    Some(value) => { return value }
+    None => {
+      if problems.len() == before { problems.push("config key {field_key(section, name)} is required") }
+      return 0
+    }
+  }
+}
+
+/// An optional boolean field: the environment override (`true`/`false`), else the TOML boolean.
+pub fn field_opt_bool(source: view Config, problems: mut List<String>, section: view String, env_prefix: view String, name: view String) -> Option<Bool> {
+  let env_name = field_env(env_prefix, name)
+  match env_value(env_name) {
+    Some(value) => {
+      match text.parse_bool(value) {
+        Ok(flag) => { return Some(flag) }
+        Err(_) => {
+          problems.push("environment variable {env_name} must be true or false")
+          return None
+        }
+      }
+    }
+    None => {}
+  }
+  let key = field_key(section, name)
+  match toml.get_bool_opt(source.document, key) {
+    Some(value) => { return Some(value) }
+    None => {}
+  }
+  if toml.has(source.document, key) { problems.push("config key {key} must be true or false") }
+  return None
+}
+
+/// A required boolean field.
+pub fn field_bool(source: view Config, problems: mut List<String>, section: view String, env_prefix: view String, name: view String) -> Bool {
+  let before = problems.len()
+  match field_opt_bool(source, problems, section, env_prefix, name) {
+    Some(value) => { return value }
+    None => {
+      if problems.len() == before { problems.push("config key {field_key(section, name)} is required") }
+      return false
+    }
   }
 }

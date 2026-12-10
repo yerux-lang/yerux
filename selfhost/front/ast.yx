@@ -214,6 +214,82 @@ pub fn name_at(tree: view List<AstNode>, parent: Int, offset: Int) -> String {
   return decoded_name(tree, child(tree, parent, offset))
 }
 
+// A field type that `derive FromForm` / `derive FromConfig` maps: `T` or `Option<T>`, T a scalar.
+// ("", false) for anything else.
+pub fn derive_field(tree: view List<AstNode>, ty: Int, form: Bool) -> (String, Bool) {
+  var at = ty
+  var optional = false
+  if tree.at(at).tag == "Type" && name_at(tree, at, 0) == "Option" {
+    let args = child(tree, at, 1)
+    if args + 1 < tree.at(args).end && tree.at(args + 1).end == tree.at(args).end {
+      at = args + 1
+      optional = true
+    }
+  }
+  if tree.at(at).tag == "Type" {
+    let args = child(tree, at, 1)
+    let name = name_at(tree, at, 0)
+    if args + 1 == tree.at(args).end &&
+        (name == "String" || name == "Int" || name == "Bool" || (form && name == "Float")) {
+      return (move name, optional)
+    }
+  }
+  return (String.new(), false)
+}
+
+// Whether the file imports `std.<module>` under its own name.
+fn derive_import(tree: view List<AstNode>, module: view String) -> Bool {
+  let items = child(tree, 0, 0)
+  var at = items + 1
+  while at < tree.at(items).end {
+    let decl = child(tree, at, 2)
+    if tree.at(decl).tag == "Import" && name_at(tree, decl, 0) == "std.{module}" {
+      let alias = child(tree, decl, 1)
+      if tree.at(alias).tag == "_" || decoded_name(tree, alias) == module { return true }
+    }
+    at = tree.at(at).end
+  }
+  return false
+}
+
+// Why `derive <kind> for <def>` cannot be generated ("" when it can): "struct__", "import__" or "field__x".
+// The front end writes it as `impl derive_error__<kind>__<why> for T {}`, like `derive_from` in src/syntax.rs.
+pub fn derive_refusal(tree: view List<AstNode>, def: Int, kind: view String) -> String {
+  let form = kind == "FromForm"
+  var module = String.from("config")
+  if form { module = String.from("validation") }
+  if tree.at(def).tag != "Struct" { return String.from("struct__") }
+  let generics = child(tree, def, 1)
+  if tree.at(generics).end > generics + 1 { return String.from("struct__") }
+  if !derive_import(tree, module) { return String.from("import__") }
+  let fields = child(tree, def, 2)
+  var at = fields + 1
+  while at < tree.at(fields).end {
+    let found = derive_field(tree, child(tree, at, 1), form)
+    if found.0 == "" { return "field__{name_at(tree, at, 0)}" }
+    at = tree.at(at).end
+  }
+  return String.new()
+}
+
+// The message for such an impl's trait name. Same texts as `derive_error` in src/syntax.rs.
+pub fn derive_message(marker: view String) -> String {
+  var rest = marker.slice(14, marker.len())
+  var kind = String.from("FromConfig")
+  var module = String.from("config")
+  var scalars = String.from("String, Int, Bool")
+  if rest.starts_with("FromForm__") {
+    kind = String.from("FromForm")
+    module = String.from("validation")
+    scalars = String.from("String, Int, Float, Bool")
+  }
+  let why = rest.slice(kind.len() + 2, rest.len())
+  if why == "struct__" { return "derive {kind} needs a struct without type parameters" }
+  if why == "import__" { return "derive {kind} requires `import std.{module}`" }
+  let field = why.slice(7, why.len())
+  return "derive {kind}: field `{field}` must be {scalars}, or an Option of one of them"
+}
+
 pub fn alias_target(tree: view List<AstNode>, name: view String) -> Int {
   let items = child(tree, 0, 0)
   var at = items + 1

@@ -1,0 +1,36 @@
+// mode: run
+// `derive FromForm`: every field type, required and optional, duplicates, unknown names and bad values.
+import std.validation
+
+struct Profile { name: String, age: Int, ratio: Float, active: Bool, nick: Option<String>, score: Option<Int>, weight: Option<Float>, news: Option<Bool> }
+derive FromForm, Show for Profile
+
+struct Empty {}
+derive FromForm for Empty
+
+fn bind(raw: view String) {
+  var fields = List<(String, String)>.new()
+  for pair in raw.split("&") {
+    if pair.is_empty() { continue }
+    let parts = pair.split("=")
+    var value = String.new()
+    if parts.len() > 1 { value.push_str(parts.at(1)) }
+    fields.push((String.from(parts.at(0)), move value))
+  }
+  match Profile.from_form(fields) {
+    Ok(profile) => { print("{profile.name} {profile.age} {profile.ratio} {profile.active} {profile.nick.is_some()} {profile.score.is_some()} {profile.weight.is_some()} {profile.news.is_some()}") }
+    Err(problems) => { print("{problems}") }
+  }
+}
+
+fn main() {
+  bind("name=Ada&age=36&ratio=1.5&active=on")
+  bind("name=Ada&age=36&ratio=2&active=false&nick=&score=&weight=&news=")
+  bind("name=Ada&age=36&ratio=2&active=true&nick=a&score=7&weight=60.5&news=true")
+  bind("")
+  bind("name=a&name=b&age=x&ratio=nan&active=yes&score=1.5&weight=inf&news=0&root=1")
+  match Empty.from_form(List<(String, String)>.new()) {
+    Ok(_) => { print("empty ok") }
+    Err(problems) => { print("{problems}") }
+  }
+}

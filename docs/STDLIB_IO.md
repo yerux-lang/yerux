@@ -231,6 +231,10 @@ default. Wrong TOML types, malformed integer overrides, unreadable files and inv
 Environment names are explicit so applications control their naming convention. See `tests/std_config.yx` and
 `examples/33_web_middleware.yx`.
 
+`derive FromConfig for T` binds a TOML table to a struct (`T.from_config(config, section, env_prefix)`), through
+`config.field_string`/`field_int`/`field_bool` (`field_opt_*` for optional fields); see
+[REQUEST_BINDING.md](REQUEST_BINDING.md).
+
 `fs.is_symlink(path)` checks the link itself with `lstat` semantics and returns false when metadata cannot be read. Directory entry metadata remains available through `read_dir_entries`. See `tests/std_fs_metadata.yx`.
 
 `env.get_int(name)` parses a decimal integer while preserving the distinction between a missing variable (`Ok(None)`) and malformed content (`Err(String)`). See `tests/std_env_typed.yx`.

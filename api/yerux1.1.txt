@@ -66,6 +66,12 @@ pkg std.collections, func vecdeque_push_back<T>(q: mut List<T>, value: T) ()
 pkg std.collections, func vecdeque_push_front<T>(q: mut List<T>, value: T) ()
 pkg std.compress, func compress(input: view String) String
 pkg std.compress, func decompress(input: view String) Result<String, String>
+pkg std.config, func field_bool(source: view Config, problems: mut List<String>, section: view String, env_prefix: view String, name: view String) Bool
+pkg std.config, func field_int(source: view Config, problems: mut List<String>, section: view String, env_prefix: view String, name: view String) Int
+pkg std.config, func field_opt_bool(source: view Config, problems: mut List<String>, section: view String, env_prefix: view String, name: view String) Option<Bool>
+pkg std.config, func field_opt_int(source: view Config, problems: mut List<String>, section: view String, env_prefix: view String, name: view String) Option<Int>
+pkg std.config, func field_opt_string(source: view Config, problems: mut List<String>, section: view String, env_prefix: view String, name: view String) Option<String>
+pkg std.config, func field_string(source: view Config, problems: mut List<String>, section: view String, env_prefix: view String, name: view String) String
 pkg std.config, func load(path: view String) Result<Config, String>
 pkg std.csv, func parse(input: view String) List<List<String>>
 pkg std.csv, func parse_checked(input: view String) Result<List<List<String>>, String>
@@ -460,6 +466,15 @@ pkg std.unicode, func width(s: view String) Int
 pkg std.validation, func add(errors: mut Errors, field: view String, message: view String) ()
 pkg std.validation, func display(errors: view Errors) String
 pkg std.validation, func field_at(errors: view Errors, index: Int) String
+pkg std.validation, func form_bool(errors: mut Errors, fields: view List<(String, String)>, name: view String) Bool
+pkg std.validation, func form_float(errors: mut Errors, fields: view List<(String, String)>, name: view String) Float
+pkg std.validation, func form_int(errors: mut Errors, fields: view List<(String, String)>, name: view String) Int
+pkg std.validation, func form_known(errors: mut Errors, fields: view List<(String, String)>, known: view List<String>) ()
+pkg std.validation, func form_opt_bool(errors: mut Errors, fields: view List<(String, String)>, name: view String) Option<Bool>
+pkg std.validation, func form_opt_float(errors: mut Errors, fields: view List<(String, String)>, name: view String) Option<Float>
+pkg std.validation, func form_opt_int(errors: mut Errors, fields: view List<(String, String)>, name: view String) Option<Int>
+pkg std.validation, func form_opt_string(errors: mut Errors, fields: view List<(String, String)>, name: view String) Option<String>
+pkg std.validation, func form_string(errors: mut Errors, fields: view List<(String, String)>, name: view String) String
 pkg std.validation, func into_result<T>(value: T, errors: Errors) Result<T, Errors>
 pkg std.validation, func is_empty(errors: view Errors) Bool
 pkg std.validation, func len(errors: view Errors) Int

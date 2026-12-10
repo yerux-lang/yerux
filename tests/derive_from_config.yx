@@ -1,0 +1,39 @@
+// mode: run
+// `derive FromConfig`: tables, top-level keys, environment overrides, and no silent coercion.
+import std.config
+import std.env
+import std.fs
+
+struct Server { port: Int, host: String, tls: Bool, workers: Option<Int>, motd: Option<String>, trace: Option<Bool> }
+derive FromConfig for Server
+
+fn bind(source: view config.Config, section: view String, prefix: view String) {
+  match Server.from_config(source, section, prefix) {
+    Ok(s) => {
+      let workers = match s.workers { Some(n) => { n } None => { -1 } }
+      print("{s.host}:{s.port} tls={s.tls} workers={workers} motd={s.motd.is_some()} trace={s.trace.is_some()}")
+    }
+    Err(problem) => { print(problem) }
+  }
+}
+
+fn loaded(text: view String) -> config.Config {
+  let path = "target/derive_from_config.toml"
+  match fs.write(path, text) { Ok(_) => {} Err(_) => { panic("cannot write the config") } }
+  match config.load(path) { Ok(c) => { return move c } Err(problem) => { panic(problem) } }
+}
+
+fn main() {
+  let _ = fs.create_dir_all("target")
+  let source = loaded("port = 1\nhost = \"root\"\ntls = false\n\n[server]\nport = 80\nhost = \"web\"\ntls = true\nworkers = 4\n\n[bad]\nport = \"80\"\ntls = 1\nworkers = true\nmotd = 3\n")
+  bind(source, "", "")
+  bind(source, "server", "")
+  bind(source, "bad", "")
+  bind(source, "missing", "")
+  let _ = env.set("DFC_PORT", "9000")
+  let _ = env.set("DFC_MOTD", "hello")
+  bind(source, "server", "DFC")
+  let _ = env.set("DFC_PORT", "many")
+  let _ = env.set("DFC_TLS", "on")
+  bind(source, "server", "DFC")
+}

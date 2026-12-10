@@ -1,5 +1,7 @@
 // std.validation: collect field errors and return them as one Result error.
 // Import as `import std.validation` and use `validation.new()` / `validation.add(..)`.
+// The `form_*` helpers are what `derive FromForm for T` calls; they can also be used by hand.
+import std.text
 
 /// A collected set of form or domain validation errors.
 pub struct Errors { fields: List<String>, messages: List<String> }
@@ -47,6 +49,137 @@ pub fn display(errors: view Errors) -> String {
 pub fn into_result<T>(value: T, errors: Errors) -> Result<T, Errors> {
   if errors.fields.is_empty() { return Ok(move value) }
   return Err(move errors)
+}
+
+/// How many pairs of a decoded form are named `name`.
+fn form_count(fields: view List<(String, String)>, name: view String) -> Int {
+  var count = 0
+  for i in 0..fields.len() {
+    if fields.at(i).0.eq(name) { count = count + 1 }
+  }
+  return count
+}
+
+/// Report every name in `known` that appears twice, and (up to eight of) the pairs whose name is not in `known`.
+pub fn form_known(errors: mut Errors, fields: view List<(String, String)>, known: view List<String>) {
+  for k in 0..known.len() {
+    if form_count(fields, known.at(k)) > 1 { add(errors, known.at(k), "duplicate field") }
+  }
+  var unknown = 0
+  for i in 0..fields.len() {
+    if unknown == 8 { break }
+    var found = false
+    for k in 0..known.len() {
+      if known.at(k).eq(fields.at(i).0) { found = true }
+    }
+    if !found {
+      add(errors, fields.at(i).0, "unknown field")
+      unknown = unknown + 1
+    }
+  }
+}
+
+/// The first value of the field `name`, if the form has it.
+pub fn form_opt_string(errors: mut Errors, fields: view List<(String, String)>, name: view String) -> Option<String> {
+  for i in 0..fields.len() {
+    if fields.at(i).0.eq(name) { return Some(String.from(fields.at(i).1)) }
+  }
+  return None
+}
+
+/// A required text field; empty and `is required` when absent.
+pub fn form_string(errors: mut Errors, fields: view List<(String, String)>, name: view String) -> String {
+  match form_opt_string(errors, fields, name) {
+    Some(value) => { return move value }
+    None => {
+      add(errors, name, "is required")
+      return String.new()
+    }
+  }
+}
+
+/// An optional integer field: absent or empty is `None`.
+pub fn form_opt_int(errors: mut Errors, fields: view List<(String, String)>, name: view String) -> Option<Int> {
+  match form_opt_string(errors, fields, name) {
+    Some(value) => {
+      if value.is_empty() { return None }
+      match text.parse_int(value) {
+        Ok(number) => { return Some(number) }
+        Err(_) => { add(errors, name, "must be an integer") }
+      }
+    }
+    None => {}
+  }
+  return None
+}
+
+/// A required integer field.
+pub fn form_int(errors: mut Errors, fields: view List<(String, String)>, name: view String) -> Int {
+  let before = len(errors)
+  match form_opt_int(errors, fields, name) {
+    Some(value) => { return value }
+    None => {
+      if len(errors) == before { add(errors, name, "is required") }
+      return 0
+    }
+  }
+}
+
+/// An optional finite number field: absent or empty is `None`.
+pub fn form_opt_float(errors: mut Errors, fields: view List<(String, String)>, name: view String) -> Option<Float> {
+  match form_opt_string(errors, fields, name) {
+    Some(value) => {
+      if value.is_empty() { return None }
+      match text.parse_float(value) {
+        Ok(number) => {
+          // `inf` and `nan` are accepted by the parser but not from a form
+          if number - number == 0.0 { return Some(number) }
+          add(errors, name, "must be a number")
+        }
+        Err(_) => { add(errors, name, "must be a number") }
+      }
+    }
+    None => {}
+  }
+  return None
+}
+
+/// A required finite number field.
+pub fn form_float(errors: mut Errors, fields: view List<(String, String)>, name: view String) -> Float {
+  let before = len(errors)
+  match form_opt_float(errors, fields, name) {
+    Some(value) => { return value }
+    None => {
+      if len(errors) == before { add(errors, name, "is required") }
+      return 0.0
+    }
+  }
+}
+
+/// An optional boolean field (`true`, `false`, or the `on` of a checkbox): absent or empty is `None`.
+pub fn form_opt_bool(errors: mut Errors, fields: view List<(String, String)>, name: view String) -> Option<Bool> {
+  match form_opt_string(errors, fields, name) {
+    Some(value) => {
+      if value.is_empty() { return None }
+      if value.eq("true") || value.eq("on") { return Some(true) }
+      if value.eq("false") { return Some(false) }
+      add(errors, name, "must be true or false")
+    }
+    None => {}
+  }
+  return None
+}
+
+/// A required boolean field.
+pub fn form_bool(errors: mut Errors, fields: view List<(String, String)>, name: view String) -> Bool {
+  let before = len(errors)
+  match form_opt_bool(errors, fields, name) {
+    Some(value) => { return value }
+    None => {
+      if len(errors) == before { add(errors, name, "is required") }
+      return false
+    }
+  }
 }
 
 impl Show for Errors {

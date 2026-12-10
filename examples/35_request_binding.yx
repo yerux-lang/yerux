@@ -1,0 +1,59 @@
+// Typed binding: a TOML table and a posted form become structs, and every problem is reported at once.
+import std.config
+import std.http.server
+import std.validation
+
+struct ServerSettings { port: Int, name: String, debug: Option<Bool> }
+derive FromConfig for ServerSettings
+
+struct Signup { email: String, age: Int, newsletter: Option<Bool>, referrer: Option<String> }
+derive FromForm for Signup
+
+// Binding only maps the fields; the domain rules stay ordinary code.
+fn validate(form: view Signup) -> validation.Errors {
+  var errors = validation.new()
+  if !form.email.contains("@") { validation.add(errors, "email", "must be an address") }
+  if form.age < 13 { validation.add(errors, "age", "must be at least 13") }
+  return move errors
+}
+
+fn post(body: view String) -> server.Request {
+  let raw = "POST /signup HTTP/1.1\r\nHost: local\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {body.len()}\r\n\r\n{body}"
+  match server.parse(raw, 0, server.config()) {
+    server.Step.Done(req, _) => { return move req }
+    _ => { panic("test request did not parse") }
+  }
+}
+
+fn signup(req: view server.Request) {
+  let fields = match server.form_urlencoded(req) {
+    Ok(value) => { move value }
+    Err(problem) => { print("400 {problem}"); return }
+  }
+  let form = match Signup.from_form(fields) {
+    Ok(value) => { move value }
+    Err(problems) => { print("400 {problems}"); return }
+  }
+  let problems = validate(form)
+  if !validation.is_empty(problems) { print("422 {problems}"); return }
+  let news = match form.newsletter { Some(value) => { value } None => { false } }
+  print("201 {form.email}, {form.age}, newsletter: {news}")
+}
+
+fn main() {
+  let source = match config.load("examples/35_request_binding.toml") {
+    Ok(value) => { move value }
+    Err(problem) => { print(problem); return }
+  }
+  // the `[server]` table; `BINDING_DEMO_PORT` and friends would override it
+  match ServerSettings.from_config(source, "server", "BINDING_DEMO") {
+    Ok(settings) => {
+      let debug = match settings.debug { Some(value) => { value } None => { false } }
+      print("{settings.name} on port {settings.port}, debug: {debug}")
+    }
+    Err(problem) => { print(problem); return }
+  }
+  signup(post("email=ada%40example.com&age=36&newsletter=on"))
+  signup(post("email=kid&age=9"))
+  signup(post("age=old&age=40&admin=true"))
+}
