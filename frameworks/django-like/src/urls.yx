@@ -1,0 +1,184 @@
+import flask.template
+import std.http.server
+
+struct Segment { kind: String, value: String }
+
+struct Pattern { name: String, parts: List<Segment> }
+
+pub struct Urls { patterns: List<Pattern> }
+
+derive Clone for Segment
+derive Clone for Pattern
+derive Clone for Urls
+
+pub struct Resolution { index: Int, name: String, params: List < (String, String) > }
+
+pub fn conf() -> Urls { return Urls { patterns: List<Pattern>.new() } }
+
+// The empty segment after a terminal slash is significant. Split the raw path
+// before decoding so an escaped slash cannot change the route structure.
+fn segments(path: view String) -> List<String> {
+  var out = List<String>.new()
+  var start = 1
+  for i in 1..path.len() {
+    if path.byte(i) == 47 {
+      out.push(path.slice(start, i))
+      start = i + 1
+    }
+  }
+  out.push(path.slice(start, path.len()))
+  return move out
+}
+
+fn digits(value: view String) -> Bool {
+  if value.is_empty() { return false }
+  for i in 0..value.len() {
+    if value.byte(i) < 48 || value.byte(i) > 57 { return false }
+  }
+  return true
+}
+
+fn parse(rule: view String, name: view String) -> Result<Pattern, String> {
+  if !rule.starts_with("/") || rule.starts_with("//") || rule.contains("?") || rule.contains("#") { return Err("invalid URL pattern: {rule}") }
+  var parts = List<Segment>.new()
+  let input = segments(rule)
+  var names = List<String>.new()
+  for i in 0..input.len() {
+    let part = input.at(i)
+    if !part.starts_with("<") {
+      if part.contains("<") || part.contains(">") { return Err("invalid URL segment: {part}") }
+      parts.push(Segment { kind: String.new(), value: part.clone() })
+      continue
+    }
+    if !part.ends_with(">") { return Err("invalid URL segment: {part}") }
+    let field = part.slice(1, part.len() - 1)
+    let colon = field.find(":")
+    var kind = String.from("str")
+    var key = field.clone()
+    if colon >= 0 {
+      kind = field.slice(0, colon)
+      key = field.slice(colon + 1, field.len())
+    }
+    if !kind.eq("str") && !kind.eq("int") && !kind.eq("path") { return Err("unknown URL converter: {kind}") }
+    if kind.eq("path") && i != input.len() - 1 { return Err("path converter must be last") }
+    if key.is_empty() || key.contains("<") || key.contains(">") || key.contains(":") || names.contains(key) {
+      return Err("invalid or duplicate URL parameter: {key}")
+    }
+    names.push(key.clone())
+    parts.push(Segment { kind: move kind, value: move key })
+  }
+  return Ok(Pattern { name: name.clone(), parts: move parts })
+}
+
+fn captures(pattern: view Pattern, input: view List<String>) -> Option < List < (String, String) > > {
+  var result = List < (String, String) >.new()
+  for i in 0..pattern.parts.len() {
+    if i >= input.len() { return None }
+    let part = pattern.parts.at(i)
+    if part.kind.eq("path") {
+      var rest = String.new()
+      for j in i..input.len() {
+        if j > i { rest.push_str("/") }
+        rest.push_str(input.at(j))
+      }
+      if rest.is_empty() { return None }
+      result.push((part.value.clone(), move rest))
+      return Some(move result)
+    }
+    let value = input.at(i)
+    if part.kind.is_empty() {
+      if !value.eq(part.value) { return None }
+    } else {
+      if value.is_empty() || (part.kind.eq("int") && !digits(value)) { return None }
+      result.push((part.value.clone(), value.clone()))
+    }
+  }
+  if input.len() != pattern.parts.len() { return None }
+  return Some(move result)
+}
+
+fn build(pattern: view Pattern, args: view List < (String, String) >) -> Result<String, String> {
+  var used = 0
+  var path = String.new()
+  for i in 0..pattern.parts.len() {
+    let part = pattern.parts.at(i)
+    path.push_str("/")
+    if part.kind.is_empty() {
+      path.push_str(template.quote(part.value))
+      continue
+    }
+    var at = -1
+    for j in 0..args.len() {
+      if args.at(j).0.eq(part.value) {
+        if at >= 0 { return Err("duplicate URL argument: {part.value}") }
+        at = j
+      }
+    }
+    if at < 0 { return Err("missing URL argument: {part.value}") }
+    let value = args.at(at).1.clone()
+    if value.is_empty() || (part.kind.eq("int") && !digits(value)) { return Err("invalid URL argument: {part.value}") }
+    if part.kind.eq("path") {
+      let pieces = value.split("/")
+      for j in 0..pieces.len() {
+        if j > 0 { path.push_str("/") }
+        path.push_str(template.quote(pieces.at(j)))
+      }
+    } else { path.push_str(template.quote(value)) }
+    used = used + 1
+  }
+  if used != args.len() { return Err("unexpected URL arguments for {pattern.name}") }
+  if path.starts_with("//") { return Err("reversed path must stay on the same host") }
+  return Ok(move path)
+}
+
+impl Urls {
+  fn add(mut self, rule: view String, name: view String) -> Result<Int, String> {
+    if name.is_empty() { return Err("URL name cannot be empty") }
+    for i in 0..self.patterns.len() {
+      if self.patterns.at(i).name.eq(name) { return Err("duplicate URL name: {name}") }
+    }
+    let pattern = parse(rule, name)?
+    let index = self.patterns.len()
+    self.patterns.push(move pattern)
+    return Ok(index)
+  }
+
+  fn resolve(view self, raw_path: view String) -> Option<Resolution> {
+    if !raw_path.starts_with("/") || raw_path.starts_with("//") || raw_path.contains("?") || raw_path.contains("#") { return None }
+    let raw = segments(raw_path)
+    var input = List<String>.new()
+    for i in 0..raw.len() {
+      match server.url_decode(raw.at(i), false) {
+        Some(value) => { input.push(move value) }
+        None => { return None }
+      }
+    }
+    for i in 0..self.patterns.len() {
+      match captures(self.patterns.at(i), input) {
+        Some(pair_list) => { return Some(Resolution { index: i, name: self.patterns.at(i).name.clone(), params: move pair_list }) }
+        None => {}
+      }
+    }
+    return None
+  }
+
+  fn reverse(view self, name: view String, args: view List < (String, String) >) -> Result<String, String> {
+    for i in 0..self.patterns.len() {
+      if self.patterns.at(i).name.eq(name) { return build(self.patterns.at(i), args) }
+    }
+    return Err("unknown URL name: {name}")
+  }
+
+  fn url(view self, name: view String) -> Result<String, String> {
+    return self.reverse(name, List < (String, String) >.new())
+  }
+}
+
+impl Resolution {
+  fn param(view self, key: view String) -> Option<String> {
+    for i in 0..self.params.len() {
+      if self.params.at(i).0.eq(key) { return Some(self.params.at(i).1.clone()) }
+    }
+    return None
+  }
+}
