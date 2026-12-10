@@ -109,6 +109,9 @@ fn main() {
 | `Request` | `method`, `target`, `path` (percent-decoded), `raw_path`, `query`, `minor` (0 or 1), `headers`, `body`, `keep_alive`; `header(req, name)` and `query_param(req, name)` |
 | `Response` | `status`, `headers`, `body`, `close`; built with `text`, `json`, `response(status, type, body)`, `empty(status)`, `add_header` |
 | `router()`, `r.add(method, pattern, id)`, `r.route(req)` | patterns like `/kv/:key` and `/files/*rest`; a literal segment beats `:name`; `HEAD` uses the `GET` routes; the result is `Found(Match)` (`param(m, name) -> Option<String>`, `param_or(m, name, default) -> String`, `m.id`), `NotFound` or `MethodNotAllowed(allow)`; `unrouted` is the standard 404/405 answer |
+| `query_pairs(req)`, `T.from_form(pairs)` | every query parameter, decoded; with `derive FromForm` (docs/REQUEST_BINDING.md) a query binds to a struct: `Option<Int>` fields for paging |
+| `bearer_token(req) -> Option<String>`, `bearer_required(message)` | the token of `Authorization: Bearer`, and the 401 with `WWW-Authenticate: Bearer`; compare tokens with `crypto.constant_time_eq` |
+| `json_error(status, message)`, `cfg.json_errors = true` | an `{"error": ..}` answer; with the setting, the answers the server makes itself (400, 408, 413, 431, ..) are JSON too |
 | `Routes<K>.new()`, `r.on(method, pattern, page)`, `r.find(req) -> Result<Hit<K>, Response>` | like `router()`, but a route names a value of your enum `K` (derive `Clone`): `match hit.page` is checked, `hit.params` is the `Match`, and `Err` is the 404/405 answer to return |
 | `cfg.limit_body(method, pattern, bytes)` | another `max_body` for one route, applied while the request is read; `test_client_with(handler, cfg)` tests it |
 | `multipart(req, max_parts) -> Result<List<Part>, String>` | the parts of a `multipart/form-data` body: `name`, `filename` (never use it as a path), `content_type`, `data` (bytes, not necessarily text) |

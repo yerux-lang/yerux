@@ -1,0 +1,108 @@
+// mode: run
+// JSON records and typed member readers, query parameters bound with `derive FromForm`, bearer tokens and the
+// server's own answers as JSON.
+import std.http.server
+import std.json
+import std.validation
+
+struct Paging { page: Option<Int>, per_page: Option<Int>, search: Option<String>, all: Option<Bool> }
+derive FromForm for Paging
+
+struct App {}
+
+impl server.Handler for App {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    if req.path.eq("/query") {
+      let pairs = match server.query_pairs(req) {
+        Ok(found) => { move found }
+        Err(problem) => { return server.json_error(400, problem) }
+      }
+      match Paging.from_form(pairs) {
+        Ok(p) => {
+          var o = json.record()
+          o.put_int("page", match p.page { Some(n) => { n } None => { 1 } })
+          o.put_int("per_page", match p.per_page { Some(n) => { n } None => { 10 } })
+          match p.search { Some(text) => { o.put_str("search", text) } None => {} }
+          match p.all { Some(flag) => { o.put_bool("all", flag) } None => {} }
+          return server.json(200, o.to_json())
+        }
+        Err(errors) => { return server.json_error(422, validation.display(errors)) }
+      }
+    }
+    match server.bearer_token(req) {
+      Some(token) => { return server.text(200, token) }
+      None => { return server.bearer_required("sign in \"first\"") }
+    }
+  }
+}
+
+fn send(client: view server.TestClient<App>, raw: view String) {
+  match client.request(raw) {
+    Ok(answer) => {
+      let line = "{answer.status} {answer.body.trim()}"
+      print(line)
+    }
+    Err(problem) => { print("{problem}") }
+  }
+}
+
+fn get(client: view server.TestClient<App>, target: view String, authorization: view String) {
+  var raw = String.from("GET {target} HTTP/1.1\r\nHost: t\r\n")
+  if !authorization.is_empty() { raw.push_str("Authorization: {authorization}\r\n") }
+  raw.push_str("\r\n")
+  send(client, raw)
+}
+
+fn text_or(found: Option<String>) -> String {
+  match move found { Some(value) => { return move value } None => { return String.from("-") } }
+}
+
+fn json_readers() {
+  match json.parse("{{\"s\": \"a\", \"i\": 3, \"b\": true, \"f\": 1.5}}") {
+    Ok(v) => {
+      print(text_or(json.get_str(v, "s")))
+      assert(json.get_str(v, "i").is_none())
+      assert(json.get_str(v, "missing").is_none())
+      assert(match json.get_int(v, "i") { Some(n) => { n == 3 } None => { false } })
+      assert(json.get_int(v, "f").is_none())
+      assert(match json.get_bool(v, "b") { Some(x) => { x } None => { false } })
+      assert(match json.get_float(v, "f") { Some(x) => { x == 1.5 } None => { false } })
+      assert(match json.get_float(v, "i") { Some(x) => { x == 3.0 } None => { false } })
+      let nothing = json.Value.Null
+      assert(json.get_int(nothing, "i").is_none())
+    }
+    Err(problem) => { print("{problem}") }
+  }
+  var o = json.record()
+  o.put_str("name", "q\"uote")
+  o.put_float("ratio", 0.5)
+  var tags = List<json.Value>.new()
+  tags.push(json.Value.Str(String.from("x")))
+  o.put("tags", json.Value.Arr(move tags))
+  print(o.to_json())
+  o.put("none", json.Value.Null)
+  print(json.to_string(o.value()))
+}
+
+fn main() {
+  json_readers()
+  var cfg = server.config()
+  cfg.max_body = 4
+  cfg.json_errors = true
+  let client = server.test_client_with(App {}, cfg)
+  get(client, "/query", "")
+  get(client, "/query?page=3&search=a+b%21&all=on", "")
+  get(client, "/query?page=x&nope=1", "")
+  get(client, "/", "Bearer abc.DEF-1_2~+/==")
+  get(client, "/", "bearer   xyz")
+  get(client, "/", "")
+  get(client, "/", "Basic abc")
+  get(client, "/", "Bearer ")
+  get(client, "/", "Bearer a b")
+  get(client, "/", "Bearer a=b")
+  send(client, "POST / HTTP/1.1\r\nHost: t\r\nContent-Length: 5\r\n\r\nhello")
+  send(client, "POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n")
+  send(client, "nonsense\r\n\r\n")
+  let plain = server.test_client(App {})
+  send(plain, "nonsense\r\n\r\n")
+}

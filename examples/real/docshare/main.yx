@@ -28,12 +28,7 @@ fn sign_in(app: view server.TestClient<api.Api>, user: view String, password: vi
   let answer = send(app, client.request("POST", "/api/login", "", "application/json", body))
   print("sign in {user}: {answer.status}")
   match json.parse(answer.body) {
-    Ok(value) => {
-      match json.get(value, "token") {
-        Some(found) => { match json.as_str(found) { Some(token) => { return move token } None => {} } }
-        None => {}
-      }
-    }
+    Ok(value) => { match json.get_str(value, "token") { Some(token) => { return move token } None => {} } }
     Err(_) => {}
   }
   return String.new()
@@ -67,7 +62,7 @@ fn tour(app: view server.TestClient<api.Api>) {
   show("after", send(app, client.request("GET", "/api/documents", ada, "", "")))
   let big = "{{\"user\": \"{String.from("x").repeat(5000)}\"}}"
   match app.request(client.request("POST", "/api/login", "", "application/json", big)) {
-    Ok(_) => { print("large sign in: accepted") }
+    Ok(answer) => { show("large sign in", answer) }
     Err(problem) => { print("large sign in: {problem}") }
   }
   show("index", send(app, client.request("GET", "/", "", "", "")))

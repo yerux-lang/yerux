@@ -181,6 +181,8 @@ pkg std.http, func get(addr: view net.SocketAddr, host: view String, path: view 
 pkg std.http, func post_json(addr: view net.SocketAddr, host: view String, path: view String, headers: view List<(String, String)>, json: view String) Result<Response, io.IoError>
 pkg std.http, func put_json(addr: view net.SocketAddr, host: view String, path: view String, headers: view List<(String, String)>, json: view String) Result<Response, io.IoError>
 pkg std.http_server, func add_header(r: mut Response, name: view String, value: view String) ()
+pkg std.http_server, func bearer_required(message: view String) Response
+pkg std.http_server, func bearer_token(req: view Request) Option<String>
 pkg std.http_server, func config() Config
 pkg std.http_server, func content_type(name: view String) Text
 pkg std.http_server, func cookie(req: view Request, name: view String) Option<String>
@@ -188,10 +190,12 @@ pkg std.http_server, func empty(status: Int) Response
 pkg std.http_server, func form_urlencoded(req: view Request) Result<List<(String, String)>, String>
 pkg std.http_server, func header(req: view Request, name: Text) Option<String>
 pkg std.http_server, func json(status: Int, body: view String) Response
+pkg std.http_server, func json_error(status: Int, message: view String) Response
 pkg std.http_server, func multipart(req: view Request, max_parts: Int) Result<List<Part>, String>
 pkg std.http_server, func param(m: view Match, name: Text) Option<String>
 pkg std.http_server, func param_or(m: view Match, name: Text, default: view String) String
 pkg std.http_server, func parse(buf: view String, from: Int, cfg: view Config) Step
+pkg std.http_server, func query_pairs(req: view Request) Result<List<(String, String)>, String>
 pkg std.http_server, func query_param(req: view Request, name: Text) Option<String>
 pkg std.http_server, func reason(status: Int) Text
 pkg std.http_server, func render(r: view Response, head_only: Bool, close: Bool) String
@@ -267,14 +271,22 @@ pkg std.iter, func sum(l: view List<Int>) Int
 pkg std.iter, func sum_float(l: view List<Float>) Float
 pkg std.iter, func take<T: Copy>(l: view List<T>, n: Int) List<T>
 pkg std.iter, func zip<A: Copy, B: Copy>(a: view List<A>, b: view List<B>) List<(A, B)>
+pkg std.json, func as_bool(v: view Value) Option<Bool>
+pkg std.json, func as_float(v: view Value) Option<Float>
+pkg std.json, func as_int(v: view Value) Option<Int>
 pkg std.json, func as_str(v: view Value) Option<String>
 pkg std.json, func find(members: view List<Member>, key: view String) Int
 pkg std.json, func get(v: view Value, key: view String) Option<Value>
+pkg std.json, func get_bool(v: view Value, key: view String) Option<Bool>
+pkg std.json, func get_float(v: view Value, key: view String) Option<Float>
+pkg std.json, func get_int(v: view Value, key: view String) Option<Int>
+pkg std.json, func get_str(v: view Value, key: view String) Option<String>
 pkg std.json, func line_col(src: view String, offset: Int) (Int, Int)
 pkg std.json, func member(key: view String, value: Value) Member
 pkg std.json, func object(members: List<Member>) Value
 pkg std.json, func parse(text: view String) Result<Value, Error>
 pkg std.json, func quote(s: view String) String
+pkg std.json, func record() Record
 pkg std.json, func to_pretty(v: view Value) String
 pkg std.json, func to_string(v: view Value) String
 pkg std.json, func type_name(v: view Value) Text

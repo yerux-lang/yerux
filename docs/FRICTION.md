@@ -1356,9 +1356,8 @@ self-hosted native driver. What the app had to carry or work around:
 - A table of handler functions cannot live in a `Handler`: a function value may be a closure, so it does not cross
   threads. `Routes<K>` names an enum instead.
 - The two diagnostics: the missing import is suggested, and options may precede the file.
-- Found on the way, in the self-hosted compiler: its C backend does not know the type of `clone()` on a type
-  parameter bounded by `Clone` inside a generic method unless the `let` says it (`expected ?, got Page`); the library
-  annotates it. Still open.
+- Found on the way, in the self-hosted compiler: its C backend did not know the type of `clone()` on a type
+  parameter inside a generic method unless the `let` said it (`expected ?, got Page`). Fixed (353).
 - Still missing from 351: JSON helpers, typed query parameters, a bearer-token helper and a JSON `413`.
 
 ### 353. Fixed: two of the three differences left by the diagnostics fuzzer (H7)
@@ -1373,3 +1372,11 @@ Left as it is: in a file that is both truncated and names a module item that doe
 end of the file), `yerux` says there is no such item, because it rewrites qualified names before parsing, and
 `yerux-self` says a `}` is missing, because it resolves modules from the tree. Both are true; matching would need a
 second resolver that works without a tree.
+### 353. JSON helpers, a typed query, bearer tokens and JSON errors
+
+- `json.get_str` and friends, `json.record()`, `server.query_pairs` (with the existing `derive FromForm`),
+  `server.bearer_token`/`bearer_required`, `server.json_error` and `Config.json_errors`. `docshare` uses them.
+- A method cannot be called `text` in a module that imports `std.text` (`'text' is a module, not a value`), so the
+  record's is `to_json`.
+- The selfhost C backend now types `clone()` of a type parameter (352).
+

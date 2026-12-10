@@ -95,6 +95,104 @@ pub fn as_str(v: view Value) -> Option<String> {
   }
 }
 
+// The number, boolean and float of a value, else None (`as_float` takes an integer too).
+pub fn as_int(v: view Value) -> Option<Int> {
+  match v {
+    Int(n) => { return Some(n) }
+    _ => { return None }
+  }
+}
+
+pub fn as_bool(v: view Value) -> Option<Bool> {
+  match v {
+    Bool(b) => { return Some(b) }
+    _ => { return None }
+  }
+}
+
+pub fn as_float(v: view Value) -> Option<Float> {
+  match v {
+    Float(x) => { return Some(x) }
+    Int(n) => { return Some(n.to_float()) }
+    _ => { return None }
+  }
+}
+
+// The member `key` of an object as one type: None when `v` is not an object, has no such member or the member is of
+// another type.
+pub fn get_str(v: view Value, key: view String) -> Option<String> {
+  match get(v, key) {
+    Some(found) => { return as_str(found) }
+    None => { return None }
+  }
+}
+
+pub fn get_int(v: view Value, key: view String) -> Option<Int> {
+  match get(v, key) {
+    Some(found) => { return as_int(found) }
+    None => { return None }
+  }
+}
+
+pub fn get_bool(v: view Value, key: view String) -> Option<Bool> {
+  match get(v, key) {
+    Some(found) => { return as_bool(found) }
+    None => { return None }
+  }
+}
+
+pub fn get_float(v: view Value, key: view String) -> Option<Float> {
+  match get(v, key) {
+    Some(found) => { return as_float(found) }
+    None => { return None }
+  }
+}
+
+// An object written member by member:
+//
+//   var o = json.record()
+//   o.put_str("name", name)
+//   o.put_int("age", 36)
+//   o.put("tags", json.Value.Arr(move tags))
+//   o.to_json()          (or `o.value()`, to put it inside another one)
+pub struct Record { members: List<Member> }
+
+pub fn record() -> Record {
+  return Record { members: List<Member>.new() }
+}
+
+impl Record {
+  fn put(mut self, key: view String, value: Value) {
+    self.members.push(member(key, move value))
+  }
+
+  fn put_str(mut self, key: view String, value: view String) {
+    self.put(key, Value.Str(String.from(value)))
+  }
+
+  fn put_int(mut self, key: view String, value: Int) {
+    self.put(key, Value.Int(value))
+  }
+
+  fn put_bool(mut self, key: view String, value: Bool) {
+    self.put(key, Value.Bool(value))
+  }
+
+  fn put_float(mut self, key: view String, value: Float) {
+    self.put(key, Value.Float(value))
+  }
+
+  // the object, as a copy: the record can go on growing
+  fn value(view self) -> Value {
+    return Value.Obj(self.members.clone())
+  }
+
+  // the object as one line of JSON
+  fn to_json(view self) -> String {
+    return to_string(self.value())
+  }
+}
+
 // 1-based line and column of a byte offset. On malformed UTF-8, count columns in bytes.
 pub fn line_col(src: view String, offset: Int) -> (Int, Int) {
   var line = 1

@@ -20,6 +20,7 @@
 // buffered beyond the limits of `Config`.
 import std.fs
 import std.io
+import std.json as jsonlib
 import std.net
 import std.path
 import std.hash
@@ -43,6 +44,8 @@ pub struct Config {
   /// the routes with a limit of their own, and the limits, in the order of the route ids
   body_routes: Router,
   body_limits: List<Int>,
+  /// the answers the server makes itself (400, 408, 413, 431, ...) are `{"error": "..."}` instead of plain text
+  json_errors: Bool,
   /// time to receive the rest of a request once it started, in ms (408 beyond it)
   read_timeout_ms: Int,
   /// time to send a response, in ms
@@ -86,6 +89,7 @@ pub fn config() -> Config {
     max_body: 1048576,
     body_routes: router(),
     body_limits: List<Int>.new(),
+    json_errors: false,
     read_timeout_ms: 5000,
     write_timeout_ms: 5000,
     idle_timeout_ms: 5000,
@@ -235,12 +239,25 @@ pub fn render(r: view Response, head_only: Bool, close: Bool) -> String {
   return out
 }
 
-fn error_response(status: Int, message: view String) -> Response {
-  var body = String.from(message)
-  body.push_str("\n")
-  var r = text(status, body)
+/// An `application/json` answer `{"error": message}`.
+pub fn json_error(status: Int, message: view String) -> Response {
+  var record = jsonlib.record()
+  record.put_str("error", message)
+  return json(status, record.to_json())
+}
+
+// an answer the server makes itself; the connection ends with it
+fn error_response(status: Int, message: view String, as_json: Bool) -> Response {
+  var r = Response { status: status, headers: List<(String, String)>.new(), body: String.new(), close: true }
+  if as_json {
+    r = json_error(status, message)
+  } else {
+    var body = String.from(message)
+    body.push_str("\n")
+    r = text(status, body)
+  }
   r.close = true
-  return r
+  return move r
 }
 
 // ───────────────────────── request access ─────────────────────────
@@ -252,6 +269,37 @@ pub fn header(req: view Request, name: Text) -> Option<String> {
     if req.headers.at(i).0.to_lower().eq(want) { return Some(req.headers.at(i).1.clone()) }
   }
   return None
+}
+
+/// The token of `Authorization: Bearer <token>` (RFC 6750), or None when the header is missing, of another scheme or
+/// badly formed. Check it with `crypto.constant_time_eq` or a signature, not with `==`.
+pub fn bearer_token(req: view Request) -> Option<String> {
+  let value = match header(req, "authorization") {
+    Some(found) => { move found }
+    None => { return None }
+  }
+  if value.len() < 8 || !sub(value, 0, 7).to_lower().eq("bearer ") { return None }
+  let token = trim_ows(sub(value, 7, value.len()))
+  if token.is_empty() { return None }
+  // token68: letters, digits, `-._~+/`, then `=` padding
+  var padding = false
+  for i in 0..token.len() {
+    let b = token.byte(i)
+    if b == 61 {
+      padding = true
+      continue
+    }
+    let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57)
+    if padding || !(letter || b == 45 || b == 46 || b == 95 || b == 126 || b == 43 || b == 47) { return None }
+  }
+  return Some(move token)
+}
+
+/// The 401 for a request without a valid bearer token: `{"error": message}` and `WWW-Authenticate: Bearer`.
+pub fn bearer_required(message: view String) -> Response {
+  var refused = json_error(401, message)
+  add_header(refused, "WWW-Authenticate", "Bearer")
+  return move refused
 }
 
 // A cookie name is an HTTP token. Cookie values here use the visible ASCII subset excluding separators and quoting
@@ -579,6 +627,12 @@ pub fn query_param(req: view Request, name: Text) -> Option<String> {
     }
   }
   return None
+}
+
+/// All the query parameters, decoded, in order: what `T.from_form` of `derive FromForm` takes, so a query binds to
+/// a struct the same way a form does. Err for a bad percent escape or text that is not UTF-8.
+pub fn query_pairs(req: view Request) -> Result<List<(String, String)>, String> {
+  return textlib.parse_urlencoded(req.query)
 }
 
 /// Parse a URL-encoded form body after checking its Content-Type.
@@ -1153,7 +1207,11 @@ impl<H: Handler> TestClient<H> {
         return Ok(self.handler.handle(req))
       }
       Need(_) => { return Err("test client request is incomplete") }
-      Reject(status, message) => { return Err("test client request rejected: {status} {message}") }
+      Reject(status, message) => {
+        // with `json_errors` the answer a client would get is the result, so it can be tested
+        if self.cfg.json_errors { return Ok(error_response(status, message, true)) }
+        return Err("test client request rejected: {status} {message}")
+      }
     }
   }
 }
@@ -1324,7 +1382,7 @@ impl<K: Clone> Routes<K> {
   fn find(view self, req: view Request) -> Result<Hit<K>, Response> {
     match self.router.route(req) {
       Found(m) => {
-        let page: K = self.pages.at(m.id).clone()
+        let page = self.pages.at(m.id).clone()
         return Ok(Hit { page: move page, params: move m })
       }
       NotFound => { return Err(unrouted(Routed.NotFound)) }
@@ -1426,7 +1484,7 @@ fn serve_connection<H: Handler>(stream: net.TcpStream, handler: view H, cfg: vie
         if close { return served }
       }
       Reject(code, message) => {
-        let wire = render(error_response(code, message), false, true)
+        let wire = render(error_response(code, message, cfg.json_errors), false, true)
         let sent = send(stream, wire, cfg)
         return served
       }
@@ -1441,7 +1499,7 @@ fn serve_connection<H: Handler>(stream: net.TcpStream, handler: view H, cfg: vie
           if started == 0 { started = now_ms() }
           wait = cfg.read_timeout_ms - (now_ms() - started)
           if wait < 1 {
-            let wire = render(error_response(408, "request timeout"), false, true)
+            let wire = render(error_response(408, "request timeout", cfg.json_errors), false, true)
             let sent = send(stream, wire, cfg)
             return served
           }
@@ -1457,7 +1515,7 @@ fn serve_connection<H: Handler>(stream: net.TcpStream, handler: view H, cfg: vie
           }
           Err(e) => {
             if is_timeout(e) && !buf.is_empty() {
-              let wire = render(error_response(408, "request timeout"), false, true)
+              let wire = render(error_response(408, "request timeout", cfg.json_errors), false, true)
               let sent = send(stream, wire, cfg)
             }
             return served

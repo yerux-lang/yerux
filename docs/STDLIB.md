@@ -884,8 +884,10 @@ return a `Result` with an `io.IoError`.
 
 `hash_password(password)` returns a line `pbkdf2-sha256$600000$salt$hash` with a random salt, to be stored;
 `verify_password(password, line)` checks one. The iteration count follows OWASP and costs one to three seconds per
-call, so do it at sign-in, not on every request. `hash_password_with(password, iterations)` records another count (for
-tests). `pbkdf2_sha256(password, salt, iterations, length)` is the derivation itself, as hexadecimal digits. There is
+call, so do it at sign-in, not on every request. The count is `crypto.PASSWORD_ITERATIONS` unless you choose it:
+Yerux has no optional parameters, so the form with the count is `hash_password_with(password, iterations)`. The line
+records it and `verify_password` reads it from there (it refuses more than ten million). Use fewer for tests, not for
+people's passwords. `pbkdf2_sha256(password, salt, iterations, length)` is the derivation itself, as hexadecimal digits. There is
 no encryption or public-key code here.
 
 ### `std.rand`
@@ -1034,6 +1036,8 @@ manifest subset via dotted-key accessors.
 | `object(members: List<Member>) -> Value` | Build an object, preserving member order and duplicate keys |
 | `Error { offset: Int, message: String }` | `offset` is a byte offset into the text |
 | `get(v, key) -> Option<Value>` `as_str(v) -> Option<String>` | the last member `key` of an object (a copy); the text of a string value |
+| `get_str/get_int/get_bool/get_float(v, key) -> Option<..>`, `as_int/as_bool/as_float(v)` | a member, or a value, as one type; None for another type (`get_float` takes an integer too) |
+| `record()`, `r.put_str/put_int/put_bool/put_float(key, x)`, `r.put(key, value)`, `r.value()`, `r.to_json()` | an object written member by member |
 | `to_string(v) -> String` | compact, one line |
 | `to_pretty(v) -> String` | two-space indent, one element per line; empty arrays and objects stay `[]` and `{}` |
 | `quote(s) -> String` | a JSON string literal with escapes (`\"`, `\\`, `\n`, `\t`, `\r`, other control characters as `\u00XX`). Bytes that are not UTF-8 become U+FFFD, one per ill-formed sequence |
