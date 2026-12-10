@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `selfhost/lower.yx` also takes `for` over `chunks`, `windows` and iterators, the adapters of `Iter`, arrays of owned
+  elements, printing arrays and slices, calls of function values and fields, and `x as Int<..>`; a conditional `Drop`
+  no longer runs when its `Copy` bound fails.
 - `selfhost/lower.yx` also takes `for mut` over lists, `for` over a slice, `const` generic array lengths, constants that
   are not `Int`, tuple patterns, interpolated temporaries, `to_string()`, `assert_eq` of strings, the `Float` functions
   of the library, `todo()` and `unreachable()`.
