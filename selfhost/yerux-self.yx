@@ -313,8 +313,8 @@ fn derive_from(tree: view List<ast.AstNode>, def: Int, name: view String, kind: 
   while at < tree.at(fields).end {
     let field = ast.name_at(tree, at, 0)
     let found = ast.derive_field(tree, ast.child(tree, at, 1), form)
-    var helper = String.from(found.0).to_lower()
-    if found.1 { helper = "opt_{helper}" }
+    var helper = String.from(found.scalar).to_lower()
+    if found.optional { helper = "opt_{helper}" }
     if form {
       body.push_str("known.push(\"{field}\")\n")
       reads.push_str("let v_{field} = validation.form_{helper}(errors, fields, \"{field}\")\n")
