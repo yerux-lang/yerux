@@ -1324,7 +1324,7 @@ impl<K: Clone> Routes<K> {
   fn find(view self, req: view Request) -> Result<Hit<K>, Response> {
     match self.router.route(req) {
       Found(m) => {
-        let page = self.pages.at(m.id).clone()
+        let page: K = self.pages.at(m.id).clone()
         return Ok(Hit { page: move page, params: move m })
       }
       NotFound => { return Err(unrouted(Routed.NotFound)) }
