@@ -73,6 +73,8 @@ struct Generator {
   at_file: String,
   user_lines: Int,
   locs: List<Int>, loc_modules: List<String>,
+  // every checked site reports its position (YERUX_LOCS, YERUX_BACKTRACE or --debug), not only the cold ones
+  full_locs: Bool,
   last_line: Int,
   slice_node: Int,
   site: Int,
@@ -2988,12 +2990,30 @@ fn reports_call(gen: view Generator, tree: view List<ast.AstNode>, node: Int) ->
   return args + 1 < tree.at(args).end && tree.at(args + 1).tag != "Call"
 }
 
+// the position of an arithmetic operation: only `Bin` and `Un -` nodes with one are stamped
+fn arithmetic_loc(gen: mut Generator, tree: view List<ast.AstNode>, node: Int) -> Int {
+  if !gen.full_locs { return 0 }
+  let op = ast.name_at(tree, node, 0)
+  if op != "+" && op != "-" && op != "*" && op != "/" && op != "%" { return 0 }
+  var at = node + 1
+  while at < tree.at(node).end {
+    if tree.at(at).tag == "Pos" { return position_loc(gen, tree, at) }
+    at = tree.at(at).end
+  }
+  return 0
+}
+
 // Run the C emitted since `mark` with `nx_cur_loc` set at the failing statements: every line that calls
 // `nx_panic*` (not already preceded by a nested site's own stamp) and the last line (the operation itself, cleared
 // afterwards). A value that emitted no line carries the stamp in its expression.
 fn located(gen: mut Generator, value: Value, mark: Int, loc: Int) -> Value {
   if loc == 0 { return move value }
   if gen.out.len() == mark {
+    // a dereference may be assigned to or borrowed, which a comma expression cannot be: stamp ahead of it
+    if gen.full_locs || value.code.contains("(*") {
+      line(gen, "nx_cur_loc = {loc};")
+      return move value
+    }
     return Value { ty: String.from(value.ty), code: "(nx_cur_loc = {loc}, {value.code})" }
   }
   let head = gen.out.slice(0, mark)
@@ -3195,7 +3215,11 @@ fn expression(gen: mut Generator, tree: view List<ast.AstNode>, node: Int) -> Va
     }
     if owner == "Int" && (member == "from" || member == "try_from") {
       let range = ast.range_type(tree, ast.child(tree, node, 1))
-      return range_conversion(gen, tree, ast.child(tree, node, 3) + 1, range, ty, -1)
+      var loc = 0
+      if gen.full_locs { loc = site_loc(gen, tree, node, 4) }
+      let mark = gen.out.len()
+      let converted = range_conversion(gen, tree, ast.child(tree, node, 3) + 1, range, ty, -1)
+      return located(gen, move converted, mark, loc)
     }
     if owner == "Box" && member == "from_runtime_word" && !gen.user_box {
       let word = expression(gen, tree, ast.child(tree, node, 3) + 1)
@@ -3233,10 +3257,15 @@ fn expression(gen: mut Generator, tree: view List<ast.AstNode>, node: Int) -> Va
     }
     unsupported("generic member {owner}.{member}")
   }
-  if tag == "Bin" { return binary(gen, tree, node, ty) }
+  if tag == "Bin" {
+    let loc = arithmetic_loc(gen, tree, node)
+    let mark = gen.out.len()
+    let value = binary(gen, tree, node, ty)
+    return located(gen, move value, mark, loc)
+  }
   if tag == "Call" {
     var loc = 0
-    if reports_call(gen, tree, node) { loc = site_loc(gen, tree, node, 2) }
+    if gen.full_locs || reports_call(gen, tree, node) { loc = site_loc(gen, tree, node, 2) }
     let mark = gen.out.len()
     let outer_site = gen.site
     if loc != 0 { gen.site = loc }
@@ -3251,7 +3280,7 @@ fn expression(gen: mut Generator, tree: view List<ast.AstNode>, node: Int) -> Va
   if tag == "Closure" { return closure(gen, tree, node, ty) }
   if tag == "Method" {
     var loc = 0
-    if reports_site(gen, tree, node) { loc = site_loc(gen, tree, node, 3) }
+    if gen.full_locs || reports_site(gen, tree, node) { loc = site_loc(gen, tree, node, 3) }
     let mark = gen.out.len()
     let outer_site = gen.site
     if loc != 0 { gen.site = loc }
@@ -3271,7 +3300,17 @@ fn expression(gen: mut Generator, tree: view List<ast.AstNode>, node: Int) -> Va
     if op == "-" {
       let float = floating_c(ty)
       if float != "" { return temp(gen, tree, ty, "-({value.code})") }
-      return temp(gen, tree, ty, "nx_neg{integer_suffix(ty)}({value.code})")
+      var loc = 0
+      if gen.full_locs {
+        var at = node + 1
+        while at < tree.at(node).end {
+          if tree.at(at).tag == "Pos" { loc = position_loc(gen, tree, at) }
+          at = tree.at(at).end
+        }
+      }
+      let mark = gen.out.len()
+      let negated = temp(gen, tree, ty, "nx_neg{integer_suffix(ty)}({value.code})")
+      return located(gen, move negated, mark, loc)
     }
     unsupported("unary operator {op}")
   }
@@ -4526,12 +4565,14 @@ fn main() {
         function_values: List<Int>.new(), closure_envs: List<Int>.new(), wrappers: String.new(),
         references: List<Bool>.new(), out: String.new(),
         indent: 0, temp: 0, loops: List<Loop>.new(), deferred: List<Int>.new(), result: String.new(),
-        worker_cleanup: false, user_box: false, at_file: String.new(), user_lines: 0, locs: List<Int>.new(), loc_modules: List<String>.new(), last_line: 0, slice_node: -1, site: 0, override_node: -1, override_ty: String.new(), override_code: String.new(), no_args: false, value_target: String.new(), value_type: String.new(),
+        worker_cleanup: false, user_box: false, at_file: String.new(), user_lines: 0, locs: List<Int>.new(), loc_modules: List<String>.new(), full_locs: false, last_line: 0, slice_node: -1, site: 0, override_node: -1, override_ty: String.new(), override_code: String.new(), no_args: false, value_target: String.new(), value_type: String.new(),
       }
       for i in 0..gen.locals.bindings.len() { gen.references.push(false) }
-      if args.len() == 4 {
+      if args.len() >= 4 {
         gen.at_file = String.from(args.at(2))
         if !args.at(3).parse_int(gen.user_lines) { gen.user_lines = 0 }
+        // like the Rust compiler: every position when asked for; the driver adds "full" for --debug
+        gen.full_locs = env.get_or("YERUX_LOCS", "") != "" || env.get_or("YERUX_BACKTRACE", "") != "" || args.len() > 4
       }
       generate(gen, file.nodes)
       print(gen.globals)

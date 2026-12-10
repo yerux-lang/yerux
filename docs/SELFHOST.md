@@ -715,18 +715,10 @@ program tests through the selfhost ELF, supplies the current `src/std` sources a
 C shim headers as its runtime, selects the selfhost C backend, and skips ASAN.
 Auxiliary scripts are skipped until they accept the driver override.
 
-Latest fast-run classification (261 programs, 37 failures):
+The fast run has no failures (264 programs). It builds the runtime the programs link against from the checkout
+(`prepare_selfhost_runtime`); with the copy a previous bootstrap left in `target/selfhost/runtime`, types and
+functions added since then look missing. Panic positions follow the Rust compiler: a plain build reports the cold
+checks, and `YERUX_LOCS`, `YERUX_BACKTRACE` or `--debug` report every one (`run_all.sh` sets `YERUX_LOCS`).
 
-| Cause | Count | Notes |
-| --- | ---: | --- |
-| Codegen gaps | 14 | Generic `Map.new`/`Sender.unbounded`, unresolved locals, and other constructs. |
-| Missing stdlib types | 7 | `Shared`, `Sender`, `Receiver`, or `Atomic` are not recognized in source type checking. |
-| Missing stdlib functions/methods | 3 | `thread_pool_new` (2 tests) and `Result.context` (1 test). |
-| Closure parameter inference | 5 | Higher-order calls do not supply enough parameter type information. |
-| Panic stderr differs from golden | 8 | Selfhost output omits source locations expected by the C golden. |
-
-This is the `--fast` subset, not the full corpus. The standard-library checker now
-recognizes the built-in generic `Map<K, V>` and `Set<T>` types; code generation
-still lacks support for generic `Map.new`. The generated method-name table is
-checked by `tests/selfhost_names.sh` and includes `std.text.escape_html` and
-`std.text.parse_urlencoded`.
+This is the `--fast` subset, not the full corpus. The generated method-name table is checked by
+`tests/selfhost_names.sh`.

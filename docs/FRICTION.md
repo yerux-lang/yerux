@@ -1201,3 +1201,10 @@ Tests `tests/e2602_*` to `tests/e2612_*`, `tests/generic_impl_to_string.yx`.
 argument, `move` of a borrow inside a generic body, an `import` after the header next to a syntax error, and a stray
 `}` in a program that uses `Map`. Still different (1 of 250 cases in seed 820000): Rust reports an unknown type such
 as `fnInt` before the syntax error that follows it. Tests `tests/e2613_*` to `tests/e2621_*`.
+
+### 338. Fixed: 37 failures of the `--fast` run with the selfhost driver
+
+27 of them were one problem: `tests/run_all.sh` copied `target/selfhost/runtime`, which only a bootstrap refreshes, so
+programs linked against old preludes (no `Shared`, channels, `thread_pool_new`, `Result.context`, closure
+combinators). The runner now builds the runtime from the checkout. The other ten printed no `at file:line:col` under
+`YERUX_LOCS`: the C backend only knew the positions of a plain build.
