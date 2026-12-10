@@ -5,6 +5,7 @@ import yurt.testing
 import yurt.urls
 import std.crypto
 import std.fs
+import std.http.server
 
 fn checked<R>(result: Result<R, String>) -> R {
   match move result {
@@ -196,5 +197,80 @@ test "offline migrations and model edits persist across reopening" {
   assert(checked(polls.rename(database, 1, "Evergreen")))
   let reopened = checked(polls.open_table(database))
   assert(reopened.version == 2 && reopened.rows.at(0).title.eq("Evergreen"))
+  let _ = fs.remove_file(database).unwrap()
+}
+
+
+test "web votes and staff edits survive a fresh application" {
+  let nonce = crypto.random_hex(8).unwrap()
+  let database = "/tmp/yurt-web-{nonce}.kv"
+  let secret = String.from("tests only: at least thirty-two bytes")
+  let hash = crypto.hash_password_with("test-password", 8).unwrap()
+  scope {
+    var client = testing.client(checked(polls.application_on(secret, hash, database)))
+    let page = checked(client.get("/polls/1/"))
+    let csrf = token(page.body)
+    assert(checked(client.post("/polls/1/", "choice=1&csrf_token={csrf}")).status == 303)
+    assert(checked(client.post("/accounts/sign-in/", "username=staff&password=test-password&csrf_token={csrf}")).status == 303)
+    let editor = checked(client.get("/admin/questions/?id=1"))
+    let edit_csrf = token(editor.body)
+    assert(checked(client.post("/admin/questions/?id=1", "title=Persistent&csrf_token={edit_csrf}")).status == 303)
+  }
+  let stored = checked(polls.open_table(database))
+  assert(stored.version == 2 && stored.rows.at(0).title.eq("Persistent"))
+  assert(stored.rows.at(0).choices.at(0).votes == 1)
+  let contents = fs.read_to_string(database).unwrap()
+  assert(contents.split("\n").len() == 2)
+  var reopened = testing.client(checked(polls.application_on(secret, hash, database)))
+  let page = checked(reopened.get("/polls/1/"))
+  assert(page.body.contains("Persistent") && page.body.contains("1 votes"))
+  let _ = fs.remove_file(database).unwrap()
+}
+
+test "a failed web write does not edit either snapshot and can be retried" {
+  let nonce = crypto.random_hex(8).unwrap()
+  let directory = "/tmp/yurt-write-{nonce}"
+  let backup = "{directory}-backup"
+  let database = "{directory}/polls.kv"
+  let _ = fs.create_dir(directory).unwrap()
+  var client = testing.client(checked(polls.application_on("tests only: at least thirty-two bytes", "", database)))
+  let page = checked(client.get("/polls/1/"))
+  let csrf = token(page.body)
+  let _ = fs.rename(directory, backup).unwrap()
+  assert(checked(client.post("/polls/1/", "choice=1&csrf_token={csrf}")).status == 503)
+  let unchanged = checked(client.get("/polls/1/"))
+  assert(unchanged.body.contains("0 votes"))
+  let _ = fs.rename(backup, directory).unwrap()
+  let before_retry = checked(polls.open_table(database))
+  assert(before_retry.rows.at(0).choices.at(0).votes == 0)
+  assert(checked(client.post("/polls/1/", "choice=1&csrf_token={csrf}")).status == 303)
+  let after_retry = checked(polls.open_table(database))
+  assert(after_retry.rows.at(0).choices.at(0).votes == 1)
+  let _ = fs.remove_file(database).unwrap()
+  let _ = fs.remove_dir(directory).unwrap()
+}
+
+test "concurrent web votes are serialized before publishing" {
+  let nonce = crypto.random_hex(8).unwrap()
+  let database = "/tmp/yurt-concurrent-{nonce}.kv"
+  let app = checked(polls.application_on("tests only: at least thirty-two bytes", "", database))
+  let client = Shared.new(server.test_client(move app))
+  let page = checked(client.get().request("GET /polls/1/ HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+  let csrf = token(page.body)
+  let full_cookie = testing.header(page, "Set-Cookie").unwrap()
+  let parts = full_cookie.split(";")
+  let body = "choice=1&csrf_token={csrf}"
+  let raw = "POST /polls/1/ HTTP/1.1\r\nHost: localhost\r\nCookie: {parts.at(0)}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {body.len()}\r\n\r\n{body}"
+  scope {
+    let first_client = client.clone()
+    let second_client = client.clone()
+    let first_request = raw.clone()
+    let first = spawn move { return checked(first_client.get().request(first_request)).status }
+    let second = spawn move { return checked(second_client.get().request(raw)).status }
+    assert(first.join().unwrap() == 303)
+    assert(second.join().unwrap() == 303)
+  }
+  let stored = checked(polls.open_table(database))
+  assert(stored.rows.at(0).choices.at(0).votes == 2)
   let _ = fs.remove_file(database).unwrap()
 }

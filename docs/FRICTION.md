@@ -1605,16 +1605,18 @@ Binding the result separately and using `match move outcome` works and leaves th
 
 ### 379. Yurt has no standard SQLite driver
 
-The standard library has `std.kv` and filesystem primitives, but no SQLite module. Yurt saves typed,
-versioned snapshots in KV, and the Polls commands demonstrate migrations and offline writes without an
-external executable or shared library. A standard SQLite binding would add queries, constraints and transactions.
+The standard library has `std.kv` and filesystem primitives. A portable SQLite binding is absent, and
+Yurt keeps its stdlib-only dependency policy. The next step is a `std.sqlite` API for prepared statements
+with bound parameters and transactions on a connection that one writer owns. Once available, add a Yurt
+adapter that imports the versioned KV snapshot transactionally and records applied migrations. Verify rollback,
+concurrent updates, reopening and migration from the existing Polls store before switching the example.
 
 ### 380. File writes cannot run in a Locked.with closure
 
 In Polls, `questions.with(|table| storage.save(store, "polls", table))` is rejected because `std.kv.set`
-may wait via `std.fs.write`. This is an intentional deadlock check. Yurt keeps live web mutations in
-memory and exposes offline writes. A dedicated writer owning the table and handling requests through a
-channel would permit persistent web updates without allowing arbitrary I/O under a lock.
+may wait via `std.fs.write`. This deadlock check stays in place. Polls now serializes each read/modify/write
+operation with a process-local atomic gate. It takes a copy under the table lock, writes the replacement
+outside the lock and publishes the new table after the write succeeds.
 
 ### 381. Multipart uploads carry arbitrary bytes in String
 

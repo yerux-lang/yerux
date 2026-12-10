@@ -9,6 +9,7 @@ import std.kv
 import std.crypto
 import std.http.server
 import std.json
+import std.time
 import std.validation
 
 pub struct Choice { id: Int, label: String, votes: Int }
@@ -42,6 +43,8 @@ impl admin.Model for Question {
 
 pub struct Polls {
   questions: Locked<models.Table<Question>>,
+  database: String,
+  writing: Atomic<Bool>,
   staff_hash: String,
   panel: admin.Admin,
 }
@@ -91,7 +94,7 @@ pub fn application_on(secret: view String, staff_hash: view String, database: vi
   let _ = router.route("/admin/questions/", "admin:questions", move editors)?
   router.before_request(reject_trace)
   router.after_request(no_store)
-  let state = Polls { questions: Locked.new(move questions), staff_hash: staff_hash.clone(), panel: move panel }
+  let state = Polls { questions: Locked.new(move questions), database: database.clone(), writing: Atomic<Bool>.new(false), staff_hash: staff_hash.clone(), panel: move panel }
   return Ok(yurt.app(move state, move accounts, move pages, move router))
 }
 
@@ -201,7 +204,7 @@ impl yurt.View for Polls {
     }
     let id = poll_id(context)
     let choice = form.choice
-    let status = self.questions.with(|table| {
+    let status = update_table(self, |table| {
       for q in 0..table.rows.len() {
         if table.rows.at(q).id != id { continue }
         for c in 0..table.rows.at(q).choices.len() {
@@ -216,6 +219,7 @@ impl yurt.View for Polls {
     })
     if status == 404 { return server.text(404, "no such question") }
     if status == 409 { return server.text(409, "vote counter is full") }
+    if status == 503 { return server.text(503, "could not record vote") }
     if status != 200 {
       var errors = validation.new()
       validation.add(errors, "choice", "is not one of this question's choices")
@@ -224,6 +228,25 @@ impl yurt.View for Polls {
     let args = id_arg(id)
     return yurt.redirect_to(services, "polls:detail", args)
   }
+}
+
+fn release_writer(writing: view Atomic<Bool>) { writing.store(false) }
+
+// Keep reads on the previous snapshot while a writer commits. The gate serializes the full
+// read/modify/write sequence. The Locked closures never perform filesystem operations.
+fn update_table(state: view Polls, change: view fn(mut models.Table<Question>) -> Int) -> Int {
+  let started = time.monotonic_ns()
+  while !state.writing.compare_swap(false, true) {
+    if time.monotonic_ns() - started >= 2000000000 { return 503 }
+    time.sleep_ms(1)
+  }
+  defer release_writer(state.writing)
+  var candidate = state.questions.with(|table| models.Table<Question> { rows: table.rows.clone(), version: table.version })
+  let status = change(candidate)
+  if status != 200 { return status }
+  if !persist(state.database, candidate) { return 503 }
+  state.questions.with(|table| { table.rows = candidate.rows.clone() })
+  return 200
 }
 
 fn login_form(_state: view Polls, services: view yurt.Services, context: view yurt.Context, request: view server.Request) -> server.Response {
@@ -323,7 +346,7 @@ fn save_question(state: view Polls, services: view yurt.Services, context: view 
   let title = form.title.trim()
   if title.is_empty() || title.len() > 256 { return server.text(422, "title must contain 1–256 bytes") }
   let id = edit_id(request)
-  let status = state.questions.with(|table| {
+  let status = update_table(state, |table| {
     for i in 0..table.rows.len() {
       if table.rows.at(i).id != id { continue }
       table.rows[i].title = title.clone()
@@ -391,10 +414,7 @@ pub fn open_table(database: view String) -> Result<models.Table<Question>, Strin
 
 fn persist(database: view String, rows: view models.Table<Question>) -> Bool {
   if database.is_empty() { return true }
-  match kv.open(database) {
-    Ok(store) => { return storage.save<Question>(store, "polls", rows).is_ok() }
-    Err(_) => { return false }
-  }
+  return storage.replace_snapshot<Question>(database, "polls", rows).is_ok()
 }
 
 
