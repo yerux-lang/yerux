@@ -1,0 +1,313 @@
+// The `jwt` example of Axum: a token for a client's credentials, and routes that need it, guarded by a middleware.
+//
+//   yerux run                 a tour in the process
+//   yerux run -- serve 3000   on http://127.0.0.1:3000 (JWT_SECRET signs the tokens)
+import yawl
+import yawl.testing
+import std.base64
+import std.crypto
+import std.env
+import std.hash
+import std.http.server
+import std.json
+import std.time
+
+struct Auth { secret: String, client_secret: String, stop: server.Stop, quota: Shared<yawl.RateLimit> }
+
+/// The errors of the application, each with its answer.
+enum AuthError { MissingCredentials, WrongCredentials, InvalidToken }
+
+impl yawl.IntoResponse for AuthError {
+  fn into_response(self) -> yawl.Response {
+    var code = 401
+    var message = String.from("Invalid token")
+    match self {
+      MissingCredentials => {
+        code = 400
+        message = String.from("Missing credentials")
+      }
+      WrongCredentials => { message = String.from("Wrong credentials") }
+      InvalidToken => {}
+    }
+    var body = json.record()
+    body.put_str("error", message)
+    return yawl.status(code, yawl.json_response(body.value()))
+  }
+}
+
+// `?` on an AuthError answers with it
+fn rejection_from_auth_error(error: AuthError) -> yawl.Rejection {
+  return yawl.reject_with(error.into_response())
+}
+
+// ── JWT with HS256 ──
+
+// base64url without padding
+fn url_safe(s: view String) -> String {
+  return base64.encode(s).replace("+", "-").replace("/", "_").replace("=", "")
+}
+
+fn from_url_safe(s: view String) -> Result<String, String> {
+  var text = s.replace("-", "+").replace("_", "/")
+  while text.len() % 4 != 0 { text.push_str("=") }
+  return base64.decode(text)
+}
+
+fn nibble(b: Int) -> Int {
+  if b >= 97 { return b - 87 }
+  return b - 48
+}
+
+// the bytes of a hexadecimal digest
+fn raw_bytes(hex: view String) -> String {
+  var out = String.new()
+  var i = 0
+  while i + 1 < hex.len() {
+    out.push_byte(nibble(hex.byte(i)) * 16 + nibble(hex.byte(i + 1)))
+    i = i + 2
+  }
+  return move out
+}
+
+fn signature(secret: view String, signed: view String) -> String {
+  return url_safe(raw_bytes(hash.hmac_sha256(secret, signed)))
+}
+
+fn issue_token(secret: view String, subject: view String, lifetime_s: Int) -> String {
+  var claims = json.record()
+  claims.put_str("sub", subject)
+  claims.put_int("exp", time.unix_secs() + lifetime_s)
+  let head = url_safe("{{\"alg\":\"HS256\",\"typ\":\"JWT\"}}")
+  let body = url_safe(claims.to_json())
+  let signed = "{head}.{body}"
+  return "{signed}.{signature(secret, signed)}"
+}
+
+// the subject of a token that is ours and not expired
+fn subject_of(secret: view String, token: view String) -> Result<String, AuthError> {
+  let parts = token.split(".")
+  if parts.len() != 3 { return Err(AuthError.InvalidToken) }
+  let signed = "{parts.at(0)}.{parts.at(1)}"
+  if !crypto.constant_time_eq(signature(secret, signed), parts.at(2)) { return Err(AuthError.InvalidToken) }
+  let text = match from_url_safe(parts.at(1)) {
+    Ok(value) => { move value }
+    Err(_) => { return Err(AuthError.InvalidToken) }
+  }
+  let claims = match json.parse(text) {
+    Ok(value) => { move value }
+    Err(_) => { return Err(AuthError.InvalidToken) }
+  }
+  match json.get_int(claims, "exp") {
+    Some(expires) => { if expires < time.unix_secs() { return Err(AuthError.InvalidToken) } }
+    None => { return Err(AuthError.InvalidToken) }
+  }
+  match json.get_str(claims, "sub") {
+    Some(subject) => { return Ok(subject.clone()) }
+    None => { return Err(AuthError.InvalidToken) }
+  }
+}
+
+// ── routes ──
+
+fn credentials(body: view json.Value) -> Result < (String, String), AuthError > {
+  let id = match json.get_str(body, "client_id") {
+    Some(value) => { value.clone() }
+    None => { return Err(AuthError.MissingCredentials) }
+  }
+  let secret = match json.get_str(body, "client_secret") {
+    Some(value) => { value.clone() }
+    None => { return Err(AuthError.MissingCredentials) }
+  }
+  return Ok((move id, move secret))
+}
+
+fn authorize(auth: view Auth, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let body = req.json_body()?
+  let sent = credentials(body)?
+  if !sent.0.eq("foo") || !crypto.constant_time_eq(sent.1, auth.client_secret) { return Err(rejection_from_auth_error(AuthError.WrongCredentials)) }
+  var out = json.record()
+  out.put_str("access_token", issue_token(auth.secret, sent.0, 3600))
+  out.put_str("token_type", "Bearer")
+  return Ok(yawl.json_response(out.value()))
+}
+
+// a middleware: the routes behind it only run with a valid token, whose subject they find in the extensions
+fn require_token(auth: view Auth, req: mut yawl.Request, next: view yawl.Next<Auth>) -> yawl.Response {
+  let token = match req.bearer() {
+    Ok(value) => { move value }
+    Err(_) => { return AuthError.InvalidToken.into_response() }
+  }
+  match subject_of(auth.secret, token) {
+    Ok(subject) => {
+      req.extensions.insert(String.from("subject"), subject.clone())
+      return next.run(auth, req)
+    }
+    Err(problem) => { return problem.into_response() }
+  }
+}
+
+fn protected(auth: view Auth, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  var subject = String.new()
+  let at = req.extensions.find("subject")
+  if at >= 0 { subject = req.extensions.vals.at(at).clone() }
+  return Ok(yawl.text("Welcome to the protected area, {subject}"))
+}
+
+fn report(auth: view Auth, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let pages = req.param_int("pages")?
+  if pages < 1 || pages > 8 { return Err(yawl.reject(400, "pages must be in 1..8")) }
+  var notes = String.new()
+  for page in 0..pages { notes.push_str("Report page {page}: the authenticated service is ready.\n") }
+  var result = json.record()
+  result.put_int("pages", pages)
+  result.put_str("notes", notes)
+  return Ok(yawl.json_response(result.value()))
+}
+
+fn shutdown(auth: view Auth, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  auth.stop.request()
+  return Ok(yawl.empty(204))
+}
+
+fn events(auth: view Auth, req: view yawl.Request, out: mut server.Stream) {
+  if !auth.quota.get().allow() { let _ = out.start(429, "text/plain"); return }
+  let token = match req.bearer() {
+    Ok(value) => { move value }
+    Err(_) => { let _ = out.start(401, "text/plain"); return }
+  }
+  let subject = match subject_of(auth.secret, token) {
+    Ok(value) => { move value }
+    Err(_) => { let _ = out.start(401, "text/plain"); return }
+  }
+  if !out.start(200, "text/event-stream") { return }
+  if !out.open() || !out.event("ready", subject) { return }
+  if out.open() { let _ = out.event("complete", "Report service ready") }
+}
+
+fn application(secret: String, client_secret: String, stop: view server.Stop, quota: Int, trace: Bool) -> yawl.App<Auth> {
+  var guarded = yawl.router < Auth > ()
+  guarded.get("/protected", protected)
+  guarded.get("/report/:pages", report)
+  guarded.post("/shutdown", shutdown)
+  guarded.route_layer(yawl.Layer<Auth>.FromFn(require_token))
+  var routes = yawl.router < Auth > ()
+  routes.post("/authorize", authorize)
+  routes.merge(move guarded)
+  routes.get_stream("/events", events)
+  routes.layer(yawl.Layer<Auth>.Gzip)
+  let limit = Shared.new(yawl.rate_limit(quota, 60000))
+  routes.layer(yawl.Layer<Auth>.Rate(limit.clone()))
+  routes.layer(yawl.Layer<Auth>.Cors(yawl.cors("http://localhost:3000")))
+  if trace { routes.layer(yawl.Layer<Auth>.Trace) }
+  return yawl.app(Auth { secret: move secret, client_secret: move client_secret, stop: stop.share(), quota: move limit }, move routes)
+}
+
+fn demo(stop: view server.Stop, quota: Int) -> yawl.App<Auth> {
+  return application(String.from("local in-process demonstration key"), String.from("bar"), stop, quota, false)
+}
+
+fn client_credentials(id: view String, secret: view String) -> json.Value {
+  var out = json.record()
+  out.put_str("client_id", id)
+  out.put_str("client_secret", secret)
+  return out.value()
+}
+
+// the token of the answer of /authorize
+fn token_in(body: view String) -> String {
+  match json.parse(body) {
+    Ok(value) => {
+      match json.get_str(value, "access_token") {
+        Some(token) => { return token.clone() }
+        None => {}
+      }
+    }
+    Err(_) => {}
+  }
+  return String.new()
+}
+
+fn bearer(token: view String) -> List<String> {
+  var headers = List<String>.new()
+  headers.push("Authorization: Bearer {token}")
+  return move headers
+}
+
+test "a token opens the protected route" {
+  let client = testing.client(demo(server.stop_handle(), 100))
+  let given = client.post_json("/authorize", client_credentials("foo", "bar"))
+  assert(given.status == 200)
+  let token = token_in(given.body)
+  let answer = client.send("GET", "/protected", bearer(token), "")
+  assert(answer.body.eq("Welcome to the protected area, foo"))
+}
+
+test "no token, a forged one and wrong credentials" {
+  let client = testing.client(demo(server.stop_handle(), 100))
+  assert(client.get("/protected").status == 401)
+  let forged = issue_token("another secret", "foo", 3600)
+  assert(client.send("GET", "/protected", bearer(forged), "").status == 401)
+  let expired = issue_token("local in-process demonstration key", "foo", -10)
+  assert(client.send("GET", "/protected", bearer(expired), "").status == 401)
+  assert(client.post_json("/authorize", client_credentials("foo", "no")).status == 401)
+  assert(client.post_json("/authorize", json.record().value()).status == 400)
+  assert(client.get("/nothing").status == 404)
+}
+
+test "typed REST, gzip, CORS and authenticated event stream" {
+  let stop = server.stop_handle()
+  let client = testing.client(demo(stop, 100))
+  let given = client.post_json("/authorize", client_credentials("foo", "bar"))
+  let token = token_in(given.body)
+  assert(client.send("GET", "/report/no", bearer(token), "").status == 400)
+  var headers = bearer(token)
+  headers.push(String.from("Accept-Encoding: gzip"))
+  headers.push(String.from("Origin: http://localhost:3000"))
+  let compressed = client.send("GET", "/report/8", headers, "")
+  assert(compressed.status == 200)
+  let encoding = testing.header(compressed, "Content-Encoding")
+  assert(encoding.eq("gzip"))
+  let origin = testing.header(compressed, "Access-Control-Allow-Origin")
+  assert(origin.eq("http://localhost:3000"))
+  assert(client.get("/events").status == 401)
+  let stream = client.send("GET", "/events", bearer(token), "")
+  assert(stream.status == 200)
+  let kind = testing.header(stream, "Content-Type")
+  assert(kind.eq("text/event-stream"))
+  assert(stream.body.eq("event: ready\ndata: foo\n\nevent: complete\ndata: Report service ready\n\n"))
+  assert(client.send("POST", "/shutdown", bearer(token), "").status == 204)
+  assert(stop.requested())
+}
+
+test "rate quota is shared across buffered and streaming routes" {
+  let client = testing.client(demo(server.stop_handle(), 2))
+  assert(client.get("/protected").status == 401)
+  assert(client.get("/missing").status == 404)
+  assert(client.get("/protected").status == 429)
+  assert(client.get("/events").status == 429)
+}
+
+fn require_secret(name: view String) -> String {
+  match env.get(name) {
+    Some(value) => { if value.len() >= 32 { return move value } }
+    None => {}
+  }
+  panic("set {name} to a private secret of at least 32 bytes")
+}
+
+fn main() {
+  let given = env.args()
+  let stop = server.stop_handle()
+  if given.len() >= 2 && given.at(1).eq("serve") {
+    var port = 3000
+    if given.len() >= 3 && !given.at(2).parse_int(port) { panic("not a port") }
+    let site = application(require_secret("JWT_SECRET"), require_secret("CLIENT_SECRET"), stop, 120, true)
+    let _ = yawl.serve_until(move site, port, server.config(), stop)
+    return
+  }
+  let client = testing.client(demo(stop, 100))
+  print(client.get("/protected").body)
+  let token = token_in(client.post_json("/authorize", client_credentials("foo", "bar")).body)
+  print(client.send("GET", "/protected", bearer(token), "").body)
+  print(client.send("GET", "/events", bearer(token), "").body)
+}

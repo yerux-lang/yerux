@@ -1,0 +1,200 @@
+import polls
+import yurt.auth
+import yurt.models
+import yurt.testing
+import yurt.urls
+import std.crypto
+import std.fs
+
+fn checked<R>(result: Result<R, String>) -> R {
+  match move result {
+    Ok(value) => { return move value }
+    Err(problem) => { panic(problem) }
+  }
+}
+
+fn token(body: view String) -> String {
+  let marker = String.from("name=\"csrf_token\" value=\"")
+  let start = body.find(marker)
+  assert(start >= 0)
+  let first = start + marker.len()
+  let key = body.slice(first, first + 64)
+  assert(body.byte(first + 64) == 34)
+  return move key
+}
+
+test "named URL resolution and reversal" {
+  var conf = urls.conf()
+  let _ = checked(conf.add("/questions/<int:id>/", "polls:detail"))
+  let _ = checked(conf.add("/<name>/", "root:name"))
+  let _ = checked(conf.add("/assets/<path:file>", "file"))
+  let _ = checked(conf.add("/<path:tail>", "fallback"))
+  assert(conf.add("/different/", "polls:detail").is_err())
+  assert(conf.add("/<path:where>/index", "invalid").is_err())
+  var args = List < (String, String) >.new()
+  args.push(("id", "42"))
+  let detail = checked(conf.reverse("polls:detail", args))
+  assert(detail.eq("/questions/42/"))
+  let found = conf.resolve(detail)
+  match found {
+    Some(hit) => {
+      assert(hit.name.eq("polls:detail"))
+      assert(hit.param("id").unwrap().eq("42"))
+    }
+    None => { panic("expected poll detail") }
+  }
+  args.set(0, (String.from("id"), String.from("x")))
+  assert(conf.reverse("polls:detail", args).is_err())
+  assert(conf.resolve("/%FF").is_none())
+  args.set(0, (String.from("name"), String.from("niño/a")))
+  assert(checked(conf.reverse("root:name", args)).eq("/ni%C3%B1o%2Fa/"))
+  let unicode = conf.resolve("/ni%C3%B1o%2Fa/").unwrap()
+  assert(unicode.param("name").unwrap().eq("niño/a"))
+  args.set(0, (String.from("tail"), String.from("/example.com")))
+  assert(conf.reverse("fallback", args).is_err())
+}
+
+struct Row { id: Int, name: String }
+
+derive Clone for Row
+
+fn seed(rows: mut List<Row>) -> Result<Bool, String> {
+  rows.push(Row { id: 2, name: String.from("two") })
+  rows.push(Row { id: 1, name: String.from("one") })
+  return Ok(true)
+}
+
+fn failed(rows: mut List<Row>) -> Result<Bool, String> {
+  rows.push(Row { id: 3, name: String.from("three") })
+  return Err("rolled back")
+}
+
+fn compare(a: view Row, b: view Row) -> Int { return a.id - b.id }
+
+test "derived models, QuerySet and transactional data migrations" {
+  var table = models.table < Row > ()
+  var plan = List<models.Migration<Row>>.new()
+  plan.push(models.Migration<Row> { version: 1, apply: seed })
+  assert(checked(models.migrate(table, plan)) == 1)
+  assert(checked(models.migrate(table, plan)) == 1)
+  plan.push(models.Migration<Row> { version: 2, apply: failed })
+  assert(models.migrate(table, plan).is_err())
+  assert(table.version == 1)
+  let rows = table.all()
+  assert(rows.count() == 2)
+  match rows.get() {
+    Err(models.GetError.MultipleObjects) => {}
+    _ => { panic("expected multiple results") }
+  }
+  let sorted = rows.order_by(compare)
+  assert(sorted.rows.at(0).id == 1)
+  let one = sorted.exclude(|row| row.name.is_empty()).filter(|row| row.id == 1)
+  let first = one.get().unwrap()
+  assert(first.name.eq("one"))
+  let empty = rows.filter(|row| row.id == 100)
+  match empty.get() {
+    Err(models.GetError.DoesNotExist) => {}
+    _ => { panic("expected no results") }
+  }
+}
+
+test "polls tutorial, forms and inherited templates" {
+  let site = checked(polls.application("tests only: at least thirty-two bytes", ""))
+  var client = testing.client(move site)
+  let home = checked(client.get("/"))
+  assert(home.status == 200)
+  assert(home.body.contains("<title>Yerux polls</title>"))
+  assert(home.body.contains("/polls/1/"))
+  assert(home.body.contains("&lt;friendly&gt;"))
+  let page = checked(client.get("/polls/1/"))
+  assert(page.status == 200)
+  assert(page.body.contains("<title>What makes a compiler &lt;friendly&gt;?</title>"))
+  assert(page.body.contains("Ownership types"))
+  assert(page.body.contains("0 votes"))
+  let csrf = token(page.body)
+  let no_slash = checked(client.get("/polls/1"))
+  assert(no_slash.status == 404)
+  let missing = checked(client.get("/polls/k/"))
+  assert(missing.status == 404)
+  let forbidden = checked(client.post("/polls/1/", "choice=1"))
+  assert(forbidden.status == 403)
+  let duplicate = checked(client.post("/polls/1/", "choice=1&csrf_token={csrf}&csrf_token={csrf}"))
+  assert(duplicate.status == 400)
+  let wrong = checked(client.post("/polls/1/", "choice=999&csrf_token={csrf}"))
+  assert(wrong.status == 422)
+  let invalid = checked(client.post("/polls/1/", "choice=oops&csrf_token={csrf}"))
+  assert(invalid.status == 422)
+  let voted = checked(client.post("/polls/1/", "choice=1&csrf_token={csrf}"))
+  assert(voted.status == 303)
+  assert(testing.header(voted, "Location").unwrap().eq("/polls/1/"))
+  let results = checked(client.get("/polls/1/"))
+  assert(results.body.contains("1 votes"))
+  let method = checked(client.send("PUT", "/polls/1/", "", ""))
+  assert(method.status == 405)
+  assert(testing.header(method, "Allow").unwrap().eq("GET, POST, HEAD"))
+  let head = checked(client.send("HEAD", "/polls/1/", "", ""))
+  assert(head.status == 200)
+  let blocked = checked(client.send("TRACE", "/", "", ""))
+  assert(blocked.status == 405)
+  assert(testing.header(blocked, "Cache-Control").unwrap().eq("no-store"))
+  assert(testing.header(no_slash, "X-Content-Type-Options").unwrap().eq("nosniff"))
+}
+
+test "staff login, admin permission, session rotation and logout" {
+  let hash = match crypto.hash_password_with("test-password", 8) {
+    Ok(value) => { move value }
+    Err(_) => { panic("could not prepare test credentials") }
+  }
+  let site = checked(polls.application("tests only: at least thirty-two bytes", hash))
+  var client = testing.client(move site)
+  let denied = checked(client.get("/admin/questions/"))
+  assert(denied.status == 401)
+  let login = checked(client.get("/accounts/login/"))
+  let csrf = token(login.body)
+  let old_cookie = client.cookie.clone()
+  let invalid = checked(client.post("/accounts/sign-in/", "username=staff&password=wrong&csrf_token={csrf}"))
+  assert(invalid.status == 401)
+  let signed_in = checked(client.post("/accounts/sign-in/", "username=staff&password=test-password&csrf_token={csrf}"))
+  assert(signed_in.status == 303)
+  assert(!client.cookie.eq(old_cookie))
+  let directory = checked(client.get("/admin/"))
+  assert(directory.body.contains("/admin/questions/"))
+  let table = checked(client.get("/admin/questions/"))
+  assert(table.status == 200)
+  assert(table.body.contains("<th>question</th>"))
+  assert(table.body.contains("&lt;friendly&gt;"))
+  assert(table.body.contains("?id=1"))
+  let editor = checked(client.get("/admin/questions/?id=1"))
+  assert(editor.body.contains("name=\"title\""))
+  let edit_csrf = token(editor.body)
+  assert(checked(client.post("/admin/questions/?id=1", "title=Unsafe")).status == 403)
+  assert(checked(client.post("/admin/questions/?id=1", "title=&csrf_token={edit_csrf}")).status == 422)
+  assert(checked(client.post("/admin/questions/?id=1", "title=Changed&csrf_token={edit_csrf}")).status == 303)
+  let changed = checked(client.get("/"))
+  assert(changed.body.contains("Changed"))
+  let account = checked(client.get("/accounts/login/"))
+  let new_csrf = token(account.body)
+  assert(!new_csrf.eq(csrf))
+  let stale = checked(client.post("/accounts/logout/", "confirm=true&csrf_token={csrf}"))
+  assert(stale.status == 403)
+  let logout = checked(client.post("/accounts/logout/", "confirm=true&csrf_token={new_csrf}"))
+  assert(logout.status == 303)
+  let again = checked(client.get("/admin/questions/"))
+  assert(again.status == 401)
+  let no_rights = Some(auth.User { name: String.from("reader"), permissions: List<String>.new() })
+  match auth.require(no_rights, "polls.view_question") {
+    Err(status) => { assert(status == 403) }
+    _ => { panic("expected rejection without a grant") }
+  }
+}
+
+test "offline migrations and model edits persist across reopening" {
+  let nonce = crypto.random_hex(8).unwrap()
+  let database = "/tmp/yurt-{nonce}.kv"
+  let original = checked(polls.open_table(database))
+  assert(original.version == 2)
+  assert(checked(polls.rename(database, 1, "Evergreen")))
+  let reopened = checked(polls.open_table(database))
+  assert(reopened.version == 2 && reopened.rows.at(0).title.eq("Evergreen"))
+  let _ = fs.remove_file(database).unwrap()
+}

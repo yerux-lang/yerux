@@ -1,0 +1,35 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    env:
+      YERUX_VERSION: ${{ vars.YERUX_VERSION }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out the compatible compiler until its first release
+        if: env.YERUX_VERSION == ''
+        uses: actions/checkout@v4
+        with:
+          repository: yerux-lang/yerux
+          ref: c6fa8d82a0d936c3bd538257470dddb168e83a9f
+          path: upstream-yerux
+      - name: Install Yerux
+        run: |
+          if [[ -n "$YERUX_VERSION" ]]; then
+            curl --fail --silent --show-error --location https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh -o "$RUNNER_TEMP/yerux-install.sh"
+            sh "$RUNNER_TEMP/yerux-install.sh" --prefix "$RUNNER_TEMP/yerux"
+          else
+            cargo build --locked --release --manifest-path upstream-yerux/Cargo.toml
+            stage="$RUNNER_TEMP/yerux-stage"
+            mkdir -p "$stage/bin"
+            cp upstream-yerux/install.sh "$stage/install.sh"
+            cp upstream-yerux/target/release/yerux "$stage/bin/yerux"
+            sh "$stage/install.sh" --prefix "$RUNNER_TEMP/yerux"
+          fi
+          printf '%s\n' "$RUNNER_TEMP/yerux/bin" >> "$GITHUB_PATH"
+      - name: Test the package and examples
+        run: bash check.sh

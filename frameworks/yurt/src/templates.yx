@@ -1,0 +1,27 @@
+import template_engine as engine
+import std.fs
+import std.http.server
+import std.json
+
+pub type Templates = engine.Templates
+
+pub fn registry() -> Templates { return engine.templates() }
+
+/// Load a trusted template at startup. Names and filenames come from the application.
+pub fn load(templates: mut Templates, name: view String, path: view String) -> Result<Bool, String> {
+  match fs.read_to_string(path) {
+    Ok(source) => { templates.add(name, source); return Ok(true) }
+    Err(problem) => { return Err("{path}: {problem.message}") }
+  }
+}
+
+pub fn render(templates: view Templates, name: view String, data: json.Value) -> Result<String, String> {
+  return engine.render(templates, name, move data, List<engine.Link>.new())
+}
+
+pub fn html(templates: view Templates, name: view String, data: json.Value) -> server.Response {
+  match render(templates, name, move data) {
+    Ok(page) => { return server.response(200, "text/html; charset=utf-8", page) }
+    Err(_) => { return server.text(500, "template could not be rendered") }
+  }
+}

@@ -1,0 +1,57 @@
+import polls
+import yurt
+import yurt.testing
+import std.env
+
+fn main() { env.exit(run()) }
+
+fn run() -> Int {
+  let args = env.args()
+  if args.len() == 3 && args.at(1).eq("migrate") {
+    match polls.open_table(args.at(2)) {
+      Ok(table) => { print("polls schema version {table.version}"); return 0 }
+      Err(problem) => { print(problem); return 1 }
+    }
+  }
+  if args.len() == 5 && args.at(1).eq("rename") {
+    var id = 0
+    if !args.at(3).parse_int(id) { print("invalid question id"); return 2 }
+    match polls.rename(args.at(2), id, args.at(4)) {
+      Ok(_) => { print("renamed question {id}"); return 0 }
+      Err(problem) => { print(problem); return 1 }
+    }
+  }
+  var database = String.new()
+  var serve_port = 0
+  var key = String.from("in-process tutorial only; not a deployed secret")
+  var staff_hash = String.new()
+  if args.len() > 1 {
+    if args.len() != 3 || !args.at(1).eq("serve") || !args.at(2).parse_int(serve_port) || serve_port <= 0 || serve_port > 65535 {
+      print("usage: yerux run src/main.yx -- serve PORT | migrate DATABASE | rename DATABASE ID TITLE")
+      return 2
+    }
+    key = match env.get("POLLS_SESSION_KEY") {
+      Some(value) => { move value }
+      None => { print("set POLLS_SESSION_KEY to a secret of at least 32 bytes"); return 2 }
+    }
+    database = match env.get("POLLS_DATABASE") {
+      Some(path) => { move path }
+      None => { String.new() }
+    }
+    staff_hash = match env.get("POLLS_STAFF_HASH") {
+      Some(value) => { move value }
+      None => { String.new() }
+    }
+  }
+  let site = match polls.application_on(key, staff_hash, database) {
+    Ok(value) => { move value }
+    Err(problem) => { print(problem); return 1 }
+  }
+  if serve_port > 0 { return yurt.serve(move site, serve_port) }
+  var client = testing.client(move site)
+  match client.get("/") {
+    Ok(answer) => { print(answer.body); if answer.status != 200 { return 1 } }
+    Err(problem) => { print(problem); return 1 }
+  }
+  return 0
+}

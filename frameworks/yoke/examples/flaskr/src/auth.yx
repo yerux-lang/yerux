@@ -1,0 +1,102 @@
+// The `auth` blueprint: register, log in, log out.
+import db
+import yoke
+import std.crypto
+import std.json
+
+pub fn register_routes(app: mut yoke.App<db.Flaskr>) {
+  app.before_request(load_logged_in_user)
+  app.route("GET,POST", "/register", "register", register)
+  app.route("GET,POST", "/login", "login", login)
+  app.post("/logout", "logout", logout)
+}
+
+/// The id of the user of the request; for views that need one, `?` sends the others to the login page.
+pub fn login_required(c: view yoke.Context) -> Result<Int, yoke.Abort> {
+  match c.g("user") {
+    Some(user) => {
+      match json.get_int(user, "id") {
+        Some(id) => { return Ok(id) }
+        None => {}
+      }
+    }
+    None => {}
+  }
+  return Err(yoke.redirect_instead(c.url_for("auth.login")?))
+}
+
+fn load_logged_in_user(site: view db.Flaskr, c: mut yoke.Context) -> Result<Option<yoke.Response>, yoke.Abort> {
+  var id = 0
+  match c.session_get("user_id") {
+    Some(stored) => { if !stored.parse_int(id) { return Ok(None) } }
+    None => { return Ok(None) }
+  }
+  let name = site.db.with(|data| {
+    let at = data.user_with(id)
+    if at < 0 { return String.new() }
+    return data.users.at(at).username.clone()
+  })
+  if name.is_empty() { return Ok(None) }
+  var user = json.record()
+  user.put_int("id", id)
+  user.put_str("username", name)
+  c.set_g("user", user.value())
+  return Ok(None)
+}
+
+// what the register form misses, "" when nothing
+fn missing(username: view String, password: view String) -> String {
+  if username.is_empty() { return "Username is required." }
+  if password.is_empty() { return "Password is required." }
+  return ""
+}
+
+fn register(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  if c.method.eq("POST") {
+    let username = c.form("username")
+    let password = c.form("password")
+    var error = missing(username, password)
+    if error.is_empty() {
+      // hashing takes its time on purpose: done before taking the lock
+      let hash = match crypto.hash_password_with(password, site.password_iterations) {
+        Ok(made) => { move made }
+        Err(problem) => { return Err(yoke.abort_with(500, problem.message)) }
+      }
+      let added = site.db.with(|data| { return data.add_user(username, hash.clone()) })
+      if added { return c.redirect_to("auth.login") }
+      error = "User {username} is already registered."
+    }
+    c.flash(error)
+  }
+  let data = json.record()
+  return c.render("auth/register.html", data.value())
+}
+
+fn login(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  if c.method.eq("POST") {
+    let username = c.form("username")
+    let password = c.form("password")
+    var id = 0
+    var stored = String.new()
+    let found = site.db.with(|data| {
+      let at = data.user_named(username)
+      if at < 0 { return (0, String.new()) }
+      return (data.users.at(at).id, data.users.at(at).password.clone())
+    })
+    var error = String.new()
+    if found.0 == 0 { error = String.from("Incorrect username.") } else if !crypto.verify_password(password, found.1) { error = String.from("Incorrect password.") }
+    if error.is_empty() {
+      c.session_clear()
+      c.session_set("user_id", "{found.0}")
+      return c.redirect_to("blog.index")
+    }
+    c.flash(error)
+  }
+  let data = json.record()
+  return c.render("auth/login.html", data.value())
+}
+
+fn logout(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  c.session_clear()
+  return c.redirect_to("blog.index")
+}

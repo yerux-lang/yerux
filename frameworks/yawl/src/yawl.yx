@@ -1,0 +1,680 @@
+// yawl: a web framework in the style of Axum, over std.http.server.
+//
+//   struct Site {}
+//   fn hello(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+//     return Ok(yawl.text("Hello, {req.param("name")?}!"))
+//   }
+//   fn main() {
+//     var router = yawl.router<Site>()
+//     router.get("/hello/:name", hello)
+//     let _ = yawl.serve(yawl.app(Site {}, move router), 3000)
+//   }
+//
+// The router is built once and shared by the workers: handlers and middleware are `shared fn` values.
+import std.http.server
+import std.json
+import std.net
+import std.time
+import std.validation
+
+pub type Response = server.Response
+
+// ───────────────────────── answers ─────────────────────────
+
+pub fn text(body: view String) -> Response { return server.text(200, body) }
+
+pub fn html(body: view String) -> Response { return server.response(200, "text/html; charset=utf-8", body) }
+
+pub fn json_response(value: view json.Value) -> Response { return server.json(200, json.to_string(value)) }
+
+pub fn empty(code: Int) -> Response { return server.empty(code) }
+
+pub fn status(code: Int, answer: Response) -> Response {
+  answer.status = code
+  return move answer
+}
+
+pub fn header(answer: mut Response, name: view String, value: view String) { server.add_header(answer, name, value) }
+
+pub fn redirect(location: view String) -> Response {
+  var answer = server.empty(303)
+  server.add_header(answer, "Location", location)
+  return move answer
+}
+
+/// A type that can be the answer of a request.
+pub trait IntoResponse {
+  fn into_response(self) -> Response
+}
+
+/// Why a request was not served: it carries the answer to send. Extractors return it, and `?` sends it.
+pub struct Rejection { answer: Response }
+
+pub fn reject(code: Int, message: view String) -> Rejection {
+  return Rejection { answer: server.text(code, message) }
+}
+
+pub fn reject_with(answer: Response) -> Rejection { return Rejection { answer: move answer } }
+
+/// So that `Form.from_form(req.query)?` answers 422 with what is wrong.
+pub fn rejection_from_errors(errors: validation.Errors) -> Rejection {
+  var lines = String.new()
+  for i in 0..errors.fields.len() {
+    if i > 0 { lines.push_str("; ") }
+    lines.push_str("{errors.fields.at(i)}: {errors.messages.at(i)}")
+  }
+  return reject(422, lines)
+}
+
+// ───────────────────────── the request ─────────────────────────
+
+pub struct Request {
+  method: String,
+  path: String,
+  headers: List < (String, String) >,
+  body: String,
+  /// the `:name` and `*name` segments of the route
+  params: List < (String, String) >,
+  /// the pairs of the query string
+  query: List < (String, String) >,
+  /// the pattern of the route that matched, "" in the fallback
+  matched: String,
+  /// what a middleware leaves for the handler
+  extensions: Map<String,
+  String>,
+}
+
+fn lookup(pairs: view List < (String, String) >, name: view String) -> Option<String> {
+  for i in 0..pairs.len() {
+    if pairs.at(i).0.eq(name) { return Some(pairs.at(i).1.clone()) }
+  }
+  return None
+}
+
+impl Request {
+  fn param(view self, name: view String) -> Result<String, Rejection> {
+    match lookup(self.params, name) {
+      Some(value) => { return Ok(move value) }
+      None => { return Err(reject(500, "the route {self.matched} has no parameter `{name}`")) }
+    }
+  }
+
+  fn param_int(view self, name: view String) -> Result<Int, Rejection> {
+    let value = self.param(name)?
+    var n = 0
+    if !value.parse_int(n) { return Err(reject(400, "Invalid URL: cannot parse `{value}` to an Int")) }
+    return Ok(n)
+  }
+
+  fn query_param(view self, name: view String) -> Option<String> { return lookup(self.query, name) }
+
+  fn header(view self, name: view String) -> Option<String> {
+    let wanted = name.to_lower()
+    for i in 0..self.headers.len() {
+      if self.headers.at(i).0.to_lower().eq(wanted) { return Some(self.headers.at(i).1.clone()) }
+    }
+    return None
+  }
+
+  fn content_type(view self) -> String {
+    match self.header("content-type") {
+      Some(value) => { return value.to_lower() }
+      None => { return String.new() }
+    }
+  }
+
+  fn cookie(view self, name: view String) -> Option<String> {
+    match self.header("cookie") {
+      Some(line) => {
+        let pairs = line.split(";")
+        for i in 0..pairs.len() {
+          let pair = String.from(pairs.at(i).trim())
+          let equals = pair.find("=")
+          if equals > 0 && pair.slice(0, equals).eq(name) { return Some(pair.slice(equals + 1, pair.len())) }
+        }
+      }
+      None => {}
+    }
+    return None
+  }
+
+  /// The token of `Authorization: Bearer ..`; 401 without one.
+  fn bearer(view self) -> Result<String, Rejection> {
+    match self.header("authorization") {
+      Some(value) => {
+        if value.starts_with("Bearer ") && value.len() > 7 { return Ok(value.slice(7, value.len())) }
+      }
+      None => {}
+    }
+    var answer = server.text(401, "Missing bearer token")
+    server.add_header(answer, "WWW-Authenticate", "Bearer")
+    return Err(reject_with(move answer))
+  }
+
+  /// The body as JSON: 415 without the content type, 400 when it does not parse.
+  fn json_body(view self) -> Result<json.Value, Rejection> {
+    if !self.content_type().starts_with("application/json") {
+      return Err(reject(415, "Expected request with `Content-Type: application/json`"))
+    }
+    match json.parse(self.body) {
+      Ok(value) => { return Ok(move value) }
+      Err(problem) => { return Err(reject(400, "Failed to parse the request body as JSON: {problem}")) }
+    }
+  }
+
+  /// The fields of a form: the query of a GET, the urlencoded body otherwise (415 without the content type).
+  fn form(view self) -> Result < List < (String, String) >, Rejection > {
+    if self.method.eq("GET") || self.method.eq("HEAD") {
+      var copy = List < (String, String) >.new()
+      for i in 0..self.query.len() { copy.push((self.query.at(i).0.clone(), self.query.at(i).1.clone())) }
+      return Ok(move copy)
+    }
+    if !self.content_type().starts_with("application/x-www-form-urlencoded") {
+      return Err(reject(415, "Form requests must have `Content-Type: application/x-www-form-urlencoded`"))
+    }
+    match server.form_urlencoded(self.raw()) {
+      Ok(fields) => { return Ok(move fields) }
+      Err(problem) => { return Err(reject(400, problem)) }
+    }
+  }
+
+  fn multipart(view self) -> Result<List<server.Part>, Rejection> {
+    match server.multipart(self.raw(), 64) {
+      Ok(parts) => { return Ok(move parts) }
+      Err(problem) => { return Err(reject(400, problem)) }
+    }
+  }
+
+  // the request as std.http.server reads it, for its parsers
+  fn raw(view self) -> server.Request {
+    var headers = List < (String, String) >.new() for i in 0..self.headers.len() { headers.push((self.headers.at(i).0.clone(), self.headers.at(i).1.clone())) }
+    return server.Request {
+      method: self.method.clone(),
+      target: self.path.clone(),
+      path: self.path.clone(),
+      raw_path: self.path.clone(),
+      query: String.new(),
+      minor: 1,
+      headers: move headers,
+      body: self.body.clone(),
+      keep_alive: false,
+    }
+  }
+}
+
+// ───────────────────────── routes and layers ─────────────────────────
+
+pub enum Target<S> {
+  Call(shared fn(view S, mut Request) -> Result<Response, Rejection>),
+  /// the files of a directory, under the `*file` segment of the route
+  Dir(String),
+  Stream(shared fn(view S, view Request, mut server.Stream)),
+}
+
+/// Which origins a browser may call from.
+pub struct CorsRules { origins: List<String>, methods: String, headers: String, max_age_s: Int }
+
+pub fn cors(origin: view String) -> CorsRules {
+  var origins = List<String>.new()
+  origins.push(origin.clone())
+  return CorsRules {
+    origins: move origins,
+    methods: String.from("GET, POST, PUT, PATCH, DELETE"),
+    headers: String.from("content-type, authorization"),
+    max_age_s: 600,
+  }
+}
+
+struct Window { started_ms: Int, used: Int }
+
+/// A fixed window for rate limiting. Share it to count requests across routes.
+pub struct RateLimit { window: Locked<Window>, maximum: Int, duration_ms: Int }
+
+pub fn rate_limit(maximum: Int, duration_ms: Int) -> RateLimit {
+  assert(maximum > 0 && duration_ms > 0)
+  return RateLimit { window: Locked.new(Window { started_ms: 0, used: 0 }), maximum: maximum, duration_ms: duration_ms }
+}
+
+impl RateLimit {
+  fn allow(view self) -> Bool { return self.allow_at(time.monotonic_ns() / 1000000) }
+
+  fn allow_at(view self, now: Int) -> Bool {
+    let maximum = self.maximum
+    let duration = self.duration_ms
+    return self.window.with(|window| {
+      if window.used == 0 || now - window.started_ms >= duration {
+        window.started_ms = now
+        window.used = 0
+      }
+      if window.used >= maximum { return false }
+      window.used = window.used + 1
+      return true
+    })
+  }
+}
+
+test "fixed rate window permits requests again after the deadline" {
+  let limit = rate_limit(2, 100)
+  assert(limit.allow_at(1000))
+  assert(limit.allow_at(1001))
+  assert(!limit.allow_at(1099))
+  assert(limit.allow_at(1100))
+}
+
+pub enum Layer<S> {
+  /// logs method, path, status and time of every request
+  Trace,
+  /// 408 instead of an answer that took longer, in milliseconds (the handler is not interrupted)
+  Timeout(Int),
+  /// 413 for a larger body, in bytes
+  BodyLimit(Int),
+  Cors(CorsRules),
+  Rate(Shared<RateLimit>),
+  Gzip,
+  SetHeader(String, String),
+  /// runs around the handler: `next.run(state, req)` goes on
+  FromFn(shared fn(view S, mut Request, view Next<S>) -> Response),
+}
+
+pub struct Entry<S> { method: String, pattern: String, target: Target<S>, layers: List<Int> }
+
+pub struct Router<S> {
+  entries: List<Entry<S>>,
+  layers: List<Layer<S>>,
+  /// the layers of the whole router: they also see the requests no route takes
+  outer: List<Int>,
+  fallbacks: List<shared fn(view S, mut Request) -> Result<Response,
+  Rejection>>,
+}
+
+pub fn router<S>() -> Router<S> {
+  return Router<S> {
+    entries: List<Entry<S>>.new(),
+    layers: List<Layer<S>>.new(),
+    outer: List<Int>.new(),
+    fallbacks: List<shared fn(view S, mut Request) -> Result<Response, Rejection>>.new(),
+  }
+}
+
+fn joined(prefix: view String, pattern: view String) -> String {
+  if prefix.is_empty() { return pattern.clone() }
+  if pattern.eq("/") { return prefix.clone() }
+  return "{prefix}{pattern}"
+}
+
+impl < S > Router<S> {
+  fn add(mut self, method: view String, pattern: view String, target: Target<S>) {
+    self.entries.push(Entry<S> { method: method.clone(), pattern: pattern.clone(), target: move target, layers: List<Int>.new() })
+  }
+
+  /// A pattern is a path with `:name` segments and, last, `*name` for the rest.
+  fn route(mut self, method: view String, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) {
+    self.add(method, pattern, Target<S>.Call(move handler))
+  }
+
+  fn get(mut self, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) {
+    self.route("GET", pattern, move handler)
+  }
+
+  /// Register a streaming GET. Its callback applies its own admission policy before writing headers.
+  fn get_stream(mut self, pattern: view String, handler: shared fn(view S, view Request, mut server.Stream)) {
+    self.add("GET", pattern, Target<S>.Stream(move handler))
+  }
+
+  fn post(mut self, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) {
+    self.route("POST", pattern, move handler)
+  }
+
+  fn put(mut self, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) {
+    self.route("PUT", pattern, move handler)
+  }
+
+  fn patch(mut self, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) {
+    self.route("PATCH", pattern, move handler)
+  }
+
+  fn delete(mut self, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) {
+    self.route("DELETE", pattern, move handler)
+  }
+
+  /// `GET prefix/..` answers with the files of `folder`.
+  fn serve_dir(mut self, prefix: view String, folder: view String) {
+    self.add("GET", "{prefix}/*file", Target<S>.Dir(folder.clone()))
+  }
+
+  /// What answers a path no route has (404 and empty without one).
+  fn fallback(mut self, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) {
+    self.fallbacks.push(move handler)
+  }
+
+  /// Wraps buffered routes added so far and the fallback. The layer added last runs first.
+  fn layer(mut self, layer: Layer<S>) {
+    let id = self.layers.len()
+    self.layers.push(move layer)
+    self.apply_buffered_layer(id)
+    self.outer.push(id)
+  }
+
+  /// Wraps buffered routes added so far, excluding the fallback.
+  fn route_layer(mut self, layer: Layer<S>) {
+    let id = self.layers.len()
+    self.layers.push(move layer)
+    self.apply_buffered_layer(id)
+  }
+
+  fn apply_buffered_layer(mut self, id: Int) {
+    for i in 0..self.entries.len() {
+      match self.entries.at(i).target {
+        Stream(_) => {}
+        _ => { self.entries.at(i).layers.push(id) }
+      }
+    }
+  }
+
+  /// The routes of `other` under `prefix`, each with the layers it had.
+  fn nest(mut self, prefix: view String, other: Router<S>) {
+    let offset = self.layers.len()
+    while other.layers.len() > 0 {
+      let layer = other.layers.remove(0)
+      self.layers.push(move layer)
+    }
+    while other.entries.len() > 0 {
+      var entry = other.entries.remove(0)
+      let pattern = joined(prefix, entry.pattern)
+      entry.pattern = move pattern
+      for i in 0..entry.layers.len() { entry.layers.set(i, entry.layers.at(i) + offset) }
+      self.entries.push(move entry)
+    }
+    while other.fallbacks.len() > 0 {
+      let handler = other.fallbacks.remove(0)
+      self.fallbacks.push(move handler)
+    }
+  }
+
+  fn merge(mut self, other: Router<S>) { self.nest("", move other) }
+}
+
+/// The rest of the chain, for a `FromFn` layer.
+pub struct Next<S> { table: Shared<Router<S>>, chain: List<Int>, entry: Int, at: Int }
+
+impl < S > Next<S> {
+  /// The layers left, then the handler.
+  fn run(view self, state: view S, req: mut Request) -> Response {
+    return step(self.table.get(), state, req, self)
+  }
+}
+
+fn following<S>(next: view Next<S>) -> Next<S> {
+  var chain = List<Int>.new()
+  for i in 0..next.chain.len() { chain.push(next.chain.at(i)) }
+  return Next<S> { table: next.table.clone(), chain: move chain, entry: next.entry, at: next.at + 1 }
+}
+
+fn answered(result: Result<Response, Rejection>) -> Response {
+  match move result {
+    Ok(answer) => { return move answer }
+    Err(rejection) => {
+      var sent = server.empty(rejection.answer.status)
+      sent.headers = copy_headers(rejection.answer.headers)
+      sent.body = rejection.answer.body.clone()
+      return move sent
+    }
+  }
+}
+
+fn copy_headers(headers: view List < (String, String) >) -> List < (String, String) > {
+  var out = List < (String, String) >.new()
+  for i in 0..headers.len() { out.push((headers.at(i).0.clone(), headers.at(i).1.clone())) }
+  return move out
+}
+
+// the end of the chain: the handler of the route, or the fallback
+fn arrive<S>(table: view Router<S>, state: view S, req: mut Request, entry: Int) -> Response {
+  if entry < 0 {
+    if table.fallbacks.len() == 0 { return server.empty(404) }
+    return answered(table.fallbacks.at(0)(state, req))
+  }
+  match table.entries.at(entry).target {
+    Call(handler) => { return answered(handler(state, req)) }
+    Stream(_) => { return server.empty(405) }
+    Dir(folder) => {
+      let file = match lookup(req.params, "file") { Some(value) => { move value } None => { String.new() } }
+      return server.static_file(req.raw(), folder, file)
+    }
+  }
+}
+
+fn step<S>(table: view Router<S>, state: view S, req: mut Request, next: view Next<S>) -> Response {
+  if next.at >= next.chain.len() { return arrive(table, state, req, next.entry) }
+  let rest = following(next)
+  match table.layers.at(next.chain.at(next.at)) {
+    Trace => {
+      let started = time.monotonic_ns()
+      let answer = step(table, state, req, rest)
+      print("{req.method} {req.path} -> {answer.status} in {(time.monotonic_ns() - started) / 1000000} ms")
+      return move answer
+    }
+    Timeout(limit_ms) => {
+      let started = time.monotonic_ns()
+      let answer = step(table, state, req, rest)
+      if (time.monotonic_ns() - started) / 1000000 > limit_ms { return server.empty(408) }
+      return move answer
+    }
+    BodyLimit(bytes) => {
+      if req.body.len() > bytes { return server.text(413, "length limit exceeded") }
+      return step(table, state, req, rest)
+    }
+    Cors(rules) => {
+      var answer = step(table, state, req, rest)
+      allow(answer, rules, req)
+      return move answer
+    }
+    Rate(limit) => {
+      if !limit.get().allow() { return server.text(429, "request rate exceeded") }
+      return step(table, state, req, rest)
+    }
+    Gzip => {
+      var answer = step(table, state, req, rest)
+      let raw = req.raw()
+      let _ = server.gzip_response(raw, answer)
+      return move answer
+    }
+    SetHeader(name, value) => {
+      var answer = step(table, state, req, rest)
+      server.add_header(answer, name, value)
+      return move answer
+    }
+    FromFn(around) => { return around(state, req, rest) }
+  }
+}
+
+// the CORS headers of an answer, when the origin of the request is one of the allowed
+fn allow(answer: mut Response, rules: view CorsRules, req: view Request) {
+  let origin = match req.header("origin") { Some(value) => { move value } None => { return } }
+  for i in 0..rules.origins.len() {
+    if rules.origins.at(i).eq("*") {
+      server.add_header(answer, "Access-Control-Allow-Origin", "*")
+      return
+    }
+    if rules.origins.at(i).eq(origin) {
+      server.add_header(answer, "Access-Control-Allow-Origin", origin)
+      server.add_header(answer, "Vary", "Origin")
+      return
+    }
+  }
+}
+
+// ───────────────────────── the application ─────────────────────────
+
+/// A router with its state: a `server.Handler`. State that changes lives in `Locked` or `Atomic` fields.
+pub struct App<S> { state: S, table: Shared<Router<S>>, paths: server.Router }
+
+pub fn app<S>(state: S, routes: Router<S>) -> App<S> {
+  var paths = server.router()
+  for i in 0..routes.entries.len() { paths.add_owned(routes.entries.at(i).method, routes.entries.at(i).pattern, i) }
+  return App<S> { state: move state, table: Shared.new(move routes), paths: move paths }
+}
+
+fn request_of(raw: view server.Request, query: List < (String, String) >) -> Request {
+  return Request {
+    method: raw.method.clone(),
+    path: raw.path.clone(),
+    headers: copy_headers(raw.headers),
+    body: raw.body.clone(),
+    params: List < (String, String) >.new(),
+    query: move query,
+    matched: String.new(),
+    extensions: Map<String,
+    String>.new(),
+  }
+}
+
+fn set_match(req: mut Request, found: view server.Match, pattern: view String) {
+  for i in 0..found.params.len() {
+    req.params.push((found.params.at(i).0.clone(), found.params.at(i).1.clone()))
+  }
+  req.matched = pattern.clone()
+}
+
+// the layers of a route in the order they run
+fn outermost_first(layers: view List<Int>) -> List<Int> {
+  var chain = List<Int>.new()
+  var i = layers.len() - 1
+  while i >= 0 {
+    chain.push(layers.at(i))
+    i = i - 1
+  }
+  return move chain
+}
+
+fn chain_of<S>(table: view Router<S>, entry: Int) -> List<Int> {
+  if entry < 0 { return outermost_first(table.outer) }
+  return outermost_first(table.entries.at(entry).layers)
+}
+
+// the answer to the preflight of a browser, by the CORS layer of the route it asks about
+fn preflight<S>(table: view Router<S>, entry: Int, req: view Request) -> Response {
+  var answer = server.empty(204)
+  let chain = chain_of(table, entry)
+  for i in 0..chain.len() {
+    match table.layers.at(chain.at(i)) {
+      Cors(rules) => {
+        allow(answer, rules, req)
+        server.add_header(answer, "Access-Control-Allow-Methods", rules.methods)
+        server.add_header(answer, "Access-Control-Allow-Headers", rules.headers)
+        server.add_header(answer, "Access-Control-Max-Age", "{rules.max_age_s}")
+        return move answer
+      }
+      _ => {}
+    }
+  }
+  return move answer
+}
+
+impl < S > App<S> {
+  // the route of a request that asks, before calling, whether it may
+  fn asked_about(view self, raw: view server.Request) -> Option<Int> {
+    if !raw.method.eq("OPTIONS") { return None }
+    let method = match server.header(raw, "access-control-request-method") {
+      Some(value) => { move value }
+      None => { return None }
+    }
+    var wanted = request_of(raw, List < (String, String) >.new()).raw()
+    wanted.method = move method
+    match self.paths.route(wanted) {
+      Found(found) => { return Some(found.id) }
+      _ => { return None }
+    }
+  }
+
+  fn run(view self, req: mut Request, entry: Int) -> Response {
+    let next = Next<S> { table: self.table.clone(), chain: chain_of(self.table.get(), entry), entry: entry, at: 0 }
+    return step(self.table.get(), self.state, req, next)
+  }
+}
+
+impl < S > server.Handler for App<S> {
+  fn streams(view self, raw: view server.Request) -> Bool {
+    if !raw.method.eq("GET") { return false }
+    match self.paths.route(raw) {
+      Found(found) => {
+        match self.table.get().entries.at(found.id).target {
+          Stream(_) => { return true }
+          _ => {}
+        }
+      }
+      _ => {}
+    }
+    return false
+  }
+
+  fn stream(view self, raw: view server.Request, out: mut server.Stream) {
+    let query = match server.query_pairs(raw) {
+      Ok(pairs) => { move pairs }
+      Err(problem) => {
+        if out.start(400, "text/plain; charset=utf-8") { let _ = out.send(problem) }
+        return
+      }
+    }
+    match self.paths.route(raw) {
+      Found(found) => {
+        let entry = self.table.get().entries.at(found.id)
+        var req = request_of(raw, move query)
+        set_match(req, found, entry.pattern)
+        match entry.target {
+          Stream(handler) => { handler(self.state, req, out) }
+          _ => { let _ = out.start(404, "text/plain") }
+        }
+      }
+      _ => { let _ = out.start(404, "text/plain") }
+    }
+  }
+
+  fn handle(view self, raw: view server.Request) -> Response {
+    let query = match server.query_pairs(raw) {
+      Ok(pairs) => { move pairs }
+      Err(problem) => { return server.text(400, problem) }
+    }
+    var req = request_of(raw, move query)
+    match self.asked_about(raw) {
+      Some(entry) => { return preflight(self.table.get(), entry, req) }
+      None => {}
+    }
+    match self.paths.route(raw) {
+      Found(found) => {
+        set_match(req, found, self.table.get().entries.at(found.id).pattern)
+        return self.run(req, found.id)
+      }
+      NotFound => { return self.run(req, -1) }
+      MethodNotAllowed(methods) => {
+        var answer = server.empty(405)
+        server.add_header(answer, "Allow", methods)
+        return move answer
+      }
+    }
+  }
+}
+
+/// Serves on 127.0.0.1 until the process is stopped; the exit code.
+pub fn serve<S>(site: App<S>, port: Int) -> Int {
+  return serve_with(move site, port, server.config())
+}
+
+pub fn serve_with<S>(site: App<S>, port: Int, limits: server.Config) -> Int {
+  return serve_until(move site, port, limits, server.stop_handle())
+}
+
+/// Stop accepting when a worker requests shutdown; wait for active workers before returning.
+pub fn serve_until<S>(site: App<S>, port: Int, limits: view server.Config, stop: view server.Stop) -> Int {
+  let address = match net.address("127.0.0.1", port) {
+    Ok(value) => { move value }
+    Err(_) => { print("bad port"); return 2 }
+  }
+  let listener = match net.listen(address) {
+    Ok(value) => { move value }
+    Err(problem) => { print(problem.message); return 1 }
+  }
+  print("listening on http://127.0.0.1:{port}")
+  let _ = server.serve(listener, Shared.new(move site), limits, stop)
+  return 0
+}

@@ -1,0 +1,106 @@
+// The `blog` blueprint: the posts, newest first, and their forms.
+import auth
+import db
+import yoke
+import std.json
+import std.io
+
+pub fn register_routes(app: mut yoke.App<db.Flaskr>) {
+  app.get("/", "index", index)
+  app.get("/api/posts", "api", api)
+  app.post("/upload", "upload", upload)
+  app.route("GET,POST", "/create", "create", create)
+  app.route("GET,POST", "/<int:id>/update", "update", update)
+  app.post("/<int:id>/delete", "delete", delete)
+}
+
+fn index(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let posts = site.db.with(|data| { return data.rows() })
+  var page = json.record()
+  page.put("posts", move posts)
+  return c.render("blog/index.html", page.value())
+}
+
+// the post of the URL, which must be the user's: 404 when there is none, 403 when it is of someone else
+fn get_post(site: view db.Flaskr, c: view yoke.Context) -> Result<json.Value, yoke.Abort> {
+  let user = auth.login_required(c)?
+  let id = c.view_int("id")
+  let found = site.db.with(|data| {
+    let at = data.post_with(id)
+    if at < 0 { return (0, json.Value.Null) }
+    return (data.posts.at(at).author_id, data.row(at))
+  })
+  if found.0 == 0 { return Err(yoke.abort_with(404, "Post id {id} doesn't exist.")) }
+  if found.0 != user { return Err(yoke.abort(403)) }
+  return Ok(found.1.clone())
+}
+
+fn create(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let user = auth.login_required(c)?
+  if c.method.eq("POST") {
+    let title = c.form("title")
+    let body = c.form("body")
+    if title.is_empty() {
+      c.flash("Title is required.")
+    } else {
+      let _ = site.db.with(|data| {
+        data.add_post(user, title, body)
+        return 0
+      })
+      return c.redirect_to("blog.index")
+    }
+  }
+  let data = json.record()
+  return c.render("blog/create.html", data.value())
+}
+
+fn update(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  var post = get_post(site, c)?
+  if c.method.eq("POST") {
+    let title = c.form("title")
+    let body = c.form("body")
+    if title.is_empty() {
+      c.flash("Title is required.")
+    } else {
+      let id = c.view_int("id")
+      let _ = site.db.with(|data| {
+        let at = data.post_with(id)
+        if at >= 0 { data.change_post(at, title, body) }
+        return 0
+      })
+      return c.redirect_to("blog.index")
+    }
+  }
+  var page = json.record()
+  page.put("post", move post)
+  return c.render("blog/update.html", page.value())
+}
+
+fn delete(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let post = get_post(site, c)?
+  let id = c.view_int("id")
+  let _ = site.db.with(|data| {
+    data.remove_post(id)
+    return 0
+  })
+  return c.redirect_to("blog.index")
+}
+
+fn api(site: view db.Flaskr, _c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.json_response(site.db.with(|data| data.rows())))
+}
+
+fn upload(site: view db.Flaskr, c: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  let user = auth.login_required(c)?
+  let title = c.form("title").trim()
+  if title.is_empty() || title.len() > 256 || c.files.len() != 1 || !c.files.at(0).name.eq("draft") {
+    return Err(yoke.abort_with(422, "provide one text draft and a title"))
+  }
+  let document = c.files.at(0)
+  if !document.content_type.eq("text/plain") { return Err(yoke.abort_with(415, "drafts must be text/plain")) }
+  if !io.valid_utf8(document.data) || !io.valid_utf8(title) { return Err(yoke.abort_with(422, "draft and title must be UTF-8")) }
+  if document.data.is_empty() || document.data.len() > 16384 { return Err(yoke.abort_with(422, "draft must contain 1–16384 bytes")) }
+  let content = document.data.clone()
+  let _ = site.db.with(|data| { data.add_post(user, title, content); return 0 })
+  return c.redirect_to("blog.index")
+}

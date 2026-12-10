@@ -1,0 +1,157 @@
+// The `todos` example of Axum: a REST API over a list in memory, with pagination, tracing and a timeout.
+//
+//   yerux run                 a tour in the process
+//   yerux run -- serve 3000   on http://127.0.0.1:3000
+import yawl
+import yawl.testing
+import std.env
+import std.json
+import std.validation
+
+struct Todo { id: Int, text: String, completed: Bool }
+
+struct Todos { items: List<Todo>, last: Int }
+
+struct Db { todos: Locked<Todos> }
+
+struct Pagination { offset: Option<Int>, limit: Option<Int> }
+
+derive FromForm for Pagination
+
+fn described(todo: view Todo) -> json.Value {
+  var out = json.record()
+  out.put_int("id", todo.id)
+  out.put_str("text", todo.text)
+  out.put_bool("completed", todo.completed)
+  return out.value()
+}
+
+fn position(todos: view Todos, id: Int) -> Int {
+  for i in 0..todos.items.len() {
+    if todos.items.at(i).id == id { return i }
+  }
+  return -1
+}
+
+fn index(db: view Db, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let page = Pagination.from_form(req.query)?
+  let offset = page.offset.unwrap_or(0)
+  let limit = page.limit.unwrap_or(100)
+  let listed = db.todos.with(|todos| {
+    var out = List<json.Value>.new()
+    for i in 0..todos.items.len() {
+      if i >= offset && out.len() < limit { out.push(described(todos.items.at(i))) }
+    }
+    return json.Value.Arr(move out)
+  })
+  return Ok(yawl.json_response(listed))
+}
+
+// the `text` of a body
+fn text_of(body: view json.Value) -> Result<String, yawl.Rejection> {
+  match json.get_str(body, "text") {
+    Some(text) => { return Ok(text.clone()) }
+    None => { return Err(yawl.reject(422, "missing field `text`")) }
+  }
+}
+
+fn create(db: view Db, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let body = req.json_body()?
+  let text = text_of(body)?
+  let made = db.todos.with(|todos| {
+    todos.last = todos.last + 1
+    let todo = Todo { id: todos.last, text: text.clone(), completed: false }
+    let out = described(todo)
+    todos.items.push(move todo)
+    return move out
+  })
+  return Ok(yawl.status(201, yawl.json_response(made)))
+}
+
+fn update(db: view Db, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let id = req.param_int("id")?
+  let body = req.json_body()?
+  let found = db.todos.with(|todos| {
+    let at = position(todos, id)
+    if at < 0 { return json.Value.Null }
+    match json.get_str(body, "text") {
+      Some(text) => { todos.items.at(at).text = text.clone() }
+      None => {}
+    }
+    match json.get_bool(body, "completed") {
+      Some(done) => { todos.items.at(at).completed = done }
+      None => {}
+    }
+    return described(todos.items.at(at))
+  })
+  match found {
+    Null => { return Err(yawl.reject(404, "no such todo")) }
+    _ => { return Ok(yawl.json_response(found)) }
+  }
+}
+
+fn remove(db: view Db, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let id = req.param_int("id")?
+  let removed = db.todos.with(|todos| {
+    let at = position(todos, id)
+    if at < 0 { return false }
+    let _ = todos.items.remove(at)
+    return true
+  })
+  if !removed { return Err(yawl.reject(404, "no such todo")) }
+  return Ok(yawl.empty(204))
+}
+
+fn application(traced: Bool) -> yawl.App<Db> {
+  var routes = yawl.router < Db > ()
+  routes.get("/todos", index)
+  routes.post("/todos", create)
+  routes.patch("/todos/:id", update)
+  routes.delete("/todos/:id", remove)
+  routes.layer(yawl.Layer<Db>.Timeout(10000))
+  if traced { routes.layer(yawl.Layer<Db>.Trace) }
+  let todos = Todos { items: List<Todo>.new(), last: 0 }
+  return yawl.app(Db { todos: Locked.new(move todos) }, move routes)
+}
+
+fn todo_text(text: view String) -> json.Value {
+  var out = json.record()
+  out.put_str("text", text)
+  return out.value()
+}
+
+test "create, list, update and delete" {
+  let client = testing.client(application(false))
+  assert(client.post_json("/todos", todo_text("write")).status == 201)
+  assert(client.post_json("/todos", todo_text("read")).status == 201)
+  let second = client.get("/todos?offset=1&limit=5")
+  assert(second.body.eq("[{{\"id\":2,\"text\":\"read\",\"completed\":false}}]"))
+  var done = json.record()
+  done.put_bool("completed", true)
+  let updated = client.patch_json("/todos/1", done.value())
+  assert(updated.body.eq("{{\"id\":1,\"text\":\"write\",\"completed\":true}}"))
+  assert(client.delete("/todos/1").status == 204)
+  assert(client.delete("/todos/1").status == 404)
+}
+
+test "rejections" {
+  let client = testing.client(application(false))
+  assert(client.get("/todos?limit=many").status == 422)
+  assert(client.delete("/todos/x").status == 400)
+  assert(client.post_form("/todos", "text=no").status == 415)
+  assert(client.get("/todos/1").status == 405)
+  assert(client.get("/nothing").status == 404)
+}
+
+fn main() {
+  let given = env.args()
+  if given.len() >= 2 && given.at(1).eq("serve") {
+    var port = 3000
+    if given.len() >= 3 && !given.at(2).parse_int(port) { panic("not a port") }
+    let _ = yawl.serve(application(true), port)
+    return
+  }
+  let client = testing.client(application(false))
+  print(client.post_json("/todos", todo_text("write a framework")).body)
+  print(client.get("/todos").body)
+}

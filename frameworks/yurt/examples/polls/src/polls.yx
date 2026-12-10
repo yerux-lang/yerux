@@ -1,0 +1,412 @@
+import yurt
+import yurt.admin
+import yurt.auth
+import yurt.forms
+import yurt.models
+import yurt.templates
+import yurt.storage
+import std.kv
+import std.crypto
+import std.http.server
+import std.json
+import std.validation
+
+pub struct Choice { id: Int, label: String, votes: Int }
+
+pub struct Question { id: Int, title: String, choices: List<Choice> }
+
+derive Clone for Choice
+derive Clone for Question
+
+struct VoteForm { choice: Int }
+
+derive FromForm for VoteForm
+struct LoginForm { username: String, password: String }
+
+derive FromForm for LoginForm
+struct LogoutForm { confirm: Bool }
+
+derive FromForm for LogoutForm
+struct EditForm { title: String }
+derive FromForm for EditForm
+
+impl admin.Model for Question {
+  fn admin_fields(view self) -> json.Value {
+    var record = json.record()
+    record.put_int("id", self.id)
+    record.put_str("question", self.title)
+    record.put_int("choices", self.choices.len())
+    return record.value()
+  }
+}
+
+pub struct Polls {
+  questions: Locked<models.Table<Question>>,
+  staff_hash: String,
+  panel: admin.Admin,
+}
+
+fn seed(rows: mut List<Question>) -> Result<Bool, String> {
+  var choices = List<Choice>.new()
+  choices.push(Choice { id: 1, label: String.from("Ownership"), votes: 0 })
+  choices.push(Choice { id: 2, label: String.from("Borrow checking"), votes: 0 })
+  rows.push(Question { id: 1, title: String.from("What makes a compiler <friendly>?"), choices: move choices })
+  return Ok(true)
+}
+
+fn rename_first_choice(rows: mut List<Question>) -> Result<Bool, String> {
+  if rows.len() != 1 || rows.at(0).choices.is_empty() { return Err("missing initial choices") }
+  rows[0].choices[0].label = String.from("Ownership types")
+  return Ok(true)
+}
+
+pub fn application(secret: view String, staff_hash: view String) -> Result<yurt.App<Polls>, String> {
+  return application_on(secret, staff_hash, "")
+}
+
+pub fn application_on(secret: view String, staff_hash: view String, database: view String) -> Result<yurt.App<Polls>, String> {
+  let accounts = auth.configure(secret, server.session_config())?
+  var pages = templates.registry()
+  let _ = templates.load(pages, "base.html", "templates/base.html")?
+  let _ = templates.load(pages, "index.html", "templates/index.html")?
+  let _ = templates.load(pages, "detail.html", "templates/detail.html")?
+  let _ = templates.load(pages, "login.html", "templates/login.html")?
+  let questions = open_table(database)?
+  var panel = admin.site()
+  var columns = List<String>.new()
+  columns.push("id")
+  columns.push("question")
+  columns.push("choices")
+  let _ = panel.register("Questions", "admin:questions", "polls.view_question", move columns)?
+  var router = yurt.router < Polls > ()
+  let _ = router.on("GET", "/", "polls:index", index_page)?
+  let _ = router.route("/polls/<int:id>/", "polls:detail", yurt.as_view < Polls > ())?
+  let _ = router.on("GET", "/accounts/login/", "accounts:login_form", login_form)?
+  let _ = router.on("POST", "/accounts/sign-in/", "accounts:login", login)?
+  let _ = router.on("POST", "/accounts/logout/", "accounts:logout", logout)?
+  let _ = router.on("GET", "/admin/", "admin:index", admin_index)?
+  var editors = List<yurt.Endpoint<Polls>>.new()
+  editors.push(yurt.endpoint<Polls>("GET", admin_questions))
+  editors.push(yurt.endpoint<Polls>("POST", save_question))
+  let _ = router.route("/admin/questions/", "admin:questions", move editors)?
+  router.before_request(reject_trace)
+  router.after_request(no_store)
+  let state = Polls { questions: Locked.new(move questions), staff_hash: staff_hash.clone(), panel: move panel }
+  return Ok(yurt.app(move state, move accounts, move pages, move router))
+}
+
+fn reject_trace(_state: view Polls, request: view server.Request, _user: view Option<auth.User>) -> Option<server.Response> {
+  if request.method.eq("TRACE") { return Some(server.text(405, "TRACE disabled")) }
+  return None
+}
+
+fn no_store(_state: view Polls, _request: view server.Request, answer: mut server.Response) {
+  server.add_header(answer, "Cache-Control", "no-store")
+  server.add_header(answer, "X-Content-Type-Options", "nosniff")
+}
+
+fn path_for(services: view yurt.Services, id: Int) -> String {
+  let args = id_arg(id)
+  match services.urls.reverse("polls:detail", args) {
+    Ok(path) => { return move path }
+    Err(_) => { return String.from("/") }
+  }
+}
+
+fn id_arg(id: Int) -> List < (String, String) > {
+  var args = List < (String, String) >.new()
+  args.push(("id", "{id}"))
+  return move args
+}
+
+fn order_questions(left: view Question, right: view Question) -> Int {
+  if left.id < right.id { return -1 }
+  if left.id > right.id { return 1 }
+  return 0
+}
+
+fn index_page(state: view Polls, services: view yurt.Services, _context: view yurt.Context, _request: view server.Request) -> server.Response {
+  let snapshot = state.questions.with(|table| table.all())
+  let ordered = snapshot.order_by(order_questions)
+  var items = List<json.Value>.new()
+  for i in 0..ordered.count() {
+    let question = ordered.rows.at(i)
+    var entry = json.record()
+    entry.put_str("title", question.title)
+    entry.put_str("url", path_for(services, question.id))
+    items.push(entry.value())
+  }
+  var data = json.record()
+  data.put("polls", json.Value.Arr(move items))
+  return templates.html(services.templates, "index.html", data.value())
+}
+
+fn poll_id(context: view yurt.Context) -> Int {
+  let value = match context.route.param("id") {
+    Some(argument) => { move argument }
+    None => { return 0 }
+  }
+  var id = 0
+  if !value.parse_int(id) { return 0 }
+  return id
+}
+
+fn with_csrf(services: view yurt.Services, request: view server.Request, name: view String, data: mut json.Record) -> server.Response {
+  var cookie = server.empty(200)
+  let csrf = match services.accounts.csrf(request, cookie) {
+    Some(value) => { move value }
+    None => { return server.text(503, "could not start session") }
+  }
+  data.put_str("csrf", csrf)
+  var answer = templates.html(services.templates, name, data.value())
+  for i in 0..cookie.headers.len() {
+    if cookie.headers.at(i).0.eq("Set-Cookie") { server.add_header(answer, cookie.headers.at(i).0, cookie.headers.at(i).1) }
+  }
+  return move answer
+}
+
+impl yurt.View for Polls {
+  fn get(view self, services: view yurt.Services, context: view yurt.Context, request: view server.Request) -> server.Response {
+    let id = poll_id(context)
+    let snapshot = self.questions.with(|table| table.all())
+    let found = snapshot.filter(|question| question.id == id)
+    let question = match found.get() {
+      Ok(value) => { move value }
+      Err(_) => { return server.text(404, "no such question") }
+    }
+    var items = List<json.Value>.new()
+    for i in 0..question.choices.len() {
+      let choice = question.choices.at(i)
+      var entry = json.record()
+      entry.put_int("id", choice.id)
+      entry.put_str("label", choice.label)
+      entry.put_int("votes", choice.votes)
+      items.push(entry.value())
+    }
+    var data = json.record()
+    data.put_str("title", question.title)
+    data.put_str("action", path_for(services, id))
+    data.put("choices", json.Value.Arr(move items))
+    return with_csrf(services, request, "detail.html", data)
+  }
+
+  fn post(view self, services: view yurt.Services, context: view yurt.Context, request: view server.Request) -> server.Response {
+    let incoming = match forms.secure(request, services.accounts) {
+      Ok(value) => { move value }
+      Err(answer) => { return move answer }
+    }
+    let form = match VoteForm.from_form(incoming.fields) {
+      Ok(value) => { value }
+      Err(errors) => { return forms.invalid(errors) }
+    }
+    let id = poll_id(context)
+    let choice = form.choice
+    let status = self.questions.with(|table| {
+      for q in 0..table.rows.len() {
+        if table.rows.at(q).id != id { continue }
+        for c in 0..table.rows.at(q).choices.len() {
+          if table.rows.at(q).choices.at(c).id != choice { continue }
+          if table.rows.at(q).choices.at(c).votes == 9223372036854775807 { return 409 }
+          table.rows[q].choices[c].votes = table.rows.at(q).choices.at(c).votes + 1
+          return 200
+        }
+        return 422
+      }
+      return 404
+    })
+    if status == 404 { return server.text(404, "no such question") }
+    if status == 409 { return server.text(409, "vote counter is full") }
+    if status != 200 {
+      var errors = validation.new()
+      validation.add(errors, "choice", "is not one of this question's choices")
+      return forms.invalid(errors)
+    }
+    let args = id_arg(id)
+    return yurt.redirect_to(services, "polls:detail", args)
+  }
+}
+
+fn login_form(_state: view Polls, services: view yurt.Services, context: view yurt.Context, request: view server.Request) -> server.Response {
+  var data = json.record()
+  data.put_bool("authenticated", context.user.is_some())
+  return with_csrf(services, request, "login.html", data)
+}
+
+fn login(state: view Polls, services: view yurt.Services, _context: view yurt.Context, request: view server.Request) -> server.Response {
+  let incoming = match forms.secure(request, services.accounts) {
+    Ok(value) => { move value }
+    Err(answer) => { return move answer }
+  }
+  let form = match LoginForm.from_form(incoming.fields) {
+    Ok(value) => { move value }
+    Err(errors) => { return forms.invalid(errors) }
+  }
+  if state.staff_hash.is_empty() || !form.username.eq("staff") || !crypto.verify_password(form.password, state.staff_hash) {
+    return server.text(401, "invalid credentials")
+  }
+  var rights = List<String>.new()
+  rights.push("polls.view_question")
+  rights.push("polls.change_question")
+  let staff = auth.User { name: form.username.clone(), permissions: move rights }
+  var answer = yurt.redirect_to(services, "admin:index", List < (String, String) >.new())
+  if !services.accounts.sign_in(request, answer, staff) { return server.text(503, "could not sign in") }
+  return move answer
+}
+
+fn logout(_state: view Polls, services: view yurt.Services, _context: view yurt.Context, request: view server.Request) -> server.Response {
+  let incoming = match forms.secure(request, services.accounts) {
+    Ok(value) => { move value }
+    Err(answer) => { return move answer }
+  }
+  let form = match LogoutForm.from_form(incoming.fields) {
+    Ok(value) => { value }
+    Err(errors) => { return forms.invalid(errors) }
+  }
+  if !form.confirm { return server.text(422, "confirm sign-out") }
+  var answer = yurt.redirect_to(services, "polls:index", List < (String, String) >.new())
+  services.accounts.sign_out(request, answer)
+  return move answer
+}
+
+fn admin_index(state: view Polls, services: view yurt.Services, context: view yurt.Context, _request: view server.Request) -> server.Response {
+  return state.panel.index(services, context)
+}
+
+fn admin_questions(state: view Polls, services: view yurt.Services, context: view yurt.Context, request: view server.Request) -> server.Response {
+  let snapshot = state.questions.with(|table| table.all())
+  if server.query_param(request, "id").is_none() {
+    return admin.listing_with_edits(state.panel, context, snapshot, "polls.change_question")
+  }
+  match auth.require(context.user, "polls.change_question") {
+    Err(status) => { return server.text(status, "editing denied") }
+    Ok(_) => {}
+  }
+  let id = edit_id(request)
+  let found = snapshot.filter(|question| question.id == id)
+  let question = match found.get() {
+    Ok(value) => { move value }
+    Err(_) => { return server.text(404, "no such question") }
+  }
+  var cookie = server.empty(200)
+  let csrf = match services.accounts.csrf(request, cookie) {
+    Some(value) => { move value }
+    None => { return server.text(503, "could not start session") }
+  }
+  var fields = List<(String, String)>.new()
+  fields.push((String.from("title"), question.title.clone()))
+  return admin.editor("Edit question", csrf, fields)
+}
+
+fn edit_id(request: view server.Request) -> Int {
+  let value = match server.query_param(request, "id") {
+    Some(id) => { move id }
+    None => { return 0 }
+  }
+  var id = 0
+  if !value.parse_int(id) { return 0 }
+  return id
+}
+
+fn save_question(state: view Polls, services: view yurt.Services, context: view yurt.Context, request: view server.Request) -> server.Response {
+  match auth.require(context.user, "polls.change_question") {
+    Err(status) => { return server.text(status, "editing denied") }
+    Ok(_) => {}
+  }
+  let incoming = match forms.secure(request, services.accounts) {
+    Ok(value) => { move value }
+    Err(answer) => { return move answer }
+  }
+  let form = match EditForm.from_form(incoming.fields) {
+    Ok(value) => { move value }
+    Err(errors) => { return forms.invalid(errors) }
+  }
+  let title = form.title.trim()
+  if title.is_empty() || title.len() > 256 { return server.text(422, "title must contain 1–256 bytes") }
+  let id = edit_id(request)
+  let status = state.questions.with(|table| {
+    for i in 0..table.rows.len() {
+      if table.rows.at(i).id != id { continue }
+      table.rows[i].title = title.clone()
+      return 200
+    }
+    return 404
+  })
+  if status != 200 { return server.text(status, "could not update question") }
+  return yurt.redirect_to(services, "admin:questions", List<(String, String)>.new())
+}
+
+impl storage.Record for Question {
+  fn encode(view self) -> json.Value {
+    var row = json.record()
+    row.put_int("id", self.id)
+    row.put_str("title", self.title)
+    var choices = List<json.Value>.new()
+    for i in 0..self.choices.len() {
+      let choice = self.choices.at(i)
+      var entry = json.record()
+      entry.put_int("id", choice.id)
+      entry.put_str("label", choice.label)
+      entry.put_int("votes", choice.votes)
+      choices.push(entry.value())
+    }
+    row.put("choices", json.Value.Arr(move choices))
+    return row.value()
+  }
+}
+
+fn read_question(value: view json.Value) -> Result<Question, String> {
+  let id = json.get_int(value, "id").ok_or("missing question id")?
+  let title = json.get_str(value, "title").ok_or("missing question title")?
+  var choices = List<Choice>.new()
+  let stored = json.get(value, "choices")
+  match stored {
+    Some(json.Value.Arr(rows)) => {
+      for i in 0..rows.len() {
+        let item = rows.at(i)
+        let key = json.get_int(item, "id").ok_or("missing choice id")?
+        let label = json.get_str(item, "label").ok_or("missing choice label")?
+        let votes = json.get_int(item, "votes").ok_or("missing vote count")?
+        choices.push(Choice { id: key, label: move label, votes: votes })
+      }
+    }
+    _ => { return Err("missing choices") }
+  }
+  return Ok(Question { id: id, title: move title, choices: move choices })
+}
+
+pub fn open_table(database: view String) -> Result<models.Table<Question>, String> {
+  var rows = models.table<Question>()
+  if !database.is_empty() {
+    let store = kv.open(database)?
+    rows = storage.load<Question>(store, "polls", read_question)?
+  }
+  let original = rows.version
+  var changes = List<models.Migration<Question>>.new()
+  changes.push(models.Migration<Question> { version: 1, apply: seed })
+  changes.push(models.Migration<Question> { version: 2, apply: rename_first_choice })
+  let migrated = models.migrate(rows, changes)?
+  if migrated != original && !persist(database, rows) { return Err("could not persist migration") }
+  return Ok(move rows)
+}
+
+fn persist(database: view String, rows: view models.Table<Question>) -> Bool {
+  if database.is_empty() { return true }
+  match kv.open(database) {
+    Ok(store) => { return storage.save<Question>(store, "polls", rows).is_ok() }
+    Err(_) => { return false }
+  }
+}
+
+
+pub fn rename(database: view String, id: Int, title: view String) -> Result<Bool, String> {
+  let trimmed = title.trim()
+  if trimmed.is_empty() || trimmed.len() > 256 { return Err("title must contain 1–256 bytes") }
+  var table = open_table(database)?
+  for i in 0..table.rows.len() {
+    if table.rows.at(i).id != id { continue }
+    table.rows[i].title = move trimmed
+    if !persist(database, table) { return Err("could not store question") }
+    return Ok(true)
+  }
+  return Err("no such question")
+}

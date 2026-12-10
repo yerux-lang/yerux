@@ -1,0 +1,146 @@
+// Forms, static files, a fallback, nested routers and the layers: Axum's `form`, `static-file-server`,
+// `global-404-handler`, `cors`, `request-id`, `multipart-form` and `versioning` examples in one.
+//
+//   yerux run                 a tour in the process
+//   yerux run -- serve 3000   on http://127.0.0.1:3000
+import yawl
+import yawl.testing
+import std.env
+import std.validation
+
+struct Site { served: Atomic<Int> }
+
+struct Input { name: String, email: String }
+
+derive FromForm for Input
+
+fn escape(s: view String) -> String {
+  return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+fn show_form(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.html("<form action=\"/\" method=\"post\"><input name=\"name\"><input name=\"email\"><input type=\"submit\"></form>"))
+}
+
+fn accept_form(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let fields = req.form()?
+  let input = Input.from_form(fields)?
+  return Ok(yawl.text("email='{escape(input.email)}' name='{escape(input.name)}'"))
+}
+
+fn upload(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let parts = req.multipart()?
+  var out = String.new()
+  for i in 0..parts.len() {
+    out.push_str("{parts.at(i).name} ({parts.at(i).filename}): {parts.at(i).data.len()} bytes\n")
+  }
+  return Ok(yawl.text(out))
+}
+
+fn version(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let wanted = req.param("version")?
+  if !wanted.eq("v1") && !wanted.eq("v2") { return Err(yawl.reject(404, "unknown version")) }
+  return Ok(yawl.text("received request with version {wanted}"))
+}
+
+fn count(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text("{site.served.load()} requests so far"))
+}
+
+fn not_found(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.status(404, yawl.html("<h1>Nothing to see at {escape(req.path)}</h1>")))
+}
+
+// a middleware with state: counts, and numbers the requests that bring no id of their own
+fn request_id(site: view Site, req: mut yawl.Request, next: view yawl.Next<Site>) -> yawl.Response {
+  let number = site.served.add(1)
+  let id = match req.header("x-request-id") {
+    Some(value) => { move value }
+    None => { "req-{number}" }
+  }
+  var answer = next.run(site, req)
+  yawl.header(answer, "x-request-id", id)
+  return move answer
+}
+
+fn application() -> yawl.App<Site> {
+  var api = yawl.router < Site > ()
+  api.get("/:version/foo", version)
+  api.get("/count", count)
+  api.layer(yawl.Layer<Site>.Cors(yawl.cors("http://localhost:4000")))
+  var routes = yawl.router < Site > ()
+  routes.get("/", show_form)
+  routes.post("/", accept_form)
+  routes.post("/upload", upload)
+  routes.layer(yawl.Layer<Site>.BodyLimit(2048))
+  routes.serve_dir("/assets", "assets")
+  routes.nest("/api", move api)
+  routes.fallback(not_found)
+  routes.layer(yawl.Layer<Site>.SetHeader(String.from("x-frame-options"), String.from("DENY")))
+  routes.layer(yawl.Layer<Site>.FromFn(request_id))
+  return yawl.app(Site { served: Atomic.new(0) }, move routes)
+}
+
+test "forms" {
+  let client = testing.client(application())
+  assert(client.get("/").status == 200)
+  let sent = client.post_form("/", "name=Ada&email=a%40b.c")
+  assert(sent.body.eq("email='a@b.c' name='Ada'"))
+  let missing = client.post_form("/", "name=Ada")
+  assert(missing.status == 422)
+  assert(client.with_type("POST", "/", "text/plain", "name=x").status == 415)
+  var big = String.from("name=")
+  while big.len() < 3000 { big.push_str("xxxxxxxxxxxxxxxx") }
+  assert(client.post_form("/", big).status == 413)
+}
+
+test "uploads and static files" {
+  let client = testing.client(application())
+  let body = "--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n\r\nabc\r\n--B--\r\n"
+  let sent = client.with_type("POST", "/upload", "multipart/form-data; boundary=B", body)
+  assert(sent.body.eq("f (a.txt): 3 bytes\n"))
+  let style = client.get("/assets/style.css")
+  assert(style.status == 200)
+  assert(style.body.starts_with("body"))
+  assert(client.get("/assets/../yerux.toml").status == 404)
+}
+
+test "nesting, the fallback and the layers" {
+  let client = testing.client(application())
+  assert(client.get("/api/v1/foo").body.eq("received request with version v1"))
+  assert(client.get("/api/v9/foo").status == 404)
+  let lost = client.get("/nope")
+  assert(lost.status == 404)
+  assert(lost.body.eq("<h1>Nothing to see at /nope</h1>"))
+  assert(testing.header(lost, "x-frame-options").eq("DENY"))
+  assert(testing.header(lost, "x-request-id").eq("req-2"))
+  assert(client.get("/api/count").body.eq("4 requests so far"))
+}
+
+test "CORS" {
+  let client = testing.client(application())
+  var headers = List<String>.new()
+  headers.push("Origin: http://localhost:4000")
+  let allowed = client.send("GET", "/api/count", headers, "")
+  assert(testing.header(allowed, "Access-Control-Allow-Origin").eq("http://localhost:4000"))
+  headers.push("Access-Control-Request-Method: GET")
+  let before = client.send("OPTIONS", "/api/count", headers, "")
+  assert(before.status == 204)
+  assert(!testing.header(before, "Access-Control-Allow-Methods").is_empty())
+  var other = List<String>.new()
+  other.push("Origin: http://elsewhere")
+  assert(testing.header(client.send("GET", "/api/count", other, ""), "Access-Control-Allow-Origin").is_empty())
+}
+
+fn main() {
+  let given = env.args()
+  if given.len() >= 2 && given.at(1).eq("serve") {
+    var port = 3000
+    if given.len() >= 3 && !given.at(2).parse_int(port) { panic("not a port") }
+    let _ = yawl.serve(application(), port)
+    return
+  }
+  let client = testing.client(application())
+  print(client.get("/api/v2/foo").body)
+  print(client.post_form("/", "name=Ada&email=ada%40example.org").body)
+}

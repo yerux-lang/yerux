@@ -1,0 +1,62 @@
+// yawl.testing: requests in the process, without a socket.
+import yawl
+import std.http.server
+import std.json
+
+pub struct Client<S> { inner: server.TestClient<yawl.App<S>> }
+
+pub fn client<S>(site: yawl.App<S>) -> Client<S> {
+  return Client<S> { inner: server.test_client(move site) }
+}
+
+/// A header of an answer, "" when it is not there.
+pub fn header(answer: view server.Response, name: view String) -> String {
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.eq(name) { return answer.headers.at(i).1.clone() }
+  }
+  return String.new()
+}
+
+impl < S > Client<S> {
+  /// `headers` are whole lines, `Name: value`.
+  fn send(view self, method: view String, target: view String, headers: view List<String>, body: view String) -> server.Response {
+    var raw = String.from("{method} {target} HTTP/1.1\r\nHost: localhost\r\n")
+    for i in 0..headers.len() { raw.push_str("{headers.at(i)}\r\n") }
+    if !body.is_empty() || method.eq("POST") || method.eq("PUT") || method.eq("PATCH") { raw.push_str("Content-Length: {body.len()}\r\n") }
+    raw.push_str("\r\n")
+    raw.push_str(body)
+    match self.inner.request(raw) {
+      Ok(answer) => { return move answer }
+      Err(problem) => { panic("test client: {problem}") }
+    }
+  }
+
+  fn get(view self, target: view String) -> server.Response {
+    let none = List<String>.new()
+    return self.send("GET", target, none, "")
+  }
+
+  fn delete(view self, target: view String) -> server.Response {
+    let none = List<String>.new()
+    return self.send("DELETE", target, none, "")
+  }
+
+  fn post_json(view self, target: view String, value: view json.Value) -> server.Response {
+    return self.with_type("POST", target, "application/json", json.to_string(value))
+  }
+
+  fn patch_json(view self, target: view String, value: view json.Value) -> server.Response {
+    return self.with_type("PATCH", target, "application/json", json.to_string(value))
+  }
+
+  /// `body` is already encoded: `a=1&b=2`.
+  fn post_form(view self, target: view String, body: view String) -> server.Response {
+    return self.with_type("POST", target, "application/x-www-form-urlencoded", body)
+  }
+
+  fn with_type(view self, method: view String, target: view String, content_type: view String, body: view String) -> server.Response {
+    var headers = List<String>.new()
+    headers.push("Content-Type: {content_type}")
+    return self.send(method, target, headers, body)
+  }
+}

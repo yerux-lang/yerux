@@ -1,0 +1,84 @@
+// yoke.testing: requests in the process, without a socket, keeping cookies as a browser does.
+import yoke
+import std.http.server
+import std.json
+import template
+
+pub struct Client<S> {
+  inner: server.TestClient<yoke.Server<S>>,
+  cookies: Map<String,
+  String>,
+}
+
+pub fn client<S: yoke.Application>(app: S, cfg: yoke.Config) -> Client<S> {
+  var limits = server.config()
+  limits.max_body = cfg.max_body
+  limits.json_errors = true
+  match yoke.server_for(move app, move cfg) {
+    Ok(made) => { return Client { inner: server.test_client_with(move made, limits), cookies: Map<String, String>.new() } }
+    Err(problem) => { panic(problem) }
+  }
+}
+
+/// A header of an answer, "" when it is not there.
+pub fn header(answer: view server.Response, name: view String) -> String {
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.eq(name) { return answer.headers.at(i).1.clone() }
+  }
+  return String.new()
+}
+
+impl < S: yoke.Application > Client<S> {
+  fn request(mut self, method: view String, target: view String, content_type: view String, body: view String) -> server.Response {
+    var raw = String.from("{method} {target} HTTP/1.1\r\nHost: localhost\r\n")
+    if self.cookies.len() > 0 {
+      raw.push_str("Cookie: ")
+      for i in 0..self.cookies.len() {
+        if i > 0 { raw.push_str("; ") }
+        raw.push_str("{self.cookies.keys.at(i)}={self.cookies.vals.at(i)}")
+      }
+      raw.push_str("\r\n")
+    }
+    if !content_type.is_empty() { raw.push_str("Content-Type: {content_type}\r\n") }
+    if !body.is_empty() || method.eq("POST") { raw.push_str("Content-Length: {body.len()}\r\n") }
+    raw.push_str("\r\n")
+    raw.push_str(body)
+    let answer = match self.inner.request(raw) {
+      Ok(found) => { move found }
+      Err(problem) => { panic("test client: {problem}") }
+    }
+    self.keep(answer)
+    return move answer
+  }
+
+  fn keep(mut self, answer: view server.Response) {
+    for i in 0..answer.headers.len() {
+      if !answer.headers.at(i).0.eq("Set-Cookie") { continue }
+      let attributes = answer.headers.at(i).1.split(";")
+      let pair = String.from(attributes.at(0).trim())
+      let equals = pair.find("=")
+      if equals <= 0 { continue }
+      let name = pair.slice(0, equals)
+      let value = pair.slice(equals + 1, pair.len())
+      if value.is_empty() { let _ = self.cookies.remove(name) } else { self.cookies.insert(move name, move value) }
+    }
+  }
+
+  fn get(mut self, target: view String) -> server.Response {
+    return self.request("GET", target, "", "")
+  }
+
+  /// Posts the fields as a form.
+  fn post_form(mut self, target: view String, fields: view List < (String, String) >) -> server.Response {
+    var body = String.new()
+    for i in 0..fields.len() {
+      if i > 0 { body.push_str("&") }
+      body.push_str("{template.quote(fields.at(i).0)}={template.quote(fields.at(i).1)}")
+    }
+    return self.request("POST", target, "application/x-www-form-urlencoded", body)
+  }
+
+  fn post_json(mut self, target: view String, value: view json.Value) -> server.Response {
+    return self.request("POST", target, "application/json", json.to_string(value))
+  }
+}

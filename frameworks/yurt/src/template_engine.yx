@@ -1,0 +1,499 @@
+// A small Jinja-like template engine with automatic HTML escaping. The data is a `json.Value` object.
+//
+//   {{ post.title }}   {{ post['title'] }}   {{ body|safe }}   {{ url_for('blog.update', id=post.id) }}
+//   {% if user %} .. {% elif a == b %} .. {% else %} .. {% endif %}        also `a != b` and `not a`
+//   {% for post in posts %} .. {{ loop.index }} {% if not loop.last %} .. {% endif %} .. {% endfor %}
+//   {% extends 'base.html' %}   {% block content %} .. {% endblock %}   {% include 'nav.html' %}   {# comment #}
+//
+// A newline right after `%}` or `#}` is dropped. A missing variable prints nothing.
+import std.json
+import std.text
+
+/// A named URL pattern, as the application registered it: what `url_for` fills in.
+pub struct Link { endpoint: String, rule: String }
+
+/// The templates of an application, by name.
+pub struct Templates { names: List<String>, sources: List<String> }
+
+pub fn templates() -> Templates {
+  return Templates { names: List<String>.new(), sources: List<String>.new() }
+}
+
+impl Templates {
+  fn add(mut self, name: view String, source: view String) {
+    self.names.push(String.from(name))
+    self.sources.push(String.from(source))
+  }
+
+  fn find(view self, name: view String) -> Int {
+    for i in 0..self.names.len() {
+      if self.names.at(i).eq(name) { return i }
+    }
+    return -1
+  }
+}
+
+// ───────────────────────── escaping and URLs ─────────────────────────
+
+pub fn escape(s: view String) -> String {
+  var out = String.new()
+  for i in 0..s.len() {
+    let b = s.byte(i)
+    if b == 38 { out.push_str("&amp;") } else if b == 60 { out.push_str("&lt;") } else if b == 62 { out.push_str("&gt;") } else if b == 34 { out.push_str("&#34;") } else if b == 39 { out.push_str("&#39;") } else { out.push_byte(b) }
+  }
+  return move out
+}
+
+/// Percent-encodes one path segment or query value.
+pub fn quote(s: view String) -> String {
+  var out = String.new()
+  let digits = String.from("0123456789ABCDEF")
+  for i in 0..s.len() {
+    let b = s.byte(i)
+    if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 46 || b == 95 || b == 126 {
+      out.push_byte(b)
+    } else {
+      out.push_byte(37)
+      out.push_byte(digits.byte(b / 16))
+      out.push_byte(digits.byte(b % 16))
+    }
+  }
+  return move out
+}
+
+// `/blog/<int:id>/update` with id=3 is `/blog/3/update`; parameters the rule does not name go to the query
+fn fill(rule: view String, params: view List < (String, String) >) -> Result<String, String> {
+  var used = List<Bool>.new()
+  for i in 0..params.len() { used.push(false) }
+  var out = String.new()
+  let segments = rule.split("/")
+  for i in 0..segments.len() {
+    if i > 0 { out.push_str("/") }
+    let segment = String.from(segments.at(i))
+    if !segment.starts_with("<") {
+      out.push_str(segment)
+      continue
+    }
+    var name = segment.slice(1, segment.len() - 1)
+    var rest = false
+    let colon = name.find(":")
+    if colon >= 0 {
+      rest = name.starts_with("path:")
+      name = name.slice(colon + 1, name.len())
+    }
+    var found = false
+    for k in 0..params.len() {
+      if params.at(k).0.eq(name) {
+        if rest {
+          let pieces = params.at(k).1.split("/")
+          for p in 0..pieces.len() {
+            if p > 0 { out.push_str("/") }
+            out.push_str(quote(pieces.at(p)))
+          }
+        } else {
+          out.push_str(quote(params.at(k).1))
+        }
+        used.set(k, true)
+        found = true
+        break
+      }
+    }
+    if !found { return Err("url_for: the rule {rule} needs `{name}`") }
+  }
+  var separator = "?"
+  for k in 0..params.len() {
+    if used.at(k) { continue }
+    out.push_str("{separator}{quote(params.at(k).0)}={quote(params.at(k).1)}")
+    separator = "&"
+  }
+  return Ok(move out)
+}
+
+/// The URL of `endpoint` with `params` filled in.
+pub fn url(links: view List<Link>, endpoint: view String, params: view List < (String, String) >) -> Result<String, String> {
+  for i in 0..links.len() {
+    if links.at(i).endpoint.eq(endpoint) { return fill(links.at(i).rule, params) }
+  }
+  return Err("url_for: no route is called '{endpoint}'")
+}
+
+// ───────────────────────── parsing ─────────────────────────
+
+// kinds: 0 text, 1 variable, 2 if, 3 for, 4 block, 5 include, 6 extends
+struct Node { kind: Int, text: String, name: String, body: List<Node>, orelse: List<Node> }
+
+fn leaf(kind: Int, text: view String) -> Node {
+  return Node { kind: kind, text: String.from(text), name: String.new(), body: List<Node>.new(), orelse: List<Node>.new() }
+}
+
+// pieces of a source: kind 0 text, 1 {{ }}, 2 {% %}
+struct Piece { kind: Int, text: String }
+
+fn pieces(source: view String) -> Result<List<Piece>, String> {
+  var out = List<Piece>.new()
+  var at = 0
+  while at < source.len() {
+    var open = source.find_from("{{", at)
+    while open >= 0 && open + 1 < source.len() {
+      let next = source.byte(open + 1)
+      if next == 123 || next == 37 || next == 35 { break }
+      open = source.find_from("{{", open + 1)
+    }
+    if open < 0 || open + 1 >= source.len() {
+      out.push(Piece { kind: 0, text: source.slice(at, source.len()) })
+      break
+    }
+    if open > at { out.push(Piece { kind: 0, text: source.slice(at, open) }) }
+    let mark = source.byte(open + 1)
+    // in a string literal a brace is written twice
+    var closing = "}}}}"
+    var kind = 1
+    if mark == 37 { closing = "%}}" kind = 2 }
+    if mark == 35 { closing = "#}}" kind = 3 }
+    let end = source.find_from(closing, open + 2)
+    if end < 0 { return Err("a tag is not closed with {closing}") }
+    if kind != 3 {
+      let inner = source.slice(open + 2, end)
+      out.push(Piece { kind: kind, text: String.from(inner.trim()) })
+    }
+    at = end + 2
+    if kind != 1 && at < source.len() && source.byte(at) == 10 { at = at + 1 }
+  }
+  return Ok(move out)
+}
+
+// the first word of a tag and the rest
+fn words(tag: view String) -> (String, String) {
+  let space = tag.find(" ")
+  if space < 0 { return (String.from(tag), String.new()) }
+  let rest = tag.slice(space + 1, tag.len())
+  return (tag.slice(0, space), String.from(rest.trim()))
+}
+
+fn unquote(s: view String) -> String {
+  if s.len() >= 2 && (s.byte(0) == 34 || s.byte(0) == 39) && s.byte(s.len() - 1) == s.byte(0) { return s.slice(1, s.len() - 1) }
+  return String.from(s)
+}
+
+// nodes up to a tag that closes the current construct; `at` is left on it
+fn parse(all: view List<Piece>, at: mut Int, depth: Int) -> Result<List<Node>, String> {
+  if depth > 40 { return Err("tags are nested too deeply") }
+  var out = List<Node>.new()
+  while at < all.len() {
+    let kind = all.at(at).kind
+    if kind == 0 { out.push(leaf(0, all.at(at).text)) at = at + 1 continue }
+    if kind == 1 { out.push(leaf(1, all.at(at).text)) at = at + 1 continue }
+    let (word, rest) = words(all.at(at).text)
+    if word.starts_with("end") || word.eq("else") || word.eq("elif") { return Ok(move out) }
+    at = at + 1
+    if word.eq("extends") { out.push(leaf(6, unquote(rest))) continue }
+    if word.eq("include") { out.push(leaf(5, unquote(rest))) continue }
+    if word.eq("if") {
+      let node = parse_if(all, at, rest, depth)?
+      out.push(move node)
+      continue
+    }
+    if word.eq("for") {
+      let split = rest.find(" in ")
+      if split < 0 { return Err("`for` needs `for name in list`") }
+      let name = rest.slice(0, split)
+      let list = rest.slice(split + 4, rest.len())
+      var node = leaf(3, list)
+      node.name = String.from(name.trim())
+      node.body = parse(all, at, depth + 1)?
+      expect(all, at, "endfor")?
+      out.push(move node)
+      continue
+    }
+    if word.eq("block") {
+      var node = leaf(4, rest)
+      node.body = parse(all, at, depth + 1)?
+      expect(all, at, "endblock")?
+      out.push(move node)
+      continue
+    }
+    return Err("unknown tag `{word}`")
+  }
+  return Ok(move out)
+}
+
+fn expect(all: view List<Piece>, at: mut Int, tag: view String) -> Result<Bool, String> {
+  if at >= all.len() { return Err("missing {tag}") }
+  let (word, rest) = words(all.at(at).text)
+  if !word.eq(tag) { return Err("expected {tag}, found {word}") }
+  at = at + 1
+  return Ok(true)
+}
+
+fn parse_if(all: view List<Piece>, at: mut Int, condition: view String, depth: Int) -> Result<Node, String> {
+  var node = leaf(2, condition)
+  node.body = parse(all, at, depth + 1)?
+  if at >= all.len() { return Err("missing endif") }
+  let (word, rest) = words(all.at(at).text)
+  at = at + 1
+  if word.eq("elif") {
+    let other = parse_if(all, at, rest, depth + 1)?
+    node.orelse.push(move other)
+    return Ok(move node)
+  }
+  if word.eq("else") {
+    node.orelse = parse(all, at, depth + 1)?
+    expect(all, at, "endif")?
+    return Ok(move node)
+  }
+  if !word.eq("endif") { return Err("expected endif, found {word}") }
+  return Ok(move node)
+}
+
+fn parse_source(source: view String) -> Result<List<Node>, String> {
+  let all = pieces(source)?
+  var at = 0
+  let nodes = parse(all, at, 0)?
+  if at < all.len() { return Err("`{all.at(at).text}` closes nothing") }
+  return Ok(move nodes)
+}
+
+// ───────────────────────── expressions ─────────────────────────
+
+struct Scope { data: json.Value, locals: List<json.Member>, links: List<Link> }
+
+fn string_value(s: view String) -> json.Value { return json.Value.Str(String.from(s)) }
+
+// where `operator` is outside quotes and parentheses, or -1
+fn outside(e: view String, operator: view String) -> Int {
+  var quote = 0
+  var depth = 0
+  for i in 0..e.len() {
+    let b = e.byte(i)
+    if quote != 0 {
+      if b == quote { quote = 0 }
+      continue
+    }
+    if b == 34 || b == 39 { quote = b continue }
+    if b == 40 { depth = depth + 1 }
+    if b == 41 { depth = depth - 1 }
+    if depth == 0 && i + operator.len() <= e.len() {
+      var same = true
+      for k in 0..operator.len() { if e.byte(i + k) != operator.byte(k) { same = false break } }
+      if same { return i }
+    }
+  }
+  return -1
+}
+
+fn trimmed(s: view String, from: Int, to: Int) -> String {
+  let part = s.slice(from, to)
+  return String.from(part.trim())
+}
+
+fn evaluate(env: view Scope, e: view String) -> Result<json.Value, String> {
+  // `a or b` and `a and b` give one of their operands, as in Jinja
+  let either = outside(e, " or ")
+  if either >= 0 {
+    let left = evaluate(env, trimmed(e, 0, either))?
+    if truthy(left) { return Ok(move left) }
+    return evaluate(env, trimmed(e, either + 4, e.len()))
+  }
+  let both = outside(e, " and ")
+  if both >= 0 {
+    let left = evaluate(env, trimmed(e, 0, both))?
+    if !truthy(left) { return Ok(move left) }
+    return evaluate(env, trimmed(e, both + 5, e.len()))
+  }
+  if e.eq("get_flashed_messages()") { return Ok(path(env, "messages")) }
+  let equal = outside(e, "==")
+  if equal >= 0 {
+    let left = evaluate(env, trimmed(e, 0, equal))?
+    let right = evaluate(env, trimmed(e, equal + 2, e.len()))?
+    return Ok(json.Value.Bool(json.to_string(left).eq(json.to_string(right))))
+  }
+  let differ = outside(e, "!=")
+  if differ >= 0 {
+    let left = evaluate(env, trimmed(e, 0, differ))?
+    let right = evaluate(env, trimmed(e, differ + 2, e.len()))?
+    return Ok(json.Value.Bool(!json.to_string(left).eq(json.to_string(right))))
+  }
+  if e.starts_with("not ") {
+    let inner = evaluate(env, trimmed(e, 4, e.len()))?
+    return Ok(json.Value.Bool(!truthy(inner)))
+  }
+  if e.starts_with("url_for(") && e.ends_with(")") { return link(env, trimmed(e, 8, e.len() - 1)) }
+  if e.len() >= 2 && (e.byte(0) == 34 || e.byte(0) == 39) { return Ok(string_value(unquote(e))) }
+  var number = 0
+  if e.parse_int(number) { return Ok(json.Value.Int(number)) }
+  return Ok(path(env, e))
+}
+
+// the arguments of url_for: the endpoint, then name=expression
+fn link(env: view Scope, arguments: view String) -> Result<json.Value, String> {
+  var params = List < (String, String) >.new()
+  var endpoint = String.new()
+  var rest = String.from(arguments)
+  var first = true
+  while !rest.is_empty() {
+    var comma = outside(rest, ",")
+    if comma < 0 { comma = rest.len() }
+    let part = trimmed(rest, 0, comma)
+    var next = comma + 1
+    if next > rest.len() { next = rest.len() }
+    rest = trimmed(rest, next, rest.len())
+    if first {
+      endpoint = unquote(part)
+      first = false
+      continue
+    }
+    let equals = part.find("=")
+    if equals < 0 { return Err("url_for takes name=value after the endpoint") }
+    let value = evaluate(env, trimmed(part, equals + 1, part.len()))?
+    params.push((trimmed(part, 0, equals), shown(value)))
+  }
+  let made = url(env.links, endpoint, params)?
+  return Ok(string_value(made))
+}
+
+// `post.title`, `post['title']`, `loop.index`
+fn path(env: view Scope, e: view String) -> json.Value {
+  let dotted = e.replace("['", ".").replace("[\"", ".").replace("']", "").replace("\"]", "")
+  let names = dotted.split(".")
+  var value = json.Value.Null
+  var found = false
+  var k = env.locals.len() - 1
+  while k >= 0 {
+    if env.locals.at(k).key.eq(names.at(0)) {
+      value = env.locals.at(k).value.clone()
+      found = true
+      break
+    }
+    k = k - 1
+  }
+  if !found {
+    match json.get(env.data, names.at(0)) {
+      Some(member) => { value = member.clone() }
+      None => {}
+    }
+  }
+  for i in 1..names.len() {
+    var next = json.Value.Null
+    match json.get(value, names.at(i)) {
+      Some(member) => { next = member.clone() }
+      None => {}
+    }
+    value = next.clone()
+  }
+  return value.clone()
+}
+
+fn truthy(v: view json.Value) -> Bool {
+  match v {
+    Null => { return false }
+    Bool(b) => { return b }
+    Int(n) => { return n != 0 }
+    Float(x) => { return x != 0.0 }
+    Str(s) => { return !s.is_empty() }
+    Arr(items) => { return !items.is_empty() }
+    Obj(members) => { return !members.is_empty() }
+  }
+}
+
+fn shown(v: view json.Value) -> String {
+  match v {
+    Null => { return String.new() }
+    Str(s) => { return String.from(s) }
+    _ => { return json.to_string(v) }
+  }
+}
+
+// ───────────────────────── rendering ─────────────────────────
+
+struct Blocks { names: List<String>, bodies: List<List<Node>> }
+
+// the blocks a child template defines, at any depth; the first definition of a name (the most derived) wins
+fn collect(nodes: view List<Node>, blocks: mut Blocks) {
+  for i in 0..nodes.len() {
+    if nodes.at(i).kind == 4 && !blocks.names.contains(nodes.at(i).text) {
+      blocks.names.push(nodes.at(i).text.clone())
+      blocks.bodies.push(copy(nodes.at(i).body))
+    }
+    collect(nodes.at(i).body, blocks)
+    collect(nodes.at(i).orelse, blocks)
+  }
+}
+
+fn copy(nodes: view List<Node>) -> List<Node> {
+  var out = List<Node>.new()
+  for i in 0..nodes.len() {
+    out.push(Node { kind: nodes.at(i).kind, text: nodes.at(i).text.clone(), name: nodes.at(i).name.clone(), body: copy(nodes.at(i).body), orelse: copy(nodes.at(i).orelse) })
+  }
+  return move out
+}
+
+fn emit(templates: view Templates, env: mut Scope, nodes: view List<Node>, blocks: view Blocks, depth: Int, out: mut String) -> Result<Bool, String> {
+  if depth > 40 { return Err("templates include each other without end") }
+  for i in 0..nodes.len() {
+    let kind = nodes.at(i).kind
+    if kind == 0 { out.push_str(nodes.at(i).text) } else if kind == 1 {
+      var expression = nodes.at(i).text.clone()
+      var safe = false
+      if expression.ends_with("|safe") {
+        safe = true
+        expression = trimmed(expression, 0, expression.len() - 5)
+      }
+      let value = evaluate(env, expression)?
+      if safe { out.push_str(shown(value)) } else { out.push_str(escape(shown(value))) }
+    } else if kind == 2 {
+      let value = evaluate(env, nodes.at(i).text)?
+      if truthy(value) { emit(templates, env, nodes.at(i).body, blocks, depth, out)? } else { emit(templates, env, nodes.at(i).orelse, blocks, depth, out)? }
+    } else if kind == 3 {
+      let list = evaluate(env, nodes.at(i).text)?
+      match list {
+        Arr(items) => {
+          for k in 0..items.len() {
+            var position = json.record()
+            position.put_int("index", k + 1)
+            position.put_bool("first", k == 0)
+            position.put_bool("last", k == items.len() - 1)
+            env.locals.push(json.member("loop", position.value()))
+            env.locals.push(json.member(nodes.at(i).name, items.at(k).clone()))
+            emit(templates, env, nodes.at(i).body, blocks, depth, out)?
+            let item = env.locals.pop()
+            let counter = env.locals.pop()
+          }
+        }
+        _ => {}
+      }
+    } else if kind == 4 {
+      let own = blocks.names.index_of(nodes.at(i).text)
+      if own >= 0 { emit(templates, env, blocks.bodies.at(own), blocks, depth + 1, out)? } else { emit(templates, env, nodes.at(i).body, blocks, depth, out)? }
+    } else if kind == 5 {
+      let found = templates.find(nodes.at(i).text)
+      if found < 0 { return Err("no template '{nodes.at(i).text}'") }
+      let included = parse_source(templates.sources.at(found))?
+      emit(templates, env, included, blocks, depth + 1, out)?
+    }
+  }
+  return Ok(true)
+}
+
+/// The page of template `name` with `data` (an object); `links` answer its `url_for`.
+pub fn render(templates: view Templates, name: view String, data: json.Value, links: view List<Link>) -> Result<String, String> {
+  var blocks = Blocks { names: List<String>.new(), bodies: List<List<Node>>.new() }
+  var current = String.from(name)
+  var copies = List<Link>.new()
+  for i in 0..links.len() { copies.push(Link { endpoint: links.at(i).endpoint.clone(), rule: links.at(i).rule.clone() }) }
+  var env = Scope { data: move data, locals: List<json.Member>.new(), links: move copies }
+  for depth in 0..20 {
+    let found = templates.find(current)
+    if found < 0 { return Err("no template '{current}'") }
+    let nodes = parse_source(templates.sources.at(found))?
+    var parent = String.new()
+    for i in 0..nodes.len() { if nodes.at(i).kind == 6 { parent = nodes.at(i).text.clone() } }
+    if parent.is_empty() {
+      var out = String.new()
+      emit(templates, env, nodes, blocks, 0, out)?
+      return Ok(move out)
+    }
+    collect(nodes, blocks)
+    current = parent.clone()
+  }
+  return Err("templates extend each other without end")
+}
