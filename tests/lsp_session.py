@@ -430,6 +430,32 @@ def imports_session():
                       or not errors[0]["message"].startswith(f"{module}:1:")
                       or message not in errors[0]["message"]):
                     fail("diagnostic in imported module: %r" % (errors,))
+
+            buffered = module.as_uri()
+
+            def edit(uri, version, text):
+                L.note("textDocument/didChange", {"textDocument": {"uri": uri, "version": version},
+                                                 "contentChanges": [{"text": text}]})
+                return L.diag(uri)
+
+            bad_buffer = "\n" + definition.replace("42", '"unsaved"')
+            L.note("textDocument/didOpen", {"textDocument": {"uri": buffered, "text": bad_buffer,
+                                                           "languageId": "yerux", "version": 1}})
+            errors = edit(u, 5, source)
+            if (not errors or not errors[0]["message"].startswith(f"{module}:2:")
+                    or "expected Int" not in errors[0]["message"]):
+                fail("unsaved type error in an otherwise clean module: %r" % (errors,))
+            module.write_text(bad_buffer)
+            fixed = definition.replace("return 42", "let counts = Map<Int, Int>.new(); return counts.len()")
+            edit(buffered, 2, fixed)
+            if edit(u, 6, source) != []:
+                fail("an unsaved fix did not override the module on disk")
+            L.note("textDocument/didClose", {"textDocument": {"uri": buffered}})
+            errors = edit(u, 7, source)
+            if not errors or "expected Int" not in errors[0]["message"]:
+                fail("closing the import did not restore its disk contents: %r" % (errors,))
+            if module.read_text() != bad_buffer:
+                fail("the checker wrote the imported buffer to disk")
     finally:
         L.close()
 
