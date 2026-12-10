@@ -873,7 +873,8 @@ impl Loader<'_> {
                 continue;
             }
             let b = matches!(prev, Some(p) if is_id(p, "let") || is_id(p, "var") || is_id(p, "mut") || is_sym(p, "|"))
-                || (matches!(prev, Some(p) if is_id(p, "for")) && !matches!(nx, Some(x) if is_sym(x, ".")))
+                || (matches!(prev, Some(p) if is_id(p, "for"))
+                    && !matches!(nx, Some(x) if is_sym(x, ".")))
                 || matches!(nx, Some(x) if is_sym(x, ":") || is_sym(x, "@") || is_sym(x, "=>") || is_sym(x, "|"))
                 || (matches!(prev, Some(p) if is_sym(p, "(") || is_sym(p, ","))
                     && matches!(nx, Some(x) if is_sym(x, ")") || is_sym(x, ","))
