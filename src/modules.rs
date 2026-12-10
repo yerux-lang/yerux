@@ -413,7 +413,11 @@ impl Loader<'_> {
             let itself = std::path::absolute(&self.files[file].path)
                 .ok()
                 .is_some_and(|path| std::path::absolute(&local).is_ok_and(|l| l == path));
-            if owner.is_some() || in_src || !source_exists(&local) || (itself && source_exists(&src.join(&rel))) {
+            if owner.is_some()
+                || in_src
+                || !source_exists(&local)
+                || (itself && source_exists(&src.join(&rel)))
+            {
                 (owner, src.join(&rel))
             } else {
                 (owner, std::path::absolute(&local).unwrap_or(local))
