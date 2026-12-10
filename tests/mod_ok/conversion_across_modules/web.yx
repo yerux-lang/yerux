@@ -1,0 +1,8 @@
+pub struct Reply { code: Int }
+
+pub struct Bad { why: Int }
+
+// in the module of both types: found from any other
+fn reply_from_bad(e: Bad) -> Reply { return Reply { code: e.why } }
+
+pub fn failing() -> Result<Int, Bad> { return Err(Bad { why: 3 }) }

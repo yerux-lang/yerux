@@ -56,8 +56,8 @@ pub fn reject(code: Int, message: view String) -> Rejection {
 
 pub fn reject_with(answer: Response) -> Rejection { return Rejection { answer: move answer } }
 
-/// For `Form.from_form(req.query).map_err(axum.invalid)?`: 422 with what is wrong.
-pub fn invalid(errors: validation.Errors) -> Rejection {
+/// So that `Form.from_form(req.query)?` answers 422 with what is wrong.
+pub fn rejection_from_errors(errors: validation.Errors) -> Rejection {
   var lines = String.new()
   for i in 0..errors.fields.len() {
     if i > 0 { lines.push_str("; ") }

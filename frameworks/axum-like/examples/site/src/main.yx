@@ -24,7 +24,7 @@ fn show_form(site: view Site, req: mut axum.Request) -> Result<axum.Response, ax
 
 fn accept_form(site: view Site, req: mut axum.Request) -> Result<axum.Response, axum.Rejection> {
   let fields = req.form()?
-  let input = Input.from_form(fields).map_err(axum.invalid)?
+  let input = Input.from_form(fields)?
   return Ok(axum.text("email='{escape(input.email)}' name='{escape(input.name)}'"))
 }
 

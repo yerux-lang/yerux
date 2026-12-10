@@ -1,0 +1,13 @@
+// a module that has neither type: its conversion is found too
+import std.validation
+import web
+
+pub fn reply_from_errors(e: validation.Errors) -> web.Reply { return web.Reply { code: validation.len(e) + 100 } }
+
+pub fn checked() -> Result<Int, web.Reply> {
+  var errors = validation.new()
+  validation.add(errors, "name", "required")
+  let r: Result<Int, validation.Errors> = Err(move errors)
+  let v = (move r)?
+  return Ok(v)
+}

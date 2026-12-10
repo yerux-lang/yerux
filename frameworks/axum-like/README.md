@@ -33,10 +33,10 @@ fn main() {
 | `nest`, `merge`, `fallback` | the same names |
 | `.with_state(s)` | `axum.app(s, move r)`; handlers receive `view S`; what changes lives in `Locked` or `Atomic` fields |
 | `Path`, `Query`, `Json`, `Form`, `Multipart` | `req.param` / `param_int`, `req.query_param` / `req.query`, `req.json_body()`, `req.form()`, `req.multipart()` |
-| `Query<T>`, `Form<T>` | `derive FromForm for T`, then `T.from_form(req.query).map_err(axum.invalid)?` |
+| `Query<T>`, `Form<T>` | `derive FromForm for T`, then `T.from_form(req.query)?` |
 | headers, `CookieJar`, bearer | `req.header`, `req.cookie`, `req.bearer()?` |
 | `Rejection`, `(StatusCode, String)` | `Result<axum.Response, axum.Rejection>`, `axum.reject(code, message)`, `reject_with(response)` |
-| `IntoResponse` | the trait `axum.IntoResponse`; for your errors, `.map_err(your_function)?` |
+| `IntoResponse` | the trait `axum.IntoResponse`; for your errors, write `rejection_from_your_error` and use `?` |
 | `.layer(..)`, `.route_layer(..)` | `r.layer(axum.Layer<S>.Trace)`, `r.route_layer(..)`: `Trace`, `Timeout(ms)`, `BodyLimit(bytes)`, `Cors(axum.cors(origin))`, `SetHeader(n, v)`, `FromFn(f)` |
 | `middleware::from_fn` | `fn f(state: view S, req: mut axum.Request, next: view axum.Next<S>) -> axum.Response`, then `next.run(state, req)` |
 | `Extension` | `req.extensions` (`Map<String, String>`) |

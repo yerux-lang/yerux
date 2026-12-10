@@ -1485,11 +1485,13 @@ struct's name, not the field.
 With `shared fn` (360) the router is built once, as in Axum. No layer has needed phase 2: CORS origins, limits,
 timeouts and static folders are values the library interprets.
 
-### 363. Open: `?` can not use a conversion across modules
+### 363. Fixed: `?` could not use a conversion across modules
 
 A handler returns `Result<_, axum.Rejection>` and fails with the application's own error: `?` asks for a function
 named `pkg_236178756d3a6178756d2e7978_rejection_from_auth_error`, which nobody can write. The conversion is looked up
-under the mangled name of the target type. The same blocks `?` on `validation.Errors`. `.map_err(f)?` works.
+under the mangled name of the target type, in both compilers. Now the name uses the types without their modules and
+the function is found in any module (SPEC.md 4.2); two that fit and belong to neither type's module are an error.
+`yerux-self` also says now when a function of that name has the wrong signature, as `yerux` did.
 
 ### 364. Open: a variant with the name of a struct of its module
 

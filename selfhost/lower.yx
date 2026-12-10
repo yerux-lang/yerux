@@ -1551,8 +1551,8 @@ fn propagate(l: mut Lower, tree: view List<ast.AstNode>, operand: Int) -> Int {
   var converter = -1
   var shown = false
   if is_result && source.at(1) != returned.at(1) {
-    let name = "{type_terms.snake(returned.at(1))}_from_{type_terms.snake(source.at(1))}"
-    converter = named_target(l, name)
+    let chosen = types.conversions(l.checked, source.at(1), returned.at(1))
+    if chosen.len() == 1 { converter = named_target(l, chosen.at(0)) }
     if converter < 0 && show_conversion(l, source_ty, return_ty) { shown = true; converter = named_target(l, show_error_instance(l, source.at(1)).name) }
     if converter < 0 { unsupported("conversion from {source.at(1)} to {returned.at(1)} in `?`") }
   }
@@ -2282,8 +2282,8 @@ fn show_conversion(l: view Lower, source_ty: view String, result: view String) -
   let source = type_terms.arguments(source_ty)
   let returned = type_terms.arguments(result)
   if source.at(1) == returned.at(1) || returned.at(1) != "String" { return false }
-  let name = "{type_terms.snake(returned.at(1))}_from_{type_terms.snake(source.at(1))}"
-  return named_target(l, name) < 0
+  let chosen = types.conversions(l.checked, source.at(1), returned.at(1))
+  return chosen.len() != 1 || named_target(l, chosen.at(0)) < 0
 }
 
 fn show_error_instance(l: view Lower, error: view String) -> Instance {

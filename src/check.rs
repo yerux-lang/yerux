@@ -2721,9 +2721,19 @@ impl<'a> Checker<'a> {
         let mut conv: Option<String> = None;
         if fam == "Result" && targs[1] != rargs[1] {
             let (e1, e2) = (self.tn(targs[1]), self.tn(rargs[1]));
-            let fname = format!("{}_from_{}", snake_case(&e2), snake_case(&e1));
-            if !self.sigs.contains_key(&fname) && !self.in_generic {
-                self.load_lazy(&fname);
+            // named after the two types without their modules: `rejection_from_errors`
+            let bare_name = format!(
+                "{}_from_{}",
+                snake_case(&unqualified(&e2)),
+                snake_case(&unqualified(&e1))
+            );
+            let (fname, rivals) = self.conversion(&bare_name, targs[1], rargs[1]);
+            if rivals.len() > 1 {
+                self.err(
+                    diag(format!("two functions turn {e1} into {e2}: `{}` and `{}`", rivals[0], rivals[1]), pos)
+                        .note("help: keep one of them, or convert by hand with `.map_err(..)?`"),
+                );
+                return Ty::Err;
             }
             let show_to_string = rargs[1] == Ty::String
                 && !self.sigs.contains_key(&fname)
@@ -2757,10 +2767,10 @@ impl<'a> Checker<'a> {
                     if found.is_some() {
                         d = d.note(format!(
                             "a function named `{}` exists, but it must be `fn {}(e: {}) -> {}`",
-                            fname, fname, e1, e2
+                            bare_name, bare_name, e1, e2
                         ));
                     }
-                    d = d.note(format!("help: write the conversion: `fn {}(e: {}) -> {} {{ .. }}` and `?` will call it", fname, e1, e2));
+                    d = d.note(format!("help: write the conversion: `fn {}(e: {}) -> {} {{ .. }}` and `?` will call it", bare_name, e1, e2));
                     if rargs[1] == Ty::String {
                         d = d.note(format!("or implement Show for {}: a Show-able error becomes the String message automatically", e1));
                     }
@@ -7363,6 +7373,46 @@ impl<'a> Checker<'a> {
     }
 
     /// A non-generic function of the built-in library is compiled the first time something calls it.
+    /// The function `?` calls to turn the error `from` into `to`: one named `bare` in any module that takes the
+    /// one and gives the other. The program's own comes first, then that of the module of `to`, then of `from`;
+    /// two others are rivals. Without a match, the name that exists (to say what is wrong with it) or `bare`.
+    fn conversion(&mut self, bare: &str, from: Ty, to: Ty) -> (String, Vec<String>) {
+        let ending = format!("__{bare}");
+        let mut names: Vec<String> = self
+            .sigs
+            .keys()
+            .chain(self.ps.lazy_fns.keys())
+            .filter(|n| n.as_str() == bare || n.ends_with(&ending))
+            .cloned()
+            .collect();
+        names.sort();
+        names.dedup();
+        let mut found = vec![];
+        for n in &names {
+            if !self.sigs.contains_key(n) && !self.in_generic {
+                self.load_lazy(n);
+            }
+            let fits = self.sigs.get(n).is_some_and(|s| {
+                s.params.len() == 1 && s.params[0] == (Mode::Own, from) && s.ret == to
+            });
+            if fits {
+                found.push(n.clone());
+            }
+        }
+        let home = |t: Ty| module_of(&self.types.name(t)).to_string();
+        for module in [String::new(), home(to), home(from)] {
+            let wanted = format!("{module}{bare}");
+            if found.contains(&wanted) {
+                return (wanted, vec![]);
+            }
+        }
+        match found.len() {
+            0 => (names.into_iter().next().unwrap_or_else(|| bare.to_string()), vec![]),
+            1 => (found.remove(0), vec![]),
+            _ => (found[0].clone(), found),
+        }
+    }
+
     fn load_lazy(&mut self, name: &str) {
         let tok = match self.ps.lazy_fns.get(name) {
             Some(t) => *t,
@@ -9032,6 +9082,29 @@ impl<'a> Checker<'a> {
             }
         }
     }
+}
+
+/// The `web__` of `web__Reply`: what a module adds before the name of a type.
+fn module_of(ty: &str) -> &str {
+    let head = ty.split('<').next().unwrap_or(ty);
+    head.rfind("__").map_or("", |at| &head[..at + 2])
+}
+
+/// A type name with the module of every name in it taken away: `web__Page<web__Item>` -> `Page<Item>`.
+fn unqualified(ty: &str) -> String {
+    let mut out = String::new();
+    let mut word = String::new();
+    for c in ty.chars().chain(std::iter::once(' ')) {
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+        } else {
+            out.push_str(word.rsplit("__").next().unwrap_or(&word));
+            word.clear();
+            out.push(c);
+        }
+    }
+    out.pop();
+    out
 }
 
 /// `ParseError` -> `parse_error`, `String` -> `string` (names of the conversion functions `?` looks for).
