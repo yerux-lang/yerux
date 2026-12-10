@@ -787,7 +787,7 @@ Rules that follow from the language and apply to the calls below:
 | `std.net`, `std.http` | blocking TCP sockets; small HTTP/1.1 client over them | [NET.md](NET.md), [HTTP.md](HTTP.md) |
 
 `std.net.read_exact(stream, count)` and `read_until(stream, delimiter, limit)` provide bounded complete reads for protocol framing; the latter retains bytes beyond its delimiter for subsequent complete reads.
-| `std.http.server` | HTTP/1.1 server: bounded strict parser, `Request`/`Response`, router with path parameters, worker pool, timeouts, ordered stop | [NET.md](NET.md#stdhttpserver) |
+| `std.http.server` | HTTP/1.1 server: bounded strict parser, `Request`/`Response`, router with path parameters, typed routes, worker pool, timeouts, ordered stop; multipart, static files, query binding, bearer tokens, JSON errors | [NET.md](NET.md#stdhttpserver) |
 | `std.config` | validated TOML file with typed getters and explicit environment-variable overrides | [STDLIB_IO.md](STDLIB_IO.md#stdconfig) |
 | `std.caps` | `Fs`/`Net`/`Process`/`Env` capability values: narrowed grants with runtime checks over fs/net/process/env | [CAPABILITIES.md](CAPABILITIES.md) |
 | `std.sync` | `once()`, `barrier(n)`, `semaphore(n)` (spinning coordination primitives) | [STDLIB_SYNC.md](STDLIB_SYNC.md) |
@@ -874,7 +874,8 @@ standard SHA-256 digest as 64 lowercase hexadecimal characters. All three hash t
 and return the same result types. Pass a `List<UInt8>` (for example from `fs.read_bytes`), an array,
 or a slice to any of these functions or to `hex.encode_bytes`.
 `hmac_sha256(key, message)` computes HMAC-SHA-256 over UTF-8 text and returns lowercase hex. Keep the key secret;
-this primitive provides message authentication, not encryption or key management.
+this primitive provides message authentication, not encryption or key management. Compare a received value with the
+expected one with `crypto.constant_time_eq` (below).
 
 ### `std.crypto`
 
@@ -896,7 +897,7 @@ no encryption or public-key code here.
 `rand.next(r)` returns values in `0..2^32`, `rand.range(r, lo, hi)` returns in the half-open
 interval `[lo, hi)`, and `rand.reseed(r, seed)` resets it. `rand.system()` seeds from the current
 wall-clock nanoseconds. This generator is intended for simulation and tests, not security-sensitive
-randomness; range reduction has modulo bias unless the width divides `2^32`.
+randomness; range reduction has modulo bias unless the width divides `2^32`. Secrets come from `std.crypto`.
 
 ### `std.math`
 Only what the prelude lacks (`sqrt`, `sin`, `pow`, `floor`, ... are prelude functions). `pi()` `e()` `tau()`; `abs` `sign` `min` `max` `clamp(x, lo, hi)` on `Int`; `clamp_float`; `gcd` `lcm`; `ipow(base, exp)` (checked); `isqrt`; `div_floor` `mod_floor` (sign of the divisor); `is_prime`; `lerp`; `to_radians` `to_degrees`.
@@ -1046,7 +1047,30 @@ manifest subset via dotted-key accessors.
 
 A `Float` that is NaN or infinite has no JSON spelling and is written as `null`.
 
-Build values with `json.object` and `json.member`, then serialize them with `json.to_string`:
+Write an object with `json.record()` and read members with the typed `get_*`:
+
+```yerux
+import std.json
+
+fn main() {
+  var o = json.record()
+  o.put_str("name", "tea")
+  o.put_int("count", 3)
+  print(o.to_json()) // {"name":"tea","count":3}
+  let value = o.value()
+  match json.get_int(value, "count") {
+    Some(n) => { print(n) }
+    None => { print("no count") }
+  }
+}
+```
+
+```output
+{"name":"tea","count":3}
+3
+```
+
+Or build values with `json.object` and `json.member`, then serialize them with `json.to_string`:
 
 ```yerux
 import std.json

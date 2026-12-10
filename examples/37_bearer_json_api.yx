@@ -1,0 +1,108 @@
+// A JSON API with bearer tokens: sign in with a JSON body, get a signed token that expires, send it back in
+// `Authorization: Bearer`. The server keeps no session. The in-process test client runs the exact Handler.
+import std.crypto
+import std.hash
+import std.http.server
+import std.json
+import std.time
+
+struct App { key: String, password_line: String }
+
+fn now_s() -> Int { return time.unix_nanos() / 1000000000 }
+
+impl App {
+  // `user.expires.signature`
+  fn token(view self, user: view String, expires: Int) -> String {
+    let signature = hash.hmac_sha256(self.key, "token:{user}.{expires}")
+    return "{user}.{expires}.{signature}"
+  }
+
+  // the user a request's token names, when the signature is ours and it has not expired
+  fn signed_in(view self, req: view server.Request) -> Option<String> {
+    let token = match server.bearer_token(req) {
+      Some(value) => { move value }
+      None => { return None }
+    }
+    let pieces = token.split(".")
+    if pieces.len() != 3 { return None }
+    var expires = 0
+    if !pieces.at(1).parse_int(expires) || expires < now_s() { return None }
+    if !crypto.constant_time_eq(self.token(pieces.at(0), expires), token) { return None }
+    return Some(String.from(pieces.at(0)))
+  }
+
+  fn sign_in(view self, req: view server.Request) -> server.Response {
+    let body = match json.parse(req.body) {
+      Ok(value) => { move value }
+      Err(problem) => { return server.json_error(400, "{problem}") }
+    }
+    let user = match json.get_str(body, "user") { Some(value) => { move value } None => { return server.json_error(422, "user is required") } }
+    let password = match json.get_str(body, "password") { Some(value) => { move value } None => { return server.json_error(422, "password is required") } }
+    if !user.eq("ada") || !crypto.verify_password(password, self.password_line) { return server.json_error(401, "wrong name or password") }
+    var answer = json.record()
+    answer.put_str("token", self.token(user, now_s() + 3600))
+    answer.put_int("expires_in", 3600)
+    return server.json(200, answer.to_json())
+  }
+}
+
+impl server.Handler for App {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    if req.method.eq("POST") && req.path.eq("/login") { return self.sign_in(req) }
+    let user = match self.signed_in(req) {
+      Some(value) => { move value }
+      None => { return server.bearer_required("sign in first") }
+    }
+    var answer = json.record()
+    answer.put_str("user", user)
+    return server.json(200, answer.to_json())
+  }
+}
+
+// prints the status, and the body unless it holds a token (it changes with the clock); returns the token
+fn send(client: view server.TestClient<App>, label: view String, raw: view String) -> String {
+  var token = String.new()
+  match client.request(raw) {
+    Ok(answer) => {
+      match json.parse(answer.body) {
+        Ok(value) => { match json.get_str(value, "token") { Some(found) => { token = move found } None => {} } }
+        Err(_) => {}
+      }
+      var shown = String.from("(a token)")
+      if token.is_empty() { shown = answer.body.clone() }
+      print("{label}: {answer.status} {shown}")
+    }
+    Err(problem) => { print("{label}: {problem}") }
+  }
+  return move token
+}
+
+fn login(client: view server.TestClient<App>, label: view String, body: view String) -> String {
+  return send(client, label, "POST /login HTTP/1.1\r\nHost: local\r\nContent-Length: {body.len()}\r\n\r\n{body}")
+}
+
+fn me(client: view server.TestClient<App>, label: view String, authorization: view String) {
+  let _ = send(client, label, "GET /me HTTP/1.1\r\nHost: local\r\nAuthorization: {authorization}\r\n\r\n")
+}
+
+fn main() {
+  // the key and the password line come from the configuration in a real program; 1000 iterations only so that the
+  // example is quick: `crypto.hash_password` is the one to use for people's passwords
+  let line = match crypto.hash_password_with("correct horse", 1000) {
+    Ok(value) => { move value }
+    Err(problem) => { print(problem.message); return }
+  }
+  let app = App { key: String.from("example-only-key-of-32-bytes-or-more"), password_line: move line }
+  var cfg = server.config()
+  cfg.max_body = 256
+  cfg.json_errors = true
+  let client = server.test_client_with(move app, cfg)
+
+  me(client, "no token", "none")
+  let _ = login(client, "wrong password", "{{\"user\": \"ada\", \"password\": \"nope\"}}")
+  let _ = login(client, "no password", "{{\"user\": \"ada\"}}")
+  let token = login(client, "sign in", "{{\"user\": \"ada\", \"password\": \"correct horse\"}}")
+  me(client, "with the token", "Bearer {token}")
+  me(client, "tampered", "Bearer eve{token}")
+  let _ = login(client, "too large", String.from("x").repeat(300))
+}

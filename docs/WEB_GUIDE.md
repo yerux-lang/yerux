@@ -1,7 +1,7 @@
 # Building a web application
 
 A step by step guide with what the standard library has today: `std.http.server`, `derive FromForm`, server-side
-sessions, middleware, typed tables, `std.config`, `std.log` and `sync.select`. Every `yerux` block below is
+sessions, middleware, typed tables, `std.config`, `std.log`, `sync.select`, `std.json` and `std.crypto`. Every `yerux` block below is
 compiled, and run unless marked otherwise, by `tests/doctests.sh`. The finished application that puts the pieces
 together is [`examples/real/panel/`](../examples/real/panel/README.md).
 
@@ -14,6 +14,7 @@ together is [`examples/real/panel/`](../examples/real/panel/README.md).
 7. [Background work](#7-background-work)
 8. [Tests](#8-tests)
 9. [Serving](#9-serving)
+10. [A JSON API with bearer tokens](#10-a-json-api-with-bearer-tokens)
 
 ## 1. A handler and its routes
 
@@ -64,6 +65,10 @@ fn main() {
 /missing: 404 no such route
 ```
 
+`server.Routes<K>` does the same with a value of your own enum instead of a number: `r.on("GET", "/health",
+Page.Health)`, then `r.find(req)` gives the matched page or the 404/405 answer to return, and the `match` over the
+pages is checked.
+
 A handler is shared by all the workers, so `handle` takes `view self`. State that changes lives in a `Locked`,
 `Mutex` or `Atomic` field. See [NET.md](NET.md#stdhttpserver) for the parser limits and the rest of the API.
 
@@ -106,6 +111,8 @@ fn main() {
 201 ada@example.com
 422 admin: unknown field; email: is required; age: must be an integer
 ```
+
+A query string binds the same way: `T.from_form` takes the pairs of `server.query_pairs(req)`.
 
 Unknown and duplicate names are refused, a plain field is required and an `Option` field may be missing. The full
 rules are in [REQUEST_BINDING.md](REQUEST_BINDING.md).
@@ -507,9 +514,77 @@ Before exposing it:
 
 - There is no TLS: listen on `127.0.0.1` behind a proxy that has it.
 - A panic in a handler ends its worker thread. Return an error answer instead.
-- There is no password KDF and no secure random source in the standard library. The panel's password hash is an
-  example only.
+- Store passwords with `crypto.hash_password` and check them with `crypto.verify_password`; compare tokens and
+  signatures with `crypto.constant_time_eq`, and make secrets with `crypto.random_hex` (not `std.rand`). The panel's
+  password hash is older than `std.crypto` and is an example only.
+- `cfg.max_body` bounds every request and `cfg.limit_body(method, pattern, bytes)` changes it for one route.
 - Sessions and the tables above live in one process and are lost on restart.
+
+## 10. A JSON API with bearer tokens
+
+An API for programs has no cookies: the client sends `Authorization: Bearer <token>` with each request.
+`server.bearer_token` reads it and `server.bearer_required` is the 401. `json.record()` writes an answer and
+`json.get_str` (and `get_int`, `get_bool`, `get_float`) reads a body. With `cfg.json_errors` the answers the server
+makes itself, such as 413, are `{"error": ..}` too.
+
+```yerux
+import std.crypto
+import std.http.server
+import std.json
+
+struct App { token: String }
+
+impl server.Handler for App {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    let sent = match server.bearer_token(req) {
+      Some(value) => { move value }
+      None => { return server.bearer_required("sign in first") }
+    }
+    if !crypto.constant_time_eq(sent, self.token) { return server.bearer_required("unknown token") }
+    let body = match json.parse(req.body) {
+      Ok(value) => { move value }
+      Err(problem) => { return server.json_error(400, "{problem}") }
+    }
+    let name = match json.get_str(body, "name") {
+      Some(value) => { move value }
+      None => { return server.json_error(422, "name is required") }
+    }
+    var answer = json.record()
+    answer.put_str("created", name)
+    return server.json(201, answer.to_json())
+  }
+}
+
+fn post(client: view server.TestClient<App>, authorization: view String, body: view String) {
+  let raw = "POST /items HTTP/1.1\r\nHost: local\r\nAuthorization: {authorization}\r\nContent-Length: {body.len()}\r\n\r\n{body}"
+  match client.request(raw) {
+    Ok(answer) => { print("{answer.status} {answer.body}") }
+    Err(problem) => { print(problem) }
+  }
+}
+
+fn main() {
+  var cfg = server.config()
+  cfg.max_body = 64
+  cfg.json_errors = true
+  // a real token comes from `crypto.random_hex(32)`, or is signed and expires as in the example below
+  let client = server.test_client_with(App { token: String.from("example-token") }, cfg)
+  post(client, "Bearer other", "{{}}")
+  post(client, "Bearer example-token", "{{\"name\": \"tea\"}}")
+  post(client, "Bearer example-token", "{{}}")
+  post(client, "Bearer example-token", String.from("x").repeat(100))
+}
+```
+
+```output
+401 {"error":"unknown token"}
+201 {"created":"tea"}
+422 {"error":"name is required"}
+413 {"error":"request body too large"}
+```
+
+[`examples/37_bearer_json_api.yx`](../examples/37_bearer_json_api.yx) adds sign-in with a password and tokens that
+are signed and expire; [`docshare`](../examples/real/docshare/README.md) adds pages, uploads and revocation.
 
 ## Where the rough edges are
 
@@ -522,4 +597,6 @@ The [friction log](FRICTION.md) records what building these pieces ran into:
 [340](FRICTION.md#340-added-server-side-sessions-in-stdhttpserver) (sessions),
 [341](FRICTION.md#341-added-syncselect-over-any-number-of-channels) (`select`),
 [342](FRICTION.md#342-fixed-a-method-called-remove-or-pop-without-a-result-could-not-be-a-statement) (methods named
-`remove` and `pop`) and [343](FRICTION.md#343-added-examplesrealpanel-and-what-it-found) (the panel).
+`remove` and `pop`), [343](FRICTION.md#343-added-examplesrealpanel-and-what-it-found) (the panel),
+[352](FRICTION.md#352-the-gaps-of-351-closed-in-the-library-and-the-compiler) (`std.crypto`, uploads, routes) and
+[354](FRICTION.md#354-json-helpers-a-typed-query-bearer-tokens-and-json-errors) (JSON and bearer helpers).
