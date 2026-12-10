@@ -2723,7 +2723,8 @@ fn library_signature(name: view String) -> Signature {
     name: String.from(name),
     result: move result,
     lent: move lent,
-    receiver: false,
+    // `x.show()` of a built-in type passes `x`
+    receiver: name.starts_with("Show__"),
     consumes_receiver: false,
     lib: true,
     sub: type_terms.empty(),
@@ -7188,7 +7189,8 @@ fn format_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> St
     // the library's generic function calls the type's `show`
     // the other numbers have their `show` in the library too
     if !is_integer(ty) && !is_float(ty) && shape(l, ty) < 0 && sum(l, ty) < 0 && !is_list(ty) { unsupported("interpolating {ty}") }
-    if owns(l, ty) && !is_stored(l, tree, held) { unsupported("interpolating a temporary {ty}") }
+    // an owned temporary is taken by the formatter instead of borrowed
+    if owns(l, ty) && !is_stored(l, tree, held) { return "std__fmt_own__{mangle(l, ty)}" }
     return "std__fmt_val__{mangle(l, ty)}"
   }
   if ty == "String" && !is_stored(l, tree, held) { return "std__fmt_own__{ty}" }
@@ -7399,7 +7401,9 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
   if name == "panic" && panics_with_temporary(l, tree, node) { request_function(l, "std__panic_owned", pending, seen) }
   let math = library_math(l, tree, node, name)
   if math != name { request_function(l, math, pending, seen) }
-  let index = template_index(l, name)
+  var written = String.from(name)
+  if name == "std__fmt_val" && format_instance(l, tree, node).starts_with("std__fmt_own__") { written = String.from("std__fmt_own") }
+  let index = template_index(l, written)
   if index < 0 { return }
   let found = instance_of(l, tree, node, index)
   if seen.contains(found.name) { return }
