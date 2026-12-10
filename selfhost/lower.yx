@@ -166,6 +166,8 @@ struct Lower {
   trait_nodes: List<List<Int>>,
   // the table slot for the dynamic call `invoke` makes next, or -1
   dynamic_slot: Int,
+  // the field whose function the call under way runs: it is read after the arguments
+  field_callee: Int,
   // the frame slot the next call returns its value into, when it was set aside before the receiver was read
   result_slot: Int,
   tables: List<String>,
@@ -1979,6 +1981,11 @@ fn method_target(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int 
   let owner = method_owner(l, tree, node)
   let name = method_name(tree, node)
   if built_in_equality(l, tree, node) { return -1 }
+  let adapter = iter_adapter(l, tree, node)
+  if adapter >= 0 {
+    let instance = adapter_instance(l, tree, node, adapter)
+    return named_target(l, instance.name)
+  }
   if worker_set(l, tree, node) {
     let instance = worker_set_instance(l, tree, node)
     return named_target(l, instance.name)
@@ -2107,10 +2114,58 @@ fn worker_set_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int) -
   return Instance { node: template.node, name: move name, owner: String.new(), sub: move sub }
 }
 
+// `it.map(f)` on an `Iter<T>` calls the free function `std__iter_map(it, f)`
+fn iter_adapter(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  if tree.at(node).tag != "Method" { return -1 }
+  let head = ast.child(tree, node, 0)
+  if tree.at(head).tag == "Var" && l.bound.identities.at(head) < 0 && constant_item(l, tree, head) < 0 { return -1 }
+  let owner = receiver_type(l, head)
+  if !owner.starts_with("Iter<") || find_method(l, owner, method_name(tree, node), "") >= 0 { return -1 }
+  return template_index(l, "std__iter_{method_name(tree, node)}")
+}
+
+fn adapter_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int, index: Int) -> Instance {
+  let template = l.templates.at(index)
+  var sub = type_terms.with_names(template.generics)
+  let parameters = ast.child(tree, template.node, 2)
+  let arguments = method_arguments(tree, node)
+  var param = parameters + 1
+  var arg = arguments + 1
+  var actual = receiver_type(l, ast.child(tree, node, 0))
+  while param < tree.at(parameters).end {
+    type_terms.bind(sub, type_name(l, tree, ast.child(tree, param, 2)), actual)
+    param = tree.at(param).end
+    if param >= tree.at(parameters).end || arg >= tree.at(arguments).end { break }
+    actual = expression_type(l, arg)
+    arg = tree.at(arg).end
+  }
+  let result = ast.child(tree, template.node, 3)
+  if tree.at(result).tag != "_" { type_terms.bind(sub, type_name(l, tree, result), expression_type(l, node)) }
+  let name = instantiation_label(l, template.name, sub)
+  return Instance { node: template.node, name: move name, owner: String.new(), sub: move sub }
+}
+
+// the type of the field `x.f` of a method call that names no method, when it holds a function; "" otherwise
+fn field_function(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
+  if tree.at(node).tag != "Method" { return String.new() }
+  let head = ast.child(tree, node, 0)
+  if tree.at(head).tag == "Var" && l.bound.identities.at(head) < 0 { return String.new() }
+  let owner = receiver_type(l, head)
+  let k = shape(l, owner)
+  if k < 0 || find_method(l, owner, method_name(tree, node), "") >= 0 { return String.new() }
+  for f in 0..l.shapes.at(k).fields.len() {
+    if l.shapes.at(k).fields.at(f) == method_name(tree, node) {
+      let field = field_type(l, owner, k, f)
+      if field.starts_with("fn(") { return move field }
+    }
+  }
+  return String.new()
+}
+
 fn method_nodes(l: view Lower, tree: view List<ast.AstNode>, node: Int, target: Int) -> List<Int> {
   var receiver = -1
   // `x.min(y)` calls the library's function of two numbers
-  if l.signatures.at(target).receiver || locked_call(l, tree, node) || worker_set(l, tree, node) ||
+  if l.signatures.at(target).receiver || locked_call(l, tree, node) || worker_set(l, tree, node) || iter_adapter(l, tree, node) >= 0 ||
     numeric_library_method(method_owner(l, tree, node), method_name(tree, node)) != "" {
     receiver = ast.child(tree, node, 0)
   }
@@ -2444,6 +2499,8 @@ fn callback_loans(l: view Lower, ty: view String) -> List<Bool> {
 fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, target: Int, callee: Int, lent: view List<Bool>, result: view String, consumes: Bool, library: Bool, receiver: Int) -> Int {
   let dynamic_slot = l.dynamic_slot
   let reserved = l.result_slot
+  let late = l.field_callee
+  l.field_callee = -1
   l.dynamic_slot = -1
   l.result_slot = -1
   var pending_owned = false
@@ -2594,10 +2651,28 @@ fn invoke(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, tar
       args.push(values.at(k))
     }
   }
+  if late >= 0 {
+    let head = ast.child(tree, late, 0)
+    let outer = place(l, tree, head)
+    let field = member(l, receiver_type(l, head), method_name(tree, late))
+    let closure = offset_by(l, outer.base, outer.offset + field.offset)
+    code = load(l, closure, 0)
+    let env = load(l, closure, 8)
+    // the environment goes before the arguments, after the place of the result
+    var ordered = List<Int>.new()
+    var before = 0
+    if slot >= 0 {
+      ordered.push(slot)
+      before = 1
+    }
+    ordered.push(env)
+    for k in before..args.len() { ordered.push(args.at(k)) }
+    args = move ordered
+  }
   var d = -1
   if result != "" && slot < 0 { d = register(l) }
   var kind = ir.Kind.Call
-  if callee >= 0 || dynamic_slot >= 0 { kind = ir.Kind.CallInd }
+  if callee >= 0 || dynamic_slot >= 0 || late >= 0 { kind = ir.Kind.CallInd }
   var i = instruction(kind, d, code, -1, target)
   i.args = move args
   if library { mark_position(l) }
@@ -3330,7 +3405,26 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
       let value = expression(l, tree, receiver)
       return invoke_direct(l, tree, nodes, target, value)
     }
+    if iter_adapter(l, tree, node) >= 0 {
+      // the adapter takes the iterator over, as a method that consumes its receiver does
+      var lent = List<Bool>.new()
+      for flag in l.signatures.at(target).lent { lent.push(flag) }
+      let result = String.from(l.signatures.at(target).result)
+      let library = l.signatures.at(target).lib
+      return invoke(l, tree, nodes, target, -1, lent, result, true, library, -1)
+    }
     return direct_call(l, tree, nodes, target)
+  }
+  // `x.f(a)` where `f` is a field holding a function
+  if field_function(l, tree, node) != "" {
+    let ty = field_function(l, tree, node)
+    let lent = callback_loans(l, ty)
+    let result = expression_type(l, node)
+    var returned = String.new()
+    if result != "nothing" { returned = move result }
+    l.field_callee = node
+    let nodes = call_nodes(tree, arguments, -1)
+    return invoke(l, tree, nodes, -1, -1, lent, returned, false, false, -1)
   }
   let count = children(tree, arguments)
   var argument = -1
@@ -7691,6 +7785,14 @@ fn discover_method(l: view Lower, tree: view List<ast.AstNode>, node: Int, pendi
   let owner = method_owner(l, tree, node)
   let name = method_name(tree, node)
   if built_in_equality(l, tree, node) { return }
+  let adapter = iter_adapter(l, tree, node)
+  if adapter >= 0 {
+    let instance = adapter_instance(l, tree, node, adapter)
+    if seen.contains(instance.name) { return }
+    seen.push(String.from(instance.name))
+    pending.push(move instance)
+    return
+  }
   if worker_set(l, tree, node) {
     let instance = worker_set_instance(l, tree, node)
     if seen.contains(instance.name) { return }
@@ -8458,6 +8560,7 @@ fn main() {
     trait_methods: List<List<String>>.new(),
     trait_nodes: List<List<Int>>.new(),
     dynamic_slot: -1,
+    field_callee: -1,
     result_slot: -1,
     tables: List<String>.new(),
     vtables: List<List<Int>>.new(),
