@@ -1372,7 +1372,7 @@ Left as it is: in a file that is both truncated and names a module item that doe
 end of the file), `yerux` says there is no such item, because it rewrites qualified names before parsing, and
 `yerux-self` says a `}` is missing, because it resolves modules from the tree. Both are true; matching would need a
 second resolver that works without a tree.
-### 353. JSON helpers, a typed query, bearer tokens and JSON errors
+### 354. JSON helpers, a typed query, bearer tokens and JSON errors
 
 - `json.get_str` and friends, `json.record()`, `server.query_pairs` (with the existing `derive FromForm`),
   `server.bearer_token`/`bearer_required`, `server.json_error` and `Config.json_errors`. `docshare` uses them.
