@@ -1,0 +1,256 @@
+// A document store behind a JSON API: bearer tokens, per-user documents, pages, multipart uploads and downloads.
+import assets
+import multipart
+import std.hash
+import std.http.server
+import std.json
+import std.time
+
+struct Document { id: Int, owner: String, title: String, filename: String, content_type: String, data: String }
+
+pub struct Library { documents: List<Document>, next: Int, revoked: Map<String, Bool> }
+
+pub struct Api {
+  key: String,
+  /// the one password every demo user signs in with
+  password: String,
+  root: String,
+  library: Locked<Library>,
+  router: server.Router,
+}
+
+pub fn build(key: view String, password: view String, root: view String) -> Result<Api, String> {
+  if key.len() < 32 { return Err("the key needs 32 bytes or more") }
+  var router = server.router()
+  router.add("POST", "/api/login", 1)
+  router.add("POST", "/api/logout", 2)
+  router.add("GET", "/api/documents", 3)
+  router.add("POST", "/api/documents", 4)
+  router.add("GET", "/api/documents/:id", 5)
+  router.add("DELETE", "/api/documents/:id", 6)
+  router.add("GET", "/api/documents/:id/file", 7)
+  router.add("GET", "/static/*path", 8)
+  router.add("GET", "/", 9)
+  let library = Library { documents: List<Document>.new(), next: 1, revoked: Map<String, Bool>.new() }
+  return Ok(Api { key: String.from(key), password: String.from(password), root: String.from(root), library: Locked.new(move library), router: move router })
+}
+
+// ───────────────────────── answers ─────────────────────────
+
+fn error(status: Int, message: view String) -> server.Response {
+  var members = List<json.Member>.new()
+  members.push(json.member("error", json.Value.Str(String.from(message))))
+  return server.json(status, json.to_string(json.object(move members)))
+}
+
+fn described(id: Int, title: view String, filename: view String, content_type: view String, size: Int) -> json.Value {
+  var members = List<json.Member>.new()
+  members.push(json.member("id", json.Value.Int(id)))
+  members.push(json.member("title", json.Value.Str(String.from(title))))
+  members.push(json.member("filename", json.Value.Str(String.from(filename))))
+  members.push(json.member("content_type", json.Value.Str(String.from(content_type))))
+  members.push(json.member("size", json.Value.Int(size)))
+  return json.object(move members)
+}
+
+fn now_s() -> Int { return time.unix_nanos() / 1000000000 }
+
+// a query parameter that is a number between 1 and `most`, or `otherwise` when it is not given
+fn number(req: view server.Request, name: Text, otherwise: Int, most: Int) -> Option<Int> {
+  match server.query_param(req, name) {
+    Some(value) => {
+      var n = 0
+      if value.parse_int(n) && n >= 1 && n <= most { return Some(n) }
+      return None
+    }
+    None => { return Some(otherwise) }
+  }
+}
+
+fn at_of(library: view Library, id: Int, owner: view String) -> Int {
+  for i in 0..library.documents.len() {
+    if library.documents.at(i).id == id && library.documents.at(i).owner.eq(owner) { return i }
+  }
+  return -1
+}
+
+// ───────────────────────── tokens ─────────────────────────
+
+impl Api {
+  // `name.expires.signature`: nothing is stored until a token is revoked
+  fn token(view self, name: view String, expires: Int) -> String {
+    let signature = hash.hmac_sha256(self.key, "token:{name}.{expires}")
+    return "{name}.{expires}.{signature}"
+  }
+
+  fn bearer(view self, req: view server.Request) -> Option<(String, String)> {
+    let header = match server.header(req, "authorization") {
+      Some(value) => { move value }
+      None => { return None }
+    }
+    if !header.starts_with("Bearer ") { return None }
+    let token = header.slice(7, header.len())
+    let pieces = token.split(".")
+    if pieces.len() != 3 { return None }
+    var expires = 0
+    if !pieces.at(1).parse_int(expires) || expires < now_s() { return None }
+    if !self.token(pieces.at(0), expires).eq(token) { return None }
+    let revoked = self.library.with(|library| { return library.revoked.find(token) >= 0 })
+    if revoked { return None }
+    return Some((String.from(pieces.at(0)), String.from(token)))
+  }
+
+  fn login(view self, req: view server.Request) -> server.Response {
+    let body = match json.parse(req.body) {
+      Ok(value) => { move value }
+      Err(problem) => { return error(400, "{problem}") }
+    }
+    let name = match json.get(body, "user") {
+      Some(value) => { json.as_str(value) }
+      None => { Option<String>.None }
+    }
+    let password = match json.get(body, "password") {
+      Some(value) => { json.as_str(value) }
+      None => { Option<String>.None }
+    }
+    let user = match name { Some(value) => { String.from(value) } None => { String.new() } }
+    let secret = match password { Some(value) => { String.from(value) } None => { String.new() } }
+    if user.is_empty() || user.contains(".") || user.len() > 32 { return error(422, "a user name of 1 to 32 bytes without dots") }
+    if !secret.eq(self.password) { return error(401, "wrong name or password") }
+    var members = List<json.Member>.new()
+    members.push(json.member("token", json.Value.Str(self.token(user, now_s() + 3600))))
+    members.push(json.member("expires_in", json.Value.Int(3600)))
+    return server.json(200, json.to_string(json.object(move members)))
+  }
+
+  fn logout(view self, token: view String) -> server.Response {
+    self.library.with(|library| {
+      library.revoked.insert(String.from(token), true)
+      return true
+    })
+    return server.empty(204)
+  }
+
+  // ───────────────────────── documents ─────────────────────────
+
+  fn list(view self, req: view server.Request, user: view String) -> server.Response {
+    let page = match number(req, "page", 1, 1000000) { Some(value) => { value } None => { return error(422, "page must be a positive number") } }
+    let size = match number(req, "per_page", 10, 100) { Some(value) => { value } None => { return error(422, "per_page must be 1 to 100") } }
+    let listing = self.library.with(|library| {
+      var items = List<json.Value>.new()
+      var total = 0
+      for i in 0..library.documents.len() {
+        if !library.documents.at(i).owner.eq(user) { continue }
+        if total >= (page - 1) * size && items.len() < size {
+          items.push(described(library.documents.at(i).id, library.documents.at(i).title, library.documents.at(i).filename, library.documents.at(i).content_type, library.documents.at(i).data.len()))
+        }
+        total = total + 1
+      }
+      var members = List<json.Member>.new()
+      members.push(json.member("items", json.Value.Arr(move items)))
+      members.push(json.member("page", json.Value.Int(page)))
+      members.push(json.member("per_page", json.Value.Int(size)))
+      members.push(json.member("total", json.Value.Int(total)))
+      members.push(json.member("pages", json.Value.Int((total + size - 1) / size)))
+      return json.to_string(json.object(move members))
+    })
+    return server.json(200, listing)
+  }
+
+  fn upload(view self, req: view server.Request, user: view String) -> server.Response {
+    let parts = match multipart.parts(req, 8) {
+      Ok(value) => { move value }
+      Err(problem) => { return error(415, problem) }
+    }
+    var title = String.new()
+    var filename = String.new()
+    var kind = String.new()
+    var data = String.new()
+    for i in 0..parts.len() {
+      if parts.at(i).name.eq("title") { title = String.from(parts.at(i).data.trim()) }
+      if parts.at(i).name.eq("file") {
+        filename = String.from(parts.at(i).filename)
+        kind = String.from(parts.at(i).content_type)
+        data = parts.at(i).data.clone()
+      }
+    }
+    if title.is_empty() || title.len() > 100 { return error(422, "a title of 1 to 100 bytes") }
+    if filename.is_empty() || filename.len() > 100 || filename.contains("\"") || filename.contains("/") { return error(422, "a file with a plain name") }
+    if data.len() > 262144 { return error(413, "files up to 256 KiB") }
+    let made = self.library.with(|library| {
+      if library.documents.len() >= 1000 { return String.new() }
+      let id = library.next
+      library.next = id + 1
+      let answer = json.to_string(described(id, title, filename, kind, data.len()))
+      library.documents.push(Document { id: id, owner: String.from(user), title: title.clone(), filename: filename.clone(), content_type: kind.clone(), data: data.clone() })
+      return move answer
+    })
+    if made.is_empty() { return error(507, "the store is full") }
+    return server.json(201, made)
+  }
+
+  fn show(view self, id: Int, user: view String) -> server.Response {
+    let found = self.library.with(|library| {
+      let at = at_of(library, id, user)
+      if at < 0 { return String.new() }
+      return json.to_string(described(id, library.documents.at(at).title, library.documents.at(at).filename, library.documents.at(at).content_type, library.documents.at(at).data.len()))
+    })
+    if found.is_empty() { return error(404, "no such document") }
+    return server.json(200, found)
+  }
+
+  fn delete(view self, id: Int, user: view String) -> server.Response {
+    let gone = self.library.with(|library| {
+      let at = at_of(library, id, user)
+      if at < 0 { return false }
+      let _ = library.documents.remove(at)
+      return true
+    })
+    if !gone { return error(404, "no such document") }
+    return server.empty(204)
+  }
+
+  fn download(view self, id: Int, user: view String) -> server.Response {
+    let found = self.library.with(|library| {
+      let at = at_of(library, id, user)
+      if at < 0 { return (String.new(), String.new()) }
+      return (String.from(library.documents.at(at).filename), library.documents.at(at).data.clone())
+    })
+    if found.0.is_empty() { return error(404, "no such document") }
+    // always an attachment: what a user uploaded is never rendered by the browser
+    var answer = server.response(200, "application/octet-stream", found.1)
+    server.add_header(answer, "Content-Disposition", "attachment; filename=\"{found.0}\"")
+    server.add_header(answer, "X-Content-Type-Options", "nosniff")
+    return move answer
+  }
+}
+
+impl server.Handler for Api {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    let route = self.router.route(req)
+    match route {
+      Found(m) => {
+        if m.id == 1 { return self.login(req) }
+        if m.id == 8 { return assets.serve(req, self.root, server.param_or(m, "path", "")) }
+        if m.id == 9 { return assets.serve(req, self.root, "index.html") }
+        let (user, token) = match self.bearer(req) {
+          Some(found) => { move found }
+          None => {
+            var refused = error(401, "sign in first")
+            server.add_header(refused, "WWW-Authenticate", "Bearer")
+            return move refused
+          }
+        }
+        if m.id == 2 { return self.logout(token) }
+        if m.id == 3 { return self.list(req, user) }
+        if m.id == 4 { return self.upload(req, user) }
+        var id = 0
+        if !server.param_or(m, "id", "").parse_int(id) { return error(404, "no such document") }
+        if m.id == 5 { return self.show(id, user) }
+        if m.id == 6 { return self.delete(id, user) }
+        return self.download(id, user)
+      }
+      _ => { return server.unrouted(route) }
+    }
+  }
+}

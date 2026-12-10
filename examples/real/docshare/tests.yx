@@ -1,0 +1,66 @@
+// yerux test examples/real/docshare/tests.yx
+import api
+import assets
+import client
+import multipart
+import std.http.server
+
+fn app() -> server.TestClient<api.Api> {
+  match api.build("a-test-key-of-32-bytes-or-more-!!", "test-password", "no-such-dir") {
+    Ok(made) => { return server.test_client(move made) }
+    Err(problem) => { panic(problem) }
+  }
+}
+
+fn status(client_app: view server.TestClient<api.Api>, raw: view String) -> Int {
+  match client_app.request(raw) {
+    Ok(answer) => { return answer.status }
+    Err(problem) => { panic(problem) }
+  }
+}
+
+fn upload(body: view String) -> server.Request {
+  var headers = List<(String, String)>.new()
+  headers.push((String.from("Content-Type"), String.from("multipart/form-data; boundary=\"XX\"")))
+  return server.Request { method: String.from("POST"), target: String.from("/"), path: String.from("/"), raw_path: String.from("/"), query: String.new(), minor: 1, headers: move headers, body: String.from(body), keep_alive: false }
+}
+
+test "multipart keeps the bytes of a file" {
+  var data = String.new()
+  data.push_byte(0)
+  data.push_byte(255)
+  data.push_str("\r\n--X")
+  match multipart.parts(upload(client.form("t", "a.bin", data)), 8) {
+    Ok(parts) => {
+      assert(parts.len() == 2)
+      assert(parts.at(1).filename.eq("a.bin"))
+      assert(parts.at(1).data.eq(data))
+    }
+    Err(_) => { assert(false) }
+  }
+}
+
+test "multipart refuses what is broken" {
+  match multipart.parts(upload("nothing"), 8) { Ok(_) => { assert(false) } Err(_) => {} }
+  match multipart.parts(upload("--XX\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nno end"), 8) { Ok(_) => { assert(false) } Err(_) => {} }
+  match multipart.parts(upload(client.form("t", "a", "b")), 1) { Ok(_) => { assert(false) } Err(_) => {} }
+}
+
+test "a forged or expired token is refused" {
+  let site = app()
+  assert(status(site, client.request("GET", "/api/documents", "ada.9999999999.0000", "", "")) == 401)
+  assert(status(site, client.request("GET", "/api/documents", "ada.1.0000", "", "")) == 401)
+}
+
+test "static files stay under their directory" {
+  let request = upload("")
+  assert(assets.serve(request, ".", "../secret").status == 404)
+  assert(assets.serve(request, ".", "/etc/passwd").status == 404)
+  assert(assets.serve(request, ".", "a//b").status == 404)
+  assert(assets.serve(request, ".", ".git/config").status == 404)
+}
+
+test "content types go by the extension" {
+  assert(assets.content_type("a.HTML").eq("text/html; charset=utf-8"))
+  assert(assets.content_type("a").eq("application/octet-stream"))
+}

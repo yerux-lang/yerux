@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `examples/real/docshare`: a JSON API with bearer tokens, pages, multipart uploads and static files; what the
+  library is missing for it is in `docs/FRICTION.md` (351).
 - `yerux-self build` compiles natively every program of `tests/` and `examples/` that the Rust compiler builds:
   arrays in comparisons, `show` and `for`, `clone` of a tuple, adapters on user iterators, generic impls that read a
   type parameter's fields, and an owned assignment before `?`. A fixed array in a struct or returned by a call is now

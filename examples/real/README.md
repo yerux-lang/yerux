@@ -16,6 +16,11 @@ printf 'SET color azul oscuro\nGET color\nQUIT\n' | /tmp/yerux-kv
 [`panel/`](panel/README.md) is a web application with forms, server-side sessions, middleware, typed tables and an
 audit thread.
 
+## Document store API
+
+[`docshare/`](docshare/README.md) is a JSON API with bearer tokens, pages, multipart uploads, downloads and static
+files.
+
 ## Integer calculator
 
 `calc.yx` evaluates one expression per line with a precedence-climbing parser.

@@ -1,0 +1,78 @@
+// Static files under one directory: no `..`, no symbolic links, a type by extension, an ETag and a size limit.
+import std.fs
+import std.hash
+import std.http.server
+import std.path
+
+pub fn content_type(name: view String) -> Text {
+  let extension = path.extension(name).to_lower()
+  if extension.eq("html") { return "text/html; charset=utf-8" }
+  if extension.eq("css") { return "text/css; charset=utf-8" }
+  if extension.eq("js") { return "text/javascript; charset=utf-8" }
+  if extension.eq("json") { return "application/json" }
+  if extension.eq("png") { return "image/png" }
+  if extension.eq("svg") { return "image/svg+xml" }
+  if extension.eq("txt") { return "text/plain; charset=utf-8" }
+  return "application/octet-stream"
+}
+
+// a relative path whose every segment is a plain name
+fn safe(relative: view String) -> Bool {
+  if relative.is_empty() || relative.starts_with("/") || relative.contains("\\") { return false }
+  let segments = relative.split("/")
+  for i in 0..segments.len() {
+    if segments.at(i).is_empty() || segments.at(i).starts_with(".") { return false }
+  }
+  return true
+}
+
+// every directory on the way and the file itself are what they look like, not links elsewhere
+fn plain_file(root: view String, relative: view String) -> Bool {
+  let segments = relative.split("/")
+  var at = String.from(root)
+  for i in 0..segments.len() {
+    at = path.join(at, segments.at(i))
+    if fs.is_symlink(at) { return false }
+  }
+  return fs.is_file(at)
+}
+
+// the file as it is: `read_to_string` only takes UTF-8, and an image is not
+fn bytes_of(file: view String) -> Option<String> {
+  match fs.read_bytes(file) {
+    Ok(bytes) => {
+      var out = String.new()
+      for i in 0..bytes.len() { out.push_byte(bytes.at(i).to_int()) }
+      return Some(move out)
+    }
+    Err(_) => { return None }
+  }
+}
+
+pub fn serve(req: view server.Request, root: view String, relative: view String) -> server.Response {
+  if !safe(relative) || !plain_file(root, relative) { return server.text(404, "no such file") }
+  let file = path.join(root, relative)
+  match fs.file_size(file) {
+    Ok(size) => { if size > 1048576 { return server.text(413, "file too large") } }
+    Err(_) => { return server.text(404, "no such file") }
+  }
+  let body = match bytes_of(file) {
+    Some(value) => { move value }
+    None => { return server.text(404, "no such file") }
+  }
+  let tag = "\"{hash.sha256(body).slice(0, 16)}\""
+  match server.header(req, "if-none-match") {
+    Some(seen) => {
+      if seen.eq(tag) {
+        var unchanged = server.empty(304)
+        server.add_header(unchanged, "ETag", tag)
+        return move unchanged
+      }
+    }
+    None => {}
+  }
+  var answer = server.response(200, content_type(relative), body)
+  server.add_header(answer, "ETag", tag)
+  server.add_header(answer, "X-Content-Type-Options", "nosniff")
+  return move answer
+}

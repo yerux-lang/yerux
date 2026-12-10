@@ -1,0 +1,24 @@
+anonymous: 401 {"error":"sign in first"}
+sign in ada: 401
+sign in ada: 200
+sign in bob: 200
+upload 1: 201 {"id":1,"title":"Report 1","filename":"r1.txt","content_type":"application/octet-stream","size":21}
+upload 2: 201 {"id":2,"title":"Report 2","filename":"r2.txt","content_type":"application/octet-stream","size":21}
+upload 3: 201 {"id":3,"title":"Report 3","filename":"r3.txt","content_type":"application/octet-stream","size":21}
+no title: 422 {"error":"a title of 1 to 100 bytes"}
+not multipart: 415 {"error":"expected multipart/form-data"}
+page 1: 200 {"items":[{"id":1,"title":"Report 1","filename":"r1.txt","content_type":"application/octet-stream","size":21},{"id":2,"title":"Report 2","filename":"r2.txt","content_type":"application/octet-stream","size":21}],"page":1,"per_page":2,"total":3,"pages":2}
+page 2: 200 {"items":[{"id":3,"title":"Report 3","filename":"r3.txt","content_type":"application/octet-stream","size":21}],"page":2,"per_page":2,"total":3,"pages":2}
+bad page: 422 {"error":"page must be a positive number"}
+bob's list: 200 {"items":[],"page":1,"per_page":10,"total":0,"pages":0}
+bob reads ada's: 404 {"error":"no such document"}
+download: 200 21 bytes
+delete: 204
+gone: 404 {"error":"no such document"}
+wrong method: 405 method not allowed
+sign out: 204
+after: 401 {"error":"sign in first"}
+index: 200 <h1>docshare</h1>
+binary file: 200 3 bytes
+traversal: 404 no such file
+hidden: 404 no such file
