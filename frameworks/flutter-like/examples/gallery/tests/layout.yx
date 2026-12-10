@@ -1,0 +1,93 @@
+import flutter as ui
+import flutter.painting as paint
+
+fn weighted_row() -> ui.Widget {
+  var children = List<ui.Widget>.new()
+  children.push(ui.text("abc"))
+  children.push(ui.expanded(1, ui.container(ui.Ink.Primary, ui.text("x"))))
+  children.push(ui.expanded(2, ui.container(ui.Ink.Outline, ui.text("y"))))
+  return ui.row(move children, 1)
+}
+
+test "constraints travel down, weighted sizes and aligned offsets return up" {
+  let row = weighted_row()
+  let frame = ui.tree(row, 12, 3)
+  let a = frame.render.children.at(0).bounds
+  let b = frame.render.children.at(1).bounds
+  let c = frame.render.children.at(2).bounds
+  assert(a.x == 0 && a.width == 3 && a.height == 1)
+  assert(b.x == 4 && b.width == 2 && b.height == 1)
+  assert(c.x == 7 && c.width == 5 && c.height == 1)
+  let constrained = ui.sized_box(4, 3, ui.padding(1, ui.align(ui.Alignment.End, ui.Alignment.End, ui.text("x"))))
+  var boxes = List<ui.Widget>.new()
+  boxes.push(move constrained)
+  let root = ui.stack(move boxes)
+  let aligned = ui.tree(root, 8, 5)
+  let display = paint.display(aligned.render)
+  assert(paint.ascii(display) == "|        |\n|  x     |\n|        |\n|        |\n|        |\n")
+  let limits = ui.constraints(5, 2, -1, -2)
+  assert(limits.min_width == 2 && limits.max_width == 2 && limits.min_height == 0 && limits.max_height == 0)
+}
+
+fn editor_rows(swapped: Bool, replace_field: Bool) -> ui.Widget {
+  let theme = ui.material()
+  var primary = ui.text_field(theme, "editor", "abc", "edit")
+  if replace_field { primary = ui.keyed("editor", ui.elevated_button(theme, "abc", "button")) }
+  let other = ui.keyed("other", ui.elevated_button(theme, "next", "next"))
+  var children = List<ui.Widget>.new()
+  if swapped {
+    children.push(move other)
+    children.push(move primary)
+  } else {
+    children.push(move primary)
+    children.push(move other)
+  }
+  return ui.column(move children, 0)
+}
+
+test "keyed siblings keep identity and focus across reordering; a new kind remounts" {
+  let original = editor_rows(false, false)
+  var frame = ui.tree(original, 12, 4)
+  let id = frame.elements.children.at(0).id
+  let other = frame.elements.children.at(1).id
+  frame.pointer_down(0, 0)
+  assert(frame.pointer_up(0, 0).is_none())
+  let swapped = editor_rows(true, false)
+  frame.rebuild(swapped)
+  assert(frame.elements.children.at(0).id == other)
+  assert(frame.elements.children.at(1).id == id)
+  let changed = frame.edit("value", false).unwrap()
+  assert(changed.kind == ui.EventKind.Change && changed.action == "edit" && changed.value == "value")
+  let different = editor_rows(true, true)
+  frame.rebuild(different)
+  assert(frame.elements.children.at(1).id != id)
+  assert(frame.edit("value", false).is_none())
+}
+
+test "topmost clipped target wins; cancelled or interrupted pointer produces no tap" {
+  let theme = ui.material()
+  var layers = List<ui.Widget>.new()
+  layers.push(ui.elevated_button(theme, "back", "bottom"))
+  layers.push(ui.elevated_button(theme, "top", "top"))
+  let root = ui.stack(move layers)
+  var frame = ui.tree(root, 8, 3)
+  frame.pointer_down(2, 0)
+  frame.pointer_cancel()
+  assert(frame.pointer_up(2, 0).is_none())
+  frame.pointer_down(2, 0)
+  assert(frame.pointer_up(5, 0).is_none())
+  frame.pointer_down(2, 0)
+  let event = frame.pointer_up(2, 0).unwrap()
+  assert(event.kind == ui.EventKind.Tap && event.action == "top")
+
+  var entries = List<ui.Widget>.new()
+  entries.push(ui.elevated_button(theme, "first", "first"))
+  entries.push(ui.elevated_button(theme, "next", "next"))
+  let scroll = ui.list_view(move entries, 1)
+  var scrolled = ui.tree(scroll, 8, 1)
+  let commands = paint.display(scrolled.render)
+  assert(paint.ascii(commands) == "|#next#  |\n")
+  scrolled.pointer_down(2, 0)
+  let lower = scrolled.pointer_up(2, 0).unwrap()
+  assert(lower.action == "next")
+}
