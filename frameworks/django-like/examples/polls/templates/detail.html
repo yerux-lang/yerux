@@ -1,0 +1,10 @@
+{% extends 'base.html' %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<h1>{{ title }}</h1>
+<form method="post" action="{{ action }}">
+<input type="hidden" name="csrf_token" value="{{ csrf }}">
+{% for choice in choices %}<p><label><input type="radio" name="choice" value="{{ choice.id }}" required> {{ choice.label }}</label> <span>{{ choice.votes }} votes</span></p>{% endfor %}
+<button>Vote</button>
+</form>
+{% endblock %}

@@ -1,0 +1,178 @@
+import auth
+import templates
+import urls
+import std.http.server
+import std.net
+
+pub type Response = server.Response
+
+pub struct Services { accounts: auth.Auth, templates: templates.Templates, urls: urls.Urls }
+
+pub struct Context { route: urls.Resolution, user: Option<auth.User> }
+
+pub struct Endpoint<S> {
+  method: String,
+  handler: shared fn(view S, view Services, view Context, view server.Request) -> Response,
+}
+
+pub fn endpoint<S>(method: view String, handler: shared fn(view S, view Services, view Context, view server.Request) -> Response) -> Endpoint<S> {
+  return Endpoint<S> { method: method.clone(), handler: move handler }
+}
+
+/// The Yerux analogue of a Django class-based view: the app state implements GET and POST.
+pub trait View {
+  fn get(view self, services: view Services, context: view Context, request: view server.Request) -> Response
+  fn post(view self, services: view Services, context: view Context, request: view server.Request) -> Response
+}
+
+fn view_get<S: View>(state: view S, services: view Services, context: view Context, request: view server.Request) -> Response {
+  return state.get(services, context, request)
+}
+
+fn view_post<S: View>(state: view S, services: view Services, context: view Context, request: view server.Request) -> Response {
+  return state.post(services, context, request)
+}
+
+pub fn as_view<S: View>() -> List<Endpoint<S>> {
+  var methods = List<Endpoint<S>>.new()
+  methods.push(endpoint < S > ("GET", |state, services, context, request| view_get(state, services, context, request)))
+  methods.push(endpoint < S > ("POST", |state, services, context, request| view_post(state, services, context, request)))
+  return move methods
+}
+
+pub struct Router<S> {
+  paths: urls.Urls,
+  handlers: List<List<Endpoint<S>>>,
+  before: List<shared fn(view S, view server.Request, view Option<auth.User>) -> Option<Response>>,
+  after: List<shared fn(view S, view server.Request, mut Response)>,
+}
+
+pub fn router<S>() -> Router<S> {
+  return Router<S> {
+    paths: urls.conf(), handlers: List<List<Endpoint<S>>>.new(),
+    before: List<shared fn(view S, view server.Request, view Option<auth.User>) -> Option<Response>>.new(),
+    after: List<shared fn(view S, view server.Request, mut Response)>.new(),
+  }
+}
+
+impl < S > Router<S> {
+  fn route(mut self, path: view String, name: view String, methods: List<Endpoint<S>>) -> Result<Int, String> {
+    if methods.is_empty() { return Err("route needs at least one method") }
+    var seen = List<String>.new()
+    for i in 0..methods.len() {
+      let item = methods.at(i)
+      if item.method.is_empty() || seen.contains(item.method) { return Err("empty or duplicate method on {name}") }
+      for j in 0..item.method.len() {
+        let byte = item.method.byte(j)
+        if byte < 65 || byte > 90 { return Err("invalid HTTP method on {name}") }
+      }
+      seen.push(item.method.clone())
+    }
+    let index = self.paths.add(path, name)?
+    self.handlers.push(move methods)
+    return Ok(index)
+  }
+
+  fn on(mut self, method: view String, path: view String, name: view String, handler: shared fn(view S, view Services, view Context, view server.Request) -> Response) -> Result<Int, String> {
+    var methods = List<Endpoint<S>>.new()
+    methods.push(endpoint < S > (method, move handler))
+    return self.route(path, name, move methods)
+  }
+
+  fn before_request(mut self, middleware: shared fn(view S, view server.Request, view Option<auth.User>) -> Option<Response>) {
+    self.before.push(move middleware)
+  }
+
+  fn after_request(mut self, middleware: shared fn(view S, view server.Request, mut Response)) {
+    self.after.push(move middleware)
+  }
+}
+
+pub struct App<S> { state: S, services: Services, routes: Router<S> }
+
+pub fn app<S>(state: S, accounts: auth.Auth, pages: templates.Templates, routes: Router<S>) -> App<S> {
+  let names = routes.paths.clone()
+  return App<S> { state: move state, services: Services { accounts: move accounts, templates: move pages, urls: move names }, routes: move routes }
+}
+
+fn call<S>(endpoint: view Endpoint<S>, app: view App<S>, context: view Context, request: view server.Request) -> Response {
+  return endpoint.handler(app.state, app.services, context, request)
+}
+
+fn dispatch<S>(app: view App<S>, req: view server.Request, user: Option<auth.User>) -> Response {
+  let hit = match app.services.urls.resolve(req.raw_path) {
+    Some(found) => { move found }
+    None => { return server.text(404, "no such route") }
+  }
+  let context = Context { route: move hit, user: move user }
+  let methods = app.routes.handlers.at(context.route.index)
+  var fallback = -1
+  var allow = List<String>.new()
+  for i in 0..methods.len() {
+    let item = methods.at(i)
+    if req.method.eq(item.method) {
+      return call(item, app, context, req)
+    }
+    allow.push(item.method.clone())
+    if item.method.eq("GET") { fallback = i }
+  }
+  if fallback >= 0 {
+    if req.method.eq("HEAD") {
+      let item = methods.at(fallback)
+      return call(item, app, context, req)
+    }
+    if !allow.contains("HEAD") { allow.push("HEAD") }
+  }
+  var answer = server.empty(405)
+  server.add_header(answer, "Allow", allow.join(", "))
+  return move answer
+}
+
+fn serve_request<S>(app: view App<S>, req: view server.Request) -> Response {
+  let user = app.services.accounts.user(req)
+  for i in 0..app.routes.before.len() {
+    let middleware = app.routes.before.at(i)
+    match middleware(app.state, req, user) {
+      Some(answer) => { return move answer }
+      None => {}
+    }
+  }
+  return dispatch(app, req, move user)
+}
+
+impl < S > server.Handler for App<S> {
+  fn handle(view self, req: view server.Request) -> Response {
+    var answer = serve_request(self, req)
+    for i in 0..self.routes.after.len() {
+      let middleware = self.routes.after.at(self.routes.after.len() - i - 1)
+      middleware(self.state, req, answer)
+    }
+    return move answer
+  }
+}
+
+pub fn redirect(location: view String) -> Response {
+  var answer = server.empty(303)
+  server.add_header(answer, "Location", location)
+  return move answer
+}
+
+pub fn redirect_to(services: view Services, name: view String, args: view List < (String, String) >) -> Response {
+  match services.urls.reverse(name, args) {
+    Ok(path) => { return redirect(path) }
+    Err(_) => { return server.text(500, "could not reverse URL") }
+  }
+}
+
+pub fn serve<S>(site: App<S>, port: Int) -> Int {
+  let address = match net.address("127.0.0.1", port) {
+    Ok(value) => { move value }
+    Err(_) => { print("bad port"); return 2 }
+  }
+  let listener = match net.listen(address) {
+    Ok(value) => { move value }
+    Err(problem) => { print(problem.message); return 1 }
+  }
+  let _ = server.serve(listener, Shared.new(move site), server.config(), server.stop_handle())
+  return 0
+}

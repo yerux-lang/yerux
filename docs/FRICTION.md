@@ -1503,3 +1503,53 @@ module rewriter qualifies the variant in a pattern too. The struct is `CorsRules
 - A running call can not be cancelled, so a timeout only replaces a late answer.
 - `derive FromForm` is not a trait: a generic `query<T>(req)` can not be written.
 - No generic type alias (`type Handler<S> = shared fn(..)`), so the handler signature is written out in the library.
+
+## Rewriting Django (`frameworks/django-like`)
+
+### 366. Model projections cannot be derived in a library
+
+The typed table works with `derive Clone for Question` and forms with `derive FromForm for VoteForm`. The admin
+also needs field names and selected values. Yerux has no user-defined derives or field reflection (SPEC §8.4), so
+`Question` declares its projection with `impl admin.Model`; the table is generated from that projection and the
+registered columns.
+
+### 367. An explicitly specialized function is not a function value
+
+Given `fn identity<T>(x: T) -> T { return move x }` and `fn use(f: view fn(Int) -> Int) { print(f(1)) }`,
+`use(identity<Int>)` fails to parse and `use(identity)` reports both “cannot be used as a value yet” and
+“variable 'identity' does not exist”. In `django.as_view` a non-capturing closure supplies the concrete call
+and can be stored as a `shared fn`. Related to the diagnostic parity in 305.
+
+### 368. A library cannot return a borrowed row
+
+`fn at(view self, index: Int) -> view R { return self.rows.at(index) }` in a `QuerySet<R>`
+is rejected at `view`. Unlike the built-in list accessor, a user method cannot tie the lifetime of its
+return value to `self`. The toolkit exposes `rows.at(index)` on the snapshot and clones for `get()`.
+
+### 369. Tuple literals can lose Text-to-String coercion through List.set
+
+The routing test in `examples/polls/tests/tutorial.yx` accepts
+`args.push(("id", "42"))` for `List<(String, String)>`. In that test, replacing the explicit
+`String.from` calls in `args.set(0, (String.from("id"), String.from("x")))` with literals produces
+“argument 3 of '__worker_list_set' is (Text, Text), but T was already fixed to (String, String)”.
+The comparable standalone `main` is accepted.
+
+### 370. An interpolated integer can be inferred as the app's generic parameter
+
+Adding `print("listening on http://localhost:{port}")` before `server.serve` in
+`frameworks/django-like/src/django.yx` failed while checking the module. It says argument 2 of
+`std__fmt_val` is Int but T was already fixed to S. An isolated generic function that interpolates
+a port works. The generic server wrapper leaves the startup message to the caller.
+
+### 371. A test with the same basename as a src module imports itself
+
+`examples/polls/tests/polls.yx` with `import polls` gives an import cycle on the test file, even though
+the package module lives at `src/polls.yx`. This follows the current local-before-src search order
+(SPEC §6.4). The tutorial tests use `tests/tutorial.yx`.
+
+### 372. The Rust CLI separates project locks from native tests and run arguments
+
+In the Polls package, `yerux test --locked` works, but `yerux test --native --locked` rejects
+`--locked` despite listing the two flags together. The CLI routes those invocations to separate runners.
+Likewise, the project form of `run` takes no program arguments. The tutorial runs
+`yerux test --native` separately and passes server arguments via `yerux run src/main.yx -- serve 8000`.
