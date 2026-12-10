@@ -110,13 +110,11 @@ If `yerux` is not on the `PATH` VS Code sees, set `yerux.serverPath`. Full desig
 
 ## Self-hosting
 
-The compiler is a Rust program, but a growing part of it is rewritten in Yerux in `selfhost/` and compared with
-the Rust original on every tracked `.yx` file of the repository: lexer, parser (source AST), module and name
-resolution, lexical bindings, a type and ownership checker, a formatter, and a C code generator.
-`tests/selfhost_codegen.sh` is the bootstrap: the Rust compiler builds the stages (`lexer`, `parser`,
-`resolve`, `types`, `codegen`, `fmt`), those stages compile their own sources to C, and the binaries built from
-that C must compile the sources again to **byte-identical C**. It covers the subset of the language the stages use,
-not yet the whole language; the status and the remaining work are in [SELFHOST.md](../SELFHOST.md).
+The released compiler is a Rust program. `selfhost/` holds a second one written in Yerux, with its own driver,
+`yerux-self`: it checks, builds native executables, runs tests, formats, documents, manages packages and serves the
+language server, and it rebuilds itself. Its stages are compared with the Rust ones on the files of the repository,
+and it does not yet build every program. See [using Yerux without Rust or cc](../TOOLCHAIN_FREE.md) for what works
+and [SELFHOST.md](../SELFHOST.md) for how it is verified.
 
 ## Keeping this book honest
 

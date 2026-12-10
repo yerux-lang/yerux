@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `docs/TOOLCHAIN_FREE.md` says what works without Rust or `cc`, what does not, and how to verify a binary seed;
+  stale self-hosting claims are gone from the other pages (friction 345).
+- `docs/WEB_GUIDE.md` builds a web application step by step; its blocks are doc-tested (friction 344).
 - `examples/real/panel/`: a web panel with sign-in, using `derive FromForm`, server sessions, middleware, typed
   tables and `sync.select`. `yerux-self` accepts `module.function<T>(..)` (friction 343).
 - A statement `x.remove(..)` or `x.pop()` calling a method of the program that returns nothing compiles

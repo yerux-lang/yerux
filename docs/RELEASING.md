@@ -37,7 +37,7 @@ Rust's musl targets and LLD. Compilation through the C backend requires a C
 toolchain on the machine running Yerux. On AArch64 Linux, use `--native`
 when building programs that use standard-library OS services. The opt-in
 `--selfhost` driver can be bootstrapped separately from a source checkout.
-See [Self-hosting](SELFHOST.md).
+See [Using Yerux without Rust or cc](TOOLCHAIN_FREE.md) and [Self-hosting](SELFHOST.md).
 
 ## Reproduce an archive
 
