@@ -62,8 +62,11 @@ while IFS= read -r -d '' file; do
   [[ -f "$tmp/asts/$file" ]] || continue
   # its module has a syntax error: the Rust resolver only lexes imported modules, the self-hosted one needs their AST
   [[ $file == tests/e2031_broken_module.yx ]] && continue
-  # `module.function<T>()` has a build tree but no raw trace, in either compiler: panel/app.yx and what imports it
+  # `module.function<T>()` has a build tree but no raw trace: panel/app.yx and what imports it, impl_module_type
   case $file in examples/real/panel/app.yx | examples/real/panel/main.yx | examples/real/panel/tests.yx) continue ;; esac
+  case $file in tests/mod_ok/impl_module_type/main.yx) continue ;; esac
+  # packages with their own yerux.toml: the driver resolves them, this stage alone takes no dependencies
+  case $file in frameworks/*) continue ;; esac
   rust_rc=0
   self_rc=0
   "$rust" resolve-file "$file" >"$tmp/rust" || rust_rc=$?
