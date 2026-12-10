@@ -18,6 +18,13 @@ Installs Yerux in DIR/bin (default: ~/.local/bin).
 Run from an unpacked release or pipe the script to sh to download a release.
 YERUX_VERSION selects a stable release or release candidate (e.g. 1.0.0-rc1).
 The default is the latest stable release.
+
+YERUX_SELFHOST=1 installs instead the compiler written in Yerux (Linux x86-64): it downloads the release's
+signed binary seed, verifies it with ssh-keygen and installs DIR/lib/yerux-self and DIR/bin/yerux-self. It needs
+no C compiler. The yerux command is left alone.
+  YERUX_SEED_URL              the seed archive (its signature is at the same URL + .sig)
+  YERUX_SEED_PUBKEY           a file with another trusted ssh-ed25519 key
+  YERUX_SEED_MANIFEST_SHA256  also require this digest of the seed's MANIFEST
 HELP
       exit 0
       ;;
@@ -76,13 +83,140 @@ fi
 tmp=
 candidate=
 formatter_candidate=
+selfhost_staged=
 cleanup() {
+  if [ -n "$selfhost_staged" ]; then rm -rf -- "$selfhost_staged"; fi
   if [ -n "$candidate" ]; then rm -f -- "$candidate"; fi
   if [ -n "$formatter_candidate" ]; then rm -f -- "$formatter_candidate"; fi
   if [ -n "$tmp" ]; then rm -rf -- "$tmp"; fi
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+
+check_version() {
+  case "$1" in
+    ''|*[!0-9.rc-]*) die "invalid release version: $1" ;;
+  esac
+  printf '%s\n' "$1" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc[1-9][0-9]*)?$' ||
+    die "invalid release version: $1"
+}
+
+path_hint() {
+  case ":$PATH:" in
+    *":$prefix/bin:"*) return 0 ;;
+  esac
+  shown="$prefix/bin"
+  case "$shown" in "${HOME:-/nonexistent}"/*) shown="\$HOME/${shown#"$HOME"/}" ;; esac
+  printf '\n%s%s%s %s is not in your PATH. Add it for your shell:\n' "$y" "$warn" "$z" "$prefix/bin"
+  sh_name="${SHELL:-}"; sh_name="${sh_name##*/}"
+  case "$sh_name" in
+    zsh)  printf '    echo '"'"'export PATH="%s:$PATH"'"'"' >> ~/.zshrc && exec zsh\n' "$shown" ;;
+    fish) printf '    fish_add_path %s\n' "$shown" ;;
+    bash) printf '    echo '"'"'export PATH="%s:$PATH"'"'"' >> ~/.bashrc && exec bash\n' "$shown" ;;
+    *)    printf '    export PATH="%s:$PATH"   %s(add it to your shell profile)%s\n' "$shown" "$d" "$z" ;;
+  esac
+}
+
+# The public half of the key that signs binary seeds (keys/yerux-seed.pub in the repository).
+seed_public_key='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlwMWmT83Cd/2VID5zzKZjZEamBZOt7Ehtf2UCoyHhm'
+
+# `yerux-self` from the signed binary seed of a release. Nothing is built: the seed is a whole installation, used
+# only after its signature and every file of its MANIFEST check out.
+install_selfhost() {
+  [ "$(uname -s)" = Linux ] || die "the selfhost install requires Linux x86-64"
+  case "$(uname -m)" in
+    x86_64|amd64) ;;
+    *) die "the selfhost install requires Linux x86-64, not $(uname -m)" ;;
+  esac
+  for tool in curl ssh-keygen sha256sum tar; do
+    command -v "$tool" >/dev/null 2>&1 || die "the selfhost install needs $tool"
+  done
+  base="${YERUX_RELEASE_BASE_URL:-https://github.com/yerux-lang/yerux/releases}"
+  base="${base%/}"
+  version="${YERUX_VERSION:-}"
+  version="${version#v}"
+  url="${YERUX_SEED_URL:-}"
+  if [ -z "$url" ]; then
+    if [ -z "$version" ]; then
+      version="$(curl -fsSL "$base/latest/download/VERSION")" || die "could not read the latest version from $base"
+      version="${version#v}"
+    fi
+    check_version "$version"
+    url="$base/download/v$version/seed.tar.gz"
+  elif [ -n "$version" ]; then
+    check_version "$version"
+  fi
+  if [ -n "${YERUX_SEED_PUBKEY:-}" ]; then
+    [ -f "$YERUX_SEED_PUBKEY" ] || die "no public key file at $YERUX_SEED_PUBKEY"
+    seed_public_key="$(cat -- "$YERUX_SEED_PUBKEY")"
+  fi
+  printf '%s\n' "$seed_public_key" | grep -Eq '^ssh-ed25519 [A-Za-z0-9+/]+=*$' || die "not an ssh-ed25519 public key"
+
+  tmp="$(mktemp -d)"
+  if ! curl -fsSL "$url" -o "$tmp/seed.tar.gz" 2>/dev/null || ! curl -fsSL "$url.sig" -o "$tmp/seed.tar.gz.sig" 2>/dev/null; then
+    die "no signed selfhost seed${version:+ for yerux $version} could be downloaded from $url (and $url.sig).
+The release may not publish one yet. Run again without YERUX_SELFHOST=1 for the Rust compiler, or build the
+selfhost from source: https://github.com/yerux-lang/yerux/blob/main/docs/TOOLCHAIN_FREE.md"
+  fi
+  printf 'yerux-seed namespaces="yerux-binary-seed-v1" %s\n' "$seed_public_key" >"$tmp/allowed_signers"
+  ssh-keygen -Y verify -f "$tmp/allowed_signers" -I yerux-seed -n yerux-binary-seed-v1 \
+    -s "$tmp/seed.tar.gz.sig" <"$tmp/seed.tar.gz" >/dev/null 2>&1 || die "bad signature for $url: nothing installed"
+
+  # only plain files and directories, all inside the directory they are unpacked into
+  tar -tzf "$tmp/seed.tar.gz" >"$tmp/members" || die "could not list the seed"
+  if grep -Eq '^/|(^|/)\.\.(/|$)' "$tmp/members"; then die "unsafe path in the seed"; fi
+  tar -tvzf "$tmp/seed.tar.gz" >"$tmp/types" || die "could not list the seed"
+  if grep -qv '^[-d]' "$tmp/types"; then die "the seed holds something other than files and directories"; fi
+  mkdir -p -- "$prefix/lib" "$prefix/bin"
+  selfhost_staged="$(mktemp -d "$prefix/lib/.yerux-self.XXXXXX")"
+  chmod 755 "$selfhost_staged"
+  tar -xzf "$tmp/seed.tar.gz" --no-same-owner -C "$selfhost_staged" || die "could not unpack the seed"
+
+  manifest="$selfhost_staged/MANIFEST"
+  [ -f "$manifest" ] || die "the seed has no MANIFEST"
+  if [ -n "${YERUX_SEED_MANIFEST_SHA256:-}" ]; then
+    [ "$(sha256sum <"$manifest" | cut -c1-64)" = "$YERUX_SEED_MANIFEST_SHA256" ] || die "MANIFEST SHA-256 mismatch"
+  fi
+  [ "$(sed -n '1p;2p;5p' "$manifest")" = "format=1
+target=x86_64-linux
+recipe=native-bootstrap-v1" ] || die "unsupported seed format"
+  seed_version="$(sed -n '3s/^version=//p' "$manifest")"
+  if [ -n "$version" ] && [ "$seed_version" != "$version" ]; then
+    die "the seed is of yerux $seed_version, not $version"
+  fi
+  tail -n +6 "$manifest" >"$tmp/sums"
+  (cd "$selfhost_staged" && sha256sum --status -c "$tmp/sums") || die "the seed's files differ from its MANIFEST"
+  cut -c67- "$tmp/sums" | LC_ALL=C sort >"$tmp/listed"
+  (cd "$selfhost_staged" && find . -type f ! -path ./MANIFEST | LC_ALL=C sort) >"$tmp/found"
+  cmp -s "$tmp/listed" "$tmp/found" || die "the seed has files its MANIFEST does not list"
+  [ -x "$selfhost_staged/yerux-self" ] && [ -f "$selfhost_staged/runtime/native-library.ast" ] ||
+    die "the seed is not a complete installation"
+  "$selfhost_staged/yerux-self" --version >/dev/null 2>&1 || die "the installed yerux-self does not run"
+
+  installed="$prefix/lib/yerux-self"
+  if [ -e "$installed" ]; then
+    [ -f "$installed/MANIFEST" ] && [ -f "$installed/yerux-self" ] ||
+      die "$installed exists and is not a yerux-self installation: move it away"
+    rm -rf -- "$installed"
+  fi
+  mv -T -- "$selfhost_staged" "$installed"
+  selfhost_staged=
+  # the driver finds its stages through the link: it asks for the path of its own executable
+  ln -sfn ../lib/yerux-self/yerux-self "$prefix/bin/yerux-self"
+
+  printf '%s%s%s installed yerux-self %s (signature verified) to %s/bin/yerux-self\n' "$g" "$ok" "$z" "$seed_version" "$prefix"
+  path_hint
+  printf '\n%sNext steps%s\n' "$b" "$z"
+  printf '    %syerux-self doctor%s                  %sthe host programs it uses%s\n' "$c" "$z" "$d" "$z"
+  printf '    %syerux-self new hello && cd hello%s\n' "$c" "$z"
+  printf '    %syerux-self run%s                     %snative code, no C compiler%s\n' "$c" "$z" "$d" "$z"
+}
+
+case "${YERUX_SELFHOST:-0}" in
+  1) install_selfhost; exit 0 ;;
+  0|'') ;;
+  *) die "YERUX_SELFHOST must be 1 or 0" ;;
+esac
 
 here=
 case "$0" in
@@ -114,11 +248,7 @@ else
     version="$(curl -fsSL "$base/latest/download/VERSION")"
   fi
   version="${version#v}"
-  case "$version" in
-    ''|*[!0-9.rc-]*) die "invalid release version: $version" ;;
-  esac
-  printf '%s\n' "$version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc[1-9][0-9]*)?$' ||
-    die "invalid release version: $version"
+  check_version "$version"
 
   name="yerux-$version-linux-$arch"
   archive="$name.tar.gz"
@@ -179,22 +309,7 @@ if bytes="$(wc -c < "$prefix/bin/yerux" 2>/dev/null)" && [ -n "$bytes" ]; then
 fi
 printf '%s%s%s installed %s to %s/bin/yerux%s\n' "$g" "$ok" "$z" "$reported" "$prefix" "$size"
 
-case ":$PATH:" in
-  *":$prefix/bin:"*) on_path=1 ;;
-  *) on_path=0 ;;
-esac
-if [ "$on_path" = 0 ]; then
-  shown="$prefix/bin"
-  case "$shown" in "${HOME:-/nonexistent}"/*) shown="\$HOME/${shown#"$HOME"/}" ;; esac
-  printf '\n%s%s%s %s is not in your PATH. Add it for your shell:\n' "$y" "$warn" "$z" "$prefix/bin"
-  sh_name="${SHELL:-}"; sh_name="${sh_name##*/}"
-  case "$sh_name" in
-    zsh)  printf '    echo '"'"'export PATH="%s:$PATH"'"'"' >> ~/.zshrc && exec zsh\n' "$shown" ;;
-    fish) printf '    fish_add_path %s\n' "$shown" ;;
-    bash) printf '    echo '"'"'export PATH="%s:$PATH"'"'"' >> ~/.bashrc && exec bash\n' "$shown" ;;
-    *)    printf '    export PATH="%s:$PATH"   %s(add it to your shell profile)%s\n' "$shown" "$d" "$z" ;;
-  esac
-fi
+path_hint
 
 if ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1 && ! command -v clang >/dev/null 2>&1; then
   printf '\n%s%s%s no C compiler found: the default backend needs one (install gcc or clang);\n  %s--native%s programs build and run without it.\n' "$y" "$warn" "$z" "$b" "$z"
