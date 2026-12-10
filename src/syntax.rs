@@ -5186,7 +5186,12 @@ pub fn expand_derives(user: Vec<Token>) -> Vec<Token> {
                 if f == "for" && !traits.is_empty() {
                     at = user[i].pos;
                     for (tr, pos) in &traits {
-                        let derived = derive_impl(tr, name, defs.get(name), gens.get(name), &parts);
+                        let derived = match (tr.as_str(), defs.get(name)) {
+                            ("FromForm" | "FromConfig", Some(def)) => {
+                                derive_from(tr, name, def, gens.get(name), &user, &parts)
+                            }
+                            _ => derive_impl(tr, name, defs.get(name), gens.get(name), &parts),
+                        };
                         if tr == "Copy" {
                             copy_derives.push((derived, *pos));
                         } else {
@@ -5442,6 +5447,128 @@ fn derive_impl(
             _ => format!("impl {tr} for {name} {{ }}\n"),
         }
     }
+}
+
+/// `derive FromForm for T` / `derive FromConfig for T`: an inherent `T.from_form(fields)` /
+/// `T.from_config(source, section, env_prefix)` that maps each field by its name, using the helpers of
+/// `std.validation` / `std.config`. Field types are `String`, `Int`, `Bool`, `Float` (forms only) and `Option`
+/// of one of them. A derive that cannot be generated becomes an impl of a `derive_error__..` trait, which the
+/// checker turns into the message at the place of the `derive`.
+fn derive_from(
+    tr: &str,
+    name: &str,
+    def: &(bool, Vec<Token>),
+    gp: Option<&Vec<String>>,
+    user: &[Token],
+    parts: &dyn Fn(&[Token]) -> Vec<&[Token]>,
+) -> String {
+    let form = tr == "FromForm";
+    let module = if form { "validation" } else { "config" };
+    let refuse = |what: &str| format!("impl derive_error__{tr}__{what} for {name} {{ }}\n");
+    let (is_struct, body) = def;
+    if let Some(g) = gp.filter(|g| !g.is_empty()) {
+        // the marker must name the type with its arguments
+        let g = g.join(", ");
+        return format!("impl<{g}> derive_error__{tr}__struct__ for {name}<{g}> {{ }}\n");
+    }
+    if !*is_struct {
+        return refuse("struct__");
+    }
+    let word =
+        |k: usize, w: &str| matches!(user.get(k).map(|t| &t.t), Some(Tok::Id(x)) if x == w);
+    let imported = (0..user.len()).any(|k| {
+        word(k, "import")
+            && word(k + 1, "std")
+            && word(k + 3, module)
+            && (!word(k + 4, "as") || word(k + 5, module))
+    });
+    if !imported {
+        return refuse("import__");
+    }
+    // (field, scalar type, optional)
+    let mut fields: Vec<(String, String, bool)> = vec![];
+    for p in parts(body) {
+        let Some(Tok::Id(field)) = p.first().map(|t| &t.t) else {
+            continue;
+        };
+        let ty: Vec<&str> = p
+            .iter()
+            .skip(2)
+            .map(|t| match &t.t {
+                Tok::Id(x) => x.as_str(),
+                Tok::Sym(x) => x,
+                _ => "?",
+            })
+            .collect();
+        let (scalar, optional) = match ty.as_slice() {
+            [t] => (*t, false),
+            ["Option", "<", t, ">"] => (*t, true),
+            _ => ("?", false),
+        };
+        if !(matches!(scalar, "String" | "Int" | "Bool") || form && scalar == "Float") {
+            return refuse(&format!("field__{field}"));
+        }
+        fields.push((field.clone(), scalar.to_string(), optional));
+    }
+    let mut b = String::new();
+    if form {
+        b += "var errors = validation.new()\nvar known = List<String>.new()\n";
+        for (f, _, _) in &fields {
+            b += &format!("known.push(\"{f}\")\n");
+        }
+        b += "validation.form_known(errors, fields, known)\n";
+    } else {
+        b += "var problems = List<String>.new()\n";
+    }
+    for (f, scalar, optional) in &fields {
+        let kind = scalar.to_lowercase();
+        let opt = if *optional { "opt_" } else { "" };
+        b += &if form {
+            format!("let v_{f} = validation.form_{opt}{kind}(errors, fields, \"{f}\")\n")
+        } else {
+            format!("let v_{f} = config.field_{opt}{kind}(source, problems, section, env_prefix, \"{f}\")\n")
+        };
+    }
+    b += if form {
+        "if !validation.is_empty(errors) { return Err(move errors) }\n"
+    } else {
+        "if problems.len() > 0 { return Err(problems.join(\"; \")) }\n"
+    };
+    let init: Vec<String> = fields
+        .iter()
+        .map(|(f, _, _)| format!("{f}: move v_{f}"))
+        .collect();
+    b += &format!("return Ok({name} {{ {} }})\n", init.join(", "));
+    let head = if form {
+        format!(
+            "fn from_form(fields: view List<(String, String)>) -> Result<{name}, validation.Errors>"
+        )
+    } else {
+        format!("fn from_config(source: view config.Config, section: view String, env_prefix: view String) -> Result<{name}, String>")
+    };
+    format!("impl {name} {{ {head} {{\n{b}}} }}\n")
+}
+
+/// The message of the `derive_error__<trait>__<kind>__<field>` impl that `derive_from` writes.
+pub fn derive_error(trait_name: &str) -> Option<String> {
+    let mut it = trait_name.strip_prefix("derive_error__")?.splitn(3, "__");
+    let (tr, kind, field) = (it.next()?, it.next()?, it.next()?);
+    let form = tr == "FromForm";
+    Some(match kind {
+        "struct" => format!("derive {tr} needs a struct without type parameters"),
+        "import" => format!(
+            "derive {tr} requires `import std.{}`",
+            if form { "validation" } else { "config" }
+        ),
+        _ => format!(
+            "derive {tr}: field `{field}` must be {}, or an Option of one of them",
+            if form {
+                "String, Int, Float, Bool"
+            } else {
+                "String, Int, Bool"
+            }
+        ),
+    })
 }
 
 /// `impl Name { fn next(mut self) -> Option<T> { .. } }` (a concrete type) also gets

@@ -4237,7 +4237,11 @@ fn generate(gen: mut Generator, tree: view List<ast.AstNode>) {
       var trait_at = traits + 1
       while trait_at < tree.at(traits).end {
         let name = ast.decoded_name(tree, trait_at)
-        if name == "Equal" || name == "Show" { trait_at = tree.at(trait_at).end; continue }
+        // the front end appends the impls of these
+        if name == "Equal" || name == "Show" || name == "FromForm" || name == "FromConfig" {
+          trait_at = tree.at(trait_at).end
+          continue
+        }
         if name != "Clone" { unsupported("derive {name}") }
         if gen.clone_types.contains(target) { unsupported("duplicate Clone derive for {target}") }
         gen.clone_types.push(String.from(target))

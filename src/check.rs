@@ -9484,6 +9484,10 @@ impl<'a> Checker<'a> {
             let tr = match self.ps.traits.iter().find(|t| t.name == tn) {
                 Some(t) => t.methods.iter().map(|m| m.name.clone()).collect::<Vec<_>>(),
                 None => {
+                    if let Some(message) = crate::syntax::derive_error(&tn) {
+                        self.err(diag(message, tpos));
+                        continue;
+                    }
                     self.err(
                         diag(format!("unknown trait '{}'", tn), tpos)
                             .note(format!("known traits: {}", known()))

@@ -265,6 +265,57 @@ fn variant_pattern(name: view String, prefix: view String, count: Int) -> String
   return "{name}({parts.join(", ")})"
 }
 
+// `derive FromForm` / `derive FromConfig`: the same text as `derive_from` in src/syntax.rs
+fn derive_from(tree: view List<ast.AstNode>, def: Int, name: view String, kind: view String) -> String {
+  let ob = String.from("{{")
+  let cb = String.from("}}")
+  let form = kind == "FromForm"
+  let refusal = ast.derive_refusal(tree, def, kind)
+  if refusal != "" {
+    var generics = List<String>.new()
+    let list = ast.child(tree, def, 1)
+    var one = list + 1
+    while one < tree.at(list).end {
+      generics.push(ast.name_at(tree, one, 0))
+      one = tree.at(one).end
+    }
+    if generics.len() > 0 {
+      let g = generics.join(", ")
+      return "impl<{g}> derive_error__{kind}__struct__ for {name}<{g}> {ob} {cb}\n"
+    }
+    return "impl derive_error__{kind}__{refusal} for {name} {ob} {cb}\n"
+  }
+  var body = String.new()
+  if form { body.push_str("var errors = validation.new()\nvar known = List<String>.new()\n") }
+  else { body.push_str("var problems = List<String>.new()\n") }
+  var init = List<String>.new()
+  var reads = String.new()
+  let fields = ast.child(tree, def, 2)
+  var at = fields + 1
+  while at < tree.at(fields).end {
+    let field = ast.name_at(tree, at, 0)
+    let found = ast.derive_field(tree, ast.child(tree, at, 1), form)
+    var helper = String.from(found.0).to_lower()
+    if found.1 { helper = "opt_{helper}" }
+    if form {
+      body.push_str("known.push(\"{field}\")\n")
+      reads.push_str("let v_{field} = validation.form_{helper}(errors, fields, \"{field}\")\n")
+    } else {
+      reads.push_str("let v_{field} = config.field_{helper}(source, problems, section, env_prefix, \"{field}\")\n")
+    }
+    init.push("{field}: move v_{field}")
+    at = tree.at(at).end
+  }
+  if form { body.push_str("validation.form_known(errors, fields, known)\n") }
+  body.push_str(reads)
+  if form { body.push_str("if !validation.is_empty(errors) {ob} return Err(move errors) {cb}\n") }
+  else { body.push_str("if problems.len() > 0 {ob} return Err(problems.join(\"; \")) {cb}\n") }
+  body.push_str("return Ok({name} {ob} {init.join(", ")} {cb})\n")
+  var head = "fn from_config(source: view config.Config, section: view String, env_prefix: view String) -> Result<{name}, String>"
+  if form { head = "fn from_form(fields: view List<(String, String)>) -> Result<{name}, validation.Errors>" }
+  return "impl {name} {ob} {head} {ob}\n{body}{cb} {cb}\n"
+}
+
 fn derive_one(tree: view List<ast.AstNode>, def: Int, name: view String, kind: view String) -> String {
   let ob = String.from("{{")
   let cb = String.from("}}")
@@ -376,6 +427,9 @@ fn derive_source(tree: view List<ast.AstNode>) -> String {
         if definition >= 0 && (kind == "Equal" || kind == "Show") {
           out.push_str(derive_one(tree, definition, target, kind))
         }
+        if definition >= 0 && (kind == "FromForm" || kind == "FromConfig") {
+          out.push_str(derive_from(tree, definition, target, kind))
+        }
         trait_at = tree.at(trait_at).end
       }
     }
@@ -402,7 +456,8 @@ fn quietly(program: view String, args: view List<String>) -> Option<String> {
 // Source text for `source` with the derived impls appended, or "" when it derives nothing here.
 fn derived_source(build: view Build, source: view String, key: view String) -> String {
   let text = read_text(source)
-  if !uses(text, "enum") && !(uses(text, "derive ") && (uses(text, "Equal") || uses(text, "Show"))) {
+  if !uses(text, "enum") && !(uses(text, "derive ") &&
+      (uses(text, "Equal") || uses(text, "Show") || uses(text, "FromForm") || uses(text, "FromConfig"))) {
     return String.new()
   }
   let tokens_path = path.join(build.work, "derive-tokens")

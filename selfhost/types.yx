@@ -2197,6 +2197,23 @@ fn check_drop_signature(types: mut Types, tree: view List<ast.AstNode>, node: In
   note(types, "help: parameter modes (`view`/`mut`), types and the return type must be identical")
 }
 
+// the trait name of the `impl derive_error__<derived>__.. for name` the front end wrote, or ""
+fn derive_marker(tree: view List<ast.AstNode>, items: Int, derived: view String, name: view String) -> String {
+  let wanted = "derive_error__{derived}__"
+  var at = items + 1
+  while at < tree.at(items).end {
+    let decl = ast.child(tree, at, 2)
+    at = tree.at(at).end
+    if tree.at(decl).tag != "Impl" { continue }
+    let named = ast.child(tree, decl, 1)
+    let owner = ast.child(tree, decl, 2)
+    if tree.at(named).tag != "Type" || tree.at(owner).tag != "Type" { continue }
+    let trait_name = ast.name_at(tree, named, 0)
+    if trait_name.starts_with(wanted) && ast.name_at(tree, owner, 0).eq(name) { return move trait_name }
+  }
+  return String.new()
+}
+
 // `derive Clone` needs a `clone` for every field and payload
 fn check_derived_clones(types: mut Types, tree: view List<ast.AstNode>, items: Int) {
   let errors_before = types.errors
@@ -2225,7 +2242,16 @@ fn check_derived_clones(types: mut Types, tree: view List<ast.AstNode>, items: I
     while trait_at < tree.at(traits).end {
       let derived = ast.decoded_name(tree, trait_at)
       trait_at = tree.at(trait_at).end
-      if !listed("Copy Equal Ordered Show Drop Clone Hash", derived) && !declared_name(tree, derived) {
+      let mapped = derived == "FromForm" || derived == "FromConfig"
+      if mapped {
+        let refusal = derive_marker(tree, items, derived, name)
+        if refusal != "" {
+          types.site_span = String.new()
+          point(types, tree, decl)
+          issue(types, ast.derive_message(refusal))
+        }
+      }
+      if !mapped && !listed("Copy Equal Ordered Show Drop Clone Hash", derived) && !declared_name(tree, derived) {
         types.site_span = String.new()
         point(types, tree, decl)
         issue(types, "unknown trait '{derived}'")
@@ -7309,6 +7335,8 @@ fn check_impl_headers(types: mut Types, tree: view List<ast.AstNode>, items: Int
       note(types, "Copy is inferred for types without owned fields or a destructor")
       continue
     }
+    // reported at the `derive` that caused it
+    if trait_name.starts_with("derive_error__") { continue }
     if !listed("Copy Equal Ordered Show Drop Clone Hash", trait_name) && !declared_name(tree, trait_name) {
       var known = String.from("Copy, Equal, Ordered, Show, Drop, Clone, Hash")
       var other = items + 1
