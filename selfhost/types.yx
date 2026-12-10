@@ -667,6 +667,12 @@ fn read_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> Stri
       return ty
     }
     if !types.trusted && name != "Self" && name != "nothing" && !declared_name(tree, name) {
+      // like the Rust compiler, only the module of a qualified name is underlined
+      let span = types.site_span.split(":")
+      if name.contains(".") && span.len() == 3 && span.at(2) == "{name.len()}" {
+        let head = name.find(".")
+        types.site_span = "{span.at(0)}:{span.at(1)}:{head}"
+      }
       if issue_once(types, "unknown type '{name}'") {
         note(types, "built-in types: Int, Char, Bool, Text, String, List<T>, Float, Float32, Int8, Int16, Int32, UInt8, UInt16, UInt32, UInt64")
         let module = module_named(name)
@@ -5122,7 +5128,8 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
     }
     // the value of `unchecked(x)` is the range the place asks for
     if id < 0 && sig < 0 && n == "unchecked" && hint.starts_with("Int<") && child_count(tree, args) == 1 {
-      let given = infer_expr(types, tree, args + 1, "")
+      // `infer`, not `infer_expr`: the backends need the type of the operand recorded too
+      let given = infer(types, tree, args + 1, "")
       return String.from(hint)
     }
     if id < 0 && sig < 0 {
