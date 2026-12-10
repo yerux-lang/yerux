@@ -4224,6 +4224,15 @@ fn irrefutable(tree: view List<ast.AstNode>, pattern: Int) -> Bool {
     let inner = ast.child(tree, pattern, 1)
     return tree.at(inner).tag == "_" || irrefutable(tree, inner)
   }
+  if kind == "TuplePat" {
+    let list = ast.child(tree, pattern, 0)
+    var at = list + 1
+    while at < tree.at(list).end {
+      if !irrefutable(tree, at) { return false }
+      at = tree.at(at).end
+    }
+    return true
+  }
   if kind == "Or" {
     let list = ast.child(tree, pattern, 0)
     var at = list + 1
@@ -4332,6 +4341,22 @@ fn matches(l: mut Lower, tree: view List<ast.AstNode>, pattern: Int, s: view Sub
       at = tree.at(at).end
     }
     both(l, tree, pattern, tested, positions, tested.len(), s, yes, no)
+  } else if kind == "TuplePat" {
+    // each element that can fail, left to right
+    let list = ast.child(tree, pattern, 0)
+    var tested = List<Int>.new()
+    var positions = List<Int>.new()
+    var at = list + 1
+    var k = 0
+    while at < tree.at(list).end {
+      if !irrefutable(tree, at) {
+        tested.push(at)
+        positions.push(k)
+      }
+      k = k + 1
+      at = tree.at(at).end
+    }
+    every(l, tree, tested, positions, tested.len(), s, yes, no)
   } else {
     unsupported("the pattern {kind}")
   }
@@ -4396,6 +4421,16 @@ fn bind_parts(l: mut Lower, tree: view List<ast.AstNode>, pattern: Int, s: view 
     var k = 0
     while at < tree.at(list).end {
       let inner = held_by(l, s, v, k)
+      bind_parts(l, tree, at, inner, borrowed)
+      k = k + 1
+      at = tree.at(at).end
+    }
+  } else if kind == "TuplePat" {
+    let list = ast.child(tree, pattern, 0)
+    var at = list + 1
+    var k = 0
+    while at < tree.at(list).end {
+      let inner = element_of(l, s, k)
       bind_parts(l, tree, at, inner, borrowed)
       k = k + 1
       at = tree.at(at).end
@@ -4481,7 +4516,7 @@ fn names_of(l: mut Lower, tree: view List<ast.AstNode>, pattern: Int, s: view Su
 fn tested_arms(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int) {
   let scrutinee = matched(tree, node)
   let ty = expression_type(l, scrutinee)
-  if !is_scalar(ty) && sum(l, ty) < 0 && ty != "String" { unsupported("a `match` on {ty}") }
+  if !is_scalar(ty) && sum(l, ty) < 0 && ty != "String" && !ty.starts_with("$tuple") { unsupported("a `match` on {ty}") }
   let list = ast.child(tree, node, 1)
   var patterns = List<Int>.new()
   var guarded = false
@@ -4570,6 +4605,27 @@ fn run_arm(l: mut Lower, tree: view List<ast.AstNode>, arm: Int, done: Int, resu
 }
 
 // without guards: nested `if`; the last arm needs no test, the `match` being exhaustive
+fn element_of(l: view Lower, s: view Subject, k: Int) -> Subject {
+  let parts = type_terms.arguments(s.ty)
+  if !s.ty.starts_with("$tuple") || k >= parts.len() { unsupported("a tuple pattern on {s.ty}") }
+  var offset = 0
+  for before in 0..k { offset = offset + 8 * words(l, parts.at(before)) }
+  return part(s, offset, parts.at(k))
+}
+
+// the first `count` of the elements tested, all of them
+fn every(l: mut Lower, tree: view List<ast.AstNode>, tested: view List<Int>, positions: view List<Int>, count: Int, s: view Subject, yes: Int, no: Int,) {
+  let inner = element_of(l, s, positions.at(count - 1))
+  if count == 1 {
+    matches(l, tree, tested.at(0), inner, yes, no)
+    return
+  }
+  let middle = block(l)
+  every(l, tree, tested, positions, count - 1, s, middle, no)
+  l.current = middle
+  matches(l, tree, tested.at(count - 1), inner, yes, no)
+}
+
 fn chain(l: mut Lower, tree: view List<ast.AstNode>, patterns: view List<Int>, k: Int, s: view Subject, result: Int, how: Int,) {
   let arm = patterns.at(k)
   let pattern = ast.child(tree, arm, 0)
