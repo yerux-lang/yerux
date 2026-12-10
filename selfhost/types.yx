@@ -475,6 +475,8 @@ fn value_signature(types: mut Types, ty: view String) -> Int {
   for part in parts { parameters.push(function_parameter(part)) }
   let index = types.signatures.len()
   let spelling = add_signature(types, String.new(), move parameters, result)
+  // found again under the name it was asked for
+  if type_terms.shared_fn(ty) { types.signatures.at(index).spelling = String.from(ty) }
   return index
 }
 
@@ -680,7 +682,7 @@ fn read_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> Stri
       }
     }
   }
-  if tree.at(index).tag == "FnType" {
+  if tree.at(index).tag == "FnType" || tree.at(index).tag == "SharedFnType" {
     let ps = ast.child(tree, index, 0)
     let ret = return_type(types, tree, ast.child(tree, index, 1))
     var args = List<Parameter>.new()
@@ -691,7 +693,9 @@ fn read_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> Stri
       args.push(Parameter { mode: move mode, ty: move ty })
       i = tree.at(i).end
     }
-    return add_signature(types, String.new(), move args, ret)
+    let text = add_signature(types, String.new(), move args, ret)
+    if tree.at(index).tag == "SharedFnType" { return type_terms.as_shared(text) }
+    return move text
   }
   return unknown()
 }
@@ -1688,6 +1692,12 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
     }
     type_terms.bind(sub, formal, actual)
     let resolved = type_terms.substitute(formal, sub)
+    // a `mut` loan can write the variable: forgetting `shared` would let a plain value into it
+    if mode == "Mut" && resolved.starts_with("fn(") && type_terms.shared_fn(actual) && !type_terms.shared_fn(resolved) {
+      point(types, tree, i)
+      issue(types, "expected {type_terms.pretty(resolved)} but this is {type_terms.pretty(actual)}")
+      note(types, "a `mut` parameter writes into the variable, which must keep its `shared`")
+    }
     let wanted_trait = type_terms.dyn_trait(resolved)
     if wanted_trait != "" && !actual.starts_with("$dyn<") {
       types.erased.push("{wanted_trait}:{type_terms.base(actual)}")
@@ -3853,7 +3863,19 @@ fn closure_body_type(types: mut Types, tree: view List<ast.AstNode>, index: Int,
     var visited = List<String>.new()
     if !transferable(types, result, visited) { issue(types, "spawn cannot return a value of type {result}") }
   }
-  let spelling = add_signature(types, String.new(), move args, result)
+  var spelling = add_signature(types, String.new(), move args, result)
+  if type_terms.shared_fn(hint) {
+    let used = locals.capture_ids(types.captures, index)
+    if used.len() > 0 {
+      let name = binding_name(types, tree, used.at(0))
+      point(types, tree, index)
+      issue(types, "a `shared fn` closure cannot capture variables: this one uses '{name}'")
+      note(types, "a `shared fn` value may run on several threads, so it carries nothing with it")
+      note(types, "help: pass what it needs as a parameter, or use a plain `fn` if it stays on this thread")
+      return unknown()
+    }
+    spelling = type_terms.as_shared(spelling)
+  }
   if !types.trace {
     types.expressions.set(index, String.from(spelling))
     types.borrowed_closures.set(index, borrowing)
@@ -3883,7 +3905,7 @@ fn binding_name(types: view Types, tree: view List<ast.AstNode>, id: Int) -> Str
 fn transferable(types: view Types, ty: view String, visited: mut List<String>) -> Bool {
   let base = type_terms.base(ty)
   if base == "$dyn" || base == "Slice" || base == "JoinHandle" || base == "Ptr" ||
-      ty.starts_with("fn(") { return false }
+      (ty.starts_with("fn(") && !type_terms.shared_fn(ty)) { return false }
   if visited.contains(ty) { return true }
   visited.push(String.from(ty))
   for part in type_terms.arguments(ty) {
@@ -4968,7 +4990,10 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
         note(types, "help: wrap the call in a closure: `|x| {n}(x)`")
         return unknown()
       }
-      return String.from(types.signatures.at(sig).spelling)
+      // a named function captures nothing, so it is whichever of the two the place asks for
+      let spelling = String.from(types.signatures.at(sig).spelling)
+      if type_terms.shared_fn(hint) { return type_terms.as_shared(spelling) }
+      return move spelling
     }
     if tag == "Var" && n == "None" {
       return nominal_constructor(types, tree, String.from("Option"), n, -1, hint)
@@ -7793,6 +7818,11 @@ fn plain_site(callee: view String, span: view String) -> Site {
 
 fn holds(types: view Types, tree: view List<ast.AstNode>, writes: view Writes, node: Int, depth: Int, out: mut Held) {
   let tag = String.from(tree.at(node).tag)
+  // `let f: fn(..) = value` holds what `value` is
+  if tag == "Ascribe" {
+    holds(types, tree, writes, ast.child(tree, node, 1), depth, out)
+    return
+  }
   if tag == "Closure" {
     out.closures.push(node)
     return
@@ -7859,7 +7889,7 @@ fn handed_values(types: view Types, tree: view List<ast.AstNode>, writes: view W
           handed.push(String.from(key))
           locked.push(String.from(key))
         }
-        let some = "fnvalue:{ty}"
+        let some = "fnvalue:{type_terms.plain(ty)}"
         if held.stored { handed.push(String.from(some)) }
         if held.param { walk.params.push(plain_site(some, span)) }
         if held.stored || held.param { locked.push(move some) }
@@ -7885,7 +7915,7 @@ fn lock_call(types: view Types, tree: view List<ast.AstNode>, writes: view Write
 fn value_call(types: view Types, tree: view List<ast.AstNode>, writes: view Writes, held: view Held, ty: view String,
     args: Int, node: Int, walk: mut LockWalk) {
   let span = span_of(tree, node)
-  let some = "fnvalue:{ty}"
+  let some = "fnvalue:{type_terms.plain(ty)}"
   if held.stored { walk.sites.push(plain_site(some, span)) }
   if held.param { walk.params.push(plain_site(some, span)) }
   for key in known_values(held) { walk.sites.push(plain_site(key, span)) }
@@ -8000,7 +8030,7 @@ fn walk_calls(types: view Types, tree: view List<ast.AstNode>, writes: view Writ
         let field = field_index(types.shapes.at(shape), name)
         if field >= 0 {
           let held_type = instantiate(types.shapes.at(shape).fields.at(field).ty, types.shapes.at(shape).generics, ty)
-          if held_type.starts_with("fn(") { key = "fnvalue:{held_type}" }
+          if held_type.starts_with("fn(") { key = "fnvalue:{type_terms.plain(held_type)}" }
         }
       }
       walk_calls(types, tree, writes, receiver, walk)
@@ -8255,13 +8285,13 @@ fn check_lock_waits(types: mut Types, tree: view List<ast.AstNode>, functions: v
   var types_seen = List<String>.new()
   for node in made {
     if consumed.contains(node) { continue }
-    let ty = String.from(types.expressions.at(node))
+    let ty = type_terms.plain(types.expressions.at(node))
     if ty.starts_with("fn(") && !types_seen.contains(ty) { types_seen.push(move ty) }
   }
   for ty in types_seen {
     var walk = new_walk()
     for node in made {
-      if consumed.contains(node) || types.expressions.at(node) != ty { continue }
+      if consumed.contains(node) || type_terms.plain(types.expressions.at(node)) != ty { continue }
       if tree.at(node).tag == "Closure" { walk.sites.push(plain_site("closure:{node}", "")) }
       else { walk.sites.push(plain_site(ast.name_at(tree, node, 0), "")) }
     }

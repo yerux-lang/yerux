@@ -393,6 +393,13 @@ fn parse_type(p: mut Parser) -> String {
 }
 
 fn type_inner(p: mut Parser) -> String {
+  // `shared` is a word only here, right before `fn(` on its line
+  var tag = "FnType"
+  if kw(p, "shared") && kw_at(p, 1, "fn") && sym_at(p, 2, "(") &&
+      p.tokens.at(current(p, 1)).line == p.tokens.at(p.i).line {
+    p.i = p.i + 1
+    tag = "SharedFnType"
+  }
   if eat_kw(p, "fn") {
     expect(p, "(")
     var params = String.from("[")
@@ -404,7 +411,7 @@ fn type_inner(p: mut Parser) -> String {
     }
     expect(p, ")")
     finish(params)
-    return node2("FnType", params, return_type(p))
+    return node2(tag, params, return_type(p))
   }
   if eat_kw(p, "dyn") {
     let keyword = p.i - 1

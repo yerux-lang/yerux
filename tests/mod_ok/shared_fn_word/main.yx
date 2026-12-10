@@ -1,0 +1,13 @@
+// A module with a function called `shared` still writes `shared fn(..)` types.
+import ops
+
+fn shared(a: Int) -> Int { return a + 1 }
+
+fn run(t: view ops.Table) -> Int { return t.op(2) }
+
+fn main() {
+  let table = Shared.new(ops.table())
+  let mine: ops.Op = shared
+  print(run(table.get()))
+  print(mine(3))
+}

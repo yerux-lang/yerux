@@ -5860,7 +5860,9 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
       let result = ast.child(tree, node, 0)
       let ty = type_of(l, result)
       // `return x` moves the variable out
-      if tree.at(result).tag == "Var" && owns(l, ty) && !is_variant(l, tree, result) { give_up(l, tree, result) }
+      if tree.at(result).tag == "Var" && owns(l, ty) && !is_variant(l, tree, result) && !is_function_item(l, tree, result) {
+        give_up(l, tree, result)
+      }
       var v = expression(l, tree, result)
       if !l.dead && l.deferred.len() > 0 && !is_scalar(ty) && !fresh(l, tree, result) {
         v = copy_temporary(l, v, ty)
@@ -6623,7 +6625,7 @@ fn type_name(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
     let item = type_name(l, tree, ast.child(tree, node, 0))
     return "Array<{item}, {length}>"
   }
-  if tree.at(node).tag == "FnType" {
+  if tree.at(node).tag == "FnType" || tree.at(node).tag == "SharedFnType" {
     let params = ast.child(tree, node, 0)
     var parts = List<String>.new()
     var at = params + 1
@@ -6635,8 +6637,10 @@ fn type_name(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
     }
     let arguments = parts.join(", ")
     let result = ast.child(tree, node, 1)
-    if tree.at(result).tag == "_" { return "fn({arguments})" }
-    return "fn({arguments}) -> {type_name(l, tree, result)}"
+    var text = String.from("fn({arguments})")
+    if tree.at(result).tag != "_" { text = "fn({arguments}) -> {type_name(l, tree, result)}" }
+    if tree.at(node).tag == "SharedFnType" { return type_terms.as_shared(text) }
+    return move text
   }
   if tree.at(node).tag == "DynType" { return "$dyn<{ast.name_at(tree, node, 0)}>" }
   if tree.at(node).tag != "Type" { unsupported("the type node {tree.at(node).tag}") }
