@@ -3900,7 +3900,8 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     let ty = receiver_type(l, receiver)
     let optional = ty.starts_with("Option<") || ty.starts_with("Result<")
     // a text that is computed is bound to a variable before the call, as the other temporaries are
-    if ty == "Text" && l.signatures.at(target).receiver && (tag(tree, receiver) == "Call" || tag(tree, receiver) == "Method") {
+    if ty == "Text" && l.signatures.at(target).receiver && (tag(tree, receiver) == "Call" || tag(tree, receiver) == "Method") &&
+      !is_element(l, tree, receiver) {
       let value = expression(l, tree, receiver)
       let held = register(l)
       copy(l, held, value)
@@ -4906,26 +4907,37 @@ fn payload(l: mut Lower, tree: view List<ast.AstNode>, pattern: Int, a: Int, ty:
 // Any other `match` is what the Rust checker rewrites it into: a copy of the scrutinee, then a chain of `if` over
 // tests of its parts. A part is reached from the copy through the payloads `offsets` (read when `one_word` says it
 // is one word)
-struct Subject { root: Int, offsets: List<Int>, one_word: List<Bool>, ty: String }
+// `tuples` marks the parts that are tuples: what is inside one is at one offset from the value that holds it
+struct Subject { root: Int, offsets: List<Int>, one_word: List<Bool>, tuples: List<Bool>, ty: String }
 
 fn part(s: view Subject, offset: Int, ty: view String) -> Subject {
   var offsets = List<Int>.new()
   var one_word = List<Bool>.new()
+  var tuples = List<Bool>.new()
   for k in 0..s.offsets.len() {
     offsets.push(s.offsets.at(k))
     one_word.push(s.one_word.at(k))
+    tuples.push(s.tuples.at(k))
   }
   offsets.push(offset)
   one_word.push(is_scalar(ty))
-  return Subject { root: s.root, offsets: move offsets, one_word: move one_word, ty: String.from(ty) }
+  tuples.push(ty.starts_with("$tuple"))
+  return Subject { root: s.root, offsets: move offsets, one_word: move one_word, tuples: move tuples, ty: String.from(ty) }
 }
 
 // the value, or the address, of a part; read again at each use
 fn reach(l: mut Lower, s: view Subject) -> Int {
   var at = s.root
+  var pending = 0
   for k in 0..s.offsets.len() {
-    let offset = s.offsets.at(k)
-    if s.one_word.at(k) { at = load(l, at, offset) } else { at = offset_by(l, at, offset) }
+    pending = pending + s.offsets.at(k)
+    if s.one_word.at(k) {
+      at = load(l, at, pending)
+      pending = 0
+    } else if !s.tuples.at(k) || k + 1 == s.offsets.len() {
+      at = offset_by(l, at, pending)
+      pending = 0
+    }
   }
   return at
 }
@@ -5338,7 +5350,7 @@ fn tested_arms(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: In
       how = track(l, -1, v, ty)
     }
   }
-  let s = Subject { root: v, offsets: List<Int>.new(), one_word: List<Bool>.new(), ty: move ty }
+  let s = Subject { root: v, offsets: List<Int>.new(), one_word: List<Bool>.new(), tuples: List<Bool>.new(), ty: move ty }
   let outer = l.aliasing
   l.aliasing = alias
   if !guarded {
@@ -6272,7 +6284,9 @@ fn for_iterator(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view 
       var one_word = List<Bool>.new()
       offsets.push(8)
       one_word.push(false)
-      let s = Subject { root: out, offsets: move offsets, one_word: move one_word, ty: String.from(item) }
+      var tuples = List<Bool>.new()
+      tuples.push(item.starts_with("$tuple"))
+      let s = Subject { root: out, offsets: move offsets, one_word: move one_word, tuples: move tuples, ty: String.from(item) }
       move_out(l, id, s)
       clear_flag(l, whole)
     } else if is_scalar(item) && !l.boxed.at(id) { l.values.set(id, load(l, out, 8)) } else if is_scalar(item) { declare(l, id, load(l, out, 8)) } else {
