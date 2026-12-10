@@ -7,11 +7,18 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C.UTF-8
 export YERUX_RUST=${YERUX_RUST:-$PWD/target/release/yerux}
-bins=${SELFHOST_BIN_DIR:-$PWD/target/selfhost}
-[[ -x $bins/yerux-self ]] || { echo "selfhost names: no stages in $bins" >&2; exit 2; }
 tmp=$(mktemp -d)
 trap 'rm -rf "${tmp:?}"' EXIT
 ulimit -s 262144 2>/dev/null || true
+bins=${SELFHOST_BIN_DIR:-$PWD/target/selfhost}
+if [[ ! -x $bins/yerux-self ]]; then
+  [[ -z ${SELFHOST_BIN_DIR:-} ]] || { echo "selfhost names: no stages in $bins" >&2; exit 2; }
+  # a checkout that has not bootstrapped (run_all.sh on a fresh clone) builds its own
+  [[ -x $YERUX_RUST ]] || { cargo build -q && YERUX_RUST=$PWD/target/debug/yerux; }
+  bins=$tmp/stages
+  source selfhost/bootstrap.sh
+  YERUX_SEED=$YERUX_RUST seed_selfhost "$bins" && prepare_selfhost_runtime "$bins" || exit 2
+fi
 if ! diff <(bash selfhost/gen_names.sh) selfhost/check/names.yx >&2; then
   echo "selfhost names: selfhost/check/names.yx is stale: run selfhost/gen_names.sh >selfhost/check/names.yx" >&2
   exit 1
