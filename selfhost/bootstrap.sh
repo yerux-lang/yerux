@@ -97,7 +97,7 @@ bootstrap_binary_seed() (
   work=$(mktemp -d)
   trap 'rm -rf -- "$work"' EXIT
   cp -RP -- "$input" "$work/seed"
-  verify_binary_seed "$work/seed" "$digest"
+  verify_binary_seed "$work/seed" "$digest" || return 1
   mkdir "$work/rebuilt"
   # Upgrade the emitter in the private seed copy first. Older signed seeds can
   # build the new emitter, but cannot request the larger stack in their output.
