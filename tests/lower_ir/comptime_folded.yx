@@ -1,0 +1,14 @@
+// `comptime e` lowers to the number it folds to; a `comptime assert` leaves nothing
+const N = 3
+
+fn sum() -> Int {
+  var t = [1; N]
+  t[2] = 5
+  return t[0] + t[1] + t[2]
+}
+
+fn main() {
+  comptime assert(sum() == 7)
+  let big = comptime (sum() + 1) * 2
+  print(big)
+}

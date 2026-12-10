@@ -393,7 +393,7 @@ fn eval(m: mut Machine, tree: view List<ast.AstNode>, program: view Program,
     let value = scalar(m, tree, program, env, ast.child(tree, node, 0))
     var size = 0
     let written = ast.child(tree, node, 1)
-    if tree.at(written).tag != "Int" || !tree.at(ast.child(tree, written, 0)).tag.parse_int(size) || size > 100000 {
+    if !ast.fold_const(tree, written, 0).parse_int(size) || size > 100000 {
       return give_up(m)
     }
     var items = List<Int>.new()

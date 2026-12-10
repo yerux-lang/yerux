@@ -19,6 +19,7 @@ import front.ast
 import ir
 import front.locals
 import check.type_terms
+import check.comptime
 import types
 import std.env
 import std.fs
@@ -2398,6 +2399,16 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     }
     if name == "sqrt" && children(tree, arguments) == 1 {
       return square_root(l, tree, ast.child(tree, arguments, 0))
+    }
+    // `comptime e` is the number it folds to
+    if name == "__comptime" && children(tree, arguments) == 1 {
+      var machine = comptime.machine()
+      var value = 0
+      let program = comptime.program(l.checked.identities, l.checked.expressions, l.checked.comptime_functions)
+      if comptime.run(machine, tree, program, arguments + 1, value) {
+        return constant(l, value)
+      }
+      return expression(l, tree, arguments + 1)
     }
     if name == "assert_eq" && children(tree, arguments) == 2 { return asserted_equal(l, tree, arguments + 1) }
     if name == "assert" && children(tree, arguments) == 1 { return asserted(l, tree, ast.child(tree, arguments, 0)) }
@@ -5176,6 +5187,14 @@ fn statement_exits(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bo
   return l.checked.closed.contains(node)
 }
 
+// `comptime assert(c)` as a statement
+fn comptime_assert(l: mut Lower, tree: view List<ast.AstNode>, value: Int) -> Bool {
+  if tree.at(value).tag != "Call" || l.bound.identities.at(value) >= 0 { return false }
+  if !ast.name_at(tree, value, 0).eq("__comptime") { return false }
+  let inner = ast.child(tree, ast.child(tree, value, 1), 0)
+  return tree.at(inner).tag == "Call" && ast.name_at(tree, inner, 0).eq("assert")
+}
+
 fn statements(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int) {
   let list = ast.child(tree, node, 0)
   let mark = l.deferred.len()
@@ -5183,7 +5202,9 @@ fn statements(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int
   var at = list + 1
   while at < tree.at(list).end {
     let last = tree.at(at).end == tree.at(list).end
-    if result >= 0 && last && tree.at(at).tag == "Expr" {
+    if tree.at(at).tag == "Expr" && comptime_assert(l, tree, ast.child(tree, at, 0)) {
+      // checked with the types: nothing is left of it
+    } else if result >= 0 && last && tree.at(at).tag == "Expr" {
       choose(l, tree, ast.child(tree, at, 0), result)
     } else if result >= 0 && last && tree.at(at).tag == "If" {
       // `else if` of a value: each side goes into the same register
