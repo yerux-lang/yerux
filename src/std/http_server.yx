@@ -1262,6 +1262,11 @@ fn segments_of(path: view String) -> List<String> {
 }
 
 impl Router {
+  /// `add` for a method and a pattern made at run time.
+  fn add_owned(mut self, method: view String, pattern: view String, id: Int) {
+    self.routes.push(Route { method: method.clone(), segments: segments_of(pattern.clone()), id: id })
+  }
+
   /// Register `method pattern` under `id`. `HEAD` requests use the `GET` routes.
   fn add(mut self, method: Text, pattern: Text, id: Int) {
     self.routes.push(Route { method: String.from(method), segments: segments_of(String.from(pattern)), id: id })

@@ -316,6 +316,9 @@ First stable release. The Rust compiler is the official implementation; the self
 
 ## Unreleased
 
+- `frameworks/flask-like`: a micro-framework in the style of Flask, written in Yerux, with Flask's tutorial blog.
+- A `type` alias may be used before its line, and inside generic types; `impl Trait for module.Type` works.
+- `std.http.server`: `Router.add_owned` takes a method and a pattern made at run time.
 - `std.crypto` random bytes work on Windows (they opened `/dev/urandom`, which is not there): getrandom, and
   `RtlGenRandom` on Windows.
 - Tests: added `std_hex.yx`, `std_fmt.yx`, `std_path.yx`, `std_unicode.yx` covering previously untested stdlib modules; added panic-boundary tests `std_fmt_panic_base`, `std_fmt_panic_fixed`, `std_math_panic_clamp`, `std_math_panic_isqrt`, `std_rand_panic_range`.

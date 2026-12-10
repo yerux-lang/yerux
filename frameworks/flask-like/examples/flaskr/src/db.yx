@@ -1,0 +1,90 @@
+// The tutorial's SQLite database, as two lists behind a lock (the standard library has no SQL).
+import std.json
+import std.time
+
+pub struct User { id: Int, username: String, password: String }
+
+pub struct Post { id: Int, author_id: Int, created: String, title: String, body: String }
+
+pub struct Db { users: List<User>, posts: List<Post>, last_id: Int }
+
+/// What every request shares: the application of the tutorial.
+pub struct Flaskr { db: Locked<Db>, password_iterations: Int }
+
+/// `password_iterations` is `crypto.PASSWORD_ITERATIONS` for real use; the tests ask for fewer.
+pub fn open(password_iterations: Int) -> Flaskr {
+  let db = Db { users: List<User>.new(), posts: List<Post>.new(), last_id: 0 }
+  return Flaskr { db: Locked.new(move db), password_iterations: password_iterations }
+}
+
+impl Db {
+  fn user_named(view self, username: view String) -> Int {
+    for i in 0..self.users.len() {
+      if self.users.at(i).username.eq(username) { return i }
+    }
+    return -1
+  }
+
+  fn user_with(view self, id: Int) -> Int {
+    for i in 0..self.users.len() {
+      if self.users.at(i).id == id { return i }
+    }
+    return -1
+  }
+
+  fn post_with(view self, id: Int) -> Int {
+    for i in 0..self.posts.len() {
+      if self.posts.at(i).id == id { return i }
+    }
+    return -1
+  }
+
+  /// false when the name is taken
+  fn add_user(mut self, username: view String, password_hash: String) -> Bool {
+    if self.user_named(username) >= 0 { return false }
+    self.last_id = self.last_id + 1
+    self.users.push(User { id: self.last_id, username: username.clone(), password: move password_hash })
+    return true
+  }
+
+  fn add_post(mut self, author_id: Int, title: view String, body: view String) {
+    self.last_id = self.last_id + 1
+    let now = time.utc_now()
+    let day = "{now.year}-{now.month / 10}{now.month % 10}-{now.day / 10}{now.day % 10}"
+    self.posts.push(Post { id: self.last_id, author_id: author_id, created: move day, title: title.clone(), body: body.clone() })
+  }
+
+  fn change_post(mut self, at: Int, title: view String, body: view String) {
+    var post = Post { id: self.posts.at(at).id, author_id: self.posts.at(at).author_id, created: self.posts.at(at).created.clone(), title: title.clone(), body: body.clone() }
+    self.posts.set(at, move post)
+  }
+
+  /// the post as the templates read it
+  fn row(view self, at: Int) -> json.Value {
+    var row = json.record()
+    row.put_int("id", self.posts.at(at).id)
+    row.put_int("author_id", self.posts.at(at).author_id)
+    row.put_str("created", self.posts.at(at).created)
+    row.put_str("title", self.posts.at(at).title)
+    row.put_str("body", self.posts.at(at).body)
+    let author = self.user_with(self.posts.at(at).author_id)
+    if author >= 0 { row.put_str("username", self.users.at(author).username) }
+    return row.value()
+  }
+
+  /// every post, the newest first
+  fn rows(view self) -> json.Value {
+    var out = List<json.Value>.new()
+    var i = self.posts.len() - 1
+    while i >= 0 {
+      out.push(self.row(i))
+      i = i - 1
+    }
+    return json.Value.Arr(move out)
+  }
+
+  fn remove_post(mut self, id: Int) {
+    let at = self.post_with(id)
+    if at >= 0 { let _ = self.posts.remove(at) }
+  }
+}

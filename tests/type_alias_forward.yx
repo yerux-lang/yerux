@@ -1,0 +1,15 @@
+// mode: run
+// A `type` alias may be used before its line, as a struct may: in a field above it and in a generic type.
+struct Holder { size: Size, other: Other }
+
+struct Boxed<T> { size: Size, value: T }
+
+type Other = Size
+type Size = Int
+
+fn main() {
+  let holder = Holder { size: 1, other: 2 }
+  let boxed = Boxed<Bool> { size: 4, value: true }
+  print(holder.size + holder.other + boxed.size)
+  print(boxed.value)
+}
