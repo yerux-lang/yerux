@@ -1479,3 +1479,27 @@ struct's name, not the field.
   `yerux-self`.
 - `yerux-self` follows fewer function values into lock closures than `yerux`: a captured one is "not known".
 
+
+## Rewriting Axum (`frameworks/axum-like`)
+
+With `shared fn` (360) the router is built once, as in Axum. No layer has needed phase 2: CORS origins, limits,
+timeouts and static folders are values the library interprets.
+
+### 363. Open: `?` can not use a conversion across modules
+
+A handler returns `Result<_, axum.Rejection>` and fails with the application's own error: `?` asks for a function
+named `pkg_236178756d3a6178756d2e7978_rejection_from_auth_error`, which nobody can write. The conversion is looked up
+under the mangled name of the target type. The same blocks `?` on `validation.Errors`. `.map_err(f)?` works.
+
+### 364. Open: a variant with the name of a struct of its module
+
+`enum Layer { Cors(Cors) }` with `struct Cors` in a module gives `enum axum.Layer<S> has no variant 'axum.Cors'`: the
+module rewriter qualifies the variant in a pattern too. The struct is `CorsRules`.
+
+### 365. Open: missing for a web framework
+
+- No streaming body (server-sent events), no connection upgrade (WebSocket) in `std.http.server`.
+- `std.compress` is a run-length code, not gzip or deflate: there is no compression layer.
+- A running call can not be cancelled, so a timeout only replaces a late answer.
+- `derive FromForm` is not a trait: a generic `query<T>(req)` can not be written.
+- No generic type alias (`type Handler<S> = shared fn(..)`), so the handler signature is written out in the library.

@@ -1,0 +1,237 @@
+// The `jwt` example of Axum: a token for a client's credentials, and routes that need it, guarded by a middleware.
+//
+//   yerux run                 a tour in the process
+//   yerux run -- serve 3000   on http://127.0.0.1:3000 (JWT_SECRET signs the tokens)
+import axum
+import axum.testing
+import std.base64
+import std.crypto
+import std.env
+import std.hash
+import std.json
+import std.time
+
+struct Auth { secret: String }
+
+/// The errors of the application, each with its answer.
+enum AuthError { MissingCredentials, WrongCredentials, InvalidToken }
+
+impl axum.IntoResponse for AuthError {
+  fn into_response(self) -> axum.Response {
+    var code = 401
+    var message = String.from("Invalid token")
+    match self {
+      MissingCredentials => {
+        code = 400
+        message = String.from("Missing credentials")
+      }
+      WrongCredentials => { message = String.from("Wrong credentials") }
+      InvalidToken => {}
+    }
+    var body = json.record()
+    body.put_str("error", message)
+    return axum.status(code, axum.json_response(body.value()))
+  }
+}
+
+// `.map_err(denied)?` on an AuthError answers with it
+fn denied(error: AuthError) -> axum.Rejection {
+  return axum.reject_with(error.into_response())
+}
+
+// ── JWT with HS256 ──
+
+// base64url without padding
+fn url_safe(s: view String) -> String {
+  return base64.encode(s).replace("+", "-").replace("/", "_").replace("=", "")
+}
+
+fn from_url_safe(s: view String) -> Result<String, String> {
+  var text = s.replace("-", "+").replace("_", "/")
+  while text.len() % 4 != 0 { text.push_str("=") }
+  return base64.decode(text)
+}
+
+fn nibble(b: Int) -> Int {
+  if b >= 97 { return b - 87 }
+  return b - 48
+}
+
+// the bytes of a hexadecimal digest
+fn raw_bytes(hex: view String) -> String {
+  var out = String.new()
+  var i = 0
+  while i + 1 < hex.len() {
+    out.push_byte(nibble(hex.byte(i)) * 16 + nibble(hex.byte(i + 1)))
+    i = i + 2
+  }
+  return move out
+}
+
+fn signature(secret: view String, signed: view String) -> String {
+  return url_safe(raw_bytes(hash.hmac_sha256(secret, signed)))
+}
+
+fn issue_token(secret: view String, subject: view String, lifetime_s: Int) -> String {
+  var claims = json.record()
+  claims.put_str("sub", subject)
+  claims.put_int("exp", time.unix_secs() + lifetime_s)
+  let head = url_safe("{{\"alg\":\"HS256\",\"typ\":\"JWT\"}}")
+  let body = url_safe(claims.to_json())
+  let signed = "{head}.{body}"
+  return "{signed}.{signature(secret, signed)}"
+}
+
+// the subject of a token that is ours and not expired
+fn subject_of(secret: view String, token: view String) -> Result<String, AuthError> {
+  let parts = token.split(".")
+  if parts.len() != 3 { return Err(AuthError.InvalidToken) }
+  let signed = "{parts.at(0)}.{parts.at(1)}"
+  if !crypto.constant_time_eq(signature(secret, signed), parts.at(2)) { return Err(AuthError.InvalidToken) }
+  let text = match from_url_safe(parts.at(1)) {
+    Ok(value) => { move value }
+    Err(_) => { return Err(AuthError.InvalidToken) }
+  }
+  let claims = match json.parse(text) {
+    Ok(value) => { move value }
+    Err(_) => { return Err(AuthError.InvalidToken) }
+  }
+  match json.get_int(claims, "exp") {
+    Some(expires) => { if expires < time.unix_secs() { return Err(AuthError.InvalidToken) } }
+    None => { return Err(AuthError.InvalidToken) }
+  }
+  match json.get_str(claims, "sub") {
+    Some(subject) => { return Ok(subject.clone()) }
+    None => { return Err(AuthError.InvalidToken) }
+  }
+}
+
+// ── routes ──
+
+fn credentials(body: view json.Value) -> Result < (String, String), AuthError > {
+  let id = match json.get_str(body, "client_id") {
+    Some(value) => { value.clone() }
+    None => { return Err(AuthError.MissingCredentials) }
+  }
+  let secret = match json.get_str(body, "client_secret") {
+    Some(value) => { value.clone() }
+    None => { return Err(AuthError.MissingCredentials) }
+  }
+  return Ok((move id, move secret))
+}
+
+fn authorize(auth: view Auth, req: mut axum.Request) -> Result<axum.Response, axum.Rejection> {
+  let body = req.json_body()?
+  let sent = credentials(body).map_err(denied)?
+  // a real application looks the client up
+  if !sent.0.eq("foo") || !sent.1.eq("bar") { return Err(denied(AuthError.WrongCredentials)) }
+  var out = json.record()
+  out.put_str("access_token", issue_token(auth.secret, sent.0, 3600))
+  out.put_str("token_type", "Bearer")
+  return Ok(axum.json_response(out.value()))
+}
+
+// a middleware: the routes behind it only run with a valid token, whose subject they find in the extensions
+fn require_token(auth: view Auth, req: mut axum.Request, next: view axum.Next<Auth>) -> axum.Response {
+  let token = match req.header("authorization") {
+    Some(value) => { value.replace("Bearer ", "") }
+    None => { String.new() }
+  }
+  match subject_of(auth.secret, token) {
+    Ok(subject) => {
+      req.extensions.insert(String.from("subject"), subject.clone())
+      return next.run(auth, req)
+    }
+    Err(problem) => { return problem.into_response() }
+  }
+}
+
+fn protected(auth: view Auth, req: mut axum.Request) -> Result<axum.Response, axum.Rejection> {
+  var subject = String.new()
+  let at = req.extensions.find("subject")
+  if at >= 0 { subject = req.extensions.vals.at(at).clone() }
+  return Ok(axum.text("Welcome to the protected area, {subject}"))
+}
+
+fn application(secret: String) -> axum.App<Auth> {
+  var guarded = axum.router < Auth > ()
+  guarded.get("/protected", protected)
+  guarded.route_layer(axum.Layer<Auth>.FromFn(require_token))
+  var routes = axum.router < Auth > ()
+  routes.post("/authorize", authorize)
+  routes.merge(move guarded)
+  return axum.app(Auth { secret: move secret }, move routes)
+}
+
+fn client_credentials(id: view String, secret: view String) -> json.Value {
+  var out = json.record()
+  out.put_str("client_id", id)
+  out.put_str("client_secret", secret)
+  return out.value()
+}
+
+// the token of the answer of /authorize
+fn token_in(body: view String) -> String {
+  match json.parse(body) {
+    Ok(value) => {
+      match json.get_str(value, "access_token") {
+        Some(token) => { return token.clone() }
+        None => {}
+      }
+    }
+    Err(_) => {}
+  }
+  return String.new()
+}
+
+fn bearer(token: view String) -> List<String> {
+  var headers = List<String>.new()
+  headers.push("Authorization: Bearer {token}")
+  return move headers
+}
+
+test "a token opens the protected route" {
+  let client = testing.client(application(String.from("secret for the tests")))
+  let given = client.post_json("/authorize", client_credentials("foo", "bar"))
+  assert(given.status == 200)
+  let token = token_in(given.body)
+  let answer = client.send("GET", "/protected", bearer(token), "")
+  assert(answer.body.eq("Welcome to the protected area, foo"))
+}
+
+test "no token, a forged one and wrong credentials" {
+  let client = testing.client(application(String.from("secret for the tests")))
+  assert(client.get("/protected").status == 401)
+  let forged = issue_token("another secret", "foo", 3600)
+  assert(client.send("GET", "/protected", bearer(forged), "").status == 401)
+  let expired = issue_token("secret for the tests", "foo", -10)
+  assert(client.send("GET", "/protected", bearer(expired), "").status == 401)
+  assert(client.post_json("/authorize", client_credentials("foo", "no")).status == 401)
+  assert(client.post_json("/authorize", json.record().value()).status == 400)
+  assert(client.get("/nothing").status == 404)
+}
+
+fn secret() -> String {
+  match env.get("JWT_SECRET") {
+    Some(value) => { return move value }
+    None => {}
+  }
+  match crypto.random_hex(32) {
+    Ok(value) => { return move value }
+    Err(problem) => { panic("no random bytes: {problem.message}") }
+  }
+}
+
+fn main() {
+  let given = env.args()
+  if given.len() >= 2 && given.at(1).eq("serve") {
+    var port = 3000
+    if given.len() >= 3 && !given.at(2).parse_int(port) { panic("not a port") }
+    let _ = axum.serve(application(secret()), port)
+    return
+  }
+  let client = testing.client(application(secret()))
+  print(client.get("/protected").body)
+  let token = token_in(client.post_json("/authorize", client_credentials("foo", "bar")).body)
+  print(client.send("GET", "/protected", bearer(token), "").body)
+}
