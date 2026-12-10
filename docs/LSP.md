@@ -25,13 +25,13 @@ The server advertises incremental document sync and publishes lexer and parser
 diagnostics for the current buffer, including unsaved files. Diagnostic spans
 and edit offsets use UTF-16 columns. It checks synchronously on open, change
 and save, and clears diagnostics on close. For file URIs, it then runs
-the selfhost type and ownership checker on the unsaved buffer, with local
-and stdlib imports read from disk. The checker resolves local imports from
-the package's `src` directory or, for standalone files, the document's
-directory. Like the Rust server, it reports an imported file's syntax or
-checker error on the entry document, with the original file and position in
-the message. Checking cross-package dependencies and unsaved imported
-buffers still requires the Rust server.
+the selfhost type and ownership checker on the unsaved buffer. It resolves
+local imports from the package's `src` directory or, for standalone files,
+the document's directory. On each check it uses open import buffers in
+preference to disk, including for transitive imports. Like the Rust server,
+it reports an imported file's syntax or checker error on the entry document,
+with the original file and position in the message. Checking cross-package
+dependencies still requires the Rust server.
 
 `YERUX=/path/to/yerux-self python3 tests/lsp_session.py --transport` runs the
 shared Rust/selfhost transport session. Use `--syntax` for buffer sync and

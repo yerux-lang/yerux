@@ -284,7 +284,29 @@ fn document_filename(uri: view String) -> Option<String> {
   return Some(path.normalize(filename))
 }
 
-fn check_document(stages: view String, work: view String, document: view Document) -> Option<String> {
+fn append_overlays(args: mut List<String>, work: view String, entry: view String,
+    documents: view List<Document>) -> Bool {
+  let root = source_root(entry)
+  let prefix = if root.ends_with("/") { String.from(root) } else { "{root}/" }
+  for i in 0..documents.len() {
+    let document = documents.at(i)
+    match document_filename(document.uri) {
+      Some(file) => {
+        if file != entry && file.starts_with(prefix) {
+          let buffer = path.join(work, "import-{i}.yx")
+          if fs.write(buffer, document.source).is_err() { return false }
+          args.push(String.from(file))
+          args.push(move buffer)
+        }
+      }
+      None => {}
+    }
+  }
+  return true
+}
+
+fn check_document(stages: view String, work: view String, document: view Document,
+    documents: view List<Document>) -> Option<String> {
   match syntax(stages, work, document.source) {
     None => { return None }
     Some(errors) => { if errors.len() > 0 { return Some(String.from(errors)) } }
@@ -296,6 +318,7 @@ fn check_document(stages: view String, work: view String, document: view Documen
       args.push(String.from("__lsp-check"))
       args.push(String.from(filename))
       args.push(path.join(work, "document.yx"))
+      if !append_overlays(args, work, filename, documents) { return None }
       match process.run(path.join(stages, "yerux-self"), args) {
         Ok(output) => {
           if output.status.code == 0 || output.status.code == 1 {
@@ -416,18 +439,22 @@ fn imported_module(rows: view List<String>, alias: view String) -> String {
   return String.new()
 }
 
-fn local_module(filename: view String, module: view String) -> String {
+fn source_root(filename: view String) -> String {
   var dir = path.parent(filename)
-  let adjacent = path.join(dir, "{module}.yx")
+  let adjacent = String.from(dir)
   while dir.len() > 0 {
     if fs.is_file(path.join(dir, "yerux.toml")) {
-      return path.join(path.join(dir, "src"), "{module}.yx")
+      return path.join(dir, "src")
     }
     let parent = path.parent(dir)
     if parent == dir { break }
     dir = move parent
   }
   return adjacent
+}
+
+fn local_module(filename: view String, module: view String) -> String {
+  return path.join(source_root(filename), "{module}.yx")
 }
 
 fn file_uri(filename: view String) -> String {
@@ -655,7 +682,7 @@ fn update_document(method: view String, metadata: view json.Value, params: view 
       _ => { return true }
     }
   }
-  match check_document(stages, work, documents.at(at)) {
+  match check_document(stages, work, documents.at(at), documents) {
     Some(diagnostics) => { return publish(uri, diagnostics) }
     None => { return true }
   }
