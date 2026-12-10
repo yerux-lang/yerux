@@ -7,12 +7,15 @@ and a sample of renames (items and locals) whose WorkspaceEdit is applied to a c
 check. Then didChange sessions (a syntax error and a type error get diagnostics with the right line and a range,
 the fix clears them) and completion / signatureHelp / prepareRename on a small file.
 usage: tests/lsp_session.py [--all]   (default: a sample of renames per project; --all renames every item and local)
+       tests/lsp_session.py --imports    (same-package navigation and diagnostics)
+       tests/lsp_session.py --types      (editor type diagnostics)
        tests/lsp_session.py --hover       (same-file top-level signatures)
        tests/lsp_session.py --definition  (same-file top-level go-to-definition)
        tests/lsp_session.py --syntax      (document sync and syntax diagnostics only)
        tests/lsp_session.py --transport   (JSON-RPC framing and lifecycle only)
 """
 import glob, json, os, queue, re, shutil, subprocess, sys, tempfile, threading, time
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
@@ -341,6 +344,122 @@ def hover_session():
         L.close()
 
 
+def types_session():
+    L = LSP()
+    try:
+        L.req("initialize", {"capabilities": {}})
+        with tempfile.TemporaryDirectory(prefix="lsp type errors ") as d:
+            path = os.path.join(d, "buffer.yx")
+            with open(os.path.join(d, "numbers.yx"), "w") as module:
+                module.write("pub fn scale() -> Int { return 2 }\n")
+            source = 'import numbers\nfn answer() -> Int { print("🙂"); return numbers.scale() }\n'
+            bad = source.replace("numbers.scale()", '"wrong"')
+            # Exercise percent decoding in the logical source path. Keep the
+            # invalid buffer entirely in memory and check a file with no main.
+            u = Path(path).as_uri()
+            L.note("textDocument/didOpen", {"textDocument": {"uri": u, "text": source,
+                                                           "languageId": "yerux", "version": 1}})
+            if L.diag(u) != []:
+                fail("typed library buffer with local import: expected no diagnostics")
+            L.note("textDocument/didChange", {"textDocument": {"uri": u, "version": 2},
+                                             "contentChanges": [{"text": bad}]})
+            errors = L.diag(u)
+            prefix = bad.splitlines()[1].split('"wrong"')[0]
+            column = len(prefix.encode("utf-16-le")) // 2
+            if (not errors or len(errors) != 1
+                    or errors[0]["range"]["start"] != {"line": 1, "character": column}
+                    or errors[0]["range"]["end"]["character"] <= column
+                    or errors[0]["source"] != "yerux" or errors[0]["severity"] != 1
+                    or "Int" not in errors[0]["message"] or "Text" not in errors[0]["message"]):
+                fail("type mismatch in unsaved buffer: %r" % (errors,))
+            L.note("textDocument/didChange", {"textDocument": {"uri": u, "version": 3},
+                                             "contentChanges": [{"text": source}]})
+            if L.diag(u) != []:
+                fail("type diagnostic was not cleared after the fix")
+            if os.path.exists(path):
+                fail("type checking wrote the buffer to disk")
+    finally:
+        L.close()
+
+
+def imports_session():
+    L = LSP()
+    try:
+        L.req("initialize", {"capabilities": {}})
+        with tempfile.TemporaryDirectory(prefix="lsp imports ") as d:
+            root = Path(d)
+            (root / "yerux.toml").write_text('[package]\nname = "navigation"\nversion = "0.1.0"\n')
+            module = root / "src" / "math" / "numbers.yx"
+            module.parent.mkdir(parents=True)
+            definition = "pub fn answer() -> Int { return 42 }\n"
+            module.write_text(definition)
+            entry = root / "src" / "main.yx"
+            source = 'import math.numbers as nums\nfn main() { print("🙂"); print(nums.answer()) }\n'
+            entry.write_text(source)
+            u = entry.as_uri()
+            L.note("textDocument/didOpen", {"textDocument": {"uri": u, "text": source,
+                                                           "languageId": "yerux", "version": 1}})
+            if L.diag(u) != []:
+                fail("clean import: expected no diagnostics")
+            prefix = source.splitlines()[1].split("answer")[0]
+            column = len(prefix.encode("utf-16-le")) // 2
+            params = {"textDocument": {"uri": u}, "position": {"line": 1, "character": column}}
+            for row in (0, 2):
+                if row:
+                    L.note("textDocument/didOpen", {"textDocument": {"uri": module.as_uri(),
+                        "text": "\n\n" + definition, "languageId": "yerux", "version": 1}})
+                reply = L.req("textDocument/definition", params)
+                expected = {"uri": module.as_uri(), "range": {"start": {"line": row, "character": 7},
+                                                              "end": {"line": row, "character": 13}}}
+                if reply.get("result") != expected:
+                    fail("imported definition (row %d): %r" % (row, reply))
+            L.note("textDocument/didClose", {"textDocument": {"uri": module.as_uri()}})
+            for version, broken, message in (
+                (2, definition.replace("42", '"wrong"'), "expected Int"),
+                (3, definition.replace("42 }", '"wrong'), "unterminated string"),
+                (4, definition, None),
+            ):
+                module.write_text(broken)
+                L.note("textDocument/didChange", {"textDocument": {"uri": u, "version": version},
+                                                 "contentChanges": [{"text": source}]})
+                errors = L.diag(u)
+                if message is None:
+                    if errors != []:
+                        fail("fixed import: expected no diagnostics, got %r" % (errors,))
+                elif (not errors or errors[0]["range"]["start"] != {"line": 0, "character": 0}
+                      or not errors[0]["message"].startswith(f"{module}:1:")
+                      or message not in errors[0]["message"]):
+                    fail("diagnostic in imported module: %r" % (errors,))
+
+            buffered = module.as_uri()
+
+            def edit(uri, version, text):
+                L.note("textDocument/didChange", {"textDocument": {"uri": uri, "version": version},
+                                                 "contentChanges": [{"text": text}]})
+                return L.diag(uri)
+
+            bad_buffer = "\n" + definition.replace("42", '"unsaved"')
+            L.note("textDocument/didOpen", {"textDocument": {"uri": buffered, "text": bad_buffer,
+                                                           "languageId": "yerux", "version": 1}})
+            errors = edit(u, 5, source)
+            if (not errors or not errors[0]["message"].startswith(f"{module}:2:")
+                    or "expected Int" not in errors[0]["message"]):
+                fail("unsaved type error in an otherwise clean module: %r" % (errors,))
+            module.write_text(bad_buffer)
+            fixed = definition.replace("return 42", "let counts = Map<Int, Int>.new(); return counts.len()")
+            edit(buffered, 2, fixed)
+            if edit(u, 6, source) != []:
+                fail("an unsaved fix did not override the module on disk")
+            L.note("textDocument/didClose", {"textDocument": {"uri": buffered}})
+            errors = edit(u, 7, source)
+            if not errors or "expected Int" not in errors[0]["message"]:
+                fail("closing the import did not restore its disk contents: %r" % (errors,))
+            if module.read_text() != bad_buffer:
+                fail("the checker wrote the imported buffer to disk")
+    finally:
+        L.close()
+
+
 def session(proj):
     files = project_files(proj)
     main = main_of(files) or files[0]
@@ -501,6 +620,14 @@ def small_session():
 
 
 if __name__ == "__main__":
+    if "--imports" in sys.argv:
+        imports_session()
+        print("lsp imports: failures %d" % len(fails))
+        sys.exit(1 if fails else 0)
+    if "--types" in sys.argv:
+        types_session()
+        print("lsp types: failures %d" % len(fails))
+        sys.exit(1 if fails else 0)
     if "--hover" in sys.argv:
         hover_session()
         print("lsp hover: failures %d" % len(fails))

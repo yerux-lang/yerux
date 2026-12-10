@@ -4441,9 +4441,13 @@ fn in_source_order(rows: view List<String>) -> List<String> {
     var end = rows.len()
     if block + 1 < starts.len() { end = starts.at(block + 1) }
     var place = String.new()
-    for i in starts.at(block)..end { if rows.at(i).starts_with("span:") { place = String.from(rows.at(i)) } }
+    var file = String.new()
+    for i in starts.at(block)..end {
+      if rows.at(i).starts_with("span:") { place = String.from(rows.at(i)) }
+      if rows.at(i).starts_with("file:") { file = String.from(rows.at(i)) }
+    }
     if place != "" {
-      let seen = "{rows.at(starts.at(block))} {place}"
+      let seen = "{rows.at(starts.at(block))} {place} {file}"
       if seen == previous { continue }
       previous = move seen
     }
@@ -4499,6 +4503,44 @@ fn fallback_help(row: view String, pad: view String) {
   io.eprintln("{pad} = help: {hint}")
 }
 
+// Write the same machine-readable errors the lexer and parser return. The
+// checker can analyze libraries and editor buffers without generating C.
+fn diagnostic_hex(message: view String) -> String {
+  let digits = String.from("0123456789abcdef")
+  var encoded = String.new()
+  for i in 0..message.len() {
+    let byte = message.byte(i)
+    encoded.push_byte(digits.byte(byte / 16))
+    encoded.push_byte(digits.byte(byte % 16))
+  }
+  return move encoded
+}
+
+fn diagnostic_output(rows: view List<String>) {
+  var message = String.new()
+  var span = String.from("1:1:1")
+  var file = String.new()
+  for row in in_source_order(rows) {
+    if row.starts_with("error: ") {
+      if message.len() > 0 {
+        if file.len() > 0 { print("In:{file}") }
+        print("Error:{message}:{span}")
+      }
+      message = diagnostic_hex(row.slice(7, row.len()))
+      span = String.from("1:1:1")
+      file.clear()
+    } else if row.starts_with("span:") {
+      span = row.slice(5, row.len())
+    } else if row.starts_with("file:") {
+      file = diagnostic_hex(row.slice(5, row.len()))
+    }
+  }
+  if message.len() > 0 {
+    if file.len() > 0 { print("In:{file}") }
+    print("Error:{message}:{span}")
+  }
+}
+
 fn main() {
   let args = env.args()
   if args.len() < 2 || args.len() > 5 {
@@ -4511,9 +4553,14 @@ fn main() {
     Ok(source) => {
       let file = ast.decode_linked(move source)
       let bindings = locals.resolve(file.nodes)
+      let diagnostics = args.len() == 5 && args.at(4) == "--diagnostics"
       var limit = 0
-      if args.len() == 4 && !args.at(3).parse_int(limit) { limit = 0 }
-      var checked = types.check_file(file.nodes, bindings, true, false, limit)
+      if (args.len() == 4 || diagnostics) && !args.at(3).parse_int(limit) { limit = 0 }
+      var checked = types.check_file_located(file.nodes, bindings, true, false, limit, diagnostics)
+      if diagnostics {
+        diagnostic_output(checked.messages)
+        return
+      }
       if checked.errors > 0 {
         // a program without `main` is reported first, wherever its other errors are
         var has_main = false

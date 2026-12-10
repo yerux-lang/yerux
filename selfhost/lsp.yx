@@ -171,6 +171,7 @@ fn utf16_column(line: view String, column: Int) -> Int {
 
 fn hex_digit(byte: Int) -> Int {
   if byte >= 48 && byte <= 57 { return byte - 48 }
+  if byte >= 65 && byte <= 70 { return byte - 55 }
   if byte >= 97 && byte <= 102 { return byte - 87 }
   return -1
 }
@@ -186,19 +187,33 @@ fn unhex(hex: view String) -> String {
   return move decoded
 }
 
-fn diagnostic_rows(raw: view String, source: view String) -> String {
+fn diagnostic_rows(raw: view String, source: view String, filename: view String) -> String {
   let lines = source.split("\n")
   var diagnostics = String.new()
+  var module = String.new()
   for row in raw.split("\n") {
+    if row.starts_with("In:") {
+      module = unhex(row.slice(3, row.len()))
+      continue
+    }
     let fields = row.split(":")
     if fields.len() != 5 || fields.at(0) != "Error" { continue }
     var line = 0
     var column = 0
     var size = 0
     if !fields.at(2).parse_int(line) || !fields.at(3).parse_int(column) ||
-        !fields.at(4).parse_int(size) || line <= 0 || line > lines.len() { continue }
-    let message = unhex(fields.at(1))
-    if !io.valid_utf8(message) { continue }
+        !fields.at(4).parse_int(size) || line <= 0 { continue }
+    var message = unhex(fields.at(1))
+    if module.len() > 0 {
+      var file = String.from(module)
+      if !path.is_absolute(module) { file = local_module(filename, module.replace(".", "/")) }
+      message = "{file}:{line}:{column}: {message}"
+      module.clear()
+      line = 1
+      column = 1
+      size = 1
+    }
+    if !io.valid_utf8(message) || line > lines.len() { continue }
     let current = lines.at(line - 1)
     if column < 1 { column = 1 }
     if size < 1 { size = 1 }
@@ -231,7 +246,7 @@ fn syntax(stages: view String, work: view String, source: view String) -> Option
   match lex_source(stages, work, source) {
     None => { return None }
     Some(output) => {
-      if output.status.code != 0 { return Some(diagnostic_rows(output.stdout, source)) }
+      if output.status.code != 0 { return Some(diagnostic_rows(output.stdout, source, "")) }
       if fs.write(tokens, output.stdout).is_err() { return None }
     }
   }
@@ -241,10 +256,80 @@ fn syntax(stages: view String, work: view String, source: view String) -> Option
   match process.run(path.join(stages, "parser"), args) {
     Err(error) => { return None }
     Ok(output) => {
-      if output.status.code != 0 { return Some(diagnostic_rows(output.stdout, source)) }
+      if output.status.code != 0 { return Some(diagnostic_rows(output.stdout, source, "")) }
       return Some(String.new())
     }
   }
+}
+
+fn document_filename(uri: view String) -> Option<String> {
+  if !uri.starts_with("file:///") { return None }
+  var filename = String.new()
+  var i = 7
+  while i < uri.len() {
+    var byte = uri.byte(i)
+    i = i + 1
+    if byte == 37 {
+      if i + 1 >= uri.len() { return None }
+      let high = hex_digit(uri.byte(i))
+      let low = hex_digit(uri.byte(i + 1))
+      if high < 0 || low < 0 { return None }
+      byte = high * 16 + low
+      i = i + 2
+    }
+    if byte == 0 { return None }
+    filename.push_byte(byte)
+  }
+  if !io.valid_utf8(filename) { return None }
+  return Some(path.normalize(filename))
+}
+
+fn append_overlays(args: mut List<String>, work: view String, entry: view String,
+    documents: view List<Document>) -> Bool {
+  let root = source_root(entry)
+  let prefix = if root.ends_with("/") { String.from(root) } else { "{root}/" }
+  for i in 0..documents.len() {
+    let document = documents.at(i)
+    match document_filename(document.uri) {
+      Some(file) => {
+        if file != entry && file.starts_with(prefix) {
+          let buffer = path.join(work, "import-{i}.yx")
+          if fs.write(buffer, document.source).is_err() { return false }
+          args.push(String.from(file))
+          args.push(move buffer)
+        }
+      }
+      None => {}
+    }
+  }
+  return true
+}
+
+fn check_document(stages: view String, work: view String, document: view Document,
+    documents: view List<Document>) -> Option<String> {
+  match syntax(stages, work, document.source) {
+    None => { return None }
+    Some(errors) => { if errors.len() > 0 { return Some(String.from(errors)) } }
+  }
+  match document_filename(document.uri) {
+    None => { return Some(String.new()) }
+    Some(filename) => {
+      var args = List<String>.new()
+      args.push(String.from("__lsp-check"))
+      args.push(String.from(filename))
+      args.push(path.join(work, "document.yx"))
+      if !append_overlays(args, work, filename, documents) { return None }
+      match process.run(path.join(stages, "yerux-self"), args) {
+        Ok(output) => {
+          if output.status.code == 0 || output.status.code == 1 {
+            return Some(diagnostic_rows(output.stdout, document.source, filename))
+          }
+        }
+        Err(error) => {}
+      }
+    }
+  }
+  return Some(String.new())
 }
 
 struct Declaration { name: String, line: Int, start: Int, head: Int, keyword: Int }
@@ -320,22 +405,86 @@ fn is_item_keyword(name: view String) -> Bool {
       name == "type" || name == "const"
 }
 
+struct Items {
+  declarations: List<Declaration>,
+  selected: String,
+  start: Int,
+  qualifier: String,
+}
+
+fn token_text(rows: view List<String>, index: Int, kind: view String) -> String {
+  if index < 0 || index >= rows.len() { return String.new() }
+  let fields = rows.at(index).split(":")
+  if fields.len() != 4 || fields.at(2) != kind { return String.new() }
+  return unhex(fields.at(3))
+}
+
+// Import paths have the same spelling as their .yx file below the package
+// source root. Resolve only aliases actually declared by an import.
+fn imported_module(rows: view List<String>, alias: view String) -> String {
+  for i in 0..rows.len() {
+    if token_text(rows, i, "Id") != "import" || token_text(rows, i - 1, "Sym") == "." { continue }
+    var j = i + 1
+    var name = token_text(rows, j, "Id")
+    var module = String.from(name)
+    while token_text(rows, j + 1, "Sym") == "." {
+      j = j + 2
+      name = token_text(rows, j, "Id")
+      if name.len() == 0 { break }
+      module.push_str("/{name}")
+    }
+    if token_text(rows, j + 1, "Id") == "as" { name = token_text(rows, j + 2, "Id") }
+    if name == alias && module.len() > 0 { return move module }
+  }
+  return String.new()
+}
+
+fn source_root(filename: view String) -> String {
+  var dir = path.parent(filename)
+  let adjacent = String.from(dir)
+  while dir.len() > 0 {
+    if fs.is_file(path.join(dir, "yerux.toml")) {
+      return path.join(dir, "src")
+    }
+    let parent = path.parent(dir)
+    if parent == dir { break }
+    dir = move parent
+  }
+  return adjacent
+}
+
+fn local_module(filename: view String, module: view String) -> String {
+  return path.join(source_root(filename), "{module}.yx")
+}
+
+fn file_uri(filename: view String) -> String {
+  let digits = String.from("0123456789ABCDEF")
+  var uri = String.from("file://")
+  for i in 0..filename.len() {
+    let b = filename.byte(i)
+    if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) ||
+        b == 47 || b == 45 || b == 46 || b == 95 || b == 126 {
+      uri.push_byte(b)
+    } else {
+      uri.push_byte(37)
+      uri.push_byte(digits.byte(b / 16))
+      uri.push_byte(digits.byte(b % 16))
+    }
+  }
+  return move uri
+}
+
 // Scan positioned lexer rows so comments and strings cannot look like declarations.
-fn lookup_item(document: view Document, position: view json.Value, raw: view String, hover: Bool) -> String {
-  let requested_line = int_field(position, "line")
-  let requested_column = int_field(position, "character")
-  let lines = document.source.split("\n")
-  if requested_line < 0 || requested_line >= lines.len() || requested_column < 0 { return String.from("null") }
-  var declarations = List<Declaration>.new()
-  var selected = String.new()
-  var selected_start = 0
+fn scan_items(source: view String, rows: view List<String>, requested_line: Int, requested_column: Int) -> Items {
+  let lines = source.split("\n")
+  var items = Items { declarations: List<Declaration>.new(), selected: String.new(), start: 0, qualifier: String.new() }
   var keyword = -1
   var public = -1
   var head = -1
   var depth = 0
   var expect_name = false
   var qualified = false
-  let rows = raw.split("\n")
+  var previous_name = String.new()
   for i in 0..rows.len() {
     let fields = rows.at(i).split(":")
     if fields.len() != 4 { continue }
@@ -348,6 +497,7 @@ fn lookup_item(document: view Document, position: view json.Value, raw: view Str
         qualified = spelling == "." || spelling == "::"
         depth = symbol_depth(depth, spelling)
       }
+      if !qualified { previous_name.clear() }
       continue
     }
     let spelling = unhex(fields.at(3))
@@ -355,15 +505,17 @@ fn lookup_item(document: view Document, position: view json.Value, raw: view Str
     var column = 0
     if !fields.at(0).parse_int(line) || !fields.at(1).parse_int(column) ||
         line < 1 || line > lines.len() || column < 1 { continue }
-    if expect_name || (line - 1 == requested_line && !qualified) {
+    if expect_name || line - 1 == requested_line {
       let start = utf16_column(lines.at(line - 1), column - 1)
       if expect_name {
-        declarations.push(Declaration { name: String.from(spelling), line: line - 1, start: start, head: head, keyword: keyword })
+        items.declarations.push(Declaration { name: String.from(spelling), line: line - 1, start: start, head: head, keyword: keyword })
       }
-      if line - 1 == requested_line && !qualified &&
-          requested_column >= start && requested_column < start + spelling.len() {
-        selected = String.from(spelling)
-        selected_start = start
+      if line - 1 == requested_line && requested_column >= start && requested_column < start + spelling.len() {
+        items.selected = String.from(spelling)
+        items.start = start
+        if qualified { items.qualifier = String.from(previous_name) }
+        else { items.qualifier.clear() }
+        if qualified && previous_name.len() == 0 { items.selected.clear() }
       }
     }
     expect_name = depth == 0 && !qualified && is_item_keyword(spelling)
@@ -374,18 +526,84 @@ fn lookup_item(document: view Document, position: view json.Value, raw: view Str
     }
     if depth == 0 && spelling == "pub" { public = i }
     qualified = false
+    previous_name = move spelling
   }
-  for declaration in declarations {
-    if selected != declaration.name { continue }
+  return move items
+}
+
+fn declaration_location(uri: view String, declaration: view Declaration) -> String {
+  let encoded = json.quote(uri)
+  let range = line_range(declaration.line, declaration.start, declaration.start + declaration.name.len())
+  return "{{\"uri\":{encoded},\"range\":{range}}}"
+}
+
+fn exported_location(document: view Document, name: view String, stages: view String, work: view String) -> String {
+  match lex_source(stages, work, document.source) {
+    Some(output) => {
+      if output.status.code == 0 {
+        let rows = output.stdout.split("\n")
+        let items = scan_items(document.source, rows, -1, -1)
+        for declaration in items.declarations {
+          if declaration.head != declaration.keyword && declaration.name == name {
+            return declaration_location(document.uri, declaration)
+          }
+        }
+      }
+    }
+    None => {}
+  }
+  return String.from("null")
+}
+
+fn imported_location(document: view Document, documents: view List<Document>, module: view String, name: view String,
+    stages: view String, work: view String) -> String {
+  match document_filename(document.uri) {
+    Some(filename) => {
+      let target = local_module(filename, module)
+      for open in documents {
+        match document_filename(open.uri) {
+          Some(file) => { if file == target { return exported_location(open, name, stages, work) } }
+          None => {}
+        }
+      }
+      if !fs.is_file(target) { return String.from("null") }
+      match fs.read_to_string(target) {
+        Ok(source) => {
+          let loaded = Document { uri: file_uri(target), source: move source }
+          return exported_location(loaded, name, stages, work)
+        }
+        Err(error) => {}
+      }
+    }
+    None => {}
+  }
+  return String.from("null")
+}
+
+fn lookup_item(document: view Document, documents: view List<Document>, position: view json.Value,
+    raw: view String, hover: Bool, stages: view String, work: view String) -> String {
+  let requested_line = int_field(position, "line")
+  let requested_column = int_field(position, "character")
+  if requested_line < 0 || requested_column < 0 { return String.from("null") }
+  let rows = raw.split("\n")
+  let items = scan_items(document.source, rows, requested_line, requested_column)
+  if items.qualifier.len() > 0 {
+    if !hover {
+      let module = imported_module(rows, items.qualifier)
+      if module.len() > 0 { return imported_location(document, documents, module, items.selected, stages, work) }
+    }
+    return String.from("null")
+  }
+  for declaration in items.declarations {
+    if items.selected != declaration.name { continue }
     if hover {
+      let lines = document.source.split("\n")
       let signature = item_signature(document.source, lines, rows, declaration)
       let value = json.quote("```yerux\n{signature}\n```")
-      let range = line_range(requested_line, selected_start, selected_start + selected.len())
+      let range = line_range(requested_line, items.start, items.start + items.selected.len())
       return "{{\"contents\":{{\"kind\":\"markdown\",\"value\":{value}}},\"range\":{range}}}"
     }
-    let uri = json.quote(document.uri)
-    let range = line_range(declaration.line, declaration.start, declaration.start + declaration.name.len())
-    return "{{\"uri\":{uri},\"range\":{range}}}"
+    return declaration_location(document.uri, declaration)
   }
   return String.from("null")
 }
@@ -402,7 +620,7 @@ fn item_request(params: view json.Value, documents: view List<Document>, stages:
           if document.uri != uri { continue }
           match lex_source(stages, work, document.source) {
             Some(output) => {
-              if output.status.code == 0 { return lookup_item(document, fields.at(position).value, output.stdout, hover) }
+              if output.status.code == 0 { return lookup_item(document, documents, fields.at(position).value, output.stdout, hover, stages, work) }
             }
             None => {}
           }
@@ -464,7 +682,7 @@ fn update_document(method: view String, metadata: view json.Value, params: view 
       _ => { return true }
     }
   }
-  match syntax(stages, work, documents.at(at).source) {
+  match check_document(stages, work, documents.at(at), documents) {
     Some(diagnostics) => { return publish(uri, diagnostics) }
     None => { return true }
   }
