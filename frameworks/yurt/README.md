@@ -49,9 +49,13 @@ Add a path dependency named `yurt` pointing at this directory. Use the modules b
 | Middleware | Register `before_request` callbacks in execution order. A returned response short-circuits routing. `after_request` callbacks run in reverse order on every handler response, including short circuits and 404s. |
 | `Client` | `yurt.testing.client` goes through the real parser and handler in process and carries the session cookie between calls. Redirects are explicit. |
 
-Polls serializes writers inside one server process. With `POLLS_DATABASE`, votes and admin edits
-replace a dedicated KV snapshot on disk before the server publishes it to readers. The file is synced
-before replacement. Recovery after a system power loss is outside this example's guarantees.
-Stop the server before running the management commands on the same file. Without `POLLS_DATABASE`,
-changes live in memory. The package has no SQLite backend, relationships, multi-table transactions or
-persistent account database. Run `bash check.sh` to test the library and all examples.
+Polls serializes writes inside one server process. With `POLLS_DATABASE`, votes and admin edits
+commit to a dedicated KV file before the server publishes them to readers. The file is synced
+before replacement. Recovery after a system power loss is outside the KV example's guarantees.
+Without `POLLS_DATABASE`, changes live in memory. Stop the server before running management commands
+on the same file.
+
+The [optional SQLite entry point](examples/polls/README.md#sqlite-on-linux) stores Polls snapshots
+using Linux system SQLite through the C backend. The library itself uses only the standard library.
+Relationships, multi-table transactions and a persistent account database are outside the example.
+Run `bash check.sh` to test the library and all examples, including SQLite.

@@ -14,3 +14,17 @@ creates and migrates the file on first use. A successful POST commits the snapsh
 A failed write returns 503 and leaves the previous state visible. Keep one server process per database and
 stop it before running management commands against the same file. Use a file dedicated to Polls. Without
 `POLLS_DATABASE`, the example uses memory only.
+
+### SQLite on Linux
+
+With the SQLite 3 shared library (`libsqlite3.so.0`) installed, run
+`POLLS_DATABASE=polls.db yerux run src/sqlite_main.yx -- 8000` with the same session and staff
+environment settings. This entry point uses SQLite through C FFI and requires the C backend. The native x86-64 runtime
+replaces libc TLS in programs with workers, which can make SQLite crash. Each write commits a versioned
+model snapshot in one statement with a bound parameter. SQLite stores the snapshot in a single row;
+the QuerySet still filters and orders in Yerux. Use a different file from the KV store and run one
+server process per database. The default entry point continues to use KV or memory.
+
+The JSON views at `/api/polls/` and `/api/polls/<id>/` use the framework's generic list and detail
+helpers. The test client verifies that a vote and a staff edit survive reopening the SQLite file, and
+that missing, duplicate and stale CSRF tokens never modify it.

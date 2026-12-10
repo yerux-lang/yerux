@@ -10,7 +10,7 @@ pub trait Record {
   fn encode(view self) -> json.Value
 }
 
-fn encode_table<R: Record>(table: view models.Table<R>) -> String {
+pub fn encode_table<R: Record>(table: view models.Table<R>) -> String {
   var rows = List<json.Value>.new()
   for i in 0..table.rows.len() { rows.push(table.rows.at(i).encode()) }
   var snapshot = json.record()
@@ -52,6 +52,10 @@ pub fn load<R: Record>(store: view kv.Store, key: view String, decode_row: view 
     Some(value) => { move value }
     None => { return Ok(models.table<R>()) }
   }
+  return decode_table<R>(source, decode_row)
+}
+
+pub fn decode_table<R: Record>(source: view String, decode_row: view fn(view json.Value) -> Result<R, String>) -> Result<models.Table<R>, String> {
   let value = match json.parse(source) {
     Ok(data) => { move data }
     Err(_) => { return Err("invalid stored table") }

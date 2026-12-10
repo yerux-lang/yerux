@@ -1,0 +1,46 @@
+import sqlite_snapshot
+import std.crypto
+import std.fs
+import yurt.testing
+
+fn csrf(body: view String) -> String {
+  let marker = String.from("name=\"csrf_token\" value=\"")
+  let start = body.find(marker)
+  assert(start >= 0)
+  let first = start + marker.len()
+  assert(body.byte(first + 64) == 34)
+  return body.slice(first, first + 64)
+}
+
+test "SQLite persists authorized web mutations and rejects missing or duplicated CSRF" {
+  let nonce = crypto.random_hex(8).unwrap()
+  let path = "/tmp/yurt-sqlite-{nonce}.db"
+  let secret = String.from("tests only: at least thirty-two bytes")
+  let password = crypto.hash_password_with("test-password", 8).unwrap()
+  scope {
+    var client = testing.client(sqlite_snapshot.application(secret, password, path).unwrap())
+    let poll = client.get("/polls/1/").unwrap()
+    let token = csrf(poll.body)
+    assert(client.post("/polls/1/", "choice=1").unwrap().status == 403)
+    assert(client.post("/polls/1/", "choice=1&csrf_token={token}&csrf_token={token}").unwrap().status == 400)
+    assert(client.post("/polls/1/", "choice=1&csrf_token={token}").unwrap().status == 303)
+    assert(client.post("/accounts/sign-in/", "username=staff&password=test-password&csrf_token={token}").unwrap().status == 303)
+    let editor = client.get("/admin/questions/?id=1").unwrap()
+    let edit = csrf(editor.body)
+    assert(client.post("/admin/questions/?id=1", "title=Rejected&csrf_token={token}").unwrap().status == 403)
+    assert(client.post("/admin/questions/?id=1", "title=L%27%C3%A9t%C3%A9&csrf_token={edit}").unwrap().status == 303)
+  }
+  let bytes = fs.read_bytes(path).unwrap()
+  let signature = String.from("SQLite format 3")
+  for i in 0..signature.len() { assert(bytes.at(i) == signature.byte(i).to_uint8()) }
+  assert(bytes.at(15) == 0u8)
+  let rows = sqlite_snapshot.load(path).unwrap()
+  assert(rows.version == 2 && rows.rows.at(0).choices.at(0).votes == 1)
+  var reopened = testing.client(sqlite_snapshot.application(secret, password, path).unwrap())
+  let listed = reopened.get("/api/polls/").unwrap()
+  assert(listed.status == 200 && listed.body.starts_with("["))
+  let detail = reopened.get("/api/polls/1/").unwrap()
+  assert(detail.status == 200 && detail.body.contains("L'été"))
+  assert(reopened.get("/api/polls/999/").unwrap().status == 404)
+  let _ = fs.remove_file(path).unwrap()
+}

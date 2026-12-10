@@ -1605,11 +1605,11 @@ Binding the result separately and using `match move outcome` works and leaves th
 
 ### 379. Yurt has no standard SQLite driver
 
-The standard library has `std.kv` and filesystem primitives. A portable SQLite binding is absent, and
-Yurt keeps its stdlib-only dependency policy. The next step is a `std.sqlite` API for prepared statements
-with bound parameters and transactions on a connection that one writer owns. Once available, add a Yurt
-adapter that imports the versioned KV snapshot transactionally and records applied migrations. Verify rollback,
-concurrent updates, reopening and migration from the existing Polls store before switching the example.
+Polls has an opt-in Linux adapter using the system SQLite library through C FFI. It commits the
+versioned snapshot with a bound parameter, and KV remains available without external dependencies.
+A portable `std.sqlite` could expose prepared statements, typed parameters and scoped transactions
+with one connection owner. Then Yurt could map records to SQL rows, query them without copying whole
+tables, and import the KV snapshot and migration version in one transaction.
 
 ### 380. File writes cannot run in a Locked.with closure
 
@@ -1631,6 +1631,39 @@ accidentally to a text function.
 handler cannot attach `Access-Control-Allow-Origin` for a permitted browser origin. Yawl applies buffered
 response middleware to buffered routes and authorizes streams in their callbacks. A streaming start API that
 accepts validated response headers would let both styles share CORS policy.
+
+### 383. x86-64 native programs with workers replace libc TLS
+
+Polls with SQLite uses the C backend. On Linux x86-64, native programs containing a worker set
+the main thread's FS base to the Yerux thread context at startup. SQLite can then fault inside
+libc's open wrapper when it reads the libc thread descriptor. The following prints 0 through
+the C backend and crashes with `--native` on the tested glibc. Removing the `scope` makes
+both backends work.
+
+```yerux
+link "libsqlite3.so.0"
+extern "C" {
+  fn sqlite3_open(path: Text, output: Ptr<Ptr<UInt8>>) -> Int32
+  fn sqlite3_close(db: Ptr<UInt8>) -> Int32
+}
+fn main() {
+  scope {
+    let worker = spawn move { return 1 }
+    assert(worker.join().unwrap() == 1)
+  }
+  unsafe {
+    let output = Ptr<Ptr<UInt8>>.alloc(1)
+    let status = sqlite3_open("/tmp/yerux-sqlite-repro.db", output)
+    print(status.to_int())
+    let _ = sqlite3_close(output.read())
+    output.free()
+  }
+}
+```
+
+For ELF with libc, preserve its thread pointer and store the Yerux runtime context separately.
+Start FFI-capable workers through pthread so each worker receives initialized libc TLS, similar
+to the AArch64 dynamic lane.
 
 ## Making yarrow a package of its own
 

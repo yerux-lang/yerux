@@ -31,5 +31,7 @@ jobs:
             sh "$stage/install.sh" --prefix "$RUNNER_TEMP/yerux"
           fi
           printf '%s\n' "$RUNNER_TEMP/yerux/bin" >> "$GITHUB_PATH"
+      - name: Install SQLite runtime for the optional Polls adapter
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-0
       - name: Test the package and examples
         run: bash check.sh
