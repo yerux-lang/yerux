@@ -18,8 +18,10 @@
 //
 // Hostile input never panics: every violation is a 4xx/5xx answer and the connection is closed. Nothing is read or
 // buffered beyond the limits of `Config`.
+import std.fs
 import std.io
 import std.net
+import std.path
 import std.hash
 import std.text as textlib
 import std.time
@@ -36,8 +38,11 @@ pub struct Config {
   max_headers: Int,
   /// request target length (414 beyond it)
   max_uri: Int,
-  /// body bytes, after chunked decoding (413 beyond it)
+  /// body bytes, after chunked decoding (413 beyond it); `limit_body` changes it for a route
   max_body: Int,
+  /// the routes with a limit of their own, and the limits, in the order of the route ids
+  body_routes: Router,
+  body_limits: List<Int>,
   /// time to receive the rest of a request once it started, in ms (408 beyond it)
   read_timeout_ms: Int,
   /// time to send a response, in ms
@@ -52,6 +57,25 @@ pub struct Config {
 
 derive Clone for Config
 
+impl Config {
+  /// Another `max_body` for the requests of one route: `cfg.limit_body("POST", "/api/files", 8388608)` lets that one
+  /// take 8 MiB while the rest keep `max_body`. The pattern is a router's (`:name`, `*rest`). It is applied while the
+  /// request is read, before the handler runs.
+  fn limit_body(mut self, method: Text, pattern: Text, bytes: Int) {
+    self.body_routes.add(method, pattern, self.body_limits.len())
+    self.body_limits.push(bytes)
+  }
+
+  // the body limit of a request for `raw_path`
+  fn body_limit(view self, method: view String, raw_path: view String) -> Int {
+    if self.body_limits.len() == 0 { return self.max_body }
+    match self.body_routes.find(method, raw_path) {
+      Found(found) => { return self.body_limits.at(found.id) }
+      _ => { return self.max_body }
+    }
+  }
+}
+
 pub fn config() -> Config {
   return Config {
     workers: 4,
@@ -60,6 +84,8 @@ pub fn config() -> Config {
     max_headers: 64,
     max_uri: 2048,
     max_body: 1048576,
+    body_routes: router(),
+    body_limits: List<Int>.new(),
     read_timeout_ms: 5000,
     write_timeout_ms: 5000,
     idle_timeout_ms: 5000,
@@ -569,6 +595,226 @@ pub fn form_urlencoded(req: view Request) -> Result<List<(String, String)>, Stri
   return textlib.parse_urlencoded(req.body)
 }
 
+// ───────────────────────── multipart/form-data ─────────────────────────
+
+/// One part of a `multipart/form-data` body. `name`, `filename` and `content_type` are UTF-8; `data` is the bytes as
+/// sent, which for a file need not be text (do not `slice` it). `filename` is what the client chose to say: never use
+/// it as a path.
+pub struct Part {
+  name: String,
+  /// "" for a plain field
+  filename: String,
+  /// "text/plain" when the part does not say
+  content_type: String,
+  data: String,
+}
+
+// the value of the parameter `key` of a header value such as `form-data; name="a"; filename="b;c.txt"`
+fn header_parameter(value: view String, key: view String) -> Option<String> {
+  var i = value.find(";")
+  if i < 0 { return None }
+  while i < value.len() {
+    // at a ';' or at blank space between parameters
+    while i < value.len() && (value.byte(i) == 59 || value.byte(i) == 32 || value.byte(i) == 9) { i = i + 1 }
+    let start = i
+    while i < value.len() && value.byte(i) != 61 && value.byte(i) != 59 { i = i + 1 }
+    let name = trim_ows(sub(value, start, i)).to_lower()
+    var found = String.new()
+    if i < value.len() && value.byte(i) == 61 {
+      i = i + 1
+      if i < value.len() && value.byte(i) == 34 {
+        i = i + 1
+        while i < value.len() && value.byte(i) != 34 {
+          // only `\"` and `\\` are escapes: browsers send a backslash in a file name as it is
+          if value.byte(i) == 92 && i + 1 < value.len() && (value.byte(i + 1) == 34 || value.byte(i + 1) == 92) { i = i + 1 }
+          found.push_byte(value.byte(i))
+          i = i + 1
+        }
+        while i < value.len() && value.byte(i) != 59 { i = i + 1 }
+      } else {
+        let from = i
+        while i < value.len() && value.byte(i) != 59 { i = i + 1 }
+        found = trim_ows(sub(value, from, i))
+      }
+    }
+    if name.eq(key) { return Some(move found) }
+  }
+  return None
+}
+
+// a part from its header lines and its data
+fn part_of(head: view String, data: String) -> Result<Part, String> {
+  var part = Part { name: String.new(), filename: String.new(), content_type: String.from("text/plain"), data: move data }
+  if !io.valid_utf8(head) { return Err("a part header is not UTF-8") }
+  var named = false
+  let lines = head.split("\r\n")
+  for i in 0..lines.len() {
+    let colon = lines.at(i).find(":")
+    if colon < 0 { return Err("a part header without a colon") }
+    let name = sub(lines.at(i), 0, colon).to_lower()
+    let value = trim_ows(sub(lines.at(i), colon + 1, lines.at(i).len()))
+    if name.eq("content-type") { part.content_type = value.clone() }
+    if name.eq("content-disposition") {
+      match header_parameter(value, "name") { Some(found) => { part.name = move found
+        named = true } None => {} }
+      match header_parameter(value, "filename") { Some(found) => { part.filename = move found } None => {} }
+    }
+  }
+  if !named { return Err("a part without a name") }
+  return Ok(move part)
+}
+
+/// The parts of a `multipart/form-data` request, in order, at most `max_parts` of them. The error says what is wrong
+/// with the request (answer 400, or 415 when the `Content-Type` is another one). The body's size is bounded by
+/// `Config.max_body`.
+pub fn multipart(req: view Request, max_parts: Int) -> Result<List<Part>, String> {
+  let content_type = match header(req, "content-type") {
+    Some(value) => { move value }
+    None => { return Err("missing Content-Type") }
+  }
+  if !content_type.to_lower().starts_with("multipart/form-data") { return Err("expected multipart/form-data") }
+  let boundary = match header_parameter(content_type, "boundary") {
+    Some(value) => { move value }
+    None => { return Err("missing boundary") }
+  }
+  if boundary.is_empty() || boundary.len() > 70 { return Err("bad boundary") }
+  let delimiter = "--{boundary}"
+  let closing = "\r\n--{boundary}"
+  var out = List<Part>.new()
+  // text before the first delimiter is ignored (RFC 2046)
+  var at = delimiter.len()
+  if !req.body.starts_with(delimiter) {
+    let first = req.body.find(closing)
+    if first < 0 { return Err("the body does not have the boundary") }
+    at = first + closing.len()
+  }
+  while true {
+    // "--" ends the body; CRLF (after optional blanks) starts a part
+    if at + 2 > req.body.len() { return Err("the body ends early") }
+    if req.body.byte(at) == 45 && req.body.byte(at + 1) == 45 { return Ok(move out) }
+    while at < req.body.len() && (req.body.byte(at) == 32 || req.body.byte(at) == 9) { at = at + 1 }
+    if at + 2 > req.body.len() || req.body.byte(at) != 13 || req.body.byte(at + 1) != 10 { return Err("bad delimiter line") }
+    at = at + 2
+    let head_end = req.body.find_from("\r\n\r\n", at)
+    if head_end < 0 || head_end - at > 8192 { return Err("a part without a blank line after its headers") }
+    let data_end = req.body.find_from(closing, head_end + 4)
+    if data_end < 0 { return Err("a part without a closing boundary") }
+    if out.len() >= max_parts { return Err("too many parts") }
+    let part = part_of(sub(req.body, at, head_end), sub(req.body, head_end + 4, data_end))?
+    out.push(move part)
+    at = data_end + closing.len()
+  }
+  return Err("unreachable")
+}
+
+// ───────────────────────── static files ─────────────────────────
+
+/// The largest file `static_file` sends (it is read into memory).
+pub const MAX_STATIC_FILE: Int = 16777216
+
+/// The `Content-Type` for a file name, by its extension; `application/octet-stream` when it is not a common web one.
+pub fn content_type(name: view String) -> Text {
+  let extension = path.extension(name).to_lower()
+  if extension.eq("html") || extension.eq("htm") { return "text/html; charset=utf-8" }
+  if extension.eq("css") { return "text/css; charset=utf-8" }
+  if extension.eq("js") || extension.eq("mjs") { return "text/javascript; charset=utf-8" }
+  if extension.eq("json") || extension.eq("map") { return "application/json" }
+  if extension.eq("txt") || extension.eq("md") { return "text/plain; charset=utf-8" }
+  if extension.eq("csv") { return "text/csv; charset=utf-8" }
+  if extension.eq("xml") { return "application/xml" }
+  if extension.eq("svg") { return "image/svg+xml" }
+  if extension.eq("png") { return "image/png" }
+  if extension.eq("jpg") || extension.eq("jpeg") { return "image/jpeg" }
+  if extension.eq("gif") { return "image/gif" }
+  if extension.eq("webp") { return "image/webp" }
+  if extension.eq("ico") { return "image/x-icon" }
+  if extension.eq("woff") { return "font/woff" }
+  if extension.eq("woff2") { return "font/woff2" }
+  if extension.eq("wasm") { return "application/wasm" }
+  if extension.eq("pdf") { return "application/pdf" }
+  return "application/octet-stream"
+}
+
+// The file `relative` names under `root`, or None: it must be a relative path of plain names (no `..`, no name
+// starting with a dot) with no symbolic link on the way.
+fn file_under(root: view String, relative: view String) -> Option<String> {
+  if relative.starts_with("/") || relative.contains("\\") { return None }
+  var file = String.from(root)
+  let segments = relative.split("/")
+  for i in 0..segments.len() {
+    let segment = segments.at(i)
+    if segment.is_empty() {
+      // "" and "dir/" mean the directory
+      if i + 1 < segments.len() { return None }
+      continue
+    }
+    if segment.starts_with(".") { return None }
+    for k in 0..segment.len() { if segment.byte(k) == 0 { return None } }
+    file = path.join(file, segment)
+    if fs.is_symlink(file) { return None }
+  }
+  if fs.is_dir(file) {
+    file = path.join(file, "index.html")
+    if fs.is_symlink(file) { return None }
+  }
+  if !fs.is_file(file) { return None }
+  return Some(move file)
+}
+
+// does `If-None-Match` name `tag`?
+fn tag_matches(req: view Request, tag: view String) -> Bool {
+  match header(req, "if-none-match") {
+    Some(value) => {
+      let tags = value.split(",")
+      for i in 0..tags.len() {
+        var seen = trim_ows(String.from(tags.at(i)))
+        if seen.starts_with("W/") { seen = sub(seen, 2, seen.len()) }
+        if seen.eq("*") || seen.eq(tag) { return true }
+      }
+      return false
+    }
+    None => { return false }
+  }
+}
+
+/// The answer for the file `relative` (from the request: `server.param_or(m, "path", "")` of a `*path` route) under
+/// the directory `root`: its bytes with a type by extension and an `ETag`, `304` when the client has that version,
+/// `404` for a path that is not a plain file inside `root` (`..`, hidden names and symbolic links are refused), `405`
+/// for a method other than GET or HEAD, and `413` over `MAX_STATIC_FILE`. A directory answers with its `index.html`.
+/// Do not point it at a directory that people you do not trust can write to.
+pub fn static_file(req: view Request, root: view String, relative: view String) -> Response {
+  if !req.method.eq("GET") && !req.method.eq("HEAD") {
+    var refused = text(405, "method not allowed")
+    add_header(refused, "Allow", "GET, HEAD")
+    return move refused
+  }
+  let file = match file_under(root, relative) {
+    Some(found) => { move found }
+    None => { return text(404, "no such file") }
+  }
+  let info = match fs.metadata(file) {
+    Ok(found) => { move found }
+    Err(_) => { return text(404, "no such file") }
+  }
+  if info.size > MAX_STATIC_FILE { return text(413, "file too large") }
+  // the version is the size and the time of the last change, so a 304 does not read the file
+  let tag = "\"{info.size}-{info.modified_ns}\""
+  if tag_matches(req, tag) {
+    var unchanged = empty(304)
+    add_header(unchanged, "ETag", tag)
+    return move unchanged
+  }
+  var body = String.new()
+  match fs.read_bytes(file) {
+    Ok(bytes) => { for i in 0..bytes.len() { body.push_byte(bytes[i].to_int()) } }
+    Err(_) => { return text(404, "no such file") }
+  }
+  var answer = response(200, content_type(file), body)
+  add_header(answer, "ETag", tag)
+  add_header(answer, "X-Content-Type-Options", "nosniff")
+  return move answer
+}
+
 // ───────────────────────── the parser ─────────────────────────
 
 /// The outcome of looking at the bytes received so far.
@@ -655,7 +901,7 @@ fn find_crlf(buf: view String, from: Int, to: Int) -> Int {
 
 // Chunked body starting at `start`: Ok((body, next)) when complete, Err(0) when more bytes are needed, Err(status)
 // for a malformed or oversized body.
-fn decode_chunked(buf: view String, start: Int, cfg: view Config) -> Result<(String, Int), Int> {
+fn decode_chunked(buf: view String, start: Int, cfg: view Config, max_body: Int) -> Result<(String, Int), Int> {
   var body = String.new()
   var p = start
   while true {
@@ -693,7 +939,7 @@ fn decode_chunked(buf: view String, start: Int, cfg: view Config) -> Result<(Str
         p = teol + 2
       }
     }
-    if body.len() + size > cfg.max_body { return Err(413) }
+    if body.len() + size > max_body { return Err(413) }
     if buf.len() < p + size + 2 { return Err(0) }
     if buf.byte(p + size) != 13 || buf.byte(p + size + 1) != 10 { return Err(400) }
     body.push_str(sub(buf, p, p + size))
@@ -850,10 +1096,11 @@ pub fn parse(buf: view String, from: Int, cfg: view Config) -> Step {
   if has_te && length >= 0 { return reject(400, "Transfer-Encoding and Content-Length together") }
   var body = String.new()
   var used = head_end + 4
+  let max_body = cfg.body_limit(method, raw_path)
   if has_te {
     if minor == 0 { return reject(400, "Transfer-Encoding needs HTTP/1.1") }
     if !te.eq("chunked") { return reject(501, "only the chunked transfer coding is supported") }
-    match decode_chunked(buf, head_end + 4, cfg) {
+    match decode_chunked(buf, head_end + 4, cfg, max_body) {
       Ok(r) => {
         body = r.0.clone()
         used = r.1
@@ -866,7 +1113,7 @@ pub fn parse(buf: view String, from: Int, cfg: view Config) -> Step {
       }
     }
   } else if length > 0 {
-    if length > cfg.max_body { return reject(413, "request body too large") }
+    if length > max_body { return reject(413, "request body too large") }
     if buf.len() < head_end + 4 + length { return Step.Need(expect_continue && buf.len() == head_end + 4) }
     body = sub(buf, head_end + 4, head_end + 4 + length)
     used = head_end + 4 + length
@@ -886,16 +1133,21 @@ pub fn parse(buf: view String, from: Int, cfg: view Config) -> Step {
 }
 
 /// An in-process client for handler tests. It parses one complete raw HTTP request and dispatches without a socket.
-pub struct TestClient<H> { handler: H }
+pub struct TestClient<H> { handler: H, cfg: Config }
 
 pub fn test_client<H: Handler>(handler: H) -> TestClient<H> {
-  return TestClient { handler: move handler }
+  return TestClient { handler: move handler, cfg: config() }
+}
+
+/// A test client that reads requests with `cfg`'s limits (`max_body`, `limit_body`, ...).
+pub fn test_client_with<H: Handler>(handler: H, cfg: view Config) -> TestClient<H> {
+  return TestClient { handler: move handler, cfg: cfg.clone() }
 }
 
 impl<H: Handler> TestClient<H> {
   /// Dispatches one complete HTTP/1.1 request. Malformed, incomplete or trailing input returns Err(String).
   fn request(view self, raw: view String) -> Result<Response, String> {
-    match parse(raw, 0, config()) {
+    match parse(raw, 0, self.cfg) {
       Done(req, used) => {
         if used != raw.len() { return Err("test client accepts exactly one request") }
         return Ok(self.handler.handle(req))
@@ -914,12 +1166,16 @@ struct Route {
   id: Int,
 }
 
+derive Clone for Route
+
 /// Routes by method and path pattern. A pattern is `/`-separated: a literal segment, `:name` (one segment, any text)
 /// or `*name` (the rest of the path, last). `add` returns nothing; `route` gives the `id` you chose, so the handler
 /// `match`es on small integers.
 pub struct Router {
   routes: List<Route>,
 }
+
+derive Clone for Router
 
 /// A matched route: its id and the decoded values of the `:name` and `*name` segments.
 pub struct Match {
@@ -955,7 +1211,12 @@ impl Router {
 
   /// Find the route of a request.
   fn route(view self, req: view Request) -> Routed {
-    let segs = segments_of(req.raw_path)
+    return self.find(req.method, req.raw_path)
+  }
+
+  // the route for a method and a path as it was received
+  fn find(view self, method: view String, raw_path: view String) -> Routed {
+    let segs = segments_of(raw_path)
     var allow = List<String>.new()
     var best = -1
     var best_score = -1
@@ -1003,7 +1264,7 @@ impl Router {
       if ok && i == route.segments.len() && i < segs.len() { ok = false }
       if ok && i == route.segments.len() + 1 { ok = true }
       if !ok { continue }
-      let same = route.method.eq(req.method) || (req.method.eq("HEAD") && route.method.eq("GET"))
+      let same = route.method.eq(method) || (method.eq("HEAD") && route.method.eq("GET"))
       if same {
         if score > best_score {
           best = route.id
@@ -1018,6 +1279,57 @@ impl Router {
     if allow.is_empty() { return Routed.NotFound }
     allow.sort()
     return Routed.MethodNotAllowed(allow.join(", "))
+  }
+}
+
+/// A router whose routes name values of your own type, normally an enum, instead of numbers: the `match` over them
+/// is checked, so a route cannot be left without code, and a request that matches none comes back as the answer to
+/// send.
+///
+///   enum Page { Users, User }
+///   var routes = server.Routes<Page>.new()
+///   routes.on("GET", "/users", Page.Users)
+///   routes.on("GET", "/users/:id", Page.User)
+///   // in `Handler.handle`:
+///   match self.routes.find(req) {
+///     Err(refused) => { return move refused }       // 404, or 405 with `Allow`
+///     Ok(hit) => { match hit.page { Users => { .. } User => { .. } } }   // and `hit.params` is a `Match`
+///   }
+///
+/// (A table of handler functions cannot be kept in a `Handler`: function values may be closures, which do not cross
+/// threads.)
+pub struct Routes<K> {
+  router: Router,
+  pages: List<K>,
+}
+
+/// A request that matched: the value given to `on`, and the captured `:name` and `*name` segments.
+pub struct Hit<K> {
+  page: K,
+  params: Match,
+}
+
+impl<K: Clone> Routes<K> {
+  fn new() -> Routes<K> {
+    return Routes { router: router(), pages: List<K>.new() }
+  }
+
+  /// `method pattern` (a router's pattern) means `page`.
+  fn on(mut self, method: Text, pattern: Text, page: K) {
+    self.router.add(method, pattern, self.pages.len())
+    self.pages.push(move page)
+  }
+
+  /// The route of a request, or the 404 / 405 answer for it.
+  fn find(view self, req: view Request) -> Result<Hit<K>, Response> {
+    match self.router.route(req) {
+      Found(m) => {
+        let page: K = self.pages.at(m.id).clone()
+        return Ok(Hit { page: move page, params: move m })
+      }
+      NotFound => { return Err(unrouted(Routed.NotFound)) }
+      MethodNotAllowed(allow) => { return Err(unrouted(Routed.MethodNotAllowed(move allow))) }
+    }
   }
 }
 

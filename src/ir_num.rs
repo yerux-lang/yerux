@@ -20,7 +20,7 @@ pub fn rng_of(t: Ty) -> Option<Rng> {
 }
 
 impl<'a> L<'a> {
-    fn n2(&mut self, op: NOp, a: V, b: V) -> V {
+    pub(crate) fn n2(&mut self, op: NOp, a: V, b: V) -> V {
         let d = self.v();
         self.emit(Inst::N(op, d, a, b));
         d

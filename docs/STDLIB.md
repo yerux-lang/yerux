@@ -778,6 +778,7 @@ Rules that follow from the language and apply to the calls below:
 | `std.math`, `std.rand` | integer helpers and constants; deterministic generator | below |
 | `std.collections`, `std.sort`, `std.iter` | queues/heaps/ordered maps, sorting and searching, list helpers | below |
 | `std.hash`, `std.hex`, `std.base64` | FNV-1a/CRC-32/SHA-256, hex, base64 | below |
+| `std.crypto` | constant-time comparison, random bytes, PBKDF2 password hashing | below |
 | `std.regex`, `std.csv`, `std.toml` | bounded ASCII regex, RFC 4180 CSV, manifest-style TOML | below, [REGEX_CSV_TOML.md](REGEX_CSV_TOML.md) |
 | `std.json` | JSON reader and writer over a `Value` enum | below |
 | `std.args`, `std.cli`, `std.env`, `std.io` | command line, subcommands/flags/help, environment, raw I/O and `IoError` | below, [STDLIB_IO.md](STDLIB_IO.md) |
@@ -874,6 +875,18 @@ and return the same result types. Pass a `List<UInt8>` (for example from `fs.rea
 or a slice to any of these functions or to `hex.encode_bytes`.
 `hmac_sha256(key, message)` computes HMAC-SHA-256 over UTF-8 text and returns lowercase hex. Keep the key secret;
 this primitive provides message authentication, not encryption or key management.
+
+### `std.crypto`
+
+`constant_time_eq(a, b)` compares two strings in a time that depends on their lengths only; use it for signatures,
+tokens and password hashes. `random_bytes(n)` and `random_hex(n)` read the kernel's generator (`/dev/urandom`) and
+return a `Result` with an `io.IoError`.
+
+`hash_password(password)` returns a line `pbkdf2-sha256$600000$salt$hash` with a random salt, to be stored;
+`verify_password(password, line)` checks one. The iteration count follows OWASP and costs one to three seconds per
+call, so do it at sign-in, not on every request. `hash_password_with(password, iterations)` records another count (for
+tests). `pbkdf2_sha256(password, salt, iterations, length)` is the derivation itself, as hexadecimal digits. There is
+no encryption or public-key code here.
 
 ### `std.rand`
 

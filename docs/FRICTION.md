@@ -1322,3 +1322,41 @@ released. Generic impl bodies are typed per instance in `selfhost/lower.yx` (`re
 operators; a `let` of a value of a type parameter still has no type there. The IR that still differs
 from Rust's with the same behaviour (`clone` of a tuple, `Iter` methods on a user iterator) is listed in
 `docs/SELFHOST.md`.
+
+### 351. `examples/real/docshare`: an API with tokens, uploads and static files, and what is missing
+
+Written to find gaps (nothing was added to the library or the compiler). It builds on both backends and with the
+self-hosted native driver. What the app had to carry or work around:
+
+- **No `multipart/form-data` parser.** `multipart.yx` is ~90 lines. A body is a `String` of raw bytes, but `slice`
+  panics inside a UTF-8 character, so a binary part is copied byte by byte.
+- **No static file serving:** no content types by extension, no safe join of a root and a client path (`path.join`
+  accepts `..`), no ETag or `304`. `assets.yx` does it. Reading a binary file means `fs.read_bytes` and then a
+  `push_byte` loop: there is no direct way to a `String` of arbitrary bytes.
+- **No constant-time comparison** to check a signature or a password, no password KDF and no secure random source.
+- **JSON is verbose:** an object is a `List<json.Member>` and one `push` per field; reading a text field is two nested
+  `match`es (`json.get`, `json.as_str`).
+- **No typed query parameter** with a default and limits, and no `Authorization: Bearer` helper.
+- **The router only gives an `Int` back:** authentication per route is a chain of `if m.id == N`.
+- **`max_body` is one value for the whole server**, the body is buffered, and the `413` is plain text, not JSON.
+- **Tests:** there is no helper to make a `server.Request`; testing a function that takes one means writing all its
+  fields (or raw HTTP bytes through `test_client`).
+- **Diagnostics:** naming `io.IoError` (what `fs.write` returns) without `import std.io` says `unknown type 'io'`
+  and does not suggest the import. `yerux build --native file.yx` says `could not read --native`: the flag only works
+  after the file.
+- **Self-hosted lowering:** for this program the table of panic texts in the IR differs from the Rust one (4 lines);
+  the program's output is the same. Not reduced yet.
+
+### 352. The gaps of 351 closed in the library and the compiler
+
+- `std.crypto` (constant-time comparison, `/dev/urandom` bytes, PBKDF2-HMAC-SHA256). Yerux has no bit operators, so
+  both compilers got an internal `__and`; without it a hash took seconds per thousand iterations. With 600000
+  iterations a `hash_password` still costs one to three seconds.
+- `server.multipart`, `server.static_file`, `server.Routes<K>`, `Config.limit_body`.
+- A table of handler functions cannot live in a `Handler`: a function value may be a closure, so it does not cross
+  threads. `Routes<K>` names an enum instead.
+- The two diagnostics: the missing import is suggested, and options may precede the file.
+- Found on the way, in the self-hosted compiler: its C backend does not know the type of `clone()` on a type
+  parameter bounded by `Clone` inside a generic method unless the `let` says it (`expected ?, got Page`); the library
+  annotates it. Still open.
+- Still missing from 351: JSON helpers, typed query parameters, a bearer-token helper and a JSON `413`.

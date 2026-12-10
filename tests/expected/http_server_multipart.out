@@ -1,0 +1,23 @@
+2 part(s): [title||text/plain|5] [file|a;"b".bin|image/png|7]
+0 part(s):
+error: too many parts
+error: expected multipart/form-data
+error: missing boundary
+error: the body does not have the boundary
+error: a part without a closing boundary
+error: a part without a name
+error: a part header without a colon
+GET '': 200 11 text/html; charset=utf-8
+GET 'sub': 200 10 text/html; charset=utf-8
+GET 'sub/': 200 10 text/html; charset=utf-8
+HEAD 'app.JS': 200 9 text/javascript; charset=utf-8
+GET 'dot.png': 200 2 image/png
+GET 'missing': 404 12 text/plain; charset=utf-8
+GET '.env': 404 12 text/plain; charset=utf-8
+GET '../yerux': 404 12 text/plain; charset=utf-8
+GET 'sub/../index.html': 404 12 text/plain; charset=utf-8
+GET '/etc/passwd': 404 12 text/plain; charset=utf-8
+GET 'sub//index.html': 404 12 text/plain; charset=utf-8
+GET 'link/hostname': 404 12 text/plain; charset=utf-8
+POST 'index.html': 405 18 text/plain; charset=utf-8
+ok

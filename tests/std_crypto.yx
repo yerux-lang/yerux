@@ -1,0 +1,47 @@
+// mode: run
+// std.crypto against published vectors (RFC 7914 §11 and the usual PBKDF2-HMAC-SHA256 ones).
+import std.crypto
+import std.hash
+
+fn random(n: Int) -> String {
+  match crypto.random_hex(n) {
+    Ok(value) => { return move value }
+    Err(problem) => { panic(problem.message) }
+  }
+}
+
+fn main() {
+  print(hash.sha256("abc"))
+  print(hash.hmac_sha256("Jefe", "what do ya want for nothing?"))
+  print(crypto.pbkdf2_sha256("password", "salt", 1, 32))
+  print(crypto.pbkdf2_sha256("password", "salt", 2, 32))
+  print(crypto.pbkdf2_sha256("password", "salt", 4096, 32))
+  print(crypto.pbkdf2_sha256("passwd", "salt", 1, 64))
+  // a key longer than one block, a salt that crosses one, a length that is not a multiple of 32
+  print(crypto.pbkdf2_sha256("passwordPASSWORDpasswordPASSWORDpasswordPASSWORDpasswordPASSWORDxyz", "saltSALTsaltSALTsaltSALTsaltSALTsalt", 3, 40))
+
+  assert(crypto.constant_time_eq("", ""))
+  assert(crypto.constant_time_eq("abc", "abc"))
+  assert(!crypto.constant_time_eq("abc", "abd"))
+  assert(!crypto.constant_time_eq("abc", "xbc"))
+  assert(!crypto.constant_time_eq("abc", "ab"))
+
+  let first = random(16)
+  assert(first.len() == 32)
+  assert(!first.eq(random(16)))
+  match crypto.random_bytes(0) { Ok(none) => { assert(none.len() == 0) } Err(_) => { assert(false) } }
+
+  match crypto.hash_password_with("correct horse", 1000) {
+    Ok(stored) => {
+      assert(stored.starts_with("pbkdf2-sha256$1000$"))
+      assert(crypto.verify_password("correct horse", stored))
+      assert(!crypto.verify_password("wrong horse", stored))
+    }
+    Err(problem) => { panic(problem.message) }
+  }
+  assert(crypto.verify_password("password", "pbkdf2-sha256$2$salt$ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"))
+  assert(!crypto.verify_password("password", "pbkdf2-sha256$2$salt$ae4d"))
+  assert(!crypto.verify_password("password", "pbkdf2-sha256$99999999$salt$ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"))
+  assert(!crypto.verify_password("password", "plain"))
+  print("ok")
+}

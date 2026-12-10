@@ -4,6 +4,16 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- A type of a module that was not imported (`io.IoError`) is named whole and the missing `import` suggested.
+  `yerux build`, `run`, `check` and `c` accept their options before the file.
+- `std.http.server`: `Routes<K>` (routes name your enum; 404/405 come back as the response), `Config.limit_body`
+  for a body limit per route, and `test_client_with` to test with a configuration.
+- `std.http.server`: `multipart` for `multipart/form-data` uploads, `static_file` (types by extension, `ETag`/`304`,
+  no path escapes) and `content_type`. `examples/real/docshare` uses them instead of its own.
+- `std.crypto`: `constant_time_eq`, `random_bytes`/`random_hex` from `/dev/urandom`, PBKDF2-HMAC-SHA256 password
+  hashing. `std.hash` is several times faster (it uses a new internal AND instruction of both compilers).
+- `examples/real/docshare`: a JSON API with bearer tokens, pages, multipart uploads and static files; what the
+  library is missing for it is in `docs/FRICTION.md` (351).
 - `yerux-self build` compiles natively every program of `tests/` and `examples/` that the Rust compiler builds:
   arrays in comparisons, `show` and `for`, `clone` of a tuple, adapters on user iterators, generic impls that read a
   type parameter's fields, and an owned assignment before `?`. A fixed array in a struct or returned by a call is now

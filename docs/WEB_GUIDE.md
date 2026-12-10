@@ -513,6 +513,10 @@ Before exposing it:
 
 ## Where the rough edges are
 
+Uploads (`server.multipart`) and static files (`server.static_file`) are in `std.http.server`;
+[`examples/real/docshare`](../examples/real/docshare/README.md) uses both
+([351](FRICTION.md#351-examplesrealdocshare-an-api-with-tokens-uploads-and-static-files-and-what-is-missing)).
+
 The [friction log](FRICTION.md) records what building these pieces ran into:
 [339](FRICTION.md#339-added-derive-fromform-and-derive-fromconfig) (the binding derives),
 [340](FRICTION.md#340-added-server-side-sessions-in-stdhttpserver) (sessions),

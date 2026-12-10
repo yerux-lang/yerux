@@ -2308,7 +2308,27 @@ impl Parser {
                     return self.inst_type(&n, args, p);
                 }
                 self.names.get(&n).copied().ok_or_else(|| {
-                    diag(format!("unknown type '{}'", n), p).note("built-in types: Int, Char, Bool, Text, String, List<T>, Float, Float32, Int8, Int16, Int32, UInt8, UInt16, UInt32, UInt64")
+                    // `io.IoError` without the import: name the whole type and say which module has it
+                    let item = match (self.t.get(self.i), self.t.get(self.i + 1)) {
+                        (Some(dot), Some(name)) if matches!(&dot.t, Tok::Sym(s) if *s == ".") => {
+                            match &name.t {
+                                Tok::Id(item) => Some(item.clone()),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    let full = match &item {
+                        Some(item) => format!("{}.{}", n, item),
+                        None => n.clone(),
+                    };
+                    let mut d = diag(format!("unknown type '{}'", full), p).note("built-in types: Int, Char, Bool, Text, String, List<T>, Float, Float32, Int8, Int16, Int32, UInt8, UInt16, UInt32, UInt64");
+                    if item.is_some() {
+                        if let Some(module) = crate::stdlib::module_named(&n) {
+                            d = d.note(format!("help: add `import {}`", module));
+                        }
+                    }
+                    d
                 })
             }
         }

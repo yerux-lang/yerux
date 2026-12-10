@@ -1,0 +1,181 @@
+// std.crypto: comparing secrets, random bytes and password hashing (docs/STDLIB.md, section "std.crypto").
+//
+//   import std.crypto      then      crypto.hash_password("secret")?      crypto.verify_password("secret", stored)
+//
+// The hashes themselves (SHA-256, HMAC-SHA-256) are in std.hash. std.rand is not a source of secrets: use this.
+import std.fs
+import std.hash
+import std.hex
+import std.io
+
+/// The iterations `hash_password` uses: the OWASP figure for PBKDF2-HMAC-SHA256.
+pub const PASSWORD_ITERATIONS: Int = 600000
+
+/// Are `a` and `b` the same bytes? The time depends on their lengths only, not on where they differ, so it is the way
+/// to check a signature, a token or a password hash. (`a == b` stops at the first difference.)
+pub fn constant_time_eq(a: view String, b: view String) -> Bool {
+  if a.len() != b.len() { return false }
+  var seen = 0
+  for i in 0..a.len() {
+    let x = a.byte(i)
+    let y = b.byte(i)
+    let differ = x + y - 2 * __and(x, y)
+    seen = seen + differ - __and(seen, differ)
+  }
+  return seen == 0
+}
+
+/// `n` bytes from the kernel's random generator (/dev/urandom).
+pub fn random_bytes(n: Int) -> Result<List<UInt8>, io.IoError> {
+  var out = List<UInt8>.new()
+  if n <= 0 { return Ok(move out) }
+  var source = fs.open("/dev/urandom")?
+  while out.len() < n {
+    let got = source.read_bytes(n - out.len())?
+    if got.len() == 0 { return Err(io.custom_error(io.IoErrorKind.Other, "/dev/urandom: no more random bytes")) }
+    for i in 0..got.len() { out.push(got[i]) }
+  }
+  return Ok(move out)
+}
+
+/// `n` random bytes as 2n hexadecimal digits: a token, a session id or a salt.
+pub fn random_hex(n: Int) -> Result<String, io.IoError> {
+  let bytes = random_bytes(n)?
+  var raw = String.new()
+  for i in 0..bytes.len() { raw.push_byte(bytes[i].to_int()) }
+  return Ok(hex.encode(raw))
+}
+
+// the SHA-256 state after one 64-byte block holding the key xored with `pad` (HMAC, RFC 2104)
+fn keyed(key: view [Int; 16], pad: Int) -> [Int; 8] {
+  var w = [0; 64]
+  let word = pad * 16843009 // the byte four times
+  for i in 0..16 { w[i] = key[i] + word - 2 * __and(key[i], word) }
+  var state = hash.sha256_start()
+  hash.sha256_compress(state, w)
+  return state
+}
+
+// SHA-256 of what led to `state` (one block) followed by `message`
+fn finish(state: [Int; 8], message: view String) -> [Int; 8] {
+  var rest = String.from(message)
+  let bits = (64 + message.len()) * 8
+  rest.push_byte(128)
+  while rest.len() % 64 != 56 { rest.push_byte(0) }
+  var scale = 72057594037927936 // 2^56
+  for _ in 0..8 {
+    rest.push_byte((bits / scale) % 256)
+    scale = scale / 256
+  }
+  var out = state
+  var w = [0; 64]
+  var block = 0
+  while block < rest.len() {
+    for i in 0..16 {
+      let at = block + i * 4
+      w[i] = rest.byte(at) * 16777216 + rest.byte(at + 1) * 65536 + rest.byte(at + 2) * 256 + rest.byte(at + 3)
+    }
+    hash.sha256_compress(out, w)
+    block = block + 64
+  }
+  return out
+}
+
+// the HMAC key as one block of words; a key over 64 bytes is its hash
+fn key_block(password: view String) -> [Int; 16] {
+  var raw = String.from(password)
+  if raw.len() > 64 {
+    match hex.decode_bytes(hash.sha256(password)) {
+      Ok(bytes) => {
+        raw = String.new()
+        for i in 0..bytes.len() { raw.push_byte(bytes[i].to_int()) }
+      }
+      Err(_) => { panic("std.crypto: sha256 gave no hexadecimal") }
+    }
+  }
+  var key = [0; 16]
+  for i in 0..64 {
+    var b = 0
+    if i < raw.len() { b = raw.byte(i) }
+    key[i / 4] = key[i / 4] * 256 + b
+  }
+  return key
+}
+
+// a digest of eight words followed by the padding of a 96-byte message (key block + digest)
+fn digest_block(digest: [Int; 8], w: mut [Int; 64]) {
+  for i in 0..8 { w[i] = digest[i] }
+  w[8] = 2147483648
+  for i in 9..15 { w[i] = 0 }
+  w[15] = 768
+}
+
+/// PBKDF2 with HMAC-SHA-256 (RFC 8018): `length` bytes derived from `password` and `salt`, as 2*length hexadecimal
+/// digits. Panics unless `iterations >= 1` and `0 < length <= 1024`.
+pub fn pbkdf2_sha256(password: view String, salt: view String, iterations: Int, length: Int) -> String {
+  if iterations < 1 { panic("std.crypto: pbkdf2 needs at least one iteration") }
+  if length < 1 || length > 1024 { panic("std.crypto: pbkdf2 derives 1 to 1024 bytes") }
+  let key = key_block(password)
+  let inner = keyed(key, 54)
+  let outer = keyed(key, 92)
+  var out = String.new()
+  var block = 1
+  var w = [0; 64]
+  while out.len() < length {
+    var message = String.from(salt)
+    message.push_byte((block / 16777216) % 256)
+    message.push_byte((block / 65536) % 256)
+    message.push_byte((block / 256) % 256)
+    message.push_byte(block % 256)
+    // U1 = HMAC(password, salt || block); Un = HMAC(password, Un-1); the block of the key is their xor
+    var digest = finish(inner, message)
+    digest_block(digest, w)
+    var u = outer
+    hash.sha256_compress(u, w)
+    var sum = u
+    for _ in 1..iterations {
+      digest_block(u, w)
+      var middle = inner
+      hash.sha256_compress(middle, w)
+      digest_block(middle, w)
+      u = outer
+      hash.sha256_compress(u, w)
+      for i in 0..8 { sum[i] = sum[i] + u[i] - 2 * __and(sum[i], u[i]) }
+    }
+    for i in 0..8 {
+      var scale = 16777216
+      for _ in 0..4 {
+        if out.len() < length { out.push_byte((sum[i] / scale) % 256) }
+        scale = scale / 256
+      }
+    }
+    block = block + 1
+  }
+  return hex.encode(out)
+}
+
+/// A line to store for `password`: `pbkdf2-sha256$iterations$salt$hash`, with a new random salt. With
+/// `PASSWORD_ITERATIONS` it takes a second or more, on purpose.
+pub fn hash_password(password: view String) -> Result<String, io.IoError> {
+  return hash_password_with(password, PASSWORD_ITERATIONS)
+}
+
+/// `hash_password` with another number of iterations (the line records it, so `verify_password` needs no change).
+/// Fewer iterations make a stolen line cheaper to guess: lower it for tests, not for people's passwords.
+pub fn hash_password_with(password: view String, iterations: Int) -> Result<String, io.IoError> {
+  let salt = random_hex(16)?
+  let derived = pbkdf2_sha256(password, salt, iterations, 32)
+  return Ok("pbkdf2-sha256${iterations}${salt}${derived}")
+}
+
+/// Is `password` the one `stored` (made by `hash_password`) came from? False for a line it does not understand, and
+/// for one asking for more than ten million iterations.
+pub fn verify_password(password: view String, stored: view String) -> Bool {
+  let parts = stored.split("$")
+  if parts.len() != 4 || !parts.at(0).eq("pbkdf2-sha256") { return false }
+  var iterations = 0
+  if !parts.at(1).parse_int(iterations) || iterations < 1 || iterations > 10000000 { return false }
+  let length = parts.at(3).len() / 2
+  if length < 16 || length > 64 || parts.at(3).len() != 2 * length { return false }
+  return constant_time_eq(pbkdf2_sha256(password, parts.at(2), iterations, length), parts.at(3))
+}

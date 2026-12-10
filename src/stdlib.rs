@@ -23,6 +23,7 @@ pub const MODULES: &[&str] = &[
     "std.process",
     "std.hex",
     "std.hash",
+    "std.crypto",
     "std.rand",
     "std.log",
     "std.config",
@@ -34,6 +35,16 @@ pub const MODULES: &[&str] = &[
     "std.sync",
     "std.caps",
 ];
+
+/// The standard module an `import` binds to `alias` (`io` is `std.io`, `server` is `std.http.server`).
+pub fn module_named(alias: &str) -> Option<String> {
+    let key = if alias == "server" {
+        "std.http.server".to_string()
+    } else {
+        format!("std.{alias}")
+    };
+    source(&key).map(|_| key)
+}
 
 /// Source text of the standard-library module `key` (`std.io`), if there is one.
 pub fn source(key: &str) -> Option<&'static str> {
@@ -57,6 +68,7 @@ pub fn source(key: &str) -> Option<&'static str> {
         "std.hex" => Some(include_str!("std/hex.yx")),
         "std.base64" => Some(include_str!("std/base64.yx")),
         "std.hash" => Some(include_str!("std/hash.yx")),
+        "std.crypto" => Some(include_str!("std/crypto.yx")),
         "std.rand" => Some(include_str!("std/rand.yx")),
         "std.log" => Some(include_str!("std/log.yx")),
         "std.config" => Some(include_str!("std/config.yx")),

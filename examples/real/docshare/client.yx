@@ -1,0 +1,20 @@
+// The requests a client would send, as bytes, for the tour and the tests.
+
+pub fn request(method: view String, path: view String, token: view String, content_type: view String, body: view String) -> String {
+  var raw = String.from("{method} {path} HTTP/1.1\r\nHost: local\r\nConnection: close\r\n")
+  if !token.is_empty() { raw.push_str("Authorization: Bearer {token}\r\n") }
+  if !content_type.is_empty() { raw.push_str("Content-Type: {content_type}\r\nContent-Length: {body.len()}\r\n") }
+  raw.push_str("\r\n")
+  raw.push_str(body)
+  return move raw
+}
+
+/// A multipart body with a title field and one file.
+pub fn form(title: view String, filename: view String, data: view String) -> String {
+  var body = String.from("--XX\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\n{title}\r\n")
+  body.push_str("--XX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n")
+  body.push_str("Content-Type: application/octet-stream\r\n\r\n")
+  body.push_str(data)
+  body.push_str("\r\n--XX--\r\n")
+  return move body
+}

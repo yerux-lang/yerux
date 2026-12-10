@@ -2927,6 +2927,11 @@ fn raw_call(l: mut Lower, tree: view List<ast.AstNode>, name: view String, args:
     emit(l, move i)
     return result
   }
+  if name == "__and" {
+    let left = expression(l, tree, first)
+    let right = expression(l, tree, tree.at(first).end)
+    return numeric(l, "BitAnd", left, right)
+  }
   if name == "__alloc" || name == "__free" ||
     name == "__load8" || name == "__load64" || name == "__store8" || name == "__store64" {
     let address = expression(l, tree, first)
@@ -8582,7 +8587,8 @@ fn discover_method(l: view Lower, tree: view List<ast.AstNode>, node: Int, pendi
     pending.push(move instance)
     return
   }
-  if worker_set(l, tree, node) {
+  // (`in_library` is only set while lowering: here the function being read says it)
+  if !l.signatures.at(l.host).lib && worker_set(l, tree, node) {
     let instance = worker_set_instance(l, tree, node)
     if seen.contains(instance.name) { return }
     seen.push(String.from(instance.name))

@@ -1,0 +1,50 @@
+// yerux test examples/real/docshare/tests.yx
+import api
+import client
+import std.http.server
+
+fn app() -> server.TestClient<api.Api> {
+  match api.build("a-test-key-of-32-bytes-or-more-!!", "test-password", "no-such-dir") {
+    Ok(made) => { return server.test_client(move made) }
+    Err(problem) => { panic(problem) }
+  }
+}
+
+fn status(client_app: view server.TestClient<api.Api>, raw: view String) -> Int {
+  match client_app.request(raw) {
+    Ok(answer) => { return answer.status }
+    Err(problem) => { panic(problem) }
+  }
+}
+
+fn upload(body: view String) -> server.Request {
+  var headers = List<(String, String)>.new()
+  headers.push((String.from("Content-Type"), String.from("multipart/form-data; boundary=\"XX\"")))
+  return server.Request { method: String.from("POST"), target: String.from("/"), path: String.from("/"), raw_path: String.from("/"), query: String.new(), minor: 1, headers: move headers, body: String.from(body), keep_alive: false }
+}
+
+test "a forged or expired token is refused" {
+  let site = app()
+  assert(status(site, client.request("GET", "/api/documents", "ada.9999999999.0000", "", "")) == 401)
+  assert(status(site, client.request("GET", "/api/documents", "ada.1.0000", "", "")) == 401)
+}
+
+test "an upload keeps the bytes of a file" {
+  var data = String.new()
+  data.push_byte(0)
+  data.push_byte(255)
+  data.push_str("\r\n--X")
+  match server.multipart(upload(client.form("t", "a.bin", data)), 8) {
+    Ok(parts) => {
+      assert(parts.len() == 2)
+      assert(parts.at(1).data.eq(data))
+    }
+    Err(_) => { assert(false) }
+  }
+}
+
+test "only the files of the directory" {
+  let site = app()
+  assert(status(site, client.request("GET", "/static/..%2Fsecret", "", "", "")) == 404)
+  assert(status(site, client.request("GET", "/static/.git/config", "", "", "")) == 404)
+}
