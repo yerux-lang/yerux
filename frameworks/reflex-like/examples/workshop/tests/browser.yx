@@ -1,0 +1,133 @@
+import reflex
+import reflex.ui
+import std.http.server
+import workshop
+
+struct Browser { cookie: String, token: String }
+
+fn client() -> server.TestClient<reflex.App<workshop.Demo>> {
+  let app = workshop.application("local test session key, not a deployed secret").unwrap()
+  return server.test_client(move app)
+}
+
+fn browser() -> Browser { return Browser { cookie: String.new(), token: String.new() } }
+
+fn header(answer: view server.Response, name: view String) -> String {
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.eq(name) { return answer.headers.at(i).1.clone() }
+  }
+  return String.new()
+}
+
+fn open(client: view server.TestClient<reflex.App<workshop.Demo>>, browser: mut Browser, path: view String) -> server.Response {
+  let answer = client.request("GET {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {browser.cookie}\r\n\r\n").unwrap()
+  if answer.status != 200 { return move answer }
+  let set = header(answer, "Set-Cookie")
+  if !set.is_empty() {
+    let end = set.find(";")
+    assert(end > 0)
+    browser.cookie = set.slice(0, end)
+  }
+  let prefix = String.from("data-rx-token=\"")
+  let at = answer.body.find(prefix)
+  assert(at >= 0)
+  let first = at + prefix.len()
+  browser.token = answer.body.slice(first, first + 64)
+  assert(answer.body.byte(first + 64) == 34)
+  return move answer
+}
+
+fn post(client: view server.TestClient<reflex.App<workshop.Demo>>, path: view String, browser: view Browser, body: view String) -> server.Response {
+  return client.request("POST {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {browser.cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {body.len()}\r\n\r\n{body}").unwrap()
+}
+
+fn submit(client: view server.TestClient<reflex.App<workshop.Demo>>, path: view String, browser: view Browser, event: view String) -> server.Response {
+  return post(client, path, browser, "__rx_token={browser.token}&{event}")
+}
+
+test "counter events are fragments and state is private per session" {
+  let app = client()
+  var first = browser()
+  var second = browser()
+  let initial = open(app, first, "/")
+  assert(initial.body.contains("Count: 0"))
+  assert(initial.body.contains("data-rx-click=\"increment\""))
+  assert(initial.body.contains("root.replaceChildren(template.content)"))
+  assert(header(initial, "Set-Cookie").contains("HttpOnly"))
+  assert(header(initial, "Content-Security-Policy").contains("script-src 'nonce-"))
+  let untouched = open(app, second, "/")
+  assert(untouched.body.contains("Count: 0"))
+  assert(!first.cookie.eq(second.cookie))
+  let update = submit(app, "/", first, "__rx_kind=click&__rx_action=increment")
+  assert(update.status == 200)
+  assert(update.body.contains("Count: 1"))
+  assert(!update.body.contains("<script"))
+  let first_again = open(app, first, "/")
+  assert(first_again.body.contains("Count: 1"))
+  let second_again = open(app, second, "/")
+  assert(second_again.body.contains("Count: 0"))
+  let foreign = post(app, "/", second, "__rx_token={first.token}&__rx_kind=click&__rx_action=increment")
+  assert(foreign.status == 403)
+  let bad = submit(app, "/", first, "__rx_kind=click&__rx_action=increment&__rx_action=reset")
+  assert(bad.status == 400)
+  let missing = open(app, first, "/unknown")
+  assert(missing.status == 404)
+}
+
+test "to-do form, computed count, toggle and removal" {
+  let app = client()
+  var visitor = browser()
+  let page = open(app, visitor, "/todos")
+  assert(page.body.contains("No tasks yet."))
+  assert(page.body.contains("data-rx-submit=\"add\""))
+  let added = submit(app, "/todos", visitor, "__rx_kind=submit&__rx_action=add&title=Read+%3Cb%3EYerux%3C%2Fb%3E")
+  assert(added.status == 200)
+  assert(added.body.contains("Read &lt;b&gt;Yerux&lt;/b&gt;"))
+  assert(added.body.contains("1 remaining"))
+  let toggle = submit(app, "/todos", visitor, "__rx_kind=click&__rx_action=toggle&__rx_value=1")
+  assert(toggle.status == 200)
+  assert(toggle.body.contains("0 remaining"))
+  assert(toggle.body.contains("text-decoration:line-through"))
+  let removed = submit(app, "/todos", visitor, "__rx_kind=click&__rx_action=remove&__rx_value=1")
+  assert(removed.status == 200)
+  assert(removed.body.contains("No tasks yet."))
+  let invalid = submit(app, "/todos", visitor, "__rx_kind=submit&__rx_action=add&title=+")
+  assert(invalid.status == 422)
+}
+
+test "change event, validated form and echo chat" {
+  let app = client()
+  var visitor = browser()
+  let signup = open(app, visitor, "/signup")
+  assert(signup.body.contains("data-rx-change=\"preview_name\""))
+  let change = submit(app, "/signup", visitor, "__rx_kind=change&__rx_action=preview_name&__rx_value=Ada")
+  assert(change.status == 200)
+  assert(change.body.contains("Preview: Ada"))
+  let bad = submit(app, "/signup", visitor, "__rx_kind=submit&__rx_action=signup&name=Ada&email=no")
+  assert(bad.body.contains("email: enter an email address"))
+  let good = submit(app, "/signup", visitor, "__rx_kind=submit&__rx_action=signup&name=Ada&email=ada%40example.test")
+  assert(good.body.contains("Signed up."))
+  let chat = open(app, visitor, "/chat")
+  assert(chat.body.contains("Send the first message."))
+  let echo = submit(app, "/chat", visitor, "__rx_kind=submit&__rx_action=message&message=Hola+%F0%9F%91%8B")
+  assert(echo.status == 200)
+  assert(echo.body.contains("You: Hola 👋"))
+  assert(echo.body.contains("Echo: Hola 👋"))
+  let reloaded = open(app, visitor, "/signup")
+  assert(reloaded.body.contains("Signed up."))
+}
+
+test "components escape text and attributes and reject non-local links" {
+  var screen = ui.stack()
+  screen.styled(ui.props("custom", "color:teal"))
+  screen.append(ui.text("<b>& \"unicode ✓\""))
+  screen.append(ui.button("Send", "say\"hi", "a&b"))
+  screen.append(ui.link("Leave", "//example.test"))
+  let html = ui.render(screen)
+  assert(html.contains("class=\"rx-stack custom\""))
+  assert(html.contains("style=\"color:teal\""))
+  assert(html.contains("&lt;b&gt;&amp; &quot;unicode ✓&quot;"))
+  assert(html.contains("data-rx-click=\"say&quot;hi\""))
+  assert(html.contains("data-rx-value=\"a&amp;b\""))
+  assert(!html.contains("href="))
+}

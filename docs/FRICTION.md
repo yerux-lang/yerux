@@ -1553,3 +1553,24 @@ In the Polls package, `yerux test --locked` works, but `yerux test --native --lo
 `--locked` despite listing the two flags together. The CLI routes those invocations to separate runners.
 Likewise, the project form of `run` takes no program arguments. The tutorial runs
 `yerux test --native` separately and passes server arguments via `yerux run src/main.yx -- serve 8000`.
+
+## Rewriting Reflex (`frameworks/reflex-like`)
+
+### 373. Embedding generated JavaScript requires escaped line-by-line literals
+
+A quoted string that spans multiple source lines raises “unterminated string”, and braces in string literals
+must be doubled to disable interpolation (see 358). `client_script` in `frameworks/reflex-like/src/reflex.yx`
+builds its dependency-free browser client one escaped line at a time. A raw multiline string would make it
+possible to check and edit the same JavaScript directly without a second build input.
+
+### 374. A tuple element of a borrowed list cannot be named as a borrowed local
+
+In the form reader, `let key = form.at(i).0` asks to move a String out of the tuple. Binding the whole
+borrowed tuple with `let pair = form.at(i)` and using `pair.0` directly works. The framework only clones
+the fields it stores in the event. A local borrow annotation would retain the name without cloning or moving.
+
+### 375. No streaming or upgraded HTTP transport for reactive views
+
+As in 365, `std.http.server` renders a complete response. `reflex-like` sends actions with POST and receives
+an HTML fragment. This handles browser-local updates but leaves server-initiated messages and shared live chat
+without a transport in this version.
