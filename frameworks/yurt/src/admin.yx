@@ -1,7 +1,7 @@
 import auth
-import django
+import yurt
 import models
-import flask.template
+import template_engine as template
 import std.http.server
 import std.json
 
@@ -29,7 +29,7 @@ impl Admin {
     return Ok(index)
   }
 
-  fn index(view self, services: view django.Services, context: view django.Context) -> server.Response {
+  fn index(view self, services: view yurt.Services, context: view yurt.Context) -> server.Response {
     if context.user.is_none() { return server.text(401, "sign in required") }
     var page = String.from("<!doctype html><meta charset=utf-8><title>Administration</title><h1>Administration</h1><ul>")
     for i in 0..self.models.len() {
@@ -61,7 +61,7 @@ fn cell(row: view json.Value, column: view String) -> String {
   }
 }
 
-pub fn authorised(site: view Admin, context: view django.Context) -> Result<Int, Int> {
+pub fn authorised(site: view Admin, context: view yurt.Context) -> Result<Int, Int> {
   for i in 0..site.models.len() {
     if site.models.at(i).endpoint.eq(context.route.name) {
       match auth.require(context.user, site.models.at(i).permission) {
@@ -74,7 +74,13 @@ pub fn authorised(site: view Admin, context: view django.Context) -> Result<Int,
 }
 
 /// Render a registered model against the columns selected by the application.
-pub fn listing<R: Clone + Model>(site: view Admin, context: view django.Context, rows: view models.QuerySet<R>) -> server.Response {
+pub fn listing<R: Clone + Model>(site: view Admin, context: view yurt.Context, rows: view models.QuerySet<R>) -> server.Response {
+  return listing_with_edits(site, context, rows, "")
+}
+
+/// Rows with an integer id get edit links when the operator has the additional permission.
+pub fn listing_with_edits<R: Clone + Model>(site: view Admin, context: view yurt.Context, rows: view models.QuerySet<R>, permission: view String) -> server.Response {
+  let can_edit = !permission.is_empty() && auth.require(context.user, permission).is_ok()
   let index = match authorised(site, context) {
     Ok(value) => { value }
     Err(code) => { return server.text(code, "model unavailable") }
@@ -82,13 +88,34 @@ pub fn listing<R: Clone + Model>(site: view Admin, context: view django.Context,
   let model = site.models.at(index)
   var page = "<!doctype html><meta charset=utf-8><title>{template.escape(model.label)}</title><h1>{template.escape(model.label)}</h1><table><thead><tr>"
   for i in 0..model.columns.len() { page.push_str("<th>{template.escape(model.columns.at(i))}</th>") }
+  if can_edit { page.push_str("<th>Edit</th>") }
   page.push_str("</tr></thead><tbody>")
   for r in 0..rows.count() {
     let record = rows.rows.at(r).admin_fields()
     page.push_str("<tr>")
     for i in 0..model.columns.len() { page.push_str("<td>{cell(record, model.columns.at(i))}</td>") }
+    if can_edit {
+      match json.get_int(record, "id") {
+        Some(id) => { page.push_str("<td><a href=\"?id={id}\">Edit</a></td>") }
+        None => { page.push_str("<td></td>") }
+      }
+    }
     page.push_str("</tr>")
   }
   page.push_str("</tbody></table>")
+  return server.response(200, "text/html; charset=utf-8", page)
+}
+
+/// Generate the editor for a registered form backed by text fields.
+pub fn editor(label: view String, csrf: view String, fields: view List<(String, String)>) -> server.Response {
+  let title = template.escape(label)
+  var page = "<!doctype html><meta charset=utf-8><title>{title}</title><h1>{title}</h1><form method=\"post\">"
+  page.push_str("<input type=\"hidden\" name=\"csrf_token\" value=\"{template.escape(csrf)}\">")
+  for i in 0..fields.len() {
+    let pair = fields.at(i)
+    let name = template.escape(pair.0)
+    page.push_str("<label>{name} <input name=\"{name}\" value=\"{template.escape(pair.1)}\" required></label>")
+  }
+  page.push_str("<button>Save</button></form>")
   return server.response(200, "text/html; charset=utf-8", page)
 }

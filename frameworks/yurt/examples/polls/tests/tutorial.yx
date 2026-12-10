@@ -1,9 +1,10 @@
 import polls
-import django.auth
-import django.models
-import django.testing
-import django.urls
+import yurt.auth
+import yurt.models
+import yurt.testing
+import yurt.urls
 import std.crypto
+import std.fs
 
 fn checked<R>(result: Result<R, String>) -> R {
   match move result {
@@ -162,6 +163,15 @@ test "staff login, admin permission, session rotation and logout" {
   assert(table.status == 200)
   assert(table.body.contains("<th>question</th>"))
   assert(table.body.contains("&lt;friendly&gt;"))
+  assert(table.body.contains("?id=1"))
+  let editor = checked(client.get("/admin/questions/?id=1"))
+  assert(editor.body.contains("name=\"title\""))
+  let edit_csrf = token(editor.body)
+  assert(checked(client.post("/admin/questions/?id=1", "title=Unsafe")).status == 403)
+  assert(checked(client.post("/admin/questions/?id=1", "title=&csrf_token={edit_csrf}")).status == 422)
+  assert(checked(client.post("/admin/questions/?id=1", "title=Changed&csrf_token={edit_csrf}")).status == 303)
+  let changed = checked(client.get("/"))
+  assert(changed.body.contains("Changed"))
   let account = checked(client.get("/accounts/login/"))
   let new_csrf = token(account.body)
   assert(!new_csrf.eq(csrf))
@@ -176,4 +186,15 @@ test "staff login, admin permission, session rotation and logout" {
     Err(status) => { assert(status == 403) }
     _ => { panic("expected rejection without a grant") }
   }
+}
+
+test "offline migrations and model edits persist across reopening" {
+  let nonce = crypto.random_hex(8).unwrap()
+  let database = "/tmp/yurt-{nonce}.kv"
+  let original = checked(polls.open_table(database))
+  assert(original.version == 2)
+  assert(checked(polls.rename(database, 1, "Evergreen")))
+  let reopened = checked(polls.open_table(database))
+  assert(reopened.version == 2 && reopened.rows.at(0).title.eq("Evergreen"))
+  let _ = fs.remove_file(database).unwrap()
 }

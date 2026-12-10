@@ -8,7 +8,7 @@ pub struct User { name: String, permissions: List<String> }
 
 pub fn configure(key: view String, settings: view server.SessionConfig) -> Result<Auth, String> {
   let sessions = server.session_store(key, settings)?
-  return Ok(Auth { sessions: move sessions, csrf_key: hash.hmac_sha256(key, "yerux-django-csrf") })
+  return Ok(Auth { sessions: move sessions, csrf_key: hash.hmac_sha256(key, "yerux-yurt-csrf") })
 }
 
 fn token(auth: view Auth, id: view String) -> String { return hash.hmac_sha256(auth.csrf_key, id) }

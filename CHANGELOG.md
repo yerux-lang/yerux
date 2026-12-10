@@ -4,6 +4,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `frameworks/yurt`: a standalone web framework with named routing, model snapshots, migrations, forms and editable admin.
 - `selfhost/lower.yx` copies a by-value aggregate in the thunk of a function used as a value, like Rust.
 
 ## 2.0.0-rc3

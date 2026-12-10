@@ -1510,7 +1510,7 @@ module rewriter qualifies the variant in a pattern too. The struct is `CorsRules
 - `derive FromForm` is not a trait: a generic `query<T>(req)` can not be written.
 - No generic type alias (`type Handler<S> = shared fn(..)`), so the handler signature is written out in the library.
 
-## Rewriting Django (`frameworks/django-like`)
+## Rewriting Django (`frameworks/yurt`)
 
 ### 366. Model projections cannot be derived in a library
 
@@ -1523,7 +1523,7 @@ registered columns.
 
 Given `fn identity<T>(x: T) -> T { return move x }` and `fn use(f: view fn(Int) -> Int) { print(f(1)) }`,
 `use(identity<Int>)` fails to parse and `use(identity)` reports both “cannot be used as a value yet” and
-“variable 'identity' does not exist”. In `django.as_view` a non-capturing closure supplies the concrete call
+“variable 'identity' does not exist”. In `yurt.as_view` a non-capturing closure supplies the concrete call
 and can be stored as a `shared fn`. Related to the diagnostic parity in 305.
 
 ### 368. A library cannot return a borrowed row
@@ -1543,7 +1543,7 @@ The comparable standalone `main` is accepted.
 ### 370. An interpolated integer can be inferred as the app's generic parameter
 
 Adding `print("listening on http://localhost:{port}")` before `server.serve` in
-`frameworks/django-like/src/django.yx` failed while checking the module. It says argument 2 of
+`frameworks/yurt/src/yurt.yx` failed while checking the module. It says argument 2 of
 `std__fmt_val` is Int but T was already fixed to S. An isolated generic function that interpolates
 a port works. The generic server wrapper leaves the startup message to the caller.
 
@@ -1600,6 +1600,21 @@ Binding the result separately and using `match move outcome` works and leaves th
 `nav.current() != route` fails with “the left side is a String value that is not a variable”.
 `!nav.current().eq(route)` works. The existing change for equality on a temporary (the
 `eq_on_temporary` regression) does not cover this form.
+
+## Standalone framework packages
+
+### 379. Yurt has no standard SQLite driver
+
+The standard library has `std.kv` and filesystem primitives, but no SQLite module. Yurt saves typed,
+versioned snapshots in KV, and the Polls commands demonstrate migrations and offline writes without an
+external executable or shared library. A standard SQLite binding would add queries, constraints and transactions.
+
+### 380. File writes cannot run in a Locked.with closure
+
+In Polls, `questions.with(|table| storage.save(store, "polls", table))` is rejected because `std.kv.set`
+may wait via `std.fs.write`. This is an intentional deadlock check. Yurt keeps live web mutations in
+memory and exposes offline writes. A dedicated writer owning the table and handling requests through a
+channel would permit persistent web updates without allowing arbitrary I/O under a lock.
 
 ## Making yarrow a package of its own
 

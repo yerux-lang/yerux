@@ -1,9 +1,9 @@
-import django
+import yurt
 import std.http.server
 
-pub struct Client<S> { inner: server.TestClient<django.App<S>>, cookie: String }
+pub struct Client<S> { inner: server.TestClient<yurt.App<S>>, cookie: String }
 
-pub fn client<S>(site: django.App<S>) -> Client<S> {
+pub fn client<S>(site: yurt.App<S>) -> Client<S> {
   return Client<S> { inner: server.test_client(move site), cookie: String.new() }
 }
 
