@@ -17,8 +17,17 @@ if [[ ! -x $bins/yerux-self ]]; then
   [[ -x $YERUX_RUST ]] || { cargo build -q && YERUX_RUST=$PWD/target/debug/yerux; }
   bins=$tmp/stages
   source selfhost/bootstrap.sh
-  YERUX_SEED=$YERUX_RUST seed_selfhost "$bins" && prepare_selfhost_runtime "$bins" || exit 2
+  YERUX_SEED=$YERUX_RUST seed_selfhost "$bins" || exit 2
+else
+  mkdir -p "$tmp/stages"
+  cp -a "$bins"/{lexer,parser,resolve,types,codegen,fmt,yerux-self} "$tmp/stages/" || exit 2
+  bins=$tmp/stages
+  source selfhost/bootstrap.sh
 fi
+# the names come with the preludes, read from beside the driver: take them from this checkout, as a bootstrap's copy
+# may be missing or older
+set +e
+prepare_selfhost_runtime "$bins" || exit 2
 if ! diff <(bash selfhost/gen_names.sh) selfhost/check/names.yx >&2; then
   echo "selfhost names: selfhost/check/names.yx is stale: run selfhost/gen_names.sh >selfhost/check/names.yx" >&2
   exit 1
