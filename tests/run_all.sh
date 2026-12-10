@@ -65,14 +65,10 @@ mkdir -p "$EXP"
 RES="$(mktemp -d /tmp/yerux_runall.XXXXXX)"
 trap 'rm -rf "$RES"' EXIT
 if [ "${YERUX_SELFHOST:-0}" = 1 ]; then
-  # The selfhost driver's bundled runtime contains only its bootstrap modules.
-  # Overlay the current std sources so imports use this checkout's stdlib.
+  # Programs link preludes and std from a runtime directory. Make it from this checkout's sources: the copy in
+  # target/selfhost/runtime is only as new as the last bootstrap, and a stale one lacks types and functions.
   YERUX_RUNTIME="$RES/runtime"
-  mkdir -p "$YERUX_RUNTIME"
-  cp -R "$ROOT/target/selfhost/runtime/." "$YERUX_RUNTIME/"
-  mkdir -p "$YERUX_RUNTIME/std"
-  cp -R "$ROOT/src/std/." "$YERUX_RUNTIME/std/"
-  cp "$ROOT/src/c_runtime.h" "$ROOT"/src/c_selfhost_*.[ch] "$YERUX_RUNTIME/"
+  bash -c 'source selfhost/bootstrap.sh; prepare_selfhost_runtime "$1"' _ "$RES" || { echo "cannot prepare the selfhost runtime"; exit 2; }
   export YERUX_RUNTIME
 fi
 

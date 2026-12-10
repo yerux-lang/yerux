@@ -898,6 +898,7 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
   let user_lines = read_text(source).split("\n").len()
   args.push(String.from(source))
   args.push("{user_lines}")
+  if build.debug { args.push(String.from("full")) }
   match invoke(generator, args, "checking and generating C for {source}") {
     None => { return false }
     Some(body) => {
