@@ -26,16 +26,22 @@ diagnostics for the current buffer, including unsaved files. Diagnostic spans
 and edit offsets use UTF-16 columns. It checks synchronously on open, change
 and save, and clears diagnostics on close. For file URIs, it then runs
 the selfhost type and ownership checker on the unsaved buffer, with local
-and stdlib imports read from disk. Type checking uses the document directory
-for local imports. Package graphs, unsaved imported buffers and cross-file
-diagnostic locations still require the Rust server.
+and stdlib imports read from disk. The checker resolves local imports from
+the package's `src` directory or, for standalone files, the document's
+directory. Like the Rust server, it reports an imported file's syntax or
+checker error on the entry document, with the original file and position in
+the message. Checking cross-package dependencies and unsaved imported
+buffers still requires the Rust server.
 
 `YERUX=/path/to/yerux-self python3 tests/lsp_session.py --transport` runs the
 shared Rust/selfhost transport session. Use `--syntax` for buffer sync and
 diagnostic messages and ranges, and `--types` for checker diagnostics in an
 unsaved buffer. Use `--definition` for jumps by name to
 top-level declarations in the same open buffer and `--hover` for their
-source signatures. Both use lexical lookup. Local bindings and cross-file navigation still require the Rust server.
+source signatures. Definition also follows qualified names through imports
+within the same package. It reads an open module buffer before consulting
+disk. Use `--imports` to exercise both paths and imported diagnostics. Local bindings and navigation
+across package dependencies still require the Rust server.
 
 ## What it does
 

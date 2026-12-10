@@ -69,6 +69,8 @@ pub struct Types {
   defer_floor: Int,
   frozen: List<Frozen>,
   site_span: String,
+  site_file: String,
+  report_files: Bool,
   // the call being lent to is a method the library writes in Yerux (`sort`), not a built-in operation
   library_call: Bool,
   // the source text of the operand at `named_span` (for "write `x.to_float()`" help)
@@ -148,10 +150,24 @@ fn span_of(tree: view List<ast.AstNode>, index: Int) -> String {
   return String.new()
 }
 
+fn point_file(types: mut Types, tree: view List<ast.AstNode>, node: Int) {
+  if !types.report_files { return }
+  types.site_file.clear()
+  var at = node + 1
+  while at < tree.at(node).end {
+    if tree.at(at).tag == "Pos" {
+      if tree.at(at).end > at + 4 { types.site_file = ast.decoded_name(tree, at + 4) }
+      return
+    }
+    at = tree.at(at).end
+  }
+}
+
 // errors raised from here on are drawn at `node` (when it has a position)
 fn point(types: mut Types, tree: view List<ast.AstNode>, node: Int) {
   let here = span_of(tree, node)
   if here == "" { return }
+  point_file(types, tree, node)
   let tag = String.from(tree.at(node).tag)
   if tag == "Var" || tag == "Field" {
     types.site_name = place_name(tree, node)
@@ -181,6 +197,7 @@ fn point_last_call(types: mut Types, tree: view List<ast.AstNode>, node: Int) {
   var call = -1
   for at in node..tree.at(node).end { if tree.at(at).tag == "Call" { call = at } }
   if call < 0 { return }
+  point_file(types, tree, call)
   let parts = span_of(tree, call).split(":")
   if parts.len() == 3 { types.site_span = "{parts.at(0)}:{parts.at(1)}:{ast.name_at(tree, call, 0).len()}" }
 }
@@ -211,7 +228,10 @@ fn point_through(types: mut Types, tree: view List<ast.AstNode>, first: Int, las
 fn issue(types: mut Types, message: view String) {
   types.messages.push("error: {message}")
   // where it happened: the last expression with a position that the checker finished (codegen draws it)
-  if types.site_span != "" { types.messages.push("span:{types.site_span}") }
+  if types.site_span != "" {
+    types.messages.push("span:{types.site_span}")
+    if types.report_files && types.site_file.len() > 0 { types.messages.push("file:{types.site_file}") }
+  }
   types.errors = types.errors + 1
 }
 
@@ -8406,6 +8426,11 @@ fn check_comptime(types: mut Types, tree: view List<ast.AstNode>) {
 
 pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, verify_ownership: Bool,
     trace: Bool, user_lines: Int) -> Types {
+  return check_file_located(tree, bindings, verify_ownership, trace, user_lines, false)
+}
+
+pub fn check_file_located(tree: view List<ast.AstNode>, bindings: view locals.Locals, verify_ownership: Bool,
+    trace: Bool, user_lines: Int, report_files: Bool) -> Types {
   var types = Types {
     identities: List<Int>.new(), comptime_functions: List<Int>.new(), declarations: List<Int>.new(), captures: List<locals.Capture>.new(),
     constant_names: List<String>.new(), constant_values: List<Int>.new(),
@@ -8414,7 +8439,7 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
     function_params: -1, impl_params: -1, return_type: unknown(),
     verify_ownership: verify_ownership, copy_params: List<String>.new(), ordered_params: List<String>.new(),
     modes: List<String>.new(), moved: List<Bool>.new(), moved_line: List<String>.new(), moved_site: List<String>.new(),
-    loops: List<LoopFlow>.new(), deferred: List<Int>.new(), defer_floor: 0, frozen: List<Frozen>.new(), site_span: String.new(), library_call: false, site_name: String.new(), named_span: String.new(), thread_bound: List<String>.new(), externs: List<String>.new(), in_drop: false, operand: false,
+    loops: List<LoopFlow>.new(), deferred: List<Int>.new(), defer_floor: 0, frozen: List<Frozen>.new(), site_span: String.new(), site_file: String.new(), report_files: report_files, library_call: false, site_name: String.new(), named_span: String.new(), thread_bound: List<String>.new(), externs: List<String>.new(), in_drop: false, operand: false,
     trace: trace, expressions: List<String>.new(), messages: List<String>.new(), equal_types: List<String>.new(), lead: -1, variadics: List<String>.new(), lead_type: String.new(), shown_types: List<String>.new(),
     ordered_types: List<String>.new(), aliases: List<String>.new(),
     derived_clones: List<String>.new(), clone_impls: List<CloneImpl>.new(), drop_impls: List<DropImpl>.new(),
@@ -8731,6 +8756,7 @@ pub fn check_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, ve
     types.ordered_params = copy_names(types.signatures.at(fun.signature).ordered_params)
     types.in_drop = has_drop(types, types.signatures.at(fun.signature).owner) &&
       types.signatures.at(fun.signature).name == "drop" && types.signatures.at(fun.signature).receiver == "Mut"
+    point_file(types, tree, fun.node)
     let body = ast.child(tree, fun.node, 4)
     let exits = check_body(types, state, tree, body)
     if state.expected != "nothing" && state.expected != "?" && !body_returns(types, tree, body) {
