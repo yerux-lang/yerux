@@ -1548,12 +1548,12 @@ not type `v` by the list: `args.set(0, ("id", "x"))` was rejected in `yerux`. Th
 Test `tests/worker_list_set_literals.yx`. The IR of `set` in this case still differs between the two lowerers, with
 the same behaviour.
 
-### 370. An interpolated integer can be inferred as the app's generic parameter
+### 370. Fixed: an interpolated integer could be inferred as the app's generic parameter
 
-Adding `print("listening on http://localhost:{port}")` before `server.serve` in
-`frameworks/yurt/src/yurt.yx` failed while checking the module. It says argument 2 of
-`std__fmt_val` is Int but T was already fixed to S. An isolated generic function that interpolates
-a port works. The generic server wrapper leaves the startup message to the caller.
+Adding `print("listening on http://localhost:{port}")` before `server.serve` in the generic `yurt.serve<S>` failed
+with “argument 2 of `std__fmt_val` is Int but T was already fixed to S”. It no longer reproduces: that `print` now
+builds with the Polls example. `tests/mod_ok/generic_interpolation` keeps the case (an imported generic function that
+interpolates an integer, in a program with workers).
 
 ### 371. A test with the same basename as a src module imports itself
 
