@@ -5050,6 +5050,19 @@ fn move_parts(l: mut Lower, tree: view List<ast.AstNode>, pattern: Int, s: view 
   var moves = false
   var at = list + 1
   var k = 0
+  // a pattern inside an owned payload borrows the parts: nothing moves and the temporary is released as it is
+  var probe = list + 1
+  var position = 0
+  while probe < tree.at(list).end {
+    let kind = tag(tree, probe)
+    let plain = kind == "Wild" || (kind == "Bind" && tree.at(ast.child(tree, probe, 1)).tag == "_")
+    if !plain && owns(l, carried(l, s.ty, e, v, position)) {
+      bind_parts(l, tree, pattern, s, true)
+      return
+    }
+    position = position + 1
+    probe = tree.at(probe).end
+  }
   while at < tree.at(list).end {
     let held = carried(l, s.ty, e, v, k)
     if owns(l, held) && tree.at(at).tag != "Wild" { moves = true }
@@ -5460,6 +5473,24 @@ fn assign_tuple(l: mut Lower, tree: view List<ast.AstNode>, target: Int, init: I
   }
 }
 
+// `place(..)? = value` of a value that owns memory: the value is evaluated and held first, so that leaving at the `?`
+// releases it
+fn assign_after_value(l: mut Lower, tree: view List<ast.AstNode>, target: Int, init: Int) {
+  if is_element(l, tree, target) { unsupported("an element assigned before `?` in its list") }
+  let ty = type_of(l, init)
+  let mark = l.owned.len()
+  let value = expression(l, tree, init)
+  var held = value
+  if !fresh(l, tree, init) { held = copy_temporary(l, value, ty) }
+  let flag = track(l, -1, held, ty)
+  let at = place(l, tree, target)
+  let address = offset_by(l, at.base, at.offset)
+  clear_flag(l, flag)
+  drop_value(l, ty, address, 0)
+  copy_words(l, address, held, words(l, ty))
+  leave(l, mark)
+}
+
 fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   let kind = tag(tree, node)
   lend_functions(l, tree, node)
@@ -5504,7 +5535,8 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     let target = ast.child(tree, node, 0)
     let init = ast.child(tree, node, 1)
     if owns(l, expression_type(l, init)) && can_propagate(tree, target) {
-      unsupported("an owned assignment before `?` in its target")
+      assign_after_value(l, tree, target, init)
+      return
     }
     // `(a, b) = value`: the whole value first, then each place takes its part
     if tree.at(target).tag == "StructLit" && ast.name_at(tree, target, 0).starts_with("$tuple") {
