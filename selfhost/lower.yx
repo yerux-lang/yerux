@@ -577,7 +577,13 @@ fn is_variant(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
     let head = ast.child(tree, node, 0)
     if tree.at(head).tag != "Var" || l.bound.identities.at(head) >= 0 { return false }
     let name = ast.name_at(tree, head, 0)
-    return declared(l, name) >= 0
+    let e = declared(l, name)
+    if e < 0 { return false }
+    // `Colour.default()` calls a function of the enum, it names no variant
+    for v in 0..l.sums.at(e).cases.len() {
+      if l.sums.at(e).cases.at(v).name == ast.name_at(tree, node, 1) { return true }
+    }
+    return false
   }
   // `Option<T>.None` names a variant of a generic enum with its arguments
   if tree.at(node).tag == "GenericMember" {
@@ -1819,7 +1825,7 @@ fn method_owner(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Strin
     return type_terms.apply(name, concrete)
   }
   let receiver = ast.child(tree, node, 0)
-  if tree.at(receiver).tag == "Var" && l.bound.identities.at(receiver) < 0 {
+  if tree.at(receiver).tag == "Var" && l.bound.identities.at(receiver) < 0 && constant_item(l, tree, receiver) < 0 {
     // `Shared.new(v)` leaves its type arguments to the result
     let name = ast.name_at(tree, receiver, 0)
     let made = expression_type(l, node)
@@ -7394,7 +7400,7 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
   // method or its type (`Shared.new(x)`) has parameters that only the arguments give
   var early = false
   let receiver = node + 1
-  if tree.at(node).tag == "Method" && !(tree.at(receiver).tag == "Var" && l.bound.identities.at(receiver) < 0) {
+  if tree.at(node).tag == "Method" && !(tree.at(receiver).tag == "Var" && l.bound.identities.at(receiver) < 0 && constant_item(l, tree, receiver) < 0) {
     let owner = method_owner(l, tree, node)
     let found = find_method(l, owner, method_name(tree, node), "")
     early = found >= 0 && l.templates.at(found).method_params.len() == 0
