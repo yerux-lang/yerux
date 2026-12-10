@@ -2,8 +2,9 @@
 
 Yerux is an experimental compiled language with explicit ownership, second-class borrows (no lifetimes), checked
 arithmetic, traits and generics (monomorphised), closures, iterators, `Drop`, OS threads, and a standard library
-written in Yerux itself. The compiler is written in Rust (`src/`) and is being rewritten in Yerux piece by piece
-(`selfhost/`). Current version: **1.1.0** ([CHANGELOG.md](CHANGELOG.md)).
+written in Yerux itself. The released compiler is written in Rust (`src/`). A second one, written in Yerux
+(`selfhost/`), builds itself and, once installed on Linux x86-64, needs neither Rust nor a C compiler; it does not
+yet build every program ([details](docs/TOOLCHAIN_FREE.md)). Current version: **1.1.0** ([CHANGELOG.md](CHANGELOG.md)).
 
 Two backends share one front end: a C backend (the default, through `cc`; it is the test oracle) and a native
 backend that writes x86-64 Linux ELF files by itself, plus Linux AArch64 and Windows x86-64 (PE) targets.
@@ -58,7 +59,7 @@ The VS Code extension lives in `editors/vscode`.
   `tests/doctests.sh`, so it cannot drift from the compiler.
 - [Guide](docs/GUIDE.md): the one-page tour (also doc-tested).
 - [Language specification](SPEC.md) and [backend status](BACKEND.md).
-- [Standard library](docs/STDLIB.md) (prelude and the 30 `std.*` modules) and the area references:
+- [Standard library](docs/STDLIB.md) (prelude and the 33 `std.*` modules) and the area references:
   [I/O](docs/STDLIB_IO.md), [system](docs/STDLIB_SYSTEM.md), [processes](docs/STDLIB_PROCESS.md),
   [network](docs/NET.md), [HTTP](docs/HTTP.md), [regex/csv/toml](docs/REGEX_CSV_TOML.md), [kv](docs/STDLIB_KV.md),
   [compress](docs/STDLIB_COMPRESS.md), [sync](docs/STDLIB_SYNC.md), [Unicode](docs/UNICODE.md).
@@ -66,6 +67,7 @@ The VS Code extension lives in `editors/vscode`.
   [iterators](docs/ITERATORS.md), [errors](docs/ERRORS.md), [concurrency](docs/CONCURRENCY.md),
   [arrays and slices](docs/ARRAYS.md), [ranges](docs/RANGES.md), [compile-time evaluation](docs/COMPTIME.md),
   [FFI](docs/FFI.md), [packages](docs/PACKAGES.md).
+- Without Rust or `cc`: [what works, what does not, and the binary seed](docs/TOOLCHAIN_FREE.md).
 - Tools: [language server](docs/LSP.md) and [VS Code extension](editors/vscode/README.md), [self-hosting](docs/SELFHOST.md),
   [running the test suite](docs/TESTING.md), [performance](docs/PERF.md).
 - [Roadmap](docs/ROADMAP.md): milestones with measured progress. [Glossary](docs/GLOSSARY.md), [friction log](docs/FRICTION.md).

@@ -53,7 +53,7 @@ the supported platforms and options. [1.x compatibility policy](COMPATIBILITY.md
 
 | Area | Yerux 1.x | Proposed 2.0 behavior to verify |
 | --- | --- | --- |
-| Linux x86-64 and AArch64 | The Rust driver normally uses C and supports an explicit `--native` build. | The Yerux driver defaults to its own native backend and can build ordinary Yerux programs without Rust or cc. `--native` continues to select that behavior. |
+| Linux x86-64 and AArch64 | The Rust driver normally uses C and supports an explicit `--native` build. | The Yerux driver defaults to its own native backend and builds programs without Rust or cc, though [not yet every program](TOOLCHAIN_FREE.md#what-does-not-work-yet). `--native` continues to select that behavior. |
 | Backend-specific options | `--selfhost` opts into the experimental front end. `yerux c` emits C; `YERUX_CC` selects a C compiler. | Check the RC notes before carrying over `--selfhost`, `YERUX_CC`, or C export steps in CI. |
 | Packages and build artifacts | `--locked` uses the checked-in lockfile. | A valid 1.x lock remains readable in locked mode without a rewrite. Rebuild cached outputs and `.yxo` artifacts with the selected compiler. |
 | Windows native PE | Experimental. | Consult the RC target matrix before changing a Windows build. |
