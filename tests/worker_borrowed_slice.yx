@@ -1,0 +1,18 @@
+// mode: run
+// In a program with workers, a slice lent after an owned argument has its bounds checked while the argument is held
+
+fn many(prefix: String, items: view [String]) { print("{prefix} {items.len()} {items.at(0)}") }
+
+fn label(n: Int) -> String { return "row {n}" }
+
+fn from() -> Int { return 1 }
+
+fn main() {
+  var tags = List<String>.new()
+  for k in 0..3 { tags.push("t{k}") }
+  scope {
+    let done = spawn move { print("worker") }
+    done.join()
+  }
+  many(label(1), tags[from()..3])
+}

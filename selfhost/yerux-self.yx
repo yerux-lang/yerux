@@ -1152,10 +1152,14 @@ struct TestCounts { passed: Int, failed: Int }
 
 fn run_test_program(exe: view String, name: view String, counts: mut TestCounts) {
   var args = List<String>.new()
-  args.push(String.from("--kill-after=1s"))
-  args.push(String.from("30s"))
-  args.push(String.from(exe))
-  match process.run("timeout", args) {
+  var program = String.from(exe)
+  if on_path("timeout") {
+    args.push(String.from("--kill-after=1s"))
+    args.push(String.from("30s"))
+    args.push(String.from(exe))
+    program = String.from("timeout")
+  }
+  match process.run(program, args) {
     Err(error) => {
       counts.failed = counts.failed + 1
       print("  FAIL  {name}")
@@ -1311,6 +1315,7 @@ fn run_tests(cli: view List<String>) -> Int {
       if !source_files(input, files, false, true) { test_usage(); return 2 }
     }
   }
+  if !on_path("timeout") { io.eprintln("yerux-self: timeout not found: tests run without a time limit") }
   var counts = TestCounts { passed: 0, failed: 0 }
   var args = List<String>.new()
   for shown in files {
@@ -1599,6 +1604,72 @@ fn run_lsp(cli: view List<String>) -> Int {
   }
 }
 
+// whether a program of the host is in PATH
+fn on_path(name: view String) -> Bool {
+  match env.get("PATH") {
+    None => { return false }
+    Some(dirs) => {
+      for dir in dirs.split(":") {
+        if dir.len() > 0 && fs.is_file(path.join(dir, name)) { return true }
+      }
+    }
+  }
+  return false
+}
+
+// the version of this installation, written next to the runtime when it was built
+fn installed_version(stages: view String) -> String {
+  match fs.read_to_string(path.join(stages, "runtime/VERSION")) {
+    Ok(text) => { return text.trim().to_string() }
+    Err(error) => { return String.from("(unknown version)") }
+  }
+}
+
+// `yerux-self version` and `doctor`; doctor returns 1 when this installation cannot build programs
+fn run_about(command: view String) -> Int {
+  let exe = match env.current_exe() {
+    Err(error) => { report("locating stage binaries", error.message); return 1 }
+    Ok(exe) => move exe
+  }
+  let stages = path.parent(exe)
+  print("yerux-self {installed_version(stages)}")
+  if command == "version" { return 0 }
+  print("  binary:      {exe}")
+  var broken = false
+  let runtime = path.join(stages, "runtime")
+  if check_native(stages, runtime, "x64") == 0 {
+    print("  native:      ok")
+  } else {
+    print("  native:      MISSING")
+    broken = true
+  }
+  for tool in String.from("mkdir,mktemp,mv,rm,cp,pwd,uname,env,realpath,test,find").split(",") {
+    if !on_path(tool) {
+      print("  {tool}:       MISSING (needed to build)")
+      broken = true
+    }
+  }
+  for entry in String.from("timeout=tests run without a time limit,flock=projects with dependencies,git=Git dependencies").split(",") {
+    let parts = entry.split("=")
+    let tool = String.from(parts.at(0))
+    if on_path(tool) { print("  {tool}: ok") }
+    else { print("  {tool}: not found (optional: {parts.at(1)})") }
+  }
+  var cc = String.new()
+  match env.get("YERUX_CC") {
+    Some(chosen) => { cc = move chosen }
+    None => {
+      for name in String.from("cc,gcc,clang").split(",") {
+        if cc.len() == 0 && on_path(name) { cc = String.from(name) }
+      }
+    }
+  }
+  if cc.len() > 0 { print("  C compiler:  {cc} (only for --backend-c)") }
+  else { print("  C compiler:  not found (optional: only for --backend-c)") }
+  if broken { return 1 }
+  return 0
+}
+
 fn usage() {
   print("usage: yerux-self [build|check|c] [FILE.yx|PROJECT_DIR|yerux.toml] [-o OUTPUT] [--debug|--release] [--no-opt] [--runtime DIRECTORY] [--locked] [--native|--backend-c|--emit-ast|--keep-c] [--target x86-64|aarch64] | --stage2 [--sources DIR] [-o DIR]")
   print("usage: yerux-self run [FILE.yx|PROJECT_DIR|yerux.toml] [--native|--backend-c] [-- PROGRAM_ARGS...]")
@@ -1607,6 +1678,7 @@ fn usage() {
   doc_usage()
   print("usage: yerux-self lsp [--stdio]")
   print("usage: yerux-self new|add|remove|lock|update [--help]")
+  print("usage: yerux-self version|doctor")
 }
 
 // Rebuild every compiler stage (and this driver) from `sources` with the stages installed next to this
@@ -1654,6 +1726,11 @@ fn build_stage2(stages: view String, runtime: view String, sources: view String,
 
 fn main() {
   let cli = env.args()
+  if cli.len() == 2 && (cli.at(1) == "version" || cli.at(1) == "--version" || cli.at(1) == "-V") {
+    env.exit(run_about("version"))
+    return
+  }
+  if cli.len() == 2 && cli.at(1) == "doctor" { env.exit(run_about("doctor")); return }
   if cli.len() > 1 && cli.at(1) == "test" { env.exit(run_tests(cli)); return }
   if cli.len() > 1 && cli.at(1) == "fmt" { env.exit(run_fmt(cli)); return }
   if cli.len() > 1 && cli.at(1) == "doc" { env.exit(run_doc(cli)); return }

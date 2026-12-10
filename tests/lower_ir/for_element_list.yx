@@ -1,0 +1,30 @@
+// `for` over a list that is itself an element, and `byte` of a temporary String
+struct Table { rows: List<List<Int>>, names: List<List<String>> }
+
+fn word(k: Int) -> String { return "w{k}" }
+
+fn main() {
+  var rows = List<List<Int>>.new()
+  var names = List<List<String>>.new()
+  for k in 0..3 {
+    var row = List<Int>.new()
+    row.push(k)
+    row.push(k + 10)
+    rows.push(move row)
+    var group = List<String>.new()
+    group.push(word(k))
+    names.push(move group)
+  }
+  let t = Table { rows: move rows, names: move names }
+  for k in 0..3 {
+    for x in t.rows.at(k) { print(x) }
+    for name in t.names.at(k) { print(name) }
+  }
+  print(word(7).byte(0))
+  print(word(7).byte(word(1).byte(1) - 48))
+  var total = 0
+  for x in t.rows.at(2) {
+    if x > 0 { total = total + x }
+  }
+  print(total)
+}

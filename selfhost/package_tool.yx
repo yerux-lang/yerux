@@ -198,7 +198,7 @@ fn new_project(root: view String) -> Result<Int, String> {
   }
   let src = fs.create_dir_all(path.join(root, "src")).map_err(|error| String.from(error.message))?
   let tests = fs.create_dir_all(path.join(root, "tests")).map_err(|error| String.from(error.message))?
-  let program = write_new(main, "fn main() {{\n    print(\"Hello from Yerux!\")\n}}\n")?
+  let program = write_new(main, "fn main() {{\n  print(\"Hello from Yerux!\")\n}}\n")?
   match write_new(manifest, "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n") {
     Err(error) => {
       let removed = fs.remove_file(main)

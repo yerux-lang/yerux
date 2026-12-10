@@ -1269,7 +1269,7 @@ that code.
 
 ### 345. Audit: using Yerux without Rust or `cc`
 
-Checked with a native installation and no toolchain in `PATH` (`docs/TOOLCHAIN_FREE.md`). Open, all in the compiler:
+Checked with a native installation and no toolchain in `PATH` (`docs/TOOLCHAIN_FREE.md`). Found, all in the compiler (fixed by 346 and 347):
 
 - `yerux-self build` stops with `lower: unsupported: a borrowed place of this kind after an owned argument in a
   program with workers` for the server examples (10 of the 12 `examples/` that fail; the other two are `for`
@@ -1280,3 +1280,37 @@ Checked with a native installation and no toolchain in `PATH` (`docs/TOOLCHAIN_F
 - Without `timeout` in `PATH`, `yerux-self test` reports each test as failed.
 - `tests/selfhost_diagnostics.sh` still runs `step_zero_runtime` on the C backend, saying native lowering lacks ranges
   with a step; the native build now gives the same output.
+
+### 346. Native selfhost lowering stopped at server programs
+
+With workers, the operands before a borrowed place are held while its indexes are evaluated and the place is checked.
+`selfhost/lower.yx` only handled a variable, a field chain, or one element of one, so `request.headers` of a list
+element stopped 10 examples with `a borrowed place of this kind after an owned argument`. It now mirrors
+`capture_place_inputs` of the Rust checker: every element index in the chain is evaluated once, and what is under a
+slice is left to the place itself. The reproducer also showed that the C backend emitted `&` of a slice header there
+(`lvalue required`); the check now evaluates the slice. Tests: `tests/lower_ir/worker_borrowed_places.yx`,
+`tests/worker_borrowed_slice.yx`.
+
+### 347. Toolchain-free gaps found by the audit of friction 345
+
+Fixed: both `new` templates indent with 2 spaces, as `fmt` does; `yerux-self version` reads `runtime/VERSION`
+(installed with the runtime and kept in binary seeds) and `yerux-self doctor` checks the stages and host tools;
+`yerux-self test` runs the tests without a limit, and says so, when `timeout` is missing; `docs/CLI.md` no longer
+says that `yerux-self fmt` takes explicit files only; `tests/selfhost_diagnostics.sh` runs `step_zero_runtime` on the
+default backend.
+
+### 348. The last two examples that did not build natively
+
+`rxdfa` iterates a list that is an element of another (`for pc in d.raw.at(s)`) and `gradebook` takes a byte of a
+returned String (`s.letter().byte(0)`). `selfhost/lower.yx` now lowers both, with the same IR as Rust
+(`tests/lower_ir/for_element_list.yx`), so every numbered and `examples/real/` program builds natively.
+
+### 349. Test programs that did not build natively
+
+A survey of `tests/` and `examples/` (without the `e*` ones) found 14 programs that the Rust compiler builds and
+native lowering rejected. Fixed, with the same IR as Rust: math functions of Float32, conversions between UInt64 and
+the floats, `unchecked(x)` (the type stage left it without a type) and `A(s) | B(s)` patterns. Open, 9:
+arrays in `==` and interpolation (2), `clone` of a derived tuple holding an array, a field or `to_string` of a type
+parameter in a generic impl (2), a user iterator's `map`, a nested pattern over a moved payload, a generic `sort`
+with a named function, and an owned assignment before `?` in its target.
+

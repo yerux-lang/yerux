@@ -67,22 +67,17 @@ for name in nesting_near_limit; do
   fi
 done
 
-# The C backend reports the span for a computed zero step. Native lowering
-# of ranges with a step is still pending.
-if [[ -f $bins/runtime/c_runtime.h ]]; then
-  name=step_zero_runtime
-  status=0
-  "$driver" build --backend-c "tests/$name.yx" -o "$tmp/program" >/dev/null
-  "$tmp/program" >"$tmp/out" 2>"$tmp/err" || status=$?
-  if [[ $status != "$(cat "tests/expected/$name.code")" ]] ||
-      ! cmp -s "tests/expected/$name.out" "$tmp/out" ||
-      ! cmp -s "tests/expected/$name.stderr" "$tmp/err"; then
-    printf 'selfhost diagnostics: %s differs (exit %s)\n' "$name" "$status" >&2
-    diff -u "tests/expected/$name.stderr" "$tmp/err" >&2 || true
-    failures=$((failures + 1))
-  fi
-else
-  printf 'selfhost diagnostics: step_zero_runtime requires the C backend\n'
+# A computed zero step panics with the span of the range.
+name=step_zero_runtime
+status=0
+"$driver" build "${backend[@]}" "tests/$name.yx" -o "$tmp/program" >/dev/null
+"$tmp/program" >"$tmp/out" 2>"$tmp/err" || status=$?
+if [[ $status != "$(cat "tests/expected/$name.code")" ]] ||
+    ! cmp -s "tests/expected/$name.out" "$tmp/out" ||
+    ! cmp -s "tests/expected/$name.stderr" "$tmp/err"; then
+  printf 'selfhost diagnostics: %s differs (exit %s)\n' "$name" "$status" >&2
+  diff -u "tests/expected/$name.stderr" "$tmp/err" >&2 || true
+  failures=$((failures + 1))
 fi
 
 printf 'selfhost diagnostics: %d full diagnostics, %d failures\n' "${#full[@]}" "$failures"

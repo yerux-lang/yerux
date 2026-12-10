@@ -5101,6 +5101,11 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
       else { issue(types, String.from("use spawn to start a recoverable worker")) }
       return unknown()
     }
+    // the value of `unchecked(x)` is the range the place asks for
+    if id < 0 && sig < 0 && n == "unchecked" && hint.starts_with("Int<") && child_count(tree, args) == 1 {
+      let given = infer_expr(types, tree, args + 1, "")
+      return String.from(hint)
+    }
     if id < 0 && sig < 0 {
       if n == "Some" {
         return nominal_constructor(types, tree, String.from("Option"), n, args, hint)

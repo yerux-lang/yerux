@@ -4,6 +4,15 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux-self build` lowers the math functions of Float32, UInt64 to and from the floats, `unchecked(x)` and
+  or-patterns that name payloads (friction 349).
+- `yerux-self build` compiles every example natively: `for` over a list that is an element (`grid.at(i)`) and
+  `byte` of a temporary String are lowered (friction 348).
+- `yerux-self` has `version` and `doctor`, and `test` runs without `timeout` in `PATH`. `yerux new` writes a file
+  that `fmt --check` accepts (friction 347).
+- `yerux-self build` compiles server programs natively: in a program with workers, any borrowed place (a field of a
+  list element, nested elements, a slice) can follow an owned argument. The C backend no longer fails on a slice
+  there (friction 346).
 - `docs/TOOLCHAIN_FREE.md` says what works without Rust or `cc`, what does not, and how to verify a binary seed;
   stale self-hosting claims are gone from the other pages (friction 345).
 - `docs/WEB_GUIDE.md` builds a web application step by step; its blocks are doc-tested (friction 344).
