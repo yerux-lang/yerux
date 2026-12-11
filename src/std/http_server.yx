@@ -27,6 +27,8 @@ import std.path
 import std.hash
 import std.text as textlib
 import std.time
+import std.base64
+import std.websocket
 
 /// Size and time limits. `config()` gives the defaults; change fields of the returned value.
 pub struct Config {
@@ -136,6 +138,15 @@ pub trait Handler {
   /// An answer written as it is made (server-sent events, a long download). The connection closes when it returns;
   /// until then it occupies one of the `workers`.
   fn stream(view self, req: view Request, out: mut Stream) {}
+
+  /// Whether to take the WebSocket handshake `req` (asked only for requests with `Upgrade: websocket`). A browser
+  /// lets any site open a WebSocket and sends the cookies along, so check `same_origin` (or the Origin header)
+  /// before trusting a cookie. False leaves the request to `handle`.
+  fn upgrades(view self, req: view Request) -> Bool { return false }
+
+  /// The upgraded connection (std.websocket). It is closed when this returns; until then it occupies one of the
+  /// `workers`.
+  fn upgraded(view self, req: view Request, socket: mut websocket.Socket) {}
 }
 
 // ───────────────────────── responses ─────────────────────────
@@ -170,6 +181,7 @@ pub fn add_header(r: mut Response, name: view String, value: view String) {
 pub fn reason(status: Int) -> Text {
   match status {
     100 => { return "Continue" }
+    101 => { return "Switching Protocols" }
     200 => { return "OK" }
     201 => { return "Created" }
     202 => { return "Accepted" }
@@ -194,6 +206,7 @@ pub fn reason(status: Int) -> Text {
     415 => { return "Unsupported Media Type" }
     417 => { return "Expectation Failed" }
     422 => { return "Unprocessable Content" }
+    426 => { return "Upgrade Required" }
     429 => { return "Too Many Requests" }
     431 => { return "Request Header Fields Too Large" }
     500 => { return "Internal Server Error" }
@@ -1212,6 +1225,18 @@ impl<H: Handler> TestClient<H> {
     match parse(raw, 0, self.cfg) {
       Done(req, used) => {
         if used != raw.len() { return Err("test client accepts exactly one request") }
+        if asks_websocket(req) && self.handler.upgrades(req) {
+          // no socket here: only the answer to the handshake
+          match handshake(req) {
+            Ok(accept) => {
+              var switch = empty(101)
+              add_header(switch, "Upgrade", "websocket")
+              add_header(switch, "Sec-WebSocket-Accept", accept)
+              return Ok(move switch)
+            }
+            Err(refusal) => { return Ok(move refusal) }
+          }
+        }
         if self.handler.streams(req) {
           var out = new_stream(None, stop_handle(), self.cfg)
           self.handler.stream(req, out)
@@ -1230,6 +1255,61 @@ impl<H: Handler> TestClient<H> {
       }
     }
   }
+}
+
+// ───────────────────────── upgrading ─────────────────────────
+
+// is `token` one of the comma-separated words of the header?
+fn has_token(req: view Request, name: Text, token: view String) -> Bool {
+  match header(req, name) {
+    Some(value) => {
+      let parts = value.to_lower().split(",")
+      for i in 0..parts.len() {
+        if parts.at(i).trim().eq(token) { return true }
+      }
+    }
+    None => {}
+  }
+  return false
+}
+
+fn asks_websocket(req: view Request) -> Bool { return has_token(req, "upgrade", "websocket") }
+
+// the Sec-WebSocket-Accept of a well formed handshake, or the answer that refuses it (RFC 6455, 4.2)
+fn handshake(req: view Request) -> Result<String, Response> {
+  if !req.method.eq("GET") || req.minor != 1 || !has_token(req, "connection", "upgrade") {
+    return Err(text(400, "not a WebSocket handshake"))
+  }
+  let version = header(req, "sec-websocket-version").unwrap_or(String.new())
+  if !version.eq("13") {
+    var answer = text(426, "WebSocket version 13 is required")
+    add_header(answer, "Sec-WebSocket-Version", "13")
+    return Err(move answer)
+  }
+  let key = header(req, "sec-websocket-key").unwrap_or(String.new())
+  var sound = key.len() == 24
+  if sound {
+    match base64.decode_bytes(key) {
+      Ok(nonce) => { sound = nonce.len() == 16 }
+      Err(_) => { sound = false }
+    }
+  }
+  if !sound { return Err(text(400, "invalid Sec-WebSocket-Key")) }
+  return Ok(websocket.accept_key(key))
+}
+
+/// True when the request has no Origin (not from a browser) or its Origin names the same host as its Host header.
+/// The check against other sites opening a WebSocket, or posting, with the visitor's cookies.
+pub fn same_origin(req: view Request) -> Bool {
+  let origin = match header(req, "origin") {
+    Some(value) => { value.to_lower() }
+    None => { return true }
+  }
+  let host = match header(req, "host") {
+    Some(value) => { value.to_lower() }
+    None => { return false }
+  }
+  return origin.eq("http://{host}") || origin.eq("https://{host}")
 }
 
 // ───────────────────────── streaming ─────────────────────────
@@ -1568,6 +1648,9 @@ impl Stop {
   fn share(view self) -> Stop {
     return Stop { flag: self.flag.clone() }
   }
+
+  // the flag itself, for std.websocket
+  fn watch(view self) -> Shared<Atomic<Bool>> { return self.flag.clone() }
 }
 
 fn is_timeout(e: view io.IoError) -> Bool {
@@ -1600,6 +1683,22 @@ fn serve_connection<H: Handler>(stream: net.TcpStream, handler: view H, cfg: vie
         continued = false
         started = 0
         served = served + 1
+        if asks_websocket(req) && handler.upgrades(req) {
+          match handshake(req) {
+            Ok(accept) => {
+              let switch = "HTTP/1.1 101 Switching Protocols\r\nServer: yerux\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+              if !send(stream, switch, cfg) { return served }
+              var socket = websocket.server_end(move stream, buf, cfg.max_body, cfg.write_timeout_ms, stop.watch())
+              handler.upgraded(req, socket)
+              let code = if stop.requested() { 1001 } else { 1000 }
+              socket.close(code, "")
+            }
+            Err(refusal) => {
+              let sent = send(stream, render(refusal, false, true), cfg)
+            }
+          }
+          return served
+        }
         if handler.streams(req) {
           var out = new_stream(Some(move stream), stop, cfg)
           handler.stream(req, out)

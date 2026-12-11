@@ -16,6 +16,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tests/check_mode.sh --new reads the history
       - uses: actions/cache@v4
         with:
           path: |
@@ -35,6 +37,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tests/check_mode.sh --new reads the history
       - uses: actions/cache@v4
         with:
           path: |

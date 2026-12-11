@@ -81,6 +81,7 @@ pkg std.crypto, func hash_password_with(password: view String, iterations: Int) 
 pkg std.crypto, func pbkdf2_sha256(password: view String, salt: view String, iterations: Int, length: Int) String
 pkg std.crypto, func random_bytes(n: Int) Result<List<UInt8>, io.IoError>
 pkg std.crypto, func random_hex(n: Int) Result<String, io.IoError>
+pkg std.crypto, func sha1(data: view String) String
 pkg std.crypto, func verify_password(password: view String, stored: view String) Bool
 pkg std.csv, func parse(input: view String) List<List<String>>
 pkg std.csv, func parse_checked(input: view String) Result<List<List<String>>, String>
@@ -204,6 +205,7 @@ pkg std.http_server, func reason(status: Int) Text
 pkg std.http_server, func render(r: view Response, head_only: Bool, close: Bool) String
 pkg std.http_server, func response(status: Int, content_type: Text, body: view String) Response
 pkg std.http_server, func router() Router
+pkg std.http_server, func same_origin(req: view Request) Bool
 pkg std.http_server, func serve<H: Handler>(listener: view net.TcpListener, handler: Shared<H>, cfg: view Config, stop: view Stop) Summary
 pkg std.http_server, func session_config() SessionConfig
 pkg std.http_server, func session_store(key: view String, cfg: view SessionConfig) Result<SessionStore, String>
@@ -512,3 +514,6 @@ pkg std.validation, func is_empty(errors: view Errors) Bool
 pkg std.validation, func len(errors: view Errors) Int
 pkg std.validation, func message_at(errors: view Errors, index: Int) String
 pkg std.validation, func new() Errors
+pkg std.websocket, func accept_key(key: view String) String
+pkg std.websocket, func connect(addr: view net.SocketAddr, path: view String, headers: view List<String>, timeout_ms: Int) Result<Socket, String>
+pkg std.websocket, func server_end(conn: net.TcpStream, early: view String, largest: Int, write_timeout_ms: Int, stop: Shared<Atomic<Bool>>) Socket

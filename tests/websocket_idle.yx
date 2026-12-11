@@ -1,0 +1,55 @@
+// mode: run
+// Both ends of a silent WebSocket sleep in the kernel (tests/channel_idle.sh measures it).
+import std.http.server
+import std.io
+import std.net
+import std.websocket
+
+struct App {}
+
+impl server.Handler for App {
+  fn handle(view self, req: view server.Request) -> server.Response { return server.empty(404) }
+
+  fn upgrades(view self, req: view server.Request) -> Bool { return true }
+
+  // waits without a limit for the one message of the client
+  fn upgraded(view self, req: view server.Request, socket: mut websocket.Socket) {
+    match socket.receive(0) {
+      Text(message) => { let sent = socket.send_text(message) }
+      _ => {}
+    }
+  }
+}
+
+fn client(port: Int, stop: server.Stop) -> String {
+  let none = List<String>.new()
+  var socket = websocket.connect(net.address("127.0.0.1", port).unwrap(), "/", none, 3000).unwrap()
+  var report = String.new()
+  match socket.receive(1500) {
+    Timeout => { report.push_str("quiet") }
+    _ => { report.push_str("noise") }
+  }
+  io.sleep_ms(500)
+  let sent = socket.send_text("done")
+  match socket.receive(3000) {
+    Text(message) => { report.push_str(" {message}") }
+    _ => { report.push_str(" lost") }
+  }
+  stop.request()
+  return report
+}
+
+fn main() {
+  let l = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(l).unwrap().port
+  let stop = server.stop_handle()
+  scope {
+    let s = stop.share()
+    let h = spawn move || client(port, move s)
+    let summary = server.serve(l, Shared.new(App {}), server.config(), stop)
+    match h.join() {
+      Ok(r) => { print(r) }
+      Err(e) => { print("client thread failed") }
+    }
+  }
+}

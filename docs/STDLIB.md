@@ -770,7 +770,7 @@ Rules that follow from the language and apply to the calls below:
 - Function arguments are `view fn(..)`: write the closure in place (`|x: view Int| -> Int { return x + 1 }`) or pass a variable holding a function; it may capture local variables.
 - Offsets are byte offsets and always on character boundaries.
 
-**Index** (all 34 modules of `src/std/`; each one is a file of Yerux):
+**Index** (all 35 modules of `src/std/`; each one is a file of Yerux):
 
 | Module | What | Detailed reference |
 |---|---|---|
@@ -779,7 +779,7 @@ Rules that follow from the language and apply to the calls below:
 | `std.math`, `std.rand` | integer helpers and constants; deterministic generator | below |
 | `std.collections`, `std.sort`, `std.iter` | queues/heaps/ordered maps, sorting and searching, list helpers | below |
 | `std.hash`, `std.hex`, `std.base64` | FNV-1a/CRC-32/SHA-256, hex, base64 | below |
-| `std.crypto` | constant-time comparison, random bytes, PBKDF2 password hashing | below |
+| `std.crypto` | constant-time comparison, random bytes, PBKDF2 password hashing, SHA-1 for protocols | below |
 | `std.regex`, `std.csv`, `std.toml` | bounded ASCII regex, RFC 4180 CSV, manifest-style TOML | below, [REGEX_CSV_TOML.md](REGEX_CSV_TOML.md) |
 | `std.json` | JSON reader and writer over a `Value` enum | below |
 | `std.args`, `std.cli`, `std.env`, `std.io` | command line, subcommands/flags/help, environment, raw I/O and `IoError` | below, [STDLIB_IO.md](STDLIB_IO.md) |
@@ -789,6 +789,7 @@ Rules that follow from the language and apply to the calls below:
 
 `std.net.read_exact(stream, count)` and `read_until(stream, delimiter, limit)` provide bounded complete reads for protocol framing; the latter retains bytes beyond its delimiter for subsequent complete reads.
 | `std.http.server` | HTTP/1.1 server: bounded strict parser, `Request`/`Response`, router with path parameters, typed routes, worker pool, timeouts, ordered stop; multipart, static files, query binding, bearer tokens, JSON errors | [NET.md](NET.md#stdhttpserver) |
+| `std.websocket` | WebSocket (RFC 6455): the server end upgraded by `std.http.server` and a `ws://` client | [below](#stdwebsocket) |
 | `std.config` | validated TOML file with typed getters and explicit environment-variable overrides | [STDLIB_IO.md](STDLIB_IO.md#stdconfig) |
 | `std.caps` | `Fs`/`Net`/`Process`/`Env` capability values: narrowed grants with runtime checks over fs/net/process/env | [CAPABILITIES.md](CAPABILITIES.md) |
 | `std.sync` | `once()`, `barrier(n)`, `semaphore(n)` (coordination primitives) | [STDLIB_SYNC.md](STDLIB_SYNC.md) |
@@ -891,6 +892,54 @@ Yerux has no optional parameters, so the form with the count is `hash_password_w
 records it and `verify_password` reads it from there (it refuses more than ten million). Use fewer for tests, not for
 people's passwords. `pbkdf2_sha256(password, salt, iterations, length)` is the derivation itself, as hexadecimal digits. There is
 no encryption or public-key code here.
+
+`crypto.sha1(data)` gives the SHA-1 digest as 40 hexadecimal digits. SHA-1 is broken for signatures and passwords;
+it is there for protocols that require it, such as the WebSocket handshake.
+
+### `std.websocket`
+
+A server takes a connection with two methods of `server.Handler`, both optional:
+
+```
+fn upgrades(view self, req: view server.Request) -> Bool {      // asked for requests with `Upgrade: websocket`
+  return req.path == "/echo" && server.same_origin(req)
+}
+
+fn upgraded(view self, req: view server.Request, socket: mut websocket.Socket) {
+  while socket.open() {                                         // false once closed or the server is stopping
+    match socket.receive(500) {                                 // sleeps up to 500 ms; 0 waits without a limit
+      Text(message) => { let sent = socket.send_text(message) }
+      Binary(data) => {}
+      Timeout => {}                                             // a good moment to send news
+      Closed(code) => { return }
+    }
+  }
+}
+```
+
+**Check the origin.** A browser lets any page open a WebSocket to your server and sends its cookies along:
+`server.same_origin(req)` refuses another site's page (a request without `Origin` is not from a browser). `upgrades`
+returning false leaves the request to `handle`, which can answer 403.
+
+The server answers the handshake (400 for a malformed one, 426 for a version other than 13), unmasks and checks
+frames, joins fragments, answers pings and replies to a close. A protocol violation closes with 1002, text that is
+not UTF-8 with 1007 and a message over the limit (`Config.max_body`, or `socket.limit(bytes)`) with 1009. When
+`upgraded` returns, the socket is closed (1001 if the server is stopping). No extensions or subprotocols.
+
+| `websocket.Socket` | |
+| --- | --- |
+| `receive(timeout_ms) -> Received` | `Text`, `Binary`, `Timeout` or `Closed(code)`; part of a frame stays for the next call |
+| `send_text(s)`, `send_binary(s)` | false when not sent (connection gone; for text, not UTF-8) |
+| `ping(data)` | at most 125 bytes; the pong is taken silently by `receive` |
+| `close(code, reason)` | sends a close frame and waits up to a second for the answer |
+| `open()`, `limit(bytes)` | still usable; the largest message accepted |
+
+`websocket.connect(addr, path, headers, timeout_ms) -> Result<Socket, String>` is the client end for `ws://` (no
+TLS), as used in tests; `headers` are whole lines such as `"Origin: http://example.org"`.
+
+Each open socket occupies one of the server's `workers`, like a stream, and belongs to the thread that got it: to
+push what other threads publish, use a short `receive` timeout and look for news between messages. With the
+in-process test client a handshake gets its 101 answer, but `upgraded` is not called; test messages over loopback.
 
 ### `std.rand`
 

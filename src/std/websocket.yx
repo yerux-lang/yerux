@@ -1,0 +1,425 @@
+// std.websocket: the WebSocket protocol (RFC 6455) over std.net: the server's end of a connection that
+// std.http.server upgraded, and a client for `ws://` addresses (no TLS).
+//
+// In a server (`std.http.server` does the handshake):
+//
+//   fn upgrades(view self, req: view server.Request) -> Bool { return req.path == "/echo" && server.same_origin(req) }
+//   fn upgraded(view self, req: view server.Request, socket: mut websocket.Socket) {
+//     while socket.open() {
+//       match socket.receive(500) {
+//         Text(message) => { let _ = socket.send_text(message) }
+//         Closed(code) => { return }
+//         _ => {}
+//       }
+//     }
+//   }
+//
+// Pings are answered, fragments are joined and frames are checked and unmasked inside `receive`, which sleeps in the
+// kernel while nothing arrives. No extensions or subprotocols are negotiated.
+import std.base64
+import std.crypto
+import std.hex
+import std.io
+import std.net
+
+/// What `receive` got.
+pub enum Received {
+  Text(String),
+  Binary(String),
+  /// nothing whole arrived in time; the connection is still open
+  Timeout,
+  /// the connection is over: the close code of the peer or of the violation found, 1005 when the peer gave none,
+  /// 1006 when the connection was lost
+  Closed(Int),
+}
+
+/// One end of a connection. It belongs to one thread.
+pub struct Socket {
+  conn: Option<net.TcpStream>,
+  /// bytes received and not yet taken apart
+  inbox: String,
+  /// the fragments of the message under way
+  parts: String,
+  /// the opcode of that message, 0 when there is none
+  kind: Int,
+  /// a client masks what it sends and is sent unmasked frames; a server the other way round
+  masks: Bool,
+  largest: Int,
+  write_timeout_ms: Int,
+  /// set when the server is asked to stop
+  stop: Shared<Atomic<Bool>>,
+  done: Bool,
+  code: Int,
+}
+
+struct Frame { fin: Bool, opcode: Int, payload: String }
+
+enum Parsed {
+  Whole(Frame),
+  Short,
+  /// the close code of the violation
+  Bad(Int),
+}
+
+const CONTINUATION: Int = 0
+const TEXT: Int = 1
+const BINARY: Int = 2
+const CLOSE: Int = 8
+const PING: Int = 9
+const PONG: Int = 10
+
+/// The `Sec-WebSocket-Accept` a server answers to a `Sec-WebSocket-Key`.
+pub fn accept_key(key: view String) -> String {
+  let digest = crypto.sha1("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+  var raw = String.new()
+  match hex.decode_bytes(digest) {
+    Ok(bytes) => { for i in 0..bytes.len() { raw.push_byte(bytes[i].to_int()) } }
+    Err(_) => {}
+  }
+  return base64.encode(raw)
+}
+
+fn make(conn: Option<net.TcpStream>, early: view String, masks: Bool, largest: Int, write_timeout_ms: Int, stop: Shared<Atomic<Bool>>) -> Socket {
+  return Socket {
+    conn: move conn, inbox: early.clone(), parts: String.new(), kind: 0, masks: masks, largest: largest,
+    write_timeout_ms: write_timeout_ms, stop: move stop, done: false, code: 1006,
+  }
+}
+
+/// The server's end of a connection after the handshake; `early` holds what the client sent right behind it.
+/// std.http.server calls this: a program gets the socket in `Handler.upgraded`.
+pub fn server_end(conn: net.TcpStream, early: view String, largest: Int, write_timeout_ms: Int, stop: Shared<Atomic<Bool>>) -> Socket {
+  return make(Some(move conn), early, false, largest, write_timeout_ms, move stop)
+}
+
+/// Connects to `ws://` `addr` and does the handshake for `path`. `headers` are whole lines (`Name: value`) added to
+/// the request, such as a cookie or an Origin. `timeout_ms` bounds the connection and the handshake.
+pub fn connect(addr: view net.SocketAddr, path: view String, headers: view List<String>, timeout_ms: Int) -> Result<Socket, String> {
+  var conn = match net.connect_timeout(addr, timeout_ms) {
+    Ok(value) => { move value }
+    Err(problem) => { return Err(String.from(problem.message)) }
+  }
+  let nonce = match crypto.random_bytes(16) {
+    Ok(value) => { move value }
+    Err(problem) => { return Err(String.from(problem.message)) }
+  }
+  var raw = String.new()
+  for i in 0..nonce.len() { raw.push_byte(nonce[i].to_int()) }
+  let key = base64.encode(raw)
+  let host = if addr.ip.contains(":") { "[{addr.ip}]:{addr.port}" } else { "{addr.ip}:{addr.port}" }
+  var request = String.from("GET {path} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n")
+  for i in 0..headers.len() {
+    if headers.at(i).contains("\r") || headers.at(i).contains("\n") { return Err("a header may not hold a line break") }
+    request.push_str("{headers.at(i)}\r\n")
+  }
+  request.push_str("\r\n")
+  let bounded = net.set_read_timeout(conn, timeout_ms)
+  match net.write(conn, request) {
+    Ok(_) => {}
+    Err(problem) => { return Err(String.from(problem.message)) }
+  }
+  // the answer, and the frames that may come right behind it
+  var received = String.new()
+  var scratch = [0u8; 2048]
+  while received.find("\r\n\r\n") < 0 {
+    if received.len() > 16384 { return Err("handshake refused: the answer is too long") }
+    match net.read_into(conn, scratch[..]) {
+      Ok(n) => {
+        if n == 0 { return Err("handshake refused: the connection was closed") }
+        for i in 0..n { received.push_byte(scratch[i].to_int()) }
+      }
+      Err(problem) => { return Err(String.from(problem.message)) }
+    }
+  }
+  var answer = String.new()
+  var early = String.new()
+  let end_of_head = received.find("\r\n\r\n") + 4
+  answer.push_slice(received, 0, end_of_head)
+  early.push_slice(received, end_of_head, received.len())
+  if !answer.starts_with("HTTP/1.1 101 ") {
+    let end = answer.find("\r\n")
+    return Err("handshake refused: {answer.slice(0, end)}")
+  }
+  let wanted = "\r\nsec-websocket-accept: {accept_key(key).to_lower()}\r\n"
+  if !answer.to_lower().contains(wanted) { return Err("handshake refused: wrong Sec-WebSocket-Accept") }
+  return Ok(make(Some(move conn), early, true, 1048576, timeout_ms, Shared.new(Atomic<Bool>.new(false))))
+}
+
+// the status codes a close frame may carry (RFC 6455, 7.4)
+fn sendable(code: Int) -> Bool {
+  return (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999)
+}
+
+fn xor_byte(a: Int, b: Int) -> Int { return a + b - 2 * __and(a, b) }
+
+impl Socket {
+  /// The largest message taken, in bytes (the server's `max_body`, 1 MiB for a client); a longer one closes the
+  /// connection with code 1009.
+  fn limit(mut self, bytes: Int) { self.largest = bytes }
+
+  /// False once the connection is over or the server was asked to stop: a loop of messages ends then.
+  fn open(view self) -> Bool { return !self.done && !self.stop.get().load() }
+
+  // sends one frame; false when the connection is gone
+  fn frame(mut self, opcode: Int, payload: view String) -> Bool {
+    if self.done { return false }
+    let size = payload.len()
+    let flag = if self.masks { 128 } else { 0 }
+    var out = String.new()
+    out.push_byte(128 + opcode)
+    if size < 126 {
+      out.push_byte(flag + size)
+    } else if size < 65536 {
+      out.push_byte(flag + 126)
+      out.push_byte(size / 256)
+      out.push_byte(size % 256)
+    } else {
+      out.push_byte(flag + 127)
+      var scale = 72057594037927936
+      for i in 0..8 {
+        out.push_byte((size / scale) % 256)
+        scale = scale / 256
+      }
+    }
+    if self.masks {
+      var key = [0; 4]
+      match crypto.random_bytes(4) {
+        Ok(bytes) => { for i in 0..4 { key[i] = bytes[i].to_int() } }
+        Err(_) => { return false }
+      }
+      for i in 0..4 { out.push_byte(key[i]) }
+      for i in 0..size { out.push_byte(xor_byte(payload.byte(i), key[i % 4])) }
+    } else {
+      out.push_str(payload)
+    }
+    var sent = false
+    match self.conn {
+      Some(conn) => {
+        let t = net.set_write_timeout(conn, self.write_timeout_ms)
+        match net.write(conn, out) {
+          Ok(_) => { sent = true }
+          Err(_) => {}
+        }
+      }
+      None => {}
+    }
+    if !sent { self.drop_connection(1006) }
+    return sent
+  }
+
+  /// Sends a text message, which must be UTF-8; false when it was not sent.
+  fn send_text(mut self, message: view String) -> Bool {
+    if !io.valid_utf8(message) { return false }
+    return self.frame(TEXT, message)
+  }
+
+  /// Sends the bytes of `message` as a binary message; false when it was not sent.
+  fn send_binary(mut self, message: view String) -> Bool { return self.frame(BINARY, message) }
+
+  /// Asks the peer for a pong (which `receive` takes in silence); at most 125 bytes of `data`.
+  fn ping(mut self, data: view String) -> Bool {
+    if data.len() > 125 { return false }
+    return self.frame(PING, data)
+  }
+
+  fn drop_connection(mut self, code: Int) {
+    if self.done { return }
+    self.done = true
+    self.code = code
+    self.conn = None
+  }
+
+  // Reads what the peer still sends, up to a second, until its close frame (when `answer` is awaited) or its end of
+  // stream, so that closing does not reset the connection before it has our close frame.
+  fn drain(mut self, answer: Bool) {
+    var scratch = [0u8; 4096]
+    let deadline = io.monotonic_ns() + 1000000000
+    while io.monotonic_ns() < deadline {
+      if answer {
+        match self.parse() {
+          Whole(frame) => {
+            if frame.opcode == CLOSE { return }
+            continue
+          }
+          Bad(_) => { return }
+          Short => {}
+        }
+      }
+      var got = 0
+      match self.conn {
+        Some(conn) => {
+          let t = net.set_read_timeout(conn, 100)
+          match net.read_into(conn, scratch[..]) {
+            Ok(n) => { got = n }
+            Err(_) => { return }
+          }
+        }
+        None => { return }
+      }
+      if got == 0 { return }
+      if answer { for i in 0..got { self.inbox.push_byte(scratch[i].to_int()) } }
+    }
+  }
+
+  /// Ends the connection: sends a close frame with `code` (1000 normal, 1001 going away, 3000 to 4999 your own) and
+  /// `reason`, and waits up to a second for the answer.
+  fn close(mut self, code: Int, reason: view String) {
+    if self.done { return }
+    let status = if sendable(code) { code } else { 1000 }
+    var payload = String.new()
+    payload.push_byte(status / 256)
+    payload.push_byte(status % 256)
+    if reason.len() <= 123 && io.valid_utf8(reason) { payload.push_str(reason) }
+    if self.frame(CLOSE, payload) { self.drain(true) }
+    self.drop_connection(status)
+  }
+
+  fn fail(mut self, code: Int) {
+    var payload = String.new()
+    payload.push_byte(code / 256)
+    payload.push_byte(code % 256)
+    if self.frame(CLOSE, payload) { self.drain(false) }
+    self.drop_connection(code)
+  }
+
+  // takes one frame out of `inbox`
+  fn parse(mut self) -> Parsed {
+    let have = self.inbox.len()
+    if have < 2 { return Parsed.Short }
+    let first = self.inbox.byte(0)
+    let second = self.inbox.byte(1)
+    let fin = first >= 128
+    let opcode = first % 16
+    if (first / 16) % 8 != 0 { return Parsed.Bad(1002) }
+    let masked = second >= 128
+    if masked == self.masks { return Parsed.Bad(1002) }
+    if opcode > PONG || (opcode > BINARY && opcode < CLOSE) { return Parsed.Bad(1002) }
+    var size = second % 128
+    let control = opcode >= CLOSE
+    if control && (!fin || size > 125) { return Parsed.Bad(1002) }
+    var at = 2
+    if size == 126 {
+      if have < 4 { return Parsed.Short }
+      size = self.inbox.byte(2) * 256 + self.inbox.byte(3)
+      if size < 126 { return Parsed.Bad(1002) }
+      at = 4
+    } else if size == 127 {
+      if have < 10 { return Parsed.Short }
+      if self.inbox.byte(2) >= 128 { return Parsed.Bad(1002) }
+      for i in 2..6 {
+        if self.inbox.byte(i) != 0 { return Parsed.Bad(1009) }
+      }
+      size = self.inbox.byte(6) * 16777216 + self.inbox.byte(7) * 65536 + self.inbox.byte(8) * 256 + self.inbox.byte(9)
+      if size < 65536 { return Parsed.Bad(1002) }
+      at = 10
+    }
+    if !control && self.parts.len() + size > self.largest { return Parsed.Bad(1009) }
+    let start = if masked { at + 4 } else { at }
+    if have < start + size { return Parsed.Short }
+    var payload = String.new()
+    if masked {
+      for i in 0..size { payload.push_byte(xor_byte(self.inbox.byte(start + i), self.inbox.byte(at + i % 4))) }
+    } else {
+      payload.push_slice(self.inbox, start, start + size)
+    }
+    var rest = String.new()
+    rest.push_slice(self.inbox, start + size, have)
+    self.inbox = move rest
+    return Parsed.Whole(Frame { fin: fin, opcode: opcode, payload: move payload })
+  }
+
+  // the close frame of the peer: answer it and end
+  fn closed_by_peer(mut self, payload: view String) {
+    var code = 1005
+    var reply = String.new()
+    if payload.len() == 1 {
+      self.fail(1002)
+      return
+    }
+    if payload.len() >= 2 {
+      code = payload.byte(0) * 256 + payload.byte(1)
+      if !sendable(code) {
+        self.fail(1002)
+        return
+      }
+      var reason = String.new()
+      reason.push_slice(payload, 2, payload.len())
+      if !io.valid_utf8(reason) {
+        self.fail(1007)
+        return
+      }
+      reply.push_byte(payload.byte(0))
+      reply.push_byte(payload.byte(1))
+    }
+    let sent = self.frame(CLOSE, reply)
+    // the peer's code stands, whether or not our answer reached it
+    self.done = true
+    self.code = code
+    self.conn = None
+  }
+
+  /// The next message. Waits up to `timeout_ms` for it (0: without a limit), asleep; a part received stays for the
+  /// next call. A server that must be able to stop uses a limit and looks at `open`.
+  fn receive(mut self, timeout_ms: Int) -> Received {
+    var scratch = [0u8; 8192]
+    let deadline = io.monotonic_ns() + timeout_ms * 1000000
+    while true {
+      if self.done { return Received.Closed(self.code) }
+      match self.parse() {
+        Bad(code) => { self.fail(code) }
+        Whole(frame) => {
+          if frame.opcode == PING {
+            let sent = self.frame(PONG, frame.payload)
+          } else if frame.opcode == CLOSE {
+            self.closed_by_peer(frame.payload)
+          } else if frame.opcode != PONG {
+            // a data frame: a new message, or the next fragment of one
+            if (frame.opcode == CONTINUATION) == (self.kind == 0) {
+              self.fail(1002)
+              continue
+            }
+            if frame.opcode != CONTINUATION { self.kind = frame.opcode }
+            self.parts.push_str(frame.payload)
+            if !frame.fin { continue }
+            let kind = self.kind
+            self.kind = 0
+            var message = String.new()
+            message.push_str(self.parts)
+            self.parts = String.new()
+            if kind == BINARY { return Received.Binary(move message) }
+            if !io.valid_utf8(message) {
+              self.fail(1007)
+              continue
+            }
+            return Received.Text(move message)
+          }
+        }
+        Short => {
+          var wait = 0
+          if timeout_ms > 0 {
+            wait = (deadline - io.monotonic_ns() + 999999) / 1000000
+            if wait < 1 { return Received.Timeout }
+          }
+          var got = 0
+          var lost = false
+          match self.conn {
+            Some(conn) => {
+              let t = net.set_read_timeout(conn, wait)
+              match net.read_into(conn, scratch[..]) {
+                Ok(n) => {
+                  got = n
+                  lost = n == 0
+                }
+                Err(problem) => { lost = problem.code != 110 }
+              }
+            }
+            None => { lost = true }
+          }
+          if lost { self.drop_connection(1006) }
+          for i in 0..got { self.inbox.push_byte(scratch[i].to_int()) }
+        }
+      }
+    }
+    return Received.Timeout
+  }
+}

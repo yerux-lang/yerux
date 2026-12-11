@@ -11,6 +11,9 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 new=()
 if [ "${1:-}" = "--new" ]; then
+  # a shallow clone has no history to tell the new tests by: say so rather than pass in silence
+  [ "$(git rev-parse --is-shallow-repository)" = true ] &&
+    echo "check_mode: shallow clone, new tests are not checked (use fetch-depth: 0)" >&2
   # "new" means added after this script did: the tests written before the rule existed are not asked to follow it
   since="$(git log --diff-filter=A --format=%H -n 1 -- tests/check_mode.sh)"
   [ -n "$since" ] && mapfile -t new < <(git diff --name-only --diff-filter=A "$since" -- 'tests/*.yx')
