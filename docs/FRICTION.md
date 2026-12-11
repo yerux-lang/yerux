@@ -1704,3 +1704,13 @@ dependent writes `import yawl.testing`.
 
 A router that registers one handler for several methods (`any`) cannot store the same `shared fn` twice: it is
 "not copied" and has no `clone`. Yawl stores an index to the first entry instead.
+
+### 406. A user method named `at` is not found
+
+`impl Fields { fn at(view self, name: view String) -> String }` compiles, but calling `self.at(name)` reports
+"type typed.Fields has no method 'at'". Renaming it fixes it.
+
+### 407. Traits cannot declare constructors
+
+Every trait method must take `self`, so generic code cannot build a `T` (`T.from_json(..)`, `T.extract(req)`).
+Libraries ask the caller for a blank value instead, and a web framework cannot build handler arguments by type.
