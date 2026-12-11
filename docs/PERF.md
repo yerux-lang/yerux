@@ -75,10 +75,8 @@ four batches of 5,000 items; each item performs 12,000 rounds of the same
 integer recurrence. It verifies identical output and reports median wall time
 and child user/system CPU for five timed runs after one warm-up. Pool timings
 include worker startup, four map/join barriers, result collection, and
-shutdown. `bench/concurrency_pthreads.c` is a C reference with the same work
-and per-worker local sums; compile it using
-`gcc -O2 -pthread bench/concurrency_pthreads.c -o /tmp/concurrency-c` and run
-with no argument for serial or any argument for four pthreads.
+shutdown. The former C pthreads reference was removed with the C toolchain
+dependency; compare against the saved serial/pool numbers in this file.
 
 The previous pool benchmark was slower than serial because each map callback
 created a capturing closure just to write one result. Native closure creation
@@ -322,7 +320,7 @@ performance.
 ## Native x86-64: select (cmov), loop-invariant header loads, store/reload peephole
 
 All numbers below were measured on one shared host (other sessions were running; hashmap/sort show 22-25 %
-spread), `python3 bench/run.py --runs 5 --langs c,yn --no-write`, best of 5, before/after in the same session.
+spread), `python3 bench/run.py --runs 5 --langs yn --no-write`, best of 5, before/after in the same session.
 
 What changed in the native backend:
 - **if-conversion to cmov** (`x64::ifconv`, `Inst::Sel`, x86-64 only): `if c { d = a }` and `if c { d = a } else
