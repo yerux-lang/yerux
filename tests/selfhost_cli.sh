@@ -84,6 +84,18 @@ grep -Fxq 'allocs: 0' "$work/alloc.err"
 printf '%s\n' 'test "native default" { assert_eq(2 + 2, 4) }' >"$work/test.yx"
 selfhost test "$work/test.yx" >"$work/test.out"
 grep -Fxq 'test result: ok. 1 passed; 0 failed' "$work/test.out"
+selfhost bench --runs 2 --filter fib "$fixtures/tools/bench_ok.yx" >"$work/bench.out"
+grep -Eq '^  bench fib 20  min .+  median .+  mean .+  \(2 runs\)$' "$work/bench.out"
+grep -Fxq 'bench result: ok. 1 measured; 0 failed' "$work/bench.out"
+if grep -Fq 'sum loop' "$work/bench.out"; then exit 1; fi
+status=0
+selfhost bench "$fixtures/tools/bench_bad.yx" >"$work/bench-bad.out" || status=$?
+[[ $status == 1 ]]
+grep -Fxq 'bench result: FAILED. 0 measured; 1 failed' "$work/bench-bad.out"
+status=0
+selfhost bench --runs 0 "$fixtures/tools/bench_ok.yx" 2>"$work/bench-runs.err" || status=$?
+[[ $status == 2 ]]
+grep -Fxq -- '--runs needs a number >= 1' "$work/bench-runs.err"
 selfhost check "$work/main.yx" >"$work/check.out"
 grep -Fxq 'ok: no type or ownership errors' "$work/check.out"
 printf '%s\n' '// mode: check-error' 'fn main() { let n: Int = false }' >"$work/bad.yx"
@@ -187,6 +199,8 @@ TOML
 printf '%s\n' 'pub fn answer() -> Int { return 42 }' >"$work/dep/src/lib.yx"
 printf '%s\n' 'import dep' 'fn main() { print(dep.answer()) }' >"$work/project/src/main.yx"
 printf '%s\n' 'import dep' 'test "path dependency" { assert_eq(dep.answer(), 42) }' >"$work/project/tests/dep.yx"
+mkdir "$work/project/tests/nested"
+printf '%s\n' 'import dep' 'bench "path dependency" { assert_eq(dep.answer(), 42) }' >"$work/project/tests/nested/dep_bench.yx"
 (
   cd "$work/project"
   [[ $(selfhost run) == 42 ]]
@@ -194,6 +208,8 @@ printf '%s\n' 'import dep' 'test "path dependency" { assert_eq(dep.answer(), 42)
   grep -Fxq 'ok: no type or ownership errors' "$work/project-check.out"
   selfhost test --locked >"$work/project-test.out"
   grep -Fxq 'test result: ok. 1 passed; 0 failed' "$work/project-test.out"
+  selfhost bench --locked --runs 1 >"$work/project-bench.out"
+  grep -Fxq 'bench result: ok. 1 measured; 0 failed' "$work/project-bench.out"
 )
 
 selfhost new "$work/generated" >"$work/new.out"
@@ -210,4 +226,4 @@ selfhost new "$work/generated" >"$work/new.out"
   cmp "$work/empty.lock" yerux.lock
   [[ $(selfhost run) == 'Hello from Yerux!' ]]
 )
-printf 'selfhost CLI: build, run, test, check, fmt, doc and project commands work without a C or Rust toolchain\n'
+printf 'selfhost CLI: build, run, test, bench, check, fmt, doc and project commands work without a C or Rust toolchain\n'

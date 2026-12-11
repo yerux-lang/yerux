@@ -485,9 +485,10 @@ fn module_items(resolver: mut Resolver, ctx: mut FileContext, tree: view List<as
     let tag = String.from(tree.at(decl).tag)
     if tag == "Derive" || ((tag == "Extern" || tag == "Link") && tree.at(ast.child(tree, scanned, 0)).tag != "true") {
       // Derives generate methods, and `extern` / `link` declare C symbols: none introduces a module symbol.
-    } else if tag == "Test" {
+    } else if tag == "Test" || tag == "Bench" {
       if tree.at(ast.child(tree, scanned, 0)).tag == "true" {
-        issue(resolver, ctx.module_id, String.from("public-test"))
+        let kind = if tag == "Test" { "test" } else { "bench" }
+        issue(resolver, ctx.module_id, "public-{kind}")
       }
     } else {
       if tag != "Fn" && tag != "Struct" && tag != "Enum" && tag != "Trait" && tag != "Alias" && tag != "Const" && tag != "Impl" { break }
@@ -520,7 +521,7 @@ fn module_items(resolver: mut Resolver, ctx: mut FileContext, tree: view List<as
   i = start
   while i < scanned {
     let decl = ast.child(tree, i, 2)
-    if tree.at(decl).tag != "Test" {
+    if tree.at(decl).tag != "Test" && tree.at(decl).tag != "Bench" {
       ctx.shadowed = List<String>.new()
       visit(resolver, ctx, tree, decl)
     }
@@ -542,7 +543,7 @@ fn module_items(resolver: mut Resolver, ctx: mut FileContext, tree: view List<as
           resolver.emitted_tuples.push(move name)
         }
       }
-      if tag != "Test" && tag != "Import" {
+      if tag != "Test" && tag != "Bench" && tag != "Import" {
         if resolver.output.len() != 0 { resolver.output.push_str(",") }
         let attribute = String.from(tree.at(ast.child(tree, i, 1)).tag)
         resolver.output.push_str("Item(false,{attribute},")

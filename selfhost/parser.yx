@@ -1723,6 +1723,9 @@ fn item(p: mut Parser) -> String {
   } else if eat_kw(p, "test") {
     let n = str_value(p)
     out = node2("Test", n, block(p))
+  } else if eat_kw(p, "bench") {
+    let n = str_value(p)
+    out = node2("Bench", n, block(p))
   } else if eat_kw(p, "link") {
     if !kind(p, "Str") { let first = fail(p, "expected a library name string after `link`") }
     let library = p.i

@@ -1,7 +1,7 @@
 // Shell completions and help for the standalone native driver.
 import std.io
 
-const COMMANDS: Text = "add ast-expr ast-file ast-stmt build c check completions doc doctor fmt help init ir locals-file lock lsp new remove resolve-file run test tokens tokens-positioned types-file update version"
+const COMMANDS: Text = "add ast-expr ast-file ast-stmt bench build c check completions doc doctor fmt help init ir locals-file lock lsp new remove resolve-file run test tokens tokens-positioned types-file update version"
 const TEMPLATES: Text = "yoke yawl yurt yarrow yonder lib cli"
 
 fn build_flags() -> String {
@@ -11,6 +11,7 @@ fn build_flags() -> String {
 fn flags(command: view String) -> String {
   if command == "build" { return "-o --emit-ast --keep-c {build_flags()}" }
   if command == "run" { return build_flags() }
+  if command == "bench" { return String.from("--filter --runs --native --backend-c --no-opt --locked") }
   if command == "test" { return String.from("--filter --native --backend-c --no-opt --locked") }
   if command == "check" { return String.from("--locked --runtime") }
   if command == "ir" { return String.from("--full --no-opt --locked --runtime") }
@@ -29,7 +30,7 @@ fn parameters(command: view String) -> String {
   if command == "ir" { return String.from("FILE.yx|PROJECT_DIR|yerux.toml") }
   if command == "run" { return String.from("[FILE.yx|PROJECT_DIR|yerux.toml] [-- ARGS...]") }
   if command == "c" || command == "tokens" || command == "tokens-positioned" || command.ends_with("-file") || command.starts_with("ast-") { return String.from("FILE.yx") }
-  if command == "test" || command == "fmt" || command == "doc" { return String.from("[FILE.yx|DIR ...]") }
+  if command == "test" || command == "bench" || command == "fmt" || command == "doc" { return String.from("[FILE.yx|DIR ...]") }
   if command == "new" || command == "remove" || command == "add" { return String.from("NAME") }
   if command == "init" { return String.from("[DIRECTORY]") }
   if command == "completions" { return String.from("bash|zsh|fish") }
