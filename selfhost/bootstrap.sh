@@ -93,7 +93,7 @@ prepare_native_library() {
 }
 
 bootstrap_binary_seed() (
-  local input=$1 digest=$2 output=$3 work stage
+  local input=$1 digest=$2 output=$3 work stage runtime
   [[ $(uname -sm) == 'Linux x86_64' ]] || { seed_fail 'bootstrap requires Linux x86-64'; return 1; }
   input=$(realpath -e "$input")
   output=$(realpath -m "$output")
@@ -102,16 +102,20 @@ bootstrap_binary_seed() (
   trap 'rm -rf -- "$work"' EXIT
   cp -RP -- "$input" "$work/seed"
   verify_binary_seed "$work/seed" "$digest" || return 1
-  mkdir "$work/rebuilt"
+  # Compile checkout sources against their standard library, using the seed's
+  # builtin AST until the new compiler can generate its own.
+  prepare_selfhost_runtime "$work/rebuilt" native-only
+  runtime="$work/rebuilt/runtime"
+  cp -- "$work/seed/runtime/native-library.ast" "$runtime/"
   # Upgrade the emitter in the private seed copy first. Older signed seeds can
   # build the new emitter, but cannot request the larger stack in their output.
-  "$work/seed/yerux-self" build selfhost/x64.yx --native -o "$work/emitter"
+  "$work/seed/yerux-self" build selfhost/x64.yx --native --runtime "$runtime" -o "$work/emitter"
   mv -f -- "$work/emitter" "$work/seed/x64"
   for stage in "${native_install_stages[@]}"; do
-    YERUX_SELFHOST_STAGE_STACK=1 "$work/seed/yerux-self" build "selfhost/$stage.yx" --native -o "$work/rebuilt/$stage"
+    YERUX_SELFHOST_STAGE_STACK=1 "$work/seed/yerux-self" build "selfhost/$stage.yx" \
+      --native --runtime "$runtime" -o "$work/rebuilt/$stage"
   done
-  prepare_selfhost_runtime "$work/rebuilt" native-only
-  prepare_native_library "$work/rebuilt/yerux-self" "$work/rebuilt/runtime/native-library.ast" "$work/native-library.yx"
+  prepare_native_library "$work/rebuilt/yerux-self" "$runtime/native-library.ast" "$work/native-library.yx"
   mkdir -p "$output"
   for stage in "${native_install_stages[@]}"; do
     install "$work/rebuilt/$stage" "$output/$stage"

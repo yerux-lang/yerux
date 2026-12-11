@@ -1,11 +1,11 @@
 // Shell completions and help for the standalone native driver.
 import std.io
 
-const COMMANDS: Text = "add ast-expr ast-file ast-stmt bench build c check completions doc doctor fmt help init ir locals-file lock lsp new remove resolve-file run test tokens tokens-positioned types-file update version"
+const COMMANDS: Text = "add ast-expr ast-file ast-stmt bench build c check completions doc doctor fmt help init ir locals-file lock lsp new obj remove resolve-file run test tokens tokens-positioned types-file update version"
 const TEMPLATES: Text = "yoke yawl yurt yarrow yonder lib cli"
 
 fn build_flags() -> String {
-  return String.from("--debug --release --no-opt --native --backend-c --native-debug-alloc --target --runtime --locked")
+  return String.from("--debug --release --no-opt --native --backend-c --native-debug-alloc --target --runtime --locked --obj")
 }
 
 fn flags(command: view String) -> String {
@@ -13,7 +13,8 @@ fn flags(command: view String) -> String {
   if command == "run" { return build_flags() }
   if command == "bench" { return String.from("--filter --runs --native --backend-c --no-opt --locked") }
   if command == "test" { return String.from("--filter --native --backend-c --no-opt --locked") }
-  if command == "check" { return String.from("--locked --runtime") }
+  if command == "check" { return String.from("--locked --runtime --obj") }
+  if command == "obj" { return String.from("-o --root") }
   if command == "ir" { return String.from("--full --no-opt --locked --runtime") }
   if command == "c" { return String.from("-o --runtime") }
   if command == "fmt" { return String.from("--check --stdout") }
@@ -54,6 +55,9 @@ pub fn help(command: view String) -> Int {
   if input.len() > 0 { usage.push_str(" {input}") }
   if options.len() > 0 { usage.push_str(" [{options}]") }
   print(usage)
+  if command == "obj" {
+    print("  build FILE.yx [-o FILE.yxo]\n  info FILE.yxo\n  check FILE.yxo [--root DIR]")
+  }
   if command == "new" { print("templates: {TEMPLATES}") }
   if command == "ir" { print("The unoptimized native dump requires both --full and --no-opt.") }
   if command == "build" || command == "run" { print("targets: linux, x86-64, aarch64") }

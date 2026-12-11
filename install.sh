@@ -4,6 +4,7 @@ set -eu
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
 prefix="${PREFIX:-$HOME/.local}"
+selfhost="${YERUX_SELFHOST:-1}"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --prefix)
@@ -11,17 +12,19 @@ while [ "$#" -gt 0 ]; do
       prefix="$2"
       shift
       ;;
+    --rust) selfhost=0 ;;
     -h|--help)
       cat <<'HELP'
-Usage: install.sh [--prefix DIR]
+Usage: install.sh [--prefix DIR] [--rust]
 Installs Yerux in DIR/bin (default: ~/.local/bin).
 Run from an unpacked release or pipe the script to sh to download a release.
 YERUX_VERSION selects a stable release or release candidate (e.g. 1.0.0-rc1).
 The default is the latest stable release.
 
-YERUX_SELFHOST=1 installs instead the compiler written in Yerux (Linux x86-64): it downloads the release's
-signed binary seed, verifies it with ssh-keygen and installs DIR/lib/yerux-self and DIR/bin/yerux-self. It needs
-no C compiler. The yerux command is left alone.
+By default, yerux and yerux-self select the native selfhost driver on Linux x86-64 and AArch64.
+Use --rust or YERUX_SELFHOST=0 to install the Rust compiler instead.
+YERUX_URL and YERUX_SHA256 select and pin a release archive.
+For historical releases on x86-64, the installer can use their signed seed:
   YERUX_SEED_URL              the seed archive (its signature is at the same URL + .sig)
   YERUX_SEED_PUBKEY           a file with another trusted ssh-ed25519 key
   YERUX_SEED_MANIFEST_SHA256  also require this digest of the seed's MANIFEST
@@ -84,8 +87,15 @@ tmp=
 candidate=
 formatter_candidate=
 selfhost_staged=
+selfhost_previous=
 cleanup() {
   if [ -n "$selfhost_staged" ]; then rm -rf -- "$selfhost_staged"; fi
+  if [ -n "$selfhost_previous" ]; then
+    if [ -d "$selfhost_previous/installation" ] && [ ! -e "$prefix/lib/yerux-self" ]; then
+      mv -T -- "$selfhost_previous/installation" "$prefix/lib/yerux-self"
+    fi
+    rm -rf -- "$selfhost_previous"
+  fi
   if [ -n "$candidate" ]; then rm -f -- "$candidate"; fi
   if [ -n "$formatter_candidate" ]; then rm -f -- "$formatter_candidate"; fi
   if [ -n "$tmp" ]; then rm -rf -- "$tmp"; fi
@@ -120,9 +130,51 @@ path_hint() {
 # The public half of the key that signs binary seeds (keys/yerux-seed.pub in the repository).
 seed_public_key='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlwMWmT83Cd/2VID5zzKZjZEamBZOt7Ehtf2UCoyHhm'
 
+prepare_selfhost_installation() {
+  mkdir -p -- "$prefix/lib" "$prefix/bin"
+  selfhost_staged="$(mktemp -d "$prefix/lib/.yerux-self.XXXXXX")"
+  chmod 755 "$selfhost_staged"
+}
+
+publish_selfhost() {
+  install_version=$1
+  [ -x "$selfhost_staged/yerux-self" ] && [ -s "$selfhost_staged/runtime/native-library.ast" ] ||
+    die "incomplete selfhost installation"
+  reported="$("$selfhost_staged/yerux-self" --version)" || die "the installed yerux-self does not run"
+  if [ "${2:-}" = archive ] && [ "$reported" != "yerux-self $install_version" ]; then
+    die "binary reports '$reported', expected 'yerux-self $install_version'"
+  fi
+  exec 9>"$prefix/lib/.yerux-self.lock"
+  flock -x 9 || die "could not lock the selfhost installation"
+  for link_name in yerux-self yerux; do
+    if [ -d "$prefix/bin/$link_name" ] && [ ! -L "$prefix/bin/$link_name" ]; then
+      die "$prefix/bin/$link_name is a directory"
+    fi
+  done
+  installed="$prefix/lib/yerux-self"
+  if [ -e "$installed" ] || [ -L "$installed" ]; then
+    [ ! -L "$installed" ] && [ -f "$installed/yerux-self" ] &&
+      [ -f "$installed/runtime/native-library.ast" ] ||
+      die "$installed exists and is not a yerux-self installation: move it away"
+    selfhost_previous="$(mktemp -d "$prefix/lib/.yerux-self-previous.XXXXXX")"
+    mv -T -- "$installed" "$selfhost_previous/installation"
+  fi
+  mv -T -- "$selfhost_staged" "$installed"
+  selfhost_staged=
+  for link_name in yerux-self yerux; do
+    ln -sfnT ../lib/yerux-self/yerux-self "$prefix/bin/$link_name"
+  done
+  printf '%s%s%s installed selfhost Yerux %s to %s/bin/yerux\n' "$g" "$ok" "$z" "$install_version" "$prefix"
+  path_hint
+  printf '\n%sNext steps%s\n' "$b" "$z"
+  printf '    %syerux doctor%s                  %sthe host programs it uses%s\n' "$c" "$z" "$d" "$z"
+  printf '    %syerux new hello && cd hello%s\n' "$c" "$z"
+  printf '    %syerux run%s                     %snative code, no C compiler%s\n' "$c" "$z" "$d" "$z"
+}
+
 # `yerux-self` from the signed binary seed of a release. Nothing is built: the seed is a whole installation, used
 # only after its signature and every file of its MANIFEST check out.
-install_selfhost() {
+install_signed_seed() {
   [ "$(uname -s)" = Linux ] || die "the selfhost install requires Linux x86-64"
   case "$(uname -m)" in
     x86_64|amd64) ;;
@@ -152,11 +204,11 @@ install_selfhost() {
   fi
   printf '%s\n' "$seed_public_key" | grep -Eq '^ssh-ed25519 [A-Za-z0-9+/]+=*$' || die "not an ssh-ed25519 public key"
 
-  tmp="$(mktemp -d)"
+  if [ -z "$tmp" ]; then tmp="$(mktemp -d)"; fi
   if ! curl -fsSL "$url" -o "$tmp/seed.tar.gz" 2>/dev/null || ! curl -fsSL "$url.sig" -o "$tmp/seed.tar.gz.sig" 2>/dev/null; then
     die "no signed selfhost seed${version:+ for yerux $version} could be downloaded from $url (and $url.sig).
-The release may not publish one yet. Run again without YERUX_SELFHOST=1 for the Rust compiler, or build the
-selfhost from source: https://github.com/yerux-lang/yerux/blob/main/docs/TOOLCHAIN_FREE.md"
+The release may not publish one yet. Use --rust to select the Rust compiler, or build selfhost from source:
+https://github.com/yerux-lang/yerux/blob/main/docs/TOOLCHAIN_FREE.md"
   fi
   printf 'yerux-seed namespaces="yerux-binary-seed-v1" %s\n' "$seed_public_key" >"$tmp/allowed_signers"
   ssh-keygen -Y verify -f "$tmp/allowed_signers" -I yerux-seed -n yerux-binary-seed-v1 \
@@ -167,9 +219,7 @@ selfhost from source: https://github.com/yerux-lang/yerux/blob/main/docs/TOOLCHA
   if grep -Eq '^/|(^|/)\.\.(/|$)' "$tmp/members"; then die "unsafe path in the seed"; fi
   tar -tvzf "$tmp/seed.tar.gz" >"$tmp/types" || die "could not list the seed"
   if grep -qv '^[-d]' "$tmp/types"; then die "the seed holds something other than files and directories"; fi
-  mkdir -p -- "$prefix/lib" "$prefix/bin"
-  selfhost_staged="$(mktemp -d "$prefix/lib/.yerux-self.XXXXXX")"
-  chmod 755 "$selfhost_staged"
+  prepare_selfhost_installation
   tar -xzf "$tmp/seed.tar.gz" --no-same-owner -C "$selfhost_staged" || die "could not unpack the seed"
 
   manifest="$selfhost_staged/MANIFEST"
@@ -189,34 +239,8 @@ recipe=native-bootstrap-v1" ] || die "unsupported seed format"
   cut -c67- "$tmp/sums" | LC_ALL=C sort >"$tmp/listed"
   (cd "$selfhost_staged" && find . -type f ! -path ./MANIFEST | LC_ALL=C sort) >"$tmp/found"
   cmp -s "$tmp/listed" "$tmp/found" || die "the seed has files its MANIFEST does not list"
-  [ -x "$selfhost_staged/yerux-self" ] && [ -f "$selfhost_staged/runtime/native-library.ast" ] ||
-    die "the seed is not a complete installation"
-  "$selfhost_staged/yerux-self" --version >/dev/null 2>&1 || die "the installed yerux-self does not run"
-
-  installed="$prefix/lib/yerux-self"
-  if [ -e "$installed" ]; then
-    [ -f "$installed/MANIFEST" ] && [ -f "$installed/yerux-self" ] ||
-      die "$installed exists and is not a yerux-self installation: move it away"
-    rm -rf -- "$installed"
-  fi
-  mv -T -- "$selfhost_staged" "$installed"
-  selfhost_staged=
-  # the driver finds its stages through the link: it asks for the path of its own executable
-  ln -sfn ../lib/yerux-self/yerux-self "$prefix/bin/yerux-self"
-
-  printf '%s%s%s installed yerux-self %s (signature verified) to %s/bin/yerux-self\n' "$g" "$ok" "$z" "$seed_version" "$prefix"
-  path_hint
-  printf '\n%sNext steps%s\n' "$b" "$z"
-  printf '    %syerux-self doctor%s                  %sthe host programs it uses%s\n' "$c" "$z" "$d" "$z"
-  printf '    %syerux-self new hello && cd hello%s\n' "$c" "$z"
-  printf '    %syerux-self run%s                     %snative code, no C compiler%s\n' "$c" "$z" "$d" "$z"
+  publish_selfhost "$seed_version"
 }
-
-case "${YERUX_SELFHOST:-0}" in
-  1) install_selfhost; exit 0 ;;
-  0|'') ;;
-  *) die "YERUX_SELFHOST must be 1 or 0" ;;
-esac
 
 here=
 case "$0" in
@@ -224,8 +248,92 @@ case "$0" in
     if [ -f "$0" ]; then here="$(dirname -- "$0")"; fi
     ;;
 esac
+
+install_selfhost() {
+  if [ -n "${YERUX_SEED_URL:-}${YERUX_SEED_PUBKEY:-}${YERUX_SEED_MANIFEST_SHA256:-}" ]; then
+    install_signed_seed
+    return
+  fi
+  if [ -n "$here" ] && [ -x "$here/bin/yerux-self" ] &&
+     [ -z "${YERUX_URL:-}${YERUX_VERSION:-}${YERUX_RELEASE_BASE_URL:-}${YERUX_SHA256:-}" ]; then
+    version="$(cat -- "$here/VERSION")"
+    check_version "$version"
+    prepare_selfhost_installation
+    cp -R -- "$here/bin/." "$selfhost_staged/"
+  else
+    [ "$(uname -s)" = Linux ] || die "release downloads require Linux"
+    case "$(uname -m)" in
+      x86_64|amd64) arch=x86_64 ;;
+      aarch64|arm64) arch=aarch64 ;;
+      *) die "unsupported CPU architecture: $(uname -m)" ;;
+    esac
+    base="${YERUX_RELEASE_BASE_URL:-https://github.com/yerux-lang/yerux/releases}"
+    base="${base%/}"
+    url="${YERUX_URL:-}"
+    version="${YERUX_VERSION:-}"
+    if [ -n "$url" ] && [ -z "$version" ]; then
+      version="${url##*/}"
+      version="${version#yerux-self-}"
+      version="${version%-linux-$arch.tar.gz}"
+    elif [ -z "$version" ]; then
+      version="$(curl -fsSL "$base/latest/download/VERSION")" || die "could not read the latest version from $base"
+    fi
+    version="${version#v}"
+    check_version "$version"
+    name="yerux-self-$version-linux-$arch"
+    archive="$name.tar.gz"
+    tmp="$(mktemp -d)"
+    checksum_status=0
+    if [ -z "${YERUX_SHA256:-}" ]; then
+      checksum_http="$(curl -fsL -w '%{http_code}' "${url:-$base/download/v$version/$archive}.sha256" -o "$tmp/checksum")" ||
+        checksum_status=$?
+      if [ "$checksum_http" = 404 ] && [ -z "$url" ] && [ "$arch" = x86_64 ]; then
+        YERUX_VERSION="$version" install_signed_seed
+        return
+      fi
+      [ "$checksum_status" = 0 ] || die "could not download the checksum for $archive"
+    fi
+    fetch_release_archive "${url:-$base/download/v$version/$archive}" "$archive"
+    tar -tzf "$tmp/$archive" >"$tmp/members" || die "could not list $archive"
+    if grep -Eq '^/|(^|/)\.\.(/|$)' "$tmp/members"; then die "unsafe path in $archive"; fi
+    tar -tvzf "$tmp/$archive" >"$tmp/types" || die "could not list $archive"
+    if grep -qv '^[-d]' "$tmp/types"; then die "$archive holds something other than files and directories"; fi
+    prepare_selfhost_installation
+    tar -xzf "$tmp/$archive" --no-same-owner --strip-components=2 -C "$selfhost_staged" -- "$name/bin" ||
+      die "could not unpack $archive"
+  fi
+  for stage in lexer parser resolve codegen lower x64 a64 fmt package_tool lsp; do
+    [ -x "$selfhost_staged/$stage" ] || die "selfhost archive is missing $stage"
+  done
+  publish_selfhost "$version" archive
+}
+
+fetch_release_archive() {
+  release_url="$1"
+  release_archive="$2"
+  hash="${YERUX_SHA256:-}"
+  if [ -z "$hash" ]; then
+    hash="$(awk -v file="$release_archive" '
+      NF == 2 && ($2 == file || $2 == "*" file) { hash = $1; count++ }
+      END { if (count != 1) exit 1; print hash }
+    ' "$tmp/checksum")" || die "missing or ambiguous checksum for $release_archive"
+  fi
+  [ "${#hash}" -eq 64 ] || die "invalid SHA-256"
+  case "$hash" in *[!0-9a-fA-F]*) die "invalid SHA-256" ;; esac
+  run "Downloading $release_archive" curl -fsSL "$release_url" -o "$tmp/$release_archive" ||
+    die "download failed: $release_url"
+  run "Verifying SHA-256" sh -c 'cd "$1" && printf "%s  %s\n" "$2" "$3" | sha256sum -c - >/dev/null' _ "$tmp" "$hash" "$release_archive" ||
+    die "checksum mismatch for $release_archive"
+}
+
+case "$selfhost" in
+  1) install_selfhost; exit 0 ;;
+  0) ;;
+  *) die "YERUX_SELFHOST must be 1 or 0" ;;
+esac
+
 if [ -n "$here" ] && [ -x "$here/bin/yerux" ] &&
-   [ -z "${YERUX_URL:-}${YERUX_VERSION:-}${YERUX_RELEASE_BASE_URL:-}" ]; then
+   [ -z "${YERUX_URL:-}${YERUX_VERSION:-}${YERUX_RELEASE_BASE_URL:-}${YERUX_SHA256:-}" ]; then
   src="$here/bin/yerux"
   version=
   formatter_dir="$here/bin"
@@ -254,21 +362,10 @@ else
   archive="$name.tar.gz"
   url="${url:-$base/download/v$version/$archive}"
   tmp="$(mktemp -d)"
-  hash="${YERUX_SHA256:-}"
-  if [ -z "$hash" ]; then
+  if [ -z "${YERUX_SHA256:-}" ]; then
     curl -fsSL "$url.sha256" -o "$tmp/checksum"
-    hash="$(awk -v file="$archive" '
-      NF == 2 && ($2 == file || $2 == "*" file) { hash = $1; count++ }
-      END { if (count != 1) exit 1; print hash }
-    ' "$tmp/checksum")" || die "missing or ambiguous checksum for $archive"
   fi
-  [ "${#hash}" -eq 64 ] || die "invalid SHA-256"
-  case "$hash" in *[!0-9a-fA-F]*) die "invalid SHA-256" ;; esac
-
-  run "Downloading yerux $version ($arch)" curl -fsSL "$url" -o "$tmp/$archive" ||
-    die "download failed: $url"
-  run "Verifying SHA-256" sh -c 'cd "$1" && printf "%s  %s\n" "$2" "$3" | sha256sum -c - >/dev/null' _ "$tmp" "$hash" "$archive" ||
-    die "checksum mismatch for $archive"
+  fetch_release_archive "$url" "$archive"
   src="$tmp/yerux"
   run "Unpacking" sh -c 'tar -xOzf "$1" -- "$2" > "$3"' _ "$tmp/$archive" "$name/bin/yerux" "$src" ||
     die "could not unpack $archive"

@@ -294,7 +294,7 @@ static inline String sc_read_error(const char *op, String *path, int err) {
   return out;
 }
 
-static inline bool sc_read_file(String *path, String *data, String *error) {
+static inline bool sc_read_file(String *path, String *data, String *error, int64_t *code) {
   if (path->len && memchr(path->d, 0, (size_t)path->len)) {
     *error = nx_str_from(nx_str_text("path contains a NUL byte"));
     return false;
@@ -304,7 +304,7 @@ static inline bool sc_read_file(String *path, String *data, String *error) {
   FILE *file = fopen(name.d, "rb");
   int err = errno;
   nx_str_free(&name);
-  if (!file) { *error = sc_read_error("open", path, err); return false; }
+  if (!file) { *code = err; *error = sc_read_error("open", path, err); return false; }
   char buf[8192];
   size_t n;
   while ((n = fread(buf, 1, sizeof buf, file)) != 0) nx_str_push_str(data, (Str){buf, n});
@@ -312,6 +312,7 @@ static inline bool sc_read_file(String *path, String *data, String *error) {
   fclose(file);
   if (err || !sc_utf8(nx_str_view(data))) {
     nx_str_free(data);
+    *code = err;
     *error = err ? sc_read_error("read", path, err) : nx_str_from(nx_str_text("stream did not contain valid UTF-8"));
     return false;
   }

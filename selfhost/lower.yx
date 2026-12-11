@@ -9416,19 +9416,19 @@ fn checker_command(command: view String, artifact: view String, source: view Str
     if checked.errors > 0 { return 1 }
     return 0
   }
-  types.require_main(checked, file.nodes)
+  if command == "--check" { types.require_main(checked, file.nodes) }
   if checked.errors > 0 {
     diagnostic.render(checked.messages, source, limit)
     return 1
   }
-  print("ok: no type or ownership errors")
+  if command == "--check" { print("ok: no type or ownership errors") }
   return 0
 }
 
 fn main() {
   let args = env.args()
   if args.len() == 3 && args.at(1) == "--locals" { env.exit(checker_command("--locals", args.at(2), "", 0)); return }
-  if args.len() == 5 && (args.at(1) == "--diagnostics" || args.at(1) == "--types" || args.at(1) == "--check") {
+  if args.len() == 5 && (args.at(1) == "--diagnostics" || args.at(1) == "--types" || args.at(1) == "--check" || args.at(1) == "--check-module") {
     var limit = 0
     if !args.at(4).parse_int(limit) { env.exit(2); return }
     env.exit(checker_command(args.at(1), args.at(2), args.at(3), limit))

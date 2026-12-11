@@ -200,6 +200,14 @@ fn extract(name: view String, source: view String) -> Module {
   return Module { name: String.from(name), doc: move module_doc, items: move items }
 }
 
+pub fn public_signatures(name: view String, source: view String) -> List<String> {
+  let module = extract(name, source)
+  var signatures = List<String>.new()
+  for item in module.items { signatures.push(String.from(item.signature)) }
+  signatures.sort()
+  return move signatures
+}
+
 fn escape_html(value: view String) -> String {
   return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 }

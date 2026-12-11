@@ -13,6 +13,7 @@ import std.process
 import front.ast
 import tooling.cli as cli_help
 import tooling.doc
+import tooling.module_object
 
 struct Build {
   runtime: String,
@@ -25,6 +26,7 @@ struct Build {
   imported: String,
   work: String,
   seen: List<String>,
+  object_files: List<String>,
   keep_c: Bool,
   diagnostics: Bool,
   // the program is one of the compiler stages: it runs on a large stack (c_selfhost_stage.c)
@@ -621,6 +623,8 @@ fn cache_import(build: mut Build, name: view String, from: view String, shown: v
     owner: Int) -> Bool {
   let found = locate_import(build.runtime, build.root, build.packages, name, shown, owner)
   if build.diagnostics && found.source.len() > 0 { print("Dependency:{hexed(found.source)}") }
+  if build.object_files.len() > 0 && found.key == module_path(name) && !build.seen.contains(found.key) &&
+      fs.is_file(found.source) && !snapshot_module(build, found.source, found.key) { return false }
   let input = source_path(build, found.source)
   if fs.is_file(input) {
     if build.packages.len() > 0 {
@@ -908,6 +912,7 @@ fn entry_key(build: view Build, source: view String) -> String {
 
 fn compile(build: mut Build, source: view String, output: view String, mode: view String) -> Bool {
   let entry = entry_key(build, source)
+  if mode == "obj-build" && !snapshot_module(build, source, entry) { return false }
   if !cache_entry(build, source, entry) { return false }
   return compile_cached(build, source, entry, output, mode)
 }
@@ -923,18 +928,22 @@ fn run_program(exe: view String, args: view List<String>) -> Int {
   return 1
 }
 
-fn check_native(stages: view String, runtime: view String, emitter: view String) -> Int {
+fn host_emitter() -> String {
   var args = List<String>.new()
   args.push(String.from("-sm"))
   match invoke("uname", args, "checking native host") {
-    None => { return 1 }
+    None => { return String.new() }
     Some(host) => {
-      if !host.trim().eq("Linux x86_64") {
-        report("--native", "the selfhost native driver requires an x86-64 Linux host")
-        return 2
-      }
+      if host.trim().eq("Linux x86_64") { return String.from("x64") }
+      if host.trim().eq("Linux aarch64") { return String.from("a64") }
     }
   }
+  report("--native", "the selfhost native driver requires an x86-64 or AArch64 Linux host")
+  return String.new()
+}
+
+fn check_native(stages: view String, runtime: view String, emitter: view String) -> Int {
+  if emitter.len() == 0 { return 2 }
   if !fs.is_file(path.join(stages, "lower")) || !fs.is_file(path.join(stages, emitter)) ||
       !fs.is_file(path.join(runtime, "native-library.ast")) {
     report("--native", "install the native stages and library with selfhost/bootstrap-native.sh")
@@ -963,15 +972,19 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
     }
   }
   let lower = path.join(build.stages, "lower")
-  if mode == "types-file" || ((mode == "diagnostics" || mode == "check") && fs.is_file(lower)) {
+  if mode == "obj-build" && !fs.is_file(lower) { report("obj build", "the lowering stage is required"); return false }
+  if mode == "types-file" || mode == "obj-build" || ((mode == "diagnostics" || mode == "check") && fs.is_file(lower)) {
     args.clear()
     if mode == "types-file" { args.push(String.from("--types")) }
+    else if mode == "obj-build" { args.push(String.from("--check-module")) }
     else { args.push("--{mode}") }
     args.push(String.from(linked_path))
     args.push(String.from(source))
-    let user_lines = read_text(source).split("\n").len()
+    let user_lines = read_text(source_path(build, source)).split("\n").len()
     args.push("{user_lines}")
-    return run_program(lower, args) == 0
+    if run_program(lower, args) != 0 { return false }
+    if mode == "obj-build" { return publish_object(build, entry, output) }
+    return true
   }
   if mode == "native" || mode == "ir" {
     let listing = path.join(build.work, "program.ir")
@@ -1391,8 +1404,10 @@ fn run_blocks(cli: view List<String>) -> Int {
     Ok(exe) => path.parent(exe)
   }
   let runtime = path.join(stages, "runtime")
+  var emitter = String.new()
   if mode == "native" {
-    let status = check_native(stages, runtime, "x64")
+    emitter = host_emitter()
+    let status = check_native(stages, runtime, emitter)
     if status != 0 { return status }
   } else if !fs.is_file(path.join(runtime, "c_runtime.h")) {
     report(runtime, "runtime headers not found")
@@ -1445,10 +1460,10 @@ fn run_blocks(cli: view List<String>) -> Int {
       None => { return 1 }
       Some(created) => {
         var build = Build {
-          runtime: String.from(runtime), stages: String.from(stages), native_emitter: String.from("x64"),
+          runtime: String.from(runtime), stages: String.from(stages), native_emitter: String.from(emitter),
           root: path.parent(source),
           packages: copy_packages(packages), overlays: List<SourceOverlay>.new(), routes: String.new(), imported: String.new(),
-          work: created.slice(0, created.len() - 1), seen: List<String>.new(),
+          work: created.slice(0, created.len() - 1), seen: List<String>.new(), object_files: List<String>.new(),
           keep_c: false, diagnostics: false, stage: false, debug: false, debug_alloc: false, optimize: optimize,
         }
         block_file(build, source, shown, filter, mode, runs, counts)
@@ -1702,7 +1717,7 @@ fn run_lsp_check(cli: view List<String>) -> Int {
       var build = Build {
         runtime: path.join(stages, "runtime"), stages: String.from(stages), native_emitter: String.new(),
         root: path.parent(filename), packages: move packages, overlays: move overlays, routes: String.new(), imported: String.new(),
-        work: created.trim_end(), seen: List<String>.new(), keep_c: false, diagnostics: true, stage: false, debug: false, debug_alloc: false, optimize: false,
+        work: created.trim_end(), seen: List<String>.new(), object_files: List<String>.new(), keep_c: false, diagnostics: true, stage: false, debug: false, debug_alloc: false, optimize: false,
       }
       // '@' cannot appear in an import name, so this key cannot shadow a module.
       var status = 1
@@ -1776,12 +1791,15 @@ fn run_about(command: view String) -> Int {
     Ok(exe) => move exe
   }
   let stages = path.parent(exe)
-  print("yerux-self {installed_version(stages)}")
+  let args = env.args()
+  let name = if path.file_name(args.at(0)) == "yerux" { "yerux" } else { "yerux-self" }
+  print("{name} {installed_version(stages)}")
   if command == "version" { return 0 }
   print("  binary:      {exe}")
   var broken = false
   let runtime = path.join(stages, "runtime")
-  if check_native(stages, runtime, "x64") == 0 {
+  let emitter = host_emitter()
+  if check_native(stages, runtime, emitter) == 0 {
     print("  native:      ok")
   } else {
     print("  native:      MISSING")
@@ -1908,6 +1926,95 @@ fn build_stage2(stages: view String, runtime: view String, sources: view String,
   }
 }
 
+fn object_buffer(build: view Build, name: view String) -> String {
+  return path.join(path.join(build.work, ".object-sources"), name)
+}
+
+fn make_object_directory(directory: view String) -> Bool {
+  var args = List<String>.new()
+  args.push(String.from("-p"))
+  args.push(String.from("--"))
+  args.push(String.from(directory))
+  match invoke("mkdir", args, "creating {directory}") {
+    None => { return false }
+    Some(ok) => { return true }
+  }
+}
+
+fn snapshot_module(build: mut Build, source: view String, key: view String) -> Bool {
+  if !module_object.valid_name(key) { report("obj build", "invalid module path '{key}'"); return false }
+  let buffer = object_buffer(build, key)
+  match fs.read_to_string(source) {
+    Err(error) => { report(source, error.message); return false }
+    Ok(contents) => {
+      if !make_object_directory(path.parent(buffer)) || !write(buffer, contents) { return false }
+      build.object_files.push(String.from(key))
+      build.overlays.push(SourceOverlay { file: String.from(source), buffer: move buffer })
+      return true
+    }
+  }
+}
+
+fn publish_object(build: view Build, entry: view String, output: view String) -> Bool {
+  var names = List<String>.new()
+  for name in build.object_files { names.push(String.from(name)) }
+  names.sort()
+  match module_object.collect(object_buffer(build, ""), entry, names) {
+    Err(error) => { report("obj build", error); return false }
+    Ok(object) => { return publish(path.join(build.work, "program.yxo"), output, module_object.encode(object)) }
+  }
+}
+
+fn load_objects(build: mut Build, paths: view List<String>) -> Bool {
+  if paths.len() == 0 { return true }
+  if !make_object_directory(object_buffer(build, "")) { return false }
+  var origins = List<String>.new()
+  for archive in paths {
+    match module_object.read(archive) {
+      Err(error) => { report("--obj", error); return false }
+      Ok(object) => {
+        for module in object.files {
+          let file = path.join(build.root, module.rel)
+          var existing = -1
+          for i in 0..build.overlays.len() {
+            if file == build.overlays.at(i).file { existing = i; break }
+          }
+          if existing < 0 {
+            let buffer = object_buffer(build, "{origins.len()}.yx")
+            if !write(buffer, module.source) { return false }
+            build.overlays.push(SourceOverlay { file: move file, buffer: move buffer })
+            origins.push(String.from(archive))
+          } else if read_text(build.overlays.at(existing).buffer) != module.source {
+            report("--obj", "{module.rel} differs between {origins.at(existing)} and {archive}")
+            return false
+          }
+        }
+      }
+    }
+  }
+  return true
+}
+
+fn inspect_object(cli: view List<String>) -> Int {
+  if cli.len() >= 4 && (cli.at(2) == "info" || cli.at(2) == "check") {
+    let check = cli.at(2) == "check"
+    let file = cli.at(3)
+    var root = path.parent(file)
+    if check && cli.len() == 6 && cli.at(4) == "--root" { root = String.from(cli.at(5)) }
+    else if cli.len() != 4 { let shown = cli_help.help("obj"); return 2 }
+    match module_object.read(file) {
+      Err(error) => { report("obj", error); return 2 }
+      Ok(object) => {
+        if check { return module_object.check(root, object) }
+        module_object.info(file, object)
+        return 0
+      }
+    }
+  }
+  let shown = cli_help.help("obj")
+  return 2
+}
+
 fn main() {
   let cli = env.args()
   if cli.len() > 1 {
@@ -1944,6 +2051,9 @@ fn main() {
     env.exit(run_package_command(cli))
     return
   }
+  let object = cli.len() > 1 && cli.at(1) == "obj"
+  if object && (cli.len() < 3 || cli.at(2) != "build") { env.exit(inspect_object(cli)); return }
+  var objects = List<String>.new()
   var input = String.new()
   var output = String.new()
   var runtime = String.new()
@@ -1965,7 +2075,8 @@ fn main() {
   let run = cli.len() > 1 && cli.at(1) == "run"
   var i = 1
   if run { i = 2 }
-  if !run && i < cli.len() && (cli.at(i) == "build" || cli.at(i) == "check" || cli.at(i) == "c" || cli.at(i) == "ir" || cli.at(i) == "resolve-file" || cli.at(i) == "types-file") {
+  if object { mode = String.from("obj-build"); i = 3 }
+  if !run && !object && i < cli.len() && (cli.at(i) == "build" || cli.at(i) == "check" || cli.at(i) == "c" || cli.at(i) == "ir" || cli.at(i) == "resolve-file" || cli.at(i) == "types-file") {
     mode = String.from(cli.at(i))
     i = i + 1
   }
@@ -1976,6 +2087,7 @@ fn main() {
       for at in (i + 1)..cli.len() { program_args.push(String.from(cli.at(at))) }
       break
     }
+    if object && arg.starts_with("-") && arg != "-o" { let shown = cli_help.help("obj"); env.exit(2); return }
     if arg == "--emit-ast" && mode == "build" && !run { mode = String.from("ast") }
     else if arg == "--native" && mode == "build" { native = true }
     else if arg == "--backend-c" && mode == "build" { backend_c = true }
@@ -1988,10 +2100,11 @@ fn main() {
     else if arg == "--locked" { locked = true }
     else if arg == "--stage2" { stage2 = true }
     else if arg == "--stage" { stage = true }
-    else if arg == "-o" || arg == "--runtime" || arg == "--sources" || arg == "--target" {
+    else if arg == "-o" || arg == "--runtime" || arg == "--sources" || arg == "--target" || arg == "--obj" {
       i = i + 1
       if i >= cli.len() { usage(); env.exit(2); return }
       if arg == "-o" { output = String.from(cli.at(i)) }
+      else if arg == "--obj" { objects.push(String.from(cli.at(i))) }
       else if arg == "--sources" { sources = String.from(cli.at(i)) }
       else if arg == "--target" {
         if cli.at(i) != "linux" && cli.at(i) != "x86-64" && cli.at(i) != "aarch64" { usage(); env.exit(2); return }
@@ -2004,6 +2117,10 @@ fn main() {
       return
     } else { input = move arg }
     i = i + 1
+  }
+  if object && !input.ends_with(".yx") { let shown = cli_help.help("obj"); env.exit(2); return }
+  if objects.len() > 0 && (stage2 || stage || (mode != "build" && mode != "check")) {
+    report("--obj", "requires build, run or check"); env.exit(2); return
   }
   if mode == "ir" && (!full_ir || !no_opt || input.len() == 0 || output.len() > 0 || debug || release) {
     let shown = cli_help.help("ir")
@@ -2025,22 +2142,29 @@ fn main() {
     env.exit(2)
     return
   }
-  if debug_alloc && (mode != "native" || target == "aarch64") {
-    report("--native-debug-alloc", "requires the x86-64 native backend")
-    env.exit(2)
-    return
-  }
-
   var stages = String.new()
   match env.current_exe() {
     Err(error) => { report("locating stage binaries", error.message); env.exit(1); return }
     Ok(exe) => { stages = path.parent(exe) }
   }
   if runtime.len() == 0 { runtime = path.join(stages, "runtime") }
-  let emitter = if target == "aarch64" { String.from("a64") } else { String.from("x64") }
+  var emitter = String.new()
   if mode == "native" {
+    emitter = host_emitter()
+    if emitter.len() == 0 { env.exit(2); return }
+    if target == "x86-64" { emitter = String.from("x64") }
+    else if target == "aarch64" { emitter = String.from("a64") }
+    if debug_alloc && emitter != "x64" {
+      report("--native-debug-alloc", "requires the x86-64 native backend")
+      env.exit(2)
+      return
+    }
     let status = check_native(stages, runtime, emitter)
     if status != 0 { env.exit(status); return }
+  } else if debug_alloc {
+    report("--native-debug-alloc", "requires the x86-64 native backend")
+    env.exit(2)
+    return
   } else if mode == "ir" {
     if !fs.is_file(path.join(stages, "lower")) || !fs.is_file(path.join(runtime, "native-library.ast")) {
       report("ir", "install the native lowering stage and library with selfhost/bootstrap-native.sh")
@@ -2072,7 +2196,7 @@ fn main() {
   }
   absolute = path.normalize(absolute)
   if entry_file {
-    if !stage { project = project_root(absolute) }
+    if !stage && !object { project = project_root(absolute) }
   }
   else if path.file_name(absolute) == "yerux.toml" { project = path.parent(absolute) }
   else { project = String.from(absolute) }
@@ -2108,6 +2232,7 @@ fn main() {
   } else {
     if !run && output.len() == 0 {
       if mode == "ast" { output = path.with_extension(input, "ast") }
+      if object { output = path.with_extension(input, "yxo") }
       if mode == "build" || mode == "native" { output = path.with_extension(input, "") }
     }
     if project.len() > 0 {
@@ -2130,12 +2255,12 @@ fn main() {
       var build = Build {
         runtime: move runtime, stages: move stages, native_emitter: move emitter, root: path.parent(input),
         packages: move packages, overlays: List<SourceOverlay>.new(), routes: String.new(), imported: String.new(),
-        work: created.slice(0, created.len() - 1), seen: List<String>.new(),
+        work: created.slice(0, created.len() - 1), seen: List<String>.new(), object_files: List<String>.new(),
         keep_c: keep_c, diagnostics: false, stage: stage, debug: debug, debug_alloc: debug_alloc, optimize: !(debug || no_opt),
       }
       if run { output = path.join(build.work, "run") }
       var status = 1
-      if compile(build, input, output, mode) {
+      if load_objects(build, objects) && compile(build, input, output, mode) {
         status = 0
         if run { status = run_program(output, program_args) }
       }

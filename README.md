@@ -2,12 +2,9 @@
 
 Yerux is an experimental compiled language with explicit ownership, second-class borrows (no lifetimes), checked
 arithmetic, traits and generics (monomorphised), closures, iterators, `Drop`, OS threads, and a standard library
-written in Yerux itself. The released compiler is written in Rust (`src/`). A second one, written in Yerux
-(`selfhost/`), builds itself and, once installed on Linux x86-64, needs neither Rust nor a C compiler; it does not
-yet build every program ([details](docs/TOOLCHAIN_FREE.md)). Current version: **2.2.0** ([CHANGELOG.md](CHANGELOG.md)).
-
-Two backends share one front end: a C backend (the default, through `cc`; it is the test oracle) and a native
-backend that writes x86-64 Linux ELF files by itself, plus Linux AArch64 and Windows x86-64 (PE) targets.
+written in Yerux itself. The compiler in `selfhost/` is written in Yerux and emits Linux x86-64 and AArch64 ELF
+executables without Rust or a C compiler. The Rust compiler in `src/` also supports Windows x86-64 PE and serves
+as a reference for language coverage. Current version: **2.2.0** ([CHANGELOG.md](CHANGELOG.md)).
 
 ## Install and run
 
@@ -17,22 +14,12 @@ Install the latest stable release (Linux x86-64 or AArch64):
 curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | sh
 ```
 
-The installer verifies the archive's SHA-256 and puts `yerux` in `~/.local/bin` (add it to your `PATH`);
-`sh install.sh --prefix DIR` installs elsewhere. The standard library is built into the binary.
-See [Releasing Yerux](docs/RELEASING.md) for pinned and offline installs.
+The installer verifies the selfhost archive's SHA-256 and installs its driver as `yerux` and `yerux-self`
+in `~/.local/bin`. Native ELF is the default. Older x86-64 releases can use their signed binary seed.
+Add `~/.local/bin` to `PATH` or run `sh install.sh --prefix DIR` to install elsewhere.
 
-That is the Rust compiler. Its default backend needs a C compiler (`cc`, `gcc` or `clang`); `--native` does not.
-
-On Linux x86-64 you can install the compiler written in Yerux instead, as `yerux-self`, which needs no C compiler
-(only `--backend-c` does). It is opt-in and comes from the release's signed binary seed, verified with
-`ssh-keygen`:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | YERUX_SELFHOST=1 sh
-```
-
-**No release publishes that seed yet**, so today this stops with a message saying so;
-[build it from source](docs/TOOLCHAIN_FREE.md#build-an-installation-from-source) meanwhile.
+To install the Rust compiler, pass `--rust` or set `YERUX_SELFHOST=0`. Its default backend needs a C compiler.
+See [Releasing Yerux](docs/RELEASING.md#install) for pinned and offline installs.
 
 Or build the compiler from source (Rust 1.89 or newer; the default backend also needs a C compiler):
 
@@ -47,8 +34,7 @@ The commands below run the programs of this repository, so they need that checko
 installed with the binary (`yerux new app` + `yerux run` and `yerux test` work from any directory):
 
 ```sh
-yerux run examples/01_lists.yx            # through C (needs cc)
-yerux run examples/01_lists.yx --native   # native backend, no C compiler
+yerux run examples/01_lists.yx            # native ELF with the selfhost driver
 yerux check examples/01_lists.yx          # type and ownership check only
 yerux build examples/01_lists.yx --native -o lists
 yerux new app && cd app && yerux run      # a project: yerux.toml + src/main.yx

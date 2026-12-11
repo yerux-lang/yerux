@@ -1,0 +1,177 @@
+// YXO1 source archives. File paths are logical names, never extraction paths.
+import std.fs
+import std.io
+import std.path
+import front.content_hash
+import tooling.doc
+
+pub struct ModuleFile {
+  rel: String,
+  source: String,
+  source_hash: String,
+  interface: List<String>,
+  interface_hash: String,
+}
+
+pub struct Object { entry: String, files: List<ModuleFile> }
+
+pub fn valid_name(rel: view String) -> Bool {
+  if !rel.ends_with(".yx") || rel.contains("\\") { return false }
+  for i in 0..rel.len() {
+    let byte = rel.byte(i)
+    if byte <= 32 || byte == 127 { return false }
+  }
+  for component in rel.split("/") {
+    if component == "" || component == "." || component == ".." { return false }
+  }
+  return true
+}
+
+fn read_source(file: view String) -> Result<String, String> {
+  match fs.read_to_string(file) {
+    Ok(source) => { return Ok(move source) }
+    Err(error) => { return Err("could not read {file}: {error.message}") }
+  }
+}
+
+pub fn collect(root: view String, entry: view String, names: view List<String>) -> Result<Object, String> {
+  var files = List<ModuleFile>.new()
+  for rel in names {
+    if !valid_name(rel) { return Err("invalid module path '{rel}' in object") }
+    let source = read_source(path.join(root, rel))?
+    let source_hash = content_hash.fnv1a64(source)
+    let interface = doc.public_signatures(path.stem(rel), source)
+    let interface_hash = content_hash.fnv1a64(interface.join("\n"))
+    files.push(ModuleFile { rel: String.from(rel), source: move source, source_hash: move source_hash,
+      interface: move interface, interface_hash: move interface_hash })
+  }
+  return Ok(Object { entry: String.from(entry), files: move files })
+}
+
+pub fn encode(object: view Object) -> String {
+  var out = String.from("YXO1\nentry {object.entry}\nfiles {object.files.len()}\n")
+  for file in object.files {
+    out.push_str("file {file.rel} src {file.source.len()} {file.source_hash} iface {file.interface.len()} {file.interface_hash}\n")
+    for line in file.interface { out.push_str("{line}\n") }
+    out.push_str(file.source)
+    out.push_byte(10)
+  }
+  return move out
+}
+
+fn take_line(bytes: view String, at: mut Int) -> Result<String, String> {
+  let end = bytes.find_from("\n", at)
+  if end < 0 { return Err(String.from("truncated object")) }
+  let line = bytes.slice(at, end)
+  at = end + 1
+  return Ok(move line)
+}
+
+fn decimal(value: view String, output: mut Int) -> Bool {
+  if value.len() == 0 { return false }
+  for i in 0..value.len() {
+    if value.byte(i) < 48 || value.byte(i) > 57 { return false }
+  }
+  return value.parse_int(output) && output >= 0
+}
+
+fn read_file(bytes: view String, at: mut Int) -> Result<ModuleFile, String> {
+  let row = take_line(bytes, at)?
+  let fields = row.split(" ")
+  if fields.len() != 8 || fields.at(0) != "file" || fields.at(2) != "src" || fields.at(5) != "iface" {
+    return Err("bad file header: {row}")
+  }
+  let name = String.from(fields.at(1))
+  if !valid_name(name) { return Err("invalid module path '{name}' in object") }
+  var length = 0
+  var lines = 0
+  if !decimal(fields.at(3), length) || !decimal(fields.at(6), lines) {
+    return Err(String.from("bad length"))
+  }
+  var iface = List<String>.new()
+  for i in 0..lines { iface.push(take_line(bytes, at)?) }
+  if length >= bytes.len() - at || bytes.byte(at + length) != 10 {
+    return Err(String.from("truncated object"))
+  }
+  let source = bytes.slice(at, at + length)
+  at = at + length + 1
+  if !io.valid_utf8(source) { return Err(String.from("source is not valid text")) }
+  let source_hash = content_hash.fnv1a64(source)
+  if !source_hash.eq(fields.at(4)) {
+    return Err("{name}: the embedded source does not match its hash (corrupt object)")
+  }
+  let interface_hash = content_hash.fnv1a64(iface.join("\n"))
+  if !interface_hash.eq(fields.at(7)) {
+    return Err("{name}: the interface does not match its hash (corrupt object)")
+  }
+  return Ok(ModuleFile { rel: move name, source: move source, source_hash: move source_hash,
+    interface: move iface, interface_hash: move interface_hash })
+}
+
+fn decode(bytes: view String) -> Result<Object, String> {
+  var at = 0
+  let magic = take_line(bytes, at)?
+  if magic != "YXO1" { return Err(String.from("not a Yerux module object (bad magic or version)")) }
+  let entry_row = take_line(bytes, at)?
+  if !entry_row.starts_with("entry ") { return Err(String.from("missing entry")) }
+  let entry = entry_row.slice(6, entry_row.len())
+  if !valid_name(entry) { return Err(String.from("invalid object entry")) }
+  let count_row = take_line(bytes, at)?
+  var count = 0
+  if !count_row.starts_with("files ") || !decimal(count_row.slice(6, count_row.len()), count) {
+    return Err(String.from("missing file count"))
+  }
+  var files = List<ModuleFile>.new()
+  var names = List<String>.new()
+  for i in 0..count {
+    let file = read_file(bytes, at)?
+    if names.contains(file.rel) { return Err("duplicate module '{file.rel}'") }
+    names.push(String.from(file.rel))
+    files.push(move file)
+  }
+  if !names.contains(entry) { return Err(String.from("object has no entry module")) }
+  if at != bytes.len() { return Err(String.from("trailing bytes after object")) }
+  return Ok(Object { entry: move entry, files: move files })
+}
+
+pub fn read(file: view String) -> Result<Object, String> {
+  let bytes = read_source(file)?
+  match decode(bytes) {
+    Ok(object) => { return Ok(move object) }
+    Err(error) => { return Err("{file}: {error}") }
+  }
+}
+
+pub fn info(file: view String, object: view Object) {
+  print("object {file}: entry {object.entry}, {object.files.len()} module file(s)")
+  for module in object.files {
+    print("  {module.rel}  source {module.source_hash} ({module.source.len()} bytes)  interface {module.interface_hash}")
+    for signature in module.interface { print("    {signature}") }
+  }
+}
+
+pub fn check(root: view String, object: view Object) -> Int {
+  var stale = 0
+  for module in object.files {
+    let file = path.join(root, module.rel)
+    match fs.read_to_string(file) {
+      Err(error) => {
+        if error.code != 2 { io.eprintln("error: could not read {file}: {error.message}"); return 2 }
+        print("{module.rel}: no source at {file} (the object is all there is)")
+      }
+      Ok(source) => {
+        if content_hash.fnv1a64(source).eq(module.source_hash) { print("{module.rel}: up to date") }
+        else {
+          let interface = doc.public_signatures(path.stem(module.rel), source)
+          if content_hash.fnv1a64(interface.join("\n")).eq(module.interface_hash) {
+            print("{module.rel}: stale (body changed, interface the same: importers need no change)")
+          } else {
+            print("{module.rel}: stale (interface changed: rebuild this object and the objects that import it)")
+          }
+          stale = 1
+        }
+      }
+    }
+  }
+  return stale
+}

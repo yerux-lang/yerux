@@ -82,7 +82,7 @@ jobs:
           (cd dist && sha256sum -c ./*.sha256)
           export HOME="$(mktemp -d)"
           tar -xzf dist/yerux-*.tar.gz -C "$HOME"
-          "$HOME"/yerux-*/install.sh
+          "$HOME"/yerux-*/install.sh --rust
           "$HOME/.local/bin/yerux" doctor
   windows-check:
     # the compiler must keep compiling for Windows (no Windows-only code is run here)
