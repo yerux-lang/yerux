@@ -1722,3 +1722,9 @@ A router that registers one handler for several methods (`any`) cannot store the
 
 Every trait method must take `self`, so generic code cannot build a `T` (`T.from_json(..)`, `T.extract(req)`).
 Libraries ask the caller for a blank value instead, and a web framework cannot build handler arguments by type.
+
+### 408. Library methods are not found on a field of a temporary
+
+`make().body.find("b")` fails with "String has no method 'find'" (also `starts_with`), with or without
+`import std.text`, and the help text names `find` among the methods that exist. `let b = make()` followed by
+`b.body.find("b")` compiles. A web test hits it with `client.get("/").body.find(..)`.
