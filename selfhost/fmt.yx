@@ -140,32 +140,40 @@ fn is_gen_token(src: view String, ts: view List<T>, at: Int) -> Bool {
       let first = name.byte(0)
       var decl = false
       if i >= 2 { let before = val(src, ts.at(i - 2)); decl = same(before, "fn") || same(before, "struct") || same(before, "enum") || same(before, "trait") || same(before, "impl") }
-      if (first >= 65 && first <= 90) || decl {
-        var depth = 0
-        var j = i
-        var has_fn = false
-        var valid = true
-        while j < ts.len() {
-          if ts.at(j).k == K.Word && same(val(src, ts.at(j)), "fn") { has_fn = true }
-          if (sym(src, ts.at(j), "(") || sym(src, ts.at(j), ")")) && !has_fn { valid = false; break }
-          if (same(val(src, ts.at(j)), "..") && !same(name, "Int")) { valid = false; break }
-          if sym(src, ts.at(j), "<") { depth = depth + 1 }
-          else if sym(src, ts.at(j), ">") {
-            depth = depth - 1
-            if depth == 0 {
-              if valid {
-                if j + 1 >= ts.len() { if at >= i && at <= j { return true } }
-                else {
-                  let next = ts.at(j + 1)
-                  let nv = val(src, next)
-                  if next.nl > 0 || next.k == K.Comment || (next.k == K.Word && same(nv, "else")) || sym(src, next, "(") || sym(src, next, ".") || sym(src, next, "{{") || sym(src, next, "}}") || sym(src, next, ",") || sym(src, next, ")") || sym(src, next, "=") || sym(src, next, ">") || sym(src, next, ";") { if at >= i && at <= j { return true } }
-                }
-              }
-              break
-            }
-          }
-          j = j + 1
+      // a lowercase name is a generic function (`id<Int>(x)`, `id<Int>`), taken only when types are inside
+      let function = !((first >= 65 && first <= 90) || decl)
+      var dotted = false
+      var depth = 0
+      var j = i
+      var has_fn = false
+      var valid = true
+      while j < ts.len() {
+        if ts.at(j).k == K.Word && same(val(src, ts.at(j)), "fn") { has_fn = true }
+        if sym(src, ts.at(j), ".") { dotted = true }
+        if function && j > i && ts.at(j).k == K.Word && !has_fn && !dotted {
+          let head = val(src, ts.at(j)).byte(0)
+          if head < 65 || head > 90 { break }
         }
+        if (sym(src, ts.at(j), "(") || sym(src, ts.at(j), ")")) && !has_fn { valid = false; break }
+        if (same(val(src, ts.at(j)), "..") && !same(name, "Int")) { valid = false; break }
+        if sym(src, ts.at(j), "<") { depth = depth + 1 }
+        else if sym(src, ts.at(j), ">") {
+          depth = depth - 1
+          if depth == 0 {
+            if valid {
+              if j + 1 >= ts.len() { if at >= i && at <= j { return true } }
+              else {
+                let next = ts.at(j + 1)
+                let nv = val(src, next)
+                if function {
+                  if next.nl > 0 || next.k == K.Comment || sym(src, next, "(") || sym(src, next, ")") || sym(src, next, ",") || sym(src, next, "]") || sym(src, next, "}}") || sym(src, next, ";") { if at >= i && at <= j { return true } }
+                } else if next.nl > 0 || next.k == K.Comment || (next.k == K.Word && same(nv, "else")) || sym(src, next, "(") || sym(src, next, ".") || sym(src, next, "{{") || sym(src, next, "}}") || sym(src, next, ",") || sym(src, next, ")") || sym(src, next, "=") || sym(src, next, ">") || sym(src, next, ";") { if at >= i && at <= j { return true } }
+              }
+            }
+            break
+          }
+        }
+        j = j + 1
       }
     }
     i = i + 1

@@ -4062,6 +4062,14 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     let at = held_place(l, tree, receiver)
     return load_header(l, at.base, at.offset + 8)
   }
+  if type_terms.shared_fn(ty) && name == "clone" && count == 0 {
+    // it captures nothing: the code and the empty environment are the whole value
+    let from = held_place(l, tree, receiver)
+    let whole = offset_by(l, from.base, from.offset)
+    let home = new_slot(l, 2)
+    copy_words(l, home, whole, 2)
+    return home
+  }
   if ty != "String" { unsupported("the method {name} of {ty}") }
   // a temporary receiver or argument lives in a variable of its own while the method runs
   let temporary = !is_stored(l, tree, receiver)
@@ -6961,7 +6969,41 @@ fn signature_of(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: vi
 
 // ---------- function values ----------
 
+// `name<Types>` as a value: the instance, labelled as a call with those types would label it; -1 for a plain name
+fn generic_item(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  let marker = tree.at(node + 1).end
+  if marker >= tree.at(node).end || tree.at(marker).tag != "ExplicitTypes" { return -1 }
+  return template_index(l, ast.name_at(tree, node, 0))
+}
+
+fn item_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int, index: Int) -> Instance {
+  let template = l.templates.at(index)
+  var sub = type_terms.with_names(template.generics)
+  let args = ast.child(tree, tree.at(node + 1).end, 0)
+  var at = args + 1
+  var i = 0
+  while at < tree.at(args).end {
+    sub.values.set(i, type_terms.substitute(type_name(l, tree, at), l.current_sub))
+    i = i + 1
+    at = tree.at(at).end
+  }
+  let name = instantiation_label(l, template.name, sub)
+  return Instance { node: template.node, name: move name, owner: String.new(), sub: move sub }
+}
+
+fn item_name(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
+  let index = generic_item(l, tree, node)
+  if index < 0 { return ast.name_at(tree, node, 0) }
+  let instance = item_instance(l, tree, node, index)
+  return String.from(instance.name)
+}
+
 fn lift_item(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
+  // an instance has no signature until it is taken from the queue: its thunk is tied to it afterwards
+  if generic_item(l, tree, node) >= 0 {
+    l.lifted.push(Lifted { node: node, target: -2, host: l.host, number: 0, sub: type_terms.copy(l.current_sub) })
+    return
+  }
   let name = ast.name_at(tree, node, 0)
   let target = named_target(l, name)
   if target < 0 { unsupported("the function value {name}") }
@@ -7005,7 +7047,7 @@ fn function_value(l: mut Lower, function_number: Int) -> Int {
 }
 
 fn item_value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
-  let name = ast.name_at(tree, node, 0)
+  let name = item_name(l, tree, node)
   let target = named_target(l, name)
   for k in 0..l.lifted.len() {
     if l.lifted.at(k).target == target {
@@ -8703,7 +8745,17 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
   if number_of > 0 {
     l.lifted.push(Lifted { node: node, target: -1, host: l.host, number: number_of, sub: type_terms.copy(l.current_sub) })
   }
-  if is_function_item(l, tree, node) { lift_item(l, tree, node) }
+  if is_function_item(l, tree, node) {
+    let generic = generic_item(l, tree, node)
+    if generic >= 0 {
+      let instance = item_instance(l, tree, node, generic)
+      if !seen.contains(instance.name) {
+        seen.push(String.from(instance.name))
+        pending.push(move instance)
+      }
+    }
+    lift_item(l, tree, node)
+  }
   if (tree.at(node).tag == "Method" && !early) || tree.at(node).tag == "GenericMember" {
     discover_method(l, tree, node, pending, seen)
   } else if tree.at(node).tag == "Un" && ast.name_at(tree, node, 0) == "?" {
@@ -9056,6 +9108,25 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
   out.main = main
   out.links = move links
   for symbol in l.foreign { out.externs.push(String.from(symbol.name)) }
+  // the thunks of generic items, now that every instance has its signature; two uses of one instance share one
+  var kept = List<Lifted>.new()
+  var targets = List<Int>.new()
+  while l.lifted.len() > 0 {
+    var entry = l.lifted.remove(0)
+    if entry.target == -2 {
+      l.current_sub = type_terms.copy(entry.sub)
+      let name = item_name(l, tree, entry.node)
+      entry.target = named_target(l, name)
+      entry.sub = type_terms.empty()
+      if entry.target < 0 { unsupported("the function value {name}") }
+    }
+    if entry.target >= 0 {
+      if targets.contains(entry.target) { continue }
+      targets.push(entry.target)
+    }
+    kept.push(move entry)
+  }
+  l.lifted = move kept
   for k in 0..l.lifted.len() {
     l.signatures.push(closure_signature(l, tree, k))
   }

@@ -189,6 +189,11 @@ fn same_line(p: view Parser) -> Bool {
   return p.i > 0 && p.tokens.at(p.i - 1).line == p.tokens.at(p.i).line
 }
 
+// what tells `f<Int>` from the comparisons of `f(a < b, c > d)`
+fn ends_item(p: view Parser) -> Bool {
+  return sym(p, ")") || sym(p, ",") || sym(p, "]") || sym(p, "}}") || sym(p, ";") || p.i >= p.tokens.len() || !same_line(p)
+}
+
 fn node1(tag: Text, a: view String) -> String { return "{tag}({a})" }
 fn node2(tag: Text, a: view String, b: view String) -> String { return "{tag}({a},{b})" }
 fn node3(tag: Text, a: view String, b: view String, c: view String) -> String { return "{tag}({a},{b},{c})" }
@@ -626,6 +631,11 @@ fn after_name(p: mut Parser, name: view String) -> String {
     if p.build && p.failed && name == hex("Int") && p.message.starts_with("range bounds") { return String.new() }
     // no comparison has a `dyn` operand either
     if p.build && p.failed && p.message.starts_with("dyn Trait requires") { return String.new() }
+    // `id<Int>` alone is the generic function itself: only when an expression can end after the `>`
+    let lead = unhex(name).byte(0)
+    if !p.failed && start == angle && ((lead >= 97 && lead <= 122) || lead == 95) && ends_item(p) {
+      return positioned(p, node2("Var", full_path, node1("ExplicitTypes", generic)), start - 1)
+    }
     // a lower-case name is no type: `f<T>.x` reads as comparisons
     if p.failed || !(sym(p, ".") || sym(p, "{{")) || ((function || (p.build && name == hex("Slice"))) && sym(p, ".")) {
       p.i = angle

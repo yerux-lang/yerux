@@ -2825,6 +2825,15 @@ impl<'a> L<'a> {
                     })?;
                     self.v()
                 }
+                "__fn_copy" => {
+                    let from = self.expr(&args[0])?;
+                    let out = self.new_slot(2);
+                    for off in [0, 8] {
+                        let word = self.load(from, off);
+                        self.emit(Inst::Store(out, off, word));
+                    }
+                    out
+                }
                 "__ptr_read" | "__ptr_write" => {
                     let p = self.expr(&args[0])?;
                     let nonnull = self.bink(Op::Ne, p, 0);

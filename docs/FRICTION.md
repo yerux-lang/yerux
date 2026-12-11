@@ -1519,7 +1519,7 @@ also needs field names and selected values. Yerux has no user-defined derives or
 `Question` declares its projection with `impl admin.Model`; the table is generated from that projection and the
 registered columns.
 
-### 367. Open: an explicitly specialized function is not a function value
+### 367. Fixed: an explicitly specialized function is not a function value
 
 Given `fn identity<T>(x: T) -> T { return move x }` and `fn use(f: view fn(Int) -> Int) { print(f(1)) }`,
 `use(identity<Int>)` and `let g = identity<Int>` fail with “expected an expression”. A closure (`|x| identity(x)`,
@@ -1531,6 +1531,10 @@ Proposal: parse `name<Types>` not followed by `(`, `.` or `{` as a function item
 parsers already back out of `a < b` when no `>` closes a type list); the checker instantiates it as a call with
 `ExplicitTypes` would and builds the same thunk as for a plain named function. It touches both parsers, both checkers
 and the self-hosted monomorphiser, so it is a feature rather than a fix.
+
+`identity<Int>` is now a function value in both compilers (C and native), including where a `shared fn` is asked for
+(`tests/generic_function_item.yx`). Only an unqualified name, and only where an expression can end after the `>`
+(`)`, `,`, `]`, `}`, `;` or the end of the line): `f(a < b, c > d)` stays two comparisons.
 
 ### 368. A library cannot return a borrowed row
 
@@ -1708,10 +1712,13 @@ one type per line.
 In the root tests of a package, `import yawl.testing` is not found and only `import testing` works, while every
 dependent writes `import yawl.testing`.
 
-### 405. A `shared fn` value cannot be copied or cloned
+### 405. Fixed: a `shared fn` value cannot be copied or cloned
 
 A router that registers one handler for several methods (`any`) cannot store the same `shared fn` twice: it is
 "not copied" and has no `clone`. Yawl stores an index to the first entry instead.
+
+`f.clone()` now copies a `shared fn`: it captures nothing, so the copy is the same function. A plain `fn` may carry
+an owned environment and still has no `clone` (`tests/shared_fn_clone.yx`).
 
 ### 406. A user method named `at` is not found
 
@@ -1746,3 +1753,19 @@ Naming it would save the search. Seen on 2.0.0 and on main.
 `self.items.remove(self.name)`, with `items` and `name` different fields, is refused: "'self' appears twice in the
 same call and one use modifies or moves it". The two places do not overlap; the workaround is
 `let name = self.name.clone()` first. Seen while writing the Yoke test client.
+
+### 412. A generic method on a temporary built from a `view` argument says "remove `move`"
+
+With `pub fn queue(d: view Db) -> Q` and `fn run<W: t.Worker>(view self, w: view W) -> Int` in other modules,
+`print("{q.queue(d).run(w)}")` is refused with "this function only borrows: remove `move`" under `q.queue(d)`,
+though no `move` is written. `let queue = q.queue(d)` and then `queue.run(w)` works. Seen on 2.1.0 with Yurt's
+`jobs.queue(database).run_due(worker)`.
+
+### 413. Fixed: `server.Request` does not carry the peer address
+
+A server cannot limit or log requests by client: `Request` has no address, so Yurt's API throttle can only
+count anonymous visitors together, or trust a proxy header.
+
+`server.remote_addr(req)` returns it for requests served by `serve` (`tests/http_server_remote_addr.yx`). A new field
+would have broken every `server.Request { .. }` literal (Yawl and Yoke build one), so it is a header whose name
+(`:remote-addr`) a client cannot write.

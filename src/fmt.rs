@@ -309,9 +309,8 @@ fn generics(toks: &[T]) -> Vec<bool> {
                     toks[i - 2].s.as_str(),
                     "fn" | "struct" | "enum" | "trait" | "impl"
                 ));
-        if !(upper || decl) {
-            continue;
-        }
+        // a lowercase name is a generic function (`id<Int>(x)`, `id<Int>`), taken only when types are inside
+        let function = !(upper || decl);
         let mut depth = 0i32;
         let mut j = i;
         let mut close = None;
@@ -325,6 +324,14 @@ fn generics(toks: &[T]) -> Vec<bool> {
                         close = Some(j);
                         break;
                     }
+                }
+                (K::Word, w)
+                    if function
+                        && w != "fn"
+                        && !w.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                        && !toks[i + 1..j].iter().any(|x| x.s == "fn" || x.s == ".") =>
+                {
+                    break
                 }
                 (K::Word, _) | (K::Sym, ",") | (K::Sym, ":") | (K::Sym, "+") | (K::Sym, ".") => {}
                 // array and slice types as type arguments: `List<[Int; 3]>`, `Option<[Bool]>`
@@ -343,6 +350,11 @@ fn generics(toks: &[T]) -> Vec<bool> {
         if let Some(c) = close {
             let ok = match toks.get(c + 1) {
                 None => true,
+                Some(n) if function => {
+                    n.nl > 0
+                        || n.k == K::Comment
+                        || (n.k == K::Sym && matches!(n.s.as_str(), "(" | ")" | "," | "]" | "}" | ";"))
+                }
                 Some(n) => {
                     n.nl > 0
                         || n.k == K::Comment

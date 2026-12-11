@@ -1,0 +1,68 @@
+// mode: run
+// `serve` tells a handler the client's IP, and a client cannot make it up.
+import std.http.server
+import std.net
+
+struct Site {}
+
+fn forwarded(req: view server.Request) -> String {
+  match server.remote_addr(req) {
+    Some(ip) => { return ip }
+    None => { return String.from("unknown") }
+  }
+}
+
+impl server.Handler for Site {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    let ip = forwarded(req)
+    var named = 0
+    for i in 0..req.headers.len() {
+      if req.headers.at(i).0.starts_with(":") { named = named + 1 }
+    }
+    return server.text(200, "from {ip}, {named} private")
+  }
+}
+
+fn ask(port: Int, head: view String) {
+  let s = net.connect(net.address("127.0.0.1", port).unwrap()).unwrap()
+  let t = net.set_read_timeout(s, 5000)
+  let w = net.write(s, "GET / HTTP/1.1\r\nHost: x\r\n{head}Connection: close\r\n\r\n")
+  match net.read(s, 4096) {
+    Ok(a) => {
+      var status = String.new()
+      status.push_slice(a, 0, 12)
+      var body = String.new()
+      body.push_slice(a, a.find("\r\n\r\n") + 4, a.len())
+      print("{status} | {body}")
+    }
+    Err(_) => { print("no answer") }
+  }
+}
+
+fn drive(port: Int, stop: server.Stop) -> Int {
+  let plain = String.new()
+  ask(port, plain)
+  let named = String.from("X-Forwarded-For: 203.0.113.7\r\n")
+  ask(port, named)
+  let forged = String.from(":remote-addr: 203.0.113.7\r\n")
+  ask(port, forged)
+  stop.request()
+  return 0
+}
+
+fn main() {
+  let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(listener).unwrap().port
+  let stop = server.stop_handle()
+  let remote = stop.share()
+  scope {
+    let client = spawn move || drive(port, move remote)
+    let summary = server.serve(listener, Shared.new(Site {}), server.config(), stop)
+    let done = client.join()
+  }
+  let local = server.test_client(Site {})
+  match local.request("GET / HTTP/1.1\r\nHost: x\r\n\r\n") {
+    Ok(answer) => { print(answer.body) }
+    Err(e) => { print(e) }
+  }
+}

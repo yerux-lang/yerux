@@ -1,0 +1,9 @@
+// mode: check-error
+// a function item with type arguments is held to the function's bounds
+fn show<T: Show>(x: view T) -> String { return x.show() }
+
+struct Plain {}
+
+fn main() {
+  let f = show<Plain>
+}

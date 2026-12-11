@@ -1901,6 +1901,7 @@ while (n) {{ {cname} c = w[--n]; {body} free(c); }} free(w); }}"
                     self.ex(&args[1])
                 ),
                 "__ptr_read" => format!("(*nx_ptr_chk({}))", self.ex(&args[0])),
+                "__fn_copy" => format!("({})", self.ex(&args[0])),
                 "__ptr_write" => format!(
                     "(*nx_ptr_chk({}) = {})",
                     self.ex(&args[0]),
