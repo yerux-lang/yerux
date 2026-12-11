@@ -33,8 +33,7 @@ publishes yet**: until one does, the installer stops and says so. See
 `wine` is available, the temp directory, and **compiles and runs a program with each backend**; it exits with 1
 only when no backend works.
 
-The default backend translates Yerux to C and calls `cc`, so you need a C compiler. The **native** backend
-(`--native`) writes an x86-64 Linux executable by itself and needs no C compiler at all; `--target aarch64` and
+The **native** backend (`--native`) writes an x86-64 Linux executable by itself and needs no C compiler at all; the optional C backend needs `cc`; `--target aarch64` and
 `--target windows` select the cross targets documented in [BACKEND.md](../../BACKEND.md) and
 [WINDOWS.md](../WINDOWS.md).
 

@@ -16,8 +16,7 @@ result, and unmaps the worker stack and task record. Small blocks use a
 one-entry-per-size-class cache in each thread's TLS; cache hits avoid the
 global allocator lock. Cache misses and spills use the shared arena/free lists
 under a futex-backed mutex. A worker returns its cache to the shared lists
-under one lock when it exits. Allocation counters use atomic increments. The
-C oracle uses pthreads and C11 atomics.
+under one lock when it exits. Allocation counters use atomic increments.
 
 The reserved runtime intrinsics (callable only inside `unsafe { .. }` outside the
 standard library) are `__thread_start(fn() -> Int) -> Int` and

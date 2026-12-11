@@ -3,9 +3,10 @@
 ## Release benchmarks on Linux x86-64
 
 `python3 bench/run.py --runs 9 --large --no-write` runs the seven workloads
-below. The driver requires identical stdout and a successful exit in all
-three configurations on every run. It uses `cc -O2 -ffp-contract=off
--fno-math-errno` for the handwritten C reference.
+below. The driver requires Yerux's stdout to match the saved reference
+output and a successful exit on every run. The handwritten C reference is not
+rebuilt: it comes from `bench/baseline.json` (saved from `cc -O2
+-ffp-contract=off -fno-math-errno`), so no C compiler or Rust is needed.
 
 These are median CPU milliseconds from nine interleaved runs on an
 AMD Ryzen 5 4600H, Linux 6.12.117 and GCC 14.2. The entire driver was
