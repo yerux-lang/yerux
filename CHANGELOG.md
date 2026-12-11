@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Documented what 3.0.0 retires (`src/*.rs`, Cargo, the C backend, `cargo` in CI) and how to move to the self-hosted
+  compiler and the signed seed: [docs/MIGRATION-3.0.md](docs/MIGRATION-3.0.md).
+
 ## 2.2.0
 
 - `yerux fmt` writes a qualified generic call without spaces (`yawl.router<Site>()`; 2.1.2 wrote `yawl.router < Site > ()`). Both forms
