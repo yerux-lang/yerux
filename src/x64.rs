@@ -2161,10 +2161,15 @@ impl<'a> G<'a> {
                         emit_tls_load(self.a, RAX, THREAD_UNWINDING);
                         self.a.test_rax();
                         self.a.jcc(CC_E, normal);
+                        // a guard a destructor takes while unwinding is not poisoned
+                        emit_tls_load(self.a, RAX, TLS_RECOVERY);
+                        self.a.cmp_imm(RAX, RECOVERY_IN_DESTRUCTOR as _);
+                        self.a.jcc(CC_E, normal);
                         self.a.mov_imm(RAX, 3);
                         self.a.mov_imm(RDX, i32::MAX as i64);
                         self.a.jmp(exchange);
                         self.a.bind(normal);
+                        self.a.mov_imm(RAX, 0);
                         self.a.mov_imm(RDX, 1);
                         self.a.bind(exchange);
                         self.a.rm(0x87, RAX, RDI, 0); // exchange the mutex state

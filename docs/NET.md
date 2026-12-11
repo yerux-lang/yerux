@@ -176,8 +176,9 @@ connections are waiting, a kept-alive one with no request under way is closed (a
 never sent anything, after 1 s) and answers carry `Connection: close`: idle browsers cannot hold the whole pool.
 A stream or a WebSocket does keep its worker until it ends: count them in `workers`. `stop.request()` (from any thread) ends accepting within 100 ms; queued connections are
 answered, requests in progress finish with `Connection: close`, idle keep-alive connections are closed, the workers are
-joined and `serve` returns. A handler must not panic: a panic ends its worker thread (the answer is lost and the pool
-shrinks).
+joined and `serve` returns. A handler that panics loses its connection (the client gets no answer) and its worker thread,
+which is replaced, so the pool keeps its size; a `Locked` it was holding stays poisoned, and later requests that need
+it panic too.
 
 **Framework example.** [`examples/33_web_middleware.yx`](../examples/33_web_middleware.yx) loads defaults from TOML,
 lets `YERUX_WEB_PORT` and `YERUX_WEB_LOG` override them, validates the resolved configuration, and wraps a `Handler`

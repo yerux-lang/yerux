@@ -1,0 +1,55 @@
+// mode: run
+// A handler that panics loses its connection, not the server: its worker is replaced.
+import std.http.server
+import std.net
+
+struct Site {}
+
+impl server.Handler for Site {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    if req.path.eq("/boom") {
+      let none = List<Int>.new()
+      let x = none.at(0)
+    }
+    return server.text(200, "ok")
+  }
+}
+
+// the status of the answer, "" when the connection gives none
+fn ask(port: Int, path: view String) -> String {
+  let s = net.connect(net.address("127.0.0.1", port).unwrap()).unwrap()
+  let t = net.set_read_timeout(s, 5000)
+  let w = net.write(s, "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+  match net.read(s, 4096) {
+    Ok(a) => { return if a.starts_with("HTTP/1.1 200") { String.from("200") } else { String.new() } }
+    Err(_) => { return String.new() }
+  }
+}
+
+fn drive(port: Int, stop: server.Stop) -> Int {
+  var lost = 0
+  for i in 0..7 {
+    let answer = ask(port, "/boom")
+    if answer.is_empty() { lost = lost + 1 }
+  }
+  print("{lost} requests lost to a panic")
+  let after = ask(port, "/")
+  print("then: {after}")
+  stop.request()
+  return 0
+}
+
+fn main() {
+  var config = server.config()
+  config.workers = 2
+  let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(listener).unwrap().port
+  let stop = server.stop_handle()
+  scope {
+    let theirs = stop.share()
+    let client = spawn move { return drive(port, move theirs) }
+    let summary = server.serve(listener, Shared.new(Site {}), config, stop)
+    let r = client.join()
+    print("stopped, {summary.per_worker.len()} workers")
+  }
+}

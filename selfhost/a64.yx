@@ -889,6 +889,11 @@ fn thread_op(a: mut Asm, i: view ir.Inst) {
     a.code.push(movz(2, 1))
     compare_zero(a.code, 3)
     jump_if(a, 0, exchange)
+    // a guard a destructor takes while unwinding is not poisoned (x3 becomes 0, the free state)
+    load_from(a.code, 3, 19, THREAD_RECOVERY)
+    a.code.push(0xd1000863) // sub x3, x3, #2
+    compare_zero(a.code, 3)
+    jump_if(a, 0, exchange)
     a.code.push(movz(3, 3)) // poison the lock on unwind
     constant(a.code, 2, 2147483647) // wake all
     bind(a, exchange)
