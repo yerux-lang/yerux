@@ -737,7 +737,8 @@ content). `Mutex<T>` (facade over `Locked`: methods `update`, `with`, `with_view
 `send(v) -> Bool`, `recv() -> Option<T>` (None when closed and drained), `recv_timeout(ms)`, and `clone()` on either endpoint.
 Receivers compete for items in one queue. `close()` on any endpoint stops all sends, as does dropping the last sender
 or the last receiver. Remaining receivers can drain queued items. `select2(a, b, timeout_ms)` polls two receivers of the
-same item type. `thread_pool_new(n)` supports `parallel_for(a, b, f)`, `thread_pool_map` and an explicit `close()`.
+same item type. Waiting threads sleep: `send` and `recv` until woken, the timed waits in pauses of at most 1 ms.
+`thread_pool_new(n)` supports `parallel_for(a, b, f)`, `thread_pool_map` and an explicit `close()`.
 `parallel for i in a..b { .. }` / `parallel for x in list { .. }` runs iterations on worker lanes.
 
 ```yx

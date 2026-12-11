@@ -133,6 +133,7 @@ AUX=(
   "conv_panic_wording|bash tests/conv_panic_wording.sh"
   "webkv|bash tests/webkv.sh"
   "http_server|bash tests/http_server.sh"
+  "channel_idle|bash tests/channel_idle.sh"
   "framework_app|bash tests/framework_app.sh"
   "native_shake|bash tests/native_shake.sh"
   "minidb|bash tests/minidb.sh"

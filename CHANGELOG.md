@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Channels no longer busy-wait: `recv` and a `send` on a full channel sleep until woken, `recv_timeout` and
+  `select2` poll with pauses of at most 1 ms. An idle HTTP server uses almost no CPU.
 - `install.sh` with `YERUX_SELFHOST=1` installs `yerux-self` from a release's signed binary seed (no release
   publishes one yet).
 - `frameworks/yurt`: a standalone web framework with named routing, model snapshots, migrations, forms and editable admin.
