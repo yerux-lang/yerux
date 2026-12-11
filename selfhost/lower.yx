@@ -2766,7 +2766,7 @@ fn foreign_call(l: mut Lower, tree: view List<ast.AstNode>, arguments: Int, targ
   return d
 }
 
-// `assert_eq(a, b)` is `assert(a == b)`; only the types compared by one instruction are covered
+// `assert_eq(a, b)` uses the same comparison as `a == b`
 fn asserted_equal(l: mut Lower, tree: view List<ast.AstNode>, first: Int) -> Int {
   let ty = expression_type(l, first)
   var equal = -1
@@ -2780,10 +2780,12 @@ fn asserted_equal(l: mut Lower, tree: view List<ast.AstNode>, first: Int) -> Int
     equal = direct_call(l, tree, operands, resolved_method(l, ty, "eq", "Equal"))
     l.site = saved
   } else {
-    if !is_integer(ty) && ty != "Bool" && ty != "Char" { unsupported("assert_eq of {ty}") }
+    if !is_integer(ty) && !is_float(ty) && ty != "Bool" && ty != "Char" { unsupported("assert_eq of {ty}") }
     let a = expression(l, tree, first)
     let b = expression(l, tree, tree.at(first).end)
-    equal = binary(l, "Eq", a, b)
+    if is_float(ty) { equal = float_binary(l, "==", a, b, ty == "Float32") } else {
+      equal = binary(l, "Eq", a, b)
+    }
   }
   mark_position(l)
   emit(l, instruction(ir.Kind.Assert, -1, equal, -1, 0))
