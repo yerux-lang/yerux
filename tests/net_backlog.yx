@@ -1,0 +1,15 @@
+// mode: run
+// A burst of connections waits in the listen queue: none is dropped and retried a second later.
+import std.net
+import std.time
+
+fn main() {
+  let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(listener).unwrap().port
+  let address = net.address("127.0.0.1", port).unwrap()
+  var waiting = List<net.TcpStream>.new()
+  let started = time.monotonic_ns()
+  for i in 0..200 { waiting.push(net.connect_timeout(address, 5000).unwrap()) }
+  let quick = (time.monotonic_ns() - started) / 1000000 < 800
+  print("{waiting.len()} connected without being accepted, quickly: {quick}")
+}

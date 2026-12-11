@@ -4,6 +4,11 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `std.net.listen` queues up to 4096 pending connections instead of 128: a burst no longer waits 1 to 3 s.
+- `std.http.server`: workers share one queue, and idle kept-alive connections are closed while others wait. With
+  the default 4 workers, four idle connections used to stall every other client for 5 seconds.
+- `docs/TLS_PLAN.md`: what TLS in the standard library needs.
+
 ## 2.1.0
 
 WebSocket in the standard library, and servers that sleep instead of spinning.

@@ -218,7 +218,9 @@ pub fn listen(a: view SocketAddr) -> Result<TcpListener, io.IoError> {
   if so < 0 { return Err(io.os_error("setsockopt", a.ip, 0 - so)) }
   let b = __syscall(49, fd, sa, n, 0, 0, 0)
   if b < 0 { return Err(io.os_error("bind", a.ip, 0 - b)) }
-  let r = __syscall(50, fd, 128, 0, 0, 0, 0)
+  // the kernel caps the backlog at net.core.somaxconn; a short one drops connections of a burst, which retry after
+  // one and three seconds
+  let r = __syscall(50, fd, 4096, 0, 0, 0, 0)
   if r < 0 { return Err(io.os_error("listen", a.ip, 0 - r)) }
   return Ok(move listener)
 }

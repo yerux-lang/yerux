@@ -1669,13 +1669,21 @@ fn now_ms() -> Int {
   return io.monotonic_ns() / 1000000
 }
 
+// How long a kept-alive connection may sit silent while others wait for a worker, and how often it looks.
+const YIELD_AFTER_MS: Int = 100
+const NEW_YIELD_AFTER_MS: Int = 1000
+const IDLE_SLICE_MS: Int = 50
+
 /// Serve one connection until it closes, errors, times out or reaches `max_requests`; returns the requests answered.
-fn serve_connection<H: Handler>(stream: net.TcpStream, handler: view H, cfg: view Config, stop: view Stop) -> Int {
+/// `waiting` counts the accepted connections that no worker has taken: while there are some, a connection with no
+/// request under way gives up its worker.
+fn serve_connection<H: Handler>(stream: net.TcpStream, handler: view H, cfg: view Config, stop: view Stop, waiting: view Atomic<Int>) -> Int {
   var buf = String.new()
   var scratch = [0u8; 8192]
   var served = 0
   var started = 0
   var continued = false
+  var quiet_since = now_ms()
   while true {
     match parse(buf, 0, cfg) {
       Done(req, used) => {
@@ -1705,11 +1713,12 @@ fn serve_connection<H: Handler>(stream: net.TcpStream, handler: view H, cfg: vie
           return served
         }
         var resp = handler.handle(req)
-        var close = resp.close || !req.keep_alive || served >= cfg.max_requests || stop.requested()
+        var close = resp.close || !req.keep_alive || served >= cfg.max_requests || stop.requested() || waiting.load() > 0
         let head_only = req.method.eq("HEAD")
         let wire = render(resp, head_only, close)
         if !send(stream, wire, cfg) { return served }
         if close { return served }
+        quiet_since = now_ms()
       }
       Reject(code, message) => {
         let wire = render(error_response(code, message, cfg.json_errors), false, true)
@@ -1733,6 +1742,16 @@ fn serve_connection<H: Handler>(stream: net.TcpStream, handler: view H, cfg: vie
           }
         } else if stop.requested() {
           return served
+        } else {
+          // between requests: wait in slices, to leave when another connection needs the worker
+          let quiet = now_ms() - quiet_since
+          let patience = if served > 0 { YIELD_AFTER_MS } else { NEW_YIELD_AFTER_MS }
+          if quiet >= patience && waiting.load() > 0 { return served }
+          if cfg.idle_timeout_ms > 0 {
+            if quiet >= cfg.idle_timeout_ms { return served }
+            wait = cfg.idle_timeout_ms - quiet
+          }
+          if wait == 0 || wait > IDLE_SLICE_MS { wait = IDLE_SLICE_MS }
         }
         let t = net.set_read_timeout(stream, wait)
         match net.read_into(stream, scratch[..]) {
@@ -1742,6 +1761,7 @@ fn serve_connection<H: Handler>(stream: net.TcpStream, handler: view H, cfg: vie
             for i in 0..n { buf.push_byte(scratch[i].to_int()) }
           }
           Err(e) => {
+            if is_timeout(e) && buf.is_empty() { continue }
             if is_timeout(e) && !buf.is_empty() {
               let wire = render(error_response(408, "request timeout", cfg.json_errors), false, true)
               let sent = send(stream, wire, cfg)
@@ -1755,14 +1775,14 @@ fn serve_connection<H: Handler>(stream: net.TcpStream, handler: view H, cfg: vie
   return served
 }
 
-fn worker<H: Handler>(rx: Receiver<net.TcpStream>, handler: Shared<H>, cfg: Config, stop: Stop, load: Shared<Atomic<Int>>, requests: Shared<Atomic<Int>>) -> Int {
+fn worker<H: Handler>(rx: Receiver<net.TcpStream>, handler: Shared<H>, cfg: Config, stop: Stop, waiting: Shared<Atomic<Int>>, requests: Shared<Atomic<Int>>) -> Int {
   var connections = 0
   while true {
     match rx.recv() {
       Some(stream) => {
-        let n = serve_connection(move stream, handler.get(), cfg, stop)
+        waiting.get().add(0 - 1)
+        let n = serve_connection(move stream, handler.get(), cfg, stop, waiting.get())
         requests.get().add(n)
-        load.get().add(0 - 1)
         connections = connections + 1
       }
       None => { break }
@@ -1780,7 +1800,8 @@ pub struct Summary {
 }
 
 /// Accept connections on `listener` and answer them with `handler` on `cfg.workers` threads until `stop` is requested
-/// (or `cfg.max_connections` were accepted). Each connection goes to the worker with the fewest connections in flight.
+/// (or `cfg.max_connections` were accepted). Connections wait in one queue (of `cfg.queue` per worker) and the first
+/// free worker takes the next; while some wait, idle kept-alive connections are closed to free workers.
 /// The listener stays the caller's. On stop: no new connections, queued ones are answered, requests in progress
 /// finish, keep-alive connections are closed after their current answer, then the workers are joined.
 pub fn serve<H: Handler>(listener: view net.TcpListener, handler: Shared<H>, cfg: view Config, stop: view Stop) -> Summary {
@@ -1796,34 +1817,23 @@ pub fn serve<H: Handler>(listener: view net.TcpListener, handler: Shared<H>, cfg
   let requests = Shared.new(Atomic<Int>.new(0))
   let total = requests.clone()
   scope {
-    var senders = List<Sender<net.TcpStream>>.new()
-    var loads = List<Shared<Atomic<Int>>>.new()
+    let (tx, rx) = Sender<net.TcpStream>.bounded(queue * n)
+    let waiting = Shared.new(Atomic<Int>.new(0))
     var handles = List<JoinHandle<Int>>.new()
     for i in 0..n {
-      let (tx, rx) = Sender<net.TcpStream>.bounded(queue)
-      senders.push(move tx)
-      let load = Shared.new(Atomic<Int>.new(0))
-      loads.push(load.clone())
+      let incoming = rx.clone()
       let mine = handler.clone()
       let c = cfg.clone()
       let s = stop.share()
+      let w = waiting.clone()
       let r = requests.clone()
-      handles.push(spawn move || worker(move rx, move mine, move c, move s, move load, move r))
+      handles.push(spawn move || worker(move incoming, move mine, move c, move s, move w, move r))
     }
     while !stop.requested() && (cfg.max_connections == 0 || accepted < cfg.max_connections) {
       match net.accept(listener) {
         Ok(peer) => {
-          var best = 0
-          var best_load = loads.at(0).get().load()
-          for i in 1..n {
-            let l = loads.at(i).get().load()
-            if l < best_load {
-              best = i
-              best_load = l
-            }
-          }
-          loads.at(best).get().add(1)
-          senders.at(best).send(move peer)
+          waiting.get().add(1)
+          tx.send(move peer)
           accepted = accepted + 1
         }
         Err(e) => {
@@ -1831,7 +1841,7 @@ pub fn serve<H: Handler>(listener: view net.TcpListener, handler: Shared<H>, cfg
         }
       }
     }
-    for i in 0..n { senders.at(i).close() }
+    tx.close()
     while !handles.is_empty() {
       let h = handles.remove(0)
       match h.join() {

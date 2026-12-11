@@ -11,10 +11,12 @@ against the same golden files used by the x86-64 suite. The worker-based
 network fixtures run on C and x86-64.
 
 `address(ip, port)` accepts numeric IPv4 dotted quads and IPv6 hexadecimal
-groups, including `::1` and compressed forms. DNS lookup is unavailable. `listen(addr)`,
-`accept(listener)`, `connect(addr)`, `read(stream, limit)`, `write(stream, data)`,
-`close_stream` and `close_listener` report failures as `Result` values. Reads
-return at most `limit` bytes; empty data denotes EOF. `read_into(stream, buf)`
+groups, including `::1` and compressed forms. DNS lookup is unavailable.
+`listen(addr)` (with a backlog of up to 4096, as far as the system allows),
+`accept(listener)`, `connect(addr)`, `read(stream, limit)`, `write(stream,
+data)`, `close_stream` and `close_listener` report failures as `Result`
+values. Reads return at most `limit` bytes; empty data denotes EOF.
+`read_into(stream, buf)`
 takes a mutable byte slice (or array/List), returns the number of bytes read,
 and caps a read at 1 MiB. Use it for binary input or text spanning TCP reads.
 `write(stream, data)` and `write_bytes(stream, data)` send all the bytes or
@@ -168,10 +170,11 @@ writes time out after `write_timeout_ms`. A refused request is answered with its
 Responses always carry `Content-Length` (not for 1xx, 204, 304), `Connection` and `Server`; a CR, LF or NUL in a
 handler's header name or value is replaced by a blank, so a handler cannot split a response.
 
-**Workers and stop.** `serve` spawns `workers` threads, each with a bounded queue (`queue` connections); the accept
-loop gives every connection to the worker with the fewest connections in flight and waits when its queue is full.
-(`thread_pool_new` is not used: it is a data-parallel pool for `parallel_for` whose workers spin, and a worker here must
-block on its connection queue.) `stop.request()` (from any thread) ends accepting within 100 ms; queued connections are
+**Workers and stop.** `serve` spawns `workers` threads that take accepted connections from one queue (`queue` per
+worker); the accept loop waits when it is full. A connection keeps its worker while it is open, so while
+connections are waiting, a kept-alive one with no request under way is closed (after 100 ms of silence; one that
+never sent anything, after 1 s) and answers carry `Connection: close`: idle browsers cannot hold the whole pool.
+A stream or a WebSocket does keep its worker until it ends: count them in `workers`. `stop.request()` (from any thread) ends accepting within 100 ms; queued connections are
 answered, requests in progress finish with `Connection: close`, idle keep-alive connections are closed, the workers are
 joined and `serve` returns. A handler must not panic: a panic ends its worker thread (the answer is lost and the pool
 shrinks).
