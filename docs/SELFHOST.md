@@ -227,15 +227,19 @@ for Cargo's debug and release binaries, then searches PATH. Selection errors
 and selfhost diagnostics are returned directly. Keep the driver, its sibling
 stage binaries, and `runtime/` together when moving an installation.
 
-`build`, `run`, and `test` emit native code by default. They use the sibling
+`build`, `run`, `test`, and `bench` emit native code by default. They use the sibling
 `lexer`, `parser`, `resolve`, `lower`, and `x64` stages. `run` builds a
 temporary executable, inherits the program's standard streams, and returns its
 exit status. Arguments after `--` go to the program.
+`bench` compiles the selected benchmark blocks, runs one warmup per block
+and reports minimum, median and mean wall time across `--runs N` processes
+(five by default). `--filter TEXT` selects blocks by name.
 
 `check` validates the linked program with the type and ownership checker in
 `lower --check`. Installations without `lower` can use `codegen --check`.
 Both paths exit after checking. The ELF path shares the checks for generic
-function item bounds and expansion. `ir FILE.yx --full --no-opt` prints the
+function item bounds and expansion and checks user generic bodies again with
+concrete types and const arguments. `ir FILE.yx --full --no-opt` prints the
 unoptimized listing from `lower` to stdout. `fmt [FILE.yx|DIR ...]`
 formats files in place and checks that the tokens stay the same. With no
 paths it walks the current directory. Recursive discovery skips hidden
@@ -368,8 +372,8 @@ Replacing the Rust compiler as the default needs:
    ([current gap](TOOLCHAIN_FREE.md#what-does-not-work-yet));
 2. a published signed seed, so that a fresh machine does not need Rust;
 3. releases that ship the self-hosted installation;
-4. the commands that only the Rust CLI has: the benchmark runner, module
-   objects, `ir`, the Windows target and DWARF.
+4. the surfaces still missing in the standalone Yerux CLI: module objects,
+   brief and optimized IR, the [Windows target](WINDOWS_SELFHOST.md) and DWARF.
 
 The C bootstrap (`selfhost/bootstrap.sh`, `--stage2`) stays as a parity oracle.
 It needs a C compiler: use `YERUX_SEED=/path/to/yerux bash selfhost/bootstrap.sh

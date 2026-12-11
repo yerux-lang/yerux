@@ -3,7 +3,7 @@
 Referencia: [tabla de comandos de Yerux 2.2.0](../src/cli_commands.tsv), commit `1082442`.
 La columna de selfhost describe `yerux-self` en Linux x86-64. El driver
 compila a ELF por defecto y puede emitir ELF AArch64 desde ese host.
-`build`, `run`, `test` y `check` usan las etapas de Yerux sin invocar Rust
+`build`, `run`, `test`, `bench` y `check` usan las etapas de Yerux sin invocar Rust
 ni `cc` en el flujo por defecto. El paquete actual conserva el backend C de
 transición.
 
@@ -12,10 +12,10 @@ transición.
 | `build` | ELF por defecto, `--native`, `-o`, `--locked`, `--target linux\|x86-64\|aarch64`, `--backend-c` explícito, `--native-debug-alloc` en x86-64. Acepta archivos, manifiestos y directorios de proyecto. `--release` es el modo por defecto. `--no-opt` desactiva la optimización del compilador de C cuando se selecciona ese backend. El flujo ELF todavía no tiene el optimizador de IR de Rust. Véanse abajo `--debug`, `--dwarf`, `--obj`, `--separate` y Windows. |
 | `run` | Mismos backends y opciones de proyecto. Reenvía stdin, stdout, stderr y los argumentos después de `--`; devuelve el estado de la aplicación. Ejecutar un destino distinto al host requiere soporte del sistema operativo para esa arquitectura. El binario de `run` va a un directorio temporal. |
 | `test` | Archivos, directorios y proyecto actual; `--filter TEXT`, `--native`, `--backend-c`, `--no-opt` y `--locked`. `--locked` se aplica al proyecto actual, incluidas sus dependencias. |
-| `check` | Acepta `--locked` y entradas de proyecto. Comprueba tipos, ownership e instanciaciones genéricas antes de emitir C o IR. Usa `lower --check` y, en una instalación sin `lower`, `codegen --check`. El flujo ELF comparte la comprobación de cotas y expansión genérica. |
+| `check` | Acepta `--locked` y entradas de proyecto. Comprueba tipos y ownership, y vuelve a comprobar los cuerpos genéricos de usuario con tipos concretos antes de emitir C o IR. Usa `lower --check` y, en una instalación sin `lower`, `codegen --check`. El flujo ELF comparte la comprobación de cotas y expansión genérica. |
 | `fmt` | Archivos o directorios, `--check`, `--stdout` y el proyecto actual; el driver verifica que se conserven los tokens significativos. |
 | `doc` | Markdown por defecto, `--html`, `-o DIR` y entradas de archivo o directorio. |
-| `lsp` | Transporte stdio, diagnósticos de sintaxis y tipos con búferes abiertos, definición de bindings locales e ítems importados, incluidas dependencias del lockfile, hover de nivel superior del mismo archivo y formato del búfer vía `fmt --stdout`. Acepta `--stdio` y `--selfhost`. Faltan referencias y renombrado semánticos, completado, ayuda de firmas, símbolos de documento y tokens semánticos. |
+| `lsp` | Transporte stdio, diagnósticos de sintaxis y tipos con búferes abiertos en el paquete y sus dependencias, definición de bindings locales e ítems importados, incluidas dependencias del lockfile, hover de nivel superior del mismo archivo y formato del búfer vía `fmt --stdout`. Acepta `--stdio` y `--selfhost`. Faltan referencias y renombrado semánticos, completado, ayuda de firmas, símbolos de documento y tokens semánticos. |
 | `new` | Proyecto básico y las siete opciones de `--template`: yoke, yawl, yurt, yarrow, yonder, lib y cli. Reutiliza los ejemplos y etiquetas fijados de 2.2.0. Genera CI con la semilla nativa firmada de 2.1.2. |
 | `init` | Extensión de selfhost. Inicializa el directorio actual o uno indicado conservando los archivos existentes. |
 | `add` | `--path DIR [--version REQ]` o `--git URL [--tag TAG \| --version REQ]`; modifica manifiesto y lockfile. |
@@ -28,7 +28,8 @@ transición.
 | `tokens` y volcados del front-end | Disponibles `tokens`, `tokens-positioned`, `ast-file`, `ast-expr`, `ast-stmt`, `resolve-file`, `locals-file` y `types-file`. Imprimen las representaciones de las etapas Yerux. El árbol usa espacios distintos, la resolución conserva el orden de visita y las trazas de tipos pueden emitir filas complementarias. |
 | `c` | Emite una unidad de traducción en stdout. Es una interfaz de transición y funciona con los encabezados del runtime C instalado. La retirada del backend C incluye retirar este comando. |
 | `ir` | `ir FILE.yx --full --no-opt` vuelca a stdout el IR completo que recibe el emisor ELF. Acepta proyectos y `--locked`. |
-| `bench`, `obj` | Aplazados, véase abajo. |
+| `bench` | Archivos, directorios y proyecto actual. ELF por defecto, `--runs N` (5 por defecto), `--filter TEXT`, `--native`, `--backend-c`, `--no-opt` y `--locked`. Cada bloque tiene un calentamiento y reporta mínimo, mediana y media de las ejecuciones medidas. |
+| `obj` | Aplazado, véase abajo. |
 
 ## Trabajo separado
 
@@ -37,13 +38,12 @@ de cada herramienta con sus fixtures y salidas de referencia.
 
 | Superficie | Pendiente | Estimación |
 | --- | --- | ---: |
-| `bench` | Descubrir bloques, reutilizar el runner nativo y contabilizar calentamiento, `--runs N`, min/mediana/media, filtro y estado de salida. | 1–2 |
 | Vista breve y optimización de `ir` | Exponer la vista breve. Portar las pasadas de optimización y sus hechos de rango para reproducir el modo por defecto, incluido el diagnóstico experimental `--check-ranges`. | 1 para la vista breve, 5–10 para optimizar |
 | `obj build/info/check`, `build --obj`, `--separate` | Portar el formato `.yxo` y enlazar los módulos. `--separate` es una estrategia exclusiva del backend C de transición. | 3–5 para objetos y enlace |
-| `--target windows` | Emisor PE, ABI Win64, runtime Win32 y paridad de pruebas en Windows. El instalador autoalojado actual es Linux x86-64. | 10–20 |
+| `--target windows` | Emisor PE, ABI Win64, runtime Win32 y pruebas en Windows. Véase el [plan por etapas](WINDOWS_SELFHOST.md). | 11–19, más 5–10 para el host Windows |
 | `--dwarf` y `--debug` | Emitir símbolos, ubicaciones, frames y variables para GDB. `--debug` se acepta hoy; en ELF todavía faltan estas tablas. | 4–7 |
-| LSP | Ampliar el índice de bindings e imports con símbolos tipados. Portar diagnósticos entre paquetes, referencias, renombrado, completado, ayuda de firmas y tokens semánticos. | 5–10 |
-| Retirar C | Completar la validación de cuerpos instanciados y sus diagnósticos. Sustituir el bootstrap histórico y retirar `c`, `--backend-c`, `--keep-c` y sus encabezados cuando ya no hagan falta para publicar ni para CI. | 2–4 tras validar el punto fijo nativo |
+| LSP | Ampliar el índice de bindings e imports con símbolos tipados. Portar referencias, renombrado, completado, ayuda de firmas y tokens semánticos. | 5–10 |
+| Retirar C | Sustituir el bootstrap histórico y retirar `c`, `--backend-c`, `--keep-c` y sus encabezados cuando ya no hagan falta para publicar ni para CI. | 2–4 tras validar el punto fijo nativo |
 
 ## Pruebas locales dirigidas
 
