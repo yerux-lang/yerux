@@ -12,6 +12,10 @@ The first release with a signed binary seed and the `YERUX_SELFHOST=1` installer
 
 - `install.sh` with `YERUX_SELFHOST=1` installs `yerux-self` from a release's signed binary seed (published with
   every release from 2.0.0-rc3 on).
+- Channels no longer busy-wait: `recv` and a `send` on a full channel sleep until woken, `recv_timeout` and
+  `select2` poll with pauses of at most 1 ms. An idle HTTP server uses almost no CPU.
+- `install.sh` with `YERUX_SELFHOST=1` installs `yerux-self` from a release's signed binary seed (no release
+  publishes one yet).
 - `frameworks/yurt`: a standalone web framework with named routing, model snapshots, migrations, forms and editable admin.
 - `selfhost/lower.yx` copies a by-value aggregate in the thunk of a function used as a value, like Rust.
 - Fixes: a variant named after a struct of its module keeps its name in patterns; a generic function passed as an

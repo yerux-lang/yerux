@@ -1686,3 +1686,30 @@ to the AArch64 dynamic lane.
 With `src/hola.yx` and `tests/hola.yx`, `import hola` in the test is "import cycle: tests/hola.yx ->
 tests/hola.yx". The message does not say that the file's own name shadows the module under `src/`.
 
+
+### 402. Channel receives busy-wait, so an idle HTTP server burns every core
+
+**Fixed.** `recv` and a `send` on a full channel sleep on a futex; `recv_timeout` and `select2` pause up to 1 ms
+between polls (`tests/channel_idle.sh`). `ThreadPool` workers, `Semaphore` and `RwLock` still spin.
+
+`Receiver.recv` (`src/prelude_threads.yx`) is a `while true` over `__channel_try_recv` with no wait or yield;
+`recv_timeout`, `send` on a full channel and `select2` are written the same way. Each idle worker of
+`http.server.serve` sits in `recv`, so a listening server with no clients uses all the processor: a yarrow example
+(40 workers, Yerux 2.0.0, no connections) held about 1100% CPU for nine minutes, one thread in `accept` and the
+others running. It affects every program built on channels. Expected: receivers block (futex or condition
+variable) until a send or a close.
+
+### 403. `derive FromForm for A, B` reports a misleading error
+
+The list form is "expected 'fn', 'struct', ..." at a later line. Either accept the list or say that `derive` takes
+one type per line.
+
+### 404. A package cannot be tested with the import paths its users write
+
+In the root tests of a package, `import yawl.testing` is not found and only `import testing` works, while every
+dependent writes `import yawl.testing`.
+
+### 405. A `shared fn` value cannot be copied or cloned
+
+A router that registers one handler for several methods (`any`) cannot store the same `shared fn` twice: it is
+"not copied" and has no `clone`. Yawl stores an index to the first entry instead.

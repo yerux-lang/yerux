@@ -1,0 +1,60 @@
+// Receivers and senders that wait must sleep, not spin (tests/channel_idle.sh measures it).
+import std.io
+
+fn consumer(rx: Receiver<Int>) -> Int {
+  var total = 0
+  while true {
+    match rx.recv() {
+      Some(n) => { total = total + n }
+      None => { return total }
+    }
+  }
+  return total
+}
+
+fn slow(rx: Receiver<Int>) -> Int {
+  var total = 0
+  while true {
+    io.sleep_ms(300)
+    match rx.recv() {
+      Some(n) => { total = total + n }
+      None => { return total }
+    }
+  }
+  return total
+}
+
+fn main() {
+  let (tx, rx) = Sender<Int>.unbounded()
+  scope {
+    var workers = List<JoinHandle<Int>>.new()
+    for i in 0..8 {
+      let mine = rx.clone()
+      workers.push(spawn move { return consumer(move mine) })
+    }
+    // eight receivers wait on an empty channel
+    io.sleep_ms(1000)
+    for i in 0..1000 { let _ = tx.send(i) }
+    tx.close()
+    var total = 0
+    while workers.len() > 0 {
+      let worker = workers.pop()
+      total = total + worker.join().unwrap()
+    }
+    print(total)
+  }
+
+  // a sender waits on a full channel
+  let (small, last) = Sender<Int>.bounded(1)
+  scope {
+    let reader = spawn move { return slow(move last) }
+    for i in 0..5 { let _ = small.send(i) }
+    small.close()
+    print(reader.join().unwrap())
+  }
+
+  // a timed wait on an empty channel
+  let (quiet, nothing) = Sender<Int>.unbounded()
+  print(nothing.recv_timeout(500).is_none())
+  quiet.close()
+}

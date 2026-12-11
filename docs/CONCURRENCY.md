@@ -167,8 +167,9 @@ both have queued items. For any number of receivers use `sync.select` / `sync.se
 ([STDLIB_SYNC.md](STDLIB_SYNC.md)).
 `tests/concurrency_channel.yx`, `tests/concurrency_receiver_clone.yx` and `examples/concurrency_channels.yx` show
 bounded back-pressure, unbounded transfer, and draining after close. Both
-`send` on a full bounded queue and `recv` on an empty open queue spin until
-progress is possible. Queue removal from the front is linear in queue length.
+`send` on a full bounded queue and `recv` on an empty open queue sleep (futex)
+until progress is possible; `recv_timeout` and `select2` poll with pauses that
+grow up to 1 ms. Queue removal from the front is linear in queue length.
 
 ```yerux
 let (tx, rx) = Sender<Int>.bounded(2)
