@@ -491,7 +491,11 @@ impl Parser {
         let angle = self.i;
         let args = if self.is_sym("<") {
             let type_count = self.surface.as_ref().unwrap().types.len();
-            let function = path.chars().next().is_some_and(|c| c.is_lowercase() || c == '_') && !path.contains('.');
+            let function = path
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_lowercase() || c == '_')
+                && !path.contains('.');
             match self.source_type_args(&path) {
                 Ok(args) if function && self.ends_item() => {
                     return Ok(mk(
@@ -720,12 +724,18 @@ impl Parser {
                 ],
             ),
             EK::GenVariant {
-                name: n, targs, vname, ..
+                name: n,
+                targs,
+                vname,
+                ..
             } if vname == FN_ITEM => node(
                 "Var",
                 [
                     name(n),
-                    node("ExplicitTypes", [self.source_types(targs.as_ref().expect("surface generic arguments"))]),
+                    node(
+                        "ExplicitTypes",
+                        [self.source_types(targs.as_ref().expect("surface generic arguments"))],
+                    ),
                 ],
             ),
             EK::GenVariant {

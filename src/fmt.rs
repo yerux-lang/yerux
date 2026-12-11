@@ -353,7 +353,8 @@ fn generics(toks: &[T]) -> Vec<bool> {
                 Some(n) if function => {
                     n.nl > 0
                         || n.k == K::Comment
-                        || (n.k == K::Sym && matches!(n.s.as_str(), "(" | ")" | "," | "]" | "}" | ";"))
+                        || (n.k == K::Sym
+                            && matches!(n.s.as_str(), "(" | ")" | "," | "]" | "}" | ";"))
                 }
                 Some(n) => {
                     n.nl > 0
