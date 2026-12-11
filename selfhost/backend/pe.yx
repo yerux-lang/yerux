@@ -62,17 +62,26 @@ fn descriptor(imports: mut Imports, base: Int, row: Int, iat: Int, dll: view Str
 
 pub fn import_table(base: Int, arguments: Bool) -> Imports {
   var core = List<String>.new()
-  for name in ["ExitProcess", "GetStdHandle", "WriteFile", "VirtualAlloc", "VirtualFree", "SetConsoleOutputCP"] {
-    core.push(String.from(name))
-  }
+  for name in [
+    "ExitProcess", "GetStdHandle", "WriteFile", "SetConsoleOutputCP",
+    "GetCommandLineW", "WideCharToMultiByte", "LocalFree",
+    "ReadFile", "GetLastError", "GetCurrentProcessId", "GetEnvironmentStringsW", "FreeEnvironmentStringsW",
+    "MultiByteToWideChar", "CreateFileW", "CloseHandle", "GetFileAttributesW",
+    "DeleteFileW", "CreateDirectoryW", "RemoveDirectoryW", "MoveFileExW", "SetCurrentDirectoryW",
+    "SetFilePointerEx", "FlushFileBuffers", "SetEndOfFile",
+    "CreateThread", "WaitForSingleObject", "ExitThread",
+    "GetCurrentDirectoryW", "GetFileInformationByHandle", "GetSystemTimePreciseAsFileTime",
+    "QueryPerformanceCounter", "QueryPerformanceFrequency", "Sleep",
+    "CreateProcessW", "GetExitCodeProcess", "GetFileInformationByHandleEx",
+    "GetProcessHeap", "HeapAlloc", "HeapFree", "TerminateProcess",
+  ] { core.push(String.from(name)) }
   var argv = List<String>.new()
-  var descriptors = 2
-  var thunks = core.len() + 1
+  var descriptors = 3
+  var thunks = core.len() + 5
   if arguments {
-    for name in ["GetCommandLineW", "WideCharToMultiByte", "LocalFree"] { core.push(String.from(name)) }
     argv.push(String.from("CommandLineToArgvW"))
-    descriptors = 3
-    thunks = core.len() + 1 + argv.len() + 1
+    descriptors = 4
+    thunks = thunks + argv.len() + 1
   }
   var out = Imports {
     bytes: List<UInt8>.new(), slots: List<Int>.new(), descriptor_size: descriptors * 20, iat_size: thunks * 8,
@@ -80,7 +89,10 @@ pub fn import_table(base: Int, arguments: Bool) -> Imports {
   let iat = align(out.descriptor_size, 8)
   pad(out.bytes, iat + out.iat_size)
   descriptor(out, base, 0, iat, "KERNEL32.dll", core)
-  if arguments { descriptor(out, base, 20, iat + (core.len() + 1) * 8, "SHELL32.dll", argv) }
+  var sync = List<String>.new()
+  for name in ["WaitOnAddress", "WakeByAddressSingle", "WakeByAddressAll"] { sync.push(String.from(name)) }
+  descriptor(out, base, 20, iat + (core.len() + 1) * 8, "api-ms-win-core-synch-l1-2-0.dll", sync)
+  if arguments { descriptor(out, base, 40, iat + (core.len() + 5) * 8, "SHELL32.dll", argv) }
   return move out
 }
 
@@ -135,8 +147,10 @@ pub fn image(code: view List<UInt8>, text_size: Int, entry: Int, imports: view I
   field(out, opt + 24, 5368709120, 8)
   field(out, opt + 32, PAGE, 4)
   field(out, opt + 36, FILE_BLOCK, 4)
-  field(out, opt + 40, 6, 2) // minimum OS
-  field(out, opt + 48, 6, 2) // subsystem version
+  field(out, opt + 40, 6, 2) // Windows 8, required by WaitOnAddress
+  field(out, opt + 42, 2, 2)
+  field(out, opt + 48, 6, 2)
+  field(out, opt + 50, 2, 2)
   field(out, opt + 56, reloc + PAGE, 4)
   field(out, opt + 60, headers, 4)
   field(out, opt + 68, 3, 2) // Windows console

@@ -583,11 +583,17 @@ fn package_index(packages: view List<ProjectPackage>, name: view String) -> Int 
   return -1
 }
 
+// Platform-specific stdlib source, cached under the ordinary module key.
+fn std_source(runtime: view String, file: view String, windows: Bool) -> String {
+  if windows && file == "std/process.yx" { return path.join(runtime, "std/windows/process.yx") }
+  return path.join(runtime, file)
+}
+
 fn locate_import(runtime: view String, root: view String, packages: view List<ProjectPackage>,
-    name: view String, shown: view String, owner: Int) -> ImportFile {
+    name: view String, shown: view String, owner: Int, windows: Bool) -> ImportFile {
   let file = module_path(name)
   if name.starts_with("std.") {
-    let source = path.join(runtime, file)
+    let source = std_source(runtime, file, windows)
     if fs.is_file(source) {
       return ImportFile { source: move source, key: "src/{file}", owner: -1 }
     }
@@ -622,7 +628,7 @@ fn locate_import(runtime: view String, root: view String, packages: view List<Pr
 
 fn cache_import(build: mut Build, name: view String, from: view String, shown: view String,
     owner: Int) -> Bool {
-  let found = locate_import(build.runtime, build.root, build.packages, name, shown, owner)
+  let found = locate_import(build.runtime, build.root, build.packages, name, shown, owner, build.windows)
   if build.diagnostics && found.source.len() > 0 { print("Dependency:{hexed(found.source)}") }
   if build.object_files.len() > 0 && found.key == module_path(name) && !build.seen.contains(found.key) &&
       fs.is_file(found.source) && !snapshot_module(build, found.source, found.key) { return false }
@@ -653,7 +659,7 @@ fn hexed(text: view String) -> String {
 // nothing to say when the module exists: its own stage already explained why it failed
 fn missing_module(build: view Build, name: view String, source: view String, shown: view String,
     tree: view List<ast.AstNode>, declaration: Int, owner: Int, origin: view String) {
-  let found = locate_import(build.runtime, build.root, build.packages, name, shown, owner)
+  let found = locate_import(build.runtime, build.root, build.packages, name, shown, owner, build.windows)
   if fs.is_file(source_path(build, found.source)) { return }
   let project = build.packages.len() > 0
   var site = String.new()
@@ -780,7 +786,7 @@ fn imported_text(build: view Build, text: view String, depth: Int) -> String {
     if space > 0 { name = String.from(name.slice(0, space)) }
     let file = module_path(name)
     var location = path.join(build.root, file)
-    if name.starts_with("std.") { location = path.join(build.runtime, file) }
+    if name.starts_with("std.") { location = std_source(build.runtime, file, build.windows) }
     let input = source_path(build, location)
     if !fs.is_file(input) { continue }
     let module = read_text(input)
@@ -1746,7 +1752,7 @@ fn run_lsp_import(cli: view List<String>) -> Int {
     if fs.is_file(path.join(manifest, "yerux.lock")) { packages = package_graph(stages, manifest, true) }
   }
   let owner = if packages.len() > 0 { 0 } else { -1 }
-  let found = locate_import(path.join(stages, "runtime"), root, packages, cli.at(3), filename, owner)
+  let found = locate_import(path.join(stages, "runtime"), root, packages, cli.at(3), filename, owner, false)
   if found.source.len() == 0 { return 1 }
   if io.write_stdout(found.source).is_err() { return 1 }
   return 0

@@ -38,8 +38,8 @@ are missing; without `timeout`, tests run without a time limit.
   construct outside what it lowers stops with `lower: unsupported: ...` and exit status 3.
   Build such a program with the Rust compiler, or with `yerux-self build --backend-c`, which needs a C compiler.
 - `build --target windows` can cross-compile Windows x64 console programs
-  with stdout, stderr, arguments and exit codes. See the remaining runtime
-  work in the [Windows selfhost plan](WINDOWS_SELFHOST.md).
+  with standard I/O, arguments, environment, files, inherited-I/O child
+  processes and threads. See the remaining runtime work in the [Windows selfhost plan](WINDOWS_SELFHOST.md).
 - `--dwarf` is available through the Rust compiler.
 
 ## What still needs `cc` or Rust

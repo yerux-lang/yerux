@@ -1,0 +1,72 @@
+// std.process for the selfhost Windows target.
+import std.io
+
+/// Child exit status. Windows processes exit with a code rather than a POSIX signal.
+pub struct ExitStatus {
+    code: Int,
+    signal: Int,
+}
+
+impl ExitStatus {
+    fn success(view self) -> Bool {
+        return self.code == 0
+    }
+}
+
+impl Show for ExitStatus {
+    fn show(view self) -> String {
+        return "exit code {self.code}"
+    }
+}
+
+// Quote for the Win32 argument parser. Backslashes before a quote or closing
+// delimiter need doubling; elsewhere they are literal.
+fn argument(line: mut String, value: view String) {
+    line.push_byte(34)
+    var slashes = 0
+    for i in 0..value.len() {
+        let byte = value.byte(i)
+        if byte == 92 {
+            slashes = slashes + 1
+        } else {
+            if byte == 34 {
+                slashes = slashes * 2 + 1
+            }
+            for n in 0..slashes {
+                line.push_byte(92)
+            }
+            slashes = 0
+            line.push_byte(byte)
+        }
+    }
+    for n in 0..slashes * 2 {
+        line.push_byte(92)
+    }
+    line.push_byte(34)
+}
+
+/// Run a program and wait, inheriting stdin, stdout and stderr.
+pub fn run_inherited(program: view String, args: view List<String>) -> Result<ExitStatus, io.IoError> {
+    if program.len() == 0 || program.contains("\"") {
+        return Err(io.custom_error(io.IoErrorKind.InvalidInput, "invalid Windows program name"))
+    }
+    // Windows parses argv[0] with different rules: its backslashes are literal.
+    var line = String.from("\"")
+    line.push_str(program)
+    line.push_byte(34)
+    for arg in args {
+        line.push_byte(32)
+        argument(line, arg)
+    }
+    let cmd = io.cpath(line)?
+    let status = __syscall(1024, cmd.raw_addr(), 0, 0, 0, 0, 0)
+    if status < 0 {
+        return Err(io.os_error("run", program, 0 - status))
+    }
+    return Ok(ExitStatus { code: status, signal: 0 })
+}
+
+/// ID of the current process.
+pub fn id() -> Int {
+    return io.process_id()
+}

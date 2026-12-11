@@ -27,7 +27,28 @@ fn main() {
 }
 YX
 build "$tmp/args.yx" -o "$tmp/args.exe"
-for binary in "$hello.exe" "$tmp/exit.exe" "$tmp/args.exe"; do
+cat >"$tmp/process.yx" <<'YX'
+import std.process
+import std.io
+
+fn main() {
+  var args = List<String>.new()
+  args.push(String.from("dos palabras"))
+  args.push(String.new())
+  args.push(String.from("café 東京"))
+  args.push(String.from("C:\\con espacios\\"))
+  args.push(String.from("literal \"quoted\""))
+  let status = process.run_inherited("args.exe", args).unwrap()
+  assert(status.code == 37)
+  assert(status.signal == 0)
+  match process.run_inherited("yerux-file-does-not-exist.exe", args) {
+    Ok(_) => { panic("started a missing program") }
+    Err(e) => { assert(e.kind == io.IoErrorKind.NotFound) }
+  }
+}
+YX
+build "$tmp/process.yx" -o "$tmp/process.exe"
+for binary in "$hello.exe" "$tmp/exit.exe" "$tmp/args.exe" "$tmp/process.exe"; do
   python3 tests/pe_check.py --selfhost-stage1 "$binary"
 done
 if build tests/native_linux_memory.yx -o "$tmp/linux.exe" >"$tmp/linux.log" 2>&1; then
@@ -46,7 +67,8 @@ export WINEDEBUG=${WINEDEBUG:--all}
 execute() {
   local expected=$1 status=0
   shift
-  timeout 60 "$wine" "$@" >"$tmp/out" 2>"$tmp/err" || status=$?
+  # Wine decodes Unix argv using the process locale, even when the parent suite uses LC_ALL=C.
+  LC_ALL=C.UTF-8 timeout 60 "$wine" "$@" >"$tmp/out" 2>"$tmp/err" || status=$?
   if [[ $status != "$expected" ]]; then
     cat "$tmp/out" "$tmp/err" >&2
     echo "exit status $status, expected $expected" >&2
@@ -60,4 +82,8 @@ diff -u tests/expected/io_exit.out "$tmp/out"
 diff -u tests/expected/io_exit.stderr "$tmp/err"
 execute 37 "$tmp/args.exe" 'dos palabras' '' 'café 東京' 'C:\con espacios\' 'literal "quoted"'
 diff -u <(printf '%s\n' '[dos palabras]' '[]' '[café 東京]' '[C:\con espacios\]' '[literal "quoted"]') "$tmp/out"
-echo 'selfhost PE: 3 executables passed under Wine'
+cp "$tmp/out" "$tmp/args.out"
+(cd "$tmp" && execute 0 "$tmp/process.exe")
+diff -u "$tmp/args.out" "$tmp/out"
+[[ ! -s "$tmp/err" ]]
+echo 'selfhost PE: 4 executables passed under Wine'

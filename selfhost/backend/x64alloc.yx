@@ -665,7 +665,7 @@ pub fn coalesce(f: mut ir.Function) {
   }
 }
 
-pub fn allocate(f: view ir.Function) -> Allocation {
+pub fn allocate(f: view ir.Function, thread_register: Bool) -> Allocation {
   var live = intervals(f)
   // parameters are written on entry
   for v in 0..f.params {
@@ -696,8 +696,11 @@ pub fn allocate(f: view ir.Function) -> Allocation {
   }
 
   // rbx and r12..r15 are preserved by calls; rsi, rdi and r8..r11 are not
-  let registers = [3, 12, 13, 14, 15, 6, 7, 8, 9, 10, 11]
-  let preserved = 5
+  var registers = List<Int>.new()
+  for reg in [3, 12, 13, 14, 15, 6, 7, 8, 9, 10, 11] {
+    if reg != 15 || !thread_register { registers.push(reg) }
+  }
+  let preserved = if thread_register { 4 } else { 5 }
   var owner = List<Int>.new()
   var used = List<Bool>.new()
   for r in 0..registers.len() {

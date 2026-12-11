@@ -131,11 +131,15 @@ if args.selfhost_stage1:
             lookup += 8
             first += 8
         libraries[dll] = names
-    required = {"ExitProcess", "GetStdHandle", "WriteFile", "VirtualAlloc", "VirtualFree"}
+    required = {"ExitProcess", "GetStdHandle", "WriteFile", "GetProcessHeap", "HeapAlloc", "HeapFree"}
     if not required <= libraries.get("kernel32.dll", set()):
         fail("missing Kernel32 imports")
-    if set(libraries) - {"kernel32.dll", "shell32.dll"}:
+    if set(libraries) - {"kernel32.dll", "shell32.dll", "api-ms-win-core-synch-l1-2-0.dll"}:
         fail("unexpected runtime DLL")
+    if libraries.get("api-ms-win-core-synch-l1-2-0.dll") != {
+        "WaitOnAddress", "WakeByAddressSingle", "WakeByAddressAll",
+    }:
+        fail("missing synchronization imports")
     if "shell32.dll" in libraries and libraries["shell32.dll"] != {"CommandLineToArgvW"}:
         fail("unexpected Shell32 imports")
 else:

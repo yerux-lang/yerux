@@ -2,19 +2,32 @@
 
 `yerux-self build main.yx --target windows` genera `main.exe` desde Linux
 sin `rustc`, `cc`, ensamblador, enlazador externo, CRT ni bibliotecas de
-importación. La etapa 1 incluye stdout, stderr, códigos de salida,
-asignaciones y argumentos UTF-8. Los adaptadores usan `KERNEL32.dll` y,
-si el programa lee sus argumentos, `SHELL32.dll` para aplicar las reglas
-de comillas de Windows. [Emisor PE32+](../selfhost/backend/pe.yx),
-[CommandLineToArgvW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-commandlinetoargvw)
+importación. Los ejecutables requieren Windows 8 x64 o posterior. La
+etapa 2 añade stdin, argumentos y entorno UTF-8, archivos y enumeración
+de directorios con rutas Unicode, relojes, procesos con E/S heredada e
+hilos nativos con sincronización y recuperación de pánicos. El emisor
+sondea las páginas de pila para los marcos grandes.
+[Emisor PE32+](../selfhost/backend/pe.yx)
 
-La prueba de compilación cruzada verifica la imagen y ejecuta tres casos
-con Wine cuando está disponible. Reutiliza el verificador PE y las salidas
-de referencia para stdout, stderr y estado de salida. Aún quedan por
-validar la carga con una base distinta y el corpus completo de Windows.
-El emisor admite marcos de hasta 4000 bytes y diagnostica las llamadas al
-sistema Linux, operaciones de hilos y llamadas externas sin adaptador.
-[Prueba de la etapa 1](../tests/selfhost_pe.sh)
+`std.process.run_inherited` inicia un proceso con los argumentos indicados
+y devuelve su estado de salida. El hijo hereda el entorno de Windows.
+`std.env.set` y `std.env.unset` modifican la copia local de Yerux. Quedan
+pendientes la captura y redirección de subprocesos, el borrado recursivo
+seguro, las APIs de red y las llamadas FFI. Los adaptadores implementados
+se verificaron bajo Wine.
+
+```bash
+bash tests/selfhost_pe.sh /ruta/a/stages/yerux-self
+python3 tests/selfhost_pe_corpus.py /ruta/a/stages/yerux-self --jobs 4
+```
+
+La prueba rápida verifica la estructura PE y ejecuta cuatro programas
+si Wine está disponible. El corpus usa las mismas salidas de referencia
+y exclusiones POSIX que la [prueba para la VM](../tests/windows_vm_corpus.py).
+Los errores de compilación y ejecución y los tiempos agotados cuentan
+en el denominador. Bajo Wine 10.0 pasaron 542 de 585 casos (92,6 %).
+Hubo 41 errores de compilación y 2 diferencias en ejecución, con 12
+casos POSIX excluidos. Para probar un subconjunto se puede usar `--match`.
 
 ## Imagen y ABI
 
@@ -57,11 +70,10 @@ sistema Linux, operaciones de hilos y llamadas externas sin adaptador.
   `ExitProcess`. Implementar stdin, stdout y stderr con `GetStdHandle`,
   `ReadFile` y `WriteFile` para archivos y tuberías, incluidos los resultados
   parciales. Para una consola real, adaptar UTF-8 del lenguaje a UTF-16 con
-  `ReadConsoleW` y `WriteConsoleW`. Reservar y liberar memoria con
-  `VirtualAlloc` y `VirtualFree`, conservando las garantías de alineación
-  del runtime.
+  `ReadConsoleW` y `WriteConsoleW`. El runtime de selfhost usa el heap del
+  proceso para las asignaciones.
   [WriteFile](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-writefile),
-  [VirtualAlloc](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualalloc)
+  [HeapAlloc](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapalloc)
 - Leer `GetCommandLineW` y reproducir las reglas de comillas y barras
   invertidas de argumentos sin el CRT. Leer el bloque de entorno con
   `GetEnvironmentStringsW` y liberarlo con `FreeEnvironmentStringsW`.
@@ -88,10 +100,9 @@ Estimación en días de trabajo de un agente, con acceso a una VM Windows x64.
 | Etapa | Entregable y criterio de salida | Días |
 | --- | --- | ---: |
 | 1. PE y carga | Implementada. Cabeceras, secciones, importaciones y referencias relativas verificadas. Hola mundo, salida explícita y argumentos comprobados bajo Wine. | — |
-| ABI y runtime mínimo | Validar 0–8 argumentos, registros, pila y desenrollado; correr programas de enteros, flotantes, strings y asignaciones en Windows con stdout y estados de salida esperados. | 3–5 |
-| Biblioteca y CLI | Completar entorno, stdin, pipes, archivos, reloj y procesos. Portar adaptadores restantes según el corpus y verificar diagnósticos de operaciones aún pendientes. | 4–7 |
+| 2. Runtime y biblioteca | Archivos, directorios, entorno, args, procesos con E/S heredada e hilos verificados bajo Wine. | — |
+| ABI y adaptadores pendientes | Emitir y validar el desenrollado, completar las operaciones de biblioteca pendientes y comprobar sus diagnósticos. | Por estimar |
 | Regresión | Comparar resultados contra el backend Rust con el [smoke](../tests/windows_vm_smoke.sh) y el [corpus de VM](../tests/windows_vm_corpus.py). Cubrir una base reubicada y repetir la paridad ELF en Linux. | 2–4 |
-| Restante para compilación cruzada | Incluye integración y validación en VM. | **9–16** |
 | Host Windows | Portar utilidades del driver para temporales, descubrimiento, bloqueo e instalación, además del manejo de rutas, búsqueda de `.exe` y pipeline de subprocesos. Arrancar las etapas en Windows y comprobar el punto fijo. | **5–10 adicionales** |
 
 La incertidumbre principal está en la cobertura Win32 de la biblioteca
