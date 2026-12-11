@@ -2886,7 +2886,8 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
   if receiver >= 0 && name == "show" && child_count(tree, args) == 0 && !has_method(types, owner, "show") {
     return String.from("String")
   }
-  if receiver >= 0 && name == "clone" && (owner.starts_with("$tuple") || owner.starts_with("Array<")) && child_count(tree, args) == 0 {
+  if receiver >= 0 && name == "clone" && child_count(tree, args) == 0 &&
+      (owner.starts_with("$tuple") || owner.starts_with("Array<") || type_terms.shared_fn(owner)) {
     return String.from(owner)
   }
   // `clone` of a value of a type parameter gives that type (the C backend needs it written down)

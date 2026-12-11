@@ -2230,6 +2230,8 @@ fn clone_expand(gen: mut Generator, tree: view List<ast.AstNode>, source: view V
     return temp(gen, tree, ty, source.code)
   }
   let base = type_terms.base(ty)
+  // a `shared fn` captures nothing: copying its two words copies all of it
+  if type_terms.shared_fn(ty) { return temp(gen, tree, ty, String.from(source.code)) }
   if base == "Box" && !gen.user_box {
     let inner = type_terms.box_payload(ty)
     if type_terms.dyn_trait(inner).len() != 0 { unsupported("Clone for {ty}") }

@@ -3063,6 +3063,11 @@ impl<'a> Checker<'a> {
             Ty::String => self.string_method(p, recv, m, args, pos),
             Ty::Ptr(_) => self.ptr_method(m, p.ty, args, pos),
             Ty::Char => self.char_method(m, args, pos),
+            // a `shared fn` captures nothing, so a copy of it owns nothing: `clone()` copies the two words
+            Ty::Fn(i) if m == "clone" && args.is_empty() && self.types.fns[i].shared => {
+                self.ptr_op = Some(("__fn_copy", None));
+                p.ty
+            }
             t => {
                 let n = self.tn(t);
                 self.err(diag(format!("type {} has no methods", n), pos));
@@ -7885,6 +7890,12 @@ impl<'a> Checker<'a> {
 
     /// `x.m(args)` -> `Trait__Type__m(x, args)`.
     fn rewrite_method(&mut self, e: &mut Expr, rt: Ty) -> Result<(), ()> {
+        // `f.clone()` on a `shared fn` is built in: `method` turns it into the copy
+        if let (Ty::Fn(i), EK::Method { m, args, .. }) = (rt, &e.k) {
+            if m == "clone" && args.is_empty() && self.types.fns[i].shared {
+                return Ok(());
+            }
+        }
         let pos = e.pos;
         let (m, nargs) = match &e.k {
             EK::Method { m, args, .. } => (m.clone(), args.len()),
