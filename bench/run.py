@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
 """Yerux benchmark suite driver.
 
-Builds every benchmark with every toolchain, checks that all outputs are identical,
-runs each binary N times (interleaved), and writes the selected report.
+Builds every benchmark with Yerux, checks that its output matches the saved reference
+output, runs each binary N times (interleaved), and writes the selected report. The
+reference ("C") is NOT rebuilt: bench/baseline.json holds the output and times saved
+from the former C programs, so no cc/gcc/rustc is needed (the optional C backend
+language "yc" still needs cc and is off by default).
 
   python3 bench/run.py [--runs 7] [--only fib,sieve] [--skip-build] [--no-write]
   python3 bench/run.py --large --no-write
 
 Timing is CPU time (user+sys) taken from wait4() rusage, peak RSS is ru_maxrss.
 """
-import argparse, math, os, shutil, statistics, subprocess, sys, time
+import argparse, json, math, os, shutil, statistics, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SRC = os.path.join(HERE, "src")
 BUILD = os.path.join(HERE, "build")
 YERUX = os.path.join(ROOT, "target", "release", "yerux")
+BASELINE = json.load(open(os.path.join(HERE, "baseline.json")))["benchmarks"]
 BENCHES = ["nbody", "fannkuch", "binary-trees", "spectral-norm", "hashmap", "strings", "sort"]
 SOURCE_ALIAS = {"strings": "strbuild", "binary-trees": "binary_trees", "spectral-norm": "spectral_norm"}
 LARGE = ["examples/real/yxscan/main.yx", "examples/real/minimake/main.yx", "selfhost/yerux-self.yx"]
@@ -41,13 +45,15 @@ DESC = {
 }
 # key -> (label, builder). builder(bench, out) -> argv list
 LANGS = [
-    ("c", "C cc -O2", lambda b, o: ["cc", "-O2", "-fno-math-errno", "-ffp-contract=off",
-                                    "-o", o, f"{SRC}/c/{SOURCE_ALIAS.get(b, b)}.c", "-lm"]),
     ("yn", "Yerux native", lambda b, o: [YERUX, "build", f"{SRC}/{SOURCE_ALIAS.get(b, b)}.yx", "--native", "-o", o]),
     ("yc", "Yerux C backend", lambda b, o: [YERUX, "build", f"{SRC}/{SOURCE_ALIAS.get(b, b)}.yx", "-o", o]),
 ]
-KEYS = [k for k, _, _ in LANGS]
-LABEL = {k: l for k, l, _ in LANGS}
+KEYS = ["c"] + [k for k, _, _ in LANGS]
+LABEL = {"c": "C cc -O2 (saved baseline)", **{k: l for k, l, _ in LANGS}}
+
+
+def base(b):
+    return BASELINE[SOURCE_ALIAS.get(b, b)]
 
 
 def build(benches):
@@ -85,21 +91,19 @@ def run_once(path):
 
 def large_builds():
     rows = ["## Large program compile time", "",
-            "Median wall-clock seconds over three separate builds per backend. The C backend links through cc.",
-            "", "| Program | Yerux native | Yerux C backend |", "|---|---:|---:|"]
+            "Median wall-clock seconds over three separate native builds.",
+            "", "| Program | Yerux native |", "|---|---:|"]
     for source in LARGE:
-        times = {"native": [], "C": []}
+        times = []
         out = os.path.join(BUILD, "large")
         for _ in range(3):
-            for name, flags in (("native", ["--native"]), ("C", [])):
-                start = time.perf_counter()
-                result = subprocess.run([YERUX, "build", source, *flags, "-o", out],
-                                        capture_output=True, text=True, cwd=ROOT)
-                if result.returncode:
-                    sys.exit(f"{name} build failed: {source}\n{result.stderr}")
-                times[name].append(time.perf_counter() - start)
-        rows.append(f"| `{source}` | {statistics.median(times['native']):.3f} | "
-                    f"{statistics.median(times['C']):.3f} |")
+            start = time.perf_counter()
+            result = subprocess.run([YERUX, "build", source, "--native", "-o", out],
+                                    capture_output=True, text=True, cwd=ROOT)
+            if result.returncode:
+                sys.exit(f"native build failed: {source}\n{result.stderr}")
+            times.append(time.perf_counter() - start)
+        rows.append(f"| `{source}` | {statistics.median(times):.3f} |")
     return rows + [""]
 
 
@@ -110,7 +114,7 @@ def main():
     ap.add_argument("--skip-build", action="store_true")
     ap.add_argument("--no-write", action="store_true")
     ap.add_argument("--large", action="store_true", help="also time three large multi-module programs")
-    ap.add_argument("--langs", default="c,yn,yc", help="comma-separated: c,yn,yc")
+    ap.add_argument("--langs", default="yn", help="comma-separated: yn,yc (yc needs cc)")
     ap.add_argument("--report", default=os.path.join(HERE, "RESULTS.md"))
     a = ap.parse_args()
     if a.runs < 1:
@@ -118,26 +122,26 @@ def main():
     global LANGS, KEYS, LABEL
     selected = set(a.langs.split(","))
     LANGS = [entry for entry in LANGS if entry[0] in selected]
-    if not LANGS or "c" not in {entry[0] for entry in LANGS}:
-        sys.exit("--langs must include c and at least one backend")
-    KEYS = [k for k, _, _ in LANGS]
-    LABEL = {k: l for k, l, _ in LANGS}
+    if not LANGS:
+        sys.exit("--langs must include at least one of yn, yc")
+    KEYS = ["c"] + [k for k, _, _ in LANGS]
+    LABEL = {"c": "C cc -O2 (saved baseline)", **{k: l for k, l, _ in LANGS}}
     if not os.path.isfile(YERUX):
         subprocess.run(["cargo", "build", "--release", "--bin", "yerux"], cwd=ROOT, check=True)
     benches = a.only.split(",") if a.only else BENCHES
     if a.skip_build:
         ctime, size = {}, {}
         for b in benches:
-            for k in KEYS:
+            for k in KEYS[1:]:
                 size[(b, k)] = os.path.getsize(os.path.join(BUILD, f"{k}_{b}"))
     else:
         ctime, size = build(benches)
 
-    # correctness: all outputs identical to plain C
+    # correctness: all outputs identical to the saved reference output
     expected = {}
     for b in benches:
-        outs = {}
-        for k in KEYS:
+        outs = {"c": base(b)["output"]}
+        for k in KEYS[1:]:
             o, rc, _, _ = run_once(os.path.join(BUILD, f"{k}_{b}"))
             if rc != 0: sys.exit(f"{k} {b} exited {rc}")
             outs[k] = o
@@ -146,11 +150,15 @@ def main():
         if bad: sys.exit(f"OUTPUT MISMATCH in {b}: {bad}\n{outs}")
         print(f"verified {b}: {outs['c'].split()}")
 
-    times = {(b, k): [] for b in benches for k in KEYS}
-    rss = {(b, k): [] for b in benches for k in KEYS}
+    live = KEYS[1:]
+    times = {(b, k): [] for b in benches for k in live}
+    rss = {(b, k): [] for b in benches for k in live}
+    for b in benches:
+        times[(b, "c")] = [base(b)["best_s"], base(b)["median_s"], base(b)["median_s"]]
+        rss[(b, "c")] = [base(b)["rss_mb"] * 1024]
     for i in range(a.runs):
         for b in benches:
-            for k in KEYS:
+            for k in live:
                 o, rc, t, m = run_once(os.path.join(BUILD, f"{k}_{b}"))
                 assert o == expected[b] and rc == 0
                 times[(b, k)].append(t); rss[(b, k)].append(m)
@@ -158,9 +166,9 @@ def main():
 
     md = ["# Yerux benchmark results", "",
           f"Generated by `bench/run.py` ({a.runs} runs per binary, interleaved). Machine: "
-          f"{os.cpu_count()} CPUs, `{subprocess.getoutput('uname -sr')}`. All outputs verified identical to the C version.", "",
+          f"{os.cpu_count()} CPUs, `{subprocess.getoutput('uname -sr')}`. All outputs verified identical to the saved C reference output. The C row is the saved `bench/baseline.json` (measured earlier on this machine class; the C sources are gone), not a rerun.", "",
           "CPU time = user+sys from `wait4`. `best`/`median` in seconds; `spread` = (max-min)/median over the runs (noise indicator); "
-          "ratios are relative to plain `C cc -O2` (lower is better; ratio of best / ratio of median). RSS = peak resident set (MB).", "",
+          "ratios are relative to the saved `C cc -O2` baseline (lower is better; ratio of best / ratio of median). RSS = peak resident set (MB).", "",
           "Treat high-spread entries as noisy. Use an idle host for comparisons when possible.", ""]
     ratios = {k: [] for k in KEYS}
     median_ratios = {k: [] for k in KEYS}
@@ -171,9 +179,10 @@ def main():
         for k in KEYS:
             t = times[(b, k)]; bst = min(t); med = statistics.median(t)
             spread = (max(t) - min(t)) / med * 100 if med else 0
+            spread_s = "n/a" if k == "c" else f"{spread:.0f}%"
             ratios[k].append(bst / cb)
             median_ratios[k].append(med / cm)
-            md.append(f"| {LABEL[k]} | {bst:.3f} | {med:.3f} | {spread:.0f}% | {bst/cb:.2f} | {med/cm:.2f} | {statistics.median(rss[(b,k)])/1024:.1f} |")
+            md.append(f"| {LABEL[k]} | {bst:.3f} | {med:.3f} | {spread_s} | {bst/cb:.2f} | {med/cm:.2f} | {statistics.median(rss[(b,k)])/1024:.1f} |")
         md.append("")
     md += ["## Summary (geometric mean of best-time ratio to C, all benchmarks)", "", "| Language | geomean x C | worst benchmark |", "|---|---|---|"]
     for k in KEYS:
@@ -192,7 +201,7 @@ def main():
         md.append(f"{rank}. {b} ({LABEL[k]}, {ratio:.2f}x).")
     md.append("")
     md += ["", "## Binary size and compile time (mean over benchmarks)", "", "| Language | binary size (KB) | compile time (s) |", "|---|---|---|"]
-    for k in KEYS:
+    for k in live:
         s = statistics.mean(size[(b, k)] for b in benches) / 1024
         c = f"{statistics.mean(ctime[(b, k)] for b in benches):.2f}" if ctime else "n/a (--skip-build)"
         md.append(f"| {LABEL[k]} | {s:.0f} | {c} |")

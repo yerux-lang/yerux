@@ -1,6 +1,7 @@
 # `bench/`: performance measurements
 
 - `src/` contains benchmark programs compiled by Yerux; `run.py` executes the benchmark set and records timings.
+- `baseline.json` holds the saved output and times of the former C reference programs (C and Rust sources were removed); `run.py` needs no cc/gcc/rustc and compares Yerux against it (`--langs yn`, default; `yc` is the optional C backend and needs cc).
 - `selfhost.py` and `build/` support measurements of the self-hosted compiler and generated binaries.
 - `ANALYSIS.md` describes known hotspots; `RESULTS.md` records measured comparisons and conditions.
 - Build the compiler first with `cargo build --release`, then use `python3 bench/run.py --help` to see runner options.

@@ -1,6 +1,7 @@
 ## Methodology and fairness notes
 
-- Every benchmark exists as `src/<name>.yx`, `src/c/<name>.c`, `src/rs/<name>.rs`, `src/go/<name>/main.go`, uses the same algorithm, 64-bit signed integers, and prints the same checksum (verified byte-for-byte before timing). No benchmark had to be dropped. Yerux has no `for`, no bit operations and no `Vec::with_capacity`/`vec![x; n]`, so all programs are written in the same `while` + `push` style (lists grow by pushing; no pre-sizing anywhere). `sieve` uses `List<Bool>` / `Vec<bool>` / `[]bool`.
+- Historical note: the C (`src/c`) and Rust (`src/rs`) reference programs were removed so `bench/` needs no cc/gcc/rustc; their output and times live in `baseline.json` and `run.py` compares Yerux against it. The C/Rust rows below were measured when those programs existed.
+- Every benchmark existed as `src/<name>.yx`, `src/c/<name>.c`, `src/rs/<name>.rs`, `src/go/<name>/main.go`, uses the same algorithm, 64-bit signed integers, and prints the same checksum (verified byte-for-byte before timing). No benchmark had to be dropped. Yerux has no `for`, no bit operations and no `Vec::with_capacity`/`vec![x; n]`, so all programs are written in the same `while` + `push` style (lists grow by pushing; no pre-sizing anywhere). `sieve` uses `List<Bool>` / `Vec<bool>` / `[]bool`.
 - Sizes were raised above the brief where the run would otherwise be ~50 ms (fib(40) instead of 38, sort and matmul repeat 10 / 5 rounds with varying data, 8M string pushes, 6M allocations, 100k particle steps).
 - Safety checks actually performed (this matters when reading the ratios):
   - Yerux: overflow check on every `+ - *` (a few provably safe ones are elided), division check, bounds check on every `get/set/at`, `pop`, `byte`.
