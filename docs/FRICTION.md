@@ -1754,7 +1754,11 @@ With `pub fn queue(d: view Db) -> Q` and `fn run<W: t.Worker>(view self, w: view
 though no `move` is written. `let queue = q.queue(d)` and then `queue.run(w)` works. Seen on 2.1.0 with Yurt's
 `jobs.queue(database).run_due(worker)`.
 
-### 413. `server.Request` does not carry the peer address
+### 413. Fixed: `server.Request` does not carry the peer address
 
 A server cannot limit or log requests by client: `Request` has no address, so Yurt's API throttle can only
 count anonymous visitors together, or trust a proxy header.
+
+`server.remote_addr(req)` returns it for requests served by `serve` (`tests/http_server_remote_addr.yx`). A new field
+would have broken every `server.Request { .. }` literal (Yawl and Yoke build one), so it is a header whose name
+(`:remote-addr`) a client cannot write.

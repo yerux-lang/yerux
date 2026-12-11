@@ -118,6 +118,17 @@ pub struct Request {
   keep_alive: Bool,
 }
 
+// The name under which `serve` keeps the client's address among the headers. A header line cannot spell it: its name
+// would end at the first ':'.
+const PEER: Text = ":remote-addr"
+
+/// The IP address of the client's end of the connection ("203.0.113.7", "::1"), for requests that arrived through
+/// `serve`; None for a test client or a hand-made request. Behind a reverse proxy it is the proxy's address. It travels
+/// as the last entry of `req.headers`, named ":remote-addr": skip names starting with ':' when forwarding headers.
+pub fn remote_addr(req: view Request) -> Option<String> {
+  return header(req, PEER)
+}
+
 /// One answer. The server adds Content-Length, Connection and Server.
 pub struct Response {
   status: Int,
@@ -1684,9 +1695,16 @@ fn serve_connection<H: Handler>(stream: net.TcpStream, handler: view H, cfg: vie
   var started = 0
   var continued = false
   var quiet_since = now_ms()
+  var peer = String.new()
+  match net.peer_addr(stream) {
+    Ok(address) => { peer = address.ip.clone() }
+    Err(_) => {}
+  }
   while true {
     match parse(buf, 0, cfg) {
-      Done(req, used) => {
+      Done(parsed, used) => {
+        var req = move parsed
+        if !peer.is_empty() { req.headers.push((String.from(PEER), peer.clone())) }
         buf = sub(buf, used, buf.len())
         continued = false
         started = 0

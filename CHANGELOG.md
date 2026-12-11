@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `std.http.server`: `remote_addr(req)` gives the client's IP. It travels as a header named `:remote-addr`, last in
+  `req.headers`, which no client can send.
+
 ## 2.1.2
 
 Fixes a slowdown that 2.1.1 introduced in the HTTP server.
