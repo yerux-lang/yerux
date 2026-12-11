@@ -1,7 +1,7 @@
 // A first x86-64 emitter and ELF writer in Yerux (plan 2.0, B2), fed by the Rust lowering.
 //
 //   yerux ir FILE.yx --full > FILE.ir
-//   x64 FILE.ir -o BIN [--debug-alloc]
+//   x64 FILE.ir -o BIN [--debug-alloc|--windows]
 //                               exit 3 when the program uses something this emitter does not support yet
 //
 // Each instruction loads its operands into rax / rcx / rdx from the registers and stack words x64alloc.yx assigned.
@@ -13,6 +13,7 @@ import std.fs
 import std.io
 import ir
 import backend.x64alloc
+import backend.pe
 
 // where the image is loaded and where the writable cells start (allocator state, then the global cells)
 const BASE: Int = 4194304
@@ -57,6 +58,13 @@ struct Asm {
   fixes: List<Fix>,
   blobs: List<Blob>,
   unsupported: String,
+  windows: Bool,
+  win_write: Int,
+  win_exit: Int,
+  win_data: List<Int>,
+  imports: List<Int>,
+  text_size: Int,
+  arguments: Bool,
   // where each virtual register of the current function lives (see x64alloc.yx)
   home: List<Int>,
   saved: Int,
@@ -507,7 +515,7 @@ struct Runtime {
 fn write_to(a: mut Asm, fd: Int) {
   op(a, "bf")
   imm32(a, fd)
-  op(a, "b8 01 00 00 00 0f 05")
+  if a.windows { call(a, a.win_write) } else { op(a, "b8 01 00 00 00 0f 05") }
 }
 
 fn write_text(a: mut Asm, fd: Int, text: view String) {
@@ -521,7 +529,7 @@ fn write_text(a: mut Asm, fd: Int, text: view String) {
 fn exit_with(a: mut Asm, code: Int) {
   op(a, "bf")
   imm32(a, code)
-  op(a, "b8 e7 00 00 00 0f 05")
+  if a.windows { jmp(a, a.win_exit) } else { op(a, "b8 e7 00 00 00 0f 05") }
 }
 
 // mov reg, fs:[offset] and back
@@ -553,6 +561,13 @@ fn no_position(a: mut Asm) {
 
 // the position of a panic inside the library: that of the last call into it (cells 32 and 40 of the thread)
 fn position_of_caller(a: mut Asm, workers: Bool) {
+  if a.windows {
+    op(a, "4c 8b 25")
+    rel(a, a.win_data.at(1))
+    op(a, "4c 8b 2d")
+    rel(a, a.win_data.at(2))
+    return
+  }
   if workers {
     op(a, "64 4c 8b 24 25 20 00 00 00 64 4c 8b 2c 25 28 00 00 00")
     return
@@ -565,6 +580,11 @@ fn position_of_caller(a: mut Asm, workers: Bool) {
 
 // store rax in cell `offset` of the current thread
 fn store_cell(a: mut Asm, workers: Bool, offset: Int) {
+  if a.windows {
+    op(a, "48 89 05")
+    rel(a, a.win_data.at(1 + (offset - 32) / 8))
+    return
+  }
   if workers {
     store_tls(a, RAX, offset)
     return
@@ -936,6 +956,180 @@ fn report_heap(a: mut Asm, rt: view Runtime) {
   }
 }
 
+// Win64 imports. Slots follow the order of backend/pe.yx's import table.
+const WIN_EXIT: Int = 0
+const WIN_GET_STD: Int = 1
+const WIN_WRITE: Int = 2
+const WIN_ALLOC: Int = 3
+const WIN_FREE: Int = 4
+const WIN_UTF8_CONSOLE: Int = 5
+const WIN_COMMAND_LINE: Int = 6
+const WIN_TO_UTF8: Int = 7
+const WIN_LOCAL_FREE: Int = 8
+const WIN_ARGV: Int = 9
+
+fn win_import(a: mut Asm, slot: Int) {
+  op(a, "ff 15")
+  rel(a, a.imports.at(slot))
+}
+
+// RDI has the internal exit status. This adapter never returns.
+fn windows_exit(a: mut Asm) {
+  bind(a, a.win_exit)
+  op(a, "89 f9 48 83 e4 f0 48 83 ec 20")
+  win_import(a, WIN_EXIT)
+  op(a, "0f 0b")
+}
+
+// Internal write(fd in RDI, bytes in RSI, length in RDX) -> byte count or negative errno.
+fn windows_write(a: mut Asm) {
+  bind(a, a.win_write)
+  let stdout = label(a)
+  let handle = label(a)
+  let bad_fd = label(a)
+  let repeat = label(a)
+  let write = label(a)
+  let done = label(a)
+  let error = label(a)
+  let leave = label(a)
+  // 32 bytes of shadow space, fifth parameter, handle, buffer, remaining, DWORD count, total.
+  op(a, "55 48 89 e5 48 83 e4 f0 48 83 ec 50")
+  op(a, "48 89 74 24 30 48 89 54 24 38 48 c7 44 24 48 00 00 00 00")
+  op(a, "83 ff 01")
+  jcc(a, 4, stdout)
+  op(a, "83 ff 02")
+  jcc(a, 5, bad_fd)
+  constant(a, RCX, -12)
+  jmp(a, handle)
+  bind(a, stdout)
+  constant(a, RCX, -11)
+  bind(a, handle)
+  win_import(a, WIN_GET_STD)
+  op(a, "48 89 44 24 28")
+  bind(a, repeat)
+  op(a, "4c 8b 44 24 38 4d 85 c0")
+  jcc(a, 4, done)
+  op(a, "49 81 f8 ff ff ff 7f")
+  jcc(a, 6, write)
+  op(a, "41 b8 ff ff ff 7f")
+  bind(a, write)
+  op(a, "48 8b 4c 24 28 48 8b 54 24 30 4c 8d 4c 24 40 48 c7 44 24 20 00 00 00 00")
+  win_import(a, WIN_WRITE)
+  op(a, "85 c0")
+  jcc(a, 4, error)
+  op(a, "8b 44 24 40 85 c0")
+  jcc(a, 4, error)
+  op(a, "48 01 44 24 30 48 29 44 24 38 48 01 44 24 48")
+  jmp(a, repeat)
+  bind(a, error)
+  op(a, "48 83 7c 24 48 00")
+  jcc(a, 5, done)
+  constant(a, RAX, -5)
+  jmp(a, leave)
+  bind(a, done)
+  op(a, "48 8b 44 24 48")
+  jmp(a, leave)
+  bind(a, bad_fd)
+  constant(a, RAX, -9)
+  bind(a, leave)
+  op(a, "c9 c3")
+}
+
+// Each allocation owns a VirtualAlloc reservation. There is no shared ELF heap state.
+fn windows_heap(a: mut Asm, rt: view Runtime) {
+  let oom = label(a)
+  let nothing = label(a)
+  let fresh = label(a)
+  let reuse = label(a)
+  bind(a, rt.alloc)
+  // The preceding word gives realloc the capacity. Win64 preserves RDI across the call.
+  op(a, "48 89 fa 48 83 c2 08")
+  jcc(a, 0, oom)
+  op(a, "48 83 fa 08")
+  jcc(a, 12, oom)
+  op(a, "55 48 89 e5 48 83 e4 f0 48 83 ec 20 31 c9 41 b8 00 30 00 00 41 b9 04 00 00 00")
+  win_import(a, WIN_ALLOC)
+  op(a, "c9 48 85 c0")
+  jcc(a, 4, oom)
+  op(a, "48 89 38 48 83 c0 08 c3")
+  bind(a, oom)
+  write_text(a, 2, "panic: out of memory\n")
+  exit_with(a, 101)
+
+  bind(a, rt.free)
+  op(a, "48 85 ff")
+  jcc(a, 4, nothing)
+  op(a, "55 48 89 e5 48 83 e4 f0 48 83 ec 20 48 8d 4f f8 31 d2 41 b8 00 80 00 00")
+  win_import(a, WIN_FREE)
+  op(a, "c9")
+  bind(a, nothing)
+  op(a, "c3")
+
+  bind(a, rt.realloc)
+  op(a, "48 85 ff")
+  jcc(a, 4, fresh)
+  op(a, "48 39 77 f8")
+  jcc(a, 3, reuse)
+  // Copy the requested prefix, then release the old region.
+  op(a, "57 52 48 89 f7")
+  call(a, rt.alloc)
+  op(a, "59 5e 48 89 c7 50 56")
+  call(a, rt.copy)
+  op(a, "5f")
+  call(a, rt.free)
+  op(a, "58 c3")
+  bind(a, reuse)
+  op(a, "48 89 f8 c3")
+  bind(a, fresh)
+  op(a, "48 89 f7")
+  jmp(a, rt.alloc)
+}
+
+// Convert the OS argv using the Windows quoting rules, then give std.env the
+// same argc/argv prefix it receives on ELF. Windows caps its UTF-16 command line
+// at 32767 code units, so these fixed capacities also cover separators and NULs.
+fn windows_arguments(a: mut Asm, rt: view Runtime) {
+  let failure = label(a)
+  let next = label(a)
+  let done = label(a)
+  let end = label(a)
+  win_import(a, WIN_COMMAND_LINE)
+  op(a, "48 89 c1 48 8d 54 24 40")
+  win_import(a, WIN_ARGV)
+  op(a, "48 85 c0")
+  jcc(a, 4, failure)
+  // RSI walks the wide argv, RBX keeps the new argc/argv block, R14 walks its pointers.
+  op(a, "48 89 44 24 48 48 89 c6 44 8b 64 24 40")
+  constant(a, RDI, 262176)
+  call(a, rt.alloc)
+  op(a, "48 89 c3 4c 89 20 4c 8d 70 08")
+  op(a, "48 8d b8")
+  imm32(a, 131104)
+  op(a, "4c 8d af")
+  imm32(a, 131072)
+  bind(a, next)
+  op(a, "4d 85 e4")
+  jcc(a, 4, done)
+  op(a, "49 89 3e 48 89 7c 24 20 4c 89 e8 48 29 f8 48 89 44 24 28")
+  op(a, "48 c7 44 24 30 00 00 00 00 48 c7 44 24 38 00 00 00 00")
+  op(a, "b9 e9 fd 00 00 31 d2 4c 8b 06 41 b9 ff ff ff ff")
+  win_import(a, WIN_TO_UTF8)
+  op(a, "85 c0")
+  jcc(a, 4, failure)
+  op(a, "89 c0 48 01 c7 48 83 c6 08 49 83 c6 08 49 ff cc")
+  jmp(a, next)
+  bind(a, done)
+  op(a, "48 8b 4c 24 48")
+  win_import(a, WIN_LOCAL_FREE)
+  op(a, "48 89 1d")
+  rel(a, a.win_data.at(0))
+  jmp(a, end)
+  bind(a, failure)
+  write_text(a, 2, "panic: cannot initialize Windows arguments\n")
+  exit_with(a, 101)
+  bind(a, end)
+}
+
 fn emit_runtime(a: mut Asm, rt: view Runtime) {
   // print_int: the value in rax
   bind(a, rt.print_int)
@@ -959,19 +1153,19 @@ fn emit_runtime(a: mut Asm, rt: view Runtime) {
   // print_text: rax points to [length][bytes]
   bind(a, rt.print_text)
   op(a, "50")
-  lock(a, PRINT_LOCK)
+  if !a.windows { lock(a, PRINT_LOCK) }
   op(a, "58 48 8b 10 48 8d 70 08")
   write_to(a, 1)
   write_text(a, 1, "\n")
-  unlock(a, PRINT_LOCK)
+  if !a.windows { unlock(a, PRINT_LOCK) }
   op(a, "c3")
 
   // print_bytes: rsi, rdx
   bind(a, rt.print_bytes)
-  lock(a, PRINT_LOCK)
+  if !a.windows { lock(a, PRINT_LOCK) }
   write_to(a, 1)
   write_text(a, 1, "\n")
-  unlock(a, PRINT_LOCK)
+  if !a.windows { unlock(a, PRINT_LOCK) }
   op(a, "c3")
 
   // panic_bytes: message in rsi, rdx; the location line in r12, r13
@@ -1002,7 +1196,7 @@ fn emit_runtime(a: mut Asm, rt: view Runtime) {
   write_text(a, 2, "panic: second panic during worker cleanup\n")
   exit_with(a, 101)
 
-  emit_heap(a, rt)
+  if a.windows { windows_heap(a, rt) } else { emit_heap(a, rt) }
   emit_copy(a, rt)
 }
 
@@ -1961,7 +2155,15 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
         op(a, "50")
       }
       // pop r9, r8, r10, rdx, rsi, rdi, rax
-      op(a, "41 59 41 58 41 5a 5a 5e 5f 58 0f 05")
+      op(a, "41 59 41 58 41 5a 5a 5e 5f 58")
+      if a.windows {
+        let number = i.args.at(0)
+        if a.home.at(number) != x64alloc.CONSTANT { fail(a, "dynamic raw system call on the Windows target"); return }
+        let syscall = a.values.at(number)
+        if syscall == 1 { call(a, a.win_write) }
+        else if syscall == 60 || syscall == 231 { jmp(a, a.win_exit) }
+        else { fail(a, "raw system call {syscall} on the Windows target"); return }
+      } else { op(a, "0f 05") }
       put(a, i.d, RAX)
     }
     Atomic => {
@@ -1982,7 +2184,10 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       put(a, i.d, RAX)
     }
     Global => {
-      constant(a, RAX, GLOBALS + 8 * i.n)
+      if a.windows {
+        if i.n != 0 { fail(a, "global cell {i.n} on the Windows target"); return }
+        address_of(a, RAX, a.win_data.at(0))
+      } else { constant(a, RAX, GLOBALS + 8 * i.n) }
       put(a, i.d, RAX)
     }
     Select => {
@@ -1995,10 +2200,12 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
     ListPush => { fail(a, "list_push") }
     ListGet => { fail(a, "list_get") }
     Thread => {
+      if a.windows { fail(a, "thread operations on the Windows target"); return }
       thread_operation(a, rt, i.name, i.args)
       put(a, i.d, RAX)
     }
     CallExtern => {
+      if a.windows { fail(a, "foreign calls on the Windows target"); return }
       extern_call(a, i.n, i.args, i.name, f.size)
       // a float result comes in xmm0
       if i.c == 1 { op(a, "66 48 0f 7e c0") }
@@ -2244,6 +2451,7 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
   early_return(a, p.functions.at(index))
   op(a, "55 48 89 e5 48 81 ec")
   f.size = (words + 1) / 2 * 16
+  if a.windows && f.size > 4000 { fail(a, "stack frame larger than 4000 bytes on the Windows target"); return }
   imm32(a, f.size)
   for k in 0..saved.len() { store_frame(a, saved.at(k), -8 * (k + 1)) }
   take_parameters(a, p.functions.at(index).params)
@@ -2430,6 +2638,22 @@ fn reachable(p: view ir.Program) -> List<Bool> {
   return seen
 }
 
+fn needs_arguments(p: view ir.Program, used: view List<Bool>) -> Bool {
+  for i in 0..p.functions.len() {
+    if used.at(i) {
+      for block in p.functions.at(i).blocks {
+        for instruction in block.insts {
+          match instruction.kind {
+            Global => { if instruction.n == 0 { return true } }
+            _ => {}
+          }
+        }
+      }
+    }
+  }
+  return false
+}
+
 // the code and data of the program; `entry` receives the position of the first instruction
 fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> Int {
   let used = reachable(p)
@@ -2450,7 +2674,7 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
     thread_start: label(a),
     thread_join: label(a),
     recover: label(a),
-    workers: has_threads(p, used),
+    workers: !a.windows && has_threads(p, used),
     funcs: List<Int>.new(),
     vtables: List<Int>.new(),
     texts: List<Int>.new(),
@@ -2469,34 +2693,56 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
     rt.texts.push(blob(a, move bytes))
   }
 
-  // _start: global cell 0 is the initial stack (argc, argv, environment), then main and exit(0)
   let entry = a.code.len()
-  constant(a, RAX, GLOBALS)
-  op(a, "48 89 20")
-  if stage_stack { map_stage_stack(a) }
-  if rt.workers {
-    // arch_prctl(ARCH_SET_FS, main thread block), whose first word points to itself
-    constant(a, RSI, MAIN_TLS)
-    op(a, "48 89 36 bf 02 10 00 00 b8 9e 00 00 00 0f 05")
+  if a.windows {
+    for k in 0..10 { a.imports.push(label(a)) }
+    for k in 0..3 { a.win_data.push(label(a)) }
+    a.win_exit = label(a)
+    a.win_write = label(a)
+    // Align the Win64 entry before imports. The first 32 bytes are shadow space.
+    op(a, "48 83 e4 f0 48 83 ec 50 b9 e9 fd 00 00")
+    win_import(a, WIN_UTF8_CONSOLE)
+    a.arguments = needs_arguments(p, used)
+    if a.arguments { windows_arguments(a, rt) }
+    call(a, rt.funcs.at(p.main))
+    exit_with(a, 0)
+    windows_exit(a)
+    windows_write(a)
+    emit_runtime(a, rt)
+  } else {
+    // Global cell 0 is the initial Linux stack (argc, argv, environment).
+    constant(a, RAX, GLOBALS)
+    op(a, "48 89 20")
+    if stage_stack { map_stage_stack(a) }
+    if rt.workers {
+      // arch_prctl(ARCH_SET_FS, main thread block), whose first word points to itself
+      constant(a, RSI, MAIN_TLS)
+      op(a, "48 89 36 bf 02 10 00 00 b8 9e 00 00 00 0f 05")
+    }
+    let handler = label(a)
+    let restorer = label(a)
+    guard_stack(a, handler, restorer)
+    call(a, rt.funcs.at(p.main))
+    if rt.debug { report_heap(a, rt) }
+    exit_with(a, 0)
+    emit_runtime(a, rt)
+    emit_threads(a, rt)
+    stack_handler(a, handler, restorer)
   }
-  let handler = label(a)
-  let restorer = label(a)
-  guard_stack(a, handler, restorer)
-  call(a, rt.funcs.at(p.main))
-  if rt.debug { report_heap(a, rt) }
-  exit_with(a, 0)
-  emit_runtime(a, rt)
-  emit_threads(a, rt)
-  stack_handler(a, handler, restorer)
 
   for i in 0..p.functions.len() {
     if used.at(i) { function(a, p, rt, i) }
+  }
+  a.text_size = a.code.len()
+  if a.windows {
+    let end = pe.align(a.text_size, 4096)
+    while a.code.len() < end { byte(a, 0) }
   }
   finish(a, p, rt.vtables, rt.funcs)
   return entry
 }
 
-// data blobs and vtables after the code, then every displacement
+// Data blobs and vtables follow the machine code.
 fn finish(a: mut Asm, p: view ir.Program, vtables: view List<Int>, funcs: view List<Int>) {
   for i in 0..a.blobs.len() {
     bind(a, a.blobs.at(i).label)
@@ -2513,6 +2759,9 @@ fn finish(a: mut Asm, p: view ir.Program, vtables: view List<Int>, funcs: view L
       le(a.code, target - table, 8)
     }
   }
+}
+
+fn patch(a: mut Asm) {
   for i in 0..a.fixes.len() {
     let at = a.fixes.at(i).at
     let target = a.labels.at(a.fixes.at(i).label)
@@ -2520,8 +2769,13 @@ fn finish(a: mut Asm, p: view ir.Program, vtables: view List<Int>, funcs: view L
       fail(a, "a reference to code that was not emitted")
       continue
     }
+    let displacement = target - at - 4
+    if displacement < -2147483648 || displacement > 2147483647 {
+      fail(a, "a relative reference is outside the signed 32-bit range")
+      continue
+    }
     var bytes = List<UInt8>.new()
-    le(bytes, target - at - 4, 4)
+    le(bytes, displacement, 4)
     for k in 0..4 { a.code.set(at + k, bytes.at(k)) }
   }
 }
@@ -2647,8 +2901,9 @@ fn die(message: view String, code: Int) {
 fn main() {
   let args = env.args()
   let debug = args.len() == 5 && args.at(4) == "--debug-alloc"
-  if !(args.len() == 4 || debug) || args.at(2) != "-o" {
-    die("usage: x64 FILE.ir -o BIN [--debug-alloc]", 2)
+  let windows = args.len() == 5 && args.at(4) == "--windows"
+  if !(args.len() == 4 || debug || windows) || args.at(2) != "-o" {
+    die("usage: x64 FILE.ir -o BIN [--debug-alloc|--windows]", 2)
   }
   var program = ir.empty()
   match fs.read_to_string(args.at(1)) {
@@ -2669,6 +2924,8 @@ fn main() {
     fixes: List<Fix>.new(),
     blobs: List<Blob>.new(),
     unsupported: String.new(),
+    windows: windows, win_exit: -1, win_write: -1, text_size: 0, arguments: false,
+    win_data: List<Int>.new(), imports: List<Int>.new(),
     home: List<Int>.new(),
     saved: 0,
     values: List<Int>.new(),
@@ -2677,7 +2934,20 @@ fn main() {
   if a.unsupported.len() > 0 { die("unsupported: {a.unsupported}", 3) }
   if a.code.len() >= DATA - BASE - 4096 { die("unsupported: code larger than the space reserved before the data segment", 3) }
   var out = List<UInt8>.new()
-  if program.externs.len() == 0 { out = image(a.code, entry) } else { out = dynamic_image(program, a.code, entry) }
+  if windows {
+    let base = pe.import_rva(a.code.len())
+    let table = pe.import_table(base, a.arguments)
+    for i in 0..table.slots.len() { a.labels.set(a.imports.at(i), table.slots.at(i) - pe.TEXT_RVA) }
+    let globals = pe.data_rva(base, table.bytes.len()) - pe.TEXT_RVA
+    for i in 0..a.win_data.len() { a.labels.set(a.win_data.at(i), globals + i * 8) }
+    patch(a)
+    if a.unsupported.len() > 0 { die("unsupported: {a.unsupported}", 3) }
+    out = pe.image(a.code, a.text_size, entry, table)
+  } else {
+    patch(a)
+    if a.unsupported.len() > 0 { die("unsupported: {a.unsupported}", 3) }
+    if program.externs.len() == 0 { out = image(a.code, entry) } else { out = dynamic_image(program, a.code, entry) }
+  }
   match fs.write_bytes(args.at(3), out) {
     Err(e) => { die(e.message, 2) }
     Ok(_) => {}

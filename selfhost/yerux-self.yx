@@ -19,6 +19,7 @@ struct Build {
   runtime: String,
   stages: String,
   native_emitter: String,
+  windows: Bool,
   root: String,
   packages: List<ProjectPackage>,
   overlays: List<SourceOverlay>,
@@ -1005,6 +1006,7 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
     args.push(String.from("-o"))
     args.push(String.from(exe))
     if build.debug_alloc { args.push(String.from("--debug-alloc")) }
+    if build.windows { args.push(String.from("--windows")) }
     match invoke(path.join(build.stages, build.native_emitter), args, "emitting a native executable for {source}") {
       None => { return false }
       Some(ok) => { return move_output(exe, output) }
@@ -1460,7 +1462,7 @@ fn run_blocks(cli: view List<String>) -> Int {
       None => { return 1 }
       Some(created) => {
         var build = Build {
-          runtime: String.from(runtime), stages: String.from(stages), native_emitter: String.from(emitter),
+          runtime: String.from(runtime), stages: String.from(stages), native_emitter: String.from(emitter), windows: false,
           root: path.parent(source),
           packages: copy_packages(packages), overlays: List<SourceOverlay>.new(), routes: String.new(), imported: String.new(),
           work: created.slice(0, created.len() - 1), seen: List<String>.new(), object_files: List<String>.new(),
@@ -1715,7 +1717,7 @@ fn run_lsp_check(cli: view List<String>) -> Int {
     None => { return 1 }
     Some(created) => {
       var build = Build {
-        runtime: path.join(stages, "runtime"), stages: String.from(stages), native_emitter: String.new(),
+        runtime: path.join(stages, "runtime"), stages: String.from(stages), native_emitter: String.new(), windows: false,
         root: path.parent(filename), packages: move packages, overlays: move overlays, routes: String.new(), imported: String.new(),
         work: created.trim_end(), seen: List<String>.new(), object_files: List<String>.new(), keep_c: false, diagnostics: true, stage: false, debug: false, debug_alloc: false, optimize: false,
       }
@@ -2107,7 +2109,7 @@ fn main() {
       else if arg == "--obj" { objects.push(String.from(cli.at(i))) }
       else if arg == "--sources" { sources = String.from(cli.at(i)) }
       else if arg == "--target" {
-        if cli.at(i) != "linux" && cli.at(i) != "x86-64" && cli.at(i) != "aarch64" { usage(); env.exit(2); return }
+        if cli.at(i) != "linux" && cli.at(i) != "x86-64" && cli.at(i) != "aarch64" && cli.at(i) != "windows" { usage(); env.exit(2); return }
         target = String.from(cli.at(i))
       }
       else { runtime = String.from(cli.at(i)) }
@@ -2137,6 +2139,8 @@ fn main() {
     return
   }
   if mode == "build" && !backend_c && !keep_c && !stage && !stage2 { mode = String.from("native") }
+  let windows = target == "windows"
+  if windows && run { report("--target windows", "use build to produce a Windows executable"); env.exit(2); return }
   if target.len() > 0 && mode != "native" {
     usage()
     env.exit(2)
@@ -2152,17 +2156,17 @@ fn main() {
   if mode == "native" {
     emitter = host_emitter()
     if emitter.len() == 0 { env.exit(2); return }
-    if target == "x86-64" { emitter = String.from("x64") }
+    if target == "x86-64" || windows { emitter = String.from("x64") }
     else if target == "aarch64" { emitter = String.from("a64") }
-    if debug_alloc && emitter != "x64" {
-      report("--native-debug-alloc", "requires the x86-64 native backend")
+    if debug_alloc && (emitter != "x64" || windows) {
+      report("--native-debug-alloc", "requires the Linux x86-64 native backend")
       env.exit(2)
       return
     }
     let status = check_native(stages, runtime, emitter)
     if status != 0 { env.exit(status); return }
   } else if debug_alloc {
-    report("--native-debug-alloc", "requires the x86-64 native backend")
+    report("--native-debug-alloc", "requires the Linux x86-64 native backend")
     env.exit(2)
     return
   } else if mode == "ir" {
@@ -2227,6 +2231,7 @@ fn main() {
       }
       output = path.join(target, package.name)
       if mode == "ast" { output.push_str(".ast") }
+      if windows { output.push_str(".exe") }
     }
     input = path.join(package.root, "src/main.yx")
   } else {
@@ -2234,6 +2239,7 @@ fn main() {
       if mode == "ast" { output = path.with_extension(input, "ast") }
       if object { output = path.with_extension(input, "yxo") }
       if mode == "build" || mode == "native" { output = path.with_extension(input, "") }
+      if windows { output = path.with_extension(input, "exe") }
     }
     if project.len() > 0 {
       match project_source(project, packages.at(0).root, absolute) {
@@ -2253,7 +2259,7 @@ fn main() {
     None => { env.exit(1) }
     Some(created) => {
       var build = Build {
-        runtime: move runtime, stages: move stages, native_emitter: move emitter, root: path.parent(input),
+        runtime: move runtime, stages: move stages, native_emitter: move emitter, windows: windows, root: path.parent(input),
         packages: move packages, overlays: List<SourceOverlay>.new(), routes: String.new(), imported: String.new(),
         work: created.slice(0, created.len() - 1), seen: List<String>.new(), object_files: List<String>.new(),
         keep_c: keep_c, diagnostics: false, stage: stage, debug: debug, debug_alloc: debug_alloc, optimize: !(debug || no_opt),

@@ -60,7 +60,8 @@ pub fn help(command: view String) -> Int {
   }
   if command == "new" { print("templates: {TEMPLATES}") }
   if command == "ir" { print("The unoptimized native dump requires both --full and --no-opt.") }
-  if command == "build" || command == "run" { print("targets: linux, x86-64, aarch64") }
+  if command == "build" { print("targets: linux, x86-64, aarch64, windows") }
+  if command == "run" { print("targets: linux, x86-64, aarch64") }
   if command == "version" { print("aliases: --version, -V") }
   return 0
 }
@@ -78,7 +79,7 @@ fn bash_completion() {
   print("  if (( COMP_CWORD == 1 )); then choices='{COMMANDS} --help --version -V'; else")
   print("    case $previous in")
   print("      --template) choices='{TEMPLATES}' ;;")
-  print("      --target) choices='linux x86-64 aarch64' ;;")
+  print("      --target) choices='linux x86-64 aarch64'; if [[ ${{COMP_WORDS[1]}} == build ]]; then choices+=' windows'; fi ;;")
   print("      completions) choices='bash zsh fish' ;;")
   print("      *) case ${{COMP_WORDS[1]}} in")
   shell_cases()
@@ -96,7 +97,7 @@ fn zsh_completion() {
   print("if (( CURRENT == 2 )); then choices='{COMMANDS} --help --version -V'; else")
   print("  case $words[CURRENT-1] in")
   print("    --template) choices='{TEMPLATES}' ;;")
-  print("    --target) choices='linux x86-64 aarch64' ;;")
+  print("    --target) choices='linux x86-64 aarch64'; if [[ $words[2] == build ]]; then choices+=' windows'; fi ;;")
   print("    completions) choices='bash zsh fish' ;;")
   print("    *) case $words[2] in")
   shell_cases()
@@ -113,7 +114,11 @@ fn fish_completion() {
         if option.starts_with("--") {
           let name = option.slice(2, option.len())
           if name == "template" { print("complete -c {bin} -n '__fish_seen_subcommand_from new' -l template -r -a '{TEMPLATES}'") }
-          else if name == "target" { print("complete -c {bin} -n '__fish_seen_subcommand_from {command}' -l target -r -a 'linux x86-64 aarch64'") }
+          else if name == "target" {
+            var targets = String.from("linux x86-64 aarch64")
+            if command == "build" { targets.push_str(" windows") }
+            print("complete -c {bin} -n '__fish_seen_subcommand_from {command}' -l target -r -a '{targets}'")
+          }
           else { print("complete -c {bin} -n '__fish_seen_subcommand_from {command}' -l {name}") }
         } else if option == "-o" { print("complete -c {bin} -n '__fish_seen_subcommand_from {command}' -s o -r") }
       }

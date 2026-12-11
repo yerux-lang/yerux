@@ -1,12 +1,20 @@
 # Emisión de PE x64 desde selfhost
 
-El primer entregable es `yerux-self build --target windows` desde un host
-Linux x86-64. El emisor escrito en Yerux debe producir un `.exe` de consola
-que cargue Windows x64, sin `rustc`, `cc`, ensamblador, enlazador externo, CRT
-ni bibliotecas de importación. Ejecutar las etapas del compilador en Windows
-es un entregable posterior. El backend de Rust en [`src/x64.rs`](../src/x64.rs)
-y sus módulos `windows_*.rs` sirven como referencia de comportamiento y como
-productores de ejecutables para las pruebas de comparación.
+`yerux-self build main.yx --target windows` genera `main.exe` desde Linux
+sin `rustc`, `cc`, ensamblador, enlazador externo, CRT ni bibliotecas de
+importación. La etapa 1 incluye stdout, stderr, códigos de salida,
+asignaciones y argumentos UTF-8. Los adaptadores usan `KERNEL32.dll` y,
+si el programa lee sus argumentos, `SHELL32.dll` para aplicar las reglas
+de comillas de Windows. [Emisor PE32+](../selfhost/backend/pe.yx),
+[CommandLineToArgvW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-commandlinetoargvw)
+
+La prueba de compilación cruzada verifica la imagen y ejecuta tres casos
+con Wine cuando está disponible. Reutiliza el verificador PE y las salidas
+de referencia para stdout, stderr y estado de salida. Aún quedan por
+validar la carga con una base distinta y el corpus completo de Windows.
+El emisor admite marcos de hasta 4000 bytes y diagnostica las llamadas al
+sistema Linux, operaciones de hilos y llamadas externas sin adaptador.
+[Prueba de la etapa 1](../tests/selfhost_pe.sh)
 
 ## Imagen y ABI
 
@@ -79,11 +87,11 @@ Estimación en días de trabajo de un agente, con acceso a una VM Windows x64.
 
 | Etapa | Entregable y criterio de salida | Días |
 | --- | --- | ---: |
-| PE y carga | Emitir un PE32+ de consola con salida fija; validar cabeceras, secciones, importaciones de Kernel32 y patching con [pe_layout](../tests/pe_layout.sh), [auditoría PE](../tests/windows_pe_audit.py) y carga real. | 2–3 |
+| 1. PE y carga | Implementada. Cabeceras, secciones, importaciones y referencias relativas verificadas. Hola mundo, salida explícita y argumentos comprobados bajo Wine. | — |
 | ABI y runtime mínimo | Validar 0–8 argumentos, registros, pila y desenrollado; correr programas de enteros, flotantes, strings y asignaciones en Windows con stdout y estados de salida esperados. | 3–5 |
-| Biblioteca y CLI | Activar el destino en el driver, probar argumentos, entorno, Unicode, pipes, archivos, reloj y procesos. Portar adaptadores restantes según el corpus y verificar diagnósticos de operaciones aún pendientes. | 4–7 |
+| Biblioteca y CLI | Completar entorno, stdin, pipes, archivos, reloj y procesos. Portar adaptadores restantes según el corpus y verificar diagnósticos de operaciones aún pendientes. | 4–7 |
 | Regresión | Comparar resultados contra el backend Rust con el [smoke](../tests/windows_vm_smoke.sh) y el [corpus de VM](../tests/windows_vm_corpus.py). Cubrir una base reubicada y repetir la paridad ELF en Linux. | 2–4 |
-| Total para compilación cruzada | Incluye integración y validación en VM. | **11–19** |
+| Restante para compilación cruzada | Incluye integración y validación en VM. | **9–16** |
 | Host Windows | Portar utilidades del driver para temporales, descubrimiento, bloqueo e instalación, además del manejo de rutas, búsqueda de `.exe` y pipeline de subprocesos. Arrancar las etapas en Windows y comprobar el punto fijo. | **5–10 adicionales** |
 
 La incertidumbre principal está en la cobertura Win32 de la biblioteca

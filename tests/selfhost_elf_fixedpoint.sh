@@ -40,6 +40,7 @@ for stage in "${stages[@]}"; do
 done
 printf 'selfhost ELF fixed point: %d identical executables\n' "${#stages[@]}"
 bash tests/selfhost_cli.sh "$work/g2/yerux-self"
+bash tests/selfhost_pe.sh "$work/g2/yerux-self"
 python=$(type -P python3)
 PATH="$work/bin" YERUX_CC=/no/existe YERUX="$work/g2/yerux-self" "$python" tests/lsp_session.py --transport
 PATH="$work/bin" YERUX_CC=/no/existe YERUX="$work/g2/yerux-self" "$python" tests/lsp_session.py --syntax

@@ -1,0 +1,173 @@
+// PE32+ console images with RIP-relative code and a loader-populated IAT.
+const PAGE: Int = 4096
+const FILE_BLOCK: Int = 512
+pub const TEXT_RVA: Int = 4096
+
+pub struct Imports {
+  bytes: List<UInt8>,
+  slots: List<Int>,
+  descriptor_size: Int,
+  iat_size: Int,
+}
+
+fn zeros(out: mut List<UInt8>, count: Int) {
+  for i in 0..count { out.push(0) }
+}
+
+fn pad(out: mut List<UInt8>, size: Int) { zeros(out, size - out.len()) }
+
+fn bytes(out: mut List<UInt8>, text: view String) {
+  for i in 0..text.len() { out.push(text.byte(i).to_uint8()) }
+}
+
+fn field(out: mut List<UInt8>, offset: Int, value: Int, width: Int) {
+  var rest = value
+  for i in 0..width {
+    out.set(offset + i, (rest % 256).to_uint8())
+    rest = rest / 256
+  }
+}
+
+fn append(out: mut List<UInt8>, value: Int, width: Int) {
+  let offset = out.len()
+  zeros(out, width)
+  field(out, offset, value, width)
+}
+
+pub fn align(value: Int, boundary: Int) -> Int {
+  return (value + boundary - 1) / boundary * boundary
+}
+
+fn descriptor(imports: mut Imports, base: Int, row: Int, iat: Int, dll: view String, names: view List<String>) {
+  let lookup = imports.bytes.len()
+  zeros(imports.bytes, (names.len() + 1) * 8)
+  let dll_name = imports.bytes.len()
+  bytes(imports.bytes, dll)
+  imports.bytes.push(0)
+  field(imports.bytes, row, base + lookup, 4)
+  field(imports.bytes, row + 12, base + dll_name, 4)
+  field(imports.bytes, row + 16, base + iat, 4)
+  for i in 0..names.len() {
+    pad(imports.bytes, align(imports.bytes.len(), 2))
+    let name = base + imports.bytes.len()
+    zeros(imports.bytes, 2) // hint
+    bytes(imports.bytes, names.at(i))
+    imports.bytes.push(0)
+    field(imports.bytes, lookup + i * 8, name, 8)
+    field(imports.bytes, iat + i * 8, name, 8)
+    imports.slots.push(base + iat + i * 8)
+  }
+  pad(imports.bytes, align(imports.bytes.len(), 8))
+}
+
+pub fn import_table(base: Int, arguments: Bool) -> Imports {
+  var core = List<String>.new()
+  for name in ["ExitProcess", "GetStdHandle", "WriteFile", "VirtualAlloc", "VirtualFree", "SetConsoleOutputCP"] {
+    core.push(String.from(name))
+  }
+  var argv = List<String>.new()
+  var descriptors = 2
+  var thunks = core.len() + 1
+  if arguments {
+    for name in ["GetCommandLineW", "WideCharToMultiByte", "LocalFree"] { core.push(String.from(name)) }
+    argv.push(String.from("CommandLineToArgvW"))
+    descriptors = 3
+    thunks = core.len() + 1 + argv.len() + 1
+  }
+  var out = Imports {
+    bytes: List<UInt8>.new(), slots: List<Int>.new(), descriptor_size: descriptors * 20, iat_size: thunks * 8,
+  }
+  let iat = align(out.descriptor_size, 8)
+  pad(out.bytes, iat + out.iat_size)
+  descriptor(out, base, 0, iat, "KERNEL32.dll", core)
+  if arguments { descriptor(out, base, 20, iat + (core.len() + 1) * 8, "SHELL32.dll", argv) }
+  return move out
+}
+
+pub fn import_rva(code_and_literals: Int) -> Int { return TEXT_RVA + align(code_and_literals, PAGE) }
+pub fn data_rva(import_start: Int, import_size: Int) -> Int { return import_start + align(import_size, PAGE) }
+
+fn section(out: mut List<UInt8>, name: view String, size: Int, rva: Int, raw_size: Int, pointer: Int, flags: Int) {
+  bytes(out, name)
+  zeros(out, 8 - name.len())
+  for value in [size, rva, raw_size, pointer, 0, 0, 0, flags] { append(out, value, 4) }
+}
+
+fn directory(out: mut List<UInt8>, rva: Int, size: Int) {
+  append(out, rva, 4)
+  append(out, size, 4)
+}
+
+pub fn image(code: view List<UInt8>, text_size: Int, entry: Int, imports: view Imports) -> List<UInt8> {
+  let rdata_at = align(text_size, PAGE)
+  let rdata_rva = TEXT_RVA + rdata_at
+  let rdata_size = code.len() - rdata_at
+  let idata_rva = import_rva(code.len())
+  let data = data_rva(idata_rva, imports.bytes.len())
+  let reloc = data + PAGE
+  let headers = FILE_BLOCK * 2
+  let text_raw = align(text_size, FILE_BLOCK)
+  let rdata_raw = align(rdata_size, FILE_BLOCK)
+  let idata_raw = align(imports.bytes.len(), FILE_BLOCK)
+  let rdata_file = headers + text_raw
+  let idata_file = rdata_file + rdata_raw
+  let reloc_file = idata_file + idata_raw
+  var out = List<UInt8>.new()
+  bytes(out, "MZ")
+  pad(out, 60)
+  append(out, 128, 4) // DOS e_lfanew
+  pad(out, 128)
+  bytes(out, "PE")
+  zeros(out, 2)
+  append(out, 34404, 2) // IMAGE_FILE_MACHINE_AMD64
+  append(out, 5, 2)
+  zeros(out, 12) // timestamp and COFF symbols
+  append(out, 240, 2) // PE32+ optional header with 16 directories
+  append(out, 34, 2) // executable, large-address aware
+  let opt = out.len()
+  zeros(out, 112)
+  field(out, opt, 523, 2) // PE32+
+  field(out, opt + 4, text_raw, 4)
+  field(out, opt + 8, rdata_raw + idata_raw + FILE_BLOCK, 4)
+  field(out, opt + 12, PAGE, 4)
+  field(out, opt + 16, TEXT_RVA + entry, 4)
+  field(out, opt + 20, TEXT_RVA, 4)
+  field(out, opt + 24, 5368709120, 8)
+  field(out, opt + 32, PAGE, 4)
+  field(out, opt + 36, FILE_BLOCK, 4)
+  field(out, opt + 40, 6, 2) // minimum OS
+  field(out, opt + 48, 6, 2) // subsystem version
+  field(out, opt + 56, reloc + PAGE, 4)
+  field(out, opt + 60, headers, 4)
+  field(out, opt + 68, 3, 2) // Windows console
+  field(out, opt + 70, 352, 2) // high entropy VA, dynamic base, NX
+  for offset in [72, 88] { field(out, opt + offset, 1048576, 8) }
+  for offset in [80, 96] { field(out, opt + offset, PAGE, 8) }
+  field(out, opt + 108, 16, 4)
+  directory(out, 0, 0) // export
+  directory(out, idata_rva, imports.descriptor_size)
+  for i in 2..5 { directory(out, 0, 0) }
+  directory(out, reloc, 12)
+  for i in 6..12 { directory(out, 0, 0) }
+  directory(out, idata_rva + align(imports.descriptor_size, 8), imports.iat_size)
+  for i in 13..16 { directory(out, 0, 0) }
+
+  section(out, ".text", text_size, TEXT_RVA, text_raw, headers, 1610612768)
+  section(out, ".rdata", rdata_size, rdata_rva, rdata_raw, rdata_file, 1073741888)
+  section(out, ".idata", imports.bytes.len(), idata_rva, idata_raw, idata_file, 3221225536)
+  section(out, ".data", PAGE, data, 0, 0, 3221225600)
+  section(out, ".reloc", 12, reloc, FILE_BLOCK, reloc_file, 1107296320)
+  pad(out, headers)
+  for i in 0..text_size { out.push(code.at(i)) }
+  pad(out, rdata_file)
+  for i in rdata_at..code.len() { out.push(code.at(i)) }
+  pad(out, idata_file)
+  for value in imports.bytes { out.push(value) }
+  pad(out, reloc_file)
+  // An empty relocation block using two IMAGE_REL_BASED_ABSOLUTE padding entries.
+  append(out, TEXT_RVA, 4)
+  append(out, 12, 4)
+  zeros(out, 4)
+  pad(out, reloc_file + FILE_BLOCK)
+  return move out
+}
