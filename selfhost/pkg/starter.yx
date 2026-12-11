@@ -1,0 +1,88 @@
+// Generate the tagged project starters from the samples shipped in the runtime.
+import std.env
+import std.fs
+import std.path
+
+struct Starter { sample: String, tag: String, expected: String, description: String }
+
+fn select(kind: view String) -> Result<Starter, String> {
+  let sample = String.from(kind)
+  if kind == "lib" {
+    return Ok(Starter { sample: move sample, tag: String.new(), expected: String.new(), description: String.from("The public API is in `src/lib.yx`.") })
+  }
+  if kind == "cli" {
+    return Ok(Starter { sample: move sample, tag: String.new(), expected: String.new(), description: String.from("Try `yerux-self run -- Ada` to supply a name.") })
+  }
+  var tag = String.from("v0.8.0")
+  var expected = String.new()
+  var description = String.new()
+  if kind == "yoke" {
+    tag = String.from("v0.7.0")
+    expected = String.from("Hello from Yoke!")
+    description = String.from("The sample calls a Yoke route through its in-process test client.")
+  } else if kind == "yawl" {
+    expected = String.from("Hello from Yawl!")
+    description = String.from("The sample calls a typed Yawl handler through its in-process test client.")
+  } else if kind == "yurt" {
+    tag = String.from("v0.7.0")
+    expected = String.from("Hello from Yurt at /hello/")
+    description = String.from("The sample reverses a named Yurt route.")
+  } else if kind == "yarrow" {
+    expected = String.from("<h1>Hello from Yarrow!</h1>")
+    description = String.from("The sample renders a Yarrow component tree to HTML.")
+  } else if kind == "yonder" {
+    expected = String.from("Hello from Yonder!")
+    description = String.from("The sample paints a Yonder widget as ASCII.")
+  } else { return Err("unknown project template '{kind}'; choose yoke, yawl, yurt, yarrow, yonder, lib or cli") }
+  return Ok(Starter { sample: move sample, tag: move tag, expected: move expected, description: move description })
+}
+
+fn save(root: view String, relative: view String, content: view String) -> Result<Int, String> {
+  let dest = path.join(root, relative)
+  let directory = fs.create_dir_all(path.parent(dest)).map_err(|error| String.from(error.message))?
+  return fs.write(dest, content).map_err(|error| String.from(error.message))
+}
+
+fn populate(root: view String, name: view String, kind: view String, starter: view Starter, sample: view String) -> Result<Int, String> {
+  var manifest = "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n"
+  var module = String.from("app")
+  var main = String.from("import app\n\nfn main() {{ print(app.greeting()) }}\n")
+  var smoke = "// mode: test\nimport app\n\ntest \"renders the greeting\" {{ assert(app.greeting().contains(\"{starter.expected}\")) }}\n"
+  if kind == "lib" {
+    module = String.from("lib")
+    main = String.from("import lib\n\nfn main() {{ print(lib.add(2, 3)) }}\n")
+    smoke = String.from("// mode: test\nimport lib\n\ntest \"adds integers\" {{ assert_eq(lib.add(2, 3), 5) }}\n")
+  } else if kind == "cli" {
+    main = String.from("import app\nimport std.env\n\nfn main() {{\n  let args = env.args()\n  if args.len() > 1 {{ print(app.greeting(args.at(1))) }}\n  else {{ print(app.greeting(\"Yerux\")) }}\n}}\n")
+    smoke = String.from("// mode: test\nimport app\n\ntest \"greets the supplied name\" {{ assert(app.greeting(\"Ada\").eq(\"Hello, Ada!\")) }}\n")
+  } else {
+    manifest.push_str("{kind} = {{ git = \"https://github.com/yerux-lang/{kind}.git\", tag = \"{starter.tag}\" }}\n")
+  }
+  let manifest_written = save(root, "yerux.toml", manifest)?
+  let sample_written = save(root, "src/{module}.yx", sample)?
+  let main_written = save(root, "src/main.yx", main)?
+  let test_written = save(root, "tests/smoke.yx", smoke)?
+  let readme = "# {name}\n\n{starter.description}\n\nInstall [Yerux selfhost](https://github.com/yerux-lang/yerux/releases), then run:\n\n```sh\nyerux-self lock\nyerux-self build --locked\nyerux-self run --locked\nyerux-self test --locked\n```\n\nCommit `yerux.toml` and `yerux.lock` together.\n"
+  let readme_written = save(root, "README.md", readme)?
+  let ignores_written = save(root, ".gitignore", "/.yerux/\n/target/\n")?
+  return save(root, ".github/workflows/ci.yml", "name: CI\non: [push, pull_request]\npermissions:\n  contents: read\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v5\n      - name: Install Yerux selfhost\n        run: |\n          curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/v2.1.2/install.sh | YERUX_SELFHOST=1 YERUX_VERSION=2.1.2 sh\n          echo \"$HOME/.local/bin\" >> \"$GITHUB_PATH\"\n      - run: if [ ! -f yerux.lock ]; then yerux-self lock; fi\n      - run: yerux-self build --locked\n      - run: yerux-self test --locked\n")
+}
+
+pub fn create(root: view String, name: view String, kind: view String) -> Result<Int, String> {
+  let starter = select(kind)?
+  if starter.tag.len() != 0 && name == kind { return Err("project name '{name}' conflicts with its framework dependency") }
+  let exe = env.current_exe().map_err(|error| String.from(error.message))?
+  let source = path.join(path.parent(exe), "runtime/project-templates/{starter.sample}.yx")
+  let sample = fs.read_to_string(source).map_err(|error| String.from(error.message))?
+  let parent = fs.create_dir_all(path.parent(root)).map_err(|error| String.from(error.message))?
+  let directory = fs.create_dir(root).map_err(|error| "cannot create {root}: {error.message}")?
+  match populate(root, name, kind, starter, sample) {
+    Ok(written) => { print("created project: {root}"); return Ok(0) }
+    Err(error) => {
+      let removed = fs.remove_dir_all(root)
+      if removed.is_err() { return Err("{error}; could not remove incomplete project {root}") }
+      return Err(String.from(error))
+    }
+  }
+  return Err(String.from("could not generate project"))
+}

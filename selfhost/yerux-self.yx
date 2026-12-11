@@ -1383,7 +1383,7 @@ fn run_package_command(cli: view List<String>) -> Int {
   var program = String.from(tool)
   var args = List<String>.new()
   let help = cli.len() == 3 && (cli.at(2) == "--help" || cli.at(2) == "-h")
-  if !help && cli.at(1) != "new" {
+  if !help && cli.at(1) != "new" && cli.at(1) != "init" {
     let cwd = match working_directory() {
       None => { return 1 }
       Some(root) => move root
@@ -1673,7 +1673,7 @@ fn usage() {
   test_usage()
   doc_usage()
   print("usage: yerux-self lsp [--stdio]")
-  print("usage: yerux-self new|add|remove|lock|update [--help]")
+  print("usage: yerux-self new|init|add|remove|lock|update [--help]")
   print("usage: yerux-self version|doctor")
 }
 
@@ -1732,7 +1732,7 @@ fn main() {
   if cli.len() > 1 && cli.at(1) == "doc" { env.exit(run_doc(cli)); return }
   if cli.len() > 1 && cli.at(1) == "lsp" { env.exit(run_lsp(cli)); return }
   if cli.len() > 1 && cli.at(1) == "__lsp-check" { env.exit(run_lsp_check(cli)); return }
-  if cli.len() > 1 && (cli.at(1) == "new" || cli.at(1) == "add" || cli.at(1) == "remove" || cli.at(1) == "lock" || cli.at(1) == "update") {
+  if cli.len() > 1 && (cli.at(1) == "new" || cli.at(1) == "init" || cli.at(1) == "add" || cli.at(1) == "remove" || cli.at(1) == "lock" || cli.at(1) == "update") {
     env.exit(run_package_command(cli))
     return
   }

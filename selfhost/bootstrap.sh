@@ -52,6 +52,8 @@ prepare_selfhost_runtime() {
   local output=$1
   mkdir -p "$output/runtime"
   cp VERSION "$output/runtime/"
+  mkdir -p "$output/runtime/project-templates"
+  cp src/project/templates/*.yx "$output/runtime/project-templates/"
   if [[ ${2:-} != native-only ]]; then
     cp src/c_runtime.h src/c_selfhost_*.[ch] "$output/runtime/"
   fi

@@ -11,6 +11,7 @@ import std.path
 import pkg.package_git as git
 import pkg.package_manifest
 import pkg.package_resolve as resolver
+import pkg.starter
 
 fn package_command(command: view String, update: Bool) -> Result<Int, String> {
   let root = resolver.canonical(".")?
@@ -133,11 +134,12 @@ fn project_graph(input: view String, locked: Bool) -> Result<Int, String> {
 }
 
 fn is_manifest_command(command: view String) -> Bool {
-  return command == "new" || command == "add" || command == "remove" || command == "lock" || command == "update"
+  return command == "new" || command == "init" || command == "add" || command == "remove" || command == "lock" || command == "update"
 }
 
 fn manifest_usage(command: view String) -> String {
-  if command == "new" { return String.from("usage: yerux-self new DIRECTORY") }
+  if command == "new" { return String.from("usage: yerux-self new DIRECTORY [--template yoke|yawl|yurt|yarrow|yonder|lib|cli]") }
+  if command == "init" { return String.from("usage: yerux-self init [DIRECTORY]") }
   if command == "add" {
     return String.from("usage: yerux-self add NAME --path DIR [--version REQ] | add NAME --git URL [--tag TAG | --version REQ]")
   }
@@ -154,8 +156,17 @@ fn manifest_command(args: view List<String>) -> Result<Int, String> {
     return Ok(0)
   }
   if command == "new" {
-    if args.len() != 3 || args.at(2).starts_with("-") { return Err(String.from(usage)) }
-    return new_project(args.at(2))
+    if args.len() == 3 && !args.at(2).starts_with("-") { return new_project(args.at(2)) }
+    if args.len() != 5 || args.at(2).starts_with("-") || args.at(3) != "--template" { return Err(String.from(usage)) }
+    let name = path.file_name(path.normalize(args.at(2)))
+    if !package_manifest.valid_name(name) { return Err("invalid package name {name}") }
+    return starter.create(path.normalize(args.at(2)), name, args.at(4))
+  }
+  if command == "init" {
+    if args.len() == 3 && !args.at(2).starts_with("-") { return new_project(args.at(2)) }
+    if args.len() != 2 { return Err(String.from(usage)) }
+    let cwd = env.current_dir().map_err(|error| String.from(error.message))?
+    return new_project(cwd)
   }
   if command == "add" { return add_dependency(args) }
   if command == "remove" {
