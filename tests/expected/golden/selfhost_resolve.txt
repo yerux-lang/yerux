@@ -945,8 +945,14 @@
 0 e75613d428db7257 tests/e2625_derive_from_form_for_generic_struct.yx
 0 22b044a6e7cd4b1c tests/e2626_discard_of_a_remove_that_returns_nothing.yx
 0 931e39a48a0cb026 tests/e2627_type_of_a_module_not_imported.yx
+0 ecb1b46017f606c2 tests/e2629_shared_fn_closure_captures.yx
+0 4c252b313002dbb5 tests/e2630_plain_fn_is_not_shared.yx
+0 e0609ce34af045c9 tests/e2631_shared_fn_lent_as_mut_fn.yx
 0 ca87b1d96cc90f44 tests/e2632_plain_fn_in_shared.yx
+0 cfc61d1c3be0fbe2 tests/e2633_generic_shared_fn_given_a_plain_one.yx
+0 f8935e5a6587ad9d tests/e2634_waiting_shared_fn_under_lock.yx
 0 d4a3127b4536fd47 tests/e2635_generic_function_as_argument.yx
+0 adcf9833174179eb tests/e2636_generic_function_item_bound.yx
 0 06e9262f5e9b0869 tests/e328_option_string_response_body.yx
 0 ecb1b46017f606c2 tests/e40_ffi_unsafe.yx
 0 ecb1b46017f606c2 tests/e41_flow_1.yx
@@ -1137,6 +1143,7 @@
 0 fc540fa877d0231b tests/gen_traits.yx
 0 06ec8966629c20a3 tests/gen_types.yx
 0 52efd9a2877c35ec tests/generic_explicit_args.yx
+0 0bb846031eab390a tests/generic_function_item.yx
 0 16f45de87275cfdc tests/generic_impl_to_string.yx
 0 a404d9c73460e95d tests/generic_impls.yx
 0 c07122ed114ce2c7 tests/generic_methods.yx
@@ -1445,7 +1452,8 @@
 0 8848d9876a902db1 tests/mod_ok/shadow_module/lib.yx
 0 93168c36feb46710 tests/mod_ok/shadow_module/main.yx
 0 f17c168c104180b2 tests/mod_ok/shadow_pattern/main.yx
-1 29c94706a692eb3d tests/mod_ok/shared_fn_word/main.yx
+0 7d0908e9a7daecf6 tests/mod_ok/shared_fn_word/main.yx
+0 475d44407fe64f0f tests/mod_ok/shared_fn_word/ops.yx
 0 298b6f67f56c3b76 tests/mod_ok/types/main.yx
 0 1f33e3b68b3641b7 tests/mod_ok/types/store.yx
 0 9af951470f32b7bc tests/mod_ok/types/store/kinds.yx
@@ -1631,6 +1639,7 @@
 0 a404d9c73460e95d tests/selfhost/codegen/derive_generic_impls.yx
 0 ecb1b46017f606c2 tests/selfhost/codegen/extern_basic.yx
 0 894556fe58c28d28 tests/selfhost/codegen/function_values.yx
+0 0bb846031eab390a tests/selfhost/codegen/generic_function_item.yx
 0 3cbd0daebf95801a tests/selfhost/codegen/generic_iterator.yx
 0 ecb1b46017f606c2 tests/selfhost/codegen/labeled_loops.yx
 0 ecb1b46017f606c2 tests/selfhost/codegen/list_sort.yx
@@ -1648,6 +1657,7 @@
 0 ecb1b46017f606c2 tests/selfhost/codegen/rejected_types.yx
 0 ece262838d8efb6e tests/selfhost/codegen/scalars_structs_strings.yx
 0 ecb1b46017f606c2 tests/selfhost/codegen/sequence_compare.yx
+0 2dfa58a4ce7ea341 tests/selfhost/codegen/shared_fn_clone.yx
 0 7a1099b2dc1e3d3d tests/selfhost/codegen/slice_chunks_split.yx
 0 f2094990e2e88b64 tests/selfhost/codegen/slice_pieces.yx
 0 016ae00f49145598 tests/selfhost/codegen/spawn_scope.yx
@@ -1725,6 +1735,9 @@
 0 ecb1b46017f606c2 tests/selfhost_option_map.yx
 0 8d06174907c4d610 tests/selfhost_or_owned.yx
 0 03f20ba685e264b7 tests/selfhost_tuple_concat.yx
+0 cb8f7f6ccefb686a tests/shared_fn.yx
+0 2dfa58a4ce7ea341 tests/shared_fn_clone.yx
+0 6f06b2e37b3e9458 tests/shared_fn_word.yx
 0 d8869b1316874900 tests/slice_basic.yx
 0 7a1099b2dc1e3d3d tests/slice_chunks.yx
 0 ecb1b46017f606c2 tests/slice_chunks_zero.yx
@@ -1744,6 +1757,7 @@
 0 2b1ab6f0a752edb0 tests/spec_04_ownership.yx
 0 4a425174650ffd00 tests/spec_05_result_defer.yx
 0 90ad2e3a39cae0f5 tests/spec_06_context.yx
+0 c32c829035f63abf tests/spec_07_shared_fn.yx
 0 ecb1b46017f606c2 tests/split_non_utf8.yx
 0 fa5d6707472b8313 tests/stack/deep_ok.yx
 0 0d5709abd944c3b4 tests/stack/overflow.yx
@@ -1913,6 +1927,8 @@
 0 a98bb704b1c5ded0 tests/time_clock.yx
 0 55915437c8ce30be tests/time_duration.yx
 0 33e5bf90785d17d9 tests/to_string_show.yx
+0 c8d4d7e46065f55f tests/tools/bench_bad.yx
+0 2749f210e8dd8074 tests/tools/bench_ok.yx
 0 88171b3646eb4a48 tests/tools/doc_sample.yx
 0 67bd612cc7789580 tests/trait_default.yx
 0 cc8203df1ab9f29f tests/tuple_text_literal.yx
