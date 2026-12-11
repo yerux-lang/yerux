@@ -1,0 +1,27 @@
+// `name<Types>` is the generic function itself, instantiated with those types.
+fn identity<T>(x: T) -> T { return move x }
+
+fn show<T: Show>(x: view T) -> String { return x.show() }
+
+fn once(f: view fn(Int) -> Int) -> Int { return f(1) }
+
+fn keep(f: shared fn(Int) -> Int) -> Int { return f(5) }
+
+fn apply<T>(f: view fn(T) -> T, x: T) -> T { return f(move x) }
+
+struct Holder { f: fn(Int) -> Int }
+
+fn main() {
+  print(once(identity<Int>))
+  let g = identity<Int>
+  print(g(2))
+  let s: fn(String) -> String = identity<String>
+  print(s("three"))
+  print(keep(identity<Int>))
+  print(apply(identity<Int>, 7))
+  let h = Holder { f: identity<Int> }
+  print(h.f(8))
+  let t = show<Int>
+  let n = 9
+  print(t(n))
+}

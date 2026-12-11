@@ -2026,6 +2026,24 @@ impl<'a> Checker<'a> {
             }
             EK::Sequence(..) => e.ty,
             EK::GenVariant {
+                targs: Some(targs),
+                vname,
+                name,
+                ..
+            } if vname == crate::syntax::FN_ITEM => {
+                let (name, targs) = (name.clone(), targs.clone());
+                match self.generic_item(&name, targs, pos, hint) {
+                    Some((ty, k)) => {
+                        e.k = k;
+                        ty
+                    }
+                    None => {
+                        e.k = EK::Int(0);
+                        Ty::Err
+                    }
+                }
+            }
+            EK::GenVariant {
                 targs: Some(_),
                 vname,
                 ..
@@ -8926,7 +8944,8 @@ impl<'a> Checker<'a> {
                     },
                 }
             } else {
-                if !self.types.has_param(pat) {
+                // a function item takes `shared` from the parameter, whatever its type arguments
+                if !self.types.has_param(pat) || matches!(&arg.k, EK::GenVariant { vname, .. } if vname == crate::syntax::FN_ITEM) {
                     self.hint = Some(pat);
                 }
                 let t = self.expr(arg);
@@ -9042,6 +9061,38 @@ impl<'a> Checker<'a> {
         let r = self.call_args(sig, args, pre);
         self.rename = Some(iname);
         r
+    }
+
+    /// `name<Types>` as a value: the instance, as a function item.
+    fn generic_item(&mut self, name: &str, targs: Vec<Ty>, pos: Pos, hint: Option<Ty>) -> Option<(Ty, EK)> {
+        let Some(gi) = self.ps.gfns.iter().position(|g| g.name == name) else {
+            self.err(diag(format!("'{}' takes no type arguments", name), pos)
+                .note("only a generic function has them"));
+            return None;
+        };
+        if self.broken.contains(name) {
+            return None;
+        }
+        let g = self.ps.gfns[gi].clone();
+        if targs.len() != g.pids.len() {
+            self.err(diag(
+                format!("'{}' has {} type parameter(s) but {} type argument(s) were given", name, g.pids.len(), targs.len()),
+                pos,
+            ));
+            return None;
+        }
+        for (k, tp) in g.tparams.iter().enumerate() {
+            for (b, _) in &tp.bounds {
+                if self.ps.traits.iter().any(|t| t.name == *b) && !self.implements(targs[k], b) {
+                    let tyn = self.tn(targs[k]);
+                    let help = self.missing_impl_help(b, targs[k]);
+                    self.err(diag(format!("{} does not implement {}, which '{}' needs for {}", tyn, b, name, tp.name), pos).note(help));
+                    return None;
+                }
+            }
+        }
+        let (iname, _) = self.instance(gi, targs, pos)?;
+        self.fn_item(&iname, pos, hint)
     }
 
     fn instance(&mut self, gi: usize, targs: Vec<Ty>, pos: Pos) -> Option<(String, Sig)> {

@@ -1519,7 +1519,7 @@ also needs field names and selected values. Yerux has no user-defined derives or
 `Question` declares its projection with `impl admin.Model`; the table is generated from that projection and the
 registered columns.
 
-### 367. Open: an explicitly specialized function is not a function value
+### 367. Fixed: an explicitly specialized function is not a function value
 
 Given `fn identity<T>(x: T) -> T { return move x }` and `fn use(f: view fn(Int) -> Int) { print(f(1)) }`,
 `use(identity<Int>)` and `let g = identity<Int>` fail with “expected an expression”. A closure (`|x| identity(x)`,
@@ -1531,6 +1531,10 @@ Proposal: parse `name<Types>` not followed by `(`, `.` or `{` as a function item
 parsers already back out of `a < b` when no `>` closes a type list); the checker instantiates it as a call with
 `ExplicitTypes` would and builds the same thunk as for a plain named function. It touches both parsers, both checkers
 and the self-hosted monomorphiser, so it is a feature rather than a fix.
+
+`identity<Int>` is now a function value in both compilers (C and native), including where a `shared fn` is asked for
+(`tests/generic_function_item.yx`). Only an unqualified name, and only where an expression can end after the `>`
+(`)`, `,`, `]`, `}`, `;` or the end of the line): `f(a < b, c > d)` stays two comparisons.
 
 ### 368. A library cannot return a borrowed row
 

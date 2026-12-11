@@ -312,6 +312,9 @@ pub const KW: &[&str] = &[
     "unsafe", "spawn", "parallel", "scope",
 ];
 
+/// The `vname` of an `EK::GenVariant` that stands for the generic function `name::<targs>` used as a value.
+pub const FN_ITEM: &str = "$item";
+
 /// The token ranges `<A, B>` of explicit type arguments in an interpolated expression (`{conv<Int, Bool>(x)}`):
 /// a name, then `<`, only type tokens, the matching `>`, then `(` or `.`.
 fn type_argument_spans(t: &[Token]) -> Vec<std::ops::Range<usize>> {
@@ -5004,6 +5007,14 @@ impl Parser {
         Ok((fields, end))
     }
 
+    /// Can an expression end here? After `name<Types>` this tells a function item from the comparisons of
+    /// `f(a < b, c > d)`.
+    fn ends_item(&self) -> bool {
+        [")", ",", "]", "}", ";"].iter().any(|s| self.is_sym(s))
+            || matches!(self.peek(), Tok::Eof)
+            || (self.i > 0 && self.pos().line > self.t[self.i - 1].pos.line)
+    }
+
     fn after_name(&mut self, x: String, pos: Pos) -> PR<Expr> {
         if self.surface.is_some() {
             return self.source_after_name(x, pos);
@@ -5033,6 +5044,18 @@ impl Parser {
                             args,
                         },
                         span(pos, end),
+                    ));
+                }
+                // `id<Int>` alone: the function itself, instantiated with those arguments
+                if self.ends_item() {
+                    return Ok(mk(
+                        EK::GenVariant {
+                            name: x,
+                            targs: Some(targs),
+                            vname: FN_ITEM.into(),
+                            args: vec![],
+                        },
+                        pos,
                     ));
                 }
             }

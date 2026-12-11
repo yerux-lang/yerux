@@ -1779,36 +1779,7 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
         }
       }
       types.site_span = String.from(call_site)
-      for at in 0..sub.names.len() {
-        let param = String.from(sub.names.at(at))
-        if types.signatures.at(sig).ordered_params.contains(param) {
-          let actual = String.from(sub.values.at(at))
-          if actual != "?" && !ordered_type(types, actual) {
-            let shown = type_terms.pretty(actual)
-            issue(types, "{shown} does not implement Ordered, which '{name}' needs for {param}")
-            declared_note(types, sig, name, param, "Ordered")
-            note(types, "help: add `impl Ordered for {shown} {{ fn cmp(view self, other: view {shown}) -> Int {{ .. }} }}`")
-          }
-        }
-        for bound in String.from("Clone Equal Hash").split(" ") {
-          if !types.signatures.at(sig).needs.contains("{param} {bound}") { continue }
-          let actual = String.from(sub.values.at(at))
-          if implements(types, tree, actual, bound) { continue }
-          let shown = type_terms.pretty(actual)
-          issue(types, "{shown} does not implement {bound}, which '{name}' needs for {param}")
-          declared_note(types, sig, name, param, bound)
-          note(types, bound_help(bound, shown))
-        }
-        if types.signatures.at(sig).copy_params.contains(param) {
-          let actual = String.from(sub.values.at(at))
-          var visiting = List<String>.new()
-          if actual == "nothing" || is_owned(types, actual, visiting) {
-            issue(types, "{actual} does not implement Copy, which '{name}' needs for {param}")
-            declared_note(types, sig, name, param, "Copy")
-            if has_drop(types, actual) { note(types, "{actual} implements Drop, so it is moved when passed by value") }
-          }
-        }
-      }
+      check_call_bounds(types, tree, sig, name, sub)
       if name == "__parallel_list" && sub.values.len() == 1 {
         let element = String.from(sub.values.at(0))
         var visited = List<String>.new()
@@ -5024,6 +4995,7 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
   if tag == "Var" || tag == "Move" {
     let id = types.identities.at(index)
     let n = ast.name_at(tree, index, 0)
+    if tag == "Var" && is_generic_item(tree, index) { return generic_item(types, tree, index, n, hint) }
     if id >= 0 {
       let ty = String.from(types.bindings.at(id))
       read_binding(types, id, n)
@@ -5036,7 +5008,7 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
         point(types, tree, index)
         issue(types, "the generic function '{n}' cannot be used as a value yet")
         note(types, "a function value has one concrete type, and a generic function has none until it is called")
-        note(types, "help: wrap the call in a closure: `|x| {n}(x)`")
+        note(types, "help: name its types, `{n}<Int>`, or wrap the call in a closure: `|x| {n}(x)`")
         return unknown()
       }
       // a named function captures nothing, so it is whichever of the two the place asks for
@@ -8943,4 +8915,67 @@ fn main() {
       }
     }
   }
+}
+
+// the bounds of a generic function's parameters, for the types `sub` gives them
+fn check_call_bounds(types: mut Types, tree: view List<ast.AstNode>, sig: Int, name: view String, sub: view type_terms.Substitution) {
+  for at in 0..sub.names.len() {
+    let param = String.from(sub.names.at(at))
+    if types.signatures.at(sig).ordered_params.contains(param) {
+      let actual = String.from(sub.values.at(at))
+      if actual != "?" && !ordered_type(types, actual) {
+        let shown = type_terms.pretty(actual)
+        issue(types, "{shown} does not implement Ordered, which '{name}' needs for {param}")
+        declared_note(types, sig, name, param, "Ordered")
+        note(types, "help: add `impl Ordered for {shown} {{ fn cmp(view self, other: view {shown}) -> Int {{ .. }} }}`")
+      }
+    }
+    for bound in String.from("Clone Equal Hash").split(" ") {
+      if !types.signatures.at(sig).needs.contains("{param} {bound}") { continue }
+      let actual = String.from(sub.values.at(at))
+      if implements(types, tree, actual, bound) { continue }
+      let shown = type_terms.pretty(actual)
+      issue(types, "{shown} does not implement {bound}, which '{name}' needs for {param}")
+      declared_note(types, sig, name, param, bound)
+      note(types, bound_help(bound, shown))
+    }
+    if types.signatures.at(sig).copy_params.contains(param) {
+      let actual = String.from(sub.values.at(at))
+      var visiting = List<String>.new()
+      if actual == "nothing" || is_owned(types, actual, visiting) {
+        issue(types, "{actual} does not implement Copy, which '{name}' needs for {param}")
+        declared_note(types, sig, name, param, "Copy")
+        if has_drop(types, actual) { note(types, "{actual} implements Drop, so it is moved when passed by value") }
+      }
+    }
+  }
+}
+
+// `name<Types>` used as a value
+fn is_generic_item(tree: view List<ast.AstNode>, index: Int) -> Bool {
+  let marker = tree.at(index + 1).end
+  return marker < tree.at(index).end && tree.at(marker).tag == "ExplicitTypes"
+}
+
+fn generic_item(types: mut Types, tree: view List<ast.AstNode>, index: Int, name: view String, hint: view String) -> String {
+  let sig = signature_index(types, name, false)
+  if sig < 0 || types.signatures.at(sig).generics.len() == 0 {
+    point(types, tree, index)
+    issue(types, "'{name}' takes no type arguments")
+    note(types, "only a generic function has them")
+    return unknown()
+  }
+  var sub = type_terms.with_names(types.signatures.at(sig).generics)
+  let supplied = source_types(types, tree, ast.child(tree, tree.at(index + 1).end, 0))
+  if supplied.len() != sub.names.len() {
+    point(types, tree, index)
+    issue(types, "'{name}' has {sub.names.len()} type parameter(s) but {supplied.len()} type argument(s) were given")
+    return unknown()
+  }
+  for i in 0..supplied.len() { sub.values.set(i, String.from(supplied.at(i))) }
+  point(types, tree, index)
+  check_call_bounds(types, tree, sig, name, sub)
+  let spelling = type_terms.substitute(types.signatures.at(sig).spelling, sub)
+  if type_terms.shared_fn(hint) { return type_terms.as_shared(spelling) }
+  return move spelling
 }

@@ -1,10 +1,13 @@
 // `clone()` of a `shared fn`, which captures nothing
 struct Box { f: shared fn(Int) -> Int }
+
 fn twice(a: view Box) -> Int {
   let g = a.f.clone()
   return g(2)
 }
+
 fn add_one(x: Int) -> Int { return x + 1 }
+
 fn main() {
   let f: shared fn(Int) -> Int = |x| x * 10
   let a = Box { f: f.clone() }

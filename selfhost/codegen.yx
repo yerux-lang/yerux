@@ -1274,8 +1274,9 @@ fn indirect_call(gen: mut Generator, tree: view List<ast.AstNode>, callee: view 
   return temp(gen, tree, result, "(({c} (*)({types}))t{saved}.code)({actual})")
 }
 
-fn function_value(gen: mut Generator, tree: view List<ast.AstNode>, fun: Int, ty: view String) -> Value {
-  let instance = schedule(gen, tree, fun, String.new(), type_terms.empty())
+fn function_value(gen: mut Generator, tree: view List<ast.AstNode>, fun: Int, ty: view String,
+    chosen: type_terms.Substitution) -> Value {
+  let instance = schedule(gen, tree, fun, String.new(), move chosen)
   if !gen.function_values.contains(instance) {
     var parts = type_terms.function_parts(ty)
     if parts.len() == 0 { unsupported("function value with signature {ty}") }
@@ -3130,8 +3131,21 @@ fn expression(gen: mut Generator, tree: view List<ast.AstNode>, node: Int) -> Va
       let fun = find_named(tree, gen.functions, name)
       if fun >= 0 {
         let params = type_parameters(tree, fun)
-        if params.len() != 0 { unsupported("generic function value {name}") }
-        return function_value(gen, tree, fun, ty)
+        var chosen = type_terms.empty()
+        if params.len() != 0 {
+          let marker = tree.at(node + 1).end
+          if marker >= tree.at(node).end || tree.at(marker).tag != "ExplicitTypes" { unsupported("generic function value {name}") }
+          chosen = type_terms.with_names(params)
+          let supplied = ast.child(tree, marker, 0)
+          var at = supplied + 1
+          var i = 0
+          while at < tree.at(supplied).end {
+            chosen.values.set(i, declared_for(tree, at, gen.sub))
+            i = i + 1
+            at = tree.at(at).end
+          }
+        }
+        return function_value(gen, tree, fun, ty, move chosen)
       }
       // a constant is its initializer, lowered where it is used
       for index in 0..gen.constants.len() {

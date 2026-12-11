@@ -341,7 +341,7 @@ impl<'a> Checker<'a> {
             self.err(
                 diag(format!("the generic function '{}' cannot be used as a value yet", name), pos)
                     .note("a function value has one concrete type, and a generic function has none until it is called")
-                    .note(format!("help: wrap the call in a closure: `|x| {}(x)`", name)),
+                    .note(format!("help: name its types, `{}<Int>`, or wrap the call in a closure: `|x| {}(x)`", name, name)),
             );
             return None;
         }
