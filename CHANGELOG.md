@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+## 2.0.0-rc4
+
 - `install.sh` with `YERUX_SELFHOST=1` installs `yerux-self` from a release's signed binary seed (no release
   publishes one yet).
 - `frameworks/yurt`: a standalone web framework with named routing, model snapshots, migrations, forms and editable admin.
