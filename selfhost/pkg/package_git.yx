@@ -8,6 +8,7 @@ import std.io
 import std.path
 import std.process
 import std.toml
+import front.content_hash
 import pkg.semver
 import pkg.package_manifest
 
@@ -169,33 +170,6 @@ pub fn candidates(root: view String, source: view Pin, edge: view package_manife
   return Ok(move pins)
 }
 
-fn cache_key(source: view String) -> String {
-  var checksum: UInt64 = 14695981039346656037
-  for i in 0..source.len() {
-    let low = (checksum % 256).to_int()
-    var left = low
-    var right = source.byte(i)
-    var mixed = 0
-    var weight = 1
-    for bit in 0..8 {
-      if left % 2 != right % 2 { mixed = mixed + weight }
-      left = left / 2
-      right = right / 2
-      weight = weight * 2
-    }
-    checksum = (checksum - low.to_uint64() + mixed.to_uint64()).wrapping_mul(1099511628211)
-  }
-  let digits = String.from("0123456789abcdef")
-  var hex = String.from("0000000000000000")
-  var index = 16
-  while index > 0 {
-    index = index - 1
-    let digit = (checksum % 16).to_int()
-    hex = "{hex.slice(0, index)}{digits.slice(digit, digit + 1)}{hex.slice(index + 1, 16)}"
-    checksum = checksum / 16
-  }
-  return hex
-}
 
 fn fetch(stage: view String, remote: view String, pin: view Pin) -> Result<String, String> {
   var args = List<String>.new()
@@ -247,7 +221,7 @@ pub fn checkout(root: view String, pin: view Pin) -> Result<String, String> {
   if !revision(pin.rev) { return Err(String.from("invalid Git revision")) }
   var kind = String.from("remote")
   if pin.kind == "git-local" { kind = String.from("local") }
-  let parent = path.join(root, ".yerux/git/{kind}/{cache_key(pin.source)}")
+  let parent = path.join(root, ".yerux/git/{kind}/{content_hash.fnv1a64(pin.source)}")
   let directory = path.join(parent, pin.rev)
   if fs.is_dir(directory) { return clean_checkout(directory, pin.rev) }
   match fs.create_dir_all(parent) {

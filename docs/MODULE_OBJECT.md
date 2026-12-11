@@ -1,8 +1,8 @@
 # Module objects (`.yxo`)
 
-A module object packs a module and everything it imports (except `std`, which is part of the compiler) with its
-public interface and content hashes. A program can then be built **without the module's sources** and without
-re-reading or re-checking the dependency tree on disk, and a stale object is detected from hashes.
+A module object packs a module and its imports with their public interfaces and content hashes. The compiler
+checks the dependency tree using the embedded sources. The hashes can detect whether the copies on disk have
+changed. The compiler supplies `std`.
 
 ## Commands
 
@@ -36,12 +36,13 @@ magic/version, the framing, and both hashes of every file.
 
 ## How `--obj` works
 
-`install` registers the embedded sources in the module loader's in-memory overlay under the paths the import would
-have on disk (`<dir of app.yx>/<rel-path>`). The normal pipeline then runs unchanged. Two objects carrying the same
+The driver registers the embedded sources in the module loader's overlay at
+`<dir of app.yx>/<rel-path>`. Selfhost stores the buffers in the temporary build directory and compiles through
+the usual parser, resolver and checker. `obj build` collects imports relative to the entry file. Two objects carrying the same
 module name with different bytes are rejected (`module 'util.yx' differs between a.yxo and b.yxo`); identical
 copies are shared. A file on disk is shadowed by the object.
 
-## Stage 2: separate compilation of the C backend (`--separate`)
+## Separate compilation with the Rust driver's C backend (`--separate`)
 
 ```
 yerux build app.yx --separate [-o app]     (also works with --obj; cache in <out>.cache, or $YERUX_CACHE)
