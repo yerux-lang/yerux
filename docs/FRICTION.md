@@ -1723,8 +1723,26 @@ A router that registers one handler for several methods (`any`) cannot store the
 Every trait method must take `self`, so generic code cannot build a `T` (`T.from_json(..)`, `T.extract(req)`).
 Libraries ask the caller for a blank value instead, and a web framework cannot build handler arguments by type.
 
-### 408. Library methods are not found on a field of a temporary
+### 411. Library methods are not found on a field of a temporary
 
 `make().body.find("b")` fails with "String has no method 'find'" (also `starts_with`), with or without
 `import std.text`, and the help text names `find` among the methods that exist. `let b = make()` followed by
 `b.body.find("b")` compiles. A web test hits it with `client.get("/").body.find(..)`.
+401 does not reproduce on 2.0.0 with a `yerux.toml`: it is 371, fixed there.
+
+### 408. A diagnostic names the hidden receiver of a method called on a temporary
+
+With `fn bump(mut self)`, `F { n: 1 }.bump()` says "cannot lend '$receiver1' as `mut`: it was declared with `let`"
+and suggests `var`. `$receiver1` is a name of the compiler; the message should speak of the temporary. Found while
+writing builder methods in Yurt (they take `view self` and return a copy).
+
+### 409. A keyword used as a name is only "expected a name"
+
+`fn depth(scope: view String)` says "expected a name" under `scope`, without saying that `scope` is a keyword.
+Naming it would save the search. Seen on 2.0.0 and on main.
+
+### 410. Two fields of `mut self` cannot be lent in one call
+
+`self.items.remove(self.name)`, with `items` and `name` different fields, is refused: "'self' appears twice in the
+same call and one use modifies or moves it". The two places do not overlap; the workaround is
+`let name = self.name.clone()` first. Seen while writing the Yoke test client.
