@@ -9399,7 +9399,7 @@ fn with_library(program_text: view String, library_text: view String) -> String 
   return move joined
 }
 
-fn checker_command(command: view String, artifact: view String, limit: Int) -> Int {
+fn checker_command(command: view String, artifact: view String, source: view String, limit: Int) -> Int {
   if command == "--locals" {
     let file = ast.decode(read(artifact))
     let bindings = locals.resolve(file.nodes)
@@ -9416,16 +9416,22 @@ fn checker_command(command: view String, artifact: view String, limit: Int) -> I
     if checked.errors > 0 { return 1 }
     return 0
   }
+  types.require_main(checked, file.nodes)
+  if checked.errors > 0 {
+    diagnostic.render(checked.messages, source, limit)
+    return 1
+  }
+  print("ok: no type or ownership errors")
   return 0
 }
 
 fn main() {
   let args = env.args()
-  if args.len() == 3 && args.at(1) == "--locals" { env.exit(checker_command("--locals", args.at(2), 0)); return }
-  if args.len() == 5 && (args.at(1) == "--diagnostics" || args.at(1) == "--types") {
+  if args.len() == 3 && args.at(1) == "--locals" { env.exit(checker_command("--locals", args.at(2), "", 0)); return }
+  if args.len() == 5 && (args.at(1) == "--diagnostics" || args.at(1) == "--types" || args.at(1) == "--check") {
     var limit = 0
     if !args.at(4).parse_int(limit) { env.exit(2); return }
-    env.exit(checker_command(args.at(1), args.at(2), limit))
+    env.exit(checker_command(args.at(1), args.at(2), args.at(3), limit))
     return
   }
   if args.len() != 4 {
@@ -9441,10 +9447,10 @@ fn main() {
   let library = own.nodes.at(items).end
   let file = ast.decode_linked(with_library(program_text, read(args.at(3))))
   let bound = locals.resolve(file.nodes)
-  let checked = types.check_file(file.nodes, bound, true, false, 0)
+  let user_lines = read(args.at(2)).split("\n").len()
+  let checked = types.check_native_file(file.nodes, bound, library, user_lines)
   if checked.errors > 0 {
-    for row in checked.messages { io.eprintln(row) }
-    io.eprintln("lower: the program has errors (see `yerux check`)")
+    diagnostic.render(checked.messages, args.at(2), user_lines)
     env.exit(1)
     return
   }

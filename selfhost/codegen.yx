@@ -4385,33 +4385,23 @@ fn main() {
       let file = ast.decode_linked(move source)
       let bindings = locals.resolve(file.nodes)
       let diagnostics = args.len() == 5 && args.at(4) == "--diagnostics"
+      let check = args.len() == 5 && args.at(4) == "--check"
       var limit = 0
-      if (args.len() == 4 || diagnostics) && !args.at(3).parse_int(limit) { limit = 0 }
+      if args.len() >= 4 && !args.at(3).parse_int(limit) { limit = 0 }
       var checked = types.check_file_located(file.nodes, bindings, true, false, limit, diagnostics)
       if diagnostics {
         diagnostic.diagnostic_output(checked.messages)
         return
       }
+      if check || checked.errors > 0 { types.require_main(checked, file.nodes) }
       if checked.errors > 0 {
-        // a program without `main` is reported first, wherever its other errors are
-        var has_main = false
-        let top = ast.child(file.nodes, 0, 0)
-        var item = top + 1
-        while item < file.nodes.at(top).end {
-          let decl = ast.child(file.nodes, item, 2)
-          if file.nodes.at(decl).tag == "Fn" && ast.name_at(file.nodes, decl, 0).eq("main") { has_main = true }
-          item = file.nodes.at(item).end
-        }
-        if !has_main {
-          checked.messages.push(String.from("error: missing `fn main()`"))
-          checked.messages.push(String.from("span:1:1:1"))
-        }
         var source_name = String.new()
-        if args.len() == 4 { source_name = String.from(args.at(2)) }
+        if args.len() >= 4 { source_name = String.from(args.at(2)) }
         diagnostic.render(checked.messages, source_name, limit)
         env.exit(1)
         return
       }
+      if check { print("ok: no type or ownership errors"); return }
       var gen = Generator {
         checked: move checked, locals: move bindings, structs: List<Int>.new(), functions: List<Int>.new(),
         collections: List<String>.new(), collection_ready: List<Bool>.new(), pending_lists: List<Int>.new(),

@@ -960,7 +960,7 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
     }
   }
   let lower = path.join(build.stages, "lower")
-  if mode == "types-file" || (mode == "diagnostics" && fs.is_file(lower)) {
+  if mode == "types-file" || ((mode == "diagnostics" || mode == "check") && fs.is_file(lower)) {
     args.clear()
     if mode == "types-file" { args.push(String.from("--types")) }
     else { args.push("--{mode}") }
@@ -999,6 +999,7 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
   let user_lines = read_text(source).split("\n").len()
   args.push(String.from(source))
   args.push("{user_lines}")
+  if mode == "check" { args.push(String.from("--check")); return run_program(generator, args) == 0 }
   if mode == "diagnostics" {
     args.push(String.from("--diagnostics"))
     match invoke(generator, args, "checking {source}") {
@@ -1010,7 +1011,6 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
   match invoke(generator, args, "checking and generating C for {source}") {
     None => { return false }
     Some(body) => {
-      if mode == "check" { print("ok: no type or ownership errors"); return true }
       if mode == "c" { return emit_c(build, body, output) }
       if !write(c_file, body) { return false }
     }

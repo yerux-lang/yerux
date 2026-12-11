@@ -32,6 +32,7 @@ full=(
   e2344_nesting_parentheses e2346_empty_generic_list
   e2567_step_zero e2568_step_typed_zero e2569_generic_expansion
   e2627_type_of_a_module_not_imported e2627_unfinished_item_after_derive e2628_unknown_type_before_a_syntax_error
+  e2636_generic_function_item_bound
 )
 for name in "${full[@]}"; do
   status=0
@@ -45,6 +46,21 @@ for name in "${full[@]}"; do
     failures=$((failures + 1))
   fi
 done
+
+# ELF builds reject invalid instantiations before the emitter can publish an executable.
+if ((${#backend[@]} == 0)); then
+  for name in e2569_generic_expansion e2636_generic_function_item_bound; do
+    status=0
+    timeout 30 "$driver" build "tests/$name.yx" -o "$tmp/$name" >"$tmp/out" 2>"$tmp/err" || status=$?
+    sed '/^$/,$d' "tests/expected/$name.err" >"$tmp/want"
+    grep -v '^yerux-self:' "$tmp/err" >"$tmp/got" || true
+    if [[ $status != 1 || -e $tmp/$name ]] || ! cmp -s "$tmp/want" "$tmp/got"; then
+      printf 'selfhost diagnostics: ELF %s differs (exit %s)\n' "$name" "$status" >&2
+      diff -u "$tmp/want" "$tmp/got" | head -n 20 >&2 || true
+      failures=$((failures + 1))
+    fi
+  done
+fi
 
 # Found by the checker: the principal message (the underline is still narrower than the Rust one).
 for name in e2345_deref_chain; do
