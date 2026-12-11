@@ -7787,7 +7787,8 @@ fn function_key(types: view Types, signature: Int) -> String {
 
 // The prelude follows the user's lines; module and std items have mangled names (`module__item`)
 fn in_prelude(tree: view List<ast.AstNode>, node: Int, key: view String, user_lines: Int) -> Bool {
-  if key.contains("__") && !key.starts_with("__") { return false }
+  // `module__name` is a module's function; `Atomic.__wait` is a private method of a prelude type
+  if key.contains("__") && !key.starts_with("__") && !key.contains(".__") { return false }
   var at = node + 1
   while at < tree.at(node).end {
     if tree.at(at).tag == "Pos" {
