@@ -29,6 +29,8 @@ struct Signature {
   node: Int, impl_parameters: Int, trusted: Bool,
 }
 struct GenericCall { target: Int, values: List<String>, span: String, file: String }
+struct InstanceBinding { id: Int, ty: String, mode: String, ever_moved: Bool }
+struct InstanceExpression { ty: String, borrowed: Bool, boxed: Bool }
 struct Specialization { target: Int, sub: type_terms.Substitution, origin: String, file: String, depth: Int }
 struct Function { node: Int, signature: Int, impl_params: Int }
 struct CloneImpl { owner: String, generics: Int }
@@ -92,6 +94,8 @@ pub struct Types {
   // the function being checked, "" inside a closure
   current_function: String,
   current_signature: Int,
+  instance_sub: type_terms.Substitution,
+  instance_calls: List<GenericCall>,
   lost: List<Lost>,
   cap_kinds: List<String>,
   cap_sites: List<String>,
@@ -601,6 +605,14 @@ fn source_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> St
   return ty
 }
 
+fn const_value(types: view Types, tree: view List<ast.AstNode>, index: Int) -> String {
+  if tree.at(index).tag == "Var" {
+    let bound = types.instance_sub.names.index_of(ast.name_at(tree, index, 0))
+    if bound >= 0 { return String.from(types.instance_sub.values.at(bound)) }
+  }
+  return ast.fold_const(tree, index, 0)
+}
+
 fn read_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> String {
   if tree.at(index).tag == "_" { return unknown() }
   if tree.at(index).tag == "DynType" {
@@ -623,7 +635,7 @@ fn read_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> Stri
       }
       return type_terms.bracket(item, String.from("_"))
     }
-    let length = ast.fold_const(tree, size, 0)
+    let length = const_value(types, tree, size)
     if length == "0" {
       if issue_once(types, "an array needs at least one element") { note(types, "help: use `List<T>.new()` for a collection that may be empty") }
     }
@@ -644,6 +656,8 @@ fn read_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> Stri
   if tree.at(index).tag == "Type" {
     let name = ast.name_at(tree, index, 0)
     let args = ast.child(tree, index, 1)
+    let bound = types.instance_sub.names.index_of(name)
+    if bound >= 0 { return String.from(types.instance_sub.values.at(bound)) }
     if name == "Int" {
       let range = ast.range_type(tree, args)
       if range.starts_with("Int<") {
@@ -1818,7 +1832,7 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
           signature_index(types, ast.name_at(tree, args + 1, 0), false) >= 0 {
         let function = ast.name_at(tree, args + 1, 0)
         issue(types, "variable '{function}' does not exist")
-      } else if !plain && (shape_index(types, shown) >= 0 || shown == "nothing" || listed("List Box", type_terms.base(shown)) ||
+      } else if !plain && (types.instance_sub.names.len() > 0 || shape_index(types, shown) >= 0 || shown == "nothing" || listed("List Box", type_terms.base(shown)) ||
           shown.starts_with("fn(")) {
         issue(types, String.from("print only accepts numbers, Char, Bool, Text or String"))
         note(types, "help: print a value inside a string: `print(\"{{x}}\")` (any type with Show)")
@@ -2867,6 +2881,12 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
     }
   }
   if receiver >= 0 && name == "show" && child_count(tree, args) == 0 && !has_method(types, owner, "show") {
+    if types.instance_sub.names.len() > 0 && !item_implements(types, tree, owner, "Show", 0) {
+      let shown = type_terms.pretty(owner)
+      issue(types, "type {shown} has no method 'show'")
+      note(types, "help: `show` is a method of trait Show: write `impl Show for {shown} {{ .. }}`")
+      return unknown()
+    }
     return String.from("String")
   }
   if receiver >= 0 && name == "clone" && child_count(tree, args) == 0 &&
@@ -4512,7 +4532,7 @@ fn interval(types: view Types, tree: view List<ast.AstNode>, node: Int, depth: I
     let id = types.identities.at(node)
     if id < 0 {
       var constant = 0
-      if ast.fold_const(tree, node, 0).parse_int(constant) {
+      if const_value(types, tree, node).parse_int(constant) {
         none.push(constant)
         none.push(constant)
       }
@@ -4949,8 +4969,15 @@ fn bootstrap_call(types: mut Types, tree: view List<ast.AstNode>, name: view Str
     let first = infer(types, tree, args + 1, unknown())
     let last = infer(types, tree, tree.at(args + 1).end, unknown())
     // only structs the program declares: the library's types have their own ways to `show`
-    if name == "std__fmt_val" && !types.trusted && written_struct(tree, type_terms.base(last), types.user_lines) &&
-        !implements(types, tree, last, "Show") && !impl_written(tree, "Show", type_terms.base(last)) {
+    var missing_show = false
+    if name == "std__fmt_val" && !types.trusted {
+      if types.instance_sub.names.len() > 0 { missing_show = !item_implements(types, tree, last, "Show", 0) }
+      else {
+        missing_show = written_struct(tree, type_terms.base(last), types.user_lines) &&
+          !implements(types, tree, last, "Show") && !impl_written(tree, "Show", type_terms.base(last))
+      }
+    }
+    if missing_show {
       // drawn over the whole literal
       let parts = span_of(tree, args + 1).split(":")
       if parts.len() == 3 { types.site_span = "{parts.at(0)}:{parts.at(1)}:0" }
@@ -5036,7 +5063,20 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
       if found != "?" { return found }
       // A substituted const parameter can take the integer type of its use.
       if const_parameter(tree, types.function_params, n) || const_parameter(tree, types.impl_params, n) {
-        if integer(hint) { return String.from(hint) }
+        if integer(hint) {
+          let bound = types.instance_sub.names.index_of(n)
+          if bound >= 0 {
+            let literal = String.from(types.instance_sub.values.at(bound))
+            let before = types.errors
+            let checked = int_literal(types, literal, hint, false)
+            if types.errors > before {
+              let low = type_terms.snake(hint)
+              note(types, "a {hint} is expected here, so the literal is read as a {hint}")
+              note(types, "help: pick a type that is big enough (e.g. Int or Int64), or convert a variable at run time with `x.to_{low}()` (panics if it does not fit) or `x.truncate_{low}()` (keeps the low bits)")
+            }
+          }
+          return String.from(hint)
+        }
         return String.from("Int")
       }
     }
@@ -5235,18 +5275,30 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
     let given = expected != "?"
     if tag == "ArrayFill" {
       let len = ast.child(tree, index, 1)
-      let folded = ast.fold_const(tree, len, 0)
+      var folded = const_value(types, tree, len)
+      var symbolic = false
       if folded.len() == 0 {
-        if tree.at(len).tag == "Var" && !is_constant(tree, ast.name_at(tree, len, 0)) &&
-            !const_parameter(tree, types.function_params, ast.name_at(tree, len, 0)) &&
-            !const_parameter(tree, types.impl_params, ast.name_at(tree, len, 0)) {
-          point(types, tree, len)
-          issue(types, "the length in `[value; N]` must be an integer literal or an Int const")
-          note(types, "help: write the number itself (`[Int; 16]`) or declare `const N = 16`; for a length known only at run time use `List<T>`")
+        if tree.at(len).tag != "Var" { return unknown() }
+        let name = ast.name_at(tree, len, 0)
+        if const_parameter(tree, types.function_params, name) || const_parameter(tree, types.impl_params, name) {
+          folded = String.from(name)
+          symbolic = true
+        } else {
+          if !is_constant(tree, name) {
+            point(types, tree, len)
+            issue(types, "the length in `[value; N]` must be an integer literal or an Int const")
+            note(types, "help: write the number itself (`[Int; 16]`) or declare `const N = 16`; for a length known only at run time use `List<T>`")
+          }
+          return unknown()
         }
+      }
+      let element = ast.child(tree, index, 0)
+      let value = infer(types, tree, element, expected)
+      if symbolic && types.generics.contains(value) && owns_value(types, value) &&
+          root_place(types, tree, element) >= 0 {
+        require_value(types, tree, element, value)
         return unknown()
       }
-      let value = infer(types, tree, ast.child(tree, index, 0), expected)
       if owns_value(types, value) {
         point(types, tree, index)
         issue(types, "`[value; N]` copies its value, but {type_terms.pretty(value)} owns memory")
@@ -8591,7 +8643,7 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
     derived_clones: List<String>.new(), clone_impls: List<CloneImpl>.new(), drop_impls: List<DropImpl>.new(),
     borrowed_closures: List<Bool>.new(), box_places: List<Bool>.new(), spawn_copies: List<Int>.new(), trusted: false, user_lines: user_lines,
     ever_moved: List<Bool>.new(), erased: List<String>.new(), closed: List<Int>.new(), facts: List<Fact>.new(), unstable: List<Int>.new(), dead: false,
-    slice_ok: false, scope_depth: 0, moving_match: false, temporary_match: false, cap_ids: List<Int>.new(), mutations: List<Int>.new(), unreachable_loops: 0, current_function: String.new(), current_signature: -1, lost: List<Lost>.new(), cap_kinds: List<String>.new(), cap_sites: List<String>.new(),
+    slice_ok: false, scope_depth: 0, moving_match: false, temporary_match: false, cap_ids: List<Int>.new(), mutations: List<Int>.new(), unreachable_loops: 0, current_function: String.new(), current_signature: -1, instance_sub: type_terms.empty(), instance_calls: List<GenericCall>.new(), lost: List<Lost>.new(), cap_kinds: List<String>.new(), cap_sites: List<String>.new(),
   }
   for i in 0..tree.len() { types.box_places.push(false) }
   if !trace {
@@ -9115,26 +9167,37 @@ fn generic_item(types: mut Types, tree: view List<ast.AstNode>, index: Int, name
 fn record_generic_call(types: mut Types, sig: Int, sub: view type_terms.Substitution, span: view String, file: view String) {
   if types.trace || types.current_signature < 0 || sub.values.contains("?") { return }
   let call = GenericCall { target: sig, values: copy_names(sub.values), span: String.from(span), file: String.from(file) }
-  types.signatures.at(types.current_signature).generic_calls.push(move call)
+  if types.instance_sub.names.len() > 0 { types.instance_calls.push(move call) }
+  else { types.signatures.at(types.current_signature).generic_calls.push(move call) }
 }
 
 fn expand_calls(types: mut Types, active: view Specialization, pending: mut List<Specialization>, seen: mut List<String>) {
-  let count = types.signatures.at(active.target).generic_calls.len()
-  for at in 0..count {
-    let target = types.signatures.at(active.target).generic_calls.at(at).target
+  let concrete = active.depth > 0 && !types.signatures.at(active.target).trusted
+  var calls = List<GenericCall>.new()
+  if concrete {
+    while types.instance_calls.len() > 0 { calls.push(types.instance_calls.pop()) }
+  } else {
+    for i in 0..types.signatures.at(active.target).generic_calls.len() {
+      let call = types.signatures.at(active.target).generic_calls.at(i)
+      let values = copy_names(call.values)
+      calls.push(GenericCall { target: call.target, values: move values, span: String.from(call.span), file: String.from(call.file) })
+    }
+  }
+  for call in calls {
+    let target = call.target
     let name = String.from(types.signatures.at(target).name)
-    let span = String.from(types.signatures.at(active.target).generic_calls.at(at).span)
+    let span = String.from(call.span)
     var sub = type_terms.empty()
     var size = 0
-    for i in 0..types.signatures.at(active.target).generic_calls.at(at).values.len() {
-      let actual = type_terms.substitute(types.signatures.at(active.target).generic_calls.at(at).values.at(i), active.sub)
+    for value in call.values {
+      let actual = if concrete { String.from(value) } else { type_terms.substitute(value, active.sub) }
       size = size + actual.len()
       sub.values.push(move actual)
     }
     let key = "{target}:{sub.values.join(",")}"
     if seen.contains(key) { continue }
     let origin = if active.depth == 0 { String.from(span) } else { String.from(active.origin) }
-    let file = if active.depth == 0 { String.from(types.signatures.at(active.target).generic_calls.at(at).file) } else { String.from(active.file) }
+    let file = if active.depth == 0 { String.from(call.file) } else { String.from(active.file) }
     // Bound a single chain and stop faster if its type spelling is growing exponentially.
     if active.depth >= 400 || size > 65536 {
       let inner = span.split(":")
@@ -9161,85 +9224,107 @@ fn expand_calls(types: mut Types, active: view Specialization, pending: mut List
   }
 }
 
-fn instance_notes(types: mut Types, tree: view List<ast.AstNode>, instance: view Specialization, node: Int) {
-  let parts = span_of(tree, node).split(":")
-  if parts.len() == 3 { note(types, "instantiated code is defined at line {parts.at(0)}") }
+// Preserve the instance's source line as a note while pointing the diagnostic at the call.
+fn instance_errors(types: mut Types, instance: view Specialization, start: Int) {
+  var rows = List<String>.new()
+  while types.messages.len() > start { rows.push(types.messages.pop()) }
   let owner = type_terms.substitute(types.signatures.at(instance.target).owner, instance.sub)
-  if owner != "" {
-    note(types, "while checking the generic impl for {type_terms.pretty(owner)}")
-    return
+  var arguments = List<String>.new()
+  for i in 0..instance.sub.names.len() {
+    let value = instance.sub.values.at(i)
+    var literal = 0
+    var shown = type_terms.pretty(value)
+    if value.parse_int(literal) { shown = "Int<{literal}..{literal}>" }
+    arguments.push("{instance.sub.names.at(i)} = {shown}")
   }
   let name = String.from(types.signatures.at(instance.target).name)
-  var args = List<String>.new()
-  for i in 0..instance.sub.names.len() {
-    args.push("{instance.sub.names.at(i)} = {type_terms.pretty(instance.sub.values.at(i))}")
+  let description = if owner == "" { "`{name}` with {arguments.join(", ")}" } else { "the generic impl for {type_terms.pretty(owner)}" }
+  while rows.len() > 0 {
+    types.messages.push(rows.pop())
+    if instance.origin != "" {
+      types.messages.push("span:{instance.origin}")
+      if instance.file != "" { types.messages.push("file:{instance.file}") }
+    }
+    var inner = String.new()
+    while rows.len() > 0 && !rows.at(rows.len() - 1).starts_with("error: ") {
+      let row = rows.pop()
+      if row.starts_with("span:") {
+        let fields = row.split(":")
+        if fields.len() == 4 { inner = String.from(fields.at(1)) }
+      } else if !row.starts_with("file:") { types.messages.push(move row) }
+    }
+    if inner != "" { note(types, "instantiated code is defined at line {inner}") }
+    note(types, "while checking {description}")
   }
-  note(types, "while checking `{name}` with {args.join(", ")}")
 }
 
 fn check_instance(types: mut Types, tree: view List<ast.AstNode>, instance: view Specialization) {
   let decl = types.signatures.at(instance.target).node
   if decl < 0 || types.signatures.at(instance.target).trusted { return }
   let body = ast.child(tree, decl, 4)
-  for at in body..tree.at(body).end {
-    let tag = String.from(tree.at(at).tag)
-    var operand = -1
-    var kind = String.new()
-    if tag == "Call" {
-      kind = ast.name_at(tree, at, 0)
-      let args = ast.child(tree, at, 1)
-      if kind == "print" && child_count(tree, args) == 1 { operand = args + 1 }
-      if kind == "std__fmt_val" && child_count(tree, args) == 2 { operand = tree.at(args + 1).end }
-    } else if tag == "Method" {
-      kind = ast.name_at(tree, at, 1)
-      if kind == "show" || kind == "to_string" { operand = at + 1 }
-    } else if tag == "Var" && types.identities.at(at) < 0 {
-      let name = ast.name_at(tree, at, 0)
-      let target = String.from(types.expressions.at(at))
-      let actual = type_terms.substitute(name, instance.sub)
-      var constant = 0
-      if target != "Int" && integer(target) && actual.parse_int(constant) &&
-          (const_parameter(tree, ast.child(tree, decl, 1), name) ||
-           const_parameter(tree, types.signatures.at(instance.target).impl_parameters, name)) {
-        let number = "{constant}"
-        let failure = integer_literal_error(number, target, false)
-        if failure != "" {
-          types.site_span = String.from(instance.origin)
-          types.site_file = String.from(instance.file)
-          issue(types, failure)
-          note(types, "a {target} is expected here, so the literal is read as a {target}")
-          let lower = target.to_lower()
-          note(types, "help: pick a type that is big enough (e.g. Int or Int64), or convert a variable at run time with `x.to_{lower}()` (panics if it does not fit) or `x.truncate_{lower}()` (keeps the low bits)")
-          instance_notes(types, tree, instance, at)
-          return
-        }
-      }
+  let end = tree.at(decl).end
+  var bindings = List<InstanceBinding>.new()
+  var expressions = List<InstanceExpression>.new()
+  for at in decl..end {
+    let id = types.identities.at(at)
+    if id >= 0 && types.declarations.at(id) == at {
+      let concrete = if at < body { type_terms.substitute(types.bindings.at(id), instance.sub) } else { unknown() }
+      bindings.push(InstanceBinding { id: id, ty: String.from(types.bindings.at(id)),
+        mode: String.from(types.modes.at(id)), ever_moved: types.ever_moved.at(id) })
+      types.bindings.set(id, move concrete)
+      if types.verify_ownership { types.moved.set(id, false) }
+      types.ever_moved.set(id, false)
     }
-    if operand < 0 { continue }
-    let pattern = String.from(types.expressions.at(operand))
-    if !type_terms.mentions(pattern, instance.sub.names) { continue }
-    let actual = type_terms.substitute(pattern, instance.sub)
-    let shown = type_terms.pretty(actual)
-    if kind == "print" {
-      if integer(numeric_type(actual)) || floating(actual) || listed("Bool Char Text String ?", actual) { continue }
-    } else if implements(types, tree, actual, "Show") || has_method(types, actual, kind) { continue }
-    types.site_span = String.from(instance.origin)
-    types.site_file = String.from(instance.file)
-    if kind == "std__fmt_val" {
-      issue(types, "cannot put a {shown} inside `{{...}}` in a string: it does not implement Show")
-      note(types, "`\"x = {{x}}\"` calls x.show() on every value, so its type needs `impl Show`")
-      note(types, bound_help("Show", shown))
-    } else if kind == "print" {
-      issue(types, "print only accepts numbers, Char, Bool, Text or String")
-      note(types, "help: print a value inside a string: `print(\"{{x}}\")` (any type with Show)")
-    } else {
-      issue(types, "type {shown} has no method '{kind}'")
-      if kind == "show" { note(types, "help: `show` is a method of trait Show: write `impl Show for {shown} {{ .. }}`") }
-      else { note(types, "help: define it in an `impl` block, e.g. `impl Point {{ fn norm(view self) -> Int {{ .. }} }}`") }
-    }
-    instance_notes(types, tree, instance, at)
-    return
+    expressions.push(InstanceExpression { ty: String.from(types.expressions.at(at)),
+      borrowed: types.borrowed_closures.at(at), boxed: types.box_places.at(at) })
+    types.expressions.set(at, unknown())
+    types.borrowed_closures.set(at, false)
+    types.box_places.set(at, false)
   }
+  let messages = types.messages.len()
+  let closed = types.closed.len()
+  let erased = types.erased.len()
+  let symbolic_unstable = copy_ids(types.unstable)
+  types.unstable.clear()
+  let signature = instance.target
+  types.instance_sub = type_terms.Substitution { names: copy_names(instance.sub.names), values: copy_names(instance.sub.values) }
+  types.instance_calls.clear()
+  types.trusted = false
+  types.function_params = ast.child(tree, decl, 1)
+  types.impl_params = types.signatures.at(signature).impl_parameters
+  types.current_function = String.from(types.signatures.at(signature).name)
+  types.current_signature = signature
+  let owner = type_terms.substitute(types.signatures.at(signature).owner, instance.sub)
+  types.in_drop = has_drop(types, owner) && types.current_function == "drop" &&
+    types.signatures.at(signature).receiver == "Mut"
+  types.facts.clear()
+  types.lost.clear()
+  types.mutations.clear()
+  types.dead = false
+  let expected = type_terms.substitute(types.signatures.at(signature).result, instance.sub)
+  types.return_type = String.from(expected)
+  point(types, tree, decl)
+  var state = Returns { expected: move expected, inferred: unit(), want: false, hint: String.new(), value: String.new(), pending_none: List<Int>.new() }
+  let exits = check_body(types, state, tree, body)
+  types.in_drop = false
+  types.instance_sub = type_terms.empty()
+  if types.messages.len() > messages { instance_errors(types, instance, messages) }
+
+  // The emitters still consume the symbolic annotations and specialize them during lowering.
+  for binding in bindings {
+    types.bindings.set(binding.id, String.from(binding.ty))
+    types.modes.set(binding.id, String.from(binding.mode))
+    types.ever_moved.set(binding.id, binding.ever_moved)
+  }
+  for i in 0..expressions.len() {
+    let original = expressions.at(i)
+    types.expressions.set(decl + i, String.from(original.ty))
+    types.borrowed_closures.set(decl + i, original.borrowed)
+    types.box_places.set(decl + i, original.boxed)
+  }
+  while types.closed.len() > closed { let removed = types.closed.pop() }
+  while types.erased.len() > erased { let removed = types.erased.pop() }
+  types.unstable = move symbolic_unstable
 }
 
 fn check_generic_expansion(types: mut Types, tree: view List<ast.AstNode>, functions: view List<Function>) {

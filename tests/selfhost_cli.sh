@@ -92,6 +92,29 @@ selfhost check "$work/bad.yx" >"$work/bad.out" 2>"$work/bad.err" || status=$?
 [[ $status == 1 ]]
 grep -Fq 'expected Int but this is Bool' "$work/bad.err"
 
+# A generic method with a deferred member lookup is checked with the receiver's concrete type.
+cat >"$work/generic-body.yx" <<'YX'
+struct Supply<T> { value: T }
+impl<T> Supply<T> {
+  fn size(view self) -> Int { return self.value.len() }
+}
+fn main() {
+  let item = Supply { value: false }
+  print(item.size())
+}
+YX
+status=0
+selfhost check "$work/generic-body.yx" >"$work/generic-body.out" 2>"$work/generic-body.err" || status=$?
+[[ $status == 1 ]]
+grep -Fq "type Bool has no method 'len'" "$work/generic-body.err"
+grep -Fq 'while checking the generic impl for Supply<Bool>' "$work/generic-body.err"
+status=0
+selfhost build "$work/generic-body.yx" -o "$work/generic-elf" 2>"$work/generic-elf.err" || status=$?
+[[ $status == 1 && ! -e "$work/generic-elf" ]]
+grep -Fq "type Bool has no method 'len'" "$work/generic-elf.err"
+sed 's/value: false/value: String.from("ok")/' "$work/generic-body.yx" >"$work/generic-valid.yx"
+[[ $(selfhost run "$work/generic-valid.yx") == 2 ]]
+
 for case in for_mut_bool_array const_deep_lower; do
   selfhost run "$fixtures/$case.yx" >"$work/$case.out"
   cmp "$fixtures/expected/$case.out" "$work/$case.out"
