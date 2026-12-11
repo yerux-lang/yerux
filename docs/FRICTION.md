@@ -1686,3 +1686,11 @@ to the AArch64 dynamic lane.
 With `src/hola.yx` and `tests/hola.yx`, `import hola` in the test is "import cycle: tests/hola.yx ->
 tests/hola.yx". The message does not say that the file's own name shadows the module under `src/`.
 
+
+401 does not reproduce on 2.0.0 with a `yerux.toml`: it is 371, fixed there.
+
+### 402. A diagnostic names the hidden receiver of a method called on a temporary
+
+With `fn bump(mut self)`, `F { n: 1 }.bump()` says "cannot lend '$receiver1' as `mut`: it was declared with `let`"
+and suggests `var`. `$receiver1` is a name of the compiler; the message should speak of the temporary. Found while
+writing builder methods in Yurt (they take `view self` and return a copy).
