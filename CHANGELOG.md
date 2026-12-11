@@ -4,10 +4,12 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
-## 2.0.0-rc4
+## 2.0.0
 
-- `install.sh` with `YERUX_SELFHOST=1` installs `yerux-self` from a release's signed binary seed (no release
-  publishes one yet).
+The first release with a signed binary seed and the `YERUX_SELFHOST=1` installer; it includes everything from the 2.0.0 candidates below.
+
+- `install.sh` with `YERUX_SELFHOST=1` installs `yerux-self` from a release's signed binary seed (published with
+  every release from 2.0.0-rc3 on).
 - `frameworks/yurt`: a standalone web framework with named routing, model snapshots, migrations, forms and editable admin.
 - `selfhost/lower.yx` copies a by-value aggregate in the thunk of a function used as a value, like Rust.
 - Fixes: a variant named after a struct of its module keeps its name in patterns; a generic function passed as an
