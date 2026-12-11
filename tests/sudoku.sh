@@ -4,7 +4,7 @@
 # the exit status, standard output and standard error must equal the model's, and C and native must agree. Exit 0 when
 # everything passes.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="${Y:-$ROOT/target/release/yerux}"
+Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 D=examples/real/sudoku
 fail=0

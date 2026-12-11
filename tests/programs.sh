@@ -2,7 +2,7 @@
 # tests/programs/*.yx: each program is built on both backends (C and native); its standard output must equal
 # tests/programs/NAME.expected and its exit status must be 0 on both. Prints "FAIL programs: ..." on failure.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="${Y:-$ROOT/target/release/yerux}"
+Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 fail=0
 for src in tests/programs/*.yx; do

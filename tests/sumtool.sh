@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # examples/real/sumtool.yx against coreutils/python oracles, plus its error paths (C and native backends).
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="$ROOT/target/release/yerux"
+Y="${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}"
 TMP="$(mktemp -d /tmp/yerux_sumtool.XXXXXX)"; trap 'rm -rf "$TMP"' EXIT
 fails=0
 head -c 300000 /dev/urandom > "$TMP/big.bin"          # several SHA-256 blocks, arbitrary bytes

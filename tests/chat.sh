@@ -4,7 +4,7 @@
 # the C and native transcripts must be identical; the client mode must match its golden. Prints "FAIL chat: ..." on
 # failure. Only PIDs this script started are signalled.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="${Y:-$ROOT/target/release/yerux}"
+Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
 T="$(mktemp -d)"
 PIDS=()
 SRV=""

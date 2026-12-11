@@ -4,7 +4,7 @@
 # model (its own lexer, parser, compiler, disassembler and VM); C and native identical (status, stdout, stderr) for
 # every command, including scripted debugger sessions; the syntax and usage errors. Exit 0 when everything passes.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="${Y:-$ROOT/target/release/yerux}"
+Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 D=examples/real/bcvm
 N=60   # corpus programs (the model writes them)
