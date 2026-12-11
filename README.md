@@ -91,7 +91,7 @@ The VS Code extension lives in `editors/vscode`.
 prefixed with `e` that must fail to compile, and `examples/real/` with larger programs (calculator, key-value CLI,
 HTTP server and client, JSON, a mini-make, a small interpreter). `tests/` holds the golden-tested programs and the
 scripts that `tests/run_all.sh` runs; see [docs/TESTING.md](docs/TESTING.md).
-The [framework index](frameworks/README.md) covers five Yerux recreations with web and headless UI examples.
+Frameworks written in Yerux live in their own repositories: [Yoke](https://github.com/yerux-lang/yoke) (micro web), [Yawl](https://github.com/yerux-lang/yawl) (typed router), [Yurt](https://github.com/yerux-lang/yurt) (batteries included), [Yarrow](https://github.com/yerux-lang/yarrow) (reactive web UI) and [Yonder](https://github.com/yerux-lang/yonder) (widgets).
 
 ## Contributing
 

@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- The framework packages (Yoke, Yawl, Yurt, Yarrow, Yonder) moved out of this repository to `yerux-lang/<name>`.
+
 ## 2.0.0
 
 The first release with a signed binary seed and the `YERUX_SELFHOST=1` installer; it includes everything from the 2.0.0 candidates below.

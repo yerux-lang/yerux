@@ -66,7 +66,6 @@ while IFS= read -r -d '' file; do
   case $file in examples/real/panel/app.yx | examples/real/panel/main.yx | examples/real/panel/tests.yx) continue ;; esac
   case $file in tests/mod_ok/impl_module_type/main.yx) continue ;; esac
   # packages with their own yerux.toml: the driver resolves them, this stage alone takes no dependencies
-  case $file in frameworks/*) continue ;; esac
   rust_rc=0
   self_rc=0
   "$rust" resolve-file "$file" >"$tmp/rust" || rust_rc=$?
