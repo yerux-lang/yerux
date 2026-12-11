@@ -4,6 +4,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `std.net.listen` queues up to 4096 pending connections instead of 128: a burst no longer waits 1 to 3 s.
 - `std.http.server`: workers share one queue, and idle kept-alive connections are closed while others wait. With
   the default 4 workers, four idle connections used to stall every other client for 5 seconds.
 - WebSocket (FRICTION 365): `std.websocket` (RFC 6455 server end and `ws://` client), `Handler.upgrades` and

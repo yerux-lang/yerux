@@ -11,10 +11,12 @@ against the same golden files used by the x86-64 suite. The worker-based
 network fixtures run on C and x86-64.
 
 `address(ip, port)` accepts numeric IPv4 dotted quads and IPv6 hexadecimal
-groups, including `::1` and compressed forms. DNS lookup is unavailable. `listen(addr)`,
-`accept(listener)`, `connect(addr)`, `read(stream, limit)`, `write(stream, data)`,
-`close_stream` and `close_listener` report failures as `Result` values. Reads
-return at most `limit` bytes; empty data denotes EOF. `read_into(stream, buf)`
+groups, including `::1` and compressed forms. DNS lookup is unavailable.
+`listen(addr)` (with a backlog of up to 4096, as far as the system allows),
+`accept(listener)`, `connect(addr)`, `read(stream, limit)`, `write(stream,
+data)`, `close_stream` and `close_listener` report failures as `Result`
+values. Reads return at most `limit` bytes; empty data denotes EOF.
+`read_into(stream, buf)`
 takes a mutable byte slice (or array/List), returns the number of bytes read,
 and caps a read at 1 MiB. Use it for binary input or text spanning TCP reads.
 `write(stream, data)` and `write_bytes(stream, data)` send all the bytes or
