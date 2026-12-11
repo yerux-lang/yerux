@@ -449,7 +449,7 @@ the current directory outside one. By default it writes to `target/doc`.
 Set `YERUX=/path/to/yerux-self` to run `tests/tool_doc.sh` against the
 selfhost implementation. The fixture and 33 standard library modules
 produced identical Markdown and HTML pages and indexes to Rust in a
-byte-for-byte comparison (677 items across 34 modules).
+byte-for-byte comparison (677 items across 35 modules).
 
 Making verified binary-seed installations the release and CI path is pending: the manual
 `selfhost-release.yml` builds from a signed seed, while the `selfhost-elf` CI job still builds a Rust seed with

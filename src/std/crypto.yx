@@ -2,7 +2,7 @@
 //
 //   import std.crypto      then      crypto.hash_password("secret")?      crypto.verify_password("secret", stored)
 //
-// The hashes themselves (SHA-256, HMAC-SHA-256) are in std.hash. std.rand is not a source of secrets: use this.
+// SHA-256 and HMAC-SHA-256 are in std.hash; `sha1` is here because protocols still ask for it. std.rand is not a source of secrets: use this.
 import std.hash
 import std.hex
 import std.io
@@ -22,6 +22,79 @@ pub fn constant_time_eq(a: view String, b: view String) -> Bool {
     seen = seen + differ - __and(seen, differ)
   }
   return seen == 0
+}
+
+// xor and left rotation of 32-bit words (there are no bit operators)
+fn xor_word(a: Int, b: Int) -> Int { return a + b - 2 * __and(a, b) }
+
+fn rotate(x: Int, factor: Int) -> Int { return (x * factor) % 4294967296 + x / (4294967296 / factor) }
+
+/// SHA-1 of the bytes of `data`, as 40 lower-case hexadecimal digits. For protocols that require it, such as the
+/// WebSocket handshake; it is broken as a signature or a password hash, so use std.hash for anything new.
+pub fn sha1(data: view String) -> String {
+  var bytes = List<Int>.new()
+  for i in 0..data.len() { bytes.push(data.byte(i)) }
+  let bits = bytes.len() * 8
+  bytes.push(128)
+  while bytes.len() % 64 != 56 { bytes.push(0) }
+  var scale = 72057594037927936
+  for i in 0..8 {
+    bytes.push((bits / scale) % 256)
+    scale = scale / 256
+  }
+  var state = [1732584193, 4023233417, 2562383102, 271733878, 3285377520]
+  var w = [0; 80]
+  var block = 0
+  while block < bytes.len() {
+    for i in 0..16 {
+      let at = block + i * 4
+      w[i] = bytes.get(at) * 16777216 + bytes.get(at + 1) * 65536 + bytes.get(at + 2) * 256 + bytes.get(at + 3)
+    }
+    for i in 16..80 { w[i] = rotate(xor_word(xor_word(w[i - 3], w[i - 8]), xor_word(w[i - 14], w[i - 16])), 2) }
+    var a = state[0]
+    var b = state[1]
+    var c = state[2]
+    var d = state[3]
+    var e = state[4]
+    for i in 0..80 {
+      var f = 0
+      var k = 0
+      if i < 20 {
+        f = __and(b, c) + __and(4294967295 - b, d)
+        k = 1518500249
+      } else if i < 40 {
+        f = xor_word(xor_word(b, c), d)
+        k = 1859775393
+      } else if i < 60 {
+        f = xor_word(xor_word(__and(b, c), __and(b, d)), __and(c, d))
+        k = 2400959708
+      } else {
+        f = xor_word(xor_word(b, c), d)
+        k = 3395469782
+      }
+      let next = (rotate(a, 32) + f + e + k + w[i]) % 4294967296
+      e = d
+      d = c
+      c = rotate(b, 1073741824)
+      b = a
+      a = next
+    }
+    state[0] = (state[0] + a) % 4294967296
+    state[1] = (state[1] + b) % 4294967296
+    state[2] = (state[2] + c) % 4294967296
+    state[3] = (state[3] + d) % 4294967296
+    state[4] = (state[4] + e) % 4294967296
+    block = block + 64
+  }
+  var digest = String.new()
+  for i in 0..5 {
+    let v = state[i]
+    digest.push_byte(v / 16777216)
+    digest.push_byte((v / 65536) % 256)
+    digest.push_byte((v / 256) % 256)
+    digest.push_byte(v % 256)
+  }
+  return hex.encode(digest)
 }
 
 /// `n` bytes from the system's random generator: the getrandom system call (the same source as /dev/urandom), and

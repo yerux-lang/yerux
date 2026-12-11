@@ -1,0 +1,259 @@
+// std.websocket end to end over loopback: the handshake of std.http.server, messages both ways with the client of the
+// module, then hand-made frames for fragmentation and every violation, and an ordered stop. The client runs in one
+// thread and returns its report; only the main thread prints.
+import std.crypto
+import std.http.server
+import std.net
+import std.websocket
+
+struct App {}
+
+impl server.Handler for App {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    return server.text(403, "no upgrade here")
+  }
+
+  fn upgrades(view self, req: view server.Request) -> Bool {
+    return req.path != "/closed" && server.same_origin(req)
+  }
+
+  // echoes until the peer leaves or the server stops; "bye" closes from this side
+  fn upgraded(view self, req: view server.Request, socket: mut websocket.Socket) {
+    if req.path == "/small" { socket.limit(100) }
+    while socket.open() {
+      match socket.receive(100) {
+        Text(message) => {
+          if message == "bye" {
+            socket.close(4000, "as you wish")
+          } else {
+            let sent = socket.send_text(message)
+          }
+        }
+        Binary(message) => { let sent = socket.send_binary(message) }
+        Timeout => {}
+        Closed(code) => { return }
+      }
+    }
+  }
+}
+
+fn shown(got: websocket.Received) -> String {
+  match move got {
+    Text(m) => {
+      if m.len() > 40 { return "text of {m.len()} bytes, {m.slice(0, 10)}" }
+      return "text {m}"
+    }
+    Binary(m) => {
+      var sum = 0
+      for i in 0..m.len() { sum = sum + m.byte(i) }
+      return "binary of {m.len()} bytes, sum {sum}"
+    }
+    Timeout => { return String.from("timeout") }
+    Closed(code) => { return "closed {code}" }
+  }
+}
+
+const HELLO: Text = "Upgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+
+fn read_all(s: view net.TcpStream) -> String {
+  var got = String.new()
+  while got.len() < 100000 {
+    match net.read(s, 4096) {
+      Ok(chunk) => {
+        if chunk.is_empty() { break }
+        got.push_str(chunk)
+      }
+      Err(e) => { break }
+    }
+  }
+  return got
+}
+
+// a client frame under a mask of zeros, which leaves the payload as it is
+fn framed(first: Int, payload: view String) -> String {
+  var out = String.new()
+  out.push_byte(first)
+  if payload.len() < 126 {
+    out.push_byte(128 + payload.len())
+  } else {
+    out.push_byte(128 + 126)
+    out.push_byte(payload.len() / 256)
+    out.push_byte(payload.len() % 256)
+  }
+  for i in 0..4 { out.push_byte(0) }
+  out.push_str(payload)
+  return out
+}
+
+// the frames in `data`: the first byte and the payload of each (short server frames only)
+fn frames(data: view String) -> String {
+  var out = String.new()
+  var at = 0
+  while at + 2 <= data.len() {
+    let first = data.byte(at)
+    let size = data.byte(at + 1)
+    if size >= 126 { break }
+    if first == 136 {
+      var code = 0
+      if size >= 2 { code = data.byte(at + 2) * 256 + data.byte(at + 3) }
+      out.push_str("[close {code}]")
+    } else {
+      var payload = String.new()
+      payload.push_slice(data, at + 2, at + 2 + size)
+      out.push_str("[{first}:{payload}]")
+    }
+    at = at + 2 + size
+  }
+  return out
+}
+
+// handshake, then `after` in the same write; returns the frames received until the server closes
+fn raw(port: Int, path: view String, after: view String) -> String {
+  var s = net.connect(net.address("127.0.0.1", port).unwrap()).unwrap()
+  let timeout = net.set_read_timeout(s, 3000)
+  var request = String.from("GET {path} HTTP/1.1\r\nHost: h\r\n")
+  request.push_str(HELLO)
+  request.push_str("\r\n")
+  request.push_str(after)
+  let wrote = net.write(s, request)
+  let got = read_all(s)
+  let head = got.find("\r\n\r\n")
+  if head < 0 || !got.starts_with("HTTP/1.1 101 ") { return String.from("no upgrade") }
+  var rest = String.new()
+  rest.push_slice(got, head + 4, got.len())
+  return frames(rest)
+}
+
+fn refused(port: Int, headers: view String) -> String {
+  var s = net.connect(net.address("127.0.0.1", port).unwrap()).unwrap()
+  let timeout = net.set_read_timeout(s, 3000)
+  let wrote = net.write(s, "GET /echo HTTP/1.1\r\nHost: h\r\nUpgrade: websocket\r\n{headers}Connection: close\r\n\r\n")
+  let got = read_all(s)
+  let eol = got.find("\r\n")
+  if eol < 0 { return String.from("(no answer)") }
+  var line = String.new()
+  line.push_slice(got, 9, eol)
+  return line
+}
+
+fn client(port: Int, stop: server.Stop) -> List<String> {
+  var out = List<String>.new()
+  let addr = net.address("127.0.0.1", port).unwrap()
+  let none = List<String>.new()
+  var socket = websocket.connect(addr, "/echo", none, 3000).unwrap()
+  let a = socket.send_text("héllo €")
+  out.push(shown(socket.receive(3000)))
+  var bytes = String.new()
+  for i in 0..256 { bytes.push_byte(i) }
+  let b = socket.send_binary(bytes)
+  out.push(shown(socket.receive(3000)))
+  var middle = String.new()
+  for i in 0..300 { middle.push_byte(97 + i % 26) }
+  let c = socket.send_text(middle)
+  out.push(shown(socket.receive(3000)))
+  var big = String.new()
+  for i in 0..70000 { big.push_byte(97 + i % 26) }
+  let d = socket.send_text(big)
+  out.push(shown(socket.receive(3000)))
+  out.push("ping sent: {socket.ping("are you there")}")
+  out.push("after the pong, nothing: {shown(socket.receive(150))}")
+  out.push("not UTF-8 is not sent as text: {!socket.send_text(bytes)}")
+  let e = socket.send_text("bye")
+  out.push(shown(socket.receive(3000)))
+  out.push("open after: {socket.open()}")
+  var second = websocket.connect(addr, "/echo", none, 3000).unwrap()
+  second.close(1000, "done")
+  out.push("closed by the client: {shown(second.receive(100))}")
+
+  // fragments with a ping between them, sent right behind the handshake
+  var pieces = framed(1, "frag")
+  pieces.push_str(framed(137, "mid"))
+  pieces.push_str(framed(0, "men"))
+  pieces.push_str(framed(128, "ted"))
+  pieces.push_str(framed(136, ""))
+  out.push("fragments: {raw(port, "/echo", pieces)}")
+
+  var unmasked = String.new()
+  unmasked.push_byte(129)
+  unmasked.push_byte(2)
+  unmasked.push_str("hi")
+  out.push("unmasked: {raw(port, "/echo", unmasked)}")
+  out.push("reserved bit: {raw(port, "/echo", framed(193, "x"))}")
+  out.push("unknown opcode: {raw(port, "/echo", framed(131, "x"))}")
+  out.push("fragmented ping: {raw(port, "/echo", framed(9, "x"))}")
+  out.push("continuation first: {raw(port, "/echo", framed(128, "x"))}")
+  var twice = framed(1, "a")
+  twice.push_str(framed(129, "b"))
+  out.push("message inside a message: {raw(port, "/echo", twice)}")
+  var broken = String.new()
+  broken.push_byte(195)
+  out.push("bad UTF-8: {raw(port, "/echo", framed(129, broken))}")
+  var long = String.new()
+  for i in 0..101 { long.push_byte(97) }
+  out.push("over the limit: {raw(port, "/small", framed(129, long))}")
+  var half = framed(1, long.slice(0, 60))
+  half.push_str(framed(128, long.slice(0, 60)))
+  out.push("over it in fragments: {raw(port, "/small", half)}")
+  var short = String.new()
+  short.push_byte(3)
+  out.push("close with one byte: {raw(port, "/echo", framed(136, short))}")
+  var reserved = String.new()
+  reserved.push_byte(3)
+  reserved.push_byte(237)
+  out.push("close code 1005: {raw(port, "/echo", framed(136, reserved))}")
+
+  let key = "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+  out.push("version 8: {refused(port, "{key}Sec-WebSocket-Version: 8\r\nConnection: Upgrade\r\n")}")
+  out.push("short key: {refused(port, "Sec-WebSocket-Key: YWJj\r\nSec-WebSocket-Version: 13\r\nConnection: Upgrade\r\n")}")
+  out.push("no Connection upgrade: {refused(port, "{key}Sec-WebSocket-Version: 13\r\n")}")
+  var elsewhere = List<String>.new()
+  elsewhere.push(String.from("Origin: http://evil.example"))
+  match websocket.connect(addr, "/echo", elsewhere, 3000) {
+    Ok(_) => { out.push(String.from("other origin: accepted")) }
+    Err(problem) => { out.push("other origin: {problem}") }
+  }
+  match websocket.connect(addr, "/closed", none, 3000) {
+    Ok(_) => { out.push(String.from("not upgraded: accepted")) }
+    Err(problem) => { out.push("not upgraded: {problem}") }
+  }
+
+  var last = websocket.connect(addr, "/echo", none, 3000).unwrap()
+  let f = last.send_text("still here")
+  out.push(shown(last.receive(3000)))
+  stop.request()
+  out.push("at stop: {shown(last.receive(3000))}")
+  return out
+}
+
+fn main() {
+  print(crypto.sha1(""))
+  print(crypto.sha1("abc"))
+  var million = String.new()
+  for i in 0..200 { million.push_byte(97) }
+  print(crypto.sha1(million))
+  print(websocket.accept_key("dGhlIHNhbXBsZSBub25jZQ=="))
+
+  // without a socket, the test client answers the handshake
+  let local = server.test_client(App {})
+  var request = String.from("GET /echo HTTP/1.1\r\nHost: h\r\n")
+  request.push_str(HELLO)
+  request.push_str("\r\n")
+  print("test client: {local.request(request).unwrap().status}")
+
+  let l = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(l).unwrap().port
+  let stop = server.stop_handle()
+  var cfg = server.config()
+  cfg.workers = 2
+  var report = List<String>.new()
+  scope {
+    let s = stop.share()
+    let h = spawn move || client(port, move s)
+    let summary = server.serve(l, Shared.new(App {}), cfg, stop)
+    match h.join() {
+      Ok(r) => { report = move r }
+      Err(e) => { report.push("client thread failed: {e}") }
+    }
+  }
+  for i in 0..report.len() { print(report.at(i)) }
+}

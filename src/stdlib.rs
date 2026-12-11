@@ -74,6 +74,7 @@ pub fn source(key: &str) -> Option<&'static str> {
         "std.config" => Some(include_str!("std/config.yx")),
         "std.http" => Some(include_str!("std/http.yx")),
         "std.http.server" => Some(include_str!("std/http_server.yx")),
+        "std.websocket" => Some(include_str!("std/websocket.yx")),
         "std.unicode" => Some(include_str!("std/unicode.yx")),
         "std.compress" => Some(include_str!("std/compress.yx")),
         "std.kv" => Some(include_str!("std/kv.yx")),

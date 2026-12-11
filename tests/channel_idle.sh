@@ -7,7 +7,7 @@ y="${YERUX_BIN:-target/release/yerux}"
 [[ -x $y ]] || cargo build --release
 tmp="$(mktemp -d /tmp/yerux_idle.XXXXXX)"
 trap 'rm -rf "$tmp"' EXIT
-for case in "channel_idle 0.5" "sync_idle 4.0"; do
+for case in "channel_idle 0.5" "sync_idle 4.0" "websocket_idle 0.5"; do
   read -r name limit <<<"$case"
   for flags in "" "--native"; do
     "$y" build "tests/$name.yx" $flags -o "$tmp/idle" >/dev/null
