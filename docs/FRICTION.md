@@ -1746,3 +1746,15 @@ Naming it would save the search. Seen on 2.0.0 and on main.
 `self.items.remove(self.name)`, with `items` and `name` different fields, is refused: "'self' appears twice in the
 same call and one use modifies or moves it". The two places do not overlap; the workaround is
 `let name = self.name.clone()` first. Seen while writing the Yoke test client.
+
+### 412. A generic method on a temporary built from a `view` argument says "remove `move`"
+
+With `pub fn queue(d: view Db) -> Q` and `fn run<W: t.Worker>(view self, w: view W) -> Int` in other modules,
+`print("{q.queue(d).run(w)}")` is refused with "this function only borrows: remove `move`" under `q.queue(d)`,
+though no `move` is written. `let queue = q.queue(d)` and then `queue.run(w)` works. Seen on 2.1.0 with Yurt's
+`jobs.queue(database).run_due(worker)`.
+
+### 413. `server.Request` does not carry the peer address
+
+A server cannot limit or log requests by client: `Request` has no address, so Yurt's API throttle can only
+count anonymous visitors together, or trust a proxy header.
