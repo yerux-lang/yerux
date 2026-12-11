@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux new NAME --template` scaffolds Yoke, Yawl, Yurt, Yarrow, Yonder, library and CLI projects with locked dependencies, smoke tests and CI.
+
 ## 2.1.1
 
 A panic in an HTTP handler costs one request, not the server; servers no longer stall on idle keep-alive connections.

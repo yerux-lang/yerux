@@ -1,0 +1,11 @@
+// Offline stand-in for Yarrow's HTML rendering surface.
+pub struct Node { html: String }
+
+pub fn stack() -> Node { return Node { html: String.new() } }
+pub fn heading(value: view String) -> Node { return Node { html: "<h1>{value}</h1>" } }
+
+impl Node {
+  fn append(mut self, child: Node) { self.html.push_str(child.html) }
+}
+
+pub fn render(node: view Node) -> String { return node.html.clone() }

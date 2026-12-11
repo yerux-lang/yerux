@@ -1,9 +1,35 @@
 # Proyectos y paquetes
 
 `yerux new app` crea `app/yerux.toml`, `app/src/main.yx` y `app/tests/`.
+
 Desde la raíz del proyecto, `yerux build` genera `target/<nombre>`,
 `yerux run` compila y ejecuta el programa y `yerux test` ejecuta los bloques
 de prueba de `tests/*.yx`.
+
+## Plantillas de proyecto
+
+```sh
+yerux new my-app --template yawl
+cd my-app
+yerux build --locked
+yerux run --locked
+yerux test --locked
+```
+
+Elige `yoke` o `yawl` para una ruta web probada en proceso, `yurt` para
+rutas con nombre, `yarrow` para una vista HTML, `yonder` para una vista
+ASCII, `lib` para una biblioteca con ejecutable de ejemplo, o `cli` para
+un comando que recibe argumentos. La plantilla crea un directorio nuevo con
+`yerux.toml`, `yerux.lock`, `src/`, `tests/`, `README.md`, `.gitignore`
+y un workflow de GitHub Actions que instala Yerux, compila y ejecuta los
+tests con `--locked`.
+
+`new` genera los archivos sin acceder a la red. La primera compilación
+de una plantilla de framework obtiene su dependencia Git. Yawl y Yarrow
+usan etiquetas publicadas. Para Yoke, Yurt y Yonder, cuyos repositorios
+aún no tienen etiquetas, `yerux.lock` fija la versión y el commit público
+exacto. Incluye el lockfile al publicar el proyecto.
+Las plantillas se seleccionan con el driver `yerux new`.
 
 ## Declarar dependencias
 

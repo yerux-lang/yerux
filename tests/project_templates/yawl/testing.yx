@@ -1,0 +1,21 @@
+import yawl
+
+pub struct Browser<S> { app: yawl.App<S> }
+
+pub fn client<S>(app: yawl.App<S>) -> Browser<S> { return Browser<S> { app: move app } }
+
+impl<S> Browser<S> {
+  fn get(view self, path: view String) -> yawl.Response {
+    assert(path.eq("/"))
+    var request = yawl.Request {}
+    match self.app.routes.handler {
+      Some(handler) => {
+        match handler(self.app.site, request) {
+          Ok(response) => { return move response }
+          Err(_) => { return yawl.Response { status: 500, body: String.new() } }
+        }
+      }
+      None => { return yawl.Response { status: 404, body: String.new() } }
+    }
+  }
+}

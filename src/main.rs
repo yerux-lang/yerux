@@ -644,9 +644,19 @@ fn real_main() {
     if args.len() >= 2 && args[1] == "fmt" {
         exit(fmt::run_cli(&args[2..]));
     }
-    if args.len() == 3 && args[1] == "new" {
-        match project::new_project(&args[2]) {
-            Ok(()) => println!("created project: {}", args[2]),
+    if args.get(1).is_some_and(|cmd| cmd == "new") {
+        let (name, template) = match &args[2..] {
+            [name] if !name.starts_with('-') => (name, None),
+            [name, flag, template] if !name.starts_with('-') && flag == "--template" => {
+                (name, Some(template.as_str()))
+            }
+            _ => {
+                eprintln!("{}", cli_help::usage_of("new").unwrap_or_default());
+                exit(2);
+            }
+        };
+        match project::new_project(name, template) {
+            Ok(()) => println!("created project: {name}"),
             Err(e) => {
                 eprintln!("{e}");
                 exit(1);

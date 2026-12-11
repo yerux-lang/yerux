@@ -1,0 +1,20 @@
+// Offline stand-in for the part of Yoke used by the starter.
+pub struct Context {}
+pub struct Response { status: Int, body: String }
+pub struct Abort {}
+pub struct Config {}
+pub struct App<S> { handler: Option<fn(view S, mut Context) -> Result<Response, Abort>> }
+
+pub trait Application {
+  fn setup(view self, app: mut App<Self>)
+}
+
+impl<S> App<S> {
+  fn get(mut self, path: Text, name: Text, handler: fn(view S, mut Context) -> Result<Response, Abort>) {
+    assert(path.eq("/") && name.eq("home"))
+    self.handler = Some(move handler)
+  }
+}
+
+pub fn text(body: view String) -> Response { return Response { status: 200, body: body.clone() } }
+pub fn configure(secret: view String) -> Config { return Config {} }

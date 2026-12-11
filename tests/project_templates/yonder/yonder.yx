@@ -1,0 +1,9 @@
+// Offline stand-in for Yonder's layout surface.
+pub struct Widget { caption: String }
+pub struct Tree { render: Widget }
+pub fn text(value: view String) -> Widget { return Widget { caption: value.clone() } }
+
+pub fn tree(root: view Widget, width: Int, height: Int) -> Tree {
+  assert(width >= root.caption.len() && height > 0)
+  return Tree { render: text(root.caption) }
+}

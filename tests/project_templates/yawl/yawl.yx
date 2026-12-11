@@ -1,0 +1,18 @@
+// Offline stand-in for the part of Yawl used by the starter.
+pub struct Request {}
+pub struct Response { status: Int, body: String }
+pub struct Rejection {}
+pub struct Router<S> { handler: Option<fn(view S, mut Request) -> Result<Response, Rejection>> }
+pub struct App<S> { site: S, routes: Router<S> }
+
+pub fn router<S>() -> Router<S> { return Router<S> { handler: None } }
+
+impl<S> Router<S> {
+  fn get(mut self, path: view String, handler: fn(view S, mut Request) -> Result<Response, Rejection>) {
+    assert(path.eq("/"))
+    self.handler = Some(move handler)
+  }
+}
+
+pub fn app<S>(site: S, routes: Router<S>) -> App<S> { return App<S> { site: move site, routes: move routes } }
+pub fn text(body: view String) -> Response { return Response { status: 200, body: body.clone() } }

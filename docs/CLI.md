@@ -151,10 +151,10 @@ Runs each program once as a warm-up (a failing exit status is a failure) and the
 Create a project.
 
 ```
-yerux new NAME
+yerux new NAME [--template yoke|yawl|yurt|yarrow|yonder|lib|cli]
 ```
 
-Creates NAME/ with yerux.toml, src/main.yx and a tests/ directory. On Linux, `yerux --selfhost new DIRECTORY` preserves existing project files.
+With --template, creates a starter with a manifest, lockfile, source, smoke test, README, .gitignore and GitHub Actions CI. Without it, creates the basic starter. See docs/PACKAGES.md for framework pins.
 
 
 ## `add`
