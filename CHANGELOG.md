@@ -8,6 +8,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - `clone()` on a `shared fn` value copies it (it captures nothing).
 - `std.http.server`: `remote_addr(req)` gives the client's IP. It travels as a header named `:remote-addr`, last in
   `req.headers`, which no client can send.
+- `yerux new NAME --template` scaffolds Yoke, Yawl, Yurt, Yarrow, Yonder, library and CLI projects with tagged framework dependencies, smoke tests and CI.
 
 ## 2.1.2
 

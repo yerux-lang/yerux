@@ -1775,3 +1775,12 @@ would have broken every `server.Request { .. }` literal (Yawl and Yoke build one
 `make().unwrap().body.contains("x")` is refused with "String has no method 'contains'" in a file that does not
 import `std.text`, while `let page = make().unwrap()` followed by `page.body.contains("x")` compiles. The same
 value should find the same methods. Seen on 2.1.2.
+
+### 415. Multipart media type accepts a prefix match
+
+`std.http.server.multipart` in Yerux 2.1.2 accepts media types that merely
+start with `multipart/form-data`. A direct call with an unsupported subtype
+and an otherwise valid empty multipart body returns `Ok`. The URL-encoded
+parser already splits the media type from its parameters, trims it, and
+compares it case-insensitively. Apply the same check to multipart before
+reading the boundary so callers can rely on one media-type contract.

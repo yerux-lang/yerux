@@ -1,0 +1,21 @@
+import yoke
+import yoke.testing
+
+struct Site {}
+
+impl yoke.Application for Site {
+  fn setup(view self, app: mut yoke.App<Site>) {
+    app.get("/", "home", home)
+  }
+}
+
+fn home(_site: view Site, _request: mut yoke.Context) -> Result<yoke.Response, yoke.Abort> {
+  return Ok(yoke.text("Hello from Yoke!"))
+}
+
+pub fn greeting() -> String {
+  var browser = testing.client(Site {}, yoke.configure("local test client without a listener"))
+  let response = browser.get("/")
+  assert(response.status == 200)
+  return response.body.clone()
+}

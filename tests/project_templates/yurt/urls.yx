@@ -1,0 +1,17 @@
+// Offline stand-in for Yurt's named route table.
+pub struct Routes { paths: Map<String, String> }
+
+pub fn conf() -> Routes { return Routes { paths: Map<String, String>.new() } }
+
+impl Routes {
+  fn add(mut self, path: view String, name: view String) -> Result<Bool, String> {
+    self.paths.insert(name.clone(), path.clone())
+    return Ok(true)
+  }
+
+  fn url(view self, name: view String) -> Result<String, String> {
+    let index = self.paths.find(name)
+    if index < 0 { return Err("unknown route") }
+    return Ok(self.paths.vals.at(index).clone())
+  }
+}

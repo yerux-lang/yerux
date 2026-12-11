@@ -1,0 +1,8 @@
+import yurt.urls
+
+pub fn greeting() -> String {
+  var routes = urls.conf()
+  let _ = routes.add("/hello/", "hello").unwrap()
+  let location = routes.url("hello").unwrap()
+  return "Hello from Yurt at {location}"
+}

@@ -1,0 +1,17 @@
+import yawl
+import yawl.testing
+
+struct Site {}
+
+fn home(_site: view Site, _request: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text("Hello from Yawl!"))
+}
+
+pub fn greeting() -> String {
+  var routes = yawl.router<Site>()
+  routes.get("/", home)
+  let browser = testing.client(yawl.app(Site {}, move routes))
+  let response = browser.get("/")
+  assert(response.status == 200)
+  return response.body.clone()
+}

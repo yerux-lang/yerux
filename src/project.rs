@@ -4,6 +4,7 @@
 mod manifest;
 mod resolve;
 mod store;
+mod templates;
 
 use manifest::Manifest;
 pub use resolve::Graph;
@@ -60,11 +61,14 @@ pub fn for_entry(entry: &str) -> Result<Option<Graph>, String> {
     load(&canonical(root)?, Mode::Reuse).map(Some)
 }
 
-pub fn new_project(name: &str) -> Result<(), String> {
+pub fn new_project(name: &str, template: Option<&str>) -> Result<(), String> {
     let root = Path::new(name);
     let package_name = root.file_name().and_then(|s| s.to_str()).unwrap_or(name);
     if !manifest::valid_package(package_name) {
         return Err(format!("invalid package name {package_name:?}"));
+    }
+    if let Some(template) = template {
+        return templates::create(root, package_name, template);
     }
     fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
     fs::create_dir_all(root.join("tests")).map_err(|e| e.to_string())?;

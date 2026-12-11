@@ -1,0 +1,25 @@
+import yoke
+
+pub struct Browser<S> { site: S, app: yoke.App<S> }
+
+pub fn client<S: yoke.Application>(site: S, settings: yoke.Config) -> Browser<S> {
+  var app = yoke.App<S> { handler: None }
+  site.setup(app)
+  return Browser<S> { site: move site, app: move app }
+}
+
+impl<S> Browser<S> {
+  fn get(mut self, path: view String) -> yoke.Response {
+    assert(path.eq("/"))
+    var context = yoke.Context {}
+    match self.app.handler {
+      Some(handler) => {
+        match handler(self.site, context) {
+          Ok(response) => { return move response }
+          Err(_) => { return yoke.Response { status: 500, body: String.new() } }
+        }
+      }
+      None => { return yoke.Response { status: 404, body: String.new() } }
+    }
+  }
+}
