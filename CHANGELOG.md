@@ -4,10 +4,12 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+## 2.1.2
+
+Fixes a slowdown that 2.1.1 introduced in the HTTP server.
+
 - `std.http.server`: keep-alive connections are no longer closed when a new connection arrives and a worker is free
   for it. With 16 or more busy connections this made the server about three times slower.
-
-## Unreleased
 
 ## 2.1.1
 
