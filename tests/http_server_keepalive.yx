@@ -1,0 +1,67 @@
+// mode: run
+// Idle kept-alive connections do not starve the others: with 2 workers and 6 clients that stay connected, a new
+// request is answered at once, and a lone client keeps its connection.
+import std.http.server
+import std.io
+import std.net
+
+struct App {}
+
+impl server.Handler for App {
+  fn handle(view self, req: view server.Request) -> server.Response { return server.text(200, "ok") }
+}
+
+// the answer to one request on `s`, "" when the connection gives nothing
+fn ask(s: view net.TcpStream) -> String {
+  if net.write(s, "GET / HTTP/1.1\r\nHost: h\r\n\r\n").is_err() { return String.new() }
+  match net.read(s, 4096) {
+    Ok(answer) => { return move answer }
+    Err(_) => { return String.new() }
+  }
+}
+
+fn client(port: Int, stop: server.Stop) -> List<String> {
+  var out = List<String>.new()
+  let address = net.address("127.0.0.1", port).unwrap()
+  // alone, a connection is kept through a silence
+  var lone = net.connect(address).unwrap()
+  let first = ask(lone)
+  io.sleep_ms(400)
+  let again = ask(lone)
+  out.push("lone connection kept: {first.contains("keep-alive") && again.starts_with("HTTP/1.1 200")}")
+  var idle = List<net.TcpStream>.new()
+  var served = 0
+  for i in 0..6 {
+    var s = net.connect(address).unwrap()
+    let t = net.set_read_timeout(s, 2000)
+    let answer = ask(s)
+    if answer.starts_with("HTTP/1.1 200") { served = served + 1 }
+    idle.push(move s)
+  }
+  out.push("six more, each staying connected: {served} answered")
+  var fresh = net.connect(address).unwrap()
+  let t = net.set_read_timeout(fresh, 2000)
+  let answer = ask(fresh)
+  out.push("then one more: {answer.starts_with("HTTP/1.1 200")}")
+  stop.request()
+  return out
+}
+
+fn main() {
+  let l = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(l).unwrap().port
+  let stop = server.stop_handle()
+  var cfg = server.config()
+  cfg.workers = 2
+  var report = List<String>.new()
+  scope {
+    let s = stop.share()
+    let h = spawn move || client(port, move s)
+    let summary = server.serve(l, Shared.new(App {}), cfg, stop)
+    match h.join() {
+      Ok(r) => { report = move r }
+      Err(e) => { report.push("client thread failed") }
+    }
+  }
+  for i in 0..report.len() { print(report.at(i)) }
+}

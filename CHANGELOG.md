@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `std.http.server`: workers share one queue, and idle kept-alive connections are closed while others wait. With
+  the default 4 workers, four idle connections used to stall every other client for 5 seconds.
 - WebSocket (FRICTION 365): `std.websocket` (RFC 6455 server end and `ws://` client), `Handler.upgrades` and
   `upgraded` in `std.http.server`, `server.same_origin`, and `crypto.sha1`.
 - The framework packages (Yoke, Yawl, Yurt, Yarrow, Yonder) moved out of this repository to `yerux-lang/<name>`.

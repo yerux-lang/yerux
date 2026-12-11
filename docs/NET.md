@@ -168,10 +168,11 @@ writes time out after `write_timeout_ms`. A refused request is answered with its
 Responses always carry `Content-Length` (not for 1xx, 204, 304), `Connection` and `Server`; a CR, LF or NUL in a
 handler's header name or value is replaced by a blank, so a handler cannot split a response.
 
-**Workers and stop.** `serve` spawns `workers` threads, each with a bounded queue (`queue` connections); the accept
-loop gives every connection to the worker with the fewest connections in flight and waits when its queue is full.
-(`thread_pool_new` is not used: it is a data-parallel pool for `parallel_for` whose workers spin, and a worker here must
-block on its connection queue.) `stop.request()` (from any thread) ends accepting within 100 ms; queued connections are
+**Workers and stop.** `serve` spawns `workers` threads that take accepted connections from one queue (`queue` per
+worker); the accept loop waits when it is full. A connection keeps its worker while it is open, so while
+connections are waiting, a kept-alive one with no request under way is closed (after 100 ms of silence; one that
+never sent anything, after 1 s) and answers carry `Connection: close`: idle browsers cannot hold the whole pool.
+A stream or a WebSocket does keep its worker until it ends: count them in `workers`. `stop.request()` (from any thread) ends accepting within 100 ms; queued connections are
 answered, requests in progress finish with `Connection: close`, idle keep-alive connections are closed, the workers are
 joined and `serve` returns. A handler must not panic: a panic ends its worker thread (the answer is lost and the pool
 shrinks).
