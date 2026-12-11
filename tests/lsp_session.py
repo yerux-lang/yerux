@@ -10,6 +10,7 @@ usage: tests/lsp_session.py [--all]   (default: a sample of renames per project;
        tests/lsp_session.py --imports    (same-package navigation and diagnostics)
        tests/lsp_session.py --types      (editor type diagnostics)
        tests/lsp_session.py --hover       (same-file top-level signatures)
+       tests/lsp_session.py --formatting (format an unsaved buffer, comparing with the CLI formatter)
        tests/lsp_session.py --definition  (same-file top-level go-to-definition)
        tests/lsp_session.py --syntax      (document sync and syntax diagnostics only)
        tests/lsp_session.py --transport   (JSON-RPC framing and lifecycle only)
@@ -135,6 +136,33 @@ def apply_edits(text, edits):
 def checks(path_in_tree, tree, main):
     r = subprocess.run([Y, "check", os.path.join(tree, main)], capture_output=True, text=True)
     return r.returncode == 0, (r.stdout + r.stderr).strip().split("\n")[0][:110]
+
+
+def formatting_session():
+    source = 'fn main(){print("😀");}'
+    with tempfile.TemporaryDirectory() as folder:
+        filename = Path(folder, "main.yx")
+        filename.write_text("fn main() {}\n", encoding="utf-8")
+        buffer = Path(folder, "buffer.yx")
+        buffer.write_text(source, encoding="utf-8")
+        formatted = subprocess.check_output([Y, "fmt", "--stdout", str(buffer)], text=True)
+        assert source != formatted
+        lsp = LSP()
+        try:
+            init = lsp.req("initialize", {"capabilities": {}})
+            assert init["result"]["capabilities"]["documentFormattingProvider"]
+            lsp.note("initialized", {})
+            document = lsp.open(filename, source)
+            options = {"tabSize": 2, "insertSpaces": True}
+            reply = lsp.req("textDocument/formatting", {"textDocument": {"uri": document}, "options": options})
+            assert reply["result"] == [{
+                "range": {"start": {"line": 0, "character": 0},
+                          "end": {"line": 0, "character": len(source.encode("utf-16-le")) // 2}},
+                "newText": formatted,
+            }], reply
+            assert filename.read_text(encoding="utf-8") == "fn main() {}\n"
+        finally:
+            lsp.close()
 
 
 def project_files(p):
@@ -620,6 +648,10 @@ def small_session():
 
 
 if __name__ == "__main__":
+    if "--formatting" in sys.argv:
+        formatting_session()
+        print("lsp formatting: failures 0")
+        sys.exit(0)
     if "--imports" in sys.argv:
         imports_session()
         print("lsp imports: failures %d" % len(fails))

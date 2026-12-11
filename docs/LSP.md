@@ -43,6 +43,10 @@ within the same package. It reads an open module buffer before consulting
 disk. Use `--imports` to exercise both paths and imported diagnostics. Local bindings and navigation
 across package dependencies still require the Rust server.
 
+The selfhost server formats unsaved buffers with its CLI formatter and returns
+a whole-document edit when the text changes. Use `--formatting` to compare
+the edit against `yerux-self fmt --stdout` and check its UTF-16 range.
+
 ## What it does
 
 | Request / notification | Behaviour |

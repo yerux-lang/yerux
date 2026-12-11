@@ -633,6 +633,37 @@ fn item_request(params: view json.Value, documents: view List<Document>, stages:
   return String.from("null")
 }
 
+fn formatting(params: view json.Value, documents: view List<Document>, stages: view String, work: view String) -> String {
+  let uri = match params {
+    Obj(fields) => {
+      let index = json.find(fields, "textDocument")
+      if index < 0 { return String.from("[]") }
+      string_field(fields.at(index).value, "uri")
+    }
+    _ => { return String.from("[]") }
+  }
+  for document in documents {
+    if document.uri != uri { continue }
+    let file = path.join(work, "format.yx")
+    if fs.write(file, document.source).is_err() { return String.from("[]") }
+    var args = String.from("fmt --stdout").split(" ")
+    args.push(move file)
+    match process.run(path.join(stages, "yerux-self"), args) {
+      Ok(output) => {
+        if output.status.code != 0 || output.stdout == document.source { return String.from("[]") }
+        let lines = document.source.split("\n")
+        let last = lines.len() - 1
+        let tail = lines.at(last)
+        let column = utf16_column(tail, tail.len())
+        let text = json.quote(output.stdout)
+        return "[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":{last},\"character\":{column}}}}},\"newText\":{text}}}]"
+      }
+      Err(error) => { return String.from("[]") }
+    }
+  }
+  return String.from("[]")
+}
+
 fn publish(uri: view String, diagnostics: view String) -> Bool {
   let quoted = json.quote(uri)
   return send("{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{{\"uri\":{quoted},\"diagnostics\":[{diagnostics}]}}}}")
@@ -724,11 +755,16 @@ fn run(stages: view String, work: view String) -> Int {
             }
             let id = json.to_string(fields.at(id_index).value)
             if method == "initialize" {
-              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"capabilities\":{{\"definitionProvider\":true,\"hoverProvider\":true,\"textDocumentSync\":{{\"openClose\":true,\"change\":2,\"save\":true}}}},\"serverInfo\":{{\"name\":\"yerux lsp\"}}}}}}") { return 1 }
+              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"capabilities\":{{\"definitionProvider\":true,\"hoverProvider\":true,\"documentFormattingProvider\":true,\"textDocumentSync\":{{\"openClose\":true,\"change\":2,\"save\":true}}}},\"serverInfo\":{{\"name\":\"yerux lsp\"}}}}}}") { return 1 }
             } else if method == "textDocument/definition" || method == "textDocument/hover" {
               let params = json.find(fields, "params")
               var result = String.from("null")
               if params >= 0 { result = item_request(fields.at(params).value, documents, stages, work, method == "textDocument/hover") }
+              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{result}}}") { return 1 }
+            } else if method == "textDocument/formatting" {
+              let params = json.find(fields, "params")
+              var result = String.from("[]")
+              if params >= 0 { result = formatting(fields.at(params).value, documents, stages, work) }
               if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{result}}}") { return 1 }
             } else if method == "shutdown" {
               shutdown = true
