@@ -1769,3 +1769,9 @@ count anonymous visitors together, or trust a proxy header.
 `server.remote_addr(req)` returns it for requests served by `serve` (`tests/http_server_remote_addr.yx`). A new field
 would have broken every `server.Request { .. }` literal (Yawl and Yoke build one), so it is a header whose name
 (`:remote-addr`) a client cannot write.
+
+### 414. A `String` method on a temporary needs `import std.text`
+
+`make().unwrap().body.contains("x")` is refused with "String has no method 'contains'" in a file that does not
+import `std.text`, while `let page = make().unwrap()` followed by `page.body.contains("x")` compiles. The same
+value should find the same methods. Seen on 2.1.2.
