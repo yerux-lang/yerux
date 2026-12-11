@@ -733,11 +733,12 @@ returns a `JoinHandle<T>` whose `join()` gives `Result<T, ThreadPanic>` (`Thread
 (`new`, `load`, `store`, `add`, `add_wrapping`, `swap`, `compare_swap`), `Locked<T>` (`new`, `with(|v| ..)`,
 `with_view(|v| ..)` = read-only view under the same exclusive lock as `with`, `take`), `Shared<T>` (`new`, `clone` = reference-count bump, `get`, and the methods of its
 content). `Mutex<T>` (facade over `Locked`: methods `update`, `with`, `with_view`, and the free functions `mutex_update`, `mutex_with`, `mutex_with_view` as aliases) and `RwLock<T>` (`rwlock_read`,
-`rwlock_write`; spinning, no fairness). Channels: `Sender<T>.bounded(n)` / `.unbounded()` return `(Sender<T>, Receiver<T>)`;
+`rwlock_write`; no fairness). Channels: `Sender<T>.bounded(n)` / `.unbounded()` return `(Sender<T>, Receiver<T>)`;
 `send(v) -> Bool`, `recv() -> Option<T>` (None when closed and drained), `recv_timeout(ms)`, and `clone()` on either endpoint.
 Receivers compete for items in one queue. `close()` on any endpoint stops all sends, as does dropping the last sender
 or the last receiver. Remaining receivers can drain queued items. `select2(a, b, timeout_ms)` polls two receivers of the
-same item type. `thread_pool_new(n)` supports `parallel_for(a, b, f)`, `thread_pool_map` and an explicit `close()`.
+same item type. Waiting threads sleep: `send` and `recv` until woken, the timed waits in pauses of at most 1 ms.
+`thread_pool_new(n)` supports `parallel_for(a, b, f)`, `thread_pool_map` and an explicit `close()`.
 `parallel for i in a..b { .. }` / `parallel for x in list { .. }` runs iterations on worker lanes.
 
 ```yx
@@ -790,7 +791,7 @@ Rules that follow from the language and apply to the calls below:
 | `std.http.server` | HTTP/1.1 server: bounded strict parser, `Request`/`Response`, router with path parameters, typed routes, worker pool, timeouts, ordered stop; multipart, static files, query binding, bearer tokens, JSON errors | [NET.md](NET.md#stdhttpserver) |
 | `std.config` | validated TOML file with typed getters and explicit environment-variable overrides | [STDLIB_IO.md](STDLIB_IO.md#stdconfig) |
 | `std.caps` | `Fs`/`Net`/`Process`/`Env` capability values: narrowed grants with runtime checks over fs/net/process/env | [CAPABILITIES.md](CAPABILITIES.md) |
-| `std.sync` | `once()`, `barrier(n)`, `semaphore(n)` (spinning coordination primitives) | [STDLIB_SYNC.md](STDLIB_SYNC.md) |
+| `std.sync` | `once()`, `barrier(n)`, `semaphore(n)` (coordination primitives) | [STDLIB_SYNC.md](STDLIB_SYNC.md) |
 | `std.log` | minimum-level logger with stdout/stderr sink, plus convenience functions to stderr | [STDLIB_IO.md](STDLIB_IO.md#stdlog) |
 | `std.kv` | persistent string/int/bool store in one file (atomic updates, single writer) | [STDLIB_KV.md](STDLIB_KV.md) |
 | `std.compress` | gzip (`gzip`/`gunzip`) and run-length encoding (`compress`/`decompress`) | [STDLIB_COMPRESS.md](STDLIB_COMPRESS.md) |

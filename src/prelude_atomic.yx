@@ -38,6 +38,16 @@ impl Atomic<Int> {
     fn add_wrapping(view self, value: Int) -> Int {
         return __atomic_fetch_add(__box_address(self.word), value)
     }
+
+    // For std.sync: sleep while the low 32 bits still read `seen` (it may
+    // return early), and wake every sleeper.
+    fn __wait(view self, seen: Int) {
+        __futex_park(__box_address(self.word), seen)
+    }
+
+    fn __wake(view self) {
+        __futex_wake(__box_address(self.word), 2147483647)
+    }
 }
 
 fn __atomic_bool_word(value: Bool) -> Int {

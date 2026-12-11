@@ -386,7 +386,7 @@ Fixed in the program: an input that is not UTF-8 was reported as a bare `cannot 
 14. **Braces in string literals must be doubled; the diagnostic points at the first brace.**
     `assert(f("{ \"a\": 1 }"))` gives "this `{` in a string is never closed" at the first brace; `{{` and `}}` are
     literal braces. Only the diagnostic is affected; the program is valid once the braces are doubled.
-15. **Blocking channel receive spins, and contention grows with the worker count.** Repro: `schedsim run 20000 3 8 7`
+15. **(Fixed: receivers now sleep, FRICTION 402.) Blocking channel receive spins, and contention grows with the worker count.** Repro: `schedsim run 20000 3 8 7`
     (native): 3.92 s wall, 17.1 s user, against 1.19 s with 4 workers. The workers spin on `recv` while the queue is
     empty and all of them take the one queue lock. The C backend with 4 workers takes 3.46 s for the same run.
 16. **An invalid UTF-8 byte rejects the whole file.** `jsonl` reads a file as a `String`, so a single bad byte stops

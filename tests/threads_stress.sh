@@ -19,16 +19,30 @@ from pathlib import Path
 
 native, oracle, golden, repetitions = sys.argv[1:]
 expected = Path(golden).read_bytes()
+# a fixture that ends in a panic says so in its .code file
+code_file = Path(golden).with_suffix(".code")
+code = int(code_file.read_text()) if code_file.exists() else 0
+# stderr: the .stderr file when there is one, else nothing but the reports of panics recovered at `join`
+errors_file = Path(golden).with_suffix(".stderr")
+errors = errors_file.read_bytes() if errors_file.exists() else None
+allocator = (b"allocs: ", b"frees: ", b"live: ")
 for run in range(1, int(repetitions) + 1):
     left = subprocess.run([native], capture_output=True, timeout=10)
     right = subprocess.run([oracle], capture_output=True, timeout=10)
+    native_errors = b"".join(l for l in left.stderr.splitlines(True) if not l.startswith(allocator))
+    if errors is None:
+        reported = all(l.startswith((b"panic: ", b"  at ")) for l in right.stderr.splitlines())
+    else:
+        reported = right.stderr == errors
     if (
-        left.returncode != 0
-        or right.returncode != 0
+        left.returncode != code
+        or right.returncode != code
         or left.stdout != expected
         or right.stdout != expected
-        or b"live: 0" not in left.stderr.splitlines()
-        or right.stderr
+        or not reported
+        or native_errors != right.stderr
+        # a process that ends in a panic does not report its live allocations
+        or (code == 0 and b"live: 0" not in left.stderr.splitlines())
     ):
         raise SystemExit(
             f"{golden}, repetition {run}: expected {expected!r}\n"

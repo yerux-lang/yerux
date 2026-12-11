@@ -1687,9 +1687,47 @@ With `src/hola.yx` and `tests/hola.yx`, `import hola` in the test is "import cyc
 tests/hola.yx". The message does not say that the file's own name shadows the module under `src/`.
 
 
+### 402. Channel receives busy-wait, so an idle HTTP server burns every core
+
+**Fixed.** `recv` and a `send` on a full channel sleep on a futex; `recv_timeout` and `select2` pause up to 1 ms
+between polls. `ThreadPool`, `RwLock` and `std.sync` (`Once`, `Barrier`, `Semaphore`) sleep on a futex too
+(`tests/channel_idle.sh` measures all of them).
+
+`Receiver.recv` (`src/prelude_threads.yx`) is a `while true` over `__channel_try_recv` with no wait or yield;
+`recv_timeout`, `send` on a full channel and `select2` are written the same way. Each idle worker of
+`http.server.serve` sits in `recv`, so a listening server with no clients uses all the processor: a yarrow example
+(40 workers, Yerux 2.0.0, no connections) held about 1100% CPU for nine minutes, one thread in `accept` and the
+others running. It affects every program built on channels. Expected: receivers block (futex or condition
+variable) until a send or a close.
+
+### 403. `derive FromForm for A, B` reports a misleading error
+
+The list form is "expected 'fn', 'struct', ..." at a later line. Either accept the list or say that `derive` takes
+one type per line.
+
+### 404. A package cannot be tested with the import paths its users write
+
+In the root tests of a package, `import yawl.testing` is not found and only `import testing` works, while every
+dependent writes `import yawl.testing`.
+
+### 405. A `shared fn` value cannot be copied or cloned
+
+A router that registers one handler for several methods (`any`) cannot store the same `shared fn` twice: it is
+"not copied" and has no `clone`. Yawl stores an index to the first entry instead.
+
+### 406. A user method named `at` is not found
+
+`impl Fields { fn at(view self, name: view String) -> String }` compiles, but calling `self.at(name)` reports
+"type typed.Fields has no method 'at'". Renaming it fixes it.
+
+### 407. Traits cannot declare constructors
+
+Every trait method must take `self`, so generic code cannot build a `T` (`T.from_json(..)`, `T.extract(req)`).
+Libraries ask the caller for a blank value instead, and a web framework cannot build handler arguments by type.
+
 401 does not reproduce on 2.0.0 with a `yerux.toml`: it is 371, fixed there.
 
-### 402. A diagnostic names the hidden receiver of a method called on a temporary
+### 408. A diagnostic names the hidden receiver of a method called on a temporary
 
 With `fn bump(mut self)`, `F { n: 1 }.bump()` says "cannot lend '$receiver1' as `mut`: it was declared with `let`"
 and suggests `var`. `$receiver1` is a name of the compiler; the message should speak of the temporary. Found while

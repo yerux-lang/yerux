@@ -82,13 +82,13 @@ same exclusive futex mutex and scoped-borrow restrictions as `Locked`.
 
 `RwLock<T>` offers `rwlock_read` and `rwlock_write` scoped callback APIs.
 Readers increment a shared count, so multiple readers can proceed together;
-writers claim an exclusive flag and wait for active readers. Acquisition is
-spin-based and does not guarantee fairness. A panic inside a callback can
+writers claim an exclusive flag and wait for active readers. Waiting threads
+sleep on a futex; there is no fairness guarantee. A panic inside a callback can
 leave the lock held; panic-safe release for `RwLock` is not implemented.
 The prelude atomics remain `Atomic<Int>` and `Atomic<Bool>` with sequentially
 consistent operations. `Sender<T>.bounded(capacity)` and
 `Sender<T>.unbounded()` create typed multi-producer, multi-consumer endpoints. `send`, `recv` and `close`
-are available. Bounded sends and empty receives spin while they wait; queues
+are available. Bounded sends and empty receives sleep while they wait; queues
 share one exclusive lock, and removing from the queue front is linear in queue
 length. Dropping the final sender closes the channel after queued values are
 drained. Dropping the last receiver makes later sends return `false`.
@@ -167,8 +167,9 @@ both have queued items. For any number of receivers use `sync.select` / `sync.se
 ([STDLIB_SYNC.md](STDLIB_SYNC.md)).
 `tests/concurrency_channel.yx`, `tests/concurrency_receiver_clone.yx` and `examples/concurrency_channels.yx` show
 bounded back-pressure, unbounded transfer, and draining after close. Both
-`send` on a full bounded queue and `recv` on an empty open queue spin until
-progress is possible. Queue removal from the front is linear in queue length.
+`send` on a full bounded queue and `recv` on an empty open queue sleep (futex)
+until progress is possible; `recv_timeout` and `select2` poll with pauses that
+grow up to 1 ms. Queue removal from the front is linear in queue length.
 
 ```yerux
 let (tx, rx) = Sender<Int>.bounded(2)
@@ -185,8 +186,8 @@ print(rx.recv().is_none())
 mutation and `mutex_with_view`/`mutex_with` when the callback returns an owned
 result. The callback keeps the lock held, so it must not block or wait for another worker (the cases the checker rejects, also for the `RwLock` callbacks, are under [Locks and waiting](#locks-and-waiting)). `RwLock<T>` exposes `rwlock_read` and
 `rwlock_write`; several
-read callbacks may overlap, while a write callback is exclusive. Acquisition
-spins and does not promise writer fairness. A panic in an RwLock callback can
+read callbacks may overlap, while a write callback is exclusive. Waiters
+sleep; writer fairness is not promised. A panic in an RwLock callback can
 leave it held. `Atomic<Int>` and `Atomic<Bool>` expose sequentially consistent
 load/store and compare-and-swap operations (integer atomics also provide
 `add`).

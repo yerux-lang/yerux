@@ -29,14 +29,20 @@ impl Show for ThreadPanic {
     }
 }
 
-// Typed MPMC queue. Capacity 0 means unbounded. send/recv are synchronous
-// and spin while a bounded queue is full or an open queue is empty.
+// Typed MPMC queue. Capacity 0 means unbounded. send/recv are synchronous:
+// they sleep on a futex while a bounded queue is full or an open queue is
+// empty. `ready` and `space` count the changes a sleeper waits for. The timed
+// waits (recv_timeout, select2) poll with pauses that grow up to 1 ms.
 struct ChannelState<T> {
     queue: List<T>,
     capacity: Int,
     closed: Bool,
     receiver_count: Int,
     sender_count: Int,
+    ready: Box<Int>,
+    space: Box<Int>,
+    receivers_asleep: Int,
+    senders_asleep: Int,
 }
 
 struct Sender<T> { state: Shared<Locked<ChannelState<T>>> }
@@ -58,6 +64,7 @@ fn __channel_try_send<T>(state: view Locked<ChannelState<T>>, value: T) -> (Int,
         return (0, Some(move value))
     }
     state.locked_value().queue.push(move value)
+    if state.locked_value().receivers_asleep > 0 { __channel_signal(__box_address(state.locked_value().ready), 1) }
     return (1, Option<T>.None)
 }
 
@@ -65,9 +72,66 @@ fn __channel_try_recv<T>(state: view Locked<ChannelState<T>>) -> (Bool, Option<T
     let held = __lock_word(__box_address(state.mutex))
     if state.locked_value().queue.len() > 0 {
         let item = state.locked_value().queue.remove(0)
+        if state.locked_value().senders_asleep > 0 { __channel_signal(__box_address(state.locked_value().space), 1) }
         return (state.locked_value().closed, Some(move item))
     }
     return (state.locked_value().closed, Option<T>.None)
+}
+
+fn __channel_signal(address: Int, count: Int) {
+    __atomic_fetch_add(address, 1)
+    __futex_wake(address, count)
+}
+
+fn __channel_shut<T>(state: mut ChannelState<T>) {
+    state.closed = true
+    __channel_signal(__box_address(state.ready), 2147483647)
+    __channel_signal(__box_address(state.space), 2147483647)
+}
+
+// Sleep until an item arrives or the channel closes. The count is read under
+// the lock that guards the queue, so a later change makes the park return.
+fn __channel_sleep_recv<T>(state: view Locked<ChannelState<T>>) {
+    let (address, seen) = state.with(|s| {
+        if s.closed || s.queue.len() > 0 { return (0, 0) }
+        s.receivers_asleep = s.receivers_asleep + 1
+        let address = __box_address(s.ready)
+        return (address, __atomic_load(address))
+    })
+    if address == 0 { return }
+    __futex_park(address, seen)
+    state.with(|s| s.receivers_asleep = s.receivers_asleep - 1)
+}
+
+// The same for a sender of a full bounded channel.
+fn __channel_sleep_send<T>(state: view Locked<ChannelState<T>>) {
+    let (address, seen) = state.with(|s| {
+        if s.closed || s.capacity == 0 || s.queue.len() < s.capacity { return (0, 0) }
+        s.senders_asleep = s.senders_asleep + 1
+        let address = __box_address(s.space)
+        return (address, __atomic_load(address))
+    })
+    if address == 0 { return }
+    __futex_park(address, seen)
+    state.with(|s| s.senders_asleep = s.senders_asleep - 1)
+}
+
+// The pause after the `round`th empty poll: none for 64 rounds, then from 1 us
+// doubling up to 1 ms.
+fn __channel_pause(round: Int) {
+    if round < 64 { return }
+    var ns = 1000
+    var step = 64
+    while step < round && ns < 1000000 {
+        ns = ns * 2
+        step = step + 1
+    }
+    if ns > 1000000 { ns = 1000000 }
+    let ts = __alloc(32)
+    __store64(ts, 0)
+    __store64(ts + 8, ns)
+    __syscall(35, ts, ts + 16, 0, 0, 0, 0)
+    __free(ts)
 }
 
 impl<T> Sender<T> {
@@ -75,6 +139,7 @@ impl<T> Sender<T> {
         if capacity < 0 { panic("channel capacity cannot be negative") }
         let state = Shared.new(Locked.new(ChannelState<T> {
             queue: List<T>.new(), capacity: capacity, closed: false, receiver_count: 1, sender_count: 1,
+            ready: Box.new(0), space: Box.new(0), receivers_asleep: 0, senders_asleep: 0,
         }))
         return (Sender<T> { state: state.clone() }, Receiver<T> { state: move state })
     }
@@ -82,6 +147,7 @@ impl<T> Sender<T> {
     fn unbounded() -> (Sender<T>, Receiver<T>) {
         let state = Shared.new(Locked.new(ChannelState<T> {
             queue: List<T>.new(), capacity: 0, closed: false, receiver_count: 1, sender_count: 1,
+            ready: Box.new(0), space: Box.new(0), receivers_asleep: 0, senders_asleep: 0,
         }))
         return (Sender<T> { state: state.clone() }, Receiver<T> { state: move state })
     }
@@ -98,12 +164,13 @@ impl<T> Sender<T> {
             if status > 0 { return true }
             if status < 0 { return false }
             pending = item.unwrap()
+            __channel_sleep_send(self.state.get())
         }
         return false
     }
 
     fn close(view self) {
-        self.state.get().with(|state| state.closed = true)
+        self.state.get().with(|state| __channel_shut(state))
     }
 }
 
@@ -111,7 +178,7 @@ impl<T> Drop for Sender<T> {
     fn drop(mut self) {
         self.state.get().with(|state| {
             state.sender_count = state.sender_count - 1
-            if state.sender_count == 0 { state.closed = true }
+            if state.sender_count == 0 { __channel_shut(state) }
         })
     }
 }
@@ -126,21 +193,25 @@ impl<T> Receiver<T> {
         while true {
             let (closed, item) = __channel_try_recv(self.state.get())
             if item.is_some() || closed { return item }
+            __channel_sleep_recv(self.state.get())
         }
         return None
     }
 
     fn close(view self) {
-        self.state.get().with(|state| state.closed = true)
+        self.state.get().with(|state| __channel_shut(state))
     }
 
     fn recv_timeout(view self, timeout_ms: Int) -> Option<T> {
         if timeout_ms < 0 { panic("channel timeout cannot be negative") }
         let deadline = __channel_monotonic_ns() + timeout_ms * 1000000
+        var round = 0
         while true {
             let (closed, item) = __channel_try_recv(self.state.get())
             if item.is_some() || closed { return item }
             if __channel_monotonic_ns() >= deadline { return None }
+            __channel_pause(round)
+            round = round + 1
         }
         return None
     }
@@ -150,7 +221,7 @@ impl<T> Drop for Receiver<T> {
     fn drop(mut self) {
         self.state.get().with(|state| {
             state.receiver_count = state.receiver_count - 1
-            if state.receiver_count == 0 { state.closed = true }
+            if state.receiver_count == 0 { __channel_shut(state) }
         })
     }
 }
@@ -160,6 +231,7 @@ impl<T> Drop for Receiver<T> {
 fn select2<T>(left: view Receiver<T>, right: view Receiver<T>, timeout_ms: Int) -> Option<(Int, T)> {
     if timeout_ms < 0 { panic("channel timeout cannot be negative") }
     let deadline = __channel_monotonic_ns() + timeout_ms * 1000000
+    var round = 0
     while true {
         let (left_closed, left_item) = __channel_try_recv(left.state.get())
         if left_item.is_some() { return Some((0, left_item.unwrap())) }
@@ -167,6 +239,8 @@ fn select2<T>(left: view Receiver<T>, right: view Receiver<T>, timeout_ms: Int) 
         if right_item.is_some() { return Some((1, right_item.unwrap())) }
         if left_closed && right_closed { return None }
         if __channel_monotonic_ns() >= deadline { return None }
+        __channel_pause(round)
+        round = round + 1
     }
     return None
 }
@@ -295,10 +369,13 @@ fn mutex_with_view<T, R>(lock: view Mutex<T>, body: view fn(view T) -> R) -> R {
 
 // Reader/writer lock: readers increment a shared count after checking the
 // writer flag, then recheck it to close the writer/read race. Writers claim
-// the flag and wait for the count to reach zero. The lock is spin-based.
+// the flag and wait for the count to reach zero. Waiters sleep on a futex:
+// readers and other writers on `writer`, the writer draining readers on
+// `readers`. `asleep` counts them, so an uncontended unlock makes no syscall.
 struct RwLock<T> {
     readers: Box<Int>,
     writer: Box<Int>,
+    asleep: Box<Int>,
     value: Locked<T>,
 }
 
@@ -308,21 +385,36 @@ impl<T> RwLock<T> {
         return RwLock<T> {
             readers: Box.new(0),
             writer: Box.new(0),
+            asleep: Box.new(0),
             value: Locked.new(move value),
         }
+    }
+}
+
+fn __rw_sleep(asleep: Int, address: Int, seen: Int) {
+    __atomic_fetch_add(asleep, 1)
+    __futex_park(address, seen)
+    __atomic_fetch_add(asleep, -1)
+}
+
+// The last reader to leave wakes a writer that waits for it.
+fn __rw_read_unlock(readers: Int, writer: Int, asleep: Int) {
+    if __atomic_fetch_add(readers, -1) == 1 && __atomic_load(writer) != 0 && __atomic_load(asleep) > 0 {
+        __futex_wake(readers, 2147483647)
     }
 }
 
 fn __rw_read_lock<T>(lock: view RwLock<T>) -> Int {
     let readers = __box_address(lock.readers)
     let writer = __box_address(lock.writer)
+    let asleep = __box_address(lock.asleep)
     while true {
-        while __atomic_load(writer) != 0 {}
+        while __atomic_load(writer) != 0 { __rw_sleep(asleep, writer, 1) }
         __atomic_fetch_add(readers, 1)
         if __atomic_load(writer) == 0 {
             return readers
         }
-        __atomic_fetch_add(readers, -1)
+        __rw_read_unlock(readers, writer, asleep)
     }
     return readers
 }
@@ -330,15 +422,20 @@ fn __rw_read_lock<T>(lock: view RwLock<T>) -> Int {
 fn __rw_write_lock<T>(lock: view RwLock<T>) -> Int {
     let writer = __box_address(lock.writer)
     let readers = __box_address(lock.readers)
-    while __atomic_cmpxchg(writer, 0, 1) != 0 {}
-    while __atomic_load(readers) != 0 {}
+    let asleep = __box_address(lock.asleep)
+    while __atomic_cmpxchg(writer, 0, 1) != 0 { __rw_sleep(asleep, writer, 1) }
+    while true {
+        let inside = __atomic_load(readers)
+        if inside == 0 { break }
+        __rw_sleep(asleep, readers, inside)
+    }
     return writer
 }
 
 fn rwlock_read<T, R>(lock: view RwLock<T>, body: view fn(view T) -> R) -> R {
     let held = __rw_read_lock(lock)
     let result = body(lock.value.locked_value())
-    __atomic_fetch_add(held, -1)
+    __rw_read_unlock(held, __box_address(lock.writer), __box_address(lock.asleep))
     return result
 }
 
@@ -346,6 +443,7 @@ fn rwlock_write<T, R>(lock: view RwLock<T>, body: view fn(mut T) -> R) -> R {
     let held = __rw_write_lock(lock)
     let result = body(lock.value.locked_value())
     __atomic_store(held, 0)
+    if __atomic_load(__box_address(lock.asleep)) > 0 { __futex_wake(held, 2147483647) }
     return result
 }
 
@@ -359,6 +457,10 @@ struct ThreadPoolState {
     chunk: Int,
     body: Int,
     closed: Bool,
+    // futex words: `work` changes when there is a new round or the pool
+    // closes, `done` when the last worker finishes a round
+    work: Box<Int>,
+    done: Box<Int>,
 }
 
 struct ThreadPool {
@@ -370,9 +472,15 @@ struct ThreadPool {
 fn __thread_pool_worker(state: Shared<Locked<ThreadPoolState>>) -> Int {
     var seen = 0
     while true {
-        let (closed, generation) = state.get().with_view(|s| (s.closed, s.generation))
+        let (closed, generation, work, count) = state.get().with(|s| {
+            let work = __box_address(s.work)
+            return (s.closed, s.generation, work, __atomic_load(work))
+        })
         if closed { return 0 }
-        if generation == seen { continue }
+        if generation == seen {
+            __futex_park(work, count)
+            continue
+        }
         seen = generation
         while true {
             let (first, limit, body) = state.get().with(|s| {
@@ -388,6 +496,7 @@ fn __thread_pool_worker(state: Shared<Locked<ThreadPoolState>>) -> Int {
         }
         state.get().with(|s| {
             s.remaining = s.remaining - 1
+            if s.remaining == 0 { __channel_signal(__box_address(s.done), 2147483647) }
             return 0
         })
     }
@@ -408,14 +517,23 @@ impl ThreadPool {
             s.body = address
             s.remaining = self.worker_count
             s.generation = s.generation + 1
+            __channel_signal(__box_address(s.work), 2147483647)
             return 0
         })
-        while self.state.get().with_view(|s| s.remaining > 0) {}
+        while true {
+            let (remaining, done, count) = self.state.get().with(|s| {
+                let done = __box_address(s.done)
+                return (s.remaining, done, __atomic_load(done))
+            })
+            if remaining <= 0 { break }
+            __futex_park(done, count)
+        }
     }
 
     fn close(mut self) {
         self.state.get().with(|s| {
             s.closed = true
+            __channel_signal(__box_address(s.work), 2147483647)
             return 0
         })
         while self.threads.len() > 0 {
@@ -429,6 +547,7 @@ fn thread_pool_new(count: Int) -> ThreadPool {
     if n < 1 { n = 1 }
     let state = Shared.new(Locked.new(ThreadPoolState {
         generation: 0, remaining: 0, next: 0, end: 0, chunk: 1, body: 0, closed: false,
+        work: Box.new(0), done: Box.new(0),
     }))
     var threads = List<Int>.new()
     for _ in 0..n {
