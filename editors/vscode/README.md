@@ -46,7 +46,7 @@ If VS Code cannot see `yerux` (typical when it is started from the application l
 Each [release](https://github.com/yerux-lang/yerux/releases) of Yerux has the `.vsix`:
 
 ```sh
-curl -fsSLO https://github.com/yerux-lang/yerux/releases/download/v2.1.0/yerux-0.4.0.vsix
+curl -fsSLO https://github.com/yerux-lang/yerux/releases/download/v2.1.1/yerux-0.4.0.vsix
 code --install-extension yerux-0.4.0.vsix
 ```
 

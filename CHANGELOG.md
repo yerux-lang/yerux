@@ -4,6 +4,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+## 2.1.1
+
+A panic in an HTTP handler costs one request, not the server; servers no longer stall on idle keep-alive connections.
+
 - Fixed: when a worker thread panicked, locks taken by the destructors that ran while it unwound were left poisoned,
   so a thread that had received from a channel made the channel panic for everyone else.
 - `std.http.server`: a worker whose handler panics is replaced. Before, each panic removed one worker, and two could
