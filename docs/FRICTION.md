@@ -1493,10 +1493,12 @@ under the mangled name of the target type, in both compilers. Now the name uses 
 the function is found in any module (SPEC.md 4.2); two that fit and belong to neither type's module are an error.
 `yerux-self` also says now when a function of that name has the wrong signature, as `yerux` did.
 
-### 364. Open: a variant with the name of a struct of its module
+### 364. Fixed: a variant with the name of a struct of its module
 
-`enum Layer { Cors(Cors) }` with `struct Cors` in a module gives `enum yawl.Layer<S> has no variant 'yawl.Cors'`: the
-module rewriter qualifies the variant in a pattern too. The struct is `CorsRules`.
+`enum Layer { Cors(Cors) }` with `struct Cors` in a module gave `enum yawl.Layer<S> has no variant 'yawl.Cors'`: the
+Rust module rewriter qualified the variant in a pattern too. `Name(..)` is never a use of a struct (structs are built
+with braces), nor is a unit variant nested in a pattern, so both keep their name. The self-hosted resolver did not have
+the bug. Test: `tests/mod_ok/variant_type_names`.
 
 ### 365. Open: missing for a web framework
 
@@ -1519,12 +1521,18 @@ also needs field names and selected values. Yerux has no user-defined derives or
 `Question` declares its projection with `impl admin.Model`; the table is generated from that projection and the
 registered columns.
 
-### 367. An explicitly specialized function is not a function value
+### 367. Open: an explicitly specialized function is not a function value
 
 Given `fn identity<T>(x: T) -> T { return move x }` and `fn use(f: view fn(Int) -> Int) { print(f(1)) }`,
-`use(identity<Int>)` fails to parse and `use(identity)` reports both “cannot be used as a value yet” and
-“variable 'identity' does not exist”. In `yurt.as_view` a non-capturing closure supplies the concrete call
-and can be stored as a `shared fn`. Related to the diagnostic parity in 305.
+`use(identity<Int>)` and `let g = identity<Int>` fail with “expected an expression”. A closure (`|x| identity(x)`,
+which the diagnostic of `use(identity)` suggests) does the job, including as a `shared fn` in `yurt.as_view`.
+The second, false “variable 'identity' does not exist” that followed that diagnostic is fixed
+(`tests/e2635_generic_function_as_argument.yx`).
+
+Proposal: parse `name<Types>` not followed by `(`, `.` or `{` as a function item with explicit type arguments (the
+parsers already back out of `a < b` when no `>` closes a type list); the checker instantiates it as a call with
+`ExplicitTypes` would and builds the same thunk as for a plain named function. It touches both parsers, both checkers
+and the self-hosted monomorphiser, so it is a feature rather than a fix.
 
 ### 368. A library cannot return a borrowed row
 
@@ -1532,26 +1540,27 @@ and can be stored as a `shared fn`. Related to the diagnostic parity in 305.
 is rejected at `view`. Unlike the built-in list accessor, a user method cannot tie the lifetime of its
 return value to `self`. The toolkit exposes `rows.at(index)` on the snapshot and clones for `get()`.
 
-### 369. Tuple literals can lose Text-to-String coercion through List.set
+### 369. Fixed: tuple literals lost their Text-to-String coercion through `List.set`
 
-The routing test in `examples/polls/tests/tutorial.yx` accepts
-`args.push(("id", "42"))` for `List<(String, String)>`. In that test, replacing the explicit
-`String.from` calls in `args.set(0, (String.from("id"), String.from("x")))` with literals produces
-“argument 3 of '__worker_list_set' is (Text, Text), but T was already fixed to (String, String)”.
-The comparable standalone `main` is accepted.
+With workers, `list.set(i, v)` of an element that owns memory becomes a call of a generic library function, which did
+not type `v` by the list: `args.set(0, ("id", "x"))` was rejected in `yerux`. The value is now typed by the list.
+`yerux-self` native code could not build such a program either (the function was cut from the library it links).
+Test `tests/worker_list_set_literals.yx`. The IR of `set` in this case still differs between the two lowerers, with
+the same behaviour.
 
-### 370. An interpolated integer can be inferred as the app's generic parameter
+### 370. Fixed: an interpolated integer could be inferred as the app's generic parameter
 
-Adding `print("listening on http://localhost:{port}")` before `server.serve` in
-`frameworks/yurt/src/yurt.yx` failed while checking the module. It says argument 2 of
-`std__fmt_val` is Int but T was already fixed to S. An isolated generic function that interpolates
-a port works. The generic server wrapper leaves the startup message to the caller.
+Adding `print("listening on http://localhost:{port}")` before `server.serve` in the generic `yurt.serve<S>` failed
+with “argument 2 of `std__fmt_val` is Int but T was already fixed to S”. It no longer reproduces: that `print` now
+builds with the Polls example. `tests/mod_ok/generic_interpolation` keeps the case (an imported generic function that
+interpolates an integer, in a program with workers).
 
-### 371. A test with the same basename as a src module imports itself
+### 371. Fixed: a test with the same basename as a `src` module imported itself
 
-`examples/polls/tests/polls.yx` with `import polls` gives an import cycle on the test file, even though
-the package module lives at `src/polls.yx`. This follows the current local-before-src search order
-(SPEC §6.4). The tutorial tests use `tests/tutorial.yx`.
+`tests/polls.yx` with `import polls` gave an import cycle on the test file, although the package module is
+`src/polls.yx`: the local-before-`src` search order (SPEC §6.4) found the importing file itself. In a package, both
+compilers now take the `src` module in that case. Outside a package, a file that imports itself is still an error.
+Tests: `tests/project_self_import.sh`, `tests/selfhost_test.sh`.
 
 ### 372. The Rust CLI separates project locks from native tests and run arguments
 

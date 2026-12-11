@@ -21,23 +21,6 @@ See [CONTRIBUTING.md](../CONTRIBUTING.md#run-the-tests) for options, prerequisit
 | Documentation and public API | [doctests.sh](doctests.sh), [docs_links.sh](docs_links.sh), [api_check.sh](api_check.sh) |
 | Backend output and platform checks | [compare.sh](compare.sh), [a64_all.sh](a64_all.sh), [win_smoke.sh](win_smoke.sh) |
 | Programs and real examples | [programs.sh](programs.sh), [real_programs.sh](real_programs.sh) |
-
-### Framework packages
-
-Run [`tests/frameworks.sh`](frameworks.sh) separately from `run_all.sh`. It discovers each `yerux.toml`
-under [`frameworks/`](../frameworks/README.md) and runs the tests in that package's `src/` and `tests/`
-directories. This includes both inline example tests and project test files. The final `N/M` counts
-successful package invocations and reports how many had no tests. Any failed package gives a nonzero exit.
-
-The runner uses `target/release/yerux` by default and does not build it. Point `YERUX_BIN` at another
-compiler built from the checkout if needed:
-
-```sh
-YERUX_BIN=target/debug/yerux bash tests/frameworks.sh
-```
-
-Each test can compile a separate executable, so testing all frameworks adds a separate serial compile pass.
-
 ## Add a test
 
 | What it checks | Where it goes |

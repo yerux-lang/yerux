@@ -409,7 +409,15 @@ impl Loader<'_> {
             let local = self.root.join(&rel);
             let in_src = std::path::absolute(&self.files[file].path)
                 .is_ok_and(|path| path.starts_with(&src));
-            if owner.is_some() || in_src || !source_exists(&local) {
+            // `tests/polls.yx` with `import polls` means `src/polls.yx`: a file never imports itself this way
+            let itself = std::path::absolute(&self.files[file].path)
+                .ok()
+                .is_some_and(|path| std::path::absolute(&local).is_ok_and(|l| l == path));
+            if owner.is_some()
+                || in_src
+                || !source_exists(&local)
+                || (itself && source_exists(&src.join(&rel)))
+            {
                 (owner, src.join(&rel))
             } else {
                 (owner, std::path::absolute(&local).unwrap_or(local))
@@ -1118,7 +1126,13 @@ impl Loader<'_> {
                 let arm = matches!(next, Some(n) if is_sym(n, "=>"))
                     || (matches!(next, Some(n) if is_sym(n, "|"))
                         && !matches!(prev, Some(p) if is_sym(p, ":") || is_sym(p, "<") || is_sym(p, ">") || is_sym(p, "->") || is_id(p, "view") || is_id(p, "mut")));
-                decl || arm
+                // `Name(..)` is never the type (structs are built with braces): it builds or matches the variant;
+                // and a unit variant nested in a pattern (`Some(File) =>`)
+                let payload = matches!(next, Some(n) if is_sym(n, "("));
+                let nested = matches!(prev, Some(p) if is_sym(p, "(") || is_sym(p, ","))
+                    && matches!(next, Some(n) if is_sym(n, ")") || is_sym(n, ",") || is_sym(n, "@"))
+                    && arm_arrow_ahead(toks, j);
+                decl || arm || payload || nested
             };
             if let Some(it) = own
                 .get(&x)

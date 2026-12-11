@@ -1,0 +1,13 @@
+// friction 370: a generic function that interpolates an integer, in a program with workers
+pub struct App<S> { state: S }
+
+pub fn serve<S>(app: view App<S>, port: Int) -> Int {
+  print("listening on http://localhost:{port}")
+  let total = Shared.new(Atomic<Int>.new(port))
+  scope {
+    let counter = total.clone()
+    let worker = spawn move { counter.get().add(1) }
+    worker.join()
+  }
+  return total.get().load()
+}

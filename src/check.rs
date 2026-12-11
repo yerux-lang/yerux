@@ -788,6 +788,10 @@ impl<'a> Checker<'a> {
         self.err(d);
     }
     fn unknown(&mut self, name: &str, pos: Pos) {
+        // a generic function used as a value was already refused where it is written
+        if !self.errs.is_empty() && self.ps.gfns.iter().any(|g| g.name == name) {
+            return;
+        }
         self.err(diag(format!("variable '{}' does not exist", name), pos));
     }
     fn check_moved(&mut self, id: usize, pos: Pos) {
@@ -1459,6 +1463,13 @@ impl<'a> Checker<'a> {
                             };
                             let mut all = vec![*recv];
                             all.extend(args);
+                            // the value is typed by the list, as `set` types it: literals become what it holds
+                            let value = all.pop().unwrap();
+                            all.push(Expr {
+                                pos: value.pos,
+                                ty: self.types.lists[i],
+                                k: EK::Ascribe(Box::new(value)),
+                            });
                             e.k = EK::Call("__worker_list_set".into(), all);
                         }
                     }

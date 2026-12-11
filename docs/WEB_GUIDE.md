@@ -4,7 +4,7 @@ A step by step guide with what the standard library has today: `std.http.server`
 sessions, middleware, typed tables, `std.config`, `std.log`, `sync.select`, `std.json` and `std.crypto`. Every `yerux` block below is
 compiled, and run unless marked otherwise, by `tests/doctests.sh`. The finished application that puts the pieces
 together is [`examples/real/panel/`](../examples/real/panel/README.md).
-For larger examples built on the same library, see the [framework index](../frameworks/README.md).
+For larger examples built on the same library, see [Yoke](https://github.com/yerux-lang/yoke), [Yawl](https://github.com/yerux-lang/yawl) and [Yurt](https://github.com/yerux-lang/yurt).
 
 1. [A handler and its routes](#1-a-handler-and-its-routes)
 2. [Forms](#2-forms)

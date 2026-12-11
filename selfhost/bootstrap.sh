@@ -84,6 +84,7 @@ prepare_native_library() {
     # Option and Result themselves are builtins.
     sed -n '/^impl/,$p' src/prelude_opt.yx
     sed '/^impl Show for ThreadPanic/,$d' src/prelude_threads.yx
+    sed -n '/^fn __worker_list_set</,/^}/p' src/prelude_threads.yx
     sed -n '/^fn std__fmt_val</,/^}/p;/^fn std__split_at</,/^}/p;/^fn std__split_at_mut</,/^}/p;/^fn todo()/,/^}/p;/^fn unreachable()/,/^}/p;/^fn std__panic_owned/,/^}/p;/^impl<T: Show> Show for List/,/^\/\/ .xs.split_at/p' src/prelude_fmt.yx
   } >"$source"
   "$driver" build "$source" --emit-ast -o "$output" >/dev/null
