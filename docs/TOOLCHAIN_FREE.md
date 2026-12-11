@@ -1,33 +1,27 @@
 # Using Yerux without Rust or a C compiler
 
-The compiler written in Yerux (`selfhost/`) installs as `yerux-self`, a driver with its stage executables and a
-`runtime/` directory beside it. Once installed on Linux x86-64 it compiles to native ELF by itself.
+The compiler written in Yerux installs in `DIR/lib/yerux-self/` with its stage executables and runtime.
+The installer links `DIR/bin/yerux` and `DIR/bin/yerux-self` to the driver. Native ELF builds work on x86-64
+and AArch64 Linux without Rust or a C compiler.
 
-The release archives ship the Rust compiler (`yerux`). This installation comes from the release's signed seed:
-`YERUX_SELFHOST=1 sh install.sh` installs it with no Rust and no C compiler (Linux x86-64), or you build it yourself,
-once. The state below was checked on 2026-12-10 with a `PATH` that
-had no `cargo`, `rustc` or `cc`.
-
-## What `install.sh` installs
-
-| | `sh install.sh` (default) | `YERUX_SELFHOST=1 sh install.sh` |
+| | `sh install.sh` (default) | `sh install.sh --rust` or `YERUX_SELFHOST=0` |
 |---|---|---|
-| compiler | the Rust one, `DIR/bin/yerux` (and `yerux-fmt-VERSION` when the release has it) | the one written in Yerux, `DIR/lib/yerux-self/`, linked as `DIR/bin/yerux-self` |
-| from | the release archive, checked by SHA-256; or an unpacked release | the release's `seed.tar.gz`, checked by its OpenSSH signature and its `MANIFEST` |
-| platforms | Linux x86-64 and AArch64 | Linux x86-64 |
-| needs to install | `curl`, `tar`, `sha256sum` | `curl`, `ssh-keygen`, `tar`, `sha256sum` |
-| needs a C compiler | yes for the default backend, no for `--native` | no; only for `--backend-c` |
-| available today | yes | **no**: the installer stops until a release attaches the seed |
+| compiler | selfhost, `DIR/lib/yerux-self/` | Rust, `DIR/bin/yerux` and the matching formatter when shipped |
+| archive | `yerux-self-VERSION-linux-ARCH.tar.gz` | `yerux-VERSION-linux-ARCH.tar.gz` |
+| needs a C compiler | for explicit C builds | for the default C backend |
 
-The two do not touch each other: the selfhost mode installs no `yerux` command.
+For older x86-64 releases with a signed seed and without a selfhost archive, the installer can use the seed.
+See [Releasing Yerux](RELEASING.md#install) for pinned and offline installation.
 
 ## What works
 
 | Command | Notes |
 |---|---|
 | `yerux-self check` | type and ownership errors for a file or project |
-| `yerux-self build`, `run` | native x86-64 ELF; `build --target aarch64` writes a Linux AArch64 ELF |
-| `yerux-self test` | `test "name" { .. }` blocks, built natively |
+| `yerux-self build`, `run` | native ELF for the host; `build --target x86-64` or `aarch64` selects the target |
+| `yerux-self test`, `bench` | test and benchmark blocks, built natively |
+| `yerux-self obj` | build, inspect and verify `.yxo` source bundles |
+| `yerux-self ir` | print the native listing with `--full --no-opt` |
 | `yerux-self fmt` | files and directories, `--check`, `--stdout` |
 | `yerux-self doc` | Markdown or HTML from `///` comments |
 | `yerux-self lsp` | language server over stdio ([limits](LSP.md#selfhost-progress)) |
@@ -43,9 +37,7 @@ are missing; without `timeout`, tests run without a time limit.
 - **The native backend does not build every program.** All the numbered and `examples/real/` programs build; a
   construct outside what it lowers stops with `lower: unsupported: ...` and exit status 3.
   Build such a program with the Rust compiler, or with `yerux-self build --backend-c`, which needs a C compiler.
-- There is no `bench`, `obj` or `ir` command, no Windows target and no `--dwarf`.
-- The language server needs the Rust one to check and navigate across package dependencies and to jump to local
-  bindings.
+- The Windows target and `--dwarf` are available through the Rust compiler.
 
 ## What still needs `cc` or Rust
 

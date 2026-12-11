@@ -1,0 +1,27 @@
+// FNV-1a (64-bit), formatted as a fixed-width lowercase hexadecimal string.
+pub fn fnv1a64(source: view String) -> String {
+  var checksum: UInt64 = 14695981039346656037
+  for i in 0..source.len() {
+    let low = (checksum % 256).to_int()
+    var lhs = low
+    var rhs = source.byte(i)
+    var mixed = 0
+    var weight = 1
+    for bit in 0..8 {
+      if lhs % 2 != rhs % 2 { mixed = mixed + weight }
+      lhs = lhs / 2
+      rhs = rhs / 2
+      weight = weight * 2
+    }
+    checksum = (checksum - low.to_uint64() + mixed.to_uint64()).wrapping_mul(1099511628211)
+  }
+  let digits = String.from("0123456789abcdef")
+  var reversed = List<Int>.new()
+  for i in 0..16 {
+    reversed.push((checksum % 16).to_int())
+    checksum = checksum / 16
+  }
+  var hex = String.new()
+  while reversed.len() > 0 { hex.push_byte(digits.byte(reversed.pop())) }
+  return move hex
+}

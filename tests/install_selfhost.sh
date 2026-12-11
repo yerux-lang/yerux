@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# YERUX_SELFHOST=1 of install.sh, on a stand-in seed signed with a throwaway key: what it installs and what it must
+# Historical release fallback in install.sh, with a stand-in seed signed by a throwaway key. It must
 # refuse. Needs ssh-keygen and curl; builds nothing.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -28,7 +28,7 @@ tools/sign_seed.sh "$tmp/seed" "$tmp/seed.tar.gz" >"$tmp/log" 2>&1 || { cat "$tm
 install() {
   local prefix=$1 archive=$2
   shift 2
-  env YERUX_SELFHOST=1 YERUX_SEED_URL="file://$archive" YERUX_SEED_PUBKEY="$tmp/seed.pub" "$@" \
+  env -u YERUX_SELFHOST YERUX_SEED_URL="file://$archive" YERUX_SEED_PUBKEY="$tmp/seed.pub" "$@" \
     sh install.sh --prefix "$prefix" >"$tmp/log" 2>&1
 }
 refuses() {
@@ -43,7 +43,7 @@ refuses() {
 install "$tmp/ok" "$tmp/seed.tar.gz" YERUX_VERSION=1.2.3 || { cat "$tmp/log"; fail 'a good seed'; }
 [[ -x $tmp/ok/bin/yerux-self && -L $tmp/ok/bin/yerux-self && -f $tmp/ok/lib/yerux-self/runtime/std/io.yx ]] ||
   fail 'the installation is incomplete'
-[[ ! -e $tmp/ok/bin/yerux ]] || fail 'installed a yerux command too'
+[[ -x $tmp/ok/bin/yerux && -L $tmp/ok/bin/yerux ]] || fail 'missing the default yerux command'
 if grep -qi 'C compiler found' "$tmp/log"; then fail 'warned about cc'; fi
 install "$tmp/ok" "$tmp/seed.tar.gz" || { cat "$tmp/log"; fail 'installing over an installation'; }
 

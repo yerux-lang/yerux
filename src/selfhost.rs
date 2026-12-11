@@ -33,6 +33,7 @@ pub fn dispatch(args: &[String]) -> Option<i32> {
             | "run"
             | "test"
             | "bench"
+            | "obj"
             | "new"
             | "add"
             | "remove"
@@ -47,7 +48,7 @@ pub fn dispatch(args: &[String]) -> Option<i32> {
                 .iter()
                 .any(|arg| matches!(arg.as_str(), "-o" | "--emit-ast" | "--keep-c" | "--stage2")))
     {
-        eprintln!("usage: yerux --selfhost <build|check|c|run|test|bench|new|add|remove|lock|update|--stage2> ...  (run: pass program arguments after --)");
+        eprintln!("usage: yerux --selfhost <build|check|c|run|test|bench|obj|new|add|remove|lock|update|--stage2> ...  (run: pass program arguments after --)");
         return Some(2);
     }
     if !cfg!(target_os = "linux") {

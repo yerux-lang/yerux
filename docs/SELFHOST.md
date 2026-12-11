@@ -407,7 +407,7 @@ target/selfhost/yerux-self run main.yx
 target/selfhost/yerux-self test
 ```
 
-The driver links an AST and calls `lower` and `x64` from its installation. They read
+The driver links an AST and calls `lower` and the selected ELF emitter (`x64` or `a64`) from its installation. They read
 `runtime/native-library.ast` and emit a Linux ELF without invoking `cc` or `rustc`.
 The native pipeline currently emits unoptimized code. Use a separate installation
 from the C bootstrap or install both into the same directory to have both backends.
@@ -444,7 +444,7 @@ and flag inventory. The audit covers these entry points:
 | `fmt` | Passes for files and directory trees, including `--check` and single-file `--stdout`. Uses the installed Yerux formatter and lexer. |
 | `new`, `init` and package commands | `new`, `init`, `add`, `remove`, `lock` and `update` pass through the installed Yerux `package_tool`. The CLI smoke uses path dependencies. The [template test](../tests/selfhost_project_templates.sh) covers the seven templates with local Git repositories. |
 | `doc` | Generates Markdown or HTML API pages and an index from source comments, including for files that do not compile. Uses the Yerux implementation linked into the driver. |
-| `lsp` | A native installation supports stdio JSON-RPC, incremental document sync, syntax and checker diagnostics, definition of local bindings and items in imports resolved through the lockfile, same-file hover for top-level declarations and formatting of unsaved buffers. The checker uses open import buffers within the package and reports their errors on the entry document. Cross-package diagnostics still use the Rust server. See [LSP](LSP.md#selfhost-progress). |
+| `lsp` | A native installation supports stdio JSON-RPC, incremental document sync, syntax and checker diagnostics, definition of local bindings and items in imports resolved through the lockfile, same-file hover for top-level declarations and formatting of unsaved buffers. The checker uses open import buffers in the package and its dependencies and reports their errors at the relevant documents. See [LSP](LSP.md#selfhost-progress). |
 | `c`, `--backend-c`, `--stage2` | `c` emits source with the legacy runtime headers and does not invoke a compiler. Explicit C builds fail at the `YERUX_CC` invocation when headers are available. `--stage2` is the legacy C bootstrap and also requires a C compiler. Use the binary-seed bootstrap for native installation. |
 
 Run executable documentation examples without either toolchain using
@@ -459,9 +459,8 @@ selfhost implementation. The fixture and 33 standard library modules
 produced identical Markdown and HTML pages and indexes to Rust in a
 byte-for-byte comparison (677 items across 35 modules).
 
-Making verified binary-seed installations the release and CI path is pending: the manual
-`selfhost-release.yml` builds from a signed seed, while the `selfhost-elf` CI job still builds a Rust seed with
-Cargo.
+The manual `selfhost-release.yml` builds both Linux archives from a signed binary seed. The `selfhost-elf` CI
+job and the tagged release workflow continue to use Cargo.
 
 ### Experimental package metadata tool
 
@@ -560,18 +559,13 @@ asks for; whoever bootstraps pins it.
 ### What the workflow does, locally
 
 ```sh
-tools/verify_seed.sh /tmp/rel/seed.tar.gz                               # checksum and signature
-tools/verify_seed.sh /tmp/rel/seed.tar.gz MANIFEST_SHA256 /tmp/rel/unpacked
-YERUX_CC=/no/existe bash selfhost/bootstrap.sh --binary-seed /tmp/rel/unpacked MANIFEST_SHA256 /tmp/rel/installed
-YERUX_RELEASE_SELFHOST_DIR=/tmp/rel/installed bash scripts/release.sh /tmp/rel/dist
+YERUX_CC=/no/existe bash tools/build_release_selfhost.sh /tmp/rel/seed.tar.gz /tmp/rel/seed.tar.gz.sig MANIFEST_SHA256 /tmp/rel/dist
 (cd /tmp/rel/dist && sha256sum -c ./*.sha256)
+bash tests/install_selfhost_release.sh /tmp/rel/dist
 ```
 
-The workflow also runs the last three with a `PATH` that has only coreutils, `awk`, `grep`, `sed`, `find`, `tar`,
-`gzip`, `xargs`, `od` and `git`. `bash tests/seed_signing.sh` checks the three scripts with a throwaway key.
-
-Rehearsed this way (with that restricted `PATH`), every step passes, and the stages rebuilt from the seed are
-byte-identical to the seed's.
+The workflow restricts `PATH` to host utilities and tests clean-prefix installs on both Linux architectures.
+`bash tests/seed_signing.sh` exercises the seed verifier and signer with a throwaway key.
 
 ## Remaining work
 

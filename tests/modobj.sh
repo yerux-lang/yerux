@@ -2,7 +2,7 @@
 # Module objects (docs/MODULE_OBJECT.md): build an object, build an app from it WITHOUT the module sources (both
 # backends), staleness checks, corrupt and conflicting objects. usage: tests/modobj.sh
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="$ROOT/target/release/yerux"
+Y="${YERUX:-$ROOT/target/release/yerux}"
 T="$(mktemp -d /tmp/yerux_modobj.XXXXXX)"; trap 'rm -rf "$T"' EXIT
 fails=0
 note() { echo "FAIL: $*"; fails=$((fails+1)); }
@@ -17,7 +17,7 @@ info="$("$Y" obj info "$T/geom.yxo")"
 case "$info" in *"fn area(w: i64, h: i64) -> i64"*"fn twice(x: i64) -> i64"*) ;; *) note "obj info lacks the interface: $info" ;; esac
 
 # the app builds from the object alone (no geom.yx / util.yx next to it), C and native
-expect "run c" "42" "$("$Y" run "$A/app.yx" --obj "$T/geom.yxo" 2>&1)"
+expect "run default" "42" "$("$Y" run "$A/app.yx" --obj "$T/geom.yxo" 2>&1)"
 "$Y" build "$A/app.yx" --obj "$T/geom.yxo" --native -o "$T/app_native" >/dev/null 2>&1 || note "native build"
 expect "run native" "42" "$("$T/app_native" 2>&1)"
 # without the object the import fails

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# --version, `yerux doctor`, the release tarball and install.sh (into a throwaway HOME).
+# --version, `yerux doctor`, the Rust release tarball and install.sh (into a throwaway HOME).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 Y="$(realpath "${YERUX:-target/release/yerux}")"
@@ -46,14 +46,14 @@ if [ -n "$tgz" ]; then
   (cd "$tmp/dist" && sha256sum -c "$(basename "$tgz").sha256" >/dev/null) || fail "sha256 does not match"
   mkdir "$tmp/home"
   tar -xzf "$tgz" -C "$tmp"
-  HOME="$tmp/home" "$tmp"/yerux-*/install.sh >"$tmp/inst.log" 2>&1 || { cat "$tmp/inst.log"; fail "install.sh"; }
+  HOME="$tmp/home" "$tmp"/yerux-*/install.sh --rust >"$tmp/inst.log" 2>&1 || { cat "$tmp/inst.log"; fail "install.sh"; }
   [ -x "$tmp/home/.local/bin/yerux" ] || fail "yerux not installed in ~/.local/bin"
   [ "$("$tmp/home/.local/bin/yerux" --version)" = "yerux $want" ] || fail "installed binary version"
   printf 'fn main() {\n  print("hi")\n}\n' >"$tmp/h.yx"
   [ "$("$tmp/home/.local/bin/yerux" run "$tmp/h.yx" 2>&1 | tail -n 1)" = "hi" ] || fail "installed yerux cannot run a program"
   grep -q "installed yerux $want" "$tmp/inst.log" || fail "installer message"
   # --prefix
-  "$tmp"/yerux-*/install.sh --prefix "$tmp/pfx" >/dev/null 2>&1 || fail "install.sh --prefix"
+  "$tmp"/yerux-*/install.sh --rust --prefix "$tmp/pfx" >/dev/null 2>&1 || fail "install.sh --prefix"
   [ -x "$tmp/pfx/bin/yerux" ] || fail "--prefix target missing"
   # Exercise the same download paths as GitHub Releases without a network server.
   asset="$(basename "$tgz")"
@@ -64,16 +64,16 @@ if [ -n "$tgz" ]; then
   cp "$tgz" "$tgz.sha256" "$pinned/"
   [ "$(cat "$mirror/latest/download/VERSION")" = "$want" ] || fail "release VERSION asset"
   mkdir "$tmp/download-home"
-  if ! HOME="$tmp/download-home" YERUX_RELEASE_BASE_URL="file://$mirror" sh < install.sh >"$tmp/download.log" 2>&1; then
+  if ! HOME="$tmp/download-home" YERUX_RELEASE_BASE_URL="file://$mirror" sh -s -- --rust < install.sh >"$tmp/download.log" 2>&1; then
     cat "$tmp/download.log"
     fail "install latest over file://"
   fi
   installed="$tmp/download-home/.local/bin/yerux"
   [ "$("$installed" version)" = "yerux $want" ] || fail "downloaded binary version"
   YERUX_RELEASE_BASE_URL="file://$mirror" YERUX_VERSION="v$want" \
-    sh -s -- --prefix "$tmp/pinned" < install.sh >/dev/null || fail "install pinned version"
+    sh -s -- --rust --prefix "$tmp/pinned" < install.sh >/dev/null || fail "install pinned version"
   [ -x "$tmp/pinned/bin/yerux" ] || fail "pinned binary missing"
-  YERUX_URL="file://$pinned/$asset" sh -s -- --prefix "$tmp/direct" < install.sh >/dev/null || fail "install direct URL"
+  YERUX_URL="file://$pinned/$asset" sh -s -- --rust --prefix "$tmp/direct" < install.sh >/dev/null || fail "install direct URL"
   [ "$("$tmp/direct/bin/yerux" --version)" = "yerux $want" ] || fail "direct URL binary version"
 
   if [ "$(uname -s)" = Linux ]; then
@@ -96,14 +96,14 @@ EOF
     mkdir "$tmp/legacy"
     (cd "$tmp" && tar -czf "$tmp/legacy/$asset" "${asset%.tar.gz}/bin/yerux") || fail "legacy archive creation"
     (cd "$tmp/legacy" && sha256sum "$asset" >"$asset.sha256") || fail "legacy archive checksum"
-    YERUX_URL="file://$tmp/legacy/$asset" sh -s -- --prefix "$tmp/legacy-prefix" < install.sh >/dev/null ||
+    YERUX_URL="file://$tmp/legacy/$asset" sh -s -- --rust --prefix "$tmp/legacy-prefix" < install.sh >/dev/null ||
       fail "install legacy archive"
     [ "$("$tmp/legacy-prefix/bin/yerux" --version)" = "yerux $want" ] || fail "legacy installed binary version"
   fi
 
   for invalid in 0.9.0-rc0 0.9.0-rc01 0.9.0-beta1; do
     if YERUX_RELEASE_BASE_URL="file://$mirror" YERUX_VERSION="$invalid" \
-        sh -s -- --prefix "$tmp/invalid" < install.sh >"$tmp/invalid.log" 2>&1; then
+        sh -s -- --rust --prefix "$tmp/invalid" < install.sh >"$tmp/invalid.log" 2>&1; then
       fail "accepted invalid release version $invalid"
     fi
     grep -Fqx "invalid release version: $invalid" "$tmp/invalid.log" || fail "invalid version diagnostic for $invalid"
@@ -111,14 +111,14 @@ EOF
 
   cp "$pinned/$asset.sha256" "$tmp/original.sha256"
   rm "$pinned/$asset.sha256"
-  if YERUX_URL="file://$pinned/$asset" sh -s -- --prefix "$tmp/unverified" < install.sh >"$tmp/nohash.log" 2>&1; then
+  if YERUX_URL="file://$pinned/$asset" sh -s -- --rust --prefix "$tmp/unverified" < install.sh >"$tmp/nohash.log" 2>&1; then
     fail "installed an archive without a checksum"
   fi
   [ ! -e "$tmp/unverified/bin/yerux" ] || fail "unverified binary was installed"
 
   cp "$tmp/original.sha256" "$pinned/$asset.sha256"
   printf 'tampered\n' >> "$pinned/$asset"
-  if HOME="$tmp/download-home" YERUX_RELEASE_BASE_URL="file://$mirror" sh < install.sh >"$tmp/tampered.log" 2>&1; then
+  if HOME="$tmp/download-home" YERUX_RELEASE_BASE_URL="file://$mirror" sh -s -- --rust < install.sh >"$tmp/tampered.log" 2>&1; then
     fail "installed a tampered archive"
   fi
   grep -q 'checksum mismatch' "$tmp/tampered.log" || fail "no checksum mismatch diagnostic"
