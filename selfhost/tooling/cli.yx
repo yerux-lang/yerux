@@ -1,7 +1,7 @@
 // Shell completions and help for the standalone native driver.
 import std.io
 
-const COMMANDS: Text = "add ast-expr ast-file ast-stmt build c check completions doc doctor fmt help init locals-file lock lsp new remove resolve-file run test tokens tokens-positioned types-file update version"
+const COMMANDS: Text = "add ast-expr ast-file ast-stmt build c check completions doc doctor fmt help init ir locals-file lock lsp new remove resolve-file run test tokens tokens-positioned types-file update version"
 const TEMPLATES: Text = "yoke yawl yurt yarrow yonder lib cli"
 
 fn build_flags() -> String {
@@ -13,6 +13,7 @@ fn flags(command: view String) -> String {
   if command == "run" { return build_flags() }
   if command == "test" { return String.from("--filter --native --backend-c --no-opt --locked") }
   if command == "check" { return String.from("--locked --runtime") }
+  if command == "ir" { return String.from("--full --no-opt --locked --runtime") }
   if command == "c" { return String.from("-o --runtime") }
   if command == "fmt" { return String.from("--check --stdout") }
   if command == "doc" { return String.from("--html -o") }
@@ -25,6 +26,7 @@ fn flags(command: view String) -> String {
 
 fn parameters(command: view String) -> String {
   if command == "build" || command == "check" { return String.from("[FILE.yx|PROJECT_DIR|yerux.toml]") }
+  if command == "ir" { return String.from("FILE.yx|PROJECT_DIR|yerux.toml") }
   if command == "run" { return String.from("[FILE.yx|PROJECT_DIR|yerux.toml] [-- ARGS...]") }
   if command == "c" || command == "tokens" || command == "tokens-positioned" || command.ends_with("-file") || command.starts_with("ast-") { return String.from("FILE.yx") }
   if command == "test" || command == "fmt" || command == "doc" { return String.from("[FILE.yx|DIR ...]") }
@@ -52,6 +54,7 @@ pub fn help(command: view String) -> Int {
   if options.len() > 0 { usage.push_str(" [{options}]") }
   print(usage)
   if command == "new" { print("templates: {TEMPLATES}") }
+  if command == "ir" { print("The unoptimized native dump requires both --full and --no-opt.") }
   if command == "build" || command == "run" { print("targets: linux, x86-64, aarch64") }
   if command == "version" { print("aliases: --version, -V") }
   return 0

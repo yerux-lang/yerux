@@ -232,8 +232,11 @@ stage binaries, and `runtime/` together when moving an installation.
 temporary executable, inherits the program's standard streams, and returns its
 exit status. Arguments after `--` go to the program.
 
-`check` validates the linked program using the checker in the `codegen` stage
-and works without a C compiler or runtime headers. `fmt [FILE.yx|DIR ...]`
+`check` validates the linked program with the type and ownership checker in
+`lower --check`. Installations without `lower` can use `codegen --check`.
+Both paths exit after checking. The ELF path shares the checks for generic
+function item bounds and expansion. `ir FILE.yx --full --no-opt` prints the
+unoptimized listing from `lower` to stdout. `fmt [FILE.yx|DIR ...]`
 formats files in place and checks that the tokens stay the same. With no
 paths it walks the current directory. Recursive discovery skips hidden
 directories, `target` and `node_modules`. Use `fmt --check` to list files
@@ -433,11 +436,11 @@ and flag inventory. The audit covers these entry points:
 | Command | Result with the native installation |
 | --- | --- |
 | `build`, `run`, `test` | Pass with default native ELF output. The smoke test covers exit status and standard streams, project imports and a locked dependency. |
-| `check` | Passes for valid input and reports a type error for invalid input. Runs the Yerux `codegen` stage and discards the generated C source. |
+| `check` | Passes for valid input and reports a type error for invalid input. Uses `lower --check` before IR generation, or `codegen --check` before C generation if `lower` is unavailable. |
 | `fmt` | Passes for files and directory trees, including `--check` and single-file `--stdout`. Uses the installed Yerux formatter and lexer. |
 | `new`, `init` and package commands | `new`, `init`, `add`, `remove`, `lock` and `update` pass through the installed Yerux `package_tool`. The CLI smoke uses path dependencies. The [template test](../tests/selfhost_project_templates.sh) covers the seven templates with local Git repositories. |
 | `doc` | Generates Markdown or HTML API pages and an index from source comments, including for files that do not compile. Uses the Yerux implementation linked into the driver. |
-| `lsp` | A native installation supports stdio JSON-RPC, incremental document sync, syntax and checker diagnostics, definition within a package, same-file hover for top-level declarations and formatting of unsaved buffers. The checker uses open import buffers within the package and reports their errors on the entry document. Cross-package dependencies still use the Rust server. See [LSP](LSP.md#selfhost-progress). |
+| `lsp` | A native installation supports stdio JSON-RPC, incremental document sync, syntax and checker diagnostics, definition of local bindings and items in imports resolved through the lockfile, same-file hover for top-level declarations and formatting of unsaved buffers. The checker uses open import buffers within the package and reports their errors on the entry document. Cross-package diagnostics still use the Rust server. See [LSP](LSP.md#selfhost-progress). |
 | `c`, `--backend-c`, `--stage2` | `c` emits source with the legacy runtime headers and does not invoke a compiler. Explicit C builds fail at the `YERUX_CC` invocation when headers are available. `--stage2` is the legacy C bootstrap and also requires a C compiler. Use the binary-seed bootstrap for native installation. |
 
 Run executable documentation examples without either toolchain using

@@ -971,7 +971,7 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
     args.push("{user_lines}")
     return run_program(lower, args) == 0
   }
-  if mode == "native" {
+  if mode == "native" || mode == "ir" {
     let listing = path.join(build.work, "program.ir")
     let exe = path.join(build.work, "program")
     args.clear()
@@ -980,7 +980,10 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
     args.push(path.join(build.runtime, "native-library.ast"))
     match invoke(lower, args, "lowering {source}") {
       None => { return false }
-      Some(ir) => { if !write(listing, ir) { return false } }
+      Some(ir) => {
+        if mode == "ir" { return io.write_stdout(ir).is_ok() }
+        if !write(listing, ir) { return false }
+      }
     }
     args.clear()
     args.push(move listing)
@@ -1848,6 +1851,7 @@ fn main() {
   var debug_alloc = false
   var release = false
   var no_opt = false
+  var full_ir = false
   var locked = false
   var stage2 = false
   var stage = false
@@ -1859,7 +1863,7 @@ fn main() {
   let run = cli.len() > 1 && cli.at(1) == "run"
   var i = 1
   if run { i = 2 }
-  if !run && i < cli.len() && (cli.at(i) == "build" || cli.at(i) == "check" || cli.at(i) == "c" || cli.at(i) == "resolve-file" || cli.at(i) == "types-file") {
+  if !run && i < cli.len() && (cli.at(i) == "build" || cli.at(i) == "check" || cli.at(i) == "c" || cli.at(i) == "ir" || cli.at(i) == "resolve-file" || cli.at(i) == "types-file") {
     mode = String.from(cli.at(i))
     i = i + 1
   }
@@ -1878,6 +1882,7 @@ fn main() {
     else if arg == "--native-debug-alloc" && mode == "build" { debug_alloc = true }
     else if arg == "--release" { release = true }
     else if arg == "--no-opt" { no_opt = true }
+    else if arg == "--full" && mode == "ir" { full_ir = true }
     else if arg == "--locked" { locked = true }
     else if arg == "--stage2" { stage2 = true }
     else if arg == "--stage" { stage = true }
@@ -1897,6 +1902,11 @@ fn main() {
       return
     } else { input = move arg }
     i = i + 1
+  }
+  if mode == "ir" && (!full_ir || !no_opt || input.len() == 0 || output.len() > 0 || debug || release) {
+    let shown = cli_help.help("ir")
+    env.exit(2)
+    return
   }
   if (debug && release) || (mode == "check" && output.len() > 0) ||
       ((keep_c || stage || backend_c || native) && mode != "build") ||
@@ -1929,6 +1939,12 @@ fn main() {
   if mode == "native" {
     let status = check_native(stages, runtime, emitter)
     if status != 0 { env.exit(status); return }
+  } else if mode == "ir" {
+    if !fs.is_file(path.join(stages, "lower")) || !fs.is_file(path.join(runtime, "native-library.ast")) {
+      report("ir", "install the native lowering stage and library with selfhost/bootstrap-native.sh")
+      env.exit(1)
+      return
+    }
   } else if (mode == "c" || mode == "build") && !fs.is_file(path.join(runtime, "c_runtime.h")) {
     report(runtime, "runtime headers not found")
     env.exit(1)

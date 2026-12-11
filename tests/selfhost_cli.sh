@@ -70,6 +70,9 @@ selfhost ast-file "$work/dump.yx" | grep -Fq 'File([Item'
 selfhost locals-file "$work/dump.yx" | grep -Fq 'answer'
 selfhost resolve-file "$work/dump.yx" | grep -Fxq 'symbol:@:main:function:private:main'
 selfhost types-file "$work/dump.yx" | grep -Fq 'answer'
+selfhost ir "$work/dump.yx" --full --no-opt >"$work/dump.ir"
+grep -Fq 'fn f0 main(' "$work/dump.ir"
+grep -Fq 'print_int ' "$work/dump.ir"
 printf '%s\n' '1 + 2' >"$work/expression.yx"
 printf '%s\n' 'while true { break }' >"$work/statement.yx"
 selfhost ast-expr "$work/expression.yx" | grep -Fxq 'Bin(2b,Int(1),Int(2))'
