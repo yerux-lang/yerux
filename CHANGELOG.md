@@ -7,6 +7,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - The framework packages (Yoke, Yawl, Yurt, Yarrow, Yonder) moved out of this repository to `yerux-lang/<name>`.
 - Channels no longer busy-wait: `recv` and a `send` on a full channel sleep until woken, `recv_timeout` and
   `select2` poll with pauses of at most 1 ms. An idle HTTP server uses almost no CPU (FRICTION 402).
+- `ThreadPool`, `RwLock`, `Once`, `Barrier` and `Semaphore` sleep on a futex too. Since they are now known to wait,
+  `Once.call`, `Barrier.wait` and `Semaphore.acquire` are rejected inside a lock callback.
 
 ## 2.0.0
 

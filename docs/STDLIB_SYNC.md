@@ -4,7 +4,8 @@
 atomic coordination primitives. `Once.call(action)` runs the winning action
 once; `Barrier.wait()` releases all configured participants at each arrival
 round; `Semaphore.acquire/release()` decrement and increment permits. These
-helpers spin while waiting and are intended for short waits. `Once` assumes its
+helpers sleep on a futex while they wait. Because they can wait, `call`, `wait` and `acquire` are rejected inside
+a `Locked`, `Mutex` or `RwLock` callback. `Once` assumes its
 initializer completes normally; a panicking initializer leaves it in progress.
 
 ## `select` over several channels

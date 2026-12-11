@@ -1690,7 +1690,8 @@ tests/hola.yx". The message does not say that the file's own name shadows the mo
 ### 402. Channel receives busy-wait, so an idle HTTP server burns every core
 
 **Fixed.** `recv` and a `send` on a full channel sleep on a futex; `recv_timeout` and `select2` pause up to 1 ms
-between polls (`tests/channel_idle.sh`). `ThreadPool` workers, `Semaphore` and `RwLock` still spin.
+between polls. `ThreadPool`, `RwLock` and `std.sync` (`Once`, `Barrier`, `Semaphore`) sleep on a futex too
+(`tests/channel_idle.sh` measures all of them).
 
 `Receiver.recv` (`src/prelude_threads.yx`) is a `while true` over `__channel_try_recv` with no wait or yield;
 `recv_timeout`, `send` on a full channel and `select2` are written the same way. Each idle worker of

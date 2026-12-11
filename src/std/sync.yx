@@ -1,9 +1,9 @@
-// std.sync: small atomic coordination helpers (busy-waiting) and `select` over several channels.
+// std.sync: small atomic coordination helpers (waiters sleep on a futex) and `select` over several channels.
 import std.io
 
 pub struct Once { state: Atomic<Int> }
 pub struct Barrier { parties: Int, arrived: Atomic<Int>, generation: Atomic<Int> }
-pub struct Semaphore { permits: Atomic<Int> }
+pub struct Semaphore { permits: Atomic<Int>, asleep: Atomic<Int> }
 
 pub fn once() -> Once { return Once { state: Atomic<Int>.new(0) } }
 pub fn barrier(parties: Int) -> Barrier {
@@ -12,7 +12,7 @@ pub fn barrier(parties: Int) -> Barrier {
 }
 pub fn semaphore(permits: Int) -> Semaphore {
     if permits < 0 { panic("semaphore permits cannot be negative") }
-    return Semaphore { permits: Atomic<Int>.new(permits) }
+    return Semaphore { permits: Atomic<Int>.new(permits), asleep: Atomic<Int>.new(0) }
 }
 
 impl Once {
@@ -20,8 +20,9 @@ impl Once {
         if self.state.compare_swap(0, 1) {
             action()
             self.state.store(2)
+            self.state.__wake()
         } else {
-            while self.state.load() != 2 {}
+            while self.state.load() != 2 { self.state.__wait(1) }
         }
     }
 }
@@ -32,8 +33,9 @@ impl Barrier {
         if self.arrived.add(1) + 1 == self.parties {
             self.arrived.store(0)
             self.generation.store(gen + 1)
+            self.generation.__wake()
         } else {
-            while self.generation.load() == gen {}
+            while self.generation.load() == gen { self.generation.__wait(gen) }
         }
     }
 }
@@ -42,10 +44,20 @@ impl Semaphore {
     fn acquire(view self) {
         while true {
             let count = self.permits.load()
-            if count > 0 && self.permits.compare_swap(count, count - 1) { return }
+            if count > 0 {
+                if self.permits.compare_swap(count, count - 1) { return }
+                continue
+            }
+            // `release` adds the permit first and looks at `asleep` second, so one of the two is seen
+            let _ = self.asleep.add(1)
+            self.permits.__wait(0)
+            let _ = self.asleep.add(-1)
         }
     }
-    fn release(view self) { self.permits.add(1) }
+    fn release(view self) {
+        let _ = self.permits.add(1)
+        if self.asleep.load() > 0 { self.permits.__wake() }
+    }
 }
 
 // One pass over the receivers: (all closed and drained, the first item found with its index).

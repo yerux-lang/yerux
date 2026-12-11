@@ -369,10 +369,13 @@ fn mutex_with_view<T, R>(lock: view Mutex<T>, body: view fn(view T) -> R) -> R {
 
 // Reader/writer lock: readers increment a shared count after checking the
 // writer flag, then recheck it to close the writer/read race. Writers claim
-// the flag and wait for the count to reach zero. The lock is spin-based.
+// the flag and wait for the count to reach zero. Waiters sleep on a futex:
+// readers and other writers on `writer`, the writer draining readers on
+// `readers`. `asleep` counts them, so an uncontended unlock makes no syscall.
 struct RwLock<T> {
     readers: Box<Int>,
     writer: Box<Int>,
+    asleep: Box<Int>,
     value: Locked<T>,
 }
 
@@ -382,21 +385,36 @@ impl<T> RwLock<T> {
         return RwLock<T> {
             readers: Box.new(0),
             writer: Box.new(0),
+            asleep: Box.new(0),
             value: Locked.new(move value),
         }
+    }
+}
+
+fn __rw_sleep(asleep: Int, address: Int, seen: Int) {
+    __atomic_fetch_add(asleep, 1)
+    __futex_park(address, seen)
+    __atomic_fetch_add(asleep, -1)
+}
+
+// The last reader to leave wakes a writer that waits for it.
+fn __rw_read_unlock(readers: Int, writer: Int, asleep: Int) {
+    if __atomic_fetch_add(readers, -1) == 1 && __atomic_load(writer) != 0 && __atomic_load(asleep) > 0 {
+        __futex_wake(readers, 2147483647)
     }
 }
 
 fn __rw_read_lock<T>(lock: view RwLock<T>) -> Int {
     let readers = __box_address(lock.readers)
     let writer = __box_address(lock.writer)
+    let asleep = __box_address(lock.asleep)
     while true {
-        while __atomic_load(writer) != 0 {}
+        while __atomic_load(writer) != 0 { __rw_sleep(asleep, writer, 1) }
         __atomic_fetch_add(readers, 1)
         if __atomic_load(writer) == 0 {
             return readers
         }
-        __atomic_fetch_add(readers, -1)
+        __rw_read_unlock(readers, writer, asleep)
     }
     return readers
 }
@@ -404,15 +422,20 @@ fn __rw_read_lock<T>(lock: view RwLock<T>) -> Int {
 fn __rw_write_lock<T>(lock: view RwLock<T>) -> Int {
     let writer = __box_address(lock.writer)
     let readers = __box_address(lock.readers)
-    while __atomic_cmpxchg(writer, 0, 1) != 0 {}
-    while __atomic_load(readers) != 0 {}
+    let asleep = __box_address(lock.asleep)
+    while __atomic_cmpxchg(writer, 0, 1) != 0 { __rw_sleep(asleep, writer, 1) }
+    while true {
+        let inside = __atomic_load(readers)
+        if inside == 0 { break }
+        __rw_sleep(asleep, readers, inside)
+    }
     return writer
 }
 
 fn rwlock_read<T, R>(lock: view RwLock<T>, body: view fn(view T) -> R) -> R {
     let held = __rw_read_lock(lock)
     let result = body(lock.value.locked_value())
-    __atomic_fetch_add(held, -1)
+    __rw_read_unlock(held, __box_address(lock.writer), __box_address(lock.asleep))
     return result
 }
 
@@ -420,6 +443,7 @@ fn rwlock_write<T, R>(lock: view RwLock<T>, body: view fn(mut T) -> R) -> R {
     let held = __rw_write_lock(lock)
     let result = body(lock.value.locked_value())
     __atomic_store(held, 0)
+    if __atomic_load(__box_address(lock.asleep)) > 0 { __futex_wake(held, 2147483647) }
     return result
 }
 
@@ -433,6 +457,10 @@ struct ThreadPoolState {
     chunk: Int,
     body: Int,
     closed: Bool,
+    // futex words: `work` changes when there is a new round or the pool
+    // closes, `done` when the last worker finishes a round
+    work: Box<Int>,
+    done: Box<Int>,
 }
 
 struct ThreadPool {
@@ -444,9 +472,15 @@ struct ThreadPool {
 fn __thread_pool_worker(state: Shared<Locked<ThreadPoolState>>) -> Int {
     var seen = 0
     while true {
-        let (closed, generation) = state.get().with_view(|s| (s.closed, s.generation))
+        let (closed, generation, work, count) = state.get().with(|s| {
+            let work = __box_address(s.work)
+            return (s.closed, s.generation, work, __atomic_load(work))
+        })
         if closed { return 0 }
-        if generation == seen { continue }
+        if generation == seen {
+            __futex_park(work, count)
+            continue
+        }
         seen = generation
         while true {
             let (first, limit, body) = state.get().with(|s| {
@@ -462,6 +496,7 @@ fn __thread_pool_worker(state: Shared<Locked<ThreadPoolState>>) -> Int {
         }
         state.get().with(|s| {
             s.remaining = s.remaining - 1
+            if s.remaining == 0 { __channel_signal(__box_address(s.done), 2147483647) }
             return 0
         })
     }
@@ -482,14 +517,23 @@ impl ThreadPool {
             s.body = address
             s.remaining = self.worker_count
             s.generation = s.generation + 1
+            __channel_signal(__box_address(s.work), 2147483647)
             return 0
         })
-        while self.state.get().with_view(|s| s.remaining > 0) {}
+        while true {
+            let (remaining, done, count) = self.state.get().with(|s| {
+                let done = __box_address(s.done)
+                return (s.remaining, done, __atomic_load(done))
+            })
+            if remaining <= 0 { break }
+            __futex_park(done, count)
+        }
     }
 
     fn close(mut self) {
         self.state.get().with(|s| {
             s.closed = true
+            __channel_signal(__box_address(s.work), 2147483647)
             return 0
         })
         while self.threads.len() > 0 {
@@ -503,6 +547,7 @@ fn thread_pool_new(count: Int) -> ThreadPool {
     if n < 1 { n = 1 }
     let state = Shared.new(Locked.new(ThreadPoolState {
         generation: 0, remaining: 0, next: 0, end: 0, chunk: 1, body: 0, closed: false,
+        work: Box.new(0), done: Box.new(0),
     }))
     var threads = List<Int>.new()
     for _ in 0..n {
