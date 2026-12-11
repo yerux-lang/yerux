@@ -1696,3 +1696,8 @@ one type per line.
 
 In the root tests of a package, `import yawl.testing` is not found and only `import testing` works, while every
 dependent writes `import yawl.testing`.
+
+### 405. A `shared fn` value cannot be copied or cloned
+
+A router that registers one handler for several methods (`any`) cannot store the same `shared fn` twice: it is
+"not copied" and has no `clone`. Yawl stores an index to the first entry instead.
