@@ -1746,3 +1746,12 @@ Naming it would save the search. Seen on 2.0.0 and on main.
 `self.items.remove(self.name)`, with `items` and `name` different fields, is refused: "'self' appears twice in the
 same call and one use modifies or moves it". The two places do not overlap; the workaround is
 `let name = self.name.clone()` first. Seen while writing the Yoke test client.
+
+### 412. Multipart media type accepts a prefix match
+
+`std.http.server.multipart` in Yerux 2.1.2 accepts media types that merely
+start with `multipart/form-data`. A direct call with an unsupported subtype
+and an otherwise valid empty multipart body returns `Ok`. The URL-encoded
+parser already splits the media type from its parameters, trims it, and
+compares it case-insensitively. Apply the same check to multipart before
+reading the boundary so callers can rely on one media-type contract.
