@@ -1555,6 +1555,7 @@ fn bootstrap_call(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, n
     if name == "std__env__pid" || name == "std__io__process_id" {
       return temp(gen, tree, ty, "(int64_t)getpid()")
     }
+    if name == "std__io__monotonic_ns" { return temp(gen, tree, ty, String.from("sc_monotonic_ns()")) }
     if name == "std__env__arg_count" { return temp(gen, tree, ty, String.from("sc_argc")) }
     if name == "std__env__current_exe" {
       let result = temp(gen, tree, ty, String.from("{{0}}"))
@@ -1611,21 +1612,22 @@ fn bootstrap_call(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, n
       let fallback = expression(gen, tree, second)
       return temp(gen, tree, ty, "sc_env_get_or({text_view(left)}, {text_view(fallback)})")
     }
-    if name == "std__fs__write" || name == "std__process__run" || name == "std__process__run_inherited" {
+    if name == "std__fs__write" || name == "std__process__run" || name == "std__process__run_inherited" || name == "std__process__run_quiet" {
       let right = expression(gen, tree, second)
       let result = temp(gen, tree, ty, String.from("{{0}}"))
       if name == "std__fs__write" {
         line(gen, "if (sc_write_file({text_view(left)}, {text_view(right)}, &{result.code}.v2.p0.m6d657373616765)) {{")
         line(gen, "{result.code}.tag = 1; {result.code}.v1.p0 = {text_view(right)}.n;")
-      } else if name == "std__process__run_inherited" {
+      } else if name == "std__process__run_inherited" || name == "std__process__run_quiet" {
         let args = "({right.code})"
         let status = "{result.code}.v1.p0"
-        line(gen, "if (sc_run_process({text_view(left)}, {args}.d, {args}.len, &{status}.m636f6465, &{status}.m7369676e616c, NULL, NULL, &{result.code}.v2.p0.m6d657373616765)) {{")
+        let quiet = if name == "std__process__run_quiet" { "true" } else { "false" }
+        line(gen, "if (sc_run_process({text_view(left)}, {args}.d, {args}.len, &{status}.m636f6465, &{status}.m7369676e616c, NULL, NULL, &{result.code}.v2.p0.m6d657373616765, {quiet})) {{")
         line(gen, "{result.code}.tag = 1;")
       } else {
         let args = "({right.code})"
         let output = "{result.code}.v1.p0"
-        line(gen, "if (sc_run_process({text_view(left)}, {args}.d, {args}.len, &{output}.m737461747573.m636f6465, &{output}.m737461747573.m7369676e616c, &{output}.m7374646f7574, &{output}.m737464657272, &{result.code}.v2.p0.m6d657373616765)) {{")
+        line(gen, "if (sc_run_process({text_view(left)}, {args}.d, {args}.len, &{output}.m737461747573.m636f6465, &{output}.m737461747573.m7369676e616c, &{output}.m7374646f7574, &{output}.m737464657272, &{result.code}.v2.p0.m6d657373616765, false)) {{")
         line(gen, "{result.code}.tag = 1;")
       }
       line(gen, "}} else {{ {result.code}.tag = 2; }}")

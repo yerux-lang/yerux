@@ -2,8 +2,15 @@
 #include <spawn.h>
 #include <fcntl.h>
 #include <sys/wait.h>
+#include <time.h>
 
 extern char **environ;
+
+static inline int64_t sc_monotonic_ns(void) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
 
 static inline char *sc_process_arg(Str arg) {
   if (arg.n && memchr(arg.p, 0, (size_t)arg.n)) return NULL;
@@ -37,7 +44,7 @@ static inline int sc_capture(FILE *file, String *output) {
 
 static inline bool sc_run_process(Str program, String *args, int64_t count,
                                   int64_t *code, int64_t *signal_number,
-                                  String *out, String *err, String *error) {
+                                  String *out, String *err, String *error, bool quiet) {
   char **argv = calloc((size_t)count + 2, sizeof *argv);
   if (!argv) nx_panic("out of memory");
   argv[0] = sc_process_arg(program);
@@ -53,13 +60,15 @@ static inline bool sc_run_process(Str program, String *args, int64_t count,
   if (!failure && capture && !(stderr_file = tmpfile())) failure = errno;
   posix_spawn_file_actions_t actions;
   bool initialized = false;
-  if (!failure && capture) {
+  if (!failure && (capture || quiet)) {
     failure = posix_spawn_file_actions_init(&actions);
     initialized = failure == 0;
   }
   if (!failure && capture) failure = posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
   if (!failure && capture) failure = posix_spawn_file_actions_adddup2(&actions, fileno(stdout_file), 1);
   if (!failure && capture) failure = posix_spawn_file_actions_adddup2(&actions, fileno(stderr_file), 2);
+  if (!failure && quiet) failure = posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+  if (!failure && quiet) failure = posix_spawn_file_actions_adddup2(&actions, 1, 2);
   pid_t child;
   if (!failure) failure = posix_spawnp(&child, argv[0], initialized ? &actions : NULL, NULL, argv, environ);
   if (initialized) posix_spawn_file_actions_destroy(&actions);

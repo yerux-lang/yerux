@@ -4993,11 +4993,11 @@ fn bootstrap_call(types: mut Types, tree: view List<ast.AstNode>, name: view Str
   else if name == "std__env__arg" { result = String.from("Option<String>") }
   else if name == "std__env__get_or" { result = String.from("String") }
   else if name == "std__env__args" || name == "std__io__args" { result = String.from("List<String>") }
-  else if name == "std__env__arg_count" || name == "std__env__pid" || name == "std__io__process_id" || name == "max" || name == "min" { result = String.from(int_type) }
+  else if name == "std__env__arg_count" || name == "std__env__pid" || name == "std__io__process_id" || name == "std__io__monotonic_ns" || name == "max" || name == "min" { result = String.from(int_type) }
   else if name == "std__io__read_line" { result = String.from("Result<Option<String>, std__io__IoError>") }
   else if name == "std__io__read_all" || name == "std__fs__read_to_string" || name == "std__env__current_exe" { result = String.from("Result<String, std__io__IoError>") }
   else if name == "std__process__run" { result = String.from("Result<std__process__Output, std__io__IoError>") }
-  else if name == "std__process__run_inherited" { result = String.from("Result<std__process__ExitStatus, std__io__IoError>") }
+  else if name == "std__process__run_inherited" || name == "std__process__run_quiet" { result = String.from("Result<std__process__ExitStatus, std__io__IoError>") }
   else if name == "std__fs__write" || name == "std__io__write_stdout" || name == "std__io__write_stderr" { result = String.from("Result<Int, std__io__IoError>") }
   else if name == "std__fs__is_file" || name == "std__fs__is_dir" { result = String.from("Bool") }
   else { return result }

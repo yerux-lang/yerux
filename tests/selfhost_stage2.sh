@@ -32,6 +32,17 @@ diff -rq "$tmp/gen1/runtime" "$tmp/gen2/runtime" || status=1
 printf 'fn main() { print(6 * 7) }\n' >"$tmp/hello.yx"
 "$tmp/gen2/yerux-self" build --backend-c "$tmp/hello.yx" -o "$tmp/hello"
 [[ $("$tmp/hello") == 42 ]] || { printf 'selfhost stage2: generation 2 miscompiled a program\n' >&2; status=1; }
+cat >"$tmp/bench.yx" <<'YX'
+import std.io
+bench "quiet" { print("child stdout"); io.eprintln("child stderr") }
+YX
+"$tmp/gen2/yerux-self" bench --backend-c --runs 2 "$tmp/bench.yx" >"$tmp/bench.out" 2>"$tmp/bench.err"
+grep -Eq '^  bench quiet  min [0-9]+([.][0-9]+)? (ns|us|ms|s)  median .+  mean .+  \(2 runs\)$' "$tmp/bench.out"
+grep -Fxq 'bench result: ok. 1 measured; 0 failed' "$tmp/bench.out"
+if grep -Fq 'child stdout' "$tmp/bench.out" || [[ -s "$tmp/bench.err" ]]; then
+  printf 'selfhost stage2: bench leaked child output\n' >&2
+  exit 1
+fi
 # Context and ownership cases from the Rust/selfhost differential audit.
 for name in conditional_drop const_parameter_width explicit_generic_call generic_closure_returns option_map tuple_concat; do
   "$tmp/gen2/yerux-self" build --backend-c "tests/selfhost_$name.yx" -o "$tmp/context"

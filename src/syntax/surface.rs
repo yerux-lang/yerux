@@ -366,13 +366,19 @@ impl Parser {
             self.surface.as_mut().unwrap().imports.insert(local.into());
             self.eat_sym(";");
             node("Import", [name(&path), optional(alias.as_deref(), name)])
-        } else if self.source_eat_kw("test") {
+        } else if self.is_kw("test") || self.is_kw("bench") {
+            let tag = if self.source_eat_kw("test") {
+                "Test"
+            } else {
+                self.bump();
+                "Bench"
+            };
             let n = self.source_string()?;
             let body = self.block()?;
             if let Some(lexical) = &mut self.surface.as_mut().unwrap().lexical {
                 lexical.function([], &body);
             }
-            node("Test", [n, self.source_block(&body)])
+            node(tag, [n, self.source_block(&body)])
         } else if self.source_eat_kw("link") {
             node("Link", [self.source_string()?])
         } else if self.source_eat_kw("extern") {

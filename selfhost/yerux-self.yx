@@ -1233,15 +1233,15 @@ fn bench_duration(ns: Int) -> String {
 }
 
 fn measure_bench(exe: view String, runs: Int) -> Result<List<Int>, String> {
-  var command = process.command(exe)
-  command.set_stdout(process.Stdio.Null)
-  command.set_stderr(process.Stdio.Null)
+  let args = List<String>.new()
   var samples = List<Int>.new()
   var run = 0
   while true {
     let start = io.monotonic_ns()
-    var child = process.start(command).map_err(|error| String.from(error.message))?
-    let status = child.wait().map_err(|error| String.from(error.message))?
+    let status = match process.run_quiet(exe, args) {
+      Ok(status) => { status }
+      Err(error) => { return Err(String.from(error.message)) }
+    }
     let elapsed = io.monotonic_ns() - start
     if status.code != 0 || status.signal != 0 {
       let code = if status.signal == 0 { status.code } else { -1 }

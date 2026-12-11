@@ -978,6 +978,16 @@ pub fn run_inherited(program: view String, args: view List<String>) -> Result<Ex
     return child.wait()
 }
 
+/// Run a program and wait, inheriting stdin and discarding stdout and stderr.
+pub fn run_quiet(program: view String, args: view List<String>) -> Result<ExitStatus, io.IoError> {
+    var c = command(program)
+    c.add_args(args)
+    c.set_stdout(Stdio.Null)
+    c.set_stderr(Stdio.Null)
+    var child = start(c)?
+    return child.wait()
+}
+
 /// Like `run` for a prepared Command: unset stdin is empty (`Null`) and unset stdout/stderr are captured;
 /// the modes you set explicitly win (stdin `Piped` cannot be fed here: use `start` + `communicate`).
 pub fn run_command(c: view Command) -> Result<Output, io.IoError> {
