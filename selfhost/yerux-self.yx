@@ -620,6 +620,7 @@ fn locate_import(runtime: view String, root: view String, packages: view List<Pr
 fn cache_import(build: mut Build, name: view String, from: view String, shown: view String,
     owner: Int) -> Bool {
   let found = locate_import(build.runtime, build.root, build.packages, name, shown, owner)
+  if build.diagnostics && found.source.len() > 0 { print("Dependency:{hexed(found.source)}") }
   let input = source_path(build, found.source)
   if fs.is_file(input) {
     if build.packages.len() > 0 {
@@ -886,17 +887,18 @@ fn emit_c(build: view Build, body: view String, output: view String) -> Bool {
 }
 
 fn cache_entry(build: mut Build, source: view String, entry: view String) -> Bool {
+  let input = source_path(build, source)
   let project = build.packages.len() > 0
   var owner = -1
   if project {
     owner = 0
-    if !cache_source(build, source, entry, source, owner, true) { return false }
+    if !cache_source(build, input, entry, source, owner, true) { return false }
     if !write(path.join(build.work, ".package-routes"), build.routes) { return false }
   }
-  let combined = with_prelude(build, source)
+  let combined = with_prelude(build, input)
   if combined.len() > 0 { return cache_source(build, combined, entry, source, owner, !project) }
   if project { return true }
-  return cache_source(build, source, entry, source, owner, true)
+  return cache_source(build, input, entry, source, owner, true)
 }
 
 fn entry_key(build: view Build, source: view String) -> String {
@@ -1119,17 +1121,27 @@ fn package_lock_args(tool: view String, root: view String) -> Option<List<String
 }
 
 fn package_graph(stages: view String, root: view String, locked: Bool) -> List<ProjectPackage> {
+  let option = if locked { "--locked" } else { "" }
+  return read_package_graph(stages, root, option)
+}
+
+fn read_package_graph(stages: view String, root: view String, option: view String) -> List<ProjectPackage> {
   var packages = List<ProjectPackage>.new()
   let tool = path.join(stages, "package_tool")
   if !fs.is_file(tool) { report(root, "install package_tool next to yerux-self"); return packages }
-  var args = match package_lock_args(tool, root) {
-    None => { return packages }
-    Some(guard) => move guard
+  var program = String.from(tool)
+  var args = List<String>.new()
+  if option != "--preview" {
+    program = String.from("flock")
+    match package_lock_args(tool, root) {
+      None => { return packages }
+      Some(guard) => { args = move guard }
+    }
   }
   args.push(String.from("__graph"))
   args.push(String.from(root))
-  if locked { args.push(String.from("--locked")) }
-  match invoke("flock", args, "resolving project {root}") {
+  if option.len() > 0 { args.push(String.from(option)) }
+  match invoke(program, args, "resolving project {root}") {
     None => { return packages }
     Some(graph) => {
       for line in graph.split("\n") {
@@ -1585,13 +1597,33 @@ fn run_lsp_check(cli: view List<String>) -> Int {
     at = at + 2
   }
   let source = cli.at(3)
-  let filename = cli.at(2)
+  var filename = String.from(cli.at(2))
   let project = project_root(filename)
-  let root = if project.len() > 0 { path.join(project, "src") } else { path.parent(filename) }
   let stages = match env.current_exe() {
     Ok(exe) => path.parent(exe)
     Err(error) => { return 1 }
   }
+  var packages = List<ProjectPackage>.new()
+  if project.len() > 0 {
+    packages = read_package_graph(stages, project, "--preview")
+    if packages.len() == 0 {
+      print("Error:{hexed("could not resolve Yerux project dependencies")}:1:1:1")
+      return 1
+    }
+    match project_source(project, packages.at(0).root, filename) {
+      None => { return 1 }
+      Some(resolved) => { filename = move resolved }
+    }
+    for at in 0..overlays.len() {
+      if overlays.at(at).file.starts_with("{project}/") {
+        match project_source(project, packages.at(0).root, overlays.at(at).file) {
+          Some(resolved) => { overlays.at(at).file = move resolved }
+          None => {}
+        }
+      }
+    }
+  }
+  overlays.push(SourceOverlay { file: String.from(filename), buffer: String.from(source) })
   var args = List<String>.new()
   args.push(String.from("-d"))
   match invoke("mktemp", args, "creating check directory") {
@@ -1599,12 +1631,12 @@ fn run_lsp_check(cli: view List<String>) -> Int {
     Some(created) => {
       var build = Build {
         runtime: path.join(stages, "runtime"), stages: String.from(stages), native_emitter: String.new(),
-        root: String.from(root), packages: List<ProjectPackage>.new(), overlays: move overlays, routes: String.new(), imported: String.new(),
+        root: path.parent(filename), packages: move packages, overlays: move overlays, routes: String.new(), imported: String.new(),
         work: created.trim_end(), seen: List<String>.new(), keep_c: false, diagnostics: true, stage: false, debug: false, debug_alloc: false, optimize: false,
       }
       // '@' cannot appear in an import name, so this key cannot shadow a module.
       var status = 1
-      if cache_entry(build, source, "@.yx") && compile_cached(build, source, "@.yx", "", "diagnostics") { status = 0 }
+      if cache_entry(build, filename, "@.yx") && compile_cached(build, source, "@.yx", "", "diagnostics") { status = 0 }
       if !remove_work(build.work) { return 1 }
       return status
     }

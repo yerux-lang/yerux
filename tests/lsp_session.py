@@ -9,7 +9,7 @@ the fix clears them) and completion / signatureHelp / prepareRename on a small f
 usage: tests/lsp_session.py [--all]   (default: a sample of renames per project; --all renames every item and local)
        tests/lsp_session.py --imports    (same-package navigation and diagnostics)
        tests/lsp_session.py --bindings   (lexical definitions in an unsaved buffer)
-       tests/lsp_session.py --packages   (definitions in locked dependencies)
+       tests/lsp_session.py --packages   (navigation and diagnostics across packages)
        tests/lsp_session.py --types      (editor type diagnostics)
        tests/lsp_session.py --hover       (same-file top-level signatures)
        tests/lsp_session.py --formatting (format an unsaved buffer, comparing with the CLI formatter)
@@ -444,6 +444,7 @@ def imports_session():
                 if reply.get("result") != expected:
                     fail("imported definition (row %d): %r" % (row, reply))
             L.note("textDocument/didClose", {"textDocument": {"uri": module.as_uri()}})
+            L.req("textDocument/definition", params)
             for version, broken, message in (
                 (2, definition.replace("42", '"wrong"'), "expected Int"),
                 (3, definition.replace("42 }", '"wrong'), "unterminated string"),
@@ -471,17 +472,17 @@ def imports_session():
             bad_buffer = "\n" + definition.replace("42", '"unsaved"')
             L.note("textDocument/didOpen", {"textDocument": {"uri": buffered, "text": bad_buffer,
                                                            "languageId": "yerux", "version": 1}})
-            errors = edit(u, 5, source)
+            errors = L.diag(u)
             if (not errors or not errors[0]["message"].startswith(f"{module}:2:")
                     or "expected Int" not in errors[0]["message"]):
                 fail("unsaved type error in an otherwise clean module: %r" % (errors,))
             module.write_text(bad_buffer)
             fixed = definition.replace("return 42", "let counts = Map<Int, Int>.new(); return counts.len()")
             edit(buffered, 2, fixed)
-            if edit(u, 6, source) != []:
+            if L.diag(u) != []:
                 fail("an unsaved fix did not override the module on disk")
             L.note("textDocument/didClose", {"textDocument": {"uri": buffered}})
-            errors = edit(u, 7, source)
+            errors = L.diag(u)
             if not errors or "expected Int" not in errors[0]["message"]:
                 fail("closing the import did not restore its disk contents: %r" % (errors,))
             if module.read_text() != bad_buffer:
@@ -527,14 +528,18 @@ def packages_session():
         root = Path(folder)
         app = root / "app"
         dep = root / "dep"
-        for package in (app, dep):
+        leaf = root / "leaf"
+        for package in (app, dep, leaf):
             (package / "src").mkdir(parents=True)
             (package / "yerux.toml").write_text(f'[package]\nname = "{package.name}"\nversion = "1.0.0"\n')
+        subprocess.run([Y, "add", "leaf", "--path", "../leaf"], cwd=dep, check=True, capture_output=True)
         subprocess.run([Y, "add", "dep", "--path", "../dep"], cwd=app, check=True, capture_output=True)
         lock = app / "yerux.lock"
         before = lock.read_bytes()
         library = dep / "src/lib.yx"
-        library.write_text("pub fn answer() -> Int { return 1 }\n")
+        library.write_text("import leaf\npub fn answer() -> Int { return leaf.n() }\n")
+        leaf_entry = leaf / "src/lib.yx"
+        leaf_entry.write_text("pub fn n() -> Int { return 1 }\n")
         util = dep / "src/util.yx"
         util.write_text("pub fn other() -> Int { return 2 }\n")
         entry = app / "src/main.yx"
@@ -548,7 +553,8 @@ def packages_session():
             for uri, text in ((u, source), (util.as_uri(), "\n" + util.read_text())):
                 lsp.note("textDocument/didOpen", {"textDocument": {
                     "uri": uri, "languageId": "yerux", "version": 1, "text": text}})
-            for symbol, filename, line in (("answer", library, 0), ("other", util, 1)):
+                assert lsp.diag(uri) == []
+            for symbol, filename, line in (("answer", library, 1), ("other", util, 1)):
                 use = source.splitlines()[2].index(symbol)
                 result = lsp.req("textDocument/definition", {"textDocument": {"uri": u},
                                                             "position": {"line": 2, "character": use}})
@@ -556,7 +562,31 @@ def packages_session():
                     "start": {"line": line, "character": 7},
                     "end": {"line": line, "character": 7 + len(symbol)},
                 }}, result
+            # An unsaved error in a dependency appears on the open importer too.
+            # Preserve the lock and restore the diagnostic when the buffer closes.
+            util_uri = util.as_uri()
+            lsp.note("textDocument/didChange", {"textDocument": {"uri": util_uri, "version": 2},
+                     "contentChanges": [{"text": "\npub fn other() -> Int { return false }\n"}]})
+            errors = lsp.diag(u)
+            assert errors and str(util) + ":2:" in errors[0]["message"], errors
+            assert "expected Int but this is Bool" in errors[0]["message"], errors
+            lsp.note("textDocument/didClose", {"textDocument": {"uri": util_uri}})
+            assert lsp.diag(u) == []
+            assert util.read_text() == "pub fn other() -> Int { return 2 }\n"
+
+            leaf_uri = leaf_entry.as_uri()
+            lsp.note("textDocument/didOpen", {"textDocument": {"uri": leaf_uri, "version": 1,
+                     "languageId": "yerux", "text": 'pub fn n() -> Int { return "unterminated\n'}})
+            errors = lsp.diag(u)
+            assert errors and str(leaf_entry) + ":1:" in errors[0]["message"], errors
+            assert "unterminated string" in errors[0]["message"], errors
+            lsp.note("textDocument/didClose", {"textDocument": {"uri": leaf_uri}})
+            assert lsp.diag(u) == []
             assert lock.read_bytes() == before
+            lock.unlink()
+            lsp.note("textDocument/didSave", {"textDocument": {"uri": u}})
+            assert lsp.diag(u) == []
+            assert not lock.exists()
         finally:
             lsp.close()
 

@@ -43,8 +43,9 @@ fn main() {
   }
   if args.len() >= 3 && args.at(1) == "__graph" {
     let locked = args.len() == 4 && args.at(3) == "--locked"
-    if args.len() != 3 && !locked { env.exit(2); return }
-    match project_graph(args.at(2), locked) {
+    let preview = args.len() == 4 && args.at(3) == "--preview"
+    if args.len() != 3 && !locked && !preview { env.exit(2); return }
+    match project_graph(args.at(2), locked, preview) {
       Ok(status) => { env.exit(status) }
       Err(error) => { io.eprintln(error); env.exit(1) }
     }
@@ -116,13 +117,14 @@ fn finish_lock(root: view String, package: view package_manifest.Manifest, selec
   return package_manifest.check_lock(package, old)
 }
 
-// The caller holds the same project lock as the Rust resolver.
-fn project_graph(input: view String, locked: Bool) -> Result<Int, String> {
+// Lockfile updates and locked checks hold the same project lock as the Rust resolver.
+// Preview uses atomically published lockfiles and checkouts.
+fn project_graph(input: view String, locked: Bool, preview: Bool) -> Result<Int, String> {
   let root = resolver.canonical(input)?
   let package = resolver.read(root)?
   let old = read_lock(root, locked)?
   let selected = resolver.resolve(root, package, old, locked)?
-  let finished = finish_lock(root, package, selected, old, locked)?
+  if !preview { let finished = finish_lock(root, package, selected, old, locked)? }
   var rows = String.new()
   graph_row(rows, package, root)
   for entry in selected { graph_row(rows, entry.manifest, entry.directory) }

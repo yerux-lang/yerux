@@ -14,7 +14,7 @@ seed=$(realpath -e "$seed")
 stages=(lexer parser resolve x64 a64 lower yerux-self types codegen fmt ir package_tool native lsp)
 runner=$(type -P timeout)
 mkdir "$work/bin"
-for utility in pwd mkdir mv mktemp rm uname; do
+for utility in pwd mkdir mv mktemp rm uname realpath; do
   ln -s "$(type -P "$utility")" "$work/bin/$utility"
 done
 # The tested phase has neither C headers nor any compiler outside the stages.

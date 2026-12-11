@@ -30,8 +30,11 @@ local imports from the package's `src` directory or, for standalone files,
 the document's directory. On each check it uses open import buffers in
 preference to disk, including for transitive imports. Like the Rust server,
 it reports an imported file's syntax or checker error on the entry document,
-with the original file and position in the message. Checking cross-package
-dependencies still requires the Rust server.
+with the original file and position in the message. The selfhost package resolver
+reads the manifest and reuses the lockfile when available. Diagnostics also
+follow transitive package dependencies and use their open buffers. Open
+importers refresh when a dependency buffer changes or closes. The resolver
+leaves the manifest and lockfile untouched.
 
 `YERUX=/path/to/yerux-self python3 tests/lsp_session.py --transport` runs the
 shared Rust/selfhost transport session. Use `--syntax` for buffer sync and

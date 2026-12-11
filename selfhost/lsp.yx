@@ -71,7 +71,7 @@ fn send(body: view String) -> Bool {
   }
 }
 
-struct Document { uri: String, source: String }
+struct Document { uri: String, source: String, dependencies: List<String>, diagnostics: String }
 
 fn string_field(value: view json.Value, key: view String) -> String {
   match value {
@@ -288,13 +288,11 @@ fn document_filename(uri: view String) -> Option<String> {
 
 fn append_overlays(args: mut List<String>, work: view String, entry: view String,
     documents: view List<Document>) -> Bool {
-  let root = source_root(entry)
-  let prefix = if root.ends_with("/") { String.from(root) } else { "{root}/" }
   for i in 0..documents.len() {
     let document = documents.at(i)
     match document_filename(document.uri) {
       Some(file) => {
-        if file != entry && file.starts_with(prefix) {
+        if file != entry {
           let buffer = path.join(work, "import-{i}.yx")
           if fs.write(buffer, document.source).is_err() { return false }
           args.push(String.from(file))
@@ -308,7 +306,7 @@ fn append_overlays(args: mut List<String>, work: view String, entry: view String
 }
 
 fn check_document(stages: view String, work: view String, document: view Document,
-    documents: view List<Document>) -> Option<String> {
+    documents: view List<Document>, dependencies: mut List<String>) -> Option<String> {
   match syntax(stages, work, document.source) {
     None => { return None }
     Some(errors) => { if errors.len() > 0 { return Some(String.from(errors)) } }
@@ -324,6 +322,14 @@ fn check_document(stages: view String, work: view String, document: view Documen
       match process.run(path.join(stages, "yerux-self"), args) {
         Ok(output) => {
           if output.status.code == 0 || output.status.code == 1 {
+            // A failed import can stop discovery early. Keep the previous dependencies until a complete check.
+            if output.status.code == 0 { dependencies.clear() }
+            for row in output.stdout.split("\n") {
+              if row.starts_with("Dependency:") {
+                let file = unhex(row.slice(11, row.len()))
+                if !dependencies.contains(file) { dependencies.push(move file) }
+              }
+            }
             return Some(diagnostic_rows(output.stdout, document.source, filename))
           }
         }
@@ -581,7 +587,8 @@ fn imported_location(document: view Document, documents: view List<Document>, mo
       if !fs.is_file(target) { return String.from("null") }
       match fs.read_to_string(target) {
         Ok(source) => {
-          let loaded = Document { uri: file_uri(target), source: move source }
+          let loaded = Document { uri: file_uri(target), source: move source,
+            dependencies: List<String>.new(), diagnostics: String.new() }
           return exported_location(loaded, name, stages, work)
         }
         Err(error) => {}
@@ -736,6 +743,35 @@ fn publish(uri: view String, diagnostics: view String) -> Bool {
   return send("{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{{\"uri\":{quoted},\"diagnostics\":[{diagnostics}]}}}}")
 }
 
+fn refresh_document(documents: mut List<Document>, at: Int, stages: view String,
+    work: view String, force: Bool) -> Bool {
+  var dependencies = List<String>.new()
+  for file in documents.at(at).dependencies { dependencies.push(String.from(file)) }
+  match check_document(stages, work, documents.at(at), documents, dependencies) {
+    None => { return true }
+    Some(diagnostics) => {
+      documents.at(at).dependencies = move dependencies
+      if !force && diagnostics == documents.at(at).diagnostics { return true }
+      documents.at(at).diagnostics = String.from(diagnostics)
+      return publish(documents.at(at).uri, diagnostics)
+    }
+  }
+}
+
+fn refresh_importers(documents: mut List<Document>, uri: view String, stages: view String, work: view String) -> Bool {
+  match document_filename(uri) {
+    Some(file) => {
+      for at in 0..documents.len() {
+        if documents.at(at).uri != uri && documents.at(at).dependencies.contains(file) {
+          if !refresh_document(documents, at, stages, work, false) { return false }
+        }
+      }
+    }
+    None => {}
+  }
+  return true
+}
+
 fn document_event(method: view String, params: view json.Value, documents: mut List<Document>,
     stages: view String, work: view String) -> Bool {
   match params {
@@ -758,14 +794,15 @@ fn update_document(method: view String, metadata: view json.Value, params: view 
   }
   if method == "textDocument/didClose" {
     if at >= 0 { let removed = documents.remove(at) }
-    return publish(uri, "")
+    return publish(uri, "") && refresh_importers(documents, uri, stages, work)
   }
   if method == "textDocument/didOpen" {
     let source = string_field(metadata, "text")
     if at < 0 {
       at = documents.len()
-      documents.push(Document { uri: String.from(uri), source: move source })
-    } else { documents.set(at, Document { uri: String.from(uri), source: move source }) }
+      documents.push(Document { uri: String.from(uri), source: move source,
+        dependencies: List<String>.new(), diagnostics: String.new() })
+    } else { documents.at(at).source = move source }
   }
   if at < 0 { return true }
   if method == "textDocument/didChange" {
@@ -773,17 +810,12 @@ fn update_document(method: view String, metadata: view json.Value, params: view 
     if index < 0 { return true }
     match params.at(index).value {
       Arr(items) => {
-        var document = Document { uri: String.from(uri), source: String.from(documents.at(at).source) }
-        for change in items { edit(document, change) }
-        documents.set(at, move document)
+        for change in items { edit(documents.at(at), change) }
       }
       _ => { return true }
     }
   }
-  match check_document(stages, work, documents.at(at), documents) {
-    Some(diagnostics) => { return publish(uri, diagnostics) }
-    None => { return true }
-  }
+  return refresh_document(documents, at, stages, work, true) && refresh_importers(documents, uri, stages, work)
 }
 
 fn run(stages: view String, work: view String) -> Int {
