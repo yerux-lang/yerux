@@ -144,6 +144,7 @@ yerux bench [FILE.yx|DIR ...] [--native] [--no-opt] [--filter TEXT] [--runs N]
 ```
 
 Runs each program once as a warm-up (a failing exit status is a failure) and then N timed runs (default 5); prints min, median and mean wall time.
+On Linux, yerux --selfhost bench selects the installed runner, which uses native code by default and supports --locked for the current project.
 
 
 ## `new`
