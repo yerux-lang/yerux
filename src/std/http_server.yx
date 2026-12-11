@@ -1778,9 +1778,11 @@ fn serve_connection<H: Handler>(stream: net.TcpStream, handler: view H, cfg: vie
 fn worker<H: Handler>(rx: Receiver<net.TcpStream>, handler: Shared<H>, cfg: Config, stop: Stop, waiting: Shared<Atomic<Int>>, requests: Shared<Atomic<Int>>) -> Int {
   var connections = 0
   while true {
+    // `waiting` is connections queued minus workers free: a free one counts before it takes its connection, so
+    // one just accepted does not look like it has nowhere to go
+    waiting.get().add(0 - 1)
     match rx.recv() {
       Some(stream) => {
-        waiting.get().add(0 - 1)
         let n = serve_connection(move stream, handler.get(), cfg, stop, waiting.get())
         requests.get().add(n)
         connections = connections + 1

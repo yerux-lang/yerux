@@ -1,0 +1,50 @@
+// mode: run
+// New connections do not close the kept ones while there are free workers for them.
+import std.http.server
+import std.net
+
+struct Site {}
+
+impl server.Handler for Site {
+  fn handle(view self, req: view server.Request) -> server.Response { return server.text(200, "ok") }
+}
+
+// true when the answer to one request on `s` keeps the connection
+fn ask(s: view net.TcpStream) -> Bool {
+  let w = net.write(s, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+  match net.read(s, 4096) {
+    Ok(a) => { return a.starts_with("HTTP/1.1 200") && a.find("Connection: keep-alive") >= 0 }
+    Err(_) => { return false }
+  }
+}
+
+fn drive(port: Int, stop: server.Stop) -> Int {
+  let address = net.address("127.0.0.1", port).unwrap()
+  let kept = net.connect(address).unwrap()
+  let t = net.set_read_timeout(kept, 5000)
+  var closed = 0
+  for i in 0..90 {
+    // a connection arrives while the kept one asks
+    let other = net.connect(address).unwrap()
+    if !ask(kept) { closed = closed + 1 }
+    let w = net.write(other, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    let answer = net.read(other, 4096)
+  }
+  print("kept connection closed {closed} times")
+  stop.request()
+  return 0
+}
+
+fn main() {
+  var config = server.config()
+  config.workers = 8
+  let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(listener).unwrap().port
+  let stop = server.stop_handle()
+  scope {
+    let theirs = stop.share()
+    let client = spawn move { return drive(port, move theirs) }
+    let summary = server.serve(listener, Shared.new(Site {}), config, stop)
+    let r = client.join()
+  }
+}
