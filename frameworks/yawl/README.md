@@ -4,8 +4,7 @@ Yawl is a typed HTTP router over `std.http.server`. It builds its route table on
 
 ## Installation
 
-Use a Yerux build containing `shared fn`, cross-module `?` conversions and the streaming HTTP API (all
-available at upstream revision `c6fa8d8`; 2.0.0-rc3 predates these features). Clone Yawl beside your app,
+Use Yerux 2.0.0 or newer: it has `shared fn`, cross-module `?` conversions and the streaming HTTP API. Clone Yawl beside your app,
 add this path dependency and run `yerux lock`.
 
 ```toml

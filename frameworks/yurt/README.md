@@ -4,7 +4,7 @@ A small Django-style web toolkit over `std.http.server`. It includes named route
 
 ## Install and take the tour
 
-Install Yerux with `shared fn` support. Upstream revision `c6fa8d8` includes it, and 2.0.0-rc3 predates it. Add the package as a path dependency:
+Install Yerux 2.0.0 or newer, which has `shared fn`. Add the package as a path dependency:
 
 ```toml
 [dependencies]
