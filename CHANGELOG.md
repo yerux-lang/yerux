@@ -4,6 +4,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+## 2.1.0
+
+WebSocket in the standard library, and servers that sleep instead of spinning.
+
 - WebSocket (FRICTION 365): `std.websocket` (RFC 6455 server end and `ws://` client), `Handler.upgrades` and
   `upgraded` in `std.http.server`, `server.same_origin`, and `crypto.sha1`.
 - The framework packages (Yoke, Yawl, Yurt, Yarrow, Yonder) moved out of this repository to `yerux-lang/<name>`.
