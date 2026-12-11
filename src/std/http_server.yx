@@ -1791,6 +1791,31 @@ fn worker<H: Handler>(rx: Receiver<net.TcpStream>, handler: Shared<H>, cfg: Conf
   return connections
 }
 
+// Keeps one worker of the pool alive: a handler that panics takes its thread with it, and another takes its place.
+fn supervisor<H: Handler>(rx: Receiver<net.TcpStream>, handler: Shared<H>, cfg: Config, stop: Stop, waiting: Shared<Atomic<Int>>, requests: Shared<Atomic<Int>>) -> Int {
+  var connections = 0
+  var running = true
+  while running {
+    scope {
+      let incoming = rx.clone()
+      let mine = handler.clone()
+      let c = cfg.clone()
+      let s = stop.share()
+      let w = waiting.clone()
+      let r = requests.clone()
+      let h = spawn move || worker(move incoming, move mine, move c, move s, move w, move r)
+      match h.join() {
+        Ok(count) => {
+          connections = connections + count
+          running = false
+        }
+        Err(e) => {}
+      }
+    }
+  }
+  return connections
+}
+
 /// What a finished `serve` did.
 pub struct Summary {
   connections: Int,
@@ -1802,7 +1827,8 @@ pub struct Summary {
 /// Accept connections on `listener` and answer them with `handler` on `cfg.workers` threads until `stop` is requested
 /// (or `cfg.max_connections` were accepted). Connections wait in one queue (of `cfg.queue` per worker) and the first
 /// free worker takes the next; while some wait, idle kept-alive connections are closed to free workers.
-/// The listener stays the caller's. On stop: no new connections, queued ones are answered, requests in progress
+/// A handler that panics loses its connection and the worker that ran it, which is replaced; a `Locked` it held
+/// stays poisoned. The listener stays the caller's. On stop: no new connections, queued ones are answered, requests in progress
 /// finish, keep-alive connections are closed after their current answer, then the workers are joined.
 pub fn serve<H: Handler>(listener: view net.TcpListener, handler: Shared<H>, cfg: view Config, stop: view Stop) -> Summary {
   var n = cfg.workers
@@ -1827,7 +1853,7 @@ pub fn serve<H: Handler>(listener: view net.TcpListener, handler: Shared<H>, cfg
       let s = stop.share()
       let w = waiting.clone()
       let r = requests.clone()
-      handles.push(spawn move || worker(move incoming, move mine, move c, move s, move w, move r))
+      handles.push(spawn move || supervisor(move incoming, move mine, move c, move s, move w, move r))
     }
     while !stop.requested() && (cfg.max_connections == 0 || accepted < cfg.max_connections) {
       match net.accept(listener) {

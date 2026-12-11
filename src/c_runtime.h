@@ -286,8 +286,10 @@ static inline int64_t nx_atomic_cmpxchg(int64_t p, int64_t expected, int64_t des
 }
 static inline int64_t nx_atomic_fetch_add(int64_t p, int64_t x) { return atomic_fetch_add(nx_atomic_word(p), x); }
 static inline void nx_unlock(int64_t address) {
-  int64_t old = atomic_exchange(nx_atomic_word(address), nx_unwinding ? 3 : 0);
-  if (old == 2) nx_futex_wake(address, nx_unwinding ? INT32_MAX : 1);
+  /* poisoned only if the guard was held when the panic began; one that a destructor takes while unwinding is not */
+  bool poison = nx_unwinding && !nx_in_destructor;
+  int64_t old = atomic_exchange(nx_atomic_word(address), poison ? 3 : 0);
+  if (old == 2) nx_futex_wake(address, poison ? INT32_MAX : 1);
 }
 static inline int64_t nx_syscall(int64_t n, int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f) {
   fflush(stdout); /* keep the order of print() and raw writes */

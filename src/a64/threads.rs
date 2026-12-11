@@ -379,6 +379,10 @@ impl Runtime {
                 a.ldr_i(X3, X19, UNWINDING);
                 a.mov_imm(X2, 1); // wake one waiter on normal release
                 a.cbz(X3, exchange);
+                // a guard a destructor takes while unwinding is not poisoned (X3 becomes 0, the free state)
+                a.ldr_i(X3, X19, RECOVERY);
+                a.sub_imm(X3, X3, 2);
+                a.cbz(X3, exchange);
                 a.mov_imm(X3, 3); // poisoned: wake every waiter
                 a.mov_imm(X2, i32::MAX as i64);
                 a.bind(exchange);

@@ -1,0 +1,34 @@
+// mode: run
+// A worker that panics after using a channel does not poison it: the destructors that run while it unwinds take
+// locks of their own, which stay usable. A lock held when the panic begins is still poisoned.
+fn worker(rx: Receiver<Int>, done: Sender<Int>) -> Int {
+  match rx.recv() {
+    Some(n) => { if n == 0 { panic("job failed") } }
+    None => {}
+  }
+  let sent = done.send(1)
+  return 1
+}
+
+fn main() {
+  let (tx, rx) = Sender<Int>.unbounded()
+  let (done_tx, done_rx) = Sender<Int>.unbounded()
+  scope {
+    for round in 0..3 {
+      let mine = rx.clone()
+      let out = done_tx.clone()
+      let h = spawn move { return worker(move mine, move out) }
+      let sent = tx.send(0)
+      match h.join() {
+        Ok(_) => { print("joined") }
+        Err(_) => { print("worker {round} panicked") }
+      }
+    }
+    let mine = rx.clone()
+    let out = done_tx.clone()
+    let h = spawn move { return worker(move mine, move out) }
+    let sent = tx.send(1)
+    print(h.join().unwrap())
+    print(done_rx.recv().unwrap())
+  }
+}
