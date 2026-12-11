@@ -51,14 +51,10 @@ while [ $# -gt 0 ]; do
   shift
 done
 T_START=$SECONDS
-if [ -n "${YERUX_BIN:-}" ]; then
-  Y="$(command -v "$YERUX_BIN" 2>/dev/null || realpath "$YERUX_BIN" 2>/dev/null || echo "$YERUX_BIN")"
-  [ -x "$Y" ] || { echo "YERUX_BIN is not executable: $YERUX_BIN"; exit 2; }
-  export YERUX_SELFHOST=1 NO_ASAN=1
-else
-  cargo build --release 2>&1 | tail -n 2 || exit 2
-  Y="$ROOT/target/release/yerux"
-fi
+YERUX_BIN="${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}"
+Y="$(command -v "$YERUX_BIN" 2>/dev/null || realpath "$YERUX_BIN" 2>/dev/null || echo "$YERUX_BIN")"
+[ -x "$Y" ] || { echo "YERUX_BIN is not executable: $YERUX_BIN (build it: YERUX_SEED=target/release/yerux selfhost/bootstrap-native.sh target/selfhost-native)"; exit 2; }
+export YERUX_SELFHOST=1 NO_ASAN=1
 [ -x "$Y" ] || { echo "no yerux binary"; exit 2; }
 EXP=tests/expected
 mkdir -p "$EXP"
