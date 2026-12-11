@@ -1,0 +1,22 @@
+// mode: run
+fn flip(value: mut Bool) { value = !value }
+
+fn main() {
+  var flags = [true, false, true, false, true, false, true, false, true]
+  var i = 0
+  for mut flag in flags {
+    if i == 0 { flag = !flag }
+    if i == 7 { flip(flag) }
+    i = i + 1
+  }
+  assert(!flags.at(0))
+  assert(!flags.at(1))
+  assert(flags.at(2))
+  assert(!flags.at(3))
+  assert(flags.at(4))
+  assert(!flags.at(5))
+  assert(flags.at(6))
+  assert(flags.at(7))
+  assert(flags.at(8))
+  print("ok")
+}

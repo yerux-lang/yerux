@@ -116,6 +116,8 @@ struct Lower {
   temporary_nodes: List<Int>,
   temporary_slots: List<Int>,
   current_sub: type_terms.Substitution,
+  folded_items: List<Int>,
+  folded_values: List<Int>,
   // the expressions of a generic body typed for the instance being read, and what the type stage had recorded
   retyped_nodes: List<Int>,
   retyped_before: List<String>,
@@ -1332,7 +1334,10 @@ fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     // moved out: whoever receives it releases it
     if kind == "Move" && owns(l, ty) { give_up(l, tree, node) }
     let v = variable(l, tree, node)
-    if l.boxed.at(l.bound.identities.at(node)) && is_scalar(ty) { return load(l, v, 0) }
+    if l.boxed.at(l.bound.identities.at(node)) && is_scalar(ty) {
+      if ty == "Bool" { return load_byte(l, v, 0) }
+      return load(l, v, 0)
+    }
     return v
   }
   if kind == "Field" && temporary_owner(l, tree, node) { return temporary_field(l, tree, node) }
@@ -3231,32 +3236,40 @@ fn constant_use(l: mut Lower, tree: view List<ast.AstNode>, node: Int, item: Int
     append(l, made, start, length)
     return made
   }
-  return constant(l, folded(tree, ast.child(tree, item, 2), 0))
+  return constant(l, folded_constant(l, tree, item))
 }
 
-fn folded(tree: view List<ast.AstNode>, node: Int, depth: Int) -> Int {
+fn folded_constant(l: mut Lower, tree: view List<ast.AstNode>, item: Int) -> Int {
+  let cached = l.folded_items.index_of(item)
+  if cached >= 0 { return l.folded_values.at(cached) }
+  let value = folded(l, tree, ast.child(tree, item, 2), item)
+  l.folded_items.push(item)
+  l.folded_values.push(value)
+  return value
+}
+
+fn folded(l: mut Lower, tree: view List<ast.AstNode>, node: Int, item: Int) -> Int {
   let kind = String.from(tree.at(node).tag)
-  if depth > 16 { unsupported("a constant this deep") }
   if kind == "Int" || kind == "Char" { return number(tree, ast.child(tree, node, 0)) }
   if kind == "Bool" {
     if tree.at(ast.child(tree, node, 0)).tag == "true" { return 1 }
     return 0
   }
   if kind == "Var" {
-    let item = constant_named(tree, ast.name_at(tree, node, 0))
-    if item >= 0 { return folded(tree, ast.child(tree, item, 2), depth + 1) }
+    let previous = constant_named(tree, ast.name_at(tree, node, 0))
+    if previous >= 0 && previous < item { return folded_constant(l, tree, previous) }
   }
   if kind == "Un" {
     let op = ast.name_at(tree, node, 0)
-    let inner = folded(tree, ast.child(tree, node, 1), depth + 1)
+    let inner = folded(l, tree, ast.child(tree, node, 1), item)
     if op == "-" { return 0 - inner }
     if op == "!" && inner == 0 { return 1 }
     if op == "!" { return 0 }
   }
   if kind == "Bin" {
     let op = ast.name_at(tree, node, 0)
-    let a = folded(tree, ast.child(tree, node, 1), depth + 1)
-    let b = folded(tree, ast.child(tree, node, 2), depth + 1)
+    let a = folded(l, tree, ast.child(tree, node, 1), item)
+    let b = folded(l, tree, ast.child(tree, node, 2), item)
     if op == "+" { return a + b }
     if op == "-" { return a - b }
     if op == "*" { return a * b }
@@ -5658,7 +5671,9 @@ fn assign_tuple(l: mut Lower, tree: view List<ast.AstNode>, target: Int, init: I
         copy(l, variable(l, tree, item), x)
       } else {
         let at = place(l, tree, item)
-        store(l, at.base, at.offset, x)
+        if part == "Bool" && tree.at(item).tag == "Var" {
+          emit(l, instruction(ir.Kind.Store8, -1, at.base, x, at.offset))
+        } else { store(l, at.base, at.offset, x) }
       }
     } else {
       let at = place(l, tree, item)
@@ -5769,7 +5784,9 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
     } else if tree.at(target).tag == "Var" || tree.at(target).tag == "Field" || box_place(l, tree, target) {
       let at = place(l, tree, target)
       if is_scalar(ty) {
-        store(l, at.base, at.offset, v)
+        if ty == "Bool" && tree.at(target).tag == "Var" {
+          emit(l, instruction(ir.Kind.Store8, -1, at.base, v, at.offset))
+        } else { store(l, at.base, at.offset, v) }
       } else {
         if owns(l, ty) {
           // the old value is released first, if a local variable still owns it
@@ -6150,7 +6167,7 @@ fn for_sequence(l: mut Lower, tree: view List<ast.AstNode>, node: Int, given: vi
   var held = element(ty)
   if array { held = copy_array_element(l, ty) }
   // `for mut x in list` names the elements themselves
-  if mutable && (temporary || held == "Bool") { unsupported("this `for mut` over {ty}") }
+  if mutable && temporary { unsupported("this `for mut` over {ty}") }
   let saved = l.site
   position(l, tree, slice_site)
   let loop_site = l.site
@@ -7102,7 +7119,9 @@ fn closure_value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     if held < 0 { unsupported("a captured name") }
     if borrows(l, tree, node) { store(l, environment, offset, held) } else if is_scalar(ty) {
       var v = held
-      if l.boxed.at(id) { v = load(l, held, 0) }
+      if l.boxed.at(id) {
+        if ty == "Bool" { v = load_byte(l, held, 0) } else { v = load(l, held, 0) }
+      }
       store(l, environment, offset, v)
     } else {
       if owns(l, ty) {
@@ -9423,6 +9442,8 @@ fn main() {
     temporary_nodes: List<Int>.new(),
     temporary_slots: List<Int>.new(),
     current_sub: type_terms.empty(),
+    folded_items: List<Int>.new(),
+    folded_values: List<Int>.new(),
     retyped_nodes: List<Int>.new(),
     retyped_before: List<String>.new(),
     texts: List<String>.new(),

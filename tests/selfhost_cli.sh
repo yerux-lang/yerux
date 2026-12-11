@@ -6,6 +6,7 @@ if [[ $# != 1 ]]; then
   exit 2
 fi
 driver=$(realpath -e "$1")
+fixtures=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin" "$work/tmp"
@@ -53,6 +54,11 @@ status=0
 selfhost check "$work/bad.yx" >"$work/bad.out" 2>"$work/bad.err" || status=$?
 [[ $status == 1 ]]
 grep -Fq 'expected Int but this is Bool' "$work/bad.err"
+
+for case in for_mut_bool_array const_deep_lower; do
+  selfhost run "$fixtures/$case.yx" >"$work/$case.out"
+  cmp "$fixtures/expected/$case.out" "$work/$case.out"
+done
 
 printf '%s\n' 'fn main(){print(42);}' >"$work/fmt.yx"
 status=0

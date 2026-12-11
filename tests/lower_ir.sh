@@ -16,7 +16,7 @@ trap 'rm -rf "$tmp"' EXIT
 strict=0
 programs=("$@")
 if [ ${#programs[@]} = 0 ]; then
-  programs=(tests/lower_ir/*.yx tests/assert_eq_float.yx)
+  programs=(tests/lower_ir/*.yx tests/assert_eq_float.yx tests/const_deep_lower.yx)
   strict=1
 fi
 

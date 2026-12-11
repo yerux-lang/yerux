@@ -27,10 +27,10 @@ heredada del proceso. Las etapas que emite el backend autoalojado con
 | Primer bloqueo | Programas | Estado |
 | --- | ---: | --- |
 | `assert_eq of Float` | 1 | Resuelto para `Float` y `Float32` con la comparación numérica de `==`. Regresión en `tests/assert_eq_float.yx`. |
-| `this \`for mut\` over Array<Bool, 2>` | 1 | Pendiente. Los elementos ocupan un byte y las referencias mutables escalares actuales cargan y almacenan una palabra. |
-| `a constant this deep` | 1 | Pendiente. El evaluador de constantes de lowering corta a una profundidad fija de 16. |
+| `this \`for mut\` over Array<Bool, 2>` | 1 | Resuelto. Las referencias a `Bool` cargan y almacenan un byte. Regresión en `tests/for_mut_bool_array.yx`. |
+| `a constant this deep` | 1 | Resuelto. El lowering evalúa referencias a constantes anteriores y reutiliza los valores evaluados. Regresión en `tests/const_deep_lower.yx`. |
 
-Los dos repros pendientes pasan el checker de referencia:
+Los dos repros pasan el checker de referencia:
 
 ```yerux
 fn main() {
