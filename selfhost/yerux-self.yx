@@ -11,6 +11,7 @@ import std.io
 import std.path
 import std.process
 import front.ast
+import tooling.cli as cli_help
 import tooling.doc
 
 struct Build {
@@ -29,6 +30,7 @@ struct Build {
   // the program is one of the compiler stages: it runs on a large stack (c_selfhost_stage.c)
   stage: Bool,
   debug: Bool,
+  debug_alloc: Bool,
   optimize: Bool,
 }
 
@@ -943,16 +945,30 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
   let resolver = path.join(build.stages, "resolve")
   let linked_path = path.join(build.work, "linked.ast")
   var args = List<String>.new()
-  if build.packages.len() > 0 { args.push(String.from("--project-link")) }
+  if mode == "resolve-file" {
+    if build.packages.len() > 0 { args.push(String.from("--project-trace")) }
+  } else if build.packages.len() > 0 { args.push(String.from("--project-link")) }
   else { args.push(String.from("--link")) }
   args.push(String.from(build.work))
   args.push(String.from(entry))
+  if mode == "resolve-file" { return run_program(resolver, args) == 0 }
   match front_stage(resolver, args, "resolving {source}", source, source, build.diagnostics, "") {
     None => { return false }
     Some(linked) => {
       if mode == "ast" { return publish(linked_path, output, linked) }
       if !write(linked_path, linked) { return false }
     }
+  }
+  let lower = path.join(build.stages, "lower")
+  if mode == "types-file" || (mode == "diagnostics" && fs.is_file(lower)) {
+    args.clear()
+    if mode == "types-file" { args.push(String.from("--types")) }
+    else { args.push("--{mode}") }
+    args.push(String.from(linked_path))
+    args.push(String.from(source))
+    let user_lines = read_text(source).split("\n").len()
+    args.push("{user_lines}")
+    return run_program(lower, args) == 0
   }
   if mode == "native" {
     let listing = path.join(build.work, "program.ir")
@@ -961,7 +977,7 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
     args.push(move linked_path)
     args.push(String.from(source))
     args.push(path.join(build.runtime, "native-library.ast"))
-    match invoke(path.join(build.stages, "lower"), args, "lowering {source}") {
+    match invoke(lower, args, "lowering {source}") {
       None => { return false }
       Some(ir) => { if !write(listing, ir) { return false } }
     }
@@ -969,6 +985,7 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
     args.push(move listing)
     args.push(String.from("-o"))
     args.push(String.from(exe))
+    if build.debug_alloc { args.push(String.from("--debug-alloc")) }
     match invoke(path.join(build.stages, build.native_emitter), args, "emitting a native executable for {source}") {
       None => { return false }
       Some(ok) => { return move_output(exe, output) }
@@ -1348,7 +1365,7 @@ fn run_tests(cli: view List<String>) -> Int {
           root: path.parent(source),
           packages: copy_packages(packages), overlays: List<SourceOverlay>.new(), routes: String.new(), imported: String.new(),
           work: created.slice(0, created.len() - 1), seen: List<String>.new(),
-          keep_c: false, diagnostics: false, stage: false, debug: false, optimize: optimize,
+          keep_c: false, diagnostics: false, stage: false, debug: false, debug_alloc: false, optimize: optimize,
         }
         test_file(build, source, shown, filter, mode, counts)
         args.clear()
@@ -1579,7 +1596,7 @@ fn run_lsp_check(cli: view List<String>) -> Int {
       var build = Build {
         runtime: path.join(stages, "runtime"), stages: String.from(stages), native_emitter: String.new(),
         root: String.from(root), packages: List<ProjectPackage>.new(), overlays: move overlays, routes: String.new(), imported: String.new(),
-        work: created.trim_end(), seen: List<String>.new(), keep_c: false, diagnostics: true, stage: false, debug: false, optimize: false,
+        work: created.trim_end(), seen: List<String>.new(), keep_c: false, diagnostics: true, stage: false, debug: false, debug_alloc: false, optimize: false,
       }
       // '@' cannot appear in an import name, so this key cannot shadow a module.
       var status = 1
@@ -1594,7 +1611,7 @@ fn run_lsp(cli: view List<String>) -> Int {
   for i in 2..cli.len() {
     let arg = cli.at(i)
     if arg == "--help" || arg == "-h" { print("usage: yerux-self lsp [--stdio]"); return 0 }
-    if arg != "--stdio" { report("lsp", "unknown option {arg}"); return 2 }
+    if arg != "--stdio" && arg != "--selfhost" { report("lsp", "unknown option {arg}"); return 2 }
   }
   match env.current_exe() {
     Err(error) => { report("locating stage binaries", error.message); return 1 }
@@ -1667,14 +1684,57 @@ fn run_about(command: view String) -> Int {
 }
 
 fn usage() {
-  print("usage: yerux-self [build|check|c] [FILE.yx|PROJECT_DIR|yerux.toml] [-o OUTPUT] [--debug|--release] [--no-opt] [--runtime DIRECTORY] [--locked] [--native|--backend-c|--emit-ast|--keep-c] [--target x86-64|aarch64] | --stage2 [--sources DIR] [-o DIR]")
-  print("usage: yerux-self run [FILE.yx|PROJECT_DIR|yerux.toml] [--native|--backend-c] [-- PROGRAM_ARGS...]")
-  fmt_usage()
-  test_usage()
-  doc_usage()
-  print("usage: yerux-self lsp [--stdio]")
-  print("usage: yerux-self new|init|add|remove|lock|update [--help]")
-  print("usage: yerux-self version|doctor")
+  cli_help.overview()
+}
+
+fn run_dump(cli: view List<String>) -> Int {
+  let command = cli.at(1)
+  if cli.len() != 3 || cli.at(2).starts_with("-") {
+    let shown = cli_help.help(command)
+    return 2
+  }
+  let source = cli.at(2)
+  let stages = match env.current_exe() {
+    Err(error) => { report("locating stage binaries", error.message); return 1 }
+    Ok(exe) => path.parent(exe)
+  }
+  var args = List<String>.new()
+  args.push(String.from(source))
+  if command != "tokens" { args.push(String.from("--positioned")) }
+  let lexer = path.join(stages, "lexer")
+  if command == "tokens" || command == "tokens-positioned" { return run_program(lexer, args) }
+  let tokens = match front_stage(lexer, args, "lexing {source}", source, source, false, "") {
+    None => { return 1 }
+    Some(output) => move output
+  }
+  let work = match invoke("mktemp", String.from("-d").split(" "), "creating syntax dump directory") {
+    None => { return 1 }
+    Some(directory) => directory.trim_end()
+  }
+  let token_file = path.join(work, "tokens")
+  var status = 1
+  if write(token_file, tokens) {
+    args.clear()
+    args.push(String.from(token_file))
+    if command == "ast-expr" { args.push(String.from("--expr")) }
+    if command == "ast-stmt" { args.push(String.from("--stmt")) }
+    if command == "locals-file" {
+      match invoke(path.join(stages, "parser"), args, "parsing {source}") {
+        Some(tree) => {
+          let artifact = path.join(work, "file.ast")
+          if write(artifact, tree) {
+            args.clear()
+            args.push(String.from("--locals"))
+            args.push(move artifact)
+            status = run_program(path.join(stages, "lower"), args)
+          }
+        }
+        None => {}
+      }
+    } else { status = run_program(path.join(stages, "parser"), args) }
+  }
+  if !remove_work(work) && status == 0 { return 1 }
+  return status
 }
 
 // Rebuild every compiler stage (and this driver) from `sources` with the stages installed next to this
@@ -1722,6 +1782,25 @@ fn build_stage2(stages: view String, runtime: view String, sources: view String,
 
 fn main() {
   let cli = env.args()
+  if cli.len() > 1 {
+    let command = cli.at(1)
+    if command == "--help" || command == "-h" || (command == "help" && cli.len() == 2) { usage(); return }
+    if command == "help" && cli.len() == 3 { env.exit(cli_help.help(cli.at(2))); return }
+    for i in 2..cli.len() {
+      let arg = cli.at(i)
+      if arg == "--" { break }
+      if arg == "--help" || arg == "-h" { env.exit(cli_help.help(command)); return }
+    }
+    if command == "completions" {
+      if cli.len() != 3 { let shown = cli_help.help(command); env.exit(2); return }
+      env.exit(cli_help.completions(cli.at(2)))
+      return
+    }
+    if command == "tokens" || command == "tokens-positioned" || command == "ast-file" || command == "ast-expr" || command == "ast-stmt" || command == "locals-file" {
+      env.exit(run_dump(cli))
+      return
+    }
+  }
   if cli.len() == 2 && (cli.at(1) == "version" || cli.at(1) == "--version" || cli.at(1) == "-V") {
     env.exit(run_about("version"))
     return
@@ -1742,6 +1821,7 @@ fn main() {
   var mode = String.from("build")
   var keep_c = false
   var debug = false
+  var debug_alloc = false
   var release = false
   var no_opt = false
   var locked = false
@@ -1755,7 +1835,7 @@ fn main() {
   let run = cli.len() > 1 && cli.at(1) == "run"
   var i = 1
   if run { i = 2 }
-  if !run && i < cli.len() && (cli.at(i) == "build" || cli.at(i) == "check" || cli.at(i) == "c") {
+  if !run && i < cli.len() && (cli.at(i) == "build" || cli.at(i) == "check" || cli.at(i) == "c" || cli.at(i) == "resolve-file" || cli.at(i) == "types-file") {
     mode = String.from(cli.at(i))
     i = i + 1
   }
@@ -1771,6 +1851,7 @@ fn main() {
     else if arg == "--backend-c" && mode == "build" { backend_c = true }
     else if arg == "--keep-c" { keep_c = true }
     else if arg == "--debug" { debug = true }
+    else if arg == "--native-debug-alloc" && mode == "build" { debug_alloc = true }
     else if arg == "--release" { release = true }
     else if arg == "--no-opt" { no_opt = true }
     else if arg == "--locked" { locked = true }
@@ -1782,7 +1863,7 @@ fn main() {
       if arg == "-o" { output = String.from(cli.at(i)) }
       else if arg == "--sources" { sources = String.from(cli.at(i)) }
       else if arg == "--target" {
-        if cli.at(i) != "x86-64" && cli.at(i) != "aarch64" { usage(); env.exit(2); return }
+        if cli.at(i) != "linux" && cli.at(i) != "x86-64" && cli.at(i) != "aarch64" { usage(); env.exit(2); return }
         target = String.from(cli.at(i))
       }
       else { runtime = String.from(cli.at(i)) }
@@ -1796,8 +1877,8 @@ fn main() {
   if (debug && release) || (mode == "check" && output.len() > 0) ||
       ((keep_c || stage || backend_c || native) && mode != "build") ||
       (native && (keep_c || stage || backend_c)) || (!stage2 && sources.len() > 0) ||
-      (run && (output.len() > 0 || keep_c || stage || stage2 || target.len() > 0)) ||
-      (stage2 && (input.len() > 0 || mode != "build" || keep_c || debug || release || no_opt || locked || native || backend_c || stage)) {
+      (run && (output.len() > 0 || keep_c || stage || stage2)) ||
+      (stage2 && (input.len() > 0 || mode != "build" || keep_c || debug || debug_alloc || release || no_opt || locked || native || backend_c || stage)) {
     usage()
     env.exit(2)
     return
@@ -1805,6 +1886,11 @@ fn main() {
   if mode == "build" && !backend_c && !keep_c && !stage && !stage2 { mode = String.from("native") }
   if target.len() > 0 && mode != "native" {
     usage()
+    env.exit(2)
+    return
+  }
+  if debug_alloc && (mode != "native" || target == "aarch64") {
+    report("--native-debug-alloc", "requires the x86-64 native backend")
     env.exit(2)
     return
   }
@@ -1903,7 +1989,7 @@ fn main() {
         runtime: move runtime, stages: move stages, native_emitter: move emitter, root: path.parent(input),
         packages: move packages, overlays: List<SourceOverlay>.new(), routes: String.new(), imported: String.new(),
         work: created.slice(0, created.len() - 1), seen: List<String>.new(),
-        keep_c: keep_c, diagnostics: false, stage: stage, debug: debug, optimize: !(debug || no_opt),
+        keep_c: keep_c, diagnostics: false, stage: stage, debug: debug, debug_alloc: debug_alloc, optimize: !(debug || no_opt),
       }
       if run { output = path.join(build.work, "run") }
       var status = 1

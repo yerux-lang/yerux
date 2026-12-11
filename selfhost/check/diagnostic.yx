@@ -1,0 +1,223 @@
+// Render checker diagnostics for both compiler pipelines.
+import std.fs
+import std.io
+
+pub fn read_source(name: view String) -> String {
+  match fs.read_to_string(name) {
+    Ok(text) => { return String.from(text) }
+    Err(e) => { return String.new() }
+  }
+}
+
+// characters of the `"..."` that starts at character `at`
+fn quoted_length(text: view String, at: Int) -> Int {
+  var i = 0
+  var character = 0
+  var start = -1
+  while i < text.len() {
+    if character == at { start = i }
+    if start >= 0 && i > start && text.byte(i) == 34 { return character - at + 1 }
+    var step = text.char_size(i)
+    if start >= 0 && text.byte(i) == 92 && i + 1 < text.len() {
+      step = step + text.char_size(i + 1)
+      character = character + 1
+    }
+    i = i + step
+    character = character + 1
+  }
+  return 1
+}
+
+// ` --> file:line:col`, the source line and `^^^^` under the span ("line:col:length"), like the Rust compiler
+pub fn draw_span(name: view String, source: view String, limit: Int, span: view String) -> String {
+  let parts = span.split(":")
+  if parts.len() != 3 || source.len() == 0 { return String.new() }
+  var line = 0
+  var col = 0
+  var size = 0
+  if !parts.at(0).parse_int(line) || !parts.at(1).parse_int(col) || !parts.at(2).parse_int(size) { return String.new() }
+  let lines = source.split("\n")
+  if line < 1 || line > limit || line > lines.len() || col < 0 { return String.new() }
+  // column 0: the `let` or `var` of the line
+  if col == 0 {
+    col = max(lines.at(line - 1).find("let "), lines.at(line - 1).find("var ")) + 1
+    if col < 1 { return String.new() }
+  }
+  var number = String.new()
+  number.push_int(line)
+  var pad = String.new()
+  for i in 0..number.len() { pad.push_str(" ") }
+  var marks = String.new()
+  for i in 1..col { marks.push_str(" ") }
+  // length 0: the string literal that starts there, whose length the parser does not know
+  if size == 0 { size = quoted_length(lines.at(line - 1), col - 1) }
+  for i in 0..size { marks.push_str("^") }
+  if size < 1 { marks.push_str("^") }
+  return "{pad}--> {name}:{line}:{col}\n{pad} |\n{number} | {lines.at(line - 1)}\n{pad} | {marks}"
+}
+
+// The rows of the errors, ordered by position like the Rust compiler reports them; an error without a position stays
+// behind the one before it
+fn in_source_order(rows: view List<String>) -> List<String> {
+  var starts = List<Int>.new()
+  var keys = List<Int>.new()
+  for i in 0..rows.len() {
+    if rows.at(i).starts_with("error: ") || i == 0 {
+      starts.push(i)
+      keys.push(-1)
+    } else if rows.at(i).starts_with("span:") {
+      let parts = rows.at(i).slice(5, rows.at(i).len()).split(":")
+      var line = 0
+      var col = 0
+      if parts.len() == 3 && parts.at(0).parse_int(line) && parts.at(1).parse_int(col) {
+        keys.set(keys.len() - 1, line * 1000000 + col)
+      }
+    }
+  }
+  var order = List<Int>.new()
+  for block in 0..starts.len() {
+    if keys.at(block) < 0 && block > 0 { keys.set(block, keys.at(block - 1)) }
+    var at = order.len()
+    order.push(block)
+    while at > 0 && keys.at(order.at(at - 1)) > keys.at(block) {
+      order.set(at, order.at(at - 1))
+      at = at - 1
+    }
+    order.set(at, block)
+  }
+  var out = List<String>.new()
+  // like the Rust compiler, the same error at the same place is reported once
+  var previous = String.new()
+  for block in order {
+    var end = rows.len()
+    if block + 1 < starts.len() { end = starts.at(block + 1) }
+    var place = String.new()
+    var file = String.new()
+    for i in starts.at(block)..end {
+      if rows.at(i).starts_with("span:") { place = String.from(rows.at(i)) }
+      if rows.at(i).starts_with("file:") { file = String.from(rows.at(i)) }
+    }
+    if place != "" {
+      let seen = "{rows.at(starts.at(block))} {place} {file}"
+      if seen == previous { continue }
+      previous = move seen
+    }
+    for i in starts.at(block)..end { out.push(String.from(rows.at(i))) }
+  }
+  return out
+}
+
+// The help the Rust compiler's renderer adds by message (`diagnostic_hint`, src/syntax.rs)
+fn fallback_help(row: view String, pad: view String) {
+  if !row.starts_with("error: ") { return }
+  let msg = row.slice(7, row.len())
+  var hint = String.new()
+  if msg == "expected String but this is Text" {
+    hint = String.from("a Text is a string literal type and is not a String: make a String with `String.from(text)`")
+  } else if msg == "expected Text but this is String" {
+    hint = String.from("a String is not a Text: take the parameter as `view String` (a Text literal is lent to it as a String), or call the method on the String (`s.eq(t)` accepts a Text)")
+  } else if msg.starts_with("expected ") && msg.contains(" but this is ") {
+    hint = String.from("check the value at this expression; convert it explicitly or change the expected type")
+  } else if msg.starts_with("variable '") && msg.ends_with("' does not exist") {
+    hint = String.from("check the spelling, scope, and whether the name needs to be imported or qualified")
+  } else if msg.starts_with("function '") && msg.ends_with("' does not exist") {
+    hint = String.from("check the function name and import the module that defines it")
+  } else if msg.starts_with("unknown type '") {
+    hint = String.from("check the type name, then define it or import the module that exports it")
+  } else if msg.starts_with("unknown trait '") {
+    hint = String.from("check the trait name and declare or import that trait before using it")
+  } else if msg.starts_with("module '") && msg.contains("' has no item called '") {
+    hint = String.from("check the module alias and exported item name; qualify the name with the correct module")
+  } else if msg.contains(" is private in module '") {
+    hint = String.from("add `pub` to the declaration if it is intended to be used outside its module")
+  } else if msg.contains(" has no method '") {
+    hint = String.from("check the receiver type and method name, or define the method in an `impl` block")
+  } else if msg.starts_with("struct ") && msg.contains(" has no field '") {
+    hint = String.from("check the field name and the struct's declared fields")
+  } else if msg.contains("expects ") && msg.contains("argument(s) but got") {
+    hint = String.from("pass the number of arguments shown in the function's signature")
+  } else if msg.starts_with("cannot use '") && msg.contains("was already moved") {
+    hint = String.from("use the value before moving it, or pass it by `view` when the callee only reads it")
+  } else if msg.starts_with("cannot lend '") && msg.contains("as `mut`") {
+    hint = String.from("declare the binding with `var` so it can be borrowed mutably")
+  } else if msg.starts_with("cannot move '") {
+    hint = String.from("borrow the value with `view`, or move the whole owner when ownership is needed")
+  } else if msg.starts_with("this function value takes ") && msg.contains("argument(s) but") {
+    hint = String.from("match the call arguments to the function value's parameter list")
+  } else if msg.contains("is a variable of type ") && msg.ends_with("so it cannot be called") {
+    hint = String.from("call a function value, or use the variable as a value instead")
+  } else if msg.starts_with("the slice type ") && msg.contains("can only be the type of a `view` or `mut` parameter") {
+    hint = String.from("use the slice in a `view` or `mut` parameter, or use `List<T>` for an owned collection")
+  } else if msg.starts_with("duplicate ") {
+    hint = String.from("rename or remove the repeated declaration")
+  } else { return }
+  io.eprintln("{pad} = help: {hint}")
+}
+
+// Write the same machine-readable errors the lexer and parser return. The
+// checker can analyze libraries and editor buffers without generating C.
+fn diagnostic_hex(message: view String) -> String {
+  let digits = String.from("0123456789abcdef")
+  var encoded = String.new()
+  for i in 0..message.len() {
+    let byte = message.byte(i)
+    encoded.push_byte(digits.byte(byte / 16))
+    encoded.push_byte(digits.byte(byte % 16))
+  }
+  return move encoded
+}
+
+pub fn diagnostic_output(rows: view List<String>) {
+  var message = String.new()
+  var span = String.from("1:1:1")
+  var file = String.new()
+  for row in in_source_order(rows) {
+    if row.starts_with("error: ") {
+      if message.len() > 0 {
+        if file.len() > 0 { print("In:{file}") }
+        print("Error:{message}:{span}")
+      }
+      message = diagnostic_hex(row.slice(7, row.len()))
+      span = String.from("1:1:1")
+      file.clear()
+    } else if row.starts_with("span:") {
+      span = row.slice(5, row.len())
+    } else if row.starts_with("file:") {
+      file = diagnostic_hex(row.slice(5, row.len()))
+    }
+  }
+  if message.len() > 0 {
+    if file.len() > 0 { print("In:{file}") }
+    print("Error:{message}:{span}")
+  }
+}
+
+pub fn render(rows: view List<String>, source: view String, limit: Int) {
+  var shown = String.new()
+  if source.len() > 0 { shown = read_source(source) }
+  // each error: its span, its notes, and the generic help of the message when no note gives one
+  var pad = String.from(" ")
+  var message = String.new()
+  var helped = false
+  for row in in_source_order(rows) {
+    if row.starts_with("span:") {
+      let drawn = draw_span(source, shown, limit, row.slice(5, row.len()))
+      if drawn != "" {
+        io.eprintln(drawn)
+        pad = String.new()
+        while pad.len() < drawn.find("-->") { pad.push_str(" ") }
+      }
+    } else if row.starts_with("note:") {
+      let text = row.slice(5, row.len())
+      if text.starts_with("help:") { helped = true }
+      io.eprintln("{pad} = {text}")
+    } else {
+      if !helped { fallback_help(message, pad) }
+      io.eprintln(row)
+      message = String.from(row)
+      pad = String.from(" ")
+      helped = false
+    }
+  }
+  if !helped { fallback_help(message, pad) }
+}

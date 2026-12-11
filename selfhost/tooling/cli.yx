@@ -1,0 +1,123 @@
+// Shell completions and help for the standalone native driver.
+import std.io
+
+const COMMANDS: Text = "add ast-expr ast-file ast-stmt build c check completions doc doctor fmt help init locals-file lock lsp new remove resolve-file run test tokens tokens-positioned types-file update version"
+const TEMPLATES: Text = "yoke yawl yurt yarrow yonder lib cli"
+
+fn build_flags() -> String {
+  return String.from("--debug --release --no-opt --native --backend-c --native-debug-alloc --target --runtime --locked")
+}
+
+fn flags(command: view String) -> String {
+  if command == "build" { return "-o --emit-ast --keep-c {build_flags()}" }
+  if command == "run" { return build_flags() }
+  if command == "test" { return String.from("--filter --native --backend-c --no-opt --locked") }
+  if command == "check" { return String.from("--locked --runtime") }
+  if command == "c" { return String.from("-o --runtime") }
+  if command == "fmt" { return String.from("--check --stdout") }
+  if command == "doc" { return String.from("--html -o") }
+  if command == "lsp" { return String.from("--stdio --selfhost") }
+  if command == "new" { return String.from("--template") }
+  if command == "add" { return String.from("--path --git --tag --version") }
+  if command == "lock" { return String.from("--locked --update") }
+  return String.new()
+}
+
+fn parameters(command: view String) -> String {
+  if command == "build" || command == "check" { return String.from("[FILE.yx|PROJECT_DIR|yerux.toml]") }
+  if command == "run" { return String.from("[FILE.yx|PROJECT_DIR|yerux.toml] [-- ARGS...]") }
+  if command == "c" || command == "tokens" || command == "tokens-positioned" || command.ends_with("-file") || command.starts_with("ast-") { return String.from("FILE.yx") }
+  if command == "test" || command == "fmt" || command == "doc" { return String.from("[FILE.yx|DIR ...]") }
+  if command == "new" || command == "remove" || command == "add" { return String.from("NAME") }
+  if command == "init" { return String.from("[DIRECTORY]") }
+  if command == "completions" { return String.from("bash|zsh|fish") }
+  if command == "help" { return String.from("[COMMAND]") }
+  return String.new()
+}
+
+pub fn overview() {
+  print("usage: yerux-self COMMAND [ARGS]\n       yerux-self help [COMMAND]\n       yerux-self COMMAND --help\n\ncommands: {COMMANDS}\n\nThe default backend emits native Linux ELF. Use --backend-c to select C explicitly.")
+}
+
+pub fn help(command: view String) -> Int {
+  if command == "--version" || command == "-V" { return help("version") }
+  if !String.from(COMMANDS).split(" ").contains(command) {
+    io.eprintln("yerux-self: unknown command '{command}'")
+    return 2
+  }
+  let input = parameters(command)
+  let options = flags(command)
+  var usage = "usage: yerux-self {command}"
+  if input.len() > 0 { usage.push_str(" {input}") }
+  if options.len() > 0 { usage.push_str(" [{options}]") }
+  print(usage)
+  if command == "new" { print("templates: {TEMPLATES}") }
+  if command == "build" || command == "run" { print("targets: linux, x86-64, aarch64") }
+  if command == "version" { print("aliases: --version, -V") }
+  return 0
+}
+
+fn shell_cases() {
+  for command in String.from(COMMANDS).split(" ") {
+    let options = flags(command)
+    if options.len() > 0 { print("      {command}) choices='{options} --help' ;;") }
+  }
+}
+
+fn bash_completion() {
+  print("_yerux_self_complete() {{")
+  print("  local choices current=${{COMP_WORDS[COMP_CWORD]}} previous=${{COMP_WORDS[COMP_CWORD-1]}}")
+  print("  if (( COMP_CWORD == 1 )); then choices='{COMMANDS} --help --version -V'; else")
+  print("    case $previous in")
+  print("      --template) choices='{TEMPLATES}' ;;")
+  print("      --target) choices='linux x86-64 aarch64' ;;")
+  print("      completions) choices='bash zsh fish' ;;")
+  print("      *) case ${{COMP_WORDS[1]}} in")
+  shell_cases()
+  print("      esac ;;")
+  print("    esac\n  fi")
+  print("  COMPREPLY=()")
+  print("  while IFS= read -r candidate; do COMPREPLY+=(\"$candidate\"); done < <(compgen -W \"$choices\" -- \"$current\")")
+  print("}}")
+  print("complete -o default -F _yerux_self_complete yerux-self yerux")
+}
+
+fn zsh_completion() {
+  print("#compdef yerux-self yerux")
+  print("local choices")
+  print("if (( CURRENT == 2 )); then choices='{COMMANDS} --help --version -V'; else")
+  print("  case $words[CURRENT-1] in")
+  print("    --template) choices='{TEMPLATES}' ;;")
+  print("    --target) choices='linux x86-64 aarch64' ;;")
+  print("    completions) choices='bash zsh fish' ;;")
+  print("    *) case $words[2] in")
+  shell_cases()
+  print("    esac ;;\n  esac\nfi")
+  print("if [[ -n $choices ]]; then compadd -- ${{=choices}}; fi")
+  print("_files")
+}
+
+fn fish_completion() {
+  for bin in String.from("yerux-self yerux").split(" ") {
+    print("complete -c {bin} -n '__fish_use_subcommand' -a '{COMMANDS}'")
+    for command in String.from(COMMANDS).split(" ") {
+      for option in flags(command).split(" ") {
+        if option.starts_with("--") {
+          let name = option.slice(2, option.len())
+          if name == "template" { print("complete -c {bin} -n '__fish_seen_subcommand_from new' -l template -r -a '{TEMPLATES}'") }
+          else if name == "target" { print("complete -c {bin} -n '__fish_seen_subcommand_from {command}' -l target -r -a 'linux x86-64 aarch64'") }
+          else { print("complete -c {bin} -n '__fish_seen_subcommand_from {command}' -l {name}") }
+        } else if option == "-o" { print("complete -c {bin} -n '__fish_seen_subcommand_from {command}' -s o -r") }
+      }
+    }
+    print("complete -c {bin} -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish'")
+  }
+}
+
+pub fn completions(shell: view String) -> Int {
+  if shell == "bash" { bash_completion() }
+  else if shell == "zsh" { zsh_completion() }
+  else if shell == "fish" { fish_completion() }
+  else { io.eprintln("usage: yerux-self completions bash|zsh|fish"); return 2 }
+  return 0
+}

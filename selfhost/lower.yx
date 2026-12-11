@@ -20,6 +20,7 @@ import ir
 import front.locals
 import check.type_terms
 import check.comptime
+import check.diagnostic
 import types
 import std.env
 import std.fs
@@ -9398,8 +9399,35 @@ fn with_library(program_text: view String, library_text: view String) -> String 
   return move joined
 }
 
+fn checker_command(command: view String, artifact: view String, limit: Int) -> Int {
+  if command == "--locals" {
+    let file = ast.decode(read(artifact))
+    let bindings = locals.resolve(file.nodes)
+    for row in bindings.rows { print(row) }
+    return 0
+  }
+  let file = ast.decode_linked(read(artifact))
+  let bindings = locals.resolve(file.nodes)
+  let locations = command == "--diagnostics"
+  var checked = types.check_file_located(file.nodes, bindings, command != "--types", command == "--types", limit, locations)
+  if locations { diagnostic.diagnostic_output(checked.messages); return 0 }
+  if command == "--types" {
+    for row in checked.messages { print(row) }
+    if checked.errors > 0 { return 1 }
+    return 0
+  }
+  return 0
+}
+
 fn main() {
   let args = env.args()
+  if args.len() == 3 && args.at(1) == "--locals" { env.exit(checker_command("--locals", args.at(2), 0)); return }
+  if args.len() == 5 && (args.at(1) == "--diagnostics" || args.at(1) == "--types") {
+    var limit = 0
+    if !args.at(4).parse_int(limit) { env.exit(2); return }
+    env.exit(checker_command(args.at(1), args.at(2), limit))
+    return
+  }
   if args.len() != 4 {
     io.eprintln("usage: lower FILE.ast SOURCE.yx LIBRARY.ast")
     env.exit(2)

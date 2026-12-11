@@ -689,14 +689,14 @@ fn linked_node(resolver: mut Resolver, ctx: view FileContext, tree: view List<as
 fn main() {
   let args = env.args()
   let bootstrap = args.len() == 4 && args.at(1) == "--bootstrap-link"
-  let project = args.len() == 4 && args.at(1) == "--project-link"
-  let link = bootstrap || project || (args.len() == 4 && args.at(1) == "--link")
-  if args.len() != 3 && !link {
+  let project = args.len() == 4 && (args.at(1) == "--project-link" || args.at(1) == "--project-trace")
+  let link = bootstrap || (args.len() == 4 && (args.at(1) == "--project-link" || args.at(1) == "--link"))
+  if args.len() != 3 && !link && !project {
     ast.artifact_error("usage: resolve [--link|--bootstrap-link|--project-link] AST_ROOT ENTRY.yx")
     return
   }
   var index = 1
-  if link { index = 2 }
+  if link || project { index = 2 }
   let entry = String.from(args.at(index + 1))
   if path.is_absolute(entry) {
     ast.artifact_error("ENTRY.yx must be relative to AST_ROOT")

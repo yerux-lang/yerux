@@ -10,7 +10,7 @@ fixtures=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin" "$work/tmp"
-for utility in pwd mkdir mv mktemp rm uname timeout flock realpath find; do
+for utility in pwd mkdir mv mktemp rm cp uname env test timeout flock realpath find; do
   ln -s "$(type -P "$utility")" "$work/bin/$utility"
 done
 selfhost() {
@@ -43,6 +43,40 @@ printf 'program stderr\n' >"$work/want.err"
 cmp "$work/want.out" "$work/run.out"
 cmp "$work/want.err" "$work/run.err"
 [[ ! -e "$work/main" && -z $(ls -A "$work/tmp") ]]
+
+[[ $(selfhost version) == "$(selfhost --version)" && $(selfhost -V) == "$(selfhost version)" ]]
+selfhost doctor | grep -Eq 'native: +ok'
+selfhost help new | grep -q -- '--template'
+selfhost new --help | grep -q 'yonder'
+selfhost completions bash >"$work/completion.bash"
+bash -n "$work/completion.bash"
+(
+  source "$work/completion.bash"
+  COMP_WORDS=(yerux-self new draft --template ya)
+  COMP_CWORD=4
+  _yerux_self_complete
+  [[ ${COMPREPLY[*]} == 'yawl yarrow' ]]
+)
+selfhost completions zsh >"$work/completion.zsh"
+grep -Fxq '#compdef yerux-self yerux' "$work/completion.zsh"
+selfhost completions fish >"$work/completion.fish"
+grep -Fq -- '-l template -r' "$work/completion.fish"
+if selfhost completions unknown; then exit 1; fi
+
+printf '%s\n' 'fn main() { let answer = 42; print(answer) }' >"$work/dump.yx"
+selfhost tokens "$work/dump.yx" | grep -Fxq 'Id:666e'
+selfhost tokens-positioned "$work/dump.yx" | grep -Fxq '1:Id:666e'
+selfhost ast-file "$work/dump.yx" | grep -Fq 'File([Item'
+selfhost locals-file "$work/dump.yx" | grep -Fq 'answer'
+selfhost resolve-file "$work/dump.yx" | grep -Fxq 'symbol:@:main:function:private:main'
+selfhost types-file "$work/dump.yx" | grep -Fq 'answer'
+printf '%s\n' '1 + 2' >"$work/expression.yx"
+printf '%s\n' 'while true { break }' >"$work/statement.yx"
+selfhost ast-expr "$work/expression.yx" | grep -Fxq 'Bin(2b,Int(1),Int(2))'
+selfhost ast-stmt "$work/statement.yx" | grep -Fq 'While('
+selfhost run --target linux --native-debug-alloc "$work/dump.yx" >"$work/alloc.out" 2>"$work/alloc.err"
+grep -Fxq '42' "$work/alloc.out"
+grep -Fxq 'allocs: 0' "$work/alloc.err"
 
 printf '%s\n' 'test "native default" { assert_eq(2 + 2, 4) }' >"$work/test.yx"
 selfhost test "$work/test.yx" >"$work/test.out"

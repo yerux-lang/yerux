@@ -427,16 +427,17 @@ checks an existing stage installation without rebuilding the stages.
 
 On Linux x86-64, `tests/selfhost_cli.sh /path/to/yerux-self` exercises a native
 installation with no `cargo`, `rustc` or `cc` in PATH and
-`YERUX_CC=/no/existe`. The audit covers these entry points:
+`YERUX_CC=/no/existe`. See [CLI parity](CLI_PARITY.md) for the full command
+and flag inventory. The audit covers these entry points:
 
 | Command | Result with the native installation |
 | --- | --- |
 | `build`, `run`, `test` | Pass with default native ELF output. The smoke test covers exit status and standard streams, project imports and a locked dependency. |
-| `check` | Passes for valid input and reports a type error for invalid input. Uses the Yerux `codegen` executable's checker without running its C emitter. |
+| `check` | Passes for valid input and reports a type error for invalid input. Runs the Yerux `codegen` stage and discards the generated C source. |
 | `fmt` | Passes for files and directory trees, including `--check` and single-file `--stdout`. Uses the installed Yerux formatter and lexer. |
-| `new` and package commands | `new`, `add`, `remove`, `lock` and `update` pass through the installed Yerux `package_tool`. There is no `pkg` command in either CLI. Path dependencies pass in the smoke test. A separate local Git dependency smoke passed with Git available in PATH. |
+| `new`, `init` and package commands | `new`, `init`, `add`, `remove`, `lock` and `update` pass through the installed Yerux `package_tool`. The CLI smoke uses path dependencies. The [template test](../tests/selfhost_project_templates.sh) covers the seven templates with local Git repositories. |
 | `doc` | Generates Markdown or HTML API pages and an index from source comments, including for files that do not compile. Uses the Yerux implementation linked into the driver. |
-| `lsp` | A native installation supports stdio JSON-RPC, incremental document sync, syntax and checker diagnostics, plus definition within a package and same-file hover for top-level declarations. The checker uses open import buffers within the package and reports their errors on the entry document. Cross-package dependencies still use the Rust server. See [LSP](LSP.md#selfhost-progress). |
+| `lsp` | A native installation supports stdio JSON-RPC, incremental document sync, syntax and checker diagnostics, definition within a package, same-file hover for top-level declarations and formatting of unsaved buffers. The checker uses open import buffers within the package and reports their errors on the entry document. Cross-package dependencies still use the Rust server. See [LSP](LSP.md#selfhost-progress). |
 | `c`, `--backend-c`, `--stage2` | `c` emits source with the legacy runtime headers and does not invoke a compiler. Explicit C builds fail at the `YERUX_CC` invocation when headers are available. `--stage2` is the legacy C bootstrap and also requires a C compiler. Use the binary-seed bootstrap for native installation. |
 
 Run executable documentation examples without either toolchain using
@@ -667,7 +668,9 @@ See [the native build audit](NATIVE_GAPS.md) for corpus coverage and current low
 
 `yerux-self build` lowers with `selfhost/lower.yx`, whose IR is compared byte for byte with `yerux ir --full
 --no-opt` by `tests/lower_ir.sh` over `tests/lower_ir/*.yx`. In the cases below the programs behave the same but the IR
-differs, so they have no fixture there:
+differs. The `lists.yx` fixture normalizes a word load and store in
+`flip(mut Bool)` to byte operations, which also let selfhost alias elements
+of packed arrays. Other known differences:
 
 | Case | Example | Difference |
 |---|---|---|

@@ -1860,9 +1860,9 @@ fn main() {
       match fs.read_to_string(path) {
         Err(e) => { print("could not read token dump: {e.message}"); env.exit(2) }
         Ok(source) => {
-          var build = false
+          var mode = String.new()
           match env.arg(2) {
-            Some(flag) => { build = flag == "--build" }
+            Some(flag) => { mode = String.from(flag) }
             None => {}
           }
           // the third argument: how many lines are the program's own when libraries were added after them
@@ -1871,14 +1871,14 @@ fn main() {
             Some(text) => { if !text.parse_int(limit) { limit = 0 } }
             None => {}
           }
-          run(source, build, limit)
+          run(source, mode, limit)
         }
       }
     }
   }
 }
 
-fn run(source: view String, build: Bool, limit: Int) {
+fn run(source: view String, mode: view String, limit: Int) {
   var tokens = List<Token>.new()
   var legacy = true
   for row in source.split("\n") {
@@ -1926,13 +1926,15 @@ fn run(source: view String, build: Bool, limit: Int) {
   if !structs.contains(hex("Map")) { generic_structs.push(hex("Map")) }
   var p = Parser {
     tokens: move tokens, own_lines: limit, structs: move structs, generic_structs: move generic_structs, imports: List<String>.new(), tuple_arities: List<Int>.new(), loop_labels: List<String>.new(),
-    i: 0, failed: false, error_line: 0, legacy: legacy, build: build, depth: 0, thread_scopes: 0, bare_at: 0, group_at: -1,
+    i: 0, failed: false, error_line: 0, legacy: legacy, build: mode == "--build", depth: 0, thread_scopes: 0, bare_at: 0, group_at: -1,
     message: String.new(), notes: List<String>.new(), err_line: 0, err_col: 0, err_len: 0,
     unknown_at: -1, declared_types: List<String>.new(),
   }
   declare_types(p)
   var ast = String.new()
-  if legacy {
+  if mode == "--stmt" { ast = statement(p) }
+  else if mode == "--expr" { ast = parse_expr(p) }
+  else if legacy {
     if kw(p, "let") || kw(p, "var") || kw(p, "return") { ast = statement(p) }
     else { ast = parse_expr(p) }
   } else { ast = parse_file(p) }
