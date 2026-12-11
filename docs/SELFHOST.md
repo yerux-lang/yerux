@@ -663,6 +663,8 @@ bootstrap stages yet.
 
 ## Native lowering: known differences from the Rust IR
 
+See [the native build audit](NATIVE_GAPS.md) for corpus coverage and current lowering rejections.
+
 `yerux-self build` lowers with `selfhost/lower.yx`, whose IR is compared byte for byte with `yerux ir --full
 --no-opt` by `tests/lower_ir.sh` over `tests/lower_ir/*.yx`. In the cases below the programs behave the same but the IR
 differs, so they have no fixture there:
