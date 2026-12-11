@@ -1,6 +1,4 @@
-// Embedded starter sources and their published framework revisions.
-use super::resolve::{self, Kind, Pin};
-use semver::Version;
+// Embedded starter sources and their published framework tags.
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -8,9 +6,7 @@ use std::{
 
 struct Framework {
     name: &'static str,
-    version: Version,
-    tag: Option<&'static str>,
-    revision: &'static str,
+    tag: &'static str,
     sample: &'static str,
     expected: &'static str,
     description: &'static str,
@@ -20,45 +16,35 @@ fn framework(name: &str) -> Result<Framework, String> {
     let selected = match name {
         "yoke" => Framework {
             name: "yoke",
-            version: Version::new(0, 7, 0),
-            tag: None,
-            revision: "03cf55c01773bd7bafa7f36778c0300260012c03",
+            tag: "v0.7.0",
             sample: include_str!("templates/yoke.yx"),
             expected: "Hello from Yoke!",
             description: "The sample calls a Yoke route through its in-process test client.",
         },
         "yawl" => Framework {
             name: "yawl",
-            version: Version::new(0, 7, 0),
-            tag: Some("v0.7.0"),
-            revision: "878fb366aad291b29a965839a724115d204934eb",
+            tag: "v0.8.0",
             sample: include_str!("templates/yawl.yx"),
             expected: "Hello from Yawl!",
             description: "The sample calls a typed Yawl handler through its in-process test client.",
         },
         "yurt" => Framework {
             name: "yurt",
-            version: Version::new(0, 7, 0),
-            tag: None,
-            revision: "ad2ab939d5edb09d69330e6e26c5169c6c5e99cd",
+            tag: "v0.7.0",
             sample: include_str!("templates/yurt.yx"),
             expected: "Hello from Yurt at /hello/",
             description: "The sample registers a named Yurt route and reverses it to a URL.",
         },
         "yarrow" => Framework {
             name: "yarrow",
-            version: Version::new(0, 7, 0),
-            tag: Some("v0.7.0"),
-            revision: "5f0732715efcfcdccd8e873a863ede9ae5eb1cc6",
+            tag: "v0.8.0",
             sample: include_str!("templates/yarrow.yx"),
             expected: "<h1>Hello from Yarrow!</h1>",
             description: "The sample renders a Yarrow component tree to HTML on stdout.",
         },
         "yonder" => Framework {
             name: "yonder",
-            version: Version::new(0, 8, 0),
-            tag: None,
-            revision: "1d6d803e62e199f1b06c878ae7d9f6b85cf8102c",
+            tag: "v0.8.0",
             sample: include_str!("templates/yonder.yx"),
             expected: "Hello from Yonder!",
             description: "The sample lays out a Yonder widget and paints it as ASCII on stdout.",
@@ -88,6 +74,7 @@ jobs:
         run: |
           curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/v2.1.0/install.sh | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: if [ ! -f yerux.lock ]; then yerux lock; fi
       - run: yerux build --locked
       - run: yerux test --locked
 "#;
@@ -95,7 +82,6 @@ jobs:
 pub(super) fn create(root: &Path, name: &str, template: &str) -> Result<(), String> {
     let mut manifest =
         format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n");
-    let mut dependencies = None;
     let (module, sample, main, test, description) = match template {
         "lib" => (
             "lib",
@@ -117,22 +103,9 @@ pub(super) fn create(root: &Path, name: &str, template: &str) -> Result<(), Stri
                 return Err(format!("project name {name:?} conflicts with its framework dependency"));
             }
             let url = format!("https://github.com/yerux-lang/{}.git", framework.name);
-            let selector = framework
-                .tag
-                .map_or_else(String::new, |tag| format!(", tag = \"{tag}\""));
             manifest.push_str(&format!(
-                "{} = {{ git = \"{url}\"{selector} }}\n",
-                framework.name
-            ));
-            dependencies = Some((
-                framework.name,
-                framework.version,
-                Pin {
-                    kind: Kind::Git,
-                    source: url,
-                    tag: framework.tag.map(str::to_owned),
-                    rev: Some(framework.revision.into()),
-                },
+                "{} = {{ git = \"{url}\", tag = \"{}\" }}\n",
+                framework.name, framework.tag
             ));
             (
                 "app",
@@ -146,9 +119,8 @@ pub(super) fn create(root: &Path, name: &str, template: &str) -> Result<(), Stri
             )
         }
     };
-    let lock = resolve::starter_lock(name, dependencies)?;
     let readme = format!(
-        "# {name}\n\n{description}\n\nInstall [Yerux](https://github.com/yerux-lang/yerux/releases), then run:\n\n```sh\nyerux build --locked\nyerux run --locked\nyerux test --locked\n```\n\nCommit `yerux.toml` and `yerux.lock` together when updating dependencies.\n"
+        "# {name}\n\n{description}\n\nInstall [Yerux](https://github.com/yerux-lang/yerux/releases), then run:\n\n```sh\nyerux lock\nyerux build --locked\nyerux run --locked\nyerux test --locked\n```\n\nCommit `yerux.toml` and `yerux.lock` together when updating dependencies.\n"
     );
     let module_path = PathBuf::from("src").join(format!("{module}.yx"));
     if let Some(parent) = root.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -158,7 +130,6 @@ pub(super) fn create(root: &Path, name: &str, template: &str) -> Result<(), Stri
     fs::create_dir(root).map_err(|err| format!("cannot create {}: {err}", root.display()))?;
     let files = [
         (Path::new("yerux.toml"), manifest.as_str()),
-        (Path::new("yerux.lock"), lock.as_str()),
         (module_path.as_path(), sample),
         (Path::new("src/main.yx"), main),
         (Path::new("tests/smoke.yx"), test.as_str()),

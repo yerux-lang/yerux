@@ -68,15 +68,15 @@ fn all_project_templates_build_and_test_with_local_git_fixtures() {
     .unwrap();
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/project_templates");
     let cases = [
-        ("cli", "", "", "Hello, Yerux!"),
-        ("lib", "", "", "5"),
-        ("yoke", "0.7.0", "", "Hello from Yoke!"),
-        ("yawl", "0.7.0", "v0.7.0", "Hello from Yawl!"),
-        ("yurt", "0.7.0", "", "Hello from Yurt at /hello/"),
-        ("yarrow", "0.7.0", "v0.7.0", "<h1>Hello from Yarrow!</h1>"),
-        ("yonder", "0.8.0", "", "Hello from Yonder!"),
+        ("cli", None, "Hello, Yerux!"),
+        ("lib", None, "5"),
+        ("yoke", Some("v0.7.0"), "Hello from Yoke!"),
+        ("yawl", Some("v0.8.0"), "Hello from Yawl!"),
+        ("yurt", Some("v0.7.0"), "Hello from Yurt at /hello/"),
+        ("yarrow", Some("v0.8.0"), "<h1>Hello from Yarrow!</h1>"),
+        ("yonder", Some("v0.8.0"), "Hello from Yonder!"),
     ];
-    for (kind, version, tag, expected) in cases {
+    for (kind, tag, expected) in cases {
         let command = |dir: &std::path::Path| {
             let mut command = Command::new(env!("CARGO_BIN_EXE_yerux"));
             command
@@ -91,7 +91,6 @@ fn all_project_templates_build_and_test_with_local_git_fixtures() {
         checked(command(&root).args(["new", &name, "--template", kind]));
         for path in [
             "yerux.toml",
-            "yerux.lock",
             "src/main.yx",
             "tests/smoke.yx",
             "README.md",
@@ -103,15 +102,12 @@ fn all_project_templates_build_and_test_with_local_git_fixtures() {
 
         let manifest = fs::read_to_string(app.join("yerux.toml")).unwrap();
         let lockfile = app.join("yerux.lock");
-        if version.is_empty() {
-            assert!(!manifest.contains("git ="));
-        } else {
+        assert!(!lockfile.exists());
+        let revision = if let Some(tag) = tag {
             assert!(manifest.contains(&format!("https://github.com/yerux-lang/{kind}.git")));
-            if tag.is_empty() {
-                assert!(!manifest.contains("tag ="));
-            } else {
-                assert!(manifest.contains(&format!("tag = \"{tag}\"")));
-            }
+            assert!(manifest.contains(&format!("tag = \"{tag}\"")));
+            assert!(!manifest.contains("rev ="));
+            let version = tag.strip_prefix('v').unwrap();
             let repo = remotes.join(format!("{kind}.git"));
             fs::create_dir_all(repo.join("src")).unwrap();
             fs::write(
@@ -134,33 +130,36 @@ fn all_project_templates_build_and_test_with_local_git_fixtures() {
             checked(git().args(["init", "--quiet"]));
             checked(git().args(["add", "."]));
             checked(git().args(["-c", "commit.gpgSign=false", "commit", "-qm", "fixture"]));
-            if !tag.is_empty() {
-                checked(git().args(["tag", tag]));
-            }
+            checked(git().args(["tag", tag]));
             let revision = checked(git().args(["rev-parse", "HEAD"]));
+            checked(git().args([
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "unreleased changes",
+            ]));
+            Some(revision)
+        } else {
+            assert!(!manifest.contains("git ="));
+            None
+        };
 
-            // Keep the manifest and the entire lock shape, substituting only the
-            // revision so the real resolver can fetch from the offline mirror.
-            let mut lock = fs::read_to_string(&lockfile)
+        checked(command(&app).arg("lock"));
+        if let (Some(tag), Some(revision)) = (tag, revision) {
+            let lock = fs::read_to_string(lockfile)
                 .unwrap()
                 .parse::<toml_edit::DocumentMut>()
                 .unwrap();
             let package = lock["package"]
-                .as_array_of_tables_mut()
+                .as_array_of_tables()
                 .unwrap()
-                .get_mut(0)
+                .get(0)
                 .unwrap();
-            let pin = package["rev"].as_str().unwrap();
-            assert!(pin.len() == 40 && pin.bytes().all(|c| c.is_ascii_hexdigit()));
-            assert_eq!(package["version"].as_str(), Some(version));
-            assert_eq!(
-                package.get("tag").and_then(|value| value.as_str()),
-                (!tag.is_empty()).then_some(tag)
-            );
-            package["rev"] = toml_edit::value(revision.trim());
-            fs::write(&lockfile, lock.to_string()).unwrap();
+            assert_eq!(package["tag"].as_str(), Some(tag));
+            assert_eq!(package["rev"].as_str(), Some(revision.trim()));
         }
-
         checked(command(&app).args(["build", "--locked"]));
         let run = checked(command(&app).args(["run", "--locked"]));
         assert!(run.contains(expected), "{kind}: {run}");

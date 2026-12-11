@@ -88,32 +88,6 @@ impl Lock {
     }
 }
 
-pub(super) fn starter_lock(
-    name: &str,
-    dependency: Option<(&str, Version, Pin)>,
-) -> Result<String, String> {
-    let packages: Vec<_> = dependency
-        .into_iter()
-        .map(|(name, version, pin)| LockedPackage {
-            name: name.into(),
-            version,
-            pin,
-            dependencies: Vec::new(),
-        })
-        .collect();
-    Lock {
-        format: 1,
-        name: name.into(),
-        version: Version::new(0, 1, 0),
-        dependencies: packages
-            .iter()
-            .map(|package| package.name.clone())
-            .collect(),
-        packages,
-    }
-    .text()
-}
-
 #[derive(Clone)]
 pub(super) struct Selected {
     pub manifest: Manifest,

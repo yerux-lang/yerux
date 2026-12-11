@@ -11,6 +11,7 @@ de prueba de `tests/*.yx`.
 ```sh
 yerux new my-app --template yawl
 cd my-app
+yerux lock
 yerux build --locked
 yerux run --locked
 yerux test --locked
@@ -20,15 +21,16 @@ Elige `yoke` o `yawl` para una ruta web probada en proceso, `yurt` para
 rutas con nombre, `yarrow` para una vista HTML, `yonder` para una vista
 ASCII, `lib` para una biblioteca con ejecutable de ejemplo, o `cli` para
 un comando que recibe argumentos. La plantilla crea un directorio nuevo con
-`yerux.toml`, `yerux.lock`, `src/`, `tests/`, `README.md`, `.gitignore`
-y un workflow de GitHub Actions que instala Yerux, compila y ejecuta los
-tests con `--locked`.
+`yerux.toml`, `src/`, `tests/`, `README.md`, `.gitignore`
+y un workflow de GitHub Actions que instala Yerux.
 
-`new` genera los archivos sin acceder a la red. La primera compilación
-de una plantilla de framework obtiene su dependencia Git. Yawl y Yarrow
-usan etiquetas publicadas. Para Yoke, Yurt y Yonder, cuyos repositorios
-aún no tienen etiquetas, `yerux.lock` fija la versión y el commit público
-exacto. Incluye el lockfile al publicar el proyecto.
+`new` genera los archivos sin acceder a la red. Las cinco plantillas de
+framework fijan una etiqueta Git publicada en `yerux.toml`. Yoke y Yurt
+usan `v0.7.0`. Yawl, Yarrow y Yonder usan `v0.8.0`. Ejecuta `yerux lock`
+para resolver esa etiqueta y guardar el commit resultante
+en `yerux.lock`. Incluye el lockfile al publicar el proyecto. El workflow
+generado resuelve las dependencias si falta el lockfile y usa `--locked`
+para compilar y ejecutar los tests.
 Las plantillas se seleccionan con el driver `yerux new`.
 
 ## Declarar dependencias

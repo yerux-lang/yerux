@@ -154,7 +154,7 @@ Create a project.
 yerux new NAME [--template yoke|yawl|yurt|yarrow|yonder|lib|cli]
 ```
 
-With --template, creates a starter with a manifest, lockfile, source, smoke test, README, .gitignore and GitHub Actions CI. Without it, creates the basic starter. See docs/PACKAGES.md for framework pins.
+With --template, creates a starter with a manifest, source, smoke test, README, .gitignore and GitHub Actions CI. Without it, creates the basic starter. Run yerux lock to resolve the tagged dependencies. See docs/PACKAGES.md.
 
 
 ## `add`
