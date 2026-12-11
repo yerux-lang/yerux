@@ -8,6 +8,8 @@ check. Then didChange sessions (a syntax error and a type error get diagnostics 
 the fix clears them) and completion / signatureHelp / prepareRename on a small file.
 usage: tests/lsp_session.py [--all]   (default: a sample of renames per project; --all renames every item and local)
        tests/lsp_session.py --imports    (same-package navigation and diagnostics)
+       tests/lsp_session.py --bindings   (lexical definitions in an unsaved buffer)
+       tests/lsp_session.py --packages   (definitions in locked dependencies)
        tests/lsp_session.py --types      (editor type diagnostics)
        tests/lsp_session.py --hover       (same-file top-level signatures)
        tests/lsp_session.py --formatting (format an unsaved buffer, comparing with the CLI formatter)
@@ -488,6 +490,77 @@ def imports_session():
         L.close()
 
 
+def binding_session():
+    source = ('fn take(n: String) { print(n) }\n'
+              'fn main() {\n'
+              '  let n = 1\n'
+              '  if true { let n = 2; print("🙂"); print(n) }\n'
+              '  print(n)\n'
+              '  let (x, y) = (1, 2)\n'
+              '  for i in 0..x { print(i) }\n'
+              '  let msg = String.from("v"); take(move msg)\n'
+              '}\n')
+    lines = source.splitlines()
+    lsp = LSP()
+    try:
+        lsp.req("initialize", {"capabilities": {}})
+        with tempfile.TemporaryDirectory() as folder:
+            u = lsp.open(Path(folder, "unsaved.yx"), source)
+            for row, name, destination, declaration in (
+                    (0, "n", 0, "n:"), (3, "n", 3, "n ="), (4, "n", 2, "n ="),
+                    (6, "x", 5, "x,"), (6, "i", 6, "i in"), (7, "msg", 7, "msg =")):
+                use = lines[row].rindex(name)
+                column = len(lines[row][:use].encode("utf-16-le")) // 2
+                start = lines[destination].index(declaration)
+                result = lsp.req("textDocument/definition", {"textDocument": {"uri": u},
+                                                            "position": {"line": row, "character": column}})
+                assert result["result"] == {"uri": u, "range": {
+                    "start": {"line": destination, "character": start},
+                    "end": {"line": destination, "character": start + len(name)},
+                }}, result
+    finally:
+        lsp.close()
+
+
+def packages_session():
+    with tempfile.TemporaryDirectory(prefix="lsp packages ") as folder:
+        root = Path(folder)
+        app = root / "app"
+        dep = root / "dep"
+        for package in (app, dep):
+            (package / "src").mkdir(parents=True)
+            (package / "yerux.toml").write_text(f'[package]\nname = "{package.name}"\nversion = "1.0.0"\n')
+        subprocess.run([Y, "add", "dep", "--path", "../dep"], cwd=app, check=True, capture_output=True)
+        lock = app / "yerux.lock"
+        before = lock.read_bytes()
+        library = dep / "src/lib.yx"
+        library.write_text("pub fn answer() -> Int { return 1 }\n")
+        util = dep / "src/util.yx"
+        util.write_text("pub fn other() -> Int { return 2 }\n")
+        entry = app / "src/main.yx"
+        source = ("import dep as lib\nimport dep.util as util\n"
+                  "fn main() { print(lib.answer()); print(util.other()) }\n")
+        entry.write_text(source)
+        lsp = LSP()
+        try:
+            lsp.req("initialize", {"capabilities": {}})
+            u = entry.as_uri()
+            for uri, text in ((u, source), (util.as_uri(), "\n" + util.read_text())):
+                lsp.note("textDocument/didOpen", {"textDocument": {
+                    "uri": uri, "languageId": "yerux", "version": 1, "text": text}})
+            for symbol, filename, line in (("answer", library, 0), ("other", util, 1)):
+                use = source.splitlines()[2].index(symbol)
+                result = lsp.req("textDocument/definition", {"textDocument": {"uri": u},
+                                                            "position": {"line": 2, "character": use}})
+                assert result["result"] == {"uri": filename.as_uri(), "range": {
+                    "start": {"line": line, "character": 7},
+                    "end": {"line": line, "character": 7 + len(symbol)},
+                }}, result
+            assert lock.read_bytes() == before
+        finally:
+            lsp.close()
+
+
 def session(proj):
     files = project_files(proj)
     main = main_of(files) or files[0]
@@ -648,6 +721,14 @@ def small_session():
 
 
 if __name__ == "__main__":
+    if "--bindings" in sys.argv:
+        binding_session()
+        print("lsp bindings: failures 0")
+        sys.exit(0)
+    if "--packages" in sys.argv:
+        packages_session()
+        print("lsp packages: failures 0")
+        sys.exit(0)
     if "--formatting" in sys.argv:
         formatting_session()
         print("lsp formatting: failures 0")

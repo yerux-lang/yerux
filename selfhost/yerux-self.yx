@@ -580,24 +580,25 @@ fn package_index(packages: view List<ProjectPackage>, name: view String) -> Int 
   return -1
 }
 
-fn locate_import(build: view Build, name: view String, shown: view String, owner: Int) -> ImportFile {
+fn locate_import(runtime: view String, root: view String, packages: view List<ProjectPackage>,
+    name: view String, shown: view String, owner: Int) -> ImportFile {
   let file = module_path(name)
   if name.starts_with("std.") {
-    let source = path.join(build.runtime, file)
+    let source = path.join(runtime, file)
     if fs.is_file(source) {
       return ImportFile { source: move source, key: "src/{file}", owner: -1 }
     }
   }
   if owner < 0 {
-    return ImportFile { source: path.join(build.root, file), key: String.from(file), owner: -1 }
+    return ImportFile { source: path.join(root, file), key: String.from(file), owner: -1 }
   }
-  let current = build.packages.at(owner)
+  let current = packages.at(owner)
   let parts = name.split(".")
   let first = parts.at(0)
   var destination = owner
-  if current.dependencies.contains(first) { destination = package_index(build.packages, first) }
+  if current.dependencies.contains(first) { destination = package_index(packages, first) }
   if destination < 0 { return ImportFile { source: String.new(), key: String.new(), owner: -1 } }
-  let package = build.packages.at(destination)
+  let package = packages.at(destination)
   let src = path.join(package.root, "src")
   var source = path.join(src, file)
   if destination != owner {
@@ -607,7 +608,7 @@ fn locate_import(build: view Build, name: view String, shown: view String, owner
       source = path.join(src, "{file.slice(first.len() + 1, file.len())}")
     }
   } else if owner == 0 && !shown.starts_with("{src}/") {
-    let local = path.join(build.root, file)
+    let local = path.join(root, file)
     // `tests/polls.yx` with `import polls` means `src/polls.yx`: a file never imports itself this way
     let itself = local == shown && fs.is_file(source)
     if fs.is_file(local) && !itself { source = String.from(local) }
@@ -618,7 +619,7 @@ fn locate_import(build: view Build, name: view String, shown: view String, owner
 
 fn cache_import(build: mut Build, name: view String, from: view String, shown: view String,
     owner: Int) -> Bool {
-  let found = locate_import(build, name, shown, owner)
+  let found = locate_import(build.runtime, build.root, build.packages, name, shown, owner)
   let input = source_path(build, found.source)
   if fs.is_file(input) {
     if build.packages.len() > 0 {
@@ -646,7 +647,7 @@ fn hexed(text: view String) -> String {
 // nothing to say when the module exists: its own stage already explained why it failed
 fn missing_module(build: view Build, name: view String, source: view String, shown: view String,
     tree: view List<ast.AstNode>, declaration: Int, owner: Int, origin: view String) {
-  let found = locate_import(build, name, shown, owner)
+  let found = locate_import(build.runtime, build.root, build.packages, name, shown, owner)
   if fs.is_file(source_path(build, found.source)) { return }
   let project = build.packages.len() > 0
   var site = String.new()
@@ -1607,6 +1608,28 @@ fn run_lsp_check(cli: view List<String>) -> Int {
   }
 }
 
+fn run_lsp_import(cli: view List<String>) -> Int {
+  if cli.len() != 4 { return 2 }
+  let filename = cli.at(2)
+  let manifest = project_root(filename)
+  let stages = match env.current_exe() {
+    Ok(exe) => path.parent(exe)
+    Err(error) => { return 1 }
+  }
+  var packages = List<ProjectPackage>.new()
+  var root = path.parent(filename)
+  if manifest.len() > 0 {
+    root = path.join(manifest, "src")
+    // Navigation can use the resolved dependency graph without rewriting it.
+    if fs.is_file(path.join(manifest, "yerux.lock")) { packages = package_graph(stages, manifest, true) }
+  }
+  let owner = if packages.len() > 0 { 0 } else { -1 }
+  let found = locate_import(path.join(stages, "runtime"), root, packages, cli.at(3), filename, owner)
+  if found.source.len() == 0 { return 1 }
+  if io.write_stdout(found.source).is_err() { return 1 }
+  return 0
+}
+
 fn run_lsp(cli: view List<String>) -> Int {
   for i in 2..cli.len() {
     let arg = cli.at(i)
@@ -1811,6 +1834,7 @@ fn main() {
   if cli.len() > 1 && cli.at(1) == "doc" { env.exit(run_doc(cli)); return }
   if cli.len() > 1 && cli.at(1) == "lsp" { env.exit(run_lsp(cli)); return }
   if cli.len() > 1 && cli.at(1) == "__lsp-check" { env.exit(run_lsp_check(cli)); return }
+  if cli.len() > 1 && cli.at(1) == "__lsp-import" { env.exit(run_lsp_import(cli)); return }
   if cli.len() > 1 && (cli.at(1) == "new" || cli.at(1) == "init" || cli.at(1) == "add" || cli.at(1) == "remove" || cli.at(1) == "lock" || cli.at(1) == "update") {
     env.exit(run_package_command(cli))
     return

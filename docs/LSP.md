@@ -38,10 +38,11 @@ shared Rust/selfhost transport session. Use `--syntax` for buffer sync and
 diagnostic messages and ranges, and `--types` for checker diagnostics in an
 unsaved buffer. Use `--definition` for jumps by name to
 top-level declarations in the same open buffer and `--hover` for their
-source signatures. Definition also follows qualified names through imports
-within the same package. It reads an open module buffer before consulting
-disk. Use `--imports` to exercise both paths and imported diagnostics. Local bindings and navigation
-across package dependencies still require the Rust server.
+source signatures. Definition resolves local bindings in lexical scope and
+follows qualified names through imports. It reads an open module buffer
+before consulting disk. For project dependencies it uses the package graph
+from `yerux.lock`. Use `--bindings` for local jumps, `--packages` for locked
+dependency imports and `--imports` for same-package imports and diagnostics.
 
 The selfhost server formats unsaved buffers with its CLI formatter and returns
 a whole-document edit when the text changes. Use `--formatting` to compare

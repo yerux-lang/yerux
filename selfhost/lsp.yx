@@ -6,6 +6,8 @@ import std.io
 import std.json
 import std.path
 import std.process
+import front.ast
+import front.locals
 
 struct Input { bytes: [UInt8; 4096], at: Int, end: Int }
 
@@ -431,7 +433,7 @@ fn imported_module(rows: view List<String>, alias: view String) -> String {
       j = j + 2
       name = token_text(rows, j, "Id")
       if name.len() == 0 { break }
-      module.push_str("/{name}")
+      module.push_str(".{name}")
     }
     if token_text(rows, j + 1, "Id") == "as" { name = token_text(rows, j + 2, "Id") }
     if name == alias && module.len() > 0 { return move module }
@@ -559,7 +561,17 @@ fn imported_location(document: view Document, documents: view List<Document>, mo
     stages: view String, work: view String) -> String {
   match document_filename(document.uri) {
     Some(filename) => {
-      let target = local_module(filename, module)
+      var args = List<String>.new()
+      args.push(String.from("__lsp-import"))
+      args.push(move filename)
+      args.push(String.from(module))
+      let target = match process.run(path.join(stages, "yerux-self"), args) {
+        Ok(output) => {
+          if output.status.code != 0 { return String.from("null") }
+          String.from(output.stdout)
+        }
+        Err(error) => { return String.from("null") }
+      }
       for open in documents {
         match document_filename(open.uri) {
           Some(file) => { if file == target { return exported_location(open, name, stages, work) } }
@@ -580,6 +592,57 @@ fn imported_location(document: view Document, documents: view List<Document>, mo
   return String.from("null")
 }
 
+fn binding_range(tree: view List<ast.AstNode>, node: Int, text: view List<String>, name: view String) -> List<Int> {
+  var found = List<Int>.new()
+  var at = node + 1
+  while at < tree.at(node).end {
+    if tree.at(at).tag == "Pos" {
+      var line = 0
+      var column = 0
+      if tree.at(at + 1).tag.parse_int(line) && tree.at(at + 2).tag.parse_int(column) &&
+          line > 0 && line <= text.len() && column > 0 {
+        found.push(line - 1)
+        found.push(utf16_column(text.at(line - 1), column - 1))
+        found.push(utf16_column(text.at(line - 1), column - 1 + name.len()))
+      }
+      break
+    }
+    at = tree.at(at).end
+  }
+  return found
+}
+
+fn binding_location(document: view Document, tokens: view String, name: view String, line: Int, column: Int,
+    stages: view String, work: view String) -> String {
+  if name.len() == 0 { return String.from("null") }
+  let token_file = path.join(work, "tokens")
+  if fs.write(token_file, tokens).is_err() { return String.from("null") }
+  var args = List<String>.new()
+  args.push(move token_file)
+  args.push(String.from("--bindings"))
+  match process.run(path.join(stages, "parser"), args) {
+    Err(error) => {}
+    Ok(output) => {
+      if output.status.code != 0 { return String.from("null") }
+      let tree = ast.decode(String.from(output.stdout))
+      let bindings = locals.resolve(tree.nodes)
+      let lines = document.source.split("\n")
+      for node in 0..bindings.identities.len() {
+        let id = bindings.identities.at(node)
+        if id < 0 || bindings.bindings.at(id).name != name { continue }
+        let selected = binding_range(tree.nodes, node, lines, name)
+        if selected.len() != 3 || selected.at(0) != line || selected.at(1) != column { continue }
+        let declaration = binding_range(tree.nodes, bindings.bindings.at(id).node, lines, name)
+        if declaration.len() != 3 { return String.from("null") }
+        let uri = json.quote(document.uri)
+        let range = line_range(declaration.at(0), declaration.at(1), declaration.at(2))
+        return "{{\"uri\":{uri},\"range\":{range}}}"
+      }
+    }
+  }
+  return String.from("null")
+}
+
 fn lookup_item(document: view Document, documents: view List<Document>, position: view json.Value,
     raw: view String, hover: Bool, stages: view String, work: view String) -> String {
   let requested_line = int_field(position, "line")
@@ -593,6 +656,10 @@ fn lookup_item(document: view Document, documents: view List<Document>, position
       if module.len() > 0 { return imported_location(document, documents, module, items.selected, stages, work) }
     }
     return String.from("null")
+  }
+  if !hover {
+    let binding = binding_location(document, raw, items.selected, requested_line, items.start, stages, work)
+    if binding != "null" { return binding }
   }
   for declaration in items.declarations {
     if items.selected != declaration.name { continue }
