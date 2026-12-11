@@ -6,6 +6,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## 2.2.0
 
+- `yerux fmt` writes a qualified generic call without spaces (`yawl.router<Site>()`; 2.1.2 wrote `yawl.router < Site > ()`). Both forms
+  compile on 2.1.2 and later, but a project that runs `yerux fmt --check` in CI must reformat when it moves to 2.2.0.
+
 - A generic function with its types named is a value: `let f = identity<Int>`, `apply(identity<Int>, x)`.
 - `clone()` on a `shared fn` value copies it (it captures nothing).
 - `std.http.server`: `remote_addr(req)` gives the client's IP. It travels as a header named `:remote-addr`, last in
