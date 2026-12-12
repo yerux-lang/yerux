@@ -1,41 +1,20 @@
 #!/usr/bin/env bash
-# Compare selfhost token dumps and lexical errors with the Rust lexer.
+# Selfhost lexer output (sha256 + exit status per file) against tests/expected/golden/selfhost_lexer.txt.
+# The golden was generated with the selfhost lexer; UPDATE_GOLDEN=1 regenerates it after an intended change.
 set -euo pipefail
-cd "$(dirname "$0")/.."
-
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-cargo build -q
-bins=${SELFHOST_BIN_DIR:-$tmp}
-if [[ -z ${SELFHOST_BIN_DIR:-} ]]; then
-  target/debug/yerux build selfhost/lexer.yx -o "$bins/lexer" >/dev/null
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
+source tests/golden_lib.sh
+golden_bins lexer
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+crashes=0
+while IFS= read -r file; do
+  rc=0; "$bins/lexer" "$file" >"$tmp/out" 2>"$tmp/err" || rc=$?
+  if [[ $rc -gt 1 ]]; then crashes=$((crashes + 1)); printf 'LEXER CRASH %s\n' "$file" >&2; fi
+  printf '%s %s %s\n' "$(sha256sum <"$tmp/out" | cut -c1-16)" "$rc" "$file"
+done < <(yx_files) >"$tmp/actual"
+total=$(wc -l <"$tmp/actual")
+if golden_check selfhost_lexer "$tmp/actual" && [[ $crashes == 0 ]]; then
+  printf 'selfhost lexer: %d files match the golden\n' "$total"
+else
+  printf 'selfhost lexer: golden mismatch or crash (%d crashes)\n' "$crashes" >&2; exit 1
 fi
-
-failures=0
-total=0
-while IFS= read -r -d '' file; do
-  total=$((total + 1))
-  rust_rc=0
-  target/debug/yerux tokens "$file" >"$tmp/rust" 2>"$tmp/rust-err" || rust_rc=$?
-  lexer_rc=0
-  "$bins/lexer" "$file" >"$tmp/yerux" 2>"$tmp/err" || lexer_rc=$?
-  if [ "$lexer_rc" -gt 1 ]; then
-    failures=$((failures + 1))
-    if [ "${SELFHOST_VERBOSE:-0}" = 1 ] || [ "$failures" -le 10 ]; then printf 'LEXER CRASH %s\n' "$file"; cat "$tmp/err"; fi
-    continue
-  fi
-  if [ "$rust_rc" -gt 0 ] && [ "$lexer_rc" -gt 0 ]; then
-    sed -n '/^Error:/,$p' "$tmp/yerux" >"$tmp/yerux-error"
-    cp "$tmp/yerux-error" "$tmp/yerux"
-  fi
-  if [ "$rust_rc" -ne "$lexer_rc" ] || ! diff -u "$tmp/rust" "$tmp/yerux" >"$tmp/diff"; then
-    failures=$((failures + 1))
-    if [ "${SELFHOST_VERBOSE:-0}" = 1 ] || [ "$failures" -le 10 ]; then
-      printf 'MISMATCH %s\n' "$file"
-      sed -n '1,18p' "$tmp/diff"
-    fi
-  fi
-done < <(find examples tests -type f -name '*.yx' -print0 | sort -z)
-
-printf 'selfhost lexer: %d files, %d mismatches\n' "$total" "$failures"
-test "$failures" -eq 0

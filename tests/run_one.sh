@@ -67,8 +67,9 @@ if [ "${YERUX_SELFHOST:-0}" = 1 ]; then
     elif ! cmp -s "$T/stdout" "$EXP/$name.out" || [ "$CODE" != "$(cat "$EXP/$name.code")" ]; then
       c_res=FAIL; { echo "== $name: selfhost differs from golden (code $CODE)"; diff "$EXP/$name.out" "$T/stdout" | head -n 6; } >>"$LOG"
     fi
-    if [ -f "$EXP/$name.stderr" ] && ! cmp -s "$T/stderr" "$EXP/$name.stderr"; then
-      c_res=FAIL; { echo "== $name: selfhost stderr differs from golden"; diff "$EXP/$name.stderr" "$T/stderr" | head -n 6; } >>"$LOG"
+    # The selfhost C backend has no source-location table: compare only the stable "panic:" lines, not the "  at" frames.
+    if [ -f "$EXP/$name.stderr" ] && ! cmp -s <(grep '^panic:' "$T/stderr") <(grep '^panic:' "$EXP/$name.stderr"); then
+      c_res=FAIL; { echo "== $name: selfhost stderr differs from golden"; diff <(grep '^panic:' "$EXP/$name.stderr") <(grep '^panic:' "$T/stderr") | head -n 6; } >>"$LOG"
     fi
     n_res=SKIP; a_res=SKIP
   fi

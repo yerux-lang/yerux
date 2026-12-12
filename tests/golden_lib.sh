@@ -1,12 +1,29 @@
-# Shared helpers for the selfhost golden tests (sourced; needs ROOT, tmp). No cargo, no Rust binary.
-#   SELFHOST_BIN_DIR  directory with the selfhost stages (default target/selfhost)
+# Shared helpers for the selfhost golden tests (sourced; needs ROOT, tmp). The Rust seed is used only to build the stages.
+#   SELFHOST_BIN_DIR  directory with the selfhost stages (default: built from the sources into target/golden-stages)
 #   UPDATE_GOLDEN=1   rewrite tests/expected/golden/<name>.txt from the selfhost output instead of comparing
 export LC_ALL=C
 golden_bins() {
-  bins=${SELFHOST_BIN_DIR:-$ROOT/target/selfhost}
   local s
+  if [[ -n ${SELFHOST_BIN_DIR:-} ]]; then
+    bins=$SELFHOST_BIN_DIR
+    for s in "$@"; do [[ -x $bins/$s ]] || { echo "missing selfhost stage $bins/$s" >&2; exit 2; }; done
+    return
+  fi
+  # No directory given: build the stages from this checkout's sources with the Rust seed (cached in target/golden-stages,
+  # rebuilt when any selfhost/ or src/ source is newer), so a stale prebuilt target/selfhost can never be compared.
+  bins=$ROOT/target/golden-stages
+  mkdir -p "$bins"
+  local seed=${YERUX_SEED:-} stale
   for s in "$@"; do
-    [[ -x $bins/$s ]] || { echo "missing selfhost stage $bins/$s: run selfhost/bootstrap-native.sh (or set SELFHOST_BIN_DIR)" >&2; exit 2; }
+    stale=0
+    [[ -x $bins/$s ]] || stale=1
+    if [[ $stale == 0 && -n $(find "$ROOT/selfhost" "$ROOT/src" -name '*.yx' -newer "$bins/$s" -print -quit) ]]; then stale=1; fi
+    [[ $stale == 1 ]] || continue
+    if [[ -z $seed ]]; then
+      for seed in "$ROOT/target/release/yerux" "$ROOT/target/debug/yerux"; do [[ -x $seed ]] && break; done
+      [[ -x $seed ]] || { (cd "$ROOT" && cargo build -q) || exit 2; seed=$ROOT/target/debug/yerux; }
+    fi
+    "$seed" build "$ROOT/selfhost/$s.yx" -o "$bins/$s" >/dev/null || { echo "cannot build selfhost stage $s with $seed" >&2; exit 2; }
   done
 }
 # golden_check <name> <actual-file>: compare with (or update) tests/expected/golden/<name>.txt

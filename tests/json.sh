@@ -2,7 +2,7 @@
 # Check the JSON CLI's formatting, round trips and error diagnostics with C, native and ASan/UBSan.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-Y="$PWD/target/release/yerux"
+Y="${YERUX_BIN:-$PWD/target/selfhost-native/yerux-self}"
 entry=examples/real/json/json.yx
 sample=examples/real/json/example.json
 cases=tests/json

@@ -2,7 +2,7 @@
 # examples/real/webkv: unit tests (yerux test) and the self test (server + client threads) on both backends,
 # whose output must match tests/expected/webkv_selftest.out.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="${Y:-$ROOT/target/release/yerux}"
+Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 fail=0
 "$Y" test examples/real/webkv/tests.yx >"$T/t.out" 2>&1 || { echo "FAIL webkv unit tests"; tail -5 "$T/t.out"; fail=1; }

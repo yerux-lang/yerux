@@ -2,7 +2,7 @@
 # Check that CLI commands and LSP diagnostics work in a project without dependencies.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-Y="${Y:-$ROOT/target/release/yerux}"
+Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 

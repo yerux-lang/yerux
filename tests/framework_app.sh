@@ -2,7 +2,7 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
-actual=$(target/release/yerux run examples/real/frameworkapp/main.yx)
+actual=$(${YERUX_BIN:-target/selfhost-native/yerux-self} run examples/real/frameworkapp/main.yx)
 expected=$(cat <<'OUT'
 [INFO] GET /health
 [INFO] status 200

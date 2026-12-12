@@ -2,7 +2,7 @@
 # examples/real/datatool: golden outputs (tests/datatool/expected), python3 oracles on a generated
 # 3000-row CSV, and error paths, on both the C and native backends.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="$ROOT/target/release/yerux"
+Y="${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}"
 mkdir -p "$ROOT/.tmp"
 TMP="$(mktemp -d "$ROOT/.tmp/datatool.XXXXXX")"; trap 'rm -rf "$TMP"' EXIT
 fails=0
