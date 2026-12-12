@@ -30,8 +30,8 @@ See [CONTRIBUTING.md](../CONTRIBUTING.md#run-the-tests) for options, prerequisit
 | A multi-file program or a module/import rule | A fixture directory such as `tests/mod_ok/`, `tests/mod_err/`, `tests/modobj/` or `tests/extra_modules/`, with a script such as [modules.sh](modules.sh) |
 | One phase of the self-hosted compiler | `tests/selfhost/<phase>/` (inputs) driven by `tests/selfhost_<phase>.sh`. See [selfhost/README.md](../selfhost/README.md). |
 | A tool or program with its own inputs | `tests/<tool>/` and `tests/<tool>.sh`, registered in [run_all.sh](run_all.sh) |
-| A Rust compiler function that needs no Yerux program | `#[cfg(test)]` next to the code in `src/` |
-| Command-line or LSP behavior | `tests/*.rs` (run by `cargo test`) or a `tests/*.sh` script |
+| A Rust compiler function that needs no Yerux program (legacy, retired in 3.0.0) | `#[cfg(test)]` next to the code in `src/` |
+| Command-line or LSP behavior | a `tests/*.sh` script (prefer it: it runs without cargo); `tests/*.rs` run by `cargo test` are legacy until 3.0.0 |
 | A snippet worth showing to users | `docs/GUIDE.md` or the book, where [doctests.sh](doctests.sh) runs it |
 | A crash found by fuzzing | Keep the seed in `tests/fuzz/` or `tests/bugs/` and add a regular regression test once fixed |
 
@@ -52,3 +52,16 @@ Start every new top-level `.yx` test with one of these mode lines.
 [check_mode.sh](check_mode.sh) verifies that the mode line agrees with the filename.
 [ci.sh](ci.sh) runs `check_mode.sh --new` to require the line for new tests. The mode comment is line 1
 of the program, so include it when calculating line numbers for diagnostic goldens.
+
+## Running without cargo
+
+Build a selfhost installation from a signed seed (`selfhost/bootstrap-native.sh`, see
+[CONTRIBUTING.md](../CONTRIBUTING.md#build-from-source)) and run the suite with it:
+
+```sh
+YERUX_BIN=/path/to/yerux-self tests/run_all.sh --fast
+```
+
+With `YERUX_BIN` set, `run_all.sh` does not call `cargo build`, and the `lsp_cargo` entry and the scripts that are
+not yet `YERUX_BIN`-aware are skipped (the runner lists them). Without it the runner builds the Rust compiler with
+`cargo build --release`; that path is legacy until 3.0.0 ([docs/MIGRATION-3.0.md](../docs/MIGRATION-3.0.md)).

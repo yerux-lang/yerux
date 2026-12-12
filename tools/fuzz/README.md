@@ -1,6 +1,6 @@
 # Fuzzers del frontend y de los backends
 
-Scripts de Python 3 (solo biblioteca estándar). Usan `target/release/yerux` (o `$YERUX`). Los fuzzers por mutación toman sus semillas de `tests/` y `examples/`, guardan
+Scripts de Python 3 (solo biblioteca estándar). Usan `target/release/yerux` (o `$YERUX`; apunta `$YERUX` a `yerux-self` para no necesitar cargo; la ruta con `cargo build --release` es legacy hasta 3.0.0). Los fuzzers por mutación toman sus semillas de `tests/` y `examples/`, guardan
 cada fallo en `<out>/c<N>/` e imprimen el total en `done N ... bad K`.
 
 - `fuzz_syntax.py SEED N OUT` — entradas malformadas (truncar, duplicar o borrar tokens y llaves, Unicode raro, números enormes,
@@ -46,7 +46,8 @@ En `f1514ce` (Linux x86-64) coincidieron los 2100 casos del ejemplo y otros 210 
 ## Compilador Rust frente a selfhost
 
 ```sh
-cargo build --release
+# sin cargo: YERUX_SEED=/ruta/al/seed/yerux bash selfhost/bootstrap-native.sh target/selfhost
+cargo build --release        # legacy hasta 3.0.0
 YERUX_SEED=target/release/yerux bash selfhost/bootstrap.sh target/selfhost
 python3 tools/fuzz/fuzz_selfhost.py --seed 233000 --count 2100 -j 8 --out /tmp/yerux-selfhost-fuzz
 ```

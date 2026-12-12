@@ -5,16 +5,24 @@ reproduces the problem (see the issue templates), and a test that pins the fix.
 
 ## Build from source
 
-Rust **1.89 or newer**; the default (C) backend also needs a C compiler on the machine that runs the compiler.
+No Rust and no C compiler are needed. Start from a signed seed (`install.sh` installs one; see
+[docs/TOOLCHAIN_FREE.md](docs/TOOLCHAIN_FREE.md#the-signed-binary-seed) to verify it by hand with
+`tools/verify_seed.sh`) and build the compiler from the checkout:
 
 ```sh
 git clone https://github.com/yerux-lang/yerux && cd yerux
-cargo build --release          # target/release/yerux, standard library embedded
-export PATH="$PWD/target/release:$PATH"
-yerux doctor                   # C compiler, wine, both backends: says whether the installation is complete
+YERUX_SEED=/path/to/seed/yerux bash selfhost/bootstrap-native.sh "$HOME/.local/yerux-self"   # Linux x86-64
+export YERUX_BIN="$HOME/.local/yerux-self/yerux-self"
+"$YERUX_BIN" doctor            # the native backend; a C compiler is only needed for --backend-c
 ```
 
 A binary installed with `install.sh` cannot run the suite: the tests and the examples come from the checkout.
+Point the suite at the selfhost driver with `YERUX_BIN` (see below); scripts that are not yet `YERUX_BIN`-aware
+are skipped in that mode.
+
+**Legacy (until 3.0.0):** the Rust compiler still builds with Rust **1.89 or newer** and a C compiler:
+`cargo build --release` gives `target/release/yerux`, and `tests/run_all.sh` without `YERUX_BIN` uses it.
+It is retired in 3.0.0 ([docs/MIGRATION-3.0.md](docs/MIGRATION-3.0.md)).
 
 ## What 1.0 promises
 
@@ -33,7 +41,8 @@ the programs and scripts whose name matches.
 tests/run_all.sh 'iter_|^e103'     # a subset: seconds
 tests/run_all.sh --fast             # example programs + every 7th test + tests/fast.list: under a minute
 tests/run_all.sh                    # everything, the pre-push gate (a few minutes on 12 CPUs)
-tests/ci.sh                         # Rust checks + build + cargo test + the full suite: what CI runs
+YERUX_BIN=$HOME/.local/yerux-self/yerux-self tests/run_all.sh   # same, with the selfhost driver: no cargo, no cc
+tests/ci.sh                         # legacy: Rust checks + build + cargo test + the full suite (what CI runs until 3.0.0)
 ```
 
 Options: `-j N` (or `JOBS=N`), `--times` (slowest first), `--serial`, `--bless [PATTERN]` (rewrite goldens).
@@ -54,7 +63,7 @@ When a public `std.*` function is intentionally added or changed, regenerate the
 `python3 scripts/gen_api.py` and review the diff. Bump the snapshot filename when the stdlib minor version changes.
 
 `tests/fmt.sh --bless` rewrites `tests/fmt/ugly.expected` when a Yerux formatter change is intended.
-For Rust changes, run `cargo fmt` and `cargo clippy -- -D warnings`. Install the components locally
+For Rust changes (legacy until 3.0.0), run `cargo fmt` and `cargo clippy -- -D warnings`. Install the components locally
 with `rustup component add clippy rustfmt`. The CI script checks both before building the release binary.
 
 ## Add a test
