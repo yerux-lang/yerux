@@ -137,6 +137,13 @@ required tests/defer_basic.yx ast
 required tests/agg_flow_owned.yx ast
 required tests/slice_oob_order.yx ast
 required examples/18_raw_lines.yx ast
+required tests/comptime_arrays.yx ast
+required tests/edge_string_utf8_boundaries.yx ast
+required tests/conf_for_step.yx ast
+required tests/drop_basic.yx ast
+required tests/drop_generic_move_order.yx ast
+required tests/field_of_temporary.yx ast
+required tests/conf_drop_user_fd.yx ast
 
 # Common AST emitter rejections are handled by the driver used in releases.
 required tests/drop_flow.yx elf
@@ -161,8 +168,8 @@ printf 'selfhost native: %d of %d corpus programs compile with the direct AST em
 if [[ -n $qemu ]]; then
   printf 'selfhost native: AArch64 matched %d of %d direct AST programs under QEMU\n' "$arm_matches" "$((inside + subset))"
 fi
-if [[ $inside -lt ${SELFHOST_NATIVE_FLOOR:-250} ]]; then
-  printf 'selfhost native: fell below %d corpus programs\n' "${SELFHOST_NATIVE_FLOOR:-250}" >&2
+if [[ $inside -lt ${SELFHOST_NATIVE_FLOOR:-450} ]]; then
+  printf 'selfhost native: fell below %d corpus programs\n' "${SELFHOST_NATIVE_FLOOR:-450}" >&2
   failures=$((failures + 1))
 fi
 [[ $failures == 0 ]]

@@ -641,17 +641,22 @@ functions and specializes generic functions and methods for their concrete types
 Function items and closures carry a code pointer and any captures. Borrowed
 captures and mutable parameters use addresses into the caller's storage.
 
-The subset includes control flow with labeled loops, `defer`, tuple and enum
+The subset includes control flow with labeled and stepped loops, `defer`, tuple and enum
 patterns, and `Option` and `Result` propagation when the error type is shared.
-Structs, arrays, lists, strings and slices use word values that refer to storage.
-Float and Float32 arithmetic uses scalar SSE. Numeric formatting and higher-level
-string methods use the optional prelude. Raw allocation uses Linux mappings.
-Aggregate storage uses a separate bump heap, and types that need custom Drop
-remain outside the subset. Panics print a message and exit 101. Unsupported
-constructs exit 3 with a diagnostic.
+Structs, nested arrays, lists, strings, slices and boxes use word values that
+refer to storage. Character methods encode and decode UTF-8 and character loops
+walk byte offsets. Float and Float32 arithmetic uses scalar SSE. Numeric
+formatting and higher-level string methods use the optional prelude.
+
+Concrete destructor routines release live locals and owned parameters on scope
+exit and release the previous value on replacement. They walk struct fields,
+active enum variants, boxes and collection elements. Raw allocation uses Linux
+mappings, and aggregate storage uses a bump heap. Panics print a message and
+exit 101. Unsupported constructs, including closures that capture ownership of
+custom destructors, exit 3 with a diagnostic.
 
 `tests/selfhost_native.sh` compares output and exit codes with the recorded corpus
-goldens. The direct emitter must match at least 250 programs. The suite also
+goldens. The direct emitter must match at least 450 programs. The suite also
 checks `nesting_near_limit.yx` with an 8 MiB stack and compiles
 `conf_comptime_depth_999.yx` directly with a 4 MiB stack. The release driver's
 ELF build continues through `lower.yx` and `x64.yx`.
