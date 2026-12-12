@@ -86,7 +86,7 @@ from the signed seed and runs `YERUX_NO_RUST=1 tests/run_all.sh`), `scripts/rele
 | Group | Files | Why it depends on Rust | Replacement plan |
 |---|---|---|---|
 | Rust-only gate | `tests/ci_rust.sh` (`cargo fmt`, `clippy`, `cargo build`, `cargo test`), row `lsp_cargo` (`cargo test -q --test lsp`), `tests/lsp.rs`, `tests/project_cli.rs` | they test `src/*.rs` itself | delete with `src/`. First port the 28 LSP integration checks to `tests/lsp_real.sh` (it already drives `yerux-self lsp`), so the coverage survives |
-| Suite runner | `tests/run_all.sh` | `RUST_ONLY` skips 26 scripts under `YERUX_NO_RUST=1` (was 30; see the next table); the non-`YERUX_BIN` path still builds with cargo | drop `RUST_ONLY`, the cargo fallback, the `target/release/yerux` symlink shim and `EXPLICIT_BIN`; every row must accept `YERUX_BIN` |
+| Suite runner | `tests/run_all.sh` | `RUST_ONLY` skips 24 scripts under `YERUX_NO_RUST=1` (was 30; see the next table); the non-`YERUX_BIN` path still builds with cargo | drop `RUST_ONLY`, the cargo fallback, the `target/release/yerux` symlink shim and `EXPLICIT_BIN`; every row must accept `YERUX_BIN` |
 | Differential vs the Rust compiler | rows `selfhost_parity`, `selfhost_lexer`, `selfhost_parser`, `selfhost_resolve`, `selfhost_types`, `selfhost_names`, `selfhost_fmt`, `selfhost_codegen` (`tests/selfhost_codegen.sh` needs `YERUX_SEED` = Rust binary), `tokens_dump`, `fuzz_compile`, `mutate_compile`, `conv_panic_wording`, `spec_conformance` | the oracle is the Rust output | freeze the oracle: write the reference outputs once (`tests/expected/rust/`) with the last Rust build, then compare the selfhost against the files. The fuzzers compare selfhost against itself (stage1 vs stage2) and against `check` verdicts saved in `tests/fuzz/` |
 | Cross-target | `tests/a64_all.sh`, `a64_emu.py`, rows `a64_net`, `a64_system`, `a64_process`, `a64_threads`, `a64_ffi`, `disasm_check.sh`, `win_smoke.sh`, `windows_vm_smoke.sh`, `pe_layout`, `wine_all.sh` | the AArch64/PE fuzzers and the disassembly check call the Rust `ir` and encoders as the x86-64 reference | `a64_all`: reference is the selfhost x86-64 `ir`; `disasm_check`: keep as an optional job with `objdump` only (no Rust); `win_smoke`/`windows_vm_smoke`: just accept `YERUX_BIN` (they only say "cargo build --release" in a message) |
 | Python/benchmarks | `bench/run.py`, `bench/concurrency.py`, `bench/concurrency_alloc.py` | `subprocess.run(["cargo","build",...])` | take `YERUX_BIN`; build nothing |
@@ -97,7 +97,7 @@ from the signed seed and runs `YERUX_NO_RUST=1 tests/run_all.sh`), `scripts/rele
 
 Totals (after the first replacement batch below): 62 files outside `docs/` mention `target/release/yerux` (was 77); 30 files outside `docs/` and
 `CHANGELOG.md` mention `cargo` (several only in a comment or an error message); 45 of the 93 `run_all.sh` rows referenced cargo or the
-Rust binary; `RUST_ONLY` now lists 26 (was 30) that `ci.sh` skips.
+Rust binary; `RUST_ONLY` now lists 24 (was 30) that `ci.sh` skips.
 
 ### Replacing the Rust oracle: progress (2026-12-12)
 
