@@ -52,5 +52,7 @@ bash tests/selfhost_binary_seed.sh "$work/g2"
 SELFHOST_BIN_DIR="$work/g2" bash tests/selfhost_diagnostics.sh
 
 if [[ -n ${QEMU:-} ]]; then
-  SELFHOST_BIN_DIR="$work/g2" Y="${YERUX_SEED:-$PWD/target/debug/yerux}" bash tests/a64_yx.sh
+  # every case compiles with the rebuilt driver; the comparison with the Rust AArch64 backend needs the Rust compiler
+  # and is in tests/ci_rust.sh
+  SELFHOST_BIN_DIR="$work/g2" bash tests/a64_yx.sh --compile-only
 fi

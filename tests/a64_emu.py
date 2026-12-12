@@ -47,6 +47,7 @@ THREADS = (
     "thread_panic_message",
 )
 WORKER_TLS = "ffi_worker_tls"
+WORKER_TLS_PANIC = b"panic: dropped after a recoverable panic\n"
 WORKER_TLS_FIXTURE = f"tests/a64/{WORKER_TLS}.yx"
 FFI = ("ffi_basic", "ffi_float32", "ffi_text_contract", "ffi_variadic", "ptr_construct", WORKER_TLS)
 GUEST_LOADER = "lib/ld-linux-aarch64.so.1"
@@ -249,7 +250,15 @@ def check_one(args):
             extra.append("--no-opt")
         use_c = name == WORKER_TLS
         reference = "C backend" if use_c else "x86-64 native"
-        x = run_reference(src, tmp, extra, use_c)
+        golden_out = os.path.join(ROOT, "tests/expected", name + ".out")
+        if use_c and os.path.exists(golden_out):
+            # The reference compiler may be the selfhost driver (tests/ci.sh has no Rust): it prints no panic text, so
+            # nothing it does is a reference. The golden holds stdout and exit code; the panic line is pinned here.
+            x = (int(open(os.path.join(ROOT, "tests/expected", name + ".code")).read()), open(golden_out, "rb").read(),
+                 WORKER_TLS_PANIC)
+            reference = "golden"
+        else:
+            x = run_reference(src, tmp, extra, use_c)
         if x is None:
             if needs_qemu:
                 return f, "FAIL", f"{reference} build failed"
@@ -288,6 +297,9 @@ def check_one(args):
             counts = rb"(?m)^allocs: [0-9]+\nfrees: [0-9]+\nlive: 0\n"
             se, n = re.subn(counts, b"", se)
             if n != 1: why.append("expected zero live allocations")
+        if name == WORKER_TLS:
+            # only the stable "panic:" lines count: the "  at" frames come from a position table not every compiler has
+            se = b"".join(line for line in se.splitlines(True) if line.startswith(b"panic:"))
         if se != xe: why.append(f"stderr differs: a64={se[:80]!r} {reference}={xe[:80]!r}")
         if needs_qemu and (xo, xc) != (gold_o, gold_c):
             why.append(f"{reference} differs from golden")
