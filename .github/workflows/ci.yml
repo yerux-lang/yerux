@@ -10,7 +10,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 # Everything required runs on the compiler built from the signed seed pinned in selfhost/seed.pin
-# (tools/native_from_seed.sh): no Rust and no C compiler. The jobs that need cargo are the last two and are optional.
+# (tools/native_from_seed.sh): no Rust and no C compiler. The jobs that need cargo (rust-legacy, windows-check, windows) are optional.
 jobs:
   fast:
     # quick check on pull requests: a representative subset of the suite
@@ -83,6 +83,26 @@ jobs:
       - run: |
           (cd dist && sha256sum -c ./*.sha256)
           bash tests/install_selfhost_release.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-check-dist
+          path: dist/
+          retention-days: 3
+          if-no-files-found: error
+  release-smoke-arm:
+    # the AArch64 archive built above runs on a real AArch64 runner: the tagged release workflow does this before it
+    # publishes, so a problem shows here and not on the day of the tag
+    needs: release-check
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-check-dist
+          path: dist
+      - run: bash tests/install_selfhost_release.sh dist
   rust-legacy:
     # OPTIONAL: the Rust compiler is legacy until 3.0.0. Its own gate (clippy, cargo test, the suite on a Rust-built
     # seed) and the two checks that exist only for the Rust encoders (disasm_check, a64_all). Never blocks a merge.
