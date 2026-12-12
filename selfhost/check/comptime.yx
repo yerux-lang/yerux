@@ -23,7 +23,7 @@ const GAVE_UP: Int = 2
 pub struct Program { identities: List<Int>, expressions: List<String>, functions: List<Int> }
 
 struct Value { kind: Int, n: Int, items: List<Int> }
-struct Flow { kind: Int, label: String, value: Value }
+struct Flow { kind: Int, label: String, result: Int }
 struct Env { ids: List<Int>, values: List<Value> }
 pub struct Machine {
   state: Int,
@@ -370,9 +370,12 @@ fn call(m: mut Machine, tree: view List<ast.AstNode>, program: view Program,
   if m.state != RUNNING { return nothing() }
   m.chain.push(call_site(tree, node, name))
   let flow = execute_block(m, tree, program, inner, ast.child(tree, target, 4))
+  // The bindings remain in inner after the block returns. Evaluate the result
+  // after unwinding the statement and loop frames but before popping the call site.
+  var result = nothing()
+  if flow.result >= 0 { result = eval(m, tree, program, inner, flow.result) }
   if m.chain.len() > 0 { let done = m.chain.pop() }
-  if flow.kind == RETURN { return copy_value(flow.value) }
-  return nothing()
+  return move result
 }
 
 fn evaluable(m: mut Machine, tree: view List<ast.AstNode>, program: view Program, node: Int) -> Bool {
@@ -418,7 +421,7 @@ fn eval(m: mut Machine, tree: view List<ast.AstNode>, program: view Program,
   return give_up(m)
 }
 
-fn plain(kind: Int) -> Flow { return Flow { kind: kind, label: String.new(), value: nothing() } }
+fn plain(kind: Int) -> Flow { return Flow { kind: kind, label: String.new(), result: -1 } }
 
 // whether a `break` or `continue` of the body belongs to the loop labelled `label`
 fn mine(flow: view Flow, label: view String) -> Bool { return flow.label == "_" || flow.label == label }
@@ -527,14 +530,6 @@ fn execute_for(m: mut Machine, tree: view List<ast.AstNode>, program: view Progr
   return plain(NEXT)
 }
 
-fn execute_return(m: mut Machine, tree: view List<ast.AstNode>, program: view Program,
-    env: mut Env, node: Int) -> Flow {
-  var flow = plain(RETURN)
-  let result = ast.child(tree, node, 0)
-  if tree.at(result).tag != "_" { flow.value = eval(m, tree, program, env, result) }
-  return move flow
-}
-
 fn execute_if(m: mut Machine, tree: view List<ast.AstNode>, program: view Program,
     env: mut Env, node: Int) -> Flow {
   let holds = scalar(m, tree, program, env, ast.child(tree, node, 0))
@@ -598,7 +593,12 @@ fn execute_statement(m: mut Machine, tree: view List<ast.AstNode>, program: view
     flow.label = String.from(tree.at(ast.child(tree, node, 0)).tag)
     return move flow
   }
-  if tag == "Return" { return execute_return(m, tree, program, env, node) }
+  if tag == "Return" {
+    var flow = plain(RETURN)
+    let result = ast.child(tree, node, 0)
+    if tree.at(result).tag != "_" { flow.result = result }
+    return move flow
+  }
   let ignored = give_up(m)
   return plain(RETURN)
 }

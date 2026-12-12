@@ -9,6 +9,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 ROOT="$PWD"; source tests/native_bin.sh
 driver=$(native_bin) || exit 2
+library=${YERUX_RUNTIME_DIR:-$(dirname "$driver")/runtime}/native-library.ast
+[[ -f $library ]] || { printf 'selfhost native: missing %s\n' "$library" >&2; exit 2; }
 qemu=${SELFHOST_NATIVE_QEMU:-}
 if [[ -z $qemu ]]; then YERUX_GDB_BIN="$driver" bash tests/gdb_native.sh; fi
 export YX_IO_TEST=hello_env
@@ -34,7 +36,13 @@ compare() { # file: build with the self-hosted native backend and compare stdout
   [[ -f $out && -f $code ]] || return 3
   if [[ $backend == ast ]]; then
     "$driver" --emit-ast "$file" -o "$tmp/prog.ast" >/dev/null 2>"$tmp/native.err" || return 2
-    "$tmp/native" "$tmp/prog.ast" -o "$tmp/self.bin" >/dev/null 2>"$tmp/native.err" || return 2
+    local status=0
+    "$tmp/native" "$tmp/prog.ast" -o "$tmp/self.bin" >/dev/null 2>"$tmp/native.err" || status=$?
+    if [[ $status == 3 ]]; then
+      "$tmp/native" "$tmp/prog.ast" -o "$tmp/self.bin" --library "$library" >/dev/null 2>"$tmp/native.err" || return 2
+    elif [[ $status != 0 ]]; then
+      return 2
+    fi
   elif [[ $backend == a64 ]]; then
     YERUX_CC="$tmp/no-cc" "$driver" build --native --target aarch64 "$file" -o "$tmp/self.bin" >/dev/null 2>"$tmp/native.err" || return 2
   else
@@ -105,8 +113,12 @@ fi
   ulimit -S -s 8192
   for backend in ast elf; do
     required tests/nesting_near_limit.yx "$backend"
-    required tests/conf_comptime_depth_999.yx "$backend"
   done
+  required tests/conf_comptime_depth_999.yx elf
+)
+(
+  ulimit -S -s 4096
+  required tests/conf_comptime_depth_999.yx ast
 )
 required examples/01_lists.yx ast
 required tests/eval_order_listset.yx ast
@@ -119,6 +131,19 @@ required tests/n6_pop_empty.yx ast
 required tests/arr_oob.yx ast
 required tests/arr_index_neg_overflow.yx ast
 required tests/range_array_loops.yx ast
+required tests/generic_function_item.yx ast
+required tests/t904_generic_pair.yx ast
+required tests/defer_basic.yx ast
+required tests/agg_flow_owned.yx ast
+required tests/slice_oob_order.yx ast
+required examples/18_raw_lines.yx ast
+required tests/comptime_arrays.yx ast
+required tests/edge_string_utf8_boundaries.yx ast
+required tests/conf_for_step.yx ast
+required tests/drop_basic.yx ast
+required tests/drop_generic_move_order.yx ast
+required tests/field_of_temporary.yx ast
+required tests/conf_drop_user_fd.yx ast
 
 # Common AST emitter rejections are handled by the driver used in releases.
 required tests/drop_flow.yx elf
@@ -143,8 +168,8 @@ printf 'selfhost native: %d of %d corpus programs compile with the direct AST em
 if [[ -n $qemu ]]; then
   printf 'selfhost native: AArch64 matched %d of %d direct AST programs under QEMU\n' "$arm_matches" "$((inside + subset))"
 fi
-if [[ $inside -lt ${SELFHOST_NATIVE_FLOOR:-85} ]]; then
-  printf 'selfhost native: fell below %d corpus programs\n' "${SELFHOST_NATIVE_FLOOR:-85}" >&2
+if [[ $inside -lt ${SELFHOST_NATIVE_FLOOR:-450} ]]; then
+  printf 'selfhost native: fell below %d corpus programs\n' "${SELFHOST_NATIVE_FLOOR:-450}" >&2
   failures=$((failures + 1))
 fi
 [[ $failures == 0 ]]
