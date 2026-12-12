@@ -5,8 +5,9 @@
 #   Set YERUX to use an existing compiler.
 set -eo pipefail
 cd "$(dirname "$0")/.."
-if [[ -z ${YERUX:-} ]]; then
-  cargo build --release 2>&1 | tail -n 1
+# The fuzzers use the Rust compiler (`ir`, the x86-64 reference): cargo build --release first (ci.sh has done it).
+if [[ -z ${YERUX:-} && ! -x target/release/yerux ]]; then
+  echo "a64_all: no target/release/yerux (cargo build --release) or set YERUX" >&2; exit 2
 fi
 if [ "$#" -gt 0 ]; then
   exec python3 tests/a64_emu.py "$@"

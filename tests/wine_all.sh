@@ -9,8 +9,8 @@ cd "$ROOT" || exit 2
 WINE="$(command -v wine || command -v wine64 || true)"
 [ -z "$WINE" ] && [ -x /usr/lib/wine/wine64 ] && WINE=/usr/lib/wine/wine64
 if [ -z "$WINE" ]; then echo "wine not found: SKIP"; exit 0; fi
-cargo build --release 2>&1 | tail -n 1
-Y="$ROOT/target/release/yerux"
+source tests/native_bin.sh
+Y="$(native_bin)" || exit 2
 export WINEDEBUG=-all WINEPREFIX="${WINEPREFIX:-/tmp/yerux_wineprefix}" DISPLAY=
 TMP="$(mktemp -d /tmp/yerux_wine.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT

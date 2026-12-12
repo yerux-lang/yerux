@@ -1,39 +1,44 @@
 #!/usr/bin/env bash
 # The self-hosted native x86-64 backend (selfhost/native.yx): programs of its subset must print the same output and
-# exit with the same status as the Rust native backend. Also measures how much of the corpus falls inside the subset.
+# exit with the same status as their goldens (recorded from the Rust native backend). Also measures how much of the corpus falls inside the subset.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-source selfhost/bootstrap.sh
-cargo build -q
-rust=target/debug/yerux
-bins=${SELFHOST_BIN_DIR:-}
-if [[ -z $bins ]]; then
-  seed_selfhost "$tmp/seed"
-  compile_selfhost "$tmp/seed" "$tmp/stages"
-  bins=$tmp/stages
-fi
-"$rust" build selfhost/native.yx -o "$tmp/native" >/dev/null
+ROOT="$PWD"; source tests/native_bin.sh
+driver=$(native_bin) || exit 2
+export YX_IO_TEST=hello_env
+"$driver" build selfhost/native.yx -o "$tmp/native" >/dev/null
 
-compare() { # file: build with both native backends and compare stdout and exit status
-  local file=$1 stdin=/dev/null
+# expected stdout, exit status and first stderr line: tests/expected/selfhost_native/<name>.{out,code,err1} for the
+# hand-written subset programs (recorded once from the Rust native backend), tests/expected/<name>.{out,code,stderr}
+# for the corpus (the goldens run_all.sh checks every backend against)
+compare() { # file: build with the self-hosted native backend and compare stdout and exit status with the golden
+  local file=$1 name stdin=/dev/null out code err1
+  name=$(basename "$file" .yx)
+  local -a av=()
   [[ -f ${file%.yx}.stdin ]] && stdin=${file%.yx}.stdin
-  "$bins/yerux-self" --emit-ast "$file" -o "$tmp/prog.ast" >/dev/null 2>&1 || return 2
+  [[ -f ${file%.yx}.args ]] && mapfile -t av <"${file%.yx}.args"
+  if [[ $file == tests/selfhost/native/* ]]; then
+    out=tests/expected/selfhost_native/$name.out; code=tests/expected/selfhost_native/$name.code; err1=tests/expected/selfhost_native/$name.err1
+  else
+    out=tests/expected/$name.out; code=tests/expected/$name.code; err1=
+    [[ -f tests/expected/$name.stderr ]] && err1=tests/expected/$name.stderr
+  fi
+  [[ -f $out && -f $code ]] || return 3
+  "$driver" --emit-ast "$file" -o "$tmp/prog.ast" >/dev/null 2>&1 || return 2
   "$tmp/native" "$tmp/prog.ast" -o "$tmp/self.bin" >/dev/null 2>"$tmp/native.err" || return 2
-  "$rust" build "$file" --native -o "$tmp/rust.bin" >/dev/null 2>&1 || return 3
-  local rc_self=0 rc_rust=0
-  timeout 10 "$tmp/self.bin" <"$stdin" >"$tmp/self.out" 2>"$tmp/self.err" || rc_self=$?
-  timeout 10 "$tmp/rust.bin" <"$stdin" >"$tmp/rust.out" 2>"$tmp/rust.err" || rc_rust=$?
-  if [[ $rc_self != "$rc_rust" ]] || ! cmp -s "$tmp/self.out" "$tmp/rust.out"; then
-    printf 'selfhost native: %s differs (self %s, Rust %s)\n' "$file" "$rc_self" "$rc_rust" >&2
-    diff "$tmp/rust.out" "$tmp/self.out" | head -n 8 >&2 || true
+  local rc_self=0
+  timeout 10 "$tmp/self.bin" "${av[@]}" <"$stdin" >"$tmp/self.out" 2>"$tmp/self.err" || rc_self=$?
+  if [[ $rc_self != "$(cat "$code")" ]] || ! cmp -s "$tmp/self.out" "$out"; then
+    printf 'selfhost native: %s differs from its golden (self %s, want %s)\n' "$file" "$rc_self" "$(cat "$code")" >&2
+    diff "$out" "$tmp/self.out" | head -n 8 >&2 || true
     return 1
   fi
   # a panic keeps its first line
-  if [[ $rc_self == 101 ]] && [[ $(head -n1 "$tmp/self.err") != "$(head -n1 "$tmp/rust.err")" ]]; then
+  if [[ $rc_self == 101 && -n $err1 ]] && [[ $(head -n1 "$tmp/self.err") != "$(head -n1 "$err1")" ]]; then
     printf 'selfhost native: %s panics with a different message\n' "$file" >&2
     return 1
   fi
@@ -47,11 +52,11 @@ for file in tests/selfhost/native/*.yx; do
   compare "$file" || status=$?
   if [[ $status == 0 ]]; then subset=$((subset + 1)); else printf 'selfhost native: %s failed (%s)\n' "$file" "$status" >&2; failures=$((failures + 1)); fi
 done
-printf 'selfhost native: %d hand-written subset programs match the Rust native backend\n' "$subset"
+printf 'selfhost native: %d hand-written subset programs match their goldens\n' "$subset"
 
 # the unsupported constructs are named, with exit code 3
 printf 'fn main() {\n  let f = 1.5\n  print(f)\n}\n' >"$tmp/out_of_subset.yx"
-"$bins/yerux-self" --emit-ast "$tmp/out_of_subset.yx" -o "$tmp/o.ast" >/dev/null 2>&1
+"$driver" --emit-ast "$tmp/out_of_subset.yx" -o "$tmp/o.ast" >/dev/null 2>&1
 status=0
 "$tmp/native" "$tmp/o.ast" -o "$tmp/o.bin" >/dev/null 2>"$tmp/o.err" || status=$?
 if [[ $status != 3 ]] || ! grep -q '^native: unsupported:' "$tmp/o.err"; then
@@ -72,7 +77,7 @@ for file in examples/*.yx tests/*.yx; do
     *) outside=$((outside + 1)) ;;
   esac
 done
-printf 'selfhost native: %d of %d corpus programs compile with the self-hosted native backend and match the Rust native backend (%d outside the subset)\n' \
+printf 'selfhost native: %d of %d corpus programs compile with the self-hosted native backend and match their goldens (%d outside the subset)\n' \
   "$inside" "$tried" "$outside"
 if [[ $inside -lt ${SELFHOST_NATIVE_FLOOR:-60} ]]; then
   printf 'selfhost native: fell below %d corpus programs\n' "${SELFHOST_NATIVE_FLOOR:-60}" >&2

@@ -26,8 +26,8 @@ case "${DOCTEST_BACKEND:-native}" in
   *) echo "doctests: expected DOCTEST_BACKEND=native, c, selfhost-native, or selfhost" >&2; exit 2 ;;
 esac
 if [ -z "${YERUX:-}" ]; then
-  cargo build -q || exit 1
-  YERUX=target/debug/yerux
+  ROOT="$PWD"; source tests/native_bin.sh
+  YERUX="$(native_bin)" || exit 2
 fi
 if ! command -v "$YERUX" > /dev/null; then
   echo "doctests: compiler not found: $YERUX" >&2

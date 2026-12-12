@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Parity ratchet: `yerux check` against `yerux-self check` on tracked programs. The differences that exist today are
-# listed in tests/selfhost_parity.known; the test fails when a program does worse than its entry there.
+# Parity ratchet: the Rust compiler's `check` output (recorded in tests/expected/oracle/selfhost_parity.txt) against
+# `yerux-self check` on tracked programs. The differences that exist today are listed in tests/selfhost_parity.known;
+# the test fails when a program does worse than its entry there. Programs with no recorded Rust output are skipped.
 #
 #   tests/selfhost_parity.sh                 error programs (e*.yx) and a few valid sentinels (light)
 #   tests/selfhost_parity.sh --all           every tracked .yx of tests/, examples/ and selfhost/ (slow)
 #   tests/selfhost_parity.sh --update [..]   shrink the list: drop or lower the entries that improved
 #   tests/selfhost_parity.sh REGEX..         only the matching paths
+#   YERUX_RUST=target/release/yerux tests/selfhost_parity.sh --record-oracle [--all] [..]
+#                                            (re)record the Rust output of the selected programs
 #   tests/selfhost_parity.sh --why [..]      also say what differs first in every program that is not `ok`:
 #       no-position, position, underline, notes, count (errors more or less) or text (anything else)
 #
@@ -16,18 +19,19 @@
 #   other    both reject, self-host without an `error:` line
 #   accepts  only self-host accepts        rejects  only self-host rejects
 # `slow` entries (programs that exhaust time or memory today) are not run.
-# Environment: SELFHOST_BIN_DIR (reuse built stages), YERUX_RUST, JOBS (default 2), SELFHOST_PARITY_ADD=1 (let
+# Environment: YERUX_BIN (selfhost driver, default target/selfhost-native), YERUX_RUST (only to record), JOBS (default 2), SELFHOST_PARITY_ADD=1 (let
 # --update record new or worse entries: only when a new test exposes an old gap).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C
 
-all=0 update=0 why=0 patterns=()
+all=0 update=0 why=0 record=0 patterns=()
 for arg in "$@"; do
   case $arg in
     --all) all=1 ;;
     --update) update=1 ;;
     --why) why=1 ;;
+    --record-oracle) record=1 ;;
     *) patterns+=("$arg") ;;
   esac
 done
@@ -36,11 +40,10 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 known=tests/selfhost_parity.known
 
-if [[ -n ${YERUX_RUST:-} ]]; then rust=$YERUX_RUST
-else cargo build -q; rust=target/debug/yerux; fi
-if [[ -n ${SELFHOST_BIN_DIR:-} ]]; then bins=$SELFHOST_BIN_DIR
-else bash selfhost/bootstrap.sh "$tmp/bins"; bins=$tmp/bins; fi
-export PARITY_RUST=$rust PARITY_SELF=$bins/yerux-self PARITY_TMP=$tmp
+ROOT="$PWD"; source tests/native_bin.sh
+self=$(native_bin) || exit 2
+oracle=tests/expected/oracle/selfhost_parity.txt
+export PARITY_SELF=$self PARITY_TMP=$tmp PARITY_ORACLE=$tmp/oracle
 
 sentinels='tests/selfhost_numeric_aliases.yx tests/modobj/app.yx tests/string_temp_compare.yx
 tests/const_text.yx tests/temp_in_condition.yx examples/01_lists.yx examples/06_string.yx
@@ -62,9 +65,42 @@ fi
 awk '$1 == "slow" { print $2 }' "$known" 2>/dev/null | sort >"$tmp/slow"
 comm -23 "$tmp/files" "$tmp/slow" >"$tmp/run"
 
+if ((record)); then
+  rust=${YERUX_RUST:?--record-oracle needs YERUX_RUST=target/release/yerux}
+  for file in $(cat "$tmp/run"); do
+    wrc=0; out=$(timeout 60 "$rust" check "$file" 2>&1) || wrc=$?
+    printf '=== %s %s\n%s\n' "$file" "$wrc" "$(grep -v '^[0-9]* error(s)\.\|^$' <<<"$out" || true)"
+  done >"$tmp/recorded"
+  # keep the entries of programs that were not re-recorded
+  python3 -I - "$oracle" "$tmp/recorded" <<'PY'
+import re, sys
+def load(p):
+    d = {}
+    try: text = open(p).read()
+    except FileNotFoundError: return d
+    for m in re.finditer(r'^=== (\S+) (\d+)\n(.*?)(?=^=== |\Z)', text, re.S | re.M):
+        d[m.group(1)] = (m.group(2), m.group(3))
+    return d
+old, new = load(sys.argv[1]), load(sys.argv[2])
+old.update(new)
+open(sys.argv[1], 'w').write(''.join(f'=== {k} {rc}\n{body}' for k, (rc, body) in sorted(old.items())))
+print(f'selfhost parity: recorded {len(new)} programs ({len(old)} in the oracle)')
+PY
+  exit 0
+fi
+mkdir -p "$tmp/oracle"
+python3 -I - "$oracle" "$tmp/oracle" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+for i, m in enumerate(re.finditer(r'^=== (\S+) (\d+)\n(.*?)(?=^=== |\Z)', text, re.S | re.M)):
+    open(f'{sys.argv[2]}/{m.group(1).replace("/", "%")}', 'w').write(m.group(2) + '\n' + m.group(3))
+PY
+comm -12 "$tmp/run" <(ls "$tmp/oracle" | sed 's#%#/#g' | sort) >"$tmp/run2"; mv "$tmp/run2" "$tmp/run"
+
 classify() {
-  local file=$1 want got wrc=0 grc=0 level
-  want=$(timeout 60 "$PARITY_RUST" check "$file" 2>&1) || wrc=$?
+  local file=$1 want got wrc=0 grc=0 level o
+  o="$PARITY_ORACLE/${file//\//%}"
+  wrc=$(head -n1 "$o"); want=$(tail -n +2 "$o")
   got=$(timeout 120 "$PARITY_SELF" check "$file" 2>&1) || grc=$?
   want=$(grep -v '^[0-9]* error(s)\.\|^$' <<<"$want" || true)
   got=$(grep -v '^yerux-self:\|^$' <<<"$got" || true)
