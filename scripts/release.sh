@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
-# Build a release archive. Usage: scripts/release.sh [outdir] [rust-target]
-# YERUX_RELEASE_BIN or YERUX_RELEASE_SELFHOST_DIR select a prebuilt distribution.
+# Build the release archives. Usage: scripts/release.sh [outdir]
+# By default this needs neither Rust nor cc: it rebuilds the compiler from the signed seed pinned in selfhost/seed.pin
+# (tools/build_release_selfhost.sh) and packs yerux-self-VERSION-linux-{x86_64,aarch64}.tar.gz with their checksums.
+# YERUX_RELEASE_SELFHOST_DIR packs an installation you already built (x86-64 only).
+# Legacy, until 3.0.0: the Rust archives. scripts/release.sh [outdir] [rust-target] with YERUX_RELEASE_RUST=1 builds
+# the compiler with cargo; YERUX_RELEASE_BIN packs a Rust binary you already built.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out="${1:-dist}"
@@ -23,6 +27,19 @@ fi
 if [[ ! "$epoch" =~ ^[0-9]+$ ]]; then
   echo "SOURCE_DATE_EPOCH must be an integer timestamp in seconds since the Unix epoch" >&2
   exit 1
+fi
+
+if [[ -z ${YERUX_RELEASE_SELFHOST_DIR:-} && -z ${YERUX_RELEASE_BIN:-} && -z ${YERUX_RELEASE_RUST:-} ]]; then
+  if [[ -n $target ]]; then
+    echo "release target $target is for the Rust archives: set YERUX_RELEASE_RUST=1 (needs cargo)" >&2
+    exit 2
+  fi
+  mapfile -t seed < <(bash tools/fetch_seed.sh)
+  [[ ${#seed[@]} == 3 ]] || { echo "no signed seed (tools/fetch_seed.sh failed)" >&2; exit 1; }
+  SOURCE_DATE_EPOCH=$epoch bash tools/build_release_selfhost.sh "${seed[0]}" "${seed[1]}" "${seed[2]}" "$out"
+  echo "built $out"
+  (cd "$out" && cat ./*.sha256)
+  exit 0
 fi
 
 runner=()
@@ -53,6 +70,7 @@ if [[ -n "$selfhost" ]]; then
     exit 2
   fi
 elif [[ -z "$bin" ]]; then
+  command -v cargo >/dev/null || { echo "YERUX_RELEASE_RUST needs cargo" >&2; exit 2; }
   if [[ -z "$target" ]]; then
     cargo build --release --locked
     bin="${CARGO_TARGET_DIR:-target}/release/yerux"

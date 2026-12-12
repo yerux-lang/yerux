@@ -9,34 +9,34 @@ these changes together.
 
 ## Verify the release
 
-On Linux x86-64, run the full test suite and build both release archives.
-The shell commands use Bash. Install QEMU user-mode emulation, including
-`qemu-aarch64`, to verify the cross-built compiler and its output.
+On Linux x86-64, run the full test suite and build both release archives. Neither needs Rust or a C compiler: the
+compiler comes from the signed seed pinned in `selfhost/seed.pin`. Install QEMU user-mode emulation, including
+`qemu-aarch64`, to run the AArch64 checks.
 
 ```sh
-cargo build --release --locked
-setsid nohup bash tests/run_all.sh > /tmp/yerux-release-suite.log 2>&1 < /dev/null &
-rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
-scripts/release.sh dist x86_64-unknown-linux-musl
-scripts/release.sh dist aarch64-unknown-linux-musl
+tests/ci.sh                                         # the compiler from the seed, then the full suite
+scripts/release.sh dist                             # yerux-self-VERSION-linux-{x86_64,aarch64}.tar.gz
 (cd dist && sha256sum -c ./*.sha256)
+bash tests/install_selfhost_release.sh dist         # install both ways into throwaway prefixes and run
 ```
 
-Wait for `failures: 0` in the suite log. If `actionlint` is available, run it
-from the checkout to check both workflows. Run `bash tests/dist.sh` to exercise
-the offline and download installers, the version commands, and checksum rejection.
+`scripts/release.sh` downloads `seed.tar.gz` and `seed.tar.gz.sig` of the release named in `selfhost/seed.pin`
+(`tools/fetch_seed.sh`; `YERUX_SEED_BASE_URL` points it at a mirror, `YERUX_SEED_ARCHIVE` and `YERUX_SEED_SIGNATURE` at
+local files), checks the signature against `keys/yerux-seed.pub` and the MANIFEST against the pinned digest, and
+rebuilds the stages from the checkout (`tools/build_release_selfhost.sh`). Move the pin to a newer release with
+`tools/verify_seed.sh seed.tar.gz` and the SHA-256 of its `MANIFEST`. A release does not carry its own seed: the owner
+signs one after the release and the next pin points at it.
 
-Each archive includes the compiler, its embedded standard library,
-documentation, and an offline installer. Linux archives also ship
-`bin/yerux-fmt-VERSION`, built by the target's native backend and checked against
-the formatter golden. A local QEMU AArch64 run of the formatter matched the
-golden byte for byte and produced identical output on a second pass. The
-default invocation of
-`scripts/release.sh` packages a host build. The tagged Linux builds use
-Rust's musl targets and LLD. Compilation through the C backend requires a C
-toolchain on the machine running Yerux. On AArch64 Linux, use `--native`
-when building programs that use standard-library OS services. The opt-in
-`--selfhost` driver can be bootstrapped separately from a source checkout.
+If `actionlint` is available, run it from the checkout to check the workflows.
+
+The Rust archives are legacy until 3.0.0. `YERUX_RELEASE_RUST=1 scripts/release.sh dist x86_64-unknown-linux-musl`
+builds one with cargo (so does the optional `rust-archives` job of the release workflow, when the repository variable
+`YERUX_RUST_ARCHIVES` is `true`); `YERUX_RELEASE_BIN` packs a Rust binary you already built, and `bash tests/dist.sh`
+exercises that path together with the offline and download installers and checksum rejection. `tests/ci_rust.sh` is the
+legacy gate: `cargo fmt`, clippy, `cargo test`, the suite on a Rust-built seed, `disasm_check.sh` and `a64_all.sh`.
+
+Each archive includes the compiler (`yerux-self` and its stages), the standard library, documentation, and an
+offline installer. The release script checks the formatter golden with the rebuilt compiler.
 See [Using Yerux without Rust or cc](TOOLCHAIN_FREE.md) and [Self-hosting](SELFHOST.md).
 
 ## Reproduce an archive
@@ -66,17 +66,17 @@ checks byte identity, checksums and installation, including the Linux formatter.
 Linux CI builds and runs the fast suite for pull requests and the complete
 suite for pushes to `main`. After verification, create and push an annotated
 `vX.Y.Z` or `vX.Y.Z-rcN` tag on the release commit when authorized to publish.
-The release workflow checks the tag against `VERSION`, builds and validates
-both Linux archives, and publishes a GitHub release. Its five assets are the
-two archives, their two `.sha256` files and the installer’s `VERSION` asset.
+The release workflow checks the tag against `VERSION`, builds both Linux archives from the signed seed, installs and
+runs each on a runner of its own architecture (x86-64 and AArch64), and only then publishes a GitHub release. Its five
+assets are the two archives, their two `.sha256` files and the installer’s `VERSION` asset.
 A candidate tag publishes a prerelease with `--latest=false`.
 
 ## Preview the release from a binary seed
 
 The manual `selfhost release preview` workflow verifies an x86-64 Linux seed and rebuilds the native stages
 without Cargo or a C toolchain. It uploads both Linux archives, their SHA-256 sidecars and `VERSION` as a workflow
-artifact. Native x86-64 and AArch64 runners test the installation. The tagged release workflow continues to
-publish the Rust-based Linux archives.
+artifact. Native x86-64 and AArch64 runners test the installation. The tagged release workflow does the same with
+the pinned seed, so the preview is for trying another seed.
 
 The preview takes HTTPS URLs for a gzip tar archive of the seed directory's
 contents and its detached OpenSSH signature. It also takes the pinned SHA-256
