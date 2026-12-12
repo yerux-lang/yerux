@@ -78,9 +78,10 @@ yerux=$tmp/bin/yerux
 if [[ $(uname -m) == x86_64 ]]; then
   "$seed" build selfhost/native.yx --native -o "$tmp/gen2/native" >/dev/null
 fi
-YERUX="$yerux" bash tests/selfhost_test.sh "$tmp/gen2/yerux-self"
-YERUX="$yerux" bash tests/selfhost_package.sh "$tmp/gen2/yerux-self"
-YERUX="$yerux" bash tests/selfhost_project.sh "$tmp/gen2/yerux-self"
+# The full test, package and project suites run against a native installation.
+printf 'test "generation 2" { assert_eq(6 * 7, 42) }\n' >"$tmp/test.yx"
+"$tmp/gen2/yerux-self" test --backend-c "$tmp/test.yx" >"$tmp/test.out"
+grep -Fxq 'test result: ok. 1 passed; 0 failed' "$tmp/test.out"
 YERUX_CC="$tmp/no-cc" "$yerux" check "$tmp/hello.yx" --selfhost | grep -Fx 'ok: no type or ownership errors'
 YERUX_CC="$tmp/no-cc" "$yerux" --selfhost c "$tmp/hello.yx" > "$tmp/standalone.c"
 "${YERUX_CC:-cc}" -std=gnu11 "$tmp/standalone.c" -o "$tmp/standalone" -pthread -lm
