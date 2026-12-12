@@ -5,7 +5,8 @@ Builds every benchmark with Yerux, checks that its output matches the saved refe
 output, runs each binary N times (interleaved), and writes the selected report. The
 reference ("C") is NOT rebuilt: bench/baseline.json holds the output and times saved
 from the former C programs, so no cc/gcc/rustc is needed (the optional C backend
-language "yc" still needs cc and is off by default).
+language "yc" still needs cc and is off by default). The --large option
+uses Cargo to build a compiler that matches the checkout.
 
   python3 bench/run.py [--runs 7] [--only fib,sieve] [--skip-build] [--no-write]
   python3 bench/run.py --large --no-write
@@ -119,14 +120,21 @@ def main():
     a = ap.parse_args()
     if a.runs < 1:
         ap.error("--runs must be positive")
-    global LANGS, KEYS, LABEL
+    global LANGS, KEYS, LABEL, YERUX
     selected = set(a.langs.split(","))
     LANGS = [entry for entry in LANGS if entry[0] in selected]
     if not LANGS:
         sys.exit("--langs must include at least one of yn, yc")
     KEYS = ["c"] + [k for k, _, _ in LANGS]
     LABEL = {"c": "C cc -O2 (saved baseline)", **{k: l for k, l, _ in LANGS}}
-    if not os.path.isfile(YERUX):
+    if a.large:
+        # Use a Cargo-owned artifact for the source and embedded stdlib from this
+        # checkout. The ordinary target/release/yerux can be an external seed.
+        target = os.path.join(ROOT, "target", "bench-compiler")
+        subprocess.run(["cargo", "build", "--release", "--bin", "yerux", "--target-dir", target],
+                       cwd=ROOT, check=True)
+        YERUX = os.path.join(target, "release", "yerux")
+    elif not os.path.isfile(YERUX):
         subprocess.run(["cargo", "build", "--release", "--bin", "yerux"], cwd=ROOT, check=True)
     benches = a.only.split(",") if a.only else BENCHES
     if a.skip_build:
