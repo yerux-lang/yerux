@@ -3,7 +3,7 @@
 # output on both backends; the error messages and exit statuses; a seeded corpus of random templates and documents
 # rendered by both backends (identical output, status 0 or 1). Exit 0 when everything passes.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
+Y="${Y:-$ROOT/target/release/yerux}"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 D=examples/real/tmpl
 fail=0

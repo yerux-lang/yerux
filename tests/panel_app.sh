@@ -4,7 +4,7 @@
 # golden output is checked by tests/real_programs.sh. Prints "FAIL panel_app: ..." on failure. Only the PID this
 # script started is signalled.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
+Y="${Y:-$ROOT/target/release/yerux}"
 T="$(mktemp -d)"
 SRV=""
 trap '[ -n "$SRV" ] && kill "$SRV" 2>/dev/null; rm -rf "$T"' EXIT

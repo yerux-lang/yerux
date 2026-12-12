@@ -3,7 +3,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-YERUX="${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}"
+YERUX="$ROOT/target/release/yerux"
 SOURCE="$ROOT/examples/real/yxscan/main.yx"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT

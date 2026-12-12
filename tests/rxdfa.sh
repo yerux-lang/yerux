@@ -2,7 +2,7 @@
 # examples/real/rxdfa: unit tests on both backends, a differential run against std.regex on both backends, and the
 # command-line answers and statuses. Exit 0 when everything passes.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
+Y="${Y:-$ROOT/target/release/yerux}"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 D=examples/real/rxdfa
 fail=0

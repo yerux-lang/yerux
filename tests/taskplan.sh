@@ -5,7 +5,7 @@
 # (some with an injected cycle) whose check and plan output must match the model on both backends. Exit 0 when
 # everything passes. Nothing is written inside the repository.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
+Y="${Y:-$ROOT/target/release/yerux}"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 D=examples/real/taskplan
 fail=0

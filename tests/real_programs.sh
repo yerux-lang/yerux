@@ -3,7 +3,7 @@
 # must equal examples/real/<name>/expected.out and its exit status must be 0 on both. Prints "FAIL real_programs: ..."
 # on failure. Nothing is written inside the repository.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
+Y="${Y:-$ROOT/target/release/yerux}"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 fail=0
 for name in ledger logsum taskmgr httprouter warehouse logextract calclang fsclient pipeline life kvstore boolexpr httpsuite tomlconf csvpivot rgrep jsonq eventbus tablefmt durations dupfinder queuesim sheet merge3 wordcount prodpipeline poker bencode maze asmvm elevator libshelf orderbook buildplan stockroom gradebook digest panel docshare; do

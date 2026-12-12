@@ -2,7 +2,7 @@
 # examples/real/httpjson: unit tests (yerux test), then the client against the local test server on both
 # backends. The client's output must match tests/expected/httpjson.out; a closed port exits with status 1.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
+Y="${Y:-$ROOT/target/release/yerux}"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 fail=0
 "$Y" test examples/real/httpjson/tests.yx >"$T/t.out" 2>&1 || { echo "FAIL httpjson unit tests"; tail -5 "$T/t.out"; fail=1; }

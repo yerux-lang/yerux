@@ -3,7 +3,7 @@
 # a seeded NDJSON corpus whose lines get the same validity verdict from examples/real/json --check (per line, both
 # backends); canonical output is a fixed point (running jsonl on its own output changes nothing). Exit 0 when all pass.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
+Y="${Y:-$ROOT/target/release/yerux}"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 D=examples/real/jsonl
 fail=0

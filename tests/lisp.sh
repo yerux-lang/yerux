@@ -3,7 +3,7 @@
 # tests/expected/lisp_*.out. error.lisp fails on purpose: its stderr (tests/expected/lisp_error.err) and status 1 are
 # checked too. Also checks standard input mode and the usage status.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
+Y="${Y:-$ROOT/target/release/yerux}"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 D=examples/real/lisp
 fail=0

@@ -3,8 +3,8 @@
 # spinning would use tens of CPU seconds. sync_idle also does about a second of real work under a lock.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-y="${YERUX_BIN:-target/selfhost-native/yerux-self}"
-[[ -x $y ]] || { echo "no yerux binary at $y: run selfhost/bootstrap-native.sh target/selfhost-native or set YERUX_BIN"; exit 2; }
+y="${YERUX_BIN:-target/release/yerux}"
+[[ -x $y ]] || cargo build --release
 tmp="$(mktemp -d /tmp/yerux_idle.XXXXXX)"
 trap 'rm -rf "$tmp"' EXIT
 for case in "channel_idle 0.5" "sync_idle 4.0" "websocket_idle 0.5"; do

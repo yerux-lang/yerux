@@ -3,7 +3,7 @@
 # exact messages and statuses; a seeded corpus of random stack programs whose output is computed by an independent
 # model in Python (64-bit wrapping, truncating division), checked on both backends. Exit 0 when everything passes.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
+Y="${Y:-$ROOT/target/release/yerux}"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 D=examples/real/forth
 fail=0

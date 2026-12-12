@@ -4,7 +4,7 @@
 # for every command; gen equal to the Python generator; a seeded corpus of 80 random traces; the error messages and
 # exit statuses. Exit 0 when everything passes.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
+Y="${Y:-$ROOT/target/release/yerux}"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 D=examples/real/cachesim
 fail=0

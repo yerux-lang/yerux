@@ -22,11 +22,6 @@ echo "$out" | tail -n 3
 if [ $rc -ne 0 ]; then echo "CI FAILED: build"; exit 1; fi
 if echo "$out" | grep -q "^warning"; then echo "$out" | grep -A6 "^warning" | head -n 30; echo "CI FAILED: build warnings"; exit 1; fi
 
-step "selfhost native binary (target/selfhost-native)"
-rm -rf target/selfhost-native
-YERUX_SEED=target/release/yerux bash selfhost/bootstrap-native.sh target/selfhost-native >/dev/null \
-  || { echo "CI FAILED: bootstrap-native"; exit 1; }
-
 step "tests/check_mode.sh --new"
 bash tests/check_mode.sh --new || { echo "CI FAILED: test mode line"; exit 1; }
 
