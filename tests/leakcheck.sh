@@ -7,9 +7,6 @@ source "$(dirname "$0")/native_bin.sh"; Y=$(ROOT=$PWD native_bin) || exit 2
 TMP="$(mktemp -d /tmp/yerux_leak.XXXXXX)" || exit 2
 trap 'rm -rf "$TMP"' EXIT
 fail=0
-# Programs the selfhost native allocator still leaks (found when the script moved off the Rust compiler): reported,
-# not failing, until each is fixed. A program listed here that no longer leaks is reported too, to be removed.
-known=" tests/std_config.yx tests/std_env_typed.yx tests/std_extra_caps.yx tests/std_io_internal_compat.yx tests/std_io_raw_env.yx tests/slice_temp_array.yx "
 for f in "$@"; do
   $Y build "$f" -o "$TMP/leak.bin" --native-debug-alloc >/dev/null 2>&1 || { echo "FAIL build $f"; fail=1; continue; }
   # optional per-test inputs (see tests/run_all.sh)
@@ -27,10 +24,6 @@ for f in "$@"; do
     continue
   fi
   a=$(sed -n 's/^allocs: //p' "$TMP/leak.err"); fr=$(sed -n 's/^frees: //p' "$TMP/leak.err"); lv=$(sed -n 's/^live: //p' "$TMP/leak.err")
-  if [ "$lv" = "0" ]; then
-    echo "ok   $f (allocs=$a frees=$fr live=0)"
-    [[ $known == *" $f "* ]] && echo "note $f no longer leaks: remove it from the known list"
-  elif [[ $known == *" $f "* ]]; then echo "known $f (allocs=$a frees=$fr live=$lv)"
-  else echo "FAIL $f (allocs=$a frees=$fr live=$lv)"; fail=1; fi
+  if [ "$lv" = "0" ]; then echo "ok   $f (allocs=$a frees=$fr live=0)"; else echo "FAIL $f (allocs=$a frees=$fr live=$lv)"; fail=1; fi
 done
 exit $fail

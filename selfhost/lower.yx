@@ -877,7 +877,16 @@ fn prepare(l: mut Lower, tree: view List<ast.AstNode>, node: Int, out: mut List<
     let arguments = ast.child(tree, node, 2)
     out.push(expression(l, tree, ast.child(tree, arguments, 0)))
   } else {
-    out.push(expression(l, tree, node))
+    let held = type_of(l, node)
+    if !is_stored(l, tree, node) && !is_scalar(held) && owns(l, held) {
+      // a temporary that owns memory under a field or a slice (`make().message`, `make()[0..2]`): it lives in a
+      // variable of its own until the statement or call is over
+      let home = keep_value(l, tree, node)
+      let flag = track(l, -1, home, held)
+      out.push(home)
+    } else {
+      out.push(expression(l, tree, node))
+    }
   }
 }
 

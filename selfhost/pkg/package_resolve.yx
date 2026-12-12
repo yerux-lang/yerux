@@ -224,7 +224,14 @@ fn solve(ctx: view Context, initial: List<Selected>, pending_requests: List<Requ
   var queue = move pending_requests
   while queue.len() > 0 {
     let request = queue.pop()
-    if request.chain.contains(request.edge.name) { return Err("package dependency cycle at {request.edge.name}") }
+    if request.chain.contains(request.edge.name) {
+      var path = String.new()
+      for member in request.chain {
+        path.push_str(member)
+        path.push_str(" -> ")
+      }
+      return Err("package dependency cycle: {path}{request.edge.name}")
+    }
     let source = pin_source(ctx, request)?
     let existing = find(selected, request.edge.name)
     if existing >= 0 {

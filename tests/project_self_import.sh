@@ -2,7 +2,7 @@
 # Check the diagnostic for a source file that imports itself.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-Y="${Y:-$ROOT/target/release/yerux}"
+source "$ROOT/tests/native_bin.sh"; Y="${Y:-$(native_bin)}" || exit 2
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 
@@ -17,7 +17,8 @@ if "$Y" check tests/almacen.yx >"$T/out" 2>"$T/err"; then
   echo "expected self-import to fail" >&2
   exit 1
 fi
-cmp "$T/err" "$ROOT/tests/expected/project_self_import.err"
+# the driver adds its own last line (`yerux-self: resolving ...`): compare the diagnostic itself
+head -n 7 "$T/err" | cmp - "$ROOT/tests/expected/project_self_import.err"
 # friction 371: in a package, `tests/polls.yx` importing `polls` means `src/polls.yx`
 mkdir -p "$T/pkg/src" "$T/pkg/tests"
 printf '[package]\nname = "polls"\nversion = "0.1.0"\n' >"$T/pkg/yerux.toml"
