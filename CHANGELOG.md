@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `tests/clean_install.sh`: installs the selfhost archive with `install.sh` on a machine with an empty HOME and a PATH of
+  coreutils plus shims for cargo, rustc and cc that abort, then runs `yerux new`, `build`, `run` and `test` on a hello
+  project and on one that serves and requests over `std.http`. It fails if any shim is called.
 - Documented what 3.0.0 retires (`src/*.rs`, Cargo, the C backend, `cargo` in CI) and how to move to the self-hosted
   compiler and the signed seed: [docs/MIGRATION-3.0.md](docs/MIGRATION-3.0.md).
 
