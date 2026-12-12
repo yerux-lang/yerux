@@ -27,11 +27,33 @@ golden_bins() {
   done
 }
 # golden_check <name> <actual-file>: compare with (or update) tests/expected/golden/<name>.txt
+# Lines are keyed by their last field (the file). Only files present in BOTH are compared: adding, removing or
+# renaming a .yx does not break the golden (a note says how many are not covered); changing what a stage does with a
+# covered file does. Regenerate with: UPDATE_GOLDEN=1 bash tests/selfhost_<stage>.sh
 golden_check() {
   local want="$ROOT/tests/expected/golden/$1.txt"
   if [[ ${UPDATE_GOLDEN:-0} == 1 ]]; then cp "$2" "$want"; echo "golden updated: $want"; return 0; fi
-  [[ -f $want ]] || { echo "missing golden $want (UPDATE_GOLDEN=1 to create)" >&2; return 1; }
-  diff -u "$want" "$2" | cut -c1-200 | head -n 40 >&2
-  cmp -s "$want" "$2"
+  [[ -f $want ]] || { echo "missing golden $want (UPDATE_GOLDEN=1 bash tests/selfhost_<stage>.sh to create)" >&2; return 1; }
+  python3 -I - "$want" "$2" "$1" <<'PY'
+import sys
+want, actual, name = sys.argv[1:4]
+def load(p):
+    d = {}
+    for l in open(p, errors="replace").read().splitlines():
+        if l.strip():
+            d.setdefault(l.split()[-1], []).append(l)
+    return d
+w, a = load(want), load(actual)
+bad = [k for k in sorted(w.keys() & a.keys()) if w[k] != a[k]]
+new = len(a.keys() - w.keys()); gone = len(w.keys() - a.keys())
+if new or gone:
+    print(f"golden {name}: {new} files not in the golden, {gone} golden files no longer present (ignored)", file=sys.stderr)
+for k in bad[:20]:
+    print(f"golden {name}: MISMATCH {k}\n  want {w[k][:150]}\n  got  {a[k][:150]}", file=sys.stderr)
+if bad:
+    print(f"golden {name}: {len(bad)} files differ. If the change is intended: UPDATE_GOLDEN=1 bash tests/selfhost_{name.removeprefix('selfhost_')}.sh", file=sys.stderr)
+sys.exit(1 if bad else 0)
+PY
 }
-yx_files() { git -C "$ROOT" ls-files -- '*.yx' | sort; }
+# Stable corpus: programs, tests and the std library. selfhost/ is excluded (it changes every day).
+yx_files() { git -C "$ROOT" ls-files -- '*.yx' ':(exclude)selfhost' | sort; }

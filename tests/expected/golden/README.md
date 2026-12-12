@@ -5,4 +5,4 @@ Expected outputs of the selfhost stages (lexer, parser, resolve, types, fmt), on
 Generated with the native selfhost stages; regenerate after an intended change with
 `UPDATE_GOLDEN=1 bash tests/selfhost_<stage>.sh` and review the diff.
 
-Stages come from `SELFHOST_BIN_DIR` (default `target/selfhost`, built by `selfhost/bootstrap-native.sh`).
+Corpus: every tracked `.yx` except `selfhost/` (it changes daily). Only files present in both the golden and the run are compared, so adding or removing a `.yx` does not break the tests. Stages are built from the sources into `target/golden-stages` unless `SELFHOST_BIN_DIR` is set.
