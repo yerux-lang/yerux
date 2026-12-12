@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Check token dump goldens for both lexers and the Rust CLI's error on invalid input.
+# Check the selfhost lexer's token dump and its lexical error against fixed expectations.
 set -euo pipefail
-cd "$(dirname "$0")/.."
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-cargo build -q
-cat >"$tmp/good.yx" <<'EOF'
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
+source tests/golden_lib.sh
+golden_bins lexer
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+cat >"$tmp/good.yx" <<'X'
 let cafe = 12
 print("hi\\n")
-EOF
-cat >"$tmp/expected" <<'EOF'
+X
+cat >"$tmp/expected" <<'X'
 Id:6c6574
 Id:63616665
 Sym:3d
@@ -19,16 +19,10 @@ Sym:28
 Str:68695c6e
 Sym:29
 Eof
-EOF
-target/debug/yerux tokens "$tmp/good.yx" >"$tmp/actual"
+X
+"$bins/lexer" "$tmp/good.yx" >"$tmp/actual"
 diff -u "$tmp/expected" "$tmp/actual"
-target/debug/yerux build selfhost/lexer.yx -o "$tmp/lexer" >/dev/null
-"$tmp/lexer" "$tmp/good.yx" >"$tmp/yerux-tokens"
-diff -u "$tmp/expected" "$tmp/yerux-tokens"
 printf '#' >"$tmp/bad.yx"
-if target/debug/yerux tokens "$tmp/bad.yx" >"$tmp/out" 2>"$tmp/err"; then
-  echo 'expected a lexical error' >&2
-  exit 1
-fi
+if "$bins/lexer" "$tmp/bad.yx" >"$tmp/out" 2>"$tmp/err"; then echo 'expected a lexical error' >&2; exit 1; fi
 grep -F 'Error:756e65787065637465642063686172616374657220272327:1:1:1' "$tmp/out" >/dev/null
 echo 'token dump checks: passed'

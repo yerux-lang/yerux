@@ -51,14 +51,21 @@ while [ $# -gt 0 ]; do
   shift
 done
 T_START=$SECONDS
-if [ -n "${YERUX_BIN:-}" ]; then
-  Y="$(command -v "$YERUX_BIN" 2>/dev/null || realpath "$YERUX_BIN" 2>/dev/null || echo "$YERUX_BIN")"
-  [ -x "$Y" ] || { echo "YERUX_BIN is not executable: $YERUX_BIN"; exit 2; }
-  export YERUX_SELFHOST=1 NO_ASAN=1
-else
-  cargo build --release 2>&1 | tail -n 2 || exit 2
-  Y="$ROOT/target/release/yerux"
+# An explicit YERUX_BIN means "run the programs with that binary only": the auxiliary scripts are then skipped.
+# Without it the programs use the native selfhost by default and every auxiliary script still runs (with its own setup).
+EXPLICIT_BIN=0; [ -n "${YERUX_BIN:-}" ] && EXPLICIT_BIN=1
+export EXPLICIT_BIN
+if [ -z "${YERUX_BIN:-}" ] && [ ! -x "$ROOT/target/selfhost-native/yerux-self" ]; then
+  # first run: build the native selfhost from the Rust seed (needs target/release/yerux; cargo build --release makes it)
+  [ -x "$ROOT/target/release/yerux" ] || { echo "no target/selfhost-native and no Rust seed: cargo build --release, or set YERUX_BIN"; exit 2; }
+  echo "building target/selfhost-native (first run)"
+  YERUX_SEED="$ROOT/target/release/yerux" bash "$ROOT/selfhost/bootstrap-native.sh" "$ROOT/target/selfhost-native" >/dev/null 2>&1 \
+    || { echo "selfhost/bootstrap-native.sh failed"; exit 2; }
 fi
+YERUX_BIN="${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}"
+Y="$(command -v "$YERUX_BIN" 2>/dev/null || realpath "$YERUX_BIN" 2>/dev/null || echo "$YERUX_BIN")"
+[ -x "$Y" ] || { echo "YERUX_BIN is not executable: $YERUX_BIN (build it: YERUX_SEED=target/release/yerux selfhost/bootstrap-native.sh target/selfhost-native)"; exit 2; }
+export YERUX_SELFHOST=1 NO_ASAN=1
 [ -x "$Y" ] || { echo "no yerux binary"; exit 2; }
 EXP=tests/expected
 mkdir -p "$EXP"
@@ -210,7 +217,7 @@ if [ "$BLESS" = 0 ]; then
     elif [ "$FAST" = 1 ] && [[ "$FAST_AUX" != *" $n "* ]]; then continue; fi
     # Auxiliary scripts currently own their compiler/toolchain setup. Keep this mode
     # free of accidental cargo/cc invocations until each script accepts YERUX_BIN.
-    if [ "${YERUX_SELFHOST:-0}" = 1 ]; then aux_skipped+=("$n"); continue; fi
+    if [ "$EXPLICIT_BIN" = 1 ]; then aux_skipped+=("$n"); continue; fi
     aux+=("$a")
   done
 fi
@@ -223,7 +230,7 @@ echo "run_all: ${#progs[@]} programs + ${#aux[@]} scripts, $JOBS jobs, timeout $
   for f in "${progs[@]}"; do printf 'P\t%s\n' "$f"; done
 } | xargs -d '\n' -P "$JOBS" -I{} bash -c '
   IFS=$'"'"'\t'"'"' read -r kind a b <<<"$1"
-  if [ "$kind" = A ]; then tests/run_aux.sh "$a" bash -c "$b"; else tests/run_one.sh "$a"; fi' _ {}
+  if [ "$kind" = A ]; then env -u Y -u YERUX_SELFHOST -u NO_ASAN -u YERUX_RUNTIME -u YERUX_BIN tests/run_aux.sh "$a" bash -c "$b"; else tests/run_one.sh "$a"; fi' _ {}
 
 # ---- report (fixed order) ----
 echo
@@ -261,7 +268,7 @@ if [ ${#aux[@]} -gt 0 ]; then
 fi
 if [ "$BLESS" = 1 ]; then echo "goldens (re)generated in $EXP"; fi
 if [ ${#aux_skipped[@]} -gt 0 ]; then
-  echo "auxiliary scripts skipped (not yet YERUX_BIN-aware; may invoke cargo/cc): ${aux_skipped[*]}"
+  echo "auxiliary scripts skipped (explicit YERUX_BIN: they own their toolchain setup): ${aux_skipped[*]}"
 fi
 
 if [ "$TIMES" = 1 ]; then

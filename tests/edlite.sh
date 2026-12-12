@@ -2,7 +2,7 @@
 # examples/real/edlite: unit tests (yerux test) and a scripted session on both backends. The session's stdout, stderr,
 # exit status (1: some commands failed on purpose) and the file it writes must match tests/expected/edlite_session.*.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="${Y:-$ROOT/target/release/yerux}"
+Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 D=examples/real/edlite
 fail=0

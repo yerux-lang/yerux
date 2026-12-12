@@ -2,7 +2,7 @@
 # Compare stdout, stderr and status for the standalone directory example on C and native.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-Y="$ROOT/target/release/yerux"
+Y="${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 

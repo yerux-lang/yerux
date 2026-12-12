@@ -2,7 +2,7 @@
 # Run the HTTP loopback fixture with C, native allocation tracking and ASan/UBSan.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-Y="$PWD/target/release/yerux"
+Y="${YERUX_BIN:-$PWD/target/selfhost-native/yerux-self}"
 root=examples/real/http
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
