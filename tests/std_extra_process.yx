@@ -2,15 +2,20 @@ import std.io
 import std.process
 
 fn main() {
-  var cmd = process.command("/bin/sh")
-  var args = List<String>.new()
-  cmd.add_args(args)
-  args.push(String.from("-c"))
-  args.push(String.from("test \"$#\" -eq 2 && test -z \"$1\" && test \"$2\" = '雪' || exit 1; printf '\\377\\000'; printf '\\377' >&2"))
-  args.push(String.from("sh"))
-  args.push(String.from(""))
-  args.push(String.from("雪"))
-  cmd.add_args(args)
+  let cli = io.args()
+  if cli.len() > 1 {
+    assert(cli.len() == 3 && cli.at(1).len() == 0 && cli.at(2).eq("雪"))
+    var bytes = String.new()
+    bytes.push_byte(255)
+    assert(io.write_stderr(bytes).is_ok())
+    bytes.push_byte(0)
+    assert(io.write_stdout(bytes).is_ok())
+    return
+  }
+
+  var cmd = process.command(cli.at(0))
+  cmd.arg("")
+  cmd.arg("雪")
   cmd.set_stdout(process.Stdio.Piped)
   cmd.set_stderr(process.Stdio.Piped)
   var child = process.start(cmd).unwrap()

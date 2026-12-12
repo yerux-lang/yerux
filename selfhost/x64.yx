@@ -1,7 +1,7 @@
 // A first x86-64 emitter and ELF writer in Yerux (plan 2.0, B2), fed by the Rust lowering.
 //
 //   yerux ir FILE.yx --full > FILE.ir
-//   x64 FILE.ir -o BIN [--debug-alloc]
+//   x64 FILE.ir -o BIN [--debug-alloc|--windows]
 //                               exit 3 when the program uses something this emitter does not support yet
 //
 // Each instruction loads its operands into rax / rcx / rdx from the registers and stack words x64alloc.yx assigned.
@@ -13,6 +13,7 @@ import std.fs
 import std.io
 import ir
 import backend.x64alloc
+import backend.pe
 
 // where the image is loaded and where the writable cells start (allocator state, then the global cells)
 const BASE: Int = 4194304
@@ -57,6 +58,18 @@ struct Asm {
   fixes: List<Fix>,
   blobs: List<Blob>,
   unsupported: String,
+  windows: Bool,
+  win_write: Int,
+  win_exit: Int,
+  win_syscalls: List<Int>,
+  win_park: Int,
+  win_wake: Int,
+  win_data: List<Int>,
+  win_externs: List<Int>,
+  win_stdout: Int,
+  imports: List<Int>,
+  text_size: Int,
+  arguments: Bool,
   // where each virtual register of the current function lives (see x64alloc.yx)
   home: List<Int>,
   saved: Int,
@@ -134,9 +147,13 @@ fn jcc(a: mut Asm, cc: Int, l: Int) {
 const RAX: Int = 0
 const RCX: Int = 1
 const RDX: Int = 2
+const RSP: Int = 4
 const RBP: Int = 5
 const RSI: Int = 6
 const RDI: Int = 7
+const R8: Int = 8
+const R9: Int = 9
+const R10: Int = 10
 
 fn rex(a: mut Asm, reg: Int) {
   if reg >= 8 { byte(a, 76) } else { byte(a, 72) }
@@ -478,6 +495,12 @@ fn text_blob(a: mut Asm, text: view String) -> Int {
   return blob(a, move bytes)
 }
 
+fn zero_text_blob(a: mut Asm, text: view String) -> Int {
+  var terminated = String.from(text)
+  terminated.push_byte(0)
+  return text_blob(a, terminated)
+}
+
 // ---------- runtime ----------
 
 struct Runtime {
@@ -507,7 +530,7 @@ struct Runtime {
 fn write_to(a: mut Asm, fd: Int) {
   op(a, "bf")
   imm32(a, fd)
-  op(a, "b8 01 00 00 00 0f 05")
+  if a.windows { call(a, a.win_write) } else { op(a, "b8 01 00 00 00 0f 05") }
 }
 
 fn write_text(a: mut Asm, fd: Int, text: view String) {
@@ -521,11 +544,12 @@ fn write_text(a: mut Asm, fd: Int, text: view String) {
 fn exit_with(a: mut Asm, code: Int) {
   op(a, "bf")
   imm32(a, code)
-  op(a, "b8 e7 00 00 00 0f 05")
+  if a.windows { jmp(a, a.win_exit) } else { op(a, "b8 e7 00 00 00 0f 05") }
 }
 
 // mov reg, fs:[offset] and back
 fn load_tls(a: mut Asm, reg: Int, offset: Int) {
+  if a.windows { word_at(a, 139, reg, 15, offset); return }
   op(a, "64 48 8b")
   byte(a, reg * 8 + 4)
   op(a, "25")
@@ -533,6 +557,7 @@ fn load_tls(a: mut Asm, reg: Int, offset: Int) {
 }
 
 fn store_tls(a: mut Asm, reg: Int, offset: Int) {
+  if a.windows { word_at(a, 137, reg, 15, offset); return }
   op(a, "64 48 89")
   byte(a, reg * 8 + 4)
   op(a, "25")
@@ -553,6 +578,18 @@ fn no_position(a: mut Asm) {
 
 // the position of a panic inside the library: that of the last call into it (cells 32 and 40 of the thread)
 fn position_of_caller(a: mut Asm, workers: Bool) {
+  if a.windows && workers {
+    load_tls(a, 12, 32)
+    load_tls(a, 13, 40)
+    return
+  }
+  if a.windows {
+    op(a, "4c 8b 25")
+    rel(a, a.win_data.at(16))
+    op(a, "4c 8b 2d")
+    rel(a, a.win_data.at(17))
+    return
+  }
   if workers {
     op(a, "64 4c 8b 24 25 20 00 00 00 64 4c 8b 2c 25 28 00 00 00")
     return
@@ -565,6 +602,12 @@ fn position_of_caller(a: mut Asm, workers: Bool) {
 
 // store rax in cell `offset` of the current thread
 fn store_cell(a: mut Asm, workers: Bool, offset: Int) {
+  if a.windows && workers { store_tls(a, RAX, offset); return }
+  if a.windows {
+    op(a, "48 89 05")
+    rel(a, a.win_data.at(16 + (offset - 32) / 8))
+    return
+  }
   if workers {
     store_tls(a, RAX, offset)
     return
@@ -595,16 +638,28 @@ fn lock(a: mut Asm, address: Int) {
   let held = label(a)
   bind(a, retry)
   // mov eax, 1; xchg [address], rax
-  op(a, "b8 01 00 00 00 48 87 04 25")
-  imm32(a, address)
+  op(a, "b8 01 00 00 00")
+  if a.windows {
+    op(a, "48 87 05")
+    rel(a, a.win_data.at(24))
+  } else {
+    op(a, "48 87 04 25")
+    imm32(a, address)
+  }
   op(a, "48 85 c0")
   jcc(a, 4, held)
-  op(a, "b8 18 00 00 00 0f 05")
+  if a.windows { op(a, "f3 90") } else { op(a, "b8 18 00 00 00 0f 05") }
   jmp(a, retry)
   bind(a, held)
 }
 
 fn unlock(a: mut Asm, address: Int) {
+  if a.windows {
+    op(a, "50 31 c0 48 87 05")
+    rel(a, a.win_data.at(24))
+    op(a, "58")
+    return
+  }
   op(a, "48 c7 04 25")
   imm32(a, address)
   imm32(a, 0)
@@ -612,6 +667,10 @@ fn unlock(a: mut Asm, address: Int) {
 
 // futex(rdi, operation, rdx, 0)
 fn futex(a: mut Asm, operation: Int) {
+  if a.windows {
+    if operation == 128 { call(a, a.win_park) } else { call(a, a.win_wake) }
+    return
+  }
   op(a, "be")
   imm32(a, operation)
   op(a, "45 31 d2 b8 ca 00 00 00 0f 05")
@@ -936,6 +995,2269 @@ fn report_heap(a: mut Asm, rt: view Runtime) {
   }
 }
 
+// Win64 imports. Slots follow the order of backend/pe.yx's import table.
+const WIN_EXIT: Int = 0
+const WIN_GET_STD: Int = 1
+const WIN_WRITE: Int = 2
+const WIN_UTF8_CONSOLE: Int = 3
+const WIN_COMMAND_LINE: Int = 4
+const WIN_TO_UTF8: Int = 5
+const WIN_LOCAL_FREE: Int = 6
+const WIN_READ: Int = 7
+const WIN_ERROR: Int = 8
+const WIN_PID: Int = 9
+const WIN_GET_ENV: Int = 10
+const WIN_FREE_ENV: Int = 11
+const WIN_TO_WIDE: Int = 12
+const WIN_OPEN: Int = 13
+const WIN_CLOSE: Int = 14
+const WIN_ATTRS: Int = 15
+const WIN_DELETE: Int = 16
+const WIN_MKDIR: Int = 17
+const WIN_RMDIR: Int = 18
+const WIN_RENAME: Int = 19
+const WIN_CHDIR: Int = 20
+const WIN_SEEK: Int = 21
+const WIN_FLUSH: Int = 22
+const WIN_END_FILE: Int = 23
+const WIN_START: Int = 24
+const WIN_JOIN: Int = 25
+const WIN_THREAD_EXIT: Int = 26
+const WIN_CWD: Int = 27
+const WIN_FILE_INFO: Int = 28
+const WIN_FILETIME: Int = 29
+const WIN_QPC: Int = 30
+const WIN_QPF: Int = 31
+const WIN_SLEEP: Int = 32
+const WIN_PROCESS_START: Int = 33
+const WIN_PROCESS_CODE: Int = 34
+const WIN_FILE_INFO_EX: Int = 35
+const WIN_PROCESS_HEAP: Int = 36
+const WIN_HEAP_ALLOC: Int = 37
+const WIN_HEAP_FREE: Int = 38
+const WIN_TERMINATE: Int = 39
+const WIN_CREATE_PIPE: Int = 40
+const WIN_DUPLICATE: Int = 41
+const WIN_ATTR_INIT: Int = 42
+const WIN_ATTR_UPDATE: Int = 43
+const WIN_ATTR_DELETE: Int = 44
+const WIN_PEEK_PIPE: Int = 45
+const WIN_GET_MODULE: Int = 46
+const WIN_GET_SYMBOL: Int = 47
+const WIN_SET_ATTRS: Int = 48
+const WIN_HARD_LINK: Int = 49
+const WIN_LOAD_LIBRARY: Int = 50
+const WIN_SYMLINK: Int = 51
+const WIN_PARK: Int = 52
+const WIN_WAKE_ONE: Int = 53
+const WIN_WAKE_ALL: Int = 54
+const WIN_NET_STARTUP: Int = 55
+const WIN_NET_LAST_ERROR: Int = 56
+const WIN_NET_SOCKET: Int = 57
+const WIN_NET_CLOSE: Int = 58
+const WIN_NET_CONNECT: Int = 59
+const WIN_NET_ACCEPT: Int = 60
+const WIN_NET_BIND: Int = 61
+const WIN_NET_LISTEN: Int = 62
+const WIN_NET_LOCAL_NAME: Int = 63
+const WIN_NET_PEER_NAME: Int = 64
+const WIN_NET_SET_OPTION: Int = 65
+const WIN_NET_GET_OPTION: Int = 66
+const WIN_NET_IOCTL: Int = 67
+const WIN_NET_SELECT: Int = 68
+const WIN_NET_RECV: Int = 69
+const WIN_NET_SEND: Int = 70
+const WIN_NET_SHUTDOWN: Int = 71
+const WIN_RANDOM: Int = 72
+const WIN_NT_OPEN: Int = 73
+const WIN_NT_DISPOSITION: Int = 74
+const WIN_NT_ERROR: Int = 75
+const WIN_NT_QUERY: Int = 76
+const WIN_ARGV: Int = 77
+
+// Windows adapters use the existing syscall operand registers and return an errno in RAX.
+fn windows_frame(a: mut Asm, size: Int) {
+  op(a, "55 48 89 e5 48 83 e4 f0")
+  alu_constant(a, 5, 4, size)
+}
+
+fn windows_error(a: mut Asm, error: Int, dos: Int) {
+  bind(a, error)
+  windows_frame(a, 32)
+  win_import(a, WIN_ERROR)
+  op(a, "c9")
+  bind(a, dos)
+  op(a, "89 c0")
+  let done = label(a)
+  for pair in [(2, 2), (3, 2), (5, 13), (6, 9), (32, 13), (80, 17), (123, 22), (303, 39), (87, 22), (109, 32), (112, 28), (193, 8), (232, 32),
+               (122, 34), (131, 22), (145, 39), (183, 17), (206, 36), (267, 20), (1113, 84), (1314, 13)] {
+    let next = label(a)
+    alu_constant(a, 7, RAX, pair.0)
+    jcc(a, 5, next)
+    constant(a, RAX, 0 - pair.1)
+    jmp(a, done)
+    bind(a, next)
+  }
+  constant(a, RAX, -5)
+  bind(a, done)
+  op(a, "c3")
+}
+
+fn win_import(a: mut Asm, slot: Int) {
+  op(a, "ff 15")
+  rel(a, a.imports.at(slot))
+}
+
+// RDI has the internal exit status. This adapter never returns.
+fn windows_exit(a: mut Asm) {
+  bind(a, a.win_exit)
+  let graceful = label(a)
+  op(a, "48 83 e4 f0 48 83 ec 20 85 ff")
+  jcc(a, 4, graceful)
+  // Abort atomically on a fatal worker error before a thread join can return.
+  op(a, "89 fa 48 c7 c1 ff ff ff ff")
+  win_import(a, WIN_TERMINATE)
+  bind(a, graceful)
+  op(a, "89 f9")
+  win_import(a, WIN_EXIT)
+  op(a, "0f 0b")
+}
+
+// Internal write(fd in RDI, bytes in RSI, length in RDX) -> byte count or negative errno.
+fn windows_write(a: mut Asm, win_error: Int) {
+  bind(a, a.win_write)
+  let stdout = label(a)
+  let handle = label(a)
+  let std_handle = label(a)
+  let bad_fd = label(a)
+  let repeat = label(a)
+  let write = label(a)
+  let done = label(a)
+  let failed = label(a)
+  let error = label(a)
+  let leave = label(a)
+  // 32 bytes of shadow space, fifth parameter, handle, buffer, remaining, DWORD count, total.
+  op(a, "55 48 89 e5 48 83 e4 f0 48 83 ec 50")
+  op(a, "48 89 74 24 30 48 89 54 24 38 48 c7 44 24 48 00 00 00 00")
+  op(a, "48 85 ff")
+  jcc(a, 8, bad_fd)
+  op(a, "48 83 ff 02")
+  jcc(a, 7, handle)
+  op(a, "83 ff 01")
+  jcc(a, 4, stdout)
+  op(a, "83 ff 02")
+  jcc(a, 5, bad_fd)
+  constant(a, RCX, -12)
+  jmp(a, std_handle)
+  bind(a, stdout)
+  constant(a, RCX, -11)
+  bind(a, std_handle)
+  win_import(a, WIN_GET_STD)
+  move_register(a, RDI, RAX)
+  bind(a, handle)
+  op(a, "48 89 7c 24 28")
+  bind(a, repeat)
+  op(a, "4c 8b 44 24 38 4d 85 c0")
+  jcc(a, 4, done)
+  op(a, "49 81 f8 ff ff ff 7f")
+  jcc(a, 6, write)
+  op(a, "41 b8 ff ff ff 7f")
+  bind(a, write)
+  op(a, "48 8b 4c 24 28 48 8b 54 24 30 4c 8d 4c 24 40 48 c7 44 24 20 00 00 00 00")
+  win_import(a, WIN_WRITE)
+  op(a, "85 c0")
+  jcc(a, 4, failed)
+  op(a, "8b 44 24 40 85 c0")
+  jcc(a, 4, error)
+  op(a, "48 01 44 24 30 48 29 44 24 38 48 01 44 24 48")
+  jmp(a, repeat)
+  bind(a, failed)
+  op(a, "48 83 7c 24 48 00")
+  jcc(a, 5, done)
+  op(a, "c9")
+  jmp(a, win_error)
+  bind(a, error)
+  op(a, "48 83 7c 24 48 00")
+  jcc(a, 5, done)
+  constant(a, RAX, -5)
+  jmp(a, leave)
+  bind(a, done)
+  op(a, "48 8b 44 24 48")
+  jmp(a, leave)
+  bind(a, bad_fd)
+  constant(a, RAX, -9)
+  bind(a, leave)
+  op(a, "c9 c3")
+}
+
+fn windows_syscall(a: mut Asm, number: Int) {
+  let stub = label(a)
+  a.win_syscalls.set(number, stub)
+  bind(a, stub)
+}
+
+// Convert one NUL-terminated UTF-8 path (RDI). The caller frees the returned buffer.
+fn windows_wide(a: mut Asm, rt: view Runtime, wide: Int) {
+  bind(a, wide)
+  windows_frame(a, 80)
+  op(a, "48 89 7c 24 30 31 c0 48 89 44 24 20 48 89 44 24 28")
+  op(a, "b9 e9 fd 00 00 ba 08 00 00 00 4c 8b 44 24 30 41 b9 ff ff ff ff")
+  win_import(a, WIN_TO_WIDE)
+  let failed = label(a)
+  op(a, "85 c0")
+  jcc(a, 4, failed)
+  op(a, "89 44 24 38 8d 3c 00")
+  call(a, rt.alloc)
+  op(a, "48 89 44 24 20 48 89 44 24 40 8b 44 24 38 48 89 44 24 28")
+  op(a, "b9 e9 fd 00 00 ba 08 00 00 00 4c 8b 44 24 30 41 b9 ff ff ff ff")
+  win_import(a, WIN_TO_WIDE)
+  op(a, "85 c0")
+  let done = label(a)
+  jcc(a, 5, done)
+  op(a, "48 8b 7c 24 40")
+  call(a, rt.free)
+  bind(a, failed)
+  op(a, "31 c0 c9 c3")
+  bind(a, done)
+  op(a, "48 8b 44 24 40 c9 c3")
+}
+
+fn windows_read(a: mut Asm, error: Int, read_socket: Int) {
+  windows_syscall(a, 0)
+  op(a, "48 85 ff")
+  let invalid = label(a)
+  jcc(a, 8, invalid)
+  op(a, "48 0f ba e7 3e")
+  jcc(a, 2, read_socket)
+  windows_frame(a, 64)
+  op(a, "48 89 74 24 28 48 89 54 24 30 48 89 f9 48 85 ff")
+  let input = label(a)
+  let read = label(a)
+  let bad = label(a)
+  jcc(a, 4, input)
+  op(a, "48 83 ff 02")
+  jcc(a, 6, bad)
+  jmp(a, read)
+  bind(a, input)
+  constant(a, RCX, -10)
+  win_import(a, WIN_GET_STD)
+  move_register(a, RCX, RAX)
+  bind(a, read)
+  op(a, "48 8b 54 24 28 4c 8b 44 24 30 49 81 f8 ff ff ff 7f")
+  let fits = label(a)
+  jcc(a, 6, fits)
+  op(a, "41 b8 ff ff ff 7f")
+  bind(a, fits)
+  op(a, "4c 8d 4c 24 38 48 c7 44 24 20 00 00 00 00")
+  win_import(a, WIN_READ)
+  let got = label(a)
+  let eof = label(a)
+  op(a, "85 c0")
+  jcc(a, 5, got)
+  win_import(a, WIN_ERROR)
+  // ERROR_BROKEN_PIPE or ERROR_HANDLE_EOF
+  for code in [109, 38] {
+    alu_constant(a, 7, RAX, code)
+    jcc(a, 4, eof)
+  }
+  op(a, "c9")
+  jmp(a, error)
+  bind(a, got)
+  op(a, "8b 44 24 38 c9 c3")
+  bind(a, eof)
+  op(a, "31 c0 c9 c3")
+  bind(a, bad)
+  op(a, "c9")
+  bind(a, invalid)
+  constant(a, RAX, -9)
+  op(a, "c3")
+}
+
+fn windows_open(a: mut Asm, rt: view Runtime, wide: Int, error: Int) {
+  windows_syscall(a, 2)
+  windows_frame(a, 144)
+  op(a, "48 89 74 24 38 48 c7 44 24 20 03 00 00 00")
+  call(a, wide)
+  let bad = label(a)
+  op(a, "48 85 c0")
+  jcc(a, 4, bad)
+  op(a, "48 89 44 24 40 48 89 c1 8b 44 24 38 31 d2")
+  // DesiredAccess: GENERIC_READ and/or GENERIC_WRITE; FILE_APPEND_DATA alone enforces append.
+  let no_read = label(a)
+  let access = label(a)
+  let append = label(a)
+  op(a, "a8 01")
+  jcc(a, 5, no_read)
+  op(a, "ba 00 00 00 80")
+  bind(a, no_read)
+  op(a, "a8 03")
+  jcc(a, 4, access)
+  op(a, "a9 00 04 00 00")
+  jcc(a, 5, append)
+  op(a, "81 ca 00 00 00 40")
+  jmp(a, access)
+  bind(a, append)
+  op(a, "83 ca 04")
+  bind(a, access)
+  // OPEN_EXISTING, CREATE_NEW, OPEN_ALWAYS, TRUNCATE_EXISTING, or CREATE_ALWAYS.
+  let existing = label(a)
+  let trunc = label(a)
+  let disposition = label(a)
+  op(a, "a8 40")
+  jcc(a, 4, existing)
+  op(a, "48 c7 44 24 20 01 00 00 00 a8 80")
+  jcc(a, 5, disposition)
+  op(a, "48 c7 44 24 20 04 00 00 00 a9 00 02 00 00")
+  jcc(a, 4, disposition)
+  op(a, "48 c7 44 24 20 02 00 00 00")
+  jmp(a, disposition)
+  bind(a, existing)
+  op(a, "a9 00 02 00 00")
+  jcc(a, 5, trunc)
+  jmp(a, disposition)
+  bind(a, trunc)
+  op(a, "48 c7 44 24 20 05 00 00 00")
+  bind(a, disposition)
+  // Directory handles require FILE_FLAG_BACKUP_SEMANTICS.
+  let flags_ready = label(a)
+  op(a, "48 c7 44 24 28 80 00 00 00 a9 00 00 01 00")
+  jcc(a, 4, flags_ready)
+  op(a, "48 c7 44 24 28 00 00 00 02")
+  bind(a, flags_ready)
+  op(a, "41 b8 07 00 00 00 45 31 c9 48 c7 44 24 30 00 00 00 00")
+  win_import(a, WIN_OPEN)
+  let opened = label(a)
+  let done = label(a)
+  let directory_error = label(a)
+  let close = label(a)
+  op(a, "48 83 f8 ff")
+  jcc(a, 5, opened)
+  call(a, error)
+  jmp(a, done)
+  bind(a, opened)
+  op(a, "f7 44 24 38 00 00 01 00")
+  jcc(a, 4, done)
+  op(a, "48 89 44 24 48 48 89 c1 48 8d 54 24 50")
+  win_import(a, WIN_FILE_INFO)
+  op(a, "85 c0")
+  jcc(a, 4, directory_error)
+  op(a, "48 8b 44 24 48 f6 44 24 50 10")
+  jcc(a, 5, done)
+  constant(a, RAX, -20)
+  jmp(a, close)
+  bind(a, directory_error)
+  call(a, error)
+  bind(a, close)
+  op(a, "48 89 44 24 50 48 8b 4c 24 48")
+  win_import(a, WIN_CLOSE)
+  op(a, "48 8b 44 24 50")
+  bind(a, done)
+  op(a, "48 89 44 24 48 48 8b 7c 24 40")
+  call(a, rt.free)
+  op(a, "48 8b 44 24 48 c9 c3")
+  bind(a, bad)
+  constant(a, RAX, -84)
+  op(a, "c9 c3")
+}
+
+fn windows_path_call(a: mut Asm, rt: view Runtime, wide: Int, error: Int, number: Int, api: Int) {
+  windows_syscall(a, number)
+  windows_frame(a, 80)
+  op(a, "48 89 74 24 20")
+  call(a, wide)
+  let bad = label(a)
+  let free_first = label(a)
+  let ok = label(a)
+  let done = label(a)
+  win_test(a, RAX)
+  jcc(a, 4, bad)
+  op(a, "48 89 44 24 28 48 89 c1 31 d2")
+  let two_paths = api == WIN_RENAME || api == WIN_HARD_LINK || api == WIN_SYMLINK
+  if two_paths {
+    word_at(a, 139, RDI, RSP, 32)
+    call(a, wide)
+    word_at(a, 137, RAX, RSP, 48)
+    win_test(a, RAX)
+    jcc(a, 4, free_first)
+  }
+  if api == WIN_SYMLINK {
+    windows_symlink(a, error)
+    jmp(a, done)
+  } else {
+    if api == WIN_RENAME {
+      op(a, "48 8b 4c 24 28 48 89 c2 41 b8 01 00 00 00")
+    } else if api == WIN_HARD_LINK {
+      op(a, "48 89 c1 48 8b 54 24 28 45 31 c0")
+    }
+    win_import(a, api)
+    if api == WIN_ATTRS { op(a, "83 f8 ff") } else { win_test_eax(a) }
+    jcc(a, 5, ok)
+    call(a, error)
+    jmp(a, done)
+    bind(a, ok)
+    constant(a, RAX, 0)
+    jmp(a, done)
+  }
+  bind(a, free_first)
+  constant(a, RAX, -84)
+  bind(a, done)
+  word_at(a, 137, RAX, RSP, 56)
+  if two_paths {
+    word_at(a, 139, RDI, RSP, 48)
+    call(a, rt.free)
+  }
+  word_at(a, 139, RDI, RSP, 40)
+  call(a, rt.free)
+  word_at(a, 139, RAX, RSP, 56)
+  op(a, "c9 c3")
+  bind(a, bad)
+  constant(a, RAX, -84)
+  op(a, "c9 c3")
+}
+
+// Emit symbolic link creation inside windows_path_call's frame.
+fn windows_symlink(a: mut Asm, error: Int) {
+  let flags = label(a)
+  let failed = label(a)
+  let verify = label(a)
+  let success = label(a)
+  let unavailable = label(a)
+  let done = label(a)
+  word_at(a, 139, RCX, RSP, 40)
+  win_import(a, WIN_ATTRS)
+  // Directory links require an explicit type. An unknown target defaults to file.
+  op(a, "41 b8 02 00 00 00 83 f8 ff")
+  jcc(a, 4, flags)
+  op(a, "a8 10")
+  jcc(a, 4, flags)
+  op(a, "41 ff c0")
+  bind(a, flags)
+  word_at(a, 137, R8, RSP, 56)
+  word_at(a, 139, RCX, RSP, 48)
+  word_at(a, 139, RDX, RSP, 40)
+  win_import(a, WIN_SYMLINK)
+  op(a, "84 c0")
+  jcc(a, 5, verify)
+  win_import(a, WIN_ERROR)
+  op(a, "83 f8 57") // ERROR_INVALID_PARAMETER on Windows versions without flag 2.
+  jcc(a, 5, failed)
+  word_at(a, 139, RCX, RSP, 48)
+  word_at(a, 139, RDX, RSP, 40)
+  word_at(a, 139, R8, RSP, 56)
+  alu_constant(a, 4, R8, 1)
+  win_import(a, WIN_SYMLINK)
+  op(a, "84 c0")
+  jcc(a, 4, failed)
+
+  bind(a, verify)
+  // Old Wine reports success without creating a link.
+  op(a, "48 8b 05")
+  rel(a, a.win_data.at(25))
+  win_test(a, RAX)
+  jcc(a, 4, success)
+  word_at(a, 139, RCX, RSP, 48)
+  win_import(a, WIN_ATTRS)
+  op(a, "83 f8 ff")
+  jcc(a, 4, unavailable)
+  op(a, "a9 00 04 00 00")
+  jcc(a, 5, success)
+  bind(a, unavailable)
+  constant(a, RAX, -95)
+  jmp(a, done)
+  bind(a, failed)
+  call(a, error)
+  jmp(a, done)
+  bind(a, success)
+  constant(a, RAX, 0)
+  bind(a, done)
+}
+
+fn windows_getcwd(a: mut Asm, rt: view Runtime, error: Int) {
+  windows_syscall(a, 79)
+  windows_frame(a, 96)
+  op(a, "48 89 7c 24 40 48 89 74 24 48")
+  constant(a, RDI, 65536)
+  call(a, rt.alloc)
+  op(a, "48 89 44 24 50 48 89 c2 b9 00 80 00 00")
+  win_import(a, WIN_CWD)
+  let api_error = label(a)
+  let too_long = label(a)
+  let done = label(a)
+  op(a, "85 c0")
+  jcc(a, 4, api_error)
+  alu_constant(a, 7, RAX, 32768)
+  jcc(a, 3, too_long)
+  op(a, "48 8b 44 24 48 48 85 c0")
+  jcc(a, 14, too_long)
+  let fits = label(a)
+  alu_constant(a, 7, RAX, 2147483647)
+  jcc(a, 14, fits)
+  constant(a, RAX, 2147483647)
+  bind(a, fits)
+  op(a, "48 89 44 24 28 48 8b 44 24 40 48 89 44 24 20 31 c0 48 89 44 24 30 48 89 44 24 38")
+  op(a, "b9 e9 fd 00 00 ba 80 00 00 00 4c 8b 44 24 50 41 b9 ff ff ff ff")
+  win_import(a, WIN_TO_UTF8)
+  op(a, "85 c0")
+  jcc(a, 5, done)
+  bind(a, api_error)
+  call(a, error)
+  jmp(a, done)
+  bind(a, too_long)
+  constant(a, RAX, -34)
+  bind(a, done)
+  op(a, "48 89 44 24 58 48 8b 7c 24 50")
+  call(a, rt.free)
+  op(a, "48 8b 44 24 58 c9 c3")
+}
+
+fn windows_metadata(a: mut Asm, rt: view Runtime, wide: Int, error: Int) {
+  windows_syscall(a, 332)
+  windows_frame(a, 144)
+  // [rsp+80] is BY_HANDLE_FILE_INFORMATION, [rsp+56] the output statx buffer.
+  op(a, "4c 89 44 24 38 48 89 54 24 40 48 83 ff 9c")
+  let borrowed = label(a)
+  let query = label(a)
+  let bad = label(a)
+  let bad_path = label(a)
+  let after_open = label(a)
+  let api_error = label(a)
+  let close = label(a)
+  let encode = label(a)
+  jcc(a, 5, borrowed)
+  op(a, "48 f7 c2 ff fe ff ff")
+  jcc(a, 5, bad)
+  move_register(a, RDI, RSI)
+  call(a, wide)
+  op(a, "48 85 c0")
+  jcc(a, 4, bad_path)
+  op(a, "48 89 44 24 48 48 89 c1 ba 80 00 00 00 41 b8 07 00 00 00 45 31 c9")
+  op(a, "48 8b 44 24 40 48 c1 e0 0d 48 0d 00 00 00 02 48 89 44 24 28")
+  op(a, "48 c7 44 24 20 03 00 00 00 48 c7 44 24 30 00 00 00 00")
+  win_import(a, WIN_OPEN)
+  op(a, "48 83 f8 ff")
+  jcc(a, 5, after_open)
+  call(a, error)
+  bind(a, after_open)
+  op(a, "48 89 44 24 40 48 8b 7c 24 48")
+  call(a, rt.free)
+  op(a, "48 8b 44 24 40 48 85 c0")
+  jcc(a, 9, query)
+  op(a, "c9 c3")
+  bind(a, borrowed)
+  op(a, "48 81 fa 00 10 00 00")
+  jcc(a, 5, bad)
+  op(a, "80 3e 00")
+  jcc(a, 5, bad)
+  op(a, "48 c7 44 24 30 01 00 00 00 48 89 f8")
+  bind(a, query)
+  op(a, "48 89 44 24 40 48 89 c1 48 8d 54 24 50")
+  win_import(a, WIN_FILE_INFO)
+  op(a, "85 c0")
+  jcc(a, 4, api_error)
+  op(a, "31 c0")
+  jmp(a, close)
+  bind(a, api_error)
+  call(a, error)
+  bind(a, close)
+  // Only handles opened by this call need closing.
+  op(a, "48 83 7c 24 30 00")
+  let have_result = label(a)
+  jcc(a, 5, have_result)
+  op(a, "48 89 44 24 30 48 8b 4c 24 40")
+  win_import(a, WIN_CLOSE)
+  op(a, "48 8b 44 24 30")
+  bind(a, have_result)
+  op(a, "48 85 c0")
+  jcc(a, 4, encode)
+  op(a, "c9 c3")
+  bind(a, bad)
+  constant(a, RAX, -22)
+  op(a, "c9 c3")
+  bind(a, bad_path)
+  constant(a, RAX, -84)
+  op(a, "c9 c3")
+
+  bind(a, encode)
+  op(a, "48 8b 74 24 38 48 89 f7 31 c0 b9 20 00 00 00 f3 48 ab")
+  op(a, "c7 06 47 03 00 00 8b 44 24 78 89 46 10 8b 44 24 6c 89 86 8c 00 00 00")
+  // File index and size consist of separate high and low DWORDs.
+  op(a, "8b 44 24 7c 48 c1 e0 20 8b 8c 24 80 00 00 00 48 09 c8 48 89 46 20")
+  op(a, "8b 44 24 70 48 c1 e0 20 8b 4c 24 74 48 09 c8 48 89 46 28")
+  op(a, "8b 44 24 50 b9 a4 81 00 00 ba ed 41 00 00 a8 10 0f 45 ca")
+  op(a, "ba ff a1 00 00 a9 00 04 00 00 0f 45 ca")
+  op(a, "89 ca 81 e2 6d ff ff ff a8 01 0f 45 ca 66 89 4e 1c")
+  // Convert the write FILETIME to seconds and nonnegative nanoseconds.
+  op(a, "48 8b 44 24 64")
+  windows_filetime(a)
+  op(a, "48 89 46 70 89 56 78 31 c0 c9 c3")
+}
+
+// Input RAX is 100 ns ticks since 1601; output is Unix seconds and nanoseconds in RAX/RDX.
+fn windows_filetime(a: mut Asm) {
+  constant(a, RCX, 116444736000000000)
+  op(a, "48 29 c8 b9 80 96 98 00 48 99 48 f7 f9 48 85 d2")
+  let positive = label(a)
+  jcc(a, 9, positive)
+  op(a, "48 ff c8 48 01 ca")
+  bind(a, positive)
+  op(a, "48 6b d2 64")
+}
+
+fn windows_clock(a: mut Asm) {
+  windows_syscall(a, 228)
+  windows_frame(a, 64)
+  op(a, "48 89 74 24 20 48 85 ff")
+  let realtime = label(a)
+  let monotonic = label(a)
+  let good = label(a)
+  let invalid = label(a)
+  jcc(a, 4, realtime)
+  op(a, "48 83 ff 01")
+  jcc(a, 4, monotonic)
+  bind(a, invalid)
+  constant(a, RAX, -22)
+  op(a, "c9 c3")
+  bind(a, realtime)
+  op(a, "48 8d 4c 24 28")
+  win_import(a, WIN_FILETIME)
+  op(a, "48 8b 44 24 28")
+  windows_filetime(a)
+  jmp(a, good)
+  bind(a, monotonic)
+  op(a, "48 8d 4c 24 28")
+  win_import(a, WIN_QPC)
+  op(a, "85 c0")
+  jcc(a, 4, invalid)
+  op(a, "48 8d 4c 24 30")
+  win_import(a, WIN_QPF)
+  op(a, "85 c0")
+  jcc(a, 4, invalid)
+  op(a, "48 8b 44 24 28 48 8b 4c 24 30 31 d2 48 f7 f1 48 89 44 24 38")
+  // Scale only the remainder, using the full half-product before dividing.
+  op(a, "48 89 d0 be 00 ca 9a 3b 48 f7 e6 48 f7 f1 48 89 c2 48 8b 44 24 38")
+  bind(a, good)
+  op(a, "48 8b 4c 24 20 48 89 01 48 89 51 08 31 c0 c9 c3")
+
+  windows_syscall(a, 35)
+  windows_frame(a, 48)
+  // Round nanoseconds up to milliseconds; sleep in bounded chunks for large durations.
+  op(a, "48 8b 07 48 85 c0")
+  let invalid_sleep = label(a)
+  jcc(a, 8, invalid_sleep)
+  op(a, "48 8b 4f 08 48 81 f9 ff c9 9a 3b")
+  jcc(a, 7, invalid_sleep)
+  op(a, "48 89 44 24 20 48 8d 81 3f 42 0f 00 b9 40 42 0f 00 31 d2 48 f7 f1")
+  op(a, "48 89 44 24 28")
+  let whole = label(a)
+  let remainder = label(a)
+  bind(a, whole)
+  op(a, "48 81 7c 24 20 80 51 01 00")
+  jcc(a, 2, remainder)
+  constant(a, RCX, 86400000)
+  win_import(a, WIN_SLEEP)
+  op(a, "48 81 6c 24 20 80 51 01 00")
+  jmp(a, whole)
+  bind(a, remainder)
+  op(a, "69 4c 24 20 e8 03 00 00 03 4c 24 28")
+  win_import(a, WIN_SLEEP)
+  op(a, "31 c0 c9 c3")
+  bind(a, invalid_sleep)
+  constant(a, RAX, -22)
+  op(a, "c9 c3")
+}
+
+// Private std.process operations. A fixed import allowlist takes up to ten
+// 64-bit arguments from a block supplied by the platform stdlib module.
+fn windows_process(a: mut Asm, wide: Int, error: Int) {
+  windows_syscall(a, 1024)
+  jmp(a, wide)
+
+  windows_syscall(a, 1025)
+  windows_frame(a, 80) // 32 bytes of home space plus six stack arguments
+  for api in [WIN_CREATE_PIPE, WIN_DUPLICATE, WIN_ATTR_INIT, WIN_ATTR_UPDATE, WIN_ATTR_DELETE,
+              WIN_PEEK_PIPE, WIN_PROCESS_START, WIN_PROCESS_CODE, WIN_JOIN, WIN_TERMINATE,
+              WIN_GET_STD, WIN_TO_WIDE] {
+    let next = label(a)
+    let ok = label(a)
+    alu_constant(a, 7, RDI, api)
+    jcc(a, 5, next)
+    op(a, "48 89 f2 48 8d 7c 24 20 48 8d 76 20 b9 06 00 00 00 f3 48 a5")
+    op(a, "48 8b 0a 4c 8b 42 10 4c 8b 4a 18 48 8b 52 08")
+    win_import(a, api)
+    if api == WIN_JOIN {
+      op(a, "83 f8 ff")
+      jcc(a, 5, ok)
+    } else if api == WIN_GET_STD {
+      op(a, "48 83 f8 ff")
+      jcc(a, 5, ok)
+    } else if api != WIN_ATTR_DELETE {
+      op(a, "85 c0")
+      jcc(a, 5, ok)
+    } else {
+      jmp(a, ok)
+    }
+    op(a, "c9")
+    jmp(a, error)
+    bind(a, ok)
+    if api != WIN_GET_STD { op(a, "89 c0") }
+    op(a, "c9 c3")
+    bind(a, next)
+  }
+  constant(a, RAX, -22)
+  op(a, "c9 c3")
+}
+
+// Convert a batch of FILE_ID_BOTH_DIR_INFO records to linux_dirent64. A Win32
+// batch may use half the output capacity, enough for worst-case UTF-8 names.
+fn windows_directory(a: mut Asm, error: Int) {
+  windows_syscall(a, 217)
+  windows_frame(a, 96)
+  let invalid = label(a)
+  let api_error = label(a)
+  let convert = label(a)
+  let record = label(a)
+  let directory = label(a)
+  let found_type = label(a)
+  let next = label(a)
+  let eof = label(a)
+  let done = label(a)
+  op(a, "48 81 fa 00 08 00 00")
+  jcc(a, 2, invalid)
+  // Probe two stack pages before reserving the 8192-byte input buffer.
+  for page in 0..2 {
+    op(a, "48 81 ec 00 10 00 00 f6 04 24 00")
+  }
+  // RSI (output buffer) and RDI (handle) are preserved by Win64 calls.
+  op(a, "48 89 f9 49 89 d1 49 d1 e9 b8 00 20 00 00 49 39 c1 4c 0f 47 c8")
+  op(a, "ba 0a 00 00 00 4c 8d 44 24 60")
+  win_import(a, WIN_FILE_INFO_EX)
+  op(a, "85 c0")
+  jcc(a, 4, api_error)
+  op(a, "48 8d 44 24 60 48 89 44 24 40 48 c7 44 24 48 00 00 00 00")
+  bind(a, record)
+  // WCHAR name at offset 104, byte length at offset 60.
+  op(a, "48 8b 44 24 40 4c 8d 40 68 44 8b 48 3c 49 d1 e9")
+  op(a, "48 8b 44 24 48 48 8d 54 06 13 48 89 54 24 20 49 6b d1 03 48 89 54 24 28")
+  op(a, "31 c0 48 89 44 24 30 48 89 44 24 38 b9 e9 fd 00 00 ba 80 00 00 00")
+  win_import(a, WIN_TO_UTF8)
+  op(a, "85 c0")
+  jcc(a, 5, convert)
+  call(a, error)
+  jmp(a, done)
+  bind(a, convert)
+  // d_name is NUL-terminated, d_off unused, d_reclen aligned to eight bytes.
+  op(a, "89 c0 48 8b 4c 24 48 48 01 f1 c6 44 01 13 00 48 c7 41 08 00 00 00 00")
+  op(a, "48 83 c0 1b 48 83 e0 f8 66 89 41 10 48 01 44 24 48")
+  // Set inode and d_type from the file ID and Windows attributes.
+  op(a, "48 8b 44 24 40 48 8b 50 60 48 89 11 8b 50 38 f7 c2 00 04 00 00")
+  jcc(a, 4, directory)
+  op(a, "c6 41 12 0a")
+  jmp(a, found_type)
+  bind(a, directory)
+  op(a, "f6 c2 10")
+  let regular = label(a)
+  jcc(a, 4, regular)
+  op(a, "c6 41 12 04")
+  jmp(a, found_type)
+  bind(a, regular)
+  op(a, "c6 41 12 08")
+  bind(a, found_type)
+  op(a, "8b 10 85 d2")
+  jcc(a, 5, next)
+  op(a, "48 8b 44 24 48")
+  jmp(a, done)
+  bind(a, next)
+  op(a, "48 01 d0 48 89 44 24 40")
+  jmp(a, record)
+  bind(a, api_error)
+  win_import(a, WIN_ERROR)
+  op(a, "83 f8 12")
+  jcc(a, 4, eof)
+  op(a, "83 f8 02")
+  jcc(a, 4, eof)
+  op(a, "c9")
+  jmp(a, error)
+  bind(a, eof)
+  op(a, "31 c0")
+  jmp(a, done)
+  bind(a, invalid)
+  constant(a, RAX, -22)
+  bind(a, done)
+  op(a, "c9 c3")
+}
+
+// Linux socket syscalls are adapted to Winsock with the same conventions as
+// src/x64/windows_net.rs. Bit 62 distinguishes sockets from file handles.
+const NET_SOL_SOCKET: Int = 65535
+const NET_ERROR: Int = 4103
+const NET_RCVTIMEO: Int = 4102
+const NET_SNDTIMEO: Int = 4101
+const NET_NONBLOCK: Int = 2147772030
+
+fn win_word(a: mut Asm, opcode: Int, reg: Int, base: Int, offset: Int) {
+  extension3(a, false, reg, 0, base)
+  byte(a, opcode)
+  memory(a, reg, base, offset)
+}
+
+fn win_load16(a: mut Asm, reg: Int, base: Int, offset: Int) {
+  extension3(a, false, reg, 0, base)
+  op(a, "0f b7")
+  memory(a, reg, base, offset)
+}
+
+fn win_store16(a: mut Asm, base: Int, offset: Int, reg: Int) {
+  byte(a, 102)
+  win_word(a, 137, reg, base, offset)
+}
+
+fn win_alu(a: mut Asm, opcode: Int, dst: Int, src: Int) {
+  extension3(a, true, src, 0, dst)
+  byte(a, opcode)
+  byte(a, 192 + src % 8 * 8 + dst % 8)
+}
+
+fn win_test(a: mut Asm, reg: Int) { win_alu(a, 133, reg, reg) }
+
+fn win_cmov(a: mut Asm, condition: Int, dst: Int, src: Int) {
+  extension3(a, true, dst, 0, src)
+  byte(a, 15)
+  byte(a, 64 + condition)
+  byte(a, 192 + dst % 8 * 8 + src % 8)
+}
+
+fn win_f7(a: mut Asm, extension: Int, reg: Int) {
+  extension3(a, true, 0, 0, reg)
+  byte(a, 247)
+  byte(a, 192 + extension * 8 + reg % 8)
+}
+
+fn windows_network_init(a: mut Asm) {
+  alu_constant(a, 5, RSP, 512)
+  constant(a, RCX, 514) // MAKEWORD(2, 2)
+  word_at(a, 141, RDX, RSP, 32)
+  win_import(a, WIN_NET_STARTUP)
+  alu_constant(a, 0, RSP, 512)
+  op(a, "85 c0")
+  let ready = label(a)
+  jcc(a, 4, ready)
+  write_text(a, 2, "panic: could not initialize Winsock\n")
+  exit_with(a, 101)
+  bind(a, ready)
+}
+
+fn windows_random(a: mut Asm) {
+  windows_syscall(a, 318)
+  windows_frame(a, 48)
+  let invalid = label(a)
+  let failed = label(a)
+  alu_constant(a, 7, RSI, 1073741824)
+  jcc(a, 7, invalid)
+  op(a, "48 85 d2") // getrandom flags
+  jcc(a, 5, invalid)
+  op(a, "31 c9 48 89 fa 41 89 f0 41 b9 02 00 00 00")
+  win_import(a, WIN_RANDOM)
+  op(a, "85 c0")
+  jcc(a, 8, failed)
+  op(a, "48 89 f0 c9 c3")
+  bind(a, invalid)
+  constant(a, RAX, -22)
+  op(a, "c9 c3")
+  bind(a, failed)
+  constant(a, RAX, -5)
+  op(a, "c9 c3")
+}
+
+fn windows_network(a: mut Asm, read_socket: Int, close_socket: Int) {
+  let socket = label(a)
+  let connect = label(a)
+  let accept = label(a)
+  let send = label(a)
+  let bind_socket = label(a)
+  let listen = label(a)
+  let local = label(a)
+  let peer = label(a)
+  let set = label(a)
+  for pair in [(41, socket), (42, connect), (43, accept), (44, send), (49, bind_socket),
+             (50, listen), (51, local), (52, peer), (54, set)] {
+    a.win_syscalls.set(pair.0, pair.1)
+  }
+  let error = label(a)
+  let map_error = label(a)
+  let option = label(a)
+  let wait = label(a)
+  net_emit_error(a, error, map_error)
+  net_emit_get_option(a, option, error)
+  net_emit_wait(a, wait, error)
+
+  bind(a, socket)
+  net_prologue(a)
+  move_register(a, RCX, RDI)
+  let family = label(a)
+  alu_constant(a, 7, RCX, 10) // Linux AF_INET6
+  jcc(a, 5, family)
+  constant(a, RCX, 23) // WinSock AF_INET6
+  bind(a, family)
+  move_register(a, R8, RDX)
+  move_register(a, RDX, RSI)
+  win_import(a, WIN_NET_SOCKET)
+  net_socket_result(a, error)
+
+  bind(a, close_socket)
+  net_emit_close(a, error)
+
+  bind(a, connect)
+  net_emit_connect(a, option, wait, error, map_error)
+
+  bind(a, bind_socket)
+  net_prologue(a)
+  net_input_address(a)
+  win_import(a, WIN_NET_BIND)
+  net_int_result(a, error)
+
+  bind(a, listen)
+  net_prologue(a)
+  net_socket_arg(a)
+  move_register(a, RDX, RSI)
+  win_import(a, WIN_NET_LISTEN)
+  net_int_result(a, error)
+
+  for pair in [
+    (local, WIN_NET_LOCAL_NAME),
+    (peer, WIN_NET_PEER_NAME),
+    (accept, WIN_NET_ACCEPT),
+  ] {
+    let target = pair.0
+    let api = pair.1
+    bind(a, target)
+    net_prologue(a)
+    if api == WIN_NET_ACCEPT {
+      net_wait_readable(a, option, wait)
+    }
+    net_socket_arg(a)
+    move_register(a, RDX, RSI)
+    word_at(a, 139, R8, RSP, NET_ARG2)
+    win_import(a, api)
+    let ok = label(a)
+    if api == WIN_NET_ACCEPT {
+      alu_constant(a, 7, RAX, -1) // INVALID_SOCKET is pointer-sized
+      jcc(a, 5, ok)
+    } else {
+      win_test_eax(a)
+      jcc(a, 9, ok)
+    }
+    call(a, error)
+    net_epilogue(a)
+    bind(a, ok)
+    net_output_address(a)
+    if api == WIN_NET_ACCEPT {
+      net_tag_socket(a)
+    } else {
+      constant(a, RAX, 0)
+    }
+    net_epilogue(a)
+  }
+
+  bind(a, set)
+  net_emit_set_option(a, error)
+
+  for pair in [(read_socket, WIN_NET_RECV), (send, WIN_NET_SEND)] {
+    let target = pair.0
+    let api = pair.1
+    bind(a, target)
+    net_prologue(a)
+    word_at(a, 139, R8, RSP, NET_ARG2)
+    let done = label(a)
+    constant(a, RAX, 0)
+    win_test(a, R8)
+    jcc(a, 4, done)
+    if api == WIN_NET_RECV {
+      net_wait_readable(a, option, wait)
+    }
+    net_socket_arg(a)
+    move_register(a, RDX, RSI)
+    word_at(a, 139, R8, RSP, NET_ARG2)
+    constant(a, R9, 2147483647)
+    win_alu(a, 0x39, R8, R9)
+    win_cmov(a, 7, R8, R9)
+    constant(a, R9, 0) // no Winsock flags, including Linux MSG_NOSIGNAL
+    win_import(a, api)
+    let ok = label(a)
+    win_test_eax(a)
+    jcc(a, 9, ok)
+    call(a, error)
+    jmp(a, done)
+    bind(a, ok)
+    op(a, "89 c0") // zero-extend the returned int
+    bind(a, done)
+    net_epilogue(a)
+  }
+}
+
+// Locals in the syscall frame, after shadow space and the fifth API argument.
+const NET_ARG2: Int = 40
+const NET_ARG3: Int = 48
+const NET_ARG4: Int = 56
+const NET_ARG5: Int = 64
+const NET_ADDRESS: Int = 72 // 32 bytes
+const NET_TIMEOUT: Int = 104
+const NET_RESULT: Int = 112
+const NET_VALUE: Int = 120
+
+fn net_prologue(a: mut Asm) {
+  windows_frame(a, 128)
+  for pair in [(NET_ARG2, RDX), (NET_ARG3, R10), (NET_ARG4, R8), (NET_ARG5, R9)] {
+    let offset = pair.0
+    let reg = pair.1
+    word_at(a, 137, reg, RSP, offset)
+  }
+}
+
+fn net_epilogue(a: mut Asm) {
+  for pair in [(NET_ARG2, RDX), (NET_ARG3, R10), (NET_ARG4, R8), (NET_ARG5, R9)] {
+    let offset = pair.0
+    let reg = pair.1
+    word_at(a, 139, reg, RSP, offset)
+  }
+  op(a, "c9 c3")
+}
+
+fn win_test_eax(a: mut Asm) {
+  op(a, "85 c0")
+}
+
+fn net_socket_arg(a: mut Asm) {
+  move_register(a, RCX, RDI)
+  op(a, "48 0f ba f1 3e") // btr rcx, 62
+}
+
+fn net_tag_socket(a: mut Asm) {
+  op(a, "48 0f ba e8 3e") // bts rax, 62
+}
+
+fn net_int_result(a: mut Asm, error: Int) {
+  let ok = label(a)
+  win_test_eax(a)
+  jcc(a, 9, ok)
+  call(a, error)
+  bind(a, ok)
+  net_epilogue(a)
+}
+
+fn net_socket_result(a: mut Asm, error: Int) {
+  let ok = label(a)
+  alu_constant(a, 7, RAX, -1)
+  jcc(a, 5, ok)
+  call(a, error)
+  net_epilogue(a)
+  bind(a, ok)
+  net_tag_socket(a)
+  net_epilogue(a)
+}
+
+fn net_input_address(a: mut Asm) {
+  let unchanged = label(a)
+  net_socket_arg(a)
+  move_register(a, RDX, RSI)
+  word_at(a, 139, R8, RSP, NET_ARG2)
+  alu_constant(a, 7, R8, 28)
+  jcc(a, 5, unchanged)
+  win_load16(a, RAX, RSI, 0)
+  alu_constant(a, 7, RAX, 10)
+  jcc(a, 5, unchanged)
+  for offset in [0, 8, 16] {
+    word_at(a, 139, RAX, RSI, offset)
+    word_at(a, 137, RAX, RSP, NET_ADDRESS + offset)
+  }
+  win_word(a, 139, RAX, RSI, 24)
+  win_word(a, 137, RAX, RSP, NET_ADDRESS + 24)
+  constant(a, RAX, 23)
+  win_store16(a, RSP, NET_ADDRESS, RAX)
+  word_at(a, 141, RDX, RSP, NET_ADDRESS)
+  bind(a, unchanged)
+}
+
+fn net_output_address(a: mut Asm) {
+  let done = label(a)
+  win_test(a, RSI)
+  jcc(a, 4, done)
+  word_at(a, 139, RCX, RSP, NET_ARG2)
+  win_test(a, RCX)
+  jcc(a, 4, done)
+  win_word(a, 139, RCX, RCX, 0)
+  alu_constant(a, 7, RCX, 2)
+  jcc(a, 2, done)
+  win_load16(a, RCX, RSI, 0)
+  alu_constant(a, 7, RCX, 23)
+  jcc(a, 5, done)
+  constant(a, RCX, 10)
+  win_store16(a, RSI, 0, RCX)
+  bind(a, done)
+}
+
+fn net_emit_error(a: mut Asm, error: Int, map: Int) {
+  bind(a, error)
+  windows_frame(a, 32)
+  win_import(a, WIN_NET_LAST_ERROR)
+  op(a, "c9")
+  bind(a, map) // eax contains a Winsock error, including NET_ERROR values
+  op(a, "89 c0") // zero-extend int error codes
+  for pair in [
+    (10004, 4),
+    (10009, 9),
+    (10013, 13),
+    (10014, 14),
+    (10022, 22),
+    (10024, 24),
+    (10035, 11),
+    (10036, 115),
+    (10037, 114),
+    (10038, 88),
+    (10039, 89),
+    (10040, 90),
+    (10041, 91),
+    (10042, 92),
+    (10043, 93),
+    (10044, 94),
+    (10045, 95),
+    (10046, 96),
+    (10047, 97),
+    (10048, 98),
+    (10049, 99),
+    (10050, 100),
+    (10051, 101),
+    (10052, 102),
+    (10053, 103),
+    (10054, 104),
+    (10055, 105),
+    (10056, 106),
+    (10057, 107),
+    (10058, 32),
+    (10060, 110),
+    (10061, 111),
+    (10064, 112),
+    (10065, 113),
+  ] {
+    let wsa = pair.0
+    let errno = pair.1
+    let next = label(a)
+    alu_constant(a, 7, RAX, wsa)
+    jcc(a, 5, next)
+    constant(a, RAX, -errno)
+    op(a, "c3")
+    bind(a, next)
+  }
+  constant(a, RAX, -5) // EIO
+  op(a, "c3")
+}
+
+// RCX = socket, R8 = option. Return the zero-extended DWORD or a negative errno.
+fn net_emit_get_option(a: mut Asm, target: Int, error: Int) {
+  let failed = label(a)
+  bind(a, target)
+  windows_frame(a, 64)
+  constant(a, RDX, NET_SOL_SOCKET)
+  word_at(a, 141, R9, RSP, 40)
+  word_at(a, 141, RAX, RSP, 48)
+  word_at(a, 137, RAX, RSP, 32) // optlen
+  constant(a, RAX, 4)
+  win_word(a, 137, RAX, RSP, 48)
+  win_import(a, WIN_NET_GET_OPTION)
+  win_test_eax(a)
+  jcc(a, 8, failed)
+  win_word(a, 139, RAX, RSP, 40)
+  op(a, "c9 c3")
+  bind(a, failed)
+  call(a, error)
+  op(a, "c9 c3")
+}
+
+// RCX = socket, RDX = nonzero milliseconds, R8 = 0 for read or 1 for connect.
+// Return zero when ready and a negative errno otherwise.
+fn net_emit_wait(a: mut Asm, target: Int, error: Int) {
+  let SET: Int = 48
+  let EXCEPT: Int = SET + 520 // fd_set: u32 count, padding, 64 SOCKETs
+  let TIMEVAL: Int = EXCEPT + 520
+  bind(a, target)
+  windows_frame(a, TIMEVAL + 16)
+  for set in [SET, EXCEPT] {
+    constant(a, RAX, 1)
+    word_at(a, 137, RAX, RSP, set)
+    word_at(a, 137, RCX, RSP, set + 8)
+  }
+  move_register(a, RAX, RDX)
+  constant(a, RDX, 0)
+  constant(a, RCX, 1000)
+  win_f7(a, 6, RCX) // unsigned div rcx
+  win_word(a, 137, RAX, RSP, TIMEVAL)
+  op(a, "48 69 d2") // imul rdx, rdx, 1000
+  imm32(a, 1000)
+  win_word(a, 137, RDX, RSP, TIMEVAL + 4)
+  word_at(a, 141, RAX, RSP, TIMEVAL)
+  word_at(a, 137, RAX, RSP, 32) // timeval*
+  constant(a, RCX, 0) // ignored nfds
+  constant(a, RDX, 0)
+  constant(a, R9, 0)
+  let write = label(a)
+  let invoke = label(a)
+  win_test(a, R8)
+  jcc(a, 5, write)
+  word_at(a, 141, RDX, RSP, SET)
+  jmp(a, invoke)
+  bind(a, write)
+  word_at(a, 141, R8, RSP, SET)
+  word_at(a, 141, R9, RSP, EXCEPT)
+  bind(a, invoke)
+  win_import(a, WIN_NET_SELECT)
+  win_test_eax(a)
+  let failed = label(a)
+  let expired = label(a)
+  jcc(a, 8, failed)
+  jcc(a, 4, expired)
+  constant(a, RAX, 0)
+  op(a, "c9 c3")
+  bind(a, expired)
+  constant(a, RAX, -110)
+  op(a, "c9 c3")
+  bind(a, failed)
+  call(a, error)
+  op(a, "c9 c3")
+}
+
+fn net_wait_readable(a: mut Asm, option: Int, wait: Int) {
+  net_socket_arg(a)
+  constant(a, R8, NET_RCVTIMEO)
+  call(a, option)
+  let failed = label(a)
+  let ready = label(a)
+  win_test(a, RAX)
+  jcc(a, 8, failed)
+  jcc(a, 4, ready) // zero means blocking
+  net_socket_arg(a)
+  move_register(a, RDX, RAX)
+  constant(a, R8, 0)
+  call(a, wait)
+  win_test(a, RAX)
+  jcc(a, 4, ready)
+  bind(a, failed)
+  net_epilogue(a)
+  bind(a, ready)
+}
+
+fn net_nonblocking(a: mut Asm, enabled: Bool) {
+  net_socket_arg(a)
+  constant(a, RDX, NET_NONBLOCK)
+  word_at(a, 141, R8, RSP, NET_VALUE)
+  constant(a, RAX, if enabled { 1 } else { 0 })
+  win_word(a, 137, RAX, RSP, NET_VALUE)
+  win_import(a, WIN_NET_IOCTL)
+}
+
+fn net_emit_close(a: mut Asm, error: Int) {
+  let BUFFER: Int = 4096
+  let FRAME: Int = BUFFER + 32
+  let close = label(a)
+  let drain = label(a)
+  let drained = label(a)
+  net_prologue(a)
+  net_socket_arg(a)
+  constant(a, RDX, 1) // SD_SEND: let queued data leave before the FIN
+  win_import(a, WIN_NET_SHUTDOWN)
+  win_test_eax(a)
+  jcc(a, 8, close) // includes unconnected and listening sockets
+
+  // Closing with unread input can reset a connection and discard a response
+  // the peer has not read yet. Drain data already queued, without waiting for
+  // the peer or letting it force unbounded work in a destructor.
+  net_nonblocking(a, true)
+  win_test_eax(a)
+  jcc(a, 8, close)
+  alu_constant(a, 5, RSP, 4096)
+  op(a, "f6 04 24 00")
+  alu_constant(a, 5, RSP, 32)
+  constant(a, RAX, 16)
+  word_at(a, 137, RAX, RSP, FRAME + NET_RESULT)
+  bind(a, drain)
+  net_socket_arg(a)
+  word_at(a, 141, RDX, RSP, 32)
+  constant(a, R8, BUFFER)
+  constant(a, R9, 0)
+  win_import(a, WIN_NET_RECV)
+  win_test_eax(a)
+  jcc(a, 14, drained)
+  word_at(a, 139, RAX, RSP, FRAME + NET_RESULT)
+  alu_constant(a, 5, RAX, 1)
+  word_at(a, 137, RAX, RSP, FRAME + NET_RESULT)
+  jcc(a, 5, drain)
+  bind(a, drained)
+  alu_constant(a, 0, RSP, FRAME)
+  bind(a, close)
+  net_socket_arg(a)
+  win_import(a, WIN_NET_CLOSE)
+  net_int_result(a, error)
+}
+
+fn net_emit_connect(a: mut Asm, option: Int, wait: Int, error: Int, map: Int) {
+  let blocking = label(a)
+  let failed = label(a)
+  let connected = label(a)
+  let restore = label(a)
+  let finish = label(a)
+  net_prologue(a)
+  net_socket_arg(a)
+  constant(a, R8, NET_SNDTIMEO)
+  call(a, option)
+  win_test(a, RAX)
+  jcc(a, 8, finish)
+  jcc(a, 4, blocking)
+  word_at(a, 137, RAX, RSP, NET_TIMEOUT)
+  net_nonblocking(a, true)
+  win_test_eax(a)
+  jcc(a, 8, failed)
+  net_input_address(a)
+  win_import(a, WIN_NET_CONNECT)
+  win_test_eax(a)
+  jcc(a, 9, connected)
+  call(a, error)
+  alu_constant(a, 7, RAX, -11) // WSAEWOULDBLOCK: handshake still in progress
+  jcc(a, 5, restore)
+
+  net_socket_arg(a)
+  word_at(a, 139, RDX, RSP, NET_TIMEOUT)
+  constant(a, R8, 1)
+  call(a, wait)
+  win_test(a, RAX)
+  jcc(a, 8, restore)
+  net_socket_arg(a)
+  constant(a, R8, NET_ERROR)
+  call(a, option)
+  win_test(a, RAX)
+  jcc(a, 8, restore)
+  jcc(a, 4, connected)
+  call(a, map)
+  jmp(a, restore)
+
+  bind(a, connected)
+  constant(a, RAX, 0)
+  bind(a, restore)
+  word_at(a, 137, RAX, RSP, NET_RESULT)
+  net_nonblocking(a, false)
+  win_test_eax(a)
+  word_at(a, 139, RAX, RSP, NET_RESULT)
+  let check_result = label(a)
+  jcc(a, 8, check_result)
+  jmp(a, finish)
+  bind(a, check_result)
+  win_test(a, RAX)
+  jcc(a, 8, finish)
+
+  bind(a, failed)
+  call(a, error)
+  jmp(a, finish)
+
+  bind(a, blocking)
+  net_input_address(a)
+  win_import(a, WIN_NET_CONNECT)
+  win_test_eax(a)
+  jcc(a, 8, failed)
+  constant(a, RAX, 0)
+  bind(a, finish)
+  net_epilogue(a)
+}
+
+fn net_emit_set_option(a: mut Asm, error: Int) {
+  let reuse = label(a)
+  let buffer = label(a)
+  let time = label(a)
+  let invoke = label(a)
+  let invalid = label(a)
+  net_prologue(a)
+  alu_constant(a, 7, RSI, 1) // Linux NET_SOL_SOCKET
+  jcc(a, 5, invalid)
+  alu_constant(a, 7, RDX, 2) // SO_REUSEADDR
+  jcc(a, 4, reuse)
+  alu_constant(a, 7, RDX, 7) // SO_SNDBUF
+  jcc(a, 4, buffer)
+  alu_constant(a, 7, RDX, 20) // NET_RCVTIMEO
+  constant(a, RAX, NET_RCVTIMEO)
+  jcc(a, 4, time)
+  alu_constant(a, 7, RDX, 21) // NET_SNDTIMEO
+  constant(a, RAX, NET_SNDTIMEO)
+  jcc(a, 5, invalid)
+  bind(a, time)
+  alu_constant(a, 7, R8, 16) // a Linux timeval contains two i64 fields
+  jcc(a, 2, invalid)
+  word_at(a, 137, RAX, RSP, NET_RESULT)
+  word_at(a, 139, RAX, R10, 0) // seconds
+  alu_constant(a, 7, RAX, 4294967)
+  jcc(a, 7, invalid)
+  op(a, "48 69 c0") // imul rax, rax, 1000
+  imm32(a, 1000)
+  move_register(a, R8, RAX)
+  word_at(a, 139, RAX, R10, 8) // microseconds
+  alu_constant(a, 7, RAX, 999999)
+  jcc(a, 7, invalid)
+  alu_constant(a, 0, RAX, 999) // round submillisecond waits up
+  constant(a, RDX, 0)
+  constant(a, RCX, 1000)
+  win_f7(a, 6, RCX)
+  win_alu(a, 0x01, RAX, R8)
+  constant(a, RCX, 4294967295)
+  win_alu(a, 0x39, RAX, RCX)
+  jcc(a, 7, invalid)
+  win_word(a, 137, RAX, RSP, NET_VALUE)
+  word_at(a, 139, R8, RSP, NET_RESULT)
+  word_at(a, 141, R9, RSP, NET_VALUE)
+  jmp(a, invoke)
+
+  bind(a, reuse)
+  // WinSock SO_REUSEADDR can steal a port from a live listener. Use exclusive
+  // binding for the server instead, preserving the competing-bind failure.
+  constant(a, R8, 4294967291) // SO_EXCLUSIVEADDRUSE
+  let integer = label(a)
+  jmp(a, integer)
+  bind(a, buffer)
+  constant(a, R8, 0x1001) // WinSock SO_SNDBUF
+  bind(a, integer)
+  word_at(a, 139, RAX, RSP, NET_ARG4)
+  alu_constant(a, 7, RAX, 4)
+  jcc(a, 2, invalid)
+  move_register(a, R9, R10)
+
+  bind(a, invoke)
+  net_socket_arg(a)
+  constant(a, RDX, NET_SOL_SOCKET)
+  constant(a, RAX, 4)
+  word_at(a, 137, RAX, RSP, 32)
+  win_import(a, WIN_NET_SET_OPTION)
+  net_int_result(a, error)
+
+  bind(a, invalid)
+  constant(a, RAX, -22)
+  net_epilogue(a)
+}
+
+// Match the Rust backend's handle-relative traversal and Wine symlink check.
+fn windows_relative_init(a: mut Asm) {
+  let name = zero_text_blob(a, "ntdll.dll")
+  let symbol = zero_text_blob(a, "wine_get_version")
+  let done = label(a)
+  address_of(a, RCX, name)
+  win_import(a, WIN_GET_MODULE)
+  win_test(a, RAX)
+  jcc(a, 4, done)
+  move_register(a, RCX, RAX)
+  address_of(a, RDX, symbol)
+  win_import(a, WIN_GET_SYMBOL)
+  op(a, "48 89 05")
+  rel(a, a.win_data.at(25))
+  bind(a, done)
+}
+
+fn win_load8(a: mut Asm, reg: Int, base: Int, offset: Int) {
+  extension3(a, false, reg, 0, base)
+  op(a, "0f b6")
+  memory(a, reg, base, offset)
+}
+
+fn windows_relative(a: mut Asm, winerr: Int, dos_errno: Int) {
+  let OPEN_DIR: Int = 720896 // O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW
+  let REMOVE_DIR: Int = 512 // AT_REMOVEDIR
+  let FRAME: Int = 704
+  let MODE: Int = 48
+  let SAVED: Int = 56
+  let HANDLE: Int = 88
+  let IO_STATUS: Int = 96
+  let NAME: Int = 112 // UNICODE_STRING
+  let ATTR: Int = 128 // OBJECT_ATTRIBUTES
+  let INFO: Int = 176 // FILE_ATTRIBUTE_TAG_INFO, then FILE_DISPOSITION_INFORMATION_EX
+  let WIDE: Int = 192 // 256 UTF-16 code units, including NUL
+
+  let open = label(a)
+  let unlink = label(a)
+  a.win_syscalls.set(257, open)
+  a.win_syscalls.set(263, unlink)
+  let invalid = label(a)
+  let start = label(a)
+  let next = label(a)
+  let name_end = label(a)
+  let prepared = label(a)
+  let accessibility = label(a)
+  let nt_error = label(a)
+  let close_nt_error = label(a)
+  let close_dos_error = label(a)
+  let close_bad_type = label(a)
+  let unsafe_alias = label(a)
+  let checked = label(a)
+  let check_wine_name = label(a)
+  let close_success = label(a)
+  let close = label(a)
+  let done = label(a)
+  let return_handle = label(a)
+
+  for pair in [(open, false), (unlink, true)] {
+    let target = pair.0
+    let deleting = pair.1
+    bind(a, target)
+    windows_frame(a, FRAME)
+    for pair in [(0, RDX), (8, R8), (16, R9), (24, R10)] {
+      let offset = pair.0
+      let reg = pair.1
+      word_at(a, 137, reg, RSP, SAVED + offset)
+    }
+    if deleting {
+      alu_constant(a, 7, RDX, 0)
+      jcc(a, 4, start)
+      alu_constant(a, 7, RDX, REMOVE_DIR)
+      jcc(a, 4, start)
+      jmp(a, invalid)
+    } else {
+      alu_constant(a, 7, RDX, OPEN_DIR)
+      jcc(a, 5, invalid)
+      jmp(a, start)
+    }
+  }
+
+  bind(a, start)
+  word_at(a, 137, RDX, RSP, MODE)
+
+  // A single directory entry name. Never accept traversal, a drive or
+  // an alternate data stream, even when invoked as a raw syscall.
+  move_register(a, RCX, RSI)
+  win_load8(a, RAX, RCX, 0)
+  win_test(a, RAX)
+  jcc(a, 4, invalid)
+  let scan = label(a)
+  alu_constant(a, 7, RAX, 46)
+  jcc(a, 5, scan)
+  win_load8(a, RAX, RCX, 1)
+  win_test(a, RAX)
+  jcc(a, 4, invalid)
+  alu_constant(a, 7, RAX, 46)
+  jcc(a, 5, scan)
+  win_load8(a, RAX, RCX, 2)
+  win_test(a, RAX)
+  jcc(a, 4, invalid)
+  bind(a, scan)
+  bind(a, next)
+  win_load8(a, RAX, RCX, 0)
+  win_test(a, RAX)
+  jcc(a, 4, name_end)
+  for separator_byte in [47, 92, 58] {
+    alu_constant(a, 7, RAX, separator_byte)
+    jcc(a, 4, invalid)
+  }
+  alu_constant(a, 0, RCX, 1)
+  jmp(a, next)
+
+  bind(a, name_end)
+  constant(a, RCX, 65001) // UTF-8
+  constant(a, RDX, 8) // MB_ERR_INVALID_CHARS
+  move_register(a, R8, RSI)
+  constant(a, R9, -1) // NUL-terminated
+  word_at(a, 141, RAX, RSP, WIDE)
+  word_at(a, 137, RAX, RSP, 32)
+  constant(a, RAX, 256)
+  word_at(a, 137, RAX, RSP, 40)
+  win_import(a, WIN_TO_WIDE)
+  win_test_eax(a)
+  jcc(a, 5, prepared)
+  call(a, winerr)
+  jmp(a, done)
+
+  bind(a, prepared)
+  win_alu(a, 0x01, RAX, RAX) // bytes including NUL
+  win_store16(a, RSP, NAME + 2, RAX)
+  alu_constant(a, 5, RAX, 2)
+  win_store16(a, RSP, NAME, RAX)
+  word_at(a, 141, RAX, RSP, WIDE)
+  word_at(a, 137, RAX, RSP, NAME + 8)
+  constant(a, RAX, 48)
+  word_at(a, 137, RAX, RSP, ATTR)
+  word_at(a, 137, RDI, RSP, ATTR + 8) // RootDirectory
+  word_at(a, 141, RAX, RSP, NAME)
+  word_at(a, 137, RAX, RSP, ATTR + 16)
+  constant(a, RAX, 0x40) // OBJ_CASE_INSENSITIVE
+  word_at(a, 137, RAX, RSP, ATTR + 24)
+  constant(a, RAX, 0)
+  word_at(a, 137, RAX, RSP, ATTR + 32)
+  word_at(a, 137, RAX, RSP, ATTR + 40)
+  word_at(a, 141, RCX, RSP, HANDLE)
+  constant(a, RDX, 0x110080) // SYNCHRONIZE | DELETE | FILE_READ_ATTRIBUTES
+  word_at(a, 139, RAX, RSP, MODE)
+  alu_constant(a, 7, RAX, OPEN_DIR)
+  jcc(a, 5, accessibility)
+  constant(a, RDX, 0x100081) // SYNCHRONIZE | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES
+  bind(a, accessibility)
+  word_at(a, 141, R8, RSP, ATTR)
+  word_at(a, 141, R9, RSP, IO_STATUS)
+  constant(a, RAX, 7) // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+  word_at(a, 137, RAX, RSP, 32)
+  constant(a, RAX, 0x200020) // FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT
+  word_at(a, 137, RAX, RSP, 40)
+  win_import(a, WIN_NT_OPEN)
+  win_test_eax(a)
+  jcc(a, 8, nt_error)
+
+  op(a, "48 8b 05")
+  rel(a, a.win_data.at(25))
+  win_test(a, RAX)
+  jcc(a, 4, checked)
+  move_register(a, RCX, RDI)
+  word_at(a, 139, RDX, RSP, HANDLE)
+  word_at(a, 141, R8, RSP, WIDE)
+  win_load16(a, R9, RSP, NAME)
+  call(a, check_wine_name)
+  win_test(a, RAX)
+  jcc(a, 4, unsafe_alias)
+  bind(a, checked)
+
+  // A directory reparse point is treated like a symlink. It may be
+  // unlinked itself but is never returned as a directory to traverse.
+  word_at(a, 139, RCX, RSP, HANDLE)
+  constant(a, RDX, 9) // FileAttributeTagInfo
+  word_at(a, 141, R8, RSP, INFO)
+  constant(a, R9, 8)
+  win_import(a, WIN_FILE_INFO_EX)
+  win_test_eax(a)
+  jcc(a, 4, close_dos_error)
+  win_word(a, 139, RAX, RSP, INFO)
+  alu_constant(a, 4, RAX, 0x410) // FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT
+  word_at(a, 139, RDX, RSP, MODE)
+  win_test(a, RDX)
+  let expect_directory = label(a)
+  let delete = label(a)
+  jcc(a, 5, expect_directory)
+  alu_constant(a, 7, RAX, 0x10)
+  jcc(a, 5, delete)
+  constant(a, RAX, -21) // EISDIR
+  jmp(a, close)
+  bind(a, expect_directory)
+  alu_constant(a, 7, RAX, 0x10)
+  jcc(a, 5, close_bad_type)
+  alu_constant(a, 7, RDX, OPEN_DIR)
+  jcc(a, 4, return_handle)
+
+  bind(a, delete)
+  word_at(a, 139, RCX, RSP, HANDLE)
+  word_at(a, 141, RDX, RSP, IO_STATUS)
+  word_at(a, 141, R8, RSP, INFO)
+  constant(a, R9, 4)
+  constant(a, RAX, 19) // DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE
+  win_word(a, 137, RAX, RSP, INFO)
+  constant(a, RAX, 64) // FileDispositionInformationEx (NT class)
+  word_at(a, 137, RAX, RSP, 32)
+  win_import(a, WIN_NT_DISPOSITION)
+  win_test_eax(a)
+  jcc(a, 8, close_nt_error)
+  jmp(a, close_success)
+
+  bind(a, close_nt_error)
+  nt_to_errno(a, dos_errno)
+  jmp(a, close)
+  bind(a, close_dos_error)
+  call(a, winerr)
+  jmp(a, close)
+  bind(a, unsafe_alias)
+  constant(a, RAX, -40) // ELOOP
+  jmp(a, close)
+  bind(a, close_bad_type)
+  constant(a, RAX, -20) // ENOTDIR
+  jmp(a, close)
+  bind(a, close_success)
+  constant(a, RAX, 0)
+  bind(a, close)
+  word_at(a, 137, RAX, RSP, INFO)
+  word_at(a, 139, RCX, RSP, HANDLE)
+  win_import(a, WIN_CLOSE)
+  word_at(a, 139, RAX, RSP, INFO)
+  jmp(a, done)
+  bind(a, return_handle)
+  word_at(a, 139, RAX, RSP, HANDLE)
+  jmp(a, done)
+  bind(a, nt_error)
+  nt_to_errno(a, dos_errno)
+  jmp(a, done)
+  bind(a, invalid)
+  constant(a, RAX, -22)
+  jmp(a, done)
+  bind(a, done)
+  for pair in [(0, RDX), (8, R8), (16, R9), (24, R10)] {
+    let offset = pair.0
+    let reg = pair.1
+    word_at(a, 139, reg, RSP, SAVED + offset)
+  }
+  op(a, "c9 c3")
+
+  emit_check_wine_name(a, check_wine_name)
+}
+
+// Wine can follow a host Unix symlink even with FILE_OPEN_REPARSE_POINT.
+// Reject handles whose resolved path does not consist of the resolved parent
+// plus the requested entry. Native Windows uses the reparse-point handle itself.
+fn emit_check_wine_name(a: mut Asm, target: Int) {
+  let CAPACITY: Int = 8192
+  let PARENT_NAME: Int = 96
+  let CHILD_NAME: Int = PARENT_NAME + CAPACITY
+  let FRAME: Int = CHILD_NAME + CAPACITY
+  let bad = label(a)
+  let prefix = label(a)
+  let separator = label(a)
+  let suffix = label(a)
+  let ok = label(a)
+  let done = label(a)
+
+  bind(a, target)
+  windows_frame(a, 0)
+  for page in 0..4 {
+    alu_constant(a, 5, RSP, 4096)
+    op(a, "f6 04 24 00")
+  }
+  alu_constant(a, 5, RSP, FRAME - 16384)
+  for pair in [(40, RDX), (48, R8), (56, R9)] {
+    let offset = pair.0
+    let reg = pair.1
+    word_at(a, 137, reg, RSP, offset)
+  }
+  for offset in [PARENT_NAME, CHILD_NAME] {
+    if offset == CHILD_NAME {
+      word_at(a, 139, RCX, RSP, 40)
+    }
+    word_at(a, 141, RDX, RSP, 64) // IO_STATUS_BLOCK
+    word_at(a, 141, R8, RSP, offset)
+    constant(a, R9, CAPACITY)
+    constant(a, RAX, 9) // FileNameInformation
+    word_at(a, 137, RAX, RSP, 32)
+    win_import(a, WIN_NT_QUERY)
+    win_test_eax(a)
+    jcc(a, 8, bad)
+  }
+
+  win_word(a, 139, R8, RSP, PARENT_NAME)
+  win_word(a, 139, R9, RSP, CHILD_NAME)
+  word_at(a, 141, RCX, RSP, PARENT_NAME + 4)
+  word_at(a, 141, RDX, RSP, CHILD_NAME + 4)
+  alu_constant(a, 7, R8, 0)
+  jcc(a, 4, separator)
+  win_alu(a, 0x39, R8, R9)
+  jcc(a, 3, bad)
+  win_alu(a, 0x29, R9, R8)
+  bind(a, prefix)
+  win_load16(a, RAX, RCX, 0)
+  win_load16(a, R10, RDX, 0)
+  win_alu(a, 0x39, RAX, R10)
+  jcc(a, 5, bad)
+  alu_constant(a, 0, RCX, 2)
+  alu_constant(a, 0, RDX, 2)
+  alu_constant(a, 5, R8, 2)
+  jcc(a, 5, prefix)
+  alu_constant(a, 7, RAX, 92)
+  let length = label(a)
+  jcc(a, 4, length)
+  bind(a, separator)
+  alu_constant(a, 7, R9, 2)
+  jcc(a, 6, bad)
+  win_load16(a, RAX, RDX, 0)
+  alu_constant(a, 7, RAX, 92)
+  jcc(a, 5, bad)
+  alu_constant(a, 0, RDX, 2)
+  alu_constant(a, 5, R9, 2)
+  bind(a, length)
+  word_at(a, 139, R8, RSP, 56)
+  win_alu(a, 0x39, R9, R8)
+  jcc(a, 5, bad)
+  word_at(a, 139, RCX, RSP, 48)
+  bind(a, suffix)
+  win_test(a, R8)
+  jcc(a, 4, ok)
+  win_load16(a, RAX, RCX, 0)
+  win_load16(a, R10, RDX, 0)
+  win_alu(a, 0x39, RAX, R10)
+  jcc(a, 5, bad)
+  alu_constant(a, 0, RCX, 2)
+  alu_constant(a, 0, RDX, 2)
+  alu_constant(a, 5, R8, 2)
+  jmp(a, suffix)
+
+  bind(a, ok)
+  constant(a, RAX, 1)
+  jmp(a, done)
+  bind(a, bad)
+  constant(a, RAX, 0)
+  bind(a, done)
+  op(a, "c9 c3")
+}
+
+fn nt_to_errno(a: mut Asm, dos_errno: Int) {
+  move_register(a, RCX, RAX)
+  win_import(a, WIN_NT_ERROR)
+  call(a, dos_errno)
+}
+
+// Map the presence of any Unix write permission to the Win32 readonly attribute.
+fn windows_permissions(a: mut Asm, rt: view Runtime, wide: Int, error: Int) {
+  windows_syscall(a, 90)
+  windows_frame(a, 64)
+  word_at(a, 137, RSI, RSP, 32)
+  call(a, wide)
+  let invalid = label(a)
+  let failed = label(a)
+  let set = label(a)
+  let cleanup = label(a)
+  win_test(a, RAX)
+  jcc(a, 4, invalid)
+  word_at(a, 137, RAX, RSP, 40)
+  move_register(a, RCX, RAX)
+  win_import(a, WIN_ATTRS)
+  op(a, "83 f8 ff")
+  jcc(a, 4, failed)
+  move_register(a, RDX, RAX)
+  op(a, "83 e2 fe f7 44 24 20 92 00 00 00")
+  jcc(a, 5, set)
+  op(a, "83 ca 01")
+  bind(a, set)
+  op(a, "85 d2")
+  let have_attributes = label(a)
+  jcc(a, 5, have_attributes)
+  constant(a, RDX, 128) // FILE_ATTRIBUTE_NORMAL
+  bind(a, have_attributes)
+  word_at(a, 139, RCX, RSP, 40)
+  win_import(a, WIN_SET_ATTRS)
+  op(a, "85 c0")
+  jcc(a, 4, failed)
+  op(a, "31 c0")
+  jmp(a, cleanup)
+  bind(a, failed)
+  call(a, error)
+  bind(a, cleanup)
+  word_at(a, 137, RAX, RSP, 48)
+  word_at(a, 139, RDI, RSP, 40)
+  call(a, rt.free)
+  word_at(a, 139, RAX, RSP, 48)
+  op(a, "c9 c3")
+  bind(a, invalid)
+  constant(a, RAX, -84)
+  op(a, "c9 c3")
+}
+
+// DeleteFileW handles ordinary files. For readonly files and directory
+// symlinks, open the parent and reuse the checked descriptor-relative unlink.
+fn windows_remove(a: mut Asm, rt: view Runtime, wide: Int, dos: Int) {
+  windows_syscall(a, 87)
+  windows_frame(a, 96)
+  let PATH = 32
+  let PARENT = 40
+  let LEAF = 48
+  let RESULT = 56
+  let HANDLE = 64
+  let invalid = label(a)
+  let fast_success = label(a)
+  let free_wide = label(a)
+  let fallback = label(a)
+  let loop = label(a)
+  let separator = label(a)
+  let advance = label(a)
+  let split = label(a)
+  let have_separator = label(a)
+  let copy = label(a)
+  let end_parent = label(a)
+  let terminate_parent = label(a)
+  let out = label(a)
+
+  word_at(a, 137, RDI, RSP, PATH)
+  call(a, wide)
+  win_test(a, RAX)
+  jcc(a, 4, invalid)
+  word_at(a, 137, RAX, RSP, PARENT)
+  move_register(a, RCX, RAX)
+  win_import(a, WIN_DELETE)
+  win_test_eax(a)
+  jcc(a, 5, fast_success)
+  win_import(a, WIN_ERROR)
+  call(a, dos)
+  jmp(a, free_wide)
+  bind(a, fast_success)
+  constant(a, RAX, 0)
+  bind(a, free_wide)
+  word_at(a, 137, RAX, RSP, RESULT)
+  word_at(a, 139, RDI, RSP, PARENT)
+  call(a, rt.free)
+  word_at(a, 139, RAX, RSP, RESULT)
+  alu_constant(a, 7, RAX, -13)
+  jcc(a, 4, fallback)
+  op(a, "c9 c3")
+
+  bind(a, fallback)
+  word_at(a, 139, RCX, RSP, PATH)
+  constant(a, RDX, 0) // Last separator, if any.
+  bind(a, loop)
+  win_load8(a, RAX, RCX, 0)
+  win_test(a, RAX)
+  jcc(a, 4, split)
+  for code in [47, 92] {
+    alu_constant(a, 7, RAX, code)
+    jcc(a, 4, separator)
+  }
+  alu_constant(a, 7, RAX, 58)
+  jcc(a, 5, advance)
+  word_at(a, 139, RAX, RSP, PATH)
+  alu_constant(a, 0, RAX, 1)
+  win_alu(a, 0x39, RCX, RAX)
+  jcc(a, 5, advance)
+  bind(a, separator)
+  move_register(a, RDX, RCX)
+  bind(a, advance)
+  alu_constant(a, 0, RCX, 1)
+  jmp(a, loop)
+
+  bind(a, split)
+  word_at(a, 139, RSI, RSP, PATH)
+  win_test(a, RDX)
+  jcc(a, 5, have_separator)
+  word_at(a, 137, RSI, RSP, LEAF)
+  constant(a, RDI, 2)
+  call(a, rt.alloc)
+  op(a, "66 c7 00 2e 00") // "."
+  jmp(a, end_parent)
+
+  bind(a, have_separator)
+  alu_constant(a, 0, RDX, 1)
+  win_alu(a, 0x39, RDX, RCX)
+  jcc(a, 4, out) // Trailing separator. Retain the original error.
+  word_at(a, 137, RDX, RSP, LEAF)
+  move_register(a, RCX, RDX)
+  win_alu(a, 0x29, RCX, RSI)
+  // Keep a root slash and the slash following a drive prefix.
+  alu_constant(a, 7, RCX, 1)
+  jcc(a, 4, copy)
+  win_load8(a, RAX, RDX, -1)
+  alu_constant(a, 7, RAX, 58)
+  jcc(a, 4, copy)
+  win_load8(a, RAX, RDX, -2)
+  alu_constant(a, 7, RAX, 58)
+  jcc(a, 4, copy)
+  alu_constant(a, 5, RCX, 1)
+  bind(a, copy)
+  word_at(a, 137, RCX, RSP, PARENT)
+  move_register(a, RDI, RCX)
+  alu_constant(a, 0, RDI, 2)
+  call(a, rt.alloc)
+  move_register(a, RDI, RAX)
+  word_at(a, 139, RSI, RSP, PATH)
+  word_at(a, 139, RCX, RSP, PARENT)
+  op(a, "f3 a4 80 7f ff 3a")
+  jcc(a, 5, terminate_parent)
+  op(a, "c6 07 2e 48 ff c7")
+  bind(a, terminate_parent)
+  op(a, "c6 07 00")
+
+  bind(a, end_parent)
+  word_at(a, 137, RAX, RSP, PARENT)
+  move_register(a, RDI, RAX)
+  constant(a, RSI, 65536) // O_DIRECTORY
+  call(a, a.win_syscalls.at(2))
+  win_test(a, RAX)
+  let free_parent = label(a)
+  jcc(a, 8, free_parent)
+  word_at(a, 137, RAX, RSP, HANDLE)
+  move_register(a, RDI, RAX)
+  word_at(a, 139, RSI, RSP, LEAF)
+  constant(a, RDX, 0) // Unlink a file or symlink, never a directory.
+  call(a, a.win_syscalls.at(263))
+  word_at(a, 137, RAX, RSP, RESULT)
+  word_at(a, 139, RCX, RSP, HANDLE)
+  win_import(a, WIN_CLOSE)
+  word_at(a, 139, RAX, RSP, RESULT)
+  bind(a, free_parent)
+  word_at(a, 137, RAX, RSP, RESULT)
+  word_at(a, 139, RDI, RSP, PARENT)
+  call(a, rt.free)
+  bind(a, out)
+  word_at(a, 139, RAX, RSP, RESULT)
+  op(a, "c9 c3")
+
+  bind(a, invalid)
+  constant(a, RAX, -84)
+  op(a, "c9 c3")
+}
+
+fn windows_syscalls(a: mut Asm, rt: view Runtime, error: Int) {
+  let wide = label(a)
+  let dos = label(a)
+  windows_error(a, error, dos)
+  windows_wide(a, rt, wide)
+  let read_socket = label(a)
+  let close_socket = label(a)
+  windows_network(a, read_socket, close_socket)
+  windows_random(a)
+  windows_relative(a, error, dos)
+  windows_permissions(a, rt, wide, error)
+  windows_read(a, error, read_socket)
+  windows_open(a, rt, wide, error)
+  windows_remove(a, rt, wide, dos)
+  windows_getcwd(a, rt, error)
+  windows_directory(a, error)
+  windows_metadata(a, rt, wide, error)
+  windows_clock(a)
+  windows_process(a, wide, error)
+  for pair in [(21, WIN_ATTRS), (80, WIN_CHDIR), (82, WIN_RENAME), (83, WIN_MKDIR),
+               (84, WIN_RMDIR), (86, WIN_HARD_LINK), (88, WIN_SYMLINK)] {
+    windows_path_call(a, rt, wide, error, pair.0, pair.1)
+  }
+  for pair in [(3, WIN_CLOSE), (74, WIN_FLUSH)] {
+    windows_syscall(a, pair.0)
+    if pair.0 == 3 {
+      let ordinary = label(a)
+      op(a, "48 85 ff")
+      jcc(a, 8, ordinary)
+      op(a, "48 0f ba e7 3e")
+      jcc(a, 2, close_socket)
+      bind(a, ordinary)
+    }
+    windows_frame(a, 32)
+    move_register(a, RCX, RDI)
+    win_import(a, pair.1)
+    let ok = label(a)
+    op(a, "85 c0 c9")
+    jcc(a, 5, ok)
+    jmp(a, error)
+    bind(a, ok)
+    op(a, "31 c0 c3")
+  }
+
+  windows_syscall(a, 8)
+  windows_frame(a, 48)
+  op(a, "48 89 f9 41 89 d1 48 89 f2 4c 8d 44 24 20")
+  win_import(a, WIN_SEEK)
+  let sought = label(a)
+  op(a, "85 c0")
+  jcc(a, 5, sought)
+  op(a, "c9")
+  jmp(a, error)
+  bind(a, sought)
+  op(a, "48 8b 44 24 20 c9 c3")
+
+  windows_syscall(a, 77)
+  windows_frame(a, 64)
+  op(a, "48 89 7c 24 20 48 89 74 24 30 48 89 f9 31 d2 4c 8d 44 24 28 41 b9 01 00 00 00")
+  win_import(a, WIN_SEEK)
+  let seek_failed = label(a)
+  op(a, "85 c0")
+  jcc(a, 4, seek_failed)
+  op(a, "48 8b 4c 24 20 48 8b 54 24 30 45 31 c0 45 31 c9")
+  win_import(a, WIN_SEEK)
+  op(a, "85 c0")
+  jcc(a, 4, seek_failed)
+  op(a, "48 8b 4c 24 20")
+  win_import(a, WIN_END_FILE)
+  let truncated = label(a)
+  op(a, "85 c0")
+  jcc(a, 5, truncated)
+  call(a, error)
+  let restore = label(a)
+  jmp(a, restore)
+  bind(a, truncated)
+  op(a, "31 c0")
+  bind(a, restore)
+  op(a, "48 89 44 24 38 48 8b 4c 24 20 48 8b 54 24 28 45 31 c0 45 31 c9")
+  win_import(a, WIN_SEEK)
+  op(a, "48 8b 44 24 38 c9 c3")
+  bind(a, seek_failed)
+  op(a, "c9")
+  jmp(a, error)
+
+  windows_syscall(a, 39)
+  windows_frame(a, 32)
+  win_import(a, WIN_PID)
+  op(a, "89 c0 c9 c3")
+}
+
+fn windows_sync(a: mut Asm) {
+  bind(a, a.win_park)
+  windows_frame(a, 48)
+  op(a, "39 17")
+  let changed = label(a)
+  jcc(a, 5, changed)
+  op(a, "89 54 24 20 48 89 f9 48 8d 54 24 20 41 b8 04 00 00 00 41 b9 ff ff ff ff")
+  win_import(a, WIN_PARK)
+  op(a, "31 c0 c9 c3")
+  bind(a, changed)
+  constant(a, RAX, -11)
+  op(a, "c9 c3")
+  bind(a, a.win_wake)
+  windows_frame(a, 32)
+  move_register(a, RCX, RDI)
+  op(a, "48 83 fa 01")
+  let all = label(a)
+  jcc(a, 5, all)
+  win_import(a, WIN_WAKE_ONE)
+  op(a, "31 c0 c9 c3")
+  bind(a, all)
+  win_import(a, WIN_WAKE_ALL)
+  op(a, "31 c0 c9 c3")
+}
+
+// The process heap is synchronized by Windows and serves small allocations without a reservation per object.
+fn windows_heap(a: mut Asm, rt: view Runtime) {
+  let oom = label(a)
+  let nothing = label(a)
+  let fresh = label(a)
+  let reuse = label(a)
+  bind(a, rt.alloc)
+  // The preceding word gives realloc the capacity. Win64 preserves RDI across the call.
+  op(a, "48 89 fa 48 83 c2 08")
+  jcc(a, 0, oom)
+  op(a, "48 83 fa 08")
+  jcc(a, 12, oom)
+  windows_frame(a, 32)
+  win_import(a, WIN_PROCESS_HEAP)
+  op(a, "48 89 c1 ba 08 00 00 00 4c 8d 47 08") // HEAP_ZERO_MEMORY
+  win_import(a, WIN_HEAP_ALLOC)
+  op(a, "c9 48 85 c0")
+  jcc(a, 4, oom)
+  op(a, "48 89 38 48 83 c0 08 c3")
+  bind(a, oom)
+  write_text(a, 2, "panic: out of memory\n")
+  exit_with(a, 101)
+
+  bind(a, rt.free)
+  op(a, "48 85 ff")
+  jcc(a, 4, nothing)
+  windows_frame(a, 32)
+  win_import(a, WIN_PROCESS_HEAP)
+  op(a, "48 89 c1 31 d2 4c 8d 47 f8")
+  win_import(a, WIN_HEAP_FREE)
+  op(a, "c9")
+  bind(a, nothing)
+  op(a, "c3")
+
+  bind(a, rt.realloc)
+  op(a, "48 85 ff")
+  jcc(a, 4, fresh)
+  op(a, "48 39 77 f8")
+  jcc(a, 3, reuse)
+  // Copy the requested prefix, then release the old region.
+  op(a, "57 52 48 89 f7")
+  call(a, rt.alloc)
+  op(a, "59 5e 48 89 c7 50 56")
+  call(a, rt.copy)
+  op(a, "5f")
+  call(a, rt.free)
+  op(a, "58 c3")
+  bind(a, reuse)
+  op(a, "48 89 f8 c3")
+  bind(a, fresh)
+  op(a, "48 89 f7")
+  jmp(a, rt.alloc)
+}
+
+// Convert the OS argv using the Windows quoting rules, then give std.env the
+// same argc/argv prefix it receives on ELF. Windows caps its UTF-16 command line
+// at 32767 code units, so these fixed capacities also cover separators and NULs.
+fn windows_arguments(a: mut Asm, rt: view Runtime) {
+  let failure = label(a)
+  let next = label(a)
+  let done = label(a)
+  let end = label(a)
+  win_import(a, WIN_COMMAND_LINE)
+  op(a, "48 89 c1 48 8d 54 24 40")
+  win_import(a, WIN_ARGV)
+  op(a, "48 85 c0")
+  jcc(a, 4, failure)
+  // RSI walks the wide argv, RBX keeps the new argc/argv block, R14 walks its pointers.
+  op(a, "48 89 44 24 48 48 89 c6 44 8b 64 24 40")
+  constant(a, RDI, 262176)
+  call(a, rt.alloc)
+  op(a, "48 89 c3 4c 89 20 4c 8d 70 08")
+  op(a, "48 8d b8")
+  imm32(a, 131104)
+  op(a, "4c 8d af")
+  imm32(a, 131072)
+  bind(a, next)
+  op(a, "4d 85 e4")
+  jcc(a, 4, done)
+  op(a, "49 89 3e 48 89 7c 24 20 4c 89 e8 48 29 f8 48 89 44 24 28")
+  op(a, "48 c7 44 24 30 00 00 00 00 48 c7 44 24 38 00 00 00 00")
+  op(a, "b9 e9 fd 00 00 31 d2 4c 8b 06 41 b9 ff ff ff ff")
+  win_import(a, WIN_TO_UTF8)
+  op(a, "85 c0")
+  jcc(a, 4, failure)
+  op(a, "89 c0 48 01 c7 48 83 c6 08 49 83 c6 08 49 ff cc")
+  jmp(a, next)
+  bind(a, done)
+  op(a, "48 8b 4c 24 48")
+  win_import(a, WIN_LOCAL_FREE)
+  op(a, "48 89 1d")
+  rel(a, a.win_data.at(0))
+  jmp(a, end)
+  bind(a, failure)
+  write_text(a, 2, "panic: cannot initialize Windows arguments\n")
+  exit_with(a, 101)
+  bind(a, end)
+}
+
+// Extend the initial argc/argv block with a UTF-8 snapshot of the Windows environment.
+fn windows_environment(a: mut Asm, rt: view Runtime) {
+  let scan = label(a)
+  let word = label(a)
+  let convert = label(a)
+  let next = label(a)
+  let string = label(a)
+  let set = label(a)
+  let failed = label(a)
+  let done = label(a)
+  win_import(a, WIN_GET_ENV)
+  op(a, "48 85 c0")
+  jcc(a, 4, failed)
+  // RSI is the wide block, RDI is its end, R12 counts entries.
+  op(a, "48 89 c6 48 89 c7 45 31 e4")
+  bind(a, scan)
+  op(a, "66 83 3f 00")
+  jcc(a, 4, convert)
+  op(a, "49 ff c4")
+  bind(a, word)
+  op(a, "66 83 3f 00 48 8d 7f 02")
+  jcc(a, 5, word)
+  jmp(a, scan)
+  bind(a, convert)
+  op(a, "48 29 f7 48 d1 ef 48 ff c7 48 89 7c 24 58")
+  // Compute the exact UTF-8 size, including every terminator in the block.
+  op(a, "31 c0 48 89 44 24 20 48 89 44 24 28 48 89 44 24 30 48 89 44 24 38")
+  op(a, "b9 e9 fd 00 00 31 d2 49 89 f0 41 89 f9")
+  win_import(a, WIN_TO_UTF8)
+  op(a, "85 c0")
+  jcc(a, 4, failed)
+  // The new pointer array is argc, argv, a null, envp, and another null.
+  op(a, "41 89 c5 4c 8b 33 4f 8d 74 26 03 4a 8d 3c f5 00 00 00 00 48 01 c7")
+  call(a, rt.alloc)
+  op(a, "48 89 44 24 50 4e 8d 34 f0 4c 89 74 24 20 4c 89 6c 24 28")
+  // Recover the UTF-16 count; rt.alloc clobbers volatile operands.
+  op(a, "b9 e9 fd 00 00 31 d2 49 89 f0 44 8b 4c 24 58")
+  win_import(a, WIN_TO_UTF8)
+  op(a, "85 c0")
+  jcc(a, 4, failed)
+  move_register(a, RCX, RSI)
+  win_import(a, WIN_FREE_ENV)
+  // Copy argc, argv and its null; then point envp entries into the new UTF-8 block.
+  op(a, "48 8b 7c 24 50 48 89 de 48 8b 0b 48 83 c1 02 f3 48 a5")
+  bind(a, next)
+  op(a, "41 80 3e 00")
+  jcc(a, 4, set)
+  op(a, "4c 89 37 48 83 c7 08")
+  bind(a, string)
+  op(a, "41 80 3e 00 4d 8d 76 01")
+  jcc(a, 5, string)
+  jmp(a, next)
+  bind(a, set)
+  op(a, "48 8b 44 24 50 48 89 05")
+  rel(a, a.win_data.at(0))
+  jmp(a, done)
+  bind(a, failed)
+  write_text(a, 2, "panic: cannot initialize Windows environment\n")
+  exit_with(a, 101)
+  bind(a, done)
+}
+
 fn emit_runtime(a: mut Asm, rt: view Runtime) {
   // print_int: the value in rax
   bind(a, rt.print_int)
@@ -987,9 +3309,11 @@ fn emit_runtime(a: mut Asm, rt: view Runtime) {
   // after the message: a recoverable thread unwinds, anything else ends the program
   bind(a, rt.panic_exit)
   if rt.workers {
-    load_tls(a, RAX, 0)
-    op(a, "48 2d")
-    imm32(a, TLS)
+    if a.windows { op(a, "49 8d 47 e0") } else {
+      load_tls(a, RAX, 0)
+      op(a, "48 2d")
+      imm32(a, TLS)
+    }
     op(a, "48 83 78 28 01")
     jcc(a, 4, rt.recover)
   }
@@ -1002,7 +3326,7 @@ fn emit_runtime(a: mut Asm, rt: view Runtime) {
   write_text(a, 2, "panic: second panic during worker cleanup\n")
   exit_with(a, 101)
 
-  emit_heap(a, rt)
+  if a.windows { windows_heap(a, rt) } else { emit_heap(a, rt) }
   emit_copy(a, rt)
 }
 
@@ -1019,6 +3343,28 @@ fn control_block(a: mut Asm) {
   op(a, "48 2d")
   imm32(a, TLS)
   op(a, "49 89 c4")
+}
+
+// Run armed cleanups while the failed worker's stack frames are still live.
+fn emit_thread_cleanup(a: mut Asm) {
+  // r12 = rax; the second panic during cleanup must not recover
+  op(a, "49 89 c4 49 c7 44 24 28 00 00 00 00 b8 01 00 00 00")
+  store_tls(a, RAX, 16)
+  op(a, "48 83 e4 f0")
+  let cleanup = label(a)
+  let cleaned = label(a)
+  bind(a, cleanup)
+  load_tls(a, RCX, 24)
+  op(a, "48 85 c9")
+  jcc(a, 4, cleaned)
+  op(a, "48 8b 41 08")
+  store_tls(a, RAX, 24)
+  op(a, "48 83 39 00")
+  jcc(a, 4, cleanup)
+  op(a, "48 c7 01 00 00 00 00 48 8b 79 10 48 8b 41 18")
+  call_with_rdi(a)
+  jmp(a, cleanup)
+  bind(a, cleaned)
 }
 
 fn emit_threads(a: mut Asm, rt: view Runtime) {
@@ -1055,26 +3401,8 @@ fn emit_threads(a: mut Asm, rt: view Runtime) {
   op(a, "4d 89 6c 24 18")
   jmp(a, finish)
 
-  // a panic of a recoverable thread: run the pending cleanups before dropping their frames
   bind(a, rt.recover)
-  // r12 = rax; the second panic during cleanup must not recover
-  op(a, "49 89 c4 49 c7 44 24 28 00 00 00 00 b8 01 00 00 00")
-  store_tls(a, RAX, 16)
-  op(a, "48 83 e4 f0")
-  let cleanup = label(a)
-  let cleaned = label(a)
-  bind(a, cleanup)
-  load_tls(a, RCX, 24)
-  op(a, "48 85 c9")
-  jcc(a, 4, cleaned)
-  op(a, "48 8b 41 08")
-  store_tls(a, RAX, 24)
-  op(a, "48 83 39 00")
-  jcc(a, 4, cleanup)
-  op(a, "48 c7 01 00 00 00 00 48 8b 79 10 48 8b 41 18")
-  call_with_rdi(a)
-  jmp(a, cleanup)
-  bind(a, cleaned)
+  emit_thread_cleanup(a)
   control_block(a)
   op(a, "49 8d a4 24")
   imm32(a, MAPPING)
@@ -1127,6 +3455,70 @@ fn emit_threads(a: mut Asm, rt: view Runtime) {
   op(a, "4c 8b 43 18 be")
   imm32(a, MAPPING)
   op(a, "b8 0b 00 00 00 0f 05 4c 89 c0 5b c3")
+}
+
+// Win32 owns the thread stack and signals the thread handle after ExitThread.
+// R15 points at the current thread's cleanup and panic state in the control block.
+fn emit_windows_threads(a: mut Asm, rt: view Runtime) {
+  let child = label(a)
+  let finish = label(a)
+  let leave = label(a)
+  let started = label(a)
+
+  bind(a, rt.thread_start)
+  windows_frame(a, 80)
+  op(a, "48 89 7c 24 30 48 89 74 24 38 48 89 54 24 40")
+  constant(a, RDI, 80)
+  call(a, rt.alloc)
+  op(a, "48 89 44 24 48 48 8b 4c 24 30 48 89 48 08 48 8b 4c 24 38 48 89 48 10")
+  op(a, "48 8b 4c 24 40 48 89 48 28")
+  op(a, "31 c9 31 d2")
+  address_of(a, 8, child)
+  move_register(a, 9, RAX)
+  op(a, "48 c7 44 24 20 00 00 00 00 48 c7 44 24 28 00 00 00 00")
+  win_import(a, WIN_START)
+  op(a, "48 85 c0")
+  jcc(a, 5, started)
+  op(a, "48 8b 7c 24 48")
+  call(a, rt.free)
+  write_text(a, 2, "panic: could not start thread\n")
+  no_position(a)
+  jmp(a, rt.panic_exit)
+  bind(a, started)
+  op(a, "48 8b 4c 24 48 48 89 01 48 89 c8 c9 c3")
+
+  bind(a, child)
+  op(a, "48 83 e4 f0 4c 8d 79 20 31 ed 48 8b 41 08 48 8b 79 10")
+  call_with_rdi(a)
+  op(a, "49 89 47 f8")
+  jmp(a, finish)
+
+  bind(a, rt.recover)
+  emit_thread_cleanup(a)
+  bind(a, finish)
+  op(a, "49 c7 47 08 00 00 00 00 49 8b 7f f0 48 85 ff")
+  jcc(a, 4, leave)
+  op(a, "48 8b 07 31 f6 ff d0")
+  bind(a, leave)
+  op(a, "31 c9 48 83 ec 20")
+  win_import(a, WIN_THREAD_EXIT)
+  op(a, "0f 0b")
+
+  bind(a, rt.thread_join)
+  windows_frame(a, 48)
+  op(a, "48 89 7c 24 20 48 8b 0f ba ff ff ff ff")
+  win_import(a, WIN_JOIN)
+  let joined = label(a)
+  op(a, "85 c0")
+  jcc(a, 4, joined)
+  write_text(a, 2, "panic: could not join thread\n")
+  exit_with(a, 101)
+  bind(a, joined)
+  op(a, "48 8b 7c 24 20 48 8b 47 18 48 89 44 24 28 48 8b 0f")
+  win_import(a, WIN_CLOSE)
+  op(a, "48 8b 7c 24 20")
+  call(a, rt.free)
+  op(a, "48 8b 44 24 28 c9 c3")
 }
 
 // `d = thread.NAME [args]`
@@ -1184,6 +3576,200 @@ fn thread_operation(a: mut Asm, rt: view Runtime, name: view String, args: view 
 }
 
 // ---------- extern calls ----------
+
+// A fixed set of C symbols with compatible signatures under Win64. Resolve
+// them from System32 only, and only when a reachable function calls them.
+fn windows_crt_name(name: view String) -> String {
+  if name == "snprintf" { return String.from("__stdio_common_vsprintf") }
+  if name == "printf" { return String.from("__stdio_common_vfprintf") }
+  if name == "malloc" || name == "free" || name == "fflush" { return String.from(name) }
+  if name == "strlen" || name == "memset" || name == "strtod" || name == "abs" ||
+     name == "sqrt" || name == "pow" || name == "fmaf" {
+    return String.from(name)
+  }
+  return String.new()
+}
+
+fn windows_ffi_init(a: mut Asm, p: view ir.Program, used: view List<Bool>) {
+  var symbols = List<Bool>.new()
+  for i in 0..p.externs.len() {
+    symbols.push(false)
+    a.win_externs.push(-1)
+  }
+  var need_crt = false
+  var need_stdout = false
+  for i in 0..p.functions.len() {
+    if !used.at(i) { continue }
+    let f = p.functions.at(i)
+    for b in 0..f.blocks.len() {
+      let block = f.blocks.at(b)
+      for j in 0..block.insts.len() {
+        let inst = block.insts.at(j)
+        if inst.kind == ir.Kind.CallExtern {
+          let name = p.externs.at(inst.n)
+          if name == "getpid" || name == "labs" || name == "write" { continue }
+          if name == "printf" { need_stdout = true }
+          let symbol = windows_crt_name(name)
+          if symbol.len() == 0 { fail(a, "foreign symbol '{name}' on the Windows target"); return }
+          symbols.set(inst.n, true)
+          need_crt = true
+        }
+      }
+    }
+  }
+  for i in 0..p.links.len() {
+    let library = p.links.at(i)
+    if library != "libm.so.6" { fail(a, "foreign library '{library}' on the Windows target"); return }
+  }
+  if !need_crt { return }
+
+  let failed = label(a)
+  let done = label(a)
+  var dll_name = List<UInt8>.new()
+  let wide_name = String.from("ucrtbase.dll")
+  for i in 0..wide_name.len() {
+    dll_name.push(wide_name.byte(i).to_uint8())
+    dll_name.push(0)
+  }
+  dll_name.push(0)
+  dll_name.push(0)
+  let dll = blob(a, move dll_name)
+  address_of(a, RCX, dll)
+  constant(a, RDX, 0)
+  constant(a, R8, 2048) // LOAD_LIBRARY_SEARCH_SYSTEM32
+  win_import(a, WIN_LOAD_LIBRARY)
+  win_test(a, RAX)
+  jcc(a, 4, failed)
+  move_register(a, 3, RAX)
+  for i in 0..symbols.len() {
+    if !symbols.at(i) { continue }
+    let symbol = windows_crt_name(p.externs.at(i))
+    let name = zero_text_blob(a, symbol)
+    let slot = label(a)
+    a.win_externs.set(i, slot)
+    a.win_data.push(slot)
+    windows_ffi_symbol(a, name, slot, failed)
+  }
+  if need_stdout {
+    let stdout = label(a)
+    a.win_stdout = stdout
+    a.win_data.push(stdout)
+    let name = zero_text_blob(a, "__acrt_iob_func")
+    windows_ffi_symbol(a, name, stdout, failed)
+    // Match WriteFile and Unix stdio byte-for-byte on redirected stdout.
+    let leave_mode = label(a)
+    constant(a, RCX, -11)
+    win_import(a, WIN_GET_STD)
+    win_test(a, RAX)
+    jcc(a, 4, leave_mode)
+    alu_constant(a, 7, RAX, -1)
+    jcc(a, 4, leave_mode)
+    let setmode = zero_text_blob(a, "_setmode")
+    move_register(a, RCX, 3)
+    address_of(a, RDX, setmode)
+    win_import(a, WIN_GET_SYMBOL)
+    win_test(a, RAX)
+    jcc(a, 4, failed)
+    constant(a, RCX, 1)
+    constant(a, RDX, 32768) // _O_BINARY
+    op(a, "ff d0")
+    bind(a, leave_mode)
+  }
+  jmp(a, done)
+  bind(a, failed)
+  write_text(a, 2, "panic: could not load a required UCRT symbol\n")
+  exit_with(a, 127)
+  bind(a, done)
+}
+
+fn windows_ffi_symbol(a: mut Asm, name: Int, slot: Int, failed: Int) {
+  move_register(a, RCX, 3)
+  address_of(a, RDX, name)
+  win_import(a, WIN_GET_SYMBOL)
+  win_test(a, RAX)
+  jcc(a, 4, failed)
+  op(a, "48 89 05")
+  rel(a, slot)
+}
+
+fn windows_extern_call(a: mut Asm, p: view ir.Program, i: view ir.Inst, frame: Int) {
+  let name = p.externs.at(i.n)
+  if (name == "getpid" && i.args.len() != 0) || (name == "write" && i.args.len() != 3) ||
+     (name == "labs" && i.args.len() != 1) || (name == "snprintf" && i.args.len() < 3) ||
+     (name == "printf" && i.args.len() < 1) {
+    fail(a, "invalid signature for foreign call '{name}' on the Windows target")
+    return
+  }
+  if name == "getpid" {
+    windows_aligned_import(a, WIN_PID)
+  } else if name == "write" {
+    for k in 0..i.args.len() {
+      get(a, RAX, i.args.at(k))
+      op(a, "50")
+    }
+    op(a, "5a 5e 5f")
+    call(a, a.win_write)
+    return
+  } else if name == "labs" {
+    get(a, RAX, i.args.at(0))
+    op(a, "48 99 48 31 d0 48 29 d0") // abs of a 64-bit C long from the Unix compatibility surface
+    return
+  } else {
+    let slot = a.win_externs.at(i.n)
+    if slot < 0 || i.name.len() != i.args.len() {
+      fail(a, "foreign call '{name}' on the Windows target")
+      return
+    }
+    let snprintf = name == "snprintf"
+    let printf = name == "printf"
+    let offset = if snprintf || printf { 48 } else { 0 }
+    let words = (i.args.len() + offset / 8).max(4)
+    op(a, "48 83 e4 f0")
+    alu_constant(a, 5, RSP, (words + 1) / 2 * 16)
+    for k in 0..i.args.len() {
+      get(a, RAX, i.args.at(k))
+      word_at(a, 137, RAX, RSP, offset + k * 8)
+    }
+    if snprintf {
+      // __stdio_common_vsprintf(options, buffer, size, format, locale, va_list).
+      // The stack copy of the arguments provides a contiguous Win64 va_list.
+      constant(a, RCX, 2)
+      word_at(a, 139, RDX, RSP, offset)
+      word_at(a, 139, R8, RSP, offset + 8)
+      word_at(a, 139, R9, RSP, offset + 16)
+      constant(a, RAX, 0)
+      word_at(a, 137, RAX, RSP, 32)
+      word_at(a, 141, RAX, RSP, offset + 24)
+      word_at(a, 137, RAX, RSP, 40)
+    } else if printf {
+      // Resolve stdout, then call __stdio_common_vfprintf with a Win64 va_list.
+      constant(a, RCX, 1)
+      op(a, "ff 15")
+      rel(a, a.win_stdout)
+      move_register(a, RDX, RAX)
+      constant(a, RCX, 0)
+      word_at(a, 139, R8, RSP, offset)
+      constant(a, R9, 0)
+      word_at(a, 141, RAX, RSP, offset + 8)
+      word_at(a, 137, RAX, RSP, 32)
+    } else {
+      let registers = [RCX, RDX, R8, R9]
+      for k in 0..i.args.len().min(4) {
+        let reg = registers.at(k)
+        word_at(a, 139, reg, RSP, k * 8)
+        if i.name.byte(k) == 49 { to_xmm(a, k, reg) }
+      }
+    }
+    op(a, "ff 15")
+    rel(a, slot)
+  }
+  word_at(a, 141, RSP, RBP, 0 - frame)
+}
+
+fn windows_aligned_import(a: mut Asm, slot: Int) {
+  op(a, "48 83 e4 f0 48 83 ec 20")
+  win_import(a, slot)
+}
 
 // System V: six integer and eight float registers, the rest on a stack aligned to 16; al holds the number of float
 // registers for variadic functions.
@@ -1961,7 +4547,18 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
         op(a, "50")
       }
       // pop r9, r8, r10, rdx, rsi, rdi, rax
-      op(a, "41 59 41 58 41 5a 5a 5e 5f 58 0f 05")
+      op(a, "41 59 41 58 41 5a 5a 5e 5f 58")
+      if a.windows {
+        let number = i.args.at(0)
+        if a.home.at(number) != x64alloc.CONSTANT { fail(a, "dynamic raw system call on the Windows target"); return }
+        let syscall = a.values.at(number)
+        if syscall == 1 { call(a, a.win_write) }
+        else if syscall == 60 || syscall == 231 { jmp(a, a.win_exit) }
+        else if syscall >= 0 && syscall < a.win_syscalls.len() && a.win_syscalls.at(syscall) >= 0 {
+          call(a, a.win_syscalls.at(syscall))
+        }
+        else { fail(a, "raw system call {syscall} on the Windows target"); return }
+      } else { op(a, "0f 05") }
       put(a, i.d, RAX)
     }
     Atomic => {
@@ -1982,7 +4579,10 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       put(a, i.d, RAX)
     }
     Global => {
-      constant(a, RAX, GLOBALS + 8 * i.n)
+      if a.windows {
+        if i.n < 0 || i.n >= 16 { fail(a, "global cell {i.n} on the Windows target"); return }
+        address_of(a, RAX, a.win_data.at(i.n))
+      } else { constant(a, RAX, GLOBALS + 8 * i.n) }
       put(a, i.d, RAX)
     }
     Select => {
@@ -1999,7 +4599,11 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       put(a, i.d, RAX)
     }
     CallExtern => {
-      extern_call(a, i.n, i.args, i.name, f.size)
+      if a.windows {
+        windows_extern_call(a, p, i, f.size)
+      } else {
+        extern_call(a, i.n, i.args, i.name, f.size)
+      }
       // a float result comes in xmm0
       if i.c == 1 { op(a, "66 48 0f 7e c0") }
       if i.d >= 0 { put(a, i.d, RAX) }
@@ -2210,7 +4814,7 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
     lib: p.functions.at(index).lib,
     size: 0,
   }
-  var allocation = x64alloc.allocate(p.functions.at(index))
+  var allocation = x64alloc.allocate(p.functions.at(index), a.windows && rt.workers)
   var saved = List<Int>.new()
   for k in 0..allocation.saved.len() { saved.push(allocation.saved.at(k)) }
   a.saved = saved.len()
@@ -2242,9 +4846,20 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
   while a.code.len() % 16 != 0 { byte(a, 144) }
   bind(a, rt.funcs.at(index))
   early_return(a, p.functions.at(index))
-  op(a, "55 48 89 e5 48 81 ec")
+  op(a, "55 48 89 e5")
   f.size = (words + 1) / 2 * 16
-  imm32(a, f.size)
+  if a.windows && f.size >= 4096 {
+    constant(a, RAX, f.size / 4096)
+    let probe = label(a)
+    bind(a, probe)
+    op(a, "48 81 ec 00 10 00 00 f6 04 24 00 48 ff c8")
+    jcc(a, 5, probe)
+    alu_constant(a, 5, 4, f.size % 4096)
+    op(a, "f6 04 24 00")
+  } else {
+    op(a, "48 81 ec")
+    imm32(a, f.size)
+  }
   for k in 0..saved.len() { store_frame(a, saved.at(k), -8 * (k + 1)) }
   take_parameters(a, p.functions.at(index).params)
   var at = 0
@@ -2430,6 +5045,22 @@ fn reachable(p: view ir.Program) -> List<Bool> {
   return seen
 }
 
+fn needs_arguments(p: view ir.Program, used: view List<Bool>) -> Bool {
+  for i in 0..p.functions.len() {
+    if used.at(i) {
+      for block in p.functions.at(i).blocks {
+        for instruction in block.insts {
+          match instruction.kind {
+            Global => { if instruction.n == 0 { return true } }
+            _ => {}
+          }
+        }
+      }
+    }
+  }
+  return false
+}
+
 // the code and data of the program; `entry` receives the position of the first instruction
 fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> Int {
   let used = reachable(p)
@@ -2469,34 +5100,71 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
     rt.texts.push(blob(a, move bytes))
   }
 
-  // _start: global cell 0 is the initial stack (argc, argv, environment), then main and exit(0)
   let entry = a.code.len()
-  constant(a, RAX, GLOBALS)
-  op(a, "48 89 20")
-  if stage_stack { map_stage_stack(a) }
-  if rt.workers {
-    // arch_prctl(ARCH_SET_FS, main thread block), whose first word points to itself
-    constant(a, RSI, MAIN_TLS)
-    op(a, "48 89 36 bf 02 10 00 00 b8 9e 00 00 00 0f 05")
+  if a.windows {
+    for k in 0..(WIN_ARGV + 1) { a.imports.push(label(a)) }
+    // Reserve separate cells for std globals (0..15) and caller locations (16..17).
+    for k in 0..26 { a.win_data.push(label(a)) }
+    for k in 0..1026 { a.win_syscalls.push(-1) }
+    a.win_exit = label(a)
+    a.win_write = label(a)
+    a.win_park = label(a)
+    a.win_wake = label(a)
+    // Align the Win64 entry before imports. The first 32 bytes are shadow space.
+    op(a, "48 83 e4 f0 48 83 ec 60 b9 e9 fd 00 00")
+    win_import(a, WIN_UTF8_CONSOLE)
+    windows_network_init(a)
+    windows_relative_init(a)
+    windows_ffi_init(a, p, used)
+    a.arguments = needs_arguments(p, used)
+    if a.arguments {
+      windows_arguments(a, rt)
+      windows_environment(a, rt)
+    }
+    if rt.workers { address_of(a, 15, a.win_data.at(18)) }
+    call(a, rt.funcs.at(p.main))
+    exit_with(a, 0)
+    windows_exit(a)
+    let win_error = label(a)
+    windows_write(a, win_error)
+    windows_syscalls(a, rt, win_error)
+    windows_sync(a)
+    emit_runtime(a, rt)
+    if rt.workers { emit_windows_threads(a, rt) }
+  } else {
+    // Global cell 0 is the initial Linux stack (argc, argv, environment).
+    constant(a, RAX, GLOBALS)
+    op(a, "48 89 20")
+    if stage_stack { map_stage_stack(a) }
+    if rt.workers {
+      // arch_prctl(ARCH_SET_FS, main thread block), whose first word points to itself
+      constant(a, RSI, MAIN_TLS)
+      op(a, "48 89 36 bf 02 10 00 00 b8 9e 00 00 00 0f 05")
+    }
+    let handler = label(a)
+    let restorer = label(a)
+    guard_stack(a, handler, restorer)
+    call(a, rt.funcs.at(p.main))
+    if rt.debug { report_heap(a, rt) }
+    exit_with(a, 0)
+    emit_runtime(a, rt)
+    emit_threads(a, rt)
+    stack_handler(a, handler, restorer)
   }
-  let handler = label(a)
-  let restorer = label(a)
-  guard_stack(a, handler, restorer)
-  call(a, rt.funcs.at(p.main))
-  if rt.debug { report_heap(a, rt) }
-  exit_with(a, 0)
-  emit_runtime(a, rt)
-  emit_threads(a, rt)
-  stack_handler(a, handler, restorer)
 
   for i in 0..p.functions.len() {
     if used.at(i) { function(a, p, rt, i) }
+  }
+  a.text_size = a.code.len()
+  if a.windows {
+    let end = pe.align(a.text_size, 4096)
+    while a.code.len() < end { byte(a, 0) }
   }
   finish(a, p, rt.vtables, rt.funcs)
   return entry
 }
 
-// data blobs and vtables after the code, then every displacement
+// Data blobs and vtables follow the machine code.
 fn finish(a: mut Asm, p: view ir.Program, vtables: view List<Int>, funcs: view List<Int>) {
   for i in 0..a.blobs.len() {
     bind(a, a.blobs.at(i).label)
@@ -2513,6 +5181,9 @@ fn finish(a: mut Asm, p: view ir.Program, vtables: view List<Int>, funcs: view L
       le(a.code, target - table, 8)
     }
   }
+}
+
+fn patch(a: mut Asm) {
   for i in 0..a.fixes.len() {
     let at = a.fixes.at(i).at
     let target = a.labels.at(a.fixes.at(i).label)
@@ -2520,8 +5191,13 @@ fn finish(a: mut Asm, p: view ir.Program, vtables: view List<Int>, funcs: view L
       fail(a, "a reference to code that was not emitted")
       continue
     }
+    let displacement = target - at - 4
+    if displacement < -2147483648 || displacement > 2147483647 {
+      fail(a, "a relative reference is outside the signed 32-bit range")
+      continue
+    }
     var bytes = List<UInt8>.new()
-    le(bytes, target - at - 4, 4)
+    le(bytes, displacement, 4)
     for k in 0..4 { a.code.set(at + k, bytes.at(k)) }
   }
 }
@@ -2647,8 +5323,9 @@ fn die(message: view String, code: Int) {
 fn main() {
   let args = env.args()
   let debug = args.len() == 5 && args.at(4) == "--debug-alloc"
-  if !(args.len() == 4 || debug) || args.at(2) != "-o" {
-    die("usage: x64 FILE.ir -o BIN [--debug-alloc]", 2)
+  let windows = args.len() == 5 && args.at(4) == "--windows"
+  if !(args.len() == 4 || debug || windows) || args.at(2) != "-o" {
+    die("usage: x64 FILE.ir -o BIN [--debug-alloc|--windows]", 2)
   }
   var program = ir.empty()
   match fs.read_to_string(args.at(1)) {
@@ -2669,6 +5346,8 @@ fn main() {
     fixes: List<Fix>.new(),
     blobs: List<Blob>.new(),
     unsupported: String.new(),
+    windows: windows, win_exit: -1, win_write: -1, win_park: -1, win_wake: -1, text_size: 0, arguments: false,
+    win_data: List<Int>.new(), win_externs: List<Int>.new(), win_stdout: -1, win_syscalls: List<Int>.new(), imports: List<Int>.new(),
     home: List<Int>.new(),
     saved: 0,
     values: List<Int>.new(),
@@ -2677,7 +5356,20 @@ fn main() {
   if a.unsupported.len() > 0 { die("unsupported: {a.unsupported}", 3) }
   if a.code.len() >= DATA - BASE - 4096 { die("unsupported: code larger than the space reserved before the data segment", 3) }
   var out = List<UInt8>.new()
-  if program.externs.len() == 0 { out = image(a.code, entry) } else { out = dynamic_image(program, a.code, entry) }
+  if windows {
+    let base = pe.import_rva(a.code.len())
+    let table = pe.import_table(base, a.arguments)
+    for i in 0..table.slots.len() { a.labels.set(a.imports.at(i), table.slots.at(i) - pe.TEXT_RVA) }
+    let globals = pe.data_rva(base, table.bytes.len()) - pe.TEXT_RVA
+    for i in 0..a.win_data.len() { a.labels.set(a.win_data.at(i), globals + i * 8) }
+    patch(a)
+    if a.unsupported.len() > 0 { die("unsupported: {a.unsupported}", 3) }
+    out = pe.image(a.code, a.text_size, entry, table)
+  } else {
+    patch(a)
+    if a.unsupported.len() > 0 { die("unsupported: {a.unsupported}", 3) }
+    if program.externs.len() == 0 { out = image(a.code, entry) } else { out = dynamic_image(program, a.code, entry) }
+  }
   match fs.write_bytes(args.at(3), out) {
     Err(e) => { die(e.message, 2) }
     Ok(_) => {}

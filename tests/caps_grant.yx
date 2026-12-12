@@ -8,6 +8,8 @@ import std.net
 import std.process
 
 fn main() {
+  let cli = io.args()
+  if cli.len() == 2 && cli.at(1).eq("granted") { print("granted"); return }
   let granted = caps.all()
   var base = env.temp_dir()
   base.push_str("/yerux_caps_grant_")
@@ -54,11 +56,12 @@ fn main() {
 
   // process: one absolute program
   var programs = List<String>.new()
-  programs.push(String.from("/bin/echo"))
+  let executable = cli.at(0)
+  programs.push(String.from(executable))
   let runner = granted.process.restrict(programs)
   var args = List<String>.new()
   args.push(String.from("granted"))
-  let out = runner.run("/bin/echo", args).unwrap()
+  let out = runner.run(executable, args).unwrap()
   print(out.stdout.len())
 
   // net: loopback only

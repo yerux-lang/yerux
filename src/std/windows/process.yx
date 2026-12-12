@@ -1,0 +1,698 @@
+// Win32 subprocesses for the native selfhost target.
+import std.io
+
+/// Where a child's standard stream goes.
+pub enum Stdio {
+    Inherit,
+    Null,
+    Piped,
+}
+
+fn stdio_code(s: Stdio) -> Int {
+    match s {
+        Inherit => {
+            return 0
+        }
+        Null => {
+            return 1
+        }
+        Piped => {
+            return 2
+        }
+    }
+}
+
+/// An owned Windows handle. Dropping it closes it.
+pub struct Fd {
+    fd: Int,
+}
+
+impl Drop for Fd {
+    fn drop(mut self) {
+        retire(self.fd)
+    }
+}
+
+// Close a handle and mark it retired.
+fn retire(fd: mut Int) {
+    if fd >= 0 {
+        let old = fd
+        fd = -1
+        let r = __syscall(3, old, 0, 0, 0, 0, 0)
+    }
+}
+
+/// How a child ended. Windows reports a 32-bit exit code and no Unix signal.
+pub struct ExitStatus {
+    code: Int,
+    signal: Int,
+}
+
+impl ExitStatus {
+    fn success(view self) -> Bool {
+        return self.code == 0
+    }
+}
+
+impl Show for ExitStatus {
+    fn show(view self) -> String {
+        var s = String.new()
+        if self.signal != 0 {
+            s.push_str("signal ")
+            s.push_int(self.signal)
+        } else {
+            s.push_str("exit code ")
+            s.push_int(self.code)
+        }
+        return s
+    }
+}
+
+/// What `run` / `communicate` collect. Output is limited to 64 MiB total; exceeding the limit kills the child
+/// and returns an I/O error. Output is converted lossily: every non-ASCII byte of invalid UTF-8 becomes `?`.
+/// Use `read_stdout_bytes` for exact bytes (also limited to 64 MiB per stream).
+pub struct Output {
+    status: ExitStatus,
+    stdout: String,
+    stderr: String,
+}
+
+/// A program to run. Build it with `process.command(program)` and the `set_*` / `arg` methods.
+pub struct Command {
+    program: String,
+    args: List<String>,
+    env_set: List<String>,
+    env_del: List<String>,
+    env_clear: Bool,
+    env_bad: Bool,
+    dir: String,
+    has_dir: Bool,
+    stdin_mode: Int,
+    stdout_mode: Int,
+    stderr_mode: Int,
+}
+
+/// A command for `program`: a path (when it contains `/`) or a name looked up in `PATH`. By default the child
+/// gets this process's environment (including `std.env` set/remove), inherits stdin/stdout/stderr and runs in
+/// the current directory.
+pub fn command(program: view String) -> Command {
+    return Command {
+        program: String.from(program),
+        args: List<String>.new(),
+        env_set: List<String>.new(),
+        env_del: List<String>.new(),
+        env_clear: false,
+        env_bad: false,
+        dir: String.new(),
+        has_dir: false,
+        stdin_mode: 0,
+        stdout_mode: 0,
+        stderr_mode: 0,
+    }
+}
+
+impl Command {
+    fn arg(mut self, a: view String) {
+        self.args.push(String.from(a))
+    }
+
+    fn add_args(mut self, l: view List<String>) {
+        var i = 0
+        while i < l.len() {
+            self.args.push(String.from(l.at(i)))
+            i = i + 1
+        }
+    }
+
+    /// Set (or override) `name=value` in the child's environment.
+    fn set_env(mut self, name: view String, value: view String) {
+        if name.len() == 0 || name.contains("=") || has_nul(name) || has_nul(value) {
+            self.env_bad = true
+        }
+        var kv = String.from(name)
+        kv.push_byte(61)
+        kv.push_str(value)
+        self.env_set.push(move kv)
+    }
+
+    /// Remove `name` from the child's environment.
+    fn unset_env(mut self, name: view String) {
+        self.env_del.push(String.from(name))
+    }
+
+    /// Start from an empty environment instead of this process's.
+    fn clear_env(mut self) {
+        self.env_clear = true
+    }
+
+    /// Run the child in directory `d`.
+    fn set_dir(mut self, d: view String) {
+        self.dir = String.from(d)
+        self.has_dir = true
+    }
+
+    fn set_stdin(mut self, s: Stdio) {
+        self.stdin_mode = stdio_code(s)
+    }
+
+    fn set_stdout(mut self, s: Stdio) {
+        self.stdout_mode = stdio_code(s)
+    }
+
+    fn set_stderr(mut self, s: Stdio) {
+        self.stderr_mode = stdio_code(s)
+    }
+}
+
+// Quote for the Win32 argument parser. Backslashes before a quote or closing
+// delimiter need doubling; elsewhere they are literal.
+fn argument(line: mut String, value: view String) {
+    line.push_byte(34)
+    var slashes = 0
+    for i in 0..value.len() {
+        let byte = value.byte(i)
+        if byte == 92 {
+            slashes = slashes + 1
+        } else {
+            if byte == 34 {
+                slashes = slashes * 2 + 1
+            }
+            for n in 0..slashes {
+                line.push_byte(92)
+            }
+            slashes = 0
+            line.push_byte(byte)
+        }
+    }
+    for n in 0..slashes * 2 {
+        line.push_byte(92)
+    }
+    line.push_byte(34)
+}
+
+const STD_HANDLE: Int = 1
+const UTF16: Int = 12
+const WAIT: Int = 25
+const CREATE_PROCESS: Int = 33
+const EXIT_CODE: Int = 34
+const TERMINATE: Int = 39
+const CREATE_PIPE: Int = 40
+const DUPLICATE: Int = 41
+const ATTRIBUTE_INIT: Int = 42
+const ATTRIBUTE_UPDATE: Int = 43
+const ATTRIBUTE_DELETE: Int = 44
+const PEEK_PIPE: Int = 45
+
+// Each selector is an allowlisted Windows import from selfhost/x64.yx.
+fn native(api: Int, args: view [Int]) -> Int {
+    let block = __alloc(80)
+    defer __free(block)
+    for i in 0..args.len() { __store64(block + 8 * i, args[i]) }
+    return __syscall(1025, api, block, 0, 0, 0, 0)
+}
+
+fn has_nul(s: view String) -> Bool {
+    for i in 0..s.len() { if s.byte(i) == 0 { return true } }
+    return false
+}
+
+fn bad(message: Text) -> io.IoError {
+    return io.custom_error(io.IoErrorKind.InvalidInput, message)
+}
+
+fn checked(rc: Int, action: Text, path: view String) -> Result<Int, io.IoError> {
+    if rc < 0 { return Err(io.os_error(action, path, 0 - rc)) }
+    return Ok(rc)
+}
+
+fn wide(value: view String) -> Result<Int, io.IoError> {
+    let c = io.cpath(value)?
+    let ptr = __syscall(1024, c.raw_addr(), 0, 0, 0, 0, 0)
+    if ptr == 0 { return Err(io.custom_error(io.IoErrorKind.InvalidData, "invalid UTF-8")) }
+    return Ok(ptr)
+}
+
+fn command_line(c: view Command) -> Result<Int, io.IoError> {
+    if c.program.len() == 0 || c.program.contains("\"") {
+        return Err(bad("invalid Windows program name"))
+    }
+    // Windows parses argv[0] with different rules: its backslashes are literal.
+    var line = String.from("\"")
+    line.push_str(c.program)
+    line.push_byte(34)
+    for i in 0..c.args.len() {
+        line.push_byte(32)
+        argument(line, c.args.at(i))
+    }
+    return wide(line)
+}
+
+fn env_key(entry: view String) -> String {
+    var end = 0
+    // Windows includes hidden variables such as "=C:=C:\\path".
+    if entry.len() > 0 && entry.byte(0) == 61 { end = 1 }
+    while end < entry.len() && entry.byte(end) != 61 { end = end + 1 }
+    return String.from(entry.slice(0, end)).to_lower()
+}
+
+fn overridden(c: view Command, key: view String) -> Bool {
+    for i in 0..c.env_set.len() {
+        if env_key(c.env_set.at(i)).eq(key) { return true }
+    }
+    for i in 0..c.env_del.len() {
+        if c.env_del.at(i).to_lower().eq(key) { return true }
+    }
+    return false
+}
+
+fn child_environment(c: view Command) -> Result<Int, io.IoError> {
+    if c.env_bad { return Err(bad("invalid child environment")) }
+    var entries = List<String>.new()
+    if !c.env_clear {
+        let parent = io.env_vars()
+        for i in 0..parent.len() {
+            let entry = parent.at(i)
+            if !overridden(c, env_key(entry)) { entries.push(String.from(entry)) }
+        }
+    }
+    for i in 0..c.env_set.len() {
+        let entry = c.env_set.at(i)
+        let key = env_key(entry)
+        var superseded = false
+        for j in i + 1..c.env_set.len() {
+            if env_key(c.env_set.at(j)).eq(key) { superseded = true }
+        }
+        if !superseded { entries.push(String.from(entry)) }
+    }
+    // Windows expects a sorted, double-NUL-terminated UTF-16 environment block.
+    // Sort by a case-folded key so the block has Windows' case-insensitive order.
+    for i in 1..entries.len() {
+        var j = i
+        while j > 0 && env_key(entries.at(j)) < env_key(entries.at(j - 1)) {
+            let previous = String.from(entries.at(j - 1))
+            let current = String.from(entries.at(j))
+            entries.set(j - 1, move current)
+            entries.set(j, move previous)
+            j = j - 1
+        }
+    }
+    var block = String.new()
+    for i in 0..entries.len() {
+        block.push_str(entries.at(i))
+        block.push_byte(0)
+    }
+    if block.len() == 0 { block.push_byte(0) }
+    block.push_byte(0)
+    let utf16 = __alloc(2 * block.len())
+    let converted = native(UTF16, [65001, 8, block.raw_addr(), block.len(), utf16, block.len()])
+    if converted < 0 {
+        __free(utf16)
+        return Err(io.os_error("encode child environment", "", 0 - converted))
+    }
+    return Ok(utf16)
+}
+
+fn stream(mode: Int, index: Int, child_end: mut Fd, parent_end: mut Fd) -> Result<Int, io.IoError> {
+    var handle = Fd { fd: -1 }
+    var source = -1
+    if mode == 2 {
+        let pair = __alloc(16)
+        defer __free(pair)
+        let made = checked(native(CREATE_PIPE, [pair, pair + 8, 0, 0]), "create pipe", "")?
+        if index == 0 {
+            handle.fd = __load64(pair)
+            parent_end.fd = __load64(pair + 8)
+        } else {
+            parent_end.fd = __load64(pair)
+            handle.fd = __load64(pair + 8)
+        }
+        source = handle.fd
+    } else if mode == 0 {
+        source = native(STD_HANDLE, [-10 - index])
+    }
+    if source <= 0 {
+        let path = io.cpath("NUL")?
+        let flags = if index == 0 { 0 } else { 1 }
+        handle.fd = checked(__syscall(2, path.raw_addr(), flags, 0, 0, 0, 0), "open NUL", "")?
+        source = handle.fd
+    }
+
+    // Only inheritable duplicates go into the child's explicit handle list.
+    let dup = __alloc(8)
+    defer __free(dup)
+    let copied = checked(native(DUPLICATE, [-1, source, -1, dup, 0, 1, 2]), "duplicate child stream", "")?
+    child_end.fd = __load64(dup)
+    return Ok(0)
+}
+
+pub struct Child {
+    process: Fd,
+    pid: Int,
+    stdin: Fd,
+    stdout: Fd,
+    stderr: Fd,
+    waited: Bool,
+    status: ExitStatus,
+}
+
+impl Drop for Child {
+    fn drop(mut self) {
+        retire(self.stdin.fd)
+        retire(self.stdout.fd)
+        retire(self.stderr.fd)
+        if self.process.fd >= 0 && !self.waited {
+            let waited = native(WAIT, [self.process.fd, -1])
+        }
+    }
+}
+
+fn start_with_modes(c: view Command, stdin: Int, stdout: Int, stderr: Int) -> Result<Child, io.IoError> {
+    let line = command_line(c)?
+    defer __free(line)
+    let environment = child_environment(c)?
+    defer __free(environment)
+    var directory = 0
+    if c.has_dir { directory = wide(c.dir)? }
+    defer __free(directory)
+
+    var child_stdin = Fd { fd: -1 }
+    var child_stdout = Fd { fd: -1 }
+    var child_stderr = Fd { fd: -1 }
+    var child = Child {
+        process: Fd { fd: -1 }, pid: 0, stdin: Fd { fd: -1 }, stdout: Fd { fd: -1 },
+        stderr: Fd { fd: -1 }, waited: false, status: ExitStatus { code: 0, signal: 0 },
+    }
+    let input = stream(stdin, 0, child_stdin, child.stdin)?
+    let output = stream(stdout, 1, child_stdout, child.stdout)?
+    let diagnostic = stream(stderr, 2, child_stderr, child.stderr)?
+
+    let size = __alloc(8)
+    defer __free(size)
+    let queried = native(ATTRIBUTE_INIT, [0, 1, 0, size])
+    let attr_len = __load64(size)
+    if attr_len <= 0 { return Err(io.os_error("size child handle list", c.program, 0 - queried)) }
+    let attributes = __alloc(attr_len)
+    defer __free(attributes)
+    let initialized = checked(native(ATTRIBUTE_INIT, [attributes, 1, 0, size]), "init child handle list", c.program)?
+    defer delete_attributes(attributes)
+    let handles = __alloc(24)
+    defer __free(handles)
+    __store64(handles, child_stdin.fd)
+    __store64(handles + 8, child_stdout.fd)
+    __store64(handles + 16, child_stderr.fd)
+    let updated = checked(native(ATTRIBUTE_UPDATE, [attributes, 0, 131074, handles, 24, 0, 0]),
+                          "set child handle list", c.program)?
+
+    // STARTUPINFOEXW, followed by PROCESS_INFORMATION.
+    let info = __alloc(136)
+    defer __free(info)
+    __store64(info, 112)
+    __store8(info + 61, 1) // STARTF_USESTDHANDLES
+    __store64(info + 80, child_stdin.fd)
+    __store64(info + 88, child_stdout.fd)
+    __store64(info + 96, child_stderr.fd)
+    __store64(info + 104, attributes)
+    // EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT.
+    let created = checked(native(CREATE_PROCESS, [0, line, 0, 0, 1, 525312, environment, directory, info, info + 112]),
+                          "run", c.program)?
+    child.process.fd = __load64(info + 112)
+    var primary = Fd { fd: __load64(info + 120) }
+    child.pid = __load8(info + 128) + 256 * __load8(info + 129) +
+                65536 * __load8(info + 130) + 16777216 * __load8(info + 131)
+    return Ok(move child)
+}
+
+fn delete_attributes(attributes: Int) {
+    let deleted = native(ATTRIBUTE_DELETE, [attributes])
+}
+
+/// Start a program with the configured standard streams.
+pub fn start(c: view Command) -> Result<Child, io.IoError> {
+    return start_with_modes(c, c.stdin_mode, c.stdout_mode, c.stderr_mode)
+}
+
+fn exit_status(ch: mut Child, timeout: Int) -> Result<Option<ExitStatus>, io.IoError> {
+    if !ch.waited {
+        let state = checked(native(WAIT, [ch.process.fd, timeout]), "wait", "")?
+        if state == 258 { return Ok(None) }
+        let storage = __alloc(8)
+        defer __free(storage)
+        let read = checked(native(EXIT_CODE, [ch.process.fd, storage]), "get child exit code", "")?
+        ch.status = ExitStatus { code: __load64(storage), signal: 0 }
+        ch.waited = true
+        retire(ch.process.fd)
+    }
+    return Ok(Some(ExitStatus { code: ch.status.code, signal: 0 }))
+}
+
+fn output_limit_error(message: Text) -> io.IoError {
+    return io.custom_error(io.IoErrorKind.InvalidData, message)
+}
+
+const OUTPUT_LIMIT: Int = 67108864
+const CHUNK: Int = 16384
+
+fn write_pipe(fd: Int, data: view String) -> Int {
+    var count = 0
+    while count < data.len() {
+        let n = __syscall(1, fd, data.raw_addr() + count, data.len() - count, 0, 0, 0)
+        if n <= 0 { return if n < 0 { n } else { -5 } }
+        count = count + n
+    }
+    return count
+}
+
+fn read_pipe(fd: Int, output: mut String, label: Text) -> Result<Int, io.IoError> {
+    if fd < 0 { return Err(bad("child stream is not piped or is closed")) }
+    let buffer = __alloc(CHUNK)
+    defer __free(buffer)
+    while true {
+        let n = checked(__syscall(0, fd, buffer, CHUNK, 0, 0, 0), label, "")?
+        if n == 0 { break }
+        if output.len() + n > OUTPUT_LIMIT {
+            return Err(output_limit_error("child output exceeds 64 MiB"))
+        }
+        append_bytes(output, buffer, n)
+    }
+    return Ok(output.len())
+}
+
+fn append_bytes(output: mut String, address: Int, count: Int) {
+    for i in 0..count { output.push_byte(__load8(address + i)) }
+}
+
+fn poll_pipe(fd: mut Fd, output: mut String, buffer: Int, capacity: Int) -> Result<Int, io.IoError> {
+    if fd.fd < 0 { return Ok(0) }
+    __store64(buffer, 0)
+    let peeked = native(PEEK_PIPE, [fd.fd, 0, 0, 0, buffer, 0])
+    if peeked == -32 {
+        retire(fd.fd)
+        return Ok(0)
+    }
+    let peek_ok = checked(peeked, "peek child pipe", "")?
+    let available = __load64(buffer)
+    if available == 0 { return Ok(0) }
+    let n = checked(__syscall(0, fd.fd, buffer, available.min(CHUNK), 0, 0, 0), "read child pipe", "")?
+    if n == 0 { retire(fd.fd) }
+    if n > capacity { return Err(output_limit_error("child output exceeds 64 MiB")) }
+    append_bytes(output, buffer, n)
+    return Ok(n)
+}
+
+fn lossy(value: String) -> String {
+    if io.valid_utf8(value) { return move value }
+    var result = String.new()
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        result.push_byte(if b < 128 { b } else { 63 })
+    }
+    return move result
+}
+
+fn capture(ch: mut Child, deadline: Int) -> Result<Option<Output>, io.IoError> {
+    let buffer = __alloc(CHUNK)
+    defer __free(buffer)
+    var stdout = String.new()
+    var stderr = String.new()
+    while true {
+        let n = poll_pipe(ch.stdout, stdout, buffer, OUTPUT_LIMIT - stdout.len() - stderr.len())?
+        let m = poll_pipe(ch.stderr, stderr, buffer, OUTPUT_LIMIT - stdout.len() - stderr.len())?
+        if ch.stdout.fd < 0 && ch.stderr.fd < 0 {
+            match ch.try_wait()? {
+                Some(st) => {
+                    return Ok(Some(Output { status: st, stdout: lossy(move stdout), stderr: lossy(move stderr) }))
+                }
+                None => {}
+            }
+        }
+        if deadline > 0 && io.monotonic_ns() >= deadline { return Ok(None) }
+        if n == 0 && m == 0 { io.sleep_ms(1) }
+    }
+}
+
+fn finish_capture(ch: mut Child, deadline: Int) -> Result<Option<Output>, io.IoError> {
+    let captured = capture(ch, deadline)
+    match move captured {
+        Ok(value) => {
+            if value.is_some() { return Ok(move value) }
+            let killed = ch.kill()?
+            let ended = ch.wait()?
+            return Ok(None)
+        }
+        Err(error) => {
+            let killed = ch.kill()
+            let ended = ch.wait()
+            return Err(move error)
+        }
+    }
+}
+
+impl Child {
+    fn id(view self) -> Int { return self.pid }
+
+    fn close_stdin(mut self) { retire(self.stdin.fd) }
+
+    fn write_stdin(mut self, data: view String) -> Result<Int, io.IoError> {
+        if self.stdin.fd < 0 { return Err(bad("child stdin is not piped or is closed")) }
+        return checked(write_pipe(self.stdin.fd, data), "write stdin", "")
+    }
+
+    fn write_stdin_bytes(mut self, data: view [UInt8]) -> Result<Int, io.IoError> {
+        var bytes = String.new()
+        for i in 0..data.len() { bytes.push_byte(data[i].to_int()) }
+        return self.write_stdin(bytes)
+    }
+
+    fn read_stdout(mut self) -> Result<String, io.IoError> {
+        var out = String.new()
+        let n = read_pipe(self.stdout.fd, out, "read stdout")?
+        return io.checked_text(move out)
+    }
+
+    fn read_stderr(mut self) -> Result<String, io.IoError> {
+        var out = String.new()
+        let n = read_pipe(self.stderr.fd, out, "read stderr")?
+        return io.checked_text(move out)
+    }
+
+    fn read_stdout_into(mut self, buf: mut [UInt8]) -> Result<Int, io.IoError> {
+        if self.stdout.fd < 0 { return Err(bad("child stdout is not piped or is closed")) }
+        let size = buf.len().min(CHUNK)
+        if size == 0 { return Ok(0) }
+        let data = __alloc(size)
+        defer __free(data)
+        let n = checked(__syscall(0, self.stdout.fd, data, size, 0, 0, 0), "read stdout", "")?
+        for i in 0..n { buf[i] = __load8(data + i).to_uint8() }
+        return Ok(n)
+    }
+
+    fn read_stdout_bytes(mut self) -> Result<List<UInt8>, io.IoError> {
+        var out = String.new()
+        let n = read_pipe(self.stdout.fd, out, "read stdout")?
+        var result = List<UInt8>.new()
+        for i in 0..n { result.push(out.byte(i).to_uint8()) }
+        return Ok(move result)
+    }
+
+    fn wait(mut self) -> Result<ExitStatus, io.IoError> {
+        self.close_stdin()
+        return Ok(exit_status(self, -1)?.unwrap())
+    }
+
+    fn try_wait(mut self) -> Result<Option<ExitStatus>, io.IoError> {
+        return exit_status(self, 0)
+    }
+
+    fn signal(mut self, signal: Int) -> Result<Int, io.IoError> {
+        if signal != 9 && signal != 15 { return Err(bad("Windows only supports terminating child processes")) }
+        return self.kill()
+    }
+
+    fn kill(mut self) -> Result<Int, io.IoError> {
+        if self.try_wait()?.is_some() { return Ok(0) }
+        let rc = native(TERMINATE, [self.process.fd, 1])
+        if rc < 0 && self.try_wait()?.is_none() { return Err(io.os_error("kill", "", 0 - rc)) }
+        return Ok(0)
+    }
+
+    fn communicate(mut self, input: view String) -> Result<Output, io.IoError> {
+        if input.len() == 0 {
+            self.close_stdin()
+            return Ok(finish_capture(self, 0)?.unwrap())
+        }
+        if self.stdin.fd < 0 { return Err(bad("communicate requires piped stdin for nonempty input")) }
+
+        // A blocking input writer must run concurrently with both output readers.
+        let handle = self.stdin.fd
+        self.stdin.fd = -1
+        let copy = String.from(input)
+        var result: Result<Option<Output>, io.IoError> = Ok(None)
+        var written = 0
+        scope {
+            let writer = spawn move {
+                let input_pipe = Fd { fd: handle }
+                return write_pipe(input_pipe.fd, copy)
+            }
+            result = finish_capture(self, 0)
+            match writer.join() {
+                Ok(count) => { written = count }
+                Err(_) => { written = -5 }
+            }
+        }
+        match move result {
+            Ok(out) => {
+                // The child may stop reading before consuming all of the input.
+                if written < 0 && written != -32 { return Err(io.os_error("write stdin", "", 0 - written)) }
+                return Ok(out.unwrap())
+            }
+            Err(error) => { return Err(move error) }
+        }
+    }
+}
+
+/// Run a program, collecting both output streams.
+pub fn run(program: view String, args: view List<String>) -> Result<Output, io.IoError> {
+    var c = command(program)
+    c.add_args(args)
+    return run_command(c)
+}
+
+/// Run a program with inherited standard streams.
+pub fn run_inherited(program: view String, args: view List<String>) -> Result<ExitStatus, io.IoError> {
+    var c = command(program)
+    c.add_args(args)
+    var child = start(c)?
+    return child.wait()
+}
+
+/// Run a program with inherited stdin and discard its output.
+pub fn run_quiet(program: view String, args: view List<String>) -> Result<ExitStatus, io.IoError> {
+    var c = command(program)
+    c.add_args(args)
+    var child = start_with_modes(c, 0, 1, 1)?
+    return child.wait()
+}
+
+/// Run a prepared command, capturing any output streams left at their default.
+pub fn run_command(c: view Command) -> Result<Output, io.IoError> {
+    let stdin = if c.stdin_mode == 0 { 1 } else { c.stdin_mode }
+    let stdout = if c.stdout_mode == 0 { 2 } else { c.stdout_mode }
+    let stderr = if c.stderr_mode == 0 { 2 } else { c.stderr_mode }
+    var child = start_with_modes(c, stdin, stdout, stderr)?
+    child.close_stdin()
+    return Ok(finish_capture(child, 0)?.unwrap())
+}
+
+/// Run a program with captured output until it exits or reaches the deadline.
+pub fn run_timeout(program: view String, args: view List<String>, timeout_ms: Int) -> Result<Option<Output>, io.IoError> {
+    if timeout_ms <= 0 { return Err(bad("process timeout must be positive")) }
+    let now = io.monotonic_ns()
+    let deadline = now + timeout_ms.min((9223372036854775807 - now) / 1000000) * 1000000
+    var c = command(program)
+    c.add_args(args)
+    var child = start_with_modes(c, 1, 2, 2)?
+    return finish_capture(child, deadline)
+}
+
+/// ID of the current process.
+pub fn id() -> Int { return io.process_id() }

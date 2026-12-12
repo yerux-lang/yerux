@@ -19,6 +19,7 @@ struct Build {
   runtime: String,
   stages: String,
   native_emitter: String,
+  windows: Bool,
   root: String,
   packages: List<ProjectPackage>,
   overlays: List<SourceOverlay>,
@@ -582,11 +583,17 @@ fn package_index(packages: view List<ProjectPackage>, name: view String) -> Int 
   return -1
 }
 
+// Platform-specific stdlib source, cached under the ordinary module key.
+fn std_source(runtime: view String, file: view String, windows: Bool) -> String {
+  if windows && file == "std/process.yx" { return path.join(runtime, "std/windows/process.yx") }
+  return path.join(runtime, file)
+}
+
 fn locate_import(runtime: view String, root: view String, packages: view List<ProjectPackage>,
-    name: view String, shown: view String, owner: Int) -> ImportFile {
+    name: view String, shown: view String, owner: Int, windows: Bool) -> ImportFile {
   let file = module_path(name)
   if name.starts_with("std.") {
-    let source = path.join(runtime, file)
+    let source = std_source(runtime, file, windows)
     if fs.is_file(source) {
       return ImportFile { source: move source, key: "src/{file}", owner: -1 }
     }
@@ -621,7 +628,7 @@ fn locate_import(runtime: view String, root: view String, packages: view List<Pr
 
 fn cache_import(build: mut Build, name: view String, from: view String, shown: view String,
     owner: Int) -> Bool {
-  let found = locate_import(build.runtime, build.root, build.packages, name, shown, owner)
+  let found = locate_import(build.runtime, build.root, build.packages, name, shown, owner, build.windows)
   if build.diagnostics && found.source.len() > 0 { print("Dependency:{hexed(found.source)}") }
   if build.object_files.len() > 0 && found.key == module_path(name) && !build.seen.contains(found.key) &&
       fs.is_file(found.source) && !snapshot_module(build, found.source, found.key) { return false }
@@ -652,7 +659,7 @@ fn hexed(text: view String) -> String {
 // nothing to say when the module exists: its own stage already explained why it failed
 fn missing_module(build: view Build, name: view String, source: view String, shown: view String,
     tree: view List<ast.AstNode>, declaration: Int, owner: Int, origin: view String) {
-  let found = locate_import(build.runtime, build.root, build.packages, name, shown, owner)
+  let found = locate_import(build.runtime, build.root, build.packages, name, shown, owner, build.windows)
   if fs.is_file(source_path(build, found.source)) { return }
   let project = build.packages.len() > 0
   var site = String.new()
@@ -779,7 +786,7 @@ fn imported_text(build: view Build, text: view String, depth: Int) -> String {
     if space > 0 { name = String.from(name.slice(0, space)) }
     let file = module_path(name)
     var location = path.join(build.root, file)
-    if name.starts_with("std.") { location = path.join(build.runtime, file) }
+    if name.starts_with("std.") { location = std_source(build.runtime, file, build.windows) }
     let input = source_path(build, location)
     if !fs.is_file(input) { continue }
     let module = read_text(input)
@@ -1005,6 +1012,7 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
     args.push(String.from("-o"))
     args.push(String.from(exe))
     if build.debug_alloc { args.push(String.from("--debug-alloc")) }
+    if build.windows { args.push(String.from("--windows")) }
     match invoke(path.join(build.stages, build.native_emitter), args, "emitting a native executable for {source}") {
       None => { return false }
       Some(ok) => { return move_output(exe, output) }
@@ -1460,7 +1468,7 @@ fn run_blocks(cli: view List<String>) -> Int {
       None => { return 1 }
       Some(created) => {
         var build = Build {
-          runtime: String.from(runtime), stages: String.from(stages), native_emitter: String.from(emitter),
+          runtime: String.from(runtime), stages: String.from(stages), native_emitter: String.from(emitter), windows: false,
           root: path.parent(source),
           packages: copy_packages(packages), overlays: List<SourceOverlay>.new(), routes: String.new(), imported: String.new(),
           work: created.slice(0, created.len() - 1), seen: List<String>.new(), object_files: List<String>.new(),
@@ -1715,7 +1723,7 @@ fn run_lsp_check(cli: view List<String>) -> Int {
     None => { return 1 }
     Some(created) => {
       var build = Build {
-        runtime: path.join(stages, "runtime"), stages: String.from(stages), native_emitter: String.new(),
+        runtime: path.join(stages, "runtime"), stages: String.from(stages), native_emitter: String.new(), windows: false,
         root: path.parent(filename), packages: move packages, overlays: move overlays, routes: String.new(), imported: String.new(),
         work: created.trim_end(), seen: List<String>.new(), object_files: List<String>.new(), keep_c: false, diagnostics: true, stage: false, debug: false, debug_alloc: false, optimize: false,
       }
@@ -1744,7 +1752,7 @@ fn run_lsp_import(cli: view List<String>) -> Int {
     if fs.is_file(path.join(manifest, "yerux.lock")) { packages = package_graph(stages, manifest, true) }
   }
   let owner = if packages.len() > 0 { 0 } else { -1 }
-  let found = locate_import(path.join(stages, "runtime"), root, packages, cli.at(3), filename, owner)
+  let found = locate_import(path.join(stages, "runtime"), root, packages, cli.at(3), filename, owner, false)
   if found.source.len() == 0 { return 1 }
   if io.write_stdout(found.source).is_err() { return 1 }
   return 0
@@ -2107,7 +2115,7 @@ fn main() {
       else if arg == "--obj" { objects.push(String.from(cli.at(i))) }
       else if arg == "--sources" { sources = String.from(cli.at(i)) }
       else if arg == "--target" {
-        if cli.at(i) != "linux" && cli.at(i) != "x86-64" && cli.at(i) != "aarch64" { usage(); env.exit(2); return }
+        if cli.at(i) != "linux" && cli.at(i) != "x86-64" && cli.at(i) != "aarch64" && cli.at(i) != "windows" { usage(); env.exit(2); return }
         target = String.from(cli.at(i))
       }
       else { runtime = String.from(cli.at(i)) }
@@ -2137,6 +2145,8 @@ fn main() {
     return
   }
   if mode == "build" && !backend_c && !keep_c && !stage && !stage2 { mode = String.from("native") }
+  let windows = target == "windows"
+  if windows && run { report("--target windows", "use build to produce a Windows executable"); env.exit(2); return }
   if target.len() > 0 && mode != "native" {
     usage()
     env.exit(2)
@@ -2152,17 +2162,17 @@ fn main() {
   if mode == "native" {
     emitter = host_emitter()
     if emitter.len() == 0 { env.exit(2); return }
-    if target == "x86-64" { emitter = String.from("x64") }
+    if target == "x86-64" || windows { emitter = String.from("x64") }
     else if target == "aarch64" { emitter = String.from("a64") }
-    if debug_alloc && emitter != "x64" {
-      report("--native-debug-alloc", "requires the x86-64 native backend")
+    if debug_alloc && (emitter != "x64" || windows) {
+      report("--native-debug-alloc", "requires the Linux x86-64 native backend")
       env.exit(2)
       return
     }
     let status = check_native(stages, runtime, emitter)
     if status != 0 { env.exit(status); return }
   } else if debug_alloc {
-    report("--native-debug-alloc", "requires the x86-64 native backend")
+    report("--native-debug-alloc", "requires the Linux x86-64 native backend")
     env.exit(2)
     return
   } else if mode == "ir" {
@@ -2227,6 +2237,7 @@ fn main() {
       }
       output = path.join(target, package.name)
       if mode == "ast" { output.push_str(".ast") }
+      if windows { output.push_str(".exe") }
     }
     input = path.join(package.root, "src/main.yx")
   } else {
@@ -2234,6 +2245,7 @@ fn main() {
       if mode == "ast" { output = path.with_extension(input, "ast") }
       if object { output = path.with_extension(input, "yxo") }
       if mode == "build" || mode == "native" { output = path.with_extension(input, "") }
+      if windows { output = path.with_extension(input, "exe") }
     }
     if project.len() > 0 {
       match project_source(project, packages.at(0).root, absolute) {
@@ -2253,7 +2265,7 @@ fn main() {
     None => { env.exit(1) }
     Some(created) => {
       var build = Build {
-        runtime: move runtime, stages: move stages, native_emitter: move emitter, root: path.parent(input),
+        runtime: move runtime, stages: move stages, native_emitter: move emitter, windows: windows, root: path.parent(input),
         packages: move packages, overlays: List<SourceOverlay>.new(), routes: String.new(), imported: String.new(),
         work: created.slice(0, created.len() - 1), seen: List<String>.new(), object_files: List<String>.new(),
         keep_c: keep_c, diagnostics: false, stage: stage, debug: debug, debug_alloc: debug_alloc, optimize: !(debug || no_opt),

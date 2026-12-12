@@ -1,11 +1,18 @@
+import std.env
 import std.fs
 
 fn main() {
   assert(fs.is_dir("."))
-  assert(fs.is_file("Cargo.toml"))
-  assert(!fs.is_symlink("Cargo.toml"))
-  // Linux exposes this process link; symlink_metadata must not follow it.
-  assert(fs.is_symlink("/proc/self/exe"))
-  let entries = fs.read_dir_entries(".")
-  match entries { Ok(v) => { assert(v.len() > 0) }, Err(_) => { assert(false) } }
+  let file = "yerux_metadata_{env.pid()}.txt"
+  let link = "{file}.link"
+  assert(fs.write(file, "metadata").is_ok())
+  assert(fs.is_file(file))
+  assert(!fs.is_symlink(file))
+  assert(fs.symlink(file, link).is_ok())
+  assert(fs.is_symlink(link))
+  assert(fs.is_file(link))
+  let entries = fs.read_dir_entries(".").unwrap()
+  assert(entries.len() > 0)
+  assert(fs.remove_file(link).is_ok())
+  assert(fs.remove_file(file).is_ok())
 }
