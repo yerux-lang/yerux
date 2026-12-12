@@ -9,11 +9,10 @@ permissions:
   contents: read
 
 jobs:
-  release:
+  build:
+    # both Linux archives, rebuilt from the signed seed pinned in selfhost/seed.pin: no Rust, no cc
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
       - name: Check release tag
@@ -22,16 +21,44 @@ jobs:
             echo "Tag $GITHUB_REF_NAME does not match VERSION" >&2
             exit 1
           fi
-      - name: Install cross tools
+      - name: Build both archives
         run: |
-          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
-          sudo apt-get update
-          sudo apt-get install -y qemu-user
-      - name: Build and test both Linux archives
-        run: |
-          scripts/release.sh dist x86_64-unknown-linux-musl
-          scripts/release.sh dist aarch64-unknown-linux-musl
+          scripts/release.sh dist
           (cd dist && sha256sum -c ./*.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yerux-self-linux
+          path: dist/
+          if-no-files-found: error
+
+  smoke:
+    # install and run each archive on a runner of its own architecture before anything is published
+    needs: build
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: yerux-self-linux
+          path: dist
+      - run: bash tests/install_selfhost_release.sh dist
+
+  release:
+    needs: smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: yerux-self-linux
+          path: dist
       - name: Publish release assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -42,6 +69,35 @@ jobs:
           fi
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "${flags[@]}" \
             dist/VERSION dist/*.tar.gz dist/*.tar.gz.sha256
+
+  rust-archives:
+    # OPTIONAL (legacy until 3.0.0): the Rust archives, built with cargo and attached to the release.
+    # Off unless the repository variable YERUX_RUST_ARCHIVES is 'true'.
+    needs: release
+    if: ${{ vars.YERUX_RUST_ARCHIVES == 'true' }}
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cross tools
+        run: |
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+          sudo apt-get update
+          sudo apt-get install -y qemu-user
+      - name: Build and test both Rust archives
+        env:
+          YERUX_RELEASE_RUST: '1'
+        run: |
+          scripts/release.sh rust-dist x86_64-unknown-linux-musl
+          scripts/release.sh rust-dist aarch64-unknown-linux-musl
+          (cd rust-dist && sha256sum -c ./*.sha256)
+      - name: Attach them
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" rust-dist/*.tar.gz rust-dist/*.tar.gz.sha256 --clobber
 
   vsix:
     # the VS Code extension of the tagged commit, attached to the release once the archives are published

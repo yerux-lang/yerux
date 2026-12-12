@@ -5,7 +5,8 @@
 | `tests/run_all.sh --fast` | every example + every 7th test + `tests/fast.list` + the cheap scripts | ~50 s |
 | `tests/run_all.sh PATTERN...` | programs/scripts whose name matches a regex (`'iter_\|^e103'`) | seconds |
 | `tests/run_all.sh` | everything (pre-push) | ~206 s wall (765 s of work) |
-| `tests/ci.sh` | no-warning build, `cargo test`, full `run_all.sh`; exit 0/1 | ~4 min |
+| `tests/ci.sh` | the compiler from the signed seed (no cargo, no cc), `check_mode.sh --new`, full `run_all.sh`; exit 0/1 | ~5 min |
+| `tests/ci_rust.sh` | legacy: `cargo fmt`/`clippy`/build/`cargo test`, the suite on a Rust-built seed, `disasm_check.sh`, `a64_all.sh`, `a64_yx.sh` | ~10 min |
 
 Options: `-j N` / `JOBS=N` (default: a third of the CPUs, min 2), `--times` (slowest-first table), `--serial`,
 `--bless [PATTERN]`. Concurrent runs queue on `/tmp/yerux-run_all.lock` (`RUN_ALL_NOLOCK=1` skips it).

@@ -4,6 +4,11 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `tests/ci.sh`, `scripts/release.sh` and the GitHub workflows need no Rust and no C compiler: they build
+  `target/selfhost-native/yerux-self` from the signed seed pinned in `selfhost/seed.pin` (`tools/native_from_seed.sh`,
+  `tools/fetch_seed.sh`) and package the release with `tools/build_release_selfhost.sh`. What still needs cargo is in
+  `tests/ci_rust.sh` (clippy, `cargo test`, `disasm_check.sh`, `a64_all.sh`, `a64_yx.sh`) and in optional jobs.
+
 - Documented what 3.0.0 retires (`src/*.rs`, Cargo, the C backend, `cargo` in CI) and how to move to the self-hosted
   compiler and the signed seed: [docs/MIGRATION-3.0.md](docs/MIGRATION-3.0.md).
 

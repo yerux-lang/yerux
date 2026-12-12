@@ -83,6 +83,6 @@ About 100 files under `tests/`, `scripts/`, `tools/`, `selfhost/` and `.github/`
 | Suite runner | `tests/run_all.sh` | runs `cargo build --release` unless `YERUX_BIN` is set; the `lsp_cargo` entry is `cargo test -q --test lsp`; scripts that are not `YERUX_BIN`-aware are skipped in that mode |
 | Selfhost parity | `selfhost_lexer`, `_parser`, `_resolve`, `_sources`, `_types`, `_parity`, `_names`, `_fmt`, `_stage2`, `_native`, `tokens_dump` | compare against the Rust compiler; need saved reference output before it goes |
 | Cross-target | `a64_all.sh`, `a64_emu.py`, `win_smoke.sh`, `wine_all.sh`, `windows_vm_smoke.sh`, `disasm_check.sh` | cargo build; make them use `YERUX_BIN` |
-| Other | `doctests.sh`, `threads_stress.sh`, `channel_idle.sh`, `ci.sh` | cargo build or `cargo test` |
-| Release and CI | `scripts/release.sh`, `.github/workflows/ci.yml`, `selfhost/bootstrap.sh` | `cargo build --release --locked`, `cargo fmt --check`, cargo cache; replace with the seed bootstrap |
+| Other | `doctests.sh`, `threads_stress.sh`, `channel_idle.sh` | cargo build or `cargo test` |
+| Release and CI | `scripts/release.sh`, `.github/workflows/*.yml`, `tests/ci.sh` | done: they run on the signed seed (`tools/native_from_seed.sh`, pinned in `selfhost/seed.pin`); cargo is left in `tests/ci_rust.sh` and in optional CI jobs (`rust-legacy`, `windows*`, `rust-archives`). `selfhost/bootstrap.sh` still builds from a Rust seed when `YERUX_SEED` is set |
 | Docs | `CONTRIBUTING.md`, `tests/README.md`, `tools/fuzz/README.md`, bug report template | update the build instructions |
