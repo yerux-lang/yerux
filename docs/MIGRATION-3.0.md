@@ -165,3 +165,28 @@ wc -l src/*.rs src/*/*.rs
 # auxiliary rows: the quoted "name|command" lines of tests/run_all.sh, each with the scripts it calls, comments removed,
 # matched against cargo|target/(release|debug)/yerux and --backend-c|YERUX_CC|cc|gcc|clang|--keep-c|-fsanitize|yerux c
 ```
+
+## Inventory: programs verified only through the C backend
+
+Until now `tests/run_one.sh` in selfhost mode (the default of `tests/run_all.sh`) built every program with
+`--backend-c --runtime ...` and the native column was `SKIP`: about 600 programs had no native verification there.
+**Done:** the selfhost branch of `run_one.sh` now builds and runs each program **natively** and compares stdout, exit
+code and, when there is a `.stderr` golden, the whole stderr (not only the `panic:` lines) with `tests/expected/`.
+All 645 programs that have a golden (`tests/*.yx`, `examples/*.yx`, `examples/real/**`) pass natively against the
+existing goldens, 115 of them with a full `.stderr` match, so no golden had to change. The `e*` programs only run
+`check` and were never C-dependent. The C column stays `SKIP` in selfhost mode; it only runs with the legacy Rust
+driver (`tests/ci_rust.sh`, which also keeps the ASan column).
+
+Still verified through the C backend or `cc` (the list of what is left):
+
+| Script | Uses | Runs in `tests/ci.sh` | To do |
+|---|---|---|---|
+| `selfhost_codegen.sh` (8 `--backend-c`), `selfhost_project.sh` (8), `selfhost_test.sh` (10), `selfhost_package.sh` (2) | `build/run/test --backend-c`, and they compare with the Rust driver (`$seed`) | not in the AUX list (manual) | run native, replace the Rust comparison with saved output (`tests/selfhost/`) |
+| `selfhost_stage2.sh` (10), `selfhost_diagnostics.sh` (1), `separate.sh` (1) | `--backend-c`, `--separate` (C per-module cache) | skipped (`RUST_ONLY`) | stage2 on native; `--separate` has no native equivalent: retire with the C backend |
+| `doctests.sh` | `DOCTEST_BACKEND=selfhost` (legacy C mode) | yes, in native mode | drop the `selfhost`/`c` modes |
+| `fmt.sh`, `http.sh`, `json.sh`, `broken_pipe.sh`, `tsan_concurrency.sh`, `dist.sh` | C build, ASan/TSan through `cc`, or Rust-only flags | skipped (`RUST_ONLY`) | need a native sanitizer substitute (none yet: the ASan column is C only); the rest can move to native |
+| `a64_yx.sh`, `selfhost_binary_seed.sh`, `install_selfhost_release.sh`, `selfhost_cli.sh`, `selfhost_native.sh`, `selfhost_pe.sh`, `selfhost_project_templates.sh`, `clean_install.sh` | mention `YERUX_CC` or `--backend-c` only to prove that no `cc` is used | yes | nothing: they already check the native path |
+| `tools/fuzz/fuzz_selfhost.py`, `fuzz_valid.py`, `reduce_selfhost.py`, `tools/native_gaps.py` | build with `--backend-c` as the reference | no | switch the reference to the saved goldens |
+
+The one real loss of coverage is **ASan/UBSan on the C output** (`NO_ASAN=1` in selfhost mode already). A native
+equivalent (`--native-debug-alloc` plus guard pages) is not a replacement for UBSan and is open.

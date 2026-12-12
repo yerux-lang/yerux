@@ -55,23 +55,26 @@ esac
 
 c_res=PASS; n_res=PASS; a_res=PASS
 if [ "${YERUX_SELFHOST:-0}" = 1 ]; then
-  if ! "$Y" build "$f" --backend-c --runtime "${YERUX_RUNTIME:-$ROOT/target/selfhost/runtime}" -o "$T/c.bin" >/dev/null 2>"$T/buildc.err"; then
-    c_res=FAIL; n_res=SKIP; a_res=SKIP
-    { echo "== $name: selfhost build failed"; head -n 8 "$T/buildc.err"; } >>"$LOG"
+  # The selfhost driver builds and runs the program NATIVELY (no C backend, no cc) and compares stdout, exit code and,
+  # when there is one, the whole stderr with the saved reference results in tests/expected/ (the C column is SKIP).
+  native_flags=()
+  if [ "$name" = ra_shrinkwrap ]; then native_flags+=(--no-opt); fi
+  c_res=SKIP; a_res=SKIP
+  if ! "$Y" build "$f" "${native_flags[@]}" -o "$T/n.bin" >/dev/null 2>"$T/buildn.err"; then
+    n_res=FAIL
+    { echo "== $name: selfhost native build failed"; head -n 8 "$T/buildn.err"; } >>"$LOG"
   else
-    run_exe "$T/c.bin"
+    run_exe "$T/n.bin"
     if [ "$BLESS" = 1 ]; then
       cp "$T/stdout" "$EXP/$name.out"; echo "$CODE" >"$EXP/$name.code"
     elif [ ! -f "$EXP/$name.out" ] || [ ! -f "$EXP/$name.code" ]; then
-      c_res=NOGOLD
+      n_res=NOGOLD
     elif ! cmp -s "$T/stdout" "$EXP/$name.out" || [ "$CODE" != "$(cat "$EXP/$name.code")" ]; then
-      c_res=FAIL; { echo "== $name: selfhost differs from golden (code $CODE)"; diff "$EXP/$name.out" "$T/stdout" | head -n 6; } >>"$LOG"
+      n_res=FAIL; { echo "== $name: selfhost native differs from golden (code $CODE)"; diff "$EXP/$name.out" "$T/stdout" | head -n 6; } >>"$LOG"
     fi
-    # The selfhost C backend has no source-location table: compare only the stable "panic:" lines, not the "  at" frames.
-    if [ -f "$EXP/$name.stderr" ] && ! cmp -s <(grep '^panic:' "$T/stderr") <(grep '^panic:' "$EXP/$name.stderr"); then
-      c_res=FAIL; { echo "== $name: selfhost stderr differs from golden"; diff <(grep '^panic:' "$EXP/$name.stderr") <(grep '^panic:' "$T/stderr") | head -n 6; } >>"$LOG"
+    if [ -f "$EXP/$name.stderr" ] && ! cmp -s "$T/stderr" "$EXP/$name.stderr"; then
+      n_res=FAIL; { echo "== $name: selfhost native stderr differs from golden"; diff "$EXP/$name.stderr" "$T/stderr" | head -n 6; } >>"$LOG"
     fi
-    n_res=SKIP; a_res=SKIP
   fi
 else
 if ! "$Y" build "$f" -o "$T/c.bin" >/dev/null 2>"$T/buildc.err"; then
