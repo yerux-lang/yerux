@@ -75,14 +75,93 @@ current builds before acting on a row.
 
 ### Tests and scripts that still need cargo or `target/release/yerux`
 
-About 100 files under `tests/`, `scripts/`, `tools/`, `selfhost/` and `.github/` mention `target/release/yerux`;
-27 call `cargo` itself.
+Measured on 2026-12-12 on `origin/main` (`fe52e8a`) by `grep` over the tree, comments excluded. Counts are of files
+or `run_all.sh` rows; re-run the greps (listed under "How this was counted") before acting on a number.
 
-| Group | Files | Status |
-|---|---|---|
-| Suite runner | `tests/run_all.sh` | runs `cargo build --release` unless `YERUX_BIN` is set; the `lsp_cargo` entry is `cargo test -q --test lsp`; scripts that are not `YERUX_BIN`-aware are skipped in that mode |
-| Selfhost parity | `selfhost_lexer`, `_parser`, `_resolve`, `_sources`, `_types`, `_parity`, `_names`, `_fmt`, `_stage2`, `_native`, `tokens_dump` | compare against the Rust compiler; need saved reference output before it goes |
-| Cross-target | `a64_all.sh`, `a64_emu.py`, `win_smoke.sh`, `wine_all.sh`, `windows_vm_smoke.sh`, `disasm_check.sh` | cargo build; make them use `YERUX_BIN` |
-| Other | `doctests.sh`, `threads_stress.sh`, `channel_idle.sh` | cargo build or `cargo test` |
-| Release and CI | `scripts/release.sh`, `.github/workflows/*.yml`, `tests/ci.sh` | done: they run on the signed seed (`tools/native_from_seed.sh`, pinned in `selfhost/seed.pin`); cargo is left in `tests/ci_rust.sh` and in optional CI jobs (`rust-legacy`, `windows*`, `rust-archives`). `selfhost/bootstrap.sh` still builds from a Rust seed when `YERUX_SEED` is set |
-| Docs | `CONTRIBUTING.md`, `tests/README.md`, `tools/fuzz/README.md`, bug report template | update the build instructions |
+Already done: `tests/ci.sh` (needs neither Rust nor a C compiler for the Rust parts: it builds `target/selfhost-native`
+from the signed seed and runs `YERUX_NO_RUST=1 tests/run_all.sh`), `scripts/release.sh` (default path from the seed),
+`tests/clean_install.sh` (proves an installation runs with no cargo/rustc/cc), and the CI jobs; cargo stays only in
+`tests/ci_rust.sh` and the optional jobs `rust-legacy`, `windows*` and `rust-archives`.
+
+| Group | Files | Why it depends on Rust | Replacement plan |
+|---|---|---|---|
+| Rust-only gate | `tests/ci_rust.sh` (`cargo fmt`, `clippy`, `cargo build`, `cargo test`), row `lsp_cargo` (`cargo test -q --test lsp`), `tests/lsp.rs`, `tests/project_cli.rs` | they test `src/*.rs` itself | delete with `src/`. First port the 28 LSP integration checks to `tests/lsp_real.sh` (it already drives `yerux-self lsp`), so the coverage survives |
+| Suite runner | `tests/run_all.sh` | `RUST_ONLY` skips 30 scripts under `YERUX_NO_RUST=1` (see the next table); the non-`YERUX_BIN` path still builds with cargo | drop `RUST_ONLY`, the cargo fallback and `EXPLICIT_BIN`; every row must accept `YERUX_BIN` |
+| Differential vs the Rust compiler | rows `selfhost_parity`, `selfhost_lexer`, `selfhost_parser`, `selfhost_resolve`, `selfhost_types`, `selfhost_names`, `selfhost_fmt`, `selfhost_codegen` (`tests/selfhost_codegen.sh` needs `YERUX_SEED` = Rust binary), `tokens_dump`, `fuzz_compile`, `mutate_compile`, `conv_panic_wording`, `spec_conformance` | the oracle is the Rust output | freeze the oracle: write the reference outputs once (`tests/expected/rust/`) with the last Rust build, then compare the selfhost against the files. The fuzzers compare selfhost against itself (stage1 vs stage2) and against `check` verdicts saved in `tests/fuzz/` |
+| Cross-target | `tests/a64_all.sh`, `a64_emu.py`, rows `a64_net`, `a64_system`, `a64_process`, `a64_threads`, `a64_ffi`, `disasm_check.sh`, `win_smoke.sh`, `windows_vm_smoke.sh`, `pe_layout`, `wine_all.sh` | the AArch64/PE fuzzers and the disassembly check call the Rust `ir` and encoders as the x86-64 reference | `a64_all`: reference is the selfhost x86-64 `ir`; `disasm_check`: keep as an optional job with `objdump` only (no Rust); `win_smoke`/`windows_vm_smoke`: just accept `YERUX_BIN` (they only say "cargo build --release" in a message) |
+| Python/benchmarks | `bench/run.py`, `bench/concurrency.py`, `bench/concurrency_alloc.py` | `subprocess.run(["cargo","build",...])` | take `YERUX_BIN`; build nothing |
+| Tool rows | `tool_bench`, `tool_fmt`, `tool_doc`, `tool_add`, `packages`, `project_self_import`, `run_args`, `range_ir`, `inline_ir`, `panic_trace`, `gdb_native`, `modobj`, `cli_help`, `noopt_shortcircuit`, `lsp_vscode`, `minimake_errors`, `io_targets`, `native_shake`, `schedsim`, `broken_pipe`, `stack_overflow`, `parser_depth` | reference `target/release/yerux` (or `$YERUX`) as the compiler under test | mechanical: read the binary through `tests/native_bin.sh` as `btre.sh` and `chat.sh` do. `cli_help` compares against the Rust CLI table `src/cli_commands.tsv`: generate the expected text from `yerux-self help` and save it |
+| Bootstrap | `selfhost/bootstrap.sh` (`cargo build -q` when `YERUX_SEED` is unset), `tests/selfhost_stage2.sh`, `tests/golden_lib.sh` (`cargo build -q` for the seed) | build the first stage with Rust | use `tools/native_from_seed.sh`; keep `YERUX_SEED=` only as a documented way to use another verified seed |
+| Release | `scripts/release.sh` (`YERUX_RELEASE_RUST=1`, `YERUX_RELEASE_BIN`), `.github/workflows/{ci,release}.yml` (the optional Rust jobs) | the legacy Rust archives | delete those branches and jobs with `src/` |
+| Docs and templates | `README.md`, `CONTRIBUTING.md`, `tests/README.md`, `src/README.md`, `tools/fuzz/README.md`, `bench/README.md`, `examples/real/README.md`, `examples/real/frameworkapp/README.md`, `.github/ISSUE_TEMPLATE/bug_report.yml`, and the `cargo build --release` snippets in `docs/` that are release or CI instructions | build instructions | replace with `tools/native_from_seed.sh` and the installer; the user-facing examples already use `YERUX_BIN` |
+
+Totals: 77 files outside `docs/` mention `target/release/yerux`; 30 files outside `docs/` and `CHANGELOG.md` mention `cargo` (several only in a comment or an error message); 45 of the 93 `run_all.sh` rows reference cargo or the Rust binary, of which `RUST_ONLY` lists 30
+that `ci.sh` skips today.
+
+### Rust sources (`src/`)
+
+50 `.rs` files, 55,321 lines (the largest: `check.rs` 9,863, `x64.rs` 6,038, `syntax.rs` 5,891, `ir.rs` 4,517,
+`a64.rs` 2,274, `cgen.rs` 2,163, `lsp/ide.rs` 2,022, `opt.rs` 1,790, `lsp.rs` 1,690, `modules.rs` 1,412, `main.rs` 1,185).
+
+| Part | Files | Needed by | Replacement |
+|---|---|---|---|
+| Front end and checker | `syntax*`, `check*`, `modules`, `comptime`, `project/*` | the Rust compiler and, as oracle, the differential rows | selfhost `lexer/parser/resolve/types` (parity rows pass); the oracle is frozen as above |
+| Middle and x86-64 | `ir`, `opt`, `regalloc`, `layout`, `inline`, `x64*` | the Rust `--native`, `disasm_check`, `a64_all` reference | selfhost `lower`, `native`, `x64` |
+| AArch64 and PE | `a64*`, `elfdyn`, `x64/windows_net` | cross-target fuzzers | selfhost `a64`; fuzzers re-based on the selfhost x86-64 |
+| C backend | `cgen.rs`, `c_runtime.h`, `c_selfhost_*.h`, `c_selfhost_stage.c`, `dropscc`, `dwarf` | `--backend-c`, `separate`, ASAN rows | see the C section; `dwarf.rs` is the only gap that is not C (`build --dwarf`) |
+| Tools | `fmt`, `doc`, `bench`, `lsp*`, `lockwait`, `json`, `cli_help`, `cli_commands.tsv` | `fmt`, `doc`, `lsp`, `bench` commands | selfhost `fmt.yx`, `lsp.yx`, driver (all present) |
+| Driver | `main.rs` | `yerux` of 2.x | `yerux-self` |
+
+### The C backend and the corpus
+
+The corpus is `tests/*.yx`: 1,224 programs. 627 (`e*.yx`) are check-only rejections and need no backend. **The other
+597 are the runnable programs; all 597 run through the C backend**: in the default mode (`YERUX_SELFHOST=1`, which
+`run_all.sh` sets) `tests/run_one.sh` builds each with `--backend-c --runtime target/selfhost/runtime`, compares
+stdout, exit code and `panic:` lines against `tests/expected/*.out/.code/.stderr` (657 golden `.out` files exist), and
+**skips the native and sanitizer columns** (`n_res=SKIP`, `NO_ASAN=1`). So today the goldens are checked only by the C
+backend; the native backend is exercised by the auxiliary scripts, not the corpus. The legacy branch of `run_one.sh`
+(Rust `-o`, `--native`, `cc -fsanitize`) is dead once `YERUX_SELFHOST` is always 1.
+
+Auxiliary rows that need a C compiler, `--backend-c`, `yerux c` or the C runtime headers (16 of 93): `runtime_hostile`,
+`tsan_concurrency`, `fuzz_text` (ASAN), `selfhost_stage2`, `selfhost_native`, `selfhost_diagnostics`, `http`, `json`,
+`modules`, `ffi_native`, `fmt`, `doctests` (`DOCTEST_BACKEND=c|selfhost`), `dist`, `install_selfhost`, `separate`
+(and `clean_install`, which only names `cc` in order to forbid it). Other files that name the C backend:
+`tests/selfhost_project.sh`, `selfhost_test.sh`, `selfhost_package.sh`, `selfhost_codegen.sh`.
+
+Not C-related but still a gap: `build --dwarf` (the native backend rejects it; `--debug` builds) and `separate`
+(a per-module object cache, C only today).
+
+### Proposed order of retirement
+
+1. **Make the native backend the corpus oracle.** In `tests/run_one.sh` run each of the 597 programs with
+   `yerux-self build` (native) and compare to the same goldens; keep the C column for one release as a cross-check.
+   Triage the programs the native backend rejects (`lower: unsupported`, exit 3): each is either fixed or its golden
+   is marked `C only` until fixed. Nothing else can start before this: without it, removing C leaves the corpus
+   unchecked.
+2. **Freeze the Rust oracle.** Generate the reference outputs of the differential rows and the AArch64/disassembly
+   reference once, with the last Rust build; commit them; re-base the rows on the files. Port the `tests/lsp.rs` and `tests/project_cli.rs` checks
+   to `lsp_real.sh`. Empty `RUST_ONLY` by making each of its 30 scripts accept `YERUX_BIN` (mechanical for the tool
+   rows, real work for `selfhost_parity`, `selfhost_codegen`, `fuzz_*`, `cli_help`).
+3. **Move the remaining scripts off cargo**: `bench/*.py`, `selfhost/bootstrap.sh`, `golden_lib.sh`,
+   `selfhost_stage2.sh`, `win_smoke.sh`, `windows_vm_smoke.sh`, the doc and template text. At this point nothing outside
+   `src/`, `Cargo.*`, `tests/ci_rust.sh` and the optional jobs mentions cargo.
+4. **Retire the C backend** (no `cc` anywhere): drop `--backend-c`, `yerux c`, `--keep-c`, `--runtime` (C), `YERUX_CC*`,
+   `build --separate` (or re-implement it on `.yxo`, which `obj` already provides), the C columns and the 16 C-using
+   rows (re-point `doctests`, `http`, `json`, `modules`, `fmt`, `ffi_native` to native; `runtime_hostile` and
+   `tsan_concurrency` need a native sanitizer substitute or go to an optional Linux job with `cc`). Then delete
+   `cgen.rs`, `c_*.h`, `c_selfhost_stage.c`. Decide `--dwarf` here: port it or document `--debug`.
+5. **Delete the Rust implementation**: `src/*.rs`, `Cargo.toml`, `Cargo.lock`, `tests/ci_rust.sh`, the optional CI jobs,
+   `YERUX_RELEASE_RUST`, `install.sh --rust`, the Rust archives; update the docs listed above. Tag 3.0.0.
+
+Steps 1 and 2 are the long ones and block the rest; 3 can run in parallel with them.
+
+### How this was counted
+
+```sh
+ls tests/*.yx | wc -l; ls tests/e[0-9]*.yx | wc -l; ls tests/expected/*.out | wc -l
+grep -rlE '\bcargo\b' --exclude-dir={.git,target,docs} --exclude=CHANGELOG.md .
+grep -rl 'target/release/yerux' --exclude-dir={.git,target,docs} .
+wc -l src/*.rs src/*/*.rs
+# auxiliary rows: the quoted "name|command" lines of tests/run_all.sh, each with the scripts it calls, comments removed,
+# matched against cargo|target/(release|debug)/yerux and --backend-c|YERUX_CC|cc|gcc|clang|--keep-c|-fsanitize|yerux c
+```
