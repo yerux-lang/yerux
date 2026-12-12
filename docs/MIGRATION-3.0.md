@@ -48,3 +48,41 @@ drop those steps. Test expectations that pinned Rust output now compare against 
 
 Until 3.0.0 is released, 2.x installs with `--rust` (or `YERUX_SELFHOST=0`) keep working; that option goes away with
 the Rust compiler. Earlier history: [MIGRATING_2.0.md](MIGRATING_2.0.md).
+
+## Inventory: Rust-only CLI and cargo dependencies
+
+Measured on 2026-12-11 by comparing `yerux help COMMAND` of `target/release/yerux` (Rust, a stale 2.1.2 build) with
+`yerux-self` 2.2.0 (`/tmp/codex1-stage2-final-install`; there was no `target/selfhost-native/`). Rust flags that
+the stale build lacks (for example `new --template`) show as "selfhost only" and are not a real gap. Re-run it with
+current builds before acting on a row.
+
+### CLI
+
+| Subcommand / flag | Rust | Selfhost | Status for 3.0.0 |
+|---|---|---|---|
+| `check`, `ir`, `build`, `run`, `test`, `fmt`, `doc`, `lsp`, `bench`, `new`, `add`, `remove`, `lock`, `obj`, `version`, `doctor`, `tokens` | yes | yes | parity in name |
+| `c` (print generated C) | yes | yes (`--runtime`) | goes with the C backend |
+| `build --dwarf` | yes | rejected (exit 2); `--debug` builds | **gap**: port DWARF or document `--debug` as the replacement |
+| `build --separate` | yes | rejected (exit 2); `--obj MOD.yxo` exists | **gap**: decide between porting and removing (`tests/separate.sh`) |
+| `obj` | `--obj`, `--root` | `build`, `info`, `check` subcommands, `--root` | different syntax; document it |
+| `ir` | `--full`, `--no-opt` | same plus `--locked`, `--runtime` | parity |
+| `bench` | `--filter --runs --native --no-opt` | same plus `--backend-c --locked` | parity |
+| `doctor` | C compiler, backends, paths | native, timeout, flock, git; `cc` only for `--backend-c` | parity in intent; output differs |
+| `tokens` | yes | yes (`Id:..` format) | check `tests/tokens_dump.sh` format |
+| `--selfhost` (any command), `--backend-c` (Rust: default) | yes | n/a / opt-in | goes away with the Rust compiler |
+| `new --template`, `run --backend-c/--target/--debug/--release`, `build --emit-ast/--keep-c/--runtime`, `check --obj` | no (2.1.2 build) | yes | selfhost only |
+| `completions`, `init`, `update`, `ast-*`, `resolve-file`, `locals-file`, `types-file`, `tokens-positioned` | no | yes | selfhost only (internal ones are test hooks) |
+
+### Tests and scripts that still need cargo or `target/release/yerux`
+
+About 100 files under `tests/`, `scripts/`, `tools/`, `selfhost/` and `.github/` mention `target/release/yerux`;
+27 call `cargo` itself.
+
+| Group | Files | Status |
+|---|---|---|
+| Suite runner | `tests/run_all.sh` | runs `cargo build --release` unless `YERUX_BIN` is set; the `lsp_cargo` entry is `cargo test -q --test lsp`; scripts that are not `YERUX_BIN`-aware are skipped in that mode |
+| Selfhost parity | `selfhost_lexer`, `_parser`, `_resolve`, `_sources`, `_types`, `_parity`, `_names`, `_fmt`, `_stage2`, `_native`, `tokens_dump` | compare against the Rust compiler; need saved reference output before it goes |
+| Cross-target | `a64_all.sh`, `a64_emu.py`, `win_smoke.sh`, `wine_all.sh`, `windows_vm_smoke.sh`, `disasm_check.sh` | cargo build; make them use `YERUX_BIN` |
+| Other | `doctests.sh`, `threads_stress.sh`, `channel_idle.sh`, `ci.sh` | cargo build or `cargo test` |
+| Release and CI | `scripts/release.sh`, `.github/workflows/ci.yml`, `selfhost/bootstrap.sh` | `cargo build --release --locked`, `cargo fmt --check`, cargo cache; replace with the seed bootstrap |
+| Docs | `CONTRIBUTING.md`, `tests/README.md`, `tools/fuzz/README.md`, bug report template | update the build instructions |
