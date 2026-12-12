@@ -114,6 +114,7 @@ fi
       install -m 755 "$stage/$formatter" "$stage/$name/bin/$formatter"
     fi
   fi
+  if [[ -n "$selfhost" ]]; then install -m 755 install.sh "$stage/$name/install.sh"; fi
   install -m 644 VERSION README.md SPEC.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$stage/$name/"
   install -m 644 docs/{GUIDE,STDLIB,ERRORS,ITERATORS,GENERICS,CLONE,ARRAYS,RELEASING,SELFHOST}.md "$stage/$name/docs/"
 )

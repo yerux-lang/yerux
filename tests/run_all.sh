@@ -191,6 +191,7 @@ AUX=(
   "tokens_dump|bash tests/tokens_dump.sh"
   "win_smoke|bash tests/win_smoke.sh"
   "dist|bash tests/dist.sh"
+  "clean_install|bash tests/clean_install.sh"
   "tool_bench|bash tests/tool_bench.sh"
   "tool_fmt|bash tests/tool_fmt.sh"
   "tool_doc|bash tests/tool_doc.sh"
