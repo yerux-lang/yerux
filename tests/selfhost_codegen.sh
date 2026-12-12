@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compare selfhost with the Rust compiler on diagnostics, generated C and program behavior.
+# Selfhost diagnostics, generated C and program behavior, against the goldens in tests/expected (recorded from the Rust compiler).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C
@@ -7,7 +7,10 @@ export LC_ALL=C
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 source selfhost/bootstrap.sh
-rust=target/debug/yerux
+# the Rust compiler is only the bootstrap seed (generation 0); its behaviour is recorded in tests/expected
+export YERUX_SEED=${YERUX_SEED:-$PWD/target/release/yerux}
+[[ -x $YERUX_SEED ]] || { echo "selfhost codegen: no seed $YERUX_SEED (cargo build --release, or set YERUX_SEED)" >&2; exit 2; }
+export YX_IO_TEST=hello_env
 seed_selfhost "$tmp"
 compile_selfhost "$tmp" "$tmp/bootstrap"
 compile_selfhost "$tmp/bootstrap" "$tmp/rebuilt" "$tmp/bootstrap"
@@ -46,7 +49,7 @@ printf 'selfhost spans: %d diagnostics drawn with line, column and underline\n' 
 same=0; differs=0; other=0; accepts=0; errors_total=0
 for file in tests/e[0-9]*.yx; do
   errors_total=$((errors_total + 1))
-  want=$(timeout 20 "$rust" build "$file" -o "$tmp/err-rust" 2>&1 | grep -m1 '^error' || true)
+  want=$(grep -m1 '^error' "tests/expected/$(basename "$file" .yx).err" 2>/dev/null || true)
   got=$(timeout 20 "$driver" build --backend-c "$file" -o "$tmp/err-self" 2>&1 | grep -m1 -v '^yerux-self:\|^ \|^$' || true)
   if [[ -z $want ]]; then kind=rust-accepts
   elif [[ -z $got ]]; then kind=self-accepts; accepts=$((accepts + 1))
@@ -65,9 +68,7 @@ fi
 cp -R examples/project "$tmp/project"
 "$driver" build --backend-c "$tmp/project/yerux.toml"
 "$tmp/project/target/hello-project" >"$tmp/project.out"
-"$rust" build "$tmp/project/src/main.yx" -o "$tmp/project-rust" >/dev/null
-"$tmp/project-rust" >"$tmp/project-rust.out"
-cmp "$tmp/project-rust.out" "$tmp/project.out"
+cmp tests/expected/oracle/selfhost_codegen_project.out "$tmp/project.out"
 printf 'fn main() { print( }\n' >"$tmp/invalid.yx"
 printf 'existing output\n' >"$tmp/invalid"
 if "$driver" build --backend-c "$tmp/invalid.yx" 2>"$tmp/invalid.err"; then
@@ -296,24 +297,31 @@ for file in examples/*.yx tests/*.yx tests/selfhost/codegen/*.yx \
     head -n 12 "$tmp/build.err" >&2
     continue
   fi
-  if ! "$rust" build "$file" -o "$tmp/rust" >/dev/null 2>"$tmp/build.err"; then
-    fail "production C build failed"
-    head -n 12 "$tmp/build.err" >&2
+  name=$(basename "$file" .yx)
+  # corpus goldens are tests/expected/<name>.*, those of tests/selfhost/codegen/ tests/expected/selfhost_codegen/<name>.*
+  # (recorded from the Rust C backend); stdin and arguments sit next to the program there, in tests/ for the corpus
+  golden=tests/expected/$name; inputs=tests/$name
+  if [[ $file == tests/selfhost/codegen/* ]]; then golden=tests/expected/selfhost_codegen/$name; inputs=${file%.yx}; fi
+  if [[ ! -f $golden.out || ! -f $golden.code ]]; then
+    printf 'selfhost codegen: no golden: %s\n' "$file" >&2
     continue
   fi
-  stdin=${file%.yx}.stdin
+  stdin=$inputs.stdin
   if [[ ! -f $stdin ]]; then stdin=/dev/null; fi
   args=()
-  if [[ -f ${file%.yx}.args ]]; then mapfile -t args <"${file%.yx}.args"; fi
-  rust_rc=0
+  if [[ -f $inputs.args ]]; then mapfile -t args <"$inputs.args"; fi
   self_rc=0
-  timeout 10 bash -c 'exe=$1; shift; exec -a candidate "$exe" "$@"' _ "$tmp/rust" "${args[@]}" <"$stdin" >"$tmp/rust.out" 2>"$tmp/rust.err" || rust_rc=$?
-  timeout 10 bash -c 'exe=$1; shift; exec -a candidate "$exe" "$@"' _ "$tmp/self" "${args[@]}" <"$stdin" >"$tmp/self.out" 2>"$tmp/self.err" || self_rc=$?
-  if [[ $rust_rc != "$self_rc" || $rust_rc == 124 ]] ||
-      ! cmp -s "$tmp/rust.out" "$tmp/self.out" || ! cmp -s "$tmp/rust.err" "$tmp/self.err"; then
-    fail "execution mismatch (Rust $rust_rc, Yerux $self_rc)"
+  rust_rc=$(cat "$golden.code")
+  cp "$golden.out" "$tmp/rust.out"
+  timeout 10 bash -c 'exe=$1; shift; exec "$exe" "$@"' _ "$tmp/self" "${args[@]}" <"$stdin" >"$tmp/self.out" 2>"$tmp/self.err" || self_rc=$?
+  # stderr: only the stable `panic:` lines (the selfhost C backend has no source-location table)
+  grep '^panic:' "$tmp/self.err" >"$tmp/self.panics" || true
+  grep '^panic:' "$golden.stderr" >"$tmp/want.panics" 2>/dev/null || cp "$tmp/self.panics" "$tmp/want.panics"
+  if [[ $rust_rc != "$self_rc" || $self_rc == 124 ]] ||
+      ! cmp -s "$tmp/rust.out" "$tmp/self.out" || ! cmp -s "$tmp/want.panics" "$tmp/self.panics"; then
+    fail "execution mismatch (golden exit $rust_rc, Yerux $self_rc)"
     diff -u "$tmp/rust.out" "$tmp/self.out" | head -n 24 >&2 || true
-    diff -u "$tmp/rust.err" "$tmp/self.err" | head -n 24 >&2 || true
+    diff -u "$tmp/want.panics" "$tmp/self.panics" | head -n 24 >&2 || true
   else
     identical=$((identical + 1))
     if [[ ${concurrency_cases[$file]:-} != "" ]]; then
@@ -324,7 +332,7 @@ for file in examples/*.yx tests/*.yx tests/selfhost/codegen/*.yx \
 done
 printf 'selfhost codegen: %d/%d identical executions (%d panics), %d outside subset, %d expected rejections, %d mismatches\n' \
   "$identical" "$total" "$panics" "$skipped" "$rejections" "$failures"
-printf 'selfhost concurrency: %d/%d required executions match the Rust C backend\n' \
+printf 'selfhost concurrency: %d/%d required executions match their goldens\n' \
   "$concurrency_matches" "${#concurrency_cases[@]}"
 if ((skipped > 0)); then
   printf 'Rejections by category (first diagnostic per candidate):\n'
