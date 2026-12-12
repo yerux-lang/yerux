@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The self-hosted driver rejects these programs with the same diagnostic as the Rust compiler (message, position,
+# The self-hosted driver rejects these programs with the diagnostics saved in tests/expected (native driver, no C backend) (message, position,
 # underline and notes: the goldens in tests/expected), and builds deeply nested legal programs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -7,14 +7,10 @@ export LC_ALL=C
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-if [[ -n ${SELFHOST_BIN_DIR:-} ]]; then bins=$SELFHOST_BIN_DIR
-else bash selfhost/bootstrap.sh "$tmp/bins"; bins=$tmp/bins; fi
-driver="$bins/yerux-self"
+driver="$(realpath "${1:-${SELFHOST_BIN_DIR:-target/selfhost-native}/yerux-self}")"
+export YERUX_CC=/no/existe   # native only: no C backend, no cc
 failures=0
-backend=(--backend-c)
-if [[ -x $bins/lower && -x $bins/x64 && -f $bins/runtime/native-library.ast ]]; then
-  backend=()
-fi
+backend=()
 
 # Lexer, parser and checker diagnostics: the whole text.
 full=(
@@ -48,7 +44,7 @@ for name in "${full[@]}"; do
 done
 
 # ELF builds reject invalid instantiations before the emitter can publish an executable.
-if ((${#backend[@]} == 0)); then
+if true; then
   for name in e2569_generic_expansion e2636_generic_function_item_bound; do
     status=0
     timeout 30 "$driver" build "tests/$name.yx" -o "$tmp/$name" >"$tmp/out" 2>"$tmp/err" || status=$?

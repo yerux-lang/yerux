@@ -181,8 +181,8 @@ Still verified through the C backend or `cc` (the list of what is left):
 
 | Script | Uses | Runs in `tests/ci.sh` | To do |
 |---|---|---|---|
-| `selfhost_codegen.sh` (8 `--backend-c`), `selfhost_project.sh` (8), `selfhost_test.sh` (10), `selfhost_package.sh` (2) | `build/run/test --backend-c`, and they compare with the Rust driver (`$seed`) | not in the AUX list (manual) | run native, replace the Rust comparison with saved output (`tests/selfhost/`) |
-| `selfhost_stage2.sh` (10), `selfhost_diagnostics.sh` (1), `separate.sh` (1) | `--backend-c`, `--separate` (C per-module cache) | skipped (`RUST_ONLY`) | stage2 on native; `--separate` has no native equivalent: retire with the C backend |
+| `selfhost_codegen.sh`, `selfhost_project.sh`, `selfhost_test.sh`, `selfhost_package.sh`, `selfhost_diagnostics.sh` | **migrated**: native driver, no Rust seed, no `--backend-c`, saved goldens (`tests/selfhost/test_runner/`); now in the `run_all.sh` script list | yes | none. `selfhost_codegen_c.sh` keeps the generated-C/bootstrap half (needs `cc`, retires with the C backend) |
+| `selfhost_stage2.sh` (10), `separate.sh` (1), `selfhost_codegen_c.sh` | `--backend-c`, `--separate` (C per-module cache) | skipped (`RUST_ONLY`) | stage2 on native; `--separate` has no native equivalent: retire with the C backend |
 | `doctests.sh` | `DOCTEST_BACKEND=selfhost` (legacy C mode) | yes, in native mode | drop the `selfhost`/`c` modes |
 | `fmt.sh`, `http.sh`, `json.sh`, `broken_pipe.sh`, `tsan_concurrency.sh`, `dist.sh` | C build, ASan/TSan through `cc`, or Rust-only flags | skipped (`RUST_ONLY`) | need a native sanitizer substitute (none yet: the ASan column is C only); the rest can move to native |
 | `a64_yx.sh`, `selfhost_binary_seed.sh`, `install_selfhost_release.sh`, `selfhost_cli.sh`, `selfhost_native.sh`, `selfhost_pe.sh`, `selfhost_project_templates.sh`, `clean_install.sh` | mention `YERUX_CC` or `--backend-c` only to prove that no `cc` is used | yes | nothing: they already check the native path |

@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Exercise the test runner with an existing stage installation.
+# Exercise the test runner of the native selfhost driver (no Rust compiler, no C backend, no cc).
+#   tests/selfhost_test.sh [DRIVER]    output is compared with tests/selfhost/test_runner/*.golden
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-seed="$(realpath "${YERUX:-target/debug/yerux}")"
-driver="$(realpath "${1:-target/selfhost/yerux-self}")"
+driver="$(realpath "${1:-${YERUX:-target/selfhost-native/yerux-self}}")"
+seed="$driver"
+gold="$ROOT/tests/selfhost/test_runner"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/cases/.hidden"
@@ -23,15 +25,16 @@ printf '%s\n' '// test "not a test"' >"$tmp/cases/comment.yx"
 printf '%s\n' 'test "excluded" { panic("hidden directory") }' >"$tmp/cases/.hidden/test.yx"
 printf '%s\n' 'test "last" { assert(true) }' >"$tmp/cases/z.yx"
 
-"$seed" test "$tmp/cases" >"$tmp/rust.out"
-"$driver" test --backend-c "$tmp/cases" >"$tmp/selfhost.out"
-cmp "$tmp/rust.out" "$tmp/selfhost.out"
+"$driver" test "$tmp/cases" >"$tmp/selfhost.out"
+sed "s|$tmp|TMP|g" "$tmp/selfhost.out" >"$tmp/selfhost.norm"
+if [ "${UPDATE_GOLDEN:-0}" = 1 ]; then mkdir -p "$gold"; cp "$tmp/selfhost.norm" "$gold/cases.golden"; fi
+cmp "$gold/cases.golden" "$tmp/selfhost.norm"
 grep -Fxq 'test result: ok. 3 passed; 0 failed' "$tmp/selfhost.out"
 
-(cd "$tmp/cases" && YERUX_SELFHOST="$driver" "$seed" --selfhost test --backend-c --filter 'suma ✓' --no-opt) >"$tmp/filtered"
+(cd "$tmp/cases" && "$driver" test --filter 'suma ✓' --no-opt) >"$tmp/filtered"
 grep -Fxq '  ok    suma ✓' "$tmp/filtered"
 grep -Fxq 'test result: ok. 1 passed; 0 failed' "$tmp/filtered"
-"$driver" test --backend-c "$tmp/cases/a cases.yx" --filter missing >"$tmp/empty"
+"$driver" test "$tmp/cases/a cases.yx" --filter missing >"$tmp/empty"
 grep -Fq 'no tests found' "$tmp/empty"
 
 cat >"$tmp/fail.yx" <<'YX'
@@ -40,7 +43,7 @@ test "type error" { let wrong: Int = false }
 test "still runs" { assert(true) }
 YX
 status=0
-"$driver" test --backend-c "$tmp/fail.yx" >"$tmp/failed" 2>"$tmp/stderr" || status=$?
+"$driver" test "$tmp/fail.yx" >"$tmp/failed" 2>"$tmp/stderr" || status=$?
 [[ "$status" == 1 ]]
 grep -Fxq '        | before panic' "$tmp/failed"
 grep -Fq 'assertion failed' "$tmp/failed"
@@ -60,21 +63,16 @@ SH
 chmod +x "$tmp/bin/timeout"
 printf '%s\n' 'test "never returns" { while true {} }' >"$tmp/timeout.yx"
 status=0
-REAL_TIMEOUT="$real_timeout" PATH="$tmp/bin:$PATH" "$driver" test --backend-c "$tmp/timeout.yx" >"$tmp/timed-out" || status=$?
+REAL_TIMEOUT="$real_timeout" PATH="$tmp/bin:$PATH" "$driver" test "$tmp/timeout.yx" >"$tmp/timed-out" || status=$?
 [[ "$status" == 1 ]]
 grep -Fxq '        exit code 124' "$tmp/timed-out"
 grep -Fxq 'test result: FAILED. 0 passed; 1 failed' "$tmp/timed-out"
 
-stages=$(dirname "$driver")
-native=0
-if [[ $(uname -sm) == 'Linux x86_64' && -x "$stages/lower" && -x "$stages/x64" &&
-    -s "$stages/runtime/native-library.ast" ]]; then
-  native=1
-fi
+native=1
 if ((native)); then
   YERUX_CC="$tmp/no-cc" "$driver" test "$tmp/cases" --native >"$tmp/native"
-  cmp "$tmp/rust.out" "$tmp/native"
-  YERUX_SELFHOST="$driver" YERUX_CC="$tmp/no-cc" "$seed" test --selfhost --native \
+  sed "s|$tmp|TMP|g" "$tmp/native" | cmp "$gold/cases.golden" -
+  YERUX_CC="$tmp/no-cc" "$driver" test --native \
     "$tmp/cases/a cases.yx" --filter second >"$tmp/native-filtered"
   grep -Fxq 'test result: ok. 1 passed; 0 failed' "$tmp/native-filtered"
   printf '%s\n' 'test "native panic" { assert_eq(1, 2) }' >"$tmp/native-fail.yx"
@@ -98,32 +96,33 @@ cp "$tmp/cases/helper.yx" "$project/src/"
 cp "$tmp/cases/a cases.yx" "$project/tests/check.yx"
 printf '%s\n' 'test "excluded" { assert(false) }' >"$project/tests/nested/bad.yx"
 locked_test() {
-  (cd "$project" && YERUX_SELFHOST="$driver" "$seed" test --selfhost --locked "$@")
+  (cd "$project" && "$driver" test --locked "$@")
 }
 
 status=0
-locked_test --backend-c >"$tmp/missing-lock" 2>&1 || status=$?
+locked_test >"$tmp/missing-lock" 2>&1 || status=$?
 [[ "$status" == 1 ]]
 grep -Fq 'yerux.lock' "$tmp/missing-lock"
 [[ ! -e "$project/yerux.lock" ]]
 (cd "$project" && "$seed" lock)
 cp "$project/yerux.lock" "$tmp/saved.lock"
-(cd "$project" && "$seed" test --locked) >"$tmp/locked-rust"
-locked_test --backend-c >"$tmp/locked"
-cmp "$tmp/locked-rust" "$tmp/locked"
+locked_test >"$tmp/locked"
+sed "s|$tmp|TMP|g" "$tmp/locked" >"$tmp/locked.norm"
+if [ "${UPDATE_GOLDEN:-0}" = 1 ]; then cp "$tmp/locked.norm" "$gold/locked.golden"; fi
+cmp "$gold/locked.golden" "$tmp/locked.norm"
 if ((native)); then
   locked_test --native --filter second >"$tmp/native-locked"
   grep -Fxq 'test result: ok. 1 passed; 0 failed' "$tmp/native-locked"
 fi
 sed -i 's/1.0.0/2.0.0/' "$project/yerux.toml"
 status=0
-locked_test --backend-c >"$tmp/stale-lock" 2>&1 || status=$?
+locked_test >"$tmp/stale-lock" 2>&1 || status=$?
 [[ "$status" == 1 ]]
 grep -Fq 'yerux.lock' "$tmp/stale-lock"
 cmp "$tmp/saved.lock" "$project/yerux.lock"
 printf '%s\n' 'helper = "../elsewhere"' >>"$project/yerux.toml"
 status=0
-locked_test --backend-c >"$tmp/deps-lock" 2>&1 || status=$?
+locked_test >"$tmp/deps-lock" 2>&1 || status=$?
 [[ "$status" == 1 ]]
 grep -Fq 'realpath:' "$tmp/deps-lock"
 status=0
@@ -137,7 +136,7 @@ mkdir -p "$tmp/polls/src" "$tmp/polls/tests"
 printf '[package]\nname = "polls"\nversion = "0.1.0"\n' >"$tmp/polls/yerux.toml"
 echo 'pub fn one() -> Int { return 1 }' >"$tmp/polls/src/polls.yx"
 printf 'import polls\ntest "one" { assert_eq(polls.one(), 1) }\n' >"$tmp/polls/tests/polls.yx"
-(cd "$tmp/polls" && "$driver" test --backend-c) >"$tmp/polls.out"
+(cd "$tmp/polls" && "$driver" test) >"$tmp/polls.out"
 grep -Fxq 'test result: ok. 1 passed; 0 failed' "$tmp/polls.out"
 
 status=0

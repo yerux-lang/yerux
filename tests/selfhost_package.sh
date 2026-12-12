@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# Build only the package companion, using the same driver invocation as bootstrap.
+# Package companion and the driver's lock/new/add/remove, on the native selfhost driver (no Rust compiler, no C backend,
+# no cc). `tests/selfhost_package.sh [DRIVER]`; the lock format is checked against the independent package tool.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
-seed="$(realpath "${YERUX:-target/debug/yerux}")"
-driver="$(realpath "${1:-target/selfhost/yerux-self}")"
+driver="$(realpath "${1:-${YERUX:-target/selfhost-native/yerux-self}}")"
+seed="$driver"
+export YERUX_CC=/no/existe
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-"$driver" build selfhost/package_tool.yx --stage -o "$tmp/package-tool"
+"$driver" build selfhost/package_tool.yx -o "$tmp/package-tool"
 mkdir "$tmp/project"
 cd "$tmp/project"
 cat > yerux.toml <<'TOML'
@@ -25,7 +27,7 @@ cmp yerux.lock "$tmp/rendered"
 "$tmp/package-tool" check-lock
 mkdir tests
 printf '%s\n' 'test "independent lock check" { assert(true) }' > tests/sample.yx
-"$driver" test --backend-c --locked > "$tmp/run"
+"$driver" test --locked > "$tmp/run"
 grep -Fxq 'test result: ok. 1 passed; 0 failed' "$tmp/run"
 cmp yerux.lock "$tmp/rendered"
 
@@ -193,13 +195,13 @@ cmp yerux.lock "$tmp/head.lock"
 cd "$tmp"
 "$driver" new scaffold > "$tmp/created"
 grep -Fxq 'created project: scaffold' "$tmp/created"
-"$seed" new "$tmp/rust/scaffold"
-cmp scaffold/yerux.toml rust/scaffold/yerux.toml
-cmp scaffold/src/main.yx rust/scaffold/src/main.yx
+grep -Fxq 'name = "scaffold"' scaffold/yerux.toml
+grep -Fq 'fn main' scaffold/src/main.yx
+cp scaffold/src/main.yx "$tmp/scaffold-main.yx"
 test -d scaffold/tests
 if "$driver" new scaffold > "$tmp/out" 2> "$tmp/error"; then exit 1; fi
 grep -Fq 'project files already exist' "$tmp/error"
-cmp scaffold/src/main.yx rust/scaffold/src/main.yx
+cmp scaffold/src/main.yx "$tmp/scaffold-main.yx"
 mkdir 'direct path #fixture'
 printf '[package]\nname = "direct"\nversion = "0.2.0"\n' > 'direct path #fixture/yerux.toml'
 cd scaffold
@@ -344,9 +346,9 @@ fn main() {
   print("SemVer precedence ok")
 }
 YX
-"$driver" build --backend-c "$tmp/version_order.yx" -o "$tmp/order"
+"$driver" build "$tmp/version_order.yx" -o "$tmp/order"
 "$tmp/order" > "$tmp/order.selfhost"
-"$seed" run "$tmp/version_order.yx" --native > "$tmp/order.native"
+"$driver" run "$tmp/version_order.yx" > "$tmp/order.native"
 cmp "$tmp/order.selfhost" "$tmp/order.native"
 grep -Fxq 'SemVer precedence ok' "$tmp/order.selfhost"
-printf 'selfhost packages: SemVer, path and Git graphs, Rust lock parity and independent validation ok\n'
+printf 'selfhost packages: SemVer, path and Git graphs, lock format and independent validation ok\n'
