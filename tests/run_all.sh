@@ -14,10 +14,9 @@
 #            --serial       one job (debugging)
 #   Concurrent runs queue on /tmp/yerux-run_all.lock; RUN_ALL_NOLOCK=1 skips the lock.
 # Checks per program (tests/run_one.sh):
-#   C      : C backend stdout + exit code vs tests/expected/<name>.out/.code
-#   NATIVE : same on --native (SKIP when "native backend: ..." rejects it)
-#   Runtime stderr is checked against tests/expected/<name>.stderr when supplied.
-#   ASAN   : C output built with -fsanitize=address,undefined, must be clean
+#   NATIVE : stdout + exit code (+ whole stderr when supplied) vs tests/expected/<name>.out/.code. The selfhost driver
+#            builds natively; the C column is SKIP (it is only used by the legacy Rust driver, tests/ci_rust.sh)
+#   ASAN   : (legacy Rust driver only) C output built with -fsanitize=address,undefined, must be clean
 #   ERR    : e*.yx must fail `check` with stderr == <name>.err
 # Timeouts scale with the load average (per CPU); a timed-out run is repeated once with twice the time.
 # Programs are independent, so they run in parallel; output is printed in a fixed order afterwards.
