@@ -66,6 +66,7 @@ The VS Code extension lives in `editors/vscode`.
   [iterators](docs/ITERATORS.md), [errors](docs/ERRORS.md), [concurrency](docs/CONCURRENCY.md),
   [arrays and slices](docs/ARRAYS.md), [ranges](docs/RANGES.md), [compile-time evaluation](docs/COMPTIME.md),
   [FFI](docs/FFI.md), [packages](docs/PACKAGES.md).
+- Planned for 3.0.0: [retiring the Rust compiler and the C backend](docs/MIGRATION-3.0.md).
 - Without Rust or `cc`: [what works, what does not, and the binary seed](docs/TOOLCHAIN_FREE.md).
 - Tools: [language server](docs/LSP.md) and [VS Code extension](editors/vscode/README.md), [self-hosting](docs/SELFHOST.md),
   [running the test suite](docs/TESTING.md), [performance](docs/PERF.md).

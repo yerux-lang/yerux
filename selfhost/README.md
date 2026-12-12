@@ -109,8 +109,8 @@ Run a subset with `tests/run_all.sh REGEX`; the selfhost scripts are listed in `
 
 | Test | What it pins |
 |---|---|
-| `selfhost_lexer`, `selfhost_parser` | tokens and AST equal to the Rust ones |
-| `selfhost_resolve`, `selfhost_sources` | linked tree and file order equal to the Rust ones |
+| `selfhost_lexer`, `selfhost_parser` | tokens and AST equal to the saved reference output |
+| `selfhost_resolve`, `selfhost_sources` | linked tree and file order equal to the saved reference output |
 | `selfhost_types`, `selfhost_diagnostics`, `selfhost_parity` | accepts/rejects and diagnostics equal to `yerux check` (`selfhost_parity.known` is the ratchet) |
 | `selfhost_names` | `check/names.yx` is not stale and does not deny a name the Rust checker knows |
 | `selfhost_fmt` | formatter output |
