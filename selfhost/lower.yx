@@ -17,6 +17,7 @@
 // Recursive boxes and lists use iterative cleanup.
 import front.ast
 import ir
+import backend.optimize
 import front.locals
 import check.type_terms
 import check.comptime
@@ -9434,8 +9435,17 @@ fn main() {
     env.exit(checker_command(args.at(1), args.at(2), args.at(3), limit))
     return
   }
-  if args.len() != 4 {
-    io.eprintln("usage: lower FILE.ast SOURCE.yx LIBRARY.ast")
+  var full = true
+  var optimized = false
+  var valid = args.len() >= 4
+  for i in 4..args.len() {
+    let argument = args.at(i)
+    if argument == "--brief" && full { full = false }
+    else if argument == "--optimize" && !optimized { optimized = true }
+    else { valid = false }
+  }
+  if !valid {
+    io.eprintln("usage: lower FILE.ast SOURCE.yx LIBRARY.ast [--brief] [--optimize]")
     env.exit(2)
     return
   }
@@ -9561,7 +9571,11 @@ fn main() {
     l.checked.expressions.set(node, String.from("ThreadDone"))
     l.completed.push(closure)
   }
-  let result = program(l, file.nodes)
-  let text = ir.show(result)
-  print(text.slice(0, text.len() - 1))
+  var result = program(l, file.nodes)
+  if optimized { optimize.run(result) }
+  let text = ir.dump(result, full)
+  match io.write_stdout(text) {
+    Ok(_) => {}
+    Err(_) => { env.exit(1) }
+  }
 }

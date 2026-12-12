@@ -32,6 +32,7 @@ diff -rq "$tmp/gen1/runtime" "$tmp/gen2/runtime" || status=1
 printf 'fn main() { print(6 * 7) }\n' >"$tmp/hello.yx"
 "$tmp/gen2/yerux-self" build --backend-c "$tmp/hello.yx" -o "$tmp/hello"
 [[ $("$tmp/hello") == 42 ]] || { printf 'selfhost stage2: generation 2 miscompiled a program\n' >&2; status=1; }
+SEPARATE_C_BOOTSTRAP=1 Y="$tmp/gen2/yerux-self" bash tests/separate.sh
 cat >"$tmp/bench.yx" <<'YX'
 import std.io
 bench "quiet" { print("child stdout"); io.eprintln("child stderr") }

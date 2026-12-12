@@ -7,6 +7,7 @@
 // anything the Rust driver (src/main.rs) has beyond these commands. Plan: docs/plan-2.0/selfhost.md.
 import std.env
 import std.fs
+import std.hash
 import std.io
 import std.path
 import std.process
@@ -29,12 +30,14 @@ struct Build {
   seen: List<String>,
   object_files: List<String>,
   keep_c: Bool,
+  separate_cache: String,
   diagnostics: Bool,
   // the program is one of the compiler stages: it runs on a large stack (c_selfhost_stage.c)
   stage: Bool,
   debug: Bool,
   debug_alloc: Bool,
   optimize: Bool,
+  full_ir: Bool,
 }
 
 struct SourceOverlay { file: String, buffer: String }
@@ -1000,6 +1003,10 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
     args.push(move linked_path)
     args.push(String.from(source))
     args.push(path.join(build.runtime, "native-library.ast"))
+    if mode == "ir" {
+      if !build.full_ir { args.push(String.from("--brief")) }
+      if build.optimize { args.push(String.from("--optimize")) }
+    }
     match invoke(lower, args, "lowering {source}") {
       None => { return false }
       Some(ir) => {
@@ -1034,12 +1041,16 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
       Some(rows) => { return io.write_stdout(rows).is_ok() }
     }
   }
+  if build.separate_cache.len() > 0 {
+    args.push(String.from("--separate"))
+    args.push(String.from(build.work))
+  }
   if build.debug { args.push(String.from("full")) }
   match invoke(generator, args, "checking and generating C for {source}") {
     None => { return false }
     Some(body) => {
       if mode == "c" { return emit_c(build, body, output) }
-      if !write(c_file, body) { return false }
+      if (build.separate_cache.len() == 0 || build.keep_c) && !write(c_file, body) { return false }
     }
   }
 
@@ -1055,8 +1066,13 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
   }
 
   let exe = path.join(build.work, "program")
-  args = String.from("-std=gnu11,-w,-fno-math-errno,-ffp-contract=off,-pthread,-I").split(",")
-  args.push(String.from(build.runtime))
+  let options = c_options(build)
+  var cc = env.get_or("YERUX_CC", "cc")
+  if cc.len() == 0 { cc = String.from("cc") }
+  if build.separate_cache.len() > 0 {
+    return compile_units(build, cc, options, exe) && move_output(exe, output)
+  }
+  args = c_flags(build.runtime)
   args.push(move c_file)
   args.push(String.from("-o"))
   args.push(String.from(exe))
@@ -1065,6 +1081,22 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
     args.push(path.join(build.runtime, "c_selfhost_stage.c"))
   }
   args.push(String.from("-lm"))
+  for flag in options { args.push(String.from(flag)) }
+  match invoke(cc, args, "compiling C for {source}") {
+    None => { return false }
+    Some(ok) => {}
+  }
+  return move_output(exe, output)
+}
+
+fn c_flags(runtime: view String) -> List<String> {
+  var args = String.from("-std=gnu11,-w,-fno-math-errno,-ffp-contract=off,-pthread,-I").split(",")
+  args.push(String.from(runtime))
+  return args
+}
+
+fn c_options(build: view Build) -> List<String> {
+  var args = List<String>.new()
   if build.optimize { args.push(String.from("-O2")) }
   else { args.push(String.from("-O0")) }
   if build.debug { args.push(String.from("-g")) }
@@ -1072,13 +1104,108 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
   for flag in flags.split(" ") {
     if flag.len() > 0 { args.push(String.from(flag)) }
   }
-  var cc = env.get_or("YERUX_CC", "cc")
-  if cc.len() == 0 { cc = String.from("cc") }
-  match invoke(cc, args, "compiling C for {source}") {
-    None => { return false }
-    Some(ok) => {}
+  return args
+}
+
+fn cache_field(data: mut String, field: view String) {
+  data.push_str("{field.len()}:{field}")
+}
+
+fn separate_digest(build: view Build, cc: view String, flags: view List<String>) -> Option<String> {
+  var args = List<String>.new()
+  args.push(String.from("--version"))
+  let version = invoke(cc, args, "checking the C compiler")?
+  args.set(0, String.from("-dumpmachine"))
+  let machine = invoke(cc, args, "checking the C compiler target")?
+  var data = String.from("selfhost-separate-1")
+  cache_field(data, cc)
+  cache_field(data, version)
+  cache_field(data, machine)
+  cache_field(data, "{flags.len()}")
+  for flag in flags { cache_field(data, flag) }
+  for key in ["CPATH", "C_INCLUDE_PATH", "GCC_EXEC_PREFIX", "COMPILER_PATH", "SOURCE_DATE_EPOCH"] {
+    let value = env.get_or(key, "")
+    cache_field(data, value)
   }
-  return move_output(exe, output)
+  for header in ["c_runtime.h", "c_selfhost_text.h", "c_selfhost_numeric.h",
+      "c_selfhost_sequences.h", "c_selfhost_process.h", "c_selfhost_heap.h"] {
+    let filename = path.join(build.runtime, header)
+    match fs.read_to_string(filename) {
+      Ok(body) => { cache_field(data, body) }
+      Err(error) => { report(filename, error.message); return None }
+    }
+  }
+  match fs.read_to_string(path.join(build.work, "shared.h")) {
+    Ok(body) => { cache_field(data, body) }
+    Err(error) => { report("separate", "the C generator did not produce translation units"); return None }
+  }
+  return Some(hash.sha256(data))
+}
+
+fn compile_units(build: view Build, cc: view String, options: view List<String>, exe: view String) -> Bool {
+  var flags = c_flags(build.runtime)
+  for flag in options { flags.push(String.from(flag)) }
+  let cache = String.from(build.separate_cache)
+  var args = List<String>.new()
+  args.push(String.from("-p"))
+  args.push(String.from("--"))
+  args.push(String.from(cache))
+  if invoke("mkdir", args, "creating the separate compilation cache").is_none() { return false }
+  let digest = match separate_digest(build, cc, flags) {
+    Some(value) => { move value }
+    None => { return false }
+  }
+  args.clear()
+  args.push(String.from("-d"))
+  args.push(String.from("--"))
+  args.push(path.join(cache, ".build.XXXXXX"))
+  let scratch = match invoke("mktemp", args, "creating the separate compilation work directory") {
+    Some(output) => { output.slice(0, output.len() - 1) }
+    None => { return false }
+  }
+  let success = link_units(build.work, cache, scratch, cc, flags, options, digest, exe)
+  return remove_work(scratch) && success
+}
+
+fn link_units(work: view String, cache: view String, scratch: view String, cc: view String,
+    flags: view List<String>, options: view List<String>, digest: view String, exe: view String) -> Bool {
+  var objects = List<String>.new()
+  var reused = 0
+  let temporary = path.join(scratch, "unit.o")
+  while true {
+    let unit = objects.len()
+    let source = path.join(work, "unit-{unit}.c")
+    if !fs.is_file(source) { break }
+    let body = match fs.read_to_string(source) {
+      Ok(contents) => { move contents }
+      Err(error) => { report(source, error.message); return false }
+    }
+    let key = hash.sha256("{digest}{body}")
+    let object = path.join(cache, "{key}.o")
+    if fs.is_file(object) { reused = reused + 1 }
+    else {
+      var args = List<String>.new()
+      for flag in flags { args.push(String.from(flag)) }
+      args.push(String.from("-c"))
+      args.push(move source)
+      args.push(String.from("-o"))
+      args.push(String.from(temporary))
+      if invoke(cc, args, "compiling C translation unit {unit}").is_none() { return false }
+      if !move_output(temporary, object) { return false }
+    }
+    objects.push(move object)
+  }
+  if objects.len() == 0 { report("separate", "no translation units"); return false }
+  var args = List<String>.new()
+  args.push(String.from("-pthread"))
+  args.push(String.from("-o"))
+  args.push(String.from(exe))
+  for object in objects { args.push(String.from(object)) }
+  args.push(String.from("-lm"))
+  for flag in options { args.push(String.from(flag)) }
+  if invoke(cc, args, "linking the C translation units").is_none() { return false }
+  io.eprintln("separate: {objects.len()} unit(s), {reused} reused")
+  return true
 }
 
 fn publish(file: view String, output: view String, contents: view String) -> Bool {
@@ -1472,7 +1599,8 @@ fn run_blocks(cli: view List<String>) -> Int {
           root: path.parent(source),
           packages: copy_packages(packages), overlays: List<SourceOverlay>.new(), routes: String.new(), imported: String.new(),
           work: created.slice(0, created.len() - 1), seen: List<String>.new(), object_files: List<String>.new(),
-          keep_c: false, diagnostics: false, stage: false, debug: false, debug_alloc: false, optimize: optimize,
+          separate_cache: String.new(),
+          keep_c: false, diagnostics: false, stage: false, debug: false, debug_alloc: false, optimize: optimize, full_ir: false,
         }
         block_file(build, source, shown, filter, mode, runs, counts)
         args.clear()
@@ -1725,7 +1853,8 @@ fn run_lsp_check(cli: view List<String>) -> Int {
       var build = Build {
         runtime: path.join(stages, "runtime"), stages: String.from(stages), native_emitter: String.new(), windows: false,
         root: path.parent(filename), packages: move packages, overlays: move overlays, routes: String.new(), imported: String.new(),
-        work: created.trim_end(), seen: List<String>.new(), object_files: List<String>.new(), keep_c: false, diagnostics: true, stage: false, debug: false, debug_alloc: false, optimize: false,
+        separate_cache: String.new(),
+        work: created.trim_end(), seen: List<String>.new(), object_files: List<String>.new(), keep_c: false, diagnostics: true, stage: false, debug: false, debug_alloc: false, optimize: false, full_ir: false,
       }
       // '@' cannot appear in an import name, so this key cannot shadow a module.
       var status = 1
@@ -2078,6 +2207,7 @@ fn main() {
   var sources = String.new()
   var target = String.new()
   var backend_c = false
+  var separate = false
   var native = false
   var program_args = List<String>.new()
   let run = cli.len() > 1 && cli.at(1) == "run"
@@ -2090,7 +2220,10 @@ fn main() {
   }
   while i < cli.len() {
     let arg = String.from(cli.at(i))
-    if arg == "--help" || arg == "-h" { usage(); return }
+    if arg == "--help" || arg == "-h" {
+      if mode == "ir" { let shown = cli_help.help("ir") } else { usage() }
+      return
+    }
     if run && arg == "--" {
       for at in (i + 1)..cli.len() { program_args.push(String.from(cli.at(at))) }
       break
@@ -2100,6 +2233,7 @@ fn main() {
     else if arg == "--native" && mode == "build" { native = true }
     else if arg == "--backend-c" && mode == "build" { backend_c = true }
     else if arg == "--keep-c" { keep_c = true }
+    else if arg == "--separate" && mode == "build" { separate = true }
     else if arg == "--debug" { debug = true }
     else if arg == "--native-debug-alloc" && mode == "build" { debug_alloc = true }
     else if arg == "--release" { release = true }
@@ -2130,7 +2264,7 @@ fn main() {
   if objects.len() > 0 && (stage2 || stage || (mode != "build" && mode != "check")) {
     report("--obj", "requires build, run or check"); env.exit(2); return
   }
-  if mode == "ir" && (!full_ir || !no_opt || input.len() == 0 || output.len() > 0 || debug || release) {
+  if mode == "ir" && (input.len() == 0 || output.len() > 0 || stage2 || debug_alloc) {
     let shown = cli_help.help("ir")
     env.exit(2)
     return
@@ -2144,7 +2278,12 @@ fn main() {
     env.exit(2)
     return
   }
-  if mode == "build" && !backend_c && !keep_c && !stage && !stage2 { mode = String.from("native") }
+  if separate && (native || target.len() > 0 || stage || stage2 || debug_alloc || mode != "build") {
+    report("--separate", "requires the C backend")
+    env.exit(2)
+    return
+  }
+  if mode == "build" && !backend_c && !separate && !keep_c && !stage && !stage2 { mode = String.from("native") }
   let windows = target == "windows"
   if windows && run { report("--target windows", "use build to produce a Windows executable"); env.exit(2); return }
   if target.len() > 0 && mode != "native" {
@@ -2264,11 +2403,22 @@ fn main() {
   match invoke("mktemp", args, "creating build directory") {
     None => { env.exit(1) }
     Some(created) => {
+      var separate_cache = String.new()
+      if separate {
+        separate_cache = env.get_or("YERUX_CACHE", "")
+        if separate_cache.len() == 0 {
+          if run { separate_cache = "{path.with_extension(input, "")}.cache" }
+          else { separate_cache = "{output}.cache" }
+        }
+        // Object paths are passed to the compiler, where a leading '-' would be an option.
+        if !path.is_absolute(separate_cache) { separate_cache = "./{separate_cache}" }
+      }
       var build = Build {
         runtime: move runtime, stages: move stages, native_emitter: move emitter, windows: windows, root: path.parent(input),
         packages: move packages, overlays: List<SourceOverlay>.new(), routes: String.new(), imported: String.new(),
         work: created.slice(0, created.len() - 1), seen: List<String>.new(), object_files: List<String>.new(),
-        keep_c: keep_c, diagnostics: false, stage: stage, debug: debug, debug_alloc: debug_alloc, optimize: !(debug || no_opt),
+        separate_cache: move separate_cache,
+        keep_c: keep_c, diagnostics: false, stage: stage, debug: debug, debug_alloc: debug_alloc, optimize: !(debug || no_opt), full_ir: full_ir,
       }
       if run { output = path.join(build.work, "run") }
       var status = 1

@@ -1,0 +1,400 @@
+// Core IR passes used by the selfhost ir command. Registers can be reassigned,
+// so constants must agree at control-flow joins, and dead definitions are
+// removed using live-in sets from all successors.
+import ir
+
+const MIN_INT: Int = -9223372036854775807 - 1
+
+fn binary(op: view String, a: Int, b: Int) -> Option<Int> {
+  if op == "Add" { return a.checked_add(b) }
+  if op == "Sub" { return a.checked_sub(b) }
+  if op == "Mul" { return a.checked_mul(b) }
+  if op == "Div" || op == "Mod" {
+    if b == 0 || (a == MIN_INT && b == -1) { return None }
+    if op == "Div" { return Some(a / b) }
+    return Some(a % b)
+  }
+  if op == "Eq" { return Some(if a == b { 1 } else { 0 }) }
+  if op == "Ne" { return Some(if a != b { 1 } else { 0 }) }
+  if op == "Lt" { return Some(if a < b { 1 } else { 0 }) }
+  if op == "Le" { return Some(if a <= b { 1 } else { 0 }) }
+  if op == "Gt" { return Some(if a > b { 1 } else { 0 }) }
+  if op == "Ge" { return Some(if a >= b { 1 } else { 0 }) }
+  return None
+}
+
+fn value(values: view List<Option<Int>>, register: Int) -> Option<Int> {
+  match values.at(register) {
+    Some(n) => { return Some(n) }
+    None => { return None }
+  }
+}
+
+fn constant(i: view ir.Inst, values: view List<Option<Int>>) -> Option<Int> {
+  match i.kind {
+    Const => { return Some(i.n) }
+    Mov => { return value(values, i.a) }
+    Neg => {
+      match values.at(i.a) {
+        Some(n) => { return 0.checked_sub(n) }
+        None => { return None }
+      }
+    }
+    Not => {
+      match values.at(i.a) {
+        Some(n) => { return Some(if n % 2 == 0 { n + 1 } else { n - 1 }) }
+        None => { return None }
+      }
+    }
+    Binary => {
+      let a = value(values, i.a)?
+      let b = value(values, i.b)?
+      return binary(i.name, a, b)
+    }
+    Select => {
+      let test = value(values, i.a)?
+      return value(values, if test != 0 { i.b } else { i.c })
+    }
+    _ => { return None }
+  }
+}
+
+fn copy_values(values: view List<Option<Int>>) -> List<Option<Int>> {
+  var result = List<Option<Int>>.new()
+  for k in 0..values.len() { result.push(value(values, k)) }
+  return result
+}
+
+fn same_constant(a: view Option<Int>, b: view Option<Int>) -> Bool {
+  match a {
+    Some(x) => {
+      match b {
+        Some(y) => { return x == y }
+        None => { return false }
+      }
+    }
+    None => { return b.is_none() }
+  }
+}
+
+fn successors(term: view ir.Term) -> (Int, Int) {
+  match term {
+    Jump(to) => { return (to, -1) }
+    Branch(_, yes, no) => { return (yes, no) }
+    _ => { return (-1, -1) }
+  }
+}
+
+fn branch(term: view ir.Term, values: view List<Option<Int>>) -> Int {
+  match term {
+    Branch(test, yes, no) => {
+      if yes == no { return yes }
+      match values.at(test) {
+        Some(n) => { return if n != 0 { yes } else { no } }
+        None => {}
+      }
+    }
+    _ => {}
+  }
+  return -1
+}
+
+fn propagate(f: mut ir.Function) {
+  // An empty predecessor set is tracked separately from a reachable block
+  // whose incoming registers are all unknown.
+  var unknown = List<Option<Int>>.new()
+  for r in 0..f.registers { unknown.push(None) }
+  var entries = List<List<Option<Int>>>.new()
+  var reached = List<Bool>.new()
+  var queued = List<Bool>.new()
+  for b in 0..f.blocks.len() {
+    reached.push(false)
+    queued.push(false)
+    entries.push(List<Option<Int>>.new())
+  }
+  entries.set(0, move unknown)
+  reached.set(0, true)
+  var pending = List<Int>.new()
+  pending.push(0)
+  while pending.len() > 0 {
+    let b = pending.pop()
+    queued.set(b, false)
+    var values = copy_values(entries.at(b))
+    for i in f.blocks.at(b).insts {
+      if i.d >= 0 { values.set(i.d, constant(i, values)) }
+    }
+    let known = branch(f.blocks.at(b).term, values)
+    let targets = successors(f.blocks.at(b).term)
+    for next in [targets.0, targets.1] {
+      if next < 0 || (known >= 0 && known != next) { continue }
+      var changed = !reached.at(next)
+      if changed {
+        reached.set(next, true)
+        entries.set(next, copy_values(values))
+      } else {
+        for r in 0..f.registers {
+          if entries.at(next).at(r).is_some() && !same_constant(entries.at(next).at(r), values.at(r)) {
+            entries.at(next).set(r, None)
+            changed = true
+          }
+        }
+      }
+      if changed && !queued.at(next) {
+        pending.push(next)
+        queued.set(next, true)
+      }
+    }
+  }
+
+  for b in 0..f.blocks.len() {
+    if !reached.at(b) { continue }
+    var values = copy_values(entries.at(b))
+    for k in 0..f.blocks.at(b).insts.len() {
+      let dst = f.blocks.at(b).insts.at(k).d
+      if dst < 0 { continue }
+      let was_const = f.blocks.at(b).insts.at(k).kind == ir.Kind.Const
+      let folded = constant(f.blocks.at(b).insts.at(k), values)
+      match folded {
+        Some(n) => {
+          if !was_const {
+            f.blocks.at(b).insts.set(k, ir.Inst {
+              kind: ir.Kind.Const, d: dst, a: -1, b: -1, c: -1, n: n,
+              name: String.new(), args: List<Int>.new(),
+            })
+          }
+        }
+        None => {}
+      }
+      values.set(dst, move folded)
+    }
+    let target = branch(f.blocks.at(b).term, values)
+    if target >= 0 { f.blocks.at(b).term = ir.Term.Jump(target) }
+  }
+}
+
+fn pure(i: view ir.Inst) -> Bool {
+  match i.kind {
+    Const | Mov | Not | Text | VTable | FnAddr | Slot | Lea | LeaIndexed | Select => { return true }
+    Binary => {
+      return i.name == "Eq" || i.name == "Ne" || i.name == "Lt" ||
+        i.name == "Le" || i.name == "Gt" || i.name == "Ge"
+    }
+    _ => { return false }
+  }
+}
+
+fn register_c(i: view ir.Inst) -> Bool {
+  return i.kind == ir.Kind.Realloc || i.kind == ir.Kind.MemCopy ||
+    i.kind == ir.Kind.StoreIndexed || i.kind == ir.Kind.Select
+}
+
+fn mark_operands(i: view ir.Inst, live: mut List<Bool>) {
+  if i.a >= 0 { live.set(i.a, true) }
+  if i.b >= 0 { live.set(i.b, true) }
+  if register_c(i) { live.set(i.c, true) }
+  for r in i.args { live.set(r, true) }
+}
+
+fn terminator_input(term: view ir.Term) -> Int {
+  match term {
+    Branch(test, _, _) => { return test }
+    Return(result) => { return result }
+    _ => { return -1 }
+  }
+}
+
+fn live_out(term: view ir.Term, initial: view List<List<Bool>>, regs: Int) -> List<Bool> {
+  let edges = successors(term)
+  let used = terminator_input(term)
+  var live = List<Bool>.new()
+  for r in 0..regs {
+    live.push(r == used || (edges.0 >= 0 && initial.at(edges.0).at(r)) ||
+      (edges.1 >= 0 && initial.at(edges.1).at(r)))
+  }
+  return live
+}
+
+fn dead(i: view ir.Inst, live: view List<Bool>) -> Bool {
+  return i.d >= 0 && !live.at(i.d) && pure(i)
+}
+
+fn update_live(i: view ir.Inst, live: mut List<Bool>) {
+  if i.d >= 0 { live.set(i.d, false) }
+  mark_operands(i, live)
+}
+
+fn remove_dead(f: mut ir.Function) {
+  var incoming = List<List<Bool>>.new()
+  for b in 0..f.blocks.len() {
+    var empty = List<Bool>.new()
+    for r in 0..f.registers { empty.push(false) }
+    incoming.push(move empty)
+  }
+  var changed = true
+  while changed {
+    changed = false
+    for offset in 1..(f.blocks.len() + 1) {
+      let b = f.blocks.len() - offset
+      let block = f.blocks.at(b)
+      var live = live_out(block.term, incoming, f.registers)
+      for step in 1..(block.insts.len() + 1) {
+        let i = block.insts.at(block.insts.len() - step)
+        if !dead(i, live) { update_live(i, live) }
+      }
+      for r in 0..f.registers {
+        if live.at(r) != incoming.at(b).at(r) { changed = true }
+      }
+      incoming.set(b, move live)
+    }
+  }
+  for b in 0..f.blocks.len() {
+    var live = live_out(f.blocks.at(b).term, incoming, f.registers)
+    retain_live(f.blocks.at(b), live)
+  }
+}
+
+fn retain_live(block: mut ir.Block, live: mut List<Bool>) {
+  var kept = List<ir.Inst>.new()
+  while block.insts.len() > 0 {
+    let i = block.insts.pop()
+    if !dead(i, live) {
+      update_live(i, live)
+      kept.push(move i)
+    }
+  }
+  for k in 0..(kept.len() / 2) { kept.swap(k, kept.len() - k - 1) }
+  block.insts = move kept
+}
+
+fn jump_target(blocks: view List<ir.Block>, first: Int) -> Int {
+  var b = first
+  for step in 0..blocks.len() {
+    if blocks.at(b).insts.len() != 0 { return b }
+    match blocks.at(b).term {
+      Jump(next) => { b = next }
+      _ => { return b }
+    }
+  }
+  // Keep the edge unchanged if it enters a cycle of empty blocks.
+  return first
+}
+
+fn prune(f: mut ir.Function) {
+  for b in 0..f.blocks.len() {
+    match f.blocks.at(b).term {
+      Jump(to) => {
+        let next = jump_target(f.blocks, to)
+        f.blocks.at(b).term = ir.Term.Jump(next)
+      }
+      Branch(test, yes, no) => {
+        let pass = jump_target(f.blocks, yes)
+        let fail = jump_target(f.blocks, no)
+        if pass == fail { f.blocks.at(b).term = ir.Term.Jump(pass) }
+        else { f.blocks.at(b).term = ir.Term.Branch(test, pass, fail) }
+      }
+      _ => {}
+    }
+  }
+  var ids = List<Int>.new()
+  for b in 0..f.blocks.len() { ids.push(-1) }
+  var pending = List<Int>.new()
+  pending.push(0)
+  ids.set(0, 0)
+  while pending.len() > 0 {
+    let b = pending.pop()
+    let edges = successors(f.blocks.at(b).term)
+    for next in [edges.0, edges.1] {
+      if next >= 0 && ids.at(next) < 0 {
+        ids.set(next, 0)
+        pending.push(next)
+      }
+    }
+  }
+  var count = 0
+  for b in 0..ids.len() {
+    if ids.at(b) >= 0 {
+      ids.set(b, count)
+      count = count + 1
+    }
+  }
+  var kept = List<ir.Block>.new()
+  while f.blocks.len() > 0 {
+    let b = f.blocks.len() - 1
+    var block = f.blocks.pop()
+    if ids.at(b) < 0 { continue }
+    match block.term {
+      Jump(to) => { block.term = ir.Term.Jump(ids.at(to)) }
+      Branch(test, yes, no) => { block.term = ir.Term.Branch(test, ids.at(yes), ids.at(no)) }
+      _ => {}
+    }
+    kept.push(move block)
+  }
+  for k in 0..(kept.len() / 2) { kept.swap(k, kept.len() - k - 1) }
+  f.blocks = move kept
+}
+
+fn remap_instruction(i: mut ir.Inst, ids: view List<Int>) {
+  if i.d >= 0 { i.d = ids.at(i.d) }
+  if i.a >= 0 { i.a = ids.at(i.a) }
+  if i.b >= 0 { i.b = ids.at(i.b) }
+  if register_c(i) { i.c = ids.at(i.c) }
+  for k in 0..i.args.len() { i.args.set(k, ids.at(i.args.at(k))) }
+}
+
+fn compact_registers(f: mut ir.Function) {
+  var used = List<Bool>.new()
+  for r in 0..f.registers { used.push(r < f.params) }
+  for block in f.blocks {
+    let input = terminator_input(block.term)
+    if input >= 0 { used.set(input, true) }
+    for i in block.insts {
+      if i.d >= 0 { used.set(i.d, true) }
+      mark_operands(i, used)
+    }
+  }
+  var ids = List<Int>.new()
+  var count = 0
+  for kept in used {
+    if kept {
+      ids.push(count)
+      count = count + 1
+    } else {
+      ids.push(-1)
+    }
+  }
+  if count == f.registers { return }
+  f.registers = count
+  var ranges = List<ir.Range>.new()
+  for range in f.ranges {
+    let register = ids.at(range.register)
+    if register >= 0 {
+      ranges.push(ir.Range { register: register, low: range.low, high: range.high })
+    }
+  }
+  f.ranges = move ranges
+  for b in 0..f.blocks.len() {
+    for k in 0..f.blocks.at(b).insts.len() {
+      remap_instruction(f.blocks.at(b).insts.at(k), ids)
+    }
+    match f.blocks.at(b).term {
+      Branch(test, yes, no) => { f.blocks.at(b).term = ir.Term.Branch(ids.at(test), yes, no) }
+      Return(result) => {
+        if result >= 0 { f.blocks.at(b).term = ir.Term.Return(ids.at(result)) }
+      }
+      _ => {}
+    }
+  }
+}
+
+fn optimize_function(f: mut ir.Function) {
+  // The dataflow states use space proportional to blocks times registers.
+  if f.blocks.len() == 0 || f.registers > 6000000 / f.blocks.len() { return }
+  propagate(f)
+  prune(f)
+  remove_dead(f)
+  compact_registers(f)
+}
+
+pub fn run(p: mut ir.Program) {
+  for k in 0..p.functions.len() { optimize_function(p.functions.at(k)) }
+}

@@ -73,6 +73,45 @@ selfhost types-file "$work/dump.yx" | grep -Fq 'answer'
 selfhost ir "$work/dump.yx" --full --no-opt >"$work/dump.ir"
 grep -Fq 'fn f0 main(' "$work/dump.ir"
 grep -Fq 'print_int ' "$work/dump.ir"
+cat >"$work/opt.yx" <<'YX'
+fn choose(flag: Bool) -> Int {
+  var n = 41
+  if flag { n = 1 }
+  return n + 1
+}
+fn main() {
+  let a = 20
+  let b = 22
+  print(a + b)
+  print(choose(true))
+  print(choose(false))
+}
+YX
+selfhost ir "$work/opt.yx" >"$work/opt.brief"
+selfhost ir "$work/opt.yx" --no-opt >"$work/raw.brief"
+selfhost ir "$work/opt.yx" --full >"$work/opt.ir"
+selfhost ir "$work/opt.yx" --full --no-opt >"$work/raw.ir"
+selfhost ir "$work/opt.yx" --debug >"$work/debug.brief"
+cmp "$work/raw.brief" "$work/debug.brief"
+grep -Fxq 'program main=f1' "$work/opt.ir"
+grep -Fxq 'program main=f1' "$work/raw.ir"
+if grep -Eq '^(program|file|loc) |loc#' "$work/opt.brief" "$work/raw.brief"; then exit 1; fi
+[[ $(grep -c ' = Add ' "$work/raw.brief") == 2 ]]
+[[ $(grep -c ' = Add ' "$work/opt.brief") == 1 ]]
+"$(dirname "$driver")/x64" "$work/opt.ir" -o "$work/optimized"
+printf '42\n2\n42\n' >"$work/opt.want"
+"$work/optimized" >"$work/opt.out"
+cmp "$work/opt.want" "$work/opt.out"
+
+printf '%s\n' 'fn main() { let a = 9223372036854775807; let b = 1; print(a + b) }' >"$work/overflow.yx"
+selfhost ir "$work/overflow.yx" --full >"$work/overflow.ir"
+grep -Fq ' = Add ' "$work/overflow.ir"
+"$(dirname "$driver")/x64" "$work/overflow.ir" -o "$work/overflow"
+status=0
+"$work/overflow" >"$work/overflow.out" 2>"$work/overflow.err" || status=$?
+[[ $status == 101 ]]
+grep -Fq 'overflow' "$work/overflow.err"
+
 printf '%s\n' '1 + 2' >"$work/expression.yx"
 printf '%s\n' 'while true { break }' >"$work/statement.yx"
 selfhost ast-expr "$work/expression.yx" | grep -Fxq 'Bin(2b,Int(1),Int(2))'

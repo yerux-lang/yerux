@@ -254,8 +254,8 @@ static inline String sc_fmt_uint(String dst, uint64_t v) {
   return sc_fmt_text(dst, (Str){buf, n});
 }
 
-static int sc_argc;
-static char **sc_argv;
+NX_STATE int sc_argc;
+NX_STATE char **sc_argv;
 
 static inline bool sc_utf8(Str text) {
   for (int64_t i = 0; i < text.n;) {

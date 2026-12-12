@@ -12,24 +12,33 @@
 #include <linux/futex.h>
 extern char **environ;
 
+/* Separate selfhost C units share the entry unit's runtime state. */
+#if !defined(NX_SEPARATE)
+#define NX_STATE static
+#elif defined(NX_SEPARATE_MAIN)
+#define NX_STATE
+#else
+#define NX_STATE extern
+#endif
+
 typedef struct { char *d; int64_t len, cap; } String; /* owned UTF-8 bytes, no terminator */
 typedef struct { const char *p; int64_t n; } Str;      /* read-only view of bytes (Text or borrowed String) */
 
-static _Thread_local jmp_buf *nx_worker_panic;
+NX_STATE _Thread_local jmp_buf *nx_worker_panic;
 typedef struct NxCleanup {
   struct NxCleanup *previous;
   bool *live;
   void *value;
   void (*drop)(void *);
 } NxCleanup;
-static _Thread_local NxCleanup *nx_cleanup_head;
+NX_STATE _Thread_local NxCleanup *nx_cleanup_head;
 static inline void nx_cleanup_push(NxCleanup *slot, bool *live, void *value, void (*drop)(void *)) {
   *slot = (NxCleanup){ nx_cleanup_head, live, value, drop };
   nx_cleanup_head = slot;
 }
 static inline void nx_cleanup_pop(void) { nx_cleanup_head = nx_cleanup_head->previous; }
-static _Thread_local bool nx_unwinding;
-static _Thread_local bool nx_in_destructor;
+NX_STATE _Thread_local bool nx_unwinding;
+NX_STATE _Thread_local bool nx_in_destructor;
 static void nx_try_worker_panic_n(const char *m, int64_t n) {
   if (nx_unwinding) {
     fputs("panic: second panic during worker cleanup\n", stderr);
@@ -59,7 +68,7 @@ typedef struct { uint32_t file, line, col; } NxLoc;
 typedef struct { const NxLoc *locs; uint32_t nlocs; const char *const *files; } NxDebug;
 extern const NxDebug nx_dbg __attribute__((weak));
 /* Position of the user call into a library function (see cgen `tfuncs`); read only when that function fails. */
-static uint32_t nx_cur_loc;
+NX_STATE uint32_t nx_cur_loc;
 static void nx_backtrace(void);
 /* the failure path is kept as small as a plain panic: heavier bodies change GCC's inlining of the callers */
 __attribute__((noreturn, noinline, cold)) static void nx_panic_tail(uint32_t l) {
@@ -276,7 +285,7 @@ static inline void nx_print_char(int64_t c) { char b[4]; int n = nx_char_encode(
 static inline void nx_str_free(String *s) { free(s->d); s->d = 0; s->len = s->cap = 0; }
 static inline void nx_print_str(Str x) { flockfile(stdout); if (x.n > 0) fwrite(x.p, 1, (size_t)x.n, stdout); putchar('\n'); funlockfile(stdout); }
 /* raw intrinsics (docs/STDLIB_IO.md); the C backend is only the oracle, so a raw syscall goes through libc */
-static int64_t nx_globals[64];
+NX_STATE int64_t nx_globals[64];
 static inline _Atomic int64_t *nx_atomic_word(int64_t p) { return (_Atomic int64_t *)(intptr_t)p; }
 static inline int64_t nx_atomic_load(int64_t p) { return atomic_load(nx_atomic_word(p)); }
 static inline void nx_atomic_store(int64_t p, int64_t x) { atomic_store(nx_atomic_word(p), x); }
