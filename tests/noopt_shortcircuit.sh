@@ -3,7 +3,7 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 2
-Y="$ROOT/target/release/yerux"
+source "$ROOT/tests/native_bin.sh"; Y=$(native_bin) || exit 2
 TMP="$(mktemp -d /tmp/yerux_noopt.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 "$Y" build tests/t_shortcircuit_native.yx --native --no-opt -o "$TMP/test" >/dev/null || exit 1

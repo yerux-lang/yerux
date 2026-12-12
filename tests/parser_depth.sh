@@ -2,7 +2,7 @@
 # Check that the parser diagnoses excessive expression and type nesting and accepts a deep valid expression.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-Y="$PWD/target/release/yerux"
+source "$(dirname "$0")/native_bin.sh"; Y=$(ROOT=$PWD native_bin) || exit 2
 tmp="$(mktemp -d /tmp/yerux-parser-depth.XXXXXX)"
 trap 'rm -rf "$tmp"' EXIT
 

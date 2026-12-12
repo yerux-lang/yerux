@@ -3,8 +3,7 @@
 # package version for path deps and against git tags for git deps) and keep yerux.lock in sync.
 set -u
 cd "$(dirname "$0")/.."
-Y="$(pwd)/${YERUX:-target/debug/yerux}"
-[ -x "$Y" ] || Y="$(pwd)/target/release/yerux"
+source tests/native_bin.sh; Y=$(ROOT=$PWD native_bin) || exit 2
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
 note() { echo "$1"; fails=$((fails+1)); }

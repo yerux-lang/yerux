@@ -3,8 +3,7 @@
 # and the blocks do not take part in `yerux test` or in normal builds.
 set -u
 cd "$(dirname "$0")/.."
-Y="${YERUX:-target/debug/yerux}"
-[ -x "$Y" ] || Y=target/release/yerux
+source tests/native_bin.sh; Y=$(ROOT=$PWD native_bin) || exit 2
 fails=0
 note() { echo "$1"; fails=$((fails+1)); }
 

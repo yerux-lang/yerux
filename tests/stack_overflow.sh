@@ -2,7 +2,7 @@
 # Native stack overflow guard (Linux x86-64): runaway recursion ends with `panic: stack overflow` and exit 101.
 # The C backend is only an oracle and is not guarded, so this check is native-only (not part of the C/native diff).
 cd "$(dirname "$0")/.." || exit 2
-Y=./target/release/yerux
+source "$(dirname "$0")/native_bin.sh"; Y=$(ROOT=$PWD native_bin) || exit 2
 TMP="$(mktemp -d /tmp/yerux_stack.XXXXXX)" || exit 2
 trap 'rm -rf "$TMP"' EXIT
 fail=0
