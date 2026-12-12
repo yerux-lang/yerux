@@ -9,8 +9,9 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 EXE=""; case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXE=".exe";; esac
-Y="$PWD/target/release/yerux$EXE"
-[ -x "$Y" ] || { echo "build first: cargo build --release"; exit 2; }
+if [ -n "$EXE" ]; then Y="${YERUX_BIN:-$PWD/target/release/yerux$EXE}"   # Windows CI builds the Rust compiler
+else ROOT="$PWD"; source tests/native_bin.sh; Y="$(native_bin)" || exit 2; fi
+[ -x "$Y" ] || { echo "no compiler at $Y (cargo build --release, or set YERUX_BIN)"; exit 2; }
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 fails=0; pass=0; skip=0
 fail() { echo "FAIL: $*"; fails=$((fails+1)); }

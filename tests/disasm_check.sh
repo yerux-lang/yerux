@@ -12,8 +12,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 2
 FUZZ=0
 [ "${1:-}" = "--fuzz" ] && FUZZ="${2:-100}"
-cargo build --release 2>&1 | tail -n 1
+# This checks the layout of the RUST encoder (src/x64.rs), which the selfhost native backend does not share: it needs
+# the Rust compiler (cargo build --release first; ci.sh has done it). YERUX_BIN does not apply.
 Y="$ROOT/target/release/yerux"
+[ -x "$Y" ] || { echo "disasm_check: no $Y (cargo build --release)"; exit 2; }
 TMP="$(mktemp -d /tmp/yerux_disasm.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 command -v objdump >/dev/null || { echo "objdump not found"; exit 2; }

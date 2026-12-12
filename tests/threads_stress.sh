@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 runs="${1:-100}"
-cargo build --release
-y=target/release/yerux
+ROOT="$PWD"; source tests/native_bin.sh
+y="$(native_bin)"
 tmp="$(mktemp -d /tmp/yerux_threads.XXXXXX)"
 trap 'rm -rf "$tmp"' EXIT
 
