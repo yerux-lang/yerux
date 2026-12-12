@@ -53,4 +53,5 @@ SELFHOST_BIN_DIR="$work/g2" bash tests/selfhost_diagnostics.sh
 
 if [[ -n ${QEMU:-} ]]; then
   SELFHOST_BIN_DIR="$work/g2" Y="${YERUX_SEED:-$PWD/target/debug/yerux}" bash tests/a64_yx.sh
+  SELFHOST_NATIVE_QEMU="$QEMU" YERUX_BIN="$work/g2/yerux-self" bash tests/selfhost_native.sh
 fi

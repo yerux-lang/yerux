@@ -1,0 +1,39 @@
+// mode: run
+struct Grid { row: [Int; 3] }
+
+fn by_value(row: [Int; 3]) -> [Int; 3] {
+  var changed = row
+  changed[0] = 6
+  return changed
+}
+
+fn overwrite(row: mut [Int; 3]) {
+  row = [2; 3]
+}
+
+fn initial(calls: mut [Int; 1]) -> Int {
+  calls[0] = calls[0] + 1
+  return 4
+}
+
+fn main() {
+  var calls = [0]
+  var a = [initial(calls); 3]
+  let empty = [initial(calls); 0]
+  print(calls[0])
+  print(empty.len())
+  let b = by_value(a)
+  print(a[0])
+  print(b[0])
+
+  let grid = Grid { row: a }
+  var copied = grid
+  copied.row.set(1, 9)
+  print(grid.row[1])
+  print(copied.row[1])
+
+  overwrite(a)
+  var total = 0
+  for n in a { total = total + n }
+  print(total)
+}

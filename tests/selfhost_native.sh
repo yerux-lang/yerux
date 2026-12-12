@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Check the direct AST emitter's subset and the driver's native ELF path against recorded goldens.
+# SELFHOST_NATIVE_QEMU also checks that the AArch64 driver covers the direct subset.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C
@@ -8,7 +9,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 ROOT="$PWD"; source tests/native_bin.sh
 driver=$(native_bin) || exit 2
-YERUX_GDB_BIN="$driver" bash tests/gdb_native.sh
+qemu=${SELFHOST_NATIVE_QEMU:-}
+if [[ -z $qemu ]]; then YERUX_GDB_BIN="$driver" bash tests/gdb_native.sh; fi
 export YX_IO_TEST=hello_env
 "$driver" build selfhost/native.yx -o "$tmp/native" >/dev/null
 
@@ -33,11 +35,16 @@ compare() { # file: build with the self-hosted native backend and compare stdout
   if [[ $backend == ast ]]; then
     "$driver" --emit-ast "$file" -o "$tmp/prog.ast" >/dev/null 2>"$tmp/native.err" || return 2
     "$tmp/native" "$tmp/prog.ast" -o "$tmp/self.bin" >/dev/null 2>"$tmp/native.err" || return 2
+  elif [[ $backend == a64 ]]; then
+    YERUX_CC="$tmp/no-cc" "$driver" build --native --target aarch64 "$file" -o "$tmp/self.bin" >/dev/null 2>"$tmp/native.err" || return 2
   else
     YERUX_CC="$tmp/no-cc" "$driver" build --native "$file" -o "$tmp/self.bin" >/dev/null 2>"$tmp/native.err" || return 2
   fi
-  local rc_self=0
-  timeout 10 "$tmp/self.bin" "${av[@]}" <"$stdin" >"$tmp/self.out" 2>"$tmp/self.err" || rc_self=$?
+  local -a run=("$tmp/self.bin")
+  if [[ $backend == a64 ]]; then run=("$qemu" "${run[@]}"); fi
+  local rc_self=0 seconds=10
+  if [[ $backend == a64 ]]; then seconds=30; fi
+  timeout "$seconds" "${run[@]}" "${av[@]}" <"$stdin" >"$tmp/self.out" 2>"$tmp/self.err" || rc_self=$?
   if [[ $rc_self != "$(cat "$code")" ]] || ! cmp -s "$tmp/self.out" "$out"; then
     printf 'selfhost native: %s differs from its golden (self %s, want %s)\n' "$file" "$rc_self" "$(cat "$code")" >&2
     diff "$out" "$tmp/self.out" | head -n 8 >&2 || true
@@ -51,12 +58,35 @@ compare() { # file: build with the self-hosted native backend and compare stdout
   return 0
 }
 
+# A compiler crash is distinct from an unsupported construct.
+required() {
+  local file=$1 backend=$2 status=0
+  compare "$file" "$backend" || status=$?
+  if [[ $status != 0 ]]; then
+    printf 'selfhost native (%s): %s failed (%s)\n' "$backend" "$file" "$status" >&2
+    cat "$tmp/native.err" >&2
+    return 1
+  fi
+}
+
 failures=0
+arm_matches=0
+arm_parity() {
+  if [[ -z $qemu ]]; then return; fi
+  if required "$1" a64; then arm_matches=$((arm_matches + 1)); else failures=$((failures + 1)); fi
+}
+
 subset=0
 for file in tests/selfhost/native/*.yx; do
   status=0
   compare "$file" || status=$?
-  if [[ $status == 0 ]]; then subset=$((subset + 1)); else printf 'selfhost native: %s failed (%s)\n' "$file" "$status" >&2; failures=$((failures + 1)); fi
+  if [[ $status == 0 ]]; then
+    subset=$((subset + 1))
+    arm_parity "$file"
+  else
+    printf 'selfhost native: %s failed (%s)\n' "$file" "$status" >&2
+    failures=$((failures + 1))
+  fi
 done
 printf 'selfhost native: %d hand-written subset programs match their goldens\n' "$subset"
 
@@ -69,18 +99,6 @@ if [[ $status != 3 ]] || ! grep -q '^native: unsupported:' "$tmp/o.err"; then
   printf 'selfhost native: an out-of-subset program should exit 3 naming the construct (exit %s)\n' "$status" >&2
   failures=$((failures + 1))
 fi
-
-# A compiler crash is distinct from an unsupported construct, so require these
-# programs to compile and run before measuring the optional subset.
-required() {
-  local file=$1 backend=$2 status=0
-  compare "$file" "$backend" || status=$?
-  if [[ $status != 0 ]]; then
-    printf 'selfhost native (%s): %s failed (%s)\n' "$backend" "$file" "$status" >&2
-    cat "$tmp/native.err" >&2
-    return 1
-  fi
-}
 
 # Reproduce the previously overflowing compiler invocation under the ordinary Linux stack limit.
 (
@@ -95,6 +113,12 @@ required tests/eval_order_listset.yx ast
 required tests/agg_enum_payloads.yx ast
 required tests/agg_enum_in_struct.yx ast
 required tests/panic_string_place.yx ast
+required tests/agg_list_ops.yx ast
+required tests/agg_list_set_oob.yx ast
+required tests/n6_pop_empty.yx ast
+required tests/arr_oob.yx ast
+required tests/arr_index_neg_overflow.yx ast
+required tests/range_array_loops.yx ast
 
 # Common AST emitter rejections are handled by the driver used in releases.
 required tests/drop_flow.yx elf
@@ -109,13 +133,16 @@ for file in examples/*.yx tests/*.yx; do
   status=0
   compare "$file" || status=$?
   case $status in
-    0) inside=$((inside + 1)) ;;
+    0) inside=$((inside + 1)); arm_parity "$file" ;;
     1) failures=$((failures + 1)) ;;
     *) outside=$((outside + 1)) ;;
   esac
 done
 printf 'selfhost native: %d of %d corpus programs compile with the direct AST emitter and match their goldens (%d outside the subset)\n' \
   "$inside" "$tried" "$outside"
+if [[ -n $qemu ]]; then
+  printf 'selfhost native: AArch64 matched %d of %d direct AST programs under QEMU\n' "$arm_matches" "$((inside + subset))"
+fi
 if [[ $inside -lt ${SELFHOST_NATIVE_FLOOR:-85} ]]; then
   printf 'selfhost native: fell below %d corpus programs\n' "${SELFHOST_NATIVE_FLOOR:-85}" >&2
   failures=$((failures + 1))
