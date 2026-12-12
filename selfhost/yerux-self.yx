@@ -35,6 +35,7 @@ struct Build {
   debug: Bool,
   debug_alloc: Bool,
   optimize: Bool,
+  full_ir: Bool,
 }
 
 struct SourceOverlay { file: String, buffer: String }
@@ -1000,6 +1001,10 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
     args.push(move linked_path)
     args.push(String.from(source))
     args.push(path.join(build.runtime, "native-library.ast"))
+    if mode == "ir" {
+      if !build.full_ir { args.push(String.from("--brief")) }
+      if build.optimize { args.push(String.from("--optimize")) }
+    }
     match invoke(lower, args, "lowering {source}") {
       None => { return false }
       Some(ir) => {
@@ -1472,7 +1477,7 @@ fn run_blocks(cli: view List<String>) -> Int {
           root: path.parent(source),
           packages: copy_packages(packages), overlays: List<SourceOverlay>.new(), routes: String.new(), imported: String.new(),
           work: created.slice(0, created.len() - 1), seen: List<String>.new(), object_files: List<String>.new(),
-          keep_c: false, diagnostics: false, stage: false, debug: false, debug_alloc: false, optimize: optimize,
+          keep_c: false, diagnostics: false, stage: false, debug: false, debug_alloc: false, optimize: optimize, full_ir: false,
         }
         block_file(build, source, shown, filter, mode, runs, counts)
         args.clear()
@@ -1725,7 +1730,7 @@ fn run_lsp_check(cli: view List<String>) -> Int {
       var build = Build {
         runtime: path.join(stages, "runtime"), stages: String.from(stages), native_emitter: String.new(), windows: false,
         root: path.parent(filename), packages: move packages, overlays: move overlays, routes: String.new(), imported: String.new(),
-        work: created.trim_end(), seen: List<String>.new(), object_files: List<String>.new(), keep_c: false, diagnostics: true, stage: false, debug: false, debug_alloc: false, optimize: false,
+        work: created.trim_end(), seen: List<String>.new(), object_files: List<String>.new(), keep_c: false, diagnostics: true, stage: false, debug: false, debug_alloc: false, optimize: false, full_ir: false,
       }
       // '@' cannot appear in an import name, so this key cannot shadow a module.
       var status = 1
@@ -2090,7 +2095,10 @@ fn main() {
   }
   while i < cli.len() {
     let arg = String.from(cli.at(i))
-    if arg == "--help" || arg == "-h" { usage(); return }
+    if arg == "--help" || arg == "-h" {
+      if mode == "ir" { let shown = cli_help.help("ir") } else { usage() }
+      return
+    }
     if run && arg == "--" {
       for at in (i + 1)..cli.len() { program_args.push(String.from(cli.at(at))) }
       break
@@ -2130,7 +2138,7 @@ fn main() {
   if objects.len() > 0 && (stage2 || stage || (mode != "build" && mode != "check")) {
     report("--obj", "requires build, run or check"); env.exit(2); return
   }
-  if mode == "ir" && (!full_ir || !no_opt || input.len() == 0 || output.len() > 0 || debug || release) {
+  if mode == "ir" && (input.len() == 0 || output.len() > 0 || stage2 || debug_alloc) {
     let shown = cli_help.help("ir")
     env.exit(2)
     return
@@ -2268,7 +2276,7 @@ fn main() {
         runtime: move runtime, stages: move stages, native_emitter: move emitter, windows: windows, root: path.parent(input),
         packages: move packages, overlays: List<SourceOverlay>.new(), routes: String.new(), imported: String.new(),
         work: created.slice(0, created.len() - 1), seen: List<String>.new(), object_files: List<String>.new(),
-        keep_c: keep_c, diagnostics: false, stage: stage, debug: debug, debug_alloc: debug_alloc, optimize: !(debug || no_opt),
+        keep_c: keep_c, diagnostics: false, stage: stage, debug: debug, debug_alloc: debug_alloc, optimize: !(debug || no_opt), full_ir: full_ir,
       }
       if run { output = path.join(build.work, "run") }
       var status = 1

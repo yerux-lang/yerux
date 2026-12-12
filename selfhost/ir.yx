@@ -163,6 +163,10 @@ fn registers(list: view List<Int>, prefix: view String) -> String {
 }
 
 pub fn show_inst(i: view Inst) -> String {
+  return format_inst(i, true)
+}
+
+fn format_inst(i: view Inst, full: Bool) -> String {
   match i.kind {
     Const => { return "v{i.d} = {i.n}" }
     Text => { return "v{i.d} = text#{i.n}" }
@@ -229,6 +233,10 @@ pub fn show_inst(i: view Inst) -> String {
     Select => { return "v{i.d} = select v{i.a} ? v{i.b} : v{i.c}" }
     CallExtern => {
       let args = registers(i.args, "v")
+      if !full {
+        if i.d < 0 { return "call f{i.n}({args})" }
+        return "v{i.d} = call f{i.n}({args})"
+      }
       if i.d < 0 { return "call_extern e{i.n}({args}) floats=[{i.name}] ret={i.c}" }
       return "v{i.d} = call_extern e{i.n}({args}) floats=[{i.name}] ret={i.c}"
     }
@@ -277,13 +285,17 @@ fn show_tables(p: view Program, out: mut String) {
 }
 
 pub fn show(p: view Program) -> String {
+  return dump(p, p.main >= 0)
+}
+
+pub fn dump(p: view Program, full: Bool) -> String {
   var out = String.new()
-  if p.main >= 0 { show_tables(p, out) }
+  if full { show_tables(p, out) }
   for index in 0..p.functions.len() {
     let f = p.functions.at(index)
     out.push_str("fn f{index} {f.name}({f.params} params, {f.registers} vregs)\n")
-    if f.lib { out.push_str("  lib\n") }
-    if f.ranges.len() > 0 {
+    if full && f.lib { out.push_str("  lib\n") }
+    if full && f.ranges.len() > 0 {
       out.push_str("  ranges:")
       for k in 0..f.ranges.len() {
         out.push_str(" v{f.ranges.at(k).register}={f.ranges.at(k).low}..{f.ranges.at(k).high}")
@@ -297,7 +309,9 @@ pub fn show(p: view Program) -> String {
     }
     for b in 0..f.blocks.len() {
       out.push_str("  b{b}:\n")
-      for i in f.blocks.at(b).insts { out.push_str("    {show_inst(i)}\n") }
+      for i in f.blocks.at(b).insts {
+        if full || i.kind != Kind.Loc { out.push_str("    {format_inst(i, full)}\n") }
+      }
       out.push_str("    {show_term(f.blocks.at(b).term)}\n")
     }
   }

@@ -15,7 +15,7 @@ fn flags(command: view String) -> String {
   if command == "test" { return String.from("--filter --native --backend-c --no-opt --locked") }
   if command == "check" { return String.from("--locked --runtime --obj") }
   if command == "obj" { return String.from("-o --root") }
-  if command == "ir" { return String.from("--full --no-opt --locked --runtime") }
+  if command == "ir" { return String.from("--full --no-opt --debug --release --locked --runtime") }
   if command == "c" { return String.from("-o --runtime") }
   if command == "fmt" { return String.from("--check --stdout") }
   if command == "doc" { return String.from("--html -o") }
@@ -59,7 +59,7 @@ pub fn help(command: view String) -> Int {
     print("  build FILE.yx [-o FILE.yxo]\n  info FILE.yxo\n  check FILE.yxo [--root DIR]")
   }
   if command == "new" { print("templates: {TEMPLATES}") }
-  if command == "ir" { print("The unoptimized native dump requires both --full and --no-opt.") }
+  if command == "ir" { print("Print native IR. Use --full for program tables and locations, and --no-opt to skip optimization.") }
   if command == "build" { print("targets: linux, x86-64, aarch64, windows") }
   if command == "run" { print("targets: linux, x86-64, aarch64") }
   if command == "version" { print("aliases: --version, -V") }
