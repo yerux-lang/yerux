@@ -1,33 +1,52 @@
 # Emisión de PE x64 desde selfhost
 
 `yerux-self build main.yx --target windows` genera `main.exe` desde Linux
-sin `rustc`, `cc`, ensamblador, enlazador externo, CRT ni bibliotecas de
-importación. Los ejecutables requieren Windows 8 x64 o posterior. La
+sin `rustc`, `cc`, ensamblador, enlazador externo ni bibliotecas de
+importación. La base del runtime requiere Windows 8 x64 o posterior. La
 etapa 2 añade stdin, argumentos y entorno UTF-8, archivos y enumeración
 de directorios con rutas Unicode, relojes, procesos con E/S heredada e
 hilos nativos con sincronización y recuperación de pánicos. El emisor
 sondea las páginas de pila para los marcos grandes.
 [Emisor PE32+](../selfhost/backend/pe.yx)
 
-`std.process.run_inherited` inicia un proceso con los argumentos indicados
-y devuelve su estado de salida. El hijo hereda el entorno de Windows.
-`std.env.set` y `std.env.unset` modifican la copia local de Yerux. Quedan
-pendientes la captura y redirección de subprocesos, el borrado recursivo
-seguro, las APIs de red y las llamadas FFI. Los adaptadores implementados
-se verificaron bajo Wine.
+La etapa 3 incorpora la captura y redirección de stdin, stdout y stderr,
+el entorno y directorio de trabajo de cada hijo y los tiempos de espera.
+La captura drena stdout y stderr mientras escribe stdin, con un límite
+total de 64 MiB. También incorpora TCP IPv4 e IPv6 con Winsock, aleatoriedad
+con BCrypt, enlaces duros y borrado recursivo por descriptor sin seguir
+enlaces simbólicos. Algunas operaciones de borrado usan la semántica POSIX
+de las versiones modernas de Windows.
+
+Un conjunto de funciones FFI de C se traduce al ABI Win64 y carga UCRT
+desde el directorio del sistema cuando se usa. El código sin estas llamadas
+funciona sin CRT. Las bibliotecas y símbolos externos restantes se
+rechazan durante la compilación.
 
 ```bash
 bash tests/selfhost_pe.sh /ruta/a/stages/yerux-self
 python3 tests/selfhost_pe_corpus.py /ruta/a/stages/yerux-self --jobs 4
 ```
 
-La prueba rápida verifica la estructura PE y ejecuta cuatro programas
-si Wine está disponible. El corpus usa las mismas salidas de referencia
-y exclusiones POSIX que la [prueba para la VM](../tests/windows_vm_corpus.py).
-Los errores de compilación y ejecución y los tiempos agotados cuentan
-en el denominador. Bajo Wine 10.0 pasaron 542 de 585 casos (92,6 %).
-Hubo 41 errores de compilación y 2 diferencias en ejecución, con 12
-casos POSIX excluidos. Para probar un subconjunto se puede usar `--match`.
+La prueba rápida verifica seis binarios PE y ejecuta con Wine los casos de
+salida, argumentos y subprocesos. El corpus usa las salidas de referencia
+y las 12 exclusiones POSIX de la [prueba para la VM](../tests/windows_vm_corpus.py).
+Los errores de compilación y ejecución y los tiempos agotados cuentan en
+el denominador. Con Wine 11.0 pasan 577 de 585 casos (98,6 %), frente a
+542 de 585 (92,6 %) en la etapa 2 con Wine 10.0. En la etapa 3 quedan dos
+rechazos de compilación y seis diferencias en ejecución.
+
+- `native_linux_memory` y `net_timeouts` usan syscalls Linux para memoria y
+  para comprobar la cola de escucha. Los tiempos de espera de lectura y
+  escritura de TCP sí se probaron bajo Wine.
+- `conf_drop_user_fd`, `fs_autoclose` y `net_drop` cuentan descriptores a través
+  de `/proc/self/fd`.
+- `hostile_fs`, `std_extra_fs` y `std_process_edges` requieren nombres de archivo,
+  ejecutables o señales POSIX.
+
+Wine 10.0 anuncia éxito al crear un enlace simbólico sin llegar a crear el
+archivo. El emisor comprueba el resultado bajo Wine y devuelve un error si
+falta el enlace. Para probar un subconjunto del corpus se puede usar
+`--match`. [Implementación de Wine 10.0](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/kernelbase/file.c#L904-L911)
 
 ## Imagen y ABI
 
@@ -101,6 +120,7 @@ Estimación en días de trabajo de un agente, con acceso a una VM Windows x64.
 | --- | --- | ---: |
 | 1. PE y carga | Implementada. Cabeceras, secciones, importaciones y referencias relativas verificadas. Hola mundo, salida explícita y argumentos comprobados bajo Wine. | — |
 | 2. Runtime y biblioteca | Archivos, directorios, entorno, args, procesos con E/S heredada e hilos verificados bajo Wine. | — |
+| 3. E/S de subprocesos y corpus | Captura y redirección de subprocesos, Winsock, borrado por descriptor, aleatoriedad y FFI de C verificados bajo Wine. | — |
 | ABI y adaptadores pendientes | Emitir y validar el desenrollado, completar las operaciones de biblioteca pendientes y comprobar sus diagnósticos. | Por estimar |
 | Regresión | Comparar resultados contra el backend Rust con el [smoke](../tests/windows_vm_smoke.sh) y el [corpus de VM](../tests/windows_vm_corpus.py). Cubrir una base reubicada y repetir la paridad ELF en Linux. | 2–4 |
 | Host Windows | Portar utilidades del driver para temporales, descubrimiento, bloqueo e instalación, además del manejo de rutas, búsqueda de `.exe` y pipeline de subprocesos. Arrancar las etapas en Windows y comprobar el punto fijo. | **5–10 adicionales** |

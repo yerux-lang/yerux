@@ -134,7 +134,7 @@ if args.selfhost_stage1:
     required = {"ExitProcess", "GetStdHandle", "WriteFile", "GetProcessHeap", "HeapAlloc", "HeapFree"}
     if not required <= libraries.get("kernel32.dll", set()):
         fail("missing Kernel32 imports")
-    if set(libraries) - {"kernel32.dll", "shell32.dll", "api-ms-win-core-synch-l1-2-0.dll"}:
+    if set(libraries) - {"kernel32.dll", "shell32.dll", "api-ms-win-core-synch-l1-2-0.dll", "ws2_32.dll", "bcrypt.dll", "ntdll.dll"}:
         fail("unexpected runtime DLL")
     if libraries.get("api-ms-win-core-synch-l1-2-0.dll") != {
         "WaitOnAddress", "WakeByAddressSingle", "WakeByAddressAll",

@@ -79,8 +79,8 @@ fn main() {
   }
 
   // a link inside the root that points out of it
-  assert(fs.symlink("/etc", "{base}/link").is_ok())
-  match sandbox.read_to_string("link/hostname") {
+  assert(fs.symlink("../yerux_caps_outside_{env.pid()}.txt", "{base}/link").is_ok())
+  match sandbox.read_to_string("link") {
     Ok(t) => { print("symlink escape: allowed") }
     Err(e) => { print("symlink escape: {denied(e)}") }
   }

@@ -74,13 +74,29 @@ pub fn import_table(base: Int, arguments: Bool) -> Imports {
     "QueryPerformanceCounter", "QueryPerformanceFrequency", "Sleep",
     "CreateProcessW", "GetExitCodeProcess", "GetFileInformationByHandleEx",
     "GetProcessHeap", "HeapAlloc", "HeapFree", "TerminateProcess",
+    "CreatePipe", "DuplicateHandle", "InitializeProcThreadAttributeList", "UpdateProcThreadAttribute",
+    "DeleteProcThreadAttributeList", "PeekNamedPipe",
+    "GetModuleHandleA", "GetProcAddress", "SetFileAttributesW", "CreateHardLinkW", "LoadLibraryExW", "CreateSymbolicLinkW",
   ] { core.push(String.from(name)) }
   var argv = List<String>.new()
-  var descriptors = 3
-  var thunks = core.len() + 5
+  var sockets = List<String>.new()
+  for name in ["WSAStartup", "WSAGetLastError", "socket", "closesocket", "connect", "accept",
+               "bind", "listen", "getsockname", "getpeername", "setsockopt", "getsockopt",
+               "ioctlsocket", "select", "recv", "send", "shutdown"] { sockets.push(String.from(name)) }
+  var random = List<String>.new()
+  random.push(String.from("BCryptGenRandom"))
+  let socket_iat = core.len() + 5
+  let random_iat = socket_iat + sockets.len() + 1
+  var nt = List<String>.new()
+  for name in ["NtOpenFile", "NtSetInformationFile", "RtlNtStatusToDosError",
+               "NtQueryInformationFile"] { nt.push(String.from(name)) }
+  let nt_iat = random_iat + random.len() + 1
+  let argv_iat = nt_iat + nt.len() + 1
+  var descriptors = 6
+  var thunks = argv_iat
   if arguments {
     argv.push(String.from("CommandLineToArgvW"))
-    descriptors = 4
+    descriptors = 7
     thunks = thunks + argv.len() + 1
   }
   var out = Imports {
@@ -92,7 +108,10 @@ pub fn import_table(base: Int, arguments: Bool) -> Imports {
   var sync = List<String>.new()
   for name in ["WaitOnAddress", "WakeByAddressSingle", "WakeByAddressAll"] { sync.push(String.from(name)) }
   descriptor(out, base, 20, iat + (core.len() + 1) * 8, "api-ms-win-core-synch-l1-2-0.dll", sync)
-  if arguments { descriptor(out, base, 40, iat + (core.len() + 5) * 8, "SHELL32.dll", argv) }
+  descriptor(out, base, 40, iat + socket_iat * 8, "WS2_32.dll", sockets)
+  descriptor(out, base, 60, iat + random_iat * 8, "BCRYPT.dll", random)
+  descriptor(out, base, 80, iat + nt_iat * 8, "NTDLL.dll", nt)
+  if arguments { descriptor(out, base, 100, iat + argv_iat * 8, "SHELL32.dll", argv) }
   return move out
 }
 

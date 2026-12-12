@@ -40,7 +40,7 @@ de cada herramienta con sus fixtures y salidas de referencia.
 | --- | --- | ---: |
 | Vista breve y optimización de `ir` | Exponer la vista breve. Portar las pasadas de optimización y sus hechos de rango para reproducir el modo por defecto, incluido el diagnóstico experimental `--check-ranges`. | 1 para la vista breve, 5–10 para optimizar |
 | `--separate` | Estrategia de caché de unidades del backend C de transición. | Fuera del flujo ELF |
-| `--target windows` | La etapa 2 incorpora archivos, directorios, entorno, procesos con E/S heredada e hilos. Quedan el desenrollado, otros adaptadores Win32 y la validación en una VM Windows. Véase el [plan por etapas](WINDOWS_SELFHOST.md). | Pendiente de estimar, más 5–10 para el host Windows |
+| `--target windows` | La etapa 3 incorpora captura de subprocesos, Winsock, borrado por descriptor, aleatoriedad y funciones FFI de C. Quedan el desenrollado y la validación en una VM Windows. Véase el [plan por etapas](WINDOWS_SELFHOST.md). | Pendiente de estimar, más 5–10 para el host Windows |
 | `--dwarf` y `--debug` | Emitir símbolos, ubicaciones, frames y variables para GDB. `--debug` se acepta hoy; en ELF todavía faltan estas tablas. | 4–7 |
 | LSP | Ampliar el índice de bindings e imports con símbolos tipados. Portar referencias, renombrado, completado, ayuda de firmas y tokens semánticos. | 5–10 |
 | Retirar C | Sustituir el bootstrap histórico y retirar `c`, `--backend-c`, `--keep-c` y sus encabezados cuando ya no hagan falta para publicar ni para CI. | 2–4 tras validar el punto fijo nativo |
