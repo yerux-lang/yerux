@@ -42,20 +42,20 @@ the usual parser, resolver and checker. `obj build` collects imports relative to
 module name with different bytes are rejected (`module 'util.yx' differs between a.yxo and b.yxo`); identical
 copies are shared. A file on disk is shadowed by the object.
 
-## Separate compilation with the Rust driver's C backend (`--separate`)
+## Separate compilation with the C backend (`--separate`)
 
 ```
 yerux build app.yx --separate [-o app]     (also works with --obj; cache in <out>.cache, or $YERUX_CACHE)
 ```
 
-The generated C of the whole program is split (`src/sepc.rs`) into one translation unit per user module (functions
+The selfhost driver selects the C backend when given `--separate` and requires a C compiler and runtime headers. Its C generator emits translation units directly. The object cache also includes the compiler version and target and the installed runtime headers in its keys. Generated function indices, shared types, and location changes can invalidate otherwise unchanged units. `yerux run --separate` uses a cache beside the source unless `YERUX_CACHE` is set.
+
+The Rust driver splits the generated C (`src/sepc.rs`) into one translation unit per user module (functions
 `nx_f_<module>__*`) plus one for everything else (standard library, generic instances, drop glue, `main`, debug
 tables). Each unit gets the shared prefix (types, runtime; the few mutable globals become `extern`, defined in the
 main unit) and the prototypes it mentions. The object file of a unit is cached under a hash of the compiler, its flags
 and the unit's exact text, so a module whose generated code did not change is not given to the C compiler again.
-`separate: N unit(s), M reused` is printed on stderr. If the C has a shape the splitter does not know, or a unit
-fails to compile or link, the build falls back to the single-unit compile (6 of 274 corpus programs; the other 266
-give the same output as the normal build).
+Both drivers report `separate: N unit(s), M reused` on stderr. The Rust driver falls back to a single translation unit when its splitter or the C build fails.
 
 What is cached and what is not, honestly:
 - Cached: the C compiler step per module (the dominant cost for big modules). Editing only `main` or a module

@@ -9,7 +9,7 @@ transición.
 
 | Comando | Estado en `yerux-self` |
 | --- | --- |
-| `build` | ELF por defecto, `--native`, `-o`, `--locked`, `--target linux\|x86-64\|aarch64\|windows`, `--backend-c` explícito, `--native-debug-alloc` en ELF x86-64. Acepta archivos, manifiestos y directorios de proyecto. `--release` es el modo por defecto. `--no-opt` desactiva la optimización del compilador de C cuando se selecciona ese backend. El flujo ELF todavía no tiene el optimizador de IR de Rust. Admite `--obj` para módulos archivados. Véanse abajo `--debug`, `--dwarf`, `--separate` y Windows. |
+| `build` | ELF por defecto, `--native`, `-o`, `--locked`, `--target linux\|x86-64\|aarch64\|windows`, `--backend-c` explícito, `--native-debug-alloc` en ELF x86-64. Acepta archivos, manifiestos y directorios de proyecto. `--release` es el modo por defecto. `--no-opt` desactiva la optimización del compilador de C cuando se selecciona ese backend. El flujo ELF todavía no tiene el optimizador de IR de Rust. Admite `--obj` para módulos archivados. `--separate` selecciona el backend C y reutiliza objetos por módulo. Véanse abajo `--debug`, `--dwarf` y Windows. |
 | `run` | Backends ELF y C, con las mismas opciones de proyecto. Reenvía stdin, stdout, stderr y los argumentos después de `--` y devuelve el estado de la aplicación. Ejecutar un destino distinto al host requiere soporte del sistema operativo para esa arquitectura. El binario de `run` va a un directorio temporal. |
 | `test` | Archivos, directorios y proyecto actual; `--filter TEXT`, `--native`, `--backend-c`, `--no-opt` y `--locked`. `--locked` se aplica al proyecto actual, incluidas sus dependencias. |
 | `check` | Acepta `--locked` y entradas de proyecto. Comprueba tipos y ownership, y vuelve a comprobar los cuerpos genéricos de usuario con tipos concretos antes de emitir C o IR. Usa `lower --check` y, en una instalación sin `lower`, `codegen --check`. El flujo ELF comparte la comprobación de cotas y expansión genérica. |
@@ -39,7 +39,6 @@ de cada herramienta con sus fixtures y salidas de referencia.
 | Superficie | Pendiente | Estimación |
 | --- | --- | ---: |
 | Optimización de `ir` | Portar las pasadas restantes y los hechos de rango para reproducir el modo por defecto de Rust, incluido el diagnóstico experimental `--check-ranges`. | 5–10 |
-| `--separate` | Estrategia de caché de unidades del backend C de transición. | Fuera del flujo ELF |
 | `--target windows` | La etapa 3 incorpora captura de subprocesos, Winsock, borrado por descriptor, aleatoriedad y funciones FFI de C. Quedan el desenrollado y la validación en una VM Windows. Véase el [plan por etapas](WINDOWS_SELFHOST.md). | Pendiente de estimar, más 5–10 para el host Windows |
 | `--dwarf` y `--debug` | Emitir símbolos, ubicaciones, frames y variables para GDB. `--debug` se acepta hoy; en ELF todavía faltan estas tablas. | 4–7 |
 | LSP | Ampliar el índice de bindings e imports con símbolos tipados. Portar referencias, renombrado, completado, ayuda de firmas y tokens semánticos. | 5–10 |

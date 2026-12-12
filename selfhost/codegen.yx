@@ -8,6 +8,7 @@
 import std.env
 import std.fs
 import std.io
+import std.path
 import front.ast
 import check.comptime
 import check.diagnostic
@@ -25,7 +26,11 @@ struct Instance {
   origin: Int, depth: Int,
 }
 struct Loop { label: String, id: Int, deferred: Int }
+struct FunctionPart { unit: Int, start: Int, end: Int }
 struct Generator {
+  separate: Bool,
+  unit_names: List<String>,
+  function_parts: List<FunctionPart>,
   checked: types.Types,
   locals: locals.Locals,
   structs: List<Int>,
@@ -1293,7 +1298,9 @@ fn function_value(gen: mut Generator, tree: view List<ast.AstNode>, fun: Int, ty
       args.push("a{i}")
     }
     let actual = args.join(", ")
-    gen.wrappers.push_str("static {ret} W{instance}({params}) {{ return F{instance}({actual}); }}\n")
+    let signature = "{function_linkage(gen)}{ret} W{instance}({params})"
+    if gen.separate { gen.prototypes.push_str("{signature};\n") }
+    gen.wrappers.push_str("{signature} {{ return F{instance}({actual}); }}\n")
     gen.function_values.push(instance)
   }
   return temp(gen, tree, ty, "(NxFn){{ (void *)W{instance}, NULL }}")
@@ -2030,7 +2037,7 @@ fn sort_comparator(gen: mut Generator, tree: view List<ast.AstNode>, elem: view 
       param = "{c} *"
       comparison = "F{instance}(a, b)"
     } else { comparison = "F{instance}(*a, *b)" }
-    global(gen, "static int64_t F{instance}({param}, {param});")
+    global(gen, "{function_linkage(gen)}int64_t F{instance}({param}, {param});")
   } else if elem == "String" {
     comparison = String.from("sc_compare(nx_str_view(a), nx_str_view(b))")
   } else if elem == "Text" {
@@ -2206,7 +2213,7 @@ fn clone_value(gen: mut Generator, tree: view List<ast.AstNode>, source: view Va
       id = gen.value_clones.len()
       gen.value_clones.push(String.from(ty))
       let c = c_type(gen, tree, ty)
-      gen.prototypes.push_str("static {c} sc_clone_value_{id}({c} source);\n")
+      gen.prototypes.push_str("{function_linkage(gen)}{c} sc_clone_value_{id}({c} source);\n")
     }
     return temp(gen, tree, ty, "sc_clone_value_{id}({source.code})")
   }
@@ -2219,7 +2226,7 @@ fn clone_value(gen: mut Generator, tree: view List<ast.AstNode>, source: view Va
 fn emit_value_clone(gen: mut Generator, tree: view List<ast.AstNode>, id: Int) {
   let ty = String.from(gen.value_clones.at(id))
   let c = c_type(gen, tree, ty)
-  line(gen, "static {c} sc_clone_value_{id}({c} source) {{")
+  line(gen, "{function_linkage(gen)}{c} sc_clone_value_{id}({c} source) {{")
   gen.indent = gen.indent + 1
   let source = Value { ty: move ty, code: String.from("source") }
   let copied = clone_value(gen, tree, source, true)
@@ -2245,7 +2252,7 @@ fn clone_expand(gen: mut Generator, tree: view List<ast.AstNode>, source: view V
     if id < 0 {
       id = gen.box_clones.len()
       gen.box_clones.push(String.from(ty))
-      gen.prototypes.push_str("static ScBox sc_clone_box_{id}(ScBox source);\n")
+      gen.prototypes.push_str("{function_linkage(gen)}ScBox sc_clone_box_{id}(ScBox source);\n")
     }
     return temp(gen, tree, ty, "sc_clone_box_{id}({source.code})")
   }
@@ -2388,7 +2395,10 @@ fn dyn_table(gen: mut Generator, tree: view List<ast.AstNode>, trait_name: view 
     at = tree.at(at).end
   }
   let entries = slots.join(", ")
-  gen.wrappers.push_str("static const NxDynSlot sc_vtable_{id}[] = {{ {entries} }};\n")
+  if gen.separate {
+    gen.prototypes.push_str("#ifdef NX_SEPARATE\nextern const NxDynSlot sc_vtable_{id}[];\n#endif\n")
+  }
+  gen.wrappers.push_str("{function_linkage(gen)}const NxDynSlot sc_vtable_{id}[] = {{ {entries} }};\n")
   return id
 }
 
@@ -2430,7 +2440,7 @@ fn emit_box_clone(gen: mut Generator, tree: view List<ast.AstNode>, id: Int) {
   let ty = type_terms.box_payload(gen.box_clones.at(id))
   prepare_type(gen, tree, ty)
   let c = c_type(gen, tree, ty)
-  line(gen, "static ScBox sc_clone_box_{id}(ScBox source) {{")
+  line(gen, "{function_linkage(gen)}ScBox sc_clone_box_{id}(ScBox source) {{")
   gen.indent = gen.indent + 1
   let source = Value { ty: move ty, code: "(*({c} *)source->data)" }
   let copied = clone_value(gen, tree, source, true)
@@ -4017,7 +4027,7 @@ fn emit_struct(gen: mut Generator, tree: view List<ast.AstNode>, node: Int, ty: 
     var method = -1
     if destructor >= 0 {
       method = schedule(gen, tree, destructor, ty, call_substitution(gen, tree, destructor, ty))
-      global(gen, "static void F{method}(S{id} *value);")
+      global(gen, "{function_linkage(gen)}void F{method}(S{id} *value);")
     }
     global(gen, "static inline void sc_drop_S{id}(S{id} *value) {{")
     if method >= 0 {
@@ -4099,7 +4109,36 @@ fn returns_value(tree: view List<ast.AstNode>, node: Int) -> Bool {
   return false
 }
 
+fn function_linkage(gen: view Generator) -> Text {
+  return if gen.separate { "SC_LINK " } else { "static " }
+}
+
+fn function_unit(gen: mut Generator, tree: view List<ast.AstNode>, instance: Int) -> Int {
+  let f = gen.instances.at(instance)
+  // Keep shared generic instances and closures in the entry unit.
+  if tree.at(f.node).tag != "Fn" || f.sub.names.len() > 0 { return 0 }
+  var child = f.node + 1
+  while child < tree.at(f.node).end {
+    if tree.at(child).tag == "Pos" && tree.at(child).end > child + 4 {
+      let name = ast.decoded_name(tree, child + 4)
+      if name.starts_with("std.") || name.starts_with("<std>/") { return 0 }
+      let found = gen.unit_names.index_of(name)
+      if found >= 0 { return found + 1 }
+      gen.unit_names.push(move name)
+      return gen.unit_names.len()
+    }
+    child = tree.at(child).end
+  }
+  return 0
+}
+
 fn emit_function(gen: mut Generator, tree: view List<ast.AstNode>, instance: Int) {
+  let start = gen.out.len()
+  var unit = 0
+  if gen.separate {
+    unit = function_unit(gen, tree, instance)
+    gen.temp = 0
+  }
   let previous = gen.active_instance
   gen.active_instance = instance
   defer gen.active_instance = previous
@@ -4153,7 +4192,7 @@ fn emit_function(gen: mut Generator, tree: view List<ast.AstNode>, instance: Int
   }
   if entries.len() == 0 { entries.push(String.from("void")) }
   let parameters = entries.join(", ")
-  let signature = "static {c} F{instance}({parameters})"
+  let signature = "{function_linkage(gen)}{c} F{instance}({parameters})"
   let prototype = "{signature};\n"
   gen.prototypes.push_str(prototype)
   var block = ast.child(tree, node, 4)
@@ -4209,10 +4248,13 @@ fn emit_function(gen: mut Generator, tree: view List<ast.AstNode>, instance: Int
   gen.indent = gen.indent - 1
   line(gen, String.from("}}"))
   if worker { emit_worker_entry(gen, tree, instance, result) }
+  if unit > 0 {
+    gen.function_parts.push(FunctionPart { unit: unit, start: start, end: gen.out.len() })
+  }
 }
 
 fn emit_worker_entry(gen: mut Generator, tree: view List<ast.AstNode>, instance: Int, result: view String) {
-  let signature = "static int64_t P{instance}(void *env)"
+  let signature = "{function_linkage(gen)}int64_t P{instance}(void *env)"
   gen.prototypes.push_str("{signature};\n")
   line(gen, "{signature} {{")
   gen.indent = gen.indent + 1
@@ -4342,6 +4384,9 @@ fn generate(gen: mut Generator, tree: view List<ast.AstNode>) {
   if tree.at(params).end != params + 1 || tree.at(ast.child(tree, entry, 3)).tag != "_" {
     unsupported("main must take no arguments and return nothing")
   }
+  if gen.separate {
+    global(gen, String.from("#ifdef NX_SEPARATE\n#define SC_LINK\n#else\n#define SC_LINK static\n#endif"))
+  }
   if gen.at_file.len() > 0 { global(gen, String.from("#define NX_SELFHOST_LOCS 1")) }
   global(gen, String.from("#include \"c_runtime.h\""))
   global(gen, String.from("#include \"c_selfhost_text.h\""))
@@ -4375,10 +4420,38 @@ fn generate(gen: mut Generator, tree: view List<ast.AstNode>) {
   line(gen, "}}")
 }
 
+fn write_unit(file: view String, body: view String) {
+  match fs.write(file, body) {
+    Ok(_) => {}
+    Err(error) => { io.eprintln("{file}: {error.message}"); env.exit(1) }
+  }
+}
+
+fn write_units(gen: view Generator, locations: view String, directory: view String) {
+  let shared = "{gen.globals}\n{gen.prototypes}\n"
+  write_unit(path.join(directory, "shared.h"), shared)
+  var units = List<String>.new()
+  for i in 0..(gen.unit_names.len() + 1) {
+    units.push(String.from("#define NX_SEPARATE 1\n#include \"shared.h\"\n"))
+  }
+  let main_prefix = "#define NX_SEPARATE_MAIN 1\n{units.at(0)}{gen.wrappers}\n"
+  units.set(0, move main_prefix)
+  var next = 0
+  for part in gen.function_parts {
+    units.at(0).push_str(gen.out.slice(next, part.start))
+    units.at(part.unit).push_str(gen.out.slice(part.start, part.end))
+    next = part.end
+  }
+  units.at(0).push_str(gen.out.slice(next, gen.out.len()))
+  units.at(0).push_str(locations)
+  for i in 0..units.len() { write_unit(path.join(directory, "unit-{i}.c"), units.at(i)) }
+}
+
 fn main() {
   let args = env.args()
-  if args.len() < 2 || args.len() > 5 {
-    io.eprintln("usage: codegen FILE.ast [SOURCE-NAME USER-LINES]")
+  let separate = (args.len() == 6 || args.len() == 7) && args.at(4) == "--separate"
+  if args.len() < 2 || (args.len() > 5 && !separate) {
+    io.eprintln("usage: codegen FILE.ast [SOURCE-NAME USER-LINES [full | --separate DIR [full]]]")
     env.exit(2)
     return
   }
@@ -4406,6 +4479,7 @@ fn main() {
       }
       if check { print("ok: no type or ownership errors"); return }
       var gen = Generator {
+        separate: separate, unit_names: List<String>.new(), function_parts: List<FunctionPart>.new(),
         checked: move checked, locals: move bindings, structs: List<Int>.new(), functions: List<Int>.new(),
         collections: List<String>.new(), collection_ready: List<Bool>.new(), pending_lists: List<Int>.new(),
         layout_path: List<String>.new(), box_payloads: List<String>.new(), box_clones: List<String>.new(), cloning: List<String>.new(), value_clones: List<String>.new(), sorted_elements: List<String>.new(), globals: String.new(),
@@ -4423,13 +4497,10 @@ fn main() {
         gen.at_file = String.from(args.at(2))
         if !args.at(3).parse_int(gen.user_lines) { gen.user_lines = 0 }
         // like the Rust compiler: every position when asked for; the driver adds "full" for --debug
-        gen.full_locs = env.get_or("YERUX_LOCS", "") != "" || env.get_or("YERUX_BACKTRACE", "") != "" || args.len() > 4
+        gen.full_locs = env.get_or("YERUX_LOCS", "") != "" || env.get_or("YERUX_BACKTRACE", "") != "" || args.len() == 5 || args.len() == 7
       }
       generate(gen, file.nodes)
-      print(gen.globals)
-      print(gen.prototypes)
-      print(gen.wrappers)
-      print(gen.out)
+      var locations = String.new()
       if gen.at_file.len() > 0 {
         // the location table the runtime's `nx_dbg` reads (id 0 = unknown)
         var table = String.from("static const NxLoc nx_locs_tbl[] = {{ {{0,0,0}}")
@@ -4437,12 +4508,18 @@ fn main() {
           table.push_str(", {{{key / 1099511627776},{key / 65536 % 16777216},{key % 65536}}}")
         }
         table.push_str(" }};")
-        print(table)
+        locations.push_str("{table}\n")
         var files = c_quoted(gen.at_file)
         for module in gen.loc_modules { files.push_str(", {c_quoted(module_label(gen.at_file, module))}") }
-        print("static const char *const nx_files_tbl[] = {{ {files} }};")
-        print("const NxDebug nx_dbg = {{ nx_locs_tbl, {gen.locs.len() + 1}, nx_files_tbl }};")
+        locations.push_str("static const char *const nx_files_tbl[] = {{ {files} }};\n")
+        locations.push_str("const NxDebug nx_dbg = {{ nx_locs_tbl, {gen.locs.len() + 1}, nx_files_tbl }};\n")
       }
+      if gen.separate { write_units(gen, locations, args.at(5)) }
+      print(gen.globals)
+      print(gen.prototypes)
+      print(gen.wrappers)
+      print(gen.out)
+      if locations.len() > 0 { let written = io.write_stdout(locations) }
     }
   }
 }

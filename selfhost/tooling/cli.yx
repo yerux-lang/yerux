@@ -5,7 +5,7 @@ const COMMANDS: Text = "add ast-expr ast-file ast-stmt bench build c check compl
 const TEMPLATES: Text = "yoke yawl yurt yarrow yonder lib cli"
 
 fn build_flags() -> String {
-  return String.from("--debug --release --no-opt --native --backend-c --native-debug-alloc --target --runtime --locked --obj")
+  return String.from("--debug --release --no-opt --native --backend-c --separate --native-debug-alloc --target --runtime --locked --obj")
 }
 
 fn flags(command: view String) -> String {
@@ -62,6 +62,7 @@ pub fn help(command: view String) -> Int {
   if command == "ir" { print("Print native IR. Use --full for program tables and locations, and --no-opt to skip optimization.") }
   if command == "build" { print("targets: linux, x86-64, aarch64, windows") }
   if command == "run" { print("targets: linux, x86-64, aarch64") }
+  if command == "build" || command == "run" { print("--separate compiles and caches one C object per module") }
   if command == "version" { print("aliases: --version, -V") }
   return 0
 }

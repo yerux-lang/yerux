@@ -63,7 +63,7 @@ current builds before acting on a row.
 | `check`, `ir`, `build`, `run`, `test`, `fmt`, `doc`, `lsp`, `bench`, `new`, `add`, `remove`, `lock`, `obj`, `version`, `doctor`, `tokens` | yes | yes | parity in name |
 | `c` (print generated C) | yes | yes (`--runtime`) | goes with the C backend |
 | `build --dwarf` | yes | rejected (exit 2); `--debug` builds | **gap**: port DWARF or document `--debug` as the replacement |
-| `build --separate` | yes | rejected (exit 2); `--obj MOD.yxo` exists | **gap**: decide between porting and removing (`tests/separate.sh`) |
+| `build --separate` | yes | C backend with a per-module object cache | Supported with a C compiler and the C runtime headers (`tests/separate.sh`) |
 | `obj` | `--obj`, `--root` | `build`, `info`, `check` subcommands, `--root` | different syntax; document it |
 | `ir` | `--full`, `--no-opt` | same plus `--locked`, `--runtime` | parity |
 | `bench` | `--filter --runs --native --no-opt` | same plus `--backend-c --locked` | parity |

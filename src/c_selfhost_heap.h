@@ -17,7 +17,7 @@ typedef struct ScHeapDropFrame {
     struct ScHeapDropFrame *previous;
 } ScHeapDropFrame;
 
-static _Thread_local ScHeapDropFrame *sc_heap_drop;
+NX_STATE _Thread_local ScHeapDropFrame *sc_heap_drop;
 
 // the Box of a payload address (`__box_address` and back)
 #define sc_box_of(address) ((ScBox)((unsigned char *)(intptr_t)(address) - offsetof(struct ScHeapCell, data)))

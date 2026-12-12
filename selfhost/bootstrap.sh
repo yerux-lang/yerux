@@ -21,7 +21,7 @@ seed_selfhost() {
 compile_selfhost() {
   local compiler=$1 output=$2 reference=${3:-} source stage
   mkdir -p "$output/cache/selfhost" "$output/cache/src/std" "$output/runtime"
-  for source in selfhost/*.yx selfhost/*/*.yx src/std/{env,fs,io,path,process}.yx; do
+  for source in selfhost/*.yx selfhost/*/*.yx src/std/{env,fs,hash,hex,io,path,process}.yx; do
     mkdir -p "$output/cache/$(dirname "$source")"
     "$compiler/lexer" "$source" --positioned >"$output/tokens"
     "$compiler/parser" "$output/tokens" >"$output/cache/$source"
