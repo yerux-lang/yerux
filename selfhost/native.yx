@@ -1,20 +1,14 @@
-// The self-hosted native x86-64 backend (first step): a subset of Yerux compiled straight to a static Linux ELF.
+// Experimental direct AST emitter for static Linux x86-64 ELF.
 //
-//   native FILE.ast -o OUT
+//   native FILE.ast -o OUT [--library LIBRARY.ast]
 //
-// FILE.ast is the linked AST that `resolve --link` writes (the same input as `codegen`). The subset:
-// Int and Bool values; functions with Int/Bool parameters and results; `let`/`var` and assignment; `if`/`else`,
-// `while` and `for i in a..b` (and `..=`), with `break` and `continue`; calls; `return`; `+ - * / %`, comparisons,
-// `&& || !`, unary minus; `print` of an Int, a Bool or a string literal. Arithmetic is checked like the Rust
-// backends (overflow, division by zero: message on stderr, exit 101). Anything else stops with exit code 3 and a
-// message naming the construct.
-//
-// Code generation is a plain stack machine: every expression leaves its value in rax; binary operators push the left
-// side, evaluate the right into rcx and pop the left back. Arguments are pushed left to right and the callee finds
-// them above its frame pointer; locals live below it.
+// Input is the linked AST. The optional prelude uses the library artifact shipped with the native stages.
+// Generated code keeps results in rax, stacks arguments from left to right and addresses locals relative
+// to rbp. Calls queue reachable concrete functions, including lifted closure bodies, before patching addresses.
 import std.env
 import std.fs
 import std.io
+import std.text
 import front.ast
 import front.locals
 import check.comptime
@@ -22,7 +16,9 @@ import check.type_terms
 import types
 
 struct Patch { at: Int, target: Int }
-struct LoopCtx { start: Int, breaks: List<Int>, continues: List<Int> }
+struct LoopCtx { label: String, breaks: List<Int>, continues: List<Int>, deferred: Int }
+
+struct Instance { node: Int, key: String, sub: type_terms.Substitution }
 
 struct Emitter {
   code: List<Int>,
@@ -31,16 +27,21 @@ struct Emitter {
   call_patches: List<Patch>,
   entries: List<Int>,
   nodes: List<Int>,
+  impls: List<Int>,
   slots: List<Int>,
+  references: List<Int>,
   frame: Int,
   loops: List<LoopCtx>,
+  deferred: List<Int>,
   checked: types.Types,
   bindings: List<Int>,
+  captures: List<locals.Capture>,
   print_int: Int,
   panic_exit: Int,
-  used: List<Bool>,
+  instances: List<Instance>,
+  sub: type_terms.Substitution,
+  result: String,
   consts: List<Int>,
-  structs: List<Int>,
   reserve: Int,
   append_int: Int,
   data_ptrs: List<Patch>,
@@ -193,19 +194,27 @@ fn slot_of(e: mut Emitter, id: Int) -> Int {
 }
 
 // List, or List<T> where T is a single word that needs no special treatment
-fn is_word_list(tree: view List<ast.AstNode>, e: view Emitter, kind: view String) -> Bool {
+fn is_word_list(e: view Emitter, kind: view String) -> Bool {
   if kind == "List" { return true }
   if !kind.starts_with("List<") || !kind.ends_with(">") { return false }
   let element = type_terms.element(kind)
   let shape = enum_shape(e, element)
-  return element == "Int" || element == "Bool" || element == "String" || element == "Text" ||
-    (shape >= 0 && enum_has_payload(e, shape)) || find_struct(tree, e, element) >= 0 || is_word_list(tree, e, element)
+  return numeric_word(element) || element == "Bool" || element == "Char" || element == "String" ||
+    element == "Text" || shape >= 0 || struct_shape(e, element) >= 0 || is_word_list(e, element) || is_word_array(element)
 }
 
 fn is_word_array(kind: view String) -> Bool {
   if !kind.starts_with("Array<") { return false }
   let element = type_terms.element(kind)
-  return element == "Int" || element == "Bool" || element == "Text"
+  return numeric_word(element) || element == "Bool" || element == "Char" || element == "Text"
+}
+
+fn is_word_slice(e: view Emitter, ty: view String) -> Bool {
+  return ty.starts_with("Slice<") && is_word_list(e, "List<{type_terms.element(ty)}>")
+}
+
+fn word_sequence(e: view Emitter, ty: view String) -> Bool {
+  return is_word_list(e, ty) || is_word_array(ty) || is_word_slice(e, ty)
 }
 
 fn array_length(ty: view String) -> Int {
@@ -217,6 +226,183 @@ fn array_length(ty: view String) -> Int {
 
 fn is_int_type(ty: view String) -> Bool { return ty == "Int" || ty.starts_with("Int<") }
 
+fn numeric_word(ty: view String) -> Bool {
+  return is_int_type(ty) || ty == "Int8" || ty == "Int16" || ty == "Int32" || ty == "UInt8" ||
+    ty == "UInt16" || ty == "UInt32" || ty == "UInt64"
+}
+
+fn float_type(ty: view String) -> Bool { return ty == "Float" || ty == "Float32" }
+
+fn integer_width(ty: view String) -> Int {
+  if ty == "Int8" || ty == "UInt8" { return 8 }
+  if ty == "Int16" || ty == "UInt16" { return 16 }
+  if ty == "Int32" || ty == "UInt32" { return 32 }
+  return 64
+}
+
+fn extend_integer(e: mut Emitter, ty: view String) {
+  let width = integer_width(ty)
+  if width == 64 { return }
+  if ty.starts_with("U") {
+    if width == 8 { bytes3(e, 15, 182, 192) }
+    if width == 16 { bytes3(e, 15, 183, 192) }
+    if width == 32 { bytes2(e, 137, 192) }
+  } else {
+    if width == 8 { bytes4(e, 72, 15, 190, 192) }
+    if width == 16 { bytes4(e, 72, 15, 191, 192) }
+    if width == 32 { bytes3(e, 72, 99, 192) }
+  }
+}
+
+// Check representability instead of truncating, leaving a valid value in rax.
+fn check_integer(e: mut Emitter, ty: view String, message: view String) {
+  if ty == "UInt64" {
+    test_rax(e)
+    let ok = jump_forward(e, 137)  // jns
+    panic_with(e, message)
+    here(e, ok)
+  } else if integer_width(ty) < 64 {
+    mov_rcx_rax(e)
+    extend_integer(e, ty)
+    bytes3(e, 72, 57, 200)
+    let ok = jump_forward(e, JZ)
+    panic_with(e, message)
+    here(e, ok)
+  }
+}
+
+fn float_to_xmm(e: mut Emitter, ty: view String) {
+  if ty == "Float" {
+    byte(e, 102)
+    bytes4(e, 72, 15, 110, 192)
+  }
+  else { bytes4(e, 102, 15, 110, 192) }
+}
+
+fn float_from_xmm(e: mut Emitter, ty: view String) {
+  if ty == "Float" {
+    byte(e, 102)
+    bytes4(e, 72, 15, 126, 192)
+  }
+  else { bytes4(e, 102, 15, 126, 192) }
+}
+
+fn scalar_instruction(e: mut Emitter, ty: view String, op: Int, mode: Int) {
+  var prefix = 242
+  if ty == "Float32" { prefix = 243 }
+  bytes4(e, prefix, 15, op, mode)
+}
+
+fn float_binary(e: mut Emitter, ty: view String, op: view String, compare: Int) {
+  // rax holds lhs, rcx holds rhs. Scalar SSE keeps IEEE-754 NaN comparison semantics.
+  float_to_xmm(e, ty)
+  if ty == "Float" {
+    byte(e, 102)
+    bytes4(e, 72, 15, 110, 201)
+  }
+  else { bytes4(e, 102, 15, 110, 201) }
+  if compare != 0 {
+    if ty == "Float" { byte(e, 102) }
+    bytes3(e, 15, 46, 193)
+    var condition = compare
+    if condition == 156 { condition = 146 }
+    if condition == 158 { condition = 150 }
+    if condition == 159 { condition = 151 }
+    if condition == 157 { condition = 147 }
+    bytes3(e, 15, condition, 192)
+    if condition == 149 {
+      bytes3(e, 15, 154, 193)  // unordered != true
+      bytes2(e, 8, 200)
+    } else if condition == 148 || condition == 146 || condition == 150 {
+      bytes3(e, 15, 155, 193)
+      bytes2(e, 32, 200)
+    }
+    bytes3(e, 15, 182, 192)
+    return
+  }
+  var instruction = 0
+  if op == "+" { instruction = 88 }
+  if op == "-" { instruction = 92 }
+  if op == "*" { instruction = 89 }
+  if op == "/" { instruction = 94 }
+  if instruction == 0 { unsupported("floating-point operator {op}") }
+  scalar_instruction(e, ty, instruction, 193)
+  float_from_xmm(e, ty)
+}
+
+fn emit_conversion(e: mut Emitter, from: view String, to: view String, truncate: Bool) {
+  if from == to { return }
+  if float_type(from) && float_type(to) {
+    float_to_xmm(e, from)
+    scalar_instruction(e, from, 90, 192)
+    float_from_xmm(e, to)
+    return
+  }
+  if float_type(to) {
+    var prefix = 242
+    if to == "Float32" { prefix = 243 }
+    if from == "UInt64" {
+      test_rax(e)
+      let fits = jump_forward(e, 137)
+      mov_rcx_rax(e)
+      bytes3(e, 72, 209, 232)  // shr rax, 1
+      bytes3(e, 72, 131, 225)
+      byte(e, 1)
+      bytes3(e, 72, 9, 200)
+      byte(e, prefix)
+      bytes4(e, 72, 15, 42, 192)
+      scalar_instruction(e, to, 88, 192)
+      let done = jump_forward(e, 0)
+      here(e, fits)
+      byte(e, prefix)
+      bytes4(e, 72, 15, 42, 192)
+      here(e, done)
+    } else {
+      byte(e, prefix)
+      bytes4(e, 72, 15, 42, 192)
+    }
+    float_from_xmm(e, to)
+    return
+  }
+  if float_type(from) {
+    if to == "UInt64" { unsupported("floating-point conversion to UInt64") }
+    float_to_xmm(e, from)
+    var prefix = 242
+    if from == "Float32" { prefix = 243 }
+    byte(e, prefix)
+    bytes4(e, 72, 15, 44, 192)
+    bytes2(e, 72, 185)
+    emit_le(e, -9223372036854775807 - 1, 8)
+    bytes3(e, 72, 57, 200)
+    let valid = jump_forward(e, JNZ)
+    // CVTT returns Int.MIN on failure, which is also the representation of a valid -2^63.
+    bytes2(e, 72, 185)
+    var minimum = (-9223372036854775808.0).to_bits().truncate_int()
+    if from == "Float32" { minimum = (-9223372036854775808.0).to_float32().to_bits().to_int() }
+    emit_le(e, minimum, 8)
+    if from == "Float" {
+      byte(e, 102)
+      bytes4(e, 72, 15, 110, 201)
+      byte(e, 102)
+    }
+    else { bytes4(e, 102, 15, 110, 201) }
+    bytes3(e, 15, 46, 193)
+    let unordered = jump_forward(e, 138)
+    let exact = jump_forward(e, JZ)
+    here(e, unordered)
+    panic_with(e, "float is NaN or out of range for the integer type")
+    here(e, exact)
+    here(e, valid)
+    check_integer(e, to, "float is NaN or out of range for the integer type")
+    return
+  }
+  if truncate { extend_integer(e, to) }
+  else {
+    if from == "UInt64" { check_integer(e, "UInt64", "integer conversion out of range") }
+    check_integer(e, to, "integer conversion out of range")
+  }
+}
+
 fn comparison_code(op: view String) -> Int {
   if op == "==" { return 148 }
   if op == "!=" { return 149 }
@@ -227,12 +413,53 @@ fn comparison_code(op: view String) -> Int {
   return 0
 }
 
+fn expression_type(e: view Emitter, node: Int) -> String {
+  let ty = e.checked.expressions.at(node)
+  if e.sub.names.len() == 0 { return String.from(ty) }
+  return type_terms.substitute(ty, e.sub)
+}
+
+fn binding_type(e: view Emitter, id: Int) -> String {
+  let ty = e.checked.bindings.at(id)
+  if e.sub.names.len() == 0 { return String.from(ty) }
+  return type_terms.substitute(ty, e.sub)
+}
+
+fn unsigned_literal(spelling: view String) -> Int {
+  var value = 0u64
+  for i in 0..spelling.len() {
+    let digit = spelling.byte(i) - 48
+    if digit < 0 || digit > 9 { unsupported("integer literal out of range") }
+    let next = digit.to_uint64()
+    if value > (18446744073709551615u64 - next) / 10u64 { unsupported("integer literal out of range") }
+    value = value * 10u64 + next
+  }
+  return value.truncate_int()
+}
+
 fn expression(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
   let tag = String.from(tree.at(node).tag)
   if emit_variant(e, tree, node, tag) { return }
-  if tag == "Int" {
+  if tag == "Int" || tag == "Char" || tag == "NumT" || tag == "Float" {
+    let ty = bare_type(expression_type(e, node))
+    var spelling = String.from(tree.at(ast.child(tree, node, 0)).tag)
+    if tag == "Float" { spelling = ast.name_at(tree, node, 0) }
+    if float_type(ty) {
+      match text.parse_float(spelling) {
+        Ok(value) => {
+          if ty == "Float32" { mov_rax_imm(e, value.to_float32().to_bits().to_int()) }
+          else { mov_rax_imm(e, value.to_bits().truncate_int()) }
+        }
+        Err(_) => { unsupported("floating-point literal {spelling}") }
+      }
+      return
+    }
+    if ty == "UInt64" {
+      mov_rax_imm(e, unsigned_literal(spelling))
+      return
+    }
     var n = 0
-    if !tree.at(ast.child(tree, node, 0)).tag.parse_int(n) { unsupported("integer literal out of range") }
+    if !spelling.parse_int(n) { unsupported("integer literal out of range") }
     mov_rax_imm(e, n)
     return
   }
@@ -245,18 +472,53 @@ fn expression(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
   if tag == "Var" {
     let id = e.bindings.at(node)
     if id < 0 {
+      let name = ast.name_at(tree, node, 0)
+      let generic = e.sub.names.index_of(name)
+      if generic >= 0 {
+        var value = 0
+        if !e.sub.values.at(generic).parse_int(value) { unsupported("generic value {name}") }
+        mov_rax_imm(e, value)
+        return
+      }
+      let target = find_function(tree, e, name)
+      if target >= 0 {
+        let decl = e.nodes.at(target)
+        let sub = item_substitution(e, tree, decl, node)
+        let entry = queue_function(e, decl, move sub)
+        emit_function_value(e, entry, 0)
+        return
+      }
       let found = find_const(tree, e, ast.name_at(tree, node, 0))
       if found < 0 { unsupported("a name that is not a local variable") }
       expression(e, tree, ast.child(tree, found, 2))
       return
     }
     load_slot(e, slot_of(e, id))
+    if e.references.contains(id) { bytes3(e, 72, 139, 0) }
     return
   }
   if tag == "Move" {
     let id = e.bindings.at(node)
     if id < 0 { unsupported("move of something that is not a local") }
     load_slot(e, slot_of(e, id))
+    if e.references.contains(id) { bytes3(e, 72, 139, 0) }
+    return
+  }
+  if tag == "Slice" {
+    let recv = ast.child(tree, node, 0)
+    let ty = bare_type(expression_type(e, recv))
+    if !word_sequence(e, ty) { unsupported("slice of {ty}") }
+    emit_slice(e, tree, recv, ast.child(tree, node, 1), ast.child(tree, node, 2), 8)
+    return
+  }
+  if tag == "CallFn" {
+    let callee = ast.child(tree, node, 0)
+    expression(e, tree, callee)
+    indirect_call(e, tree, ast.child(tree, node, 1), bare_type(expression_type(e, callee)))
+    return
+  }
+  if tag == "Closure" {
+    closure_value(e, tree, node)
     return
   }
   if tag == "Ascribe" {
@@ -265,7 +527,7 @@ fn expression(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
   }
   if tag == "Field" {
     let base = ast.child(tree, node, 0)
-    let index = field_index(tree, e, e.checked.expressions.at(base), ast.name_at(tree, node, 1))
+    let index = field_index(e, expression_type(e, base), ast.name_at(tree, node, 1))
     if index < 0 { unsupported("expression Field") }
     expression(e, tree, base)
     bytes3(e, 72, 139, 128)
@@ -297,13 +559,31 @@ fn expression(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
   if tag == "Un" {
     let op = ast.name_at(tree, node, 0)
     let operand = ast.child(tree, node, 1)
-    if op == "-" && tree.at(operand).tag == "NumT" && is_int_type(e.checked.expressions.at(node)) &&
+    if op == "-" && tree.at(operand).tag == "NumT" && is_int_type(expression_type(e, node)) &&
         tree.at(ast.child(tree, operand, 0)).tag == "9223372036854775808" {
       mov_rax_imm(e, -9223372036854775807 - 1)
       return
     }
+    if op == "mut" || op == "view" {
+      expression(e, tree, operand)
+      return
+    }
     expression(e, tree, operand)
+    if op == "?" {
+      propagate(e, tree, expression_type(e, operand))
+      return
+    }
     if op == "-" {
+      let kind = expression_type(e, node)
+      if float_type(kind) {
+        var mask = -9223372036854775807 - 1
+        if kind == "Float32" { mask = 2147483648 }
+        bytes2(e, 72, 185)  // movabs rcx, sign bit
+        emit_le(e, mask, 8)
+        bytes3(e, 72, 49, 200)
+        return
+      }
+      if !numeric_word(kind) { unsupported("negation of {kind}") }
       bytes3(e, 72, 247, 216)
       byte(e, 15)
       byte(e, JNO)
@@ -311,6 +591,7 @@ fn expression(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
       emit_le(e, 0, 4)
       panic_with(e, "integer overflow in negation")
       here(e, ok)
+      check_integer(e, kind, "integer overflow in negation")
       return
     }
     if op == "!" {
@@ -329,18 +610,7 @@ fn expression(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
     return
   }
   if tag == "Text" {
-    // a text value is the address of its 8-byte length followed by its bytes
-    let bytes = ast.decoded_name(tree, ast.child(tree, node, 0))
-    // header: length, capacity 0, address of the bytes (patched when the image is laid out); then the bytes
-    let offset = e.data.len()
-    for b in le_bytes(bytes.len(), 8) { e.data.push(b) }
-    for b in le_bytes(0, 8) { e.data.push(b) }
-    e.data_ptrs.push(Patch { at: e.data.len(), target: offset + 24 })
-    for b in le_bytes(0, 8) { e.data.push(b) }
-    for i in 0..bytes.len() { e.data.push(bytes.byte(i)) }
-    byte(e, 184)
-    e.data_patches.push(Patch { at: e.code.len(), target: offset })
-    emit_le(e, 0, 4)
+    literal_text(e, ast.decoded_name(tree, ast.child(tree, node, 0)))
     return
   }
   if tag == "Method" {
@@ -380,9 +650,76 @@ fn expression(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
         }
       }
     }
-    var kind = String.from(e.checked.expressions.at(recv))
+    var kind = String.from(expression_type(e, recv))
     if kind.starts_with("view ") { kind = kind.slice(5, kind.len()) }
     if kind.starts_with("mut ") { kind = kind.slice(4, kind.len()) }
+    if args + 1 == tree.at(args).end {
+      let to = types.numeric_conversion(name)
+      if name == "to_int" && kind == "Char" || name == "to_bits" && float_type(kind) {
+        expression(e, tree, recv)
+        return
+      }
+      if (numeric_word(kind) || float_type(kind)) && (numeric_word(to) || float_type(to)) {
+        expression(e, tree, recv)
+        emit_conversion(e, kind, to, name.starts_with("truncate_"))
+        return
+      }
+      if name == "sqrt" && float_type(kind) {
+        expression(e, tree, recv)
+        float_to_xmm(e, kind)
+        scalar_instruction(e, kind, 81, 192)
+        float_from_xmm(e, kind)
+        return
+      }
+      if option_method(e, tree, recv, kind, name) { return }
+      if name == "is_empty" && (is_word_list(e, kind) || is_word_array(kind) || kind == "Text" || kind == "String") {
+        expression(e, tree, recv)
+        bytes4(e, 72, 131, 56, 0)
+        bytes3(e, 15, 148, 192)
+        bytes3(e, 15, 182, 192)
+        return
+      }
+      if name == "raw_addr" && (kind == "String" || kind == "Text") {
+        expression(e, tree, recv)
+        bytes4(e, 72, 139, 64, 16)
+        return
+      }
+    }
+    if one && is_int_type(kind) && (name == "min" || name == "max") {
+      expression(e, tree, recv)
+      push_rax(e)
+      expression(e, tree, args + 1)
+      mov_rcx_rax(e)
+      pop_rax(e)
+      bytes3(e, 72, 57, 200)
+      var condition = 79  // cmovg
+      if name == "max" { condition = 76 }  // cmovl
+      bytes4(e, 72, 15, condition, 193)
+      return
+    }
+    if kind == "String" && name == "push_slice" && args + 1 < tree.at(args).end {
+      let source = args + 1
+      let from = tree.at(source).end
+      let to = tree.at(from).end
+      emit_slice(e, tree, source, from, to, 1)
+      append_to_receiver(e, tree, recv)
+      return
+    }
+    if kind == "String" && name == "push_raw" && args + 1 < tree.at(args).end {
+      let addr = args + 1
+      expression(e, tree, addr)
+      push_rax(e)
+      expression(e, tree, tree.at(addr).end)
+      test_rax(e)
+      let nonnegative = jump_forward(e, 137)
+      panic_with(e, "index out of range")
+      here(e, nonnegative)
+      mov_rcx_rax(e)
+      byte(e, 95)
+      slice_header(e)
+      append_to_receiver(e, tree, recv)
+      return
+    }
     if name == "push_int" && kind == "String" && one {
       expression(e, tree, recv)
       push_rax(e)
@@ -393,21 +730,16 @@ fn expression(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
     }
     if name == "push_str" && kind == "String" && one {
       expression(e, tree, args + 1)
-      push_rax(e)
-      expression(e, tree, recv)
-      byte(e, 89)  // pop rcx (text)
-      push_rax(e)
-      byte(e, 81)  // push rcx
-      emit_append_text(e)
+      append_to_receiver(e, tree, recv)
       return
     }
     if receiver == "List" && e.bindings.at(recv) < 0 && name == "new" && args + 1 == tree.at(args).end &&
-        is_word_list(tree, e, e.checked.expressions.at(node)) {
+        is_word_list(e, expression_type(e, node)) {
       emit_alloc(e, 24)
       return
     }
-    let list = is_word_list(tree, e, kind)
-    if list || is_word_array(kind) {
+    let list = is_word_list(e, kind)
+    if word_sequence(e, kind) {
       if list && name == "push" && one {
         expression(e, tree, recv)
         push_rax(e)
@@ -433,8 +765,8 @@ fn expression(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
       if one && (name == "at" || name == "get") {
         list_element(e, tree, recv, args + 1, name == "get")
         bytes4(e, 72, 139, 4, 200)
-        let produced = String.from(e.checked.expressions.at(node))
-        if name == "get" && find_struct(tree, e, produced) >= 0 { emit_copy(e, tree, produced) }
+        let produced = String.from(expression_type(e, node))
+        if name == "get" && struct_shape(e, produced) >= 0 { emit_copy(e, tree, produced) }
         return
       }
       if list && name == "pop" && args + 1 == tree.at(args).end {
@@ -503,7 +835,7 @@ fn expression(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
       return
     }
     if name == "eq" && (kind == "String" || kind == "Text") && one {
-      let other = String.from(e.checked.expressions.at(args + 1))
+      let other = String.from(expression_type(e, args + 1))
       if other == "Text" || other == "String" || other == "view String" {
         expression(e, tree, recv)
         push_rax(e)
@@ -514,11 +846,37 @@ fn expression(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
         return
       }
     }
+    if name == "clone" && (kind == "String" || kind == "Text") && args + 1 == tree.at(args).end {
+      emit_alloc(e, 24)
+      push_rax(e)
+      expression(e, tree, recv)
+      push_rax(e)
+      emit_append_text(e)
+      return
+    }
     if name == "len" && (kind == "String" || kind == "Text") {
       expression(e, tree, recv)
       bytes3(e, 72, 139, 0)
       return
     }
+    let field = field_index(e, kind, name)
+    if field >= 0 {
+      let shape = struct_shape(e, kind)
+      let held = bare_type(types.instantiate(e.checked.shapes.at(shape).fields.at(field).ty,
+        e.checked.shapes.at(shape).generics, kind))
+      if held.starts_with("fn(") {
+        expression(e, tree, recv)
+        bytes3(e, 72, 139, 128)
+        emit_le(e, 8 * field, 4)
+        indirect_call(e, tree, args, held)
+        return
+      }
+    }
+    var owner = String.from(kind)
+    if kind == "Text" { owner = String.from("String") }
+    if method_call(e, tree, node, owner, name, recv, args) { return }
+    if receiver != "" && e.bindings.at(recv) < 0 &&
+        method_call(e, tree, node, receiver, name, -1, args) { return }
   }
   if tag == "GenericMember" {
     let item = ast.child(tree, node, 1)
@@ -526,9 +884,19 @@ fn expression(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
     if item + 1 < tree.at(item).end { element = ast.name_at(tree, item + 1, 0) }
     let member = ast.name_at(tree, node, 2)
     let owner = ast.name_at(tree, node, 0)
-    if owner == "List" && member == "new" && is_word_list(tree, e, e.checked.expressions.at(node)) {
+    if owner == "List" && member == "new" && is_word_list(e, expression_type(e, node)) {
       emit_alloc(e, 24)
       return
+    }
+    let args = ast.child(tree, node, 3)
+    if tree.at(args).tag == "[" {
+      var parameters = List<String>.new()
+      var at = item + 1
+      while at < tree.at(item).end {
+        parameters.push(written_type(e, tree, at))
+        at = tree.at(at).end
+      }
+      if method_call(e, tree, node, type_terms.apply(owner, parameters), member, -1, args) { return }
     }
     unsupported("{owner}<{element}>.{member}")
   }
@@ -562,6 +930,50 @@ fn list_element(e: mut Emitter, tree: view List<ast.AstNode>, receiver: Int, ind
   checked_list_data(e)
 }
 
+// Endpoints and the receiver are evaluated once. rcx = end, rdx = start, rdi = header.
+fn emit_slice(e: mut Emitter, tree: view List<ast.AstNode>, recv: Int, lo: Int, hi: Int, width: Int) {
+  if tree.at(lo).tag == "_" { mov_rax_imm(e, 0) } else { expression(e, tree, lo) }
+  push_rax(e)
+  if tree.at(hi).tag == "_" { mov_rax_imm(e, 0) } else { expression(e, tree, hi) }
+  push_rax(e)
+  expression(e, tree, recv)
+  bytes3(e, 72, 137, 199)
+  byte(e, 89)
+  byte(e, 90)
+  if tree.at(hi).tag == "_" { bytes3(e, 72, 139, 15) }
+  bytes3(e, 72, 59, 15)  // cmp rcx, [rdi]
+  let range = jump_forward(e, 135)  // ja
+  bytes3(e, 72, 57, 202)  // cmp rdx, rcx
+  let inside = jump_forward(e, 134)  // jbe
+  here(e, range)
+  panic_with(e, "index out of range")
+  here(e, inside)
+  bytes3(e, 72, 41, 209)  // sub rcx, rdx (length)
+  bytes4(e, 72, 139, 127, 16)  // mov rdi, [rdi+16]
+  var index = 23  // rdi + rdx
+  if width == 8 { index = 215 }
+  bytes4(e, 72, 141, 60, index)
+  slice_header(e)
+}
+
+// rcx is the length and rdi the start of the borrowed storage.
+fn slice_header(e: mut Emitter) {
+  byte(e, 81)
+  emit_alloc(e, 24)
+  byte(e, 89)
+  bytes3(e, 72, 137, 8)
+  bytes4(e, 72, 137, 120, 16)
+}
+
+fn append_to_receiver(e: mut Emitter, tree: view List<ast.AstNode>, recv: Int) {
+  push_rax(e)
+  expression(e, tree, recv)
+  byte(e, 89)
+  push_rax(e)
+  byte(e, 81)
+  emit_append_text(e)
+}
+
 fn set_element(e: mut Emitter, tree: view List<ast.AstNode>, receiver: Int, index: Int, value: Int) {
   expression(e, tree, index)
   push_rax(e)
@@ -576,39 +988,17 @@ fn set_element(e: mut Emitter, tree: view List<ast.AstNode>, receiver: Int, inde
   mov_rax_imm(e, 0)
 }
 
-fn find_struct(tree: view List<ast.AstNode>, e: view Emitter, name: view String) -> Int {
-  for decl in e.structs {
-    let candidate = ast.name_at(tree, decl, 0)
-    if candidate == name { return decl }
-  }
-  return -1
+fn struct_shape(e: view Emitter, ty: view String) -> Int {
+  let bare = ty.slice(type_terms.parameter_prefix(ty), ty.len())
+  let shape = types.shape_index(e.checked, bare)
+  if shape < 0 || e.checked.shapes.at(shape).is_enum { return -1 }
+  return shape
 }
 
-// the position of a field in its struct; -1 when it is not one
-fn field_index(tree: view List<ast.AstNode>, e: view Emitter, struct_name: view String, field: view String) -> Int {
-  let decl = find_struct(tree, e, struct_name)
-  if decl < 0 { return -1 }
-  let entries = ast.child(tree, decl, 2)
-  var index = 0
-  var at = entries + 1
-  while at < tree.at(entries).end {
-    let current = ast.name_at(tree, at, 0)
-    if current == field { return index }
-    index = index + 1
-    at = tree.at(at).end
-  }
-  return -1
-}
-
-fn field_count(tree: view List<ast.AstNode>, decl: Int) -> Int {
-  let entries = ast.child(tree, decl, 2)
-  var count = 0
-  var at = entries + 1
-  while at < tree.at(entries).end {
-    count = count + 1
-    at = tree.at(at).end
-  }
-  return count
+fn field_index(e: view Emitter, ty: view String, field: view String) -> Int {
+  let shape = struct_shape(e, ty)
+  if shape < 0 { return -1 }
+  return types.field_index(e.checked.shapes.at(shape), field)
 }
 
 // rax = a fresh block of `size` bytes from the bump heap
@@ -707,7 +1097,7 @@ fn new_array(e: mut Emitter, length: Int) {
 }
 
 fn array_literal(e: mut Emitter, tree: view List<ast.AstNode>, node: Int, fill: Bool) {
-  let ty = String.from(e.checked.expressions.at(node))
+  let ty = String.from(expression_type(e, node))
   if !is_word_array(ty) { unsupported("array of {type_terms.element(ty)}") }
   let length = array_length(ty)
   let first = ast.child(tree, node, 0)
@@ -754,8 +1144,9 @@ fn copy_array(e: mut Emitter, length: Int) {
 
 // rax = a deep copy of the struct `name` that rax points to (nested structs are stored inline in the language, so they are copied too)
 fn emit_copy(e: mut Emitter, tree: view List<ast.AstNode>, name: view String) {
-  let decl = find_struct(tree, e, name)
-  var size = 8 * field_count(tree, decl)
+  let bare = bare_type(name)
+  let decl = struct_shape(e, bare)
+  var size = 8 * e.checked.shapes.at(decl).fields.len()
   if size == 0 { size = 8 }
   e.frame = e.frame + 16
   let source = 0 - (e.frame - 8)
@@ -763,13 +1154,12 @@ fn emit_copy(e: mut Emitter, tree: view List<ast.AstNode>, name: view String) {
   store_slot(e, source)
   emit_alloc(e, size)
   store_slot(e, target)
-  let shape = types.shape_index(e.checked, name)
-  for index in 0..field_count(tree, decl) {
-    let inner = String.from(e.checked.shapes.at(shape).fields.at(index).ty)
+  for index in 0..e.checked.shapes.at(decl).fields.len() {
+    let inner = types.instantiate(e.checked.shapes.at(decl).fields.at(index).ty, e.checked.shapes.at(decl).generics, bare)
     load_slot(e, source)
     bytes3(e, 72, 139, 128)
     emit_le(e, 8 * index, 4)
-    if find_struct(tree, e, inner) >= 0 { emit_copy(e, tree, inner) }
+    if struct_shape(e, inner) >= 0 { emit_copy(e, tree, inner) }
     if inner.starts_with("Array<") {
       if !is_word_array(inner) { unsupported("copy of {inner}") }
       copy_array(e, array_length(inner))
@@ -786,20 +1176,20 @@ fn emit_copy(e: mut Emitter, tree: view List<ast.AstNode>, name: view String) {
 fn value_of(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
   expression(e, tree, node)
   let tag = String.from(tree.at(node).tag)
-  let checked = String.from(e.checked.expressions.at(node))
+  let checked = String.from(expression_type(e, node))
   let ty = checked.slice(type_terms.parameter_prefix(checked), checked.len())
   if is_word_array(ty) && tag != "Array" && tag != "ArrayFill" && tag != "Move" {
     copy_array(e, array_length(ty))
   }
-  if (tag == "Var" || tag == "Field") && find_struct(tree, e, ty) >= 0 { emit_copy(e, tree, ty) }
+  if (tag == "Var" || tag == "Field") && struct_shape(e, ty) >= 0 { emit_copy(e, tree, ty) }
 }
 
 // the fields of a struct live in consecutive 8-byte words of a bump-allocated block (the pointer is the value)
 fn struct_literal(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
-  let name = ast.name_at(tree, node, 0)
-  let decl = find_struct(tree, e, name)
-  if decl < 0 || tree.at(ast.child(tree, node, 1)).tag != "_" { unsupported("struct literal of {name}") }
-  var size = 8 * field_count(tree, decl)
+  let name = expression_type(e, node)
+  let decl = struct_shape(e, name)
+  if decl < 0 { unsupported("struct literal of {name}") }
+  var size = 8 * e.checked.shapes.at(decl).fields.len()
   if size == 0 { size = 8 }
   emit_alloc(e, size)
   e.frame = e.frame + 8
@@ -808,7 +1198,7 @@ fn struct_literal(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
   let fields = ast.child(tree, node, 2)
   var at = fields + 1
   while at < tree.at(fields).end {
-    let index = field_index(tree, e, name, ast.name_at(tree, at, 0))
+    let index = field_index(e, name, ast.name_at(tree, at, 0))
     value_of(e, tree, ast.child(tree, at, 1))
     bytes3(e, 72, 139, 141)
     emit_le(e, slot, 4)
@@ -848,20 +1238,74 @@ fn enum_has_payload(e: view Emitter, shape: Int) -> Bool {
   return false
 }
 
-// Payloads must fit in a word and must not expose a mutable aggregate through a copied enum.
+// Payloads occupy one word each, including pointers to heap-backed values.
 fn variant_payload(e: view Emitter, shape: Int, variant: Int, field: Int, ty: view String) -> String {
   let bare = ty.slice(type_terms.parameter_prefix(ty), ty.len())
   let payload = types.instantiate(e.checked.shapes.at(shape).variants.at(variant).payload.at(field),
     e.checked.shapes.at(shape).generics, bare)
   if is_int_type(payload) || payload == "Bool" || payload == "Char" || payload == "String" || payload == "Text" ||
-      enum_shape(e, payload) >= 0 { return payload }
+      numeric_word(payload) || float_type(payload) || enum_shape(e, payload) >= 0 || is_word_list(e, payload) || struct_shape(e, payload) >= 0 ||
+      is_word_array(payload) || payload.starts_with("fn(") { return payload }
   unsupported("enum payload of {payload}")
   return payload
 }
 
+// Option and Result share the same tag and payload layout for each specialization.
+fn propagate(e: mut Emitter, tree: view List<ast.AstNode>, ty: view String) {
+  let bare = bare_type(ty)
+  let base = type_terms.base(bare)
+  if (base != "Option" && base != "Result") || base != type_terms.base(e.result) {
+    unsupported("propagation from {ty} into {e.result}")
+  }
+  let shape = enum_shape(e, bare)
+  let source = type_terms.arguments(bare)
+  let returned = type_terms.arguments(e.result)
+  if base == "Result" && source.at(1) != returned.at(1) { unsupported("error conversion in ?") }
+  var success = variant_index(e, shape, "Some")
+  if base == "Result" { success = variant_index(e, shape, "Ok") }
+  bytes4(e, 72, 131, 56, success)
+  let good = jump_forward(e, JZ)
+  emit_return(e, tree)
+  here(e, good)
+  bytes4(e, 72, 139, 64, 8)
+}
+
+fn option_method(e: mut Emitter, tree: view List<ast.AstNode>, recv: Int, ty: view String, name: view String) -> Bool {
+  let base = type_terms.base(ty)
+  if base != "Option" && base != "Result" { return false }
+  if name != "is_some" && name != "is_none" && name != "is_ok" && name != "is_err" && name != "unwrap" { return false }
+  let shape = enum_shape(e, ty)
+  if shape < 0 { return false }
+  var success = variant_index(e, shape, "Some")
+  if base == "Result" { success = variant_index(e, shape, "Ok") }
+  if name == "unwrap" && base == "Result" {
+    let arguments = type_terms.arguments(ty)
+    let error = arguments.at(1)
+    if error != "String" && error != "Text" { return false }
+  }
+  expression(e, tree, recv)
+  bytes4(e, 72, 131, 56, success)
+  if name != "unwrap" {
+    var condition = 148  // sete
+    if name == "is_none" || name == "is_err" { condition = 149 }
+    bytes3(e, 15, condition, 192)
+    bytes3(e, 15, 182, 192)
+    return true
+  }
+  let good = jump_forward(e, JZ)
+  if base == "Option" { panic_with(e, "called `Option.unwrap()` on a `None` value") }
+  else {
+    bytes4(e, 72, 139, 64, 8)
+    panic_text(e, "panic: called `Result.unwrap()` on an `Err` value: ")
+  }
+  here(e, good)
+  bytes4(e, 72, 139, 64, 8)
+  return true
+}
+
 fn emit_variant(e: mut Emitter, tree: view List<ast.AstNode>, node: Int, tag: view String) -> Bool {
   if tag != "Var" && tag != "Call" && tag != "Field" && tag != "Method" && tag != "GenericMember" { return false }
-  let ty = String.from(e.checked.expressions.at(node))
+  let ty = String.from(expression_type(e, node))
   let shape = enum_shape(e, ty)
   if shape < 0 { return false }
   var name = String.new()
@@ -951,6 +1395,11 @@ fn variant_pattern(e: mut Emitter, tree: view List<ast.AstNode>, pat: Int, slot:
 fn pattern(e: mut Emitter, tree: view List<ast.AstNode>, pat: Int, slot: Int, ty: view String, fails: mut List<Int>) {
   let tag = String.from(tree.at(pat).tag)
   if tag == "Wild" || tag == "_" { return }
+  if tag == "UnpackBind" {
+    load_slot(e, slot)
+    store_slot(e, slot_of(e, e.bindings.at(pat)))
+    return
+  }
   if tag == "Bind" {
     let inner = ast.child(tree, pat, 1)
     if tree.at(inner).tag != "_" { pattern(e, tree, inner, slot, ty, fails) }
@@ -958,10 +1407,28 @@ fn pattern(e: mut Emitter, tree: view List<ast.AstNode>, pat: Int, slot: Int, ty
     store_slot(e, slot_of(e, e.bindings.at(pat)))
     return
   }
+  if tag == "TuplePat" || tag == "UnpackTuple" {
+    let parts = ast.child(tree, pat, 0)
+    let elements = type_terms.arguments(ty)
+    var at = parts + 1
+    var field = 0
+    while at < tree.at(parts).end {
+      e.frame = e.frame + 8
+      let part = 0 - e.frame
+      load_slot(e, slot)
+      bytes3(e, 72, 139, 128)
+      emit_le(e, 8 * field, 4)
+      store_slot(e, part)
+      pattern(e, tree, at, part, elements.at(field), fails)
+      at = tree.at(at).end
+      field = field + 1
+    }
+    return
+  }
   if tag == "Variant" { variant_pattern(e, tree, pat, slot, ty, fails) return }
-  if tag == "Int" || tag == "Bool" {
+  if tag == "Int" || tag == "Bool" || tag == "Char" {
     var wanted = 0
-    if tag == "Int" {
+    if tag != "Bool" {
       if !tree.at(ast.child(tree, pat, 0)).tag.parse_int(wanted) { unsupported("integer pattern out of range") }
     } else {
       if tree.at(ast.child(tree, pat, 0)).tag == "true" { wanted = 1 }
@@ -974,7 +1441,6 @@ fn pattern(e: mut Emitter, tree: view List<ast.AstNode>, pat: Int, slot: Int, ty
     return
   }
   if tag == "PatRange" {
-    if tree.at(ast.child(tree, pat, 0)).tag == "true" { unsupported("character range pattern") }
     let low = ast.child(tree, pat, 1)
     let high = ast.child(tree, pat, 2)
     load_slot(e, slot)
@@ -1019,7 +1485,7 @@ fn pattern(e: mut Emitter, tree: view List<ast.AstNode>, pat: Int, slot: Int, ty
 // match over a single-word value: the arms are tried in order, the value of the arm's last expression stays in rax
 fn match_construct(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
   let subject = ast.child(tree, node, 0)
-  let ty = String.from(e.checked.expressions.at(subject))
+  let ty = String.from(expression_type(e, subject))
   expression(e, tree, subject)
   e.frame = e.frame + 8
   let slot = 0 - e.frame
@@ -1074,13 +1540,41 @@ fn binary_right(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
     here(e, done)
     return
   }
-  let operand = String.from(e.checked.expressions.at(left))
-  let compare = comparison_code(op)
+  let operand = String.from(expression_type(e, left))
+  var compare = comparison_code(op)
   if is_word_array(operand.slice(type_terms.parameter_prefix(operand), operand.len())) { unsupported("array comparison") }
-  let shape = enum_shape(e, operand)
+  let bare = bare_type(operand)
+  if float_type(bare) {
+    push_rax(e)
+    expression(e, tree, right)
+    mov_rcx_rax(e)
+    pop_rax(e)
+    float_binary(e, bare, op, compare)
+    return
+  }
+  if (op == "==" || op == "!=") && !numeric_word(bare) && bare != "Char" && bare != "Bool" && bare != "Text" && bare != "String" {
+    let method = resolve_method(e, tree, bare, "eq", true, "Equal")
+    if method >= 0 {
+      var sub = type_terms.with_names(e.checked.signatures.at(method).generics)
+      type_terms.bind(sub, e.checked.signatures.at(method).owner, bare)
+      if sub.values.contains("?") { unsupported("uninferred Equal specialization") }
+      let decl = e.checked.signatures.at(method).node
+      let entry = queue_function(e, decl, move sub)
+      push_rax(e)
+      argument(e, tree, right, "View")
+      finish_call(e, entry, 2)
+      if op == "!=" { bytes4(e, 72, 131, 240, 1) }
+      return
+    }
+  }
+  let shape = enum_shape(e, bare)
   if shape >= 0 && enum_has_payload(e, shape) { unsupported("comparison of an enum with payloads") }
+  if shape < 0 && !numeric_word(bare) && bare != "Bool" && bare != "Char" && bare != "Text" && bare != "String" {
+    unsupported("operator {op} on {operand}")
+  }
+
   if operand == "Text" || operand == "String" || operand == "view String" {
-    let other = String.from(e.checked.expressions.at(right))
+    let other = String.from(expression_type(e, right))
     if compare == 0 || !(other == "Text" || other == "String" || other == "view String") { unsupported("text operator {op}") }
     push_rax(e)
     expression(e, tree, right)
@@ -1094,9 +1588,19 @@ fn binary_right(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
   mov_rcx_rax(e)
   pop_rax(e)
   if compare != 0 {
+    if bare == "UInt64" {
+      if compare == 156 { compare = 146 }
+      if compare == 158 { compare = 150 }
+      if compare == 159 { compare = 151 }
+      if compare == 157 { compare = 147 }
+    }
     bytes3(e, 72, 57, 200)
     bytes3(e, 15, compare, 192)
     bytes3(e, 15, 182, 192)
+    return
+  }
+  if bare == "UInt64" {
+    unsigned_arithmetic(e, op)
     return
   }
   if op == "+" || op == "-" || op == "*" {
@@ -1115,6 +1619,7 @@ fn binary_right(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
     emit_le(e, 0, 4)
     panic_with(e, "integer overflow in {what}")
     here(e, ok)
+    check_integer(e, bare, "integer overflow in {what}")
     return
   }
   if op == "/" || op == "%" {
@@ -1146,12 +1651,38 @@ fn binary_right(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
     here(e, fine_two)
     bytes2(e, 72, 153)
     bytes3(e, 72, 247, 249)
+    check_integer(e, bare, "integer overflow in division")
     return
   }
   unsupported("operator {op}")
 }
 
 // Compare two string headers in rax and rcx, lexicographically by unsigned byte.
+fn unsigned_arithmetic(e: mut Emitter, op: view String) {
+  if op == "/" || op == "%" {
+    bytes3(e, 72, 133, 201)
+    let nonzero = jump_forward(e, JNZ)
+    if op == "/" { panic_with(e, "division by zero") } else { panic_with(e, "modulo by zero") }
+    here(e, nonzero)
+    bytes2(e, 49, 210)
+    bytes3(e, 72, 247, 241)
+    if op == "%" { bytes3(e, 72, 137, 208) }
+    return
+  }
+  var what = String.from("addition")
+  if op == "+" { bytes3(e, 72, 1, 200) }
+  else if op == "-" {
+    bytes3(e, 72, 41, 200)
+    what = String.from("subtraction")
+  } else if op == "*" {
+    bytes3(e, 72, 247, 225)
+    what = String.from("multiplication")
+  } else { unsupported("UInt64 operator {op}") }
+  let ok = jump_forward(e, 131)  // jnc
+  panic_with(e, "integer overflow in {what}")
+  here(e, ok)
+}
+
 fn compare_text(e: mut Emitter, comparison: Int) {
   bytes3(e, 76, 139, 0)  // mov r8, [rax] (left length)
   bytes3(e, 76, 139, 9)  // mov r9, [rcx] (right length)
@@ -1212,40 +1743,416 @@ fn require_no_drop(e: view Emitter, ty: view String, seen: mut List<String>, act
   }
 }
 
-fn check_reachable_drops(e: view Emitter, tree: view List<ast.AstNode>) {
+fn check_function_drops(e: view Emitter, tree: view List<ast.AstNode>, decl: Int) {
   if e.checked.drop_impls.len() == 0 { return }
   var seen = List<String>.new()
   var active = List<Int>.new()
-  for i in 0..e.nodes.len() {
-    if !e.used.at(i) { continue }
-    let decl = e.nodes.at(i)
-    for node in decl..tree.at(decl).end {
-      require_no_drop(e, e.checked.expressions.at(node), seen, active)
-      if tree.at(node).tag == "Param" || tree.at(node).tag == "Bind" || tree.at(node).tag == "Let" {
-        let id = e.bindings.at(node)
-        if id >= 0 { require_no_drop(e, e.checked.bindings.at(id), seen, active) }
-      }
+  for node in decl..tree.at(decl).end {
+    require_no_drop(e, expression_type(e, node), seen, active)
+    if tree.at(node).tag == "Param" || tree.at(node).tag == "Bind" || tree.at(node).tag == "Let" {
+      let id = e.bindings.at(node)
+      if id >= 0 { require_no_drop(e, binding_type(e, id), seen, active) }
     }
   }
 }
 
-// the functions reachable from `index`, found by the names of the calls in their bodies
-fn mark_used(tree: view List<ast.AstNode>, e: mut Emitter, index: Int) {
-  if e.used.at(index) { return }
-  e.used.set(index, true)
-  let node = e.nodes.at(index)
-  for i in node..tree.at(node).end {
-    if tree.at(i).tag == "Call" {
-      let name = ast.name_at(tree, i, 0)
-      let target = find_function(tree, e, name)
-      if target >= 0 { mark_used(tree, e, target) }
+const RUNTIME_ENTRIES: Int = 4
+
+fn queue_function(e: mut Emitter, node: Int, sub: type_terms.Substitution) -> Int {
+  let key = sub.values.join(", ")
+  for i in 0..e.instances.len() {
+    if e.instances.at(i).node == node && e.instances.at(i).key == key { return i + RUNTIME_ENTRIES }
+  }
+  if e.instances.len() >= 4096 || key.len() > 4096 { unsupported("expanding generic instances") }
+  let index = e.entries.len()
+  e.entries.push(-1)
+  e.instances.push(Instance { node: node, key: String.from(key), sub: move sub })
+  return index
+}
+
+fn bare_type(ty: view String) -> String {
+  return String.from(ty.slice(type_terms.parameter_prefix(ty), ty.len()))
+}
+
+fn infer_arguments(e: view Emitter, tree: view List<ast.AstNode>, signature: Int, args: Int,
+    result: view String, sub: mut type_terms.Substitution) {
+  let sig = e.checked.signatures.at(signature)
+  var arg = args + 1
+  var i = 0
+  while arg < tree.at(args).end && i < sig.args.len() {
+    let expected = bare_type(sig.args.at(i).ty)
+    var actual = bare_type(expression_type(e, arg))
+    if expected.starts_with("Slice<") && word_sequence(e, actual) {
+      var element = type_terms.element(actual)
+      if actual == "List" { element = String.from("Int") }
+      actual = "Slice<{element}>"
+    }
+    type_terms.bind(sub, expected, actual)
+    arg = tree.at(arg).end
+    i = i + 1
+  }
+  type_terms.bind(sub, bare_type(sig.result), bare_type(result))
+}
+
+fn written_type(e: view Emitter, tree: view List<ast.AstNode>, node: Int) -> String {
+  if tree.at(node).tag == "ConstArg" { return ast.name_at(tree, node, 0) }
+  if tree.at(node).tag != "Type" { unsupported("this explicit generic argument") }
+  let name = type_terms.numeric_alias(ast.name_at(tree, node, 0))
+  let children = ast.child(tree, node, 1)
+  var args = List<String>.new()
+  var at = children + 1
+  while at < tree.at(children).end {
+    args.push(written_type(e, tree, at))
+    at = tree.at(at).end
+  }
+  return type_terms.substitute(type_terms.apply(name, args), e.sub)
+}
+
+fn explicit_arguments(e: view Emitter, tree: view List<ast.AstNode>, explicit: Int, sub: mut type_terms.Substitution) {
+  if tree.at(explicit).tag != "ExplicitTypes" { return }
+  let given = ast.child(tree, explicit, 0)
+  var at = given + 1
+  var position = 0
+  while at < tree.at(given).end && position < sub.values.len() {
+    sub.values.set(position, written_type(e, tree, at))
+    at = tree.at(at).end
+    position = position + 1
+  }
+}
+
+fn item_substitution(e: view Emitter, tree: view List<ast.AstNode>, decl: Int, node: Int) -> type_terms.Substitution {
+  for sig in e.checked.signatures {
+    if sig.node != decl { continue }
+    var sub = type_terms.with_names(sig.generics)
+    if sub.names.len() > 0 {
+      explicit_arguments(e, tree, ast.child(tree, node, 1), sub)
+      let ty = bare_type(expression_type(e, node))
+      type_terms.bind(sub, sig.spelling, ty)
+      if sub.values.contains("?") { unsupported("uninferred function item {sig.name}") }
+    }
+    return move sub
+  }
+  unsupported("an unchecked function item")
+  return type_terms.empty()
+}
+
+fn call_substitution(e: view Emitter, tree: view List<ast.AstNode>, decl: Int, call_node: Int) -> type_terms.Substitution {
+  let generics = ast.child(tree, decl, 1)
+  if tree.at(generics).end == generics + 1 { return type_terms.empty() }
+  for i in 0..e.checked.signatures.len() {
+    let sig = e.checked.signatures.at(i)
+    if sig.node != decl { continue }
+    var sub = type_terms.with_names(sig.generics)
+    let args = ast.child(tree, call_node, 1)
+    explicit_arguments(e, tree, tree.at(args).end, sub)
+    infer_arguments(e, tree, i, args, expression_type(e, call_node), sub)
+    if sub.values.contains("?") { unsupported("uninferred generic arguments for {sig.name}") }
+    return move sub
+  }
+  unsupported("a generic function without a checked signature")
+  return type_terms.empty()
+}
+
+fn emit_function_value(e: mut Emitter, entry: Int, capture_count: Int) {
+  emit_alloc(e, 8 * (capture_count + 1))
+  bytes3(e, 72, 141, 13)  // lea rcx, [rip + entry]
+  e.call_patches.push(Patch { at: e.code.len(), target: entry })
+  emit_le(e, 0, 4)
+  bytes3(e, 72, 137, 8)
+}
+
+fn borrows_captures(e: view Emitter, tree: view List<ast.AstNode>, node: Int) -> Bool {
+  return e.checked.borrowed_closures.at(node) && tree.at(ast.child(tree, node, 0)).tag != "true"
+}
+
+fn closure_value(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
+  let sub = type_terms.copy(e.sub)
+  let entry = queue_function(e, node, move sub)
+  let captures = locals.capture_ids(e.captures, node)
+  emit_function_value(e, entry, captures.len())
+  if captures.len() == 0 { return }
+  let borrow = borrows_captures(e, tree, node)
+  push_rax(e)
+  var i = 0
+  for id in captures {
+    let slot = slot_of(e, id)
+    if borrow && !e.references.contains(id) {
+      bytes3(e, 72, 141, 133)
+      emit_le(e, slot, 4)
+    } else {
+      load_slot(e, slot)
+      if !borrow {
+        if e.references.contains(id) { bytes3(e, 72, 139, 0) }
+        let kind = bare_type(binding_type(e, id))
+        if struct_shape(e, kind) >= 0 { emit_copy(e, tree, kind) }
+        if is_word_array(kind) { copy_array(e, array_length(kind)) }
+      }
+    }
+    bytes4(e, 72, 139, 12, 36)
+    bytes3(e, 72, 137, 129)
+    emit_le(e, 8 * (i + 1), 4)
+    i = i + 1
+  }
+  pop_rax(e)
+}
+
+// rax holds the function record, placed behind the arguments for closures.
+fn indirect_call(e: mut Emitter, tree: view List<ast.AstNode>, args: Int, ty: view String) {
+  if !ty.starts_with("fn(") { unsupported("an indirect call of {ty}") }
+  let parts = type_terms.function_parts(ty)
+  push_rax(e)
+  var count = 0
+  var at = args + 1
+  while at < tree.at(args).end {
+    if count >= parts.len() - 1 { unsupported("an indirect call with unexpected arguments") }
+    let param = types.function_parameter(parts.at(count))
+    argument(e, tree, at, param.mode)
+    at = tree.at(at).end
+    count = count + 1
+  }
+  if count != parts.len() - 1 { unsupported("an indirect call with missing arguments") }
+  bytes4(e, 72, 139, 132, 36)
+  emit_le(e, 8 * count, 4)
+  bytes2(e, 255, 16)  // call [rax]
+  bytes3(e, 72, 129, 196)
+  emit_le(e, 8 * (count + 1), 4)
+}
+
+fn impl_trait(e: view Emitter, tree: view List<ast.AstNode>, method: Int) -> String {
+  for decl in e.impls {
+    let methods = ast.child(tree, decl, 3)
+    if method > methods && method < tree.at(methods).end {
+      let trait_node = ast.child(tree, decl, 1)
+      if tree.at(trait_node).tag == "Type" { return ast.name_at(tree, trait_node, 0) }
+      return String.new()
     }
   }
+  return String.new()
+}
+
+// Dispatch only an unambiguous, statically resolved method with a body.
+fn resolve_method(e: view Emitter, tree: view List<ast.AstNode>, kind: view String, name: view String,
+    instance: Bool, trait_name: view String) -> Int {
+  var chosen = -1
+  for i in 0..e.checked.signatures.len() {
+    let sig = e.checked.signatures.at(i)
+    if sig.node < 0 || sig.name != name || tree.at(sig.node).tag != "Fn" ||
+        (sig.receiver != "") != instance || sig.owner == "" ||
+        type_terms.base(sig.owner) != type_terms.base(kind) { continue }
+    if trait_name != "" && impl_trait(e, tree, sig.node) != trait_name { continue }
+    var sub = type_terms.with_names(sig.generics)
+    type_terms.bind(sub, sig.owner, kind)
+    if type_terms.substitute(sig.owner, sub) != kind { continue }
+    if chosen >= 0 { unsupported("ambiguous method {kind}.{name}") }
+    chosen = i
+  }
+  return chosen
+}
+
+fn finish_call(e: mut Emitter, entry: Int, count: Int) {
+  call_function(e, entry)
+  if count > 0 {
+    bytes3(e, 72, 129, 196)
+    emit_le(e, 8 * count, 4)
+  }
+}
+
+fn method_call(e: mut Emitter, tree: view List<ast.AstNode>, node: Int, kind: view String, name: view String,
+    recv: Int, args: Int) -> Bool {
+  let i = resolve_method(e, tree, kind, name, recv >= 0, "")
+  if i < 0 { return false }
+  let decl = e.checked.signatures.at(i).node
+  var sub = type_terms.with_names(e.checked.signatures.at(i).generics)
+  type_terms.bind(sub, e.checked.signatures.at(i).owner, kind)
+  infer_arguments(e, tree, i, args, expression_type(e, node), sub)
+  if sub.values.contains("?") { unsupported("uninferred generic arguments for {kind}.{name}") }
+  var count = 0
+  if recv >= 0 {
+    let mode = String.from(e.checked.signatures.at(i).receiver)
+    argument(e, tree, recv, mode)
+    count = 1
+  }
+  var at = args + 1
+  var position = 0
+  while at < tree.at(args).end {
+    if position >= e.checked.signatures.at(i).args.len() { unsupported("variadic method") }
+    let mode = String.from(e.checked.signatures.at(i).args.at(position).mode)
+    argument(e, tree, at, mode)
+    at = tree.at(at).end
+    position = position + 1
+  }
+  let entry = queue_function(e, decl, move sub)
+  finish_call(e, entry, count + position)
+  return true
+}
+
+fn place_address(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
+  let tag = String.from(tree.at(node).tag)
+  if tag == "Var" && e.bindings.at(node) >= 0 {
+    let id = e.bindings.at(node)
+    let offset = slot_of(e, id)
+    if e.references.contains(id) { load_slot(e, offset) }
+    else {
+      bytes3(e, 72, 141, 133)
+      emit_le(e, offset, 4)
+    }
+    return
+  }
+  if tag == "Field" {
+    let base = ast.child(tree, node, 0)
+    let index = field_index(e, expression_type(e, base), ast.name_at(tree, node, 1))
+    if index < 0 { unsupported("borrowing a field of this type") }
+    expression(e, tree, base)
+    bytes3(e, 72, 141, 128)
+    emit_le(e, index * 8, 4)
+    return
+  }
+  if tag == "Method" && ast.name_at(tree, node, 1) == "at" {
+    let recv = ast.child(tree, node, 0)
+    if !word_sequence(e, bare_type(expression_type(e, recv))) { unsupported("borrowing this element") }
+    list_element(e, tree, recv, ast.child(tree, node, 2) + 1, false)
+    bytes4(e, 72, 141, 4, 200)
+    return
+  }
+  if tag == "Un" && ast.name_at(tree, node, 0) == "mut" {
+    place_address(e, tree, ast.child(tree, node, 1))
+    return
+  }
+  if tag == "Slice" {
+    // The slice header is temporary, but its elements still alias the original sequence.
+    expression(e, tree, node)
+    e.frame = e.frame + 8
+    let slot = 0 - e.frame
+    store_slot(e, slot)
+    bytes3(e, 72, 141, 133)
+    emit_le(e, slot, 4)
+    return
+  }
+  unsupported("mutable argument {tag}")
+}
+
+fn argument(e: mut Emitter, tree: view List<ast.AstNode>, node: Int, mode: view String) {
+  if mode == "Own" { value_of(e, tree, node) }
+  else if mode == "Mut" { place_address(e, tree, node) }
+  else { expression(e, tree, node) }
+  push_rax(e)
+}
+
+// The kernel calling convention uses r10 in place of the normal fourth argument register.
+fn system_call(e: mut Emitter, tree: view List<ast.AstNode>, args: Int) {
+  var count = 0
+  var at = args + 1
+  while at < tree.at(args).end {
+    expression(e, tree, at)
+    push_rax(e)
+    count = count + 1
+    at = tree.at(at).end
+  }
+  if count < 1 || count > 7 { unsupported("syscall arity") }
+  if count >= 7 { bytes2(e, 65, 89) }  // r9
+  if count >= 6 { bytes2(e, 65, 88) }  // r8
+  if count >= 5 { bytes2(e, 65, 90) }  // r10
+  if count >= 4 { byte(e, 90) }  // rdx
+  if count >= 3 { byte(e, 94) }  // rsi
+  if count >= 2 { byte(e, 95) }  // rdi
+  pop_rax(e)
+  bytes2(e, 15, 5)
+}
+
+// Raw storage has its own allocation header so __free can release it independently of the bump heap.
+fn raw_alloc(e: mut Emitter) {
+  test_rax(e)
+  let invalid = jump_forward(e, 136)
+  bytes4(e, 72, 131, 192, 8)  // add rax, 8
+  let overflow = jump_forward(e, 128)
+  push_rax(e)
+  bytes3(e, 72, 137, 198)  // rsi = length
+  bytes2(e, 49, 255)  // edi = 0
+  byte(e, 186)
+  emit_le(e, 3, 4)  // edx = PROT_READ | PROT_WRITE
+  bytes2(e, 65, 186)
+  emit_le(e, 34, 4)  // r10d = MAP_PRIVATE | MAP_ANONYMOUS
+  bytes3(e, 73, 199, 192)
+  emit_le(e, -1, 4)  // r8 = -1
+  bytes3(e, 69, 49, 201)  // r9d = 0
+  mov_rax_imm(e, 9)
+  bytes2(e, 15, 5)
+  byte(e, 94)  // rsi = length
+  test_rax(e)
+  let good = jump_forward(e, 137)
+  here(e, invalid)
+  here(e, overflow)
+  panic_with(e, "out of memory")
+  here(e, good)
+  bytes3(e, 72, 137, 48)
+  bytes4(e, 72, 131, 192, 8)
+}
+
+fn raw_free(e: mut Emitter) {
+  test_rax(e)
+  let none = jump_forward(e, JZ)
+  bytes4(e, 72, 141, 120, 248)  // lea rdi, [rax-8]
+  bytes3(e, 72, 139, 55)  // mov rsi, [rdi]
+  mov_rax_imm(e, 11)
+  bytes2(e, 15, 5)
+  here(e, none)
+  mov_rax_imm(e, 0)
+}
+
+const GLOBAL_WORDS: Int = 64
+
+fn intrinsic(e: mut Emitter, tree: view List<ast.AstNode>, name: view String, args: Int) -> Bool {
+  let first = args + 1
+  if name == "float_from_bits" || name == "float32_from_bits" {
+    expression(e, tree, first)
+    return true
+  }
+  if name == "__syscall" {
+    system_call(e, tree, args)
+    return true
+  }
+  if name == "__global" {
+    var slot = 0
+    if tree.at(first).tag != "Int" || !tree.at(ast.child(tree, first, 0)).tag.parse_int(slot) ||
+        slot < 0 || slot >= GLOBAL_WORDS { unsupported("global index") }
+    byte(e, 184)
+    e.data_patches.push(Patch { at: e.code.len(), target: 8 + slot * 8 })
+    emit_le(e, 0, 4)
+    return true
+  }
+  if name == "__alloc" || name == "__free" {
+    expression(e, tree, first)
+    if name == "__alloc" { raw_alloc(e) } else { raw_free(e) }
+    return true
+  }
+  if name == "__load8" || name == "__load64" {
+    expression(e, tree, first)
+    if name == "__load8" { bytes3(e, 15, 182, 0) } else { bytes3(e, 72, 139, 0) }
+    return true
+  }
+  if name == "__store8" || name == "__store64" {
+    expression(e, tree, first)
+    push_rax(e)
+    expression(e, tree, tree.at(first).end)
+    byte(e, 89)  // pop rcx (address)
+    if name == "__store8" { bytes2(e, 136, 1) } else { bytes3(e, 72, 137, 1) }
+    mov_rax_imm(e, 0)
+    return true
+  }
+  return false
 }
 
 fn call(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
   let name = ast.name_at(tree, node, 0)
   let args = ast.child(tree, node, 1)
+  let callable = e.bindings.at(node)
+  if callable >= 0 {
+    load_slot(e, slot_of(e, callable))
+    if e.references.contains(callable) { bytes3(e, 72, 139, 0) }
+    indirect_call(e, tree, args, bare_type(binding_type(e, callable)))
+    return
+  }
+  if intrinsic(e, tree, name, args) { return }
   if name == "__comptime" {
     var machine = comptime.machine()
     var value = 0
@@ -1269,24 +2176,14 @@ fn call(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
       return
     }
     expression(e, tree, value)
-    push_rax(e)
-    let prefix = add_data(e, "panic: ")
-    load_string(e, prefix, 7)
-    write_fd(e, 2)
-    pop_rax(e)
-    bytes3(e, 72, 139, 16)
-    bytes4(e, 72, 139, 112, 16)
-    write_fd(e, 2)
-    let newline = add_data(e, "\n")
-    load_string(e, newline, 1)
-    call_function(e, e.panic_exit)
+    panic_text(e, "panic: ")
     return
   }
   if name == "assert" || name == "assert_eq" {
     let first = args + 1
     if first >= tree.at(args).end { unsupported("missing assertion argument") }
     let second = tree.at(first).end
-    let ty = String.from(e.checked.expressions.at(first))
+    let ty = String.from(expression_type(e, first))
     var condition = JNZ
     if name == "assert" {
       if second != tree.at(args).end || ty != "Bool" { unsupported("assert expects a Bool") }
@@ -1315,18 +2212,18 @@ fn call(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
     // string interpolation: an accumulator String, then a piece of text or a value
     let piece = args + 1
     let next = tree.at(piece).end
-    let ty = String.from(e.checked.expressions.at(next))
-    if name == "std__fmt_val" && !is_int_type(ty) && ty != "String" && ty != "Text" { unsupported("interpolation of {ty}") }
+    let ty = bare_type(expression_type(e, next))
     expression(e, tree, piece)
     push_rax(e)
     expression(e, tree, next)
-    if name == "std__fmt_val" && is_int_type(ty) {
+    if name == "std__fmt_val" && numeric_word(ty) && ty != "UInt64" {
       byte(e, 95)
       byte(e, 87)
       call_function(e, e.append_int)
       pop_rax(e)
       return
     }
+    if name == "std__fmt_val" && ty != "String" && ty != "Text" { format_value(e, tree, ty) }
     push_rax(e)
     emit_append_text(e)
     return
@@ -1335,27 +2232,80 @@ fn call(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
   if index < 0 { unsupported("call to {name}") }
   var count = 0
   var i = args + 1
-  let params = ast.child(tree, e.nodes.at(index), 2)
+  let decl = e.nodes.at(index)
+  let sub = call_substitution(e, tree, decl, node)
+  let entry = queue_function(e, decl, move sub)
+  let params = ast.child(tree, decl, 2)
   var param = params + 1
   while i < tree.at(args).end {
-    if param < tree.at(params).end && tree.at(ast.child(tree, param, 1)).tag == "Own" { value_of(e, tree, i) }
-    else { expression(e, tree, i) }
-    if param < tree.at(params).end { param = tree.at(param).end }
-    push_rax(e)
+    if param >= tree.at(params).end { unsupported("variadic call") }
+    argument(e, tree, i, tree.at(ast.child(tree, param, 1)).tag.clone())
+    param = tree.at(param).end
     count = count + 1
     i = tree.at(i).end
   }
-  call_function(e, index)
+  call_function(e, entry)
   if count > 0 {
     bytes3(e, 72, 129, 196)
     emit_le(e, 8 * count, 4)
   }
 }
 
+// rax holds a text header; write its contents as part of a panic.
+// Replace the word in rax with a string for the named type.
+fn format_value(e: mut Emitter, tree: view List<ast.AstNode>, ty: view String) {
+  if ty == "Bool" {
+    test_rax(e)
+    let no = jump_forward(e, JZ)
+    literal_text(e, "true")
+    let done = jump_forward(e, 0)
+    here(e, no)
+    literal_text(e, "false")
+    here(e, done)
+    return
+  }
+  let method = resolve_method(e, tree, ty, "show", true, "Show")
+  if method < 0 { unsupported("interpolation of {ty}") }
+  let decl = e.checked.signatures.at(method).node
+  var sub = type_terms.with_names(e.checked.signatures.at(method).generics)
+  type_terms.bind(sub, e.checked.signatures.at(method).owner, ty)
+  if sub.values.contains("?") { unsupported("uninferred Show specialization") }
+  let entry = queue_function(e, decl, move sub)
+  push_rax(e)
+  finish_call(e, entry, 1)
+}
+
+fn literal_text(e: mut Emitter, bytes: view String) {
+  // header: length, capacity 0, address of the bytes (patched when the image is laid out); then the bytes
+  let offset = e.data.len()
+  for b in le_bytes(bytes.len(), 8) { e.data.push(b) }
+  for b in le_bytes(0, 8) { e.data.push(b) }
+  e.data_ptrs.push(Patch { at: e.data.len(), target: offset + 24 })
+  for b in le_bytes(0, 8) { e.data.push(b) }
+  for i in 0..bytes.len() { e.data.push(bytes.byte(i)) }
+  byte(e, 184)
+  e.data_patches.push(Patch { at: e.code.len(), target: offset })
+  emit_le(e, 0, 4)
+}
+
+fn panic_text(e: mut Emitter, prefix: view String) {
+  push_rax(e)
+  let offset = add_data(e, prefix)
+  load_string(e, offset, prefix.len())
+  write_fd(e, 2)
+  pop_rax(e)
+  bytes3(e, 72, 139, 16)
+  bytes4(e, 72, 139, 112, 16)
+  write_fd(e, 2)
+  let newline = add_data(e, "\n")
+  load_string(e, newline, 1)
+  call_function(e, e.panic_exit)
+}
+
 fn print_statement(e: mut Emitter, tree: view List<ast.AstNode>, args: Int) {
   if args + 1 >= tree.at(args).end || tree.at(args + 1).end != tree.at(args).end { unsupported("print with other than one argument") }
   let value = args + 1
-  let ty = String.from(e.checked.expressions.at(value))
+  let ty = String.from(expression_type(e, value))
   if tree.at(value).tag == "Text" {
     let bytes = ast.decoded_name(tree, ast.child(tree, value, 0))
     let text = "{bytes}\n"
@@ -1374,7 +2324,7 @@ fn print_statement(e: mut Emitter, tree: view List<ast.AstNode>, args: Int) {
     write_fd(e, 1)
     return
   }
-  if is_int_type(ty) {
+  if numeric_word(ty) && ty != "UInt64" {
     expression(e, tree, value)
     call_function(e, e.print_int)
     return
@@ -1394,6 +2344,19 @@ fn print_statement(e: mut Emitter, tree: view List<ast.AstNode>, args: Int) {
     here(e, done)
     return
   }
+  if float_type(ty) || ty == "UInt64" {
+    var name = String.from("m__print_u64")
+    if ty == "Float" { name = String.from("m__print_f64") }
+    if ty == "Float32" { name = String.from("m__print_f32") }
+    let target = find_function(tree, e, name)
+    if target >= 0 {
+      let decl = e.nodes.at(target)
+      let entry = queue_function(e, decl, type_terms.empty())
+      argument(e, tree, value, "Own")
+      finish_call(e, entry, 1)
+      return
+    }
+  }
   unsupported("print of {ty}")
 }
 
@@ -1409,17 +2372,42 @@ fn write_fd(e: mut Emitter, fd: Int) {
 // ---------- statements ----------
 
 fn block(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
+  let depth = e.deferred.len()
   let list = ast.child(tree, node, 0)
   var i = list + 1
   while i < tree.at(list).end {
     statement(e, tree, i)
     i = tree.at(i).end
   }
+  if depth != e.deferred.len() {
+    push_rax(e)
+    emit_defers(e, tree, depth)
+    pop_rax(e)
+    while e.deferred.len() > depth { let unused = e.deferred.pop() }
+  }
+}
+
+fn emit_defers(e: mut Emitter, tree: view List<ast.AstNode>, depth: Int) {
+  var at = e.deferred.len()
+  while at > depth {
+    at = at - 1
+    let node = e.deferred.at(at)
+    statement(e, tree, node)
+  }
 }
 
 fn epilogue(e: mut Emitter) {
   byte(e, 201)
   byte(e, 195)
+}
+
+fn emit_return(e: mut Emitter, tree: view List<ast.AstNode>) {
+  if e.deferred.len() > 0 {
+    push_rax(e)
+    emit_defers(e, tree, 0)
+    pop_rax(e)
+  }
+  epilogue(e)
 }
 
 fn statement(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
@@ -1429,11 +2417,22 @@ fn statement(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
     store_slot(e, slot_of(e, e.bindings.at(node)))
     return
   }
+  if tag == "Unpack" {
+    let value = ast.child(tree, node, 1)
+    value_of(e, tree, value)
+    e.frame = e.frame + 8
+    let slot = 0 - e.frame
+    store_slot(e, slot)
+    var failed = List<Int>.new()
+    pattern(e, tree, ast.child(tree, node, 0), slot, expression_type(e, value), failed)
+    if failed.len() > 0 { unsupported("refutable destructuring") }
+    return
+  }
   if tag == "Assign" {
     let target = ast.child(tree, node, 0)
     if tree.at(target).tag == "Field" {
       let base = ast.child(tree, target, 0)
-      let index = field_index(tree, e, e.checked.expressions.at(base), ast.name_at(tree, target, 1))
+      let index = field_index(e, expression_type(e, base), ast.name_at(tree, target, 1))
       if index < 0 { unsupported("assignment to a field of this type") }
       value_of(e, tree, ast.child(tree, node, 1))
       push_rax(e)
@@ -1445,21 +2444,21 @@ fn statement(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
     }
     if tree.at(target).tag == "Method" && ast.name_at(tree, target, 1) == "at" {
       let receiver = ast.child(tree, target, 0)
-      let ty = String.from(e.checked.expressions.at(receiver))
+      let ty = String.from(expression_type(e, receiver))
       let bare = ty.slice(type_terms.parameter_prefix(ty), ty.len())
-      if is_word_array(bare) || is_word_list(tree, e, bare) {
+      if word_sequence(e, bare) {
         let args = ast.child(tree, target, 2)
         set_element(e, tree, receiver, args + 1, ast.child(tree, node, 1))
         return
       }
     }
     if tree.at(target).tag != "Var" || e.bindings.at(target) < 0 { unsupported("assignment to something other than a local") }
-    let checked = String.from(e.checked.bindings.at(e.bindings.at(target)))
+    let checked = binding_type(e, e.bindings.at(target))
     let target_type = checked.slice(type_terms.parameter_prefix(checked), checked.len())
     if e.checked.modes.at(e.bindings.at(target)) == "Mut" && is_word_array(target_type) {
       expression(e, tree, ast.child(tree, node, 1))
       push_rax(e)
-      load_slot(e, slot_of(e, e.bindings.at(target)))
+      expression(e, tree, target)
       bytes4(e, 72, 139, 120, 16)  // mov rdi, [rax+16] (destination)
       pop_rax(e)
       bytes4(e, 72, 139, 112, 16)  // mov rsi, [rax+16] (source)
@@ -1469,7 +2468,14 @@ fn statement(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
       return
     }
     value_of(e, tree, ast.child(tree, node, 1))
-    store_slot(e, slot_of(e, e.bindings.at(target)))
+    let id = e.bindings.at(target)
+    let slot = slot_of(e, id)
+    if e.references.contains(id) {
+      push_rax(e)
+      load_slot(e, slot)
+      byte(e, 89)
+      bytes3(e, 72, 137, 8)
+    } else { store_slot(e, slot) }
     return
   }
   if tag == "Expr" {
@@ -1479,7 +2485,19 @@ fn statement(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
   if tag == "Return" {
     let value = ast.child(tree, node, 0)
     if tree.at(value).tag != "_" { value_of(e, tree, value) }
-    epilogue(e)
+    emit_return(e, tree)
+    return
+  }
+  if tag == "Defer" {
+    let inner = ast.child(tree, node, 0)
+    for at in inner..tree.at(inner).end {
+      let nested = String.from(tree.at(at).tag)
+      if nested == "Return" || nested == "Break" || nested == "Continue" || nested == "Defer" ||
+          (nested == "Un" && ast.name_at(tree, at, 0) == "?") {
+        unsupported("control flow inside defer")
+      }
+    }
+    e.deferred.push(inner)
     return
   }
   if tag == "If" {
@@ -1490,7 +2508,7 @@ fn statement(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
     match_construct(e, tree, node)
     return
   }
-  if tag == "Unsafe" {
+  if tag == "Unsafe" || tag == "Scope" {
     block(e, tree, ast.child(tree, node, 0))
     return
   }
@@ -1508,8 +2526,15 @@ fn statement(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
   }
   if tag == "Break" || tag == "Continue" {
     if e.loops.len() == 0 { unsupported("{tag} outside a loop") }
+    var top = e.loops.len() - 1
+    let label = ast.name_at(tree, node, 0)
+    if tree.at(ast.child(tree, node, 0)).tag != "_" {
+      while top >= 0 && e.loops.at(top).label != label { top = top - 1 }
+      if top < 0 { unsupported("unknown loop label {label}") }
+    }
+    let depth = e.loops.at(top).deferred
+    emit_defers(e, tree, depth)
     let jump = jump_forward(e, 0)
-    let top = e.loops.len() - 1
     if tag == "Break" { e.loops.at(top).breaks.push(jump) }
     else { e.loops.at(top).continues.push(jump) }
     return
@@ -1542,7 +2567,7 @@ fn finish_loop(e: mut Emitter, continue_at: Int) {
 
 fn while_statement(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
   let start = e.code.len()
-  e.loops.push(LoopCtx { start: start, breaks: List<Int>.new(), continues: List<Int>.new() })
+  e.loops.push(LoopCtx { label: ast.name_at(tree, node, 0), breaks: List<Int>.new(), continues: List<Int>.new(), deferred: e.deferred.len() })
   expression(e, tree, ast.child(tree, node, 1))
   test_rax(e)
   let leave = jump_forward(e, JZ)
@@ -1554,8 +2579,10 @@ fn while_statement(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
 
 // The sequence pointer and the index live in hidden slots.
 fn sequence_loop(e: mut Emitter, tree: view List<ast.AstNode>, node: Int, iter: Int) {
-  if tree.at(ast.child(tree, node, 2)).tag == "true" { unsupported("for mut") }
-  let item = slot_of(e, e.bindings.at(node))
+  let mutating = tree.at(ast.child(tree, node, 2)).tag == "true"
+  let binding = e.bindings.at(node)
+  let item = slot_of(e, binding)
+  if mutating { e.references.push(binding) }
   e.frame = e.frame + 16
   let list = 0 - (e.frame - 8)
   let index = 0 - e.frame
@@ -1564,7 +2591,7 @@ fn sequence_loop(e: mut Emitter, tree: view List<ast.AstNode>, node: Int, iter: 
   mov_rax_imm(e, 0)
   store_slot(e, index)
   let start = e.code.len()
-  e.loops.push(LoopCtx { start: start, breaks: List<Int>.new(), continues: List<Int>.new() })
+  e.loops.push(LoopCtx { label: ast.name_at(tree, node, 0), breaks: List<Int>.new(), continues: List<Int>.new(), deferred: e.deferred.len() })
   load_slot(e, list)
   mov_rcx_rax(e)
   load_slot(e, index)
@@ -1572,7 +2599,8 @@ fn sequence_loop(e: mut Emitter, tree: view List<ast.AstNode>, node: Int, iter: 
   bytes3(e, 72, 59, 1)
   let leave = jump_forward(e, 131)
   bytes4(e, 72, 139, 81, 16)
-  bytes4(e, 72, 139, 4, 194)
+  if mutating { bytes4(e, 72, 141, 4, 194) }
+  else { bytes4(e, 72, 139, 4, 194) }
   store_slot(e, item)
   block(e, tree, ast.child(tree, node, 5))
   let step = e.code.len()
@@ -1587,9 +2615,9 @@ fn sequence_loop(e: mut Emitter, tree: view List<ast.AstNode>, node: Int, iter: 
 // for i in a..b / a..=b: the bound is evaluated once into a hidden slot
 fn for_statement(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
   let iter = ast.child(tree, node, 3)
-  var iter_type = String.from(e.checked.expressions.at(iter))
+  var iter_type = String.from(expression_type(e, iter))
   if iter_type.starts_with("view ") { iter_type = iter_type.slice(5, iter_type.len()) }
-  if tree.at(iter).tag != "IterRange" && (is_word_list(tree, e, iter_type) || is_word_array(iter_type)) &&
+  if tree.at(iter).tag != "IterRange" && word_sequence(e, iter_type) &&
       tree.at(ast.child(tree, node, 4)).tag == "_" {
     sequence_loop(e, tree, node, iter)
     return
@@ -1605,7 +2633,7 @@ fn for_statement(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
   expression(e, tree, ast.child(tree, iter, 1))
   store_slot(e, limit)
   let start = e.code.len()
-  e.loops.push(LoopCtx { start: start, breaks: List<Int>.new(), continues: List<Int>.new() })
+  e.loops.push(LoopCtx { label: ast.name_at(tree, node, 0), breaks: List<Int>.new(), continues: List<Int>.new(), deferred: e.deferred.len() })
   load_slot(e, counter)
   mov_rcx_rax(e)
   load_slot(e, limit)
@@ -1627,27 +2655,54 @@ fn for_statement(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
 // ---------- functions and the program ----------
 
 fn function(e: mut Emitter, tree: view List<ast.AstNode>, index: Int) {
-  let node = e.nodes.at(index)
-  e.entries.set(index, e.code.len())
-  if tree.at(ast.child(tree, node, 1)).end != ast.child(tree, node, 1) + 1 { unsupported("generic functions") }
-  let params = ast.child(tree, node, 2)
+  let node = e.instances.at(index).node
+  let sub = type_terms.copy(e.instances.at(index).sub)
+  e.sub = move sub
+  let closure = tree.at(node).tag == "Closure"
+  var params = ast.child(tree, node, 2)
+  var body = ast.child(tree, node, 4)
+  var parts = List<String>.new()
+  e.result = String.new()
+  if closure {
+    params = ast.child(tree, node, 4)
+    body = ast.child(tree, node, 6)
+    parts = type_terms.function_parts(bare_type(expression_type(e, node)))
+    if parts.len() == 0 { unsupported("closure with unknown signature") }
+    e.result = String.from(parts.at(parts.len() - 1))
+  }
+  for sig in e.checked.signatures {
+    if sig.node == node {
+      e.result = type_terms.substitute(sig.result, e.sub)
+      break
+    }
+  }
+  e.entries.set(index + RUNTIME_ENTRIES, e.code.len())
+  for i in 0..e.slots.len() { e.slots.set(i, UNSET) }
+  e.references.clear()
+  check_function_drops(e, tree, node)
   var count = 0
   var p = params + 1
   while p < tree.at(params).end {
-    if tree.at(p).tag != "Param" { unsupported("methods") }
+    if tree.at(p).tag == "Self" {
+      if tree.at(ast.child(tree, p, 0)).tag == "Mut" { e.references.push(e.bindings.at(p)) }
+      count = count + 1
+      p = tree.at(p).end
+      continue
+    }
+    if tree.at(p).tag != "Param" { unsupported("this function parameter") }
     let ty = ast.child(tree, p, 2)
-    let checked = e.checked.bindings.at(e.bindings.at(p))
+    let checked = binding_type(e, e.bindings.at(p))
     let bare = checked.slice(type_terms.parameter_prefix(checked), checked.len())
     let array = tree.at(ty).tag == "BracketType" && is_word_array(bare)
-    if tree.at(ty).tag != "Type" && !array { unsupported("parameter of type {bare}") }
+    if !closure && tree.at(ty).tag != "Type" && !array && !is_word_slice(e, bare) && !bare.starts_with("fn(") { unsupported("parameter of type {bare}") }
     var kind = String.new()
-    if !array { kind = ast.name_at(tree, ty, 0) }
-    if kind == "List" && !is_word_list(tree, e, bare) {
+    if !array { kind = type_terms.base(bare) }
+    if kind == "List" && !is_word_list(e, bare) {
       unsupported("a parameter of this List type")
     }
-    if tree.at(ast.child(tree, p, 1)).tag == "Mut" && !array && find_struct(tree, e, kind) < 0 && kind != "List" && kind != "String" {
-      unsupported("a mut parameter that is not a struct")
-    }
+    var mode = String.from(tree.at(ast.child(tree, p, 1)).tag)
+    if closure { mode = String.from(types.function_parameter(parts.at(count)).mode) }
+    if mode == "Mut" { e.references.push(e.bindings.at(p)) }
     count = count + 1
     p = tree.at(p).end
   }
@@ -1664,7 +2719,21 @@ fn function(e: mut Emitter, tree: view List<ast.AstNode>, index: Int) {
   let frame_at = e.code.len()
   emit_le(e, 0, 4)
   e.frame = 0
-  block(e, tree, ast.child(tree, node, 4))
+  if closure {
+    let captures = locals.capture_ids(e.captures, node)
+    let borrow = borrows_captures(e, tree, node)
+    var i = 0
+    for id in captures {
+      let offset = slot_of(e, id)
+      load_slot(e, 16 + 8 * count)
+      bytes3(e, 72, 139, 128)
+      emit_le(e, 8 * (i + 1), 4)
+      store_slot(e, offset)
+      if borrow { e.references.push(id) }
+      i = i + 1
+    }
+  }
+  block(e, tree, body)
   bytes2(e, 49, 192)
   epilogue(e)
   var rounded = e.frame
@@ -1830,10 +2899,37 @@ fn write_elf(e: view Emitter, path: view String, entry: Int) {
   }
 }
 
+// Native builds ship the same source-level prelude as a linked AST for both backends.
+fn with_library(source: view String, library: view String) -> String {
+  let file = ast.decode(String.from(source))
+  let items = ast.child(file.nodes, 0, 0)
+  var joined = String.from(source.slice(0, file.nodes.at(items).stop - 1))
+  if file.nodes.at(items).end > items + 1 { joined.push_byte(44) }
+  joined.push_slice(library, 6, library.len())  // skip File([
+  return move joined
+}
+
+fn read_artifact(path: view String) -> String {
+  match fs.read_to_string(path) {
+    Ok(source) => { return move source }
+    Err(failure) => {
+      io.eprintln(failure.message)
+      env.exit(2)
+      return String.new()
+    }
+  }
+}
+
+fn check_program(tree: view List<ast.AstNode>, resolved: view locals.Locals, library_start: Int, with_prelude: Bool) -> types.Types {
+  if with_prelude { return types.check_native_file(tree, resolved, library_start, 2147483647) }
+  return types.check_file(tree, resolved, true, false, 0)
+}
+
 fn main() {
   let args = env.args()
-  if args.len() != 4 || args.at(2) != "-o" {
-    io.eprintln("usage: native FILE.ast -o OUT")
+  if (args.len() != 4 && args.len() != 6) || args.at(2) != "-o" ||
+      (args.len() == 6 && args.at(4) != "--library") {
+    io.eprintln("usage: native FILE.ast -o OUT [--library LIBRARY.ast]")
     env.exit(2)
     return
   }
@@ -1843,9 +2939,16 @@ fn main() {
       env.exit(2)
     }
     Ok(source) => {
-      let file = ast.decode_linked(move source)
+      var library_start = 0
+      var program = move source
+      if args.len() == 6 {
+        let own = ast.decode_linked(String.from(program))
+        library_start = own.nodes.at(ast.child(own.nodes, 0, 0)).end
+        program = with_library(program, read_artifact(args.at(5)))
+      }
+      let file = ast.decode_linked(move program)
       let resolved = locals.resolve(file.nodes)
-      let checked = types.check_file(file.nodes, resolved, true, false, 0)
+      let checked = check_program(file.nodes, resolved, library_start, args.len() == 6)
       if checked.errors > 0 {
         for row in checked.messages { io.eprintln(row) }
         env.exit(1)
@@ -1853,22 +2956,20 @@ fn main() {
       }
       var e = Emitter {
         code: List<Int>.new(), data: List<Int>.new(), data_patches: List<Patch>.new(), call_patches: List<Patch>.new(),
-        entries: List<Int>.new(), nodes: List<Int>.new(), slots: List<Int>.new(), frame: 0, loops: List<LoopCtx>.new(),
-        checked: move checked, bindings: copy_ints(resolved.identities), print_int: 0, panic_exit: 0, used: List<Bool>.new(),
-        consts: List<Int>.new(), structs: List<Int>.new(), reserve: 0, append_int: 0, data_ptrs: List<Patch>.new(),
+        entries: List<Int>.new(), nodes: List<Int>.new(), impls: List<Int>.new(), slots: List<Int>.new(), frame: 0, loops: List<LoopCtx>.new(), deferred: List<Int>.new(),
+        checked: move checked, bindings: copy_ints(resolved.identities), captures: copy_captures(resolved.captures), references: List<Int>.new(), print_int: 0, panic_exit: 1, instances: List<Instance>.new(), sub: type_terms.empty(), result: String.new(),
+        consts: List<Int>.new(), reserve: 2, append_int: 3, data_ptrs: List<Patch>.new(),
       }
-      for i in 0..8 { e.data.push(0) }
+      for i in 0..8 * (1 + GLOBAL_WORDS) { e.data.push(0) }
       for i in 0..resolved.bindings.len() { e.slots.push(UNSET) }
       let items = ast.child(file.nodes, 0, 0)
       var at = items + 1
       while at < file.nodes.at(items).end {
         let decl = ast.child(file.nodes, at, 2)
+        if file.nodes.at(decl).tag == "Impl" { e.impls.push(decl) }
         if file.nodes.at(decl).tag == "Const" { e.consts.push(decl) }
-        if file.nodes.at(decl).tag == "Struct" { e.structs.push(decl) }
         if file.nodes.at(decl).tag == "Fn" {
           e.nodes.push(decl)
-          e.entries.push(-1)
-          e.used.push(false)
         }
         at = file.nodes.at(at).end
       }
@@ -1878,29 +2979,26 @@ fn main() {
         env.exit(1)
         return
       }
-      // _start: call main; exit(0)
+      for i in 0..RUNTIME_ENTRIES { e.entries.push(-1) }
+      let main_entry = queue_function(e, e.nodes.at(main_index), type_terms.empty())
+      // _start: record the initial stack for std.env, call main, and exit(0).
+      // The heap cursor occupies the first data word, before the raw globals.
       let start = e.code.len()
+      bytes4(e, 72, 137, 36, 37)
+      e.data_patches.push(Patch { at: e.code.len(), target: 8 })
+      emit_le(e, 0, 4)
       byte(e, 232)
-      e.call_patches.push(Patch { at: e.code.len(), target: main_index })
+      e.call_patches.push(Patch { at: e.code.len(), target: main_entry })
       emit_le(e, 0, 4)
       byte(e, 191)
       emit_le(e, 0, 4)
       byte(e, 184)
       emit_le(e, 60, 4)
       bytes2(e, 15, 5)
-      mark_used(file.nodes, e, main_index)
-      check_reachable_drops(e, file.nodes)
-      // the two runtime routines come after the user functions in the table
-      e.print_int = e.nodes.len()
-      e.panic_exit = e.nodes.len() + 1
-      e.reserve = e.nodes.len() + 2
-      e.append_int = e.nodes.len() + 3
-      e.entries.push(-1)
-      e.entries.push(-1)
-      e.entries.push(-1)
-      e.entries.push(-1)
-      for i in 0..e.nodes.len() {
-        if e.used.at(i) { function(e, file.nodes, i) }
+      var i = 0
+      while i < e.instances.len() {
+        function(e, file.nodes, i)
+        i = i + 1
       }
       emit_print_int(e)
       emit_panic_exit(e)
@@ -1919,4 +3017,10 @@ fn copy_ints(list: view List<Int>) -> List<Int> {
   var out = List<Int>.new()
   for item in list { out.push(item) }
   return out
+}
+
+fn copy_captures(captures: view List<locals.Capture>) -> List<locals.Capture> {
+  var out = List<locals.Capture>.new()
+  for item in captures { out.push(locals.Capture { closure: item.closure, binding: item.binding }) }
+  return move out
 }

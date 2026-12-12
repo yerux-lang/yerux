@@ -626,38 +626,35 @@ Current formatter status (2026-11-21): 308/308 files of the Rust dirty set are b
 
 ## Native x86-64 backend in Yerux (`selfhost/native.yx`)
 
-The experimental direct AST emitter `native FILE.ast -o OUT` reads the same linked AST as `codegen` and writes a
-static Linux ELF (one RWX `PT_LOAD`, no libc, entry `_start` calling `main` then `exit(0)`). The AST comes from
-`yerux-self --emit-ast`. Design: a stack machine. Each expression leaves its value in `rax`; a binary operator
-pushes the left operand, evaluates the right into `rcx` and pops the left back. Arguments are pushed left to right and
-read at `rbp+16+8*k`; locals live at `rbp-8*n` (one slot per binding id from `locals.resolve`; the frame size is
-patched into the prologue). Forward jumps are patched when their target is known; calls to functions and to the two
-runtime routines (`print_int`, `panic_exit`) are patched after all code is placed; string data follows the code.
-Only functions reachable from `main` are emitted.
+The experimental direct AST emitter reads the linked AST from `yerux-self --emit-ast`
+and writes a static Linux x86-64 ELF. It uses one loadable segment, with startup and
+Linux syscalls emitted directly. Pass the release installation's
+`runtime/native-library.ast` to make the source-level prelude available.
 
-Subset: `Int` and `Bool` values; functions with such parameters and results; `let`/`var`, assignment; `if`/`else`,
-`while`, `for i in a..b` and `a..=b`; `break`/`continue`; calls; `return`; `+ - * / %`, comparisons, `&& || !`,
-unary minus; `print` of an Int, a Bool, a `Text` or a `String`. Added in the second round: `match` (statement and
-expression) over Int, Bool and enums made of unit variants, with literal, range, `_`, binding, `|` and guarded arms;
-`if` as an expression; `x: T` ascriptions; `const` items (inlined); enums of unit variants (their position is the
-value); text values (the address of an 8-byte length followed by the bytes), `String.from("...")` of a literal and
-`.len()` of a String; structs of single-word fields, allocated from a bump heap (a zero-filled 256 MiB tail of the
-image, never freed) with field reads and writes, `mut` struct parameters (passed by pointer) and by-value copies of
-structs read from a place. Third round: growable `List<Int>`/`List<Bool>`/`List<String>`/`List<struct>` (a header of
-length, capacity and data address, elements of 8 bytes; `new`, `push`, `len`, `at`/indexing with the same
-`index out of range` panic, `for x in list`) and mutable strings (`String.new`, `String.from`, `push_str`, `push_int`,
-`byte(i)`, `len`) over one `reserve` routine that regrows from the bump heap and copies; text literals share the string
-header (capacity 0), string interpolation (`std__fmt_lit`/`std__fmt_val` of Int and text), and `move x`. Lists
-support `List.new()`, indexed `get`, and `set` on Int and Bool elements. Strings support `push_byte` with
-the same bounds check as the release backend. Text and strings compare lexicographically by unsigned byte.
-Arithmetic is checked (overflow, division or modulo by zero), with a `panic: ...` line on stderr and exit 101.
-Panic locations are omitted. Generics, closures, `Option`/`Result`, `Drop` impls and low-level intrinsics remain
-outside this emitter's subset. Unsupported constructs exit 3 and name the construct on stderr.
+```sh
+native program.ast -o program --library runtime/native-library.ast
+```
 
-`tests/selfhost_native.sh` checks the direct AST emitter against corpus goldens and requires
-`nesting_near_limit.yx` to compile and run with an 8 MiB stack. Its corpus count measures the direct AST
-emitter. The release driver uses `lower.yx` and `x64.yx` for native builds. The suite also checks that path
-without a C compiler on deep expressions, generics, destructors and standard library conversions.
+Expressions leave a word in `rax`. Calls push arguments left to right, and locals
+use binding identities and frame-pointer offsets. The emitter queues reachable
+functions and specializes generic functions and methods for their concrete types.
+Function items and closures carry a code pointer and any captures. Borrowed
+captures and mutable parameters use addresses into the caller's storage.
+
+The subset includes control flow with labeled loops, `defer`, tuple and enum
+patterns, and `Option` and `Result` propagation when the error type is shared.
+Structs, arrays, lists, strings and slices use word values that refer to storage.
+Float and Float32 arithmetic uses scalar SSE. Numeric formatting and higher-level
+string methods use the optional prelude. Raw allocation uses Linux mappings.
+Aggregate storage uses a separate bump heap, and types that need custom Drop
+remain outside the subset. Panics print a message and exit 101. Unsupported
+constructs exit 3 with a diagnostic.
+
+`tests/selfhost_native.sh` compares output and exit codes with the recorded corpus
+goldens. The direct emitter must match at least 250 programs. The suite also
+checks `nesting_near_limit.yx` with an 8 MiB stack and compiles
+`conf_comptime_depth_999.yx` directly with a 4 MiB stack. The release driver's
+ELF build continues through `lower.yx` and `x64.yx`.
 
 ## Native lowering: known differences from the Rust IR
 
