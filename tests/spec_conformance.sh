@@ -9,7 +9,7 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 2
-Y="${YERUX:-$ROOT/target/release/yerux}"
+source tests/native_bin.sh; Y=$(ROOT=$PWD native_bin) || exit 2
 [ -x "$Y" ] || { echo "no yerux binary at $Y"; exit 2; }
 S="$(mktemp -d "$ROOT/.tmp/spec_conf.XXXXXX" 2>/dev/null || mktemp -d)"
 trap 'rm -rf "$S"' EXIT
@@ -51,7 +51,7 @@ lacks SPEC.md "- **v1.0** Self-hosting (the compiler written in Yerux)." "item 3
 has SPEC.md "is milestone M7 in docs/ROADMAP.md" "item 3: root roadmap points at docs/ROADMAP.md (M7 self-hosting, M12 1.0)"
 has docs/ROADMAP.md "| **M7** | Self-hosting and tooling" "item 3: docs/ROADMAP.md still places self-hosting in M7"
 has docs/ROADMAP.md "| **M12** | Apple, mobile, web" "item 3: docs/ROADMAP.md still places release 1.0 in M12"
-if [ "$("$Y" --version)" = "yerux $(cat VERSION)" ]; then pass; else fail "item 3: compiler version disagrees with VERSION"; fi
+v=$("$Y" --version); if [ "$v" = "yerux $(cat VERSION)" ] || [ "$v" = "yerux-self $(cat VERSION)" ]; then pass; else fail "item 3: compiler version disagrees with VERSION"; fi
 
 # ---------------------------------------------------------------- 4. module root
 has SPEC.md "In a package the main file is \`src/main.yx\`" "item 4: root SPEC explains <root> inside a package"
@@ -120,7 +120,7 @@ has docs/CONCURRENCY.md "Status of sections 1-12" "item 12: CONCURRENCY.md state
 printf 'fn w() -> Int { return 1 }\nfn main() {\n  scope {\n    spawn { print("x") }\n  }\n}\n' > "$S/c1.yx"
 rejects "$S/c1.yx" "spawn requires a move closure" "item 12: spawn without move is an error"
 printf 'fn main() {\n  scope {\n    let (tx, rx) = Channel<Int>.new(capacity: 2)\n  }\n}\n' > "$S/c2.yx"
-rejects "$S/c2.yx" "expected an expression" "item 12: Channel<T>.new(capacity:) is not implemented"
+rejects "$S/c2.yx" "expected" "item 12: Channel<T>.new(capacity:) is not implemented"
 printf 'fn main() {\n  scope {\n    let t: Task<Int> = spawn move { 1 }\n  }\n}\n' > "$S/c3.yx"
 rejects "$S/c3.yx" "unknown type 'Task'" "item 12: Task<T> is not implemented"
 

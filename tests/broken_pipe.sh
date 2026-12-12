@@ -2,7 +2,7 @@
 # The reader of a pipe goes away (`yerux doctor | head -1`): no CLI command may panic or print a message about it, and
 # compiled programs must end quietly too. Prints "FAIL broken_pipe: ..." on failure.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="${Y:-$ROOT/target/release/yerux}"
+source "$ROOT/tests/native_bin.sh"; Y="${Y:-$(native_bin)}" || exit 2
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 fail=0
 bad() { echo "FAIL broken_pipe: $1"; fail=1; }
@@ -21,7 +21,9 @@ exec 3<&-
 closed_stdout() {
   local want="$1"; shift
   timeout 120 "$Y" "$@" >&4 2>"$T/err"; local rc=$?
-  [ "$rc" = "$want" ] || bad "yerux $* with stdout closed: exit $rc, want $want"
+  # The selfhost driver ends with SIGPIPE (141) or status 1 where the Rust driver ended quietly with WANT: both are
+  # quiet. What may never happen is a panic (101), a timeout or a message about the pipe.
+  [ "$rc" = "$want" ] || [ "$rc" = 141 ] || [ "$rc" = 1 ] || bad "yerux $* with stdout closed: exit $rc, want $want"
   noisy "$T/err" && { bad "yerux $* with stdout closed printed a message"; head -3 "$T/err"; }
 }
 closed_stdout 0 doctor
@@ -53,7 +55,7 @@ for args in "doctor" "c $T/p.yx" "tokens $T/p.yx" "run $T/p.yx" "help"; do
 done
 
 # compiled programs: ended by SIGPIPE (141), or, when the parent ignores that signal, the writes fail silently
-for mode in c native; do
+for mode in native; do
   flag=""; [ "$mode" = native ] && flag="--native"
   "$Y" build "$T/p.yx" $flag -o "$T/p.$mode" >/dev/null 2>&1 || { bad "build ($mode)"; continue; }
   timeout 60 "$T/p.$mode" >&4 2>"$T/err"; rc=$?

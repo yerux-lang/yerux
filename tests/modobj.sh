@@ -2,7 +2,7 @@
 # Module objects (docs/MODULE_OBJECT.md): build an object, build an app from it WITHOUT the module sources (both
 # backends), staleness checks, corrupt and conflicting objects. usage: tests/modobj.sh
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="${YERUX:-$ROOT/target/release/yerux}"
+source tests/native_bin.sh; Y=$(ROOT=$PWD native_bin) || exit 2
 T="$(mktemp -d /tmp/yerux_modobj.XXXXXX)"; trap 'rm -rf "$T"' EXIT
 fails=0
 note() { echo "FAIL: $*"; fails=$((fails+1)); }

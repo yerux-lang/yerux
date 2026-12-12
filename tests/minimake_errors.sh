@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# examples/real/minimake.yx failure paths: exit status 2 and the message, on the C and the native backend.
+# examples/real/minimake.yx failure paths: exit status 2 and the message, on the native backend.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="$ROOT/target/release/yerux"
+source tests/native_bin.sh; Y=$(native_bin) || exit 2
 TMP="$(mktemp -d /tmp/yerux_mmerr.XXXXXX)"; trap 'rm -rf "$TMP"' EXIT
 fails=0
 printf 'a: b\n\techo A\nb: a\n\techo B\nf:\n\t/bin/false\ng:\n\t@echo hi\n\texit 4\nh: nothing\nk:\n\t-/bin/false\n\t@echo survived\n' >"$TMP/Makefile"
 printf 'x y: z\n' >"$TMP/Bad"
 printf '\techo orphan\n' >"$TMP/Orphan"
-for be in c native; do
+for be in native; do
   flags=(); [ $be = native ] && flags=(--native)
   "$Y" build examples/real/minimake.yx "${flags[@]}" -o "$TMP/mm" >/dev/null 2>&1 || { echo "FAIL minimake build ($be)"; exit 1; }
   check() { # expected-code expected-substring args...

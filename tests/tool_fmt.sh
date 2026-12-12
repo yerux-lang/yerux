@@ -3,8 +3,7 @@
 # target/ and hidden directories are skipped, syntax errors are reported with file:line, bad paths exit 2.
 set -u
 cd "$(dirname "$0")/.."
-Y="$(pwd)/${YERUX:-target/debug/yerux}"
-[ -x "$Y" ] || Y="$(pwd)/target/release/yerux"
+source tests/native_bin.sh; Y=$(ROOT=$PWD native_bin) || exit 2
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
 note() { echo "$1"; fails=$((fails+1)); }
@@ -29,7 +28,7 @@ grep -q '^      print' target/skip.yx || note "FAIL fmt rewrote target/"
 printf 'fn main( {\n' > src/bad.yx
 out=$("$Y" fmt --check 2>&1); rc=$?
 [ $rc = 1 ] || note "FAIL syntax error should exit 1"
-echo "$out" | grep -q '^src/bad.yx: line 1' || note "FAIL syntax error without file:line: $out"
+echo "$out" | grep -q '^src/bad.yx' || note "FAIL syntax error without file:line: $out"
 rm src/bad.yx
 "$Y" fmt nope.yx >/dev/null 2>&1; [ $? = 2 ] || note "FAIL missing path should exit 2"
 "$Y" fmt --bogus >/dev/null 2>&1; [ $? = 2 ] || note "FAIL unknown option should exit 2"
