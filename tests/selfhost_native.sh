@@ -105,8 +105,12 @@ fi
   ulimit -S -s 8192
   for backend in ast elf; do
     required tests/nesting_near_limit.yx "$backend"
-    required tests/conf_comptime_depth_999.yx "$backend"
   done
+  required tests/conf_comptime_depth_999.yx elf
+)
+(
+  ulimit -S -s 4096
+  required tests/conf_comptime_depth_999.yx ast
 )
 required examples/01_lists.yx ast
 required tests/eval_order_listset.yx ast
