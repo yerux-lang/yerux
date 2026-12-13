@@ -140,7 +140,7 @@ printf 'import polls\ntest "one" { assert_eq(polls.one(), 1) }\n' >"$tmp/polls/t
 grep -Fxq 'test result: ok. 1 passed; 0 failed' "$tmp/polls.out"
 
 status=0
-"$driver" test --filter >"$tmp/usage" || status=$?
+"$driver" test --filter >"$tmp/usage" 2>&1 || status=$?
 [[ "$status" == 2 ]]
 grep -Fq 'usage: yerux-self test' "$tmp/usage"
 printf 'selfhost test: directory parity, filtering, failures, timeout and usage ok\n'

@@ -39,32 +39,60 @@ fn parameters(command: view String) -> String {
   return String.new()
 }
 
+// the commands `docs/CLI.md` documents, with the words of `src/cli_commands.tsv` (tests/cli_help.sh compares them); the
+// others in COMMANDS are internal and still work
+const OVERVIEW: Text = "usage: yerux-self COMMAND [ARGS]\n       yerux-self help [COMMAND]\n       yerux-self COMMAND --help\n\ncommands:\n  check   type- and ownership-check a program; no output file\n  c       print the generated C\n  ir      print the optimized IR of the native backend\n  build   compile a program (or the project in the current directory) to an executable\n  run     compile and run a program (or the project in the current directory)\n  test    run the `test \"name\" {{ ... }}` blocks of files, directories or the current project\n  fmt     format source files in place (the only style)\n  doc     generate API documentation from `///` comments\n  lsp     language server on stdin/stdout\n  bench   time the `bench \"name\" {{ ... }}` blocks of programs\n  new     create a project\n  add     add a dependency to yerux.toml\n  remove  remove a dependency\n  lock    write or verify yerux.lock\n  obj     separately compiled module objects\n  version print the version\n  doctor  check the C compiler, the backends and the paths\n  tokens  debug: dump the lexer's tokens\n\nThe default backend emits native Linux ELF. Use --backend-c to select C explicitly."
+
 pub fn overview() {
-  print("usage: yerux-self COMMAND [ARGS]\n       yerux-self help [COMMAND]\n       yerux-self COMMAND --help\n\ncommands: {COMMANDS}\n\nThe default backend emits native Linux ELF. Use --backend-c to select C explicitly.")
+  print(OVERVIEW)
 }
 
-pub fn help(command: view String) -> Int {
-  if command == "--version" || command == "-V" { return help("version") }
-  if !String.from(COMMANDS).split(" ").contains(command) {
-    io.eprintln("yerux-self: unknown command '{command}'")
-    return 2
-  }
+// the same text for a wrong command line: on stderr, with exit status 2 left to the caller
+pub fn overview_error() {
+  io.eprintln(OVERVIEW)
+}
+
+pub fn known(command: view String) -> Bool {
+  return String.from(COMMANDS).split(" ").contains(command)
+}
+
+// the usage of one command; empty when there is no such command
+fn usage_text(command: view String) -> String {
+  if !String.from(COMMANDS).split(" ").contains(command) { return String.new() }
   let input = parameters(command)
   let options = flags(command)
   var usage = "usage: yerux-self {command}"
   if input.len() > 0 { usage.push_str(" {input}") }
   if options.len() > 0 { usage.push_str(" [{options}]") }
-  print(usage)
   if command == "obj" {
-    print("  build FILE.yx [-o FILE.yxo]\n  info FILE.yxo\n  check FILE.yxo [--root DIR]")
+    usage.push_str("\n  build FILE.yx [-o FILE.yxo]\n  info FILE.yxo\n  check FILE.yxo [--root DIR]")
   }
-  if command == "new" { print("templates: {TEMPLATES}") }
-  if command == "ir" { print("Print native IR. Use --full for program tables and locations, and --no-opt to skip optimization.") }
-  if command == "build" { print("targets: linux, x86-64, aarch64, windows") }
-  if command == "run" { print("targets: linux, x86-64, aarch64") }
-  if command == "build" || command == "run" { print("--separate compiles and caches one C object per module") }
-  if command == "version" { print("aliases: --version, -V") }
+  if command == "new" { usage.push_str("\ntemplates: {TEMPLATES}") }
+  if command == "ir" { usage.push_str("\nPrint native IR. Use --full for program tables and locations, and --no-opt to skip optimization.") }
+  if command == "build" { usage.push_str("\ntargets: linux, x86-64, aarch64, windows") }
+  if command == "run" { usage.push_str("\ntargets: linux, x86-64, aarch64") }
+  if command == "build" || command == "run" { usage.push_str("\n--separate compiles and caches one C object per module") }
+  if command == "version" { usage.push_str("\naliases: --version, -V") }
+  return usage
+}
+
+// `yerux help COMMAND` and `COMMAND --help`: on stdout, exit 0
+pub fn help(command: view String) -> Int {
+  if command == "--version" || command == "-V" { return help("version") }
+  let usage = usage_text(command)
+  if usage.len() == 0 {
+    io.eprintln("yerux-self: unknown command '{command}'")
+    return 2
+  }
+  print(usage)
   return 0
+}
+
+// a wrong command line: the same usage on stderr, and the exit status 2 for the caller to return
+pub fn usage_error(command: view String) -> Int {
+  let usage = usage_text(command)
+  if usage.len() == 0 { io.eprintln("yerux-self: unknown command '{command}'") } else { io.eprintln(usage) }
+  return 2
 }
 
 fn shell_cases() {

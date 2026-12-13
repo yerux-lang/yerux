@@ -133,14 +133,18 @@ Fixed afterwards (2026-12-12): the six leaks and the two package scripts.
   help (`this entry file imports itself ...`). The saved golden is the diagnostic itself, without the Rust trailer
   (`1 error(s). Nothing was generated.`) that the selfhost driver replaces with `yerux-self: resolving ...: exit code 1`.
 
+`cli_help` moved too (2026-12-13), by giving the selfhost CLI the contract of `docs/CLI.md`: `--help` lists the documented
+commands, one line each with the words of `src/cli_commands.tsv` (the test compares them; the internal commands still work);
+no arguments, an unknown command, an unknown option, a missing file argument with no `yerux.toml` here, and an unreadable
+file all exit 2 with the usage or the message on stderr (usages for `--help` stay on stdout, exit 0).
+
 ### Remaining gaps (not replaceable by changing the compiler path)
 
 | Script | Why the selfhost driver is not an equivalent yet | Needed |
 |---|---|---|
 | `disasm_check.sh` | measured: all 629 binaries fail. The check finds the end of the code region at the first `panic: ` string and assumes data blobs follow it; the selfhost image puts other blobs (e.g. at `0x3414`, before `panic: ` at `0x3421`) ahead of it, so `lea` targets look outside the data region and 4.9M instructions of data-in-code confuse the branch-boundary check | a layout description from the driver (code end, data start), e.g. in `ir --full`, then re-point the script. Layout header is the same (2 program headers, 176 bytes) |
 | `a64_all.sh`, `a64_emu.py`, `a64_fuzz.py`, rows `a64_*` | the fuzzers diff AArch64 against the x86-64 output of the Rust `ir`; they also need the Python `unicorn` module, which this machine lacks, so no replacement could be run | install `unicorn`/`qemu-aarch64` in CI, then set `YERUX` to the selfhost driver (the scripts accept it) and compare against selfhost x86-64 |
-| `inline_ir.sh`, `range_ir.sh`, `range_canary.sh` | they assert the structure of the Rust optimizer: inlining (`call f0(` counts), SROA slots, removed bounds and overflow checks (45 failures under selfhost for `range_ir`), and `--check-ranges`, which the selfhost driver does not have | the selfhost optimizer needs inlining and range analysis, or these become documentation of a feature that is dropped |
-| `cli_help.sh` | 12 failures: the selfhost CLI prints `usage: yerux-self ...`, exits differently on a missing file or an unknown command or option, and `--help` has no `commands:` block in the shape the test parses | decide the CLI contract (exit 2 plus usage on stderr), implement it in `selfhost/tooling/cli.yx`, regenerate `docs/CLI.md` from one table |
+| `inline_ir.sh`, `range_ir.sh`, `range_canary.sh` | **decided (2026-12-13): split, not rewritten.** The expectations that hold for any sound compiler (checks kept where they can fire, `YERUX_NO_INLINE`) run on the selfhost driver; the ones that assert what the Rust optimizer removes (24 range-analysis rows, the inlining and SROA rows: 4 + 24 + the loop rows, 45 in `range_ir`, 4 in `inline_ir`) are `expect_opt`, counted as skipped unless `YERUX_IR_OPTIMIZED=1`. `range_canary.sh` re-verifies range facts with `--check-ranges`; with no range analysis in selfhost it prints "skipped" and exits 0 | the selfhost optimizer has no range analysis, inlining or SROA: a performance gap, not a correctness one. When it gets them, run the three with `YERUX_IR_OPTIMIZED=1` and delete the gate |
 | `compare.sh` | compares native against the C backend by design | goes away with the C backend (step 4) |
 | `selfhost_parity.sh`, `selfhost_codegen.sh`, `fuzz_text.py` and the other oracle rows | compare with the Rust compiler output | freeze the oracle (step 2); `selfhost_parity.sh` already has `--record-oracle` |
 

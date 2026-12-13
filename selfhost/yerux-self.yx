@@ -1542,7 +1542,7 @@ fn run_blocks(cli: view List<String>) -> Int {
     if arg == "--help" || arg == "-h" { let shown = cli_help.help(kind); return 0 }
     if arg == "--filter" {
       i = i + 1
-      if i >= cli.len() { let shown = cli_help.help(kind); return 2 }
+      if i >= cli.len() { let shown = cli_help.usage_error(kind); return 2 }
       filter = String.from(cli.at(i))
     } else if bench && arg == "--runs" {
       i = i + 1
@@ -1555,12 +1555,12 @@ fn run_blocks(cli: view List<String>) -> Int {
     else if arg == "--no-opt" { optimize = false }
     else if arg == "--locked" { locked = true }
     else {
-      if arg.starts_with("-") { let shown = cli_help.help(kind); return 2 }
+      if arg.starts_with("-") { let shown = cli_help.usage_error(kind); return 2 }
       paths.push(move arg)
     }
     i = i + 1
   }
-  if locked && paths.len() > 0 { let shown = cli_help.help(kind); return 2 }
+  if locked && paths.len() > 0 { let shown = cli_help.usage_error(kind); return 2 }
   let cwd = match working_directory() {
     None => { return 1 }
     Some(root) => move root
@@ -1596,7 +1596,7 @@ fn run_blocks(cli: view List<String>) -> Int {
     if locked { report("--locked", "a Yerux project is required"); return 2 }
     if paths.len() == 0 { paths.push(String.from(".")) }
     for input in paths {
-      if !source_files(input, files, false, kind) { let shown = cli_help.help(kind); return 2 }
+      if !source_files(input, files, false, kind) { let shown = cli_help.usage_error(kind); return 2 }
     }
   }
   if !bench && !on_path("timeout") { io.eprintln("yerux-self: timeout not found: tests run without a time limit") }
@@ -1692,8 +1692,10 @@ fn run_package_command(cli: view List<String>) -> Int {
   return 1
 }
 
-fn fmt_usage() {
-  print("usage: yerux-self fmt [--check|--stdout] [FILE.yx|DIR ...]")
+fn fmt_usage(fail: Bool) {
+  let text = "usage: yerux-self fmt [--check|--stdout] [FILE.yx|DIR ...]"
+  if fail { io.eprintln(text); return }
+  print(text)
 }
 
 fn fmt_tokens(tokens: view String) -> String {
@@ -1714,13 +1716,13 @@ fn run_fmt(cli: view List<String>) -> Int {
   var paths = List<String>.new()
   for i in 2..cli.len() {
     let arg = cli.at(i)
-    if arg == "--help" || arg == "-h" { fmt_usage(); return 0 }
+    if arg == "--help" || arg == "-h" { fmt_usage(false); return 0 }
     if arg == "--check" { check = true }
     else if arg == "--stdout" { stdout = true }
-    else if arg.starts_with("-") { fmt_usage(); return 2 }
+    else if arg.starts_with("-") { fmt_usage(true); return 2 }
     else { paths.push(String.from(arg)) }
   }
-  if stdout && (check || paths.len() != 1 || !fs.is_file(paths.at(0))) { fmt_usage(); return 2 }
+  if stdout && (check || paths.len() != 1 || !fs.is_file(paths.at(0))) { fmt_usage(true); return 2 }
   if paths.len() == 0 { paths.push(String.from(".")) }
   var files = List<String>.new()
   for input in paths {
@@ -1786,8 +1788,10 @@ fn remove_work(work: view String) -> Bool {
   return false
 }
 
-fn doc_usage() {
-  print("usage: yerux-self doc [--html|--markdown] [-o DIRECTORY] [FILE.yx|DIR ...]")
+fn doc_usage(fail: Bool) {
+  let text = "usage: yerux-self doc [--html|--markdown] [-o DIRECTORY] [FILE.yx|DIR ...]"
+  if fail { io.eprintln(text); return }
+  print(text)
 }
 
 fn run_doc(cli: view List<String>) -> Int {
@@ -1797,16 +1801,16 @@ fn run_doc(cli: view List<String>) -> Int {
   var i = 2
   while i < cli.len() {
     let arg = cli.at(i)
-    if arg == "--help" || arg == "-h" { doc_usage(); return 0 }
+    if arg == "--help" || arg == "-h" { doc_usage(false); return 0 }
     if arg == "--html" { html = true }
     else if arg == "--markdown" { html = false }
     else if arg == "-o" {
       i = i + 1
-      if i == cli.len() { io.eprintln("-o needs a directory"); doc_usage(); return 2 }
+      if i == cli.len() { io.eprintln("-o needs a directory"); doc_usage(true); return 2 }
       output = String.from(cli.at(i))
     } else if arg.starts_with("-") {
       io.eprintln("unknown option {arg}")
-      doc_usage()
+      doc_usage(true)
       return 2
     } else { paths.push(String.from(arg)) }
     i = i + 1
@@ -1997,14 +2001,15 @@ fn run_about(command: view String) -> Int {
   return 0
 }
 
+// a wrong command line: the overview on stderr (the caller exits 2)
 fn usage() {
-  cli_help.overview()
+  cli_help.overview_error()
 }
 
 fn run_dump(cli: view List<String>) -> Int {
   let command = cli.at(1)
   if cli.len() != 3 || cli.at(2).starts_with("-") {
-    let shown = cli_help.help(command)
+    let shown = cli_help.usage_error(command)
     return 2
   }
   let source = cli.at(2)
@@ -2169,7 +2174,7 @@ fn inspect_object(cli: view List<String>) -> Int {
     let file = cli.at(3)
     var root = path.parent(file)
     if check && cli.len() == 6 && cli.at(4) == "--root" { root = String.from(cli.at(5)) }
-    else if cli.len() != 4 { let shown = cli_help.help("obj"); return 2 }
+    else if cli.len() != 4 { let shown = cli_help.usage_error("obj"); return 2 }
     match module_object.read(file) {
       Err(error) => { report("obj", error); return 2 }
       Ok(object) => {
@@ -2179,15 +2184,24 @@ fn inspect_object(cli: view List<String>) -> Int {
       }
     }
   }
-  let shown = cli_help.help("obj")
+  let shown = cli_help.usage_error("obj")
   return 2
 }
 
 fn main() {
   let cli = env.args()
+  if cli.len() == 1 { usage(); env.exit(2); return }
   if cli.len() > 1 {
     let command = cli.at(1)
-    if command == "--help" || command == "-h" || (command == "help" && cli.len() == 2) { usage(); return }
+    // a first word that is no command, no flag and names no file or directory (`yerux frobnicate`)
+    if !command.starts_with("-") && !cli_help.known(command) && !command.starts_with("__") && !command.ends_with(".yx") &&
+        !fs.is_file(command) && !fs.is_dir(command) {
+      io.eprintln("yerux-self: unknown command '{command}'")
+      usage()
+      env.exit(2)
+      return
+    }
+    if command == "--help" || command == "-h" || (command == "help" && cli.len() == 2) { cli_help.overview(); return }
     if command == "help" && cli.len() == 3 { env.exit(cli_help.help(cli.at(2))); return }
     for i in 2..cli.len() {
       let arg = cli.at(i)
@@ -2195,7 +2209,7 @@ fn main() {
       if arg == "--help" || arg == "-h" { env.exit(cli_help.help(command)); return }
     }
     if command == "completions" {
-      if cli.len() != 3 { let shown = cli_help.help(command); env.exit(2); return }
+      if cli.len() != 3 { let shown = cli_help.usage_error(command); env.exit(2); return }
       env.exit(cli_help.completions(cli.at(2)))
       return
     }
@@ -2253,14 +2267,14 @@ fn main() {
   while i < cli.len() {
     let arg = String.from(cli.at(i))
     if arg == "--help" || arg == "-h" {
-      if mode == "ir" { let shown = cli_help.help("ir") } else { usage() }
+      if mode == "ir" { let shown = cli_help.usage_error("ir") } else { usage() }
       return
     }
     if run && arg == "--" {
       for at in (i + 1)..cli.len() { program_args.push(String.from(cli.at(at))) }
       break
     }
-    if object && arg.starts_with("-") && arg != "-o" { let shown = cli_help.help("obj"); env.exit(2); return }
+    if object && arg.starts_with("-") && arg != "-o" { let shown = cli_help.usage_error("obj"); env.exit(2); return }
     if arg == "--emit-ast" && mode == "build" && !run { mode = String.from("ast") }
     else if arg == "--native" && mode == "build" { native = true }
     else if arg == "--backend-c" && mode == "build" { backend_c = true }
@@ -2293,12 +2307,26 @@ fn main() {
     } else { input = move arg }
     i = i + 1
   }
-  if object && !input.ends_with(".yx") { let shown = cli_help.help("obj"); env.exit(2); return }
+  if object && !input.ends_with(".yx") { let shown = cli_help.usage_error("obj"); env.exit(2); return }
   if objects.len() > 0 && (stage2 || stage || (mode != "build" && mode != "check")) {
     report("--obj", "requires build, run or check"); env.exit(2); return
   }
+  // no file and no project here: the usage of the command, not a missing yerux.toml
+  if input.len() == 0 && !object && !stage && !stage2 && sources.len() == 0 && !fs.is_file("yerux.toml") && mode != "ir" {
+    var named = String.from(mode)
+    if run { named = String.from("run") }
+    let shown = cli_help.usage_error(named)
+    env.exit(2)
+    return
+  }
+  // a file that cannot be read is a mistake in the command line, like a missing argument
+  if input.ends_with(".yx") && !fs.is_file(input) {
+    io.eprintln("yerux-self: could not read {input}: No such file or directory (os error 2)")
+    env.exit(2)
+    return
+  }
   if mode == "ir" && (input.len() == 0 || output.len() > 0 || stage2 || debug_alloc) {
-    let shown = cli_help.help("ir")
+    let shown = cli_help.usage_error("ir")
     env.exit(2)
     return
   }
