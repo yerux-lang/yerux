@@ -20,6 +20,7 @@ struct Patch { at: Int, target: Int }
 struct LoopCtx { label: String, breaks: List<Int>, continues: List<Int>, deferred: Int, owned: Int }
 
 struct Owned { slot: Int, ty: String }
+struct Deferred { node: Int, pending: Int }
 
 struct Instance { node: Int, key: String, sub: type_terms.Substitution }
 
@@ -34,9 +35,14 @@ struct Emitter {
   traits: List<Int>,
   slots: List<Int>,
   references: List<Int>,
+  owned_captures: List<Int>,
   frame: Int,
   loops: List<LoopCtx>,
-  deferred: List<Int>,
+  deferred: List<Deferred>,
+  thread_code: Bool,
+  raw_threads: Bool,
+  track_unwind: Bool,
+  emitting_pad: Bool,
   owned: List<Owned>,
   checked: types.Types,
   bindings: List<Int>,
@@ -80,6 +86,15 @@ fn box_value(e: mut Emitter, tree: view List<ast.AstNode>, item: Int, ty: view S
   emit_alloc(e, 8)
   byte(e, 89)
   bytes3(e, 72, 137, 8)
+}
+
+fn box_from_word(e: mut Emitter, tree: view List<ast.AstNode>, item: Int, ty: view String) {
+  expression(e, tree, item)
+  if struct_shape(e, type_terms.box_payload(ty)) >= 0 {
+    push_rax(e)
+    emit_alloc(e, 8)
+    op(e, "59 48 89 08")
+  }
 }
 
 fn bytes2(e: mut Emitter, a: Int, b: Int) {
@@ -540,7 +555,7 @@ fn expression(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
     let slot = slot_of(e, id)
     load_slot(e, slot)
     if e.references.contains(id) { bytes3(e, 72, 139, 0) }
-    clear_owned(e, slot)
+    move_slot(e, id, slot)
     return
   }
   if tag == "Slice" {
@@ -696,9 +711,12 @@ fn expression(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
     if tree.at(recv).tag == "Var" { receiver = ast.name_at(tree, recv, 0) }
     let args = ast.child(tree, node, 2)
     let one = args + 1 < tree.at(args).end && tree.at(args + 1).end == tree.at(args).end
-    if receiver == "Box" && e.bindings.at(recv) < 0 && one && name == "new" {
-      box_value(e, tree, args + 1, expression_type(e, node))
-      return
+    if receiver == "Box" && e.bindings.at(recv) < 0 && one {
+      if name == "new" {
+        box_value(e, tree, args + 1, expression_type(e, node))
+        return
+      }
+      if name == "from_runtime_word" { box_from_word(e, tree, args + 1, expression_type(e, node)) return }
     }
     if receiver == "Char" && e.bindings.at(recv) < 0 && one && (name == "from_int" || name == "is_valid") {
       expression(e, tree, args + 1)
@@ -799,6 +817,27 @@ fn expression(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
         return
       }
     }
+    if kind.starts_with("Shared<") && args + 1 == tree.at(args).end {
+      if name == "get" {
+        share_value(e, tree, recv)
+        return
+      }
+      let inner = type_terms.first_argument(kind)
+      if (name == "len" || name == "is_empty") &&
+          (inner == "String" || inner == "Text" || word_sequence(e, inner)) {
+        share_value(e, tree, recv)
+        op(e, "48 8b 00")
+        if name == "is_empty" { op(e, "48 85 c0 0f 94 c0 0f b6 c0") }
+        return
+      }
+    }
+    if kind.starts_with("Locked<") && name == "locked_value" {
+      expression(e, tree, recv)
+      op(e, "48 8b 40 08 48 8b 00")
+      return
+    }
+    if kind.starts_with("Locked<") && (name == "with" || name == "with_view") &&
+        locked_call(e, tree, node, recv, args, kind, name) { return }
     var trait_name = type_terms.dyn_trait(kind)
     if kind.starts_with("Box<") { trait_name = type_terms.dyn_trait(type_terms.box_payload(kind)) }
     if trait_name != "" {
@@ -1106,6 +1145,13 @@ fn expression(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
       return
     }
     if method_call(e, tree, node, owner, name, recv, args) { return }
+    if iterator_adapter(e, tree, node, owner, name, recv, args) { return }
+    if owner.starts_with("Shared<") {
+      let inner = type_terms.first_argument(owner)
+      if inner.starts_with("Locked<") && (name == "with" || name == "with_view") &&
+          locked_call(e, tree, node, recv, args, inner, name) { return }
+      if method_call(e, tree, node, inner, name, recv, args) { return }
+    }
     if name == "clone" && args + 1 == tree.at(args).end {
       expression(e, tree, recv)
       clone_word(e, tree, kind)
@@ -1146,9 +1192,12 @@ fn expression(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
         else { try_range(e, tree, range, args + 1, expression_type(e, node)) }
         return
       }
-      if owner == "Box" && member == "new" {
-        box_value(e, tree, args + 1, expression_type(e, node))
-        return
+      if owner == "Box" {
+        if member == "new" {
+          box_value(e, tree, args + 1, expression_type(e, node))
+          return
+        }
+        if member == "from_runtime_word" { box_from_word(e, tree, args + 1, expression_type(e, node)) return }
       }
       var parameters = List<String>.new()
       var at = item + 1
@@ -1685,10 +1734,15 @@ fn value_of(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
       let id = e.bindings.at(node)
       if id >= 0 {
         let slot = slot_of(e, id)
-        if !owns_slot(e, slot) { unsupported("copy of a value with a destructor") }
-        clear_owned(e, slot)
+        if !owns_slot(e, slot) && !e.owned_captures.contains(id) { unsupported("copy of a value with a destructor") }
+        move_slot(e, id, slot)
       }
-    } else if tag == "Field" { unsupported("copy of a field with a destructor") }
+    } else if tag == "Field" {
+      let owner = ast.child(tree, node, 0)
+      if tree.at(owner).tag != "Var" || e.bindings.at(owner) >= 0 || enum_shape(e, ty) < 0 {
+        unsupported("copy of a field with a destructor")
+      }
+    }
     return
   }
   if is_word_array(ty) && tag != "Array" && tag != "ArrayFill" && tag != "Move" {
@@ -1704,6 +1758,7 @@ fn struct_literal(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
   if decl < 0 { unsupported("struct literal of {name}") }
   var size = 8 * e.checked.shapes.at(decl).fields.len()
   if size == 0 { size = 8 }
+  if name == "LockGuard" { size = size + 8 }
   emit_alloc(e, size)
   e.frame = e.frame + 8
   let slot = 0 - e.frame
@@ -1720,6 +1775,13 @@ fn struct_literal(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
     at = tree.at(at).end
   }
   load_slot(e, slot)
+  if name == "LockGuard" {
+    // A guard acquired by an unwind cleanup must unlock without poisoning.
+    op(e, "4d 85 ff")
+    let main = jump_forward(e, JZ)
+    op(e, "49 8b 4f 20 48 89 48 08")
+    here(e, main)
+  }
 }
 
 fn find_const(tree: view List<ast.AstNode>, e: view Emitter, name: view String) -> Int {
@@ -2319,7 +2381,9 @@ fn find_function(tree: view List<ast.AstNode>, e: view Emitter, name: view Strin
 fn needs_drop(e: view Emitter, ty: view String, seen: mut List<String>) -> Bool {
   let bare = bare_type(ty)
   if bare == "?" || bare.starts_with("Ptr<") || bare.starts_with("Slice<") ||
-      bare.starts_with("fn(") || bare.starts_with("$dyn<") || seen.contains(bare) { return false }
+      bare.starts_with("$dyn<") || seen.contains(bare) { return false }
+  if bare.starts_with("fn(") { return !type_terms.shared_fn(bare) }
+  if bare.starts_with("JoinHandle<") || bare.starts_with("Shared<") || bare == "LockGuard" { return true }
   if seen.len() > 128 { unsupported("expanding destructor types") }
   seen.push(String.from(bare))
   if types.has_drop(e.checked, bare) || type_terms.dyn_trait(type_terms.box_payload(bare)) != "" { return true }
@@ -2348,7 +2412,6 @@ fn needs_drop(e: view Emitter, ty: view String, seen: mut List<String>) -> Bool 
 }
 
 fn has_cleanup(e: view Emitter, ty: view String) -> Bool {
-  if e.checked.drop_impls.len() == 0 { return false }
   var seen = List<String>.new()
   return needs_drop(e, ty, seen)
 }
@@ -2420,13 +2483,31 @@ fn clear_owned(e: mut Emitter, slot: Int) {
   if owns_slot(e, slot) { zero_slot(e, slot) }
 }
 
+fn move_slot(e: mut Emitter, id: Int, slot: Int) {
+  if e.owned_captures.contains(id) {
+    op(e, "48 8b 8d")
+    emit_le(e, slot, 4)
+    op(e, "48 c7 01 00 00 00 00")
+  } else { clear_owned(e, slot) }
+}
+
 fn drop_word(e: mut Emitter, ty: view String) {
   if !has_cleanup(e, ty) { return }
   var sub = type_terms.empty()
   sub.values.push(String.from(ty))
   let entry = queue_function(e, -1, move sub)
+  drop_guard(e, true)
   push_rax(e)
   finish_call(e, entry, 1)
+  drop_guard(e, false)
+}
+
+fn drop_guard(e: mut Emitter, enter: Bool) {
+  op(e, "4d 85 ff")
+  let main = jump_forward(e, JZ)
+  if enter { op(e, "49 ff 47 28") }  // incq 40(%r15)
+  else { op(e, "49 ff 4f 28") }
+  here(e, main)
 }
 
 fn drop_locals(e: mut Emitter, mark: Int) {
@@ -2455,6 +2536,59 @@ fn drop_instance(e: mut Emitter, tree: view List<ast.AstNode>, ty: view String) 
   test_rax(e)
   let empty = jump_forward(e, JZ)
   let base = type_terms.base(ty)
+  if ty.starts_with("JoinHandle<") {
+    op(e, "48 8b 00")
+    call_function(e, THREAD_JOIN)
+    test_rax(e)
+    let failed = jump_forward(e, JZ)
+    let held = type_terms.first_argument(ty)
+    if struct_shape(e, held) < 0 { op(e, "48 8b 00") }
+    drop_word(e, held)
+    here(e, failed)
+    here(e, empty)
+    epilogue(e)
+    return
+  }
+  if ty.starts_with("Shared<") {
+    op(e, "48 8b 00 48 8b 00 48 c7 c1 ff ff ff ff f0 48 0f c1 08 48 83 f9 01")
+    let retained = jump_forward(e, JNZ)
+    op(e, "48 8b 40 08")
+    drop_word(e, type_terms.first_argument(ty))
+    here(e, retained)
+    here(e, empty)
+    epilogue(e)
+    return
+  }
+  if ty == "LockGuard" {
+    op(e, "48 89 c1 48 8b 38 31 c0 4d 85 ff")
+    let main = jump_forward(e, JZ)
+    op(e, "49 83 7f 20 00")
+    let normal = jump_forward(e, JZ)
+    // The guard itself is still in rcx before the exchange below.
+    op(e, "48 83 79 08 00")
+    let cleanup = jump_forward(e, JNZ)
+    op(e, "b8 03 00 00 00")
+    here(e, main)
+    here(e, normal)
+    here(e, cleanup)
+    op(e, "89 c1 48 87 07 48 83 f8 02")
+    let contended = jump_forward(e, JZ)
+    op(e, "85 c9")
+    let quiet = jump_forward(e, JZ)
+    here(e, contended)
+    op(e, "ba ff ff ff 7f")
+    futex(e, 129)
+    here(e, quiet)
+    here(e, empty)
+    epilogue(e)
+    return
+  }
+  if ty.starts_with("fn(") {
+    call_function(e, CLOSURE_RELEASE)
+    here(e, empty)
+    epilogue(e)
+    return
+  }
   if base == "List" || base == "Box" {
     let component = drop_component(e, ty)
     if component.len() > 0 {
@@ -2726,7 +2860,11 @@ fn take_pattern(e: mut Emitter, tree: view List<ast.AstNode>, pat: Int, source: 
 const THREAD_START: Int = 4
 const THREAD_JOIN: Int = 5
 const THREAD_STACK: Int = 1056768
-const RUNTIME_ENTRIES: Int = 6
+const THREAD_RECOVER: Int = 6
+const UNWIND_FRAME: Int = 7
+const THREAD_FINISH: Int = 8
+const CLOSURE_RELEASE: Int = 9
+const RUNTIME_ENTRIES: Int = 10
 
 fn queue_function(e: mut Emitter, node: Int, sub: type_terms.Substitution) -> Int {
   let key = sub.values.join(", ")
@@ -2745,10 +2883,10 @@ fn bare_type(ty: view String) -> String {
 }
 
 fn infer_arguments(e: view Emitter, tree: view List<ast.AstNode>, signature: Int, args: Int,
-    result: view String, sub: mut type_terms.Substitution) {
+    result: view String, sub: mut type_terms.Substitution, first: Int) {
   let sig = e.checked.signatures.at(signature)
   var arg = args + 1
-  var i = 0
+  var i = first
   while arg < tree.at(args).end && i < sig.args.len() {
     let expected = bare_type(sig.args.at(i).ty)
     var actual = bare_type(expression_type(e, arg))
@@ -2846,7 +2984,7 @@ fn call_substitution(e: view Emitter, tree: view List<ast.AstNode>, decl: Int, c
     var sub = type_terms.with_names(sig.generics)
     let args = ast.child(tree, call_node, 1)
     explicit_arguments(e, tree, tree.at(args).end, sub)
-    infer_arguments(e, tree, i, args, expression_type(e, call_node), sub)
+    infer_arguments(e, tree, i, args, expression_type(e, call_node), sub, 0)
     if sub.values.contains("?") { unsupported("uninferred generic arguments for {sig.name}") }
     return move sub
   }
@@ -2854,12 +2992,10 @@ fn call_substitution(e: view Emitter, tree: view List<ast.AstNode>, decl: Int, c
   return type_terms.empty()
 }
 
+// Callable records contain an entry, optional destructor, pending-drop link and captures.
 fn emit_function_value(e: mut Emitter, entry: Int, capture_count: Int) {
-  emit_alloc(e, 8 * (capture_count + 1))
-  bytes3(e, 72, 141, 13)  // lea rcx, [rip + entry]
-  e.call_patches.push(Patch { at: e.code.len(), target: entry })
-  emit_le(e, 0, 4)
-  bytes3(e, 72, 137, 8)
+  emit_alloc(e, 8 * (capture_count + 3))
+  store_entry(e, entry, 0)
 }
 
 fn borrows_captures(e: view Emitter, tree: view List<ast.AstNode>, node: Int) -> Bool {
@@ -2873,11 +3009,19 @@ fn closure_value(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
   emit_function_value(e, entry, captures.len())
   if captures.len() == 0 { return }
   let borrow = borrows_captures(e, tree, node)
+  var cleanup = false
+  for id in captures {
+    if !borrow && has_cleanup(e, binding_type(e, id)) { cleanup = true }
+  }
+  if cleanup {
+    let drop_entry = queue_function(e, 0 - node - 3, type_terms.copy(e.sub))
+    store_entry(e, drop_entry, 8)
+  }
   push_rax(e)
   var i = 0
   for id in captures {
-    if !borrow && has_cleanup(e, binding_type(e, id)) { unsupported("moving a destructor into a closure") }
     let slot = slot_of(e, id)
+    let held = bare_type(binding_type(e, id))
     if borrow && !e.references.contains(id) {
       bytes3(e, 72, 141, 133)
       emit_le(e, slot, 4)
@@ -2885,17 +3029,62 @@ fn closure_value(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
       load_slot(e, slot)
       if !borrow {
         if e.references.contains(id) { bytes3(e, 72, 139, 0) }
-        let kind = bare_type(binding_type(e, id))
-        if struct_shape(e, kind) >= 0 { emit_copy(e, tree, kind) }
-        if is_word_array(kind) { copy_array(e, kind) }
+        if has_cleanup(e, held) {
+          if !owns_slot(e, slot) && !e.owned_captures.contains(id) {
+            unsupported("an owned closure capturing a borrowed {held}")
+          }
+          move_slot(e, id, slot)
+        } else {
+          if struct_shape(e, held) >= 0 { emit_copy(e, tree, held) }
+          if is_word_array(held) { copy_array(e, held) }
+        }
       }
     }
     bytes4(e, 72, 139, 12, 36)
     bytes3(e, 72, 137, 129)
-    emit_le(e, 8 * (i + 1), 4)
+    emit_le(e, 8 * (i + 3), 4)
     i = i + 1
   }
   pop_rax(e)
+}
+
+fn drop_closure(e: mut Emitter, node: Int) {
+  op(e, "55 48 89 e5")
+  let captures = locals.capture_ids(e.captures, node)
+  var i = captures.len()
+  while i > 0 {
+    i = i - 1
+    let held = bare_type(binding_type(e, captures.at(i)))
+    if !has_cleanup(e, held) { continue }
+    load_slot(e, 16)
+    op(e, "48 8d 88")
+    emit_le(e, 8 * (i + 3), 4)
+    op(e, "48 8b 01 48 c7 01 00 00 00 00")
+    if held.starts_with("fn(") {
+      test_rax(e)
+      let moved = jump_forward(e, JZ)
+      op(e, "48 8b 4d 18 48 8b 11 48 89 50 10 48 89 01")
+      here(e, moved)
+    } else { drop_word(e, held) }
+  }
+  epilogue(e)
+}
+
+// A relinquished closure record provides a link for its own pending work.
+// Nested callable captures are queued instead of growing the machine stack.
+fn emit_closure_release(e: mut Emitter) {
+  e.entries.set(CLOSURE_RELEASE, e.code.len())
+  op(e, "55 48 89 e5 48 83 ec 08 48 89 45 f8")
+  let again = e.code.len()
+  op(e, "48 8b 45 f8 48 85 c0")
+  let done = jump_forward(e, JZ)
+  op(e, "48 8b 48 10 48 89 4d f8 48 8b 48 08 48 85 c9")
+  let trivial = jump_forward(e, JZ)
+  op(e, "48 8d 55 f8 52 50 ff d1 48 83 c4 10")
+  here(e, trivial)
+  jump_back(e, again)
+  here(e, done)
+  epilogue(e)
 }
 
 // rax holds the function record, placed behind the arguments for closures.
@@ -3185,19 +3374,64 @@ fn finish_call(e: mut Emitter, entry: Int, count: Int) {
   }
 }
 
+fn share_value(e: mut Emitter, tree: view List<ast.AstNode>, recv: Int) {
+  expression(e, tree, recv)
+  op(e, "48 8b 00 48 8b 00 48 8b 40 08")
+}
+
+fn locked_call(e: mut Emitter, tree: view List<ast.AstNode>, node: Int, recv: Int, args: Int,
+    lock: view String, name: view String) -> Bool {
+  let helper = find_function(tree, e, "__locked_{name}")
+  if helper < 0 { return false }
+  var sub = type_terms.empty()
+  sub.names.push(String.from("T"))
+  sub.names.push(String.from("R"))
+  sub.values.push(type_terms.first_argument(lock))
+  sub.values.push(bare_type(expression_type(e, node)))
+  let entry = queue_function(e, e.nodes.at(helper), move sub)
+  if bare_type(expression_type(e, recv)).starts_with("Shared<") {
+    share_value(e, tree, recv)
+    push_rax(e)
+  } else { argument(e, tree, recv, "View") }
+  argument(e, tree, args + 1, "View")
+  finish_call(e, entry, 2)
+  return true
+}
+
 fn method_call(e: mut Emitter, tree: view List<ast.AstNode>, node: Int, kind: view String, name: view String,
     recv: Int, args: Int) -> Bool {
   let i = resolve_method(e, tree, kind, name, recv >= 0, "")
   if i < 0 { return false }
+  invoke_method(e, tree, node, kind, i, recv, args, false)
+  return true
+}
+
+fn invoke_method(e: mut Emitter, tree: view List<ast.AstNode>, node: Int, kind: view String, i: Int,
+    recv: Int, args: Int, prepared_receiver: Bool) {
   let decl = e.checked.signatures.at(i).node
   var sub = type_terms.with_names(e.checked.signatures.at(i).generics)
   type_terms.bind(sub, e.checked.signatures.at(i).owner, kind)
-  infer_arguments(e, tree, i, args, expression_type(e, node), sub)
-  if sub.values.contains("?") { unsupported("uninferred generic arguments for {kind}.{name}") }
+  infer_arguments(e, tree, i, args, expression_type(e, node), sub, 0)
+  if sub.values.contains("?") { unsupported("uninferred generic arguments for {kind}.{e.checked.signatures.at(i).name}") }
   var count = 0
-  if recv >= 0 {
+  if prepared_receiver {
     let mode = String.from(e.checked.signatures.at(i).receiver)
-    argument(e, tree, recv, mode)
+    if mode == "Mut" {
+      let slot = temporary_slot(e)
+      store_slot(e, slot)
+      bytes3(e, 72, 141, 133)
+      emit_le(e, slot, 4)
+    }
+    push_rax(e)
+    count = 1
+  } else if recv >= 0 {
+    let mode = String.from(e.checked.signatures.at(i).receiver)
+    let receiver = bare_type(expression_type(e, recv))
+    if receiver != kind && receiver.starts_with("Shared<") && type_terms.first_argument(receiver) == kind {
+      if mode != "View" { unsupported("an owning or mutable method on a shared receiver") }
+      share_value(e, tree, recv)
+      push_rax(e)
+    } else { argument(e, tree, recv, mode) }
     count = 1
   }
   var at = args + 1
@@ -3212,7 +3446,66 @@ fn method_call(e: mut Emitter, tree: view List<ast.AstNode>, node: Int, kind: vi
   }
   let entry = queue_function(e, decl, move sub)
   finish_call(e, entry, count + position)
-  return true
+}
+
+// Iter's generic adapters are free functions. A user iterator first goes
+// through the into_iter method generated by the driver from its next method.
+fn iterator_adapter(e: mut Emitter, tree: view List<ast.AstNode>, node: Int, owner: view String,
+    name: view String, recv: Int, args: Int) -> Bool {
+  var iter = String.from(owner)
+  var into = -1
+  if !iter.starts_with("Iter<") {
+    if name == "next" || name == "into_iter" || resolve_method(e, tree, owner, "next", true, "") < 0 { return false }
+    into = resolve_method(e, tree, owner, "into_iter", true, "")
+    if into < 0 { return false }
+    var sub = type_terms.with_names(e.checked.signatures.at(into).generics)
+    type_terms.bind(sub, e.checked.signatures.at(into).owner, owner)
+    iter = type_terms.substitute(e.checked.signatures.at(into).result, sub)
+    if !iter.starts_with("Iter<") { return false }
+  }
+  let method = resolve_method(e, tree, iter, name, true, "")
+  if into >= 0 && method >= 0 {
+    emit_iterator_receiver(e, tree, recv, owner, into)
+    invoke_method(e, tree, node, iter, method, recv, args, true)
+    return true
+  }
+  let helper = find_function(tree, e, "std__iter_{name}")
+  if helper < 0 { return false }
+  let decl = e.nodes.at(helper)
+  for i in 0..e.checked.signatures.len() {
+    if e.checked.signatures.at(i).node != decl { continue }
+    var sub = type_terms.with_names(e.checked.signatures.at(i).generics)
+    type_terms.bind(sub, e.checked.signatures.at(i).args.at(0).ty, iter)
+    infer_arguments(e, tree, i, args, expression_type(e, node), sub, 1)
+    if sub.values.contains("?") { unsupported("uninferred iterator adapter {name}") }
+    let entry = queue_function(e, decl, type_terms.copy(sub))
+    if into >= 0 {
+      emit_iterator_receiver(e, tree, recv, owner, into)
+      push_rax(e)
+    } else { argument(e, tree, recv, "Own") }
+    var at = args + 1
+    var param = 1
+    while at < tree.at(args).end {
+      let mode = argument_mode(e.checked.signatures.at(i).args.at(param).mode,
+        type_terms.substitute(e.checked.signatures.at(i).args.at(param).ty, sub))
+      argument(e, tree, at, mode)
+      at = tree.at(at).end
+      param = param + 1
+    }
+    finish_call(e, entry, param)
+    return true
+  }
+  return false
+}
+
+fn emit_iterator_receiver(e: mut Emitter, tree: view List<ast.AstNode>, recv: Int, owner: view String, into: Int) {
+  var sub = type_terms.with_names(e.checked.signatures.at(into).generics)
+  type_terms.bind(sub, e.checked.signatures.at(into).owner, owner)
+  let decl = e.checked.signatures.at(into).node
+  let mode = String.from(e.checked.signatures.at(into).receiver)
+  let entry = queue_function(e, decl, move sub)
+  argument(e, tree, recv, mode)
+  finish_call(e, entry, 1)
 }
 
 fn place_address(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
@@ -3235,6 +3528,14 @@ fn place_address(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
     bytes3(e, 72, 141, 128)
     emit_le(e, index * 8, 4)
     return
+  }
+  if tag == "Method" && ast.name_at(tree, node, 1) == "locked_value" {
+    let recv = ast.child(tree, node, 0)
+    if bare_type(expression_type(e, recv)).starts_with("Locked<") {
+      expression(e, tree, recv)
+      op(e, "48 8b 40 08")
+      return
+    }
   }
   if tag == "Method" && ast.name_at(tree, node, 1) == "get" {
     let recv = ast.child(tree, node, 0)
@@ -3272,11 +3573,70 @@ fn argument_mode(mode: view String, ty: view String) -> String {
   return String.from(mode)
 }
 
-fn argument(e: mut Emitter, tree: view List<ast.AstNode>, node: Int, mode: view String) {
+fn emit_argument(e: mut Emitter, tree: view List<ast.AstNode>, node: Int, mode: view String) {
   if mode == "Own" { value_of(e, tree, node) }
   else if mode == "Mut" { place_address(e, tree, node) }
   else { expression(e, tree, node) }
+}
+
+fn argument(e: mut Emitter, tree: view List<ast.AstNode>, node: Int, mode: view String) {
+  emit_argument(e, tree, node, mode)
   push_rax(e)
+}
+
+struct CallOperand { node: Int, slot: Int, mode: String, ty: String, delayed: Bool }
+
+fn place_operand(e: view Emitter, tree: view List<ast.AstNode>, node: Int) -> Bool {
+  let tag = String.from(tree.at(node).tag)
+  if tag == "Var" { return e.bindings.at(node) >= 0 }
+  if tag == "Field" || tag == "Slice" { return place_operand(e, tree, ast.child(tree, node, 0)) }
+  if tag != "Method" { return false }
+  let name = ast.name_at(tree, node, 1)
+  let base = ast.child(tree, node, 0)
+  let ty = bare_type(expression_type(e, base))
+  return ((name == "at" && word_sequence(e, ty)) || (name == "get" && ty.starts_with("Box<"))) &&
+    place_operand(e, tree, base)
+}
+
+fn direct_operands(e: mut Emitter, tree: view List<ast.AstNode>, args: Int, params: Int,
+    sub: view type_terms.Substitution, entry: Int) {
+  let mark = e.owned.len()
+  var operands = List<CallOperand>.new()
+  var at = args + 1
+  var param = params + 1
+  while at < tree.at(args).end {
+    if param >= tree.at(params).end { unsupported("variadic call") }
+    let ty = type_terms.substitute(e.checked.bindings.at(e.bindings.at(param)), sub)
+    let declared = String.from(tree.at(ast.child(tree, param, 1)).tag)
+    let mode = argument_mode(declared, ty)
+    let bare = bare_type(ty)
+    let delayed = declared == "Mut" || (mode == "View" &&
+      (type_terms.base(bare) == "String" || word_sequence(e, bare) ||
+       bare.starts_with("Box<") || has_cleanup(e, bare)) && place_operand(e, tree, at))
+    operands.push(CallOperand { node: at, slot: temporary_slot(e), mode: move mode, ty: move ty, delayed: delayed })
+    param = tree.at(param).end
+    at = tree.at(at).end
+  }
+  // Materialize values before evaluating indexes and addresses of borrowed places.
+  for delayed in [false, true] {
+    for operand in operands {
+      if operand.delayed != delayed { continue }
+      emit_argument(e, tree, operand.node, operand.mode)
+      store_slot(e, operand.slot)
+      if operand.mode == "Own" {
+        let previous = e.owned.len()
+        track_slot(e, operand.slot, operand.ty)
+        if e.owned.len() != previous { sync_unwind(e, tree) }
+      }
+    }
+  }
+  for operand in operands { load_slot(e, operand.slot); push_rax(e) }
+  if e.owned.len() != mark {
+    for operand in operands { clear_owned(e, operand.slot) }
+    forget_locals(e, mark)
+    sync_unwind(e, tree)
+  }
+  finish_call(e, entry, operands.len())
 }
 
 // The kernel calling convention uses r10 in place of the normal fourth argument register.
@@ -3430,10 +3790,43 @@ fn intrinsic(e: mut Emitter, tree: view List<ast.AstNode>, name: view String, ar
     system_call(e, tree, args)
     return true
   }
-  if name == "__thread_start" || name == "__thread_wait" {
+  if name == "__thread_start" || name == "__thread_start_recover" {
+    e.raw_threads = true
+    value_of(e, tree, first)
+    var entry = THREAD_START
+    if name == "__thread_start_recover" { entry = THREAD_RECOVER }
+    call_function(e, entry)
+    return true
+  }
+  if name == "__thread_wait" {
     expression(e, tree, first)
-    if name == "__thread_start" { call_function(e, THREAD_START) }
-    else { call_function(e, THREAD_JOIN) }
+    call_function(e, THREAD_JOIN)
+    return true
+  }
+  if name == "__thread_pack" {
+    value_of(e, tree, first)
+    if struct_shape(e, type_terms.box_payload(bare_type(expression_type(e, first)))) >= 0 { op(e, "48 8b 00") }
+    return true
+  }
+  if name == "__parallel_address" {
+    expression(e, tree, first)
+    return true
+  }
+  if name == "__parallel_call" {
+    expression(e, tree, first)
+    push_rax(e)
+    expression(e, tree, tree.at(first).end)
+    push_rax(e)
+    op(e, "48 8b 44 24 08 ff 10 48 83 c4 10")
+    return true
+  }
+  if name == "__check_shared_content" {
+    // A compile-time transferability check already performed by types.
+    return true
+  }
+  if name == "__locked_unbox" {
+    value_of(e, tree, first)
+    op(e, "48 8b 40 08")
     return true
   }
   if name == "__futex_park" || name == "__futex_wake" {
@@ -3729,27 +4122,10 @@ fn call(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
     }
   }
   if index < 0 { unsupported("call to {name}") }
-  var count = 0
-  var i = args + 1
   let decl = e.nodes.at(index)
   let sub = call_substitution(e, tree, decl, node)
   let entry = queue_function(e, decl, type_terms.copy(sub))
-  let params = ast.child(tree, decl, 2)
-  var param = params + 1
-  while i < tree.at(args).end {
-    if param >= tree.at(params).end { unsupported("variadic call") }
-    let ty = type_terms.substitute(e.checked.bindings.at(e.bindings.at(param)), sub)
-    let mode = argument_mode(tree.at(ast.child(tree, param, 1)).tag, ty)
-    argument(e, tree, i, mode)
-    param = tree.at(param).end
-    count = count + 1
-    i = tree.at(i).end
-  }
-  call_function(e, entry)
-  if count > 0 {
-    bytes3(e, 72, 129, 196)
-    emit_le(e, 8 * count, 4)
-  }
+  direct_operands(e, tree, args, ast.child(tree, decl, 2), sub, entry)
 }
 
 // rax holds a text header; write its contents as part of a panic.
@@ -3798,15 +4174,20 @@ fn literal_text(e: mut Emitter, bytes: view String) {
 
 fn panic_text(e: mut Emitter, prefix: view String) {
   push_rax(e)
-  let offset = add_data(e, prefix)
-  load_string(e, offset, prefix.len())
-  write_fd(e, 2)
-  pop_rax(e)
-  bytes3(e, 72, 139, 16)
-  bytes4(e, 72, 139, 112, 16)
-  write_fd(e, 2)
-  let newline = add_data(e, "\n")
-  load_string(e, newline, 1)
+  emit_alloc(e, 24)
+  push_rax(e)
+  literal_text(e, prefix)
+  push_rax(e)
+  emit_append_text(e)
+  byte(e, 89)
+  push_rax(e)
+  byte(e, 81)
+  emit_append_text(e)
+  push_rax(e)
+  literal_text(e, "\n")
+  push_rax(e)
+  emit_append_text(e)
+  op(e, "48 8b 10 48 8b 70 10")
   call_function(e, e.panic_exit)
 }
 
@@ -3932,23 +4313,13 @@ fn print_statement(e: mut Emitter, tree: view List<ast.AstNode>, args: Int) {
   }
   if ty == "Text" || ty == "String" || ty == "view String" {
     expression(e, tree, value)
-    bytes3(e, 72, 139, 16)
-    bytes4(e, 72, 139, 112, 16)
-    write_fd(e, 1)
-    let newline = add_data(e, "\n")
-    load_string(e, newline, 1)
-    write_fd(e, 1)
+    print_text(e)
     return
   }
   if ty == "Char" || word_sequence(e, ty) {
     expression(e, tree, value)
     format_value(e, tree, ty)
-    bytes3(e, 72, 139, 16)
-    bytes4(e, 72, 139, 112, 16)
-    write_fd(e, 1)
-    let newline = add_data(e, "\n")
-    load_string(e, newline, 1)
-    write_fd(e, 1)
+    print_text(e)
     return
   }
   if numeric_word(ty) && ty != "UInt64" {
@@ -3987,6 +4358,13 @@ fn print_statement(e: mut Emitter, tree: view List<ast.AstNode>, args: Int) {
   unsupported("print of {ty}")
 }
 
+fn print_text(e: mut Emitter) {
+  op(e, "48 83 ec 20 48 8b 48 10 48 89 0c 24 48 8b 08 48 89 4c 24 08")
+  let newline = add_data(e, "\n")
+  load_string(e, newline, 1)
+  op(e, "48 89 74 24 10 48 89 54 24 18 48 89 e6 ba 02 00 00 00 bf 01 00 00 00 b8 14 00 00 00 0f 05 48 83 c4 20")
+}
+
 // write(fd, rsi, rdx)
 fn write_fd(e: mut Emitter, fd: Int) {
   byte(e, 191)
@@ -4008,6 +4386,7 @@ fn emit_block(e: mut Emitter, tree: view List<ast.AstNode>, node: Int, yields_va
   let list = ast.child(tree, node, 0)
   var i = list + 1
   while i < tree.at(list).end {
+    sync_unwind(e, tree)
     let last = tree.at(i).end == tree.at(list).end
     if yields_value && last && tree.at(i).tag == "Expr" {
       value_of(e, tree, ast.child(tree, i, 0))
@@ -4017,25 +4396,55 @@ fn emit_block(e: mut Emitter, tree: view List<ast.AstNode>, node: Int, yields_va
     i = tree.at(i).end
   }
   if depth != e.deferred.len() || mark != e.owned.len() {
+    sync_unwind(e, tree)
     push_rax(e)
     emit_defers(e, tree, depth)
     drop_locals(e, mark)
     pop_rax(e)
     forget_locals(e, mark)
     while e.deferred.len() > depth { let unused = e.deferred.pop() }
+    sync_unwind(e, tree)
   }
+}
+
+// Each frame publishes the cleanup that applies to its current lexical scope.
+// The runtime restores its base and stack pointers before jumping to the pad.
+fn sync_unwind(e: mut Emitter, tree: view List<ast.AstNode>) {
+  if !e.track_unwind || e.emitting_pad { return }
+  op(e, "48 8d 0d")
+  let address = e.code.len()
+  emit_le(e, 0, 4)
+  op(e, "48 89 4d f0")
+  let normal = jump_forward(e, 0)
+  patch32(e, address, e.code.len() - address - 4)
+  e.emitting_pad = true
+  emit_defers(e, tree, 0)
+  drop_locals(e, 0)
+  call_function(e, UNWIND_FRAME)
+  e.emitting_pad = false
+  here(e, normal)
 }
 
 fn emit_defers(e: mut Emitter, tree: view List<ast.AstNode>, depth: Int) {
   var at = e.deferred.len()
   while at > depth {
     at = at - 1
-    let node = e.deferred.at(at)
-    statement(e, tree, node)
+    let node = e.deferred.at(at).node
+    let pending = e.deferred.at(at).pending
+    if pending == 0 { statement(e, tree, node) }
+    else {
+      load_slot(e, pending)
+      test_rax(e)
+      let already = jump_forward(e, JZ)
+      zero_slot(e, pending)
+      statement(e, tree, node)
+      here(e, already)
+    }
   }
 }
 
 fn epilogue(e: mut Emitter) {
+  if e.track_unwind { op(e, "4c 8b 75 f8") }
   byte(e, 201)
   byte(e, 195)
 }
@@ -4196,7 +4605,13 @@ fn statement(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
         unsupported("control flow inside defer")
       }
     }
-    e.deferred.push(inner)
+    var pending = 0
+    if e.track_unwind {
+      pending = temporary_slot(e)
+      mov_rax_imm(e, 1)
+      store_slot(e, pending)
+    }
+    e.deferred.push(Deferred { node: inner, pending: pending })
     return
   }
   if tag == "If" {
@@ -4552,6 +4967,12 @@ fn for_statement(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
 fn function(e: mut Emitter, tree: view List<ast.AstNode>, index: Int) {
   let node = e.instances.at(index).node
   e.entries.set(index + RUNTIME_ENTRIES, e.code.len())
+  e.track_unwind = false
+  if node <= -3 {
+    e.sub = type_terms.copy(e.instances.at(index).sub)
+    drop_closure(e, 0 - node - 3)
+    return
+  }
   if node < 0 {
     let ty = String.from(e.instances.at(index).sub.values.at(0))
     if node == -2 { clone_instance(e, tree, ty) }
@@ -4581,6 +5002,7 @@ fn function(e: mut Emitter, tree: view List<ast.AstNode>, index: Int) {
   }
   for i in 0..e.slots.len() { e.slots.set(i, UNSET) }
   e.references.clear()
+  e.owned_captures.clear()
   var count = 0
   var p = params + 1
   while p < tree.at(params).end {
@@ -4620,6 +5042,11 @@ fn function(e: mut Emitter, tree: view List<ast.AstNode>, index: Int) {
   let frame_at = e.code.len()
   emit_le(e, 0, 4)
   e.frame = 0
+  e.track_unwind = e.thread_code
+  if e.track_unwind {
+    e.frame = 24
+    op(e, "4c 89 75 f8 48 89 65 e8 49 89 ee")
+  }
   p = params + 1
   while p < tree.at(params).end {
     let id = e.bindings.at(p)
@@ -4638,12 +5065,14 @@ fn function(e: mut Emitter, tree: view List<ast.AstNode>, index: Int) {
       load_slot(e, 16 + 8 * count)
       if borrow { bytes3(e, 72, 139, 128) }
       else { bytes3(e, 72, 141, 128) }
-      emit_le(e, 8 * (i + 1), 4)
+      emit_le(e, 8 * (i + 3), 4)
       store_slot(e, offset)
       e.references.push(id)
+      if !borrow && has_cleanup(e, binding_type(e, id)) { e.owned_captures.push(id) }
       i = i + 1
     }
   }
+  sync_unwind(e, tree)
   block(e, tree, body)
   drop_locals(e, 0)
   bytes2(e, 49, 192)
@@ -4738,16 +5167,23 @@ fn futex(e: mut Emitter, operation: Int) {
   op(e, "45 31 d2 45 31 c0 45 31 c9 b8 ca 00 00 00 0f 05")
 }
 
-// The first mapped page holds the thread ID, closure and result, followed by
-// a guard page and the worker stack. The kernel clears the ID on thread exit.
+// r15 points to the worker header: TID, closure, result, recovery flag,
+// unwinding flag and destructor depth. The guard page and stack follow the
+// header page. The kernel clears the TID on exit so the joiner can unmap it.
+// r14 holds the current language frame while a recoverable worker runs.
 fn emit_threads(e: mut Emitter) {
+  e.entries.set(THREAD_RECOVER, e.code.len())
+  op(e, "b9 01 00 00 00")
+  let recover = jump_forward(e, 0)
   e.entries.set(THREAD_START, e.code.len())
-  op(e, "50 53 31 ff be")
+  op(e, "31 c9")
+  here(e, recover)
+  op(e, "51 50 53 31 ff be")
   emit_le(e, THREAD_STACK, 4)
   op(e, "ba 03 00 00 00 41 ba 22 00 00 00 49 c7 c0 ff ff ff ff 45 31 c9 b8 09 00 00 00 0f 05")
   test_rax(e)
   let no_stack = jump_forward(e, 136)
-  op(e, "48 89 c3 48 8b 44 24 08 48 89 43 08")
+  op(e, "48 89 c3 48 8b 44 24 08 48 89 43 08 48 8b 44 24 10 48 89 43 18")
   op(e, "48 8d bb 00 10 00 00 be 00 10 00 00 31 d2 b8 0a 00 00 00 0f 05")
   test_rax(e)
   let no_guard = jump_forward(e, 136)
@@ -4759,16 +5195,20 @@ fn emit_threads(e: mut Emitter) {
   test_rax(e)
   let no_thread = jump_forward(e, 136)
   let parent = jump_forward(e, JNZ)
-  // Push the closure record as the hidden argument to the no-argument body.
-  op(e, "31 ed 48 8b 43 08 50 ff 10 48 89 43 10 31 ff b8 3c 00 00 00 0f 05")
+  op(e, "31 ed 45 31 f6 49 89 df 48 8b 43 08 50 ff 10 48 89 43 10")
+  call_function(e, THREAD_FINISH)
   here(e, no_stack)
   here(e, no_guard)
   here(e, no_thread)
   panic_with(e, "could not start thread")
   here(e, parent)
-  op(e, "48 89 d8 5b 48 83 c4 08 c3")
+  op(e, "48 89 d8 5b 48 83 c4 10 c3")
 
   e.entries.set(THREAD_JOIN, e.code.len())
+  test_rax(e)
+  let live = jump_forward(e, JNZ)
+  byte(e, 195)
+  here(e, live)
   op(e, "53 48 89 c3")
   let wait = e.code.len()
   op(e, "8b 13 85 d2")
@@ -4780,21 +5220,50 @@ fn emit_threads(e: mut Emitter) {
   op(e, "48 8b 43 10 50 48 89 df be")
   emit_le(e, THREAD_STACK, 4)
   op(e, "b8 0b 00 00 00 0f 05 58 5b c3")
+
+  e.entries.set(UNWIND_FRAME, e.code.len())
+  op(e, "4d 85 f6")
+  let frame = jump_forward(e, JNZ)
+  call_function(e, THREAD_FINISH)
+  here(e, frame)
+  op(e, "4c 89 f5 4c 8b 75 f8 48 8b 65 e8 ff 65 f0")
+
+  e.entries.set(THREAD_FINISH, e.code.len())
+  op(e, "49 8b 47 08")
+  drop_guard(e, true)
+  call_function(e, CLOSURE_RELEASE)
+  op(e, "31 ff b8 3c 00 00 00 0f 05")
 }
 
-// panic_exit: message in rsi/rdx; written to stderr, then exit(101)
+// The main thread and raw workers terminate the process. A recoverable worker
+// unwinds its registered language frames and returns an empty result to join.
 fn emit_panic_exit(e: mut Emitter) {
   e.entries.set(e.panic_exit, e.code.len())
-  byte(e, 191)
-  emit_le(e, 2, 4)
-  byte(e, 184)
-  emit_le(e, 1, 4)
-  bytes2(e, 15, 5)
-  byte(e, 191)
-  emit_le(e, 101, 4)
-  byte(e, 184)
-  emit_le(e, 231, 4)
-  bytes2(e, 15, 5)
+  op(e, "4d 85 ff")
+  let plain = jump_forward(e, JZ)
+  op(e, "49 83 7f 20 00")
+  let first = jump_forward(e, JZ)
+  let text = String.from("panic: second panic during worker cleanup\n")
+  let message = add_data(e, text)
+  load_string(e, message, text.len())
+  write_fd(e, 2)
+  let fatal = jump_forward(e, 0)
+  here(e, plain)
+  here(e, first)
+  write_fd(e, 2)
+  op(e, "4d 85 ff")
+  let process = jump_forward(e, JZ)
+  op(e, "49 83 7f 18 00")
+  let raw = jump_forward(e, JZ)
+  op(e, "49 83 7f 28 00")
+  let dropping = jump_forward(e, JNZ)
+  op(e, "49 c7 47 20 01 00 00 00")
+  call_function(e, UNWIND_FRAME)
+  here(e, fatal)
+  here(e, process)
+  here(e, raw)
+  here(e, dropping)
+  op(e, "bf 65 00 00 00 b8 e7 00 00 00 0f 05")
 }
 
 fn write_elf(e: view Emitter, path: view String, entry: Int) {
@@ -4927,8 +5396,8 @@ fn main() {
       }
       var e = Emitter {
         code: List<Int>.new(), data: List<Int>.new(), data_patches: List<Patch>.new(), call_patches: List<Patch>.new(),
-        entries: List<Int>.new(), nodes: List<Int>.new(), impls: List<Int>.new(), traits: List<Int>.new(), slots: List<Int>.new(), frame: 0, loops: List<LoopCtx>.new(), deferred: List<Int>.new(),
-        checked: move checked, bindings: copy_ints(resolved.identities), captures: copy_captures(resolved.captures), references: List<Int>.new(), print_int: 0, panic_exit: 1, instances: List<Instance>.new(), sub: type_terms.empty(), result: String.new(),
+        entries: List<Int>.new(), nodes: List<Int>.new(), impls: List<Int>.new(), traits: List<Int>.new(), slots: List<Int>.new(), frame: 0, loops: List<LoopCtx>.new(), deferred: List<Deferred>.new(), thread_code: false, raw_threads: false, track_unwind: false, emitting_pad: false,
+        checked: move checked, bindings: copy_ints(resolved.identities), captures: copy_captures(resolved.captures), references: List<Int>.new(), owned_captures: List<Int>.new(), print_int: 0, panic_exit: 1, instances: List<Instance>.new(), sub: type_terms.empty(), result: String.new(),
         consts: List<Int>.new(), owned: List<Owned>.new(), reserve: 2, append_int: 3, data_ptrs: List<Patch>.new(), pattern_root: -1,
         links: List<String>.new(), externs: List<String>.new(), external_patches: List<Patch>.new(),
       }
@@ -4953,11 +5422,22 @@ fn main() {
         env.exit(1)
         return
       }
+      // Decide before emitting any function. A worker can call earlier instances.
+      for node in 0..file.nodes.len() {
+        if file.nodes.at(node).tag == "Call" {
+          let name = ast.name_at(file.nodes, node, 0)
+          if name == "__spawn_owned" || name == "__thread_start_recover" {
+            e.thread_code = true
+            break
+          }
+        }
+      }
       for i in 0..RUNTIME_ENTRIES { e.entries.push(-1) }
       let main_entry = queue_function(e, e.nodes.at(main_index), type_terms.empty())
       // _start: record the initial stack for std.env, call main, and exit(0).
       // The heap cursor occupies the first data word, before the raw globals.
       let start = e.code.len()
+      op(e, "45 31 f6 45 31 ff")  // no registered frame or worker state at process entry
       bytes4(e, 72, 137, 36, 37)
       e.data_patches.push(Patch { at: e.code.len(), target: 8 })
       emit_le(e, 0, 4)
@@ -4974,11 +5454,13 @@ fn main() {
         function(e, file.nodes, i)
         i = i + 1
       }
+      if e.raw_threads && e.externs.len() > 0 { unsupported("foreign calls in a program with raw threads") }
       emit_print_int(e)
       emit_panic_exit(e)
       emit_reserve(e)
       emit_append_int(e)
       emit_threads(e)
+      emit_closure_release(e)
       for i in 0..e.call_patches.len() {
         let at = e.call_patches.at(i).at
         patch32(e, at, e.entries.at(e.call_patches.at(i).target) - (at + 4))

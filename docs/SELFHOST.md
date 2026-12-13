@@ -653,15 +653,17 @@ arithmetic uses scalar SSE.
 
 Concrete destructor routines release live locals and owned parameters on scope
 exit and release the previous value on replacement. They walk struct fields,
-active enum variants, boxes and collection elements. Recursive heap components
-use a worklist. Raw allocation and unsafe pointers use Linux mappings, and
-aggregate storage uses a bump heap. The raw thread primitives use Linux
-`clone`, atomics and futexes. Panics print a message and exit 101.
-Unsupported constructs, including recoverable workers and closures that own
-custom destructors, exit 3 with a diagnostic.
+active enum variants, boxes, collection elements and owned closure captures.
+Recursive heap components and chains of owned closures use worklists.
+Raw allocation and unsafe pointers use Linux mappings, and aggregate storage
+uses a bump heap. Workers use Linux `clone`, atomics and futexes.
+A recoverable worker panic unwinds its frames and returns a failed join.
+A main-thread or raw worker panic exits with status 101. The emitter diagnoses
+programs that combine raw workers with dynamically linked calls because cloned
+threads lack libc thread-local state.
 
 `tests/selfhost_native.sh` compares output and exit codes with the recorded corpus
-goldens. The direct emitter must match at least 570 programs. The suite also
+goldens. The direct emitter must match at least 636 programs. The suite also
 checks `nesting_near_limit.yx` with an 8 MiB stack and compiles
 `conf_comptime_depth_999.yx` directly with a 4 MiB stack. The release driver's
 ELF build continues through `lower.yx` and `x64.yx`.

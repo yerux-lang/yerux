@@ -147,6 +147,13 @@ required tests/field_of_temporary.yx ast
 required tests/conf_drop_user_fd.yx ast
 required tests/arr_eq_show.yx ast
 required tests/conc_runtime.yx ast
+required tests/conc_sharing.yx ast
+required tests/conc_spawn.yx ast
+required tests/thread_panic_channel.yx ast
+required tests/http_server_panic.yx ast
+required tests/iter_basic.yx ast
+required tests/iter_more.yx ast
+required tests/own_deep_closure_drop.yx ast
 required tests/dyn_handlers.yx ast
 required tests/ffi_variadic.yx ast
 required tests/generic_param_clone.yx ast
@@ -177,8 +184,8 @@ printf 'selfhost native: %d of %d corpus programs compile with the direct AST em
 if [[ -n $qemu ]]; then
   printf 'selfhost native: AArch64 matched %d of %d direct AST programs under QEMU\n' "$arm_matches" "$((inside + subset))"
 fi
-if [[ $inside -lt ${SELFHOST_NATIVE_FLOOR:-570} ]]; then
-  printf 'selfhost native: fell below %d corpus programs\n' "${SELFHOST_NATIVE_FLOOR:-570}" >&2
+if [[ $inside -lt ${SELFHOST_NATIVE_FLOOR:-636} ]]; then
+  printf 'selfhost native: fell below %d corpus programs\n' "${SELFHOST_NATIVE_FLOOR:-636}" >&2
   failures=$((failures + 1))
 fi
 [[ $failures == 0 ]]
