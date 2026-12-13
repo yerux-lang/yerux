@@ -184,27 +184,8 @@ Not C-related but still a gap: `build --dwarf` (the native backend rejects it; `
 
 ### Proposed order of retirement
 
-1. **Make the native backend the corpus oracle.** In `tests/run_one.sh` run each of the 597 programs with
-   `yerux-self build` (native) and compare to the same goldens; keep the C column for one release as a cross-check.
-   Triage the programs the native backend rejects (`lower: unsupported`, exit 3): each is either fixed or its golden
-   is marked `C only` until fixed. Nothing else can start before this: without it, removing C leaves the corpus
-   unchecked.
-2. **Freeze the Rust oracle.** Generate the reference outputs of the differential rows and the AArch64/disassembly
-   reference once, with the last Rust build; commit them; re-base the rows on the files. Port the `tests/lsp.rs` and `tests/project_cli.rs` checks
-   to `lsp_real.sh`. Empty `RUST_ONLY` by making each of its 30 scripts accept `YERUX_BIN` (mechanical for the tool
-   rows, real work for `selfhost_parity`, `selfhost_codegen`, `fuzz_*`, `cli_help`).
-3. **Move the remaining scripts off cargo**: `bench/*.py`, `selfhost/bootstrap.sh`, `golden_lib.sh`,
-   `selfhost_stage2.sh`, `win_smoke.sh`, `windows_vm_smoke.sh`, the doc and template text. At this point nothing outside
-   `src/`, `Cargo.*`, `tests/ci_rust.sh` and the optional jobs mentions cargo.
-4. **Retire the C backend** (no `cc` anywhere): drop `--backend-c`, `yerux c`, `--keep-c`, `--runtime` (C), `YERUX_CC*`,
-   `build --separate` (or re-implement it on `.yxo`, which `obj` already provides), the C columns and the 16 C-using
-   rows (re-point `doctests`, `http`, `json`, `modules`, `fmt`, `ffi_native` to native; `runtime_hostile` and
-   `tsan_concurrency` need a native sanitizer substitute or go to an optional Linux job with `cc`). Then delete
-   `cgen.rs`, `c_*.h`, `c_selfhost_stage.c`. Decide `--dwarf` here: port it or document `--debug`.
-5. **Delete the Rust implementation**: `src/*.rs`, `Cargo.toml`, `Cargo.lock`, `tests/ci_rust.sh`, the optional CI jobs,
-   `YERUX_RELEASE_RUST`, `install.sh --rust`, the Rust archives; update the docs listed above. Tag 3.0.0.
-
-Steps 1 and 2 are the long ones and block the rest; 3 can run in parallel with them.
+Superseded: steps 1 (native as the corpus oracle) and most of 2 and 3 are done. The exact order that remains is in
+[Plan: the exact order to 3.0.0](#plan-the-exact-order-to-300) at the end of this file.
 
 ### How this was counted
 
@@ -242,3 +223,126 @@ Still verified through the C backend or `cc` (the list of what is left):
 
 The one real loss of coverage is **ASan/UBSan on the C output** (`NO_ASAN=1` in selfhost mode already). A native
 equivalent (`--native-debug-alloc` plus guard pages) is not a replacement for UBSan and is open.
+
+## Plan: the exact order to 3.0.0
+
+Written 2026-12-13 on `origin/main` `c7033fd`. Nothing below is done by this document; `tools/retirement_status.sh`
+prints the countdown (add `--list` for the files). Every phase is one branch that ends with `tests/ci.sh` and
+`tests/selfhost_elf_fixedpoint.sh` green on a clean worktree, and with the status script showing the numbers it says.
+**Rule: delete in the order of the phases.** A later phase deletes what an earlier one stopped using.
+
+Measured now: 50 `.rs` files (55,321 lines); 30 files outside `docs/` mention `cargo`; 54 name `target/release/yerux`; 38 name
+`--backend-c`, `--keep-c` or `YERUX_CC`; 14 rows still in `RUST_ONLY` (`lsp_cargo mutate_compile runtime_hostile
+tsan_concurrency fuzz_parse fuzz_text modules schedsim ffi_native lsp_real dist panic_trace gdb_native pe_layout`); four
+legacy scripts (`ci_rust.sh`, `selfhost_stage2_c.sh`, `selfhost_codegen_c.sh`, `separate_c.sh`); four CI jobs that need cargo
+(`rust-legacy`, `windows-check`, `windows` in `ci.yml`; `rust-archives` in `release.yml`).
+
+### Phase 0: freeze, before anything is touched
+
+1. **Tag the last Rust-built state** `rust-last` and keep a branch `legacy/rust-2.x` with `src/*.rs`, `Cargo.*` and
+   `tests/ci_rust.sh` as they are. Everything deleted later is recoverable by `git checkout rust-last -- PATH`; the oracles
+   below are generated from that tag.
+2. **Freeze the golden oracles** (one commit, outputs only, no code):
+   - `selfhost_parity.sh --record-oracle` with `YERUX_RUST=` the `rust-last` build (the script already has the mode);
+   - the AArch64 differential (`a64_fuzz.py`, `a64_emu.py`): the x86-64 output of a fixed seed list, recorded under
+     `tests/expected/a64/`;
+   - the disassembly layout facts `disasm_check.sh` needs from the Rust encoder (code end, data start; see Phase 1);
+   - `mutate_compile`, `fuzz_parse`, `fuzz_text` corpora: the mutants and their verdicts, not the generators;
+   - the CLI: `docs/CLI.md` is already generated from `src/cli_commands.tsv`; move the table to `tools/cli_commands.tsv`
+     (see Phase 3) and keep `scripts/gen_cli_doc.py --check` in `tests/cli_help.sh`.
+3. **Port the Rust-only integration tests**: `tests/lsp.rs` (28 checks) into `tests/lsp_real.sh` and `tests/project_cli.rs`
+   into `tests/selfhost_project.sh`. This is the one place where coverage can really be lost: list each Rust test name next to
+   the script check that replaces it in the commit message.
+4. **Decide, in writing, the four open questions** (see Risks): `build --dwarf`, `build --separate`, sanitizer coverage, and
+   compiler hosts other than Linux.
+
+### Phase 1: close the native gaps that block deleting C
+
+| Gap | Today | Decision needed | Done when |
+|---|---|---|---|
+| `build --dwarf` | rejected; `--debug` builds | port `src/dwarf.rs` (825 lines) to `selfhost/backend/dwarf.yx` (a file of that name exists: check what it covers) or document `--debug` as the replacement and drop the flag | `gdb_native.sh` runs on the selfhost driver or is deleted with the flag |
+| `build --separate` (per-module object cache) | C only; `separate.sh` runs natively, the cache is C | re-implement on `.yxo` (`obj` exists) or drop it | `separate_c.sh` deleted |
+| sanitizer on the output | ASan/UBSan on C output (`NO_ASAN=1` in selfhost mode already) | accept `--native-debug-alloc` plus the leak check and guard pages as the replacement, and say that UBSan is lost | `runtime_hostile`, `tsan_concurrency`, `fuzz_text` re-pointed or deleted |
+| `disasm_check.sh` | 629 of 629 fail: the selfhost image puts data blobs before `panic: ` | have the driver print the layout (`ir --full`: code end, data start), then re-point | passes on the selfhost driver, or an optional job with `objdump` |
+| `a64_*` fuzzers | need `unicorn`, absent here | install `unicorn` and `qemu-aarch64` in the existing ARM job; compare against selfhost x86-64 | `a64_all.sh` runs on the selfhost driver |
+| optimizer (range analysis, inlining, SROA) | absent in selfhost; `range_ir`, `inline_ir`, `range_canary` gated | not a blocker for 3.0.0; a performance gap to state in the release notes | gate removed when it lands |
+
+The `RUST_ONLY` rows are emptied here: each moves to `YERUX_BIN`, or is deleted with a reason in the commit.
+
+### Phase 2: retire the C backend
+
+Order inside the phase (each line one commit; `ci.sh` after each):
+
+1. Remove the legacy scripts that exist only for C: `tests/selfhost_stage2_c.sh`, `selfhost_codegen_c.sh`, `separate_c.sh`; the C
+   leg of `tests/doctests.sh` (`DOCTEST_BACKEND=c|selfhost`), of `tests/dist.sh` and of `tests/selfhost_native.sh`; the `--backend-c`
+   uses in `tests/selfhost_test.sh`, `selfhost_project.sh`, `selfhost_package.sh`, `selfhost_diagnostics.sh`, `selfhost_cli.sh`,
+   `selfhost_pe.sh`, `selfhost_elf_fixedpoint.sh`, `install_selfhost_release.sh`, `clean_install.sh` (the last only names `cc` to forbid it:
+   keep that).
+2. Switch the references of the fuzz tools to the saved goldens: `tools/fuzz/fuzz_selfhost.py`, `fuzz_valid.py`,
+   `reduce_selfhost.py`, `tools/native_gaps.py`.
+3. Remove the driver surface: `--backend-c`, `--keep-c`, `--runtime` (C), `--separate`, the `c` command, `YERUX_CC`,
+   `YERUX_CC_FLAGS`, the C paths of `doctor`, in `selfhost/yerux-self.yx` and `selfhost/tooling/cli.yx`; regenerate `docs/CLI.md`.
+   The flags stay accepted for one release as errors that say what to use (`--native` is a no-op already).
+4. Delete the C runtime: `src/c_runtime.h`, `src/c_selfhost_*.h`, `src/c_selfhost_stage.c`, `src/cgen.rs`, `src/dropscc.rs`
+   (and `target/selfhost/runtime`, `prepare_selfhost_runtime` in `selfhost/bootstrap.sh`).
+5. Drop the ASan column of `tests/run_one.sh` (the legacy branch is dead once `YERUX_SELFHOST` is always 1).
+
+### Phase 3: move what is not Rust out of `src/`
+
+`src/` is not only Rust: it holds the **standard library and prelude in Yerux** (`src/std/*.yx`, 36 files; `src/prelude*.yx`)
+that the selfhost compiler reads, the `cli_commands.tsv` and `README.md`. They must survive Phase 4, so they move first.
+
+1. `git mv src/std lib/std`, `src/prelude*.yx lib/`, `src/cli_commands.tsv tools/cli_commands.tsv`. Update the ten files that name
+   `src/std`: `selfhost/resolve.yx`, `selfhost/check/names.yx`, `selfhost/bootstrap.sh`, `selfhost/gen_names.sh`,
+   `selfhost/README.md`, `tools/fuzz/fuzz_stdlib.py`, `tests/packages.sh`, `selfhost_names.sh`, `spec_conformance.sh`,
+   `tool_doc.sh`; plus `scripts/gen_cli_doc.py` and `docs/` links (`tests/docs_links.sh` finds the rest). The embedded library AST
+   (`native-library.ast`) is rebuilt from the new place: `tests/selfhost_names.sh` and the fixed point prove it.
+2. This is the one step that changes **file paths in goldens**: `tests/expected/golden/selfhost_*.txt` list every source file by
+   path (`src/std/io.yx` among them); diagnostics print `<std>/...`, which does not change. Run the five `UPDATE_GOLDEN=1` scripts and review the diff, which must be
+   only the renamed paths.
+3. Keep `src/` as an empty directory? No: after Phase 4 it is gone; a project template that expects `src/main.yx` is about
+   the *user's* project, not this one.
+
+### Phase 4: delete the Rust implementation
+
+One commit per bullet, in this order:
+
+1. CI: delete the jobs `rust-legacy`, `windows-check`, `windows` (`ci.yml`) and `rust-archives` (`release.yml`), the cargo
+   caches and the repository variables `YERUX_RUST_LEGACY` and `YERUX_RUST_ARCHIVES`. **Branch protection:** if a required
+   check names one of them, change the required list *first*.
+2. Scripts: `tests/ci_rust.sh`, `tests/disasm_check.sh` and `a64_*` if not re-pointed, the `lsp_cargo` row, `scripts/release.sh`
+   (`YERUX_RELEASE_RUST`, `YERUX_RELEASE_BIN`, the `[rust-target]` argument), `selfhost/bootstrap.sh` (the Rust seed path and
+   `YERUX_SEED=` of a Rust binary), `tools/native_from_seed.sh` wording, `install.sh --rust` and `YERUX_SELFHOST=0`,
+   `tests/native_bin.sh`'s `target/release/yerux` fallback, the `RUST_LINK` shim in `tests/run_all.sh`.
+3. Code: `src/*.rs`, `src/a64/`, `src/lsp/`, `src/project/`, `src/syntax/`, `src/x64/` (the Rust directories), `Cargo.toml`, `Cargo.lock`,
+   `rustfmt`/`clippy` configuration, `.cargo/`, the `tests/*.rs` integration tests.
+4. Text: `README.md`, `CONTRIBUTING.md`, `tests/README.md`, `src/README.md` (moves to `selfhost/README.md`), `bench/*.py`,
+   `tools/fuzz/README.md`, `examples/real/README.md`, `examples/real/frameworkapp/README.md`, the bug-report template, `docs/WINDOWS.md`,
+   `docs/RELEASING.md`, `docs/SELFHOST.md`, `docs/TOOLCHAIN_FREE.md`; `tools/retirement_status.sh` is deleted last, when every
+   line of it reads 0.
+5. `tools/retirement_status.sh` must print 0 for every row except the ones documented as kept (`clean_install.sh` names `cargo`
+   to forbid it).
+
+### Phase 5: release 3.0.0
+
+1. **Seed first.** The pinned seed (`selfhost/seed.pin`, 2.2.0) must compile the 3.0.0 sources. Cut a 2.3.0 from the current
+   `main` with the signed-seed release flow, have the owner sign its seed, and move the pin (`tools/seed_keys.sh`,
+   `docs/TOOLCHAIN_FREE.md`) *before* the tag, so a fresh checkout of 3.0.0 builds with `tools/native_from_seed.sh` from a
+   seed that was itself built by the selfhost compiler.
+2. `VERSION` to 3.0.0 (the version is embedded in the binaries and in `selfhost/seed.pin`'s check), CHANGELOG with the sections of
+   this file, `release.yml` builds both Linux archives from the seed (already the default).
+3. Release candidate first (`3.0.0-rc1`, a prerelease), then the final one after one week of the frameworks' CI on it:
+   Yurt, Yoke, Yawl and Yarrow pin a Yerux version; their CI must pass with the candidate before the tag.
+
+### Risks, with what to do about each
+
+| Risk | Why | Mitigation |
+|---|---|---|
+| **No compiler on Windows or macOS hosts** | the selfhost driver runs on Linux x86-64 and AArch64 only; `install.sh` already has no macOS path; the `windows` job (Rust on `windows-latest`) is the only host support | state it in the release notes and `docs/WINDOWS.md`: Windows PE executables are *cross-compiled* from Linux (`build --target windows`, `selfhost_pe.sh`); WSL is the Windows story. Decide before Phase 4 if a Windows host driver is a 3.0 goal; if it is, it blocks the tag |
+| **Seed chain** | after Rust is gone the signed seed is the only root; a seed that cannot compile the new sources breaks every fresh checkout | Phase 5.1; keep `legacy/rust-2.x` and the `rust-last` tag so an old seed can be rebuilt; never delete a released seed |
+| **Coverage lost in the port** | `tests/lsp.rs` (28 tests), `project_cli.rs`, the C-output ASan/UBSan, `disasm_check`, `a64` differential | Phase 0.3 and the Phase 1 table decide each one in writing; none is deleted without a named replacement or an explicit "dropped" line in the CHANGELOG |
+| **Moving `src/std`** | ten scripts and the embedded library AST name it; goldens contain paths | Phase 3 is its own branch and runs `ci.sh`, the fixed point and the five golden updates; revert is one `git revert` |
+| **CI required checks** | deleting a job that branch protection requires blocks every merge | change the required list before the deleting commit |
+| **Frameworks** | Yurt/Yoke/Yawl/Yarrow use `--native`, `YERUX_CC`-free flows and the std library | run each framework's `check.sh` on the 3.0.0 candidate; `--backend-c` removal is the only CLI break and is caught there |
+| **Performance** | no range analysis, inlining or SROA in selfhost (Rust had them) | release note; benchmarks in `bench/` before and after, so the number is public |
+| **Large single deletions** | 55k lines in one commit is unreviewable | one commit per bullet of Phase 4; the tag `rust-last` makes every step revertible |
