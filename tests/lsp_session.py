@@ -22,7 +22,7 @@ from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
-Y = os.path.join(ROOT, os.environ.get("YERUX", "target/release/yerux"))
+Y = os.path.join(ROOT, os.environ.get("YERUX", "target/selfhost-native/yerux-self"))
 ALL = "--all" in sys.argv
 fails = []
 
@@ -601,7 +601,7 @@ def session(proj):
     n_sym = n_ren = 0
     try:
         for f in files:
-            d = L.diag(uris[f])
+            d = L.diag(uris[f], timeout=90)
             if d is None:
                 fail("%s: no diagnostics published after didOpen" % f)
             elif any(x.get("severity", 1) == 1 for x in d):
@@ -721,7 +721,7 @@ def small_session():
         if lines != [3, 9, 19]:
             fail("references of field x: lines %s, want [3, 9, 19] (the `Point { x: 1 }` literal names the field)" % lines)
         # completion after `.`: the methods and fields of Point
-        L.note("textDocument/didChange", {"textDocument": {"uri": u, "version": 5}, "contentChanges": [{"text": SMALL.replace("print(total)", "print(origin.)")}]})
+        L.note("textDocument/didChange", {"textDocument": {"uri": u, "version": 5}, "contentChanges": [{"text": SMALL.replace("  print(total)\n}", "  print(origin.)\n}")}]})
         c = L.req("textDocument/completion", {"textDocument": {"uri": u}, "position": {"line": 20, "character": 15}, "context": {"triggerKind": 2, "triggerCharacter": "."}})["result"]
         labels = {i["label"] for i in (c["items"] if isinstance(c, dict) else c or [])}
         if not {"x", "y", "norm1"} <= labels:

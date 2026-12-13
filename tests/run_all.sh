@@ -231,7 +231,9 @@ FAST_AUX=" fuzz_compile mutate_compile runtime_hostile parser_depth win_smoke di
 # Scripts that test the Rust compiler itself (cargo, its encoders or its flags): `YERUX_NO_RUST=1` skips them
 # (checked with the selfhost driver standing in for it: they fail there because they pin Rust behaviour, or need the C
 # backend's runtime headers, which the native installation does not carry. Each is a gap to close before 3.0.0.)
-RUST_ONLY=" lsp_cargo mutate_compile runtime_hostile tsan_concurrency fuzz_parse fuzz_text modules schedsim ffi_native lsp_real dist panic_trace gdb_native pe_layout "
+# lsp_real stays until the selfhost LSP engine (documentSymbol, references, rename, semantic tokens, types) is on main:
+# the session needs it, and a full run takes ~30 min.
+RUST_ONLY=" lsp_cargo mutate_compile runtime_hostile tsan_concurrency fuzz_parse fuzz_text modules schedsim lsp_real dist "
 aux=()
 aux_skipped=()
 rust_skipped=()

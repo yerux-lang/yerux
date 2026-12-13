@@ -235,8 +235,8 @@ prints the countdown (add `--list` for the files). Every phase is one branch tha
 **Rule: delete in the order of the phases.** A later phase deletes what an earlier one stopped using.
 
 Measured now: 50 `.rs` files (55,321 lines); 30 files outside `docs/` mention `cargo`; 54 name `target/release/yerux`; 38 name
-`--backend-c`, `--keep-c` or `YERUX_CC`; 14 rows still in `RUST_ONLY` (`lsp_cargo mutate_compile runtime_hostile
-tsan_concurrency fuzz_parse fuzz_text modules schedsim ffi_native lsp_real dist panic_trace gdb_native pe_layout`); four
+`--backend-c`, `--keep-c` or `YERUX_CC`; 10 rows still in `RUST_ONLY` (`lsp_cargo mutate_compile runtime_hostile
+tsan_concurrency fuzz_parse fuzz_text modules schedsim lsp_real dist`); four
 legacy scripts (`ci_rust.sh`, `selfhost_stage2_c.sh`, `selfhost_codegen_c.sh`, `separate_c.sh`); four CI jobs that need cargo
 (`rust-legacy`, `windows-check`, `windows` in `ci.yml`; `rust-archives` in `release.yml`).
 
@@ -379,3 +379,21 @@ One commit per bullet, in this order:
 | **Frameworks** | Yurt/Yoke/Yawl/Yarrow use `--native`, `YERUX_CC`-free flows and the std library | run each framework's `check.sh` on the 3.0.0 candidate; `--backend-c` removal is the only CLI break and is caught there |
 | **Performance** | no range analysis, inlining or SROA in selfhost (Rust had them) | release note; benchmarks in `bench/` before and after, so the number is public |
 | **Large single deletions** | 55k lines in one commit is unreviewable | one commit per bullet of Phase 4; the tag `rust-last` makes every step revertible |
+
+## RUST_ONLY migration: ffi_native, panic_trace, gdb_native, pe_layout, lsp_real
+
+`ffi_native`, `panic_trace`, `gdb_native` and `pe_layout` now run against the selfhost driver (`native_bin`, honoring
+`YERUX_BIN`) and left `RUST_ONLY`. What changed, and the gaps the native backend still has:
+
+- `pe_layout`: checks the stage-1 PE layout (`pe_check.py --selfhost-stage1`). The selfhost PE writer emits no `.pdata`/`.xdata`
+  unwind tables, so the full layout check stays a gap; the C-backend comparison became "the Linux native build builds and runs".
+- `ffi_native`: the selfhost Windows target maps libc/libm externs to the CRT and `write` to `WriteFile`, so those build; a symbol
+  with no mapping (`getenv`) is rejected with "foreign symbol ... on the Windows target". The variadic output is pinned by the
+  golden `tests/expected/ffi_variadic.out` instead of a C-backend run. The shared-library cases skip without `cc`.
+- `panic_trace`: exit 101, positions, `YERUX_BACKTRACE=0` and release positions are checked. The selfhost native image prints no
+  `stack backtrace:` block, so that strict comparison is opt-in (`PANIC_TRACE_BACKTRACE=1`). Gap to close.
+- `gdb_native`: only the compiler under test changed.
+- `lsp_real` (`tests/lsp_session.py`) now drives `yerux-self lsp`, but it stays in `RUST_ONLY`: the session needs the selfhost LSP
+  engine of branch `mejora/claude-3-lsp2` (documentSymbol, references, rename, prepareRename, semantic tokens, checker-typed
+  hover/definition/completion/signatureHelp), which is not on `main` yet. A full run takes ~30 min. Drop it from `RUST_ONLY` when
+  that branch lands.

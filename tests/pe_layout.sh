@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# PE writer structure (no Windows needed): programs built with `--native --target windows` carry ASLR flags, an empty
-# base relocation directory and .pdata/.xdata unwind tables that tests/pe_check.py validates; a Linux build of the same
-# program is unaffected. Execution on real Windows: tests/windows_vm_smoke.sh (needs the VM).
+# PE writer structure (no Windows needed): programs built with `--native --target windows` by the selfhost driver carry
+# the stage-1 layout (sections .text .rdata .idata .data .reloc, ASLR flags, imports) that `tests/pe_check.py
+# --selfhost-stage1` validates; a Linux build of the same program still builds and runs.
+# NOT covered any more: the .pdata/.xdata unwind tables of the Rust writer (pe_check.py without the flag): the selfhost
+# PE writer (selfhost/backend/pe.yx) does not emit them yet (docs/MIGRATION-3.0.md, Windows PE roadmap).
+# Execution on real Windows: tests/windows_vm_smoke.sh (needs the VM).
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="$ROOT/target/release/yerux"
+source "$ROOT/tests/native_bin.sh"; Y=$(native_bin) || exit 2
 T="$(mktemp -d /tmp/yerux_pe.XXXXXX)"; trap 'rm -rf "$T"' EXIT
 fails=0
 for f in examples/01_lists.yx bench/src/fib.yx bench/src/sort.yx bench/src/textops.yx bench/src/hashmap.yx bench/src/nbody.yx bench/src/json.yx tests/windows_vm/spin.yx; do
@@ -12,22 +15,22 @@ for f in examples/01_lists.yx bench/src/fib.yx bench/src/sort.yx bench/src/texto
   if ! "$Y" build "$f" --native --target windows -o "$T/$n.exe" >"$T/log" 2>&1; then
     echo "FAIL: $n does not build for windows: $(head -1 "$T/log")"; fails=$((fails+1)); continue
   fi
-  out="$(python3 tests/pe_check.py "$T/$n.exe" 2>&1)" || { echo "FAIL: $n: $out"; fails=$((fails+1)); }
-  # the Linux native build must not change shape: still no PE-only data and same output as the C backend
-  "$Y" build "$f" --native -o "$T/$n.lin" >/dev/null 2>&1 && "$Y" build "$f" -o "$T/$n.c" >/dev/null 2>&1 \
-    && [ "$(timeout 20 "$T/$n.lin" 2>&1)" = "$(timeout 20 "$T/$n.c" 2>&1)" ] || { echo "FAIL: $n linux native differs from the C backend"; fails=$((fails+1)); }
+  out="$(python3 tests/pe_check.py --selfhost-stage1 "$T/$n.exe" 2>&1)" || { echo "FAIL: $n: $out"; fails=$((fails+1)); }
+  # the Linux native build of the same program is unaffected: it builds and runs (no C compiler to compare with)
+  "$Y" build "$f" --native -o "$T/$n.lin" >/dev/null 2>&1 && timeout 20 "$T/$n.lin" >/dev/null 2>&1 </dev/null \
+    || { echo "FAIL: $n linux native build does not build or run"; fails=$((fails+1)); }
 done
 # Reachable console operations use Win32 even without optimization. Importing
 # std.io must not require its unrelated file and environment operations.
 for mode in --release --no-opt; do
   if ! "$Y" build tests/io_prompt.yx --target windows "$mode" -o "$T/prompt.exe" >"$T/log" 2>&1 ||
-     ! python3 tests/pe_check.py "$T/prompt.exe" >>"$T/log" 2>&1; then
+     ! python3 tests/pe_check.py --selfhost-stage1 "$T/prompt.exe" >>"$T/log" 2>&1; then
     echo "FAIL: Windows prompt ($mode): $(cat "$T/log")"
     fails=$((fails+1))
   fi
 done
 if "$Y" build tests/native_linux_memory.yx --target windows -o "$T/linux.exe" >"$T/log" 2>&1 ||
-   ! grep -q 'raw system call.*not supported on the windows target' "$T/log"; then
+   ! grep -qi 'raw system call.*on the windows target' "$T/log"; then
   echo "FAIL: Windows must reject Linux memory syscalls: $(cat "$T/log")"
   fails=$((fails+1))
 fi
@@ -46,7 +49,7 @@ fn huge(n: Int) -> Int {
 fn main() { print(big(3) + huge(4)) }
 Y
 if "$Y" build "$T/big.yx" --native --target windows -o "$T/big.exe" >"$T/log" 2>&1; then
-  python3 tests/pe_check.py "$T/big.exe" >"$T/o" 2>&1 || { echo "FAIL: big frame: $(cat "$T/o")"; fails=$((fails+1)); }
+  python3 tests/pe_check.py --selfhost-stage1 "$T/big.exe" >"$T/o" 2>&1 || { echo "FAIL: big frame: $(cat "$T/o")"; fails=$((fails+1)); }
 else
   echo "note: big-frame program does not build for windows ($(head -1 "$T/log")): skipped"
 fi
