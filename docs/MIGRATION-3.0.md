@@ -408,9 +408,12 @@ Found and fixed on the way: the selfhost formatter was quadratic (`is_gen_token`
 every token: a 20000-term `&&` chain took minutes); they are now marks computed once (`selfhost/fmt.yx`, output unchanged, the
 `selfhost_fmt` golden is the same).
 
-Open (performance, found by `fuzz_parse`): building one 20000-term `&&` chain natively is quadratic (2000 terms 0.6 s, 20000
-more than two minutes) and so is the aarch64 build of a 20000-term `+` chain; `tests/run_all.sh` runs the edge cases with
-`FUZZ_PARSE_BIG=3000` for that reason (the full size is `python3 tests/fuzz_parse.py --edge-only`, about 13 min). The message
+Fixed (performance, found by `fuzz_parse`): a 20000-term `&&`/`+` chain took 30 to 45 s to build and the formatter was already linear.
+The quadratic parts were the parser (`binary` rebuilt the text of the whole left operand at every link; it now collects the
+openings and closings and joins once), the type stage (`point` walked the left chain to its first operand for every link;
+`leftmost_operand` memoizes it) and the lowering (`placed` did the same; `placed_node` memoizes it). The 20000-term chain now builds
+in 1.4 s (x86-64), 1.9 s (aarch64); `python3 tests/fuzz_parse.py --edge-only` runs in 2 min instead of 13 (`tests/run_all.sh` still
+uses `FUZZ_PARSE_BIG=3000`). The message
 for a source that is not valid UTF-8 has no `error:` prefix (`could not read FILE: stream did not contain valid UTF-8`).
 
 **Not viable: `tsan_concurrency`.** It compiles each `tests/conc_*.yx` to C and builds it with `cc -fsanitize=thread`; ThreadSanitizer

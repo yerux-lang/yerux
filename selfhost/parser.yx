@@ -1006,14 +1006,30 @@ fn unary_inner(p: mut Parser) -> String {
 fn binary(p: mut Parser, minimum: Int) -> String {
   let first = p.i
   var left = parse_unary(p)
+  // A chain `a op b op c` nests to the left. Wrapping the text of `left` at every step would copy it each time
+  // (quadratic in the length of the chain), so the text before and after it is collected and joined once.
+  var openings = List<String>.new()
+  var closing = String.new()
   while !p.failed && precedence(p) >= minimum {
     let next = precedence(p) + 1
     let op = bump(p)
     let right = binary(p, next)
     if p.legacy { left = "Bin({op}, {left}, {right})" }
-    else { left = spanned(p, node3("Bin", op, left, right), first) }
+    else {
+      openings.push("Bin({op},")
+      closing.push_str(",{right}{span_pos(p, first)})")
+    }
   }
-  return left
+  if openings.len() == 0 { return left }
+  var text = String.new()
+  var k = openings.len()
+  while k > 0 {
+    k = k - 1
+    text.push_str(openings.at(k))
+  }
+  text.push_str(left)
+  text.push_str(closing)
+  return text
 }
 
 fn parse_expr(p: mut Parser) -> String {

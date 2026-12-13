@@ -84,6 +84,9 @@ pub struct Types {
   // the source text of the operand at `named_span` (for "write `x.to_float()`" help)
   site_name: String,
   named_span: String,
+  // for each node, the leftmost operand of the `Bin` chain it starts (-1 until asked): `point` would otherwise walk
+  // the whole left-nested chain for every link of it
+  leftmost: List<Int>,
   thread_bound: List<String>,
   externs: List<String>,
   cap_ids: List<Int>,
@@ -174,6 +177,22 @@ fn point_file(types: mut Types, tree: view List<ast.AstNode>, node: Int) {
   }
 }
 
+// the node where the expression `node` starts: the operand at the bottom of its left-nested `Bin` chain
+fn leftmost_operand(types: mut Types, tree: view List<ast.AstNode>, node: Int) -> Int {
+  if types.leftmost.len() == 0 { for i in 0..tree.len() { types.leftmost.push(-1) } }
+  var path = List<Int>.new()
+  var at = node
+  var found = -1
+  while tree.at(at).tag == "Bin" {
+    if types.leftmost.at(at) >= 0 { found = types.leftmost.at(at); break }
+    path.push(at)
+    at = ast.child(tree, at, 1)
+  }
+  if found < 0 { found = at }
+  for passed in path { types.leftmost.set(passed, found) }
+  return found
+}
+
 // errors raised from here on are drawn at `node` (when it has a position)
 fn point(types: mut Types, tree: view List<ast.AstNode>, node: Int) {
   let here = span_of(tree, node)
@@ -191,8 +210,7 @@ fn point(types: mut Types, tree: view List<ast.AstNode>, node: Int) {
     types.named_span = String.from(here)
   } else if tag == "Bin" {
     // an expression is named by the variable written where it starts: `i` in `i + 1.5`
-    var start = node
-    while tree.at(start).tag == "Bin" { start = ast.child(tree, start, 1) }
+    let start = leftmost_operand(types, tree, node)
     if tree.at(start).tag == "Var" {
       types.site_name = place_name(tree, start)
       types.named_span = String.from(here)
@@ -8698,7 +8716,7 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
     function_params: -1, impl_params: -1, return_type: unknown(),
     verify_ownership: verify_ownership, copy_params: List<String>.new(), ordered_params: List<String>.new(),
     modes: List<String>.new(), moved: List<Bool>.new(), moved_line: List<String>.new(), moved_site: List<String>.new(),
-    loops: List<LoopFlow>.new(), deferred: List<Int>.new(), defer_floor: 0, frozen: List<Frozen>.new(), site_span: String.new(), site_file: String.new(), report_files: report_files, library_call: false, site_name: String.new(), named_span: String.new(), thread_bound: List<String>.new(), externs: List<String>.new(), in_drop: false, operand: false,
+    loops: List<LoopFlow>.new(), deferred: List<Int>.new(), defer_floor: 0, frozen: List<Frozen>.new(), site_span: String.new(), site_file: String.new(), report_files: report_files, library_call: false, site_name: String.new(), named_span: String.new(), leftmost: List<Int>.new(), thread_bound: List<String>.new(), externs: List<String>.new(), in_drop: false, operand: false,
     trace: trace, expressions: List<String>.new(), messages: List<String>.new(), equal_types: List<String>.new(), lead: -1, variadics: List<String>.new(), lead_type: String.new(), shown_types: List<String>.new(),
     ordered_types: List<String>.new(), aliases: List<String>.new(),
     derived_clones: List<String>.new(), clone_impls: List<CloneImpl>.new(), drop_impls: List<DropImpl>.new(),

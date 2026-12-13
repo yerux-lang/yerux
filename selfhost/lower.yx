@@ -122,6 +122,8 @@ struct Lower {
   folded_values: List<Int>,
   // the expressions of a generic body typed for the instance being read, and what the type stage had recorded
   retyped_nodes: List<Int>,
+  // `placed` of the nodes asked so far (-1 for none): a left-nested chain would be walked again for every link
+  placed_at: List<Int>,
   retyped_before: List<String>,
   texts: List<String>,
   locations: List<ir.Location>,
@@ -1140,13 +1142,19 @@ fn first_position(tree: view List<ast.AstNode>, node: Int) -> Int {
 
 // Where the Rust compiler places an expression: a binary one where its left operand starts, not counting
 // parentheses. Gives the node of that operand.
-fn placed(tree: view List<ast.AstNode>, node: Int) -> Int {
+fn placed_node(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  if l.placed_at.len() == 0 { for i in 0..tree.len() { l.placed_at.push(-1) } }
+  var path = List<Int>.new()
   var at = node
-  while true {
-    // a typed literal such as `1u64` has no position, so its operator's stands for it
-    if tree.at(at).tag == "Bin" && tree.at(ast.child(tree, at, 1)).tag != "NumT" { at = ast.child(tree, at, 1) } else { return at }
+  var found = -1
+  while tree.at(at).tag == "Bin" && tree.at(ast.child(tree, at, 1)).tag != "NumT" {
+    if l.placed_at.at(at) >= 0 { found = l.placed_at.at(at); break }
+    path.push(at)
+    at = ast.child(tree, at, 1)
   }
-  return at
+  if found < 0 { found = at }
+  for passed in path { l.placed_at.set(passed, found) }
+  return found
 }
 
 // the expression itself, without the type a `let` ascribes to it
@@ -1302,11 +1310,11 @@ fn expression(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     return sequence_string(l, tree, node, expression_type(l, node))
   }
   let saved = l.site
-  let start = placed(tree, node)
+  let start = placed_node(l, tree, node)
   if tree.at(start).tag == "Un" && !is_float(expression_type(l, start)) {
     let sign = ast.name_at(tree, start, 0)
     let operand = ast.child(tree, start, 1)
-    if sign == "?" { position(l, tree, placed(tree, operand)) } else {
+    if sign == "?" { position(l, tree, placed_node(l, tree, operand)) } else {
       l.site = operator_position(l, tree, start, operand, sign)
     }
   } else {
@@ -3760,7 +3768,7 @@ fn bytes_of(l: mut Lower, tree: view List<ast.AstNode>, node: Int, before: Int) 
 
 fn conversion_position(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int) {
   // the receiver's own position, or the first one inside it
-  var at = position_node(tree, placed(tree, receiver))
+  var at = position_node(tree, placed_node(l, tree, receiver))
   if at < 0 { at = first_position(tree, receiver) }
   l.site = read_position(l, tree, at)
 }
@@ -9765,6 +9773,7 @@ fn main() {
     folded_items: List<Int>.new(),
     folded_values: List<Int>.new(),
     retyped_nodes: List<Int>.new(),
+    placed_at: List<Int>.new(),
     retyped_before: List<String>.new(),
     texts: List<String>.new(),
     locations: List<ir.Location>.new(),
