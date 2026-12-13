@@ -18,7 +18,8 @@ def main():
 
     env = os.environ.copy()
     if os.name == "nt":
-        env["PATH"] = str(Path(env["SystemRoot"]) / "System32")
+        system_root = os.environ.get("SystemRoot") or os.environ.get("SYSTEMROOT") or r"C:\Windows"
+        env["PATH"] = str(Path(system_root) / "System32")
     env["YERUX_CC"] = "yerux-test-missing-c-compiler.exe"
 
     with tempfile.TemporaryDirectory(prefix="yerux-windows-") as directory:
