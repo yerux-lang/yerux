@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Modules + `yerux test` regression checks.
-#   tests/mod_ok/<case>/main.yx   : C and native output must equal expected.out (exit code 0)
-#   tests/mod_err/<case>/main.yx  : `yerux check` stderr must equal expected.err
+#   tests/mod_ok/<case>/main.yx   : native output must equal expected.out (exit code 0)
+#   tests/mod_err/<case>/main.yx  : `yerux check` must fail with stderr equal to expected.selfhost.err (the native driver's own
+#                                   saved diagnostic; expected.err is the Rust wording, see docs/MIGRATION-3.0.md)
 #   examples/12_modules           : same as an ok case (expected.out next to main.yx is tests/expected/12_modules.out)
 #   tests/test_cmd/*.yx           : `yerux test` summary + exit code
 # usage: tests/modules.sh [--bless]
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="$ROOT/target/release/yerux"
+Y="${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}"   # native selfhost driver (no Rust, no C)
 BLESS=0; [ "${1:-}" = "--bless" ] && BLESS=1
 TMP="$(mktemp -d /tmp/yerux_mod.XXXXXX)"; trap 'rm -rf "$TMP"' EXIT
 fails=0
@@ -14,14 +15,11 @@ note() { echo "$@"; fails=$((fails+1)); }
 
 check_ok() { # dir golden
   local main="$1" gold="$2"
-  "$Y" build "$main" -o "$TMP/c.bin" >/dev/null 2>"$TMP/e" || { note "FAIL $main: C build"; head -n 5 "$TMP/e"; return; }
-  "$TMP/c.bin" >"$TMP/c.out" 2>/dev/null </dev/null; local cc=$?
-  "$Y" build "$main" --native -o "$TMP/n.bin" >/dev/null 2>"$TMP/e" || { note "FAIL $main: native build"; head -n 5 "$TMP/e"; return; }
+  "$Y" build "$main" -o "$TMP/n.bin" >/dev/null 2>"$TMP/e" || { note "FAIL $main: native build"; head -n 5 "$TMP/e"; return; }
   "$TMP/n.bin" >"$TMP/n.out" 2>/dev/null </dev/null; local nc=$?
-  [ $cc -eq 0 ] || note "FAIL $main: exit code $cc"
-  cmp -s "$TMP/c.out" "$TMP/n.out" && [ $cc -eq $nc ] || note "FAIL $main: C and native disagree"
-  if [ $BLESS -eq 1 ]; then cp "$TMP/c.out" "$gold"
-  elif ! cmp -s "$TMP/c.out" "$gold"; then note "FAIL $main: output differs from $gold"; diff "$gold" "$TMP/c.out" | head -n 6; fi
+  [ $nc -eq 0 ] || note "FAIL $main: exit code $nc"
+  if [ $BLESS -eq 1 ]; then cp "$TMP/n.out" "$gold"
+  elif ! cmp -s "$TMP/n.out" "$gold"; then note "FAIL $main: output differs from $gold"; diff "$gold" "$TMP/n.out" | head -n 6; fi
   # the native allocator must have freed everything
   "$Y" build "$main" --native-debug-alloc -o "$TMP/l.bin" >/dev/null 2>&1 && "$TMP/l.bin" >/dev/null 2>"$TMP/l.err" </dev/null
   grep -q '^live: 0$' "$TMP/l.err" || note "FAIL $main: leaked memory (native)"
@@ -33,12 +31,12 @@ check_ok examples/12_modules/main.yx tests/expected/12_modules.out
 for d in tests/mod_err/*/; do
   "$Y" check "${d}main.yx" >"$TMP/o" 2>"$TMP/err"; rc=$?
   [ $rc -ne 0 ] || { note "FAIL $d: should not compile"; continue; }
-  if [ $BLESS -eq 1 ]; then cp "$TMP/err" "${d}expected.err"
-  elif ! cmp -s "$TMP/err" "${d}expected.err"; then note "FAIL $d: diagnostics differ"; diff "${d}expected.err" "$TMP/err" | head -n 8; fi
+  if [ $BLESS -eq 1 ]; then cp "$TMP/err" "${d}expected.selfhost.err"
+  elif ! cmp -s "$TMP/err" "${d}expected.selfhost.err"; then note "FAIL $d: diagnostics differ"; diff "${d}expected.selfhost.err" "$TMP/err" | head -n 8; fi
 done
 
-# yerux test: summary and exit code, on both backends
-for flag in "" --native; do
+# yerux test: summary and exit code
+for flag in ""; do
   "$Y" test tests/test_cmd/pass.yx $flag >"$TMP/t.out" 2>&1; rc=$?
   [ $rc -eq 0 ] && grep -q 'test result: ok. 4 passed; 0 failed' "$TMP/t.out" || { note "FAIL yerux test pass.yx $flag (rc=$rc)"; cat "$TMP/t.out"; }
   "$Y" test tests/test_cmd/fail.yx $flag >"$TMP/t.out" 2>&1; rc=$?
