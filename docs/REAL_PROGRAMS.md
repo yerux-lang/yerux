@@ -78,7 +78,7 @@ Size: 8 modules, 1,677 lines; 12 `yerux test` blocks plus a golden run
 (values and exit codes) and are identical; `yerux test` passes on both.
 
 No compiler or stdlib defect was found; the program's own bug (a reader that
-accepted `01`) was caught by its unit test and fixed in `reader.yx`. The hand-written reader and writer were later replaced by `std.json` (`src/std/json.yx`, tests/std_json.yx).
+accepted `01`) was caught by its unit test and fixed in `reader.yx`. The hand-written reader and writer were later replaced by `std.json` (`stdlib/std/json.yx`, tests/std_json.yx).
 
 Frictions and their resolution (1.0 freeze round):
 
@@ -117,7 +117,7 @@ Fixed (regression test fails before the fix):
 
 1. `std.toml` kept inline comments in values and table headers.
    `file = "a.csv" # c` read as `a.csv" # c`, and `[input] # c` hid the whole
-   section, so every later key read as missing. Fixed in `src/std/toml.yx`
+   section, so every later key read as missing. Fixed in `stdlib/std/toml.yx`
    (`strip_comment`: a `#` outside a basic string starts a comment). Regression:
    `tests/std_toml_comments.yx` (golden `tests/expected/std_toml_comments.out`).
 
@@ -220,7 +220,7 @@ backend. The suite runs them as `mdconv`, `raytrace` and `httpjson` in `tests/ru
 ## Fixed in round 3
 
 - **`String.slice(from, to)` with `from > to` panicked with "index out of range".** It now panics with
-  `String.slice start is after end` (in `src/prelude_string.yx` and the bootstrap helper `src/c_selfhost_text.h`).
+  `String.slice start is after end` (in `stdlib/prelude_string.yx` and the bootstrap helper `src/c_selfhost_text.h`).
   Test: `tests/string_slice_inverted.yx` (its golden includes the position, so it runs under `YERUX_LOCS=1`, as
   `run_all.sh` does).
 
@@ -343,7 +343,7 @@ inputs, four kinds of content). The format is documented at the top of `codec.yx
 3 to 258 bytes found through hash chains, one Huffman code over 513 symbols, and a 521-byte header.
 
 Measured (native and C output identical): selftest 400 cases (seed 7), 1,198,840 bytes in, 735,945 packed. Repo files:
-`src/prelude_list.yx` 6037 to 2214 bytes, `docs/SPEC.md` 60404 to 26088, `Cargo.lock` 4057 to 1730. The test script
+`stdlib/prelude_list.yx` 6037 to 2214 bytes, `docs/SPEC.md` 60404 to 26088, `Cargo.lock` 4057 to 1730. The test script
 [tests/lzh.sh](../tests/lzh.sh) runs the unit tests on both backends, the self test and file round trips with byte-for-byte
 equal compressed output across backends, and a corruption sweep (every 9th byte, three values) that must never exit with
 status above 1; it takes about 33 s.
@@ -823,7 +823,7 @@ the less-exercised standard modules `std.toml`, `std.csv` and `std.args` togethe
     `get_string` = `8080`, with no error. A type check needs four probes per key.
 75. **A table header with spaces inside the brackets hides its keys.** `doc = "[ server ]\nport = 8080\n"`;
     `toml.get_int(doc, "server.port")` prints `0`. Valid TOML: `tomllib` reads `{'server': {'port': 8080}}`. The header
-    name is taken as `" server "` without trimming (`raw_value` in src/std/toml.yx).
+    name is taken as `" server "` without trimming (`raw_value` in stdlib/std/toml.yx).
     *Fixed:* the table name is trimmed (`tests/std_toml_present.yx`).
 76. **A comma inside `[...]` in an interpolation is reported as two expressions.**
     `let n = 3` then `print("{[n, 4][0]}")` gives "a `{}` in a string holds one expression". The splitter counts
@@ -902,7 +902,7 @@ on LF and CRLF input, and compact/pretty round trips), each with a golden
 112. **`json.quote` and `to_string`/`to_pretty` on a `Str` panic on invalid UTF-8.**
      `String.push_byte` accepts any byte, and `json.parse` rejects a bad byte with
      "invalid UTF-8 in string", but the writer side iterates `s.chars()`
-     (`src/std/text.yx:87`, which panics in `char_at`):
+     (`stdlib/std/text.yx:87`, which panics in `char_at`):
      ```yerux
      import std.json
      fn main() {
@@ -1047,7 +1047,7 @@ ASan/UBSan.
 
 240. **`csv.line_of` counts only LF, not CR, so a CR-only file reports every
      error on line 1.** `parse` treats byte 13 as a record separator, but
-     `line_of` (`src/std/csv.yx:5`) only increments on byte 10:
+     `line_of` (`stdlib/std/csv.yx:5`) only increments on byte 10:
      ```yerux
      import std.csv
      fn main() {
@@ -1061,7 +1061,7 @@ ASan/UBSan.
      `tests/std_csv_errpos.yx`.
      *Fixed:* a lone CR ends a line (CRLF counts once) (`tests/std_csv_errpos.yx`). `csv.write` of a record with no fields, which read back as one empty field, now panics (`tests/std_csv_write_empty_record.yx`).
 241. **`parse_checked` size and field-limit errors carry no line number**,
-     although the module header (`src/std/csv.yx:4`) promises "all of these as
+     although the module header (`stdlib/std/csv.yx:4`) promises "all of these as
      an Err with a line number":
      ```yerux
      import std.csv
@@ -1082,7 +1082,7 @@ ASan/UBSan.
      *Fixed:* both errors name the line on which the limit is crossed (`tests/std_csv_errpos.yx`).
 242. **A quoted TOML table header keeps its quotes, so its keys are
      unreachable.** Keys are unquoted on lookup (`find_value`,
-     `src/std/toml.yx:147`) but the table name is only trimmed:
+     `stdlib/std/toml.yx:147`) but the table name is only trimmed:
      ```yerux
      import std.toml
      fn main() {
@@ -1095,7 +1095,7 @@ ASan/UBSan.
      *Fixed:* table names are parsed as keys, quotes removed; `get_string_opt` of a bare value, which gave `Some("")`, is now `None` (`tests/std_toml_check.yx`).
 243. **A `]` inside a single-quoted literal closes the multi-line array scan
      early and drops the continuation lines.** `scan_brackets`
-     (`src/std/toml.yx:7`) tracks `"` but not `'`:
+     (`stdlib/std/toml.yx:7`) tracks `"` but not `'`:
      ```yerux
      import std.toml
      fn main() {
@@ -1108,7 +1108,7 @@ ASan/UBSan.
      tomllib returns `[' ]', 2]`. Golden in `tests/expected/std_toml_quotes.out`.
      *Fixed:* the bracket scan follows both kinds of string (`tests/std_toml_quotes.yx`).
 244. **Invalid TOML escapes are accepted with the backslash silently dropped.**
-     tomllib rejects all three; `unquote` (`src/std/toml.yx:30`) falls through
+     tomllib rejects all three; `unquote` (`stdlib/std/toml.yx:30`) falls through
      to `push_byte(c)`:
      ```yerux
      import std.toml
@@ -1151,7 +1151,7 @@ ASan/UBSan.
      *Fixed:* an array must end the value; trailing text, missing commas, nesting or no closing `]` give an empty list (`tests/std_toml_check.yx`).
 247. **`[]` aborts the whole lookup while `[ ]` acts as the root scope.**
      `find_value` returns early when a header line is shorter than 3 bytes
-     (`src/std/toml.yx:141`), killing every key after it; a header with a
+     (`stdlib/std/toml.yx:141`), killing every key after it; a header with a
      space trims to `""` and continues as if there were no table:
      ```yerux
      import std.toml
@@ -1203,7 +1203,7 @@ are the four below: one was a bug (fixed) and three are corners nobody had writt
      *Fixed:* a lone empty field is quoted (`tests/std_csv_write_empty_field.yx`; the golden of
      `tests/std_csv_empty.yx` grew by the two added quotes).
 249. **`text.replace(s, "", to)` returns `s` unchanged.** The empty needle takes a special branch
-     (`src/prelude_string.yx:301`) that copies the receiver, where Rust, Python and JavaScript insert `to` between
+     (`stdlib/prelude_string.yx:301`) that copies the receiver, where Rust, Python and JavaScript insert `to` between
      every pair of characters and at both ends (`"ab".replace("", "-")` is `-a-b-` in all three). Nothing documents
      the no-op, so code that builds the needle elsewhere (a config value, a parsed argument) silently changes
      nothing. No golden pins it; the branch looks deliberate, so this is a decision to write down, not a fix.

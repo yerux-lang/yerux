@@ -2,9 +2,9 @@
 #   SELFHOST_BIN_DIR  directory with the selfhost stages (default: built from the sources into target/golden-stages)
 #   UPDATE_GOLDEN=1   rewrite tests/expected/golden/<name>.txt from the selfhost output instead of comparing
 export LC_ALL=C
-golden_stage_stale() { # 0 when the cached stage $1 is missing or older than any selfhost/ or src/ source
+golden_stage_stale() { # 0 when the cached stage $1 is missing or older than any selfhost/, src/ or stdlib/ source
   [[ -x $bins/$1 ]] || return 0
-  [[ -n $(find "$ROOT/selfhost" "$ROOT/src" -name '*.yx' -newer "$bins/$1" -print -quit) ]]
+  [[ -n $(find "$ROOT/selfhost" "$ROOT/src" "$ROOT/stdlib" -name '*.yx' -newer "$bins/$1" -print -quit) ]]
 }
 golden_bins() {
   local s
@@ -14,7 +14,7 @@ golden_bins() {
     return
   fi
   # No directory given: build the stages from this checkout's sources with the Rust seed (cached in target/golden-stages,
-  # rebuilt when any selfhost/ or src/ source is newer), so a stale prebuilt target/selfhost can never be compared.
+  # rebuilt when any selfhost/, src/ or stdlib/ source is newer), so a stale prebuilt target/selfhost can never be compared.
   bins=$ROOT/target/golden-stages
   mkdir -p "$bins"
   local seed=${YERUX_SEED:-} stale

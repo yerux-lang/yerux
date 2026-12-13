@@ -12,7 +12,7 @@ struct Command {
 // Commands are shared with the documentation generator. The last two fields
 // use a literal \n for a line break in the help output.
 fn commands() -> impl Iterator<Item = Command> {
-    include_str!("cli_commands.tsv")
+    include_str!("../data/cli_commands.tsv")
         .lines()
         .skip(1)
         .map(|line| {

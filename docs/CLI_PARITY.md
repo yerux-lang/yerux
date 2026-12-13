@@ -1,6 +1,6 @@
 # Paridad de la CLI nativa de Yerux
 
-Referencia: [tabla de comandos de Yerux 2.2.0](../src/cli_commands.tsv), commit `1082442`.
+Referencia: [tabla de comandos de Yerux 2.2.0](../data/cli_commands.tsv), commit `1082442`.
 La columna de selfhost describe `yerux` y `yerux-self` en Linux x86-64 y AArch64. El driver
 emite ELF para la arquitectura del host por defecto y admite compilación cruzada.
 `build`, `run`, `test`, `bench` y `check` usan las etapas de Yerux sin invocar Rust

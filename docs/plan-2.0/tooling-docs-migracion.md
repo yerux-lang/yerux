@@ -60,7 +60,7 @@ más allá de los fixtures puntuales.
 [Herramienta y alcance](../SELFHOST.md#experimental-package-metadata-tool).
 
 El manual de CLI y la tabla del libro se generan con Python desde
-`src/cli_commands.tsv`, también leído por la ayuda de Rust. Queda consumir
+`data/cli_commands.tsv`, también leído por la ayuda de Rust. Queda consumir
 esa tabla desde la futura ayuda en Yerux.
 
 ## Avance en comprobaciones de documentación

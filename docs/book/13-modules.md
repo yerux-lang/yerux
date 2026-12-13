@@ -123,7 +123,7 @@ its scope the name is the variable, and outside it is the module again.
 ## The standard library
 
 `import std.name` loads one of the modules embedded in the compiler (`std.io`, `std.fs`, `std.text`, ...; the
-list is chapter 14). They are ordinary modules, written in Yerux, that live in `src/std/`.
+list is chapter 14). They are ordinary modules, written in Yerux, that live in `stdlib/std/`.
 
 ```yerux
 import std.math

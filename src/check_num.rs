@@ -1,5 +1,5 @@
 // Checker support for the numeric types (see numeric.rs): literals, operand typing, explicit conversions,
-// math built-ins and the lazily compiled prelude functions (src/prelude.yx: `m__*`).
+// math built-ins and the lazily compiled prelude functions (stdlib/prelude.yx: `m__*`).
 // Input/output: methods of the `Checker` in check.rs (`use super::*`), not a standalone module.
 // Not covered: the IR lowering of numerics (ir_num.rs) or the type definitions (numeric.rs).
 use super::*;
@@ -65,7 +65,7 @@ fn conv(e: Expr, to: Ty) -> Expr {
 impl<'a> Checker<'a> {
     // ───────────────────────── prelude functions ─────────────────────────
 
-    /// Signature of a built-in function written in Yerux (src/prelude.yx, `m__*`), compiling it on first use.
+    /// Signature of a built-in function written in Yerux (stdlib/prelude.yx, `m__*`), compiling it on first use.
     pub(super) fn prelude_fn(&mut self, name: &str) -> Option<Sig> {
         if let Some(s) = self.sigs.get(name) {
             return Some(s.clone());

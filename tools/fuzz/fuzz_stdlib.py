@@ -401,7 +401,7 @@ def text_cases(rng, n, start):
 
 
 def parse_with_py(argv, valued, with_subcommand):
-    """The rule documented for `args.parse_with` (docs/STDLIB.md, src/std/args.yx)."""
+    """The rule documented for `args.parse_with` (docs/STDLIB.md, stdlib/std/args.yx)."""
     flags, options, positionals, errors = [], [], [], []
     sub, help_ = "", False
     i, positional_only = 1, False

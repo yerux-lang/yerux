@@ -88,7 +88,7 @@ the test's heap allocations.
 
 An HTTP/1.1 server for the standard library (`import std.http.server`; Experimental; Linux x86-64 native and the C
 backend). `std.http` stays the small client; webkv (`examples/real/webkv`) is the reference application. The module
-is one file, `src/std/http_server.yx`, over `std.net`, threads and channels.
+is one file, `stdlib/std/http_server.yx`, over `std.net`, threads and channels.
 
 ```
 import std.http.server

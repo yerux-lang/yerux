@@ -23,7 +23,7 @@ done
 while IFS=$'\t' read -r name summary rest; do
   [ "$name" = command ] && continue
   echo "$out" | grep -qF "  $name" && echo "$out" | grep -qF "$summary" || note "FAIL --help does not carry the table's line for $name"
-done <src/cli_commands.tsv
+done <data/cli_commands.tsv
 # Check the shared command table against both references.
 python3 scripts/gen_cli_doc.py --check || note "FAIL generated CLI documentation is stale"
 

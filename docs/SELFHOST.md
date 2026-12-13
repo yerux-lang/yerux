@@ -75,7 +75,7 @@ Test bodies are omitted in the loader's normal build mode.
 Run `bash tests/selfhost_resolve.sh` to build the three Yerux stages, cache
 their ASTs, and compare resolution for every Git-tracked `.yx` entry.
 `resolve AST_ROOT ENTRY.yx` expects files under `AST_ROOT` at their source
-relative paths, including `src/std/*.yx` for the embedded standard library.
+relative paths, including `stdlib/std/*.yx` for the embedded standard library.
 Each cached file contains the output of `parser` on the positioned token
 stream. Exit status is 0 for a resolved module graph, 1 for module errors,
 and 2 for an unreadable or malformed AST artifact.
@@ -692,7 +692,7 @@ of packed arrays. Other known differences:
 ## `run_all.sh` with the selfhost ELF driver
 
 `YERUX_BIN=target/selfhost/yerux-self bash tests/run_all.sh --fast` runs selected
-program tests through the selfhost ELF, supplies the current `src/std` sources and
+program tests through the selfhost ELF, supplies the current `stdlib/std` sources and
 C shim headers as its runtime, selects the selfhost C backend, and skips ASAN.
 Auxiliary scripts are skipped until they accept the driver override.
 

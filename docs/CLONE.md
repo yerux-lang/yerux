@@ -1,6 +1,6 @@
 # `Clone`: deep copies
 
-`Clone` is a built-in trait (declared in `src/prelude.yx`, like `Equal`/`Show`):
+`Clone` is a built-in trait (declared in `stdlib/prelude.yx`, like `Equal`/`Show`):
 
 ```yerux
 trait Clone { fn clone(view self) -> Self }

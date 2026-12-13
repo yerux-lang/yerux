@@ -19,12 +19,13 @@ seed_selfhost() {
 }
 
 compile_selfhost() {
-  local compiler=$1 output=$2 reference=${3:-} source stage
+  local compiler=$1 output=$2 reference=${3:-} source key stage
   mkdir -p "$output/cache/selfhost" "$output/cache/src/std" "$output/runtime"
-  for source in selfhost/*.yx selfhost/*/*.yx src/std/{env,fs,hash,hex,io,path,process}.yx; do
-    mkdir -p "$output/cache/$(dirname "$source")"
+  for source in selfhost/*.yx selfhost/*/*.yx stdlib/std/{env,fs,hash,hex,io,path,process}.yx; do
+    key=${source/#stdlib\//src/}   # the resolver names the embedded stdlib `src/std/...` (a logical key)
+    mkdir -p "$output/cache/$(dirname "$key")"
     "$compiler/lexer" "$source" --positioned >"$output/tokens"
-    "$compiler/parser" "$output/tokens" >"$output/cache/$source"
+    "$compiler/parser" "$output/tokens" >"$output/cache/$key"
   done
   for stage in "${selfhost_stages[@]}"; do
     source=selfhost/$stage.yx
@@ -57,12 +58,12 @@ prepare_selfhost_runtime() {
   if [[ ${2:-} != native-only ]]; then
     cp src/c_runtime.h src/c_selfhost_*.[ch] "$output/runtime/"
   fi
-  cp src/prelude_{atomic,parallel}.yx "$output/runtime/"
-  cp -R src/std "$output/runtime/"
-  { printf 'trait Hash { fn hash(view self) -> Int }\n'; cat src/prelude_map.yx; } >"$output/runtime/prelude_map.yx"
-  cp src/prelude_arena.yx src/prelude_iter.yx src/prelude_error.yx selfhost/prelude_spawn.yx "$output/runtime/"
+  cp stdlib/prelude_{atomic,parallel}.yx "$output/runtime/"
+  cp -R stdlib/std "$output/runtime/"
+  { printf 'trait Hash { fn hash(view self) -> Int }\n'; cat stdlib/prelude_map.yx; } >"$output/runtime/prelude_map.yx"
+  cp stdlib/prelude_arena.yx stdlib/prelude_iter.yx stdlib/prelude_error.yx selfhost/prelude_spawn.yx "$output/runtime/"
   # the selfhost knows JoinHandle/ThreadPanic/ThreadDone itself: link the rest (channels, Shared, locks, pool)
-  sed -n '/^\/\/ Typed MPMC queue/,$p' src/prelude_threads.yx >"$output/runtime/prelude_sync.yx"
+  sed -n '/^\/\/ Typed MPMC queue/,$p' stdlib/prelude_threads.yx >"$output/runtime/prelude_sync.yx"
   # the closure combinators of Option and Result that the selfhost does not lower by itself
   awk -v opt=" and_then unwrap_or_else filter is_some_and ok_or_else " \
       -v res=" map map_err and_then unwrap_or_else is_ok_and is_err_and " '
@@ -72,22 +73,22 @@ prepare_selfhost_runtime() {
     /^}/ { print; want = ""; next }
     /^    fn / { name = $2; sub(/[<(].*/, "", name); keep = index(want, " " name " ") > 0 }
     keep { print; if ($0 == "    }") keep = 0 }
-  ' src/prelude_opt.yx >"$output/runtime/prelude_combinators.yx"
+  ' stdlib/prelude_opt.yx >"$output/runtime/prelude_combinators.yx"
 }
 
 # The lowerer takes its source-level builtins from this linked tree.
 prepare_native_library() {
   local driver=$1 output=$2 source=$3
   {
-    cat src/prelude.yx src/prelude_string.yx
+    cat stdlib/prelude.yx stdlib/prelude_string.yx
     # The number formatting uses bare List for its bignums.
-    sed -E '/^ *\/\//!{s/\bList\b([^<]|$)/List<Int>\1/g}' src/prelude_num.yx
-    cat src/prelude_list.yx
+    sed -E '/^ *\/\//!{s/\bList\b([^<]|$)/List<Int>\1/g}' stdlib/prelude_num.yx
+    cat stdlib/prelude_list.yx
     # Option and Result themselves are builtins.
-    sed -n '/^impl/,$p' src/prelude_opt.yx
-    sed '/^impl Show for ThreadPanic/,$d' src/prelude_threads.yx
-    sed -n '/^fn __worker_list_set</,/^}/p' src/prelude_threads.yx
-    sed -n '/^fn std__fmt_val</,/^}/p;/^fn std__split_at</,/^}/p;/^fn std__split_at_mut</,/^}/p;/^fn todo()/,/^}/p;/^fn unreachable()/,/^}/p;/^fn std__panic_owned/,/^}/p;/^impl<T: Show> Show for List/,/^\/\/ .xs.split_at/p' src/prelude_fmt.yx
+    sed -n '/^impl/,$p' stdlib/prelude_opt.yx
+    sed '/^impl Show for ThreadPanic/,$d' stdlib/prelude_threads.yx
+    sed -n '/^fn __worker_list_set</,/^}/p' stdlib/prelude_threads.yx
+    sed -n '/^fn std__fmt_val</,/^}/p;/^fn std__split_at</,/^}/p;/^fn std__split_at_mut</,/^}/p;/^fn todo()/,/^}/p;/^fn unreachable()/,/^}/p;/^fn std__panic_owned/,/^}/p;/^impl<T: Show> Show for List/,/^\/\/ .xs.split_at/p' stdlib/prelude_fmt.yx
   } >"$source"
   "$driver" build "$source" --emit-ast -o "$output" >/dev/null
 }

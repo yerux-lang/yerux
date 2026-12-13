@@ -224,6 +224,7 @@ fn dependency_file(resolver: view Resolver, dep: view String) -> String {
   if dep == "std.http.server" { relative = String.from("std/http_server") }
   let file = "{relative}.yx"
   if dep.starts_with("std.") {
+    // `src/` is the logical key of the embedded stdlib (locate_import in yerux-self.yx), not a directory of the repository
     let standard = path.join(resolver.cache, String.from("src"))
     let embedded = path.join(standard, file)
     if fs.is_file(embedded) { return embedded }

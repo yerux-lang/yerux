@@ -15,7 +15,7 @@ done
 [ $fail = 0 ] || { exit 1; }
 for b in c n; do
   "$T/lzh-$b" selftest 300 9 >"$T/self-$b.out" 2>&1 || { echo "FAIL lzh selftest ($b)"; cat "$T/self-$b.out"; fail=1; }
-  "$T/lzh-$b" stat src/prelude_list.yx docs/SPEC.md Cargo.lock >"$T/stat-$b.out" 2>&1 || { echo "FAIL lzh stat ($b)"; cat "$T/stat-$b.out"; fail=1; }
+  "$T/lzh-$b" stat stdlib/prelude_list.yx docs/SPEC.md Cargo.lock >"$T/stat-$b.out" 2>&1 || { echo "FAIL lzh stat ($b)"; cat "$T/stat-$b.out"; fail=1; }
   "$T/lzh-$b" compress docs/SPEC.md "$T/spec-$b.lzh" || { echo "FAIL lzh compress ($b)"; fail=1; }
   "$T/lzh-$b" decompress "$T/spec-$b.lzh" "$T/spec-$b.out" || { echo "FAIL lzh decompress ($b)"; fail=1; }
   cmp -s docs/SPEC.md "$T/spec-$b.out" || { echo "FAIL lzh file round trip ($b)"; fail=1; }

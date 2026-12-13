@@ -125,7 +125,7 @@ Fixed afterwards (2026-12-12): the six leaks and the two package scripts.
 - Leaks (`leakcheck` now has no known list): `make()[0..2]` and `print(make().message)` kept a temporary that owns memory
   without releasing it (`prepare` in `selfhost/lower.yx` now keeps it in a variable of its own and releases it at the end
   of the statement); the process environment table of `std.io` (`set_env_var`) came from the allocator and lived until
-  exit, so it counted as a live block in four programs (`src/std/io.yx` takes it from `mmap`).
+  exit, so it counted as a live block in four programs (`stdlib/std/io.yx` takes it from `mmap`).
 - `packages` and `project_self_import` use the selfhost driver. The CLI contract they needed: `build|lock --locked` with a
   missing or unversioned (legacy) `yerux.lock` says `missing or legacy yerux.lock; run yerux lock first` (without
   `--locked` the lock is created); a stale lock says `yerux.lock is out of date; run yerux lock`; a dependency cycle
@@ -134,7 +134,7 @@ Fixed afterwards (2026-12-12): the six leaks and the two package scripts.
   (`1 error(s). Nothing was generated.`) that the selfhost driver replaces with `yerux-self: resolving ...: exit code 1`.
 
 `cli_help` moved too (2026-12-13), by giving the selfhost CLI the contract of `docs/CLI.md`: `--help` lists the documented
-commands, one line each with the words of `src/cli_commands.tsv` (the test compares them; the internal commands still work);
+commands, one line each with the words of `data/cli_commands.tsv` (the test compares them; the internal commands still work);
 no arguments, an unknown command, an unknown option, a missing file argument with no `yerux.toml` here, and an unreadable
 file all exit 2 with the usage or the message on stderr (usages for `--help` stay on stdout, exit 0).
 
@@ -251,7 +251,7 @@ legacy scripts (`ci_rust.sh`, `selfhost_stage2_c.sh`, `selfhost_codegen_c.sh`, `
      `tests/expected/a64/`;
    - the disassembly layout facts `disasm_check.sh` needs from the Rust encoder (code end, data start; see Phase 1);
    - `mutate_compile`, `fuzz_parse`, `fuzz_text` corpora: the mutants and their verdicts, not the generators;
-   - the CLI: `docs/CLI.md` is already generated from `src/cli_commands.tsv`; move the table to `tools/cli_commands.tsv`
+   - the CLI: `docs/CLI.md` is already generated from `data/cli_commands.tsv`; move the table to `tools/cli_commands.tsv`
      (see Phase 3) and keep `scripts/gen_cli_doc.py --check` in `tests/cli_help.sh`.
 3. **Port the Rust-only integration tests**: `tests/lsp.rs` (28 checks) into `tests/lsp_real.sh` and `tests/project_cli.rs`
    into `tests/selfhost_project.sh`. This is the one place where coverage can really be lost: list each Rust test name next to
@@ -327,16 +327,16 @@ Order inside the phase (each line one commit; `ci.sh` after each):
 
 ### Phase 3: move what is not Rust out of `src/`
 
-`src/` is not only Rust: it holds the **standard library and prelude in Yerux** (`src/std/*.yx`, 36 files; `src/prelude*.yx`)
+`src/` is not only Rust: it holds the **standard library and prelude in Yerux** (`stdlib/std/*.yx`, 36 files; `stdlib/prelude*.yx`)
 that the selfhost compiler reads, the `cli_commands.tsv` and `README.md`. They must survive Phase 4, so they move first.
 
-1. `git mv src/std lib/std`, `src/prelude*.yx lib/`, `src/cli_commands.tsv tools/cli_commands.tsv`. Update the ten files that name
-   `src/std`: `selfhost/resolve.yx`, `selfhost/check/names.yx`, `selfhost/bootstrap.sh`, `selfhost/gen_names.sh`,
+1. `git mv stdlib/std lib/std`, `stdlib/prelude*.yx lib/`, `data/cli_commands.tsv tools/cli_commands.tsv`. Update the ten files that name
+   `stdlib/std`: `selfhost/resolve.yx`, `selfhost/check/names.yx`, `selfhost/bootstrap.sh`, `selfhost/gen_names.sh`,
    `selfhost/README.md`, `tools/fuzz/fuzz_stdlib.py`, `tests/packages.sh`, `selfhost_names.sh`, `spec_conformance.sh`,
    `tool_doc.sh`; plus `scripts/gen_cli_doc.py` and `docs/` links (`tests/docs_links.sh` finds the rest). The embedded library AST
    (`native-library.ast`) is rebuilt from the new place: `tests/selfhost_names.sh` and the fixed point prove it.
 2. This is the one step that changes **file paths in goldens**: `tests/expected/golden/selfhost_*.txt` list every source file by
-   path (`src/std/io.yx` among them); diagnostics print `<std>/...`, which does not change. Run the five `UPDATE_GOLDEN=1` scripts and review the diff, which must be
+   path (`stdlib/std/io.yx` among them); diagnostics print `<std>/...`, which does not change. Run the five `UPDATE_GOLDEN=1` scripts and review the diff, which must be
    only the renamed paths.
 3. Keep `src/` as an empty directory? No: after Phase 4 it is gone; a project template that expects `src/main.yx` is about
    the *user's* project, not this one.
@@ -379,7 +379,7 @@ One commit per bullet, in this order:
 | **No compiler on Windows or macOS hosts** | the selfhost driver runs on Linux x86-64 and AArch64 only; `install.sh` already has no macOS path; the `windows` job (Rust on `windows-latest`) is the only host support | state it in the release notes and `docs/WINDOWS.md`: Windows PE executables are *cross-compiled* from Linux (`build --target windows`, `selfhost_pe.sh`); WSL is the Windows story. Decide before Phase 4 if a Windows host driver is a 3.0 goal; if it is, it blocks the tag |
 | **Seed chain** | after Rust is gone the signed seed is the only root; a seed that cannot compile the new sources breaks every fresh checkout | Phase 5.1; keep `legacy/rust-2.x` and the `rust-last` tag so an old seed can be rebuilt; never delete a released seed |
 | **Coverage lost in the port** | `tests/lsp.rs` (28 tests), `project_cli.rs`, the C-output ASan/UBSan, `disasm_check`, `a64` differential | Phase 0.3 and the Phase 1 table decide each one in writing; none is deleted without a named replacement or an explicit "dropped" line in the CHANGELOG |
-| **Moving `src/std`** | ten scripts and the embedded library AST name it; goldens contain paths | Phase 3 is its own branch and runs `ci.sh`, the fixed point and the five golden updates; revert is one `git revert` |
+| **Moving `stdlib/std`** | ten scripts and the embedded library AST name it; goldens contain paths | Phase 3 is its own branch and runs `ci.sh`, the fixed point and the five golden updates; revert is one `git revert` |
 | **CI required checks** | deleting a job that branch protection requires blocks every merge | change the required list before the deleting commit |
 | **Frameworks** | Yurt/Yoke/Yawl/Yarrow use `--native`, `YERUX_CC`-free flows and the std library | run each framework's `check.sh` on the 3.0.0 candidate; `--backend-c` removal is the only CLI break and is caught there |
 | **Performance** | no range analysis, inlining or SROA in selfhost (Rust had them) | release note; benchmarks in `bench/` before and after, so the number is public |
@@ -433,3 +433,14 @@ replacement and does not exist yet; the script stays in `RUST_ONLY` until the C 
   `stack backtrace:` block, so that strict comparison is opt-in (`PANIC_TRACE_BACKTRACE=1`). Gap to close.
 - `gdb_native`: only the compiler under test changed.
 - `lsp_real` (`tests/lsp_session.py`) drives `yerux-self lsp` and left `RUST_ONLY` once the selfhost LSP engine was on `main`. A full run takes ~30 min.
+
+- **Different by design:** `char_at` on a truncated UTF-8 sequence panics in the C backend and returns the byte natively;
+  `runtime_hostile.sh` accepts a clean panic or the byte, never a signal.
+
+## Phase 3: stdlib and prelude moved out of `src/`
+
+`src/std/` is now `stdlib/std/`, `src/prelude*.yx` is `stdlib/prelude*.yx`, and `src/cli_commands.tsv` is `data/cli_commands.tsv`.
+The Rust crate reads them with `include_str!("../stdlib/...")` / `("../data/...")`; `selfhost/bootstrap.sh` copies from the new paths.
+The logical module key of the embedded stdlib stays `src/std/<file>` (`locate_import` in `selfhost/yerux-self.yx`, `dependency_file`
+in `selfhost/resolve.yx`, the bootstrap AST cache): it appears in module objects and diagnostics, so renaming it is a separate step.
+Goldens regenerated for the new file paths.

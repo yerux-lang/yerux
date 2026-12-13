@@ -10,7 +10,7 @@ here is **not implemented**; the reference for what works is [../SPEC.md](../SPE
 | errors E-K1 (not allowed), E-K2 (20 000 000 steps), E-K3 (result type), E-K6 (panic, failed assert, depth 1000) | tests/e1962_comptime_depth_1000.yx |
 | `const` items (`Int`, `Int<lo..hi>`, `Bool`, `Char`) folded from literals, earlier consts and operators; no calls | tests/const_item_basic.yx |
 | `const N: Int` generic parameters, inferred from array lengths | tests/e1023_const_generic_lengths.yx |
-| the library `Arena<T>` with `ArenaRef` tickets (src/prelude_arena.yx) | tests/arena_basic.yx, tests/arena_stale.yx |
+| the library `Arena<T>` with `ArenaRef` tickets (stdlib/prelude_arena.yx) | tests/arena_basic.yx, tests/arena_stale.yx |
 
 Not implemented: everything else in this document, including `comptime fn`/`for`, `comptime note`/`embed`,
 two-argument `assert`, constants of `List`/`String`/structs, constants computed by calls, reflection, E-K4,
