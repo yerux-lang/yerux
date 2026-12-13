@@ -627,12 +627,14 @@ Current formatter status (2026-11-21): 308/308 files of the Rust dirty set are b
 ## Native x86-64 backend in Yerux (`selfhost/native.yx`)
 
 The experimental direct AST emitter reads the linked AST from `yerux-self --emit-ast`
-and writes a static Linux x86-64 ELF. It uses one loadable segment, with startup and
-Linux syscalls emitted directly. Pass the release installation's
-`runtime/native-library.ast` to make the source-level prelude available.
+and writes a Linux x86-64 ELF. Its static output uses one loadable segment and
+emits Linux syscalls directly. Programs with extern calls use the shared ELF
+dynamic writer and the System V AMD64 calling convention. Pass the installation's
+`runtime/native-library.ast` and the number of source lines before the linked
+prelude to enable source-level helpers.
 
 ```sh
-native program.ast -o program --library runtime/native-library.ast
+native program.ast -o program --library runtime/native-library.ast --user-lines "$(( $(wc -l < program.yx) + 1 ))"
 ```
 
 Expressions leave a word in `rax`. Calls push arguments left to right, and locals
@@ -642,21 +644,24 @@ Function items and closures carry a code pointer and any captures. Borrowed
 captures and mutable parameters use addresses into the caller's storage.
 
 The subset includes control flow with labeled and stepped loops, `defer`, tuple and enum
-patterns, and `Option` and `Result` propagation when the error type is shared.
+patterns, and `Option` and `Result` propagation with error conversion.
 Structs, nested arrays, lists, strings, slices and boxes use word values that
-refer to storage. Character methods encode and decode UTF-8 and character loops
-walk byte offsets. Float and Float32 arithmetic uses scalar SSE. Numeric
-formatting and higher-level string methods use the optional prelude.
+refer to storage. Arrays and slices support elementwise comparison and formatting
+with the optional prelude. Trait objects store a concrete value and method
+addresses. Character methods encode and decode UTF-8. Float and Float32
+arithmetic uses scalar SSE.
 
 Concrete destructor routines release live locals and owned parameters on scope
 exit and release the previous value on replacement. They walk struct fields,
-active enum variants, boxes and collection elements. Raw allocation uses Linux
-mappings, and aggregate storage uses a bump heap. Panics print a message and
-exit 101. Unsupported constructs, including closures that capture ownership of
+active enum variants, boxes and collection elements. Recursive heap components
+use a worklist. Raw allocation and unsafe pointers use Linux mappings, and
+aggregate storage uses a bump heap. The raw thread primitives use Linux
+`clone`, atomics and futexes. Panics print a message and exit 101.
+Unsupported constructs, including recoverable workers and closures that own
 custom destructors, exit 3 with a diagnostic.
 
 `tests/selfhost_native.sh` compares output and exit codes with the recorded corpus
-goldens. The direct emitter must match at least 450 programs. The suite also
+goldens. The direct emitter must match at least 570 programs. The suite also
 checks `nesting_near_limit.yx` with an 8 MiB stack and compiles
 `conf_comptime_depth_999.yx` directly with a 4 MiB stack. The release driver's
 ELF build continues through `lower.yx` and `x64.yx`.

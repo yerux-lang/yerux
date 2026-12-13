@@ -8991,10 +8991,10 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
   var prelude = List<Bool>.new()
   for fun in functions {
     let key = function_key(types, fun.signature)
-    prelude.push(in_prelude(tree, fun.node, key, user_lines))
-    types.trusted = prelude.at(prelude.len() - 1) || key.starts_with("std__")
-    types.signatures.at(fun.signature).trusted = fun.node >= library ||
-      in_prelude(tree, fun.node, key, source_lines) || key.starts_with("std__")
+    let trusted_source = fun.node < library && in_prelude(tree, fun.node, key, source_lines)
+    prelude.push(trusted_source)
+    types.trusted = fun.node >= library || trusted_source || key.starts_with("std__")
+    types.signatures.at(fun.signature).trusted = types.trusted
     // the library's `split_at` lends the two halves of one slice together, as no program may
     let lends_halves = types.signatures.at(fun.signature).name.starts_with("std__split_at") && types.trusted
     let verified = types.verify_ownership
