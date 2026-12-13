@@ -2017,9 +2017,26 @@ fn hover_json(text: view String, range: view String) -> String {
   return "{{\"contents\":{{\"kind\":\"markdown\",\"value\":{value}}},\"range\":{range}}}"
 }
 
+// The declaration as written: the whole header of a function (it may span lines), the body of a struct or enum.
+fn declaration_text(ide: view Ide, sym: view Sym) -> String {
+  let first = ide.toks.at(sym.start)
+  if sym.kind == 23 || sym.kind == 10 {
+    let last = ide.toks.at(sym.end)
+    return String.from(ide.source.slice(first.off, last.off + last.text.len()))
+  }
+  if sym.kind == 14 || sym.kind == 26 { return head_text(ide, sym) }
+  var stop = sym.end
+  for j in sym.start..(sym.end + 1) {
+    if is_sym_at(ide.toks, j, "{{") { stop = j - 1; break }
+  }
+  if stop < sym.start { stop = sym.start }
+  let last = ide.toks.at(stop)
+  return ide.source.slice(first.off, last.off + last.text.len()).trim_end()
+}
+
 fn describe_symbol(ide: view Ide, s: Int) -> String {
   let sym = ide.syms.at(s)
-  var text = head_text(ide, sym)
+  var text = declaration_text(ide, sym)
   if sym.kind == 8 || sym.kind == 22 {
     let first = ide.toks.at(sym.start)
     let last = ide.toks.at(sym.end)
