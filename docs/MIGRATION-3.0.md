@@ -361,3 +361,17 @@ One commit per bullet, in this order:
 | **Frameworks** | Yurt/Yoke/Yawl/Yarrow use `--native`, `YERUX_CC`-free flows and the std library | run each framework's `check.sh` on the 3.0.0 candidate; `--backend-c` removal is the only CLI break and is caught there |
 | **Performance** | no range analysis, inlining or SROA in selfhost (Rust had them) | release note; benchmarks in `bench/` before and after, so the number is public |
 | **Large single deletions** | 55k lines in one commit is unreviewable | one commit per bullet of Phase 4; the tag `rust-last` makes every step revertible |
+
+### `schedsim`, `runtime_hostile` and `modules` on the native driver
+
+Migrated (no Rust, no C, no cc; out of `RUST_ONLY`). What the move found:
+
+- **Fixed:** a scalar bound by a `match` payload (`Some(j)`, `Shape.Circle(r)`) that a borrowing closure captured made the
+  native code read the value as an address and segfault (`selfhost/lower.yx`, `payload`); `tests/clos_match_binding_borrow.yx`.
+  `schedsim` hit it through `stats.with(|st| ... j ...)` in its workers.
+- **Open, wording:** the 21 `tests/mod_err/*` diagnostics of the native driver differ from the Rust wording in
+  `expected.err` (some are a different, less precise error: `pub const` without a type reports `missing '{'`; an unqualified
+  type reports `expected an expression`; a type error in a dependency is placed in `main.yx`). `modules.sh` now pins the
+  native text in `expected.selfhost.err`; `expected.err` stays as the target to reach.
+- **Different by design:** `char_at` on a truncated UTF-8 sequence panics in the C backend and returns the byte natively;
+  `runtime_hostile.sh` accepts a clean panic or the byte, never a signal.

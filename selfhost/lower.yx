@@ -4972,7 +4972,8 @@ fn payload(l: mut Lower, tree: view List<ast.AstNode>, pattern: Int, a: Int, ty:
       read = copy_temporary(l, from, held)
     }
     if id >= 0 {
-      l.values.set(id, read)
+      // a scalar that a borrowing closure captures lives in memory (`mark_lent` boxed it): the closure reads it through its address
+      if is_scalar(held) && l.boxed.at(id) { declare(l, id, read) } else { l.values.set(id, read) }
       debug_binding(l, id, false)
     }
     offset = offset + 8 * words(l, held)
