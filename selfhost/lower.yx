@@ -9666,8 +9666,12 @@ fn checker_command(command: view String, artifact: view String, source: view Str
   }
   let file = ast.decode_linked(read(artifact))
   let bindings = locals.resolve(file.nodes)
-  let locations = command == "--diagnostics"
+  let locations = command == "--diagnostics" || command == "--lsp-types"
   var checked = types.check_file_located(file.nodes, bindings, command != "--types", command == "--types", limit, locations)
+  if command == "--lsp-types" {
+    for row in types.lsp_rows(checked, bindings, file.nodes, limit) { print(row) }
+    return 0
+  }
   if locations { diagnostic.diagnostic_output(checked.messages); return 0 }
   if command == "--types" {
     for row in checked.messages { print(row) }
@@ -9686,7 +9690,7 @@ fn checker_command(command: view String, artifact: view String, source: view Str
 fn main() {
   let args = env.args()
   if args.len() == 3 && args.at(1) == "--locals" { env.exit(checker_command("--locals", args.at(2), "", 0)); return }
-  if args.len() == 5 && (args.at(1) == "--diagnostics" || args.at(1) == "--types" || args.at(1) == "--check" || args.at(1) == "--check-module") {
+  if args.len() == 5 && (args.at(1) == "--diagnostics" || args.at(1) == "--lsp-types" || args.at(1) == "--types" || args.at(1) == "--check" || args.at(1) == "--check-module") {
     var limit = 0
     if !args.at(4).parse_int(limit) { env.exit(2); return }
     env.exit(checker_command(args.at(1), args.at(2), args.at(3), limit))

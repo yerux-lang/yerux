@@ -262,10 +262,15 @@ legacy scripts (`ci_rust.sh`, `selfhost_stage2_c.sh`, `selfhost_codegen_c.sh`, `
   (`--record-oracle --all`, 1839 programs); `tests/record_layout.sh` freezes the Rust encoder layout
   (`tests/expected/oracle/disasm_layout.txt`: size, code end and a hash for 629 programs; `--check` compares).
 - Done: `tests/lsp_cases.py` (row `lsp_cases`) is the port of `tests/lsp.rs` to the selfhost driver, one case per Rust test.
-  The selfhost server only passes 7 of them (diagnostics, unknown request, garbage, exit codes, unsaved imports); the other
-  21 are listed in `KNOWN` with the missing feature (documentSymbol, completion, references, rename, signatureHelp,
-  semanticTokens, codeAction, typed hover/definition, debounce, formatting errors). Those are Phase 1 work: a case
-  that starts to pass is reported so it leaves the list.
+  Phase 1 (`selfhost/lsp.yx`): all 28 cases pass and `KNOWN` is empty. The server is a lexical engine over the symbol walk
+  (documentSymbol, references, rename also across open files, semanticTokens, scope completion), the parser's binding tree
+  (locals, parameters, pattern/closure/tuple bindings) and the checker's own types, which `yerux-self __lsp-types` dumps as
+  rows (`B:` the type of each binding, `S:` the signature of each function and method, the built-in ones included; see
+  `types.lsp_rows`). Hover, dot completion and signatureHelp use them; the built-in methods have no source, so definition
+  lands in a `builtins.yx` the server writes from those signatures. Diagnostics wait for a pause in typing
+  (`YERUX_LSP_DEBOUNCE_MS`, default 150) with a reader thread and `recv_timeout`. Known differences from the Rust server:
+  the parameter names of built-in methods are invented (`x`, or `a`, `b`, ..), since the checker keeps their types only,
+  and `sort`/`show` are added by hand because the checker special-cases them.
 - Done: `tests/project_cli.rs` is covered by `tests/selfhost_project_templates.sh` (the three tests: new+build+run with
   `yerux.lock`, the seven templates with local git fixtures, unknown template and existing directory preserved).
 - Pending (not frozen yet): the a64 differential seeds, the `mutate_compile`/`fuzz_*` corpora, the tag and the legacy branch.

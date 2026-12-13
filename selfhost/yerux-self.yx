@@ -1009,7 +1009,7 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
   }
   let lower = path.join(build.stages, "lower")
   if mode == "obj-build" && !fs.is_file(lower) { report("obj build", "the lowering stage is required"); return false }
-  if mode == "types-file" || mode == "obj-build" || ((mode == "diagnostics" || mode == "check") && fs.is_file(lower)) {
+  if mode == "types-file" || mode == "obj-build" || ((mode == "diagnostics" || mode == "lsp-types" || mode == "check") && fs.is_file(lower)) {
     args.clear()
     if mode == "types-file" { args.push(String.from("--types")) }
     else if mode == "obj-build" { args.push(String.from("--check-module")) }
@@ -1844,7 +1844,7 @@ fn run_doc(cli: view List<String>) -> Int {
 }
 
 // Check an editor buffer using the original file's directory for imports.
-fn run_lsp_check(cli: view List<String>) -> Int {
+fn run_lsp_check(cli: view List<String>, mode: view String) -> Int {
   if cli.len() < 4 || cli.len() % 2 != 0 { return 2 }
   var overlays = List<SourceOverlay>.new()
   var at = 4
@@ -1893,7 +1893,7 @@ fn run_lsp_check(cli: view List<String>) -> Int {
       }
       // '@' cannot appear in an import name, so this key cannot shadow a module.
       var status = 1
-      if cache_entry(build, filename, "@.yx") && compile_cached(build, source, "@.yx", "", "diagnostics") { status = 0 }
+      if cache_entry(build, filename, "@.yx") && compile_cached(build, source, "@.yx", "", mode) { status = 0 }
       if !remove_work(build.work) { return 1 }
       return status
     }
@@ -2227,7 +2227,8 @@ fn main() {
   if cli.len() > 1 && cli.at(1) == "fmt" { env.exit(run_fmt(cli)); return }
   if cli.len() > 1 && cli.at(1) == "doc" { env.exit(run_doc(cli)); return }
   if cli.len() > 1 && cli.at(1) == "lsp" { env.exit(run_lsp(cli)); return }
-  if cli.len() > 1 && cli.at(1) == "__lsp-check" { env.exit(run_lsp_check(cli)); return }
+  if cli.len() > 1 && cli.at(1) == "__lsp-check" { env.exit(run_lsp_check(cli, "diagnostics")); return }
+  if cli.len() > 1 && cli.at(1) == "__lsp-types" { env.exit(run_lsp_check(cli, "lsp-types")); return }
   if cli.len() > 1 && cli.at(1) == "__lsp-import" { env.exit(run_lsp_import(cli)); return }
   if cli.len() > 1 && (cli.at(1) == "new" || cli.at(1) == "init" || cli.at(1) == "add" || cli.at(1) == "remove" || cli.at(1) == "lock" || cli.at(1) == "update") {
     env.exit(run_package_command(cli))
