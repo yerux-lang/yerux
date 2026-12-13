@@ -1386,6 +1386,13 @@ fn rename_at(id: view String, uri: view String, line: Int, character: Int, new_n
       if refusal.len() > 0 { return response_error(id, -32803, refusal) }
       let old = loc_name(ide, loc)
       if old == new_name { return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"changes\":{{}}}}}}" }
+      // a struct literal `Name { .. }` and a pattern are told from a block by the capital of the name
+      if loc.kind == 2 {
+        let kind = ide.syms.at(loc.id).kind
+        if (kind == 23 || kind == 10 || kind == 11 || kind == 26 || kind == 22) && !is_upper(new_name) {
+          return response_error(id, -32803, "'{new_name}' must start with an upper-case letter, like the type it names")
+        }
+      }
       var tokens = reference_tokens(ide, loc)
       let decl = declaration_token(ide, loc)
       var has_decl = false
@@ -1733,6 +1740,30 @@ fn call_snippet_sig(sig: view MemberSig) -> String {
   return "{sig.name}({parts})"
 }
 
+// `origin.)` does not parse, so the completion works on `origin.__member`: a dot right before the cursor gets a placeholder name.
+fn with_member_placeholder(source: view String, line: Int, character: Int) -> String {
+  var at = 0
+  var row = 0
+  while row < line && at < source.len() {
+    if source.byte(at) == 10 { row = row + 1 }
+    at = at + 1
+  }
+  if row != line { return String.from(source) }
+  var units = 0
+  while units < character && at < source.len() && source.byte(at) != 10 && source.byte(at) != 13 {
+    let size = source.char_size(at)
+    at = at + size
+    units = units + 1
+    if size == 4 { units = units + 1 }
+  }
+  if units != character || at == 0 || source.byte(at - 1) != 46 { return String.from(source) }
+  if at < source.len() {
+    let next = source.byte(at)
+    if (next >= 48 && next <= 57) || (next >= 65 && next <= 90) || (next >= 97 && next <= 122) || next == 95 { return String.from(source) }
+  }
+  return "{source.slice(0, at)}__member{source.slice(at, source.len())}"
+}
+
 fn completion_answer(id: view String, params: view json.Value, documents: view List<Document>, stages: view String,
     work: view String) -> String {
   var uri = String.new()
@@ -1754,7 +1785,8 @@ fn completion_answer(id: view String, params: view json.Value, documents: view L
   for i in 0..documents.len() { if documents.at(i).uri == uri { document_at = i } }
   let empty = "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"isIncomplete\":false,\"items\":[]}}}}"
   if document_at < 0 || line < 0 { return empty }
-  match analyze_source(stages, work, documents.at(document_at).source) {
+  let repaired = with_member_placeholder(documents.at(document_at).source, line, character)
+  match analyze_source(stages, work, repaired) {
     None => { return empty }
     Some(ide) => {
       var c = Completions { items: String.new(), seen: List<String>.new(), prefix: String.new() }
