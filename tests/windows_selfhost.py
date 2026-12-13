@@ -131,6 +131,10 @@ def main():
         assert run(project / "target" / "app.exe").stdout == "42\n"
         assert run(yerux, "run", "--locked", cwd=project).stdout == "42\n"
         assert lockfile.read_bytes() == lock
+        crlf_lock = lock.replace(b"\n", b"\r\n")
+        lockfile.write_bytes(crlf_lock)
+        run(yerux, "lock", "--locked", cwd=project)
+        assert lockfile.read_bytes() == crlf_lock
         assert not list(project.glob(".yerux.lock.*"))
 
         if os.name == "nt" or args.git:

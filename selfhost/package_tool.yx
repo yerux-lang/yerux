@@ -114,16 +114,18 @@ fn read_lock(root: view String, locked: Bool) -> Result<String, String> {
       return Ok(String.new())
     }
     Ok(text) => {
+      // Git may check out the lock with CRLF on Windows.
+      let normalized = text.replace("\r\n", "\n")
       // a lock without a `format` key is a legacy one: it is regenerated, and `--locked` refuses it
       var versioned = false
-      for line in text.split("\n") {
+      for line in normalized.split("\n") {
         if line.starts_with("format") { versioned = true }
       }
       if !versioned {
         if locked { return Err(String.from("missing or legacy yerux.lock; run yerux lock first")) }
         return Ok(String.new())
       }
-      return Ok(move text)
+      return Ok(move normalized)
     }
   }
   return Err(String.from("cannot read yerux.lock"))
