@@ -262,14 +262,15 @@ legacy scripts (`ci_rust.sh`, `selfhost_stage2_c.sh`, `selfhost_codegen_c.sh`, `
   (`--record-oracle --all`, 1839 programs); `tests/record_layout.sh` freezes the Rust encoder layout
   (`tests/expected/oracle/disasm_layout.txt`: size, code end and a hash for 629 programs; `--check` compares).
 - Done: `tests/lsp_cases.py` (row `lsp_cases`) is the port of `tests/lsp.rs` to the selfhost driver, one case per Rust test.
-  Phase 1 so far (`selfhost/lsp.yx`): `documentSymbol` (a token walk, no checker), `formatting` that answers an error for a
-  file that does not parse and refuses an edit that changes the tokens; 12 of 28 cases pass. The other 16 stay in `KNOWN`
-  with the missing feature. What blocks most of them is one thing: the server has no types. Hover on locals, `p.x`
-  definition, dot completion, signatureHelp on methods and the library classification of semantic tokens need the type
-  of each binding and expression; `types.yx` has them (`Types.bindings`, `Types.expressions`) but no mode prints them, so the
-  next step is a `__lsp-types` row dump from the diagnostics pipeline. `references`/`rename`/scope completion/`semanticTokens`
-  need only the `locals` bindings and the token rows. The debounce needs a stdin read with a timeout. A case that starts
-  to pass is reported so it leaves the list.
+  Phase 1 (`selfhost/lsp.yx`): all 28 cases pass and `KNOWN` is empty. The server is a lexical engine over the symbol walk
+  (documentSymbol, references, rename also across open files, semanticTokens, scope completion), the parser's binding tree
+  (locals, parameters, pattern/closure/tuple bindings) and the checker's own types, which `yerux-self __lsp-types` dumps as
+  rows (`B:` the type of each binding, `S:` the signature of each function and method, the built-in ones included; see
+  `types.lsp_rows`). Hover, dot completion and signatureHelp use them; the built-in methods have no source, so definition
+  lands in a `builtins.yx` the server writes from those signatures. Diagnostics wait for a pause in typing
+  (`YERUX_LSP_DEBOUNCE_MS`, default 150) with a reader thread and `recv_timeout`. Known differences from the Rust server:
+  the parameter names of built-in methods are invented (`x`, or `a`, `b`, ..), since the checker keeps their types only,
+  and `sort`/`show` are added by hand because the checker special-cases them.
 - Done: `tests/project_cli.rs` is covered by `tests/selfhost_project_templates.sh` (the three tests: new+build+run with
   `yerux.lock`, the seven templates with local git fixtures, unknown template and existing directory preserved).
 - Pending (not frozen yet): the a64 differential seeds, the `mutate_compile`/`fuzz_*` corpora, the tag and the legacy branch.

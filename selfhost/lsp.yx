@@ -1674,6 +1674,65 @@ fn snippet_table() -> List<String> {
   return move rows
 }
 
+// The first token of the receiver expression that ends at token `e` (`names.len()` -> `names`), or -1.
+fn chain_start(toks: view List<Tok>, e: Int) -> Int {
+  var k = e
+  while k >= 0 {
+    if is_sym_at(toks, k, ")") || is_sym_at(toks, k, "]") {
+      var depth = 0
+      var j = k
+      var open = -1
+      while j >= 0 {
+        if is_sym_at(toks, j, ")") || is_sym_at(toks, j, "]") { depth = depth + 1 }
+        else if is_sym_at(toks, j, "(") || is_sym_at(toks, j, "[") {
+          depth = depth - 1
+          if depth == 0 { open = j; break }
+        }
+        j = j - 1
+      }
+      if open < 1 { return -1 }
+      k = open - 1
+    } else if is_id_at(toks, k) {
+      if k >= 2 && is_sym_at(toks, k - 1, ".") { k = k - 2 } else { return k }
+    } else { return -1 }
+  }
+  return -1
+}
+
+// The type of the receiver chain written before the dot at token `dot`: the line is replaced by `let __lsp = chain`
+// and the checker says what `__lsp` is.
+fn chain_type(ide: view Ide, dot: Int, uri: view String, documents: view List<Document>, stages: view String,
+    work: view String, out: mut TypeInfo) -> String {
+  let start = chain_start(ide.toks, dot - 1)
+  if start < 0 { return String.new() }
+  var line_start = ide.toks.at(dot).off
+  while line_start > 0 && ide.source.byte(line_start - 1) != 10 { line_start = line_start - 1 }
+  var line_end = ide.toks.at(dot).off
+  while line_end < ide.source.len() && ide.source.byte(line_end) != 10 { line_end = line_end + 1 }
+  var indent_end = line_start
+  while indent_end < ide.source.len() && (ide.source.byte(indent_end) == 32 || ide.source.byte(indent_end) == 9) { indent_end = indent_end + 1 }
+  let chain = ide.source.slice(ide.toks.at(start).off, ide.toks.at(dot).off)
+  let edited = "{ide.source.slice(0, line_start)}{ide.source.slice(line_start, indent_end)}let __lsp = {chain}{ide.source.slice(line_end, ide.source.len())}"
+  match types_of(edited, uri, documents, stages, work) {
+    None => { return String.new() }
+    Some(info) => {
+      var found = String.new()
+      for row in info.bindings { if row.name == "__lsp" && row.kind == "L" { found = String.from(row.ty) } }
+      out = move info
+      return move found
+    }
+  }
+}
+
+fn call_snippet_sig(sig: view MemberSig) -> String {
+  var parts = String.new()
+  for i in 0..sig.args.len() {
+    if parts.len() > 0 { parts.push_str(", ") }
+    parts.push_str("${{{i + 1}:{param_name(i, sig.args.len())}}}")
+  }
+  return "{sig.name}({parts})"
+}
+
 fn completion_answer(id: view String, params: view json.Value, documents: view List<Document>, stages: view String,
     work: view String) -> String {
   var uri = String.new()
@@ -1758,6 +1817,24 @@ fn completion_answer(id: view String, params: view json.Value, documents: view L
         } else {
           let ty = receiver_type(ide, r)
           let type_reference = is_id_at(ide.toks, r) && is_upper(ide.toks.at(r).text) && ide.sc.token_binding.at(r) < 0
+          var base = String.from(ty)
+          var info = TypeInfo { bindings: List<BindingType>.new(), sigs: List<MemberSig>.new() }
+          if (ty.len() == 0 || !is_user_type(ide, ty)) && !type_reference {
+            let checked = chain_type(ide, before, uri, documents, stages, work, info)
+            if checked.len() > 0 { base = type_base(checked) }
+          }
+          if base.len() > 0 && !is_user_type(ide, base) {
+            for i in 0..info.sigs.len() {
+              let sig = info.sigs.at(i)
+              if type_base(sig.owner) != base || sig.name.find("__") >= 0 || (sig.receiver.len() == 0) != type_reference { continue }
+              add_completion(c, sig.name, completion_snippet(sig.name, 2, sig_text(sig), call_snippet_sig(sig)))
+            }
+          }
+          // `sort` is special-cased by the checker and has no signature of its own
+          if base == "List" && !type_reference { add_completion(c, "sort", completion_snippet("sort", 2, "fn sort(mut self)", "sort()")) }
+          if base.len() > 0 && !is_user_type(ide, base) && !type_reference {
+            add_completion(c, "show", completion_snippet("show", 2, "fn show(view self) -> String", "show()"))
+          }
           if ty.len() > 0 {
             for s in 0..ide.syms.len() {
               let sym = ide.syms.at(s)
@@ -2012,6 +2089,226 @@ fn hover_answer(params: view json.Value, documents: view List<Document>, stages:
         }
       }
       return String.from("null")
+    }
+  }
+}
+
+// ---- textDocument/codeAction: import the standard-library module of an unknown function, derive a missing trait.
+fn code_actions_answer(params: view json.Value, documents: view List<Document>, stages: view String, work: view String) -> String {
+  var actions = String.new()
+  var uri = String.new()
+  match params {
+    Obj(fields) => {
+      let metadata = json.find(fields, "textDocument")
+      if metadata >= 0 { uri = string_field(fields.at(metadata).value, "uri") }
+    }
+    _ => {}
+  }
+  var source = String.new()
+  var found = false
+  for document in documents {
+    if document.uri == uri { source = String.from(document.source); found = true }
+  }
+  if !found { return String.from("[]") }
+  var messages = List<String>.new()
+  match params {
+    Obj(fields) => {
+      let context = json.find(fields, "context")
+      if context >= 0 {
+        match fields.at(context).value {
+          Obj(inner) => {
+            let list = json.find(inner, "diagnostics")
+            if list >= 0 {
+              match inner.at(list).value {
+                Arr(items) => { for item in items { messages.push(string_field(item, "message")) } }
+                _ => {}
+              }
+            }
+          }
+          _ => {}
+        }
+      }
+    }
+    _ => {}
+  }
+  var symbols: Option<Ide> = None
+  let quoted_uri = json.quote(uri)
+  for message in messages {
+    let at = message.find(" does not implement ")
+    if at >= 0 {
+      let head = message.slice(0, at).trim()
+      var ty = String.from(head)
+      var space = -1
+      for i in 0..head.len() { if head.byte(i) == 32 { space = i } }
+      if space >= 0 { ty = String.from(head.slice(space + 1, head.len())) }
+      var plain = String.new()
+      for i in 0..ty.len() { if ty.byte(i) != 96 { plain.push_byte(ty.byte(i)) } }
+      let rest = message.slice(at + 20, message.len())
+      var trait_name = String.new()
+      var k = 0
+      while k < rest.len() {
+        let b = rest.byte(k)
+        if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95) { break }
+        trait_name.push_byte(b)
+        k = k + 1
+      }
+      if (trait_name == "Clone" || trait_name == "Equal" || trait_name == "Show") && source.find("derive {trait_name} for {plain}") < 0 {
+        if symbols.is_none() { symbols = analyze_source(stages, work, source) }
+        match symbols {
+          Some(ide) => {
+            var is_type = false
+            for sym in ide.syms { if sym.name == plain && (sym.kind == 23 || sym.kind == 10) { is_type = true } }
+            if is_type {
+              let lines = source.split("\n")
+              let last = lines.len() - 1
+              let column = utf16_column(lines.at(last), lines.at(last).len())
+              let text = json.quote("\nderive {trait_name} for {plain}\n")
+              let title = json.quote("Derive {trait_name} for {plain}")
+              if actions.len() > 0 { actions.push_byte(44) }
+              actions.push_str("{{\"title\":{title},\"kind\":\"quickfix\",\"edit\":{{\"changes\":{{{quoted_uri}:[{{\"range\":{line_range(last, column, column)},\"newText\":{text}}}]}}}}}}")
+            }
+          }
+          None => {}
+        }
+      }
+    }
+    if message.starts_with("variable '") {
+      let tail = message.slice(10, message.len())
+      let end = tail.find("' does not exist")
+      if end < 0 { continue }
+      let name = String.from(tail.slice(0, end))
+      match fs.read_dir(path.join(stages, "runtime/std")) {
+        Err(error) => {}
+        Ok(entries) => {
+          var modules = List<String>.new()
+          for entry in entries { if entry.ends_with(".yx") && !entry.starts_with("_") { modules.push(String.from(entry.slice(0, entry.len() - 3))) } }
+          modules.sort()
+          for stem in modules {
+            let module = "std.{stem}"
+            match fs.read_to_string(path.join(path.join(stages, "runtime/std"), "{stem}.yx")) {
+              Err(error) => { continue }
+              Ok(text) => {
+                var exports = false
+                for row in text.split("\n") { if row.trim_start().starts_with("pub fn {name}(") { exports = true } }
+                if !exports { continue }
+                var imported = false
+                for row in source.split("\n") { if row.trim().eq("import {module}") { imported = true } }
+                if imported { continue }
+                let title = json.quote("Import {name} from {module}")
+                let text = json.quote("import {module}\n")
+                if actions.len() > 0 { actions.push_byte(44) }
+                actions.push_str("{{\"title\":{title},\"kind\":\"quickfix\",\"edit\":{{\"changes\":{{{quoted_uri}:[{{\"range\":{line_range(0, 0, 0)},\"newText\":{text}}}]}}}}}}")
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return "[{actions}]"
+}
+
+// ---- textDocument/signatureHelp
+fn split_parameters(signature: view String) -> List<String> {
+  var out = List<String>.new()
+  let open = signature.find("(")
+  if open < 0 { return out }
+  var depth = 0
+  var start = open + 1
+  var i = open
+  while i < signature.len() {
+    let b = signature.byte(i)
+    if b == 40 || b == 91 || b == 60 { depth = depth + 1 }
+    else if b == 41 || b == 93 || (b == 62 && i > 0 && signature.byte(i - 1) != 45) {
+      depth = depth - 1
+      if depth == 0 {
+        let piece = signature.slice(start, i).trim()
+        if piece.len() > 0 { out.push(String.from(piece)) }
+        break
+      }
+    } else if b == 44 && depth == 1 {
+      out.push(String.from(signature.slice(start, i).trim()))
+      start = i + 1
+    }
+    i = i + 1
+  }
+  return move out
+}
+
+fn signature_answer(id: view String, params: view json.Value, documents: view List<Document>, stages: view String,
+    work: view String) -> String {
+  var uri = String.new()
+  var line = -1
+  var character = -1
+  let none = "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":null}}"
+  match request_target(params, documents, stages, work, uri, line, character) {
+    None => { return none }
+    Some(ide) => {
+      var before = -1
+      for i in 0..ide.toks.len() {
+        let t = ide.toks.at(i)
+        if t.line < line || (t.line == line && t.col < character) { before = i }
+      }
+      var depth = 0
+      var commas = 0
+      var open = -1
+      var k = before
+      while k >= 0 {
+        if is_sym_at(ide.toks, k, ")") || is_sym_at(ide.toks, k, "]") { depth = depth + 1 }
+        else if is_sym_at(ide.toks, k, "(") {
+          if depth == 0 { open = k; break }
+          depth = depth - 1
+        } else if is_sym_at(ide.toks, k, "[") {
+          if depth == 0 { return none }
+          depth = depth - 1
+        } else if depth == 0 && is_sym_at(ide.toks, k, ",") { commas = commas + 1 }
+        k = k - 1
+      }
+      if open < 1 || !is_id_at(ide.toks, open - 1) { return none }
+      let callee = open - 1
+      let name = String.from(ide.toks.at(callee).text)
+      var text = String.new()
+      let loc = resolve(ide, callee)
+      if loc.kind == 2 { text = head_text(ide, ide.syms.at(loc.id)) }
+      else if loc.kind == 3 {
+        for document in documents {
+          if document.uri != uri { continue }
+          match module_source_ide(documents, document, ide.modules.at(loc.id), stages, work) {
+            Some(other) => {
+              let top = top_symbol(other, name)
+              if top >= 0 { text = head_text(other, other.syms.at(top)) }
+            }
+            None => {}
+          }
+        }
+      } else if loc.kind == 4 && callee >= 2 {
+        match types_of(ide.source, uri, documents, stages, work) {
+          Some(info) => {
+            var ty = String.new()
+            let r = callee - 2
+            if is_id_at(ide.toks, r) && ide.sc.token_binding.at(r) >= 0 { ty = type_base(binding_checked_type(info, ide, ide.sc.token_binding.at(r))) }
+            if ty.len() == 0 { ty = receiver_type(ide, r) }
+            let sig = find_sig(info, ty, name)
+            if sig >= 0 { text = sig_text(info.sigs.at(sig)) }
+          }
+          None => {}
+        }
+      }
+      if text.len() == 0 { return none }
+      var shown = split_parameters(text)
+      var labels = String.new()
+      var count = 0
+      for parameter in shown {
+        if parameter.ends_with("self") && (parameter == "self" || parameter == "view self" || parameter == "mut self") { continue }
+        if labels.len() > 0 { labels.push_byte(44) }
+        labels.push_str("{{\"label\":{json.quote(parameter)}}}")
+        count = count + 1
+      }
+      var active = commas
+      if active >= count { active = count - 1 }
+      if active < 0 { active = 0 }
+      let label = json.quote(text)
+      return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"signatures\":[{{\"label\":{label},\"parameters\":[{labels}]}}],\"activeSignature\":0,\"activeParameter\":{active}}}}}"
     }
   }
 }
@@ -2403,11 +2700,11 @@ fn refresh_importers(documents: mut List<Document>, uri: view String, stages: vi
 }
 
 fn document_event(method: view String, params: view json.Value, documents: mut List<Document>,
-    stages: view String, work: view String) -> Bool {
+    pending: mut List<String>, stages: view String, work: view String) -> Bool {
   match params {
     Obj(fields) => {
       let index = json.find(fields, "textDocument")
-      if index >= 0 { return update_document(method, fields.at(index).value, fields, documents, stages, work) }
+      if index >= 0 { return update_document(method, fields.at(index).value, fields, documents, pending, stages, work) }
     }
     _ => {}
   }
@@ -2415,9 +2712,14 @@ fn document_event(method: view String, params: view json.Value, documents: mut L
 }
 
 fn update_document(method: view String, metadata: view json.Value, params: view List<json.Member>,
-    documents: mut List<Document>, stages: view String, work: view String) -> Bool {
+    documents: mut List<Document>, pending: mut List<String>, stages: view String, work: view String) -> Bool {
   let uri = string_field(metadata, "uri")
   if uri.len() == 0 { return true }
+  if method != "textDocument/didChange" {
+    var kept = List<String>.new()
+    for waiting in pending { if waiting != uri { kept.push(String.from(waiting)) } }
+    pending = move kept
+  }
   var at = -1
   for i in 0..documents.len() {
     if documents.at(i).uri == uri { at = i; break }
@@ -2444,20 +2746,60 @@ fn update_document(method: view String, metadata: view json.Value, params: view 
       }
       _ => { return true }
     }
+    // diagnostics wait for a pause in typing (see `serve`)
+    if !pending.contains(uri) { pending.push(String.from(uri)) }
+    return true
   }
   return refresh_document(documents, at, stages, work, true) && refresh_importers(documents, uri, stages, work)
 }
 
-fn run(stages: view String, work: view String) -> Int {
+struct Frame { body: String, eof: Bool }
+
+// Typing pause before diagnostics are recomputed (`YERUX_LSP_DEBOUNCE_MS` overrides it).
+fn debounce_ms() -> Int {
+  var ms = 150
+  let text = env.get_or("YERUX_LSP_DEBOUNCE_MS", "150")
+  if !text.parse_int(ms) || ms < 0 { ms = 150 }
+  return ms
+}
+
+fn flush_pending(pending: mut List<String>, documents: mut List<Document>, stages: view String, work: view String) -> Bool {
+  var uris = List<String>.new()
+  for uri in pending { uris.push(String.from(uri)) }
+  pending.clear()
+  for uri in uris {
+    for at in 0..documents.len() {
+      if documents.at(at).uri == uri {
+        if !refresh_document(documents, at, stages, work, true) || !refresh_importers(documents, uri, stages, work) { return false }
+        break
+      }
+    }
+  }
+  return true
+}
+
+fn serve(rx: view Receiver<Frame>, stages: view String, work: view String) -> Int {
   var documents = List<Document>.new()
-  var input = Input { bytes: [0u8; 4096], at: 0, end: 0 }
+  var pending = List<String>.new()
   var shutdown = false
   while true {
-    let frame = read_message(input)
-    let body = match move frame {
-      Some(raw) => move raw
-      None => { break }
+    var frame = Frame { body: String.new(), eof: false }
+    if pending.len() > 0 {
+      match rx.recv_timeout(debounce_ms()) {
+        Some(item) => { frame = move item }
+        None => {
+          if !flush_pending(pending, documents, stages, work) { return 1 }
+          continue
+        }
+      }
+    } else {
+      match rx.recv() {
+        Some(item) => { frame = move item }
+        None => { break }
+      }
     }
+    if frame.eof { break }
+    let body = String.from(frame.body)
     if !io.valid_utf8(body) { continue }
     let parsed = json.parse(body)
     match move parsed {
@@ -2476,7 +2818,7 @@ fn run(stages: view String, work: view String) -> Int {
               if !shutdown && (method == "textDocument/didOpen" || method == "textDocument/didChange" ||
                   method == "textDocument/didSave" || method == "textDocument/didClose") {
                 let params_index = json.find(fields, "params")
-                if params_index >= 0 && !document_event(method, fields.at(params_index).value, documents, stages, work) {
+                if params_index >= 0 && !document_event(method, fields.at(params_index).value, documents, pending, stages, work) {
                   return 1
                 }
               }
@@ -2484,7 +2826,7 @@ fn run(stages: view String, work: view String) -> Int {
             }
             let id = json.to_string(fields.at(id_index).value)
             if method == "initialize" {
-              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"capabilities\":{{\"definitionProvider\":true,\"documentSymbolProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\"],\"resolveProvider\":false}},\"referencesProvider\":true,\"renameProvider\":{{\"prepareProvider\":true}},\"semanticTokensProvider\":{{\"legend\":{{\"tokenTypes\":[\"namespace\",\"type\",\"struct\",\"enum\",\"enumMember\",\"function\",\"method\",\"parameter\",\"variable\",\"property\",\"keyword\",\"interface\"],\"tokenModifiers\":[\"declaration\",\"defaultLibrary\"]}},\"full\":true}},\"hoverProvider\":true,\"documentFormattingProvider\":true,\"textDocumentSync\":{{\"openClose\":true,\"change\":2,\"save\":true}}}},\"serverInfo\":{{\"name\":\"yerux lsp\"}}}}}}") { return 1 }
+              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"capabilities\":{{\"definitionProvider\":true,\"documentSymbolProvider\":true,\"codeActionProvider\":true,\"signatureHelpProvider\":{{\"triggerCharacters\":[\"(\",\",\"]}},\"completionProvider\":{{\"triggerCharacters\":[\".\"],\"resolveProvider\":false}},\"referencesProvider\":true,\"renameProvider\":{{\"prepareProvider\":true}},\"semanticTokensProvider\":{{\"legend\":{{\"tokenTypes\":[\"namespace\",\"type\",\"struct\",\"enum\",\"enumMember\",\"function\",\"method\",\"parameter\",\"variable\",\"property\",\"keyword\",\"interface\"],\"tokenModifiers\":[\"declaration\",\"defaultLibrary\"]}},\"full\":true}},\"hoverProvider\":true,\"documentFormattingProvider\":true,\"textDocumentSync\":{{\"openClose\":true,\"change\":2,\"save\":true}}}},\"serverInfo\":{{\"name\":\"yerux lsp\"}}}}}}") { return 1 }
             } else if method == "textDocument/definition" || method == "textDocument/hover" {
               let params = json.find(fields, "params")
               var result = String.from("null")
@@ -2492,7 +2834,7 @@ fn run(stages: view String, work: view String) -> Int {
               if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{result}}}") { return 1 }
             } else if method == "textDocument/references" || method == "textDocument/rename" ||
                 method == "textDocument/prepareRename" || method == "textDocument/semanticTokens/full" ||
-                method == "textDocument/completion" {
+                method == "textDocument/completion" || method == "textDocument/signatureHelp" || method == "textDocument/codeAction" {
               let params = json.find(fields, "params")
               var answer = "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":null}}"
               if params >= 0 {
@@ -2500,6 +2842,11 @@ fn run(stages: view String, work: view String) -> Int {
                   let found = references_answer(fields.at(params).value, documents, stages, work)
                   answer = "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{found}}}"
                 } else if method == "textDocument/rename" { answer = rename_answer(id, fields.at(params).value, documents, stages, work) }
+                else if method == "textDocument/signatureHelp" { answer = signature_answer(id, fields.at(params).value, documents, stages, work) }
+                else if method == "textDocument/codeAction" {
+                  let actions = code_actions_answer(fields.at(params).value, documents, stages, work)
+                  answer = "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{actions}}}"
+                }
                 else if method == "textDocument/completion" { answer = completion_answer(id, fields.at(params).value, documents, stages, work) }
                 else if method == "textDocument/prepareRename" { answer = prepare_rename_answer(id, fields.at(params).value, documents, stages, work) }
                 else { answer = semantic_tokens_answer(id, fields.at(params).value, documents, stages, work) }
@@ -2531,6 +2878,32 @@ fn run(stages: view String, work: view String) -> Int {
   }
   if shutdown { return 0 }
   return 1
+}
+
+fn run(stages: view String, work: view String) -> Int {
+  let (tx, rx) = Sender<Frame>.unbounded()
+  var result = 1
+  scope {
+    let reader = spawn move {
+      var input = Input { bytes: [0u8; 4096], at: 0, end: 0 }
+      while true {
+        let frame = read_message(input)
+        match move frame {
+          Some(raw) => { if !tx.send(Frame { body: move raw, eof: false }) { break } }
+          None => {
+            let ignored = tx.send(Frame { body: String.new(), eof: true })
+            break
+          }
+        }
+      }
+      return 0
+    }
+    result = serve(rx, stages, work)
+    // the reader may still be blocked in a read: end the process from here
+    let removed = fs.remove_dir_all(work)
+    io.exit(result)
+  }
+  return result
 }
 
 fn main() {

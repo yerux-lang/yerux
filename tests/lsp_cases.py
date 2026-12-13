@@ -14,20 +14,7 @@ import json, os, re, subprocess, sys, threading, queue, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
 Y = os.environ.get("YERUX_BIN") or os.path.join(ROOT, "target/selfhost-native/yerux-self")
-KNOWN = {
-    # The selfhost server (selfhost/lsp.yx) implements initialize, diagnostics, documentSymbol, formatting, hover (signature only), definition
-    # (items and local bindings). The rest of what the Rust server did is not ported yet: these are the gaps to close
-    # before the Rust server can be retired (docs/MIGRATION-3.0.md, phase 1).
-    "lsp_hover_docs_and_code_actions_work_over_json_rpc": "hover has no doc comments, no textDocument/codeAction",
-    "hover_shows_checked_types_and_signatures": "hover has no checked types for locals/params",
-    "initialize_advertises_phase_two_capabilities": "no completion/references/rename/signatureHelp/semanticTokens providers",
-    "completion_after_dot_uses_the_type_of_the_receiver": "no textDocument/completion",
-    "definition_and_hover_reach_the_standard_library_and_builtins": "definition/hover do not reach std or builtins",
-    "definition_finds_match_closure_and_tuple_bindings": "definition does not resolve bindings",
-    "signature_help_names_the_active_parameter": "no textDocument/signatureHelp",
-    "incremental_changes_are_applied_and_diagnostics_are_debounced": "diagnostics are not debounced (one publication per change)",
-    "incremental_edit_offsets_count_utf16_units": "hover on a local has no type, so the edit cannot be observed",
-}  # case name -> reason
+KNOWN = {}  # case name -> reason (every case of tests/lsp.rs passes against the selfhost server: nothing is known to fail)
 
 
 class Fail(Exception):
