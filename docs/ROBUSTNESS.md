@@ -43,7 +43,7 @@ Findings in the harnesses themselves (not in the compiler), fixed in this round:
   `tests/run_all.sh`: 0 failures in the full suites of this round (the column is part of every run). Also run by hand
   on the real programs (`examples/real/webkv` self test with its server and client threads; `examples/real/minidb`
   `load 3000`, `compact`, and a log cut at 20,000 bytes): clean, no leaks.
-* **TSAN** (`tests/tsan_concurrency.sh`: every `conc_*` / `concurrency*` fixture and the thread pool) passes. A wider
+* **TSAN** (removed in 3.0.0 with the C backend; was `tests/tsan_concurrency.sh`: every `conc_*` / `concurrency*` fixture and the thread pool) passes. A wider
   run over every program that starts threads or uses `Shared`/`Atomic`/`Mutex`/`Sender` (23 programs that finish
   normally, the webkv server included, plus `examples/concurrency_channels.yx`): 23 clean, 0 reports. Programs that
   panic on purpose (exit 101) are skipped, as in the TSAN script.

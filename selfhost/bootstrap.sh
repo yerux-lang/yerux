@@ -1,63 +1,17 @@
 #!/usr/bin/env bash
-# Build the compiler stages from a native binary seed or from the 1.x C path.
+# Build the compiler stages from a signed native binary seed (the C route was removed in 3.0.0).
 set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/binary-seed.sh"
 selfhost_stages=(lexer parser resolve types codegen fmt yerux-self)
 
-seed_selfhost() {
-  local output=$1 stage
-  local seed=${YERUX_SEED:-}
-  mkdir -p "$output"
-  if [[ -z $seed ]]; then
-    cargo build -q
-    seed=target/debug/yerux
-  fi
-  for stage in "${selfhost_stages[@]}"; do
-    "$seed" build "selfhost/$stage.yx" -o "$output/$stage" >/dev/null
-  done
-}
-
-compile_selfhost() {
-  local compiler=$1 output=$2 reference=${3:-} source key stage
-  mkdir -p "$output/cache/selfhost" "$output/cache/src/std" "$output/runtime"
-  for source in selfhost/*.yx selfhost/*/*.yx stdlib/std/{env,fs,hash,hex,io,path,process}.yx; do
-    key=${source/#stdlib\//src/}   # the resolver names the embedded stdlib `src/std/...` (a logical key)
-    mkdir -p "$output/cache/$(dirname "$key")"
-    "$compiler/lexer" "$source" --positioned >"$output/tokens"
-    "$compiler/parser" "$output/tokens" >"$output/cache/$key"
-  done
-  for stage in "${selfhost_stages[@]}"; do
-    source=selfhost/$stage.yx
-    "$compiler/resolve" --bootstrap-link "$output/cache" "$source" >"$output/$stage.ast"
-    if ! "$compiler/codegen" "$output/$stage.ast" >"$output/$stage.c"; then
-      printf 'selfhost bootstrap: lowering failed for %s\n' "$source" >&2
-      return 1
-    fi
-    if [[ -n $reference ]]; then
-      cmp "$reference/$stage.c" "$output/$stage.c"
-    fi
-    if ! "${YERUX_CC:-cc}" -std=gnu11 -O0 -I src -Dmain=sc_stage_main "$output/$stage.c" src/c_selfhost_stage.c \
-        -o "$output/$stage" -pthread -lm 2>"$output/cc.err"; then
-      printf 'selfhost bootstrap: C compilation failed for %s\n' "$source" >&2
-      head -n 20 "$output/cc.err" >&2
-      return 1
-    fi
-  done
-  prepare_selfhost_runtime "$output"
-  "$output/yerux-self" build selfhost/package_tool.yx --stage -o "$output/package_tool"
-}
-
-# The files the driver reads next to the stages (headers, std and the preludes it links).
+# The files the driver reads next to the stages (std and the preludes it links).
 prepare_selfhost_runtime() {
   local output=$1
   mkdir -p "$output/runtime"
   cp VERSION "$output/runtime/"
   mkdir -p "$output/runtime/project-templates"
   cp src/project/templates/*.yx "$output/runtime/project-templates/"
-  if [[ ${2:-} != native-only ]]; then
-    cp src/c_runtime.h src/c_selfhost_*.[ch] "$output/runtime/"
-  fi
   cp stdlib/prelude_{atomic,parallel}.yx "$output/runtime/"
   cp -R stdlib/std "$output/runtime/"
   { printf 'trait Hash { fn hash(view self) -> Int }\n'; cat stdlib/prelude_map.yx; } >"$output/runtime/prelude_map.yx"
@@ -105,7 +59,7 @@ bootstrap_binary_seed() (
   verify_binary_seed "$work/seed" "$digest" || return 1
   # Compile checkout sources against their standard library, using the seed's
   # builtin AST until the new compiler can generate its own.
-  prepare_selfhost_runtime "$work/rebuilt" native-only
+  prepare_selfhost_runtime "$work/rebuilt"
   runtime="$work/rebuilt/runtime"
   cp -- "$work/seed/runtime/native-library.ast" "$runtime/"
   # Upgrade the emitter in the private seed copy first. Older signed seeds can
@@ -129,23 +83,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     bootstrap_binary_seed "$2" "$3" "$4"
     exit
   fi
-  if [[ $# != 1 ]]; then
-    printf 'usage: %s OUTPUT_DIRECTORY\n' "$0" >&2
-    printf '       %s --binary-seed SEED_DIR MANIFEST_SHA256 OUTPUT_DIRECTORY\n' "$0" >&2
-    exit 2
-  fi
-  mkdir -p "$1"
-  destination=$(cd "$1" && pwd)
-  if [[ ${YERUX_SEED:-} == */* && $YERUX_SEED != /* ]]; then
-    export YERUX_SEED="$PWD/$YERUX_SEED"
-  fi
-  cd "$(dirname "$0")/.."
-  work=$(mktemp -d)
-  trap 'rm -rf "$work"' EXIT
-  seed_selfhost "$work/seed"
-  compile_selfhost "$work/seed" "$work/rebuilt"
-  for stage in "${selfhost_stages[@]}" package_tool; do
-    install "$work/rebuilt/$stage" "$destination/$stage"
-  done
-  cp -R "$work/rebuilt/runtime" "$destination/"
+  printf 'usage: %s --binary-seed SEED_DIR MANIFEST_SHA256 OUTPUT_DIRECTORY\n' "$0" >&2
+  printf '       (the C route was removed in 3.0.0; tools/native_from_seed.sh OUT builds from the pinned seed)\n' >&2
+  exit 2
 fi
