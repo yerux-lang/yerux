@@ -391,8 +391,8 @@ Migrated (no Rust, no C, no cc; out of `RUST_ONLY`). What the move found:
   `expected.err` (some are a different, less precise error: `pub const` without a type reports `missing '{'`; an unqualified
   type reports `expected an expression`; a type error in a dependency is placed in `main.yx`). `modules.sh` now pins the
   native text in `expected.selfhost.err`; `expected.err` stays as the target to reach.
-- **Different by design:** `char_at` on a truncated UTF-8 sequence panics in the C backend and returns the byte natively;
-  `runtime_hostile.sh` accepts a clean panic or the byte, never a signal.
+- On truncated UTF-8, `char_at` reports an invalid sequence in the direct and C backends. The IR backend may return
+  the lone byte. `runtime_hostile.sh` accepts either behavior and fails if the program receives a signal.
 ### `mutate_compile`, `fuzz_parse` and `fuzz_text` on the native driver; `tsan_concurrency` stays
 
 Migrated (no Rust, no C, no cc; out of `RUST_ONLY`): `mutate_compile` runs `yerux-self check` (no crash, every rejection is a clean
