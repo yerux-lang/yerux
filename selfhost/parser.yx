@@ -593,7 +593,10 @@ fn uppercase(s: view String) -> Bool {
 }
 
 fn constructor_name(p: view Parser, start: Int, end: Int) -> Bool {
-  if start == end { return p.structs.contains(p.tokens.at(start - 1).value) }
+  // with imports, a capitalized name that is no struct of this file may be one of a module (the resolver says so)
+  if start == end {
+    return p.structs.contains(p.tokens.at(start - 1).value) || (p.build && p.imports.len() > 0 && uppercase(p.tokens.at(start - 1).text))
+  }
   // An imported constructor can have a single module qualifier.
   return end == start + 2 && p.imports.contains(p.tokens.at(start - 1).value) &&
     uppercase(p.tokens.at(end - 1).text)
@@ -1765,7 +1768,7 @@ fn item(p: mut Parser) -> String {
     let n = ident(p)
     if p.build && builtin_type(p.tokens.at(at).text) { let first = fail_at(p, at, "type '{p.tokens.at(at).text}' is already defined") }
     expect(p, "=")
-    out = node2("Alias", n, parse_type(p))
+    out = positioned(p, node2("Alias", n, parse_type(p)), at)
     let semi = eat(p, ";")
   } else if eat_kw(p, "struct") {
     out = aggregate(p, true)
@@ -1811,6 +1814,11 @@ fn check_braces(p: mut Parser, limit: Int) {
   let end = p.tokens.len() - 1
   while i < end {
     let word = String.from(p.tokens.at(i).text)
+    // `pub const X: Int = 1` is skipped as `const X: Int = 1` is
+    if word == "pub" && i + 2 < end && p.tokens.at(i + 2).kind == "Id" {
+      let next = String.from(p.tokens.at(i + 1).text)
+      if next == "const" || next == "type" || next == "import" { i = i + 1; continue }
+    }
     let named = p.tokens.at(i + 1).kind == "Id"
     if (word == "const" || word == "type" || word == "import" || word == "derive") && named {
       let line = p.tokens.at(i).line

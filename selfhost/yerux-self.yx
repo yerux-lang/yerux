@@ -160,6 +160,8 @@ fn front_stage(program: view String, args: view List<String>, step: view String,
           }
           other = move file
         } else if row.starts_with("Error:") {
+          // like the Rust compiler, a blank line separates the errors
+          if drawn { io.eprintln("") }
           if other.len() > 0 { draw_error(rows, i, other, other) }
           else { draw_error(rows, i, source, shown) }
           other.clear()

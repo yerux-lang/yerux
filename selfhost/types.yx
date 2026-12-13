@@ -280,6 +280,12 @@ fn slice_notes(types: mut Types, item: view String) {
   note(types, "help: write `[{item}; N]` for an array of N elements, or `List<{item}>` for a growable list")
 }
 
+// A name as the program writes it: `lib__Point` is `lib.Point` (the library's own `std__..` names stay as they are)
+fn source_name(name: view String) -> String {
+  if !name.contains("__") || name.starts_with("std__") || name.starts_with("_") { return String.from(name) }
+  return name.replace("__", ".")
+}
+
 // `'max' is declared `fn max<T: Ordered + Copy>``: every bound of the parameter, as written
 fn declared_note(types: mut Types, sig: Int, name: view String, param: view String, failed: view String) {
   var bounds = List<String>.new()
@@ -289,7 +295,8 @@ fn declared_note(types: mut Types, sig: Int, name: view String, param: view Stri
   }
   if bounds.len() == 0 { bounds.push(String.from(failed)) }
   let shown = bounds.join(" + ")
-  note(types, "'{name}' is declared `fn {name}<{param}: {shown}>`")
+  let written = source_name(name)
+  note(types, "'{written}' is declared `fn {written}<{param}: {shown}>`")
 }
 
 fn array_notes(types: mut Types, item: view String) {
@@ -3715,9 +3722,9 @@ fn propagate(types: mut Types, tree: view List<ast.AstNode>, whole: Int, node: I
     let wanted = type_terms.conversion_name(from_type, to_type)
     let chosen = conversions(types, from_type, to_type)
     if chosen.len() > 1 {
-      let first = type_terms.pretty(from_type)
-      let second = type_terms.pretty(to_type)
-      issue(types, "two functions turn {first} into {second}: `{chosen.at(0)}` and `{chosen.at(1)}`")
+      let first = source_name(type_terms.pretty(from_type))
+      let second = source_name(type_terms.pretty(to_type))
+      issue(types, "two functions turn {first} into {second}: `{source_name(chosen.at(0))}` and `{source_name(chosen.at(1))}`")
       note(types, "help: keep one of them, or convert by hand with `.map_err(..)?`")
       return unknown()
     }
@@ -5433,7 +5440,7 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
     let args = ast.child(tree, index, 2)
     if owner != "?" {
       if unknown_variable(types, tree, owner) {
-        if owner == "Self" { point(types, tree, node) }
+        point(types, tree, node)
         issue(types, "variable '{owner}' does not exist")
         return unknown()
       }
@@ -6879,9 +6886,9 @@ fn fold_checked(types: mut Types, tree: view List<ast.AstNode>, node: Int, names
     }
     if later.contains(name) {
       point(types, tree, node)
-      issue(types, "const '{name}' is used before its definition")
+      issue(types, "const '{source_name(name)}' is used before its definition")
       note(types, "consts are evaluated in order, so a const can only use consts defined above it (this also rules out cycles such as A -> B -> A)")
-      note(types, "help: move `const {name}` above this one")
+      note(types, "help: move `const {source_name(name)}` above this one")
     }
     return false
   }
@@ -8703,7 +8710,7 @@ pub fn check_file_located(tree: view List<ast.AstNode>, bindings: view locals.Lo
 }
 
 pub fn check_native_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, library: Int, user_lines: Int) -> Types {
-  return check_program(tree, bindings, true, false, 0, false, library, user_lines)
+  return check_program(tree, bindings, true, false, 0, true, library, user_lines)
 }
 
 fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, verify_ownership: Bool,
@@ -9096,8 +9103,8 @@ fn check_call_bounds(types: mut Types, tree: view List<ast.AstNode>, sig: Int, n
     if types.signatures.at(sig).ordered_params.contains(param) {
       let actual = String.from(sub.values.at(at))
       if actual != "?" && !ordered_type(types, actual) {
-        let shown = type_terms.pretty(actual)
-        issue(types, "{shown} does not implement Ordered, which '{name}' needs for {param}")
+        let shown = source_name(type_terms.pretty(actual))
+        issue(types, "{shown} does not implement Ordered, which '{source_name(name)}' needs for {param}")
         declared_note(types, sig, name, param, "Ordered")
         note(types, "help: add `impl Ordered for {shown} {{ fn cmp(view self, other: view {shown}) -> Int {{ .. }} }}`")
       }
@@ -9106,8 +9113,8 @@ fn check_call_bounds(types: mut Types, tree: view List<ast.AstNode>, sig: Int, n
       if !types.signatures.at(sig).needs.contains("{param} {bound}") { continue }
       let actual = String.from(sub.values.at(at))
       if implements(types, tree, actual, bound) { continue }
-      let shown = type_terms.pretty(actual)
-      issue(types, "{shown} does not implement {bound}, which '{name}' needs for {param}")
+      let shown = source_name(type_terms.pretty(actual))
+      issue(types, "{shown} does not implement {bound}, which '{source_name(name)}' needs for {param}")
       declared_note(types, sig, name, param, bound)
       note(types, bound_help(bound, shown))
     }
@@ -9115,7 +9122,7 @@ fn check_call_bounds(types: mut Types, tree: view List<ast.AstNode>, sig: Int, n
       let actual = String.from(sub.values.at(at))
       var visiting = List<String>.new()
       if actual == "nothing" || is_owned(types, actual, visiting) {
-        issue(types, "{actual} does not implement Copy, which '{name}' needs for {param}")
+        issue(types, "{source_name(actual)} does not implement Copy, which '{source_name(name)}' needs for {param}")
         declared_note(types, sig, name, param, "Copy")
         if has_drop(types, actual) { note(types, "{actual} implements Drop, so it is moved when passed by value") }
       }
@@ -9178,7 +9185,7 @@ fn item_implements(types: view Types, tree: view List<ast.AstNode>, actual: view
 }
 
 fn item_bound_help(types: view Types, tree: view List<ast.AstNode>, bound: view String, actual: view String) -> String {
-  let shown = type_terms.pretty(actual)
+  let shown = source_name(type_terms.pretty(actual))
   if bound == "Copy" {
     if has_drop(types, actual) { return "{shown} implements Drop, so it is moved when passed by value" }
     return "a {shown} holds owned data (a String or a List), so it is moved, never copied; `Copy` types are Int, Bool, Text, enums and structs of those"
@@ -9229,8 +9236,8 @@ fn generic_item(types: mut Types, tree: view List<ast.AstNode>, index: Int, name
         at = tree.at(at).end
         if item_implements(types, tree, actual, bound, 0) { continue }
         let help = item_bound_help(types, tree, bound, actual)
-        let shown = type_terms.pretty(actual)
-        issue(types, "{shown} does not implement {type_terms.pretty(bound)}, which '{name}' needs for {param}")
+        let shown = source_name(type_terms.pretty(actual))
+        issue(types, "{shown} does not implement {type_terms.pretty(bound)}, which '{source_name(name)}' needs for {param}")
         note(types, help)
         return unknown()
       }

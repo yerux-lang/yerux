@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Modules + `yerux test` regression checks.
 #   tests/mod_ok/<case>/main.yx   : native output must equal expected.out (exit code 0)
-#   tests/mod_err/<case>/main.yx  : `yerux check` must fail with stderr equal to expected.selfhost.err (the native driver's own
-#                                   saved diagnostic; expected.err is the Rust wording, see docs/MIGRATION-3.0.md)
+#   tests/mod_err/<case>/main.yx  : `yerux check` must fail with the text of expected.err (the Rust compiler's), without its
+#                                   closing summary ("N error(s). Nothing was generated.") and the driver's own `yerux-self:` line
 #   examples/12_modules           : same as an ok case (expected.out next to main.yx is tests/expected/12_modules.out)
 #   tests/test_cmd/*.yx           : `yerux test` summary + exit code
 # usage: tests/modules.sh [--bless]
@@ -31,8 +31,9 @@ check_ok examples/12_modules/main.yx tests/expected/12_modules.out
 for d in tests/mod_err/*/; do
   "$Y" check "${d}main.yx" >"$TMP/o" 2>"$TMP/err"; rc=$?
   [ $rc -ne 0 ] || { note "FAIL $d: should not compile"; continue; }
-  if [ $BLESS -eq 1 ]; then cp "$TMP/err" "${d}expected.selfhost.err"
-  elif ! cmp -s "$TMP/err" "${d}expected.selfhost.err"; then note "FAIL $d: diagnostics differ"; diff "${d}expected.selfhost.err" "$TMP/err" | head -n 8; fi
+  grep -v '^yerux-self:' "$TMP/err" >"$TMP/got"
+  head -n -2 "${d}expected.err" >"$TMP/want"
+  if ! cmp -s "$TMP/want" "$TMP/got"; then note "FAIL $d: diagnostics differ"; diff "$TMP/want" "$TMP/got" | head -n 8; fi
 done
 
 # yerux test: summary and exit code
@@ -47,6 +48,6 @@ for flag in ""; do
   "$Y" test tests/test_cmd/fail.yx --filter passes $flag >"$TMP/t.out" 2>&1 || { note "FAIL yerux test --filter $flag"; cat "$TMP/t.out"; }
 done
 
-[ $BLESS -eq 1 ] && echo "modules goldens (re)generated"
+[ $BLESS -eq 1 ] && echo "modules goldens (re)generated (mod_ok outputs; mod_err follows expected.err)"
 echo "modules/test checks: failures $fails"
 [ $fails -eq 0 ]

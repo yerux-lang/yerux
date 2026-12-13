@@ -9688,7 +9688,7 @@ fn checker_command(command: view String, artifact: view String, source: view Str
   let file = ast.decode_linked(read(artifact))
   let bindings = locals.resolve(file.nodes)
   let locations = command == "--diagnostics" || command == "--lsp-types"
-  var checked = types.check_file_located(file.nodes, bindings, command != "--types", command == "--types", limit, locations)
+  var checked = types.check_file_located(file.nodes, bindings, command != "--types", command == "--types", limit, locations || command == "--check")
   if command == "--lsp-types" {
     for row in types.lsp_rows(checked, bindings, file.nodes, limit) { print(row) }
     return 0
