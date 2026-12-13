@@ -1791,3 +1791,7 @@ reading the boundary so callers can rely on one media-type contract.
 `fn show<T: Show>(x: view T) -> String { ... }` written twice) gives `error: function 'show' is defined twice` from
 `yerux-self check` but `yerux-self build` accepts the file and produces an executable. For a duplicate generic
 function the two commands should agree: `build` has to run the same duplicate-definition check as `check`.
+
+Fixed: the duplicate-function check in `selfhost/types.yx` used `user_lines`, which is 0 for the native lowering, so every
+function counted as library code; it now uses `source_lines`. Tests: `tests/e2637_duplicate_generic_function.yx` and
+`tests/e2036_duplicate_function.yx` through `tests/selfhost_diagnostics.sh` (native `build` gives the `check` diagnostic).
