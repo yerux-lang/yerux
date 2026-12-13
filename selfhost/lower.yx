@@ -2219,7 +2219,7 @@ fn numeric_library_method(owner: view String, name: view String) -> String {
     name == "checked_mul" || name == "saturating_add" || name == "saturating_sub" || name == "saturating_mul") {
     return "m__{name}_i64"
   }
-  if owner == "Float" && (float_function(name) || name == "abs" || name == "min" || name == "max") {
+  if (owner == "Float" || owner == "Float32") && (float_function(name) || name == "abs" || name == "min" || name == "max") {
     return "m__{name}"
   }
   return String.new()
@@ -2671,7 +2671,7 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     return invoke(l, tree, nodes, -1, callee, lent, returned, false, false, -1)
   }
   let target = function_target(l, tree, node, name)
-  if target >= 0 && float_function(name) && library_math(l, tree, node, name) != name &&
+  if target >= 0 && narrowed_function(name) && library_math(l, tree, node, name) != name &&
     expression_type(l, ast.child(tree, arguments, 0)) == "Float32" {
     return narrow_math(l, tree, arguments, target)
   }
@@ -3956,6 +3956,9 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   if target >= 0 && sequence_method(l, tree, node, method_owner(l, tree, node), name) {
     // the library's function takes the sequence as its first argument
     return direct_call(l, tree, call_nodes(tree, arguments, receiver), target)
+  }
+  if target >= 0 && method_owner(l, tree, node) == "Float32" && numeric_library_method("Float32", name) != "" {
+    return narrow_nodes(l, tree, method_nodes(l, tree, node, target), target)
   }
   let adapted = user_adapter(l, tree, node)
   if target >= 0 && adapted != "" { return through_iterator(l, tree, node, target, adapted) }
@@ -8813,14 +8816,24 @@ fn request_function(l: view Lower, name: view String, pending: mut List<Instance
   pending.push(Instance { node: node, name: String.from(name), owner: String.new(), sub: type_terms.empty() })
 }
 
+fn narrowed_function(name: view String) -> Bool {
+  return float_function(name) || name == "min" || name == "max" || name == "abs"
+}
+
 // a math function of Float32: the library computes in Float, and a Float result is rounded back
 fn narrow_math(l: mut Lower, tree: view List<ast.AstNode>, arguments: Int, target: Int) -> Int {
-  var values = List<Int>.new()
+  var nodes = List<Int>.new()
   var at = arguments + 1
   while at < tree.at(arguments).end {
-    values.push(numeric(l, "S2F", expression(l, tree, at), -1))
+    nodes.push(at)
     at = tree.at(at).end
   }
+  return narrow_nodes(l, tree, nodes, target)
+}
+
+fn narrow_nodes(l: mut Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, target: Int) -> Int {
+  var values = List<Int>.new()
+  for at in nodes { values.push(numeric(l, "S2F", expression(l, tree, at), -1)) }
   let result = register(l)
   var call = instruction(ir.Kind.Call, result, -1, -1, target)
   for value in values { call.args.push(value) }
@@ -8845,7 +8858,7 @@ fn library_math(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: vi
   // a C function of the same name is the program's own
   for symbol in l.foreign { if symbol.name == name { return String.from(name) } }
   let ty = expression_type(l, ast.child(tree, ast.child(tree, node, 1), 0))
-  if ty == "Float" || (ty == "Float32" && float_function(name)) { return "m__{name}" }
+  if ty == "Float" || (ty == "Float32" && (float_function(name) || name == "min" || name == "max" || name == "abs")) { return "m__{name}" }
   if float_function(name) { return String.from(name) }
   if ty == "Int" || ty.starts_with("Int<") { return "m__{name}_i64" }
   return String.from(name)
