@@ -5616,7 +5616,16 @@ fn check_assignment(types: mut Types, tree: view List<ast.AstNode>, index: Int) 
     }
   }
   let shape_of_target = String.from(tree.at(target).tag)
-  if !types.trusted && root_place(types, tree, target) < 0 &&
+  // A zero-argument get is only known to be a Box place after its receiver is typed.
+  let getter = shape_of_target == "Method" && ast.name_at(tree, target, 1).eq("get") &&
+    child_count(tree, ast.child(tree, target, 2)) == 0
+  var left = unknown()
+  if getter {
+    let before = types.errors
+    left = infer(types, tree, target, unknown())
+    if types.errors > before { return }
+  }
+  if !types.trusted && (root_place(types, tree, target) < 0 || (getter && through_shared(types, tree, target))) &&
       (shape_of_target == "Call" || shape_of_target == "Method" || shape_of_target == "Int" || shape_of_target == "Float" ||
        shape_of_target == "Text" || shape_of_target == "Bool" || shape_of_target == "Bin") {
     point(types, tree, target)
@@ -5651,10 +5660,11 @@ fn check_assignment(types: mut Types, tree: view List<ast.AstNode>, index: Int) 
     }
     return
   }
-  var left = unknown()
-  let binding = types.identities.at(target)
-  if binding >= 0 && tree.at(target).tag == "Var" { left = String.from(types.bindings.at(binding)) }
-  else { left = infer(types, tree, target, unknown()) }
+  if !getter {
+    let binding = types.identities.at(target)
+    if binding >= 0 && shape_of_target == "Var" { left = String.from(types.bindings.at(binding)) }
+    else { left = infer(types, tree, target, unknown()) }
+  }
   let root = root_place(types, tree, target)
   var id = -1
   if root >= 0 { id = types.identities.at(root) }
