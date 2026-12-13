@@ -14,6 +14,7 @@ import std.process
 import front.ast
 import tooling.cli as cli_help
 import tooling.doc
+import tooling.host
 import tooling.module_object
 
 struct Build {
@@ -517,7 +518,7 @@ fn derived_source(build: view Build, source: view String, key: view String) -> S
   var args = List<String>.new()
   args.push(String.from(source))
   args.push(String.from("--positioned"))
-  match quietly(path.join(build.stages, "lexer"), args) {
+  match quietly(host.stage(build.stages, "lexer"), args) {
     None => { return String.new() }
     Some(tokens) => { if !write(tokens_path, tokens) { return String.new() } }
   }
@@ -525,7 +526,7 @@ fn derived_source(build: view Build, source: view String, key: view String) -> S
   args.push(String.from(tokens_path))
   args.push(String.from("--build"))
   var generated = String.new()
-  match quietly(path.join(build.stages, "parser"), args) {
+  match quietly(host.stage(build.stages, "parser"), args) {
     None => { return String.new() }
     Some(contents) => {
       let parsed = ast.decode(move contents)
@@ -547,7 +548,7 @@ fn cache_source(build: mut Build, original: view String, key: view String, shown
   let derived = derived_source(build, original, key)
   if derived.len() > 0 { source = String.from(derived) }
   let tokens_path = path.join(build.work, "tokens")
-  let lexer = path.join(build.stages, "lexer")
+  let lexer = host.stage(build.stages, "lexer")
   var args = List<String>.new()
   args.push(String.from(source))
   args.push(String.from("--positioned"))
@@ -558,7 +559,7 @@ fn cache_source(build: mut Build, original: view String, key: view String, shown
     None => { return false }
     Some(tokens) => { if !write(tokens_path, tokens) { return false } }
   }
-  let parser = path.join(build.stages, "parser")
+  let parser = host.stage(build.stages, "parser")
   args.clear()
   args.push(String.from(tokens_path))
   args.push(String.from("--build"))
@@ -570,14 +571,7 @@ fn cache_source(build: mut Build, original: view String, key: view String, shown
     None => { return false }
     Some(contents) => {
       let cache_path = path.join(build.work, key)
-      args.clear()
-      args.push(String.from("-p"))
-      args.push(String.from("--"))
-      args.push(path.parent(cache_path))
-      match invoke("mkdir", args, "creating AST cache") {
-        None => { return false }
-        Some(ok) => { if !write(cache_path, contents) { return false } }
-      }
+      if !make_directory(path.parent(cache_path), "creating AST cache") || !write(cache_path, contents) { return false }
 
       if !scan { return true }
       let parsed = ast.decode(move contents)
@@ -841,7 +835,7 @@ fn needs_sync_prelude(build: view Build, scan: view String) -> Bool {
   if !write(input, scan) { return true }
   var args = List<String>.new()
   args.push(move input)
-  match quietly(path.join(build.stages, "lexer"), args) {
+  match quietly(host.stage(build.stages, "lexer"), args) {
     None => { return true }
     Some(tokens) => {
       for row in tokens.split("\n") {
@@ -965,7 +959,8 @@ fn run_program(exe: view String, args: view List<String>) -> Int {
   return 1
 }
 
-fn host_emitter() -> String {
+fn host_emitter(stages: view String) -> String {
+  if host.windows_path(stages) { return String.from("x64") }
   var args = List<String>.new()
   args.push(String.from("-sm"))
   match invoke("uname", args, "checking native host") {
@@ -981,9 +976,10 @@ fn host_emitter() -> String {
 
 fn check_native(stages: view String, runtime: view String, emitter: view String) -> Int {
   if emitter.len() == 0 { return 2 }
-  if !fs.is_file(path.join(stages, "lower")) || !fs.is_file(path.join(stages, emitter)) ||
+  if !fs.is_file(host.stage(stages, "lower")) || !fs.is_file(host.stage(stages, emitter)) ||
       !fs.is_file(path.join(runtime, "native-library.ast")) {
-    report("--native", "install the native stages and library with selfhost/bootstrap-native.sh")
+    if host.windows_path(stages) { report("--native", "install the Windows x64 selfhost bundle with its companion stages and runtime") }
+    else { report("--native", "install the native stages and library with selfhost/bootstrap-native.sh") }
     return 1
   }
   return 0
@@ -992,7 +988,7 @@ fn check_native(stages: view String, runtime: view String, emitter: view String)
 enum DirectBuild { Built, Lower, Failed }
 
 fn emit_direct(build: view Build, source: view String, linked: view String, exe: view String) -> DirectBuild {
-  let emitter = path.join(build.stages, "native")
+  let emitter = host.stage(build.stages, "native")
   let library = path.join(build.runtime, "native-library.ast")
   let user_lines = read_text(source_path(build, source)).split("\n").len()
   let step = "emitting an executable directly from the AST for {source}"
@@ -1031,7 +1027,7 @@ fn emit_direct(build: view Build, source: view String, linked: view String, exe:
 
 fn compile_cached(build: view Build, source: view String, entry: view String,
     output: view String, mode: view String) -> Bool {
-  let resolver = path.join(build.stages, "resolve")
+  let resolver = host.stage(build.stages, "resolve")
   let linked_path = path.join(build.work, "linked.ast")
   var args = List<String>.new()
   if mode == "resolve-file" {
@@ -1048,7 +1044,7 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
       if !write(linked_path, linked) { return false }
     }
   }
-  let lower = path.join(build.stages, "lower")
+  let lower = host.stage(build.stages, "lower")
   if mode == "obj-build" && !fs.is_file(lower) { report("obj build", "the lowering stage is required"); return false }
   if mode == "types-file" || mode == "obj-build" || ((mode == "diagnostics" || mode == "lsp-types" || mode == "check") && fs.is_file(lower)) {
     args.clear()
@@ -1101,7 +1097,7 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
     if build.debug_alloc { args.push(String.from("--debug-alloc")) }
     if build.dwarf { args.push(String.from("--dwarf")) }
     if build.windows { args.push(String.from("--windows")) }
-    match invoke(path.join(build.stages, build.native_emitter), args, "emitting a native executable for {source}") {
+    match invoke(host.stage(build.stages, build.native_emitter), args, "emitting a native executable for {source}") {
       None => { return false }
       Some(ok) => { return move_output(exe, output) }
     }
@@ -1115,7 +1111,7 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
 
 fn compile_legacy_c(build: view Build, source: view String, linked_path: view String,
     output: view String, mode: view String) -> Bool {
-  let generator = path.join(build.stages, "codegen")
+  let generator = host.stage(build.stages, "codegen")
   let c_file = path.join(build.work, "program.c")
   var args = List<String>.new()
   args.push(String.from(linked_path))
@@ -1302,7 +1298,25 @@ fn publish(file: view String, output: view String, contents: view String) -> Boo
   return write(file, contents) && move_output(file, output)
 }
 
+fn make_directory(dir: view String, step: view String) -> Bool {
+  if host.windows_path(dir) {
+    match host.create_dirs(dir) {
+      Ok(value) => { return true }
+      Err(error) => { report(step, error.message); return false }
+    }
+  }
+  var args = String.from("-p,--").split(",")
+  args.push(String.from(dir))
+  return invoke("mkdir", args, step).is_some()
+}
+
 fn move_output(file: view String, output: view String) -> Bool {
+  if host.windows_path(file) {
+    match fs.rename(file, output) {
+      Ok(value) => { return true }
+      Err(error) => { report("publishing {output}", error.message); return false }
+    }
+  }
   var args = List<String>.new()
   args.push(String.from("-T"))
   args.push(String.from("--"))
@@ -1315,10 +1329,10 @@ fn move_output(file: view String, output: view String) -> Bool {
 }
 
 fn project_root(input: view String) -> String {
-  var directory = path.parent(input)
+  var directory = host.parent(input)
   while directory.len() > 0 {
     if fs.is_file(path.join(directory, "yerux.toml")) { return directory }
-    let parent = path.parent(directory)
+    let parent = host.parent(directory)
     if parent == directory { break }
     directory = String.from(parent)
   }
@@ -1365,7 +1379,7 @@ fn package_graph(stages: view String, root: view String, locked: Bool) -> List<P
 
 fn read_package_graph(stages: view String, root: view String, option: view String) -> List<ProjectPackage> {
   var packages = List<ProjectPackage>.new()
-  let tool = path.join(stages, "package_tool")
+  let tool = host.stage(stages, "package_tool")
   if !fs.is_file(tool) { report(root, "install package_tool next to yerux-self"); return packages }
   var program = String.from(tool)
   var args = List<String>.new()
@@ -1624,14 +1638,14 @@ fn run_blocks(cli: view List<String>) -> Int {
     None => { return 1 }
     Some(root) => move root
   }
-  let stages = match env.current_exe() {
+  let stages = match host.executable() {
     Err(error) => { report("locating stage binaries", error.message); return 1 }
-    Ok(exe) => path.parent(exe)
+    Ok(exe) => host.parent(exe)
   }
   let runtime = path.join(stages, "runtime")
   var emitter = String.new()
   if mode == "native" {
-    emitter = host_emitter()
+    emitter = host_emitter(stages)
     let status = check_native(stages, runtime, emitter)
     if status != 0 { return status }
   } else if !fs.is_file(path.join(runtime, "c_runtime.h")) {
@@ -1718,7 +1732,7 @@ fn run_blocks(cli: view List<String>) -> Int {
 }
 
 fn run_package_command(cli: view List<String>) -> Int {
-  let executable = match env.current_exe() {
+  let executable = match host.executable() {
     Err(error) => { report("locating stage binaries", error.message); return 1 }
     Ok(exe) => move exe
   }
@@ -1787,12 +1801,12 @@ fn run_fmt(cli: view List<String>) -> Int {
   for input in paths {
     if !source_files(input, files, false, "") { return 2 }
   }
-  let stages = match env.current_exe() {
+  let stages = match host.executable() {
     Err(error) => { report("locating stage binaries", error.message); return 1 }
-    Ok(exe) => path.parent(exe)
+    Ok(exe) => host.parent(exe)
   }
-  let formatter = path.join(stages, "fmt")
-  let lexer = path.join(stages, "lexer")
+  let formatter = host.stage(stages, "fmt")
+  let lexer = host.stage(stages, "lexer")
   var result = 0
   var args = List<String>.new()
   args.push(String.from("-d"))
@@ -1838,6 +1852,12 @@ fn run_fmt(cli: view List<String>) -> Int {
 }
 
 fn remove_work(work: view String) -> Bool {
+  if host.windows_path(work) {
+    match fs.remove_dir_all(work) {
+      Ok(value) => { return true }
+      Err(error) => { report("removing work directory", error.message); return false }
+    }
+  }
   var args = String.from("-rf,--").split(",")
   args.push(String.from(work))
   match invoke("rm", args, "removing work directory") {
@@ -1914,8 +1934,8 @@ fn run_lsp_check(cli: view List<String>, mode: view String) -> Int {
   let source = cli.at(3)
   var filename = String.from(cli.at(2))
   let project = project_root(filename)
-  let stages = match env.current_exe() {
-    Ok(exe) => path.parent(exe)
+  let stages = match host.executable() {
+    Ok(exe) => host.parent(exe)
     Err(error) => { return 1 }
   }
   var packages = List<ProjectPackage>.new()
@@ -1963,8 +1983,8 @@ fn run_lsp_import(cli: view List<String>) -> Int {
   if cli.len() != 4 { return 2 }
   let filename = cli.at(2)
   let manifest = project_root(filename)
-  let stages = match env.current_exe() {
-    Ok(exe) => path.parent(exe)
+  let stages = match host.executable() {
+    Ok(exe) => host.parent(exe)
     Err(error) => { return 1 }
   }
   var packages = List<ProjectPackage>.new()
@@ -1987,10 +2007,10 @@ fn run_lsp(cli: view List<String>) -> Int {
     if arg == "--help" || arg == "-h" { print("usage: yerux-self lsp [--stdio]"); return 0 }
     if arg != "--stdio" && arg != "--selfhost" { report("lsp", "unknown option {arg}"); return 2 }
   }
-  match env.current_exe() {
+  match host.executable() {
     Err(error) => { report("locating stage binaries", error.message); return 1 }
     Ok(exe) => {
-      let server = path.join(path.parent(exe), "lsp")
+      let server = host.stage(host.parent(exe), "lsp")
       if !fs.is_file(server) { report("lsp", "install the native lsp executable next to yerux-self"); return 1 }
       return run_program(server, List<String>.new())
     }
@@ -2017,25 +2037,28 @@ fn installed_version(stages: view String) -> String {
 
 // `yerux-self version` and `doctor`; doctor returns 1 when this installation cannot build programs
 fn run_about(command: view String) -> Int {
-  let exe = match env.current_exe() {
+  let exe = match host.executable() {
     Err(error) => { report("locating stage binaries", error.message); return 1 }
     Ok(exe) => move exe
   }
-  let stages = path.parent(exe)
+  let stages = host.parent(exe)
   let args = env.args()
-  let name = if path.file_name(args.at(0)) == "yerux" { "yerux" } else { "yerux-self" }
+  let invoked = if host.windows_path(stages) { args.at(0).replace("\\", "/") } else { String.from(args.at(0)) }
+  let called = path.file_name(invoked)
+  let name = if called == "yerux" || called == "yerux.exe" { "yerux" } else { "yerux-self" }
   print("{name} {installed_version(stages)}")
   if command == "version" { return 0 }
   print("  binary:      {exe}")
   var broken = false
   let runtime = path.join(stages, "runtime")
-  let emitter = host_emitter()
+  let emitter = host_emitter(stages)
   if check_native(stages, runtime, emitter) == 0 {
     print("  native:      ok")
   } else {
     print("  native:      MISSING")
     broken = true
   }
+  if host.windows_path(stages) { return if broken { 1 } else { 0 } }
   for tool in String.from("mkdir,mktemp,mv,rm,cp,pwd,uname,env,realpath,test,find").split(",") {
     if !on_path(tool) {
       print("  {tool}:       MISSING (needed to build)")
@@ -2072,14 +2095,14 @@ fn run_dump(cli: view List<String>) -> Int {
     return 2
   }
   let source = cli.at(2)
-  let stages = match env.current_exe() {
+  let stages = match host.executable() {
     Err(error) => { report("locating stage binaries", error.message); return 1 }
-    Ok(exe) => path.parent(exe)
+    Ok(exe) => host.parent(exe)
   }
   var args = List<String>.new()
   args.push(String.from(source))
   if command != "tokens" { args.push(String.from("--positioned")) }
-  let lexer = path.join(stages, "lexer")
+  let lexer = host.stage(stages, "lexer")
   if command == "tokens" || command == "tokens-positioned" { return run_program(lexer, args) }
   let tokens = match front_stage(lexer, args, "lexing {source}", source, source, false, "") {
     None => { return 1 }
@@ -2097,19 +2120,19 @@ fn run_dump(cli: view List<String>) -> Int {
     if command == "ast-expr" { args.push(String.from("--expr")) }
     if command == "ast-stmt" { args.push(String.from("--stmt")) }
     if command == "locals-file" {
-      match invoke(path.join(stages, "parser"), args, "parsing {source}") {
+      match invoke(host.stage(stages, "parser"), args, "parsing {source}") {
         Some(tree) => {
           let artifact = path.join(work, "file.ast")
           if write(artifact, tree) {
             args.clear()
             args.push(String.from("--locals"))
             args.push(move artifact)
-            status = run_program(path.join(stages, "lower"), args)
+            status = run_program(host.stage(stages, "lower"), args)
           }
         }
         None => {}
       }
-    } else { status = run_program(path.join(stages, "parser"), args) }
+    } else { status = run_program(host.stage(stages, "parser"), args) }
   }
   if !remove_work(work) && status == 0 { return 1 }
   return status
@@ -2245,6 +2268,25 @@ fn inspect_object(cli: view List<String>) -> Int {
   }
   let shown = cli_help.usage_error("obj")
   return 2
+}
+
+fn build_work(cwd: view String, output: view String, windows: Bool) -> Option<String> {
+  if windows {
+    match host.scratch(cwd, output) {
+      Ok(work) => { return Some(move work) }
+      Err(error) => { report("creating build directory", error.message); return None }
+    }
+  }
+  var args = List<String>.new()
+  args.push(String.from("-d"))
+  if output.len() > 0 {
+    args.push(String.from("--"))
+    args.push(path.join(path.parent(output), ".yerux-self.XXXXXX"))
+  }
+  match invoke("mktemp", args, "creating build directory") {
+    Some(created) => { return Some(created.slice(0, created.len() - 1)) }
+    None => { return None }
+  }
 }
 
 fn main() {
@@ -2408,23 +2450,33 @@ fn main() {
     if backend_c || separate || keep_c || stage || stage2 { mode = String.from("legacy-c") }
     else { mode = String.from("native") }
   }
-  let windows = target == "windows"
-  if windows && run { report("--target windows", "use build to produce a Windows executable"); env.exit(2); return }
   if target.len() > 0 && mode != "native" {
     usage()
     env.exit(2)
     return
   }
   var stages = String.new()
-  match env.current_exe() {
+  match host.executable() {
     Err(error) => { report("locating stage binaries", error.message); env.exit(1); return }
-    Ok(exe) => { stages = path.parent(exe) }
+    Ok(exe) => { stages = host.parent(exe) }
+  }
+  let windows_host = host.windows_path(stages)
+  let windows = target == "windows" || (windows_host && target.len() == 0)
+  if run && windows && !windows_host {
+    report("--target windows", "use build to produce a Windows executable")
+    env.exit(2)
+    return
+  }
+  if run && windows_host && !windows {
+    report("--target", "use build to produce an executable for a different host")
+    env.exit(2)
+    return
   }
   if runtime.len() == 0 { runtime = path.join(stages, "runtime") }
   var emitter = String.new()
   var direct_ast = false
   if mode == "native" {
-    emitter = host_emitter()
+    emitter = host_emitter(stages)
     if emitter.len() == 0 { env.exit(2); return }
     if target == "x86-64" || windows { emitter = String.from("x64") }
     else if target == "aarch64" { emitter = String.from("a64") }
@@ -2439,7 +2491,7 @@ fn main() {
       return
     }
     direct_ast = emitter == "x64" && !windows && target.len() == 0 && !native && !debug && !dwarf &&
-      !debug_alloc && !no_opt && fs.is_file(path.join(stages, "native")) && env.get_or("YERUX_SELFHOST_STAGE_STACK", "") != "1"
+      !debug_alloc && !no_opt && fs.is_file(host.stage(stages, "native")) && env.get_or("YERUX_SELFHOST_STAGE_STACK", "") != "1"
     if !direct_ast {
       let status = check_native(stages, runtime, emitter)
       if status != 0 { env.exit(status); return }
@@ -2453,7 +2505,7 @@ fn main() {
     env.exit(2)
     return
   } else if mode == "ir" {
-    if !fs.is_file(path.join(stages, "lower")) || !fs.is_file(path.join(runtime, "native-library.ast")) {
+    if !fs.is_file(host.stage(stages, "lower")) || !fs.is_file(path.join(runtime, "native-library.ast")) {
       report("ir", "install the native lowering stage and library with selfhost/bootstrap-native.sh")
       env.exit(1)
       return
@@ -2470,18 +2522,35 @@ fn main() {
     return
   }
 
-  var args = List<String>.new()
+  var cwd = String.new()
+  var absolute = String.from(input)
+  if windows_host {
+    match env.current_dir() {
+      Err(error) => { report("locating working directory", error.message); env.exit(1); return }
+      Ok(directory) => { cwd = directory.replace("\\", "/") }
+    }
+    match host.absolute(cwd, input) {
+      Err(error) => { report(input, error.message); env.exit(1); return }
+      Ok(file) => { absolute = move file; input = String.from(absolute) }
+    }
+    if output.len() > 0 {
+      match host.absolute(cwd, output) {
+        Err(error) => { report(output, error.message); env.exit(1); return }
+        Ok(file) => { output = move file }
+      }
+    }
+  } else {
+    if !path.is_absolute(input) {
+      match working_directory() {
+        None => { env.exit(1); return }
+        Some(directory) => { absolute = path.join(directory, input) }
+      }
+    }
+    absolute = path.normalize(absolute)
+  }
   let entry_file = input.ends_with(".yx")
   var project = String.new()
   var packages = List<ProjectPackage>.new()
-  var absolute = String.from(input)
-  if !path.is_absolute(input) {
-    match working_directory() {
-      None => { env.exit(1); return }
-      Some(cwd) => { absolute = path.join(cwd, input) }
-    }
-  }
-  absolute = path.normalize(absolute)
   if entry_file {
     if !stage && !object { project = project_root(absolute) }
   }
@@ -2498,6 +2567,11 @@ fn main() {
       env.exit(1)
       return
     }
+    if windows_host {
+      report(project, "project builds on Windows require package tooling")
+      env.exit(2)
+      return
+    }
     packages = package_graph(stages, project, locked)
     if packages.len() == 0 { env.exit(1); return }
   }
@@ -2505,13 +2579,7 @@ fn main() {
     let package = packages.at(0)
     if !run && output.len() == 0 && (mode == "legacy-c" || mode == "ast" || mode == "native") {
       let target = path.join(package.root, "target")
-      args.push(String.from("-p"))
-      args.push(String.from("--"))
-      args.push(String.from(target))
-      match invoke("mkdir", args, "creating project target directory") {
-        None => { env.exit(1); return }
-        Some(ok) => {}
-      }
+      if !make_directory(target, "creating project target directory") { env.exit(1); return }
       output = path.join(target, package.name)
       if mode == "ast" { output.push_str(".ast") }
       if windows { output.push_str(".exe") }
@@ -2522,7 +2590,7 @@ fn main() {
       if mode == "ast" { output = path.with_extension(input, "ast") }
       if object { output = path.with_extension(input, "yxo") }
       if mode == "legacy-c" || mode == "native" { output = path.with_extension(input, "") }
-      if windows { output = path.with_extension(input, "exe") }
+      if windows && mode == "native" { output = path.with_extension(input, "exe") }
     }
     if project.len() > 0 {
       match project_source(project, packages.at(0).root, absolute) {
@@ -2532,13 +2600,7 @@ fn main() {
     }
   }
 
-  args.clear()
-  args.push(String.from("-d"))
-  if output.len() > 0 {
-    args.push(String.from("--"))
-    args.push(path.join(path.parent(output), ".yerux-self.XXXXXX"))
-  }
-  match invoke("mktemp", args, "creating build directory") {
+  match build_work(cwd, output, windows_host) {
     None => { env.exit(1) }
     Some(created) => {
       var separate_cache = String.new()
@@ -2553,13 +2615,13 @@ fn main() {
       }
       let native_dwarf = dwarf || (debug && emitter == "x64" && !windows)
       var build = Build {
-        runtime: move runtime, stages: move stages, native_emitter: move emitter, direct_ast: direct_ast, windows: windows, root: path.parent(input),
+        runtime: move runtime, stages: move stages, native_emitter: move emitter, direct_ast: direct_ast, windows: windows, root: host.parent(input),
         packages: move packages, overlays: List<SourceOverlay>.new(), routes: String.new(), imported: String.new(),
-        work: created.slice(0, created.len() - 1), seen: List<String>.new(), object_files: List<String>.new(),
+        work: move created, seen: List<String>.new(), object_files: List<String>.new(),
         separate_cache: move separate_cache,
         keep_c: keep_c, diagnostics: false, stage: stage, debug: debug, debug_alloc: debug_alloc, dwarf: native_dwarf, optimize: !(debug || no_opt), full_ir: full_ir,
       }
-      if run { output = path.join(build.work, "run") }
+      if run { output = host.stage(build.work, "run") }
       var status = 1
       if load_objects(build, objects) && compile(build, input, output, mode) {
         status = 0
