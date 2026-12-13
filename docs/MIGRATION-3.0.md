@@ -256,6 +256,20 @@ legacy scripts (`ci_rust.sh`, `selfhost_stage2_c.sh`, `selfhost_codegen_c.sh`, `
 4. **Decide, in writing, the four open questions** (see Risks): `build --dwarf`, `build --separate`, sanitizer coverage, and
    compiler hosts other than Linux.
 
+**Status of the non-destructive part of Phase 0** (no tag, no legacy branch, nothing deleted):
+
+- Done: `tests/expected/oracle/selfhost_parity.txt` re-recorded with a fresh Rust build over the whole corpus
+  (`--record-oracle --all`, 1839 programs); `tests/record_layout.sh` freezes the Rust encoder layout
+  (`tests/expected/oracle/disasm_layout.txt`: size, code end and a hash for 629 programs; `--check` compares).
+- Done: `tests/lsp_cases.py` (row `lsp_cases`) is the port of `tests/lsp.rs` to the selfhost driver, one case per Rust test.
+  The selfhost server only passes 7 of them (diagnostics, unknown request, garbage, exit codes, unsaved imports); the other
+  21 are listed in `KNOWN` with the missing feature (documentSymbol, completion, references, rename, signatureHelp,
+  semanticTokens, codeAction, typed hover/definition, debounce, formatting errors). Those are Phase 1 work: a case
+  that starts to pass is reported so it leaves the list.
+- Done: `tests/project_cli.rs` is covered by `tests/selfhost_project_templates.sh` (the three tests: new+build+run with
+  `yerux.lock`, the seven templates with local git fixtures, unknown template and existing directory preserved).
+- Pending (not frozen yet): the a64 differential seeds, the `mutate_compile`/`fuzz_*` corpora, the tag and the legacy branch.
+
 ### Phase 1: close the native gaps that block deleting C
 
 | Gap | Today | Decision needed | Done when |
