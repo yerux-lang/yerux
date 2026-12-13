@@ -9397,3 +9397,83 @@ fn check_generic_expansion(types: mut Types, tree: view List<ast.AstNode>, funct
     if types.errors > 0 { return }
   }
 }
+
+// ---- Rows for the language server (`lower --lsp-types`): the type of every binding of the entry file and the
+// signature of every function and method the checker knows (the preludes and imports included). Fields are
+// hex-encoded so that no spelling can break the row.
+fn hex_text(text: view String) -> String {
+  let digits = String.from("0123456789abcdef")
+  var out = String.new()
+  for i in 0..text.len() {
+    let b = text.byte(i)
+    out.push_byte(digits.byte(b / 16))
+    out.push_byte(digits.byte(b % 16))
+  }
+  return move out
+}
+
+// "line:col:length" of the position of node `index` when it is written in the entry file (no file name in its `Pos`)
+fn entry_span(tree: view List<ast.AstNode>, index: Int, limit: Int) -> String {
+  var at = index + 1
+  while at < tree.at(index).end {
+    if tree.at(at).tag == "Pos" {
+      if tree.at(at).end != at + 4 { return String.new() }
+      var line = 0
+      if !tree.at(at + 1).tag.parse_int(line) || line > limit { return String.new() }
+      return "{tree.at(at + 1).tag}:{tree.at(at + 2).tag}:{tree.at(at + 3).tag}"
+    }
+    at = tree.at(at).end
+  }
+  return String.new()
+}
+
+// "line:col:length:file" (the file hex-encoded, empty for the entry file and the preludes) of node `index`
+fn node_location(tree: view List<ast.AstNode>, index: Int) -> String {
+  if index < 0 || index >= tree.len() { return String.from(":::") }
+  var at = index + 1
+  while at < tree.at(index).end {
+    if tree.at(at).tag == "Pos" {
+      var file = String.new()
+      if tree.at(at).end > at + 4 { file = String.from(tree.at(at + 4).tag) }
+      return "{tree.at(at + 1).tag}:{tree.at(at + 2).tag}:{tree.at(at + 3).tag}:{file}"
+    }
+    at = tree.at(at).end
+  }
+  return String.from(":::")
+}
+
+pub fn lsp_rows(types: view Types, bound: view locals.Locals, tree: view List<ast.AstNode>, limit: Int) -> List<String> {
+  var rows = List<String>.new()
+  for b in 0..bound.bindings.len() {
+    if b >= types.bindings.len() { break }
+    let ty = String.from(types.bindings.at(b))
+    if ty == "?" || ty.len() == 0 { continue }
+    // a `let` carries no position of its own: it is found by where its initializer starts (kind L), the rest by their own (kind P)
+    let node = bound.bindings.at(b).node
+    var kind = String.from("P")
+    var anchor = node
+    if tree.at(node).tag == "Let" {
+      kind = String.from("L")
+      anchor = ast.child(tree, node, 2)
+      if tree.at(anchor).tag == "Ascribe" { anchor = ast.child(tree, anchor, 1) }
+    }
+    // a typed parameter is found by the position of its type (kind Q), an untyped one (a closure's) by its own
+    if tree.at(node).tag == "Param" {
+      let written = ast.child(tree, node, 2)
+      if tree.at(written).tag != "_" { kind = String.from("Q"); anchor = written }
+    }
+    let span = entry_span(tree, anchor, limit)
+    if span.len() == 0 { continue }
+    rows.push("B:{kind}:{span}:{hex_text(bound.bindings.at(b).name)}:{hex_text(type_terms.pretty(numeric_type(ty)))}")
+  }
+  for s in 0..types.signatures.len() {
+    var args = String.new()
+    for a in types.signatures.at(s).args {
+      if args.len() > 0 { args.push_str(";") }
+      args.push_str("{a.mode} {type_terms.pretty(a.ty)}")
+    }
+    let location = node_location(tree, types.signatures.at(s).node)
+    rows.push("S:{hex_text(types.signatures.at(s).name)}:{hex_text(types.signatures.at(s).owner)}:{hex_text(types.signatures.at(s).receiver)}:{hex_text(args)}:{hex_text(type_terms.pretty(types.signatures.at(s).result))}:{location}")
+  }
+  return move rows
+}

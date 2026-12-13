@@ -687,6 +687,9 @@ fn item_request(params: view json.Value, documents: view List<Document>, stages:
   if !hover {
     let located = definition_engine(params, documents, stages, work)
     if located != "null" { return located }
+  } else {
+    let shown = hover_answer(params, documents, stages, work)
+    if shown != "null" { return shown }
   }
   match params {
     Obj(fields) => {
@@ -714,7 +717,7 @@ fn item_request(params: view json.Value, documents: view List<Document>, stages:
 // ---- Lexical IDE engine: references, rename, semantic tokens. Locals come from the parser's binding tree, items and
 // members from the symbol walk; there are no types, so a member is resolved through the receiver when it is a local
 // whose initializer or annotation names its type, `self`, or a type name.
-struct Scope { token_binding: List<Int>, decl_token: List<Int>, is_param: List<Bool>, names: List<String>, identities: List<Int> }
+struct Scope { token_binding: List<Int>, decl_token: List<Int>, is_param: List<Bool>, names: List<String>, identities: List<Int>, tags: List<String> }
 struct Ide { source: String, toks: List<Tok>, syms: List<Sym>, sc: Scope, aliases: List<String>, modules: List<String> }
 struct Loc { kind: Int, id: Int, exact: Bool, lib: Bool }
 
@@ -773,6 +776,17 @@ fn fill_scope(sc: mut Scope, stages: view String, work: view String, raw: view S
       let tree = ast.decode(String.from(output.stdout))
       let found = locals.resolve(tree.nodes)
       for node in 0..found.identities.len() { sc.identities.push(found.identities.at(node)) }
+      var closure_params = List<Int>.new()
+      for i in 0..tree.nodes.len() {
+        if tree.nodes.at(i).tag == "Closure" {
+          let params = ast.child(tree.nodes, i, 4)
+          var at = params + 1
+          while at < tree.nodes.at(params).end {
+            closure_params.push(at)
+            at = tree.nodes.at(at).end
+          }
+        }
+      }
       for b in 0..found.bindings.len() {
         let name = String.from(found.bindings.at(b).name)
         let node = found.bindings.at(b).node
@@ -781,6 +795,17 @@ fn fill_scope(sc: mut Scope, stages: view String, work: view String, raw: view S
         if range.len() == 3 { tok = find_token(toks, range.at(0), range.at(1)) }
         sc.decl_token.push(tok)
         sc.is_param.push(tree.nodes.at(node).tag == "Param")
+        let node_tag = String.from(tree.nodes.at(node).tag)
+        var tag = String.from("pattern")
+        if node_tag == "Let" {
+          tag = String.from("let")
+          if tree.nodes.at(ast.child(tree.nodes, node, 1)).tag == "true" { tag = String.from("var") }
+        } else if node_tag == "Param" {
+          tag = String.from("param")
+          if closure_params.contains(node) { tag = String.from("closure") }
+        } else if node_tag == "For" { tag = String.from("for") }
+        else if node_tag == "UnpackBind" { tag = String.from("tuple") }
+        sc.tags.push(move tag)
         sc.names.push(String.from(name))
         if tok >= 0 && toks.at(tok).text == name { sc.token_binding.set(tok, b) }
       }
@@ -824,7 +849,7 @@ fn analyze_source(stages: view String, work: view String, source: view String) -
       var flat = List<Sym>.new()
       let unused = collect_symbols(toks, source, 0, toks.len(), 0, flat, -1)
       var sc = Scope { token_binding: List<Int>.new(), decl_token: List<Int>.new(), is_param: List<Bool>.new(),
-        names: List<String>.new(), identities: List<Int>.new() }
+        names: List<String>.new(), identities: List<Int>.new(), tags: List<String>.new() }
       for i in 0..toks.len() { sc.token_binding.push(-1) }
       fill_scope(sc, stages, work, output.stdout, toks, source.split("\n"))
       var aliases = List<String>.new()
@@ -1170,6 +1195,36 @@ fn declaration_token(ide: view Ide, loc: view Loc) -> Int {
 }
 
 // Definition of locals, parameters, items and members that resolve inside the file.
+// The built-in types have no source file: the signatures the checker knows are written out as one so that definition
+// has somewhere to land.
+fn builtins_location(info: view TypeInfo, owner: view String, name: view String, work: view String) -> String {
+  var text = String.from("// The built-in types of the language, as the checker knows them (written by the language server).\n")
+  var line = 1
+  var found = -1
+  var owners = List<String>.new()
+  for sig in info.sigs {
+    if sig.owner.len() > 0 && sig.file.len() == 0 && !owners.contains(type_base(sig.owner)) { owners.push(type_base(sig.owner)) }
+  }
+  for known in owners {
+    text.push_str("\nimpl {known} {{\n")
+    line = line + 2
+    for i in 0..info.sigs.len() {
+      let sig = info.sigs.at(i)
+      if type_base(sig.owner) != known || sig.file.len() > 0 { continue }
+      if type_base(sig.owner) == owner && sig.name == name && found < 0 { found = line }
+      text.push_str("    {sig_text(sig)}\n")
+      line = line + 1
+    }
+    text.push_str("}}\n")
+    line = line + 1
+  }
+  if found < 0 { return String.from("null") }
+  let file = path.join(work, "builtins.yx")
+  if fs.write(file, text).is_err() { return String.from("null") }
+  let quoted = json.quote(file_uri(file))
+  return "{{\"uri\":{quoted},\"range\":{line_range(found, 7, 7 + name.len())}}}"
+}
+
 fn definition_engine(params: view json.Value, documents: view List<Document>, stages: view String, work: view String) -> String {
   var uri = String.new()
   var line = -1
@@ -1180,6 +1235,18 @@ fn definition_engine(params: view json.Value, documents: view List<Document>, st
       let ti = token_under(ide.toks, line, character)
       if ti < 0 { return String.from("null") }
       let loc = resolve(ide, ti)
+      if loc.kind == 4 && ti >= 2 {
+        match types_of(ide.source, uri, documents, stages, work) {
+          Some(info) => {
+            var ty = String.new()
+            let r = ti - 2
+            if is_id_at(ide.toks, r) && ide.sc.token_binding.at(r) >= 0 { ty = type_base(binding_checked_type(info, ide, ide.sc.token_binding.at(r))) }
+            if ty.len() == 0 { ty = receiver_type(ide, r) }
+            return builtins_location(info, ty, ide.toks.at(ti).text, work)
+          }
+          None => { return String.from("null") }
+        }
+      }
       if loc.kind != 1 && loc.kind != 2 { return String.from("null") }
       let decl = declaration_token(ide, loc)
       if decl < 0 { return String.from("null") }
@@ -1731,6 +1798,224 @@ fn completion_answer(id: view String, params: view json.Value, documents: view L
   }
 }
 
+// ---- Types from the checker (`yerux-self __lsp-types`): binding types and the signatures of functions and methods.
+struct BindingType { kind: String, line: Int, col: Int, name: String, ty: String }
+struct MemberSig { name: String, owner: String, receiver: String, args: List<String>, result: String, file: String, line: Int, col: Int }
+struct TypeInfo { bindings: List<BindingType>, sigs: List<MemberSig> }
+
+fn types_of(source: view String, uri: view String, documents: view List<Document>, stages: view String, work: view String) -> Option<TypeInfo> {
+  match document_filename(uri) {
+    None => { return None }
+    Some(filename) => {
+      let buffer = path.join(work, "document.yx")
+      if fs.write(buffer, source).is_err() { return None }
+      var args = List<String>.new()
+      args.push(String.from("__lsp-types"))
+      args.push(String.from(filename))
+      args.push(String.from(buffer))
+      if !append_overlays(args, work, filename, documents) { return None }
+      match process.run(path.join(stages, "yerux-self"), args) {
+        Err(error) => { return None }
+        Ok(output) => {
+          if output.status.code != 0 && output.status.code != 1 { return None }
+          var info = TypeInfo { bindings: List<BindingType>.new(), sigs: List<MemberSig>.new() }
+          for row in output.stdout.split("\n") {
+            let f = row.split(":")
+            if f.len() == 7 && f.at(0) == "B" {
+              var line = 0
+              var col = 0
+              if f.at(2).parse_int(line) && f.at(3).parse_int(col) {
+                info.bindings.push(BindingType { kind: String.from(f.at(1)), line: line, col: col, name: unhex(f.at(5)), ty: unhex(f.at(6)) })
+              }
+            } else if f.len() == 10 && f.at(0) == "S" {
+              var line = 0
+              var col = 0
+              if !f.at(6).parse_int(line) { line = -1 }
+              if !f.at(7).parse_int(col) { col = -1 }
+              var parts = List<String>.new()
+              let joined = unhex(f.at(4))
+              if joined.len() > 0 { for part in joined.split(";") { parts.push(String.from(part)) } }
+              info.sigs.push(MemberSig { name: unhex(f.at(1)), owner: unhex(f.at(2)), receiver: unhex(f.at(3)), args: move parts,
+                result: unhex(f.at(5)), file: unhex(f.at(9)), line: line, col: col })
+            }
+          }
+          return Some(move info)
+        }
+      }
+    }
+  }
+}
+
+// The checked type of binding `b`, or an empty string.
+fn binding_checked_type(info: view TypeInfo, ide: view Ide, b: Int) -> String {
+  let d = ide.sc.decl_token.at(b)
+  if d < 0 { return String.new() }
+  let tag = ide.sc.tags.at(b)
+  var anchor = d
+  var kind = "P"
+  if tag == "let" || tag == "var" {
+    kind = "L"
+    var j = d + 1
+    while j < ide.toks.len() && j < d + 60 && !is_sym_at(ide.toks, j, "=") { j = j + 1 }
+    if j + 1 >= ide.toks.len() { return String.new() }
+    anchor = j + 1
+  }
+  let line = ide.toks.at(anchor).line + 1
+  let col = ide.toks.at(anchor).ccol
+  if tag == "param" {
+    for row in info.bindings {
+      if row.kind == "Q" && row.line == line && row.col > col && row.name == ide.sc.names.at(b) { return String.from(row.ty) }
+    }
+  }
+  for row in info.bindings {
+    if row.kind == kind && row.line == line && row.col == col && row.name == ide.sc.names.at(b) { return String.from(row.ty) }
+  }
+  return String.new()
+}
+
+fn type_base(ty: view String) -> String {
+  let at = ty.find("<")
+  if at < 0 { return String.from(ty) }
+  return String.from(ty.slice(0, at))
+}
+
+fn param_name(index: Int, count: Int) -> String {
+  if count == 1 { return String.from("x") }
+  let letters = String.from("abcdefgh")
+  if index < 8 { return String.from(letters.slice(index, index + 1)) }
+  return "p{index}"
+}
+
+fn sig_text(sig: view MemberSig) -> String {
+  var parts = List<String>.new()
+  if sig.receiver == "View" { parts.push(String.from("view self")) }
+  else if sig.receiver == "Mut" { parts.push(String.from("mut self")) }
+  else if sig.receiver.len() > 0 { parts.push(String.from("self")) }
+  for i in 0..sig.args.len() {
+    var arg = String.from(sig.args.at(i))
+    var mode = String.new()
+    if arg.starts_with("View ") { mode = String.from("view "); arg = String.from(arg.slice(5, arg.len())) }
+    else if arg.starts_with("Mut ") { mode = String.from("mut "); arg = String.from(arg.slice(4, arg.len())) }
+    else if arg.starts_with("Own ") { arg = String.from(arg.slice(4, arg.len())) }
+    parts.push("{param_name(i, sig.args.len())}: {mode}{arg}")
+  }
+  var text = "fn {sig.name}({parts.join(", ")})"
+  if sig.result.len() > 0 && sig.result != "nothing" { text = "{text} -> {sig.result}" }
+  return move text
+}
+
+fn find_sig(info: view TypeInfo, owner: view String, name: view String) -> Int {
+  for i in 0..info.sigs.len() {
+    if type_base(info.sigs.at(i).owner) == owner && info.sigs.at(i).name == name { return i }
+  }
+  return -1
+}
+
+// The doc comment (`///` lines) written right above line `line` (0-based) of `source`.
+fn doc_comment(source: view String, line: Int) -> String {
+  let lines = source.split("\n")
+  var found = List<String>.new()
+  var i = line - 1
+  while i >= 0 && i < lines.len() {
+    let text = lines.at(i).trim()
+    if text.starts_with("///") {
+      var body = String.from(text.slice(3, text.len()))
+      if body.starts_with(" ") { body = String.from(body.slice(1, body.len())) }
+      found.push(move body)
+      i = i - 1
+    } else { break }
+  }
+  var out = String.new()
+  var k = found.len()
+  while k > 0 {
+    k = k - 1
+    if out.len() > 0 { out.push_str("\n") }
+    out.push_str(found.at(k))
+  }
+  return move out
+}
+
+fn hover_json(text: view String, range: view String) -> String {
+  let value = json.quote("```yerux\n{text}\n```")
+  return "{{\"contents\":{{\"kind\":\"markdown\",\"value\":{value}}},\"range\":{range}}}"
+}
+
+fn describe_symbol(ide: view Ide, s: Int) -> String {
+  let sym = ide.syms.at(s)
+  var text = head_text(ide, sym)
+  if sym.kind == 8 || sym.kind == 22 {
+    let first = ide.toks.at(sym.start)
+    let last = ide.toks.at(sym.end)
+    text = String.from(ide.source.slice(first.off, last.off + last.text.len()))
+  }
+  let doc = doc_comment(ide.source, ide.toks.at(sym.start).line)
+  if doc.len() > 0 { return "{text}\n\n{doc}" }
+  return move text
+}
+
+fn hover_answer(params: view json.Value, documents: view List<Document>, stages: view String, work: view String) -> String {
+  var uri = String.new()
+  var line = -1
+  var character = -1
+  var source = String.new()
+  match request_target(params, documents, stages, work, uri, line, character) {
+    None => { return String.from("null") }
+    Some(ide) => {
+      let ti = token_under(ide.toks, line, character)
+      if ti < 0 { return String.from("null") }
+      let range = tok_range(ide.toks.at(ti))
+      let loc = resolve(ide, ti)
+      if loc.kind == 1 {
+        let tag = String.from(ide.sc.tags.at(loc.id))
+        let name = String.from(ide.sc.names.at(loc.id))
+        if tag == "closure" { return hover_json("(closure parameter) {name}", range) }
+        if tag == "tuple" { return hover_json("(tuple element) {name}", range) }
+        if tag == "pattern" { return hover_json("(pattern binding) {name}", range) }
+        var ty = String.new()
+        match types_of(ide.source, uri, documents, stages, work) {
+          Some(info) => { ty = binding_checked_type(info, ide, loc.id) }
+          None => {}
+        }
+        var prefix = String.from("let")
+        if tag == "var" { prefix = String.from("var") }
+        else if tag == "param" { prefix = String.from("(parameter)") }
+        else if tag == "for" { prefix = String.from("(loop variable)") }
+        if ty.len() > 0 { return hover_json("{prefix} {name}: {ty}", range) }
+        return hover_json("{prefix} {name}", range)
+      }
+      if loc.kind == 2 { return hover_json(describe_symbol(ide, loc.id), range) }
+      if loc.kind == 3 {
+        let name = String.from(ide.toks.at(ti).text)
+        for document in documents {
+          if document.uri != uri { continue }
+          match module_source_ide(documents, document, ide.modules.at(loc.id), stages, work) {
+            Some(other) => {
+              let top = top_symbol(other, name)
+              if top >= 0 { return hover_json(describe_symbol(other, top), range) }
+            }
+            None => {}
+          }
+        }
+        return String.from("null")
+      }
+      if loc.kind == 4 && ti >= 2 {
+        match types_of(ide.source, uri, documents, stages, work) {
+          Some(info) => {
+            var ty = String.new()
+            let r = ti - 2
+            if is_id_at(ide.toks, r) && ide.sc.token_binding.at(r) >= 0 { ty = type_base(binding_checked_type(info, ide, ide.sc.token_binding.at(r))) }
+            if ty.len() == 0 { ty = receiver_type(ide, r) }
+            let sig = find_sig(info, ty, ide.toks.at(ti).text)
+            if sig >= 0 { return hover_json(sig_text(info.sigs.at(sig)), range) }
+          }
+          None => {}
+        }
+      }
+      return String.from("null")
+    }
+  }
+}
+
 fn in_for_header(toks: view List<Tok>, i: Int) -> Bool {
   var j = i
   while j > 0 {
@@ -1904,7 +2189,7 @@ fn formatting(id: view String, params: view json.Value, documents: view List<Doc
 }
 
 // ---- textDocument/documentSymbol: a token walk over the positioned lexer rows (no checker needed).
-struct Tok { line: Int, col: Int, tag: String, text: String, off: Int }
+struct Tok { line: Int, col: Int, ccol: Int, tag: String, text: String, off: Int }
 
 fn continuation(source: view String, at: Int) -> Bool {
   if at >= source.len() { return false }
@@ -1928,7 +2213,7 @@ fn lex_tokens(source: view String, raw: view String) -> List<Tok> {
     // The lexer invents names and brackets at the start of an interpolated string: they are not in the source.
     if (fields.at(2) == "Id" || fields.at(2) == "Sym") && (off < 0 || off + text.len() > source.len() || continuation(source, off) ||
         continuation(source, off + text.len()) || !source.slice(off, off + text.len()).eq(text)) { continue }
-    toks.push(Tok { line: line - 1, col: utf16_column(lines.at(line - 1), column - 1), tag: String.from(fields.at(2)),
+    toks.push(Tok { line: line - 1, col: utf16_column(lines.at(line - 1), column - 1), ccol: column, tag: String.from(fields.at(2)),
       text: String.from(text), off: off })
   }
   return move toks
