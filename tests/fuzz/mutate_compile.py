@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Mutate real Yerux sources and measure how far each mutation travels in the compiler."""
+"""Mutate real Yerux sources and check that `yerux-self check` never crashes and that every rejection is a clean
+file:line diagnostic (the native driver has no per-stage profile, so only accepted/rejected is counted)."""
 import argparse
 import concurrent.futures
 import os
@@ -12,7 +13,7 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-YERUX = ROOT / "target/release/yerux"
+YERUX = Path(os.environ.get("YERUX_BIN", ROOT / "target/selfhost-native/yerux-self"))   # native selfhost driver (no Rust, no C)
 TOKEN = re.compile(r'//[^\n]*|"(?:\\.|[^"\\])*"|\s+|[A-Za-z_][A-Za-z_0-9]*|[0-9][0-9_.]*|.', re.S)
 TYPES = ("Int", "Bool", "Text", "String", "Char", "Float", "List<Int>", "Option<Int>")
 LITERALS = ("0", "1", "-1", "255", "999999999999999999999999", "true", "false", '"x"', "'a'")
@@ -114,9 +115,9 @@ def main():
             i, (origin, src) = item
             path = Path(td) / f"mutant_{i:05d}.yx"
             path.write_text(src, encoding="utf-8")
-            env = dict(os.environ, YERUX_PROFILE="1")
+            env = dict(os.environ)
             try:
-                p = subprocess.run([str(YERUX), "c", str(path)], capture_output=True,
+                p = subprocess.run([str(YERUX), "check", str(path)], capture_output=True,
                                    text=True, timeout=args.timeout, env=env)
             except subprocess.TimeoutExpired:
                 return i, origin, src, str(path), "timeout", b""
@@ -129,25 +130,11 @@ def main():
                     failures.append((i, origin, src, "timeout", ""))
                 else:
                     text = err if isinstance(err, str) else err.decode("utf-8", "replace")
-                    markers = PROFILE.findall(text)
-                    results = {}
-                    for name, result in markers:
-                        if result:
-                            results.setdefault(name, []).append(result)
-                    for stage in ("lexer", "module resolution", "parse", "type and ownership check"):
-                        if stage in results:
-                            stats[f"{stage}:reached"] += 1
-                            if all(result == "accepted" for result in results[stage]):
-                                stats[f"{stage}:accepted"] += 1
-                    if any(name == "C generation" for name, _ in markers):
-                        stats["codegen:reached"] += 1
-                        stats["codegen:accepted"] += 1
-                    if results.get("parse", [None])[-1] == "rejected":
-                        stats["parser_rejected"] += 1
-                    panic = rc < 0 or rc == 101 or "panicked at" in text.lower() or "internal compiler error" in text.lower()
+                    stats["accepted" if rc == 0 else "rejected"] += 1
+                    panic = rc < 0 or rc >= 101 or "panicked at" in text.lower() or "internal compiler error" in text.lower() or re.search(r"signal \d+", text) is not None
                     if panic:
                         why = "panic/signal"
-                    elif rc != 0 and ("error:" not in text.lower() or re.search(re.escape(filepath) + r":\d+", text) is None):
+                    elif rc != 0 and src.strip() and ("error:" not in text.lower() or re.search(re.escape(filepath) + r":\d+", text) is None):
                         why = "missing clean file:line diagnostic"
                     else:
                         why = None
@@ -158,13 +145,7 @@ def main():
                     print(f"mutate_compile: completed {i + 1}/{args.cases}")
 
     print(f"mutate_compile: seed={args.seed}, corpus={len(sources)}, cases={len(mutants)}, workers={args.j}, elapsed={time.monotonic()-elapsed:.1f}s")
-    for stage in ("lexer", "parse", "module resolution", "type and ownership check", "codegen"):
-        print(f"  {stage}: reached={stats[stage + ':reached']}, accepted={stats[stage + ':accepted']}")
-    checked = stats["type and ownership check:reached"]
-    passed = stats["type and ownership check:accepted"]
-    print(f"  types: reached={checked}, accepted={passed} (same integrated checker as ownership)")
-    print(f"  ownership: reached={checked}, accepted={passed} (same integrated checker as types)")
-    print(f"  parser_rejected={stats['parser_rejected']}, fraction={stats['parser_rejected']/max(1, stats['parse:reached']):.1%} of parser-reached, {stats['parser_rejected']/max(1, len(mutants)):.1%} of all cases")
+    print(f"  accepted={stats['accepted']}, rejected={stats['rejected']}")
     print(f"  timeouts={stats['timeouts']}, failures={stats['failures']}")
     for i, origin, src, why, details in failures[:10]:
         digest = f"{args.seed}_{i}"

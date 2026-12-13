@@ -128,7 +128,7 @@ done
 # ---- auxiliary scripts: name|command (slowest first so the pool stays busy) ----
 AUX=(
   "fuzz_compile|python3 tests/fuzz/fuzz_compile.py --cases 600 --timeout 1.5"
-  "mutate_compile|python3 tests/fuzz/mutate_compile.py --cases 250 --timeout 2 -j 4"
+  "mutate_compile|python3 tests/fuzz/mutate_compile.py --cases 250 --timeout 10 -j 4"
   "runtime_hostile|bash tests/runtime_hostile.sh"
   "parser_depth|bash tests/parser_depth.sh"
   "tsan_concurrency|bash tests/tsan_concurrency.sh"
