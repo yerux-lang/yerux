@@ -48,6 +48,29 @@ archivo. El emisor comprueba el resultado bajo Wine y devuelve un error si
 falta el enlace. Para probar un subconjunto del corpus se puede usar
 `--match`. [Implementación de Wine 10.0](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/kernelbase/file.c#L904-L911)
 
+## Compilador nativo para Windows x64
+
+En Linux x86-64, este comando reconstruye el compilador a partir del seed
+firmado y genera un directorio listo para copiar a Windows.
+
+```bash
+bash tools/build_windows_selfhost.sh target/yerux-windows-x64
+```
+
+El paquete contiene `yerux.exe`, las etapas del compilador y `runtime/`.
+Windows admite `yerux.exe --version`, `doctor`, `check`, `build` y `run`
+para archivos con imports locales o de la biblioteca estándar. `build`
+genera un PE x64 por defecto. El driver ubica sus etapas por la ruta
+Unicode del ejecutable y usa directorios temporales propios, publicación
+por renombrado y procesos nativos. El runtime usa una reserva de pila de
+64 MiB al emitir las etapas.
+
+El job `windows-selfhost` prueba en Windows el paquete generado en Linux.
+La misma prueba se puede ejecutar desde Linux con
+`python3 tests/windows_selfhost.py target/yerux-windows-x64 --wine wine`.
+Quedan pendientes los proyectos con manifiesto y sus dependencias, las
+herramientas auxiliares y el instalador de release.
+
 ## Imagen y ABI
 
 - Reutilizar la selección de instrucciones x64, el IR y los parches de saltos

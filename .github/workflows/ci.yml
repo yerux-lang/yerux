@@ -103,6 +103,33 @@ jobs:
           name: release-check-dist
           path: dist
       - run: bash tests/install_selfhost_release.sh dist
+  windows-selfhost-bundle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/yerux-seed
+          key: seed-${{ hashFiles('selfhost/seed.pin') }}
+      - run: bash tools/build_windows_selfhost.sh target/yerux-windows-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yerux-windows-x64
+          path: target/yerux-windows-x64/
+          retention-days: 3
+          if-no-files-found: error
+  windows-selfhost:
+    needs: windows-selfhost-bundle
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: yerux-windows-x64
+          path: target/yerux-windows-x64
+      - run: python tests/windows_selfhost.py target/yerux-windows-x64
   rust-legacy:
     # OPTIONAL: the Rust compiler is legacy until 3.0.0. Its own gate (clippy, cargo test, the suite on a Rust-built
     # seed) and the two checks that exist only for the Rust encoders (disasm_check, a64_all). Never blocks a merge.

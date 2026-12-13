@@ -1,0 +1,98 @@
+// Host paths for the compiler driver. The standard path module uses slash separators.
+import std.crypto
+import std.env
+import std.fs
+import std.io
+import std.path
+
+fn separator(b: Int) -> Bool { return b == 47 || b == 92 }
+
+fn drive(p: view String) -> Bool {
+  if p.len() < 2 || p.byte(1) != 58 { return false }
+  let letter = p.byte(0)
+  return (letter >= 65 && letter <= 90) || (letter >= 97 && letter <= 122)
+}
+
+pub fn windows_path(p: view String) -> Bool {
+  return (drive(p) && p.len() >= 3 && separator(p.byte(2))) ||
+    (p.len() >= 2 && separator(p.byte(0)) && separator(p.byte(1)))
+}
+
+pub fn executable() -> Result<String, io.IoError> {
+  let image = env.current_exe()?
+  if windows_path(image) { return Ok(image.replace("\\", "/")) }
+  return Ok(move image)
+}
+
+pub fn stage(stages: view String, name: view String) -> String {
+  if windows_path(stages) { return path.join(stages, "{name}.exe") }
+  return path.join(stages, name)
+}
+
+// Length of a normalized drive or UNC share prefix, excluding the separating slash.
+fn volume_end(p: view String) -> Int {
+  if drive(p) { return 2 }
+  var parts = 0
+  for i in 2..p.len() {
+    if p.byte(i) == 47 {
+      parts = parts + 1
+      if parts == 2 { return i }
+    }
+  }
+  return p.len()
+}
+
+pub fn parent(p: view String) -> String {
+  let dir = path.parent(p)
+  if !windows_path(p) { return move dir }
+  let end = volume_end(p)
+  if dir.len() <= end { return "{p.slice(0, end)}/" }
+  return move dir
+}
+
+// Resolve a Windows path against the current directory. Volume roots bound "..".
+pub fn absolute(cwd: view String, input: view String) -> Result<String, io.IoError> {
+  let name = input.replace("\\", "/")
+  var full = String.new()
+  if windows_path(name) { full = String.from(name) }
+  else if drive(name) {
+    return Err(io.custom_error(io.IoErrorKind.InvalidInput, "provide an absolute drive path"))
+  } else if name.starts_with("/") {
+    full = "{cwd.slice(0, volume_end(cwd))}{name}"
+  } else { full = path.join(cwd, name) }
+  let end = volume_end(full)
+  let tail = path.normalize("/{full.slice(end, full.len())}")
+  return Ok("{full.slice(0, end)}{tail}")
+}
+
+pub fn create_dirs(dir: view String) -> Result<Int, io.IoError> {
+  if fs.is_dir(dir) { return Ok(0) }
+  let base = parent(dir)
+  if base != dir && base.len() > 0 { let created = create_dirs(base)? }
+  match fs.create_dir(dir) {
+    Ok(value) => { return Ok(value) }
+    Err(error) => {
+      if error.kind == io.IoErrorKind.AlreadyExists && fs.is_dir(dir) { return Ok(0) }
+      return Err(move error)
+    }
+  }
+}
+
+pub fn scratch(cwd: view String, destination: view String) -> Result<String, io.IoError> {
+  var directory = String.new()
+  if destination.len() > 0 { directory = parent(destination) }
+  else {
+    var temp = env.get_or("TEMP", "")
+    if temp.len() == 0 { temp = env.get_or("TMP", "") }
+    directory = absolute(cwd, temp)?
+  }
+  for attempt in 0..8 {
+    let suffix = crypto.random_hex(12)?
+    let work = path.join(directory, ".yerux-self.{suffix}")
+    match fs.create_dir(work) {
+      Ok(value) => { return Ok(move work) }
+      Err(error) => { if error.kind != io.IoErrorKind.AlreadyExists { return Err(move error) } }
+    }
+  }
+  return Err(io.custom_error(io.IoErrorKind.AlreadyExists, "could not reserve a temporary directory"))
+}

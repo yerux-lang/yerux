@@ -341,6 +341,22 @@ that the selfhost compiler reads, the `cli_commands.tsv` and `README.md`. They m
 3. Keep `src/` as an empty directory? No: after Phase 4 it is gone; a project template that expects `src/main.yx` is about
    the *user's* project, not this one.
 
+### Windows x64 host for 3.0.0
+
+The signed-seed Linux compiler can cross-build a selfhost Windows x64
+bundle with `tools/build_windows_selfhost.sh`. The bundle contains
+`yerux.exe`, five companion stages, the standard library and the native
+library AST. The PE runtime obtains the process image with
+`GetModuleFileNameW` and sets a larger stack reserve for compiler stages.
+
+The Windows driver defaults to PE and uses native file and subprocess
+operations for standalone sources with local and standard library imports.
+The `windows-selfhost` CI job consumes the Linux-built bundle on Windows
+x64 and checks version, diagnostics, build and run with Unicode paths and
+only system tools on PATH. The remaining release work covers project
+manifests, package locks, Git dependencies, recursive source discovery and
+a Windows stage rebuild gate. [PE runtime and bundle](WINDOWS_SELFHOST.md)
+
 ### Phase 4: delete the Rust implementation
 
 One commit per bullet, in this order:
@@ -376,7 +392,8 @@ One commit per bullet, in this order:
 
 | Risk | Why | Mitigation |
 |---|---|---|
-| **No compiler on Windows or macOS hosts** | the selfhost driver runs on Linux x86-64 and AArch64 only; `install.sh` already has no macOS path; the `windows` job (Rust on `windows-latest`) is the only host support | state it in the release notes and `docs/WINDOWS.md`: Windows PE executables are *cross-compiled* from Linux (`build --target windows`, `selfhost_pe.sh`); WSL is the Windows story. Decide before Phase 4 if a Windows host driver is a 3.0 goal; if it is, it blocks the tag |
+| **Windows host compiler** | Windows x64 bundle supports standalone sources | ship after the native Windows job passes and the remaining project and packaging work is complete |
+| **macOS host** | `install.sh` has no macOS path | document the supported hosts in the release notes |
 | **Seed chain** | after Rust is gone the signed seed is the only root; a seed that cannot compile the new sources breaks every fresh checkout | Phase 5.1; keep `legacy/rust-2.x` and the `rust-last` tag so an old seed can be rebuilt; never delete a released seed |
 | **Coverage lost in the port** | `tests/lsp.rs` (28 tests), `project_cli.rs`, the C-output ASan/UBSan, `disasm_check`, `a64` differential | Phase 0.3 and the Phase 1 table decide each one in writing; none is deleted without a named replacement or an explicit "dropped" line in the CHANGELOG |
 | **Moving `stdlib/std`** | ten scripts and the embedded library AST name it; goldens contain paths | Phase 3 is its own branch and runs `ci.sh`, the fixed point and the five golden updates; revert is one `git revert` |
