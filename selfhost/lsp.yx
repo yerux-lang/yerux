@@ -684,6 +684,10 @@ fn lookup_item(document: view Document, documents: view List<Document>, position
 
 fn item_request(params: view json.Value, documents: view List<Document>, stages: view String,
     work: view String, hover: Bool) -> String {
+  if !hover {
+    let located = definition_engine(params, documents, stages, work)
+    if located != "null" { return located }
+  }
   match params {
     Obj(fields) => {
       let metadata = json.find(fields, "textDocument")
@@ -705,6 +709,1124 @@ fn item_request(params: view json.Value, documents: view List<Document>, stages:
     _ => {}
   }
   return String.from("null")
+}
+
+// ---- Lexical IDE engine: references, rename, semantic tokens. Locals come from the parser's binding tree, items and
+// members from the symbol walk; there are no types, so a member is resolved through the receiver when it is a local
+// whose initializer or annotation names its type, `self`, or a type name.
+struct Scope { token_binding: List<Int>, decl_token: List<Int>, is_param: List<Bool>, names: List<String>, identities: List<Int> }
+struct Ide { source: String, toks: List<Tok>, syms: List<Sym>, sc: Scope, aliases: List<String>, modules: List<String> }
+struct Loc { kind: Int, id: Int, exact: Bool, lib: Bool }
+
+fn no_loc() -> Loc { return Loc { kind: 0, id: -1, exact: true, lib: false } }
+
+fn is_keyword(name: view String) -> Bool {
+  let words = String.from("fn let var if else while for in return match struct enum trait impl import pub move view mut defer break continue unsafe spawn parallel scope true false const type test as dyn derive extern link comptime")
+  for word in words.split(" ") {
+    if word == name { return true }
+  }
+  return false
+}
+
+fn is_upper(text: view String) -> Bool {
+  return text.len() > 0 && text.byte(0) >= 65 && text.byte(0) <= 90
+}
+
+fn tok_len(t: view Tok) -> Int { return utf16_column(t.text, t.text.len()) }
+
+fn tok_range(t: view Tok) -> String { return line_range(t.line, t.col, t.col + tok_len(t)) }
+
+fn find_token(toks: view List<Tok>, line: Int, col: Int) -> Int {
+  var lo = 0
+  var hi = toks.len()
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    let t = toks.at(mid)
+    if t.line < line || (t.line == line && t.col < col) { lo = mid + 1 } else { hi = mid }
+  }
+  if lo < toks.len() && toks.at(lo).line == line && toks.at(lo).col == col { return lo }
+  return -1
+}
+
+fn token_under(toks: view List<Tok>, line: Int, character: Int) -> Int {
+  var near = -1
+  for i in 0..toks.len() {
+    let t = toks.at(i)
+    if t.line != line || t.tag != "Id" { continue }
+    if character >= t.col && character < t.col + tok_len(t) { return i }
+    if character == t.col + tok_len(t) { near = i }
+  }
+  return near
+}
+
+fn fill_scope(sc: mut Scope, stages: view String, work: view String, raw: view String, toks: view List<Tok>,
+    lines: view List<String>) {
+  let token_file = path.join(work, "tokens")
+  if fs.write(token_file, raw).is_err() { return }
+  var args = List<String>.new()
+  args.push(String.from(token_file))
+  args.push(String.from("--bindings"))
+  match process.run(path.join(stages, "parser"), args) {
+    Err(error) => {}
+    Ok(output) => {
+      if output.status.code != 0 { return }
+      let tree = ast.decode(String.from(output.stdout))
+      let found = locals.resolve(tree.nodes)
+      for node in 0..found.identities.len() { sc.identities.push(found.identities.at(node)) }
+      for b in 0..found.bindings.len() {
+        let name = String.from(found.bindings.at(b).name)
+        let node = found.bindings.at(b).node
+        let range = binding_range(tree.nodes, node, lines, name)
+        var tok = -1
+        if range.len() == 3 { tok = find_token(toks, range.at(0), range.at(1)) }
+        sc.decl_token.push(tok)
+        sc.is_param.push(tree.nodes.at(node).tag == "Param")
+        sc.names.push(String.from(name))
+        if tok >= 0 && toks.at(tok).text == name { sc.token_binding.set(tok, b) }
+      }
+      for node in 0..found.identities.len() {
+        let id = found.identities.at(node)
+        if id < 0 { continue }
+        let name = String.from(found.bindings.at(id).name)
+        let range = binding_range(tree.nodes, node, lines, name)
+        if range.len() != 3 { continue }
+        let tok = find_token(toks, range.at(0), range.at(1))
+        if tok >= 0 && toks.at(tok).text == name { sc.token_binding.set(tok, id) }
+      }
+    }
+  }
+}
+
+fn scan_imports(toks: view List<Tok>, aliases: mut List<String>, modules: mut List<String>) {
+  for i in 0..toks.len() {
+    if toks.at(i).tag != "Id" || toks.at(i).text != "import" || is_sym_at(toks, i - 1, ".") { continue }
+    var j = i + 1
+    if !is_id_at(toks, j) { continue }
+    var name = String.from(toks.at(j).text)
+    var module = String.from(name)
+    while is_sym_at(toks, j + 1, ".") && is_id_at(toks, j + 2) {
+      j = j + 2
+      name = String.from(toks.at(j).text)
+      module.push_str(".{name}")
+    }
+    if is_id_at(toks, j + 1) && toks.at(j + 1).text == "as" && is_id_at(toks, j + 2) { name = String.from(toks.at(j + 2).text) }
+    aliases.push(move name)
+    modules.push(move module)
+  }
+}
+
+fn analyze_source(stages: view String, work: view String, source: view String) -> Option<Ide> {
+  match lex_source(stages, work, source) {
+    None => { return None }
+    Some(output) => {
+      if output.status.code != 0 { return None }
+      let toks = lex_tokens(source, output.stdout)
+      var flat = List<Sym>.new()
+      let unused = collect_symbols(toks, source, 0, toks.len(), 0, flat, -1)
+      var sc = Scope { token_binding: List<Int>.new(), decl_token: List<Int>.new(), is_param: List<Bool>.new(),
+        names: List<String>.new(), identities: List<Int>.new() }
+      for i in 0..toks.len() { sc.token_binding.push(-1) }
+      fill_scope(sc, stages, work, output.stdout, toks, source.split("\n"))
+      var aliases = List<String>.new()
+      var modules = List<String>.new()
+      scan_imports(toks, aliases, modules)
+      return Some(Ide { source: String.from(source), toks: move toks, syms: move flat, sc: move sc,
+        aliases: move aliases, modules: move modules })
+    }
+  }
+}
+
+fn alias_index(ide: view Ide, name: view String) -> Int {
+  for i in 0..ide.aliases.len() {
+    if ide.aliases.at(i) == name { return i }
+  }
+  return -1
+}
+
+fn impl_target(ide: view Ide, s: Int) -> String {
+  let sym = ide.syms.at(s)
+  var i = sym.name_tok + 1
+  var angle = 0
+  var first = String.new()
+  var target = String.new()
+  var after_for = false
+  while i <= sym.end && i < ide.toks.len() {
+    let t = ide.toks.at(i)
+    if t.tag == "Sym" {
+      if t.text == "{{" { break }
+      if t.text == "<" { angle = angle + 1 }
+      else if t.text == ">" && angle > 0 { angle = angle - 1 }
+      else if t.text == ">>" && angle > 1 { angle = angle - 2 }
+    } else if t.tag == "Id" && angle == 0 {
+      if t.text == "for" { after_for = true }
+      else if after_for && target.len() == 0 { target = String.from(t.text) }
+      else if !after_for && first.len() == 0 && t.text != "pub" { first = String.from(t.text) }
+    }
+    i = i + 1
+  }
+  if target.len() > 0 { return move target }
+  return move first
+}
+
+fn enclosing_impl(ide: view Ide, ti: Int) -> Int {
+  for s in 0..ide.syms.len() {
+    let sym = ide.syms.at(s)
+    if sym.kind == 5 && sym.start <= ti && ti <= sym.end { return s }
+  }
+  return -1
+}
+
+fn is_user_type(ide: view Ide, name: view String) -> Bool {
+  for sym in ide.syms {
+    if sym.parent < 0 && sym.name == name && (sym.kind == 23 || sym.kind == 10 || sym.kind == 11) { return true }
+  }
+  return false
+}
+
+// The symbol of the member `name` of the type `ty`, or -1.
+fn member_of(ide: view Ide, ty: view String, name: view String) -> Int {
+  for s in 0..ide.syms.len() {
+    let sym = ide.syms.at(s)
+    if sym.name != name || sym.parent < 0 { continue }
+    let owner = ide.syms.at(sym.parent)
+    if sym.kind == 8 && owner.kind == 23 && owner.name == ty { return s }
+    if sym.kind == 22 && owner.kind == 10 && owner.name == ty { return s }
+    if sym.kind == 6 && owner.kind == 11 && owner.name == ty { return s }
+    if sym.kind == 6 && owner.kind == 5 && impl_target(ide, sym.parent) == ty { return s }
+  }
+  return -1
+}
+
+fn binding_type(ide: view Ide, binding: Int) -> String {
+  let d = ide.sc.decl_token.at(binding)
+  if d < 0 { return String.new() }
+  var i = d + 1
+  if is_sym_at(ide.toks, i, ":") {
+    i = i + 1
+    while is_id_at(ide.toks, i) && (ide.toks.at(i).text == "view" || ide.toks.at(i).text == "mut" || ide.toks.at(i).text == "own") { i = i + 1 }
+    if is_id_at(ide.toks, i) && is_upper(ide.toks.at(i).text) { return String.from(ide.toks.at(i).text) }
+    return String.new()
+  }
+  if is_sym_at(ide.toks, i, "=") && is_id_at(ide.toks, i + 1) && is_upper(ide.toks.at(i + 1).text) {
+    let after = i + 2
+    if is_sym_at(ide.toks, after, "{{") || is_sym_at(ide.toks, after, ".") || is_sym_at(ide.toks, after, "<") {
+      return String.from(ide.toks.at(i + 1).text)
+    }
+  }
+  return String.new()
+}
+
+fn receiver_type(ide: view Ide, r: Int) -> String {
+  if r < 0 || !is_id_at(ide.toks, r) { return String.new() }
+  let text = String.from(ide.toks.at(r).text)
+  if text == "self" {
+    let s = enclosing_impl(ide, r)
+    if s >= 0 { return impl_target(ide, s) }
+    return String.new()
+  }
+  let b = ide.sc.token_binding.at(r)
+  if b >= 0 { return binding_type(ide, b) }
+  if is_upper(text) && is_user_type(ide, text) { return String.from(text) }
+  return String.new()
+}
+
+// The type named before the `{` of the struct literal or pattern that encloses token `ti`.
+fn literal_type(toks: view List<Tok>, ti: Int) -> String {
+  var depth = 0
+  var j = ti
+  while j > 0 {
+    j = j - 1
+    if is_sym_at(toks, j, ")") || is_sym_at(toks, j, "]") || is_sym_at(toks, j, "}}") { depth = depth + 1 }
+    else if is_sym_at(toks, j, "(") || is_sym_at(toks, j, "[") {
+      depth = depth - 1
+      if depth < 0 { return String.new() }
+    } else if is_sym_at(toks, j, "{{") {
+      if depth == 0 {
+        if j > 0 && is_id_at(toks, j - 1) && is_upper(toks.at(j - 1).text) { return String.from(toks.at(j - 1).text) }
+        return String.new()
+      }
+      depth = depth - 1
+    }
+  }
+  return String.new()
+}
+
+fn top_symbol(ide: view Ide, name: view String) -> Int {
+  for s in 0..ide.syms.len() {
+    let sym = ide.syms.at(s)
+    if sym.parent < 0 && sym.kind != 5 && sym.name == name { return s }
+  }
+  return -1
+}
+
+fn member_count(ide: view Ide, name: view String) -> Int {
+  var n = 0
+  for sym in ide.syms {
+    if sym.parent >= 0 && sym.name == name && (sym.kind == 6 || sym.kind == 8) { n = n + 1 }
+  }
+  return n
+}
+
+fn sym_loc(s: Int) -> Loc { return Loc { kind: 2, id: s, exact: true, lib: false } }
+
+fn resolve(ide: view Ide, ti: Int) -> Loc {
+  if !is_id_at(ide.toks, ti) { return no_loc() }
+  let name = String.from(ide.toks.at(ti).text)
+  if is_keyword(name) { return no_loc() }
+  let b = ide.sc.token_binding.at(ti)
+  if b >= 0 { return Loc { kind: 1, id: b, exact: true, lib: false } }
+  for s in 0..ide.syms.len() {
+    if ide.syms.at(s).name_tok == ti && ide.syms.at(s).kind != 5 { return sym_loc(s) }
+  }
+  if ti >= 2 && is_sym_at(ide.toks, ti - 1, ".") {
+    let r = ti - 2
+    if is_id_at(ide.toks, r) {
+      let alias = alias_index(ide, ide.toks.at(r).text)
+      if alias >= 0 && ide.sc.token_binding.at(r) < 0 {
+        return Loc { kind: 3, id: alias, exact: true, lib: ide.modules.at(alias).starts_with("std") }
+      }
+    }
+    let ty = receiver_type(ide, r)
+    if ty.len() > 0 {
+      let m = member_of(ide, ty, name)
+      if m >= 0 { return sym_loc(m) }
+      if is_user_type(ide, ty) { return no_loc() }
+      return Loc { kind: 4, id: -1, exact: true, lib: true }
+    }
+    for s in 0..ide.syms.len() {
+      let sym = ide.syms.at(s)
+      if sym.name == name && sym.parent >= 0 && (sym.kind == 6 || sym.kind == 8) {
+        return Loc { kind: 2, id: s, exact: false, lib: false }
+      }
+    }
+    return Loc { kind: 4, id: -1, exact: true, lib: true }
+  }
+  if ti > 0 && is_sym_at(ide.toks, ti + 1, ":") && (is_sym_at(ide.toks, ti - 1, "{{") || is_sym_at(ide.toks, ti - 1, ",")) {
+    let ty = literal_type(ide.toks, ti)
+    if ty.len() > 0 {
+      let m = member_of(ide, ty, name)
+      if m >= 0 { return sym_loc(m) }
+      return no_loc()
+    }
+  }
+  let top = top_symbol(ide, name)
+  if top >= 0 { return sym_loc(top) }
+  for s in 0..ide.syms.len() {
+    if ide.syms.at(s).kind == 22 && ide.syms.at(s).name == name { return sym_loc(s) }
+  }
+  return no_loc()
+}
+
+fn same_loc(a: view Loc, b: view Loc) -> Bool {
+  return a.kind == b.kind && a.id == b.id
+}
+
+fn loc_name(ide: view Ide, loc: view Loc) -> String {
+  if loc.kind == 1 { return String.from(ide.sc.names.at(loc.id)) }
+  if loc.kind == 2 { return String.from(ide.syms.at(loc.id).name) }
+  return String.new()
+}
+
+// The tokens that resolve to the same declaration as `target`, in source order.
+fn reference_tokens(ide: view Ide, target: view Loc) -> List<Int> {
+  var out = List<Int>.new()
+  let name = loc_name(ide, target)
+  if name.len() == 0 { return out }
+  for j in 0..ide.toks.len() {
+    if ide.toks.at(j).tag != "Id" || ide.toks.at(j).text != name { continue }
+    if same_loc(resolve(ide, j), target) { out.push(j) }
+  }
+  return out
+}
+
+fn locations_json(uri: view String, ide: view Ide, tokens: view List<Int>) -> String {
+  var out = String.new()
+  let quoted = json.quote(uri)
+  for k in 0..tokens.len() {
+    if out.len() > 0 { out.push_byte(44) }
+    out.push_str("{{\"uri\":{quoted},\"range\":{tok_range(ide.toks.at(tokens.at(k)))}}}")
+  }
+  return "[{out}]"
+}
+
+fn valid_ident(name: view String) -> Bool {
+  if name.len() == 0 || is_keyword(name) { return false }
+  for i in 0..name.len() {
+    let b = name.byte(i)
+    let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b >= 128
+    let digit = b >= 48 && b <= 57
+    if !letter && !(digit && i > 0) { return false }
+  }
+  return true
+}
+
+// Why the token cannot be renamed, or an empty string.
+fn rename_refusal(ide: view Ide, ti: Int, loc: view Loc) -> String {
+  let name = String.from(ide.toks.at(ti).text)
+  if loc.kind == 0 { return "cannot find the declaration of '{name}'" }
+  if loc.lib { return "'{name}' belongs to the standard library or the prelude and cannot be renamed" }
+  if !loc.exact { return "the type of the receiver is unknown, so '{name}' cannot be renamed safely" }
+  if loc.kind == 3 { return "'{name}' belongs to another module: rename it where it is declared" }
+  if loc.kind == 2 {
+    let sym = ide.syms.at(loc.id)
+    if (sym.kind == 6 || sym.kind == 8) && member_count(ide, sym.name) > 1 {
+      return "'{name}' is a member of several types: rename it by hand"
+    }
+  }
+  return String.new()
+}
+
+// `Name { .., x, .. }`: the struct declared by Name when token `j` is a field written in the short form.
+fn shorthand_struct(ide: view Ide, j: Int) -> Int {
+  if j <= 0 || j + 1 >= ide.toks.len() || !(is_sym_at(ide.toks, j + 1, ",") || is_sym_at(ide.toks, j + 1, "}}")) { return -1 }
+  if !(is_sym_at(ide.toks, j - 1, "{{") || is_sym_at(ide.toks, j - 1, ",")) { return -1 }
+  var depth = 0
+  var k = j
+  var open = -1
+  while k > 0 {
+    k = k - 1
+    if is_sym_at(ide.toks, k, ")") || is_sym_at(ide.toks, k, "]") || is_sym_at(ide.toks, k, "}}") { depth = depth + 1 }
+    else if is_sym_at(ide.toks, k, "(") || is_sym_at(ide.toks, k, "[") || is_sym_at(ide.toks, k, "{{") {
+      if depth == 0 { open = k; break }
+      depth = depth - 1
+    }
+  }
+  if open <= 0 || !is_sym_at(ide.toks, open, "{{") || !is_id_at(ide.toks, open - 1) { return -1 }
+  let owner = resolve(ide, open - 1)
+  if owner.kind == 2 && ide.syms.at(owner.id).kind == 23 { return owner.id }
+  return -1
+}
+
+fn edited_source(ide: view Ide, tokens: view List<Int>, texts: view List<String>) -> String {
+  var out = String.new()
+  var at = 0
+  for k in 0..tokens.len() {
+    let t = ide.toks.at(tokens.at(k))
+    out.push_str(ide.source.slice(at, t.off))
+    out.push_str(texts.at(k))
+    at = t.off + t.text.len()
+  }
+  out.push_str(ide.source.slice(at, ide.source.len()))
+  return move out
+}
+
+fn identities_equal(a: view List<Int>, b: view List<Int>) -> Bool {
+  if a.len() != b.len() { return false }
+  for i in 0..a.len() {
+    if a.at(i) != b.at(i) { return false }
+  }
+  return true
+}
+
+fn request_target(params: view json.Value, documents: view List<Document>, stages: view String, work: view String,
+    uri: mut String, line: mut Int, character: mut Int) -> Option<Ide> {
+  match params {
+    Obj(fields) => {
+      let metadata = json.find(fields, "textDocument")
+      let position = json.find(fields, "position")
+      if metadata < 0 { return None }
+      uri = string_field(fields.at(metadata).value, "uri")
+      if position >= 0 {
+        line = int_field(fields.at(position).value, "line")
+        character = int_field(fields.at(position).value, "character")
+      }
+      for document in documents {
+        if document.uri == uri { return analyze_source(stages, work, document.source) }
+      }
+    }
+    _ => {}
+  }
+  return None
+}
+
+fn include_declaration(params: view json.Value) -> Bool {
+  match params {
+    Obj(fields) => {
+      let context = json.find(fields, "context")
+      if context >= 0 {
+        match fields.at(context).value {
+          Obj(inner) => {
+            let i = json.find(inner, "includeDeclaration")
+            if i >= 0 {
+              match inner.at(i).value {
+                Bool(flag) => { return flag }
+                _ => {}
+              }
+            }
+          }
+          _ => {}
+        }
+      }
+    }
+    _ => {}
+  }
+  return false
+}
+
+fn declaration_token(ide: view Ide, loc: view Loc) -> Int {
+  if loc.kind == 1 { return ide.sc.decl_token.at(loc.id) }
+  if loc.kind == 2 { return ide.syms.at(loc.id).name_tok }
+  return -1
+}
+
+// Definition of locals, parameters, items and members that resolve inside the file.
+fn definition_engine(params: view json.Value, documents: view List<Document>, stages: view String, work: view String) -> String {
+  var uri = String.new()
+  var line = -1
+  var character = -1
+  match request_target(params, documents, stages, work, uri, line, character) {
+    None => { return String.from("null") }
+    Some(ide) => {
+      let ti = token_under(ide.toks, line, character)
+      if ti < 0 { return String.from("null") }
+      let loc = resolve(ide, ti)
+      if loc.kind != 1 && loc.kind != 2 { return String.from("null") }
+      let decl = declaration_token(ide, loc)
+      if decl < 0 { return String.from("null") }
+      let quoted = json.quote(uri)
+      return "{{\"uri\":{quoted},\"range\":{tok_range(ide.toks.at(decl))}}}"
+    }
+  }
+}
+
+fn references_answer(params: view json.Value, documents: view List<Document>, stages: view String, work: view String) -> String {
+  var uri = String.new()
+  var line = -1
+  var character = -1
+  match request_target(params, documents, stages, work, uri, line, character) {
+    None => { return String.from("null") }
+    Some(ide) => {
+      let ti = token_under(ide.toks, line, character)
+      if ti < 0 { return String.from("null") }
+      let loc = resolve(ide, ti)
+      if loc.kind == 0 || loc.kind == 4 { return String.from("[]") }
+      var tokens = reference_tokens(ide, loc)
+      if !include_declaration(params) {
+        let decl = declaration_token(ide, loc)
+        var kept = List<Int>.new()
+        for k in 0..tokens.len() { if tokens.at(k) != decl { kept.push(tokens.at(k)) } }
+        tokens = move kept
+      }
+      return locations_json(uri, ide, tokens)
+    }
+  }
+}
+
+fn prepare_rename_answer(id: view String, params: view json.Value, documents: view List<Document>, stages: view String,
+    work: view String) -> String {
+  var uri = String.new()
+  var line = -1
+  var character = -1
+  match request_target(params, documents, stages, work, uri, line, character) {
+    None => { return response_error(id, -32803, "unknown document") }
+    Some(ide) => {
+      let ti = token_under(ide.toks, line, character)
+      if ti < 0 { return response_error(id, -32803, "not an identifier") }
+      let name = String.from(ide.toks.at(ti).text)
+      if is_keyword(name) { return response_error(id, -32803, "cannot rename a keyword") }
+      let loc = resolve(ide, ti)
+      let refusal = rename_refusal(ide, ti, loc)
+      if refusal.len() > 0 { return response_error(id, -32803, refusal) }
+      let quoted = json.quote(name)
+      return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"range\":{tok_range(ide.toks.at(ti))},\"placeholder\":{quoted}}}}}"
+    }
+  }
+}
+
+// The file that `import module` names from `document`, or an empty string.
+fn import_target(document: view Document, module: view String, stages: view String) -> String {
+  match document_filename(document.uri) {
+    Some(filename) => {
+      var args = List<String>.new()
+      args.push(String.from("__lsp-import"))
+      args.push(move filename)
+      args.push(String.from(module))
+      match process.run(path.join(stages, "yerux-self"), args) {
+        Ok(output) => { if output.status.code == 0 { return String.from(output.stdout) } }
+        Err(error) => {}
+      }
+    }
+    None => {}
+  }
+  return String.new()
+}
+
+fn import_target_of(documents: view List<Document>, uri: view String, module: view String, stages: view String) -> String {
+  for document in documents {
+    if document.uri == uri { return import_target(document, module, stages) }
+  }
+  return String.new()
+}
+
+fn rename_answer(id: view String, params: view json.Value, documents: view List<Document>, stages: view String,
+    work: view String) -> String {
+  var uri = String.new()
+  var line = -1
+  var character = -1
+  let new_name = string_field(params, "newName")
+  match params {
+    Obj(fields) => {
+      let metadata = json.find(fields, "textDocument")
+      let position = json.find(fields, "position")
+      if metadata < 0 || position < 0 { return response_error(id, -32803, "unknown document") }
+      uri = string_field(fields.at(metadata).value, "uri")
+      line = int_field(fields.at(position).value, "line")
+      character = int_field(fields.at(position).value, "character")
+    }
+    _ => { return response_error(id, -32803, "unknown document") }
+  }
+  return rename_at(id, uri, line, character, new_name, documents, stages, work, true)
+}
+
+fn rename_at(id: view String, uri: view String, line: Int, character: Int, new_name: view String,
+    documents: view List<Document>, stages: view String, work: view String, hop: Bool) -> String {
+  var source = String.new()
+  var found_document = false
+  for document in documents {
+    if document.uri == uri { source = String.from(document.source); found_document = true }
+  }
+  if !found_document { return response_error(id, -32803, "unknown document") }
+  match analyze_source(stages, work, source) {
+    None => { return response_error(id, -32803, "unknown document") }
+    Some(ide) => {
+      if !valid_ident(new_name) { return response_error(id, -32803, "'{new_name}' is not a valid name") }
+      let ti = token_under(ide.toks, line, character)
+      if ti < 0 { return response_error(id, -32803, "not an identifier") }
+      let loc = resolve(ide, ti)
+      if loc.kind == 3 && !loc.lib && hop {
+        // `alias.item`: the declaration is in the imported file, which has to be open
+        let target = import_target_of(documents, uri, ide.modules.at(loc.id), stages)
+        for document in documents {
+          match document_filename(document.uri) {
+            Some(file) => {
+              if file != target { continue }
+              match analyze_source(stages, work, document.source) {
+                Some(home) => {
+                  let top = top_symbol(home, ide.toks.at(ti).text)
+                  if top < 0 { return response_error(id, -32803, "cannot find the declaration of '{ide.toks.at(ti).text}'") }
+                  let at = home.toks.at(home.syms.at(top).name_tok)
+                  return rename_at(id, document.uri, at.line, at.col, new_name, documents, stages, work, false)
+                }
+                None => {}
+              }
+            }
+            None => {}
+          }
+        }
+        return response_error(id, -32803, "the declaration is in a file that is not open: open it to rename")
+      }
+      let refusal = rename_refusal(ide, ti, loc)
+      if refusal.len() > 0 { return response_error(id, -32803, refusal) }
+      let old = loc_name(ide, loc)
+      if old == new_name { return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"changes\":{{}}}}}}" }
+      var tokens = reference_tokens(ide, loc)
+      let decl = declaration_token(ide, loc)
+      var has_decl = false
+      for k in 0..tokens.len() { if tokens.at(k) == decl { has_decl = true } }
+      if !has_decl && decl >= 0 { tokens.push(decl); tokens.sort() }
+      // a field is also written by every `Name { field }` of its struct, where the token is a variable
+      var owner = -1
+      if loc.kind == 2 && ide.syms.at(loc.id).kind == 8 { owner = ide.syms.at(loc.id).parent }
+      if owner >= 0 {
+        for j in 0..ide.toks.len() {
+          if ide.toks.at(j).tag == "Id" && ide.toks.at(j).text == old && shorthand_struct(ide, j) == owner {
+            var present = false
+            for k in 0..tokens.len() { if tokens.at(k) == j { present = true } }
+            if !present { tokens.push(j) }
+          }
+        }
+        tokens.sort()
+      }
+      // conflicts
+      let item = top_symbol(ide, new_name)
+      if loc.kind == 1 {
+        if item >= 0 { return response_error(id, -32803, "'{new_name}' would hide the item with that name") }
+      } else if loc.kind == 2 {
+        let sym = ide.syms.at(loc.id)
+        if sym.parent < 0 {
+          if item >= 0 { return response_error(id, -32803, "'{new_name}' already exists in that scope") }
+          for n in 0..ide.sc.names.len() {
+            if ide.sc.names.at(n) == new_name { return response_error(id, -32803, "'{new_name}' already exists in that scope") }
+          }
+        } else if member_of(ide, ide.syms.at(sym.parent).name, new_name) >= 0 {
+          return response_error(id, -32803, "'{new_name}' already exists in that scope")
+        }
+      }
+      var texts = List<String>.new()
+      for k in 0..tokens.len() {
+        let j = tokens.at(k)
+        let short = shorthand_struct(ide, j)
+        if short >= 0 && owner >= 0 && short == owner { texts.push("{new_name}: {old}") }
+        else if short >= 0 && loc.kind == 1 { texts.push("{old}: {new_name}") }
+        else { texts.push(String.from(new_name)) }
+      }
+      if loc.kind == 1 {
+        let edited = edited_source(ide, tokens, texts)
+        match analyze_source(stages, work, edited) {
+          None => { return response_error(id, -32803, "the renamed file would not parse") }
+          Some(after) => {
+            if !identities_equal(ide.sc.identities, after.sc.identities) {
+              return response_error(id, -32803, "'{new_name}' already exists in that scope")
+            }
+          }
+        }
+      }
+      var edits = String.new()
+      for k in 0..tokens.len() {
+        if edits.len() > 0 { edits.push_byte(44) }
+        let text = json.quote(texts.at(k))
+        edits.push_str("{{\"range\":{tok_range(ide.toks.at(tokens.at(k)))},\"newText\":{text}}}")
+      }
+      let quoted = json.quote(uri)
+      var changes = "{quoted}:[{edits}]"
+      // a top-level item is also named, as `alias.item`, by the open files that import this one
+      if loc.kind == 2 && ide.syms.at(loc.id).parent < 0 {
+        var home_file = String.new()
+        match document_filename(uri) {
+          Some(file) => { home_file = move file }
+          None => {}
+        }
+        for document in documents {
+          if document.uri == uri { continue }
+          match analyze_source(stages, work, document.source) {
+            None => {}
+            Some(other) => {
+              var rows = List<Int>.new()
+              var replacements = List<String>.new()
+              for a in 0..other.aliases.len() {
+                if import_target(document, other.modules.at(a), stages) != home_file || home_file.len() == 0 { continue }
+                for j in 2..other.toks.len() {
+                  if other.toks.at(j).tag == "Id" && other.toks.at(j).text == old && is_sym_at(other.toks, j - 1, ".") &&
+                      is_id_at(other.toks, j - 2) && other.toks.at(j - 2).text == other.aliases.at(a) &&
+                      other.sc.token_binding.at(j - 2) < 0 {
+                    rows.push(j)
+                    replacements.push(String.from(new_name))
+                  }
+                }
+              }
+              if rows.len() > 0 {
+                var more = String.new()
+                for k in 0..rows.len() {
+                  if more.len() > 0 { more.push_byte(44) }
+                  let text = json.quote(replacements.at(k))
+                  more.push_str("{{\"range\":{tok_range(other.toks.at(rows.at(k)))},\"newText\":{text}}}")
+                }
+                let other_uri = json.quote(document.uri)
+                changes = "{changes},{other_uri}:[{more}]"
+              }
+            }
+          }
+        }
+      }
+      return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"changes\":{{{changes}}}}}}}"
+    }
+  }
+}
+
+// ---- textDocument/completion (no types): imports, module items, enum variants, members of a receiver whose type is
+// known from its annotation or initializer, then the names visible at the cursor.
+fn head_text(ide: view Ide, sym: view Sym) -> String {
+  var stop = sym.end
+  for j in sym.start..(sym.end + 1) {
+    if is_sym_at(ide.toks, j, "{{") { stop = j - 1; break }
+  }
+  if stop < sym.start { stop = sym.start }
+  let first = ide.toks.at(sym.start)
+  let last = ide.toks.at(stop)
+  var text = String.from(ide.source.slice(first.off, last.off + last.text.len()))
+  let newline = text.find("\n")
+  if newline >= 0 { text = String.from(text.slice(0, newline)) }
+  return text.trim_end()
+}
+
+fn call_snippet_of(ide: view Ide, sym: view Sym) -> String {
+  var parts = String.new()
+  var j = sym.name_tok + 1
+  while j <= sym.end && !is_sym_at(ide.toks, j, "(") { j = j + 1 }
+  var depth = 0
+  var number = 0
+  while j <= sym.end {
+    if ide.toks.at(j).tag == "Sym" {
+      depth = symbol_depth(depth, ide.toks.at(j).text)
+      if depth == 0 { break }
+    } else if depth == 1 && ide.toks.at(j).tag == "Id" && is_sym_at(ide.toks, j + 1, ":") && ide.toks.at(j).text != "self" {
+      number = number + 1
+      if parts.len() > 0 { parts.push_str(", ") }
+      parts.push_str("${{{number}:{ide.toks.at(j).text}}}")
+    }
+    j = j + 1
+  }
+  return "{sym.name}({parts})"
+}
+
+fn completion_item(label: view String, kind: Int, detail: view String) -> String {
+  return "{{\"label\":{json.quote(label)},\"kind\":{kind},\"detail\":{json.quote(detail)}}}"
+}
+
+fn completion_snippet(label: view String, kind: Int, detail: view String, insert: view String) -> String {
+  return "{{\"label\":{json.quote(label)},\"kind\":{kind},\"detail\":{json.quote(detail)},\"insertText\":{json.quote(insert)},\"insertTextFormat\":2}}"
+}
+
+fn symbol_completion(ide: view Ide, s: Int) -> String {
+  let sym = ide.syms.at(s)
+  if sym.kind == 5 || sym.name.find("__") >= 0 { return String.new() }
+  var kind = 3
+  if sym.kind == 23 { kind = 22 }
+  else if sym.kind == 10 { kind = 13 }
+  else if sym.kind == 11 { kind = 8 }
+  else if sym.kind == 14 { kind = 21 }
+  else if sym.kind == 26 { kind = 25 }
+  else if sym.kind == 8 { kind = 5 }
+  else if sym.kind == 22 { kind = 20 }
+  else if sym.kind == 6 { kind = 2 }
+  let detail = head_text(ide, sym)
+  if sym.kind == 12 || sym.kind == 6 { return completion_snippet(sym.name, kind, detail, call_snippet_of(ide, sym)) }
+  return completion_item(sym.name, kind, detail)
+}
+
+struct Completions { items: String, seen: List<String>, prefix: String }
+
+fn add_completion(c: mut Completions, label: view String, item: view String) {
+  if item.len() == 0 || !label.starts_with(c.prefix) || c.seen.contains(label) { return }
+  c.seen.push(String.from(label))
+  if c.items.len() > 0 { c.items.push_byte(44) }
+  c.items.push_str(item)
+}
+
+fn is_public(ide: view Ide, s: Int) -> Bool {
+  let first = ide.toks.at(ide.syms.at(s).start)
+  return first.tag == "Id" && first.text == "pub"
+}
+
+fn module_source_ide(documents: view List<Document>, document: view Document, module: view String, stages: view String,
+    work: view String) -> Option<Ide> {
+  if module.starts_with("std.") {
+    let file = path.join(path.join(stages, "runtime/std"), "{module.slice(4, module.len())}.yx")
+    if !fs.is_file(file) { return None }
+    match fs.read_to_string(file) {
+      Ok(text) => { return analyze_source(stages, work, text) }
+      Err(error) => { return None }
+    }
+  }
+  let target = import_target(document, module, stages)
+  if target.len() == 0 { return None }
+  for open in documents {
+    match document_filename(open.uri) {
+      Some(file) => { if file == target { return analyze_source(stages, work, open.source) } }
+      None => {}
+    }
+  }
+  match fs.read_to_string(target) {
+    Ok(text) => { return analyze_source(stages, work, text) }
+    Err(error) => { return None }
+  }
+}
+
+fn module_names(importer_dir: view String, stages: view String, prefix: view String) -> List<String> {
+  var names = List<String>.new()
+  if prefix == "std." {
+    match fs.read_dir(path.join(stages, "runtime/std")) {
+      Ok(entries) => {
+        for entry in entries {
+          if entry.ends_with(".yx") && !entry.starts_with("_") { names.push(String.from(entry.slice(0, entry.len() - 3))) }
+        }
+      }
+      Err(error) => {}
+    }
+  } else if prefix.len() == 0 {
+    names.push(String.from("std"))
+    match fs.read_dir(importer_dir) {
+      Ok(entries) => {
+        for entry in entries {
+          if entry.ends_with(".yx") { names.push(String.from(entry.slice(0, entry.len() - 3))) }
+        }
+      }
+      Err(error) => {}
+    }
+  }
+  names.sort()
+  return move names
+}
+
+fn visible_bindings(ide: view Ide, cursor: Int) -> List<Int> {
+  var out = List<Int>.new()
+  for b in 0..ide.sc.decl_token.len() {
+    let d = ide.sc.decl_token.at(b)
+    if d < 0 || d >= cursor { continue }
+    var visible = false
+    if ide.sc.is_param.at(b) {
+      for sym in ide.syms {
+        if (sym.kind == 12 || sym.kind == 6) && sym.start <= d && d <= sym.end && cursor <= sym.end + 1 { visible = true }
+      }
+    } else {
+      var depth = 0
+      var k = d
+      var open = -1
+      while k > 0 {
+        k = k - 1
+        if is_sym_at(ide.toks, k, "}}") { depth = depth + 1 }
+        else if is_sym_at(ide.toks, k, "{{") {
+          if depth == 0 { open = k; break }
+          depth = depth - 1
+        }
+      }
+      if open >= 0 {
+        var close = open
+        var level = 0
+        var m = open
+        while m < ide.toks.len() {
+          if is_sym_at(ide.toks, m, "{{") { level = level + 1 }
+          else if is_sym_at(ide.toks, m, "}}") {
+            level = level - 1
+            if level == 0 { close = m; break }
+          }
+          m = m + 1
+        }
+        visible = close >= cursor
+      }
+    }
+    if visible { out.push(b) }
+  }
+  return move out
+}
+
+fn snippet_table() -> List<String> {
+  var rows = List<String>.new()
+  rows.push(String.from("fn|function|fn ${{1:name}}(${{2}}) {{\n\t$0\n}}"))
+  rows.push(String.from("fnr|function with a result|fn ${{1:name}}(${{2}}) -> ${{3:Int}} {{\n\t$0\n}}"))
+  rows.push(String.from("struct|struct|struct ${{1:Name}} {{\n\t${{2:field}}: ${{3:Int}},\n}}"))
+  rows.push(String.from("enum|enum|enum ${{1:Name}} {{\n\t${{2:First}},\n\t${{3:Second}},\n}}"))
+  rows.push(String.from("match|match|match ${{1:value}} {{\n\t${{2:pattern}} => {{\n\t\t$0\n\t}}\n}}"))
+  rows.push(String.from("for|for loop|for ${{1:x}} in ${{2:xs}} {{\n\t$0\n}}"))
+  rows.push(String.from("forr|for over a range|for ${{1:i}} in 0..${{2:n}} {{\n\t$0\n}}"))
+  rows.push(String.from("if|if|if ${{1:cond}} {{\n\t$0\n}}"))
+  rows.push(String.from("while|while|while ${{1:cond}} {{\n\t$0\n}}"))
+  rows.push(String.from("impl|impl block|impl ${{1:Type}} {{\n\t$0\n}}"))
+  rows.push(String.from("trait|trait|trait ${{1:Name}} {{\n\tfn ${{2:method}}(self) -> ${{3:Int}}\n}}"))
+  rows.push(String.from("test|test block|test \"${{1:name}}\" {{\n\t$0\n}}"))
+  return move rows
+}
+
+fn completion_answer(id: view String, params: view json.Value, documents: view List<Document>, stages: view String,
+    work: view String) -> String {
+  var uri = String.new()
+  var line = -1
+  var character = -1
+  var document_at = -1
+  match params {
+    Obj(fields) => {
+      let metadata = json.find(fields, "textDocument")
+      let position = json.find(fields, "position")
+      if metadata >= 0 && position >= 0 {
+        uri = string_field(fields.at(metadata).value, "uri")
+        line = int_field(fields.at(position).value, "line")
+        character = int_field(fields.at(position).value, "character")
+      }
+    }
+    _ => {}
+  }
+  for i in 0..documents.len() { if documents.at(i).uri == uri { document_at = i } }
+  let empty = "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"isIncomplete\":false,\"items\":[]}}}}"
+  if document_at < 0 || line < 0 { return empty }
+  match analyze_source(stages, work, documents.at(document_at).source) {
+    None => { return empty }
+    Some(ide) => {
+      var c = Completions { items: String.new(), seen: List<String>.new(), prefix: String.new() }
+      var touching = -1
+      for i in 0..ide.toks.len() {
+        let t = ide.toks.at(i)
+        if t.tag == "Id" && t.line == line && t.col <= character && character <= t.col + tok_len(t) { touching = i }
+      }
+      if touching >= 0 {
+        let t = ide.toks.at(touching)
+        var at = 0
+        var units = 0
+        while units < character - t.col && at < t.text.len() {
+          let size = t.text.char_size(at)
+          at = at + size
+          units = units + 1
+        }
+        c.prefix = String.from(t.text.slice(0, at))
+      }
+      var before = -1
+      if touching >= 0 { before = touching - 1 }
+      else {
+        for i in 0..ide.toks.len() {
+          let t = ide.toks.at(i)
+          if t.line < line || (t.line == line && t.col < character) { before = i }
+        }
+      }
+      var cursor = ide.toks.len()
+      if touching >= 0 { cursor = touching } else if before >= 0 { cursor = before + 1 }
+      // `import ` / `import std.`
+      var k = before
+      var module = String.new()
+      var in_import = false
+      while k >= 0 {
+        let t = ide.toks.at(k)
+        if t.tag == "Id" && t.text == "import" { in_import = true; break }
+        let ok = (t.tag == "Id" && t.text != "as") || (t.tag == "Sym" && t.text == ".")
+        if !ok || (t.line != line && k != before) { break }
+        if t.tag == "Id" { module = "{t.text}.{module}" }
+        k = k - 1
+      }
+      if in_import {
+        var directory = String.new()
+        match document_filename(uri) { Some(file) => { directory = path.parent(file) } None => {} }
+        for name in module_names(directory, stages, module) { add_completion(c, name, completion_item(name, 9, "module")) }
+        return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"isIncomplete\":false,\"items\":[{c.items}]}}}}"
+      }
+      if before >= 0 && is_sym_at(ide.toks, before, ".") {
+        let r = before - 1
+        let alias = if is_id_at(ide.toks, r) && ide.sc.token_binding.at(r) < 0 { alias_index(ide, ide.toks.at(r).text) } else { -1 }
+        if alias >= 0 {
+          match module_source_ide(documents, documents.at(document_at), ide.modules.at(alias), stages, work) {
+            Some(other) => {
+              for s in 0..other.syms.len() {
+                if other.syms.at(s).parent < 0 && is_public(other, s) { add_completion(c, other.syms.at(s).name, symbol_completion(other, s)) }
+              }
+            }
+            None => {}
+          }
+        } else {
+          let ty = receiver_type(ide, r)
+          let type_reference = is_id_at(ide.toks, r) && is_upper(ide.toks.at(r).text) && ide.sc.token_binding.at(r) < 0
+          if ty.len() > 0 {
+            for s in 0..ide.syms.len() {
+              let sym = ide.syms.at(s)
+              if sym.parent < 0 { continue }
+              let owner = ide.syms.at(sym.parent)
+              let mine = (owner.kind == 23 && owner.name == ty && sym.kind == 8) || (owner.kind == 10 && owner.name == ty && sym.kind == 22) ||
+                  (owner.kind == 11 && owner.name == ty && sym.kind == 6) || (owner.kind == 5 && sym.kind == 6 && impl_target(ide, sym.parent) == ty)
+              if !mine || sym.name.find("__") >= 0 { continue }
+              if type_reference && sym.kind == 8 { continue }
+              add_completion(c, sym.name, symbol_completion(ide, s))
+            }
+          }
+        }
+        return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"isIncomplete\":false,\"items\":[{c.items}]}}}}"
+      }
+      for b in visible_bindings(ide, cursor) {
+        add_completion(c, ide.sc.names.at(b), completion_item(ide.sc.names.at(b), 6, ""))
+      }
+      for s in 0..ide.syms.len() {
+        let sym = ide.syms.at(s)
+        if sym.parent < 0 { add_completion(c, sym.name, symbol_completion(ide, s)) }
+        else if sym.kind == 22 { add_completion(c, sym.name, completion_item(sym.name, 20, "{ide.syms.at(sym.parent).name}.{sym.name}")) }
+      }
+      for a in ide.aliases { add_completion(c, a, completion_item(a, 9, "module")) }
+      for name in String.from("Some None Ok Err").split(" ") { add_completion(c, name, completion_item(name, 20, "prelude")) }
+      for name in String.from("Int Float Bool Char String Text List Map Option Result UInt8 Int64 UInt64 Float32").split(" ") {
+        add_completion(c, name, completion_item(name, 7, "type"))
+      }
+      for row in snippet_table() {
+        let parts = row.split("|")
+        add_completion(c, parts.at(0), completion_snippet(parts.at(0), 15, parts.at(1), parts.at(2)))
+      }
+      for word in String.from("fn let var if else while for in return match struct enum trait impl import pub move view mut defer break continue unsafe spawn parallel scope true false const type test as dyn derive extern link comptime").split(" ") {
+        add_completion(c, word, completion_item(word, 14, "keyword"))
+      }
+      return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"isIncomplete\":false,\"items\":[{c.items}]}}}}"
+    }
+  }
+}
+
+fn in_for_header(toks: view List<Tok>, i: Int) -> Bool {
+  var j = i
+  while j > 0 {
+    j = j - 1
+    if is_sym_at(toks, j, "{{") || is_sym_at(toks, j, "}}") || is_sym_at(toks, j, ";") { return false }
+    if is_id_at(toks, j) && toks.at(j).text == "for" { return true }
+  }
+  return false
+}
+
+fn kind_of_loc(ide: view Ide, loc: view Loc) -> Int {
+  if loc.kind == 1 {
+    if ide.sc.is_param.at(loc.id) { return 7 }
+    return 8
+  }
+  if loc.kind == 2 {
+    let kind = ide.syms.at(loc.id).kind
+    if kind == 12 { return 5 }
+    if kind == 6 { return 6 }
+    if kind == 23 { return 2 }
+    if kind == 26 || kind == 5 { return 1 }
+    if kind == 10 { return 3 }
+    if kind == 11 { return 11 }
+    if kind == 14 { return 8 }
+    if kind == 8 { return 9 }
+    if kind == 22 { return 4 }
+  }
+  return 8
+}
+
+fn semantic_tokens_answer(id: view String, params: view json.Value, documents: view List<Document>, stages: view String,
+    work: view String) -> String {
+  var uri = String.new()
+  var line = -1
+  var character = -1
+  match request_target(params, documents, stages, work, uri, line, character) {
+    None => { return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":null}}" }
+    Some(ide) => {
+      var data = String.new()
+      var previous_line = 0
+      var previous_col = 0
+      for i in 0..ide.toks.len() {
+        let t = ide.toks.at(i)
+        if t.tag != "Id" { continue }
+        let after_dot = is_sym_at(ide.toks, i - 1, ".")
+        let call = is_sym_at(ide.toks, i + 1, "(")
+        var on_import_line = false
+        var back = i
+        while back > 0 && ide.toks.at(back - 1).line == t.line {
+          back = back - 1
+          if ide.toks.at(back).tag == "Id" && ide.toks.at(back).text == "import" { on_import_line = true }
+        }
+        var kind = 0
+        var modifiers = 0
+        if on_import_line && t.text != "import" && t.text != "as" {
+          kind = 0
+        } else if !after_dot && is_keyword(t.text) && (t.text != "step" || in_for_header(ide.toks, i)) {
+          kind = 10
+        } else if t.text == "step" && !after_dot && !in_for_header(ide.toks, i) {
+          kind = 8
+        } else if after_dot {
+          let alias = if i >= 2 && is_id_at(ide.toks, i - 2) { alias_index(ide, ide.toks.at(i - 2).text) } else { -1 }
+          if alias >= 0 && ide.sc.token_binding.at(i - 2) < 0 {
+            let lib = ide.modules.at(alias).starts_with("std")
+            if lib { modifiers = 2 }
+            if call { kind = 5 } else if is_upper(t.text) { kind = 1 } else { kind = 8 }
+          } else {
+            let loc = resolve(ide, i)
+            if loc.kind == 2 {
+              kind = kind_of_loc(ide, loc)
+              if ide.syms.at(loc.id).name_tok == i { modifiers = 1 }
+            } else if call { kind = 6 } else { kind = 9 }
+          }
+        } else if alias_index(ide, t.text) >= 0 && is_sym_at(ide.toks, i + 1, ".") && ide.sc.token_binding.at(i) < 0 {
+          kind = 0
+        } else {
+          let loc = resolve(ide, i)
+          if loc.kind == 1 || loc.kind == 2 {
+            kind = kind_of_loc(ide, loc)
+            if declaration_token(ide, loc) == i { modifiers = 1 }
+          } else if is_upper(t.text) {
+            kind = 1
+            modifiers = 2
+          } else { continue }
+        }
+        var delta_line = t.line - previous_line
+        var delta_col = t.col
+        if delta_line == 0 { delta_col = t.col - previous_col }
+        if data.len() > 0 { data.push_byte(44) }
+        data.push_str("{delta_line},{delta_col},{tok_len(t)},{kind},{modifiers}")
+        previous_line = t.line
+        previous_col = t.col
+      }
+      return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"data\":[{data}]}}}}"
+    }
+  }
 }
 
 // The tokens of a source, as one comparable string (positions dropped).
@@ -784,6 +1906,12 @@ fn formatting(id: view String, params: view json.Value, documents: view List<Doc
 // ---- textDocument/documentSymbol: a token walk over the positioned lexer rows (no checker needed).
 struct Tok { line: Int, col: Int, tag: String, text: String, off: Int }
 
+fn continuation(source: view String, at: Int) -> Bool {
+  if at >= source.len() { return false }
+  let b = source.byte(at)
+  return b >= 128 && b < 192
+}
+
 fn lex_tokens(source: view String, raw: view String) -> List<Tok> {
   let lines = source.split("\n")
   var toks = List<Tok>.new()
@@ -795,8 +1923,13 @@ fn lex_tokens(source: view String, raw: view String) -> List<Tok> {
     if !fields.at(0).parse_int(line) || !fields.at(1).parse_int(column) ||
         line < 1 || line > lines.len() || column < 1 { continue }
     let off = token_offset(fields, lines)
+    var text = String.from(fields.at(3))
+    if fields.at(2) == "Id" || fields.at(2) == "Sym" || fields.at(2) == "Str" { text = unhex(fields.at(3)) }
+    // The lexer invents names and brackets at the start of an interpolated string: they are not in the source.
+    if (fields.at(2) == "Id" || fields.at(2) == "Sym") && (off < 0 || off + text.len() > source.len() || continuation(source, off) ||
+        continuation(source, off + text.len()) || !source.slice(off, off + text.len()).eq(text)) { continue }
     toks.push(Tok { line: line - 1, col: utf16_column(lines.at(line - 1), column - 1), tag: String.from(fields.at(2)),
-      text: unhex(fields.at(3)), off: off })
+      text: String.from(text), off: off })
   }
   return move toks
 }
@@ -851,8 +1984,12 @@ fn push_symbol(out: mut String, symbol: view String) {
   out.push_str(symbol)
 }
 
+struct Sym { name: String, kind: Int, name_tok: Int, start: Int, end: Int, parent: Int }
+
 // mode 0: top level (items). 1: struct body (fields). 2: enum body (variants). 3: trait/impl body (methods).
-fn collect_symbols(toks: view List<Tok>, source: view String, from: Int, to: Int, mode: Int) -> String {
+// Every symbol is also appended to `flat` (parents before children); `parent` is the index of the enclosing one.
+fn collect_symbols(toks: view List<Tok>, source: view String, from: Int, to: Int, mode: Int, flat: mut List<Sym>,
+    parent: Int) -> String {
   var out = String.new()
   var i = from
   while i < to {
@@ -870,6 +2007,7 @@ fn collect_symbols(toks: view List<Tok>, source: view String, from: Int, to: Int
         }
         var kind = 8
         if mode == 2 { kind = 22 }
+        flat.push(Sym { name: String.from(t.text), kind: kind, name_tok: i, start: i, end: j - 1, parent: parent })
         push_symbol(out, symbol_json(toks, i, j - 1, t.text, kind, i, ""))
         i = j
       }
@@ -885,13 +2023,6 @@ fn collect_symbols(toks: view List<Tok>, source: view String, from: Int, to: Int
     while j <= end {
       if is_sym_at(toks, j, "{{") { body = j; break }
       j = j + 1
-    }
-    var children = String.new()
-    if body >= 0 && t.text != "fn" && t.text != "const" && t.text != "type" {
-      var inner = 3
-      if t.text == "struct" { inner = 1 }
-      if t.text == "enum" { inner = 2 }
-      children = collect_symbols(toks, source, body + 1, end, inner)
     }
     var name = String.new()
     var name_tok = i + 1
@@ -911,6 +2042,15 @@ fn collect_symbols(toks: view List<Tok>, source: view String, from: Int, to: Int
       else if t.text == "type" { kind = 26 }
       else if mode == 3 { kind = 6 }
     } else { i = end + 1; continue }
+    let me = flat.len()
+    flat.push(Sym { name: String.from(name), kind: kind, name_tok: name_tok, start: start, end: end, parent: parent })
+    var children = String.new()
+    if body >= 0 && t.text != "fn" && t.text != "const" && t.text != "type" {
+      var inner = 3
+      if t.text == "struct" { inner = 1 }
+      if t.text == "enum" { inner = 2 }
+      children = collect_symbols(toks, source, body + 1, end, inner, flat, me)
+    }
     push_symbol(out, symbol_json(toks, start, end, name, kind, name_tok, children))
     i = end + 1
   }
@@ -932,7 +2072,8 @@ fn document_symbols(params: view json.Value, documents: view List<Document>, sta
       Some(output) => {
         if output.status.code != 0 { return String.from("[]") }
         let toks = lex_tokens(document.source, output.stdout)
-        let items = collect_symbols(toks, document.source, 0, toks.len(), 0)
+        var flat = List<Sym>.new()
+        let items = collect_symbols(toks, document.source, 0, toks.len(), 0, flat, -1)
         return "[{items}]"
       }
       None => {}
@@ -1058,12 +2199,27 @@ fn run(stages: view String, work: view String) -> Int {
             }
             let id = json.to_string(fields.at(id_index).value)
             if method == "initialize" {
-              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"capabilities\":{{\"definitionProvider\":true,\"documentSymbolProvider\":true,\"hoverProvider\":true,\"documentFormattingProvider\":true,\"textDocumentSync\":{{\"openClose\":true,\"change\":2,\"save\":true}}}},\"serverInfo\":{{\"name\":\"yerux lsp\"}}}}}}") { return 1 }
+              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"capabilities\":{{\"definitionProvider\":true,\"documentSymbolProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\"],\"resolveProvider\":false}},\"referencesProvider\":true,\"renameProvider\":{{\"prepareProvider\":true}},\"semanticTokensProvider\":{{\"legend\":{{\"tokenTypes\":[\"namespace\",\"type\",\"struct\",\"enum\",\"enumMember\",\"function\",\"method\",\"parameter\",\"variable\",\"property\",\"keyword\",\"interface\"],\"tokenModifiers\":[\"declaration\",\"defaultLibrary\"]}},\"full\":true}},\"hoverProvider\":true,\"documentFormattingProvider\":true,\"textDocumentSync\":{{\"openClose\":true,\"change\":2,\"save\":true}}}},\"serverInfo\":{{\"name\":\"yerux lsp\"}}}}}}") { return 1 }
             } else if method == "textDocument/definition" || method == "textDocument/hover" {
               let params = json.find(fields, "params")
               var result = String.from("null")
               if params >= 0 { result = item_request(fields.at(params).value, documents, stages, work, method == "textDocument/hover") }
               if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{result}}}") { return 1 }
+            } else if method == "textDocument/references" || method == "textDocument/rename" ||
+                method == "textDocument/prepareRename" || method == "textDocument/semanticTokens/full" ||
+                method == "textDocument/completion" {
+              let params = json.find(fields, "params")
+              var answer = "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":null}}"
+              if params >= 0 {
+                if method == "textDocument/references" {
+                  let found = references_answer(fields.at(params).value, documents, stages, work)
+                  answer = "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{found}}}"
+                } else if method == "textDocument/rename" { answer = rename_answer(id, fields.at(params).value, documents, stages, work) }
+                else if method == "textDocument/completion" { answer = completion_answer(id, fields.at(params).value, documents, stages, work) }
+                else if method == "textDocument/prepareRename" { answer = prepare_rename_answer(id, fields.at(params).value, documents, stages, work) }
+                else { answer = semantic_tokens_answer(id, fields.at(params).value, documents, stages, work) }
+              }
+              if !send(answer) { return 1 }
             } else if method == "textDocument/documentSymbol" {
               let params = json.find(fields, "params")
               var result = String.from("[]")
