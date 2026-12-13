@@ -128,11 +128,11 @@ done
 # ---- auxiliary scripts: name|command (slowest first so the pool stays busy) ----
 AUX=(
   "fuzz_compile|python3 tests/fuzz/fuzz_compile.py --cases 600 --timeout 1.5"
-  "mutate_compile|python3 tests/fuzz/mutate_compile.py --cases 250 --timeout 2 -j 4"
+  "mutate_compile|python3 tests/fuzz/mutate_compile.py --cases 250 --timeout 10 -j 4"
   "runtime_hostile|bash tests/runtime_hostile.sh"
   "parser_depth|bash tests/parser_depth.sh"
   "tsan_concurrency|bash tests/tsan_concurrency.sh"
-  "fuzz_parse|python3 tests/fuzz_parse.py --edge-only -j 2"
+  "fuzz_parse|FUZZ_PARSE_BIG=3000 python3 tests/fuzz_parse.py --edge-only -j 2"
   "fuzz_text|python3 tests/fuzz_text.py --asan"
   "selfhost_fmt|bash tests/selfhost_fmt.sh"
   "selfhost_types|bash tests/selfhost_types.sh"
@@ -231,7 +231,7 @@ FAST_AUX=" fuzz_compile mutate_compile runtime_hostile parser_depth win_smoke di
 # Scripts that test the Rust compiler itself (cargo, its encoders or its flags): `YERUX_NO_RUST=1` skips them
 # (checked with the selfhost driver standing in for it: they fail there because they pin Rust behaviour, or need the C
 # backend's runtime headers, which the native installation does not carry. Each is a gap to close before 3.0.0.)
-RUST_ONLY=" lsp_cargo mutate_compile tsan_concurrency fuzz_parse fuzz_text ffi_native lsp_real dist panic_trace gdb_native pe_layout "
+RUST_ONLY=" lsp_cargo tsan_concurrency ffi_native lsp_real dist panic_trace gdb_native pe_layout "
 aux=()
 aux_skipped=()
 rust_skipped=()

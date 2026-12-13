@@ -375,3 +375,24 @@ Migrated (no Rust, no C, no cc; out of `RUST_ONLY`). What the move found:
   native text in `expected.selfhost.err`; `expected.err` stays as the target to reach.
 - **Different by design:** `char_at` on a truncated UTF-8 sequence panics in the C backend and returns the byte natively;
   `runtime_hostile.sh` accepts a clean panic or the byte, never a signal.
+### `mutate_compile`, `fuzz_parse` and `fuzz_text` on the native driver; `tsan_concurrency` stays
+
+Migrated (no Rust, no C, no cc; out of `RUST_ONLY`): `mutate_compile` runs `yerux-self check` (no crash, every rejection is a clean
+`file:line` diagnostic; the native driver has no per-stage profile, so only accepted/rejected is counted), `fuzz_parse` runs
+`check`, `build`, `build --no-opt`, `build --target aarch64`, `ir` and `fmt` (and `ir` before/after `fmt` for the properties), and
+`fuzz_text` runs its Python models against the native harness (the C and ASan legs are gone; `--asan` is ignored).
+Found and fixed on the way: the selfhost formatter was quadratic (`is_gen_token` and `closure_params` rescanned the whole file for
+every token: a 20000-term `&&` chain took minutes); they are now marks computed once (`selfhost/fmt.yx`, output unchanged, the
+`selfhost_fmt` golden is the same).
+
+Open (performance, found by `fuzz_parse`): building one 20000-term `&&` chain natively is quadratic (2000 terms 0.6 s, 20000
+more than two minutes) and so is the aarch64 build of a 20000-term `+` chain; `tests/run_all.sh` runs the edge cases with
+`FUZZ_PARSE_BIG=3000` for that reason (the full size is `python3 tests/fuzz_parse.py --edge-only`, about 13 min). The message
+for a source that is not valid UTF-8 has no `error:` prefix (`could not read FILE: stream did not contain valid UTF-8`).
+
+**Not viable: `tsan_concurrency`.** It compiles each `tests/conc_*.yx` to C and builds it with `cc -fsanitize=thread`; ThreadSanitizer
+instruments C. The native backend emits its own ELF with no instrumentation, so there is nothing to run TSan on without the C
+backend. What remains for races: the concurrency programs run natively against their goldens in `run_all.sh`, plus
+`tests/threads_stress.sh` and `tests/channel_idle.sh`. A native race detector (happens-before checks in the emitter) is the real
+replacement and does not exist yet; the script stays in `RUST_ONLY` until the C backend goes, then it is retired.
+
