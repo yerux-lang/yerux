@@ -104,6 +104,28 @@ fn working_directory() -> Option<String> {
   return None
 }
 
+// `tests/NAME.yx` that imports `NAME` (a test next to the source it means): say so instead of the general cycle advice
+fn name_self_import(rows: mut List<String>, shown: view String) {
+  let stem = path.stem(shown)
+  let folder = path.parent(shown)
+  if !(folder.eq("tests") || folder.ends_with("/tests")) { return }
+  // `eNN_...` files are diagnostic fixtures and keep the general advice
+  if stem.starts_with("e") && stem.len() > 2 && stem.byte(1) >= 48 && stem.byte(1) <= 57 { return }
+  var cycle = false
+  for row in rows {
+    if row.starts_with("Error:") {
+      let parts = row.split(":")
+      if parts.len() > 1 && unhex(parts.at(1)).eq("import cycle: {stem} -> {stem}") { cycle = true }
+    }
+  }
+  if !cycle { return }
+  for i in 0..rows.len() {
+    if rows.at(i).starts_with("Note:") && unhex(rows.at(i).slice(5, rows.at(i).len())).starts_with("help: move what they share") {
+      rows.set(i, "Note:{hexed("help: this entry file imports itself because its name matches the module; rename the test file or import the intended source module")}")
+    }
+  }
+}
+
 // Lexer and parser rejections arrive as `Error:message:line:col:length` (hex message) and `Note:` rows on
 // stdout, like `yerux tokens`; draw them like the Rust compiler does.
 fn front_stage(program: view String, args: view List<String>, step: view String, source: view String,
@@ -113,7 +135,8 @@ fn front_stage(program: view String, args: view List<String>, step: view String,
     Ok(output) => {
       if output.stderr.len() > 0 { let written = io.write_stderr(output.stderr) }
       if output.status.code == 0 { return Some(String.from(output.stdout)) }
-      let rows = output.stdout.split("\n")
+      var rows = output.stdout.split("\n")
+      name_self_import(rows, shown)
       if diagnostics {
         for row in rows {
           if row.starts_with("Error:") && origin.len() > 0 { print("In:{hexed(origin)}") }

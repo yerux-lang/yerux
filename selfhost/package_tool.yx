@@ -100,10 +100,22 @@ fn publish(root: view String, file: view String, data: view String) -> Result<In
 fn read_lock(root: view String, locked: Bool) -> Result<String, String> {
   match fs.read_to_string(path.join(root, "yerux.lock")) {
     Err(error) => {
-      if locked || error.code != 2 { return Err("cannot read yerux.lock: {error.message}") }
+      if error.code == 2 && locked { return Err(String.from("missing or legacy yerux.lock; run yerux lock first")) }
+      if error.code != 2 { return Err("cannot read yerux.lock: {error.message}") }
       return Ok(String.new())
     }
-    Ok(text) => { return Ok(move text) }
+    Ok(text) => {
+      // a lock without a `format` key is a legacy one: it is regenerated, and `--locked` refuses it
+      var versioned = false
+      for line in text.split("\n") {
+        if line.starts_with("format") { versioned = true }
+      }
+      if !versioned {
+        if locked { return Err(String.from("missing or legacy yerux.lock; run yerux lock first")) }
+        return Ok(String.new())
+      }
+      return Ok(move text)
+    }
   }
   return Err(String.from("cannot read yerux.lock"))
 }
@@ -113,7 +125,7 @@ fn finish_lock(root: view String, package: view package_manifest.Manifest, selec
   let rendered = resolver.render(package, selected)
   if old.eq(rendered) { return Ok(0) }
   if !locked { return publish(root, "yerux.lock", rendered) }
-  if package.dependencies.len() > 0 { return Err(String.from("stale yerux.lock; run yerux lock")) }
+  if package.dependencies.len() > 0 { return Err(String.from("yerux.lock is out of date; run yerux lock")) }
   return package_manifest.check_lock(package, old)
 }
 

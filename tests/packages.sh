@@ -2,8 +2,7 @@
 # Package graph, Git revisions and imports. All repositories are local fixtures.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-Y="$(pwd)/${YERUX:-target/debug/yerux}"
-[ -x "$Y" ] || Y="$(pwd)/target/release/yerux"
+source tests/native_bin.sh; Y=$(ROOT=$PWD native_bin) || exit 2
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 cd "$T"

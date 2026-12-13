@@ -57,13 +57,13 @@ printf '\n[extra]\n' >> yerux.lock
 reject check-lock 'unsupported field'
 cp "$tmp/rendered" yerux.lock
 sed -i 's/18446744073709551615.0.0/3.0.0/' yerux.toml
-reject check-lock 'stale yerux.lock'
+reject check-lock 'yerux.lock is out of date'
 cmp yerux.lock "$tmp/rendered"
 printf '\n[dependencies]\nhelper = "../elsewhere"\n' >> yerux.toml
 reject render-lock 'realpath:'
 rm yerux.lock
 sed -i '/^\[dependencies\]/,$d' yerux.toml
-reject check-lock 'cannot read yerux.lock'
+reject check-lock 'missing or legacy yerux.lock'
 [[ ! -e yerux.lock ]]
 
 # A transitive path graph with a shared dependency, punctuation in a path,

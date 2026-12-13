@@ -256,7 +256,7 @@ pub fn check_lock(manifest: view Manifest, input: view String) -> Result<Int, St
   if !empty { return Err(String.from("expected empty dependencies in yerux.lock")) }
   if !toml.get_string(input, "name").eq(manifest.name) ||
       !toml.get_string(input, "version").eq(manifest.version) {
-    return Err(String.from("stale yerux.lock; run yerux lock"))
+    return Err(String.from("yerux.lock is out of date; run yerux lock"))
   }
   return Ok(0)
 }

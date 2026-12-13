@@ -86,7 +86,7 @@ from the signed seed and runs `YERUX_NO_RUST=1 tests/run_all.sh`), `scripts/rele
 | Group | Files | Why it depends on Rust | Replacement plan |
 |---|---|---|---|
 | Rust-only gate | `tests/ci_rust.sh` (`cargo fmt`, `clippy`, `cargo build`, `cargo test`), row `lsp_cargo` (`cargo test -q --test lsp`), `tests/lsp.rs`, `tests/project_cli.rs` | they test `src/*.rs` itself | delete with `src/`. First port the 28 LSP integration checks to `tests/lsp_real.sh` (it already drives `yerux-self lsp`), so the coverage survives |
-| Suite runner | `tests/run_all.sh` | `RUST_ONLY` skips 26 scripts under `YERUX_NO_RUST=1` (was 30; see the next table); the non-`YERUX_BIN` path still builds with cargo | drop `RUST_ONLY`, the cargo fallback, the `target/release/yerux` symlink shim and `EXPLICIT_BIN`; every row must accept `YERUX_BIN` |
+| Suite runner | `tests/run_all.sh` | `RUST_ONLY` skips 23 scripts under `YERUX_NO_RUST=1` (was 30; see the next table); the non-`YERUX_BIN` path still builds with cargo | drop `RUST_ONLY`, the cargo fallback, the `target/release/yerux` symlink shim and `EXPLICIT_BIN`; every row must accept `YERUX_BIN` |
 | Differential vs the Rust compiler | rows `selfhost_parity`, `selfhost_lexer`, `selfhost_parser`, `selfhost_resolve`, `selfhost_types`, `selfhost_names`, `selfhost_fmt`, `selfhost_codegen` (`tests/selfhost_codegen.sh` needs `YERUX_SEED` = Rust binary), `tokens_dump`, `fuzz_compile`, `mutate_compile`, `conv_panic_wording`, `spec_conformance` | the oracle is the Rust output | freeze the oracle: write the reference outputs once (`tests/expected/rust/`) with the last Rust build, then compare the selfhost against the files. The fuzzers compare selfhost against itself (stage1 vs stage2) and against `check` verdicts saved in `tests/fuzz/` |
 | Cross-target | `tests/a64_all.sh`, `a64_emu.py`, rows `a64_net`, `a64_system`, `a64_process`, `a64_threads`, `a64_ffi`, `disasm_check.sh`, `win_smoke.sh`, `windows_vm_smoke.sh`, `pe_layout`, `wine_all.sh` | the AArch64/PE fuzzers and the disassembly check call the Rust `ir` and encoders as the x86-64 reference | `a64_all`: reference is the selfhost x86-64 `ir`; `disasm_check`: keep as an optional job with `objdump` only (no Rust); `win_smoke`/`windows_vm_smoke`: just accept `YERUX_BIN` (they only say "cargo build --release" in a message) |
 | Python/benchmarks | `bench/run.py`, `bench/concurrency.py`, `bench/concurrency_alloc.py` | `subprocess.run(["cargo","build",...])` | take `YERUX_BIN`; build nothing |
@@ -97,7 +97,7 @@ from the signed seed and runs `YERUX_NO_RUST=1 tests/run_all.sh`), `scripts/rele
 
 Totals (after the first replacement batch below): 62 files outside `docs/` mention `target/release/yerux` (was 77); 30 files outside `docs/` and
 `CHANGELOG.md` mention `cargo` (several only in a comment or an error message); 45 of the 93 `run_all.sh` rows referenced cargo or the
-Rust binary; `RUST_ONLY` now lists 26 (was 30) that `ci.sh` skips.
+Rust binary; `RUST_ONLY` now lists 23 (was 30) that `ci.sh` skips.
 
 ### Replacing the Rust oracle: progress (2026-12-12)
 
@@ -118,9 +118,20 @@ Differences found between the Rust driver and the selfhost driver, handled in th
 - `tool_fmt`: `fmt --check` of a file with a syntax error names the file but no longer prints `: line N`.
 - `spec_conformance`: `--version` is `yerux-self X` when the driver is called by that name; `Channel<T>.new(capacity:)` is
   rejected with `expected ')'`, not `expected an expression`.
-- `leakcheck` (allocations minus frees with `--native-debug-alloc`): six programs leak under selfhost and are listed as known
-  in the script: `std_config`, `std_env_typed`, `std_extra_caps`, `std_io_internal_compat` (6 live), `std_io_raw_env`,
-  `slice_temp_array` (1 live). These are selfhost runtime bugs to fix, not test problems.
+- `leakcheck` (allocations minus frees with `--native-debug-alloc`): six programs leaked under selfhost; fixed (see below).
+
+Fixed afterwards (2026-12-12): the six leaks and the two package scripts.
+
+- Leaks (`leakcheck` now has no known list): `make()[0..2]` and `print(make().message)` kept a temporary that owns memory
+  without releasing it (`prepare` in `selfhost/lower.yx` now keeps it in a variable of its own and releases it at the end
+  of the statement); the process environment table of `std.io` (`set_env_var`) came from the allocator and lived until
+  exit, so it counted as a live block in four programs (`src/std/io.yx` takes it from `mmap`).
+- `packages` and `project_self_import` use the selfhost driver. The CLI contract they needed: `build|lock --locked` with a
+  missing or unversioned (legacy) `yerux.lock` says `missing or legacy yerux.lock; run yerux lock first` (without
+  `--locked` the lock is created); a stale lock says `yerux.lock is out of date; run yerux lock`; a dependency cycle
+  prints the whole path (`package dependency cycle: a -> b -> a`); a test file that imports its own name keeps the Rust
+  help (`this entry file imports itself ...`). The saved golden is the diagnostic itself, without the Rust trailer
+  (`1 error(s). Nothing was generated.`) that the selfhost driver replaces with `yerux-self: resolving ...: exit code 1`.
 
 ### Remaining gaps (not replaceable by changing the compiler path)
 
@@ -130,8 +141,6 @@ Differences found between the Rust driver and the selfhost driver, handled in th
 | `a64_all.sh`, `a64_emu.py`, `a64_fuzz.py`, rows `a64_*` | the fuzzers diff AArch64 against the x86-64 output of the Rust `ir`; they also need the Python `unicorn` module, which this machine lacks, so no replacement could be run | install `unicorn`/`qemu-aarch64` in CI, then set `YERUX` to the selfhost driver (the scripts accept it) and compare against selfhost x86-64 |
 | `inline_ir.sh`, `range_ir.sh`, `range_canary.sh` | they assert the structure of the Rust optimizer: inlining (`call f0(` counts), SROA slots, removed bounds and overflow checks (45 failures under selfhost for `range_ir`), and `--check-ranges`, which the selfhost driver does not have | the selfhost optimizer needs inlining and range analysis, or these become documentation of a feature that is dropped |
 | `cli_help.sh` | 12 failures: the selfhost CLI prints `usage: yerux-self ...`, exits differently on a missing file or an unknown command or option, and `--help` has no `commands:` block in the shape the test parses | decide the CLI contract (exit 2 plus usage on stderr), implement it in `selfhost/tooling/cli.yx`, regenerate `docs/CLI.md` from one table |
-| `packages.sh` | selfhost `build` needs a `yerux.lock` that the Rust driver created on demand (`cannot read yerux.lock`) | create the lock on first build, or run `yerux lock` in the script |
-| `project_self_import.sh` | the diagnostic differs from the saved Rust golden at line 7 | re-bless the golden once the selfhost wording is the agreed one |
 | `compare.sh` | compares native against the C backend by design | goes away with the C backend (step 4) |
 | `selfhost_parity.sh`, `selfhost_codegen.sh`, `fuzz_text.py` and the other oracle rows | compare with the Rust compiler output | freeze the oracle (step 2); `selfhost_parity.sh` already has `--record-oracle` |
 
