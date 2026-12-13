@@ -36,10 +36,11 @@ compare() { # file: build with the self-hosted native backend and compare stdout
   [[ -f $out && -f $code ]] || return 3
   if [[ $backend == ast ]]; then
     "$driver" --emit-ast "$file" -o "$tmp/prog.ast" >/dev/null 2>"$tmp/native.err" || return 2
-    local status=0
+    local status=0 lines
+    lines=$(( $(wc -l <"$file") + 1 ))
     "$tmp/native" "$tmp/prog.ast" -o "$tmp/self.bin" >/dev/null 2>"$tmp/native.err" || status=$?
     if [[ $status == 3 ]]; then
-      "$tmp/native" "$tmp/prog.ast" -o "$tmp/self.bin" --library "$library" >/dev/null 2>"$tmp/native.err" || return 2
+      "$tmp/native" "$tmp/prog.ast" -o "$tmp/self.bin" --library "$library" --user-lines "$lines" >/dev/null 2>"$tmp/native.err" || return 2
     elif [[ $status != 0 ]]; then
       return 2
     fi
@@ -144,6 +145,21 @@ required tests/drop_basic.yx ast
 required tests/drop_generic_move_order.yx ast
 required tests/field_of_temporary.yx ast
 required tests/conf_drop_user_fd.yx ast
+required tests/arr_eq_show.yx ast
+required tests/conc_runtime.yx ast
+required tests/conc_sharing.yx ast
+required tests/conc_spawn.yx ast
+required tests/thread_panic_channel.yx ast
+required tests/http_server_panic.yx ast
+required tests/iter_basic.yx ast
+required tests/iter_more.yx ast
+required tests/own_deep_closure_drop.yx ast
+required tests/dyn_handlers.yx ast
+required tests/ffi_variadic.yx ast
+required tests/generic_param_clone.yx ast
+required tests/own_deep_scc_drop.yx ast
+required tests/selfhost_or_owned.yx ast
+required tests/slice_chunks.yx ast
 
 # Common AST emitter rejections are handled by the driver used in releases.
 required tests/drop_flow.yx elf
@@ -168,8 +184,8 @@ printf 'selfhost native: %d of %d corpus programs compile with the direct AST em
 if [[ -n $qemu ]]; then
   printf 'selfhost native: AArch64 matched %d of %d direct AST programs under QEMU\n' "$arm_matches" "$((inside + subset))"
 fi
-if [[ $inside -lt ${SELFHOST_NATIVE_FLOOR:-450} ]]; then
-  printf 'selfhost native: fell below %d corpus programs\n' "${SELFHOST_NATIVE_FLOOR:-450}" >&2
+if [[ $inside -lt ${SELFHOST_NATIVE_FLOOR:-636} ]]; then
+  printf 'selfhost native: fell below %d corpus programs\n' "${SELFHOST_NATIVE_FLOOR:-636}" >&2
   failures=$((failures + 1))
 fi
 [[ $failures == 0 ]]

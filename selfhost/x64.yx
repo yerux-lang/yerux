@@ -15,6 +15,7 @@ import ir
 import backend.x64alloc
 import backend.pe
 import backend.dwarf
+import backend.elf_linux
 
 // where the image is loaded and where the writable cells start (allocator state, then the global cells)
 const BASE: Int = 4194304
@@ -22,9 +23,8 @@ const BASE: Int = 4194304
 const DATA: Int = BASE + 16777216
 // ELF header and program headers of a static and of a dynamically linked image
 const HEADERS: Int = 176
-const DYNAMIC_HEADERS: Int = 352
 // where the import addresses start in the writable segment of a dynamically linked image
-const GOT: Int = 4096
+const GOT: Int = elf_linux.MIN_GOT
 // writable cells: allocator (next, end), the main thread's block (self, recovery, unwinding, cleanup list, position of the
 // last call into the library),
 // heap and print locks, then the allocator cells and the global cells
@@ -5231,115 +5231,12 @@ fn patch(a: mut Asm) {
 }
 
 // the ELF header of an x86-64 executable; `entry` is its offset in the file
-fn elf_header(entry: Int, headers: Int) -> List<UInt8> {
-  var out = List<UInt8>.new()
-  for b in [127, 69, 76, 70, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0] { out.push(b.to_uint8()) }
-  le(out, 2, 2)
-  le(out, 62, 2)
-  le(out, 1, 4)
-  le(out, BASE + entry, 8)
-  le(out, 64, 8)
-  le(out, 0, 8)
-  le(out, 0, 4)
-  le(out, 64, 2)
-  le(out, 56, 2)
-  le(out, headers, 2)
-  le(out, 0, 6)
-  return out
-}
-
 // a static executable: one read-execute segment with the whole file and one zeroed read-write segment
 fn image(code: view List<UInt8>, entry: Int) -> List<UInt8> {
-  var out = elf_header(HEADERS + entry, 2)
-  program_header(out, 1, 5, 0, BASE, HEADERS + code.len(), HEADERS + code.len(), 4096)
-  program_header(out, 1, 6, 0, DATA, 0, 65536, 4096)
+  var out = elf_linux.elf_header(HEADERS + entry, 2)
+  elf_linux.program_header(out, 1, 5, 0, BASE, HEADERS + code.len(), HEADERS + code.len(), 4096)
+  elf_linux.program_header(out, 1, 6, 0, DATA, 0, 65536, 4096)
   for i in 0..code.len() { out.push(code.at(i)) }
-  return out
-}
-
-fn program_header(out: mut List<UInt8>, kind: Int, flags: Int, offset: Int, address: Int, size: Int, memory: Int, align: Int) {
-  le(out, kind, 4)
-  le(out, flags, 4)
-  le(out, offset, 8)
-  le(out, address, 8)
-  le(out, address, 8)
-  le(out, size, 8)
-  le(out, memory, 8)
-  le(out, align, 8)
-}
-
-fn add_name(table: mut List<UInt8>, name: view String) -> Int {
-  let at = table.len()
-  for i in 0..name.len() { table.push(name.byte(i).to_uint8()) }
-  table.push(0.to_uint8())
-  return at
-}
-
-// An executable the system loader binds to libc and the `link` libraries before it starts: the writable segment
-// holds, from GOT on, the import addresses, the dynamic table, the symbols, their names and the relocations
-fn dynamic_image(p: view ir.Program, code: view List<UInt8>, entry: Int) -> List<UInt8> {
-  var names = List<UInt8>.new()
-  names.push(0.to_uint8())
-  var libraries = List<String>.new()
-  libraries.push(String.from("libc.so.6"))
-  for i in 0..p.links.len() {
-    var known = false
-    for k in 0..libraries.len() {
-      if libraries.at(k) == p.links.at(i) { known = true }
-    }
-    if !known { libraries.push(p.links.at(i).clone()) }
-  }
-  var needed = List<Int>.new()
-  for i in 0..libraries.len() { needed.push(add_name(names, libraries.at(i))) }
-  let imports = p.externs.len()
-  var symbols = List<UInt8>.new()
-  le(symbols, 0, 24)
-  var relocations = List<UInt8>.new()
-  for i in 0..imports {
-    le(symbols, add_name(names, p.externs.at(i)), 4)
-    // a global function, undefined here
-    le(symbols, 18, 1)
-    le(symbols, 0, 19)
-    // R_X86_64_GLOB_DAT of symbol i + 1
-    le(relocations, DATA + GOT + 8 * i, 8)
-    le(relocations, (i + 1) * 4294967296 + 6, 8)
-    le(relocations, 0, 8)
-  }
-  let table_at = GOT + 8 * imports
-  let table_size = (needed.len() + 8) * 16
-  let symbols_at = table_at + table_size
-  let names_at = symbols_at + symbols.len()
-  let relocations_at = names_at + names.len()
-  let writable = relocations_at + relocations.len()
-  let loader = String.from("/lib64/ld-linux-x86-64.so.2")
-  let loader_at = DYNAMIC_HEADERS + code.len()
-  let writable_offset = (loader_at + loader.len() + 1 + 4095) / 4096 * 4096
-
-  var out = elf_header(DYNAMIC_HEADERS + entry, 5)
-  program_header(out, 3, 4, loader_at, BASE + loader_at, loader.len() + 1, loader.len() + 1, 1)
-  program_header(out, 1, 5, 0, BASE, writable_offset, writable_offset, 4096)
-  var memory = writable
-  if memory < 65536 { memory = 65536 }
-  program_header(out, 1, 6, writable_offset, DATA, writable, memory, 4096)
-  program_header(out, 2, 6, writable_offset + table_at, DATA + table_at, table_size, table_size, 8)
-  // PT_GNU_STACK: the stack is not executable
-  program_header(out, 1685382481, 6, 0, 0, 0, 0, 16)
-  while out.len() < DYNAMIC_HEADERS { out.push(0.to_uint8()) }
-  for i in 0..code.len() { out.push(code.at(i)) }
-  for i in 0..loader.len() { out.push(loader.byte(i).to_uint8()) }
-  while out.len() < writable_offset + table_at { out.push(0.to_uint8()) }
-  for i in 0..needed.len() {
-    le(out, 1, 8)
-    le(out, needed.at(i), 8)
-  }
-  // string table, symbol table, their sizes, relocations, then the end mark
-  for pair in [[5, DATA + names_at], [6, DATA + symbols_at], [10, names.len()], [11, 24], [7, DATA + relocations_at], [8, relocations.len()], [9, 24], [0, 0]] {
-    le(out, pair[0], 8)
-    le(out, pair[1], 8)
-  }
-  for i in 0..symbols.len() { out.push(symbols.at(i)) }
-  for i in 0..names.len() { out.push(names.at(i)) }
-  for i in 0..relocations.len() { out.push(relocations.at(i)) }
   return out
 }
 
@@ -5410,7 +5307,7 @@ fn main() {
       out = image(a.code, entry)
       if a.debug { dwarf.append(out, program, a.debug_funcs, BASE + HEADERS, HEADERS, a.text_size) }
     } else {
-      out = dynamic_image(program, a.code, entry)
+      out = elf_linux.dynamic_image(program.links, program.externs, a.code, List<UInt8>.new(), entry, 0)
     }
   }
   match fs.write_bytes(args.at(3), out) {

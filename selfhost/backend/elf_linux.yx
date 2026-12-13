@@ -1,0 +1,134 @@
+// Static ELF headers and the Linux x86-64 dynamic linker tables shared by both emitters.
+const BASE: Int = 4194304
+pub const DATA: Int = BASE + 16777216
+pub const DYNAMIC_HEADERS: Int = 352
+pub const MIN_GOT: Int = 4096
+
+pub fn got_offset(data_bytes: Int) -> Int {
+  if data_bytes <= MIN_GOT { return MIN_GOT }
+  return (data_bytes + 7) / 8 * 8
+}
+
+fn le(out: mut List<UInt8>, x: Int, count: Int) {
+  var rest = x
+  for i in 0..count {
+    var low = rest % 256
+    if low < 0 { low = low + 256 }
+    out.push(low.to_uint8())
+    rest = (rest - low) / 256
+  }
+}
+
+pub fn elf_header(entry: Int, headers: Int) -> List<UInt8> {
+  var out = List<UInt8>.new()
+  for b in [127, 69, 76, 70, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0] { out.push(b.to_uint8()) }
+  le(out, 2, 2)
+  le(out, 62, 2)
+  le(out, 1, 4)
+  le(out, BASE + entry, 8)
+  le(out, 64, 8)
+  le(out, 0, 8)
+  le(out, 0, 4)
+  le(out, 64, 2)
+  le(out, 56, 2)
+  le(out, headers, 2)
+  le(out, 0, 6)
+  return out
+}
+
+pub fn program_header(out: mut List<UInt8>, kind: Int, flags: Int, offset: Int, address: Int, size: Int, memory: Int, align: Int) {
+  le(out, kind, 4)
+  le(out, flags, 4)
+  le(out, offset, 8)
+  le(out, address, 8)
+  le(out, address, 8)
+  le(out, size, 8)
+  le(out, memory, 8)
+  le(out, align, 8)
+}
+
+fn add_name(table: mut List<UInt8>, name: view String) -> Int {
+  let at = table.len()
+  for i in 0..name.len() { table.push(name.byte(i).to_uint8()) }
+  table.push(0.to_uint8())
+  return at
+}
+
+// An executable the system loader binds to libc and the `link` libraries before it starts: the writable segment
+// holds, from GOT on, the import addresses, the dynamic table, the symbols, their names and the relocations
+pub fn dynamic_image(links: view List<String>, externs: view List<String>, code: view List<UInt8>,
+    data: view List<UInt8>, entry: Int, heap_bytes: Int) -> List<UInt8> {
+  let got = got_offset(data.len())
+  var names = List<UInt8>.new()
+  names.push(0.to_uint8())
+  var libraries = List<String>.new()
+  libraries.push(String.from("libc.so.6"))
+  for i in 0..links.len() {
+    var known = false
+    for k in 0..libraries.len() {
+      if libraries.at(k) == links.at(i) { known = true }
+    }
+    if !known { libraries.push(links.at(i).clone()) }
+  }
+  var needed = List<Int>.new()
+  for i in 0..libraries.len() { needed.push(add_name(names, libraries.at(i))) }
+  let imports = externs.len()
+  var symbols = List<UInt8>.new()
+  le(symbols, 0, 24)
+  var relocations = List<UInt8>.new()
+  for i in 0..imports {
+    le(symbols, add_name(names, externs.at(i)), 4)
+    // a global function, undefined here
+    le(symbols, 18, 1)
+    le(symbols, 0, 19)
+    // R_X86_64_GLOB_DAT of symbol i + 1
+    le(relocations, DATA + got + 8 * i, 8)
+    le(relocations, (i + 1) * 4294967296 + 6, 8)
+    le(relocations, 0, 8)
+  }
+  let table_at = got + 8 * imports
+  let table_size = (needed.len() + 8) * 16
+  let symbols_at = table_at + table_size
+  let names_at = symbols_at + symbols.len()
+  let relocations_at = names_at + names.len()
+  let writable = relocations_at + relocations.len()
+  let heap = (writable + 7) / 8 * 8
+  let loader = String.from("/lib64/ld-linux-x86-64.so.2")
+  let loader_at = DYNAMIC_HEADERS + code.len()
+  let writable_offset = (loader_at + loader.len() + 1 + 4095) / 4096 * 4096
+
+  var out = elf_header(DYNAMIC_HEADERS + entry, 5)
+  program_header(out, 3, 4, loader_at, BASE + loader_at, loader.len() + 1, loader.len() + 1, 1)
+  program_header(out, 1, 5, 0, BASE, writable_offset, writable_offset, 4096)
+  var memory = writable
+  if heap_bytes > 0 { memory = heap + heap_bytes }
+  if memory < 65536 { memory = 65536 }
+  program_header(out, 1, 6, writable_offset, DATA, writable, memory, 4096)
+  program_header(out, 2, 6, writable_offset + table_at, DATA + table_at, table_size, table_size, 8)
+  // PT_GNU_STACK: the stack is not executable
+  program_header(out, 1685382481, 6, 0, 0, 0, 0, 16)
+  while out.len() < DYNAMIC_HEADERS { out.push(0.to_uint8()) }
+  for i in 0..code.len() { out.push(code.at(i)) }
+  for i in 0..loader.len() { out.push(loader.byte(i).to_uint8()) }
+  while out.len() < writable_offset { out.push(0.to_uint8()) }
+  var first = 0
+  if heap_bytes > 0 {
+    le(out, DATA + heap, 8)
+    first = 8
+  }
+  for i in first..data.len() { out.push(data.at(i)) }
+  while out.len() < writable_offset + table_at { out.push(0.to_uint8()) }
+  for i in 0..needed.len() {
+    le(out, 1, 8)
+    le(out, needed.at(i), 8)
+  }
+  // string table, symbol table, their sizes, relocations, then the end mark
+  for pair in [[5, DATA + names_at], [6, DATA + symbols_at], [10, names.len()], [11, 24], [7, DATA + relocations_at], [8, relocations.len()], [9, 24], [0, 0]] {
+    le(out, pair[0], 8)
+    le(out, pair[1], 8)
+  }
+  for i in 0..symbols.len() { out.push(symbols.at(i)) }
+  for i in 0..names.len() { out.push(names.at(i)) }
+  for i in 0..relocations.len() { out.push(relocations.at(i)) }
+  return out
+}
