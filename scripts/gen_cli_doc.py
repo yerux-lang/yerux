@@ -33,8 +33,7 @@ out.append("""
 
 | Variable | Effect |
 |---|---|
-| `YERUX_CC` | the C compiler of the C backend (otherwise the first of `cc`, `gcc`, `clang` that runs; none found: the native backend) |
-| `YERUX_LOCS`, `YERUX_BACKTRACE` | keep source locations / a backtrace in panic messages of C builds |
+| `YERUX_LOCS`, `YERUX_BACKTRACE` | keep source locations / a backtrace in panic messages |
 | `YERUX_LSP_DEBOUNCE_MS` | typing pause before `yerux lsp` publishes diagnostics (default 150) |
 
 `yerux --selfhost COMMAND ...` runs the self-hosted front end ([SELFHOST.md](SELFHOST.md)).

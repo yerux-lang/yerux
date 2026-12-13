@@ -9,7 +9,6 @@
 | Command | What it does |
 |---|---|
 | [`check`](#check) | type- and ownership-check a program; no output file |
-| [`c`](#c) | print the generated C |
 | [`ir`](#ir) | print the optimized IR of the native backend |
 | [`build`](#build) | compile a program (or the project in the current directory) to an executable |
 | [`run`](#run) | compile and run a program (or the project in the current directory) |
@@ -24,7 +23,7 @@
 | [`lock`](#lock) | write or verify yerux.lock |
 | [`obj`](#obj) | separately compiled module objects |
 | [`version`](#version) | print the version |
-| [`doctor`](#doctor) | check the C compiler, the backends and the paths |
+| [`doctor`](#doctor) | check the backends and the paths |
 | [`tokens`](#tokens) | debug: dump the lexer's tokens |
 
 ## `check`
@@ -37,17 +36,6 @@ yerux check FILE.yx
 
 Prints `ok: no type or ownership errors` or the diagnostics (exit 1). Follows `import`s relative to FILE.
 On Linux, `yerux --selfhost check [FILE.yx|PROJECT_DIR|yerux.toml] [--locked]` accepts project inputs and resolves their package imports.
-
-
-## `c`
-
-Print the generated C.
-
-```
-yerux c FILE.yx
-```
-
-The C backend's translation unit on stdout (needs no C compiler).
 
 
 ## `ir`
@@ -71,8 +59,8 @@ yerux build FILE.yx [-o OUT] [--native] [--target linux|aarch64|windows] [--debu
        yerux build [--locked]
 ```
 
-The legacy Rust driver defaults to C when a C compiler is available ($YERUX_CC, or the first of cc, gcc, clang that runs). --native emits a static ELF/PE directly. --target aarch64 builds a Linux AArch64 ELF, --target windows a PE32+ .exe. --debug is a native build with DWARF and no optimization, --release the default. --native-debug-alloc reports allocations on stderr at exit. With no FILE and a yerux.toml in the directory the project is built (--locked: fail when yerux.lock is out of date).
-On Linux, `yerux --selfhost build [FILE.yx|PROJECT_DIR|yerux.toml] [--locked]` uses the installed selfhost driver and package companion. On Linux x86-64 the installed driver tries direct AST-to-ELF emission before the native IR backend. --backend-c selects the legacy C backend. Selfhost project builds default to target/NAME. For static Linux x86-64 builds, --dwarf adds GDB symbols, source locations and variables. --debug also disables IR optimization.
+The native backend is the only one: it emits a static ELF/PE directly (--native is accepted and does nothing). --target aarch64 builds a Linux AArch64 ELF, --target windows a PE32+ .exe. --debug is a native build with DWARF and no optimization, --release the default. --native-debug-alloc reports allocations on stderr at exit. With no FILE and a yerux.toml in the directory the project is built (--locked: fail when yerux.lock is out of date).
+On Linux, `yerux --selfhost build [FILE.yx|PROJECT_DIR|yerux.toml] [--locked]` uses the installed selfhost driver and package companion. On Linux x86-64 the installed driver tries direct AST-to-ELF emission before the native IR backend. Selfhost project builds default to target/NAME. For static Linux x86-64 builds, --dwarf adds GDB symbols, source locations and variables. --debug also disables IR optimization.
 
 
 ## `run`
@@ -97,7 +85,7 @@ yerux test [FILE.yx|DIR ...] [--native] [--no-opt] [--filter TEXT] [--locked]
 ```
 
 Exit 0 when every test passes. --filter keeps the tests whose name contains TEXT.
-On Linux, yerux --selfhost test selects the experimental runner from an installed selfhost driver. The installed driver emits native code by default, or uses C with --backend-c. Its --locked verifies yerux.lock before running project tests, including tests that import dependencies.
+On Linux, yerux --selfhost test selects the experimental runner from an installed selfhost driver. The installed driver emits native code. Its --locked verifies yerux.lock before running project tests, including tests that import dependencies.
 
 
 ## `fmt`
@@ -215,7 +203,7 @@ yerux --version | -V | version
 
 ## `doctor`
 
-Check the C compiler, the backends and the paths.
+Check the backends and the paths.
 
 ```
 yerux doctor
@@ -239,8 +227,7 @@ Also: ast-file, ast-expr, ast-stmt, resolve-file, locals-file and types-file FIL
 
 | Variable | Effect |
 |---|---|
-| `YERUX_CC` | the C compiler of the C backend (otherwise the first of `cc`, `gcc`, `clang` that runs; none found: the native backend) |
-| `YERUX_LOCS`, `YERUX_BACKTRACE` | keep source locations / a backtrace in panic messages of C builds |
+| `YERUX_LOCS`, `YERUX_BACKTRACE` | keep source locations / a backtrace in panic messages |
 | `YERUX_LSP_DEBOUNCE_MS` | typing pause before `yerux lsp` publishes diagnostics (default 150) |
 
 `yerux --selfhost COMMAND ...` runs the self-hosted front end ([SELFHOST.md](SELFHOST.md)).

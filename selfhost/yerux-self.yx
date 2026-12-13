@@ -1,9 +1,9 @@
 // Driver for the self-hosted compiler. The stage binaries are installed beside it.
 //
-//   yerux-self build|run|test|bench|check|fmt|doc|lsp|c ...   yerux-self new|add|remove|lock|update
+//   yerux-self build|run|test|bench|check|fmt|doc|lsp ...   yerux-self new|add|remove|lock|update
 //
-// The stages run as separate processes. Linux x86-64 builds try direct AST emission first.
-// The legacy C bootstrap is available via `--stage2`. Not covered:
+// It runs lexer -> parser -> resolve -> lower -> x64/a64 as separate programs and cleans up between them (the C backend
+// was removed in 3.0.0: native is the only backend). Not covered:
 // anything the Rust driver (src/main.rs) has beyond these commands. Plan: docs/plan-2.0/selfhost.md.
 import std.env
 import std.fs
@@ -31,11 +31,8 @@ struct Build {
   work: String,
   seen: List<String>,
   object_files: List<String>,
-  keep_c: Bool,
-  separate_cache: String,
   diagnostics: Bool,
   // the program is one of the compiler stages: it runs on a large stack (c_selfhost_stage.c)
-  stage: Bool,
   debug: Bool,
   debug_alloc: Bool,
   dwarf: Bool,
@@ -901,28 +898,6 @@ fn with_prelude(build: view Build, source: view String) -> String {
   return combined
 }
 
-// Keep emitted C usable without a separate copy of the installed runtime.
-fn emit_c(build: view Build, body: view String, output: view String) -> Bool {
-  var contents = String.new()
-  for row in body.split("\n") {
-    if row.starts_with("#include \"c_") && row.ends_with(".h\"") {
-      let header = path.join(build.runtime, row.slice(10, row.len() - 1))
-      match fs.read_to_string(header) {
-        Err(error) => { report(header, error.message); return false }
-        Ok(text) => { contents.push_str(text) }
-      }
-    } else {
-      contents.push_str(row)
-    }
-    contents.push_str("\n")
-  }
-  if output.len() > 0 { return publish(path.join(build.work, "program.c"), output, contents) }
-  match io.write_stdout(contents) {
-    Err(error) => { report("writing C", error.message); return false }
-    Ok(count) => { return true }
-  }
-}
-
 fn cache_entry(build: mut Build, source: view String, entry: view String) -> Bool {
   let input = source_path(build, source)
   let project = build.packages.len() > 0
@@ -1104,196 +1079,9 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
       Some(ok) => { return move_output(exe, output) }
     }
   }
-  if mode == "legacy-c" || mode == "c" || mode == "check" || mode == "diagnostics" {
-    return compile_legacy_c(build, source, linked_path, output, mode)
-  }
-  report("build", "unknown compilation mode {mode}")
+  // `check` and `diagnostics` run in the lowering stage; reaching this point means it is not installed
+  report(mode, "install the native stages and library with selfhost/bootstrap-native.sh")
   return false
-}
-
-fn compile_legacy_c(build: view Build, source: view String, linked_path: view String,
-    output: view String, mode: view String) -> Bool {
-  let generator = host.stage(build.stages, "codegen")
-  let c_file = path.join(build.work, "program.c")
-  var args = List<String>.new()
-  args.push(String.from(linked_path))
-  // panic locations: the name printed after `at`, and how many lines are the user's (the prelude follows them)
-  let user_lines = read_text(source).split("\n").len()
-  args.push(String.from(source))
-  args.push("{user_lines}")
-  if mode == "check" { args.push(String.from("--check")); return run_program(generator, args) == 0 }
-  if mode == "diagnostics" {
-    args.push(String.from("--diagnostics"))
-    match invoke(generator, args, "checking {source}") {
-      None => { return false }
-      Some(rows) => { return io.write_stdout(rows).is_ok() }
-    }
-  }
-  if build.separate_cache.len() > 0 {
-    args.push(String.from("--separate"))
-    args.push(String.from(build.work))
-  }
-  if build.debug { args.push(String.from("full")) }
-  match invoke(generator, args, "checking and generating C for {source}") {
-    None => { return false }
-    Some(body) => {
-      if mode == "c" { return emit_c(build, body, output) }
-      if (build.separate_cache.len() == 0 || build.keep_c) && !write(c_file, body) { return false }
-    }
-  }
-
-  if build.keep_c {
-    args.clear()
-    args.push(String.from("--"))
-    args.push(String.from(c_file))
-    args.push("{output}.c")
-    match invoke("cp", args, "keeping the generated C") {
-      None => { return false }
-      Some(ok) => {}
-    }
-  }
-
-  let exe = path.join(build.work, "program")
-  let options = c_options(build)
-  var cc = env.get_or("YERUX_CC", "cc")
-  if cc.len() == 0 { cc = String.from("cc") }
-  if build.separate_cache.len() > 0 {
-    return compile_units(build, cc, options, exe) && move_output(exe, output)
-  }
-  args = c_flags(build.runtime)
-  args.push(move c_file)
-  args.push(String.from("-o"))
-  args.push(String.from(exe))
-  if build.stage {
-    args.push(String.from("-Dmain=sc_stage_main"))
-    args.push(path.join(build.runtime, "c_selfhost_stage.c"))
-  }
-  args.push(String.from("-lm"))
-  for flag in options { args.push(String.from(flag)) }
-  match invoke(cc, args, "compiling C for {source}") {
-    None => { return false }
-    Some(ok) => {}
-  }
-  return move_output(exe, output)
-}
-
-fn c_flags(runtime: view String) -> List<String> {
-  var args = String.from("-std=gnu11,-w,-fno-math-errno,-ffp-contract=off,-pthread,-I").split(",")
-  args.push(String.from(runtime))
-  return args
-}
-
-fn c_options(build: view Build) -> List<String> {
-  var args = List<String>.new()
-  if build.optimize { args.push(String.from("-O2")) }
-  else { args.push(String.from("-O0")) }
-  if build.debug { args.push(String.from("-g")) }
-  let flags = env.get_or("YERUX_CC_FLAGS", "").replace("\t", " ").replace("\n", " ").replace("\r", " ")
-  for flag in flags.split(" ") {
-    if flag.len() > 0 { args.push(String.from(flag)) }
-  }
-  return args
-}
-
-fn cache_field(data: mut String, field: view String) {
-  data.push_str("{field.len()}:{field}")
-}
-
-fn separate_digest(build: view Build, cc: view String, flags: view List<String>) -> Option<String> {
-  var args = List<String>.new()
-  args.push(String.from("--version"))
-  let version = invoke(cc, args, "checking the C compiler")?
-  args.set(0, String.from("-dumpmachine"))
-  let machine = invoke(cc, args, "checking the C compiler target")?
-  var data = String.from("selfhost-separate-1")
-  cache_field(data, cc)
-  cache_field(data, version)
-  cache_field(data, machine)
-  cache_field(data, "{flags.len()}")
-  for flag in flags { cache_field(data, flag) }
-  for key in ["CPATH", "C_INCLUDE_PATH", "GCC_EXEC_PREFIX", "COMPILER_PATH", "SOURCE_DATE_EPOCH"] {
-    let value = env.get_or(key, "")
-    cache_field(data, value)
-  }
-  for header in ["c_runtime.h", "c_selfhost_text.h", "c_selfhost_numeric.h",
-      "c_selfhost_sequences.h", "c_selfhost_process.h", "c_selfhost_heap.h"] {
-    let filename = path.join(build.runtime, header)
-    match fs.read_to_string(filename) {
-      Ok(body) => { cache_field(data, body) }
-      Err(error) => { report(filename, error.message); return None }
-    }
-  }
-  match fs.read_to_string(path.join(build.work, "shared.h")) {
-    Ok(body) => { cache_field(data, body) }
-    Err(error) => { report("separate", "the C generator did not produce translation units"); return None }
-  }
-  return Some(hash.sha256(data))
-}
-
-fn compile_units(build: view Build, cc: view String, options: view List<String>, exe: view String) -> Bool {
-  var flags = c_flags(build.runtime)
-  for flag in options { flags.push(String.from(flag)) }
-  let cache = String.from(build.separate_cache)
-  var args = List<String>.new()
-  args.push(String.from("-p"))
-  args.push(String.from("--"))
-  args.push(String.from(cache))
-  if invoke("mkdir", args, "creating the separate compilation cache").is_none() { return false }
-  let digest = match separate_digest(build, cc, flags) {
-    Some(value) => { move value }
-    None => { return false }
-  }
-  args.clear()
-  args.push(String.from("-d"))
-  args.push(String.from("--"))
-  args.push(path.join(cache, ".build.XXXXXX"))
-  let scratch = match invoke("mktemp", args, "creating the separate compilation work directory") {
-    Some(output) => { output.slice(0, output.len() - 1) }
-    None => { return false }
-  }
-  let success = link_units(build.work, cache, scratch, cc, flags, options, digest, exe)
-  return remove_work(scratch) && success
-}
-
-fn link_units(work: view String, cache: view String, scratch: view String, cc: view String,
-    flags: view List<String>, options: view List<String>, digest: view String, exe: view String) -> Bool {
-  var objects = List<String>.new()
-  var reused = 0
-  let temporary = path.join(scratch, "unit.o")
-  while true {
-    let unit = objects.len()
-    let source = path.join(work, "unit-{unit}.c")
-    if !fs.is_file(source) { break }
-    let body = match fs.read_to_string(source) {
-      Ok(contents) => { move contents }
-      Err(error) => { report(source, error.message); return false }
-    }
-    let key = hash.sha256("{digest}{body}")
-    let object = path.join(cache, "{key}.o")
-    if fs.is_file(object) { reused = reused + 1 }
-    else {
-      var args = List<String>.new()
-      for flag in flags { args.push(String.from(flag)) }
-      args.push(String.from("-c"))
-      args.push(move source)
-      args.push(String.from("-o"))
-      args.push(String.from(temporary))
-      if invoke(cc, args, "compiling C translation unit {unit}").is_none() { return false }
-      if !move_output(temporary, object) { return false }
-    }
-    objects.push(move object)
-  }
-  if objects.len() == 0 { report("separate", "no translation units"); return false }
-  var args = List<String>.new()
-  args.push(String.from("-pthread"))
-  args.push(String.from("-o"))
-  args.push(String.from(exe))
-  for object in objects { args.push(String.from(object)) }
-  args.push(String.from("-lm"))
-  for flag in options { args.push(String.from(flag)) }
-  if invoke(cc, args, "linking the C translation units").is_none() { return false }
-  io.eprintln("separate: {objects.len()} unit(s), {reused} reused")
-  return true
 }
 
 fn publish(file: view String, output: view String, contents: view String) -> Bool {
@@ -1626,7 +1414,10 @@ fn run_blocks(cli: view List<String>) -> Int {
         return 2
       }
     } else if arg == "--native" { mode = String.from("native") }
-    else if arg == "--backend-c" { mode = String.from("legacy-c") }
+    else if arg == "--backend-c" {
+      report(arg, "was removed in 3.0.0: the native backend is the only one and it is the default")
+      return 2
+    }
     else if arg == "--no-opt" { optimize = false }
     else if arg == "--locked" { locked = true }
     else {
@@ -1650,9 +1441,9 @@ fn run_blocks(cli: view List<String>) -> Int {
     emitter = host_emitter(stages)
     let status = check_native(stages, runtime, emitter)
     if status != 0 { return status }
-  } else if !fs.is_file(path.join(runtime, "c_runtime.h")) {
-    report(runtime, "runtime headers not found")
-    return 1
+  } else {
+    report("--backend-c", "was removed in 3.0.0: the native backend is the only one")
+    return 2
   }
   var project = String.new()
   var packages = List<ProjectPackage>.new()
@@ -1705,8 +1496,7 @@ fn run_blocks(cli: view List<String>) -> Int {
           root: path.parent(source),
           packages: copy_packages(packages), overlays: List<SourceOverlay>.new(), routes: String.new(), imported: String.new(),
           work: created.slice(0, created.len() - 1), seen: List<String>.new(), object_files: List<String>.new(),
-          separate_cache: String.new(),
-          keep_c: false, diagnostics: false, stage: false, debug: false, debug_alloc: false, dwarf: false, optimize: optimize, full_ir: false,
+          diagnostics: false, debug: false, debug_alloc: false, dwarf: false, optimize: optimize, full_ir: false,
         }
         block_file(build, source, shown, filter, mode, runs, counts)
         args.clear()
@@ -1969,8 +1759,7 @@ fn run_lsp_check(cli: view List<String>, mode: view String) -> Int {
       var build = Build {
         runtime: path.join(stages, "runtime"), stages: String.from(stages), native_emitter: String.new(), direct_ast: false, windows: false,
         root: path.parent(filename), packages: move packages, overlays: move overlays, routes: String.new(), imported: String.new(),
-        separate_cache: String.new(),
-        work: created.trim_end(), seen: List<String>.new(), object_files: List<String>.new(), keep_c: false, diagnostics: true, stage: false, debug: false, debug_alloc: false, dwarf: false, optimize: false, full_ir: false,
+        work: created.trim_end(), seen: List<String>.new(), object_files: List<String>.new(), diagnostics: true, debug: false, debug_alloc: false, dwarf: false, optimize: false, full_ir: false,
       }
       // '@' cannot appear in an import name, so this key cannot shadow a module.
       var status = 1
@@ -2073,14 +1862,6 @@ fn run_about(command: view String) -> Int {
     if on_path(tool) { print("  {tool}: ok") }
     else { print("  {tool}: not found (optional: {parts.at(1)})") }
   }
-  var cc = env.get_or("YERUX_CC", "")
-  if cc.len() == 0 {
-    for name in String.from("cc,gcc,clang").split(",") {
-      if cc.len() == 0 && on_path(name) { cc = String.from(name) }
-    }
-  }
-  if cc.len() > 0 { print("  C compiler:  {cc} (legacy C builds)") }
-  else { print("  C compiler:  not found (optional: legacy C builds)") }
   if broken { return 1 }
   return 0
 }
@@ -2138,49 +1919,6 @@ fn run_dump(cli: view List<String>) -> Int {
   }
   if !remove_work(work) && status == 0 { return 1 }
   return status
-}
-
-// Rebuild every compiler stage (and this driver) from `sources` with the stages installed next to this
-// executable. The result directory is a complete installation: running its yerux-self with --stage2 again
-// builds the next generation, and tests/selfhost_stage2.sh compares the generated C of both.
-fn build_stage2(stages: view String, runtime: view String, sources: view String, output: view String) {
-  var out = String.from(output)
-  if out.len() == 0 { out = String.from("target/stage2") }
-  let names = String.from("lexer,parser,resolve,types,codegen,fmt,yerux-self,package_tool").split(",")
-  var args = List<String>.new()
-  args.push(String.from("-p"))
-  args.push(String.from("--"))
-  args.push(String.from(out))
-  match invoke("mkdir", args, "creating {out}") {
-    None => { env.exit(1); return }
-    Some(ok) => {}
-  }
-  let driver = path.join(stages, "yerux-self")
-  for name in names {
-    args.clear()
-    args.push(String.from("build"))
-    args.push(path.join(sources, "{name}.yx"))
-    args.push(String.from("-o"))
-    args.push(path.join(out, name))
-    args.push(String.from("--keep-c"))
-    args.push(String.from("--stage"))
-    args.push(String.from("--runtime"))
-    args.push(String.from(runtime))
-    match invoke(driver, args, "building stage {name}") {
-      None => { env.exit(1); return }
-      Some(ok) => { print("stage2: {name}") }
-    }
-  }
-  args.clear()
-  args.push(String.from("-R"))
-  args.push(String.from("-T"))
-  args.push(String.from("--"))
-  args.push(String.from(runtime))
-  args.push(path.join(out, "runtime"))
-  match invoke("cp", args, "installing the runtime") {
-    None => { env.exit(1) }
-    Some(ok) => {}
-  }
 }
 
 fn object_buffer(build: view Build, name: view String) -> String {
@@ -2344,7 +2082,6 @@ fn main() {
   var output = String.new()
   var runtime = String.new()
   var mode = String.from("build")
-  var keep_c = false
   var debug = false
   var debug_alloc = false
   var dwarf = false
@@ -2352,19 +2089,14 @@ fn main() {
   var no_opt = false
   var full_ir = false
   var locked = false
-  var stage2 = false
-  var stage = false
-  var sources = String.new()
   var target = String.new()
-  var backend_c = false
-  var separate = false
   var native = false
   var program_args = List<String>.new()
   let run = cli.len() > 1 && cli.at(1) == "run"
   var i = 1
   if run { i = 2 }
   if object { mode = String.from("obj-build"); i = 3 }
-  if !run && !object && i < cli.len() && (cli.at(i) == "build" || cli.at(i) == "check" || cli.at(i) == "c" || cli.at(i) == "ir" || cli.at(i) == "resolve-file" || cli.at(i) == "types-file") {
+  if !run && !object && i < cli.len() && (cli.at(i) == "build" || cli.at(i) == "check" || cli.at(i) == "ir" || cli.at(i) == "resolve-file" || cli.at(i) == "types-file") {
     mode = String.from(cli.at(i))
     i = i + 1
   }
@@ -2381,9 +2113,11 @@ fn main() {
     if object && arg.starts_with("-") && arg != "-o" { let shown = cli_help.usage_error("obj"); env.exit(2); return }
     if arg == "--emit-ast" && mode == "build" && !run { mode = String.from("ast") }
     else if arg == "--native" && mode == "build" { native = true }
-    else if arg == "--backend-c" && mode == "build" { backend_c = true }
-    else if arg == "--keep-c" { keep_c = true }
-    else if arg == "--separate" && mode == "build" { separate = true }
+    else if arg == "--backend-c" || arg == "--keep-c" || arg == "--separate" || arg == "--stage" || arg == "--stage2" || arg == "--sources" {
+      report(arg, "was removed in 3.0.0: the native backend is the only one and it is the default (build with `yerux build FILE`)")
+      env.exit(2)
+      return
+    }
     else if arg == "--debug" { debug = true }
     else if arg == "--dwarf" && mode == "build" { dwarf = true }
     else if arg == "--native-debug-alloc" && mode == "build" { debug_alloc = true }
@@ -2391,19 +2125,16 @@ fn main() {
     else if arg == "--no-opt" { no_opt = true }
     else if arg == "--full" && mode == "ir" { full_ir = true }
     else if arg == "--locked" { locked = true }
-    else if arg == "--stage2" { stage2 = true }
-    else if arg == "--stage" { stage = true }
-    else if arg == "-o" || arg == "--runtime" || arg == "--sources" || arg == "--target" || arg == "--obj" {
+    else if arg == "-o" || arg == "--runtime" || arg == "--target" || arg == "--obj" {
       i = i + 1
       if i >= cli.len() { usage(); env.exit(2); return }
       if arg == "-o" { output = String.from(cli.at(i)) }
       else if arg == "--obj" { objects.push(String.from(cli.at(i))) }
-      else if arg == "--sources" { sources = String.from(cli.at(i)) }
+      else if arg == "--runtime" { runtime = String.from(cli.at(i)) }
       else if arg == "--target" {
         if cli.at(i) != "linux" && cli.at(i) != "x86-64" && cli.at(i) != "aarch64" && cli.at(i) != "windows" { usage(); env.exit(2); return }
         target = String.from(cli.at(i))
       }
-      else { runtime = String.from(cli.at(i)) }
     } else if arg.starts_with("-") || input.len() != 0 {
       usage()
       env.exit(2)
@@ -2412,11 +2143,11 @@ fn main() {
     i = i + 1
   }
   if object && !input.ends_with(".yx") { let shown = cli_help.usage_error("obj"); env.exit(2); return }
-  if objects.len() > 0 && (stage2 || stage || (mode != "build" && mode != "check")) {
+  if objects.len() > 0 && (mode != "build" && mode != "check") {
     report("--obj", "requires build, run or check"); env.exit(2); return
   }
   // no file and no project here: the usage of the command, not a missing yerux.toml
-  if input.len() == 0 && !object && !stage && !stage2 && sources.len() == 0 && !fs.is_file("yerux.toml") && mode != "ir" {
+  if input.len() == 0 && !object && !fs.is_file("yerux.toml") && mode != "ir" {
     var named = String.from(mode)
     if run { named = String.from("run") }
     let shown = cli_help.usage_error(named)
@@ -2429,29 +2160,17 @@ fn main() {
     env.exit(2)
     return
   }
-  if mode == "ir" && (input.len() == 0 || output.len() > 0 || stage2 || debug_alloc) {
+  if mode == "ir" && (input.len() == 0 || output.len() > 0 || debug_alloc) {
     let shown = cli_help.usage_error("ir")
     env.exit(2)
     return
   }
-  if (debug && release) || (mode == "check" && output.len() > 0) ||
-      ((keep_c || stage || backend_c || native) && mode != "build") ||
-      (native && (keep_c || stage || backend_c)) || (!stage2 && sources.len() > 0) ||
-      (run && (output.len() > 0 || keep_c || stage || stage2)) ||
-      (stage2 && (input.len() > 0 || mode != "build" || keep_c || debug || debug_alloc || release || no_opt || locked || native || backend_c || stage)) {
+  if (debug && release) || (mode == "check" && output.len() > 0) || (native && mode != "build") || (run && output.len() > 0) {
     usage()
     env.exit(2)
     return
   }
-  if separate && (native || target.len() > 0 || stage || stage2 || debug_alloc || mode != "build") {
-    report("--separate", "requires the C backend")
-    env.exit(2)
-    return
-  }
-  if mode == "build" {
-    if backend_c || separate || keep_c || stage || stage2 { mode = String.from("legacy-c") }
-    else { mode = String.from("native") }
-  }
+  if mode == "build" { mode = String.from("native") }
   if target.len() > 0 && mode != "native" {
     usage()
     env.exit(2)
@@ -2512,16 +2231,6 @@ fn main() {
       env.exit(1)
       return
     }
-  } else if (mode == "c" || mode == "legacy-c") && !fs.is_file(path.join(runtime, "c_runtime.h")) {
-    report(runtime, "runtime headers not found")
-    env.exit(1)
-    return
-  }
-
-  if stage2 {
-    if sources.len() == 0 { sources = String.from("selfhost") }
-    build_stage2(stages, runtime, sources, output)
-    return
   }
 
   var cwd = String.new()
@@ -2554,7 +2263,7 @@ fn main() {
   var project = String.new()
   var packages = List<ProjectPackage>.new()
   if entry_file {
-    if !stage && !object { project = project_root(absolute) }
+    if !object { project = project_root(absolute) }
   }
   else if path.file_name(absolute) == "yerux.toml" { project = path.parent(absolute) }
   else { project = String.from(absolute) }
@@ -2579,7 +2288,7 @@ fn main() {
   }
   if !entry_file {
     let package = packages.at(0)
-    if !run && output.len() == 0 && (mode == "legacy-c" || mode == "ast" || mode == "native") {
+    if !run && output.len() == 0 && (mode == "ast" || mode == "native") {
       let target = path.join(package.root, "target")
       if !make_directory(target, "creating project target directory") { env.exit(1); return }
       output = path.join(target, package.name)
@@ -2591,7 +2300,7 @@ fn main() {
     if !run && output.len() == 0 {
       if mode == "ast" { output = path.with_extension(input, "ast") }
       if object { output = path.with_extension(input, "yxo") }
-      if mode == "legacy-c" || mode == "native" { output = path.with_extension(input, "") }
+      if mode == "native" { output = path.with_extension(input, "") }
       if windows && mode == "native" { output = path.with_extension(input, "exe") }
     }
     if project.len() > 0 {
@@ -2605,23 +2314,12 @@ fn main() {
   match build_work(cwd, output, windows_host) {
     None => { env.exit(1) }
     Some(created) => {
-      var separate_cache = String.new()
-      if separate {
-        separate_cache = env.get_or("YERUX_CACHE", "")
-        if separate_cache.len() == 0 {
-          if run { separate_cache = "{path.with_extension(input, "")}.cache" }
-          else { separate_cache = "{output}.cache" }
-        }
-        // Object paths are passed to the compiler, where a leading '-' would be an option.
-        if !path.is_absolute(separate_cache) { separate_cache = "./{separate_cache}" }
-      }
       let native_dwarf = dwarf || (debug && emitter == "x64" && !windows)
       var build = Build {
         runtime: move runtime, stages: move stages, native_emitter: move emitter, direct_ast: direct_ast, windows: windows, root: host.parent(input),
         packages: move packages, overlays: List<SourceOverlay>.new(), routes: String.new(), imported: String.new(),
         work: move created, seen: List<String>.new(), object_files: List<String>.new(),
-        separate_cache: move separate_cache,
-        keep_c: keep_c, diagnostics: false, stage: stage, debug: debug, debug_alloc: debug_alloc, dwarf: native_dwarf, optimize: !(debug || no_opt), full_ir: full_ir,
+        diagnostics: false, debug: debug, debug_alloc: debug_alloc, dwarf: native_dwarf, optimize: !(debug || no_opt), full_ir: full_ir,
       }
       if run { output = host.stage(build.work, "run") }
       var status = 1

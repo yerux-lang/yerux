@@ -1,22 +1,21 @@
 // Shell completions and help for the standalone native driver.
 import std.io
 
-const COMMANDS: Text = "add ast-expr ast-file ast-stmt bench build c check completions doc doctor fmt help init ir locals-file lock lsp new obj remove resolve-file run test tokens tokens-positioned types-file update version"
+const COMMANDS: Text = "add ast-expr ast-file ast-stmt bench build check completions doc doctor fmt help init ir locals-file lock lsp new obj remove resolve-file run test tokens tokens-positioned types-file update version"
 const TEMPLATES: Text = "yoke yawl yurt yarrow yonder lib cli"
 
 fn build_flags() -> String {
-  return String.from("--debug --dwarf --release --no-opt --native --backend-c --separate --native-debug-alloc --target --runtime --locked --obj")
+  return String.from("--debug --dwarf --release --no-opt --native --native-debug-alloc --target --runtime --locked --obj")
 }
 
 fn flags(command: view String) -> String {
-  if command == "build" { return "-o --emit-ast --keep-c {build_flags()}" }
+  if command == "build" { return "-o --emit-ast {build_flags()}" }
   if command == "run" { return build_flags() }
-  if command == "bench" { return String.from("--filter --runs --native --backend-c --no-opt --locked") }
-  if command == "test" { return String.from("--filter --native --backend-c --no-opt --locked") }
+  if command == "bench" { return String.from("--filter --runs --native --no-opt --locked") }
+  if command == "test" { return String.from("--filter --native --no-opt --locked") }
   if command == "check" { return String.from("--locked --runtime --obj") }
   if command == "obj" { return String.from("-o --root") }
   if command == "ir" { return String.from("--full --no-opt --debug --release --locked --runtime") }
-  if command == "c" { return String.from("-o --runtime") }
   if command == "fmt" { return String.from("--check --stdout") }
   if command == "doc" { return String.from("--html -o") }
   if command == "lsp" { return String.from("--stdio --selfhost") }
@@ -30,7 +29,7 @@ fn parameters(command: view String) -> String {
   if command == "build" || command == "check" { return String.from("[FILE.yx|PROJECT_DIR|yerux.toml]") }
   if command == "ir" { return String.from("FILE.yx|PROJECT_DIR|yerux.toml") }
   if command == "run" { return String.from("[FILE.yx|PROJECT_DIR|yerux.toml] [-- ARGS...]") }
-  if command == "c" || command == "tokens" || command == "tokens-positioned" || command.ends_with("-file") || command.starts_with("ast-") { return String.from("FILE.yx") }
+  if command == "tokens" || command == "tokens-positioned" || command.ends_with("-file") || command.starts_with("ast-") { return String.from("FILE.yx") }
   if command == "test" || command == "bench" || command == "fmt" || command == "doc" { return String.from("[FILE.yx|DIR ...]") }
   if command == "new" || command == "remove" || command == "add" { return String.from("NAME") }
   if command == "init" { return String.from("[DIRECTORY]") }
@@ -41,7 +40,7 @@ fn parameters(command: view String) -> String {
 
 // the commands `docs/CLI.md` documents, with the words of `data/cli_commands.tsv` (tests/cli_help.sh compares them); the
 // others in COMMANDS are internal and still work
-const OVERVIEW: Text = "usage: yerux-self COMMAND [ARGS]\n       yerux-self help [COMMAND]\n       yerux-self COMMAND --help\n\ncommands:\n  check   type- and ownership-check a program; no output file\n  c       print the generated C\n  ir      print the optimized IR of the native backend\n  build   compile a program (or the project in the current directory) to an executable\n  run     compile and run a program (or the project in the current directory)\n  test    run the `test \"name\" {{ ... }}` blocks of files, directories or the current project\n  fmt     format source files in place (the only style)\n  doc     generate API documentation from `///` comments\n  lsp     language server on stdin/stdout\n  bench   time the `bench \"name\" {{ ... }}` blocks of programs\n  new     create a project\n  add     add a dependency to yerux.toml\n  remove  remove a dependency\n  lock    write or verify yerux.lock\n  obj     separately compiled module objects\n  version print the version\n  doctor  check the C compiler, the backends and the paths\n  tokens  debug: dump the lexer's tokens\n\nThe default backend emits native Linux ELF. Use --backend-c to select C explicitly."
+const OVERVIEW: Text = "usage: yerux-self COMMAND [ARGS]\n       yerux-self help [COMMAND]\n       yerux-self COMMAND --help\n\ncommands:\n  check   type- and ownership-check a program; no output file\n  ir      print the optimized IR of the native backend\n  build   compile a program (or the project in the current directory) to an executable\n  run     compile and run a program (or the project in the current directory)\n  test    run the `test \"name\" {{ ... }}` blocks of files, directories or the current project\n  fmt     format source files in place (the only style)\n  doc     generate API documentation from `///` comments\n  lsp     language server on stdin/stdout\n  bench   time the `bench \"name\" {{ ... }}` blocks of programs\n  new     create a project\n  add     add a dependency to yerux.toml\n  remove  remove a dependency\n  lock    write or verify yerux.lock\n  obj     separately compiled module objects\n  version print the version\n  doctor  check the backends and the paths\n  tokens  debug: dump the lexer's tokens\n\nThe only backend emits native machine code: Linux ELF (x86-64, AArch64) and Windows PE."
 
 pub fn overview() {
   print(OVERVIEW)
@@ -71,7 +70,6 @@ fn usage_text(command: view String) -> String {
   if command == "ir" { usage.push_str("\nPrint native IR. Use --full for program tables and locations, and --no-opt to skip optimization.") }
   if command == "build" { usage.push_str("\ntargets: linux, x86-64, aarch64, windows") }
   if command == "run" { usage.push_str("\ntargets: linux, x86-64, aarch64") }
-  if command == "build" || command == "run" { usage.push_str("\n--separate compiles and caches one C object per module") }
   if command == "version" { usage.push_str("\naliases: --version, -V") }
   return usage
 }
