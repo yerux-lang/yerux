@@ -12,7 +12,7 @@ import std.io
 enum K { Word, Num, Str, Sym, Comment }
 impl Equal for K { fn eq(view self, other: view K) -> Bool { return kcode(self) == kcode(other) } }
 fn kcode(k: view K) -> Int { match k { K.Word => { return 0 } K.Num => { return 1 } K.Str => { return 2 } K.Sym => { return 3 } K.Comment => { return 4 } } }
-struct T { k: K, start: Int, end: Int, nl: Int, line: Int }
+struct T { k: K, start: Int, end: Int, nl: Int, line: Int, gen: Bool, cp: Bool }
 struct Open { multi: Bool, decl: Bool, lit: Bool, pd: Int, cont: Bool }
 
 fn is_digit(b: Int) -> Bool { return b >= 48 && b <= 57 }
@@ -54,7 +54,7 @@ fn skip_interpolation(src: view String, at: Int) -> Int {
   return at + 1
 }
 fn tok(out: mut List<T>, k: K, src: view String, start: Int, end: Int, nl: Int, line: Int) {
-  out.push(T { k: k, start: start, end: end, nl: nl, line: line })
+  out.push(T { k: k, start: start, end: end, nl: nl, line: line, gen: false, cp: false })
 }
 fn tokenize(src: view String) -> List<T> {
   var out = List<T>.new()
@@ -154,7 +154,9 @@ fn is_struct_name(src: view String, ts: view List<T>, at: Int) -> Bool {
   }
   return false
 }
-fn is_gen_token(src: view String, ts: view List<T>, at: Int) -> Bool {
+// Marks every token that sits inside a generic argument list (`List<Int>`, `id<Int>(x)`): one pass over the tokens, so the
+// layout code asks `gen` of a token instead of rescanning the whole file for each question (that was quadratic).
+fn mark_generics(src: view String, ts: mut List<T>) {
   var i = 1
   while i < ts.len() {
     if sym(src, ts.at(i), "<") && ts.at(i - 1).k == K.Word {
@@ -183,13 +185,13 @@ fn is_gen_token(src: view String, ts: view List<T>, at: Int) -> Bool {
           depth = depth - 1
           if depth == 0 {
             if valid {
-              if j + 1 >= ts.len() { if at >= i && at <= j { return true } }
+              if j + 1 >= ts.len() { mark_range(ts, i, j) }
               else {
                 let next = ts.at(j + 1)
                 let nv = val(src, next)
                 if function {
-                  if next.nl > 0 || next.k == K.Comment || sym(src, next, "(") || sym(src, next, ")") || sym(src, next, ",") || sym(src, next, "]") || sym(src, next, "}}") || sym(src, next, ";") { if at >= i && at <= j { return true } }
-                } else if next.nl > 0 || next.k == K.Comment || (next.k == K.Word && same(nv, "else")) || sym(src, next, "(") || sym(src, next, ".") || sym(src, next, "{{") || sym(src, next, "}}") || sym(src, next, ",") || sym(src, next, ")") || sym(src, next, "=") || sym(src, next, ">") || sym(src, next, ";") { if at >= i && at <= j { return true } }
+                  if next.nl > 0 || next.k == K.Comment || sym(src, next, "(") || sym(src, next, ")") || sym(src, next, ",") || sym(src, next, "]") || sym(src, next, "}}") || sym(src, next, ";") { mark_range(ts, i, j) }
+                } else if next.nl > 0 || next.k == K.Comment || (next.k == K.Word && same(nv, "else")) || sym(src, next, "(") || sym(src, next, ".") || sym(src, next, "{{") || sym(src, next, "}}") || sym(src, next, ",") || sym(src, next, ")") || sym(src, next, "=") || sym(src, next, ">") || sym(src, next, ";") { mark_range(ts, i, j) }
               }
             }
             break
@@ -200,8 +202,12 @@ fn is_gen_token(src: view String, ts: view List<T>, at: Int) -> Bool {
     }
     i = i + 1
   }
-  return false
 }
+fn mark_range(ts: mut List<T>, from: Int, to: Int) {
+  var k = from
+  while k <= to { ts.at(k).gen = true; k = k + 1 }
+}
+fn is_gen_token(src: view String, ts: view List<T>, at: Int) -> Bool { return ts.at(at).gen }
 fn unary_at(src: view String, ts: view List<T>, i: Int) -> Bool {
   if i == 0 { return true }
   let p = ts.at(i - 1)
@@ -232,21 +238,20 @@ fn closure_bar(src: view String, ts: view List<T>, i: Int) -> Bool {
   }
   return false
 }
-fn closure_params(src: view String, ts: view List<T>, i: Int) -> Bool {
-  var j = i - 1
-  while j >= 0 {
-    if sym(src, ts.at(j), "|") && closure_open(src, ts, j) {
+// Marks the tokens strictly between the bars of a closure's parameter list (once; `closure_params` asks the mark).
+fn mark_closure_params(src: view String, ts: mut List<T>) {
+  var j = 0
+  while j < ts.len() {
+    if closure_open(src, ts, j) {
       var k = j + 1
-      while k < ts.len() {
-        if sym(src, ts.at(k), "|") { return i < k }
-        k = k + 1
-      }
-      return false
+      while k < ts.len() && !sym(src, ts.at(k), "|") { k = k + 1 }
+      var m = j + 1
+      while m < k && m < ts.len() { ts.at(m).cp = true; m = m + 1 }
     }
-    j = j - 1
+    j = j + 1
   }
-  return false
 }
+fn closure_params(src: view String, ts: view List<T>, i: Int) -> Bool { return ts.at(i).cp }
 fn space(src: view String, ts: view List<T>, pi: Int, ti: Int, p: T, t: T) -> Bool {
   let ps = val(src, p)
   let tstr = val(src, t)
@@ -367,7 +372,7 @@ fn format_tokens(src: view String, ts: view List<T>) -> String {
   if out.len() > 0 { out.push_byte(10) }
   return out
 }
-fn format_source(src: view String) -> String { let ts = tokenize(src); return format_tokens(src, ts) }
+fn format_source(src: view String) -> String { var ts = tokenize(src); mark_generics(src, ts); mark_closure_params(src, ts); return format_tokens(src, ts) }
 fn main() {
   match env.arg(1) {
     None => { io.eprintln("usage: fmt.yx FILE"); env.exit(2) }

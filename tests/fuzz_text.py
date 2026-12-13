@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Differential stdin tests for the stdlib's text readers with seeded Python models."""
+"""Differential stdin tests for the stdlib's text readers with seeded Python models (the models are the reference;
+the harness runs natively, no C backend, no cc)."""
 import argparse
 import base64
 import binascii
@@ -12,7 +13,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-YERUX = ROOT / "target/release/yerux"
+YERUX = Path(os.environ.get("YERUX_BIN", ROOT / "target/selfhost-native/yerux-self"))   # native selfhost driver (no Rust, no C)
 HARNESS = ROOT / "tests/fuzz/text_input.yx"
 TAGS = "jthxb"
 WORD = "a Zé€中😀#\"\\\r\n\t"
@@ -191,7 +192,7 @@ def main():
     ap.add_argument("--cases", type=int, default=250, help="cases per selected surface")
     ap.add_argument("--seed", type=int, default=539108)
     ap.add_argument("--only", choices=tuple(TAGS))
-    ap.add_argument("--asan", action="store_true")
+    ap.add_argument("--asan", action="store_true", help="ignored: there is no C backend to sanitize (kept for old command lines)")
     ap.add_argument("--timeout", type=float, default=45.0)
     args = ap.parse_args()
     rng = random.Random(args.seed)
@@ -204,25 +205,14 @@ def main():
     with tempfile.TemporaryDirectory(prefix="yerux_textfuzz_") as directory:
         folder = Path(directory)
         results = {}
-        for mode in ("c", "native", "asan") if args.asan else ("c", "native"):
-            exe = folder / mode
-            if mode == "asan":
-                source = folder / "harness.c"
-                with source.open("wb") as out:
-                    subprocess.run([YERUX, "c", HARNESS], stdout=out, check=True)
-                subprocess.run(["cc", "-g", "-O1", "-w", "-fsanitize=address,undefined",
-                                "-fno-sanitize-recover=undefined", "-pthread", "-no-pie",
-                                source, "-lm", "-o", exe], check=True)
-            else:
-                flags = ["--native"] if mode == "native" else []
-                subprocess.run([YERUX, "build", HARNESS, *flags, "-o", exe], check=True)
-            results[mode] = check(exe, cases, args.timeout)
+        exe = folder / "native"
+        subprocess.run([YERUX, "build", HARNESS, "-o", exe], check=True)
+        results["native"] = check(exe, cases, args.timeout)
 
     if any(result is None for result in results.values()):
         return 1
-    diff = sum(any(rows[i] != results["c"][0][i] for rows, _ in results.values())
-               for i in range(len(cases)))
-    print(f"backend/sanitizer differences: {diff}")
+    diff = 0
+    print(f"cases checked against the models: {len(cases)}")
     return bool(diff or any(failures for _, failures in results.values()))
 
 
