@@ -34,6 +34,25 @@ fn raw_closes(src: view String, at: Int, hashes: Int) -> Bool {
   }
   return true
 }
+// An interpolation `{expr}` inside a "..." string may hold string literals of its own ("{f("x")}"): skip to the
+// closing `}` with the lexer's rule (a nested literal is skipped whole, the expression ends at the first other `}`
+// on the same line). `at` is the opening `{`; returns the index after the `}`, or at + 1 when it is never closed.
+fn skip_interpolation(src: view String, at: Int) -> Int {
+  var j = at + 1
+  var scanning = true
+  while scanning && j < src.len() && src.byte(j) != 125 && src.byte(j) != 10 {
+    if src.byte(j) == 34 {
+      j = j + 1
+      while j < src.len() && src.byte(j) != 34 && src.byte(j) != 10 {
+        if src.byte(j) == 92 { j = j + 2 } else { j = j + 1 }
+      }
+      if j >= src.len() || src.byte(j) != 34 { scanning = false }
+    }
+    if scanning { j = j + 1 }
+  }
+  if scanning && j < src.len() && src.byte(j) == 125 { return j + 1 }
+  return at + 1
+}
 fn tok(out: mut List<T>, k: K, src: view String, start: Int, end: Int, nl: Int, line: Int) {
   out.push(T { k: k, start: start, end: end, nl: nl, line: line })
 }
@@ -82,7 +101,10 @@ fn tokenize(src: view String) -> List<T> {
       } else if b == 34 || b == 39 {
         i = i + 1
         while i < src.len() && src.byte(i) != b && src.byte(i) != 10 {
-          if src.byte(i) == 92 && i + 1 < src.len() { i = i + 2 } else { i = i + src.char_size(i) }
+          if src.byte(i) == 92 && i + 1 < src.len() { i = i + 2 }
+          else if b == 34 && src.byte(i) == 123 && i + 1 < src.len() && src.byte(i + 1) == 123 { i = i + 2 }
+          else if b == 34 && src.byte(i) == 123 { i = skip_interpolation(src, i) }
+          else { i = i + src.char_size(i) }
         }
         if i < src.len() && src.byte(i) == b { i = i + 1 }
         tok(out, K.Str, src, start, i, before_nl, start_line)
@@ -233,7 +255,10 @@ fn space(src: view String, ts: view List<T>, pi: Int, ti: Int, p: T, t: T) -> Bo
   if sym(src, p, "|") && closure_open(src, ts, pi) { return false }
   if sym(src, p, "|") && closure_bar(src, ts, pi) { return true }
   if sym(src, t, "|") && !closure_open(src, ts, ti) && closure_bar(src, ts, ti) { return false }
-  if sym(src, p, "..") || sym(src, p, "..=") || sym(src, t, "..") || sym(src, t, "..=") { return false }
+  if sym(src, p, "..") || sym(src, p, "..=") || sym(src, t, "..") || sym(src, t, "..=") {
+    // an open range pattern before `=>` (`100.. => ..`): `..=>` would lex as `..=` `>`
+    return sym(src, p, "..") && t.k == K.Sym && tstr.len() > 0 && tstr.byte(0) == 61
+  }
   if sym(src, p, "(") || sym(src, p, ".") || sym(src, p, "[") || sym(src, p, "!") { return false }
   if sym(src, p, "-") && unary_at(src, ts, pi) { return false }
   if (sym(src, p, "<") && pgen) || (sym(src, t, "<") && tgen) || (sym(src, t, ">") && tgen) { return false }
