@@ -234,7 +234,7 @@ prints the countdown (add `--list` for the files). Every phase is one branch tha
 `tests/selfhost_elf_fixedpoint.sh` green on a clean worktree, and with the status script showing the numbers it says.
 **Rule: delete in the order of the phases.** A later phase deletes what an earlier one stopped using.
 
-Measured now: 50 `.rs` files (55,321 lines); 30 files outside `docs/` mention `cargo`; 54 name `target/release/yerux`; 38 name
+Measured at Phase 0: 50 `.rs` files (55,321 lines); 30 files outside `docs/` mention `cargo`; 54 name `target/release/yerux`; 38 name
 `--backend-c`, `--keep-c` or `YERUX_CC`; 10 rows still in `RUST_ONLY` (`lsp_cargo mutate_compile runtime_hostile
 tsan_concurrency fuzz_parse fuzz_text modules schedsim lsp_real dist`); four
 legacy scripts (`ci_rust.sh`, `selfhost_stage2_c.sh`, `selfhost_codegen_c.sh`, `separate_c.sh`); four CI jobs that need cargo
@@ -467,3 +467,45 @@ The Rust crate reads them with `include_str!("../stdlib/...")` / `("../data/..."
 The logical module key of the embedded stdlib stays `src/std/<file>` (`locate_import` in `selfhost/yerux-self.yx`, `dependency_file`
 in `selfhost/resolve.yx`, the bootstrap AST cache): it appears in module objects and diagnostics, so renaming it is a separate step.
 Goldens regenerated for the new file paths.
+
+## Phase 4: what each commit deletes, and what still blocks it
+
+Prepared on `origin/main` `1f56ab0`; nothing is deleted by this section. `tools/retirement_status.sh` prints the same counts
+(the "Phase 4 commit" table and the blockers). Phase 3 landed with other names than the plan above: the library is `stdlib/std/`
+and `stdlib/prelude*.yx`, the command table is `data/cli_commands.tsv`. The one non-Rust asset still under `src/` besides
+`README.md` is **`src/project/templates/*.yx`** (7 templates; `selfhost/bootstrap.sh` copies them to `runtime/project-templates/`).
+
+**Do first, as non-deleting commits (4.0):**
+
+1. Move `src/project/templates/*.yx` to `data/project-templates/` (`selfhost/bootstrap.sh` line `cp src/project/templates/*.yx`,
+   `src/project/templates.rs` `include_str!` until 4.4, `tests/selfhost_project_templates.sh` if it names the path).
+2. Read the version from `VERSION` only: `scripts/release.sh` (lines 13-16) and `tests/dist.sh` (lines 8-15) compare against
+   `Cargo.toml`; after 4.4 that file is gone. CHANGELOG and `VERSION` keep the check.
+3. Re-point the Windows host scripts that run the Rust `yerux.exe` (`tests/win_smoke.sh`, `windows_vm_smoke.sh`,
+   `windows_vm_corpus.py`, `windows_pe_audit.py`) at the selfhost bundle, as `tests/windows_selfhost.py` already does.
+
+**Phase 2 (C backend) must be done before 4.2/4.4:** `selfhost/bootstrap.sh` and `tsan_concurrency` still use `src/c_runtime.h`,
+`src/c_selfhost_*.h`, `src/c_selfhost_stage.c`, and `src/cgen.rs`/`src/dropscc.rs` are Rust.
+
+### The commits
+
+| # | Commit | Delete / change exactly | Verify |
+|---|---|---|---|
+| 4.1 | CI | `ci.yml`: jobs `rust-legacy`, `windows-check`, `windows` (lines ~133-190, with the `cargo-` caches); `release.yml`: job `rust-archives`; repository variables `YERUX_RUST_LEGACY`, `YERUX_RUST_ARCHIVES`; wording in `docs/RELEASING.md`. **First** remove them from the required checks of branch protection. | a PR run of `ci.yml` is green; the jobs `fast`, `full`, `selfhost-elf`, `release-check`, `release-smoke-arm`, `windows-selfhost-bundle`, `windows-selfhost` remain |
+| 4.2 | Rust-only tests | `tests/ci_rust.sh`, `tests/lsp.rs` and `tests/project_cli.rs` (their coverage is `lsp_cases.py`, `lsp_real.sh`, `selfhost_project_templates.sh`), `tests/a64_yx/large_conditional.rs` (check it is only a fixture of `a64_yx.sh`), `tests/disasm_check.sh` + `tests/record_layout.sh` (the layout is frozen in `tests/expected/oracle/disasm_layout.txt`; first re-point per Phase 1, or drop in writing), `tests/a64_all.sh`, `a64_emu.py`, `a64_yx.sh` (unless re-pointed to the selfhost driver with `unicorn`), `tests/win_smoke.sh` (after 4.0.3), rows `lsp_cargo`, `tsan_concurrency`, `dist` and the `RUST_ONLY` list itself, the `RUST_LINK` shim and `EXPLICIT_BIN` in `tests/run_all.sh` | `tests/run_all.sh` has no row naming `target/release/yerux`; `ci.sh` green |
+| 4.3 | Rust paths of the toolchain | `scripts/release.sh`: `YERUX_RELEASE_RUST`, `YERUX_RELEASE_BIN`, the `[rust-target]` argument, the cargo block (lines ~6-7, 32-34, 65-81); `install.sh`: `--rust`, `YERUX_SELFHOST=0` (lines 15-25, 210); `selfhost/bootstrap-native.sh` (needs a Rust `YERUX_SEED`) and the Rust-seed branch of `selfhost/bootstrap.sh` (`YERUX_SEED=`, lines ~10, 139); `tests/native_bin.sh` and `tests/run_all.sh` `YERUX_SEED` branches; `tests/run_one.sh` `YERUX_SELFHOST=0` leg; `tools/native_from_seed.sh` wording; every `target/release/yerux` fallback in `tests/*.sh`, `tools/fuzz/*.py`, `bench/*.py` (42 files; the list is `retirement_status.sh --list`) | `clean_install.sh`, `install_selfhost_release.sh`, `selfhost_binary_seed.sh` |
+| 4.4 | The code | `src/*.rs` (50 files incl. `src/a64/threads.rs`, `src/lsp/ide.rs`, `src/project/*.rs`, `src/syntax/`, `src/x64/`), `Cargo.toml`, `Cargo.lock` (no `.cargo/`, `rustfmt.toml`, `clippy.toml` or toolchain file exists), `tests/*.rs`; the C files of Phase 2 are already gone | `tools/retirement_status.sh` prints 0 for `src/*.rs` and Cargo |
+| 4.5 | Text | `README.md`, `CONTRIBUTING.md`, `tests/README.md`, `src/README.md` (to `selfhost/README.md`), `bench/README.md`, `bench/*.py`, `tools/fuzz/README.md`, `examples/real/README.md`, `examples/real/frameworkapp/README.md`, `.github/ISSUE_TEMPLATE/bug_report.yml`, `docs/WINDOWS.md`, `docs/RELEASING.md`, `docs/SELFHOST.md`, `docs/TOOLCHAIN_FREE.md`, this file's "Moving to the self-hosted compiler" | `docs_links.sh`; the cargo row reads only `clean_install.sh` (which names it to forbid it) |
+| 4.6 | The counter | delete `tools/retirement_status.sh` | |
+
+### What still blocks Phase 4
+
+| Blocker | Why | Unblocks when |
+|---|---|---|
+| `tsan_concurrency` (`RUST_ONLY`) | TSan instruments C; the native ELF has no instrumentation. Not viable natively. | Phase 2 deletes the C backend and the script is retired in 4.2 with this line in the CHANGELOG: "ThreadSanitizer coverage is dropped; races are covered by the concurrency goldens, `threads_stress.sh`, `channel_idle.sh`" (a happens-before checker in the emitter is the real replacement, not started) |
+| `dist` (`RUST_ONLY`) | It tests the Rust tarball, `install.sh --rust` and a version taken from `Cargo.toml` | split: what is not Rust (version/CHANGELOG/`--version`/`doctor`, tarball reproducibility, `install.sh` with `file://` mirror, `--prefix`, pinned version) moves into `tests/install_selfhost_release.sh` / a `dist_selfhost.sh` on the native archive (4.0.2 first); the Rust half is deleted in 4.2 |
+| `lsp_cargo` (`RUST_ONLY`) | `cargo test --test lsp` is the Rust server | no blocker: `lsp_cases` (28 of 28) and `lsp_real` (75 programs, 1157 renames) pass on the selfhost server; the row goes in 4.2 with `tests/lsp.rs` |
+| Windows host | the selfhost bundle covers standalone sources (`windows-selfhost`); project manifests, package locks, Git dependencies, recursive discovery and a stage rebuild gate are still open (see "Windows x64 host"); `win_smoke`/`windows_vm_*` still run the Rust `yerux.exe` and the Rust `windows` job is the only one that builds and tests on a Windows runner with the C compiler | 4.0.3 re-points the scripts; 4.1 may then drop the Rust `windows` job. The remaining Windows project work ships in 3.0.0 as documented limits (`docs/WINDOWS_SELFHOST.md`) or blocks 4.1 if the owner wants parity |
+| Phase 2 (C backend) | `selfhost/bootstrap.sh` compiles the stages with `src/c_selfhost_stage.c`; `tsan_concurrency`, `--backend-c` and `separate_c.sh` use the C runtime | Phase 2 items 1-5 above |
+| Phase 1 open items | `build --dwarf` (`src/dwarf.rs`), `--separate`, `disasm_check`, `a64_*` differential | each decided in writing before its Rust file goes (4.2/4.4) |
+| Seed | the pinned 2.2.0 seed must build the tree after the deletion | Phase 5.1: cut 2.3.0 and move the pin before the tag |
