@@ -65,11 +65,21 @@ Unicode del ejecutable y usa directorios temporales propios, publicación
 por renombrado y procesos nativos. El runtime usa una reserva de pila de
 64 MiB al emitir las etapas.
 
-El job `windows-selfhost` prueba en Windows el paquete generado en Linux.
-La misma prueba se puede ejecutar desde Linux con
+El driver compila proyectos con `yerux.toml`, incluidas las dependencias
+locales transitivas y las dependencias Git. `yerux lock` escribe
+`yerux.lock` de forma atómica y `--locked` exige que siga vigente.
+Windows resuelve los enlaces y junctions antes de identificar los paquetes
+y serializa los cambios en cada proyecto con un bloqueo de archivo.
+Las dependencias Git requieren Git for Windows en `PATH`.
+
+El job `windows-selfhost` prueba el paquete en Windows con rutas Unicode.
+Prueba primero los archivos y las dependencias locales con solo System32
+en `PATH`. Para las dependencias Git añade el directorio de Git.
+Desde Linux se puede ejecutar
 `python3 tests/windows_selfhost.py target/yerux-windows-x64 --wine wine`.
-Quedan pendientes los proyectos con manifiesto y sus dependencias, las
-herramientas auxiliares y el instalador de release.
+Para incluir Git bajo Wine, añade Git for Windows a `WINEPATH` y pasa
+`--git`. Quedan pendientes las herramientas auxiliares y el instalador
+de release.
 
 ## Imagen y ABI
 

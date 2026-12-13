@@ -1052,32 +1052,34 @@ const WIN_HARD_LINK: Int = 49
 const WIN_LOAD_LIBRARY: Int = 50
 const WIN_SYMLINK: Int = 51
 const WIN_IMAGE_PATH: Int = 52
-const WIN_PARK: Int = 53
-const WIN_WAKE_ONE: Int = 54
-const WIN_WAKE_ALL: Int = 55
-const WIN_NET_STARTUP: Int = 56
-const WIN_NET_LAST_ERROR: Int = 57
-const WIN_NET_SOCKET: Int = 58
-const WIN_NET_CLOSE: Int = 59
-const WIN_NET_CONNECT: Int = 60
-const WIN_NET_ACCEPT: Int = 61
-const WIN_NET_BIND: Int = 62
-const WIN_NET_LISTEN: Int = 63
-const WIN_NET_LOCAL_NAME: Int = 64
-const WIN_NET_PEER_NAME: Int = 65
-const WIN_NET_SET_OPTION: Int = 66
-const WIN_NET_GET_OPTION: Int = 67
-const WIN_NET_IOCTL: Int = 68
-const WIN_NET_SELECT: Int = 69
-const WIN_NET_RECV: Int = 70
-const WIN_NET_SEND: Int = 71
-const WIN_NET_SHUTDOWN: Int = 72
-const WIN_RANDOM: Int = 73
-const WIN_NT_OPEN: Int = 74
-const WIN_NT_DISPOSITION: Int = 75
-const WIN_NT_ERROR: Int = 76
-const WIN_NT_QUERY: Int = 77
-const WIN_ARGV: Int = 78
+const WIN_FINAL_PATH: Int = 53
+const WIN_LOCK_FILE: Int = 54
+const WIN_PARK: Int = 55
+const WIN_WAKE_ONE: Int = 56
+const WIN_WAKE_ALL: Int = 57
+const WIN_NET_STARTUP: Int = 58
+const WIN_NET_LAST_ERROR: Int = 59
+const WIN_NET_SOCKET: Int = 60
+const WIN_NET_CLOSE: Int = 61
+const WIN_NET_CONNECT: Int = 62
+const WIN_NET_ACCEPT: Int = 63
+const WIN_NET_BIND: Int = 64
+const WIN_NET_LISTEN: Int = 65
+const WIN_NET_LOCAL_NAME: Int = 66
+const WIN_NET_PEER_NAME: Int = 67
+const WIN_NET_SET_OPTION: Int = 68
+const WIN_NET_GET_OPTION: Int = 69
+const WIN_NET_IOCTL: Int = 70
+const WIN_NET_SELECT: Int = 71
+const WIN_NET_RECV: Int = 72
+const WIN_NET_SEND: Int = 73
+const WIN_NET_SHUTDOWN: Int = 74
+const WIN_RANDOM: Int = 75
+const WIN_NT_OPEN: Int = 76
+const WIN_NT_DISPOSITION: Int = 77
+const WIN_NT_ERROR: Int = 78
+const WIN_NT_QUERY: Int = 79
+const WIN_ARGV: Int = 80
 
 // Windows adapters use the existing syscall operand registers and return an errno in RAX.
 fn windows_frame(a: mut Asm, size: Int) {
@@ -1489,25 +1491,25 @@ fn windows_image_path(a: mut Asm, rt: view Runtime, error: Int) {
   }
   // Share the UTF-16 conversion with getcwd. readlink returns bytes excluding NUL.
   op(a, "48 89 f7 48 89 d6")
-  windows_directory_path(a, rt, error, true)
+  windows_directory_path(a, rt, error, WIN_IMAGE_PATH)
   bind(a, unsupported)
   constant(a, RAX, -38)
   op(a, "c3")
 }
 
-fn windows_directory_path(a: mut Asm, rt: view Runtime, error: Int, image: Bool) {
-  windows_frame(a, 96)
+fn windows_directory_path(a: mut Asm, rt: view Runtime, error: Int, api: Int) {
+  windows_frame(a, 112)
+  if api == WIN_FINAL_PATH {
+    op(a, "48 89 7c 24 60 48 89 f7 48 89 d6") // save handle, move destination and capacity
+  }
   op(a, "48 89 7c 24 40 48 89 74 24 48")
   constant(a, RDI, 65536)
   call(a, rt.alloc)
   op(a, "48 89 44 24 50 48 89 c2")
-  if image {
-    op(a, "31 c9 41 b8 00 80 00 00")
-    win_import(a, WIN_IMAGE_PATH)
-  } else {
-    op(a, "b9 00 80 00 00")
-    win_import(a, WIN_CWD)
-  }
+  if api == WIN_IMAGE_PATH { op(a, "31 c9 41 b8 00 80 00 00") }
+  else if api == WIN_FINAL_PATH { op(a, "48 8b 4c 24 60 41 b8 00 80 00 00 45 31 c9") }
+  else { op(a, "b9 00 80 00 00") }
+  win_import(a, api)
   let api_error = label(a)
   let too_long = label(a)
   let done = label(a)
@@ -1515,7 +1517,7 @@ fn windows_directory_path(a: mut Asm, rt: view Runtime, error: Int, image: Bool)
   jcc(a, 4, api_error)
   alu_constant(a, 7, RAX, 32768)
   jcc(a, 3, too_long)
-  if image { op(a, "89 44 24 5c") }
+  if api == WIN_IMAGE_PATH { op(a, "89 44 24 5c") }
   op(a, "48 8b 44 24 48 48 85 c0")
   jcc(a, 14, too_long)
   let fits = label(a)
@@ -1525,7 +1527,7 @@ fn windows_directory_path(a: mut Asm, rt: view Runtime, error: Int, image: Bool)
   bind(a, fits)
   op(a, "48 89 44 24 28 48 8b 44 24 40 48 89 44 24 20 31 c0 48 89 44 24 30 48 89 44 24 38")
   op(a, "b9 e9 fd 00 00 ba 80 00 00 00 4c 8b 44 24 50")
-  if image { op(a, "44 8b 4c 24 5c") } else { op(a, "41 b9 ff ff ff ff") }
+  if api == WIN_IMAGE_PATH { op(a, "44 8b 4c 24 5c") } else { op(a, "41 b9 ff ff ff ff") }
   win_import(a, WIN_TO_UTF8)
   op(a, "85 c0")
   jcc(a, 5, done)
@@ -1538,6 +1540,30 @@ fn windows_directory_path(a: mut Asm, rt: view Runtime, error: Int, image: Bool)
   op(a, "48 89 44 24 58 48 8b 7c 24 50")
   call(a, rt.free)
   op(a, "48 8b 44 24 58 c9 c3")
+}
+
+// Blocking exclusive flock on a synchronous handle. Closing the handle releases the lock.
+fn windows_flock(a: mut Asm, error: Int) {
+  windows_syscall(a, 73)
+  let unsupported = label(a)
+  let acquired = label(a)
+  op(a, "83 fe 02")
+  jcc(a, 5, unsupported)
+  windows_frame(a, 80)
+  op(a, "48 89 f9 ba 02 00 00 00 45 31 c0 41 b9 01 00 00 00")
+  op(a, "31 c0 48 89 44 24 20 48 8d 44 24 30 48 89 44 24 28")
+  // Zero the 32-byte OVERLAPPED at rsp+48, including its offset and event.
+  op(a, "31 c0 48 89 44 24 30 48 89 44 24 38 48 89 44 24 40 48 89 44 24 48")
+  win_import(a, WIN_LOCK_FILE)
+  win_test_eax(a)
+  jcc(a, 5, acquired)
+  call(a, error)
+  op(a, "c9 c3")
+  bind(a, acquired)
+  op(a, "31 c0 c9 c3")
+  bind(a, unsupported)
+  constant(a, RAX, -22)
+  op(a, "c3")
 }
 
 fn windows_metadata(a: mut Asm, rt: view Runtime, wide: Int, error: Int) {
@@ -3026,7 +3052,10 @@ fn windows_syscalls(a: mut Asm, rt: view Runtime, error: Int) {
   windows_open(a, rt, wide, error)
   windows_remove(a, rt, wide, dos)
   windows_syscall(a, 79)
-  windows_directory_path(a, rt, error, false)
+  windows_directory_path(a, rt, error, WIN_CWD)
+  windows_syscall(a, 1026)
+  windows_directory_path(a, rt, error, WIN_FINAL_PATH)
+  windows_flock(a, error)
   windows_image_path(a, rt, error)
   windows_directory(a, error)
   windows_metadata(a, rt, wide, error)
@@ -5162,7 +5191,7 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
     for k in 0..(WIN_ARGV + 1) { a.imports.push(label(a)) }
     // Reserve separate cells for std globals (0..15) and caller locations (16..17).
     for k in 0..26 { a.win_data.push(label(a)) }
-    for k in 0..1026 { a.win_syscalls.push(-1) }
+    for k in 0..1027 { a.win_syscalls.push(-1) }
     a.win_exit = label(a)
     a.win_write = label(a)
     a.win_park = label(a)

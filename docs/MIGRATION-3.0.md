@@ -345,17 +345,20 @@ that the selfhost compiler reads, the `cli_commands.tsv` and `README.md`. They m
 
 The signed-seed Linux compiler can cross-build a selfhost Windows x64
 bundle with `tools/build_windows_selfhost.sh`. The bundle contains
-`yerux.exe`, five companion stages, the standard library and the native
+`yerux.exe`, six companion stages, the standard library and the native
 library AST. The PE runtime obtains the process image with
 `GetModuleFileNameW` and sets a larger stack reserve for compiler stages.
 
 The Windows driver defaults to PE and uses native file and subprocess
-operations for standalone sources with local and standard library imports.
+operations for standalone sources and projects. The Windows package tool
+resolves transitive path and Git dependencies, updates lockfiles under a
+native file lock and checks them in `--locked` mode. Git dependencies
+require Git for Windows.
+
 The `windows-selfhost` CI job consumes the Linux-built bundle on Windows
-x64 and checks version, diagnostics, build and run with Unicode paths and
-only system tools on PATH. The remaining release work covers project
-manifests, package locks, Git dependencies, recursive source discovery and
-a Windows stage rebuild gate. [PE runtime and bundle](WINDOWS_SELFHOST.md)
+x64. It checks version, diagnostics, build and run with Unicode paths,
+then adds Git to PATH for the Git dependency test. Recursive source
+discovery and a Windows stage rebuild gate remain open. [PE runtime and bundle](WINDOWS_SELFHOST.md)
 
 ### Phase 4: delete the Rust implementation
 

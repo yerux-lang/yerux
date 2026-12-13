@@ -12,6 +12,7 @@ import pkg.package_git as git
 import pkg.package_manifest
 import pkg.package_resolve as resolver
 import pkg.starter
+import tooling.host
 
 fn package_command(command: view String, update: Bool) -> Result<Int, String> {
   let root = resolver.canonical(".")?
@@ -71,12 +72,14 @@ fn graph_row(out: mut String, package: view package_manifest.Manifest, root: vie
   out.push_byte(10)
 }
 
-fn replace_file(temp: view String, destination: view String, data: view String) -> Result<Int, io.IoError> {
+fn replace_file(temp: view String, destination: view String, data: view String, windows: Bool) -> Result<Int, io.IoError> {
   var output = fs.create(temp)?
   let written = output.write_str(data)?
-  match fs.metadata(destination) {
-    Err(error) => {}
-    Ok(info) => { let permissions = fs.set_permissions(temp, info.mode)? }
+  if !windows {
+    match fs.metadata(destination) {
+      Err(error) => {}
+      Ok(info) => { let permissions = fs.set_permissions(temp, info.mode)? }
+    }
   }
   let synced = output.sync()?
   let closed = fs.close(move output)?
@@ -84,14 +87,20 @@ fn replace_file(temp: view String, destination: view String, data: view String) 
 }
 
 fn publish(root: view String, file: view String, data: view String) -> Result<Int, String> {
-  var args = List<String>.new()
-  args.push(String.from("-d"))
-  args.push(String.from("--"))
-  args.push(path.join(root, ".{file}.XXXXXX"))
-  let created = git.call("mktemp", args)?
-  let directory = created.slice(0, created.len() - 1)
+  let windows = host.windows_path(root)
+  var directory = String.new()
+  if windows {
+    directory = host.reserve_dir(root, ".{file}").map_err(|error| String.from(error.message))?
+  } else {
+    var args = List<String>.new()
+    args.push(String.from("-d"))
+    args.push(String.from("--"))
+    args.push(path.join(root, ".{file}.XXXXXX"))
+    let created = git.call("mktemp", args)?
+    directory = created.slice(0, created.len() - 1)
+  }
   let temp = path.join(directory, "new")
-  let result = replace_file(temp, path.join(root, file), data)
+  let result = replace_file(temp, path.join(root, file), data, windows)
   if result.is_err() { let removed = fs.remove_file(temp) }
   let removed = fs.remove_dir(directory)
   return result.map_err(|error| "cannot publish {file}: {error.message}")
@@ -105,16 +114,18 @@ fn read_lock(root: view String, locked: Bool) -> Result<String, String> {
       return Ok(String.new())
     }
     Ok(text) => {
+      // Git may check out the lock with CRLF on Windows.
+      let normalized = text.replace("\r\n", "\n")
       // a lock without a `format` key is a legacy one: it is regenerated, and `--locked` refuses it
       var versioned = false
-      for line in text.split("\n") {
+      for line in normalized.split("\n") {
         if line.starts_with("format") { versioned = true }
       }
       if !versioned {
         if locked { return Err(String.from("missing or legacy yerux.lock; run yerux lock first")) }
         return Ok(String.new())
       }
-      return Ok(move text)
+      return Ok(move normalized)
     }
   }
   return Err(String.from("cannot read yerux.lock"))
@@ -131,8 +142,15 @@ fn finish_lock(root: view String, package: view package_manifest.Manifest, selec
 
 // Lockfile updates and locked checks hold the same project lock as the Rust resolver.
 // Preview uses atomically published lockfiles and checkouts.
+fn package_lock(root: view String, enabled: Bool) -> Result<Option<host.ProjectLock>, String> {
+  if !enabled || !host.windows_path(root) { return Ok(None) }
+  let lock = host.lock_project(root).map_err(|error| String.from(error.message))?
+  return Ok(Some(move lock))
+}
+
 fn project_graph(input: view String, locked: Bool, preview: Bool) -> Result<Int, String> {
   let root = resolver.canonical(input)?
+  let guard = package_lock(root, !preview)?
   let package = resolver.read(root)?
   let old = read_lock(root, locked)?
   let selected = resolver.resolve(root, package, old, locked)?
@@ -170,18 +188,21 @@ fn manifest_command(args: view List<String>) -> Result<Int, String> {
     return Ok(0)
   }
   if command == "new" {
-    if args.len() == 3 && !args.at(2).starts_with("-") { return new_project(args.at(2)) }
+    if args.len() == 3 && !args.at(2).starts_with("-") { return new_project(project_path(args.at(2))?) }
     if args.len() != 5 || args.at(2).starts_with("-") || args.at(3) != "--template" { return Err(String.from(usage)) }
-    let name = path.file_name(path.normalize(args.at(2)))
+    let out = project_path(args.at(2))?
+    let name = path.file_name(out)
     if !package_manifest.valid_name(name) { return Err("invalid package name {name}") }
-    return starter.create(path.normalize(args.at(2)), name, args.at(4))
+    return starter.create(out, name, args.at(4))
   }
   if command == "init" {
-    if args.len() == 3 && !args.at(2).starts_with("-") { return new_project(args.at(2)) }
+    if args.len() == 3 && !args.at(2).starts_with("-") { return new_project(project_path(args.at(2))?) }
     if args.len() != 2 { return Err(String.from(usage)) }
     let cwd = env.current_dir().map_err(|error| String.from(error.message))?
-    return new_project(cwd)
+    return new_project(project_path(cwd)?)
   }
+  let root = resolver.canonical(".")?
+  let guard = package_lock(root, true)?
   if command == "add" { return add_dependency(args) }
   if command == "remove" {
     if args.len() != 3 || args.at(2).starts_with("-") { return Err(String.from(usage)) }
@@ -190,12 +211,22 @@ fn manifest_command(args: view List<String>) -> Result<Int, String> {
   let locked = command == "lock" && args.len() == 3 && args.at(2) == "--locked"
   let update = command == "lock" && args.len() == 3 && args.at(2) == "--update"
   if args.len() != 2 && !locked && !update { return Err(String.from(usage)) }
-  let root = resolver.canonical(".")?
   let package = resolver.read(root)?
   var old = String.new()
   if !update && command != "update" { old = read_lock(root, locked)? }
   let selected = resolver.resolve(root, package, old, locked)?
   return finish_lock(root, package, selected, old, locked)
+}
+
+fn project_path(input: view String) -> Result<String, String> {
+  let cwd = env.current_dir().map_err(|error| String.from(error.message))?
+  if host.windows_path(cwd) { return host.absolute(cwd.replace("\\", "/"), input).map_err(|error| String.from(error.message)) }
+  return Ok(path.normalize(input))
+}
+
+fn project_dirs(directory: view String) -> Result<Int, io.IoError> {
+  if host.windows_path(directory) { return host.create_dirs(directory) }
+  return fs.create_dir_all(directory)
 }
 
 fn write_new(file: view String, data: view String) -> Result<Int, String> {
@@ -221,8 +252,8 @@ fn new_project(root: view String) -> Result<Int, String> {
   if fs.exists(manifest) || fs.is_symlink(manifest) || fs.exists(main) || fs.is_symlink(main) {
     return Err("project files already exist in {root}")
   }
-  let src = fs.create_dir_all(path.join(root, "src")).map_err(|error| String.from(error.message))?
-  let tests = fs.create_dir_all(path.join(root, "tests")).map_err(|error| String.from(error.message))?
+  let src = project_dirs(path.join(root, "src")).map_err(|error| String.from(error.message))?
+  let tests = project_dirs(path.join(root, "tests")).map_err(|error| String.from(error.message))?
   let program = write_new(main, "fn main() {{\n  print(\"Hello from Yerux!\")\n}}\n")?
   match write_new(manifest, "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n") {
     Err(error) => {
