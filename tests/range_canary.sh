@@ -2,7 +2,13 @@
 # Soundness canary: every existing program must behave identically with --check-ranges (every interval the
 # optimizer trusts is re-verified at run time). usage: tests/range_canary.sh
 cd "$(dirname "$0")/.." || exit 2
-Y=target/release/yerux
+source tests/native_bin.sh; Y=$(ROOT=$PWD native_bin) || exit 2
+# The canary re-checks the intervals an optimizer trusts, with --check-ranges. A compiler without range analysis (the
+# selfhost one keeps every check) has neither the flag nor anything to verify.
+if ! "$Y" help run 2>/dev/null | grep -q -- '--check-ranges'; then
+  echo "canary: skipped, $("$Y" --version) has no range analysis (no --check-ranges)"
+  exit 0
+fi
 n=0; bad=0
 for f in tests/*.yx examples/*.yx; do
   b=$(basename $f .yx); [ -f tests/expected/$b.out ] || continue
