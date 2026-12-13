@@ -21,6 +21,8 @@ cat >"$tmp/args.yx" <<'YX'
 import std.env
 
 fn main() {
+  let image = env.current_exe().unwrap().replace("\\", "/")
+  assert(image.ends_with("/args.exe"))
   let args = env.args()
   assert(args.len() == 6)
   for i in 1..args.len() { print("[{args.at(i)}]") }

@@ -1051,32 +1051,33 @@ const WIN_SET_ATTRS: Int = 48
 const WIN_HARD_LINK: Int = 49
 const WIN_LOAD_LIBRARY: Int = 50
 const WIN_SYMLINK: Int = 51
-const WIN_PARK: Int = 52
-const WIN_WAKE_ONE: Int = 53
-const WIN_WAKE_ALL: Int = 54
-const WIN_NET_STARTUP: Int = 55
-const WIN_NET_LAST_ERROR: Int = 56
-const WIN_NET_SOCKET: Int = 57
-const WIN_NET_CLOSE: Int = 58
-const WIN_NET_CONNECT: Int = 59
-const WIN_NET_ACCEPT: Int = 60
-const WIN_NET_BIND: Int = 61
-const WIN_NET_LISTEN: Int = 62
-const WIN_NET_LOCAL_NAME: Int = 63
-const WIN_NET_PEER_NAME: Int = 64
-const WIN_NET_SET_OPTION: Int = 65
-const WIN_NET_GET_OPTION: Int = 66
-const WIN_NET_IOCTL: Int = 67
-const WIN_NET_SELECT: Int = 68
-const WIN_NET_RECV: Int = 69
-const WIN_NET_SEND: Int = 70
-const WIN_NET_SHUTDOWN: Int = 71
-const WIN_RANDOM: Int = 72
-const WIN_NT_OPEN: Int = 73
-const WIN_NT_DISPOSITION: Int = 74
-const WIN_NT_ERROR: Int = 75
-const WIN_NT_QUERY: Int = 76
-const WIN_ARGV: Int = 77
+const WIN_IMAGE_PATH: Int = 52
+const WIN_PARK: Int = 53
+const WIN_WAKE_ONE: Int = 54
+const WIN_WAKE_ALL: Int = 55
+const WIN_NET_STARTUP: Int = 56
+const WIN_NET_LAST_ERROR: Int = 57
+const WIN_NET_SOCKET: Int = 58
+const WIN_NET_CLOSE: Int = 59
+const WIN_NET_CONNECT: Int = 60
+const WIN_NET_ACCEPT: Int = 61
+const WIN_NET_BIND: Int = 62
+const WIN_NET_LISTEN: Int = 63
+const WIN_NET_LOCAL_NAME: Int = 64
+const WIN_NET_PEER_NAME: Int = 65
+const WIN_NET_SET_OPTION: Int = 66
+const WIN_NET_GET_OPTION: Int = 67
+const WIN_NET_IOCTL: Int = 68
+const WIN_NET_SELECT: Int = 69
+const WIN_NET_RECV: Int = 70
+const WIN_NET_SEND: Int = 71
+const WIN_NET_SHUTDOWN: Int = 72
+const WIN_RANDOM: Int = 73
+const WIN_NT_OPEN: Int = 74
+const WIN_NT_DISPOSITION: Int = 75
+const WIN_NT_ERROR: Int = 76
+const WIN_NT_QUERY: Int = 77
+const WIN_ARGV: Int = 78
 
 // Windows adapters use the existing syscall operand registers and return an errno in RAX.
 fn windows_frame(a: mut Asm, size: Int) {
@@ -1475,21 +1476,46 @@ fn windows_symlink(a: mut Asm, error: Int) {
   bind(a, done)
 }
 
-fn windows_getcwd(a: mut Asm, rt: view Runtime, error: Int) {
-  windows_syscall(a, 79)
+// readlink supports the executable query used by std.env on all native targets.
+fn windows_image_path(a: mut Asm, rt: view Runtime, error: Int) {
+  windows_syscall(a, 89)
+  let unsupported = label(a)
+  let name = String.from("/proc/self/exe")
+  for i in 0..name.len() + 1 {
+    op(a, "80 7f") // cmp byte [rdi + displacement], immediate
+    byte(a, i)
+    if i < name.len() { byte(a, name.byte(i)) } else { byte(a, 0) }
+    jcc(a, 5, unsupported)
+  }
+  // Share the UTF-16 conversion with getcwd. readlink returns bytes excluding NUL.
+  op(a, "48 89 f7 48 89 d6")
+  windows_directory_path(a, rt, error, true)
+  bind(a, unsupported)
+  constant(a, RAX, -38)
+  op(a, "c3")
+}
+
+fn windows_directory_path(a: mut Asm, rt: view Runtime, error: Int, image: Bool) {
   windows_frame(a, 96)
   op(a, "48 89 7c 24 40 48 89 74 24 48")
   constant(a, RDI, 65536)
   call(a, rt.alloc)
-  op(a, "48 89 44 24 50 48 89 c2 b9 00 80 00 00")
-  win_import(a, WIN_CWD)
+  op(a, "48 89 44 24 50 48 89 c2")
+  if image {
+    op(a, "31 c9 41 b8 00 80 00 00")
+    win_import(a, WIN_IMAGE_PATH)
+  } else {
+    op(a, "b9 00 80 00 00")
+    win_import(a, WIN_CWD)
+  }
   let api_error = label(a)
   let too_long = label(a)
   let done = label(a)
-  op(a, "85 c0")
+  op(a, "89 c0 85 c0") // zero-extend the DWORD path length
   jcc(a, 4, api_error)
   alu_constant(a, 7, RAX, 32768)
   jcc(a, 3, too_long)
+  if image { op(a, "89 44 24 5c") }
   op(a, "48 8b 44 24 48 48 85 c0")
   jcc(a, 14, too_long)
   let fits = label(a)
@@ -1498,7 +1524,8 @@ fn windows_getcwd(a: mut Asm, rt: view Runtime, error: Int) {
   constant(a, RAX, 2147483647)
   bind(a, fits)
   op(a, "48 89 44 24 28 48 8b 44 24 40 48 89 44 24 20 31 c0 48 89 44 24 30 48 89 44 24 38")
-  op(a, "b9 e9 fd 00 00 ba 80 00 00 00 4c 8b 44 24 50 41 b9 ff ff ff ff")
+  op(a, "b9 e9 fd 00 00 ba 80 00 00 00 4c 8b 44 24 50")
+  if image { op(a, "44 8b 4c 24 5c") } else { op(a, "41 b9 ff ff ff ff") }
   win_import(a, WIN_TO_UTF8)
   op(a, "85 c0")
   jcc(a, 5, done)
@@ -2998,7 +3025,9 @@ fn windows_syscalls(a: mut Asm, rt: view Runtime, error: Int) {
   windows_read(a, error, read_socket)
   windows_open(a, rt, wide, error)
   windows_remove(a, rt, wide, dos)
-  windows_getcwd(a, rt, error)
+  windows_syscall(a, 79)
+  windows_directory_path(a, rt, error, false)
+  windows_image_path(a, rt, error)
   windows_directory(a, error)
   windows_metadata(a, rt, wide, error)
   windows_clock(a)
@@ -5287,7 +5316,8 @@ fn main() {
     saved: 0,
     values: List<Int>.new(),
   }
-  let entry = generate(a, program, debug, env.get("YERUX_SELFHOST_STAGE_STACK").unwrap_or(String.new()).eq("1"))
+  let stage_stack = env.get_or("YERUX_SELFHOST_STAGE_STACK", "") == "1"
+  let entry = generate(a, program, debug, stage_stack)
   if a.unsupported.len() > 0 { die("unsupported: {a.unsupported}", 3) }
   if a.code.len() >= DATA - BASE - 4096 { die("unsupported: code larger than the space reserved before the data segment", 3) }
   var out = List<UInt8>.new()
@@ -5299,7 +5329,8 @@ fn main() {
     for i in 0..a.win_data.len() { a.labels.set(a.win_data.at(i), globals + i * 8) }
     patch(a)
     if a.unsupported.len() > 0 { die("unsupported: {a.unsupported}", 3) }
-    out = pe.image(a.code, a.text_size, entry, table)
+    let stack_reserve = if stage_stack { 67108864 } else { 1048576 }
+    out = pe.image(a.code, a.text_size, entry, table, stack_reserve)
   } else {
     patch(a)
     if a.unsupported.len() > 0 { die("unsupported: {a.unsupported}", 3) }
