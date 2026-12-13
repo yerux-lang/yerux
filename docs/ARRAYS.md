@@ -51,7 +51,7 @@ records how they are built and what is left.
 
 - **`==` / `<` / print.** `Checker::seq_rewrite` turns `a == b`, `a != b`, `a < b` .. (left operand an array,
   slice or array literal) into `std__seq_eq(a, b)` / `std__seq_cmp(a, b) <op> 0`, and `a.show()`, `a.eq(b)`,
-  `a.cmp(b)` into the same helpers (`src/prelude_fmt.yx`, generic over `view [T]`, so arrays, Lists and
+  `a.cmp(b)` into the same helpers (`stdlib/prelude_fmt.yx`, generic over `view [T]`, so arrays, Lists and
   slices are all lent to them). `print(a)` and `"{a}"` wrap the value in `std__seq_show`; an array returned
   by a call is first kept in a hidden variable. `implements(array or slice, Show/Equal/Ordered)` holds when
   the element type does, so `List<[Int; 2]>` prints and `contains` works, and generic `T: Show` code accepts

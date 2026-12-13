@@ -39,7 +39,7 @@ yerux doc [--html] [-o DIR] [dir|file.yx ...]
 
 Writes API pages (Markdown, or HTML with `--html`) into `DIR` (default `target/doc`): one page per module plus an
 `index` with a row per module (summary and item count). With no argument it documents `src/` in a project, or the
-current directory. A directory argument is the module root (`src/std` gives modules `args`, `base64`, ...; nested
+current directory. A directory argument is the module root (`stdlib/std` gives modules `args`, `base64`, ...; nested
 files are named `a.b`); a file argument is one module.
 
 What is documented is read from the text, so it works even if the program does not compile:

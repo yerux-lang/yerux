@@ -1,6 +1,6 @@
 # Capabilities for the standard library
 
-Status (0.9.0-rc1): **only the library `std.caps` is implemented** (src/std/caps.yx): capability values
+Status (0.9.0-rc1): **only the library `std.caps` is implemented** (stdlib/std/caps.yx): capability values
 with narrowing and **run-time** checks (stages 2, values only, and 3 of section 10). **There is no effect
 system and the compiler enforces no capability.** Sections 1-10 are the design; whatever they describe
 beyond section 0 is not implemented.
@@ -172,7 +172,7 @@ request returns `PermissionDenied`.
 The existing functions stay as they are. The proposed module form would add a capability parameter, for example `fs.read_to_string(f: view Fs, path: view String)`. The same check
 can be expressed as a method call (`f.read_to_string(path)`) so that call sites read the same.
 
-Errors use the existing `IoErrorKind.PermissionDenied` (src/std/io.yx). The message names
+Errors use the existing `IoErrorKind.PermissionDenied` (stdlib/std/io.yx). The message names
 the capability and the value that was refused, for example:
 `fs: path '../x' is outside the root 'data'`.
 
@@ -212,7 +212,7 @@ is a deliberate exclusion and should be revisited only if a use case needs it.
   root has a default grant of "everything", which is what they get today. A flag such as
   `yerux build --caps=none` runs the new checks; the default stays permissive until a major
   version.
-- **Stdlib modules.** The modules in `src/std/*.yx` keep their current signatures. The
+- **Stdlib modules.** The modules in `stdlib/std/*.yx` keep their current signatures. The
   capability layer is `std.caps` (section 0), so
   code that imports `std.fs` directly is unchanged. This also avoids changing the golden
   outputs in `tests/expected/`.

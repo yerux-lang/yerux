@@ -1096,7 +1096,7 @@ inside functions. Both use the language's own semantics; the compiler evaluates 
 ## 9. Standard library contract
 
 The standard library is two things: **prelude** types and methods, available without an import, and
-**`std.*` modules**, written in Yerux and embedded in the compiler (33 files in `src/std/`). The
+**`std.*` modules**, written in Yerux and embedded in the compiler (33 files in `stdlib/std/`). The
 reference is [STDLIB.md](STDLIB.md). This section fixes only what the tests pin down. A function
 that no test calls is **no especificado** even if the reference lists it.
 
@@ -1110,7 +1110,7 @@ that no test calls is **no especificado** even if the reference lists it.
   tests/e1563_std_free_function_not_method.yx).
 - Private helpers of a `std` module are not visible to the user (tests/e981_fs_private_helper.yx,
   tests/e1303_process_private_helper.yx). An unknown item is an error (tests/e1502_unknown_module_item.yx).
-- Every module in `src/std/` is imported by at least one test in `tests/`.
+- Every module in `stdlib/std/` is imported by at least one test in `tests/`.
 
 ### 9.2 Panics and bounds
 
@@ -1151,7 +1151,7 @@ that no test calls is **no especificado** even if the reference lists it.
 - Output formats of `std.fmt` and number printing beyond the golden outputs of the tests.
 - Performance, memory use and allocation pattern of any function.
 - Any function not called by a test in `tests/`.
-- Whether an API listed in STDLIB.md but absent from `src/std/` is removed or renamed.
+- Whether an API listed in STDLIB.md but absent from `stdlib/std/` is removed or renamed.
 
 ---
 

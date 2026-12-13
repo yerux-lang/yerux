@@ -1,7 +1,7 @@
 # 14. The standard library by area
 
 The core types (`String`, `List`, `Map`, `Set`, `Option`, `Result`, `Box`, the numbers, `Iter`) are built in.
-Everything else is a module you `import std.<name>`; each is a file of Yerux in `src/std/`. This chapter shows one
+Everything else is a module you `import std.<name>`; each is a file of Yerux in `stdlib/std/`. This chapter shows one
 real program per area; the reference is [STDLIB.md](../STDLIB.md) (and `STDLIB_IO.md`, `STDLIB_SYSTEM.md`,
 `STDLIB_PROCESS.md`, `REGEX_CSV_TOML.md`, `JSON.md`, `NET.md`, `HTTP.md` for the big ones).
 

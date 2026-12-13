@@ -238,7 +238,7 @@ Estado:
   incluidas las cuatro longitudes y el pánico por leer un byte de continuación. `char_conversion.yx` verifica
   las conversiones entre `Int` y `Char`, incluido el rechazo de sustitutos UTF-16.
   `string_push_slice.yx` cubre el préstamo de `String` y `Text`, un temporal y el pánico por un rango inválido.
-  Los métodos de `String` ya no se escriben a mano en `lower`: se bajan desde `src/prelude_string.yx`, cuyo árbol
+  Los métodos de `String` ya no se escriben a mano en `lower`: se bajan desde `stdlib/prelude_string.yx`, cuyo árbol
   recibe como tercer argumento, cuando el programa los pide (`search.yx` y `library.yx` cubren `starts_with`,
   `ends_with`, `contains`, `find`, `replace`, `trim`, `repeat`, `is_empty`, `char_count` y `panic`).
   `widths.yx` cubre los enteros de ancho fijo (aritmética comprobada y modular, comparaciones de `UInt64`,
@@ -248,7 +248,7 @@ Estado:
   (thunks `__fnv`) y el destructor de entornos, con la numeración `closure__N` de Rust. `closures_owned.yx`
   cubre closures que poseen otras closures y thunks con parámetros que poseen memoria o resultado agregado.
   Faltan `spawn` y las closures de la biblioteca. `text_equality.yx`
-  cubre las comparaciones de `Text` y `String`, que llaman a los `impl` de `src/prelude.yx` (ahora parte de la
+  cubre las comparaciones de `Text` y `String`, que llaman a los `impl` de `stdlib/prelude.yx` (ahora parte de la
   biblioteca que recibe `lower`). `concat.yx` cubre `String.concat` con temporales.
   `swap_owned.yx`, `reserve.yx`, `call_temporaries.yx` y
   `parenthesized_receiver.yx` cubren lo último que faltaba al lexer enlazado. En las pruebas de ejecución, los ELF
@@ -267,7 +267,7 @@ Estado:
   `box_cycles.yx` y `box_generic_cycle.yx` cubren los ciclos entre tipos de caja distintos, los ciclos
   entre una caja y una lista, y `clear()` seguido de reutilización. El ELF de `box_cycles.yx` coincide
   con Rust con 128 KiB de pila y libera las 250 005 asignaciones. Queda pendiente `Box<dyn Trait>`.
-  La biblioteca que recibe el lowerer incluye ahora `Clone for List<T>` desde `src/prelude_list.yx`.
+  La biblioteca que recibe el lowerer incluye ahora `Clone for List<T>` desde `stdlib/prelude_list.yx`.
   `list_clone.yx` compara el IR de la copia de listas de escalares y de cadenas, y modifica ambas copias.
   `eq_temporaries.yx` cubre `String.eq` con temporales de ambos lados, incluidos el orden de evaluación
   y la liberación de los argumentos. `for_array.yx` compara el IR de la iteración sobre literales y variables
@@ -307,7 +307,7 @@ Estado:
   | `yerux-self` | 438 funciones |
 
   Los cuatro módulos de paquetes superaron `Derive` con implementaciones explícitas de `Clone` y
-  `Option<Int>.is_some()` al cargar los métodos de `src/prelude_opt.yx`. `option_predicates.yx`
+  `Option<Int>.is_some()` al cargar los métodos de `stdlib/prelude_opt.yx`. `option_predicates.yx`
   cubre receptores guardados y temporales con valores copiables y valores que poseen memoria.
   `uint64_literals.yx` comprueba el literal contextual `14695981039346656037` que usaba `package_git`,
   el máximo de `UInt64` y el límite de `Int`. `array_len.yx` comprueba longitudes fijas y la evaluación

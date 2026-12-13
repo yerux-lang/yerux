@@ -138,8 +138,8 @@ Recursive traversal skips symlinks and special files within directories.
 
 ```sh
 target/release/yerux build examples/real/yxscan/main.yx --native -o /tmp/yxscan
-/tmp/yxscan grep -rin TODO src/std
-/tmp/yxscan wc -r src/std
+/tmp/yxscan grep -rin TODO stdlib/std
+/tmp/yxscan wc -r stdlib/std
 /tmp/yxscan grep -n release --exec /usr/bin/printf '%s\n' 'first release'
 ```
 

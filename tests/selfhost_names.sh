@@ -46,7 +46,7 @@ if os.environ.get('UPDATE_ORACLE') == '1':
     names = set()
     for f in glob.glob('src/check*.rs'):
         names |= set(re.findall(r'"([a-z_][a-z0-9_]*)"', open(f).read()))
-    for f in glob.glob('src/prelude*.yx') + glob.glob('src/std/*.yx'):
+    for f in glob.glob('stdlib/prelude*.yx') + glob.glob('stdlib/std/*.yx'):
         names |= set(re.findall(r'\bfn ([a-z_]\w*)', open(f).read()))
     names = sorted(n for n in names if n not in keywords and not n.startswith(('std__', '__')))
     accepted = {}

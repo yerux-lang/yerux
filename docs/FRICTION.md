@@ -737,7 +737,7 @@ not the location in user code. Workaround: remove unused `import std.fs`. Discov
 
 ### 289. Open: `std.path.relative` not documented in `docs/STDLIB.md`
 
-`path.relative(from, to) -> Result<String, String>` exists in `src/std/path.yx` and is tested in
+`path.relative(from, to) -> Result<String, String>` exists in `stdlib/std/path.yx` and is tested in
 `tests/std_path_complete.yx` but was missing from the `std.path` section of `docs/STDLIB.md`. Fixed in this
 audit: the function is now listed with its behaviour note (both paths must be absolute or both relative).
 
@@ -853,7 +853,7 @@ argument with `function 'sqrt' does not exist`, could not compile a reached `tod
 names the Rust compiler does not know (`list.first()`, `s.rfind()`, `drop(s)`, `list.map()`).
 `tests/selfhost_names.sh` now asks both compilers about every name the Rust checker and the library mention and fails
 on a name only the self-host denies. What the library declares is no longer written by hand: `selfhost/gen_names.sh`
-reads it from `src/prelude*.yx` and `src/std` into `selfhost/names.yx`, and the same test fails when that file is
+reads it from `stdlib/prelude*.yx` and `stdlib/std` into `selfhost/names.yx`, and the same test fails when that file is
 stale; only what the compiler itself builds in is still listed in `types.yx`. Still accepted only by the self-host: `chunks`, `windows`, `split_at` with
 no arguments, `copy` and `slice` on a List<String>.
 
@@ -1276,7 +1276,7 @@ Checked with a native installation and no toolchain in `PATH` (`docs/TOOLCHAIN_F
   over a `List` in `rxdfa` and a method of a temporary in `gradebook`).
 - `yerux new` and `yerux-self new` write a `src/main.yx` that their own `fmt --check` rejects.
 - `yerux-self version` and `doctor` are taken as a file name (`yerux.toml not found`).
-- `docs/CLI.md`, generated from `src/cli_commands.tsv`, still says that `yerux-self fmt` takes explicit files only.
+- `docs/CLI.md`, generated from `data/cli_commands.tsv`, still says that `yerux-self fmt` takes explicit files only.
 - Without `timeout` in `PATH`, `yerux-self test` reports each test as failed.
 - `tests/selfhost_diagnostics.sh` still runs `step_zero_runtime` on the C backend, saying native lowering lacks ranges
   with a step; the native build now gives the same output.
@@ -1695,7 +1695,7 @@ tests/hola.yx". The message does not say that the file's own name shadows the mo
 between polls. `ThreadPool`, `RwLock` and `std.sync` (`Once`, `Barrier`, `Semaphore`) sleep on a futex too
 (`tests/channel_idle.sh` measures all of them).
 
-`Receiver.recv` (`src/prelude_threads.yx`) is a `while true` over `__channel_try_recv` with no wait or yield;
+`Receiver.recv` (`stdlib/prelude_threads.yx`) is a `while true` over `__channel_try_recv` with no wait or yield;
 `recv_timeout`, `send` on a full channel and `select2` are written the same way. Each idle worker of
 `http.server.serve` sits in `recv`, so a listening server with no clients uses all the processor: a yarrow example
 (40 workers, Yerux 2.0.0, no connections) held about 1100% CPU for nine minutes, one thread in `accept` and the

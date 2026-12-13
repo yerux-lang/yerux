@@ -72,7 +72,7 @@ file and writes its own, so a stage can be run, diffed and tested alone.
 
 ### Generated files
 
-`names.yx` is written by `gen_names.sh` from `src/prelude*.yx` and `src/std`; it carries a
+`names.yx` is written by `gen_names.sh` from `stdlib/prelude*.yx` and `stdlib/std`; it carries a
 `Generated ... do not edit` line. Use `--write` to refresh it; the regular
 `selfhost_names` test in `tests/run_all.sh` fails when it is stale and checks
 that the Rust checker recognizes the same library names:

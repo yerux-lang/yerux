@@ -1,6 +1,6 @@
 # Yerux Standard Library Reference
 
-All APIs below are from `src/prelude*.yx` — ordinary Yerux code compiled only when used — except the section "Standard-library modules" at the end (`import std.text`, ...), which lives in `src/std/*.yx` and needs an import; `std.io` is documented in docs/STDLIB_IO.md. Method signatures show the receiver mode (`view` / `mut`) and argument modes. Examples assume the receiver is in a variable (a place), not a temporary.
+All APIs below are from `stdlib/prelude*.yx` — ordinary Yerux code compiled only when used — except the section "Standard-library modules" at the end (`import std.text`, ...), which lives in `stdlib/std/*.yx` and needs an import; `std.io` is documented in docs/STDLIB_IO.md. Method signatures show the receiver mode (`view` / `mut`) and argument modes. Examples assume the receiver is in a variable (a place), not a temporary.
 
 ---
 
@@ -354,7 +354,7 @@ fn main() {
 
 All numeric types are `Copy`, `Equal`, `Ordered`, `Show`. Sized integers: `Int8` `Int16` `Int32` `UInt8` `UInt16` `UInt32` `UInt64` (aliases `i8`…`u64`). `Int` = `Int64`, `Float` = `Float64`, `Float32`.
 
-### Built-in Traits (from `src/prelude.yx`, `src/prelude_num.yx`)
+### Built-in Traits (from `stdlib/prelude.yx`, `stdlib/prelude_num.yx`)
 | Trait | Method | Provides |
 |-------|--------|----------|
 | `Copy` | (marker) | `let y = x` copies instead of moves |
@@ -437,7 +437,7 @@ to_bits(x)   == x.to_bits()
 
 ---
 
-## Option<T> and Result<T, E> (from `src/prelude_opt.yx`)
+## Option<T> and Result<T, E> (from `stdlib/prelude_opt.yx`)
 
 Ordinary generic enums: `Option<T>` is `Some(T)` or `None`; `Result<T, E>` is `Ok(T)` or `Err(E)`. They follow the ownership rules of user enums (owned when the payload is owned). Constructors can drop the enum name when the type can be inferred. `value?` propagates `None` / `Err` (see GUIDE.md section 12).
 
@@ -615,7 +615,7 @@ fn main() {
 
 ---
 
-## Tuples (from `src/prelude.yx`)
+## Tuples (from `stdlib/prelude.yx`)
 
 ```
 struct Tuple2<A, B> { _0: A, _1: B }
@@ -633,7 +633,7 @@ struct Tuple6<A, B, C, D, E, F> { _0: A, _1: B, _2: C, _3: D, _4: E, _5: F }
 
 ---
 
-## Char (from `src/prelude.yx`)
+## Char (from `stdlib/prelude.yx`)
 
 | Method | Signature | Example |
 |--------|-----------|---------|
@@ -668,7 +668,7 @@ struct Tuple6<A, B, C, D, E, F> { _0: A, _1: B, _2: C, _3: D, _4: E, _5: F }
 
 ## Notes
 
-- All library code is in `src/prelude*.yx` — you can read it.
+- All library code is in `stdlib/prelude*.yx` — you can read it.
 - User code may write generic `impl` blocks for **its own** types (`impl<T> Stack<T> { .. }`, docs/GENERICS.md); the
   library's generic impls (`impl<T: Show> Show for List<T>`) use the same mechanism.
 - Methods cannot be added to the built-in types (`String`, `List<T>`, `Map`, ...) from user code ("cannot add methods to the
@@ -707,7 +707,7 @@ fn main() {
 
 ---
 
-## Iterators: `Iter<T>` (`src/prelude_iter.yx`, docs/ITERATORS.md)
+## Iterators: `Iter<T>` (`stdlib/prelude_iter.yx`, docs/ITERATORS.md)
 
 A type is an iterator when it has `next(mut self) -> Option<T>`; `for x in it` works on it. `Iter<T>` is the library
 iterator: lazy, owning one closure. Sources: `Iter<Int>.range(a, b)`, `list.into_iter()` (consumes the list),
@@ -726,7 +726,7 @@ fn main() {
 
 ---
 
-## Concurrency types (`src/prelude_threads.yx`, docs/CONCURRENCY.md)
+## Concurrency types (`stdlib/prelude_threads.yx`, docs/CONCURRENCY.md)
 
 `scope { .. }` joins every task started inside it; `spawn move { .. }` / `spawn move || expr` starts a thread and
 returns a `JoinHandle<T>` whose `join()` gives `Result<T, ThreadPanic>` (`ThreadPanic.show()` is `worker panicked`). Shared state: `Atomic<Int>` / `Atomic<Bool>`
@@ -755,7 +755,7 @@ fn main() {
 
 ---
 
-## Standard-library modules (`src/std/*.yx`, embedded in the compiler)
+## Standard-library modules (`stdlib/std/*.yx`, embedded in the compiler)
 
 `import std.text` makes the functions available as `text.name(..)` (the alias is the last path segment). A module-level function is called through that alias, with its arguments supplied explicitly
 (`rand.next(rng)`, `path.join(a, b)`). Methods use a receiver (`s.len()`, `reader.read_line()`) and
@@ -770,7 +770,7 @@ Rules that follow from the language and apply to the calls below:
 - Function arguments are `view fn(..)`: write the closure in place (`|x: view Int| -> Int { return x + 1 }`) or pass a variable holding a function; it may capture local variables.
 - Offsets are byte offsets and always on character boundaries.
 
-**Index** (all 35 modules of `src/std/`; each one is a file of Yerux):
+**Index** (all 35 modules of `stdlib/std/`; each one is a file of Yerux):
 
 | Module | What | Detailed reference |
 |---|---|---|
