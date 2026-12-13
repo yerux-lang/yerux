@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shrink a program on which the Rust and selfhost compilers disagree, keeping the same kind of disagreement.
+"""Shrink a program that breaks a property of the native selfhost compiler (see fuzz_selfhost.py), keeping the same kind.
 
     python3 tools/fuzz/reduce_selfhost.py case.yx [-o reduced.yx] [--loose]
 
@@ -11,7 +11,6 @@ import argparse
 import os
 from pathlib import Path
 import re
-import shutil
 import sys
 
 import fuzz_selfhost
@@ -70,26 +69,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("file", type=Path)
     parser.add_argument("-o", "--output", type=Path)
-    parser.add_argument("--yerux", type=Path, default=os.environ.get("YERUX", fuzz_selfhost.ROOT / "target/release/yerux"))
     parser.add_argument("--selfhost", type=Path,
-                        default=os.environ.get("YERUX_SELFHOST", fuzz_selfhost.ROOT / "target/selfhost/yerux-self"))
-    parser.add_argument("--cc", default=os.environ.get("YERUX_CC", "cc"))
+                        default=os.environ.get("YERUX_SELFHOST", fuzz_selfhost.ROOT / "target/selfhost-native/yerux-self"))
     parser.add_argument("--timeout", type=float, default=20)
     parser.add_argument("--runtime-timeout", type=float, default=3)
     parser.add_argument("--budget", type=int, default=2000, help="most candidates to try")
     parser.add_argument("--loose", action="store_true", help="keep only the kind of disagreement, not the messages")
     options = parser.parse_args()
-    rust, selfhost = (path.resolve() for path in (options.yerux, options.selfhost))
-    cc = Path(shutil.which(options.cc)).resolve()
+    selfhost = options.selfhost.resolve()
 
     def classify(source):
-        return fuzz_selfhost.inspect_case(source, rust, selfhost, cc, options.timeout, options.runtime_timeout)
+        return fuzz_selfhost.inspect_case(source, selfhost, options.timeout, options.runtime_timeout)
 
     source = options.file.read_text(encoding="utf-8")
     wanted = signature(classify(source), options.loose)
     kind = wanted if options.loose else wanted[0]
     if str(kind).startswith("matched-"):
-        print("the compilers agree on this program: nothing to reduce", file=sys.stderr)
+        print("the program satisfies every property: nothing to reduce", file=sys.stderr)
         return 1
     reduced = reduce(source, lambda text: signature(classify(text), options.loose) == wanted, options.budget)
     if options.output:

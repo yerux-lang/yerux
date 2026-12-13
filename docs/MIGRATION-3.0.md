@@ -219,7 +219,7 @@ Still verified through the C backend or `cc` (the list of what is left):
 | `fmt.sh`, `http.sh`, `json.sh`, `io_targets.sh` | **migrated** to native (the ASan/C legs are dropped; fmt compares `yerux ir` before/after formatting, in parallel, ~7 min). Open gaps found: (1) fixed: the selfhost formatter now lexes interpolations that hold string literals and spaces open range patterns (`100.. =>`) like the Rust one, so `tests/fmt/selfhost_gaps.txt` is empty; (2) `--target windows` does not exist in `yerux-self`, so the Windows/PE half of `io_targets` is not checked (Rust only) | yes | fix the formatter gap; port the PE target |
 | `broken_pipe.sh`, `tsan_concurrency.sh`, `dist.sh` | C build, TSan through `cc`, or Rust-only flags | skipped (`RUST_ONLY`) | no native sanitizer yet; the rest can move to native |
 | `a64_yx.sh`, `selfhost_binary_seed.sh`, `install_selfhost_release.sh`, `selfhost_cli.sh`, `selfhost_native.sh`, `selfhost_pe.sh`, `selfhost_project_templates.sh`, `clean_install.sh` | mention `YERUX_CC` or `--backend-c` only to prove that no `cc` is used | yes | nothing: they already check the native path |
-| `tools/fuzz/fuzz_selfhost.py`, `fuzz_valid.py`, `reduce_selfhost.py`, `tools/native_gaps.py` | build with `--backend-c` as the reference | no | switch the reference to the saved goldens |
+| `tools/fuzz/fuzz_selfhost.py`, `fuzz_valid.py`, `reduce_selfhost.py`, `tools/native_gaps.py` | **migrated**: properties instead of a C reference (see the README of `tools/fuzz`) | no | none |
 
 The one real loss of coverage is **ASan/UBSan on the C output** (`NO_ASAN=1` in selfhost mode already). A native
 equivalent (`--native-debug-alloc` plus guard pages) is not a replacement for UBSan and is open.
@@ -292,8 +292,9 @@ Order inside the phase (each line one commit; `ci.sh` after each):
    uses in `tests/selfhost_test.sh`, `selfhost_project.sh`, `selfhost_package.sh`, `selfhost_diagnostics.sh`, `selfhost_cli.sh`,
    `selfhost_pe.sh`, `selfhost_elf_fixedpoint.sh`, `install_selfhost_release.sh`, `clean_install.sh` (the last only names `cc` to forbid it:
    keep that).
-2. Switch the references of the fuzz tools to the saved goldens: `tools/fuzz/fuzz_selfhost.py`, `fuzz_valid.py`,
-   `reduce_selfhost.py`, `tools/native_gaps.py`.
+2. ~~Switch the references of the fuzz tools~~ done: `tools/fuzz/fuzz_selfhost.py`, `fuzz_valid.py` and `reduce_selfhost.py` check
+   properties of `yerux-self` alone (determinism, optimized = `--no-opt`, `check` = `build`, `fmt` idempotent and
+   program-preserving); `tools/native_gaps.py` was already native.
 3. Remove the driver surface: `--backend-c`, `--keep-c`, `--runtime` (C), `--separate`, the `c` command, `YERUX_CC`,
    `YERUX_CC_FLAGS`, the C paths of `doctor`, in `selfhost/yerux-self.yx` and `selfhost/tooling/cli.yx`; regenerate `docs/CLI.md`.
    The flags stay accepted for one release as errors that say what to use (`--native` is a no-op already).

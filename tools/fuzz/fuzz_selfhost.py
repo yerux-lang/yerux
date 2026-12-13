@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""Compare diagnostics and executable behavior from the Rust and selfhost compilers."""
+"""Fuzz the native selfhost compiler against properties (no Rust compiler, no C backend, no cc).
+
+For every mutated program the harness checks, on `yerux-self` alone:
+  * the compiler never crashes or hangs, and `check` gives the same verdict and first diagnostic twice;
+  * `check` and `build` agree on acceptance; a rejection is reported as `matched-rejection`;
+  * two builds give byte-identical executables (determinism);
+  * the optimized and the `--no-opt` executables have the same stdout and exit status (the reference that the C
+    backend used to be), and a second run of the same executable gives the same result;
+  * `fmt` is idempotent and does not change the program (`yerux ir` before and after formatting is identical).
+"""
 
 import argparse
 from collections import Counter
@@ -11,7 +20,6 @@ import os
 from pathlib import Path
 import random
 import re
-import shutil
 import signal
 import subprocess
 import tempfile
@@ -67,61 +75,88 @@ def first_error(outcome):
     return ""
 
 
-def inspect_case(source, rust, selfhost, cc, timeout, runtime_timeout=3):
+def crashed(outcome):
+    return outcome.status is not None and (outcome.status < 0 or outcome.status >= 101 or STAGE_CRASH.search(outcome.stderr))
+
+
+def inspect_case(source, selfhost, timeout, runtime_timeout=3):
     with tempfile.TemporaryDirectory(prefix="yerux-fuzz-selfhost-") as directory:
         work = Path(directory)
         path = work / "case.yx"
         path.write_text(source, encoding="utf-8")
-        rust_c = invoke([rust, "c", path], work, timeout)
-        self_c = invoke([selfhost, "c", path], work, timeout)
-        results = {"rust": rust_c, "selfhost": self_c}
-        rust_ok, self_ok = rust_c.status == 0, self_c.status == 0
-        messages = [first_error(rust_c) if not rust_ok else "",
-                    first_error(self_c) if not self_ok else ""]
-        if None in (rust_c.status, self_c.status):
+        check = invoke([selfhost, "check", path], work, timeout)
+        results = {"check": check}
+        ok = check.status == 0
+        messages = [first_error(check) if not ok else "", ""]
+        if check.status is None:
             return "compiler-timeout", messages, results
-        if (any(status < 0 or status >= 101 for status in (rust_c.status, self_c.status))
-                or STAGE_CRASH.search(self_c.stderr)):
-            if crash := STAGE_CRASH.search(self_c.stderr):
+        if crashed(check):
+            if crash := STAGE_CRASH.search(check.stderr):
                 messages[1] = crash[0].decode("utf-8", errors="replace")
             return "compiler-crash", messages, results
-        if rust_ok != self_ok:
-            return ("selfhost-rejects" if rust_ok else "selfhost-accepts"), messages, results
-        if not rust_ok:
-            if rust_c.status != self_c.status:
-                return "diagnostic-status", messages, results
-            return ("matched-rejection" if messages[0] == messages[1]
-                    else "diagnostic-message"), messages, results
+        again = invoke([selfhost, "check", path], work, timeout)
+        results["check-again"] = again
+        if (again.status, first_error(again)) != (check.status, first_error(check)):
+            messages[1] = first_error(again)
+            return "nondeterministic-diagnostic", messages, results
+        exe, exe2, slow = work / "program", work / "program2", work / "program-noopt"
+        build = invoke([selfhost, "build", path, "-o", exe], work, timeout)
+        results["build"] = build
+        if build.status is None:
+            return "compiler-timeout", messages, results
+        if crashed(build):
+            messages[1] = first_error(build)
+            return "compiler-crash", messages, results
+        if not ok:
+            if build.status == 0:
+                return "check-build-disagree", messages, results
+            return "matched-rejection", messages, results
+        if build.status != 0:
+            messages[1] = first_error(build)
+            # an accepted program the native backend does not lower yet is a known gap, not a compiler bug
+            return ("native-gap" if b"unsupported" in build.stderr + build.stdout else "build-rejects"), messages, results
+        build2 = invoke([selfhost, "build", path, "-o", exe2], work, timeout)
+        noopt = invoke([selfhost, "build", path, "--no-opt", "-o", slow], work, timeout)
+        results.update({"build-again": build2, "build-noopt": noopt})
+        if build2.status != 0 or exe.read_bytes() != exe2.read_bytes():
+            return "nondeterministic-build", messages, results
+        if noopt.status != 0:
+            messages[1] = first_error(noopt)
+            return "noopt-rejects", messages, results
+        formatted = invoke([selfhost, "fmt", "--stdout", path], work, timeout)
+        results["fmt"] = formatted
+        if formatted.status != 0:
+            messages[1] = first_error(formatted)
+            return "fmt-rejects", messages, results
+        once = work / "once.yx"
+        once.write_bytes(formatted.stdout)
+        twice = invoke([selfhost, "fmt", "--stdout", once], work, timeout)
+        if twice.status != 0 or twice.stdout != formatted.stdout:
+            return "fmt-not-idempotent", messages, results
+        ir_before = invoke([selfhost, "ir", path], work, timeout)
+        ir_after = invoke([selfhost, "ir", once], work, timeout)
+        if ir_before.status == 0 and (ir_after.status != 0 or ir_after.stdout != ir_before.stdout):
+            results["ir-before"], results["ir-after"] = ir_before, ir_after
+            return "fmt-changed-program", messages, results
 
-        programs = []
-        for label, compiler in results.copy().items():
-            # Identical translations can share a build. They still run separately.
-            if label == "selfhost" and rust_c.stdout == self_c.stdout:
-                programs.append(programs[0])
-                break
-            c_file = work / f"{label}.c"
-            executable = work / label
-            c_file.write_bytes(compiler.stdout)
-            build = invoke([cc, "-std=gnu11", "-O0", c_file, "-o", executable,
-                            "-pthread", "-lm"], work, timeout)
-            if build.status != 0:
-                results[f"{label}-cc"] = build
-                return f"{label}-cc", [first_error(build), ""], results
-            programs.append(executable)
-        rust_run, self_run = (invoke([program], work, runtime_timeout) for program in programs)
-        results.update({"rust-run": rust_run, "selfhost-run": self_run})
-        if rust_run.status is None and self_run.status is None:
+        fast, slow_run = (invoke([program], work, runtime_timeout) for program in (exe, slow))
+        results.update({"run": fast, "run-noopt": slow_run})
+        if fast.status is None and slow_run.status is None:
             return "shared-runtime-timeout", messages, results
-        if None in (rust_run.status, self_run.status):
+        if None in (fast.status, slow_run.status):
             return "runtime-timeout", messages, results
-        if (rust_run.status, rust_run.stdout) != (self_run.status, self_run.stdout):
-            return "runtime-difference", messages, results
-        if rust_run.status < 0:
+        if (fast.status, fast.stdout) != (slow_run.status, slow_run.stdout):
+            return "optimizer-difference", messages, results
+        repeat = invoke([exe], work, runtime_timeout)
+        results["run-again"] = repeat
+        if (repeat.status, repeat.stdout) != (fast.status, fast.stdout):
+            return "runtime-nondeterminism", messages, results
+        if fast.status < 0:
             return "runtime-signal", messages, results
         return "matched-execution", messages, results
 
 
-def corpus(rust):
+def corpus(selfhost):
     seeds = {"tests": [], "examples": []}
     for origin in seeds:
         for file in sorted((ROOT / origin).glob("*.yx")):
@@ -130,13 +165,13 @@ def corpus(rust):
                     or fuzz_valid.BAD.search(source) or "import " in source
                     or re.search(r"\b(extern|unsafe|unlink|write_file)\b", source)):
                 continue
-            if invoke([rust, "check", file], ROOT, 5).status == 0:
+            if invoke([selfhost, "check", file], ROOT, 5).status == 0:
                 seeds[origin].append((str(file.relative_to(ROOT)), source))
     return seeds
 
 
-def generate(rust, seed, count):
-    seeds = corpus(rust)
+def generate(selfhost, seed, count):
+    seeds = corpus(selfhost)
     if not all(seeds.values()):
         raise ValueError("no valid standalone seeds in tests/ or examples/")
     profiles = tuple(fuzz_backends.GENERATORS)
@@ -164,9 +199,9 @@ def generate(rust, seed, count):
         index += 1
 
 
-def run_case(case, *, out, rust, selfhost, cc, timeout, runtime_timeout):
+def run_case(case, *, out, selfhost, timeout, runtime_timeout):
     index, name, source = case
-    kind, messages, results = inspect_case(source, rust, selfhost, cc, timeout, runtime_timeout)
+    kind, messages, results = inspect_case(source, selfhost, timeout, runtime_timeout)
     record = {"case": index, "origin": name, "kind": kind, "messages": messages,
               "statuses": {label: value.status for label, value in results.items()}}
     if not kind.startswith("matched-"):
@@ -175,18 +210,14 @@ def run_case(case, *, out, rust, selfhost, cc, timeout, runtime_timeout):
         (saved / "case.yx").write_text(source, encoding="utf-8")
         (saved / "result.json").write_text(json.dumps(record, ensure_ascii=False, indent=2))
         for label, value in results.items():
-            # For accepted compilers the stdout is C and can be regenerated.
-            if label not in ("rust", "selfhost") or value.status != 0:
-                (saved / f"{label}.out").write_bytes(value.stdout)
+            (saved / f"{label}.out").write_bytes(value.stdout)
             (saved / f"{label}.err").write_bytes(value.stderr)
     return record
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--yerux", type=Path, default=os.environ.get("YERUX", ROOT / "target/release/yerux"))
-    parser.add_argument("--selfhost", type=Path, default=os.environ.get("YERUX_SELFHOST", ROOT / "target/selfhost/yerux-self"))
-    parser.add_argument("--cc", default=os.environ.get("YERUX_CC", "cc"))
+    parser.add_argument("--selfhost", type=Path, default=os.environ.get("YERUX_SELFHOST", ROOT / "target/selfhost-native/yerux-self"))
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--count", type=int, default=2000)
     parser.add_argument("--jobs", "-j", type=int, default=4)
@@ -197,18 +228,14 @@ def main():
     options = parser.parse_args()
     if min(options.jobs, options.count, options.timeout, options.runtime_timeout) <= 0:
         parser.error("jobs, count and timeout must be positive")
-    rust, selfhost = (path.resolve() for path in (options.yerux, options.selfhost))
-    for executable in (rust, selfhost):
-        if not os.access(executable, os.X_OK):
-            parser.error(f"compiler is not executable: {executable}")
-    cc = shutil.which(options.cc)
-    if cc is None:
-        parser.error(f"C compiler is not executable: {options.cc}")
+    selfhost = options.selfhost.resolve()
+    if not os.access(selfhost, os.X_OK):
+        parser.error(f"compiler is not executable: {selfhost}")
     options.out.mkdir(parents=True, exist_ok=False)
     cases = ((index, str(file), file.read_text(encoding="utf-8"))
-             for index, file in enumerate(options.files)) if options.files else generate(rust, options.seed, options.count)
-    checker = partial(run_case, out=options.out, rust=rust, selfhost=selfhost,
-                      cc=Path(cc).resolve(), timeout=options.timeout, runtime_timeout=options.runtime_timeout)
+             for index, file in enumerate(options.files)) if options.files else generate(selfhost, options.seed, options.count)
+    checker = partial(run_case, out=options.out, selfhost=selfhost,
+                      timeout=options.timeout, runtime_timeout=options.runtime_timeout)
     counts = Counter()
     with (options.out / "results.jsonl").open("w", encoding="utf-8") as log:
         with ThreadPoolExecutor(max_workers=options.jobs) as pool:
@@ -219,7 +246,7 @@ def main():
     print(json.dumps(dict(sorted(counts.items())), indent=2))
     total = sum(counts.values())
     matched = counts["matched-execution"] + counts["matched-rejection"]
-    inconclusive = counts["shared-runtime-timeout"]
+    inconclusive = counts["shared-runtime-timeout"] + counts["native-gap"]
     flagged = total - matched - inconclusive
     print(f"cases={total} matched={matched} flagged={flagged} inconclusive={inconclusive}")
     return int(flagged != 0 or inconclusive != 0)
