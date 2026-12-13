@@ -23,7 +23,7 @@ fi
 bundle=$work/installation
 mkdir "$bundle"
 cp -RP -- "$stages/runtime" "$bundle/"
-for stage in yerux-self lexer parser resolve lower x64; do
+for stage in yerux-self lexer parser resolve lower x64 package_tool; do
   name=$stage
   if [[ $stage == yerux-self ]]; then name=yerux; fi
   echo "Windows x64: $name.exe"

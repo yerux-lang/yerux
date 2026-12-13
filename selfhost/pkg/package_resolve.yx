@@ -3,11 +3,13 @@
 // Input: the root manifest and, through package_git.yx, the candidates each dependency offers. Output:
 // `Selected` packages and `render` of the lock. Not covered: parsing manifests (package_manifest.yx) or running
 // git itself. Side effects: reads path dependencies from disk and, via package_git, may fetch. Rules: docs/PACKAGES.md.
+import std.env
 import std.fs
 import std.path
 import pkg.package_git as git
 import pkg.package_manifest as manifest
 import pkg.semver
+import tooling.host
 
 struct Request {
   owner: String,
@@ -58,6 +60,12 @@ pub fn read(root: view String) -> Result<manifest.Manifest, String> {
 }
 
 pub fn canonical(source: view String) -> Result<String, String> {
+  let cwd = env.current_dir().map_err(|error| String.from(error.message))?
+  if host.windows_path(cwd) {
+    let result = host.canonical_directory(source).map_err(|error| String.from(error.message))?
+    if !manifest.safe_path(result) { return Err(String.from("unsupported path in package graph")) }
+    return Ok(move result)
+  }
   var args = List<String>.new()
   args.push(String.from("-e"))
   args.push(String.from("--"))
@@ -112,26 +120,33 @@ struct Context {
   pins: List<git.LockedPin>,
 }
 
+fn join_source(root: view String, source: view String) -> Result<String, String> {
+  if host.windows_path(root) { return host.absolute(root, source).map_err(|error| String.from(error.message)) }
+  return Ok(path.join(root, source))
+}
+
 fn pin_source(ctx: view Context, request: view Request) -> Result<git.Pin, String> {
   let edge = request.edge.clone()
   var kind = String.from(edge.kind)
   var source = String.from(edge.source)
-  let joined = path.join(request.owner, edge.source)
   if kind == "path" {
+    let joined = join_source(request.owner, edge.source)?
     let resolved = canonical(joined)?
     if request.checkout.len() > 0 && !resolved.eq(request.checkout) &&
         !resolved.starts_with("{request.checkout}/") {
       return Err("git dependency {edge.name} uses a path outside its checkout")
     }
-    source = path.relative(ctx.root, resolved)?
-  } else if edge.source.starts_with(".") || path.is_absolute(edge.source) || !edge.source.contains(":") {
+    source = host.relative(ctx.root, resolved)?
+  } else if edge.source.starts_with(".") || path.is_absolute(edge.source) ||
+      (host.windows_path(request.owner) && host.windows_path(edge.source)) || !edge.source.contains(":") {
     kind = String.from("git-local")
-    var location = path.normalize(joined)
+    let joined = join_source(request.owner, edge.source)?
+    var location = if host.windows_path(request.owner) { String.from(joined) } else { path.normalize(joined) }
     match canonical(joined) {
       Err(error) => {}
       Ok(resolved) => { location = move resolved }
     }
-    source = path.relative(ctx.root, location)?
+    source = host.relative(ctx.root, location)?
   }
   return Ok(git.Pin { kind: move kind, source: move source, rev: String.new(), tag: String.new() })
 }
@@ -162,7 +177,8 @@ fn accepts_manifest(edge: view manifest.Dependency, pin: view git.Pin, chosen: v
 
 fn add(ctx: view Context, request: view Request, pin: view git.Pin,
     selected: mut List<Selected>, queue: mut List<Request>) -> Result<Int, String> {
-  var directory = path.normalize(path.join(ctx.root, pin.source))
+  let entry = join_source(ctx.root, pin.source)?
+  var directory = if host.windows_path(ctx.root) { String.from(entry) } else { path.normalize(entry) }
   var checkout = String.from(request.checkout)
   if !pin.kind.eq("path") {
     let fetched = git.checkout(ctx.root, pin)?

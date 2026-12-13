@@ -86,13 +86,73 @@ pub fn scratch(cwd: view String, destination: view String) -> Result<String, io.
     if temp.len() == 0 { temp = env.get_or("TMP", "") }
     directory = absolute(cwd, temp)?
   }
+  return reserve_dir(directory, ".yerux-self")
+}
+
+pub fn reserve_dir(directory: view String, prefix: view String) -> Result<String, io.IoError> {
   for attempt in 0..8 {
     let suffix = crypto.random_hex(12)?
-    let work = path.join(directory, ".yerux-self.{suffix}")
+    let work = path.join(directory, "{prefix}.{suffix}")
     match fs.create_dir(work) {
       Ok(value) => { return Ok(move work) }
       Err(error) => { if error.kind != io.IoErrorKind.AlreadyExists { return Err(move error) } }
     }
   }
   return Err(io.custom_error(io.IoErrorKind.AlreadyExists, "could not reserve a temporary directory"))
+}
+
+
+// Resolve junctions and symbolic links before identifying a Windows package.
+pub fn canonical_directory(directory: view String) -> Result<String, io.IoError> {
+  unsafe {
+    let name = io.cpath(directory)?
+    let fd = __syscall(2, name.raw_addr(), 65536, 0, 0, 0, 0) // O_DIRECTORY
+    if fd < 0 { return Err(io.os_error("open directory", directory, 0 - fd)) }
+    let capacity = 131072 // Four UTF-8 bytes for each UTF-16 code unit.
+    let buffer = __alloc(capacity)
+    let size = __syscall(1026, fd, buffer, capacity, 0, 0, 0)
+    let closed = __syscall(3, fd, 0, 0, 0, 0, 0)
+    var result = String.new()
+    if size > 0 { result.push_raw(buffer, size - 1) }
+    __free(buffer)
+    if size < 0 { return Err(io.os_error("resolve directory", directory, 0 - size)) }
+    let slash = result.replace("\\", "/")
+    if slash.starts_with("//?/UNC/") { return Ok("//{slash.slice(8, slash.len())}") }
+    if slash.starts_with("//?/") { return Ok(slash.slice(4, slash.len())) }
+    return Ok(move slash)
+  }
+}
+
+// Keep lock sources relative on the same volume and absolute across volumes.
+pub fn relative(from: view String, to: view String) -> Result<String, String> {
+  if !windows_path(from) { return path.relative(from, to) }
+  let a = volume_end(from)
+  let b = volume_end(to)
+  if !from.slice(0, a).to_lower().eq(to.slice(0, b).to_lower()) { return Ok(String.from(to)) }
+  return path.relative("/{from.slice(a, from.len())}", "/{to.slice(b, to.len())}")
+}
+
+pub struct ProjectLock { fd: Int }
+
+impl Drop for ProjectLock {
+  fn drop(mut self) {
+    unsafe { let closed = __syscall(3, self.fd, 0, 0, 0, 0, 0) }
+  }
+}
+
+pub fn lock_project(root: view String) -> Result<ProjectLock, io.IoError> {
+  unsafe {
+    let state = path.join(root, ".yerux")
+    let created = create_dirs(state)?
+    let lock = path.join(state, "resolve.lock")
+    let name = io.cpath(lock)?
+    let fd = __syscall(2, name.raw_addr(), 66, 384, 0, 0, 0) // O_RDWR | O_CREAT, mode 0600
+    if fd < 0 { return Err(io.os_error("open project lock", lock, 0 - fd)) }
+    let acquired = __syscall(73, fd, 2, 0, 0, 0, 0) // LOCK_EX
+    if acquired < 0 {
+      let closed = __syscall(3, fd, 0, 0, 0, 0, 0)
+      return Err(io.os_error("lock project", lock, 0 - acquired))
+    }
+    return Ok(ProjectLock { fd: fd })
+  }
 }

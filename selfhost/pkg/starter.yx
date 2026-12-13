@@ -1,7 +1,7 @@
 // Generate the tagged project starters from the samples shipped in the runtime.
-import std.env
 import std.fs
 import std.path
+import tooling.host
 
 struct Starter { sample: String, tag: String, expected: String, description: String }
 
@@ -37,9 +37,14 @@ fn select(kind: view String) -> Result<Starter, String> {
   return Ok(Starter { sample: move sample, tag: move tag, expected: move expected, description: move description })
 }
 
+fn create_dirs(dir: view String) -> Result<Int, String> {
+  let result = if host.windows_path(dir) { host.create_dirs(dir) } else { fs.create_dir_all(dir) }
+  return result.map_err(|error| String.from(error.message))
+}
+
 fn save(root: view String, relative: view String, content: view String) -> Result<Int, String> {
   let dest = path.join(root, relative)
-  let directory = fs.create_dir_all(path.parent(dest)).map_err(|error| String.from(error.message))?
+  let directory = create_dirs(host.parent(dest))?
   return fs.write(dest, content).map_err(|error| String.from(error.message))
 }
 
@@ -71,10 +76,10 @@ fn populate(root: view String, name: view String, kind: view String, starter: vi
 pub fn create(root: view String, name: view String, kind: view String) -> Result<Int, String> {
   let starter = select(kind)?
   if starter.tag.len() != 0 && name == kind { return Err("project name '{name}' conflicts with its framework dependency") }
-  let exe = env.current_exe().map_err(|error| String.from(error.message))?
-  let source = path.join(path.parent(exe), "runtime/project-templates/{starter.sample}.yx")
+  let exe = host.executable().map_err(|error| String.from(error.message))?
+  let source = path.join(host.parent(exe), "runtime/project-templates/{starter.sample}.yx")
   let sample = fs.read_to_string(source).map_err(|error| String.from(error.message))?
-  let parent = fs.create_dir_all(path.parent(root)).map_err(|error| String.from(error.message))?
+  let parent = create_dirs(host.parent(root))?
   let directory = fs.create_dir(root).map_err(|error| "cannot create {root}: {error.message}")?
   match populate(root, name, kind, starter, sample) {
     Ok(written) => { print("created project: {root}"); return Ok(0) }

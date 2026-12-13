@@ -1385,7 +1385,7 @@ fn read_package_graph(stages: view String, root: view String, option: view Strin
   if !fs.is_file(tool) { report(root, "install package_tool next to yerux-self"); return packages }
   var program = String.from(tool)
   var args = List<String>.new()
-  if option != "--preview" {
+  if option != "--preview" && !host.windows_path(stages) {
     program = String.from("flock")
     match package_lock_args(tool, root) {
       None => { return packages }
@@ -1738,12 +1738,13 @@ fn run_package_command(cli: view List<String>) -> Int {
     Err(error) => { report("locating stage binaries", error.message); return 1 }
     Ok(exe) => move exe
   }
-  let tool = path.join(path.parent(executable), "package_tool")
+  let stages = host.parent(executable)
+  let tool = host.stage(stages, "package_tool")
   if !fs.is_file(tool) { report(cli.at(1), "install package_tool next to yerux-self"); return 1 }
   var program = String.from(tool)
   var args = List<String>.new()
   let help = cli.len() == 3 && (cli.at(2) == "--help" || cli.at(2) == "-h")
-  if !help && cli.at(1) != "new" && cli.at(1) != "init" {
+  if !help && !host.windows_path(stages) && cli.at(1) != "new" && cli.at(1) != "init" {
     let cwd = match working_directory() {
       None => { return 1 }
       Some(root) => move root
@@ -2567,11 +2568,6 @@ fn main() {
     if !fs.is_file(path.join(project, "yerux.toml")) {
       report(project, "yerux.toml not found")
       env.exit(1)
-      return
-    }
-    if windows_host {
-      report(project, "project builds on Windows require package tooling")
-      env.exit(2)
       return
     }
     packages = package_graph(stages, project, locked)
