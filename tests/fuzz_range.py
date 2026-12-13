@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Differentially exercise range signatures and interval arithmetic.
 
-Each generated program is compiled to C, optimized x64 native, x64 native
-without optimization and x64 native with --check-ranges. All four executables must print the same values.
+Each generated program is compiled with the default (optimized) native build, with --native and with --no-opt;
+all executables must print the values the generator computed. (`--check-ranges` exists only in the Rust driver and
+was dropped with it; the checked-range leg returns when the selfhost driver gets the flag.)
 """
 import argparse
 import os
@@ -11,7 +12,7 @@ import subprocess
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-YERUX = os.path.join(ROOT, "target", "release", "yerux")
+YERUX = os.environ.get("YERUX_BIN", os.path.join(ROOT, "target", "selfhost-native", "yerux-self"))
 
 
 def interval(op, a, b):
@@ -456,12 +457,11 @@ def main():
                 first,
                 build_and_run(src, os.path.join(td, "native"), ["--native"]),
                 build_and_run(src, os.path.join(td, "noopt"), ["--native", "--no-opt"]),
-                build_and_run(src, os.path.join(td, "checked"), ["--native", "--check-ranges"]),
             ]
             if any(out != expected for out in outputs) or any(outputs[0] != o for o in outputs[1:]):
                 print(f"mismatch seed={args.seed} program={i}")
                 print(source)
-                for label, out in zip(("C", "native", "no-opt", "check-ranges"), outputs):
+                for label, out in zip(("opt", "native", "no-opt"), outputs):
                     print(label, out)
                 return 1
     print(f"range fuzz: {args.n} programs, {args.cases} calls/operator, seed={args.seed}: OK")

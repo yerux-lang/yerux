@@ -15,8 +15,7 @@
 #   Concurrent runs queue on /tmp/yerux-run_all.lock; RUN_ALL_NOLOCK=1 skips the lock.
 # Checks per program (tests/run_one.sh):
 #   NATIVE : stdout + exit code (+ whole stderr when supplied) vs tests/expected/<name>.out/.code. The selfhost driver
-#            builds natively; the C column is SKIP (it is only used by the legacy Rust driver, tests/ci_rust.sh)
-#   ASAN   : (legacy Rust driver only) C output built with -fsanitize=address,undefined, must be clean
+#            builds natively (the C backend and the ASan column were removed in 3.0.0)
 #   ERR    : e*.yx must fail `check` with stderr == <name>.err
 # Timeouts scale with the load average (per CPU); a timed-out run is repeated once with twice the time.
 # Programs are independent, so they run in parallel; output is printed in a fixed order afterwards.
@@ -71,7 +70,7 @@ fi
 YERUX_BIN="${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}"
 Y="$(command -v "$YERUX_BIN" 2>/dev/null || realpath "$YERUX_BIN" 2>/dev/null || echo "$YERUX_BIN")"
 [ -x "$Y" ] || { echo "YERUX_BIN is not executable: $YERUX_BIN (build it: tools/native_from_seed.sh target/selfhost-native)"; exit 2; }
-export YERUX_SELFHOST=1 NO_ASAN=1
+export YERUX_SELFHOST=1
 [ -x "$Y" ] || { echo "no yerux binary"; exit 2; }
 EXP=tests/expected
 mkdir -p "$EXP"
@@ -96,7 +95,6 @@ fi
 LOAD="$(cut -d' ' -f1 /proc/loadavg 2>/dev/null || echo 0)"
 TO="$(awk -v l="$LOAD" -v n="$NCPU" 'BEGIN { f = l / n; if (f < 1) f = 1; printf "%d", 30 * f + 0.999 }')"
 export Y EXP RES TO BLESS ROOT
-[ "$FAST" = 1 ] && export NO_ASAN=0
 
 matches() { # name -> 0 when no pattern is given or one matches
   [ ${#PATS[@]} -eq 0 ] && return 0
@@ -131,7 +129,6 @@ AUX=(
   "mutate_compile|python3 tests/fuzz/mutate_compile.py --cases 250 --timeout 10 -j 4"
   "runtime_hostile|bash tests/runtime_hostile.sh"
   "parser_depth|bash tests/parser_depth.sh"
-  "tsan_concurrency|bash tests/tsan_concurrency.sh"
   "fuzz_parse|FUZZ_PARSE_BIG=3000 python3 tests/fuzz_parse.py --edge-only -j 2"
   "fuzz_text|python3 tests/fuzz_text.py --asan"
   "selfhost_fmt|bash tests/selfhost_fmt.sh"
@@ -231,7 +228,7 @@ FAST_AUX=" fuzz_compile mutate_compile runtime_hostile parser_depth win_smoke di
 # Scripts that test the Rust compiler itself (cargo, its encoders or its flags): `YERUX_NO_RUST=1` skips them
 # (checked with the selfhost driver standing in for it: they fail there because they pin Rust behaviour, or need the C
 # backend's runtime headers, which the native installation does not carry. Each is a gap to close before 3.0.0.)
-RUST_ONLY=" lsp_cargo tsan_concurrency dist "
+RUST_ONLY=" lsp_cargo dist "
 aux=()
 aux_skipped=()
 rust_skipped=()
@@ -256,15 +253,11 @@ echo "run_all: ${#progs[@]} programs + ${#aux[@]} scripts, $JOBS jobs, timeout $
   for f in "${progs[@]}"; do printf 'P\t%s\n' "$f"; done
 } | xargs -d '\n' -P "$JOBS" -I{} bash -c '
   IFS=$'"'"'\t'"'"' read -r kind a b <<<"$1"
-  if [ "$kind" = A ]; then env -u Y -u YERUX_SELFHOST -u NO_ASAN -u YERUX_RUNTIME -u YERUX_BIN tests/run_aux.sh "$a" bash -c "$b"; else tests/run_one.sh "$a"; fi' _ {}
+  if [ "$kind" = A ]; then env -u Y -u YERUX_SELFHOST -u YERUX_RUNTIME -u YERUX_BIN tests/run_aux.sh "$a" bash -c "$b"; else tests/run_one.sh "$a"; fi' _ {}
 
 # ---- report (fixed order) ----
 echo
-if [ "${YERUX_SELFHOST:-0}" = 1 ]; then
-  printf '%-28s %-9s %-6s %-6s %-6s\n' PROGRAM SELFHOST NATIVE ASAN ERR
-else
-  printf '%-28s %-6s %-6s %-6s %-6s\n' PROGRAM C NATIVE ASAN ERR
-fi
+printf '%-28s %-6s %-6s\n' PROGRAM NATIVE ERR
 fails=0
 failed=()
 for f in "${progs[@]}"; do

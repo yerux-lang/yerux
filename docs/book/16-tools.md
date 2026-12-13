@@ -7,7 +7,6 @@ The [CLI reference](../CLI.md) lists syntax and exit status.
 | Command | What it does |
 |---|---|
 | [`yerux check`](../CLI.md#check) | type- and ownership-check a program; no output file |
-| [`yerux c`](../CLI.md#c) | print the generated C |
 | [`yerux ir`](../CLI.md#ir) | print the optimized IR of the native backend |
 | [`yerux build`](../CLI.md#build) | compile a program (or the project in the current directory) to an executable |
 | [`yerux run`](../CLI.md#run) | compile and run a program (or the project in the current directory) |
@@ -22,7 +21,7 @@ The [CLI reference](../CLI.md) lists syntax and exit status.
 | [`yerux lock`](../CLI.md#lock) | write or verify yerux.lock |
 | [`yerux obj`](../CLI.md#obj) | separately compiled module objects |
 | [`yerux version`](../CLI.md#version) | print the version |
-| [`yerux doctor`](../CLI.md#doctor) | check the C compiler, the backends and the paths |
+| [`yerux doctor`](../CLI.md#doctor) | check the backends and the paths |
 | [`yerux tokens`](../CLI.md#tokens) | debug: dump the lexer's tokens |
 <!-- cli-table:end -->
 

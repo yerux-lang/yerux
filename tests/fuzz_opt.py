@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Optimizer + sanitizer differential fuzzer. Every generated program (scalar, --agg, --structs, --num, --coll)
-is built once with the C backend (reference, also built with -fsanitize=address,undefined) and then natively under
+is built once with the default optimizer (reference) and then under
 many optimizer configurations. All must agree on stdout / stderr / exit code:
   native (default), --no-opt, YERUX_NO_INLINE=1, YERUX_NO_ROTATE=1, and YERUX_OPT_OFF=<pass> for each of
   constprop copyprop sroa memopt rangeopt coalesce dce cfg inline.
@@ -109,22 +109,6 @@ def evaluate(ctx, text, san=True, a64=False):
                 probs.append(("aarch64", emu_err[:200]))
             elif (ec, so, se) != ref:
                 probs.append(("aarch64", f"differs: ref=({ref[0]},{ref[2][:80]!r}) got=({ec},{se[:80]!r}) stdout_same={so == ref[1]}"))
-        if san:
-            cfile = os.path.join(ctx.tmp, f"p{u}.c")
-            sbin = os.path.join(ctx.tmp, f"p{u}_san")
-            files += [cfile, sbin]
-            rc, cc, err = sh([YERUX, "c", src])
-            open(cfile, "wb").write(cc)
-            b = sh(["cc", "-g", "-O1", "-w", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-fno-math-errno",
-                    "-ffp-contract=off", "-o", sbin, cfile, "-lm"], timeout=120)
-            if b[0] != 0:
-                probs.append(("san-build", b[2].decode()[:200]))
-            else:
-                r = sh([sbin], env={"ASAN_OPTIONS": "detect_leaks=1"})
-                if b"Sanitizer" in r[2] or b"runtime error" in r[2]:
-                    probs.append(("sanitizer", r[2].decode(errors="replace")[:400]))
-                elif r[0] != ref[0] or r[1] != ref[1]:
-                    probs.append(("san-differs", f"san=({r[0]}) ref=({ref[0]})"))
         if ref[0] == 0:
             ne = os.path.join(ctx.tmp, f"p{u}_leak")
             files.append(ne)

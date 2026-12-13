@@ -13,10 +13,10 @@ cada fallo en `<out>/c<N>/` e imprimen el total en `done N ... bad K`.
 
 Ejemplo: `python3 tools/fuzz/fuzz_valid.py 7 2000 /tmp/fz-out` (unos 2-3 minutos con 6 hilos).
 
-## C frente a nativo con programas generados
+## Optimizado frente a `--no-opt` con programas generados
 
 ```sh
-cargo build --release
+bash tools/native_from_seed.sh target/selfhost-native
 python3 tools/fuzz/fuzz_backends.py --seed 231000 --count 2100 -j 8 --out /tmp/yerux-backends
 ```
 
@@ -25,14 +25,15 @@ modulares), Unicode, listas, mapas, structs, enums, closures y patrones sobre `O
 operadores de desplazamiento. Las pruebas cubren su equivalente sin signo con división y multiplicación modular por
 potencias de dos.
 
-Compara byte a byte stdout y el código de salida de `yerux run` y `yerux run --native`. Requiere un compilador C.
-Guarda el programa, stdout, stderr y estado de ambos backends para cada diferencia, rechazo o timeout en
+Compara byte a byte stdout y el código de salida de `yerux run` (optimizado) y `yerux run --no-opt`, ambos nativos; no hay
+compilador C ni de Rust.
+Guarda el programa, stdout, stderr y estado de ambas compilaciones para cada diferencia, rechazo o timeout en
 `<out>/<perfil>-<semilla>/`. Para repetir un caso usa `--profile PERFIL --seed SEMILLA --count 1` con otro directorio de
-salida. Usa `--no-opt` para desactivar optimizaciones en ambos backends. Se ejecuta manualmente, fuera de la suite.
+salida.  Se ejecuta manualmente, fuera de la suite.
 
 En `f1514ce` (Linux x86-64) coincidieron los 2100 casos del ejemplo y otros 210 con `--seed 240000 --count 210 --no-opt`.
 
-- `fuzz_stdlib.py [--cases N] [--seed S] [--suite LIST] [--batch B] [--jobs J] [--backend c|native] [--out DIR]`
+- `fuzz_stdlib.py [--cases N] [--seed S] [--suite LIST] [--batch B] [--jobs J] [--backend native] [--out DIR]`
   — comparación diferencial de la biblioteca estándar contra oráculos de Python: `std.json` contra `json`,
   `std.csv` contra `csv`, `std.toml` contra `tomllib`, y `std.text`, `std.fmt` y `std.args` contra una
   implementación de la regla escrita en `docs/STDLIB.md`. Genera entradas aleatorias y malformadas, compila los

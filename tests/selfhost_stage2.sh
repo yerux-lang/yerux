@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The native selfhost driver as a standalone compiler: context and ownership cases against the saved goldens, bench,
 # a project build/run, rejected programs. No Rust compiler, no C backend, no cc.   tests/selfhost_stage2.sh [DRIVER]
-# (The generation 1 = generation 2 fixpoint is tests/selfhost_elf_fixedpoint.sh; the old C fixpoint is selfhost_stage2_c.sh.)
+# (The generation 1 = generation 2 fixpoint is tests/selfhost_elf_fixedpoint.sh.)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C

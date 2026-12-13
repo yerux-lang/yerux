@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Native selfhost driver: diagnostics with spans, the error corpus, project build, rejected programs.
 # No Rust compiler, no C backend, no cc.   tests/selfhost_codegen.sh [DRIVER]
-# The generated-C / bootstrap half of the old script is tests/selfhost_codegen_c.sh (legacy, needs cc).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C

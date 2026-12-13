@@ -31,7 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal, ROUND_HALF_UP
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-YERUX = os.environ.get("YERUX", os.path.join(ROOT, "target/release/yerux"))
+YERUX = os.environ.get("YERUX", os.path.join(ROOT, "target/selfhost-native/yerux-self"))
 SEP, REC = 31, 30  # unit/record separators, for flattening rows of strings
 
 HEADER = r'''import std.json
@@ -704,7 +704,7 @@ def main():
     ap.add_argument("--suite", default="all")
     ap.add_argument("--batch", type=int, default=40)
     ap.add_argument("--jobs", type=int, default=4)
-    ap.add_argument("--backend", default="native", choices=["native", "c"])
+    ap.add_argument("--backend", default="native", choices=["native"])
     ap.add_argument("--out", default="/tmp/yerux_fuzz_stdlib")
     ap.add_argument("--verbose", action="store_true")
     a = ap.parse_args()

@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fuzz_num import NumGen
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-YERUX = os.path.join(ROOT, "target", "release", "yerux")
+YERUX = os.environ.get("YERUX_BIN", os.path.join(ROOT, "target", "selfhost-native", "yerux-self"))
 BUGS = os.path.join(ROOT, "tests", "bugs")
 RUN_TIMEOUT = 10
 
@@ -1042,7 +1042,7 @@ class Runner:
             return self.counter
 
     def backends(self):
-        b = [("c", []), ("native", ["--native"])]
+        b = [("opt", []), ("native", ["--native"])]
         if self.noopt:
             b.append(("native-noopt", ["--native", "--no-opt"]))
         return b
@@ -1118,10 +1118,10 @@ def leak_check(runner, lines, *, require_success=False):
 
 def mismatch_key(res):
     """Which (backend, field) pairs differ from the C reference; None when all agree."""
-    ref = res["c"]
+    ref = res["opt"]
     key = []
     for name, v in res.items():
-        if name == "c" or v == "SKIP":
+        if name == "opt" or v == "SKIP":
             continue
         for i, field in enumerate(("code", "stdout", "stderr")):
             if v[i] != ref[i]:
@@ -1322,7 +1322,7 @@ def main():
             if not a.conc and any(v == "SKIP" for v in res.values()):
                 stats["skipped"] += 1
                 return
-            if res["c"][0] == 101:
+            if res["opt"][0] == 101:
                 stats["panics"] += 1
             key = mismatch_key(res)
             if key is None and a.conc and any(v == "SKIP" or v[0] != 0 for v in res.values()):

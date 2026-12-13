@@ -32,7 +32,6 @@ closed_stdout 0 doctor
 closed_stdout 0 --version
 closed_stdout 0 help
 closed_stdout 0 build --help
-closed_stdout 0 c "$T/p.yx"
 closed_stdout 0 check "$T/p.yx"
 closed_stdout 0 tokens "$T/p.yx"
 closed_stdout 0 ast-file "$T/p.yx"

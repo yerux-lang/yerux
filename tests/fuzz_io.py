@@ -13,7 +13,7 @@ usage: tests/fuzz_io.py [-n COUNT] [--seed SEED]
 import argparse, os, random, subprocess, sys, tempfile, shutil
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-YERUX = os.path.join(ROOT, "target", "release", "yerux")
+YERUX = os.environ.get("YERUX_BIN", os.path.join(ROOT, "target", "selfhost-native", "yerux-self"))
 BUGS = os.path.join(ROOT, "tests", "bugs")
 
 HEAD = """import std.io
@@ -190,7 +190,7 @@ def main():
             f = os.path.join(tmp, f"{mode}_{K}.yx")
             open(f, "w").write(s)
             exes = {}
-            for name, flags in (("c", []), ("native", ["--native"]), ("noopt", ["--native", "--no-opt"]), ("leak", ["--native", "--native-debug-alloc"])):
+            for name, flags in (("opt", []), ("native", ["--native"]), ("noopt", ["--native", "--no-opt"]), ("leak", ["--native", "--native-debug-alloc"])):
                 exe = f + "." + name
                 rc, _, err = sh([YERUX, "build", f, "-o", exe] + flags, timeout=120)
                 if rc != 0:
@@ -210,7 +210,7 @@ def main():
         for name, exe in built[key].items():
             res[name] = sh([exe], data)
         problems = []
-        for name in ("c", "native", "noopt"):
+        for name in ("opt", "native", "noopt"):
             if res[name][0] != 0 or res[name][1] != exp:
                 problems.append(name)
         if b"live: 0\n" not in res["leak"][2] or res["leak"][1] != exp:
