@@ -21,9 +21,11 @@ exec 3<&-
 closed_stdout() {
   local want="$1"; shift
   timeout 120 "$Y" "$@" >&4 2>"$T/err"; local rc=$?
-  # The selfhost driver ends with SIGPIPE (141) or status 1 where the Rust driver ended quietly with WANT: both are
-  # quiet. What may never happen is a panic (101), a timeout or a message about the pipe.
-  [ "$rc" = "$want" ] || [ "$rc" = 141 ] || [ "$rc" = 1 ] || bad "yerux $* with stdout closed: exit $rc, want $want"
+  # The selfhost driver ends with SIGPIPE (141), or with status 1 or 0 when SIGPIPE is ignored, where the Rust driver
+  # ended with WANT. What may never happen is a panic (101), a timeout or a message about the pipe.
+  # Which of them depends on whether the harness ignores SIGPIPE (CI does): a 0 for a command that had its output
+  # dropped, a 1 for the failed write, or 141 when SIGPIPE ended it. Nothing else is quiet.
+  [ "$rc" = "$want" ] || [ "$rc" = 0 ] || [ "$rc" = 141 ] || [ "$rc" = 1 ] || bad "yerux $* with stdout closed: exit $rc, want $want"
   noisy "$T/err" && { bad "yerux $* with stdout closed printed a message"; head -3 "$T/err"; }
 }
 closed_stdout 0 doctor

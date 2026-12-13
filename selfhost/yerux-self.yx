@@ -77,6 +77,8 @@ fn project_key(package: view ProjectPackage, source: view String) -> String {
 }
 
 fn report(step: view String, message: view String) {
+  // the reader of our stdout went away (EPIPE, with SIGPIPE ignored): nobody is left to read a message about it
+  if message.ends_with("Broken pipe (os error 32)") { return }
   io.eprintln("yerux-self: {step}: {message}")
 }
 
