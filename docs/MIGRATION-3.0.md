@@ -341,6 +341,33 @@ that the selfhost compiler reads, the `cli_commands.tsv` and `README.md`. They m
 3. Keep `src/` as an empty directory? No: after Phase 4 it is gone; a project template that expects `src/main.yx` is about
    the *user's* project, not this one.
 
+### Windows x64 host for 3.0.0
+
+The release requires a native Windows `yerux.exe`. Linux selfhost already
+emits PE32+ programs with Win32 file I/O and subprocess support.
+
+1. Cross-build `yerux.exe`, `lexer.exe`, `parser.exe`, `resolve.exe`,
+   `lower.exe` and `x64.exe` as PE32+ with the signed-seed Linux compiler.
+   Bundle the standard library and native library AST alongside them.
+   The first blocker is `std.env.current_exe`, whose Linux `readlink`
+   syscall the PE emitter rejects. Use `GetModuleFileNameW` for the process
+   image and reserve the compiler stages' larger stack in the PE header.
+2. Discover the sibling executables, normalize drive and UNC paths, and
+   default to PE on Windows x64. Replace `pwd`, `uname`, `mktemp`, `mkdir`,
+   `mv` and `rm` in the build pipeline with native runtime and stdlib calls.
+   Use the existing Windows subprocess implementation and verify Unicode
+   path and argument quoting, diagnostic capture, and exit code propagation.
+   Package locks, Git dependencies and recursive source discovery need their
+   own Windows coverage.
+3. Add a dedicated `windows-selfhost` job to .github/workflows/ci.yml. A
+   Linux job builds and uploads the signed-seed bundle, then a Windows x64
+   runner invokes its `yerux.exe` with only system tools on PATH.
+   Require `--version`, `check` (success and a type error), `build` and
+   `run` on a source with a local import, in a path with spaces and Unicode.
+   Add project/package tests and an on-host stage rebuild to the release
+   gate once their host dependencies are available.
+   [PE runtime coverage](WINDOWS_SELFHOST.md)
+
 ### Phase 4: delete the Rust implementation
 
 One commit per bullet, in this order:
@@ -376,7 +403,8 @@ One commit per bullet, in this order:
 
 | Risk | Why | Mitigation |
 |---|---|---|
-| **No compiler on Windows or macOS hosts** | the selfhost driver runs on Linux x86-64 and AArch64 only; `install.sh` already has no macOS path; the `windows` job (Rust on `windows-latest`) is the only host support | state it in the release notes and `docs/WINDOWS.md`: Windows PE executables are *cross-compiled* from Linux (`build --target windows`, `selfhost_pe.sh`); WSL is the Windows story. Decide before Phase 4 if a Windows host driver is a 3.0 goal; if it is, it blocks the tag |
+| **Windows host compiler** | PE cross-compilation already works and the host pipeline needs Windows path and process support | ship only after the native Windows job exercises the bundled compiler |
+| **macOS host** | `install.sh` has no macOS path | document the supported hosts in the release notes |
 | **Seed chain** | after Rust is gone the signed seed is the only root; a seed that cannot compile the new sources breaks every fresh checkout | Phase 5.1; keep `legacy/rust-2.x` and the `rust-last` tag so an old seed can be rebuilt; never delete a released seed |
 | **Coverage lost in the port** | `tests/lsp.rs` (28 tests), `project_cli.rs`, the C-output ASan/UBSan, `disasm_check`, `a64` differential | Phase 0.3 and the Phase 1 table decide each one in writing; none is deleted without a named replacement or an explicit "dropped" line in the CHANGELOG |
 | **Moving `src/std`** | ten scripts and the embedded library AST name it; goldens contain paths | Phase 3 is its own branch and runs `ci.sh`, the fixed point and the five golden updates; revert is one `git revert` |
