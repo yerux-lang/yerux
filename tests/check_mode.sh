@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The first line of a tests/*.yx declares how the runner treats it (see tests/README.md):
-#   // mode: run             built and run on the C and native backends and under ASan; goldens .out/.code
+#   // mode: run             built and run natively; goldens .out/.code
 #   // mode: check-error     `yerux check` must fail; golden .err (the name must start with e<number>_)
 # The runner still decides by the name (tests/run_one.sh, and a dozen scripts that skip e*.yx), so this lint only keeps
 # the declaration and the name from disagreeing and, with --new, requires the line in a test added after this script.

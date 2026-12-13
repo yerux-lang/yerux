@@ -321,12 +321,17 @@ Order inside the phase (each line one commit; `ci.sh` after each):
    `fuzz_syntax.py` (the old `c` leg is the default optimized build, compared with `--native` and `--no-opt`; the ASan/UBSan legs
    of `fuzz_opt` and `fuzz_unsound` are gone, `--native-debug-alloc` plus the `live: 0` check stay; `fuzz_range` lost its
    `--check-ranges` leg because the selfhost driver has no such flag).
-3. Remove the driver surface: `--backend-c`, `--keep-c`, `--runtime` (C), `--separate`, the `c` command, `YERUX_CC`,
-   `YERUX_CC_FLAGS`, the C paths of `doctor`, in `selfhost/yerux-self.yx` and `selfhost/tooling/cli.yx`; regenerate `docs/CLI.md`.
-   The flags stay accepted for one release as errors that say what to use.
-4. Delete the C runtime: `src/c_runtime.h`, `src/c_selfhost_*.h`, `src/c_selfhost_stage.c`, `src/cgen.rs`, `src/dropscc.rs`
-   (and `target/selfhost/runtime`, `prepare_selfhost_runtime` in `selfhost/bootstrap.sh`).
-5. Drop the ASan column of `tests/run_one.sh` (the legacy branch is dead once `YERUX_SELFHOST` is always 1).
+3. ~~Remove the driver surface~~ done: `--backend-c`, `--keep-c`, `--separate`, `--stage`, `--stage2` and `--sources` are errors that
+   say what to use (exit 2); the `c` command, `YERUX_CC`/`YERUX_CC_FLAGS` and the C lines of `doctor` are gone from
+   `selfhost/yerux-self.yx`, `selfhost/tooling/cli.yx`, `data/cli_commands.tsv`, and `docs/CLI.md` is regenerated.
+   `--runtime DIR` stays: it is the location of the native library and std (the native bootstrap passes it).
+4. Delete the C runtime: **partly done**. Done: the Rust-seed/C route of `selfhost/bootstrap.sh` (`seed_selfhost`,
+   `compile_selfhost`, the C headers copied by `prepare_selfhost_runtime`) and `tests/tsan_concurrency.sh` (it compiled the
+   C output). **Blocked**: `src/c_runtime.h`, `src/c_selfhost_*.h`, `src/c_selfhost_stage.c`, `src/cgen.rs` and `src/dropscc.rs`
+   cannot be deleted alone: `cgen.rs` embeds `c_runtime.h` with `include_str!`, `main.rs` declares `mod cgen`/`mod dropscc`,
+   and `ir.rs` uses `dropscc::HeapNode`, so removing them breaks `cargo build` until the Rust compiler is cut (Phase 3/4).
+   `selfhost/codegen.yx` (the C generator in Yerux) is still a stage of `selfhost_stages` and has no consumer: remove it with them.
+5. ~~Drop the ASan column of `tests/run_one.sh`~~ done: the table is `PROGRAM NATIVE ERR`, the legacy branch and `NO_ASAN` are gone.
 
 ### Phase 3: move what is not Rust out of `src/`
 
