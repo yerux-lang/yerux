@@ -262,10 +262,14 @@ legacy scripts (`ci_rust.sh`, `selfhost_stage2_c.sh`, `selfhost_codegen_c.sh`, `
   (`--record-oracle --all`, 1839 programs); `tests/record_layout.sh` freezes the Rust encoder layout
   (`tests/expected/oracle/disasm_layout.txt`: size, code end and a hash for 629 programs; `--check` compares).
 - Done: `tests/lsp_cases.py` (row `lsp_cases`) is the port of `tests/lsp.rs` to the selfhost driver, one case per Rust test.
-  The selfhost server only passes 7 of them (diagnostics, unknown request, garbage, exit codes, unsaved imports); the other
-  21 are listed in `KNOWN` with the missing feature (documentSymbol, completion, references, rename, signatureHelp,
-  semanticTokens, codeAction, typed hover/definition, debounce, formatting errors). Those are Phase 1 work: a case
-  that starts to pass is reported so it leaves the list.
+  Phase 1 so far (`selfhost/lsp.yx`): `documentSymbol` (a token walk, no checker), `formatting` that answers an error for a
+  file that does not parse and refuses an edit that changes the tokens; 12 of 28 cases pass. The other 16 stay in `KNOWN`
+  with the missing feature. What blocks most of them is one thing: the server has no types. Hover on locals, `p.x`
+  definition, dot completion, signatureHelp on methods and the library classification of semantic tokens need the type
+  of each binding and expression; `types.yx` has them (`Types.bindings`, `Types.expressions`) but no mode prints them, so the
+  next step is a `__lsp-types` row dump from the diagnostics pipeline. `references`/`rename`/scope completion/`semanticTokens`
+  need only the `locals` bindings and the token rows. The debounce needs a stdin read with a timeout. A case that starts
+  to pass is reported so it leaves the list.
 - Done: `tests/project_cli.rs` is covered by `tests/selfhost_project_templates.sh` (the three tests: new+build+run with
   `yerux.lock`, the seven templates with local git fixtures, unknown template and existing directory preserved).
 - Pending (not frozen yet): the a64 differential seeds, the `mutate_compile`/`fuzz_*` corpora, the tag and the legacy branch.

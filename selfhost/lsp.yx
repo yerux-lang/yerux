@@ -707,7 +707,217 @@ fn item_request(params: view json.Value, documents: view List<Document>, stages:
   return String.from("null")
 }
 
-fn formatting(params: view json.Value, documents: view List<Document>, stages: view String, work: view String) -> String {
+// The tokens of a source, as one comparable string (positions dropped).
+fn token_signature(stages: view String, work: view String, source: view String) -> Option<String> {
+  match lex_source(stages, work, source) {
+    None => { return None }
+    Some(output) => {
+      if output.status.code != 0 { return None }
+      var signature = String.new()
+      for row in output.stdout.split("\n") {
+        let fields = row.split(":")
+        if fields.len() != 4 { continue }
+        // The formatter drops the optional `;` between statements.
+        if fields.at(2) == "Sym" && fields.at(3) == "3b" { continue }
+        signature.push_str("{fields.at(2)}:{fields.at(3)}\n")
+      }
+      return Some(move signature)
+    }
+  }
+}
+
+fn response_error(id: view String, code: Int, message: view String) -> String {
+  let quoted = json.quote(message)
+  return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{{\"code\":{code},\"message\":{quoted}}}}}"
+}
+
+// Returns the JSON-RPC answer for a formatting request.
+fn formatting(id: view String, params: view json.Value, documents: view List<Document>, stages: view String,
+    work: view String) -> String {
+  let uri = match params {
+    Obj(fields) => {
+      let index = json.find(fields, "textDocument")
+      if index < 0 { return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":[]}}" }
+      string_field(fields.at(index).value, "uri")
+    }
+    _ => { return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":[]}}" }
+  }
+  for document in documents {
+    if document.uri != uri { continue }
+    match syntax(stages, work, document.source) {
+      Some(errors) => {
+        if errors.len() > 0 { return response_error(id, -32803, "formatting needs a file without syntax errors") }
+      }
+      None => {}
+    }
+    let file = path.join(work, "format.yx")
+    if fs.write(file, document.source).is_err() { return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":[]}}" }
+    var args = String.from("fmt --stdout").split(" ")
+    args.push(move file)
+    match process.run(path.join(stages, "yerux-self"), args) {
+      Ok(output) => {
+        if output.status.code != 0 || output.stdout == document.source { return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":[]}}" }
+        match token_signature(stages, work, document.source) {
+          Some(before) => {
+            match token_signature(stages, work, output.stdout) {
+              Some(after) => {
+                if before != after { return response_error(id, -32803, "formatting would change the program") }
+              }
+              None => { return response_error(id, -32803, "formatting would change the program") }
+            }
+          }
+          None => {}
+        }
+        let lines = document.source.split("\n")
+        let last = lines.len() - 1
+        let tail = lines.at(last)
+        let column = utf16_column(tail, tail.len())
+        let text = json.quote(output.stdout)
+        return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":{last},\"character\":{column}}}}},\"newText\":{text}}}]}}"
+      }
+      Err(error) => { return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":[]}}" }
+    }
+  }
+  return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":[]}}"
+}
+
+// ---- textDocument/documentSymbol: a token walk over the positioned lexer rows (no checker needed).
+struct Tok { line: Int, col: Int, tag: String, text: String, off: Int }
+
+fn lex_tokens(source: view String, raw: view String) -> List<Tok> {
+  let lines = source.split("\n")
+  var toks = List<Tok>.new()
+  for row in raw.split("\n") {
+    let fields = row.split(":")
+    if fields.len() != 4 { continue }
+    var line = 0
+    var column = 0
+    if !fields.at(0).parse_int(line) || !fields.at(1).parse_int(column) ||
+        line < 1 || line > lines.len() || column < 1 { continue }
+    let off = token_offset(fields, lines)
+    toks.push(Tok { line: line - 1, col: utf16_column(lines.at(line - 1), column - 1), tag: String.from(fields.at(2)),
+      text: unhex(fields.at(3)), off: off })
+  }
+  return move toks
+}
+
+fn is_sym_at(toks: view List<Tok>, i: Int, spelling: view String) -> Bool {
+  return i >= 0 && i < toks.len() && toks.at(i).tag == "Sym" && toks.at(i).text == spelling
+}
+
+fn is_id_at(toks: view List<Tok>, i: Int) -> Bool {
+  return i >= 0 && i < toks.len() && toks.at(i).tag == "Id"
+}
+
+fn close_of(toks: view List<Tok>, open: Int) -> Int {
+  var depth = 0
+  var i = open
+  while i < toks.len() {
+    if toks.at(i).tag == "Sym" { depth = symbol_depth(depth, toks.at(i).text) }
+    if depth == 0 { return i }
+    i = i + 1
+  }
+  return toks.len() - 1
+}
+
+fn item_end(toks: view List<Tok>, k: Int, limit: Int) -> Int {
+  var depth = 0
+  var i = k + 1
+  if toks.at(k).text == "const" || toks.at(k).text == "type" {
+    while i < limit && toks.at(i).line == toks.at(k).line { i = i + 1 }
+    return i - 1
+  }
+  while i < limit {
+    let t = toks.at(i)
+    if t.tag == "Sym" {
+      if depth == 0 && t.text == "{{" { return close_of(toks, i) }
+      depth = symbol_depth(depth, t.text)
+    } else if depth == 0 && t.tag == "Id" && (is_item_keyword(t.text) || t.text == "pub" || t.text == "impl") { return i - 1 }
+    i = i + 1
+  }
+  return limit - 1
+}
+
+fn symbol_json(toks: view List<Tok>, start: Int, end: Int, name: view String, kind: Int, name_tok: Int, children: view String) -> String {
+  let last = toks.at(end)
+  let range = "{{\"start\":{{\"line\":{toks.at(start).line},\"character\":{toks.at(start).col}}},\"end\":{{\"line\":{last.line},\"character\":{last.col + utf16_column(last.text, last.text.len())}}}}}"
+  let selection = line_range(toks.at(name_tok).line, toks.at(name_tok).col, toks.at(name_tok).col + utf16_column(toks.at(name_tok).text, toks.at(name_tok).text.len()))
+  let quoted = json.quote(name)
+  return "{{\"name\":{quoted},\"kind\":{kind},\"range\":{range},\"selectionRange\":{selection},\"children\":[{children}]}}"
+}
+
+fn push_symbol(out: mut String, symbol: view String) {
+  if out.len() > 0 { out.push_byte(44) }
+  out.push_str(symbol)
+}
+
+// mode 0: top level (items). 1: struct body (fields). 2: enum body (variants). 3: trait/impl body (methods).
+fn collect_symbols(toks: view List<Tok>, source: view String, from: Int, to: Int, mode: Int) -> String {
+  var out = String.new()
+  var i = from
+  while i < to {
+    let t = toks.at(i)
+    if mode == 1 || mode == 2 {
+      if t.tag == "Id" && t.text != "pub" && (mode == 2 || is_sym_at(toks, i + 1, ":")) {
+        var j = i + 1
+        var depth = 0
+        while j < to {
+          if toks.at(j).tag == "Sym" {
+            if depth == 0 && toks.at(j).text == "," { break }
+            depth = symbol_depth(depth, toks.at(j).text)
+          }
+          j = j + 1
+        }
+        var kind = 8
+        if mode == 2 { kind = 22 }
+        push_symbol(out, symbol_json(toks, i, j - 1, t.text, kind, i, ""))
+        i = j
+      }
+      i = i + 1
+      continue
+    }
+    if t.tag != "Id" || !(is_item_keyword(t.text) || t.text == "impl") { i = i + 1; continue }
+    var start = i
+    if i > from && toks.at(i - 1).tag == "Id" && toks.at(i - 1).text == "pub" { start = i - 1 }
+    let end = item_end(toks, i, to)
+    var body = -1
+    var j = i + 1
+    while j <= end {
+      if is_sym_at(toks, j, "{{") { body = j; break }
+      j = j + 1
+    }
+    var children = String.new()
+    if body >= 0 && t.text != "fn" && t.text != "const" && t.text != "type" {
+      var inner = 3
+      if t.text == "struct" { inner = 1 }
+      if t.text == "enum" { inner = 2 }
+      children = collect_symbols(toks, source, body + 1, end, inner)
+    }
+    var name = String.new()
+    var name_tok = i + 1
+    var kind = 12
+    if t.text == "impl" {
+      kind = 5
+      name_tok = i
+      var e = body
+      if e < 0 { e = end + 1 }
+      name = String.from(source.slice(t.off, toks.at(e - 1).off + toks.at(e - 1).text.len()))
+    } else if is_id_at(toks, i + 1) {
+      name = String.from(toks.at(i + 1).text)
+      if t.text == "struct" { kind = 23 }
+      else if t.text == "enum" { kind = 10 }
+      else if t.text == "trait" { kind = 11 }
+      else if t.text == "const" { kind = 14 }
+      else if t.text == "type" { kind = 26 }
+      else if mode == 3 { kind = 6 }
+    } else { i = end + 1; continue }
+    push_symbol(out, symbol_json(toks, start, end, name, kind, name_tok, children))
+    i = end + 1
+  }
+  return move out
+}
+
+fn document_symbols(params: view json.Value, documents: view List<Document>, stages: view String, work: view String) -> String {
   let uri = match params {
     Obj(fields) => {
       let index = json.find(fields, "textDocument")
@@ -718,22 +928,16 @@ fn formatting(params: view json.Value, documents: view List<Document>, stages: v
   }
   for document in documents {
     if document.uri != uri { continue }
-    let file = path.join(work, "format.yx")
-    if fs.write(file, document.source).is_err() { return String.from("[]") }
-    var args = String.from("fmt --stdout").split(" ")
-    args.push(move file)
-    match process.run(path.join(stages, "yerux-self"), args) {
-      Ok(output) => {
-        if output.status.code != 0 || output.stdout == document.source { return String.from("[]") }
-        let lines = document.source.split("\n")
-        let last = lines.len() - 1
-        let tail = lines.at(last)
-        let column = utf16_column(tail, tail.len())
-        let text = json.quote(output.stdout)
-        return "[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":{last},\"character\":{column}}}}},\"newText\":{text}}}]"
+    match lex_source(stages, work, document.source) {
+      Some(output) => {
+        if output.status.code != 0 { return String.from("[]") }
+        let toks = lex_tokens(document.source, output.stdout)
+        let items = collect_symbols(toks, document.source, 0, toks.len(), 0)
+        return "[{items}]"
       }
-      Err(error) => { return String.from("[]") }
+      None => {}
     }
+    break
   }
   return String.from("[]")
 }
@@ -854,17 +1058,22 @@ fn run(stages: view String, work: view String) -> Int {
             }
             let id = json.to_string(fields.at(id_index).value)
             if method == "initialize" {
-              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"capabilities\":{{\"definitionProvider\":true,\"hoverProvider\":true,\"documentFormattingProvider\":true,\"textDocumentSync\":{{\"openClose\":true,\"change\":2,\"save\":true}}}},\"serverInfo\":{{\"name\":\"yerux lsp\"}}}}}}") { return 1 }
+              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"capabilities\":{{\"definitionProvider\":true,\"documentSymbolProvider\":true,\"hoverProvider\":true,\"documentFormattingProvider\":true,\"textDocumentSync\":{{\"openClose\":true,\"change\":2,\"save\":true}}}},\"serverInfo\":{{\"name\":\"yerux lsp\"}}}}}}") { return 1 }
             } else if method == "textDocument/definition" || method == "textDocument/hover" {
               let params = json.find(fields, "params")
               var result = String.from("null")
               if params >= 0 { result = item_request(fields.at(params).value, documents, stages, work, method == "textDocument/hover") }
               if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{result}}}") { return 1 }
-            } else if method == "textDocument/formatting" {
+            } else if method == "textDocument/documentSymbol" {
               let params = json.find(fields, "params")
               var result = String.from("[]")
-              if params >= 0 { result = formatting(fields.at(params).value, documents, stages, work) }
+              if params >= 0 { result = document_symbols(fields.at(params).value, documents, stages, work) }
               if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{result}}}") { return 1 }
+            } else if method == "textDocument/formatting" {
+              let params = json.find(fields, "params")
+              var answer = "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":[]}}"
+              if params >= 0 { answer = formatting(id, fields.at(params).value, documents, stages, work) }
+              if !send(answer) { return 1 }
             } else if method == "shutdown" {
               shutdown = true
               if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":null}}") { return 1 }
