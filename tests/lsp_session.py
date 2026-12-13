@@ -22,7 +22,7 @@ from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
-Y = os.path.join(ROOT, os.environ.get("YERUX", "target/release/yerux"))
+Y = os.path.join(ROOT, os.environ.get("YERUX", "target/selfhost-native/yerux-self"))
 ALL = "--all" in sys.argv
 fails = []
 

@@ -3,7 +3,7 @@
 # (docs/PANIC_DIAGNOSTICS.md, "DWARF / gdb"). Skipped when gdb is not installed or the host is not x86-64 Linux.
 # Set YERUX_GDB_BIN to run the same checks on another installed compiler.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="${YERUX_GDB_BIN:-$ROOT/target/release/yerux}"
+source "$ROOT/tests/native_bin.sh"; Y=${YERUX_GDB_BIN:-$(native_bin)} || exit 2
 command -v gdb >/dev/null || { echo "gdb_native: skipped (no gdb)"; exit 0; }
 [ "$(uname -sm)" = "Linux x86_64" ] || { echo "gdb_native: skipped (not x86-64 Linux)"; exit 0; }
 TMP="$(mktemp -d /tmp/yerux_gdb.XXXXXX)"; trap 'rm -rf "$TMP"' EXIT
