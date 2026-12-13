@@ -128,32 +128,38 @@ fn tokenize(src: view String) -> List<T> {
   return out
 }
 fn val(src: view String, t: T) -> String { return src.slice(t.start, t.end) }
-fn same(a: view String, b: Text) -> Bool { let other = String.from(b); return a.eq(other) }
+fn same(a: view String, b: Text) -> Bool { return a == b }
 fn sym(src: view String, t: T, s: Text) -> Bool { return t.k == K.Sym && same(val(src, t), s) }
 fn kw(s: view String) -> Bool {
   return s == "fn" || s == "let" || s == "var" || s == "if" || s == "else" || s == "while" || s == "return" || s == "move" || s == "view" || s == "mut" || s == "struct" || s == "enum" || s == "match" || s == "defer" || s == "import" || s == "pub" || s == "test" || s == "as" || s == "impl" || s == "trait" || s == "dyn" || s == "for" || s == "in" || s == "break" || s == "continue"
 }
 fn binop(s: view String) -> Bool { return s == "+" || s == "-" || s == "*" || s == "/" || s == "%" || s == "==" || s == "!=" || s == "<" || s == ">" || s == "<=" || s == ">=" || s == "&&" || s == "||" || s == "=" }
-fn matching_brace(src: view String, ts: view List<T>, open: Int) -> Int {
-  var depth = 0
-  var i = open
-  while i < ts.len() {
-    if sym(src, ts.at(i), "{{") { depth = depth + 1 }
-    else if sym(src, ts.at(i), "}}") { depth = depth - 1; if depth == 0 { return i } }
-    i = i + 1
+// Collect the matching braces and declared struct names once, before formatting.
+fn closing_braces(src: view String, ts: view List<T>) -> List<Int> {
+  var ends = List<Int>.new()
+  var opens = List<Int>.new()
+  for i in 0..ts.len() {
+    ends.push(ts.len())
+    let t = ts.at(i)
+    if t.k != K.Sym || t.end - t.start != 1 { continue }
+    let b = src.byte(t.start)
+    if b == 123 { opens.push(i) }
+    if b == 125 && opens.len() > 0 { ends.set(opens.pop(), i) }
   }
-  return ts.len()
+  return move ends
 }
-fn is_struct_name(src: view String, ts: view List<T>, at: Int) -> Bool {
-  if at < 0 || ts.at(at).k != K.Word { return false }
-  let name = val(src, ts.at(at))
-  var i = 0
-  while i + 1 < ts.len() {
-    if same(val(src, ts.at(i)), "struct") && val(src, ts.at(i + 1)).eq(name) { return true }
-    i = i + 1
+
+fn struct_names(src: view String, ts: view List<T>) -> List<String> {
+  var names = List<String>.new()
+  for i in 0..ts.len() - 1 {
+    let keyword = ts.at(i)
+    if keyword.k == K.Word && keyword.end - keyword.start == 6 && same(val(src, keyword), "struct") {
+      names.push(val(src, ts.at(i + 1)))
+    }
   }
-  return false
+  return move names
 }
+
 // Marks every token that sits inside a generic argument list (`List<Int>`, `id<Int>(x)`): one pass over the tokens, so the
 // layout code asks `gen` of a token instead of rescanning the whole file for each question (that was quadratic).
 fn mark_generics(src: view String, ts: mut List<T>) {
@@ -215,8 +221,11 @@ fn unary_at(src: view String, ts: view List<T>, i: Int) -> Bool {
   if p.k == K.Word { let v = val(src, p); return kw(v) && !same(v, "as") }
   return false
 }
+fn pipe(src: view String, token: T) -> Bool {
+  return token.k == K.Sym && token.end - token.start == 1 && src.byte(token.start) == 124
+}
 fn closure_open(src: view String, ts: view List<T>, i: Int) -> Bool {
-  if !sym(src, ts.at(i), "|") { return false }
+  if !pipe(src, ts.at(i)) { return false }
   if i == 0 { return false }
   let p = ts.at(i - 1)
   if p.k == K.Sym { return !(sym(src, p, ")") || sym(src, p, "]") || sym(src, p, "}}") || sym(src, p, ">")) }
@@ -230,7 +239,7 @@ fn closure_bar(src: view String, ts: view List<T>, i: Int) -> Bool {
     if closure_open(src, ts, j) {
       var k = j + 1
       while k < ts.len() {
-        if sym(src, ts.at(k), "|") { if k == i { return true } break }
+        if pipe(src, ts.at(k)) { if k == i { return true } break }
         k = k + 1
       }
     }
@@ -244,7 +253,7 @@ fn mark_closure_params(src: view String, ts: mut List<T>) {
   while j < ts.len() {
     if closure_open(src, ts, j) {
       var k = j + 1
-      while k < ts.len() && !sym(src, ts.at(k), "|") { k = k + 1 }
+      while k < ts.len() && !pipe(src, ts.at(k)) { k = k + 1 }
       var m = j + 1
       while m < k && m < ts.len() { ts.at(m).cp = true; m = m + 1 }
     }
@@ -257,9 +266,9 @@ fn space(src: view String, ts: view List<T>, pi: Int, ti: Int, p: T, t: T) -> Bo
   let tstr = val(src, t)
   let pgen = is_gen_token(src, ts, pi)
   let tgen = is_gen_token(src, ts, ti)
-  if sym(src, p, "|") && closure_open(src, ts, pi) { return false }
-  if sym(src, p, "|") && closure_bar(src, ts, pi) { return true }
-  if sym(src, t, "|") && !closure_open(src, ts, ti) && closure_bar(src, ts, ti) { return false }
+  if pipe(src, p) && closure_open(src, ts, pi) { return false }
+  if pipe(src, p) && closure_bar(src, ts, pi) { return true }
+  if pipe(src, t) && !closure_open(src, ts, ti) && closure_bar(src, ts, ti) { return false }
   if sym(src, p, "..") || sym(src, p, "..=") || sym(src, t, "..") || sym(src, t, "..=") {
     // an open range pattern before `=>` (`100.. => ..`): `..=>` would lex as `..=` `>`
     return sym(src, p, "..") && t.k == K.Sym && tstr.len() > 0 && tstr.byte(0) == 61
@@ -280,6 +289,8 @@ fn space(src: view String, ts: view List<T>, pi: Int, ti: Int, p: T, t: T) -> Bo
 fn bool_int(b: Bool) -> Int { if b { return 1 } return 0 }
 fn indent(depth: Int, out: mut String) { var j = 0; while j < depth { out.push_str("  "); j = j + 1 } }
 fn format_tokens(src: view String, ts: view List<T>) -> String {
+  let ends = closing_braces(src, ts)
+  let structs = struct_names(src, ts)
   var out = String.new()
   var stack = List<Open>.new()
   var depth = 0
@@ -352,12 +363,12 @@ fn format_tokens(src: view String, ts: view List<T>) -> String {
     if sym(src, t, ")") || sym(src, t, "]") { pd = pd - 1 }
     if sym(src, t, "{{") {
       let next_index = i + 1
-      let end = matching_brace(src, ts, i)
+      let end = ends.at(i)
       var multi = false
       var j = next_index
       while j < end { if ts.at(j).nl > 0 || ts.at(j).k == K.Comment { multi = true } j = j + 1 }
       let decl = prev >= 1 && (same(val(src, ts.at(prev - 1)), "struct") || same(val(src, ts.at(prev - 1)), "enum"))
-      var lit = prev >= 0 && is_struct_name(src, ts, prev) && !decl
+      var lit = prev >= 0 && ts.at(prev).k == K.Word && structs.contains(val(src, ts.at(prev))) && !decl
       if prev >= 1 && (sym(src, ts.at(prev - 1), "->") || same(val(src, ts.at(prev - 1)), "impl") || same(val(src, ts.at(prev - 1)), "for") || same(val(src, ts.at(prev - 1)), "struct") || same(val(src, ts.at(prev - 1)), "enum")) { lit = false }
       stack.push(Open { multi: multi, decl: decl, lit: lit, pd: pd, cont: cont })
       if multi { depth = depth + 1 }

@@ -18,7 +18,10 @@ for src in tests/programs/*.yx; do
     timeout 60 "$bin" >"$T/$name.$mode.out" 2>"$T/$name.$mode.err" < /dev/null
     rc=$?
     if [ "$rc" != 0 ]; then
-      echo "FAIL programs: $name exit status $rc ($mode)"; head -5 "$T/$name.$mode.err"; fail=1; continue
+      echo "FAIL programs: $name exit status $rc ($mode)"
+      head -5 "$T/$name.$mode.err"
+      diff -u "$exp" "$T/$name.$mode.out" | head -30
+      fail=1; continue
     fi
     if ! cmp -s "$T/$name.$mode.out" "$exp"; then
       echo "FAIL programs: $name output differs from $exp ($mode)"
