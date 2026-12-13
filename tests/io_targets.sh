@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Check Linux AArch64 OS API builds and native Windows diagnostics.
+# Check Linux AArch64 OS API builds on the native selfhost driver. The Windows (PE) target exists only in the Rust
+# driver (`yerux-self` rejects --target windows): its checks moved to tests/ci_rust.sh-era scripts, see docs/MIGRATION-3.0.md.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 2
-Y="$ROOT/target/release/yerux"
+Y="${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}"   # native selfhost driver (no Rust, no C)
 TMP="$(mktemp -d /tmp/yerux_iotargets.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 fail=0
@@ -15,26 +16,14 @@ for m in "${services[@]}"; do
   if ! "$Y" build "tests/$m.yx" --target aarch64 -o "$TMP/x" >"$TMP/out" 2>"$TMP/err"; then
     echo "FAIL: $m did not build for aarch64"; cat "$TMP/err"; fail=1
   fi
-  case "$m" in fs_basic|fs_handles|fs_autoclose|fs_buffered) continue;; esac  # these build for windows now (checked below)
-  if "$Y" build "tests/$m.yx" --target windows -o "$TMP/x" >"$TMP/out" 2>"$TMP/err"; then
-    echo "FAIL: $m built for windows"; fail=1; continue
-  fi
-  grep -Eq "native backend: raw system call [0-9]+ .* is not supported on the windows target yet" "$TMP/err" ||
-    { echo "FAIL: unclear message for $m on windows"; cat "$TMP/err"; fail=1; }
 done
-# Both targets support basic file I/O, environment, clocks and the thread runtime.
-for m in io_basic time_clock env_set conc_runtime pe_fs pe_fs_metadata fs_basic fs_handles fs_autoclose fs_buffered; do
-  for t in aarch64 windows; do
-    "$Y" build "tests/$m.yx" --target "$t" -o "$TMP/x" >"$TMP/out" 2>"$TMP/err" ||
-      { echo "FAIL: $m did not build for $t"; cat "$TMP/err"; fail=1; }
-  done
-done
-for t in windows aarch64; do
-  "$Y" build tests/agg_list_ops.yx --target "$t" -o "$TMP/y" >/dev/null 2>&1 ||
-    { echo "FAIL: ordinary program does not build for $t"; fail=1; }
+# Both OS API groups build for aarch64 (the Windows half is Rust-only, see the header).
+for m in io_basic time_clock env_set conc_runtime pe_fs pe_fs_metadata fs_basic fs_handles fs_autoclose fs_buffered agg_list_ops; do
+  "$Y" build "tests/$m.yx" --target aarch64 -o "$TMP/x" >"$TMP/out" 2>"$TMP/err" ||
+    { echo "FAIL: $m did not build for aarch64"; cat "$TMP/err"; fail=1; }
 done
 # The syscall ABI adapter also works without the shared IR optimizer.
-if ! "$Y" build tests/native_linux_memory.yx --native --no-opt --target aarch64 -o "$TMP/x" >"$TMP/out" 2>"$TMP/err"; then
+if ! "$Y" build tests/native_linux_memory.yx --no-opt --target aarch64 -o "$TMP/x" >"$TMP/out" 2>"$TMP/err"; then
   echo "FAIL: raw memory calls did not build without optimization"; cat "$TMP/err"; fail=1
 fi
 cat >"$TMP/dynamic.yx" <<'EOF'
@@ -45,9 +34,9 @@ fn main() {
   print(call(39))
 }
 EOF
-if "$Y" build "$TMP/dynamic.yx" --native --no-opt --target aarch64 -o "$TMP/x" >"$TMP/out" 2>"$TMP/err"; then
+if "$Y" build "$TMP/dynamic.yx" --no-opt --target aarch64 -o "$TMP/x" >"$TMP/out" 2>"$TMP/err"; then
   echo "FAIL: dynamic Linux syscall built for aarch64"; fail=1
-elif ! grep -q "native backend: raw system calls (dynamic number in function" "$TMP/err"; then
+elif ! grep -q "dynamic Linux syscall number" "$TMP/err"; then
   echo "FAIL: unclear dynamic syscall message for aarch64"; cat "$TMP/err"; fail=1
 fi
 [ $fail -eq 0 ] && echo "io_targets: ok"
