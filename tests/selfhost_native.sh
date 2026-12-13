@@ -14,7 +14,7 @@ library=${YERUX_RUNTIME_DIR:-$(dirname "$driver")/runtime}/native-library.ast
 qemu=${SELFHOST_NATIVE_QEMU:-}
 if [[ -z $qemu ]]; then YERUX_GDB_BIN="$driver" bash tests/gdb_native.sh; fi
 export YX_IO_TEST=hello_env
-"$driver" build selfhost/native.yx --native -o "$tmp/native" >/dev/null
+"$driver" build selfhost/native.yx -o "$tmp/native" >/dev/null
 
 # expected stdout, exit status and first stderr line: tests/expected/selfhost_native/<name>.{out,code,err1} for the
 # hand-written subset programs (recorded once from the Rust native backend), tests/expected/<name>.{out,code,stderr}

@@ -32,7 +32,6 @@ bootstrap_binary_seed "$work/seed" "$digest" "$work/$x64/bin"
 driver="$work/$x64/bin/yerux-self"
 mkdir -p "$work/$arm64/bin"
 for stage in "${native_install_stages[@]}"; do
-  [[ $stage == native ]] && continue
   YERUX_SELFHOST_STAGE_STACK=1 "$driver" build "selfhost/$stage.yx" --target aarch64 -o "$work/$arm64/bin/$stage"
 done
 cp -R "$work/$x64/bin/runtime" "$work/$arm64/bin/"
@@ -48,7 +47,6 @@ for name in "$x64" "$arm64"; do
   machine=3e00
   if [[ $name == "$arm64" ]]; then machine=b700; fi
   for stage in "${native_install_stages[@]}"; do
-    [[ $machine == b700 && $stage == native ]] && continue
     binary="$work/$name/bin/$stage"
     header=$(od -An -tx1 -N7 "$binary" | tr -d ' \n')
     actual=$(od -An -tx1 -j18 -N2 "$binary" | tr -d ' \n')

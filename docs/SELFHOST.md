@@ -228,7 +228,7 @@ and selfhost diagnostics are returned directly. Keep the driver, its sibling
 stage binaries, and `runtime/` together when moving an installation.
 
 `build`, `run`, `test`, and `bench` emit native code by default. They use the sibling
-`lexer`, `parser`, `resolve`, and native emission stages. `run` builds a
+`lexer`, `parser`, `resolve`, `lower`, and `x64` stages. `run` builds a
 temporary executable, inherits the program's standard streams, and returns its
 exit status. Arguments after `--` go to the program.
 `bench` compiles the selected benchmark blocks, runs one warmup per block
@@ -407,15 +407,14 @@ target/selfhost/yerux-self run main.yx
 target/selfhost/yerux-self test
 ```
 
-The driver links an AST and tries the installed direct emitter (`native`) for ordinary Linux x86-64 builds.
-The native IR route runs `lower` and the selected ELF emitter (`x64` or `a64`). They read
+The driver links an AST and calls `lower` and the selected ELF emitter (`x64` or `a64`) from its installation. They read
 `runtime/native-library.ast` and emit a Linux ELF without invoking `cc` or `rustc`.
 The native pipeline currently emits unoptimized code. Use a separate installation
 from the C bootstrap or install both into the same directory to have both backends.
 The Linux CI job `selfhost-elf` runs `tests/selfhost_elf_fixedpoint.sh`, which
 compares two successive generations of the compiler executables byte for byte.
 It then runs `tests/selfhost_cli.sh` against the second generation with a PATH
-containing host utilities and C compiler stubs that record any invocation and fail.
+containing only host utilities and with `YERUX_CC=/no/existe`.
 
 The same installation can cross-compile from an x86-64 Linux host to AArch64
 Linux with the experimental `a64` emitter:
@@ -635,7 +634,7 @@ dynamic writer and the System V AMD64 calling convention. Pass the installation'
 prelude to enable source-level helpers.
 
 ```sh
-native program.ast -o program --library runtime/native-library.ast --user-lines "$(( $(wc -l < program.yx) + 1 ))" --source program.yx
+native program.ast -o program --library runtime/native-library.ast --user-lines "$(( $(wc -l < program.yx) + 1 ))"
 ```
 
 Expressions leave a word in `rax`. Calls push arguments left to right, and locals
@@ -657,18 +656,17 @@ exit and release the previous value on replacement. They walk struct fields,
 active enum variants, boxes, collection elements and owned closure captures.
 Recursive heap components and chains of owned closures use worklists.
 Raw allocation and unsafe pointers use Linux mappings, and aggregate storage
-uses a 1 GiB bump heap. Workers use Linux `clone`, atomics and futexes.
+uses a bump heap. Workers use Linux `clone`, atomics and futexes.
 A recoverable worker panic unwinds its frames and returns a failed join.
-A main-thread or raw worker panic exits with status 101 and reports its
-location when the driver supplies `--source`. The emitter diagnoses
+A main-thread or raw worker panic exits with status 101. The emitter diagnoses
 programs that combine raw workers with dynamically linked calls because cloned
 threads lack libc thread-local state.
 
 `tests/selfhost_native.sh` compares output and exit codes with the recorded corpus
 goldens. The direct emitter must match at least 636 programs. The suite also
 checks `nesting_near_limit.yx` with an 8 MiB stack and compiles
-`conf_comptime_depth_999.yx` directly with a 4 MiB stack. Ordinary x86-64 Linux
-builds try this emitter first and use `lower.yx` and `x64.yx` when it declines a program.
+`conf_comptime_depth_999.yx` directly with a 4 MiB stack. The release driver's
+ELF build continues through `lower.yx` and `x64.yx`.
 
 ## Native lowering: known differences from the Rust IR
 
