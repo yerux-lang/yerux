@@ -631,19 +631,33 @@ pub fn env_var(name: view String) -> Option<String> {
 }
 
 // Switch to the heap table (once).
-// The table's memory comes straight from the kernel, not from the allocator: it lives as long as the process (nothing
-// frees it at exit), so it must not show up as a live block in the debug allocator's report.
-fn env_table(entries: Int) -> Int {
-    let bytes = 16 * entries
-    let r = __syscall(9, 0, bytes, 3, 34, 0 - 1, 0)
-    if r < 0 {
-        return __alloc(bytes)
+// Back to the `envp` block once the table says the same: no entry of ours is left and every entry is the original
+// one, in order. The table is a heap block, so a program that set and removed a variable would otherwise keep it
+// (a live block in the debug allocator's report) until exit.
+fn env_release() {
+    let t = __load64(__global(8))
+    if t == 0 {
+        return
     }
-    return r
-}
-
-fn env_table_free(table: Int, entries: Int) {
-    let _ = __syscall(11, table, 16 * entries, 0, 0, 0, 0)
+    let n = __load64(__global(9))
+    let base = env_base()
+    var i = 0
+    while i < n {
+        if __load64(t + 16 * i + 8) != 0 {
+            return
+        }
+        if __load64(t + 16 * i) != __load64(base + 8 * i) {
+            return
+        }
+        i = i + 1
+    }
+    if __load64(base + 8 * n) != 0 {
+        return
+    }
+    __free(t)
+    __store64(__global(8), 0)
+    __store64(__global(9), 0)
+    __store64(__global(10), 0)
 }
 
 fn env_own() {
@@ -656,7 +670,7 @@ fn env_own() {
         n = n + 1
     }
     let cap = n + 8
-    let t = env_table(cap)
+    let t = __alloc(16 * cap)
     var i = 0
     while i < n {
         __store64(t + 16 * i, __load64(base + 8 * i))
@@ -727,14 +741,14 @@ pub fn set_env_var(name: view String, value: view String) -> Result<Int, IoError
     var table = t
     if n == cap {
         cap = cap * 2
-        table = env_table(cap)
+        table = __alloc(16 * cap)
         var c = 0
         while c < n {
             __store64(table + 16 * c, __load64(t + 16 * c))
             __store64(table + 16 * c + 8, __load64(t + 16 * c + 8))
             c = c + 1
         }
-        env_table_free(t, n)
+        __free(t)
         __store64(__global(8), table)
         __store64(__global(10), cap)
     }
@@ -764,10 +778,12 @@ pub fn remove_env_var(name: view String) -> Result<Int, IoError> {
                 c = c + 1
             }
             __store64(__global(9), n - 1)
+            env_release()
             return Ok(1)
         }
         e = e + 1
     }
+    env_release()
     return Ok(0)
 }
 

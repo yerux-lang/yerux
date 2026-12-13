@@ -206,7 +206,7 @@ mkdir 'direct path #fixture'
 printf '[package]\nname = "direct"\nversion = "0.2.0"\n' > 'direct path #fixture/yerux.toml'
 cd scaffold
 if "$driver" lock --locked > "$tmp/out" 2> "$tmp/error"; then exit 1; fi
-grep -Fq 'cannot read yerux.lock' "$tmp/error"
+grep -Fq 'missing or legacy yerux.lock' "$tmp/error"
 test ! -e yerux.lock
 "$driver" lock
 "$driver" lock --locked

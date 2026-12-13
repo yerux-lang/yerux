@@ -93,7 +93,7 @@ reject() {
 }
 
 cd "$tmp/app"
-reject 'cannot read yerux.lock' "$driver" check --locked
+reject 'missing or legacy yerux.lock' "$driver" check --locked
 [[ ! -e yerux.lock ]]
 "$driver" check yerux.toml | grep -Fx 'ok: no type or ownership errors'
 cp yerux.lock "$tmp/selfhost.lock"
