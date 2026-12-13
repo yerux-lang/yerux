@@ -1784,3 +1784,10 @@ and an otherwise valid empty multipart body returns `Ok`. The URL-encoded
 parser already splits the media type from its parameters, trims it, and
 compares it case-insensitively. Apply the same check to multipart before
 reading the boundary so callers can rely on one media-type contract.
+
+### 416. `build` accepts a function defined twice that `check` rejects
+
+`fuzz_selfhost.py` (native properties, seed 1, case 3, a copy of `tests/generic_function_item.yx` with
+`fn show<T: Show>(x: view T) -> String { ... }` written twice) gives `error: function 'show' is defined twice` from
+`yerux-self check` but `yerux-self build` accepts the file and produces an executable. For a duplicate generic
+function the two commands should agree: `build` has to run the same duplicate-definition check as `check`.

@@ -1,7 +1,8 @@
 import os,sys,random,subprocess,glob,re,shutil,concurrent.futures as cf
 from functools import partial
 ROOT=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-Y=os.environ.get('YERUX',ROOT+'/target/release/yerux')
+# Native selfhost driver only (no Rust compiler, no C backend, no cc): optimized vs --no-opt executables are the reference.
+Y=os.environ.get('YERUX',ROOT+'/target/selfhost-native/yerux-self')
 BAD=re.compile(r'import std\.(net|process|fs|env|time|rand|http|io)|spawn|parallel|Atomic|scope|read_line|stdin|thread|Mutex|Shared|Locked|Sender|std\.http')
 INTS=['0','1','2','-1','3','7','10','255','256','1000','65535','2147483647','4294967296','9223372036854775807','-9223372036854775807']
 ARITH=['+','-','*','/','%']; CMP=['<','>','<=','>=','==','!=']; LOG=['&&','||']
@@ -96,37 +97,26 @@ def main():
         if r.returncode!=0:
             shutil.rmtree(d); return None
         open(out+'/stat_ok','a').write('1')
-        for sub in ('c','ir'):
-            r=sh([Y,sub,p],20)
-            if r is None: return bad('HANG '+sub)
-            if r.returncode!=0 or b'panicked at src/' in r.stderr: return bad('FAIL '+sub+' after ok check',r.stderr)
-        rc=sh([Y,'build',p,'-o',d+'/cexe'],60)
-        if rc is None: return bad('HANG build C')
-        if rc.returncode!=0: return bad('FAIL build C',rc.stderr+rc.stdout)
-        rn=sh([Y,'build',p,'--native','-o',d+'/nexe'],60)
-        if rn is None: return bad('HANG build native')
-        if rn.returncode!=0:
-            if b'native backend' in rn.stderr+rn.stdout and b'not supported' in rn.stderr+rn.stdout: shutil.rmtree(d); return None
-            return bad('FAIL build native',rn.stderr+rn.stdout)
+        r=sh([Y,'ir',p],20)
+        if r is None: return bad('HANG ir')
+        if r.returncode!=0 or b'panicked at src/' in r.stderr: return bad('FAIL ir after ok check',r.stderr)
+        rc=sh([Y,'build',p,'-o',d+'/fast'],60)
+        if rc is None: return bad('HANG build')
+        if rc.returncode!=0:
+            if b'unsupported' in rc.stderr+rc.stdout: shutil.rmtree(d); return None   # known native gap
+            return bad('FAIL build',rc.stderr+rc.stdout)
+        rn=sh([Y,'build',p,'--no-opt','-o',d+'/slow'],60)
+        if rn is None: return bad('HANG build --no-opt')
+        if rn.returncode!=0: return bad('FAIL build --no-opt',rn.stderr+rn.stdout)
         open(out+'/stat_ran','a').write('1')
-        a=sh([d+'/cexe'],5); b=sh([d+'/nexe'],5)
+        a=sh([d+'/fast'],5); b=sh([d+'/slow'],5)
         if a is None or b is None:
-            if (a is None)!=(b is None): return bad('HANG differs C=%s native=%s'%(a is None,b is None))
+            if (a is None)!=(b is None): return bad('HANG differs opt=%s no-opt=%s'%(a is None,b is None))
             shutil.rmtree(d); return None
         # panics (stderr text) may carry positions; compare stdout and exit code
-        if a.returncode==-11 and b.returncode==101 and b'stack overflow' in b.stderr:
-            shutil.rmtree(d); return None  # documented: the C backend has no stack guard (SPEC.md)
         if a.stdout!=b.stdout or a.returncode!=b.returncode:
-            return bad('DIFF C vs native rc %d/%d'%(a.returncode,b.returncode),b'C:'+a.stdout[-200:]+b' N:'+b.stdout[-200:])
+            return bad('DIFF opt vs no-opt rc %d/%d'%(a.returncode,b.returncode),b'opt:'+a.stdout[-200:]+b' noopt:'+b.stdout[-200:])
         if a.returncode<0 or b.returncode<0: return bad('SIGNAL rc %d/%d'%(a.returncode,b.returncode),a.stderr+b.stderr)
-        if ASAN:
-            env=dict(os.environ,YERUX_CC_FLAGS='-fsanitize=address,undefined -fno-sanitize-recover=undefined -g')
-            try:
-                r3=subprocess.run([Y,'build',p,'-o',d+'/aexe'],capture_output=True,timeout=90,cwd=d,env=env)
-                if r3.returncode==0:
-                    r4=subprocess.run([d+'/aexe'],capture_output=True,timeout=20,cwd=d,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
-                    if b'ERROR: AddressSanitizer' in r4.stderr or b'runtime error' in r4.stderr or (b'LeakSanitizer' in r4.stderr and r4.returncode != 101): return bad('ASAN',r4.stderr)
-            except subprocess.TimeoutExpired: return bad('HANG asan')
         shutil.rmtree(d); return None
 
     cases=[]

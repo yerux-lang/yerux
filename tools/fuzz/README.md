@@ -43,28 +43,30 @@ En `f1514ce` (Linux x86-64) coincidieron los 2100 casos del ejemplo y otros 210 
   Las divergencias conocidas y aceptadas (enteros fuera de `Int64`, números no finitos en JSON, espacios o `_` en
   `parse_int`/`parse_float`) están explicadas en `docs/REAL_PROGRAMS.md`, ronda 23.
 
-## Compilador Rust frente a selfhost
+## Propiedades del compilador selfhost (nativo)
 
 ```sh
-# sin cargo: YERUX_SEED=/ruta/al/seed/yerux bash selfhost/bootstrap-native.sh target/selfhost
-cargo build --release        # legacy hasta 3.0.0
-YERUX_SEED=target/release/yerux bash selfhost/bootstrap.sh target/selfhost
+bash tools/native_from_seed.sh target/selfhost-native      # sin cargo, sin cc
 python3 tools/fuzz/fuzz_selfhost.py --seed 233000 --count 2100 -j 8 --out /tmp/yerux-selfhost-fuzz
 ```
 
-En Linux, muta programas independientes de `tests/` y `examples/` que el compilador Rust acepta, más los
-generados por `fuzz_backends.py`. Usa los mutadores de `fuzz_valid.py` y `fuzz_syntax.py` y omite duplicados.
-Compara el estado de `c` de ambos compiladores y, cuando rechazan, el primer mensaje principal, incluido el
-código del diagnóstico si aparece. Cuando ambos generan C, lo compila con el mismo `cc -O0` y compara stdout
-y el estado del ejecutable. Usa solo semillas locales sin dependencias del sistema y ejecuta en directorios
-temporales con plazos. El arnés es manual y queda fuera de la suite.
+Muta programas independientes de `tests/` y `examples/` que `yerux-self` acepta, más los generados por
+`fuzz_backends.py` (mutadores de `fuzz_valid.py`, `fuzz_syntax.py` y `mutators_semantic.py`, sin duplicados). No hay
+compilador de referencia: cada caso comprueba propiedades del propio `yerux-self` (sin Rust, sin backend C, sin `cc`):
+no se cuelga ni se cae; `check` da el mismo veredicto y primer mensaje dos veces; `check` y `build` coinciden en
+aceptar o rechazar; dos `build` dan ejecutables idénticos byte a byte; el ejecutable optimizado y el de `--no-opt`
+dan el mismo stdout y estado (y una segunda ejecución repite el resultado); `fmt` es idempotente y no cambia el
+programa (`yerux ir` antes y después es igual). Un programa aceptado que el backend nativo aún no baja
+(`unsupported`) se cuenta como `native-gap`, no como fallo. Ejecuta en directorios temporales con plazos. El
+arnés es manual y queda fuera de la suite. `fuzz_valid.py` hace lo mismo (optimizado frente a `--no-opt`) con
+`YERUX=ruta/a/yerux-self`.
 
-`results.jsonl` tiene un registro por caso. Cada caso marcado conserva su fuente y sus diagnósticos en
-`case-<id>/`; en un desacuerdo de ejecución conserva también las salidas. Pasa uno o más archivos
-independientes como argumentos posicionales para repetir o reducir un hallazgo en un directorio de salida nuevo.
+`results.jsonl` tiene un registro por caso. Cada caso marcado conserva su fuente y sus salidas en
+`case-<id>/`. Pasa uno o más archivos independientes como argumentos posicionales para repetir o reducir un
+hallazgo en un directorio de salida nuevo.
 
 Un caso con diferencias se reduce con `python3 tools/fuzz/reduce_selfhost.py case.yx -o reducido.yx` (corta por líneas y
-por tokens mientras el tipo de desacuerdo y los dos primeros mensajes no cambien; `--loose` solo exige el tipo).
+por tokens mientras el tipo de fallo y los dos primeros mensajes no cambien; `--loose` solo exige el tipo).
 `tools/fuzz/mutators_semantic.py` reúne los mutadores que rompen una sola regla (modos, `move`, brazos de `match`,
 funciones de los tipos integrados, nombres reservados); `fuzz_selfhost.py` los usa como tercer mutador.
 
