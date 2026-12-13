@@ -12,7 +12,7 @@ import argparse, os, random, subprocess, sys, tempfile, threading
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-YERUX = os.path.join(ROOT, "target", "release", "yerux")
+YERUX = os.environ.get("YERUX_BIN", os.path.join(ROOT, "target", "selfhost-native", "yerux-self"))
 
 PRELUDE = """\
 struct P { a: Int, b: Int, c: Int }
@@ -143,7 +143,7 @@ class Fuzz:
             rc, _, err = sh([YERUX, "check", src])
             if rc != 0:
                 return None, err
-            res = {"c": self.build_run(src, []), "native": self.build_run(src, ["--native"]),
+            res = {"opt": self.build_run(src, []), "native": self.build_run(src, ["--native"]),
                    "noopt": self.build_run(src, ["--native", "--no-opt"])}
             if a64:
                 import a64_emu
@@ -181,8 +181,8 @@ def main():
             t = PRELUDE + "fn main() {\n" + SETUP + f"  print({ex})\n}}\n"
             res, src = fz.run_all(t)
             assert res, (ex, src)
-            m = msg_of(res["c"][2])
-            assert m, (ex, res["c"])
+            m = msg_of(res["opt"][2])
+            assert m, (ex, res["opt"])
             fz.calib[ex] = m
     print(f"fuzz_order: seed={seed0} n={a.n}")
     bad = []
@@ -206,7 +206,7 @@ def main():
             bad.append(i)
             return
         why = None
-        c = res["c"]
+        c = res["opt"]
         for name in (("native", "noopt", "aarch64") if a.a64 else ("native", "noopt")):
             if res[name] != c:
                 why = f"{name} differs from C: C=({c[0]},{msg_of(c[2])}) {name}=({res[name][0]},{msg_of(res[name][2])})"

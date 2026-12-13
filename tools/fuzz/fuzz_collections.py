@@ -8,8 +8,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-RUST = Path(os.environ.get("YERUX_RUST", ROOT / "target/release/yerux"))
-SELF = Path(os.environ.get("YERUX_SELF", ROOT / "target/selfhost/yerux-self"))
+SELF = Path(os.environ.get("YERUX_SELF", ROOT / "target/selfhost-native/yerux-self"))   # native selfhost driver only
 I64_MIN, I64_MAX = -(1 << 63), (1 << 63) - 1
 
 
@@ -131,14 +130,12 @@ def gen_case(rng, index, long=False):
     return kind, f"fn case_{index:04d}() {{\n{body}}}\n"
 
 
-def build_run(driver, source, native, directory, label):
+def build_run(driver, source, flags, directory, label):
     src = directory / f"{label}.yx"
     exe = directory / label
     src.write_text(source, encoding="utf-8")
     cmd = [str(driver), "build", str(src)]
-    if native:
-        cmd.append("--native")
-    cmd += ["-o", str(exe)]
+    cmd += [*flags, "-o", str(exe)]
     built = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
     if built.returncode:
         return None, f"build rc={built.returncode}: {built.stderr[-1200:]}"
@@ -166,20 +163,20 @@ def main():
         all_source += f'  print("case{i:04d}")\n  case_{i:04d}()\n'
     all_source += "}\n"
     (args.out / "generated.yx").write_text(all_source, encoding="utf-8")
-    if not RUST.is_file() or not SELF.is_file():
-        print(f"missing compiler: Rust={RUST} selfhost={SELF}")
+    if not SELF.is_file():
+        print(f"missing compiler: selfhost={SELF}")
         return 2
     results = {}
     with tempfile.TemporaryDirectory(prefix="yerux_fuzz_collections_") as tmp:
         td = Path(tmp)
-        for label, driver, native in (("rust-c", RUST, False), ("rust-native", RUST, True), ("selfhost-c", SELF, False)):
+        for label, driver, native in (("opt", SELF, []), ("native", SELF, ["--native"]), ("noopt", SELF, ["--no-opt"])):
             results[label], error = build_run(driver, all_source, native, td, label)
             if error:
                 print(f"{label}: {error}")
                 return 2
-    base = results["rust-c"]
+    base = results["opt"]
     if all(value == base for value in results.values()):
-        print(f"fuzz_collections: seed={args.seed}, cases={args.count}, Rust-C/native/selfhost-C agree; 0 divergences")
+        print(f"fuzz_collections: seed={args.seed}, cases={args.count}, optimized, --native and --no-opt builds agree; 0 divergences")
         return 0
     # Output is tagged before each independent scenario; retain only divergent scenarios as minimal repros.
     def chunks(result):

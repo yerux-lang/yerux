@@ -11,7 +11,7 @@ import argparse, os, random, subprocess, sys, tempfile, shutil
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-YERUX = os.path.join(ROOT, "target", "release", "yerux")
+YERUX = os.environ.get("YERUX_BIN", os.path.join(ROOT, "target", "selfhost-native", "yerux-self"))
 BUGS = os.path.join(ROOT, "tests", "bugs")
 
 
@@ -129,7 +129,7 @@ def evaluate(src, tmp):
     f = os.path.join(tmp, "p.yx")
     open(f, "w").write(src)
     res = {}
-    for name, flags in (("c", []), ("native", ["--native"]), ("noopt", ["--native", "--no-opt"])):
+    for name, flags in (("opt", []), ("native", ["--native"]), ("noopt", ["--native", "--no-opt"])):
         exe = os.path.join(tmp, "p_" + name)
         rc, _, err = sh([YERUX, "build", f, "-o", exe] + flags, 60)
         if rc != 0:
@@ -145,7 +145,7 @@ def one(seed):
         res, err = evaluate(src, tmp)
         if res is None:
             return seed, src, err, False
-        ref = res["c"]
+        ref = res["opt"]
         panicked = ref[0] != 0
         for name in ("native", "noopt"):
             if res[name] != ref:

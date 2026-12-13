@@ -206,8 +206,8 @@ GENERATORS = {generate.__name__: generate for generate in
 
 def run(binary, file, mode, args, timeout):
     command = [binary, "run", file, *args]
-    if mode == "native":
-        command.append("--native")
+    if mode == "noopt":
+        command.append("--no-opt")
     try:
         result = subprocess.run(
             command, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
@@ -224,12 +224,10 @@ def compare(binary, output, args, timeout, case):
     with tempfile.TemporaryDirectory(prefix="yerux-backends-") as directory:
         file = Path(directory) / "case.yx"
         file.write_text(source, encoding="utf-8")
-        c = run(binary, file, "c", args, timeout)
-        native = run(binary, file, "native", args, timeout)
+        c = run(binary, file, "opt", args, timeout)
+        native = run(binary, file, "noopt", args, timeout)
     if None in (c[0], native[0]):
         kind = "timeout"
-    elif b"no C compiler found" in c[2]:
-        kind = "no-c-compiler"
     elif c[:2] != native[:2]:
         kind = "difference"
     elif c[0] not in (0, 101) or not c[1].startswith(b"running\n"):
@@ -239,17 +237,17 @@ def compare(binary, output, args, timeout, case):
     saved = output / f"{profile}-{seed}"
     saved.mkdir()
     (saved / "case.yx").write_text(source, encoding="utf-8")
-    for label, (code, stdout, stderr) in (("c", c), ("native", native)):
+    for label, (code, stdout, stderr) in (("opt", c), ("noopt", native)):
         (saved / f"{label}.out").write_bytes(stdout)
         (saved / f"{label}.err").write_bytes(stderr)
         (saved / f"{label}.code").write_text(f"{code}\n", encoding="utf-8")
-    print(f"{kind}: {saved} (C={c[0]}, native={native[0]})", flush=True)
+    print(f"{kind}: {saved} (opt={c[0]}, noopt={native[0]})", flush=True)
     return profile, kind
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--yerux", type=Path, default=os.environ.get("YERUX", ROOT / "target/release/yerux"))
+    parser.add_argument("--yerux", type=Path, default=os.environ.get("YERUX", ROOT / "target/selfhost-native/yerux-self"))
     parser.add_argument("--seed", type=int, default=0, help="first case seed")
     parser.add_argument("--count", type=int, default=2000)
     parser.add_argument("--jobs", "-j", type=int, default=4)

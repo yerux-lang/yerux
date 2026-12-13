@@ -10,7 +10,7 @@ import hashlib, os, random, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-YERUX = os.path.join(ROOT, "target", "release", "yerux")
+YERUX = os.environ.get("YERUX_BIN", os.path.join(ROOT, "target", "selfhost-native", "yerux-self"))
 BUGS = os.path.join(ROOT, "tests", "bugs")
 MINI = -(1 << 63)
 MAXI = (1 << 63) - 1
@@ -219,7 +219,7 @@ def run_one(seed, tmp, a64=False):
     with open(f, "w") as fh:
         fh.write(src)
     res = {}
-    for name, flags in (("c", []), ("native", ["--native"])):
+    for name, flags in (("opt", []), ("native", ["--native"])):
         exe = os.path.join(tmp, f"p{seed}_{name}")
         b = subprocess.run([YERUX, "build", f, "-o", exe] + flags, capture_output=True)
         if b.returncode != 0:

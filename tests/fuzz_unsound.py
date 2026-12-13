@@ -13,7 +13,7 @@ usage: tests/fuzz_unsound.py [-n COUNT] [--seed SEED] [--show-accepted]
 import argparse, os, random, subprocess, sys, tempfile, shutil
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-YERUX = os.path.join(ROOT, "target", "release", "yerux")
+YERUX = os.environ.get("YERUX_BIN", os.path.join(ROOT, "target", "selfhost-native", "yerux-self"))
 BUGS = os.path.join(ROOT, "tests", "bugs")
 
 PRE = """enum Msg { Text(String), Nums(List<Int>), Pair(String, Int), Wrap(Box<Msg>), Quit }
@@ -387,16 +387,7 @@ def main():
                     print(f"seed {seed}: generator problem: {e[:200]}", flush=True)
             continue
         stats["accepted"] += 1
-        rc, cc, err = sh([YERUX, "c", f])
-        open(os.path.join(tmp, "p.c"), "wb").write(cc)
-        asan = os.path.join(tmp, "p.asan")
-        rc, _, err = sh(["cc", "-g", "-O0", "-w", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-o", asan, os.path.join(tmp, "p.c"), "-lm"], timeout=120)
         bad = None
-        if rc == 0:
-            env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0")
-            rc2, out, err2 = sh([asan], env=env)
-            if b"AddressSanitizer" in err2 or b"runtime error" in err2:
-                bad = "ASAN: " + err2.decode(errors="replace").split("\n")[1][:150]
         exe = os.path.join(tmp, "p.n")
         rc, _, _ = sh([YERUX, "build", f, "-o", exe, "--native-debug-alloc"])
         if rc == 0:

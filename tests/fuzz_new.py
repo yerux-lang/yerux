@@ -1392,10 +1392,10 @@ def main():
             if any(v == "SKIP" for v in res.values()):
                 stats["skipped"] += 1
                 return
-            if res["c"][0] == 101:
+            if res["opt"][0] == 101:
                 stats["panics"] += 1
             key = F.mismatch_key(res)
-            panicked = res["c"][0] != 0
+            panicked = res["opt"][0] != 0
         if key is None and not a.no_leak and not panicked:
             bad = F.leak_check(runner, lines)
             if bad:

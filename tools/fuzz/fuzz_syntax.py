@@ -1,6 +1,6 @@
 import os,sys,random,subprocess,glob,hashlib,concurrent.futures as cf
 ROOT=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-Y=os.environ.get('YERUX',ROOT+'/target/release/yerux')
+Y=os.environ.get('YERUX',ROOT+'/target/selfhost-native/yerux-self')
 WEIRD=['‮','﻿','é','日本語','😀','\u0000','\x01','\x7f','​','퟿','\U0010ffff','\r','\t','\x0b']
 BIG=['99999999999999999999999999','9223372036854775808','-9223372036854775809','1e999999','0x','0xFFFFFFFFFFFFFFFFFF','1_000_000_000_000_000_000_000','340282366920938463463374607431768211456','0.0000000000000000000000000001e-400']
 def tokens(s):

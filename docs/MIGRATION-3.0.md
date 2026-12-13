@@ -315,7 +315,12 @@ Order inside the phase (each line one commit; `ci.sh` after each):
    named `--backend-c` already ran native (what is left of `YERUX_CC` there only proves that no `cc` is used: keep it).
 2. ~~Switch the references of the fuzz tools~~ done: `tools/fuzz/fuzz_selfhost.py`, `fuzz_valid.py` and `reduce_selfhost.py` check
    properties of `yerux-self` alone (determinism, optimized = `--no-opt`, `check` = `build`, `fmt` idempotent and
-   program-preserving); `tools/native_gaps.py` was already native.
+   program-preserving); `tools/native_gaps.py` was already native. The remaining harnesses that built a C reference or a sanitizer
+   leg now run on the native driver only: `tests/fuzz.py`, `fuzz_coll`, `fuzz_io`, `fuzz_loops`, `fuzz_loops2`, `fuzz_new`,
+   `fuzz_order`, `fuzz_range`, `fuzz_opt`, `fuzz_unsound`, `tools/fuzz/fuzz_backends.py`, `fuzz_collections.py`, `fuzz_stdlib.py`,
+   `fuzz_syntax.py` (the old `c` leg is the default optimized build, compared with `--native` and `--no-opt`; the ASan/UBSan legs
+   of `fuzz_opt` and `fuzz_unsound` are gone, `--native-debug-alloc` plus the `live: 0` check stay; `fuzz_range` lost its
+   `--check-ranges` leg because the selfhost driver has no such flag).
 3. Remove the driver surface: `--backend-c`, `--keep-c`, `--runtime` (C), `--separate`, the `c` command, `YERUX_CC`,
    `YERUX_CC_FLAGS`, the C paths of `doctor`, in `selfhost/yerux-self.yx` and `selfhost/tooling/cli.yx`; regenerate `docs/CLI.md`.
    The flags stay accepted for one release as errors that say what to use.

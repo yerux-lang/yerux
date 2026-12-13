@@ -15,7 +15,7 @@ import argparse, os, random, subprocess, sys, tempfile, shutil
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-YERUX = os.path.join(ROOT, "target", "release", "yerux")
+YERUX = os.environ.get("YERUX_BIN", os.path.join(ROOT, "target", "selfhost-native", "yerux-self"))
 BUGS = os.path.join(ROOT, "tests", "bugs")
 
 HELPERS = """fn shrink(a: mut List<Int>, k: Int) {
@@ -192,7 +192,7 @@ def evaluate(src, tmp):
     if rc != 0:
         return None, "rejected: " + err.decode(errors="replace")[:300]
     res = {}
-    for name, flags in (("c", []), ("native", ["--native"]), ("noopt", ["--native", "--no-opt"])):
+    for name, flags in (("opt", []), ("native", ["--native"]), ("noopt", ["--native", "--no-opt"])):
         exe = os.path.join(tmp, "p_" + name)
         rc, _, err = sh([YERUX, "build", f, "-o", exe] + flags, 60)
         if rc != 0:
@@ -229,15 +229,15 @@ def main():
                 if stats["rejected"] <= 5:
                     print(f"seed {seed}: {err}", flush=True)
                 return
-            if res["c"][0] == 101:
+            if res["opt"][0] == 101:
                 stats["panics"] += 1
-            bad = [n for n in ("native", "noopt") if res[n] != res["c"]]
+            bad = [n for n in ("native", "noopt") if res[n] != res["opt"]]
             if bad:
                 stats["bad"] += 1
                 path = os.path.join(BUGS, f"loops2_{seed}.yx")
                 open(path, "w").write(src)
                 print(f"MISMATCH seed {seed} {bad}: saved {path}", flush=True)
-                for n in ("c",) + tuple(bad):
+                for n in ("opt",) + tuple(bad):
                     print(n, res[n][0], res[n][1][-200:], res[n][2][-200:], flush=True)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
