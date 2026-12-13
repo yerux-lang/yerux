@@ -1,0 +1,46 @@
+// A closure that borrows a name bound by a `match` arm reads it where it lives (it used to read the value as an address)
+struct Stats { done: Int, digest: Int }
+enum Shape { Circle(Int), Flag(Bool), Pair(Int, Int), Empty }
+
+fn call(f: view fn() -> Int) -> Int { return f() }
+fn get() -> Option<Int> { return Some(7) }
+
+fn work(inbox: Receiver<Int>, stats: Shared<Locked<Stats>>) -> Int {
+  var handled = 0
+  while true {
+    match inbox.recv() {
+      Some(j) => {
+        let s = j + 1
+        stats.with(|st| {
+          st.done = st.done + 1
+          st.digest = st.digest + s * (j + 1)
+        })
+        handled = handled + 1
+      }
+      None => { break }
+    }
+  }
+  return handled
+}
+
+fn main() {
+  match get() {
+    Some(j) => { print(call(|| j + 1)) }
+    None => { print(0) }
+  }
+  for shape in [Shape.Circle(5), Shape.Flag(true), Shape.Pair(2, 3), Shape.Empty] {
+    match shape {
+      Shape.Circle(r) => { print(call(|| r * r)) }
+      Shape.Flag(on) => { print(call(|| if on { 1 } else { 0 })) }
+      Shape.Pair(a, b) => { print(call(|| a * 10 + b)) }
+      Shape.Empty => { print(-1) }
+    }
+  }
+  let stats = Shared.new(Locked.new(Stats { done: 0, digest: 0 }))
+  let (tx, rx) = Sender<Int>.bounded(16)
+  tx.send(1)
+  tx.send(2)
+  tx.close()
+  print(work(move rx, stats.clone()))
+  print(stats.with_view(|st| st.digest))
+}
