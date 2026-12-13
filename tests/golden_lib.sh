@@ -2,6 +2,10 @@
 #   SELFHOST_BIN_DIR  directory with the selfhost stages (default: built from the sources into target/golden-stages)
 #   UPDATE_GOLDEN=1   rewrite tests/expected/golden/<name>.txt from the selfhost output instead of comparing
 export LC_ALL=C
+golden_stage_stale() { # 0 when the cached stage $1 is missing or older than any selfhost/ or src/ source
+  [[ -x $bins/$1 ]] || return 0
+  [[ -n $(find "$ROOT/selfhost" "$ROOT/src" -name '*.yx' -newer "$bins/$1" -print -quit) ]]
+}
 golden_bins() {
   local s
   if [[ -n ${SELFHOST_BIN_DIR:-} ]]; then
@@ -14,16 +18,22 @@ golden_bins() {
   bins=$ROOT/target/golden-stages
   mkdir -p "$bins"
   local seed=${YERUX_SEED:-} stale
+  # Several selfhost_* rows run in parallel and share this cache: a stage is rebuilt under an exclusive lock, into a
+  # private file that is renamed over the old one (atomic), so nobody executes a half-written binary ("Permission
+  # denied" / text file busy, exit 126) and nobody builds the same stage twice.
   for s in "$@"; do
-    stale=0
-    [[ -x $bins/$s ]] || stale=1
-    if [[ $stale == 0 && -n $(find "$ROOT/selfhost" "$ROOT/src" -name '*.yx' -newer "$bins/$s" -print -quit) ]]; then stale=1; fi
-    [[ $stale == 1 ]] || continue
-    if [[ -z $seed ]]; then
-      for seed in "$ROOT/target/release/yerux" "$ROOT/target/debug/yerux"; do [[ -x $seed ]] && break; done
-      [[ -x $seed ]] || { (cd "$ROOT" && cargo build -q) || exit 2; seed=$ROOT/target/debug/yerux; }
-    fi
-    "$seed" build "$ROOT/selfhost/$s.yx" -o "$bins/$s" >/dev/null || { echo "cannot build selfhost stage $s with $seed" >&2; exit 2; }
+    golden_stage_stale "$s" || continue
+    (
+      flock 8
+      golden_stage_stale "$s" || exit 0     # another row rebuilt it while this one waited
+      if [[ -z $seed ]]; then
+        for seed in "$ROOT/target/release/yerux" "$ROOT/target/debug/yerux"; do [[ -x $seed ]] && break; done
+        [[ -x $seed ]] || { (cd "$ROOT" && cargo build -q) || exit 2; seed=$ROOT/target/debug/yerux; }
+      fi
+      new=$(mktemp "$bins/.$s.XXXXXX") || exit 2
+      if "$seed" build "$ROOT/selfhost/$s.yx" -o "$new" >/dev/null && chmod +x "$new" && mv -f "$new" "$bins/$s"; then exit 0; fi
+      rm -f "$new"; echo "cannot build selfhost stage $s with $seed" >&2; exit 2
+    ) 8>"$bins/.build.lock" || exit 2
   done
 }
 # golden_check <name> <actual-file>: compare with (or update) tests/expected/golden/<name>.txt
