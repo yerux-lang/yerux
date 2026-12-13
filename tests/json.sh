@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check the JSON CLI's formatting, round trips and error diagnostics with C, native and ASan/UBSan.
+# Check the JSON CLI's formatting, round trips and error diagnostics on the native backend (no C, no cc).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 Y="${YERUX_BIN:-$PWD/target/selfhost-native/yerux-self}"
@@ -32,17 +32,9 @@ invalid() {
   run "$name" 1 "$tmp/input" /dev/null "$tmp/expected" --check
 }
 
-for backend in c native asan; do
+for backend in native; do
   exe="$tmp/json-$backend"
-  case "$backend" in
-    c) "$Y" build "$entry" -o "$exe" >/dev/null ;;
-    native) "$Y" build "$entry" --native -o "$exe" >/dev/null ;;
-    asan)
-      "$Y" c "$entry" >"$tmp/json.c"
-      cc -g -O1 -w -fsanitize=address,undefined -fno-sanitize-recover=undefined \
-        -fno-math-errno -ffp-contract=off -pthread -o "$exe" "$tmp/json.c" -lm
-      ;;
-  esac
+  "$Y" build "$entry" -o "$exe" >/dev/null
   run pretty 0 /dev/null "$cases/pretty.out" /dev/null "$sample"
   run minify 0 "$sample" "$cases/minify.out" /dev/null --minify -
   run minify_roundtrip 0 "$cases/pretty.out" "$cases/minify.out" /dev/null --minify
@@ -88,12 +80,10 @@ for backend in c native asan; do
   printf '<stdin>: stream did not contain valid UTF-8\n' >"$tmp/expected"
   run invalid_utf8 1 "$tmp/invalid_utf8" /dev/null "$tmp/expected" --check
 
-  if [ "$backend" != asan ]; then
-    build_flags=()
-    if [ "$backend" = native ]; then build_flags=(--native); fi
-    "$Y" build "$tmp/lookup.yx" "${build_flags[@]}" -o "$tmp/lookup-$backend" >/dev/null
+  if true; then
+    "$Y" build "$tmp/lookup.yx" -o "$tmp/lookup-$backend" >/dev/null
     exe="$tmp/lookup-$backend"
     run lookup 0 /dev/null "$cases/lookup.out" /dev/null
   fi
 done
-echo "JSON checks passed (C, native and ASan/UBSan)"
+echo "JSON checks passed (native)"
