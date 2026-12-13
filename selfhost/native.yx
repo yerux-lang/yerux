@@ -1,6 +1,6 @@
 // Experimental direct AST emitter for Linux x86-64 ELF.
 //
-//   native FILE.ast -o OUT [--library LIBRARY.ast] [--user-lines N]
+//   native FILE.ast -o OUT [--library LIBRARY.ast] [--user-lines N] [--source FILE]
 //
 // Input is the linked AST. The optional prelude uses the library artifact shipped with the native stages.
 // Generated code keeps results in rax, stacks arguments from left to right and addresses locals relative
@@ -8,6 +8,7 @@
 import std.env
 import std.fs
 import std.io
+import std.path
 import std.text
 import front.ast
 import front.locals
@@ -49,6 +50,8 @@ struct Emitter {
   captures: List<locals.Capture>,
   print_int: Int,
   panic_exit: Int,
+  positions: List<String>,
+  site: Int,
   instances: List<Instance>,
   sub: type_terms.Substitution,
   result: String,
@@ -224,15 +227,90 @@ fn load_string(e: mut Emitter, offset: Int, length: Int) {
 }
 
 fn call_function(e: mut Emitter, index: Int) {
+  if index >= RUNTIME_ENTRIES { remember_caller(e) }
   byte(e, 232)
   e.call_patches.push(Patch { at: e.code.len(), target: index })
   emit_le(e, 0, 4)
+}
+
+// r12d and r13d retain the caller's location while executing the prelude.
+fn remember_caller(e: mut Emitter) {
+  if e.site < 0 || e.positions.at(e.site) == "" { return }
+  load_position(e, 188)
+}
+
+// r8d and r9d carry the location to the panic handler.
+fn load_panic_position(e: mut Emitter) {
+  if e.site < 0 { op(e, "45 31 c9") }
+  else if e.positions.at(e.site) == "" { op(e, "45 89 e0 45 89 e9") }
+  else { load_position(e, 184) }
+}
+
+fn load_position(e: mut Emitter, register: Int) {
+  let text = String.from(e.positions.at(e.site))
+  let offset = add_data(e, text)
+  bytes2(e, 65, register)
+  e.data_patches.push(Patch { at: e.code.len(), target: offset })
+  emit_le(e, 0, 4)
+  bytes2(e, 65, register + 1)
+  emit_le(e, text.len(), 4)
+}
+
+fn source_positions(tree: view List<ast.AstNode>, source: view String, library_start: Int,
+    user_lines: Int) -> List<String> {
+  var positions = List<String>.new()
+  if source == "" { return positions }
+  let root = path.parent(source)
+  for i in 0..tree.len() {
+    if tree.at(i).tag != "Pos" {
+      positions.push(String.new())
+      continue
+    }
+    var line = 0
+    let parsed = tree.at(i + 1).tag.parse_int(line)
+    var file = String.from(source)
+    if tree.at(i).end > i + 4 {
+      let name = ast.decoded_name(tree, i + 4)
+      let relative = name.replace(".", "/")
+      if path.is_absolute(name) { file = move name }
+      else if name.starts_with("std.") { file = "<std>/{relative.slice(4, relative.len())}.yx" }
+      else { file = path.join(root, "{relative}.yx") }
+    } else if i >= library_start || line > user_lines {
+      positions.push(String.new())
+      continue
+    }
+    positions.push("  at {file}:{tree.at(i + 1).tag}:{tree.at(i + 2).tag}\n")
+  }
+  return positions
+}
+
+fn select_position(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
+  if e.positions.len() == 0 { return }
+  var at = node + 1
+  while at < tree.at(node).end {
+    if tree.at(at).tag == "Pos" { e.site = at }
+    at = tree.at(at).end
+  }
+}
+
+fn expression_position(tree: view List<ast.AstNode>, node: Int) -> Int {
+  var at = node
+  while tree.at(at).tag == "Bin" {
+    let left = ast.child(tree, at, 1)
+    if tree.at(left).tag == "NumT" { return at }
+    at = left
+  }
+  if tree.at(at).tag == "Un" && ast.name_at(tree, at, 0) == "?" {
+    return ast.child(tree, at, 1)
+  }
+  return at
 }
 
 fn panic_with(e: mut Emitter, message: view String) {
   let text = "panic: {message}\n"
   let offset = add_data(e, text)
   load_string(e, offset, text.len())
+  load_panic_position(e)
   call_function(e, e.panic_exit)
 }
 
@@ -490,6 +568,13 @@ fn unsigned_literal(spelling: view String) -> Int {
 }
 
 fn expression(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
+  let saved = e.site
+  if e.positions.len() > 0 { select_position(e, tree, expression_position(tree, node)) }
+  emit_expression(e, tree, node)
+  e.site = saved
+}
+
+fn emit_expression(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
   let tag = String.from(tree.at(node).tag)
   if emit_variant(e, tree, node, tag) { return }
   if tag == "Int" || tag == "Char" || tag == "NumT" || tag == "Float" {
@@ -579,7 +664,9 @@ fn expression(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
     let otherwise = ast.child(tree, node, 2)
     var fallback = -1
     if tree.at(otherwise).tag != "_" { fallback = otherwise }
-    check_range(e, tree, expression_type(e, node), ast.child(tree, node, 0), fallback)
+    let argument = ast.child(tree, node, 0)
+    select_position(e, tree, argument)
+    check_range(e, tree, expression_type(e, node), argument, fallback)
     return
   }
   if tag == "Ascribe" {
@@ -3104,6 +3191,7 @@ fn indirect_call(e: mut Emitter, tree: view List<ast.AstNode>, args: Int, ty: vi
   if count != parts.len() - 1 { unsupported("an indirect call with missing arguments") }
   bytes4(e, 72, 139, 132, 36)
   emit_le(e, 8 * count, 4)
+  remember_caller(e)
   bytes2(e, 255, 16)  // call [rax]
   bytes3(e, 72, 129, 196)
   emit_le(e, 8 * (count + 1), 4)
@@ -3226,6 +3314,7 @@ fn dynamic_call(e: mut Emitter, tree: view List<ast.AstNode>, recv: Int, args: I
   if mode == "View" { op(e, "48 8b 00") }
   op(e, "48 89 84 24")
   emit_le(e, 8 * count, 4)
+  remember_caller(e)
   op(e, "ff d1 48 81 c4")
   emit_le(e, 8 * (count + 1), 4)
 }
@@ -4188,6 +4277,7 @@ fn panic_text(e: mut Emitter, prefix: view String) {
   push_rax(e)
   emit_append_text(e)
   op(e, "48 8b 10 48 8b 70 10")
+  load_panic_position(e)
   call_function(e, e.panic_exit)
 }
 
@@ -4460,6 +4550,13 @@ fn emit_return(e: mut Emitter, tree: view List<ast.AstNode>) {
 }
 
 fn statement(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
+  let saved = e.site
+  select_position(e, tree, node)
+  emit_statement(e, tree, node)
+  e.site = saved
+}
+
+fn emit_statement(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
   let tag = String.from(tree.at(node).tag)
   if tag == "Let" {
     value_of(e, tree, ast.child(tree, node, 2))
@@ -4773,8 +4870,11 @@ fn piece_loop(e: mut Emitter, tree: view List<ast.AstNode>, node: Int, source: I
   expression(e, tree, args + 1)
   test_rax(e)
   let positive = jump_forward(e, 143)
+  let saved = e.site
+  select_position(e, tree, source)
   if chunks { panic_with(e, "chunk size must be positive") }
   else { panic_with(e, "window size must be positive") }
+  e.site = saved
   here(e, positive)
   store_slot(e, width)
   expression(e, tree, ast.child(tree, source, 0))
@@ -4930,7 +5030,10 @@ fn for_statement(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
     expression(e, tree, step_node)
     test_rax(e)
     let positive = jump_forward(e, 143)
+    let saved = e.site
+    select_position(e, tree, step_node)
     panic_with(e, "assertion failed")
+    e.site = saved
     here(e, positive)
     store_slot(e, stride)
   }
@@ -4968,6 +5071,7 @@ fn function(e: mut Emitter, tree: view List<ast.AstNode>, index: Int) {
   let node = e.instances.at(index).node
   e.entries.set(index + RUNTIME_ENTRIES, e.code.len())
   e.track_unwind = false
+  e.site = -1
   if node <= -3 {
     e.sub = type_terms.copy(e.instances.at(index).sub)
     drop_closure(e, 0 - node - 3)
@@ -5259,10 +5363,15 @@ fn emit_panic_exit(e: mut Emitter) {
   let dropping = jump_forward(e, JNZ)
   op(e, "49 c7 47 20 01 00 00 00")
   call_function(e, UNWIND_FRAME)
-  here(e, fatal)
   here(e, process)
   here(e, raw)
   here(e, dropping)
+  op(e, "45 85 c9")
+  let no_position = jump_forward(e, JZ)
+  op(e, "44 89 c6 44 89 ca")
+  write_fd(e, 2)
+  here(e, no_position)
+  here(e, fatal)
   op(e, "bf 65 00 00 00 b8 e7 00 00 00 0f 05")
 }
 
@@ -5349,18 +5458,22 @@ fn read_artifact(path: view String) -> String {
 
 fn check_program(tree: view List<ast.AstNode>, resolved: view locals.Locals, library_start: Int, with_prelude: Bool, user_lines: Int) -> types.Types {
   if with_prelude { return types.check_native_file(tree, resolved, library_start, user_lines) }
+  if user_lines != 2147483647 { return types.check_native_file(tree, resolved, tree.len(), user_lines) }
   return types.check_file(tree, resolved, true, false, 0)
 }
 
 fn main() {
   let args = env.args()
   var library_path = String.new()
+  var source_path = String.new()
   var user_lines = 2147483647
   var valid = args.len() >= 4 && args.at(2) == "-o" && args.len() % 2 == 0
   var i = 4
   while valid && i < args.len() {
     if args.at(i) == "--library" && library_path == "" {
       library_path = String.from(args.at(i + 1))
+    } else if args.at(i) == "--source" && source_path == "" {
+      source_path = String.from(args.at(i + 1))
     } else if args.at(i) == "--user-lines" && user_lines == 2147483647 {
       valid = args.at(i + 1).parse_int(user_lines) && user_lines > 0
     } else {
@@ -5369,7 +5482,7 @@ fn main() {
     i = i + 2
   }
   if !valid {
-    io.eprintln("usage: native FILE.ast -o OUT [--library LIBRARY.ast] [--user-lines N]")
+    io.eprintln("usage: native FILE.ast -o OUT [--library LIBRARY.ast] [--user-lines N] [--source FILE]")
     env.exit(2)
     return
   }
@@ -5379,7 +5492,7 @@ fn main() {
       env.exit(2)
     }
     Ok(source) => {
-      var library_start = 0
+      var library_start = 2147483647
       var program = move source
       if library_path != "" {
         let own = ast.decode_linked(String.from(program))
@@ -5399,6 +5512,7 @@ fn main() {
         entries: List<Int>.new(), nodes: List<Int>.new(), impls: List<Int>.new(), traits: List<Int>.new(), slots: List<Int>.new(), frame: 0, loops: List<LoopCtx>.new(), deferred: List<Deferred>.new(), thread_code: false, raw_threads: false, track_unwind: false, emitting_pad: false,
         checked: move checked, bindings: copy_ints(resolved.identities), captures: copy_captures(resolved.captures), references: List<Int>.new(), owned_captures: List<Int>.new(), print_int: 0, panic_exit: 1, instances: List<Instance>.new(), sub: type_terms.empty(), result: String.new(),
         consts: List<Int>.new(), owned: List<Owned>.new(), reserve: 2, append_int: 3, data_ptrs: List<Patch>.new(), pattern_root: -1,
+        positions: source_positions(file.nodes, source_path, library_start, user_lines), site: -1,
         links: List<String>.new(), externs: List<String>.new(), external_patches: List<Patch>.new(),
       }
       for i in 0..8 * (1 + GLOBAL_WORDS) { e.data.push(0) }
@@ -5438,6 +5552,7 @@ fn main() {
       // The heap cursor occupies the first data word, before the raw globals.
       let start = e.code.len()
       op(e, "45 31 f6 45 31 ff")  // no registered frame or worker state at process entry
+      if e.positions.len() > 0 { op(e, "45 31 e4 45 31 ed") }
       bytes4(e, 72, 137, 36, 37)
       e.data_patches.push(Patch { at: e.code.len(), target: 8 })
       emit_le(e, 0, 4)
