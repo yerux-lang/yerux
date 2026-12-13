@@ -13,8 +13,24 @@ mkdir -p "$work/bin" "$work/tmp"
 for utility in pwd mkdir mv mktemp rm cp uname env test timeout flock realpath find; do
   ln -s "$(type -P "$utility")" "$work/bin/$utility"
 done
+cat >"$work/bin/cc" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >>"$CC_CALLS"
+exit 97
+SH
+chmod +x "$work/bin/cc"
+for compiler in gcc clang; do
+  ln -s cc "$work/bin/$compiler"
+done
 selfhost() {
-  PATH="$work/bin" TMPDIR="$work/tmp" YERUX_CC=/no/existe "$driver" "$@"
+  PATH="$work/bin" TMPDIR="$work/tmp" YERUX_CC="$work/bin/cc" CC_CALLS="$work/cc.calls" "$driver" "$@"
+}
+no_cc() {
+  if [[ -e "$work/cc.calls" ]]; then
+    printf '%s\n' 'the selfhost driver invoked a C compiler' >&2
+    cat "$work/cc.calls" >&2
+    exit 1
+  fi
 }
 
 cat >"$work/main.yx" <<'YX'
@@ -33,6 +49,7 @@ fn main() {
 }
 YX
 selfhost build "$work/main.yx" -o "$work/executable"
+no_cc
 [[ $(od -An -tx1 -N4 "$work/executable" | tr -d ' \n') == 7f454c46 ]]
 [[ $(od -An -tu2 -j18 -N2 "$work/executable" | tr -d ' ') == 62 ]]
 status=0
@@ -43,6 +60,27 @@ printf 'program stderr\n' >"$work/want.err"
 cmp "$work/want.out" "$work/run.out"
 cmp "$work/want.err" "$work/run.err"
 [[ ! -e "$work/main" && -z $(ls -A "$work/tmp") ]]
+
+# A simple build works with the IR emitter, lowering stage and C backend absent.
+mkdir "$work/direct"
+cp "$driver" "$work/direct/yerux-self"
+for stage in lexer parser resolve native runtime; do
+  ln -s "$(dirname "$driver")/$stage" "$work/direct/$stage"
+done
+saved_driver=$driver
+driver=$work/direct/yerux-self
+printf '%s\n' 'fn main() { print(42) }' >"$work/direct.yx"
+selfhost build "$work/direct.yx" -o "$work/direct-program"
+[[ $("$work/direct-program") == 42 ]]
+printf '%s\n' 'fn main() { panic("direct panic") }' >"$work/direct-panic.yx"
+selfhost build "$work/direct-panic.yx" -o "$work/direct-panic"
+status=0
+"$work/direct-panic" 2>"$work/direct-panic.err" || status=$?
+[[ $status == 101 ]]
+printf 'panic: direct panic\n  at %s:1:13\n' "$work/direct-panic.yx" >"$work/direct-panic.want"
+cmp "$work/direct-panic.want" "$work/direct-panic.err"
+driver=$saved_driver
+no_cc
 
 [[ $(selfhost version) == "$(selfhost --version)" && $(selfhost -V) == "$(selfhost version)" ]]
 selfhost doctor | grep -Eq 'native: +ok'
@@ -265,4 +303,5 @@ selfhost new "$work/generated" >"$work/new.out"
   cmp "$work/empty.lock" yerux.lock
   [[ $(selfhost run) == 'Hello from Yerux!' ]]
 )
+no_cc
 printf 'selfhost CLI: build, run, test, bench, check, fmt, doc and project commands work without a C or Rust toolchain\n'
