@@ -1289,7 +1289,7 @@ fn remap_syscall(code: mut List<Int>, number: Int) -> Int {
   for pair in [[0, 63], [1, 64], [3, 57], [8, 62], [9, 222], [10, 226], [11, 215],
       [13, 134], [25, 216], [35, 101], [39, 172], [41, 198], [42, 203], [43, 202],
       [44, 206], [49, 200], [50, 201], [51, 204], [52, 205], [54, 208], [59, 221],
-      [60, 93], [61, 260], [62, 129], [72, 25], [74, 82], [77, 46], [79, 17],
+      [60, 93], [61, 260], [62, 129], [72, 25], [73, 32], [74, 82], [77, 46], [79, 17],
       [80, 49], [107, 175], [217, 61], [228, 113], [231, 94], [263, 35],
       [271, 73], [293, 59], [318, 278], [332, 291]] {
     if pair[0] == number { return pair[1] }
@@ -1350,7 +1350,10 @@ fn ir_syscall(a: mut Asm, i: view ir.Inst, numbers: view List<Int>) {
     if reg + 1 < count { load(a.code, reg, i.args.at(reg + 1)) }
     else { a.code.push(movz(reg, 0)) }
   }
-  if number == 7 { poll(a) }
+  if number == 1026 {
+    // The PE adapter queries a directory handle's final path. Linux has no such syscall.
+    constant(a.code, 0, -38) // ENOSYS, as on Linux x86-64
+  } else if number == 7 { poll(a) }
   else if number == 33 { dup2(a) }
   else {
     let translated = remap_syscall(a.code, number)

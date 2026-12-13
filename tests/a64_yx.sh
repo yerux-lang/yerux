@@ -71,6 +71,17 @@ fn main() {
 }
 YX
 output_case hello 'AArch64 ✓' '' Yerux
+if [[ -n ${SELFHOST_BIN_DIR:-} ]]; then
+  cat >"$work/package_syscalls.yx" <<'YX'
+fn main() {
+  unsafe {
+    print(__syscall(1026, -1, 0, 0, 0, 0, 0)) // Windows-only final path
+    print(__syscall(73, -1, 2, 0, 0, 0, 0)) // Linux flock on an invalid fd
+  }
+}
+YX
+  output_case package_syscalls -38 -9
+fi
 if [[ $compile_only == 0 ]]; then
   mv "$work/hello" "$work/repeated"
   emit_case hello
