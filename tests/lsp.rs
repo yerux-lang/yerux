@@ -437,11 +437,12 @@ fn selfhost_formatting_matches_cli_and_rejects_changed_tokens() {
     let reply = c.request("textDocument/formatting", &params);
     assert!(reply.contains(r#""result":[]"#), "{reply}");
 
-    // Friction 295: the Yerux formatter changes the string tokens in the interpolation.
+    // Friction 295 (fixed): the formatter lexes the string literals inside an interpolation, so this formats and
+    // keeps the tokens instead of being refused.
     c.change(uri, r#"fn main() { print("a {id("")}|{id("v")}") }"#);
     let reply = c.request("textDocument/formatting", &params);
     assert!(
-        reply.contains("formatting would change the program") && !reply.contains("newText"),
+        reply.contains("newText") && !reply.contains("formatting would change the program"),
         "{reply}"
     );
     c.finish();

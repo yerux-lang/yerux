@@ -28,7 +28,7 @@ full=(
   e2344_nesting_parentheses e2346_empty_generic_list
   e2567_step_zero e2568_step_typed_zero e2569_generic_expansion
   e2627_type_of_a_module_not_imported e2627_unfinished_item_after_derive e2628_unknown_type_before_a_syntax_error
-  e2636_generic_function_item_bound
+  e2636_generic_function_item_bound e2637_duplicate_generic_function
 )
 for name in "${full[@]}"; do
   status=0
@@ -45,7 +45,7 @@ done
 
 # ELF builds reject invalid instantiations before the emitter can publish an executable.
 if true; then
-  for name in e2569_generic_expansion e2636_generic_function_item_bound; do
+  for name in e2569_generic_expansion e2636_generic_function_item_bound e2036_duplicate_function e2637_duplicate_generic_function; do
     status=0
     timeout 30 "$driver" build "tests/$name.yx" -o "$tmp/$name" >"$tmp/out" 2>"$tmp/err" || status=$?
     sed '/^$/,$d' "tests/expected/$name.err" >"$tmp/want"

@@ -8830,7 +8830,8 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
   while i < tree.at(items).end {
     let decl = ast.child(tree, i, 2)
     if tree.at(decl).tag == "Fn" {
-      if !in_prelude(tree, decl, String.new(), user_lines) {
+      // `source_lines` (not `user_lines`, which is 0 for the native lowering) tells the program's functions from the library's
+      if !in_prelude(tree, decl, String.new(), source_lines) {
         let name = ast.name_at(tree, decl, 0)
         if written.contains(name) {
           types.site_span = String.new()
