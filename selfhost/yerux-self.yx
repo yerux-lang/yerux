@@ -2,8 +2,8 @@
 //
 //   yerux-self build|run|test|bench|check|fmt|doc|lsp|c ...   yerux-self new|add|remove|lock|update
 //
-// It runs lexer -> parser -> resolve -> types -> codegen (or lower -> x64/a64) as separate programs and cleans up
-// between them; `--stage2` rebuilds the compiler itself (the fixpoint of tests/selfhost_stage2.sh). Not covered:
+// The stages run as separate processes. Linux x86-64 builds try direct AST emission first.
+// The legacy C bootstrap is available via `--stage2`. Not covered:
 // anything the Rust driver (src/main.rs) has beyond these commands. Plan: docs/plan-2.0/selfhost.md.
 import std.env
 import std.fs
@@ -20,6 +20,7 @@ struct Build {
   runtime: String,
   stages: String,
   native_emitter: String,
+  direct_ast: Bool,
   windows: Bool,
   root: String,
   packages: List<ProjectPackage>,
@@ -988,6 +989,46 @@ fn check_native(stages: view String, runtime: view String, emitter: view String)
   return 0
 }
 
+enum DirectBuild { Built, Lower, Failed }
+
+fn emit_direct(build: view Build, source: view String, linked: view String, exe: view String) -> DirectBuild {
+  let emitter = path.join(build.stages, "native")
+  let library = path.join(build.runtime, "native-library.ast")
+  let user_lines = read_text(source_path(build, source)).split("\n").len()
+  let step = "emitting an executable directly from the AST for {source}"
+  var args = List<String>.new()
+  args.push(String.from(linked))
+  args.push(String.from("-o"))
+  args.push(String.from(exe))
+  args.push(String.from("--user-lines"))
+  args.push("{user_lines}")
+  args.push(String.from("--source"))
+  args.push(String.from(source))
+  for with_library in [false, true] {
+    if with_library {
+      args.push(String.from("--library"))
+      args.push(String.from(library))
+    }
+    match process.run(emitter, args) {
+      Err(error) => { report(step, error.message); return DirectBuild.Failed }
+      Ok(output) => {
+        if output.status.signal == 0 {
+          if output.status.code == 0 { return DirectBuild.Built }
+          // Lowering owns the user-facing diagnostics and handles the cases
+          // that need a source-level library or an IR-only feature.
+          if output.status.code == 1 { return DirectBuild.Lower }
+          if output.status.code == 3 { continue }
+        }
+        if output.stderr.len() > 0 { let written = io.write_stderr(output.stderr) }
+        if output.status.signal != 0 { report(step, "signal {output.status.signal}") }
+        else { report(step, "exit code {output.status.code}") }
+        return DirectBuild.Failed
+      }
+    }
+  }
+  return DirectBuild.Lower
+}
+
 fn compile_cached(build: view Build, source: view String, entry: view String,
     output: view String, mode: view String) -> Bool {
   let resolver = path.join(build.stages, "resolve")
@@ -1025,6 +1066,15 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
   if mode == "native" || mode == "ir" {
     let listing = path.join(build.work, "program.ir")
     let exe = path.join(build.work, "program")
+    if mode == "native" && build.direct_ast {
+      match emit_direct(build, source, linked_path, exe) {
+        Built => { return move_output(exe, output) }
+        Failed => { return false }
+        Lower => {
+          if check_native(build.stages, build.runtime, build.native_emitter) != 0 { return false }
+        }
+      }
+    }
     args.clear()
     args.push(move linked_path)
     args.push(String.from(source))
@@ -1056,10 +1106,19 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
       Some(ok) => { return move_output(exe, output) }
     }
   }
+  if mode == "legacy-c" || mode == "c" || mode == "check" || mode == "diagnostics" {
+    return compile_legacy_c(build, source, linked_path, output, mode)
+  }
+  report("build", "unknown compilation mode {mode}")
+  return false
+}
+
+fn compile_legacy_c(build: view Build, source: view String, linked_path: view String,
+    output: view String, mode: view String) -> Bool {
   let generator = path.join(build.stages, "codegen")
   let c_file = path.join(build.work, "program.c")
-  args.clear()
-  args.push(move linked_path)
+  var args = List<String>.new()
+  args.push(String.from(linked_path))
   // panic locations: the name printed after `at`, and how many lines are the user's (the prelude follows them)
   let user_lines = read_text(source).split("\n").len()
   args.push(String.from(source))
@@ -1551,7 +1610,7 @@ fn run_blocks(cli: view List<String>) -> Int {
         return 2
       }
     } else if arg == "--native" { mode = String.from("native") }
-    else if arg == "--backend-c" { mode = String.from("build") }
+    else if arg == "--backend-c" { mode = String.from("legacy-c") }
     else if arg == "--no-opt" { optimize = false }
     else if arg == "--locked" { locked = true }
     else {
@@ -1626,7 +1685,7 @@ fn run_blocks(cli: view List<String>) -> Int {
       None => { return 1 }
       Some(created) => {
         var build = Build {
-          runtime: String.from(runtime), stages: String.from(stages), native_emitter: String.from(emitter), windows: false,
+          runtime: String.from(runtime), stages: String.from(stages), native_emitter: String.from(emitter), direct_ast: false, windows: false,
           root: path.parent(source),
           packages: copy_packages(packages), overlays: List<SourceOverlay>.new(), routes: String.new(), imported: String.new(),
           work: created.slice(0, created.len() - 1), seen: List<String>.new(), object_files: List<String>.new(),
@@ -1886,7 +1945,7 @@ fn run_lsp_check(cli: view List<String>, mode: view String) -> Int {
     None => { return 1 }
     Some(created) => {
       var build = Build {
-        runtime: path.join(stages, "runtime"), stages: String.from(stages), native_emitter: String.new(), windows: false,
+        runtime: path.join(stages, "runtime"), stages: String.from(stages), native_emitter: String.new(), direct_ast: false, windows: false,
         root: path.parent(filename), packages: move packages, overlays: move overlays, routes: String.new(), imported: String.new(),
         separate_cache: String.new(),
         work: created.trim_end(), seen: List<String>.new(), object_files: List<String>.new(), keep_c: false, diagnostics: true, stage: false, debug: false, debug_alloc: false, dwarf: false, optimize: false, full_ir: false,
@@ -1995,8 +2054,8 @@ fn run_about(command: view String) -> Int {
       if cc.len() == 0 && on_path(name) { cc = String.from(name) }
     }
   }
-  if cc.len() > 0 { print("  C compiler:  {cc} (only for --backend-c)") }
-  else { print("  C compiler:  not found (optional: only for --backend-c)") }
+  if cc.len() > 0 { print("  C compiler:  {cc} (legacy C builds)") }
+  else { print("  C compiler:  not found (optional: legacy C builds)") }
   if broken { return 1 }
   return 0
 }
@@ -2345,7 +2404,10 @@ fn main() {
     env.exit(2)
     return
   }
-  if mode == "build" && !backend_c && !separate && !keep_c && !stage && !stage2 { mode = String.from("native") }
+  if mode == "build" {
+    if backend_c || separate || keep_c || stage || stage2 { mode = String.from("legacy-c") }
+    else { mode = String.from("native") }
+  }
   let windows = target == "windows"
   if windows && run { report("--target windows", "use build to produce a Windows executable"); env.exit(2); return }
   if target.len() > 0 && mode != "native" {
@@ -2360,6 +2422,7 @@ fn main() {
   }
   if runtime.len() == 0 { runtime = path.join(stages, "runtime") }
   var emitter = String.new()
+  var direct_ast = false
   if mode == "native" {
     emitter = host_emitter()
     if emitter.len() == 0 { env.exit(2); return }
@@ -2375,8 +2438,12 @@ fn main() {
       env.exit(2)
       return
     }
-    let status = check_native(stages, runtime, emitter)
-    if status != 0 { env.exit(status); return }
+    direct_ast = emitter == "x64" && !windows && target.len() == 0 && !native && !debug && !dwarf &&
+      !debug_alloc && !no_opt && fs.is_file(path.join(stages, "native")) && env.get_or("YERUX_SELFHOST_STAGE_STACK", "") != "1"
+    if !direct_ast {
+      let status = check_native(stages, runtime, emitter)
+      if status != 0 { env.exit(status); return }
+    }
   } else if dwarf {
     report("--dwarf", "requires the Linux x86-64 native backend")
     env.exit(2)
@@ -2391,7 +2458,7 @@ fn main() {
       env.exit(1)
       return
     }
-  } else if (mode == "c" || mode == "build") && !fs.is_file(path.join(runtime, "c_runtime.h")) {
+  } else if (mode == "c" || mode == "legacy-c") && !fs.is_file(path.join(runtime, "c_runtime.h")) {
     report(runtime, "runtime headers not found")
     env.exit(1)
     return
@@ -2436,7 +2503,7 @@ fn main() {
   }
   if !entry_file {
     let package = packages.at(0)
-    if !run && output.len() == 0 && (mode == "build" || mode == "ast" || mode == "native") {
+    if !run && output.len() == 0 && (mode == "legacy-c" || mode == "ast" || mode == "native") {
       let target = path.join(package.root, "target")
       args.push(String.from("-p"))
       args.push(String.from("--"))
@@ -2454,7 +2521,7 @@ fn main() {
     if !run && output.len() == 0 {
       if mode == "ast" { output = path.with_extension(input, "ast") }
       if object { output = path.with_extension(input, "yxo") }
-      if mode == "build" || mode == "native" { output = path.with_extension(input, "") }
+      if mode == "legacy-c" || mode == "native" { output = path.with_extension(input, "") }
       if windows { output = path.with_extension(input, "exe") }
     }
     if project.len() > 0 {
@@ -2486,7 +2553,7 @@ fn main() {
       }
       let native_dwarf = dwarf || (debug && emitter == "x64" && !windows)
       var build = Build {
-        runtime: move runtime, stages: move stages, native_emitter: move emitter, windows: windows, root: path.parent(input),
+        runtime: move runtime, stages: move stages, native_emitter: move emitter, direct_ast: direct_ast, windows: windows, root: path.parent(input),
         packages: move packages, overlays: List<SourceOverlay>.new(), routes: String.new(), imported: String.new(),
         work: created.slice(0, created.len() - 1), seen: List<String>.new(), object_files: List<String>.new(),
         separate_cache: move separate_cache,

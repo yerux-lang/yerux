@@ -163,9 +163,12 @@ file all exit 2 with the usage or the message on stderr (usages for `--help` sta
 | Tools | `fmt`, `doc`, `bench`, `lsp*`, `lockwait`, `json`, `cli_help`, `cli_commands.tsv` | `fmt`, `doc`, `lsp`, `bench` commands | selfhost `fmt.yx`, `lsp.yx`, driver (all present) |
 | Driver | `main.rs` | `yerux` of 2.x | `yerux-self` |
 
-### The C backend and the corpus
+### The C backend and the corpus at the start of migration
 
-The corpus is `tests/*.yx`: 1,224 programs. 627 (`e*.yx`) are check-only rejections and need no backend. **The other
+The current selfhost runner verifies the corpus through native builds. The remaining C routes are
+listed under [Phase 2](#phase-2-retire-the-c-backend). The original inventory follows.
+
+The corpus was `tests/*.yx`: 1,224 programs. 627 (`e*.yx`) are check-only rejections and need no backend. **The other
 597 are the runnable programs; all 597 run through the C backend**: in the default mode (`YERUX_SELFHOST=1`, which
 `run_all.sh` sets) `tests/run_one.sh` builds each with `--backend-c --runtime target/selfhost/runtime`, compares
 stdout, exit code and `panic:` lines against `tests/expected/*.out/.code/.stderr` (657 golden `.out` files exist), and
@@ -290,6 +293,21 @@ The `RUST_ONLY` rows are emptied here: each moves to `YERUX_BIN`, or is deleted 
 
 ### Phase 2: retire the C backend
 
+The installed selfhost driver tries direct AST-to-ELF emission first for ordinary Linux x86-64 builds.
+If direct emission declines a program, the driver uses the native IR pipeline. The IR pipeline also
+handles explicit targets, `--native`, `--debug`, `--dwarf`, `--no-opt`, `--native-debug-alloc`, AArch64 hosts
+and older installations without the direct emitter.
+
+| Selfhost route | Remaining C dependency |
+|---|---|
+| `build --backend-c`, `run --backend-c`, `test --backend-c`, `bench --backend-c` | Generate C and invoke `YERUX_CC` (default `cc`) with `YERUX_CC_FLAGS`. |
+| `build --keep-c` | Compile using C and retain the generated translation unit. |
+| `build --separate`, `run --separate` | Compile and cache C objects, then link them with the C compiler. |
+| `build --stage`, `build --stage2` | Compile a compiler stage with the legacy C runtime, or rebuild the C-based bootstrap stages. |
+| `c`, or `check` and LSP diagnostics on older installations without `lower` | Use the legacy `codegen` stage without invoking a C compiler. |
+| `doctor` | Reports whether a C compiler is available for the legacy routes. |
+| Legacy Rust driver and C bootstrap | The explicit Rust installation (`install.sh --rust`) retains its own C backend. `selfhost/bootstrap.sh` also retains the C bootstrap. |
+
 Order inside the phase (each line one commit; `ci.sh` after each):
 
 1. Remove the legacy scripts that exist only for C: `tests/selfhost_stage2_c.sh`, `selfhost_codegen_c.sh`, `separate_c.sh`; the C
@@ -302,7 +320,7 @@ Order inside the phase (each line one commit; `ci.sh` after each):
    program-preserving); `tools/native_gaps.py` was already native.
 3. Remove the driver surface: `--backend-c`, `--keep-c`, `--runtime` (C), `--separate`, the `c` command, `YERUX_CC`,
    `YERUX_CC_FLAGS`, the C paths of `doctor`, in `selfhost/yerux-self.yx` and `selfhost/tooling/cli.yx`; regenerate `docs/CLI.md`.
-   The flags stay accepted for one release as errors that say what to use (`--native` is a no-op already).
+   The flags stay accepted for one release as errors that say what to use.
 4. Delete the C runtime: `src/c_runtime.h`, `src/c_selfhost_*.h`, `src/c_selfhost_stage.c`, `src/cgen.rs`, `src/dropscc.rs`
    (and `target/selfhost/runtime`, `prepare_selfhost_runtime` in `selfhost/bootstrap.sh`).
 5. Drop the ASan column of `tests/run_one.sh` (the legacy branch is dead once `YERUX_SELFHOST` is always 1).
@@ -378,8 +396,8 @@ Migrated (no Rust, no C, no cc; out of `RUST_ONLY`). What the move found:
   `expected.err` (some are a different, less precise error: `pub const` without a type reports `missing '{'`; an unqualified
   type reports `expected an expression`; a type error in a dependency is placed in `main.yx`). `modules.sh` now pins the
   native text in `expected.selfhost.err`; `expected.err` stays as the target to reach.
-- **Different by design:** `char_at` on a truncated UTF-8 sequence panics in the C backend and returns the byte natively;
-  `runtime_hostile.sh` accepts a clean panic or the byte, never a signal.
+- On truncated UTF-8, `char_at` reports an invalid sequence in the direct and C backends. The IR backend may return
+  the lone byte. `runtime_hostile.sh` accepts either behavior and fails if the program receives a signal.
 ### `mutate_compile`, `fuzz_parse` and `fuzz_text` on the native driver; `tsan_concurrency` stays
 
 Migrated (no Rust, no C, no cc; out of `RUST_ONLY`): `mutate_compile` runs `yerux-self check` (no crash, every rejection is a clean
