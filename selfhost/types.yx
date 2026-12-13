@@ -84,6 +84,9 @@ pub struct Types {
   // the source text of the operand at `named_span` (for "write `x.to_float()`" help)
   site_name: String,
   named_span: String,
+  // for each node, the leftmost operand of the `Bin` chain it starts (-1 until asked): `point` would otherwise walk
+  // the whole left-nested chain for every link of it
+  leftmost: List<Int>,
   thread_bound: List<String>,
   externs: List<String>,
   cap_ids: List<Int>,
@@ -174,6 +177,22 @@ fn point_file(types: mut Types, tree: view List<ast.AstNode>, node: Int) {
   }
 }
 
+// the node where the expression `node` starts: the operand at the bottom of its left-nested `Bin` chain
+fn leftmost_operand(types: mut Types, tree: view List<ast.AstNode>, node: Int) -> Int {
+  if types.leftmost.len() == 0 { for i in 0..tree.len() { types.leftmost.push(-1) } }
+  var path = List<Int>.new()
+  var at = node
+  var found = -1
+  while tree.at(at).tag == "Bin" {
+    if types.leftmost.at(at) >= 0 { found = types.leftmost.at(at); break }
+    path.push(at)
+    at = ast.child(tree, at, 1)
+  }
+  if found < 0 { found = at }
+  for passed in path { types.leftmost.set(passed, found) }
+  return found
+}
+
 // errors raised from here on are drawn at `node` (when it has a position)
 fn point(types: mut Types, tree: view List<ast.AstNode>, node: Int) {
   let here = span_of(tree, node)
@@ -191,8 +210,7 @@ fn point(types: mut Types, tree: view List<ast.AstNode>, node: Int) {
     types.named_span = String.from(here)
   } else if tag == "Bin" {
     // an expression is named by the variable written where it starts: `i` in `i + 1.5`
-    var start = node
-    while tree.at(start).tag == "Bin" { start = ast.child(tree, start, 1) }
+    let start = leftmost_operand(types, tree, node)
     if tree.at(start).tag == "Var" {
       types.site_name = place_name(tree, start)
       types.named_span = String.from(here)
@@ -262,6 +280,12 @@ fn slice_notes(types: mut Types, item: view String) {
   note(types, "help: write `[{item}; N]` for an array of N elements, or `List<{item}>` for a growable list")
 }
 
+// A name as the program writes it: `lib__Point` is `lib.Point` (the library's own `std__..` names stay as they are)
+fn source_name(name: view String) -> String {
+  if !name.contains("__") || name.starts_with("std__") || name.starts_with("_") { return String.from(name) }
+  return name.replace("__", ".")
+}
+
 // `'max' is declared `fn max<T: Ordered + Copy>``: every bound of the parameter, as written
 fn declared_note(types: mut Types, sig: Int, name: view String, param: view String, failed: view String) {
   var bounds = List<String>.new()
@@ -271,7 +295,8 @@ fn declared_note(types: mut Types, sig: Int, name: view String, param: view Stri
   }
   if bounds.len() == 0 { bounds.push(String.from(failed)) }
   let shown = bounds.join(" + ")
-  note(types, "'{name}' is declared `fn {name}<{param}: {shown}>`")
+  let written = source_name(name)
+  note(types, "'{written}' is declared `fn {written}<{param}: {shown}>`")
 }
 
 fn array_notes(types: mut Types, item: view String) {
@@ -3697,9 +3722,9 @@ fn propagate(types: mut Types, tree: view List<ast.AstNode>, whole: Int, node: I
     let wanted = type_terms.conversion_name(from_type, to_type)
     let chosen = conversions(types, from_type, to_type)
     if chosen.len() > 1 {
-      let first = type_terms.pretty(from_type)
-      let second = type_terms.pretty(to_type)
-      issue(types, "two functions turn {first} into {second}: `{chosen.at(0)}` and `{chosen.at(1)}`")
+      let first = source_name(type_terms.pretty(from_type))
+      let second = source_name(type_terms.pretty(to_type))
+      issue(types, "two functions turn {first} into {second}: `{source_name(chosen.at(0))}` and `{source_name(chosen.at(1))}`")
       note(types, "help: keep one of them, or convert by hand with `.map_err(..)?`")
       return unknown()
     }
@@ -5415,7 +5440,7 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
     let args = ast.child(tree, index, 2)
     if owner != "?" {
       if unknown_variable(types, tree, owner) {
-        if owner == "Self" { point(types, tree, node) }
+        point(types, tree, node)
         issue(types, "variable '{owner}' does not exist")
         return unknown()
       }
@@ -6861,9 +6886,9 @@ fn fold_checked(types: mut Types, tree: view List<ast.AstNode>, node: Int, names
     }
     if later.contains(name) {
       point(types, tree, node)
-      issue(types, "const '{name}' is used before its definition")
+      issue(types, "const '{source_name(name)}' is used before its definition")
       note(types, "consts are evaluated in order, so a const can only use consts defined above it (this also rules out cycles such as A -> B -> A)")
-      note(types, "help: move `const {name}` above this one")
+      note(types, "help: move `const {source_name(name)}` above this one")
     }
     return false
   }
@@ -8685,7 +8710,7 @@ pub fn check_file_located(tree: view List<ast.AstNode>, bindings: view locals.Lo
 }
 
 pub fn check_native_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, library: Int, user_lines: Int) -> Types {
-  return check_program(tree, bindings, true, false, 0, false, library, user_lines)
+  return check_program(tree, bindings, true, false, 0, true, library, user_lines)
 }
 
 fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, verify_ownership: Bool,
@@ -8698,7 +8723,7 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
     function_params: -1, impl_params: -1, return_type: unknown(),
     verify_ownership: verify_ownership, copy_params: List<String>.new(), ordered_params: List<String>.new(),
     modes: List<String>.new(), moved: List<Bool>.new(), moved_line: List<String>.new(), moved_site: List<String>.new(),
-    loops: List<LoopFlow>.new(), deferred: List<Int>.new(), defer_floor: 0, frozen: List<Frozen>.new(), site_span: String.new(), site_file: String.new(), report_files: report_files, library_call: false, site_name: String.new(), named_span: String.new(), thread_bound: List<String>.new(), externs: List<String>.new(), in_drop: false, operand: false,
+    loops: List<LoopFlow>.new(), deferred: List<Int>.new(), defer_floor: 0, frozen: List<Frozen>.new(), site_span: String.new(), site_file: String.new(), report_files: report_files, library_call: false, site_name: String.new(), named_span: String.new(), leftmost: List<Int>.new(), thread_bound: List<String>.new(), externs: List<String>.new(), in_drop: false, operand: false,
     trace: trace, expressions: List<String>.new(), messages: List<String>.new(), equal_types: List<String>.new(), lead: -1, variadics: List<String>.new(), lead_type: String.new(), shown_types: List<String>.new(),
     ordered_types: List<String>.new(), aliases: List<String>.new(),
     derived_clones: List<String>.new(), clone_impls: List<CloneImpl>.new(), drop_impls: List<DropImpl>.new(),
@@ -9078,8 +9103,8 @@ fn check_call_bounds(types: mut Types, tree: view List<ast.AstNode>, sig: Int, n
     if types.signatures.at(sig).ordered_params.contains(param) {
       let actual = String.from(sub.values.at(at))
       if actual != "?" && !ordered_type(types, actual) {
-        let shown = type_terms.pretty(actual)
-        issue(types, "{shown} does not implement Ordered, which '{name}' needs for {param}")
+        let shown = source_name(type_terms.pretty(actual))
+        issue(types, "{shown} does not implement Ordered, which '{source_name(name)}' needs for {param}")
         declared_note(types, sig, name, param, "Ordered")
         note(types, "help: add `impl Ordered for {shown} {{ fn cmp(view self, other: view {shown}) -> Int {{ .. }} }}`")
       }
@@ -9088,8 +9113,8 @@ fn check_call_bounds(types: mut Types, tree: view List<ast.AstNode>, sig: Int, n
       if !types.signatures.at(sig).needs.contains("{param} {bound}") { continue }
       let actual = String.from(sub.values.at(at))
       if implements(types, tree, actual, bound) { continue }
-      let shown = type_terms.pretty(actual)
-      issue(types, "{shown} does not implement {bound}, which '{name}' needs for {param}")
+      let shown = source_name(type_terms.pretty(actual))
+      issue(types, "{shown} does not implement {bound}, which '{source_name(name)}' needs for {param}")
       declared_note(types, sig, name, param, bound)
       note(types, bound_help(bound, shown))
     }
@@ -9097,7 +9122,7 @@ fn check_call_bounds(types: mut Types, tree: view List<ast.AstNode>, sig: Int, n
       let actual = String.from(sub.values.at(at))
       var visiting = List<String>.new()
       if actual == "nothing" || is_owned(types, actual, visiting) {
-        issue(types, "{actual} does not implement Copy, which '{name}' needs for {param}")
+        issue(types, "{source_name(actual)} does not implement Copy, which '{source_name(name)}' needs for {param}")
         declared_note(types, sig, name, param, "Copy")
         if has_drop(types, actual) { note(types, "{actual} implements Drop, so it is moved when passed by value") }
       }
@@ -9160,7 +9185,7 @@ fn item_implements(types: view Types, tree: view List<ast.AstNode>, actual: view
 }
 
 fn item_bound_help(types: view Types, tree: view List<ast.AstNode>, bound: view String, actual: view String) -> String {
-  let shown = type_terms.pretty(actual)
+  let shown = source_name(type_terms.pretty(actual))
   if bound == "Copy" {
     if has_drop(types, actual) { return "{shown} implements Drop, so it is moved when passed by value" }
     return "a {shown} holds owned data (a String or a List), so it is moved, never copied; `Copy` types are Int, Bool, Text, enums and structs of those"
@@ -9211,8 +9236,8 @@ fn generic_item(types: mut Types, tree: view List<ast.AstNode>, index: Int, name
         at = tree.at(at).end
         if item_implements(types, tree, actual, bound, 0) { continue }
         let help = item_bound_help(types, tree, bound, actual)
-        let shown = type_terms.pretty(actual)
-        issue(types, "{shown} does not implement {type_terms.pretty(bound)}, which '{name}' needs for {param}")
+        let shown = source_name(type_terms.pretty(actual))
+        issue(types, "{shown} does not implement {type_terms.pretty(bound)}, which '{source_name(name)}' needs for {param}")
         note(types, help)
         return unknown()
       }

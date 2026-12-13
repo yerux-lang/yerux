@@ -1,6 +1,7 @@
 // Render checker diagnostics for both compiler pipelines.
 import std.fs
 import std.io
+import std.path
 
 pub fn read_source(name: view String) -> String {
   match fs.read_to_string(name) {
@@ -192,16 +193,33 @@ pub fn diagnostic_output(rows: view List<String>) {
   }
 }
 
+// The file the errors of the group that starts at `at` belong to: the entry file, or a module (`lib`, `util.text`) next to it
+// or a package source (an absolute path); "" for the entry file
+fn group_file(rows: view List<String>, at: Int) -> String {
+  var i = at + 1
+  while i < rows.len() && !rows.at(i).starts_with("error: ") {
+    if rows.at(i).starts_with("file:") { return String.from(rows.at(i).slice(5, rows.at(i).len())) }
+    i = i + 1
+  }
+  return String.new()
+}
+
 pub fn render(rows: view List<String>, source: view String, limit: Int) {
-  var shown = String.new()
-  if source.len() > 0 { shown = read_source(source) }
+  var entry = String.new()
+  if source.len() > 0 { entry = read_source(source) }
+  var shown = String.from(entry)
+  var name = String.from(source)
+  var bound = limit
   // each error: its span, its notes, and the generic help of the message when no note gives one
   var pad = String.from(" ")
   var message = String.new()
   var helped = false
-  for row in in_source_order(rows) {
+  let ordered = in_source_order(rows)
+  for at in 0..ordered.len() {
+    let row = String.from(ordered.at(at))
+    if row.starts_with("file:") { continue }
     if row.starts_with("span:") {
-      let drawn = draw_span(source, shown, limit, row.slice(5, row.len()))
+      let drawn = draw_span(name, shown, bound, row.slice(5, row.len()))
       if drawn != "" {
         io.eprintln(drawn)
         pad = String.new()
@@ -213,10 +231,25 @@ pub fn render(rows: view List<String>, source: view String, limit: Int) {
       io.eprintln("{pad} = {text}")
     } else {
       if !helped { fallback_help(message, pad) }
+      // like the Rust compiler, a blank line separates the errors
+      if row.starts_with("error: ") && message.len() > 0 { io.eprintln("") }
       io.eprintln(row)
       message = String.from(row)
       pad = String.from(" ")
       helped = false
+      if row.starts_with("error: ") {
+        let file = group_file(ordered, at)
+        if file.len() == 0 {
+          shown = String.from(entry)
+          name = String.from(source)
+          bound = limit
+        } else {
+          if file.starts_with("/") { name = String.from(file) }
+          else { name = path.join(path.parent(source), "{file.replace(".", "/")}.yx") }
+          shown = read_source(name)
+          bound = shown.split("\n").len()
+        }
+      }
     }
   }
   if !helped { fallback_help(message, pad) }

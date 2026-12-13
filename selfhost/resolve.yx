@@ -170,10 +170,10 @@ fn issue(resolver: mut Resolver, module_id: Int, message: view String) {
       var notes = List<String>.new()
       notes.push("help: use one of its items: `{parts.at(1)}.name`")
       explain(resolver, module_id, "'{parts.at(1)}' is a module, not a value", notes)
-    } else if message == "pub-const-untyped" {
+    } else if parts.len() == 2 && parts.at(0) == "pub-const-untyped" {
       var notes = List<String>.new()
       notes.push(String.from("the type of a public constant is part of the module's interface, so it is written out"))
-      explain(resolver, module_id, String.from("a `pub const` needs an explicit type: `pub const N: Int = ...`"), notes)
+      explain(resolver, module_id, "a `pub const` needs an explicit type: `pub const {parts.at(1)}: Int = ...`", notes)
     } else if message == "late-import" {
       var notes = List<String>.new()
       notes.push(String.from("help: move all `import` lines to the top of the file"))
@@ -495,7 +495,7 @@ fn module_items(resolver: mut Resolver, ctx: mut FileContext, tree: view List<as
       if tag != "Fn" && tag != "Struct" && tag != "Enum" && tag != "Trait" && tag != "Alias" && tag != "Const" && tag != "Impl" { break }
       if tag == "Const" && tree.at(ast.child(tree, scanned, 0)).tag == "true" && tree.at(ast.child(tree, decl, 1)).tag == "_" {
         locate(resolver, tree, decl)
-        issue(resolver, ctx.module_id, String.from("pub-const-untyped"))
+        issue(resolver, ctx.module_id, "pub-const-untyped:{ast.name_at(tree, decl, 0)}")
       }
       if tag == "Const" || tag == "Alias" {
         let declared = ast.name_at(tree, decl, 0)
