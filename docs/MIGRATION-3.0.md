@@ -216,8 +216,8 @@ Still verified through the C backend or `cc` (the list of what is left):
 
 | Script | Uses | Runs in `tests/ci.sh` | To do |
 |---|---|---|---|
-| `selfhost_codegen.sh`, `selfhost_project.sh`, `selfhost_test.sh`, `selfhost_package.sh`, `selfhost_diagnostics.sh` | **migrated**: native driver, no Rust seed, no `--backend-c`, saved goldens (`tests/selfhost/test_runner/`); now in the `run_all.sh` script list | yes | none. `selfhost_codegen_c.sh` keeps the generated-C/bootstrap half (needs `cc`, retires with the C backend) |
-| `selfhost_stage2.sh`, `separate.sh` | **migrated**: native driver, saved goldens; the C fixpoint and the `--separate` cache are kept as `selfhost_stage2_c.sh` and `separate_c.sh` (legacy, retire with the C backend). `--separate` has no native flag: module objects (`obj build` + `--obj`) replace it | skipped in `ci.sh` no more | none |
+| `selfhost_codegen.sh`, `selfhost_project.sh`, `selfhost_test.sh`, `selfhost_package.sh`, `selfhost_diagnostics.sh` | **migrated**: native driver, no Rust seed, no `--backend-c`, saved goldens (`tests/selfhost/test_runner/`); now in the `run_all.sh` script list | yes | none. the generated-C/bootstrap half (`selfhost_codegen_c.sh`) was deleted in Phase 2 |
+| `selfhost_stage2.sh`, `separate.sh` | **migrated**: native driver, saved goldens; the C fixpoint and the `--separate` cache scripts were deleted in Phase 2. `--separate` has no native flag: module objects (`obj build` + `--obj`) replace it | skipped in `ci.sh` no more | none |
 | `doctests.sh` | `DOCTEST_BACKEND=selfhost` (legacy C mode) | yes, in native mode | drop the `selfhost`/`c` modes |
 | `fmt.sh`, `http.sh`, `json.sh`, `io_targets.sh` | **migrated** to native (the ASan/C legs are dropped; fmt compares `yerux ir` before/after formatting, in parallel, ~7 min). Open gaps found: (1) fixed: the selfhost formatter now lexes interpolations that hold string literals and spaces open range patterns (`100.. =>`) like the Rust one, so `tests/fmt/selfhost_gaps.txt` is empty; (2) `--target windows` does not exist in `yerux-self`, so the Windows/PE half of `io_targets` is not checked (Rust only) | yes | fix the formatter gap; port the PE target |
 | `broken_pipe.sh`, `tsan_concurrency.sh`, `dist.sh` | C build, TSan through `cc`, or Rust-only flags | skipped (`RUST_ONLY`) | no native sanitizer yet; the rest can move to native |
@@ -310,11 +310,9 @@ and older installations without the direct emitter.
 
 Order inside the phase (each line one commit; `ci.sh` after each):
 
-1. Remove the legacy scripts that exist only for C: `tests/selfhost_stage2_c.sh`, `selfhost_codegen_c.sh`, `separate_c.sh`; the C
-   leg of `tests/doctests.sh` (`DOCTEST_BACKEND=c|selfhost`), of `tests/dist.sh` and of `tests/selfhost_native.sh`; the `--backend-c`
-   uses in `tests/selfhost_test.sh`, `selfhost_project.sh`, `selfhost_package.sh`, `selfhost_diagnostics.sh`, `selfhost_cli.sh`,
-   `selfhost_pe.sh`, `selfhost_elf_fixedpoint.sh`, `install_selfhost_release.sh`, `clean_install.sh` (the last only names `cc` to forbid it:
-   keep that).
+1. ~~Remove the legacy scripts that exist only for C~~ done: `tests/selfhost_stage2_c.sh`, `selfhost_codegen_c.sh` and `separate_c.sh` are
+   deleted, `tests/doctests.sh` has no `DOCTEST_BACKEND` (native only), and `dist.sh`, `selfhost_native.sh` and the scripts that
+   named `--backend-c` already ran native (what is left of `YERUX_CC` there only proves that no `cc` is used: keep it).
 2. ~~Switch the references of the fuzz tools~~ done: `tools/fuzz/fuzz_selfhost.py`, `fuzz_valid.py` and `reduce_selfhost.py` check
    properties of `yerux-self` alone (determinism, optimized = `--no-opt`, `check` = `build`, `fmt` idempotent and
    program-preserving); `tools/native_gaps.py` was already native.

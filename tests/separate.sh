@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Separate compilation on the native selfhost driver (docs/MODULE_OBJECT.md): `obj build` makes one object per module,
 # the program links them with --obj, and the result equals the one-unit build. No C backend, no cc.
-# usage: tests/separate.sh [DRIVER]   (the C-cache `--separate` flow is tests/separate_c.sh)
+# usage: tests/separate.sh [DRIVER]
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 Y="$(realpath "${1:-${Y:-$ROOT/target/selfhost-native/yerux-self}}")"
 export YERUX_CC=/no/existe
