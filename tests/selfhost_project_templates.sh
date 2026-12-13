@@ -47,7 +47,17 @@ for i in "${!cases[@]}"; do
     "$driver" test --locked | grep -Fq '1 passed; 0 failed'
   )
 done
-if "$driver" new "$work/rejected" --template bogus; then exit 1; fi
+# project_cli.rs: `new ROOT` builds, creates yerux.lock and runs the default starter
+"$driver" new "$work/plain"
+(
+  cd "$work/plain"
+  [[ ! -e yerux.lock ]]
+  "$driver" build
+  test -s yerux.lock
+  "$driver" run | grep -Fxq 'Hello from Yerux!'
+)
+if "$driver" new "$work/rejected" --template bogus 2>"$work/err"; then exit 1; fi
+grep -Fq 'unknown project template' "$work/err"
 [[ ! -e "$work/rejected" ]]
 echo keep >"$work/current/README.md"
 if "$driver" new "$work/current" --template lib; then exit 1; fi
