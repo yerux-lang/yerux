@@ -515,7 +515,7 @@ and `stdlib/prelude*.yx`, the command table is `data/cli_commands.tsv`. The one 
 | # | Commit | Delete / change exactly | Verify |
 |---|---|---|---|
 | 4.1 | CI | `ci.yml`: jobs `rust-legacy`, `windows-check`, `windows` (lines ~133-190, with the `cargo-` caches); `release.yml`: job `rust-archives`; repository variables `YERUX_RUST_LEGACY`, `YERUX_RUST_ARCHIVES`; wording in `docs/RELEASING.md`. **First** remove them from the required checks of branch protection. | a PR run of `ci.yml` is green; the jobs `fast`, `full`, `selfhost-elf`, `release-check`, `release-smoke-arm`, `windows-selfhost-bundle`, `windows-selfhost` remain |
-| 4.2 | Rust-only tests | `tests/ci_rust.sh`, `tests/lsp.rs` and `tests/project_cli.rs` (their coverage is `lsp_cases.py`, `lsp_real.sh`, `selfhost_project_templates.sh`), `tests/a64_yx/large_conditional.rs` (check it is only a fixture of `a64_yx.sh`), (`tests/disasm_check.sh`, `tests/record_layout.sh` and the `a64_*` scripts no longer need Rust: see "disasm_check and a64 without Rust"), rows `lsp_cargo`, `tsan_concurrency`, `dist` and the `RUST_ONLY` list itself, the `RUST_LINK` shim and `EXPLICIT_BIN` in `tests/run_all.sh` | `tests/run_all.sh` has no row naming `target/release/yerux`; `ci.sh` green |
+| 4.2 | Rust-only tests | `tests/ci_rust.sh`, `tests/lsp.rs` and `tests/project_cli.rs` (their coverage is `lsp_cases.py`, `lsp_real.sh`, `selfhost_project_templates.sh`), (`tests/disasm_check.sh`, `tests/record_layout.sh` and the `a64_*` scripts no longer need Rust: see "disasm_check and a64 without Rust"), rows `lsp_cargo`, `tsan_concurrency`, `dist` and the `RUST_ONLY` list itself, the `RUST_LINK` shim and `EXPLICIT_BIN` in `tests/run_all.sh` | `tests/run_all.sh` has no row naming `target/release/yerux`; `ci.sh` green |
 | 4.3 | Rust paths of the toolchain | `scripts/release.sh`: `YERUX_RELEASE_RUST`, `YERUX_RELEASE_BIN`, the `[rust-target]` argument, the cargo block (lines ~6-7, 32-34, 65-81); `install.sh`: `--rust`, `YERUX_SELFHOST=0` (lines 15-25, 210); `selfhost/bootstrap-native.sh` (needs a Rust `YERUX_SEED`) and the Rust-seed branch of `selfhost/bootstrap.sh` (`YERUX_SEED=`, lines ~10, 139); `tests/native_bin.sh` and `tests/run_all.sh` `YERUX_SEED` branches; `tests/run_one.sh` `YERUX_SELFHOST=0` leg; `tools/native_from_seed.sh` wording; every `target/release/yerux` fallback in `tests/*.sh`, `tools/fuzz/*.py`, `bench/*.py` (42 files; the list is `retirement_status.sh --list`) | `clean_install.sh`, `install_selfhost_release.sh`, `selfhost_binary_seed.sh` |
 | 4.4 | The code | `src/*.rs` (50 files incl. `src/a64/threads.rs`, `src/lsp/ide.rs`, `src/project/*.rs`, `src/syntax/`, `src/x64/`), `Cargo.toml`, `Cargo.lock` (no `.cargo/`, `rustfmt.toml`, `clippy.toml` or toolchain file exists), `tests/*.rs`; the C files of Phase 2 are already gone | `tools/retirement_status.sh` prints 0 for `src/*.rs` and Cargo |
 | 4.5 | Text | `README.md`, `CONTRIBUTING.md`, `tests/README.md`, `src/README.md` (to `selfhost/README.md`), `bench/README.md`, `bench/*.py`, `tools/fuzz/README.md`, `examples/real/README.md`, `examples/real/frameworkapp/README.md`, `.github/ISSUE_TEMPLATE/bug_report.yml`, `docs/WINDOWS.md`, `docs/RELEASING.md`, `docs/SELFHOST.md`, `docs/TOOLCHAIN_FREE.md`, this file's "Moving to the self-hosted compiler" | `docs_links.sh`; the cargo row reads only `clean_install.sh` (which names it to forbid it) |
@@ -544,3 +544,75 @@ and `stdlib/prelude*.yx`, the command table is `data/cli_commands.tsv`. The one 
   `a64_yx.sh --compile-only`: 75 compiled, 0 failed. **Not run here:** the emulation legs need `unicorn`, `capstone` and
   `qemu-aarch64`, absent on this machine; run `tests/a64_all.sh` where they exist.
 
+
+## Cutting the Rust crate: exact dependencies and the 4.2-4.4 order
+
+Measured on `origin/main` `82c1b90` by reading the code and by one experiment (below). Nothing is deleted by this section.
+The crate is one binary (`src/main.rs`, 28 `mod` lines); `Cargo.toml` has three dependencies (`semver`, `serde`, `toml_edit`) and no
+`[[test]]`, `[features]` or build script. There is no `.cargo/`, `rustfmt.toml`, `clippy.toml` or toolchain file.
+
+### What ties the C files to the crate
+
+| File | Who needs it | Consequence |
+|---|---|---|
+| `src/c_selfhost_{heap,numeric,process,sequences,text}.h`, `src/c_selfhost_stage.c` | **No Rust file.** Only comments: `selfhost/front/ast.yx:22`, `selfhost/yerux-self.yx:35`, `src/README.md:6`, `tools/retirement_status.sh:40`. `selfhost/bootstrap.sh` no longer compiles C | **Deletable now, alone.** Experiment: with the six files removed, `cargo check` passes (rc 0) |
+| `src/c_runtime.h` | `src/cgen.rs:12`, `include_str!("c_runtime.h")` (and `tests/selfhost_binary_seed.sh:22` asserts a seed does *not* ship it) | goes with `cgen.rs`; deleting it first breaks `cargo build` |
+| `src/cgen.rs` (2163 lines) | `src/main.rs`: `mod cgen` (l. 8), `cgen::FULL_LOCS` (l. 826), `cgen::generate` / `generate_with_files` (l. 889-891), `cgen::generate` for `run`/`test` (l. 1024); it imports `dropscc::HeapNode` | the Rust driver's default `build`/`run`/`test` (no `--native`) is this C route; it cannot go before `main.rs` stops calling it |
+| `src/sepc.rs` (261 lines) | `src/main.rs:218,226` (`sepc::split`, `sepc::build`, in `c_compile_separate`, `--separate`) | goes with `cgen.rs`; `tests/separate.sh` runs on the selfhost driver already |
+| `src/dropscc.rs` (111 lines) | **`src/ir.rs:7`** (`HeapNode`, 17 uses; `types.general_scc` at ir.rs:3503/3564) and `cgen.rs:7`. It is not C: it is the heap-node SCC analysis the *native* drop glue also uses | **cannot go before `ir.rs`**: it is not a C file and stays until 4.4 (rename or keep; its header comment names `cgen.rs`) |
+| `src/main.rs` C driver: `find_c_compiler`, `c_compile*`, `NO_CC`, `YERUX_CC`/`YERUX_CC_FLAGS` (l. 114-272), the `c` command (l. 888, 912), `doctor`'s C lines (l. 500-547), `--separate` (l. 898) | `src/selfhost.rs` forwards `--keep-c`, `--stage2`, `c` | all of it is C-only; after `cgen.rs` is gone the Rust `build` would have to default to `--native` |
+| `src/a64.rs:68` | `#[path = "../tests/a64_yx/large_conditional.rs"] mod large_conditional_test` | **`tests/a64_yx/large_conditional.rs` is a `cargo test` unit test, not a fixture of `a64_yx.sh`**: it leaves with `src/a64.rs` (4.4), not in 4.2 (this corrects the 4.2 row above) |
+| `Cargo.toml`, `Cargo.lock` | `scripts/release.sh:13-16` and `tests/dist.sh:8-15` read the version; **`tests/lzh.sh:18` uses `Cargo.lock` as an input file** to `stat` | change `lzh.sh` to another file before 4.4; `VERSION` is the only version source after 4.0.2 |
+
+So the crate has no clean seam between "C" and "the rest": `ir.rs` needs `dropscc.rs`, and `main.rs` needs both `cgen.rs` and
+`sepc.rs`. Cutting only the C route out of Rust is possible (delete the C driver from `main.rs`, `mod cgen`, `mod sepc`, then
+`cgen.rs`, `sepc.rs`, `c_runtime.h`; keep `dropscc.rs`) but it edits ~450 lines of a crate that is deleted two commits later and
+changes what the Rust `build` does. **Recommendation: do not cut the C route inside Rust; delete the crate in one commit (4.4).**
+
+### Order, with commands and checks
+
+Every step ends with `YERUX_NO_RUST=1 bash tests/ci.sh` on a clean worktree and `bash tests/selfhost_elf_fixedpoint.sh`
+(`SELFHOST_BIN_DIR=target/selfhost-native`), plus the step's own checks. `tools/retirement_status.sh` prints the countdown.
+
+**4.2a. C support nobody reads (safe now)**
+```
+git rm src/c_selfhost_heap.h src/c_selfhost_numeric.h src/c_selfhost_process.h src/c_selfhost_sequences.h \
+       src/c_selfhost_text.h src/c_selfhost_stage.c
+# comments: selfhost/front/ast.yx:22, selfhost/yerux-self.yx:35, src/README.md:6; tools/retirement_status.sh (the `present` line)
+cargo check -q                                  # still compiles (the crate stays until 4.4)
+bash tools/native_from_seed.sh target/selfhost-native && bash tests/selfhost_binary_seed.sh target/selfhost-native
+```
+
+**4.2b. Rust-only tests and rows** (nothing in `src/` includes them, except the `a64.rs` unit test, which waits for 4.4)
+```
+git rm tests/ci_rust.sh tests/lsp.rs tests/project_cli.rs tests/dist.sh
+# tests/run_all.sh: rows `lsp_cargo` and `dist`, the RUST_ONLY line, RUST_LINK and EXPLICIT_BIN (lines ~58-85, 141, 232)
+# tests/lzh.sh:18: replace Cargo.lock by another tracked file (e.g. VERSION or docs/SPEC.md twice)
+```
+Check: `YERUX_NO_RUST=1 bash tests/run_all.sh` (no `RUST_ONLY`), `lsp_cases` and `lsp_real` (they replace `lsp.rs`),
+`dist_selfhost` (replaces `dist`), `selfhost_project_templates` (replaces `project_cli.rs`). Needs the owner's CHANGELOG line that
+the Rust-only coverage was dropped or ported (`lsp.rs` 28 checks = `lsp_cases.py`; `project_cli.rs` 3 tests).
+
+**4.3. Rust paths of the toolchain** (no Rust file involved)
+```
+# scripts/release.sh: YERUX_RELEASE_RUST, YERUX_RELEASE_BIN, [rust-target], the cargo block (l. ~6-7, 13-16, 32-34, 65-81)
+# install.sh: --rust, YERUX_SELFHOST=0; selfhost/bootstrap-native.sh (Rust YERUX_SEED); tests/native_bin.sh, tests/run_all.sh, tools/native_from_seed.sh wording
+# every `target/release/yerux` fallback (retirement_status.sh --list): bench/run.py, bench/selfhost.py, tests/{compare,golden_lib,ir_roundtrip,
+#   lower_ir,lsp_vscode,native_big_image,selfhost_names,selfhost_parity,x64_yx}.sh, tests/fuzz/fuzz_compile.py
+```
+Check: `tests/clean_install.sh`, `tests/install_selfhost_release.sh`, `tests/selfhost_binary_seed.sh`, `grep -rn target/release/yerux` empty.
+`selfhost_parity.sh --record-oracle` is the only mode that needs a Rust binary; it is deleted with the oracle recording (the
+recorded `tests/expected/oracle/selfhost_parity.txt` stays as a golden).
+
+**4.4. The crate, in one commit** (`git revert` restores it; the `rust-last` tag is the long-term copy)
+```
+git rm -r src/*.rs src/a64 src/lsp src/project src/syntax src/x64 tests/a64_yx/large_conditional.rs Cargo.toml Cargo.lock
+git rm src/c_runtime.h        # after cgen.rs; src/README.md moves to selfhost/README.md; src/project/templates/*.yx moved in 4.0.1
+```
+Check: `git ls-files src` empty (or only what 4.0 relocated), `cargo` not on PATH during `tests/ci.sh`, `tests/clean_install.sh`,
+`tools/retirement_status.sh` prints 0 for `src/*.rs` and Cargo. After this the stdlib key `src/std/<file>` (Phase 3 note) is a logical
+name only and can be renamed in a later commit.
+
+### Not blocked by Rust, but still open
+`tests/selfhost_binary_seed.sh`, `native_from_seed.sh` and `bootstrap.sh` already build and verify without any of the above;
+the pinned 2.2.0 seed needs no `src/` file. The seed chain (Phase 5.1) is the only thing 4.4 puts at risk.
