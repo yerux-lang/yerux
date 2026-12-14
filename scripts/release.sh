@@ -10,11 +10,17 @@ cd "$(dirname "$0")/.."
 out="${1:-dist}"
 target="${2:-}"
 version="$(cat VERSION)"
-cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)"
 if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc[1-9][0-9]*)?$ ]] ||
-   [[ "$version" != "$cargo_version" ]] || ! grep -Fxq "## $version" CHANGELOG.md; then
-  echo "VERSION, Cargo.toml and CHANGELOG.md must agree on the release version" >&2
+   ! grep -Fxq "## $version" CHANGELOG.md; then
+  echo "VERSION must contain a valid release version listed in CHANGELOG.md" >&2
   exit 1
+fi
+if [[ -z ${YERUX_RELEASE_SELFHOST_DIR:-} && ( -n ${YERUX_RELEASE_BIN:-} || -n ${YERUX_RELEASE_RUST:-} ) ]]; then
+  cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)"
+  if [[ "$version" != "$cargo_version" ]]; then
+    echo "VERSION and Cargo.toml must agree on the release version" >&2
+    exit 1
+  fi
 fi
 
 epoch=${SOURCE_DATE_EPOCH:-}

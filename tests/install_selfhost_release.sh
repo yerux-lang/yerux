@@ -9,7 +9,7 @@ name="yerux-self-$version-linux-$arch"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/tools"
-for tool in awk cat chmod cp curl dirname env flock grep gzip ln mkdir mktemp mv pwd realpath rm sha256sum sh tar timeout uname; do
+for tool in awk cat chmod cp curl dirname env find flock grep gzip ln mkdir mktemp mv pwd realpath rm sha256sum sh tar test timeout uname; do
   ln -s "$(type -P "$tool")" "$work/tools/$tool"
 done
 unset YERUX_SELFHOST YERUX_VERSION YERUX_URL YERUX_SHA256 YERUX_RELEASE_BASE_URL
@@ -28,8 +28,15 @@ printf '%s\n' 'bench "native benchmark runner" { assert(1 == 1) }' >"$work/bench
 
 PATH="$work/tools" /bin/sh "$work/$name/install.sh" --prefix "$work/local"
 PATH="$work/tools" YERUX_RELEASE_BASE_URL="file://$mirror" /bin/sh install.sh --prefix "$work/download"
-for prefix in "$work/local" "$work/download"; do
-  [[ $(PATH="$work/tools" "$prefix/bin/yerux" --version) == "yerux $version" ]]
+PATH="$work/tools" YERUX_VERSION="v$version" YERUX_RELEASE_BASE_URL="file://$mirror" \
+  /bin/sh install.sh --prefix "$work/pinned"
+PATH="$work/tools" YERUX_URL="file://$mirror/download/v$version/$name.tar.gz" \
+  /bin/sh install.sh --prefix "$work/direct"
+
+for prefix in "$work/local" "$work/download" "$work/pinned" "$work/direct"; do
+  for flag in version --version -V; do
+    [[ $(PATH="$work/tools" "$prefix/bin/yerux" "$flag") == "yerux $version" ]]
+  done
   [[ $(PATH="$work/tools" "$prefix/bin/yerux-self" --version) == "yerux-self $version" ]]
   [[ $(PATH="$work/tools" "$prefix/bin/yerux" run "$work/smoke.yx") == 42 ]]
   PATH="$work/tools" "$prefix/bin/yerux" test "$work/test.yx" >"$work/test.log"
@@ -39,6 +46,10 @@ for prefix in "$work/local" "$work/download"; do
   PATH="$work/tools" "$prefix/bin/yerux" fmt --stdout tests/fmt/ugly.yx >"$work/formatted"
   cmp tests/fmt/ugly.expected "$work/formatted"
 done
+
+PATH="$work/tools" "$work/download/bin/yerux" doctor >"$work/doctor.log"
+grep -Fxq "yerux $version" "$work/doctor.log"
+grep -Fxq '  native:      ok' "$work/doctor.log"
 
 mkdir -p "$work/app"
 cp tests/modobj/app.yx "$work/app/"
@@ -52,4 +63,36 @@ if PATH="$work/tools" YERUX_URL="file://$dist/$name.tar.gz" YERUX_SHA256=$(print
 fi
 grep -Fq 'checksum mismatch' "$work/refused.log"
 [[ ! -e "$work/refused/bin/yerux" ]]
-printf 'selfhost release install on %s: local, verified download, and checksum rejection ok\n' "$arch"
+for invalid in 0.9.0-rc0 0.9.0-rc01 0.9.0-beta1; do
+  if PATH="$work/tools" YERUX_VERSION="$invalid" YERUX_RELEASE_BASE_URL="file://$mirror" \
+      /bin/sh install.sh --prefix "$work/invalid" >"$work/invalid.log" 2>&1; then
+    echo "accepted invalid release version $invalid" >&2
+    exit 1
+  fi
+  grep -Fxq "invalid release version: $invalid" "$work/invalid.log"
+done
+
+asset="$mirror/download/v$version/$name.tar.gz"
+rm "$asset.sha256"
+if PATH="$work/tools" YERUX_URL="file://$asset" /bin/sh install.sh \
+    --prefix "$work/unverified" >"$work/unverified.log" 2>&1; then
+  echo 'accepted an archive without a checksum' >&2
+  exit 1
+fi
+grep -Fq 'could not download the checksum' "$work/unverified.log"
+[[ ! -e "$work/unverified/bin/yerux" ]]
+
+ln -s "$dist/$name.tar.gz.sha256" "$asset.sha256"
+rm "$asset"
+cp "$dist/$name.tar.gz" "$asset"
+printf 'tampered\n' >>"$asset"
+if PATH="$work/tools" YERUX_RELEASE_BASE_URL="file://$mirror" /bin/sh install.sh \
+    --prefix "$work/download" >"$work/tampered.log" 2>&1; then
+  echo 'accepted a tampered archive' >&2
+  exit 1
+fi
+grep -Fq 'checksum mismatch' "$work/tampered.log"
+cmp "$work/local/bin/yerux" "$work/download/bin/yerux"
+[[ $(PATH="$work/tools" "$work/download/bin/yerux" run "$work/smoke.yx") == 42 ]]
+
+printf 'selfhost release install on %s: local, latest, pinned, direct, and checksum rejection ok\n' "$arch"

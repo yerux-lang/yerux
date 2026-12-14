@@ -81,6 +81,23 @@ Para incluir Git bajo Wine, añade Git for Windows a `WINEPATH` y pasa
 `--git`. Quedan pendientes las herramientas auxiliares y el instalador
 de release.
 
+### Pruebas con el bundle de Windows
+
+Ejecuta `bash tests/win_smoke.sh` desde Git Bash en Windows o desde Linux con Wine.
+Las pruebas usan `target/yerux-windows-x64/yerux.exe`. Para un bundle en otra ruta,
+define `YERUX_WINDOWS_BUNDLE`. En Linux puedes indicar el ejecutable de Wine con `WINE`.
+
+`python3 tests/windows_pe_audit.py --match 'pe_fs|io_exit'` comprueba la
+compilación. Para probar la carga y ejecución en Windows Server 2022 con la
+[VM local](WINDOWS.md#corpus-on-windows-server-2022), elige
+`bash tests/windows_vm_smoke.sh --boot` o
+`python3 tests/windows_vm_corpus.py '^(pe_fs|io_exit)$'`. El corpus gestiona
+el arranque y apagado de la VM y requiere que esté apagada al iniciarse.
+
+El smoke de la VM usa `SELFHOST_BIN_DIR` (por defecto `target/selfhost-native`)
+para obtener las salidas de referencia en Linux y verifica la reubicación de
+las imágenes en Windows. El emisor selfhost todavía carece de tablas de unwind.
+
 ## Imagen y ABI
 
 - Reutilizar la selección de instrucciones x64, el IR y los parches de saltos

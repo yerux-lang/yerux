@@ -5,7 +5,6 @@ import base64
 from collections import Counter
 import fcntl
 import json
-import os
 from pathlib import Path
 import re
 import shutil
@@ -17,7 +16,9 @@ import urllib.request
 import uuid
 import zipfile
 
-ROOT = Path(__file__).resolve().parents[1]
+from windows_bundle import (ROOT, add_compiler_arguments, build_command, compiler_command,
+                            compiler_env, pe_rejection)
+
 EXPECTED = ROOT / "tests/expected"
 # These goldens require POSIX paths, permissions, errors, process commands,
 # signals or /proc. Portable goldens still count if the PE backend rejects them.
@@ -42,12 +43,12 @@ def pack(out, job, batches, cases):
     batches.append((batch, len(cases)))
 
 
-def stage(out, job, patterns, batch_size, batches):
+def stage(compiler, out, job, patterns, batch_size, batches):
     cases = []
     built = 0
     rejected = Counter()
     excluded = []
-    env = {**os.environ, "YERUX_LOCS": "1"}
+    env = compiler_env()
     for source in sorted((ROOT / "tests").glob("*.yx")):
         name = source.stem
         golden = EXPECTED / (name + ".out")
@@ -61,13 +62,12 @@ def stage(out, job, patterns, batch_size, batches):
             continue
         exe = out / (name + ".exe")
         build = subprocess.run(
-            [ROOT / "target/release/yerux", "build", source.relative_to(ROOT),
-             "--native", "--target", "windows", "-o", exe],
+            build_command(compiler, source.relative_to(ROOT), exe),
             env=env, cwd=ROOT, capture_output=True, text=True, timeout=60,
         )
         if build.returncode:
             message = next(iter(build.stderr.splitlines()), f"compiler exited {build.returncode}")
-            reason = message.split(" (used by function", 1)[0].split(" is not supported", 1)[0]
+            reason = pe_rejection(build.stderr.splitlines()) or message
             rejected[reason] += 1
             print(f"REJECT {name} {message}", flush=True)
             continue
@@ -191,12 +191,14 @@ def run(vm, job, batches, deadline):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("patterns", nargs="*", help="select programs by regex")
+    add_compiler_arguments(parser)
     parser.add_argument("--vm", type=Path, default=Path.home() / "vm-windows")
     parser.add_argument("--batch-size", type=int, default=32, help="programs per VM job")
     parser.add_argument("--deadline", type=int, default=720, help="timeout per VM job in seconds")
     args = parser.parse_args()
     if args.batch_size < 1:
         parser.error("--batch-size must be positive")
+    compiler = compiler_command(parser, args)
     vm = args.vm.resolve()
     job = "yerux-corpus-" + uuid.uuid4().hex
     signal.signal(signal.SIGTERM, stop)
@@ -206,7 +208,7 @@ def main():
         out.mkdir()
         batches = []
         try:
-            count = stage(out, job, args.patterns, args.batch_size, batches)
+            count = stage(compiler, out, job, args.patterns, args.batch_size, batches)
             if not count:
                 return 2
             print(f"Job {job}", flush=True)

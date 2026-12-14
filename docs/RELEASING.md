@@ -49,17 +49,16 @@ source tree. Set `SOURCE_DATE_EPOCH` explicitly when comparing an export with
 a checkout. Use the same GNU tar and gzip versions to compare bytes. Binary
 reproducibility across independent compiler builds is a separate check.
 
-For a local packaging check, reuse an existing binary for the selected target:
+To check local packaging with an existing Linux x86-64 selfhost installation:
 
 ```sh
-YERUX_RELEASE_BIN="$PWD/target/release/yerux" scripts/release.sh /tmp/yerux-dist
-bash tests/dist.sh
+bash tests/dist_selfhost.sh target/selfhost-native
 ```
 
-`YERUX_RELEASE_BIN` skips Cargo and still checks the version and, for an
-explicit Linux target, runs the native smoke test. The tagged workflow builds
-its own binaries. `tests/dist.sh` uses the existing host release binary and
-checks byte identity, checksums and installation, including the Linux formatter.
+The test checks byte identity, checksums and installation from the archive and a local release mirror.
+It runs the installed compiler and formatter with a minimal PATH. The tagged workflow rebuilds and
+tests each Linux architecture. To test packaging and installing the legacy Rust archive, run
+`YERUX=target/release/yerux bash tests/dist.sh`.
 
 ## Publish a release
 
