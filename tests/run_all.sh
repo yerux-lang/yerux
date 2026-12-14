@@ -155,6 +155,7 @@ AUX=(
   "webkv|bash tests/webkv.sh"
   "http_server|bash tests/http_server.sh"
   "channel_idle|bash tests/channel_idle.sh"
+  "conc_stress|bash tests/conc_stress.sh"
   "framework_app|bash tests/framework_app.sh"
   "native_shake|bash tests/native_shake.sh"
   "minidb|bash tests/minidb.sh"

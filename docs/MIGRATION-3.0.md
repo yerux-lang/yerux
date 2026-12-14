@@ -452,7 +452,7 @@ instruments C. The native backend emits its own ELF with no instrumentation, so 
 deleted with the C route (Phase 2). What remains for races: the concurrency programs run natively against their goldens in
 `run_all.sh`, plus `tests/threads_stress.sh` and `tests/channel_idle.sh`.
 
-**Proposal (not implemented): `tests/conc_stress.sh`, the native substitute.** A race shows up natively as a wrong or varying
+**Implemented: `tests/conc_stress.sh`, the native substitute** (a `run_all.sh` row; 13 programs, about 7 s for 5 rounds, about 40 s for the default 30; `CONC_STRESS_ROUNDS` or the first argument sets it; not in `--fast`). A race shows up natively as a wrong or varying
 result, a hang, a crash or a leak, so run what TSan ran, repeatedly and under different schedules, with the checks the native
 backend does have:
 1. every `tests/conc_*.yx`, `tests/concurrency*.yx` and `tests/thread_pool.yx` (14 programs; skip the ones whose golden exit code is 101,
