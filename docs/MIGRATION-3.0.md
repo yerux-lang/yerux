@@ -216,7 +216,7 @@ Still verified through the C backend or `cc` (the list of what is left):
 | Script | Uses | Runs in `tests/ci.sh` | To do |
 |---|---|---|---|
 | `selfhost_codegen.sh`, `selfhost_project.sh`, `selfhost_test.sh`, `selfhost_package.sh`, `selfhost_diagnostics.sh` | **migrated**: native driver, no Rust seed, no `--backend-c`, saved goldens (`tests/selfhost/test_runner/`); now in the `run_all.sh` script list | yes | none. the generated-C/bootstrap half (`selfhost_codegen_c.sh`) was deleted in Phase 2 |
-| `selfhost_stage2.sh`, `separate.sh` | **migrated**: native driver, saved goldens; the C fixpoint and the `--separate` cache scripts were deleted in Phase 2. `--separate` has no native flag: module objects (`obj build` + `--obj`) replace it | skipped in `ci.sh` no more | none |
+| `selfhost_stage2.sh`, `separate.sh` | **migrated**: native driver, saved goldens; the C fixpoint and the `--separate` cache scripts were deleted in Phase 2. `--separate` has no native flag: the workflow is `yerux obj build MOD.yx -o MOD.yxo`, then `yerux build app.yx --obj MOD.yxo`, and the driver's error for `--separate` says so | skipped in `ci.sh` no more | none |
 | `doctests.sh` | `DOCTEST_BACKEND=selfhost` (legacy C mode) | yes, in native mode | drop the `selfhost`/`c` modes |
 | `fmt.sh`, `http.sh`, `json.sh`, `io_targets.sh` | **migrated** to native (the ASan/C legs are dropped; fmt compares `yerux ir` before/after formatting, in parallel, ~7 min). Open gaps found: (1) fixed: the selfhost formatter now lexes interpolations that hold string literals and spaces open range patterns (`100.. =>`) like the Rust one, so `tests/fmt/selfhost_gaps.txt` is empty; (2) `--target windows` does not exist in `yerux-self`, so the Windows/PE half of `io_targets` is not checked (Rust only) | yes | fix the formatter gap; port the PE target |
 | `broken_pipe.sh`, `tsan_concurrency.sh`, `dist.sh` | C build, TSan through `cc`, or Rust-only flags | skipped (`RUST_ONLY`) | no native sanitizer yet; the rest can move to native |
@@ -447,11 +447,23 @@ in 1.4 s (x86-64), 1.9 s (aarch64); `python3 tests/fuzz_parse.py --edge-only` ru
 uses `FUZZ_PARSE_BIG=3000`). The message
 for a source that is not valid UTF-8 has no `error:` prefix (`could not read FILE: stream did not contain valid UTF-8`).
 
-**Not viable: `tsan_concurrency`.** It compiles each `tests/conc_*.yx` to C and builds it with `cc -fsanitize=thread`; ThreadSanitizer
-instruments C. The native backend emits its own ELF with no instrumentation, so there is nothing to run TSan on without the C
-backend. What remains for races: the concurrency programs run natively against their goldens in `run_all.sh`, plus
-`tests/threads_stress.sh` and `tests/channel_idle.sh`. A native race detector (happens-before checks in the emitter) is the real
-replacement and does not exist yet; the script stays in `RUST_ONLY` until the C backend goes, then it is retired.
+**Not viable as such: `tsan_concurrency`.** It compiled each `tests/conc_*.yx` to C and built it with `cc -fsanitize=thread`; ThreadSanitizer
+instruments C. The native backend emits its own ELF with no instrumentation, so there is nothing to run TSan on. The script was
+deleted with the C route (Phase 2). What remains for races: the concurrency programs run natively against their goldens in
+`run_all.sh`, plus `tests/threads_stress.sh` and `tests/channel_idle.sh`.
+
+**Proposal (not implemented): `tests/conc_stress.sh`, the native substitute.** A race shows up natively as a wrong or varying
+result, a hang, a crash or a leak, so run what TSan ran, repeatedly and under different schedules, with the checks the native
+backend does have:
+1. every `tests/conc_*.yx`, `tests/concurrency*.yx` and `tests/thread_pool.yx` (14 programs; skip the ones whose golden exit code is 101,
+   as `tsan_concurrency` did), built natively once with `--native-debug-alloc`;
+2. each run 30 times: with all CPUs, pinned to one CPU (`taskset -c 0`, forces preemption points) and with two (`taskset -c 0,1`);
+   every run must equal the golden stdout and exit code, finish under the timeout (a hang is a failure) and end with `live: 0`
+   (leak or double free), and the 90 runs of one program must give one distinct output;
+3. fast mode runs 5 rounds (the three schedules once), full mode 30; add it to `run_all.sh` as a normal script row (no `RUST_ONLY`).
+It does not find a race that never changes an observable result, which TSan does; the honest statement is "stress under varied
+scheduling, no happens-before checking". A real replacement (happens-before checks in the emitter or a lock-order checker in the
+runtime, behind a debug flag) is a separate project and is not planned for 3.0.0.
 
 ## RUST_ONLY migration: ffi_native, panic_trace, gdb_native, pe_layout, lsp_real
 
