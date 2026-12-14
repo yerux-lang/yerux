@@ -363,10 +363,11 @@ resolves transitive path and Git dependencies, updates lockfiles under a
 native file lock and checks them in `--locked` mode. Git dependencies
 require Git for Windows.
 
-The `windows-selfhost` CI job consumes the Linux-built bundle on Windows
-x64. It checks version, diagnostics, build and run with Unicode paths,
-then adds Git to PATH for the Git dependency test. Recursive source
-discovery and a Windows stage rebuild gate remain open. [PE runtime and bundle](WINDOWS_SELFHOST.md)
+The `windows-selfhost` CI job runs the Linux-built bundle on Windows x64.
+It checks manifest edits and locked builds, tests and benchmarks in
+Unicode paths, including recursive discovery for benchmarks. It adds Git
+to PATH to check that an explicit update advances the pinned revision.
+A Windows stage rebuild gate remains open. [PE runtime and bundle](WINDOWS_SELFHOST.md)
 
 ### Phase 4: delete the Rust implementation
 
@@ -403,7 +404,7 @@ One commit per bullet, in this order:
 
 | Risk | Why | Mitigation |
 |---|---|---|
-| **Windows host compiler** | Windows x64 bundle supports standalone sources | ship after the native Windows job passes and the remaining project and packaging work is complete |
+| **Windows host compiler** | Windows x64 bundle supports standalone sources and locked projects | ship after the native Windows job passes and Windows release packaging is complete |
 | **macOS host** | `install.sh` has no macOS path | document the supported hosts in the release notes |
 | **Seed chain** | after Rust is gone the signed seed is the only root; a seed that cannot compile the new sources breaks every fresh checkout | Phase 5.1; keep `legacy/rust-2.x` and the `rust-last` tag so an old seed can be rebuilt; never delete a released seed |
 | **Coverage lost in the port** | `tests/lsp.rs` (28 tests), `project_cli.rs`, the C-output ASan/UBSan, `disasm_check`, `a64` differential | Phase 0.3 and the Phase 1 table decide each one in writing; none is deleted without a named replacement or an explicit "dropped" line in the CHANGELOG |

@@ -1227,34 +1227,40 @@ fn block_program(parsed: view ast.AstReader, selected: Int) -> String {
 
 struct TestCounts { passed: Int, failed: Int }
 
-fn run_test_program(exe: view String, name: view String, counts: mut TestCounts) {
+fn run_test_program(exe: view String, name: view String, windows: Bool, counts: mut TestCounts) {
   var args = List<String>.new()
   var program = String.from(exe)
-  if on_path("timeout") {
+  if !windows && on_path("timeout") {
     args.push(String.from("--kill-after=1s"))
     args.push(String.from("30s"))
     args.push(String.from(exe))
     program = String.from("timeout")
   }
-  match process.run(program, args) {
+  let result = if windows { process.run_timeout(exe, args, 30000) } else { process.run(program, args).map(|output| Some(move output)) }
+  match result {
     Err(error) => {
       counts.failed = counts.failed + 1
       print("  FAIL  {name}")
       print("        {error.message}")
     }
-    Ok(result) => {
-      if result.status.code == 0 {
+    Ok(None) => {
+      counts.failed = counts.failed + 1
+      print("  FAIL  {name}")
+      print("        timed out after 30 seconds")
+    }
+    Ok(Some(output)) => {
+      if output.status.code == 0 {
         counts.passed = counts.passed + 1
         print("  ok    {name}")
       } else {
         counts.failed = counts.failed + 1
         print("  FAIL  {name}")
-        if result.status.signal != 0 { print("        signal {result.status.signal}") }
-        else { print("        exit code {result.status.code}") }
-        for line in result.stdout.trim_end().split("\n") {
+        if output.status.signal != 0 { print("        signal {output.status.signal}") }
+        else { print("        exit code {output.status.code}") }
+        for line in output.stdout.trim_end().split("\n") {
           if line.len() > 0 { print("        | {line}") }
         }
-        for line in result.stderr.trim_end().split("\n") {
+        for line in output.stderr.trim_end().split("\n") {
           if line.len() > 0 { print("        ! {line}") }
         }
       }
@@ -1340,12 +1346,12 @@ fn block_file(build: mut Build, source: view String, shown: view String, filter:
   }
   if wanted.len() == 0 { return }
   print(shown)
-  let exe = path.join(build.work, "test-bin")
+  let exe = host.stage(build.work, "test-bin")
   for decl in wanted {
     let name = ast.name_at(parsed.nodes, decl, 0)
     if write(cache, block_program(parsed, decl)) && compile_cached(build, source, entry, exe, mode) {
       if runs > 0 { run_bench_program(exe, name, runs, counts) }
-      else { run_test_program(exe, name, counts) }
+      else { run_test_program(exe, name, build.windows, counts) }
     } else {
       counts.failed = counts.failed + 1
       print("  FAIL  {name}")
@@ -1354,8 +1360,32 @@ fn block_file(build: mut Build, source: view String, shown: view String, filter:
   }
 }
 
+fn scan_windows_sources(input: view String, files: mut List<String>, top_level: Bool, keyword: view String) -> Result<Int, io.IoError> {
+  let entries = fs.read_dir_entries_utf8(input)?
+  for entry in entries {
+    let file = path.join(input, entry.name)
+    if entry.kind == fs.FileKind.File && entry.name.ends_with(".yx") {
+      if keyword.len() == 0 || uses_word(read_text(file), keyword) { files.push(move file) }
+    } else if entry.kind == fs.FileKind.Dir && !top_level && !entry.name.starts_with(".") &&
+        entry.name != "target" && entry.name != "node_modules" {
+      let found = scan_windows_sources(file, files, false, keyword)?
+    }
+  }
+  return Ok(0)
+}
+
 fn source_files(input: view String, files: mut List<String>, top_level: Bool, keyword: view String) -> Bool {
   if fs.is_file(input) { files.push(String.from(input)); return true }
+  if host.windows_path(input) {
+    var found = List<String>.new()
+    match scan_windows_sources(input, found, top_level, keyword) {
+      Err(error) => { report("discovering source files in {input}", error.message); return false }
+      Ok(scanned) => {}
+    }
+    found.sort()
+    for file in found { files.push(String.from(file)) }
+    return true
+  }
   var root = String.from(input)
   if root != "." && !root.starts_with("/") && !root.starts_with("./") { root = "./{input}" }
   var args = List<String>.new()
@@ -1427,13 +1457,22 @@ fn run_blocks(cli: view List<String>) -> Int {
     i = i + 1
   }
   if locked && paths.len() > 0 { let shown = cli_help.usage_error(kind); return 2 }
-  let cwd = match working_directory() {
-    None => { return 1 }
-    Some(root) => move root
-  }
   let stages = match host.executable() {
     Err(error) => { report("locating stage binaries", error.message); return 1 }
     Ok(exe) => host.parent(exe)
+  }
+  let windows = host.windows_path(stages)
+  var cwd = String.new()
+  if windows {
+    match host.canonical_directory(".") {
+      Err(error) => { report("locating working directory", error.message); return 1 }
+      Ok(root) => { cwd = move root }
+    }
+  } else {
+    match working_directory() {
+      None => { return 1 }
+      Some(root) => { cwd = move root }
+    }
   }
   let runtime = path.join(stages, "runtime")
   var emitter = String.new()
@@ -1462,15 +1501,21 @@ fn run_blocks(cli: view List<String>) -> Int {
     if locked { report("--locked", "a Yerux project is required"); return 2 }
     if paths.len() == 0 { paths.push(String.from(".")) }
     for input in paths {
-      if !source_files(input, files, false, kind) { let shown = cli_help.usage_error(kind); return 2 }
+      var location = String.from(input)
+      if windows {
+        match host.absolute(cwd, input) {
+          Err(error) => { report(input, error.message); return 1 }
+          Ok(file) => { location = move file }
+        }
+      }
+      if !source_files(location, files, false, kind) { let shown = cli_help.usage_error(kind); return 2 }
     }
   }
-  if !bench && !on_path("timeout") { io.eprintln("yerux-self: timeout not found: tests run without a time limit") }
+  if !windows && !bench && !on_path("timeout") { io.eprintln("yerux-self: timeout not found: tests run without a time limit") }
   var counts = TestCounts { passed: 0, failed: 0 }
-  var args = List<String>.new()
   for shown in files {
     var source = String.from(shown)
-    let absolute = path.normalize(path.join(cwd, shown))
+    let absolute = if windows { String.from(shown) } else { path.normalize(path.join(cwd, shown)) }
     let root = project_root(absolute)
     if !root.eq(project) {
       project = String.from(root)
@@ -1486,27 +1531,18 @@ fn run_blocks(cli: view List<String>) -> Int {
         Some(resolved) => { source = move resolved }
       }
     }
-    args.clear()
-    args.push(String.from("-d"))
-    match invoke("mktemp", args, "creating test directory") {
+    match build_work(cwd, "", windows) {
       None => { return 1 }
       Some(created) => {
         var build = Build {
-          runtime: String.from(runtime), stages: String.from(stages), native_emitter: String.from(emitter), direct_ast: false, windows: false,
-          root: path.parent(source),
+          runtime: String.from(runtime), stages: String.from(stages), native_emitter: String.from(emitter), direct_ast: false, windows: windows,
+          root: host.parent(source),
           packages: copy_packages(packages), overlays: List<SourceOverlay>.new(), routes: String.new(), imported: String.new(),
-          work: created.slice(0, created.len() - 1), seen: List<String>.new(), object_files: List<String>.new(),
+          work: move created, seen: List<String>.new(), object_files: List<String>.new(),
           diagnostics: false, debug: false, debug_alloc: false, dwarf: false, optimize: optimize, full_ir: false,
         }
         block_file(build, source, shown, filter, mode, runs, counts)
-        args.clear()
-        args.push(String.from("-rf"))
-        args.push(String.from("--"))
-        args.push(String.from(build.work))
-        match invoke("rm", args, "removing test directory") {
-          None => { return 1 }
-          Some(ok) => {}
-        }
+        if !remove_work(build.work) { return 1 }
       }
     }
   }
