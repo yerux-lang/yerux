@@ -2,11 +2,50 @@
 """Smoke-test the Windows PE compiler on Windows or through Wine on Linux."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import json
 import os
 from pathlib import Path, PureWindowsPath
 import shutil
 import subprocess
 import tempfile
+
+
+def check_lsp(command, env, directory, windows_sources):
+    uri = (windows_sources / "buffer café.yx").as_uri()
+    source = "import message\nfn main(){print(message.number())}\n"
+    messages = [
+        {"id": 1, "method": "initialize", "params": {}},
+        {"method": "textDocument/didOpen", "params": {"textDocument": {
+            "uri": uri, "version": 1, "languageId": "yerux", "text": source}}},
+        {"id": 2, "method": "textDocument/definition", "params": {
+            "textDocument": {"uri": uri}, "position": {"line": 1, "character": 25}}},
+        {"id": 3, "method": "textDocument/formatting", "params": {
+            "textDocument": {"uri": uri}, "options": {"tabSize": 2, "insertSpaces": True}}},
+        {"id": 4, "method": "shutdown"},
+        {"method": "exit"},
+    ]
+    frames = bytearray()
+    for message in messages:
+        body = json.dumps({"jsonrpc": "2.0", **message}).encode()
+        frames.extend(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+    result = subprocess.run([*command, "lsp", "--stdio"], cwd=directory, env=env, input=frames,
+                            capture_output=True, timeout=60, check=True)
+    replies = {}
+    diagnostics = []
+    data = result.stdout
+    while data:
+        header, data = data.split(b"\r\n\r\n", 1)
+        size = int(header.removeprefix(b"Content-Length: "))
+        response = json.loads(data[:size])
+        data = data[size:]
+        if "id" in response:
+            replies[response["id"]] = response["result"]
+        elif response["method"] == "textDocument/publishDiagnostics":
+            diagnostics.append(response["params"]["diagnostics"])
+    assert replies[1]["capabilities"]["definitionProvider"] and replies[4] is None
+    assert diagnostics == [[]], diagnostics
+    assert replies[2]["uri"] == (windows_sources / "message.yx").as_uri(), replies[2]
+    assert "fn main() {" in replies[3][0]["newText"], replies[3]
 
 
 def main():
@@ -92,6 +131,45 @@ def main():
         with hello.open("rb") as image:
             assert image.read(2) == b"MZ"
         assert run(hello).stdout == "hola mundo\n"
+
+        tools = sources / "tools café"
+        tools.mkdir()
+        example = tools / "demo.yx"
+        example.write_text("fn main(){let answer=42;print(answer)}\n", encoding="utf-8")
+        file = r"tools café\demo.yx"
+        assert "Id:666e" in run(yerux, "tokens", file).stdout
+        assert "1:Id:666e" in run(yerux, "tokens-positioned", file).stdout
+        assert "File([Item" in run(yerux, "ast-file", file).stdout
+        assert "symbol:@:main:function:private:main" in run(yerux, "resolve-file", file).stdout
+        assert "type:answer:Int" in run(yerux, "types-file", file).stdout
+        (sources / "expression.yx").write_text("1+2\n", encoding="utf-8")
+        (sources / "statement.yx").write_text("while true { break }\n", encoding="utf-8")
+        assert "Bin(2b,Int(1),Int(2))" in run(yerux, "ast-expr", "expression.yx").stdout
+        assert "While(" in run(yerux, "ast-stmt", "statement.yx").stdout
+        assert "answer" in run(yerux, "locals-file", file).stdout
+        assert "fn f0 main(" in run(yerux, "ir", file, "--full", "--no-opt").stdout
+        formatted = run(yerux, "fmt", "--stdout", file).stdout
+        assert "let answer = 42" in formatted
+        run(yerux, "fmt", "--check", tools.name, status=1)
+        run(yerux, "fmt", tools.name)
+        assert example.read_text(encoding="utf-8") == formatted
+        run(yerux, "fmt", "--check", tools.name)
+        module = tools / "message.yx"
+        module.write_text("/// A number.\npub fn number() -> Int { return 42 }\n", encoding="utf-8")
+        run(yerux, "doc", tools.name, "-o", r"docs\md")
+        assert "A number." in (sources / "docs/md/message.md").read_text(encoding="utf-8")
+        run(yerux, "doc", "--html", r"tools café\message.yx", "-o", r"docs\html")
+        assert "message.html" in (sources / "docs/html/index.html").read_text(encoding="utf-8")
+        archive = r"tools café\message.yxo"
+        run(yerux, "obj", "build", r"tools café\message.yx", "-o", archive)
+        assert "entry message.yx" in run(yerux, "obj", "info", archive).stdout
+        assert "up to date" in run(yerux, "obj", "check", archive).stdout
+        (sources / "app.yx").write_text("import message\nfn main() { print(message.number()) }\n",
+                                         encoding="utf-8")
+        assert run(yerux, "run", "app.yx", "--obj", archive).stdout == "42\n"
+        shutil.copyfile(module, sources / "message.yx")
+        command = [str(yerux)] if not args.wine else [args.wine, str(yerux)]
+        check_lsp(command, env, sources, windows_sources)
 
         (sources / "message.yx").write_text(
             'pub fn greeting() -> String { return String.from("café 東京") }\n', encoding="utf-8"

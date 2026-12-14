@@ -8,6 +8,7 @@ import std.path
 import std.process
 import front.ast
 import front.locals
+import tooling.host
 
 struct Input { bytes: [UInt8; 4096], at: Int, end: Int }
 
@@ -237,7 +238,7 @@ fn lex_source(stages: view String, work: view String, source: view String) -> Op
   args.push(String.from(file))
   args.push(String.from("--positioned"))
   args.push(String.from("--columns"))
-  match process.run(path.join(stages, "lexer"), args) {
+  match process.run(host.stage(stages, "lexer"), args) {
     Err(error) => { return None }
     Ok(output) => { return Some(move output) }
   }
@@ -255,7 +256,7 @@ fn syntax(stages: view String, work: view String, source: view String) -> Option
   var args = List<String>.new()
   args.push(String.from(tokens))
   args.push(String.from("--build"))
-  match process.run(path.join(stages, "parser"), args) {
+  match process.run(host.stage(stages, "parser"), args) {
     Err(error) => { return None }
     Ok(output) => {
       if output.status.code != 0 { return Some(diagnostic_rows(output.stdout, source, "")) }
@@ -283,6 +284,10 @@ fn document_filename(uri: view String) -> Option<String> {
     filename.push_byte(byte)
   }
   if !io.valid_utf8(filename) { return None }
+  if filename.starts_with("/") && filename.len() >= 4 && filename.byte(2) == 58 {
+    let local = filename.slice(1, filename.len())
+    if host.windows_path(local) { return Some(path.normalize(local)) }
+  }
   return Some(path.normalize(filename))
 }
 
@@ -319,7 +324,7 @@ fn check_document(stages: view String, work: view String, document: view Documen
       args.push(String.from(filename))
       args.push(path.join(work, "document.yx"))
       if !append_overlays(args, work, filename, documents) { return None }
-      match process.run(path.join(stages, "yerux-self"), args) {
+      match process.run(host.stage(stages, "yerux-self"), args) {
         Ok(output) => {
           if output.status.code == 0 || output.status.code == 1 {
             // A failed import can stop discovery early. Keep the previous dependencies until a complete check.
@@ -468,10 +473,12 @@ fn local_module(filename: view String, module: view String) -> String {
 fn file_uri(filename: view String) -> String {
   let digits = String.from("0123456789ABCDEF")
   var uri = String.from("file://")
+  let drive = host.windows_path(filename) && filename.byte(1) == 58
+  if drive { uri.push_byte(47) }
   for i in 0..filename.len() {
     let b = filename.byte(i)
     if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) ||
-        b == 47 || b == 45 || b == 46 || b == 95 || b == 126 {
+        (drive && i == 1) || b == 47 || b == 45 || b == 46 || b == 95 || b == 126 {
       uri.push_byte(b)
     } else {
       uri.push_byte(37)
@@ -571,7 +578,7 @@ fn imported_location(document: view Document, documents: view List<Document>, mo
       args.push(String.from("__lsp-import"))
       args.push(move filename)
       args.push(String.from(module))
-      let target = match process.run(path.join(stages, "yerux-self"), args) {
+      let target = match process.run(host.stage(stages, "yerux-self"), args) {
         Ok(output) => {
           if output.status.code != 0 { return String.from("null") }
           String.from(output.stdout)
@@ -627,7 +634,7 @@ fn binding_location(document: view Document, tokens: view String, name: view Str
   var args = List<String>.new()
   args.push(move token_file)
   args.push(String.from("--bindings"))
-  match process.run(path.join(stages, "parser"), args) {
+  match process.run(host.stage(stages, "parser"), args) {
     Err(error) => {}
     Ok(output) => {
       if output.status.code != 0 { return String.from("null") }
@@ -769,7 +776,7 @@ fn fill_scope(sc: mut Scope, stages: view String, work: view String, raw: view S
   var args = List<String>.new()
   args.push(String.from(token_file))
   args.push(String.from("--bindings"))
-  match process.run(path.join(stages, "parser"), args) {
+  match process.run(host.stage(stages, "parser"), args) {
     Err(error) => {}
     Ok(output) => {
       if output.status.code != 0 { return }
@@ -1308,7 +1315,7 @@ fn import_target(document: view Document, module: view String, stages: view Stri
       args.push(String.from("__lsp-import"))
       args.push(move filename)
       args.push(String.from(module))
-      match process.run(path.join(stages, "yerux-self"), args) {
+      match process.run(host.stage(stages, "yerux-self"), args) {
         Ok(output) => { if output.status.code == 0 { return String.from(output.stdout) } }
         Err(error) => {}
       }
@@ -1923,7 +1930,7 @@ fn types_of(source: view String, uri: view String, documents: view List<Document
       args.push(String.from(filename))
       args.push(String.from(buffer))
       if !append_overlays(args, work, filename, documents) { return None }
-      match process.run(path.join(stages, "yerux-self"), args) {
+      match process.run(host.stage(stages, "yerux-self"), args) {
         Err(error) => { return None }
         Ok(output) => {
           if output.status.code != 0 && output.status.code != 1 { return None }
@@ -2507,7 +2514,7 @@ fn formatting(id: view String, params: view json.Value, documents: view List<Doc
     if fs.write(file, document.source).is_err() { return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":[]}}" }
     var args = String.from("fmt --stdout").split(" ")
     args.push(move file)
-    match process.run(path.join(stages, "yerux-self"), args) {
+    match process.run(host.stage(stages, "yerux-self"), args) {
       Ok(output) => {
         if output.status.code != 0 || output.stdout == document.source { return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":[]}}" }
         match token_signature(stages, work, document.source) {
@@ -2956,13 +2963,20 @@ fn run(stages: view String, work: view String) -> Int {
 }
 
 fn main() {
-  let executable = env.current_exe()
+  let executable = host.executable()
   let stages = match move executable {
-    Ok(file) => path.parent(file)
+    Ok(file) => host.parent(file)
     Err(error) => { io.exit(1); return }
   }
   var args = List<String>.new()
   args.push(String.from("-d"))
+  if host.windows_path(stages) {
+    match host.temp_directory() {
+      Err(error) => { io.eprintln(error.message); io.exit(1) }
+      Ok(work) => { io.exit(run(stages, work)) }
+    }
+    return
+  }
   match process.run("mktemp", args) {
     Err(error) => { io.exit(1) }
     Ok(output) => {
