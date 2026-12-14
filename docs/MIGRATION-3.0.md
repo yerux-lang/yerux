@@ -488,9 +488,9 @@ and `stdlib/prelude*.yx`, the command table is `data/cli_commands.tsv`. The one 
 
 **Do first, as non-deleting commits (4.0):**
 
-1. Move `src/project/templates/*.yx` to `data/project-templates/` (`selfhost/bootstrap.sh` line `cp src/project/templates/*.yx`,
+1. ~~Move `src/project/templates/*.yx` to `data/project-templates/`~~ done (`selfhost/bootstrap.sh` line `cp src/project/templates/*.yx`,
    `src/project/templates.rs` `include_str!` until 4.4, `tests/selfhost_project_templates.sh` if it names the path).
-2. Read the version from `VERSION` only: `scripts/release.sh` (lines 13-16) and `tests/dist.sh` (lines 8-15) compare against
+2. ~~Read the version from `VERSION` only~~ done (`scripts/release.sh` and `tests/dist.sh` no longer read `Cargo.toml`; the Rust crate's own `CARGO_PKG_VERSION` stays until 4.4). Was: `scripts/release.sh` (lines 13-16) and `tests/dist.sh` (lines 8-15) compare against
    `Cargo.toml`; after 4.4 that file is gone. CHANGELOG and `VERSION` keep the check.
 3. Re-point the Windows host scripts that run the Rust `yerux.exe` (`tests/win_smoke.sh`, `windows_vm_smoke.sh`,
    `windows_vm_corpus.py`, `windows_pe_audit.py`) at the selfhost bundle, as `tests/windows_selfhost.py` already does.

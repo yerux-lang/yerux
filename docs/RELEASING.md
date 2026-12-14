@@ -1,9 +1,9 @@
 # Releasing Yerux
 
 Every compiler binary embeds the version from `VERSION`. Both `yerux --version` and
-`yerux version` print it. To prepare a release, set the same version in `VERSION`
-and `Cargo.toml`, refresh the package entry in `Cargo.lock` with `cargo check`,
-and move the relevant `Unreleased` entries in `CHANGELOG.md` under the new
+`yerux version` print it. To prepare a release, set the version in `VERSION` (the only place the
+release scripts and tests read it from; the legacy Rust crate keeps its own `Cargo.toml`
+version until it is deleted, so bump it too if you still build that crate) and move the relevant `Unreleased` entries in `CHANGELOG.md` under the new
 `## X.Y.Z` or `## X.Y.Z-rcN` heading. Start candidate numbers at 1. Commit
 these changes together.
 

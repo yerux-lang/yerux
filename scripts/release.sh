@@ -10,10 +10,9 @@ cd "$(dirname "$0")/.."
 out="${1:-dist}"
 target="${2:-}"
 version="$(cat VERSION)"
-cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)"
 if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc[1-9][0-9]*)?$ ]] ||
-   [[ "$version" != "$cargo_version" ]] || ! grep -Fxq "## $version" CHANGELOG.md; then
-  echo "VERSION, Cargo.toml and CHANGELOG.md must agree on the release version" >&2
+   ! grep -Fxq "## $version" CHANGELOG.md; then
+  echo "VERSION must be a release version (X.Y.Z or X.Y.Z-rcN) with a matching "## VERSION" entry in CHANGELOG.md" >&2
   exit 1
 fi
 
