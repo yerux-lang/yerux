@@ -304,7 +304,7 @@ and older installations without the direct emitter.
 | `build --keep-c` | Compile using C and retain the generated translation unit. |
 | `build --separate`, `run --separate` | Compile and cache C objects, then link them with the C compiler. |
 | `build --stage`, `build --stage2` | Compile a compiler stage with the legacy C runtime, or rebuild the C-based bootstrap stages. |
-| `c`, or `check` and LSP diagnostics on older installations without `lower` | Use the legacy `codegen` stage without invoking a C compiler. |
+| `c`, or `check` and LSP diagnostics on older installations without `lower` | (gone with `codegen.yx`) |
 | `doctor` | Reports whether a C compiler is available for the legacy routes. |
 | Legacy Rust driver and C bootstrap | The explicit Rust installation (`install.sh --rust`) retains its own C backend. `selfhost/bootstrap.sh` also retains the C bootstrap. |
 
@@ -330,7 +330,7 @@ Order inside the phase (each line one commit; `ci.sh` after each):
    C output). **Blocked**: `src/c_runtime.h`, `src/c_selfhost_*.h`, `src/c_selfhost_stage.c`, `src/cgen.rs` and `src/dropscc.rs`
    cannot be deleted alone: `cgen.rs` embeds `c_runtime.h` with `include_str!`, `main.rs` declares `mod cgen`/`mod dropscc`,
    and `ir.rs` uses `dropscc::HeapNode`, so removing them breaks `cargo build` until the Rust compiler is cut (Phase 3/4).
-   `selfhost/codegen.yx` (the C generator in Yerux) is still a stage of `selfhost_stages` and has no consumer: remove it with them.
+   `selfhost/codegen.yx` (the C generator in Yerux) is **removed** (branch `mejora/claude-3-nocodegen`): out of `selfhost_stages`, `tests/native_matrix.sh` (which builds `selfhost_stages` natively) and the fixed-point stage list. `codegen` moved from `binary_seed_stages` to `optional_seed_stages` in `selfhost/binary-seed.sh`, because the pinned 2.2.0 seed still ships a `codegen` binary that its MANIFEST lists; new installations and seeds do not carry it. `install.sh` no longer requires it.
 5. ~~Drop the ASan column of `tests/run_one.sh`~~ done: the table is `PROGRAM NATIVE ERR`, the legacy branch and `NO_ASAN` are gone.
 
 ### Phase 3: move what is not Rust out of `src/`

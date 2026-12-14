@@ -85,7 +85,7 @@ produce a module rejection. `tests/run_all.sh` runs the comparison.
 
 ## Source layout
 
-The stage programs (`lexer`, `parser`, `resolve`, `types`, `codegen`, `fmt`, `lower`, `yerux-self`, `package_tool`) and
+The stage programs (`lexer`, `parser`, `resolve`, `types`, `fmt`, `lower`, `yerux-self`, `package_tool`) and
 `ir.yx`, `x64.yx`, `a64.yx`, `native.yx` are in `selfhost/`. The modules they share are in folders by role:
 `selfhost/front/` (`ast`, `locals`), `selfhost/check/` (`type_terms`, `ownership`, `comptime`, generated `names`),
 `selfhost/backend/` (`x64alloc`), `selfhost/pkg/` (`semver`, `package_manifest`, `package_git`, `package_resolve`),
@@ -153,7 +153,7 @@ rejections.
 
 ## C code generation
 
-`selfhost/codegen.yx` reads the source AST and runs lexical resolution,
+`selfhost/codegen.yx` (removed; this section is historical, the checks live in `types.yx` and `lower.yx`) read the source AST and runs lexical resolution,
 type checking, and ownership checking. The emitter uses binding IDs for
 locals and expression types for operations. It emits C against
 `src/c_runtime.h`, which the Rust C backend also embeds. Both emitters use
@@ -236,8 +236,7 @@ and reports minimum, median and mean wall time across `--runs N` processes
 (five by default). `--filter TEXT` selects blocks by name.
 
 `check` validates the linked program with the type and ownership checker in
-`lower --check`. Installations without `lower` can use `codegen --check`.
-Both paths exit after checking. The ELF path shares the checks for generic
+`lower --check`. The check exits after checking. The ELF path shares the checks for generic
 function item bounds and expansion and checks user generic bodies again with
 concrete types and const arguments. `ir FILE.yx --full --no-opt` prints the
 unoptimized listing from `lower` to stdout. `fmt [FILE.yx|DIR ...]`
@@ -441,7 +440,7 @@ and flag inventory. The audit covers these entry points:
 | Command | Result with the native installation |
 | --- | --- |
 | `build`, `run`, `test` | Pass with default native ELF output. The smoke test covers exit status and standard streams, project imports and a locked dependency. |
-| `check` | Passes for valid input and reports a type error for invalid input. Uses `lower --check` before IR generation, or `codegen --check` before C generation if `lower` is unavailable. |
+| `check` | Passes for valid input and reports a type error for invalid input. Uses `lower --check` before IR generation. |
 | `fmt` | Passes for files and directory trees, including `--check` and single-file `--stdout`. Uses the installed Yerux formatter and lexer. |
 | `new`, `init` and package commands | `new`, `init`, `add`, `remove`, `lock` and `update` pass through the installed Yerux `package_tool`. The CLI smoke uses path dependencies. The [template test](../tests/selfhost_project_templates.sh) covers the seven templates with local Git repositories. |
 | `doc` | Generates Markdown or HTML API pages and an index from source comments, including for files that do not compile. Uses the Yerux implementation linked into the driver. |

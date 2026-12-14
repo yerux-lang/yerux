@@ -4,9 +4,9 @@
 
 | Folder | Holds | Read |
 |---|---|---|
-| `selfhost/` | the stage entry points (`lexer`, `parser`, `resolve`, `types`, `codegen`, `fmt`, `lower`, `yerux-self`, `package_tool`) and the shared `ir.yx` | |
+| `selfhost/` | the stage entry points (`lexer`, `parser`, `resolve`, `types`, `fmt`, `lower`, `yerux-self`, `package_tool`) and the shared `ir.yx` | |
 | `front/` | `ast.yx`, `locals.yx`: the tree model and binding identities | [front/README.md](front/README.md) |
-| `check/` | `type_terms.yx`, `ownership.yx`, `comptime.yx`, `names.yx`: what `types.yx` and `codegen.yx` build on | [check/README.md](check/README.md) |
+| `check/` | `type_terms.yx`, `ownership.yx`, `comptime.yx`, `names.yx`: what `types.yx` and `lower.yx` build on | [check/README.md](check/README.md) |
 | `backend/` | `x64alloc.yx`: register allocation for `x64.yx` | [backend/README.md](backend/README.md) |
 | `pkg/` | `semver.yx`, `package_*.yx`: manifests, resolution, git sources | [pkg/README.md](pkg/README.md) |
 | `tooling/` | `doc.yx` extracts API documentation and renders Markdown and HTML | [docs/SELFHOST.md](../docs/SELFHOST.md#toolchain-free-cli-audit) |
@@ -57,7 +57,6 @@ file and writes its own, so a stage can be run, diffed and tested alone.
 
 | File | Does | Rust counterpart |
 |---|---|---|
-| `codegen.yx` | checked tree -> C over the production C runtime (the *stage* path) | `src/cgen.rs` |
 | `x64.yx`, `backend/x64alloc.yx` | IR -> x86-64 ELF; linear-scan register allocation | `src/x64.rs`, `src/regalloc.rs` |
 | `a64.yx` | IR -> Linux AArch64 ELF | `src/a64.rs` |
 | `native.yx` | first native backend straight from the tree (a subset; older than `lower` + `x64`) | `src/x64.rs` |
@@ -91,9 +90,8 @@ YERUX_SEED=target/release/yerux bash selfhost/bootstrap-native.sh OUT
 target/selfhost/yerux-self check FILE.yx                   # the self-hosted compiler on a program
 ```
 
-`bootstrap.sh` builds `lexer parser resolve types codegen fmt yerux-self` with the seed, parses every
-`selfhost/*.yx` with the new parser, links each stage with `resolve --bootstrap-link`, lowers it with `codegen`
-and compiles the C with `cc`; `YERUX_CC` picks the compiler.
+`bootstrap.sh` rebuilds the native stages with the signed seed (`codegen.yx`, the C stage generator, was removed:
+seeds up to 2.2.0 still ship a `codegen` binary, which is accepted and never used).
 `bootstrap-native.sh` installs the native stages on Linux x86-64.
 `yerux-self build`, `run`, and `test` use those stages by default. Use
 `--backend-c` for these commands with an installation from `bootstrap.sh`.
@@ -114,7 +112,7 @@ Run a subset with `tests/run_all.sh REGEX`; the selfhost scripts are listed in `
 | `selfhost_types`, `selfhost_diagnostics`, `selfhost_parity` | accepts/rejects and diagnostics equal to `yerux check` (`selfhost_parity.known` is the ratchet) |
 | `selfhost_names` | `check/names.yx` is not stale and does not deny a name the Rust checker knows |
 | `selfhost_fmt` | formatter output |
-| `selfhost_codegen`, `selfhost_stage2` | generated C; generation 1 and 2 are byte-identical (the fixpoint) |
+| `selfhost_stage2` | generation 1 and 2 are byte-identical (the fixpoint) |
 | `ir_roundtrip`, `lower_ir` | `ir.yx` reads/prints what Rust emits; `lower.yx` equals `yerux ir --full --no-opt` |
 | `x64_yx`, `a64_yx`, `selfhost_native`, `selfhost_elf_fixedpoint` | emitted programs behave like the Rust native backend |
 | `selfhost_package`, `selfhost_project` | package and project tools |

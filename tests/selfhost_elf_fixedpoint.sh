@@ -11,7 +11,7 @@ if [[ -z ${SELFHOST_BIN_DIR:-} ]]; then
   bash selfhost/bootstrap-native.sh "$seed"
 fi
 seed=$(realpath -e "$seed")
-stages=(lexer parser resolve x64 a64 lower yerux-self types codegen fmt ir package_tool native lsp)
+stages=(lexer parser resolve x64 a64 lower yerux-self types fmt ir package_tool native lsp)
 runner=$(type -P timeout)
 mkdir "$work/bin"
 for utility in pwd mkdir mv mktemp rm uname realpath; do
