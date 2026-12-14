@@ -4,21 +4,21 @@
 # instruction boundary, and on rip-relative references that leave the data region.
 #   tests/disasm_check.sh            all native-supported examples/*.yx and tests/*.yx
 #   tests/disasm_check.sh --fuzz N   additionally N random programs from tests/fuzz.py
-# Layout (see src/x64.rs): 64-byte ELF header + 2 x 56-byte program headers = 176 bytes, then code,
-# padded with 0x90 to 16 bytes, then data blobs. Blob 0 is "panic: ", so the code region ends
-# at the first occurrence of that string after the header.
+# The programs are lowered with the selfhost driver (`ir --full`) and assembled by selfhost/x64.yx, which reports where the
+# machine code ends (`--layout`): 176 bytes of ELF and program headers, the code, then the data blobs (texts, "panic: ") and
+# the vtables. No Rust compiler is involved; YERUX_BIN picks the driver.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 2
 FUZZ=0
 [ "${1:-}" = "--fuzz" ] && FUZZ="${2:-100}"
-# This checks the layout of the RUST encoder (src/x64.rs), which the selfhost native backend does not share: it needs
-# the Rust compiler (cargo build --release first; ci.sh has done it). YERUX_BIN does not apply.
-Y="$ROOT/target/release/yerux"
-[ -x "$Y" ] || { echo "disasm_check: no $Y (cargo build --release)"; exit 2; }
+. tests/native_bin.sh
+Y="$(native_bin)"
+[ -x "$Y" ] || { echo "disasm_check: no selfhost driver at $Y"; exit 2; }
 TMP="$(mktemp -d /tmp/yerux_disasm.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 command -v objdump >/dev/null || { echo "objdump not found"; exit 2; }
+"$Y" build selfhost/x64.yx -o "$TMP/x64" >/dev/null 2>"$TMP/err" || { echo "disasm_check: cannot build selfhost/x64.yx"; head -3 "$TMP/err"; exit 2; }
 
 progs=()
 for f in examples/*.yx tests/*.yx; do
@@ -43,13 +43,19 @@ for f in "${progs[@]}"; do
   # no-import image. Dynamic ELF images have ELF/program headers before code.
   if grep -q 'extern "C"' "$f"; then skipped=$((skipped+1)); continue; fi
   exe="$TMP/bin"
-  if ! "$Y" build "$f" --native -o "$exe" >/dev/null 2>"$TMP/err"; then
-    if grep -q "native backend:" "$TMP/err"; then skipped=$((skipped+1)); else
-      echo "FAIL $f: native build error"; failed=$((failed+1)); fi
+  if ! "$Y" ir "$f" --full >"$TMP/prog.ir" 2>"$TMP/err"; then
+    if grep -qE "native backend:|unsupported" "$TMP/err"; then skipped=$((skipped+1)); else
+      echo "FAIL $f: ir error: $(head -n1 "$TMP/err")"; failed=$((failed+1)); fi
+    continue
+  fi
+  "$TMP/x64" "$TMP/prog.ir" -o "$exe" --layout >"$TMP/layout" 2>"$TMP/err"; rc=$?
+  if [ $rc -ne 0 ]; then
+    if [ $rc -eq 3 ]; then skipped=$((skipped+1)); else
+      echo "FAIL $f: x64 error: $(head -n1 "$TMP/err")"; failed=$((failed+1)); fi
     continue
   fi
   size=$(stat -c %s "$exe")
-  end=$(grep -obUa "panic: " "$exe" | head -n1 | cut -d: -f1)
+  end=$(sed -n 's/^layout: code [0-9]* \([0-9]*\) size.*/\1/p' "$TMP/layout")
   if [ -z "$end" ] || [ "$end" -le 176 ]; then
     echo "FAIL $f: cannot locate end of code region"; failed=$((failed+1)); continue
   fi
@@ -83,7 +89,7 @@ for a, t, txt in rip:
     if txt.split(None, 1)[-1].startswith("lea") or txt.lstrip().startswith("lea"):
         if t in starts:
             continue  # address of a function (closure / fn value)
-    if not (end <= t < size):
+    if not (end <= t <= size):   # `lea` of the end of the image (one past the last blob) is the start of the heap
         bad.append(f"{a:#x}: rip-relative target {t:#x} outside data region [{end:#x},{size:#x}) ({txt})")
 print(n, len(bad), len(targets) + len(rip))
 for b in bad[:8]:

@@ -3,7 +3,7 @@
 # pinned in selfhost/seed.pin (tools/native_from_seed.sh), then the whole regression suite runs on it.
 #   tests/ci.sh            everything
 #   tests/ci.sh --fast     the same but with `run_all.sh --fast` (quick sanity, not a pre-push gate)
-# The checks that exist only for the Rust compiler (clippy, cargo test, disasm_check, a64_all) are in
+# The checks that exist only for the Rust compiler (clippy, cargo test) are in
 # tests/ci_rust.sh, which CI runs in an optional job.
 set -uo pipefail
 cd "$(dirname "$0")/.."

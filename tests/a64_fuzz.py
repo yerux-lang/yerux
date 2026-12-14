@@ -17,7 +17,7 @@ def one(args):
         for extra in ([], ["--native-debug-alloc"] if agg else None):
             if extra is None:
                 break
-            x = a64_emu.run_x64(src, tmp, extra)
+            x = a64_emu.run_reference(src, tmp, extra, False)
             if x is None:
                 return seed, "skip", ""
             ec, so, se, err, rep = a64_emu.a64_run(src, tmp, extra, check_decode=False)
