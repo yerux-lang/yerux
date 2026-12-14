@@ -4,13 +4,19 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+## 2.3.0
+
+- The Linux release ships the selfhost compiler on x86-64 and AArch64. The next signed x86-64 bootstrap seed can be
+  packed from the released bundle without rebuilding a compiler.
+- The Windows selfhost CI bundle supports manifests, locked path and Git dependencies, and `test --locked` and
+  `bench --locked` without POSIX tools.
 - `tests/clean_install.sh`: installs the selfhost archive with `install.sh` on a machine with an empty HOME and a PATH of
   coreutils plus shims for cargo, rustc and cc that abort, then runs `yerux new`, `build`, `run` and `test` on a hello
   project and on one that serves and requests over `std.http`. It fails if any shim is called.
 - `tests/ci.sh`, `scripts/release.sh` and the GitHub workflows need no Rust and no C compiler: they build
   `target/selfhost-native/yerux-self` from the signed seed pinned in `selfhost/seed.pin` (`tools/native_from_seed.sh`,
   `tools/fetch_seed.sh`) and package the release with `tools/build_release_selfhost.sh`. What still needs cargo is in
-  `tests/ci_rust.sh` (clippy, `cargo test`, `disasm_check.sh`, `a64_all.sh`, `a64_yx.sh`) and in optional jobs.
+  `tests/ci_rust.sh` (clippy and `cargo test`) and in optional jobs.
 
 - Documented what 3.0.0 retires (`src/*.rs`, Cargo, the C backend, `cargo` in CI) and how to move to the self-hosted
   compiler and the signed seed: [docs/MIGRATION-3.0.md](docs/MIGRATION-3.0.md).

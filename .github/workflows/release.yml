@@ -63,18 +63,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          version=$(cat VERSION)
           flags=()
           if [[ "$GITHUB_REF_NAME" == *-rc* ]]; then
             flags+=(--prerelease --latest=false)
           fi
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "${flags[@]}" \
-            dist/VERSION dist/*.tar.gz dist/*.tar.gz.sha256
+            dist/VERSION "dist/yerux-self-$version-linux-x86_64.tar.gz" "dist/yerux-self-$version-linux-x86_64.tar.gz.sha256" \
+            "dist/yerux-self-$version-linux-aarch64.tar.gz" "dist/yerux-self-$version-linux-aarch64.tar.gz.sha256"
 
   rust-archives:
     # OPTIONAL (legacy until 3.0.0): the Rust archives, built with cargo and attached to the release.
-    # Off unless the repository variable YERUX_RUST_ARCHIVES is 'true'.
+    # v2.3.0 ships only the selfhost distribution and its signed seed.
     needs: release
-    if: ${{ vars.YERUX_RUST_ARCHIVES == 'true' }}
+    if: ${{ github.ref_name != 'v2.3.0' && vars.YERUX_RUST_ARCHIVES == 'true' }}
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -102,6 +104,7 @@ jobs:
   vsix:
     # the VS Code extension of the tagged commit, attached to the release once the archives are published
     needs: release
+    if: ${{ github.ref_name != 'v2.3.0' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -126,7 +129,7 @@ jobs:
     # Off until a namespace owner registers this repository and workflow as a trusted publisher at
     # https://open-vsx.org/user-settings/trusted-publishers and sets the repository variable OPENVSX_TRUSTED=true.
     needs: release
-    if: ${{ vars.OPENVSX_TRUSTED == 'true' && !contains(github.ref_name, '-rc') }}
+    if: ${{ github.ref_name != 'v2.3.0' && vars.OPENVSX_TRUSTED == 'true' && !contains(github.ref_name, '-rc') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     continue-on-error: true
