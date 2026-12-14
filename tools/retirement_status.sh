@@ -38,5 +38,5 @@ echo "Blockers before 4.1..4.4 (each is a row of docs/MIGRATION-3.0.md, 'What st
 ro=$(python3 -I -c 'import re;s=open("tests/run_all.sh").read();m=re.search(r"RUST_ONLY=\"([^\"]*)\"",s);print(m.group(1).strip() if m else "")')
 echo "  RUST_ONLY rows:                 ${ro:-none}"
 echo "  C backend still in the tree:    $(present src/cgen.rs src/c_runtime.h src/c_selfhost_stage.c) of 3 files (Phase 2, needed by tsan_concurrency and selfhost/bootstrap.sh)"
-echo "  version read from Cargo.toml:   $(grep -lE 'Cargo\.toml' scripts/release.sh tests/dist.sh 2>/dev/null | tr '\n' ' ')"
+echo "  version read from Cargo.toml (should be none):   $(grep -lE 'Cargo\.toml' scripts/release.sh tests/dist.sh 2>/dev/null | tr '\n' ' ')"
 echo "  Windows host jobs on target/release/yerux: $(grep -lE 'target/release/yerux' tests/win_smoke.sh tests/windows_vm_smoke.sh tests/windows_vm_corpus.py tests/windows_pe_audit.py 2>/dev/null | wc -l) of 4 scripts"

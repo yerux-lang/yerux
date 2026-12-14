@@ -11,7 +11,7 @@ prepare_selfhost_runtime() {
   mkdir -p "$output/runtime"
   cp VERSION "$output/runtime/"
   mkdir -p "$output/runtime/project-templates"
-  cp src/project/templates/*.yx "$output/runtime/project-templates/"
+  cp data/project-templates/*.yx "$output/runtime/project-templates/"
   cp stdlib/prelude_{atomic,parallel}.yx "$output/runtime/"
   cp -R stdlib/std "$output/runtime/"
   { printf 'trait Hash { fn hash(view self) -> Int }\n'; cat stdlib/prelude_map.yx; } >"$output/runtime/prelude_map.yx"
