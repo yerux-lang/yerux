@@ -7,6 +7,55 @@ version until it is deleted, so bump it too if you still build that crate) and m
 `## X.Y.Z` or `## X.Y.Z-rcN` heading. Start candidate numbers at 1. Commit
 these changes together.
 
+## Release 2.3.0 and sign its bootstrap seed
+
+`VERSION` and `CHANGELOG.md` identify 2.3.0. Keep the 2.2.0 pin in
+`selfhost/seed.pin` on the 2.3.0 tag so the tag can be rebuilt from the previous
+signed seed. The `release` workflow publishes the selfhost x86-64 and AArch64
+Linux bundles, their SHA-256 sidecars and `VERSION`. Extra archive and extension
+jobs are disabled for `v2.3.0`. The Windows x64 bundle remains a CI artifact.
+
+1. Run the [release checks](#verify-the-release) from the intended commit. Wait
+   for `release-check`, `release-smoke-arm` and `windows-selfhost` to pass on that
+   commit. Use a clean output directory for local packaging and leave
+   `YERUX_RELEASE_RUST`, `YERUX_RELEASE_BIN` and `YERUX_RELEASE_SELFHOST_DIR` unset
+   so `scripts/release.sh` rebuilds both bundles from the pinned seed.
+2. When authorized to publish, use the maintainer's configured Git signing key
+   to sign and verify the release tag, then push it. For SSH-signed Git tags,
+   configure `gpg.ssh.allowedSignersFile` with the trusted Git signing public key.
+
+   ```sh
+   git tag -s v2.3.0 -m 'Yerux 2.3.0'
+   git verify-tag v2.3.0
+   git push origin refs/tags/v2.3.0
+   ```
+
+3. Wait for the tagged workflow to publish the smoke-tested assets. On the
+   signer's machine, check out the tag and download the x86-64 bundle and its
+   checksum from the official release. The following script verifies the tag,
+   matches the checksummed bundle and both embedded versions to the checkout,
+   and packs its existing stages into the signed seed. It uses the seed key in
+   `~/.yerux-keys` or `$YERUX_KEY_DIR`, and verifies the signature against
+   `keys/yerux-seed.pub`. The script prints the new MANIFEST digest.
+
+   ```sh
+   git switch --detach v2.3.0
+   work=$(mktemp -d)
+   gh release download v2.3.0 --repo yerux-lang/yerux --dir "$work/dist" \
+     --pattern VERSION --pattern 'yerux-self-2.3.0-linux-x86_64.tar.gz' \
+     --pattern 'yerux-self-2.3.0-linux-x86_64.tar.gz.sha256'
+   bash scripts/sign_release_seed.sh "$work/dist" "$work/seed"
+   gh release upload v2.3.0 --repo yerux-lang/yerux \
+     "$work/seed/seed.tar.gz" "$work/seed/seed.tar.gz.sig" "$work/seed/seed.tar.gz.sha256"
+   ```
+
+4. Download the three seed files back from GitHub and run
+   `tools/verify_seed.sh seed.tar.gz MANIFEST_SHA256 VERIFIED_DIR` with the digest
+   printed in step 3. On a follow-up branch, update `selfhost/seed.pin` to
+   `version=2.3.0` and `manifest_sha256=<that digest>`. Run
+   `tools/native_from_seed.sh` with a fresh output directory and a clean seed
+   cache to prove the new pin works before merging it.
+
 ## Verify the release
 
 On Linux x86-64, run the full test suite and build both release archives. Neither needs Rust or a C compiler: the
@@ -33,7 +82,7 @@ The Rust archives are legacy until 3.0.0. `YERUX_RELEASE_RUST=1 scripts/release.
 builds one with cargo (so does the optional `rust-archives` job of the release workflow, when the repository variable
 `YERUX_RUST_ARCHIVES` is `true`); `YERUX_RELEASE_BIN` packs a Rust binary you already built, and `bash tests/dist.sh`
 exercises that path together with the offline and download installers and checksum rejection. `tests/ci_rust.sh` is the
-legacy gate: `cargo fmt`, clippy, `cargo test`, the suite on a Rust-built seed, `disasm_check.sh` and `a64_all.sh`.
+legacy gate for `cargo fmt`, clippy, `cargo test` and the suite on a Rust-built seed.
 
 Each archive includes the compiler (`yerux-self` and its stages), the standard library, documentation, and an
 offline installer. The release script checks the formatter golden with the rebuilt compiler.
@@ -103,20 +152,21 @@ The archive timestamps use `SOURCE_DATE_EPOCH`, which defaults to the checkout's
 ## Checks on GitHub
 
 - Confirm the annotated tag triggers the workflow, and that the hosted runner
-  can install the Rust and QEMU dependencies and build both Linux archives.
+  can build both Linux archives from the pinned seed.
 - Confirm the job token can create the release, generate notes and upload all
   five assets under the repository’s rules. Check that GitHub labels the RC
   as a prerelease and keeps the previous stable release at `/releases/latest`.
   In a repository with no stable release, the latest-stable URL can return 404.
 - Download the GitHub-hosted assets, verify both checksums, and run the pinned
-  installer with `--rust` against the tagged release on Linux x86-64 and AArch64. The unpinned
-  installer should still select the previous stable release if one exists.
+  installer against the tagged release on Linux x86-64 and AArch64. For a
+  prerelease, the unpinned installer should still select the previous stable
+  release if one exists.
 
 ## Install
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | sh
-curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | YERUX_VERSION=2.2.0 sh
+curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | YERUX_VERSION=2.3.0 sh
 curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | sh -s -- --rust
 ```
 
