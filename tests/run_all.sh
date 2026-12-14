@@ -223,6 +223,7 @@ AUX=(
   "modobj|bash tests/modobj.sh"
   "separate|bash tests/separate.sh"
   "pe_layout|bash tests/pe_layout.sh"
+  "disasm_check|bash tests/disasm_check.sh"
 )
 FAST_AUX=" fuzz_compile mutate_compile runtime_hostile parser_depth dist_selfhost range_ir inline_ir modules modobj separate pe_layout fmt tokens_dump sumtool minimake_errors noopt_shortcircuit selfhost_stage2 "
 # Scripts that test the Rust compiler itself (cargo, its encoders or its flags): `YERUX_NO_RUST=1` skips them

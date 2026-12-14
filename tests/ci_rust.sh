@@ -40,7 +40,7 @@ LOG="${TMPDIR:-/tmp}/yerux_ci_run_all.log"
 bash tests/run_all.sh $FAST --times 2>&1 | tee "$LOG" | grep -vE '^[A-Za-z0-9_]+ +(PASS|SKIP|NOGOLD|-) +(PASS|SKIP|-) +(PASS|SKIP|-) +(PASS|-) *$|^[A-Za-z0-9_]+ +PASS$'
 [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "CI FAILED: run_all (details above; full log: $LOG)"; exit 1; }
 
-# These two check the Rust x86-64 and AArch64 encoders; there is nothing of them in the selfhost compiler to run.
+# disasm_check now runs on the selfhost driver (and in run_all.sh); a64_all needs unicorn/qemu.
 step "tests/disasm_check.sh"
 bash tests/disasm_check.sh || { echo "CI FAILED: disasm_check"; exit 1; }
 step "tests/a64_all.sh"

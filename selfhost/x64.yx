@@ -58,6 +58,7 @@ struct Asm {
   labels: List<Int>,
   fixes: List<Fix>,
   blobs: List<Blob>,
+  data_start: Int,
   unsupported: String,
   windows: Bool,
   debug: Bool,
@@ -5252,6 +5253,7 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
 
 // Data blobs and vtables follow the machine code.
 fn finish(a: mut Asm, p: view ir.Program, vtables: view List<Int>, funcs: view List<Int>) {
+  a.data_start = a.code.len()
   for i in 0..a.blobs.len() {
     bind(a, a.blobs.at(i).label)
     for k in 0..a.blobs.at(i).bytes.len() { a.code.push(a.blobs.at(i).bytes.at(k)) }
@@ -5308,16 +5310,18 @@ fn main() {
   var debug = false
   var windows = false
   var symbols = false
+  var layout = false
   var valid = args.len() >= 4
   for i in 4..args.len() {
     let arg = args.at(i)
     if arg == "--debug-alloc" && !debug { debug = true }
     else if arg == "--windows" && !windows { windows = true }
     else if arg == "--dwarf" && !symbols { symbols = true }
+    else if arg == "--layout" && !layout { layout = true }
     else { valid = false }
   }
   if !valid || (windows && (debug || symbols)) || args.at(2) != "-o" {
-    die("usage: x64 FILE.ir -o BIN [--debug-alloc] [--dwarf] [--windows]", 2)
+    die("usage: x64 FILE.ir -o BIN [--debug-alloc] [--dwarf] [--windows] [--layout]", 2)
   }
   var program = ir.empty()
   match fs.read_to_string(args.at(1)) {
@@ -5337,6 +5341,7 @@ fn main() {
     labels: List<Int>.new(),
     fixes: List<Fix>.new(),
     blobs: List<Blob>.new(),
+    data_start: 0,
     unsupported: String.new(),
     debug: symbols && program.externs.len() == 0, debug_funcs: List<dwarf.Function>.new(),
     windows: windows, win_exit: -1, win_write: -1, win_park: -1, win_wake: -1, text_size: 0, arguments: false,
@@ -5370,6 +5375,8 @@ fn main() {
       out = elf_linux.dynamic_image(program.links, program.externs, a.code, List<UInt8>.new(), entry, 0)
     }
   }
+  // `--layout`: where the machine code ends in a static Linux image (the data blobs and vtables follow), for tests/disasm_check.sh
+  if layout && !windows && program.externs.len() == 0 { print("layout: code {HEADERS} {HEADERS + a.data_start} size {out.len()}") }
   match fs.write_bytes(args.at(3), out) {
     Err(e) => { die(e.message, 2) }
     Ok(_) => {}

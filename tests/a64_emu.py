@@ -13,13 +13,14 @@ usage: python3 tests/a64_emu.py [--network | --system | --process | --threads | 
   --ffi : run C ABI fixtures under QEMU with an AArch64 glibc sysroot.
   --qemu : use qemu-aarch64 for every selected source.
   --debug-alloc : build with --native-debug-alloc and compare stderr (allocs/frees/live) with the x86-64 build.
-Needs: `cargo build --release` first. The system and socket tests need qemu-aarch64 on PATH.
+Needs the selfhost driver (tools/native_from_seed.sh). The system and socket tests need qemu-aarch64 on PATH.
 Other tests need `pip install unicorn capstone`."""
 import argparse, os, re, shutil, struct, subprocess, sys, tempfile
 from concurrent.futures import ProcessPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-YERUX = os.environ.get("YERUX", os.path.join(ROOT, "target/release/yerux"))
+# the compiler under test and the x86-64 reference: the selfhost driver (YERUX or target/selfhost-native/yerux-self)
+YERUX = os.environ.get("YERUX", os.path.join(ROOT, "target/selfhost-native/yerux-self"))
 STACK = 0x7F000000
 MMAP_BASE = 0x10000000
 MAX_INSNS = 400_000_000

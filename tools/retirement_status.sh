@@ -29,7 +29,7 @@ echo
 printf '%-52s %5s\n' "Phase 4 commit (things still present)" "left"
 jobs_left=$(grep -cE '^  (rust-legacy|windows-check|windows|rust-archives):' .github/workflows/ci.yml .github/workflows/release.yml | awk -F: '{s+=$2} END {print s+0}')
 pc "4.1 CI: the four cargo jobs" "$jobs_left" ""
-pc "4.2 Rust-only scripts and rows" "$(present tests/ci_rust.sh tests/disasm_check.sh tests/record_layout.sh tests/a64_all.sh tests/a64_emu.py tests/a64_yx.sh tests/lsp.rs tests/project_cli.rs tests/a64_yx/large_conditional.rs tests/tsan_concurrency.sh tests/dist.sh)" "(+ lsp_cargo row, RUST_LINK shim)"
+pc "4.2 Rust-only scripts and rows" "$(present tests/ci_rust.sh tests/lsp.rs tests/project_cli.rs tests/a64_yx/large_conditional.rs tests/tsan_concurrency.sh tests/dist.sh)" "(+ lsp_cargo row, RUST_LINK shim)"
 pc "4.3 release/install/bootstrap Rust paths" "$(grep -lE 'YERUX_RELEASE_RUST|YERUX_RELEASE_BIN|--rust\b|YERUX_SELFHOST=0|rust-dist' scripts/release.sh install.sh selfhost/bootstrap.sh selfhost/bootstrap-native.sh tests/native_bin.sh tests/run_one.sh tests/run_all.sh 2>/dev/null | wc -l)" "(files naming them)"
 pc "4.4 the Rust code (src/**/*.rs)" "$(git ls-files 'src/*.rs' 'src/**/*.rs' | wc -l)" "(+ Cargo.toml, Cargo.lock)"
 pc "4.5 text (README, CONTRIBUTING, bench, ...)" "$(grep -rlE '\bcargo\b|target/release/yerux' README.md CONTRIBUTING.md tests/README.md src/README.md bench tools/fuzz/README.md examples/real/README.md examples/real/frameworkapp/README.md .github/ISSUE_TEMPLATE 2>/dev/null | wc -l)" ""

@@ -3,7 +3,7 @@
 # --compile-only inventories all source cases, including any that fail to build.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-Y=${Y:-$PWD/target/release/yerux}
+Y=${Y:-$PWD/target/selfhost-native/yerux-self}
 QEMU=${QEMU:-qemu-aarch64}
 compile_only=0
 if [[ ${1:-} == --compile-only && $# == 1 && -n ${SELFHOST_BIN_DIR:-} ]]; then
