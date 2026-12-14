@@ -60,7 +60,7 @@ Imports from `KERNEL32.dll` include `GetStdHandle`, `ReadFile`, `WriteFile`, `Ge
 
 ## Corpus on Windows Server 2022
 
-`python3 tests/windows_vm_corpus.py` cross-builds the top-level `tests/*.yx` that have
+`python3 tests/windows_vm_corpus.py` uses the Windows selfhost bundle to build the top-level `tests/*.yx` that have
 both `.out` and `.code` goldens and runs the PE binaries on Windows Server 2022 x86-64
 (build 20348) in QEMU. It compares redirected stdout byte for byte, the exit status,
 and stderr for tests with a `.stderr` golden. It feeds the same `.stdin` and `.args`
@@ -115,8 +115,8 @@ Invoke-Expression (Invoke-RestMethod 'http://10.0.2.2:8000/agent.ps1')
 
 ## Current cross-build audit and Wine verification
 
-`python3 tests/windows_pe_audit.py` builds the runtime goldens in `tests/` and the standalone programs
-under `examples/`. Intentional compile-error examples and modules without `main` are excluded. The
+`python3 tests/windows_pe_audit.py` uses the Windows selfhost bundle to build the runtime goldens in `tests/` and the standalone programs
+under `examples/`. Intentional compile-error examples and modules without `main` are excluded. See [bundle setup](WINDOWS_SELFHOST.md#pruebas-con-el-bundle-de-windows). The historical
 [audit snapshot](windows-pe-rejections.tsv) records each rejected source and its exact first diagnostic.
 At `094f8d4`, 31 of 528 programs were rejected. Handle-relative filesystem support reduced
 that to 27 and added the `pe_remove_tree` fixture. The latest comparison holds that corpus
@@ -231,7 +231,7 @@ The `windows-check` CI job cross-checks the Rust compiler with
 | Paths and command lines | temp files use `std::env::temp_dir()`; file arguments may contain spaces and either slash; CRLF and BOM sources are accepted (checked by `tests/win_smoke.sh`) |
 | Limits | the native Windows backend reports `not supported on the windows target yet` for unavailable C symbols, explicit C libraries and OS intrinsics; programs using them need the C backend (MinGW) or Linux |
 
-`tests/win_smoke.sh` runs on Linux and Windows. It checks `--version`, `doctor`, `run` on a CRLF
+`tests/win_smoke.sh` runs against the Windows selfhost bundle on Linux with Wine and on Windows with Git Bash. It checks `--version`, `doctor`, `run` on a CRLF
 source in a directory with spaces, the default output name, and native output against the
 goldens for examples, `tests/fast.list` and dedicated console regressions. `--all` covers
 every program with a golden.

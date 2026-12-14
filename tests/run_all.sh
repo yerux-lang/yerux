@@ -204,7 +204,7 @@ AUX=(
   "cli_help|bash tests/cli_help.sh"
   "doctests|bash tests/doctests.sh"
   "tokens_dump|bash tests/tokens_dump.sh"
-  "win_smoke|bash tests/win_smoke.sh"
+  "dist_selfhost|bash tests/dist_selfhost.sh"
   "dist|bash tests/dist.sh"
   "clean_install|bash tests/clean_install.sh"
   "tool_bench|bash tests/tool_bench.sh"
@@ -224,7 +224,7 @@ AUX=(
   "separate|bash tests/separate.sh"
   "pe_layout|bash tests/pe_layout.sh"
 )
-FAST_AUX=" fuzz_compile mutate_compile runtime_hostile parser_depth win_smoke dist range_ir inline_ir modules modobj separate pe_layout fmt tokens_dump sumtool minimake_errors noopt_shortcircuit selfhost_stage2 "
+FAST_AUX=" fuzz_compile mutate_compile runtime_hostile parser_depth dist_selfhost range_ir inline_ir modules modobj separate pe_layout fmt tokens_dump sumtool minimake_errors noopt_shortcircuit selfhost_stage2 "
 # Scripts that test the Rust compiler itself (cargo, its encoders or its flags): `YERUX_NO_RUST=1` skips them
 # (checked with the selfhost driver standing in for it: they fail there because they pin Rust behaviour, or need the C
 # backend's runtime headers, which the native installation does not carry. Each is a gap to close before 3.0.0.)

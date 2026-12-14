@@ -5,29 +5,35 @@
 # 0 failures, 1 on failures, 2 when the VM does not answer.
 #   tests/windows_vm_smoke.sh [--boot]     --boot starts host.py and the VM when they are not running
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="$ROOT/target/release/yerux"
+source tests/windows_bundle.sh
+windows_bundle || exit 2
+host_compiler="${SELFHOST_BIN_DIR:-$ROOT/target/selfhost-native}/yerux-self"
+[ -x "$host_compiler" ] || { echo "build first: bash tools/native_from_seed.sh target/selfhost-native"; exit 2; }
 VM="${VM_DIR:-$HOME/vm-windows}"
-[ -x "$Y" ] || { echo "build first: cargo build --release"; exit 2; }
 [ -d "$VM" ] || { echo "no VM directory $VM"; exit 2; }
 if [ "${1:-}" = "--boot" ]; then
   pgrep -f "host.py" >/dev/null || (cd "$VM" && nohup python3 host.py >host.out 2>&1 &)
   pgrep -f "qemu-system-x86_64.*win.qcow2" >/dev/null || (cd "$VM" && nohup ./run-vm.sh >vm.out 2>&1 &)
 fi
-SERVE="$VM/serve/smoke"
-rm -rf "${SERVE:?}"; mkdir -p "$SERVE" "$VM/jobs" "$VM/results"
+mkdir -p "$VM/serve" "$VM/jobs" "$VM/results" || exit 2
+SERVE=$(mktemp -d "$VM/serve/smoke.XXXXXX") || exit 2
+id=$(basename "$SERVE")
+trap 'rm -rf -- "$SERVE"; rm -f -- "$VM/jobs/$id.ps1" "$VM/jobs/$id.ps1.taken" "$VM/jobs/$id.ps1.tmp"' EXIT
 progs=""
 for f in examples/01_lists.yx bench/src/fib.yx bench/src/sort.yx bench/src/textops.yx bench/src/hashmap.yx tests/windows_vm/spin.yx; do
-  [ -f "$f" ] || continue
   n="$(basename "$f" .yx)"
-  "$Y" build "$f" --native --target windows -o "$SERVE/$n.exe" >/dev/null 2>&1 || { echo "skip $n (does not build for windows)"; continue; }
-  python3 tests/pe_check.py "$SERVE/$n.exe" >/dev/null || { echo "pe_check failed for $n"; exit 1; }
-  "$Y" build "$f" -o "$SERVE/$n.host" >/dev/null 2>&1 || exit 1   # the C backend is the oracle for the expected output
-  "$SERVE/$n.host" >"$SERVE/$n.out"; rm -f "$SERVE/$n.host"
+  output=$(windows_path "$SERVE/$n.exe") || exit 2
+  "${windows_compiler[@]}" build "$f" -o "$output" || exit 1
+  python3 tests/pe_check.py --selfhost-stage1 "$SERVE/$n.exe" || exit 1
+  if [ "$n" != spin ]; then
+    "$host_compiler" build "$f" -o "$SERVE/$n.host" || exit 1
+    "$SERVE/$n.host" >"$SERVE/$n.out" || exit 1
+    rm -f "$SERVE/$n.host"
+  fi
   [ "$n" = spin ] || progs="$progs,'$n'"
 done
-id="smoke$(date +%s)"
 {
-  echo "\$Base = 'http://10.0.2.2:8000/files/smoke'"
+  echo "\$Base = 'http://10.0.2.2:8000/files/$id'"
   echo "\$Progs = @(${progs#,})"
   echo "\$Spin = 'spin'"
   cat tests/windows_vm_smoke.ps1

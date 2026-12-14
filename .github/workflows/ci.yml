@@ -130,6 +130,8 @@ jobs:
           name: yerux-windows-x64
           path: target/yerux-windows-x64
       - run: python tests/windows_selfhost.py target/yerux-windows-x64
+      - run: bash tests/win_smoke.sh
+        shell: bash
   rust-legacy:
     # OPTIONAL: the Rust compiler is legacy until 3.0.0. Its own gate (clippy, cargo test, the suite on a Rust-built
     # seed) and the two checks that exist only for the Rust encoders (disasm_check, a64_all). Never blocks a merge.
@@ -167,8 +169,7 @@ jobs:
       - run: rustup target add x86_64-pc-windows-gnu
       - run: cargo check --tests --target x86_64-pc-windows-gnu
   windows:
-    # OPTIONAL (Rust): Windows host: build, doctor, the native backend (PE executables) on examples and the fast list,
-    # and the C backend through the MinGW gcc that the runner image ships (informational)
+    # OPTIONAL (Rust): Windows host build, doctor, unit tests and C backend with MinGW gcc.
     if: github.event_name == 'workflow_dispatch' || vars.YERUX_RUST_LEGACY == 'true'
     continue-on-error: true
     runs-on: windows-latest
@@ -193,8 +194,6 @@ jobs:
           ! grep -q '^warning' build.log
       - name: doctor
         run: target/release/yerux.exe doctor
-      - name: native smoke suite (examples + fast list)
-        run: bash tests/win_smoke.sh
       - name: unit tests (informational until proven on Windows)
         continue-on-error: true
         run: cargo test -q

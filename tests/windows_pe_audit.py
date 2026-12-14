@@ -8,7 +8,8 @@ import re
 import subprocess
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
+from windows_bundle import (ROOT, add_compiler_arguments, build_command, compiler_command,
+                            compiler_env, pe_rejection)
 
 
 def corpus():
@@ -26,10 +27,16 @@ def corpus():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--yerux", type=Path, default=ROOT / "target/release/yerux")
+    add_compiler_arguments(parser)
+    parser.add_argument("--match", help="only audit sources matching this regular expression")
     parser.add_argument("-j", type=int, default=4)
     args = parser.parse_args()
-    compiler = args.yerux.resolve()
+    compiler = compiler_command(parser, args)
+    env = compiler_env()
+    items = [(suite, source) for suite, source in corpus()
+             if not args.match or re.search(args.match, str(source))]
+    if not items:
+        parser.error("no sources match")
 
     with tempfile.TemporaryDirectory(prefix="yerux-pe-audit-") as directory:
         def build(item):
@@ -37,25 +44,24 @@ def main():
             output = Path(directory) / f"{index}.exe"
             try:
                 result = subprocess.run(
-                    [compiler, "build", source, "--target", "windows", "-o", output],
-                    cwd=ROOT, capture_output=True, timeout=90,
+                    build_command(compiler, source, output),
+                    cwd=ROOT, env=env, capture_output=True, timeout=90,
                 )
             except subprocess.TimeoutExpired:
                 return suite, source, "timeout", "build exceeded 90 seconds"
             if result.returncode == 0:
                 output.unlink()
                 return suite, source, "built", ""
-            message = next(iter(result.stderr.decode(errors="replace").splitlines()),
-                           f"exit {result.returncode}")
-            match = re.match(r"error: native backend: (.*?) is not supported on", message)
-            if match:
-                reason = match[1].split(" (used by function", 1)[0]
+            lines = result.stderr.decode(errors="replace").splitlines()
+            message = next(iter(lines), f"exit {result.returncode}")
+            reason = pe_rejection(lines)
+            if reason:
                 return suite, source, reason, message
             return suite, source, "other build error", message
 
         with ThreadPoolExecutor(args.j) as pool:
             totals = Counter()
-            for suite, source, result, detail in pool.map(build, enumerate(corpus())):
+            for suite, source, result, detail in pool.map(build, enumerate(items)):
                 totals[suite, result] += 1
                 print(f"{suite}\t{source}\t{result}\t{detail}")
             for (suite, result), count in sorted(totals.items()):

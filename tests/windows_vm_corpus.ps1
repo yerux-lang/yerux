@@ -42,6 +42,14 @@ try {
             [void]$readErr.GetAwaiter().GetResult()
             $out = [Convert]::ToBase64String($stdout.ToArray())
             $err = [Convert]::ToBase64String($stderr.ToArray())
+            if ($null -ne $case.stderr -and $err -cne $case.stderr) {
+                # Make absolute Windows source locations relative for the saved goldens.
+                $message = [Text.Encoding]::UTF8.GetString($stderr.ToArray())
+                $relative = $message -creplace '(?m)^  at [A-Za-z]:/[^\r\n]*/tests/', '  at tests/'
+                if ($relative -cne $message) {
+                    $err = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($relative))
+                }
+            }
             if ($p.ExitCode -eq $case.code -and $out -ceq $case.stdout -and
                 ($null -eq $case.stderr -or $err -ceq $case.stderr)) {
                 "PASS $($case.name)"
