@@ -8,7 +8,7 @@
 #   YERUX_BIN=/path/to/yerux-self tests/run_all.sh  run programs with the selfhost ELF (no cargo/cc)
 #   YERUX_NO_RUST=1 tests/run_all.sh                 no Rust compiler at all (tests/ci.sh): the scripts that run
 #                                    target/release/yerux get the selfhost driver under that name, and the ones that
-#                                    exist only for the Rust compiler are skipped (they are in tests/ci_rust.sh)
+#                                    exist only for the Rust compiler were removed in Phase 4.2
 #   Options: -j N / JOBS=N  parallel jobs (default: a third of the CPUs, at least 2)
 #            --times        print the per-row and per-script time table (slowest first)
 #            --serial       one job (debugging)
@@ -138,7 +138,6 @@ AUX=(
   "selfhost_lexer|bash tests/selfhost_lexer.sh"
   "selfhost_stage2|bash tests/selfhost_stage2.sh"
   "http|bash tests/http.sh"
-  "lsp_cargo|cargo test -q --test lsp"
   "modules|bash tests/modules.sh"
   "selfhost_native|bash tests/selfhost_native.sh"
   "selfhost_diagnostics|bash tests/selfhost_diagnostics.sh"
@@ -206,7 +205,6 @@ AUX=(
   "doctests|bash tests/doctests.sh"
   "tokens_dump|bash tests/tokens_dump.sh"
   "dist_selfhost|bash tests/dist_selfhost.sh"
-  "dist|bash tests/dist.sh"
   "clean_install|bash tests/clean_install.sh"
   "tool_bench|bash tests/tool_bench.sh"
   "tool_fmt|bash tests/tool_fmt.sh"
@@ -227,13 +225,8 @@ AUX=(
   "disasm_check|bash tests/disasm_check.sh"
 )
 FAST_AUX=" fuzz_compile mutate_compile runtime_hostile parser_depth dist_selfhost range_ir inline_ir modules modobj separate pe_layout fmt tokens_dump sumtool minimake_errors noopt_shortcircuit selfhost_stage2 "
-# Scripts that test the Rust compiler itself (cargo, its encoders or its flags): `YERUX_NO_RUST=1` skips them
-# (checked with the selfhost driver standing in for it: they fail there because they pin Rust behaviour, or need the C
-# backend's runtime headers, which the native installation does not carry. Each is a gap to close before 3.0.0.)
-RUST_ONLY=" lsp_cargo dist "
 aux=()
 aux_skipped=()
-rust_skipped=()
 if [ "$BLESS" = 0 ]; then
   for a in "${AUX[@]}"; do
     n="${a%%|*}"
@@ -242,7 +235,6 @@ if [ "$BLESS" = 0 ]; then
     # Auxiliary scripts currently own their compiler/toolchain setup. Keep this mode
     # free of accidental cargo/cc invocations until each script accepts YERUX_BIN.
     if [ "$EXPLICIT_BIN" = 1 ]; then aux_skipped+=("$n"); continue; fi
-    if [ "${YERUX_NO_RUST:-0}" = 1 ] && [[ "$RUST_ONLY" == *" $n "* ]]; then rust_skipped+=("$n"); continue; fi
     aux+=("$a")
   done
 fi
@@ -290,10 +282,6 @@ fi
 if [ "$BLESS" = 1 ]; then echo "goldens (re)generated in $EXP"; fi
 if [ ${#aux_skipped[@]} -gt 0 ]; then
   echo "auxiliary scripts skipped (explicit YERUX_BIN: they own their toolchain setup): ${aux_skipped[*]}"
-fi
-
-if [ ${#rust_skipped[@]} -gt 0 ]; then
-  echo "scripts skipped (YERUX_NO_RUST: they test the Rust compiler, see tests/ci_rust.sh): ${rust_skipped[*]}"
 fi
 
 if [ "$TIMES" = 1 ]; then

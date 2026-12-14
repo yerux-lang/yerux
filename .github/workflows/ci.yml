@@ -10,7 +10,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 # Everything required runs on the compiler built from the signed seed pinned in selfhost/seed.pin
-# (tools/native_from_seed.sh): no Rust and no C compiler. The jobs that need cargo (rust-legacy, windows-check, windows) are optional.
+# (tools/native_from_seed.sh): no Rust and no C compiler. The cargo jobs (rust-legacy, windows-check, windows) were removed in Phase 4.1.
 jobs:
   fast:
     # quick check on pull requests: a representative subset of the suite
@@ -48,7 +48,7 @@ jobs:
           echo "QEMU_LD_PREFIX=/usr/aarch64-linux-gnu" >> "$GITHUB_ENV"
       - run: tests/ci.sh
       - name: Every AArch64 emitter case compiles with the selfhost driver
-        # the comparison with the Rust AArch64 backend is in the optional rust-legacy job (tests/ci_rust.sh)
+        # the AArch64 emulation legs (unicorn, qemu-aarch64) run with tests/a64_all.sh where those tools exist
         run: SELFHOST_BIN_DIR="$PWD/target/selfhost-native" bash tests/a64_yx.sh --compile-only
   selfhost-elf:
     runs-on: ubuntu-24.04
@@ -133,73 +133,3 @@ jobs:
         run: python tests/windows_selfhost.py target/yerux-windows-x64 --rebuild
       - run: bash tests/win_smoke.sh
         shell: bash
-  rust-legacy:
-    # OPTIONAL: the Rust compiler is legacy until 3.0.0. Its own gate (clippy, cargo test, the suite on a Rust-built
-    # seed) and the two checks that exist only for the Rust encoders (disasm_check, a64_all). Never blocks a merge.
-    if: github.event_name == 'workflow_dispatch' || vars.YERUX_RUST_LEGACY == 'true'
-    continue-on-error: true
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
-          restore-keys: cargo-${{ runner.os }}-
-      - name: Install AArch64 test tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y qemu-user libc6-arm64-cross binutils
-          echo "QEMU_LD_PREFIX=/usr/aarch64-linux-gnu" >> "$GITHUB_ENV"
-      - run: rustup component add clippy rustfmt
-      - run: tests/ci_rust.sh
-  windows-check:
-    # OPTIONAL (Rust): the Rust compiler must keep compiling for Windows (no Windows-only code is run here)
-    if: github.event_name == 'workflow_dispatch' || vars.YERUX_RUST_LEGACY == 'true'
-    continue-on-error: true
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup target add x86_64-pc-windows-gnu
-      - run: cargo check --tests --target x86_64-pc-windows-gnu
-  windows:
-    # OPTIONAL (Rust): Windows host build, doctor, unit tests and C backend with MinGW gcc.
-    if: github.event_name == 'workflow_dispatch' || vars.YERUX_RUST_LEGACY == 'true'
-    continue-on-error: true
-    runs-on: windows-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
-          restore-keys: cargo-${{ runner.os }}-
-      - name: build (no warnings)
-        run: |
-          touch src/main.rs
-          cargo build --release 2>&1 | tee build.log
-          ! grep -q '^warning' build.log
-      - name: doctor
-        run: target/release/yerux.exe doctor
-      - name: unit tests (informational until proven on Windows)
-        continue-on-error: true
-        run: cargo test -q
-      - name: C backend with MinGW gcc (informational)
-        continue-on-error: true
-        run: |
-          export YERUX_CC=gcc
-          target/release/yerux.exe run examples/01_lists.yx

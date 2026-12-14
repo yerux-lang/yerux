@@ -72,35 +72,6 @@ jobs:
             dist/VERSION "dist/yerux-self-$version-linux-x86_64.tar.gz" "dist/yerux-self-$version-linux-x86_64.tar.gz.sha256" \
             "dist/yerux-self-$version-linux-aarch64.tar.gz" "dist/yerux-self-$version-linux-aarch64.tar.gz.sha256"
 
-  rust-archives:
-    # OPTIONAL (legacy until 3.0.0): the Rust archives, built with cargo and attached to the release.
-    # v2.3.0 ships only the selfhost distribution and its signed seed.
-    needs: release
-    if: ${{ github.ref_name != 'v2.3.0' && vars.YERUX_RUST_ARCHIVES == 'true' }}
-    continue-on-error: true
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install cross tools
-        run: |
-          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
-          sudo apt-get update
-          sudo apt-get install -y qemu-user
-      - name: Build and test both Rust archives
-        env:
-          YERUX_RELEASE_RUST: '1'
-        run: |
-          scripts/release.sh rust-dist x86_64-unknown-linux-musl
-          scripts/release.sh rust-dist aarch64-unknown-linux-musl
-          (cd rust-dist && sha256sum -c ./*.sha256)
-      - name: Attach them
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" rust-dist/*.tar.gz rust-dist/*.tar.gz.sha256 --clobber
-
   vsix:
     # the VS Code extension of the tagged commit, attached to the release once the archives are published
     needs: release
