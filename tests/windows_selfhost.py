@@ -137,6 +137,67 @@ def main():
         assert lockfile.read_bytes() == crlf_lock
         assert not list(project.glob(".yerux.lock.*"))
 
+        # The project runner must discover fixtures and resolve locked imports using only Win32 tools.
+        tests = project / "tests"
+        nested = tests / "sub café"
+        nested.mkdir(parents=True)
+        (tests / "math café.yx").write_text(
+            'import middle\ntest "locked path dependency" { assert(middle.number() == 42) }\n',
+            encoding="utf-8",
+        )
+        (nested / "measure.yx").write_text(
+            'import middle\ntest "excluded nested test" { assert(false) }\n'
+            'bench "nested dependency" { assert(middle.number() == 42) }\n',
+            encoding="utf-8",
+        )
+        for skipped in (".hidden", "target", "node_modules"):
+            hidden = tests / skipped
+            hidden.mkdir()
+            (hidden / "invalid.yx").write_text('bench "must skip" { missing() }\n', encoding="utf-8")
+        result = run(yerux, "test", "--locked", cwd=project)
+        assert "test result: ok. 1 passed; 0 failed" in result.stdout, result.stdout
+        result = run(yerux, "test", r".\tests\math café.yx", cwd=project)
+        assert "test result: ok. 1 passed; 0 failed" in result.stdout, result.stdout
+        result = run(yerux, "bench", "--locked", "--runs", "1", cwd=project)
+        assert "nested dependency" in result.stdout and "1 measured; 0 failed" in result.stdout
+        assert lockfile.read_bytes() == crlf_lock
+
+        # Manifest commands must accept backslashes/Unicode, publish consistent locks and leave
+        # the previous manifest and lock intact after an unsuccessful resolution.
+        generated = sources / "starter"
+        run(yerux, "new", r".\starter", "--template", "lib")
+        assert run(yerux, "run", cwd=generated).stdout == "5\n"
+        result = run(yerux, "test", "--locked", cwd=generated)
+        assert "test result: ok. 1 passed; 0 failed" in result.stdout
+        app = sources / "app"
+        app.mkdir()
+        run(yerux, "init", cwd=app)
+        app_manifest = app / "yerux.toml"
+        app_lock = app / "yerux.lock"
+        original = app_manifest.read_bytes()
+        failed = run(yerux, "init", cwd=app, status=1)
+        assert "project files already exist" in failed.stderr
+        assert app_manifest.read_bytes() == original
+        app_manifest.write_bytes(original.replace(b"\n", b"\r\n"))
+        run(yerux, "add", "leaf", "--path", r"..\..\leaf café", "--version", "=0.1.0", cwd=app)
+        manifest_bytes = app_manifest.read_bytes()
+        lock_bytes = app_lock.read_bytes()
+        assert b'name = "leaf"' in lock_bytes
+        failed = run(yerux, "add", "leaf", "--path", r"..\..\leaf café", "--version", "=9.0.0",
+                     cwd=app, status=1)
+        assert "does not satisfy" in failed.stderr
+        assert app_manifest.read_bytes() == manifest_bytes and app_lock.read_bytes() == lock_bytes
+        run(yerux, "check", "yerux.toml", "--locked", cwd=app)
+        run(yerux, "remove", "leaf", cwd=app)
+        assert b'name = "leaf"' not in app_lock.read_bytes()
+        assert b"leaf =" not in app_manifest.read_bytes()
+        run(yerux, "lock", "--locked", cwd=app)
+        windows_app = windows_sources / "app"
+        run(yerux, "check", windows_app / "yerux.toml", "--locked")
+        for package in (project, generated, app):
+            assert not list(package.glob(".yerux.toml.*"))
+            assert not list(package.glob(".yerux.lock.*"))
+
         if os.name == "nt" or args.git:
             git = shutil.which("git")
             assert git, "Git is required for the Git dependency smoke test"
@@ -145,10 +206,10 @@ def main():
             # Keep the transitive path dependency inside the Git checkout.
             shutil.copytree(leaf, middle / "leaf")
             manifest(middle, "middle", "leaf = './leaf'\n")
+            commit = ["-c", "user.name=Yerux", "-c", "user.email=yerux@example.invalid",
+                      "commit", "--quiet", "-m", "fixture"]
             commands = [
-                ["init", "--quiet"], ["add", "."],
-                ["-c", "user.name=Yerux", "-c", "user.email=yerux@example.invalid",
-                 "commit", "--quiet", "-m", "fixture"],
+                ["init", "--quiet"], ["add", "."], commit,
                 ["tag", "v0.1.0"],
             ]
             for command in commands:
@@ -161,11 +222,36 @@ def main():
             assert b'kind = "git-local"' in lockfile.read_bytes()
             assert run(yerux, "run", "--locked", cwd=project).stdout == "42\n"
 
+            # SemVer updates must be explicit. A locked build continues using the old Git revision.
+            run(yerux, "add", "middle", "--git", r"..\..\middle", "--version", "^0.1", cwd=app)
+            first_lock = app_lock.read_bytes()
+            assert b'tag = "v0.1.0"' in first_lock
+            (app / "src" / "main.yx").write_text(
+                'import middle\nfn main() { print(middle.number()) }\n', encoding="utf-8"
+            )
+            (middle / "leaf" / "src" / "lib.yx").write_text(
+                'pub fn number() -> Int { return 43 }\n', encoding="utf-8"
+            )
+            middle_manifest = middle / "yerux.toml"
+            middle_manifest.write_text(
+                middle_manifest.read_text(encoding="utf-8").replace('0.1.0', '0.1.1'), encoding="utf-8"
+            )
+            for command in (["add", "."], commit, ["tag", "v0.1.1"]):
+                subprocess.run([git, "-C", str(middle), *command], check=True,
+                               capture_output=True, timeout=30)
+            run(yerux, "lock", "--locked", cwd=app)
+            run(yerux, "lock", cwd=app)
+            assert app_lock.read_bytes() == first_lock
+            assert run(yerux, "run", "--locked", cwd=app).stdout == "42\n"
+            run(yerux, "update", cwd=app)
+            assert b'tag = "v0.1.1"' in app_lock.read_bytes()
+            assert run(yerux, "run", "--locked", cwd=app).stdout == "43\n"
+
         assert not list(sources.glob(".yerux-self.*"))
         if os.name == "nt":
             assert not list(scratch.iterdir())
 
-    print("Windows selfhost: version, doctor, check, build, run, and project dependencies passed")
+    print("Windows selfhost: standalone and locked project commands passed")
 
 
 if __name__ == "__main__":

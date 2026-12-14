@@ -65,16 +65,18 @@ Unicode del ejecutable y usa directorios temporales propios, publicación
 por renombrado y procesos nativos. El runtime usa una reserva de pila de
 64 MiB al emitir las etapas.
 
-El driver compila proyectos con `yerux.toml`, incluidas las dependencias
-locales transitivas y las dependencias Git. `yerux lock` escribe
-`yerux.lock` de forma atómica y `--locked` exige que siga vigente.
-Windows resuelve los enlaces y junctions antes de identificar los paquetes
-y serializa los cambios en cada proyecto con un bloqueo de archivo.
-Las dependencias Git requieren Git for Windows en `PATH`.
+El driver admite `new`, `init`, `add`, `remove`, `lock` y `update`.
+`yerux lock` publica `yerux.lock` de forma atómica. `--locked` exige un lock
+vigente al comprobar, compilar, ejecutar o probar el proyecto, incluidos
+`test --locked` y `bench --locked`. El driver usa la enumeración de directorios
+de Windows y aplica un límite de 30 segundos por test. Resuelve los enlaces
+y junctions antes de identificar los paquetes y serializa los cambios en cada
+proyecto con un bloqueo de archivo. Las dependencias Git requieren Git for
+Windows en `PATH`.
 
-El job `windows-selfhost` prueba el paquete en Windows con rutas Unicode.
-Prueba primero los archivos y las dependencias locales con solo System32
-en `PATH`. Para las dependencias Git añade el directorio de Git.
+El job `windows-selfhost` prueba manifiestos y locks en rutas Unicode, con
+solo System32 en `PATH` para las dependencias locales. Luego añade Git para
+verificar que una dependencia queda fijada hasta una actualización explícita.
 Desde Linux se puede ejecutar
 `python3 tests/windows_selfhost.py target/yerux-windows-x64 --wine wine`.
 Para incluir Git bajo Wine, añade Git for Windows a `WINEPATH` y pasa

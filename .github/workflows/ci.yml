@@ -129,7 +129,8 @@ jobs:
         with:
           name: yerux-windows-x64
           path: target/yerux-windows-x64
-      - run: python tests/windows_selfhost.py target/yerux-windows-x64
+      - name: Smoke-test standalone sources and locked projects
+        run: python tests/windows_selfhost.py target/yerux-windows-x64
       - run: bash tests/win_smoke.sh
         shell: bash
   rust-legacy:
