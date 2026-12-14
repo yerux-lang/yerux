@@ -3,7 +3,7 @@
 set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/binary-seed.sh"
-selfhost_stages=(lexer parser resolve types codegen fmt yerux-self)
+selfhost_stages=(lexer parser resolve types fmt yerux-self)
 
 # The files the driver reads next to the stages (std and the preludes it links).
 prepare_selfhost_runtime() {

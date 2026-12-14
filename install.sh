@@ -302,7 +302,7 @@ install_selfhost() {
     tar -xzf "$tmp/$archive" --no-same-owner --strip-components=2 -C "$selfhost_staged" -- "$name/bin" ||
       die "could not unpack $archive"
   fi
-  for stage in lexer parser resolve codegen lower x64 a64 fmt package_tool lsp; do
+  for stage in lexer parser resolve lower x64 a64 fmt package_tool lsp; do
     [ -x "$selfhost_staged/$stage" ] || die "selfhost archive is missing $stage"
   done
   publish_selfhost "$version" archive

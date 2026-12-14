@@ -1,20 +1,25 @@
 #!/usr/bin/env bash
-# Oracle matrix for the native backends (docs/plan-2.0/backend-runtime.md, milestone B0): every program is built with
-# the C backend, the Rust native backend, the self-hosted native backend and the emitter in Yerux fed by the Rust
-# lowering (column yx: `yerux ir --full` + selfhost/x64.yx), and each result is compared with the golden (stdout and
-# exit status; the first stderr line of a panic). Without a golden the C backend is the reference.
+# Matrix for the native routes of the selfhost driver: every program is built four ways and each result is compared with
+# the golden (stdout and exit status; the first stderr line of a panic):
+#   direct  `yerux-self build` (direct AST-to-ELF emission, falling back to the IR pipeline)
+#   ir      `yerux-self build --native` (the IR pipeline: lower, x64)
+#   self    `yerux-self --emit-ast` + the native stage (selfhost/native.yx)
+#   yx      `yerux-self ir --full` + the x64 emitter in Yerux (selfhost/x64.yx)
+# Without a golden the `direct` build is the reference. No Rust compiler and no C compiler are involved.
 #
 #   tests/native_matrix.sh [-j N] [--out FILE.tsv] [--update] [PROGRAM.yx ...]
 #
 # Without programs it runs the whole corpus, which is a heavy run. -j defaults to 2.
 # A cell is PASS, FAIL (wrong result) or SKIP with the cause. The run fails on any FAIL, and when a program listed in
 # tests/native_matrix.pass (lines "backend<TAB>program") no longer passes. --update rewrites that list from this run.
-# Y is the Rust compiler (default target/release/yerux). SELFHOST_BIN_DIR reuses built selfhost stages; otherwise the
-# stages are built with Y --native, which takes seconds and needs no bootstrap.
+# Y is the selfhost driver (default: native_bin, i.e. YERUX_BIN or target/selfhost-native/yerux-self). SELFHOST_BIN_DIR
+# reuses built selfhost stages; otherwise the stages are built with Y --native, which takes seconds.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C YERUX_LOCS=1 YX_IO_TEST=hello_env
-Y=${Y:-$PWD/target/release/yerux}
+ROOT=$PWD
+source tests/native_bin.sh
+Y=${Y:-$(native_bin)}
 [[ -x $Y ]] || { echo "native_matrix: no compiler at $Y (set Y)" >&2; exit 2; }
 
 jobs=2; out=; update=0; files=()
@@ -87,26 +92,26 @@ one() {
     printf 'SKIP %s' "${line:-timeout}" | tr '\t' ' '
   }
 
-  local c rust self yx
+  local direct ir self yx
   if [[ -n $gold ]]; then
     cp "$gold.out" "$t/ref.out"
     cat "$gold.code" >"$t/ref.code" 2>/dev/null || echo 0 >"$t/ref.code"
     [[ -f $gold.stderr ]] && cp "$gold.stderr" "$t/ref.err"
   fi
-  if timeout 120 "$Y" build "$file" -o "$t/c.bin" >"$t/c.log" 2>&1; then
-    run "$t/c.bin" c
-    if [[ -z $gold ]]; then cp "$t/c.out" "$t/ref.out"; cp "$t/c.code" "$t/ref.code"; cp "$t/c.err" "$t/ref.err"; fi
-    c=$(verdict c)
+  if timeout 120 "$Y" build "$file" -o "$t/direct.bin" >"$t/direct.log" 2>&1; then
+    run "$t/direct.bin" direct
+    if [[ -z $gold ]]; then cp "$t/direct.out" "$t/ref.out"; cp "$t/direct.code" "$t/ref.code"; cp "$t/direct.err" "$t/ref.err"; fi
+    direct=$(verdict direct)
   else
-    c=$(cause "$t/c.log")
+    direct=$(cause "$t/direct.log")
   fi
   if [[ ! -f $t/ref.out ]]; then
-    rust="SKIP no reference"; self="SKIP no reference"; yx="SKIP no reference"
+    ir="SKIP no reference"; self="SKIP no reference"; yx="SKIP no reference"
   else
-    if timeout 120 "$Y" build "$file" --native -o "$t/rust.bin" >"$t/rust.log" 2>&1; then
-      run "$t/rust.bin" rust; rust=$(verdict rust)
+    if timeout 120 "$Y" build "$file" --native -o "$t/ir.bin" >"$t/ir.log" 2>&1; then
+      run "$t/ir.bin" ir; ir=$(verdict ir)
     else
-      rust=$(cause "$t/rust.log")
+      ir=$(cause "$t/ir.log")
     fi
     if ! timeout 120 "$bins/yerux-self" --emit-ast "$file" -o "$t/p.ast" >"$t/self.log" 2>&1; then
       self="$(cause "$t/self.log") [front]"
@@ -123,7 +128,7 @@ one() {
       yx=$(cause "$t/yx.log")
     fi
   fi
-  printf '%s\t%s\t%s\t%s\t%s\n' "$file" "$c" "$rust" "$self" "$yx" >"$t.row"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$file" "$direct" "$ir" "$self" "$yx" >"$t.row"
   rm -rf "$t"
 }
 export -f one
@@ -140,13 +145,13 @@ fi
 status=0
 printf '%-8s %6s %6s %6s   (%d programs)\n' backend PASS FAIL SKIP "$rows"
 column=2
-for backend in c rust self yx; do
+for backend in direct ir self yx; do
   awk -F'\t' -v c=$column -v b=$backend '{ split($c, w, " "); n[w[1]]++ }
     END { printf "%-8s %6d %6d %6d\n", b, n["PASS"], n["FAIL"], n["SKIP"] }' "$work/matrix.tsv"
   column=$((column + 1))
 done
 column=2
-for backend in c rust self yx; do
+for backend in direct ir self yx; do
   if awk -F'\t' -v c=$column '$c ~ /^SKIP/' "$work/matrix.tsv" | grep . >/dev/null; then
     echo "-- $backend SKIP by cause"
     awk -F'\t' -v c=$column '$c ~ /^SKIP/ { print substr($c, 6) }' "$work/matrix.tsv" | sort | uniq -c | sort -rn | head -n 12
@@ -154,12 +159,12 @@ for backend in c rust self yx; do
   column=$((column + 1))
 done
 if awk -F'\t' '$2 ~ /^FAIL/ || $3 ~ /^FAIL/ || $4 ~ /^FAIL/ || $5 ~ /^FAIL/' "$work/matrix.tsv" | grep . >"$work/fails"; then
-  echo "-- FAIL (program, c, rust, self, yx)"
+  echo "-- FAIL (program, direct, ir, self, yx)"
   cat "$work/fails"
   status=1
 fi
 
-awk -F'\t' '{ if ($2 == "PASS") print "c\t" $1; if ($3 == "PASS") print "rust\t" $1; if ($4 == "PASS") print "self\t" $1; if ($5 == "PASS") print "yx\t" $1 }' \
+awk -F'\t' '{ if ($2 == "PASS") print "direct\t" $1; if ($3 == "PASS") print "ir\t" $1; if ($4 == "PASS") print "self\t" $1; if ($5 == "PASS") print "yx\t" $1 }' \
   "$work/matrix.tsv" | sort >"$work/pass"
 baseline=tests/native_matrix.pass
 if [[ $update == 1 ]]; then

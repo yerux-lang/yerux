@@ -256,7 +256,7 @@ fn point_through(types: mut Types, tree: view List<ast.AstNode>, first: Int, las
 
 fn issue(types: mut Types, message: view String) {
   types.messages.push("error: {message}")
-  // where it happened: the last expression with a position that the checker finished (codegen draws it)
+  // where it happened: the last expression with a position that the checker finished (the lowering draws it)
   if types.site_span != "" {
     types.messages.push("span:{types.site_span}")
     if types.report_files && types.site_file.len() > 0 { types.messages.push("file:{types.site_file}") }
