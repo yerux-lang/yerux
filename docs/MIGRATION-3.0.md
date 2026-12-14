@@ -62,8 +62,8 @@ current builds before acting on a row.
 |---|---|---|---|
 | `check`, `ir`, `build`, `run`, `test`, `fmt`, `doc`, `lsp`, `bench`, `new`, `add`, `remove`, `lock`, `obj`, `version`, `doctor`, `tokens` | yes | yes | parity in name |
 | `c` (print generated C) | yes | yes (`--runtime`) | goes with the C backend |
-| `build --dwarf` | yes | rejected (exit 2); `--debug` builds | **gap**: port DWARF or document `--debug` as the replacement |
-| `build --separate` | yes | C backend with a per-module object cache | Supported with a C compiler and the C runtime headers (`tests/separate.sh`) |
+| `build --dwarf` | yes | **works** on Linux x86-64 (`selfhost/backend/dwarf.yx`; `gdb_native.sh` runs on the selfhost driver); other targets are rejected | none |
+| `build --separate` | yes | rejected (exit 2): it was the C backend's per-module object cache | decided: dropped; `obj build` + `--obj` is the separate-compilation workflow (`docs/MODULE_OBJECT.md`) |
 | `obj` | `--obj`, `--root` | `build`, `info`, `check` subcommands, `--root` | different syntax; document it |
 | `ir` | `--full`, `--no-opt` | same plus `--locked`, `--runtime` | parity |
 | `bench` | `--filter --runs --native --no-opt` | same plus `--backend-c --locked` | parity |
@@ -182,8 +182,7 @@ Auxiliary rows that need a C compiler, `--backend-c`, `yerux c` or the C runtime
 (and `clean_install`, which only names `cc` in order to forbid it). Other files that name the C backend:
 `tests/selfhost_project.sh`, `selfhost_test.sh`, `selfhost_package.sh`, `selfhost_codegen.sh`.
 
-Not C-related but still a gap: `build --dwarf` (the native backend rejects it; `--debug` builds) and `separate`
-(a per-module object cache, C only today).
+Not C-related: `build --dwarf` is native and done (`selfhost/backend/dwarf.yx`); `separate` (a per-module object cache, C only) is dropped, `obj build` + `--obj` replaces it.
 
 ### Proposed order of retirement
 
@@ -282,8 +281,8 @@ legacy scripts (`ci_rust.sh`, `selfhost_stage2_c.sh`, `selfhost_codegen_c.sh`, `
 
 | Gap | Today | Decision needed | Done when |
 |---|---|---|---|
-| `build --dwarf` | rejected; `--debug` builds | port `src/dwarf.rs` (825 lines) to `selfhost/backend/dwarf.yx` (a file of that name exists: check what it covers) or document `--debug` as the replacement and drop the flag | `gdb_native.sh` runs on the selfhost driver or is deleted with the flag |
-| `build --separate` (per-module object cache) | C only; `separate.sh` runs natively, the cache is C | re-implement on `.yxo` (`obj` exists) or drop it | `separate_c.sh` deleted |
+| `build --dwarf` | **done**: works on Linux x86-64 in the selfhost driver | (was: port `src/dwarf.rs` (825 lines) to `selfhost/backend/dwarf.yx` (a file of that name exists: check what it covers) or document `--debug` as the replacement and drop the flag) | `gdb_native.sh` runs on the selfhost driver: yes |
+| `build --separate` (per-module object cache) | **dropped**: the flag is rejected; `obj build` + `--obj` is the workflow | (was: re-implement on `.yxo` or drop it) | `separate_c.sh` deleted: yes |
 | sanitizer on the output | ASan/UBSan on C output (`NO_ASAN=1` in selfhost mode already) | accept `--native-debug-alloc` plus the leak check and guard pages as the replacement, and say that UBSan is lost | `runtime_hostile`, `tsan_concurrency`, `fuzz_text` re-pointed or deleted |
 | `disasm_check.sh` | 629 of 629 fail: the selfhost image puts data blobs before `panic: ` | have the driver print the layout (`ir --full`: code end, data start), then re-point | passes on the selfhost driver, or an optional job with `objdump` |
 | `a64_*` fuzzers | need `unicorn`, absent here | install `unicorn` and `qemu-aarch64` in the existing ARM job; compare against selfhost x86-64 | `a64_all.sh` runs on the selfhost driver |
@@ -518,5 +517,5 @@ and `stdlib/prelude*.yx`, the command table is `data/cli_commands.tsv`. The one 
 | `lsp_cargo` (`RUST_ONLY`) | `cargo test --test lsp` is the Rust server | no blocker: `lsp_cases` (28 of 28) and `lsp_real` (75 programs, 1157 renames) pass on the selfhost server; the row goes in 4.2 with `tests/lsp.rs` |
 | Windows host | `windows-selfhost` runs smoke tests on the selfhost bundle, including projects with locked dependencies. The stage rebuild gate remains open. | The Windows selfhost tests survive removal of the Rust `windows` job in 4.1. See `docs/WINDOWS_SELFHOST.md` for the supported workflows. |
 | Phase 2 (C backend) | `selfhost/bootstrap.sh` compiles the stages with `src/c_selfhost_stage.c`; `tsan_concurrency`, `--backend-c` and `separate_c.sh` use the C runtime | Phase 2 items 1-5 above |
-| Phase 1 open items | `build --dwarf` (`src/dwarf.rs`), `--separate`, `disasm_check`, `a64_*` differential | each decided in writing before its Rust file goes (4.2/4.4) |
+| Phase 1 open items | `disasm_check`, `a64_*` differential (`build --dwarf` works natively and `--separate` is dropped: decided) | each decided in writing before its Rust file goes (4.2/4.4) |
 | Seed | the pinned 2.2.0 seed must build the tree after the deletion | Phase 5.1: cut 2.3.0 and move the pin before the tag |

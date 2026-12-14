@@ -55,7 +55,7 @@ A textual dump of the IR the native x86-64/AArch64/Windows backends compile.
 Compile a program (or the project in the current directory) to an executable.
 
 ```
-yerux build FILE.yx [-o OUT] [--native] [--target linux|aarch64|windows] [--debug|--release] [--dwarf] [--no-opt] [--native-debug-alloc] [--obj MOD.yxo] [--separate]
+yerux build FILE.yx [-o OUT] [--native] [--target linux|aarch64|windows] [--debug|--release] [--dwarf] [--no-opt] [--native-debug-alloc] [--obj MOD.yxo]
        yerux build [--locked]
 ```
 
