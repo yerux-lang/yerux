@@ -362,11 +362,12 @@ resolves transitive path and Git dependencies, updates lockfiles under a
 native file lock and checks them in `--locked` mode. Git dependencies
 require Git for Windows.
 
-The `windows-selfhost` CI job runs the Linux-built bundle on Windows x64.
-It checks manifest edits and locked builds, tests and benchmarks in
-Unicode paths, including recursive discovery for benchmarks. It adds Git
-to PATH to check that an explicit update advances the pinned revision.
-A Windows stage rebuild gate remains open. [PE runtime and bundle](WINDOWS_SELFHOST.md)
+The `windows-selfhost` CI job starts from the Linux-built bundle and rebuilds
+the stages twice on Windows x64, requiring byte-identical executables. The
+second generation checks manifest edits and locked builds, tests and benchmarks
+in Unicode paths, including recursive discovery for benchmarks. It adds Git to
+PATH to check that an explicit update advances the pinned revision.
+[PE runtime and bundle](WINDOWS_SELFHOST.md)
 
 ### Phase 4: delete the Rust implementation
 
@@ -528,7 +529,7 @@ and `stdlib/prelude*.yx`, the command table is `data/cli_commands.tsv`. The one 
 | `tsan_concurrency` (`RUST_ONLY`) | TSan instruments C; the native ELF has no instrumentation. Not viable natively. | Phase 2 deletes the C backend and the script is retired in 4.2 with this line in the CHANGELOG: "ThreadSanitizer coverage is dropped; races are covered by the concurrency goldens, `threads_stress.sh`, `channel_idle.sh`" (a happens-before checker in the emitter is the real replacement, not started) |
 | `dist` (`RUST_ONLY`) | It tests the Rust tarball, `install.sh --rust` and a version taken from `Cargo.toml` | `dist_selfhost` covers packaging and installation of the native archive. The Rust test is deleted in 4.2 |
 | `lsp_cargo` (`RUST_ONLY`) | `cargo test --test lsp` is the Rust server | no blocker: `lsp_cases` (28 of 28) and `lsp_real` (75 programs, 1157 renames) pass on the selfhost server; the row goes in 4.2 with `tests/lsp.rs` |
-| Windows host | `windows-selfhost` runs smoke tests on the selfhost bundle, including projects with locked dependencies. The stage rebuild gate remains open. | The Windows selfhost tests survive removal of the Rust `windows` job in 4.1. See `docs/WINDOWS_SELFHOST.md` for the supported workflows. |
+| Windows host | `windows-selfhost` rebuilds and compares two generations of the bundled stages, then tests projects with locked dependencies. | The Windows selfhost tests survive removal of the Rust `windows` job in 4.1. See `docs/WINDOWS_SELFHOST.md` for the supported workflows. |
 | Phase 2 (C backend) | `selfhost/bootstrap.sh` compiles the stages with `src/c_selfhost_stage.c`; `tsan_concurrency`, `--backend-c` and `separate_c.sh` use the C runtime | Phase 2 items 1-5 above |
 | Phase 1 open items | the `a64_*` differential is re-pointed but unverified here (no `unicorn`/`qemu-aarch64`); `build --dwarf` works natively and `--separate` is dropped (decided) | each decided in writing before its Rust file goes (4.2/4.4) |
 | Seed | the pinned 2.2.0 seed must build the tree after the deletion | Phase 5.1: cut 2.3.0 and move the pin before the tag |

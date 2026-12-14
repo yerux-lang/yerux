@@ -122,15 +122,15 @@ jobs:
   windows-selfhost:
     needs: windows-selfhost-bundle
     runs-on: windows-2022
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: yerux-windows-x64
           path: target/yerux-windows-x64
-      - name: Smoke-test standalone sources and locked projects
-        run: python tests/windows_selfhost.py target/yerux-windows-x64
+      - name: Rebuild the Windows stages twice and smoke-test the result
+        run: python tests/windows_selfhost.py target/yerux-windows-x64 --rebuild
       - run: bash tests/win_smoke.sh
         shell: bash
   rust-legacy:
