@@ -2151,7 +2151,11 @@ fn main() {
     if arg == "--emit-ast" && mode == "build" && !run { mode = String.from("ast") }
     else if arg == "--native" && mode == "build" { native = true }
     else if arg == "--backend-c" || arg == "--keep-c" || arg == "--separate" || arg == "--stage" || arg == "--stage2" || arg == "--sources" {
-      report(arg, "was removed in 3.0.0: the native backend is the only one and it is the default (build with `yerux build FILE`)")
+      if arg == "--separate" {
+        report(arg, "was removed in 3.0.0 with the C backend; compile modules separately with `yerux obj build MOD.yx -o MOD.yxo`, then `yerux build app.yx --obj MOD.yxo`")
+      } else {
+        report(arg, "was removed in 3.0.0: the native backend is the only one and it is the default (build with `yerux build FILE`)")
+      }
       env.exit(2)
       return
     }
