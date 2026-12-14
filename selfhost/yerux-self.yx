@@ -1374,9 +1374,9 @@ fn scan_windows_sources(input: view String, files: mut List<String>, top_level: 
   return Ok(0)
 }
 
-fn source_files(input: view String, files: mut List<String>, top_level: Bool, keyword: view String) -> Bool {
+fn source_files(input: view String, files: mut List<String>, top_level: Bool, keyword: view String, windows: Bool) -> Bool {
   if fs.is_file(input) { files.push(String.from(input)); return true }
-  if host.windows_path(input) {
+  if windows {
     var found = List<String>.new()
     match scan_windows_sources(input, found, top_level, keyword) {
       Err(error) => { report("discovering source files in {input}", error.message); return false }
@@ -1494,9 +1494,9 @@ fn run_blocks(cli: view List<String>) -> Int {
     if bench {
       for folder in ["src", "tests"] {
         let dir = path.join(root, folder)
-        if fs.is_dir(dir) && !source_files(dir, files, false, kind) { return 1 }
+        if fs.is_dir(dir) && !source_files(dir, files, false, kind, windows) { return 1 }
       }
-    } else if !source_files(path.join(root, "tests"), files, true, "") { return 1 }
+    } else if !source_files(path.join(root, "tests"), files, true, "", windows) { return 1 }
   } else {
     if locked { report("--locked", "a Yerux project is required"); return 2 }
     if paths.len() == 0 { paths.push(String.from(".")) }
@@ -1508,7 +1508,7 @@ fn run_blocks(cli: view List<String>) -> Int {
           Ok(file) => { location = move file }
         }
       }
-      if !source_files(location, files, false, kind) { let shown = cli_help.usage_error(kind); return 2 }
+      if !source_files(location, files, false, kind, windows) { let shown = cli_help.usage_error(kind); return 2 }
     }
   }
   if !windows && !bench && !on_path("timeout") { io.eprintln("yerux-self: timeout not found: tests run without a time limit") }
@@ -1612,6 +1612,16 @@ fn fmt_tokens(tokens: view String) -> String {
   return significant
 }
 
+fn tool_work(stages: view String) -> Option<String> {
+  if host.windows_path(stages) {
+    match host.temp_directory() {
+      Ok(directory) => { return Some(move directory) }
+      Err(error) => { report("creating temporary directory", error.message); return None }
+    }
+  }
+  return build_work("", "", false)
+}
+
 fn run_fmt(cli: view List<String>) -> Int {
   var check = false
   var stdout = false
@@ -1626,22 +1636,21 @@ fn run_fmt(cli: view List<String>) -> Int {
   }
   if stdout && (check || paths.len() != 1 || !fs.is_file(paths.at(0))) { fmt_usage(true); return 2 }
   if paths.len() == 0 { paths.push(String.from(".")) }
-  var files = List<String>.new()
-  for input in paths {
-    if !source_files(input, files, false, "") { return 2 }
-  }
   let stages = match host.executable() {
     Err(error) => { report("locating stage binaries", error.message); return 1 }
     Ok(exe) => host.parent(exe)
+  }
+  var files = List<String>.new()
+  for input in paths {
+    if !source_files(input, files, false, "", host.windows_path(stages)) { return 2 }
   }
   let formatter = host.stage(stages, "fmt")
   let lexer = host.stage(stages, "lexer")
   var result = 0
   var args = List<String>.new()
-  args.push(String.from("-d"))
-  let work = match invoke("mktemp", args, "creating format directory") {
+  let work = match tool_work(stages) {
     None => { return 1 }
-    Some(created) => created.slice(0, created.len() - 1)
+    Some(created) => move created
   }
   let candidate = path.join(work, "formatted.yx")
   for file in files {
@@ -1727,15 +1736,21 @@ fn run_doc(cli: view List<String>) -> Int {
     if fs.is_file("yerux.toml") && fs.is_dir("src") { paths.push(String.from("src")) }
     else { paths.push(String.from(".")) }
   }
+  let windows = match host.executable() {
+    Ok(exe) => host.windows_path(exe)
+    Err(error) => { report("locating executable", error.message); return 1 }
+  }
+  if windows { output = output.replace("\\", "/") }
   var names = List<String>.new()
   var files = List<String>.new()
-  for input in paths {
+  for argument in paths {
+    let input = if windows { argument.replace("\\", "/") } else { String.from(argument) }
     if fs.is_file(input) {
       files.push(String.from(input))
       names.push(path.stem(input))
     } else if fs.is_dir(input) {
       let start = files.len()
-      if !source_files(input, files, false, "") { return 1 }
+      if !source_files(input, files, false, "", windows) { return 1 }
       for at in start..files.len() {
         let file = files.at(at)
         match path.relative(input, file) {
@@ -1788,15 +1803,13 @@ fn run_lsp_check(cli: view List<String>, mode: view String) -> Int {
     }
   }
   overlays.push(SourceOverlay { file: String.from(filename), buffer: String.from(source) })
-  var args = List<String>.new()
-  args.push(String.from("-d"))
-  match invoke("mktemp", args, "creating check directory") {
+  match tool_work(stages) {
     None => { return 1 }
     Some(created) => {
       var build = Build {
-        runtime: path.join(stages, "runtime"), stages: String.from(stages), native_emitter: String.new(), direct_ast: false, windows: false,
-        root: path.parent(filename), packages: move packages, overlays: move overlays, routes: String.new(), imported: String.new(),
-        work: created.trim_end(), seen: List<String>.new(), object_files: List<String>.new(), diagnostics: true, debug: false, debug_alloc: false, dwarf: false, optimize: false, full_ir: false,
+        runtime: path.join(stages, "runtime"), stages: String.from(stages), native_emitter: String.new(), direct_ast: false, windows: host.windows_path(stages),
+        root: host.parent(filename), packages: move packages, overlays: move overlays, routes: String.new(), imported: String.new(),
+        work: move created, seen: List<String>.new(), object_files: List<String>.new(), diagnostics: true, debug: false, debug_alloc: false, dwarf: false, optimize: false, full_ir: false,
       }
       // '@' cannot appear in an import name, so this key cannot shadow a module.
       var status = 1
@@ -1823,7 +1836,7 @@ fn run_lsp_import(cli: view List<String>) -> Int {
     if fs.is_file(path.join(manifest, "yerux.lock")) { packages = package_graph(stages, manifest, true) }
   }
   let owner = if packages.len() > 0 { 0 } else { -1 }
-  let found = locate_import(path.join(stages, "runtime"), root, packages, cli.at(3), filename, owner, false)
+  let found = locate_import(path.join(stages, "runtime"), root, packages, cli.at(3), filename, owner, host.windows_path(stages))
   if found.source.len() == 0 { return 1 }
   if io.write_stdout(found.source).is_err() { return 1 }
   return 0
@@ -1928,9 +1941,9 @@ fn run_dump(cli: view List<String>) -> Int {
     None => { return 1 }
     Some(output) => move output
   }
-  let work = match invoke("mktemp", String.from("-d").split(" "), "creating syntax dump directory") {
+  let work = match tool_work(stages) {
     None => { return 1 }
-    Some(directory) => directory.trim_end()
+    Some(directory) => move directory
   }
   let token_file = path.join(work, "tokens")
   var status = 1
@@ -1962,24 +1975,13 @@ fn object_buffer(build: view Build, name: view String) -> String {
   return path.join(path.join(build.work, ".object-sources"), name)
 }
 
-fn make_object_directory(directory: view String) -> Bool {
-  var args = List<String>.new()
-  args.push(String.from("-p"))
-  args.push(String.from("--"))
-  args.push(String.from(directory))
-  match invoke("mkdir", args, "creating {directory}") {
-    None => { return false }
-    Some(ok) => { return true }
-  }
-}
-
 fn snapshot_module(build: mut Build, source: view String, key: view String) -> Bool {
   if !module_object.valid_name(key) { report("obj build", "invalid module path '{key}'"); return false }
   let buffer = object_buffer(build, key)
   match fs.read_to_string(source) {
     Err(error) => { report(source, error.message); return false }
     Ok(contents) => {
-      if !make_object_directory(path.parent(buffer)) || !write(buffer, contents) { return false }
+      if !make_directory(host.parent(buffer), "creating object directory") || !write(buffer, contents) { return false }
       build.object_files.push(String.from(key))
       build.overlays.push(SourceOverlay { file: String.from(source), buffer: move buffer })
       return true
@@ -1999,7 +2001,7 @@ fn publish_object(build: view Build, entry: view String, output: view String) ->
 
 fn load_objects(build: mut Build, paths: view List<String>) -> Bool {
   if paths.len() == 0 { return true }
-  if !make_object_directory(object_buffer(build, "")) { return false }
+  if !make_directory(object_buffer(build, ""), "creating object directory") { return false }
   var origins = List<String>.new()
   for archive in paths {
     match module_object.read(archive) {
@@ -2031,7 +2033,11 @@ fn inspect_object(cli: view List<String>) -> Int {
   if cli.len() >= 4 && (cli.at(2) == "info" || cli.at(2) == "check") {
     let check = cli.at(2) == "check"
     let file = cli.at(3)
-    var root = path.parent(file)
+    let windows = match host.executable() {
+      Ok(exe) => host.windows_path(exe)
+      Err(error) => { report("locating executable", error.message); return 1 }
+    }
+    var root = if windows { host.parent(file.replace("\\", "/")) } else { path.parent(file) }
     if check && cli.len() == 6 && cli.at(4) == "--root" { root = String.from(cli.at(5)) }
     else if cli.len() != 4 { let shown = cli_help.usage_error("obj"); return 2 }
     match module_object.read(file) {

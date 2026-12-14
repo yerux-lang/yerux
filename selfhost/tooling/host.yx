@@ -25,7 +25,10 @@ pub fn executable() -> Result<String, io.IoError> {
 }
 
 pub fn stage(stages: view String, name: view String) -> String {
-  if windows_path(stages) { return path.join(stages, "{name}.exe") }
+  if windows_path(stages) {
+    if name == "yerux-self" { return path.join(stages, "yerux.exe") }
+    return path.join(stages, "{name}.exe")
+  }
   return path.join(stages, name)
 }
 
@@ -76,6 +79,11 @@ pub fn create_dirs(dir: view String) -> Result<Int, io.IoError> {
       return Err(move error)
     }
   }
+}
+
+pub fn temp_directory() -> Result<String, io.IoError> {
+  let cwd = env.current_dir()?
+  return scratch(cwd.replace("\\", "/"), "")
 }
 
 pub fn scratch(cwd: view String, destination: view String) -> Result<String, io.IoError> {

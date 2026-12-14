@@ -74,6 +74,24 @@ y junctions antes de identificar los paquetes y serializa los cambios en cada
 proyecto con un bloqueo de archivo. Las dependencias Git requieren Git for
 Windows en `PATH`.
 
+### Comandos del driver
+
+La tabla compara los 17 comandos de [la referencia de CLI](../data/cli_commands.tsv)
+con el bundle de Windows. Las cuatro filas que requerían cambios eran `fmt`,
+`doc`, `lsp` y `obj`. También faltaban algunos volcados asociados a `tokens`.
+
+| Comandos | Cobertura en Windows x64 |
+| --- | --- |
+| `check`, `ir`, `build`, `run` | Comprobación, IR y compilación y ejecución de PE. El bundle incluye el emisor x64. El destino AArch64 y las opciones de depuración específicas de ELF requieren el bundle Linux. |
+| `test`, `bench` | Archivos, directorios y proyectos con dependencias bloqueadas. |
+| `new`, `add`, `remove`, `lock` | Plantillas, manifiestos y dependencias por ruta o Git. También se admiten `init` y `update`. |
+| `version`, `doctor` | Versión y detección de las etapas nativas. |
+| `fmt` | El paquete incluye `fmt.exe`. Admite directorios, edición en sitio, `--check` y `--stdout`. |
+| `doc` | Generación de índices y páginas Markdown y HTML en directorios anidados. |
+| `obj` | Construcción, inspección y comprobación de objetos, y carga con `--obj`. |
+| `tokens` | Tokens con o sin posiciones y volcados de AST, bindings, resolución y tipos. |
+| `lsp` | `lsp.exe` usa stdio, rutas de unidad en URI de archivo y las etapas del bundle. Se prueban diagnósticos, salto a un import y formato de un buffer. |
+
 El job `windows-selfhost` usa el bundle inicial para reconstruir las etapas en
 Windows. La primera generación reconstruye las mismas etapas por segunda vez.
 El job exige que ambos juegos de ejecutables sean idénticos byte a byte. Con la
@@ -89,8 +107,7 @@ python3 tests/windows_selfhost.py target/yerux-windows-x64 --wine wine --rebuild
 ```
 
 Para incluir Git bajo Wine, añade Git for Windows a `WINEPATH` y pasa
-`--git`. Quedan pendientes las herramientas auxiliares y el instalador
-de release.
+`--git`. Queda pendiente el instalador de release.
 
 ### Pruebas con el bundle de Windows
 
@@ -184,7 +201,7 @@ Estimación en días de trabajo de un agente, con acceso a una VM Windows x64.
 | 3. E/S de subprocesos y corpus | Captura y redirección de subprocesos, Winsock, borrado por descriptor, aleatoriedad y FFI de C verificados bajo Wine. | — |
 | ABI y adaptadores pendientes | Emitir y validar el desenrollado, completar las operaciones de biblioteca pendientes y comprobar sus diagnósticos. | Por estimar |
 | Regresión | Comparar resultados contra el backend Rust con el [smoke](../tests/windows_vm_smoke.sh) y el [corpus de VM](../tests/windows_vm_corpus.py). Cubrir una base reubicada y repetir la paridad ELF en Linux. | 2–4 |
-| Host Windows | El job `windows-selfhost` comprueba el punto fijo de las etapas del bundle y ejecuta las pruebas de proyectos con la segunda generación. Quedan las herramientas auxiliares y el instalador de release. | Por estimar |
+| Host Windows | El job `windows-selfhost` comprueba el punto fijo de las etapas del bundle y ejecuta las pruebas de proyectos con la segunda generación. Queda el instalador de release. | Por estimar |
 
 La incertidumbre principal está en la cobertura Win32 de la biblioteca
 estándar y en el acceso a ejecución real con una base reubicada.

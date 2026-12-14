@@ -2,7 +2,7 @@
 import std.fs
 import std.io
 import std.path
-import std.process
+import tooling.host
 
 struct Item {
   kind: String,
@@ -349,16 +349,9 @@ pub fn generate(names: view List<String>, sources: view List<String>, output: vi
       Ok(source) => { modules.push(extract(names.at(i), source)) }
     }
   }
-  var args = String.from("-p,--").split(",")
-  args.push(String.from(output))
-  match process.run("mkdir", args) {
+  match host.create_dirs(output) {
     Err(error) => { io.eprintln("could not create {output}: {error.message}"); return 1 }
-    Ok(created) => {
-      if created.status.code != 0 || created.status.signal != 0 {
-        io.eprintln("could not create {output}: {created.stderr.trim()}")
-        return 1
-      }
-    }
+    Ok(created) => {}
   }
   let ext = if html { String.from("html") } else { String.from("md") }
   let title = "API documentation"
