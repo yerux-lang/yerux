@@ -13,6 +13,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path)
     parser.add_argument("--wine", help="Wine executable or wrapper on a Linux host")
+    parser.add_argument("--rebuild", action="store_true",
+                        help="rebuild the bundled stages twice and smoke-test the second generation")
     parser.add_argument("--git", action="store_true",
                         help="also test Git dependencies under Wine with Git for Windows on WINEPATH")
     args = parser.parse_args()
@@ -58,7 +60,29 @@ def main():
         assert "native:      ok" in doctor
         binary = next(line.split(":", 1)[1].strip()
                       for line in doctor.splitlines() if line.strip().startswith("binary:"))
-        windows_sources = PureWindowsPath(binary).parent.parent / sources.name
+        windows_root = PureWindowsPath(binary).parent.parent
+        windows_sources = windows_root / sources.name
+
+        if args.rebuild:
+            checkout = Path(__file__).resolve().parent.parent
+            executables = sorted(image.name for image in compiler.glob("*.exe"))
+            first = root / "generation 1 café"
+            second = root / "generation 2 café"
+            env["YERUX_SELFHOST_STAGE_STACK"] = "1"
+            for number, generation in enumerate((first, second), 1):
+                shutil.copytree(compiler / "runtime", generation / "runtime")
+                for image in executables:
+                    stage = "yerux-self" if image == "yerux.exe" else Path(image).stem
+                    print(f"Windows selfhost generation {number}: {stage}", flush=True)
+                    run(yerux, "build", f"selfhost/{stage}.yx", "-o",
+                        windows_root / generation.name / image, timeout=240, cwd=checkout)
+                yerux = generation / "yerux.exe"
+            del env["YERUX_SELFHOST_STAGE_STACK"]
+            for image in executables:
+                assert (first / image).read_bytes() == (second / image).read_bytes(), (
+                    f"Windows selfhost generations differ in {image}")
+            print(f"Windows selfhost fixed point: {len(executables)} identical executables")
+            assert run(yerux, "--version").stdout.strip() == f"yerux {version}"
 
         (sources / "hello café.yx").write_text(
             'fn main() { print("hola mundo") }\n', encoding="utf-8"

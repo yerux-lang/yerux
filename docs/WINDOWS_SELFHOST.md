@@ -74,11 +74,20 @@ y junctions antes de identificar los paquetes y serializa los cambios en cada
 proyecto con un bloqueo de archivo. Las dependencias Git requieren Git for
 Windows en `PATH`.
 
-El job `windows-selfhost` prueba manifiestos y locks en rutas Unicode, con
-solo System32 en `PATH` para las dependencias locales. Luego añade Git para
-verificar que una dependencia queda fijada hasta una actualización explícita.
-Desde Linux se puede ejecutar
-`python3 tests/windows_selfhost.py target/yerux-windows-x64 --wine wine`.
+El job `windows-selfhost` usa el bundle inicial para reconstruir las etapas en
+Windows. La primera generación reconstruye las mismas etapas por segunda vez.
+El job exige que ambos juegos de ejecutables sean idénticos byte a byte. Con la
+segunda generación prueba compilación y ejecución, manifiestos y locks en rutas
+Unicode. Las reconstrucciones y las pruebas locales usan solo System32 en
+`PATH`. Luego se añade Git para verificar que una dependencia queda fijada
+hasta una actualización explícita.
+
+Desde Linux se puede ejecutar el mismo gate con Wine.
+
+```bash
+python3 tests/windows_selfhost.py target/yerux-windows-x64 --wine wine --rebuild
+```
+
 Para incluir Git bajo Wine, añade Git for Windows a `WINEPATH` y pasa
 `--git`. Quedan pendientes las herramientas auxiliares y el instalador
 de release.
@@ -175,7 +184,7 @@ Estimación en días de trabajo de un agente, con acceso a una VM Windows x64.
 | 3. E/S de subprocesos y corpus | Captura y redirección de subprocesos, Winsock, borrado por descriptor, aleatoriedad y FFI de C verificados bajo Wine. | — |
 | ABI y adaptadores pendientes | Emitir y validar el desenrollado, completar las operaciones de biblioteca pendientes y comprobar sus diagnósticos. | Por estimar |
 | Regresión | Comparar resultados contra el backend Rust con el [smoke](../tests/windows_vm_smoke.sh) y el [corpus de VM](../tests/windows_vm_corpus.py). Cubrir una base reubicada y repetir la paridad ELF en Linux. | 2–4 |
-| Host Windows | Portar utilidades del driver para temporales, descubrimiento, bloqueo e instalación, además del manejo de rutas, búsqueda de `.exe` y pipeline de subprocesos. Arrancar las etapas en Windows y comprobar el punto fijo. | **5–10 adicionales** |
+| Host Windows | El job `windows-selfhost` comprueba el punto fijo de las etapas del bundle y ejecuta las pruebas de proyectos con la segunda generación. Quedan las herramientas auxiliares y el instalador de release. | Por estimar |
 
 La incertidumbre principal está en la cobertura Win32 de la biblioteca
 estándar y en el acceso a ejecución real con una base reubicada.
