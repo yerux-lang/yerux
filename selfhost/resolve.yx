@@ -369,7 +369,7 @@ fn resolve_path(resolver: mut Resolver, ctx: view FileContext, name: view String
   } else { resolve_name(resolver, ctx, name, use_kind) }
 }
 
-fn visit(resolver: mut Resolver, ctx: mut FileContext, tree: view List<ast.AstNode>, index: Int) {
+fn visit(resolver: mut Resolver, ctx: mut FileContext, tree: view List<ast.AstNode>, bindings: view locals.Locals, index: Int) {
   let tag = String.from(tree.at(index).tag)
   var first = index + 1
   // locals that hide a module alias (parameters, loop/match/closure binds, `let`s) end with their scope
@@ -403,7 +403,9 @@ fn visit(resolver: mut Resolver, ctx: mut FileContext, tree: view List<ast.AstNo
     let after_args = tree.at(ast.child(tree, index, 1)).end
     let explicit = after_args < tree.at(index).end && tree.at(after_args).tag == "ExplicitTypes"
     // Rust's source-resolution snapshot omits explicit calls. Linking resolves them as ordinary calls.
-    if resolver.link || !explicit {
+    // A local callable (including a prelude callback) takes precedence over imported functions.
+    // Still visit the arguments below so their own references are checked.
+    if bindings.identities.at(index) < 0 && (resolver.link || !explicit) {
       locate(resolver, tree, index)
       resolve_name(resolver, ctx, ast.name_at(tree, index, 0), "function")
       resolver.site.clear()
@@ -417,8 +419,8 @@ fn visit(resolver: mut Resolver, ctx: mut FileContext, tree: view List<ast.AstNo
     late_shadow = ast.name_at(tree, index, 0)
   } else if tag == "Unpack" {
     // RHS still sees the module; pattern names hide it afterwards (like `let`)
-    visit(resolver, ctx, tree, ast.child(tree, index, 1))
-    visit(resolver, ctx, tree, ast.child(tree, index, 0))
+    visit(resolver, ctx, tree, bindings, ast.child(tree, index, 1))
+    visit(resolver, ctx, tree, bindings, ast.child(tree, index, 0))
     skip_children = true
   } else if tag == "Param" {
     let name = ast.name_at(tree, index, 0)
@@ -434,7 +436,7 @@ fn visit(resolver: mut Resolver, ctx: mut FileContext, tree: view List<ast.AstNo
   if !skip_children {
     var i = first
     while i < tree.at(index).end {
-      visit(resolver, ctx, tree, i)
+      visit(resolver, ctx, tree, bindings, i)
       i = tree.at(i).end
     }
   }
@@ -519,17 +521,17 @@ fn module_items(resolver: mut Resolver, ctx: mut FileContext, tree: view List<as
   resolver.modules.at(ctx.module_id).symbols = move symbols
   if interface_only { return }
 
+  let bindings = locals.resolve(tree)
   i = start
   while i < scanned {
     let decl = ast.child(tree, i, 2)
     if tree.at(decl).tag != "Test" && tree.at(decl).tag != "Bench" {
       ctx.shadowed = List<String>.new()
-      visit(resolver, ctx, tree, decl)
+      visit(resolver, ctx, tree, bindings, decl)
     }
     i = tree.at(i).end
   }
   if resolver.link {
-    let bindings = locals.resolve(tree)
     i = start
     while i < end {
       let decl = ast.child(tree, i, 2)
