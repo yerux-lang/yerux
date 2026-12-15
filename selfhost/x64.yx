@@ -31,6 +31,8 @@ const GOT: Int = elf_linux.MIN_GOT
 const MAIN_TLS: Int = DATA + 16
 const HEAP_LOCK: Int = DATA + 64
 const PRINT_LOCK: Int = DATA + 72
+// the thread pointer the dynamic loader gave the process, for calls into a library when the program has threads
+const LIBC_FS: Int = DATA + 240
 // free-list heads of the block sizes 2^0 .. 2^16, then the counters of --debug-alloc
 const FREE_LISTS: Int = DATA + 80
 const ALLOCATIONS: Int = DATA + 224
@@ -3835,7 +3837,7 @@ fn windows_aligned_import(a: mut Asm, slot: Int) {
 
 // System V: six integer and eight float registers, the rest on a stack aligned to 16; al holds the number of float
 // registers for variadic functions.
-fn extern_call(a: mut Asm, id: Int, args: view List<Int>, floats: view String, frame: Int) {
+fn extern_call(a: mut Asm, id: Int, args: view List<Int>, floats: view String, frame: Int, workers: Bool) {
   if floats.len() != args.len() {
     fail(a, "an extern call without the class of each argument")
     return
@@ -3861,6 +3863,15 @@ fn extern_call(a: mut Asm, id: Int, args: view List<Int>, floats: view String, f
     }
   }
   op(a, "48 83 e4 f0")
+  if workers {
+    // The library's thread-local data (errno, malloc caches) lives behind the thread pointer it was started with,
+    // while the runtime's own threads point it at their blocks: put the library's back for the call. The block
+    // pointer is kept on the stack, under the stacked arguments.
+    // mov rax, fs:[0]; push rax; push rax; mov rsi, [LIBC_FS]; mov edi, ARCH_SET_FS; mov eax, arch_prctl; syscall
+    op(a, "64 48 8b 04 25 00 00 00 00 50 50 48 8b 34 25")
+    imm32(a, LIBC_FS)
+    op(a, "bf 02 10 00 00 b8 9e 00 00 00 0f 05")
+  }
   if stacked.len() > 0 {
     op(a, "48 81 ec")
     imm32(a, (stacked.len() + 1) / 2 * 16)
@@ -3887,6 +3898,12 @@ fn extern_call(a: mut Asm, id: Int, args: view List<Int>, floats: view String, f
   // call [address of the import]
   op(a, "ff 14 25")
   imm32(a, DATA + GOT + 8 * id)
+  if workers {
+    // mov r8, rax; mov rsi, [rsp + stacked]; mov edi, ARCH_SET_FS; mov eax, arch_prctl; syscall; mov rax, r8
+    op(a, "49 89 c0 48 8b b4 24")
+    imm32(a, (stacked.len() + 1) / 2 * 16)
+    op(a, "bf 02 10 00 00 b8 9e 00 00 00 0f 05 4c 89 c0")
+  }
   // lea rsp, [rbp - frame]
   op(a, "48 8d a5")
   imm32(a, -frame)
@@ -4664,7 +4681,7 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       if a.windows {
         windows_extern_call(a, p, i, f.size)
       } else {
-        extern_call(a, i.n, i.args, i.name, f.size)
+        extern_call(a, i.n, i.args, i.name, f.size, rt.workers)
       }
       // a float result comes in xmm0
       if i.c == 1 { op(a, "66 48 0f 7e c0") }
@@ -5225,6 +5242,9 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
     if stage_stack { map_stage_stack(a) }
     if rt.workers {
       // arch_prctl(ARCH_SET_FS, main thread block), whose first word points to itself
+      // arch_prctl(ARCH_GET_FS, LIBC_FS) first: calls into a library switch back to it
+      constant(a, RSI, LIBC_FS)
+      op(a, "bf 03 10 00 00 b8 9e 00 00 00 0f 05")
       constant(a, RSI, MAIN_TLS)
       op(a, "48 89 36 bf 02 10 00 00 b8 9e 00 00 00 0f 05")
     }
