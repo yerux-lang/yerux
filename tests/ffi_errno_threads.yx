@@ -1,0 +1,23 @@
+// mode: run
+// A program with threads still lets the C library keep its own thread-local data: a failing call sets errno
+// (it used to fault once the runtime had pointed the thread register at its own block).
+link "libc.so.6"
+
+extern "C" {
+  fn close(fd: Int32) -> Int32
+  fn flock(fd: Int32, operation: Int32) -> Int32
+}
+
+fn main() {
+  let total = Shared.new(Atomic<Int>.new(0))
+  var pool = thread_pool_new(2)
+  pool.parallel_for(0, 100, |i| total.get().add(i))
+  print(total.get().load())
+  pool.close()
+  var failed = 0
+  unsafe {
+    failed = close(-1).to_int()
+    print(failed)
+    print(flock(-1, 4).to_int())
+  }
+}
