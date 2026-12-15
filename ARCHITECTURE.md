@@ -7,7 +7,7 @@ both the production driver and the reference implementation for the self-hosted 
 
 | Path | Role |
 |---|---|
-| `src/` | Rust CLI, parser and checker, project/LSP support, C and native backends, runtime interfaces, and stdlib sources |
+| `stdlib/`, `data/` | The standard library and prelude in Yerux (`stdlib/std`, `stdlib/prelude*.yx`), the command table and the project templates |
 | `selfhost/` | Lexer through driver, C code generator, IR lowerer, and x86-64/AArch64 native backends, all written in Yerux |
 | `selfhost/front/`, `check/`, `backend/`, `pkg/` | Parts of `selfhost/` by role: tree model (`ast`, `locals`); checker helpers (`type_terms`, `ownership`, `comptime`, generated `names`); register allocation (`x64alloc`); packages (`semver`, `package_*`). Each has a README with its modules and import order |
 | `tests/` | Programs, expected outputs, and shell scripts that pin language and compiler behavior |
@@ -35,10 +35,7 @@ C source -> system C compiler -> executable    typed IR -> optimize/lower -> reg
                                                    +-> Windows x86-64 PE
 ```
 
-The **Rust C route** is the default: the Rust frontend in `src/` checks the program, `src/cgen.rs` emits C, and `cc`
-(or the configured C compiler) links it with the runtime. The **Rust native route** uses the same frontend, lowers to
-the IR in `src/ir.rs`, then emits target machine code through `src/x64.rs` or `src/a64.rs` (Windows uses the x86-64
-PE path). Both routes share language semantics and are compared by the tests.
+The Rust compiler (the former `src/`, with its C and native routes) was removed in 3.0.0; the tag `rust-last` keeps it. Everything below is the self-hosted compiler.
 
 The **self-hosted route** uses the driver in `selfhost/yerux-self.yx` and stages next to it. Its lexer, parser,
 resolver, checker, and C generator can compile a program through the C runtime. For native output, the newer pipeline

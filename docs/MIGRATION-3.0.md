@@ -641,3 +641,14 @@ alias for the selfhost driver) and `EXPLICIT_BIN`: about a dozen scripts still n
   the Rust compiler and are frozen), `bench/selfhost.py` (Rust vs selfhost build times).
 - Left for 4.5: prose that still describes `cargo build --release` (README, CONTRIBUTING), and the comment in `examples/real/boolexpr/main.yx`
   (editing a `.yx` source changes the five goldens).
+
+### Phase 4.4 done (branch `mejora/claude-3-fase4-4`): the Rust crate is gone
+
+Deleted in one commit: `src/` entirely (50 `.rs` files, `src/README.md`, `src/c_runtime.h`), `Cargo.toml`, `Cargo.lock`,
+`tests/a64_yx/large_conditional.rs`. `git revert` of the commit restores it; the long-term copy is the tag `rust-last`.
+Fixed on the way: `tests/lsp_vscode.sh` no longer reads the reserved words from `src/syntax.rs` (the 27 words of the former `KW` list are
+frozen in the script); `tests/spec_conformance.sh` item 5 checks `selfhost/check/comptime.yx` (`STEP_BUDGET`); the repository map in
+`ARCHITECTURE.md`, `README.md`, `CONTRIBUTING.md`, `tests/README.md`, `examples/real/*/README.md` and the bug-report template no longer describe
+`cargo build`. Left as is: comments in `selfhost/*.yx` that say "mirrors src/x.rs" or "port of src/y.rs" (they now point at the `rust-last` tag;
+editing a `.yx` changes the five goldens) and historical docs (`docs/plan-2.0`, `docs/FRICTION.md`, `CHANGELOG.md`). The stdlib module key
+`src/std/<file>` is still the logical name inside the compiler.

@@ -4,7 +4,7 @@ Build from the repository root. These examples use `std.io` and run on Linux
 with either the C or native x86-64 backend.
 
 ```sh
-cargo build --release
+bash tools/native_from_seed.sh target/selfhost-native   # then use target/selfhost-native/yerux-self as `yerux`
 yerux build examples/real/calc.yx --native -o /tmp/yerux-calc
 yerux build examples/real/kv.yx --native -o /tmp/yerux-kv
 printf '2 * (3 + 4)\n1 / 0\n' | /tmp/yerux-calc

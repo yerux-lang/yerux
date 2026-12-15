@@ -3,8 +3,7 @@
 Yerux is an experimental compiled language with explicit ownership, second-class borrows (no lifetimes), checked
 arithmetic, traits and generics (monomorphised), closures, iterators, `Drop`, OS threads, and a standard library
 written in Yerux itself. The compiler in `selfhost/` is written in Yerux and emits Linux x86-64 and AArch64 ELF
-executables without Rust or a C compiler. The Rust compiler in `src/` also supports Windows x86-64 PE and serves
-as a reference for language coverage. Current version: **2.2.0** ([CHANGELOG.md](CHANGELOG.md)).
+executables, and Windows x86-64 PE, without Rust or a C compiler. Current version: **2.2.0** ([CHANGELOG.md](CHANGELOG.md)).
 
 ## Install and run
 
@@ -20,13 +19,13 @@ Add `~/.local/bin` to `PATH` or run `sh install.sh --prefix DIR` to install else
 
 See [Releasing Yerux](docs/RELEASING.md#install) for pinned and offline installs.
 
-Or build the compiler from source (Rust 1.89 or newer; the default backend also needs a C compiler):
+Or build the compiler from source with no Rust and no C compiler, from the pinned signed seed:
 
 ```sh
 git clone https://github.com/yerux-lang/yerux && cd yerux
-cargo build --release                 # target/release/yerux
-export PATH="$PWD/target/release:$PATH"
-yerux doctor                          # what this installation can do (C compiler, wine, both backends)
+bash tools/native_from_seed.sh target/selfhost-native
+export PATH="$PWD/target/selfhost-native:$PATH"   # yerux-self
+yerux-self doctor                     # what this installation can do
 ```
 
 The commands below run the programs of this repository, so they need that checkout: `examples/` is not
