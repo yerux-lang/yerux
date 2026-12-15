@@ -3,7 +3,7 @@
 # compiler accepted when tests/expected/oracle/selfhost_names.json was recorded, and fails when it denies one.
 #
 #   tests/selfhost_names.sh        YERUX_BIN selects the selfhost driver (default: target/selfhost-native)
-#   UPDATE_ORACLE=1 YERUX_RUST=target/release/yerux tests/selfhost_names.sh   re-record the accepted names
+# The accepted names were recorded with the Rust compiler and are frozen in the oracle file.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C.UTF-8
@@ -18,9 +18,9 @@ if ! diff <(bash selfhost/gen_names.sh) selfhost/check/names.yx >&2; then
   echo "selfhost names: selfhost/check/names.yx is stale: run selfhost/gen_names.sh >selfhost/check/names.yx" >&2
   exit 1
 fi
-python3 -I - "$own" "$tmp" "${YERUX_RUST:-}" <<'PY'
+python3 -I - "$own" "$tmp" <<'PY'
 import glob, json, re, subprocess, sys, os
-own, tmp, rust = sys.argv[1:4]
+own, tmp = sys.argv[1:3]
 oracle = 'tests/expected/oracle/selfhost_names.json'
 keywords = set('fn let var if else while for in return break continue match struct enum trait impl import pub true false view mut move self Self spawn defer unsafe const type extern derive as dyn where test comptime parallel scope owned main _'.split())
 # called with no prelude in sight: only an invalid program does that
@@ -40,24 +40,6 @@ def call_of(declaration, n):
     return f'  {n}()' if declaration is None else f'  x.{n}()'
 def pattern_of(declaration):
     return r"function '(\w+)' does not exist" if declaration is None else r"has no method '(\w+)'"
-
-if os.environ.get('UPDATE_ORACLE') == '1':
-    # record which names the Rust compiler accepts (needs YERUX_RUST=target/release/yerux)
-    names = set()
-    for f in glob.glob('src/check*.rs'):
-        names |= set(re.findall(r'"([a-z_][a-z0-9_]*)"', open(f).read()))
-    for f in glob.glob('stdlib/prelude*.yx') + glob.glob('stdlib/std/*.yx'):
-        names |= set(re.findall(r'\bfn ([a-z_]\w*)', open(f).read()))
-    names = sorted(n for n in names if n not in keywords and not n.startswith(('std__', '__')))
-    accepted = {}
-    for key, declaration in receivers.items():
-        unknown = denied(rust, head_of(declaration) + '\n'.join(call_of(declaration, n) for n in names) + '\n}\n', pattern_of(declaration))
-        if not unknown:
-            sys.exit(f'selfhost names: the Rust compiler rejected no name for {key}: the probe is broken')
-        accepted[key] = [n for n in names if n not in unknown]
-    json.dump(accepted, open(oracle, 'w'), indent=0, sort_keys=True)
-    print('recorded', {k: len(v) for k, v in accepted.items()})
-    sys.exit(0)
 
 accepted = json.load(open(oracle))
 failures = 0

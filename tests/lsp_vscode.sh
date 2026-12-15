@@ -32,7 +32,7 @@ if (p.main !== "./src/extension.js" || !p.contributes.grammars.length) throw new
 node --check src/extension.js
 # the client must not append `--stdio` to the command (older yerux binaries reject it), and `yerux lsp --stdio` itself works
 ! grep -q "TransportKind" src/extension.js
-Y="${Y:-../../target/release/yerux}"
+Y="${Y:-../../target/selfhost-native/yerux-self}"
 a="$("$Y" lsp </dev/null 2>&1; echo $?)"; b="$("$Y" lsp --stdio </dev/null 2>&1; echo $?)"
 [ "$a" = "$b" ] || { echo "yerux lsp --stdio differs from yerux lsp: [$a] vs [$b]"; exit 1; }
 # store metadata: license, repository link, and the probe that tells a missing `yerux` from a real one
@@ -45,7 +45,7 @@ const fs = require("fs");
 for (const f of [p.icon, "LICENSE", "LICENSE-APACHE", "README.md"]) if (!fs.existsSync(f)) throw new Error("missing file: " + f);
 const { probe } = require("./src/server");
 if (probe("/no/such/yerux-binary").reason !== "missing") throw new Error("a missing binary must be reported as missing");
-const real = probe(process.env.Y || "../../target/release/yerux");
-if (!real.ok || !/^yerux /.test(real.version)) throw new Error("probe cannot recognise yerux: " + JSON.stringify(real));
+const real = probe(process.env.Y || "../../target/selfhost-native/yerux-self");
+if (!real.ok || !/^yerux(-self)? /.test(real.version)) throw new Error("probe cannot recognise yerux: " + JSON.stringify(real));
 '
 echo "vscode extension files ok"

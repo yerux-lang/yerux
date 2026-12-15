@@ -626,3 +626,18 @@ Deleted: `src/c_selfhost_{heap,numeric,process,sequences,text}.h`, `src/c_selfho
 too (4.1), because `rust-legacy` ran `tests/ci_rust.sh`. **Kept on purpose:** the `RUST_LINK` shim of `run_all.sh` (the `target/release/yerux`
 alias for the selfhost driver) and `EXPLICIT_BIN`: about a dozen scripts still name `target/release/yerux` until 4.3, so the shim moves to
 4.3, not 4.2b as the order above says. `src/` and `Cargo.*` are untouched: `cargo check` still passes.
+
+### Phase 4.3 done (branch `mejora/claude-3-fase4-3`): no Rust path left in the toolchain scripts
+
+- `scripts/release.sh`: only the signed-seed path (`tools/build_release_selfhost.sh`) and `YERUX_RELEASE_SELFHOST_DIR`; `YERUX_RELEASE_RUST`,
+  `YERUX_RELEASE_BIN` and the `[rust-target]` argument are gone. `install.sh`: no `--rust`, no `YERUX_SELFHOST`; it always installs the selfhost archive.
+- `selfhost/bootstrap-native.sh` stays, but its seed is an installed selfhost driver (`YERUX_SEED`, default `target/selfhost-native/yerux-self`;
+  the fixed-point test uses it). `tests/native_bin.sh` and `tests/run_all.sh` build the first driver only with `tools/native_from_seed.sh`.
+- `tests/run_all.sh`: the `RUST_LINK` shim (the `target/release/yerux` alias) and `EXPLICIT_BIN` are removed; `YERUX_NO_RUST` is now a no-op
+  (`tests/ci.sh` no longer sets it). Scripts that named `target/release/yerux` default to the selfhost driver: `compare.sh` (now direct build vs
+  `--native`, no C backend), `fuzz_compile.py`, `ir_roundtrip.sh`, `lower_ir.sh`, `lsp_vscode.sh`, `native_big_image.sh`, `x64_yx.sh`, `golden_lib.sh`
+  (stages are built with the driver, no cargo), `bench/run.py`, `bench/concurrency*.py` (no cargo build; the `yc` C-backend language is gone).
+- Removed: the `--record-oracle` mode of `selfhost_parity.sh` and the `UPDATE_ORACLE` mode of `selfhost_names.sh` (the oracles were recorded with
+  the Rust compiler and are frozen), `bench/selfhost.py` (Rust vs selfhost build times).
+- Left for 4.5: prose that still describes `cargo build --release` (README, CONTRIBUTING), and the comment in `examples/real/boolexpr/main.yx`
+  (editing a `.yx` source changes the five goldens).

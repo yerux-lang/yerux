@@ -18,7 +18,6 @@ The installer verifies the selfhost archive's SHA-256 and installs its driver as
 in `~/.local/bin`. Native ELF is the default. Older x86-64 releases can use their signed binary seed.
 Add `~/.local/bin` to `PATH` or run `sh install.sh --prefix DIR` to install elsewhere.
 
-To install the Rust compiler, pass `--rust` or set `YERUX_SELFHOST=0`. Its default backend needs a C compiler.
 See [Releasing Yerux](docs/RELEASING.md#install) for pinned and offline installs.
 
 Or build the compiler from source (Rust 1.89 or newer; the default backend also needs a C compiler):

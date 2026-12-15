@@ -4,7 +4,6 @@ set -eu
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
 prefix="${PREFIX:-$HOME/.local}"
-selfhost="${YERUX_SELFHOST:-1}"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --prefix)
@@ -12,17 +11,15 @@ while [ "$#" -gt 0 ]; do
       prefix="$2"
       shift
       ;;
-    --rust) selfhost=0 ;;
     -h|--help)
       cat <<'HELP'
-Usage: install.sh [--prefix DIR] [--rust]
+Usage: install.sh [--prefix DIR]
 Installs Yerux in DIR/bin (default: ~/.local/bin).
 Run from an unpacked release or pipe the script to sh to download a release.
 YERUX_VERSION selects a stable release or release candidate (e.g. 1.0.0-rc1).
 The default is the latest stable release.
 
-By default, yerux and yerux-self select the native selfhost driver on Linux x86-64 and AArch64.
-Use --rust or YERUX_SELFHOST=0 to install the Rust compiler instead.
+yerux and yerux-self select the native selfhost driver on Linux x86-64 and AArch64.
 YERUX_URL and YERUX_SHA256 select and pin a release archive.
 For historical releases on x86-64, the installer can use their signed seed:
   YERUX_SEED_URL              the seed archive (its signature is at the same URL + .sig)
@@ -207,7 +204,7 @@ install_signed_seed() {
   if [ -z "$tmp" ]; then tmp="$(mktemp -d)"; fi
   if ! curl -fsSL "$url" -o "$tmp/seed.tar.gz" 2>/dev/null || ! curl -fsSL "$url.sig" -o "$tmp/seed.tar.gz.sig" 2>/dev/null; then
     die "no signed selfhost seed${version:+ for yerux $version} could be downloaded from $url (and $url.sig).
-The release may not publish one yet. Use --rust to select the Rust compiler, or build selfhost from source:
+The release may not publish one yet. Build selfhost from source:
 https://github.com/yerux-lang/yerux/blob/main/docs/TOOLCHAIN_FREE.md"
   fi
   printf 'yerux-seed namespaces="yerux-binary-seed-v1" %s\n' "$seed_public_key" >"$tmp/allowed_signers"
@@ -326,95 +323,4 @@ fetch_release_archive() {
     die "checksum mismatch for $release_archive"
 }
 
-case "$selfhost" in
-  1) install_selfhost; exit 0 ;;
-  0) ;;
-  *) die "YERUX_SELFHOST must be 1 or 0" ;;
-esac
-
-if [ -n "$here" ] && [ -x "$here/bin/yerux" ] &&
-   [ -z "${YERUX_URL:-}${YERUX_VERSION:-}${YERUX_RELEASE_BASE_URL:-}${YERUX_SHA256:-}" ]; then
-  src="$here/bin/yerux"
-  version=
-  formatter_dir="$here/bin"
-else
-  [ "$(uname -s)" = Linux ] || die "release downloads require Linux"
-  case "$(uname -m)" in
-    x86_64|amd64) arch=x86_64 ;;
-    aarch64|arm64) arch=aarch64 ;;
-    *) die "unsupported CPU architecture: $(uname -m)" ;;
-  esac
-  base="${YERUX_RELEASE_BASE_URL:-https://github.com/yerux-lang/yerux/releases}"
-  base="${base%/}"
-  url="${YERUX_URL:-}"
-  version="${YERUX_VERSION:-}"
-  if [ -n "$url" ] && [ -z "$version" ]; then
-    archive="${url##*/}"
-    version="${archive#yerux-}"
-    version="${version%-linux-$arch.tar.gz}"
-  elif [ -z "$version" ]; then
-    version="$(curl -fsSL "$base/latest/download/VERSION")"
-  fi
-  version="${version#v}"
-  check_version "$version"
-
-  name="yerux-$version-linux-$arch"
-  archive="$name.tar.gz"
-  url="${url:-$base/download/v$version/$archive}"
-  tmp="$(mktemp -d)"
-  if [ -z "${YERUX_SHA256:-}" ]; then
-    curl -fsSL "$url.sha256" -o "$tmp/checksum"
-  fi
-  fetch_release_archive "$url" "$archive"
-  src="$tmp/yerux"
-  run "Unpacking" sh -c 'tar -xOzf "$1" -- "$2" > "$3"' _ "$tmp/$archive" "$name/bin/yerux" "$src" ||
-    die "could not unpack $archive"
-  # Historical archives contain only the driver. Extract the companion if present.
-  formatter="yerux-fmt-$version"
-  formatter_dir="$tmp"
-  tar -tzf "$tmp/$archive" >"$tmp/members" || die "could not list $archive"
-  if grep -Fxq "$name/bin/$formatter" "$tmp/members"; then
-    tar -xOzf "$tmp/$archive" -- "$name/bin/$formatter" >"$formatter_dir/$formatter" ||
-      die "could not unpack $formatter"
-  fi
-fi
-
-mkdir -p -- "$prefix/bin"
-candidate="$(mktemp "$prefix/bin/.yerux.XXXXXX")"
-install -m 755 -- "$src" "$candidate"
-reported="$("$candidate" --version)"
-if [ -n "$version" ] && [ "$reported" != "yerux $version" ]; then
-  die "binary reports '$reported', expected 'yerux $version'"
-fi
-# Publish the matching companion first so the new driver can find it immediately.
-# The versioned name also keeps older releases usable in the same prefix.
-formatter="yerux-fmt-${reported#yerux }"
-if printf '%s\n' "$formatter" | grep -Eq '^yerux-fmt-[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$' &&
-   [ -f "$formatter_dir/$formatter" ]; then
-  formatter_candidate="$(mktemp "$prefix/bin/.yerux-fmt.XXXXXX")"
-  install -m 755 -- "$formatter_dir/$formatter" "$formatter_candidate"
-  mv -fT -- "$formatter_candidate" "$prefix/bin/$formatter"
-  formatter_candidate=
-fi
-mv -fT -- "$candidate" "$prefix/bin/yerux"
-candidate=
-
-# ---- summary ----
-size=
-if bytes="$(wc -c < "$prefix/bin/yerux" 2>/dev/null)" && [ -n "$bytes" ]; then
-  size=" ($(( (bytes + 524288) / 1048576 )) MB)"
-fi
-printf '%s%s%s installed %s to %s/bin/yerux%s\n' "$g" "$ok" "$z" "$reported" "$prefix" "$size"
-
-path_hint
-
-if ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1 && ! command -v clang >/dev/null 2>&1; then
-  printf '\n%s%s%s no C compiler found: the default backend needs one (install gcc or clang);\n  %s--native%s programs build and run without it.\n' "$y" "$warn" "$z" "$b" "$z"
-fi
-
-printf '\n%sNext steps%s\n' "$b" "$z"
-printf '    %syerux doctor%s                       %scheck what this installation can do%s\n' "$c" "$z" "$d" "$z"
-printf '    %syerux new hello && cd hello%s        %sa project: yerux.toml + src/main.yx%s\n' "$c" "$z" "$d" "$z"
-printf '    %syerux run%s                          %sbuild and run it%s\n' "$c" "$z" "$d" "$z"
-printf '  Guide: %shttps://github.com/yerux-lang/yerux/blob/main/docs/GUIDE.md%s\n' "$bl" "$z"
-printf '  Bugs:  %shttps://github.com/yerux-lang/yerux/issues%s\n' "$bl" "$z"
+install_selfhost

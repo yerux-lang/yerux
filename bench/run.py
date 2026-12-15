@@ -4,9 +4,8 @@
 Builds every benchmark with Yerux, checks that its output matches the saved reference
 output, runs each binary N times (interleaved), and writes the selected report. The
 reference ("C") is NOT rebuilt: bench/baseline.json holds the output and times saved
-from the former C programs, so no cc/gcc/rustc is needed (the optional C backend
-language "yc" still needs cc and is off by default). The --large option
-uses Cargo to build a compiler that matches the checkout.
+from the former C programs, so no cc/gcc/rustc is needed. The compiler is the selfhost driver
+(YERUX, default target/selfhost-native/yerux-self).
 
   python3 bench/run.py [--runs 7] [--only fib,sieve] [--skip-build] [--no-write]
   python3 bench/run.py --large --no-write
@@ -19,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SRC = os.path.join(HERE, "src")
 BUILD = os.path.join(HERE, "build")
-YERUX = os.path.join(ROOT, "target", "release", "yerux")
+YERUX = os.environ.get("YERUX") or os.path.join(ROOT, "target", "selfhost-native", "yerux-self")
 BASELINE = json.load(open(os.path.join(HERE, "baseline.json")))["benchmarks"]
 BENCHES = ["nbody", "fannkuch", "binary-trees", "spectral-norm", "hashmap", "strings", "sort"]
 SOURCE_ALIAS = {"strings": "strbuild", "binary-trees": "binary_trees", "spectral-norm": "spectral_norm"}
@@ -47,7 +46,6 @@ DESC = {
 # key -> (label, builder). builder(bench, out) -> argv list
 LANGS = [
     ("yn", "Yerux native", lambda b, o: [YERUX, "build", f"{SRC}/{SOURCE_ALIAS.get(b, b)}.yx", "--native", "-o", o]),
-    ("yc", "Yerux C backend", lambda b, o: [YERUX, "build", f"{SRC}/{SOURCE_ALIAS.get(b, b)}.yx", "-o", o]),
 ]
 KEYS = ["c"] + [k for k, _, _ in LANGS]
 LABEL = {"c": "C cc -O2 (saved baseline)", **{k: l for k, l, _ in LANGS}}
@@ -115,7 +113,7 @@ def main():
     ap.add_argument("--skip-build", action="store_true")
     ap.add_argument("--no-write", action="store_true")
     ap.add_argument("--large", action="store_true", help="also time three large multi-module programs")
-    ap.add_argument("--langs", default="yn", help="comma-separated: yn,yc (yc needs cc)")
+    ap.add_argument("--langs", default="yn", help="comma-separated: yn")
     ap.add_argument("--report", default=os.path.join(HERE, "RESULTS.md"))
     a = ap.parse_args()
     if a.runs < 1:
@@ -124,18 +122,11 @@ def main():
     selected = set(a.langs.split(","))
     LANGS = [entry for entry in LANGS if entry[0] in selected]
     if not LANGS:
-        sys.exit("--langs must include at least one of yn, yc")
+        sys.exit("--langs must include yn")
     KEYS = ["c"] + [k for k, _, _ in LANGS]
     LABEL = {"c": "C cc -O2 (saved baseline)", **{k: l for k, l, _ in LANGS}}
-    if a.large:
-        # Use a Cargo-owned artifact for the source and embedded stdlib from this
-        # checkout. The ordinary target/release/yerux can be an external seed.
-        target = os.path.join(ROOT, "target", "bench-compiler")
-        subprocess.run(["cargo", "build", "--release", "--bin", "yerux", "--target-dir", target],
-                       cwd=ROOT, check=True)
-        YERUX = os.path.join(target, "release", "yerux")
-    elif not os.path.isfile(YERUX):
-        subprocess.run(["cargo", "build", "--release", "--bin", "yerux"], cwd=ROOT, check=True)
+    if not os.path.isfile(YERUX):
+        sys.exit(f"no compiler at {YERUX}: run tools/native_from_seed.sh target/selfhost-native or set YERUX")
     benches = a.only.split(",") if a.only else BENCHES
     if a.skip_build:
         ctime, size = {}, {}

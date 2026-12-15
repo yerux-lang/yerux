@@ -2,10 +2,10 @@
 # Regression: a native x86-64 image whose code is larger than 2 MiB must still run. The writable runtime segment used to sit
 # at 0x600000, inside such an image, and the first heap access jumped into zeros (SIGSEGV on a valid program).
 #
-#   tests/native_big_image.sh        Y selects the compiler (default target/release/yerux)
+#   tests/native_big_image.sh        Y selects the compiler (default target/selfhost-native/yerux-self)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-Y=${Y:-$PWD/target/release/yerux}
+Y=${Y:-$PWD/target/selfhost-native/yerux-self}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 n=2400

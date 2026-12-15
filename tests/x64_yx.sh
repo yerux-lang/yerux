@@ -4,12 +4,12 @@
 #
 #   tests/x64_yx.sh [PROGRAM.yx ...]      default: tests/x64_yx, tests/selfhost/native and a few of tests/
 #
-# Y selects the compiler (default target/release/yerux). A program the emitter does not support is listed as SKIP and
+# Y selects the compiler (default target/selfhost-native/yerux-self). A program the emitter does not support is listed as SKIP and
 # is an error in the default set.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C YX_IO_TEST=hello_env
-Y=${Y:-$PWD/target/release/yerux}
+Y=${Y:-$PWD/target/selfhost-native/yerux-self}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 programs=("$@")

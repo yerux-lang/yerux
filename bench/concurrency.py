@@ -14,7 +14,7 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-YERUX = os.path.join(ROOT, "target", "release", "yerux")
+YERUX = os.environ.get("YERUX") or os.path.join(ROOT, "target", "selfhost-native", "yerux-self")
 
 
 def build(source, output):
@@ -46,7 +46,7 @@ def main():
     parser.add_argument("--runs", type=int, default=7)
     args = parser.parse_args()
     if not os.path.isfile(YERUX):
-        subprocess.run(["cargo", "build", "--release", "--bin", "yerux"], cwd=ROOT, check=True)
+        raise SystemExit(f"no compiler at {YERUX}: run tools/native_from_seed.sh target/selfhost-native or set YERUX")
     with tempfile.TemporaryDirectory(prefix="yerux-concurrency-") as temp:
         serial = os.path.join(temp, "serial")
         pooled = os.path.join(temp, "pool")

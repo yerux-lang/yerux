@@ -11,7 +11,7 @@ No Rust and no C compiler are needed. Start from a signed seed (`install.sh` ins
 
 ```sh
 git clone https://github.com/yerux-lang/yerux && cd yerux
-YERUX_SEED=/path/to/seed/yerux bash selfhost/bootstrap-native.sh "$HOME/.local/yerux-self"   # Linux x86-64
+bash tools/native_from_seed.sh "$HOME/.local/yerux-self"   # Linux x86-64, from the pinned signed seed
 export YERUX_BIN="$HOME/.local/yerux-self/yerux-self"
 "$YERUX_BIN" doctor            # the native backend; a C compiler is only needed for --backend-c
 ```

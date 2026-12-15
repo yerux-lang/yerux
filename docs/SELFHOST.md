@@ -499,7 +499,7 @@ These commands are also available directly through `yerux-self`. See
 ```bash
 cargo build --release
 bash selfhost/bootstrap.sh target/selfhost
-python3 bench/selfhost.py target/selfhost/yerux-self
+# bench/selfhost.py (Rust vs selfhost build times) was removed with the Rust compiler
 ```
 
 On Debian 13, GCC 14.2.0, and an AMD Ryzen 5 4600H, each row is the median of

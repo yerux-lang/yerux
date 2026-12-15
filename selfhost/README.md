@@ -85,8 +85,8 @@ selfhost/gen_names.sh --write
 Generation 0 is built by the Rust compiler (the *seed*); the stages then build themselves.
 
 ```sh
-bash selfhost/bootstrap.sh target/selfhost                 # seed (target/debug/yerux, or $YERUX_SEED) -> stages in target/selfhost
-YERUX_SEED=target/release/yerux bash selfhost/bootstrap-native.sh OUT
+bash selfhost/bootstrap.sh target/selfhost                 # signed seed -> stages in target/selfhost
+YERUX_SEED=target/selfhost-native/yerux-self bash selfhost/bootstrap-native.sh OUT   # rebuild the stages with an installed driver
 target/selfhost/yerux-self check FILE.yx                   # the self-hosted compiler on a program
 ```
 

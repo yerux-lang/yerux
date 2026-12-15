@@ -5,10 +5,10 @@
 #
 #   tests/ir_roundtrip.sh [PROGRAM.yx ...]      default: a fixed set that uses most instructions
 #
-# Y selects the compiler (default target/release/yerux).
+# Y selects the compiler (default target/selfhost-native/yerux-self).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-Y=${Y:-target/release/yerux}
+Y=${Y:-target/selfhost-native/yerux-self}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
