@@ -76,8 +76,8 @@ lacks docs/SPEC.md "COMPTIME.md proposes a step limit of 10^8" "item 5: docs/SPE
 has docs/COMPTIME.md "The **256 MiB memory budget** described here is design only" "item 5: COMPTIME.md marks the memory budget as not enforced"
 rejects tests/e1962_comptime_depth_1000.yx "recursed too deeply [E-K6]" "item 5: 1000 nested comptime calls are rejected"
 runs_as tests/conf_comptime_depth_999.yx "999" "item 5: 999 nested comptime calls are accepted"
-if grep -q "STEP_BUDGET: u64 = 20_000_000" src/comptime.rs; then pass; else fail "item 5: step budget is not 20 000 000 in src/comptime.rs"; fi
-if grep -qi "256 \?MiB\|memory budget" src/comptime.rs; then fail "item 5: a memory budget now exists; update COMPTIME.md and this guard"; else pass; fi
+if grep -q "^const STEP_BUDGET: Int = 20000000" selfhost/check/comptime.yx; then pass; else fail "item 5: step budget is not 20 000 000 in selfhost/check/comptime.yx"; fi
+if grep -qi "256 \?MiB\|memory budget" selfhost/check/comptime.yx; then fail "item 5: a memory budget now exists; update COMPTIME.md and this guard"; else pass; fi
 
 # ---------------------------------------------------------------- 6. comptime keyword
 has docs/COMPTIME.md "tests/e1960_comptime_fn_keyword.yx" "item 6: COMPTIME.md records that comptime fn is not implemented"

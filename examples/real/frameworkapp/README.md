@@ -3,7 +3,7 @@
 A runnable composition of `std.http.server`, `std.config`, `std.validation` and `std.log`: TOML defaults with environment overrides, route dispatch, required-name validation, HMAC signed session cookies and generic logging middleware. The demo uses the in-process handler client, so it does not bind a port.
 
 ```sh
-cargo build --release
+bash tools/native_from_seed.sh target/selfhost-native   # then use target/selfhost-native/yerux-self as `yerux`
 yerux run examples/real/frameworkapp/main.yx
 YERUX_APP_PORT=9090 YERUX_APP_LOG=warn YERUX_APP_SESSION_KEY=dev-secret yerux run examples/real/frameworkapp/main.yx
 bash tests/framework_app.sh

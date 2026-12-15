@@ -29,10 +29,10 @@ jobs_left=$(grep -cE '^  (rust-legacy|windows-check|windows|rust-archives):' .gi
 pc "4.1 CI: the four cargo jobs" "$jobs_left" ""
 pc "4.2 Rust-only scripts and rows" "$(present tests/ci_rust.sh tests/lsp.rs tests/project_cli.rs tests/dist.sh)" "(+ lsp_cargo row, RUST_LINK shim)"
 pc "4.3 release/install/bootstrap Rust paths" "$(grep -lE "YERUX_RELEASE_RUST|YERUX_RELEASE_BIN|--rust\b|YERUX_SELFHOST=0|rust-dist|RUST_LINK" scripts/release.sh install.sh selfhost/bootstrap.sh selfhost/bootstrap-native.sh tests/native_bin.sh tests/run_one.sh tests/run_all.sh 2>/dev/null | wc -l)" "(files naming them)"
-pc "4.4 the Rust code (src/**/*.rs)" "$(git ls-files 'src/*.rs' 'src/**/*.rs' | wc -l)" "(+ Cargo.toml, Cargo.lock)"
+pc "4.4 the Rust code (src/, Cargo.*)" "$(( $(git ls-files src | wc -l) + $(ls Cargo.toml Cargo.lock 2>/dev/null | wc -l) ))" "(+ Cargo.toml, Cargo.lock)"
 pc "4.5 text (README, CONTRIBUTING, bench, ...)" "$(grep -rlE '\bcargo\b|target/release/yerux' README.md CONTRIBUTING.md tests/README.md src/README.md bench tools/fuzz/README.md examples/real/README.md examples/real/frameworkapp/README.md .github/ISSUE_TEMPLATE 2>/dev/null | wc -l)" ""
 echo
 echo "Blockers before 4.1..4.4 (each is a row of docs/MIGRATION-3.0.md, 'What still blocks Phase 4'):"
-echo "  C backend still in the tree:    $(present src/cgen.rs src/c_runtime.h) of 2 files (Phase 2, needed by tsan_concurrency and selfhost/bootstrap.sh)"
+echo "  src/ files left:                $(git ls-files src | wc -l)"
 echo "  version read from Cargo.toml (should be none):   $(grep -lE 'Cargo\.toml' scripts/release.sh tests/dist.sh 2>/dev/null | tr '\n' ' ')"
 echo "  Windows host jobs on target/release/yerux: $(grep -lE 'target/release/yerux' tests/win_smoke.sh tests/windows_vm_smoke.sh tests/windows_vm_corpus.py tests/windows_pe_audit.py 2>/dev/null | wc -l) of 4 scripts"

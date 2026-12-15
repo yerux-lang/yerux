@@ -17,12 +17,7 @@ export YERUX_BIN="$HOME/.local/yerux-self/yerux-self"
 ```
 
 A binary installed with `install.sh` cannot run the suite: the tests and the examples come from the checkout.
-Point the suite at the selfhost driver with `YERUX_BIN` (see below); scripts that are not yet `YERUX_BIN`-aware
-are skipped in that mode.
-
-**Legacy (until 3.0.0):** the Rust compiler still builds with Rust **1.89 or newer** and a C compiler:
-`cargo build --release` gives `target/release/yerux`, and `tests/run_all.sh` without `YERUX_BIN` uses it.
-It is retired in 3.0.0 ([docs/MIGRATION-3.0.md](docs/MIGRATION-3.0.md)).
+Point the suite at the selfhost driver with `YERUX_BIN` (see below).
 
 ## What 1.0 promises
 
@@ -63,8 +58,6 @@ When a public `std.*` function is intentionally added or changed, regenerate the
 `python3 scripts/gen_api.py` and review the diff. Bump the snapshot filename when the stdlib minor version changes.
 
 `tests/fmt.sh --bless` rewrites `tests/fmt/ugly.expected` when a Yerux formatter change is intended.
-For Rust changes (legacy until 3.0.0), run `cargo fmt` and `cargo clippy -- -D warnings`. Install the components locally
-with `rustup component add clippy rustfmt`. The CI script checks both before building the release binary.
 
 ## Add a test
 
