@@ -2,8 +2,7 @@
 
 Every compiler binary embeds the version from `VERSION`. Both `yerux --version` and
 `yerux version` print it. To prepare a release, set the version in `VERSION` (the only place the
-release scripts and tests read it from; the legacy Rust crate keeps its own `Cargo.toml`
-version until it is deleted, so bump it too if you still build that crate) and move the relevant `Unreleased` entries in `CHANGELOG.md` under the new
+release scripts and tests read it from) and move the relevant `Unreleased` entries in `CHANGELOG.md` under the new
 `## X.Y.Z` or `## X.Y.Z-rcN` heading. Start candidate numbers at 1. Commit
 these changes together.
 
@@ -18,7 +17,7 @@ jobs are disabled for `v2.3.0`. The Windows x64 bundle remains a CI artifact.
 1. Run the [release checks](#verify-the-release) from the intended commit. Wait
    for `release-check`, `release-smoke-arm` and `windows-selfhost` to pass on that
    commit. Use a clean output directory for local packaging and leave
-   `YERUX_RELEASE_RUST`, `YERUX_RELEASE_BIN` and `YERUX_RELEASE_SELFHOST_DIR` unset
+   `YERUX_RELEASE_SELFHOST_DIR` unset
    so `scripts/release.sh` rebuilds both bundles from the pinned seed.
 2. When authorized to publish, use the maintainer's configured Git signing key
    to sign and verify the release tag, then push it. For SSH-signed Git tags,
@@ -78,8 +77,8 @@ signs one after the release and the next pin points at it.
 
 If `actionlint` is available, run it from the checkout to check the workflows.
 
-The Rust archives, `tests/dist.sh` and `tests/ci_rust.sh` are gone (Phase 4.1/4.2); `scripts/release.sh` still has the legacy `YERUX_RELEASE_RUST` and
-`YERUX_RELEASE_BIN` paths until 4.3. `bash tests/dist_selfhost.sh` is the packaging test.
+The Rust archives, `tests/dist.sh`, `tests/ci_rust.sh` and the legacy `YERUX_RELEASE_RUST` and `YERUX_RELEASE_BIN` paths of
+`scripts/release.sh` are gone. `bash tests/dist_selfhost.sh` is the packaging test.
 
 Each archive includes the compiler (`yerux-self` and its stages), the standard library, documentation, and an
 offline installer. The release script checks the formatter golden with the rebuilt compiler.

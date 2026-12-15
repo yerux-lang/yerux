@@ -15,8 +15,13 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   project and on one that serves and requests over `std.http`. It fails if any shim is called.
 - `tests/ci.sh`, `scripts/release.sh` and the GitHub workflows need no Rust and no C compiler: they build
   `target/selfhost-native/yerux-self` from the signed seed pinned in `selfhost/seed.pin` (`tools/native_from_seed.sh`,
-  `tools/fetch_seed.sh`) and package the release with `tools/build_release_selfhost.sh`. What still needs cargo is in
-  `tests/ci_rust.sh` (clippy and `cargo test`) and in optional jobs.
+  `tools/fetch_seed.sh`) and package the release with `tools/build_release_selfhost.sh`.
+- The tree no longer contains Rust or C: `src/`, `Cargo.toml`, `Cargo.lock`, the C backend, `tests/ci_rust.sh` and the
+  Rust CI jobs are gone, and `VERSION` is the only version source. The compiler is the selfhost one, built from the
+  signed seed pinned in `selfhost/seed.pin`; `yerux --separate` was removed with the C backend (use `yerux obj build`
+  and `yerux build --obj`).
+- Native performance is still 1.9x to 5.7x slower than C on the `bench/` programs: the native backend has no optimizer
+  yet (range analysis, inlining, scalar replacement).
 
 - Documented what 3.0.0 retires (`src/*.rs`, Cargo, the C backend, `cargo` in CI) and how to move to the self-hosted
   compiler and the signed seed: [docs/MIGRATION-3.0.md](docs/MIGRATION-3.0.md).
