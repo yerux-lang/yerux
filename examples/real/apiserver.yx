@@ -459,10 +459,14 @@ fn main() {
     let w2 = spawn move { return worker(move rx2, move s2, move n2, move t2, move d2) }
     let w3 = spawn move { return worker(move rx3, move s3, move n3, move t3, move d3) }
     let stopper = stop.clone()
+    // set by the main thread just before the wake-up connection: the acceptor stops only after taking that one, so
+    // the count does not depend on whether the shutdown request was answered before or after the acceptor looped
+    let woke = Shared.new(Atomic<Int>.new(0))
+    let acceptor_woke = woke.clone()
     let acceptor_done = done.clone()
     let acceptor = spawn move {
       var next = 0
-      while stopper.load() == 0 {
+      while stopper.load() == 0 || acceptor_woke.load() == 0 {
         match net.accept(socket) {
           Ok(conn) => {
             senders.at(next % WORKERS).send(move conn)
@@ -483,6 +487,7 @@ fn main() {
     show(addr, "GET /stats", http.get(addr, "localhost", "/stats", none))
     show(addr, "POST /shutdown", http.post_json(addr, "localhost", "/shutdown", none, "{{}}"))
     // wake the acceptor, which is blocked in accept, so it notices the stop flag
+    woke.store(1)
     match net.connect(addr) {
       Ok(wake) => {
         let closed = net.close_stream(move wake)

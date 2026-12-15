@@ -1793,12 +1793,16 @@ fn serve_connection<H: Handler>(stream: net.TcpStream, handler: view H, cfg: vie
   return served
 }
 
-fn worker<H: Handler>(rx: Receiver<net.TcpStream>, handler: Shared<H>, cfg: Config, stop: Stop, waiting: Shared<Atomic<Int>>, requests: Shared<Atomic<Int>>) -> Int {
+fn worker<H: Handler>(rx: Receiver<net.TcpStream>, handler: Shared<H>, cfg: Config, stop: Stop, waiting: Shared<Atomic<Int>>, requests: Shared<Atomic<Int>>, counted: Bool) -> Int {
   var connections = 0
+  var free_counted = counted
   while true {
     // `waiting` is connections queued minus workers free: a free one counts before it takes its connection, so
-    // one just accepted does not look like it has nowhere to go
-    waiting.get().add(0 - 1)
+    // one just accepted does not look like it has nowhere to go. The workers of the pool were counted by `serve`
+    // before any thread started (`counted`): a thread that is slow to start (a loaded machine) must not leave the
+    // pool looking busy, or the kept-alive connections would be closed for connections that have a worker waiting.
+    if !free_counted { waiting.get().add(0 - 1) }
+    free_counted = false
     match rx.recv() {
       Some(stream) => {
         let n = serve_connection(move stream, handler.get(), cfg, stop, waiting.get())
@@ -1815,6 +1819,7 @@ fn worker<H: Handler>(rx: Receiver<net.TcpStream>, handler: Shared<H>, cfg: Conf
 fn supervisor<H: Handler>(rx: Receiver<net.TcpStream>, handler: Shared<H>, cfg: Config, stop: Stop, waiting: Shared<Atomic<Int>>, requests: Shared<Atomic<Int>>) -> Int {
   var connections = 0
   var running = true
+  var counted = true
   while running {
     scope {
       let incoming = rx.clone()
@@ -1823,7 +1828,9 @@ fn supervisor<H: Handler>(rx: Receiver<net.TcpStream>, handler: Shared<H>, cfg: 
       let s = stop.share()
       let w = waiting.clone()
       let r = requests.clone()
-      let h = spawn move || worker(move incoming, move mine, move c, move s, move w, move r)
+      let first = counted
+      counted = false
+      let h = spawn move || worker(move incoming, move mine, move c, move s, move w, move r, first)
       match h.join() {
         Ok(count) => {
           connections = connections + count
@@ -1864,7 +1871,8 @@ pub fn serve<H: Handler>(listener: view net.TcpListener, handler: Shared<H>, cfg
   let total = requests.clone()
   scope {
     let (tx, rx) = Sender<net.TcpStream>.bounded(queue * n)
-    let waiting = Shared.new(Atomic<Int>.new(0))
+    // every worker of the pool is free from the start, whether or not its thread has run yet
+    let waiting = Shared.new(Atomic<Int>.new(0 - n))
     var handles = List<JoinHandle<Int>>.new()
     for i in 0..n {
       let incoming = rx.clone()
