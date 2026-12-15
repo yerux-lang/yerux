@@ -1,0 +1,23 @@
+// mode: run
+// `name(args)` calls the function `name` when a variable of that name has a type that cannot be called (a parameter
+// `media: String` next to `fn media`): only a variable of function type shadows the function in a call.
+fn media(x: Int) -> Int { return x + 1 }
+
+fn plain(media: view String) -> Int { return media(1) + media.len() }
+
+fn in_closure(media: view String) -> Int {
+  let f = |x: Int| media(x)
+  return f(10)
+}
+
+fn typed() -> Int {
+  let media: Int = 5
+  return media(media)
+}
+
+fn callable(media: fn(Int) -> Int) -> Int { return media(100) }
+
+fn main() {
+  print("{plain("abc")} {in_closure("abc")} {typed()}")
+  print("{callable(|v| v * 2)}")
+}
