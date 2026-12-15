@@ -139,6 +139,36 @@ printf 'import polls\ntest "one" { assert_eq(polls.one(), 1) }\n' >"$tmp/polls/t
 (cd "$tmp/polls" && "$driver" test) >"$tmp/polls.out"
 grep -Fxq 'test result: ok. 1 passed; 0 failed' "$tmp/polls.out"
 
+# Yawl imports typed.body while the synchronization prelude calls a parameter named body.
+cat >"$tmp/polls/src/typed.yx" <<'YX'
+pub fn body<T>(value: T) -> T { return move value }
+YX
+cat >"$tmp/polls/tests/typed.yx" <<'YX'
+import typed
+fn lock(m: view Mutex<Int>) {}
+fn invoke(body: fn(Int) -> Int) -> Int { return body(42) }
+test "local callback and qualified generic" {
+  assert_eq(invoke(|x: Int| x), typed.body(42))
+}
+YX
+(cd "$tmp/polls" && "$driver" test src tests) >"$tmp/typed.out"
+grep -Fxq 'test result: ok. 2 passed; 0 failed' "$tmp/typed.out"
+
+# The callback goes out of scope. An unqualified call inside another local call still needs a module.
+cat >"$tmp/polls/tests/typed.yx" <<'YX'
+import typed
+fn invoke(body: fn(Int) -> Int) -> Int { return body(42) }
+test "unqualified" {
+  let apply = |x: Int| x
+  assert_eq(apply(body(42)), 42)
+}
+YX
+status=0
+(cd "$tmp/polls" && "$driver" test tests/typed.yx) >"$tmp/unqualified" 2>&1 || status=$?
+[[ "$status" == 1 ]]
+grep -Fq 'typed.yx:5:19' "$tmp/unqualified"
+grep -Fq 'write `typed.body`' "$tmp/unqualified"
+
 status=0
 "$driver" test --filter >"$tmp/usage" 2>&1 || status=$?
 [[ "$status" == 2 ]]
