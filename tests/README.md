@@ -52,7 +52,7 @@ Start every new top-level `.yx` test with one of these mode lines.
 [ci.sh](ci.sh) runs `check_mode.sh --new` to require the line for new tests. The mode comment is line 1
 of the program, so include it when calculating line numbers for diagnostic goldens.
 
-## Running without cargo
+## Running without a Rust toolchain
 
 Build a selfhost installation from a signed seed (`selfhost/bootstrap-native.sh`, see
 [CONTRIBUTING.md](../CONTRIBUTING.md#build-from-source)) and run the suite with it:

@@ -47,7 +47,7 @@ En `f1514ce` (Linux x86-64) coincidieron los 2100 casos del ejemplo y otros 210 
 ## Propiedades del compilador selfhost (nativo)
 
 ```sh
-bash tools/native_from_seed.sh target/selfhost-native      # sin cargo, sin cc
+bash tools/native_from_seed.sh target/selfhost-native      # sin Rust, sin cc
 python3 tools/fuzz/fuzz_selfhost.py --seed 233000 --count 2100 -j 8 --out /tmp/yerux-selfhost-fuzz
 ```
 
@@ -71,21 +71,21 @@ por tokens mientras el tipo de fallo y los dos primeros mensajes no cambien; `--
 `tools/fuzz/mutators_semantic.py` reúne los mutadores que rompen una sola regla (modos, `move`, brazos de `match`,
 funciones de los tipos integrados, nombres reservados); `fuzz_selfhost.py` los usa como tercer mutador.
 
-## Rust, nativo y selfhost en operaciones de colección
+## Operaciones de colección (selfhost)
 
 `fuzz_collections.py` genera casos independientes para `String`, `List`, `Map`, `Option`, JSON, formato, tiempo,
 CLI, rangos enteros, `Float`, `Char`, bytes y ordenación/búsqueda. Incluye entradas vacías, Unicode y límites enteros;
-compara stdout, stderr y estado de salida de Rust-C, Rust-nativo y selfhost-C en serie. Ante una diferencia guarda
+ejecuta cada caso con `yerux-self` y comprueba stdout, stderr y estado de salida. Ante una diferencia guarda
 el programa y cada función divergente como `repro_caseNNNN.yx` en `--out`. `--long` amplía strings y colecciones.
 
 ```sh
-cargo build --release
-YERUX_SELF=target/selfhost/yerux-self python3 tools/fuzz/fuzz_collections.py --count 200 --seed 600201
+bash tools/native_from_seed.sh target/selfhost-native
+YERUX_SELF=target/selfhost-native/yerux-self python3 tools/fuzz/fuzz_collections.py --count 200 --seed 600201
 # Lote ampliado: 500 casos con strings y colecciones mayores
-YERUX_SELF=target/selfhost/yerux-self python3 tools/fuzz/fuzz_collections.py --count 500 --seed 3701 --long
+YERUX_SELF=target/selfhost-native/yerux-self python3 tools/fuzz/fuzz_collections.py --count 500 --seed 3701 --long
 ```
 
-`YERUX_RUST` y `YERUX_SELF` permiten elegir drivers ya compilados; el driver selfhost debe estar construido con
+`YERUX_SELF` permite elegir un driver ya compilado; debe estar construido con
 la versión actual del compilador y tener su runtime al lado. Corrida de referencia: seed `600201`, 200 casos, 0
-divergencias en los tres drivers. Tres seeds adicionales (701, 1701 y 2701; 200 casos cada una) y un lote largo
-(seed 3701; 500 casos) también dieron 0 divergencias en los tres drivers. El fuzzer es manual y no forma parte de la suite.
+divergencias. Tres seeds adicionales (701, 1701 y 2701; 200 casos cada una) y un lote largo
+(seed 3701; 500 casos) también dieron 0 divergencias. El fuzzer es manual y no forma parte de la suite.

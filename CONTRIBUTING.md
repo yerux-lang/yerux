@@ -36,8 +36,8 @@ the programs and scripts whose name matches.
 tests/run_all.sh 'iter_|^e103'     # a subset: seconds
 tests/run_all.sh --fast             # example programs + every 7th test + tests/fast.list: under a minute
 tests/run_all.sh                    # everything, the pre-push gate (a few minutes on 12 CPUs)
-YERUX_BIN=$HOME/.local/yerux-self/yerux-self tests/run_all.sh   # same, with the selfhost driver: no cargo, no cc
-tests/ci.sh                         # what CI runs: the compiler from the signed seed, then the full suite; no cargo, no cc
+YERUX_BIN=$HOME/.local/yerux-self/yerux-self tests/run_all.sh   # same, with the selfhost driver: no Rust, no cc
+tests/ci.sh                         # what CI runs: the compiler from the signed seed, then the full suite; no Rust, no cc
 ```
 
 Options: `-j N` (or `JOBS=N`), `--times` (slowest first), `--serial`, `--bless [PATTERN]` (rewrite goldens).
