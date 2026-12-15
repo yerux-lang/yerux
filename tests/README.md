@@ -62,6 +62,6 @@ Build a selfhost installation from a signed seed (`selfhost/bootstrap-native.sh`
 YERUX_BIN=/path/to/yerux-self tests/run_all.sh --fast
 ```
 
-With `YERUX_BIN` set, `run_all.sh` does not call `cargo build`, and the `lsp_cargo` entry and the scripts that are
+With `YERUX_BIN` set, `run_all.sh` does not call `cargo build`, and the scripts that are
 not yet `YERUX_BIN`-aware are skipped (the runner lists them). Without it the runner builds the Rust compiler with
 `cargo build --release`; that path is legacy until 3.0.0 ([docs/MIGRATION-3.0.md](../docs/MIGRATION-3.0.md)).

@@ -617,3 +617,12 @@ name only and can be renamed in a later commit.
 ### Not blocked by Rust, but still open
 `tests/selfhost_binary_seed.sh`, `native_from_seed.sh` and `bootstrap.sh` already build and verify without any of the above;
 the pinned 2.2.0 seed needs no `src/` file. The seed chain (Phase 5.1) is the only thing 4.4 puts at risk.
+
+### Phase 4.2a/4.2b done (branch `mejora/claude-3-fase4-2`)
+
+Deleted: `src/c_selfhost_{heap,numeric,process,sequences,text}.h`, `src/c_selfhost_stage.c`; `tests/ci_rust.sh`, `tests/lsp.rs`,
+`tests/project_cli.rs`, `tests/dist.sh`. `tests/run_all.sh`: rows `lsp_cargo` and `dist`, the `RUST_ONLY` list and its skip logic are gone;
+`tests/lzh.sh` stats `VERSION` instead of `Cargo.lock`. The `rust-legacy`, `windows-check`, `windows` and `rust-archives` jobs are removed
+too (4.1), because `rust-legacy` ran `tests/ci_rust.sh`. **Kept on purpose:** the `RUST_LINK` shim of `run_all.sh` (the `target/release/yerux`
+alias for the selfhost driver) and `EXPLICIT_BIN`: about a dozen scripts still name `target/release/yerux` until 4.3, so the shim moves to
+4.3, not 4.2b as the order above says. `src/` and `Cargo.*` are untouched: `cargo check` still passes.

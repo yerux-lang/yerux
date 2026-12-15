@@ -78,11 +78,8 @@ signs one after the release and the next pin points at it.
 
 If `actionlint` is available, run it from the checkout to check the workflows.
 
-The Rust archives are legacy until 3.0.0. `YERUX_RELEASE_RUST=1 scripts/release.sh dist x86_64-unknown-linux-musl`
-builds one with cargo (so does the optional `rust-archives` job of the release workflow, when the repository variable
-`YERUX_RUST_ARCHIVES` is `true`); `YERUX_RELEASE_BIN` packs a Rust binary you already built, and `bash tests/dist.sh`
-exercises that path together with the offline and download installers and checksum rejection. `tests/ci_rust.sh` is the
-legacy gate for `cargo fmt`, clippy, `cargo test` and the suite on a Rust-built seed.
+The Rust archives, `tests/dist.sh` and `tests/ci_rust.sh` are gone (Phase 4.1/4.2); `scripts/release.sh` still has the legacy `YERUX_RELEASE_RUST` and
+`YERUX_RELEASE_BIN` paths until 4.3. `bash tests/dist_selfhost.sh` is the packaging test.
 
 Each archive includes the compiler (`yerux-self` and its stages), the standard library, documentation, and an
 offline installer. The release script checks the formatter golden with the rebuilt compiler.
@@ -106,8 +103,7 @@ bash tests/dist_selfhost.sh target/selfhost-native
 
 The test checks byte identity, checksums and installation from the archive and a local release mirror.
 It runs the installed compiler and formatter with a minimal PATH. The tagged workflow rebuilds and
-tests each Linux architecture. To test packaging and installing the legacy Rust archive, run
-`YERUX=target/release/yerux bash tests/dist.sh`.
+tests each Linux architecture. To test packaging and installing, run `bash tests/dist_selfhost.sh`.
 
 ## Publish a release
 
