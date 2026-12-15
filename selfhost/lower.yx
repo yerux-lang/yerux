@@ -5942,6 +5942,28 @@ fn assign_after_value(l: mut Lower, tree: view List<ast.AstNode>, target: Int, i
   leave(l, mark)
 }
 
+// `list[i] = value` of an owned element, when `?` or a worker may leave before the store: the value is computed first and
+// owned by a flag, then the index and the list; the flag is cleared once the store cannot fail (the index is checked),
+// so a panic or an early return in between releases the new value and leaves the old element alone.
+fn assign_element_after_value(l: mut Lower, tree: view List<ast.AstNode>, target: Int, init: Int) {
+  let receiver = ast.child(tree, target, 0)
+  let held_type = element(receiver_type(l, receiver))
+  let mark = l.owned.len()
+  let value = expression(l, tree, init)
+  var held = value
+  if !fresh(l, tree, init) { held = copy_temporary(l, value, held_type) }
+  let flag = track(l, -1, held, held_type)
+  let index = expression(l, tree, ast.child(tree, ast.child(tree, target, 2), 0))
+  let at = held_place(l, tree, receiver)
+  let whole = offset_by(l, at.base, at.offset)
+  position(l, tree, target)
+  let address = element_address(l, whole, index, held_type)
+  clear_flag(l, flag)
+  drop_value(l, held_type, address, 0)
+  copy_words(l, address, held, words(l, held_type))
+  leave(l, mark)
+}
+
 fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
   let kind = tag(tree, node)
   lend_functions(l, tree, node)
@@ -6006,7 +6028,8 @@ fn statement(l: mut Lower, tree: view List<ast.AstNode>, node: Int) {
       let sequence = receiver_type(l, receiver)
       let held = element(sequence)
       if is_list(sequence) && owns(l, held) && (can_propagate(tree, receiver) || (l.threaded && !l.in_library)) {
-        unsupported("an owned element assigned with workers or before `?` in its list")
+        assign_element_after_value(l, tree, target, init)
+        return
       }
       let index = expression(l, tree, ast.child(tree, ast.child(tree, target, 2), 0))
       let value = argument_value(l, tree, init)

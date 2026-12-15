@@ -1,0 +1,51 @@
+// mode: run
+// `list[i] = owned` in a program with workers (and before `?`): the value is computed first and owned until the store.
+struct Item { name: String, tags: List<String> }
+
+fn make(n: Int) -> Item {
+  var tags = List<String>.new()
+  tags.push("t{n}")
+  return Item { name: "item{n}", tags: move tags }
+}
+
+fn fill(items: mut List<Item>, count: Int) -> Result<Int, String> {
+  var i = 0
+  while i < count {
+    items[i] = make(i * 10)
+    i = i + 1
+  }
+  return Ok(count)
+}
+
+fn parse(text: view String) -> Result<Int, String> {
+  var n = 0
+  if !text.parse_int(n) { return Err("not a number: {text}") }
+  return Ok(n)
+}
+
+fn replace(items: mut List<Item>, at: Int, text: view String) -> Result<Int, String> {
+  items[at] = make(parse(text)?)
+  return Ok(at)
+}
+
+fn main() {
+  var items = List<Item>.new()
+  for i in 0..3 { items.push(make(i)) }
+  match fill(items, 3) {
+    Ok(n) => { print("filled {n}") }
+    Err(e) => { print(e) }
+  }
+  match replace(items, 1, "42") {
+    Ok(at) => { print("replaced {at}") }
+    Err(e) => { print(e) }
+  }
+  match replace(items, 2, "x") {
+    Ok(at) => { print("replaced {at}") }
+    Err(e) => { print(e) }
+  }
+  for item in items { print("{item.name} {item.tags.at(0)}") }
+  scope {
+    let worker = spawn move || 7
+    print(worker.join().unwrap())
+  }
+}
