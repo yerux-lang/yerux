@@ -1,0 +1,17 @@
+// mode: run
+// A constant written in capitals before a block is no struct literal: `if kind == AREA { LONGEST_AREA } else { .. }`
+// (with imports in the file, a capitalized name might be a constructor of a module).
+import std.text
+
+const AREA: Int = 1
+const LONGEST: Int = 1000
+const LONGEST_AREA: Int = 10000
+
+fn longest(kind: Int) -> Int { return if kind == AREA { LONGEST_AREA } else { LONGEST } }
+
+fn main() {
+  print("{longest(1)} {longest(2)}")
+  var n = 0
+  while n < LONGEST_AREA { n = n + LONGEST }
+  print("{n}")
+}
