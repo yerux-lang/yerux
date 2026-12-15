@@ -592,10 +592,23 @@ fn uppercase(s: view String) -> Bool {
   return b >= 65 && b <= 90
 }
 
+// `AREA`, `MAX_LEN`: a constant, never the name of a type (`if kind == AREA { LONGEST_AREA } else { .. }`)
+fn constant_name(s: view String) -> Bool {
+  if s.len() < 2 || !uppercase(s) { return false }
+  var i = 0
+  while i < s.len() {
+    let b = s.byte(i)
+    if b >= 97 && b <= 122 { return false }
+    i = i + 1
+  }
+  return true
+}
+
 fn constructor_name(p: view Parser, start: Int, end: Int) -> Bool {
   // with imports, a capitalized name that is no struct of this file may be one of a module (the resolver says so)
   if start == end {
-    return p.structs.contains(p.tokens.at(start - 1).value) || (p.build && p.imports.len() > 0 && uppercase(p.tokens.at(start - 1).text))
+    return p.structs.contains(p.tokens.at(start - 1).value) || (p.build && p.imports.len() > 0 && uppercase(p.tokens.at(start - 1).text) &&
+      !constant_name(p.tokens.at(start - 1).text))
   }
   // An imported constructor can have a single module qualifier.
   return end == start + 2 && p.imports.contains(p.tokens.at(start - 1).value) &&
