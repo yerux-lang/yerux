@@ -7,8 +7,6 @@
 #   tests/selfhost_parity.sh --all           every tracked .yx of tests/, examples/ and selfhost/ (slow)
 #   tests/selfhost_parity.sh --update [..]   shrink the list: drop or lower the entries that improved
 #   tests/selfhost_parity.sh REGEX..         only the matching paths
-#   YERUX_RUST=target/release/yerux tests/selfhost_parity.sh --record-oracle [--all] [..]
-#                                            (re)record the Rust output of the selected programs
 #   tests/selfhost_parity.sh --why [..]      also say what differs first in every program that is not `ok`:
 #       no-position, position, underline, notes, count (errors more or less) or text (anything else)
 #
@@ -19,7 +17,7 @@
 #   other    both reject, self-host without an `error:` line
 #   accepts  only self-host accepts        rejects  only self-host rejects
 # `slow` entries (programs that exhaust time or memory today) are not run.
-# Environment: YERUX_BIN (selfhost driver, default target/selfhost-native), YERUX_RUST (only to record), JOBS (default 2), SELFHOST_PARITY_ADD=1 (let
+# Environment: YERUX_BIN (selfhost driver, default target/selfhost-native), JOBS (default 2), SELFHOST_PARITY_ADD=1 (let
 # --update record new or worse entries: only when a new test exposes an old gap).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -66,27 +64,8 @@ awk '$1 == "slow" { print $2 }' "$known" 2>/dev/null | sort >"$tmp/slow"
 comm -23 "$tmp/files" "$tmp/slow" >"$tmp/run"
 
 if ((record)); then
-  rust=${YERUX_RUST:?--record-oracle needs YERUX_RUST=target/release/yerux}
-  for file in $(cat "$tmp/run"); do
-    wrc=0; out=$(timeout 60 "$rust" check "$file" 2>&1) || wrc=$?
-    printf '=== %s %s\n%s\n' "$file" "$wrc" "$(grep -v '^[0-9]* error(s)\.\|^$' <<<"$out" || true)"
-  done >"$tmp/recorded"
-  # keep the entries of programs that were not re-recorded
-  python3 -I - "$oracle" "$tmp/recorded" <<'PY'
-import re, sys
-def load(p):
-    d = {}
-    try: text = open(p).read()
-    except FileNotFoundError: return d
-    for m in re.finditer(r'^=== (\S+) (\d+)\n(.*?)(?=^=== |\Z)', text, re.S | re.M):
-        d[m.group(1)] = (m.group(2), m.group(3))
-    return d
-old, new = load(sys.argv[1]), load(sys.argv[2])
-old.update(new)
-open(sys.argv[1], 'w').write(''.join(f'=== {k} {rc}\n{body}' for k, (rc, body) in sorted(old.items())))
-print(f'selfhost parity: recorded {len(new)} programs ({len(old)} in the oracle)')
-PY
-  exit 0
+  echo "selfhost parity: the oracle was recorded with the Rust compiler (tag rust-last) and is frozen; --record-oracle is gone" >&2
+  exit 2
 fi
 mkdir -p "$tmp/oracle"
 python3 -I - "$oracle" "$tmp/oracle" <<'PY'

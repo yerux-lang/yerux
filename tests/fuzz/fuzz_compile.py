@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate small valid and invalid Yerux programs and check compiler diagnostics."""
 import argparse
+import os
 import random
 import re
 import subprocess
@@ -9,7 +10,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-YERUX = ROOT / "target/release/yerux"
+YERUX = Path(os.environ.get("YERUX") or ROOT / "target/selfhost-native/yerux-self")
 
 
 def expression(rng, depth=0):

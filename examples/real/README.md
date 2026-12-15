@@ -5,8 +5,8 @@ with either the C or native x86-64 backend.
 
 ```sh
 cargo build --release
-target/release/yerux build examples/real/calc.yx --native -o /tmp/yerux-calc
-target/release/yerux build examples/real/kv.yx --native -o /tmp/yerux-kv
+yerux build examples/real/calc.yx --native -o /tmp/yerux-calc
+yerux build examples/real/kv.yx --native -o /tmp/yerux-kv
 printf '2 * (3 + 4)\n1 / 0\n' | /tmp/yerux-calc
 printf 'SET color azul oscuro\nGET color\nQUIT\n' | /tmp/yerux-kv
 ```
@@ -81,7 +81,7 @@ first, comparing modification times with `std.fs` and running each recipe line
 as `/bin/sh -c` through `std.process`.
 
 ```sh
-target/release/yerux build examples/real/minimake/main.yx --native -o /tmp/yerux-make
+yerux build examples/real/minimake/main.yx --native -o /tmp/yerux-make
 /tmp/yerux-make -f tests/minimake/Makefile all --then clean
 ```
 
@@ -109,7 +109,7 @@ links and images with titles, backslash escapes, and HTML escaping of everything
 `--page` wraps a full document, `--title=TEXT` sets its title. Test: `tests/md2html.stdin` and `.args`.
 
 ```sh
-target/release/yerux run examples/real/md2html.yx -- --toc < README.md
+yerux run examples/real/md2html.yx -- --toc < README.md
 ```
 
 ## In-memory database
@@ -137,7 +137,7 @@ ASCII case folding, inversion, line numbers and per-input match counts.
 Recursive traversal skips symlinks and special files within directories.
 
 ```sh
-target/release/yerux build examples/real/yxscan/main.yx --native -o /tmp/yxscan
+yerux build examples/real/yxscan/main.yx --native -o /tmp/yxscan
 /tmp/yxscan grep -rin TODO stdlib/std
 /tmp/yxscan wc -r stdlib/std
 /tmp/yxscan grep -n release --exec /usr/bin/printf '%s\n' 'first release'
@@ -160,9 +160,9 @@ AST, and a generator-style evaluator with about 25 builtins. Errors are
 `Result<_, value.Fault>` values carrying an offset.
 
 ```sh
-target/release/yerux build examples/real/jql/jql.yx -o /tmp/jql
+yerux build examples/real/jql/jql.yx -o /tmp/jql
 echo '{"a":[1,2,3]}' | /tmp/jql -c '.a | map(. * 2) | add'
-target/release/yerux test examples/real/jql        # 12 unit tests
+yerux test examples/real/jql        # 12 unit tests
 ```
 
 ## CSV and TOML data tool

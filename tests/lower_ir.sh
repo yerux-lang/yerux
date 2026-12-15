@@ -5,11 +5,11 @@
 #   tests/lower_ir.sh [PROGRAM.yx ...]      default: tests/lower_ir/*.yx plus selected runtime regressions
 #
 # With programs given, those outside the covered subset count as skipped. Y selects the compiler (default
-# target/release/yerux); SELFHOST_BIN_DIR reuses built selfhost stages.
+# target/selfhost-native/yerux-self); SELFHOST_BIN_DIR reuses built selfhost stages.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C
-Y=${Y:-$PWD/target/release/yerux}
+Y=${Y:-$PWD/target/selfhost-native/yerux-self}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 

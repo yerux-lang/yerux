@@ -4,8 +4,8 @@ A runnable composition of `std.http.server`, `std.config`, `std.validation` and 
 
 ```sh
 cargo build --release
-target/release/yerux run examples/real/frameworkapp/main.yx
-YERUX_APP_PORT=9090 YERUX_APP_LOG=warn YERUX_APP_SESSION_KEY=dev-secret target/release/yerux run examples/real/frameworkapp/main.yx
+yerux run examples/real/frameworkapp/main.yx
+YERUX_APP_PORT=9090 YERUX_APP_LOG=warn YERUX_APP_SESSION_KEY=dev-secret yerux run examples/real/frameworkapp/main.yx
 bash tests/framework_app.sh
 ```
 

@@ -6,9 +6,6 @@
 #                                    and auxiliary scripts whose name matches
 #   tests/run_all.sh --bless [PAT..] (re)generate goldens from the current backend
 #   YERUX_BIN=/path/to/yerux-self tests/run_all.sh  run programs with the selfhost ELF (no cargo/cc)
-#   YERUX_NO_RUST=1 tests/run_all.sh                 no Rust compiler at all (tests/ci.sh): the scripts that run
-#                                    target/release/yerux get the selfhost driver under that name, and the ones that
-#                                    exist only for the Rust compiler were removed in Phase 4.2
 #   Options: -j N / JOBS=N  parallel jobs (default: a third of the CPUs, at least 2)
 #            --times        print the per-row and per-script time table (slowest first)
 #            --serial       one job (debugging)
@@ -52,20 +49,11 @@ while [ $# -gt 0 ]; do
   shift
 done
 T_START=$SECONDS
-# An explicit YERUX_BIN means "run the programs with that binary only": the auxiliary scripts are then skipped.
-# Without it the programs use the native selfhost by default and every auxiliary script still runs (with its own setup).
-EXPLICIT_BIN=0; [ -n "${YERUX_BIN:-}" ] && EXPLICIT_BIN=1
-export EXPLICIT_BIN
 if [ -z "${YERUX_BIN:-}" ] && [ ! -x "$ROOT/target/selfhost-native/yerux-self" ]; then
-  # first run: build the native selfhost from the signed seed (no cargo, no cc), or from the Rust compiler YERUX_SEED names
+  # first run: build the native selfhost from the signed seed (no cargo, no cc)
   echo "building target/selfhost-native (first run)"
-  if [ -n "${YERUX_SEED:-}" ]; then
-    bash "$ROOT/selfhost/bootstrap-native.sh" "$ROOT/target/selfhost-native" >/dev/null 2>&1 \
-      || { echo "selfhost/bootstrap-native.sh failed"; exit 2; }
-  else
-    bash "$ROOT/tools/native_from_seed.sh" "$ROOT/target/selfhost-native" >/dev/null 2>&1 \
-      || { echo "tools/native_from_seed.sh failed (run it by hand to see why, or set YERUX_BIN)"; exit 2; }
-  fi
+  bash "$ROOT/tools/native_from_seed.sh" "$ROOT/target/selfhost-native" >/dev/null 2>&1 \
+    || { echo "tools/native_from_seed.sh failed (run it by hand to see why, or set YERUX_BIN)"; exit 2; }
 fi
 YERUX_BIN="${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}"
 Y="$(command -v "$YERUX_BIN" 2>/dev/null || realpath "$YERUX_BIN" 2>/dev/null || echo "$YERUX_BIN")"
@@ -75,14 +63,7 @@ export YERUX_SELFHOST=1
 EXP=tests/expected
 mkdir -p "$EXP"
 RES="$(mktemp -d /tmp/yerux_runall.XXXXXX)"
-RUST_LINK=""
-trap 'rm -rf "$RES"; [ -n "$RUST_LINK" ] && rm -f "$RUST_LINK"' EXIT
-if [ "${YERUX_NO_RUST:-0}" = 1 ] && [ ! -e "$ROOT/target/release/yerux" ] && [ ! -L "$ROOT/target/release/yerux" ]; then
-  # most auxiliary scripts name target/release/yerux: with no Rust build it is the selfhost driver (as `yerux`)
-  mkdir -p "$ROOT/target/release"
-  RUST_LINK="$ROOT/target/release/yerux"
-  ln -s "$(realpath "$Y")" "$RUST_LINK"
-fi
+trap 'rm -rf "$RES"' EXIT
 if [ "${YERUX_SELFHOST:-0}" = 1 ]; then
   # Programs link preludes and std from a runtime directory. Make it from this checkout's sources: the copy in
   # target/selfhost/runtime is only as new as the last bootstrap, and a stale one lacks types and functions.
@@ -226,15 +207,11 @@ AUX=(
 )
 FAST_AUX=" fuzz_compile mutate_compile runtime_hostile parser_depth dist_selfhost range_ir inline_ir modules modobj separate pe_layout fmt tokens_dump sumtool minimake_errors noopt_shortcircuit selfhost_stage2 "
 aux=()
-aux_skipped=()
 if [ "$BLESS" = 0 ]; then
   for a in "${AUX[@]}"; do
     n="${a%%|*}"
     if [ ${#PATS[@]} -gt 0 ]; then matches "$n" || continue
     elif [ "$FAST" = 1 ] && [[ "$FAST_AUX" != *" $n "* ]]; then continue; fi
-    # Auxiliary scripts currently own their compiler/toolchain setup. Keep this mode
-    # free of accidental cargo/cc invocations until each script accepts YERUX_BIN.
-    if [ "$EXPLICIT_BIN" = 1 ]; then aux_skipped+=("$n"); continue; fi
     aux+=("$a")
   done
 fi
@@ -280,9 +257,6 @@ if [ ${#aux[@]} -gt 0 ]; then
   done
 fi
 if [ "$BLESS" = 1 ]; then echo "goldens (re)generated in $EXP"; fi
-if [ ${#aux_skipped[@]} -gt 0 ]; then
-  echo "auxiliary scripts skipped (explicit YERUX_BIN: they own their toolchain setup): ${aux_skipped[*]}"
-fi
 
 if [ "$TIMES" = 1 ]; then
   echo

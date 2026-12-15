@@ -13,7 +13,7 @@ golden_bins() {
     for s in "$@"; do [[ -x $bins/$s ]] || { echo "missing selfhost stage $bins/$s" >&2; exit 2; }; done
     return
   fi
-  # No directory given: build the stages from this checkout's sources with the Rust seed (cached in target/golden-stages,
+  # No directory given: build the stages from this checkout's sources with the selfhost driver (cached in target/golden-stages,
   # rebuilt when any selfhost/, src/ or stdlib/ source is newer), so a stale prebuilt target/selfhost can never be compared.
   bins=$ROOT/target/golden-stages
   mkdir -p "$bins"
@@ -27,8 +27,8 @@ golden_bins() {
       flock 8
       golden_stage_stale "$s" || exit 0     # another row rebuilt it while this one waited
       if [[ -z $seed ]]; then
-        for seed in "$ROOT/target/release/yerux" "$ROOT/target/debug/yerux"; do [[ -x $seed ]] && break; done
-        [[ -x $seed ]] || { (cd "$ROOT" && cargo build -q) || exit 2; seed=$ROOT/target/debug/yerux; }
+        seed=$ROOT/target/selfhost-native/yerux-self
+        [[ -x $seed ]] || { bash "$ROOT/tools/native_from_seed.sh" "$ROOT/target/selfhost-native" >/dev/null 2>&1 || exit 2; }
       fi
       new=$(mktemp "$bins/.$s.XXXXXX") || exit 2
       if "$seed" build "$ROOT/selfhost/$s.yx" -o "$new" >/dev/null && chmod +x "$new" && mv -f "$new" "$bins/$s"; then exit 0; fi

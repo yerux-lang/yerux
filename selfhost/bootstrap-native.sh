@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Prepare a selfhost native installation from an existing 1.x seed.
+# Prepare a selfhost native installation with an installed selfhost driver (YERUX_SEED, default
+# target/selfhost-native/yerux-self); tools/native_from_seed.sh builds the first one from the signed seed.
 set -euo pipefail
 if [[ $# != 1 || $(uname -sm) != 'Linux x86_64' ]]; then
-  echo "usage on Linux x86-64: YERUX_SEED=/path/to/yerux $0 OUTPUT_DIRECTORY" >&2
+  echo "usage on Linux x86-64: YERUX_SEED=/path/to/yerux-self $0 OUTPUT_DIRECTORY" >&2
   exit 2
 fi
-seed=$(realpath -e "${YERUX_SEED:-target/debug/yerux}")
+seed=$(realpath -e "${YERUX_SEED:-target/selfhost-native/yerux-self}")
 destination=$(realpath -m "$1")
 cd "$(dirname "$0")/.."
 source selfhost/bootstrap.sh
