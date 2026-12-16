@@ -4884,6 +4884,47 @@ fn conditional_move(a: mut Asm, cc: Int, i: view ir.Inst) {
   put(a, i.d, to)
 }
 
+// A read-modify-write often checks the same list index twice. Look back to
+// a previous check in this block, crossing only pure arithmetic and reads.
+// Virtual registers can be reassigned, so guard both the header and the index.
+fn repeated_check(block: view ir.Block, k: Int, reads: view List<Int>) -> Int {
+  let length = block.insts.at(k)
+  var next = k + 1
+  while next < block.insts.len() && block.insts.at(next).kind == ir.Kind.Loc { next = next + 1 }
+  if next >= block.insts.len() { return -1 }
+  let check = block.insts.at(next)
+  if check.kind != ir.Kind.Check || check.b != length.d || reads.at(length.d) != 1 { return -1 }
+  if length.d == check.a || length.d == length.a { return -1 }
+  // Bound compile time even for long straight-line runs of list reads.
+  var j = k - 1
+  while j > 0 && k - j <= 24 {
+    let i = block.insts.at(j)
+    if i.d == length.a || i.d == check.a { return -1 }
+    match i.kind {
+      Check => {
+        if i.a == check.a {
+          var h = j - 1
+          while h >= 0 && block.insts.at(h).kind == ir.Kind.Loc { h = h - 1 }
+          if h < 0 { return -1 }
+          let prev = block.insts.at(h)
+          if prev.kind == ir.Kind.LoadHeader && prev.d == i.b && prev.a == length.a &&
+            prev.n == length.n && prev.d != length.a { return next }
+        }
+      }
+      Loc => {}
+      LoadHeader => {}
+      LoadIndexed => {}
+      Binary => {}
+      Number => {}
+      Mov => {}
+      Const => {}
+      _ => { return -1 }
+    }
+    j = j - 1
+  }
+  return -1
+}
+
 fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
   var f = Frame {
     slots: List<Int>.new(),
@@ -4990,7 +5031,20 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
       }
       _ => {}
     }
+    var skip_check = -1
     for k in 0..count {
+      // Preserve location records and the allocator's instruction positions.
+      if k == skip_check {
+        at = at + 1
+        continue
+      }
+      if p.functions.at(index).blocks.at(b).insts.at(k).kind == ir.Kind.LoadHeader {
+        skip_check = repeated_check(p.functions.at(index).blocks.at(b), k, allocation.reads)
+        if skip_check >= 0 {
+          at = at + 1
+          continue
+        }
+      }
       if a.debug {
         let i = p.functions.at(index).blocks.at(b).insts.at(k)
         match i.kind {
