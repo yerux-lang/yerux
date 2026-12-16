@@ -2,7 +2,35 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
-## Unreleased
+## Unreleased (3.0.0)
+
+Yerux has one compiler: the selfhost one, written in Yerux. The Rust implementation and the C backend are gone.
+The language does not change: programs written for 2.x keep compiling. What changes is how the compiler is built,
+installed and tested; see [docs/MIGRATION-3.0.md](docs/MIGRATION-3.0.md).
+
+- Removed: `src/` (the Rust compiler), `Cargo.toml`, `Cargo.lock`, the C backend (`yerux build` no longer writes C or
+  calls `cc`; `$YERUX_CC` and the C-only options are gone), `tests/ci_rust.sh` and the Rust CI jobs. `VERSION` is the
+  only version source. The Rust sources stay reachable through the tag `rust-last`.
+- `yerux --separate` was removed with the C backend: use `yerux obj build` and `yerux build --obj`.
+- The compiler is native on Linux x86-64 and AArch64 (ELF) and on Windows x86-64 (PE), built from a signed binary seed
+  pinned in `selfhost/seed.pin` (`tools/native_from_seed.sh`, `tools/fetch_seed.sh`). `install.sh` has no `--rust`.
+- `tests/ci.sh`, `scripts/release.sh` and the workflows need no Rust, no Cargo and no C compiler.
+- The frameworks (Yoke, Yurt, Yawl, Yarrow, Yonder) were checked with the selfhost compiler: their `check.sh` pass.
+  Yonder's `check.sh` and CI name the compiler version they need.
+- Fixed while moving the frameworks: a capitalized constant before a block (`if kind == AREA { .. } else { .. }`) was read as a
+  struct literal when the file has imports; a call `name(args)` was taken for the call of a parameter or annotated `let`
+  of that name even when its type cannot be called (it is now the function, as with the Rust compiler); keep-alive
+  connections of `std.http.server` were closed at startup on a loaded machine.
+
+Known limitations:
+
+- Native code is 1.9x to 5.7x slower than C on the `bench/` programs: the backend has no optimizer yet (range
+  analysis, inlining, scalar replacement).
+- With FFI (`extern "C"`) and several threads, `errno` and `malloc` state are shared between the threads. This is
+  fixed only on Linux x86-64; AArch64 and Windows still share them.
+- A `let` without a written type that has the name of a function hides that function in a call `name(args)`; a parameter
+  or `let` with a written type that is not a function does not. Only functions of the same file are considered by
+  that rule, not imported ones.
 
 ## 2.3.0
 
@@ -16,15 +44,6 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - `tests/ci.sh`, `scripts/release.sh` and the GitHub workflows need no Rust and no C compiler: they build
   `target/selfhost-native/yerux-self` from the signed seed pinned in `selfhost/seed.pin` (`tools/native_from_seed.sh`,
   `tools/fetch_seed.sh`) and package the release with `tools/build_release_selfhost.sh`.
-- The tree no longer contains Rust or C: `src/`, `Cargo.toml`, `Cargo.lock`, the C backend, `tests/ci_rust.sh` and the
-  Rust CI jobs are gone, and `VERSION` is the only version source. The compiler is the selfhost one, built from the
-  signed seed pinned in `selfhost/seed.pin`; `yerux --separate` was removed with the C backend (use `yerux obj build`
-  and `yerux build --obj`).
-- Native performance is still 1.9x to 5.7x slower than C on the `bench/` programs: the native backend has no optimizer
-  yet (range analysis, inlining, scalar replacement).
-
-- Documented what 3.0.0 retires (`src/*.rs`, Cargo, the C backend, `cargo` in CI) and how to move to the self-hosted
-  compiler and the signed seed: [docs/MIGRATION-3.0.md](docs/MIGRATION-3.0.md).
 
 ## 2.2.0
 
