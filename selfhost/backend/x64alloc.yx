@@ -731,9 +731,12 @@ pub fn allocate(f: view ir.Function, thread_register: Bool) -> Allocation {
       var crossed = live.clobbered.at(live.high.at(v)) - live.clobbered.at(position)
       if live.high.at(v) > position { crossed = crossed - live.calls.at(live.high.at(v)) }
       let scratch = crossed == 0 || live.weight.at(v) > 3 * crossed
+      let donor = live.donor.at(position)
       if scratch && live.float.at(v) > 0 {
         var found = -1
         for r in 0..vector.len() {
+          // Two-operand SSE arithmetic can overwrite its dying left input.
+          if donor >= 0 && vector.at(r) == donor && live.high.at(donor) == position { found = r }
           if found < 0 && (vector.at(r) < 0 || live.high.at(vector.at(r)) < position) { found = r }
         }
         if found >= 0 {
@@ -744,7 +747,6 @@ pub fn allocate(f: view ir.Function, thread_register: Bool) -> Allocation {
       }
       var chosen = -1
       // the operand that dies here hands its register over
-      let donor = live.donor.at(position)
       if donor >= 0 && live.high.at(donor) == position {
         var limit = preserved
         if scratch { limit = registers.len() }
