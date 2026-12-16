@@ -26,8 +26,9 @@ Known limitations:
 
 - Native code is 1.9x to 5.7x slower than C on the `bench/` programs: the backend has no optimizer yet (range
   analysis, inlining, scalar replacement).
-- With FFI (`extern "C"`) and several threads, `errno` and `malloc` state are shared between the threads. This is
-  fixed only on Linux x86-64; AArch64 and Windows still share them.
+- Pending a fix before 3.0.0: on Linux x86-64, with FFI (`extern "C"`) and several threads, `errno` and `malloc` state
+  are shared between the threads. AArch64 (threads made with `pthread_create`) and Windows (`r15` as the thread
+  register) do not have the problem, according to a code review that was not run.
 - A `let` without a written type that has the name of a function hides that function in a call `name(args)`; a parameter
   or `let` with a written type that is not a function does not. Only functions of the same file are considered by
   that rule, not imported ones.
