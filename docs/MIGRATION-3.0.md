@@ -4,6 +4,15 @@
 built into the native backend) is the only compiler. The language does not change; what changes is how the compiler
 is built, installed and tested. Programs written for 2.x keep compiling.
 
+## Status
+
+The Rust crate, the C backend and the Rust CI jobs are already gone from `main` (Phases 0 to 4 of the plan below are done;
+`tools/retirement_status.sh` prints 0 for every commit). 2.3.0 is the last release whose notes mention the Rust-era
+tooling; the 3.0.0 section of [CHANGELOG.md](../CHANGELOG.md) is written under "Unreleased". Still to do is Phase 5: `VERSION` moves to 3.0.0 (the pinned seed is already
+the signed 2.3.0 one), a release candidate runs the frameworks' CI, then the tag. Frameworks checked with the selfhost compiler: Yoke, Yurt, Yawl, Yarrow and Yonder (their `check.sh`
+pass). Known limitations are listed in the CHANGELOG (native speed 1.9x to 5.7x slower than C; shared `errno`/`malloc` between
+threads with FFI on AArch64 and Windows; a `let` without a type hides a function of the same name in a call).
+
 ## What is retired in 3.0.0
 
 - **`src/*.rs`**: the Rust compiler, its driver and its checker/formatter/LSP. The self-hosted driver (`yerux`, also
@@ -46,8 +55,7 @@ drop those steps. Test expectations that pinned Rust output now compare against 
    [TOOLCHAIN_FREE.md](TOOLCHAIN_FREE.md#the-signed-binary-seed).
 4. **Keep the driver, the stages and `runtime/` together** when you move the installation directory.
 
-Until 3.0.0 is released, 2.x installs with `--rust` (or `YERUX_SELFHOST=0`) keep working; that option goes away with
-the Rust compiler. Earlier history: [MIGRATING_2.0.md](MIGRATING_2.0.md).
+`install.sh` no longer has `--rust` or `YERUX_SELFHOST=0`: 2.x releases keep their own installer. Earlier history: [MIGRATING_2.0.md](MIGRATING_2.0.md).
 
 ## Inventory: Rust-only CLI and cargo dependencies
 

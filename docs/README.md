@@ -33,7 +33,7 @@ The [book contents](book/README.md) link the chapters in order. It starts with [
 
 ## Compiler implementation and project plans
 
-- [Rust backend status](../BACKEND.md) · [backend architecture](BACKEND.md) · [self-host compiler guide](../selfhost/README.md) · [self-host status and coverage](SELFHOST.md) · [capabilities by target](CAPABILITIES.md)
+- [backend status](../BACKEND.md) · [backend architecture](BACKEND.md) · [self-host compiler guide](../selfhost/README.md) · [self-host status and coverage](SELFHOST.md) · [capabilities by target](CAPABILITIES.md)
 - [2.0 self-host plan](plan-2.0/selfhost.md) · [backend and runtime plan](plan-2.0/backend-runtime.md) · [bootstrap and release plan](plan-2.0/bootstrap-y-release.md) · [tooling, docs, and migration plan](plan-2.0/tooling-docs-migracion.md)
 - [Benchmarks: analysis](../bench/ANALYSIS.md) and [results](../bench/RESULTS.md)
 

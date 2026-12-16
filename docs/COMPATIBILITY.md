@@ -92,7 +92,7 @@ Stable entries freeze public names, signatures and documented behavior for the t
 | `io.prompt` and `IoErrorKind.UnexpectedEof` | Stable | Prompt then read a UTF-8 line. `tests/io_prompt.yx` covers line endings, malformed input and EOF. |
 | `std.process` | Experimental | docs/STDLIB_PROCESS.md; tests/process_*.yx |
 | `std.net`, `std.http` | Experimental | docs/NET.md, docs/HTTP.md; tests/net_loopback.yx, tests/std_http_client.yx |
-| `std.http.server` (HTTP/1.1 server, router, worker pool; Linux x86-64 native and C backend) | Experimental | docs/NET.md; tests/http_server/parse.yx, tests/http_server_loopback.yx, tests/http_server_fuzz.yx, examples/real/webkv |
+| `std.http.server` (HTTP/1.1 server, router, worker pool; Linux x86-64 native) | Experimental | docs/NET.md; tests/http_server/parse.yx, tests/http_server_loopback.yx, tests/http_server_fuzz.yx, examples/real/webkv |
 | `std.sync` | Experimental | spinning primitives, docs/STDLIB_SYNC.md; tests/std_sync.yx |
 | `std.log` | Stable | tests/std_log.yx |
 | `std.caps` (run-time capability values; advisory, not a security boundary) | Experimental | tests/caps_grant.yx, tests/caps_deny.yx; CAPABILITIES.md |
@@ -291,7 +291,7 @@ before its text was changed. Evidence is a test in `tests/` or a command. Regres
 `tests/conf_*.yx` and `tests/e1960`..`e1963` programs (behaviour; they pin the behaviour that the
 corrected text now states).
 
-1. **Drop.** The specification now records user `impl Drop` in C and Linux x86-64 native builds.
+1. **Drop.** The specification now records user `impl Drop` in the native builds.
    `fs.File` closes on drop (`tests/conf_drop_user_fd.yx`). A move transfers cleanup to the new owner
    (`tests/drop_generic_move_order.yx`). A main-task panic skips cleanup (`tests/drop_main_panic.yx`).
    The checker rejects copies when a generic `Drop` applies, including with only Copy fields.
