@@ -5,6 +5,8 @@ link "libc.so.6"
 
 extern "C" {
   fn close(fd: Int32) -> Int32
+  fn htonl(value: Int32) -> Int32
+  fn ntohl(value: UInt32) -> UInt32
   fn flock(fd: Int32, operation: Int32) -> Int32
 }
 
@@ -19,5 +21,8 @@ fn main() {
     failed = close(-1).to_int()
     print(failed)
     print(flock(-1, 4).to_int())
+    // the C side leaves the upper half of the register clear: the sign comes from the type
+    print(htonl(-2).to_int())
+    print(ntohl(4294967295).to_int())
   }
 }
