@@ -4893,10 +4893,8 @@ fn conditional_move(a: mut Asm, cc: Int, i: view ir.Inst) {
   put(a, i.d, to)
 }
 
-// A read-modify-write often checks the same list index twice. Look back to
-// a previous check in this block, crossing only pure arithmetic and reads.
-// Virtual registers can be reassigned, so guard both the header and the index.
-fn repeated_check(block: view ir.Block, k: Int, reads: view List<Int>) -> Int {
+// A single-use length load followed only by location records and its check.
+fn paired_check(block: view ir.Block, k: Int, reads: view List<Int>) -> Int {
   let length = block.insts.at(k)
   var next = k + 1
   while next < block.insts.len() && block.insts.at(next).kind == ir.Kind.Loc { next = next + 1 }
@@ -4904,21 +4902,36 @@ fn repeated_check(block: view ir.Block, k: Int, reads: view List<Int>) -> Int {
   let check = block.insts.at(next)
   if check.kind != ir.Kind.Check || check.b != length.d || reads.at(length.d) != 1 { return -1 }
   if length.d == check.a || length.d == length.a { return -1 }
+  return next
+}
+
+// A read-modify-write often checks the same list index twice. Look back to
+// a previous check in this block, crossing arithmetic, reads and safe element stores.
+// Virtual registers can be reassigned, so guard both the header and the index.
+fn repeated_check(a: view Asm, block: view ir.Block, k: Int, next: Int) -> Bool {
+  let length = block.insts.at(k)
+  let check = block.insts.at(next)
   // Bound compile time even for long straight-line runs of list reads.
   var j = k - 1
   while j > 0 && k - j <= 24 {
     let i = block.insts.at(j)
-    if i.d == length.a || i.d == check.a { return -1 }
+    if i.d == length.a || i.d == check.a { return false }
     match i.kind {
       Check => {
         if i.a == check.a {
           var h = j - 1
           while h >= 0 && block.insts.at(h).kind == ir.Kind.Loc { h = h - 1 }
-          if h < 0 { return -1 }
+          if h < 0 { return false }
           let prev = block.insts.at(h)
           if prev.kind == ir.Kind.LoadHeader && prev.d == i.b && prev.a == length.a &&
-            prev.n == length.n && prev.d != length.a { return next }
+            prev.n == length.n && prev.d != length.a { return true }
         }
+      }
+      StoreIndexed => {
+        // A write to this list's heap buffer cannot change its stack header.
+        let ptr = block.insts.at(j - 1)
+        if a.home.at(length.a) != x64alloc.SLOT || ptr.kind != ir.Kind.LoadHeader ||
+          ptr.a != length.a || ptr.n != 0 || ptr.d != i.a { return false }
       }
       Loc => {}
       LoadHeader => {}
@@ -4927,11 +4940,11 @@ fn repeated_check(block: view ir.Block, k: Int, reads: view List<Int>) -> Int {
       Number => {}
       Mov => {}
       Const => {}
-      _ => { return -1 }
+      _ => { return false }
     }
     j = j - 1
   }
-  return -1
+  return false
 }
 
 // Version a single-block loop with a constant upper bound. The guard never
@@ -5148,18 +5161,59 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
       _ => {}
     }
     var skip_check = -1
+    var memory_check = -1
+    var slot = -1
+    var pointer = -1
     for k in 0..count {
       // Preserve location records and the allocator's instruction positions.
       if k == skip_check {
         at = at + 1
         continue
       }
-      if p.functions.at(index).blocks.at(b).insts.at(k).kind == ir.Kind.LoadHeader {
-        skip_check = repeated_check(p.functions.at(index).blocks.at(b), k, allocation.reads)
-        if skip_check >= 0 {
+      let inst = p.functions.at(index).blocks.at(b).insts.at(k)
+      if k == memory_check {
+        // Compare at the Check position so the panic keeps its source line.
+        let idx = register_of(a, inst.a, RAX)
+        word_at(a, 59, idx, RBP, a.values.at(slot) + 8)
+        panic_if(a, f, 3, "index out of range")
+        at = at + 1
+        continue
+      }
+      if inst.kind == ir.Kind.LoadHeader {
+        let next = paired_check(p.functions.at(index).blocks.at(b), k, allocation.reads)
+        if next >= 0 {
+          if repeated_check(a, p.functions.at(index).blocks.at(b), k, next) {
+            skip_check = next
+            at = at + 1
+            continue
+          }
+          if a.home.at(inst.a) == x64alloc.SLOT && inst.n == 8 {
+            if slot != inst.a { pointer = -1 }
+            slot = inst.a
+            memory_check = next
+            at = at + 1
+            continue
+          }
+        }
+      }
+      // Reuse a local list's data register across adjacent element accesses.
+      // The allocator reserves rax/rcx/rdx for scratch operands.
+      if inst.kind == ir.Kind.LoadHeader && inst.n == 0 && a.home.at(inst.a) == x64alloc.SLOT {
+        let home = a.home.at(inst.d)
+        if pointer >= 0 && slot == inst.a && home == pointer {
           at = at + 1
           continue
         }
+        slot = inst.a
+        pointer = -1
+        if home > RDX && home < x64alloc.SPILLED { pointer = home }
+      } else if inst.kind == ir.Kind.LoadIndexed {
+        if a.home.at(inst.d) == pointer { pointer = -1 }
+      } else if inst.kind == ir.Kind.StoreIndexed {
+        if pointer < 0 || a.home.at(inst.a) != pointer { pointer = -1 }
+      } else if inst.kind != ir.Kind.Loc &&
+        !(inst.kind == ir.Kind.Mov && inst.d == inst.a) {
+        pointer = -1
       }
       if a.debug {
         let i = p.functions.at(index).blocks.at(b).insts.at(k)

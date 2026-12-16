@@ -1,0 +1,29 @@
+// mode: run
+// Grow through short literal and decimal appends, including multibyte text.
+// Reverse a list with paired reads and writes, then grow it.
+fn main() {
+  var s = String.new()
+  var xs = List<Int>.new()
+  for i in 0..40 {
+    s.push_str("éab")
+    s.push_int(i)
+    xs.push(i)
+  }
+  print(s.len())
+  print(s.byte(0))
+  print(s.byte(s.len() - 1))
+  var lo = 0
+  var hi = xs.len() - 1
+  while lo < hi {
+    let a = xs.get(lo)
+    let b = xs.get(hi)
+    xs.set(lo, b)
+    xs.set(hi, a)
+    lo = lo + 1
+    hi = hi - 1
+  }
+  print(xs.get(0))
+  print(xs.get(39))
+  for i in 0..100 { xs.push(i) }
+  print(xs.get(139))
+}

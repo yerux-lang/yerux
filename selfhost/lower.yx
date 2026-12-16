@@ -4274,6 +4274,24 @@ fn string_byte(l: mut Lower, whole: Int, x: Int) -> Int {
   return d
 }
 
+// For a nonempty append from independent storage, keep the common path
+// inline. Growth can move the buffer, so only read its address afterwards.
+fn append_space(l: mut Lower, whole: Int, size: Int) -> Int {
+  let length = load_header(l, whole, 8)
+  let capacity = load_header(l, whole, 16)
+  let need = binary(l, "Add", length, size)
+  let big = binary(l, "Gt", need, capacity)
+  let slow = when(l, big)
+  var args = List<Int>.new()
+  args.push(whole)
+  args.push(size)
+  call_helper(l, "__str_reserve", -1, args)
+  end_when(l, slow)
+  let data = load_header(l, whole, 0)
+  store(l, whole, 8, need)
+  return indexed(l, data, length, 1)
+}
+
 // Text arguments and String receivers may both be temporaries. Keep them alive through the call and release
 // them in reverse order. A Text argument is evaluated before forming the receiver's borrowed address.
 fn string_text_method(l: mut Lower, tree: view List<ast.AstNode>, name: view String, receiver: Int, argument: Int) -> Int {
@@ -4285,15 +4303,30 @@ fn string_text_method(l: mut Lower, tree: view List<ast.AstNode>, name: view Str
   }
   var temporary = -1
   var before = -1
+  let small = name == "push_str" && tree.at(argument).tag == "Text" &&
+    tree.at(ast.child(tree, argument, 0)).tag.len() <= 8
   if is_temporary_string(l, tree, argument) {
     temporary = keep_value(l, tree, argument)
     let flag = track(l, -1, temporary, "String")
-  } else {
+  } else if !small {
     before = text_before(l, tree, argument)
   }
   if whole < 0 {
     let at = held_place(l, tree, receiver)
     whole = offset_by(l, at.base, at.offset)
+  }
+  if small {
+    let bytes = ast.decoded_name(tree, ast.child(tree, argument, 0))
+    if bytes.len() > 0 {
+      let size = constant(l, bytes.len())
+      let dest = append_space(l, whole, size)
+      for k in 0..bytes.len() {
+        let value = constant(l, bytes.byte(k))
+        emit(l, instruction(ir.Kind.Store8, -1, dest, value, k))
+      }
+    }
+    leave(l, mark)
+    return register(l)
   }
   var text = Bytes { start: -1, length: -1 }
   if temporary >= 0 {
@@ -8463,7 +8496,10 @@ fn push_int(l: mut Lower) {
   let start = indexed(l, buffer, position, 1)
   let total = constant(l, 24)
   let length = binary(l, "Sub", total, position)
-  append(l, 0, start, length)
+  let dest = append_space(l, 0, length)
+  var moved = instruction(ir.Kind.MemCopy, -1, dest, start, 0)
+  moved.c = length
+  emit(l, move moved)
 }
 
 // __str_push_char(string, char): form the UTF-8 bytes in a one-word slot, then append them.
