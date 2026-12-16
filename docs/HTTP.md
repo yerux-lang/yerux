@@ -1,7 +1,6 @@
 # HTTP/1.1 loopback example
 
-Build the two command-line programs on Linux x86-64. The same source works
-with the C backend when the build omits `--native`.
+Build the two command-line programs on Linux x86-64.
 
 ```sh
 Y="${YERUX_BIN:-target/selfhost-native/yerux-self}"   # or any installed yerux
@@ -51,4 +50,4 @@ close when they leave scope.
 
 `http.get(addr, host, path, headers)`, `http.delete(..)` (same arguments), `http.post_json(addr, host, path, headers, json)` and `http.put_json(..)` provide a minimal HTTP/1.1 client over numeric `std.net.SocketAddr`. Responses include status, header pairs and body. The client sends `Connection: close`, reads up to 10 MiB, and expects the server to close the connection. TLS, DNS, redirects and chunked transfer decoding are not implemented. Test: `tests/std_http_client.yx`.
 
-The module is embedded as `std.http` and its loopback client test runs against both C and native backends.
+The module is embedded as `std.http` and its loopback client test runs with the native backend.

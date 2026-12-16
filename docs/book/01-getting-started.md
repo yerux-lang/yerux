@@ -1,42 +1,31 @@
 # 1. Installing, `yerux new`, your first program
 
-Yerux is a compiled language. Install a release tarball, or build the compiler written in Yerux with
-`bash selfhost/bootstrap-native.sh target/selfhost-native` from a signed seed; see
-[using Yerux without Rust or cc](../TOOLCHAIN_FREE.md). (The Rust compiler in `src/` is still needed only to
-produce releases and to run the tests that exercise it.)
+Yerux is a compiled language. The compiler is written in Yerux and writes native executables by itself: no Rust, no C
+compiler. Install a release, or build the compiler from the signed seed pinned in the repository (see
+[using Yerux without Rust or cc](../TOOLCHAIN_FREE.md)).
 
 ```sh
-git clone <this repository> && cd yerux
-bash selfhost/bootstrap-native.sh target/selfhost-native   # produces yerux-self
-export PATH="$PWD/target/selfhost-native:$PATH"   # then use `yerux-self` as `yerux`
-```
-
-To install a release instead (`scripts/release.sh` builds `yerux-<version>-<os>-<arch>.tar.gz`; the standard
-library is compiled into the binary, so only `yerux` is installed):
-
-```sh
-tar xzf yerux-1.1.0-linux-x86_64.tar.gz && cd yerux-1.1.0-linux-x86_64
-./install.sh                     # into ~/.local/bin (PREFIX=/some/dir or --prefix DIR to change)
-yerux --version                  # yerux 1.1.0
+curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | sh   # into ~/.local/bin
+export PATH="$HOME/.local/bin:$PATH"                                                  # if it is not there yet
+yerux --version                  # yerux 2.3.0 (or the release you installed)
 yerux doctor                     # what this installation can do
 ```
 
-This installs the Rust compiler, `yerux`; the same script piped from the repository downloads the latest release.
-The default backend needs a C compiler, `--native` does not.
+The installer needs `curl`, `ssh-keygen`, `tar`, `sha256sum` and `python3`; the compiler itself calls `pwd`, `test`, `find`
+and `flock` (all in coreutils, findutils and util-linux), so a minimal container must have them. `sh install.sh --prefix DIR`
+installs elsewhere. To build the compiler from a checkout instead:
 
-`YERUX_SELFHOST=1 sh install.sh` installs the compiler written in Yerux instead: `yerux-self`, in
-`~/.local/lib/yerux-self` with a link in `~/.local/bin` (Linux x86-64 only; it needs `curl`, `ssh-keygen`, `tar`
-and `sha256sum`, and no C compiler). It is installed from the release's signed binary seed, which **no release
-publishes yet**: until one does, the installer stops and says so. See
-[using Yerux without Rust or cc](../TOOLCHAIN_FREE.md) for what it can and can not build.
+```sh
+git clone https://github.com/yerux-lang/yerux && cd yerux
+bash tools/native_from_seed.sh target/selfhost-native      # downloads and verifies the signed seed, produces yerux-self
+export PATH="$PWD/target/selfhost-native:$PATH"            # `yerux-self`; `yerux` is a link to it in a release install
+```
 
-`yerux doctor` prints the version and binary path, the C compiler it found (or why it is missing), whether
-`wine` is available, the temp directory, and **compiles and runs a program with each backend**; it exits with 1
-only when no backend works.
+`yerux doctor` prints the version and binary path, the host programs the compiler uses and whether `wine` is available
+(to run Windows programs); it compiles and runs a small program and exits with 1 when that fails.
 
-The **native** backend (`--native`) writes an x86-64 Linux executable by itself and needs no C compiler at all; the optional C backend needs `cc`; `--target aarch64` and
-`--target windows` select the cross targets documented in [BACKEND.md](../../BACKEND.md) and
-[WINDOWS.md](../WINDOWS.md).
+The compiler writes x86-64 and AArch64 Linux executables, and `--target aarch64` and `--target windows` select the cross
+targets documented in [BACKEND.md](../../BACKEND.md) and [WINDOWS.md](../WINDOWS.md).
 
 ## A single file
 
@@ -53,8 +42,7 @@ Hello, Yerux!
 Save it as `hello.yx` and:
 
 ```sh
-yerux run hello.yx               # compile through C and run
-yerux run hello.yx --native      # compile natively and run
+yerux run hello.yx               # compile and run
 yerux build hello.yx -o hello    # leave an executable behind
 yerux check hello.yx             # type- and ownership-check only
 ```
