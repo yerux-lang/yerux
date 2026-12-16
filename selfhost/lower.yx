@@ -2805,6 +2805,9 @@ fn foreign_call(l: mut Lower, tree: view List<ast.AstNode>, arguments: Int, targ
   i.args = move args
   emit(l, move i)
   if d < 0 { return register(l) }
+  // C returns a narrow integer in the low bits of the register only
+  let range = narrow_range(l.foreign.at(target).result)
+  if range != "" { return numeric(l, "Ext({range})", d, -1) }
   return d
 }
 
