@@ -425,6 +425,15 @@ fn float_direct(a: mut Asm, i: view ir.Inst) -> Bool {
     byte(a, 192 + (to % 8) * 8 + other % 8)
     if to != 0 { return true }
   } else if i.name == "FSqrt" {
+    if a.home.at(i.a) <= x64alloc.FLOAT && a.home.at(i.d) <= x64alloc.FLOAT {
+      let src = x64alloc.FLOAT - a.home.at(i.a)
+      let dst = x64alloc.FLOAT - a.home.at(i.d)
+      op(a, "f2")
+      extension(a, false, dst, src)
+      op(a, "0f 51")
+      byte(a, 192 + (dst % 8) * 8 + src % 8)
+      return true
+    }
     float_get(a, 1, i.a)
     op(a, "f2 0f 51 c1")
   } else if i.name == "I2F" {
@@ -4884,6 +4893,151 @@ fn conditional_move(a: mut Asm, cc: Int, i: view ir.Inst) {
   put(a, i.d, to)
 }
 
+// A read-modify-write often checks the same list index twice. Look back to
+// a previous check in this block, crossing only pure arithmetic and reads.
+// Virtual registers can be reassigned, so guard both the header and the index.
+fn repeated_check(block: view ir.Block, k: Int, reads: view List<Int>) -> Int {
+  let length = block.insts.at(k)
+  var next = k + 1
+  while next < block.insts.len() && block.insts.at(next).kind == ir.Kind.Loc { next = next + 1 }
+  if next >= block.insts.len() { return -1 }
+  let check = block.insts.at(next)
+  if check.kind != ir.Kind.Check || check.b != length.d || reads.at(length.d) != 1 { return -1 }
+  if length.d == check.a || length.d == length.a { return -1 }
+  // Bound compile time even for long straight-line runs of list reads.
+  var j = k - 1
+  while j > 0 && k - j <= 24 {
+    let i = block.insts.at(j)
+    if i.d == length.a || i.d == check.a { return -1 }
+    match i.kind {
+      Check => {
+        if i.a == check.a {
+          var h = j - 1
+          while h >= 0 && block.insts.at(h).kind == ir.Kind.Loc { h = h - 1 }
+          if h < 0 { return -1 }
+          let prev = block.insts.at(h)
+          if prev.kind == ir.Kind.LoadHeader && prev.d == i.b && prev.a == length.a &&
+            prev.n == length.n && prev.d != length.a { return next }
+        }
+      }
+      Loc => {}
+      LoadHeader => {}
+      LoadIndexed => {}
+      Binary => {}
+      Number => {}
+      Mov => {}
+      Const => {}
+      _ => { return -1 }
+    }
+    j = j - 1
+  }
+  return -1
+}
+
+// Version a single-block loop with a constant upper bound. The guard never
+// panics: short lists and negative indices take the original checked path.
+// Only local list headers can be inspected before the first iteration.
+fn guarded_loop(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame,
+    fun: view ir.Function, b: Int, reads: view List<Int>) {
+  let header = fun.blocks.at(b)
+  if header.insts.len() != 2 { return }
+  let limit = header.insts.at(0)
+  let cmp = header.insts.at(1)
+  if limit.kind != ir.Kind.Const || limit.n <= 0 || limit.n > 2147483647 ||
+    a.home.at(limit.d) != x64alloc.CONSTANT || cmp.kind != ir.Kind.Binary ||
+    cmp.name != "Lt" || cmp.b != limit.d || reads.at(cmp.d) != 1 { return }
+  var body = -1
+  match header.term {
+    Branch(v, yes, no) => {
+      if v != cmp.d || yes == b { return }
+      body = yes
+    }
+    _ => { return }
+  }
+  let block = fun.blocks.at(body)
+  match block.term {
+    Jump(to) => { if to != b { return } }
+    _ => { return }
+  }
+  if block.insts.len() > 256 { return }
+  var slots = List<Int>.new()
+  var skip = List<Bool>.new()
+  var other = -1
+  var checks = 0
+  var written = false
+  for k in 0..block.insts.len() {
+    skip.push(false)
+    let i = block.insts.at(k)
+    if i.d == cmp.a { written = true }
+    match i.kind {
+      Check => {
+        if written { return }
+        if i.a != cmp.a {
+          if other >= 0 && other != i.a { return }
+          other = i.a
+        }
+        var h = k - 1
+        while h >= 0 && block.insts.at(h).kind == ir.Kind.Loc { h = h - 1 }
+        if h < 0 { return }
+        let len = block.insts.at(h)
+        if len.kind != ir.Kind.LoadHeader || len.n != 8 || len.d != i.b ||
+          reads.at(i.b) != 1 || a.home.at(len.a) != x64alloc.SLOT { return }
+        if !slots.contains(len.a) { slots.push(len.a) }
+        skip.set(h, true)
+        skip.set(k, true)
+        checks = checks + 1
+      }
+      // Only writes through the list's heap data pointer are safe.
+      StoreIndexed => {
+        if k == 0 { return }
+        let ptr = block.insts.at(k - 1)
+        if ptr.kind != ir.Kind.LoadHeader || ptr.n != 0 || ptr.d != i.a ||
+          a.home.at(ptr.a) != x64alloc.SLOT { return }
+      }
+      LoadHeader => {}
+      LoadIndexed => {}
+      Number => {}
+      Binary => {}
+      Mov => {}
+      Const => {}
+      Loc => {}
+      _ => { return }
+    }
+  }
+  if checks < 2 || !written { return }
+  if other >= 0 {
+    if other == cmp.d { return }
+    for k in 0..block.insts.len() {
+      if block.insts.at(k).d == other { return }
+    }
+  }
+  let slow = label(a)
+  let fast = label(a)
+  compare_values(a, cmp.a, cmp.b)
+  jcc(a, 3, slow)
+  if other >= 0 {
+    compare_values(a, other, cmp.b)
+    jcc(a, 3, slow)
+  }
+  for s in 0..slots.len() {
+    // cmp qword [rbp + slot + 8], limit
+    if limit.n <= 127 { op(a, "48 83 bd") } else { op(a, "48 81 bd") }
+    imm32(a, a.values.at(slots.at(s)) + 8)
+    if limit.n <= 127 { byte(a, limit.n) } else { imm32(a, limit.n) }
+    jcc(a, 2, slow)
+  }
+  bind(a, fast)
+  f.location = 0
+  for k in 0..block.insts.len() {
+    if !skip.at(k) { instruction(a, p, rt, f, block.insts.at(k)) }
+  }
+  // Unsigned comparison also sends an unexpected negative update to the
+  // original signed header, which decides whether another iteration runs.
+  compare_values(a, cmp.a, cmp.b)
+  jcc(a, 2, fast)
+  bind(a, slow)
+}
+
 fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
   var f = Frame {
     slots: List<Int>.new(),
@@ -4975,6 +5129,9 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
       while a.code.len() % 16 != 0 { byte(a, 144) }
     }
     bind(a, f.blocks.at(b))
+    if headers.at(b) && !a.debug {
+      guarded_loop(a, p, rt, f, p.functions.at(index), b, allocation.reads)
+    }
     f.location = 0
     if a.debug { dwarf.row(debug.frames, a.code.len(), dwarf.CFA_FRAME) }
     // positions as x64alloc.yx counts them
@@ -4990,7 +5147,20 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
       }
       _ => {}
     }
+    var skip_check = -1
     for k in 0..count {
+      // Preserve location records and the allocator's instruction positions.
+      if k == skip_check {
+        at = at + 1
+        continue
+      }
+      if p.functions.at(index).blocks.at(b).insts.at(k).kind == ir.Kind.LoadHeader {
+        skip_check = repeated_check(p.functions.at(index).blocks.at(b), k, allocation.reads)
+        if skip_check >= 0 {
+          at = at + 1
+          continue
+        }
+      }
       if a.debug {
         let i = p.functions.at(index).blocks.at(b).insts.at(k)
         match i.kind {

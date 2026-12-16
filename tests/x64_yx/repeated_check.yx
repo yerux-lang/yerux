@@ -1,0 +1,15 @@
+// A get/set pair can share its check. Reassigning the index must force a
+// fresh check, even when the virtual register number stays the same.
+fn update(xs: mut List<Float>, start: Int) {
+  var i = start
+  xs.set(i, xs.get(i) + 1.0)
+  let previous = xs.get(i)
+  i = i + 1
+  print((previous + xs.get(i)).to_int())
+}
+
+fn main() {
+  var xs = List<Float>.new()
+  xs.push(1.0)
+  update(xs, 0)
+}

@@ -1,0 +1,26 @@
+// A skipped loop must not panic on short lists. A failed guard must run
+// checked iterations in order, preserving the first failing source position.
+fn sum(n: Int, start: Int) -> Int {
+  var xs = List<Float>.new()
+  var ys = List<Float>.new()
+  var k = 0
+  while k < n {
+    xs.push(k.to_float() + 1.0)
+    ys.push(2.0)
+    k = k + 1
+  }
+  var i = start
+  var total = 0.0
+  while i < 4 {
+    xs.set(i, xs.get(i) * ys.get(i))
+    total = total + xs.get(i)
+    i = i + 1
+  }
+  return total.to_int()
+}
+
+fn main() {
+  print(sum(0, 4))
+  print(sum(4, 0))
+  print(sum(2, 0))
+}
