@@ -142,7 +142,10 @@ publish_selfhost() {
     die "binary reports '$reported', expected 'yerux-self $install_version'"
   fi
   exec 9>"$prefix/lib/.yerux-self.lock"
-  flock -x 9 || die "could not lock the selfhost installation"
+  # the lock only keeps two installs from interleaving; a system without flock (util-linux) installs without it
+  if command -v flock >/dev/null 2>&1; then
+    flock -x 9 || die "could not lock the selfhost installation"
+  fi
   for link_name in yerux-self yerux; do
     if [ -d "$prefix/bin/$link_name" ] && [ ! -L "$prefix/bin/$link_name" ]; then
       die "$prefix/bin/$link_name is a directory"

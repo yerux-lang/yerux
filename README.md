@@ -15,7 +15,9 @@ curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | 
 
 The installer verifies the selfhost archive's SHA-256 and installs its driver as `yerux` and `yerux-self`
 in `~/.local/bin`. Native ELF is the default. Older x86-64 releases can use their signed binary seed.
-Add `~/.local/bin` to `PATH` or run `sh install.sh --prefix DIR` to install elsewhere.
+Add `~/.local/bin` to `PATH` or run `sh install.sh --prefix DIR` to install elsewhere. The installer needs `curl`,
+`ssh-keygen`, `tar`, `sha256sum` and `python3`; the compiler calls `pwd`, `test`, `find` and `flock` (coreutils, findutils,
+util-linux), so a minimal container must have them (`yerux doctor` lists what is missing).
 
 See [Releasing Yerux](docs/RELEASING.md#install) for pinned and offline installs.
 
@@ -64,7 +66,7 @@ The VS Code extension lives in `editors/vscode`.
   [iterators](docs/ITERATORS.md), [errors](docs/ERRORS.md), [concurrency](docs/CONCURRENCY.md),
   [arrays and slices](docs/ARRAYS.md), [ranges](docs/RANGES.md), [compile-time evaluation](docs/COMPTIME.md),
   [FFI](docs/FFI.md), [packages](docs/PACKAGES.md).
-- Planned for 3.0.0: [retiring the Rust compiler and the C backend](docs/MIGRATION-3.0.md).
+- 3.0.0: [retiring the Rust compiler and the C backend](docs/MIGRATION-3.0.md) (in preparation; already done on `main`).
 - Without Rust or `cc`: [what works, what does not, and the binary seed](docs/TOOLCHAIN_FREE.md).
 - Tools: [language server](docs/LSP.md) and [VS Code extension](editors/vscode/README.md), [self-hosting](docs/SELFHOST.md),
   [running the test suite](docs/TESTING.md), [performance](docs/PERF.md).
