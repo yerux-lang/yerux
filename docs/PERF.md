@@ -1,5 +1,80 @@
 # Yerux benchmark results
 
+## Native optimization plan
+
+The IR in `selfhost/ir.yx` has mutable virtual registers, frame slots,
+basic blocks and explicit terminators. It is not SSA. The existing passes
+in `selfhost/backend/optimize.yx` propagate constants, prune branches,
+remove dead definitions and compact registers for `ir` and optimized DWARF
+builds. Ordinary `build --native` previously skipped those passes. The
+default Linux x64 fast path in `selfhost/native.yx` emits directly from
+the AST and bypasses this IR.
+
+1. Inline small, straight-line leaves before constant propagation. In
+   `selfhost/backend/optimize.yx`, substitute read-only parameters, rename
+   temporaries, preserve source locations and cap growth per caller. Wire
+   the pass into `selfhost/lower.yx` and `selfhost/yerux-self.yx` for both
+   native emitters and IR dumps. Keep debug frames and `--no-opt` intact.
+   Check call removal in `tests/inline_ir.sh` and compare both architectures.
+2. Prove loop bounds in `selfhost/backend/ranges.yx` after inlining
+   and before constant propagation. Require a dominating upper bound,
+   a non-overflowing increment and a stable length on every back edge.
+   Invalidate facts on mutation or alias escape. Preserve the location
+   of the first failing check. Compare
+   `tests/range_ir.sh` with the existing guards in `selfhost/x64.yx`.
+3. Promote small frame slots to field registers when all uses are known
+   constant-offset loads, stores or whole-value copies. Reject escaped
+   addresses and drop-sensitive values. Test with `bench/src/structs.yx`
+   and the aggregate fixtures. Nbody uses seven lists of floats, so range
+   analysis is more relevant to it than struct promotion.
+
+### Leaf inlining measurements
+
+With `build --native`, compare against `YERUX_NO_INLINE=1` to isolate this
+pass. It accepts single-path functions with at most 16 instructions, 24
+registers and no frame slots. Each caller has a 128-instruction expansion
+budget. Debug builds with DWARF keep the original call frames.
+
+On Linux x64, 15 alternating pairs on one pinned CPU using
+`bench/run.py`'s `run_once` gave median CPU times of 56.3 ms before and
+51.8 ms after for hashmap. Two integer equality calls disappeared, though
+timings overlapped. Nbody, strings, fannkuch and sort produced byte-identical
+executables. A separate loop with 100 million iterations of
+`i = add(i, 1)` and a checked integer addition took 272.2 ms before and
+65.1 ms after. This isolates call overhead and does not predict a general
+speedup.
+
+### Monotone loop bounds
+
+The range pass recognizes a strict `i < n` guard and a single back edge
+with `i = i + 1`. The increment cannot overflow even if the starting
+value is negative. Removing a bounds check additionally requires a
+nonnegative initial constant and a matching length from the same list
+or a sufficient constant array length. A cached `n = xs.len()` works
+for `for i in 0..n`, as does `while i < xs.len()`. Calls and unknown
+writes invalidate the list proof. Writes through the list's data pointer
+can change elements without changing its length. Checks after the
+increment remain in place. Set `YERUX_NO_RANGES=1` to disable the pass
+in `ir` and `build --native`. DWARF and unoptimized builds skip it.
+
+On Linux x64, 15 alternating pairs pinned to one CPU with the same
+`run_once` harness gave the following median CPU times against 7c234aa6.
+All outputs matched the saved references. The timing ranges overlapped
+on every workload, including the slower hashmap result.
+
+| Workload | Before (ms) | After (ms) | Checked additions before → after | Bounds checks before → after |
+|---|---:|---:|---:|---:|
+| nbody | 274.1 | 271.1 | 10 → 3 | 44 → 44 |
+| fannkuch | 387.7 | 342.9 | 9 → 5 | 17 → 17 |
+| sort | 311.1 | 307.0 | 23 → 18 | 13 → 12 |
+| hashmap | 43.8 | 47.1 | 22 → 17 | 13 → 13 |
+
+The IR counts are static. Only sort's checksum directly relates its
+index to the list length. Nbody's constant bound of five does not prove
+that any of its lists contains five elements. A separate loop summing a
+10,000-element integer list 10,000 times with `while i < xs.len()`
+took 102.1 ms before and 79.0 ms after.
+
 ## Release benchmarks on Linux x86-64
 
 `python3 bench/run.py --runs 9 --large --no-write` runs the seven workloads
