@@ -1,7 +1,7 @@
 # System library, part 2: `impl Drop`, file handles, binary I/O, links, `env.set`, `Duration`
 
 Extends [STDLIB_IO.md](STDLIB_IO.md) (std.io / std.fs / std.env / std.time basics). Same ground rules: Linux
-x86-64 and AArch64 native backends and the C backend (oracle). The native backends call the kernel directly.
+x86-64 and AArch64 native backends, which call the kernel directly.
 Every failure is an `io.IoError` value (`Result<T, io.IoError>`). `--target windows` rejects these modules at
 compile time (`tests/io_targets.sh`). Filesystem metadata uses `statx` and requires Linux 4.11 or later.
 

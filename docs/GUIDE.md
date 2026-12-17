@@ -1131,7 +1131,7 @@ yerux test --filter "clamp"   # only tests with "clamp" in the name
 
 - `test "name" { ... }` is a top-level item of the file under test, and can call private functions.
 - `assert(cond)` and `assert_eq(a, b)` (for `Int` / `Bool`) are built-ins.
-- Each test builds and runs as its own program (C backend by default). Output: `ok` / `FAIL` per test, then a summary. Exit code 0 only if all pass.
+- Each test builds and runs as its own program (native). Output: `ok` / `FAIL` per test, then a summary. Exit code 0 only if all pass.
 
 ---
 
@@ -1217,16 +1217,13 @@ fn main() {
 ## 23. Running the Compiler
 
 ```bash
-yerux --version                      # yerux 1.1.0
+yerux --version                      # yerux 3.0.0 (the installed release)
 yerux doctor                         # C compiler, wine, both backends: what this installation can do
 yerux check file.yx                  # type-check only
-yerux c file.yx                      # emit C code to stdout
 yerux ir file.yx                     # print the optimised IR (--full: with literals, externs, locations)
-yerux build file.yx -o out           # compile to a binary (C backend)
-yerux build file.yx --native -o out  # native backend (no C compiler needed)
-yerux build file.yx --target windows # Windows .exe | --target aarch64: ARM64 ELF (native backend)
-yerux run file.yx                    # build + run (C backend)
-yerux run file.yx --native           # build + run (native backend)
+yerux build file.yx -o out           # compile to a native binary (no C compiler needed)
+yerux build file.yx --target windows # Windows .exe | --target aarch64: ARM64 ELF
+yerux run file.yx                    # build + run
 yerux new app                        # a project: app/yerux.toml + app/src/main.yx
 yerux build | run | test             # (no file) the same, from a project root
 yerux fmt [--check|--stdout] file.yx # format
@@ -1302,7 +1299,7 @@ fn main() {
 }
 ```
 
-See docs/CONCURRENCY.md. Threads work on the C backend and on all three native targets (`linux`, `aarch64`, and `windows`).
+See docs/CONCURRENCY.md. Threads work on all three targets (`linux`, `aarch64`, and `windows`).
 
 ---
 

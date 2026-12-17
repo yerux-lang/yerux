@@ -4,11 +4,9 @@ The compiler written in Yerux installs in `DIR/lib/yerux-self/` with its stage e
 The installer links `DIR/bin/yerux` and `DIR/bin/yerux-self` to the driver. Native ELF builds work on x86-64
 and AArch64 Linux without Rust or a C compiler.
 
-| | `sh install.sh` (default) | `sh install.sh --rust` or `YERUX_SELFHOST=0` |
-|---|---|---|
-| compiler | selfhost, `DIR/lib/yerux-self/` | Rust, `DIR/bin/yerux` and the matching formatter when shipped |
-| archive | `yerux-self-VERSION-linux-ARCH.tar.gz` | `yerux-VERSION-linux-ARCH.tar.gz` |
-| needs a C compiler | for explicit C builds | for the default C backend |
+Yerux has one compiler, the selfhost one, and it needs neither Rust nor a C compiler: the archive is
+`yerux-self-VERSION-linux-ARCH.tar.gz` and `sh install.sh` installs it. (`install.sh --rust` and the Rust compiler were
+removed in 3.0.0; the tag `rust-last` keeps the last Rust sources.)
 
 For older x86-64 releases with a signed seed and without a selfhost archive, the installer can use the seed.
 See [Releasing Yerux](RELEASING.md#install) for pinned and offline installation.
@@ -26,47 +24,39 @@ See [Releasing Yerux](RELEASING.md#install) for pinned and offline installation.
 | `yerux-self doc` | Markdown or HTML from `///` comments |
 | `yerux-self lsp` | language server over stdio ([limits](LSP.md#selfhost-progress)) |
 | `yerux-self new`, `add`, `remove`, `lock`, `update` | projects and path or Git dependencies |
-| `yerux-self c` | writes the C translation unit; it does not compile it |
 
 The driver runs a few host programs: `mkdir`, `mktemp`, `mv`, `rm`, `cp`, `uname`, `env`, `realpath`
 and `timeout` (coreutils), and `git` for Git dependencies. It finds the working directory, the sources and takes the project lock itself
 (no `pwd`, `find` or `flock`). `yerux-self doctor` lists the ones that
 are missing; without `timeout`, tests run without a time limit.
 
-## What does not work yet
+## Limits
 
 - **The native backend does not build every program.** All the numbered and `examples/real/` programs build; a
-  construct outside what it lowers stops with `lower: unsupported: ...` and exit status 3.
-  Build such a program with the Rust compiler, or with `yerux-self build --backend-c`, which needs a C compiler.
+  construct outside what it lowers stops with `lower: unsupported: ...` and exit status 3. There is no other backend to fall back to:
+  report it with a minimal program.
 - `build --target windows` can cross-compile Windows x64 console programs
   with standard I/O, arguments, environment, files, child process capture,
   TCP and threads. See the runtime coverage in the [Windows selfhost plan](WINDOWS_SELFHOST.md).
-- `--dwarf` is available through the Rust compiler.
-
-## What still needs `cc` or Rust
-
-| To | Needs |
-|---|---|
-| build the first installation from this repository | Rust (to build the seed compiler) |
-| `yerux-self build`/`run`/`test` with `--backend-c` | a C compiler (`YERUX_CC` selects it) |
-| `yerux-self --stage2` and `selfhost/bootstrap.sh` (the C bootstrap) | a C compiler |
-| the default backend of the Rust `yerux` | a C compiler; `yerux --native` does not |
-| rebuild from a binary seed | neither |
+- `--dwarf` works on Linux x86-64 (see the [book, chapter 16](book/16-tools.md)).
 
 ## Build an installation from source
 
+You need `bash`, `python3`, `curl`, `tar`, `sha256sum` and `ssh-keygen` (to verify the seed), and nothing else:
+
 ```sh
-cargo build --release
-YERUX_SEED="$PWD/target/release/yerux" bash selfhost/bootstrap-native.sh "$HOME/.local/yerux-self"
-"$HOME/.local/yerux-self/yerux-self" new hello
+bash tools/native_from_seed.sh target/selfhost-native    # downloads the seed pinned in selfhost/seed.pin, verifies it, rebuilds
+target/selfhost-native/yerux-self new hello
 ```
 
+With an installation you already have, `YERUX_SEED=/path/to/yerux-self bash selfhost/bootstrap-native.sh DIR`
+rebuilds the compiler from the checkout into `DIR`.
 Keep the driver, the stages and `runtime/` together when you move the directory.
 
 ## The signed binary seed
 
 A *seed* is such an installation packed with a `MANIFEST` of SHA-256 digests, which can rebuild the compiler on a
-machine with neither Rust nor `cc`. The release public key is `keys/yerux-seed.pub` (`install.sh` carries a copy),
+machine with no other compiler. The release public key is `keys/yerux-seed.pub` (`install.sh` carries a copy),
 and every release since 2.0.0-rc3 publishes one (`seed.tar.gz` and `seed.tar.gz.sig`).
 
 A release offers the selfhost install by attaching two files named `seed.tar.gz` and `seed.tar.gz.sig` (the output

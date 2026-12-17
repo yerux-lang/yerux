@@ -1,7 +1,7 @@
 # std.net
 
 `std.net` provides blocking TCP sockets over raw Linux system calls on the x86-64
-and AArch64 native backends and through `syscall(2)` on the C backend. Import it
+and AArch64 native backends. Import it
 with `import std.net`. Its `IoError` is `std.io.IoError`.
 
 Build an AArch64 Linux executable with `yerux build app.yx --target aarch64`.

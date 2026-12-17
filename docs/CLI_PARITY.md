@@ -4,8 +4,8 @@ Referencia: [tabla de comandos de Yerux 2.2.0](../data/cli_commands.tsv), commit
 La columna de selfhost describe `yerux` y `yerux-self` en Linux x86-64 y AArch64. El driver
 emite ELF para la arquitectura del host por defecto y admite compilación cruzada.
 `build`, `run`, `test`, `bench` y `check` usan las etapas de Yerux sin invocar Rust
-ni `cc` en el flujo por defecto. El paquete actual conserva el backend C de
-transición.
+ni `cc`. Desde 3.0.0 el compilador Rust y el backend C no existen: esta tabla documenta la paridad que se midió contra Rust
+durante la migración (`--backend-c` y las columnas "Rust" son historia). Los comandos vigentes están en [CLI.md](CLI.md).
 
 | Comando | Estado en `yerux-self` |
 | --- | --- |
