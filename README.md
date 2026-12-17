@@ -3,7 +3,7 @@
 Yerux is an experimental compiled language with explicit ownership, second-class borrows (no lifetimes), checked
 arithmetic, traits and generics (monomorphised), closures, iterators, `Drop`, OS threads, and a standard library
 written in Yerux itself. The compiler in `selfhost/` is written in Yerux and emits Linux x86-64 and AArch64 ELF
-executables, and Windows x86-64 PE, without Rust or a C compiler. Current version: **3.0.0** (without the Rust compiler and the C backend) ([CHANGELOG.md](CHANGELOG.md)).
+executables, and Windows x86-64 PE, without Rust or a C compiler. Current version: **3.1.0** (optimizing IR route by default) ([CHANGELOG.md](CHANGELOG.md)).
 
 ## Install and run
 

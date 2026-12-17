@@ -2,7 +2,7 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
-## Unreleased (3.1)
+## 3.1.0
 
 - `yerux build FILE` on Linux x86-64 now goes through the optimizing IR route (`lower` -> IR passes with inlining, range
   analysis and scalar replacement -> `x64`), the route AArch64 and Windows always used. The direct AST-to-ELF emitter of
@@ -24,6 +24,11 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - New tests: `struct_loop` (6.4M by-value struct calls keep the memory flat) and `bench_default` (every program of `bench/src`
   is built with a plain `yerux build`, prints the saved output and stays within 4x the memory of the reference plus 64 MB).
   `bench/run.py` builds with the default route (`--route direct` for the other one), `--all` and `--check` were added.
+- Also in 3.1.0: leaf-function inlining, range analysis (bounds-check elimination) and SROA (`YERUX_NO_SROA=1`,
+  `YERUX_NO_INLINE=1`, `YERUX_NO_RANGES=1` turn them off), faster `Map` hashing/probing, and a clean `panic: out of memory`
+  (exit 101) when the heap is exhausted on x86-64 and AArch64.
+- Known limitations: an untyped `let` still shadows a same-file function in `name(args)`; the errno fix for threaded dynamic
+  programs covers x86-64 Linux only; 3.0.0 itself builds `bench/src/structs.yx` with the leaking direct emitter (fixed here).
 
 ## 3.0.0
 
