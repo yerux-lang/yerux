@@ -70,10 +70,14 @@ done
 saved_driver=$driver
 driver=$work/direct/yerux-self
 printf '%s\n' 'fn main() { print(42) }' >"$work/direct.yx"
-selfhost build "$work/direct.yx" -o "$work/direct-program"
+selfhost build "$work/direct.yx" --direct -o "$work/direct-program"
 [[ $("$work/direct-program") == 42 ]]
+# without the IR stages and library a plain build falls back to the direct emitter, with a warning
+selfhost build "$work/direct.yx" -o "$work/fallback-program" 2>"$work/fallback.err"
+[[ $("$work/fallback-program") == 42 ]]
+grep -q 'building with the direct emitter' "$work/fallback.err"
 printf '%s\n' 'fn main() { panic("direct panic") }' >"$work/direct-panic.yx"
-selfhost build "$work/direct-panic.yx" -o "$work/direct-panic"
+selfhost build "$work/direct-panic.yx" --direct -o "$work/direct-panic"
 status=0
 "$work/direct-panic" 2>"$work/direct-panic.err" || status=$?
 [[ $status == 101 ]]
