@@ -31,8 +31,6 @@ const GOT: Int = elf_linux.MIN_GOT
 const MAIN_TLS: Int = DATA + 16
 const HEAP_LOCK: Int = DATA + 64
 const PRINT_LOCK: Int = DATA + 72
-// the thread pointer the dynamic loader gave the process, for calls into a library when the program has threads
-const LIBC_FS: Int = DATA + 240
 // free-list heads of the block sizes 2^0 .. 2^16, then the counters of --debug-alloc
 const FREE_LISTS: Int = DATA + 80
 const ALLOCATIONS: Int = DATA + 224
@@ -49,6 +47,12 @@ const FREED: Int = 4611686018427387904
 // A thread has one mapping: control block (kernel thread id, code, environment, result, then its TLS), a guard
 // page and the stack
 const TLS: Int = 32
+// cells of a thread block past the free-block cache: the thread pointer of the C library (calls into a library switch
+// to it), and the stack top a thread of a dynamically linked program unwinds to
+const LIBC_TLS: Int = CACHE + 136
+const STACK_CELL: Int = 48
+// such a thread keeps only its block (the C library gives it the stack)
+const BLOCK: Int = 4096
 const MAPPING: Int = 2105344
 
 struct Blob { label: Int, bytes: List<UInt8> }
@@ -536,6 +540,8 @@ struct Runtime {
   thread_join: Int,
   recover: Int,
   workers: Bool,
+  // the import of pthread_create (pthread_join follows) when the threads are the C library's, else -1
+  pthreads: Int,
   funcs: List<Int>,
   vtables: List<Int>,
   texts: List<Int>,
@@ -3441,6 +3447,7 @@ fn emit_thread_cleanup(a: mut Asm) {
 }
 
 fn emit_threads(a: mut Asm, rt: view Runtime) {
+  if rt.pthreads >= 0 { emit_pthreads(a, rt); return }
   let failure = label(a)
   let parent = label(a)
   let finish = label(a)
@@ -3528,6 +3535,125 @@ fn emit_threads(a: mut Asm, rt: view Runtime) {
   op(a, "4c 8b 43 18 be")
   imm32(a, MAPPING)
   op(a, "b8 0b 00 00 00 0f 05 4c 89 c0 5b c3")
+}
+
+// arch_prctl(ARCH_SET_FS, rsi)
+fn set_thread_pointer(a: mut Asm) {
+  op(a, "bf 02 10 00 00 b8 9e 00 00 00 0f 05")
+}
+
+fn call_import(a: mut Asm, id: Int) {
+  op(a, "ff 14 25")
+  imm32(a, DATA + GOT + 8 * id)
+}
+
+// Threads of a program linked to the C library: pthread_create gives each its stack and its C thread-local data.
+// The runtime's own cells are in a block the thread points the thread register to while it runs the program; the
+// library's pointer is kept in the block and put back for each call into a library (see extern_call).
+fn emit_pthreads(a: mut Asm, rt: view Runtime) {
+  let failure = label(a)
+  let entry = label(a)
+  let finish = label(a)
+  let leave = label(a)
+
+  // start(rdi code, rsi environment, rdx recoverable) -> control block
+  bind(a, rt.thread_start)
+  // rbx, r12, r13 and rbp are preserved for the caller
+  op(a, "53 41 54 41 55 55 57 56 52 be")
+  imm32(a, BLOCK)
+  map_pages(a)
+  op(a, "5a 5e 5f 48 85 c0")
+  jcc(a, 8, failure)
+  op(a, "48 89 c3 48 89 7b 08 48 89 73 10 48 89 53 28 48 8d 43 20 48 89 43 20")
+  // the library's thread pointer for pthread_create, which runs as C
+  op(a, "48 89 e5 48 83 e4 f0")
+  op(a, "64 4c 8b 24 25 00 00 00 00")
+  load_tls(a, RSI, LIBC_TLS)
+  set_thread_pointer(a)
+  op(a, "48 89 df 31 f6")
+  address_of(a, RDX, entry)
+  op(a, "48 89 d9")
+  call_import(a, rt.pthreads)
+  op(a, "41 89 c5 4c 89 e6")
+  set_thread_pointer(a)
+  op(a, "48 89 ec 45 85 ed")
+  jcc(a, 5, failure)
+  op(a, "48 89 d8 5d 41 5d 41 5c 5b c3")
+
+  bind(a, failure)
+  write_text(a, 2, "panic: could not start thread\n")
+  no_position(a)
+  jmp(a, rt.panic_exit)
+
+  // the thread, called by the library with the block in rdi: keep the library's pointer and the stack, switch
+  bind(a, entry)
+  op(a, "53 41 54 41 55 41 56 41 57 55 48 83 ec 08 48 89 fb")
+  load_tls(a, RAX, 0)
+  op(a, "48 89 83")
+  imm32(a, TLS + LIBC_TLS)
+  op(a, "48 89 a3")
+  imm32(a, TLS + STACK_CELL)
+  op(a, "48 8d 73 20")
+  set_thread_pointer(a)
+  op(a, "31 ed")
+  control_block(a)
+  op(a, "49 8b 44 24 08 49 8b 7c 24 10")
+  call_with_rdi(a)
+  op(a, "49 89 c5")
+  control_block(a)
+  op(a, "4d 89 6c 24 18")
+  jmp(a, finish)
+
+  bind(a, rt.recover)
+  emit_thread_cleanup(a)
+  control_block(a)
+  op(a, "49 8b a4 24")
+  imm32(a, TLS + STACK_CELL)
+  op(a, "31 ed")
+
+  // drop the environment (its first word is the drop function, which takes it and a null worklist)
+  bind(a, finish)
+  control_block(a)
+  op(a, "49 c7 44 24 28 00 00 00 00 49 8b 7c 24 10 48 85 ff")
+  jcc(a, 4, leave)
+  op(a, "48 8b 07 31 f6 ff d0")
+  bind(a, leave)
+  // the cached blocks go back to the shared lists
+  lock(a, HEAP_LOCK)
+  for k in 0..17 {
+    let empty = label(a)
+    load_tls(a, RAX, CACHE + 8 * k)
+    op(a, "48 85 c0")
+    jcc(a, 4, empty)
+    op(a, "48 8b 0c 25")
+    imm32(a, FREE_LISTS + 8 * k)
+    op(a, "48 89 08 48 89 04 25")
+    imm32(a, FREE_LISTS + 8 * k)
+    bind(a, empty)
+  }
+  unlock(a, HEAP_LOCK)
+  // back to the library's pointer and stack, and return to it
+  control_block(a)
+  op(a, "49 8b b4 24")
+  imm32(a, TLS + LIBC_TLS)
+  set_thread_pointer(a)
+  op(a, "49 8b a4 24")
+  imm32(a, TLS + STACK_CELL)
+  op(a, "48 83 c4 08 31 c0 5d 41 5f 41 5e 41 5d 41 5c 5b c3")
+
+  // join(rdi control block) -> result
+  bind(a, rt.thread_join)
+  op(a, "53 41 54 55 48 89 fb 48 89 e5 48 83 e4 f0")
+  op(a, "64 4c 8b 24 25 00 00 00 00")
+  load_tls(a, RSI, LIBC_TLS)
+  set_thread_pointer(a)
+  op(a, "48 8b 3b 31 f6")
+  call_import(a, rt.pthreads + 1)
+  op(a, "4c 89 e6")
+  set_thread_pointer(a)
+  op(a, "48 89 ec 4c 8b 43 18 48 89 df be")
+  imm32(a, BLOCK)
+  op(a, "b8 0b 00 00 00 0f 05 4c 89 c0 5d 41 5c 5b c3")
 }
 
 // Win32 owns the thread stack and signals the thread handle after ExitThread.
@@ -3876,9 +4002,9 @@ fn extern_call(a: mut Asm, id: Int, args: view List<Int>, floats: view String, f
     // The library's thread-local data (errno, malloc caches) lives behind the thread pointer it was started with,
     // while the runtime's own threads point it at their blocks: put the library's back for the call. The block
     // pointer is kept on the stack, under the stacked arguments.
-    // mov rax, fs:[0]; push rax; push rax; mov rsi, [LIBC_FS]; mov edi, ARCH_SET_FS; mov eax, arch_prctl; syscall
-    op(a, "64 48 8b 04 25 00 00 00 00 50 50 48 8b 34 25")
-    imm32(a, LIBC_FS)
+    // mov rax, fs:[0]; push rax; push rax; mov rsi, fs:[LIBC_TLS]; mov edi, ARCH_SET_FS; mov eax, arch_prctl; syscall
+    op(a, "64 48 8b 04 25 00 00 00 00 50 50 64 48 8b 34 25")
+    imm32(a, LIBC_TLS)
     op(a, "bf 02 10 00 00 b8 9e 00 00 00 0f 05")
   }
   if stacked.len() > 0 {
@@ -5335,6 +5461,13 @@ fn needs_arguments(p: view ir.Program, used: view List<Bool>) -> Bool {
   return false
 }
 
+// Linux programs that call libraries and have threads create them with pthread_create: each thread then has the
+// library's own thread-local data. The imports follow those of the program.
+fn pthread_import(a: view Asm, p: view ir.Program, used: view List<Bool>) -> Int {
+  if a.windows || p.externs.len() == 0 || !has_threads(p, used) { return -1 }
+  return p.externs.len()
+}
+
 // the code and data of the program; `entry` receives the position of the first instruction
 fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> Int {
   let used = reachable(p)
@@ -5356,6 +5489,7 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
     thread_join: label(a),
     recover: label(a),
     workers: has_threads(p, used),
+    pthreads: pthread_import(a, p, used),
     funcs: List<Int>.new(),
     vtables: List<Int>.new(),
     texts: List<Int>.new(),
@@ -5412,8 +5546,8 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
     if stage_stack { map_stage_stack(a) }
     if rt.workers {
       // arch_prctl(ARCH_SET_FS, main thread block), whose first word points to itself
-      // arch_prctl(ARCH_GET_FS, LIBC_FS) first: calls into a library switch back to it
-      constant(a, RSI, LIBC_FS)
+      // arch_prctl(ARCH_GET_FS, the main block's cell) first: calls into a library switch back to it
+      constant(a, RSI, MAIN_TLS + LIBC_TLS)
       op(a, "bf 03 10 00 00 b8 9e 00 00 00 0f 05")
       constant(a, RSI, MAIN_TLS)
       op(a, "48 89 36 bf 02 10 00 00 b8 9e 00 00 00 0f 05")
@@ -5562,7 +5696,14 @@ fn main() {
       out = image(a.code, entry)
       if a.debug { dwarf.append(out, program, a.debug_funcs, BASE + HEADERS, HEADERS, a.text_size) }
     } else {
-      out = elf_linux.dynamic_image(program.links, program.externs, a.code, List<UInt8>.new(), entry, 0)
+      var externs = program.externs.clone()
+      var links = program.links.clone()
+      if pthread_import(a, program, reachable(program)) >= 0 {
+        externs.push(String.from("pthread_create"))
+        externs.push(String.from("pthread_join"))
+        links.push(String.from("libpthread.so.0"))
+      }
+      out = elf_linux.dynamic_image(links, externs, a.code, List<UInt8>.new(), entry, 0)
     }
   }
   // `--layout`: where the machine code ends in a static Linux image (the data blobs and vtables follow), for tests/disasm_check.sh
