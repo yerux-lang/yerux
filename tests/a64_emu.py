@@ -22,7 +22,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # the compiler under test and the x86-64 reference: the selfhost driver (YERUX or target/selfhost-native/yerux-self)
 YERUX = os.environ.get("YERUX", os.path.join(ROOT, "target/selfhost-native/yerux-self"))
 STACK = 0x7F000000
-MMAP_BASE = 0x10000000
+MMAP_BASE = 0x20000000  # 0x10000000 holds the selfhost runtime globals
 MAX_INSNS = 400_000_000
 NETWORK = ("net_errors", "net_hostile_address", "net_read_timeout", "net_timeouts")
 SYSTEM_EXAMPLES = ("21_mini_echo", "23_directory_inventory", "25_calculator")
@@ -84,7 +84,7 @@ def disasm_check(elf, entry, segs):
     return n, bad
 
 
-def emulate(elf, max_insns=MAX_INSNS):
+def emulate(elf, max_insns=MAX_INSNS, *, fail_mmap_after=None):
     from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_INTR, UcError
     from unicorn.arm64_const import (
         UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_X0, UC_ARM64_REG_X1,
@@ -116,6 +116,9 @@ def emulate(elf, max_insns=MAX_INSNS):
             uc.emu_stop()
         elif x8 == 222:  # mmap(addr=0, len, prot, flags, -1, 0): anonymous, zero-filled
             assert x0 == 0 and uc.reg_read(UC_ARM64_REG_X3) == 0x22, "unexpected mmap arguments"
+            if fail_mmap_after is not None and len(st["maps"]) >= fail_mmap_after:
+                uc.reg_write(UC_ARM64_REG_X0, -12)  # Linux -ENOMEM
+                return
             size = (x1 + 0xFFF) & ~0xFFF
             addr = st["next"]
             st["next"] += size + 0x1000  # guard page between mappings

@@ -658,7 +658,15 @@ exit and release the previous value on replacement. They walk struct fields,
 active enum variants, boxes, collection elements and owned closure captures.
 Recursive heap components and chains of owned closures use worklists.
 Raw allocation and unsafe pointers use Linux mappings, and aggregate storage
-uses a 1 GiB bump heap. Workers use Linux `clone`, atomics and futexes.
+uses a checked bump heap. At startup the direct emitter's runtime requests
+1 GiB of virtual address space and retries with smaller mappings under tight
+limits. Workers use Linux `clone`, atomics and futexes.
+
+On Linux x86-64 and AArch64, a failed heap allocation or exhausted bump heap
+writes `panic: out of memory` to stderr and terminates the process with status
+101, even inside a worker. This path skips cleanup because it may allocate.
+A kernel OOM kill after a successful mapping cannot be caught this way.
+
 A recoverable worker panic unwinds its frames and returns a failed join.
 A main-thread or raw worker panic exits with status 101 and reports its
 location when the driver supplies `--source`. The emitter diagnoses
