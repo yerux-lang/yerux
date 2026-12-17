@@ -6,7 +6,7 @@
 //
 // Threads: one acceptor deals connections round-robin to WORKERS workers through channels; the task list is a
 // `Shared<Locked<Store>>`, the request counter a `Shared<Atomic<Int>>`. The client side is std.http plus four
-// threads posting concurrently. The port is derived from the process id and retried if it is busy.
+// threads posting concurrently. The kernel assigns a free loopback port.
 import std.http
 import std.io
 import std.net
@@ -424,20 +424,8 @@ fn burst(addr: view net.SocketAddr) -> Int {
 }
 
 fn main() {
-  var port = 20000 + io.process_id() % 20000
-  var listener = net.listen(net.address("127.0.0.1", port).unwrap())
-  var tries = 0
-  while listener.is_err() && tries < 50 {
-    port = port + 1
-    tries = tries + 1
-    listener = net.listen(net.address("127.0.0.1", port).unwrap())
-  }
-  if listener.is_err() {
-    io.eprintln("apiserver: no free port")
-    io.exit(1)
-  }
-  let socket = listener.unwrap()
-  let addr = net.address("127.0.0.1", port).unwrap()
+  let socket = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let addr = net.listener_local_addr(socket).unwrap()
   let store = Shared.new(Locked.new(Store { tasks: List<Task>.new(), next_id: 1 }))
   let served = Shared.new(Atomic<Int>.new(0))
   let stop = Shared.new(Atomic<Int>.new(0))
@@ -459,18 +447,19 @@ fn main() {
     let w2 = spawn move { return worker(move rx2, move s2, move n2, move t2, move d2) }
     let w3 = spawn move { return worker(move rx3, move s3, move n3, move t3, move d3) }
     let stopper = stop.clone()
-    // set by the main thread just before the wake-up connection: the acceptor stops only after taking that one, so
-    // the count does not depend on whether the shutdown request was answered before or after the acceptor looped
-    let woke = Shared.new(Atomic<Int>.new(0))
-    let acceptor_woke = woke.clone()
     let acceptor_done = done.clone()
     let acceptor = spawn move {
       var next = 0
-      while stopper.load() == 0 || acceptor_woke.load() == 0 {
+      while true {
         match net.accept(socket) {
           Ok(conn) => {
+            // Sample before handing off this connection. The shutdown handler
+            // cannot set stop until its own connection has been dispatched.
+            // The client waits for its reply before opening the final connection.
+            let wake = stopper.load() != 0
             senders.at(next % WORKERS).send(move conn)
             next = next + 1
+            if wake { break }
           }
           Err(_) => {}
         }
@@ -487,13 +476,8 @@ fn main() {
     show(addr, "GET /stats", http.get(addr, "localhost", "/stats", none))
     show(addr, "POST /shutdown", http.post_json(addr, "localhost", "/shutdown", none, "{{}}"))
     // wake the acceptor, which is blocked in accept, so it notices the stop flag
-    woke.store(1)
-    match net.connect(addr) {
-      Ok(wake) => {
-        let closed = net.close_stream(move wake)
-      }
-      Err(_) => {}
-    }
+    let wake = net.connect(addr).unwrap()
+    let closed = net.close_stream(move wake)
     var total = 0
     for _ in 0..WORKERS + 1 {
       total = total + finished.recv().unwrap()

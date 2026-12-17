@@ -10,17 +10,24 @@ impl server.Handler for Site {
 }
 
 // true when the answer to one request on `s` keeps the connection
-fn ask(s: view net.TcpStream) -> Bool {
+fn ask(s: mut net.TcpStream) -> Bool {
   let w = net.write(s, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
-  match net.read(s, 4096) {
-    Ok(a) => { return a.starts_with("HTTP/1.1 200") && a.find("Connection: keep-alive") >= 0 }
+  // TCP may split a response anywhere. Consume the body before reusing s.
+  match net.read_until(s, "\r\n\r\n", 4096) {
+    Ok(a) => {
+      if !a.starts_with("HTTP/1.1 200") || a.find("Connection: keep-alive") < 0 { return false }
+      match net.read_exact(s, 2) {
+        Ok(body) => { return body == "ok" }
+        Err(_) => { return false }
+      }
+    }
     Err(_) => { return false }
   }
 }
 
 fn drive(port: Int, stop: server.Stop) -> Int {
   let address = net.address("127.0.0.1", port).unwrap()
-  let kept = net.connect(address).unwrap()
+  var kept = net.connect(address).unwrap()
   let t = net.set_read_timeout(kept, 5000)
   var closed = 0
   for i in 0..90 {

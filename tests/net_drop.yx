@@ -4,32 +4,32 @@ import std.net
 
 struct Connection { stream: net.TcpStream, listener: net.TcpListener }
 
-fn open_fds() -> Int {
+fn open_sockets() -> Int {
+  // Under user-mode emulation /proc/self/fd includes the emulator's own
+  // files. Only count sockets, including any leaked by a failed operation.
   let entries = fs.read_dir("/proc/self/fd").unwrap()
-  return entries.len()
+  var count = 0
+  for name in entries {
+    var fd = 0
+    if name.parse_int(fd) && is_socket(fd) { count = count + 1 }
+  }
+  return count
 }
 
-fn bound_port(listener: view net.TcpListener) -> Int { unsafe {
-  // Read the port assigned by the kernel after binding to port 0.
-  let address = __alloc(16)
+fn is_socket(fd: Int) -> Bool { unsafe {
+  // getsockname with zero buffer length still validates the descriptor.
   let length = __alloc(4)
-  __store8(length, 16)
-  __store8(length + 1, 0)
-  __store8(length + 2, 0)
-  __store8(length + 3, 0)
-  let result = __syscall(51, listener.fd, address, length, 0, 0, 0)
-  assert_eq(result, 0)
-  let port = __load8(address + 2) * 256 + __load8(address + 3)
+  for i in 0..4 { __store8(length + i, 0) }
+  let result = __syscall(51, fd, length, length, 0, 0, 0)
   __free(length)
-  __free(address)
-  return port
+  return result == 0
 } }
 
 fn early_return(local: view net.SocketAddr, remote: view net.SocketAddr, before: Int) -> Result<Int, io.IoError> {
   let listener = net.listen(local)?
   if listener.fd >= 0 {
     let stream = net.connect(remote)?
-    assert_eq(open_fds(), before + 2)
+    assert_eq(open_sockets(), before + 2)
     return Ok(1)
   }
   return Ok(0)
@@ -37,7 +37,7 @@ fn early_return(local: view net.SocketAddr, remote: view net.SocketAddr, before:
 
 fn propagate_bind_failure(local: view net.SocketAddr, occupied: view net.SocketAddr, before: Int) -> Result<Int, io.IoError> {
   let listener = net.listen(local)?
-  assert_eq(open_fds(), before + 1)
+  assert_eq(open_sockets(), before + 1)
   let conflict = net.listen(occupied)?
   return Ok(0)
 }
@@ -47,29 +47,29 @@ fn conditional_move(addr: view net.SocketAddr, take: Bool, before: Int) {
   scope {
     let listener = net.listen(addr).unwrap()
     let fd = listener.fd
-    assert_eq(open_fds(), before + 1)
+    assert_eq(open_sockets(), before + 1)
     if take {
       scope { let moved = move listener }
-      assert_eq(open_fds(), before)
+      assert_eq(open_sockets(), before)
       let reused = net.listen(addr).unwrap()
       assert_eq(reused.fd, fd)
       survivors.push(move reused)
     }
-    assert_eq(open_fds(), before + 1)
+    assert_eq(open_sockets(), before + 1)
   }
   // A stale destructor on the moved-from listener would close the reused fd.
-  assert_eq(open_fds(), before + survivors.len())
+  assert_eq(open_sockets(), before + survivors.len())
   survivors.clear()
-  assert_eq(open_fds(), before)
+  assert_eq(open_sockets(), before)
 }
 
 fn explicit_close(local: view net.SocketAddr, remote: view net.SocketAddr, before: Int) { unsafe {
   let listener = net.listen(local).unwrap()
   let stream = net.connect(remote).unwrap()
-  assert_eq(open_fds(), before + 2)
+  assert_eq(open_sockets(), before + 2)
   assert_eq(net.close_stream(move stream).unwrap(), 0)
   assert_eq(net.close_listener(move listener).unwrap(), 0)
-  assert_eq(open_fds(), before)
+  assert_eq(open_sockets(), before)
 
   let broken = net.connect(remote).unwrap()
   // Fault injection. Close the raw descriptor so close_stream sees EBADF.
@@ -78,7 +78,7 @@ fn explicit_close(local: view net.SocketAddr, remote: view net.SocketAddr, befor
     Ok(code) => { panic("close should report EBADF") }
     Err(error) => { assert_eq(error.code, 9) }
   }
-  assert_eq(open_fds(), before)
+  assert_eq(open_sockets(), before)
 } }
 
 fn worker_panic(local: view net.SocketAddr, remote: view net.SocketAddr, before: Int) {
@@ -90,40 +90,40 @@ fn worker_panic(local: view net.SocketAddr, remote: view net.SocketAddr, before:
     let worker = spawn move {
       let stream = net.connect(addr).unwrap()
       assert(captured.fd >= 0)
-      assert_eq(open_fds(), before + 2)
+      assert_eq(open_sockets(), before + 2)
       witness.store(true)
       panic("recoverable socket test")
     }
     assert(worker.join().is_err())
   }
   assert(reached_panic.load())
-  assert_eq(open_fds(), before)
+  assert_eq(open_sockets(), before)
 }
 
 fn main() {
-  let baseline = open_fds()
+  let baseline = open_sockets()
   let local = net.address("127.0.0.1", 0).unwrap()
   scope {
     let server = net.listen(local).unwrap()
-    let remote = net.address("127.0.0.1", bound_port(server)).unwrap()
+    let remote = net.address("127.0.0.1", net.listener_local_addr(server).unwrap().port).unwrap()
     let before = baseline + 1
-    assert_eq(open_fds(), before)
+    assert_eq(open_sockets(), before)
 
     scope {
       let client = net.connect(remote).unwrap()
       let accepted = net.accept(server).unwrap()
-      assert_eq(open_fds(), before + 2)
+      assert_eq(open_sockets(), before + 2)
     }
-    assert_eq(open_fds(), before)
+    assert_eq(open_sockets(), before)
 
     assert_eq(early_return(local, remote, before).unwrap(), 1)
-    assert_eq(open_fds(), before)
+    assert_eq(open_sockets(), before)
     assert(propagate_bind_failure(local, remote, before).is_err())
-    assert_eq(open_fds(), before)
+    assert_eq(open_sockets(), before)
     let invalid = net.address("256.0.0.1", 0).unwrap()
     assert(net.connect(invalid).is_err())
     assert(net.listen(invalid).is_err())
-    assert_eq(open_fds(), before)
+    assert_eq(open_sockets(), before)
 
     conditional_move(local, false, before)
     conditional_move(local, true, before)
@@ -135,13 +135,13 @@ fn main() {
         let listener = net.listen(local).unwrap()
         connections.push(Connection { stream: move stream, listener: move listener })
       }
-      assert_eq(open_fds(), before + 6)
+      assert_eq(open_sockets(), before + 6)
     }
-    assert_eq(open_fds(), before)
+    assert_eq(open_sockets(), before)
 
     explicit_close(local, remote, before)
     worker_panic(local, remote, before)
   }
-  assert_eq(open_fds(), baseline)
+  assert_eq(open_sockets(), baseline)
   print("socket cleanup ok")
 }
