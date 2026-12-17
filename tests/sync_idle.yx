@@ -3,13 +3,6 @@
 import std.io
 import std.sync
 
-// about a third of a second of work, done while a lock is held
-fn work(seed: Int) -> Int {
-  var x = seed
-  for i in 0..200000000 { x = (x * 31 + i) % 1000003 }
-  return x
-}
-
 fn main() {
   let gate = Shared.new(sync.once())
   let permits = Shared.new(sync.semaphore(0))
@@ -17,10 +10,18 @@ fn main() {
   let passed = Shared.new(Atomic<Int>.new(0))
   scope {
     let first = gate.clone()
+    // The action itself signals ownership. A late opener must never lose
+    // the Once to a waiter just because the scheduler delayed its thread.
+    let started = Shared.new(sync.semaphore(0))
+    let ready = started.clone()
     let opener = spawn move {
-      first.get().call(|| io.sleep_ms(500))
+      first.get().call(move || {
+        ready.get().release()
+        io.sleep_ms(500)
+      })
       return 0
     }
+    started.get().acquire()
     var workers = List<JoinHandle<Int>>.new()
     for i in 0..4 {
       let once = gate.clone()
@@ -28,7 +29,6 @@ fn main() {
       let line = meet.clone()
       let count = passed.clone()
       workers.push(spawn move {
-        io.sleep_ms(100)
         once.get().call(|| print("the action ran twice"))
         slot.get().acquire()
         line.get().wait()
@@ -50,20 +50,27 @@ fn main() {
 
   let table = Shared.new(RwLock<Int>.new(0))
   scope {
+    // Queue users only once the first writer holds the lock. Keep the work
+    // small compared with the CPU budget for detecting busy waiting.
+    let locked = Shared.new(sync.semaphore(0))
     var users = List<JoinHandle<Int>>.new()
     for i in 0..8 {
       let mine = table.clone()
+      let signal = locked.clone()
       users.push(spawn move {
         // writers and readers queue behind whoever holds the lock
         if i % 4 == 0 {
           return rwlock_write(mine.get(), |value| {
             value = value + 1
-            return work(value)
+            signal.get().release()
+            var x = value + 0
+            for j in 0..5000000 { x = (x * 31 + j) % 1000003 }
+            return x
           })
         }
-        io.sleep_ms(50)
         return rwlock_read(mine.get(), |value| value + 0)
       })
+      if i == 0 { locked.get().acquire() }
     }
     while users.len() > 0 {
       let user = users.pop()
