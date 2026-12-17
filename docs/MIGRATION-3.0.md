@@ -8,9 +8,7 @@ is built, installed and tested. Programs written for 2.x keep compiling.
 
 The Rust crate, the C backend and the Rust CI jobs are already gone from `main` (Phases 0 to 4 of the plan below are done;
 `tools/retirement_status.sh` prints 0 for every commit). 2.3.0 is the last release whose notes mention the Rust-era
-tooling; the 3.0.0 section of [CHANGELOG.md](../CHANGELOG.md) is written under "Unreleased". Still to do is Phase 5: `VERSION` moves to 3.0.0 (the pinned seed is already
-the signed 2.3.0 one), a release candidate runs the frameworks' CI, then the tag. Frameworks checked with the selfhost compiler: Yoke, Yurt, Yawl, Yarrow and Yonder (their `check.sh`
-pass). Known limitations are listed in the CHANGELOG (native speed 1.9x to 5.7x slower than C; the `errno`/`malloc` sharing between
+tooling; the 3.0.0 section of [CHANGELOG.md](../CHANGELOG.md) describes the release. 3.0.0 is released: `VERSION` is 3.0.0, the pinned seed is the signed 2.3.0 one, and `3.0.0-rc1` ran the CI of Yoke, Yurt, Yawl, Yarrow and Yonder before the final tag (all five passed). Known limitations are listed in the CHANGELOG (native speed 1.9x to 5.7x slower than C; the `errno`/`malloc` sharing between
 threads with FFI on Linux x86-64 is fixed since commit 15ae27e8: threads are made with `pthread_create`; a `let` without a type hides a function of the same name in a call).
 
 ## What is retired in 3.0.0
@@ -405,7 +403,7 @@ One commit per bullet, in this order:
    seed that was itself built by the selfhost compiler.
 2. `VERSION` to 3.0.0 (the version is embedded in the binaries and in `selfhost/seed.pin`'s check), CHANGELOG with the sections of
    this file, `release.yml` builds both Linux archives from the seed (already the default).
-3. Release candidate first (`3.0.0-rc1`, a prerelease), then the final one after one week of the frameworks' CI on it:
+3. Release candidate first (`3.0.0-rc1`, a prerelease), then the final one once the frameworks' CI passed on it (it did, so no waiting period was added):
    Yurt, Yoke, Yawl and Yarrow pin a Yerux version; their CI must pass with the candidate before the tag.
 
 ### Risks, with what to do about each

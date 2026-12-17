@@ -2,7 +2,7 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
-## 3.0.0-rc1
+## 3.0.0
 
 Yerux has one compiler: the selfhost one, written in Yerux. The Rust implementation and the C backend are gone.
 The language does not change: programs written for 2.x keep compiling. What changes is how the compiler is built,
