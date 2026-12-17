@@ -1,0 +1,201 @@
+"""Differential Linux x64 optimizer tests with an independent result oracle."""
+import argparse
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import platform
+import random
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+MAX = (1 << 63) - 1
+BOUNDS = "index out of range"
+CASES = ("safe", "negative", "past", "stale", "after", "other", "reset",
+         "offset", "empty", "skip", "max", "overflow", "sub", "mul", "array", "grow")
+MODES = ("default", "NO_SROA", "NO_INLINE", "NO_RANGES", "direct")
+
+
+def generate(seed):
+    rng = random.Random(seed)
+    kind = CASES[seed % len(CASES)]
+    n = rng.randrange(1, 12)
+    x, y, delta = rng.choices(range(-20, 21), k=3)
+    swap = rng.choice([True, False])
+    step = "p.x = old.y; p.y = add(old.x, i)" if swap else "p.y = old.x; p.x = add(old.y, i)"
+    # Mix whole-value copies, field updates, joins and scalar leaf calls.
+    lines = [f"""struct Pair {{ x: Int, y: Int }}
+fn add(a: Int, b: Int) -> Int {{ return a + b }}
+fn sub(a: Int, b: Int) -> Int {{ return a - b }}
+fn mul(a: Int, b: Int) -> Int {{ return a * b }}
+fn shrink(xs: mut List<Int>) {{ xs.clear() }}
+fn main() {{
+  var p = Pair {{ x: {x}, y: {y} }}
+  for i in 0..{n} {{
+    let old = p
+    if i % 2 == 0 {{ {step} }} else {{ p.x = add(p.x, {delta}) }}
+  }}
+  print(p.x)
+  print(p.y)"""]
+    for i in range(n):
+        if i % 2 == 0:
+            x, y = (y, x + i) if swap else (y + i, x)
+        else:
+            x += delta
+    output = [x, y]
+    panic = None
+    if kind in ("max", "overflow"):
+        cmp = "<" if kind == "max" else "<="
+        lines.append(f"""  var i = {MAX - n}
+  while i {cmp} {MAX} {{
+    if i < 0 {{ break }}
+    print(i)
+    i = add(i, 1)
+  }}""")
+        output.extend(range(MAX - n, MAX + (kind == "overflow")))
+        if kind == "overflow":
+            panic = "integer overflow in addition"
+    elif kind in ("sub", "mul"):
+        if kind == "sub":
+            a, b = -MAX, rng.randint(1, 3)
+        else:
+            b = max(2, n)
+            a = MAX // b + rng.randint(0, 1)
+        lines.append(f"  print({kind}({a}, {b}))")
+        result = a - b if kind == "sub" else a * b
+        if -MAX - 1 <= result <= MAX:
+            output.append(result)
+        else:
+            panic = "integer overflow in " + ("subtraction" if kind == "sub" else "multiplication")
+    else:
+        if kind == "empty":
+            n = 0
+        xs = rng.choices(range(-99, 100), k=n)
+        if kind == "array":
+            lines.append("  var xs = [" + ", ".join(map(str, xs)) + "]")
+        else:
+            lines.append("  var xs = List<Int>.new()")
+            lines.extend(f"  xs.push({v})" for v in xs)
+        lines.append("  let n = xs.len()")
+        start = -rng.randint(1, 3) if kind == "negative" else 0
+        stop = "n"
+        limit = n
+        if kind in ("past", "empty", "array"):
+            limit += rng.randint(0, 1) if kind == "array" else 1
+            stop = str(limit) if kind == "array" else "n + 1"
+        elif kind == "other":
+            lines.extend(["  var ys = List<Int>.new()", f"  for j in 0..{n + 1} {{ ys.push(j) }}"])
+            limit, stop = n + 1, "ys.len()"
+        elif kind == "safe" and rng.randrange(2):
+            stop = "xs.len()"
+        use_for = kind == "skip" or (kind not in ("after", "reset") and rng.randrange(2))
+        if use_for:
+            lines.append(f"  for i in {start}..{stop} {{")
+        else:
+            lines.extend([f"  var i = {start}", f"  while i < {stop} {{"])
+        pivot = rng.randrange(max(1, n))
+        action = {
+            "stale": rng.choice(["shrink(xs)", "xs.clear()"]),
+            "grow": "xs.push(i)", "skip": "continue", "reset": "i = -1",
+        }.get(kind)
+        if action:
+            lines.append(f"    if i == {pivot} {{ {action} }}")
+        if kind == "after":
+            lines.append("    i = i + 1")
+        offset = rng.choice([-1, 1, 2]) if kind == "offset" else 0
+        idx = f"add(i, {offset})" if offset else "i"
+        store = rng.randrange(2)
+        if store:
+            lines.append(f"    xs.set({idx}, add(p.x, i))")
+        lines.append(f"    print(xs.at({idx}))")
+        if not use_for and kind != "after":
+            lines.append("    i = i + 1")
+        lines.append("  }")
+        for i in range(start, limit):
+            if i == pivot:
+                if kind == "skip":
+                    continue
+                if kind == "stale":
+                    xs.clear()
+                if kind == "grow":
+                    xs.append(i)
+                if kind == "reset":
+                    i = -1
+            i += kind == "after"
+            j = i + offset
+            if not 0 <= j < len(xs):
+                panic = BOUNDS
+                break
+            if store:
+                xs[j] = x + i
+            output.append(xs[j])
+    lines.extend(['  print("done")', '}', ''])
+    if not panic:
+        output.append("done")
+    stdout = "".join(f"{v}\n" for v in output).encode()
+    return "\n".join(lines), (101 if panic else 0, stdout, f"panic: {panic}".encode() if panic else b"")
+
+
+def check(seed, driver):
+    source, expected = generate(seed)
+    env = os.environ.copy()
+    for mode in MODES[1:-1]:
+        env.pop("YERUX_" + mode, None)
+    changed = set()
+    with tempfile.TemporaryDirectory() as tmp:
+        src, exe = Path(tmp) / "case.yx", Path(tmp) / "case"
+        src.write_text(source)
+        for mode in MODES:
+            cmd = [driver, "build", src, "-o", exe]
+            flags = env.copy()
+            if mode == "direct":
+                cmd.append("--direct")
+            elif mode != "default":
+                flags["YERUX_" + mode] = "1"
+            try:
+                exe.unlink(missing_ok=True)
+                subprocess.run(cmd, env=flags, capture_output=True, check=True, timeout=30)
+                if mode == "default":
+                    baseline = exe.read_bytes()
+                elif mode == "direct":
+                    # The driver silently retries with IR for unsupported ASTs.
+                    if platform.machine() == "x86_64" and baseline == exe.read_bytes():
+                        raise ValueError("--direct produced the default binary (IR fallback)")
+                elif baseline != exe.read_bytes():
+                    changed.add(mode)
+                proc = subprocess.run([exe], capture_output=True, timeout=3)
+                actual = (proc.returncode, proc.stdout, proc.stderr.partition(b"\n")[0])
+                if actual != expected or (not expected[0] and proc.stderr):
+                    raise ValueError(f"expected {expected!r}, got {actual!r}")
+                if mode == "default":
+                    stderr = proc.stderr
+                elif proc.stderr != stderr:
+                    raise ValueError(f"stderr {proc.stderr!r} differs from default {stderr!r}")
+            except (ValueError, subprocess.SubprocessError) as err:
+                raise SystemExit(f"FAIL seed={seed} mode={mode} {err} {getattr(err, 'stderr', '')}\n{source}") from err
+    return expected[2].decode() or "ok", changed
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--count", type=int, default=len(CASES))
+    parser.add_argument("-j", type=int, default=1)
+    args = parser.parse_args()
+    if args.count < 1 or args.j < 1:
+        parser.error("count and jobs must be positive")
+    driver = os.getenv("YERUX_BIN") or os.getenv("YERUX") or ROOT / "target/selfhost-native/yerux-self"
+    counts, changed = Counter(), Counter()
+    with ThreadPoolExecutor(args.j) as pool:
+        seeds = range(args.seed, args.seed + args.count)
+        for outcome, differences in pool.map(lambda seed: check(seed, driver), seeds):
+            counts[outcome] += 1
+            changed.update(differences)
+    print(f"PASS {args.count} cases x {len(MODES)} modes", dict(counts))
+    for mode in MODES[1:-1]:
+        print(f"YERUX_{mode}=1 changed {changed[mode]} binaries")
+
+
+if __name__ == "__main__":
+    main()

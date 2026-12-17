@@ -89,3 +89,28 @@ YERUX_SELF=target/selfhost-native/yerux-self python3 tools/fuzz/fuzz_collections
 la versión actual del compilador y tener su runtime al lado. Corrida de referencia: seed `600201`, 200 casos, 0
 divergencias. Tres seeds adicionales (701, 1701 y 2701; 200 casos cada una) y un lote largo
 (seed 3701; 500 casos) también dieron 0 divergencias. El fuzzer es manual y no forma parte de la suite.
+
+## Inlining, rangos y sustitución escalar en Linux x64
+
+```sh
+python3 tools/fuzz/fuzz_optimizer.py --seed 310000 --count 4096 -j 4
+tests/run_all.sh '^fuzz_optimizer$'
+```
+
+Cada semilla produce un programa. Para reproducir un fallo, usa la semilla
+impresa con `--count 1`. La fila de CI recorre 16 familias a partir de 310064.
+Incluye índices negativos, accesos justo después del último elemento, cambios
+de longitud con límites guardados, copias de structs, llamadas hoja y
+aritmética en los extremos de Int.
+
+El generador calcula en Python la salida, el motivo del pánico y el código de
+salida (0 o 101). Exige además que stderr completo, incluida la ubicación,
+coincida en las cinco compilaciones. Compara `build` con `--direct` y con
+cada variable por separado (`YERUX_NO_INLINE=1`, `YERUX_NO_RANGES=1`,
+`YERUX_NO_SROA=1`). Si el emisor directo devuelve el mismo binario que el IR
+en x64, la prueba falla por posible retorno silencioso al IR.
+
+El resumen indica cuántos binarios cambiaron al desactivar cada pase. Un cero
+puede significar que el compilador aún no incluye ese pase. Desactivar inlining
+también puede desactivar SROA según la versión. Selecciona el compilador con
+`YERUX_BIN` o `YERUX`, en ese orden.
