@@ -20,15 +20,16 @@ installed and tested; see [docs/MIGRATION-3.0.md](docs/MIGRATION-3.0.md).
 - Fixed while moving the frameworks: a capitalized constant before a block (`if kind == AREA { .. } else { .. }`) was read as a
   struct literal when the file has imports; a call `name(args)` was taken for the call of a parameter or annotated `let`
   of that name even when its type cannot be called (it is now the function, as with the Rust compiler); keep-alive
-  connections of `std.http.server` were closed at startup on a loaded machine.
+  connections of `std.http.server` were closed at startup on a loaded machine. The `net_drop` test counted file descriptors
+  and failed now and then; it no longer depends on the count.
 
 Known limitations:
 
 - Native code is 1.9x to 5.7x slower than C on the `bench/` programs: the backend has no optimizer yet (range
   analysis, inlining, scalar replacement).
-- Pending a fix before 3.0.0: on Linux x86-64, with FFI (`extern "C"`) and several threads, `errno` and `malloc` state
-  are shared between the threads. AArch64 (threads made with `pthread_create`) and Windows (`r15` as the thread
-  register) do not have the problem, according to a code review that was not run.
+- With FFI (`extern "C"`) and several threads, `errno` and `malloc` state used to be shared between the threads on
+  Linux x86-64. Fixed: a Linux program linked to libc creates its threads with `pthread_create`, as on AArch64 (commit
+  15ae27e8). Windows keeps `r15` as the thread register.
 - A `let` without a written type that has the name of a function hides that function in a call `name(args)`; a parameter
   or `let` with a written type that is not a function does not. Only functions of the same file are considered by
   that rule, not imported ones.
