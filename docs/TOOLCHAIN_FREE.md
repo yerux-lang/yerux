@@ -28,8 +28,9 @@ See [Releasing Yerux](RELEASING.md#install) for pinned and offline installation.
 | `yerux-self new`, `add`, `remove`, `lock`, `update` | projects and path or Git dependencies |
 | `yerux-self c` | writes the C translation unit; it does not compile it |
 
-The driver runs a few host programs: `mkdir`, `mktemp`, `mv`, `rm`, `cp`, `pwd`, `uname`, `env`, `realpath`, `test`
-and `timeout` (coreutils), `find`, `flock`, and `git` for Git dependencies. `yerux-self doctor` lists the ones that
+The driver runs a few host programs: `mkdir`, `mktemp`, `mv`, `rm`, `cp`, `uname`, `env`, `realpath`
+and `timeout` (coreutils), and `git` for Git dependencies. It finds the working directory, the sources and takes the project lock itself
+(no `pwd`, `find` or `flock`). `yerux-self doctor` lists the ones that
 are missing; without `timeout`, tests run without a time limit.
 
 ## What does not work yet

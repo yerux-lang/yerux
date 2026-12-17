@@ -187,6 +187,7 @@ AUX=(
   "tokens_dump|bash tests/tokens_dump.sh"
   "dist_selfhost|bash tests/dist_selfhost.sh"
   "clean_install|bash tests/clean_install.sh"
+  "minimal_path|bash tests/minimal_path.sh"
   "tool_bench|bash tests/tool_bench.sh"
   "tool_fmt|bash tests/tool_fmt.sh"
   "tool_doc|bash tests/tool_doc.sh"

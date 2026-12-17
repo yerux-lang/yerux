@@ -96,11 +96,9 @@ fn invoke(program: view String, args: view List<String>, step: view String) -> O
 }
 
 fn working_directory() -> Option<String> {
-  var args = List<String>.new()
-  args.push(String.from("-P"))
-  match invoke("pwd", args, "locating working directory") {
-    None => { return None }
-    Some(output) => { return Some(output.slice(0, output.len() - 1)) }
+  match env.current_dir() {
+    Err(error) => { report("locating working directory", error.message); return None }
+    Ok(directory) => { return Some(move directory) }
   }
   return None
 }
@@ -1145,21 +1143,28 @@ fn project_source(root: view String, canonical: view String, source: view String
   return None
 }
 
-fn package_lock_args(tool: view String, root: view String) -> Option<List<String>> {
+// The lock that serializes the package tool of one project (`.yerux/resolve.lock`), held until the returned file is dropped.
+fn package_lock(root: view String) -> Option<fs.File> {
   let state = path.join(root, ".yerux")
-  var args = List<String>.new()
-  args.push(String.from("-p"))
-  args.push(String.from("--"))
-  args.push(String.from(state))
-  match invoke("mkdir", args, "creating package state directory") {
-    None => { return None }
-    Some(ok) => {}
+  match fs.create_dir_all(state) {
+    Err(error) => { report("creating package state directory", error.message); return None }
+    Ok(made) => {}
   }
-  args.clear()
-  args.push(String.from("-x"))
-  args.push(path.join(state, "resolve.lock"))
-  args.push(String.from(tool))
-  return Some(move args)
+  var options = fs.options()
+  options.read = false
+  options.write = true
+  options.create = true
+  match fs.open_with(path.join(state, "resolve.lock"), options) {
+    Err(error) => { report("locking {state}", error.message); return None }
+    Ok(file) => {
+      match host.lock_exclusive(file) {
+        Err(error) => { report("locking {state}", error.message); return None }
+        Ok(locked) => {}
+      }
+      return Some(move file)
+    }
+  }
+  return None
 }
 
 fn package_graph(stages: view String, root: view String, locked: Bool) -> List<ProjectPackage> {
@@ -1173,11 +1178,11 @@ fn read_package_graph(stages: view String, root: view String, option: view Strin
   if !fs.is_file(tool) { report(root, "install package_tool next to yerux-self"); return packages }
   var program = String.from(tool)
   var args = List<String>.new()
+  var held = List<fs.File>.new()
   if option != "--preview" && !host.windows_path(stages) {
-    program = String.from("flock")
-    match package_lock_args(tool, root) {
+    match package_lock(root) {
       None => { return packages }
-      Some(guard) => { args = move guard }
+      Some(guard) => { held.push(move guard) }
     }
   }
   args.push(String.from("__graph"))
@@ -1376,47 +1381,18 @@ fn scan_windows_sources(input: view String, files: mut List<String>, top_level: 
 
 fn source_files(input: view String, files: mut List<String>, top_level: Bool, keyword: view String, windows: Bool) -> Bool {
   if fs.is_file(input) { files.push(String.from(input)); return true }
-  if windows {
-    var found = List<String>.new()
-    match scan_windows_sources(input, found, top_level, keyword) {
-      Err(error) => { report("discovering source files in {input}", error.message); return false }
-      Ok(scanned) => {}
-    }
-    found.sort()
-    for file in found { files.push(String.from(file)) }
-    return true
+  var found = List<String>.new()
+  match scan_windows_sources(input, found, top_level, keyword) {
+    Err(error) => { report("discovering source files in {input}", error.message); return false }
+    Ok(scanned) => {}
   }
-  var root = String.from(input)
-  if root != "." && !root.starts_with("/") && !root.starts_with("./") { root = "./{input}" }
-  var args = List<String>.new()
-  args.push(String.from("-H"))
-  args.push(move root)
-  if top_level {
-    args.push(String.from("-maxdepth"))
-    args.push(String.from("1"))
+  found.sort()
+  // `find .` printed `./src/a.yx` and the `./` was dropped: the same names on every host but Windows, which keeps its own
+  for file in found {
+    if !windows && file.starts_with("./") { files.push(String.from(file.slice(2, file.len()))) }
+    else { files.push(String.from(file)) }
   }
-  for arg in ["-mindepth", "1", "(", "-type", "d", "(", "-name", ".*", "-o", "-name", "target",
-      "-o", "-name", "node_modules", ")", "-prune", ")", "-o", "-type", "f", "-name", "*.yx", "-print0"] {
-    args.push(String.from(arg))
-  }
-  match invoke("find", args, "discovering source files in {input}") {
-    None => { return false }
-    Some(result) => {
-      var found = List<String>.new()
-      var start = 0
-      for i in 0..result.len() {
-        if result.byte(i) == 0 {
-          var file = result.slice(start, i)
-          if file.starts_with("./") { file = file.slice(2, file.len()) }
-          if keyword.len() == 0 || uses_word(read_text(file), keyword) { found.push(move file) }
-          start = i + 1
-        }
-      }
-      found.sort()
-      for file in found { files.push(String.from(file)) }
-      return true
-    }
-  }
+  return true
 }
 
 fn run_blocks(cli: view List<String>) -> Int {
@@ -1569,17 +1545,17 @@ fn run_package_command(cli: view List<String>) -> Int {
   if !fs.is_file(tool) { report(cli.at(1), "install package_tool next to yerux-self"); return 1 }
   var program = String.from(tool)
   var args = List<String>.new()
+  var held = List<fs.File>.new()
   let help = cli.len() == 3 && (cli.at(2) == "--help" || cli.at(2) == "-h")
   if !help && !host.windows_path(stages) && cli.at(1) != "new" && cli.at(1) != "init" {
     let cwd = match working_directory() {
       None => { return 1 }
       Some(root) => move root
     }
-    match package_lock_args(tool, cwd) {
+    match package_lock(cwd) {
       None => { return 1 }
-      Some(guard) => { args = move guard }
+      Some(guard) => { held.push(move guard) }
     }
-    program = String.from("flock")
   }
   for i in 1..cli.len() { args.push(String.from(cli.at(i))) }
   match process.run(program, args) {
@@ -1900,13 +1876,13 @@ fn run_about(command: view String) -> Int {
     broken = true
   }
   if host.windows_path(stages) { return if broken { 1 } else { 0 } }
-  for tool in String.from("mkdir,mktemp,mv,rm,cp,pwd,uname,env,realpath,test,find").split(",") {
+  for tool in String.from("mkdir,mktemp,mv,rm,cp,uname,env,realpath").split(",") {
     if !on_path(tool) {
       print("  {tool}:       MISSING (needed to build)")
       broken = true
     }
   }
-  for entry in String.from("timeout=tests run without a time limit,flock=projects with dependencies,git=Git dependencies").split(",") {
+  for entry in String.from("timeout=tests run without a time limit,git=Git dependencies").split(",") {
     let parts = entry.split("=")
     let tool = String.from(parts.at(0))
     if on_path(tool) { print("  {tool}: ok") }

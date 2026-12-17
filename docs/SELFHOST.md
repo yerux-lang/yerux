@@ -263,8 +263,8 @@ current directory when no input is supplied. For an explicit `.yx` entry,
 the driver looks for the nearest enclosing manifest. `build`, `check` and
 `run` use the installed `package_tool` to resolve path and
 Git dependencies. Normal project commands atomically publish the format-1
-lock before compiling, under the same project lock as the Rust CLI
-(`flock`). Pass `--locked` to check the existing lock and leave it unchanged.
+lock before compiling, under the project lock (`.yerux/resolve.lock`, taken by
+the driver with `flock(2)`). Pass `--locked` to check the existing lock and leave it unchanged.
 Project builds default to `target/NAME` and compile `src/main.yx`.
 Standard-library modules have priority, then the importing package's direct
 dependencies, then its local modules. Dependencies cannot import packages
