@@ -1056,6 +1056,7 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
       if !build.full_ir { args.push(String.from("--brief")) }
       if build.optimize { args.push(String.from("--optimize")) }
     }
+    if mode == "native" && build.optimize && !build.dwarf { args.push(String.from("--inline-leaves")) }
     if mode == "native" && build.dwarf {
       args.push(String.from("--dwarf"))
       if build.optimize { args.push(String.from("--optimize")) }

@@ -386,6 +386,118 @@ fn compact_registers(f: mut ir.Function) {
   }
 }
 
+// Snapshot candidates before rewriting any caller. This keeps the pass
+// independent of declaration order and prevents recursive expansion.
+struct Leaf {
+  params: Int,
+  registers: Int,
+  result: Int,
+  body: List<ir.Inst>,
+}
+
+fn leaf_instruction(i: view ir.Inst) -> ir.Inst {
+  return ir.Inst {
+    kind: i.kind, d: i.d, a: i.a, b: i.b, c: i.c, n: i.n,
+    name: String.from(i.name), args: List<Int>.new(),
+  }
+}
+
+fn leaf(f: view ir.Function) -> Option<Leaf> {
+  if f.blocks.len() == 0 || f.slots.len() != 0 || f.registers > 24 { return None }
+  // An explicit return can leave unreachable continuation blocks behind.
+  let entry = f.blocks.at(0)
+  var result = -1
+  match entry.term {
+    Return(r) => { result = r }
+    _ => { return None }
+  }
+  if entry.insts.len() > 16 { return None }
+  var body = List<ir.Inst>.new()
+  for i in entry.insts {
+    // Parameters alias the already evaluated arguments. Never write them.
+    if (i.d >= 0 && i.d < f.params) || i.args.len() != 0 { return None }
+    // Library traps use the caller's position. Only copy non-trapping
+    // operations from those bodies, which have no location records.
+    if f.lib && !pure(i) { return None }
+    match i.kind {
+      Const | Mov | Neg | Not | Binary | Number | Select | Loc |
+      Load | Store | Lea | LoadHeader | Load8 | Store8 | LoadIndexed |
+      StoreIndexed | LeaIndexed | Check | CheckNonEmpty | PrintInt |
+      PrintBool | PrintBytes | PrintText => {}
+      _ => { return None }
+    }
+    body.push(leaf_instruction(i))
+  }
+  return Some(Leaf { params: f.params, registers: f.registers, result: result, body: move body })
+}
+
+fn expand_leaf(out: mut List<ir.Inst>, call: view ir.Inst, callee: view Leaf, base: Int, location: Int) {
+  var ids = List<Int>.new()
+  for arg in call.args { ids.push(arg) }
+  for r in callee.params..callee.registers { ids.push(base + r - callee.params) }
+  var marked = false
+  for source in callee.body {
+    var i = leaf_instruction(source)
+    remap_instruction(i, ids)
+    if i.kind == ir.Kind.Loc { marked = true }
+    out.push(move i)
+  }
+  if call.d >= 0 {
+    out.push(ir.Inst {
+      kind: ir.Kind.Mov, d: call.d, a: ids.at(callee.result), b: -1, c: -1, n: 0,
+      name: String.new(), args: List<Int>.new(),
+    })
+  }
+  // Lowering elides repeated Locs. The next instruction may still rely
+  // on the caller's previous mark even if the leaf changed it.
+  if marked {
+    out.push(ir.Inst {
+      kind: ir.Kind.Loc, d: -1, a: -1, b: -1, c: -1, n: location,
+      name: String.new(), args: List<Int>.new(),
+    })
+  }
+}
+
+fn inline_calls(f: mut ir.Function, leaves: view List<Option<Leaf>>) {
+  var budget = 128
+  for b in 0..f.blocks.len() {
+    if budget <= 0 { break }
+    var found = false
+    for i in f.blocks.at(b).insts {
+      if i.kind == ir.Kind.Call && leaves.at(i.n).is_some() { found = true; break }
+    }
+    if !found { continue }
+    var pending = List<ir.Inst>.new()
+    while f.blocks.at(b).insts.len() > 0 { pending.push(f.blocks.at(b).insts.pop()) }
+    var location = 0
+    while pending.len() > 0 {
+      let i = pending.pop()
+      if i.kind == ir.Kind.Loc { location = i.n }
+      if i.kind == ir.Kind.Call {
+        match leaves.at(i.n) {
+          Some(callee) => {
+            let cost = callee.body.len() + 2
+            if cost <= budget && i.args.len() == callee.params && (i.d < 0 || callee.result >= 0) {
+              expand_leaf(f.blocks.at(b).insts, i, callee, f.registers, location)
+              f.registers = f.registers + callee.registers - callee.params
+              budget = budget - cost
+              continue
+            }
+          }
+          None => {}
+        }
+      }
+      f.blocks.at(b).insts.push(move i)
+    }
+  }
+}
+
+pub fn inline_leaves(p: mut ir.Program) {
+  var leaves = List<Option<Leaf>>.new()
+  for f in p.functions { leaves.push(leaf(f)) }
+  for k in 0..p.functions.len() { inline_calls(p.functions.at(k), leaves) }
+}
+
 fn optimize_function(f: mut ir.Function) {
   // The dataflow states use space proportional to blocks times registers.
   if f.blocks.len() == 0 || f.registers > 6000000 / f.blocks.len() { return }
