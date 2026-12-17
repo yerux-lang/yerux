@@ -6,6 +6,32 @@ release scripts and tests read it from) and move the relevant `Unreleased` entri
 `## X.Y.Z` or `## X.Y.Z-rcN` heading. Start candidate numbers at 1. Commit
 these changes together.
 
+## Release candidate 3.0.0-rc1
+
+A candidate is a normal release with a `-rcN` suffix; nothing in the scripts changes. The steps for `3.0.0-rc1`:
+
+1. Make `VERSION` say `3.0.0-rc1` and rename the `## Unreleased (3.0.0)` heading of `CHANGELOG.md` to `## 3.0.0-rc1`.
+   `scripts/release.sh` and `tools/build_release_selfhost.sh` require that exact line and accept
+   `X.Y.Z` or `X.Y.Z-rcN` (N from 1). Keep this as its own commit, the last one of the branch.
+2. Dry run, publishing nothing: `scripts/release.sh /tmp/dist-rc` (it downloads the seed pinned in `selfhost/seed.pin`, which stays
+   on 2.3.0, and writes `yerux-self-3.0.0-rc1-linux-{x86_64,aarch64}.tar.gz`, their `.sha256` and `VERSION`), then
+   `bash tests/dist_selfhost.sh`.
+3. After verification and when authorized, push the annotated tag `v3.0.0-rc1` on that commit. `release.yml` accepts
+   `v*-rcN`, checks the tag against `VERSION`, builds and tests both archives and publishes a **prerelease**
+   (`--latest=false`); the Open VSX job skips candidates. `install.sh` without `YERUX_VERSION` still installs the latest
+   stable release; install the candidate with `YERUX_VERSION=3.0.0-rc1`.
+
+What to move after the candidate is published:
+
+- `selfhost/seed.pin` stays on 2.3.0 for the candidate and for 3.0.0, which must be rebuildable from the previous signed
+  seed. Sign the candidate's seed only if a later release should build from it (steps above), as a follow-up branch.
+- The frameworks (Yoke, Yurt, Yarrow: `.github/workflows/ci.yml` default `2.1.2`; Yawl: `2.2.0`; Yonder: `check.sh`
+  guard, `ci.yml` and `README.md`, already `2.3.0` on its prepared branch) keep their pins for now. To run their CI
+  with the candidate, set the repository variable `YERUX_VERSION` to `3.0.0-rc1` (Yonder has no variable: edit its
+  `check.sh`, `ci.yml` and `README.md`). Move the defaults to `3.0.0` only after the final tag.
+- In this repository after the final `3.0.0`: `README.md` "Current version", the 3.0.0 mentions in `docs/MIGRATION-3.0.md`
+  and `CHANGELOG.md` heading `## 3.0.0`.
+
 ## Release 2.3.0 and sign its bootstrap seed
 
 `VERSION` and `CHANGELOG.md` identify 2.3.0. Keep the 2.2.0 pin in
