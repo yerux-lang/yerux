@@ -1,0 +1,88 @@
+// mode: run
+// Small structs that stay in registers (selfhost/opt_sroa.yx) and those that must stay in memory.
+struct P { x: Int, y: Int }
+struct Q { a: P, b: P, n: Int }
+struct Wide { w0: Int, w1: Int, w2: Int, w3: Int, w4: Int, w5: Int, w6: Int, w7: Int, w8: Int, w9: Int }
+
+fn bump(p: P) -> P {
+  var q = p
+  q.x = q.x + 1
+  q.y = q.y * 2
+  return q
+}
+
+fn chain(p: P) -> P {
+  let a = p
+  var b = a
+  b.x = b.x + 10
+  let c = b
+  var d = c
+  d.y = d.y - 3
+  return d
+}
+
+fn pair(p: P, q: P) -> Q {
+  return Q { a: p, b: q, n: p.x + q.y }
+}
+
+fn swap_in(q: Q) -> Q {
+  var r = q
+  let t = r.a
+  r.a = r.b
+  r.b = t
+  r.n = r.n + 1
+  return r
+}
+
+fn grow(w: view Wide) -> Int {
+  return w.w0 + w.w9
+}
+
+fn wide(n: Int) -> Int {
+  var w = Wide { w0: n, w1: 1, w2: 2, w3: 3, w4: 4, w5: 5, w6: 6, w7: 7, w8: 8, w9: 9 }
+  w.w9 = w.w9 + n
+  return grow(w)
+}
+
+fn touch(p: mut P) {
+  p.x = p.x + 100
+  if p.x > 1000000 { print(p.x) }
+}
+
+fn escaped(p: P) -> P {
+  var q = p
+  touch(q)
+  q.y = q.y + 1
+  return q
+}
+
+fn in_loop(n: Int) -> P {
+  var p = P { x: 0, y: 1 }
+  var i = 0
+  while i < n {
+    if i % 2 == 0 { p = bump(p) } else { p.x = p.x + i }
+    i = i + 1
+  }
+  return p
+}
+
+fn main() {
+  let a = bump(P { x: 3, y: 4 })
+  print(a.x)
+  print(a.y)
+  let c = chain(a)
+  print(c.x)
+  print(c.y)
+  let s = swap_in(pair(P { x: 1, y: 2 }, P { x: 30, y: 40 }))
+  print(s.a.x)
+  print(s.a.y)
+  print(s.b.x)
+  print(s.n)
+  print(wide(5))
+  let e = escaped(P { x: 1, y: 1 })
+  print(e.x)
+  print(e.y)
+  let l = in_loop(7)
+  print(l.x)
+  print(l.y)
+}

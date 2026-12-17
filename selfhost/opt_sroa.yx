@@ -1,0 +1,162 @@
+// Scalar replacement of small frame slots (step 3 of docs/PERF.md). A slot whose address register is only the base of
+// word-aligned loads and stores, or one side of a whole-slot `copy`, is split into one virtual register per word: loads
+// and stores become moves, a copy in becomes word loads from the other side and a copy out word stores to it. A slot
+// whose address escapes (a call argument, a `lea`, a move, a terminator, any other instruction) is left alone.
+import ir
+
+// the slots bigger than this stay in memory
+const MAX_WORDS: Int = 8
+
+fn mov(d: Int, a: Int) -> ir.Inst {
+  return ir.Inst { kind: ir.Kind.Mov, d: d, a: a, b: -1, c: -1, n: 0, name: String.new(), args: List<Int>.new() }
+}
+
+fn load(d: Int, a: Int, offset: Int) -> ir.Inst {
+  return ir.Inst { kind: ir.Kind.Load, d: d, a: a, b: -1, c: -1, n: offset, name: String.new(), args: List<Int>.new() }
+}
+
+fn store(a: Int, offset: Int, value: Int) -> ir.Inst {
+  return ir.Inst { kind: ir.Kind.Store, d: -1, a: a, b: value, c: -1, n: offset, name: String.new(), args: List<Int>.new() }
+}
+
+
+// Mark `bad` for the slot of every register that is used in a way that cannot be promoted. `owner` maps a register
+// to the slot it addresses, -1 for any other register.
+fn reject_uses(f: view ir.Function, owner: view List<Int>, size: view List<Int>, bad: mut List<Bool>) {
+  for b in 0..f.blocks.len() {
+    for i in f.blocks.at(b).insts {
+      var allowed_a = false
+      var allowed_b = false
+      match i.kind {
+        Slot => {
+          // the definition itself
+          continue
+        }
+        Load => {
+          if i.a >= 0 && owner.at(i.a) >= 0 {
+            let words = size.at(owner.at(i.a))
+            if i.n < 0 || i.n % 8 != 0 || i.n / 8 >= words { bad.set(owner.at(i.a), true) }
+            allowed_a = true
+          }
+        }
+        Store => {
+          if i.a >= 0 && owner.at(i.a) >= 0 {
+            let words = size.at(owner.at(i.a))
+            if i.n < 0 || i.n % 8 != 0 || i.n / 8 >= words { bad.set(owner.at(i.a), true) }
+            allowed_a = true
+          }
+        }
+        CopyWords => {
+          var left = -1
+          var right = -1
+          if i.a >= 0 { left = owner.at(i.a) }
+          if i.b >= 0 { right = owner.at(i.b) }
+          if left >= 0 {
+            if i.n != size.at(left) || left == right { bad.set(left, true) }
+            allowed_a = true
+          }
+          if right >= 0 {
+            if i.n != size.at(right) || left == right { bad.set(right, true) }
+            allowed_b = true
+          }
+        }
+        _ => {}
+      }
+      // every other use of an address register is an escape
+      if !allowed_a && i.a >= 0 && owner.at(i.a) >= 0 { bad.set(owner.at(i.a), true) }
+      if !allowed_b && i.b >= 0 && owner.at(i.b) >= 0 { bad.set(owner.at(i.b), true) }
+      if i.c >= 0 && owner.at(i.c) >= 0 { bad.set(owner.at(i.c), true) }
+      for r in i.args {
+        if owner.at(r) >= 0 { bad.set(owner.at(r), true) }
+      }
+      // a store of the address itself
+      if i.kind == ir.Kind.Store && i.b >= 0 && owner.at(i.b) >= 0 { bad.set(owner.at(i.b), true) }
+      // a second definition of the register
+      if i.d >= 0 && owner.at(i.d) >= 0 { bad.set(owner.at(i.d), true) }
+    }
+    match f.blocks.at(b).term {
+      Branch(v, yes, no) => { if owner.at(v) >= 0 { bad.set(owner.at(v), true) } }
+      Return(v) => { if v >= 0 && owner.at(v) >= 0 { bad.set(owner.at(v), true) } }
+      _ => {}
+    }
+  }
+}
+
+fn promote_function(f: mut ir.Function) {
+  if f.slots.len() == 0 || f.params > f.registers { return }
+  // the registers that hold a slot address, and how often each is defined
+  var owner = List<Int>.new()
+  for r in 0..f.registers { owner.push(-1) }
+  var defined = List<Int>.new()
+  for r in 0..f.registers { defined.push(0) }
+  var any = false
+  for b in 0..f.blocks.len() {
+    for i in f.blocks.at(b).insts {
+      if i.d >= 0 && i.d < f.registers { defined.set(i.d, defined.at(i.d) + 1) }
+      if i.kind == ir.Kind.Slot && i.d >= 0 && i.d < f.registers && i.n >= 0 && i.n < f.slots.len() {
+        owner.set(i.d, i.n)
+        if f.slots.at(i.n) <= MAX_WORDS { any = true }
+      }
+    }
+  }
+  if !any { return }
+  var bad = List<Bool>.new()
+  for k in 0..f.slots.len() { bad.push(f.slots.at(k) > MAX_WORDS || f.slots.at(k) <= 0) }
+  // the address register is a parameter, or defined twice: not ours
+  for r in 0..f.registers {
+    if owner.at(r) >= 0 && (r < f.params || defined.at(r) != 1) { bad.set(owner.at(r), true) }
+  }
+  reject_uses(f, owner, f.slots, bad)
+  // one register per word of each promoted slot
+  var first = List<Int>.new()
+  var next = f.registers
+  var promoted = false
+  for k in 0..f.slots.len() {
+    first.push(next)
+    if !bad.at(k) {
+      next = next + f.slots.at(k)
+      promoted = true
+    }
+  }
+  if !promoted { return }
+  for b in 0..f.blocks.len() {
+    var pending = List<ir.Inst>.new()
+    while f.blocks.at(b).insts.len() > 0 { pending.push(f.blocks.at(b).insts.pop()) }
+    while pending.len() > 0 {
+      let i = pending.pop()
+      var slot_a = -1
+      var slot_b = -1
+      if i.a >= 0 { slot_a = owner.at(i.a) }
+      if i.b >= 0 { slot_b = owner.at(i.b) }
+      if slot_a >= 0 && bad.at(slot_a) { slot_a = -1 }
+      if slot_b >= 0 && bad.at(slot_b) { slot_b = -1 }
+      if i.kind == ir.Kind.Slot && owner.at(i.d) >= 0 && !bad.at(owner.at(i.d)) { continue }
+      if i.kind == ir.Kind.Load && slot_a >= 0 {
+        f.blocks.at(b).insts.push(mov(i.d, first.at(slot_a) + i.n / 8))
+        continue
+      }
+      if i.kind == ir.Kind.Store && slot_a >= 0 {
+        f.blocks.at(b).insts.push(mov(first.at(slot_a) + i.n / 8, i.b))
+        continue
+      }
+      if i.kind == ir.Kind.CopyWords && slot_a >= 0 && slot_b >= 0 {
+        for w in 0..i.n { f.blocks.at(b).insts.push(mov(first.at(slot_a) + w, first.at(slot_b) + w)) }
+        continue
+      }
+      if i.kind == ir.Kind.CopyWords && slot_a >= 0 {
+        for w in 0..i.n { f.blocks.at(b).insts.push(load(first.at(slot_a) + w, i.b, 8 * w)) }
+        continue
+      }
+      if i.kind == ir.Kind.CopyWords && slot_b >= 0 {
+        for w in 0..i.n { f.blocks.at(b).insts.push(store(i.a, 8 * w, first.at(slot_b) + w)) }
+        continue
+      }
+      f.blocks.at(b).insts.push(move i)
+    }
+  }
+  f.registers = next
+}
+
+pub fn promote_slots(p: mut ir.Program) {
+  for k in 0..p.functions.len() { promote_function(p.functions.at(k)) }
+}

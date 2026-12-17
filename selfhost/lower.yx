@@ -18,6 +18,7 @@
 import front.ast
 import ir
 import backend.optimize
+import opt_sroa
 import front.locals
 import check.type_terms
 import check.comptime
@@ -9932,6 +9933,7 @@ fn main() {
   for i in 0..l.debug_records.len() { result.debug.push(String.from(l.debug_records.at(i))) }
   if (optimized || inline_only) && !debug && env.get_or("YERUX_NO_INLINE", "") != "1" {
     optimize.inline_leaves(result)
+    if env.get_or("YERUX_NO_SROA", "") != "1" { opt_sroa.promote_slots(result) }
   }
   if optimized { optimize.run(result) }
   let text = ir.dump(result, full)
