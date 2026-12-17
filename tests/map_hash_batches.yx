@@ -1,0 +1,39 @@
+// mode: run
+// A byte at a time is the reference, including UTF-8 and all four tails.
+fn reference(key: view String) -> Int {
+  var h = 5381
+  for i in 0..key.len() {
+    h = (h * 16777619 + key.byte(i) + 1) % 2147483647
+  }
+  return h
+}
+
+struct SignedKey { id: Int }
+impl Hash for SignedKey {
+  fn hash(view self) -> Int { return -1 - (self.id % 3) }
+}
+impl Equal for SignedKey {
+  fn eq(view self, other: view SignedKey) -> Bool { return self.id == other.id }
+}
+
+fn main() {
+  var text = String.new()
+  var keys = Map<String, Int>.new()
+  var signed = Map<SignedKey, Int>.new()
+  for i in 0..100 {
+    assert(text.hash() == reference(text))
+    keys.insert(String.from(text), i)
+    signed.insert(SignedKey { id: i }, i)
+    text.push_str("áx")
+  }
+  text.clear()
+  for i in 0..100 {
+    assert(keys.find_hashed(reference(text), text) == i)
+    if i % 2 == 0 { assert(signed.take(SignedKey { id: i }) == i) }
+    text.push_str("áx")
+  }
+  for i in 0..100 {
+    assert(signed.contains(SignedKey { id: i }) == (i % 2 == 1))
+  }
+  print(signed.len())
+}

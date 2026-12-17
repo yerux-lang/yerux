@@ -75,6 +75,40 @@ that any of its lists contains five elements. A separate loop summing a
 10,000-element integer list 10,000 times with `while i < xs.len()`
 took 102.1 ms before and 79.0 ms after.
 
+### Map probing, growth and string hashing
+
+Against `f6df04f8`, the map retains the slot buffer when rebuilding the
+probe table and uses a mask for its power-of-two capacity. The entry lists,
+linear probe sequence for nonnegative hashes and public hash values stay
+the same. The string hash expands four polynomial steps per reduction.
+`tests/map_hash_batches.yx` compares it with the byte-at-a-time formula
+and checks backward-shift deletion with colliding negative hashes.
+
+For each key type, a native Linux x64 profile inserted 200,000 keys in
+order, then found each key once. Keys were integers from zero or strings
+of the form `customer-key-{i}`. The strings were prepared before timing
+and copied for insertion. Separate loops measured hashing and equality
+against the stored keys. An explicit final `grow()` timed one rebuild.
+These are median elapsed milliseconds from 11 alternating pairs pinned
+to one CPU on a shared host. The columns overlap in work and cannot be
+added together.
+
+| Key | Insert | Find | Hash | Equal | Grow |
+|---|---:|---:|---:|---:|---:|
+| Int | 75.2 → 74.6 | 40.2 → 36.7 | 1.4 → 1.6 | 0.8 → 0.8 | 28.8 → 27.2 |
+| String | 115.2 → 87.8 | 48.2 → 38.0 | 22.9 → 12.2 | 11.5 → 12.5 | 15.7 → 13.4 |
+
+The final tables required 64,434 extra probes for the integer lookups and
+638,180 for the strings in both versions. A trial mixing the bucket bits
+reduced collisions but increased lookup time on these workloads.
+
+In `bench/run.py`'s CPU-time harness, 15 alternating pairs gave 91.5 → 88.0 ms
+for hashmap. A second set under lighter load gave 63.5 → 61.8 ms. Both
+sets had overlapping times and median peak RSS of 14.1 → 10.9 MiB.
+The strings benchmark appends decimal integers and scans bytes. It does
+not use a map or hash strings. Its executable, like nbody, fannkuch and
+sort, was byte-identical across the two builds.
+
 ## Release benchmarks on Linux x86-64
 
 `python3 bench/run.py --runs 9 --large --no-write` runs the seven workloads
@@ -272,7 +306,10 @@ The three largest median slowdowns among Yerux backends in this run are below. C
 2. **sort (Yerux native 1.40x median vs C).** merge-sort's indexed list access adds bounds checks and creates register pressure in the inner copy/merge loops.
 3. **fannkuch (Yerux native 1.31x median vs C).** the benchmark's hot loop is a candidate for profiling.
 
-### Hashmap integer-key follow-up
+### Hashmap integer-key follow-up (historical)
+
+The identity hash described below was an earlier experiment. The current
+integer hash uses multiplication and reduction modulo 2^31 − 1.
 
 `bench/src/hashmap.yx` inserts and finds nonnegative `Int` keys. The old
 `Hash for Int` path multiplied and reduced every key even though the table
