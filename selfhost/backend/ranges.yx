@@ -1,0 +1,245 @@
+// Induction in the non-SSA IR. Recognize a single entry and a single
+// back edge. Only the true edge of a strict comparison may enter the body.
+import ir
+
+fn definition(block: view ir.Block, before: Int, reg: Int) -> Int {
+  var k = before
+  while k > 0 {
+    k = k - 1
+    if block.insts.at(k).d == reg { return k }
+  }
+  return -1
+}
+
+// Follow copies at the point where each source was read, never through a
+// later assignment. A negative result means the value came from outside.
+fn origin(block: view ir.Block, before: Int, reg: Int) -> Int {
+  var k = definition(block, before, reg)
+  while k >= 0 && block.insts.at(k).kind == ir.Kind.Mov {
+    k = definition(block, k, block.insts.at(k).a)
+  }
+  return k
+}
+
+fn literal(block: view ir.Block, before: Int, reg: Int) -> Int {
+  let k = origin(block, before, reg)
+  if k >= 0 && block.insts.at(k).kind == ir.Kind.Const { return block.insts.at(k).n }
+  return -1
+}
+
+struct Loop {
+  header: Int, entry: Int, latch: Int, first: Int, index: Int, limit: Int,
+  add: Int, update: Int, body: List<Int>,
+}
+
+fn induction(f: view ir.Function, pred: view List<List<Int>>, h: Int) -> Option<Loop> {
+  let header = f.blocks.at(h)
+  if pred.at(h).len() != 2 || header.insts.len() == 0 { return None }
+  let cmp = header.insts.at(header.insts.len() - 1)
+  if cmp.kind != ir.Kind.Binary || cmp.name != "Lt" { return None }
+  let index = cmp.a
+  if definition(header, header.insts.len(), index) >= 0 { return None }
+  var first = -1
+  var exit = -1
+  match header.term {
+    Branch(test, yes, no) => {
+      if test != cmp.d || yes == no { return None }
+      first = yes
+      exit = no
+    }
+    _ => { return None }
+  }
+  // Lowering creates the preheader before the header and the latch after it.
+  let entry = pred.at(h).at(0)
+  let latch = pred.at(h).at(1)
+  if entry >= h || latch <= h { return None }
+  let tail = f.blocks.at(latch)
+  match tail.term {
+    Jump(to) => { if to != h { return None } }
+    _ => { return None }
+  }
+  let update = definition(tail, tail.insts.len(), index)
+  if update < 0 || definition(tail, update, index) >= 0 { return None }
+  let add = origin(tail, tail.insts.len(), index)
+  if add < 0 { return None }
+  let step = tail.insts.at(add)
+  if step.kind != ir.Kind.Binary || step.name != "Add" || step.a != index ||
+    literal(tail, add, step.b) != 1 { return None }
+
+  // Walk predecessors to prove dominance, including joins and nested loops.
+  // Any path from outside that bypasses the guard invalidates the proof.
+  var seen = List<Bool>.new()
+  for b in 0..f.blocks.len() { seen.push(false) }
+  var body = List<Int>.new()
+  body.push(latch)
+  seen.set(latch, true)
+  var k = 0
+  while k < body.len() {
+    let b = body.at(k)
+    if b == 0 || b == exit || b == entry { return None }
+    let block = f.blocks.at(b)
+    if b != latch && definition(block, block.insts.len(), index) >= 0 { return None }
+    for p in pred.at(b) {
+      if p != h && !seen.at(p) { seen.set(p, true); body.push(p) }
+    }
+    k = k + 1
+  }
+  if !seen.at(first) { return None }
+  return Some(Loop { header: h, entry: entry, latch: latch, first: first, index: index, limit: cmp.b,
+    add: add, update: update, body: move body })
+}
+
+// An indexed element store through this list's data pointer cannot write
+// its header. Reject unknown aliases, calls and all other memory effects.
+fn stable(block: view ir.Block, start: Int, base: Int) -> Bool {
+  for k in start..block.insts.len() {
+    let i = block.insts.at(k)
+    if i.d == base { return false }
+    match i.kind {
+      Const | Mov | Neg | Not | Binary | Number | Select | Loc | Slot |
+      Load | Lea | LoadHeader | Load8 | LoadIndexed | LeaIndexed | Check |
+      CheckNonEmpty | Assert | PrintInt | PrintBool | PrintBytes | PrintText => {}
+      StoreIndexed => {
+        let p = origin(block, k, i.a)
+        if p < start { return false }
+        let data = block.insts.at(p)
+        if data.kind != ir.Kind.LoadHeader || data.a != base || data.n != 0 { return false }
+      }
+      _ => { return false }
+    }
+  }
+  return true
+}
+
+struct Bound { base: Int, size: Int }
+
+fn bound(f: view ir.Function, info: view Loop) -> Option<Bound> {
+  let entry = f.blocks.at(info.entry)
+  if literal(entry, entry.insts.len(), info.index) < 0 { return None }
+  let header = f.blocks.at(info.header)
+  let local = definition(header, header.insts.len(), info.limit) >= 0
+  if !local {
+    for b in info.body {
+      let block = f.blocks.at(b)
+      if definition(block, block.insts.len(), info.limit) >= 0 { return None }
+    }
+  }
+  let source = if local { info.header } else { info.entry }
+  let block = f.blocks.at(source)
+  let k = origin(block, block.insts.len(), info.limit)
+  if k < 0 { return None }
+  let i = block.insts.at(k)
+  if i.kind == ir.Kind.Const && i.n >= 0 { return Some(Bound { base: -1, size: i.n }) }
+  if i.kind != ir.Kind.LoadHeader || i.n != 8 { return None }
+  if !stable(block, k, i.a) || (!local && !stable(header, 0, i.a)) { return None }
+  for b in info.body { if !stable(f.blocks.at(b), 0, i.a) { return None } }
+  return Some(Bound { base: i.a, size: -1 })
+}
+
+// A for-range binds a copy of the counter at the top of the body. It
+// dominates both arms of an if, even when one arm continues to the latch.
+fn binding(f: view ir.Function, info: view Loop) -> Int {
+  let first = f.blocks.at(info.first)
+  for i in first.insts {
+    if i.kind == ir.Kind.Loc { continue }
+    if i.kind != ir.Kind.Mov || i.a != info.index { break }
+    var writes = 0
+    for b in info.body {
+      for inst in f.blocks.at(b).insts { if inst.d == i.d { writes = writes + 1 } }
+    }
+    if writes == 1 { return i.d }
+    break
+  }
+  return -1
+}
+
+fn matches(block: view ir.Block, k: Int, index: Int, copy: Int, limit: view Bound) -> Bool {
+  let check = block.insts.at(k)
+  if check.kind != ir.Kind.Check { return false }
+  var r = check.a
+  var pos = k
+  while r != index && r != copy {
+    pos = definition(block, pos, r)
+    if pos < 0 || block.insts.at(pos).kind != ir.Kind.Mov { return false }
+    r = block.insts.at(pos).a
+  }
+  let load = origin(block, k, check.b)
+  if load < 0 { return false }
+  let i = block.insts.at(load)
+  if limit.base < 0 { return i.kind == ir.Kind.Const && i.n >= limit.size }
+  return i.kind == ir.Kind.LoadHeader && i.n == 8 && i.a == limit.base
+}
+
+fn remove_checks(block: mut ir.Block, end: Int, index: Int, copy: Int, limit: view Bound, reads: view List<Int>) {
+  var remove = List<Bool>.new()
+  var changed = false
+  for k in 0..end { remove.push(false) }
+  for k in 0..end {
+    if !matches(block, k, index, copy, limit) { continue }
+    let len = block.insts.at(k).b
+    let load = definition(block, k, len)
+    if reads.at(len) == 1 && load >= 0 && block.insts.at(load).kind == ir.Kind.LoadHeader {
+      remove.set(load, true)
+    }
+    remove.set(k, true)
+    changed = true
+  }
+  if !changed { return }
+  var kept = List<ir.Inst>.new()
+  while block.insts.len() > 0 {
+    let i = block.insts.pop()
+    if block.insts.len() >= end || !remove.at(block.insts.len()) { kept.push(move i) }
+  }
+  for k in 0..(kept.len() / 2) { kept.swap(k, kept.len() - k - 1) }
+  block.insts = move kept
+}
+
+fn read(reads: mut List<Int>, r: Int) {
+  if r >= 0 && r < reads.len() { reads.set(r, reads.at(r) + 1) }
+}
+
+fn analyze(f: mut ir.Function) {
+  if f.blocks.len() < 3 { return }
+  var pred = List<List<Int>>.new()
+  for b in 0..f.blocks.len() { pred.push(List<Int>.new()) }
+  var reads = List<Int>.new()
+  for r in 0..f.registers { reads.push(0) }
+  for b in 0..f.blocks.len() {
+    let block = f.blocks.at(b)
+    match block.term {
+      Jump(to) => { pred.at(to).push(b) }
+      Branch(test, yes, no) => { read(reads, test); pred.at(yes).push(b); pred.at(no).push(b) }
+      Return(r) => { read(reads, r) }
+      _ => {}
+    }
+    for i in block.insts {
+      read(reads, i.a)
+      read(reads, i.b)
+      read(reads, i.c)
+      for r in i.args { read(reads, r) }
+    }
+  }
+  for h in 1..f.blocks.len() {
+    match induction(f, pred, h) {
+      Some(info) => {
+        // Even a negative i cannot overflow on i + 1 when i < n.
+        f.blocks.at(info.latch).insts.at(info.add).name = String.from("AddU")
+        match bound(f, info) {
+          Some(limit) => {
+            let copy = binding(f, info)
+            for b in info.body {
+              let end = if b == info.latch { info.update } else { f.blocks.at(b).insts.len() }
+              remove_checks(f.blocks.at(b), end, info.index, copy, limit, reads)
+            }
+          }
+          None => {}
+        }
+      }
+      None => {}
+    }
+  }
+}
+
+pub fn run(p: mut ir.Program) {
+  for k in 0..p.functions.len() { analyze(p.functions.at(k)) }
+}

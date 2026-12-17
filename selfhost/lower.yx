@@ -18,6 +18,7 @@
 import front.ast
 import ir
 import backend.optimize
+import backend.ranges
 import front.locals
 import check.type_terms
 import check.comptime
@@ -9781,19 +9782,19 @@ fn main() {
   }
   var full = true
   var optimized = false
-  var inline_only = false
+  var native_opt = false
   var debug = false
   var valid = args.len() >= 4
   for i in 4..args.len() {
     let argument = args.at(i)
     if argument == "--brief" && full { full = false }
     else if argument == "--optimize" && !optimized { optimized = true }
-    else if argument == "--inline-leaves" && !inline_only { inline_only = true }
+    else if argument == "--native-opt" && !native_opt { native_opt = true }
     else if argument == "--dwarf" && !debug { debug = true }
     else { valid = false }
   }
   if !valid {
-    io.eprintln("usage: lower FILE.ast SOURCE.yx LIBRARY.ast [--brief] [--optimize] [--inline-leaves] [--dwarf]")
+    io.eprintln("usage: lower FILE.ast SOURCE.yx LIBRARY.ast [--brief] [--optimize] [--native-opt] [--dwarf]")
     env.exit(2)
     return
   }
@@ -9930,9 +9931,10 @@ fn main() {
   }
   var result = program(l, file.nodes)
   for i in 0..l.debug_records.len() { result.debug.push(String.from(l.debug_records.at(i))) }
-  if (optimized || inline_only) && !debug && env.get_or("YERUX_NO_INLINE", "") != "1" {
+  if (optimized || native_opt) && !debug && env.get_or("YERUX_NO_INLINE", "") != "1" {
     optimize.inline_leaves(result)
   }
+  if (optimized || native_opt) && !debug && env.get_or("YERUX_NO_RANGES", "") != "1" { ranges.run(result) }
   if optimized { optimize.run(result) }
   let text = ir.dump(result, full)
   match io.write_stdout(text) {

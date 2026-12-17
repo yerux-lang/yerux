@@ -16,10 +16,11 @@ the AST and bypasses this IR.
    the pass into `selfhost/lower.yx` and `selfhost/yerux-self.yx` for both
    native emitters and IR dumps. Keep debug frames and `--no-opt` intact.
    Check call removal in `tests/inline_ir.sh` and compare both architectures.
-2. Extend the same optimizer with loop range facts for zero-based induction
-   variables. Require a dominating upper bound, a non-overflowing increment
-   and a stable length on every back edge. Invalidate facts on mutation or
-   alias escape. Keep the first failing check and its location. Compare
+2. Prove loop bounds in `selfhost/backend/ranges.yx` after inlining
+   and before constant propagation. Require a dominating upper bound,
+   a non-overflowing increment and a stable length on every back edge.
+   Invalidate facts on mutation or alias escape. Preserve the location
+   of the first failing check. Compare
    `tests/range_ir.sh` with the existing guards in `selfhost/x64.yx`.
 3. Promote small frame slots to field registers when all uses are known
    constant-offset loads, stores or whole-value copies. Reject escaped
@@ -42,6 +43,37 @@ executables. A separate loop with 100 million iterations of
 `i = add(i, 1)` and a checked integer addition took 272.2 ms before and
 65.1 ms after. This isolates call overhead and does not predict a general
 speedup.
+
+### Monotone loop bounds
+
+The range pass recognizes a strict `i < n` guard and a single back edge
+with `i = i + 1`. The increment cannot overflow even if the starting
+value is negative. Removing a bounds check additionally requires a
+nonnegative initial constant and a matching length from the same list
+or a sufficient constant array length. A cached `n = xs.len()` works
+for `for i in 0..n`, as does `while i < xs.len()`. Calls and unknown
+writes invalidate the list proof. Writes through the list's data pointer
+can change elements without changing its length. Checks after the
+increment remain in place. Set `YERUX_NO_RANGES=1` to disable the pass
+in `ir` and `build --native`. DWARF and unoptimized builds skip it.
+
+On Linux x64, 15 alternating pairs pinned to one CPU with the same
+`run_once` harness gave the following median CPU times against 7c234aa6.
+All outputs matched the saved references. The timing ranges overlapped
+on every workload, including the slower hashmap result.
+
+| Workload | Before (ms) | After (ms) | Checked additions before → after | Bounds checks before → after |
+|---|---:|---:|---:|---:|
+| nbody | 274.1 | 271.1 | 10 → 3 | 44 → 44 |
+| fannkuch | 387.7 | 342.9 | 9 → 5 | 17 → 17 |
+| sort | 311.1 | 307.0 | 23 → 18 | 13 → 12 |
+| hashmap | 43.8 | 47.1 | 22 → 17 | 13 → 13 |
+
+The IR counts are static. Only sort's checksum directly relates its
+index to the list length. Nbody's constant bound of five does not prove
+that any of its lists contains five elements. A separate loop summing a
+10,000-element integer list 10,000 times with `while i < xs.len()`
+took 102.1 ms before and 79.0 ms after.
 
 ## Release benchmarks on Linux x86-64
 
