@@ -1,0 +1,37 @@
+// mode: run
+// Struct values made again and again: in a loop, by a function a loop calls, and by a recursion. The direct emitter has no
+// free, so 100 million of them (3 GB) used to run its 1 GiB heap out and die with SIGSEGV.
+struct P { x: Int, y: Int, vx: Int, vy: Int }
+
+fn step(p: P) -> P {
+  var q = p
+  q.x = q.x + q.vx
+  q.vy = q.vy + 1
+  return q
+}
+
+fn deep(n: Int, p: P) -> Int {
+  if n == 0 { return p.x }
+  return deep(n - 1, P { x: p.x + 1, y: p.y, vx: p.vx, vy: p.vy })
+}
+
+fn main() {
+  var ps = List<P>.new()
+  ps.push(P { x: 0, y: 0, vx: 1, vy: 0 })
+  var i = 0
+  var sum = 0
+  while i < 40000000 {
+    let q = P { x: i, y: 1, vx: 2, vy: 3 }
+    sum = sum + q.x + q.vy
+    i = i + 1
+  }
+  print(sum)
+  i = 0
+  while i < 20000000 {
+    ps.set(0, step(ps.get(0)))
+    i = i + 1
+  }
+  print(ps.get(0).x)
+  print(ps.get(0).vy)
+  print(deep(1000, P { x: 5, y: 0, vx: 0, vy: 0 }))
+}
