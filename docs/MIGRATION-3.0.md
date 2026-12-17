@@ -10,9 +10,8 @@ The Rust crate, the C backend and the Rust CI jobs are already gone from `main` 
 `tools/retirement_status.sh` prints 0 for every commit). 2.3.0 is the last release whose notes mention the Rust-era
 tooling; the 3.0.0 section of [CHANGELOG.md](../CHANGELOG.md) is written under "Unreleased". Still to do is Phase 5: `VERSION` moves to 3.0.0 (the pinned seed is already
 the signed 2.3.0 one), a release candidate runs the frameworks' CI, then the tag. Frameworks checked with the selfhost compiler: Yoke, Yurt, Yawl, Yarrow and Yonder (their `check.sh`
-pass). Known limitations are listed in the CHANGELOG (native speed 1.9x to 5.7x slower than C; shared `errno`/`malloc` between
-threads with FFI on Linux x86-64 only, pending a fix before 3.0.0 (AArch64 uses `pthread_create` and Windows keeps `r15` as
-thread register, by code review, not run); a `let` without a type hides a function of the same name in a call).
+pass). Known limitations are listed in the CHANGELOG (native speed 1.9x to 5.7x slower than C; the `errno`/`malloc` sharing between
+threads with FFI on Linux x86-64 is fixed since commit 15ae27e8: threads are made with `pthread_create`; a `let` without a type hides a function of the same name in a call).
 
 ## What is retired in 3.0.0
 
