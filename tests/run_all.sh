@@ -190,6 +190,7 @@ AUX=(
   "minimal_path|bash tests/minimal_path.sh"
   "tool_bench|bash tests/tool_bench.sh"
   "bench_default|bash tests/bench_default.sh"
+  "direct_stage|bash tests/direct_stage.sh"
   "struct_loop|bash tests/struct_loop.sh"
   "tool_fmt|bash tests/tool_fmt.sh"
   "tool_doc|bash tests/tool_doc.sh"
