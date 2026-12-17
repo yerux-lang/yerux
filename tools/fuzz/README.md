@@ -107,8 +107,10 @@ El generador calcula en Python la salida, el motivo del pánico y el código de
 salida (0 o 101). Exige además que stderr completo, incluida la ubicación,
 coincida en las cinco compilaciones. Compara `build` con `--direct` y con
 cada variable por separado (`YERUX_NO_INLINE=1`, `YERUX_NO_RANGES=1`,
-`YERUX_NO_SROA=1`). Si el emisor directo devuelve el mismo binario que el IR
-en x64, la prueba falla por posible retorno silencioso al IR.
+`YERUX_NO_SROA=1`). El driver puede volver al IR cuando el bucle copia un
+struct completo. La prueba alterna esas copias con copias de campos escalares
+para ejercitar también el emisor directo. Cuenta los binarios distintos y
+verifica el resultado incluso cuando los binarios son idénticos.
 
 El resumen indica cuántos binarios cambiaron al desactivar cada pase. Un cero
 puede significar que el compilador aún no incluye ese pase. Desactivar inlining
