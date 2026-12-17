@@ -16,8 +16,8 @@ curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | 
 The installer verifies the selfhost archive's SHA-256 and installs its driver as `yerux` and `yerux-self`
 in `~/.local/bin`. Native ELF is the default. Older x86-64 releases can use their signed binary seed.
 Add `~/.local/bin` to `PATH` or run `sh install.sh --prefix DIR` to install elsewhere. The installer needs `curl`,
-`ssh-keygen`, `tar`, `sha256sum` and `python3`; the compiler calls `pwd`, `test`, `find` and `flock` (coreutils, findutils,
-util-linux), so a minimal container must have them (`yerux doctor` lists what is missing).
+`ssh-keygen`, `tar`, `sha256sum` and `python3`; the compiler calls only a few coreutils (`mkdir`, `mktemp`, `mv`, `rm`, `cp`, `uname`, `env`, `realpath`,
+`timeout`) and `git` for Git dependencies (`yerux doctor` lists what is missing); it needs no `pwd`, `find` or `flock`.
 
 See [Releasing Yerux](docs/RELEASING.md#install) for pinned and offline installs.
 

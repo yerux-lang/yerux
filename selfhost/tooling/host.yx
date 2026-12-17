@@ -110,6 +110,19 @@ pub fn reserve_dir(directory: view String, prefix: view String) -> Result<String
 }
 
 
+// Take an exclusive advisory lock (flock(2), blocking) on an open file; it lasts until the file is closed.
+pub fn lock_exclusive(file: view fs.File) -> Result<Int, io.IoError> {
+  unsafe {
+    while true {
+      let r = __syscall(73, file.fd, 2, 0, 0, 0, 0)
+      if r == -4 { continue }
+      if r < 0 { return Err(io.os_error("flock", file.path, 0 - r)) }
+      return Ok(0)
+    }
+  }
+  return Ok(0)
+}
+
 // Resolve junctions and symbolic links before identifying a Windows package.
 pub fn canonical_directory(directory: view String) -> Result<String, io.IoError> {
   unsafe {

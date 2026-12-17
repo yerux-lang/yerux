@@ -11,8 +11,8 @@ yerux --version                  # yerux 2.3.0 (or the release you installed)
 yerux doctor                     # what this installation can do
 ```
 
-The installer needs `curl`, `ssh-keygen`, `tar`, `sha256sum` and `python3`; the compiler itself calls `pwd`, `test`, `find`
-and `flock` (all in coreutils, findutils and util-linux), so a minimal container must have them. `sh install.sh --prefix DIR`
+The installer needs `curl`, `ssh-keygen`, `tar`, `sha256sum` and `python3`; the compiler itself calls only a few
+coreutils (`mkdir`, `mktemp`, `mv`, `rm`, `cp`, `uname`, `env`, `realpath`, `timeout`) and `git` for Git dependencies. `sh install.sh --prefix DIR`
 installs elsewhere. To build the compiler from a checkout instead:
 
 ```sh
