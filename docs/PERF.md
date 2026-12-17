@@ -7,8 +7,8 @@ basic blocks and explicit terminators. It is not SSA. The existing passes
 in `selfhost/backend/optimize.yx` propagate constants, prune branches,
 remove dead definitions and compact registers for `ir` and optimized DWARF
 builds. Ordinary `build --native` previously skipped those passes. The
-default Linux x64 fast path in `selfhost/native.yx` emits directly from
-the AST and bypasses this IR.
+Linux x64 fast path in `selfhost/native.yx` (the default before 3.1, now opt-in with
+`--direct`) emits directly from the AST and bypasses this IR.
 
 1. Inline small, straight-line leaves before constant propagation. In
    `selfhost/backend/optimize.yx`, substitute read-only parameters, rename

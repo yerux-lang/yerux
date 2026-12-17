@@ -1,0 +1,28 @@
+// A Copy struct passed and returned by value in a long loop: the memory must stay flat.
+struct Particle { x: Int, y: Int, vx: Int, vy: Int }
+
+fn step(p: Particle) -> Particle {
+  var q = p
+  q.x = q.x + q.vx
+  q.y = q.y + q.vy
+  q.vy = q.vy + 1
+  if q.y > 1000000 { q.vy = 0 - q.vy }
+  return q
+}
+
+fn main() {
+  var ps = List<Particle>.new()
+  for i in 0..16 { ps.push(Particle { x: i, y: i * 3, vx: 1 + i % 5, vy: 2 }) }
+  var round = 0
+  while round < 400000 {
+    var at = 0
+    while at < 16 {
+      ps.set(at, step(ps.get(at)))
+      at = at + 1
+    }
+    round = round + 1
+  }
+  var sum = 0
+  for i in 0..16 { sum = sum + ps.get(i).x + ps.get(i).y }
+  print(sum)
+}
