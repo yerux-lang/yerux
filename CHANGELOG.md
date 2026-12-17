@@ -11,6 +11,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   [docs/IR-DEFAULT.md](docs/IR-DEFAULT.md). Reasons: the direct route leaked memory with Copy structs passed by value in
   loops (`bench/src/structs.yx` died with SIGSEGV), its code was 1.1x to 5.3x slower on 15 of the 17 `bench/` programs and
   its `native.yx` crashed on some programs that use the library.
+- An installation without the `lower` stage or `native-library.ast` (only the ELF stages) builds with the direct emitter and a
+  warning instead of failing with "install the native stages".
 - `lower` no longer checks the whole of `native-library.ast` for each program: it keeps the library functions the program
   can reach (a name that is written, plus the helpers the lowerer asks for by name) and checks again against the whole
   library if the pruned one fails (`YERUX_NO_PRUNE=1` turns the pruning off). The IR is identical to the unpruned one on

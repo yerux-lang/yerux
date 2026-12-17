@@ -2237,8 +2237,12 @@ fn main() {
       env.exit(2)
       return
     }
-    direct_ast = direct && emitter == "x64" && !windows && target.len() == 0 && !native && !debug && !dwarf &&
+    // an installation without the lowering stage or the native library (only the ELF stages) can only build directly
+    let ir_ready = fs.is_file(host.stage(stages, "lower")) && fs.is_file(host.stage(stages, emitter)) && fs.is_file(path.join(runtime, "native-library.ast"))
+    let wanted = direct || !ir_ready
+    direct_ast = wanted && emitter == "x64" && !windows && target.len() == 0 && !native && !debug && !dwarf &&
       !debug_alloc && !no_opt && fs.is_file(host.stage(stages, "native")) && env.get_or("YERUX_SELFHOST_STAGE_STACK", "") != "1"
+    if direct_ast && !direct { io.eprintln("yerux-self: warning: the native IR stages or library are not installed; building with the direct emitter (install them with selfhost/bootstrap-native.sh)") }
     if !direct_ast {
       let status = check_native(stages, runtime, emitter)
       if status != 0 { env.exit(status); return }
