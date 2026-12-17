@@ -5598,7 +5598,7 @@ fn main() {
         i = i + 1
       }
       if e.raw_threads && e.externs.len() > 0 { unsupported("foreign calls in a program with raw threads") }
-      if leaks_structs(e) { unsupported("struct values allocated again and again (the bump heap never frees them)") }
+      if env.get_or("YERUX_NATIVE_ALLOW_LEAKS", "") != "1" && leaks_structs(e) { unsupported("struct values allocated again and again (the bump heap never frees them)") }
       emit_print_int(e)
       emit_panic_exit(e)
       emit_reserve(e)

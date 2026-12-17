@@ -14,6 +14,8 @@ library=${YERUX_RUNTIME_DIR:-$(dirname "$driver")/runtime}/native-library.ast
 qemu=${SELFHOST_NATIVE_QEMU:-}
 if [[ -z $qemu ]]; then YERUX_GDB_BIN="$driver" bash tests/gdb_native.sh; fi
 export YX_IO_TEST=hello_env
+# the goldens exercise the direct emitter itself, also on programs it hands to the IR pipeline in a real build
+export YERUX_NATIVE_ALLOW_LEAKS=1
 "$driver" build selfhost/native.yx --native -o "$tmp/native" >/dev/null
 
 # expected stdout, exit status and first stderr line: tests/expected/selfhost_native/<name>.{out,code,err1} for the
@@ -33,6 +35,8 @@ compare() { # file: build with the self-hosted native backend and compare stdout
     out=tests/expected/$name.out; code=tests/expected/$name.code; err1=
     [[ -f tests/expected/$name.stderr ]] && err1=tests/expected/$name.stderr
   fi
+  # allocates until the bump heap is gone: only the pipeline that frees it can run it
+  [[ $name == direct_struct_churn ]] && return 3
   [[ -f $out && -f $code ]] || return 3
   if [[ $backend == ast ]]; then
     "$driver" --emit-ast "$file" -o "$tmp/prog.ast" >/dev/null 2>"$tmp/native.err" || return 2
