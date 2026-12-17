@@ -2111,6 +2111,7 @@ fn main() {
   var locked = false
   var target = String.new()
   var native = false
+  var direct = false
   var program_args = List<String>.new()
   let run = cli.len() > 1 && cli.at(1) == "run"
   var i = 1
@@ -2133,6 +2134,7 @@ fn main() {
     if object && arg.starts_with("-") && arg != "-o" { let shown = cli_help.usage_error("obj"); env.exit(2); return }
     if arg == "--emit-ast" && mode == "build" && !run { mode = String.from("ast") }
     else if arg == "--native" && mode == "build" { native = true }
+    else if arg == "--direct" && mode == "build" { direct = true }
     else if arg == "--backend-c" || arg == "--keep-c" || arg == "--separate" || arg == "--stage" || arg == "--stage2" || arg == "--sources" {
       if arg == "--separate" {
         report(arg, "was removed in 3.0.0 with the C backend; compile modules separately with `yerux obj build MOD.yx -o MOD.yxo`, then `yerux build app.yx --obj MOD.yxo`")
@@ -2235,7 +2237,7 @@ fn main() {
       env.exit(2)
       return
     }
-    direct_ast = emitter == "x64" && !windows && target.len() == 0 && !native && !debug && !dwarf &&
+    direct_ast = direct && emitter == "x64" && !windows && target.len() == 0 && !native && !debug && !dwarf &&
       !debug_alloc && !no_opt && fs.is_file(host.stage(stages, "native")) && env.get_or("YERUX_SELFHOST_STAGE_STACK", "") != "1"
     if !direct_ast {
       let status = check_native(stages, runtime, emitter)

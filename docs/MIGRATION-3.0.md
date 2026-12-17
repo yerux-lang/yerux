@@ -298,10 +298,10 @@ The `RUST_ONLY` rows are emptied here: each moves to `YERUX_BIN`, or is deleted 
 
 ### Phase 2: retire the C backend
 
-The installed selfhost driver tries direct AST-to-ELF emission first for ordinary Linux x86-64 builds.
-If direct emission declines a program, the driver uses the native IR pipeline. The IR pipeline also
-handles explicit targets, `--native`, `--debug`, `--dwarf`, `--no-opt`, `--native-debug-alloc`, AArch64 hosts
-and older installations without the direct emitter.
+Since 3.1 a plain `yerux build` on Linux x86-64 uses the optimizing native IR pipeline, the one AArch64 and Windows always used.
+The direct AST-to-ELF emitter that 3.0.0 tried first is opt-in with `--direct` (and then falls back to the IR pipeline for
+what it declines). Explicit targets, `--native`, `--debug`, `--dwarf`, `--no-opt`, `--native-debug-alloc`, AArch64 hosts
+and older installations without the direct emitter always use the IR pipeline.
 
 | Selfhost route | Remaining C dependency |
 |---|---|

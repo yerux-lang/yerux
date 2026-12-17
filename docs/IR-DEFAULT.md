@@ -119,3 +119,39 @@ works from the AST without the IR those passes need, and it would leave the libr
 Suggested order for 3.1: (a) fix the by-value struct leak and the `native.yx` crash in the direct emitter, or accept deleting it; (b) cache/prune the library in `lower`;
 (c) flip `direct_ast` in `selfhost/yerux-self.yx` to opt-in (`--direct`), regenerate goldens, run `tests/ci.sh`; (d) add a long-running by-value struct test and run
 the `bench/` programs in CI so a regression in either route shows.
+
+## Status (3.1): done
+
+The recommendation was taken on branch `mejora/claude-3-irdefault2`:
+
+(a) The direct emitter keeps its two defects (the by-value struct leak and the `native.yx` crash); it is now opt-in, so they only affect
+`yerux build --direct`. (b) `lower` prunes `native-library.ast` to the functions the program can reach: a library function (or a method of
+an inherent `impl`) is kept when its name is written in what is kept so far; trait impls, structs, traits and the helpers the lowerer asks for
+by name (`std__*`, `__*`, the `m__NAME` of a call `NAME`, the float printers when the program has floats) always stay. If the pruned
+library fails to check, `lower` checks the whole one (`YERUX_NO_PRUNE=1` disables the pruning). The IR dumped for 1333 programs
+(`tests/`, `examples/`, `bench/src`) is byte for byte the one of the unpruned library. (c) `direct_ast` needs `--direct`; goldens regenerated.
+(d) `tests/struct_loop.sh` and `tests/bench_default.sh` (a plain `yerux build` of every `bench/src` program: right output, memory within
+4x of the reference plus 64 MB) are rows of `tests/run_all.sh`.
+
+Cost of the IR route, same machine, median of 3 builds (`tools/bench_routes.py`):
+
+| program | build IR before (ms) | build IR after (ms) | run IR (s) |
+|---|---:|---:|---:|
+| alloc | 144 | 79 | 0.444 |
+| arith | 137 | 74 | 0.445 |
+| fib | 149 | 72 | 0.725 |
+| nbody | 188 | 108 | 0.261 |
+| structs | 154 | 85 | 1.070 |
+| textops | 168 | 91 | 0.080 |
+| `examples/01_lists.yx` | 180 | 82 | |
+
+The fixed cost of `lower` fell from about 135 ms to about 55 ms: 140 KB of the 240 KB library do not reach the checker any more, and decoding,
+name resolution and checking of the rest cost what remains. The IR is as before, so run times did not change.
+
+### The gap against C with a plain `yerux build`
+
+`python3 bench/run.py --all --runs 5 --check` (default route, 17 programs, best CPU time against the C results saved in `bench/baseline.json`,
+whose C sources were removed, so the ratios are approximate): geometric mean **0.96x**; `alloc` 0.49x, `json` 0.49x, `binary_trees` 0.57x,
+`sieve` 0.62x, `strbuild` 0.69x, `dot` 0.72x, `nbody` 0.77x, `mandelbrot` 0.87x, `hashmap` 0.88x, `arith` 0.97x, `sort` 0.99x, `fannkuch` 1.11x,
+`textops` 1.16x, `spectral_norm` 1.20x, `matmul` 1.62x, `fib` 2.49x, `structs` 3.14x. `fib` (call overhead, no register allocation across calls) and
+`structs` (by-value copies of 4-field structs) are what is left. The old "1.9x to 5.7x slower than C" is out of date.

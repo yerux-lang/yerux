@@ -3,7 +3,7 @@
 
   python3 tools/bench_routes.py [--runs 7] [--only fib,sieve]
 
-direct = `yerux-self build FILE`, ir = `yerux-self build FILE --native`. Prints a Markdown table: build time of each
+direct = `yerux-self build FILE --direct`, ir = `yerux-self build FILE --native` (the default since 3.1). DIRECT_FLAG= (empty) for a driver older than 3.1, where the direct route was the default. Prints a Markdown table: build time of each
 (median of 3 builds), run CPU time of each (median of --runs interleaved runs, user+sys from wait4), the ratio
 ir/direct and whether both outputs are equal.
 """
@@ -15,7 +15,7 @@ SRC = os.path.join(ROOT, "bench", "src")
 SKIP = {"concurrency_alloc_pool", "concurrency_alloc_serial", "concurrency_pool", "concurrency_serial", "select"}
 
 def build(src, out, ir):
-    cmd = [YERUX, "build", src, "-o", out] + (["--native"] if ir else [])
+    cmd = [YERUX, "build", src, "-o", out] + (["--native"] if ir else [os.environ.get("DIRECT_FLAG", "--direct")] if os.environ.get("DIRECT_FLAG", "--direct") else [])
     t = time.perf_counter()
     r = subprocess.run(cmd, capture_output=True, text=True)
     return time.perf_counter() - t, r.returncode, r.stderr

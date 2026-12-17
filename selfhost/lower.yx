@@ -9741,6 +9741,278 @@ fn with_library(program_text: view String, library_text: view String) -> String 
   return move joined
 }
 
+// ---------- the library, pruned to what the program can reach ----------
+//
+// Checking and resolving the whole of `native-library.ast` costs the same for every program. The library is a list of
+// top-level items; a function (or a method of an `impl`) of it is kept when its name is written anywhere in what is
+// kept so far, starting from the program. The methods of trait impls are always kept (the checker and the lowerer call
+// them without naming them), and so are the structs and traits. A name written in a string or a number can only keep
+// more than needed, never less.
+
+fn is_hex_digit(b: Int) -> Bool { return (b >= 48 && b <= 57) || (b >= 97 && b <= 102) }
+
+fn hash_range(text: view String, from: Int, to: Int) -> Int {
+  var h = 7
+  var i = from
+  while i < to {
+    h = (h * 131 + text.byte(i)) % 1000000007
+    i = i + 1
+  }
+  return h
+}
+
+fn names_add(table: mut List<Int>, h: Int) {
+  var at = h % 65536
+  while table.at(at) != 0 && table.at(at) != h + 1 { at = (at + 1) % 65536 }
+  table.set(at, h + 1)
+}
+
+fn names_has(table: view List<Int>, h: Int) -> Bool {
+  var at = h % 65536
+  while table.at(at) != 0 {
+    if table.at(at) == h + 1 { return true }
+    at = (at + 1) % 65536
+  }
+  return false
+}
+
+// every hex word between `(` or `,` and `,` or `)`: the spelling of a name in the tree
+fn names_scan(table: mut List<Int>, text: view String, from: Int, to: Int) {
+  var i = from
+  while i < to {
+    let c = text.byte(i)
+    if c != 40 && c != 44 { i = i + 1; continue }
+    var j = i + 1
+    while j < to && is_hex_digit(text.byte(j)) { j = j + 1 }
+    if j - i - 1 >= 2 && j < to && (text.byte(j) == 44 || text.byte(j) == 41) { names_add(table, hash_range(text, i + 1, j)) }
+    i = j
+  }
+}
+
+// the hash of a word as it is spelled in the tree: two hex digits a byte
+fn word_hash(word: view String) -> Int {
+  var h = 7
+  for k in 0..word.len() {
+    let b = word.byte(k)
+    let hi = b / 16
+    let lo = b % 16
+    var first = 48 + hi
+    if hi > 9 { first = 87 + hi }
+    var second = 48 + lo
+    if lo > 9 { second = 87 + lo }
+    h = (h * 131 + first) % 1000000007
+    h = (h * 131 + second) % 1000000007
+  }
+  return h
+}
+
+fn unhex(text: view String, from: Int, to: Int) -> String {
+  var word = String.new()
+  var at = from
+  while at + 1 < to {
+    var hi = text.byte(at) - 48
+    if hi > 9 { hi = text.byte(at) - 87 }
+    var lo = text.byte(at + 1) - 48
+    if lo > 9 { lo = text.byte(at + 1) - 87 }
+    word.push_byte(hi * 16 + lo)
+    at = at + 2
+  }
+  return move word
+}
+
+// where the name that follows `Fn(` ends
+fn name_end_at(text: view String, from: Int, to: Int) -> Int {
+  var end = from
+  while end < to && text.byte(end) != 44 { end = end + 1 }
+  return end
+}
+
+fn name_hash_at(text: view String, from: Int, to: Int) -> Int {
+  var end = from
+  while end < to && text.byte(end) != 44 { end = end + 1 }
+  return hash_range(text, from, end)
+}
+
+fn has_at(text: view String, at: Int, word: view String) -> Bool {
+  if at < 0 || at + word.len() > text.len() { return false }
+  for k in 0..word.len() { if text.byte(at + k) != word.byte(k) { return false } }
+  return true
+}
+
+fn prune_library(program_text: view String, lib: view String) -> String {
+  if !lib.starts_with("File([") { return String.from(lib) }
+  var stop = lib.len()
+  while stop > 0 && lib.byte(stop - 1) <= 32 { stop = stop - 1 }
+  stop = stop - 2
+  // the top-level items
+  var starts = List<Int>.new()
+  var ends = List<Int>.new()
+  var depth = 0
+  var begin = 6
+  var i = 6
+  while i < stop {
+    let c = lib.byte(i)
+    if c == 40 || c == 91 { depth = depth + 1 }
+    else if c == 41 || c == 93 { depth = depth - 1 }
+    else if c == 44 && depth == 0 {
+      starts.push(begin)
+      ends.push(i)
+      begin = i + 1
+    }
+    i = i + 1
+  }
+  starts.push(begin)
+  ends.push(stop)
+  // units: a function of the library, or one method of an impl
+  var unit_from = List<Int>.new()
+  var unit_to = List<Int>.new()
+  var unit_name = List<Int>.new()
+  var unit_always = List<Bool>.new()
+  var unit_alias = List<Int>.new()
+  var unit_kept = List<Bool>.new()
+  // items: 0 as written, 1 a function, 2 an impl
+  var kind = List<Int>.new()
+  var first = List<Int>.new()
+  var last = List<Int>.new()
+  var heads = List<Int>.new()
+  var tails = List<Int>.new()
+  for item in 0..starts.len() {
+    let a = starts.at(item)
+    let b = ends.at(item)
+    kind.push(0)
+    first.push(unit_from.len())
+    last.push(unit_from.len())
+    heads.push(0)
+    tails.push(0)
+    if !has_at(lib, a, "Item(false,_,") { continue }
+    if has_at(lib, a + 13, "Fn(") {
+      kind.set(item, 1)
+      unit_from.push(a)
+      unit_to.push(b)
+      let written = unhex(lib, a + 16, name_end_at(lib, a + 16, b))
+      unit_name.push(name_hash_at(lib, a + 16, b))
+      // the lowerer asks for these by name, whatever the program says: `std__` and `__` helpers, and the float
+      // helpers `m__NAME` of a call `NAME(..)`, which print and format floats only when the program has any
+      unit_always.push((written.starts_with("std__") && written != "std__case_cp") || written.starts_with("__"))
+      var alias = 0
+      if written.starts_with("m__") {
+        var base = written.slice(3, written.len())
+        if base.ends_with("_i64") || base.ends_with("_u64") { base = base.slice(0, base.len() - 4) }
+        if written == "m__print_f64" { base = String.from("Float") }
+        if written == "m__print_f32" { base = String.from("Float32") }
+        if written == "m__print_u64" { base = String.from("UInt64") }
+        alias = word_hash(base)
+      }
+      unit_alias.push(alias)
+      unit_kept.push(false)
+      last.set(item, unit_from.len())
+      continue
+    }
+    if !has_at(lib, a + 13, "Impl(") { continue }
+    // the arguments of `Impl(generics, trait, owner, [methods], pos)`
+    var commas = List<Int>.new()
+    var level = 1
+    var at = a + 18
+    while at < b && commas.len() < 4 {
+      let c = lib.byte(at)
+      if c == 40 || c == 91 { level = level + 1 }
+      else if c == 41 || c == 93 { level = level - 1 }
+      else if c == 44 && level == 1 { commas.push(at) }
+      at = at + 1
+    }
+    if commas.len() < 4 { continue }
+    let always = !(commas.at(1) - commas.at(0) == 2 && lib.byte(commas.at(0) + 1) == 95)
+    let methods_from = commas.at(2) + 2
+    let methods_to = commas.at(3) - 1
+    if lib.byte(commas.at(2) + 1) != 91 || lib.byte(methods_to) != 93 { continue }
+    kind.set(item, 2)
+    heads.set(item, methods_from)
+    tails.set(item, methods_to)
+    var method_start = methods_from
+    var level_in = 0
+    var m = methods_from
+    while m <= methods_to {
+      var cut = false
+      if m == methods_to { cut = true }
+      else {
+        let c = lib.byte(m)
+        if c == 40 || c == 91 { level_in = level_in + 1 }
+        else if c == 41 || c == 93 { level_in = level_in - 1 }
+        else if c == 44 && level_in == 0 { cut = true }
+      }
+      if cut {
+        if m > method_start {
+          unit_from.push(method_start)
+          unit_to.push(m)
+          if has_at(lib, method_start, "Fn(") {
+            unit_name.push(name_hash_at(lib, method_start + 3, m))
+            unit_always.push(always)
+          } else {
+            unit_name.push(0)
+            unit_always.push(true)
+          }
+          unit_alias.push(0)
+          unit_kept.push(false)
+        }
+        method_start = m + 1
+      }
+      m = m + 1
+    }
+    last.set(item, unit_from.len())
+  }
+  var names = List<Int>.new()
+  for k in 0..65536 { names.push(0) }
+  names_scan(names, program_text, 0, program_text.len())
+  // a float literal is a node, not a name
+  if program_text.find("Float(") >= 0 { names_add(names, word_hash("Float")) }
+  var changed = true
+  while changed {
+    changed = false
+    for u in 0..unit_from.len() {
+      if unit_kept.at(u) { continue }
+      if unit_always.at(u) || names_has(names, unit_name.at(u)) || (unit_alias.at(u) != 0 && names_has(names, unit_alias.at(u))) {
+        unit_kept.set(u, true)
+        names_scan(names, lib, unit_from.at(u), unit_to.at(u))
+        changed = true
+      }
+    }
+  }
+  var out = String.from("File([")
+  var wrote = false
+  for item in 0..starts.len() {
+    let a = starts.at(item)
+    let b = ends.at(item)
+    if kind.at(item) == 0 {
+      if wrote { out.push_str(",") }
+      out.push_slice(lib, a, b)
+      wrote = true
+    } else if kind.at(item) == 1 {
+      if unit_kept.at(first.at(item)) {
+        if wrote { out.push_str(",") }
+        out.push_slice(lib, a, b)
+        wrote = true
+      }
+    } else {
+      var any = false
+      for u in first.at(item)..last.at(item) { if unit_kept.at(u) { any = true } }
+      if !any { continue }
+      if wrote { out.push_str(",") }
+      out.push_slice(lib, a, heads.at(item))
+      var inner = false
+      for u in first.at(item)..last.at(item) {
+        if !unit_kept.at(u) { continue }
+        if inner { out.push_str(",") }
+        out.push_slice(lib, unit_from.at(u), unit_to.at(u))
+        inner = true
+      }
+      out.push_slice(lib, tails.at(item), b)
+      wrote = true
+    }
+  }
+  out.push_str("])\n")
+  return move out
+}
+
 fn checker_command(command: view String, artifact: view String, source: view String, limit: Int) -> Int {
   if command == "--locals" {
     let file = ast.decode(read(artifact))
@@ -9804,10 +10076,20 @@ fn main() {
   // the node the first library declaration will take: the one after the program's last
   let items = ast.child(own.nodes, 0, 0)
   let library = own.nodes.at(items).end
-  let file = ast.decode_linked(with_library(program_text, read(args.at(3))))
-  let bound = locals.resolve(file.nodes)
+  let library_text = read(args.at(3))
   let user_lines = read(args.at(2)).split("\n").len()
-  let checked = types.check_native_file(file.nodes, bound, library, user_lines)
+  // only the library functions the program can reach are checked; a program that fails that way is checked again
+  // against the whole library, which is what a missing helper would look like
+  var shown_library = String.from(library_text)
+  if env.get_or("YERUX_NO_PRUNE", "") != "1" { shown_library = prune_library(program_text, library_text) }
+  var file = ast.decode_linked(with_library(program_text, shown_library))
+  var bound = locals.resolve(file.nodes)
+  var checked = types.check_native_file(file.nodes, bound, library, user_lines)
+  if checked.errors > 0 && shown_library.len() != library_text.len() {
+    file = ast.decode_linked(with_library(program_text, library_text))
+    bound = locals.resolve(file.nodes)
+    checked = types.check_native_file(file.nodes, bound, library, user_lines)
+  }
   if checked.errors > 0 {
     diagnostic.render(checked.messages, args.at(2), user_lines)
     env.exit(1)

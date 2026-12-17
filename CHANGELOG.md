@@ -2,6 +2,27 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
+## Unreleased (3.1)
+
+- `yerux build FILE` on Linux x86-64 now goes through the optimizing IR route (`lower` -> IR passes with inlining, range
+  analysis and scalar replacement -> `x64`), the route AArch64 and Windows always used. The direct AST-to-ELF emitter of
+  `selfhost/native.yx` is opt-in: `yerux build --direct FILE` (it still falls back to the IR route for what it cannot
+  compile). `--native` is still accepted and means the default. Why, with the measurements:
+  [docs/IR-DEFAULT.md](docs/IR-DEFAULT.md). Reasons: the direct route leaked memory with Copy structs passed by value in
+  loops (`bench/src/structs.yx` died with SIGSEGV), its code was 1.1x to 5.3x slower on 15 of the 17 `bench/` programs and
+  its `native.yx` crashed on some programs that use the library.
+- `lower` no longer checks the whole of `native-library.ast` for each program: it keeps the library functions the program
+  can reach (a name that is written, plus the helpers the lowerer asks for by name) and checks again against the whole
+  library if the pruned one fails (`YERUX_NO_PRUNE=1` turns the pruning off). The IR is identical to the unpruned one on
+  1333 programs. A build of a small program takes 72-108 ms instead of 140-190 ms (`examples/01_lists.yx`: 180 -> 82 ms).
+- Native code against C, measured with a plain `yerux build` (`python3 bench/run.py --all`, ratios of the best CPU time to the
+  saved C reference of `bench/baseline.json`, 17 programs): geometric mean 0.96x; between 0.49x (`alloc`, `json`) and 1.6x
+  for 14 programs, 2.5x for `fib` and 3.1x for `structs`. This replaces "1.9x to 5.7x slower than C" of 3.0.0: the optimizer
+  of the IR route (inlining, range analysis, SROA) landed after those notes were written.
+- New tests: `struct_loop` (6.4M by-value struct calls keep the memory flat) and `bench_default` (every program of `bench/src`
+  is built with a plain `yerux build`, prints the saved output and stays within 4x the memory of the reference plus 64 MB).
+  `bench/run.py` builds with the default route (`--route direct` for the other one), `--all` and `--check` were added.
+
 ## 3.0.0
 
 Yerux has one compiler: the selfhost one, written in Yerux. The Rust implementation and the C backend are gone.

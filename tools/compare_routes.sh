@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Compare the two x86-64 Linux routes of the selfhost driver on the whole corpus (the study in docs/IR-DEFAULT.md):
-#   direct  `yerux-self build` (selfhost/native.yx emits the ELF straight from the AST; falls back to the IR pipeline)
-#   ir      `yerux-self build --native` (lower to IR, optimize, x64 emitter)
+#   direct  `yerux-self build --direct` (selfhost/native.yx emits the ELF straight from the AST; falls back to the IR
+#           pipeline). A driver older than 3.1 has no flag and went direct by default: DIRECT_FLAG= (empty) for it.
+#   ir      `yerux-self build --native` (lower to IR, optimize, x64 emitter): what a plain `yerux build` does since 3.1
 # For each program: how the default route got its executable (D: direct without the library, DL: direct with the
 # library, F: fell back to the IR pipeline), the build time of both routes, whether each result matches the golden
 # (or, without one, the direct result), the run time of each and the size of each executable.
@@ -13,6 +14,8 @@ export LC_ALL=C YERUX_LOCS=1 YX_IO_TEST=hello_env
 ROOT=$PWD
 source tests/native_bin.sh
 Y=${Y:-$(native_bin)}
+DIRECT_FLAG=${DIRECT_FLAG---direct}
+export DIRECT_FLAG
 jobs=3
 [[ ${1:-} == -j ]] && { jobs=$2; shift 2; }
 out=${1:?usage: compare_routes.sh [-j N] OUT.tsv [PROGRAM.yx ...]}; shift
@@ -43,7 +46,7 @@ one() {
     elif timeout 120 "$work/native" "$t/p.ast" -o "$t/x" --user-lines "$((lines + 1))" --source "$file" --library "$stages/runtime/native-library.ast" >/dev/null 2>&1; then class=DL
     fi
   fi
-  a=$(ms); timeout 180 "$Y" build "$file" -o "$t/d.bin" >/dev/null 2>"$t/d.log"; drc=$?; b=$(ms); dbuild=$((b - a))
+  a=$(ms); timeout 180 "$Y" build "$file" $DIRECT_FLAG -o "$t/d.bin" >/dev/null 2>"$t/d.log"; drc=$?; b=$(ms); dbuild=$((b - a))
   a=$(ms); timeout 180 "$Y" build "$file" --native -o "$t/i.bin" >/dev/null 2>"$t/i.log"; irc=$?; b=$(ms); ibuild=$((b - a))
   run() { # exe prefix
     local s e
