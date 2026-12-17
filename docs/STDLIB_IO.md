@@ -1,6 +1,6 @@
 # Standard library I/O (`import std.io`)
 
-Status: implemented (ROADMAP M3, first slice). The Linux x86-64 and AArch64 native backends issue kernel calls directly. The C backend is the test oracle.
+Status: implemented (ROADMAP M3, first slice). The Linux x86-64 and AArch64 native backends issue kernel calls directly.
 
 ```
 import std.io
@@ -13,7 +13,7 @@ fn main() {
 }
 ```
 
-`import std.io` is an ordinary module import (SPEC "Modules") whose source is embedded in the compiler (`stdlib/std/io.yx`, looked up by `stdlib/stdlib.rs` before any file on disk). Items are used qualified: `io.read_line()`, `io.IoError`, `io.IoErrorKind.NotFound`. All functions of an imported module are compiled in, so a program that imports `std.io` links the whole module (a few KB). Programs that do not import it are unaffected: no new run-time state, no new start-up code.
+`import std.io` is an ordinary module import (SPEC "Modules") whose source is embedded in the compiler (`stdlib/std/io.yx`, installed under `runtime/std/` next to the driver and found there before any file on disk). Items are used qualified: `io.read_line()`, `io.IoError`, `io.IoErrorKind.NotFound`. All functions of an imported module are compiled in, so a program that imports `std.io` links the whole module (a few KB). Programs that do not import it are unaffected: no new run-time state, no new start-up code.
 
 ## API
 

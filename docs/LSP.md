@@ -122,7 +122,7 @@ Any other request gets a `-32601` error; an unparsable message is skipped.
 
 ## Tests
 
-`cargo test --test lsp` (`tests/lsp.rs`) starts the binary and talks JSON-RPC to it, one or more tests per
+`tests/lsp_cases.py` (run by `tests/run_all.sh`) starts `yerux lsp` and talks JSON-RPC to it, one or more cases per
 capability: initialize, didOpen, publishDiagnostics (clean, error with its range, fixed, parse error, library
 without main, an import changed in an unsaved buffer), documentSymbol, definition (locals, items, fields, modules,
 match/closure/tuple bindings, `std.*` files, builtins), hover, completion (by receiver type, modules, variants,

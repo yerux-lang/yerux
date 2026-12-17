@@ -3,6 +3,11 @@
 This page describes how the compiler written in Yerux is built and verified. For what it can do today without Rust
 or a C compiler, read [TOOLCHAIN_FREE.md](TOOLCHAIN_FREE.md).
 
+> Since 3.0.0 the Rust compiler and the C backend no longer exist (the tag `rust-last` keeps the Rust sources). Sections of
+> this page that compare with the Rust compiler, or describe `--backend-c`, `YERUX_CC`, `--stage2` or `cargo build`, record the
+> state during the migration (see [MIGRATION-3.0.md](MIGRATION-3.0.md)); they are kept as history and do not describe commands
+> that still work.
+
 ## Self-hosted front end
 
 `selfhost/lexer.yx` lexes Yerux source independently of the Rust compiler.
@@ -151,7 +156,7 @@ ownership fixtures, and principal diagnostic messages on type and ownership
 rejections.
 `tests/run_all.sh` includes the harness.
 
-## C code generation
+## C code generation (historical: the C backend was removed in 3.0.0)
 
 `selfhost/codegen.yx` (removed; this section is historical, the checks live in `types.yx` and `lower.yx`) read the source AST and runs lexical resolution,
 type checking, and ownership checking. The emitter uses binding IDs for
@@ -363,12 +368,12 @@ program the C route can not compile.
 Set `SELFHOST_REJECTIONS=/tmp/rejections.tsv` to retain the first diagnostic
 and category for each unsupported file.
 
-### Migration to the default compiler
+### Migration to the default compiler (done in 3.0.0)
 
-Replacing the Rust compiler as the default needs:
+Replacing the Rust compiler as the default needed:
 
 1. the native backend to build every program the Rust one builds
-   ([current gap](TOOLCHAIN_FREE.md#what-does-not-work-yet));
+   ([current gap](TOOLCHAIN_FREE.md#limits));
 2. a published signed seed, so that a fresh machine does not need Rust;
 3. releases that ship the self-hosted installation;
 4. the surfaces still missing in the standalone Yerux CLI: module objects,
@@ -459,8 +464,7 @@ selfhost implementation. The fixture and 33 standard library modules
 produced identical Markdown and HTML pages and indexes to Rust in a
 byte-for-byte comparison (677 items across 35 modules).
 
-The manual `selfhost-release.yml` builds both Linux archives from a signed binary seed. The `selfhost-elf` CI
-job and the tagged release workflow continue to use Cargo.
+The tagged release workflow builds both Linux archives from the signed binary seed; no CI job uses Cargo.
 
 ### Experimental package metadata tool
 
@@ -494,12 +498,10 @@ dependency, and `lock` writes or verifies the lock. `update` is an alias for `lo
 These commands are also available directly through `yerux-self`. See
 [package commands](PACKAGES.md#port-a-yerux-experimental) for details.
 
-### Compile time
+### Compile time (historical measurement, taken against the Rust compiler before it was removed)
 
 ```bash
-cargo build --release
-bash selfhost/bootstrap.sh target/selfhost
-# bench/selfhost.py (Rust vs selfhost build times) was removed with the Rust compiler
+bash selfhost/bootstrap-native.sh target/selfhost-native   # the Rust build and bench/selfhost.py no longer exist
 ```
 
 On Debian 13, GCC 14.2.0, and an AMD Ryzen 5 4600H, each row is the median of
@@ -573,7 +575,7 @@ The parser's source AST remains local to each file. In particular, source mode u
 identify empty struct literals; for qualified empty literals it uses a known import alias and an uppercase type
 name, because the definition is in another file.
 
-The open gaps against the Rust compiler are what [TOOLCHAIN_FREE.md](TOOLCHAIN_FREE.md#what-does-not-work-yet)
+The open gaps against the Rust compiler are what [TOOLCHAIN_FREE.md](TOOLCHAIN_FREE.md#limits)
 lists for the native route and `tests/selfhost_parity.known` for diagnostics.
 
 ## Self-hosted formatter bootstrap

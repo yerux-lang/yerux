@@ -218,18 +218,16 @@ above are from an earlier native Windows run.
 
 ## Running the compiler on Windows (host support)
 
-The `windows-check` CI job cross-checks the Rust compiler with
-`cargo check --tests --target x86_64-pc-windows-gnu`. The `windows` job runs the compiler on
-`windows-latest` under Git Bash. The VM corpus above measures the generated PE binaries.
+The `windows-selfhost-bundle` and `windows-selfhost` CI jobs build the compiler for Windows from the Linux selfhost compiler and run it on
+`windows-latest` under Git Bash (see [WINDOWS_SELFHOST.md](WINDOWS_SELFHOST.md)). The VM corpus above measures the generated PE binaries.
 
 | Topic | Behaviour |
 |---|---|
 | Native backend on a Windows host | `yerux build prog.yx --native` (and `run`) produce a Windows PE `.exe` (target defaults to `windows` when the host is Windows); the default output name gets `.exe` |
-| C compiler | `$YERUX_CC`, else the first of `cc`, `gcc`, `clang`, `x86_64-w64-mingw32-gcc` that runs. Extra flags: `$YERUX_CC_FLAGS`. MSVC `cl` is not supported (the generated C uses POSIX threads/sockets; MinGW-w64 and clang provide them) |
-| No C compiler | build/run fall back to the native backend with a note; `check`, `c`, `ir`, `fmt`, `lsp` need none |
-| `yerux doctor` | reports the compiler found (or MISSING and why), wine, temp dir, platform, and compiles + runs a program with each backend; exit 1 only if no backend works |
-| Paths and command lines | temp files use `std::env::temp_dir()`; file arguments may contain spaces and either slash; CRLF and BOM sources are accepted (checked by `tests/win_smoke.sh`) |
-| Limits | the native Windows backend reports `not supported on the windows target yet` for unavailable C symbols, explicit C libraries and OS intrinsics; programs using them need the C backend (MinGW) or Linux |
+| C compiler | none is used: the native backend writes the PE itself (`$YERUX_CC` is gone) |
+| `yerux doctor` | reports the compiler found (or MISSING and why), wine, temp dir, platform, and compiles + runs a program with the native backend; exit 1 only if that fails |
+| Paths and command lines | temp files go to the system temp directory; file arguments may contain spaces and either slash; CRLF and BOM sources are accepted (checked by `tests/win_smoke.sh`) |
+| Limits | the native Windows backend reports `not supported on the windows target yet` for unavailable C symbols, explicit C libraries and OS intrinsics; programs using them need Linux |
 
 `tests/win_smoke.sh` runs against the Windows selfhost bundle on Linux with Wine and on Windows with Git Bash. It checks `--version`, `doctor`, `run` on a CRLF
 source in a directory with spaces, the default output name, and native output against the

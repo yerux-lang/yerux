@@ -40,15 +40,14 @@ imports to selfhost `build`, `check`, `run` and `test`. See
 
 ### Build profiles
 
-`yerux build` defaults to the release profile: the C backend uses `-O2`, and the native backend runs its
-optimizer. `--release` selects that behavior explicitly. `--debug` keeps native runtime checks enabled and
-disables native optimization; with the C backend it uses `-O0 -g` so C debuggers can read generated code and
-symbols. Choose only one profile. `--no-opt` remains available as a low-level alias for disabling native
+`yerux build` defaults to the release profile: the native backend runs its optimizer. `--release` selects that
+behavior explicitly. `--debug` keeps native runtime checks enabled and disables native optimization. Choose only one
+profile. `--no-opt` remains available as a low-level alias for disabling native
 optimization.
 
 On Linux x86-64, `--native --dwarf` (and `--debug`, which also turns optimization off) emits DWARF line tables,
 frame unwinding and parameter/local information for `gdb`. `--target aarch64` and `--target windows` do not yet
-emit DWARF; the C backend's `--debug` profile includes C debug symbols and generated `#line` source mappings.
+emit DWARF.
 
 ## Tests: `yerux test`
 

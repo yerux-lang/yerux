@@ -8,8 +8,7 @@ The same Yerux source can be compiled for three targets with the native backend:
 | Windows x86-64 | `yerux build prog.yx --target windows` | console PE32+ `prog.exe`, no linker, no C runtime, Win32 APIs (plus Winsock for `std.net`) |
 | Linux AArch64 | `yerux build prog.yx --target aarch64` | ELF for arm64 |
 
-`--target windows` and `--target aarch64` imply `--native`. The C backend (the default, through `cc`) builds for the
-host. On Linux, `yerux run prog.yx --target windows` runs the `.exe` through `wine` when it is installed.
+`--target windows` and `--target aarch64` select the native backend for that target; a plain `yerux build` builds for the host. On Linux, `yerux run prog.yx --target windows` runs the `.exe` through `wine` when it is installed.
 
 ## What the cross targets cover
 
@@ -34,13 +33,11 @@ both cross targets.
 
 ## The compiler itself on Windows
 
-The compiler is portable Rust. On a Windows host the native backend defaults to the Windows target and produces
-`.exe` files; the C backend uses `$YERUX_CC` or the first of `cc`, `gcc`, `clang` or `x86_64-w64-mingw32-gcc` that
-runs (MinGW-w64 or LLVM, not MSVC). Without any C compiler `build` and `run` fall back to the native backend and say
-so; `check`, `fmt`, `lsp` need none. `yerux doctor` shows what was found.
+The compiler is written in Yerux and runs natively on Windows x86-64 (see [WINDOWS_SELFHOST.md](../WINDOWS_SELFHOST.md)):
+`build` and `run` produce `.exe` files without any C compiler, linker or MinGW. `yerux doctor` shows what was found.
 
 ```sh
-yerux doctor                     # checks both backends by compiling and running a program
+yerux doctor                     # compiles and runs a small program with the native backend
 bash tests/win_smoke.sh          # CRLF sources, paths with spaces, every example through the native backend
 ```
 
