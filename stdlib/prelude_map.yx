@@ -84,6 +84,15 @@ impl Hash for String {
         var h = 5381
         var i = 0
         let n = self.len()
+        // Expand four steps of the same polynomial before reducing. These
+        // are powers of 16777619 modulo 2^31 - 1. Even the largest sum
+        // stays below 2^59, including all four byte contributions.
+        while i <= n - 4 {
+            let high = h * 223388923 + (self.byte(i) + 1) * 1213777449
+            let low = (self.byte(i + 1) + 1) * 637827695 + (self.byte(i + 2) + 1) * 16777619
+            h = (high + low + self.byte(i + 3) + 1) % 2147483647
+            i = i + 4
+        }
         while i < n {
             h = (h * 16777619 + self.byte(i) + 1) % 2147483647
             i = i + 1
@@ -96,6 +105,12 @@ impl Hash for Text {
         let s = String.from(self)
         return s.hash()
     }
+}
+
+// Capacities start at eight and double, so the low bits give the
+// bucket, including for negative user-defined hashes.
+fn std__bucket(h: Int, cap: Int) -> Int {
+    return __and(h, cap - 1)
 }
 
 // Entries live in three parallel lists in insertion order; `slots` is an open-addressing table (linear
@@ -131,7 +146,7 @@ impl<K: Hash + Equal, V> Map<K, V> {
     // Entry number of key `k` whose hash is `h`, or -1.
     fn find_hashed(view self, h: Int, k: view K) -> Int {
         let cap = self.slots.len()
-        var i = h % cap
+        var i = std__bucket(h, cap)
         while true {
             let e = self.slots.get(i)
             if e < 0 {
@@ -159,32 +174,33 @@ impl<K: Hash + Equal, V> Map<K, V> {
 
     fn grow(mut self) {
         let ncap = self.slots.len() * 2
-        var ns = List<Int>.new()
+        // The cached hashes suffice to rebuild every probe chain. Retain
+        // the slot allocation so expansion can reuse the existing buffer.
+        self.slots.clear()
         var i = 0
         while i < ncap {
-            ns.push(-1)
+            self.slots.push(-1)
             i = i + 1
         }
         var e = 0
         while e < self.hashes.len() {
-            var j = self.hashes.get(e) % ncap
-            while ns.get(j) >= 0 {
+            var j = std__bucket(self.hashes.get(e), ncap)
+            while self.slots.get(j) >= 0 {
                 j = j + 1
                 if j == ncap {
                     j = 0
                 }
             }
-            ns.set(j, e)
+            self.slots.set(j, e)
             e = e + 1
         }
-        self.slots = move ns
     }
 
     // Adds the entry, or replaces the value of an existing key (the old value is dropped).
     fn insert(mut self, k: K, v: V) {
         let h = k.hash()
         let old_cap = self.slots.len()
-        var i = h % old_cap
+        var i = std__bucket(h, old_cap)
         while true {
             let e = self.slots.get(i)
             if e < 0 { break }
@@ -199,7 +215,7 @@ impl<K: Hash + Equal, V> Map<K, V> {
         if (self.keys.len() + 1) * 5 > old_cap * 3 {
             self.grow()
             let cap = self.slots.len()
-            i = h % cap
+            i = std__bucket(h, cap)
             while self.slots.get(i) >= 0 {
                 i = i + 1
                 if i == cap {
@@ -216,7 +232,7 @@ impl<K: Hash + Equal, V> Map<K, V> {
     // Removes the slot of entry `e` from the probe table (backward-shift deletion).
     fn del_slot(mut self, e: Int) {
         let cap = self.slots.len()
-        var s = self.hashes.get(e) % cap
+        var s = std__bucket(self.hashes.get(e), cap)
         while self.slots.get(s) != e {
             s = s + 1
             if s == cap {
@@ -234,8 +250,8 @@ impl<K: Hash + Equal, V> Map<K, V> {
             if f < 0 {
                 go = false
             } else {
-                let ideal = self.hashes.get(f) % cap
-                if (j - ideal + cap) % cap >= (j - s + cap) % cap {
+                let ideal = std__bucket(self.hashes.get(f), cap)
+                if __and(j - ideal, cap - 1) >= __and(j - s, cap - 1) {
                     self.slots.set(s, f)
                     s = j
                 }
@@ -247,7 +263,7 @@ impl<K: Hash + Equal, V> Map<K, V> {
     // The slot that holds entry number `from` now holds `to`.
     fn relabel(mut self, from: Int, to: Int) {
         let cap = self.slots.len()
-        var s = self.hashes.get(from) % cap
+        var s = std__bucket(self.hashes.get(from), cap)
         while self.slots.get(s) != from {
             s = s + 1
             if s == cap {
