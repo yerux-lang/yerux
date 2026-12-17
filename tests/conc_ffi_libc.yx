@@ -1,0 +1,48 @@
+// mode: run
+// Threads calling into the C library at the same time: each keeps its own errno and its own malloc state.
+link "libc.so.6"
+
+extern "C" {
+  fn close(fd: Int32) -> Int32
+  fn open(path: Text, flags: Int32) -> Int32
+  fn __errno_location() -> Ptr<UInt8>
+  fn malloc(size: UInt64) -> Ptr<UInt8>
+  fn free(block: Ptr<UInt8>)
+}
+
+fn work(id: Int) -> Int {
+  var wrong = 0
+  var round = 0
+  while round < 3000 {
+    unsafe {
+      // EBADF (9) for the even threads, ENOENT (2) for the odd ones
+      var wanted = 9
+      if id % 2 == 0 {
+        close(-1)
+      } else {
+        open("/nonexistent/claude/dir", 0)
+        wanted = 2
+      }
+      let size = (round % 7 + 1) * 24 + id
+      let block = malloc(size.to_uint64())
+      block.write(id.to_uint8())
+      if __errno_location().read().to_int() != wanted { wrong = wrong + 1 }
+      if block.read().to_int() != id { wrong = wrong + 1 }
+      free(block)
+    }
+    round = round + 1
+  }
+  return wrong
+}
+
+fn main() {
+  var total = 0
+  scope {
+    let a = spawn move || work(0)
+    let b = spawn move || work(1)
+    let c = spawn move || work(2)
+    let d = spawn move || work(3)
+    total = a.join().unwrap() + b.join().unwrap() + c.join().unwrap() + d.join().unwrap()
+  }
+  print(total)
+}
