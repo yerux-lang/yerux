@@ -840,7 +840,6 @@ fn free_list(a: mut Asm) {
 // or are bumped out of an arena; larger ones have their own mapping.
 fn emit_heap(a: mut Asm, rt: view Runtime) {
   let out_of_memory = label(a)
-  let locked_out = label(a)
   let large = label(a)
   let bump = label(a)
   let arena = label(a)
@@ -895,7 +894,7 @@ fn emit_heap(a: mut Asm, rt: view Runtime) {
   imm32(a, ARENA)
   map_pages(a)
   op(a, "5e 48 85 c0")
-  jcc(a, 8, locked_out)
+  jcc(a, 8, out_of_memory)
   constant(a, RDX, DATA)
   op(a, "48 89 02 48 05")
   imm32(a, ARENA)
@@ -913,12 +912,10 @@ fn emit_heap(a: mut Asm, rt: view Runtime) {
   op(a, "48 89 30 48 83 c0 08")
   if rt.debug { count(a, ALLOCATIONS) }
   op(a, "c3")
-  bind(a, locked_out)
-  unlock(a, HEAP_LOCK)
+  // No recovery or cleanup can safely allocate after heap exhaustion.
   bind(a, out_of_memory)
   write_text(a, 2, "panic: out of memory\n")
-  no_position(a)
-  jmp(a, rt.panic_exit)
+  exit_with(a, 101)
 
   // free: rdi payload, null is ignored
   let nothing = label(a)

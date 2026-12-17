@@ -165,6 +165,7 @@ AUX=(
   "json|bash tests/json.sh"
   "ffi_native|bash tests/ffi_native.sh"
   "stack_overflow|bash tests/stack_overflow.sh"
+  "heap_oom|bash tests/heap_oom.sh"
   "fmt|bash tests/fmt.sh"
   "sumtool|bash tests/sumtool.sh"
   "datatool|bash tests/datatool.sh"

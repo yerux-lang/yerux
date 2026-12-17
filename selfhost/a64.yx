@@ -470,18 +470,18 @@ fn unlock_heap(a: mut Asm) {
 
 // Each block starts with its size. Small blocks share arenas and use power-of-two
 // classes (16 through 65536 bytes); large blocks keep their own mappings.
-fn runtime_heap(a: mut Asm, p: view ir.Program) {
+fn runtime_heap(a: mut Asm) {
   let large = label(a)
   let classify = label(a)
   let bump = label(a)
   let new_arena = label(a)
   let small_done = label(a)
-  let small_oom = label(a)
+  let oom = label(a)
   bind(a, a.allocate)
   compare_zero(a.code, 0)
-  panic_if(a, 11, "out of memory", p, 0)
+  jump_if(a, 11, oom)
   a.code.push(0xb1002000) // adds x0, x0, #8 (include the header)
-  panic_if(a, 6, "out of memory", p, 0)
+  jump_if(a, 6, oom)
   constant(a.code, 1, HEAP_SMALL_MAX)
   a.code.push(0xeb01001f) // cmp x0, x1
   jump_if(a, 8, large)
@@ -526,23 +526,27 @@ fn runtime_heap(a: mut Asm, p: view ir.Program) {
   constant(a.code, 1, HEAP_ARENA)
   heap_map(a.code)
   compare_zero(a.code, 0)
-  jump_if(a, 11, small_oom)
+  jump_if(a, 11, oom)
   constant(a.code, 4, HEAP_STATE)
   store_at(a.code, 0, 4, 0)
   a.code.push(0x8b010005) // add x5, x0, x1
   store_at(a.code, 5, 4, 1)
   mov(a.code, 1, 9)
   jump(a, bump)
-  bind(a, small_oom)
-  unlock_heap(a)
-  compare_zero(a.code, 0)
-  panic_if(a, 11, "out of memory", p, 0)
+  // Avoid locks and worker recovery on OOM. Cleanup can itself allocate.
+  bind(a, oom)
+  let message = String.from("panic: out of memory\n")
+  let start = data_string(a, message)
+  address(a, 1, start)
+  constant(a.code, 2, message.len())
+  emit_write(a, 2)
+  emit_exit(a.code, 101)
 
   bind(a, large)
   mov(a.code, 1, 0)
   heap_map(a.code)
   compare_zero(a.code, 0)
-  panic_if(a, 11, "out of memory", p, 0)
+  jump_if(a, 11, oom)
   a.code.push(0xf9000001) // str x1, [x0]
   a.code.push(0x91002000) // add x0, x0, #8
   a.code.push(0xd65f03c0) // ret
@@ -1797,7 +1801,7 @@ fn generate(p: view ir.Program, stage_stack: Bool) -> List<UInt8> {
   for i in 0..p.functions.len() { function(a, p, i) }
   runtime_print_int(a)
   runtime_print_bool(a)
-  runtime_heap(a, p)
+  runtime_heap(a)
   runtime_threads(a, p)
   if a.threaded {
     runtime_lock(a, a.print_lock, a.print_unlock, PRINT_LOCK)
