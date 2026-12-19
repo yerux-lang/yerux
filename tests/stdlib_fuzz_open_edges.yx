@@ -1,0 +1,17 @@
+import std.fmt
+import std.json
+import std.text
+
+fn main() {
+  print(text.replace("ab", "", "-"))
+  print(fmt.hex_padded(-255, 6))
+  print(fmt.fixed(1.15, 1))
+  match json.parse("9223372036854775808") {
+    Ok(_) => { print("accepted") }
+    Err(_) => { print("rejected") }
+  }
+  match json.parse("1e999") {
+    Ok(_) => { print("accepted") }
+    Err(_) => { print("rejected") }
+  }
+}

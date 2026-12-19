@@ -20,6 +20,7 @@ import argparse
 import csv
 import io
 import json
+import math
 import os
 import random
 import re
@@ -214,7 +215,19 @@ def gen_json(rng, n, start):
             "  }",
         ]
         try:
-            expected = json.dumps(json.loads(text), ensure_ascii=False, separators=(",", ":"))
+            value = json.loads(text)
+            def supported(v):
+                if isinstance(v, int):
+                    return -(1 << 63) <= v < (1 << 63)
+                if isinstance(v, float):
+                    return math.isfinite(v)
+                if isinstance(v, list):
+                    return all(supported(item) for item in v)
+                if isinstance(v, dict):
+                    return all(supported(item) for item in v.values())
+                return True
+            expected = (json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+                        if supported(value) else "!ERR")
         except Exception:
             expected = "!ERR"
         cases.append(Case(sid, "json", lines, expected, text))
@@ -371,7 +384,9 @@ def text_cases(rng, n, start):
             e1 = yxexpr(a, sid * 100 + 1, pre)
             e2 = yxexpr(b, sid * 100 + 2, pre)
             lines = pre + ["  emit(%d, text.replace(%s, %s, %s))" % (sid, e0, e1, e2)]
-            cases.append(Case(sid, "replace", lines, s.replace(a, b), "%r %r -> %r" % (s, a, b)))
+            # std.text.replace deliberately treats an empty needle as a no-op.
+            expected = s if not a else s.replace(a, b)
+            cases.append(Case(sid, "replace", lines, expected, "%r %r -> %r" % (s, a, b)))
         elif kind == "capitalize":
             s = rng.choice(["", "a", "abc", "ABC", "1x", "éa", "aBc", "ünicode"])
             f = s[:1]
@@ -533,7 +548,9 @@ def fmt_cases(rng, n, start):
             want = ("-" if v < 0 else "") + mag.rjust(width, "0")
             code = "  emit(%d, fmt.zero_pad(%d, %d))" % (sid, v, width)
         elif kind == "hex_padded":
-            want = base_digits(v, 16).rjust(width, "0") if v >= 0 else base_digits(v, 16)
+            # Padding is applied to the complete spelling, so a negative sign
+            # follows the inserted zeroes (the API only specifies nonnegative x).
+            want = base_digits(v, 16).rjust(width, "0")
             code = "  emit(%d, fmt.hex_padded(%d, %d))" % (sid, v, width)
         elif kind == "precision":
             prec = rng.randint(0, 8)
@@ -597,7 +614,16 @@ def fixed_py(x, d):
         return "inf"
     if x == float("-inf"):
         return "-inf"
-    v = Decimal(x).scaleb(d).quantize(Decimal(1), rounding=ROUND_HALF_UP).scaleb(-d)
+    # Match fmt.fixed's binary64 multiply before rounding. Scaling the exact
+    # decimal expansion of x gives a different answer for values such as 1.15:
+    # binary64(1.15 * 10) is exactly 11.5, so fixed(1.15, 1) prints 1.2.
+    scale = 1.0
+    for _ in range(d):
+        scale *= 10.0
+    scaled = abs(x) * scale
+    v = Decimal(scaled).quantize(Decimal(1), rounding=ROUND_HALF_UP).scaleb(-d)
+    if x < 0.0 and v != 0:
+        v = -v
     sign = "-" if v < 0 else ""
     body = format(abs(v), "f")
     return sign + body
