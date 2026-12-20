@@ -2670,7 +2670,7 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let name = ast.name_at(tree, node, 0)
   let arguments = ast.child(tree, node, 1)
   let id = l.bound.identities.at(node)
-  if id >= 0 {
+  if id >= 0 && type_terms.substitute(l.checked.bindings.at(id), l.current_sub).starts_with("fn(") {
     let ty = type_terms.substitute(l.checked.bindings.at(id), l.current_sub)
     let lent = callback_loans(l, ty)
     let result = expression_type(l, node)
@@ -8943,7 +8943,8 @@ fn request_library(name: view String, pending: mut List<Instance>, seen: mut Lis
 }
 
 fn function_target(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: view String) -> Int {
-  if l.bound.identities.at(node) >= 0 { return -1 }
+  let id = l.bound.identities.at(node)
+  if id >= 0 && type_terms.substitute(l.checked.bindings.at(id), l.current_sub).starts_with("fn(") { return -1 }
   let math = library_math(l, tree, node, name)
   if math != name { return named_target(l, math) }
   if name == "std__fmt_val" { return named_target(l, format_instance(l, tree, node)) }

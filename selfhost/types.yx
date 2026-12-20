@@ -5243,6 +5243,16 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
       read_binding(types, id, n)
       let ty = String.from(types.bindings.at(id))
       sig = value_signature(types, ty)
+      // A non-callable local does not hide a same-named function in call syntax.
+      // This also applies when `let` inferred the local type (the binding pass
+      // cannot know that type yet). Callable locals still take precedence.
+      if sig < 0 {
+        let named = signature_index(types, n, false)
+        if named >= 0 {
+          sig = named
+          types.identities.set(index, -1)
+        }
+      }
       if sig < 0 && ty != "?" {
         issue(types, "'{n}' is a variable of type {ty}, not a function, so it cannot be called")
         note(types, "only function values (closures and function names) can be called with `name(args)`")

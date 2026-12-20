@@ -56,7 +56,10 @@ declaration``, which is a misleading message; the name is reserved in practice (
 
 Built-in names (`print`, `assert`, `assert_eq`, `panic`, `Some`, `None`, `Ok`, `Err`, `sqrt`,
 ...) are ordinary functions or prelude items, not keywords. They can be shadowed by a
-local binding.
+local binding. In a direct call such as `name(args)`, a same-named local takes precedence only
+when its type is callable; a non-callable local (including one inferred by `let`) does not hide
+the function. The local remains available as a value in other expressions
+(`tests/call_global_fn_shadowed_by_variable.yx`).
 
 ### 1.3 Literals
 
