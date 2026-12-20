@@ -4,11 +4,11 @@ The same Yerux source can be compiled for three targets with the native backend:
 
 | Target | Command | Output |
 |---|---|---|
-| Linux x86-64 (default) | `yerux build prog.yx --native` | ELF executable, no linker, no libc |
+| Linux x86-64 (default) | `yerux build prog.yx` | ELF executable through the optimizing IR pipeline |
 | Windows x86-64 | `yerux build prog.yx --target windows` | console PE32+ `prog.exe`, no linker, no C runtime, Win32 APIs (plus Winsock for `std.net`) |
 | Linux AArch64 | `yerux build prog.yx --target aarch64` | ELF for arm64 |
 
-`--target windows` and `--target aarch64` select the native backend for that target; a plain `yerux build` builds for the host. On Linux, `yerux run prog.yx --target windows` runs the `.exe` through `wine` when it is installed.
+`--target windows` and `--target aarch64` cross-compile from a supported host; a plain `yerux build` builds for the host. On Linux, `yerux run prog.yx --target windows` runs the `.exe` through `wine` when it is installed.
 
 ## What the cross targets cover
 
@@ -29,7 +29,8 @@ error: native backend: raw system call 88 (used by function 'std__fs__symlink') 
 ```
 
 Pure computation, `String`, `List`, `Map`, closures, generics, traits, `print`, files, sockets and threads work on
-both cross targets.
+both cross targets. Optimization behavior is described in [the CLI reference](../CLI.md#build): the IR pipeline is
+the default, while `--direct` opts into the AST emitter on Linux x86-64.
 
 ## The compiler itself on Windows
 

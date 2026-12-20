@@ -4,7 +4,7 @@
 usage: python3 tests/a64_emu.py [--network | --system | --process | --threads | --ffi | --qemu] [--debug-alloc] [-j N] [-k SUBSTR] [files.yx ...]
   default: every examples/*.yx and tests/*.yx that the native backend accepts (the e*.yx error programs are
   skipped). Per program the emulated aarch64 build must match tests/expected/<name>.out/.code (stdout, exit code)
-  and the x86-64 native build's stderr. The AArch64 worker TLS test uses the C backend as its reference.
+  and the x86-64 native build's stderr. The worker TLS fixture uses its frozen stdout, exit-code, and panic goldens.
   Unicorn fixtures also check instruction decoding in capstone.
   --network : run just the socket tests, using qemu-aarch64 for real Linux TCP.
   --system : run the console, filesystem, environment, and time fixtures under qemu-aarch64.

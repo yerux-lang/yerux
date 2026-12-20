@@ -1,9 +1,8 @@
 # Yerux master roadmap (M1..M12)
 
-> **Status note:** the milestone table is a direction and effort estimate; the section "Measured status" below
-> counts what exists in this repository (version 0.9.0-rc1), deliverable by deliverable, with the evidence for each
-> count. The compiler has a C backend (default, the test oracle, needs `cc`) and a native backend (x86-64 Linux; AArch64
-> Linux and Windows PE with documented limits). Framework milestones M4-M6 and M8-M11 have not been started.
+> **Status note:** the milestone table is a long-term direction and effort estimate. The section "Measured status"
+> below is a historical snapshot from version 0.9.0-rc1, not a description of the current compiler. Yerux 3.1.0 is
+> self-hosted and uses optimizing IR by default; see [BACKEND.md](BACKEND.md) for current target support.
 
 Tracks: **L** language, **B** compiler/backend, **S** stdlib, **T** tooling, **P** platform layer, **R** rendering, **F** framework. Effort in person-months (pm) for one experienced engineer; see FFI.md and RENDERING.md for the basis. Cumulative totals assume strictly serial work; many items can overlap.
 
@@ -28,7 +27,7 @@ graph.
 
 | M | Name | Contents | Depends on | Effort | Done when |
 |---|---|---|---|---|---|
-| **M1** | Native backend foundations | x86-64 Linux native backend, register allocation, structs/enums/match, borrows, allocator and drop glue are implemented. AArch64 Linux covers core IR, OS services and the thread runtime. Windows PE support is present with documented limitations. C remains the default backend and test oracle. | substantially complete | — | See `BACKEND.md` for supported features and target-specific gaps. |
+| **M1** | Native backend foundations | x86-64 Linux, AArch64 Linux and Windows PE emitters are implemented with documented platform gaps. `yerux build` uses optimizing IR by default; the AST emitter is an x86-64 Linux opt-in. | substantially complete | — | See `BACKEND.md` for supported features and target-specific gaps. |
 | **M2** | Systems types and language core | Sized integers, `Float`/`Float32`, `Ptr<T>` construction, `String`, generic `List<T>`, `Option`/`Result`/`?`, modules, formatting, ranges, compile-time evaluation, fixed-size arrays `[T; N]` and second-class slices `view [T]`/`mut [T]` are implemented (docs/ARRAYS.md: owned elements, `==`/`print`, `const` items, `const N: Int` parameters, chunks/windows/split_at, arrays in comptime). | substantially complete | — | See `SPEC.md` and `docs/STDLIB.md`. |
 | **M3** | Stdlib core + FFI | `std.io` has an implemented first slice, extended by `std.fs` (directories, metadata), `std.env` and the clocks/calendar of `std.time` (Linux x86-64 and AArch64 native + C backend), then by file handles (explicit close), binary/buffered I/O, links, `env.set` and `time.Duration` (docs/STDLIB_SYSTEM.md), and `std.process` on both Linux native targets and C (docs/STDLIB_PROCESS.md). C FFI works through the C backend and eager dynamic ELF imports on both Linux native targets. `std.net` provides TCP sockets with configurable timeouts and endpoint queries (docs/NET.md) and `std.http` a small HTTP/1.1 client; also `std.log`, `std.kv`, `std.compress` (run-length), `std.unicode`, `std.sync`, and the text/encoding/regex/csv/toml/hash/sort/iter/collections modules (docs/STDLIB.md). The broader syscall, polling and capability design remains future work. | partial | — | See `docs/STDLIB_IO.md` and `docs/FFI.md`. |
 | **M4** | Window + pixels (Linux) | Wayland client from scratch, memfd+shm, xdg-shell, events; first CPU fill; headless Weston CI + golden images | M3 (sockets only; no FFI needed) | 3-5 | Solid-colour window, closes cleanly |
