@@ -1,16 +1,18 @@
-# Study: should the IR pipeline be the default route on Linux x86-64?
+# Historical study: making the IR pipeline the default on Linux x86-64
 
-Status: study for 3.1, nothing changed. Data taken on `main` 19966d92 (3.0.0) with the compiler built from the signed seed, on a
+**Status for 3.1.0: complete.** Plain `yerux build` now uses the optimizing IR pipeline; `--direct` opts into the AST
+emitter on Linux x86-64. This document's measurements and route counts below describe the pre-3.1 decision study,
+not the current default. Data was taken on `main` 19966d92 (3.0.0) with the compiler built from the signed seed, on a
 shared 12-CPU machine (load average 6 to 9 while measuring), so absolute times are noisy; ratios and counts are what to read.
 Reproduce with `tools/compare_routes.sh -j 3 OUT.tsv` (the corpus) and `python3 tools/bench_routes.py` (the `bench/` programs).
 
 ## The two routes
 
-| | direct (default) | IR (`--native`) |
+| | direct (`--direct`, opt-in) | IR (default) |
 |---|---|---|
-| command | `yerux build FILE` | `yerux build FILE --native` (also `--debug`, `--dwarf`, `--no-opt`, `--target`) |
+| command | `yerux build FILE --direct` | `yerux build FILE` (also `--debug`, `--dwarf`, `--no-opt`, `--target`) |
 | path | linked AST -> `selfhost/native.yx` -> ELF | linked AST -> `lower` stage (IR, inlining, range analysis, SROA) -> `x64` stage -> ELF |
-| used by | Linux x86-64 only | the default on AArch64 and Windows, and for `bench/run.py` |
+| used by | Linux x86-64 only | the default on supported targets |
 | falls back to the other | yes: when `native.yx` answers "unsupported", the driver goes through IR | no |
 
 The direct route first tries the program without the library AST; if `native.yx` refuses it ("unsupported: method String.split"), it is run
@@ -86,8 +88,10 @@ Executable size: 32.3 MB direct against 36.3 MB IR over the corpus (IR +12%, mos
 | textops | 151 | 168 | 0.141 | 0.081 | 0.58 | yes |
 
 The IR route is faster on 15 of 17 programs, between 1.1x and 5.3x (geometric mean 2.4x), about equal on `binary_trees` (IR 9% slower) and, for `structs`, the direct one does not finish.
-**The "1.9x to 5.7x slower than C" in the 3.0.0 notes was measured with `bench/run.py`, which builds with `--native`: users who run a plain `yerux build` get the direct
-route, which is slower than that.** (The C times in `bench/baseline.json` come from another machine, so a ratio to C is not repeated here.)
+**Historical note:** the "1.9x to 5.7x slower than C" in the 3.0.0 notes was measured with `bench/run.py`, which
+used the IR route explicitly. At that time plain `yerux build` selected the direct emitter; this changed in 3.1.0,
+when the optimizing IR route became the default. (The C times in `bench/baseline.json` come from another machine,
+so a ratio to C is not repeated here.)
 
 ## 3. What the IR pipeline lacks to be the default
 
@@ -105,7 +109,8 @@ a few modes:
 
 ## Recommendation
 
-**Make the IR route the default on Linux x86-64, and keep the direct emitter only as an opt-in fast path until it is fixed or removed.**
+**Historical recommendation, completed in 3.1.0:** make the IR route the default on Linux x86-64 and keep the
+direct emitter as an opt-in path.
 
 1. Correctness and maintenance: today the default has two routes with different behavior (the leak above, the crashes of `native.yx`), half of the programs
    already depend on the IR pipeline's library for the direct route to work, and AArch64 and Windows only have IR. One route means one set of bugs.
@@ -116,7 +121,7 @@ a few modes:
 Not recommended: porting inlining, range analysis and SROA to the direct emitter. It would duplicate in `native.yx` what `lower`/`x64` already do, on an emitter that
 works from the AST without the IR those passes need, and it would leave the library problem (53% of programs) unsolved.
 
-Suggested order for 3.1: (a) fix the by-value struct leak and the `native.yx` crash in the direct emitter, or accept deleting it; (b) cache/prune the library in `lower`;
+Historical implementation order: (a) fix the by-value struct leak and the `native.yx` crash in the direct emitter, or accept deleting it; (b) cache/prune the library in `lower`;
 (c) flip `direct_ast` in `selfhost/yerux-self.yx` to opt-in (`--direct`), regenerate goldens, run `tests/ci.sh`; (d) add a long-running by-value struct test and run
 the `bench/` programs in CI so a regression in either route shows.
 

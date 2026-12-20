@@ -3,6 +3,7 @@
 `yerux build prog.yx --target windows [-o prog.exe] [--native-debug-alloc] [--no-opt]` writes a console
 `.exe` with no linker, no libc and no C runtime. `--target windows` implies `--native`; the default output
 name gets `.exe`. `yerux run ... --target windows` runs the result through `wine` when it is not on Windows.
+The 3.1.0 driver uses the optimizing IR pipeline by default; `--native` remains accepted as a compatibility flag.
 
 The IR -> x86-64 code generator is the same as on Linux (`src/x64.rs`). Only the OS boundary is
 abstracted by `x64::Os::{Linux, Windows}`. The compiler checks reachable code for PE support,

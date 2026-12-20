@@ -36,7 +36,7 @@ installed with the binary (`yerux new app` + `yerux run` and `yerux test` work f
 ```sh
 yerux run examples/01_lists.yx            # native ELF with the selfhost driver
 yerux check examples/01_lists.yx          # type and ownership check only
-yerux build examples/01_lists.yx --native -o lists
+yerux build examples/01_lists.yx -o lists
 yerux new app && cd app && yerux run      # a project: yerux.toml + src/main.yx
 yerux test tests/test_cmd/pass.yx         # the `test "name" { .. }` blocks of one file (no FILE: the project's)
 yerux fmt --check .                       # the files the formatter would rewrite
@@ -66,7 +66,8 @@ The VS Code extension lives in `editors/vscode`.
   [iterators](docs/ITERATORS.md), [errors](docs/ERRORS.md), [concurrency](docs/CONCURRENCY.md),
   [arrays and slices](docs/ARRAYS.md), [ranges](docs/RANGES.md), [compile-time evaluation](docs/COMPTIME.md),
   [FFI](docs/FFI.md), [packages](docs/PACKAGES.md).
-- 3.0.0: [retiring the Rust compiler and the C backend](docs/MIGRATION-3.0.md) (released).
+- 3.1.0: optimizing IR is the default build route; see the [release notes](CHANGELOG.md) and the historical
+  [3.0 migration record](docs/MIGRATION-3.0.md).
 - Without Rust or `cc`: [what works, what does not, and the binary seed](docs/TOOLCHAIN_FREE.md).
 - Tools: [language server](docs/LSP.md) and [VS Code extension](editors/vscode/README.md), [self-hosting](docs/SELFHOST.md),
   [running the test suite](docs/TESTING.md), [performance](docs/PERF.md).

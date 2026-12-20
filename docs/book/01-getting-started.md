@@ -7,7 +7,7 @@ compiler. Install a release, or build the compiler from the signed seed pinned i
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | sh   # into ~/.local/bin
 export PATH="$HOME/.local/bin:$PATH"                                                  # if it is not there yet
-yerux --version                  # yerux 2.3.0 (or the release you installed)
+yerux --version                  # yerux 3.1.0 (or the release you installed)
 yerux doctor                     # what this installation can do
 ```
 

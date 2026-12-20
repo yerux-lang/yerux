@@ -411,11 +411,10 @@ target/selfhost/yerux-self run main.yx
 target/selfhost/yerux-self test
 ```
 
-The driver links an AST and tries the installed direct emitter (`native`) for ordinary Linux x86-64 builds.
-The native IR route runs `lower` and the selected ELF emitter (`x64` or `a64`). They read
-`runtime/native-library.ast` and emit a Linux ELF without invoking `cc` or `rustc`.
-The native pipeline currently emits unoptimized code. Use a separate installation
-from the C bootstrap or install both into the same directory to have both backends.
+The driver uses the optimizing IR pipeline for ordinary builds: it runs `lower` and the selected ELF emitter
+(`x64` or `a64`). On Linux x86-64, `--direct` opts into the AST emitter and can fall back to IR for unsupported
+programs. Both routes read `runtime/native-library.ast` and emit native executables without invoking `cc` or
+`rustc`.
 The Linux CI job `selfhost-elf` runs `tests/selfhost_elf_fixedpoint.sh`, which
 compares two successive generations of the compiler executables byte for byte.
 It then runs `tests/selfhost_cli.sh` against the second generation with a PATH

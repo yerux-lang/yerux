@@ -1,6 +1,6 @@
 # Yerux Guide
 
-A one-page tour of the Yerux language (1.1.0, the version in `VERSION`; `yerux --version`). For a progressive tutorial see [The Yerux Book](book/README.md). Every `yx` code block in this guide is a complete program: save it as `first.yx` (the name section 1 uses) and run `yerux run first.yx` (or `yerux run first.yx --native`). The programs were run on both backends and the comments show their real output.
+A one-page tour of the Yerux language. The compiler version is in `VERSION` and is shown by `yerux --version` (3.1.0). For a progressive tutorial see [The Yerux Book](book/README.md). Every `yx` code block in this guide is a complete program: save it as `first.yx` (the name section 1 uses) and run `yerux run first.yx`. The programs use the self-hosted compiler and the comments show their real output.
 
 ---
 
@@ -1217,8 +1217,8 @@ fn main() {
 ## 23. Running the Compiler
 
 ```bash
-yerux --version                      # yerux 3.0.0 (the installed release)
-yerux doctor                         # C compiler, wine, both backends: what this installation can do
+yerux --version                      # yerux 3.1.0 (the installed release)
+yerux doctor                         # what this installation can do
 yerux check file.yx                  # type-check only
 yerux ir file.yx                     # print the optimised IR (--full: with literals, externs, locations)
 yerux build file.yx -o out           # compile to a native binary (no C compiler needed)

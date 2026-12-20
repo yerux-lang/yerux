@@ -40,10 +40,10 @@ imports to selfhost `build`, `check`, `run` and `test`. See
 
 ### Build profiles
 
-`yerux build` defaults to the release profile: the native backend runs its optimizer. `--release` selects that
-behavior explicitly. `--debug` keeps native runtime checks enabled and disables native optimization. Choose only one
-profile. `--no-opt` remains available as a low-level alias for disabling native
-optimization.
+`yerux build` uses the optimizing IR pipeline by default. `--release` selects the release profile explicitly;
+`--debug` keeps runtime checks enabled and disables IR optimization. `--no-opt` also disables IR optimization.
+On Linux x86-64, `--direct` opts into the AST-to-ELF emitter; the driver can fall back to IR for unsupported
+programs. `--native` is accepted for compatibility and does not select a separate backend.
 
 On Linux x86-64, `--native --dwarf` (and `--debug`, which also turns optimization off) emits DWARF line tables,
 frame unwinding and parameter/local information for `gdb`. `--target aarch64` and `--target windows` do not yet
@@ -108,11 +108,10 @@ If `yerux` is not on the `PATH` VS Code sees, set `yerux.serverPath`. Full desig
 
 ## Self-hosting
 
-The released compiler is a Rust program. `selfhost/` holds a second one written in Yerux, with its own driver,
-`yerux-self`: it checks, builds native executables, runs tests, formats, documents, manages packages and serves the
-language server, and it rebuilds itself. Its stages are compared with the Rust ones on the files of the repository,
-and it does not yet build every program. See [using Yerux without Rust or cc](../TOOLCHAIN_FREE.md) for what works
-and [SELFHOST.md](../SELFHOST.md) for how it is verified.
+The 3.1.0 release is the self-hosted compiler. `selfhost/` contains its driver, `yerux-self`: it checks and builds
+native executables, runs tests, formats, documents, manages packages and serves the language server. It rebuilds
+itself from the signed seed. See [using Yerux without Rust or cc](../TOOLCHAIN_FREE.md) and
+[SELFHOST.md](../SELFHOST.md) for the supported workflows and verification.
 
 ## Keeping this book honest
 
