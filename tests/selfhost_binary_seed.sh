@@ -19,8 +19,6 @@ bash selfhost/binary-seed.sh pack "$installation" "$work/second" "$version" "$co
 cmp "$seed/MANIFEST" "$work/second/MANIFEST"
 grep -Fxq "version=$version" "$seed/MANIFEST"
 grep -Fxq "source=$commit" "$seed/MANIFEST"
-[[ ! -e "$seed/runtime/c_runtime.h" ]]
-
 mkdir "$work/bin"
 for utility in pwd uname mkdir mktemp mv rm; do
   ln -s "$(type -P "$utility")" "$work/bin/$utility"

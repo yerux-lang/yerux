@@ -17,11 +17,11 @@ Status: living document. Decisions made with the project owner (Yerson Vizcaino)
 | Evaluation order | Left to right, defined by the spec |
 | Numbers | `Int`=Int64, sized ints `Int8..UInt64` (checked, panic on overflow), `Float`/`Float32` (IEEE, NaN/inf defined, never UB); no implicit conversions, explicit checked `to_xxx()` / `truncate_xxx()` / `wrapping_xxx()`; math written in Yerux, no libm; shortest round-trip float printing identical on every backend (SPEC "Numbers") **[decided]** |
 
-## 2. What we take from C, Rust and Go — and how Yerux does it better
-**From C** — control, simplicity, predictable layout, tiny runtime.
+## 2. What we take from native, compiler and Go — and how Yerux does it better
+**From native** — control, simplicity, predictable layout, tiny runtime.
 Better: no undefined behaviour (every operation has a defined result), no preprocessor, modules instead of headers, no implicit conversions.
 
-**From Rust** — ownership, enums with payloads, exhaustive `match`, `Option`/`Result` instead of null/exceptions, `?`, traits, zero-cost abstractions.
+**From compiler** — ownership, enums with payloads, exhaustive `match`, `Option`/`Result` instead of null/exceptions, `?`, traits, zero-cost abstractions.
 Better: no lifetimes, error messages that say how to fix the problem, much faster compilation, a smaller and auditable `unsafe`.
 
 **From Go** — one tool (`build`, `run`, `test`, `fmt`), very fast compiles, one-command cross compilation, a single code format, built-in tests, useful standard library, `defer`.
@@ -46,7 +46,7 @@ Better: no `nil`, generics from the start, real sum types, no data races in shar
 5. Range integers `Int<lo..hi>`.
 6. Threads + `Shared/Locked/Atomic` + `parallel for`.
 7. `comptime`, explicit allocators (comptime blocks and const evaluation done; explicit allocators open).
-8. Compiler self-hosting and tooling: self-hosted front end and C emitter match 431/447 candidates (96.4%) with byte-identical bootstrap; DWARF debug info (`--native --dwarf`) with gdb stack unwinding and parameter/local inspection.
+8. Compiler self-hosting and tooling: self-hosted front end and native emitter match 431/447 candidates (96.4%) with byte-identical bootstrap; DWARF debug info (`--native --dwarf`) with gdb stack unwinding and parameter/local inspection.
 Specs for 5–7 and signals live in docs/ (written ahead of the implementation):
 
 | Spec | Covers |
@@ -62,4 +62,4 @@ Dependencies between them: SIGNALS uses closures, CONCURRENCY's `@thread_bound`/
 
 A `Box<dyn Trait>` is one owning pointer to a heap cell. The cell starts with a header containing a data pointer and a pointer to a shared read-only vtable, followed by the concrete payload. This keeps existing Box and List ownership and layout rules. Borrowing the object lends the header under the existing second-class borrow rules.
 
-The vtable for each trait and concrete type pair starts with concrete drop glue, followed by method entries in trait declaration order. The native images encode entries as table-relative code displacements. C uses function pointers to wrappers that accept the erased data pointer. Native lowering uses the existing indirect-call convention, with an adapter for Copy scalar receivers passed by value. The drop entry releases the payload's owned fields and the ordinary Box drop frees the cell.
+The vtable for each trait and concrete type pair starts with concrete drop glue, followed by method entries in trait declaration order. The native images encode entries as table-relative code displacements. native uses function pointers to wrappers that accept the erased data pointer. Native lowering uses the existing indirect-call convention, with an adapter for Copy scalar receivers passed by value. The drop entry releases the payload's owned fields and the ordinary Box drop frees the cell.

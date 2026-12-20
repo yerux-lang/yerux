@@ -1073,7 +1073,7 @@ class Runner:
                 except OSError:
                     pass
             if self.a64:
-                # Use the same emulator as the full a64 suite, but compare directly with this program's C result.
+                # Use the same emulator as the full a64 suite, but compare directly with this program's native result.
                 import a64_emu
                 a64tmp = os.path.join(self.tmp, f"p{u}_a64")
                 os.makedirs(a64tmp)
@@ -1117,7 +1117,7 @@ def leak_check(runner, lines, *, require_success=False):
 
 
 def mismatch_key(res):
-    """Which (backend, field) pairs differ from the C reference; None when all agree."""
+    """Which (backend, field) pairs differ from the native reference; None when all agree."""
     ref = res["opt"]
     key = []
     for name, v in res.items():

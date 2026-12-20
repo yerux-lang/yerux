@@ -36,7 +36,7 @@ works for static files and echo bodies sent by a loopback peer.
 
 Static path components allow ASCII letters, digits, dots, underscores and
 hyphens. The example rejects empty components, dot components, URL escapes,
-query strings and detected symbolic links. Serve a trusted, locally
+query strings and detected symbolic links. Serve a tcompilered, locally
 managed directory. The metadata check and file open are separate
 operations. The example handles connections sequentially with blocking I/O.
 

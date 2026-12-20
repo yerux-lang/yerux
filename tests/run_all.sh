@@ -5,14 +5,14 @@
 #   tests/run_all.sh PATTERN...      only programs whose name matches one of the regexes (e.g. 'iter_|^e10')
 #                                    and auxiliary scripts whose name matches
 #   tests/run_all.sh --bless [PAT..] (re)generate goldens from the current backend
-#   YERUX_BIN=/path/to/yerux-self tests/run_all.sh  run programs with the selfhost ELF (no cargo/cc)
+#   YERUX_BIN=/path/to/yerux-self tests/run_all.sh  run programs with the selfhost ELF (no previous compiler/system compiler)
 #   Options: -j N / JOBS=N  parallel jobs (default: a third of the CPUs, at least 2)
 #            --times        print the per-row and per-script time table (slowest first)
 #            --serial       one job (debugging)
 #   Concurrent runs queue on /tmp/yerux-run_all.lock; RUN_ALL_NOLOCK=1 skips the lock.
 # Checks per program (tests/run_one.sh):
 #   NATIVE : stdout + exit code (+ whole stderr when supplied) vs tests/expected/<name>.out/.code. The selfhost driver
-#            builds natively (the former C backend and the ASan column were removed in 3.0.0)
+#            builds natively (the former native backend and the ASan column were removed in 3.0.0)
 #   ERR    : e*.yx must fail `check` with stderr == <name>.err
 # Timeouts scale with the load average (per CPU); a timed-out run is repeated once with twice the time.
 # Programs are independent, so they run in parallel; output is printed in a fixed order afterwards.
@@ -50,7 +50,7 @@ while [ $# -gt 0 ]; do
 done
 T_START=$SECONDS
 if [ -z "${YERUX_BIN:-}" ] && [ ! -x "$ROOT/target/selfhost-native/yerux-self" ]; then
-  # first run: build the native selfhost from the signed seed (no cargo, no cc)
+  # first run: build the native selfhost from the signed seed (no previous compiler, no system compiler)
   echo "building target/selfhost-native (first run)"
   bash "$ROOT/tools/native_from_seed.sh" "$ROOT/target/selfhost-native" >/dev/null 2>&1 \
     || { echo "tools/native_from_seed.sh failed (run it by hand to see why, or set YERUX_BIN)"; exit 2; }

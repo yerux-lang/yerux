@@ -15,7 +15,7 @@ const rules = [];
 })(g);
 if (n < 20) throw new Error("grammar looks empty");
 // every keyword of the language is highlighted by some rule: the reserved words come from the
-// compiler (the `KW` list of the former Rust parser, frozen here) and the contextual ones from the specification (docs/SPEC.md 1.2)
+// compiler (the `KW` list of the former previous compiler parser, frozen here) and the contextual ones from the specification (docs/SPEC.md 1.2)
 const kw = "fn let var if else while return move view mut true false struct enum match defer trait dyn impl for in break continue unsafe spawn parallel scope";
 const spec = fs.readFileSync("../../docs/SPEC.md", "utf8");
 const ctx = (spec.match(/Contextual words:([^.]*)/) || [])[1];

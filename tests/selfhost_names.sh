@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# The self-hosted checker lists the built-in methods and functions by hand. This asks it about every name the Rust
+# The self-hosted checker lists the built-in methods and functions by hand. This asks it about every name the previous compiler
 # compiler accepted when tests/expected/oracle/selfhost_names.json was recorded, and fails when it denies one.
 #
 #   tests/selfhost_names.sh        YERUX_BIN selects the selfhost driver (default: target/selfhost-native)
-# The accepted names were recorded with the historical Rust compatibility oracle and are frozen in the oracle file.
+# The accepted names were recorded with the historical previous compiler compatibility oracle and are frozen in the oracle file.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C.UTF-8
@@ -47,7 +47,7 @@ for key, declaration in receivers.items():
     # one program per name: another name must not pull in the prelude that defines this one
     wrong = [n for n in accepted[key]
              if denied(own, head_of(declaration) + call_of(declaration, n) + '\n}\n', pattern_of(declaration)) and n not in known.get(key, ())]
-    print(f'selfhost names: {key}: {len(accepted[key])} names known to Rust, {len(wrong)} denied by the self-host {" ".join(wrong)}')
+    print(f'selfhost names: {key}: {len(accepted[key])} names accepted by the frozen cases, {len(wrong)} denied by the self-host {" ".join(wrong)}')
     failures += len(wrong)
 sys.exit(1 if failures else 0)
 PY

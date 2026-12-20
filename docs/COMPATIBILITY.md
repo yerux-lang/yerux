@@ -212,7 +212,7 @@ govern whether each affected feature is frozen.
    and mark the helpers Internal in their declarations and in [STDLIB_IO.md](STDLIB_IO.md).
    `tests/std_io_internal_compat.yx` checks continued access and behavior.
 9. **Resolved — `Text` and `String` in FFI.** Keep the `Text` ABI as a pointer to NUL-terminated UTF-8
-   bytes and require explicit raw pointers for C APIs using owned buffers. See
+   bytes and require explicit raw pointers for native APIs using owned buffers. See
    [STDLIB.md](STDLIB.md#text-immutable-literal), [SPEC.md](SPEC.md#71-declarations-and-calls),
    `tests/ffi_text_contract.yx` and `tests/e1560_ffi_owned_string.yx`.
 10. **`ThreadPanic` is not tested by name.** *Resolved.* `JoinHandle<T>.join() -> Result<T, ThreadPanic>`;
@@ -279,7 +279,7 @@ Experimental.
 | Imports with `as`, `<root>` lookup (Modules) | Stable | tests/mod_ok/shadow_module, tests/modules.sh, tests/mod_ok/alias_rules, tests/mod_err/alias_clash_const, tests/packages.sh |
 | `std.io` and the system modules, `std.process`, `std.fs` (Standard I/O, Standard-library modules) | Stable for `std.io`/`std.fs`, Experimental for `std.process` | tests/io_*.yx (15 files), tests/std_fs_metadata.yx, tests/process_*.yx; see the module index in [STDLIB.md](STDLIB.md) |
 | Thread API: `scope`, `spawn move`, `JoinHandle`, `Shared`, `Locked`, `Atomic`, `parallel for` (Threads) | Experimental | tests/conc_*.yx, tests/concurrency*.yx, tests/e729-e745 |
-| FFI, `link`, `extern "C"`, variadics, `Ptr<T>` (C declarations) | Experimental | tests/ffi_*.yx, tests/ptr_construct.yx, tests/ptr_rw.yx, tests/e40-e53 |
+| FFI, `link`, `extern "C"`, variadics, `Ptr<T>` (native declarations) | Experimental | tests/ffi_*.yx, tests/ptr_construct.yx, tests/ptr_rw.yx, tests/e40-e53 |
 | Panic exit code 101 and messages (Panic) | Stable | tests/panic_list_slice_past_end.yx and the `panic_*` series |
 
 ## 10. Contradictions between docs/SPEC.md, the root SPEC.md and the other design documents

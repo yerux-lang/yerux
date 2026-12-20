@@ -110,7 +110,7 @@ If `yerux` is not on the `PATH` VS Code sees, set `yerux.serverPath`. Full desig
 
 The 3.1.0 release is the self-hosted compiler. `selfhost/` contains its driver, `yerux-self`: it checks and builds
 native executables, runs tests, formats, documents, manages packages and serves the language server. It rebuilds
-itself from the signed seed. See [using Yerux without Rust or cc](../TOOLCHAIN_FREE.md) and
+itself from the signed seed. See [using Yerux without extra build tools](../TOOLCHAIN_FREE.md) and
 [SELFHOST.md](../SELFHOST.md) for the supported workflows and verification.
 
 ## Keeping this book honest

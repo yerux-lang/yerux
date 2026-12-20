@@ -1,6 +1,6 @@
 // The IR of the native backend in Yerux (plan 2.0, B1): the model, its textual form and a reader of that form.
 //
-//   ir FILE.ir      read a dump of the historical Rust compatibility oracle and print it again; the two must be identical
+//   ir FILE.ir      read a dump of the historical previous compiler compatibility oracle and print it again; the two must be identical
 //
 // The textual forms are the ones of src/ir.rs. `yerux ir` (`ir::dump`) is for comparing lowerings: it has no text
 // literals, vtables, extern names, locations or ranges, and prints an extern call like a call. `yerux ir --full`
@@ -91,8 +91,8 @@ pub struct Range { register: Int, low: Int, high: Int }
 pub struct Location { file: Int, line: Int, column: Int }
 
 // `registers` counts virtual registers: the first `params` of them are the parameters. Registers and blocks are numbered in
-// creation order of the Rust lowering and that order is visible in the dump, so tests/lower_ir.sh compares them as text.
-// `lib` marks a function of the built-in library: its panics are reported at the user's call, not inside it (Rust
+// creation order of the previous compiler lowering and that order is visible in the dump, so tests/lower_ir.sh compares them as text.
+// `lib` marks a function of the built-in library: its panics are reported at the user's call, not inside it (previous compiler
 // `IrFunc.lib`), printed as a `  lib` line. `slots` are frame slots in words.
 pub struct Function {
   name: String,

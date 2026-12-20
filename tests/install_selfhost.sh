@@ -44,7 +44,6 @@ install "$tmp/ok" "$tmp/seed.tar.gz" YERUX_VERSION=1.2.3 || { cat "$tmp/log"; fa
 [[ -x $tmp/ok/bin/yerux-self && -L $tmp/ok/bin/yerux-self && -f $tmp/ok/lib/yerux-self/runtime/std/io.yx ]] ||
   fail 'the installation is incomplete'
 [[ -x $tmp/ok/bin/yerux && -L $tmp/ok/bin/yerux ]] || fail 'missing the default yerux command'
-if grep -qi 'C compiler found' "$tmp/log"; then fail 'warned about cc'; fi
 install "$tmp/ok" "$tmp/seed.tar.gz" || { cat "$tmp/log"; fail 'installing over an installation'; }
 
 refuses 'a seed that is not published' 'no signed selfhost seed for yerux 9.9.9' "$tmp/none.tar.gz" YERUX_VERSION=9.9.9

@@ -53,12 +53,12 @@ The RC is intended to preserve Stable source syntax, standard-library
 behavior, and the documented diagnostic format. The release notes will confirm
 the supported platforms and options. [1.x compatibility policy](COMPATIBILITY.md).
 
-| Area | Yerux 1.x | Proposed 2.0 behavior to verify |
+| Area | Yerux 1.x | 2.0 migration guidance |
 | --- | --- | --- |
-| Linux x86-64 and AArch64 | The Rust driver normally uses C and supports an explicit `--native` build. | The Yerux driver defaults to its own native backend and builds programs without Rust or cc, though [not yet every program](TOOLCHAIN_FREE.md#limits). `--native` continues to select that behavior. |
-| Backend-specific options | `--selfhost` opts into the experimental front end. `yerux c` emits C; `YERUX_CC` selects a C compiler. | Check the RC notes before carrying over `--selfhost`, `YERUX_CC`, or C export steps in CI. |
+| Linux x86-64 and AArch64 | The compiler driver normally uses native and supports an explicit `--native` build. | The Yerux driver defaults to its own native backend and builds programs without extra build tools, though [not yet every program](TOOLCHAIN_FREE.md#limits). `--native` continues to select that behavior. |
+| Backend-specific options | `--selfhost` opts into the experimental front end. `yerux c` emits native; `YERUX_CC` selects a compiler. | Check current command and release documentation before carrying over old build flags or CI steps. |
 | Packages and build artifacts | `--locked` uses the checked-in lockfile. | A valid 1.x lock remains readable in locked mode without a rewrite. Rebuild cached outputs and `.yxo` artifacts with the selected compiler. |
-| Windows native PE | Experimental. | Consult the RC target matrix before changing a Windows build. |
+| Windows native PE | Experimental. | Consult the current target matrix before changing a Windows build. |
 
 Report migration failures with both compiler versions, the target, the
 command, and a minimal source or manifest that reproduces the behavior.
@@ -71,6 +71,3 @@ your shell, and your editor at the new pinned executable. Keep the known-good
 1.x pin and its checkout until deployment checks pass. To roll back, reselect
 the 1.x executable in all three places. Use the saved 1.x manifest and lockfile
 if you deliberately changed them for 2.0, and rebuild with the 1.x compiler.
-
-[2.0 tooling plan](plan-2.0/tooling-docs-migracion.md) ·
-[2.0 bootstrap and release plan](plan-2.0/bootstrap-y-release.md)

@@ -152,7 +152,7 @@ pub trait Handler {
 
   /// Whether to take the WebSocket handshake `req` (asked only for requests with `Upgrade: websocket`). A browser
   /// lets any site open a WebSocket and sends the cookies along, so check `same_origin` (or the Origin header)
-  /// before trusting a cookie. False leaves the request to `handle`.
+  /// before tprevious compilering a cookie. False leaves the request to `handle`.
   fn upgrades(view self, req: view Request) -> Bool { return false }
 
   /// The upgraded connection (std.websocket). It is closed when this returns; until then it occupies one of the
@@ -867,7 +867,7 @@ fn tag_matches(req: view Request, tag: view String) -> Bool {
 /// the directory `root`: its bytes with a type by extension and an `ETag`, `304` when the client has that version,
 /// `404` for a path that is not a plain file inside `root` (`..`, hidden names and symbolic links are refused), `405`
 /// for a method other than GET or HEAD, and `413` over `MAX_STATIC_FILE`. A directory answers with its `index.html`.
-/// Do not point it at a directory that people you do not trust can write to.
+/// Do not point it at a directory that people you do not tprevious compiler can write to.
 pub fn static_file(req: view Request, root: view String, relative: view String) -> Response {
   if !req.method.eq("GET") && !req.method.eq("HEAD") {
     var refused = text(405, "method not allowed")

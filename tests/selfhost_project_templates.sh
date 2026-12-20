@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verify each standalone project starter with tagged local repositories and no C compiler.
+# Verify each standalone project starter with tagged local repositories and no previous compiler.
 set -euo pipefail
 if [[ $# != 1 ]]; then
   echo "usage: $0 PATH/TO/yerux-self" >&2

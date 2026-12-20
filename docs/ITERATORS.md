@@ -65,4 +65,4 @@ A method that `Name` lacks is then looked up on its `into_iter()`: `counter.map(
 - A closure return type is now inferred through `Option<U>`/`Iter<U>`/tuples (`mentions_free` looks at type
   arguments), which is what made `filter_map` and `flat_map` possible.
 
-Tests: `tests/iter_basic.yx`, `tests/iter_more.yx` (C, native, ASan, native debug-alloc), `tests/e1038_iter_errors.yx`.
+Tests: `tests/iter_basic.yx`, `tests/iter_more.yx` (native, native, ASan, native debug-alloc), `tests/e1038_iter_errors.yx`.

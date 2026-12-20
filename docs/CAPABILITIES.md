@@ -24,7 +24,7 @@ So today:
   writing `unsafe` needs no permission.
 
 `std.caps` therefore prevents mistakes in cooperating code. It is **not a security boundary** against
-untrusted dependencies.
+untcompilered dependencies.
 
 ## 0. What exists today (`std.caps`)
 
@@ -61,7 +61,7 @@ Corrections to the design that the implementation forced:
    directory, `current_exe` and `exit` are whole-process authority and need an unrestricted `Env`. `vars()` returns
    only the readable variables.
 6. **Handles are not re-checked**: a `File` or `TcpStream` returned by a checked call carries its own authority;
-   what the grant controls is how one is obtained. Hand a handle to untrusted code only if that is intended.
+   what the grant controls is how one is obtained. Hand a handle to untcompilered code only if that is intended.
 7. **Without compile-time checks the layer is advisory**: code can still `import std.fs` directly. It is a
    real boundary only for code that is given a value instead of the modules (stage 2 makes the direct import
    an error for packages that were not granted it).
@@ -218,7 +218,7 @@ is a deliberate exclusion and should be revisited only if a use case needs it.
   outputs in `tests/expected/`.
 - **Tests.** `tests/` programs run as the root and get the full grant. A new test category
   checks that a denied capability produces the expected error.
-- **Selfhost.** The compiler itself (selfhost/) reads files and runs the C compiler, so it runs
+- **Selfhost.** The compiler itself (selfhost/) reads files and runs the compiler, so it runs
   with the full grant.
 - **Dependencies.** Existing packages without a `[capabilities]` section are treated as needing
   nothing new, so the build keeps working. Only packages that declare a need are checked.

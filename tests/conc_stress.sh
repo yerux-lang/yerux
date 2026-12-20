@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Native concurrency stress test; the C/ThreadSanitizer path was removed in 3.0.0 (docs/MIGRATION-3.0.md). A race shows up natively as a wrong
+# Native concurrency stress test; the native/ThreadSanitizer path was removed in 3.0.0 (docs/MIGRATION-3.0.md). A race shows up natively as a wrong
 # or varying result, a hang, a crash or a leak, so every concurrency fixture is built once with --native-debug-alloc and run
 # repeatedly under three schedules: all CPUs, pinned to one CPU (forces preemption points) and pinned to two.
 # Each run must equal the golden stdout and exit code, finish under the timeout and (when it does not end in a panic) end with

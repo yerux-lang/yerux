@@ -7,11 +7,11 @@ Scope: Linux Wayland, software rasterizer, TrueType text stack, reactive widget 
 
 ## 1. Executive Summary & Principles
 
-The goal is to build a Flutter-grade, high-performance UI framework written natively in Yerux, without depending on external C runtime engines like Skia, SDL, GLFW, or HarfBuzz.
+The goal is to build a Flutter-grade, high-performance UI framework written natively in Yerux, without depending on external native runtime engines like Skia, SDL, GLFW, or HarfBuzz.
 
 ### Core Architectural Decisions:
 1. **Decoupled Display List**: The UI framework records rendering intents into an immutable, serializable `DisplayList` (draw ops, clips, transforms, paints). Widgets never touch rasterizer or GPU code directly.
-2. **Software-First Presentation (No FFI on Linux)**: Linux Wayland presents CPU buffers directly via raw syscalls (`memfd_create`, `ftruncate`, `mmap`, Unix sockets with `SCM_RIGHTS`). This ensures a completely functional window and 2D canvas without needing C libraries, dynamic linkers, or GPU drivers.
+2. **Software-First Presentation (No FFI on Linux)**: Linux Wayland presents CPU buffers directly via raw syscalls (`memfd_create`, `ftruncate`, `mmap`, Unix sockets with `SCM_RIGHTS`). This ensures a completely functional window and 2D canvas without needing native libraries, dynamic linkers, or GPU drivers.
 3. **GPU as an Acceleration Tier (Impeller Design)**: Vulkan rendering acts as an alternative backend consuming the identical `DisplayList`. It uses a fixed set of precompiled AOT SPIR-V shaders with SDF (Signed Distance Fields) for UI primitives to eliminate runtime shader compilation jank.
 4. **Fine-Grained Reactive Signals**: Following `docs/SIGNALS.md`, state management avoids full-tree rebuild and diffing allocations. `Signal<T>`, `Derived<T>`, and `Effect` use generational `Copy` handles into a runtime-owned reactive graph, updating in $O(\text{affected nodes})$ with glitch-free topological propagation.
 5. **Incremental Verification by Demos**: Every stage culminates in an interactive demo validated with golden-image regression tests in CI (e.g. headless Weston for Wayland).

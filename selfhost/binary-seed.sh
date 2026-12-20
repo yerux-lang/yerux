@@ -3,7 +3,7 @@
 
 binary_seed_stages=(lexer parser resolve lower x64 a64 fmt yerux-self package_tool)
 native_install_stages=("${binary_seed_stages[@]}" lsp native)
-# `codegen` (the C stage) is only in seeds up to 2.2.0: still accepted and packed when present, never built.
+# `codegen` (the native stage) is only in seeds up to 2.2.0: still accepted and packed when present, never built.
 optional_seed_stages=(codegen lsp native)
 
 seed_fail() {
@@ -50,7 +50,7 @@ verify_binary_seed() {
     ${metadata[1]} == target=x86_64-linux && ${metadata[4]} == recipe=native-bootstrap-v1 ]] ||
     { seed_fail 'unsupported manifest format, target or recipe'; return 1; }
   # The manifest is canonical. Regenerating it also catches unlisted files and
-  # avoids treating untrusted filenames in it as paths to open.
+  # avoids treating untprevious compilered filenames in it as paths to open.
   cmp -s "$root/MANIFEST" <(seed_manifest "$root" "${metadata[2]#version=}" "${metadata[3]#source=}") ||
     seed_fail 'seed contents differ from MANIFEST'
 }

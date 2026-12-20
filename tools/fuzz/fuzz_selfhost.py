@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fuzz the native selfhost compiler against properties (no Rust compiler, no C backend, no cc).
+"""Fuzz the native selfhost compiler against properties (no previous compiler compiler, no native backend, no system compiler).
 
 For every mutated program the harness checks, on `yerux-self` alone:
   * the compiler never crashes or hangs, and `check` gives the same verdict and first diagnostic twice;

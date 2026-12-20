@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check the JSON CLI's formatting, round trips and error diagnostics on the native backend (no C, no cc).
+# Check the JSON CLI's formatting, round trips and error diagnostics on the native backend (no native, no system compiler).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 Y="${YERUX_BIN:-$PWD/target/selfhost-native/yerux-self}"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The lowering in Yerux (selfhost/lower.yx, plan 2.0 B1) against the Rust one: for each program, the dump it makes
+# The lowering in Yerux (selfhost/lower.yx, plan 2.0 B1) against the previous compiler one: for each program, the dump it makes
 # from the self-hosted front end's tree must be `yerux ir --full --no-opt` without the `ranges:` lines, byte for byte.
 #
 #   tests/lower_ir.sh [PROGRAM.yx ...]      default: tests/lower_ir/*.yx plus selected runtime regressions
@@ -46,7 +46,7 @@ ok=0 failed=0 skipped=0
 for program in "${programs[@]}"; do
   [[ -f $program ]] || { echo "lower_ir: no such program: $program" >&2; exit 2; }
   # programs that must not compile have no IR
-  "$Y" ir "$program" --full --no-opt >"$tmp/rust.ir" 2>/dev/null || continue
+  "$Y" ir "$program" --full --no-opt >"$tmp/reference.ir" 2>/dev/null || continue
   if ! "$bins/yerux-self" build "$program" --emit-ast -o "$tmp/p.ast" >"$tmp/err" 2>&1; then
     skipped=$((skipped + 1))
     continue
@@ -60,7 +60,7 @@ for program in "${programs[@]}"; do
   fi
   # the routines that release an aggregate carry a number of each compiler's own table of types
   unnumber='s/\(__drop_list\|__clear_list\|__drop_enum\|__drop_box\|__drop_env\)[0-9]*/\1/'
-  grep -v '^  ranges:' "$tmp/rust.ir" | sed "$unnumber" >"$tmp/want.ir"
+  grep -v '^  ranges:' "$tmp/reference.ir" | sed "$unnumber" >"$tmp/want.ir"
   sed -i "$unnumber" "$tmp/yx.ir"
   # A mut Bool can point into a packed array. Its shared ABI uses one byte.
   if [[ $program == tests/lower_ir/lists.yx ]]; then

@@ -70,14 +70,14 @@ grep -Fxq 'test result: FAILED. 0 passed; 1 failed' "$tmp/timed-out"
 
 native=1
 if ((native)); then
-  YERUX_CC="$tmp/no-cc" "$driver" test "$tmp/cases" --native >"$tmp/native"
+  "$driver" test "$tmp/cases" --native >"$tmp/native"
   sed "s|$tmp|TMP|g" "$tmp/native" | cmp "$gold/cases.golden" -
-  YERUX_CC="$tmp/no-cc" "$driver" test --native \
+  "$driver" test --native \
     "$tmp/cases/a cases.yx" --filter second >"$tmp/native-filtered"
   grep -Fxq 'test result: ok. 1 passed; 0 failed' "$tmp/native-filtered"
   printf '%s\n' 'test "native panic" { assert_eq(1, 2) }' >"$tmp/native-fail.yx"
   status=0
-  YERUX_CC="$tmp/no-cc" "$driver" test "$tmp/native-fail.yx" --native >"$tmp/native-failure" || status=$?
+  "$driver" test "$tmp/native-fail.yx" --native >"$tmp/native-failure" || status=$?
   [[ "$status" == 1 ]]
   grep -Fxq '        exit code 101' "$tmp/native-failure"
   grep -Fxq '        ! panic: assertion failed' "$tmp/native-failure"

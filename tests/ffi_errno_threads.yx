@@ -1,5 +1,5 @@
 // mode: run
-// A program with threads still lets the C library keep its own thread-local data: a failing call sets errno
+// A program with threads still lets the native library keep its own thread-local data: a failing call sets errno
 // (it used to fault once the runtime had pointed the thread register at its own block).
 link "libc.so.6"
 
@@ -21,7 +21,7 @@ fn main() {
     failed = close(-1).to_int()
     print(failed)
     print(flock(-1, 4).to_int())
-    // the C side leaves the upper half of the register clear: the sign comes from the type
+    // the native side leaves the upper half of the register clear: the sign comes from the type
     print(htonl(-2).to_int())
     print(ntohl(4294967295).to_int())
   }

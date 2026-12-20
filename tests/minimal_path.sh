@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The driver spawns only a few host programs. With a PATH that holds just those (no pwd, test, find, flock, no
-# cargo/cc) a project is created, run, built, tested, formatted and documented, including one with a path dependency
+# previous compiler/system compiler) a project is created, run, built, tested, formatted and documented, including one with a path dependency
 # (its package lock is taken by the driver itself, not by flock).
 set -uo pipefail
 cd "$(dirname "$0")/.."

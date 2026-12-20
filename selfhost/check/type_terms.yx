@@ -15,7 +15,7 @@ pub fn copy(sub: view Substitution) -> Substitution {
   return move result
 }
 
-// `i64`, `u8`, `f32`.. are other spellings of the numeric types (as in the historical Rust compatibility oracle); any other name is kept
+// `i64`, `u8`, `f32`.. are other spellings of the numeric types (as in the historical previous compiler compatibility oracle); any other name is kept
 pub fn numeric_alias(name: view String) -> String {
   if name == "Int64" || name == "i64" { return String.from("Int") }
   if name == "i8" { return String.from("Int8") }
@@ -370,7 +370,7 @@ pub fn snake(name: view String) -> String {
   return out
 }
 
-// A type as the historical Rust compatibility oracle spells it in diagnostics: `[Int; 3]`, `[Int]`, `(Int, Int)`, `time.Duration`.
+// A type as the historical previous compiler compatibility oracle spells it in diagnostics: `[Int; 3]`, `[Int]`, `(Int, Int)`, `time.Duration`.
 pub fn pretty(ty: view String) -> String {
   if ty.starts_with("std__") {
     var out = String.new()

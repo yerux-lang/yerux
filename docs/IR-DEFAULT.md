@@ -90,8 +90,8 @@ Executable size: 32.3 MB direct against 36.3 MB IR over the corpus (IR +12%, mos
 The IR route is faster on 15 of 17 programs, between 1.1x and 5.3x (geometric mean 2.4x), about equal on `binary_trees` (IR 9% slower) and, for `structs`, the direct one does not finish.
 **Historical note:** the "1.9x to 5.7x slower than C" in the 3.0.0 notes was measured with `bench/run.py`, which
 used the IR route explicitly. At that time plain `yerux build` selected the direct emitter; this changed in 3.1.0,
-when the optimizing IR route became the default. (The C times in `bench/baseline.json` come from another machine,
-so a ratio to C is not repeated here.)
+when the optimizing IR route became the default. (The native times in `bench/baseline.json` come from another machine,
+so a ratio to native is not repeated here.)
 
 ## 3. What the IR pipeline lacks to be the default
 
@@ -153,10 +153,10 @@ Cost of the IR route, same machine, median of 3 builds (`tools/bench_routes.py`)
 The fixed cost of `lower` fell from about 135 ms to about 55 ms: 140 KB of the 240 KB library do not reach the checker any more, and decoding,
 name resolution and checking of the rest cost what remains. The IR is as before, so run times did not change.
 
-### The gap against C with a plain `yerux build`
+### The gap against native with a plain `yerux build`
 
-`python3 bench/run.py --all --runs 5 --check` (default route, 17 programs, best CPU time against the C results saved in `bench/baseline.json`,
-whose C sources were removed, so the ratios are approximate): geometric mean **0.96x**; `alloc` 0.49x, `json` 0.49x, `binary_trees` 0.57x,
+`python3 bench/run.py --all --runs 5 --check` (default route, 17 programs, best CPU time against the native results saved in `bench/baseline.json`,
+whose native sources were removed, so the ratios are approximate): geometric mean **0.96x**; `alloc` 0.49x, `json` 0.49x, `binary_trees` 0.57x,
 `sieve` 0.62x, `strbuild` 0.69x, `dot` 0.72x, `nbody` 0.77x, `mandelbrot` 0.87x, `hashmap` 0.88x, `arith` 0.97x, `sort` 0.99x, `fannkuch` 1.11x,
 `textops` 1.16x, `spectral_norm` 1.20x, `matmul` 1.62x, `fib` 2.49x, `structs` 3.14x. `fib` (call overhead, no register allocation across calls) and
 `structs` (by-value copies of 4-field structs) are what is left. The old "1.9x to 5.7x slower than C" is out of date.

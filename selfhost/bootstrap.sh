@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the compiler stages from a signed native binary seed (the C route was removed in 3.0.0).
+# Build the compiler stages from a signed native binary seed (the native route was removed in 3.0.0).
 set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/binary-seed.sh"

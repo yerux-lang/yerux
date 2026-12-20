@@ -164,7 +164,7 @@ b
 5
 ```
 
-Impl blocks are checked per instantiation (like C++ templates), a method behind a bound such as `has` exists
+Impl blocks are checked per instantiation (like native++ templates), a method behind a bound such as `has` exists
 only when the bound holds, and owned type arguments (`Stack<String>`) get their drops generated. Generic
 *methods* (`fn map<U>(..)` inside an impl), bounds on struct parameters and explicit type arguments on calls
 are not supported yet; see [GENERICS.md](../GENERICS.md) for the design and the list.

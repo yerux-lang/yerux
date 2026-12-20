@@ -44,7 +44,7 @@ copies are shared. A file on disk is shadowed by the object.
 
 ## Separate compilation (`--separate` was removed in 3.0.0)
 
-`--separate` was the retired C-object cache option; the driver rejects it (exit 2).
+`--separate` was the retired native-object cache option; the driver rejects it (exit 2).
 The native backend emits one image in a single pass (fast enough that caching buys little), and the separate-compilation
 workflow that remains is the explicit one of the sections above: `yerux obj build MOD.yx -o MOD.yxo` once per module, then
 `yerux build app.yx --obj MOD.yxo`. A per-module cache of native code is not planned.

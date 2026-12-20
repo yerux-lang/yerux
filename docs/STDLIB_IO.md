@@ -167,7 +167,7 @@ They have public visibility for cross-module calls and retain their existing pat
 compatibility. The stability guarantees for the public I/O API exclude these helpers.
 
 - `io.cpath(path)` produces a NUL-terminated copy and rejects an embedded NUL with `InvalidInput`.
-- `io.cstr(addr)` decodes a C string lossily. `io.cstr_utf8(addr, message)` returns `InvalidData`
+- `io.cstr(addr)` decodes a native string lossily. `io.cstr_utf8(addr, message)` returns `InvalidData`
   on malformed UTF-8.
 - `io.os_error(op, what, errno)` and `io.custom_error(kind, message)` build I/O errors.
 - `io.checked_text(s)` and `io.valid_utf8(s)` validate UTF-8.
@@ -185,7 +185,7 @@ The module is written in Yerux over eight builtin functions and two `String` met
 | `s.raw_addr() -> Int` | Address of the bytes of a `String` (0 for an empty never-allocated one); valid until the String grows or is dropped. Not NUL-terminated. |
 | `s.push_raw(addr, n)` | Append `n` bytes from raw memory (the bytes are not validated). |
 
-All arguments are plain `Int`s, so the checker needs nothing special beyond arity and types. There is no pointer type; addresses are integers. Misuse (a bad address, a wrong length) is undefined behaviour exactly like in C: that is why the surface is closed behind `std.io`.
+All arguments are plain `Int`s, so the checker needs nothing special beyond arity and types. There is no pointer type; addresses are integers. Misuse (a bad address, a wrong length) is undefined behaviour exactly like in native: that is why the surface is closed behind `std.io`.
 
 ### Lowering
 

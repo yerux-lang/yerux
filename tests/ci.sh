@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pre-push gate. It needs neither Rust nor a C compiler: the compiler under test is built from the signed seed
+# Pre-push gate. It needs neither previous compiler nor a previous compiler: the compiler under test is built from the signed seed
 # pinned in selfhost/seed.pin (tools/native_from_seed.sh), then the whole regression suite runs on it.
 #   tests/ci.sh            everything
 #   tests/ci.sh --fast     the same but with `run_all.sh --fast` (quick sanity, not a pre-push gate)

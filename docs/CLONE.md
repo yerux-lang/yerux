@@ -54,4 +54,4 @@ downstream sees plain impls and errors point at the `derive` line.
 - `Shared<T>` keeps its own inherent `clone()` (reference-count bump, not a deep copy).
 
 The tests include `tests/derive_basic.yx`, `tests/clone_trait.yx`, `tests/list_string_clone.yx` and
-`tests/clone_box_tree.yx`. The recursive clone test runs in the Rust and self-hosted compilers.
+`tests/clone_box_tree.yx`. The recursive clone test runs in the compiler and self-hosted compilers.

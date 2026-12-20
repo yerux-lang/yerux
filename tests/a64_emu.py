@@ -204,7 +204,7 @@ def a64_run(src, tmp, extra, check_decode=True, qemu=None, selfhost_emitter=None
         with open(listing, "wb") as output:
             p = subprocess.run([YERUX, "ir", src, "--full", "--no-opt"], stdout=output, stderr=subprocess.PIPE)
         if p.returncode:
-            return None, b"", p.stderr, "Rust IR failed: " + p.stderr.decode(errors="replace")[:300], None
+            return None, b"", p.stderr, "reference IR failed: " + p.stderr.decode(errors="replace")[:300], None
         p = subprocess.run([selfhost_emitter, listing, "-o", path], capture_output=True)
         if p.returncode:
             return None, b"", p.stderr, "selfhost AArch64 emitter rejected IR: " + p.stderr.decode(errors="replace")[:300], None
@@ -256,7 +256,7 @@ def check_one(args):
         reference = "frozen oracle" if use_c else "x86-64 native"
         golden_out = os.path.join(ROOT, "tests/expected", name + ".out")
         if use_c and os.path.exists(golden_out):
-            # The reference compiler may be the selfhost driver (tests/ci.sh has no Rust): it prints no panic text, so
+            # The reference compiler may be the selfhost driver (tests/ci.sh has no previous compiler): it prints no panic text, so
             # nothing it does is a reference. The golden holds stdout and exit code; the panic line is pinned here.
             x = (int(open(os.path.join(ROOT, "tests/expected", name + ".code")).read()), open(golden_out, "rb").read(),
                  WORKER_TLS_PANIC)
@@ -297,7 +297,7 @@ def check_one(args):
             counts = rb"(?m)^allocs: [0-9]+\nfrees: [0-9]+\n"
             se, xe = re.sub(counts, b"", se), re.sub(counts, b"", xe)
         if debug and use_c:
-            # The C reference has no allocator counters. Require the native run to have no live allocations.
+            # The native reference has no allocator counters. Require the native run to have no live allocations.
             counts = rb"(?m)^allocs: [0-9]+\nfrees: [0-9]+\nlive: 0\n"
             se, n = re.subn(counts, b"", se)
             if n != 1: why.append("expected zero live allocations")

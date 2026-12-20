@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # examples/real/taskplan: unit tests on the native build; main built on the native build; exact output of check, plan (with
-# and without --workers), dot and json on a fixed example against goldens from an independent Python 3 model; C and
+# and without --workers), dot and json on a fixed example against goldens from an independent Python 3 model; native and
 # native output identical for every command; error messages and exit statuses; a seeded corpus of 80 random graphs
 # (some with an injected cycle) whose check and plan output must match the model on the native build. Exit 0 when
 # everything passes. Nothing is written inside the repository.

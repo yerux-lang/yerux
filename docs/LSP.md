@@ -1,7 +1,7 @@
 # `yerux lsp`: language server
 
 `yerux lsp` (also `yerux lsp --stdio`, which is what generic LSP clients send) speaks the Language Server Protocol (JSON-RPC 2.0, `Content-Length` framing) on stdin/stdout. It is
-part of the compiler binary and reuses the Rust front end; there is no new dependency (`src/json.rs` is a small
+part of the compiler binary and reuses the compiler front end; there is no new dependency (`src/json.rs` is a small
 JSON reader/writer, `src/lsp.rs` the server). The VS Code client is in [`editors/vscode`](../editors/vscode/README.md).
 
 `yerux lsp --selfhost` selects the experimental formatter used by
@@ -10,13 +10,13 @@ formatter beside the compiler. From a source checkout without the companion,
 the server builds it on the first formatting request and reuses it later.
 It formats the current editor buffer, including unsaved edits, and rejects
 output that changes the program's tokens. The other LSP requests still use
-the Rust front end.
+the compiler front end.
 
 ## Selfhost progress
 
 `yerux-self lsp [--stdio]` runs the Yerux server installed beside the driver
 by the native bootstrap. It supports `initialize`, `initialized`,
-`shutdown` and `exit` without Rust or a C compiler. It accepts incremental
+`shutdown` and `exit` without compiler or a compiler. It accepts incremental
 reads, case-insensitive `Content-Length` headers and UTF-8 JSON. It skips
 invalid JSON bodies and closes the stream for invalid lengths, overlong
 headers (8 KiB) or bodies over 16 MiB.
@@ -28,7 +28,7 @@ and save, and clears diagnostics on close. For file URIs, it then runs
 the selfhost type and ownership checker on the unsaved buffer. It resolves
 local imports from the package's `src` directory or, for standalone files,
 the document's directory. On each check it uses open import buffers in
-preference to disk, including for transitive imports. Like the Rust server,
+preference to disk, including for transitive imports. Like the compiler server,
 it reports an imported file's syntax or checker error on the entry document,
 with the original file and position in the message. The selfhost package resolver
 reads the manifest and reuses the lockfile when available. Diagnostics also
@@ -37,7 +37,7 @@ importers refresh when a dependency buffer changes or closes. The resolver
 leaves the manifest and lockfile untouched.
 
 `YERUX=/path/to/yerux-self python3 tests/lsp_session.py --transport` runs the
-shared Rust/selfhost transport session. Use `--syntax` for buffer sync and
+shared compiler/selfhost transport session. Use `--syntax` for buffer sync and
 diagnostic messages and ranges, and `--types` for checker diagnostics in an
 unsaved buffer. Use `--definition` for jumps by name to
 top-level declarations in the same open buffer and `--hover` for their

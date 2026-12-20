@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-YERUX = Path(os.environ.get("YERUX_BIN", ROOT / "target/selfhost-native/yerux-self"))   # native selfhost driver (no Rust, no C)
+YERUX = Path(os.environ.get("YERUX_BIN", ROOT / "target/selfhost-native/yerux-self"))   # native selfhost driver
 HARNESS = ROOT / "tests/fuzz/text_input.yx"
 TAGS = "jthxb"
 WORD = "a Zé€中😀#\"\\\r\n\t"

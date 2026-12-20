@@ -1221,7 +1221,7 @@ yerux --version                      # yerux 3.1.0 (the installed release)
 yerux doctor                         # what this installation can do
 yerux check file.yx                  # type-check only
 yerux ir file.yx                     # print the optimised IR (--full: with literals, externs, locations)
-yerux build file.yx -o out           # compile to a native binary (no C compiler needed)
+yerux build file.yx -o out           # compile to a native binary (no compiler needed)
 yerux build file.yx --target windows # Windows .exe | --target aarch64: ARM64 ELF
 yerux run file.yx                    # build + run
 yerux new app                        # a project: app/yerux.toml + app/src/main.yx

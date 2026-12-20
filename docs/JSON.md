@@ -40,7 +40,7 @@ one-based Unicode character column. CRLF counts as a single line break.
   nested containers. The CLI reads a whole document before parsing and
   builds formatted output in memory before writing it.
 
-`bash tests/json.sh` runs fixture and round-trip checks on C, native and
-sanitized C builds, including malformed inputs and lexical coordinates.
+`bash tests/json.sh` runs fixture and round-trip checks on native, native and
+sanitized native builds, including malformed inputs and lexical coordinates.
 It uses `YERUX_BIN`, by default the compiler in `target/selfhost-native/yerux-self`
-(see [using Yerux without Rust or cc](TOOLCHAIN_FREE.md)).
+(see [using Yerux without extra build tools](TOOLCHAIN_FREE.md)).

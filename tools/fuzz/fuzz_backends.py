@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate small, typed Yerux programs and compare the C and native runners."""
+"""Generate small, typed Yerux programs and compare the native and native runners."""
 
 import argparse
 from collections import Counter

@@ -18,22 +18,22 @@ failing operation (overflow, index, slice, unwrap/expect, division, explicit `pa
 
 (Yerux function names, innermost first, no addresses). Without the variable nothing changes.
 
-## Retired C backend (historical; removed in 3.0.0)
+## Retired native backend (historical; removed in 3.0.0)
 * Each checked operation passes a `uint32_t` location id (`nxl_*` helpers), used only on the
   failure path; `nx_dbg` holds the loc table + file names.
-* **Cost in `--release`.** A distinct constant per site stops GCC from merging the failure paths and it
+* **Cost in `--release`.** A distinct constant per site stops compiler from merging the failure paths and it
   duplicates hot blocks (measured with every position on: structs +14 %, textops +19 %, json +15 %). So a
-  plain C release carries the position only of checks that measured ~0 %: index/slice, `panic`, `assert`,
+  plain native release carries the position only of checks that measured ~0 %: index/slice, `panic`, `assert`,
   `unwrap`/`expect` (their caller stores its position in `nx_cur_loc` right before the call). Positions of
   arithmetic (overflow, division), string byte ops, integer conversions and other library calls are left out
   (`panic:` line only). `--debug`, or a build made with `YERUX_LOCS=1` (or `YERUX_BACKTRACE`) keeps all of them.
   The native backend always has every position. `tests/run_all.sh` exports `YERUX_LOCS=1` so the goldens are
-  complete and C == native.
+  complete and native == native.
 * The ELF-symtab backtrace is compiled in (`-DNX_BACKTRACE`) only for `--debug` or a build with
   `YERUX_BACKTRACE` set (which also adds `-fno-inline -fno-optimize-sibling-calls` so every function keeps a
   frame). Merely having that code in the binary moved the hot code (textops +14 %). A plain build that is run
   with `YERUX_BACKTRACE=1` prints a one-line note saying to rebuild.
-* Release timings after the change (bench/src, C backend, best of 11, before -> after): structs 208 -> 208 ms,
+* Release timings after the change (bench/src, native backend, best of 11, before -> after): structs 208 -> 208 ms,
   json 6.4 -> 6.4, hashmap 19.6 -> 20.0, sort 229 -> 228, textops 63.9 -> 67.2 (hot code is
   instruction-identical; the rest is code layout).
 
@@ -48,7 +48,7 @@ failing operation (overflow, index, slice, unwrap/expect, division, explicit `pa
   shared stubs call an `at` routine that reads the location and file tables (checked under emulation by
   `tests/a64_emu.py`, which compares the stderr with the x86-64 build).
 * Limits: Windows prints no locations (the report routine is Linux-syscall based and cannot be tested here);
-  programs built by the selfhost compiler print the location of the same sites as the plain C release build (see below).
+  programs built by the selfhost compiler print the location of the same sites as the plain native release build (see below).
 
 ## DWARF / gdb for the native backend (x86-64 Linux)
 `yerux build prog.yx --native --dwarf` (and `--debug`, which also turns the optimiser off) appends a section header
@@ -63,12 +63,12 @@ frames, and read parameters and locals from the stack.
     #5  0x0000000000400fde in main () at fact.yx:14
 
 Works: `break fun`, `break file.yx:N`, `bt` (stops at `main`), `up`/`down`, `finish`, `next`/`step` by line, `list`, `info line`,
-`info symbol`, `info args`, `info locals`, and `print x`. gdb uses C expression syntax, so `print point.x` reads a
+`info symbol`, `info args`, `info locals`, and `print x`. gdb uses native expression syntax, so `print point.x` reads a
 struct field. Scalar values use their declared widths, and enums show the variant name and active payload.
 A local becomes visible after its declaration executes and leaves view at the end of its scope. Values before
 initialization or after a move are outside the debugger's ownership tracking.
 
-The Rust emitter builds these tables in `src/dwarf.rs` using hooks in `x64::gen_func`.
+The compiler emitter builds these tables in `src/dwarf.rs` using hooks in `x64::gen_func`.
 * `ir::ALL_LOCS` puts a location marker before every instruction (normally only before checks and library calls); the
   stripped per-instruction locations become line rows `(code offset, file:line:col)`, one sequence per function.
 * Frame state per code offset: `CFA = rsp+8` at entry and in shrink-wrapped early blocks and after `leave`;
@@ -78,7 +78,7 @@ The Rust emitter builds these tables in `src/dwarf.rs` using hooks in `x64::gen_
   of the original value. `.debug_ranges` maps local scopes to machine-code ranges, and `.debug_loc` makes
   parameters available once their homes are set up. `--dwarf` still optimizes code. It skips inlining and
   scalar replacement of user frame slots, and sets up those frames on entry.
-* Runtime helpers such as the allocator and printing have no symbols. Rust emits these sections for statically linked
+* Runtime helpers such as the allocator and printing have no symbols. compiler emits these sections for statically linked
   Linux x86-64 programs.
 
 The selfhost driver uses the same DWARF sections for statically linked Linux x86-64 programs. The lowerer saves user bindings and scopes

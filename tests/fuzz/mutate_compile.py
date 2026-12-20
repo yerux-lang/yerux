@@ -13,7 +13,7 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-YERUX = Path(os.environ.get("YERUX_BIN", ROOT / "target/selfhost-native/yerux-self"))   # native selfhost driver (no Rust, no C)
+YERUX = Path(os.environ.get("YERUX_BIN", ROOT / "target/selfhost-native/yerux-self"))   # native selfhost driver
 TOKEN = re.compile(r'//[^\n]*|"(?:\\.|[^"\\])*"|\s+|[A-Za-z_][A-Za-z_0-9]*|[0-9][0-9_.]*|.', re.S)
 TYPES = ("Int", "Bool", "Text", "String", "Char", "Float", "List<Int>", "Option<Int>")
 LITERALS = ("0", "1", "-1", "255", "999999999999999999999999", "true", "false", '"x"', "'a'")

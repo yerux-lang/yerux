@@ -1,11 +1,11 @@
-# Using Yerux without Rust or a C compiler
+# Using Yerux without compiler or a compiler
 
 The compiler written in Yerux installs in `DIR/lib/yerux-self/` with its stage executables and runtime.
 The installer links `DIR/bin/yerux` and `DIR/bin/yerux-self` to the driver. Native ELF builds work on x86-64
-and AArch64 Linux without Rust or a C compiler.
+and AArch64 Linux without compiler or a compiler.
 
-Yerux has one compiler, the self-hosted compiler. It needs neither Rust nor a C compiler. The archive is
-`yerux-self-VERSION-linux-ARCH.tar.gz`; `sh install.sh` installs it. The Rust compiler and `install.sh --rust` were removed in 3.0.0.
+Yerux has one compiler, the self-hosted compiler. It needs neither compiler nor a compiler. The archive is
+`yerux-self-VERSION-linux-ARCH.tar.gz`; `sh install.sh` installs it. The compiler compiler and `install.sh --compiler` were removed in 3.0.0.
 
 For older x86-64 releases with a signed seed and without a selfhost archive, the installer can use the seed.
 See [Releasing Yerux](RELEASING.md#install) for pinned and offline installation.
@@ -61,10 +61,10 @@ and every release since 2.0.0-rc3 publishes one (`seed.tar.gz` and `seed.tar.gz.
 A release offers the selfhost install by attaching two files named `seed.tar.gz` and `seed.tar.gz.sig` (the output
 of `tools/sign_seed.sh SEED_DIR seed.tar.gz`). `install.sh` verifies the signature, unpacks, checks every file
 against the `MANIFEST` and installs the seed's own executables: nothing is compiled. The signature is what is
-trusted; set `YERUX_SEED_MANIFEST_SHA256` to pin the manifest too, `YERUX_SEED_URL` for another place, and
+tcompilered; set `YERUX_SEED_MANIFEST_SHA256` to pin the manifest too, `YERUX_SEED_URL` for another place, and
 `YERUX_SEED_PUBKEY` for another key. `bash tests/install_selfhost.sh` checks this with a throwaway key.
 
-To verify one yourself you need three things from a channel you trust: the archive with its `.sig` and `.sha256`
+To verify one yourself you need three things from a channel you tcompiler: the archive with its `.sig` and `.sha256`
 files, the public key (committed in `keys/`), and the SHA-256 of the seed's `MANIFEST`. Verifying needs `bash`,
 `ssh-keygen`, `python3`, `tar` and `sha256sum`:
 
@@ -74,7 +74,7 @@ tools/verify_seed.sh seed.tar.gz MANIFEST_SHA256 unpacked     # and unpack it, c
 bash selfhost/bootstrap.sh --binary-seed unpacked MANIFEST_SHA256 installed
 ```
 
-The third command rebuilds the stages from the sources of the checkout and needs no Rust or C toolchain. In the
+The third command rebuilds the stages from the sources of the checkout and needs no compiler or native toolchain. In the
 check of 2026-12-09 the rebuilt stages were byte-identical to those of the seed.
 
 Making the key, packing and signing a seed, and rehearsing the release workflow are described in

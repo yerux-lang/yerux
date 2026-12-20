@@ -169,7 +169,7 @@ publish_selfhost() {
   printf '\n%sNext steps%s\n' "$b" "$z"
   printf '    %syerux doctor%s                  %sthe host programs it uses%s\n' "$c" "$z" "$d" "$z"
   printf '    %syerux new hello && cd hello%s\n' "$c" "$z"
-  printf '    %syerux run%s                     %snative code, no C compiler%s\n' "$c" "$z" "$d" "$z"
+  printf '    %syerux run%s                     %snative code using the bundled toolchain%s\n' "$c" "$z" "$d" "$z"
 }
 
 # `yerux-self` from the signed binary seed of a release. Nothing is built: the seed is a whole installation, used

@@ -6,7 +6,7 @@ Status: research proposal. Goal: a Flutter-class framework with its own renderer
 
 1. **Total for a Flutter-lite (excluding compiler/stdlib): roughly 130-200 pm, i.e. 11-16 person-years.** One person full-time: a decade-scale project. The plan only works if it is staged so that each stage is a usable product.
 2. **Verified suspicion: text and platform integration are the two true time sinks**, each larger than GPU rasterization. Rough split of the effort: text 20-25%, platform/windowing/input/IME/accessibility 20-25%, widget library 15%, GPU abstraction + 2D raster 15-20%, everything else 20%.
-3. Evidence for the text claim: even the "from-scratch" Rust ecosystem composes a text stack from several separately maintained projects. Parley (rich-text layout) is built on HarfRust (HarfBuzz port), Fontique (font enumeration/fallback), Skrifa (font reading) and ICU4X (bidi, segmentation, normalisation). Flutter itself delegates text to HarfBuzz, ICU and FreeType.
+3. Evidence for the text claim: even the "from-scratch" compiler ecosystem composes a text stack from several separately maintained projects. Parley (rich-text layout) is built on Harfcompiler (HarfBuzz port), Fontique (font enumeration/fallback), Skrifa (font reading) and ICU4X (bidi, segmentation, normalisation). Flutter itself delegates text to HarfBuzz, ICU and FreeType.
 4. **A software rasterizer first is the right call**, not a compromise. Every target OS has a way to present a CPU pixel buffer (Wayland `wl_shm`, X11 PutImage/SHM, Win32 `StretchDIBits`, Cocoa `CALayer` contents, Android `ANativeWindow_lock`, iOS `CALayer`). That gives a window + pixels on **all** platforms with only platform FFI, and no GPU API, shader compiler or driver issues. The GPU backend is then an optimisation behind the same display-list interface.
 5. **The language is the early critical path**: a UI framework needs closures, generics, trait-like interfaces/dynamic dispatch, strings, maps, and a concurrency story. Yerux today has none of them. Compiler milestones gate the framework, not the other way round.
 
@@ -44,7 +44,7 @@ The key interface is the **display list** (an immutable, serialisable list of dr
 | Linux X11 | X11 wire protocol (handshake, `~/.Xauthority` cookie, `CreateWindow`, `PutImage`/MIT-SHM, XInput2, XKB, selections, XIM/IBus/Fcitx) | 2-3 | 1.5 | - |
 | Linux a11y | AT-SPI over D-Bus: needs an own D-Bus client (auth, marshalling) and the AT-SPI object model | - | - | 2-3 |
 | Windows | Win32 (`CreateWindowEx`, message loop, `WM_*`), DPI awareness, IME via TSF (COM vtables by hand), UI Automation provider (COM), DWM, clipboard | 3-4 | 2 | 2 |
-| macOS | Cocoa through the Objective-C runtime (`NSApplication`, `NSWindow`, `NSView` subclass, `NSTextInputClient`), `CAMetalLayer`, `NSAccessibility` | 3-4 | 1.5 | 2 |
+| macOS | Cocoa through the Objective-native runtime (`NSApplication`, `NSWindow`, `NSView` subclass, `NSTextInputClient`), `CAMetalLayer`, `NSAccessibility` | 3-4 | 1.5 | 2 |
 | Android | Native activity + JNI (`InputConnection`, `AccessibilityNodeProvider`), `ANativeWindow`, lifecycle, soft keyboard insets, permissions | 4-5 | 2 | 1.5 |
 | iOS | UIKit via ObjC, `UITextInput`, `UIAccessibility`, lifecycle, signing | 3-4 | 1.5 | 1.5 |
 | Web (wasm + canvas/WebGPU) | wasm backend (BACKEND N4) + JS glue | 3 | 1 | 1.5 |
@@ -249,7 +249,7 @@ The detailed schedule with milestone numbers is in `ROADMAP.md`. The dependency 
 
 - Flutter docs, "Impeller rendering engine" (backends, platform status, ahead-of-time shaders): https://docs.flutter.dev/perf/impeller
 - Linebender, "Vello" README (Vello CPU / GPU / compute renderer status): https://github.com/linebender/vello
-- Linebender, "Parley" README (HarfRust, Fontique, Skrifa, ICU4X composition): https://github.com/linebender/parley
+- Linebender, "Parley" README (Harfcompiler, Fontique, Skrifa, ICU4X composition): https://github.com/linebender/parley
 - Wayland Book, "Wire protocol basics": https://wayland-book.com/protocol-design/wire-protocol.html
 - Go issue 36435 (macOS/OpenBSD use libc rather than raw syscalls): https://github.com/golang/go/issues/36435
 - Microsoft, "x64 calling convention": https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention?view=msvc-170

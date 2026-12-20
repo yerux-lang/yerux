@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# std.http.server: the parser/router/response unit tests (`yerux test`) on the C and the native backend, and a long
+# std.http.server: the parser/router/response unit tests (`yerux test`) on the native and the native backend, and a long
 # fuzz run of the request parser and of a live server (the short one is the golden test http_server_fuzz).
 cd "$(dirname "$0")/.." || exit 2
 Y="$PWD/${YERUX:-${YERUX_BIN:-target/selfhost-native/yerux-self}}"

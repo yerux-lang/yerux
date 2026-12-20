@@ -1,7 +1,7 @@
 # User-defined destructors
 
 `Drop` is a built-in trait. A concrete user-defined struct can implement it once.
-C and Linux x86-64 native builds run its destructor automatically. A type has at
+native and Linux x86-64 native builds run its destructor automatically. A type has at
 most one destructor: overlapping implementations are rejected by `yerux check`.
 
 ```yerux
@@ -83,7 +83,7 @@ instantiations are compiled separately. `Copy` is rejected for a type with a
 destructor, including through `derive Copy`, an explicit `Copy` bound or a
 copy in an assignment, argument or return from a borrow. An owned local
 returned by name transfers ownership, as it does for other owned types.
-The C emitter (`src/cgen.rs`) and native IR (`src/ir.rs`) call the method before
+The native emitter (`src/cgen.rs`) and native IR (`src/ir.rs`) call the method before
 releasing its fields. Recursive drops that pass through a destructor-bearing
 struct use the ordinary call stack. The existing worklists still handle cycles
 of plain structs and heap nodes.

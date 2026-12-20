@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""The integration tests of `yerux lsp` (they were tests/lsp.rs, run by `cargo test --test lsp`), against the selfhost driver.
+"""The integration tests of `yerux lsp` (they were tests/lsp.rs, run by `previous compiler test --test lsp`), against the selfhost driver.
 
-JSON-RPC over the driver's stdin/stdout, answers searched as text like the Rust tests did. One case per Rust test, same
+JSON-RPC over the driver's stdin/stdout, answers searched as text like the earlier test cases. One case per earlier test, same
 name, same positions and same assertions.
 
 usage: tests/lsp_cases.py [CASE ...]      (default: all)    YERUX_BIN=/path/to/yerux-self overrides the driver
@@ -314,7 +314,7 @@ def selfhost_formatting_matches_cli_and_rejects_changed_tokens():
     c.change(uri, expected)
     reply = c.request("textDocument/formatting", params)
     check('"result":[]' in reply, reply)
-    # friction 295 (the Rust-era formatter rewrote the strings of an interpolation and the server had to refuse the edit).
+    # friction 295 (the previous compiler-era formatter rewrote the strings of an interpolation and the server had to refuse the edit).
     # The selfhost formatter keeps them, so the edit is accepted; the guard (token comparison in selfhost/lsp.yx) cannot
     # be triggered from here without a broken formatter.
     c.change(uri, 'fn main() { print("a {id("")}|{id("v")}") }')

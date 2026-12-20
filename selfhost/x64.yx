@@ -1,13 +1,13 @@
-// A first x86-64 emitter and ELF writer in Yerux (plan 2.0, B2), fed by the Rust lowering.
+// A first x86-64 emitter and ELF writer in Yerux (plan 2.0, B2), fed by the previous compiler lowering.
 //
 //   yerux ir FILE.yx --full > FILE.ir
 //   x64 FILE.ir -o BIN [--debug-alloc] [--dwarf] [--windows]
 //                               exit 3 when the program uses something this emitter does not support yet
 //
 // Each instruction loads its operands into rax / rcx / rdx from the registers and stack words x64alloc.yx assigned.
-// Functions follow the System V convention, so C could call them.
+// Functions follow the System V convention, so native could call them.
 // --debug-alloc counts blocks, reports a double free and prints the counts when `main` returns. The language has no
-// callbacks from C yet.
+// callbacks from native yet.
 import std.env
 import std.fs
 import std.io
@@ -47,11 +47,11 @@ const FREED: Int = 4611686018427387904
 // A thread has one mapping: control block (kernel thread id, code, environment, result, then its TLS), a guard
 // page and the stack
 const TLS: Int = 32
-// cells of a thread block past the free-block cache: the thread pointer of the C library (calls into a library switch
+// cells of a thread block past the free-block cache: the thread pointer of the native library (calls into a library switch
 // to it), and the stack top a thread of a dynamically linked program unwinds to
 const LIBC_TLS: Int = CACHE + 136
 const STACK_CELL: Int = 48
-// such a thread keeps only its block (the C library gives it the stack)
+// such a thread keeps only its block (the native library gives it the stack)
 const BLOCK: Int = 4096
 const MAPPING: Int = 2105344
 
@@ -540,7 +540,7 @@ struct Runtime {
   thread_join: Int,
   recover: Int,
   workers: Bool,
-  // the import of pthread_create (pthread_join follows) when the threads are the C library's, else -1
+  // the import of pthread_create (pthread_join follows) when the threads are the native library's, else -1
   pthreads: Int,
   funcs: List<Int>,
   vtables: List<Int>,
@@ -2508,7 +2508,7 @@ fn net_emit_set_option(a: mut Asm, error: Int) {
   net_epilogue(a)
 }
 
-// Match the Rust backend's handle-relative traversal and Wine symlink check.
+// Match the previous compiler backend's handle-relative traversal and Wine symlink check.
 fn windows_relative_init(a: mut Asm) {
   let name = zero_text_blob(a, "ntdll.dll")
   let symbol = zero_text_blob(a, "wine_get_version")
@@ -3544,7 +3544,7 @@ fn call_import(a: mut Asm, id: Int) {
   imm32(a, DATA + GOT + 8 * id)
 }
 
-// Threads of a program linked to the C library: pthread_create gives each its stack and its C thread-local data.
+// Threads of a program linked to the native library: pthread_create gives each its stack and its native thread-local data.
 // The runtime's own cells are in a block the thread points the thread register to while it runs the program; the
 // library's pointer is kept in the block and put back for each call into a library (see extern_call).
 fn emit_pthreads(a: mut Asm, rt: view Runtime) {
@@ -3562,7 +3562,7 @@ fn emit_pthreads(a: mut Asm, rt: view Runtime) {
   op(a, "5a 5e 5f 48 85 c0")
   jcc(a, 8, failure)
   op(a, "48 89 c3 48 89 7b 08 48 89 73 10 48 89 53 28 48 8d 43 20 48 89 43 20")
-  // the library's thread pointer for pthread_create, which runs as C
+  // the library's thread pointer for pthread_create, which runs as native
   op(a, "48 89 e5 48 83 e4 f0")
   op(a, "64 4c 8b 24 25 00 00 00 00")
   load_tls(a, RSI, LIBC_TLS)
@@ -3773,7 +3773,7 @@ fn thread_operation(a: mut Asm, rt: view Runtime, name: view String, args: view 
 
 // ---------- extern calls ----------
 
-// A fixed set of C symbols with compatible signatures under Win64. Resolve
+// A fixed set of native symbols with compatible signatures under Win64. Resolve
 // them from System32 only, and only when a reachable function calls them.
 fn windows_crt_name(name: view String) -> String {
   if name == "snprintf" { return String.from("__stdio_common_vsprintf") }
@@ -4063,7 +4063,7 @@ fn at_line(p: view ir.Program, f: view Frame, location: Int) -> String {
   return "  at {file}:{p.locations.at(location).line}:{p.locations.at(location).column}\n"
 }
 
-// a jump to the out-of-line panic of the current location when `cc` holds
+// a jump to the out-of-line panic of the current location when `system compiler` holds
 fn panic_if(a: mut Asm, f: mut Frame, cc: Int, message: view String) {
   let l = label(a)
   f.sites.push(Site { label: l, message: String.from(message), location: f.location, range: false })
@@ -5001,7 +5001,7 @@ fn lone_copy(a: view Asm, f: view ir.Function, side: Int, join: Int) -> Int {
   return found
 }
 
-// the copy `i` if the flags hold `cc` (loading the operands leaves the flags alone)
+// the copy `i` if the flags hold `system compiler` (loading the operands leaves the flags alone)
 fn conditional_move(a: mut Asm, cc: Int, i: view ir.Inst) {
   let source = register_of(a, i.a, RCX)
   var to = a.home.at(i.d)

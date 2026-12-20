@@ -10,7 +10,7 @@ recommended setup until the plan below is done.
 | --- | --- | --- |
 | Bind the system's TLS library (OpenSSL `libssl.so.3`, SChannel on Windows) through `extern` ([FFI.md](FFI.md)) | audited code, security updates come with the system, small std module | a run-time dependency, one binding per platform |
 | Write TLS 1.3 in Yerux | no dependency | no bit operators, no constant-time guarantees, no AES or carry-less multiply: not safe to ship |
-| Ship a C library inside the toolchain | same behaviour everywhere | the toolchain would have to publish its security fixes |
+| Ship a native library inside the toolchain | same behaviour everywhere | the toolchain would have to publish its security fixes |
 
 Take the first, for Linux, and keep it out of programs that do not ask for it.
 

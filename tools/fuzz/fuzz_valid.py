@@ -1,7 +1,7 @@
 import os,sys,random,subprocess,glob,re,shutil,concurrent.futures as cf
 from functools import partial
 ROOT=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-# Native selfhost driver only (no Rust compiler, no C backend, no cc): optimized vs --no-opt executables are the reference.
+# Native selfhost driver only (no previous compiler compiler, no native backend, no system compiler): optimized vs --no-opt executables are the reference.
 Y=os.environ.get('YERUX',ROOT+'/target/selfhost-native/yerux-self')
 BAD=re.compile(r'import std\.(net|process|fs|env|time|rand|http|io)|spawn|parallel|Atomic|scope|read_line|stdin|thread|Mutex|Shared|Locked|Sender|std\.http')
 INTS=['0','1','2','-1','3','7','10','255','256','1000','65535','2147483647','4294967296','9223372036854775807','-9223372036854775807']

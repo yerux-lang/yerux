@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# examples/real/minidb (log-structured key-value store): unit tests (yerux test) and a CLI session on the C and the
+# examples/real/minidb (log-structured key-value store): unit tests (yerux test) and a CLI session on the native and the
 # native backend, whose output must match tests/expected/minidb_cli.out; includes a truncated and a corrupted log.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"

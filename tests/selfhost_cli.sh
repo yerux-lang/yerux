@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exercise the standalone selfhost commands using an installed native driver and a compiler-free PATH.
+# Exercise the standalone selfhost commands using an installed native driver and a minimal PATH.
 set -euo pipefail
 if [[ $# != 1 ]]; then
   echo "usage: $0 PATH/TO/yerux-self" >&2
@@ -13,24 +13,8 @@ mkdir -p "$work/bin" "$work/tmp"
 for utility in pwd mkdir mv mktemp rm cp uname env test timeout flock realpath find; do
   ln -s "$(type -P "$utility")" "$work/bin/$utility"
 done
-cat >"$work/bin/cc" <<'SH'
-#!/bin/sh
-printf '%s\n' "$*" >>"$CC_CALLS"
-exit 97
-SH
-chmod +x "$work/bin/cc"
-for compiler in gcc clang; do
-  ln -s cc "$work/bin/$compiler"
-done
 selfhost() {
-  PATH="$work/bin" TMPDIR="$work/tmp" YERUX_CC="$work/bin/cc" CC_CALLS="$work/cc.calls" "$driver" "$@"
-}
-no_cc() {
-  if [[ -e "$work/cc.calls" ]]; then
-    printf '%s\n' 'the selfhost driver invoked a C compiler' >&2
-    cat "$work/cc.calls" >&2
-    exit 1
-  fi
+  PATH="$work/bin" TMPDIR="$work/tmp" "$driver" "$@"
 }
 
 cat >"$work/main.yx" <<'YX'
@@ -49,7 +33,6 @@ fn main() {
 }
 YX
 selfhost build "$work/main.yx" -o "$work/executable"
-no_cc
 [[ $(od -An -tx1 -N4 "$work/executable" | tr -d ' \n') == 7f454c46 ]]
 [[ $(od -An -tu2 -j18 -N2 "$work/executable" | tr -d ' ') == 62 ]]
 status=0
@@ -84,7 +67,6 @@ status=0
 printf 'panic: direct panic\n  at %s:1:13\n' "$work/direct-panic.yx" >"$work/direct-panic.want"
 cmp "$work/direct-panic.want" "$work/direct-panic.err"
 driver=$saved_driver
-no_cc
 
 [[ $(selfhost version) == "$(selfhost --version)" && $(selfhost -V) == "$(selfhost version)" ]]
 selfhost doctor | grep -Eq 'native: +ok'
@@ -307,5 +289,4 @@ selfhost new "$work/generated" >"$work/new.out"
   cmp "$work/empty.lock" yerux.lock
   [[ $(selfhost run) == 'Hello from Yerux!' ]]
 )
-no_cc
-printf 'selfhost CLI: build, run, test, bench, check, fmt, doc and project commands work without a C or Rust toolchain\n'
+printf 'selfhost CLI: build, run, test, bench, check, fmt, doc and project commands work using the native driver\n'

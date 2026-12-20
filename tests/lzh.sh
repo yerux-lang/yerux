@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # examples/real/lzh: unit tests on the native build; the self test, repo-file round trips and file commands built with
-# the C and the native backend, whose outputs must be identical; a corruption sweep (no status above 1). Exit 0 when
+# the native and the native backend, whose outputs must be identical; a corruption sweep (no status above 1). Exit 0 when
 # everything passes.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"

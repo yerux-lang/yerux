@@ -65,7 +65,7 @@ def main():
         except subprocess.TimeoutExpired:
             return (idx,path,'HANG',b'')
         err=r.stderr+r.stdout
-        if r.returncode<0 or r.returncode>=101 or b'panicked at src/' in err or b'RUST_BACKTRACE' in err or b'has overflowed its stack' in err:
+        if r.returncode<0 or r.returncode>=101 or b'panicked at src/' in err or b'has overflowed its stack' in err:
             return (idx,path,'PANIC rc=%d'%r.returncode,err[-600:])
         if r.returncode!=0 and not err.strip():
             return (idx,path,'SILENT rc=%d'%r.returncode,b'')

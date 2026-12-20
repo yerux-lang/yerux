@@ -15,7 +15,7 @@ SECONDS=0
 for flag in "" --native; do
   "$Y" test $D/tests.yx $flag >"$T/t.out" 2>&1 || { echo "FAIL tarlite unit tests ($flag)"; tail -5 "$T/t.out"; fail=1; }
 done
-"$Y" build $D/main.yx -o "$T/tl-c" >"$T/b1.out" 2>&1 || { echo "FAIL tarlite build (c)"; cat "$T/b1.out"; fail=1; }
+"$Y" build $D/main.yx -o "$T/tl-ref" >"$T/b1.out" 2>&1 || { echo "FAIL tarlite build (reference)"; cat "$T/b1.out"; fail=1; }
 "$Y" build $D/main.yx --native -o "$T/tl-n" >"$T/b2.out" 2>&1 || { echo "FAIL tarlite build (native)"; cat "$T/b2.out"; fail=1; }
 [ $fail = 0 ] || exit 1
 
@@ -102,14 +102,14 @@ cat >"$F/list.want" <<'OUT'
 OUT
 cmp -s "$F/list.want" "$F/golden.list" || { echo "FAIL tarlite model disagrees with the literal list"; fail=1; }
 
-for b in c n; do
+for b in ref n; do
   (cd "$F/src" && "$T/tl-$b" create "$F/$b.tla" ./a.txt empty dir//b.bin "sp ace.txt" dir/sub/c) >"$F/cr.$b.out" 2>"$F/cr.$b.err"; st=$?
   [ $st = 0 ] || { echo "FAIL tarlite create ($b): status $st"; cat "$F/cr.$b.err"; fail=1; }
   cmp -s "$F/golden.tla" "$F/$b.tla" || {
     echo "FAIL tarlite archive bytes differ from the golden ($b)"
     diff <(od -An -tx1 "$F/golden.tla") <(od -An -tx1 "$F/$b.tla") | head -6; fail=1; }
 done
-for b in c n; do
+for b in ref n; do
   "$T/tl-$b" list "$F/golden.tla" >"$F/list.$b" 2>"$F/list.$b.err"; st=$?
   [ $st = 0 ] && cmp -s "$F/list.want" "$F/list.$b" || { echo "FAIL tarlite list ($b): status $st"; diff "$F/list.want" "$F/list.$b"; cat "$F/list.$b.err"; fail=1; }
   "$T/tl-$b" verify "$F/golden.tla" >"$F/verify.$b" 2>&1; st=$?
@@ -124,12 +124,12 @@ for b in c n; do
   "$T/tl-$b" extract "$F/golden.tla" "$F/x-$b" >/dev/null 2>"$F/again.$b.err"; st=$?
   { [ $st = 1 ] && [ "$(cat "$F/again.$b.err")" = "tarlite: $F/x-$b/a.txt: already exists" ]; } || { echo "FAIL tarlite overwrite refusal ($b): status $st"; cat "$F/again.$b.err"; fail=1; }
 done
-cmp -s "$F/list.c" "$F/list.n" && cmp -s "$F/ex.c.out" "$F/ex.n.out" && cmp -s "$F/ex.c.err" "$F/ex.n.err" || { echo "FAIL tarlite the native build differ on list/extract"; fail=1; }
+cmp -s "$F/list.ref" "$F/list.n" && cmp -s "$F/ex.ref.out" "$F/ex.n.out" && cmp -s "$F/ex.ref.err" "$F/ex.n.err" || { echo "FAIL tarlite the native build differ on list/extract"; fail=1; }
 
 # Usage errors (status 2) and the messages.
 usage() { # want message, args...
   local want=$1; shift
-  for b in c n; do
+  for b in ref n; do
     "$T/tl-$b" "$@" >"$T/u.out" 2>"$T/u.err"; st=$?
     { [ $st = 2 ] && [ "$(cat "$T/u.err")" = "$want" ]; } || { echo "FAIL tarlite usage ($b): $* -> status $st: $(cat "$T/u.err")"; fail=1; }
   done
@@ -142,7 +142,7 @@ usage "tarlite: usage: tarlite extract ARCHIVE DIR" extract "$F/golden.tla"
 usage "tarlite: usage: tarlite create|list|verify|extract ..." bogus "$F/golden.tla"
 
 # Unsafe names: create refuses them before writing, and list, verify and extract refuse hand-made archives with them.
-for b in c n; do
+for b in ref n; do
   for arg in "../x" "/abs" "a/../b" "." "" ; do
     (cd "$F/src" && "$T/tl-$b" create "$F/u.$b.tla" "$arg") >/dev/null 2>"$T/u.err"; st=$?
     [ $st = 1 ] && [ ! -e "$F/u.$b.tla" ] || { echo "FAIL tarlite create accepted '$arg' ($b): status $st"; fail=1; }
@@ -160,7 +160,7 @@ UNSAFE_MSG=(
 )
 for i in "${!UNSAFE_MSG[@]}"; do
   arc="$F/unsafe/$i.tla"
-  for b in c n; do
+  for b in ref n; do
     for cmd in list verify; do
       "$T/tl-$b" $cmd "$arc" >"$T/u.out" 2>"$T/u.err"; st=$?
       [ $st = 1 ] && [ "$(cat "$T/u.err")" = "tarlite: $arc: ${UNSAFE_MSG[$i]}" ] || { echo "FAIL tarlite $cmd unsafe #$i ($b): status $st: $(cat "$T/u.err")"; fail=1; }
@@ -188,14 +188,14 @@ flips=0
 for arc in "$F"/flip/*.tla; do
   flips=$((flips + 1))
   for cmd in verify list; do
-    for b in c n; do
+    for b in ref n; do
       "$T/tl-$b" $cmd "$arc" >"$T/f.$b.out" 2>"$T/f.$b.err"; echo $? >"$T/f.$b.st"
     done
-    [ "$(cat "$T/f.c.st")" = 1 ] && [ "$(cat "$T/f.n.st")" = 1 ] || { echo "FAIL tarlite $cmd corrupt $(basename "$arc"): status $(cat "$T/f.c.st")/$(cat "$T/f.n.st")"; fail=1; }
-    cmp -s "$T/f.c.out" "$T/f.n.out" && cmp -s "$T/f.c.err" "$T/f.n.err" || { echo "FAIL tarlite corrupt $(basename "$arc"): the native build differ"; fail=1; }
-    grep -q '^tarlite: ' "$T/f.c.err" || { echo "FAIL tarlite corrupt $(basename "$arc"): no message"; fail=1; }
+    [ "$(cat "$T/f.ref.st")" = 1 ] && [ "$(cat "$T/f.n.st")" = 1 ] || { echo "FAIL tarlite $cmd corrupt $(basename "$arc"): status $(cat "$T/f.ref.st")/$(cat "$T/f.n.st")"; fail=1; }
+    cmp -s "$T/f.ref.out" "$T/f.n.out" && cmp -s "$T/f.ref.err" "$T/f.n.err" || { echo "FAIL tarlite corrupt $(basename "$arc"): the native build differ"; fail=1; }
+    grep -q '^tarlite: ' "$T/f.ref.err" || { echo "FAIL tarlite corrupt $(basename "$arc"): no message"; fail=1; }
   done
-  for b in c n; do
+  for b in ref n; do
     "$T/tl-$b" extract "$arc" "$F/fx-$b" >/dev/null 2>&1; st=$?
     [ $st = 1 ] && [ ! -e "$F/fx-$b" ] || { echo "FAIL tarlite extract corrupt $(basename "$arc") ($b): status $st or partial output"; fail=1; }
   done
@@ -208,7 +208,7 @@ bad=0
 cases=("$T"/corpus/c*)
 for c in "${cases[@]}"; do
   mapfile -t args <"$c/args"
-  for b in c n; do
+  for b in ref n; do
     (cd "$c/src" && "$T/tl-$b" create "$c/$b.tla" "${args[@]}") >/dev/null 2>"$c/err.$b"; st=$?
     if [ $st != 0 ] || ! cmp -s "$c/golden.tla" "$c/$b.tla"; then
       bad=$((bad + 1)); [ $bad -le 3 ] && echo "FAIL tarlite corpus create ($(basename "$c"), $b): status $st $(cat "$c/err.$b")"; continue

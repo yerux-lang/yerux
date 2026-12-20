@@ -28,7 +28,7 @@ readelf -h "$TMP/ffi_a64" | grep -q 'Machine:.*AArch64'
 readelf -lW "$TMP/ffi_a64" | grep -q 'Requesting program interpreter: /lib/ld-linux-aarch64.so.1'
 readelf -lW "$TMP/ffi_a64" | awk '$1 == "LOAD" { n++; if ($0 ~ /RWE|RWX/) bad=1 } END { exit (n == 2 && !bad) ? 0 : 1 }'
 
-# The selfhost Windows image maps libc/libm names to the CRT (the Rust writer rejected the library): it builds, with the
+# The selfhost Windows image maps libc/libm names to the CRT (the previous compiler writer rejected the library): it builds, with the
 # stage-1 PE layout.
 "$Y" build tests/ffi_basic.yx --native --target windows -o "$TMP/ffi_basic.exe"
 python3 -I tests/pe_check.py --selfhost-stage1 "$TMP/ffi_basic.exe" >/dev/null
@@ -61,7 +61,7 @@ if "$Y" build "$TMP/getenv.yx" --target windows -o "$TMP/unsupported" >"$TMP/uns
 fi
 grep -Fq "foreign symbol 'getenv' on the Windows target" "$TMP/unsupported.log"
 
-cat >"$TMP/custom.c" <<'EOF'
+cat >"$TMP/custom.fixture" <<'EOF'
 long ffi_roundtrip(long value, const char *text) {
     return value + (text[0] == 'y' ? 40 : 0);
 }
@@ -75,7 +75,7 @@ double ffi_float9(double a, double b, double c, double d, double e,
 }
 EOF
 command -v cc >/dev/null || { echo "ffi_native: skipped the shared-library cases (no cc to build the fixtures)"; exit 0; }
-cc -shared -fPIC -Wl,-soname,libyeruxffi.so -o "$TMP/libyeruxffi.so" "$TMP/custom.c"
+cc -x c -shared -fPIC -Wl,-soname,libyeruxffi.so -o "$TMP/libyeruxffi.so" "$TMP/custom.fixture"
 cat >"$TMP/custom.yx" <<'EOF'
 link "libyeruxffi.so"
 extern "C" {
@@ -99,7 +99,7 @@ cmp "$TMP/want" "$TMP/out"
 
 # Variadic calls: the callee reads its arguments with va_arg, so the register/stack split, AL (the number
 # of vector registers used) and Float32 promotion are all observable.
-cat >"$TMP/var.c" <<'EOF'
+cat >"$TMP/var.fixture" <<'EOF'
 #include <stdarg.h>
 /* fmt: one char per argument, 'i' = long, 'd' = double; returns the sum, ints and doubles together */
 double var_mix(const char *fmt, ...) {
@@ -122,7 +122,7 @@ long var_count(long first, ...) {
     return n;
 }
 EOF
-cc -shared -fPIC -Wl,-soname,libyeruxvar.so -o "$TMP/libyeruxvar.so" "$TMP/var.c"
+cc -x c -shared -fPIC -Wl,-soname,libyeruxvar.so -o "$TMP/libyeruxvar.so" "$TMP/var.fixture"
 cat >"$TMP/var.yx" <<'EOF'
 link "libyeruxvar.so"
 extern "C" {

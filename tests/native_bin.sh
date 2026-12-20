@@ -1,7 +1,7 @@
 # Sourced helper: native_bin prints the compiler the tests use.
 #   YERUX_BIN=/path/to/yerux-self  explicit choice
 #   default: target/selfhost-native/yerux-self, built when missing from the signed seed (tools/native_from_seed.sh: no
-#   cargo, no cc)
+#   previous compiler, no system compiler)
 native_bin() {
   local root=${ROOT:-$PWD} bin=${YERUX_BIN:-}
   if [[ -z $bin ]]; then

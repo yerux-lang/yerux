@@ -31,7 +31,7 @@ fn range(r: view String, line: Int) -> Result<(Int, Int), String> {
   return Ok((s, c))
 }
 
-// Parses "@@ -A[,B] +C[,D] @@" into (A, B, D). The old side has B lines, the new side D.
+// Parses "@@ -A[,B] +native[,D] @@" into (A, B, D). The old side has B lines, the new side D.
 fn header(l: view String, line: Int) -> Result<(Int, Int, Int), String> {
   let parts = text.split_ws(l)
   if parts.len() < 3 || !parts.at(1).starts_with("-") || !parts.at(2).starts_with("+") {

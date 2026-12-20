@@ -1,8 +1,8 @@
 # 1. Installing, `yerux new`, your first program
 
-Yerux is a compiled language. The compiler is written in Yerux and writes native executables by itself: no Rust, no C
+Yerux is a compiled language. The compiler is written in Yerux and writes native executables by itself: no compiler, no native
 compiler. Install a release, or build the compiler from the signed seed pinned in the repository (see
-[using Yerux without Rust or cc](../TOOLCHAIN_FREE.md)).
+[using Yerux without extra build tools](../TOOLCHAIN_FREE.md)).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | sh   # into ~/.local/bin

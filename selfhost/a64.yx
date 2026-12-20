@@ -707,7 +707,7 @@ fn runtime_threads(a: mut Asm, p: view ir.Program) {
   let mapping = if pthreads { THREAD_PAGE } else { THREAD_MAPPING }
 
   // Static workers use the top of this mapping as their stack. With libc,
-  // pthread_create allocates the stack and installs the worker's C TLS.
+  // pthread_create allocates the stack and installs the worker's native TLS.
   bind(a, a.thread_start)
   adjust_stack(a.code, 32, 0xd10003ff)
   for reg in 0..3 { store(a.code, reg, reg) }

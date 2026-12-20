@@ -433,7 +433,7 @@ to_bits(x)   == x.to_bits()
 `print(x)` and `x.show()` print the **shortest decimal string** that reads back as the same value (Burger-Dybvig algorithm, exact big-integer arithmetic).
 - Format: positional with ≥1 digit after point (`100.0`, `0.001`) while exponent in `-4..<16`; otherwise scientific (`1e16`, `1.5e300`, `1e-7`).
 - Special: `nan`, `inf`, `-inf`, `-0.0`.
-- Identical output on C and native backends.
+- Identical output on native and native backends.
 
 ---
 
@@ -619,10 +619,10 @@ fn main() {
 
 ```
 struct Tuple2<A, B> { _0: A, _1: B }
-struct Tuple3<A, B, C> { _0: A, _1: B, _2: C }
-struct Tuple4<A, B, C, D> { _0: A, _1: B, _2: C, _3: D }
-struct Tuple5<A, B, C, D, E> { _0: A, _1: B, _2: C, _3: D, _4: E }
-struct Tuple6<A, B, C, D, E, F> { _0: A, _1: B, _2: C, _3: D, _4: E, _5: F }
+struct Tuple3<A, B, native> { _0: A, _1: B, _2: native }
+struct Tuple4<A, B, native, D> { _0: A, _1: B, _2: native, _3: D }
+struct Tuple5<A, B, native, D, E> { _0: A, _1: B, _2: native, _3: D, _4: E }
+struct Tuple6<A, B, native, D, E, F> { _0: A, _1: B, _2: native, _3: D, _4: E, _5: F }
 ```
 
 - Written as `(a, b)`, `(a, b, c)`, … up to 6 elements.
@@ -659,7 +659,7 @@ struct Tuple6<A, B, C, D, E, F> { _0: A, _1: B, _2: C, _3: D, _4: E, _5: F }
 - `String.from(text)` creates an owned copy.
 - In interpolation, a literal without `{expr}` is `Text`; with `{expr}` it's `String`.
 - An `extern "C"` parameter declared as `Text` receives a pointer to NUL-terminated UTF-8 bytes
-  for either a literal or a typed `Text` value. C string operations stop at the first NUL.
+  for either a literal or a typed `Text` value. native string operations stop at the first NUL.
   `String` has no implicit conversion to this ABI. For APIs accepting a raw buffer, declare
   the pointer as `Ptr<T>` and follow the foreign API's length and lifetime requirements.
   See [SPEC.md](SPEC.md#c-declarations-experimental).
@@ -1133,7 +1133,7 @@ fn main() {
 }
 ```
 
-The writers (`quote`, `to_string`, `to_pretty`) never panic and always produce UTF-8. A `String` can hold any bytes (`push_byte`); in a string value or an object key, each ill-formed sequence is written as U+FFFD, as the Unicode standard recommends (a truncated sequence is one U+FFFD; the bytes of a surrogate or an overlong form are replaced one by one). This loses the original bytes: check `io.valid_utf8(s)` first if that matters. `parse` stays strict and rejects ill-formed UTF-8. Tests: tests/std_json_invalid_utf8.yx, tests/std_json.yx (C and native); `examples/real/jql` is built on it.
+The writers (`quote`, `to_string`, `to_pretty`) never panic and always produce UTF-8. A `String` can hold any bytes (`push_byte`); in a string value or an object key, each ill-formed sequence is written as U+FFFD, as the Unicode standard recommends (a truncated sequence is one U+FFFD; the bytes of a surrogate or an overlong form are replaced one by one). This loses the original bytes: check `io.valid_utf8(s)` first if that matters. `parse` stays strict and rejects ill-formed UTF-8. Tests: tests/std_json_invalid_utf8.yx, tests/std_json.yx (native and native); `examples/real/jql` is built on it.
 
 ### Language limits met while writing these modules
 - Methods cannot be added to `String` / `List` from a module, so the helpers are free functions (`text.split(s, ",")`, not `s.split(",")`).
