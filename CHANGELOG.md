@@ -2,6 +2,14 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
+## 3.1.1
+
+- An untyped `let` whose value is inferred no longer hides a function of the same file in `name(args)` (typechecker and
+  lowering fixed; rule written in `docs/SPEC.md`; test `call_global_fn_shadowed_by_variable`). This removes the first known
+  limitation of 3.1.0.
+- Fuzz and robustness round: new `stdlib_fuzz_open_edges` test, corrected fuzz oracles, JSON/HTTP/parser/route fuzz clean.
+- Docs describe the IR route as the default; errno with threads on AArch64 compiles, its execution still needs QEMU to verify.
+
 ## 3.1.0
 
 - `yerux build FILE` on Linux x86-64 now goes through the optimizing IR route (`lower` -> IR passes with inlining, range
