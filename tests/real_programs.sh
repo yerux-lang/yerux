@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# examples/real/<name>/main.yx (rounds 11 to 18): each one is built on both backends (C and native); its standard output
+# examples/real/<name>/main.yx (rounds 11 to 18): each one is built on the native build (the native build); its standard output
 # must equal examples/real/<name>/expected.out and its exit status must be 0 on both. Prints "FAIL real_programs: ..."
 # on failure. Nothing is written inside the repository.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2

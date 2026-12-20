@@ -178,7 +178,7 @@ above are from an earlier native Windows run.
 
 * Earlier loader and unwind smoke on Windows Server 2022 (build 20348) in a QEMU VM, driven by `tests/windows_vm_smoke.sh`
   (`~/vm-windows/run-vm.sh` boots it, `host.py` and the guest's `agent.ps1` pass jobs). Measured there with
-  `tests/windows_vm_smoke.ps1`: 5 programs (`01_lists`, fib, sort, textops, hashmap) print exactly the C backend's
+  `tests/windows_vm_smoke.ps1`: 5 programs (`01_lists`, fib, sort, textops, hashmap) print exactly the expected
   output with exit code 0; every image has the ASLR flags; the loader relocated the image to `0x7FF6E88D0000` (it
   asks for `0x140000000`; Windows picks the bias once per boot, so one boot gives one base); and for every function of
   the 6 images `RtlLookupFunctionEntry` finds its entry and `RtlVirtualUnwind`, started after the prologue on a

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exercise the test runner of the native selfhost driver (no Rust compiler, no C backend, no cc).
+# Exercise the test runner of the native selfhost driver (the selfhost driver uses no external compiler).
 #   tests/selfhost_test.sh [DRIVER]    output is compared with tests/selfhost/test_runner/*.golden
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

@@ -5,7 +5,7 @@
 #   ir      `yerux-self build --native` (the IR pipeline: lower, x64)
 #   self    `yerux-self --emit-ast` + the native stage (selfhost/native.yx)
 #   yx      `yerux-self ir --full` + the x64 emitter in Yerux (selfhost/x64.yx)
-# Without a golden the `direct` build is the reference. No Rust compiler and no C compiler are involved.
+# Without a golden the `direct` build is the reference. No external compiler is involved.
 #
 #   tests/native_matrix.sh [-j N] [--out FILE.tsv] [--update] [PROGRAM.yx ...]
 #

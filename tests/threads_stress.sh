@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Repeat concurrency fixtures on C and native to check output and native allocation cleanup.
+# Repeat concurrency fixtures on the native build to check output and native allocation cleanup.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 runs="${1:-100}"

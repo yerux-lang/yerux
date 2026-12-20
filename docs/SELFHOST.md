@@ -1,7 +1,6 @@
 # Self-hosting
 
-This page describes how the compiler written in Yerux is built and verified. For what it can do today without Rust
-or a C compiler, read [TOOLCHAIN_FREE.md](TOOLCHAIN_FREE.md).
+> **Historical implementation report.** This page records the compiler migration and its intermediate tooling. Sections below that mention the Rust compiler, generated C, `cc`, or retired options describe pre-3.0.0 states. For current supported behavior, see [TOOLCHAIN_FREE.md](TOOLCHAIN_FREE.md), [ARCHITECTURE.md](../ARCHITECTURE.md), and [BACKEND.md](BACKEND.md).
 
 > Since 3.0.0 the Rust compiler and the C backend no longer exist (the tag `rust-last` keeps the Rust sources). Sections of
 > this page that compare with the Rust compiler, or describe `--backend-c`, `YERUX_CC`, `--stage2` or `cargo build`, record the

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# examples/real/tarlite: unit tests on both backends; main built on both; a fixed file set whose archive bytes and list
-# output are checked against an independent Python model (zlib CRCs); C and native identical for every command; the
+# examples/real/tarlite: unit tests on the native build; main built on both; a fixed file set whose archive bytes and list
+# output are checked against an independent Python model (zlib CRCs); output matches the expected result for every command; the
 # extract round trip; a corruption sweep (one byte flipped every 13 bytes); unsafe names refused by create, list and
-# extract; a seeded corpus of 60 random file sets checked on both backends. Exit 0 when everything passes.
+# extract; a seeded corpus of 60 random file sets checked on the native build. Exit 0 when everything passes.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
@@ -124,7 +124,7 @@ for b in c n; do
   "$T/tl-$b" extract "$F/golden.tla" "$F/x-$b" >/dev/null 2>"$F/again.$b.err"; st=$?
   { [ $st = 1 ] && [ "$(cat "$F/again.$b.err")" = "tarlite: $F/x-$b/a.txt: already exists" ]; } || { echo "FAIL tarlite overwrite refusal ($b): status $st"; cat "$F/again.$b.err"; fail=1; }
 done
-cmp -s "$F/list.c" "$F/list.n" && cmp -s "$F/ex.c.out" "$F/ex.n.out" && cmp -s "$F/ex.c.err" "$F/ex.n.err" || { echo "FAIL tarlite C and native differ on list/extract"; fail=1; }
+cmp -s "$F/list.c" "$F/list.n" && cmp -s "$F/ex.c.out" "$F/ex.n.out" && cmp -s "$F/ex.c.err" "$F/ex.n.err" || { echo "FAIL tarlite the native build differ on list/extract"; fail=1; }
 
 # Usage errors (status 2) and the messages.
 usage() { # want message, args...
@@ -172,7 +172,7 @@ done
 [ ! -e "$F/x" ] && [ ! -e "$F/ux-c" ] && [ ! -e "$F/ux-n" ] || { echo "FAIL tarlite unsafe extract wrote something"; fail=1; }
 
 # Corruption sweep: each copy has one byte inverted. verify must fail for every one of them (the trailer CRC covers
-# the whole body), every command must exit 1 (never 0 or a crash), and the outputs must be identical on both backends.
+# the whole body), every command must exit 1 (never 0 or a crash), and the outputs must be identical on the native build.
 python3 - "$F/golden.tla" "$F/flip" 13 <<'PY'
 import os, sys
 src, out, step = sys.argv[1], sys.argv[2], int(sys.argv[3])
@@ -192,7 +192,7 @@ for arc in "$F"/flip/*.tla; do
       "$T/tl-$b" $cmd "$arc" >"$T/f.$b.out" 2>"$T/f.$b.err"; echo $? >"$T/f.$b.st"
     done
     [ "$(cat "$T/f.c.st")" = 1 ] && [ "$(cat "$T/f.n.st")" = 1 ] || { echo "FAIL tarlite $cmd corrupt $(basename "$arc"): status $(cat "$T/f.c.st")/$(cat "$T/f.n.st")"; fail=1; }
-    cmp -s "$T/f.c.out" "$T/f.n.out" && cmp -s "$T/f.c.err" "$T/f.n.err" || { echo "FAIL tarlite corrupt $(basename "$arc"): C and native differ"; fail=1; }
+    cmp -s "$T/f.c.out" "$T/f.n.out" && cmp -s "$T/f.c.err" "$T/f.n.err" || { echo "FAIL tarlite corrupt $(basename "$arc"): the native build differ"; fail=1; }
     grep -q '^tarlite: ' "$T/f.c.err" || { echo "FAIL tarlite corrupt $(basename "$arc"): no message"; fail=1; }
   done
   for b in c n; do
@@ -202,7 +202,7 @@ for arc in "$F"/flip/*.tla; do
 done
 [ $flips -ge 20 ] || { echo "FAIL tarlite corruption sweep too short ($flips)"; fail=1; }
 
-# Seeded corpus: each file set is created on both backends (archive bytes = the model's), listed, verified, extracted
+# Seeded corpus: each file set is created on the native build (archive bytes = the model's), listed, verified, extracted
 # (tree = the source tree) and re-created from the extracted tree (archive bytes = the model's again).
 bad=0
 cases=("$T"/corpus/c*)
@@ -224,5 +224,5 @@ done
 [ $bad = 0 ] || { echo "FAIL tarlite corpus: $bad problems"; fail=1; }
 [ ${#cases[@]} = "$N" ] || { echo "FAIL tarlite corpus: ${#cases[@]} cases, want $N"; fail=1; }
 
-[ $fail = 0 ] && echo "tarlite: ok (unit tests on both backends, $flips corrupted copies, ${#cases[@]} corpus sets, C and native identical; ${SECONDS}s)"
+[ $fail = 0 ] && echo "tarlite: ok (unit tests on the native build, $flips corrupted copies, ${#cases[@]} corpus sets, output matches the expected result; ${SECONDS}s)"
 exit $fail

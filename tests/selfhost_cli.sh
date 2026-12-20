@@ -61,7 +61,7 @@ cmp "$work/want.out" "$work/run.out"
 cmp "$work/want.err" "$work/run.err"
 [[ ! -e "$work/main" && -z $(ls -A "$work/tmp") ]]
 
-# A simple build works with the IR emitter, lowering stage and C backend absent.
+# A simple build works through the selfhost driver.
 mkdir "$work/direct"
 cp "$driver" "$work/direct/yerux-self"
 for stage in lexer parser resolve native runtime; do

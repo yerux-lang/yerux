@@ -5,10 +5,10 @@
 The IR in `selfhost/ir.yx` has mutable virtual registers, frame slots,
 basic blocks and explicit terminators. It is not SSA. The existing passes
 in `selfhost/backend/optimize.yx` propagate constants, prune branches,
-remove dead definitions and compact registers for `ir` and optimized DWARF
-builds. Ordinary `build --native` previously skipped those passes. The
-Linux x64 fast path in `selfhost/native.yx` (the default before 3.1, now opt-in with
-`--direct`) emits directly from the AST and bypasses this IR.
+remove dead definitions and compact registers for optimized builds and IR
+dumps. Ordinary `build` uses the optimizing IR pipeline. The Linux x64
+AST emitter in `selfhost/native.yx` remains available only through the
+explicit `--direct` option and bypasses this IR.
 
 1. Inline small, straight-line leaves before constant propagation. In
    `selfhost/backend/optimize.yx`, substitute read-only parameters, rename
@@ -109,7 +109,9 @@ The strings benchmark appends decimal integers and scans bytes. It does
 not use a map or hash strings. Its executable, like nbody, fannkuch and
 sort, was byte-identical across the two builds.
 
-## Release benchmarks on Linux x86-64
+## Historical release benchmarks on Linux x86-64
+
+The C-backend column below records an implementation that was retired in 3.0.0. It is preserved only as a historical benchmark comparison; current Yerux builds have no C backend.
 
 `python3 bench/run.py --runs 9 --large --no-write` runs the seven workloads
 below. The driver requires Yerux's stdout to match the saved reference
@@ -123,7 +125,7 @@ pinned to logical CPU 8 with `taskset -c 8` on a shared host. The difference
 between the largest and smallest timing was 6–133% of the median, with
 the highest spread on the shortest run, handwritten C hashmap.
 
-| Workload | Yerux native (ms) | Yerux C backend (ms) | Handwritten C (ms) |
+| Workload | Yerux native (ms) | Historical Yerux C backend (ms) | Handwritten C (ms) |
 |---|---:|---:|---:|
 | nbody, 2 million steps | 260 | 242 | 257 |
 | fannkuch, 10 elements | 268 | 231 | 256 |
@@ -133,7 +135,7 @@ the highest spread on the shortest run, handwritten C hashmap.
 | strings, 8 million append pairs and a byte scan | 271 | 219 | 237 |
 | sort, 10 rounds over 200,000 integers | 298 | 303 | 268 |
 
-### Runtime changes
+### Historical runtime changes
 
 The table uses 15 alternating before/after pairs per workload on the same
 logical CPU, after one warm-up pair. Both sets used the current benchmark
@@ -144,7 +146,7 @@ sources and verified output against C. The baseline compiler was `f05ddc9`.
 | spectral-norm, native | 194.5 | 169.4 |
 | strings, native | 271.6 | 257.5 |
 | hashmap, native | 61.4 | 64.6 |
-| hashmap, C backend | 75.7 | 69.6 |
+| hashmap, historical C backend | 75.7 | 69.6 |
 
 - The x86-64 backend emits a bias and a shift for signed division by a
   positive power of two. This reduced native spectral-norm CPU time by
@@ -158,12 +160,12 @@ sources and verified output against C. The baseline compiler was `f05ddc9`.
   and vary in direction by backend. The regression covers colliding keys,
   wraparound, replacement and rehashing.
 
-### Large-program build times
+### Historical large-program build times
 
 Median wall-clock seconds from three builds per backend. The C numbers
 include code generation and running the C compiler and linker.
 
-| Program | Yerux native (s) | Yerux C backend (s) |
+| Program | Yerux native (s) | Historical Yerux C backend (s) |
 |---|---:|---:|
 | `examples/real/yxscan/main.yx` | 1.745 | 2.523 |
 | `examples/real/minimake/main.yx` | 1.832 | 2.944 |
@@ -256,7 +258,7 @@ writes, pool startup, and shutdown.
 |---|---|---|---|---|---|---|
 | C gcc -O2 | 0.248 | 0.252 | 7% | 1.00 | 1.00 | 10.3 |
 | Yerux native | 0.236 | 0.245 | 12% | 0.95 | 0.97 | 10.3 |
-| Yerux C backend | 0.233 | 0.237 | 7% | 0.94 | 0.94 | 10.3 |
+| Historical Yerux C backend | 0.233 | 0.237 | 7% | 0.94 | 0.94 | 10.3 |
 
 ## fannkuch - fannkuch redux (10 elements, checksum and maximum flips)
 
@@ -264,7 +266,7 @@ writes, pool startup, and shutdown.
 |---|---|---|---|---|---|---|
 | C gcc -O2 | 0.252 | 0.261 | 9% | 1.00 | 1.00 | 10.3 |
 | Yerux native | 0.333 | 0.341 | 12% | 1.32 | 1.31 | 10.3 |
-| Yerux C backend | 0.221 | 0.237 | 26% | 0.88 | 0.91 | 10.3 |
+| Historical Yerux C backend | 0.221 | 0.237 | 26% | 0.88 | 0.91 | 10.3 |
 
 ## hashmap - 200k integer map inserts and lookups
 
@@ -272,7 +274,7 @@ writes, pool startup, and shutdown.
 |---|---|---|---|---|---|---|
 | C gcc -O2 | 0.017 | 0.021 | 133% | 1.00 | 1.00 | 10.3 |
 | Yerux native | 0.046 | 0.047 | 73% | 2.79 | 2.26 | 14.1 |
-| Yerux C backend | 0.041 | 0.051 | 88% | 2.48 | 2.41 | 11.8 |
+| Historical Yerux C backend | 0.041 | 0.051 | 88% | 2.48 | 2.41 | 11.8 |
 
 ## strings - build 8M x (push_str + push_int) = 71 MB string, then byte scan
 
@@ -280,7 +282,7 @@ writes, pool startup, and shutdown.
 |---|---|---|---|---|---|---|
 | C gcc -O2 | 0.191 | 0.199 | 12% | 1.00 | 1.00 | 70.6 |
 | Yerux native | 0.243 | 0.248 | 23% | 1.27 | 1.25 | 68.1 |
-| Yerux C backend | 0.184 | 0.191 | 20% | 0.96 | 0.96 | 69.5 |
+| Historical Yerux C backend | 0.184 | 0.191 | 20% | 0.96 | 0.96 | 69.5 |
 
 ## sort - bottom-up merge sort, 200k List<Int>, 10 rounds
 
@@ -288,7 +290,7 @@ writes, pool startup, and shutdown.
 |---|---|---|---|---|---|---|
 | C gcc -O2 | 0.199 | 0.205 | 12% | 1.00 | 1.00 | 10.3 |
 | Yerux native | 0.280 | 0.288 | 10% | 1.40 | 1.40 | 10.3 |
-| Yerux C backend | 0.237 | 0.246 | 11% | 1.19 | 1.20 | 10.3 |
+| Historical Yerux C backend | 0.237 | 0.246 | 11% | 1.19 | 1.20 | 10.3 |
 
 ## Summary (geometric mean of best-time ratio to C, all benchmarks)
 
@@ -296,13 +298,13 @@ writes, pool startup, and shutdown.
 |---|---|---|
 | C gcc -O2 | 1.00 | nbody (1.00x) |
 | Yerux native | 1.44 | hashmap (2.79x) |
-| Yerux C backend | 1.19 | hashmap (2.48x) |
+| Historical Yerux C backend | 1.19 | hashmap (2.48x) |
 
 ## Main measured bottlenecks
 
 The three largest median slowdowns among Yerux backends in this run are below. Causes are code-path hypotheses from the benchmark structure; this host has neither `perf` nor Valgrind/callgrind installed, so no hardware-counter profile was available.
 
-1. **hashmap (Yerux C backend 2.41x median vs C).** Map uses checked modular integer hashing, open addressing, and parallel key/value/hash lists; the pure C loop has fewer abstraction and safety checks.
+1. **hashmap (Historical Yerux C backend 2.41x median vs C).** Map uses checked modular integer hashing, open addressing, and parallel key/value/hash lists; the pure C loop has fewer abstraction and safety checks.
 2. **sort (Yerux native 1.40x median vs C).** merge-sort's indexed list access adds bounds checks and creates register pressure in the inner copy/merge loops.
 3. **fannkuch (Yerux native 1.31x median vs C).** the benchmark's hot loop is a candidate for profiling.
 
@@ -319,7 +321,7 @@ the normalized fallback. This preserves equal-key hash consistency and gives
 sequential integer keys a well-distributed probe pattern.
 
 The previous recorded reference was 33 ms native / 21 ms C. After the change,
-five interleaved runs measured native at 22 ms median and the Yerux C backend
+five interleaved runs measured native at 22 ms median and the Historical Yerux C backend
 at 23 ms; C's median was 39 ms in that run (highly noisy, 68% spread; best
 17 ms). The native best was 21 ms. The shared host was busy, so compare the
 backend best times and rerun on an idle host for tighter medians.
@@ -337,7 +339,7 @@ Five interleaved runs before -> after on the shared host (median seconds):
 |---|---:|---:|
 | C gcc -O2 | 0.041 | 0.042 |
 | Yerux native | 0.081 | 0.083 |
-| Yerux C backend | 0.066 | 0.070 |
+| Historical Yerux C backend | 0.066 | 0.070 |
 
 The checksum matched C in both runs. There was no measurable speedup; the
 small differences fit within shared-host noise. A seven-run rerun after the
@@ -353,8 +355,8 @@ so repeated append reallocations are not currently linear-growth reallocations.
 The next pass added a direct byte scan for one-byte `split` separators and made
 `join` reserve its exact output size even for short lists. On a three-run
 interleaved rerun (median seconds), the baseline -> updated results were C
-42 -> 42 ms, Yerux native 57 -> 57 ms, and Yerux C backend 44 -> 41 ms. The
-checksum remained `6957160`; the C backend change is small and should be treated
+42 -> 42 ms, Yerux native 57 -> 57 ms, and Historical Yerux C backend 44 -> 41 ms. The
+checksum remained `6957160`; the retired C backend change is small and should be treated
 as indicative on this shared host. The benchmark still combines all operations,
 and its C reference does not allocate split fields, so this does not measure
 split/join in isolation.
@@ -383,7 +385,7 @@ reduction yet.
 |---|---|---|
 | C gcc -O2 | 16 | 0.10 |
 | Yerux native | 6 | 0.03 |
-| Yerux C backend | 16 | 0.18 |
+| Historical Yerux C backend | 16 | 0.18 |
 
 ## Compiler build profile
 
@@ -394,7 +396,7 @@ module loading, parsing, checking, optimization, backend generation, and C
 compiler times. Run-pass timings are included for optimizer passes taking at
 least 1 ms.
 
-For `examples/15_collections.yx`, the C backend profile spent about 1,221 ms
+For `examples/15_collections.yx`, the historical C backend profile spent about 1,221 ms
 in GCC (`-O2`), 7 ms in parsing, and 7 ms in type/ownership checking. The
 native profile spent about 497 ms in optimization, 7 ms in parsing, and 8 ms
 in checking. The optimizer trace identified repeated `rangeopt` analysis of
@@ -412,7 +414,7 @@ one build does not spawn the C compiler version check twice.
 
 Median end-to-end build times (five runs after one warm-up, release compiler):
 
-| Program | Yerux native | Yerux C backend |
+| Program | Yerux native | Historical Yerux C backend |
 |---|---:|---:|
 | `examples/11_generics.yx` | 30.1 ms | 233.7 ms |
 | `examples/13_numeric.yx` | 93.4 ms | 659.5 ms |
@@ -423,11 +425,11 @@ numbered examples: the sum of per-example median times was 1.922 s for the Rust
 compiler and 2.081 s for `yerux-self`. That run overlapped other regression
 work, so treat the totals as noisy.
 
-These timings include C compilation for the C backend. Native optimization
+These historical timings include C compilation for the retired backend. Native optimization
 for `examples/15_collections.yx` fell from 805 ms before the optimizer change
 to 497 ms after it in the stage profile. These compile-time samples ran while
 other regression suites were active and are noisy. The native backend avoids
-the GCC step; the C backend retains `-O2` for generated program runtime
+the GCC step; the retired C backend retained `-O2` for generated program runtime
 performance.
 
 ## Native x86-64: select (cmov), loop-invariant header loads, store/reload peephole
@@ -475,7 +477,7 @@ branch), user seconds, 5 runs each:
 |---|---|
 | native, branches (`YERUX_NO_IFCONV=1`) | 0.038-0.041 |
 | native, cmov (default) | 0.031-0.034 |
-| C backend | 0.022-0.026 |
+| Historical Yerux C backend | 0.022-0.026 |
 
 (~18 % less than the branching native code; a first version that did `setcc`/`test`/`cmov` was 0.060, slower than the
 branches, which is why the flags are reused.) With a predictable branch (clamp at 700, running max that saturates)

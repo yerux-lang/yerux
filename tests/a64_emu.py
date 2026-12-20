@@ -253,7 +253,7 @@ def check_one(args):
             # fixture, also keep its function call unoptimized in the reference.
             extra.append("--no-opt")
         use_c = name == WORKER_TLS
-        reference = "C backend" if use_c else "x86-64 native"
+        reference = "frozen oracle" if use_c else "x86-64 native"
         golden_out = os.path.join(ROOT, "tests/expected", name + ".out")
         if use_c and os.path.exists(golden_out):
             # The reference compiler may be the selfhost driver (tests/ci.sh has no Rust): it prints no panic text, so

@@ -1,51 +1,24 @@
-# Yerux architecture
+# Compiler architecture
 
-Yerux is a compiled language with a Rust compiler today and a compiler being rewritten in Yerux. The Rust compiler is
-both the production driver and the reference implementation for the self-hosted stages.
-
-## Repository map
-
-| Path | Role |
-|---|---|
-| `stdlib/`, `data/` | The standard library and prelude in Yerux (`stdlib/std`, `stdlib/prelude*.yx`), the command table and the project templates |
-| `selfhost/` | Lexer through driver, C code generator, IR lowerer, and x86-64/AArch64 native backends, all written in Yerux |
-| `selfhost/front/`, `check/`, `backend/`, `pkg/` | Parts of `selfhost/` by role: tree model (`ast`, `locals`); checker helpers (`type_terms`, `ownership`, `comptime`, generated `names`); register allocation (`x64alloc`); packages (`semver`, `package_*`). Each has a README with its modules and import order |
-| `tests/` | Programs, expected outputs, and shell scripts that pin language and compiler behavior |
-| `examples/` | Small language examples and larger real programs |
-| `docs/` | User, contributor, implementation, and migration documentation |
-| `bench/` | Performance programs, measurements, and analysis |
-| `editors/` | Editor integrations (currently VS Code) |
-| `tools/` | Developer utilities, including fuzzing |
-| `scripts/` | API/CLI generators, release and maintenance scripts |
-| `api/` | Versioned snapshots of the stable public standard-library API |
-
-## Source to executable
+Yerux is a self-hosted compiler written in Yerux. The signed seed builds the compiler stages; normal builds
+use the selfhost driver and do not require Rust, Cargo, a C compiler, or generated C.
 
 ```text
 Yerux source
-    |
-    v
-lex -> parse -> resolve modules -> type/ownership check
-    |                                      |
-    | C backend                            | native backend
-    v                                      v
-C source -> system C compiler -> executable    typed IR -> optimize/lower -> register allocation -> machine code
-                                                   |                              |
-                                                   +-> x86-64 ELF                 +-> Linux AArch64 ELF
-                                                   +-> Windows x86-64 PE
+   │
+   ▼
+lexer → parser → resolver/type checker → lowering → Yerux IR → native emitter
+                                                           ├─ ELF x86-64 Linux
+                                                           ├─ ELF AArch64 Linux
+                                                           └─ PE x86-64 Windows
 ```
 
-The Rust compiler (the former `src/`, with its C and native routes) was removed in 3.0.0; the tag `rust-last` keeps it. Everything below is the self-hosted compiler.
+`yerux build` follows the IR pipeline. `yerux ir` exposes the intermediate representation, and `yerux obj`
+builds reusable module objects. See [docs/BACKEND.md](docs/BACKEND.md), [docs/MODULE_OBJECT.md](docs/MODULE_OBJECT.md),
+and [docs/SELFHOST.md](docs/SELFHOST.md).
 
-The **self-hosted route** uses the driver in `selfhost/yerux-self.yx` and stages next to it. Its lexer, parser,
-resolver, checker, and C generator can compile a program through the C runtime. For native output, the newer pipeline
-is `lower.yx` -> `ir.yx` -> `x64.yx` or `a64.yx`; `x64alloc.yx` handles x86-64 register allocation. `native.yx` is
-an older, reduced backend that emits x86-64 directly from the checked tree. `selfhost/bootstrap.sh` builds the
-self-hosted C stages from a Rust seed; `selfhost/bootstrap-native.sh` builds the native x86-64 stages.
+Yerux supports C ABI interoperability through `extern "C"` and `link`; this is a language FFI feature,
+not a compiler backend. See [docs/FFI.md](docs/FFI.md).
 
-## Where to go next
-
-- [Documentation index](docs/README.md) routes readers by role.
-- [Backend overview](BACKEND.md) and [backend details](docs/BACKEND.md) describe supported targets and runtime behavior.
-- [Self-host implementation map](selfhost/README.md) documents stage contracts, Rust counterparts, and parity tests.
-- [Contribution and test workflow](CONTRIBUTING.md) and [test map](tests/README.md) explain how changes are verified.
+The Rust compiler and C code-generation backend were retired in 3.0.0. The historical tree is tagged
+`rust-last`; current architecture descriptions should not depend on it.

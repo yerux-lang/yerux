@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Modules + `yerux test` regression checks.
 #   tests/mod_ok/<case>/main.yx   : native output must equal expected.out (exit code 0)
-#   tests/mod_err/<case>/main.yx  : `yerux check` must fail with the text of expected.err (the Rust compiler's), without its
+#   tests/mod_err/<case>/main.yx  : `yerux check` must fail with the text of expected.err (the historical Rust compatibility oracle's), without its
 #                                   closing summary ("N error(s). Nothing was generated.") and the driver's own `yerux-self:` line
 #   examples/12_modules           : same as an ok case (expected.out next to main.yx is tests/expected/12_modules.out)
 #   tests/test_cmd/*.yx           : `yerux test` summary + exit code

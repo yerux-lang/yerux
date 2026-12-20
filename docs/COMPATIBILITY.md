@@ -85,7 +85,7 @@ Stable entries freeze public names, signatures and documented behavior for the t
 | `std.collections`, `std.sort`, `std.iter` | Stable | tests/std_collections.yx, tests/std_sort.yx, tests/std_iter.yx; see 6.3 for `sort` naming |
 | `std.hash`, `std.hex`, `std.base64` | Stable | known-answer tests tests/std_hash.yx, tests/std_hash_hex_bytes.yx, tests/std_encoding.yx |
 | `std.regex`, `std.csv`, `std.toml` | Experimental | tests/std_regex.yx, tests/std_csv.yx, tests/std_toml.yx; grammar in REGEX_CSV_TOML.md still subject to change |
-| `std.json` | Stable | `parse` to the `Value` enum (`Int`/`Float` split, source-order members, 200-level depth limit, errors with byte offset), `to_string`, `to_pretty`, `quote`, `find`, `line_col`, `type_name`; tests/std_json.yx on both backends; used by examples/real/jql |
+| `std.json` | Stable | `parse` to the `Value` enum (`Int`/`Float` split, source-order members, 200-level depth limit, errors with byte offset), `to_string`, `to_pretty`, `quote`, `find`, `line_col`, `type_name`; tests/std_json.yx; used by examples/real/jql |
 | `std.args`, `std.env` | Stable | tests/std_args.yx, tests/std_env_typed.yx, tests/args_flags.yx |
 | `std.cli` (subcommands, flags/options, generated help over `std.args`) | Experimental | tests/std_cli.yx, tests/std_cli_errors.yx; docs/STDLIB.md |
 | `std.io`, `std.fs`, `std.path`, `std.time` | Stable | docs/STDLIB_IO.md, docs/STDLIB_SYSTEM.md; tests/std_fs_metadata.yx, tests/time_duration.yx. Public helpers listed in 6.3 are Internal, tests/std_io_raw_env.yx, tests/std_fs_limit_reader.yx |

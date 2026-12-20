@@ -13,7 +13,7 @@
    `for x in it { .. }` works on such a type: a variable is iterated **in place** (it is borrowed mutably, so it
    keeps its state afterwards, like `by_ref`), a temporary or `move it` is kept in a hidden variable. The checker
    desugars it to `while true { match it.next() { Some(x) => body, _ => break } }` (`Checker::iter_loop`), so
-   `break`, `continue` and labels work and both backends see plain loops.
+   `break`, `continue` and labels work and native code generation sees plain loops.
 2. **`Iter<T>` library type** (`stdlib/prelude_iter.yx`): a struct owning one closure `nxt: fn() -> Option<T>`. Every
    adapter wraps the source in a new owning closure, so it is lazy and monomorphised; owned items are moved
    through (no hidden clones).

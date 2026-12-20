@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# examples/real/sumtool.yx against coreutils/python oracles, plus its error paths (C and native backends).
+# examples/real/sumtool.yx against coreutils/python oracles, plus its error paths (the native build backends).
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 Y="${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}"
 TMP="$(mktemp -d /tmp/yerux_sumtool.XXXXXX)"; trap 'rm -rf "$TMP"' EXIT

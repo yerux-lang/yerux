@@ -1,3 +1,5 @@
+> Historical engineering report: backend and compiler comparisons below describe the toolchain at the time of each entry. Yerux is now self-hosted and has no C code-generation backend or Rust compiler.
+
 # Real programs: findings
 
 Programs written the way a user would (language + stdlib only) to find bugs and rough edges.

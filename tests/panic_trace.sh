@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Panic diagnostics: every panic names the .yx position (file:line:col) and, with YERUX_BACKTRACE=1, the Yerux call
 # stack. tests/panic_trace/<name>.yx are the programs, <name>.stderr the golden stderr WITH the backtrace.
-# Checked with the selfhost native image (the only backend; the C backend and the YERUX_LOCS variants are gone):
+# Checked with the selfhost native image (the only backend; the former C implementation and YERUX_LOCS option were removed):
 #   --debug build, YERUX_BACKTRACE=1   stderr == golden (the backtrace is complete: nothing is inlined)
 #   --debug build, no variable         stderr == the golden up to "stack backtrace:" (no cost unless asked)
 #   YERUX_BACKTRACE=0                  same as no variable

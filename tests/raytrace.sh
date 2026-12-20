@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# examples/real/raytrace: unit tests (yerux test) and a 32x20 render on both backends, which must match
+# examples/real/raytrace: unit tests (yerux test) and a 32x20 render on the native build, which must match
 # tests/expected/raytrace_32x20.ppm; usage and size errors exit with status 2.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"

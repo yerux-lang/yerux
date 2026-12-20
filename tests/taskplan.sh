@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# examples/real/taskplan: unit tests on both backends; main built on both backends; exact output of check, plan (with
+# examples/real/taskplan: unit tests on the native build; main built on the native build; exact output of check, plan (with
 # and without --workers), dot and json on a fixed example against goldens from an independent Python 3 model; C and
 # native output identical for every command; error messages and exit statuses; a seeded corpus of 80 random graphs
-# (some with an injected cycle) whose check and plan output must match the model on both backends. Exit 0 when
+# (some with an injected cycle) whose check and plan output must match the model on the native build. Exit 0 when
 # everything passes. Nothing is written inside the repository.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
@@ -240,7 +240,7 @@ done
 cmp -s "$T/jc" "$T/jn" || { echo "FAIL taskplan json C/native differ"; fail=1; }
 [ $fail = 0 ] && echo "taskplan: fixed example matches the model (check, plan, plan --workers, dot, json)"
 
-# Errors: stdout empty, stderr and status exact, on both backends.
+# Errors: stdout empty, stderr and status exact, on the native build.
 printf '{"tasks": [\n  {"id": "a" "duration": 1}\n]}\n' >"$T/badjson.json"
 printf '{"tasks": [\n  {"id": "a", "duration": 1},\n  ]}\n' >"$T/trailing.json"
 printf '{"tasks": [{"id": "a", "duration": 1, "deps": ["zz"]}]}' >"$T/unk.json"
@@ -279,7 +279,7 @@ err usage 2 "taskplan: usage: taskplan check|plan|dot|json FILE [--workers W]"
 err usage-extra 2 "taskplan: usage: taskplan check|plan|dot|json FILE [--workers W]" check "$T/fixed.json" extra
 [ $fail = 0 ] && echo "taskplan: error messages and statuses match"
 
-# Corpus: check and plan (and plan --workers W) on both backends against the model.
+# Corpus: check and plan (and plan --workers W) on the native build against the model.
 mism=0; errs=0
 for c in $(seq 0 79); do
   w=$(cat "$T/c$c.w" 2>/dev/null || echo 1)
@@ -298,5 +298,5 @@ for c in $(seq 0 79); do
   done
 done
 [ $mism = 0 ] || { echo "FAIL taskplan corpus: $mism mismatches"; fail=1; }
-[ $fail = 0 ] && echo "taskplan: ok (unit tests on both backends, fixed example, error cases, corpus of 80 graphs: $((errs / 3)) rejected, both backends match the model)"
+[ $fail = 0 ] && echo "taskplan: ok (unit tests on the native build, fixed example, error cases, corpus of 80 graphs: $((errs / 3)) rejected, the native build match the model)"
 exit $fail

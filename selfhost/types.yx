@@ -221,7 +221,7 @@ fn point(types: mut Types, tree: view List<ast.AstNode>, node: Int) {
   types.site_span = move here
 }
 
-// the name of the last call written inside `node` (the Rust compiler underlines it, not the whole call)
+// the name of the last call written inside `node` (the historical Rust compatibility oracle underlines it, not the whole call)
 fn point_last_call(types: mut Types, tree: view List<ast.AstNode>, node: Int) {
   var call = -1
   for at in node..tree.at(node).end { if tree.at(at).tag == "Call" { call = at } }
@@ -264,7 +264,7 @@ fn issue(types: mut Types, message: view String) {
   types.errors = types.errors + 1
 }
 
-// A `= ..` line under the last error (the drawer adds the Rust compiler's generic help when none is given)
+// A `= ..` line under the last error (the drawer adds the historical Rust compatibility oracle's generic help when none is given)
 fn note(types: mut Types, text: view String) { types.messages.push("note:{text}") }
 
 // A declaration is checked from several places: report the same problem once
@@ -642,7 +642,7 @@ fn read_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> Stri
   if tree.at(index).tag == "_" { return unknown() }
   if tree.at(index).tag == "DynType" {
     let name = ast.name_at(tree, index, 0)
-    // the Rust compiler underlines the `dyn` keyword
+    // the historical Rust compatibility oracle underlines the `dyn` keyword
     let parts = span_of(tree, index).split(":")
     if parts.len() == 3 { types.site_span = "{parts.at(0)}:{parts.at(1)}:3" }
     let errors_before = types.errors
@@ -716,7 +716,7 @@ fn read_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> Stri
       return ty
     }
     if !types.trusted && name != "Self" && name != "nothing" && !declared_name(tree, name) {
-      // like the Rust compiler, only the module of a qualified name is underlined
+      // like the historical Rust compatibility oracle, only the module of a qualified name is underlined
       let span = types.site_span.split(":")
       if name.contains(".") && span.len() == 3 && span.at(2) == "{name.len()}" {
         let head = name.find(".")
@@ -1193,7 +1193,7 @@ fn check_frozen(types: mut Types, id: Int, name: view String, write: Bool) {
       }
       if write {
         issue(types, "cannot change '{name}' while a `match` arm is borrowing its payloads")
-        // the Rust compiler writes the content of a box `*b`
+        // the historical Rust compatibility oracle writes the content of a box `*b`
         var lent = String.from(place)
         if place.ends_with(".get()") {
           let held = place.slice(0, place.len() - 6)
@@ -1468,7 +1468,7 @@ fn record_loan(types: mut Types, tree: view List<ast.AstNode>, loans: mut List<o
   }
   let explicit = tree.at(node).tag == "Move"
   if explicit && mode != "Own" {
-    // in a generic body the Rust compiler also reports that what is borrowed cannot be moved, and first
+    // in a generic body the historical Rust compatibility oracle also reports that what is borrowed cannot be moved, and first
     let borrowed = types.identities.at(node)
     if borrowed >= 0 && types.modes.at(borrowed) != "Own" && types.modes.at(borrowed) != "Capture" &&
         type_terms.mentions(ty, types.generics) {
@@ -2299,7 +2299,7 @@ fn check_derived_clones(types: mut Types, tree: view List<ast.AstNode>, items: I
     issue(types, "unknown type '{name}'")
     note(types, "built-in types: Int, Char, Bool, Text, String, List<T>, Float, Float32, Int8, Int16, Int32, UInt8, UInt16, UInt32, UInt64")
   }
-  // like the Rust compiler, a `derive` for a type that does not exist hides what its siblings would report
+  // like the historical Rust compatibility oracle, a `derive` for a type that does not exist hides what its siblings would report
   if types.errors > errors_before { return }
   var item = items + 1
   while item < tree.at(items).end {
@@ -2868,7 +2868,7 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
       if math_arity(name) != 0 {
         var written = String.new()
         if tree.at(receiver).tag == "Var" { written = ast.name_at(tree, receiver, 0) }
-        // the Rust compiler underlines the operand
+        // the historical Rust compatibility oracle underlines the operand
         point(types, tree, receiver)
         return check_math(types, tree, name, args, owner, written)
       }
@@ -2918,7 +2918,7 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
       (owner.starts_with("$tuple") || owner.starts_with("Array<") || type_terms.shared_fn(owner)) {
     return String.from(owner)
   }
-  // `clone` of a value of a type parameter gives that type (the C backend needs it written down)
+  // `clone` of a value of a type parameter gives that type (native lowering needs the instantiated type written down)
   if receiver >= 0 && name == "clone" && types.generics.contains(owner) && child_count(tree, args) == 0 &&
       (bounded_name(tree, types.function_params, owner) || bounded_name(tree, types.impl_params, owner)) {
     return String.from(owner)
@@ -4128,9 +4128,9 @@ fn nonpositive_step(tree: view List<ast.AstNode>, step: Int) -> Bool {
   return negative || tree.at(digits).tag == "0"
 }
 
-// ── flow facts about integer variables (the Rust compiler's check_range.rs) ──
+// ── flow facts about integer variables (the historical Rust compatibility oracle's check_range.rs) ──
 // A fact narrows a variable at this point of the flow. A variable without one has its declared type (all of Int
-// for a plain `Int`). `lo > hi` marks an opaque fact: something the Rust compiler may know and this one cannot
+// for a plain `Int`). `lo > hi` marks an opaque fact: something the historical Rust compatibility oracle may know and this one cannot
 // compute, so nothing is reported about that variable.
 const UNBOUNDED: Int = 4000000000000000000
 // An open end moved inwards by arithmetic (`MAX - 1`) is kept as `UNBOUNDED - 1`: anything past FAR_END counts
@@ -4748,7 +4748,7 @@ fn first_line(tree: view List<ast.AstNode>, node: Int) -> String {
 fn range_advice(types: mut Types, tree: view List<ast.AstNode>, node: Int, expected: view String, lo: Int, hi: Int,
     exact: Bool) {
   var name = String.from("x")
-  // the Rust compiler names the variable written where the error starts: `a` in `a + 5`
+  // the historical Rust compatibility oracle names the variable written where the error starts: `a` in `a + 5`
   var start = node
   while tree.at(start).tag == "Bin" { start = ast.child(tree, start, 1) }
   if tree.at(start).tag == "Int" { name = String.from(tree.at(ast.child(tree, start, 0)).tag) }
@@ -5758,7 +5758,7 @@ fn check_assignment(types: mut Types, tree: view List<ast.AstNode>, index: Int) 
     }
     if why != "" {
       if tree.at(target).tag == "Method" {
-        // `xs[i] = v` changes the collection, not a name: the Rust compiler names the collection
+        // `xs[i] = v` changes the collection, not a name: the historical Rust compatibility oracle names the collection
         let whole = place_name(tree, root)
         issue(types, "cannot modify '{whole}': {why}")
       } else {
@@ -5861,7 +5861,7 @@ fn check_pattern(types: mut Types, tree: view List<ast.AstNode>, node: Int, subj
     if variant < 0 {
       point(types, tree, node)
       issue(types, "enum {subject} has no variant '{name}'")
-      // like the Rust compiler, only an enum that owns memory lists what it does have
+      // like the historical Rust compatibility oracle, only an enum that owns memory lists what it does have
       if owns_value(types, subject) {
         var variants = List<String>.new()
         for known in types.shapes.at(shape).variants { variants.push(String.from(known.name)) }
@@ -7142,7 +7142,7 @@ fn check_statement(types: mut Types, returns: mut Returns, tree: view List<ast.A
     while i < tree.at(index).end {
       returns.want = tail && tree.at(i).end == tree.at(index).end
       if check_body(types, returns, tree, i) {
-        // what follows never runs but is still checked, like the Rust compiler does; no range needs proving there
+        // what follows never runs but is still checked, like the historical Rust compatibility oracle does; no range needs proving there
         exits = true
         types.dead = true
         types.unreachable_loops = types.loops.len()
@@ -9027,7 +9027,7 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
   }
   types.constant_names = move const_names
   types.constant_values = move const_values
-  // like the Rust compiler, these declaration errors leave the function bodies unchecked
+  // like the historical Rust compatibility oracle, these declaration errors leave the function bodies unchecked
   var halted = false
   for message in types.messages {
     if message.starts_with("error: ") && (message.ends_with(" contains itself") ||

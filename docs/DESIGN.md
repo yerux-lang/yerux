@@ -6,7 +6,7 @@ Status: living document. Decisions made with the project owner (Yerson Vizcaino)
 | Area | Decision |
 |---|---|
 | Name / extension | Yerux / `.yx`; keywords, identifiers and messages in English **[decided]** |
-| Backend | Own machine-code backend (x86-64 Linux + Windows PE, aarch64 Linux); C backend kept as reference/oracle; DWARF debug info on x86-64 native (`--dwarf`) **[decided]** |
+| Backend | Self-hosted native code generation (x86-64 Linux, Windows PE, AArch64 Linux); DWARF debug info on x86-64 (`--dwarf`) **[decided]** |
 | Memory | Simplified ownership, no lifetimes; borrows live only for a call **[decided]** |
 | FFI / dynamic linking | Only at the OS boundary (GPU, windowing on Windows/macOS/iOS/Android) **[decided]** |
 | Networking / stdlib | TCP sockets with configurable timeouts and endpoint queries in `std.net` on top of raw OS syscalls **[decided]** |
@@ -27,7 +27,7 @@ Better: no lifetimes, error messages that say how to fix the problem, much faste
 **From Go** — one tool (`build`, `run`, `test`, `fmt`), very fast compiles, one-command cross compilation, a single code format, built-in tests, useful standard library, `defer`.
 Better: no `nil`, generics from the start, real sum types, no data races in shared-memory concurrency, no GC pauses.
 
-**Control flow (done).** `for`/`break`/`continue`/labels, tuples, `Char` and richer `match` are all desugared by the checker into `while`, `let`, `if` and a few internal statements (`Block`, `Bind`, `Unpack`), so the optimizer and both backends stay small. Iteration protocol: ranges and lists only, no lifetimes (borrowed elements are second-class and the iterated place is frozen while the loop runs); a user-defined `Iter` trait is left for when generic impls exist.
+**Control flow (done).** `for`/`break`/`continue`/labels, tuples, `Char` and richer `match` are all desugared by the checker into `while`, `let`, `if` and a few internal statements (`Block`, `Bind`, `Unpack`), so the optimizer and native emitter stay small. Iteration protocol: ranges and lists only, no lifetimes (borrowed elements are second-class and the iterated place is frozen while the loop runs); a user-defined `Iter` trait is left for when generic impls exist.
 
 ## 3. Ideas from other languages
 - **Compile-time execution** (Zig `comptime`): the same language generates code and tables; no separate macro language.
@@ -39,7 +39,7 @@ Better: no `nil`, generics from the start, real sum types, no data races in shar
 - **Reproducible builds**: same source, same binary.
 
 ## 4. Plan (language)
-1. ~~Generics for user functions/structs/enums, simple traits (monomorphisation).~~ **Done** (SPEC.md, Generics and Traits). The checker instantiates by re-parsing the generic definition with the type parameters bound, so both backends only ever see ordinary types and functions. Open: generic `impl` blocks.
+1. ~~Generics for user functions/structs/enums, simple traits (monomorphisation).~~ **Done** (SPEC.md, Generics and Traits). The checker instantiates by re-parsing the generic definition with the type parameters bound, so the native emitter only sees ordinary types and functions. Open: generic `impl` blocks.
 2. ~~Prelude `Option<T>` and `Result<T, E>`, postfix `?`, owned enum payloads, and recursive types through `Box<T>` and `List<T>`.~~ **Done** (SPEC.md).
 3. ~~Modules/imports, `yerux fmt`, `yerux test` (built-in test blocks).~~ **Done** (SPEC.md: Modules, Tests, Formatter).
 4. ~~`defer`.~~ **Done** (SPEC.md: defer).

@@ -1142,7 +1142,7 @@ fn first_position(tree: view List<ast.AstNode>, node: Int) -> Int {
   return 0
 }
 
-// Where the Rust compiler places an expression: a binary one where its left operand starts, not counting
+// Where the historical Rust compatibility oracle places an expression: a binary one where its left operand starts, not counting
 // parentheses. Gives the node of that operand.
 fn placed_node(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   if l.placed_at.len() == 0 { for i in 0..tree.len() { l.placed_at.push(-1) } }
@@ -7847,7 +7847,7 @@ fn routine(l: mut Lower, tree: view List<ast.AstNode>, k: Int) -> ir.Function {
   swap_blocks(l, blocks)
   var slots = List<Int>.new()
   for slot in 0..l.slots.len() { slots.push(l.slots.at(slot)) }
-  // the Rust compiler numbers these by its own table of types; here, by the order they are asked for
+  // the historical Rust compatibility oracle numbers these by its own table of types; here, by the order they are asked for
   if name == "__dyn_adapter" { name.push_str("_"); name.push_str(ty) }
   else if name == "__panic_drop" {
     var before = 0
@@ -9568,7 +9568,7 @@ fn payload_name(i: Int) -> String {
   return "613{i}"
 }
 
-// `impl Clone for T`, as the Rust compiler writes it for `derive Clone for T`
+// `impl Clone for T`, as the historical Rust compatibility oracle writes it for `derive Clone for T`
 fn clone_impl(tree: view List<ast.AstNode>, declared: Int, pos: view String) -> String {
   let name = String.from(tree.at(ast.child(tree, declared, 0)).tag)
   // `impl<T: Clone> Clone for Name<T>`
@@ -9644,7 +9644,7 @@ fn module_of(tree: view List<ast.AstNode>, node: Int) -> String {
 // the `impl`s of the derived `Clone`s of one module, each preceded by a comma
 fn module_impls(tree: view List<ast.AstNode>, module: view String) -> String {
   let items = ast.child(tree, 0, 0)
-  // the Rust compiler gives every generated `impl` the place of the module's last `derive`
+  // the historical Rust compatibility oracle gives every generated `impl` the place of the module's last `derive`
   var written = -1
   var found = items + 1
   while found < tree.at(items).end {

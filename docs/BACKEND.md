@@ -30,9 +30,8 @@ stores the initial Linux stack pointer for argument and environment access.
 QEMU user mode 10.0.13 with glibc 2.41 passed **433/433** programs, up from
 **432/433** with `0567a7f` on the same inputs. The count includes 432 runnable
 programs directly in `tests/` (excluding `e[0-9]*.yx`) and the new regression
-`tests/a64/ffi_worker_tls.yx`. The runner checks stdout and exit status against
-the C goldens and stderr against the x86-64 native backend. The TLS regression
-uses the C backend as its reference. It checks that main and nested workers
+`tests/a64/ffi_worker_tls.yx`. The runner checks stdout and exit status against checked-in expected files and
+stderr against the x86-64 native backend. The TLS regression checks that main and nested workers
 have independent `errno` values and that a worker panic can be recovered.
 The TLS regression also passed with glibc 2.31 and reported zero live Yerux
 allocations in the glibc 2.41 debug-allocator run.

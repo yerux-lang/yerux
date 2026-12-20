@@ -37,7 +37,7 @@ def _sh_raw(args, env=None, timeout=20):
 
 def sh(*args, **kwargs):
     """Run a command; `  at file:line:col` panic location lines are dropped from stderr: the native backend prints
-    them in release builds, the C backend only with YERUX_LOCS/--debug (docs/PANIC_DIAGNOSTICS.md)."""
+    them in release builds, historically, C builds enabled this only with YERUX_LOCS/--debug (docs/PANIC_DIAGNOSTICS.md)."""
     import re as _re
     r = _sh_raw(*args, **kwargs)
     if isinstance(r, tuple) and len(r) == 3 and isinstance(r[2], bytes):

@@ -1,3 +1,5 @@
+> Historical concurrency design notes. The runtime status above remains useful; references below to the C backend, its sanitizers, or cross-backend tests describe earlier development and are not current build options.
+
 # Yerux concurrency: threads without data races
 
 Status (0.9.0-rc1): part of this design is implemented. "Runtime implementation status" and "Current APIs"

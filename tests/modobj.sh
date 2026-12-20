@@ -16,7 +16,7 @@ cp tests/modobj/geom.yx tests/modobj/util.yx "$S/"; cp tests/modobj/app.yx "$A/"
 info="$("$Y" obj info "$T/geom.yxo")"
 case "$info" in *"fn area(w: i64, h: i64) -> i64"*"fn twice(x: i64) -> i64"*) ;; *) note "obj info lacks the interface: $info" ;; esac
 
-# the app builds from the object alone (no geom.yx / util.yx next to it), C and native
+# the app builds from the object alone (no geom.yx / util.yx next to it), the native build
 expect "run default" "42" "$("$Y" run "$A/app.yx" --obj "$T/geom.yxo" 2>&1)"
 "$Y" build "$A/app.yx" --obj "$T/geom.yxo" --native -o "$T/app_native" >/dev/null 2>&1 || note "native build"
 expect "run native" "42" "$("$T/app_native" 2>&1)"

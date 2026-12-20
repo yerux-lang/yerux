@@ -1,7 +1,7 @@
 # JSON parser and formatter
 
 The [JSON example](../examples/real/json/) reads a UTF-8 document from a file
-or standard input. It runs on Linux x86-64 with the native and C backends.
+or standard input. It runs on Linux x86-64 through the native backend.
 
 ```sh
 Y="${YERUX_BIN:-target/selfhost-native/yerux-self}"   # or any installed yerux

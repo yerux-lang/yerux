@@ -54,7 +54,7 @@ case "$name" in
 esac
 
 n_res=PASS
-# The selfhost driver builds and runs the program natively (no C backend, no cc) and compares stdout, exit code and,
+# The selfhost driver builds and runs the program natively (no external compiler) and compares stdout, exit code and,
 # when there is one, the whole stderr with the saved reference results in tests/expected/.
 native_flags=()
 if [ "$name" = ra_shrinkwrap ]; then native_flags+=(--no-opt); fi

@@ -18,7 +18,7 @@ failing operation (overflow, index, slice, unwrap/expect, division, explicit `pa
 
 (Yerux function names, innermost first, no addresses). Without the variable nothing changes.
 
-## C backend
+## Retired C backend (historical; removed in 3.0.0)
 * Each checked operation passes a `uint32_t` location id (`nxl_*` helpers), used only on the
   failure path; `nx_dbg` holds the loc table + file names.
 * **Cost in `--release`.** A distinct constant per site stops GCC from merging the failure paths and it

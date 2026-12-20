@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# examples/real/bcvm: unit tests on both backends; main built on both; the disassembly and the run output (stdout,
+# examples/real/bcvm: unit tests on the native build; main built on both; the disassembly and the run output (stdout,
 # stderr, status) of fixed programs and of a seeded corpus of 60 random programs, checked against an independent Python
-# model (its own lexer, parser, compiler, disassembler and VM); C and native identical (status, stdout, stderr) for
+# model (its own lexer, parser, compiler, disassembler and VM); output matches the expected result (status, stdout, stderr) for
 # every command, including scripted debugger sessions; the syntax and usage errors. Exit 0 when everything passes.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
@@ -382,13 +382,13 @@ for i in range(N):
 PY
 [ $? = 0 ] || { bad "python model"; exit 1; }
 
-# ---- commands: C and native must agree on status, stdout and stderr ----
+# ---- commands: the native build must agree on status, stdout and stderr ----
 run_both() { # stdin-file, then the arguments; leaves the C outputs in $T/out.c, $T/err.c, $T/st.c
   local in=$1; shift
   for b in c n; do
     "$T/bc-$b" "$@" <"$in" >"$T/out.$b" 2>"$T/err.$b"; echo $? >"$T/st.$b"
   done
-  cmp -s "$T/out.c" "$T/out.n" && cmp -s "$T/err.c" "$T/err.n" && cmp -s "$T/st.c" "$T/st.n" || { bad "C and native differ: $*"; return 1; }
+  cmp -s "$T/out.c" "$T/out.n" && cmp -s "$T/err.c" "$T/err.n" && cmp -s "$T/st.c" "$T/st.n" || { bad "the native build differ: $*"; return 1; }
   return 0
 }
 
@@ -460,5 +460,5 @@ run_both "$T/dbg5.in" debug "$T/fx/empty.bc"
   || bad "debug on an empty program: $(cat "$T/out.c")"
 
 fixed=$(ls "$T"/fx/*.bc | grep -vc '/sy_')
-[ $fail = 0 ] && echo "bcvm: ok (unit tests on both backends; $fixed fixed and $corpus corpus programs match the model; syntax errors and debugger sessions checked; C and native identical; ${SECONDS}s)"
+[ $fail = 0 ] && echo "bcvm: ok (unit tests on the native build; $fixed fixed and $corpus corpus programs match the model; syntax errors and debugger sessions checked; output matches the expected result; ${SECONDS}s)"
 exit $fail

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compare stdout, stderr and status for the standalone directory example on C and native.
+# Compare stdout, stderr and status for the standalone directory example on the native build.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 Y="${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}"

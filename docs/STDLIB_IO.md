@@ -76,7 +76,7 @@ Rules worth knowing:
 - **Paths** with an embedded NUL byte are `InvalidInput`.
 - **Interrupted calls** (`EINTR`) are retried, never reported.
 - **stdin buffering.** `read_line`, `read_all` and `read_stdin_bytes` share one 64 KiB buffer that is allocated when a read finds it empty and freed again as soon as everything in it has been consumed (a program that stops reading in the middle of a buffer keeps it until exit). Reading stdin by other means (raw intrinsics) would bypass it.
-- **Output ordering.** `print` and `write_stdout` are both unbuffered in the native backend. The C backend flushes C's `stdout` before every raw syscall, so the order of `print` and raw writes is the same in both.
+- **Output ordering.** `print` and `write_stdout` are both unbuffered in native programs, so the order of `print` and raw writes is consistent.
 - Not thread-safe: the stdin buffer and the environment table have no lock, so two threads that call these functions at once race (threads themselves are supported; see CONCURRENCY.md).
 
 ## `std.fs`: the file system
@@ -191,13 +191,13 @@ All arguments are plain `Int`s, so the checker needs nothing special beyond arit
 
 - **IR.** Two new instructions: `Syscall(dst, [nr, a1..a6])` and `Global(dst, n)`. The raw memory intrinsics reuse `Load`, `Load8`, `Store`, `Store8`, `Alloc`, `Free`; `push_raw` is a call of the existing string-append helper; `raw_addr` is a header load. `Syscall` counts as a call everywhere: it clobbers all caller-saved registers (the kernel also clobbers `rcx`/`r11`), invalidates cached loads (`memopt`, redundant-load elimination), and is never deleted or reordered (its result is used or not, the effect stays).
 - **x86-64 native.** `Syscall` pushes its seven values, then pops them into `r9 r8 r10 rdx rsi rdi rax` (so an argument living in one of those registers cannot be overwritten before it is read) and executes `syscall`. `Global(n)` is the constant address `0x1400000 + 256 + 8n` in the writable runtime segment; when a program uses any `Global`, `_start` additionally stores the initial `rsp` into cell 0. Programs without it get byte-identical start-up code.
-- **C backend (oracle).** `__syscall` is libc `syscall()` with `errno` converted to `-errno` and a `fflush(stdout)` first; `__global` is a static array whose cell 0 points at a heap image of `argc/argv/envp` built in `main`; `__alloc/__free` are `malloc/free`.
+- **Native runtime.** `__syscall` uses the target OS syscall interface; `__global` exposes the process argument/environment image; `__alloc/__free` use the Yerux allocator.
 - **AArch64 native.** The compiler follows calls, function addresses and vtables from `main` before checking which APIs it needs. It translates supported syscall numbers and arguments, then issues `svc #0`. Cell 0 holds the initial stack pointer. Runtime syscall numbers and calls outside the supported set produce a compile-time error. See the [AArch64 backend limits](BACKEND.md).
 - **Windows native.** Raw system calls and `__global` produce a compile-time error.
 
 ## Tests
 
-`tests/io_*.yx` run on both backends under `tests/run_all.sh`, which learned two optional inputs per test (nothing changes for tests without them): `tests/<name>.stdin` is fed to the program and `tests/<name>.args` holds its arguments, one per line; `YX_IO_TEST=hello_env` is always in the environment. Tests that touch files create their own temp files under `/tmp` (named with `process_id()`) and delete them. `tests/fs_basic.yx`, `tests/env_basic.yx` (+ `.args`) and `tests/time_clock.yx` cover `std.fs`, `std.env` and `std.time` with every error kind they can produce (both backends + ASan); `tests/e980`..`e984` are the checker errors for misuse (unhandled `Result`, private helper, `?` in `main`, `Instant` where a duration goes, no `env.set`). `tests/io_targets.sh` checks target support and `tests/a64_all.sh --system` runs the AArch64 system fixtures under QEMU.
+`tests/io_*.yx` run under `tests/run_all.sh`, which learned two optional inputs per test (nothing changes for tests without them): `tests/<name>.stdin` is fed to the program and `tests/<name>.args` holds its arguments, one per line; `YX_IO_TEST=hello_env` is always in the environment. Tests that touch files create their own temp files under `/tmp` (named with `process_id()`) and delete them. `tests/fs_basic.yx`, `tests/env_basic.yx` (+ `.args`) and `tests/time_clock.yx` cover `std.fs`, `std.env` and `std.time` with every error kind they can produce (native runner); `tests/e980`..`e984` are the checker errors for misuse (unhandled `Result`, private helper, `?` in `main`, `Instant` where a duration goes, no `env.set`). `tests/io_targets.sh` checks target support and `tests/a64_all.sh --system` runs the AArch64 system fixtures under QEMU.
 
 ## Not done yet
 
@@ -207,7 +207,7 @@ Non-blocking I/O and `epoll`, a lock around the stdin buffer, time zones, a Wind
 
 `io.exit(code)` is the `exit_group` system call: it ends the process at once, so **`defer` statements and
 destructors (`Drop`, owned `String`/`List` memory) of every live frame do not run**. Output is not lost: `print` and
-`write_stdout` are unbuffered natively and the C backend flushes C's `stdout` before every raw syscall.
+`write_stdout` are unbuffered in the native runtime.
 `io.exit_clean(code)` is the same call under a name that says so at the call site. To have the program's cleanup run,
 let `main` return normally: write the real program as `fn real_main() -> Int` (returning the status) and make `main`
 only `io.run_status(real_main)`, which calls it, lets everything it owns drop, and only then exits with a non-zero

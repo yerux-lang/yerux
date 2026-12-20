@@ -1,3 +1,5 @@
+> Historical bug log. References to the retired C backend or Rust compiler describe earlier implementations and are not current commands or build paths.
+
 # Findings
 
 Fuzzing: 9000 programs in default mode (seeds 100000, 200000, 400000; Int/Bool/Text, helper

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# examples/real/mdconv: unit tests (yerux test) and the sample conversion on both backends,
+# examples/real/mdconv: unit tests (yerux test) and the sample conversion on the native build,
 # which must match tests/expected/mdconv_sample.out.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"

@@ -1,3 +1,5 @@
+> Historical specification draft for Yerux 1.1.0. Backend and release-status claims in this document describe that version; current architecture and CLI behavior are documented at [the repository specification](../SPEC.md) and [CLI reference](CLI.md).
+
 # Yerux Language Specification 1.0 (draft)
 
 > **Role of this document.** This is the structured specification: numbered sections, each claim

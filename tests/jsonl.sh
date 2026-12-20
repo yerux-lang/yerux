@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# examples/real/jsonl: unit tests on both backends; fixed input with exact output and exit statuses on both backends;
+# examples/real/jsonl: unit tests on the native build; fixed input with exact output and exit statuses on the native build;
 # a seeded NDJSON corpus whose lines get the same validity verdict from examples/real/json --check (per line, both
 # backends); canonical output is a fixed point (running jsonl on its own output changes nothing). Exit 0 when all pass.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2

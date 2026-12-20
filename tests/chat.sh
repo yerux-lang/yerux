@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# examples/real/chat: unit tests, then the server built on both backends. A fixed two-client session must match the
+# examples/real/chat: unit tests, then the server built on the native build. A fixed two-client session must match the
 # golden transcript inline below; 20 seeded random three-client sessions must match a Python model of the protocol;
-# the C and native transcripts must be identical; the client mode must match its golden. Prints "FAIL chat: ..." on
+# the the native build transcripts must be identical; the client mode must match its golden. Prints "FAIL chat: ..." on
 # failure. Only PIDs this script started are signalled.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
@@ -328,7 +328,7 @@ for seed in $(seq 1 20); do
   done
   cmp -s "$T/rand_c_$seed.tr" "$T/rand_native_$seed.tr" || {
     diff "$T/rand_c_$seed.tr" "$T/rand_native_$seed.tr" | head
-    fail "seed $seed: C and native transcripts differ"
+    fail "seed $seed: the native build transcripts differ"
   }
 done
 

@@ -3,7 +3,7 @@
 
 Random programs over Map<Int,Int>, Map<String,Int>, Set<Int>, List<Int>, List<String> and String
 operations. Each program prints the result of every query; the expected output comes from a Python
-model, and the program is built with the C backend and the native backend. All three must agree
+model, and the program is built with the native backend and its model. All three must agree
 exactly (stdout and exit code 0). Failing programs are saved to tests/bugs/coll_<hash>.yx.
 """
 import hashlib, os, random, subprocess, sys, tempfile

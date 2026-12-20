@@ -3,7 +3,7 @@
 Random straight-line / small-loop programs over Float, Float32 and every sized integer type:
 arithmetic (checked and wrapping), comparisons, conversions (checked and truncating), math builtins.
 Floats are bit-for-bit comparable between backends (no libm, IEEE operations only), so any difference in
-stdout / stderr / exit code between C and native is a bug."""
+stdout / stderr / exit code between the native build is a bug."""
 import random
 
 INTS = {  # name -> (lo, hi, suffix)

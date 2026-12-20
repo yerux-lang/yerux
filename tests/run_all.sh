@@ -12,7 +12,7 @@
 #   Concurrent runs queue on /tmp/yerux-run_all.lock; RUN_ALL_NOLOCK=1 skips the lock.
 # Checks per program (tests/run_one.sh):
 #   NATIVE : stdout + exit code (+ whole stderr when supplied) vs tests/expected/<name>.out/.code. The selfhost driver
-#            builds natively (the C backend and the ASan column were removed in 3.0.0)
+#            builds natively (the former C backend and the ASan column were removed in 3.0.0)
 #   ERR    : e*.yx must fail `check` with stderr == <name>.err
 # Timeouts scale with the load average (per CPU); a timed-out run is repeated once with twice the time.
 # Programs are independent, so they run in parallel; output is printed in a fixed order afterwards.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# examples/real/btre: unit tests on both backends; a fixed corpus whose report and replacement outputs are compared
+# examples/real/btre: unit tests on the native build; a fixed corpus whose report and replacement outputs are compared
 # exactly (and between the C and the native backend); exit statuses for usage, pattern and limit errors; a seeded
 # corpus checked against Python's re for the subset both engines share (first match and its groups per line).
 # Exit 0 when everything passes.

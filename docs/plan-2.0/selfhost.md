@@ -1,3 +1,5 @@
+> **Historical plan (2.0).** References below to the Rust compiler, generated C, `cc`, or a C backend describe the design at the time this plan was written. Since 3.0.0, the self-hosted compiler emits native code and does not require Rust or a C compiler. This plan is retained for history and is not a statement of current architecture.
+
 # Plan 2.0: self-host (cobertura, paridad y diagnósticos)
 
 Meta 2.0: self-host completo y backend propio, sin el compilador Rust ni `cc`. Este documento cubre el frente del

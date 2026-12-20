@@ -158,7 +158,7 @@ cat >"$TMP/want" <<'EOF'
 108
 EOF
 cmp "$TMP/want" "$TMP/out"
-# snprintf/printf: the native output is the recorded one (it was compared with the C backend byte for byte).
+# snprintf/printf: the native output is the recorded one (it was compared byte for byte with a frozen expected result).
 "$Y" build tests/ffi_variadic.yx --native -o "$TMP/fv_n"
 "$TMP/fv_n" >"$TMP/fv_n.out"
 cmp tests/expected/ffi_variadic.out "$TMP/fv_n.out"

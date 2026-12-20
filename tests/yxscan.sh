@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check yxscan output and exit codes on C and native for search, byte input, paths and child processes.
+# Check yxscan output and exit codes on the native build for search, byte input, paths and child processes.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -81,4 +81,4 @@ check child_arguments 0 /dev/null $'2:literal $HOME\n' '' grep -n '$HOME' --exec
 check child_large_stdout 0 /dev/null $'0 1 131072 /bin/cat\n' '' wc --exec /bin/cat large.in
 check child_failed 2 /dev/null $'word\n' $'yxscan: /bin/sh: exit code 7\n' grep word --exec /bin/sh -c 'printf "word\n"; exit 7'
 
-printf 'yxscan: %s cases, C and native stdout/stderr/status agree\n' "$cases"
+printf 'yxscan: %s cases, the native build stdout/stderr/status agree\n' "$cases"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# examples/real/tmpl: unit tests on both backends; a page template and its JSON data rendered to an exact expected
-# output on both backends; the error messages and exit statuses; a seeded corpus of random templates and documents
-# rendered by both backends (identical output, status 0 or 1). Exit 0 when everything passes.
+# examples/real/tmpl: unit tests on the native build; a page template and its JSON data rendered to an exact expected
+# output on the native build; the error messages and exit statuses; a seeded corpus of random templates and documents
+# rendered by the native build (identical output, status 0 or 1). Exit 0 when everything passes.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
@@ -65,7 +65,7 @@ err badjson 1 "tmpl: $T/bad.json:2:7: expected ':' after the key" "$T/who.tpl" "
 err usage 2 "tmpl: usage: tmpl TEMPLATE [DATA]"
 err nofile 1 "tmpl: cannot read $T/none.tpl: open '$T/none.tpl': No such file or directory (os error 2)" "$T/none.tpl" "$T/data.json"
 
-# Seeded corpus: random templates over random documents; both backends agree and never fail otherwise.
+# Seeded corpus: random templates over random documents; the native build agree and never fail otherwise.
 python3 - "$T" 150 <<'PY'
 import json, os, random, sys
 T, N = sys.argv[1], int(sys.argv[2])
@@ -107,5 +107,5 @@ for i in $(seq 0 149); do
   case $sc in 0) ok=$((ok + 1));; 1) err1=$((err1 + 1));; *) mism=$((mism + 1)); echo "tmpl corpus status $sc on r$i";; esac
 done
 [ $mism = 0 ] || { echo "FAIL tmpl corpus: $mism problems"; fail=1; }
-[ $fail = 0 ] && echo "tmpl: ok ($ok rendered, $err1 template or data errors, both backends identical)"
+[ $fail = 0 ] && echo "tmpl: ok ($ok rendered, $err1 template or data errors, the native build identical)"
 exit $fail

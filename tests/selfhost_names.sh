@@ -3,7 +3,7 @@
 # compiler accepted when tests/expected/oracle/selfhost_names.json was recorded, and fails when it denies one.
 #
 #   tests/selfhost_names.sh        YERUX_BIN selects the selfhost driver (default: target/selfhost-native)
-# The accepted names were recorded with the Rust compiler and are frozen in the oracle file.
+# The accepted names were recorded with the historical Rust compatibility oracle and are frozen in the oracle file.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C.UTF-8

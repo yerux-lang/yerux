@@ -132,7 +132,7 @@ fn issue(resolver: mut Resolver, module_id: Int, message: view String) {
   if module.source.len() > 0 { owner = String.from(module.source) }
   let row = "error:{owner}:{message}"
   if resolver.link {
-    // linking for a build: the wording of the Rust compiler (the comparison rows above stay as they are)
+    // linking for a build: the wording of the historical Rust compatibility oracle (the comparison rows above stay as they are)
     let parts = message.split(":")
     if parts.len() == 4 && parts.at(0) == "unknown-item" {
       var notes = List<String>.new()
@@ -210,7 +210,7 @@ fn issue(resolver: mut Resolver, module_id: Int, message: view String) {
   resolver.errors = resolver.errors + 1
 }
 
-// a module of a project as the Rust compiler names it: `package:src/file.yx`
+// a module of a project as the historical Rust compatibility oracle names it: `package:src/file.yx`
 fn package_file(key: view String) -> String {
   if !key.starts_with("package-cache/") { return String.from(key) }
   let rest = key.slice(14, key.len())

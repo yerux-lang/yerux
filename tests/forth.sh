@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# examples/real/forth: unit tests on both backends; a fixed program with exact output; compile and runtime errors with
+# examples/real/forth: unit tests on the native build; a fixed program with exact output; compile and runtime errors with
 # exact messages and statuses; a seeded corpus of random stack programs whose output is computed by an independent
-# model in Python (64-bit wrapping, truncating division), checked on both backends. Exit 0 when everything passes.
+# model in Python (64-bit wrapping, truncating division), checked on the native build. Exit 0 when everything passes.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
@@ -55,7 +55,7 @@ err nofile 1 "forth: cannot read $T/none.fs: open '$T/none.fs': No such file or 
 cmp -s "$T/e2.out" <(printf '1 ') || { echo "FAIL forth output before a runtime error"; fail=1; }
 
 # Seeded corpus: random stack programs (generated with a model of the stack, so they never underflow or divide by zero)
-# and the output the model predicts; both backends must print exactly that.
+# and the output the model predicts; the native build must print exactly that.
 python3 - "$T" 120 <<'PY'
 import os, random, sys
 T, N = sys.argv[1], int(sys.argv[2])
@@ -125,5 +125,5 @@ for i in $(seq 0 119); do
   ok=$((ok + 1))
 done
 [ $mism = 0 ] || { echo "FAIL forth corpus: $mism mismatches"; fail=1; }
-[ $fail = 0 ] && echo "forth: ok ($ok random programs match the model on both backends)"
+[ $fail = 0 ] && echo "forth: ok ($ok random programs match the model on the native build)"
 exit $fail

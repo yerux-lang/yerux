@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# examples/real/lisp: unit tests (yerux test) and three programs on both backends, each compared with
+# examples/real/lisp: unit tests (yerux test) and three programs on the native build, each compared with
 # tests/expected/lisp_*.out. error.lisp fails on purpose: its stderr (tests/expected/lisp_error.err) and status 1 are
 # checked too. Also checks standard input mode and the usage status.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2

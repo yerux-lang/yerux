@@ -29,7 +29,7 @@ fn quoted_length(text: view String, at: Int) -> Int {
   return 1
 }
 
-// ` --> file:line:col`, the source line and `^^^^` under the span ("line:col:length"), like the Rust compiler
+// ` --> file:line:col`, the source line and `^^^^` under the span ("line:col:length"), like the historical Rust compatibility oracle
 pub fn draw_span(name: view String, source: view String, limit: Int, span: view String) -> String {
   let parts = span.split(":")
   if parts.len() != 3 || source.len() == 0 { return String.new() }
@@ -57,7 +57,7 @@ pub fn draw_span(name: view String, source: view String, limit: Int, span: view 
   return "{pad}--> {name}:{line}:{col}\n{pad} |\n{number} | {lines.at(line - 1)}\n{pad} | {marks}"
 }
 
-// The rows of the errors, ordered by position like the Rust compiler reports them; an error without a position stays
+// The rows of the errors, ordered by position like the historical Rust compatibility oracle reports them; an error without a position stays
 // behind the one before it
 fn in_source_order(rows: view List<String>) -> List<String> {
   var starts = List<Int>.new()
@@ -87,7 +87,7 @@ fn in_source_order(rows: view List<String>) -> List<String> {
     order.set(at, block)
   }
   var out = List<String>.new()
-  // like the Rust compiler, the same error at the same place is reported once
+  // like the historical Rust compatibility oracle, the same error at the same place is reported once
   var previous = String.new()
   for block in order {
     var end = rows.len()
@@ -108,7 +108,7 @@ fn in_source_order(rows: view List<String>) -> List<String> {
   return out
 }
 
-// The help the Rust compiler's renderer adds by message (`diagnostic_hint`, src/syntax.rs)
+// The help the historical Rust compatibility oracle's renderer adds by message (`diagnostic_hint`, src/syntax.rs)
 fn fallback_help(row: view String, pad: view String) {
   if !row.starts_with("error: ") { return }
   let msg = row.slice(7, row.len())
@@ -231,7 +231,7 @@ pub fn render(rows: view List<String>, source: view String, limit: Int) {
       io.eprintln("{pad} = {text}")
     } else {
       if !helped { fallback_help(message, pad) }
-      // like the Rust compiler, a blank line separates the errors
+      // like the historical Rust compatibility oracle, a blank line separates the errors
       if row.starts_with("error: ") && message.len() > 0 { io.eprintln("") }
       io.eprintln(row)
       message = String.from(row)

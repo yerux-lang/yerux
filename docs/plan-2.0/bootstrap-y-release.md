@@ -1,3 +1,5 @@
+> **Historical plan (2.0).** References below to the Rust compiler, generated C, `cc`, or a C backend describe the design at the time this plan was written. Since 3.0.0, the self-hosted compiler emits native code and does not require Rust or a C compiler. This plan is retained for history and is not a statement of current architecture.
+
 # Yerux 2.0 · Bootstrap y release
 
 ## Estado en 1.1.0, commit `367f71c`

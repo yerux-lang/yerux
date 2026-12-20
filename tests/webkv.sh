@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# examples/real/webkv: unit tests (yerux test) and the self test (server + client threads) on both backends,
+# examples/real/webkv: unit tests (yerux test) and the self test (server + client threads) on the native build,
 # whose output must match tests/expected/webkv_selftest.out.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"

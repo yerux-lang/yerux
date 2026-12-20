@@ -13,7 +13,7 @@ No Rust and no C compiler are needed. Start from a signed seed (`install.sh` ins
 git clone https://github.com/yerux-lang/yerux && cd yerux
 bash tools/native_from_seed.sh "$HOME/.local/yerux-self"   # Linux x86-64, from the pinned signed seed
 export YERUX_BIN="$HOME/.local/yerux-self/yerux-self"
-"$YERUX_BIN" doctor            # the native backend; a C compiler is only needed for --backend-c
+"$YERUX_BIN" doctor            # native selfhost driver; no C compiler is used
 ```
 
 A binary installed with `install.sh` cannot run the suite: the tests and the examples come from the checkout.
@@ -41,17 +41,16 @@ tests/ci.sh                         # what CI runs: the compiler from the signed
 ```
 
 Options: `-j N` (or `JOBS=N`), `--times` (slowest first), `--serial`, `--bless [PATTERN]` (rewrite goldens).
-Concurrent runs queue on a lock; `RUN_ALL_NOLOCK=1` skips it. Each program runs in three modes (C backend,
-native backend, AddressSanitizer) in its own temporary directory.
+Concurrent runs queue on a lock; `RUN_ALL_NOLOCK=1` skips it. Each program runs through the native backend in its own temporary directory.
 
 The documentation is tested too: every ```` ```yerux ```` block in `docs/GUIDE.md`, `docs/STDLIB.md` and
 `docs/book/*.md` is compiled and run.
 
 ```sh
-tests/doctests.sh                        # all blocks (DOCTEST_FILTER=text narrows, DOCTEST_BACKEND=c uses cc)
+tests/doctests.sh                        # all blocks (DOCTEST_FILTER=text narrows)
 python3 scripts/gen_cli_doc.py --check   # CLI reference and book table, without a compiler
 tests/api_check.sh                       # public std.* function signatures against api/yerux1.1.txt
-tests/fmt.sh                             # formatter: fixed point, idempotence, formatting never changes the C
+tests/fmt.sh                             # formatter: fixed point, idempotence, formatting preserves program tokens
 ```
 
 When a public `std.*` function is intentionally added or changed, regenerate the API snapshot with
@@ -62,8 +61,7 @@ When a public `std.*` function is intentionally added or changed, regenerate the
 ## Add a test
 
 1. Write the program. Its first line says how it is treated: `// mode: run` or `// mode: check-error` (details and
-   where a test belongs: [tests/README.md](tests/README.md); `tests/check_mode.sh` checks it). A program that must succeed is `tests/<name>.yx` (it runs on both backends and under
-   ASan, so it must not depend on the machine). A program the checker must **reject** is named `tests/e<number>_<name>.yx`
+   where a test belongs: [tests/README.md](tests/README.md); `tests/check_mode.sh` checks it). A program that must succeed is `tests/<name>.yx` (the native test runner builds and runs it). A program the checker must **reject** is named `tests/e<number>_<name>.yx`
    — the leading `e` makes the runner call `yerux check` and compare the diagnostic instead of running it.
 2. Optional inputs: `tests/<name>.stdin` is fed to the program, `tests/<name>.args` holds its arguments one
    per line.
@@ -87,10 +85,10 @@ doctest; `docs/book/README.md` explains the fence attributes (`ignore`, `check`,
 
 | Platform | What is verified |
 |---|---|
-| Linux x86-64 | The supported platform, and the only one CI runs (ubuntu-24.04): both backends, the full suite. |
-| Linux AArch64 | The native backend cross-builds it and the output is checked under `qemu-aarch64` by `scripts/release.sh`; we have not run it on real AArch64 hardware, so treat it as unverified in execution. |
-| Windows x86-64 | Only `--target windows`: a console `.exe` cross-built on Linux (and run through `wine` when it is installed). The compiler itself is not ported to Windows. |
-| macOS | No support: the native backend writes ELF (and PE), so only the C backend could plausibly work, and nobody tests it. |
+| Linux x86-64 | Primary supported platform; CI runs the full suite on ubuntu-24.04. |
+| Linux AArch64 | Cross-builds are checked under `qemu-aarch64`; real-hardware coverage is not claimed. |
+| Windows x86-64 | PE console executables are cross-built and checked by the Windows selfhost CI job. |
+| macOS | Unsupported; there is no Mach-O emitter or CI coverage. |
 
 Code that is meant to run everywhere has to pass on Linux x86-64 and be accepted by the AArch64 and Windows
 code generators (see [docs/WINDOWS.md](docs/WINDOWS.md) and [BACKEND.md](BACKEND.md) for what they reject).
@@ -99,7 +97,7 @@ code generators (see [docs/WINDOWS.md](docs/WINDOWS.md) and [BACKEND.md](BACKEND
 
 - `yerux fmt` is the only source layout; it is idempotent and refuses to write when the tokens would change
   (the repository is not yet uniformly formatted, so format the files you touch rather than the whole tree).
-- Rust code follows the existing modules; no new dependencies without a reason in the pull request.
+- Yerux compiler code follows the existing module layout; no new dependencies without a reason in the pull request.
 - A behaviour change needs a `CHANGELOG.md` entry under `## Unreleased` (add that heading at the top when it is not there yet) and a test that pins it.
 
 ## License

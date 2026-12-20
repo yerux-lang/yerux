@@ -1,3 +1,5 @@
+> **Historical migration guide.** The before/after states below describe the 2.0 migration and do not define the 3.x toolchain. For current behavior see [TOOLCHAIN_FREE.md](TOOLCHAIN_FREE.md) and [BACKEND.md](BACKEND.md).
+
 # Migrating from Yerux 1.x to 2.0
 
 This is a draft for a future 2.0 release candidate. The baseline commands

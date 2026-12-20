@@ -17,7 +17,7 @@ fn main() {
 }
 Y
 [ "$("$Y" run "$T/a.yx" 2>&1 | tr '\n' ' ')" = "1 " ] || note "FAIL no arguments without --"
-[ "$("$Y" run "$T/a.yx" -- x 'y z' 2>&1 | tr '\n' ' ')" = "3 x y z " ] || note "FAIL C backend arguments"
+[ "$("$Y" run "$T/a.yx" -- x 'y z' 2>&1 | tr '\n' ' ')" = "3 x y z " ] || note "FAIL native arguments"
 [ "$("$Y" run "$T/a.yx" --native -- --toc q 2>&1 | tr '\n' ' ')" = "3 --toc q " ] || note "FAIL native backend arguments"
 echo "run args checks: failures $fails"
 [ "$fails" = 0 ]

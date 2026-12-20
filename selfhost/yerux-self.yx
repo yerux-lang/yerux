@@ -2,9 +2,8 @@
 //
 //   yerux-self build|run|test|bench|check|fmt|doc|lsp ...   yerux-self new|add|remove|lock|update
 //
-// It runs lexer -> parser -> resolve -> lower -> x64/a64 as separate programs and cleans up between them (the C backend
-// was removed in 3.0.0: native is the only backend). Not covered:
-// anything the Rust driver (src/main.rs) has beyond these commands. Plan: docs/plan-2.0/selfhost.md.
+// It runs lexer -> parser -> resolve -> lower -> x64/a64 as separate programs and cleans up between them. The former C backend was removed in 3.0.0. Not covered:
+// the pre-3.0 Rust driver's additional commands. Plan: docs/plan-2.0/selfhost.md.
 import std.env
 import std.fs
 import std.hash
@@ -126,7 +125,7 @@ fn name_self_import(rows: mut List<String>, shown: view String) {
 }
 
 // Lexer and parser rejections arrive as `Error:message:line:col:length` (hex message) and `Note:` rows on
-// stdout, like `yerux tokens`; draw them like the Rust compiler does.
+// stdout, like `yerux tokens`; draw them like the historical Rust compatibility oracle does.
 fn front_stage(program: view String, args: view List<String>, step: view String, source: view String,
     shown: view String, diagnostics: Bool, origin: view String) -> Option<String> {
   match process.run(program, args) {
@@ -156,7 +155,7 @@ fn front_stage(program: view String, args: view List<String>, step: view String,
           }
           other = move file
         } else if row.starts_with("Error:") {
-          // like the Rust compiler, a blank line separates the errors
+          // like the historical Rust compatibility oracle, a blank line separates the errors
           if drawn { io.eprintln("") }
           if other.len() > 0 { draw_error(rows, i, other, other) }
           else { draw_error(rows, i, source, shown) }
@@ -730,7 +729,7 @@ fn near_module(name: view String) -> Text {
 }
 
 // Map, Set and Arena are written in Yerux (prelude_map.yx, prelude_arena.yx); a program that names them
-// gets the prelude in front of its source, like the Rust compiler's embedded prelude.
+// gets the prelude in front of its source, like the historical Rust compatibility oracle's embedded prelude.
 fn uses(text: view String, needle: view String) -> Bool {
   return text.split(needle).len() > 1
 }
@@ -759,7 +758,7 @@ fn read_text(file: view String) -> String {
   return String.new()
 }
 
-// A user type with `fn next(mut self) -> Option<T>` gets `into_iter(self) -> Iter<T>` (the Rust compiler adds the
+// A user type with `fn next(mut self) -> Option<T>` gets `into_iter(self) -> Iter<T>` (the historical Rust compatibility oracle adds the
 // same impl), which is what lets the Iter adapters and `for` work on it. Line-based: `impl Name {` opens the
 // impl, the `fn` lines are matched inside it.
 fn iterator_impls(text: view String) -> String {
@@ -1837,7 +1836,7 @@ fn run_lsp(cli: view List<String>) -> Int {
 
 // whether a program of the host is in PATH
 fn on_path(name: view String) -> Bool {
-  // `get_or`: the C backend of the self-hosted compiler lowers no `env.get`
+  // `get_or`: the self-hosted native compiler lowers no `env.get`
   let dirs = env.get_or("PATH", "")
   for dir in dirs.split(":") {
     if dir.len() > 0 && fs.is_file(path.join(dir, name)) { return true }

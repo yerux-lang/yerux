@@ -4,9 +4,8 @@ The compiler written in Yerux installs in `DIR/lib/yerux-self/` with its stage e
 The installer links `DIR/bin/yerux` and `DIR/bin/yerux-self` to the driver. Native ELF builds work on x86-64
 and AArch64 Linux without Rust or a C compiler.
 
-Yerux has one compiler, the selfhost one, and it needs neither Rust nor a C compiler: the archive is
-`yerux-self-VERSION-linux-ARCH.tar.gz` and `sh install.sh` installs it. (`install.sh --rust` and the Rust compiler were
-removed in 3.0.0; the tag `rust-last` keeps the last Rust sources.)
+Yerux has one compiler, the self-hosted compiler. It needs neither Rust nor a C compiler. The archive is
+`yerux-self-VERSION-linux-ARCH.tar.gz`; `sh install.sh` installs it. The Rust compiler and `install.sh --rust` were removed in 3.0.0.
 
 For older x86-64 releases with a signed seed and without a selfhost archive, the installer can use the seed.
 See [Releasing Yerux](RELEASING.md#install) for pinned and offline installation.

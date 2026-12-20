@@ -4,7 +4,7 @@ returned and stored closures), owned enums with payloads, Box and recursive type
 with `?` and `defer`, `dyn Trait` objects with owned fields, match on temporaries, and
 deterministic std.io (args / stdin free).
 
-Every program is run through the C backend, native, native --no-opt (and optionally aarch64 under
+Every program is run through optimized and unoptimized native builds (and optionally aarch64 under
 Unicorn). stdout, stderr and the exit code must agree. Non-panicking programs also run with
 `--native-debug-alloc`, which must end with `live: 0` (leak counters).
 

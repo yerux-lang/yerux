@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Package companion and the driver's lock/new/add/remove, on the native selfhost driver (no Rust compiler, no C backend,
+# Package companion and the driver's lock/new/add/remove, on the native selfhost driver (the selfhost driver uses no external compiler,
 # no cc). `tests/selfhost_package.sh [DRIVER]`; the lock format is checked against the independent package tool.
 set -euo pipefail
 cd "$(dirname "$0")/.."

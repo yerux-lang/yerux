@@ -793,7 +793,7 @@ pub fn exit(code: Int) {
 }
 
 // Like `exit`, for call sites that want to say "everything written so far is delivered": `print`, `write_stdout` and
-// `eprint` are unbuffered natively, and the C backend flushes C's `stdout` before every raw syscall, so nothing is
+// `eprint` are unbuffered in the native runtime, so nothing is
 // lost by `exit` either. It still skips `defer` and destructors: use `run_status` to have those run.
 pub fn exit_clean(code: Int) {
     let r = __syscall(231, code, 0, 0, 0, 0, 0)

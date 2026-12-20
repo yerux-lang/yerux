@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# examples/real/cachesim: unit tests on both backends; main built on both backends; exact output of run and sweep on
-# fixed traces against goldens from an independent Python LRU model; C and native identical (status, stdout, stderr)
+# examples/real/cachesim: unit tests on the native build; main built on the native build; exact output of run and sweep on
+# fixed traces against goldens from an independent Python LRU model; output matches the expected result (status, stdout, stderr)
 # for every command; gen equal to the Python generator; a seeded corpus of 80 random traces; the error messages and
 # exit statuses. Exit 0 when everything passes.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
@@ -226,7 +226,7 @@ for i in range(80):
 write("manifest", '\n'.join(manifest) + '\n')
 PY
 
-# The unit tests (both backends) and both builds run in parallel.
+# The unit tests (the native build) and both builds run in parallel.
 "$Y" test $D/tests.yx >"$T/unit-c.out" 2>&1 & p1=$!
 "$Y" test $D/tests.yx --native >"$T/unit-n.out" 2>&1 & p2=$!
 "$Y" build $D/main.yx -o "$T/cs-c" >"$T/build-c.out" 2>&1 & p3=$!
@@ -238,7 +238,7 @@ wait $p4 || { echo "FAIL cachesim build (native)"; cat "$T/build-n.out"; fail=1;
 [ $fail = 0 ] || exit 1
 
 IN=/dev/null
-# run_both NAME ARGS...: both backends with the same arguments and standard input ($IN). Their status, stdout and
+# run_both NAME ARGS...: the native build with the same arguments and standard input ($IN). Their status, stdout and
 # stderr must agree. Leaves the status in SC, the outputs in $T/out.c and $T/err.c.
 run_both() {
   local name=$1; shift
@@ -301,7 +301,7 @@ want_err gen-args 2 "cachesim: usage: gen SEED N" gen 1
 want_err gen-neg 2 "cachesim: usage: unknown option -5" gen 1 -5
 want_err gen-seed 2 "cachesim: usage: SEED must be an unsigned 64-bit number: bad hex digit 'z'" gen 0xz 5
 
-# Seeded corpus: run and sweep of each random trace, identical on both backends and equal to the Python model.
+# Seeded corpus: run and sweep of each random trace, identical on the native build and equal to the Python model.
 bad=0
 while read -r i s w l; do
   run_both "corpus-$i" run --sets "$s" --ways "$w" --line "$l" "$T/c$i.trc"
@@ -311,5 +311,5 @@ while read -r i s w l; do
 done <"$T/manifest"
 [ $bad = 0 ] || fail=1
 
-[ $fail = 0 ] && echo "cachesim: ok (unit tests and corpus on both backends, goldens, errors)"
+[ $fail = 0 ] && echo "cachesim: ok (unit tests and corpus on the native build, goldens, errors)"
 exit $fail

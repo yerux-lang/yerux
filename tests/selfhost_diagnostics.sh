@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The self-hosted driver rejects these programs with the diagnostics saved in tests/expected (native driver, no C backend) (message, position,
+# The self-hosted driver rejects these programs with the diagnostics saved in tests/expected (native driver) (message, position,
 # underline and notes: the goldens in tests/expected), and builds deeply nested legal programs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -8,7 +8,7 @@ export LC_ALL=C
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 driver="$(realpath "${1:-${SELFHOST_BIN_DIR:-target/selfhost-native}/yerux-self}")"
-export YERUX_CC=/no/existe   # native only: no C backend, no cc
+export YERUX_CC=/no/existe   # native only: no external compiler
 failures=0
 backend=()
 
