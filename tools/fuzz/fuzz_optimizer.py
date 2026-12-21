@@ -13,10 +13,10 @@ MAX = (1 << 63) - 1
 BOUNDS = "index out of range"
 CASES = ("safe", "negative", "past", "stale", "after", "other", "reset",
          "offset", "empty", "skip", "max", "overflow", "sub", "mul", "array", "grow",
-         "hoist", "trap", "bounds", "unroll", "guard", "guard", "switch", "mag")
+         "hoist", "trap", "bounds", "unroll", "guard", "guard", "switch", "mag", "lftr", "lftr")
 MODES = ("default", "NO_SROA", "NO_INLINE", "NO_RANGES", "NO_LOOPS", "NO_VERSION", "NO_GUARD_FOLD",
-         "NO_ROTATE", "NO_UNSWITCH", "NO_MAGNITUDE", "direct")
-LOOP_CASES = ("hoist", "trap", "bounds", "unroll", "guard", "switch", "mag")
+         "NO_ROTATE", "NO_UNSWITCH", "NO_MAGNITUDE", "NO_LFTR", "NO_CONSTS", "direct")
+LOOP_CASES = ("hoist", "trap", "bounds", "unroll", "guard", "switch", "mag", "lftr")
 
 
 def generate_loop(seed, kind):
@@ -117,6 +117,41 @@ def generate_loop(seed, kind):
                 if not -MAX - 1 <= s <= MAX:
                     panic = "integer overflow in addition"
                     break
+                if k % every == 0:
+                    output.append(s)
+            if panic:
+                break
+        if not panic:
+            output.append(s)
+    elif kind == "lftr":
+        # a counter that only feeds sums with an invariant: the test compares the running sum with the end value
+        n = rng.choice([1, 2, 5, 17, 64, 90])
+        delta = rng.choice([-3, -1, 0, 0, 0, 1, 2])
+        rows, stride, base = rng.randrange(1, 4), rng.randrange(0, 4), rng.randrange(-2, 3)
+        start = rng.randrange(0, 3)
+        every = rng.choice([1, 5, 50])
+        second = rng.choice([True, False])
+        xs = [k * 3 - 5 for k in range(n)]
+        limit = n + delta
+        body = f"s = s + xs.at(i * {stride} + b + k)" + (" - xs.at(b + k + 1)" if second else "")
+        lines += ["  var xs = List<Int>.new()", f"  for k in 0..{n} {{ xs.push(k * 3 - 5) }}",
+                  f"  let m = xs.len() + {delta}", f"  let b = xs.at(0) + {base + 5}", "  var s = 0", "  var i = 0",
+                  f"  while i < {rows} {{", f"    var k = {start}", "    while k < m {", f"      {body}",
+                  f"      if k % {every} == 0 {{ print(s) }}", "      k = k + 1", "    }", "    i = i + 1", "  }",
+                  "  print(s)"]
+        s = 0
+        for i in range(rows):
+            for k in range(start, limit):
+                idx = i * stride + base + k
+                if not 0 <= idx < n:
+                    panic = BOUNDS
+                    break
+                s += xs[idx]
+                if second:
+                    if not 0 <= base + k + 1 < n:
+                        panic = BOUNDS
+                        break
+                    s -= xs[base + k + 1]
                 if k % every == 0:
                     output.append(s)
             if panic:

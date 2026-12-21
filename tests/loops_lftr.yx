@@ -1,0 +1,136 @@
+// mode: run
+// A loop whose counter only feeds sums with a register the loop does not write tests the running sum against the
+// end value (`t != n + x`) and drops the counter. Results and trip counts stay those of the plain loops, also when
+// the counter is read after the loop, starts late, is skipped by `continue`, or the loop runs zero times.
+fn fill(n: Int) -> List<Int> {
+  var a = List<Int>.new()
+  var i = 0
+  while i < n {
+    a.push((i * 7 + 3) % 11)
+    i = i + 1
+  }
+  return a
+}
+
+fn row_dot(a: view List<Int>, b: view List<Int>, n: Int, m: Int) -> Int {
+  var total = 0
+  var i = 0
+  while i < n {
+    var j = 0
+    while j < m {
+      var acc = 0
+      var k = 0
+      while k < m {
+        acc = acc + a.get(i * m + k) * b.get(k * m + j)
+        k = k + 1
+      }
+      total = total + acc * (i + j + 1)
+      j = j + 1
+    }
+    i = i + 1
+  }
+  return total
+}
+
+// two different invariants in one loop
+fn two_bases(a: view List<Int>, x: Int, y: Int, n: Int) -> Int {
+  var s = 0
+  var k = 0
+  while k < n {
+    s = s + a.get(x + k) - a.get(y + k)
+    k = k + 1
+  }
+  return s
+}
+
+// the counter starts late
+fn late_start(a: view List<Int>, base: Int, from: Int, n: Int) -> Int {
+  var s = 0
+  var k = from
+  while k < n {
+    s = s + a.get(base + k)
+    k = k + 1
+  }
+  return s
+}
+
+// the counter is read after the loop
+fn counter_after(a: view List<Int>, base: Int, n: Int) -> Int {
+  var s = 0
+  var k = 0
+  while k < n {
+    s = s + a.get(base + k)
+    k = k + 1
+  }
+  return s * 1000 + k
+}
+
+// continue skips the step (the counter is stepped elsewhere)
+fn with_continue(a: view List<Int>, base: Int, n: Int) -> Int {
+  var s = 0
+  var k = 0
+  while k < n {
+    if a.get(base + k) % 3 == 0 {
+      k = k + 1
+      continue
+    }
+    s = s + a.get(base + k)
+    k = k + 1
+  }
+  return s
+}
+
+// break leaves early; the counter is dead afterwards
+fn with_break(a: view List<Int>, base: Int, n: Int) -> Int {
+  var s = 0
+  var k = 0
+  while k < n {
+    if a.get(base + k) == 5 { break }
+    s = s + a.get(base + k)
+    k = k + 1
+  }
+  return s
+}
+
+// zero trips and a negative bound
+fn empty(a: view List<Int>, base: Int, n: Int) -> Int {
+  var s = 100
+  var k = 0
+  while k < n {
+    s = s + a.get(base + k)
+    k = k + 1
+  }
+  return s
+}
+
+// the invariant is derived from the bound
+fn bound_is_base(a: view List<Int>, n: Int) -> Int {
+  var s = 0
+  var k = 0
+  while k < n {
+    s = s + a.get(n - 1 - k) + k
+    k = k + 1
+  }
+  return s
+}
+
+fn main() {
+  let a = fill(400)
+  let b = fill(400)
+  print(row_dot(a, b, 7, 9 - 2))
+  print(row_dot(a, b, 5, 12))
+  print(two_bases(a, 10, 100, 50))
+  print(two_bases(a, 0, 3, 0))
+  print(late_start(a, 20, 5, 30))
+  print(late_start(a, 20, 40, 30))
+  print(counter_after(a, 30, 25))
+  print(counter_after(a, 30, 0))
+  print(with_continue(a, 3, 60))
+  print(with_break(a, 3, 60))
+  print(with_break(a, 100, 5))
+  print(empty(a, 0, 0))
+  print(empty(a, 0, -4))
+  print(empty(a, 5, 9))
+  print(bound_is_base(a, 33))
+  print(bound_is_base(a, 1))
+}

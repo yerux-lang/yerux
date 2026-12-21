@@ -4868,12 +4868,8 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       call(a, rt.free)
     }
     Check => {
-      // cmp index, length
-      let index = register_of(a, i.a, RAX)
-      let length = register_of(a, i.b, RCX)
-      extension3(a, true, length, 0, index)
-      op(a, "39")
-      byte(a, 192 + (length % 8) * 8 + index % 8)
+      // cmp index, length (the length may be a literal or a stack word)
+      compare_values(a, i.a, i.b)
       panic_if(a, f, 3, "index out of range")
     }
     CheckNonEmpty => {
@@ -5047,17 +5043,23 @@ fn returns_parameter(f: view ir.Function, b: Int) -> Int {
 // frame: the base case of a recursion then costs no more than the comparison. The first block compares again.
 // The result is the block that the first block goes to when the whole function runs, or -1.
 fn early_return(a: mut Asm, f: view ir.Function) -> Int {
-  if f.blocks.at(0).insts.len() != 2 { return -1 }
-  match f.blocks.at(0).insts.at(0).kind {
-    Const => {}
-    _ => { return -1 }
+  // literals, then the comparison (the literals of the whole function may have been gathered at the start)
+  let count = f.blocks.at(0).insts.len()
+  if count < 2 { return -1 }
+  let last = count - 1
+  var at = -1
+  for k in 0..last {
+    match f.blocks.at(0).insts.at(k).kind {
+      Const => { if f.blocks.at(0).insts.at(k).d == f.blocks.at(0).insts.at(last).b { at = k } }
+      _ => { return -1 }
+    }
   }
-  let limit = f.blocks.at(0).insts.at(0).n
-  let tested = f.blocks.at(0).insts.at(1).a
-  let cc = comparison(f.blocks.at(0).insts.at(1))
+  if at < 0 { return -1 }
+  let limit = f.blocks.at(0).insts.at(at).n
+  let tested = f.blocks.at(0).insts.at(last).a
+  let cc = comparison(f.blocks.at(0).insts.at(last))
   // signed comparisons and (in)equality of integers
   if cc != 12 && cc != 13 && cc != 14 && cc != 15 && cc != 4 && cc != 5 { return -1 }
-  if f.blocks.at(0).insts.at(1).b != f.blocks.at(0).insts.at(0).d { return -1 }
   if tested >= f.params || tested >= ARGUMENT_REGISTERS || limit < -2147483648 || limit >= 2147483648 { return -1 }
   var value = -2
   // the condition under which the whole function has to run
@@ -5065,7 +5067,7 @@ fn early_return(a: mut Asm, f: view ir.Function) -> Int {
   var stays = -1
   match f.blocks.at(0).term {
     Branch(v, yes, no) => {
-      if v != f.blocks.at(0).insts.at(1).d { return -1 }
+      if v != f.blocks.at(0).insts.at(last).d { return -1 }
       value = returns_parameter(f, yes)
       stays = no
       if cc % 2 == 0 { otherwise = cc + 1 } else { otherwise = cc - 1 }
