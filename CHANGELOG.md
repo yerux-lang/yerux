@@ -9,6 +9,15 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   longer latches (fannkuch 262 to 253, matmul 177 to 173). `YERUX_NO_UNSWITCH=1`, `YERUX_NO_MAGNITUDE=1` and
   `YERUX_NO_GUARD_FOLD=1` turn them off; the optimizer fuzzer gained cases and modes for each.
 
+## 3.2.2
+
+- Faster generated code: loops with a variable guard are unswitched and overflow checks are dropped inside guarded
+  counted loops when every operand is bounded (spectral_norm 193 to 155 ms); constants and conversions of Float use
+  direct instructions; spilled operands are read straight from the stack; a recursive base case no longer repeats its
+  test after the prologue (fib 336 to 321 ms, structs 344 to 310 ms). Switches: `YERUX_NO_UNSWITCH=1`,
+  `YERUX_NO_MAGNITUDE=1`, `YERUX_NO_GUARD_FOLD=1`. Panics keep their message and position.
+- Geometric mean over 22 benchmarks on the reference PC: 138.0 to 132.8 ms.
+
 ## 3.2.1
 
 - `std.http` rejects a malformed status line from a hostile server (`-12`, `+20`) with `InvalidData`.
