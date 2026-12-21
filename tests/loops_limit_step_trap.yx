@@ -1,0 +1,22 @@
+// mode: run
+// Two subtractions per iteration are not covered by the test: the second one still fails at the smallest integer.
+fn twice(lo0: Int, hi0: Int) -> Int {
+  var lo = lo0
+  var hi = hi0
+  var steps = 0
+  while lo < hi {
+    steps = steps + 1
+    print(hi)
+    lo = lo + 1
+    hi = hi - 1
+    hi = hi - 1
+  }
+  return steps
+}
+
+fn main() {
+  let low = -9223372036854775807 - 1
+  print(twice(0, 5))
+  print(twice(low, low + 1))
+  print("unreachable")
+}

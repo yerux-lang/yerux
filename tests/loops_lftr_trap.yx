@@ -1,0 +1,25 @@
+// mode: run
+// The test of the counter is replaced, the checks are not: a list one element short fails at the last iteration,
+// after the effects of the earlier ones, with the position of the original access.
+fn sum_row(a: view List<Int>, base: Int, n: Int) -> Int {
+  var s = 0
+  var k = 0
+  while k < n {
+    print(k)
+    s = s + a.get(base + k)
+    k = k + 1
+  }
+  return s
+}
+
+fn main() {
+  var a = List<Int>.new()
+  var i = 0
+  while i < 20 {
+    a.push(i)
+    i = i + 1
+  }
+  print(sum_row(a, 5, 15))
+  print(sum_row(a, 5, 16))
+  print("unreachable")
+}

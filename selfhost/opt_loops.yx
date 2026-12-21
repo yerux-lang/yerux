@@ -2172,8 +2172,262 @@ fn rotate_function(f: mut ir.Function) {
   }
 }
 
+// ---------- replacement of the test of a counter (linear function test replacement) ----------
+//
+// A rotated loop `k = k + 1; ...; if k < n` whose only other readers of `k` are sums `k + x` (x written outside the
+// loop) keeps those sums in registers of their own (`t = k + x`, one more than `k` each iteration) and tests
+// `t != n + x` instead: the loop then needs no `k` at all. The test of the latch can be an inequality because the
+// loop is entered only through the same test `k < n` (so k < n holds before the first iteration) and k grows by one,
+// hence k is at most n at every test; and `t != n + x` is `k != n` in wrapping arithmetic. The step must be the
+// unchecked addition of the literal 1, the counter must be dead after the loop (it is not updated any more) and
+// the loop must have one back edge and no loop inside. YERUX_NO_LFTR=1 turns it off.
+
+struct Sum { block: Int, index: Int, other: Int }
+
+fn lftr_loop(f: mut ir.Function, lp: view Loop, pred: view List<List<Int>>, live_in: view List<List<Bool>>,
+    info: view Info) -> Bool {
+  let h = lp.header
+  var latch = -1
+  var edges = 0
+  for p in pred.at(h) { if lp.inside.at(p) { latch = p; edges = edges + 1 } }
+  if edges != 1 { return false }
+  // no loop inside
+  for b in 0..f.blocks.len() {
+    if !lp.inside.at(b) { continue }
+    let out = successors(f.blocks.at(b).term)
+    for next in [out.0, out.1] {
+      if next < 0 { continue }
+      if lp.inside.at(next) { if next >= 1 && next <= b && next != h { return false } }
+    }
+  }
+  // the test of the latch and the test that guards the entry
+  let ln = f.blocks.at(latch).insts.len()
+  if ln == 0 { return false }
+  let cmp = copy_inst(f.blocks.at(latch).insts.at(ln - 1))
+  var cond = -1
+  match f.blocks.at(latch).term {
+    Branch(c, yes, no) => {
+      if yes != h || lp.inside.at(no) { return false }
+      cond = c
+    }
+    _ => { return false }
+  }
+  if cmp.kind != ir.Kind.Binary || cmp.name != "Lt" || cmp.d != cond || cmp.a == cmp.b || cmp.a < f.params { return false }
+  let k = cmp.a
+  let n = cmp.b
+  let en = f.blocks.at(lp.entry).insts.len()
+  if en == 0 { return false }
+  let guard = copy_inst(f.blocks.at(lp.entry).insts.at(en - 1))
+  match f.blocks.at(lp.entry).term {
+    Branch(c, yes, _) => { if yes != h || c != guard.d { return false } }
+    _ => { return false }
+  }
+  if guard.kind != ir.Kind.Binary || guard.name != "Lt" || guard.a != k || guard.b != n { return false }
+  // the writes of the registers in the loop
+  var w = Writes { count: List<Int>.new(), block: List<Int>.new(), index: List<Int>.new() }
+  for r in 0..f.registers {
+    w.count.push(0)
+    w.block.push(-1)
+    w.index.push(-1)
+  }
+  for b in 0..f.blocks.len() {
+    if !lp.inside.at(b) { continue }
+    for q in 0..f.blocks.at(b).insts.len() {
+      let d = f.blocks.at(b).insts.at(q).d
+      if d >= 0 {
+        w.count.set(d, w.count.at(d) + 1)
+        w.block.set(d, b)
+        w.index.set(d, q)
+      }
+    }
+  }
+  if w.count.at(n) != 0 { return false }
+  let step = counter_step(f, w, k)
+  if step < 0 || !info.known.at(step) || info.value.at(step) != 1 { return false }
+  let def_block = w.block.at(k)
+  let def_at = w.index.at(k)
+  let step_at = step_site(f, w, k)
+  let chained = f.blocks.at(def_block).insts.at(def_at).kind == ir.Kind.Mov
+  // the readers of k in the loop: its own step, the test and the sums with a register the loop does not write
+  var sums = List<Sum>.new()
+  var others = List<Int>.new()
+  for b in 0..f.blocks.len() {
+    if !lp.inside.at(b) { continue }
+    for q in 0..f.blocks.at(b).insts.len() {
+      let i = f.blocks.at(b).insts.at(q)
+      var reads_k = false
+      for r in reads(i) { if r == k { reads_k = true } }
+      if !reads_k { continue }
+      if b == def_block && q == step_at { continue }
+      if b == latch && q == ln - 1 { continue }
+      if i.kind == ir.Kind.Binary && i.name == "AddU" && i.d >= 0 {
+        let other = if i.a == k { i.b } else { i.a }
+        if other != k && other >= 0 && w.count.at(other) == 0 {
+          sums.push(Sum { block: b, index: q, other: other })
+          var seen = false
+          for o in others { if o == other { seen = true } }
+          if !seen { others.push(other) }
+          continue
+        }
+      }
+      return false
+    }
+    match f.blocks.at(b).term {
+      Branch(v, _, _) => { if v == k { return false } }
+      Return(v) => { if v == k { return false } }
+      _ => {}
+    }
+  }
+  if sums.len() == 0 || others.len() > 3 { return false }
+  // the counter is dead wherever the loop is left
+  for b in 0..f.blocks.len() {
+    if !lp.inside.at(b) { continue }
+    let out = successors(f.blocks.at(b).term)
+    for next in [out.0, out.1] {
+      if next >= 0 && !lp.inside.at(next) && live_in.at(next).at(k) { return false }
+    }
+  }
+  // the temporary of a chained step is read by the copy alone, and by nobody after the loop
+  if chained {
+    let temp = f.blocks.at(def_block).insts.at(def_at).a
+    var uses = 0
+    for b in 0..f.blocks.len() {
+      if !lp.inside.at(b) { continue }
+      for i in f.blocks.at(b).insts { for r in reads(i) { if r == temp { uses = uses + 1 } } }
+      match f.blocks.at(b).term {
+        Branch(v, _, _) => { if v == temp { uses = uses + 1 } }
+        Return(v) => { if v == temp { uses = uses + 1 } }
+        _ => {}
+      }
+      let out = successors(f.blocks.at(b).term)
+      for next in [out.0, out.1] {
+        if next >= 0 && !lp.inside.at(next) && live_in.at(next).at(temp) { return false }
+      }
+    }
+    if uses != 1 { return false }
+    if step_at >= def_at { return false }
+  }
+  // go: one running sum per register
+  var running = List<Int>.new()
+  for o in others {
+    running.push(f.registers)
+    f.registers = f.registers + 1
+  }
+  let limit = f.registers
+  f.registers = f.registers + 1
+  for q in 0..sums.len() {
+    var at = 0
+    for o in 0..others.len() { if others.at(o) == sums.at(q).other { at = o } }
+    let old = f.blocks.at(sums.at(q).block).insts.at(sums.at(q).index).d
+    f.blocks.at(sums.at(q).block).insts.set(sums.at(q).index, mov(old, running.at(at)))
+  }
+  f.blocks.at(latch).insts.set(ln - 1, binary(cond, "Ne", running.at(0), limit))
+  // the growth replaces the step of the counter
+  var growth = List<ir.Inst>.new()
+  for o in 0..others.len() { growth.push(binary(running.at(o), "AddU", running.at(o), step)) }
+  f.blocks.at(def_block).insts.set(def_at, copy_inst(growth.at(0)))
+  for o in 1..growth.len() { f.blocks.at(def_block).insts.insert(def_at + o, copy_inst(growth.at(o))) }
+  if chained { let gone = f.blocks.at(def_block).insts.remove(step_at) }
+  // the start values and the end value, before the test that guards the loop
+  var position = f.blocks.at(lp.entry).insts.len() - 1
+  for o in 0..others.len() {
+    f.blocks.at(lp.entry).insts.insert(position, binary(running.at(o), "AddU", k, others.at(o)))
+    position = position + 1
+  }
+  f.blocks.at(lp.entry).insts.insert(position, binary(limit, "AddU", n, others.at(0)))
+  return true
+}
+
+fn lftr_function(f: mut ir.Function) {
+  if f.blocks.len() < 3 || f.registers * f.blocks.len() > MAX_STATE { return }
+  var round = 0
+  var done = List<Int>.new()
+  while round < MAX_ROUNDS {
+    round = round + 1
+    let pred = predecessors(f)
+    let loops = find_loops(f, pred, true)
+    if loops.len() == 0 { return }
+    let info = function_info(f)
+    let live_in = live_in_sets(f, pred)
+    var progressed = false
+    for q in 0..loops.len() {
+      var seen = false
+      for d in done { if d == loops.at(q).header { seen = true } }
+      if seen { continue }
+      done.push(loops.at(q).header)
+      if lftr_loop(f, loops.at(q), pred, live_in, info) {
+        progressed = true
+        break
+      }
+    }
+    if !progressed { return }
+  }
+}
+
+// ---------- constants assigned in several places ----------
+//
+// The copies of a loop (versions, peeled iterations) each assign the same literals to the same registers. A register
+// whose every assignment is the same literal is assigned once, at the start of the function: the backend keeps no
+// register for a register assigned once by a literal and writes the literal where it is read. YERUX_NO_CONSTS=1
+// turns it off.
+fn unify_constants(f: mut ir.Function) {
+  var defs = List<Int>.new()
+  var same = List<Bool>.new()
+  var value = List<Int>.new()
+  for r in 0..f.registers {
+    defs.push(0)
+    same.push(r >= f.params)
+    value.push(0)
+  }
+  for b in 0..f.blocks.len() {
+    for i in f.blocks.at(b).insts {
+      if i.d < 0 || i.d >= f.registers { continue }
+      if i.kind != ir.Kind.Const {
+        same.set(i.d, false)
+        continue
+      }
+      if defs.at(i.d) > 0 && value.at(i.d) != i.n { same.set(i.d, false) }
+      defs.set(i.d, defs.at(i.d) + 1)
+      value.set(i.d, i.n)
+    }
+  }
+  var many = false
+  for r in 0..f.registers { if same.at(r) && defs.at(r) > 1 { many = true } }
+  if !many { return }
+  for b in 0..f.blocks.len() {
+    var kept = List<ir.Inst>.new()
+    var any = false
+    for i in f.blocks.at(b).insts {
+      if i.kind == ir.Kind.Const && i.d >= 0 && i.d < f.registers && same.at(i.d) && defs.at(i.d) > 1 {
+        any = true
+        continue
+      }
+      kept.push(copy_inst(i))
+    }
+    if any { f.blocks.at(b).insts = move kept }
+  }
+  var at = 0
+  for r in 0..f.registers {
+    if same.at(r) && defs.at(r) > 1 {
+      f.blocks.at(0).insts.insert(at, ir.Inst { kind: ir.Kind.Const, d: r, a: -1, b: -1, c: -1, n: value.at(r),
+        name: String.new(), args: List<Int>.new() })
+      at = at + 1
+    }
+  }
+}
+
 pub fn rotate(p: mut ir.Program) {
   for k in 0..p.functions.len() {
     if p.functions.at(k).blocks.len() > 1 { rotate_function(p.functions.at(k)) }
+  }
+  if env.get_or("YERUX_NO_CONSTS", "") != "1" {
+    for k in 0..p.functions.len() {
+      if p.functions.at(k).blocks.len() > 0 { unify_constants(p.functions.at(k)) }
+    }
+  }
+  if env.get_or("YERUX_NO_LFTR", "") != "1" {
+    for k in 0..p.functions.len() {
+      if p.functions.at(k).blocks.len() > 1 { lftr_function(p.functions.at(k)) }
+    }
   }
 }
