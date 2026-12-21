@@ -1,0 +1,23 @@
+// mode: run
+// Sums and products of a counter and values that the guard proves small run without overflow checks. A value that is
+// too large fails the guard: the original loop runs and stops at the same iteration with the same message.
+fn triangular(base: Int, n: Int) -> Int {
+  var total = 0
+  var k = 0
+  while k < n {
+    let t = (base + k) * (base + k + 1) / 2
+    total = total + t
+    k = k + 1
+  }
+  return total
+}
+
+fn main() {
+  print(triangular(0, 100))
+  print(triangular(1000, 80))
+  print(triangular(-50, 120))
+  print(triangular(100000, 90))
+  print(triangular(2000000000, 3))
+  print(triangular(3000000000, 70))
+  print("unreachable")
+}

@@ -19,8 +19,8 @@ const MAX_TABLE: Int = 96
 // loops moved per function and registers times blocks that the dataflow may use
 const MAX_ROUNDS: Int = 24
 const MAX_STATE: Int = 6000000
-// the longest latch block that a loop rotation copies the test into
-const MAX_LATCH: Int = 12
+// the longest latch block that a loop rotation copies the test into (measured before the generic optimizer shrinks it)
+const MAX_LATCH: Int = 24
 
 // ---------- shapes of instructions ----------
 
@@ -1040,7 +1040,55 @@ fn emit_const(out: mut List<ir.Inst>, f: mut ir.Function, n: Int) -> Int {
   return d
 }
 
+// the literal that a register holds, when `out` made it with a constant (the registers emitted here are written once)
+fn literal_in(out: view List<ir.Inst>, r: Int) -> Option<Int> {
+  var k = out.len()
+  while k > 0 {
+    k = k - 1
+    let i = out.at(k)
+    if i.d == r {
+      if i.kind == ir.Kind.Const { return Some(i.n) }
+      return None
+    }
+  }
+  return None
+}
+
+fn small_pair(x: Int, y: Int) -> Bool {
+  return x > -2147483648 && x < 2147483648 && y > -2147483648 && y < 2147483648
+}
+
+// the guard is computed by a few dozen of these: operations on literals fold, and the neutral ones disappear
 fn emit_binary(out: mut List<ir.Inst>, f: mut ir.Function, name: view String, a: Int, b: Int) -> Int {
+  if env.get_or("YERUX_NO_GUARD_FOLD", "") != "1" {
+    var x = 0
+    var y = 0
+    var kx = false
+    var ky = false
+    match literal_in(out, a) {
+      Some(n) => { x = n; kx = true }
+      None => {}
+    }
+    match literal_in(out, b) {
+      Some(n) => { y = n; ky = true }
+      None => {}
+    }
+    if kx && ky && small_pair(x, y) {
+      var folded = false
+      var value = 0
+      if name == "WAdd" { value = x + y; folded = true }
+      else if name == "WSub" { value = x - y; folded = true }
+      else if name == "WMul" || name == "MulU" { value = x * y; folded = true }
+      else if name == "Ge" { value = if x >= y { 1 } else { 0 }; folded = true }
+      else if name == "Le" { value = if x <= y { 1 } else { 0 }; folded = true }
+      else if name == "Lt" { value = if x < y { 1 } else { 0 }; folded = true }
+      if folded { return emit_const(out, f, value) }
+    }
+    if (name == "MulU" || name == "WMul") && kx && x == 1 { return b }
+    if (name == "MulU" || name == "WMul") && ky && y == 1 { return a }
+    if name == "WAdd" && kx && x == 0 { return b }
+    if (name == "WAdd" || name == "WSub") && ky && y == 0 { return a }
+  }
   let d = f.registers
   f.registers = f.registers + 1
   out.push(ir.Inst { kind: ir.Kind.Binary, d: d, a: a, b: b, c: -1, n: 0, name: String.from(name), args: List<Int>.new() })
@@ -1092,6 +1140,74 @@ fn insert_blocks(f: mut ir.Function, at: Int, count: Int) {
 }
 
 struct Edit { block: Int, index: Int, check: Bool }
+
+const BOUND_TOP: Int = 4611686018427387904
+
+// the largest magnitude a register can have in the loop: -1 when unknown
+fn bound_of(r: Int, counter: view Counter, inner: view List<Int>, consts: view List<Option<Int>>,
+    bound: view List<Int>) -> Int {
+  if r == counter.k { return SMALL }
+  match consts.at(r) {
+    Some(n) => {
+      let m = if n < 0 { 0 - n } else { n }
+      if n <= -BOUND_TOP || m >= BOUND_TOP { return -1 }
+      return m
+    }
+    None => {}
+  }
+  if inner.at(r) == 0 { return SMALL }
+  return bound.at(r)
+}
+
+fn literal_magnitude(consts: view List<Option<Int>>, r: Int) -> Int {
+  match consts.at(r) {
+    Some(n) => {
+      let m = if n < 0 { 0 - n } else { n }
+      if n <= -BOUND_TOP || m >= BOUND_TOP { return -1 }
+      return m
+    }
+    None => { return -1 }
+  }
+}
+
+// the magnitude bound of what an instruction computes, from the bounds of its operands: -1 when it is not known
+fn bound_of_inst(i: view ir.Inst, counter: view Counter, inner: view List<Int>, consts: view List<Option<Int>>,
+    bound: view List<Int>) -> Int {
+  if i.kind == ir.Kind.Const {
+    let m = if i.n < 0 { 0 - i.n } else { i.n }
+    if i.n <= -BOUND_TOP || m >= BOUND_TOP { return -1 }
+    return m
+  }
+  if i.kind == ir.Kind.Mov { return bound_of(i.a, counter, inner, consts, bound) }
+  if i.kind != ir.Kind.Binary { return -1 }
+  if i.name == "Lt" || i.name == "Le" || i.name == "Gt" || i.name == "Ge" || i.name == "Eq" || i.name == "Ne" { return 1 }
+  if i.name == "Mod" || i.name == "ModU" {
+    let d = literal_magnitude(consts, i.b)
+    if d <= 0 { return -1 }
+    return d - 1
+  }
+  let x = bound_of(i.a, counter, inner, consts, bound)
+  if x < 0 { return -1 }
+  if i.name == "Div" || i.name == "DivU" {
+    if literal_magnitude(consts, i.b) <= 0 { return -1 }
+    return x
+  }
+  let y = bound_of(i.b, counter, inner, consts, bound)
+  if y < 0 { return -1 }
+  if i.name == "Add" || i.name == "AddU" || i.name == "Sub" || i.name == "SubU" {
+    let total = x + y
+    if total >= BOUND_TOP { return -1 }
+    return total
+  }
+  if i.name == "Mul" || i.name == "MulU" {
+    if x != 0 && y > BOUND_TOP / x { return -1 }
+    let product = x * y
+    if product >= BOUND_TOP { return -1 }
+    return product
+  }
+  return -1
+}
+
 
 fn version(f: mut ir.Function, lp: view Loop, loops: view List<Loop>, pred: view List<List<Int>>,
     live_in: view List<List<Bool>>, info: view Info, consts: view List<Option<Int>>) -> Bool {
@@ -1189,6 +1305,84 @@ fn version(f: mut ir.Function, lp: view Loop, loops: view List<Loop>, pred: view
       }
     }
   }
+  // the checked sums, differences and products that cannot overflow because every value in them is bounded: leaves
+  // and the counter by SMALL (the guard checks them), literals by themselves, the rest from the operations that make
+  // them. A register that the loop does not write on every path before it is read stays unbounded.
+  var extra = List<Int>.new()
+  var converted = 0
+  if env.get_or("YERUX_NO_MAGNITUDE", "") != "1" {
+    var bound = List<Int>.new()
+    for r in 0..f.registers { bound.push(-1) }
+    for round in 0..6 {
+      var top = List<Int>.new()
+      var good = List<Int>.new()
+      for r in 0..f.registers {
+        top.push(0)
+        good.push(0)
+      }
+      for b in 0..f.blocks.len() {
+        if !lp.inside.at(b) { continue }
+        for p in 0..f.blocks.at(b).insts.len() {
+          let i = f.blocks.at(b).insts.at(p)
+          if i.d < 0 || i.d == counter.k || inner.at(i.d) == 0 { continue }
+          if live_in.at(h).at(i.d) { continue }
+          let result = bound_of_inst(i, counter, inner, consts, bound)
+          if result < 0 { continue }
+          if result > top.at(i.d) { top.set(i.d, result) }
+          good.set(i.d, good.at(i.d) + 1)
+          if inner.at(i.d) == 1 { bound.set(i.d, result) }
+        }
+      }
+      for r in 0..f.registers {
+        if inner.at(r) > 1 && good.at(r) == inner.at(r) && bound.at(r) < 0 { bound.set(r, top.at(r)) }
+      }
+    }
+    let first_new = edits.len()
+    for b in 0..f.blocks.len() {
+      if !lp.inside.at(b) { continue }
+      for p in 0..f.blocks.at(b).insts.len() {
+        let i = f.blocks.at(b).insts.at(p)
+        if b == counter.block && p >= counter.update { continue }
+        if i.kind != ir.Kind.Binary || i.d < 0 || i.d == counter.k || inner.at(i.d) == 0 { continue }
+        if !(i.name == "Add" || i.name == "Sub" || i.name == "Mul") || live_in.at(h).at(i.d) { continue }
+        if bound_of_inst(i, counter, inner, consts, bound) < 0 { continue }
+        var seen_edit = false
+        for e in edits { if e.block == b && e.index == p { seen_edit = true } }
+        if seen_edit { continue }
+        edits.push(Edit { block: b, index: p, check: false })
+        used.push(unknown())
+        lengths.push(-1)
+        converted = converted + 1
+      }
+    }
+    // every leaf that a converted operation depends on has to be small in the guard (and no other register)
+    if converted > 0 {
+      var needed = List<Bool>.new()
+      for r in 0..f.registers { needed.push(false) }
+      for q in first_new..edits.len() {
+        let e = edits.at(q)
+        for r in reads(f.blocks.at(e.block).insts.at(e.index)) { needed.set(r, true) }
+      }
+      for round in 0..8 {
+        var grew = false
+        for b in 0..f.blocks.len() {
+          if !lp.inside.at(b) { continue }
+          for i in f.blocks.at(b).insts {
+            if i.d < 0 || i.d == counter.k || inner.at(i.d) == 0 || !needed.at(i.d) { continue }
+            if bound_of_inst(i, counter, inner, consts, bound) < 0 { continue }
+            for r in reads(i) {
+              if !needed.at(r) {
+                needed.set(r, true)
+                grew = true
+              }
+            }
+          }
+        }
+        if !grew { break }
+      }
+      for r in 0..f.registers { if needed.at(r) { extra.push(r) } }
+    }
+  }
   if edits.len() == 0 { return false }
 
   // the guard
@@ -1196,7 +1390,12 @@ fn version(f: mut ir.Function, lp: view Loop, loops: view List<Loop>, pred: view
   var ok = emit_const(code, f, 1)
   var seen = List<Int>.new()
   var leaves = List<Int>.new()
-  leaves.push(counter.limit)
+  var limit_reg = counter.limit
+  if counter.bound >= 0 && env.get_or("YERUX_NO_GUARD_FOLD", "") != "1" { limit_reg = emit_const(code, f, counter.bound) }
+  leaves.push(limit_reg)
+  for r in extra {
+    if inner.at(r) == 0 && r != counter.k && literal_of(consts, r).is_none() { leaves.push(r) }
+  }
   for a in used {
     if a.scaled && a.coef.reg >= 0 { leaves.push(a.coef.reg) }
     for t in a.base { if t.reg >= 0 { leaves.push(t.reg) } }
@@ -1216,7 +1415,7 @@ fn version(f: mut ir.Function, lp: view Loop, loops: view List<Loop>, pred: view
   let first = emit_const(code, f, counter.start)
   let one = emit_const(code, f, 1)
   let zero = emit_const(code, f, 0)
-  let last = emit_binary(code, f, "WSub", counter.limit, one)
+  let last = emit_binary(code, f, "WSub", limit_reg, one)
   for k in 0..edits.len() {
     if !edits.at(k).check { continue }
     let lo = evaluate(used.at(k), first, code, f)
@@ -1231,6 +1430,7 @@ fn version(f: mut ir.Function, lp: view Loop, loops: view List<Loop>, pred: view
     ok = emit_binary(code, f, "MulU", ok, c4)
   }
 
+  // the structure: the guard before the header, the copy after the last block of the loop
   // the structure: the guard before the header, the copy after the last block of the loop
   let entry = lp.entry
   var members = List<Int>.new()
@@ -1295,6 +1495,147 @@ fn version(f: mut ir.Function, lp: view Loop, loops: view List<Loop>, pred: view
   f.blocks.at(h).insts = move code
   f.blocks.at(h).term = ir.Term.Branch(ok, copy_of.at(h + 1), h + 1)
   return true
+}
+
+// ---------- unswitching of loops ----------
+//
+// A branch inside a small innermost loop whose test is a register that the loop never writes goes the same way in
+// every iteration. The loop then runs in two copies, chosen by that register once, in front of them: in each copy the
+// branch is a plain jump. Nothing observable changes: the register holds the same value at every iteration, reading
+// it earlier has no effect, and both copies run the same instructions in the same order.
+
+const MAX_SWITCH_BLOCKS: Int = 10
+const MAX_SWITCH_INSTS: Int = 70
+
+fn reachable_blocks(f: view ir.Function) -> List<Bool> {
+  var seen = List<Bool>.new()
+  for b in 0..f.blocks.len() { seen.push(false) }
+  var work = List<Int>.new()
+  seen.set(0, true)
+  work.push(0)
+  while work.len() > 0 {
+    let b = work.pop()
+    let edges = successors(f.blocks.at(b).term)
+    for next in [edges.0, edges.1] {
+      if next >= 0 && next < seen.len() && !seen.at(next) {
+        seen.set(next, true)
+        work.push(next)
+      }
+    }
+  }
+  return seen
+}
+
+fn unswitch(f: mut ir.Function, lp: view Loop, loops: view List<Loop>) -> Bool {
+  let h = lp.header
+  var blocks = 0
+  var count = 0
+  for other in loops {
+    if other.header != h && lp.inside.at(other.header) { return false }
+  }
+  for b in 0..f.blocks.len() {
+    if lp.inside.at(b) {
+      blocks = blocks + 1
+      count = count + f.blocks.at(b).insts.len()
+    }
+  }
+  if blocks > MAX_SWITCH_BLOCKS || count > MAX_SWITCH_INSTS { return false }
+  var written = List<Bool>.new()
+  for r in 0..f.registers { written.push(false) }
+  for b in 0..f.blocks.len() {
+    if !lp.inside.at(b) { continue }
+    for i in f.blocks.at(b).insts { if i.d >= 0 { written.set(i.d, true) } }
+  }
+  var site = -1
+  var test = -1
+  for b in 0..f.blocks.len() {
+    if !lp.inside.at(b) || site >= 0 { continue }
+    match f.blocks.at(b).term {
+      Branch(t, yes, no) => {
+        if yes != no && t >= 0 && t < f.registers && !written.at(t) && b != h {
+          site = b
+          test = t
+        }
+      }
+      _ => {}
+    }
+  }
+  if site < 0 { return false }
+  let entry = lp.entry
+  var members = List<Int>.new()
+  for b in 0..f.blocks.len() { if lp.inside.at(b) { members.push(b) } }
+  // the test block at `h`, then a block that jumps to the original loop (each copy keeps a plain jump as its entry)
+  insert_blocks(f, h, 2)
+  var moved = List<Int>.new()
+  for b in members { moved.push(if b >= h { b + 2 } else { b }) }
+  let at_entry = if entry >= h { entry + 2 } else { entry }
+  f.blocks.at(at_entry).term = ir.Term.Jump(h)
+  f.blocks.at(h + 1).term = ir.Term.Jump(h + 2)
+  let after = moved.at(moved.len() - 1) + 1
+  insert_blocks(f, after, moved.len() + 1)
+  var copy_of = List<Int>.new()
+  for b in 0..f.blocks.len() { copy_of.push(-1) }
+  for k in 0..moved.len() { copy_of.set(moved.at(k), after + 1 + k) }
+  f.blocks.at(after).term = ir.Term.Jump(copy_of.at(h + 2))
+  var slot = -1
+  for k in 0..moved.len() {
+    if members.at(k) == site { slot = k }
+    let source = moved.at(k)
+    var insts = List<ir.Inst>.new()
+    for i in f.blocks.at(source).insts { insts.push(copy_inst(i)) }
+    var term = ir.Term.Unreachable
+    match f.blocks.at(source).term {
+      Jump(to) => { term = ir.Term.Jump(if copy_of.at(to) >= 0 { copy_of.at(to) } else { to }) }
+      Branch(t, yes, no) => {
+        term = ir.Term.Branch(t, if copy_of.at(yes) >= 0 { copy_of.at(yes) } else { yes },
+          if copy_of.at(no) >= 0 { copy_of.at(no) } else { no })
+      }
+      Return(r) => { term = ir.Term.Return(r) }
+      Unreachable => {}
+    }
+    f.blocks.at(after + 1 + k).insts = move insts
+    f.blocks.at(after + 1 + k).term = move term
+  }
+  // the original copy runs when the register is false, the new one when it is true
+  match f.blocks.at(moved.at(slot)).term {
+    Branch(t, yes, no) => { f.blocks.at(moved.at(slot)).term = ir.Term.Jump(no) }
+    _ => {}
+  }
+  match f.blocks.at(after + 1 + slot).term {
+    Branch(t, yes, no) => { f.blocks.at(after + 1 + slot).term = ir.Term.Jump(yes) }
+    _ => {}
+  }
+  f.blocks.at(h).term = ir.Term.Branch(test, after, h + 1)
+  // the side of the branch that is not taken in a copy is dead now
+  let alive = reachable_blocks(f)
+  for k in 0..moved.len() {
+    for b in [moved.at(k), after + 1 + k] {
+      if !alive.at(b) {
+        f.blocks.at(b).insts = List<ir.Inst>.new()
+        f.blocks.at(b).term = ir.Term.Unreachable
+      }
+    }
+  }
+  return true
+}
+
+fn unswitch_loops(f: mut ir.Function) {
+  var round = 0
+  while round < 3 {
+    round = round + 1
+    if f.blocks.len() < 3 || f.registers * f.blocks.len() > MAX_STATE { return }
+    let pred = predecessors(f)
+    let loops = find_loops(f, pred, false)
+    if loops.len() == 0 { return }
+    var progressed = false
+    for k in 0..loops.len() {
+      if unswitch(f, loops.at(k), loops) {
+        progressed = true
+        break
+      }
+    }
+    if !progressed { return }
+  }
 }
 
 fn constants(f: view ir.Function, info: view Info) -> List<Option<Int>> {
@@ -1492,6 +1833,7 @@ fn optimize_function(f: mut ir.Function) {
   if f.blocks.len() == 0 || f.params > f.registers { return }
   eliminate_redundancy(f)
   if move_invariants(f) { eliminate_redundancy(f) }
+  if env.get_or("YERUX_NO_UNSWITCH", "") != "1" { unswitch_loops(f) }
   if env.get_or("YERUX_NO_VERSION", "") != "1" { version_loops(f) }
   if env.get_or("YERUX_NO_REDUCE", "") != "1" { reduce_strength(f) }
   sweep(f)
