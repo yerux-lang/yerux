@@ -10,6 +10,7 @@
 //      the moved code only runs when the first iteration runs.
 //
 // Environment: YERUX_NO_LOOPS=1 turns the pass off (see lower.yx).
+import backend.optimize
 import ir
 import std.env
 
@@ -128,16 +129,27 @@ struct Info {
   defs: List<Int>,
   source: List<Int>,
   offset: List<Int>,
+  // the list header a register was loaded from as its data pointer, when it is assigned once
+  header_of: List<Int>,
+  // registers assigned once, by a literal
+  known: List<Bool>,
+  value: List<Int>,
 }
 
 fn function_info(f: view ir.Function) -> Info {
   var defs = List<Int>.new()
   var source = List<Int>.new()
   var offset = List<Int>.new()
+  var header_of = List<Int>.new()
+  var known = List<Bool>.new()
+  var value = List<Int>.new()
   for r in 0..f.registers {
+    known.push(false)
+    value.push(0)
     defs.push(if r < f.params { 1 } else { 0 })
     source.push(-1)
     offset.push(0)
+    header_of.push(-1)
   }
   for b in 0..f.blocks.len() {
     for i in f.blocks.at(b).insts {
@@ -153,10 +165,20 @@ fn function_info(f: view ir.Function) -> Info {
       } else if i.kind == ir.Kind.Lea {
         source.set(i.d, i.a)
         offset.set(i.d, i.n)
+      } else if i.kind == ir.Kind.LoadHeader && i.n == 0 {
+        header_of.set(i.d, i.a)
       }
     }
   }
-  return Info { defs: move defs, source: move source, offset: move offset }
+  for b in 0..f.blocks.len() {
+    for i in f.blocks.at(b).insts {
+      if i.kind == ir.Kind.Const && i.d >= 0 && i.d < f.registers && defs.at(i.d) == 1 {
+        known.set(i.d, true)
+        value.set(i.d, i.n)
+      }
+    }
+  }
+  return Info { defs: move defs, source: move source, offset: move offset, header_of: move header_of, known: move known, value: move value }
 }
 
 struct Place { root: Int, offset: Int }
@@ -171,6 +193,16 @@ fn place(info: view Info, register: Int, extra: Int) -> Place {
     steps = steps + 1
   }
   return Place { root: r, offset: total }
+}
+
+// Which list an element access belongs to: the root of the header its data pointer was loaded from. Two lists that
+// are both reachable in one function never share storage (a mutable borrow is exclusive), so accesses with different
+// identities do not overlap. -1: not known.
+fn identity(info: view Info, base: Int) -> Int {
+  if base < 0 { return -1 }
+  let p = place(info, base, 0).root
+  if p < 0 || p >= info.header_of.len() || info.header_of.at(p) < 0 { return -1 }
+  return place(info, info.header_of.at(p), 0).root
 }
 
 // can a store of `width` bytes at [register+n] (unknown offset when `indexed`) overlap the word at the place?
@@ -203,10 +235,16 @@ struct Table {
   values: List<Value>,
   from: List<Int>,
   to: List<Int>,
+  // registers that hold a literal at this point
+  literal_reg: List<Int>,
+  literal: List<Int>,
 }
 
 fn empty_table() -> Table {
-  return Table { values: List<Value>.new(), from: List<Int>.new(), to: List<Int>.new() }
+  return Table {
+    values: List<Value>.new(), from: List<Int>.new(), to: List<Int>.new(), literal_reg: List<Int>.new(),
+    literal: List<Int>.new(),
+  }
 }
 
 fn copy_table(t: view Table) -> Table {
@@ -220,6 +258,10 @@ fn copy_table(t: view Table) -> Table {
   for k in 0..t.from.len() {
     out.from.push(t.from.at(k))
     out.to.push(t.to.at(k))
+  }
+  for k in 0..t.literal_reg.len() {
+    out.literal_reg.push(t.literal_reg.at(k))
+    out.literal.push(t.literal.at(k))
   }
   return out
 }
@@ -241,6 +283,15 @@ fn kill_register(t: mut Table, r: Int) {
   }
   t.from = move from
   t.to = move to
+  var regs = List<Int>.new()
+  var lits = List<Int>.new()
+  for k in 0..t.literal_reg.len() {
+    if t.literal_reg.at(k) == r { continue }
+    regs.push(t.literal_reg.at(k))
+    lits.push(t.literal.at(k))
+  }
+  t.literal_reg = move regs
+  t.literal = move lits
 }
 
 // forget the loads a store (or, with `everything`, any effect) may change
@@ -249,7 +300,10 @@ fn kill_memory(t: mut Table, everything: Bool, info: view Info, store: view ir.I
   while t.values.len() > 0 {
     let v = t.values.pop()
     var drop = false
-    if v.memory == 2 { drop = true }
+    if v.memory == 2 {
+      let mine = identity(info, store.a)
+      if everything || mine < 0 || v.root < 0 || mine == v.root { drop = true }
+    }
     if v.memory == 1 {
       if everything { drop = true }
       else if overlaps(info, store, Place { root: v.root, offset: v.offset }) { drop = true }
@@ -260,20 +314,29 @@ fn kill_memory(t: mut Table, everything: Bool, info: view Info, store: view ir.I
 }
 
 // the key of an instruction that can be shared, "" for the others
-fn key_of(i: view ir.Inst) -> String {
+fn token(info: view Info, t: view Table, r: Int) -> String {
+  if r >= 0 && r < info.known.len() && info.known.at(r) { return "#{info.value.at(r)}" }
+  for k in 0..t.literal_reg.len() {
+    if t.literal_reg.at(k) == r { return "#{t.literal.at(k)}" }
+  }
+  return "{r}"
+}
+
+// a register assigned once by a literal stands for the literal, so two such registers compare equal
+fn key_of(i: view ir.Inst, info: view Info, t: view Table) -> String {
   match i.kind {
-    Binary => { return "B {i.name} {i.a} {i.b}" }
+    Binary => { return "B {i.name} {token(info, t, i.a)} {token(info, t, i.b)}" }
     Number => {
       if quiet_number(i.name) { return "N {i.name} {i.a} {i.b}" }
       return String.new()
     }
     Lea => { return "E {i.a} {i.n}" }
-    LeaIndexed => { return "I {i.a} {i.b} {i.n}" }
+    LeaIndexed => { return "I {i.a} {token(info, t, i.b)} {i.n}" }
     LoadHeader => { return "H {i.a} {i.n}" }
     Load => { return "L {i.a} {i.n}" }
-    LoadIndexed => { return "X {i.a} {i.b} {i.n}" }
+    LoadIndexed => { return "X {i.a} {token(info, t, i.b)} {i.n}" }
     Load8 => { return "8 {i.a} {i.n}" }
-    Check => { return "C {i.a} {i.b}" }
+    Check => { return "C {token(info, t, i.a)} {token(info, t, i.b)}" }
     CheckNonEmpty => { return "Z {i.a}" }
     _ => { return String.new() }
   }
@@ -301,7 +364,7 @@ fn cse_block(f: mut ir.Function, b: Int, t: mut Table, info: view Info) {
       let i = f.blocks.at(b).insts.at(k)
       if clobbers_all(i) { kill_memory(t, true, info, i) }
       else if is_store(i) { kill_memory(t, false, info, i) }
-      key = key_of(i)
+      key = key_of(i, info, t)
       if key.len() > 0 {
         let found = find(t, key)
         if found >= 0 {
@@ -325,10 +388,21 @@ fn cse_block(f: mut ir.Function, b: Int, t: mut Table, info: view Info) {
     }
     drop.push(false)
     if now.d >= 0 { kill_register(t, now.d) }
+    if now.kind == ir.Kind.Const && now.d >= 0 {
+      t.literal_reg.push(now.d)
+      t.literal.push(now.n)
+    }
     if now.kind == ir.Kind.Mov {
       if now.a != now.d && now.a >= 0 {
         t.from.push(now.d)
         t.to.push(now.a)
+        for q in 0..t.literal_reg.len() {
+          if t.literal_reg.at(q) == now.a {
+            t.literal_reg.push(now.d)
+            t.literal.push(t.literal.at(q))
+            break
+          }
+        }
       }
     } else if !shared && key.len() > 0 && t.values.len() < MAX_TABLE {
       let operands = reads(now)
@@ -343,7 +417,10 @@ fn cse_block(f: mut ir.Function, b: Int, t: mut Table, info: view Info) {
           let at = place(info, now.a, now.n)
           root = at.root
           offset = at.offset
-        } else if reader(now) { memory = 2 }
+        } else if reader(now) {
+          memory = 2
+          root = identity(info, now.a)
+        }
         t.values.push(Value {
           key: String.from(key), holder: now.d, a: now.a, b: now.b, c: now.c, memory: memory, root: root, offset: offset,
         })
@@ -675,7 +752,27 @@ fn hoist(f: mut ir.Function, lp: view Loop, pred: view List<List<Int>>, live_in:
   var header_copy = List<ir.Inst>.new()
   for i in f.blocks.at(h).insts { header_copy.push(copy_inst(i)) }
   var pulled = List<ir.Inst>.new()
-  for m in order { pulled.push(copy_inst(f.blocks.at(m.block).insts.at(m.index))) }
+  // a checked operation that moves takes the position mark in front of it, which the panic message reports
+  var last_mark = -1
+  for m in order {
+    let moving = f.blocks.at(m.block).insts.at(m.index)
+    var failing = moving.kind == ir.Kind.Check || moving.kind == ir.Kind.CheckNonEmpty
+    if moving.kind == ir.Kind.Binary && loud_binary(moving.name) { failing = true }
+    if failing {
+      var p = m.index
+      while p > 0 {
+        p = p - 1
+        let before = f.blocks.at(m.block).insts.at(p)
+        if before.kind != ir.Kind.Loc { continue }
+        if before.n != last_mark {
+          pulled.push(copy_inst(before))
+          last_mark = before.n
+        }
+        break
+      }
+    }
+    pulled.push(copy_inst(moving))
+  }
   for b in 0..f.blocks.len() {
     if !lp.inside.at(b) { continue }
     var kept = List<ir.Inst>.new()
@@ -798,7 +895,7 @@ fn combine(x: view Affine, y: view Affine, sign: Int) -> Affine {
   return out
 }
 
-struct Counter { k: Int, limit: Int, start: Int, update: Int, block: Int }
+struct Counter { k: Int, limit: Int, start: Int, bound: Int, update: Int, block: Int }
 
 fn literal_of(consts: view List<Option<Int>>, r: Int) -> Option<Int> {
   match consts.at(r) {
@@ -807,7 +904,38 @@ fn literal_of(consts: view List<Option<Int>>, r: Int) -> Option<Int> {
   }
 }
 
-fn counter_of(f: view ir.Function, lp: view Loop, info: view Info, consts: view List<Option<Int>>) -> Option<Counter> {
+// The literal a register holds when the loop is entered: the last assignment on the straight path into the loop, or
+// the only assignment in the function. -1 when it is not a literal (or negative).
+fn literal_before(f: view ir.Function, lp: view Loop, pred: view List<List<Int>>, consts: view List<Option<Int>>,
+    r: Int) -> Int {
+  var at = lp.entry
+  var steps = 0
+  while steps < 8 {
+    steps = steps + 1
+    var p = f.blocks.at(at).insts.len()
+    while p > 0 {
+      p = p - 1
+      let i = f.blocks.at(at).insts.at(p)
+      if i.d != r { continue }
+      if i.kind == ir.Kind.Const { return i.n }
+      if i.kind == ir.Kind.Mov {
+        match literal_of(consts, i.a) {
+          Some(n) => { return n }
+          None => { return -1 }
+        }
+      }
+      return -1
+    }
+    if pred.at(at).len() != 1 || lp.inside.at(pred.at(at).at(0)) { break }
+    at = pred.at(at).at(0)
+  }
+  match literal_of(consts, r) {
+    Some(n) => { return n }
+    None => { return -1 }
+  }
+}
+
+fn counter_of(f: view ir.Function, lp: view Loop, pred: view List<List<Int>>, consts: view List<Option<Int>>) -> Option<Counter> {
   let h = lp.header
   let header = f.blocks.at(h)
   if header.insts.len() == 0 { return None }
@@ -824,37 +952,26 @@ fn counter_of(f: view ir.Function, lp: view Loop, info: view Info, consts: view 
   let k = last.a
   let limit = last.b
   if k < 0 || limit < 0 || k == limit { return None }
-  // the counter: one update in the loop, one literal initial value outside
-  var start = -1
-  var starts = 0
+  // the counter: one update in the loop, and a literal initial value assigned on the straight path into the loop
   var inside_defs = 0
   var update_block = -1
   var update_at = -1
   for b in 0..f.blocks.len() {
+    if !lp.inside.at(b) { continue }
     for p in 0..f.blocks.at(b).insts.len() {
       let i = f.blocks.at(b).insts.at(p)
-      if i.d == limit && lp.inside.at(b) { return None }
-      if i.d != k { continue }
-      if lp.inside.at(b) {
+      if i.d == limit { return None }
+      if i.d == k {
         inside_defs = inside_defs + 1
         update_block = b
         update_at = p
-      } else {
-        starts = starts + 1
-        var value = -1
-        if i.kind == ir.Kind.Const { value = i.n }
-        else if i.kind == ir.Kind.Mov {
-          match literal_of(consts, i.a) {
-            Some(n) => { value = n }
-            None => {}
-          }
-        }
-        if value < 0 || value > SMALL_LITERAL { return None }
-        start = value
       }
     }
   }
-  if inside_defs != 1 || starts != 1 || k < f.params { return None }
+  if inside_defs != 1 || k < f.params { return None }
+  let start = literal_before(f, lp, pred, consts, k)
+  if start < 0 || start > SMALL_LITERAL { return None }
+  let bound = literal_before(f, lp, pred, consts, limit)
   // the update closes the iteration: `t = k + 1; k = t` or `k = k + 1` at the end of a block that jumps to the header
   let block = f.blocks.at(update_block)
   match block.term {
@@ -875,7 +992,7 @@ fn counter_of(f: view ir.Function, lp: view Loop, info: view Info, consts: view 
     Some(one) => { if one != 1 { return None } }
     None => { return None }
   }
-  return Some(Counter { k: k, limit: limit, start: start, update: step_at, block: update_block })
+  return Some(Counter { k: k, limit: limit, start: start, bound: bound, update: step_at, block: update_block })
 }
 
 fn leaf(consts: view List<Option<Int>>, r: Int) -> Affine {
@@ -973,8 +1090,8 @@ fn insert_blocks(f: mut ir.Function, at: Int, count: Int) {
 
 struct Edit { block: Int, index: Int, check: Bool }
 
-fn version(f: mut ir.Function, lp: view Loop, loops: view List<Loop>, live_in: view List<List<Bool>>,
-    info: view Info, consts: view List<Option<Int>>) -> Bool {
+fn version(f: mut ir.Function, lp: view Loop, loops: view List<Loop>, pred: view List<List<Int>>,
+    live_in: view List<List<Bool>>, info: view Info, consts: view List<Option<Int>>) -> Bool {
   let h = lp.header
   // innermost loops only, and small ones
   var blocks = 0
@@ -989,8 +1106,8 @@ fn version(f: mut ir.Function, lp: view Loop, loops: view List<Loop>, live_in: v
     }
   }
   if blocks > 12 || count > 80 { return false }
-  var counter = Counter { k: -1, limit: -1, start: 0, update: 0, block: 0 }
-  match counter_of(f, lp, info, consts) {
+  var counter = Counter { k: -1, limit: -1, start: 0, bound: -1, update: 0, block: 0 }
+  match counter_of(f, lp, pred, consts) {
     Some(c) => { counter = c }
     None => { return false }
   }
@@ -1001,6 +1118,10 @@ fn version(f: mut ir.Function, lp: view Loop, loops: view List<Loop>, live_in: v
     for i in f.blocks.at(b).insts { if i.d >= 0 { inner.set(i.d, inner.at(i.d) + 1) } }
   }
   if inner.at(counter.limit) != 0 { return false }
+  // the guard costs a few dozen instructions: only for loops that are long, which a bound that is assigned once
+  // (a length, a parameter, a literal over 64) suggests
+  if info.defs.at(counter.limit) > 1 { return false }
+  if counter.bound >= 0 && counter.bound < 64 { return false }
   var forms = List<Affine>.new()
   for r in 0..f.registers { forms.push(unknown()) }
   var round = 0
@@ -1209,7 +1330,7 @@ fn version_loops(f: mut ir.Function) {
     let live_in = live_in_sets(f, pred)
     var progressed = false
     for k in 0..loops.len() {
-      if version(f, loops.at(k), loops, live_in, info, consts) {
+      if version(f, loops.at(k), loops, pred, live_in, info, consts) {
         progressed = true
         break
       }
@@ -1218,11 +1339,158 @@ fn version_loops(f: mut ir.Function) {
   }
 }
 
+// ---------- unrolling of loops with a known small count ----------
+//
+// A loop `while k < L` with a literal start and a literal bound runs `L - start` times. The loop is copied that many
+// times in front of itself, each copy ending in a jump to the next, so the original loop is entered with its test
+// false and the constant folding of the generic optimizer removes it together with the tests of the copies.
+
+const MAX_TRIP: Int = 10
+const MAX_UNROLLED: Int = 900
+
+fn count_instructions(f: view ir.Function) -> Int {
+  var total = 0
+  for b in 0..f.blocks.len() { total = total + f.blocks.at(b).insts.len() }
+  return total
+}
+
+fn peel_one(f: mut ir.Function) -> Bool {
+  if f.blocks.len() < 3 || f.registers * f.blocks.len() > MAX_STATE { return false }
+  let pred = predecessors(f)
+  let loops = find_loops(f, pred)
+  if loops.len() == 0 { return false }
+  let info = function_info(f)
+  let consts = constants(f, info)
+  if count_instructions(f) > 6000 { return false }
+  var done = List<Bool>.new()
+  for k in 0..loops.len() { done.push(false) }
+  for step in 0..loops.len() {
+    var best = -1
+    for k in 0..loops.len() {
+      if !done.at(k) && (best < 0 || loops.at(k).size < loops.at(best).size) { best = k }
+    }
+    done.set(best, true)
+    let lp = loops.at(best)
+    let h = lp.header
+    var counter = Counter { k: -1, limit: -1, start: 0, bound: -1, update: 0, block: 0 }
+    match counter_of(f, lp, pred, consts) {
+      Some(c) => { counter = c }
+      None => { continue }
+    }
+    if counter.bound < 0 { continue }
+    let trip = counter.bound - counter.start
+    if trip < 1 || trip > MAX_TRIP { continue }
+    var members = List<Int>.new()
+    var size = 0
+    for b in 0..f.blocks.len() {
+      if lp.inside.at(b) {
+        members.push(b)
+        size = size + f.blocks.at(b).insts.len() + 1
+      }
+    }
+    if size * trip > MAX_UNROLLED { continue }
+    let m = members.len()
+    let after = members.at(m - 1) + 1
+    insert_blocks(f, after, m * trip)
+    let entry = if lp.entry >= after { lp.entry + m * trip } else { lp.entry }
+    // block of copy t for member k: after + t * m + k
+    var rank = List<Int>.new()
+    for b in 0..f.blocks.len() { rank.push(-1) }
+    for k in 0..m { rank.set(members.at(k), k) }
+    for t in 0..trip {
+      for k in 0..m {
+        let source = members.at(k)
+        var insts = List<ir.Inst>.new()
+        for i in f.blocks.at(source).insts { insts.push(copy_inst(i)) }
+        var term = ir.Term.Unreachable
+        match f.blocks.at(source).term {
+          Jump(to) => { term = ir.Term.Jump(peeled_target(to, h, rank, after, m, t, trip)) }
+          Branch(c, yes, no) => {
+            term = ir.Term.Branch(c, peeled_target(yes, h, rank, after, m, t, trip),
+              peeled_target(no, h, rank, after, m, t, trip))
+          }
+          Return(r) => { term = ir.Term.Return(r) }
+          Unreachable => {}
+        }
+        f.blocks.at(after + t * m + k).insts = move insts
+        f.blocks.at(after + t * m + k).term = move term
+      }
+    }
+    f.blocks.at(entry).term = ir.Term.Jump(after + rank.at(h))
+    return true
+  }
+  return false
+}
+
+// where an edge of copy `t` goes: the back edge to the next copy (the original loop after the last one), other edges
+// inside the loop to the same copy, the rest unchanged
+fn peeled_target(to: Int, h: Int, rank: view List<Int>, after: Int, m: Int, t: Int, trip: Int) -> Int {
+  if rank.at(to) < 0 { return to }
+  if to == h {
+    if t + 1 == trip { return h }
+    return after + (t + 1) * m + rank.at(h)
+  }
+  return after + t * m + rank.at(to)
+}
+
+pub fn unroll(p: mut ir.Program) {
+  for n in 0..p.functions.len() {
+    var rounds = 0
+    var changed = false
+    while rounds < 24 && peel_one(p.functions.at(n)) {
+      rounds = rounds + 1
+      changed = true
+      optimize.optimize_function(p.functions.at(n))
+    }
+    if changed {
+      eliminate_redundancy(p.functions.at(n))
+      sweep(p.functions.at(n))
+    }
+  }
+}
+
+// ---------- dead code ----------
+
+// Removes the results nobody reads that the passes above leave behind: copies, arithmetic that cannot fail and loads.
+fn sweep(f: mut ir.Function) {
+  if f.blocks.len() < 2 || f.registers * f.blocks.len() > MAX_STATE { return }
+  let pred = predecessors(f)
+  let live_in = live_in_sets(f, pred)
+  for b in 0..f.blocks.len() {
+    var live = List<Bool>.new()
+    for r in 0..f.registers { live.push(false) }
+    let edges = successors(f.blocks.at(b).term)
+    for next in [edges.0, edges.1] {
+      if next < 0 { continue }
+      for r in 0..f.registers { if live_in.at(next).at(r) { live.set(r, true) } }
+    }
+    match f.blocks.at(b).term {
+      Branch(test, _, _) => { live.set(test, true) }
+      Return(r) => { if r >= 0 { live.set(r, true) } }
+      _ => {}
+    }
+    var kept = List<ir.Inst>.new()
+    var any = false
+    while f.blocks.at(b).insts.len() > 0 {
+      let i = f.blocks.at(b).insts.pop()
+      if i.d >= 0 && !live.at(i.d) && (quiet(i) || reader(i)) {
+        any = true
+        continue
+      }
+      if i.d >= 0 { live.set(i.d, false) }
+      for r in reads(i) { live.set(r, true) }
+      kept.push(move i)
+    }
+    while kept.len() > 0 { f.blocks.at(b).insts.push(kept.pop()) }
+  }
+}
+
 fn optimize_function(f: mut ir.Function) {
   if f.blocks.len() == 0 || f.params > f.registers { return }
   eliminate_redundancy(f)
   if move_invariants(f) { eliminate_redundancy(f) }
   if env.get_or("YERUX_NO_VERSION", "") != "1" { version_loops(f) }
+  sweep(f)
 }
 
 pub fn run(p: mut ir.Program) {
