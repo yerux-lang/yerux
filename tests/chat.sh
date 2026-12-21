@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # examples/real/chat: unit tests, then the server built on the native build. A fixed two-client session must match the
 # golden transcript inline below; 20 seeded random three-client sessions must match a Python model of the protocol;
-# the the native build transcripts must be identical; the client mode must match its golden. Prints "FAIL chat: ..." on
+# the default and native build transcripts must be identical; the client mode must match its golden. Prints "FAIL chat: ..." on
 # failure. Only PIDs this script started are signalled.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
@@ -326,9 +326,9 @@ for seed in $(seq 1 20); do
     python3 "$T/drive.py" run "$port" "$seed" "$T/rand_${mode}_$seed.tr" || fail "random session seed $seed ($mode)"
     finish_server "$srv" "$T/srv_r_${mode}_$seed.out" 3
   done
-  cmp -s "$T/rand_c_$seed.tr" "$T/rand_native_$seed.tr" || {
-    diff "$T/rand_c_$seed.tr" "$T/rand_native_$seed.tr" | head
-    fail "seed $seed: the native build transcripts differ"
+  cmp -s "$T/rand_default_$seed.tr" "$T/rand_native_$seed.tr" || {
+    diff "$T/rand_default_$seed.tr" "$T/rand_native_$seed.tr" | head
+    fail "seed $seed: the default and native transcripts differ"
   }
 done
 
