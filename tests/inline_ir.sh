@@ -57,12 +57,12 @@ if cmp -s "$tmp/disabled.bin" "$tmp/optimized.bin"; then
 fi
 echo "ok   scalar leaves, effects, repeated arguments, overflow location and opt-outs"
 expect "void and view leaves inlined" tests/inl_basic.yx bump_q "call f[67]\\(" 0
-expect "recursive calls retained" tests/inl_basic.yx fib "call f11\\(" 2
-expect "non-leaf retained" tests/inl_basic.yx main "call f15\\(" 1
+expect "recursive calls unrolled two levels" tests/inl_basic.yx fib "call f11\\(" 16
+expect "small multi-block callee expanded" tests/inl_basic.yx main "call f15\\(" 0
 S=bench/src/structs.yx
 expect "sroa: step keeps no slot, copy or call" $S step "&slot|copy |call f" 0
 expect "sroa: chained struct copies become registers" tests/sroa_structs.yx chain "&slot|copy " 0
-expect "sroa: a slot whose address escapes stays" tests/sroa_structs.yx escaped "&slot" 1
+expect "sroa: a slot passed to an expanded callee is promoted" tests/sroa_structs.yx escaped "&slot" 0
 # These checks need aggregate promotion, control-flow inlining or unrolling.
 skipped=0
 expect_opt() {
@@ -71,9 +71,6 @@ expect_opt() {
 expect_opt "structs: step has no frame slot" $S step "&slot|copy " 0
 expect_opt "structs: step is inlined into main (no call f0)" $S main "call f0\(" 0
 expect_opt "structs: main keeps only the list helper call" $S main "call f" 1
-expect_opt "recursive calls unrolled two levels" tests/inl_basic.yx fib "call f11\\(" 16
-expect_opt "small multi-block callee expanded" tests/inl_basic.yx main "call f15\\(" 0
-expect_opt "sroa: a slot passed to an expanded callee is promoted" tests/sroa_structs.yx escaped "&slot" 0
 expect_opt "fib: self recursion unrolled (16 calls)" bench/src/fib.yx fib "call f0\(" 16
 [ $fails -eq 0 ] && echo "inline_ir: all ok ($skipped optimizer-only checks skipped)" || echo "inline_ir: $fails failed"
 exit $fails
