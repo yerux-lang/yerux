@@ -12,13 +12,102 @@ ROOT = Path(__file__).resolve().parents[2]
 MAX = (1 << 63) - 1
 BOUNDS = "index out of range"
 CASES = ("safe", "negative", "past", "stale", "after", "other", "reset",
-         "offset", "empty", "skip", "max", "overflow", "sub", "mul", "array", "grow")
-MODES = ("default", "NO_SROA", "NO_INLINE", "NO_RANGES", "direct")
+         "offset", "empty", "skip", "max", "overflow", "sub", "mul", "array", "grow",
+         "hoist", "trap", "bounds", "unroll")
+MODES = ("default", "NO_SROA", "NO_INLINE", "NO_RANGES", "NO_LOOPS", "direct")
+LOOP_CASES = ("hoist", "trap", "bounds", "unroll")
+
+
+def generate_loop(seed, kind):
+    """Nested loops over lists and invariant checked arithmetic: hoisting must not move a failure or a header write."""
+    rng = random.Random(seed)
+    lines = ["fn main() {"]
+    output = []
+    panic = None
+    if kind == "hoist":
+        xs = rng.choices(range(-9, 10), k=rng.randrange(1, 6))
+        rows, cols, stride = rng.randrange(0, 4), rng.randrange(0, 5), rng.randrange(1, 4)
+        grow = rng.choice([True, False])
+        lines.append("  var xs = List<Int>.new()")
+        lines.extend(f"  xs.push({v})" for v in xs)
+        lines += ["  var total = 0", "  var i = 0", f"  while i < {rows} {{", "    var j = 0", f"    while j < {cols} {{"]
+        if grow:
+            lines.append("      if (i + j) % 3 == 0 { xs.push(j) }")
+        lines += [f"      total = total + xs.at((i * {stride} + j) % xs.len())", "      print(total)",
+                  "      j = j + 1", "    }", "    i = i + 1", "  }", "  print(total)"]
+        total = 0
+        for i in range(rows):
+            for j in range(cols):
+                if grow and (i + j) % 3 == 0:
+                    xs.append(j)
+                total += xs[(i * stride + j) % len(xs)]
+                output.append(total)
+        output.append(total)
+    elif kind == "trap":
+        a = rng.choice([3, MAX // 2 + 1, -(MAX // 2) - 2, 1 << 40, 7])
+        b = rng.choice([2, 3, 1 << 30, 5])
+        count = rng.randrange(0, 3)
+        early = rng.choice([True, False])
+        lines += ["  var t = 0", "  var j = 0", f"  let a = {a}", f"  let b = {b}", f"  while j < {count} {{"]
+        if early:
+            lines.append("    print(j)")
+        lines += ["    t = t + a * b", "    j = j + 1", "  }", "  print(t)"]
+        t = 0
+        for j in range(count):
+            if early:
+                output.append(j)
+            if not -MAX - 1 <= a * b <= MAX:
+                panic = "integer overflow in multiplication"
+                break
+            t += a * b
+            if not -MAX - 1 <= t <= MAX:
+                panic = "integer overflow in addition"
+                break
+        if not panic:
+            output.append(t)
+    elif kind == "bounds":
+        n = rng.randrange(1, 10)
+        rows, cols, stride = rng.randrange(0, 4), rng.randrange(0, 5), rng.randrange(1, 5)
+        base = rng.randrange(-1, 3)
+        lines += ["  var xs = List<Int>.new()", f"  for k in 0..{n} {{ xs.push(k * 3) }}", "  var s = 0", "  var i = 0",
+                  f"  while i < {rows} {{", "    var k = 0", f"    while k < {cols} {{",
+                  f"      s = s + xs.at(i * {stride} + k + {base})", "      print(s)", "      k = k + 1", "    }",
+                  "    i = i + 1", "  }", "  print(s)"]
+        s = 0
+        for i in range(rows):
+            for k in range(cols):
+                idx = i * stride + k + base
+                if not 0 <= idx < n:
+                    panic = BOUNDS
+                    break
+                s += idx * 3
+                output.append(s)
+            if panic:
+                break
+        if not panic:
+            output.append(s)
+    else:
+        count = rng.randrange(0, 7)
+        step = rng.randrange(1, 4)
+        lines += ["  var acc = 0", "  var k = 0", f"  while k < {count} {{", f"    acc = acc * 2 + k * {step}",
+                  "    print(acc)", "    k = k + 1", "  }", "  print(acc)"]
+        acc = 0
+        for k in range(count):
+            acc = acc * 2 + k * step
+            output.append(acc)
+        output.append(acc)
+    lines += ['  print("done")', "}", ""]
+    if not panic:
+        output.append("done")
+    stdout = "".join(f"{v}\n" for v in output).encode()
+    return "\n".join(lines), (101 if panic else 0, stdout, f"panic: {panic}".encode() if panic else b"")
 
 
 def generate(seed):
     rng = random.Random(seed)
     kind = CASES[seed % len(CASES)]
+    if kind in LOOP_CASES:
+        return generate_loop(seed, kind)
     n = rng.randrange(1, 12)
     x, y, delta = rng.choices(range(-20, 21), k=3)
     swap = rng.choice([True, False])

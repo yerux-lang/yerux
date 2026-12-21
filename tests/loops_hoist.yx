@@ -1,0 +1,66 @@
+// mode: run
+// Loop-invariant code motion and redundancy elimination (selfhost/opt_loops.yx): header words that a loop writes
+// must be reloaded, invariant arithmetic must not run for loops that never run, results must not change.
+fn sum_rows(xs: view List<Int>, rows: Int, cols: Int, stride: Int) -> Int {
+  var total = 0
+  var i = 0
+  while i < rows {
+    var j = 0
+    while j < cols {
+      total = total + xs.get((i * stride + j) % xs.len())
+      j = j + 1
+    }
+    i = i + 1
+  }
+  return total
+}
+
+fn grow(xs: mut List<Int>, rounds: Int) -> Int {
+  var seen = 0
+  var i = 0
+  while i < rounds {
+    // the length changes inside the loop: it cannot be hoisted
+    if xs.len() < 12 { xs.push(i * 3) }
+    seen = seen + xs.len()
+    i = i + 1
+  }
+  return seen
+}
+
+fn product_never_runs(a: Int, b: Int, count: Int) -> Int {
+  var t = 0
+  var j = 0
+  while j < count {
+    t = t + a * b
+    j = j + 1
+  }
+  return t
+}
+
+fn same_index_twice(xs: mut List<Int>, n: Int) -> Int {
+  var s = 0
+  var i = 0
+  while i < n {
+    s = s + xs.get(i) + xs.get(i)
+    xs.set(i, xs.get(i) + 1)
+    s = s + xs.get(i)
+    i = i + 1
+  }
+  return s
+}
+
+fn main() {
+  var xs = List<Int>.new()
+  for i in 0..7 { xs.push(i * i - 5) }
+  print(sum_rows(xs, 4, 5, 3))
+  print(sum_rows(xs, 0, 5, 3))
+  print(sum_rows(xs, 3, 0, 3))
+  print(grow(xs, 20))
+  print(xs.len())
+  // an invariant product that overflows is harmless when the loop does not run
+  print(product_never_runs(4611686018427387904, 4, 0))
+  print(product_never_runs(3, 5, 4))
+  print(same_index_twice(xs, 6))
+  print(xs.get(0))
+  print(xs.get(5))
+}
