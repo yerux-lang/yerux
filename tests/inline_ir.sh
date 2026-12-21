@@ -58,7 +58,7 @@ fi
 echo "ok   scalar leaves, effects, repeated arguments, overflow location and opt-outs"
 expect "void and view leaves inlined" tests/inl_basic.yx bump_q "call f[67]\\(" 0
 expect "recursive calls unrolled two levels" tests/inl_basic.yx fib "call f11\\(" 16
-expect "small multi-block callee expanded" tests/inl_basic.yx main "call f15\\(" 0
+expect "non-leaf retained in a large caller" tests/inl_basic.yx main "call f15\\(" 1
 S=bench/src/structs.yx
 expect "sroa: step keeps no slot, copy or call" $S step "&slot|copy |call f" 0
 expect "sroa: chained struct copies become registers" tests/sroa_structs.yx chain "&slot|copy " 0
