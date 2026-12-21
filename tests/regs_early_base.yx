@@ -1,0 +1,34 @@
+// mode: run
+// recursion whose base case returns before the frame is built: the comparison is not repeated in the body
+fn fib(n: Int) -> Int {
+  if n < 2 { return n }
+  return fib(n - 1) + fib(n - 2)
+}
+
+fn down(n: Int, acc: Int) -> Int {
+  if n <= 0 { return acc }
+  return down(n - 1, acc + n)
+}
+
+fn pick(n: Int) -> Int {
+  if n >= 10 {
+    var r = 0
+    var i = 0
+    while i < n {
+      r = r + i
+      i = i + 1
+    }
+    return r
+  }
+  return n * 2
+}
+
+fn main() {
+  print(fib(20))
+  print(down(100, 0))
+  print(pick(3))
+  print(pick(10))
+  print(pick(-4))
+  print(fib(1))
+  print(fib(0))
+}

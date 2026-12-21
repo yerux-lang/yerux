@@ -181,6 +181,13 @@ fn load_frame(a: mut Asm, reg: Int, disp: Int) {
   frame_displacement(a, reg, disp)
 }
 
+// an instruction of the form `op reg, [rbp+disp]` with a one-byte opcode
+fn frame_operand(a: mut Asm, opcode: Int, reg: Int, disp: Int) {
+  rex(a, reg)
+  byte(a, opcode)
+  frame_displacement(a, reg, disp)
+}
+
 // the displacement of a frame word: one byte when it fits
 fn frame_displacement(a: mut Asm, reg: Int, disp: Int) {
   if disp >= -128 && disp < 128 {
@@ -410,10 +417,8 @@ fn compare_values(a: mut Asm, first: Int, second: Int) {
     return
   }
   if a.home.at(second) >= x64alloc.SPILLED {
-    // cmp left, [rbp + disp]
-    rex(a, left)
-    byte(a, 59)
-    frame_displacement(a, left, spill_slot(a, a.home.at(second), a.saved))
+    // cmp left, [stack word]
+    frame_operand(a, 59, left, spill_slot(a, a.home.at(second), a.saved))
     return
   }
   let right = register_of(a, second, RCX)
@@ -429,6 +434,16 @@ fn arithmetic(a: mut Asm, f: mut Frame, i: view ir.Inst) -> Bool {
   // a result without a register is computed in rax
   var to = a.home.at(i.d)
   if to < 0 || to >= x64alloc.SPILLED { to = RAX }
+  if kind == 1 && a.home.at(i.a) == x64alloc.CONSTANT && a.values.at(i.a) == 0 && !immediate(a, i.b) {
+    // 0 - x: neg sets the overflow flag exactly when x is the smallest integer
+    get(a, to, i.b)
+    byte(a, 72 + to / 8)
+    byte(a, 247)
+    byte(a, 216 + to % 8)
+    if i.name == "Sub" { panic_if(a, f, 0, "integer overflow in subtraction") }
+    put(a, i.d, to)
+    return true
+  }
   // loading the first operand must not overwrite the second
   if a.home.at(i.b) == to { return false }
   get(a, to, i.a)
@@ -442,6 +457,16 @@ fn arithmetic(a: mut Asm, f: mut Frame, i: view ir.Inst) -> Bool {
       alu_constant(a, 0, to, a.values.at(i.b))
     } else {
       alu_constant(a, 5, to, a.values.at(i.b))
+    }
+  } else if a.home.at(i.b) >= x64alloc.SPILLED {
+    // add, sub or imul with the stack word of the second operand
+    let slot = spill_slot(a, a.home.at(i.b), a.saved)
+    if kind == 2 {
+      rex(a, to)
+      op(a, "0f af")
+      frame_displacement(a, to, slot)
+    } else {
+      frame_operand(a, if kind == 0 { 3 } else { 43 }, to, slot)
     }
   } else {
     let other = register_of(a, i.b, RCX)
@@ -4731,6 +4756,14 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       access(a, 137, value, i.a, RCX, i.n)
     }
     Store8 => {
+      if immediate(a, i.b) {
+        let target = register_of(a, i.a, RCX)
+        extension3(a, false, 0, 0, target)
+        byte(a, 198)
+        memory(a, 0, target, i.n)
+        byte(a, (a.values.at(i.b) % 256 + 256) % 256)
+        return
+      }
       let base = register_of(a, i.a, RCX)
       let value = register_of(a, i.b, RAX)
       // sil and dil need the prefix even when it says nothing
@@ -4775,11 +4808,21 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
         element(a, true, i, i.c)
         return
       }
-      get(a, RAX, i.a)
-      get(a, RCX, i.b)
-      indexed(a, i.n)
-      get(a, RCX, i.c)
-      if i.n == 0 { op(a, "88 08") } else { op(a, "48 89 08") }
+      // a packed byte element: mov [base + index], byte
+      let base = register_of(a, i.a, RAX)
+      let index = register_of(a, i.b, RCX)
+      if immediate(a, i.c) {
+        extension3(a, false, 0, index, base)
+        byte(a, 198)
+        indexed_operand(a, 0, base, index, 1)
+        byte(a, (a.values.at(i.c) % 256 + 256) % 256)
+        return
+      }
+      let value = register_of(a, i.c, RDX)
+      // sil and dil need the prefix even when it says nothing
+      if value >= 4 && value < 8 && base < 8 && index < 8 { byte(a, 64) } else { extension3(a, false, value, index, base) }
+      byte(a, 136)
+      indexed_operand(a, value, base, index, 1)
     }
     CopyWords => {
       get(a, RDI, i.a)
@@ -5002,35 +5045,39 @@ fn returns_parameter(f: view ir.Function, b: Int) -> Int {
 
 // A function that starts by comparing a parameter with a constant and may just return does so before it builds its
 // frame: the base case of a recursion then costs no more than the comparison. The first block compares again.
-fn early_return(a: mut Asm, f: view ir.Function) {
-  if f.blocks.at(0).insts.len() != 2 { return }
+// The result is the block that the first block goes to when the whole function runs, or -1.
+fn early_return(a: mut Asm, f: view ir.Function) -> Int {
+  if f.blocks.at(0).insts.len() != 2 { return -1 }
   match f.blocks.at(0).insts.at(0).kind {
     Const => {}
-    _ => { return }
+    _ => { return -1 }
   }
   let limit = f.blocks.at(0).insts.at(0).n
   let tested = f.blocks.at(0).insts.at(1).a
   let cc = comparison(f.blocks.at(0).insts.at(1))
   // signed comparisons and (in)equality of integers
-  if cc != 12 && cc != 13 && cc != 14 && cc != 15 && cc != 4 && cc != 5 { return }
-  if f.blocks.at(0).insts.at(1).b != f.blocks.at(0).insts.at(0).d { return }
-  if tested >= f.params || tested >= ARGUMENT_REGISTERS || limit < -2147483648 || limit >= 2147483648 { return }
+  if cc != 12 && cc != 13 && cc != 14 && cc != 15 && cc != 4 && cc != 5 { return -1 }
+  if f.blocks.at(0).insts.at(1).b != f.blocks.at(0).insts.at(0).d { return -1 }
+  if tested >= f.params || tested >= ARGUMENT_REGISTERS || limit < -2147483648 || limit >= 2147483648 { return -1 }
   var value = -2
   // the condition under which the whole function has to run
   var otherwise = 0
+  var stays = -1
   match f.blocks.at(0).term {
     Branch(v, yes, no) => {
-      if v != f.blocks.at(0).insts.at(1).d { return }
+      if v != f.blocks.at(0).insts.at(1).d { return -1 }
       value = returns_parameter(f, yes)
+      stays = no
       if cc % 2 == 0 { otherwise = cc + 1 } else { otherwise = cc - 1 }
       if value == -2 {
         value = returns_parameter(f, no)
         otherwise = cc
+        stays = yes
       }
     }
-    _ => { return }
+    _ => { return -1 }
   }
-  if value == -2 { return }
+  if value == -2 { return -1 }
   let full = label(a)
   let register = argument_register(tested)
   rex_extended(a, register)
@@ -5041,6 +5088,7 @@ fn early_return(a: mut Asm, f: view ir.Function) {
   if value >= 0 { move_register(a, RAX, argument_register(value)) }
   op(a, "c3")
   bind(a, full)
+  return stays
 }
 
 // whether a block does nothing but jump on: its copies are coalesced away (or are `Loc` marks)
@@ -5318,11 +5366,12 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
   while a.code.len() % 16 != 0 { byte(a, 144) }
   bind(a, rt.funcs.at(index))
   var debug = dwarf.function(index, a.code.len())
+  var known = -1
   if a.debug {
     for k in 0..f.slots.len() { debug.slots.push(f.slots.at(k)) }
     dwarf.row(debug.frames, a.code.len() + 1, dwarf.CFA_PUSHED)
     dwarf.row(debug.frames, a.code.len() + 4, dwarf.CFA_FRAME)
-  } else { early_return(a, p.functions.at(index)) }
+  } else { known = early_return(a, p.functions.at(index)) }
   op(a, "55 48 89 e5")
   f.size = (words + 1) / 2 * 16
   if a.windows && f.size >= 4096 {
@@ -5348,6 +5397,27 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
   }
   var skipped = List<Bool>.new()
   for b in 0..p.functions.at(index).blocks.len() { skipped.push(trampoline.at(b)) }
+  if known >= 0 {
+    // the side of the first branch that returned before the frame was built is dead when nothing else enters it
+    match p.functions.at(index).blocks.at(0).term {
+      Branch(v, yes, no) => {
+        let dead = if known == yes { no } else { yes }
+        var entries = 0
+        for b in 0..p.functions.at(index).blocks.len() {
+          match p.functions.at(index).blocks.at(b).term {
+            Jump(to) => { if to == dead { entries = entries + 1 } }
+            Branch(w, t, e) => {
+              if t == dead { entries = entries + 1 }
+              if e == dead { entries = entries + 1 }
+            }
+            _ => {}
+          }
+        }
+        if entries == 1 && dead != 0 && dead != known { skipped.set(dead, true) }
+      }
+      _ => {}
+    }
+  }
   // the block that follows `b` in the code
   var following = List<Int>.new()
   var coming = p.functions.at(index).blocks.len()
@@ -5451,7 +5521,9 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
           _ => {}
         }
       }
-      if k == count - 1 && condition >= 0 {
+      if k == count - 1 && condition >= 0 && b == 0 && known >= 0 {
+        // the comparison was made before the frame was built
+      } else if k == count - 1 && condition >= 0 {
         if p.functions.at(index).blocks.at(b).insts.at(k).name.starts_with("FL") {
           float_compare(a, p.functions.at(index).blocks.at(b).insts.at(k).a, p.functions.at(index).blocks.at(b).insts.at(k).b)
         } else {
@@ -5482,7 +5554,7 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
       }
       Branch(v, yes, no) => {
         var cc = condition
-        if cc < 0 {
+        if cc < 0 && !(b == 0 && known >= 0) {
           let tested = register_of(a, v, RAX)
           extension3(a, true, tested, 0, tested)
           byte(a, 133)
@@ -5499,7 +5571,10 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
           then_copy = lone_copy(a, function, yes, no)
           else_copy = lone_copy(a, function, no, yes)
         }
-        if then_copy >= 0 {
+        if b == 0 && known >= 0 {
+          let landing = thread(function, trampoline, known)
+          if landing != next { jmp(a, f.blocks.at(landing)) }
+        } else if then_copy >= 0 {
           conditional_move(a, cc, function.blocks.at(yes).insts.at(then_copy))
           if no_at != next { jmp(a, f.blocks.at(no_at)) }
         } else if else_copy >= 0 {
