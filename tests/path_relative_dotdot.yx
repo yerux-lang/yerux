@@ -1,0 +1,19 @@
+// mode: run
+// path.relative must not invent a way back when the start path climbs out of the common prefix.
+import std.path
+
+fn show(from: String, to: String) {
+  match path.relative(from, to) {
+    Ok(r) => { print(r) }
+    Err(e) => { print("error") }
+  }
+}
+
+fn main() {
+  show(String.from("../a"), String.from("b"))
+  show(String.from("a/.."), String.from("b"))
+  show(String.from("../a"), String.from("../b"))
+  show(String.from("a"), String.from("../b"))
+  show(String.from("a/b"), String.from("a/c/d"))
+  show(String.from("a"), String.from("a"))
+}

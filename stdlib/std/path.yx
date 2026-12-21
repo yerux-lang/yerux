@@ -185,15 +185,18 @@ pub fn normalize(p: view String) -> String {
 }
 
 /// A relative path from directory `from` to target `to`, after lexical normalization.
-/// Returns an error for absolute/relative mismatches. `relative("a/b", "a/c/d")` is `../c/d`.
+/// Returns an error for absolute/relative mismatches and when `from` still has `..` after the common prefix
+/// (`relative("../a", "b")` would need the name of the current directory). `relative("a/b", "a/c/d")` is `../c/d`.
 pub fn relative(from: view String, to: view String) -> Result<String, String> {
   let a = normalize(from)
   let b = normalize(to)
   if is_absolute(a) != is_absolute(b) {
     return Err(String.from("path.relative: paths must both be absolute or both be relative"))
   }
-  let ac = components(a)
-  let bc = components(b)
+  var ac = components(a)
+  var bc = components(b)
+  if a.eq(".") { ac = List<String>.new() }
+  if b.eq(".") { bc = List<String>.new() }
   var common = 0
   while common < ac.len() && common < bc.len() && ac.at(common).eq(bc.at(common)) {
     common = common + 1
@@ -201,6 +204,9 @@ pub fn relative(from: view String, to: view String) -> Result<String, String> {
   var out = String.new()
   var i = common
   while i < ac.len() {
+    if ac.at(i).eq("..") {
+      return Err(String.from("path.relative: the start path climbs out of the common prefix, so the way back is unknown"))
+    }
     if out.len() > 0 { out.push_byte(47) }
     out.push_str("..")
     i = i + 1
