@@ -109,7 +109,7 @@ expect "for and while, element writes, continue" "$tmp/loops.yx" update "^ *chec
 for f in stale wrong negative after reset unknown; do
   expect "retain unsafe access $f" "$tmp/loops.yx" "$f" "^ *check " 1
 done
-YERUX_NO_RANGES=1 expect "disable ranges" "$tmp/loops.yx" update "^ *check " 4
+YERUX_NO_LOOPS=1 YERUX_NO_RANGES=1 expect "disable ranges" "$tmp/loops.yx" update "^ *check " 4
 printf '10\n10\n10\n' >"$tmp/expected"
 for disable in 0 1; do
   YERUX_NO_RANGES="$disable" "$Y" build "$tmp/loops.yx" --native -o "$tmp/$disable.bin"
