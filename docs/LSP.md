@@ -16,7 +16,7 @@ the compiler front end.
 
 `yerux-self lsp [--stdio]` runs the Yerux server installed beside the driver
 by the native bootstrap. It supports `initialize`, `initialized`,
-`shutdown` and `exit` without compiler or a compiler. It accepts incremental
+`shutdown` and `exit` without any external toolchain. It accepts incremental
 reads, case-insensitive `Content-Length` headers and UTF-8 JSON. It skips
 invalid JSON bodies and closes the stream for invalid lengths, overlong
 headers (8 KiB) or bodies over 16 MiB.

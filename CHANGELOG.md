@@ -1,7 +1,72 @@
 # Changelog
 
+Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
+
+## 3.1.2
+
+- Documentation, comments, tests and tools no longer refer to the retired toolchains; they describe the one compiler
+  (the selfhost compiler, written in Yerux) and its two routes: the optimizing IR route (default) and `--direct`.
+- `tests/ffi_native.sh` uses two prebuilt x86-64 shared libraries from `tests/fixtures/` instead of building them.
+- The GitHub bug report form asks for the route (IR or direct).
+
 ## 3.1.1
 
-- Current release. The selfhost compiler and optimizing IR route are the supported toolchain.
-- Native targets: Linux x86-64, Linux AArch64 and Windows x86-64.
-- See [docs/README.md](docs/README.md) for current documentation and [docs/RELEASING.md](docs/RELEASING.md) for release steps.
+- An untyped `let` whose value is inferred no longer hides a function of the same file in `name(args)` (typechecker and
+  lowering fixed; rule written in `docs/SPEC.md`; test `call_global_fn_shadowed_by_variable`).
+- Fuzz and robustness round: new `stdlib_fuzz_open_edges` test, corrected fuzz oracles; JSON, HTTP, parser and route fuzz clean.
+- The five frameworks pass their tests and a hostile-load run (thousands of malformed and oversized requests, no crash,
+  no growth in open files) with this release.
+- Documentation describes the IR route as the default.
+
+## 3.1.0
+
+- `yerux build FILE` on Linux x86-64 goes through the optimizing IR route (`lower` -> IR passes with inlining, range
+  analysis and scalar replacement -> `x64`), the route AArch64 and Windows always used. The direct emitter of
+  `selfhost/native.yx` is opt-in: `yerux build --direct FILE` (it falls back to the IR route for what it cannot compile).
+  `--native` is still accepted and means the default. See [docs/IR-DEFAULT.md](docs/IR-DEFAULT.md).
+- Without the `lower` stage or `native-library.ast` (only the ELF stages) a build uses the direct emitter and a warning.
+- `lower` keeps only the library functions the program can reach (`YERUX_NO_PRUNE=1` turns it off). A build of a small
+  program takes 72-108 ms instead of 140-190 ms.
+- Native code measured with a plain `yerux build` (`python3 bench/run.py --all`, 17 programs, against the saved reference
+  of `bench/baseline.json`): geometric mean 0.96x.
+- Leaf-function inlining, range analysis (bounds-check elimination) and SROA (`YERUX_NO_SROA=1`, `YERUX_NO_INLINE=1`,
+  `YERUX_NO_RANGES=1` turn them off), faster `Map` hashing and probing, and a clean `panic: out of memory` (exit 101)
+  when the heap is exhausted on x86-64 and AArch64.
+- New tests: `struct_loop`, `bench_default`, `sroa_structs`, `range_ir`, `inline_ir` and an optimizer fuzzer.
+
+## 3.0.0
+
+Yerux has one compiler: the selfhost one, written in Yerux. The language does not change: programs written for 2.x keep
+compiling. What changes is how the compiler is built, installed and tested; see
+[docs/MIGRATION-3.0.md](docs/MIGRATION-3.0.md).
+
+- The previous compiler and the previous backend were removed. `VERSION` is the only version source.
+- `yerux --separate` was removed: use `yerux obj build` and `yerux build --obj`.
+- The compiler is native on Linux x86-64 and AArch64 (ELF) and on Windows x86-64 (PE), built from a signed binary seed
+  pinned in `selfhost/seed.pin` (`tools/native_from_seed.sh`, `tools/fetch_seed.sh`).
+- `tests/ci.sh`, `scripts/release.sh` and the workflows need no external toolchain.
+- The frameworks (Yoke, Yurt, Yawl, Yarrow, Yonder) were checked with the selfhost compiler.
+- Fixed: a capitalized constant before a block was read as a struct literal when the file has imports; a call
+  `name(args)` was taken for the call of a parameter or annotated `let` of that name even when its type cannot be
+  called; keep-alive connections of `std.http.server` were closed at startup on a loaded machine.
+
+## 2.3.0
+
+- The Linux release ships the selfhost compiler on x86-64 and AArch64. The next signed x86-64 bootstrap seed can be
+  packed from the released bundle.
+- The Windows selfhost CI bundle supports manifests, locked path and Git dependencies, and `test --locked` and
+  `bench --locked` without POSIX tools.
+- `tests/clean_install.sh` installs the archive on a machine with an empty HOME and runs `yerux new`, `build`, `run` and
+  `test`, including a program that serves and requests over `std.http`.
+
+## 2.2.0
+
+- `yerux fmt` writes a qualified generic call without spaces (`yawl.router<Site>()`).
+- A generic function with its types named is a value: `let f = identity<Int>`.
+- `clone()` on a `shared fn` value copies it.
+- `std.http.server`: `remote_addr(req)` gives the client's IP.
+- `yerux new NAME --template` scaffolds Yoke, Yawl, Yurt, Yarrow, Yonder, library and CLI projects.
+
+## Earlier versions
+
+2.1.2 and earlier are recorded in the git history of the repository.

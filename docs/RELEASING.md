@@ -83,7 +83,7 @@ jobs are disabled for `v2.3.0`. The Windows x64 bundle remains a CI artifact.
 
 ## Verify the release
 
-On Linux x86-64, run the full test suite and build both release archives. Neither needs compiler or a compiler: the
+On Linux x86-64, run the full test suite and build both release archives. Neither needs an external toolchain: the
 compiler comes from the signed seed pinned in `selfhost/seed.pin`. Install QEMU user-mode emulation, including
 `qemu-aarch64`, to run the AArch64 checks.
 
@@ -143,7 +143,7 @@ A candidate tag publishes a prerelease with `--latest=false`.
 ## Preview the release from a binary seed
 
 The manual `selfhost release preview` workflow verifies an x86-64 Linux seed and rebuilds the native stages
-without compiler or a native toolchain. It uploads both Linux archives, their SHA-256 sidecars and `VERSION` as a workflow
+without any external toolchain. It uploads both Linux archives, their SHA-256 sidecars and `VERSION` as a workflow
 artifact. Native x86-64 and AArch64 runners test the installation. The tagged release workflow does the same with
 the pinned seed, so the preview is for trying another seed.
 

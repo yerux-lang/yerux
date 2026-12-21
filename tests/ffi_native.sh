@@ -61,21 +61,8 @@ if "$Y" build "$TMP/getenv.yx" --target windows -o "$TMP/unsupported" >"$TMP/uns
 fi
 grep -Fq "foreign symbol 'getenv' on the Windows target" "$TMP/unsupported.log"
 
-cat >"$TMP/custom.fixture" <<'EOF'
-long ffi_roundtrip(long value, const char *text) {
-    return value + (text[0] == 'y' ? 40 : 0);
-}
-unsigned char *ffi_identity(const char *text) { return (unsigned char *)text; }
-long ffi_stack8(long a, long b, long c, long d, long e, long f, long g, long h) {
-    return a + b + c + d + e + f + g + h;
-}
-double ffi_float9(double a, double b, double c, double d, double e,
-                  double f, double g, double h, double i) {
-    return a + b + c + d + e + f + g + h + i;
-}
-EOF
-command -v cc >/dev/null || { echo "ffi_native: skipped the shared-library cases (no cc to build the fixtures)"; exit 0; }
-cc -x c -shared -fPIC -Wl,-soname,libyeruxffi.so -o "$TMP/libyeruxffi.so" "$TMP/custom.fixture"
+[ "$(uname -m)" = x86_64 ] || { echo "ffi_native: skipped the shared-library cases (the fixtures are x86-64)"; exit 0; }
+cp tests/fixtures/libyeruxffi.so "$TMP/libyeruxffi.so"
 cat >"$TMP/custom.yx" <<'EOF'
 link "libyeruxffi.so"
 extern "C" {
@@ -97,32 +84,9 @@ cat >"$TMP/want" <<'EOF'
 EOF
 cmp "$TMP/want" "$TMP/out"
 
-# Variadic calls: the callee reads its arguments with va_arg, so the register/stack split, AL (the number
+# Variadic calls: the callee reads its arguments one by one, so the register/stack split, AL (the number
 # of vector registers used) and Float32 promotion are all observable.
-cat >"$TMP/var.fixture" <<'EOF'
-#include <stdarg.h>
-/* fmt: one char per argument, 'i' = long, 'd' = double; returns the sum, ints and doubles together */
-double var_mix(const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    double total = 0;
-    for (; *fmt; fmt++) {
-        if (*fmt == 'i') total += (double)va_arg(ap, long);
-        else total += va_arg(ap, double);
-    }
-    va_end(ap);
-    return total;
-}
-long var_count(long first, ...) {
-    va_list ap;
-    va_start(ap, first);
-    long n = 0, v;
-    while ((v = va_arg(ap, long)) != 0) n += v * first;
-    va_end(ap);
-    return n;
-}
-EOF
-cc -x c -shared -fPIC -Wl,-soname,libyeruxvar.so -o "$TMP/libyeruxvar.so" "$TMP/var.fixture"
+cp tests/fixtures/libyeruxvar.so "$TMP/libyeruxvar.so"
 cat >"$TMP/var.yx" <<'EOF'
 link "libyeruxvar.so"
 extern "C" {

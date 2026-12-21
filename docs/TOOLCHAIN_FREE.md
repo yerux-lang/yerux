@@ -1,10 +1,10 @@
-# Using Yerux without compiler or a compiler
+# Using Yerux without any external toolchain
 
 The compiler written in Yerux installs in `DIR/lib/yerux-self/` with its stage executables and runtime.
 The installer links `DIR/bin/yerux` and `DIR/bin/yerux-self` to the driver. Native ELF builds work on x86-64
-and AArch64 Linux without compiler or a compiler.
+and AArch64 Linux without any external toolchain.
 
-Yerux has one compiler, the self-hosted compiler. It needs neither compiler nor a compiler. The archive is
+Yerux has one compiler, the self-hosted compiler. It needs no external toolchain. The archive is
 `yerux-self-VERSION-linux-ARCH.tar.gz`; `sh install.sh` installs it. The compiler compiler and `install.sh --compiler` were removed in 3.0.0.
 
 For older x86-64 releases with a signed seed and without a selfhost archive, the installer can use the seed.
@@ -74,7 +74,7 @@ tools/verify_seed.sh seed.tar.gz MANIFEST_SHA256 unpacked     # and unpack it, c
 bash selfhost/bootstrap.sh --binary-seed unpacked MANIFEST_SHA256 installed
 ```
 
-The third command rebuilds the stages from the sources of the checkout and needs no compiler or native toolchain. In the
+The third command rebuilds the stages from the sources of the checkout and needs no external toolchain. In the
 check of 2026-12-09 the rebuilt stages were byte-identical to those of the seed.
 
 Making the key, packing and signing a seed, and rehearsing the release workflow are described in

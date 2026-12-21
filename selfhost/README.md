@@ -93,7 +93,7 @@ seeds up to 2.2.0 still ship a `codegen` binary, which is accepted and never use
 The old native-backend options were removed in 3.0.0.
 
 `bootstrap.sh --binary-seed SEED_DIR MANIFEST_SHA256 OUT` uses a verified
-native installation to rebuild the stages without compiler or a native toolchain.
+native installation to rebuild the stages without any external toolchain.
 See [release documentation](../docs/RELEASING.md) for packaging and verification.
 
 ### Testing

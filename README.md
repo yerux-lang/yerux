@@ -3,7 +3,7 @@
 Yerux is an experimental compiled language with explicit ownership, second-class borrows (no lifetimes), checked
 arithmetic, traits and generics (monomorphised), closures, iterators, `Drop`, OS threads, and a standard library
 written in Yerux itself. The compiler in `selfhost/` is written in Yerux and emits Linux x86-64 and AArch64 ELF
-executables, and Windows x86-64 PE, without compiler or a compiler. Current version: **3.1.1** (optimizing IR route by default) ([CHANGELOG.md](CHANGELOG.md)).
+executables, and Windows x86-64 PE, without any external toolchain. Current version: **3.1.2** (optimizing IR route by default) ([CHANGELOG.md](CHANGELOG.md)).
 
 ## Install and run
 
@@ -21,7 +21,7 @@ Add `~/.local/bin` to `PATH` or run `sh install.sh --prefix DIR` to install else
 
 See [Releasing Yerux](docs/RELEASING.md#install) for pinned and offline installs.
 
-Or build the compiler from source with no compiler and no compiler, from the pinned signed seed:
+Or build the compiler from source with no external toolchain, from the pinned signed seed:
 
 ```sh
 git clone https://github.com/yerux-lang/yerux && cd yerux
