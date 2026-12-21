@@ -1,0 +1,45 @@
+// mode: run
+// `hi - 1` after the test `lo < hi` cannot go below the smallest integer, so it is unchecked; at the extremes the
+// loops still run as many times as the checked ones.
+fn walk(lo0: Int, hi0: Int) -> Int {
+  var lo = lo0
+  var hi = hi0
+  var steps = 0
+  while lo < hi {
+    steps = steps + 1
+    lo = lo + 1
+    hi = hi - 1
+  }
+  return steps * 1000 + (hi - lo)
+}
+
+fn swap_ends(xs: mut List<Int>) {
+  var lo = 0
+  var hi = xs.len() - 1
+  while lo < hi {
+    let a = xs.get(lo)
+    let b = xs.get(hi)
+    xs.set(lo, b)
+    xs.set(hi, a)
+    lo = lo + 1
+    hi = hi - 1
+  }
+}
+
+fn main() {
+  let low = -9223372036854775807 - 1
+  let high = 9223372036854775807
+  print(walk(low, low + 1))
+  print(walk(low, low + 4))
+  print(walk(0, 0))
+  print(walk(5, -3))
+  print(walk(high - 3, high))
+  print(walk(-3, 3))
+  var xs = List<Int>.new()
+  for i in 0..9 { xs.push(i * i) }
+  swap_ends(xs)
+  for i in 0..9 { print(xs.get(i)) }
+  var empty = List<Int>.new()
+  swap_ends(empty)
+  print(empty.len())
+}

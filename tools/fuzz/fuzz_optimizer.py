@@ -13,10 +13,10 @@ MAX = (1 << 63) - 1
 BOUNDS = "index out of range"
 CASES = ("safe", "negative", "past", "stale", "after", "other", "reset",
          "offset", "empty", "skip", "max", "overflow", "sub", "mul", "array", "grow",
-         "hoist", "trap", "bounds", "unroll", "guard", "guard", "switch", "mag", "lftr", "lftr")
+         "hoist", "trap", "bounds", "unroll", "guard", "guard", "switch", "mag", "lftr", "lftr", "limit")
 MODES = ("default", "NO_SROA", "NO_INLINE", "NO_RANGES", "NO_LOOPS", "NO_VERSION", "NO_GUARD_FOLD",
-         "NO_ROTATE", "NO_UNSWITCH", "NO_MAGNITUDE", "NO_LFTR", "NO_CONSTS", "direct")
-LOOP_CASES = ("hoist", "trap", "bounds", "unroll", "guard", "switch", "mag", "lftr")
+         "NO_ROTATE", "NO_UNSWITCH", "NO_MAGNITUDE", "NO_LFTR", "NO_CONSTS", "NO_LIMIT_STEP", "direct")
+LOOP_CASES = ("hoist", "trap", "bounds", "unroll", "guard", "switch", "mag", "lftr", "limit")
 
 
 def generate_loop(seed, kind):
@@ -158,6 +158,31 @@ def generate_loop(seed, kind):
                 break
         if not panic:
             output.append(s)
+    elif kind == "limit":
+        # two ends that approach each other: `hi - 1` after `lo < hi` is unchecked, a second one is not
+        low = -MAX - 1
+        lo0 = rng.choice([low, low + 1, -5, 0, 3, MAX - 6])
+        span = rng.randrange(0, 6)
+        hi0 = min(MAX, lo0 + span) if rng.randrange(4) else max(low, lo0 - rng.randrange(0, 3))
+        twice = rng.choice([False, False, True])
+        lines += [f"  var lo = {lo0 if lo0 >= 0 else '(0 - ' + str(-lo0) + ')' if lo0 > low else '(0 - 9223372036854775807 - 1)'}",
+                  f"  var hi = {hi0 if hi0 >= 0 else '(0 - ' + str(-hi0) + ')' if hi0 > low else '(0 - 9223372036854775807 - 1)'}",
+                  "  var steps = 0", "  while lo < hi {", "    steps = steps + 1", "    print(hi)", "    lo = lo + 1",
+                  "    hi = hi - 1"] + (["    hi = hi - 1"] if twice else []) + ["  }", "  print(steps)", "  print(hi - lo)"]
+        lo, hi, steps = lo0, hi0, 0
+        while lo < hi:
+            steps += 1
+            output.append(hi)
+            lo += 1
+            hi -= 1
+            if twice:
+                if hi - 1 < low:
+                    panic = "integer overflow in subtraction"
+                    break
+                hi -= 1
+        if not panic:
+            output.append(steps)
+            output.append(hi - lo)
     elif kind == "switch":
         # a branch on a value that the loop does not write: the loop runs in two copies and fails where it did
         n = rng.choice([3, 8, 64, 90])

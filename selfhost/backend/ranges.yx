@@ -1,6 +1,7 @@
 // Induction in the non-SSA IR. Recognize a single entry and a single
 // back edge. Only the true edge of a strict comparison may enter the body.
 import ir
+import std.env
 
 fn definition(block: view ir.Block, before: Int, reg: Int) -> Int {
   var k = before
@@ -198,6 +199,52 @@ fn read(reads: mut List<Int>, r: Int) {
   if r >= 0 && r < reads.len() { reads.set(r, reads.at(r) + 1) }
 }
 
+// In `while lo < hi { ...; hi = hi - 1 }` the subtraction runs after the test of the same iteration, with nothing
+// else writing `hi` in between, so `hi` is more than `lo` and `hi - 1` cannot go below the smallest integer. The
+// subtraction must run once per test: no loop inside the body. YERUX_NO_LIMIT_STEP=1 turns it off.
+fn limit_steps(f: mut ir.Function, info: view Loop) {
+  let limit = info.limit
+  if limit == info.index { return }
+  for b in info.body {
+    match f.blocks.at(b).term {
+      Jump(to) => { if to <= b && to != info.header { return } }
+      Branch(_, yes, no) => {
+        if (yes <= b && yes != info.header) || (no <= b && no != info.header) { return }
+      }
+      _ => {}
+    }
+  }
+  var writes = 0
+  var where = -1
+  var site = -1
+  var blocks = List<Int>.new()
+  blocks.push(info.header)
+  for b in info.body { blocks.push(b) }
+  for b in blocks {
+    let block = f.blocks.at(b)
+    for k in 0..block.insts.len() {
+      let i = block.insts.at(k)
+      if i.d != limit { continue }
+      writes = writes + 1
+      if i.kind == ir.Kind.Binary && i.name == "Sub" && i.a == limit && literal(block, k, i.b) == 1 {
+        where = b
+        site = k
+      } else if i.kind == ir.Kind.Mov {
+        let t = definition(block, k, i.a)
+        if t < 0 { continue }
+        let sub = block.insts.at(t)
+        if sub.kind == ir.Kind.Binary && sub.name == "Sub" && sub.a == limit && literal(block, t, sub.b) == 1 &&
+          definition(block, k, limit) < t {
+          where = b
+          site = t
+        }
+      }
+    }
+  }
+  if writes != 1 || site < 0 || where == info.header { return }
+  f.blocks.at(where).insts.at(site).name = String.from("SubU")
+}
+
 fn analyze(f: mut ir.Function) {
   if f.blocks.len() < 3 { return }
   var pred = List<List<Int>>.new()
@@ -224,6 +271,7 @@ fn analyze(f: mut ir.Function) {
       Some(info) => {
         // Even a negative i cannot overflow on i + 1 when i < n.
         f.blocks.at(info.latch).insts.at(info.add).name = String.from("AddU")
+        if env.get_or("YERUX_NO_LIMIT_STEP", "") != "1" { limit_steps(f, info) }
         match bound(f, info) {
           Some(limit) => {
             let copy = binding(f, info)
