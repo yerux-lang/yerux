@@ -451,7 +451,12 @@ fn leaf(f: view ir.Function) -> Option<Callee> {
   var returns_value = true
   var any_return = false
   var blocks = List<ir.Block>.new()
-  for block in f.blocks {
+  for index in 0..f.blocks.len() {
+    let block = f.blocks.at(index)
+    // A loop is already as fast as its call overhead allows.
+    let edges = successors(block.term)
+    if edges.0 >= 0 && edges.0 <= index { return None }
+    if edges.1 >= 0 && edges.1 <= index { return None }
     var insts = List<ir.Inst>.new()
     for i in block.insts {
       // Parameters alias the already evaluated arguments. Never write them.
@@ -637,12 +642,33 @@ fn inline_calls(f: mut ir.Function, own: Int, callees: view List<Option<Callee>>
   f.blocks = move out
 }
 
+// A pruned copy to measure and snapshot, so that the function itself keeps its layout.
+fn pruned_copy(f: view ir.Function) -> ir.Function {
+  var blocks = List<ir.Block>.new()
+  for block in f.blocks {
+    var insts = List<ir.Inst>.new()
+    for i in block.insts { insts.push(leaf_instruction(i)) }
+    blocks.push(ir.Block { insts: move insts, term: copy_term(block.term) })
+  }
+  var ranges = List<ir.Range>.new()
+  for r in f.ranges { ranges.push(ir.Range { register: r.register, low: r.low, high: r.high }) }
+  var result = ir.Function {
+    name: String.from(f.name), params: f.params, registers: f.registers, lib: f.lib,
+    ranges: move ranges, slots: copy_list(f.slots), blocks: move blocks,
+  }
+  prune(result)
+  return result
+}
+
 pub fn inline_leaves(p: mut ir.Program) {
   for round in 0..2 {
     var leaves = List<Option<Callee>>.new()
     for k in 0..p.functions.len() {
-      if p.functions.at(k).blocks.len() > 0 && p.functions.at(k).blocks.len() <= MAX_CALLEE_BLOCKS { prune(p.functions.at(k)) }
-      leaves.push(leaf(p.functions.at(k)))
+      if p.functions.at(k).blocks.len() == 0 || p.functions.at(k).blocks.len() > 2 * MAX_CALLEE_BLOCKS {
+        leaves.push(None)
+      } else {
+        leaves.push(leaf(pruned_copy(p.functions.at(k))))
+      }
     }
     for k in 0..p.functions.len() { inline_calls(p.functions.at(k), k, leaves) }
   }
