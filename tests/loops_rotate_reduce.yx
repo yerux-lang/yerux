@@ -1,0 +1,119 @@
+// mode: run
+// Loops whose test is copied to the end of the body, and products of a counter and an invariant that grow by addition:
+// results, trip counts and the position of a panic stay those of the plain loops.
+fn dot_rows(n: Int) -> Int {
+  let m = n
+  var a = List<Int>.new()
+  var b = List<Int>.new()
+  var i = 0
+  while i < n * m {
+    a.push(i % 7 + 1)
+    b.push(i % 5 + 2)
+    i = i + 1
+  }
+  var total = 0
+  i = 0
+  while i < n {
+    var j = 0
+    while j < m {
+      var acc = 0
+      var k = 0
+      while k < m {
+        acc = acc + a.get(i * m + k) * b.get(k * m + j)
+        k = k + 1
+      }
+      total = total + acc * (i + j + 1)
+      j = j + 1
+    }
+    i = i + 1
+  }
+  return total
+}
+
+// a counter that steps by three and is read before and after its step
+fn strided(n: Int, stride: Int) -> Int {
+  var total = 0
+  var k = 0
+  while k < n {
+    let before = k * stride
+    k = k + 3
+    let after = k * stride
+    total = total + before * 2 + after
+  }
+  return total
+}
+
+// zero and one trip, a negative start and a bound that is not reached by the step
+fn counts(lo: Int, hi: Int, step: Int) -> Int {
+  var visited = 0
+  var k = lo
+  while k < hi {
+    visited = visited + 1
+    k = k + step
+  }
+  return visited * 1000 + k
+}
+
+// a product that wraps around is not checked in the plain loop either when only the sum of the products is printed
+fn big_stride(n: Int) -> Int {
+  var k = 0
+  var total = 0
+  while k < n {
+    total = total + (k * 3) % 11
+    k = k + 1
+  }
+  return total
+}
+
+fn column_sums(rows: Int, cols: Int) -> Int {
+  var data = List<Int>.new()
+  var r = 0
+  while r < rows * cols {
+    data.push(r * 3 % 10)
+    r = r + 1
+  }
+  var best = 0
+  var c = 0
+  while c < cols {
+    var sum = 0
+    var row = 0
+    while row < rows {
+      sum = sum + data.get(row * cols + c)
+      row = row + 1
+    }
+    if sum > best { best = sum }
+    c = c + 1
+  }
+  return best
+}
+
+fn overflow_in_loop(n: Int, big: Int) -> Int {
+  var total = 0
+  var k = 0
+  while k < n {
+    total = total + k * big
+    k = k + 1
+  }
+  return total
+}
+
+fn main() {
+  print(dot_rows(6))
+  print(dot_rows(1))
+  print(dot_rows(0))
+  print(dot_rows(17))
+  print(strided(10, 4))
+  print(strided(0, 4))
+  print(strided(1, 4))
+  print(counts(0, 0, 1))
+  print(counts(0, 1, 1))
+  print(counts(0 - 5, 4, 3))
+  print(counts(7, 3, 1))
+  print(counts(0, 100, 7))
+  print(big_stride(1000))
+  print(column_sums(37, 11))
+  print(overflow_in_loop(4, 3))
+  print(overflow_in_loop(0, 4611686018427387904))
+  print(overflow_in_loop(5, 2305843009213693952))
+  print("unreachable")
+}
