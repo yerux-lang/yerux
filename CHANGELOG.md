@@ -2,6 +2,14 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
+## Unreleased
+
+- Faster loops: a loop whose header only compares has its test copied to the end of the body (one jump less per
+  iteration), and the product of a counter and an invariant (`i * n + j` style indices) is kept as a register that
+  grows by addition. Both use only operations that cannot fail, so panics keep their position. matmul 183 to 175 ms,
+  sort 239 to 224, sieve 123 to 115, textops 69 to 65, select 52 to 39. `YERUX_NO_ROTATE=1` and `YERUX_NO_REDUCE=1`
+  turn them off.
+
 ## 3.2.0
 
 - Faster code: the inliner now expands callees with branches and structs, and small recursive functions two levels
