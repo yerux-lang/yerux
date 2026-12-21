@@ -4175,7 +4175,7 @@ fn method(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     call_helper(l, "__str_{name}", -1, args)
     return register(l)
   }
-  if name == "char_at" || name == "char_size" { return read_character(l, name, whole, x) }
+  if name == "char_at" || name == "char_size" { return read_character_inline(l, name, whole, x) }
   return string_byte(l, whole, x)
 }
 
@@ -4260,6 +4260,26 @@ fn scalar_character(l: mut Lower, method: view String, value: Int) -> Int {
   // invalid Unicode scalar value
   assert_character(l, valid, "696e76616c696420556e69636f6465207363616c61722076616c7565", 28)
   return value
+}
+
+// The same for a call in user code: an ASCII byte (the common case) is answered inline, after the index check of
+// `byte`; any other leading byte goes through the helper, which decodes it or panics.
+fn read_character_inline(l: mut Lower, method: view String, whole: Int, index: Int) -> Int {
+  let byte = string_byte(l, whole, index)
+  let result = register(l)
+  let ascii = with_constant(l, "Lt", byte, 128)
+  let single = block(l)
+  let multi = block(l)
+  let done = block(l)
+  terminate(l, ir.Term.Branch(ascii, single, multi))
+  l.current = single
+  if method == "char_at" { copy(l, result, byte) } else { emit(l, instruction(ir.Kind.Const, result, -1, -1, 1)) }
+  jump(l, done)
+  l.current = multi
+  copy(l, result, read_character(l, method, whole, index))
+  jump(l, done)
+  l.current = done
+  return result
 }
 
 fn read_character(l: mut Lower, method: view String, address: Int, index: Int) -> Int {
@@ -4371,7 +4391,7 @@ fn with_temporary(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int 
   } else if name == "char_at" || name == "char_size" {
     let arguments = ast.child(tree, node, 2)
     let index = expression(l, tree, ast.child(tree, arguments, 0))
-    d = read_character(l, name, home, index)
+    d = read_character_inline(l, name, home, index)
   } else if name == "byte" {
     let arguments = ast.child(tree, node, 2)
     d = string_byte(l, home, expression(l, tree, ast.child(tree, arguments, 0)))
