@@ -10229,6 +10229,9 @@ fn main() {
     opt_loops.unroll(result)
   }
   if optimized { optimize.run(result) }
+  if (optimized || native_opt) && !debug && env.get_or("YERUX_NO_LOOPS", "") != "1" && env.get_or("YERUX_NO_ROTATE", "") != "1" {
+    opt_loops.rotate(result)
+  }
   let text = ir.dump(result, full)
   match io.write_stdout(text) {
     Ok(_) => {}
