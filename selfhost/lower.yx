@@ -8362,6 +8362,15 @@ fn grow_list(l: mut Lower) {
   let several = with_constant(l, "Mul", 1, 8)
   copy(l, bytes, several)
   end_when(l, enlarged)
+  // elements of 19..56 bytes (strings, small structs) start in a block of 120 bytes: 2..5 elements instead of 1..2,
+  // so a list of three strings does not reallocate
+  let wide = with_constant(l, "Gt", 1, 18)
+  let both = when(l, wide)
+  let fits = with_constant(l, "Le", 1, 56)
+  let medium = when(l, fits)
+  emit(l, instruction(ir.Kind.Const, bytes, -1, -1, 120))
+  end_when(l, medium)
+  end_when(l, both)
   jump(l, join)
   l.current = no
   let used = binary(l, "Mul", capacity, 1)
@@ -8597,11 +8606,13 @@ fn assert_character(l: mut Lower, valid: Int, message: view String, count: Int) 
 }
 
 fn decode_character(l: mut Lower) -> Int {
-  let size = read_character(l, "char_size", 0, 1)
+  // an ASCII byte (the common case) needs no call: the same index check as character_size, then the byte itself
+  let length = load(l, 0, 8)
+  emit(l, instruction(ir.Kind.Check, -1, 1, length, 0))
   let start = binary(l, "Add", load(l, 0, 0), 1)
   let byte = load_byte(l, start, 0)
   let result = register(l)
-  let ascii = with_constant(l, "Eq", size, 1)
+  let ascii = with_constant(l, "Lt", byte, 128)
   let single = block(l)
   let multi = block(l)
   let done = block(l)
@@ -8610,6 +8621,7 @@ fn decode_character(l: mut Lower) -> Int {
   copy(l, result, byte)
   jump(l, done)
   l.current = multi
+  let size = read_character(l, "char_size", 0, 1)
   let prefix = register(l)
   leading_prefix(l, prefix, size, 2, 192)
   let scalar = register(l)

@@ -164,13 +164,16 @@ impl String {
             if from <= n { return from }
             return -1
         }
-        let first = p.byte(0)
+        // every index below is in [0, n): i <= n - m and j < m
+        let base = self.raw_addr()
+        let pattern = p.raw_addr()
+        let first = __load8(pattern)
         let last = n - m
         var i = from
         while i <= last {
-            if self.byte(i) == first {
+            if __load8(base + i) == first {
                 var j = 1
-                while j < m && self.byte(i + j) == p.byte(j) {
+                while j < m && __load8(base + i + j) == __load8(pattern + j) {
                     j = j + 1
                 }
                 if j == m {
@@ -225,19 +228,19 @@ impl String {
         // calling the general substring search routine.
         if sep_len == 1 {
             let separator = sep.byte(0)
-            var i = 0
-            while i < self.len() {
-                if self.byte(i) == separator {
-                    var piece = String.new()
-                    piece.push_slice(self, start, i)
-                    out.push(move piece)
-                    start = i + 1
-                }
-                i = i + 1
+            let base = self.raw_addr()
+            let n = self.len()
+            var from = 0
+            while true {
+                // j < n: the load is inside the string
+                var j = from
+                while j < n && __load8(base + j) != separator { j = j + 1 }
+                var piece = String.new()
+                piece.push_slice(self, from, j)
+                out.push(move piece)
+                if j >= n { break }
+                from = j + 1
             }
-            var last = String.new()
-            last.push_slice(self, start, self.len())
-            out.push(move last)
             return out
         }
         var i = self.find_from(sep, 0)

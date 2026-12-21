@@ -1003,7 +1003,13 @@ fn emit_heap(a: mut Asm, rt: view Runtime) {
   jmp(a, done)
   bind(a, bump)
   constant(a, RDX, DATA)
-  op(a, "48 8b 02 48 89 c1 48 01 f1 48 3b 4a 08")
+  op(a, "48 8b 02")
+  if rt.workers {
+    // a block starts on a multiple of its size, or of 64 bytes for the larger ones: it never straddles a cache line, so
+    // blocks that different threads own never share one (false sharing made a threaded allocator loop twice as slow)
+    op(a, "48 89 f1 48 ff c9 48 83 e1 3f 48 01 c8 48 f7 d1 48 21 c8")
+  }
+  op(a, "48 89 c1 48 01 f1 48 3b 4a 08")
   jcc(a, 7, arena)
   op(a, "48 89 0a 48 89 30 48 83 c0 08")
   jmp(a, done)
