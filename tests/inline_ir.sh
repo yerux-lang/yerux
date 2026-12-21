@@ -57,12 +57,12 @@ if cmp -s "$tmp/disabled.bin" "$tmp/optimized.bin"; then
 fi
 echo "ok   scalar leaves, effects, repeated arguments, overflow location and opt-outs"
 expect "void and view leaves inlined" tests/inl_basic.yx bump_q "call f[67]\\(" 0
-expect "recursive calls retained" tests/inl_basic.yx fib "call f11\\(" 2
-expect "non-leaf retained" tests/inl_basic.yx main "call f15\\(" 1
+expect "recursive calls retained (two levels unrolled)" tests/inl_basic.yx fib "call f11\\(" 16
+expect "small multi-block callee expanded" tests/inl_basic.yx main "call f15\\(" 0
 S=bench/src/structs.yx
 expect "sroa: step keeps no slot, copy or call" $S step "&slot|copy |call f" 0
 expect "sroa: chained struct copies become registers" tests/sroa_structs.yx chain "&slot|copy " 0
-expect "sroa: a slot whose address escapes stays" tests/sroa_structs.yx escaped "&slot" 1
+expect "sroa: a slot passed to an expanded callee is promoted" tests/sroa_structs.yx escaped "&slot" 0
 # These checks need aggregate promotion, control-flow inlining or unrolling.
 skipped=0
 expect_opt() {
