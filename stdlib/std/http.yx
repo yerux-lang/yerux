@@ -134,6 +134,14 @@ fn request(addr: view net.SocketAddr, host: view String, method: Text, path: vie
   let status_text = status_line.slice(space + 1, space + 4)
   let status_result = text.parse_int(status_text)
   var status = 0
+  var digits = true
+  for k in 0..3 {
+    let d = status_text.byte(k)
+    if d < 48 || d > 57 { digits = false }
+  }
+  if !digits || (space + 4 < status_line.len() && status_line.byte(space + 4) != 32) {
+    return Err(io.custom_error(io.IoErrorKind.InvalidData, "http: invalid status code"))
+  }
   match status_result { Ok(n) => { status = n }, Err(_) => { return Err(io.custom_error(io.IoErrorKind.InvalidData, "http: invalid status code")) } }
   var parsed = List<(String, String)>.new()
   i = 1

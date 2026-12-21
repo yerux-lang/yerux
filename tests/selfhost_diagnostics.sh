@@ -29,6 +29,8 @@ full=(
   e2567_step_zero e2568_step_typed_zero e2569_generic_expansion
   e2627_type_of_a_module_not_imported e2627_unfinished_item_after_derive e2628_unknown_type_before_a_syntax_error
   e2636_generic_function_item_bound e2637_duplicate_generic_function
+  e2640_text_for_int e2641_int_for_text e2642_use_nothing_as_value e2643_unwrap_plain_value e2644_method_typo_on_struct
+  e2645_missing_std_module e2646_body_without_braces e2647_unclosed_brace
 )
 for name in "${full[@]}"; do
   status=0

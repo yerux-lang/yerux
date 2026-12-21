@@ -676,6 +676,11 @@ fn hexed(text: view String) -> String {
   return out
 }
 
+fn shown_root(root: view String) -> String {
+  if root.len() == 0 { return String.from(".") }
+  return String.from(root)
+}
+
 // nothing to say when the module exists: its own stage already explained why it failed
 fn missing_module(build: view Build, name: view String, source: view String, shown: view String,
     tree: view List<ast.AstNode>, declaration: Int, owner: Int, origin: view String) {
@@ -696,12 +701,13 @@ fn missing_module(build: view Build, name: view String, source: view String, sho
   rows.push("Note:{hexed("looked for {looked}")}")
   if project { rows.push("Note:{hexed("help: imports can use local modules and directly declared dependencies")}") }
   else {
-    rows.push("Note:{hexed("help: `import {name}` loads {file} from the folder of the file you compile ({build.root}); create it, or fix the name")}")
+    rows.push("Note:{hexed("help: `import {name}` loads {file} from the folder of the file you compile ({shown_root(build.root)}); create it, or fix the name")}")
   }
   let parts = name.split(".")
   if parts.len() == 2 && parts.at(0) == "std" {
     let guess = near_module(parts.at(1))
     if guess != "" { rows.push("Note:{hexed("help: did you mean `import std.{guess}`?")}") }
+    else { rows.push("Note:{hexed("help: `std.{parts.at(1)}` is not a standard library module; docs/STDLIB.md lists them")}") }
   }
   if build.diagnostics {
     if origin.len() > 0 { print("In:{hexed(origin)}") }

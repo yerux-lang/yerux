@@ -1228,7 +1228,10 @@ fn block(p: mut Parser) -> String {
 }
 
 fn block_inner(p: mut Parser) -> String {
-  expect(p, "{{")
+  if !eat(p, "{{") {
+    let assignment = p.tokens.at(p.i).text == "="
+    if fail(p, "expected '{{'") && !assignment { note(p, "help: a body is always a block, even for one statement: write `{{ .. }}` around it") }
+  }
   var out = String.from("[")
   while !at_close(p, "}}") && !unclosed(p) {
     append(out, statement(p))
@@ -1240,7 +1243,7 @@ fn block_inner(p: mut Parser) -> String {
 
 fn unclosed(p: mut Parser) -> Bool {
   if !kind(p, "Eof") { return false }
-  let first = fail(p, "missing closing '}}'")
+  if fail(p, "missing closing '}}'") { note(p, "help: the file ended with a block still open; count the `{{` and `}}` above, an unclosed `(` or `[` can hide a missing `}}`") }
   return true
 }
 
@@ -1867,7 +1870,10 @@ fn check_braces(p: mut Parser, limit: Int) {
       i = i + 1
       if depth == 0 { break }
     }
-    if depth != 0 { let first = fail_at(p, open, "missing closing '}}'"); return }
+    if depth != 0 {
+      if fail_at(p, open, "missing closing '}}'") { note(p, "help: this `{{` is never closed before the end of the file; check the braces below it") }
+      return
+    }
   }
 }
 
