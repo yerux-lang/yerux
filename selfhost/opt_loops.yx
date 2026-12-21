@@ -1610,7 +1610,9 @@ fn reduce_loop(f: mut ir.Function, lp: view Loop, info: view Info, first: Int, s
   for x in found {
     var at = -1
     for q in 0..pairs.len() {
-      if pairs.at(q).counter == x.counter && pairs.at(q).factor == x.factor && pairs.at(q).sum == x.sum { at = q }
+      let same = pairs.at(q).factor == x.factor || (info.known.len() > x.factor && info.known.len() > pairs.at(q).factor &&
+        info.known.at(x.factor) && info.known.at(pairs.at(q).factor) && info.value.at(x.factor) == info.value.at(pairs.at(q).factor))
+      if pairs.at(q).counter == x.counter && same && pairs.at(q).sum == x.sum { at = q }
     }
     if at < 0 {
       if pairs.len() >= 3 { continue }

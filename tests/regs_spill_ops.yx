@@ -1,0 +1,85 @@
+// mode: run
+// operands in stack words: add, sub, mul, compare, negate, byte stores with constants and registers
+fn mix(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, i: Int, j: Int, k: Int, l: Int) -> Int {
+  var t0 = a + b
+  var t1 = c - d
+  var t2 = e * 3
+  var t3 = f + g * 2
+  var t4 = h - i
+  var t5 = j + k
+  var t6 = l * 2
+  var t7 = a - l
+  var t8 = b * c
+  var t9 = d + e
+  var total = 0
+  var n = 0
+  while n < 50 {
+    t0 = t0 + t1
+    t1 = t1 - t2
+    t2 = t2 + t3 - t4
+    t3 = t3 + t5
+    t4 = t4 - t6
+    t5 = t5 + t7
+    t6 = t6 + t8 % 7
+    t7 = t7 - t9
+    t8 = t8 + n
+    t9 = t9 + 1
+    if t0 > t1 { total = total + 1 }
+    if t2 < t3 { total = total + 2 }
+    if t4 >= t5 { total = total + 4 }
+    if t6 != t7 { total = total + 8 }
+    if t8 == t9 { total = total + 16 }
+    total = total + (0 - t9) % 5
+    n = n + 1
+  }
+  return total + t0 + t1 + t2 + t3 + t4 + t5 + t6 + t7 + t8 + t9
+}
+
+fn negate(x: Int) -> Int {
+  return 0 - x
+}
+
+fn main() {
+  print(mix(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
+  print(mix(-5, 9, -13, 21, -34, 55, -89, 144, -233, 377, -610, 987))
+  print(negate(7))
+  print(negate(-9223372036854775807))
+  var flags = List<Bool>.new()
+  var i = 0
+  while i < 20 {
+    flags.push(true)
+    i = i + 1
+  }
+  var j = 3
+  while j < 20 {
+    flags.set(j, false)
+    j = j + 4
+  }
+  var k = 0
+  var bits = 0
+  while k < 20 {
+    if flags.get(k) { bits = bits + k }
+    k = k + 1
+  }
+  print(bits)
+  var bytes = List<UInt8>.new()
+  var m = 0
+  while m < 10 {
+    bytes.push(0.to_uint8())
+    m = m + 1
+  }
+  var v = 200
+  m = 0
+  while m < 10 {
+    bytes.set(m, (v + m).to_uint8())
+    m = m + 1
+  }
+  var sum = 0
+  m = 0
+  while m < 10 {
+    sum = sum + bytes.get(m).to_int()
+    m = m + 1
+  }
+  print(sum)
+  print(negate(-9223372036854775807 - 1))
+}
