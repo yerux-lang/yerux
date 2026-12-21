@@ -1,0 +1,14 @@
+// mode: run
+// A checked operation that does not depend on the loop must still fail after the effects that come before it.
+fn main() {
+  let a = 4611686018427387904
+  let b = 4
+  var j = 0
+  while j < 3 {
+    print(j)
+    let t = a * b
+    print(t)
+    j = j + 1
+  }
+  print("unreachable")
+}

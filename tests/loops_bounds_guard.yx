@@ -1,0 +1,28 @@
+// mode: run
+// Counted loops whose indices are affine in the counter run without checks when a guard holds; when it does not,
+// the original loop fails at exactly the same iteration.
+fn dot(a: view List<Int>, b: view List<Int>, n: Int, i: Int, j: Int) -> Int {
+  var acc = 0
+  var k = 0
+  while k < n {
+    acc = acc + a.get(i * n + k) * b.get(k * n + j)
+    k = k + 1
+  }
+  return acc
+}
+
+fn main() {
+  var a = List<Int>.new()
+  var b = List<Int>.new()
+  for t in 0..9 {
+    a.push(t + 1)
+    b.push(2 * t - 3)
+  }
+  for i in 0..3 {
+    for j in 0..3 { print(dot(a, b, 3, i, j)) }
+  }
+  print(dot(a, b, 0, 5, 5))
+  print(dot(a, b, 3, 2, 2))
+  print(dot(a, b, 4, 2, 0))
+  print("unreachable")
+}

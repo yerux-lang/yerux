@@ -1,0 +1,45 @@
+// mode: run
+// Element loads are shared between stores to another list but not between stores to the same list, and a push
+// in the loop forgets what was read before it.
+fn mix(a: view List<Int>, b: mut List<Int>, n: Int) -> Int {
+  var s = 0
+  var i = 0
+  while i < n {
+    let x = a.get(i)
+    b.set(i, x + 1)
+    let y = a.get(i)
+    s = s + x + y + b.get(i)
+    b.set(i, s)
+    s = s + b.get(i)
+    i = i + 1
+  }
+  return s
+}
+
+fn alias_free(v: mut List<Int>, n: Int) -> Int {
+  var s = 0
+  var i = 0
+  while i < n {
+    let first = v.get(0)
+    v.set(0, first + 5)
+    s = s + v.get(0) + v.get(i)
+    if i == 2 { v.push(100) }
+    s = s + v.get(v.len() - 1)
+    i = i + 1
+  }
+  return s
+}
+
+fn main() {
+  var a = List<Int>.new()
+  var b = List<Int>.new()
+  for t in 0..8 {
+    a.push(t * 3 + 1)
+    b.push(0)
+  }
+  print(mix(a, b, 8))
+  print(b.get(3))
+  print(alias_free(b, 6))
+  print(b.len())
+  print(mix(a, b, 9))
+}

@@ -6,9 +6,9 @@ import ir
 const MIN_INT: Int = -9223372036854775807 - 1
 
 fn binary(op: view String, a: Int, b: Int) -> Option<Int> {
-  if op == "Add" { return a.checked_add(b) }
-  if op == "Sub" { return a.checked_sub(b) }
-  if op == "Mul" { return a.checked_mul(b) }
+  if op == "Add" || op == "AddU" { return a.checked_add(b) }
+  if op == "Sub" || op == "SubU" { return a.checked_sub(b) }
+  if op == "Mul" || op == "MulU" { return a.checked_mul(b) }
   if op == "Div" || op == "Mod" {
     if b == 0 || (a == MIN_INT && b == -1) { return None }
     if op == "Div" { return Some(a / b) }
@@ -498,7 +498,7 @@ pub fn inline_leaves(p: mut ir.Program) {
   for k in 0..p.functions.len() { inline_calls(p.functions.at(k), leaves) }
 }
 
-fn optimize_function(f: mut ir.Function) {
+pub fn optimize_function(f: mut ir.Function) {
   // The dataflow states use space proportional to blocks times registers.
   if f.blocks.len() == 0 || f.registers > 6000000 / f.blocks.len() { return }
   propagate(f)

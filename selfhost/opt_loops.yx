@@ -1,0 +1,1498 @@
+// Loop and redundancy optimizations on the non-SSA IR (docs/PERF.md, loops).
+//
+//   1. Redundancy elimination along chains of single-predecessor blocks: an expression, a load of a list header word,
+//      an element load or a bounds check that was already computed is replaced by the earlier register (or dropped).
+//      A store invalidates the loads it can overlap; a call or any other memory effect invalidates all of them.
+//   2. Loop-invariant code motion. An instruction whose operands are not written in the loop moves to the entry of the
+//      loop when it cannot change the program: pure arithmetic, header loads that nothing in the loop can write, and
+//      the checked operations that sit on the first-iteration path before any other effect or check (they would fail
+//      at the same point on the first iteration anyway). A loop with a test in its header gets a guard first, so that
+//      the moved code only runs when the first iteration runs.
+//
+// Environment: YERUX_NO_LOOPS=1 turns the pass off (see lower.yx).
+import backend.optimize
+import ir
+import std.env
+
+// entries of the redundancy table per chain; more are simply not recorded
+const MAX_TABLE: Int = 96
+// loops moved per function and registers times blocks that the dataflow may use
+const MAX_ROUNDS: Int = 24
+const MAX_STATE: Int = 6000000
+
+// ---------- shapes of instructions ----------
+
+// the registers an instruction reads
+fn reads(i: view ir.Inst) -> List<Int> {
+  var out = List<Int>.new()
+  match i.kind {
+    Const | Text | VTable | FnAddr | Slot | Global | Loc => {}
+    Call | CallExtern | Syscall | Thread | Atomic => { for r in i.args { out.push(r) } }
+    CallInd => {
+      out.push(i.a)
+      for r in i.args { out.push(r) }
+    }
+    _ => {
+      if i.a >= 0 { out.push(i.a) }
+      if i.b >= 0 { out.push(i.b) }
+      if i.c >= 0 { out.push(i.c) }
+    }
+  }
+  return out
+}
+
+fn substitute(i: mut ir.Inst, from: Int, to: Int) {
+  match i.kind {
+    Const | Text | VTable | FnAddr | Slot | Global | Loc => {}
+    Call | CallExtern | Syscall | Thread | Atomic => {
+      for k in 0..i.args.len() { if i.args.at(k) == from { i.args.set(k, to) } }
+    }
+    CallInd => {
+      if i.a == from { i.a = to }
+      for k in 0..i.args.len() { if i.args.at(k) == from { i.args.set(k, to) } }
+    }
+    _ => {
+      if i.a == from { i.a = to }
+      if i.b == from { i.b = to }
+      if i.c == from { i.c = to }
+    }
+  }
+}
+
+fn copy_inst(i: view ir.Inst) -> ir.Inst {
+  var args = List<Int>.new()
+  for r in i.args { args.push(r) }
+  return ir.Inst { kind: i.kind, d: i.d, a: i.a, b: i.b, c: i.c, n: i.n, name: String.from(i.name), args: move args }
+}
+
+fn mov(d: Int, a: Int) -> ir.Inst {
+  return ir.Inst { kind: ir.Kind.Mov, d: d, a: a, b: -1, c: -1, n: 0, name: String.new(), args: List<Int>.new() }
+}
+
+// every memory effect that is not modelled precisely: the loads in flight are forgotten
+fn clobbers_all(i: view ir.Inst) -> Bool {
+  match i.kind {
+    Call | CallInd | CallExtern | CopyWords | ListPush | ListFree | Free | Realloc | MemCopy | Syscall | Thread |
+    Atomic | ListGet => { return true }
+    _ => { return false }
+  }
+}
+
+fn is_store(i: view ir.Inst) -> Bool {
+  return i.kind == ir.Kind.Store || i.kind == ir.Kind.Store8 || i.kind == ir.Kind.StoreIndexed
+}
+
+fn comparison(name: view String) -> Bool {
+  return name == "Eq" || name == "Ne" || name == "Lt" || name == "Le" || name == "Gt" || name == "Ge"
+}
+
+// arithmetic that cannot fail
+fn quiet_binary(name: view String) -> Bool {
+  return comparison(name) || name == "AddU" || name == "SubU" || name == "MulU" || name == "WAdd" ||
+    name == "WSub" || name == "WMul"
+}
+
+// the checked arithmetic: it can panic, so it only moves under the first-iteration rule
+fn loud_binary(name: view String) -> Bool {
+  return name == "Add" || name == "Sub" || name == "Mul" || name == "Div" || name == "Mod" ||
+    name == "DivU" || name == "ModU"
+}
+
+fn quiet_number(name: view String) -> Bool {
+  return name == "FAdd" || name == "FSub" || name == "FMul" || name == "FDiv" || name == "FNeg" ||
+    name == "FSqrt" || name == "FLt" || name == "FLe" || name == "I2F" || name == "BitAnd" ||
+    name == "WAdd" || name == "WSub" || name == "WMul" || name == "ULt" || name == "ULe"
+}
+
+// computed from registers only, never fails, writes nothing
+fn quiet(i: view ir.Inst) -> Bool {
+  match i.kind {
+    Const | Mov | Not | Text | VTable | FnAddr | Slot | Lea | LeaIndexed | Select | Global => { return true }
+    Binary => { return quiet_binary(i.name) }
+    Number => { return quiet_number(i.name) }
+    _ => { return false }
+  }
+}
+
+// reads memory but writes nothing and fails on no valid program
+fn reader(i: view ir.Inst) -> Bool {
+  return i.kind == ir.Kind.LoadHeader || i.kind == ir.Kind.Load || i.kind == ir.Kind.LoadIndexed ||
+    i.kind == ir.Kind.Load8
+}
+
+// ---------- what a register names ----------
+
+// For each register defined exactly once by a copy or a constant offset, where it comes from. The root of a register is
+// the end of that chain: two registers with different roots address different objects, because a view or a mutable
+// borrow is exclusive.
+struct Info {
+  defs: List<Int>,
+  source: List<Int>,
+  offset: List<Int>,
+  // the list header a register was loaded from as its data pointer, when it is assigned once
+  header_of: List<Int>,
+  // registers assigned once, by a literal
+  known: List<Bool>,
+  value: List<Int>,
+}
+
+fn function_info(f: view ir.Function) -> Info {
+  var defs = List<Int>.new()
+  var source = List<Int>.new()
+  var offset = List<Int>.new()
+  var header_of = List<Int>.new()
+  var known = List<Bool>.new()
+  var value = List<Int>.new()
+  for r in 0..f.registers {
+    known.push(false)
+    value.push(0)
+    defs.push(if r < f.params { 1 } else { 0 })
+    source.push(-1)
+    offset.push(0)
+    header_of.push(-1)
+  }
+  for b in 0..f.blocks.len() {
+    for i in f.blocks.at(b).insts {
+      if i.d >= 0 && i.d < f.registers { defs.set(i.d, defs.at(i.d) + 1) }
+    }
+  }
+  for b in 0..f.blocks.len() {
+    for i in f.blocks.at(b).insts {
+      if i.d < 0 || i.d >= f.registers || defs.at(i.d) != 1 || i.a < 0 || i.a >= f.registers { continue }
+      if i.kind == ir.Kind.Mov {
+        source.set(i.d, i.a)
+        offset.set(i.d, 0)
+      } else if i.kind == ir.Kind.Lea {
+        source.set(i.d, i.a)
+        offset.set(i.d, i.n)
+      } else if i.kind == ir.Kind.LoadHeader && i.n == 0 {
+        header_of.set(i.d, i.a)
+      }
+    }
+  }
+  for b in 0..f.blocks.len() {
+    for i in f.blocks.at(b).insts {
+      if i.kind == ir.Kind.Const && i.d >= 0 && i.d < f.registers && defs.at(i.d) == 1 {
+        known.set(i.d, true)
+        value.set(i.d, i.n)
+      }
+    }
+  }
+  return Info { defs: move defs, source: move source, offset: move offset, header_of: move header_of, known: move known, value: move value }
+}
+
+struct Place { root: Int, offset: Int }
+
+fn place(info: view Info, register: Int, extra: Int) -> Place {
+  var r = register
+  var total = extra
+  var steps = 0
+  while r >= 0 && r < info.source.len() && info.source.at(r) >= 0 && steps < 64 {
+    total = total + info.offset.at(r)
+    r = info.source.at(r)
+    steps = steps + 1
+  }
+  return Place { root: r, offset: total }
+}
+
+// Which list an element access belongs to: the root of the header its data pointer was loaded from. Two lists that
+// are both reachable in one function never share storage (a mutable borrow is exclusive), so accesses with different
+// identities do not overlap. -1: not known.
+fn identity(info: view Info, base: Int) -> Int {
+  if base < 0 { return -1 }
+  let p = place(info, base, 0).root
+  if p < 0 || p >= info.header_of.len() || info.header_of.at(p) < 0 { return -1 }
+  return place(info, info.header_of.at(p), 0).root
+}
+
+// can a store of `width` bytes at [register+n] (unknown offset when `indexed`) overlap the word at the place?
+fn overlaps(info: view Info, store: view ir.Inst, target: view Place) -> Bool {
+  var width = 8
+  if store.kind == ir.Kind.Store8 { width = 1 }
+  if store.kind == ir.Kind.StoreIndexed {
+    return place(info, store.a, 0).root == target.root
+  }
+  let at = place(info, store.a, store.n)
+  if at.root != target.root { return false }
+  return at.offset < target.offset + 8 && target.offset < at.offset + width
+}
+
+// ---------- redundancy table ----------
+
+struct Value {
+  key: String,
+  holder: Int,
+  a: Int,
+  b: Int,
+  c: Int,
+  // 0: a computation from registers, 1: a load of a header word, 2: any other load
+  memory: Int,
+  root: Int,
+  offset: Int,
+}
+
+struct Table {
+  values: List<Value>,
+  from: List<Int>,
+  to: List<Int>,
+  // registers that hold a literal at this point
+  literal_reg: List<Int>,
+  literal: List<Int>,
+}
+
+fn empty_table() -> Table {
+  return Table {
+    values: List<Value>.new(), from: List<Int>.new(), to: List<Int>.new(), literal_reg: List<Int>.new(),
+    literal: List<Int>.new(),
+  }
+}
+
+fn copy_table(t: view Table) -> Table {
+  var out = empty_table()
+  for v in t.values {
+    out.values.push(Value {
+      key: String.from(v.key), holder: v.holder, a: v.a, b: v.b, c: v.c, memory: v.memory, root: v.root,
+      offset: v.offset,
+    })
+  }
+  for k in 0..t.from.len() {
+    out.from.push(t.from.at(k))
+    out.to.push(t.to.at(k))
+  }
+  for k in 0..t.literal_reg.len() {
+    out.literal_reg.push(t.literal_reg.at(k))
+    out.literal.push(t.literal.at(k))
+  }
+  return out
+}
+
+fn kill_register(t: mut Table, r: Int) {
+  var kept = List<Value>.new()
+  while t.values.len() > 0 {
+    let v = t.values.pop()
+    if v.holder == r || v.a == r || v.b == r || v.c == r { continue }
+    kept.push(move v)
+  }
+  while kept.len() > 0 { t.values.push(kept.pop()) }
+  var from = List<Int>.new()
+  var to = List<Int>.new()
+  for k in 0..t.from.len() {
+    if t.from.at(k) == r || t.to.at(k) == r { continue }
+    from.push(t.from.at(k))
+    to.push(t.to.at(k))
+  }
+  t.from = move from
+  t.to = move to
+  var regs = List<Int>.new()
+  var lits = List<Int>.new()
+  for k in 0..t.literal_reg.len() {
+    if t.literal_reg.at(k) == r { continue }
+    regs.push(t.literal_reg.at(k))
+    lits.push(t.literal.at(k))
+  }
+  t.literal_reg = move regs
+  t.literal = move lits
+}
+
+// forget the loads a store (or, with `everything`, any effect) may change
+fn kill_memory(t: mut Table, everything: Bool, info: view Info, store: view ir.Inst) {
+  var kept = List<Value>.new()
+  while t.values.len() > 0 {
+    let v = t.values.pop()
+    var drop = false
+    if v.memory == 2 {
+      let mine = identity(info, store.a)
+      if everything || mine < 0 || v.root < 0 || mine == v.root { drop = true }
+    }
+    if v.memory == 1 {
+      if everything { drop = true }
+      else if overlaps(info, store, Place { root: v.root, offset: v.offset }) { drop = true }
+    }
+    if !drop { kept.push(move v) }
+  }
+  while kept.len() > 0 { t.values.push(kept.pop()) }
+}
+
+// the key of an instruction that can be shared, "" for the others
+fn token(info: view Info, t: view Table, r: Int) -> String {
+  if r >= 0 && r < info.known.len() && info.known.at(r) { return "#{info.value.at(r)}" }
+  for k in 0..t.literal_reg.len() {
+    if t.literal_reg.at(k) == r { return "#{t.literal.at(k)}" }
+  }
+  return "{r}"
+}
+
+// a register assigned once by a literal stands for the literal, so two such registers compare equal
+fn key_of(i: view ir.Inst, info: view Info, t: view Table) -> String {
+  match i.kind {
+    Binary => { return "B {i.name} {token(info, t, i.a)} {token(info, t, i.b)}" }
+    Number => {
+      if quiet_number(i.name) { return "N {i.name} {i.a} {i.b}" }
+      return String.new()
+    }
+    Lea => { return "E {i.a} {i.n}" }
+    LeaIndexed => { return "I {i.a} {token(info, t, i.b)} {i.n}" }
+    LoadHeader => { return "H {i.a} {i.n}" }
+    Load => { return "L {i.a} {i.n}" }
+    LoadIndexed => { return "X {i.a} {token(info, t, i.b)} {i.n}" }
+    Load8 => { return "8 {i.a} {i.n}" }
+    Check => { return "C {token(info, t, i.a)} {token(info, t, i.b)}" }
+    CheckNonEmpty => { return "Z {i.a}" }
+    _ => { return String.new() }
+  }
+}
+
+fn find(t: view Table, key: view String) -> Int {
+  for k in 0..t.values.len() {
+    if t.values.at(k).key == key { return k }
+  }
+  return -1
+}
+
+fn cse_block(f: mut ir.Function, b: Int, t: mut Table, info: view Info) {
+  let count = f.blocks.at(b).insts.len()
+  var drop = List<Bool>.new()
+  var any = false
+  for k in 0..count {
+    var dropped = false
+    var shared = false
+    for p in 0..t.from.len() { substitute(f.blocks.at(b).insts.at(k), t.from.at(p), t.to.at(p)) }
+    var key = String.new()
+    var replace_with = -1
+    var drop_it = false
+    if true {
+      let i = f.blocks.at(b).insts.at(k)
+      if clobbers_all(i) { kill_memory(t, true, info, i) }
+      else if is_store(i) { kill_memory(t, false, info, i) }
+      key = key_of(i, info, t)
+      if key.len() > 0 {
+        let found = find(t, key)
+        if found >= 0 {
+          let holder = t.values.at(found).holder
+          if i.d < 0 || holder == i.d { drop_it = true }
+          else { replace_with = holder }
+          shared = true
+        }
+      }
+    }
+    if replace_with >= 0 {
+      let d = f.blocks.at(b).insts.at(k).d
+      f.blocks.at(b).insts.set(k, mov(d, replace_with))
+    }
+    dropped = drop_it
+    let now = f.blocks.at(b).insts.at(k)
+    if dropped {
+      any = true
+      drop.push(true)
+      continue
+    }
+    drop.push(false)
+    if now.d >= 0 { kill_register(t, now.d) }
+    if now.kind == ir.Kind.Const && now.d >= 0 {
+      t.literal_reg.push(now.d)
+      t.literal.push(now.n)
+    }
+    if now.kind == ir.Kind.Mov {
+      if now.a != now.d && now.a >= 0 {
+        t.from.push(now.d)
+        t.to.push(now.a)
+        for q in 0..t.literal_reg.len() {
+          if t.literal_reg.at(q) == now.a {
+            t.literal_reg.push(now.d)
+            t.literal.push(t.literal.at(q))
+            break
+          }
+        }
+      }
+    } else if !shared && key.len() > 0 && t.values.len() < MAX_TABLE {
+      let operands = reads(now)
+      var self_use = false
+      for r in operands { if r == now.d { self_use = true } }
+      if !self_use {
+        var memory = 0
+        var root = -1
+        var offset = 0
+        if now.kind == ir.Kind.LoadHeader {
+          memory = 1
+          let at = place(info, now.a, now.n)
+          root = at.root
+          offset = at.offset
+        } else if reader(now) {
+          memory = 2
+          root = identity(info, now.a)
+        }
+        t.values.push(Value {
+          key: String.from(key), holder: now.d, a: now.a, b: now.b, c: now.c, memory: memory, root: root, offset: offset,
+        })
+      }
+    }
+  }
+  match f.blocks.at(b).term {
+    Branch(test, yes, no) => {
+      for p in 0..t.from.len() {
+        if test == t.from.at(p) { f.blocks.at(b).term = ir.Term.Branch(t.to.at(p), yes, no) }
+      }
+    }
+    Return(r) => {
+      for p in 0..t.from.len() {
+        if r == t.from.at(p) { f.blocks.at(b).term = ir.Term.Return(t.to.at(p)) }
+      }
+    }
+    _ => {}
+  }
+  if !any { return }
+  var kept = List<ir.Inst>.new()
+  var at = count
+  while f.blocks.at(b).insts.len() > 0 {
+    let i = f.blocks.at(b).insts.pop()
+    at = at - 1
+    if !drop.at(at) { kept.push(move i) }
+  }
+  while kept.len() > 0 { f.blocks.at(b).insts.push(kept.pop()) }
+}
+
+fn predecessors(f: view ir.Function) -> List<List<Int>> {
+  var pred = List<List<Int>>.new()
+  for b in 0..f.blocks.len() { pred.push(List<Int>.new()) }
+  for b in 0..f.blocks.len() {
+    match f.blocks.at(b).term {
+      Jump(to) => { pred.at(to).push(b) }
+      Branch(_, yes, no) => {
+        pred.at(yes).push(b)
+        if no != yes { pred.at(no).push(b) }
+      }
+      _ => {}
+    }
+  }
+  return pred
+}
+
+fn successors(term: view ir.Term) -> (Int, Int) {
+  match term {
+    Jump(to) => { return (to, -1) }
+    Branch(_, yes, no) => { return (yes, no) }
+    _ => { return (-1, -1) }
+  }
+}
+
+fn eliminate_redundancy(f: mut ir.Function) {
+  let info = function_info(f)
+  let pred = predecessors(f)
+  var seen = List<Bool>.new()
+  for b in 0..f.blocks.len() { seen.push(false) }
+  for root in 0..f.blocks.len() {
+    if root != 0 && pred.at(root).len() == 1 && pred.at(root).at(0) != root { continue }
+    var pending = List<Int>.new()
+    var tables = List<Table>.new()
+    pending.push(root)
+    tables.push(empty_table())
+    while pending.len() > 0 {
+      let b = pending.pop()
+      var table = tables.pop()
+      if seen.at(b) { continue }
+      seen.set(b, true)
+      cse_block(f, b, table, info)
+      let edges = successors(f.blocks.at(b).term)
+      var children = List<Int>.new()
+      for next in [edges.0, edges.1] {
+        if next >= 0 && next != b && pred.at(next).len() == 1 && !seen.at(next) { children.push(next) }
+      }
+      for k in 0..children.len() {
+        pending.push(children.at(k))
+        tables.push(copy_table(table))
+      }
+    }
+  }
+}
+
+// ---------- liveness ----------
+
+fn live_in_sets(f: view ir.Function, pred: view List<List<Int>>) -> List<List<Bool>> {
+  var incoming = List<List<Bool>>.new()
+  for b in 0..f.blocks.len() {
+    var none = List<Bool>.new()
+    for r in 0..f.registers { none.push(false) }
+    incoming.push(move none)
+  }
+  var changed = true
+  while changed {
+    changed = false
+    for offset in 1..(f.blocks.len() + 1) {
+      let b = f.blocks.len() - offset
+      let block = f.blocks.at(b)
+      var live = List<Bool>.new()
+      for r in 0..f.registers { live.push(false) }
+      let edges = successors(block.term)
+      for next in [edges.0, edges.1] {
+        if next < 0 { continue }
+        for r in 0..f.registers { if incoming.at(next).at(r) { live.set(r, true) } }
+      }
+      match block.term {
+        Branch(test, _, _) => { live.set(test, true) }
+        Return(r) => { if r >= 0 { live.set(r, true) } }
+        _ => {}
+      }
+      for step in 1..(block.insts.len() + 1) {
+        let i = block.insts.at(block.insts.len() - step)
+        if i.d >= 0 { live.set(i.d, false) }
+        for r in reads(i) { live.set(r, true) }
+      }
+      for r in 0..f.registers {
+        if live.at(r) != incoming.at(b).at(r) { changed = true }
+      }
+      incoming.set(b, move live)
+    }
+  }
+  return incoming
+}
+
+// ---------- loops ----------
+
+struct Loop {
+  header: Int,
+  entry: Int,
+  inside: List<Bool>,
+  size: Int,
+}
+
+// The loops with one entry edge from a block that ends in a plain jump. A back edge goes to a block that is not
+// later in the layout; any block of the body that can be entered from outside makes the loop irreducible: skipped.
+fn find_loops(f: view ir.Function, pred: view List<List<Int>>) -> List<Loop> {
+  var out = List<Loop>.new()
+  var headers = List<Int>.new()
+  for b in 0..f.blocks.len() {
+    let edges = successors(f.blocks.at(b).term)
+    for next in [edges.0, edges.1] {
+      if next >= 1 && next <= b {
+        var known = false
+        for h in headers { if h == next { known = true } }
+        if !known { headers.push(next) }
+      }
+    }
+  }
+  for h in headers {
+    var inside = List<Bool>.new()
+    for b in 0..f.blocks.len() { inside.push(false) }
+    inside.set(h, true)
+    var body = List<Int>.new()
+    for p in pred.at(h) {
+      if p >= h && !inside.at(p) {
+        inside.set(p, true)
+        body.push(p)
+      }
+    }
+    var k = 0
+    var bad = false
+    while k < body.len() {
+      let b = body.at(k)
+      if b == 0 { bad = true }
+      for p in pred.at(b) {
+        if !inside.at(p) {
+          inside.set(p, true)
+          body.push(p)
+        }
+      }
+      k = k + 1
+    }
+    if bad { continue }
+    // exactly one edge from outside, into the header
+    var entry = -1
+    var outside = 0
+    for p in pred.at(h) { if !inside.at(p) { entry = p; outside = outside + 1 } }
+    if outside != 1 { continue }
+    var closed = true
+    var size = 0
+    for b in 0..f.blocks.len() {
+      if !inside.at(b) { continue }
+      size = size + 1
+      if b == h { continue }
+      for p in pred.at(b) { if !inside.at(p) { closed = false } }
+    }
+    if !closed { continue }
+    match f.blocks.at(entry).term {
+      Jump(to) => { if to != h { continue } }
+      _ => { continue }
+    }
+    out.push(Loop { header: h, entry: entry, inside: move inside, size: size })
+  }
+  return out
+}
+
+// the header can be run twice in a row: it reads and computes, nothing more
+fn repeatable(block: view ir.Block) -> Bool {
+  if block.insts.len() > 12 { return false }
+  for i in block.insts {
+    if !(quiet(i) || reader(i) || i.kind == ir.Kind.Loc) { return false }
+  }
+  return true
+}
+
+struct Move { block: Int, index: Int }
+
+// Moves what can leave the loop. Returns true when the function changed.
+fn hoist(f: mut ir.Function, lp: view Loop, pred: view List<List<Int>>, live_in: view List<List<Bool>>,
+    info: view Info) -> Bool {
+  let h = lp.header
+  var guarded = false
+  var exit = -1
+  var test = -1
+  var enter_first = true
+  match f.blocks.at(h).term {
+    Jump(to) => { if !lp.inside.at(to) { return false } }
+    Branch(t, yes, no) => {
+      let yes_in = lp.inside.at(yes)
+      let no_in = lp.inside.at(no)
+      if yes_in == no_in { return false }
+      guarded = true
+      test = t
+      if yes_in { exit = no } else { exit = yes; enter_first = false }
+    }
+    _ => { return false }
+  }
+  if guarded && !repeatable(f.blocks.at(h)) { return false }
+
+  // writes inside the loop, per register
+  var inner = List<Int>.new()
+  for r in 0..f.registers { inner.push(0) }
+  var memory_free = true
+  var stores = List<Move>.new()
+  for b in 0..f.blocks.len() {
+    if !lp.inside.at(b) { continue }
+    for k in 0..f.blocks.at(b).insts.len() {
+      let i = f.blocks.at(b).insts.at(k)
+      if i.d >= 0 { inner.set(i.d, inner.at(i.d) + 1) }
+      if clobbers_all(i) { memory_free = false }
+      if is_store(i) { stores.push(Move { block: b, index: k }) }
+    }
+  }
+
+  // the first-iteration path: the header, then blocks entered only from the previous one by a plain jump
+  var path = List<Int>.new()
+  path.push(h)
+  var current = h
+  var growing = true
+  while growing {
+    growing = false
+    var next = -1
+    match f.blocks.at(current).term {
+      Jump(to) => { next = to }
+      Branch(_, yes, no) => {
+        if current == h { next = if enter_first { yes } else { no } }
+      }
+      _ => {}
+    }
+    if next >= 0 && next != h && lp.inside.at(next) && pred.at(next).len() == 1 {
+      var again = false
+      for p in path { if p == next { again = true } }
+      if !again {
+        path.push(next)
+        current = next
+        growing = true
+      }
+    }
+  }
+  var on_path = List<Bool>.new()
+  for b in 0..f.blocks.len() { on_path.push(false) }
+  for p in path { on_path.set(p, true) }
+
+  var moved = List<List<Bool>>.new()
+  for b in 0..f.blocks.len() {
+    var marks = List<Bool>.new()
+    if lp.inside.at(b) { for k in 0..f.blocks.at(b).insts.len() { marks.push(false) } }
+    moved.push(move marks)
+  }
+  var order = List<Move>.new()
+  var rounds = 0
+  var progress = true
+  while progress && rounds < 8 {
+    progress = false
+    rounds = rounds + 1
+    var barrier = false
+    // the blocks of the first-iteration path in order, then the others
+    var sequence = List<Int>.new()
+    for p in path { sequence.push(p) }
+    for b in 0..f.blocks.len() { if lp.inside.at(b) && !on_path.at(b) { sequence.push(b) } }
+    for b in sequence {
+      let in_path = on_path.at(b)
+      for k in 0..f.blocks.at(b).insts.len() {
+        if moved.at(b).at(k) { continue }
+        let i = f.blocks.at(b).insts.at(k)
+        if i.kind == ir.Kind.Loc { continue }
+        var ready = true
+        for r in reads(i) { if inner.at(r) != 0 { ready = false } }
+        var go = false
+        if ready && i.d >= 0 && inner.at(i.d) == 1 && !live_in.at(h).at(i.d) {
+          if quiet(i) { go = true }
+          else if i.kind == ir.Kind.LoadHeader && memory_free {
+            let at = place(info, i.a, i.n)
+            var clash = false
+            for s in stores {
+              if overlaps(info, f.blocks.at(s.block).insts.at(s.index), at) { clash = true }
+            }
+            go = !clash
+          } else if i.kind == ir.Kind.Binary && loud_binary(i.name) && in_path && !barrier { go = true }
+        }
+        if ready && i.d < 0 && in_path && !barrier && (i.kind == ir.Kind.Check || i.kind == ir.Kind.CheckNonEmpty) {
+          go = true
+        }
+        if go {
+          moved.at(b).set(k, true)
+          order.push(Move { block: b, index: k })
+          if i.d >= 0 { inner.set(i.d, 0) }
+          progress = true
+        } else if in_path && !(quiet(i) || reader(i)) {
+          barrier = true
+        }
+      }
+    }
+  }
+  if order.len() == 0 { return false }
+
+  // the header as it is now: the guard repeats it before anything leaves
+  var header_copy = List<ir.Inst>.new()
+  for i in f.blocks.at(h).insts { header_copy.push(copy_inst(i)) }
+  var pulled = List<ir.Inst>.new()
+  // a checked operation that moves takes the position mark in front of it, which the panic message reports
+  var last_mark = -1
+  for m in order {
+    let moving = f.blocks.at(m.block).insts.at(m.index)
+    var failing = moving.kind == ir.Kind.Check || moving.kind == ir.Kind.CheckNonEmpty
+    if moving.kind == ir.Kind.Binary && loud_binary(moving.name) { failing = true }
+    if failing {
+      var p = m.index
+      while p > 0 {
+        p = p - 1
+        let before = f.blocks.at(m.block).insts.at(p)
+        if before.kind != ir.Kind.Loc { continue }
+        if before.n != last_mark {
+          pulled.push(copy_inst(before))
+          last_mark = before.n
+        }
+        break
+      }
+    }
+    pulled.push(copy_inst(moving))
+  }
+  for b in 0..f.blocks.len() {
+    if !lp.inside.at(b) { continue }
+    var kept = List<ir.Inst>.new()
+    var at = f.blocks.at(b).insts.len()
+    while f.blocks.at(b).insts.len() > 0 {
+      let i = f.blocks.at(b).insts.pop()
+      at = at - 1
+      if !moved.at(b).at(at) { kept.push(move i) }
+    }
+    while kept.len() > 0 { f.blocks.at(b).insts.push(kept.pop()) }
+  }
+
+  let entry = lp.entry
+  if !guarded {
+    for i in pulled { f.blocks.at(entry).insts.push(copy_inst(i)) }
+    return true
+  }
+  // guard: the entry repeats the header test and runs the moved code only when the first iteration runs
+  for i in header_copy { f.blocks.at(entry).insts.push(copy_inst(i)) }
+  var fresh = List<ir.Block>.new()
+  var old = List<ir.Block>.new()
+  while f.blocks.len() > 0 { old.push(f.blocks.pop()) }
+  var index = 0
+  while old.len() > 0 {
+    var block = old.pop()
+    if index == h {
+      var guard_block = ir.Block { insts: List<ir.Inst>.new(), term: ir.Term.Jump(h + 1) }
+      for i in pulled { guard_block.insts.push(copy_inst(i)) }
+      fresh.push(move guard_block)
+    }
+    match block.term {
+      Jump(to) => { block.term = ir.Term.Jump(if to >= h { to + 1 } else { to }) }
+      Branch(t, yes, no) => {
+        block.term = ir.Term.Branch(t, if yes >= h { yes + 1 } else { yes }, if no >= h { no + 1 } else { no })
+      }
+      _ => {}
+    }
+    fresh.push(move block)
+    index = index + 1
+  }
+  f.blocks = move fresh
+  let at_entry = if entry >= h { entry + 1 } else { entry }
+  let outside = if exit >= h { exit + 1 } else { exit }
+  if enter_first { f.blocks.at(at_entry).term = ir.Term.Branch(test, h, outside) }
+  else { f.blocks.at(at_entry).term = ir.Term.Branch(test, outside, h) }
+  return true
+}
+
+fn move_invariants(f: mut ir.Function) -> Bool {
+  var changed = false
+  var round = 0
+  while round < MAX_ROUNDS {
+    round = round + 1
+    if f.blocks.len() < 3 || f.registers * f.blocks.len() > MAX_STATE { return changed }
+    let pred = predecessors(f)
+    let loops = find_loops(f, pred)
+    if loops.len() == 0 { return changed }
+    let info = function_info(f)
+    let live_in = live_in_sets(f, pred)
+    // inner loops first: what leaves them can leave the outer loops in the next round
+    var done = List<Bool>.new()
+    for k in 0..loops.len() { done.push(false) }
+    var progressed = false
+    for step in 0..loops.len() {
+      var best = -1
+      for k in 0..loops.len() {
+        if !done.at(k) && (best < 0 || loops.at(k).size < loops.at(best).size) { best = k }
+      }
+      done.set(best, true)
+      if hoist(f, loops.at(best), pred, live_in, info) {
+        progressed = true
+        break
+      }
+    }
+    if !progressed { return changed }
+    changed = true
+  }
+  return changed
+}
+
+// ---------- versioning of counted loops ----------
+//
+// A loop `while k < L` that counts from a non-negative literal by one, whose body computes indices and offsets as
+// `k * c + b` from values that do not change in the loop, runs in two copies. A guard in front of them checks, with
+// arithmetic that cannot fail, that every such value stays small (so no checked operation on them can overflow) and
+// that every bounds check on them passes at both ends of the range of k. The copy chosen when the guard holds drops
+// those checks and uses the plain operations; the other copy is the original loop, so every other case behaves as
+// before.
+
+// leaves are limited to this magnitude: sums of a few leaves times a counter stay far below the 63-bit range
+const SMALL: Int = 134217728
+const SMALL_LITERAL: Int = 1048576
+
+// reg >= 0: a register that the loop does not write; otherwise the literal `value`
+struct Term { reg: Int, value: Int, sign: Int }
+
+struct Affine { ok: Bool, scaled: Bool, coef: Term, base: List<Term> }
+
+fn unknown() -> Affine {
+  return Affine { ok: false, scaled: false, coef: Term { reg: -1, value: 0, sign: 1 }, base: List<Term>.new() }
+}
+
+fn copy_affine(a: view Affine) -> Affine {
+  var base = List<Term>.new()
+  for t in a.base { base.push(Term { reg: t.reg, value: t.value, sign: t.sign }) }
+  return Affine {
+    ok: a.ok, scaled: a.scaled, coef: Term { reg: a.coef.reg, value: a.coef.value, sign: a.coef.sign },
+    base: move base,
+  }
+}
+
+fn combine(x: view Affine, y: view Affine, sign: Int) -> Affine {
+  if !x.ok || !y.ok || (x.scaled && y.scaled) || x.base.len() + y.base.len() > 6 { return unknown() }
+  var out = copy_affine(x)
+  if y.scaled {
+    out.scaled = true
+    out.coef = Term { reg: y.coef.reg, value: y.coef.value, sign: y.coef.sign * sign }
+  }
+  for t in y.base { out.base.push(Term { reg: t.reg, value: t.value, sign: t.sign * sign }) }
+  return out
+}
+
+struct Counter { k: Int, limit: Int, start: Int, bound: Int, update: Int, block: Int }
+
+fn literal_of(consts: view List<Option<Int>>, r: Int) -> Option<Int> {
+  match consts.at(r) {
+    Some(n) => { return Some(n) }
+    None => { return None }
+  }
+}
+
+// The literal a register holds when the loop is entered: the last assignment on the straight path into the loop, or
+// the only assignment in the function. -1 when it is not a literal (or negative).
+fn literal_before(f: view ir.Function, lp: view Loop, pred: view List<List<Int>>, consts: view List<Option<Int>>,
+    r: Int) -> Int {
+  var at = lp.entry
+  var steps = 0
+  while steps < 8 {
+    steps = steps + 1
+    var p = f.blocks.at(at).insts.len()
+    while p > 0 {
+      p = p - 1
+      let i = f.blocks.at(at).insts.at(p)
+      if i.d != r { continue }
+      if i.kind == ir.Kind.Const { return i.n }
+      if i.kind == ir.Kind.Mov {
+        match literal_of(consts, i.a) {
+          Some(n) => { return n }
+          None => { return -1 }
+        }
+      }
+      return -1
+    }
+    if pred.at(at).len() != 1 || lp.inside.at(pred.at(at).at(0)) { break }
+    at = pred.at(at).at(0)
+  }
+  match literal_of(consts, r) {
+    Some(n) => { return n }
+    None => { return -1 }
+  }
+}
+
+fn counter_of(f: view ir.Function, lp: view Loop, pred: view List<List<Int>>, consts: view List<Option<Int>>) -> Option<Counter> {
+  let h = lp.header
+  let header = f.blocks.at(h)
+  if header.insts.len() == 0 { return None }
+  var test = -1
+  match header.term {
+    Branch(t, yes, no) => {
+      if !lp.inside.at(yes) || lp.inside.at(no) { return None }
+      test = t
+    }
+    _ => { return None }
+  }
+  let last = header.insts.at(header.insts.len() - 1)
+  if last.kind != ir.Kind.Binary || last.name != "Lt" || last.d != test { return None }
+  let k = last.a
+  let limit = last.b
+  if k < 0 || limit < 0 || k == limit { return None }
+  // the counter: one update in the loop, and a literal initial value assigned on the straight path into the loop
+  var inside_defs = 0
+  var update_block = -1
+  var update_at = -1
+  for b in 0..f.blocks.len() {
+    if !lp.inside.at(b) { continue }
+    for p in 0..f.blocks.at(b).insts.len() {
+      let i = f.blocks.at(b).insts.at(p)
+      if i.d == limit { return None }
+      if i.d == k {
+        inside_defs = inside_defs + 1
+        update_block = b
+        update_at = p
+      }
+    }
+  }
+  if inside_defs != 1 || k < f.params { return None }
+  let start = literal_before(f, lp, pred, consts, k)
+  if start < 0 || start > SMALL_LITERAL { return None }
+  let bound = literal_before(f, lp, pred, consts, limit)
+  // the update closes the iteration: `t = k + 1; k = t` or `k = k + 1` at the end of a block that jumps to the header
+  let block = f.blocks.at(update_block)
+  match block.term {
+    Jump(to) => { if to != h { return None } }
+    _ => { return None }
+  }
+  var step_at = update_at
+  if block.insts.at(update_at).kind == ir.Kind.Mov {
+    if update_at != block.insts.len() - 1 || update_at == 0 { return None }
+    let t = block.insts.at(update_at).a
+    step_at = update_at - 1
+    if block.insts.at(step_at).d != t { return None }
+  } else if update_at != block.insts.len() - 1 { return None }
+  let step = block.insts.at(step_at)
+  if step.kind != ir.Kind.Binary || step.a != k { return None }
+  if step.name != "AddU" && step.name != "Add" && step.name != "WAdd" { return None }
+  match literal_of(consts, step.b) {
+    Some(one) => { if one != 1 { return None } }
+    None => { return None }
+  }
+  return Some(Counter { k: k, limit: limit, start: start, bound: bound, update: step_at, block: update_block })
+}
+
+fn leaf(consts: view List<Option<Int>>, r: Int) -> Affine {
+  var a = unknown()
+  a.ok = true
+  match literal_of(consts, r) {
+    Some(n) => {
+      if n > SMALL_LITERAL || n < 0 - SMALL_LITERAL { return unknown() }
+      a.base.push(Term { reg: -1, value: n, sign: 1 })
+    }
+    None => { a.base.push(Term { reg: r, value: 0, sign: 1 }) }
+  }
+  return a
+}
+
+fn is_counter(a: view Affine) -> Bool {
+  return a.ok && a.scaled && a.coef.reg < 0 && a.coef.value == 1 && a.coef.sign == 1 && a.base.len() == 0
+}
+
+fn is_leaf(a: view Affine) -> Bool {
+  return a.ok && !a.scaled && a.base.len() == 1
+}
+
+fn form_of(r: Int, c: view Counter, inner: view List<Int>, forms: view List<Affine>,
+    consts: view List<Option<Int>>) -> Affine {
+  if r == c.k {
+    var a = unknown()
+    a.ok = true
+    a.scaled = true
+    a.coef = Term { reg: -1, value: 1, sign: 1 }
+    return a
+  }
+  if inner.at(r) == 0 { return leaf(consts, r) }
+  if literal_of(consts, r).is_some() { return leaf(consts, r) }
+  return copy_affine(forms.at(r))
+}
+
+fn emit_const(out: mut List<ir.Inst>, f: mut ir.Function, n: Int) -> Int {
+  let d = f.registers
+  f.registers = f.registers + 1
+  out.push(ir.Inst { kind: ir.Kind.Const, d: d, a: -1, b: -1, c: -1, n: n, name: String.new(), args: List<Int>.new() })
+  return d
+}
+
+fn emit_binary(out: mut List<ir.Inst>, f: mut ir.Function, name: view String, a: Int, b: Int) -> Int {
+  let d = f.registers
+  f.registers = f.registers + 1
+  out.push(ir.Inst { kind: ir.Kind.Binary, d: d, a: a, b: b, c: -1, n: 0, name: String.from(name), args: List<Int>.new() })
+  return d
+}
+
+fn term_register(t: view Term, out: mut List<ir.Inst>, f: mut ir.Function) -> Int {
+  if t.reg >= 0 { return t.reg }
+  return emit_const(out, f, t.value)
+}
+
+// the value of the form when the counter is `at`, computed without any failure
+fn evaluate(a: view Affine, at: Int, out: mut List<ir.Inst>, f: mut ir.Function) -> Int {
+  var sum = emit_const(out, f, 0)
+  if a.scaled {
+    let scale = term_register(a.coef, out, f)
+    let product = emit_binary(out, f, "WMul", scale, at)
+    sum = emit_binary(out, f, if a.coef.sign < 0 { "WSub" } else { "WAdd" }, sum, product)
+  }
+  for t in a.base {
+    let r = term_register(t, out, f)
+    sum = emit_binary(out, f, if t.sign < 0 { "WSub" } else { "WAdd" }, sum, r)
+  }
+  return sum
+}
+
+fn insert_blocks(f: mut ir.Function, at: Int, count: Int) {
+  var old = List<ir.Block>.new()
+  while f.blocks.len() > 0 { old.push(f.blocks.pop()) }
+  var fresh = List<ir.Block>.new()
+  var index = 0
+  while old.len() > 0 {
+    var block = old.pop()
+    if index == at {
+      for k in 0..count { fresh.push(ir.Block { insts: List<ir.Inst>.new(), term: ir.Term.Unreachable }) }
+    }
+    match block.term {
+      Jump(to) => { block.term = ir.Term.Jump(if to >= at { to + count } else { to }) }
+      Branch(t, yes, no) => {
+        block.term = ir.Term.Branch(t, if yes >= at { yes + count } else { yes }, if no >= at { no + count } else { no })
+      }
+      _ => {}
+    }
+    fresh.push(move block)
+    index = index + 1
+  }
+  if at >= index { for k in 0..count { fresh.push(ir.Block { insts: List<ir.Inst>.new(), term: ir.Term.Unreachable }) } }
+  f.blocks = move fresh
+}
+
+struct Edit { block: Int, index: Int, check: Bool }
+
+fn version(f: mut ir.Function, lp: view Loop, loops: view List<Loop>, pred: view List<List<Int>>,
+    live_in: view List<List<Bool>>, info: view Info, consts: view List<Option<Int>>) -> Bool {
+  let h = lp.header
+  // innermost loops only, and small ones
+  var blocks = 0
+  var count = 0
+  for other in loops {
+    if other.header != h && lp.inside.at(other.header) { return false }
+  }
+  for b in 0..f.blocks.len() {
+    if lp.inside.at(b) {
+      blocks = blocks + 1
+      count = count + f.blocks.at(b).insts.len()
+    }
+  }
+  if blocks > 12 || count > 80 { return false }
+  var counter = Counter { k: -1, limit: -1, start: 0, bound: -1, update: 0, block: 0 }
+  match counter_of(f, lp, pred, consts) {
+    Some(c) => { counter = c }
+    None => { return false }
+  }
+  var inner = List<Int>.new()
+  for r in 0..f.registers { inner.push(0) }
+  for b in 0..f.blocks.len() {
+    if !lp.inside.at(b) { continue }
+    for i in f.blocks.at(b).insts { if i.d >= 0 { inner.set(i.d, inner.at(i.d) + 1) } }
+  }
+  if inner.at(counter.limit) != 0 { return false }
+  // the guard costs a few dozen instructions: only for loops that are long, which a bound that is assigned once
+  // (a length, a parameter, a literal over 64) suggests
+  if info.defs.at(counter.limit) > 1 { return false }
+  if counter.bound >= 0 && counter.bound < 64 { return false }
+  var forms = List<Affine>.new()
+  for r in 0..f.registers { forms.push(unknown()) }
+  var round = 0
+  var changed = true
+  while changed && round < 4 {
+    changed = false
+    round = round + 1
+    for b in 0..f.blocks.len() {
+      if !lp.inside.at(b) { continue }
+      for p in 0..f.blocks.at(b).insts.len() {
+        let i = f.blocks.at(b).insts.at(p)
+        if i.d < 0 || i.d == counter.k || inner.at(i.d) != 1 || live_in.at(h).at(i.d) { continue }
+        if b == counter.block && p >= counter.update { continue }
+        if forms.at(i.d).ok { continue }
+        var result = unknown()
+        if i.kind == ir.Kind.Mov {
+          result = form_of(i.a, counter, inner, forms, consts)
+        } else if i.kind == ir.Kind.Binary {
+          let x = form_of(i.a, counter, inner, forms, consts)
+          let y = form_of(i.b, counter, inner, forms, consts)
+          if i.name == "Add" || i.name == "AddU" || i.name == "WAdd" { result = combine(x, y, 1) }
+          else if i.name == "Sub" || i.name == "SubU" || i.name == "WSub" { result = combine(x, y, 0 - 1) }
+          else if i.name == "Mul" || i.name == "MulU" || i.name == "WMul" {
+            if is_counter(x) && is_leaf(y) {
+              result = copy_affine(x)
+              result.coef = Term { reg: y.base.at(0).reg, value: y.base.at(0).value, sign: y.base.at(0).sign }
+            } else if is_counter(y) && is_leaf(x) {
+              result = copy_affine(y)
+              result.coef = Term { reg: x.base.at(0).reg, value: x.base.at(0).value, sign: x.base.at(0).sign }
+            }
+          }
+        }
+        if result.ok {
+          forms.set(i.d, move result)
+          changed = true
+        }
+      }
+    }
+  }
+  // what to change in the copy: the checked operations whose operands are all small, and the bounds checks
+  var edits = List<Edit>.new()
+  var used = List<Affine>.new()
+  var lengths = List<Int>.new()
+  for b in 0..f.blocks.len() {
+    if !lp.inside.at(b) { continue }
+    for p in 0..f.blocks.at(b).insts.len() {
+      let i = f.blocks.at(b).insts.at(p)
+      if b == counter.block && p >= counter.update { continue }
+      if i.kind == ir.Kind.Binary && (i.name == "Add" || i.name == "Sub" || i.name == "Mul") && i.d >= 0 {
+        if forms.at(i.d).ok && inner.at(i.d) == 1 && i.d != counter.k {
+          edits.push(Edit { block: b, index: p, check: false })
+          used.push(copy_affine(forms.at(i.d)))
+          lengths.push(-1)
+        }
+      } else if i.kind == ir.Kind.Check && inner.at(i.b) == 0 && (inner.at(i.a) == 1 || i.a == counter.k) {
+        let form = form_of(i.a, counter, inner, forms, consts)
+        if form.ok && form.base.len() < 6 {
+          edits.push(Edit { block: b, index: p, check: true })
+          used.push(copy_affine(form))
+          lengths.push(i.b)
+        }
+      }
+    }
+  }
+  if edits.len() == 0 { return false }
+
+  // the guard
+  var code = List<ir.Inst>.new()
+  var ok = emit_const(code, f, 1)
+  var seen = List<Int>.new()
+  var leaves = List<Int>.new()
+  leaves.push(counter.limit)
+  for a in used {
+    if a.scaled && a.coef.reg >= 0 { leaves.push(a.coef.reg) }
+    for t in a.base { if t.reg >= 0 { leaves.push(t.reg) } }
+  }
+  let low = emit_const(code, f, 0 - SMALL)
+  let high = emit_const(code, f, SMALL)
+  for r in leaves {
+    var again = false
+    for q in seen { if q == r { again = true } }
+    if again { continue }
+    seen.push(r)
+    let c1 = emit_binary(code, f, "Le", r, high)
+    let c2 = emit_binary(code, f, "Ge", r, low)
+    ok = emit_binary(code, f, "MulU", ok, c1)
+    ok = emit_binary(code, f, "MulU", ok, c2)
+  }
+  let first = emit_const(code, f, counter.start)
+  let one = emit_const(code, f, 1)
+  let zero = emit_const(code, f, 0)
+  let last = emit_binary(code, f, "WSub", counter.limit, one)
+  for k in 0..edits.len() {
+    if !edits.at(k).check { continue }
+    let lo = evaluate(used.at(k), first, code, f)
+    let hi = evaluate(used.at(k), last, code, f)
+    let c1 = emit_binary(code, f, "Ge", lo, zero)
+    let c2 = emit_binary(code, f, "Lt", lo, lengths.at(k))
+    let c3 = emit_binary(code, f, "Ge", hi, zero)
+    let c4 = emit_binary(code, f, "Lt", hi, lengths.at(k))
+    ok = emit_binary(code, f, "MulU", ok, c1)
+    ok = emit_binary(code, f, "MulU", ok, c2)
+    ok = emit_binary(code, f, "MulU", ok, c3)
+    ok = emit_binary(code, f, "MulU", ok, c4)
+  }
+
+  // the structure: the guard before the header, the copy after the last block of the loop
+  let entry = lp.entry
+  var members = List<Int>.new()
+  for b in 0..f.blocks.len() { if lp.inside.at(b) { members.push(b) } }
+  insert_blocks(f, h, 1)
+  var moved = List<Int>.new()
+  for b in members { moved.push(if b >= h { b + 1 } else { b }) }
+  let at_entry = if entry >= h { entry + 1 } else { entry }
+  f.blocks.at(at_entry).term = ir.Term.Jump(h)
+  let after = moved.at(moved.len() - 1) + 1
+  insert_blocks(f, after, moved.len())
+  var copy_of = List<Int>.new()
+  for b in 0..f.blocks.len() { copy_of.push(-1) }
+  for k in 0..moved.len() { copy_of.set(moved.at(k), after + k) }
+  for k in 0..moved.len() {
+    let source = moved.at(k)
+    var insts = List<ir.Inst>.new()
+    for i in f.blocks.at(source).insts { insts.push(copy_inst(i)) }
+    var term = ir.Term.Unreachable
+    match f.blocks.at(source).term {
+      Jump(to) => { term = ir.Term.Jump(if copy_of.at(to) >= 0 { copy_of.at(to) } else { to }) }
+      Branch(t, yes, no) => {
+        term = ir.Term.Branch(t, if copy_of.at(yes) >= 0 { copy_of.at(yes) } else { yes },
+          if copy_of.at(no) >= 0 { copy_of.at(no) } else { no })
+      }
+      Return(r) => { term = ir.Term.Return(r) }
+      Unreachable => {}
+    }
+    f.blocks.at(after + k).insts = move insts
+    f.blocks.at(after + k).term = move term
+  }
+  // edits: positions are in the original numbering of `members`
+  var drop = List<List<Bool>>.new()
+  for k in 0..moved.len() {
+    var marks = List<Bool>.new()
+    for p in 0..f.blocks.at(after + k).insts.len() { marks.push(false) }
+    drop.push(move marks)
+  }
+  for e in edits {
+    var slot = -1
+    for k in 0..members.len() { if members.at(k) == e.block { slot = k } }
+    if e.check { drop.at(slot).set(e.index, true) }
+    else {
+      var swap = String.new()
+      if f.blocks.at(after + slot).insts.at(e.index).name == "Add" { swap = String.from("AddU") }
+      else if f.blocks.at(after + slot).insts.at(e.index).name == "Sub" { swap = String.from("SubU") }
+      else if f.blocks.at(after + slot).insts.at(e.index).name == "Mul" { swap = String.from("MulU") }
+      if swap.len() > 0 { f.blocks.at(after + slot).insts.at(e.index).name = move swap }
+    }
+  }
+  for k in 0..moved.len() {
+    var kept = List<ir.Inst>.new()
+    var at = f.blocks.at(after + k).insts.len()
+    while f.blocks.at(after + k).insts.len() > 0 {
+      let i = f.blocks.at(after + k).insts.pop()
+      at = at - 1
+      if !drop.at(k).at(at) { kept.push(move i) }
+    }
+    while kept.len() > 0 { f.blocks.at(after + k).insts.push(kept.pop()) }
+  }
+  // the guard block itself
+  f.blocks.at(h).insts = move code
+  f.blocks.at(h).term = ir.Term.Branch(ok, copy_of.at(h + 1), h + 1)
+  return true
+}
+
+fn constants(f: view ir.Function, info: view Info) -> List<Option<Int>> {
+  var out = List<Option<Int>>.new()
+  for r in 0..f.registers { out.push(None) }
+  for b in 0..f.blocks.len() {
+    for i in f.blocks.at(b).insts {
+      if i.kind == ir.Kind.Const && i.d >= 0 && info.defs.at(i.d) == 1 { out.set(i.d, Some(i.n)) }
+    }
+  }
+  // a single-assignment copy of a constant is that constant
+  for round in 0..3 {
+    for b in 0..f.blocks.len() {
+      for i in f.blocks.at(b).insts {
+        if i.kind != ir.Kind.Mov || i.d < 0 || info.defs.at(i.d) != 1 || i.a < 0 { continue }
+        match out.at(i.a) {
+          Some(n) => { out.set(i.d, Some(n)) }
+          None => {}
+        }
+      }
+    }
+  }
+  return out
+}
+
+fn version_loops(f: mut ir.Function) {
+  var round = 0
+  while round < MAX_ROUNDS {
+    round = round + 1
+    if f.blocks.len() < 3 || f.registers * f.blocks.len() > MAX_STATE { return }
+    let pred = predecessors(f)
+    let loops = find_loops(f, pred)
+    if loops.len() == 0 { return }
+    let info = function_info(f)
+    let consts = constants(f, info)
+    let live_in = live_in_sets(f, pred)
+    var progressed = false
+    for k in 0..loops.len() {
+      if version(f, loops.at(k), loops, pred, live_in, info, consts) {
+        progressed = true
+        break
+      }
+    }
+    if !progressed { return }
+  }
+}
+
+// ---------- unrolling of loops with a known small count ----------
+//
+// A loop `while k < L` with a literal start and a literal bound runs `L - start` times. The loop is copied that many
+// times in front of itself, each copy ending in a jump to the next, so the original loop is entered with its test
+// false and the constant folding of the generic optimizer removes it together with the tests of the copies.
+
+const MAX_TRIP: Int = 10
+const MAX_UNROLLED: Int = 900
+
+fn count_instructions(f: view ir.Function) -> Int {
+  var total = 0
+  for b in 0..f.blocks.len() { total = total + f.blocks.at(b).insts.len() }
+  return total
+}
+
+fn peel_one(f: mut ir.Function) -> Bool {
+  if f.blocks.len() < 3 || f.registers * f.blocks.len() > MAX_STATE { return false }
+  let pred = predecessors(f)
+  let loops = find_loops(f, pred)
+  if loops.len() == 0 { return false }
+  let info = function_info(f)
+  let consts = constants(f, info)
+  if count_instructions(f) > 6000 { return false }
+  var done = List<Bool>.new()
+  for k in 0..loops.len() { done.push(false) }
+  for step in 0..loops.len() {
+    var best = -1
+    for k in 0..loops.len() {
+      if !done.at(k) && (best < 0 || loops.at(k).size < loops.at(best).size) { best = k }
+    }
+    done.set(best, true)
+    let lp = loops.at(best)
+    let h = lp.header
+    var counter = Counter { k: -1, limit: -1, start: 0, bound: -1, update: 0, block: 0 }
+    match counter_of(f, lp, pred, consts) {
+      Some(c) => { counter = c }
+      None => { continue }
+    }
+    if counter.bound < 0 { continue }
+    let trip = counter.bound - counter.start
+    if trip < 1 || trip > MAX_TRIP { continue }
+    var members = List<Int>.new()
+    var size = 0
+    for b in 0..f.blocks.len() {
+      if lp.inside.at(b) {
+        members.push(b)
+        size = size + f.blocks.at(b).insts.len() + 1
+      }
+    }
+    if size * trip > MAX_UNROLLED { continue }
+    let m = members.len()
+    let after = members.at(m - 1) + 1
+    insert_blocks(f, after, m * trip)
+    let entry = if lp.entry >= after { lp.entry + m * trip } else { lp.entry }
+    // block of copy t for member k: after + t * m + k
+    var rank = List<Int>.new()
+    for b in 0..f.blocks.len() { rank.push(-1) }
+    for k in 0..m { rank.set(members.at(k), k) }
+    for t in 0..trip {
+      for k in 0..m {
+        let source = members.at(k)
+        var insts = List<ir.Inst>.new()
+        for i in f.blocks.at(source).insts { insts.push(copy_inst(i)) }
+        var term = ir.Term.Unreachable
+        match f.blocks.at(source).term {
+          Jump(to) => { term = ir.Term.Jump(peeled_target(to, h, rank, after, m, t, trip)) }
+          Branch(c, yes, no) => {
+            term = ir.Term.Branch(c, peeled_target(yes, h, rank, after, m, t, trip),
+              peeled_target(no, h, rank, after, m, t, trip))
+          }
+          Return(r) => { term = ir.Term.Return(r) }
+          Unreachable => {}
+        }
+        f.blocks.at(after + t * m + k).insts = move insts
+        f.blocks.at(after + t * m + k).term = move term
+      }
+    }
+    f.blocks.at(entry).term = ir.Term.Jump(after + rank.at(h))
+    return true
+  }
+  return false
+}
+
+// where an edge of copy `t` goes: the back edge to the next copy (the original loop after the last one), other edges
+// inside the loop to the same copy, the rest unchanged
+fn peeled_target(to: Int, h: Int, rank: view List<Int>, after: Int, m: Int, t: Int, trip: Int) -> Int {
+  if rank.at(to) < 0 { return to }
+  if to == h {
+    if t + 1 == trip { return h }
+    return after + (t + 1) * m + rank.at(h)
+  }
+  return after + t * m + rank.at(to)
+}
+
+pub fn unroll(p: mut ir.Program) {
+  for n in 0..p.functions.len() {
+    var rounds = 0
+    var changed = false
+    while rounds < 24 && peel_one(p.functions.at(n)) {
+      rounds = rounds + 1
+      changed = true
+      optimize.optimize_function(p.functions.at(n))
+    }
+    if changed {
+      eliminate_redundancy(p.functions.at(n))
+      sweep(p.functions.at(n))
+    }
+  }
+}
+
+// ---------- dead code ----------
+
+// Removes the results nobody reads that the passes above leave behind: copies, arithmetic that cannot fail and loads.
+fn sweep(f: mut ir.Function) {
+  if f.blocks.len() < 2 || f.registers * f.blocks.len() > MAX_STATE { return }
+  let pred = predecessors(f)
+  let live_in = live_in_sets(f, pred)
+  for b in 0..f.blocks.len() {
+    var live = List<Bool>.new()
+    for r in 0..f.registers { live.push(false) }
+    let edges = successors(f.blocks.at(b).term)
+    for next in [edges.0, edges.1] {
+      if next < 0 { continue }
+      for r in 0..f.registers { if live_in.at(next).at(r) { live.set(r, true) } }
+    }
+    match f.blocks.at(b).term {
+      Branch(test, _, _) => { live.set(test, true) }
+      Return(r) => { if r >= 0 { live.set(r, true) } }
+      _ => {}
+    }
+    var kept = List<ir.Inst>.new()
+    var any = false
+    while f.blocks.at(b).insts.len() > 0 {
+      let i = f.blocks.at(b).insts.pop()
+      if i.d >= 0 && !live.at(i.d) && (quiet(i) || reader(i)) {
+        any = true
+        continue
+      }
+      if i.d >= 0 { live.set(i.d, false) }
+      for r in reads(i) { live.set(r, true) }
+      kept.push(move i)
+    }
+    while kept.len() > 0 { f.blocks.at(b).insts.push(kept.pop()) }
+  }
+}
+
+fn optimize_function(f: mut ir.Function) {
+  if f.blocks.len() == 0 || f.params > f.registers { return }
+  eliminate_redundancy(f)
+  if move_invariants(f) { eliminate_redundancy(f) }
+  if env.get_or("YERUX_NO_VERSION", "") != "1" { version_loops(f) }
+  sweep(f)
+}
+
+pub fn run(p: mut ir.Program) {
+  for k in 0..p.functions.len() { optimize_function(p.functions.at(k)) }
+}
