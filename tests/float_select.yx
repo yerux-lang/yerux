@@ -1,0 +1,56 @@
+// mode: run
+// float constants from the pool, comparisons against them, NaN, -0.0, infinities and integer conversion
+fn lt4(x: Float) -> Int {
+  if x < 4.0 { return 1 }
+  return 0
+}
+
+fn ge4(x: Float) -> Int {
+  if 4.0 <= x { return 1 }
+  return 0
+}
+
+fn eq0(x: Float) -> Int {
+  if x == 0.0 { return 1 }
+  return 0
+}
+
+fn scale(x: Float) -> Float {
+  return x * 0.1 + 2.5 - 1.0 / 3.0
+}
+
+fn conv(n: Int) -> Float {
+  return n.to_float() / 4.0
+}
+
+fn main() {
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  let neg_zero = -0.0
+  print(lt4(3.9))
+  print(lt4(4.0))
+  print(lt4(nan))
+  print(lt4(0.0 - inf))
+  print(ge4(4.0))
+  print(ge4(nan))
+  print(ge4(inf))
+  print(eq0(neg_zero))
+  print(eq0(0.0))
+  print(eq0(nan))
+  print(1.0 / neg_zero < 0.0)
+  print((scale(10.0) * 1000000.0).to_int())
+  print((scale(0.0 - 3.0) * 1000000.0).to_int())
+  print((conv(7) * 100.0).to_int())
+  print((conv(0 - 9) * 100.0).to_int())
+  print((conv(9223372036854775807) / 1000000000000.0).to_int())
+  var sum = 0.0
+  var i = 0
+  while i < 10 {
+    sum = sum + 0.1
+    i = i + 1
+  }
+  print((sum * 1000000000000000.0).to_int())
+  print(sum == 1.0)
+  print(sum < 1.0)
+  print(nan != nan)
+}
