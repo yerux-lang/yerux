@@ -323,6 +323,15 @@ fn expect_type(types: mut Types, expected: view String, actual: view String) {
     if expected.starts_with("Slice<") { note(types, "a slice parameter accepts an array, a List or a slice of the same element type") }
     if want.starts_with("dyn ") && got == "Box<{want}>" { note(types, "help: lend the value inside the box with `.get()`, e.g. `f(b.get())`") }
     if (integer(got) || floating(got)) && (integer(want) || floating(want)) { number_notes(types, got, want) }
+    if got == "nothing" {
+      note(types, "help: this call or block gives no value (its function has no `-> Type`); give the function a result type and `return` a value, or do not use it as a value")
+    }
+    if (got == "Text" || got == "String") && (integer(want) || floating(want) || want == "Bool") {
+      note(types, "help: a string is not converted to a number by itself: `import std.text` and use `text.parse_int(s)` (or `parse_float`, `parse_bool`), which gives a Result")
+    }
+    if (want == "Text" || want == "String") && (integer(got) || floating(got) || got == "Bool" || got == "Char") {
+      note(types, "help: turn the value into text with `x.show()` or write it in a string: \"{{x}}\"")
+    }
   }
 }
 
@@ -2005,7 +2014,7 @@ fn unknown_number_method(types: view Types, name: view String) -> Bool {
   for i in 0..types.signatures.len() {
     if types.signatures.at(i).name != name { continue }
     let family = type_terms.base(types.signatures.at(i).owner)
-    if family != "String" && family != "List" { return false }
+    if family != "String" && family != "List" && family != "Option" && family != "Result" && family != "Map" && family != "Set" { return false }
   }
   return true
 }
@@ -2487,6 +2496,25 @@ fn distance(a: view String, b: view String) -> Int {
     previous = move current
   }
   return previous.at(b.len())
+}
+
+// the method of the same type whose name is closest to `name`, or "" when none is close
+fn similar_method(types: view Types, owner: view String, name: view String) -> String {
+  let base = type_terms.base(owner)
+  var near = String.new()
+  var closest = 3
+  var size = name.len()
+  if size < 3 { size = 3 }
+  for i in 0..types.signatures.len() {
+    let known = String.from(types.signatures.at(i).name)
+    if known == name || !base.eq(type_terms.base(types.signatures.at(i).owner)) { continue }
+    let d = distance(name, known)
+    if d < closest && d * 3 <= size {
+      closest = d
+      near = String.from(known)
+    }
+  }
+  return near
 }
 
 // the error for a method no List and no String has
@@ -3151,7 +3179,9 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
     } else if owner == "Text" && listed("chars char_offsets nth_char_offset reverse starts_with ends_with contains find rfind count is_blank all_ascii replace to_lower to_upper repeat trim trim_start trim_end strip_prefix strip_suffix capitalize split join split_once rsplit_once split_ws lines parse_int_radix parse_int parse_bool parse_float", name) {
       note(types, "help: `{name}` is a function of std.text: add `import std.text` and write `text.{name}(s, ..)`")
     } else if name != "at" {
-      note(types, "help: define it in an `impl` block, e.g. `impl Point {{ fn norm(view self) -> Int {{ .. }} }}`")
+      let near = similar_method(types, owner, name)
+      if near != "" { note(types, "help: did you mean `{near}`?") }
+      else { note(types, "help: define it in an `impl` block, e.g. `impl Point {{ fn norm(view self) -> Int {{ .. }} }}`") }
     }
     if owner == "Text" {
       note(types, "a Text is an immutable literal: it has no `len()`, `repeat()` or other String methods")
@@ -3181,7 +3211,11 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
     // a name the library gives to String or List is a mistake about the receiver
     var elsewhere = false
     for i in 0..types.signatures.len() { if types.signatures.at(i).name == name { elsewhere = true } }
-    if elsewhere { note(types, "help: check the receiver type and method name, or define the method in an `impl` block") }
+    if name == "unwrap" || name == "expect" || name == "unwrap_or" {
+      note(types, "help: `{name}` unwraps an Option or a Result, and this value is already a plain {owner}: use it directly")
+      note(types, "help: a Map's `get` returns the value itself and panics when the key is missing; ask `contains` first, or use `get_or(key, default)`")
+    }
+    else if elsewhere { note(types, "help: check the receiver type and method name, or define the method in an `impl` block") }
     else { note(types, "help: define it in an `impl` block, e.g. `impl Point {{ fn norm(view self) -> Int {{ .. }} }}`") }
     return unknown()
   }

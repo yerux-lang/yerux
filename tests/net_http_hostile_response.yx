@@ -1,0 +1,62 @@
+// mode: run
+// A hostile or broken server answers std.http requests: every reply must give an Ok or an Err value, never a panic,
+// a hang or a crash (bad status lines, invalid UTF-8, header lines without a colon, an empty reply, a cut reply).
+import std.net
+import std.http
+import std.io
+
+fn serve(listener: net.TcpListener, cases: List<String>) {
+  for payload in cases {
+    let peer = net.accept(listener).unwrap()
+    let request = net.read(peer, 4096)
+    let sent = net.write(peer, payload)
+    let closed = net.close_stream(move peer)
+  }
+}
+
+fn show(r: Result<http.Response, io.IoError>) -> String {
+  match r {
+    Ok(resp) => { return "ok {resp.status} headers={resp.headers.len()}" }
+    Err(e) => { return "err {e.message}" }
+  }
+}
+
+fn main() {
+  let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let addr = net.listener_local_addr(listener).unwrap()
+  var cases = List<String>.new()
+  cases.push(String.from("HTTP/1.1 200 OK\r\n\r\nbody"))
+  cases.push(String.from("HTTP/1.1 -12 X\r\n\r\n"))
+  cases.push(String.from("HTTP/1.1 +20 X\r\n\r\n"))
+  cases.push(String.from("HTTP/1.1 \r\n\r\n"))
+  cases.push(String.from("\r\n\r\n"))
+  cases.push(String.from(" \r\n\r\n"))
+  cases.push(String.from(""))
+  cases.push(String.from("HTTP/1.1 200"))
+  cases.push(String.from("HTTP/1.1 200\r\n\r\n"))
+  cases.push(String.from("HTTP/1.1 200 OK\r\n:x\r\nA\r\nB: c\r\n\r\n"))
+  cases.push(String.from("HTTP/1.1 2éé OK\r\n\r\n"))
+  cases.push(String.from("HTTP/1.1 é200 OK\r\n\r\n"))
+  cases.push(String.from("HTTP/1.1 200 OK\r\nX: é\r\n\r\né"))
+  var bad = String.new()
+  bad.push_str("HTTP/1.1 200 OK\r\nX: ")
+  bad.push_byte(255)
+  bad.push_byte(254)
+  bad.push_str("\r\n\r\n")
+  bad.push_byte(195)
+  cases.push(move bad)
+  var bad2 = String.new()
+  bad2.push_str("HTTP/1.1 ")
+  bad2.push_byte(195)
+  bad2.push_str(" 200 OK\r\n\r\n")
+  cases.push(move bad2)
+  let count = cases.len()
+  scope {
+    let worker = spawn move || serve(move listener, move cases)
+    for n in 0..count {
+      let r = show(http.get(addr, "h", "/", List<(String, String)>.new()))
+      print("{n}: {r}")
+    }
+    worker.join()
+  }
+}

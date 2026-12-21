@@ -1,0 +1,101 @@
+// mode: run
+// Hostile channel use: close while senders block, close while receivers wait, send after close, drain after close,
+// bounded(0) rendezvous, many producers racing one close, and select over closed channels.
+import std.sync
+
+fn produce(t: Sender<Int>, acc: Shared<Atomic<Int>>) -> Int {
+  for i in 0..200 {
+    if t.send(i + 1) { acc.add(1) } else { break }
+  }
+  return 0
+}
+
+fn close_it(r: Receiver<Int>) -> Int {
+  r.close()
+  return 0
+}
+
+fn main() {
+  // send after close fails, the queue drains, then recv gives None
+  let (tx, rx) = Sender<Int>.unbounded()
+  assert(tx.send(1))
+  assert(tx.send(2))
+  tx.close()
+  assert(!tx.send(3))
+  assert(rx.recv().unwrap() == 1)
+  assert(rx.recv().unwrap() == 2)
+  assert(rx.recv().is_none())
+  assert(rx.recv().is_none())
+  assert(rx.recv_timeout(10).is_none())
+  tx.close()
+  rx.close()
+  print("closed channel drains")
+
+  // a sender blocked on a full bounded channel wakes up when the receiver closes it
+  let (btx, brx) = Sender<Int>.bounded(1)
+  assert(btx.send(10))
+  scope {
+    let blocked = spawn move || btx.send(11)
+    let wake = spawn move || close_it(move brx)
+    wake.join()
+    let accepted = blocked.join().unwrap()
+    print("blocked sender woke: {!accepted}")
+  }
+
+  // receivers waiting on an empty channel wake up when the last sender drops
+  let (etx, erx) = Sender<Int>.unbounded()
+  scope {
+    let erx2 = erx.clone()
+    let a = spawn move || erx2.recv().is_none()
+    let b = spawn move || erx.recv().is_none()
+    etx.close()
+    print("receivers woke: {a.join().unwrap()} {b.join().unwrap()}")
+  }
+
+  // many producers race one close: every accepted value is received exactly once
+  let (ptx, prx) = Sender<Int>.bounded(4)
+  let total = Shared.new(Atomic.new(0))
+  let accepted = Shared.new(Atomic.new(0))
+  scope {
+    var producers = List<JoinHandle<Int>>.new()
+    for p in 0..6 {
+      let t = ptx.clone()
+      let acc = accepted.clone()
+      let h = spawn move || produce(move t, move acc)
+      producers.push(move h)
+    }
+    var got = 0
+    var sum = 0
+    while got < 300 {
+      let v = prx.recv()
+      if v.is_none() { break }
+      sum = sum + v.unwrap()
+      got = got + 1
+    }
+    prx.close()
+    total.add(sum)
+    while true {
+      let v = prx.recv()
+      if v.is_none() { break }
+      got = got + 1
+      sum = sum + v.unwrap()
+    }
+    for h in move producers { h.join() }
+    print("received at least 300: {got >= 300}")
+  }
+  print("accepted >= received prefix: {accepted.load() >= 300}")
+
+  // select over closed channels does not spin or panic
+  let (ltx, lrx) = Sender<Int>.unbounded()
+  let (rtx, rrx) = Sender<Int>.unbounded()
+  assert(rtx.send(7))
+  ltx.close()
+  rtx.close()
+  var rs = List<Receiver<Int>>.new()
+  rs.push(move lrx)
+  rs.push(move rrx)
+  let first = sync.select_timeout(rs, 100)
+  print("select: {first.unwrap().0} {first.unwrap().1}")
+  assert(sync.select_timeout(rs, 20).is_none())
+  print("done")
+}

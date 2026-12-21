@@ -1,0 +1,42 @@
+// mode: run
+// Hostile arguments to std.net: out-of-range ports, negative or huge limits and counts, timeouts below zero,
+// a delimiter that is empty or longer than the limit. Each call returns an error value or a short result, never a
+// crash.
+import std.net
+import std.io
+
+fn main() {
+  assert(net.address("127.0.0.1", -1).is_err())
+  assert(net.address("127.0.0.1", 65536).is_err())
+  assert(net.address("127.0.0.1", 9223372036854775807).is_err())
+  assert(net.address("", 80).is_err())
+  assert(net.address("1.2.3.4.5", 80).is_err())
+  assert(net.address("::::", 80).is_err())
+  // a literal that only looks like an address is accepted by `address` and refused when a socket is opened
+  assert(net.connect(net.address("999.1.1.1", 80).unwrap()).is_err())
+  assert(net.listen(net.address("1:2:3", 80).unwrap()).is_err())
+  print("addresses rejected")
+
+  let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let addr = net.listener_local_addr(listener).unwrap()
+  let client = net.connect(addr).unwrap()
+  var peer = net.accept(listener).unwrap()
+  let wrote = net.write(client, "hello\r\nworld")
+  print("limit -1: {net.read(peer, -1).is_err()}")
+  print("limit 0: {net.read(peer, 0).is_ok()}")
+  let negative = net.set_read_timeout(peer, -5)
+  print("negative timeout handled")
+  assert(net.set_read_timeout(peer, 200).is_ok())
+  print("exact negative: {net.read_exact(peer, -3).is_err()}")
+  print("exact huge: {net.read_exact(peer, 9223372036854775807).is_err()}")
+  let empty = String.new()
+  let r1 = net.read_until(peer, empty, 10).is_err()
+  print("until empty delimiter: {r1}")
+  let lf = String.from("\n")
+  let r2 = net.read_until(peer, lf, -1).is_err()
+  print("until negative limit: {r2}")
+  let crlf = String.from("\r\n")
+  let r3 = net.read_until(peer, crlf, 2).is_err()
+  print("until too small: {r3}")
+  print("done")
+}
