@@ -2952,7 +2952,7 @@ error: expected Text but this is String
   |                           ^^^^^^^^^^
   = help: a String is not a Text: take the parameter as `view String` (a Text literal is lent to it as a String), or call the method on the String (`s.eq(t)` accepts a Text)
 === tests/e1562_ffi_string_parameter.yx 1
-error: extern function 'strlen' has a parameter type that is not supported by the C ABI yet
+error: extern function 'strlen' has a parameter type that is not supported by the foreign ABI yet
  --> tests/e1562_ffi_string_parameter.yx:2:8
   |
 2 |     fn strlen(value: String) -> UInt64
@@ -6240,7 +6240,7 @@ error: cannot pass a value of type P as a variadic argument to 'printf'
   |
 9 |   unsafe { printf("%d\n", p) }
   |                           ^
-  = variadic C arguments must be integers, Bool, Char, Float, Float32 (promoted to Float), Text, or Ptr<T>
+  = variadic arguments must be integers, Bool, Char, Float, Float32 (promoted to Float), Text, or Ptr<T>
 === tests/e50_tuple_errors.yx 1
 error: this pattern has 3 names but (Int, Int) has 2 elements
  --> tests/e50_tuple_errors.yx:5:7
@@ -6987,7 +6987,7 @@ error: p.free() requires an unsafe block
   |
 3 |   p.free()
   |   ^^^^^^^^
-  = help: free only pointers made by `Ptr<T>.alloc(n)`, once; a pointer from C's malloc is released with C's free
+  = help: free only pointers made by `Ptr<T>.alloc(n)`, once; release pointers from a foreign allocator with its matching free function
 === tests/e803_ptr_alloc_elem.yx 1
 error: Ptr<Bool>.alloc(n) needs a numeric or pointer element type, not Bool
  --> tests/e803_ptr_alloc_elem.yx:3:13

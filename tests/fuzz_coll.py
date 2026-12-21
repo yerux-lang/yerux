@@ -237,7 +237,7 @@ def run_one(seed, tmp, a64=False):
         ec, so, _, err, _ = a64_emu.a64_run(f, a64tmp, [], check_decode=False)
         res["aarch64"] = ("BUILD", err[:300]) if err else (ec, so.decode(errors="replace"))
     bad = [n for n, v in res.items() if v != (0, want)]
-    for ext in ("", "_c", "_native"):
+    for ext in ("", "_opt", "_native"):
         try:
             os.remove(os.path.join(tmp, f"p{seed}{ext}" + (".yx" if ext == "" else "")))
         except OSError:

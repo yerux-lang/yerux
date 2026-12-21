@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# examples/real/schedsim on the native selfhost driver (no previous compiler, no native): unit tests; the report must be the same for every
+# examples/real/schedsim on the native selfhost driver (no external build tools): unit tests; the report must be the same for every
 # worker count (it does not depend on WORKERS); a golden digest; repeated threaded runs must
 # agree; usage and range errors have their statuses. Exit 0 when everything passes.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2

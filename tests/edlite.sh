@@ -7,7 +7,7 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 D=examples/real/edlite
 fail=0
 "$Y" test $D/tests.yx >"$T/t.out" 2>&1 || { echo "FAIL edlite unit tests"; tail -5 "$T/t.out"; fail=1; }
-for mode in c native; do
+for mode in default native; do
   flag=""; [ "$mode" = native ] && flag="--native"
   "$Y" build $D/main.yx $flag -o "$T/ed" >"$T/b.out" 2>&1 || { echo "FAIL edlite build ($mode)"; cat "$T/b.out"; fail=1; continue; }
   cp $D/start.txt "$T/s.txt"

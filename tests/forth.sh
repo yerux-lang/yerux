@@ -10,7 +10,7 @@ fail=0
 for flag in "" --native; do
   "$Y" test $D/tests.yx $flag >"$T/t.out" 2>&1 || { echo "FAIL forth unit tests ($flag)"; tail -5 "$T/t.out"; fail=1; }
 done
-"$Y" build $D/main.yx -o "$T/forth-c" >"$T/b1.out" 2>&1 || { echo "FAIL forth build (c)"; cat "$T/b1.out"; fail=1; }
+"$Y" build $D/main.yx -o "$T/forth-default" >"$T/b1.out" 2>&1 || { echo "FAIL forth build"; cat "$T/b1.out"; fail=1; }
 "$Y" build $D/main.yx --native -o "$T/forth-n" >"$T/b2.out" 2>&1 || { echo "FAIL forth build (native)"; cat "$T/b2.out"; fail=1; }
 [ $fail = 0 ] || exit 1
 
@@ -30,7 +30,7 @@ limit 1 do i fb loop cr
 count @ . cr
 FS
 printf '%s\n' "1  2  Fizz 4  Buzz Fizz 7  8  Fizz Buzz 11  Fizz 13  14  " "14 " >"$T/fizz.want"
-for b in c n; do
+for b in default n; do
   "$T/forth-$b" "$T/fizz.fs" >"$T/fizz.$b" 2>&1; st=$?
   [ $st = 0 ] || { echo "FAIL forth fizz status ($b): $st"; cat "$T/fizz.$b"; fail=1; }
   cmp -s "$T/fizz.want" "$T/fizz.$b" || { echo "FAIL forth fizz output ($b)"; diff "$T/fizz.want" "$T/fizz.$b"; fail=1; }
@@ -41,7 +41,7 @@ printf '1 2 +\n: x 1 ;\nfoo\n' >"$T/e1.fs"
 printf '1 .\n0 0 /\n' >"$T/e2.fs"
 err() { # name, want status, want stderr, args (stdin is /dev/null)
   local name=$1 want=$2 wanterr=$3; shift 3
-  for b in c n; do
+  for b in default n; do
     "$T/forth-$b" "$@" </dev/null >"$T/eo.$b" 2>"$T/ee.$b"; local st=$?
     [ "$st" = "$want" ] || { echo "FAIL forth $name status ($b): $st, want $want"; cat "$T/ee.$b"; fail=1; }
     [ "$(cat "$T/ee.$b")" = "$wanterr" ] || { echo "FAIL forth $name message ($b)"; cat "$T/ee.$b"; fail=1; }
@@ -51,7 +51,7 @@ err unknown 1 "forth: $T/e1.fs:3: unknown word 'foo'" "$T/e1.fs"
 err runtime 1 "forth: runtime error: division by zero" "$T/e2.fs"
 err usage 2 "forth: usage: forth [FILE]" "$T/e1.fs" extra
 err nofile 1 "forth: cannot read $T/none.fs: open '$T/none.fs': No such file or directory (os error 2)" "$T/none.fs"
-"$T/forth-c" "$T/e2.fs" >"$T/e2.out" 2>/dev/null
+"$T/forth-default" "$T/e2.fs" >"$T/e2.out" 2>/dev/null
 cmp -s "$T/e2.out" <(printf '1 ') || { echo "FAIL forth output before a runtime error"; fail=1; }
 
 # Seeded corpus: random stack programs (generated with a model of the stack, so they never underflow or divide by zero)
@@ -116,7 +116,7 @@ for i in range(N):
 PY
 mism=0; ok=0
 for i in $(seq 0 119); do
-  for b in c n; do
+  for b in default n; do
     "$T/forth-$b" "$T/p$i.fs" >"$T/po.$b" 2>"$T/pe.$b"; st=$?
     if [ $st != 0 ] || ! cmp -s "$T/p$i.want" "$T/po.$b"; then
       mism=$((mism + 1)); [ $mism -le 3 ] && { echo "forth corpus p$i ($b): status $st"; cat "$T/pe.$b"; diff "$T/p$i.want" "$T/po.$b" | head -4; }

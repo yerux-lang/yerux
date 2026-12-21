@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Soundness canary: every existing program must behave identically with --check-ranges (every interval the
-# optimizer tprevious compilers is re-verified at run time). usage: tests/range_canary.sh
+# optimizer proves is re-verified at run time). usage: tests/range_canary.sh
 cd "$(dirname "$0")/.." || exit 2
 source tests/native_bin.sh; Y=$(ROOT=$PWD native_bin) || exit 2
-# The canary re-checks the intervals an optimizer tprevious compilers, with --check-ranges. A compiler without range analysis (the
+# The canary re-checks the intervals an optimizer proves, with --check-ranges. A compiler without range analysis (the
 # selfhost one keeps every check) has neither the flag nor anything to verify.
 if ! "$Y" help run 2>/dev/null | grep -q -- '--check-ranges'; then
   echo "canary: skipped, $("$Y" --version) has no range analysis (no --check-ranges)"

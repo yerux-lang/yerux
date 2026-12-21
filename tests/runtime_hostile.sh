@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verify that char_at panics cleanly on invalid UTF-8 (native selfhost driver: no previous compiler, no native, no system compiler).
+# Verify that char_at panics cleanly on invalid UTF-8 (native selfhost driver: no external build tools).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 Y="${YERUX_BIN:-$PWD/target/selfhost-native/yerux-self}"

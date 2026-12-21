@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The IR model in Yerux (selfhost/ir.yx) against the previous compiler one (plan 2.0, B1 and B2): for each program, `yerux ir`
+# The IR model in Yerux (selfhost/ir.yx) against the earlier implementation (plan 2.0, B1 and B2): for each program, `yerux ir`
 # with and without the optimizer and `--full` is read and printed again by selfhost/ir.yx and must come out identical. This checks that
-# the model and its textual form cover what the previous compiler backend emits; it says nothing about a lowering in Yerux.
+# the model and textual form cover the instructions emitted by the current pipeline.
 #
 #   tests/ir_roundtrip.sh [PROGRAM.yx ...]      default: a fixed set that uses most instructions
 #

@@ -28,7 +28,7 @@ readelf -h "$TMP/ffi_a64" | grep -q 'Machine:.*AArch64'
 readelf -lW "$TMP/ffi_a64" | grep -q 'Requesting program interpreter: /lib/ld-linux-aarch64.so.1'
 readelf -lW "$TMP/ffi_a64" | awk '$1 == "LOAD" { n++; if ($0 ~ /RWE|RWX/) bad=1 } END { exit (n == 2 && !bad) ? 0 : 1 }'
 
-# The selfhost Windows image maps libc/libm names to the CRT (the previous compiler writer rejected the library): it builds, with the
+# The selfhost Windows image maps system-library names to the CRT; build and exercise the foreign ABI fixtures.
 # stage-1 PE layout.
 "$Y" build tests/ffi_basic.yx --native --target windows -o "$TMP/ffi_basic.exe"
 python3 -I tests/pe_check.py --selfhost-stage1 "$TMP/ffi_basic.exe" >/dev/null

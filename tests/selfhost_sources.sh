@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The linked tree ends with the table of the program's files in the order the imports are discovered (depth first).
-# The expected order for the nested-import program comes from `yerux ir` (the historical previous compiler compatibility oracle, recorded once in
+# The expected order for the nested-import program comes from `yerux ir` (the frozen compatibility oracle, recorded once in
 # tests/expected/oracle/selfhost_sources_app.txt); for the compiler's own sources the table must have no duplicates.
 #
 #   tests/selfhost_sources.sh      YERUX_BIN selects the selfhost driver (default: target/selfhost-native)

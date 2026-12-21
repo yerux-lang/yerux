@@ -169,7 +169,7 @@ for i in "${!UNSAFE_MSG[@]}"; do
     [ $st = 1 ] && [ "$(cat "$T/u.err")" = "tarlite: $arc: ${UNSAFE_MSG[$i]}" ] || { echo "FAIL tarlite extract unsafe #$i ($b): status $st: $(cat "$T/u.err")"; fail=1; }
   done
 done
-[ ! -e "$F/x" ] && [ ! -e "$F/ux-c" ] && [ ! -e "$F/ux-n" ] || { echo "FAIL tarlite unsafe extract wrote something"; fail=1; }
+[ ! -e "$F/x" ] && [ ! -e "$F/ux-default" ] && [ ! -e "$F/ux-n" ] || { echo "FAIL tarlite unsafe extract wrote something"; fail=1; }
 
 # Corruption sweep: each copy has one byte inverted. verify must fail for every one of them (the trailer CRC covers
 # the whole body), every command must exit 1 (never 0 or a crash), and the outputs must be identical on the native build.

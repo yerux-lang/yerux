@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verify each standalone project starter with tagged local repositories and no previous compiler.
+# Verify each standalone project starter with tagged local repositories and no external compiler.
 set -euo pipefail
 if [[ $# != 1 ]]; then
   echo "usage: $0 PATH/TO/yerux-self" >&2
@@ -47,7 +47,7 @@ for i in "${!cases[@]}"; do
     "$driver" test --locked | grep -Fq '1 passed; 0 failed'
   )
 done
-# project_cli.rs: `new ROOT` builds, creates yerux.lock and runs the default starter
+# Project CLI: `new ROOT` builds, creates yerux.lock and runs the default starter
 "$driver" new "$work/plain"
 (
   cd "$work/plain"

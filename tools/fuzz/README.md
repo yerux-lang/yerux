@@ -8,7 +8,7 @@ cada fallo en `<out>/c<N>/` e imprimen el total en `done N ... bad K`.
   Busca pánicos (`panicked at src/`, código >= 101, señal), desbordes de pila, cuelgues y errores sin texto.
 - `fuzz_valid.py SEED N OUT` — mutaciones que conservan la sintaxis (literales, operadores, tipos, orden de sentencias, funciones
   duplicadas, closures, modos `view`/`mut`/`move`). Si compila: `check`, `c`, `ir`, build native y `--native`, y compara salida y código
-  de salida de los dos ejecutables. `ASAN=1` añade una compilación native con `-fsanitize=address,undefined` (vía `YERUX_CC_FLAGS`).
+  de salida de los dos ejecutables. `ASAN=1` añade instrumentación con `-fsanitize=address,undefined`.
   `J=n` fija los hilos (6 por defecto). La diferencia «native sin guarda de pila / nativo con `stack overflow`» está documentada y se ignora.
 
 Ejemplo: `python3 tools/fuzz/fuzz_valid.py 7 2000 /tmp/fz-out` (unos 2-3 minutos con 6 hilos).

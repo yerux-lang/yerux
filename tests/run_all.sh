@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Regression runner for the Yerux compiler.
+# Regression runner for the Yerux selfhost compiler.
 #   tests/run_all.sh                 full suite (pre-push): every program + every auxiliary script
 #   tests/run_all.sh --fast          representative subset, a couple of minutes (day-to-day use)
 #   tests/run_all.sh PATTERN...      only programs whose name matches one of the regexes (e.g. 'iter_|^e10')
 #                                    and auxiliary scripts whose name matches
 #   tests/run_all.sh --bless [PAT..] (re)generate goldens from the current backend
-#   YERUX_BIN=/path/to/yerux-self tests/run_all.sh  run programs with the selfhost ELF (no previous compiler/system compiler)
+#   YERUX_BIN=/path/to/yerux-self tests/run_all.sh  run programs with the selfhost ELF (no external compiler/system compiler)
 #   Options: -j N / JOBS=N  parallel jobs (default: a third of the CPUs, at least 2)
 #            --times        print the per-row and per-script time table (slowest first)
 #            --serial       one job (debugging)
@@ -18,7 +18,7 @@
 # Programs are independent, so they run in parallel; output is printed in a fixed order afterwards.
 set -uo pipefail
 export LC_ALL=C
-export YERUX_LOCS=1   # the goldens carry every panic position (C release leaves hot arithmetic ones out by default)
+export YERUX_LOCS=1   # the goldens carry every panic position.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 2
 # One suite at a time across agents/worktrees: queue on an exclusive flock (RUN_ALL_NOLOCK=1 skips it).
@@ -50,7 +50,7 @@ while [ $# -gt 0 ]; do
 done
 T_START=$SECONDS
 if [ -z "${YERUX_BIN:-}" ] && [ ! -x "$ROOT/target/selfhost-native/yerux-self" ]; then
-  # first run: build the native selfhost from the signed seed (no previous compiler, no system compiler)
+  # first run: build the native selfhost from the signed seed (no external compiler or system compiler)
   echo "building target/selfhost-native (first run)"
   bash "$ROOT/tools/native_from_seed.sh" "$ROOT/target/selfhost-native" >/dev/null 2>&1 \
     || { echo "tools/native_from_seed.sh failed (run it by hand to see why, or set YERUX_BIN)"; exit 2; }

@@ -738,7 +738,7 @@ fn runtime_threads(a: mut Asm, p: view ir.Program) {
     mov(a.code, 3, 9)
     call_import(a.code, a.pthreads + 1)
     load(a.code, 9, 0)
-    a.code.push(0x7100001f) // cmp w0, #0 (C int result)
+    a.code.push(0x7100001f) // cmp w0, #0 (native int result)
     jump_if(a, 1, unmap)
     jump(a, parent)
     bind(a, child)
@@ -831,7 +831,7 @@ fn runtime_threads(a: mut Asm, p: view ir.Program) {
     load_from(a.code, 0, 0, 0)
     a.code.push(movz(1, 0)) // Yerux saves the result in its control block
     call_import(a.code, a.pthreads + 2)
-    a.code.push(0x7100001f) // cmp w0, #0 (C int result)
+    a.code.push(0x7100001f) // cmp w0, #0 (native int result)
     panic_if(a, 1, "could not join thread", p, 0)
     load(a.code, 9, 0)
     load(a.code, 30, 1)
@@ -921,7 +921,7 @@ fn literal(a: mut Asm, hex: view String) {
   for i in 0..length {
     a.data.push((hex_digit(hex.byte(i * 2)) * 16 + hex_digit(hex.byte(i * 2 + 1))).to_uint8())
   }
-  a.data.push(0.to_uint8()) // Text also supplies C-compatible bytes
+  a.data.push(0.to_uint8()) // Text also supplies bytes for the foreign ABI
 }
 
 fn comparison(name: view String) -> Int {

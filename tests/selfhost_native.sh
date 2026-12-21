@@ -19,7 +19,7 @@ export YERUX_NATIVE_ALLOW_LEAKS=1
 "$driver" build selfhost/native.yx --native -o "$tmp/native" >/dev/null
 
 # expected stdout, exit status and first stderr line: tests/expected/selfhost_native/<name>.{out,code,err1} for the
-# hand-written subset programs (recorded once from the previous compiler native backend), tests/expected/<name>.{out,code,stderr}
+# hand-written subset programs (recorded once from the recorded native backend), tests/expected/<name>.{out,code,stderr}
 # for the corpus (the goldens run_all.sh checks every backend against)
 compare() { # file: build with the self-hosted native backend and compare stdout and exit status with the golden
   local file=$1 backend=${2:-ast} name stdin=/dev/null out code err1

@@ -1858,7 +1858,7 @@ fn windows_directory(a: mut Asm, error: Int) {
 }
 
 // Linux socket syscalls are adapted to Winsock with the same conventions as
-// src/x64/windows_net.rs. Bit 62 distinguishes sockets from file handles.
+// The Windows socket runtime uses bit 62 to distinguish sockets from file handles.
 const NET_SOL_SOCKET: Int = 65535
 const NET_ERROR: Int = 4103
 const NET_RCVTIMEO: Int = 4102
@@ -3908,7 +3908,7 @@ fn windows_extern_call(a: mut Asm, p: view ir.Program, i: view ir.Inst, frame: I
     return
   } else if name == "labs" {
     get(a, RAX, i.args.at(0))
-    op(a, "48 99 48 31 d0 48 29 d0") // abs of a 64-bit C long from the Unix compatibility surface
+    op(a, "48 99 48 31 d0 48 29 d0") // abs of a 64-bit long from the Unix ABI surface
     return
   } else {
     let slot = a.win_externs.at(i.n)

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Fuzz the native selfhost compiler against properties (no previous compiler compiler, no native backend, no system compiler).
+"""Fuzz the native selfhost compiler against its own repeatability and consistency properties.
 
 For every mutated program the harness checks, on `yerux-self` alone:
   * the compiler never crashes or hangs, and `check` gives the same verdict and first diagnostic twice;
   * `check` and `build` agree on acceptance; a rejection is reported as `matched-rejection`;
   * two builds give byte-identical executables (determinism);
-  * the optimized and the `--no-opt` executables have the same stdout and exit status (the reference that the C
+  * the optimized and the `--no-opt` executables have the same stdout and exit status (the reference that the
     backend used to be), and a second run of the same executable gives the same result;
   * `fmt` is idempotent and does not change the program (`yerux ir` before and after formatting is identical).
 """

@@ -2,8 +2,8 @@
 """Differential fuzzer for the Yerux compiler.
 
 Generates random programs in the native-supported subset (Int/Bool/Text, functions,
-if/while, checked arithmetic, short-circuit logic, print), compiles each with the C
-backend and the native backend (and native --no-opt when the binary supports that flag),
+if/while, checked arithmetic, short-circuit logic, print), compiles each with the default
+and native routes (and native --no-opt when the binary supports that flag),
 compares stdout / stderr / exit code and saves delta-minimized reproducers of any
 mismatch into tests/bugs/.
 
@@ -768,7 +768,7 @@ def _sh_raw(args, timeout=RUN_TIMEOUT):
 
 def sh(*args, **kwargs):
     """Run a command; `  at file:line:col` panic location lines are dropped from stderr: the native backend prints
-    them in release builds, historically, C builds enabled this only with YERUX_LOCS/--debug (docs/PANIC_DIAGNOSTICS.md)."""
+    them in release builds; panic locations are controlled by YERUX_LOCS/--debug (docs/PANIC_DIAGNOSTICS.md)."""
     import re as _re
     r = _sh_raw(*args, **kwargs)
     if isinstance(r, tuple) and len(r) == 3 and isinstance(r[2], bytes):
@@ -1285,7 +1285,7 @@ def main():
     ap.add_argument("--a64", action="store_true", help="also compare against the aarch64 backend under Unicorn")
     ap.add_argument("--agg", action="store_true", help="generate programs over String and List<T> (aggregates) instead of scalars")
     ap.add_argument("--structs", action="store_true", help="generate programs over small Copy structs (inliner/SROA stress)")
-    ap.add_argument("--coll", action="store_true", help="collections: random Map/Set/List/String operations, C vs native vs a Python model")
+    ap.add_argument("--coll", action="store_true", help="collections: random Map/Set/List/String operations, default vs native vs a Python model")
     ap.add_argument("--num", action="store_true", help="generate programs over Float / Float32 / sized integers (tests/fuzz_num.py)")
     ap.add_argument("--max-saves", type=int, default=15)
     ap.add_argument("--conc", action="store_true", help="generate concurrent allocations and atomic updates on x86-64 Linux")

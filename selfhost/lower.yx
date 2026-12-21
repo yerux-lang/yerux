@@ -2700,7 +2700,7 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     if (name == "float_from_bits" || name == "float32_from_bits") && children(tree, arguments) == 1 {
       return expression(l, tree, ast.child(tree, arguments, 0))
     }
-    // the type stage tprevious compilers the range: the value is the argument
+    // the type stage preserves the range: the value is the argument
     if name == "unchecked" && children(tree, arguments) == 1 { return expression(l, tree, arguments + 1) }
     if name == "sqrt" && children(tree, arguments) == 1 {
       return square_root(l, tree, ast.child(tree, arguments, 0))
@@ -7755,7 +7755,7 @@ fn thunk(l: mut Lower, target: Int) -> ir.Function {
 
 // ---------- runtime routines ----------
 
-// Each is an ordinary function of the IR, written here as src/ir.rs writes it. `when` opens `if c {`, closed by
+// Each is an ordinary function of the IR. `when` opens `if c {`, closed by
 // `end_when`
 fn when(l: mut Lower, c: Int) -> Int {
   let yes = block(l)

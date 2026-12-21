@@ -9,7 +9,7 @@ fail=0
 for flag in "" --native; do
   "$Y" test $D/tests.yx $flag >"$T/t.out" 2>&1 || { echo "FAIL rxdfa unit tests ($flag)"; tail -5 "$T/t.out"; fail=1; }
 done
-for mode in c native; do
+for mode in default native; do
   flag=""; [ "$mode" = native ] && flag="--native"
   "$Y" build $D/main.yx $flag -o "$T/rxdfa" >"$T/b.out" 2>&1 || { echo "FAIL rxdfa build ($mode)"; cat "$T/b.out"; fail=1; continue; }
   "$T/rxdfa" diff 3000 5 >"$T/o" 2>"$T/e"; [ $? = 0 ] || { echo "FAIL rxdfa diff ($mode)"; cat "$T/e"; fail=1; }

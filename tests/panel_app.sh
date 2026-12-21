@@ -11,7 +11,7 @@ trap '[ -n "$SRV" ] && kill "$SRV" 2>/dev/null; rm -rf "$T"' EXIT
 fail() { echo "FAIL panel_app: $*"; exit 1; }
 D=examples/real/panel
 
-"$Y" test $D/tests.yx >"$T/t.out" 2>&1 || { tail -8 "$T/t.out"; fail "tests (C)"; }
+"$Y" test $D/tests.yx >"$T/t.out" 2>&1 || { tail -8 "$T/t.out"; fail "tests"; }
 "$Y" test $D/tests.yx --native >"$T/tn.out" 2>&1 || { tail -8 "$T/tn.out"; fail "tests (native)"; }
 "$Y" build $D/main.yx -o "$T/panel" >"$T/b.out" 2>&1 || { cat "$T/b.out"; fail "build"; }
 

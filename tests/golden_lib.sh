@@ -1,4 +1,4 @@
-# Shared helpers for the selfhost golden tests (sourced; needs ROOT, tmp). The previous compiler seed is used only to build the stages.
+# Shared helpers for the selfhost golden tests (sourced; needs ROOT, tmp). The pinned seed is used only to build the stages.
 #   SELFHOST_BIN_DIR  directory with the selfhost stages (default: built from the sources into target/golden-stages)
 #   UPDATE_GOLDEN=1   rewrite tests/expected/golden/<name>.txt from the selfhost output instead of comparing
 export LC_ALL=C

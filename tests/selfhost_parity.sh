@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Parity ratchet: the historical previous compiler compatibility oracle's `check` output (recorded in tests/expected/oracle/selfhost_parity.txt) against
+# Parity ratchet: compare selfhost `check` output with the frozen compatibility oracle in tests/expected/oracle/selfhost_parity.txt.
 # `yerux-self check` on tracked programs. The differences that exist today are listed in tests/selfhost_parity.known;
-# the test fails when a program does worse than its entry there. Programs with no recorded previous compiler output are skipped.
+# the test fails when a program does worse than its entry there. Programs without a recorded oracle output are skipped.
 #
 #   tests/selfhost_parity.sh                 error programs (e*.yx) and a few valid sentinels (light)
 #   tests/selfhost_parity.sh --all           every tracked .yx of tests/, examples/ and selfhost/ (slow)

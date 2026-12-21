@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The x86-64 emitter written in Yerux (selfhost/x64.yx, plan 2.0, B2 and B3) against the previous compiler native backend: same
+# The x86-64 emitter written in Yerux (selfhost/x64.yx) is checked against the frozen native oracle.
 # stdout, exit status and panic report.
 #
 #   tests/x64_yx.sh [PROGRAM.yx ...]      default: tests/x64_yx, tests/selfhost/native and a few of tests/
@@ -61,7 +61,7 @@ if [[ $strict == 1 ]]; then
     fail=$((fail + 1))
     echo "FAIL long jump chain and jump-only cycle"
   fi
-  # the allocator reuses what it frees: bounded memory, and the same counts as the previous compiler backend
+  # the allocator reuses what it frees: bounded memory, and the same counts as the earlier backend
   "$Y" build tests/x64_yx/heap.yx --native-debug-alloc -o "$tmp/reference" >/dev/null
   "$Y" ir tests/x64_yx/heap.yx --full >"$tmp/p.ir"
   "$tmp/x64" "$tmp/p.ir" -o "$tmp/yx" --debug-alloc

@@ -10,7 +10,7 @@ for name in ledger logsum taskmgr httprouter warehouse logextract calclang fscli
   D="examples/real/$name"
   exp="$D/expected.out"
   [ -f "$exp" ] || { echo "FAIL real_programs: $name has no expected.out"; fail=1; continue; }
-  for mode in c native; do
+  for mode in default native; do
     flag=""; [ "$mode" = native ] && flag="--native"
     bin="$T/$name.$mode"
     if ! "$Y" build "$D/main.yx" $flag -o "$bin" >"$T/build.out" 2>&1; then

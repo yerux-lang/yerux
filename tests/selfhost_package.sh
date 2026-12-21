@@ -191,7 +191,7 @@ fi
 "$seed" lock
 cmp yerux.lock "$tmp/head.lock"
 
-# Exercise editing through the installed driver, sharing format-1 locks with previous compiler.
+# Exercise editing through the installed driver, sharing format-1 locks with the frozen lock format.
 cd "$tmp"
 "$driver" new scaffold > "$tmp/created"
 grep -Fxq 'created project: scaffold' "$tmp/created"

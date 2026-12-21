@@ -1,4 +1,4 @@
-> Historical bug log. References to the retired native backend or compiler compiler describe earlier implementations and are not current commands or build paths.
+> Historical bug log. References to the retired native backend or driver describe earlier implementations and are not current commands or build paths.
 
 # Findings
 
@@ -11,7 +11,7 @@ branch/rip targets validated, no `(bad)` opcodes, no mid-instruction jumps, no s
 ## 1. ~~native backend: unspecified operand/argument evaluation order~~ RESOLVED
 
 Fixed on branch `evalorder`: the language now defines left-to-right evaluation (SPEC.md, "Evaluation order"),
-`src/cgen.rs` hoists operands into temporaries in source order, and the repros became goldens
+The native emitter hoists operands into temporaries in source order, and the repros became goldens
 (`tests/eval_order_*.yx`). The fuzzer's `--free-order` default now generates such programs.
 
 ## 2. No native mismatches otherwise

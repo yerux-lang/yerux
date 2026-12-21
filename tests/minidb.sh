@@ -18,7 +18,7 @@ session() { # binary -> transcript on stdout
   printf 'garbage' >>"$f"; "$m" "$f" verify; echo "rc=$?"; "$m" "$f" stats 2>&1
   "$m" "$T/l.db" load 300; "$m" "$T/l.db" stats; rm -f "$T/l.db"
 }
-for mode in c native; do
+for mode in default native; do
   flag=""; [ "$mode" = native ] && flag="--native"
   "$Y" build examples/real/minidb/main.yx $flag -o "$T/mdb" >"$T/b.out" 2>&1 || { echo "FAIL minidb build ($mode)"; cat "$T/b.out"; fail=1; continue; }
   session "$T/mdb" >"$T/o" 2>&1

@@ -10,7 +10,7 @@ fail=0
 for flag in "" --native; do
   "$Y" test $D/tests.yx $flag >"$T/t.out" 2>&1 || { echo "FAIL tmpl unit tests ($flag)"; tail -5 "$T/t.out"; fail=1; }
 done
-"$Y" build $D/main.yx -o "$T/tmpl-c" >"$T/b1.out" 2>&1 || { echo "FAIL tmpl build (c)"; cat "$T/b1.out"; fail=1; }
+"$Y" build $D/main.yx -o "$T/tmpl-default" >"$T/b1.out" 2>&1 || { echo "FAIL tmpl build"; cat "$T/b1.out"; fail=1; }
 "$Y" build $D/main.yx --native -o "$T/tmpl-n" >"$T/b2.out" 2>&1 || { echo "FAIL tmpl build (native)"; cat "$T/b2.out"; fail=1; }
 [ $fail = 0 ] || exit 1
 
@@ -38,7 +38,7 @@ cat >"$T/page.want" <<'OUT'
 by Ann Lee ({&quot;first&quot;:&quot;Ann&quot;,&quot;last&quot;:&quot;Lee&quot;})
 flag is Shop &amp; &lt;Co&gt;
 OUT
-for b in c n; do
+for b in default n; do
   "$T/tmpl-$b" "$T/page.html" "$T/data.json" >"$T/page.$b" 2>"$T/page.$b.err"; st=$?
   [ $st = 0 ] || { echo "FAIL tmpl page status ($b): $st"; cat "$T/page.$b.err"; fail=1; }
   cmp -s "$T/page.want" "$T/page.$b" || { echo "FAIL tmpl page output ($b)"; diff "$T/page.want" "$T/page.$b"; fail=1; }
@@ -51,7 +51,7 @@ printf 'hi {{who}}' >"$T/who.tpl"
 printf '{"a": 1,\n  "b" 2}' >"$T/bad.json"
 err() { # name, want status, want stderr (printed with the template path), args...
   local name=$1 want=$2 wanterr=$3; shift 3
-  for b in c n; do
+  for b in default n; do
     "$T/tmpl-$b" "$@" >"$T/e.out.$b" 2>"$T/e.err.$b"; local st=$?
     [ "$st" = "$want" ] || { echo "FAIL tmpl $name status ($b): $st, want $want"; cat "$T/e.err.$b"; fail=1; }
     [ "$(cat "$T/e.err.$b")" = "$wanterr" ] || { echo "FAIL tmpl $name message ($b)"; cat "$T/e.err.$b"; fail=1; }
@@ -99,9 +99,9 @@ for i in range(N):
 PY
 mism=0; ok=0; err1=0
 for i in $(seq 0 149); do
-  "$T/tmpl-c" "$T/r$i.tpl" "$T/r$i.json" >"$T/rc.out" 2>"$T/rc.err"; sc=$?
+  "$T/tmpl-default" "$T/r$i.tpl" "$T/r$i.json" >"$T/rd.out" 2>"$T/rd.err"; sc=$?
   "$T/tmpl-n" "$T/r$i.tpl" "$T/r$i.json" >"$T/rn.out" 2>"$T/rn.err"; sn=$?
-  if [ "$sc" != "$sn" ] || ! cmp -s "$T/rc.out" "$T/rn.out" || ! cmp -s "$T/rc.err" "$T/rn.err"; then
+  if [ "$sc" != "$sn" ] || ! cmp -s "$T/rd.out" "$T/rn.out" || ! cmp -s "$T/rd.err" "$T/rn.err"; then
     mism=$((mism + 1)); [ $mism -le 3 ] && echo "tmpl corpus differs on r$i ($sc/$sn)"; continue
   fi
   case $sc in 0) ok=$((ok + 1));; 1) err1=$((err1 + 1));; *) mism=$((mism + 1)); echo "tmpl corpus status $sc on r$i";; esac

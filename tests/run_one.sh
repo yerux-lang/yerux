@@ -41,7 +41,7 @@ case "$name" in
     res=PASS
     if [ $rc -eq 0 ]; then res=FAIL
     elif [ "${YERUX_SELFHOST:-0}" = 1 ]; then
-      # The bootstrap checker's diagnostic wire format is not previous compiler's user-facing
+      # The bootstrap checker's diagnostic wire format is not the user-facing
       # golden format. In this mode these cases check rejection, not wording.
       res=PASS
     elif [ "$BLESS" = 1 ]; then cp "$T/stderr" "$EXP/$name.err"

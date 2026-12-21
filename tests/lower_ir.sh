@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The lowering in Yerux (selfhost/lower.yx, plan 2.0 B1) against the previous compiler one: for each program, the dump it makes
+# The lowering in Yerux (selfhost/lower.yx) is checked against the frozen IR oracle: for each program, the dump it makes
 # from the self-hosted front end's tree must be `yerux ir --full --no-opt` without the `ranges:` lines, byte for byte.
 #
 #   tests/lower_ir.sh [PROGRAM.yx ...]      default: tests/lower_ir/*.yx plus selected runtime regressions

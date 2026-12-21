@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The integration tests of `yerux lsp` (they were tests/lsp.rs, run by `previous compiler test --test lsp`), against the selfhost driver.
+"""The integration cases of `yerux lsp`, run against the selfhost driver.
 
 JSON-RPC over the driver's stdin/stdout, answers searched as text like the earlier test cases. One case per earlier test, same
 name, same positions and same assertions.
@@ -14,7 +14,7 @@ import json, os, re, subprocess, sys, threading, queue, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
 Y = os.environ.get("YERUX_BIN") or os.path.join(ROOT, "target/selfhost-native/yerux-self")
-KNOWN = {}  # case name -> reason (every case of tests/lsp.rs passes against the selfhost server: nothing is known to fail)
+KNOWN = {}  # case name -> reason (every case passes against the selfhost server)
 
 
 class Fail(Exception):
@@ -314,7 +314,7 @@ def selfhost_formatting_matches_cli_and_rejects_changed_tokens():
     c.change(uri, expected)
     reply = c.request("textDocument/formatting", params)
     check('"result":[]' in reply, reply)
-    # friction 295 (the previous compiler-era formatter rewrote the strings of an interpolation and the server had to refuse the edit).
+    # friction 295 (the earlier formatter rewrote the strings of an interpolation and the server had to refuse the edit).
     # The selfhost formatter keeps them, so the edit is accepted; the guard (token comparison in selfhost/lsp.yx) cannot
     # be triggered from here without a broken formatter.
     c.change(uri, 'fn main() { print("a {id("")}|{id("v")}") }')

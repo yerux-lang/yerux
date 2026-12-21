@@ -1757,7 +1757,7 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
           actual != "Text" && !actual.starts_with("Ptr<") {
         point(types, tree, i)
         issue(types, "cannot pass a value of type {type_terms.pretty(actual)} as a variadic argument to '{name}'")
-        note(types, "variadic C arguments must be integers, Bool, Char, Float, Float32 (promoted to Float), Text, or Ptr<T>")
+        note(types, "variadic arguments must be integers, Bool, Char, Float, Float32 (promoted to Float), Text, or Ptr<T>")
       }
     }
     // a list of ranged integers is not a list of Int: it could be filled with anything through the other type
@@ -2644,7 +2644,7 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
       hint.starts_with("List<") && shape_index(types, owner) < 0 {
     return String.from(hint)
   }
-  // the library (`tprevious compilered`) means the built-in Box even when the program declares a `Box` of its own
+  // the library (`trusted`) means the built-in Box even when the program declares a `Box` of its own
   let builtin_box = shape_index(types, String.from("Box")) < 0 || types.trusted && !has_method(types, owner, name)
   if builtin_box { payload = type_terms.box_payload(owner) }
   if receiver >= 0 && owner.starts_with("JoinHandle<") && name == "join" {
@@ -3301,7 +3301,7 @@ fn ptr_member(types: mut Types, tree: view List<ast.AstNode>, owner: view String
   }
   if name != "is_null" && !inside_unsafe(tree, args) {
     issue(types, "p.{name}() requires an unsafe block")
-    if name == "free" { note(types, "help: free only pointers made by `Ptr<T>.alloc(n)`, once; a pointer from C's malloc is released with C's free") }
+    if name == "free" { note(types, "help: free only pointers made by `Ptr<T>.alloc(n)`, once; release pointers from a foreign allocator with its matching free function") }
     else { note(types, "help: wrap it in `unsafe {{ ... }}`; the compiler cannot check that the pointer is valid") }
   }
   if name != "is_null" && name != "free" && name != "addr" && element != "?" && element != "Int" &&
@@ -8662,11 +8662,11 @@ fn check_extern(types: mut Types, signature: Int) {
   for arg in types.signatures.at(signature).args {
     if arg.mode != "Own" || !c_compatible(arg.ty) { bad = true }
   }
-  if bad && issue_once(types, "extern function '{name}' has a parameter type that is not supported by the C ABI yet") {
+  if bad && issue_once(types, "extern function '{name}' has a parameter type that is not supported by the foreign ABI yet") {
     note(types, "supported types are Int, Bool, Char, Text, Ptr<T>, Unit, and numeric types; borrowed parameters and aggregates are not supported yet")
   }
   let result = String.from(types.signatures.at(signature).result)
-  if !c_compatible(result) { issue_once(types, "extern function '{name}' has a return type that is not supported by the C ABI yet") }
+  if !c_compatible(result) { issue_once(types, "extern function '{name}' has a return type that is not supported by the foreign ABI yet") }
 }
 
 fn check_link(types: mut Types, tree: view List<ast.AstNode>, decl: Int) {

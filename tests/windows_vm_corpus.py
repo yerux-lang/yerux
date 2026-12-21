@@ -200,7 +200,7 @@ def main():
         parser.error("--batch-size must be positive")
     compiler = compiler_command(parser, args)
     vm = args.vm.resolve()
-    job = "yerux-corpus-" + uuid.uuid4().hex
+    job = "yerux-test-" + uuid.uuid4().hex
     signal.signal(signal.SIGTERM, stop)
     with (vm / "corpus.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

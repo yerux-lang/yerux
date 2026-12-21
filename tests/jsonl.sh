@@ -10,9 +10,9 @@ fail=0
 for flag in "" --native; do
   "$Y" test $D/tests.yx $flag >"$T/t.out" 2>&1 || { echo "FAIL jsonl unit tests ($flag)"; tail -5 "$T/t.out"; fail=1; }
 done
-"$Y" build $D/main.yx -o "$T/jsonl-c" >"$T/b1.out" 2>&1 || { echo "FAIL jsonl build (c)"; cat "$T/b1.out"; fail=1; }
+"$Y" build $D/main.yx -o "$T/jsonl-default" >"$T/b1.out" 2>&1 || { echo "FAIL jsonl build"; cat "$T/b1.out"; fail=1; }
 "$Y" build $D/main.yx --native -o "$T/jsonl-n" >"$T/b2.out" 2>&1 || { echo "FAIL jsonl build (native)"; cat "$T/b2.out"; fail=1; }
-"$Y" build examples/real/json/json.yx -o "$T/json-c" >"$T/b3.out" 2>&1 || { echo "FAIL json build"; fail=1; }
+"$Y" build examples/real/json/json.yx -o "$T/json-default" >"$T/b3.out" 2>&1 || { echo "FAIL json build"; fail=1; }
 [ $fail = 0 ] || exit 1
 
 # Fixed input: exact output and stderr, exit 1 because of the invalid lines.
@@ -30,7 +30,7 @@ $T/in.jsonl:6:8: unpaired surrogate
 $T/in.jsonl:8:2: trailing characters after the value
 $T/in.jsonl:9:1: invalid literal
 ERR
-for b in c n; do
+for b in default n; do
   "$T/jsonl-$b" "$T/in.jsonl" >"$T/out.$b" 2>"$T/err.$b"; st=$?
   [ $st = 1 ] || { echo "FAIL jsonl fixed input status ($b): $st"; fail=1; }
   cmp -s "$T/want.out" "$T/out.$b" || { echo "FAIL jsonl fixed output ($b)"; diff "$T/want.out" "$T/out.$b"; fail=1; }
@@ -65,24 +65,24 @@ n=0; mism=0; valid=0
 while IFS= read -r line; do
   n=$((n + 1))
   printf '%s' "$line" >"$T/one.json"
-  "$T/json-c" --check "$T/one.json" >/dev/null 2>&1; ref=$?
+  "$T/json-default" --check "$T/one.json" >/dev/null 2>&1; ref=$?
   printf '%s\n' "$line" >"$T/one.jsonl"
-  "$T/jsonl-c" --check "$T/one.jsonl" >/dev/null 2>&1; mine=$?
+  "$T/jsonl-default" --check "$T/one.jsonl" >/dev/null 2>&1; mine=$?
   "$T/jsonl-n" --check "$T/one.jsonl" >/dev/null 2>&1; nat=$?
   [ "$ref" = 0 ] && valid=$((valid + 1))
   if [ "$ref" != "$mine" ] || [ "$mine" != "$nat" ]; then
-    mism=$((mism + 1)); [ $mism -le 3 ] && echo "jsonl verdict differs on line $n: json=$ref jsonl(c)=$mine jsonl(native)=$nat: $line"
+    mism=$((mism + 1)); [ $mism -le 3 ] && echo "jsonl verdict differs on line $n: json=$ref jsonl(default)=$mine jsonl(native)=$nat: $line"
   fi
 done <"$T/corpus.jsonl"
 [ $mism = 0 ] || { echo "FAIL jsonl differs from examples/real/json on $mism of $n lines"; fail=1; }
-"$T/jsonl-c" "$T/corpus.jsonl" >"$T/c1.out" 2>/dev/null; sc=$?
+"$T/jsonl-default" "$T/corpus.jsonl" >"$T/c1.out" 2>/dev/null; sc=$?
 "$T/jsonl-n" "$T/corpus.jsonl" >"$T/n1.out" 2>/dev/null; sn=$?
 [ "$sc" = "$sn" ] && cmp -s "$T/c1.out" "$T/n1.out" || { echo "FAIL jsonl corpus output differs between backends"; fail=1; }
-"$T/jsonl-c" "$T/c1.out" >"$T/c2.out" 2>"$T/c2.err"; [ $? = 0 ] && cmp -s "$T/c1.out" "$T/c2.out" || { echo "FAIL jsonl canonical output is not a fixed point"; fail=1; }
+"$T/jsonl-default" "$T/c1.out" >"$T/c2.out" 2>"$T/c2.err"; [ $? = 0 ] && cmp -s "$T/c1.out" "$T/c2.out" || { echo "FAIL jsonl canonical output is not a fixed point"; fail=1; }
 # Regression: a file that is not UTF-8 is rejected as a whole, and the reason is reported (it was printed as a bare
 # "cannot read" before).
 printf '["\377"]\n' >"$T/bad8.jsonl"
-for b in c n; do
+for b in default n; do
   "$T/jsonl-$b" "$T/bad8.jsonl" >/dev/null 2>"$T/bad8.$b.err"; st=$?
   [ $st = 1 ] && grep -q "valid UTF-8" "$T/bad8.$b.err" || { echo "FAIL jsonl invalid UTF-8 report ($b): status $st"; cat "$T/bad8.$b.err"; fail=1; }
 done

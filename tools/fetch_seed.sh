@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Download the signed binary seed pinned in selfhost/seed.pin (or take local files) and print three lines:
-# the archive, its detached signature and the pinned SHA-256 of its MANIFEST. Nothing is tprevious compilered here: the
+# the archive, its detached signature and the pinned SHA-256 of its MANIFEST. Nothing is compiled here: the
 # consumers (selfhost/binary-seed.sh unpack-signed, tools/build_release_selfhost.sh) verify the signature and the digest.
 #   tools/fetch_seed.sh
 # Environment: YERUX_SEED_ARCHIVE + YERUX_SEED_SIGNATURE (local files), YERUX_SEED_BASE_URL (a mirror with the GitHub

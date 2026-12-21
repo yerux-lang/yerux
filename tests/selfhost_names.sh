@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# The self-hosted checker lists the built-in methods and functions by hand. This asks it about every name the previous compiler
+# The self-hosted checker lists built-in methods and functions by hand; verify every name against the frozen compatibility oracle.
 # compiler accepted when tests/expected/oracle/selfhost_names.json was recorded, and fails when it denies one.
 #
 #   tests/selfhost_names.sh        YERUX_BIN selects the selfhost driver (default: target/selfhost-native)
-# The accepted names were recorded with the historical previous compiler compatibility oracle and are frozen in the oracle file.
+# Accepted names were recorded in the frozen compatibility oracle and are frozen in the oracle file.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C.UTF-8

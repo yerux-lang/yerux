@@ -33,7 +33,7 @@ full=(
 for name in "${full[@]}"; do
   status=0
   "$driver" check "tests/$name.yx" >/dev/null 2>"$tmp/err" || status=$?
-  # the golden ends with the previous compiler summary (a blank line and "N error(s). Nothing was generated.")
+  # the golden ends with the checker summary (a blank line and "N error(s). Nothing was generated.")
   sed '/^$/,$d' "tests/expected/$name.err" >"$tmp/want"
   grep -v '^yerux-self:' "$tmp/err" >"$tmp/got" || true
   if [[ $status == 0 ]] || ! cmp -s "$tmp/want" "$tmp/got"; then
@@ -58,7 +58,7 @@ if true; then
   done
 fi
 
-# Found by the checker: the principal message (the underline is still narrower than the previous compiler one).
+# Found by the checker: the principal message (the underline is still narrower than the the earlier checker).
 for name in e2345_deref_chain; do
   status=0
   "$driver" check "tests/$name.yx" >/dev/null 2>"$tmp/err" || status=$?
