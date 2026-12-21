@@ -2,6 +2,16 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
+## 3.2.0
+
+- Faster code: the inliner now expands callees with branches and structs, and small recursive functions two levels
+  (structs 685 to 344 ms, fib 782 to 336 ms); a new loop pass hoists invariant code, shares loads and bounds checks and
+  versions counted loops (matmul 257 to 183 ms, fannkuch 329 to 274 ms, sort 273 to 238 ms). Geometric mean over 22
+  benchmarks on the reference PC: 151.7 to 138.0 ms. `YERUX_NO_LOOPS=1` disables the loop pass.
+- Safer: a stack overflow in a spawned thread is now `panic: stack overflow` (exit 101) on x86-64 instead of a crash;
+  `std.path.relative` is correct with `..` and `.`; `String.repeat` with a huge count is a clean panic.
+  The opt-in `--direct` route does not have the thread stack guard.
+
 ## 3.1.2
 
 - Documentation, comments, tests and tools no longer refer to the retired toolchains; they describe the one compiler
