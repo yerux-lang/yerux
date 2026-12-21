@@ -306,6 +306,8 @@ impl String {
 
     fn repeat(view self, n: Int) -> String {
         if n < 0 { panic("String.repeat count is negative") }
+        if self.len() == 0 { return String.new() }
+        if n > 4611686018427387904 / self.len() { panic("String.repeat result is too large") }
         var r = String.new()
         var i = 0
         while i < n {

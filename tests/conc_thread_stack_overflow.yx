@@ -1,0 +1,15 @@
+// mode: run
+// Unbounded recursion inside a spawned thread ends in a clean `panic: stack overflow` (exit 101), like on the main
+// thread, instead of killing the process with SIGSEGV: every thread has an alternate stack for the fault handler.
+fn down(n: Int) -> Int {
+  return down(n + 1) + 1
+}
+
+fn main() {
+  print("start")
+  scope {
+    let h = spawn move { return down(0) }
+    h.join()
+  }
+  print("not reached")
+}

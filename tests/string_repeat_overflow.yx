@@ -1,0 +1,8 @@
+// mode: run
+// String.repeat refuses a result whose size cannot be represented before it starts allocating.
+fn main() {
+  let s = String.from("abcdefgh")
+  print(s.repeat(3))
+  print(String.from("").repeat(4611686018427387904).len())
+  print(s.repeat(4611686018427387904).len())
+}

@@ -53,7 +53,9 @@ const LIBC_TLS: Int = CACHE + 136
 const STACK_CELL: Int = 48
 // such a thread keeps only its block (the native library gives it the stack)
 const BLOCK: Int = 4096
-const MAPPING: Int = 2105344
+// a thread's mapping: control block, guard page, 2 MiB of stack and, at the top, the 64 KiB stack of its overflow handler
+const ALT_STACK: Int = 65536
+const MAPPING: Int = 2105344 + ALT_STACK
 
 struct Blob { label: Int, bytes: List<UInt8> }
 
@@ -3464,13 +3466,17 @@ fn emit_threads(a: mut Asm, rt: view Runtime) {
   jcc(a, 8, failure)
   // clone(flags, stack top, parent tid, child tid, tls)
   op(a, "bf 00 0f 3d 00 48 8d b3")
-  imm32(a, MAPPING)
+  imm32(a, MAPPING - ALT_STACK)
   op(a, "48 89 da 49 89 da 4c 8d 43 20 4d 89 00 b8 38 00 00 00 0f 05 48 85 c0")
   jcc(a, 8, failure)
   jcc(a, 5, parent)
   // the child: run the closure with its environment
   op(a, "31 ed")
   control_block(a)
+  // sigaltstack({ the top ALT_STACK bytes of the mapping }, 0): a stack overflow here reaches the handler too
+  op(a, "48 83 ec 20 49 8d 84 24")
+  imm32(a, MAPPING - ALT_STACK)
+  op(a, "48 89 04 24 48 c7 44 24 08 00 00 00 00 48 c7 44 24 10 00 00 01 00 48 89 e7 31 f6 b8 83 00 00 00 0f 05 48 83 c4 20")
   op(a, "49 8b 44 24 08 49 8b 7c 24 10")
   call_with_rdi(a)
   op(a, "49 89 c5")
@@ -3482,7 +3488,7 @@ fn emit_threads(a: mut Asm, rt: view Runtime) {
   emit_thread_cleanup(a)
   control_block(a)
   op(a, "49 8d a4 24")
-  imm32(a, MAPPING)
+  imm32(a, MAPPING - ALT_STACK)
   op(a, "31 ed")
 
   // drop the environment (its first word is the drop function, which takes it and a null worklist)
