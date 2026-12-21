@@ -398,6 +398,8 @@ struct Callee {
   returns_value: Bool,
   // A body with calls is only expanded into itself, one level deep.
   calls: Bool,
+  // One block, no slots and short: cheap enough for a caller that already has a large frame.
+  simple: Bool,
   slots: List<Int>,
   blocks: List<ir.Block>,
   ranges: List<ir.Range>,
@@ -408,6 +410,8 @@ const MAX_CALLEE_SIZE: Int = 40
 const MAX_LOOP_CALLEE_SIZE: Int = 72
 const MAX_CALLEE_SLOT_WORDS: Int = 16
 const MAX_RECURSIVE_SIZE: Int = 64
+// Every register that is spilled costs a word of the frame, and a recursive caller pays it once per level.
+const LARGE_CALLER_REGISTERS: Int = 128
 const CALLER_BUDGET: Int = 240
 
 fn leaf_instruction(i: view ir.Inst) -> ir.Inst {
@@ -505,7 +509,8 @@ fn leaf(f: view ir.Function) -> Option<Callee> {
   }
   return Some(Callee {
     params: f.params, registers: f.registers, lib: f.lib, size: size,
-    returns_value: returns_value, calls: calls, slots: move slots, blocks: move blocks, ranges: move ranges,
+    returns_value: returns_value, calls: calls,
+    simple: f.blocks.len() == 1 && words == 0 && size <= 17 && f.registers <= 24, slots: move slots, blocks: move blocks, ranges: move ranges,
   })
 }
 
@@ -576,7 +581,16 @@ fn inline_calls(f: mut ir.Function, own: Int, callees: view List<Option<Callee>>
   }
   if !found { return }
   let inside = mark_loops(f)
+  // Expansions of one callee run one after another and every register of a body is written before it is read, so
+  // they share the registers and slots of the first one. This keeps frames small in recursive callers.
+  var shared_registers = List<Int>.new()
+  var shared_slots = List<List<Int>>.new()
+  for k in 0..callees.len() {
+    shared_registers.push(-1)
+    shared_slots.push(List<Int>.new())
+  }
   var budget = CALLER_BUDGET
+  let large = f.registers > LARGE_CALLER_REGISTERS
   var out = List<ir.Block>.new()
   var remap = List<Bool>.new()
   var first = List<Int>.new()
@@ -594,30 +608,36 @@ fn inline_calls(f: mut ir.Function, own: Int, callees: view List<Option<Callee>>
           Some(callee) => {
             let limit = if inside.at(b) { MAX_LOOP_CALLEE_SIZE } else { MAX_CALLEE_SIZE }
             let cost = callee.size + 2
-            if cost <= budget && callee.size <= limit && (!callee.calls || i.n == own) && i.args.len() == callee.params &&
+            if cost <= budget && callee.size <= limit && (!large || callee.simple) && (!callee.calls || i.n == own) && i.args.len() == callee.params &&
                 (i.d < 0 || callee.returns_value) {
               budget = budget - cost
               let base = out.len() + 1
               out.push(ir.Block { insts: move current, term: ir.Term.Jump(base) })
               remap.push(false)
               current = List<ir.Inst>.new()
-              var slot_map = List<Int>.new()
-              for s in 0..callee.slots.len() {
-                if callee.slots.at(s) < 0 {
-                  slot_map.push(-1)
-                } else {
-                  slot_map.push(f.slots.len())
-                  f.slots.push(callee.slots.at(s))
+              // A body with slots keeps fresh ones: scalar replacement needs an address defined once.
+              var has_slots = false
+              for w in callee.slots { if w >= 0 { has_slots = true } }
+              if has_slots || shared_registers.at(i.n) < 0 {
+                shared_registers.set(i.n, f.registers)
+                f.registers = f.registers + callee.registers - callee.params
+                var slot_map = List<Int>.new()
+                for s in 0..callee.slots.len() {
+                  if callee.slots.at(s) < 0 {
+                    slot_map.push(-1)
+                  } else {
+                    slot_map.push(f.slots.len())
+                    f.slots.push(callee.slots.at(s))
+                  }
+                }
+                shared_slots.set(i.n, move slot_map)
+                for r in callee.ranges {
+                  f.ranges.push(ir.Range {
+                    register: shared_registers.at(i.n) + r.register - callee.params, low: r.low, high: r.high,
+                  })
                 }
               }
-              let register_base = f.registers
-              expand_callee(out, remap, i, callee, base, register_base, slot_map, location)
-              for r in callee.ranges {
-                f.ranges.push(ir.Range {
-                  register: register_base + r.register - callee.params, low: r.low, high: r.high,
-                })
-              }
-              f.registers = f.registers + callee.registers - callee.params
+              expand_callee(out, remap, i, callee, base, shared_registers.at(i.n), shared_slots.at(i.n), location)
               // Positions are tracked per block: restore the caller's.
               if location > 0 { current.push(location_mark(location)) }
               continue
