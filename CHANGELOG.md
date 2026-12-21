@@ -9,6 +9,19 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   longer latches (fannkuch 262 to 253, matmul 177 to 173). `YERUX_NO_UNSWITCH=1`, `YERUX_NO_MAGNITUDE=1` and
   `YERUX_NO_GUARD_FOLD=1` turn them off; the optimizer fuzzer gained cases and modes for each.
 
+## 3.2.3
+
+- Faster generated code: branches with small arms that cannot fail become conditional selects (`cmp` + `cmov`;
+  select 46 to 23 ms); counted loops test a running sum instead of the counter, and a decremented upper bound inside
+  `while lo < hi` loses its overflow check (matmul 174 to 160 ms); equal literals are defined once per function
+  (structs 310 to 275 ms). Switches: `YERUX_NO_SELECT=1`, `YERUX_NO_LFTR=1`, `YERUX_NO_CONSTS=1`,
+  `YERUX_NO_LIMIT_STEP=1`. Panics keep their message and position.
+- Faster library: `split` and `find_from` read bytes with one captured length, ASCII `char_at` is inline, small list
+  blocks start larger, `thread_pool_map` takes one lock per chunk, a short allocation path for 64-byte blocks, and heap
+  blocks of threaded programs no longer share cache lines (textops 68 to 59 ms, json 9 to 6 ms,
+  concurrency_alloc_pool 22 to 12 ms).
+- Geometric mean over 22 benchmarks on the reference PC: 132.8 to 119.7 ms.
+
 ## 3.2.2
 
 - Faster generated code: loops with a variable guard are unswitched and overflow checks are dropped inside guarded
