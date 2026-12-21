@@ -387,115 +387,265 @@ fn compact_registers(f: mut ir.Function) {
 }
 
 // Snapshot candidates before rewriting any caller. This keeps the pass
-// independent of declaration order and prevents recursive expansion.
-struct Leaf {
+// independent of declaration order and prevents recursive expansion. A
+// candidate is a small function without calls: it may have several blocks
+// and frame slots that survive scalar replacement.
+struct Callee {
   params: Int,
   registers: Int,
-  result: Int,
-  body: List<ir.Inst>,
+  lib: Bool,
+  size: Int,
+  returns_value: Bool,
+  // A body with calls is only expanded into itself, one level deep.
+  calls: Bool,
+  slots: List<Int>,
+  blocks: List<ir.Block>,
+  ranges: List<ir.Range>,
 }
+
+const MAX_CALLEE_BLOCKS: Int = 16
+const MAX_CALLEE_SIZE: Int = 40
+const MAX_LOOP_CALLEE_SIZE: Int = 72
+const MAX_CALLEE_SLOT_WORDS: Int = 16
+const MAX_RECURSIVE_SIZE: Int = 24
+const CALLER_BUDGET: Int = 240
 
 fn leaf_instruction(i: view ir.Inst) -> ir.Inst {
   return ir.Inst {
     kind: i.kind, d: i.d, a: i.a, b: i.b, c: i.c, n: i.n,
-    name: String.from(i.name), args: List<Int>.new(),
+    name: String.from(i.name), args: copy_list(i.args),
   }
 }
 
-fn leaf(f: view ir.Function) -> Option<Leaf> {
-  if f.blocks.len() == 0 || f.slots.len() != 0 || f.registers > 24 { return None }
-  // An explicit return can leave unreachable continuation blocks behind.
-  let entry = f.blocks.at(0)
-  var result = -1
-  match entry.term {
-    Return(r) => { result = r }
-    _ => { return None }
+fn copy_list(values: view List<Int>) -> List<Int> {
+  var result = List<Int>.new()
+  for v in values { result.push(v) }
+  return result
+}
+
+fn copy_term(term: view ir.Term) -> ir.Term {
+  match term {
+    Jump(to) => { return ir.Term.Jump(to) }
+    Branch(test, yes, no) => { return ir.Term.Branch(test, yes, no) }
+    Return(result) => { return ir.Term.Return(result) }
+    _ => { return ir.Term.Unreachable }
   }
-  if entry.insts.len() > 16 { return None }
-  var body = List<ir.Inst>.new()
-  for i in entry.insts {
-    // Parameters alias the already evaluated arguments. Never write them.
-    if (i.d >= 0 && i.d < f.params) || i.args.len() != 0 { return None }
-    // Library traps use the caller's position. Only copy non-trapping
-    // operations from those bodies, which have no location records.
-    if f.lib && !pure(i) { return None }
-    match i.kind {
-      Const | Mov | Neg | Not | Binary | Number | Select | Loc |
-      Load | Store | Lea | LoadHeader | Load8 | Store8 | LoadIndexed |
-      StoreIndexed | LeaIndexed | Check | CheckNonEmpty | PrintInt |
-      PrintBool | PrintBytes | PrintText => {}
-      _ => { return None }
+}
+
+fn copyable(kind: ir.Kind) -> Bool {
+  match kind {
+    Const | Mov | Neg | Not | Binary | Number | Select | Loc |
+    Load | Store | Lea | LoadHeader | Load8 | Store8 | LoadIndexed |
+    StoreIndexed | LeaIndexed | Check | CheckNonEmpty | PrintInt |
+    PrintBool | PrintBytes | PrintText | Slot | CopyWords | Assert | Panic => { return true }
+    _ => { return false }
+  }
+}
+
+fn leaf(f: view ir.Function) -> Option<Callee> {
+  if f.blocks.len() == 0 || f.blocks.len() > MAX_CALLEE_BLOCKS || f.params > f.registers { return None }
+  var used = List<Bool>.new()
+  for s in f.slots { used.push(false) }
+  var size = 0
+  var calls = false
+  var returns_value = true
+  var any_return = false
+  var blocks = List<ir.Block>.new()
+  for block in f.blocks {
+    var insts = List<ir.Inst>.new()
+    for i in block.insts {
+      // Parameters alias the already evaluated arguments. Never write them.
+      if i.d >= 0 && i.d < f.params { return None }
+      if i.kind == ir.Kind.Call {
+        calls = true
+      } else if !copyable(i.kind) || i.args.len() != 0 {
+        return None
+      }
+      // Library traps use the caller's position. They are copied together
+      // with a location record of the call site.
+      if i.kind == ir.Kind.Slot {
+        if i.n < 0 || i.n >= f.slots.len() { return None }
+        used.set(i.n, true)
+      } else if i.kind != ir.Kind.Loc {
+        size = size + 1
+      }
+      insts.push(leaf_instruction(i))
     }
-    body.push(leaf_instruction(i))
+    match block.term {
+      Return(r) => {
+        any_return = true
+        if r < 0 { returns_value = false }
+      }
+      _ => {}
+    }
+    size = size + 1
+    blocks.push(ir.Block { insts: move insts, term: copy_term(block.term) })
   }
-  return Some(Leaf { params: f.params, registers: f.registers, result: result, body: move body })
+  var slots = List<Int>.new()
+  var words = 0
+  for k in 0..f.slots.len() {
+    if used.at(k) {
+      slots.push(f.slots.at(k))
+      words = words + f.slots.at(k)
+    } else {
+      slots.push(-1)
+    }
+  }
+  if size > MAX_LOOP_CALLEE_SIZE || (calls && size > MAX_RECURSIVE_SIZE) || words > MAX_CALLEE_SLOT_WORDS { return None }
+  // A function that never returns has nothing to continue into.
+  if !any_return { return None }
+  var ranges = List<ir.Range>.new()
+  for r in f.ranges {
+    if r.register >= f.params { ranges.push(ir.Range { register: r.register, low: r.low, high: r.high }) }
+  }
+  return Some(Callee {
+    params: f.params, registers: f.registers, lib: f.lib, size: size,
+    returns_value: returns_value, calls: calls, slots: move slots, blocks: move blocks, ranges: move ranges,
+  })
 }
 
-fn expand_leaf(out: mut List<ir.Inst>, call: view ir.Inst, callee: view Leaf, base: Int, location: Int) {
+fn mark_loops(f: view ir.Function) -> List<Bool> {
+  var inside = List<Bool>.new()
+  for b in 0..f.blocks.len() { inside.push(false) }
+  for u in 0..f.blocks.len() {
+    let edges = successors(f.blocks.at(u).term)
+    for h in [edges.0, edges.1] {
+      if h >= 0 && h <= u {
+        for k in h..(u + 1) { inside.set(k, true) }
+      }
+    }
+  }
+  return inside
+}
+
+fn location_mark(location: Int) -> ir.Inst {
+  return ir.Inst {
+    kind: ir.Kind.Loc, d: -1, a: -1, b: -1, c: -1, n: location,
+    name: String.new(), args: List<Int>.new(),
+  }
+}
+
+// Append the blocks of one call expansion. The first of them is `base`; the
+// continuation after the call is `base + callee.blocks.len()`.
+fn expand_callee(out: mut List<ir.Block>, remap: mut List<Bool>, call: view ir.Inst, callee: view Callee,
+    base: Int, register_base: Int, slot_map: view List<Int>, location: Int) {
   var ids = List<Int>.new()
   for arg in call.args { ids.push(arg) }
-  for r in callee.params..callee.registers { ids.push(base + r - callee.params) }
-  var marked = false
-  for source in callee.body {
-    var i = leaf_instruction(source)
-    remap_instruction(i, ids)
-    if i.kind == ir.Kind.Loc { marked = true }
-    out.push(move i)
-  }
-  if call.d >= 0 {
-    out.push(ir.Inst {
-      kind: ir.Kind.Mov, d: call.d, a: ids.at(callee.result), b: -1, c: -1, n: 0,
-      name: String.new(), args: List<Int>.new(),
-    })
-  }
-  // Lowering elides repeated Locs. The next instruction may still rely
-  // on the caller's previous mark even if the leaf changed it.
-  if marked {
-    out.push(ir.Inst {
-      kind: ir.Kind.Loc, d: -1, a: -1, b: -1, c: -1, n: location,
-      name: String.new(), args: List<Int>.new(),
-    })
+  for r in callee.params..callee.registers { ids.push(register_base + r - callee.params) }
+  let after = base + callee.blocks.len()
+  for block in callee.blocks {
+    var insts = List<ir.Inst>.new()
+    if callee.lib && location > 0 { insts.push(location_mark(location)) }
+    for source in block.insts {
+      var i = leaf_instruction(source)
+      remap_instruction(i, ids)
+      if i.kind == ir.Kind.Slot { i.n = slot_map.at(i.n) }
+      insts.push(move i)
+    }
+    var term = ir.Term.Unreachable
+    match block.term {
+      Jump(to) => { term = ir.Term.Jump(base + to) }
+      Branch(test, yes, no) => { term = ir.Term.Branch(ids.at(test), base + yes, base + no) }
+      Return(result) => {
+        if call.d >= 0 {
+          insts.push(ir.Inst {
+            kind: ir.Kind.Mov, d: call.d, a: ids.at(result), b: -1, c: -1, n: 0,
+            name: String.new(), args: List<Int>.new(),
+          })
+        }
+        term = ir.Term.Jump(after)
+      }
+      _ => {}
+    }
+    out.push(ir.Block { insts: move insts, term: move term })
+    remap.push(false)
   }
 }
 
-fn inline_calls(f: mut ir.Function, leaves: view List<Option<Leaf>>) {
-  var budget = 128
-  for b in 0..f.blocks.len() {
-    if budget <= 0 { break }
-    var found = false
-    for i in f.blocks.at(b).insts {
-      if i.kind == ir.Kind.Call && leaves.at(i.n).is_some() { found = true; break }
+fn inline_calls(f: mut ir.Function, own: Int, callees: view List<Option<Callee>>) {
+  var found = false
+  for block in f.blocks {
+    for i in block.insts {
+      if i.kind == ir.Kind.Call && callees.at(i.n).is_some() { found = true }
     }
-    if !found { continue }
+  }
+  if !found { return }
+  let inside = mark_loops(f)
+  var budget = CALLER_BUDGET
+  var out = List<ir.Block>.new()
+  var remap = List<Bool>.new()
+  var first = List<Int>.new()
+  for b in 0..f.blocks.len() {
+    first.push(out.len())
     var pending = List<ir.Inst>.new()
     while f.blocks.at(b).insts.len() > 0 { pending.push(f.blocks.at(b).insts.pop()) }
+    var current = List<ir.Inst>.new()
     var location = 0
     while pending.len() > 0 {
       let i = pending.pop()
       if i.kind == ir.Kind.Loc { location = i.n }
       if i.kind == ir.Kind.Call {
-        match leaves.at(i.n) {
+        match callees.at(i.n) {
           Some(callee) => {
-            let cost = callee.body.len() + 2
-            if cost <= budget && i.args.len() == callee.params && (i.d < 0 || callee.result >= 0) {
-              expand_leaf(f.blocks.at(b).insts, i, callee, f.registers, location)
-              f.registers = f.registers + callee.registers - callee.params
+            let limit = if inside.at(b) { MAX_LOOP_CALLEE_SIZE } else { MAX_CALLEE_SIZE }
+            let cost = callee.size + 2
+            if cost <= budget && callee.size <= limit && (!callee.calls || i.n == own) && i.args.len() == callee.params &&
+                (i.d < 0 || callee.returns_value) {
               budget = budget - cost
+              let base = out.len() + 1
+              out.push(ir.Block { insts: move current, term: ir.Term.Jump(base) })
+              remap.push(false)
+              current = List<ir.Inst>.new()
+              var slot_map = List<Int>.new()
+              for s in 0..callee.slots.len() {
+                if callee.slots.at(s) < 0 {
+                  slot_map.push(-1)
+                } else {
+                  slot_map.push(f.slots.len())
+                  f.slots.push(callee.slots.at(s))
+                }
+              }
+              let register_base = f.registers
+              expand_callee(out, remap, i, callee, base, register_base, slot_map, location)
+              for r in callee.ranges {
+                f.ranges.push(ir.Range {
+                  register: register_base + r.register - callee.params, low: r.low, high: r.high,
+                })
+              }
+              f.registers = f.registers + callee.registers - callee.params
+              // Positions are tracked per block: restore the caller's.
+              if location > 0 { current.push(location_mark(location)) }
               continue
             }
           }
           None => {}
         }
       }
-      f.blocks.at(b).insts.push(move i)
+      current.push(move i)
+    }
+    out.push(ir.Block { insts: move current, term: copy_term(f.blocks.at(b).term) })
+    remap.push(true)
+  }
+  for k in 0..out.len() {
+    if !remap.at(k) { continue }
+    match out.at(k).term {
+      Jump(to) => { out.at(k).term = ir.Term.Jump(first.at(to)) }
+      Branch(test, yes, no) => { out.at(k).term = ir.Term.Branch(test, first.at(yes), first.at(no)) }
+      _ => {}
     }
   }
+  f.blocks = move out
 }
 
 pub fn inline_leaves(p: mut ir.Program) {
-  var leaves = List<Option<Leaf>>.new()
-  for f in p.functions { leaves.push(leaf(f)) }
-  for k in 0..p.functions.len() { inline_calls(p.functions.at(k), leaves) }
+  for round in 0..2 {
+    var leaves = List<Option<Callee>>.new()
+    for k in 0..p.functions.len() {
+      if p.functions.at(k).blocks.len() > 0 && p.functions.at(k).blocks.len() <= MAX_CALLEE_BLOCKS { prune(p.functions.at(k)) }
+      leaves.push(leaf(p.functions.at(k)))
+    }
+    for k in 0..p.functions.len() { inline_calls(p.functions.at(k), k, leaves) }
+  }
 }
 
 fn optimize_function(f: mut ir.Function) {
