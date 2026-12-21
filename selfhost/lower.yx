@@ -10217,6 +10217,9 @@ fn main() {
   var result = program(l, file.nodes)
   for i in 0..l.debug_records.len() { result.debug.push(String.from(l.debug_records.at(i))) }
   if (optimized || native_opt) && !debug && env.get_or("YERUX_NO_INLINE", "") != "1" {
+    // Promote first so small callees lose their slots and can be inlined,
+    // then again for the slots the expansion brings into the callers.
+    if env.get_or("YERUX_NO_SROA", "") != "1" { opt_sroa.promote_slots(result) }
     optimize.inline_leaves(result)
     if env.get_or("YERUX_NO_SROA", "") != "1" { opt_sroa.promote_slots(result) }
   }

@@ -1,0 +1,9 @@
+// The task file: {"tasks": [{"id": "build", "duration": 3, "deps": ["fetch"]}, ...]}.
+// This module checks the shape of each task and the value of each field (id syntax, positive duration, deps as an
+// array of strings). graph.yx checks how the tasks link to each other.
+import std.json
+
+// One task as written in the file. `deps` lists the ids it waits for; it is empty when the file omits it.
+pub struct Task { id: String, duration: Int, deps: List<String> }
+
+//
