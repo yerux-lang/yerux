@@ -1,0 +1,36 @@
+// mode: run
+// thread_pool_map hands out chunks of indices and writes the results of a chunk under one lock: the order, the number
+// of results and the owned values must come out right for every size and every pool.
+fn check(pool: view ThreadPool, first: Int, end: Int) {
+  let values = thread_pool_map(pool, first, end, |i| i * 3 + 1)
+  var ok = values.len() == (if end > first { end - first } else { 0 })
+  var k = 0
+  while ok && k < values.len() {
+    if values.get(k) != (first + k) * 3 + 1 { ok = false }
+    k = k + 1
+  }
+  print("{first}..{end}: {values.len()} {ok}")
+}
+
+fn main() {
+  for workers in [1, 2, 4, 7] {
+    var pool = thread_pool_new(workers)
+    check(pool, 0, 0)
+    check(pool, 5, 5)
+    check(pool, 9, 3)
+    check(pool, 0, 1)
+    check(pool, 0, 7)
+    check(pool, 3, 64)
+    check(pool, 0, 257)
+    check(pool, 100, 1357)
+    let names = thread_pool_map(pool, 0, 50, |i| {
+      var s = String.from("n")
+      s.push_int(i)
+      return s
+    })
+    var joined = 0
+    for name in names { joined = joined + name.len() }
+    print("{workers}: {names.len()} {joined} {names.at(0)} {names.at(49)}")
+    pool.close()
+  }
+}

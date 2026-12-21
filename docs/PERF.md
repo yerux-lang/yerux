@@ -12,6 +12,10 @@ Three more steps of the loop pass keep the same rule (a failing check fails in t
 - Magnitude bounds (`YERUX_NO_MAGNITUDE=1`): in the guarded copy of a counted loop, a checked sum, difference or product whose operands are all bounded (the counter and the values the guard checks are below 2^27, literals by themselves, `%` by a literal, division by a literal) runs without the overflow check. Values that are not bounded, such as loaded elements and running totals, keep their check.
 - The guard itself is folded when the loop bound is a literal (`YERUX_NO_GUARD_FOLD=1`), and rotation accepts latches up to 24 instructions.
 
+If-conversion (`selfhost/opt_select.yx`, off with `YERUX_NO_SELECT=1`): a branch whose arms only compute up to three values with arithmetic that cannot fail (copies, constants, comparisons, wrapping and unchecked sums) becomes straight-line code ending in a `select`, which the x86-64 emitter turns into `cmp` + `cmov` (the comparison that made the test and the select are fused). An arm that can fail, store or call stays behind its branch, so no panic moves. A running maximum or a clamp on random data no longer pays a pipeline flush per miss.
+
+Allocator notes: in threaded programs the bump allocator starts every block on a multiple of its size (at most 64 bytes), so blocks that different threads own never share a cache line. Single-threaded programs have a short path for blocks of 64 bytes (payloads of 25 to 56 bytes). A list of 19 to 56 byte elements starts with a 120-byte block.
+
 Run `python3 bench/run.py --all` for timings on the current machine. Results vary with CPU frequency, kernel scheduling and memory pressure. Compare repeated runs on the same host; do not treat saved measurements as portable guarantees.
 
 The benchmark corpus is in `bench/src/`. `bench/run.py --check` validates outputs and `tests/bench_default.sh` checks the ordinary build route.

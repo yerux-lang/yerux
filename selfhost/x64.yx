@@ -965,6 +965,21 @@ fn emit_heap(a: mut Asm, rt: view Runtime) {
 
   // alloc: rdi payload bytes -> rax
   bind(a, rt.alloc)
+  if !rt.workers && !rt.debug {
+    // payloads of 25..56 bytes (strings, small lists, tree nodes) live in blocks of 64: take the head of that list
+    // without working out the size class
+    let general = label(a)
+    op(a, "48 8d 4f e7 48 83 f9 1f")
+    jcc(a, 7, general)
+    op(a, "48 8b 04 25")
+    imm32(a, FREE_LISTS + 48)
+    op(a, "48 85 c0")
+    jcc(a, 4, general)
+    op(a, "48 8b 08 48 89 0c 25")
+    imm32(a, FREE_LISTS + 48)
+    op(a, "c3")
+    bind(a, general)
+  }
   constant(a, RCX, 70368744177664)
   op(a, "48 39 cf")
   jcc(a, 7, out_of_memory)
@@ -1003,7 +1018,13 @@ fn emit_heap(a: mut Asm, rt: view Runtime) {
   jmp(a, done)
   bind(a, bump)
   constant(a, RDX, DATA)
-  op(a, "48 8b 02 48 89 c1 48 01 f1 48 3b 4a 08")
+  op(a, "48 8b 02")
+  if rt.workers {
+    // a block starts on a multiple of its size, or of 64 bytes for the larger ones: it never straddles a cache line, so
+    // blocks that different threads own never share one (false sharing made a threaded allocator loop twice as slow)
+    op(a, "48 89 f1 48 ff c9 48 83 e1 3f 48 01 c8 48 f7 d1 48 21 c8")
+  }
+  op(a, "48 89 c1 48 01 f1 48 3b 4a 08")
   jcc(a, 7, arena)
   op(a, "48 89 0a 48 89 30 48 83 c0 08")
   jmp(a, done)
@@ -1022,6 +1043,10 @@ fn emit_heap(a: mut Asm, rt: view Runtime) {
   if rt.debug { count(a, ALLOCATIONS) }
   if rt.workers { unlock(a, HEAP_LOCK) }
   op(a, "c3")
+  // Padding that never runs: the code after the allocator keeps its place modulo 64, as it had before the allocator
+  // grew the paths above (loops and calls in aligned code run up to 10% differently depending on it, and the programs
+  // that do not allocate should not pay for that).
+  if rt.workers { for k in 0..45 { byte(a, 144) } } else if !rt.debug { for k in 0..48 { byte(a, 144) } }
   bind(a, large)
   op(a, "48 81 c7 ff 0f 00 00 48 81 e7 00 f0 ff ff 48 89 fe 56")
   map_pages(a)
@@ -1059,6 +1084,18 @@ fn emit_heap(a: mut Asm, rt: view Runtime) {
   }
   op(a, "48 81 fe 00 00 01 00")
   jcc(a, 7, unmap)
+  if !rt.workers && !rt.debug {
+    // a block of 64 goes straight back on its list
+    let general = label(a)
+    op(a, "48 83 fe 40")
+    jcc(a, 5, general)
+    op(a, "48 8b 04 25")
+    imm32(a, FREE_LISTS + 48)
+    op(a, "48 89 07 48 89 3c 25")
+    imm32(a, FREE_LISTS + 48)
+    op(a, "c3")
+    bind(a, general)
+  }
   if rt.workers {
     let shared = label(a)
     // cmp qword fs:[rcx * 8 + CACHE], 0
@@ -4938,13 +4975,7 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       } else { constant(a, RAX, GLOBALS + 8 * i.n) }
       put(a, i.d, RAX)
     }
-    Select => {
-      get(a, RAX, i.c)
-      get(a, RCX, i.b)
-      get(a, RDX, i.a)
-      op(a, "48 85 d2 48 0f 45 c1")
-      put(a, i.d, RAX)
-    }
+    Select => { select_values(a, i, -1) }
     ListPush => { fail(a, "list_push") }
     ListGet => { fail(a, "list_get") }
     Thread => {
@@ -4980,6 +5011,34 @@ fn save_value(a: mut Asm, v: Int, home: Int, word: Int) {
 fn restore_value(a: mut Asm, v: Int, home: Int) {
   if home <= x64alloc.FLOAT { float_get(a, x64alloc.FLOAT - home, v) } else { get(a, home, v) }
   a.home.set(v, home)
+}
+
+// d = a != 0 ? b : c with a conditional move. `condition` >= 0: the flags already hold that condition (the comparison
+// that made `a` ran just before and nothing else reads it); otherwise `a` is tested here. Moves do not change flags.
+fn select_values(a: mut Asm, i: view ir.Inst, condition: Int) {
+  var cc = condition
+  if cc < 0 {
+    let tested = register_of(a, i.a, RDX)
+    win_test(a, tested)
+    cc = 5
+  }
+  let home = a.home.at(i.d)
+  var to = RAX
+  if home >= 0 && home < x64alloc.SPILLED && a.home.at(i.b) != home { to = home }
+  get(a, to, i.c)
+  let taken = register_of(a, i.b, RCX)
+  win_cmov(a, cc, to, taken)
+  put(a, i.d, to)
+}
+
+// a comparison of integers whose only reader is the select right after it: the select uses its flags
+fn feeds_select(block: view ir.Block, k: Int, reads: view List<Int>) -> Bool {
+  if k + 1 >= block.insts.len() { return false }
+  let first = block.insts.at(k)
+  let next = block.insts.at(k + 1)
+  if next.kind != ir.Kind.Select || first.kind != ir.Kind.Binary || first.d < 0 { return false }
+  if comparison(first) < 0 || first.name.starts_with("F") { return false }
+  return next.a == first.d && next.b != first.d && next.c != first.d && reads.at(first.d) == 1
 }
 
 // the condition code of an integer comparison, -1 for any other instruction
@@ -5459,6 +5518,7 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
       _ => {}
     }
     var skip_check = -1
+    var select_flags = -1
     var memory_check = -1
     var slot = -1
     var pointer = -1
@@ -5525,6 +5585,13 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
       }
       if k == count - 1 && condition >= 0 && b == 0 && known >= 0 {
         // the comparison was made before the frame was built
+      } else if feeds_select(p.functions.at(index).blocks.at(b), k, allocation.reads) {
+        let first = p.functions.at(index).blocks.at(b).insts.at(k)
+        compare_values(a, first.a, first.b)
+        select_flags = comparison(first)
+      } else if p.functions.at(index).blocks.at(b).insts.at(k).kind == ir.Kind.Select {
+        select_values(a, p.functions.at(index).blocks.at(b).insts.at(k), select_flags)
+        select_flags = -1
       } else if k == count - 1 && condition >= 0 {
         if p.functions.at(index).blocks.at(b).insts.at(k).name.starts_with("FL") {
           float_compare(a, p.functions.at(index).blocks.at(b).insts.at(k).a, p.functions.at(index).blocks.at(b).insts.at(k).b)
