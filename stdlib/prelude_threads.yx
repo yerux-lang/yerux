@@ -325,6 +325,17 @@ impl<T> Locked<List<T>> {
         let held = __lock_word(address)
         self.locked_value().set(index, move value)
     }
+
+    // Moves `values` into the slots from `offset` on, under one lock.
+    fn set_range(view self, offset: Int, values: List<T>) {
+        var rest = move values
+        let address = __box_address(self.mutex)
+        let held = __lock_word(address)
+        while rest.len() > 0 {
+            let at = offset + rest.len() - 1
+            self.locked_value().set(at, rest.pop())
+        }
+    }
 }
 
 // Named mutex facade for code that prefers the standard synchronization term.
@@ -456,6 +467,8 @@ struct ThreadPoolState {
     end: Int,
     chunk: Int,
     body: Int,
+    // the callback takes the first index of a chunk and handles the whole chunk itself
+    blocks: Bool,
     closed: Bool,
     // futex words: `work` changes when there is a new round or the pool
     // closes, `done` when the last worker finishes a round
@@ -483,16 +496,20 @@ fn __thread_pool_worker(state: Shared<Locked<ThreadPoolState>>) -> Int {
         }
         seen = generation
         while true {
-            let (first, limit, body) = state.get().with(|s| {
-                if s.next >= s.end { return (-1, -1, s.body) }
+            let (first, limit, body, blocks) = state.get().with(|s| {
+                if s.next >= s.end { return (-1, -1, s.body, false) }
                 let first = s.next
                 var limit = first + s.chunk
                 if limit > s.end { limit = s.end }
                 s.next = limit
-                return (first, limit, s.body)
+                return (first, limit, s.body, s.blocks)
             })
             if first < 0 { break }
-            for index in first..limit { __parallel_call(body, index) }
+            if blocks {
+                __parallel_call(body, first)
+            } else {
+                for index in first..limit { __parallel_call(body, index) }
+            }
         }
         state.get().with(|s| {
             s.remaining = s.remaining - 1
@@ -507,13 +524,25 @@ impl ThreadPool {
     fn parallel_for(view self, first: Int, end: Int, body: view fn(Int)) {
         if first >= end { return }
         let address = __parallel_address(body)
+        self.run_round(first, end, (end - first) / (self.worker_count * 8), false, address)
+    }
+
+    // Like parallel_for, but `body` runs once per chunk of `chunk` indices (the last one may be shorter), with the
+    // first index of the chunk: it handles the indices up to the next chunk itself.
+    fn parallel_blocks(view self, first: Int, end: Int, chunk: Int, body: view fn(Int)) {
+        if first >= end { return }
+        let address = __parallel_address(body)
+        self.run_round(first, end, chunk, true, address)
+    }
+
+    fn run_round(view self, first: Int, end: Int, size: Int, blocks: Bool, address: Int) {
         self.state.get().with(|s| {
             if s.closed { panic("thread pool is closed") }
             s.next = first
             s.end = end
-            let chunk = (end - first) / (self.worker_count * 8)
-            s.chunk = chunk
+            s.chunk = size
             if s.chunk < 1 { s.chunk = 1 }
+            s.blocks = blocks
             s.body = address
             s.remaining = self.worker_count
             s.generation = s.generation + 1
@@ -546,7 +575,7 @@ fn thread_pool_new(count: Int) -> ThreadPool {
     var n = count
     if n < 1 { n = 1 }
     let state = Shared.new(Locked.new(ThreadPoolState {
-        generation: 0, remaining: 0, next: 0, end: 0, chunk: 1, body: 0, closed: false,
+        generation: 0, remaining: 0, next: 0, end: 0, chunk: 1, body: 0, blocks: false, closed: false,
         work: Box.new(0), done: Box.new(0),
     }))
     var threads = List<Int>.new()
@@ -563,8 +592,19 @@ fn thread_pool_map<T>(pool: view ThreadPool, first: Int, end: Int, body: view fn
     var slots = List<Option<T>>.new()
     for _ in first..end { slots.push(Option<T>.None) }
     let results = Shared.new(Locked.new(move slots))
-    pool.parallel_for(first, end, |index| {
-        results.get().set_index(index - first, Some(body(index)))
+    // one lock per chunk of results instead of one per result
+    var chunk = (end - first) / (pool.worker_count * 8)
+    if chunk < 1 { chunk = 1 }
+    pool.parallel_blocks(first, end, chunk, |start| {
+        var stop = end
+        if end - start > chunk { stop = start + chunk }
+        var done = List<Option<T>>.new()
+        var index = start
+        while index < stop {
+            done.push(Some(body(index)))
+            index = index + 1
+        }
+        results.get().set_range(start - first, move done)
     })
     return results.get().with(|items| {
         var output = List<T>.new()
