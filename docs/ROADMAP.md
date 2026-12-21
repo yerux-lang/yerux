@@ -1,8 +1,6 @@
 # Yerux master roadmap (M1..M12)
 
-> **Status note:** the milestone table is a long-term direction and effort estimate. The section "Measured status"
-> below is a historical snapshot from version 0.9.0-rc1, not a description of the current compiler. Yerux 3.1.0 is
-> self-hosted and uses optimizing IR by default; see [BACKEND.md](BACKEND.md) for current target support.
+> **Historical roadmap snapshot.** The milestone/status tables and measurements below predate Yerux 3.1.0 and are not a description of current implementation state. Yerux 3.1.0 is self-hosted and uses optimizing IR by default; see [BACKEND.md](BACKEND.md) and [SPEC.md](../SPEC.md) for current behavior.
 
 Tracks: **L** language, **B** compiler/backend, **S** stdlib, **T** tooling, **P** platform layer, **R** rendering, **F** framework. Effort in person-months (pm) for one experienced engineer; see FFI.md and RENDERING.md for the basis. Cumulative totals assume strictly serial work; many items can overlap.
 
@@ -29,11 +27,11 @@ graph.
 |---|---|---|---|---|---|
 | **M1** | Native backend foundations | x86-64 Linux, AArch64 Linux and Windows PE emitters are implemented with documented platform gaps. `yerux build` uses optimizing IR by default; the AST emitter is an x86-64 Linux opt-in. | substantially complete | — | See `BACKEND.md` for supported features and target-specific gaps. |
 | **M2** | Systems types and language core | Sized integers, `Float`/`Float32`, `Ptr<T>` construction, `String`, generic `List<T>`, `Option`/`Result`/`?`, modules, formatting, ranges, compile-time evaluation, fixed-size arrays `[T; N]` and second-class slices `view [T]`/`mut [T]` are implemented (docs/ARRAYS.md: owned elements, `==`/`print`, `const` items, `const N: Int` parameters, chunks/windows/split_at, arrays in comptime). | substantially complete | — | See `SPEC.md` and `docs/STDLIB.md`. |
-| **M3** | Stdlib core + FFI | `std.io` has an implemented first slice, extended by `std.fs` (directories, metadata), `std.env` and the clocks/calendar of `std.time` (Linux x86-64 and AArch64 native + C backend), then by file handles (explicit close), binary/buffered I/O, links, `env.set` and `time.Duration` (docs/STDLIB_SYSTEM.md), and `std.process` on both Linux native targets and C (docs/STDLIB_PROCESS.md). C FFI works through the C backend and eager dynamic ELF imports on both Linux native targets. `std.net` provides TCP sockets with configurable timeouts and endpoint queries (docs/NET.md) and `std.http` a small HTTP/1.1 client; also `std.log`, `std.kv`, `std.compress` (run-length), `std.unicode`, `std.sync`, and the text/encoding/regex/csv/toml/hash/sort/iter/collections modules (docs/STDLIB.md). The broader syscall, polling and capability design remains future work. | partial | — | See `docs/STDLIB_IO.md` and `docs/FFI.md`. |
+| **M3** | Stdlib core + FFI | `std.io` has an implemented first slice, extended by `std.fs` (directories, metadata), `std.env` and the clocks/calendar of `std.time` (Linux x86-64 and AArch64 native), then by file handles (explicit close), binary/buffered I/O, links, `env.set` and `time.Duration` (docs/STDLIB_SYSTEM.md), and `std.process` on both Linux native targets (docs/STDLIB_PROCESS.md). native FFI works through eager dynamic ELF imports on both Linux native targets. `std.net` provides TCP sockets with configurable timeouts and endpoint queries (docs/NET.md) and `std.http` a small HTTP/1.1 client; also `std.log`, `std.kv`, `std.compress` (run-length), `std.unicode`, `std.sync`, and the text/encoding/regex/csv/toml/hash/sort/iter/collections modules (docs/STDLIB.md). The broader syscall, polling and capability design remains future work. | partial | — | See `docs/STDLIB_IO.md` and `docs/FFI.md`. |
 | **M4** | Window + pixels (Linux) | Wayland client from scratch, memfd+shm, xdg-shell, events; first CPU fill; headless Weston CI + golden images | M3 (sockets only; no FFI needed) | 3-5 | Solid-colour window, closes cleanly |
 | **M5** | Text and first widgets | Closures and function values (done); interfaces/traits with dynamic dispatch (done: `Box<dyn Trait>`); TTF reader, outline rasterizer, glyph cache; display list; pointer/keyboard input; box-constraint layout core; "counter" app | M4, language work | 6-9 | Line of text and clickable button (Linux Wayland, CPU) |
 | **M6** | Framework core + X11 | Element/render tree, rebuild/state model (decision on diff vs signals), gestures, focus, scroll, animation ticker/vsync; X11 backend; hot restart | M5 | 8-12 | Todo-list app with text field (Latin) runs on Wayland and X11 |
-| **M7** | Self-hosting and tooling | Compiler rewritten in Yerux (partial: `selfhost/`, a bootstrap of the front end and C emitter for the subset the stages use); formatter (done, `yerux fmt` + a self-hosted copy identical on the whole corpus); LSP (done, `yerux lsp` + VS Code extension); package manager (SemVer, transitive path/Git resolution and pinned locks, `docs/PACKAGES.md`); DWARF/debug info (done: x86-64 native `--dwarf`, line tables, frame unwinding, parameters and locals for gdb); module object format (done: `yerux obj`, `--obj`, `docs/MODULE_OBJECT.md`; stage 1 = interface + sources + hashes, stage 2, the C `--separate` cache, was removed in 3.0.0 with the C backend); disassembler for encoder tests (done: `tests/disasm_check.sh`); fuzzing (done: `tests/fuzz*.py`) | M2-M5 (can run in parallel with M5-M6) | 10-14 | Compiler builds itself; incremental builds |
+| **M7** | Self-hosting and tooling | Compiler rewritten in Yerux (partial: `selfhost/`, a self-hosted compiler pipeline); formatter (done, `yerux fmt` + a self-hosted copy identical on the whole corpus); LSP (done, `yerux lsp` + VS Code extension); package manager (SemVer, transitive path/Git resolution and pinned locks, `docs/PACKAGES.md`); DWARF/debug info (done: x86-64 native `--dwarf`, line tables, frame unwinding, parameters and locals for gdb); module object format (done: `yerux obj`, `--obj`, `docs/MODULE_OBJECT.md`; stage 1 = interface + sources + hashes, stage 2, the native `--separate` cache, was removed in 3.0.0 with the native backend); disassembler for encoder tests (done: `tests/disasm_check.sh`); fuzzing (done: `tests/fuzz*.py`) | M2-M5 (can run in parallel with M5-M6) | 10-14 | Compiler builds itself; incremental builds |
 | **M8** | GPU | Vulkan RHI via `dlopen`, shader IR + SPIR-V, SDF primitive renderer, tessellated paths, glyph atlas, layer compositor, partial present; CPU renderer kept as fallback | M6, FFI F2, M7 helpful | 10-14 | Same demo at 60-120 fps on GPU, identical output within tolerance |
 | **M9** | Second OS: Windows | PE writer (imports, `.pdata`), Win64 convention + probes, callbacks, Win32 window, IME (TSF), DPI, Vulkan on Windows | M3 (F0-F3), M8 | 8-12 | Demo + text field on Windows |
 | **M10** | World text, IME, accessibility | Shaping engine (GSUB/GPOS, Arabic, Hebrew, bidi), CJK + emoji/color fonts, hyphenation, Wayland text-input-v3 IME, AT-SPI and UIA trees, selection/caret everywhere | M6, M9 | 15-25 | RTL and CJK editing; screen reader reads buttons and fields |
@@ -52,18 +50,18 @@ expensive milestones and are at zero.
 
 | M | Done / items | % | Evidence and gaps |
 |---|---|---|---|
-| M1 | 9 / 9 | 100 | x86-64 backend, register allocation, structs/enums/match, borrows, allocator, drop glue, AArch64 core IR and Linux system services (`tests/a64_all.sh`), Windows PE (see M9), C backend as oracle |
+| M1 | 9 / 9 | 100 | x86-64 backend, register allocation, structs/enums/match, borrows, allocator, drop glue, AArch64 core IR and Linux system services (`tests/a64_all.sh`), Windows PE (see M9), historical oracle |
 | M2 | 12 / 12 | 100 | sized ints, floats, `Ptr<T>`, `String`, `List<T>`, `Option`/`Result`/`?`, modules, formatting, ranges, `comptime`, arrays, slices |
-| M3 | 12 / 13 | 92 | `std.io/fs/env/time/process/net`, handles, binary/buffered I/O, links, `Duration`, C FFI, dynamic ELF; missing: the broader capability design |
+| M3 | 12 / 13 | 92 | `std.io/fs/env/time/process/net`, handles, binary/buffered I/O, links, `Duration`, native FFI, dynamic ELF; missing: the broader capability design |
 | M4 | 0 / 6 | 0 | no Wayland, shm, xdg-shell, windowing code in the repository (RENDERING.md is design only) |
 | M5 | 2 / 9 | 22 | closures and `Box<dyn Trait>` exist; no TTF reader, rasterizer, glyph cache, display list, input or layout |
 | M6 | 0 / 8 | 0 | SIGNALS.md is a design document |
-| M7 | 6.5 / 8 | 81 | formatter, LSP, package manager (path/Git resolution, no registry), disassembler check, fuzzing done; self-hosting partial (0.5, 431/447 candidates, see below); DWARF debug info done (`--native --dwarf`: line tables, stack unwinding, locals/params in gdb); module object format stage 1 done (docs/MODULE_OBJECT.md); stage 2 (`--separate`, C objects) removed with the C backend; missing: objects embedded in .yxo |
+| M7 | 6.5 / 8 | 81 | formatter, LSP, package manager (path/Git resolution, no registry), disassembler check, fuzzing done; self-hosting partial (0.5, 431/447 candidates, see below); DWARF debug info done (`--native --dwarf`: line tables, stack unwinding, locals/params in gdb); module object format stage 1 done (docs/MODULE_OBJECT.md); stage 2 (`--separate`, native objects) removed with the native backend; missing: objects embedded in .yxo |
 | M8 | 0 / 7 | 0 | |
 | M9 | 1.5 / 7 | 21 | PE writer with `.pdata`/`.xdata` unwind info, ASLR, Win64 calling convention and console runtime. On Windows Server 2022, stdout and exit parity rose from 337/402 to 353/402, then with clocks, sleep, process arguments and environment, and file open/close/unlink/rename to 377/417 (the corpus grew from 402 to 417 eligible tests; all 377 built programs match every golden). See [WINDOWS.md](WINDOWS.md) for the 40 unsupported cases. Callbacks, Win32 windows, IME, DPI and Vulkan remain pending. |
 | M10 | 0 / 6 | 0 | `std.unicode` is a small helper set, not a shaping engine |
 | M11 | 0 / 6 | 0 | `std.compress` is run-length encoding, not an image codec |
-| M12 | 0.5 / 9 | 6 | AArch64 Linux backend (0.5: core IR, system services, workers and C imports with worker TLS); Apple, mobile and web pending |
+| M12 | 0.5 / 9 | 6 | AArch64 Linux backend (0.5: core IR, system services, workers and native imports with worker TLS); Apple, mobile and web pending |
 | **All** | **43.5 / 100** | **43.5** | |
 
 QEMU passed 433/433 programs, up from 432/433 at `0567a7f` on the same
@@ -77,7 +75,7 @@ Taken from the repository at the time of writing (re-measure with the commands s
 
 | Measure | Value | How |
 |---|---|---|
-| Rust compiler and tools | 43,866 lines in `src/` (`*.rs`, `syntax/`, `lsp/`) | `cat src/*.rs src/syntax/*.rs src/lsp/*.rs \| wc -l` |
+| compiler compiler and tools | 43,866 lines in `src/` (`*.rs`, `syntax/`, `lsp/`) | `cat src/*.rs src/syntax/*.rs src/lsp/*.rs \| wc -l` |
 | Library written in Yerux | prelude 3,791 lines; 30 `std.*` modules, 10,014 lines | `stdlib/prelude*.yx`, `stdlib/std/*.yx` |
 | Self-hosted compiler | 10,616 lines in 12 files (`selfhost/`) | `cat selfhost/*.yx \| wc -l` |
 | Test programs | 598 `tests/*.yx`, 63 `examples/*.yx`, 1,188 expected outputs, 45 scripts, 12 fuzzers/checkers in Python | `ls` |
@@ -92,27 +90,27 @@ Self-hosting parity measured by `tests/selfhost_*.sh`:
 | module resolution | 896 resolved, 20 module rejections, 19 source rejections, 0 mismatches |
 | lexical bindings, types, ownership | 916 lexical snapshots, 5 typed and 4 ownership fixtures, 21 type and 13 ownership rejections, 0 mismatches |
 | formatter | identical to `yerux fmt` on the whole dirty corpus, idempotent |
-| bootstrap (`tests/selfhost_codegen.sh`) | 7 of 7 stage executables rebuilt by the compiler they were built with, byte-identical C |
+| bootstrap (`tests/selfhost_codegen.sh`) | 7 of 7 stage executables rebuilt by the compiler they were built with, byte-identical native |
 
-The self-hosted compiler matched the Rust C backend's stdout, stderr and
+The self-hosted compiler was compared against the retired compiler native backend's stdout, stderr and
 exit status for **465 of 466 candidates**, including all 14 required
 concurrency cases and 102 runtime panics. The run had one expected type
 rejection, zero candidates outside the subset and **zero execution
-mismatches**. All seven stages rebuilt with byte-identical C between
-self-hosted generations. The generated C from Rust and Yerux differed in
+mismatches**. All seven stages rebuilt with byte-identical native between
+self-hosted generations. Generated native from compiler and Yerux differed in
 all 14 concurrency cases. The remaining work to switch the default compiler
 is tracked in [SELFHOST.md](SELFHOST.md).
 Every program of the corpus, concurrency included, now compiles. Type
 errors of the self-hosted stages are drawn with `-->`, the source line and an
 underline (`tests/selfhost/spans/`). Measured on the 228 error programs
-`tests/e*.yx`: 95 give the same first error as the Rust compiler, 32 differ in
+`tests/e*.yx`: 95 matched the compiler compiler’s first error, 32 differ in
 wording, 49 fail another way and 52 are still accepted (flow-sensitive range
 analysis, lock and `JoinHandle` escape rules and similar checks are missing). Slices
 held in variables and generic function items used as values are compile errors
 of the language itself (`e1003_slice_variable`), so there is nothing to lower.
 Left at that measurement: the missing checks above, `extern` beyond the corpus
 programs, precise loans for nested calls, and native backends and tools that
-then existed only in the Rust binary (the self-hosted driver has since gained
+then existed only in the compiler binary (the self-hosted driver has since gained
 native backends, an LSP server, packages and documentation).
 The milestone remains at 0.5 while the self-hosted compiler covers a subset
 of the language and standard library.

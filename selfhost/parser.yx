@@ -2,7 +2,7 @@
 //
 //   parser TOKENS.txt > FILE.ast
 //
-// Input: positioned token rows. Output: the canonical flat AST of ast.yx, equal to `yerux ast-file` of the Rust
+// Input: positioned token rows. Output: the canonical flat AST of ast.yx, equal to `yerux ast-file` of the previous compiler
 // parser. Not covered: names, imports or types: a program can parse and still be rejected later. Rejections are
 // syntax errors only. Pinned by tests/selfhost_parser.sh; grammar summary in docs/SELFHOST.md.
 import std.env
@@ -31,10 +31,10 @@ struct Parser {
   thread_scopes: Int,
   // the first bare `match` arm of the statement being read (token index + 1; 0: none)
   bare_at: Int,
-  // where the expression inside the last parenthesised group starts (token index; -1: none): the Rust compiler
+  // where the expression inside the last parenthesised group starts (token index; -1: none): the historical previous compiler compatibility oracle
   // places `(a + b).m()` where `a` does, not at the parenthesis (friction 308)
   group_at: Int,
-  // the first diagnostic of the parse, worded like the Rust compiler (build mode prints it)
+  // the first diagnostic of the parse, worded like the historical previous compiler compatibility oracle (build mode prints it)
   message: String,
   notes: List<String>,
   err_line: Int,
@@ -135,7 +135,7 @@ fn fail_at(p: mut Parser, at: Int, message: view String) -> Bool {
   if p.failed { return false }
   p.failed = true
   p.message = String.from(message)
-  // the end of the file is reported at its last token, like the Rust compiler
+  // the end of the file is reported at its last token, like the historical previous compiler compatibility oracle
   var shown = at
   if shown > 0 && p.tokens.at(shown).kind == "Eof" { shown = shown - 1 }
   p.err_line = p.tokens.at(shown).line
@@ -501,7 +501,7 @@ fn sym_at_token(p: view Parser, at: Int, symbol: view String) -> Bool {
   return at < p.tokens.len() && p.tokens.at(at).text == symbol
 }
 
-// the Rust compiler rejects an unknown type while it parses, so before a syntax error that follows it
+// the historical previous compiler compatibility oracle rejects an unknown type while it parses, so before a syntax error that follows it
 fn prefer_unknown_type(p: mut Parser) {
   if p.unknown_at < 0 { return }
   let written = String.from(p.tokens.at(p.unknown_at).text)
@@ -566,7 +566,7 @@ fn fields(p: mut Parser) -> String {
   return out
 }
 
-// the Rust compiler looks for an `import` after the header before it parses, so that one wins over any syntax error
+// the historical previous compiler compatibility oracle looks for an `import` after the header before it parses, so that one wins over any syntax error
 fn prefer_late_import(p: mut Parser) {
   var i = 0
   while i < p.tokens.len() && p.tokens.at(i).text == "import" {
@@ -970,7 +970,7 @@ fn postfix(p: mut Parser, base: String, first: Int) -> String {
   return out
 }
 
-// Syntactic nesting (blocks, types, patterns, operands) is bounded like the Rust parser's: 2000 levels.
+// Syntactic nesting (blocks, types, patterns, operands) is bounded like the previous compiler parser's: 2000 levels.
 fn enter(p: mut Parser) -> Bool {
   p.depth = p.depth + 1
   if p.depth > 2000 {
@@ -1329,7 +1329,7 @@ fn if_stmt_in(p: mut Parser, value: Bool) -> String {
 
 fn loop_stmt(p: mut Parser, label: view String, is_parallel: Bool) -> String {
   let line = p.tokens.at(p.i).line
-  // a labelled loop is placed at its label (`name :` before the keyword), like the Rust compiler does
+  // a labelled loop is placed at its label (`name :` before the keyword), like the historical previous compiler compatibility oracle does
   var start = p.i
   if label != "_" { start = p.i - 2 }
   if !is_parallel && eat_kw(p, "while") {
@@ -1384,7 +1384,7 @@ fn loop_stmt(p: mut Parser, label: view String, is_parallel: Bool) -> String {
     let call = positioned(p, "Call(5f5f706172616c6c656c5f6c697374,[{first},{closure}])", parallel_at)
     return "Expr({call})"
   }
-  // positioned at the `for` itself: where the Rust compiler reports a panic of the loop
+  // positioned at the `for` itself: where the historical previous compiler compatibility oracle reports a panic of the loop
   var made = "For({label},{n},{mutable},{iter},{step},{body})"
   // `for mut x`: what is wrong with `mut` is reported at the loop variable
   if mutable && p.build { made = "{made.slice(0, made.len() - 1)},Binder({positioned(p, node1("At", n), binder)}))" }
@@ -1820,7 +1820,7 @@ fn tuple_declaration(count: Int) -> String {
   return "Item(false,_,Struct({name},{generics},{fields}))"
 }
 
-// The Rust parser first walks over every item to find the generic ones, so unbalanced braces are reported
+// The previous compiler parser first walks over every item to find the generic ones, so unbalanced braces are reported
 // before any other syntax error.
 fn check_braces(p: mut Parser, limit: Int) {
   var i = 0
@@ -1872,7 +1872,7 @@ fn check_braces(p: mut Parser, limit: Int) {
 }
 
 // A second top-level type with a name fails where it is read. A second function is reported after the whole
-// file reads (the Rust checker finds it): `twice` keeps the token of its name.
+// file reads (the previous compiler checker finds it): `twice` keeps the token of its name.
 // A type written twice stops here; a function written twice is a checking error, reported with the others (types.yx).
 fn check_redefined(p: mut Parser, at: Int, types: mut List<String>) {
   let word = String.from(p.tokens.at(at).text)
@@ -1999,7 +1999,7 @@ fn run(source: view String, mode: view String, limit: Int) {
     }
     var line = p.error_line
     if line == 0 { line = p.tokens.at(p.i).line }
-    // the driver draws the same diagnostic as the Rust compiler from this row (`ast-file` has only the line)
+    // the driver draws the same diagnostic as the historical previous compiler compatibility oracle from this row (`ast-file` has only the line)
     if p.build && p.message.len() > 0 {
       print("Error:{hex(p.message)}:{p.err_line}:{p.err_col}:{p.err_len}")
       for row in p.notes { print("Note:{hex(row)}") }

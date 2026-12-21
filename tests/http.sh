@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the HTTP loopback fixture natively, with and without allocation tracking (no C, no cc).
+# Run the HTTP loopback fixture natively, with and without allocation tracking (no native, no system compiler).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 Y="${YERUX_BIN:-$PWD/target/selfhost-native/yerux-self}"

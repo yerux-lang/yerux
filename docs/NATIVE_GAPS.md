@@ -61,7 +61,7 @@ La herramienta toma los `tests/*.yx` versionados y los `.yx` versionados en
 `examples/` que declaran `main`. Excluye nombres de error `e<N>…`, fixtures
 de tests con golden `.err` y entradas con `// mode: check-error`. Los módulos
 auxiliares sin `main` se compilan a través de sus puntos de entrada. Las
-compilaciones son seriales, sin `--backend-c` y con `YERUX_CC=/no/existe`.
+compilaciones son seriales, sin `--compiler` y con `YERUX_CC=/no/existe`.
 
 Para la base `1082442` (Yerux 2.2.0), se comprobó el SHA-256 de la semilla
 publicada de 2.1.2 y se reutilizaron las etapas nativas cuya fuente no cambió.
@@ -69,4 +69,4 @@ Se reconstruyeron `parser` y `lower` con el Yerux 2.1.2 publicado y
 `build --native`. Se regeneraron el runtime y la biblioteca nativa enlazada
 con `prepare_selfhost_runtime … native-only` y `prepare_native_library`
 de `selfhost/bootstrap.sh` en `1082442`. La ruta de compilación medida no
-usa Cargo ni un compilador de C.
+usa compiler ni un compilador de native.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Parity ratchet: the Rust compiler's `check` output (recorded in tests/expected/oracle/selfhost_parity.txt) against
+# Parity ratchet: compare selfhost `check` output with the frozen compatibility oracle in tests/expected/oracle/selfhost_parity.txt.
 # `yerux-self check` on tracked programs. The differences that exist today are listed in tests/selfhost_parity.known;
-# the test fails when a program does worse than its entry there. Programs with no recorded Rust output are skipped.
+# the test fails when a program does worse than its entry there. Programs without a recorded oracle output are skipped.
 #
 #   tests/selfhost_parity.sh                 error programs (e*.yx) and a few valid sentinels (light)
 #   tests/selfhost_parity.sh --all           every tracked .yx of tests/, examples/ and selfhost/ (slow)
@@ -64,7 +64,7 @@ awk '$1 == "slow" { print $2 }' "$known" 2>/dev/null | sort >"$tmp/slow"
 comm -23 "$tmp/files" "$tmp/slow" >"$tmp/run"
 
 if ((record)); then
-  echo "selfhost parity: the oracle was recorded with the Rust compiler (tag rust-last) and is frozen; --record-oracle is gone" >&2
+  echo "selfhost parity: the oracle was recorded with the frozen compatibility oracle and is frozen; --record-oracle is gone" >&2
   exit 2
 fi
 mkdir -p "$tmp/oracle"

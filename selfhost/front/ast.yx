@@ -18,7 +18,7 @@ pub struct AstNode { tag: String, end: Int, start: Int, stop: Int }
 // `cursor` is the read position in `source`; only decode/read_node move it.
 pub struct AstReader { source: String, cursor: Int, nodes: List<AstNode> }
 
-// The bootstrap backend supplies C shims for these standard-library modules.
+// The bootstrap backend supplies native shims for these standard-library modules.
 pub fn bootstrap_module(name: view String) -> Bool {
   return name == "std.io" || name == "std.fs" || name == "std.env" || name == "std.process"
 }
@@ -214,7 +214,7 @@ pub fn name_at(tree: view List<AstNode>, parent: Int, offset: Int) -> String {
 }
 
 // A field type that `derive FromForm` / `derive FromConfig` maps: `T` or `Option<T>`, T a scalar.
-// An empty `scalar` for anything else. A struct, not a tuple: the C backend of the self-hosted compiler lowers no tuples.
+// An empty `scalar` for anything else. A struct, not a tuple: the native lowerer requires an explicit scalar field for this AST node.
 pub struct DeriveField { scalar: String, optional: Bool }
 
 pub fn derive_field(tree: view List<AstNode>, ty: Int, form: Bool) -> DeriveField {

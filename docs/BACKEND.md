@@ -1,7 +1,7 @@
 # AArch64 Linux system services
 
 Build a native Linux ELF with `yerux build app.yx --target aarch64`. Programs
-without C imports use the kernel directly and run without libc. The compiler
+without native imports use the kernel directly and run without libc. The compiler
 stores the initial Linux stack pointer for argument and environment access.
 
 - `std.io`, `std.fs`, `std.env`, and `std.time` cover standard streams,
@@ -10,14 +10,14 @@ stores the initial Linux stack pointer for argument and environment access.
 - `std.process` supports spawn, wait, signals and stdio pipes. The Linux
   adapter maps fork to `clone(SIGCHLD)`, dup2 to dup3 (with a same-fd check),
   and poll to ppoll.
-- Workers in executables without C imports use guarded stacks and join through
+- Workers in executables without native imports use guarded stacks and join through
   the kernel's clear-child-tid futex notification. Channels, `Shared`,
   `Locked`, sequentially consistent atomics and recoverable worker panic
   cleanup use the same IR as x86-64.
 - Scalar and variadic `extern "C"` calls use AAPCS64 and eager ELF relocations.
   These executables need the AArch64 glibc loader and the shared libraries named
   by `link`. An extern `Text` parameter receives its NUL-terminated UTF-8 payload.
-- When an executable uses workers and C imports, `__libc_start_main` starts
+- When an executable uses workers and native imports, `__libc_start_main` starts
   the process and `pthread_create`/`pthread_join` manage the worker stacks and
   libc TLS. The raw `clone` path supplies only the Yerux context in `x19`.
   Pthread workers also keep that context and return through libc after normal
@@ -30,9 +30,8 @@ stores the initial Linux stack pointer for argument and environment access.
 QEMU user mode 10.0.13 with glibc 2.41 passed **433/433** programs, up from
 **432/433** with `0567a7f` on the same inputs. The count includes 432 runnable
 programs directly in `tests/` (excluding `e[0-9]*.yx`) and the new regression
-`tests/a64/ffi_worker_tls.yx`. The runner checks stdout and exit status against
-the C goldens and stderr against the x86-64 native backend. The TLS regression
-uses the C backend as its reference. It checks that main and nested workers
+`tests/a64/ffi_worker_tls.yx`. The runner checks stdout and exit status against checked-in expected files and
+stderr against the x86-64 native backend. The TLS regression checks that main and nested workers
 have independent `errno` values and that a worker panic can be recovered.
 The TLS regression also passed with glibc 2.31 and reported zero live Yerux
 allocations in the glibc 2.41 debug-allocator run.

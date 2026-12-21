@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Differential stdin tests for the stdlib's text readers with seeded Python models (the models are the reference;
-the harness runs natively, no C backend, no cc)."""
+the harness runs natively, no external compiler)."""
 import argparse
 import base64
 import binascii
@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-YERUX = Path(os.environ.get("YERUX_BIN", ROOT / "target/selfhost-native/yerux-self"))   # native selfhost driver (no Rust, no C)
+YERUX = Path(os.environ.get("YERUX_BIN", ROOT / "target/selfhost-native/yerux-self"))   # native selfhost driver
 HARNESS = ROOT / "tests/fuzz/text_input.yx"
 TAGS = "jthxb"
 WORD = "a Zé€中😀#\"\\\r\n\t"
@@ -192,7 +192,7 @@ def main():
     ap.add_argument("--cases", type=int, default=250, help="cases per selected surface")
     ap.add_argument("--seed", type=int, default=539108)
     ap.add_argument("--only", choices=tuple(TAGS))
-    ap.add_argument("--asan", action="store_true", help="ignored: there is no C backend to sanitize (kept for old command lines)")
+    ap.add_argument("--asan", action="store_true", help="ignored; sanitizer modes are not available in the native runner (kept for old command lines)")
     ap.add_argument("--timeout", type=float, default=45.0)
     args = ap.parse_args()
     rng = random.Random(args.seed)

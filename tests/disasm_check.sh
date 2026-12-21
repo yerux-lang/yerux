@@ -6,7 +6,7 @@
 #   tests/disasm_check.sh --fuzz N   additionally N random programs from tests/fuzz.py
 # The programs are lowered with the selfhost driver (`ir --full`) and assembled by selfhost/x64.yx, which reports where the
 # machine code ends (`--layout`): 176 bytes of ELF and program headers, the code, then the data blobs (texts, "panic: ") and
-# the vtables. No Rust compiler is involved; YERUX_BIN picks the driver.
+# the vtables. The driver is selfhosted; YERUX_BIN picks the driver.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 2

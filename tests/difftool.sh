@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# examples/real/difftool: unit tests (yerux test), a golden unified diff and patch on both backends, and generated
-# round trips (3000 pairs, seed 42) on both backends. The golden is tests/expected/difftool_sample.diff.
+# examples/real/difftool: unit tests (yerux test), a golden unified diff and patch on the native build, and generated
+# round trips (3000 pairs, seed 42) on the native build. The golden is tests/expected/difftool_sample.diff.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 D=examples/real/difftool
 fail=0
 "$Y" test $D/tests.yx >"$T/t.out" 2>&1 || { echo "FAIL difftool unit tests"; tail -5 "$T/t.out"; fail=1; }
-for mode in c native; do
+for mode in default native; do
   flag=""; [ "$mode" = native ] && flag="--native"
   "$Y" build $D/main.yx $flag -o "$T/dt" >"$T/b.out" 2>&1 || { echo "FAIL difftool build ($mode)"; cat "$T/b.out"; fail=1; continue; }
   "$T/dt" diff $D/sample_a.txt $D/sample_b.txt >"$T/d.diff" 2>"$T/e"; [ $? = 1 ] || { echo "FAIL difftool diff status ($mode)"; fail=1; }

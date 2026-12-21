@@ -5,7 +5,7 @@
 #   3. formatting does not change the program: the native IR of every program that checks is identical (`yerux ir`)
 # usage: tests/fmt.sh [--bless]
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
-Y="${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}"   # native selfhost driver: no Rust, no C
+Y="${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}"   # native selfhost driver
 TMP="$(mktemp -d /tmp/yerux_fmt.XXXXXX)"; trap 'rm -rf "$TMP"' EXIT
 fails=0
 note() { echo "$@"; fails=$((fails+1)); }

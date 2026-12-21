@@ -64,9 +64,9 @@ Things that cannot leave: closures, handles, `Shared/Locked`, allocator objects.
 ### A5. Comptime and generics
 Implemented: type parameters (monomorphised) and `const N: Int` inferred from array lengths. Explicit value
 arguments (`f<4>()`), reflection, `comptime for/if` generation and the instance limits are not implemented.
-Yerux generics are monomorphised (SPEC: `List<T>` C backend instantiation; plan item 1). Comptime extends that:
+Yerux generics are monomorphised (SPEC: `List<T>` generic instantiation; plan item 1). Comptime extends that:
 - **Type parameters** `fn f<T>(x: T)` and **value parameters** `fn g<const N: Int>(...)`. Instantiation key = (function, type args, const values). Const values must be comptime-known at the call site: literals, `const`s, other const parameters, comptime expressions. Mismatch: E-K4 "N must be known at compile time here; `n` is a runtime variable".
-- Typing is **after substitution** for values (as with `Int<0..N-1>`: bounds are evaluated when the instance is created) but **checked once generically for type parameters** (interfaces/traits constrain `T`; no C++-style duck typing errors at instantiation: if the generic body compiles for the declared constraints it compiles for every `T` satisfying them. Value parameters add the exception that arithmetic on `N` is checked at instantiation, with the instance name in the message).
+- Typing is **after substitution** for values (as with `Int<0..N-1>`: bounds are evaluated when the instance is created) but **checked once generically for type parameters** (interfaces/traits constrain `T`; no native++-style duck typing errors at instantiation: if the generic body compiles for the declared constraints it compiles for every `T` satisfying them. Value parameters add the exception that arithmetic on `N` is checked at instantiation, with the instance name in the message).
 - `comptime for x in <list>` and `comptime if` allow a generic function to generate different code per type/const (e.g. serialise each field of a struct). Reflection is minimal in v1: `type_name<T>()`, `size_of<T>()`, `fields_of<T>() -> List<FieldInfo>` (available only at comptime). No arbitrary type construction in v1 (Zig's `@Type`); revisit.
 - Comptime functions may take generic types: `comptime fn make_table<T>(f: fn(Int) -> T) -> List<T>`: the callee *can be a closure* only if it is an owned/captureless closure (compile-time closures need the interpreter to support function values; the IR interpreter does since closures lower to (fn, env) pairs).
 - **Instantiation limits**: depth 64 and 10 000 instances per program (E-K5) to stop runaway recursion like `f<N>` calling `f<N+1>`.
@@ -197,10 +197,10 @@ fn frame_build(app: mut App, a: arena) -> List<DrawOp> {   // returning an arena
 - Layout of `List`/`String` stays (ptr, len, cap); bit 63 of `cap` marks arena-backed storage (see B4). Because the container is pinned, the arena is always lexically visible or a parameter at every call that can grow it, so the checker passes it as the hidden argument; nothing about the arena is stored in heap objects.
 - Native allocator (N3) unchanged except the thread caches (CONCURRENCY.md). Windows: `VirtualAlloc` chunks; aarch64: same `mmap` path.
 - **Debug mode `--debug-arena`**: arena memory is poisoned on `reset` (`0xDD`), chunks are `munmap`ped with guard pages so a dangling arena-bound value that the checker failed to reject faults immediately (turns a checker bug into a deterministic crash). `--native-debug-alloc` reports arena bytes used/peak per arena name.
-- C backend: same helper functions in the runtime preamble; or plain `malloc` chunks.
+- Historical prototype: helper functions in the native runtime preamble or plain `malloc` chunks (not a current compiler path).
 - Optimiser: bump allocation is a normal IR sequence (`load ptr; add; cmp limit; store`): inlinable, no impure op needed beyond the existing `Alloc` flavour; allocation sites with a non-escaping arena could be stack-allocated (future).
 
-## Part C. Tests, plan, risks
+## Part native. Tests, plan, risks
 
 C1 and C2 are the plan. Of C2, only a restricted K0 and part of K1 (scalars, on the AST rather than the IR)
 exist; K2-K4 and A0-A3 are not implemented. The test files named in C1 are mostly not written (see the table
@@ -211,7 +211,7 @@ at the top for the tests that exist).
 2. `tests/e_comptime_*.yx`: E-K1..E-K7 (side effects, budget, unserialisable const, runtime value for const param, instantiation limit, panic inside const with call chain, cycle).
 3. **Interpreter oracle**: every program under `tests/` and `examples/` is run through `interp.rs` and compared with the native backend output and exit code (stdout + exit 101 text); fuzzers get an `--interp` mode; `opt::run` before/after equivalence uses it.
 4. Interpreter safety: out-of-range virtual-heap access in a hand-made IR program yields an error, not a crash; overflow/zero-division behave as native.
-5. `tests/arena_*.yx`: block arena with list of structs and Strings; per-loop `reset`; function returning from a parameter arena; nested arenas; `FixedBuf` overflow panic and `try_push`; `--native-debug-alloc` shows default `live: 0` and arena bytes; ASan run on the C backend (arena chunks via malloc).
+5. `tests/arena_*.yx`: block arena with list of structs and Strings; per-loop `reset`; function returning from a parameter arena; nested arenas; `FixedBuf` overflow panic and `try_push`; `--native-debug-alloc` shows default `live: 0` and arena bytes; allocator checks run through the native runtime.
 6. `tests/e_arena_*.yx`: E-A1 (returning/escaping a pinned value: `push` into outer list, assign to outer struct field, return), E-A2 (effectful Drop in arena), E-A3 (pinned variable declared outside the loop that resets), use after `reset`, arena passed to `spawn` (with CONCURRENCY), storing `arena` in a struct.
 7. **Poison/guard test** (`--debug-arena`): construct via the unchecked escape and assert fault, validating the safety net; fuzz: random sequences of arena ops compared with a model.
 8. Benchmark: a frame-build loop (100k small `DrawOp` pushes) default vs arena; expect >= 3x faster build and zero fragmentation growth over 10^4 frames (peak memory flat).
@@ -232,7 +232,7 @@ at the top for the tests that exist).
 Effort: K0-K2 about 1.5-2 pm, K3-K4 1.5 pm, A0-A2 about 2 pm, A3 0.5 pm.
 
 ### C3. Risks and open questions
-- **Comptime scope creep** (Zig/C++ lesson): keep reflection minimal; no type construction; no comptime IO beyond `embed`.
+- **Comptime scope creep** (Zig/native++ lesson): keep reflection minimal; no type construction; no comptime IO beyond `embed`.
 - **Compile times**: interpreter speed and the step budget; mitigated by caching and by evaluating only what is reachable from `const`s.
 - **Region inference diagnostics**: the inferred "result lives in parameter arena" must produce understandable errors; if the checker cannot explain a rejection in plain words the rule should be simplified (fallback: only block-scoped arenas, B2, plus parameter arenas that return nothing arena-bound).
 - **Arena + closures**: capturing a pinned variable by `view` in a second-class closure is fine; owned closures cannot capture pinned values (E-A1).

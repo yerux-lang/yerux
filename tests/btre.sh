@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# examples/real/btre: unit tests on both backends; a fixed corpus whose report and replacement outputs are compared
-# exactly (and between the C and the native backend); exit statuses for usage, pattern and limit errors; a seeded
+# examples/real/btre: unit tests on the native build; a fixed corpus whose report and replacement outputs are compared
+# exactly (and between the two native build routes); exit statuses for usage, pattern and limit errors; a seeded
 # corpus checked against Python's re for the subset both engines share (first match and its groups per line).
 # Exit 0 when everything passes.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
@@ -11,19 +11,19 @@ fail=0
 for flag in "" --native; do
   "$Y" test $D/tests.yx $flag >"$T/t.out" 2>&1 || { echo "FAIL btre unit tests ($flag)"; tail -5 "$T/t.out"; fail=1; }
 done
-"$Y" build $D/main.yx -o "$T/btre-c" >"$T/b1.out" 2>&1 || { echo "FAIL btre build (c)"; cat "$T/b1.out"; fail=1; }
+"$Y" build $D/main.yx -o "$T/btre-ref" >"$T/b1.out" 2>&1 || { echo "FAIL btre build (reference)"; cat "$T/b1.out"; fail=1; }
 "$Y" build $D/main.yx --native -o "$T/btre-n" >"$T/b2.out" 2>&1 || { echo "FAIL btre build (native)"; cat "$T/b2.out"; fail=1; }
 [ $fail = 0 ] || exit 1
 
 printf '%s\n' 'name=ann age=31' 'nothing here' 'id=7;id=88' '' 'last: (x)(y)' 'k=v;k2=v2' >"$T/in.txt"
 check() { # name, expected status, expected stdout file, args...
   local name=$1 want=$2 wout=$3; shift 3
-  for b in c n; do
+  for b in ref n; do
     "$T/btre-$b" "$@" "$T/in.txt" >"$T/o.$b" 2>"$T/e.$b"; local st=$?
     [ "$st" = "$want" ] || { echo "FAIL btre $name status ($b): $st, want $want"; cat "$T/e.$b"; fail=1; }
     [ -z "$wout" ] || cmp -s "$wout" "$T/o.$b" || { echo "FAIL btre $name output ($b)"; diff "$wout" "$T/o.$b"; fail=1; }
   done
-  cmp -s "$T/o.c" "$T/o.n" || { echo "FAIL btre $name differs between backends"; fail=1; }
+  cmp -s "$T/o.ref" "$T/o.n" || { echo "FAIL btre $name differs between build routes"; fail=1; }
 }
 cat >"$T/report.out" <<'OUT'
 1:1	name=ann	1:name	2:ann
@@ -50,7 +50,7 @@ check limit 3 "" --limit 50 '(\w|\w\w)*=!'
 
 # Empty matches advance one byte, as sed s///g does.
 printf 'abc\n' >"$T/abc.txt"
-for b in c n; do
+for b in ref n; do
   "$T/btre-$b" --replace '-' 'x*' "$T/abc.txt" >"$T/x.$b" 2>&1
   printf -- '-a-b-c-\n' | cmp -s - "$T/x.$b" || { echo "FAIL btre empty matches ($b)"; cat "$T/x.$b"; fail=1; }
 done
@@ -62,7 +62,7 @@ python3 - "$T" 120 <<'PY'
 import os, random, re, sys
 T, N = sys.argv[1], int(sys.argv[2])
 rng = random.Random(7)
-atoms = ["a", "b", "c", ".", "[ab]", "[^a]", "\\d", "\\w", "1"]
+atoms = ["a", "b", "ref", ".", "[ab]", "[^a]", "\\d", "\\w", "1"]
 def rx(depth):
     k = rng.randrange(6 if depth < 2 else 3)
     if k == 0: return rng.choice(atoms)
@@ -77,7 +77,7 @@ pats = []
 for i in range(N):
     p = rx(0)
     try:
-        r = re.compile(p)
+        r = re.refompile(p)
     except re.error:
         continue
     out = []
@@ -94,14 +94,14 @@ PY
 n=0; mism=0; agree=0; skip=0
 while IFS= read -r pat; do
   k=$(printf '%03d' $n); n=$((n + 1))
-  "$T/btre-c" "$pat" "$T/corpus.txt" >"$T/cp.c" 2>"$T/ce.c"; st=$?
-  if [ $st = 2 ] && grep -q "empty string" "$T/ce.c"; then skip=$((skip + 1)); continue; fi
+  "$T/btre-ref" "$pat" "$T/corpus.txt" >"$T/cp.ref" 2>"$T/ce.ref"; st=$?
+  if [ $st = 2 ] && grep -q "empty string" "$T/ce.ref"; then skip=$((skip + 1)); continue; fi
   agree=$((agree + 1))
   if [ -s "$T/ref/$k.txt" ]; then want=0; else want=1; fi
-  [ "$st" = "$want" ] || { mism=$((mism + 1)); echo "btre corpus: /$pat/ (c) status $st, want $want"; }
-  cmp -s "$T/ref/$k.txt" "$T/cp.c" || { mism=$((mism + 1)); [ $mism -le 3 ] && echo "btre corpus differs on /$pat/ (c)"; }
+  [ "$st" = "$want" ] || { mism=$((mism + 1)); echo "btre corpus: /$pat/ (reference) status $st, want $want"; }
+  cmp -s "$T/ref/$k.txt" "$T/cp.ref" || { mism=$((mism + 1)); [ $mism -le 3 ] && echo "btre corpus differs on /$pat/ (reference)"; }
   "$T/btre-n" "$pat" "$T/corpus.txt" >"$T/cp.n" 2>/dev/null
-  cmp -s "$T/cp.c" "$T/cp.n" || { mism=$((mism + 1)); echo "btre corpus differs on /$pat/ between backends"; }
+  cmp -s "$T/cp.ref" "$T/cp.n" || { mism=$((mism + 1)); echo "btre corpus differs on /$pat/ between build routes"; }
 done <"$T/corpus.pat"
 [ $mism = 0 ] || { echo "FAIL btre corpus: $mism mismatches over $agree patterns"; fail=1; }
 [ $fail = 0 ] && echo "btre: ok ($agree corpus patterns agree with re, $skip skipped as possibly empty in a loop)"

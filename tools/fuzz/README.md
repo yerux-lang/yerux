@@ -7,9 +7,9 @@ cada fallo en `<out>/c<N>/` e imprimen el total en `done N ... bad K`.
   anidamiento profundo, cambios de palabras clave y tipos). Pasa `yerux check` (plazo 5 s); con `DEEP=1` también `yerux c`, `ir` y `fmt --stdout` (sin pánico; la salida compila y es punto fijo).
   Busca pánicos (`panicked at src/`, código >= 101, señal), desbordes de pila, cuelgues y errores sin texto.
 - `fuzz_valid.py SEED N OUT` — mutaciones que conservan la sintaxis (literales, operadores, tipos, orden de sentencias, funciones
-  duplicadas, closures, modos `view`/`mut`/`move`). Si compila: `check`, `c`, `ir`, build C y `--native`, y compara salida y código
-  de salida de los dos ejecutables. `ASAN=1` añade una compilación C con `-fsanitize=address,undefined` (vía `YERUX_CC_FLAGS`).
-  `J=n` fija los hilos (6 por defecto). La diferencia «C sin guarda de pila / nativo con `stack overflow`» está documentada y se ignora.
+  duplicadas, closures, modos `view`/`mut`/`move`). Si compila: `check`, `c`, `ir`, build native y `--native`, y compara salida y código
+  de salida de los dos ejecutables. `ASAN=1` añade instrumentación con `-fsanitize=address,undefined`.
+  `J=n` fija los hilos (6 por defecto). La diferencia «native sin guarda de pila / nativo con `stack overflow`» está documentada y se ignora.
 
 Ejemplo: `python3 tools/fuzz/fuzz_valid.py 7 2000 /tmp/fz-out` (unos 2-3 minutos con 6 hilos).
 
@@ -26,7 +26,7 @@ operadores de desplazamiento. Las pruebas cubren su equivalente sin signo con di
 potencias de dos.
 
 Compara byte a byte stdout y el código de salida de `yerux run` (optimizado) y `yerux run --no-opt`, ambos nativos; no hay
-compilador C ni de Rust.
+compiler ni de compiler.
 Guarda el programa, stdout, stderr y estado de ambas compilaciones para cada diferencia, rechazo o timeout en
 `<out>/<perfil>-<semilla>/`. Para repetir un caso usa `--profile PERFIL --seed SEMILLA --count 1` con otro directorio de
 salida.  Se ejecuta manualmente, fuera de la suite.
@@ -47,13 +47,13 @@ En `f1514ce` (Linux x86-64) coincidieron los 2100 casos del ejemplo y otros 210 
 ## Propiedades del compilador selfhost (nativo)
 
 ```sh
-bash tools/native_from_seed.sh target/selfhost-native      # sin Rust, sin cc
+bash tools/native_from_seed.sh target/selfhost-native      # sin compiler, sin compilador adicional
 python3 tools/fuzz/fuzz_selfhost.py --seed 233000 --count 2100 -j 8 --out /tmp/yerux-selfhost-fuzz
 ```
 
 Muta programas independientes de `tests/` y `examples/` que `yerux-self` acepta, más los generados por
 `fuzz_backends.py` (mutadores de `fuzz_valid.py`, `fuzz_syntax.py` y `mutators_semantic.py`, sin duplicados). No hay
-compilador de referencia: cada caso comprueba propiedades del propio `yerux-self` (sin Rust, sin backend C, sin `cc`):
+compilador de referencia: cada caso comprueba propiedades del propio `yerux-self` (sin compiler, sin backend native, sin compilador adicional):
 no se cuelga ni se cae; `check` da el mismo veredicto y primer mensaje dos veces; `check` y `build` coinciden en
 aceptar o rechazar; dos `build` dan ejecutables idénticos byte a byte; el ejecutable optimizado y el de `--no-opt`
 dan el mismo stdout y estado (y una segunda ejecución repite el resultado); `fmt` es idempotente y no cambia el
@@ -114,5 +114,5 @@ verifica el resultado incluso cuando los binarios son idénticos.
 
 El resumen indica cuántos binarios cambiaron al desactivar cada pase. Un cero
 puede significar que el compilador aún no incluye ese pase. Desactivar inlining
-también puede desactivar SROA según la versión. Selecciona el compilador con
+también puede desactivar SROA según la versión. Selecciona el compileron
 `YERUX_BIN` o `YERUX`, en ese orden.

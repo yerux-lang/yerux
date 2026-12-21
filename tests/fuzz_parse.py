@@ -11,7 +11,7 @@ import argparse, glob, hashlib, os, random, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-YERUX = os.environ.get("YERUX_BIN", os.path.join(ROOT, "target", "selfhost-native", "yerux-self"))   # native selfhost driver (no Rust, no C)
+YERUX = os.environ.get("YERUX_BIN", os.path.join(ROOT, "target", "selfhost-native", "yerux-self"))   # native selfhost driver
 BUGS = os.path.join(ROOT, "tests", "bugs")
 TOK = re.compile(r'"(?:[^"\\]|\\.)*"|//[^\n]*|[A-Za-z_][A-Za-z_0-9]*|[0-9][0-9_.]*|\s+|.', re.S)
 EXTRA = ["(", ")", "{", "}", "[", "]", "<", ">", ",", ".", ":", ";", "=", "==", "->", "=>", "&&", "||", "!", "-", "%", "/", "*",
@@ -156,7 +156,7 @@ def crashed(rc, err):
         return "timeout"
     if rc is None or (isinstance(rc, int) and rc < 0):
         return f"signal {rc}"
-    if b"panicked at" in err or b"RUST_BACKTRACE" in err or (isinstance(rc, int) and rc >= 101) or b"internal compiler error" in err:
+    if b"panicked at" in err or (isinstance(rc, int) and rc >= 101) or b"internal compiler error" in err:
         return "compiler panic"
     if re.search(rb": signal \d+", err):
         return "stage killed by a signal"

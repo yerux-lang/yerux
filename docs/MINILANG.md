@@ -7,11 +7,11 @@ Build and run on Linux x86-64:
 
 ```sh
 Y="${YERUX_BIN:-target/selfhost-native/yerux-self}"   # or any installed yerux
-"$Y" build examples/real/minilang/minilang.yx --native -o /tmp/yerux-minilang
+"$Y" build examples/real/minilang/minilang.yx -o /tmp/yerux-minilang
 /tmp/yerux-minilang examples/real/minilang/scripts/factorial.mini examples/real/minilang/scripts/strings.mini
 ```
 
-Omit `--native` for the C backend. Each file gets fresh variables and
+The native backend compiles the interpreter. Each file gets fresh variables and
 functions. The command reports errors with the file, line and byte column,
 then proceeds to the next file. Exit status is 0 if all files succeed, 1 if
 any file fails, and 2 if the command receives no files. A runtime error can
@@ -76,4 +76,4 @@ fn decorate(label) {
 
 The regression runner uses [tests/minilang.args](../tests/minilang.args) to
 run successful and invalid scripts in the same process. It checks stdout,
-stderr and exit status on both backends.
+stderr and exit status.

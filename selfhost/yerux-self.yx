@@ -2,9 +2,8 @@
 //
 //   yerux-self build|run|test|bench|check|fmt|doc|lsp ...   yerux-self new|add|remove|lock|update
 //
-// It runs lexer -> parser -> resolve -> lower -> x64/a64 as separate programs and cleans up between them (the C backend
-// was removed in 3.0.0: native is the only backend). Not covered:
-// anything the Rust driver (src/main.rs) has beyond these commands. Plan: docs/plan-2.0/selfhost.md.
+// It runs lexer -> parser -> resolve -> lower -> x64/a64 as separate programs and cleans up between them. The former native backend was removed in 3.0.0. Not covered:
+// the pre-3.0 previous compiler driver's additional commands. Plan: docs/plan-2.0/selfhost.md.
 import std.env
 import std.fs
 import std.hash
@@ -126,7 +125,7 @@ fn name_self_import(rows: mut List<String>, shown: view String) {
 }
 
 // Lexer and parser rejections arrive as `Error:message:line:col:length` (hex message) and `Note:` rows on
-// stdout, like `yerux tokens`; draw them like the Rust compiler does.
+// stdout, like `yerux tokens`; draw them like the historical previous compiler compatibility oracle does.
 fn front_stage(program: view String, args: view List<String>, step: view String, source: view String,
     shown: view String, diagnostics: Bool, origin: view String) -> Option<String> {
   match process.run(program, args) {
@@ -156,7 +155,7 @@ fn front_stage(program: view String, args: view List<String>, step: view String,
           }
           other = move file
         } else if row.starts_with("Error:") {
-          // like the Rust compiler, a blank line separates the errors
+          // like the historical previous compiler compatibility oracle, a blank line separates the errors
           if drawn { io.eprintln("") }
           if other.len() > 0 { draw_error(rows, i, other, other) }
           else { draw_error(rows, i, source, shown) }
@@ -730,7 +729,7 @@ fn near_module(name: view String) -> Text {
 }
 
 // Map, Set and Arena are written in Yerux (prelude_map.yx, prelude_arena.yx); a program that names them
-// gets the prelude in front of its source, like the Rust compiler's embedded prelude.
+// gets the prelude in front of its source, like the historical previous compiler compatibility oracle's embedded prelude.
 fn uses(text: view String, needle: view String) -> Bool {
   return text.split(needle).len() > 1
 }
@@ -759,7 +758,7 @@ fn read_text(file: view String) -> String {
   return String.new()
 }
 
-// A user type with `fn next(mut self) -> Option<T>` gets `into_iter(self) -> Iter<T>` (the Rust compiler adds the
+// A user type with `fn next(mut self) -> Option<T>` gets `into_iter(self) -> Iter<T>` (the historical previous compiler compatibility oracle adds the
 // same impl), which is what lets the Iter adapters and `for` work on it. Line-based: `impl Name {` opens the
 // impl, the `fn` lines are matched inside it.
 fn iterator_impls(text: view String) -> String {
@@ -1421,10 +1420,6 @@ fn run_blocks(cli: view List<String>) -> Int {
         return 2
       }
     } else if arg == "--native" { mode = String.from("native") }
-    else if arg == "--backend-c" {
-      report(arg, "was removed in 3.0.0: the native backend is the only one and it is the default")
-      return 2
-    }
     else if arg == "--no-opt" { optimize = false }
     else if arg == "--locked" { locked = true }
     else {
@@ -1453,14 +1448,9 @@ fn run_blocks(cli: view List<String>) -> Int {
   }
   let runtime = path.join(stages, "runtime")
   var emitter = String.new()
-  if mode == "native" {
-    emitter = host_emitter(stages)
-    let status = check_native(stages, runtime, emitter)
-    if status != 0 { return status }
-  } else {
-    report("--backend-c", "was removed in 3.0.0: the native backend is the only one")
-    return 2
-  }
+  emitter = host_emitter(stages)
+  let status = check_native(stages, runtime, emitter)
+  if status != 0 { return status }
   var project = String.new()
   var packages = List<ProjectPackage>.new()
   if paths.len() == 0 && fs.is_file(path.join(cwd, "yerux.toml")) {
@@ -1837,7 +1827,7 @@ fn run_lsp(cli: view List<String>) -> Int {
 
 // whether a program of the host is in PATH
 fn on_path(name: view String) -> Bool {
-  // `get_or`: the C backend of the self-hosted compiler lowers no `env.get`
+  // `get_or`: the self-hosted native compiler lowers no `env.get`
   let dirs = env.get_or("PATH", "")
   for dir in dirs.split(":") {
     if dir.len() > 0 && fs.is_file(path.join(dir, name)) { return true }
@@ -2135,9 +2125,9 @@ fn main() {
     if arg == "--emit-ast" && mode == "build" && !run { mode = String.from("ast") }
     else if arg == "--native" && mode == "build" { native = true }
     else if arg == "--direct" && mode == "build" { direct = true }
-    else if arg == "--backend-c" || arg == "--keep-c" || arg == "--separate" || arg == "--stage" || arg == "--stage2" || arg == "--sources" {
+    else if arg == "--keep-c" || arg == "--separate" || arg == "--stage" || arg == "--stage2" || arg == "--sources" {
       if arg == "--separate" {
-        report(arg, "was removed in 3.0.0 with the C backend; compile modules separately with `yerux obj build MOD.yx -o MOD.yxo`, then `yerux build app.yx --obj MOD.yxo`")
+        report(arg, "was removed in 3.0.0; compile modules separately with `yerux obj build MOD.yx -o MOD.yxo`, then `yerux build app.yx --obj MOD.yxo`")
       } else {
         report(arg, "was removed in 3.0.0: the native backend is the only one and it is the default (build with `yerux build FILE`)")
       }

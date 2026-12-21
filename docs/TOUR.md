@@ -286,7 +286,7 @@ fn main() {
 
 ## 20. Foreign functions
 
-FFI calls are explicit and live inside `unsafe`; this example uses the C library's `abs`.
+FFI calls are explicit and live inside `unsafe`; this example uses the native library's `abs`.
 
 ```yerux
 extern "C" {

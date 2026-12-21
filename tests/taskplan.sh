@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# examples/real/taskplan: unit tests on both backends; main built on both backends; exact output of check, plan (with
-# and without --workers), dot and json on a fixed example against goldens from an independent Python 3 model; C and
+# examples/real/taskplan: unit tests on the native build; main built on the native build; exact output of check, plan (with
+# and without --workers), dot and json on a fixed example against goldens from an independent Python 3 model; native and
 # native output identical for every command; error messages and exit statuses; a seeded corpus of 80 random graphs
-# (some with an injected cycle) whose check and plan output must match the model on both backends. Exit 0 when
+# (some with an injected cycle) whose check and plan output must match the model on the native build. Exit 0 when
 # everything passes. Nothing is written inside the repository.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
@@ -12,7 +12,7 @@ fail=0
 for flag in "" --native; do
   "$Y" test $D/tests.yx $flag >"$T/t.out" 2>&1 || { echo "FAIL taskplan unit tests ($flag)"; tail -5 "$T/t.out"; fail=1; }
 done
-"$Y" build $D/main.yx -o "$T/tp-c" >"$T/b1.out" 2>&1 || { echo "FAIL taskplan build (c)"; cat "$T/b1.out"; fail=1; }
+"$Y" build $D/main.yx -o "$T/tp-default" >"$T/b1.out" 2>&1 || { echo "FAIL taskplan build"; cat "$T/b1.out"; fail=1; }
 "$Y" build $D/main.yx --native -o "$T/tp-n" >"$T/b2.out" 2>&1 || { echo "FAIL taskplan build (native)"; cat "$T/b2.out"; fail=1; }
 [ $fail = 0 ] || exit 1
 
@@ -224,7 +224,7 @@ for c in range(80):
 PY
 python3 "$T/model.py" "$T" || { echo "FAIL taskplan model"; exit 1; }
 
-for b in c n; do
+for b in default n; do
   "$T/tp-$b" check "$T/fixed.json" >"$T/fx.check.$b" 2>&1 ; st=$?
   [ "$st" = 0 ] && cmp -s "$T/fixed.check" "$T/fx.check.$b" || { echo "FAIL taskplan check fixed ($b)"; fail=1; }
   "$T/tp-$b" plan "$T/fixed.json" >"$T/fx.plan.$b" 2>&1
@@ -236,11 +236,11 @@ for b in c n; do
   "$T/tp-$b" json "$T/fixed.json" --workers 2 >"$T/fx.json.$b" 2>&1
   cmp -s "$T/fixed.json.want" "$T/fx.json.$b" || { echo "FAIL taskplan json fixed ($b)"; diff "$T/fixed.json.want" "$T/fx.json.$b" | head -20; fail=1; }
 done
-"$T/tp-c" json "$T/fixed.json" --workers 2 >"$T/jc" && "$T/tp-n" json "$T/fixed.json" --workers 2 >"$T/jn"
-cmp -s "$T/jc" "$T/jn" || { echo "FAIL taskplan json C/native differ"; fail=1; }
+"$T/tp-default" json "$T/fixed.json" --workers 2 >"$T/jd" && "$T/tp-n" json "$T/fixed.json" --workers 2 >"$T/jn"
+cmp -s "$T/jd" "$T/jn" || { echo "FAIL taskplan json default/native differ"; fail=1; }
 [ $fail = 0 ] && echo "taskplan: fixed example matches the model (check, plan, plan --workers, dot, json)"
 
-# Errors: stdout empty, stderr and status exact, on both backends.
+# Errors: stdout empty, stderr and status exact, on the native build.
 printf '{"tasks": [\n  {"id": "a" "duration": 1}\n]}\n' >"$T/badjson.json"
 printf '{"tasks": [\n  {"id": "a", "duration": 1},\n  ]}\n' >"$T/trailing.json"
 printf '{"tasks": [{"id": "a", "duration": 1, "deps": ["zz"]}]}' >"$T/unk.json"
@@ -252,7 +252,7 @@ printf '{"tasks": [{"id": "a", "duration": 1, "deps": ["b"]}, {"id": "b", "durat
 printf '{"items": []}' >"$T/nolist.json"
 err() { # name, want status, want stderr, args...
   local name=$1 want=$2 wanterr=$3; shift 3
-  for b in c n; do
+  for b in default n; do
     "$T/tp-$b" "$@" >"$T/e.out.$b" 2>"$T/e.err.$b"; local st=$?
     [ "$st" = "$want" ] || { echo "FAIL taskplan $name status ($b): $st, want $want"; cat "$T/e.err.$b"; fail=1; }
     [ -s "$T/e.out.$b" ] && { echo "FAIL taskplan $name: stdout not empty ($b)"; fail=1; }
@@ -279,7 +279,7 @@ err usage 2 "taskplan: usage: taskplan check|plan|dot|json FILE [--workers W]"
 err usage-extra 2 "taskplan: usage: taskplan check|plan|dot|json FILE [--workers W]" check "$T/fixed.json" extra
 [ $fail = 0 ] && echo "taskplan: error messages and statuses match"
 
-# Corpus: check and plan (and plan --workers W) on both backends against the model.
+# Corpus: check and plan (and plan --workers W) on the native build against the model.
 mism=0; errs=0
 for c in $(seq 0 79); do
   w=$(cat "$T/c$c.w" 2>/dev/null || echo 1)
@@ -288,15 +288,15 @@ for c in $(seq 0 79); do
     [ $tag = planw ] && extra=(--workers "$w")
     cmd=plan
     [ $tag = check ] && cmd=check
-    for b in c n; do
-      "$T/tp-$b" "$cmd" "$T/c$c.json" "${extra[@]}" >"$T/rc.out" 2>"$T/rc.err"; st=$?
-      if [ "$st" != "$(cat "$T/c$c.$tag.st")" ] || ! cmp -s "$T/c$c.$tag" "$T/rc.out" || ! cmp -s "$T/c$c.$tag.err" "$T/rc.err"; then
-        mism=$((mism + 1)); [ $mism -le 3 ] && { echo "taskplan corpus differs: c$c $tag ($b), status $st"; cat "$T/rc.err"; }
+    for b in default n; do
+      "$T/tp-$b" "$cmd" "$T/c$c.json" "${extra[@]}" >"$T/rd.out" 2>"$T/rd.err"; st=$?
+      if [ "$st" != "$(cat "$T/c$c.$tag.st")" ] || ! cmp -s "$T/c$c.$tag" "$T/rd.out" || ! cmp -s "$T/c$c.$tag.err" "$T/rd.err"; then
+        mism=$((mism + 1)); [ $mism -le 3 ] && { echo "taskplan corpus differs: c$c $tag ($b), status $st"; cat "$T/rd.err"; }
       fi
     done
     [ "$(cat "$T/c$c.$tag.st")" = 1 ] && errs=$((errs + 1))
   done
 done
 [ $mism = 0 ] || { echo "FAIL taskplan corpus: $mism mismatches"; fail=1; }
-[ $fail = 0 ] && echo "taskplan: ok (unit tests on both backends, fixed example, error cases, corpus of 80 graphs: $((errs / 3)) rejected, both backends match the model)"
+[ $fail = 0 ] && echo "taskplan: ok (unit tests on the native build, fixed example, error cases, corpus of 80 graphs: $((errs / 3)) rejected, the native build match the model)"
 exit $fail

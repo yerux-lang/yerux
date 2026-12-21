@@ -1,3 +1,5 @@
+> Historical specification draft for Yerux 1.1.0. Backend and release-status claims in this document describe that version; current architecture and CLI behavior are documented at [the repository specification](../SPEC.md) and [CLI reference](CLI.md).
+
 # Yerux Language Specification 1.0 (draft)
 
 > **Role of this document.** This is the structured specification: numbered sections, each claim
@@ -13,7 +15,7 @@ implementation and this text disagree, the text is the target and the difference
 section 10 (Pending decisions). Sources: [GUIDE.md](GUIDE.md), [DESIGN.md](DESIGN.md), the
 [book](book/README.md), and the feature specs linked from each section. Every `yx` example in
 this document was compiled and run against the `yerux` binary; examples marked `(verified)`
-produced the stated output on the C backend and on `--native`.
+produced the stated output on the native backend and on `--native`.
 
 Sections: 1 Lexical structure and grammar · 2 Types · 3 Ownership and borrows · 4 Errors and
 `Result` · 5 Concurrency and memory model · 6 Modules · 7 FFI and ABI · 8 Compile-time execution ·
@@ -881,7 +883,7 @@ section lists only what the tests fix. Anything not listed is **no especificado*
   A raw worker must return `Int` (tests/e729_thread_runtime_signature.yx). The address argument must
   be an `Int` (tests/e731_futex_address.yx).
 - Memory safety under concurrency: native allocation counters stay consistent under the stress
-  script (tests/threads_stress.sh). The C backend is clean under ThreadSanitizer for every
+  script (tests/threads_stress.sh). The native backend is clean under ThreadSanitizer for every
   `tests/conc_*.yx` and `tests/concurrency*.yx` program (tests/tsan_concurrency.sh).
 
 ---
@@ -989,7 +991,7 @@ listed in section 10.
 - Types used in the fixtures: `Int` (64-bit), `Int32`, `UInt8`, `UInt64`, `Float`, `Text` and
   `Ptr<T>` (tests/ffi_basic.yx, tests/ffi_variadic.yx, tests/ffi_native.sh).
 - An extern parameter declared as `Text` receives a pointer to NUL-terminated UTF-8 bytes,
-  whether the argument is a literal or a value typed as `Text`. C string operations stop at an
+  whether the argument is a literal or a value typed as `Text`. native string operations stop at an
   embedded NUL. The byte length of a non-ASCII `Text` value and the empty value are covered
   by tests/ffi_text_contract.yx.
   An owned `String` cannot be used as an extern parameter or implicitly converted to `Text`
@@ -1027,14 +1029,14 @@ listed in section 10.
   non-executable (tests/ffi_native.sh checks `GNU_STACK` as RW and two `LOAD` segments).
 - The AArch64 Linux target builds `extern "C"` programs as dynamic executables (tests/ffi_native.sh).
 - The Windows target accepts only a Universal CRT subset (tests/pe_ffi.yx). A `link` library or another
-  C symbol is rejected with `... is not supported on the windows target` (tests/ffi_native.sh).
+  native symbol is rejected with `... is not supported on the windows target` (tests/ffi_native.sh).
 
 ### 7.5 Not specified
 
-- Callbacks from C into Yerux (taking the address of an `extern "C" fn`).
+- Callbacks from native into Yerux (taking the address of an `extern "C" fn`).
 - `@c struct` layout, `Ptr` dereference rules, and the mapping of `Ptr` to drop glue.
 - The `ffi` capability and any package-level permission for FFI.
-- Error conversion of C return codes.
+- Error conversion of native return codes.
 
 ---
 
@@ -1177,7 +1179,7 @@ unfixed point that no test pins down. The implemented behaviour in sections 1-9 
 5. **FFI syntax.** FFI.md section 6 proposes `extern "C" from <os> "lib"`, `optional`, `@c struct`,
    `@link_name`, `CStr` and `Ptr` fields. The implemented form is `link "lib"` plus `extern "C"`
    (section 7). The proposal is pending.
-6. **FFI safety and callbacks.** The `ffi` capability, `#![forbid(unsafe)]`, C-to-Yerux callbacks,
+6. **FFI safety and callbacks.** The `ffi` capability, `#![forbid(unsafe)]`, native-to-Yerux callbacks,
    and `Ptr` drop rules are pending (section 7.5).
 7. **FFI on other targets.** AArch64 and the Windows CRT subset work (section 7.4). Their ABI contract is
    not specified here.
@@ -1195,7 +1197,7 @@ unfixed point that no test pins down. The implemented behaviour in sections 1-9 
 ## 11. Conformance tests
 
 Every runnable `yx` example in this document has a test program in `tests/` with its golden output in
-`tests/expected/` (`.out` for stdout, `.code` for the exit code). The programs are checked on the C
+`tests/expected/` (`.out` for stdout, `.code` for the exit code). The programs are checked on the native
 backend and on `--native` by `tests/run_all.sh`.
 
 | Section | Example | Program | Golden |

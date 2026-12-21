@@ -10,7 +10,7 @@ usage: python3 tests/a64_emu.py [--network | --system | --process | --threads | 
   --system : run the console, filesystem, environment, and time fixtures under qemu-aarch64.
   --process : run the process fixtures under qemu-aarch64.
   --threads : run worker, synchronization, and threaded network fixtures under QEMU.
-  --ffi : run C ABI fixtures under QEMU with an AArch64 glibc sysroot.
+  --ffi : run native ABI fixtures under QEMU with an AArch64 glibc sysroot.
   --qemu : use qemu-aarch64 for every selected source.
   --debug-alloc : build with --native-debug-alloc and compare stderr (allocs/frees/live) with the x86-64 build.
 Needs the selfhost driver (tools/native_from_seed.sh). The system and socket tests need qemu-aarch64 on PATH.
@@ -179,9 +179,9 @@ def run_binary(command, src, timeout):
                               stdin=stream, timeout=timeout)
 
 
-def run_reference(src, tmp, extra, use_c):
+def run_reference(src, tmp, extra, use_default):
     exe = os.path.join(tmp, "reference.bin")
-    if use_c:
+    if use_default:
         p = subprocess.run([YERUX, "build", src, "-o", exe], capture_output=True)
     else:
         p = build(src, exe, extra)
@@ -204,7 +204,7 @@ def a64_run(src, tmp, extra, check_decode=True, qemu=None, selfhost_emitter=None
         with open(listing, "wb") as output:
             p = subprocess.run([YERUX, "ir", src, "--full", "--no-opt"], stdout=output, stderr=subprocess.PIPE)
         if p.returncode:
-            return None, b"", p.stderr, "Rust IR failed: " + p.stderr.decode(errors="replace")[:300], None
+            return None, b"", p.stderr, "reference IR failed: " + p.stderr.decode(errors="replace")[:300], None
         p = subprocess.run([selfhost_emitter, listing, "-o", path], capture_output=True)
         if p.returncode:
             return None, b"", p.stderr, "selfhost AArch64 emitter rejected IR: " + p.stderr.decode(errors="replace")[:300], None
@@ -252,17 +252,17 @@ def check_one(args):
             # The selfhost native pipeline uses unoptimized IR. For the Text ABI
             # fixture, also keep its function call unoptimized in the reference.
             extra.append("--no-opt")
-        use_c = name == WORKER_TLS
-        reference = "C backend" if use_c else "x86-64 native"
+        use_default = name == WORKER_TLS
+        reference = "frozen oracle" if use_default else "x86-64 native"
         golden_out = os.path.join(ROOT, "tests/expected", name + ".out")
-        if use_c and os.path.exists(golden_out):
-            # The reference compiler may be the selfhost driver (tests/ci.sh has no Rust): it prints no panic text, so
+        if use_default and os.path.exists(golden_out):
+            # The default route may use the selfhost driver (tests/ci.sh does): it prints no panic text, so
             # nothing it does is a reference. The golden holds stdout and exit code; the panic line is pinned here.
             x = (int(open(os.path.join(ROOT, "tests/expected", name + ".code")).read()), open(golden_out, "rb").read(),
                  WORKER_TLS_PANIC)
             reference = "golden"
         else:
-            x = run_reference(src, tmp, extra, use_c)
+            x = run_reference(src, tmp, extra, use_default)
         if x is None:
             if needs_qemu:
                 return f, "FAIL", f"{reference} build failed"
@@ -296,8 +296,8 @@ def check_one(args):
             # Preserve and compare the live count and any other diagnostics.
             counts = rb"(?m)^allocs: [0-9]+\nfrees: [0-9]+\n"
             se, xe = re.sub(counts, b"", se), re.sub(counts, b"", xe)
-        if debug and use_c:
-            # The C reference has no allocator counters. Require the native run to have no live allocations.
+        if debug and use_default:
+            # The default route has no allocator counters. Require the native run to have no live allocations.
             counts = rb"(?m)^allocs: [0-9]+\nfrees: [0-9]+\nlive: 0\n"
             se, n = re.subn(counts, b"", se)
             if n != 1: why.append("expected zero live allocations")
@@ -318,7 +318,7 @@ def main():
     group.add_argument("--system", action="store_true", help="run system service tests under QEMU")
     group.add_argument("--process", action="store_true", help="run process fixtures under QEMU")
     group.add_argument("--threads", action="store_true", help="run threaded fixtures under QEMU")
-    group.add_argument("--ffi", action="store_true", help="run C ABI fixtures under QEMU")
+    group.add_argument("--ffi", action="store_true", help="run native ABI fixtures under QEMU")
     group.add_argument("--qemu", action="store_true", help="run all selected programs under QEMU")
     ap.add_argument("--debug-alloc", action="store_true")
     backend = ap.add_mutually_exclusive_group()

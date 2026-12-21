@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# examples/real/sudoku: unit tests on both backends; main built on both backends; every command on fixed grids and on a
+# examples/real/sudoku: unit tests on the native build; main built on the native build; every command on fixed grids and on a
 # seeded corpus of 40 `gen` runs is checked against an independent Python model (its own solver, LCG and generator):
-# the exit status, standard output and standard error must equal the model's, and C and native must agree. Exit 0 when
+# the exit status, standard output and standard error must equal the model's, and the native build must agree. Exit 0 when
 # everything passes.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
@@ -13,7 +13,7 @@ SECONDS=0
 for flag in "" --native; do
   "$Y" test $D/tests.yx $flag >"$T/t.out" 2>&1 || { echo "FAIL sudoku unit tests ($flag)"; tail -5 "$T/t.out"; fail=1; }
 done
-"$Y" build $D/main.yx -o "$T/sd-c" >"$T/b1.out" 2>&1 || { echo "FAIL sudoku build (c)"; cat "$T/b1.out"; fail=1; }
+"$Y" build $D/main.yx -o "$T/sd-ref" >"$T/b1.out" 2>&1 || { echo "FAIL sudoku build (reference)"; cat "$T/b1.out"; fail=1; }
 "$Y" build $D/main.yx --native -o "$T/sd-n" >"$T/b2.out" 2>&1 || { echo "FAIL sudoku build (native)"; cat "$T/b2.out"; fail=1; }
 [ $fail = 0 ] || exit 1
 
@@ -295,7 +295,7 @@ with open(os.path.join(CASE, "count"), "w") as f:
     f.write(str(len(cases)) + "\n")
 PY
 
-# ---- every case: exact status, stdout and stderr, on both backends; C and native identical ----
+# ---- every case: exact status, stdout and stderr, on the native build; output matches the expected result ----
 n=$(cat "$T/case/count")
 bad=0
 for ((k = 0; k < n; k++)); do
@@ -304,16 +304,16 @@ for ((k = 0; k < n; k++)); do
   want_st=$(cat "$T/case/$id.st")
   label="sudoku ${A[*]}"
   label=${label//$T/TMP}
-  for b in c n; do
+  for b in ref n; do
     "$T/sd-$b" "${A[@]}" >"$T/o.$b" 2>"$T/e.$b"; st=$?
     if [ "$st" != "$want_st" ] || ! cmp -s "$T/case/$id.out" "$T/o.$b" || ! cmp -s "$T/case/$id.err" "$T/e.$b"; then
       bad=$((bad + 1))
       [ $bad -le 5 ] && { echo "FAIL sudoku ($b): $label: status $st want $want_st"; diff "$T/case/$id.out" "$T/o.$b" | head -4; diff "$T/case/$id.err" "$T/e.$b" | head -4; }
     fi
   done
-  cmp -s "$T/o.c" "$T/o.n" && cmp -s "$T/e.c" "$T/e.n" || { echo "FAIL sudoku: C and native differ: $label"; fail=1; }
+  cmp -s "$T/o.ref" "$T/o.n" && cmp -s "$T/e.ref" "$T/e.n" || { echo "FAIL sudoku: the native build differ: $label"; fail=1; }
 done
 [ $bad = 0 ] || { echo "FAIL sudoku: $bad outputs differ from the model"; fail=1; }
 
-[ $fail = 0 ] && echo "sudoku: ok (unit tests on both backends, $n commands x 2 backends, 40 generator runs; ${SECONDS}s)"
+[ $fail = 0 ] && echo "sudoku: ok (unit tests on the native build, $n commands x 2 backends, 40 generator runs; ${SECONDS}s)"
 exit $fail

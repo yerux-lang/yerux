@@ -16,7 +16,7 @@ No new mechanism. User generic impls take exactly the library route:
 
 1. `impl_def` accepts `impl<T: Bound, ..> [Trait for] Type<T, ..>` in any file; method bodies of a generic impl
    are skipped at definition time and parsed on first use, with `T` bound to the instance's type arguments.
-2. Checking is **per instantiation** (like C++ templates for impl bodies; generic *functions* are still checked
+2. Checking is **per instantiation** (like native++ templates for impl bodies; generic *functions* are still checked
    once against their bounds). An impl nobody instantiates is never checked; an error in a body is reported at
    the `impl` with the note `while checking the generic <Trait> for <Type>`.
 3. `check_decls` validates what does not need an instance: every bound names a real trait, and two inherent

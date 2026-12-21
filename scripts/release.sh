@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the release archives. Usage: scripts/release.sh [outdir]
-# By default this needs neither Rust nor cc: it rebuilds the compiler from the signed seed pinned in selfhost/seed.pin
+# By default this needs neither former compiler nor system compiler: it rebuilds the compiler from the signed seed pinned in selfhost/seed.pin
 # (tools/build_release_selfhost.sh) and packs yerux-self-VERSION-linux-{x86_64,aarch64}.tar.gz with their checksums.
 # YERUX_RELEASE_SELFHOST_DIR packs an installation you already built (x86-64 only).
 set -euo pipefail

@@ -1,6 +1,6 @@
 # selfhost/check
 
-Helpers of the type checker and of the C generator.
+Helpers used by the self-hosted type checker and native lowering pipeline.
 
 | Module | Does |
 |---|---|

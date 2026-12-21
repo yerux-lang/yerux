@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# examples/real/panel: its `yerux test` file on both backends (handler, middleware, tables, audit thread and one live
+# examples/real/panel: its `yerux test` file on the native build (handler, middleware, tables, audit thread and one live
 # loopback server), then `serve` itself: refused without secrets, and answering when it has them. The scripted tour's
 # golden output is checked by tests/real_programs.sh. Prints "FAIL panel_app: ..." on failure. Only the PID this
 # script started is signalled.
@@ -11,7 +11,7 @@ trap '[ -n "$SRV" ] && kill "$SRV" 2>/dev/null; rm -rf "$T"' EXIT
 fail() { echo "FAIL panel_app: $*"; exit 1; }
 D=examples/real/panel
 
-"$Y" test $D/tests.yx >"$T/t.out" 2>&1 || { tail -8 "$T/t.out"; fail "tests (C)"; }
+"$Y" test $D/tests.yx >"$T/t.out" 2>&1 || { tail -8 "$T/t.out"; fail "tests"; }
 "$Y" test $D/tests.yx --native >"$T/tn.out" 2>&1 || { tail -8 "$T/tn.out"; fail "tests (native)"; }
 "$Y" build $D/main.yx -o "$T/panel" >"$T/b.out" 2>&1 || { cat "$T/b.out"; fail "build"; }
 

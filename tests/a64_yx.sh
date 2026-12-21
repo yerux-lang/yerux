@@ -258,7 +258,7 @@ golden_case process_timeout
 golden_case std_net_accept
 
 # Stdout and exit status use the existing goldens. Some successful recoveries
-# emit diagnostics only under native backends, so compare those to Rust AArch64.
+# Diagnostics are emitted only by native backends; compare them against the frozen AArch64 oracle.
 thread_case() {
   local name=$1 reference_status=0
   local source=${2:-tests/$name.yx}

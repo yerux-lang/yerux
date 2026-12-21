@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# examples/real/mdconv: unit tests (yerux test) and the sample conversion on both backends,
+# examples/real/mdconv: unit tests (yerux test) and the sample conversion on the native build,
 # which must match tests/expected/mdconv_sample.out.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 fail=0
 "$Y" test examples/real/mdconv/tests.yx >"$T/t.out" 2>&1 || { echo "FAIL mdconv unit tests"; tail -5 "$T/t.out"; fail=1; }
-for mode in c native; do
+for mode in default native; do
   flag=""; [ "$mode" = native ] && flag="--native"
   "$Y" build examples/real/mdconv/main.yx $flag -o "$T/md" >"$T/b.out" 2>&1 || { echo "FAIL mdconv build ($mode)"; cat "$T/b.out"; fail=1; continue; }
   "$T/md" examples/real/mdconv/sample.md >"$T/o" 2>&1

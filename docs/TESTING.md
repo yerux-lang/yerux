@@ -5,14 +5,14 @@
 | `tests/run_all.sh --fast` | every example + every 7th test + `tests/fast.list` + the cheap scripts | ~50 s |
 | `tests/run_all.sh PATTERN...` | programs/scripts whose name matches a regex (`'iter_\|^e103'`) | seconds |
 | `tests/run_all.sh` | everything (pre-push) | ~30 min wall (about 80 min of work, 4 jobs) |
-| `tests/ci.sh` | the compiler from the signed seed (no cargo, no cc), `check_mode.sh --new`, full `run_all.sh`; exit 0/1 | ~35 min (4 jobs) |
+| `tests/ci.sh` | the compiler from the signed seed (no compiler, no system compiler), `check_mode.sh --new`, full `run_all.sh`; exit 0/1 | ~35 min (4 jobs) |
 
 Options: `-j N` / `JOBS=N` (default: a third of the CPUs, min 2), `--times` (slowest-first table), `--serial`,
 `--bless [PATTERN]`. Concurrent runs queue on `/tmp/yerux-run_all.lock` (`RUN_ALL_NOLOCK=1` skips it).
 The last lines always list `FAILED (n): names` and `repeat with: tests/run_all.sh '^(a|b)$'`, then `failures: N`.
 
 ## How it works
-- `tests/run_one.sh` runs one program (C, native, ASan, or `check` for `e*` tests) in its own temp dir;
+- `tests/run_one.sh` runs one program (native, native, ASan, or `check` for `e*` tests) in its own temp dir;
   `tests/run_aux.sh` runs one auxiliary script. `run_all.sh` feeds both to `xargs -P`, scripts first (the long
   ones), and prints the results in a fixed order afterwards.
 - Timeout = 30 s x max(1, load/CPUs). A run that times out is repeated once with twice the time; wrong output,
@@ -27,7 +27,7 @@ The last lines always list `FAILED (n): names` and `repeat with: tests/run_all.s
 | io_targets | 30 | | http | 12 |
 | selfhost_fmt | 24 | | process_leaks (program) | 19 |
 | own_deep_box_drop / scc_drop | 17 | | process_basic | 11 |
-About 560 programs take 1-6 s each (C build + native build + ASan build); the self-hosted front-end scripts
+About 560 programs take 1-6 s each (native build + native build + ASan build); the self-hosted front-end scripts
 and `io_targets` are the longest single jobs, so they start first.
 
 ## Root cause of the intermittent `failures: 1`
@@ -39,5 +39,5 @@ Two different things looked like one flaky failure:
    chains (`check_range.rs`). `many_args_list` 30 s -> 0.6 s, `long_and` 14 s -> 3.5 s. The fuzzer also scales
    its timeout by load and retries a timeout once.
 2. **A real, deterministic mismatch** introduced with `derive` in modules: the self-hosted parser rejected
-   `derive` items while the Rust loader expanded them (`selfhost_resolve`: 1 mismatch). Both front ends now skip
+   `derive` items while the compiler loader expanded them (`selfhost_resolve`: 1 mismatch). Both front ends now skip
    `derive ... for X` when only parsing.

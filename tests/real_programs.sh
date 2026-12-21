@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# examples/real/<name>/main.yx (rounds 11 to 18): each one is built on both backends (C and native); its standard output
+# examples/real/<name>/main.yx (rounds 11 to 18): each one is built on the native build (the native build); its standard output
 # must equal examples/real/<name>/expected.out and its exit status must be 0 on both. Prints "FAIL real_programs: ..."
 # on failure. Nothing is written inside the repository.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
@@ -10,7 +10,7 @@ for name in ledger logsum taskmgr httprouter warehouse logextract calclang fscli
   D="examples/real/$name"
   exp="$D/expected.out"
   [ -f "$exp" ] || { echo "FAIL real_programs: $name has no expected.out"; fail=1; continue; }
-  for mode in c native; do
+  for mode in default native; do
     flag=""; [ "$mode" = native ] && flag="--native"
     bin="$T/$name.$mode"
     if ! "$Y" build "$D/main.yx" $flag -o "$bin" >"$T/build.out" 2>&1; then

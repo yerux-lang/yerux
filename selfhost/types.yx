@@ -221,7 +221,7 @@ fn point(types: mut Types, tree: view List<ast.AstNode>, node: Int) {
   types.site_span = move here
 }
 
-// the name of the last call written inside `node` (the Rust compiler underlines it, not the whole call)
+// the name of the last call written inside `node` (the historical previous compiler compatibility oracle underlines it, not the whole call)
 fn point_last_call(types: mut Types, tree: view List<ast.AstNode>, node: Int) {
   var call = -1
   for at in node..tree.at(node).end { if tree.at(at).tag == "Call" { call = at } }
@@ -264,7 +264,7 @@ fn issue(types: mut Types, message: view String) {
   types.errors = types.errors + 1
 }
 
-// A `= ..` line under the last error (the drawer adds the Rust compiler's generic help when none is given)
+// A `= ..` line under the last error (the drawer adds the historical previous compiler compatibility oracle's generic help when none is given)
 fn note(types: mut Types, text: view String) { types.messages.push("note:{text}") }
 
 // A declaration is checked from several places: report the same problem once
@@ -642,7 +642,7 @@ fn read_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> Stri
   if tree.at(index).tag == "_" { return unknown() }
   if tree.at(index).tag == "DynType" {
     let name = ast.name_at(tree, index, 0)
-    // the Rust compiler underlines the `dyn` keyword
+    // the historical previous compiler compatibility oracle underlines the `dyn` keyword
     let parts = span_of(tree, index).split(":")
     if parts.len() == 3 { types.site_span = "{parts.at(0)}:{parts.at(1)}:3" }
     let errors_before = types.errors
@@ -716,7 +716,7 @@ fn read_type(types: mut Types, tree: view List<ast.AstNode>, index: Int) -> Stri
       return ty
     }
     if !types.trusted && name != "Self" && name != "nothing" && !declared_name(tree, name) {
-      // like the Rust compiler, only the module of a qualified name is underlined
+      // like the historical previous compiler compatibility oracle, only the module of a qualified name is underlined
       let span = types.site_span.split(":")
       if name.contains(".") && span.len() == 3 && span.at(2) == "{name.len()}" {
         let head = name.find(".")
@@ -1193,7 +1193,7 @@ fn check_frozen(types: mut Types, id: Int, name: view String, write: Bool) {
       }
       if write {
         issue(types, "cannot change '{name}' while a `match` arm is borrowing its payloads")
-        // the Rust compiler writes the content of a box `*b`
+        // the historical previous compiler compatibility oracle writes the content of a box `*b`
         var lent = String.from(place)
         if place.ends_with(".get()") {
           let held = place.slice(0, place.len() - 6)
@@ -1468,7 +1468,7 @@ fn record_loan(types: mut Types, tree: view List<ast.AstNode>, loans: mut List<o
   }
   let explicit = tree.at(node).tag == "Move"
   if explicit && mode != "Own" {
-    // in a generic body the Rust compiler also reports that what is borrowed cannot be moved, and first
+    // in a generic body the historical previous compiler compatibility oracle also reports that what is borrowed cannot be moved, and first
     let borrowed = types.identities.at(node)
     if borrowed >= 0 && types.modes.at(borrowed) != "Own" && types.modes.at(borrowed) != "Capture" &&
         type_terms.mentions(ty, types.generics) {
@@ -1757,7 +1757,7 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
           actual != "Text" && !actual.starts_with("Ptr<") {
         point(types, tree, i)
         issue(types, "cannot pass a value of type {type_terms.pretty(actual)} as a variadic argument to '{name}'")
-        note(types, "variadic C arguments must be integers, Bool, Char, Float, Float32 (promoted to Float), Text, or Ptr<T>")
+        note(types, "variadic arguments must be integers, Bool, Char, Float, Float32 (promoted to Float), Text, or Ptr<T>")
       }
     }
     // a list of ranged integers is not a list of Int: it could be filled with anything through the other type
@@ -2299,7 +2299,7 @@ fn check_derived_clones(types: mut Types, tree: view List<ast.AstNode>, items: I
     issue(types, "unknown type '{name}'")
     note(types, "built-in types: Int, Char, Bool, Text, String, List<T>, Float, Float32, Int8, Int16, Int32, UInt8, UInt16, UInt32, UInt64")
   }
-  // like the Rust compiler, a `derive` for a type that does not exist hides what its siblings would report
+  // like the historical previous compiler compatibility oracle, a `derive` for a type that does not exist hides what its siblings would report
   if types.errors > errors_before { return }
   var item = items + 1
   while item < tree.at(items).end {
@@ -2412,7 +2412,7 @@ fn index_value(types: view Types, tree: view List<ast.AstNode>, node: Int, out: 
   return false
 }
 
-// A literal index (or the negation of one) is checked against the length of an array, as in the Rust checker.
+// A literal index (or the negation of one) is checked against the length of an array, as in the previous compiler checker.
 fn check_const_indexes(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
     name: view String, args: Int) {
   let parts = type_terms.arguments(owner)
@@ -2868,7 +2868,7 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
       if math_arity(name) != 0 {
         var written = String.new()
         if tree.at(receiver).tag == "Var" { written = ast.name_at(tree, receiver, 0) }
-        // the Rust compiler underlines the operand
+        // the historical previous compiler compatibility oracle underlines the operand
         point(types, tree, receiver)
         return check_math(types, tree, name, args, owner, written)
       }
@@ -2918,7 +2918,7 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
       (owner.starts_with("$tuple") || owner.starts_with("Array<") || type_terms.shared_fn(owner)) {
     return String.from(owner)
   }
-  // `clone` of a value of a type parameter gives that type (the C backend needs it written down)
+  // `clone` of a value of a type parameter gives that type (native lowering needs the instantiated type written down)
   if receiver >= 0 && name == "clone" && types.generics.contains(owner) && child_count(tree, args) == 0 &&
       (bounded_name(tree, types.function_params, owner) || bounded_name(tree, types.impl_params, owner)) {
     return String.from(owner)
@@ -3301,7 +3301,7 @@ fn ptr_member(types: mut Types, tree: view List<ast.AstNode>, owner: view String
   }
   if name != "is_null" && !inside_unsafe(tree, args) {
     issue(types, "p.{name}() requires an unsafe block")
-    if name == "free" { note(types, "help: free only pointers made by `Ptr<T>.alloc(n)`, once; a pointer from C's malloc is released with C's free") }
+    if name == "free" { note(types, "help: free only pointers made by `Ptr<T>.alloc(n)`, once; release pointers from a foreign allocator with its matching free function") }
     else { note(types, "help: wrap it in `unsafe {{ ... }}`; the compiler cannot check that the pointer is valid") }
   }
   if name != "is_null" && name != "free" && name != "addr" && element != "?" && element != "Int" &&
@@ -3359,7 +3359,7 @@ fn ordered_type(types: view Types, ty: view String) -> Bool {
   return element != "?" && ordered_type(types, element)
 }
 
-// how the Rust checker writes the range of a variable; an end past FAR_END counts from the end of Int
+// how the previous compiler checker writes the range of a variable; an end past FAR_END counts from the end of Int
 fn range_name(lo: Int, hi: Int) -> String {
   let least = -9223372036854775807 - 1
   let most = 9223372036854775807
@@ -3595,7 +3595,7 @@ fn binary_operands(types: mut Types, tree: view List<ast.AstNode>, index: Int, h
   }
   if !integer(a) && !floating(a) {
     if ordered {
-      // the Rust drawer stops the underline where a struct literal on the left closes
+      // the previous compiler drawer stops the underline where a struct literal on the left closes
       if tree.at(left).tag == "StructLit" { point(types, tree, left) }
       if !ordered_type(types, a) {
         issue(types, "cannot use `{op}` on values of type {a}: it does not implement Ordered")
@@ -4115,7 +4115,7 @@ fn literal_value(tree: view List<ast.AstNode>, node: Int, out: mut Int) -> Bool 
   return false
 }
 
-// Rust treats suffixed integer literals as literals for the range-step check too.
+// previous compiler treats suffixed integer literals as literals for the range-step check too.
 fn nonpositive_step(tree: view List<ast.AstNode>, step: Int) -> Bool {
   var number = step
   var negative = false
@@ -4128,9 +4128,9 @@ fn nonpositive_step(tree: view List<ast.AstNode>, step: Int) -> Bool {
   return negative || tree.at(digits).tag == "0"
 }
 
-// ── flow facts about integer variables (the Rust compiler's check_range.rs) ──
+// ── flow facts about integer variables (the historical previous compiler compatibility oracle's check_range.rs) ──
 // A fact narrows a variable at this point of the flow. A variable without one has its declared type (all of Int
-// for a plain `Int`). `lo > hi` marks an opaque fact: something the Rust compiler may know and this one cannot
+// for a plain `Int`). `lo > hi` marks an opaque fact: something the historical previous compiler compatibility oracle may know and this one cannot
 // compute, so nothing is reported about that variable.
 const UNBOUNDED: Int = 4000000000000000000
 // An open end moved inwards by arithmetic (`MAX - 1`) is kept as `UNBOUNDED - 1`: anything past FAR_END counts
@@ -4748,7 +4748,7 @@ fn first_line(tree: view List<ast.AstNode>, node: Int) -> String {
 fn range_advice(types: mut Types, tree: view List<ast.AstNode>, node: Int, expected: view String, lo: Int, hi: Int,
     exact: Bool) {
   var name = String.from("x")
-  // the Rust compiler names the variable written where the error starts: `a` in `a + 5`
+  // the historical previous compiler compatibility oracle names the variable written where the error starts: `a` in `a + 5`
   var start = node
   while tree.at(start).tag == "Bin" { start = ast.child(tree, start, 1) }
   if tree.at(start).tag == "Int" { name = String.from(tree.at(ast.child(tree, start, 0)).tag) }
@@ -5538,7 +5538,7 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
       return unknown()
     }
     if shape >= 0 && !types.shapes.at(shape).is_enum {
-      // as in the Rust checker, `Map<K, Int<0..3>>.new()` is a `Map<K, Int>`: a range that is written
+      // as in the previous compiler checker, `Map<K, Int<0..3>>.new()` is a `Map<K, Int>`: a range that is written
       // as a type argument of a generic struct constructor is not kept
       var erased = List<String>.new()
       for argument in written {
@@ -5758,7 +5758,7 @@ fn check_assignment(types: mut Types, tree: view List<ast.AstNode>, index: Int) 
     }
     if why != "" {
       if tree.at(target).tag == "Method" {
-        // `xs[i] = v` changes the collection, not a name: the Rust compiler names the collection
+        // `xs[i] = v` changes the collection, not a name: the historical previous compiler compatibility oracle names the collection
         let whole = place_name(tree, root)
         issue(types, "cannot modify '{whole}': {why}")
       } else {
@@ -5861,7 +5861,7 @@ fn check_pattern(types: mut Types, tree: view List<ast.AstNode>, node: Int, subj
     if variant < 0 {
       point(types, tree, node)
       issue(types, "enum {subject} has no variant '{name}'")
-      // like the Rust compiler, only an enum that owns memory lists what it does have
+      // like the historical previous compiler compatibility oracle, only an enum that owns memory lists what it does have
       if owns_value(types, subject) {
         var variants = List<String>.new()
         for known in types.shapes.at(shape).variants { variants.push(String.from(known.name)) }
@@ -6124,7 +6124,7 @@ fn missing_pattern(types: view Types, tree: view List<ast.AstNode>, rows: view L
     columns: view List<String>, out: mut List<String>) -> Bool {
   if columns.len() == 0 { return rows.len() == 0 }
   if rows.len() == 0 {
-    // nothing covers this column: the Rust checker names the first variant of an enum
+    // nothing covers this column: the previous compiler checker names the first variant of an enum
     let first = shape_index(types, columns.at(0))
     if first >= 0 && types.shapes.at(first).is_enum && types.shapes.at(first).variants.len() > 0 {
       return variant_witness(types, tree, rows, columns, first, types.shapes.at(first).variants.at(0), out)
@@ -6380,7 +6380,7 @@ fn check_match(types: mut Types, returns: mut Returns, tree: view List<ast.AstNo
   else { types.facts = copy_facts(facts) }
   types.dead = was_dead
   if covered { return !falls_through }
-  // moving an owned value apart through a variant it does not have: the Rust checker stops there
+  // moving an owned value apart through a variant it does not have: the previous compiler checker stops there
   if misspelled && owns_value(types, subject) { return false }
   // with plain arms of an enum the missing variants are certain whatever else is wrong
   if types.errors != errors && !(flat && shape >= 0 && types.shapes.at(shape).is_enum) { return false }
@@ -6390,7 +6390,7 @@ fn check_match(types: mut Types, returns: mut Returns, tree: view List<ast.AstNo
   if shape >= 0 && types.shapes.at(shape).is_enum {
     for variant in types.shapes.at(shape).variants {
       if flat {
-        // the Rust checker spells a variant holding a function as a pattern with a hole
+        // the previous compiler checker spells a variant holding a function as a pattern with a hole
         var hole = false
         for held in variant.payload { if held.starts_with("fn(") { hole = true } }
         if !seen.contains(variant.name) && hole { missing.push("{variant.name}(_)") }
@@ -6759,7 +6759,7 @@ fn check_unpack(types: mut Types, tree: view List<ast.AstNode>, pattern: Int, ty
   }
 }
 
-// The same rule the Rust checker applies to a function body: only its last statement is looked at.
+// The same rule the previous compiler checker applies to a function body: only its last statement is looked at.
 fn body_returns(types: view Types, tree: view List<ast.AstNode>, block: Int) -> Bool {
   let tag = String.from(tree.at(block).tag)
   if tag != "Block" && tag != "[" { return statement_returns(types, tree, block) }
@@ -6985,7 +6985,7 @@ fn check_statement(types: mut Types, returns: mut Returns, tree: view List<ast.A
       ty = unknown()
     }
     types.bindings.set(id, String.from(ty))
-    // the Rust checker binds a borrowed element without a typed-let trace line
+    // the previous compiler checker binds a borrowed element without a typed-let trace line
     if types.trace && ty != "?" && !(named_borrow && types.verify_ownership) {
       let name = ast.name_at(tree, index, 0)
       let display = numeric_type(ty)
@@ -7142,7 +7142,7 @@ fn check_statement(types: mut Types, returns: mut Returns, tree: view List<ast.A
     while i < tree.at(index).end {
       returns.want = tail && tree.at(i).end == tree.at(index).end
       if check_body(types, returns, tree, i) {
-        // what follows never runs but is still checked, like the Rust compiler does; no range needs proving there
+        // what follows never runs but is still checked, like the historical previous compiler compatibility oracle does; no range needs proving there
         exits = true
         types.dead = true
         types.unreachable_loops = types.loops.len()
@@ -7936,7 +7936,7 @@ fn in_prelude(tree: view List<ast.AstNode>, node: Int, key: view String, user_li
 }
 
 // ── no waiting while a lock is held ──
-// As in the Rust checker, where the callee is not written at the call every candidate counts: `fnvalue:T` stands for
+// As in the previous compiler checker, where the callee is not written at the call every candidate counts: `fnvalue:T` stands for
 // some function value of type T and `dyn:Trait.m` for some implementation of the method.
 
 fn takes_lock(key: view String) -> Bool {
@@ -8662,11 +8662,11 @@ fn check_extern(types: mut Types, signature: Int) {
   for arg in types.signatures.at(signature).args {
     if arg.mode != "Own" || !c_compatible(arg.ty) { bad = true }
   }
-  if bad && issue_once(types, "extern function '{name}' has a parameter type that is not supported by the C ABI yet") {
+  if bad && issue_once(types, "extern function '{name}' has a parameter type that is not supported by the foreign ABI yet") {
     note(types, "supported types are Int, Bool, Char, Text, Ptr<T>, Unit, and numeric types; borrowed parameters and aggregates are not supported yet")
   }
   let result = String.from(types.signatures.at(signature).result)
-  if !c_compatible(result) { issue_once(types, "extern function '{name}' has a return type that is not supported by the C ABI yet") }
+  if !c_compatible(result) { issue_once(types, "extern function '{name}' has a return type that is not supported by the foreign ABI yet") }
 }
 
 fn check_link(types: mut Types, tree: view List<ast.AstNode>, decl: Int) {
@@ -9027,7 +9027,7 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
   }
   types.constant_names = move const_names
   types.constant_values = move const_values
-  // like the Rust compiler, these declaration errors leave the function bodies unchecked
+  // like the historical previous compiler compatibility oracle, these declaration errors leave the function bodies unchecked
   var halted = false
   for message in types.messages {
     if message.starts_with("error: ") && (message.ends_with(" contains itself") ||

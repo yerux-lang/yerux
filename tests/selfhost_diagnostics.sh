@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The self-hosted driver rejects these programs with the diagnostics saved in tests/expected (native driver, no C backend) (message, position,
+# The self-hosted driver rejects these programs with the diagnostics saved in tests/expected (native driver) (message, position,
 # underline and notes: the goldens in tests/expected), and builds deeply nested legal programs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -8,7 +8,7 @@ export LC_ALL=C
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 driver="$(realpath "${1:-${SELFHOST_BIN_DIR:-target/selfhost-native}/yerux-self}")"
-export YERUX_CC=/no/existe   # native only: no C backend, no cc
+export YERUX_CC=/no/existe   # native only: no external compiler
 failures=0
 backend=()
 
@@ -33,7 +33,7 @@ full=(
 for name in "${full[@]}"; do
   status=0
   "$driver" check "tests/$name.yx" >/dev/null 2>"$tmp/err" || status=$?
-  # the golden ends with the Rust summary (a blank line and "N error(s). Nothing was generated.")
+  # the golden ends with the checker summary (a blank line and "N error(s). Nothing was generated.")
   sed '/^$/,$d' "tests/expected/$name.err" >"$tmp/want"
   grep -v '^yerux-self:' "$tmp/err" >"$tmp/got" || true
   if [[ $status == 0 ]] || ! cmp -s "$tmp/want" "$tmp/got"; then
@@ -58,7 +58,7 @@ if true; then
   done
 fi
 
-# Found by the checker: the principal message (the underline is still narrower than the Rust one).
+# Found by the checker: the principal message (the underline is still narrower than the the earlier checker).
 for name in e2345_deref_chain; do
   status=0
   "$driver" check "tests/$name.yx" >/dev/null 2>"$tmp/err" || status=$?

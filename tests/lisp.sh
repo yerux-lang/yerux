@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# examples/real/lisp: unit tests (yerux test) and three programs on both backends, each compared with
+# examples/real/lisp: unit tests (yerux test) and three programs on the native build, each compared with
 # tests/expected/lisp_*.out. error.lisp fails on purpose: its stderr (tests/expected/lisp_error.err) and status 1 are
 # checked too. Also checks standard input mode and the usage status.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
@@ -8,7 +8,7 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 D=examples/real/lisp
 fail=0
 "$Y" test $D/tests.yx >"$T/t.out" 2>&1 || { echo "FAIL lisp unit tests"; tail -5 "$T/t.out"; fail=1; }
-for mode in c native; do
+for mode in default native; do
   flag=""; [ "$mode" = native ] && flag="--native"
   "$Y" build $D/main.yx $flag -o "$T/lisp" >"$T/b.out" 2>&1 || { echo "FAIL lisp build ($mode)"; cat "$T/b.out"; fail=1; continue; }
   for p in queens accounts; do

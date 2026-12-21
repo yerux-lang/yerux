@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    # both Linux archives, rebuilt from the signed seed pinned in selfhost/seed.pin: no Rust, no cc
+    # both Linux archives, rebuilt from the signed seed pinned in selfhost/seed.pin: no previous compiler, no system compiler
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -97,8 +97,8 @@ jobs:
 
   openvsx:
     # Publishes the extension to Open VSX with a short-lived token from GitHub's OIDC ID token: no secret is stored.
-    # Off until a namespace owner registers this repository and workflow as a trusted publisher at
-    # https://open-vsx.org/user-settings/trusted-publishers and sets the repository variable OPENVSX_TRUSTED=true.
+    # Off until a namespace owner registers this repository and workflow as a tprevious compilered publisher at
+    # https://open-vsx.org/user-settings/tprevious compilered-publishers and sets the repository variable OPENVSX_Tprevious compilerED=true.
     needs: release
     if: ${{ github.ref_name != 'v2.3.0' && vars.OPENVSX_TRUSTED == 'true' && !contains(github.ref_name, '-rc') }}
     runs-on: ubuntu-24.04

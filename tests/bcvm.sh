@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# examples/real/bcvm: unit tests on both backends; main built on both; the disassembly and the run output (stdout,
+# examples/real/bcvm: unit tests on the native build; main built on both; the disassembly and the run output (stdout,
 # stderr, status) of fixed programs and of a seeded corpus of 60 random programs, checked against an independent Python
-# model (its own lexer, parser, compiler, disassembler and VM); C and native identical (status, stdout, stderr) for
+# model (its own lexer, parser, compiler, disassembler and VM); output matches the expected result (status, stdout, stderr) for
 # every command, including scripted debugger sessions; the syntax and usage errors. Exit 0 when everything passes.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
@@ -16,7 +16,7 @@ bad() { echo "FAIL bcvm: $*"; fail=1; }
 for flag in "" --native; do
   "$Y" test $D/tests.yx $flag >"$T/t.out" 2>&1 || { bad "unit tests ($flag)"; tail -5 "$T/t.out"; }
 done
-"$Y" build $D/main.yx -o "$T/bc-c" >"$T/b1.out" 2>&1 || { bad "build (c)"; cat "$T/b1.out"; }
+"$Y" build $D/main.yx -o "$T/bc-ref" >"$T/b1.out" 2>&1 || { bad "build (reference)"; cat "$T/b1.out"; }
 "$Y" build $D/main.yx --native -o "$T/bc-n" >"$T/b2.out" 2>&1 || { bad "build (native)"; cat "$T/b2.out"; }
 [ $fail = 0 ] || exit 1
 
@@ -382,24 +382,24 @@ for i in range(N):
 PY
 [ $? = 0 ] || { bad "python model"; exit 1; }
 
-# ---- commands: C and native must agree on status, stdout and stderr ----
-run_both() { # stdin-file, then the arguments; leaves the C outputs in $T/out.c, $T/err.c, $T/st.c
+# ---- commands: the native build must agree on status, stdout and stderr ----
+run_both() { # stdin-file, then the arguments; leaves the reference outputs in $T/out.ref, $T/err.ref, $T/st.ref
   local in=$1; shift
-  for b in c n; do
+  for b in ref n; do
     "$T/bc-$b" "$@" <"$in" >"$T/out.$b" 2>"$T/err.$b"; echo $? >"$T/st.$b"
   done
-  cmp -s "$T/out.c" "$T/out.n" && cmp -s "$T/err.c" "$T/err.n" && cmp -s "$T/st.c" "$T/st.n" || { bad "C and native differ: $*"; return 1; }
+  cmp -s "$T/out.ref" "$T/out.n" && cmp -s "$T/err.ref" "$T/err.n" && cmp -s "$T/st.ref" "$T/st.n" || { bad "the native build differ: $*"; return 1; }
   return 0
 }
 
 # The disassembly and the run of one program against the model's files.
 check_prog() { # base-path (without .bc), label
   local base=$1
-  run_both /dev/null dis "$base.bc" && { cmp -s "$base.dis" "$T/out.c" || bad "$2: dis differs from the model"; }
+  run_both /dev/null dis "$base.bc" && { cmp -s "$base.dis" "$T/out.ref" || bad "$2: dis differs from the model"; }
   run_both /dev/null run "$base.bc"
-  cmp -s "$base.out" "$T/out.c" || { bad "$2: stdout differs from the model"; diff "$base.out" "$T/out.c" | head -4; }
-  cmp -s "$base.err" "$T/err.c" || { bad "$2: stderr differs from the model"; head -2 "$T/err.c"; }
-  [ "$(cat "$T/st.c")" = "$(cat "$base.rc")" ] || bad "$2: status $(cat "$T/st.c"), model $(cat "$base.rc")"
+  cmp -s "$base.out" "$T/out.ref" || { bad "$2: stdout differs from the model"; diff "$base.out" "$T/out.ref" | head -4; }
+  cmp -s "$base.err" "$T/err.ref" || { bad "$2: stderr differs from the model"; head -2 "$T/err.ref"; }
+  [ "$(cat "$T/st.ref")" = "$(cat "$base.rc")" ] || bad "$2: status $(cat "$T/st.ref"), model $(cat "$base.rc")"
 }
 
 for f in "$T"/fx/*.bc; do
@@ -410,10 +410,10 @@ done
 for f in "$T"/fx/sy_*.bc; do
   base=${f%.bc}
   run_both /dev/null run "$f"
-  cmp -s "$base.err" "$T/err.c" || { bad "syntax error message ($(basename "$base")): $(cat "$T/err.c")"; }
-  [ "$(cat "$T/st.c")" = 2 ] && [ ! -s "$T/out.c" ] || bad "syntax error status ($(basename "$base")): $(cat "$T/st.c")"
+  cmp -s "$base.err" "$T/err.ref" || { bad "syntax error message ($(basename "$base")): $(cat "$T/err.ref")"; }
+  [ "$(cat "$T/st.ref")" = 2 ] && [ ! -s "$T/out.ref" ] || bad "syntax error status ($(basename "$base")): $(cat "$T/st.ref")"
   run_both /dev/null dis "$f"
-  [ "$(cat "$T/st.c")" = 2 ] && cmp -s "$base.err" "$T/err.c" || bad "dis of a syntax error ($(basename "$base"))"
+  [ "$(cat "$T/st.ref")" = 2 ] && cmp -s "$base.err" "$T/err.ref" || bad "dis of a syntax error ($(basename "$base"))"
 done
 
 corpus=0
@@ -425,40 +425,40 @@ done
 
 # Usage and I/O errors: status 2, the message on standard error.
 usage_msg='bcvm: usage: bcvm run|dis|debug FILE'
-run_both /dev/null; [ "$(cat "$T/st.c")" = 2 ] && [ "$(cat "$T/err.c")" = "$usage_msg" ] || bad "no arguments: $(cat "$T/st.c") $(cat "$T/err.c")"
-run_both /dev/null frob "$T/fx/arith.bc"; [ "$(cat "$T/st.c")" = 2 ] && [ "$(cat "$T/err.c")" = "$usage_msg" ] || bad "unknown command: $(cat "$T/st.c") $(cat "$T/err.c")"
-run_both /dev/null run "$T/fx/arith.bc" extra; [ "$(cat "$T/st.c")" = 2 ] && [ "$(cat "$T/err.c")" = "$usage_msg" ] || bad "extra argument: $(cat "$T/st.c")"
-run_both /dev/null run "$T/none.bc"; [ "$(cat "$T/st.c")" = 2 ] && grep -q "^bcvm: cannot read $T/none.bc: " "$T/err.c" || bad "missing file: $(cat "$T/st.c") $(cat "$T/err.c")"
+run_both /dev/null; [ "$(cat "$T/st.ref")" = 2 ] && [ "$(cat "$T/err.ref")" = "$usage_msg" ] || bad "no arguments: $(cat "$T/st.ref") $(cat "$T/err.ref")"
+run_both /dev/null frob "$T/fx/arith.bc"; [ "$(cat "$T/st.ref")" = 2 ] && [ "$(cat "$T/err.ref")" = "$usage_msg" ] || bad "unknown command: $(cat "$T/st.ref") $(cat "$T/err.ref")"
+run_both /dev/null run "$T/fx/arith.bc" extra; [ "$(cat "$T/st.ref")" = 2 ] && [ "$(cat "$T/err.ref")" = "$usage_msg" ] || bad "extra argument: $(cat "$T/st.ref")"
+run_both /dev/null run "$T/none.bc"; [ "$(cat "$T/st.ref")" = 2 ] && grep -q "^bcvm: cannot read $T/none.bc: " "$T/err.ref" || bad "missing file: $(cat "$T/st.ref") $(cat "$T/err.ref")"
 
 # ---- the debugger, with scripted stdin ----
 printf 's\ns\np\nb 5\nc\np\nc\nc\nd\nq\n' >"$T/dbg1.in"
-run_both "$T/dbg1.in" debug "$T/fx/arith.bc"; [ "$(cat "$T/st.c")" = 0 ] || bad "debug session 1 status $(cat "$T/st.c")"
+run_both "$T/dbg1.in" debug "$T/fx/arith.bc"; [ "$(cat "$T/st.ref")" = 0 ] || bad "debug session 1 status $(cat "$T/st.ref")"
 for want in "> 0000 PUSH 7" "breakpoint set at 5" "breakpoint at 5" "stack: -7 3" "vars: a=7 b=0 z=0" "halted" \
             "program has finished" "* 0005 MUL" "> 0042 HALT" "-20"; do
-  grep -qF -- "$want" "$T/out.c" || bad "debug session 1: no line '$want'"
+  grep -qF -- "$want" "$T/out.ref" || bad "debug session 1: no line '$want'"
 done
 
 printf 'c\n' >"$T/dbg2.in"
-run_both "$T/dbg2.in" debug "$T/fx/divzero.bc"; [ "$(cat "$T/st.c")" = 1 ] || bad "debug runtime error status $(cat "$T/st.c")"
-[ "$(cat "$T/err.c")" = "bcvm: runtime error at instruction 6: division by zero" ] || bad "debug runtime error message: $(cat "$T/err.c")"
-grep -qxF -- "> 0006 DIV" "$T/out.c" || bad "debug runtime error: the faulting instruction is not traced"
+run_both "$T/dbg2.in" debug "$T/fx/divzero.bc"; [ "$(cat "$T/st.ref")" = 1 ] || bad "debug runtime error status $(cat "$T/st.ref")"
+[ "$(cat "$T/err.ref")" = "bcvm: runtime error at instruction 6: division by zero" ] || bad "debug runtime error message: $(cat "$T/err.ref")"
+grep -qxF -- "> 0006 DIV" "$T/out.ref" || bad "debug runtime error: the faulting instruction is not traced"
 
 : >"$T/dbg3.in"
 run_both "$T/dbg3.in" debug "$T/fx/arith.bc"
-[ "$(cat "$T/out.c")" = "(bcvm) " ] && [ "$(cat "$T/st.c")" = 0 ] || bad "debug at end of input"
+[ "$(cat "$T/out.ref")" = "(bcvm) " ] && [ "$(cat "$T/st.ref")" = 0 ] || bad "debug at end of input"
 
 printf 'zz\nb x\nb 99\nb\nh\nq\n' >"$T/dbg4.in"
 run_both "$T/dbg4.in" debug "$T/fx/arith.bc"
 for want in "unknown command 'zz'; h lists the commands" "usage: b N" "no instruction 99"; do
-  grep -qF -- "$want" "$T/out.c" || bad "debug bad commands: no line '$want'"
+  grep -qF -- "$want" "$T/out.ref" || bad "debug bad commands: no line '$want'"
 done
-[ "$(grep -c -F -- "usage: b N" "$T/out.c")" = 2 ] || bad "debug: 'b x' and 'b' should both print the usage"
+[ "$(grep -c -F -- "usage: b N" "$T/out.ref")" = 2 ] || bad "debug: 'b x' and 'b' should both print the usage"
 
 printf 'p\nc\nc\nq\n' >"$T/dbg5.in"
 run_both "$T/dbg5.in" debug "$T/fx/empty.bc"
-[ "$(cat "$T/out.c")" = "$(printf '(bcvm) stack: (empty)\nvars: (none)\n(bcvm) > 0000 HALT\nhalted\n(bcvm) program has finished\n(bcvm) ')" ] \
-  || bad "debug on an empty program: $(cat "$T/out.c")"
+[ "$(cat "$T/out.ref")" = "$(printf '(bcvm) stack: (empty)\nvars: (none)\n(bcvm) > 0000 HALT\nhalted\n(bcvm) program has finished\n(bcvm) ')" ] \
+  || bad "debug on an empty program: $(cat "$T/out.ref")"
 
 fixed=$(ls "$T"/fx/*.bc | grep -vc '/sy_')
-[ $fail = 0 ] && echo "bcvm: ok (unit tests on both backends; $fixed fixed and $corpus corpus programs match the model; syntax errors and debugger sessions checked; C and native identical; ${SECONDS}s)"
+[ $fail = 0 ] && echo "bcvm: ok (unit tests on the native build; $fixed fixed and $corpus corpus programs match the model; syntax errors and debugger sessions checked; output matches the expected result; ${SECONDS}s)"
 exit $fail

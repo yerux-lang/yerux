@@ -1,7 +1,7 @@
 # Emisión de PE x64 desde selfhost
 
 `yerux-self build main.yx --target windows` genera `main.exe` desde Linux
-sin `rustc`, `cc`, ensamblador, enlazador externo ni bibliotecas de
+sin `compiler`, ensamblador, enlazador externo ni bibliotecas de
 importación. La base del runtime requiere Windows 8 x64 o posterior. La
 etapa 2 añade stdin, argumentos y entorno UTF-8, archivos y enumeración
 de directorios con rutas Unicode, relojes, procesos con E/S heredada e
@@ -17,7 +17,7 @@ con BCrypt, enlaces duros y borrado recursivo por descriptor sin seguir
 enlaces simbólicos. Algunas operaciones de borrado usan la semántica POSIX
 de las versiones modernas de Windows.
 
-Un conjunto de funciones FFI de C se traduce al ABI Win64 y carga UCRT
+Un conjunto de funciones FFI de native se traduce al ABI Win64 y carga UCRT
 desde el directorio del sistema cuando se usa. El código sin estas llamadas
 funciona sin CRT. Las bibliotecas y símbolos externos restantes se
 rechazan durante la compilación.
@@ -46,7 +46,7 @@ rechazos de compilación y seis diferencias en ejecución.
 Wine 10.0 anuncia éxito al crear un enlace simbólico sin llegar a crear el
 archivo. El emisor comprueba el resultado bajo Wine y devuelve un error si
 falta el enlace. Para probar un subconjunto del corpus se puede usar
-`--match`. [Implementación de Wine 10.0](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/kernelbase/file.c#L904-L911)
+`--match`. [Implementación de Wine 10.0](https://github.com/wine-mirror/wine/tree/wine-10.0/dlls/kernelbase)
 
 ## Compilador nativo para Windows x64
 
@@ -182,7 +182,7 @@ las imágenes en Windows. El emisor selfhost todavía carece de tablas de unwind
   [reloj de alta resolución](https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps)
 - Clasificar las primitivas del IR que todavía expresan llamadas Linux.
   Inicialmente traducir las operaciones soportadas a adaptadores Win32 y
-  rechazar las demás con diagnóstico; `validate_windows` de Rust sirve de
+  rechazar las demás con diagnóstico; `validate_windows` de compiler sirve de
   inventario. Añadir después archivos, directorios y procesos, seguidos de
   reloj, aleatoriedad, hilos y sincronización según la cobertura de los
   programas de referencia. Para sockets y APIs de otras DLL, decidir por
@@ -198,9 +198,9 @@ Estimación en días de trabajo de un agente, con acceso a una VM Windows x64.
 | --- | --- | ---: |
 | 1. PE y carga | Implementada. Cabeceras, secciones, importaciones y referencias relativas verificadas. Hola mundo, salida explícita y argumentos comprobados bajo Wine. | — |
 | 2. Runtime y biblioteca | Archivos, directorios, entorno, args, procesos con E/S heredada e hilos verificados bajo Wine. | — |
-| 3. E/S de subprocesos y corpus | Captura y redirección de subprocesos, Winsock, borrado por descriptor, aleatoriedad y FFI de C verificados bajo Wine. | — |
+| 3. E/S de subprocesos y corpus | Captura y redirección de subprocesos, Winsock, borrado por descriptor, aleatoriedad y FFI de native verificados bajo Wine. | — |
 | ABI y adaptadores pendientes | Emitir y validar el desenrollado, completar las operaciones de biblioteca pendientes y comprobar sus diagnósticos. | Por estimar |
-| Regresión | Comparar resultados contra el backend Rust con el [smoke](../tests/windows_vm_smoke.sh) y el [corpus de VM](../tests/windows_vm_corpus.py). Cubrir una base reubicada y repetir la paridad ELF en Linux. | 2–4 |
+| Regresión | Comparar resultados contra el backend compiler con el [smoke](../tests/windows_vm_smoke.sh) y el [corpus de VM](../tests/windows_vm_corpus.py). Cubrir una base reubicada y repetir la paridad ELF en Linux. | 2–4 |
 | Host Windows | El job `windows-selfhost` comprueba el punto fijo de las etapas del bundle y ejecuta las pruebas de proyectos con la segunda generación. Queda el instalador de release. | Por estimar |
 
 La incertidumbre principal está en la cobertura Win32 de la biblioteca

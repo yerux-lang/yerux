@@ -2,7 +2,7 @@
 """Differentially exercise range signatures and interval arithmetic.
 
 Each generated program is compiled with the default (optimized) native build, with --native and with --no-opt;
-all executables must print the values the generator computed. (`--check-ranges` exists only in the Rust driver and
+all executables must print the values the generator computed. (`--check-ranges` exists only in the reference driver and
 was dropped with it; the checked-range leg returns when the selfhost driver gets the flag.)
 """
 import argparse

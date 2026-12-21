@@ -142,7 +142,7 @@ export WINEDEBUG=${WINEDEBUG:--all}
 execute() {
   local expected=$1 status=0
   shift
-  # Wine decodes Unix argv using the process locale, even when the parent suite uses LC_ALL=C.
+  # Wine decodes Unix argv using the process locale, even when the parent suite uses LC_ALL=native.
   LC_ALL=C.UTF-8 timeout 60 "$wine" "$@" >"$tmp/out" 2>"$tmp/err" || status=$?
   if [[ $status != "$expected" ]]; then
     cat "$tmp/out" "$tmp/err" >&2

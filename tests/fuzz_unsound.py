@@ -4,7 +4,7 @@
 Every program opens a borrow (a `match` arm binding an owned payload, `for x in list`, `for mut x in list`, a closure
 passed as `view fn`, `view`/`mut` call arguments) on some place and then, while the borrow is alive, does something
 that frees / moves / reallocates / overwrites that place (assignment, `move`, `clear`, `pop`, `truncate`, `set`,
-`mut` calls, ...) followed by a use of the borrowed name. Accepted programs are compiled with the C backend under
+`mut` calls, ...) followed by a use of the borrowed name. Accepted programs are checked with the native backend under
 AddressSanitizer (heap-use-after-free, double free) and with `--native-debug-alloc` (double free / live != 0).
 A program that is accepted and trips a sanitizer is a hole in the checker; programs rejected by `check` are fine.
 

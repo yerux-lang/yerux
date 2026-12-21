@@ -4,8 +4,8 @@ Start here according to what you are doing:
 
 - **Using Yerux:** start with the [guided tour](TOUR.md), then [getting started](book/01-getting-started.md), the [book](book/README.md), or the short [guide](GUIDE.md). Use the [CLI reference](CLI.md), [standard library reference](STDLIB.md), and [glossary](GLOSSARY.md) as lookups.
 - **Contributing:** read [CONTRIBUTING.md](../CONTRIBUTING.md), [testing](TESTING.md), and [compatibility policy](COMPATIBILITY.md). For a bug, check the [friction log](FRICTION.md); for release work, see [releasing](RELEASING.md).
-- **Without Rust or a C compiler:** [what `yerux-self` does today](TOOLCHAIN_FREE.md).
-- **Implementing the compiler:** begin with the root [architecture overview](../ARCHITECTURE.md), then [backend status](../BACKEND.md), [backend design](BACKEND.md), [self-host status](SELFHOST.md), and the [2.0 migration plans](plan-2.0/tooling-docs-migracion.md).
+- **Toolchain-free use:** [what `yerux-self` does today](TOOLCHAIN_FREE.md).
+- **Implementing the compiler:** begin with the root [architecture overview](../ARCHITECTURE.md), then [backend status](../BACKEND.md), [backend design](BACKEND.md), [self-host status](SELFHOST.md), and [migration notes](MIGRATING_2.0.md).
 
 ## Project and language
 
@@ -34,7 +34,6 @@ The [book contents](book/README.md) link the chapters in order. It starts with [
 ## Compiler implementation and project plans
 
 - [backend status](../BACKEND.md) · [backend architecture](BACKEND.md) · [self-host compiler guide](../selfhost/README.md) · [self-host status and coverage](SELFHOST.md) · [capabilities by target](CAPABILITIES.md)
-- [2.0 self-host plan](plan-2.0/selfhost.md) · [backend and runtime plan](plan-2.0/backend-runtime.md) · [bootstrap and release plan](plan-2.0/bootstrap-y-release.md) · [tooling, docs, and migration plan](plan-2.0/tooling-docs-migracion.md)
 - [Benchmarks: analysis](../bench/ANALYSIS.md) and [results](../bench/RESULTS.md)
 
 ## Repository-specific documentation

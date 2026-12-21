@@ -249,7 +249,7 @@ fn command_line(c: view Command) -> Result<Int, io.IoError> {
 
 fn env_key(entry: view String) -> String {
     var end = 0
-    // Windows includes hidden variables such as "=C:=C:\\path".
+    // Windows includes hidden variables such as "=native:=native:\\path".
     if entry.len() > 0 && entry.byte(0) == 61 { end = 1 }
     while end < entry.len() && entry.byte(end) != 61 { end = end + 1 }
     return String.from(entry.slice(0, end)).to_lower()

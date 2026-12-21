@@ -4323,7 +4323,7 @@ fn literal_text(e: mut Emitter, bytes: view String) {
   e.data_ptrs.push(Patch { at: e.data.len(), target: offset + 24 })
   for b in le_bytes(0, 8) { e.data.push(b) }
   for i in 0..bytes.len() { e.data.push(bytes.byte(i)) }
-  e.data.push(0) // C receives a byte pointer, while Yerux reads the header's length.
+  e.data.push(0) // Foreign callers receive a byte pointer, while Yerux reads the header's length.
   byte(e, 184)
   e.data_patches.push(Patch { at: e.code.len(), target: offset })
   emit_le(e, 0, 4)
@@ -5508,7 +5508,7 @@ fn write_elf(e: view Emitter, path: view String, entry: Int) {
   }
 }
 
-// Native builds ship the same source-level prelude as a linked AST for both backends.
+// Native builds ship the same source-level prelude as a linked AST for native builds.
 fn with_library(source: view String, library: view String) -> String {
   let file = ast.decode(String.from(source))
   let items = ast.child(file.nodes, 0, 0)

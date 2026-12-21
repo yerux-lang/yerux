@@ -16,10 +16,10 @@ records how they are built and what is left.
 
 ## Representation
 
-- **Array** = a struct (`Types::intern_array`) named `[T; N]`, C name `Arr__<T>__N`, with one hidden field
+- **Array** = a struct (`Types::intern_array`) named `[T; N]`, native name `Arr__<T>__N`, with one hidden field
   `$elem: T`. The side table `Types::arrays` maps the struct id to `(T, N)`. Ownership, recursion and
   "contains a type" queries see the element through the hidden field; everything that would iterate fields
-  for layout (`ir.rs` `words`, C struct emission) special-cases arrays. Being a struct, an array works
+  for layout (`ir.rs` `words`, native struct emission) special-cases arrays. Being a struct, an array works
   unchanged as a value, parameter, return value, field, list element, enum payload or generic argument in
   every backend.
 - **Native layout** (x86-64, aarch64, Windows: shared IR) is exactly the element buffer of a `List<T>`:
@@ -27,7 +27,7 @@ records how they are built and what is left.
   words. Indexing is `Check(i, N)` + `LeaX`/`LoadX`/`StoreX` (or `Load8`/`Store8` for `Bool`), so the range
   analysis removes the check whenever it can prove `0 <= i < N` (`tests/range_ir.sh`). No backend gained an
   instruction.
-- **C layout**: `struct Arr { T e[N]; }` plus `nx_at_/nx_len_/nx_set_/nx_swap_` helpers named like the
+- **native layout**: `struct Arr { T e[N]; }` plus `nx_at_/nx_len_/nx_set_/nx_swap_` helpers named like the
   List ones, so the generic method lowering applies.
 - **Slice** = a `List<T>` type entry marked in `Types::slices` (a second `lists` index with the same
   element; `Types::intern_list` never returns a slice entry). Every List operation the checker allows on
@@ -37,7 +37,7 @@ records how they are built and what is left.
   - Native: a slice parameter is a pointer to a header, like a `view List` parameter. A List argument is
     passed as is; an array or `x[a..b]` gets a 3-word frame slot `{ptr + a*esz, b - a, b - a}` built after
     the bounds checks (`EK::SliceOf` in `prep`/`place_at`).
-  - C: a slice parameter is a header **by value** (`cgen::is_ref` is false for slices), built by
+  - native: a slice parameter is a header **by value** (`cgen::is_ref` is false for slices), built by
     `nx_slice_<List>` (array or raw buffer) or `nx_slicel_<List>` (List or slice); no compound literal
     has to outlive an expression.
 - **Checker** (`check.rs`): `array_lit`, `array_fill`, `array_method`, `const_index` (literal index out
@@ -67,7 +67,7 @@ records how they are built and what is left.
   on `N` in types (`[Int; N + 1]`).
 - **chunks / windows**: `for_each` rewrites `for c in xs.chunks(k)` into an index loop whose body starts with
   `SK::Bind(c, view|mut, SliceOf(xs, i, end))`; end and step are computed without overflow. The checker
-  types such a bind as a slice; the IR uses the slice header slot; C keeps a by-value header in the block.
+  types such a bind as a slice; the IR uses the slice header slot; native keeps a by-value header in the block.
 - **split_at / split_at_mut** are prelude functions `std__split_at*` called through method syntax; their
   body lends `xs[..k]` and `xs[k..]` in one call, which `Checker::split_ok` allows only there (the halves are
   disjoint by construction).
@@ -77,7 +77,7 @@ records how they are built and what is left.
 - **Owned elements** (`Checker::array_elem_ok`): Copy values, or owned values made only of `String`,
   `List<T>`, structs, enums, tuples and arrays of those, with no recursion. Then `[T; N]` is an owned
   struct for the whole checker (moves, drop flags, borrow rules are the struct ones), `drop_value` (IR) loops
-  over the elements (unrolled up to 4) and the C oracle emits `nx_drop_<Arr>` with a loop; `set` drops the
+  over the elements (unrolled up to 4) and the native oracle emits `nx_drop_<Arr>` with a loop; `set` drops the
   old element. **Why not `Box`, closures, `dyn`, recursive types:** dropping those uses the iterative
   worklists of BACKEND.md (`box_fanout`, `drop_deferring`, `drop_scc_run`, `nx_scc_*`), which walk struct
   fields one by one and would see only one element of an array; making them count N elements (and push N
@@ -87,7 +87,7 @@ records how they are built and what is left.
 
 `tests/arr_basic.yx`, `tests/slice_basic.yx`, `tests/slice_for.yx`, `tests/slice_nested.yx`,
 `tests/arr_eq_show.yx`, `tests/arr_const.yx`, `tests/slice_chunks.yx`, `tests/comptime_arrays.yx`,
-`tests/arr_owned.yx`, `tests/arr_owned_drop.yx`, `tests/range_array_loops.yx` (goldens, C, native, ASan;
+`tests/arr_owned.yx`, `tests/arr_owned_drop.yx`, `tests/range_array_loops.yx` (goldens, native, native, ASan;
 aarch64 via `tests/a64_emu.py`; `tests/leakcheck.sh` now includes `arr_*`/`slice_*`), run-time panics
 `tests/arr_oob.yx`, `tests/slice_oob.yx`, `tests/slice_oob_order.yx`, `tests/slice_chunks_zero.yx`,
 `tests/slice_split_oob.yx`, and compile errors `tests/e1001_*` .. `tests/e1029_*`.

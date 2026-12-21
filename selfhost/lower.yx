@@ -5,7 +5,7 @@
 // FILE.ast is the linked tree (`yerux-self build SOURCE.yx --emit-ast`); SOURCE names the file in panic positions
 // and gives missing columns for older entry-file trees. The result is meant to be, byte for byte, `yerux ir SOURCE.yx
 // --full --no-opt` without its `ranges:` lines (facts for the optimizer). Registers and blocks are therefore
-// numbered in the order the Rust lowering (src/ir.rs) creates them. What is not covered yet exits with status 3.
+// numbered in the order the previous compiler lowering (src/ir.rs) creates them. What is not covered yet exits with status 3.
 //
 // Covered: functions over Int, Bool, Char, Text, String, List, structs and enums made of them, `Option` and `Result`
 // included (by value, `view` or `mut`, and as results); `let`, `var`, assignment to variables and fields; struct
@@ -72,7 +72,7 @@ struct Signature {
   copied: List<String>,
 }
 
-// A C symbol has no body and has its own numbering in the IR.
+// A native symbol has no body and has its own numbering in the IR.
 struct Foreign { name: String, result: String, fixed: Int }
 
 // A declaration has either one body in the IR or one body per concrete call specialization.
@@ -1142,7 +1142,7 @@ fn first_position(tree: view List<ast.AstNode>, node: Int) -> Int {
   return 0
 }
 
-// Where the Rust compiler places an expression: a binary one where its left operand starts, not counting
+// Where the historical previous compiler compatibility oracle places an expression: a binary one where its left operand starts, not counting
 // parentheses. Gives the node of that operand.
 fn placed_node(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   if l.placed_at.len() == 0 { for i in 0..tree.len() { l.placed_at.push(-1) } }
@@ -1696,7 +1696,7 @@ fn can_propagate(tree: view List<ast.AstNode>, node: Int) -> Bool {
   return false
 }
 
-// With workers a later operand may panic, so Rust gives every operand a variable of its own when one that is
+// With workers a later operand may panic, so previous compiler gives every operand a variable of its own when one that is
 // computed follows one that owns memory, or when something is borrowed from a place after one.
 fn guards(l: view Lower, tree: view List<ast.AstNode>, nodes: view List<Int>, lent: view List<Bool>) -> Bool {
   var owned = false
@@ -2700,7 +2700,7 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     if (name == "float_from_bits" || name == "float32_from_bits") && children(tree, arguments) == 1 {
       return expression(l, tree, ast.child(tree, arguments, 0))
     }
-    // the type stage trusts the range: the value is the argument
+    // the type stage preserves the range: the value is the argument
     if name == "unchecked" && children(tree, arguments) == 1 { return expression(l, tree, arguments + 1) }
     if name == "sqrt" && children(tree, arguments) == 1 {
       return square_root(l, tree, ast.child(tree, arguments, 0))
@@ -2795,7 +2795,7 @@ fn foreign_call(l: mut Lower, tree: view List<ast.AstNode>, arguments: Int, targ
     args.push(value)
     if is_float(ty) { floats.push_str("1") } else { floats.push_str("0") }
   }
-  // Text uses a length header internally. C gets a pointer to the NUL-terminated bytes.
+  // Text uses a length header internally. native gets a pointer to the NUL-terminated bytes.
   for k in 0..nodes.len() {
     if expression_type(l, nodes.at(k)) == "Text" { args.set(k, offset_by(l, args.at(k), 8)) }
   }
@@ -2807,7 +2807,7 @@ fn foreign_call(l: mut Lower, tree: view List<ast.AstNode>, arguments: Int, targ
   i.args = move args
   emit(l, move i)
   if d < 0 { return register(l) }
-  // C returns a narrow integer in the low bits of the register only
+  // native returns a narrow integer in the low bits of the register only
   let range = narrow_range(l.foreign.at(target).result)
   if range != "" { return numeric(l, "Ext({range})", d, -1) }
   return d
@@ -3919,7 +3919,7 @@ fn pointer_method(l: mut Lower, tree: view List<ast.AstNode>, receiver: Int, arg
   }
   let width = pointer_width(ty)
   if name == "read" || name == "write" {
-    // Check before evaluating the value passed to write, just like the Rust lowering.
+    // Check before evaluating the value passed to write, just like the previous compiler lowering.
     let nonnull = with_constant(l, "Ne", address, 0)
     let failed = with_constant(l, "Eq", nonnull, 0)
     let bad = block(l)
@@ -4873,7 +4873,7 @@ fn branches(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int) 
   l.current = end
 }
 
-// a `match` the Rust checker leaves to the backends: every arm is `_` or a variant whose values are named or ignored
+// a `match` the previous compiler checker leaves to the backends: every arm is `_` or a variant whose values are named or ignored
 fn plain_arms(tree: view List<ast.AstNode>, list: Int) -> Bool {
   var at = list + 1
   while at < tree.at(list).end {
@@ -5031,7 +5031,7 @@ fn payload(l: mut Lower, tree: view List<ast.AstNode>, pattern: Int, a: Int, ty:
   }
 }
 
-// Any other `match` is what the Rust checker rewrites it into: a copy of the scrutinee, then a chain of `if` over
+// Any other `match` is what the previous compiler checker rewrites it into: a copy of the scrutinee, then a chain of `if` over
 // tests of its parts. A part is reached from the copy through the payloads `offsets` (read when `one_word` says it
 // is one word)
 // `tuples` marks the parts that are tuples: what is inside one is at one offset from the value that holds it
@@ -5622,7 +5622,7 @@ fn run_defers(l: mut Lower, tree: view List<ast.AstNode>, mark: Int) {
   }
 }
 
-// Rust saves the return value in a local before expanding defers, including the return generated for '?'.
+// previous compiler saves the return value in a local before expanding defers, including the return generated for '?'.
 fn defer_return(l: mut Lower, tree: view List<ast.AstNode>, value: Int, ty: view String) -> Int {
   if l.dead || l.deferred.len() == 0 { return value }
   var saved = value
@@ -7755,7 +7755,7 @@ fn thunk(l: mut Lower, target: Int) -> ir.Function {
 
 // ---------- runtime routines ----------
 
-// Each is an ordinary function of the IR, written here as src/ir.rs writes it. `when` opens `if c {`, closed by
+// Each is an ordinary function of the IR. `when` opens `if c {`, closed by
 // `end_when`
 fn when(l: mut Lower, c: Int) -> Int {
   let yes = block(l)
@@ -7847,7 +7847,7 @@ fn routine(l: mut Lower, tree: view List<ast.AstNode>, k: Int) -> ir.Function {
   swap_blocks(l, blocks)
   var slots = List<Int>.new()
   for slot in 0..l.slots.len() { slots.push(l.slots.at(slot)) }
-  // the Rust compiler numbers these by its own table of types; here, by the order they are asked for
+  // the historical previous compiler compatibility oracle numbers these by its own table of types; here, by the order they are asked for
   if name == "__dyn_adapter" { name.push_str("_"); name.push_str(ty) }
   else if name == "__panic_drop" {
     var before = 0
@@ -8707,7 +8707,7 @@ fn swap_blocks(l: mut Lower, out: mut List<ir.Block>) {
   }
 }
 
-// Function labels use the same type fragments as the Rust backend.
+// Function labels use the same type fragments as the previous compiler backend.
 fn mangle(l: view Lower, ty: view String) -> String {
   if is_list(ty) { return "List_{mangle(l, element(ty))}" }
   if is_box(l, ty) { return "Box_{mangle(l, element(ty))}" }
@@ -8718,7 +8718,7 @@ fn mangle(l: view Lower, ty: view String) -> String {
   }
   if is_scalar(ty) || ty == "String" {
     if ty.starts_with("Int<") {
-      // `Range_lo_hi` as Rust labels it, a minus written `m`
+      // `Range_lo_hi` as previous compiler labels it, a minus written `m`
       let bounds = ty.slice(4, ty.len() - 1).split("..")
       if bounds.len() != 2 || bounds.at(0).len() == 0 || bounds.at(1).len() == 0 {
         unsupported("a generic instantiation with an open range")
@@ -8755,7 +8755,7 @@ fn mangle(l: view Lower, ty: view String) -> String {
   }
   if shape(l, ty) < 0 && sum(l, ty) < 0 { unsupported("a generic instantiation with {ty}") }
   var name = "Y_{type_terms.base(ty)}"
-  // a tuple is written `$tuple2<..>` here and `Tuple2<..>` by Rust
+  // a tuple is written `$tuple2<..>` here and `Tuple2<..>` by previous compiler
   if ty.starts_with("$tuple") {
     let base = type_terms.base(ty)
     name = "Y_Tuple{base.slice(6, base.len())}"
@@ -8927,7 +8927,7 @@ fn float_function(name: view String) -> Bool {
 fn library_math(l: view Lower, tree: view List<ast.AstNode>, node: Int, name: view String) -> String {
   if (name != "min" && name != "max" && name != "abs" && !float_function(name)) || l.bound.identities.at(node) >= 0 ||
     named_target(l, name) >= 0 || template_index(l, name) >= 0 { return String.from(name) }
-  // a C function of the same name is the program's own
+  // a native function of the same name is the program's own
   for symbol in l.foreign { if symbol.name == name { return String.from(name) } }
   let ty = expression_type(l, ast.child(tree, ast.child(tree, node, 1), 0))
   if ty == "Float" || (ty == "Float32" && (float_function(name) || name == "min" || name == "max" || name == "abs")) { return "m__{name}" }
@@ -9078,7 +9078,7 @@ fn destructors_in(l: view Lower, ty: view String, pending: mut List<Instance>, s
   for one in arguments { destructors_in(l, one, pending, seen) }
 }
 
-// Discover requests inside a body in checker order: arguments before the call itself. Rust checks and
+// Discover requests inside a body in checker order: arguments before the call itself. previous compiler checks and
 // appends each requested body from the end of its pending stack, even when it requests more instances.
 fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut List<Instance>, seen: mut List<String>) {
   let is_call = tree.at(node).tag == "Call"
@@ -9568,7 +9568,7 @@ fn payload_name(i: Int) -> String {
   return "613{i}"
 }
 
-// `impl Clone for T`, as the Rust compiler writes it for `derive Clone for T`
+// `impl Clone for T`, as the historical previous compiler compatibility oracle writes it for `derive Clone for T`
 fn clone_impl(tree: view List<ast.AstNode>, declared: Int, pos: view String) -> String {
   let name = String.from(tree.at(ast.child(tree, declared, 0)).tag)
   // `impl<T: Clone> Clone for Name<T>`
@@ -9644,7 +9644,7 @@ fn module_of(tree: view List<ast.AstNode>, node: Int) -> String {
 // the `impl`s of the derived `Clone`s of one module, each preceded by a comma
 fn module_impls(tree: view List<ast.AstNode>, module: view String) -> String {
   let items = ast.child(tree, 0, 0)
-  // the Rust compiler gives every generated `impl` the place of the module's last `derive`
+  // the historical previous compiler compatibility oracle gives every generated `impl` the place of the module's last `derive`
   var written = -1
   var found = items + 1
   while found < tree.at(items).end {

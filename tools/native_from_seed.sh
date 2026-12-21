@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the native selfhost compiler (yerux-self, its stages and runtime) from the signed binary seed pinned in
-# selfhost/seed.pin: no Rust, no cargo and no C compiler. Linux x86-64.
+# selfhost/seed.pin. Linux x86-64; no external compiler is required.
 #   tools/native_from_seed.sh [OUTPUT_DIRECTORY]      default: target/selfhost-native
 #   tools/native_from_seed.sh --if-missing [OUTPUT]   do nothing when OUTPUT/yerux-self already exists
 # Environment:

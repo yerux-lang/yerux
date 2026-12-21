@@ -7,7 +7,7 @@ Targets loop versioning (bounds-check hoisting), strength reduction and range an
   * bounds read from `a.len()` or parameters that the body updates, `for` ranges and `step`,
   * descending while loops, zero-trip loops, negative / huge strides, values close to Int limits,
   * loop-invariant lists passed as `view` / `mut` parameters and aliased element accesses.
-C backend vs native vs native --no-opt must agree on stdout / stderr / exit code (also on panics).
+optimized native vs unoptimized native must agree on stdout / stderr / exit code (also on panics).
 
 usage: tests/fuzz_loops2.py [-n COUNT] [--seed SEED] [-j JOBS]
 """
@@ -177,7 +177,7 @@ def _sh_raw(args, timeout=20):
 
 def sh(*args, **kwargs):
     """Run a command; `  at file:line:col` panic location lines are dropped from stderr: the native backend prints
-    them in release builds, the C backend only with YERUX_LOCS/--debug (docs/PANIC_DIAGNOSTICS.md)."""
+    them in release builds; panic locations are controlled by YERUX_LOCS/--debug (docs/PANIC_DIAGNOSTICS.md)."""
     import re as _re
     r = _sh_raw(*args, **kwargs)
     if isinstance(r, tuple) and len(r) == 3 and isinstance(r[2], bytes):

@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 # Panic diagnostics: every panic names the .yx position (file:line:col) and, with YERUX_BACKTRACE=1, the Yerux call
 # stack. tests/panic_trace/<name>.yx are the programs, <name>.stderr the golden stderr WITH the backtrace.
-# Checked with the selfhost native image (the only backend; the C backend and the YERUX_LOCS variants are gone):
+# Checked with the selfhost native image (the only backend; the former native implementation and YERUX_LOCS option were removed):
 #   --debug build, YERUX_BACKTRACE=1   stderr == golden (the backtrace is complete: nothing is inlined)
 #   --debug build, no variable         stderr == the golden up to "stack backtrace:" (no cost unless asked)
 #   YERUX_BACKTRACE=0                  same as no variable
 #   release build (optimised)          the location lines only (inlining may remove frames, never positions); the plain
-#                                      C release leaves out the position of hot arithmetic checks (YERUX_LOCS=1 keeps it)
-#   C release built with the variable  the full golden (the variable at build time keeps every function a frame)
+#                                      native release leaves out the position of hot arithmetic checks (YERUX_LOCS=1 keeps it)
+#   native release built with the variable  the full golden (the variable at build time keeps every function a frame)
 # Every run must exit with 101. usage: tests/panic_trace.sh [--bless] (writes the goldens from a debug build with YERUX_BACKTRACE=1;
 # today that has no backtrace in it, so bless only on a backend that prints one)
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 source "$ROOT/tests/native_bin.sh"; Y=$(native_bin) || exit 2
 BLESS=0; [ "${1:-}" = "--bless" ] && BLESS=1
-[ $BLESS -eq 1 ] && { echo "panic_trace: --bless needs a backend that prints the backtrace (the goldens come from the Rust/C one)"; exit 2; }
+[ $BLESS -eq 1 ] && { echo "panic_trace: --bless needs a backend that prints the backtrace (the goldens come from the historical runtime)"; exit 2; }
 TMP="$(mktemp -d /tmp/yerux_trace.XXXXXX)"; trap 'rm -rf "$TMP"' EXIT
 export LC_ALL=C
 fails=0

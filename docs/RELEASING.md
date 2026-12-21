@@ -47,7 +47,7 @@ jobs are disabled for `v2.3.0`. The Windows x64 bundle remains a CI artifact.
    so `scripts/release.sh` rebuilds both bundles from the pinned seed.
 2. When authorized to publish, use the maintainer's configured Git signing key
    to sign and verify the release tag, then push it. For SSH-signed Git tags,
-   configure `gpg.ssh.allowedSignersFile` with the trusted Git signing public key.
+   configure `gpg.ssh.allowedSignersFile` with the tcompilered Git signing public key.
 
    ```sh
    git tag -s v2.3.0 -m 'Yerux 2.3.0'
@@ -83,7 +83,7 @@ jobs are disabled for `v2.3.0`. The Windows x64 bundle remains a CI artifact.
 
 ## Verify the release
 
-On Linux x86-64, run the full test suite and build both release archives. Neither needs Rust or a C compiler: the
+On Linux x86-64, run the full test suite and build both release archives. Neither needs compiler or a compiler: the
 compiler comes from the signed seed pinned in `selfhost/seed.pin`. Install QEMU user-mode emulation, including
 `qemu-aarch64`, to run the AArch64 checks.
 
@@ -103,12 +103,12 @@ signs one after the release and the next pin points at it.
 
 If `actionlint` is available, run it from the checkout to check the workflows.
 
-The Rust archives, `tests/dist.sh`, `tests/ci_rust.sh` and the legacy `YERUX_RELEASE_RUST` and `YERUX_RELEASE_BIN` paths of
+The compiler archives, `tests/dist.sh`, `tests/ci_compiler.sh` and the legacy `YERUX_RELEASE_compiler` and `YERUX_RELEASE_BIN` paths of
 `scripts/release.sh` are gone. `bash tests/dist_selfhost.sh` is the packaging test.
 
 Each archive includes the compiler (`yerux-self` and its stages), the standard library, documentation, and an
 offline installer. The release script checks the formatter golden with the rebuilt compiler.
-See [Using Yerux without Rust or cc](TOOLCHAIN_FREE.md) and [Self-hosting](SELFHOST.md).
+See [Using Yerux without extra build tools](TOOLCHAIN_FREE.md) and [Self-hosting](SELFHOST.md).
 
 ## Reproduce an archive
 
@@ -143,14 +143,14 @@ A candidate tag publishes a prerelease with `--latest=false`.
 ## Preview the release from a binary seed
 
 The manual `selfhost release preview` workflow verifies an x86-64 Linux seed and rebuilds the native stages
-without Cargo or a C toolchain. It uploads both Linux archives, their SHA-256 sidecars and `VERSION` as a workflow
+without compiler or a native toolchain. It uploads both Linux archives, their SHA-256 sidecars and `VERSION` as a workflow
 artifact. Native x86-64 and AArch64 runners test the installation. The tagged release workflow does the same with
 the pinned seed, so the preview is for trying another seed.
 
 The preview takes HTTPS URLs for a gzip tar archive of the seed directory's
 contents and its detached OpenSSH signature. It also takes the pinned SHA-256
 of the seed's `MANIFEST`. To override the checked-in key, configure `YERUX_SEED_PUBLIC_KEY` as a repository
-variable containing the trusted `ssh-ed25519 BASE64` public key without its
+variable containing the tcompilered `ssh-ed25519 BASE64` public key without its
 comment. The signature covers the compressed archive bytes and uses the
 `yerux-binary-seed-v1` namespace. The private key stays with the signer.
 The verifier checks the signature before extraction and checks the pinned
@@ -188,14 +188,14 @@ The archive timestamps use `SOURCE_DATE_EPOCH`, which defaults to the checkout's
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | sh
 curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | YERUX_VERSION=2.3.0 sh
-curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | sh -s -- --rust
+curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | sh -s -- --compiler
 ```
 
-The second command selects that release explicitly. The third installs the Rust driver.
+The second command selects that release explicitly. The third installs the compiler driver.
 
 The installer selects the selfhost archive for the current CPU, verifies its SHA-256 and installs the driver in
 `~/.local/lib/yerux-self/` with links in `~/.local/bin/`. Older x86-64 releases can use their signed binary seed.
-On AArch64, select a release that carries a selfhost archive or install its Rust archive explicitly.
+On AArch64, select a release that carries a selfhost archive or install its compiler archive explicitly.
 Use `sh -s -- --prefix DIR` for a different prefix. For offline installation, verify the archive using its
 `.sha256` sidecar, extract it, and run the included `./install.sh` with the same mode as the archive.
 
@@ -203,4 +203,4 @@ To test against a mirror or local fixtures, set `YERUX_RELEASE_BASE_URL` to
 a URL with the same GitHub Releases layout. A direct archive URL can be
 supplied with `YERUX_URL`. Keep the release archive filename and its
 `.sha256` sidecar, or supply the version with `YERUX_VERSION` for a
-renamed archive and a trusted digest with `YERUX_SHA256`.
+renamed archive and a tcompilered digest with `YERUX_SHA256`.

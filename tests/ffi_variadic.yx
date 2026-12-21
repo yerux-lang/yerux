@@ -1,4 +1,4 @@
-// C variadic calls: snprintf into a malloc'ed buffer, printf with fflush, many arguments.
+// native variadic calls: snprintf into a malloc'ed buffer, printf with fflush, many arguments.
 extern "C" {
   fn malloc(n: UInt64) -> Ptr<UInt8>
   fn free(p: Ptr<UInt8>)
@@ -49,7 +49,7 @@ fn main() {
     // the return value is the length that would have been written
     let n = snprintf(buf, 4, "truncated %d", 99)
     print(n)
-    // printf directly, flushed so both backends interleave with print()
+    // printf directly, flushed so the native build interleave with print()
     print("before")
     printf("printf %d %s %.2f\n", 7, "ok", 2.5)
     fflush(0)

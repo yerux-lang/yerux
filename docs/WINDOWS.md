@@ -1,7 +1,7 @@
 # Windows target (x86-64, PE32+)
 
 `yerux build prog.yx --target windows [-o prog.exe] [--native-debug-alloc] [--no-opt]` writes a console
-`.exe` with no linker, no libc and no C runtime. `--target windows` implies `--native`; the default output
+`.exe` with no linker, no libc and no native runtime. `--target windows` implies `--native`; the default output
 name gets `.exe`. `yerux run ... --target windows` runs the result through `wine` when it is not on Windows.
 The 3.1.0 driver uses the optimizing IR pipeline by default; `--native` remains accepted as a compatibility flag.
 
@@ -88,7 +88,7 @@ the corpus job creates). The 40 rejections in that historical run group by the f
 | Feature | Rejections |
 |---|---:|
 | Threads, channels, locks and atomics (need `CreateThread`, TLS and a futex replacement) | 23 |
-| Extern C (need DLL imports and a Win64 call shim) | 6 |
+| Extern native (need DLL imports and a Win64 call shim) | 6 |
 | Sockets | 4 |
 | `getcwd` and directory iteration | 4 |
 | `statx` | 2 |
@@ -121,7 +121,7 @@ under `examples/`. Intentional compile-error examples and modules without `main`
 [audit snapshot](windows-pe-rejections.tsv) records each rejected source and its exact first diagnostic.
 At `094f8d4`, 31 of 528 programs were rejected. Handle-relative filesystem support reduced
 that to 27 and added the `pe_remove_tree` fixture. The latest comparison holds that corpus
-fixed and measures the Windows C runtime changes.
+fixed and measures the Windows native runtime changes.
 
 | Same corpus before and after | With recursive tree removal | With Universal CRT calls |
 |---|---:|---:|
@@ -135,7 +135,7 @@ A program can use several unsupported features. The table counts only its first 
 | First compiler rejection | Before | After |
 |---|---:|---:|
 | Process handling (`wait4`) | 12 | 12 |
-| Extern C | 6 | 3 |
+| Extern native | 6 | 3 |
 | POSIX symbolic link creation (`symlink`) | 3 | 3 |
 | POSIX permissions (`chmod`) | 3 | 3 |
 | POSIX link reading (`readlink`) | 1 | 1 |
@@ -144,13 +144,13 @@ A program can use several unsupported features. The table counts only its first 
 
 The PE backend resolves reachable `strlen`, `memset`, `strtod`, and `snprintf` calls from the
 system Universal CRT. Calls use the Win64 ABI, including floating-point varargs and stack
-arguments. Wine 10.0 matched the C goldens for `ffi_text_contract`, `ptr_construct`, `ptr_rw`,
+arguments. Wine 10.0 matched the native goldens for `ffi_text_contract`, `ptr_construct`, `ptr_rw`,
 and `pe_ffi` with and without optimization. Windows CI requires the new `pe_ffi` fixture.
-Explicit `link` libraries and other C symbols still receive a compile-time diagnostic.
+Explicit `link` libraries and other native symbols still receive a compile-time diagnostic.
 
 The Windows CI smoke suite requires `pe_remove_tree` and runs the `minidb` CLI through compaction
 and readback. `minidb` closes the log before replacing it and reopens it on demand. Under Wine
-10.0, both regressions matched C, and recursive removal preserved the targets of host Unix
+10.0, both regressions matched native, and recursive removal preserved the targets of host Unix
 symlinks. The four newly buildable `fs_*` goldens all completed recursive cleanup under Wine.
 Their full output still differs over Linux `/proc/self/fd` counts, directory sizes and error codes
 for read-only or write-only handles and file/directory mismatches. The Windows Server figures
@@ -178,7 +178,7 @@ above are from an earlier native Windows run.
 
 * Earlier loader and unwind smoke on Windows Server 2022 (build 20348) in a QEMU VM, driven by `tests/windows_vm_smoke.sh`
   (`~/vm-windows/run-vm.sh` boots it, `host.py` and the guest's `agent.ps1` pass jobs). Measured there with
-  `tests/windows_vm_smoke.ps1`: 5 programs (`01_lists`, fib, sort, textops, hashmap) print exactly the C backend's
+  `tests/windows_vm_smoke.ps1`: 5 programs (`01_lists`, fib, sort, textops, hashmap) print exactly the expected
   output with exit code 0; every image has the ASLR flags; the loader relocated the image to `0x7FF6E88D0000` (it
   asks for `0x140000000`; Windows picks the bias once per boot, so one boot gives one base); and for every function of
   the 6 images `RtlLookupFunctionEntry` finds its entry and `RtlVirtualUnwind`, started after the prologue on a
@@ -205,7 +205,7 @@ above are from an earlier native Windows run.
 * Redirected I/O preserves bytes. Console rendering depends on the code page and font. Interactive Unicode input
   needs separate verification.
 * Executables use the console subsystem and the shared x86-64 register allocator. Subprocesses,
-  arbitrary C imports, raw Linux polling and runtime backtraces remain unavailable.
+  arbitrary native imports, raw Linux polling and runtime backtraces remain unavailable.
 * Path-taking Win32 file calls still use the ANSI code page. Native path syntax and separator rules
   differ from the POSIX `std.path` conventions. Recursive tree removal uses handle-relative NT
   opens and deletion on filesystems that support `FileDispositionInformationEx`. It opens directory
@@ -225,10 +225,10 @@ The `windows-selfhost-bundle` and `windows-selfhost` CI jobs build the compiler 
 | Topic | Behaviour |
 |---|---|
 | Native backend on a Windows host | `yerux build prog.yx --native` (and `run`) produce a Windows PE `.exe` (target defaults to `windows` when the host is Windows); the default output name gets `.exe` |
-| C compiler | none is used: the native backend writes the PE itself (`$YERUX_CC` is gone) |
+| compiler | none is used: the native backend writes the PE itself (`$YERUX_CC` is gone) |
 | `yerux doctor` | reports the compiler found (or MISSING and why), wine, temp dir, platform, and compiles + runs a program with the native backend; exit 1 only if that fails |
 | Paths and command lines | temp files go to the system temp directory; file arguments may contain spaces and either slash; CRLF and BOM sources are accepted (checked by `tests/win_smoke.sh`) |
-| Limits | the native Windows backend reports `not supported on the windows target yet` for unavailable C symbols, explicit C libraries and OS intrinsics; programs using them need Linux |
+| Limits | the native Windows backend reports `not supported on the windows target yet` for unavailable native symbols, explicit native libraries and OS intrinsics; programs using them need Linux |
 
 `tests/win_smoke.sh` runs against the Windows selfhost bundle on Linux with Wine and on Windows with Git Bash. It checks `--version`, `doctor`, `run` on a CRLF
 source in a directory with spaces, the default output name, and native output against the

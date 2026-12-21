@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check yxscan output and exit codes on C and native for search, byte input, paths and child processes.
+# Check yxscan output and exit codes on the native build for search, byte input, paths and child processes.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -8,7 +8,7 @@ SOURCE="$ROOT/examples/real/yxscan/main.yx"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 
-"$YERUX" build "$SOURCE" -o "$T/scan-c"
+"$YERUX" build "$SOURCE" -o "$T/scan-default"
 "$YERUX" build "$SOURCE" --native -o "$T/scan-native"
 
 cd "$T"
@@ -41,7 +41,7 @@ check() {
   fi
   printf '%s' "$expected_err" >want.err
   local backend status
-  for backend in c native; do
+  for backend in default native; do
     status=0
     timeout 15 "./scan-$backend" "$@" <"$input" >"$backend.out" 2>"$backend.err" || status=$?
     if [[ "$status" != "$expected_status" ]]; then
@@ -56,8 +56,8 @@ check() {
       return 1
     fi
   done
-  cmp c.out native.out
-  cmp c.err native.err
+  cmp default.out native.out
+  cmp default.err native.err
   cases=$((cases + 1))
 }
 
@@ -81,4 +81,4 @@ check child_arguments 0 /dev/null $'2:literal $HOME\n' '' grep -n '$HOME' --exec
 check child_large_stdout 0 /dev/null $'0 1 131072 /bin/cat\n' '' wc --exec /bin/cat large.in
 check child_failed 2 /dev/null $'word\n' $'yxscan: /bin/sh: exit code 7\n' grep word --exec /bin/sh -c 'printf "word\n"; exit 7'
 
-printf 'yxscan: %s cases, C and native stdout/stderr/status agree\n' "$cases"
+printf 'yxscan: %s cases, the default and native builds agree on stdout/stderr/status\n' "$cases"

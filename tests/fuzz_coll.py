@@ -3,7 +3,7 @@
 
 Random programs over Map<Int,Int>, Map<String,Int>, Set<Int>, List<Int>, List<String> and String
 operations. Each program prints the result of every query; the expected output comes from a Python
-model, and the program is built with the C backend and the native backend. All three must agree
+model, and the program is built with the native backend and its model. All three must agree
 exactly (stdout and exit code 0). Failing programs are saved to tests/bugs/coll_<hash>.yx.
 """
 import hashlib, os, random, subprocess, sys, tempfile
@@ -237,7 +237,7 @@ def run_one(seed, tmp, a64=False):
         ec, so, _, err, _ = a64_emu.a64_run(f, a64tmp, [], check_decode=False)
         res["aarch64"] = ("BUILD", err[:300]) if err else (ec, so.decode(errors="replace"))
     bad = [n for n, v in res.items() if v != (0, want)]
-    for ext in ("", "_c", "_native"):
+    for ext in ("", "_opt", "_native"):
         try:
             os.remove(os.path.join(tmp, f"p{seed}{ext}" + (".yx" if ext == "" else "")))
         except OSError:

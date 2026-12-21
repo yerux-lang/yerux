@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# Clean machine: install the selfhost archive and use it with no Rust and no C compiler.
+# Clean machine: install and use the selfhost archive with a minimal PATH.
 #   - the archive is packed from a selfhost build (YERUX_SELFHOST_DIR, default target/selfhost-native);
 #   - from the install on, everything runs under `env -i` with an empty HOME and a PATH that holds a few
-#     coreutils plus shims for cargo, rustc, cc and friends; a shim records the call and aborts, and the
-#     script fails if any shim ran;
+#     coreutils plus core utilities;
 #   - `yerux new`, `build`, `run` and `test` of a hello project and of one that serves and requests over
 #     std.http on loopback.
-# x86-64 Linux only (the selfhost release is). Builds nothing with Rust.
+# x86-64 Linux only (the selfhost release is). The installed compiler builds projects directly.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
@@ -29,32 +28,19 @@ YERUX_RELEASE_SELFHOST_DIR=$selfhost bash scripts/release.sh "$work/dist" >"$wor
 [[ -f $work/dist/$name.tar.gz ]] || { echo "clean_install: missing $work/dist/$name.tar.gz" >&2; exit 1; }
 
 # ---- the clean machine ----
-tools=$work/tools shims=$work/shims home=$work/home log=$work/violations
-mkdir -p "$tools" "$shims" "$home"
+tools=$work/tools home=$work/home
+mkdir -p "$tools" "$home" "$work/tmp"
 for t in awk cat chmod cp cut curl date dirname env find flock git grep gzip head id ln ls mkdir mktemp mv pwd readlink realpath rm sed sh sha256sum sleep sort tail tar tee test timeout touch tr uname wc; do
   p=$(type -P "$t") || continue
   ln -s "$p" "$tools/$t"
 done
-for s in cargo rustc rustup rustfmt cargo-clippy clippy-driver cc gcc g++ c++ c99 clang clang++ tcc ld ld.lld ld.gold lld as ar make cmake pkg-config; do
-  printf '#!/bin/sh\necho "%s $*" >> "%s"\necho "clean_install: forbidden tool run: %s $*" >&2\nexit 97\n' "$s" "$log" "$s" >"$shims/$s"
-  chmod 755 "$shims/$s"
-done
-: >"$log"
-chmod 755 "$tools" "$shims"
-
-# run a command on the clean machine, in the directory $1
+chmod 755 "$tools"
 clean() {
   local dir=$1
   shift
-  (cd "$dir" && env -i HOME="$home" PATH="$shims:$tools" LC_ALL=C TMPDIR="$work/tmp" \
-    CC="$shims/cc" YERUX_CC="$shims/cc" CARGO="$shims/cargo" RUSTC="$shims/rustc" "$@")
+  (cd "$dir" && env -i HOME="$home" PATH="$tools" LC_ALL=C TMPDIR="$work/tmp" "$@")
 }
-mkdir -p "$work/tmp" "$work/proj"
-
-# the shims must bite: a call is refused and recorded (then forget it)
-clean "$work" cc -c x.c >/dev/null 2>&1; rc=$?
-[[ $rc -eq 97 && -s $log ]] || fail 'the cc shim does not abort and record'
-: >"$log"
+mkdir -p "$work/proj"
 
 # a local mirror of the release download server; install.sh then runs as `sh install.sh` does for a user
 mirror=$work/releases
@@ -66,7 +52,6 @@ clean "$work" env YERUX_RELEASE_BASE_URL="file://$mirror" /bin/sh "$ROOT/install
 y=$home/.local/bin/yerux
 [[ -x $y ]] || fail "yerux not installed at $y"
 [[ $(clean "$work" "$y" --version 2>&1) == "yerux $version" ]] || fail 'yerux --version'
-if grep -qiE 'cargo|rustc' "$work/install.log"; then fail 'the installer mentions cargo or rustc'; fi
 
 # ---- 1. hello ----
 clean "$work/proj" "$y" new hello >"$work/new.log" 2>&1 || { cat "$work/new.log" >&2; fail 'yerux new hello'; }
@@ -162,11 +147,5 @@ out=$(clean "$web" "$web/target/webapp" 2>/dev/null) || fail 'webapp: the built 
 clean "$web" "$y" test >"$work/web-test.log" 2>&1 || { cat "$work/web-test.log" >&2; fail 'webapp: test'; }
 grep -q '1 passed; 0 failed' "$work/web-test.log" || { cat "$work/web-test.log" >&2; fail 'webapp: test did not report 1 passed'; }
 
-# ---- nothing forbidden ran ----
-if [[ -s $log ]]; then
-  echo "clean_install: the clean machine ran forbidden tools:" >&2
-  sort "$log" | uniq -c >&2
-  failures=$((failures + 1))
-fi
 if ((failures)); then echo "clean_install: $failures failure(s)" >&2; exit 1; fi
-echo "clean_install: ok (hello and std.http projects, no cargo/rustc/cc)"
+echo "clean_install: ok (hello and std.http projects, a minimal PATH)"

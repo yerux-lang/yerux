@@ -5,7 +5,7 @@ The same Yerux source can be compiled for three targets with the native backend:
 | Target | Command | Output |
 |---|---|---|
 | Linux x86-64 (default) | `yerux build prog.yx` | ELF executable through the optimizing IR pipeline |
-| Windows x86-64 | `yerux build prog.yx --target windows` | console PE32+ `prog.exe`, no linker, no C runtime, Win32 APIs (plus Winsock for `std.net`) |
+| Windows x86-64 | `yerux build prog.yx --target windows` | console PE32+ `prog.exe`, no linker, no native runtime, Win32 APIs (plus Winsock for `std.net`) |
 | Linux AArch64 | `yerux build prog.yx --target aarch64` | ELF for arm64 |
 
 `--target windows` and `--target aarch64` cross-compile from a supported host; a plain `yerux build` builds for the host. On Linux, `yerux run prog.yx --target windows` runs the `.exe` through `wine` when it is installed.
@@ -35,7 +35,7 @@ the default, while `--direct` opts into the AST emitter on Linux x86-64.
 ## The compiler itself on Windows
 
 The compiler is written in Yerux and runs natively on Windows x86-64 (see [WINDOWS_SELFHOST.md](../WINDOWS_SELFHOST.md)):
-`build` and `run` produce `.exe` files without any C compiler, linker or MinGW. `yerux doctor` shows what was found.
+`build` and `run` produce `.exe` files without any compiler, linker or MinGW. `yerux doctor` shows what was found.
 
 ```sh
 yerux doctor                     # compiles and runs a small program with the native backend

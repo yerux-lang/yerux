@@ -4,7 +4,7 @@ is built once with the default optimizer (reference) and then under
 many optimizer configurations. All must agree on stdout / stderr / exit code:
   native (default), --no-opt, YERUX_NO_INLINE=1, YERUX_NO_ROTATE=1, and YERUX_OPT_OFF=<pass> for each of
   constprop copyprop sroa memopt rangeopt coalesce dce cfg inline.
-Also: the ASan/UBSan C build must print no report, and (for programs that do not panic) a --native-debug-alloc
+Also: sanitizer instrumentation must print no report, and (for programs that do not panic) a --native-debug-alloc
 build must end with `live: 0`. On a mismatch the failing configuration set is reported, which names the pass.
 
 usage: tests/fuzz_opt.py [--gen scalar|agg|structs|num|coll|all] [--a64] [-n COUNT] [--seed SEED] [-j JOBS] [--no-san]"""
@@ -37,7 +37,7 @@ def _sh_raw(args, env=None, timeout=20):
 
 def sh(*args, **kwargs):
     """Run a command; `  at file:line:col` panic location lines are dropped from stderr: the native backend prints
-    them in release builds, the C backend only with YERUX_LOCS/--debug (docs/PANIC_DIAGNOSTICS.md)."""
+    them in release builds; panic locations are controlled by YERUX_LOCS/--debug (docs/PANIC_DIAGNOSTICS.md)."""
     import re as _re
     r = _sh_raw(*args, **kwargs)
     if isinstance(r, tuple) and len(r) == 3 and isinstance(r[2], bytes):
@@ -76,11 +76,11 @@ def evaluate(ctx, text, san=True, a64=False):
         rc, _, err = sh([YERUX, "check", src])
         if rc != 0:
             return [("generator", err.decode()[:200])]
-        exe = os.path.join(ctx.tmp, f"p{u}_c")
+        exe = os.path.join(ctx.tmp, f"p{u}_default")
         files.append(exe)
         rc, _, err = sh([YERUX, "build", src, "-o", exe], timeout=60)
         if rc != 0:
-            return [("c-build", err.decode()[:200])]
+            return [("default-build", err.decode()[:200])]
         ref = sh([exe])
         if ref[0] == -999:
             return []

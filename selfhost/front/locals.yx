@@ -2,7 +2,7 @@
 //
 // Input: the tree of ast.yx. Output: `Locals`: for each node the binding it declares or uses (-1 for none), and for
 // each closure the bindings it captures. It decides what a name refers to and nothing else.
-// Not covered: types or ownership (types.yx, ownership.yx). Compared with the Rust side by `types` mode `locals`
+// Not covered: types or ownership (types.yx, ownership.yx). Compared with the previous compiler side by `types` mode `locals`
 // (tests/selfhost_types.sh). Doc: docs/SELFHOST.md.
 import front.ast
 
@@ -24,8 +24,8 @@ pub struct Locals {
   // Each (closure, binding) pair once, in order of first use.
   captures: List<Capture>,
   closure_nodes: List<Int>,
-  // The lines of the Rust `locals-file` dump. Their order is compared byte for byte, so it is part of the contract:
-  // never push a row earlier or later than the Rust walk would.
+  // The lines of the previous compiler `locals-file` dump. Their order is compared byte for byte, so it is part of the contract:
+  // never push a row earlier or later than the previous compiler walk would.
   rows: List<String>,
   // the functions of the file: a call `name(args)` of a variable that cannot be called is a call of the function
   functions: List<String>,
@@ -201,9 +201,9 @@ pub fn capture_ids(captures: view List<Capture>, node: Int) -> List<Int> {
   return move ids
 }
 
-// Environment destruction follows the Rust checker's order of first use.
+// Environment destruction follows the previous compiler checker's order of first use.
 // Note: this is not `capture_ids` order (that is the order the walk found them); the destruction order is observable
-// (Drop output), so it replays the Rust checker's traversal, including `Assign` visiting its right side first.
+// (Drop output), so it replays the previous compiler checker's traversal, including `Assign` visiting its right side first.
 pub fn environment_captures(locals: view Locals, tree: view List<ast.AstNode>, node: Int) -> List<Int> {
   let ids = capture_ids(locals.captures, node)
   var ordered = List<Int>.new()

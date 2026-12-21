@@ -36,4 +36,4 @@ fn load(n: Int) -> Result<Config, String> {
 - `From` between two user error types without writing `<target>_from_<source>`; `derive From`.
 - `Box<dyn Error>`-style erased errors (needs generic dyn traits).
 
-Tests: `tests/err_context.yx` (C, native, ASan, native debug-alloc), `tests/e1039_question_no_conversion.yx`.
+Tests: `tests/err_context.yx` (native, native, ASan, native debug-alloc), `tests/e1039_question_no_conversion.yx`.

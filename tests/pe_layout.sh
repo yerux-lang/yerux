@@ -2,7 +2,7 @@
 # PE writer structure (no Windows needed): programs built with `--native --target windows` by the selfhost driver carry
 # the stage-1 layout (sections .text .rdata .idata .data .reloc, ASLR flags, imports) that `tests/pe_check.py
 # --selfhost-stage1` validates; a Linux build of the same program still builds and runs.
-# NOT covered any more: the .pdata/.xdata unwind tables of the Rust writer (pe_check.py without the flag): the selfhost
+# NOT covered any more: the .pdata/.xdata unwind tables of the earlier writer (pe_check.py without the flag): the selfhost
 # PE writer (selfhost/backend/pe.yx) does not emit them yet (docs/MIGRATION-3.0.md, Windows PE roadmap).
 # Execution on real Windows: tests/windows_vm_smoke.sh (needs the VM).
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
@@ -16,7 +16,7 @@ for f in examples/01_lists.yx bench/src/fib.yx bench/src/sort.yx bench/src/texto
     echo "FAIL: $n does not build for windows: $(head -1 "$T/log")"; fails=$((fails+1)); continue
   fi
   out="$(python3 tests/pe_check.py --selfhost-stage1 "$T/$n.exe" 2>&1)" || { echo "FAIL: $n: $out"; fails=$((fails+1)); }
-  # the Linux native build of the same program is unaffected: it builds and runs (no C compiler to compare with)
+  # the Linux native build of the same program is unaffected: it builds and runs (without the external toolchain)
   "$Y" build "$f" --native -o "$T/$n.lin" >/dev/null 2>&1 && timeout 20 "$T/$n.lin" >/dev/null 2>&1 </dev/null \
     || { echo "FAIL: $n linux native build does not build or run"; fails=$((fails+1)); }
 done

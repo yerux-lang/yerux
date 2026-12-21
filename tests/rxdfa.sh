@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# examples/real/rxdfa: unit tests on both backends, a differential run against std.regex on both backends, and the
+# examples/real/rxdfa: unit tests on the native build, a differential run against std.regex on the native build, and the
 # command-line answers and statuses. Exit 0 when everything passes.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
@@ -9,7 +9,7 @@ fail=0
 for flag in "" --native; do
   "$Y" test $D/tests.yx $flag >"$T/t.out" 2>&1 || { echo "FAIL rxdfa unit tests ($flag)"; tail -5 "$T/t.out"; fail=1; }
 done
-for mode in c native; do
+for mode in default native; do
   flag=""; [ "$mode" = native ] && flag="--native"
   "$Y" build $D/main.yx $flag -o "$T/rxdfa" >"$T/b.out" 2>&1 || { echo "FAIL rxdfa build ($mode)"; cat "$T/b.out"; fail=1; continue; }
   "$T/rxdfa" diff 3000 5 >"$T/o" 2>"$T/e"; [ $? = 0 ] || { echo "FAIL rxdfa diff ($mode)"; cat "$T/e"; fail=1; }

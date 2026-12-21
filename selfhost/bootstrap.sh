@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the compiler stages from a signed native binary seed (the C route was removed in 3.0.0).
+# Build the compiler stages from a signed native binary seed (the native route was removed in 3.0.0).
 set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/binary-seed.sh"
@@ -84,6 +84,6 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     exit
   fi
   printf 'usage: %s --binary-seed SEED_DIR MANIFEST_SHA256 OUTPUT_DIRECTORY\n' "$0" >&2
-  printf '       (the C route was removed in 3.0.0; tools/native_from_seed.sh OUT builds from the pinned seed)\n' >&2
+  printf '       (the legacy route was removed in 3.0.0; tools/native_from_seed.sh OUT builds from the pinned seed)\n' >&2
   exit 2
 fi

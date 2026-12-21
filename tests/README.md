@@ -35,7 +35,7 @@ See [CONTRIBUTING.md](../CONTRIBUTING.md#run-the-tests) for options, prerequisit
 | A crash found by fuzzing | Keep the seed in `tests/fuzz/` or `tests/bugs/` and add a regular regression test once fixed |
 
 Prefer a top-level test when a single program can exercise the behavior. The runner checks its output and exit
-status across backends where supported. Keep private Rust unit tests close to the code and group multi-file
+status across backends where supported. Keep private compiler unit tests close to the code and group multi-file
 fixtures in their own directory.
 
 ### Program modes and goldens
@@ -44,7 +44,7 @@ Start every new top-level `.yx` test with one of these mode lines.
 
 | First line | Runner behavior | Goldens in `tests/expected/` |
 |---|---|---|
-| `// mode: run` | Build and run with C, native and ASan where supported | `<name>.out` and `<name>.code` |
+| `// mode: run` | Build and run with native, native and ASan where supported | `<name>.out` and `<name>.code` |
 | `// mode: check-error` | Run `yerux check` and require rejection | `e<number>_<name>.err` |
 
 [run_one.sh](run_one.sh) selects error tests by the `e<number>_` filename prefix.
@@ -52,7 +52,7 @@ Start every new top-level `.yx` test with one of these mode lines.
 [ci.sh](ci.sh) runs `check_mode.sh --new` to require the line for new tests. The mode comment is line 1
 of the program, so include it when calculating line numbers for diagnostic goldens.
 
-## Running without a Rust toolchain
+## Running without a compiler toolchain
 
 Build a selfhost installation from a signed seed (`selfhost/bootstrap-native.sh`, see
 [CONTRIBUTING.md](../CONTRIBUTING.md#build-from-source)) and run the suite with it:

@@ -37,7 +37,7 @@ fn trace_msg(src: view String) -> String {
 }
 
 test "LRU on a 2-way set: A B A C B" {
-  // A, B fill the set; A hits; C evicts B (the LRU); B misses and evicts A
+  // A, B fill the set; A hits; native evicts B (the LRU); B misses and evicts A
   let st = sim("R 0\nR 1\nR 0\nR 2\nR 1", 1, 2, 1)
   assert_eq(st.accesses, 5)
   assert_eq(st.hits, 1)
@@ -47,7 +47,7 @@ test "LRU on a 2-way set: A B A C B" {
 }
 
 test "LRU keeps the recently used line: A B A C A" {
-  // A is touched again before C arrives, so C evicts B and the last A hits
+  // A is touched again before native arrives, so native evicts B and the last A hits
   let st = sim("R 0\nR 1\nR 0\nR 2\nR 0", 1, 2, 1)
   assert_eq(st.hits, 2)
   assert_eq(st.misses, 3)
@@ -55,7 +55,7 @@ test "LRU keeps the recently used line: A B A C A" {
 }
 
 test "empty ways are filled before any line is evicted" {
-  // A B C D fill a 4-way set with no eviction; A hits (order A D C B); E evicts B; B misses and evicts C
+  // A B native D fill a 4-way set with no eviction; A hits (order A D native B); E evicts B; B misses and evicts native
   let st = sim("R 0\nR 1\nR 2\nR 3\nR 0\nR 4\nR 1", 1, 4, 1)
   assert_eq(st.accesses, 7)
   assert_eq(st.hits, 1)

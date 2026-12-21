@@ -7,7 +7,7 @@ rule documented in docs/STDLIB.md / docs/REGEX_CSV_TOML.md / docs/STDLIB_IO.md. 
 batches (one Yerux program per batch, native backend by default), so a few thousand cases take seconds.
 
     python3 tools/fuzz/fuzz_stdlib.py [--cases N] [--seed S] [--suite LIST] [--batch B]
-                                      [--jobs J] [--backend c|native] [--out DIR] [--verbose]
+                                      [--jobs J] [--out DIR] [--verbose]
 
 Every discrepancy prints the suite, the Yerux input (already written as a `.yx` literal when it is not
 printable), the expected value and the value the compiler produced; the offending program of a case that

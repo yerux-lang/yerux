@@ -1,6 +1,6 @@
 # `std.process`: running other programs
 
-Supported by the Linux x86-64 and AArch64 native backends and the C backend.
+Supported by the Linux x86-64 and AArch64 native targets.
 The native implementations use raw syscalls. Failures return an `io.IoError`.
 The module relies on user `Drop` (docs/DROP.md).
 
@@ -74,14 +74,14 @@ precedence (`clear_env` first). Entries are rebuilt as a fresh `envp` block for 
 `start` builds everything the child needs before `fork` (argv, envp and PATH candidates as raw NUL-terminated
 blocks, the three source descriptors, a scratch block), so the child only runs raw syscalls: `dup2` x3,
 `chdir`, `rt_sigaction`, then `execve` for each candidate path (first non-ENOENT/ENOTDIR error wins), and on
-failure writes the errno down the error pipe and `exit_group(127)`. The C backend's `syscall()` wrapper
-flushes C's `stdout` before every call, so the child never inherits buffered output.
+failure writes the errno down the error pipe and `exit_group(127)`. The native runtime syscall path
+flushes native's `stdout` before every call, so the child never inherits buffered output.
 
 ## Tests
 
 `tests/process_basic.yx` (echo, args, PATH, exit codes, signals, kill/try_wait, cat via `communicate` and via
 explicit pipes, stdio modes, cwd, bad-input errors), `env_process.yx`, `process_pipes.yx` (big data, broken
-pipes), `process_leaks.yx`; checker errors `e1300`..`e1304`. All run on C, native and ASan; the first three
+pipes), `process_leaks.yx`; checker errors `e1300`..`e1304`. All run on native, native and ASan; the first three
 and `process_leaks` also under `tests/leakcheck.sh` (`env_process` uses `env.set`, which keeps its table until
 exit by design, so it is not in the leak list).
 

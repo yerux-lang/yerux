@@ -2,7 +2,7 @@ extern "C" {
   fn __errno_location() -> Ptr<Int32>
 }
 
-// Use the low byte of libc's int on little-endian Linux. Ptr dereference
+// Use the low byte of the system library's int on little-endian Linux. Ptr dereference
 // supports byte elements, and every sentinel fits in a single byte.
 fn set_errno(value: UInt8) {
   unsafe { Ptr<UInt8>.from_addr(__errno_location().addr()).write(value) }

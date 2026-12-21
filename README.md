@@ -3,7 +3,7 @@
 Yerux is an experimental compiled language with explicit ownership, second-class borrows (no lifetimes), checked
 arithmetic, traits and generics (monomorphised), closures, iterators, `Drop`, OS threads, and a standard library
 written in Yerux itself. The compiler in `selfhost/` is written in Yerux and emits Linux x86-64 and AArch64 ELF
-executables, and Windows x86-64 PE, without Rust or a C compiler. Current version: **3.1.1** (optimizing IR route by default) ([CHANGELOG.md](CHANGELOG.md)).
+executables, and Windows x86-64 PE, without compiler or a compiler. Current version: **3.1.1** (optimizing IR route by default) ([CHANGELOG.md](CHANGELOG.md)).
 
 ## Install and run
 
@@ -21,7 +21,7 @@ Add `~/.local/bin` to `PATH` or run `sh install.sh --prefix DIR` to install else
 
 See [Releasing Yerux](docs/RELEASING.md#install) for pinned and offline installs.
 
-Or build the compiler from source with no Rust and no C compiler, from the pinned signed seed:
+Or build the compiler from source with no compiler and no compiler, from the pinned signed seed:
 
 ```sh
 git clone https://github.com/yerux-lang/yerux && cd yerux
@@ -68,7 +68,7 @@ The VS Code extension lives in `editors/vscode`.
   [FFI](docs/FFI.md), [packages](docs/PACKAGES.md).
 - 3.1.0: optimizing IR is the default build route; see the [release notes](CHANGELOG.md) and the historical
   [3.0 migration record](docs/MIGRATION-3.0.md).
-- Without Rust or `cc`: [what works, what does not, and the binary seed](docs/TOOLCHAIN_FREE.md).
+- Without the release toolchain: [what works, what does not, and the binary seed](docs/TOOLCHAIN_FREE.md).
 - Tools: [language server](docs/LSP.md) and [VS Code extension](editors/vscode/README.md), [self-hosting](docs/SELFHOST.md),
   [running the test suite](docs/TESTING.md), [performance](docs/PERF.md).
 - [Roadmap](docs/ROADMAP.md): milestones with measured progress. [Glossary](docs/GLOSSARY.md), [friction log](docs/FRICTION.md).

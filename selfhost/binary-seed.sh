@@ -3,7 +3,7 @@
 
 binary_seed_stages=(lexer parser resolve lower x64 a64 fmt yerux-self package_tool)
 native_install_stages=("${binary_seed_stages[@]}" lsp native)
-# `codegen` (the C stage) is only in seeds up to 2.2.0: still accepted and packed when present, never built.
+# `codegen` (the native stage) is only in seeds up to 2.2.0: still accepted and packed when present, never built.
 optional_seed_stages=(codegen lsp native)
 
 seed_fail() {

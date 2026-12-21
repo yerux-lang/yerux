@@ -1,3 +1,5 @@
+> Historical concurrency design notes. The runtime status above remains useful; references below to the native backend, its sanitizers, or cross-backend tests describe earlier development and are not current build options.
+
 # Yerux concurrency: threads without data races
 
 Status (0.9.0-rc1): part of this design is implemented. "Runtime implementation status" and "Current APIs"
@@ -31,7 +33,7 @@ duration of all operations, and concurrent accesses must all use atomics.
 still match `expected`. Call it in a loop that rechecks the condition with
 an atomic load. `__futex_wake(addr, count)` wakes up to `count` waiters in
 the process. Both return the Linux syscall result, including negative
-error numbers. The C oracle uses the same Linux futex calls for these raw
+error numbers. The native oracle uses the same Linux futex calls for these raw
 operations.
 
 These intrinsics are part of the reserved raw runtime surface described in
@@ -64,7 +66,7 @@ A worker that panics while holding a `Locked` guard poisons the lock and
 wakes waiting threads. A later access panics before reading the contents.
 The current lock uses the same exclusive mutex for `with` and `with_view`.
 Nested locking and waiting in a lock closure are rejected ([Locks and waiting](#locks-and-waiting)).
-Native and C `print` calls serialize complete lines.
+Native and native `print` calls serialize complete lines.
 
 `parallel for` supports integer ranges and read-only list iteration. It runs
 up to four interleaved lanes with OS workers joined before the loop returns.
@@ -234,7 +236,7 @@ and SPEC.md define the available syntax and behavior where those differ.
 
 `tests/threads_stress.sh` repeats the deterministic thread tests on both
 backends and checks native allocation counters. `tests/fuzz.py --conc`
-compares the C and native backends on generated concurrent allocation and
+compares the native and native backends on generated concurrent allocation and
 atomic update workloads with serial expected results.
 
 > **Frozen surface (1.0).** Only the forms in "Runtime implementation status" and "Current APIs and runnable
@@ -255,7 +257,7 @@ atomic update workloads with serial expected results.
 
 ## 1. Motivation
 
-- Parallelism is where the language promise ("as fast as Rust, safer, gentler") is most at risk. Rust gets data-race freedom through `Send`, `Sync`, `'static`, `Arc`, `Mutex` guards and lifetimes in scoped threads. That is the steepest part of its learning curve.
+- Parallelism is where the language promise ("as fast as compiler, safer, gentler") is most at risk. compiler gets data-race freedom through `Send`, `Sync`, `'static`, `Arc`, `Mutex` guards and lifetimes in scoped threads. That is the steepest part of its learning curve.
 - Yerux already has the ingredients for something simpler: single ownership, `move`, second-class borrows (they exist only as parameters; they cannot be stored or returned). A thread is "a call that runs elsewhere"; a borrow that cannot outlive the call also cannot outlive the thread if the call is joined before the caller continues. Structured concurrency therefore makes lifetimes unnecessary for threads too.
 - The UI framework needs a background thread story (decode images, network, layout of huge lists) and a hard rule that widgets are touched only by the UI thread (section 10).
 
@@ -540,8 +542,8 @@ error[E-C9]: `image` is moved into the task and used afterwards
 2. **Positive runs** `tests/conc_*.yx`: two-way sum, `parallel map/reduce` equals the serial result, counter with `Locked` and `Atomic` (exact totals), producer/consumer over a bounded channel (ordering and close semantics), `Shared<List>` read by 8 tasks, nested scopes, task returning a `String`, actor counter.
 3. **Determinism**: `parallel reduce` result identical for thread counts 1, 2, 7, 64 (`YERUX_THREADS=n`), overflow panic reproducibility.
 4. **Stress**: 1000 iterations of each positive test under `YERUX_THREADS` in {1,2,4,16}; allocator torture with cross-thread frees; `--native-debug-alloc` must report `live: 0` (counters are atomic).
-5. **Differential**: the C backend implements the same model with pthreads + C11 atomics (`threads.h` or pthread futex wrappers) as an oracle: same outputs for deterministic programs. Fuzz extension: `tests/fuzz.py --conc` generates programs that split a pure computation into scoped tasks and checks equality with the serial version.
-6. **Sanitizers**: C backend under ThreadSanitizer for every positive test (must be clean, evidence of the soundness claim); native backend: `--tsan-lite` on the library tests.
+5. **Differential**: the native backend implements the same model with platform threads and system atomic primitives as an oracle: same outputs for deterministic programs. Fuzz extension: `tests/fuzz.py --conc` generates programs that split a pure computation into scoped tasks and checks equality with the serial version.
+6. **Sanitizers**: native backend under ThreadSanitizer for every positive test (must be clean, evidence of the soundness claim); native backend: `--tsan-lite` on the library tests.
 7. **Fault injection**: random `sched_yield`/sleep at every sync point (`YERUX_CHAOS=1`) to shake out lost wake-ups; futex protocol model-checked in a small standalone test (exhaustive interleavings of lock/unlock/2 threads).
 8. **Windows**: same positive tests under wine (WaitOnAddress is implemented in wine); real-hardware checks stay on the WINDOWS.md list.
 
@@ -556,7 +558,7 @@ implementation status"; no `E-C` codes, deadlock detector or `try_with`); C5 onl
 | C0 | Closures with capture modes (view/mut/move), second-class closure values | M5 language work | closure tests pass in both backends |
 | C1 | Runtime: `clone`-based threads, futex mutex/condvar, thread-safe allocator, atomic IR ops, TLS; `Task`, `scope`, `spawn`, `join` (no checker yet, `--unchecked-threads` flag) | M1 allocator | scoped sum test runs, `live: 0` |
 | C2 | Checker: capture rules (section 6), `xfer`/`readable`, errors E-C1..E-C3, E-C9 | C0 | all `e_conc_*` pass; flag removed |
-| C3 | `Shared<T>`, `Atomic`, `Locked<T>` with `with`; E-C4..E-C6; debug deadlock detector | C2, generics | counter/`Shared` tests, TSan-clean on the C backend |
+| C3 | `Shared<T>`, `Atomic`, `Locked<T>` with `with`; E-C4..E-C6; debug deadlock detector | C2, generics | counter/`Shared` tests, TSan-clean on the native backend |
 | C4 | Channels (library), `Option/Result` based API | C3, M2 `Option` | producer/consumer test |
 | C5 | `parallel for/map/reduce`, work-stealing pool, `split_at_mut/chunks_mut` | C3, slices | determinism tests, speedup >= 0.8x cores on a 100M-element map |
 | C6 | Windows port (CreateThread, WaitOnAddress) | WINDOWS.md work | positive tests under wine |

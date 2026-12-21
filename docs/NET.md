@@ -8,7 +8,7 @@ Build an AArch64 Linux executable with `yerux build app.yx --target aarch64`.
 With `qemu-aarch64` on `PATH`, `python3 tests/a64_emu.py --network` checks
 real loopback sockets, including IPv4 and IPv6 addresses and TCP timeouts,
 against the same golden files used by the x86-64 suite. The worker-based
-network fixtures run on C and x86-64.
+network fixtures run on native and x86-64.
 
 `address(ip, port)` accepts numeric IPv4 dotted quads and IPv6 hexadecimal
 groups, including `::1` and compressed forms. DNS lookup is unavailable.
@@ -86,7 +86,7 @@ the test's heap allocations.
 
 # std.http.server
 
-An HTTP/1.1 server for the standard library (`import std.http.server`; Experimental; Linux x86-64 native and the C
+An HTTP/1.1 server for the standard library (`import std.http.server`; Experimental; Linux x86-64 native and the native
 backend). `std.http` stays the small client; webkv (`examples/real/webkv`) is the reference application. The module
 is one file, `stdlib/std/http_server.yx`, over `std.net`, threads and channels.
 
@@ -185,12 +185,12 @@ it panic too.
 lets `YERUX_WEB_PORT` and `YERUX_WEB_LOG` override them, validates the resolved configuration, and wraps a `Handler`
 with access logging. Log levels filter events; 4xx responses are warnings and 5xx responses are errors. Its fixture is
 [`examples/33_web_middleware.toml`](../examples/33_web_middleware.toml), and `tests/run_all.sh '^33_web_middleware$'`
-checks the example on C, native, and ASan.
+checks the example on native, native, and ASan.
 
 **Tests.** `tests/http_server/parse.yx` (13 `yerux test` cases: acceptance, every refusal with its status, limits,
-smuggling shapes, prefixes of requests, routing, responses; C and native), `tests/http_server_loopback.yx` (the
+smuggling shapes, prefixes of requests, routing, responses; native and native), `tests/http_server_loopback.yx` (the
 `std.http` client and raw sockets against a live server: keep-alive, pipelining, chunked bodies, 100-continue, hostile
-requests, 408, idle close, `max_requests`, a stop with a request in flight; golden output on C, native and ASan) and
+requests, 408, idle close, `max_requests`, a stop with a request in flight; golden output on native, native and ASan) and
 `tests/http_server_fuzz.yx` (seeded mutations of valid requests, one piece and fragmented, then a sample over a real
 socket; `tests/http_server.sh` runs a 15000-input pass in `run_all`). Measured: a 200000-input run (seed 99) judged
 1172197 fragments and 8831 live-server exchanges with 0 invariant violations, 0 verdicts that changed with more bytes and 0 answers that differ from the parser's verdict. The fuzzer found one real bug

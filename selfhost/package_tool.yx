@@ -140,7 +140,7 @@ fn finish_lock(root: view String, package: view package_manifest.Manifest, selec
   return package_manifest.check_lock(package, old)
 }
 
-// Lockfile updates and locked checks hold the same project lock as the Rust resolver.
+// Lockfile updates and locked checks hold the same project lock as the previous compiler resolver.
 // Preview uses atomically published lockfiles and checkouts.
 fn package_lock(root: view String, enabled: Bool) -> Result<Option<host.ProjectLock>, String> {
   if !enabled || !host.windows_path(root) { return Ok(None) }

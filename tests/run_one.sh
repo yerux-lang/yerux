@@ -41,7 +41,7 @@ case "$name" in
     res=PASS
     if [ $rc -eq 0 ]; then res=FAIL
     elif [ "${YERUX_SELFHOST:-0}" = 1 ]; then
-      # The bootstrap checker's diagnostic wire format is not Rust's user-facing
+      # The bootstrap checker's diagnostic wire format is not the user-facing
       # golden format. In this mode these cases check rejection, not wording.
       res=PASS
     elif [ "$BLESS" = 1 ]; then cp "$T/stderr" "$EXP/$name.err"
@@ -54,7 +54,7 @@ case "$name" in
 esac
 
 n_res=PASS
-# The selfhost driver builds and runs the program natively (no C backend, no cc) and compares stdout, exit code and,
+# The selfhost driver builds and runs the program natively (no external compiler) and compares stdout, exit code and,
 # when there is one, the whole stderr with the saved reference results in tests/expected/.
 native_flags=()
 if [ "$name" = ra_shrinkwrap ]; then native_flags+=(--no-opt); fi

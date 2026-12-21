@@ -1,7 +1,7 @@
 # Real Yerux programs
 
 Build from the repository root. These examples use `std.io` and run on Linux
-with either the C or native x86-64 backend.
+with either the native or native x86-64 backend.
 
 ```sh
 bash tools/native_from_seed.sh target/selfhost-native   # then use target/selfhost-native/yerux-self as `yerux`
@@ -99,7 +99,7 @@ incremental builds, graph traversal, and failures on both backends.
 lists (`check [-q]`), encodes files (`hex`, `base64 [--decode]`) and prints a size/crc table (`stat`). Options come
 from `std.args`, output is formatted with `std.fmt`, bytes are read with `std.fs.read_bytes`. `tests/sumtool.sh`
 compares it with `sha256sum`, Python's `zlib.crc32`, `base64` and `xxd` on 300 KB of random data and covers the
-error paths and exit codes (0 ok, 1 unreadable file / failed check, 2 usage), on the C and native backends.
+error paths and exit codes (0 ok, 1 unreadable file / failed check, 2 usage), on the native and native backends.
 
 ## Markdown to HTML
 

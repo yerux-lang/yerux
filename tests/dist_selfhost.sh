@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 stages=$(realpath -e -- "${1:-${SELFHOST_BIN_DIR:-target/selfhost-native}}")
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-unset YERUX_RELEASE_BIN YERUX_RELEASE_RUST
+unset YERUX_RELEASE_BIN
 export YERUX_RELEASE_SELFHOST_DIR="$stages" SOURCE_DATE_EPOCH=1700000000
 export YERUX_CC=/no/existe
 (umask 022; bash scripts/release.sh "$work/dist")

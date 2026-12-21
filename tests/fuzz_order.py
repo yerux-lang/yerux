@@ -88,7 +88,7 @@ def _sh_raw(args, env=None, timeout=60):
 
 def sh(*args, **kwargs):
     """Run a command; `  at file:line:col` panic location lines are dropped from stderr: the native backend prints
-    them in release builds, the C backend only with YERUX_LOCS/--debug (docs/PANIC_DIAGNOSTICS.md)."""
+    them in release builds; panic locations are controlled by YERUX_LOCS/--debug (docs/PANIC_DIAGNOSTICS.md)."""
     import re as _re
     r = _sh_raw(*args, **kwargs)
     if isinstance(r, tuple) and len(r) == 3 and isinstance(r[2], bytes):
@@ -175,7 +175,7 @@ def main():
     seed0 = a.seed if a.seed is not None else random.randrange(1 << 30)
     tmp = tempfile.mkdtemp(prefix="yerux_ord_")
     fz = Fuzz(tmp)
-    # calibrate: the message each panic kind produces in the C backend
+    # calibrate: the frozen expected message for each panic kind
     for kind, exprs in BAD.items():
         for ex in exprs:
             t = PRELUDE + "fn main() {\n" + SETUP + f"  print({ex})\n}}\n"

@@ -3,7 +3,7 @@
 
 Random stdin payloads (lines around the 65536-byte buffer boundary, CRLF, empty lines, invalid UTF-8,
 missing final newline, NUL bytes) are fed to a few fixed reader programs. Each program's stdout is compared
-between the C backend, native and native --no-opt, and against a Python model of the documented semantics
+between optimized and unoptimized native builds, and against a Python model of the documented semantics
 (docs/STDLIB_IO.md): a line has its `\\n` (and then one `\\r`) removed; invalid UTF-8 is an IoError value
 (the line is still consumed); `read_all` returns the rest of stdin or an IoError.
 Also `--native-debug-alloc` must end with live: 0.

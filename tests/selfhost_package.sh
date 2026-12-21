@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Package companion and the driver's lock/new/add/remove, on the native selfhost driver (no Rust compiler, no C backend,
-# no cc). `tests/selfhost_package.sh [DRIVER]`; the lock format is checked against the independent package tool.
+# Package companion and the driver's lock/new/add/remove, on the native selfhost driver (the selfhost driver uses no external compiler,
+# no system compiler). `tests/selfhost_package.sh [DRIVER]`; the lock format is checked against the independent package tool.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -191,7 +191,7 @@ fi
 "$seed" lock
 cmp yerux.lock "$tmp/head.lock"
 
-# Exercise editing through the installed driver, sharing format-1 locks with Rust.
+# Exercise editing through the installed driver, sharing format-1 locks with the frozen lock format.
 cd "$tmp"
 "$driver" new scaffold > "$tmp/created"
 grep -Fxq 'created project: scaffold' "$tmp/created"

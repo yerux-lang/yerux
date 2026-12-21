@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Native selfhost driver on local packages (no Rust compiler, no C backend, no cc): `selfhost_project.sh [DRIVER]`.
+# Native selfhost driver on local packages (the selfhost driver uses no external compiler): `selfhost_project.sh [DRIVER]`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 driver="$(realpath "${1:-${YERUX:-target/selfhost-native/yerux-self}}")"

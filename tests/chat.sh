@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# examples/real/chat: unit tests, then the server built on both backends. A fixed two-client session must match the
+# examples/real/chat: unit tests, then the server built on the native build. A fixed two-client session must match the
 # golden transcript inline below; 20 seeded random three-client sessions must match a Python model of the protocol;
-# the C and native transcripts must be identical; the client mode must match its golden. Prints "FAIL chat: ..." on
+# the the native build transcripts must be identical; the client mode must match its golden. Prints "FAIL chat: ..." on
 # failure. Only PIDs this script started are signalled.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 Y="${Y:-${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}}"
@@ -281,17 +281,17 @@ ERR unknown command
 OK bye
 EOF
 
-CB="$T/chat_c"; CN="$T/chat_n"
-"$Y" test examples/real/chat/tests.yx >"$T/t.out" 2>&1 || { tail -5 "$T/t.out"; fail "unit tests (C)"; }
+DEFAULT_BIN="$T/chat_default"; NATIVE_BIN="$T/chat_native"
+"$Y" test examples/real/chat/tests.yx >"$T/t.out" 2>&1 || { tail -5 "$T/t.out"; fail "unit tests"; }
 "$Y" test examples/real/chat/tests.yx --native >"$T/tn.out" 2>&1 || { tail -5 "$T/tn.out"; fail "unit tests (native)"; }
-"$Y" build examples/real/chat/main.yx -o "$CB" >"$T/bc.out" 2>&1 || { cat "$T/bc.out"; fail "build (C)"; }
-"$Y" build examples/real/chat/main.yx --native -o "$CN" >"$T/bn.out" 2>&1 || { cat "$T/bn.out"; fail "build (native)"; }
+"$Y" build examples/real/chat/main.yx -o "$DEFAULT_BIN" >"$T/default-build.out" 2>&1 || { cat "$T/default-build.out"; fail "build"; }
+"$Y" build examples/real/chat/main.yx --native -o "$NATIVE_BIN" >"$T/native-build.out" 2>&1 || { cat "$T/native-build.out"; fail "build (native)"; }
 
-"$CB" bogus >/dev/null 2>&1; [ $? -eq 2 ] || fail "usage error must exit 2"
-"$CB" client 127.0.0.1 notaport </dev/null >/dev/null 2>&1; [ $? -eq 2 ] || fail "bad port must exit 2"
+"$DEFAULT_BIN" bogus >/dev/null 2>&1; [ $? -eq 2 ] || fail "usage error must exit 2"
+"$DEFAULT_BIN" client 127.0.0.1 notaport </dev/null >/dev/null 2>&1; [ $? -eq 2 ] || fail "bad port must exit 2"
 
-for mode in c native; do
-  bin="$CB"; [ "$mode" = native ] && bin="$CN"
+for mode in default native; do
+  bin="$DEFAULT_BIN"; [ "$mode" = native ] && bin="$NATIVE_BIN"
 
   # the fixed two-client session, golden transcript
   port=$(python3 "$T/drive.py" freeport)
@@ -318,8 +318,8 @@ for mode in c native; do
 done
 
 for seed in $(seq 1 20); do
-  for mode in c native; do
-    bin="$CB"; [ "$mode" = native ] && bin="$CN"
+  for mode in default native; do
+    bin="$DEFAULT_BIN"; [ "$mode" = native ] && bin="$NATIVE_BIN"
     port=$(python3 "$T/drive.py" freeport)
     start_server "$bin" "$port" 3 "$T/srv_r_${mode}_$seed.out"
     srv=$SRV
@@ -328,7 +328,7 @@ for seed in $(seq 1 20); do
   done
   cmp -s "$T/rand_c_$seed.tr" "$T/rand_native_$seed.tr" || {
     diff "$T/rand_c_$seed.tr" "$T/rand_native_$seed.tr" | head
-    fail "seed $seed: C and native transcripts differ"
+    fail "seed $seed: the native build transcripts differ"
   }
 done
 

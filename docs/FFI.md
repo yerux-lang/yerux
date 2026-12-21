@@ -9,7 +9,7 @@ Status: experimental. Sections 1-5, 8 and 10 are design and research notes; sect
 | Native Linux x86-64 and AArch64; Windows PE with a Universal CRT subset | `@c struct`, struct by value, `view`/`mut` extern parameters |
 | | callbacks (`extern "C" fn` with a body), `#![forbid(unsafe)]`, the `ffi` capability, binding generator |
 
-`Ptr<T>` can be read, written and offset inside `unsafe` (`p.read()`, `p.write(v)`, `p.add(n)`, `p.sub(n)`, `p.offset_from(q)`, `p.addr()`, `Ptr<T>.from_addr(a)`; element types `Int`, `UInt64`, `UInt8`, `Ptr<..>`; null read/write panics; no bounds or alignment checks; no `*p` sugar or struct field access through a pointer yet), so C buffers can be filled and inspected without helper C code (`tests/ptr_rw.yx`). `extern "C" { fn ... }` declarations, `link "..."`, C scalar prototypes and direct calls work through the native backend. Linux native builds use eager ELF imports and pass scalar integers, pointers and floats through SysV on x86-64 and AAPCS64 on AArch64. An extern parameter declared as `Text` receives a pointer to NUL-terminated UTF-8 bytes for either a literal or a typed `Text` value. `Ptr<T>` is accepted as a raw C ABI parameter or result, and extern calls require a lexical `unsafe { ... }` block. The dynamic ELF writer maps code and read-only literals RX and loader metadata/GOT/runtime state RW in separate page-aligned `PT_LOAD`s, with a non-executable RW stack. Variadic declarations/calls (section 6.1) work on both native Linux targets. AArch64 imports require the corresponding glibc loader and shared libraries. AArch64 executables with both C imports and Yerux workers use pthreads so workers have libc TLS. Windows PE supports a small [Universal CRT subset](WINDOWS.md#current-cross-build-audit-and-wine-verification). A first-class `CString` helper remains unimplemented.
+`Ptr<T>` can be read, written and offset inside `unsafe` (`p.read()`, `p.write(v)`, `p.add(n)`, `p.sub(n)`, `p.offset_from(q)`, `p.addr()`, `Ptr<T>.from_addr(a)`; element types `Int`, `UInt64`, `UInt8`, `Ptr<..>`; null read/write panics; no bounds or alignment checks; no `*p` sugar or struct field access through a pointer yet), so native buffers can be filled and inspected without helper native code (`tests/ptr_rw.yx`). `extern "C" { fn ... }` declarations, `link "..."`, native scalar prototypes and direct calls work through the native backend. Linux native builds use eager ELF imports and pass scalar integers, pointers and floats through SysV on x86-64 and AAPCS64 on AArch64. An extern parameter declared as `Text` receives a pointer to NUL-terminated UTF-8 bytes for either a literal or a typed `Text` value. `Ptr<T>` is accepted as a raw native ABI parameter or result, and extern calls require a lexical `unsafe { ... }` block. The dynamic ELF writer maps code and read-only literals RX and loader metadata/GOT/runtime state RW in separate page-aligned `PT_LOAD`s, with a non-executable RW stack. Variadic declarations/calls (section 6.1) work on both native Linux targets. AArch64 imports require the corresponding glibc loader and shared libraries. AArch64 executables with both native imports and Yerux workers use pthreads so workers have libc TLS. Windows PE supports a small [Universal CRT subset](WINDOWS.md#current-cross-build-audit-and-wine-verification). A first-class `CString` helper remains unimplemented.
 
 ## 0. Conclusions up front
 
@@ -84,9 +84,9 @@ Sources for the Win64 column: Microsoft's x64 calling convention page. SysV and 
 - **Register allocation (N2).** Model every call as clobbering the caller-saved set of the *callee's* convention. Today every vreg lives in memory so this is trivially safe; it becomes a real constraint the day linear scan lands. Design the allocator with a per-call-site `clobber_mask` from the start.
 - **Frame layout.** Compute the frame so `rsp` is 16-aligned at every `call`; today that is only coincidentally right for our own runtime routines, which is the first bug FFI will expose (SSE `movaps` inside libc crashes on a misaligned stack, with a confusing SIGSEGV).
 - **Internal convention.** Use the SysV registers for our *own* functions too (cheap, makes extern calls and callbacks need no marshalling). On Win64, either use Win64 everywhere or generate a small thunk at each extern boundary. Do not invent a third convention until the allocator exists.
-- **Callee-saved registers.** If our code uses `rbx`, `r12-r15` it must save and restore them whenever it can be called from C. Our `_start` never returns (it ends in `exit`), so this does not bite until **callbacks** (C code calling into Yerux, e.g. a Wayland listener or `WndProc`) exist, which require the full callee-saved discipline.
+- **Callee-saved registers.** If our code uses `rbx`, `r12-r15` it must save and restore them whenever it can be called from native. Our `_start` never returns (it ends in `exit`), so this does not bite until **callbacks** (native code calling into Yerux, e.g. a Wayland listener or `WndProc`) exist, which require the full callee-saved discipline.
 - **Floats.** Today `Int`/`Bool` only. FFI needs `Float32/64` with SSE2 encodings, xmm allocation classes, and `cvt*` instructions. This is the biggest compiler prerequisite, larger than the ELF part.
-- **Sized integers.** A C `int` is 32 bits; passing `Int` (64-bit) in `edi` works for arguments (upper bits ignored) but **return values** need explicit sign/zero extension of `eax`. Add `Int8/16/32`, `UInt8/16/32/64` (and `USize`) before FFI.
+- **Sized integers.** A native `int` is 32 bits; passing `Int` (64-bit) in `edi` works for arguments (upper bits ignored) but **return values** need explicit sign/zero extension of `eax`. Add `Int8/16/32`, `UInt8/16/32/64` (and `USize`) before FFI.
 - **Struct by value.** Implement SysV classification once (about 150 lines), restrict v1 to structs <= 16 bytes or pass-by-pointer; Vulkan, Wayland and Cocoa mostly use pointers to structs (but `CGRect`/`NSPoint` are by value in Cocoa).
 - **Stack probing.** Needed on Windows (guard-page protocol) and advisable on Linux for large frames once we have stack arrays.
 
@@ -97,7 +97,7 @@ Sources for the Win64 column: Microsoft's x64 calling convention page. SysV and 
 - Run-time loading: import `LoadLibraryW`/`GetProcAddress` from `kernel32.dll` (the only DLL every process has), then load `vulkan-1.dll` optionally.
 - ASLR: set `DYNAMIC_BASE` and emit `.reloc`, or clear the flag and use a fixed `ImageBase`. Fixed is fine for a first version; modern Windows still loads it.
 - x64 unwinding: functions that are not leaf need `.pdata` `RUNTIME_FUNCTION` + `UNWIND_INFO` so exceptions, debuggers and some Windows internals can walk our stack. Required once we have callbacks through system code (window procedures) and for crash dumps.
-- **Libc-free viability: no, with a twist.** `kernel32.dll` is the stable boundary (it exports `ExitProcess`, `WriteFile`, `VirtualAlloc`, `CreateThread`, `LoadLibrary`...) and there is no CRT requirement: a Win64 program can avoid the C runtime entirely. Raw `syscall` instructions into the kernel are unsupported: syscall numbers change between Windows builds. So Windows is "libc-free, **not** kernel32-free". This is easier than macOS.
+- **Libc-free viability: no, with a twist.** `kernel32.dll` is the stable boundary (it exports `ExitProcess`, `WriteFile`, `VirtualAlloc`, `CreateThread`, `LoadLibrary`...) and there is no CRT requirement: a Win64 program can avoid the native runtime entirely. Raw `syscall` instructions into the kernel are unsupported: syscall numbers change between Windows builds. So Windows is "libc-free, **not** kernel32-free". This is easier than macOS.
 
 ## 4. macOS and iOS: Mach-O and dyld
 
@@ -106,7 +106,7 @@ Sources for the Win64 column: Microsoft's x64 calling convention page. SysV and 
 - **Code signing is mandatory on Apple Silicon**: the kernel kills unsigned arm64 binaries; an ad-hoc signature (a hash-only `CS_SuperBlob`) is enough for local runs. Our writer must produce a code directory (SHA-256 per 4 KB/16 KB page). The format is documented in XNU headers; open-source tools (e.g. `rcodesign`) show it can be done without Xcode. Distribution needs a paid Developer ID and notarisation; iOS needs provisioning profiles and Apple's signing even for device testing.
 - Page size is 16 KB on arm64, 4 KB on x86-64. Segments must be page-aligned accordingly.
 - **Libc-free viability: no.** Apple documents `libSystem` as the only stable kernel interface; syscall numbers and conventions are private and have changed. Static executables are unsupported (no `crt0`, no kernel support for fully static binaries). Go moved macOS to libSystem for this reason (golang/go#36435). On iOS, additionally: no JIT/executable-page creation for apps in the store (affects hot reload), no `fork`.
-- Frameworks are Objective-C/Swift APIs. Calling Cocoa/UIKit/Metal from Yerux requires an **Objective-C runtime bridge**: `objc_getClass`, `sel_registerName`, and `objc_msgSend` (call it by casting to the right function pointer type; on x86-64 struct returns use `objc_msgSend_stret`, on arm64 there is no stret). Defining a subclass of `NSView` or an app delegate needs `objc_allocateClassPair` + `class_addMethod` + callback thunks. Metal is an ObjC protocol API (no C ABI), so it goes through this bridge too. Estimated cost: 1.5-2 person-months for a typed bridge generator plus a hand-written subset of AppKit/Metal bindings.
+- Frameworks are Objective-native/Swift APIs. Calling Cocoa/UIKit/Metal from Yerux requires an **Objective-native runtime bridge**: `objc_getClass`, `sel_registerName`, and `objc_msgSend` (call it by casting to the right function pointer type; on x86-64 struct returns use `objc_msgSend_stret`, on arm64 there is no stret). Defining a subclass of `NSView` or an app delegate needs `objc_allocateClassPair` + `class_addMethod` + callback thunks. Metal is an ObjC protocol API (no native ABI), so it goes through this bridge too. Estimated cost: 1.5-2 person-months for a typed bridge generator plus a hand-written subset of AppKit/Metal bindings.
 - dyld shared cache: since macOS 11 system dylibs are not files on disk; linking still works by install name, which is all we need, but a tool that wants to *read* symbols from system libraries must use the cache. We never need to.
 
 ## 5. Android and iOS in one paragraph each
@@ -133,10 +133,10 @@ extern "C" optional from linux "libvulkan.so.1", windows "vulkan-1.dll" {
     fn vkGetInstanceProcAddr(instance: Ptr<Void>, name: Ptr<CChar>) -> RawFn
 }
 
-// A C layout struct for FFI.
+// A native layout struct for FFI.
 @c struct Rect { x: Float32, y: Float32, w: Float32, h: Float32 }
 
-// Callbacks into Yerux: gets a C-ABI thunk.
+// Callbacks into Yerux: gets a native-ABI thunk.
 extern "C" fn on_ping(data: Ptr<Void>, serial: UInt32) { ... }
 let cb: RawFn = on_ping            // taking the address of an extern "C" fn
 
@@ -147,10 +147,10 @@ unsafe { write(1, msg.as_ptr(), msg.len()) }
 Design points:
 
 - **`from <os> "lib"`** replaces linker flags; the compiler records DT_NEEDED / import entries / `LC_LOAD_DYLIB` per target from this one place. `optional` switches from link-time to run-time resolution and makes lookups return `Option`-like failure (`extern lib handle.is_loaded()`).
-- **Names are C names** by default; `@link_name("vkCreateInstance")` renames when a Yerux-style name is wanted.
+- **Names are native names** by default; `@link_name("vkCreateInstance")` renames when a Yerux-style name is wanted.
 - **`Ptr<T>`** is the only pointer type in the language. It has no borrow semantics, can be null, can be cast, and its dereference exists only inside `unsafe`. It cannot be stored where the ownership model would require a drop (a `Ptr` has no drop glue). This keeps rule 3 (borrows are second-class, no lifetimes) intact: safe code never sees a pointer; `view`/`mut` parameters lower to `Ptr` only at the call into `extern`.
-- **Ownership across the boundary:** passing `view T` / `mut T` of a `@c struct` to an extern function lends a pointer for the call only. `move`-ing a Yerux value into C is only allowed through an explicit `Handle` wrapper whose drop calls the library's destroy function (e.g. `vkDestroyDevice`), written by the binding author with `unsafe`.
-- **Strings:** A proposed `CStr` type (literal `c"..."`) and an allocating `to_cstr` would cover owned C string buffers.
+- **Ownership across the boundary:** passing `view T` / `mut T` of a `@c struct` to an extern function lends a pointer for the call only. `move`-ing a Yerux value into native is only allowed through an explicit `Handle` wrapper whose drop calls the library's destroy function (e.g. `vkDestroyDevice`), written by the binding author with `unsafe`.
+- **Strings:** A proposed `CStr` type (literal `c"..."`) and an allocating `to_cstr` would cover owned native string buffers.
 - **Errors:** extern calls return raw codes. Safe wrappers written in Yerux can convert `VkResult` etc. into `Result<T, E>`.
 
 ### 6.1 Variadic calls (implemented)
@@ -163,7 +163,7 @@ extern "C" {
 ```
 
 - `...` must be the last entry of an `extern "C"` declaration and needs at least one fixed parameter. It is rejected anywhere else.
-- Fixed parameters are checked like any extern parameter. Each extra argument must be an integer type, `Bool`, `Char`, `Float`, `Float32`, `Text` or `Ptr<T>`; aggregates, `String`, lists and borrowed values are an error. `Float32` is promoted to `Float` (a C `float` never travels through `...`); narrower integers are passed as full 64-bit words, which satisfies the C default promotions for `%d`/`%u`/`%c`. Use `%d` for `Int32`. For 64-bit values, match the modifier to the C type and platform. Windows C `long` is 32 bits.
+- Fixed parameters are checked like any extern parameter. Each extra argument must be an integer type, `Bool`, `Char`, `Float`, `Float32`, `Text` or `Ptr<T>`; aggregates, `String`, lists and borrowed values are an error. `Float32` is promoted to `Float` (a native `float` never travels through `...`); narrower integers are passed as full 64-bit words, which satisfies the native default promotions for `%d`/`%u`/`%c`. Use `%d` for `Int32`. For 64-bit values, match the modifier to the native type and platform. Windows native `long` is 32 bits.
 - Linux x86-64: SysV. Integers go to `rdi rsi rdx rcx r8 r9`, doubles to `xmm0-7`, the rest to the stack in 8-byte slots (reserved in a multiple of 16 so `rsp` is aligned at the call), and `al` is set to the number of vector registers used (at most 8) before every extern call. Every function containing an extern call keeps a frame so the stack is 16-byte aligned.
 - Linux AArch64 uses AAPCS64. Windows PE supports variadic `snprintf` through the Universal CRT. Win64 places the first four arguments in positional registers with home slots and duplicates floating-point varargs in the associated integer registers. Later arguments occupy eight-byte stack slots.
 - Tests: `tests/ffi_variadic.yx` (snprintf/printf, output checked against the expected text), `tests/e50-e53_ffi_variadic_*.yx` (errors), `tests/ffi_native.sh` (custom `va_arg` library, register/stack split).
@@ -185,7 +185,7 @@ The design has two orthogonal checks. Only the first exists.
    Today any dependency can declare `extern` blocks and use `unsafe`, and a `[capabilities]` manifest
    section is ignored. See CAPABILITIES.md.
 
-A fully memory-safe FFI is not possible (C is not checkable); today the guarantee is only that `extern`
+A fully memory-safe FFI is not possible (native is not checkable); today the guarantee is only that `extern`
 calls and raw-pointer accesses are lexically marked with `unsafe`.
 
 ## 8. Staged plan and effort
@@ -197,13 +197,13 @@ Estimates are person-weeks for one experienced compiler engineer who already wro
 | F0 | `Int32/UInt8/...`, `Ptr<T>`, `unsafe`, `Float64` + SSE2, call lowering for > 6 args and float args, 16-byte stack alignment audit | N2/N3 | 5-7 wk |
 | F1 | Dynamic ELF writer (section 9), `extern` parsing + checking, indirect call via GOT; `write` and `exit` from libc | F0 | 2-3 wk |
 | F2 | `dlopen`/`dlsym` wrapper, `optional` libs, function-pointer tables; first Vulkan loader call (`vkEnumerateInstanceVersion`) | F1 | 1-2 wk |
-| F3 | Callbacks (C-ABI thunks, callee-saved save/restore), SysV struct classification for <= 16 byte structs | F1, allocator | 2-3 wk |
+| F3 | Callbacks (native-ABI thunks, callee-saved save/restore), SysV struct classification for <= 16 byte structs | F1, allocator | 2-3 wk |
 | F4 | PIE/`ET_DYN` + `RELATIVE`, `DT_GNU_HASH`, `DT_SONAME`, shared-object output, `PT_GNU_STACK`, section headers + DWARF stubs | F1 | 3-4 wk |
 | F5 | Windows PE writer: imports, `.pdata`, Win64 convention + shadow space + stack probes, `LoadLibrary` | F0-F3 | 5-7 wk |
 | F6 | aarch64 backend + AAPCS64 (own work item N4; dominant cost) | N2/N3 | 20-26 wk |
 | F7 | Mach-O writer (x86-64 and arm64): load commands, chained fixups, ad-hoc code signature; ObjC bridge (`objc_msgSend`, class definition) | F5-style, F6 | 10-14 wk |
 | F8 | Android `.so` + APK packager + JNI table; iOS bundle + signing | F4, F6, F7 | 10-14 wk |
-| F9 | Binding generator from C headers/Vulkan `vk.xml`/Wayland XML (generates `extern` blocks) | F1 | 3-4 wk (Vulkan registry parsing is easy; C header parsing is not, hand-write what is needed) |
+| F9 | Binding generator from native headers/Vulkan `vk.xml`/Wayland XML (generates `extern` blocks) | F1 | 3-4 wk (Vulkan registry parsing is easy; native header parsing is not, hand-write what is needed) |
 
 Linux x86-64 (F0-F4): **about 3 person-months**. All platforms: about **1.2-1.6 person-years**, dominated by the aarch64 backend and Apple signing/ObjC.
 

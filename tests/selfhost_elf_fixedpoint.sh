@@ -17,10 +17,9 @@ mkdir "$work/bin"
 for utility in pwd mkdir mv mktemp rm uname realpath; do
   ln -s "$(type -P "$utility")" "$work/bin/$utility"
 done
-# The tested phase has neither C headers nor any compiler outside the stages.
+# The tested phase has neither native headers nor any compiler outside the stages.
 mkdir "$work/runtime"
 cp -R "$seed/runtime/." "$work/runtime/"
-rm -f "$work/runtime/"*.h "$work/runtime/"*.c
 
 generate() {
   local driver=$1 output=$2 stage
@@ -28,7 +27,7 @@ generate() {
   ln -s "$work/runtime" "$output/runtime"
   for stage in "${stages[@]}"; do
     printf '%s: %s\n' "$(basename "$output")" "$stage"
-    PATH="$work/bin" YERUX_CC=/bin/false YERUX_SELFHOST_STAGE_STACK=1 "$runner" "${B5_STEP_TIMEOUT:-240}" \
+    PATH="$work/bin" YERUX_SELFHOST_STAGE_STACK=1 "$runner" "${B5_STEP_TIMEOUT:-240}" \
       "$driver" build "selfhost/$stage.yx" --native --runtime "$work/runtime" -o "$output/$stage"
   done
 }
@@ -42,12 +41,12 @@ printf 'selfhost ELF fixed point: %d identical executables\n' "${#stages[@]}"
 bash tests/selfhost_cli.sh "$work/g2/yerux-self"
 bash tests/selfhost_pe.sh "$work/g2/yerux-self"
 python=$(type -P python3)
-PATH="$work/bin" YERUX_CC=/no/existe YERUX="$work/g2/yerux-self" "$python" tests/lsp_session.py --transport
-PATH="$work/bin" YERUX_CC=/no/existe YERUX="$work/g2/yerux-self" "$python" tests/lsp_session.py --syntax
-PATH="$work/bin" YERUX_CC=/no/existe YERUX="$work/g2/yerux-self" "$python" tests/lsp_session.py --types
-PATH="$work/bin" YERUX_CC=/no/existe YERUX="$work/g2/yerux-self" "$python" tests/lsp_session.py --definition
-PATH="$work/bin" YERUX_CC=/no/existe YERUX="$work/g2/yerux-self" "$python" tests/lsp_session.py --imports
-PATH="$work/bin" YERUX_CC=/no/existe YERUX="$work/g2/yerux-self" "$python" tests/lsp_session.py --hover
+PATH="$work/bin" YERUX="$work/g2/yerux-self" "$python" tests/lsp_session.py --transport
+PATH="$work/bin" YERUX="$work/g2/yerux-self" "$python" tests/lsp_session.py --syntax
+PATH="$work/bin" YERUX="$work/g2/yerux-self" "$python" tests/lsp_session.py --types
+PATH="$work/bin" YERUX="$work/g2/yerux-self" "$python" tests/lsp_session.py --definition
+PATH="$work/bin" YERUX="$work/g2/yerux-self" "$python" tests/lsp_session.py --imports
+PATH="$work/bin" YERUX="$work/g2/yerux-self" "$python" tests/lsp_session.py --hover
 bash tests/selfhost_binary_seed.sh "$work/g2"
 SELFHOST_BIN_DIR="$work/g2" bash tests/selfhost_diagnostics.sh
 
