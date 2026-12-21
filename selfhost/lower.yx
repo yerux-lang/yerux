@@ -21,6 +21,7 @@ import backend.optimize
 import backend.ranges
 import opt_sroa
 import opt_loops
+import opt_select
 import front.locals
 import check.type_terms
 import check.comptime
@@ -10228,6 +10229,7 @@ fn main() {
   if (optimized || native_opt) && !debug && env.get_or("YERUX_NO_LOOPS", "") != "1" && env.get_or("YERUX_NO_UNROLL", "") != "1" {
     opt_loops.unroll(result)
   }
+  if (optimized || native_opt) && !debug && env.get_or("YERUX_NO_SELECT", "") != "1" { opt_select.run(result) }
   if optimized { optimize.run(result) }
   if (optimized || native_opt) && !debug && env.get_or("YERUX_NO_LOOPS", "") != "1" && env.get_or("YERUX_NO_ROTATE", "") != "1" {
     opt_loops.rotate(result)

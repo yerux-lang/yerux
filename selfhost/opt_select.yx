@@ -1,0 +1,258 @@
+// If-conversion on the non-SSA IR: a branch whose arms only compute a few values from registers becomes straight-line
+// code ending in `select` (cmov). A branch on unpredictable data costs a pipeline flush per miss; the select costs one
+// cycle either way.
+//
+//   Br(t, Y, J)  with  Y: d = e; Jmp(J)            ->   x = e; d = select t ? x : d
+//   Br(t, Y, N)  with  Y: d = e; Jmp(J), N: d = f; Jmp(J)   ->   x = e; y = f; d = select t ? x : y
+//
+// The arms are only taken when each of their instructions is arithmetic that cannot fail and writes nothing but its
+// register, and the arm block is entered from that branch only. Every instruction of an arm then runs on both paths,
+// which changes nothing observable: it cannot panic, and its results go to fresh registers that only the selects read.
+//
+// Environment: YERUX_NO_SELECT=1 turns the pass off (see lower.yx).
+import backend.optimize
+import ir
+
+// instructions in one arm
+const MAX_ARM: Int = 3
+
+fn quiet_arm(i: view ir.Inst) -> Bool {
+  match i.kind {
+    Const | Mov | Not => { return true }
+    Binary => {
+      return i.name == "Eq" || i.name == "Ne" || i.name == "Lt" || i.name == "Le" || i.name == "Gt" ||
+        i.name == "Ge" || i.name == "AddU" || i.name == "SubU" || i.name == "MulU" || i.name == "WAdd" ||
+        i.name == "WSub" || i.name == "WMul"
+    }
+    _ => { return false }
+  }
+}
+
+fn arm_ok(block: view ir.Block) -> Bool {
+  if block.insts.len() > MAX_ARM { return false }
+  for i in block.insts { if !quiet_arm(i) { return false } }
+  return true
+}
+
+// the block an arm jumps to, -1 when it does not end in a plain jump
+fn arm_exit(block: view ir.Block) -> Int {
+  match block.term {
+    Jump(to) => { return to }
+    _ => { return -1 }
+  }
+}
+
+fn copy_inst(i: view ir.Inst) -> ir.Inst {
+  var args = List<Int>.new()
+  for r in i.args { args.push(r) }
+  return ir.Inst { kind: i.kind, d: i.d, a: i.a, b: i.b, c: i.c, n: i.n, name: String.from(i.name), args: move args }
+}
+
+fn copy_arm(block: view ir.Block) -> List<ir.Inst> {
+  var out = List<ir.Inst>.new()
+  for i in block.insts { out.push(copy_inst(i)) }
+  return out
+}
+
+fn plain(kind: ir.Kind, d: Int, a: Int, b: Int, c: Int) -> ir.Inst {
+  return ir.Inst { kind: kind, d: d, a: a, b: b, c: c, n: 0, name: String.new(), args: List<Int>.new() }
+}
+
+fn lookup(from: view List<Int>, to: view List<Int>, r: Int) -> Int {
+  var k = from.len()
+  while k > 0 {
+    k = k - 1
+    if from.at(k) == r { return to.at(k) }
+  }
+  return r
+}
+
+// Appends the instructions of `arm` to `out`, their results in fresh registers. `dests` lists the registers the arm
+// writes and `finals` the fresh register that holds the last value of each.
+fn emit_arm(f: mut ir.Function, arm: view List<ir.Inst>, out: mut List<ir.Inst>, dests: mut List<Int>, finals: mut List<Int>) {
+  var from = List<Int>.new()
+  var to = List<Int>.new()
+  for i in arm {
+    var c = copy_inst(i)
+    if c.a >= 0 { c.a = lookup(from, to, c.a) }
+    if c.b >= 0 { c.b = lookup(from, to, c.b) }
+    let fresh = f.registers
+    f.registers = f.registers + 1
+    from.push(i.d)
+    to.push(fresh)
+    c.d = fresh
+    out.push(move c)
+  }
+  for k in 0..from.len() {
+    var seen = false
+    for j in 0..dests.len() { if dests.at(j) == from.at(k) { seen = true } }
+    if seen { continue }
+    dests.push(from.at(k))
+    finals.push(lookup(from, to, from.at(k)))
+  }
+}
+
+fn convert(f: mut ir.Function, b: Int, test: Int, yes: Int, no: Int, join: Int, use_yes: Bool, use_no: Bool) {
+  var out = List<ir.Inst>.new()
+  var yd = List<Int>.new()
+  var yf = List<Int>.new()
+  var nd = List<Int>.new()
+  var nf = List<Int>.new()
+  if use_yes {
+    let arm = copy_arm(f.blocks.at(yes))
+    emit_arm(f, arm, out, yd, yf)
+  }
+  if use_no {
+    let arm = copy_arm(f.blocks.at(no))
+    emit_arm(f, arm, out, nd, nf)
+  }
+  var all = List<Int>.new()
+  for r in yd { all.push(r) }
+  for r in nd {
+    var seen = false
+    for q in all { if q == r { seen = true } }
+    if !seen { all.push(r) }
+  }
+  // the selects read the test after earlier selects may have written their registers
+  var guard = test
+  for r in all {
+    if r == test {
+      guard = f.registers
+      f.registers = f.registers + 1
+      out.insert(0, plain(ir.Kind.Mov, guard, test, -1, -1))
+      break
+    }
+  }
+  for r in all {
+    let on = lookup(yd, yf, r)
+    let off = lookup(nd, nf, r)
+    out.push(plain(ir.Kind.Select, r, guard, on, off))
+  }
+  // The arm goes in front of the comparison that made the test when it does not read it, so that the comparison and the
+  // selects are adjacent (the code generator then reuses the flags of the comparison).
+  var at = f.blocks.at(b).insts.len()
+  // location marks after the comparison stay where they are
+  while at > 0 && f.blocks.at(b).insts.at(at - 1).kind == ir.Kind.Loc { at = at - 1 }
+  var first_select = 0
+  while first_select < out.len() && out.at(first_select).kind != ir.Kind.Select { first_select = first_select + 1 }
+  var reads_test = false
+  for k in 0..first_select {
+    if out.at(k).a == test || out.at(k).b == test { reads_test = true }
+  }
+  if at > 0 && f.blocks.at(b).insts.at(at - 1).d == test && guard == test && !reads_test {
+    var pos = at - 1
+    for k in 0..first_select {
+      f.blocks.at(b).insts.insert(pos, copy_inst(out.at(k)))
+      pos = pos + 1
+    }
+    // the comparison is now at `pos`; the selects follow it directly
+    pos = pos + 1
+    for k in first_select..out.len() {
+      f.blocks.at(b).insts.insert(pos, copy_inst(out.at(k)))
+      pos = pos + 1
+    }
+  } else {
+    for i in out { f.blocks.at(b).insts.push(copy_inst(i)) }
+  }
+  f.blocks.at(b).term = ir.Term.Jump(join)
+}
+
+fn convert_function(f: mut ir.Function) -> Int {
+  var preds = List<Int>.new()
+  for b in 0..f.blocks.len() { preds.push(0) }
+  preds.set(0, 1)
+  for b in 0..f.blocks.len() {
+    match f.blocks.at(b).term {
+      Jump(to) => { preds.set(to, preds.at(to) + 1) }
+      Branch(_, yes, no) => {
+        preds.set(yes, preds.at(yes) + 1)
+        preds.set(no, preds.at(no) + 1)
+      }
+      _ => {}
+    }
+  }
+  var done = 0
+  for b in 0..f.blocks.len() {
+    var test = 0
+    var yes = 0
+    var no = 0
+    match f.blocks.at(b).term {
+      Branch(t, y, n) => {
+        test = t
+        yes = y
+        no = n
+      }
+      _ => { continue }
+    }
+    if yes == no || yes == b || no == b { continue }
+    let yes_ok = preds.at(yes) == 1 && arm_ok(f.blocks.at(yes))
+    let no_ok = preds.at(no) == 1 && arm_ok(f.blocks.at(no))
+    let yes_exit = if yes_ok { arm_exit(f.blocks.at(yes)) } else { -1 }
+    let no_exit = if no_ok { arm_exit(f.blocks.at(no)) } else { -1 }
+    if yes_ok && yes_exit == no {
+      convert(f, b, test, yes, no, no, true, false)
+      done = done + 1
+    } else if no_ok && no_exit == yes {
+      convert(f, b, test, yes, no, yes, false, true)
+      done = done + 1
+    } else if yes_ok && no_ok && yes_exit >= 0 && yes_exit == no_exit && yes_exit != yes && yes_exit != no && yes_exit != b {
+      convert(f, b, test, yes, no, yes_exit, true, true)
+      done = done + 1
+    }
+  }
+  return done
+}
+
+// A block that ends in a jump to a block nothing else enters takes that block's instructions over.
+fn merge_chains(f: mut ir.Function) {
+  var preds = List<Int>.new()
+  for b in 0..f.blocks.len() { preds.push(0) }
+  preds.set(0, 1)
+  for b in 0..f.blocks.len() {
+    match f.blocks.at(b).term {
+      Jump(to) => { preds.set(to, preds.at(to) + 1) }
+      Branch(_, yes, no) => {
+        preds.set(yes, preds.at(yes) + 1)
+        preds.set(no, preds.at(no) + 1)
+      }
+      _ => {}
+    }
+  }
+  for b in 0..f.blocks.len() {
+    if preds.at(b) == 0 { continue }
+    while true {
+      var next = -1
+      match f.blocks.at(b).term {
+        Jump(to) => { next = to }
+        _ => {}
+      }
+      if next < 0 || next == b || next == 0 || preds.at(next) != 1 { break }
+      var moved = List<ir.Inst>.new()
+      while f.blocks.at(next).insts.len() > 0 { moved.push(f.blocks.at(next).insts.pop()) }
+      while moved.len() > 0 { f.blocks.at(b).insts.push(moved.pop()) }
+      f.blocks.at(b).term = copy_term(f.blocks.at(next).term)
+      f.blocks.at(next).term = ir.Term.Unreachable
+      preds.set(next, 0)
+    }
+  }
+}
+
+fn copy_term(t: view ir.Term) -> ir.Term {
+  match t {
+    Jump(to) => { return ir.Term.Jump(to) }
+    Branch(test, yes, no) => { return ir.Term.Branch(test, yes, no) }
+    Return(r) => { return ir.Term.Return(r) }
+    Unreachable => { return ir.Term.Unreachable }
+  }
+}
+
+pub fn run(p: mut ir.Program) {
+  for k in 0..p.functions.len() {
+    // the arms that were folded away are unreachable now
+    if convert_function(p.functions.at(k)) > 0 {
+      optimize.prune(p.functions.at(k))
+      merge_chains(p.functions.at(k))
+      optimize.prune(p.functions.at(k))
+    }
+  }
+}
