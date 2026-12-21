@@ -2,6 +2,13 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
+## Unreleased
+
+- Loop pass: unswitching of loops on an invariant branch, removal of overflow checks from arithmetic that the guard of a
+  counted loop proves small (spectral_norm 193 to 161 ms), a folded guard for literal bounds and rotation of loops with
+  longer latches (fannkuch 262 to 253, matmul 177 to 173). `YERUX_NO_UNSWITCH=1`, `YERUX_NO_MAGNITUDE=1` and
+  `YERUX_NO_GUARD_FOLD=1` turn them off; the optimizer fuzzer gained cases and modes for each.
+
 ## 3.2.1
 
 - `std.http` rejects a malformed status line from a hostile server (`-12`, `+20`) with `InvalidData`.

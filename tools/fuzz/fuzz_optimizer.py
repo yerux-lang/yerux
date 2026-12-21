@@ -13,9 +13,10 @@ MAX = (1 << 63) - 1
 BOUNDS = "index out of range"
 CASES = ("safe", "negative", "past", "stale", "after", "other", "reset",
          "offset", "empty", "skip", "max", "overflow", "sub", "mul", "array", "grow",
-         "hoist", "trap", "bounds", "unroll")
-MODES = ("default", "NO_SROA", "NO_INLINE", "NO_RANGES", "NO_LOOPS", "direct")
-LOOP_CASES = ("hoist", "trap", "bounds", "unroll")
+         "hoist", "trap", "bounds", "unroll", "guard", "guard", "switch", "mag")
+MODES = ("default", "NO_SROA", "NO_INLINE", "NO_RANGES", "NO_LOOPS", "NO_VERSION", "NO_GUARD_FOLD",
+         "NO_ROTATE", "NO_UNSWITCH", "NO_MAGNITUDE", "direct")
+LOOP_CASES = ("hoist", "trap", "bounds", "unroll", "guard", "switch", "mag")
 
 
 def generate_loop(seed, kind):
@@ -84,6 +85,99 @@ def generate_loop(seed, kind):
                 output.append(s)
             if panic:
                 break
+        if not panic:
+            output.append(s)
+    elif kind == "guard":
+        # a counted loop up to a variable limit (versioned with a guard): the failing iteration must not move
+        n = rng.choice([1, 2, 5, 63, 64, 65, 70, 130, 300])
+        delta = rng.choice([-2, -1, 0, 0, 0, 1, 2])
+        rows, stride, base = rng.randrange(1, 4), rng.randrange(0, 4), rng.randrange(-2, 3)
+        start = rng.randrange(0, 3)
+        scale = rng.choice([1, 1, 1 << 55])
+        every = rng.choice([1, 7, 50])
+        xs = [k * 3 - 5 for k in range(n)]
+        limit = n + delta
+        lines += ["  var xs = List<Int>.new()", f"  for k in 0..{n} {{ xs.push(k * 3 - 5) }}",
+                  f"  let m = xs.len() + {delta}", "  var s = 0", "  var i = 0", f"  while i < {rows} {{",
+                  f"    var k = {start}", "    while k < m {",
+                  f"      s = s + xs.at(i * {stride} + k + {base}) * {scale}",
+                  f"      if k % {every} == 0 {{ print(s) }}", "      k = k + 1", "    }", "    i = i + 1", "  }",
+                  "  print(s)"]
+        s = 0
+        for i in range(rows):
+            for k in range(start, limit):
+                idx = i * stride + k + base
+                if not 0 <= idx < n:
+                    panic = BOUNDS
+                    break
+                if not -MAX - 1 <= xs[idx] * scale <= MAX:
+                    panic = "integer overflow in multiplication"
+                    break
+                s += xs[idx] * scale
+                if not -MAX - 1 <= s <= MAX:
+                    panic = "integer overflow in addition"
+                    break
+                if k % every == 0:
+                    output.append(s)
+            if panic:
+                break
+        if not panic:
+            output.append(s)
+    elif kind == "switch":
+        # a branch on a value that the loop does not write: the loop runs in two copies and fails where it did
+        n = rng.choice([3, 8, 64, 90])
+        flags = rng.sample([True, False], 2)
+        scale = rng.choice([1, 3, 1 << 56])
+        base = rng.randrange(0, 3)
+        lines = ["fn run(flag: Bool, xs: view List<Int>, m: Int) -> Int {", "  var s = 0", "  var k = 0", "  while k < m {",
+                  f"    let v = xs.at(k + {base})", f"    if flag {{ s = s + v * {scale} }} else {{ s = s - v }}",
+                  "    k = k + 1", "  }", "  return s", "}", "fn main() {", "  var xs = List<Int>.new()",
+                  f"  for k in 0..{n} {{ xs.push(k * 5 - 7) }}", "  let m = xs.len() - 1"]
+        for flag in flags:
+            lines.append(f"  print(run(xs.len() % 2 == {1 if flag else 0}, xs, m))")
+        xs = [k * 5 - 7 for k in range(n)]
+        for flag in flags:
+            on = (n % 2 == 1) if flag else (n % 2 == 0)
+            total = 0
+            for k in range(n - 1):
+                if not 0 <= k + base < n:
+                    panic = BOUNDS
+                    break
+                v = xs[k + base]
+                if on:
+                    if not -MAX - 1 <= v * scale <= MAX:
+                        panic = "integer overflow in multiplication"
+                        break
+                    total += v * scale
+                else:
+                    total -= v
+                if not -MAX - 1 <= total <= MAX:
+                    panic = "integer overflow in " + ("addition" if on else "subtraction")
+                    break
+            if panic:
+                break
+            output.append(total)
+    elif kind == "mag":
+        # sums of products of a loop counter and a value: bounded (no overflow checks) only when the guard holds
+        shift = rng.choice([0, 3, 20, 27, 28, 31, 32])
+        m = rng.choice([70, 100, 130])
+        every = rng.choice([1, 9, 40])
+        lines += ["  var xs = List<Int>.new()", f"  for k in 0..{m} {{ xs.push(k) }}", "  let m = xs.len()",
+                  f"  let i = xs.at(0) + {1 << shift}", "  var s = 0", "  var k = 0", "  while k < m {",
+                  "    let t = (i + k) * (i + k + 1) / 2", "    s = s + t",
+                  f"    if k % {every} == 0 {{ print(s) }}", "    k = k + 1", "  }", "  print(s)"]
+        i, s = 1 << shift, 0
+        for k in range(m):
+            a = (i + k) * (i + k + 1)
+            if a > MAX:
+                panic = "integer overflow in multiplication"
+                break
+            s += a // 2
+            if s > MAX:
+                panic = "integer overflow in addition"
+                break
+            if k % every == 0:
+                output.append(s)
         if not panic:
             output.append(s)
     else:

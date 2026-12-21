@@ -1,0 +1,24 @@
+// mode: run
+// A branch on a value that the loop never writes: the loop runs in two copies. Both copies compute the same values,
+// and the one with a guard that fails (the original loop) still stops at the same iteration with the same message.
+fn weigh(flag: Bool, xs: view List<Int>, n: Int, scale: Int) -> Int {
+  var s = 0
+  var k = 0
+  while k < n {
+    let v = xs.get(k)
+    if flag { s = s + v * scale } else { s = s - v }
+    k = k + 1
+  }
+  return s
+}
+
+fn main() {
+  var xs = List<Int>.new()
+  for t in 0..100 { xs.push(t * 3 - 50) }
+  print(weigh(true, xs, 100, 2))
+  print(weigh(false, xs, 100, 2))
+  print(weigh(true, xs, 0, 2))
+  print(weigh(false, xs, 70, 1))
+  print(weigh(true, xs, 100, 72057594037927936))
+  print("unreachable")
+}

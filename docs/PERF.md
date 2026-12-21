@@ -6,6 +6,12 @@ The loop pass (`selfhost/opt_loops.yx`, off with `YERUX_NO_LOOPS=1`) shares load
 
 The loop pass also rotates small loops (the test of the header is copied to the end of the body; `YERUX_NO_ROTATE=1`) and replaces the product of a counter and a loop invariant by a running value that grows by addition (`YERUX_NO_REDUCE=1`). Only the wrapping operations take part, so neither can change a result or move a panic. Code layout matters on some CPUs: moving a hot loop by a few bytes changed one benchmark by 20 percent in either direction, so compare more than one program.
 
+Three more steps of the loop pass keep the same rule (a failing check fails in the same iteration, with the same message and position):
+
+- Unswitching (`YERUX_NO_UNSWITCH=1`): a small innermost loop with a branch on a register that the loop never writes runs in two copies chosen once in front of them, so the branch disappears from each copy.
+- Magnitude bounds (`YERUX_NO_MAGNITUDE=1`): in the guarded copy of a counted loop, a checked sum, difference or product whose operands are all bounded (the counter and the values the guard checks are below 2^27, literals by themselves, `%` by a literal, division by a literal) runs without the overflow check. Values that are not bounded, such as loaded elements and running totals, keep their check.
+- The guard itself is folded when the loop bound is a literal (`YERUX_NO_GUARD_FOLD=1`), and rotation accepts latches up to 24 instructions.
+
 Run `python3 bench/run.py --all` for timings on the current machine. Results vary with CPU frequency, kernel scheduling and memory pressure. Compare repeated runs on the same host; do not treat saved measurements as portable guarantees.
 
 The benchmark corpus is in `bench/src/`. `bench/run.py --check` validates outputs and `tests/bench_default.sh` checks the ordinary build route.
