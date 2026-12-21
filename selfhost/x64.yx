@@ -965,6 +965,21 @@ fn emit_heap(a: mut Asm, rt: view Runtime) {
 
   // alloc: rdi payload bytes -> rax
   bind(a, rt.alloc)
+  if !rt.workers && !rt.debug {
+    // payloads of 25..56 bytes (strings, small lists, tree nodes) live in blocks of 64: take the head of that list
+    // without working out the size class
+    let general = label(a)
+    op(a, "48 8d 4f e7 48 83 f9 1f")
+    jcc(a, 7, general)
+    op(a, "48 8b 04 25")
+    imm32(a, FREE_LISTS + 48)
+    op(a, "48 85 c0")
+    jcc(a, 4, general)
+    op(a, "48 8b 08 48 89 0c 25")
+    imm32(a, FREE_LISTS + 48)
+    op(a, "c3")
+    bind(a, general)
+  }
   constant(a, RCX, 70368744177664)
   op(a, "48 39 cf")
   jcc(a, 7, out_of_memory)
@@ -1028,6 +1043,10 @@ fn emit_heap(a: mut Asm, rt: view Runtime) {
   if rt.debug { count(a, ALLOCATIONS) }
   if rt.workers { unlock(a, HEAP_LOCK) }
   op(a, "c3")
+  // Padding that never runs: the code after the allocator keeps its place modulo 64, as it had before the allocator
+  // grew the paths above (loops and calls in aligned code run up to 10% differently depending on it, and the programs
+  // that do not allocate should not pay for that).
+  if rt.workers { for k in 0..45 { byte(a, 144) } } else if !rt.debug { for k in 0..48 { byte(a, 144) } }
   bind(a, large)
   op(a, "48 81 c7 ff 0f 00 00 48 81 e7 00 f0 ff ff 48 89 fe 56")
   map_pages(a)
@@ -1065,6 +1084,18 @@ fn emit_heap(a: mut Asm, rt: view Runtime) {
   }
   op(a, "48 81 fe 00 00 01 00")
   jcc(a, 7, unmap)
+  if !rt.workers && !rt.debug {
+    // a block of 64 goes straight back on its list
+    let general = label(a)
+    op(a, "48 83 fe 40")
+    jcc(a, 5, general)
+    op(a, "48 8b 04 25")
+    imm32(a, FREE_LISTS + 48)
+    op(a, "48 89 07 48 89 3c 25")
+    imm32(a, FREE_LISTS + 48)
+    op(a, "c3")
+    bind(a, general)
+  }
   if rt.workers {
     let shared = label(a)
     // cmp qword fs:[rcx * 8 + CACHE], 0
