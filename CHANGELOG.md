@@ -2,8 +2,14 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
-## Unreleased
+## 3.2.1
 
+- `std.http` rejects a malformed status line from a hostile server (`-12`, `+20`) with `InvalidData`.
+- Clearer compiler errors: how to fix `expected Int but this is Text` and similar, a suggestion for a mistyped method on
+  your own struct or enum, help for a missing `{` or `}`, a type error (instead of an internal one) for `unwrap()` on a
+  plain value, and a pointer to `docs/STDLIB.md` for a missing `std` module.
+- New hostile tests for HTTP responses, network arguments and channels. On AArch64 an endless recursion still ends in
+  SIGSEGV; this limit is written in `docs/ROBUSTNESS.md`.
 - Faster loops: a loop whose header only compares has its test copied to the end of the body (one jump less per
   iteration), and the product of a counter and an invariant (`i * n + j` style indices) is kept as a register that
   grows by addition. Both use only operations that cannot fail, so panics keep their position. matmul 183 to 175 ms,
