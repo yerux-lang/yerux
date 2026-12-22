@@ -304,6 +304,9 @@ def check_one(args):
         if name == WORKER_TLS:
             # only the stable "panic:" lines count: the "  at" frames come from a position table not every compiler has
             se = b"".join(line for line in se.splitlines(True) if line.startswith(b"panic:"))
+        # the x86-64 backend adds ": index N, length M" to a failed index; the AArch64 one prints the short text
+        idx = rb"(index out of range): index -?[0-9]+, length [0-9]+"
+        se, xe = re.sub(idx, rb"\1", se), re.sub(idx, rb"\1", xe)
         if se != xe: why.append(f"stderr differs: a64={se[:80]!r} {reference}={xe[:80]!r}")
         if needs_qemu and (xo, xc) != (gold_o, gold_c):
             why.append(f"{reference} differs from golden")
