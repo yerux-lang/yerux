@@ -157,6 +157,9 @@ pub fn is_dir(path: view String) -> Bool {
     }
 }
 
+// `read_to_end` keeps one word per byte, so its limit is lower than the one of the calls that return a String
+const MAX_BYTES_LIST: Int = 67108864
+
 /// Size of the file in bytes.
 pub fn file_size(path: view String) -> Result<Int, io.IoError> {
     let m = metadata(path)?
@@ -989,6 +992,10 @@ impl File {
                     if got == 0 {
                         break
                     }
+                    if got > MAX_BYTES_LIST - out.len() {
+                        __free(p)
+                        return Err(io.custom_error(io.IoErrorKind.InvalidData, "file is larger than 64 MiB (read it with a Reader)"))
+                    }
                     push_bytes(out, p, got)
                 }
                 Err(e) => {
@@ -1010,6 +1017,10 @@ impl File {
                 Ok(got) => {
                     if got == 0 {
                         break
+                    }
+                    if got > io.MAX_WHOLE_READ - s.len() {
+                        __free(p)
+                        return Err(io.custom_error(io.IoErrorKind.InvalidData, "file is larger than 256 MiB (read it with read_to_string_limit or a Reader)"))
                     }
                     s.push_raw(p, got)
                 }
@@ -1189,6 +1200,9 @@ impl Reader {
             while i < self.data.len() && self.data.byte(i) != 10 {
                 i = i + 1
             }
+            if i - self.pos > io.MAX_WHOLE_READ - line.len() {
+                return Err(io.custom_error(io.IoErrorKind.InvalidData, "a line is longer than 256 MiB"))
+            }
             line.push_raw(self.data.raw_addr() + self.pos, i - self.pos)
             if i < self.data.len() {
                 self.pos = i + 1
@@ -1232,6 +1246,9 @@ impl Reader {
             let more = self.fill()?
             if !more {
                 break
+            }
+            if self.data.len() - self.pos > io.MAX_WHOLE_READ - s.len() {
+                return Err(io.custom_error(io.IoErrorKind.InvalidData, "the rest of the file is larger than 256 MiB"))
             }
             s.push_raw(self.data.raw_addr() + self.pos, self.data.len() - self.pos)
             self.pos = self.data.len()

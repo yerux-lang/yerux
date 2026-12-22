@@ -350,12 +350,15 @@ pub fn read_until(s: mut TcpStream, delimiter: view String, limit: Int) -> Resul
   if delimiter.is_empty() { return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: read delimiter must not be empty")) }
   if limit < 0 || limit > 1048576 { return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: read limit must be 0..1048576")) }
   var out = String.new()
+  // where the next search starts: bytes already searched cannot begin a delimiter that is still to be completed
+  var from = 0
   while true {
     if s.pending.len() > 0 {
       out.push_str(s.pending)
       s.pending = String.new()
     }
-    let at = out.find(delimiter)
+    let at = out.find_from(delimiter, from)
+    from = (out.len() - delimiter.len() + 1).max(0)
     if at >= 0 {
       let end = at + delimiter.len()
       if end > limit {

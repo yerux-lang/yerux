@@ -1,0 +1,45 @@
+// mode: run
+// read_until finds a delimiter that arrives in two pieces, and a long line sent in many small writes comes back whole
+// (the search resumes where the last one stopped instead of rescanning the whole line for each piece).
+import std.net
+import std.io
+import std.time
+
+fn serve(listener: net.TcpListener) -> Result<Int, io.IoError> {
+  let peer = net.accept(listener)?
+  var total = 0
+  for i in 0..30000 { total = total + net.write(peer, "a")? }
+  time.sleep_ms(20)
+  total = total + net.write(peer, "\r")?
+  time.sleep_ms(50)
+  total = total + net.write(peer, "\nrest")?
+  let closed_peer = net.close_stream(move peer)?
+  let closed_listener = net.close_listener(move listener)?
+  return Ok(total)
+}
+
+fn run() -> Result<Int, io.IoError> {
+  let addr = net.address("127.0.0.1", 0)?
+  let listener = net.listen(addr)?
+  let bound = net.listener_local_addr(listener)?
+  scope {
+    let worker = spawn move || serve(move listener)
+    var stream = net.connect(bound)?
+    let line = net.read_until(stream, "\r\n", 100000)?
+    print(line.len())
+    print(line.byte(line.len() - 2))
+    print(line.byte(line.len() - 1))
+    let tail = net.read_exact(stream, 4)?
+    print(tail)
+    let closed = net.close_stream(move stream)?
+    print(worker.join().unwrap().unwrap())
+  }
+  return Ok(0)
+}
+
+fn main() {
+  match run() {
+    Ok(_) => {}
+    Err(e) => { print(e.message) }
+  }
+}

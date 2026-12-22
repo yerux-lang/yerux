@@ -1,0 +1,19 @@
+// mode: run
+// Reading a file that never ends (/dev/zero) fails with an error once it passes the limit, instead of growing until the
+// memory is gone. `read_to_string_limit` keeps its own smaller limit.
+import std.fs
+
+fn main() {
+  let limited = fs.read_to_string_limit("/dev/zero", 1000)
+  print(limited.is_err())
+  let whole = fs.read_to_string("/dev/zero")
+  print(whole.is_err())
+  match whole {
+    Ok(_) => { print("read") }
+    Err(e) => { print(e.message) }
+  }
+  let bytes = fs.read_bytes("/dev/zero")
+  print(bytes.is_err())
+  var r = fs.open_reader("/dev/zero").unwrap()
+  print(r.read_to_string().is_err())
+}

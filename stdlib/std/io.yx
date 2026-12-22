@@ -8,6 +8,15 @@
 
 // ───────────────────────── errors ─────────────────────────
 
+/// The most the calls that read a whole file or all of standard input take, and the longest line `read_line` returns:
+/// beyond it they fail with `InvalidData` instead of growing without end (`/dev/zero`, a pipe that never closes). A
+/// file larger than this is read with `std.fs.read_to_string_limit` or a `Reader`.
+pub const MAX_WHOLE_READ: Int = 268435456
+
+fn too_long(what: Text) -> IoError {
+    return custom_error(IoErrorKind.InvalidData, what)
+}
+
 pub enum IoErrorKind {
     NotFound,
     PermissionDenied,
@@ -408,6 +417,9 @@ pub fn read_line() -> Result<Option<String>, IoError> {
             i = i + 1
         }
         got = true
+        if i - pos > MAX_WHOLE_READ - line.len() {
+            return Err(too_long("standard input: a line is longer than 256 MiB"))
+        }
         line.push_raw(buf + pos, i - pos)
         if i < end {
             __store64(__global(2), i + 1)
@@ -464,6 +476,9 @@ pub fn read_all() -> Result<String, IoError> {
                 break
             }
             continue
+        }
+        if end - pos > MAX_WHOLE_READ - out.len() {
+            return Err(too_long("standard input: more than 256 MiB to read"))
         }
         out.push_raw(__load64(__global(1)) + pos, end - pos)
         __store64(__global(2), end)
@@ -839,10 +854,17 @@ pub fn read_file(path: view String) -> Result<String, IoError> {
         if n == 0 {
             break
         }
+        if n > MAX_WHOLE_READ - out.len() {
+            err = -1
+            break
+        }
         out.push_raw(buf, n)
     }
     __free(buf)
     let c = __syscall(3, fd, 0, 0, 0, 0, 0)
+    if err == -1 {
+        return Err(too_long("file is larger than 256 MiB (read it with read_to_string_limit or a Reader)"))
+    }
     if err != 0 {
         return Err(os_error("read", path, err))
     }
