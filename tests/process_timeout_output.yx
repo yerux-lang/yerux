@@ -1,0 +1,37 @@
+// mode: run
+// run_timeout drains the child's output while it waits: a child that writes more than a pipe holds finishes, and the
+// time limit holds for a child that stays alive after closing its output and for one that only sleeps.
+import std.io
+import std.process
+import std.time
+
+fn shell(script: Text) -> List<String> {
+  var args = List<String>.new()
+  args.push(String.from("-c"))
+  args.push(String.from(script))
+  return args
+}
+
+fn report(label: Text, r: Result<Option<process.Output>, io.IoError>) {
+  match r {
+    Ok(found) => {
+      match found {
+        Some(o) => { print("{label}: finished, {o.stdout.len()} bytes out, {o.stderr.len()} bytes err, status {o.status.code}") }
+        None => { print("{label}: timed out") }
+      }
+    }
+    Err(e) => { print("{label}: error") }
+  }
+}
+
+fn main() {
+  // 300000 bytes on stdout and 200000 on stderr: four times a pipe buffer
+  report("big", process.run_timeout("/bin/sh", shell("head -c 300000 /dev/zero | tr '\\0' a; head -c 200000 /dev/zero | tr '\\0' b >&2"), 20000))
+  // closes its output and keeps running
+  let started = time.monotonic_ns()
+  report("closed", process.run_timeout("/bin/sh", shell("exec >&- 2>&-; sleep 30"), 300))
+  report("sleeper", process.run_timeout("/bin/sh", shell("sleep 30"), 300))
+  report("quick", process.run_timeout("/bin/sh", shell("echo hi; exit 3"), 20000))
+  let spent = (time.monotonic_ns() - started) / 1000000
+  print(spent < 5000)
+}
