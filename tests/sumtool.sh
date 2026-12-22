@@ -31,7 +31,7 @@ PY
   # failures
   printf 'x' >> "$TMP/big.bin"
   "$TMP/st" check -q "$TMP/want.sha" >"$TMP/out" 2>"$TMP/err"; rc=$?
-  { [ $rc = 1 ] && grep -q "big.bin: FAILED" "$TMP/out" && ! grep -q "OK" "$TMP/out" && grep -q "1 computed checksums did NOT match" "$TMP/err"; } || { echo "FAIL sumtool ($be) check mismatch rc=$rc"; fails=$((fails+1)); }
+  { [ $rc = 1 ] && grep -q "big.bin: FAILED" "$TMP/out" && ! grep -q ": OK" "$TMP/out" && grep -q "1 computed checksums did NOT match" "$TMP/err"; } || { echo "FAIL sumtool ($be) check mismatch rc=$rc"; fails=$((fails+1)); }
   bad() { local want="$1" sub="$2"; shift 2; out="$("$TMP/st" "$@" 2>&1)"; rc=$?; if [ $rc != "$want" ] || ! grep -qF -- "$sub" <<<"$out"; then echo "FAIL sumtool ($be) $*: rc=$rc want $want '$sub' got: $out"; fails=$((fails+1)); fi; }
   bad 1 "No such file or directory" sha256 "$TMP/nope"
   bad 2 "unknown command 'frobnicate'" frobnicate
