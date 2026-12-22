@@ -1,0 +1,44 @@
+// The checked copy of a versioned loop (the one that runs when the guard fails) keeps its checks and its order of
+// effects, whatever registers hold its values. Many live values around an inner loop whose guard holds for the first
+// calls and fails for the last one.
+fn product(a: view List<Int>, b: view List<Int>, c: mut List<Int>, n: Int) -> Int {
+  var grand = 0
+  var i = 0
+  while i < n {
+    var j = 0
+    while j < n {
+      var acc = 0
+      var k = 0
+      while k < n {
+        acc = acc + a.get(i * n + k) * b.get(k * n + j)
+        k = k + 1
+      }
+      c.set(i * n + j, acc)
+      grand = grand + acc * (i + 1) - j
+      j = j + 1
+    }
+    if i % 3 == 2 { print(grand) }
+    i = i + 1
+  }
+  return grand
+}
+
+fn filled(n: Int, m: Int) -> List<Int> {
+  var a = List<Int>.new()
+  var k = 0
+  while k < n {
+    a.push((k * m + 1) % 10)
+    k = k + 1
+  }
+  return a
+}
+
+fn main() {
+  var c = filled(100, 0)
+  print(product(filled(100, 3), filled(100, 7), c, 10))
+  print(product(filled(64, 3), filled(100, 7), c, 8))
+  print(c.get(99))
+  // b has 90 elements: the checked copy fails at k * n + j = 99 on the last row, after the earlier rows printed
+  print(product(filled(100, 3), filled(90, 7), c, 10))
+  print("never")
+}

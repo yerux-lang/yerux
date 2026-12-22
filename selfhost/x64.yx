@@ -5577,7 +5577,7 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
         let i = p.functions.at(index).blocks.at(b).insts.at(k)
         match i.kind {
           Loc => {
-            if i.n < 0 { dwarf.row(debug.scopes, a.code.len(), -1 - i.n) }
+            if i.n < 0 && i.n != ir.COLD { dwarf.row(debug.scopes, a.code.len(), -1 - i.n) }
             else { dwarf.row(debug.lines, a.code.len(), i.n) }
           }
           _ => {}

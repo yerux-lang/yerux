@@ -9,6 +9,10 @@ import std.env
 import std.fs
 import std.io
 
+// A `Loc` with this value marks a block that runs rarely: the copy of a versioned loop that is taken when the guard
+// fails. It generates no code; the register allocator counts the block as outside every loop.
+pub const COLD: Int = -1000000000
+
 pub enum Kind {
   Const,
   Text,
