@@ -2,8 +2,15 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
-## Unreleased
+## 3.2.7
 
+- Hostile input: `process.run_timeout` drains the child's output while it waits (a child that wrote more than a pipe
+  holds was always reported as timed out); `net.read_until` resumes its search instead of rescanning the buffer, and the
+  HTTP client has a total time limit for reading a response; whole-file and whole-stdin reads (`io.read_file`,
+  `read_all`, `read_line`, `fs` readers) fail with `InvalidData` past 256 MiB (64 MiB for `read_to_end`) instead of
+  growing until memory is gone; `time.utc_from_unix` takes the extreme Unix times without an overflow panic; `fmt`
+  widths and precisions are capped (`fmt.MAX_WIDTH`, 64 MiB) and panic before reserving memory; `regex` nesting deeper
+  than 200 groups is a clean error, not a stack overflow. Details in `docs/ROBUSTNESS.md`.
 - Clearer errors, each with a one-line fix: a `Result`/`Option` used as a struct (`o.stdout`), a struct literal with missing or repeated
   fields, `main` with parameters, a function defined twice, `S.nope()` on a struct, a string pattern against an Int, `spawn` of a value
   that cannot cross threads, `if x = 2`, a stray `}`, `comptime fn` / `comptime for`, a reserved word where a value is expected,
