@@ -5194,6 +5194,55 @@ fn is_trampoline(a: view Asm, f: view ir.Function, b: Int) -> Bool {
   return true
 }
 
+// Blocks that are the only work of one side of a branch whose other side is where they lead on, and that do more than copy.
+fn side_arms(a: view Asm, f: view ir.Function, skipped: view List<Bool>, headers: view List<Bool>) -> List<Bool> {
+  var out = List<Bool>.new()
+  var entries = List<Int>.new()
+  for b in 0..f.blocks.len() {
+    out.push(false)
+    entries.push(0)
+  }
+  if a.debug || f.blocks.len() < 4 { return out }
+  for b in 0..f.blocks.len() {
+    match f.blocks.at(b).term {
+      Jump(to) => { entries.set(to, entries.at(to) + 1) }
+      Branch(v, yes, no) => {
+        entries.set(yes, entries.at(yes) + 1)
+        entries.set(no, entries.at(no) + 1)
+      }
+      _ => {}
+    }
+  }
+  for b in 0..f.blocks.len() {
+    if skipped.at(b) { continue }
+    match f.blocks.at(b).term {
+      Branch(v, yes, no) => {
+        for turn in 0..2 {
+          let side = if turn == 0 { yes } else { no }
+          let other = if turn == 0 { no } else { yes }
+          if side == other || side == 0 || headers.at(side) || skipped.at(side) || entries.at(side) != 1 { continue }
+          match f.blocks.at(side).term {
+            Jump(to) => {
+              if to != other || to <= side { continue }
+            }
+            _ => { continue }
+          }
+          var work = 0
+          for k in 0..f.blocks.at(side).insts.len() {
+            match f.blocks.at(side).insts.at(k).kind {
+              Loc => {}
+              _ => { work = work + 1 }
+            }
+          }
+          if work >= 2 || (work == 1 && lone_copy(a, f, side, other) < 0) { out.set(side, true) }
+        }
+      }
+      _ => {}
+    }
+  }
+  return out
+}
+
 // where a jump to `b` really lands: past the blocks that only jump on
 fn thread(f: view ir.Function, trampoline: view List<Bool>, b: Int) -> Int {
   var at = b
@@ -5497,19 +5546,33 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
       _ => {}
     }
   }
+  // the arm of a one-sided `if` that does real work goes after the rest of the function: the branch that skips it is
+  // then not taken, and a taken branch costs a fetch redirect
+  var aside = side_arms(a, p.functions.at(index), skipped, headers)
+  var order = List<Int>.new()
+  for b in 0..p.functions.at(index).blocks.len() { if !aside.at(b) { order.push(b) } }
+  for b in 0..p.functions.at(index).blocks.len() { if aside.at(b) { order.push(b) } }
+  // where each block starts in the allocator's count of positions
+  var starts = List<Int>.new()
+  var counted = 0
+  for b in 0..p.functions.at(index).blocks.len() {
+    starts.push(counted)
+    counted = counted + 2 + p.functions.at(index).blocks.at(b).insts.len()
+  }
   // the block that follows `b` in the code
   var following = List<Int>.new()
   var coming = p.functions.at(index).blocks.len()
   for b in 0..p.functions.at(index).blocks.len() { following.push(coming) }
-  var back = p.functions.at(index).blocks.len() - 1
+  var back = order.len() - 1
   while back >= 0 {
-    following.set(back, coming)
-    if !skipped.at(back) { coming = back }
+    following.set(order.at(back), coming)
+    if !skipped.at(order.at(back)) { coming = order.at(back) }
     back = back - 1
   }
-  for b in 0..p.functions.at(index).blocks.len() {
+  for position in 0..order.len() {
+    let b = order.at(position)
+    at = starts.at(b)
     if skipped.at(b) {
-      at = at + 2 + p.functions.at(index).blocks.at(b).insts.len()
       continue
     }
     // a loop that starts on a 16-byte boundary does not depend on where the code before it ends
