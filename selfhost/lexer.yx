@@ -332,7 +332,10 @@ fn lex(src: view String, eof: Bool, first_line: Int, columns: Bool, ol: Int, oc:
           report_error(src, ol, oc, "expected digits after `{prefix}`", start, core_end - start, "", "")
         }
         if suffix.len() > 0 && !integer_suffix(suffix) {
-          report_error(src, ol, oc, "unexpected letters after a number", start, core_end + 1 - start, "", "")
+          if radix == 2 {
+            report_error(src, ol, oc, "unexpected letters after a number", start, core_end + 1 - start, "help: a binary number uses only the digits 0 and 1, optionally followed by a type suffix such as `u8` or `i64`", "")
+          }
+          report_error(src, ol, oc, "unexpected letters after a number", start, core_end + 1 - start, "help: after the digits only a type suffix such as `u8` or `i64` is allowed (hexadecimal digits are 0-9 and a-f)", "")
         }
       }
       if is_float || suffix == "f32" || suffix == "f64" {
@@ -490,7 +493,7 @@ fn lex(src: view String, eof: Bool, first_line: Int, columns: Bool, ol: Int, oc:
           i = i + 1
         }
       }
-      if i >= n || src.byte(i) != 34 { report_error(src, ol, oc, "unterminated string", quote, 1, "", "") }
+      if i >= n || src.byte(i) != 34 { report_error(src, ol, oc, "unterminated string", quote, 1, "help: add the closing `\"` before the end of the line; to put a quote inside a string write `\\\"`", "") }
       i = i + 1
       if interpolated {
         if value.len() > 0 { parts.push(Part { expr: false, text: move value, line: 0, col: 0 }) }
@@ -514,7 +517,7 @@ fn lex(src: view String, eof: Bool, first_line: Int, columns: Bool, ol: Int, oc:
         if one == "(" || one == ")" || one == "{{" || one == "}}" || one == "[" || one == "]" || one == "," || one == ":" || one == ";" || one == "=" || one == "<" || one == ">" || one == "+" || one == "-" || one == "*" || one == "/" || one == "%" || one == "!" || one == "." || one == "|" || one == "@" || one == "?" {
           emit(tokpos, "Sym:", one); i = i + 1
         } else {
-          report_error(src, ol, oc, String.concat("unexpected character '", String.concat(one, "'")), i, 1, "", "")
+          report_error(src, ol, oc, String.concat("unexpected character '", String.concat(one, "'")), i, 1, "help: remove it, or write it inside a string literal; a comment starts with `//`", "")
         }
       }
       }

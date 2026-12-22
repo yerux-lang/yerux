@@ -3,7 +3,7 @@
 Yerux is an experimental compiled language with explicit ownership, second-class borrows (no lifetimes), checked
 arithmetic, traits and generics (monomorphised), closures, iterators, `Drop`, OS threads, and a standard library
 written in Yerux itself. The compiler in `selfhost/` is written in Yerux and emits Linux x86-64 and AArch64 ELF
-executables, and Windows x86-64 PE, without any external toolchain. Current version: **3.1.2** (optimizing IR route by default) ([CHANGELOG.md](CHANGELOG.md)).
+executables, and Windows x86-64 PE, without any external toolchain. Current version: **3.2.5** (optimizing IR route by default) ([CHANGELOG.md](CHANGELOG.md)).
 
 ## Install and run
 
@@ -26,8 +26,9 @@ Or build the compiler from source with no external toolchain, from the pinned si
 ```sh
 git clone https://github.com/yerux-lang/yerux && cd yerux
 bash tools/native_from_seed.sh target/selfhost-native
-export PATH="$PWD/target/selfhost-native:$PATH"   # yerux-self
-yerux-self doctor                     # what this installation can do
+ln -sf yerux-self target/selfhost-native/yerux     # the commands below say `yerux`
+export PATH="$PWD/target/selfhost-native:$PATH"
+yerux doctor                          # what this installation can do
 ```
 
 The commands below run the programs of this repository, so they need that checkout: `examples/` is not
@@ -66,7 +67,7 @@ The VS Code extension lives in `editors/vscode`.
   [iterators](docs/ITERATORS.md), [errors](docs/ERRORS.md), [concurrency](docs/CONCURRENCY.md),
   [arrays and slices](docs/ARRAYS.md), [ranges](docs/RANGES.md), [compile-time evaluation](docs/COMPTIME.md),
   [FFI](docs/FFI.md), [packages](docs/PACKAGES.md).
-- 3.1.0: optimizing IR is the default build route; see the [release notes](CHANGELOG.md) and the historical
+- Since 3.1.0 the optimizing IR is the default build route (`--direct` selects the faster-to-compile emitter); see the [release notes](CHANGELOG.md) and the historical
   [3.0 migration record](docs/MIGRATION-3.0.md).
 - Without the release toolchain: [what works, what does not, and the binary seed](docs/TOOLCHAIN_FREE.md).
 - Tools: [language server](docs/LSP.md) and [VS Code extension](editors/vscode/README.md), [self-hosting](docs/SELFHOST.md),

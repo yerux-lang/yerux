@@ -7,7 +7,7 @@ toolchain. Install a release, or build the compiler from the signed seed pinned 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | sh   # into ~/.local/bin
 export PATH="$HOME/.local/bin:$PATH"                                                  # if it is not there yet
-yerux --version                  # yerux 3.1.0 (or the release you installed)
+yerux --version                  # prints the version of the release you installed
 yerux doctor                     # what this installation can do
 ```
 
@@ -18,7 +18,8 @@ installs elsewhere. To build the compiler from a checkout instead:
 ```sh
 git clone https://github.com/yerux-lang/yerux && cd yerux
 bash tools/native_from_seed.sh target/selfhost-native      # downloads and verifies the signed seed, produces yerux-self
-export PATH="$PWD/target/selfhost-native:$PATH"            # `yerux-self`; `yerux` is a link to it in a release install
+ln -sf yerux-self target/selfhost-native/yerux            # a release install has this link already
+export PATH="$PWD/target/selfhost-native:$PATH"
 ```
 
 `yerux doctor` prints the version and binary path, the host programs the compiler uses and whether `wine` is available

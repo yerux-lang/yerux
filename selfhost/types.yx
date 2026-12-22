@@ -1966,7 +1966,10 @@ fn struct_literal(types: mut Types, tree: view List<ast.AstNode>, index: Int, hi
           held.push(String.from(actual))
           if !type_terms.compatible(type_terms.substitute(formal, sub), actual) { misfit = true }
         } else { expect_type(types, type_terms.substitute(formal, sub), actual) }
-        if appeared.contains(name) { issue(types, "field '{name}' is given twice") }
+        if appeared.contains(name) {
+          issue(types, "field '{name}' is given twice")
+          note(types, "help: remove one of the two `{name}:` entries in this struct literal")
+        }
         else { appeared.push(String.from(name)) }
       }
     }
@@ -1986,6 +1989,7 @@ fn struct_literal(types: mut Types, tree: view List<ast.AstNode>, index: Int, hi
     let names = missing.join(", ")
     point(types, tree, index)
     issue(types, "missing field(s) in {n}: {names}")
+    note(types, "help: a struct literal gives every field a value: add `{missing.at(0)}: ..` to it")
   }
   return type_terms.apply(n, sub.values)
 }
@@ -3028,6 +3032,7 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
   }
   if receiver < 0 && shape >= 0 && !types.shapes.at(shape).is_enum && !types.trusted && !named_member(types, owner, name) {
     issue(types, "{type_terms.pretty(owner)} has no function '{name}'")
+    note(types, "help: check the spelling; a function of the type is called `{type_terms.pretty(owner)}.name(..)`, a method on a value: `value.name(..)`")
     return unknown()
   }
   var method_owner = String.from(owner)
@@ -3949,7 +3954,10 @@ fn closure_body_type(types: mut Types, tree: view List<ast.AstNode>, index: Int,
         var visited = List<String>.new()
         if !transferable(types, ty, visited) {
           if parallel_body { issue(types, "parallel for cannot transfer '{name}' of type {type_terms.pretty(ty)}") }
-          else { issue(types, "spawn cannot transfer '{name}' of type {type_terms.pretty(ty)}") }
+          else {
+            issue(types, "spawn cannot transfer '{name}' of type {type_terms.pretty(ty)}")
+            note(types, "help: a worker can only take values that are safe to move between threads (numbers, Bool, Char, String, Lists and structs of those): create '{name}' inside the worker, or pass it the plain data it needs")
+          }
         }
         if parallel_body { types.modes.set(id, String.from("View")) }
         else { types.modes.set(id, String.from("Own")) }
@@ -4894,6 +4902,7 @@ fn infer_field(types: mut Types, tree: view List<ast.AstNode>, index: Int, acces
   } else if type_terms.base(receiver) == "Result" || type_terms.base(receiver) == "Option" {
     point(types, tree, index)
     issue(types, "type {type_terms.pretty(receiver)} has no fields")
+    note(types, "help: it may hold a value or an error: get the value out first with `?`, `match` or `.unwrap()`, then use `.{name}`")
   } else if shape < 0 && has_no_fields(receiver) {
     point(types, tree, index)
     var shown = type_terms.pretty(receiver)
@@ -5967,6 +5976,7 @@ fn pattern_mismatch(types: mut Types, tree: view List<ast.AstNode>, node: Int, w
   if subject == "?" { return }
   point(types, tree, node)
   issue(types, "this pattern is {what} but the value being matched is {type_terms.pretty(subject)}")
+  note(types, "help: every arm must be written like the value being matched ({type_terms.pretty(subject)}): change the pattern, or match on a different value")
 }
 
 // whether the patterns are the plain ones of an enum match: variants binding names, and `_`
@@ -7576,6 +7586,7 @@ fn check_main(types: mut Types, tree: view List<ast.AstNode>, decl: Int) {
   } else if tree.at(params).end > params + 1 || tree.at(ast.child(tree, decl, 3)).tag != "_" {
     point(types, tree, decl)
     issue(types, String.from("`main` takes no parameters and returns nothing"))
+    note(types, "help: write `fn main() {{ .. }}`; read the command-line arguments with `env.args()` (`import std.env`)")
   }
 }
 
@@ -8916,6 +8927,7 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
           types.site_span = String.new()
           point(types, tree, decl)
           issue(types, "function '{ast.decoded_name(tree, decl + 1)}' is defined twice")
+          note(types, "help: rename one of them or delete the duplicate; a program has one function per name")
           types.site_span = String.new()
         }
         written.push(move name)
