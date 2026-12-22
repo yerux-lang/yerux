@@ -1,0 +1,93 @@
+// mode: run
+// A merge step: the branch picks which input advances, and both arms store to the same slot of the output. The
+// store becomes a select and the position of each input advances by a chosen amount; results must not change.
+fn merge(a: view List<Int>, b: view List<Int>, out: mut List<Int>) {
+  var i = 0
+  var j = 0
+  var k = 0
+  while i < a.len() && j < b.len() {
+    let x = a.get(i)
+    let y = b.get(j)
+    if x <= y {
+      out.set(k, x)
+      i = i + 1
+    } else {
+      out.set(k, y)
+      j = j + 1
+    }
+    k = k + 1
+  }
+  while i < a.len() {
+    out.set(k, a.get(i))
+    i = i + 1
+    k = k + 1
+  }
+  while j < b.len() {
+    out.set(k, b.get(j))
+    j = j + 1
+    k = k + 1
+  }
+}
+
+fn merge_floats(a: view List<Float>, b: view List<Float>, out: mut List<Float>) {
+  var i = 0
+  var j = 0
+  var k = 0
+  while i < a.len() && j < b.len() {
+    let x = a.get(i)
+    let y = b.get(j)
+    if x <= y {
+      out.set(k, x * 2.0)
+      i = i + 1
+    } else {
+      out.set(k, y * 2.0)
+      j = j + 1
+    }
+    k = k + 1
+  }
+}
+
+fn main() {
+  var a = List<Int>.new()
+  var b = List<Int>.new()
+  var out = List<Int>.new()
+  var seed = 7
+  var n = 0
+  while n < 40 {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    a.push(n * 3 + seed % 3)
+    b.push(n * 2 + seed % 5)
+    out.push(0)
+    out.push(0)
+    n = n + 1
+  }
+  merge(a, b, out)
+  var sum = 0
+  var k = 0
+  while k < out.len() {
+    sum = sum + out.get(k) * (k % 7 + 1)
+    k = k + 1
+  }
+  print(sum)
+  print(out.get(0))
+  print(out.get(79))
+  var fa = List<Float>.new()
+  var fb = List<Float>.new()
+  var fo = List<Float>.new()
+  var q = 0
+  while q < 10 {
+    fa.push(q.to_float() * 1.5)
+    fb.push(q.to_float() * 1.25 + 0.5)
+    fo.push(0.0)
+    fo.push(0.0)
+    q = q + 1
+  }
+  merge_floats(fa, fb, fo)
+  var total = 0.0
+  q = 0
+  while q < fo.len() {
+    total = total + fo.get(q)
+    q = q + 1
+  }
+  print((total * 100.0).to_int())
+}

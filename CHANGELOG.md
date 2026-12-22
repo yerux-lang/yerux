@@ -2,6 +2,13 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
+## Unreleased
+
+- Faster merges: a branch whose arms both store to the same list slot after the same bounds check and then advance an
+  index (the merge step of a merge sort) becomes selects instead of an unpredictable branch (sort 225 to 182 ms).
+  Overflow checks, the bounds check, its message and its position per arm are unchanged; floats are not converted.
+  `YERUX_NO_SELECT=1` turns it off.
+
 ## 3.2.4
 
 - Allocator: the copy of a versioned loop that runs only when the guard fails is marked cold (`Loc` with `ir.COLD`, no code) and

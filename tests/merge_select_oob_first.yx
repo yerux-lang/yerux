@@ -1,0 +1,33 @@
+// mode: run
+// The output is too short: the first arm of the merge step fails its bounds check, and the panic names the line of
+// that arm's store.
+fn merge(a: view List<Int>, b: view List<Int>, out: mut List<Int>) {
+  var i = 0
+  var j = 0
+  var k = 0
+  while i < a.len() && j < b.len() {
+    let x = a.get(i)
+    let y = b.get(j)
+    if x <= y {
+      out.set(k, x)
+      i = i + 1
+    } else {
+      out.set(k, y)
+      j = j + 1
+    }
+    k = k + 1
+  }
+}
+
+fn main() {
+  var a = List<Int>.new()
+  var b = List<Int>.new()
+  var out = List<Int>.new()
+  a.push(1)
+  a.push(2)
+  b.push(5)
+  b.push(6)
+  out.push(0)
+  merge(a, b, out)
+  print(out.get(0))
+}
