@@ -636,7 +636,11 @@ fn bit(x: Int, k: Int) -> Bool {
 
 // Feed `input` to stdin while draining stdout and stderr with poll(2), so none of the three pipes can fill up
 // and block the others. Returns 0 or a positive errno. Closes every descriptor it finishes with.
-fn pump(ch: mut Child, input: view String, so: mut String, se: mut String) -> Int {
+//
+// `timeout_ms` >= 0 bounds the whole exchange: when the pipes are not all done by then it returns 110 (ETIMEDOUT) and
+// leaves the child to the caller; a negative value waits without end.
+fn pump(ch: mut Child, input: view String, so: mut String, se: mut String, timeout_ms: Int) -> Int {
+    let started = io.monotonic_ns()
     nonblocking(ch.stdin.fd)
     nonblocking(ch.stdout.fd)
     nonblocking(ch.stderr.fd)
@@ -667,12 +671,22 @@ fn pump(ch: mut Child, input: view String, so: mut String, se: mut String) -> In
             __store64(pfd + 8 * k, lo + ev * 4294967296)
             k = k + 1
         }
-        let n = __syscall(7, pfd, 3, -1, 0, 0, 0)
+        var wait = -1
+        if timeout_ms >= 0 {
+            let spent = (io.monotonic_ns() - started) / 1000000
+            wait = timeout_ms - spent
+            if wait < 0 { wait = 0 }
+        }
+        let n = __syscall(7, pfd, 3, wait, 0, 0, 0)
         if n == -4 {
             continue
         }
         if n < 0 {
             rc = 0 - n
+            break
+        }
+        if n == 0 && timeout_ms >= 0 {
+            rc = 110
             break
         }
         // stdin
@@ -950,7 +964,7 @@ impl Child {
         }
         var so = String.new()
         var se = String.new()
-        let e = pump(self, input, so, se)
+        let e = pump(self, input, so, se, -1)
         retire(self.stdin.fd)
         retire(self.stdout.fd)
         retire(self.stderr.fd)
@@ -1028,7 +1042,7 @@ pub fn id() -> Int {
     return io.process_id()
 }
 
-/// Run a program while polling it at 1 ms intervals. Returns `Ok(None)` after killing and reaping a child
+/// Run a program, draining its output while it runs. Returns `Ok(None)` after killing and reaping a child
 /// that exceeds `timeout_ms`; otherwise returns its captured output. Timeout values <= 0 are invalid.
 pub fn run_timeout(program: view String, args: view List<String>, timeout_ms: Int) -> Result<Option<Output>, io.IoError> {
     if timeout_ms <= 0 {
@@ -1040,23 +1054,35 @@ pub fn run_timeout(program: view String, args: view List<String>, timeout_ms: In
     c.set_stdout(Stdio.Piped)
     c.set_stderr(Stdio.Piped)
     var child = start(c)?
-    var elapsed = 0
-    while elapsed < timeout_ms {
+    let started = io.monotonic_ns()
+    // the pipes are drained while the child runs, so output beyond the pipe's buffer does not stall it
+    var so = String.new()
+    var se = String.new()
+    let e = pump(child, "", so, se, timeout_ms)
+    retire(child.stdout.fd)
+    retire(child.stderr.fd)
+    if e == 110 {
+        let killed = child.kill()?
+        let status = child.wait()?
+        return Ok(None)
+    }
+    if e != 0 {
+        if e == 27 { return Err(output_limit_error("run_timeout: child output exceeds 64 MiB")) }
+        return Err(io.os_error("run_timeout", "", e))
+    }
+    // the output is complete; the child may still run (it closed its pipes), until the time is up
+    while true {
         match child.try_wait()? {
             Some(status) => {
-                let stdout = child.read_stdout()?
-                let stderr = child.read_stderr()?
-                return Ok(Some(Output { status: status, stdout: move stdout, stderr: move stderr }))
+                return Ok(Some(Output { status: status, stdout: lossy(move so), stderr: lossy(move se) }))
             }
             None => {
+                if (io.monotonic_ns() - started) / 1000000 >= timeout_ms { break }
                 io.sleep_ms(1)
-                elapsed = elapsed + 1
             }
         }
     }
     let killed = child.kill()?
     let status = child.wait()?
-    let stdout = child.read_stdout()?
-    let stderr = child.read_stderr()?
     return Ok(None)
 }

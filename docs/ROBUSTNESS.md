@@ -47,3 +47,12 @@ A program that passes `check` and does not use `unsafe`, `unchecked` or a foreig
 - `String.repeat` with a huge count looped until memory ran out, and looped forever for an empty string. It now panics before allocating, and returns at once for an empty string; test `tests/string_repeat_overflow.yx`.
 - `std.http` accepted a status such as `-12` or `+20` from a hostile server. The status must now be three digits followed by a space or the end of the line, otherwise the reply is an `InvalidData` error; test `tests/net_http_hostile_response.yx`. New hostile tests without a defect found: `tests/net_hostile_arguments.yx` (ports, limits, counts and delimiters of `std.net`) and `tests/conc_channel_hostile.yx` (close while senders or receivers wait, send after close, producers racing a close, `select` over closed channels).
 - Not detected: a thread that waits on a channel whose only sender it owns itself waits forever (no deadlock detection), as listed above. `net.address` accepts a literal that only looks like an address (`999.1.1.1`) and `connect` or `listen` refuses it.
+
+### Round `seg3`
+
+- `std.process.run_timeout` read the child's output only after it exited, so a child that wrote more than a pipe holds (64 KiB) always stalled and was reported as timed out. Output is now drained while waiting; test `tests/process_timeout_output.yx`.
+- `std.net.read_until` rescanned the whole buffer after every chunk (quadratic with a peer that sends one byte at a time). The search now resumes where it stopped; test `tests/net_read_until_split.yx`. `std.http` also has a total time limit (60 s) on reading a response.
+- `io.read_file`, stdin `read_all` / `read_line`, `fs.File.read_to_string`, `Reader.read_line` and `Reader.read_to_string` (256 MiB) and `File.read_to_end` (64 MiB) were unbounded, so reading `/dev/zero` ran out of memory. They now return an `InvalidData` error; test `tests/hostile_read_unbounded.yx`.
+- `std.time.utc_from_unix` panicked with an integer overflow for the extreme Unix times; test `tests/time_extreme_unix.yx`.
+- `std.fmt` padding widths and precisions are bounded (`fmt.MAX_WIDTH`, 64 MiB) and panic before allocating; test `tests/fmt_width_limit.yx`.
+- `std.regex` rejects a pattern with groups nested more than 200 deep instead of exhausting the stack; test `tests/regex_deep_nesting.yx`.

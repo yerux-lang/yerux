@@ -3,6 +3,9 @@ import std.io
 import std.net
 import std.text
 
+/// The longest a request may take from the connection to the last byte of the answer.
+const TOTAL_TIMEOUT_MS: Int = 60000
+
 pub struct Response {
   status: Int,
   headers: List<(String, String)>,
@@ -114,7 +117,12 @@ fn request(addr: view net.SocketAddr, host: view String, method: Text, path: vie
   var stream = net.connect(addr)?
   let sent = net.write(stream, req)?
   var raw = String.new()
+  let started = io.monotonic_ns()
   while raw.len() < 10485760 {
+    // each read has its own timeout; a server that sends a byte now and then must not hold the call for ever
+    if (io.monotonic_ns() - started) / 1000000 > TOTAL_TIMEOUT_MS {
+      return Err(io.os_error("read", "response", 110))
+    }
     let remaining = 10485760 - raw.len()
     let chunk = net.read(stream, remaining.min(65536))?
     if chunk.len() == 0 { break }

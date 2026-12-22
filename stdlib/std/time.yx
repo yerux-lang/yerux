@@ -397,8 +397,11 @@ fn floor_div(a: Int, b: Int) -> Int {
   return q
 }
 
+// the remainder with the sign of `b`, computed without `a - q * b` (which overflows next to the limits of Int)
 fn floor_mod(a: Int, b: Int) -> Int {
-  return a - floor_div(a, b) * b
+  let r = a % b
+  if r != 0 && ((r < 0) != (b < 0)) { return r + b }
+  return r
 }
 
 /// Days since 1970-01-01 of a civil date (H. Hinnant's algorithm, valid for every Int year in range).
@@ -442,7 +445,7 @@ pub fn days_in_month(y: Int, m: Int) -> Int {
 /// The UTC calendar time of `ns` nanoseconds since the Unix epoch (negative = before 1970).
 pub fn utc_from_unix_nanos(ns: Int) -> DateTime {
   let secs = floor_div(ns, 1000000000)
-  return civil(secs, ns - secs * 1000000000)
+  return civil(secs, floor_mod(ns, 1000000000))
 }
 
 /// The UTC calendar time of `secs` seconds since the Unix epoch (any Int: no nanosecond overflow).
@@ -452,7 +455,7 @@ pub fn utc_from_unix(secs: Int) -> DateTime {
 
 fn civil(secs: Int, frac: Int) -> DateTime {
   let days = floor_div(secs, 86400)
-  let sod = secs - days * 86400
+  let sod = floor_mod(secs, 86400)
   let z = days + 719468
   let era = floor_div(z, 146097)
   let doe = z - era * 146097

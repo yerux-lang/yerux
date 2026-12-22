@@ -1,0 +1,23 @@
+// mode: run
+// The calendar time of the smallest and largest Unix times: no overflow in the remainder of a division next to the
+// limits of Int.
+import std.time
+
+fn show(secs: Int) {
+  let d = time.utc_from_unix(secs)
+  print("{d.year} {d.month} {d.day} {d.hour}:{d.minute}:{d.second} weekday {d.weekday}")
+}
+
+fn main() {
+  show(9223372036854775807)
+  show(-9223372036854775807 - 1)
+  show(-9223372036854775807)
+  show(0)
+  show(-1)
+  let low = time.utc_from_unix_nanos(-9223372036854775807 - 1)
+  print("{low.year} {low.month} {low.day} {low.hour}:{low.minute}:{low.second} {low.nanos}")
+  let high = time.utc_from_unix_nanos(9223372036854775807)
+  print("{high.year} {high.month} {high.day} {high.hour}:{high.minute}:{high.second} {high.nanos}")
+  let before = time.utc_from_unix_nanos(-1)
+  print("{before.year} {before.month} {before.day} {before.hour}:{before.minute}:{before.second} {before.nanos}")
+}

@@ -1,0 +1,12 @@
+// mode: run
+import std.regex
+fn main() {
+  var p = String.new()
+  for i in 0..300000 { p.push_str("(") }
+  p.push_str("a")
+  for i in 0..300000 { p.push_str(")") }
+  match regex.check(p) {
+    Ok(n) => { print("ok {n}") }
+    Err(e) => { print(e) }
+  }
+}
