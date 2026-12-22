@@ -31,6 +31,8 @@ full=(
   e2636_generic_function_item_bound e2637_duplicate_generic_function
   e2640_text_for_int e2641_int_for_text e2642_use_nothing_as_value e2643_unwrap_plain_value e2644_method_typo_on_struct
   e2645_missing_std_module e2646_body_without_braces e2647_unclosed_brace
+  e1300_process_unhandled_result e2017_missing_struct_field e2411_main_with_parameters
+  e1974_spawn_array_thread_bound e1975_spawn_closure_capture e2037_duplicate_struct_field
 )
 for name in "${full[@]}"; do
   status=0

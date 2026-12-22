@@ -2,6 +2,15 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
+## Unreleased
+
+- Clearer errors, each with a one-line fix: a `Result`/`Option` used as a struct (`o.stdout`), a struct literal with missing or repeated
+  fields, `main` with parameters, a function defined twice, `S.nope()` on a struct, a string pattern against an Int, `spawn` of a value
+  that cannot cross threads, `if x = 2`, a stray `}`, `comptime fn` / `comptime for`, a reserved word where a value is expected,
+  an unterminated string, `0b102`, and an unexpected character such as `#`.
+- README and the book: a compiler built from the seed has no `yerux` command until you link it (`ln -sf yerux-self target/selfhost-native/yerux`);
+  the version in the README is the current one.
+
 ## 3.2.6
 
 - Code layout (x86-64): the arm of a one-sided `if` that does real work (an overflow-checked negation, a call that
