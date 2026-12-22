@@ -1,0 +1,12 @@
+// A bounded channel that is full and has no other thread to drain it.
+// mode: run
+import std.sync
+
+fn main() {
+  let (tx, rx) = Sender<Int>.bounded(1)
+  assert(tx.send(1))
+  print("sent one")
+  assert(tx.send(2))
+  print("unreachable")
+  print(rx.recv().unwrap())
+}

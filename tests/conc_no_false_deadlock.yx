@@ -1,0 +1,27 @@
+// A thread that waits for a worker is not a deadlock: the worker will send.
+// mode: run
+import std.sync
+
+fn main() {
+  let (tx, rx) = Sender<Int>.unbounded()
+  scope {
+    let h = spawn move || {
+      var k = 0
+      while k < 3 {
+        assert(tx.send(k))
+        k = k + 1
+      }
+      return 0
+    }
+    var sum = 0
+    var n = 0
+    while n < 3 {
+      sum = sum + rx.recv().unwrap()
+      n = n + 1
+    }
+    h.join().unwrap()
+    print(sum)
+  }
+  // the sender is gone: recv answers None instead of waiting
+  print(rx.recv().is_none())
+}

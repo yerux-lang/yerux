@@ -658,6 +658,8 @@ struct Runtime {
   thread_join: Int,
   recover: Int,
   workers: Bool,
+  // whether a thread can ever be started (a foreign library may start its own, so any import counts)
+  spawns: Bool,
   // the import of pthread_create (pthread_join follows) when the threads are the native library's, else -1
   pthreads: Int,
   funcs: List<Int>,
@@ -3877,7 +3879,7 @@ fn emit_windows_threads(a: mut Asm, rt: view Runtime) {
 }
 
 // `d = thread.NAME [args]`
-fn thread_operation(a: mut Asm, rt: view Runtime, name: view String, args: view List<Int>) {
+fn thread_operation(a: mut Asm, f: mut Frame, rt: view Runtime, name: view String, args: view List<Int>) {
   if args.len() > 0 { get(a, RDI, args.at(0)) }
   if name == "CleanupPush" {
     // a record {armed, next, argument, function} on the stack of the thread
@@ -3924,7 +3926,14 @@ fn thread_operation(a: mut Asm, rt: view Runtime, name: view String, args: view 
     call(a, rt.thread_join)
   } else if name == "Park" || name == "Wake" {
     get(a, RDX, args.at(1))
-    if name == "Park" { futex(a, 128) } else { futex(a, 129) }
+    if name == "Park" {
+      if !rt.spawns {
+        // no thread can ever wake the caller: a wait whose word still holds the expected value would sleep forever
+        op(a, "39 17")
+        panic_if(a, f, 4, "deadlock: the only thread waits for a wake-up that nobody can send")
+      }
+      futex(a, 128)
+    } else { futex(a, 129) }
   } else {
     fail(a, "thread.{name}")
   }
@@ -4203,7 +4212,9 @@ fn extern_call(a: mut Asm, id: Int, args: view List<Int>, floats: view String, f
 // ---------- functions ----------
 
 // `range` is set for a failed `Int<lo..hi>` conversion, whose message includes the value left in rax
-struct Site { label: Int, message: String, location: Int, range: Bool }
+// `index` is the value of a failed index check (-1 for another panic); the length is the value `length`, or the
+// stack word at `disp` from rbp when `length` is -1. Both are read again in the cold stub.
+struct Site { label: Int, message: String, location: Int, range: Bool, index: Int, length: Int, disp: Int }
 
 struct Frame {
   slots: List<Int>,
@@ -4225,8 +4236,15 @@ fn at_line(p: view ir.Program, f: view Frame, location: Int) -> String {
 // a jump to the out-of-line panic of the current location when `system compiler` holds
 fn panic_if(a: mut Asm, f: mut Frame, cc: Int, message: view String) {
   let l = label(a)
-  f.sites.push(Site { label: l, message: String.from(message), location: f.location, range: false })
+  f.sites.push(Site { label: l, message: String.from(message), location: f.location, range: false, index: -1, length: -1, disp: 0 })
   jcc(a, cc, l)
+}
+
+// a jump to the panic of a failed index check; the stub prints the index and the length
+fn panic_index(a: mut Asm, f: mut Frame, index: Int, length: Int, disp: Int) {
+  let l = label(a)
+  f.sites.push(Site { label: l, message: "index out of range", location: f.location, range: false, index: index, length: length, disp: disp })
+  jcc(a, 3, l)
 }
 
 fn compare(a: mut Asm, cc: Int) {
@@ -4423,7 +4441,7 @@ fn check_range(a: mut Asm, f: mut Frame, name: view String) {
   if declared && code == 5 {
     // the message names the value and the interval
     let l = label(a)
-    f.sites.push(Site { label: l, message: " not in {low}..{high}", location: f.location, range: true })
+    f.sites.push(Site { label: l, message: " not in {low}..{high}", location: f.location, range: true, index: -1, length: -1, disp: 0 })
     jcc(a, 7, l)
   } else {
     panic_if(a, f, 7, messages.at(code))
@@ -4907,7 +4925,7 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
     Check => {
       // cmp index, length (the length may be a literal or a stack word)
       compare_values(a, i.a, i.b)
-      panic_if(a, f, 3, "index out of range")
+      panic_index(a, f, i.a, i.b, 0)
     }
     CheckNonEmpty => {
       get(a, RAX, i.a)
@@ -4979,7 +4997,7 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
     ListPush => { fail(a, "list_push") }
     ListGet => { fail(a, "list_get") }
     Thread => {
-      thread_operation(a, rt, i.name, i.args)
+      thread_operation(a, f, rt, i.name, i.args)
       put(a, i.d, RAX)
     }
     CallExtern => {
@@ -5533,7 +5551,7 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
         // Compare at the Check position so the panic keeps its source line.
         let idx = register_of(a, inst.a, RAX)
         word_at(a, 59, idx, RBP, a.values.at(slot) + 8)
-        panic_if(a, f, 3, "index out of range")
+        panic_index(a, f, inst.a, -1, a.values.at(slot) + 8)
         at = at + 1
         continue
       }
@@ -5684,6 +5702,20 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
       op(a, "58")
       call(a, rt.error_int)
       write_text(a, 2, "{message}\n")
+    } else if f.sites.at(k).index >= 0 {
+      // index and length go to the stack: the writes clobber the registers
+      get(a, RAX, f.sites.at(k).index)
+      op(a, "50")
+      if f.sites.at(k).length >= 0 { get(a, RAX, f.sites.at(k).length) } else { word_at(a, 139, RAX, RBP, f.sites.at(k).disp) }
+      op(a, "50")
+      write_text(a, 2, "panic: {message}: index ")
+      op(a, "48 8b 44 24 08")
+      call(a, rt.error_int)
+      write_text(a, 2, ", length ")
+      op(a, "48 8b 04 24")
+      call(a, rt.error_int)
+      write_text(a, 2, "\n")
+      op(a, "48 83 c4 10")
     } else {
       write_text(a, 2, "panic: {message}\n")
     }
@@ -5694,6 +5726,25 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
     debug.end = a.code.len()
     a.debug_funcs.push(move debug)
   }
+}
+
+// whether a reachable instruction starts a thread
+fn starts_threads(p: view ir.Program, used: view List<Bool>) -> Bool {
+  for index in 0..p.functions.len() {
+    if !used.at(index) { continue }
+    for b in 0..p.functions.at(index).blocks.len() {
+      for k in 0..p.functions.at(index).blocks.at(b).insts.len() {
+        match p.functions.at(index).blocks.at(b).insts.at(k).kind {
+          Thread => {
+            let name = p.functions.at(index).blocks.at(b).insts.at(k).name.clone()
+            if name == "Start" || name == "StartRecover" { return true }
+          }
+          _ => {}
+        }
+      }
+    }
+  }
+  return false
 }
 
 // whether some thread operation other than a futex wait or wake can run
@@ -5787,6 +5838,7 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
     thread_join: label(a),
     recover: label(a),
     workers: has_threads(p, used),
+    spawns: p.externs.len() > 0 || starts_threads(p, used),
     pthreads: pthread_import(a, p, used),
     funcs: List<Int>.new(),
     vtables: List<Int>.new(),

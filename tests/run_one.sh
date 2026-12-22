@@ -65,6 +65,7 @@ else
   run_exe "$T/n.bin"
   if [ "$BLESS" = 1 ]; then
     cp "$T/stdout" "$EXP/$name.out"; echo "$CODE" >"$EXP/$name.code"
+    if [ -f "$EXP/$name.stderr" ]; then cp "$T/stderr" "$EXP/$name.stderr"; fi
   elif [ ! -f "$EXP/$name.out" ] || [ ! -f "$EXP/$name.code" ]; then
     n_res=NOGOLD
   elif ! cmp -s "$T/stdout" "$EXP/$name.out" || [ "$CODE" != "$(cat "$EXP/$name.code")" ]; then

@@ -12,6 +12,15 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   longer latches (fannkuch 262 to 253, matmul 177 to 173). `YERUX_NO_UNSWITCH=1`, `YERUX_NO_MAGNITUDE=1` and
   `YERUX_NO_GUARD_FOLD=1` turn them off; the optimizer fuzzer gained cases and modes for each.
 
+## 3.2.4
+
+- A failed list or array index now says which index and which length (`panic: index out of range: index 7, length 5`),
+  with the same position as before. The numbers are printed by the out-of-line panic stub, so the compare and branch of
+  the access are unchanged.
+- A program that cannot start a thread and would sleep forever (`recv` on an empty channel whose sender it holds, `send`
+  on a full bounded channel, a lock it holds) panics with `deadlock: ...` instead of hanging. Programs with `spawn` are
+  not affected; limits in `docs/ROBUSTNESS.md`.
+
 ## 3.2.3
 
 - Faster generated code: branches with small arms that cannot fail become conditional selects (`cmp` + `cmov`;

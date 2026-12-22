@@ -66,7 +66,8 @@ compare() { # file: build with the self-hosted native backend and compare stdout
     return 1
   fi
   # a panic keeps its first line
-  if [[ $rc_self == 101 && -n $err1 ]] && [[ $(head -n1 "$tmp/self.err") != "$(head -n1 "$err1")" ]]; then
+  # (the x86-64 backend adds ": index N, length M" to a failed index; the other emitters print the short text)
+  if [[ $rc_self == 101 && -n $err1 ]] && [[ $(head -n1 "$tmp/self.err" | sed -E 's/(index out of range): index -?[0-9]+, length [0-9]+$/\1/') != "$(head -n1 "$err1" | sed -E 's/(index out of range): index -?[0-9]+, length [0-9]+$/\1/')" ]]; then
     printf 'selfhost native: %s panics with a different message\n' "$file" >&2
     return 1
   fi
@@ -175,7 +176,8 @@ required tests/std_toml_int_extremes.yx elf
 # how much of the corpus is inside the subset
 tried=0; inside=0; outside=0
 for file in examples/*.yx tests/*.yx; do
-  case "${file##*/}" in e[0-9]*) continue ;; esac
+  # conc_deadlock_*: the deadlock panic belongs to the default backend only
+  case "${file##*/}" in e[0-9]*|conc_deadlock_*) continue ;; esac
   tried=$((tried + 1))
   status=0
   compare "$file" || status=$?
