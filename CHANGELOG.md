@@ -2,6 +2,13 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
+## Unreleased
+
+- Code layout (x86-64): the arm of a one-sided `if` that does real work (an overflow-checked negation, a call that
+  grows a list) is emitted after the rest of the function, so the branch that skips it falls through instead of being
+  taken. Instructions, checks, messages and panic positions are unchanged; only the order of blocks in the code
+  changes (structs 275 to 239 ms). Debug builds keep the old order.
+
 ## 3.2.5
 
 - Faster merges: a branch whose arms both store to the same list slot after the same bounds check and then advance an

@@ -1,0 +1,40 @@
+// mode: run
+// One-sided `if` arms that do work (a checked negation, a call that grows a list, several stores) are laid out after
+// the rest of the function; results and the order of effects must not change.
+struct P { x: Int, v: Int }
+
+fn bounce(p: P) -> P {
+  var q = p
+  q.x = q.x + q.v
+  if q.x > 100 { q.v = 0 - q.v }
+  if q.x < 0 { q.v = 0 - q.v }
+  return q
+}
+
+fn main() {
+  var ps = List<P>.new()
+  var i = 0
+  while i < 5 {
+    ps.push(P { x: i * 40, v: i + 3 })
+    i = i + 1
+  }
+  var t = 0
+  var grown = List<Int>.new()
+  while t < 200 {
+    i = 0
+    while i < 5 {
+      ps.set(i, bounce(ps.get(i)))
+      if ps.get(i).x > 90 { grown.push(ps.get(i).x) grown.push(t) }
+      i = i + 1
+    }
+    t = t + 1
+  }
+  var sum = 0
+  i = 0
+  while i < 5 {
+    sum = sum + ps.get(i).x * 7 + ps.get(i).v
+    i = i + 1
+  }
+  print(sum)
+  print(grown.len())
+}
