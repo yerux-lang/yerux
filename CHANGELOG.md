@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Allocator: the copy of a versioned loop that runs only when the guard fails is marked cold (`Loc` with `ir.COLD`, no code) and
+  counts as outside every loop, which frees a register in the inner loop of matmul (160 to 152 ms). Output, panic messages
+  and panic order are unchanged.
 - Loop pass: unswitching of loops on an invariant branch, removal of overflow checks from arithmetic that the guard of a
   counted loop proves small (spectral_norm 193 to 161 ms), a folded guard for literal bounds and rotation of loops with
   longer latches (fannkuch 262 to 253, matmul 177 to 173). `YERUX_NO_UNSWITCH=1`, `YERUX_NO_MAGNITUDE=1` and

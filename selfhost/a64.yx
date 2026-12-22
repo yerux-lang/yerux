@@ -1710,7 +1710,7 @@ fn function(a: mut Asm, p: view ir.Program, index: Int) {
     bind(a, blocks.at(block))
     var loc = 0
     for inst in func.blocks.at(block).insts {
-      if inst.kind == ir.Kind.Loc { loc = inst.n }
+      if inst.kind == ir.Kind.Loc { if inst.n != ir.COLD { loc = inst.n } }
       else { instruction(a, inst, p, loc, slots, numbers) }
     }
     terminator(a, func.blocks.at(block).term, blocks, stack)

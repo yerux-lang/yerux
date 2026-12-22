@@ -1462,6 +1462,13 @@ fn version(f: mut ir.Function, lp: view Loop, loops: view List<Loop>, pred: view
     f.blocks.at(after + k).insts = move insts
     f.blocks.at(after + k).term = move term
   }
+  // the original loop runs only when the guard fails
+  for b in moved {
+    var marked = List<ir.Inst>.new()
+    marked.push(ir.Inst { kind: ir.Kind.Loc, d: -1, a: -1, b: -1, c: -1, n: ir.COLD, name: String.new(), args: List<Int>.new() })
+    for i in f.blocks.at(b).insts { marked.push(copy_inst(i)) }
+    f.blocks.at(b).insts = move marked
+  }
   // edits: positions are in the original numbering of `members`
   var drop = List<List<Bool>>.new()
   for k in 0..moved.len() {

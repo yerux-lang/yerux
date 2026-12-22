@@ -253,6 +253,7 @@ fn weights(f: view ir.Function) -> List<Int> {
   for b in 0..f.blocks.len() {
     var w = 1
     var d = depth.at(b)
+    for i in f.blocks.at(b).insts { if i.kind == ir.Kind.Loc && i.n == ir.COLD { d = 0 } }
     while d > 0 && w < 100000 {
       w = w * 10
       d = d - 1
