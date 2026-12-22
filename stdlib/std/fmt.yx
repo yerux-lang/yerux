@@ -102,8 +102,17 @@ pub fn format_bits(x: Int, base: Int) -> String {
   return r
 }
 
+/// The widest field the padding functions build, in characters. A width beyond it is a bug in the caller (or hostile
+/// input) and panics before any padding is made, instead of filling the memory.
+pub const MAX_WIDTH: Int = 67108864
+
+fn check_width(width: Int) {
+  if width > MAX_WIDTH { panic("fmt width must be at most 67108864") }
+}
+
 /// Pads `s` on the left with `fill` up to `width` characters (longer strings are returned unchanged).
 pub fn pad_left(s: view String, width: Int, fill: Char) -> String {
+  check_width(width)
   var r = String.new()
   var n = s.char_count()
   while n < width {
@@ -115,6 +124,7 @@ pub fn pad_left(s: view String, width: Int, fill: Char) -> String {
 }
 
 pub fn pad_right(s: view String, width: Int, fill: Char) -> String {
+  check_width(width)
   var r = String.new()
   r.push_str(s)
   var n = s.char_count()
@@ -127,6 +137,7 @@ pub fn pad_right(s: view String, width: Int, fill: Char) -> String {
 
 /// Centers `s` in `width` characters; the extra pad character (odd difference) goes on the right.
 pub fn center(s: view String, width: Int, fill: Char) -> String {
+  check_width(width)
   var r = String.new()
   let n = s.char_count()
   if n >= width {
@@ -150,6 +161,7 @@ pub fn center(s: view String, width: Int, fill: Char) -> String {
 
 /// `x` in decimal, at least `width` digits, zero-padded after the sign: `zero_pad(-5, 3)` is `-005`.
 pub fn zero_pad(x: Int, width: Int) -> String {
+  check_width(width)
   var digits = String.new()
   push_digits(digits, x, 10, false)
   var r = String.new()
@@ -174,6 +186,7 @@ pub fn hex_padded(x: Int, width: Int) -> String {
 /// Integer digits with a minimum precision; precision zero renders zero as an empty string.
 pub fn format_int_precision(x: Int, base: Int, precision: Int) -> String {
   if precision < 0 { panic("fmt precision must be non-negative") }
+  check_width(precision)
   var digits = String.new()
   push_digits(digits, x, base, false)
   var r = String.new()

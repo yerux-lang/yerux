@@ -1,0 +1,14 @@
+// mode: run
+// A padding width beyond fmt.MAX_WIDTH panics before any padding is made; the usual widths are unchanged.
+import std.fmt
+
+fn main() {
+  print(fmt.pad_left("ab", 5, '.'))
+  print(fmt.pad_right("ab", 5, '.'))
+  print(fmt.center("ab", 6, '*'))
+  print(fmt.zero_pad(-42, 6))
+  print(fmt.pad_left("long", 2, ' '))
+  print(fmt.pad_left("x", -3, ' '))
+  print(fmt.MAX_WIDTH)
+  print(fmt.pad_left("end", 9223372036854775807, ' ').len())
+}
