@@ -1,4 +1,5 @@
 """Differential Linux x64 optimizer tests with an independent result oracle."""
+import re
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -384,6 +385,11 @@ fn main() {{
     return "\n".join(lines), (101 if panic else 0, stdout, f"panic: {panic}".encode() if panic else b"")
 
 
+def strip_detail(text):
+    """The direct emitter prints the short bounds message; the default route adds the index and the length."""
+    return re.sub(rb"(index out of range): index -?\d+, length \d+", rb"\1", text)
+
+
 def check(seed, driver):
     source, expected = generate(seed)
     env = os.environ.copy()
@@ -410,12 +416,14 @@ def check(seed, driver):
                 elif baseline != exe.read_bytes():
                     changed.add(mode)
                 proc = subprocess.run([exe], capture_output=True, timeout=3)
-                actual = (proc.returncode, proc.stdout, proc.stderr.partition(b"\n")[0])
+                # a failed index also names the index and the length: the oracle checks the kind of panic
+                line = re.sub(rb"(index out of range): index -?\d+, length \d+$", rb"\1", proc.stderr.partition(b"\n")[0])
+                actual = (proc.returncode, proc.stdout, line)
                 if actual != expected or (not expected[0] and proc.stderr):
                     raise ValueError(f"expected {expected!r}, got {actual!r}")
                 if mode == "default":
                     stderr = proc.stderr
-                elif proc.stderr != stderr:
+                elif strip_detail(proc.stderr) != strip_detail(stderr):
                     raise ValueError(f"stderr {proc.stderr!r} differs from default {stderr!r}")
             except (ValueError, subprocess.SubprocessError) as err:
                 raise SystemExit(f"FAIL seed={seed} mode={mode} {err} {getattr(err, 'stderr', '')}\n{source}") from err
