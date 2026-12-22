@@ -2,7 +2,7 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
-## Unreleased
+## 3.2.6
 
 - Code layout (x86-64): the arm of a one-sided `if` that does real work (an overflow-checked negation, a call that
   grows a list) is emitted after the rest of the function, so the branch that skips it falls through instead of being
