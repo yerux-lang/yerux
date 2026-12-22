@@ -246,10 +246,288 @@ fn copy_term(t: view ir.Term) -> ir.Term {
   }
 }
 
+// ---------- both arms store to the same place ----------
+//
+//   Br(t, Y, N)   Y: [check c;] store [p] = x; steps          ->   [check c;] s = select t ? x : y; store [p] = s;
+//                 N: [check c;] store [p] = y; steps               steps with their increments chosen by t
+//
+// This is the shape of a merge: one element goes to the same slot of the output whichever input it comes from, and
+// the position of that input advances. The branch depends on the data and is taken at random. The check and the store are
+// the same on both paths; a step is `d = r + k` or `d = r - k` (checked like any other) and a move; it runs on both
+// paths with an increment of zero on the path that does not take it, which cannot fail. The arms are only taken when
+// each is entered from this branch alone and the steps of the first arm write nothing that the second one reads.
+
+// the register a register is a plain copy of, when each link of the chain is assigned once
+fn copy_roots(f: view ir.Function) -> List<Int> {
+  var defs = List<Int>.new()
+  var source = List<Int>.new()
+  for r in 0..f.registers {
+    defs.push(if r < f.params { 1 } else { 0 })
+    source.push(r)
+  }
+  for b in 0..f.blocks.len() {
+    for i in f.blocks.at(b).insts {
+      if i.d >= 0 && i.d < f.registers { defs.set(i.d, defs.at(i.d) + 1) }
+    }
+  }
+  for b in 0..f.blocks.len() {
+    for i in f.blocks.at(b).insts {
+      if i.kind == ir.Kind.Mov && i.d >= 0 && i.d < f.registers && i.a >= 0 && i.a < f.registers &&
+         defs.at(i.d) == 1 && defs.at(i.a) == 1 {
+        source.set(i.d, i.a)
+      }
+    }
+  }
+  var out = List<Int>.new()
+  for r in 0..f.registers {
+    var at = r
+    var steps = 0
+    while source.at(at) != at && steps < 32 {
+      at = source.at(at)
+      steps = steps + 1
+    }
+    out.push(at)
+  }
+  return out
+}
+
+fn same_register(roots: view List<Int>, x: Int, y: Int) -> Bool {
+  if x < 0 || y < 0 { return x == y }
+  return roots.at(x) == roots.at(y)
+}
+
+// a register assigned once, by a literal: its value, otherwise None
+fn literal_of(f: view ir.Function, r: Int) -> Option<Int> {
+  if r < f.params { return None }
+  var found = false
+  var value = 0
+  for b in 0..f.blocks.len() {
+    for i in f.blocks.at(b).insts {
+      if i.d != r { continue }
+      if found || i.kind != ir.Kind.Const { return None }
+      found = true
+      value = i.n
+    }
+  }
+  if found { return Some(value) }
+  return None
+}
+
+fn step_kind(name: view String) -> Bool {
+  return name == "Add" || name == "AddU" || name == "WAdd" || name == "Sub" || name == "SubU" || name == "WSub"
+}
+
+// whether a value that the arms store is used as a float anywhere: a select would then make it an integer register
+fn used_as_float(f: view ir.Function, r: Int) -> Bool {
+  for b in 0..f.blocks.len() {
+    for i in f.blocks.at(b).insts {
+      if i.kind != ir.Kind.Number || !i.name.starts_with("F") { continue }
+      if i.a == r || i.b == r || i.d == r { return true }
+    }
+  }
+  return false
+}
+
+// the instructions of an arm that is a candidate: checked store, then steps; false when it is anything else
+fn matches_arm(f: view ir.Function, roots: view List<Int>, y: view ir.Block, n: view ir.Block) -> Bool {
+  if y.insts.len() != n.insts.len() || y.insts.len() < 2 || y.insts.len() > 8 { return false }
+  var stored = false
+  for k in 0..y.insts.len() {
+    let p = y.insts.at(k)
+    let q = n.insts.at(k)
+    if p.kind != q.kind { return false }
+    match p.kind {
+      Check => {
+        if k != 0 || !same_register(roots, p.a, q.a) || !same_register(roots, p.b, q.b) { return false }
+      }
+      StoreIndexed => {
+        if stored || p.n != q.n || !same_register(roots, p.a, q.a) || !same_register(roots, p.b, q.b) { return false }
+        stored = true
+      }
+      Store => {
+        if stored || p.n != q.n || !same_register(roots, p.a, q.a) { return false }
+        stored = true
+      }
+      Binary => {
+        if !stored || !step_kind(p.name) || p.name != q.name { return false }
+        match literal_of(f, p.b) { Some(_) => {} None => { return false } }
+        match literal_of(f, q.b) { Some(_) => {} None => { return false } }
+      }
+      Mov => { if !stored { return false } }
+      _ => { return false }
+    }
+  }
+  return stored
+}
+
+fn writes_of(block: view ir.Block) -> List<Int> {
+  var out = List<Int>.new()
+  for i in block.insts { if i.d >= 0 { out.push(i.d) } }
+  return out
+}
+
+fn mentions(list: view List<Int>, r: Int) -> Bool {
+  for x in list { if x == r { return true } }
+  return false
+}
+
+fn is_loc(i: view ir.Inst) -> Bool { return i.kind == ir.Kind.Loc }
+
+// the instructions of an arm without its location marks
+fn without_marks(block: view ir.Block) -> ir.Block {
+  var insts = List<ir.Inst>.new()
+  for i in block.insts { if !is_loc(i) { insts.push(copy_inst(i)) } }
+  return ir.Block { insts: move insts, term: ir.Term.Unreachable }
+}
+
+fn cold_mark() -> ir.Inst {
+  var mark = plain(ir.Kind.Loc, -1, -1, -1, -1)
+  mark.n = ir.COLD
+  return mark
+}
+
+fn sink_stores(f: mut ir.Function) -> Int {
+  let roots = copy_roots(f)
+  var preds = List<Int>.new()
+  for b in 0..f.blocks.len() { preds.push(0) }
+  preds.set(0, 1)
+  for b in 0..f.blocks.len() {
+    match f.blocks.at(b).term {
+      Jump(to) => { preds.set(to, preds.at(to) + 1) }
+      Branch(_, yes, no) => {
+        preds.set(yes, preds.at(yes) + 1)
+        preds.set(no, preds.at(no) + 1)
+      }
+      _ => {}
+    }
+  }
+  var done = 0
+  let original = f.blocks.len()
+  for b in 0..original {
+    var test = 0
+    var yes = 0
+    var no = 0
+    match f.blocks.at(b).term {
+      Branch(t, y, n) => {
+        test = t
+        yes = y
+        no = n
+      }
+      _ => { continue }
+    }
+    if yes == no || yes == b || no == b || preds.at(yes) != 1 || preds.at(no) != 1 { continue }
+    let join = arm_exit(f.blocks.at(yes))
+    if join < 0 || join != arm_exit(f.blocks.at(no)) || join == b || join == yes || join == no { continue }
+    let ya = without_marks(f.blocks.at(yes))
+    let na = without_marks(f.blocks.at(no))
+    if !matches_arm(f, roots, ya, na) { continue }
+    // registers the first arm writes must not be read by the second, and neither may write the test
+    let yw = writes_of(ya)
+    let nw = writes_of(na)
+    var clash = mentions(yw, test) || mentions(nw, test)
+    for i in na.insts {
+      if i.kind == ir.Kind.Check || i.kind == ir.Kind.StoreIndexed || i.kind == ir.Kind.Store { continue }
+      if mentions(yw, i.a) || (i.b >= 0 && mentions(yw, i.b)) { clash = true }
+    }
+    if clash { continue }
+    var value_y = -1
+    var value_n = -1
+    var check_a = -1
+    var check_b = -1
+    for i in ya.insts {
+      if i.kind == ir.Kind.StoreIndexed { value_y = i.c } else if i.kind == ir.Kind.Store { value_y = i.b }
+      if i.kind == ir.Kind.Check {
+        check_a = i.a
+        check_b = i.b
+      }
+    }
+    for i in na.insts {
+      if i.kind == ir.Kind.StoreIndexed { value_n = i.c } else if i.kind == ir.Kind.Store { value_n = i.b }
+    }
+    if used_as_float(f, value_y) || used_as_float(f, value_n) { continue }
+    var body = List<ir.Inst>.new()
+    let zero = f.registers
+    f.registers = f.registers + 1
+    var literal = plain(ir.Kind.Const, zero, -1, -1, -1)
+    literal.n = 0
+    body.push(move literal)
+    var tail = List<ir.Inst>.new()
+    for side in 0..2 {
+      let arm = if side == 0 { yes } else { no }
+      var past_store = false
+      for i in f.blocks.at(arm).insts {
+        if i.kind == ir.Kind.Check { continue }
+        if i.kind == ir.Kind.StoreIndexed || i.kind == ir.Kind.Store {
+          past_store = true
+          if side == 0 {
+            let chosen = f.registers
+            f.registers = f.registers + 1
+            body.push(plain(ir.Kind.Select, chosen, test, value_y, value_n))
+            var store = copy_inst(i)
+            if i.kind == ir.Kind.StoreIndexed { store.c = chosen } else { store.b = chosen }
+            body.push(move store)
+          }
+          continue
+        }
+        if !past_store { continue }
+        var step = copy_inst(i)
+        if i.kind == ir.Kind.Binary {
+          let amount = f.registers
+          f.registers = f.registers + 1
+          if side == 0 { body.push(plain(ir.Kind.Select, amount, test, i.b, zero)) } else { body.push(plain(ir.Kind.Select, amount, test, zero, i.b)) }
+          step.b = amount
+        }
+        tail.push(move step)
+      }
+    }
+    // the amounts are all chosen before the first step writes anything
+    for i in tail { body.push(copy_inst(i)) }
+    if check_a < 0 {
+      for i in body { f.blocks.at(b).insts.push(copy_inst(i)) }
+      f.blocks.at(b).term = ir.Term.Jump(join)
+      done = done + 1
+      continue
+    }
+    // The check keeps the position of its own path: the branch to the failing paths is taken out of line, where the
+    // check of each arm runs again (and fails) under its own location.
+    var cold_yes = List<ir.Inst>.new()
+    var cold_no = List<ir.Inst>.new()
+    cold_yes.push(cold_mark())
+    cold_no.push(cold_mark())
+    for side in 0..2 {
+      let arm = if side == 0 { yes } else { no }
+      for i in f.blocks.at(arm).insts {
+        if side == 0 { cold_yes.push(copy_inst(i)) } else { cold_no.push(copy_inst(i)) }
+        if i.kind == ir.Kind.Check { break }
+      }
+    }
+    let ok = f.registers
+    f.registers = f.registers + 1
+    var guard = plain(ir.Kind.Binary, ok, check_a, check_b, -1)
+    guard.name = String.from("ULt")
+    f.blocks.at(b).insts.push(move guard)
+    let split = f.blocks.len()
+    var marked = List<ir.Inst>.new()
+    marked.push(cold_mark())
+    f.blocks.push(ir.Block { insts: move marked, term: ir.Term.Branch(test, split + 1, split + 2) })
+    f.blocks.push(ir.Block { insts: move cold_yes, term: ir.Term.Unreachable })
+    f.blocks.push(ir.Block { insts: move cold_no, term: ir.Term.Unreachable })
+    f.blocks.at(yes).insts = move body
+    f.blocks.at(yes).term = ir.Term.Jump(join)
+    f.blocks.at(no).insts = List<ir.Inst>.new()
+    f.blocks.at(no).term = ir.Term.Unreachable
+    f.blocks.at(b).term = ir.Term.Branch(ok, yes, split)
+    done = done + 1
+  }
+  return done
+}
+
 pub fn run(p: mut ir.Program) {
   for k in 0..p.functions.len() {
     // the arms that were folded away are unreachable now
-    if convert_function(p.functions.at(k)) > 0 {
+    let sunk = sink_stores(p.functions.at(k))
+    if sunk > 0 { optimize.prune(p.functions.at(k)) }
+    if convert_function(p.functions.at(k)) + sunk > 0 {
       optimize.prune(p.functions.at(k))
       merge_chains(p.functions.at(k))
       optimize.prune(p.functions.at(k))
