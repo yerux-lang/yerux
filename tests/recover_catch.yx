@@ -1,0 +1,96 @@
+// mode: run
+// `std.recover.catch`: a panic becomes an `Err` with the message and the position, and the program goes on.
+import std.recover
+import std.sync
+
+fn at(v: view List<Int>, i: Int) -> Int { return v.at(i) }
+
+fn show(r: Result<Int, recover.PanicInfo>) {
+  match r {
+    Ok(x) => { print("ok {x}") }
+    Err(e) => { print("{e}") }
+  }
+}
+
+struct Noisy { name: String }
+impl Drop for Noisy {
+  fn drop(mut self) { print("drop {self.name}") }
+}
+
+fn holding() -> Int {
+  let held = Noisy { name: String.from("inner") }
+  defer print("a defer is skipped")
+  panic("with a value alive")
+}
+
+fn main() {
+  let zero = 0
+  let text = String.from("a String")
+  show(recover.catch(move || 40 + 2))
+  show(recover.catch(move || 10 / zero))
+  show(recover.catch(move || {
+    var list = List<Int>.new()
+    list.push(1)
+    return at(list, 5)
+  }))
+  show(recover.catch(move || 9223372036854775807 + 1 + zero))
+  show(recover.catch(move || { panic("custom {zero} {text}"); return 0 }))
+  show(recover.catch(move || holding()))
+  // nested: the inner boundary stops the inner panic
+  show(recover.catch(move || {
+    let inner = recover.catch(move || 1 / zero)
+    match inner {
+      Ok(_) => { return 0 }
+      Err(e) => { print("inner: {e.message}") }
+    }
+    panic("outer")
+  }))
+  // lanes of a `parallel for` report to the boundary around the loop
+  show(recover.catch(move || {
+    parallel for i in 0..8 {
+      if i == 5 { panic("lane {i}") }
+    }
+    return 1
+  }))
+  // a boundary inside a lane
+  parallel for i in 0..3 {
+    let r = recover.catch(move || i * 10)
+    match r {
+      Ok(_) => {}
+      Err(_) => { print("unexpected") }
+    }
+  }
+  // a boundary inside a worker, and a worker inside a boundary
+  scope {
+    let worker = spawn move {
+      match recover.catch(move || 5 / zero) {
+        Ok(_) => { return 0 }
+        Err(e) => { print("in a worker: {e.message}") }
+      }
+      return 3
+    }
+    match worker.join() {
+      Ok(n) => { print("worker returned {n}") }
+      Err(_) => { print("worker panicked") }
+    }
+  }
+  show(recover.catch(move || {
+    scope {
+      let child = spawn move { panic("in the child") }
+      match child.join() {
+        Ok(_) => { return 0 }
+        Err(_) => { return 8 }
+      }
+    }
+    return 1
+  }))
+  // many boundaries one after another
+  var caught = 0
+  for i in 0..200 {
+    match recover.catch(move || 100 / (i % 2)) {
+      Ok(_) => {}
+      Err(_) => { caught = caught + 1 }
+    }
+  }
+  print("caught {caught} of 200")
+}

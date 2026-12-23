@@ -1,0 +1,80 @@
+// Experimental: a boundary that stops a panic. `recover.catch(move || work())` runs the closure on a thread of its own,
+// waits for it and returns its value, or what the panic said. Semantics and limits: docs/SPEC.md, "Recoverable panics".
+
+// What a caught panic reported: the message without the leading `panic: `, and where it happened as `file:line:column`
+// ("" when the panic has no position).
+pub struct PanicInfo {
+  message: String,
+  location: String,
+}
+
+impl Show for PanicInfo {
+  fn show(view self) -> String {
+    if self.location.len() == 0 { return "panic: {self.message}" }
+    return "panic: {self.message}\n  at {self.location}"
+  }
+}
+
+fn bytes_at(address: Int, from: Int, to: Int) -> String {
+  var out = String.new()
+  for i in from..to { unsafe { out.push_byte(__load8(address + i)) } }
+  return move out
+}
+
+// the buffer is [length][message length][bytes]: `panic: MESSAGE\n` and then `  at FILE:LINE:COLUMN\n` or nothing
+fn read_capture(buffer: Int) -> PanicInfo {
+  var total = 0
+  var split = 0
+  unsafe {
+    total = __load64(buffer)
+    split = __load64(buffer + 8)
+  }
+  // a panic without a position leaves the split at 0: it is all message
+  if split == 0 { split = total }
+  var from = 16
+  if split >= 7 { from = 16 + 7 }
+  var to = 16 + split
+  if split > 7 { to = to - 1 }
+  let message = bytes_at(buffer, from, max(from, to))
+  var location = String.new()
+  if total - split > 6 { location = bytes_at(buffer, 16 + split + 5, 16 + total - 1) }
+  return PanicInfo { message: move message, location: move location }
+}
+
+// Runs `body` and returns `Ok` with its value, or `Err` when it panicked.
+pub fn catch<T>(body: fn() -> T) -> Result<T, PanicInfo> {
+  var buffer = 0
+  unsafe {
+    buffer = __alloc(4096)
+    __store64(buffer, 0)
+    __store64(buffer + 8, 0)
+  }
+  var word = 0
+  unsafe {
+    let thread = __thread_start_recover(move || {
+      unsafe { __panic_sink_set(buffer) }
+      return __thread_pack(Box<T>.new(body()))
+    })
+    word = __thread_wait(thread)
+  }
+  if word == 0 {
+    let info = read_capture(buffer)
+    unsafe { __free(buffer) }
+    return Err(move info)
+  }
+  unsafe { __free(buffer) }
+  let result = Box<T>.from_runtime_word(word)
+  return Ok(result.take())
+}
+
+// `catch` for a body without a value: `Some` with what the panic said, or `None`.
+pub fn run(body: fn()) -> Option<PanicInfo> {
+  let outcome = catch(move || {
+    body()
+    return true
+  })
+  match move outcome {
+    Ok(_) => { return None }
+    Err(e) => { return Some(move e) }
+  }
+}

@@ -2955,6 +2955,14 @@ fn raw_call(l: mut Lower, tree: view List<ast.AstNode>, name: view String, args:
     }
     return thread_op(l, op, move operands)
   }
+  if name == "__panic_sink" { return thread_op(l, "SinkGet", List<Int>.new()) }
+  if name == "__panic_sink_set" || name == "__panic_resume" {
+    var operands = List<Int>.new()
+    operands.push(expression(l, tree, first))
+    var op = String.from("SinkSet")
+    if name == "__panic_resume" { op = String.from("Resume") }
+    return thread_op(l, op, move operands)
+  }
   if name == "__futex_park" || name == "__futex_wake" {
     var operands = List<Int>.new()
     operands.push(expression(l, tree, first))
@@ -9504,6 +9512,13 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
       }
     }
   }
+  // and so does a boundary of `std.recover.catch`: every live owned value needs its cleanup record
+  for signature in l.signatures {
+    if signature.name.starts_with("std__recover__catch") {
+      l.recover = true
+      l.guard_drops = true
+    }
+  }
   if main < 0 { unsupported("a program without main") }
   var out = ir.empty()
   out.main = main
@@ -10248,6 +10263,12 @@ fn main() {
       l.threaded = true
       if l.checked.expressions.at(node) == "fn()" { l.checked.expressions.set(node, String.from("fn() -> ThreadDone")) }
     }
+  }
+  // `std.recover.catch` runs its closure on a thread that recovers, like a worker's
+  for node in 0..library {
+    if file.nodes.at(node).tag != "Call" { continue }
+    let called = ast.name_at(file.nodes, node, 0)
+    if called == "std__recover__catch" || called == "std__recover__run" { l.threaded = true }
   }
   for node in 0..file.nodes.len() {
     if file.nodes.at(node).tag != "Method" { continue }

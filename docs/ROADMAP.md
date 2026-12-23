@@ -24,7 +24,7 @@ list is additive; an item that is not ready does not block the freeze of what al
 | Item | Today | Done when |
 |---|---|---|
 | Linter | none; `check` reports errors only | `yerux lint` with a documented set of rules, each with a test, and a way to silence a rule |
-| `catch_panic` | only a worker can fail alone: `join()` returns `Err(ThreadPanic)` | a panic can be turned into a `Result` in the calling thread, with destructors run and the rules for owned values written and tested |
+| `catch_panic` | experimental: `std.recover.catch` (SPEC 4.0) runs the body on a thread of its own; an `RwLock` is not released and Windows is untested | a boundary in the calling thread itself, a settled API and the rules for owned values promoted from Experimental |
 | SQLite | none (`std.kv` is a single-writer store) | a `std` module over the system library, linked only by programs that import it, with hostile-input tests |
 | TLS | none; servers sit behind a proxy that terminates TLS | the steps of [TLS_PLAN.md](TLS_PLAN.md) |
 | Project-wide LSP | references and rename see the open files only ([LSP.md](LSP.md#limits)) | the server indexes the project: workspace symbols, references and rename in closed files |

@@ -1,0 +1,34 @@
+// mode: run
+// What a caught panic leaves behind: a `Locked` held by the panicking code is poisoned, and a panic outside any
+// boundary still ends the program.
+import std.recover
+import std.sync
+
+fn main() {
+  let count = Shared<Locked<Int>>.new(Locked<Int>.new(0))
+  let shared = count.clone()
+  let r = recover.catch(move || {
+    shared.get().with(|n| {
+      n = n + 1
+      panic("while holding the lock")
+    })
+    return 0
+  })
+  match r {
+    Ok(_) => { print("no panic") }
+    Err(e) => { print(e.message) }
+  }
+  let again = recover.catch(move || {
+    count.get().with(|n| { print("{n}") })
+    return 1
+  })
+  match again {
+    Ok(_) => { print("the lock is usable") }
+    Err(e) => { print(e.message) }
+  }
+  var total = 0
+  parallel for i in 0..4 { let unused = i }
+  print("done")
+  let v = List<Int>.new()
+  print(v.at(total))
+}

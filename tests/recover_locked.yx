@@ -1,0 +1,52 @@
+// mode: run
+// Without any `spawn` in the program: a caught panic still drops what was alive, releases by poisoning a `Locked`,
+// and runs no `defer`. (tests/recover_state.yx has the panic of a later access.)
+import std.recover
+import std.sync
+
+struct Noisy { name: String }
+impl Drop for Noisy {
+  fn drop(mut self) { print("drop {self.name}") }
+}
+
+fn outer() -> Int {
+  let a = Noisy { name: String.from("outer") }
+  return inner()
+}
+
+fn inner() -> Int {
+  let b = Noisy { name: String.from("inner") }
+  panic("deep")
+}
+
+fn main() {
+  let count = Shared<Locked<Int>>.new(Locked<Int>.new(0))
+  let shared = count.clone()
+  let r = recover.catch(move || {
+    shared.get().with(|n| {
+      n = n + 1
+      panic("while holding the lock")
+    })
+    return 0
+  })
+  match r {
+    Ok(_) => { print("no panic") }
+    Err(e) => { print(e.message) }
+  }
+  match recover.catch(move || outer()) {
+    Ok(_) => { print("no panic") }
+    Err(e) => { print(e.message) }
+  }
+  match recover.run(move || { panic("a body without a value") }) {
+    None => { print("no panic") }
+    Some(e) => { print(e.message) }
+  }
+  let again = recover.catch(move || {
+    count.get().with(|n| { print("{n}") })
+    return 1
+  })
+  match again {
+    Ok(_) => { print("the lock is usable") }
+    Err(e) => { print(e.message) }
+  }
+}

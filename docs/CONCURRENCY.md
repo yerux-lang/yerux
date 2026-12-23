@@ -58,7 +58,8 @@ Recoverable worker panics write `panic: ` and the message to stderr and make
 the worker trampoline and dropping its capture environment. This also joins
 live child handles. User `defer` actions are skipped on panic. Raw workers,
 parallel iterations and panics in the initial thread still terminate the
-process with code 101. Internal native failures such as allocator corruption
+process with code 101, unless they happen inside `std.recover.catch`
+(experimental, [SPEC.md](SPEC.md) section 4.0). Internal native failures such as allocator corruption
 remain fatal.
 
 `Shared<T>`, `Locked<T>`, `Atomic<Int>` and `Atomic<Bool>` are implemented.
