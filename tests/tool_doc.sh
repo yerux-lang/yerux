@@ -29,7 +29,7 @@ grep -q 'a &lt; b &amp; c' "$T/html/doc_sample.html" || note "FAIL html escaping
 grep -q '<a href="doc_sample.html">' "$T/html/index.html" || note "FAIL html index link"
 
 # A directory produces one page per module.
-"$Y" doc stdlib/std -o "$T/std" | grep -q 'in 37 modules' || note "FAIL stdlib/std should give 37 modules"
+"$Y" doc stdlib/std -o "$T/std" | grep -q 'in 38 modules' || note "FAIL stdlib/std should give 38 modules"
 grep -q '^| \[`path`\](path.md) | std.path' "$T/std/index.md" || note "FAIL std.path row"
 
 # project mode: no arguments documents src/

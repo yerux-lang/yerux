@@ -93,10 +93,10 @@ runs_as tests/conf_for_step.yx "$(printf '0\n3\n6\n9')" "item 7: sequential for 
 rejects tests/e1961_parallel_for_step.yx "parallel for requires a read-only iterator without a step" "item 7: parallel for rejects step"
 
 # ---------------------------------------------------------------- 8. std module list
-has SPEC.md "The compiler embeds all 36 modules of \`stdlib/std/\`" "item 8: root SPEC states the module count"
-has docs/STDLIB.md "all 36 modules of \`stdlib/std/\`" "item 8: STDLIB.md states 36 modules"
+has SPEC.md "The compiler embeds all 37 modules of \`stdlib/std/\`" "item 8: root SPEC states the module count"
+has docs/STDLIB.md "all 37 modules of \`stdlib/std/\`" "item 8: STDLIB.md states 37 modules"
 N="$(ls stdlib/std/*.yx | wc -l)"
-if [ "$N" = 36 ]; then pass; else fail "item 8: stdlib/std has $N modules, expected 36"; fi
+if [ "$N" = 37 ]; then pass; else fail "item 8: stdlib/std has $N modules, expected 37"; fi
 lacks SPEC.md "Besides \`std.io\`, the compiler embeds" "item 8: root SPEC must not give the partial list"
 
 # ---------------------------------------------------------------- 9. generic impl
