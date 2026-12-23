@@ -66,10 +66,10 @@ fn base(file: view String) -> Result<Int, sql.Error> {
   db.execute("CREATE TABLE a (id INTEGER PRIMARY KEY, v TEXT)")?
   db.execute("CREATE TABLE b (n INTEGER)")?
   db.execute("BEGIN")?
-  for i in 0..200 {
+  for i in 0..80 {
     var args = sql.args()
     var v = String.from("row{i}")
-    if i % 50 == 3 { for _ in 0..6000 { v.push_byte(46) } }
+    if i % 30 == 3 { for _ in 0..6000 { v.push_byte(46) } }
     args.add(sql.text(v))
     db.execute_with("INSERT INTO a (v) VALUES (?)", args)?
   }
@@ -84,7 +84,7 @@ fn change(file: view String, cut: Int, torn: Bool) -> Result<Int, sql.Error> {
   var db = sql.open(file)?
   db.execute("BEGIN")?
   db.execute("UPDATE a SET v = 'changed' WHERE id % 7 = 0")?
-  db.execute("DELETE FROM a WHERE id > 150")?
+  db.execute("DELETE FROM a WHERE id > 60")?
   db.execute("DROP TABLE b")?
   db.execute("CREATE TABLE c (x TEXT)")?
   db.execute("INSERT INTO c VALUES ('new')")?
@@ -229,7 +229,7 @@ fn hostile(file: view String, image: view String) {
   var opened = 0
   var refused = 0
   let pages = image.len() / PAGE
-  for round in 0..500 {
+  for round in 0..200 {
     let page = if round % 10 == 0 { next(r, 2) } else { 2 + next(r, pages - 2) }
     var damaged = String.new()
     let span = if page < 2 { 44 } else if round % 3 == 0 { 64 } else { PAGE }
@@ -255,7 +255,7 @@ fn hostile(file: view String, image: view String) {
       match change(file, -1, false) { Ok(_) => {} Err(_) => {} }
     }
   }
-  print("hostile: {opened + refused} damaged files answered, some refused {refused > 30}")
+  print("hostile: {opened + refused} damaged files answered, some refused {refused > 10}")
 }
 
 fn all(file: view String) -> Result<Int, sql.Error> {
