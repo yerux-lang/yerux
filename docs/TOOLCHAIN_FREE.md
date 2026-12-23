@@ -5,7 +5,7 @@ The installer links `DIR/bin/yerux` and `DIR/bin/yerux-self` to the driver. Nati
 and AArch64 Linux without any external toolchain.
 
 Yerux has one compiler, the self-hosted compiler. It needs no external toolchain. The archive is
-`yerux-self-VERSION-linux-ARCH.tar.gz`; `sh install.sh` installs it. The compiler compiler and `install.sh --compiler` were removed in 3.0.0.
+`yerux-self-VERSION-linux-ARCH.tar.gz`; `sh install.sh` installs it. The former compiler and `install.sh --compiler` were removed in 3.0.0.
 
 For older x86-64 releases with a signed seed and without a selfhost archive, the installer can use the seed.
 See [Releasing Yerux](RELEASING.md#install) for pinned and offline installation.
@@ -61,7 +61,7 @@ and every release since 2.0.0-rc3 publishes one (`seed.tar.gz` and `seed.tar.gz.
 A release offers the selfhost install by attaching two files named `seed.tar.gz` and `seed.tar.gz.sig` (the output
 of `tools/sign_seed.sh SEED_DIR seed.tar.gz`). `install.sh` verifies the signature, unpacks, checks every file
 against the `MANIFEST` and installs the seed's own executables: nothing is compiled. The signature is what is
-tcompilered; set `YERUX_SEED_MANIFEST_SHA256` to pin the manifest too, `YERUX_SEED_URL` for another place, and
+trusted; set `YERUX_SEED_MANIFEST_SHA256` to pin the manifest too, `YERUX_SEED_URL` for another place, and
 `YERUX_SEED_PUBKEY` for another key. `bash tests/install_selfhost.sh` checks this with a throwaway key.
 
 To verify one yourself you need three things from a channel you tcompiler: the archive with its `.sig` and `.sha256`

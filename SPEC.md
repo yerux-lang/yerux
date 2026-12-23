@@ -22,7 +22,7 @@ File extension: `.yx` · Compiler: `yerux` · All keywords, identifiers and mess
 - **Conversions.** `Int<lo..hi>.from(x)` converts any integer and panics (`panic: integer conversion out of range: 300 not in 0..255`, exit 101, the same text in the native and native backends; a UInt64 above `Int`'s maximum fails earlier without the numbers) when it does not fit; `Int<lo..hi>.try_from(x)` returns `Result<Int<lo..hi>, Int>` (the error is the rejected value). A name works too: `Percent.try_from(n)`. `x as Int<lo..hi>` is the same checked conversion as `from` (it binds looser than every binary operator: `a * b as Percent` converts the product). `x as Int<lo..hi> else { .. }` gives the value when it fits and runs the block otherwise; the block must not continue (it ends in `return`, `break`, `continue` or a panic) and afterwards the result and `x` itself are narrowed. All forms are free when the compiler proves the value fits (the `else` block is still checked, then dropped). `unchecked(x)` is the unsafe escape: inside `unsafe { .. }` it gives `x` the range type the context expects (`var b: Int<0..255> = 0; unsafe { b = unchecked(n % 256) }`) without any test; a value outside the range breaks the promise the optimizer relies on, and `--check-ranges` verifies it at run time.
 - **Generics.** A type parameter inferred from a range value is bound to `Int`, never to a range; write `List<Int<0..9>>` explicitly for a list of ranges (invariant: `List<Int<0..9>>` is not a `List<Int>`).
 - **Bounds checks.** A range-typed list index drops the lower-bound test; the upper-bound test disappears when a length fact dominates the access: `assert(l.len() > 255)`, `if l.len() <= 255 { panic(..) }` or a `return`, `&&`/`||` chains in those conditions (they are lowered to one branch per operand), `l.len() == 256`, and the same for a list in a struct field (`s.t.len() > 255`). A list whose length is not tested keeps its upper-bound check; a fixed-size array `[T; N]` has a constant length, so `for i in 0..N` and an `Int<0..N-1>` index need no check at all (`tests/range_array_loops.yx`).
-- **Optimizer.** Parameters, variables of range type and call/field/list results of range type seed `rangeopt` (and survive inlining), so checks the types prove disappear in optimized native builds. `--check-ranges` makes the native backend re-verify every tcompilered interval at run time, including every read of a variable whose flow facts narrowed it (debugging aid).
+- **Optimizer.** Parameters, variables of range type and call/field/list results of range type seed `rangeopt` (and survive inlining), so checks the types prove disappear in optimized native builds. `--check-ranges` makes the native backend re-verify every trusted interval at run time, including every read of a variable whose flow facts narrowed it (debugging aid).
 - **Match.** Integer literals and ranges are patterns for range values; a finite range is exhaustive when its arms cover it (`Int<0..2>`: arms `0`, `1`, `2`).
 - Not implemented yet (see docs/RANGES.md section 13): relational facts between variables, narrowing through calls, fields and list elements. Const generic parameters over array lengths are implemented (see Fixed-size arrays `[T; N]`).
 
@@ -339,7 +339,7 @@ What exists is the library `std.caps`: values (`Caps`, `Fs`, `Net`, `Process`, `
 modules, can only be narrowed, and refuse at **run time** with an `IoError` of kind `PermissionDenied`
 (`tests/caps_grant.yx`, `tests/caps_deny.yx`). It is advisory: any code can still call `caps.all()`, use the
 underlying modules, or reach the intrinsics from an `unsafe` block, so it is not a security boundary against
-untcompilered code. Manifest grants, compile-time checks and `ffi`/`threads` capabilities are not implemented:
+untrusted code. Manifest grants, compile-time checks and `ffi`/`threads` capabilities are not implemented:
 [docs/CAPABILITIES.md](docs/CAPABILITIES.md).
 
 ## Traits
@@ -553,11 +553,10 @@ lowers programs to optimizing IR, and emits native executables. See
 for planned work.
 
 ## Status and roadmap
-The current version is 1.1.0. [docs/ROADMAP.md](docs/ROADMAP.md) is the authoritative roadmap:
-self-hosting is milestone M7 in docs/ROADMAP.md (partial today) and the 1.0 release is M12 there.
+The current version is 3.2.7. [docs/ROADMAP.md](docs/ROADMAP.md) is the authoritative roadmap:
+self-hosting is milestone M7 in docs/ROADMAP.md (done), and it lists what is planned for 4.0.
 
-Implemented and described in this document: `struct`, `enum`, `match`, `String`, `List<T>`, the native and
-native backends, generics with traits, default methods, generic `impl` blocks, generic methods and
+Implemented and described in this document: `struct`, `enum`, `match`, `String`, `List<T>`, the native backend, generics with traits, default methods, generic `impl` blocks, generic methods and
 explicit type arguments, `Box<T>` and `dyn Trait`, `Option`/`Result` with `?`, modules, `yerux fmt`,
 `yerux test`, `defer`, loops, tuples, `Char`, closures, range integers `Int<lo..hi>`, scalar
 `comptime`, the library `Arena<T>`, threads, and the library `std.caps`. A language server
