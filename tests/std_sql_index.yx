@@ -1,0 +1,174 @@
+// std.sql: indexes (same answers with and without them), unique constraints and joins.
+import std.sql
+import std.io
+import std.fs
+
+fn render(db: mut sql.Database, q: view String) -> String {
+  var out = String.new()
+  match db.query(q) {
+    Ok(rows) => {
+      for r in 0..rows.len() {
+        out.push_str("[")
+        for i in 0..rows.columns.len() {
+          if i > 0 { out.push_str("|") }
+          out.push_str(rows.get_text(r, i))
+        }
+        out.push_str("]")
+      }
+    }
+    Err(e) => { out.push_str("{e}") }
+  }
+  return out
+}
+
+fn query(db: mut sql.Database, q: view String) {
+  print(render(db, q))
+}
+
+fn exec(db: mut sql.Database, q: view String) {
+  match db.execute(q) {
+    Ok(n) => { print("ok {n}") }
+    Err(e) => { print("{e}") }
+  }
+}
+
+fn probes() -> List<String> {
+  var out = List<String>.new()
+  for where_part in ["n = 7", "n > 40", "n >= 40 AND n < 43", "n < -44", "n <= -44 AND n > -47", "7 = n", "40 < n",
+      "name = 'n3'", "name > 'n8'", "name < 'n10' AND name >= 'n1'", "x = 2.5", "x > 20", "x < -20.5", "x = 3",
+      "n = NULL", "n = 5 AND name = 'n5'", "n BETWEEN 1 AND 3", "name >= 'n1' AND name <= 'n1x'", "id = 12", "id > 390",
+      "name = 3", "n = 1.5"] {
+    out.push("SELECT id, n, name, x FROM t WHERE {where_part}")
+  }
+  return out
+}
+
+fn indexes(db: mut sql.Database) -> Result<Int, sql.Error> {
+  db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER, name TEXT, x FLOAT)")?
+  db.execute("BEGIN")?
+  var seed = 1
+  for i in 0..400 {
+    seed = (seed * 75 + 74) % 65537
+    var a = sql.args()
+    a.add(if i % 37 == 5 { sql.null() } else { sql.int(seed % 101 - 50) })
+    var name = "n{seed % 23}"
+    if i == 200 { name.push_byte(0) }
+    a.add(sql.text(name))
+    a.add(sql.float((seed % 91 - 45).to_float() / 2.0))
+    db.execute_with("INSERT INTO t (n, name, x) VALUES (?, ?, ?)", a)?
+  }
+  db.execute("COMMIT")?
+  let questions = probes()
+  var plain = List<String>.new()
+  for i in 0..questions.len() { plain.push(render(db, questions.at(i))) }
+  db.execute("CREATE INDEX by_n ON t (n, name)")?
+  db.execute("CREATE INDEX by_name ON t (name)")?
+  db.execute("CREATE INDEX by_x ON t (x)")?
+  var same = 0
+  var answered = 0
+  for i in 0..questions.len() {
+    let now = render(db, questions.at(i))
+    if now.eq(plain.at(i)) { same = same + 1 } else { print("differs: {questions.at(i)}") }
+    if now.len() > 0 { answered = answered + 1 }
+  }
+  print("same with indexes: {same}/{questions.len()}, non-empty {answered > 15}")
+  // and after changes that move rows around
+  db.execute("UPDATE t SET n = n + 1, x = x - 1 WHERE n > 10")?
+  db.execute("DELETE FROM t WHERE id % 3 = 0")?
+  var indexed = List<String>.new()
+  for i in 0..questions.len() { indexed.push(render(db, questions.at(i))) }
+  db.execute("DROP INDEX by_n")?
+  db.execute("DROP INDEX by_name")?
+  db.execute("DROP INDEX by_x")?
+  same = 0
+  for i in 0..questions.len() {
+    let now = render(db, questions.at(i))
+    if now.eq(indexed.at(i)) { same = same + 1 } else { print("differs: {questions.at(i)}") }
+  }
+  print("same after changes: {same}/{questions.len()}")
+  return Ok(0)
+}
+
+fn unique(db: mut sql.Database) {
+  exec(db, "CREATE TABLE u (code TEXT PRIMARY KEY, email TEXT UNIQUE, a INTEGER, b INTEGER)")
+  exec(db, "CREATE UNIQUE INDEX pair ON u (a, b)")
+  exec(db, "INSERT INTO u VALUES ('x', 'x@', 1, 1), ('y', NULL, 1, 2), ('z', NULL, 1, NULL), ('w', 'w@', 1, NULL)")
+  exec(db, "INSERT INTO u VALUES ('x', 'q@', 9, 9)")
+  exec(db, "INSERT INTO u VALUES ('q', 'x@', 9, 9)")
+  exec(db, "INSERT INTO u VALUES ('q', 'q@', 1, 2)")
+  exec(db, "INSERT INTO u VALUES (NULL, 'q@', 9, 9)")
+  exec(db, "UPDATE u SET b = 2 WHERE code = 'x'")
+  exec(db, "UPDATE u SET b = 3 - b WHERE a = 1 AND b IS NOT NULL")
+  query(db, "SELECT * FROM u")
+  exec(db, "CREATE UNIQUE INDEX one_a ON u (a)")
+  query(db, "SELECT code FROM u WHERE a = 1")
+  exec(db, "CREATE INDEX pair ON u (a)")
+  exec(db, "CREATE INDEX IF NOT EXISTS pair ON u (a)")
+  exec(db, "DROP INDEX auto_u_email")
+  exec(db, "DROP INDEX nothing")
+  exec(db, "DROP INDEX IF EXISTS nothing")
+  exec(db, "ALTER TABLE u DROP COLUMN b")
+  exec(db, "DROP INDEX pair")
+  exec(db, "ALTER TABLE u DROP COLUMN b")
+  query(db, "SELECT * FROM u WHERE email = 'w@'")
+  var long = String.new()
+  for _ in 0..600 { long.push_byte(107) }
+  var a = sql.args()
+  a.add(sql.text(long))
+  match db.execute_with("INSERT INTO u VALUES (?, 'l@', 1)", a) {
+    Ok(_) => {}
+    Err(e) => { print("{e}") }
+  }
+}
+
+fn joins(db: mut sql.Database) {
+  exec(db, "CREATE TABLE p (id INTEGER PRIMARY KEY, name TEXT)")
+  exec(db, "CREATE TABLE o (id INTEGER PRIMARY KEY, person INTEGER, item TEXT, price FLOAT)")
+  exec(db, "INSERT INTO p VALUES (1, 'ana'), (2, 'bob'), (3, 'cat')")
+  exec(db, "INSERT INTO o VALUES (10, 1, 'pen', 1.5), (11, 1, 'ink', 4), (12, 2, 'pad', 3), (13, NULL, 'gum', 0.5), (14, 9, 'box', 2)")
+  query(db, "SELECT p.name, o.item FROM p JOIN o ON o.person = p.id")
+  query(db, "SELECT p.name, o.item FROM p INNER JOIN o ON p.id = o.person AND o.price > 2 ORDER BY o.price DESC")
+  query(db, "SELECT p.name, o.item FROM p LEFT JOIN o ON o.person = p.id ORDER BY p.id, o.id")
+  query(db, "SELECT p.name, o.item FROM p LEFT OUTER JOIN o ON o.person = p.id WHERE o.id IS NULL")
+  query(db, "SELECT o.item, p.name FROM o LEFT JOIN p ON p.id = o.person")
+  query(db, "SELECT a.name, b.name FROM p a JOIN p b ON a.id < b.id")
+  query(db, "SELECT a.item, p.name, b.item FROM o a JOIN p ON p.id = a.person JOIN o b ON b.person = p.id AND b.id > a.id")
+  // the same join written so that no hash table can be used
+  let fast = render(db, "SELECT p.name, o.item FROM p LEFT JOIN o ON o.person = p.id")
+  let slow = render(db, "SELECT p.name, o.item FROM p LEFT JOIN o ON o.person + 0 = p.id + 0")
+  print(fast.eq(slow))
+  query(db, "SELECT o.*, p.name AS owner FROM p JOIN o ON o.person = p.id WHERE p.id = 2")
+  query(db, "SELECT name FROM p JOIN o ON o.person = p.id")
+  query(db, "SELECT id FROM p JOIN o ON o.person = p.id")
+  query(db, "SELECT p.name FROM p JOIN p ON p.id = p.id")
+  query(db, "SELECT p.name FROM p JOIN o ON o.item = p.id")
+}
+
+fn all(file: view String) -> Result<Int, sql.Error> {
+  var db = sql.open(file)?
+  indexes(db)?
+  unique(db)
+  joins(db)
+  return Ok(0)
+}
+
+fn reopen(file: view String) -> Result<Int, sql.Error> {
+  var db = sql.open(file)?
+  query(db, "SELECT code FROM u WHERE email = 'x@'")
+  exec(db, "INSERT INTO u VALUES ('x', 'n@', 1)")
+  return Ok(0)
+}
+
+fn main() {
+  let file = "/tmp/yerux_std_sql_index_{io.process_id()}.db"
+  match fs.remove_file(file) { Ok(_) => {} Err(_) => {} }
+  match all(file) {
+    Ok(_) => {}
+    Err(e) => { print("failed: {e}") }
+  }
+  match reopen(file) {
+    Ok(_) => {}
+    Err(e) => { print("failed: {e}") }
+  }
+  match fs.remove_file(file) { Ok(_) => {} Err(_) => {} }
+}

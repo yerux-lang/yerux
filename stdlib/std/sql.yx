@@ -1026,7 +1026,8 @@ const MAX_ROWS: Int = 1000000
 
 struct Column { name: String, ty: Int, not_null: Bool, primary: Bool, unique: Bool, fallback: Value }
 
-struct Index { name: String, cols: List<Int>, unique: Bool, root: Int }
+// `required` indexes carry a UNIQUE or PRIMARY KEY of the table and cannot be dropped.
+struct Index { name: String, cols: List<Int>, unique: Bool, required: Bool, root: Int }
 
 struct Table { name: String, columns: List<Column>, root: Int, next_id: Int, rowid_col: Int, indexes: List<Index> }
 
@@ -1087,7 +1088,7 @@ fn encode_table(t: view Table) -> String {
   for i in 0..t.indexes.len() {
     let x = t.indexes.at(i)
     put_name(out, x.name)
-    out.push_byte(if x.unique { 1 } else { 0 })
+    out.push_byte((if x.unique { 1 } else { 0 }) + (if x.required { 2 } else { 0 }))
     put_n(out, x.root, 8)
     put_n(out, x.cols.len(), 2)
     for col in x.cols { put_n(out, col, 2) }
@@ -1119,7 +1120,7 @@ fn decode_table(d: view String) -> Result<Table, Error> {
   var indexes = List<Index>.new()
   for _ in 0..nidx {
     let iname = get_name(d, c)
-    let unique = get_n(d, c, 1) == 1
+    let flags = get_n(d, c, 1)
     let iroot = get_n(d, c, 8)
     let n = get_n(d, c, 2)
     if c.bad || n < 1 || n > ncols { return Err(corrupt("bad index record")) }
@@ -1129,7 +1130,8 @@ fn decode_table(d: view String) -> Result<Table, Error> {
       if c.bad || col >= ncols { return Err(corrupt("bad index column")) }
       cols.push(col)
     }
-    indexes.push(Index { name: move iname, cols: move cols, unique: unique, root: iroot })
+    indexes.push(Index { name: move iname, cols: move cols, unique: flags % 2 == 1,
+        required: flags / 2 % 2 == 1, root: iroot })
   }
   if c.bad || c.pos != d.len() { return Err(corrupt("bad table record")) }
   return Ok(Table { name: move name, columns: move columns, root: root, next_id: next_id,
@@ -1183,6 +1185,44 @@ fn decode_row(t: view Table, key: view String, d: view String) -> Result<List<Va
   if c.bad || c.pos != d.len() { return Err(corrupt("bad row in table {t.name}")) }
   if t.rowid_col >= 0 { out.set(t.rowid_col, Value.Int(key_int(key)?)) }
   return Ok(move out)
+}
+
+// Index keys: byte order is value order. A tag, then the value; text and blobs escape 0 and end with 0 0.
+fn put_key(out: mut String, v: view Value) {
+  match v {
+    Null => { out.push_byte(1) }
+    Int(n) => {
+      out.push_byte(2)
+      out.push_str(int_key(n))
+    }
+    Float(x) => {
+      out.push_byte(3)
+      let zero = 0.0
+      let y = if x == 0.0 { zero } else { x }
+      var bits = y.to_bits()
+      let half = 9223372036854775807.truncate_uint64() + 1.truncate_uint64()
+      let negative = bits >= half
+      if negative { bits = half - 1.truncate_uint64() - (bits - half) } else { bits = bits + half }
+      put_n(out, bits.truncate_int64(), 8)
+    }
+    Text(s) => {
+      out.push_byte(4)
+      put_escaped(out, s)
+    }
+    Blob(b) => {
+      out.push_byte(5)
+      put_escaped(out, b)
+    }
+  }
+}
+
+fn put_escaped(out: mut String, s: view String) {
+  for i in 0..s.len() {
+    out.push_byte(s.byte(i))
+    if s.byte(i) == 0 { out.push_byte(255) }
+  }
+  out.push_byte(0)
+  out.push_byte(0)
 }
 
 // The value as the column stores it, or why it cannot.
@@ -1789,6 +1829,8 @@ const ALTER_DROP: Int = 2
 const ALTER_RENAME: Int = 3
 const ALTER_RENAME_COLUMN: Int = 4
 
+struct CreateIndex { name: String, table: String, columns: List<String>, unique: Bool, tolerant: Bool }
+
 struct Alter { table: String, action: Int, name: String, to: String, columns: List<Column> }
 
 enum Statement {
@@ -1798,6 +1840,8 @@ enum Statement {
   Change(Update),
   Remove(Delete),
   Reshape(Alter),
+  MakeIndex(CreateIndex),
+  DropIndex(Named),
   Create(CreateTable),
   DropTable(Named),
   Put(Insert),
@@ -1867,7 +1911,27 @@ fn parse_column(p: mut Parser) -> Result<Column, Error> {
   return Ok(move col)
 }
 
+fn parse_create_index(p: mut Parser, unique: Bool) -> Result<Statement, Error> {
+  var tolerant = false
+  if accept(p, "if") {
+    expect(p, "not")?
+    expect(p, "exists")?
+    tolerant = true
+  }
+  let name = identifier(p)?
+  expect(p, "on")?
+  let table = identifier(p)?
+  let columns = parse_name_list(p)?
+  return Ok(Statement.MakeIndex(CreateIndex { name: move name, table: move table, columns: move columns,
+      unique: unique, tolerant: tolerant }))
+}
+
 fn parse_create(p: mut Parser) -> Result<Statement, Error> {
+  if accept(p, "unique") {
+    expect(p, "index")?
+    return parse_create_index(p, true)
+  }
+  if accept(p, "index") { return parse_create_index(p, false) }
   expect(p, "table")?
   var tolerant = false
   if accept(p, "if") {
@@ -1881,13 +1945,13 @@ fn parse_create(p: mut Parser) -> Result<Statement, Error> {
   var rowid_col = -1
   var primaries = 0
   while true {
-    let col = parse_column(p)?
+    var col = parse_column(p)?
     for i in 0..columns.len() {
       if same_name(columns.at(i).name, col.name) { return Err(err(ErrorKind.Schema, "column {col.name} is declared twice")) }
     }
     if col.primary {
       primaries = primaries + 1
-      if col.ty == T_INT { rowid_col = columns.len() }
+      if col.ty == T_INT { rowid_col = columns.len() } else { col.not_null = true }
     }
     columns.push(move col)
     if columns.len() > MAX_COLUMNS { return Err(err(ErrorKind.Limit, "too many columns")) }
@@ -1900,13 +1964,15 @@ fn parse_create(p: mut Parser) -> Result<Statement, Error> {
 }
 
 fn parse_drop(p: mut Parser) -> Result<Statement, Error> {
-  expect(p, "table")?
+  let index = accept(p, "index")
+  if !index { expect(p, "table")? }
   var tolerant = false
   if accept(p, "if") {
     expect(p, "exists")?
     tolerant = true
   }
   let name = identifier(p)?
+  if index { return Ok(Statement.DropIndex(Named { name: move name, tolerant: tolerant })) }
   return Ok(Statement.DropTable(Named { name: move name, tolerant: tolerant }))
 }
 
@@ -1979,7 +2045,27 @@ fn parse_select(p: mut Parser, sql: view String) -> Result<Statement, Error> {
     s.items.push(parse_item(p, sql)?)
     if !accept(p, ",") { break }
   }
-  if accept(p, "from") { s.from.push(parse_source(p)?) }
+  if accept(p, "from") {
+    s.from.push(parse_source(p)?)
+    while true {
+      var left = false
+      if accept(p, "left") {
+        accept(p, "outer")
+        expect(p, "join")?
+        left = true
+      } else if accept(p, "inner") {
+        expect(p, "join")?
+      } else if !accept(p, "join") {
+        break
+      }
+      var joined = parse_source(p)?
+      expect(p, "on")?
+      joined.on = parse_expr(p, 0)?
+      joined.left = left
+      s.from.push(move joined)
+      if s.from.len() > 16 { return Err(err(ErrorKind.Limit, "more than 16 tables in one query")) }
+    }
+  }
   if accept(p, "where") { s.filter = parse_expr(p, 0)? }
   if accept(p, "order") {
     expect(p, "by")?
@@ -2458,18 +2544,124 @@ fn run_create(db: mut Database, st: view CreateTable) -> Result<Int, Error> {
   }
   if db.tables.len() >= MAX_TABLES { return Err(err(ErrorKind.Limit, "too many tables")) }
   var columns = List<Column>.new()
+  var indexes = List<Index>.new()
   for i in 0..st.columns.len() {
     let c = st.columns.at(i)
-    if c.unique || (c.primary && i != st.rowid_col) {
-      return Err(err(ErrorKind.Schema, "UNIQUE and non-integer PRIMARY KEY need an index (not supported yet)"))
+    if i != st.rowid_col && (c.unique || c.primary) {
+      var name = "auto_{st.name}_{c.name}"
+      var n = 1
+      while index_owner(db, name) >= 0 {
+        n = n + 1
+        name = "auto_{st.name}_{c.name}_{n}"
+      }
+      if name.len() > MAX_NAME { return Err(err(ErrorKind.Limit, "table and column names are too long")) }
+      var cols = List<Int>.new()
+      cols.push(i)
+      indexes.push(Index { name: move name, cols: move cols, unique: true, required: true,
+          root: new_tree(db.pager)? })
     }
     columns.push(Column { name: copy_str(c.name), ty: c.ty, not_null: c.not_null, primary: c.primary,
         unique: c.unique, fallback: c.fallback.clone() })
   }
   let root = new_tree(db.pager)?
   db.tables.push(Table { name: copy_str(st.name), columns: move columns, root: root, next_id: 1,
-      rowid_col: st.rowid_col, indexes: List<Index>.new() })
+      rowid_col: st.rowid_col, indexes: move indexes })
   save_table(db, db.tables.len() - 1)?
+  return Ok(0)
+}
+
+// The table that has an index called `name`, or -1.
+fn index_owner(db: view Database, name: view String) -> Int {
+  for i in 0..db.tables.len() {
+    for k in 0..db.tables.at(i).indexes.len() {
+      if same_name(db.tables.at(i).indexes.at(k).name, name) { return i }
+    }
+  }
+  return -1
+}
+
+// The key of a row in an index without the row id; `nullable` is set when a value is NULL.
+fn index_prefix(x: view Index, values: view List<Value>, nullable: mut Bool) -> String {
+  var key = String.new()
+  for c in x.cols {
+    if is_nullish(values.at(c)) { nullable = true }
+    put_key(key, values.at(c))
+  }
+  return key
+}
+
+fn has_prefix(key: view String, prefix: view String) -> Bool {
+  if key.len() < prefix.len() { return false }
+  for i in 0..prefix.len() {
+    if key.byte(i) != prefix.byte(i) { return false }
+  }
+  return true
+}
+
+fn add_entry(db: mut Database, at: Int, k: Int, id: Int, values: view List<Value>) -> Result<Int, Error> {
+  var nullable = false
+  var key = index_prefix(db.tables.at(at).indexes.at(k), values, nullable)
+  // NULLs are distinct: they never collide
+  if db.tables.at(at).indexes.at(k).unique && !nullable {
+    var scan = scan_from(db.pager, db.tables.at(at).indexes.at(k).root, key)?
+    match scan_next(db.pager, scan)? {
+      Some(e) => {
+        if has_prefix(e.key, key) {
+          return Err(err(ErrorKind.Constraint, "duplicate value in unique index {db.tables.at(at).indexes.at(k).name}"))
+        }
+      }
+      None => {}
+    }
+  }
+  key.push_str(int_key(id))
+  let empty = String.new()
+  let root = tree_put(db.pager, db.tables.at(at).indexes.at(k).root, key, empty)?
+  db.tables.at(at).indexes.at(k).root = root
+  return Ok(0)
+}
+
+fn run_create_index(db: mut Database, st: view CreateIndex) -> Result<Int, Error> {
+  if index_owner(db, st.name) >= 0 {
+    if st.tolerant { return Ok(0) }
+    return Err(err(ErrorKind.Schema, "index {st.name} already exists"))
+  }
+  let at = require_table(db, st.table)?
+  if db.tables.at(at).indexes.len() >= 32 { return Err(err(ErrorKind.Limit, "more than 32 indexes on one table")) }
+  var cols = List<Int>.new()
+  for i in 0..st.columns.len() {
+    let c = column_of(db.tables.at(at), st.columns.at(i))
+    if c < 0 { return Err(err(ErrorKind.Schema, "no such column: {st.columns.at(i)}")) }
+    if cols.contains(c) { return Err(err(ErrorKind.Schema, "column {st.columns.at(i)} is named twice")) }
+    cols.push(c)
+  }
+  if cols.len() == 0 { return Err(err(ErrorKind.Schema, "an index needs a column")) }
+  let root = new_tree(db.pager)?
+  db.tables.at(at).indexes.push(Index { name: copy_str(st.name), cols: move cols, unique: st.unique,
+      required: false, root: root })
+  let k = db.tables.at(at).indexes.len() - 1
+  var x = List<Expr>.new()
+  let found = find_rows(db, at, x, -1)?
+  for r in 0..found.ids.len() { add_entry(db, at, k, found.ids.at(r), found.rows.at(r))? }
+  save_table(db, at)?
+  return Ok(0)
+}
+
+fn run_drop_index(db: mut Database, st: view Named) -> Result<Int, Error> {
+  let at = index_owner(db, st.name)
+  if at < 0 {
+    if st.tolerant { return Ok(0) }
+    return Err(err(ErrorKind.Schema, "no such index: {st.name}"))
+  }
+  for k in 0..db.tables.at(at).indexes.len() {
+    if !same_name(db.tables.at(at).indexes.at(k).name, st.name) { continue }
+    if db.tables.at(at).indexes.at(k).required {
+      return Err(err(ErrorKind.Schema, "index {st.name} enforces a constraint of the table"))
+    }
+    drop_tree(db, db.tables.at(at).indexes.at(k).root)?
+    db.tables.at(at).indexes.remove(k)
+    break
+  }
+  save_table(db, at)?
   return Ok(0)
 }
 
@@ -2524,6 +2716,7 @@ fn store_row(db: mut Database, at: Int, id: Int, values: view List<Value>) -> Re
   let record = encode_row(values, rowid_col)
   let root = tree_put(db.pager, db.tables.at(at).root, key, record)?
   db.tables.at(at).root = root
+  for k in 0..db.tables.at(at).indexes.len() { add_entry(db, at, k, id, values)? }
   return Ok(0)
 }
 
@@ -2566,8 +2759,187 @@ fn run_insert(db: mut Database, st: view Insert, x: mut List<Expr>) -> Result<In
   return Ok(st.rows.len())
 }
 
-// The rows of a table that satisfy `filter`, with their ids.
+// ---------------------------------------------------------------- choosing rows
+
+fn conjuncts(x: view List<Expr>, id: Int, out: mut List<Int>) {
+  if id < 0 { return }
+  if x.at(id).op == OP_AND {
+    conjuncts(x, x.at(id).kids.at(0), out)
+    conjuncts(x, x.at(id).kids.at(1), out)
+    return
+  }
+  out.push(id)
+}
+
+// No column below this expression.
+fn is_constant(x: view List<Expr>, id: Int) -> Bool {
+  if x.at(id).op == OP_COL { return false }
+  for k in x.at(id).kids {
+    if !is_constant(x, k) { return false }
+  }
+  return true
+}
+
+// `column op constant`, the constant as the column stores it.
+struct Bound { column: Int, op: Int, value: Value }
+
+// The conditions an index can use; `width` columns belong to the first table. A constant of another type
+// is left to the full scan, which reports it.
+fn bounds_of(db: view Database, at: Int, x: view List<Expr>, filter: Int, width: Int) -> List<Bound> {
+  var all = List<Int>.new()
+  conjuncts(x, filter, all)
+  var out = List<Bound>.new()
+  let none = List<Value>.new()
+  for id in all {
+    var op = x.at(id).op
+    if op != OP_EQ && (op < OP_LT || op > OP_GE) { continue }
+    var col = x.at(id).kids.at(0)
+    var other = x.at(id).kids.at(1)
+    if x.at(col).op != OP_COL {
+      let keep = col
+      col = other
+      other = keep
+      if op == OP_LT { op = OP_GT } else if op == OP_GT { op = OP_LT }
+      else if op == OP_LE { op = OP_GE } else if op == OP_GE { op = OP_LE }
+    }
+    if x.at(col).op != OP_COL || x.at(col).slot >= width || !is_constant(x, other) { continue }
+    let c = x.at(col).slot
+    let ty = db.tables.at(at).columns.at(c).ty
+    match eval(x, other, none) {
+      Ok(v) => {
+        match v {
+          Int(n) => {
+            if ty == T_INT { out.push(Bound { column: c, op: op, value: Value.Int(n) }) }
+            else if ty == T_FLOAT && int_float(n, n.to_float()) == 0 {
+              out.push(Bound { column: c, op: op, value: Value.Float(n.to_float()) })
+            }
+          }
+          Float(f) => { if ty == T_FLOAT && f == f { out.push(Bound { column: c, op: op, value: Value.Float(f) }) } }
+          Text(t) => { if ty == T_TEXT { out.push(Bound { column: c, op: op, value: Value.Text(copy_str(t)) }) } }
+          Blob(t) => { if ty == T_BLOB { out.push(Bound { column: c, op: op, value: Value.Blob(copy_str(t)) }) } }
+          Null => {}
+        }
+      }
+      Err(_) => {}
+    }
+  }
+  return out
+}
+
+// The ids in an index whose first column is between `low` and `high` (empty: that side is open).
+fn index_ids(db: mut Database, root: Int, low: view String, high: view String, tag: Int) -> Result<List<Int>, Error> {
+  var start = String.new()
+  if low.len() > 0 { start.push_str(low) } else { start.push_byte(tag) }
+  var ids = List<Int>.new()
+  var scan = scan_from(db.pager, root, start)?
+  while true {
+    match scan_next(db.pager, scan)? {
+      Some(e) => {
+        let n = e.key.len()
+        if n < 9 || e.key.byte(0) != tag { break }
+        if high.len() > 0 && !has_prefix(e.key, high) && compare_bytes(e.key, high) > 0 { break }
+        var last = String.new()
+        last.push_slice(e.key, n - 8, n)
+        ids.push(key_int(last)?)
+        if ids.len() > MAX_ROWS { return Err(err(ErrorKind.Limit, "more than a million rows")) }
+      }
+      None => { break }
+    }
+  }
+  return Ok(move ids)
+}
+
+// Row ids that include every row satisfying `bounds`, from the row id or an index; None: read the table.
+fn narrowed(db: mut Database, at: Int, bounds: view List<Bound>) -> Result<Option<List<Int>>, Error> {
+  let rowid_col = db.tables.at(at).rowid_col
+  for i in 0..bounds.len() {
+    if bounds.at(i).column != rowid_col || bounds.at(i).op != OP_EQ { continue }
+    match bounds.at(i).value {
+      Int(n) => {
+        var ids = List<Int>.new()
+        ids.push(n)
+        return Ok(Some(move ids))
+      }
+      _ => {}
+    }
+  }
+  // an index: equality on its first column is preferred over a range
+  var best = -1
+  var exact = false
+  for k in 0..db.tables.at(at).indexes.len() {
+    let first = db.tables.at(at).indexes.at(k).cols.at(0)
+    for i in 0..bounds.len() {
+      if bounds.at(i).column != first { continue }
+      let eq = bounds.at(i).op == OP_EQ
+      if best < 0 || (eq && !exact) {
+        best = k
+        exact = eq
+      }
+    }
+  }
+  if best < 0 { return Ok(None) }
+  let first = db.tables.at(at).indexes.at(best).cols.at(0)
+  var low = String.new()
+  var high = String.new()
+  var tag = 0
+  for i in 0..bounds.len() {
+    if bounds.at(i).column != first { continue }
+    var key = String.new()
+    put_key(key, bounds.at(i).value)
+    if key.len() > MAX_KEY { return Ok(None) }
+    tag = key.byte(0)
+    let op = bounds.at(i).op
+    if (op == OP_EQ || op == OP_GT || op == OP_GE) && (low.len() == 0 || compare_bytes(key, low) > 0) {
+      low = copy_str(key)
+    }
+    if (op == OP_EQ || op == OP_LT || op == OP_LE) && (high.len() == 0 || compare_bytes(key, high) < 0) {
+      high = move key
+    }
+  }
+  var ids = index_ids(db, db.tables.at(at).indexes.at(best).root, low, high, tag)?
+  ids.sort()
+  return Ok(Some(move ids))
+}
+
+// The rows of a table that satisfy `filter`, with their ids, in row id order.
 struct Found { ids: List<Int>, rows: List<List<Value>> }
+
+fn keep_row(db: view Database, at: Int, x: view List<Expr>, filter: Int, key: view String, value: view String,
+    found: mut Found) -> Result<Int, Error> {
+  let row = decode_row(db.tables.at(at), key, value)?
+  if !matches(x, filter, row)? { return Ok(0) }
+  if found.ids.len() >= MAX_ROWS { return Err(err(ErrorKind.Limit, "more than a million rows")) }
+  found.ids.push(key_int(key)?)
+  found.rows.push(move row)
+  return Ok(0)
+}
+
+// `filter` is resolved. With `bounds` from the filter, an index limits what is read.
+fn read_rows(db: mut Database, at: Int, x: view List<Expr>, filter: Int, bounds: view List<Bound>) -> Result<Found, Error> {
+  var found = Found { ids: List<Int>.new(), rows: List<List<Value>>.new() }
+  match narrowed(db, at, bounds)? {
+    Some(ids) => {
+      for id in ids {
+        let key = int_key(id)
+        match tree_get(db.pager, db.tables.at(at).root, key)? {
+          Some(value) => { keep_row(db, at, x, filter, key, value, found)? }
+          None => {}
+        }
+      }
+    }
+    None => {
+      let start = String.new()
+      var scan = scan_from(db.pager, db.tables.at(at).root, start)?
+      while true {
+        match scan_next(db.pager, scan)? {
+          Some(e) => { keep_row(db, at, x, filter, e.key, e.value, found)? }
+          None => { break }
+        }
+      }
+    }
+  }
+  return Ok(move found)
+}
 
 fn find_rows(db: mut Database, at: Int, x: mut List<Expr>, filter: Int) -> Result<Found, Error> {
   var visible = empty_scope()
@@ -2576,28 +2948,21 @@ fn find_rows(db: mut Database, at: Int, x: mut List<Expr>, filter: Int) -> Resul
     visible.names.push(copy_str(db.tables.at(at).columns.at(i).name))
   }
   resolve(x, filter, visible)?
-  var found = Found { ids: List<Int>.new(), rows: List<List<Value>>.new() }
-  let start = String.new()
-  var scan = scan_from(db.pager, db.tables.at(at).root, start)?
-  while true {
-    match scan_next(db.pager, scan)? {
-      Some(e) => {
-        let row = decode_row(db.tables.at(at), e.key, e.value)?
-        if !matches(x, filter, row)? { continue }
-        if found.ids.len() >= MAX_ROWS { return Err(err(ErrorKind.Limit, "more than a million rows")) }
-        found.ids.push(key_int(e.key)?)
-        found.rows.push(move row)
-      }
-      None => { break }
-    }
-  }
-  return Ok(move found)
+  let bounds = bounds_of(db, at, x, filter, visible.names.len())
+  return read_rows(db, at, x, filter, bounds)
 }
 
 fn delete_row(db: mut Database, at: Int, id: Int, row: view List<Value>) -> Result<Int, Error> {
   let key = int_key(id)
   let root = tree_delete(db.pager, db.tables.at(at).root, key)?
   db.tables.at(at).root = root
+  for k in 0..db.tables.at(at).indexes.len() {
+    var nullable = false
+    var entry = index_prefix(db.tables.at(at).indexes.at(k), row, nullable)
+    entry.push_str(int_key(id))
+    let next = tree_delete(db.pager, db.tables.at(at).indexes.at(k).root, entry)?
+    db.tables.at(at).indexes.at(k).root = next
+  }
   return Ok(0)
 }
 
@@ -2784,35 +3149,182 @@ fn constant_count(x: mut List<Expr>, id: Int, what: view String) -> Result<Int, 
   return Err(err(ErrorKind.Type, "{what} takes a non-negative integer"))
 }
 
-// The rows of the FROM clause, as lists of the columns of its tables.
-fn source_rows(db: mut Database, st: view Select, visible: mut Scope) -> Result<List<List<Value>>, Error> {
-  var rows = List<List<Value>>.new()
-  if st.from.len() == 0 {
-    rows.push(List<Value>.new())
-    return Ok(move rows)
+// Work allowed to one join, in pairs of rows examined.
+const MAX_PAIRS: Int = 20000000
+
+// An equality `new.column = <expression over earlier tables>` in the ON condition, for a hash join.
+struct Probe { column: Int, other: Int }
+
+fn uses_only(x: view List<Expr>, id: Int, limit: Int) -> Bool {
+  if x.at(id).op == OP_COL { return x.at(id).slot < limit }
+  for k in x.at(id).kids {
+    if !uses_only(x, k, limit) { return false }
   }
-  let at = require_table(db, st.from.at(0).table)?
-  for i in 0..db.tables.at(at).columns.len() {
-    visible.tables.push(copy_str(st.from.at(0).label))
-    visible.names.push(copy_str(db.tables.at(at).columns.at(i).name))
-  }
-  let start = String.new()
-  var scan = scan_from(db.pager, db.tables.at(at).root, start)?
-  while true {
-    match scan_next(db.pager, scan)? {
-      Some(e) => {
-        if rows.len() >= MAX_ROWS { return Err(err(ErrorKind.Limit, "more than a million rows")) }
-        rows.push(decode_row(db.tables.at(at), e.key, e.value)?)
+  return true
+}
+
+fn find_probe(x: view List<Expr>, on: Int, from: Int, width: Int) -> Option<Probe> {
+  var all = List<Int>.new()
+  conjuncts(x, on, all)
+  for id in all {
+    if x.at(id).op != OP_EQ { continue }
+    for side in 0..2 {
+      let col = x.at(id).kids.at(side)
+      let other = x.at(id).kids.at(1 - side)
+      if x.at(col).op == OP_COL && x.at(col).slot >= from && x.at(col).slot < from + width
+          && uses_only(x, other, from) {
+        return Some(Probe { column: x.at(col).slot - from, other: other })
       }
-      None => { break }
     }
+  }
+  return None
+}
+
+fn joined_row(left: view List<Value>, right: view List<Value>) -> List<Value> {
+  var out = List<Value>.new()
+  for i in 0..left.len() { out.push(left.at(i).clone()) }
+  for i in 0..right.len() { out.push(right.at(i).clone()) }
+  return out
+}
+
+fn join_rows(x: view List<Expr>, left: view List<List<Value>>, right: view List<List<Value>>, on: Int, outer: Bool,
+    from: Int, width: Int, ty: Int, probe: view Option<Probe>, pairs: mut Int) -> Result<List<List<Value>>, Error> {
+  var table = Map<String, Int>.new()
+  var groups = List<List<Int>>.new()
+  var column = -1
+  var other = -1
+  match probe {
+    Some(found) => {
+      column = found.column
+      other = found.other
+    }
+    None => {}
+  }
+  if column >= 0 {
+    for r in 0..right.len() {
+      if is_nullish(right.at(r).at(column)) { continue }
+      var key = String.new()
+      put_key(key, right.at(r).at(column))
+      if !table.contains(key) {
+        table.insert(copy_str(key), groups.len())
+        groups.push(List<Int>.new())
+      }
+      let g = table.get(key)
+      groups.at(g).push(r)
+    }
+  }
+  var out = List<List<Value>>.new()
+  var every = List<Int>.new()
+  for r in 0..right.len() { every.push(r) }
+  var none = List<Int>.new()
+  for l in 0..left.len() {
+    var candidates = -2 // -2: all rows, -1: none, else a group
+    if column >= 0 {
+      // the probe works when its value has the column's type; else compare row by row (and report)
+      var values = joined_row(left.at(l), List<Value>.new())
+      for _ in 0..width { values.push(Value.Null) }
+      let v = eval(x, other, values)?
+      if is_nullish(v) {
+        candidates = -1
+      } else {
+        var same = false
+        match v {
+          Int(_) => { same = ty == T_INT }
+          Float(_) => { same = ty == T_FLOAT }
+          Text(_) => { same = ty == T_TEXT }
+          Blob(_) => { same = ty == T_BLOB }
+          Null => {}
+        }
+        if same {
+          var key = String.new()
+          put_key(key, v)
+          candidates = if table.contains(key) { table.get(key) } else { -1 }
+        }
+      }
+    }
+    let count = if candidates == -2 { every.len() } else if candidates == -1 { 0 } else { groups.at(candidates).len() }
+    var matched = false
+    for n in 0..count {
+      let r = if candidates == -2 { n } else { groups.at(candidates).at(n) }
+      pairs = pairs + 1
+      if pairs > MAX_PAIRS { return Err(err(ErrorKind.Limit, "the join examines too many pairs of rows")) }
+      let row = joined_row(left.at(l), right.at(r))
+      if matches(x, on, row)? {
+        matched = true
+        if out.len() >= MAX_ROWS { return Err(err(ErrorKind.Limit, "more than a million rows")) }
+        out.push(move row)
+      }
+    }
+    if !matched && outer {
+      var row = joined_row(left.at(l), List<Value>.new())
+      for _ in 0..width { row.push(Value.Null) }
+      if out.len() >= MAX_ROWS { return Err(err(ErrorKind.Limit, "more than a million rows")) }
+      out.push(move row)
+    }
+  }
+  return Ok(move out)
+}
+
+// The rows of the FROM clause, as lists of the columns of its tables. Fills `visible` and resolves the
+// ON conditions and `filter`.
+fn source_rows(db: mut Database, st: view Select, x: mut List<Expr>, visible: mut Scope) -> Result<List<List<Value>>, Error> {
+  var tables = List<Int>.new()
+  var ends = List<Int>.new()
+  for t in 0..st.from.len() {
+    let at = require_table(db, st.from.at(t).table)?
+    for p in 0..t {
+      if same_name(st.from.at(p).label, st.from.at(t).label) {
+        return Err(err(ErrorKind.Schema, "table name {st.from.at(t).label} is used twice: give it an alias"))
+      }
+    }
+    for i in 0..db.tables.at(at).columns.len() {
+      visible.tables.push(copy_str(st.from.at(t).label))
+      visible.names.push(copy_str(db.tables.at(at).columns.at(i).name))
+    }
+    tables.push(at)
+    ends.push(visible.names.len())
+    if st.from.at(t).on >= 0 {
+      // ON sees the tables up to this one
+      var so_far = empty_scope()
+      for i in 0..visible.names.len() {
+        so_far.tables.push(copy_str(visible.tables.at(i)))
+        so_far.names.push(copy_str(visible.names.at(i)))
+      }
+      resolve(x, st.from.at(t).on, so_far)?
+    }
+  }
+  resolve(x, st.filter, visible)?
+  if st.from.len() == 0 {
+    var one = List<List<Value>>.new()
+    one.push(List<Value>.new())
+    return Ok(move one)
+  }
+  // WHERE conditions on the first table can use its indexes (the whole filter is applied later)
+  let bounds = bounds_of(db, tables.at(0), x, st.filter, ends.at(0))
+  let first = read_rows(db, tables.at(0), x, -1, bounds)?
+  var rows = List<List<Value>>.new()
+  for i in 0..first.rows.len() { rows.push(joined_row(first.rows.at(i), List<Value>.new())) }
+  var pairs = 0
+  let all = List<Bound>.new()
+  for t in 1..st.from.len() {
+    let right = read_rows(db, tables.at(t), x, -1, all)?
+    let from = ends.at(t - 1)
+    let width = ends.at(t) - from
+    let probe = find_probe(x, st.from.at(t).on, from, width)
+    var ty = 0
+    match probe {
+      Some(found) => { ty = db.tables.at(tables.at(t)).columns.at(found.column).ty }
+      None => {}
+    }
+    let next = join_rows(x, rows, right.rows, st.from.at(t).on, st.from.at(t).left, from, width, ty, probe, pairs)?
+    rows = move next
   }
   return Ok(move rows)
 }
 
 fn run_select(db: mut Database, st: view Select, x: mut List<Expr>) -> Result<Rows, Error> {
   var visible = empty_scope()
-  let source = source_rows(db, st, visible)?
+  let source = source_rows(db, st, x, visible)?
 
   // the output expressions, `*` expanded
   var outputs = List<Int>.new()
@@ -2835,7 +3347,6 @@ fn run_select(db: mut Database, st: view Select, x: mut List<Expr>) -> Result<Ro
     }
     if !any { return Err(err(ErrorKind.Schema, "'*' matches no column")) }
   }
-  resolve(x, st.filter, visible)?
 
   // ORDER BY takes a result column by name or number, else an expression over the source row
   var by_output = List<Int>.new()
@@ -2907,6 +3418,8 @@ fn no_rows(changed: Int) -> Outcome {
 
 fn apply(db: mut Database, st: view Statement, x: mut List<Expr>) -> Result<Outcome, Error> {
   match st {
+    MakeIndex(i) => { return Ok(no_rows(run_create_index(db, i)?)) }
+    DropIndex(n) => { return Ok(no_rows(run_drop_index(db, n)?)) }
     Change(u) => { return Ok(no_rows(run_update(db, u, x)?)) }
     Remove(d) => { return Ok(no_rows(run_delete(db, d, x)?)) }
     Reshape(a) => { return Ok(no_rows(run_alter(db, a)?)) }

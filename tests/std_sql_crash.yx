@@ -25,6 +25,11 @@ fn store(file: view String, data: view String) {
 fn dump_table(db: mut sql.Database, table: view String, out: mut String) -> Result<Int, sql.Error> {
   let q = "SELECT * FROM {table}"
   let rows = db.query(q)?
+  if table.eq("a") {
+    // through the index too
+    let some = db.query("SELECT v FROM a WHERE id >= 10 AND id < 20")?
+    out.push_str("{some.len()}")
+  }
   out.push_str(table)
   for r in 0..rows.len() {
     out.push_str(";")
@@ -69,6 +74,7 @@ fn base(file: view String) -> Result<Int, sql.Error> {
   }
   db.execute("INSERT INTO b VALUES (1), (2), (3)")?
   db.execute("COMMIT")?
+  db.execute("CREATE INDEX a_id ON a (id)")?
   return Ok(0)
 }
 
