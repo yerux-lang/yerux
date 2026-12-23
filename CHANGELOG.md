@@ -4,6 +4,12 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Fixed: `build`, `run` and `test` did not apply some declaration rules that `check` applies. A `main` with a
+  result type (`fn main() -> Result<Int, String>`) built into a program that crashed with a segmentation fault; a
+  `main` with parameters, a struct that contains itself, `impl Copy` by hand and a trait implemented twice were
+  also accepted. All are compile errors now. A program that relied on this (for example `fn main() -> Int`, whose
+  value was ignored) no longer builds: keep `fn main()` and use `env.exit(n)`.
+
 - New module `std.sql` (Experimental, Linux): an embedded SQL database in one file, written in Yerux. Tables with
   INTEGER, FLOAT, TEXT and BLOB columns, indexes and UNIQUE/PRIMARY KEY, inner and left joins, GROUP BY with
   aggregates, `?` and `:name` parameters, and transactions that are atomic under a power cut (copy-on-write pages
