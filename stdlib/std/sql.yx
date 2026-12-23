@@ -1,0 +1,2856 @@
+// std.sql: a small embedded SQL database in one file (experimental; Linux).
+//
+//   import std.sql
+//   var db = sql.open("app.db")?
+//   db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")?
+//   var a = sql.args()
+//   a.add(sql.text("ana"))
+//   db.execute_with("INSERT INTO users (name) VALUES (?)", a)?
+//   let rows = db.query("SELECT id, name FROM users ORDER BY id")?
+//   for i in 0..rows.len() { print("{rows.get_int(i, 0)} {rows.get_text(i, 1)}") }
+//
+// The file format is Yerux's own (docs/STDLIB_SQL.md); it is NOT the SQLite format and SQLite cannot read it.
+// Pages are checksummed and never overwritten while the last committed state refers to them; a commit writes
+// new pages, syncs, then writes one of two header pages and syncs again, so a power cut leaves either the old
+// or the new state. Every number read from the file is range checked: a damaged or hostile file gives an
+// `ErrorKind.Corrupt` error, not a crash. Pass values with `?` or `:name` parameters, never by building SQL
+// text from input.
+import std.fs
+import std.io
+import std.path
+import std.hash
+import std.text as numbers
+
+// ---------------------------------------------------------------- errors
+
+pub enum ErrorKind {
+  Syntax,
+  Schema,
+  Type,
+  Constraint,
+  Param,
+  Limit,
+  Busy,
+  Io,
+  Corrupt,
+}
+
+pub struct Error { kind: ErrorKind, message: String }
+
+impl Show for Error {
+  fn show(view self) -> String {
+    return "sql: {self.message}"
+  }
+}
+
+fn err(kind: ErrorKind, message: view String) -> Error {
+  return Error { kind: kind, message: String.from(message) }
+}
+
+fn corrupt(what: view String) -> Error {
+  return Error { kind: ErrorKind.Corrupt, message: "database file is damaged: {what}" }
+}
+
+fn io_fault(e: view io.IoError) -> Error {
+  return Error { kind: ErrorKind.Io, message: String.from(e.message) }
+}
+
+// ---------------------------------------------------------------- limits and layout
+
+const PAGE: Int = 4096
+const FORMAT: Int = 1
+const MAX_PAGES: Int = 1048576
+const MAX_DEPTH: Int = 40
+const MAX_KEY: Int = 512
+const MAX_INLINE: Int = 768
+const MAX_VALUE: Int = 16777216
+const NODE_HEADER: Int = 15
+const OVER_DATA: Int = 4000
+
+// page types
+const LEAF: Int = 1
+const INTERNAL: Int = 2
+const OVERFLOW: Int = 3
+
+// ---------------------------------------------------------------- byte encoding (big endian)
+
+fn put_n(s: mut String, v: Int, n: Int) {
+  var u = v.truncate_uint64()
+  var bytes: [Int; 8] = [0; 8]
+  for i in 0..n {
+    bytes[n - 1 - i] = (u % 256).to_int()
+    u = u / 256
+  }
+  for i in 0..n { s.push_byte(bytes[i]) }
+}
+
+// A bounds-checked reader position. After a failed read `bad` stays set and every read gives 0.
+struct Cursor { pos: Int, bad: Bool }
+
+fn cursor(pos: Int) -> Cursor {
+  return Cursor { pos: pos, bad: false }
+}
+
+fn get_n(d: view String, c: mut Cursor, n: Int) -> Int {
+  if c.bad || c.pos < 0 || n > d.len() - c.pos {
+    c.bad = true
+    return 0
+  }
+  var u = 0.truncate_uint64()
+  for i in 0..n { u = u * 256 + d.byte(c.pos + i).truncate_uint64() }
+  c.pos = c.pos + n
+  return u.truncate_int64()
+}
+
+fn get_bytes(d: view String, c: mut Cursor, n: Int) -> String {
+  var out = String.new()
+  if c.bad || n < 0 || c.pos < 0 || n > d.len() - c.pos {
+    c.bad = true
+    return out
+  }
+  out.push_slice(d, c.pos, c.pos + n)
+  c.pos = c.pos + n
+  return out
+}
+
+fn copy_str(s: view String) -> String {
+  var out = String.new()
+  out.push_str(s)
+  return out
+}
+
+fn compare_bytes(a: view String, b: view String) -> Int {
+  let n = if a.len() < b.len() { a.len() } else { b.len() }
+  for i in 0..n {
+    let x = a.byte(i)
+    let y = b.byte(i)
+    if x < y { return -1 }
+    if x > y { return 1 }
+  }
+  if a.len() < b.len() { return -1 }
+  if a.len() > b.len() { return 1 }
+  return 0
+}
+
+// ---------------------------------------------------------------- B+tree nodes
+
+// A leaf value: stored in the node, or in a chain of overflow pages.
+struct Cell { over: Bool, data: String, total: Int, first: Int }
+
+struct Node { leaf: Bool, keys: List<String>, cells: List<Cell>, kids: List<Int> }
+
+fn empty_leaf() -> Node {
+  return Node { leaf: true, keys: List<String>.new(), cells: List<Cell>.new(), kids: List<Int>.new() }
+}
+
+fn copy_cell(c: view Cell) -> Cell {
+  return Cell { over: c.over, data: copy_str(c.data), total: c.total, first: c.first }
+}
+
+fn entry_size(n: view Node, i: Int) -> Int {
+  if !n.leaf { return 2 + n.keys.at(i).len() + 8 }
+  let c = n.cells.at(i)
+  if c.over { return 2 + n.keys.at(i).len() + 1 + 4 + 8 }
+  return 2 + n.keys.at(i).len() + 1 + 2 + c.data.len()
+}
+
+fn node_size(n: view Node) -> Int {
+  var size = NODE_HEADER
+  if !n.leaf { size = size + 8 }
+  for i in 0..n.keys.len() { size = size + entry_size(n, i) }
+  return size
+}
+
+// The page image: crc32 of the rest, page number, type, entry count, entries, zero padding.
+fn seal(pid: Int, kind: Int, count: Int, payload: view String) -> String {
+  var body = String.new()
+  body.reserve(PAGE)
+  put_n(body, pid, 8)
+  body.push_byte(kind)
+  put_n(body, count, 2)
+  body.push_str(payload)
+  while body.len() < PAGE - 4 { body.push_byte(0) }
+  var page = String.new()
+  page.reserve(PAGE)
+  put_n(page, hash.crc32(body), 4)
+  page.push_str(body)
+  return page
+}
+
+fn encode_node(pid: Int, n: view Node) -> String {
+  var p = String.new()
+  if n.leaf {
+    for i in 0..n.keys.len() {
+      put_n(p, n.keys.at(i).len(), 2)
+      p.push_str(n.keys.at(i))
+      let c = n.cells.at(i)
+      if c.over {
+        p.push_byte(1)
+        put_n(p, c.total, 4)
+        put_n(p, c.first, 8)
+      } else {
+        p.push_byte(0)
+        put_n(p, c.data.len(), 2)
+        p.push_str(c.data)
+      }
+    }
+    return seal(pid, LEAF, n.keys.len(), p)
+  }
+  put_n(p, n.kids.at(0), 8)
+  for i in 0..n.keys.len() {
+    put_n(p, n.keys.at(i).len(), 2)
+    p.push_str(n.keys.at(i))
+    put_n(p, n.kids.at(i + 1), 8)
+  }
+  return seal(pid, INTERNAL, n.keys.len(), p)
+}
+
+// Checks the checksum and the page number; gives the page type.
+fn check_page(pid: Int, page: view String) -> Result<Int, Error> {
+  if page.len() != PAGE { return Err(corrupt("short page {pid}")) }
+  var c = cursor(0)
+  let sum = get_n(page, c, 4)
+  var body = String.new()
+  body.push_slice(page, 4, PAGE)
+  if hash.crc32(body) != sum { return Err(corrupt("checksum of page {pid}")) }
+  if get_n(page, c, 8) != pid { return Err(corrupt("page {pid} is not where it says it is")) }
+  return Ok(get_n(page, c, 1))
+}
+
+fn decode_node(pid: Int, page: view String) -> Result<Node, Error> {
+  let kind = check_page(pid, page)?
+  if kind != LEAF && kind != INTERNAL { return Err(corrupt("page {pid} is not a tree node")) }
+  var c = cursor(13)
+  let count = get_n(page, c, 2)
+  var n = empty_leaf()
+  n.leaf = kind == LEAF
+  if !n.leaf { n.kids.push(get_n(page, c, 8)) }
+  for i in 0..count {
+    let klen = get_n(page, c, 2)
+    if klen > MAX_KEY { return Err(corrupt("key too long in page {pid}")) }
+    let key = get_bytes(page, c, klen)
+    if i > 0 && compare_bytes(n.keys.at(i - 1), key) >= 0 {
+      return Err(corrupt("keys out of order in page {pid}"))
+    }
+    n.keys.push(move key)
+    if n.leaf {
+      let flag = get_n(page, c, 1)
+      if flag == 0 {
+        let len = get_n(page, c, 2)
+        if len > MAX_INLINE { return Err(corrupt("inline value too long in page {pid}")) }
+        let data = get_bytes(page, c, len)
+        n.cells.push(Cell { over: false, data: move data, total: len, first: 0 })
+      } else {
+        let total = get_n(page, c, 4)
+        let first = get_n(page, c, 8)
+        if flag != 1 || total <= MAX_INLINE || total > MAX_VALUE {
+          return Err(corrupt("bad long value in page {pid}"))
+        }
+        n.cells.push(Cell { over: true, data: String.new(), total: total, first: first })
+      }
+    } else {
+      n.kids.push(get_n(page, c, 8))
+    }
+    if c.bad { break }
+  }
+  if c.bad { return Err(corrupt("truncated entries in page {pid}")) }
+  return Ok(move n)
+}
+
+// ---------------------------------------------------------------- pager
+
+// Dirty pages live in memory until commit. A page of the committed state is never changed: writing a node
+// gives it a new page number ("copy on write"), except for pages the current statement itself allocated.
+struct Pager {
+  file: fs.File,
+  txn: Int,
+  catalog: Int,          // committed catalog root
+  committed: Int,        // committed page count
+  count: Int,            // page count including uncommitted allocations
+  free: List<Int>,       // pages the committed state does not use and nothing uncommitted holds
+  dirty: Map<Int, String>,
+  txn_new: Map<Int, Int>,   // allocated by the open transaction
+  stmt_new: Map<Int, Int>,  // allocated by the running statement
+  txn_freed: List<Int>,  // committed pages released by the transaction: free after commit
+  stmt_freed: List<Int>,
+  crash_after: Int,      // test hook: page writes left before a simulated power cut (-1: off)
+  crash_torn: Bool,
+}
+
+fn raw_read(p: mut Pager, offset: Int, want: Int) -> Result<String, Error> {
+  match p.file.seek(offset) {
+    Ok(_) => {}
+    Err(e) => { return Err(io_fault(e)) }
+  }
+  var out = String.new()
+  out.reserve(want)
+  let buf = __alloc(want)
+  var got = 0
+  while got < want {
+    let r = __syscall(0, p.file.raw_fd(), buf, want - got, 0, 0, 0)
+    if r == -4 { continue }
+    if r < 0 {
+      __free(buf)
+      return Err(err(ErrorKind.Io, "read failed (errno {0 - r})"))
+    }
+    if r == 0 { break }
+    out.push_raw(buf, r)
+    got = got + r
+  }
+  __free(buf)
+  return Ok(move out)
+}
+
+fn read_page(p: mut Pager, pid: Int) -> Result<String, Error> {
+  if pid < 2 || pid >= p.count { return Err(corrupt("page number {pid} out of range")) }
+  if p.dirty.contains(pid) {
+    let e = p.dirty.find(pid)
+    return Ok(copy_str(p.dirty.vals.at(e)))
+  }
+  return raw_read(p, pid * PAGE, PAGE)
+}
+
+fn read_node(p: mut Pager, pid: Int) -> Result<Node, Error> {
+  let page = read_page(p, pid)?
+  return decode_node(pid, page)
+}
+
+fn allocate(p: mut Pager) -> Result<Int, Error> {
+  var pid = 0
+  if p.free.len() > 0 {
+    pid = p.free.remove(p.free.len() - 1)
+  } else {
+    if p.count >= MAX_PAGES { return Err(err(ErrorKind.Limit, "database is full (4 GiB)")) }
+    pid = p.count
+    p.count = p.count + 1
+  }
+  p.txn_new.insert(pid, 1)
+  p.stmt_new.insert(pid, 1)
+  return Ok(pid)
+}
+
+fn release(p: mut Pager, pid: Int) {
+  p.stmt_freed.push(pid)
+}
+
+// Where the new version of a node goes: in place if this statement allocated it, else a new page.
+fn writable(p: mut Pager, pid: Int) -> Result<Int, Error> {
+  if p.stmt_new.contains(pid) { return Ok(pid) }
+  release(p, pid)
+  return allocate(p)
+}
+
+fn put_node(p: mut Pager, pid: Int, n: view Node) {
+  p.dirty.insert(pid, encode_node(pid, n))
+}
+
+fn write_overflow(p: mut Pager, value: view String) -> Result<Int, Error> {
+  var ids = List<Int>.new()
+  var at = 0
+  while at < value.len() {
+    ids.push(allocate(p)?)
+    at = at + OVER_DATA
+  }
+  for i in 0..ids.len() {
+    let from = i * OVER_DATA
+    let to = if from + OVER_DATA < value.len() { from + OVER_DATA } else { value.len() }
+    var body = String.new()
+    put_n(body, if i + 1 < ids.len() { ids.at(i + 1) } else { 0 }, 8)
+    body.push_slice(value, from, to)
+    p.dirty.insert(ids.at(i), seal(ids.at(i), OVERFLOW, to - from, body))
+  }
+  return Ok(ids.at(0))
+}
+
+// The page numbers and the bytes of a long value.
+fn read_overflow(p: mut Pager, first: Int, total: Int, ids: mut List<Int>) -> Result<String, Error> {
+  var out = String.new()
+  var pid = first
+  while out.len() < total {
+    let page = read_page(p, pid)?
+    if check_page(pid, page)? != OVERFLOW { return Err(corrupt("broken long value at page {pid}")) }
+    var c = cursor(13)
+    let len = get_n(page, c, 2)
+    let next = get_n(page, c, 8)
+    if len < 1 || len > OVER_DATA || len > total - out.len() {
+      return Err(corrupt("bad long value length at page {pid}"))
+    }
+    out.push_slice(page, c.pos, c.pos + len)
+    ids.push(pid)
+    pid = next
+  }
+  return Ok(move out)
+}
+
+fn cell_value(p: mut Pager, c: view Cell) -> Result<String, Error> {
+  if !c.over { return Ok(copy_str(c.data)) }
+  var ids = List<Int>.new()
+  return read_overflow(p, c.first, c.total, ids)
+}
+
+fn make_cell(p: mut Pager, value: view String) -> Result<Cell, Error> {
+  if value.len() > MAX_VALUE { return Err(err(ErrorKind.Limit, "row is larger than 16 MiB")) }
+  if value.len() <= MAX_INLINE {
+    return Ok(Cell { over: false, data: copy_str(value), total: value.len(), first: 0 })
+  }
+  let first = write_overflow(p, value)?
+  return Ok(Cell { over: true, data: String.new(), total: value.len(), first: first })
+}
+
+fn drop_cell(p: mut Pager, over: Bool, first: Int, total: Int) -> Result<Int, Error> {
+  if !over { return Ok(0) }
+  var ids = List<Int>.new()
+  let _ = read_overflow(p, first, total, ids)?
+  for id in ids { release(p, id) }
+  return Ok(0)
+}
+
+// ---------------------------------------------------------------- B+tree operations
+
+fn new_tree(p: mut Pager) -> Result<Int, Error> {
+  let pid = allocate(p)?
+  let n = empty_leaf()
+  put_node(p, pid, n)
+  return Ok(pid)
+}
+
+// Index of the first key >= `key` in a node.
+fn lower_bound(n: view Node, key: view String) -> Int {
+  var lo = 0
+  var hi = n.keys.len()
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if compare_bytes(n.keys.at(mid), key) < 0 { lo = mid + 1 } else { hi = mid }
+  }
+  return lo
+}
+
+// The child of an internal node that covers `key` (keys equal to a separator are on its right).
+fn child_index(n: view Node, key: view String) -> Int {
+  let i = lower_bound(n, key)
+  if i < n.keys.len() && n.keys.at(i).eq(key) { return i + 1 }
+  return i
+}
+
+fn tree_get(p: mut Pager, root: Int, key: view String) -> Result<Option<String>, Error> {
+  var pid = root
+  for _ in 0..MAX_DEPTH {
+    let n = read_node(p, pid)?
+    if n.leaf {
+      let i = lower_bound(n, key)
+      if i < n.keys.len() && n.keys.at(i).eq(key) {
+        let value = cell_value(p, n.cells.at(i))?
+        return Ok(Some(move value))
+      }
+      return Ok(None)
+    }
+    pid = n.kids.at(child_index(n, key))
+  }
+  return Err(corrupt("tree too deep"))
+}
+
+struct Inserted { pid: Int, split: Bool, sep: String, right: Int, existed: Bool }
+
+// Split an oversized node near the middle by bytes; `sep` is the first key of the right half.
+fn split_node(p: mut Pager, pid: Int, n: Node, existed: Bool) -> Result<Inserted, Error> {
+  if node_size(n) <= PAGE {
+    put_node(p, pid, n)
+    return Ok(Inserted { pid: pid, split: false, sep: String.new(), right: 0, existed: existed })
+  }
+  var left = move n
+  let half = node_size(left) / 2
+  var size = NODE_HEADER
+  var m = 0
+  while m < left.keys.len() - 1 && size < half {
+    size = size + entry_size(left, m)
+    m = m + 1
+  }
+  if m < 1 { m = 1 }
+  var right = empty_leaf()
+  right.leaf = left.leaf
+  var sep = String.new()
+  if left.leaf {
+    while left.keys.len() > m {
+      right.keys.push(left.keys.remove(m))
+      right.cells.push(left.cells.remove(m))
+    }
+    sep = copy_str(right.keys.at(0))
+  } else {
+    if m > left.keys.len() - 2 { m = left.keys.len() - 2 }
+    sep = left.keys.remove(m)
+    right.kids.push(left.kids.remove(m + 1))
+    while left.keys.len() > m {
+      right.keys.push(left.keys.remove(m))
+      right.kids.push(left.kids.remove(m + 1))
+    }
+  }
+  let rid = allocate(p)?
+  put_node(p, pid, left)
+  put_node(p, rid, right)
+  return Ok(Inserted { pid: pid, split: true, sep: move sep, right: rid, existed: existed })
+}
+
+fn insert_at(p: mut Pager, pid: Int, key: view String, value: view String, depth: Int) -> Result<Inserted, Error> {
+  if depth > MAX_DEPTH { return Err(corrupt("tree too deep")) }
+  var n = read_node(p, pid)?
+  if n.leaf {
+    let i = lower_bound(n, key)
+    let existed = i < n.keys.len() && n.keys.at(i).eq(key)
+    let cell = make_cell(p, value)?
+    if existed {
+      drop_cell(p, n.cells.at(i).over, n.cells.at(i).first, n.cells.at(i).total)?
+      n.cells.set(i, move cell)
+    } else {
+      n.keys.insert(i, copy_str(key))
+      n.cells.insert(i, move cell)
+    }
+    let at = writable(p, pid)?
+    return split_node(p, at, move n, existed)
+  }
+  let i = child_index(n, key)
+  let below = insert_at(p, n.kids.at(i), key, value, depth + 1)?
+  n.kids.set(i, below.pid)
+  if below.split {
+    n.keys.insert(i, copy_str(below.sep))
+    n.kids.insert(i + 1, below.right)
+  }
+  let at = writable(p, pid)?
+  return split_node(p, at, move n, below.existed)
+}
+
+// Insert or replace; gives the new root.
+fn tree_put(p: mut Pager, root: Int, key: view String, value: view String) -> Result<Int, Error> {
+  if key.len() > MAX_KEY { return Err(err(ErrorKind.Limit, "indexed value is longer than 512 bytes")) }
+  let r = insert_at(p, root, key, value, 0)?
+  if !r.split { return Ok(r.pid) }
+  var top = empty_leaf()
+  top.leaf = false
+  top.kids.push(r.pid)
+  top.keys.push(copy_str(r.sep))
+  top.kids.push(r.right)
+  let pid = allocate(p)?
+  put_node(p, pid, top)
+  return Ok(pid)
+}
+
+// 0: the key was not there; else the new page of the node, or -1 when the node became empty.
+fn delete_at(p: mut Pager, pid: Int, key: view String, depth: Int) -> Result<Int, Error> {
+  if depth > MAX_DEPTH { return Err(corrupt("tree too deep")) }
+  var n = read_node(p, pid)?
+  if n.leaf {
+    let i = lower_bound(n, key)
+    if i >= n.keys.len() || !n.keys.at(i).eq(key) { return Ok(0) }
+    drop_cell(p, n.cells.at(i).over, n.cells.at(i).first, n.cells.at(i).total)?
+    n.keys.remove(i)
+    n.cells.remove(i)
+    if n.keys.len() == 0 && depth > 0 {
+      release(p, pid)
+      return Ok(-1)
+    }
+  } else {
+    let i = child_index(n, key)
+    let below = delete_at(p, n.kids.at(i), key, depth + 1)?
+    if below == 0 { return Ok(0) }
+    if below > 0 {
+      n.kids.set(i, below)
+    } else {
+      n.kids.remove(i)
+      if n.kids.len() == 0 {
+        release(p, pid)
+        return Ok(-1)
+      }
+      n.keys.remove(if i > 0 { i - 1 } else { 0 })
+    }
+  }
+  let at = writable(p, pid)?
+  put_node(p, at, n)
+  return Ok(at)
+}
+
+// Remove a key if present; gives the new root. Underfull nodes are not merged; empty ones are removed.
+fn tree_delete(p: mut Pager, root: Int, key: view String) -> Result<Int, Error> {
+  var top = delete_at(p, root, key, 0)?
+  if top == 0 { return Ok(root) }
+  if top < 0 { return new_tree(p) }
+  for _ in 0..MAX_DEPTH {
+    let n = read_node(p, top)?
+    if n.leaf || n.kids.len() > 1 { break }
+    release(p, top)
+    top = n.kids.at(0)
+  }
+  return Ok(top)
+}
+
+// An in-order position in a tree: the path of nodes from the root and the index in each.
+struct Scan { nodes: List<Node>, at: List<Int>, done: Bool }
+
+struct Entry { key: String, value: String }
+
+fn descend(p: mut Pager, s: mut Scan, pid: Int, key: view String) -> Result<Int, Error> {
+  var next = pid
+  while true {
+    if s.nodes.len() > MAX_DEPTH { return Err(corrupt("tree too deep")) }
+    let n = read_node(p, next)?
+    if n.leaf {
+      s.at.push(lower_bound(n, key))
+      s.nodes.push(move n)
+      return Ok(0)
+    }
+    let i = child_index(n, key)
+    next = n.kids.at(i)
+    s.at.push(i)
+    s.nodes.push(move n)
+  }
+  return Ok(0)
+}
+
+// A scan positioned at the first key >= `key` (the empty key: the first entry).
+fn scan_from(p: mut Pager, root: Int, key: view String) -> Result<Scan, Error> {
+  var s = Scan { nodes: List<Node>.new(), at: List<Int>.new(), done: false }
+  descend(p, s, root, key)?
+  return Ok(move s)
+}
+
+fn scan_next(p: mut Pager, s: mut Scan) -> Result<Option<Entry>, Error> {
+  while !s.done {
+    let top = s.nodes.len() - 1
+    let i = s.at.at(top)
+    if s.nodes.at(top).leaf {
+      if i < s.nodes.at(top).keys.len() {
+        s.at.set(top, i + 1)
+        let key = copy_str(s.nodes.at(top).keys.at(i))
+        let value = cell_value(p, s.nodes.at(top).cells.at(i))?
+        return Ok(Some(Entry { key: move key, value: move value }))
+      }
+    } else if i + 1 < s.nodes.at(top).kids.len() {
+      s.at.set(top, i + 1)
+      let child = s.nodes.at(top).kids.at(i + 1)
+      let first = String.new()
+      descend(p, s, child, first)?
+      continue
+    }
+    s.nodes.pop()
+    s.at.pop()
+    if s.nodes.len() == 0 { s.done = true }
+  }
+  return Ok(None)
+}
+
+// Mark every page of a tree in `seen`; a page reached twice is damage. With `drop` the pages are released.
+fn walk_tree(p: mut Pager, root: Int, seen: mut List<Bool>, drop: Bool) -> Result<Int, Error> {
+  var todo = List<Int>.new()
+  var depths = List<Int>.new()
+  todo.push(root)
+  depths.push(0)
+  while todo.len() > 0 {
+    let pid = todo.remove(todo.len() - 1)
+    let depth = depths.remove(depths.len() - 1)
+    if depth > MAX_DEPTH { return Err(corrupt("tree too deep")) }
+    mark(pid, seen)?
+    if drop { release(p, pid) }
+    let n = read_node(p, pid)?
+    if !n.leaf {
+      for kid in n.kids {
+        todo.push(kid)
+        depths.push(depth + 1)
+      }
+      continue
+    }
+    for i in 0..n.cells.len() {
+      if !n.cells.at(i).over { continue }
+      var ids = List<Int>.new()
+      let _ = read_overflow(p, n.cells.at(i).first, n.cells.at(i).total, ids)?
+      for id in ids {
+        mark(id, seen)?
+        if drop { release(p, id) }
+      }
+    }
+  }
+  return Ok(0)
+}
+
+fn mark(pid: Int, seen: mut List<Bool>) -> Result<Int, Error> {
+  if pid < 2 || pid >= seen.len() { return Err(corrupt("page number {pid} out of range")) }
+  if seen.at(pid) { return Err(corrupt("page {pid} is used twice")) }
+  seen.set(pid, true)
+  return Ok(0)
+}
+
+// ---------------------------------------------------------------- commit protocol
+
+struct Meta { txn: Int, catalog: Int, count: Int }
+
+// Header page: magic, format, page size, transaction number, catalog root, page count, crc32 of those.
+fn encode_meta(m: view Meta) -> String {
+  var page = String.from("YERUXSQL")
+  put_n(page, FORMAT, 4)
+  put_n(page, PAGE, 4)
+  put_n(page, m.txn, 8)
+  put_n(page, m.catalog, 8)
+  put_n(page, m.count, 8)
+  let sum = hash.crc32(page)
+  put_n(page, sum, 4)
+  while page.len() < PAGE { page.push_byte(0) }
+  return page
+}
+
+fn has_magic(data: view String, at: Int) -> Bool {
+  if data.len() < at + 8 { return false }
+  let magic = String.from("YERUXSQL")
+  for i in 0..8 {
+    if data.byte(at + i) != magic.byte(i) { return false }
+  }
+  return true
+}
+
+fn decode_meta(data: view String, at: Int) -> Option<Meta> {
+  if data.len() < at + 44 || !has_magic(data, at) { return None }
+  var head = String.new()
+  head.push_slice(data, at, at + 40)
+  var c = cursor(at + 8)
+  let format = get_n(data, c, 4)
+  let size = get_n(data, c, 4)
+  let txn = get_n(data, c, 8)
+  let catalog = get_n(data, c, 8)
+  let count = get_n(data, c, 8)
+  let sum = get_n(data, c, 4)
+  if c.bad || hash.crc32(head) != sum || format != FORMAT || size != PAGE || txn < 0 { return None }
+  return Some(Meta { txn: txn, catalog: catalog, count: count })
+}
+
+fn write_at(p: mut Pager, offset: Int, data: view String) -> Result<Int, Error> {
+  match p.file.seek(offset) {
+    Ok(_) => {}
+    Err(e) => { return Err(io_fault(e)) }
+  }
+  if p.crash_after == 0 {
+    if p.crash_torn {
+      var half = String.new()
+      half.push_slice(data, 0, data.len() / 2)
+      match p.file.write_str(half) {
+        Ok(_) => {}
+        Err(e) => { return Err(io_fault(e)) }
+      }
+    }
+    return Err(err(ErrorKind.Io, "simulated power cut"))
+  }
+  if p.crash_after > 0 { p.crash_after = p.crash_after - 1 }
+  match p.file.write_str(data) {
+    Ok(_) => { return Ok(0) }
+    Err(e) => { return Err(io_fault(e)) }
+  }
+}
+
+fn flush(p: mut Pager) -> Result<Int, Error> {
+  match p.file.sync() {
+    Ok(_) => { return Ok(0) }
+    Err(e) => { return Err(io_fault(e)) }
+  }
+}
+
+fn sync_directory(file: view String) -> Result<Int, Error> {
+  var dir = path.parent(file)
+  if dir.len() == 0 { dir = String.from(".") }
+  match io.cpath(dir) {
+    Ok(name) => {
+      let fd = __syscall(2, name.raw_addr(), 0, 0, 0, 0, 0)
+      if fd < 0 { return Err(err(ErrorKind.Io, "cannot open the database directory to sync it")) }
+      let r = __syscall(74, fd, 0, 0, 0, 0, 0)
+      __syscall(3, fd, 0, 0, 0, 0, 0)
+      if r < 0 { return Err(err(ErrorKind.Io, "cannot sync the database directory")) }
+      return Ok(0)
+    }
+    Err(e) => { return Err(io_fault(e)) }
+  }
+}
+
+// Make the statement's pages part of the transaction.
+fn statement_keep(p: mut Pager) {
+  for pid in p.stmt_freed {
+    if p.txn_new.contains(pid) {
+      p.txn_new.remove(pid)
+      p.dirty.remove(pid)
+      p.free.push(pid)
+    } else {
+      p.txn_freed.push(pid)
+    }
+  }
+  p.stmt_freed.clear()
+  p.stmt_new.clear()
+}
+
+// Forget everything the running statement did; `count` is the page count when it began.
+fn statement_undo(p: mut Pager, count: Int) {
+  for i in 0..p.stmt_new.len() {
+    let pid = p.stmt_new.keys.at(i)
+    p.txn_new.remove(pid)
+    p.dirty.remove(pid)
+    if pid < count { p.free.push(pid) }
+  }
+  p.count = count
+  p.stmt_freed.clear()
+  p.stmt_new.clear()
+}
+
+fn transaction_undo(p: mut Pager) {
+  statement_undo(p, p.count)
+  for i in 0..p.txn_new.len() {
+    let pid = p.txn_new.keys.at(i)
+    if pid < p.committed { p.free.push(pid) }
+  }
+  p.txn_new.clear()
+  p.txn_freed.clear()
+  p.dirty.clear()
+  p.count = p.committed
+}
+
+// New pages first, sync, then the header that makes them current, sync.
+fn pager_commit(p: mut Pager, catalog: Int) -> Result<Int, Error> {
+  var ids = List<Int>.new()
+  for i in 0..p.dirty.len() { ids.push(p.dirty.keys.at(i)) }
+  if ids.len() == 0 && catalog == p.catalog { return Ok(0) }
+  ids.sort()
+  for pid in ids {
+    let e = p.dirty.find(pid)
+    let page = copy_str(p.dirty.vals.at(e))
+    write_at(p, pid * PAGE, page)?
+  }
+  flush(p)?
+  let next = Meta { txn: p.txn + 1, catalog: catalog, count: p.count }
+  write_at(p, (next.txn % 2) * PAGE, encode_meta(next))?
+  flush(p)?
+  p.txn = next.txn
+  p.catalog = catalog
+  p.committed = p.count
+  for pid in p.txn_freed { p.free.push(pid) }
+  p.txn_freed.clear()
+  p.txn_new.clear()
+  p.dirty.clear()
+  return Ok(0)
+}
+
+// ---------------------------------------------------------------- values
+
+/// A SQL value. `Text` and `Blob` hold bytes in a String.
+pub enum Value {
+  Null,
+  Int(Int),
+  Float(Float),
+  Text(String),
+  Blob(String),
+}
+
+derive Clone for Value
+
+pub fn null() -> Value {
+  return Value.Null
+}
+
+pub fn int(n: Int) -> Value {
+  return Value.Int(n)
+}
+
+pub fn float(x: Float) -> Value {
+  return Value.Float(x)
+}
+
+pub fn text(s: view String) -> Value {
+  return Value.Text(copy_str(s))
+}
+
+pub fn blob(bytes: view String) -> Value {
+  return Value.Blob(copy_str(bytes))
+}
+
+/// The values of the `?` parameters (in order) and `:name` parameters of one statement.
+pub struct Args { positional: List<Value>, names: List<String>, named: List<Value> }
+
+pub fn args() -> Args {
+  return Args { positional: List<Value>.new(), names: List<String>.new(), named: List<Value>.new() }
+}
+
+impl Args {
+  /// The value of the next `?`.
+  fn add(mut self, v: Value) {
+    self.positional.push(move v)
+  }
+
+  /// The value of `:name` (give the name without the colon).
+  fn set(mut self, name: view String, v: Value) {
+    for i in 0..self.names.len() {
+      if self.names.at(i).eq(name) {
+        self.named.set(i, move v)
+        return
+      }
+    }
+    self.names.push(copy_str(name))
+    self.named.push(move v)
+  }
+}
+
+/// The result of a query.
+pub struct Rows { columns: List<String>, rows: List<List<Value>> }
+
+impl Rows {
+  fn len(view self) -> Int {
+    return self.rows.len()
+  }
+
+  /// A copy of the value; `Null` outside the result.
+  fn value(view self, row: Int, column: Int) -> Value {
+    if row < 0 || row >= self.rows.len() || column < 0 || column >= self.columns.len() { return Value.Null }
+    return self.rows.at(row).at(column).clone()
+  }
+
+  fn is_null(view self, row: Int, column: Int) -> Bool {
+    match self.value(row, column) {
+      Null => { return true }
+      _ => { return false }
+    }
+  }
+
+  /// The integer, or 0 when the value is NULL or not a number.
+  fn get_int(view self, row: Int, column: Int) -> Int {
+    match self.value(row, column) {
+      Int(n) => { return n }
+      _ => { return 0 }
+    }
+  }
+
+  fn get_float(view self, row: Int, column: Int) -> Float {
+    match self.value(row, column) {
+      Float(x) => { return x }
+      Int(n) => { return n.to_float() }
+      _ => { return 0.0 }
+    }
+  }
+
+  /// The value written as text (`NULL` for NULL).
+  fn get_text(view self, row: Int, column: Int) -> String {
+    let v = self.value(row, column)
+    return render(v)
+  }
+}
+
+pub fn render(v: view Value) -> String {
+  match v {
+    Null => { return String.from("NULL") }
+    Int(n) => { return "{n}" }
+    Float(x) => { return "{x}" }
+    Text(s) => { return copy_str(s) }
+    Blob(b) => {
+      var out = String.from("x'")
+      let digits = String.from("0123456789abcdef")
+      for i in 0..b.len() {
+        out.push_byte(digits.byte(b.byte(i) / 16))
+        out.push_byte(digits.byte(b.byte(i) % 16))
+      }
+      out.push_str("'")
+      return out
+    }
+  }
+}
+
+fn type_label(v: view Value) -> Text {
+  match v {
+    Null => { return "NULL" }
+    Int(_) => { return "INTEGER" }
+    Float(_) => { return "FLOAT" }
+    Text(_) => { return "TEXT" }
+    Blob(_) => { return "BLOB" }
+  }
+}
+
+fn put_value(out: mut String, v: view Value) {
+  match v {
+    Null => { out.push_byte(0) }
+    Int(n) => {
+      out.push_byte(1)
+      put_n(out, n, 8)
+    }
+    Float(x) => {
+      out.push_byte(2)
+      let bits = x.to_bits()
+      put_n(out, bits.truncate_int64(), 8)
+    }
+    Text(s) => {
+      out.push_byte(3)
+      put_n(out, s.len(), 4)
+      out.push_str(s)
+    }
+    Blob(b) => {
+      out.push_byte(4)
+      put_n(out, b.len(), 4)
+      out.push_str(b)
+    }
+  }
+}
+
+fn get_value(d: view String, c: mut Cursor) -> Value {
+  let tag = get_n(d, c, 1)
+  if tag == 0 { return Value.Null }
+  if tag == 1 { return Value.Int(get_n(d, c, 8)) }
+  if tag == 2 {
+    let bits = get_n(d, c, 8)
+    return Value.Float(float_from_bits(bits.truncate_uint64()))
+  }
+  if tag == 3 || tag == 4 {
+    let len = get_n(d, c, 4)
+    let s = get_bytes(d, c, len)
+    if tag == 3 { return Value.Text(move s) }
+    return Value.Blob(move s)
+  }
+  c.bad = true
+  return Value.Null
+}
+
+// ---------------------------------------------------------------- schema
+
+const T_INT: Int = 1
+const T_FLOAT: Int = 2
+const T_TEXT: Int = 3
+const T_BLOB: Int = 4
+
+const MAX_COLUMNS: Int = 256
+const MAX_TABLES: Int = 1000
+const MAX_NAME: Int = 128
+const MAX_ROWS: Int = 1000000
+
+struct Column { name: String, ty: Int, not_null: Bool, primary: Bool, unique: Bool, fallback: Value }
+
+struct Index { name: String, cols: List<Int>, unique: Bool, root: Int }
+
+struct Table { name: String, columns: List<Column>, root: Int, next_id: Int, rowid_col: Int, indexes: List<Index> }
+
+// ASCII lower case: identifiers and keywords are case insensitive.
+fn fold(s: view String) -> String {
+  var out = String.new()
+  for i in 0..s.len() {
+    let b = s.byte(i)
+    out.push_byte(if b >= 65 && b <= 90 { b + 32 } else { b })
+  }
+  return out
+}
+
+fn same_name(a: view String, b: view String) -> Bool {
+  if a.len() != b.len() { return false }
+  let x = fold(a)
+  let y = fold(b)
+  return x.eq(y)
+}
+
+fn column_of(t: view Table, name: view String) -> Int {
+  for i in 0..t.columns.len() {
+    if same_name(t.columns.at(i).name, name) { return i }
+  }
+  return -1
+}
+
+fn put_name(out: mut String, s: view String) {
+  put_n(out, s.len(), 2)
+  out.push_str(s)
+}
+
+fn get_name(d: view String, c: mut Cursor) -> String {
+  let len = get_n(d, c, 2)
+  if len > MAX_NAME { c.bad = true }
+  return get_bytes(d, c, len)
+}
+
+fn encode_table(t: view Table) -> String {
+  var out = String.new()
+  put_name(out, t.name)
+  put_n(out, t.root, 8)
+  put_n(out, t.next_id, 8)
+  put_n(out, t.rowid_col + 1, 2)
+  put_n(out, t.columns.len(), 2)
+  for i in 0..t.columns.len() {
+    let col = t.columns.at(i)
+    put_name(out, col.name)
+    out.push_byte(col.ty)
+    var flags = 0
+    if col.not_null { flags = flags + 1 }
+    if col.primary { flags = flags + 2 }
+    if col.unique { flags = flags + 4 }
+    out.push_byte(flags)
+    put_value(out, col.fallback)
+  }
+  put_n(out, t.indexes.len(), 2)
+  for i in 0..t.indexes.len() {
+    let x = t.indexes.at(i)
+    put_name(out, x.name)
+    out.push_byte(if x.unique { 1 } else { 0 })
+    put_n(out, x.root, 8)
+    put_n(out, x.cols.len(), 2)
+    for col in x.cols { put_n(out, col, 2) }
+  }
+  return out
+}
+
+fn decode_table(d: view String) -> Result<Table, Error> {
+  var c = cursor(0)
+  let name = get_name(d, c)
+  let root = get_n(d, c, 8)
+  let next_id = get_n(d, c, 8)
+  let rowid_col = get_n(d, c, 2) - 1
+  let ncols = get_n(d, c, 2)
+  if c.bad || ncols < 1 || ncols > MAX_COLUMNS || rowid_col >= ncols { return Err(corrupt("bad table record")) }
+  var columns = List<Column>.new()
+  for _ in 0..ncols {
+    let cname = get_name(d, c)
+    let ty = get_n(d, c, 1)
+    let flags = get_n(d, c, 1)
+    let fallback = get_value(d, c)
+    if c.bad || ty < T_INT || ty > T_BLOB { return Err(corrupt("bad column record")) }
+    columns.push(Column { name: move cname, ty: ty, not_null: flags % 2 == 1,
+        primary: flags / 2 % 2 == 1, unique: flags / 4 % 2 == 1, fallback: move fallback })
+  }
+  if rowid_col >= 0 && columns.at(rowid_col).ty != T_INT { return Err(corrupt("bad row id column")) }
+  let nidx = get_n(d, c, 2)
+  if c.bad || nidx > MAX_COLUMNS { return Err(corrupt("bad table record")) }
+  var indexes = List<Index>.new()
+  for _ in 0..nidx {
+    let iname = get_name(d, c)
+    let unique = get_n(d, c, 1) == 1
+    let iroot = get_n(d, c, 8)
+    let n = get_n(d, c, 2)
+    if c.bad || n < 1 || n > ncols { return Err(corrupt("bad index record")) }
+    var cols = List<Int>.new()
+    for _ in 0..n {
+      let col = get_n(d, c, 2)
+      if c.bad || col >= ncols { return Err(corrupt("bad index column")) }
+      cols.push(col)
+    }
+    indexes.push(Index { name: move iname, cols: move cols, unique: unique, root: iroot })
+  }
+  if c.bad || c.pos != d.len() { return Err(corrupt("bad table record")) }
+  return Ok(Table { name: move name, columns: move columns, root: root, next_id: next_id,
+      rowid_col: rowid_col, indexes: move indexes })
+}
+
+// ---------------------------------------------------------------- rows and keys
+
+// The row id key: big endian with the sign bit flipped, so byte order is numeric order.
+fn int_key(v: Int) -> String {
+  var out = String.new()
+  put_n(out, v, 8)
+  var k = String.new()
+  k.push_byte((out.byte(0) + 128) % 256)
+  k.push_slice(out, 1, 8)
+  return k
+}
+
+fn key_int(k: view String) -> Result<Int, Error> {
+  if k.len() != 8 { return Err(corrupt("bad row id")) }
+  var u = ((k.byte(0) + 128) % 256).truncate_uint64()
+  for i in 1..8 { u = u * 256 + k.byte(i).truncate_uint64() }
+  return Ok(u.truncate_int64())
+}
+
+fn encode_row(values: view List<Value>, rowid_col: Int) -> String {
+  var out = String.new()
+  put_n(out, values.len(), 2)
+  for i in 0..values.len() {
+    if i == rowid_col {
+      out.push_byte(0)
+    } else {
+      put_value(out, values.at(i))
+    }
+  }
+  return out
+}
+
+fn decode_row(t: view Table, key: view String, d: view String) -> Result<List<Value>, Error> {
+  var c = cursor(0)
+  let n = get_n(d, c, 2)
+  if c.bad || n > t.columns.len() { return Err(corrupt("bad row in table {t.name}")) }
+  var out = List<Value>.new()
+  for i in 0..t.columns.len() {
+    if i < n {
+      out.push(get_value(d, c))
+    } else {
+      out.push(t.columns.at(i).fallback.clone())
+    }
+  }
+  if c.bad || c.pos != d.len() { return Err(corrupt("bad row in table {t.name}")) }
+  if t.rowid_col >= 0 { out.set(t.rowid_col, Value.Int(key_int(key)?)) }
+  return Ok(move out)
+}
+
+// The value as the column stores it, or why it cannot.
+fn coerce(col: view Column, v: Value) -> Result<Value, Error> {
+  match v {
+    Null => {
+      if col.not_null { return Err(err(ErrorKind.Constraint, "column {col.name} cannot be NULL")) }
+      return Ok(Value.Null)
+    }
+    Int(n) => {
+      if col.ty == T_INT { return Ok(Value.Int(n)) }
+      if col.ty == T_FLOAT { return Ok(Value.Float(n.to_float())) }
+    }
+    Float(x) => {
+      if col.ty == T_FLOAT {
+        if x != x { return coerce(col, Value.Null) }
+        return Ok(Value.Float(x))
+      }
+    }
+    Text(s) => {
+      if col.ty == T_TEXT { return Ok(Value.Text(copy_str(s))) }
+    }
+    Blob(b) => {
+      if col.ty == T_BLOB { return Ok(Value.Blob(copy_str(b))) }
+    }
+  }
+  return Err(err(ErrorKind.Type, "column {col.name} does not take a {type_label(v)} value"))
+}
+
+// ---------------------------------------------------------------- comparison
+
+fn class_of(v: view Value) -> Int {
+  match v {
+    Null => { return 0 }
+    Int(_) => { return 1 }
+    Float(_) => { return 1 }
+    Text(_) => { return 2 }
+    Blob(_) => { return 3 }
+  }
+}
+
+fn sign_of(a: Int, b: Int) -> Int {
+  if a < b { return -1 }
+  if a > b { return 1 }
+  return 0
+}
+
+// Exact comparison of an integer with a float (no rounding of the integer).
+fn int_float(n: Int, x: Float) -> Int {
+  if x >= 9223372036854775807.0 { return -1 }
+  if x < -9223372036854775808.0 { return 1 }
+  let whole = x.to_int64()
+  if n != whole { return sign_of(n, whole) }
+  let rest = x - whole.to_float()
+  if rest > 0.0 { return -1 }
+  if rest < 0.0 { return 1 }
+  return 0
+}
+
+// The order of ORDER BY and grouping: NULL, then numbers, text, blobs.
+fn order_values(a: view Value, b: view Value) -> Int {
+  let x = class_of(a)
+  let y = class_of(b)
+  if x != y { return sign_of(x, y) }
+  match a {
+    Null => { return 0 }
+    Int(n) => {
+      match b {
+        Int(m) => { return sign_of(n, m) }
+        Float(f) => { return int_float(n, f) }
+        _ => { return 0 }
+      }
+    }
+    Float(f) => {
+      match b {
+        Int(m) => { return 0 - int_float(m, f) }
+        Float(g) => {
+          if f < g { return -1 }
+          if f > g { return 1 }
+          return 0
+        }
+        _ => { return 0 }
+      }
+    }
+    Text(s) => {
+      match b {
+        Text(t) => { return compare_bytes(s, t) }
+        _ => { return 0 }
+      }
+    }
+    Blob(s) => {
+      match b {
+        Blob(t) => { return compare_bytes(s, t) }
+        _ => { return 0 }
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------- tokens
+
+const MAX_SQL: Int = 1048576
+const MAX_EXPR_DEPTH: Int = 200
+
+const TK_END: Int = 0
+const TK_WORD: Int = 1
+const TK_NAME: Int = 2     // a quoted identifier
+const TK_INT: Int = 3
+const TK_FLOAT: Int = 4
+const TK_TEXT: Int = 5
+const TK_BLOB: Int = 6
+const TK_PUNCT: Int = 7
+const TK_PARAM: Int = 8
+const TK_NAMED: Int = 9
+
+struct Token { kind: Int, text: String, from: Int, to: Int }
+
+fn is_word_start(b: Int) -> Bool {
+  return (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b >= 128
+}
+
+fn is_digit(b: Int) -> Bool {
+  return b >= 48 && b <= 57
+}
+
+fn is_word(b: Int) -> Bool {
+  return is_word_start(b) || is_digit(b)
+}
+
+fn hex_value(b: Int) -> Int {
+  if is_digit(b) { return b - 48 }
+  if b >= 97 && b <= 102 { return b - 87 }
+  if b >= 65 && b <= 70 { return b - 55 }
+  return -1
+}
+
+fn syntax(message: view String) -> Error {
+  return err(ErrorKind.Syntax, message)
+}
+
+fn byte_at(s: view String, i: Int) -> Int {
+  if i >= s.len() { return 0 }
+  return s.byte(i)
+}
+
+fn tokenize(sql: view String) -> Result<List<Token>, Error> {
+  if sql.len() > MAX_SQL { return Err(err(ErrorKind.Limit, "statement is longer than 1 MiB")) }
+  var out = List<Token>.new()
+  var i = 0
+  let n = sql.len()
+  while i < n {
+    let b = sql.byte(i)
+    let next = byte_at(sql, i + 1)
+    if b == 32 || (b >= 9 && b <= 13) {
+      i = i + 1
+      continue
+    }
+    if b == 45 && next == 45 {
+      while i < n && sql.byte(i) != 10 { i = i + 1 }
+      continue
+    }
+    if b == 47 && next == 42 {
+      i = i + 2
+      while i < n && !(sql.byte(i) == 42 && byte_at(sql, i + 1) == 47) { i = i + 1 }
+      if i >= n { return Err(syntax("unterminated comment")) }
+      i = i + 2
+      continue
+    }
+    let start = i
+    var word = String.new()
+    var kind = TK_PUNCT
+    if (b == 120 || b == 88) && next == 39 {
+      i = i + 2
+      while i < n && sql.byte(i) != 39 {
+        let hi = hex_value(sql.byte(i))
+        let lo = hex_value(byte_at(sql, i + 1))
+        if hi < 0 || lo < 0 { return Err(syntax("bad blob literal")) }
+        word.push_byte(hi * 16 + lo)
+        i = i + 2
+      }
+      if i >= n { return Err(syntax("unterminated blob literal")) }
+      i = i + 1
+      kind = TK_BLOB
+    } else if is_word_start(b) {
+      while i < n && is_word(sql.byte(i)) { i = i + 1 }
+      word.push_slice(sql, start, i)
+      kind = TK_WORD
+    } else if is_digit(b) || (b == 46 && is_digit(next)) {
+      kind = TK_INT
+      while i < n && is_digit(sql.byte(i)) { i = i + 1 }
+      if byte_at(sql, i) == 46 {
+        kind = TK_FLOAT
+        i = i + 1
+        while i < n && is_digit(sql.byte(i)) { i = i + 1 }
+      }
+      let e = byte_at(sql, i)
+      if e == 101 || e == 69 {
+        var j = i + 1
+        if byte_at(sql, j) == 43 || byte_at(sql, j) == 45 { j = j + 1 }
+        if is_digit(byte_at(sql, j)) {
+          kind = TK_FLOAT
+          i = j
+          while i < n && is_digit(sql.byte(i)) { i = i + 1 }
+        }
+      }
+      if i < n && is_word(sql.byte(i)) { return Err(syntax("bad number")) }
+      word.push_slice(sql, start, i)
+    } else if b == 39 || b == 34 {
+      i = i + 1
+      var closed = false
+      while i < n {
+        let ch = sql.byte(i)
+        if ch == b {
+          if byte_at(sql, i + 1) != b {
+            closed = true
+            i = i + 1
+            break
+          }
+          i = i + 1
+        }
+        word.push_byte(ch)
+        i = i + 1
+      }
+      if !closed { return Err(syntax("unterminated quoted text")) }
+      kind = if b == 39 { TK_TEXT } else { TK_NAME }
+    } else if b == 63 {
+      i = i + 1
+      kind = TK_PARAM
+      if i < n && is_digit(sql.byte(i)) { return Err(syntax("numbered parameters (?1) are not supported")) }
+    } else if b == 58 {
+      i = i + 1
+      while i < n && is_word(sql.byte(i)) { i = i + 1 }
+      if i == start + 1 { return Err(syntax("expected a parameter name after ':'")) }
+      word.push_slice(sql, start + 1, i)
+      kind = TK_NAMED
+    } else {
+      var len = 1
+      if (b == 60 && (next == 61 || next == 62)) || (b == 62 && next == 61) || (b == 61 && next == 61)
+          || (b == 33 && next == 61) || (b == 124 && next == 124) {
+        len = 2
+      }
+      word.push_slice(sql, start, start + len)
+      i = i + len
+    }
+    out.push(Token { kind: kind, text: move word, from: start, to: i })
+  }
+  out.push(Token { kind: TK_END, text: String.new(), from: n, to: n })
+  return Ok(move out)
+}
+
+// ---------------------------------------------------------------- expressions
+
+const OP_LIT: Int = 1
+const OP_COL: Int = 2
+const OP_PARAM: Int = 3
+const OP_NAMED: Int = 4
+const OP_NOT: Int = 5
+const OP_NEG: Int = 6
+const OP_AND: Int = 7
+const OP_OR: Int = 8
+const OP_EQ: Int = 9
+const OP_NE: Int = 10
+const OP_LT: Int = 11
+const OP_LE: Int = 12
+const OP_GT: Int = 13
+const OP_GE: Int = 14
+const OP_ADD: Int = 15
+const OP_SUB: Int = 16
+const OP_MUL: Int = 17
+const OP_DIV: Int = 18
+const OP_MOD: Int = 19
+const OP_CONCAT: Int = 20
+const OP_ISNULL: Int = 21
+const OP_IN: Int = 22
+const OP_LIKE: Int = 23
+const OP_BETWEEN: Int = 24
+const OP_CALL: Int = 25
+
+// Expressions of a statement live in one list and refer to each other by index.
+struct Expr { op: Int, kids: List<Int>, value: Value, table: String, name: String, slot: Int, depth: Int }
+
+struct Parser { toks: List<Token>, at: Int, exprs: List<Expr>, positional: Int }
+
+fn peek_kind(p: view Parser) -> Int {
+  return p.toks.at(p.at).kind
+}
+
+// The current token is the keyword or punctuation `word` (lower case).
+fn looks(p: view Parser, word: view String) -> Bool {
+  let t = p.toks.at(p.at)
+  if t.kind != TK_WORD && t.kind != TK_PUNCT { return false }
+  return same_name(t.text, word)
+}
+
+fn accept(p: mut Parser, word: view String) -> Bool {
+  if !looks(p, word) { return false }
+  p.at = p.at + 1
+  return true
+}
+
+fn near(p: view Parser) -> String {
+  let t = p.toks.at(p.at)
+  if t.kind == TK_END { return String.from("end of statement") }
+  return "'{t.text}'"
+}
+
+fn expect(p: mut Parser, word: view String) -> Result<Int, Error> {
+  if accept(p, word) { return Ok(0) }
+  let found = near(p)
+  return Err(syntax("expected {word.to_upper()} before {found}"))
+}
+
+fn reserved(word: view String) -> Bool {
+  let w = fold(word)
+  let all = String.from(" select from where group having order by limit offset join inner left outer on as and or not null is in like between insert into values update set delete create table drop alter add column rename to index unique primary key default begin commit rollback transaction distinct asc desc if exists true false ")
+  let probe = " {w} "
+  return all.contains(probe)
+}
+
+fn identifier(p: mut Parser) -> Result<String, Error> {
+  let t = p.toks.at(p.at)
+  if t.kind == TK_NAME || (t.kind == TK_WORD && !reserved(t.text)) {
+    if t.text.len() == 0 || t.text.len() > MAX_NAME { return Err(syntax("bad identifier length")) }
+    let name = copy_str(t.text)
+    p.at = p.at + 1
+    return Ok(move name)
+  }
+  let found = near(p)
+  return Err(syntax("expected a name, found {found}"))
+}
+
+fn new_expr(p: mut Parser, op: Int, kids: List<Int>) -> Result<Int, Error> {
+  var depth = 1
+  for k in kids {
+    if p.exprs.at(k).depth + 1 > depth { depth = p.exprs.at(k).depth + 1 }
+  }
+  if depth > MAX_EXPR_DEPTH { return Err(err(ErrorKind.Limit, "expression is too deep")) }
+  p.exprs.push(Expr { op: op, kids: move kids, value: Value.Null, table: String.new(), name: String.new(),
+      slot: -1, depth: depth })
+  return Ok(p.exprs.len() - 1)
+}
+
+fn literal(p: mut Parser, value: Value) -> Result<Int, Error> {
+  let id = new_expr(p, OP_LIT, List<Int>.new())?
+  p.exprs.at(id).value = move value
+  return Ok(id)
+}
+
+fn unary(p: mut Parser, op: Int, a: Int) -> Result<Int, Error> {
+  var kids = List<Int>.new()
+  kids.push(a)
+  return new_expr(p, op, move kids)
+}
+
+fn binary(p: mut Parser, op: Int, a: Int, b: Int) -> Result<Int, Error> {
+  var kids = List<Int>.new()
+  kids.push(a)
+  kids.push(b)
+  return new_expr(p, op, move kids)
+}
+
+// `nest` counts the recursion of the parser itself.
+fn parse_expr(p: mut Parser, nest: Int) -> Result<Int, Error> {
+  if nest > MAX_EXPR_DEPTH { return Err(err(ErrorKind.Limit, "expression is too deep")) }
+  var left = parse_and(p, nest)?
+  while accept(p, "or") {
+    let right = parse_and(p, nest)?
+    left = binary(p, OP_OR, left, right)?
+  }
+  return Ok(left)
+}
+
+fn parse_and(p: mut Parser, nest: Int) -> Result<Int, Error> {
+  var left = parse_not(p, nest)?
+  while accept(p, "and") {
+    let right = parse_not(p, nest)?
+    left = binary(p, OP_AND, left, right)?
+  }
+  return Ok(left)
+}
+
+fn parse_not(p: mut Parser, nest: Int) -> Result<Int, Error> {
+  if nest > MAX_EXPR_DEPTH { return Err(err(ErrorKind.Limit, "expression is too deep")) }
+  if accept(p, "not") {
+    let a = parse_not(p, nest + 1)?
+    return unary(p, OP_NOT, a)
+  }
+  return parse_comparison(p, nest)
+}
+
+fn comparison_op(p: mut Parser) -> Int {
+  if accept(p, "=") || accept(p, "==") { return OP_EQ }
+  if accept(p, "!=") || accept(p, "<>") { return OP_NE }
+  if accept(p, "<=") { return OP_LE }
+  if accept(p, ">=") { return OP_GE }
+  if accept(p, "<") { return OP_LT }
+  if accept(p, ">") { return OP_GT }
+  return 0
+}
+
+fn parse_comparison(p: mut Parser, nest: Int) -> Result<Int, Error> {
+  var left = parse_sum(p, nest)?
+  while true {
+    let op = comparison_op(p)
+    if op != 0 {
+      let right = parse_sum(p, nest)?
+      left = binary(p, op, left, right)?
+      continue
+    }
+    if accept(p, "is") {
+      let negated = accept(p, "not")
+      expect(p, "null")?
+      left = unary(p, OP_ISNULL, left)?
+      if negated { left = unary(p, OP_NOT, left)? }
+      continue
+    }
+    let negated = accept(p, "not")
+    if accept(p, "in") {
+      expect(p, "(")?
+      var kids = List<Int>.new()
+      kids.push(left)
+      while true {
+        kids.push(parse_expr(p, nest + 1)?)
+        if !accept(p, ",") { break }
+      }
+      expect(p, ")")?
+      left = new_expr(p, OP_IN, move kids)?
+    } else if accept(p, "like") {
+      let right = parse_sum(p, nest)?
+      left = binary(p, OP_LIKE, left, right)?
+    } else if accept(p, "between") {
+      let low = parse_sum(p, nest)?
+      expect(p, "and")?
+      let high = parse_sum(p, nest)?
+      var kids = List<Int>.new()
+      kids.push(left)
+      kids.push(low)
+      kids.push(high)
+      left = new_expr(p, OP_BETWEEN, move kids)?
+    } else {
+      if negated {
+        let found = near(p)
+        return Err(syntax("expected IN, LIKE or BETWEEN after NOT, found {found}"))
+      }
+      break
+    }
+    if negated { left = unary(p, OP_NOT, left)? }
+  }
+  return Ok(left)
+}
+
+fn parse_sum(p: mut Parser, nest: Int) -> Result<Int, Error> {
+  var left = parse_term(p, nest)?
+  while true {
+    var op = 0
+    if accept(p, "+") { op = OP_ADD } else if accept(p, "-") { op = OP_SUB } else if accept(p, "||") { op = OP_CONCAT }
+    if op == 0 { break }
+    let right = parse_term(p, nest)?
+    left = binary(p, op, left, right)?
+  }
+  return Ok(left)
+}
+
+fn parse_term(p: mut Parser, nest: Int) -> Result<Int, Error> {
+  var left = parse_factor(p, nest)?
+  while true {
+    var op = 0
+    if accept(p, "*") { op = OP_MUL } else if accept(p, "/") { op = OP_DIV } else if accept(p, "%") { op = OP_MOD }
+    if op == 0 { break }
+    let right = parse_factor(p, nest)?
+    left = binary(p, op, left, right)?
+  }
+  return Ok(left)
+}
+
+fn parse_factor(p: mut Parser, nest: Int) -> Result<Int, Error> {
+  if nest > MAX_EXPR_DEPTH { return Err(err(ErrorKind.Limit, "expression is too deep")) }
+  if accept(p, "-") {
+    // the smallest integer only exists with its sign
+    if peek_kind(p) == TK_INT && p.toks.at(p.at).text.eq("9223372036854775808") {
+      p.at = p.at + 1
+      return literal(p, Value.Int(-9223372036854775808))
+    }
+    let a = parse_factor(p, nest + 1)?
+    return unary(p, OP_NEG, a)
+  }
+  if accept(p, "+") { return parse_factor(p, nest + 1) }
+  return parse_primary(p, nest)
+}
+
+fn parse_primary(p: mut Parser, nest: Int) -> Result<Int, Error> {
+  let kind = peek_kind(p)
+  let word = copy_str(p.toks.at(p.at).text)
+  if kind == TK_INT {
+    var n = 0
+    if !word.parse_int(n) { return Err(syntax("integer {word} is out of range")) }
+    p.at = p.at + 1
+    return literal(p, Value.Int(n))
+  }
+  if kind == TK_FLOAT {
+    var x = 0.0
+    match numbers.parse_float(word) {
+      Ok(v) => { x = v }
+      Err(_) => { return Err(syntax("bad number {word}")) }
+    }
+    p.at = p.at + 1
+    return literal(p, Value.Float(x))
+  }
+  if kind == TK_TEXT {
+    p.at = p.at + 1
+    return literal(p, Value.Text(move word))
+  }
+  if kind == TK_BLOB {
+    p.at = p.at + 1
+    return literal(p, Value.Blob(move word))
+  }
+  if kind == TK_PARAM {
+    p.at = p.at + 1
+    let id = new_expr(p, OP_PARAM, List<Int>.new())?
+    p.exprs.at(id).slot = p.positional
+    p.positional = p.positional + 1
+    return Ok(id)
+  }
+  if kind == TK_NAMED {
+    p.at = p.at + 1
+    let id = new_expr(p, OP_NAMED, List<Int>.new())?
+    p.exprs.at(id).name = move word
+    return Ok(id)
+  }
+  if accept(p, "(") {
+    let inner = parse_expr(p, nest + 1)?
+    expect(p, ")")?
+    return Ok(inner)
+  }
+  if accept(p, "null") { return literal(p, Value.Null) }
+  if accept(p, "true") { return literal(p, Value.Int(1)) }
+  if accept(p, "false") { return literal(p, Value.Int(0)) }
+  let name = identifier(p)?
+  if accept(p, "(") { return parse_call(p, move name, nest) }
+  if accept(p, ".") {
+    let column = identifier(p)?
+    let id = new_expr(p, OP_COL, List<Int>.new())?
+    p.exprs.at(id).table = move name
+    p.exprs.at(id).name = move column
+    return Ok(id)
+  }
+  let id = new_expr(p, OP_COL, List<Int>.new())?
+  p.exprs.at(id).name = move name
+  return Ok(id)
+}
+
+fn parse_call(p: mut Parser, name: String, nest: Int) -> Result<Int, Error> {
+  let lower = fold(name)
+  var kids = List<Int>.new()
+  if !accept(p, ")") {
+    while true {
+      kids.push(parse_expr(p, nest + 1)?)
+      if !accept(p, ",") { break }
+    }
+    expect(p, ")")?
+  }
+  var want = -1
+  if lower.eq("length") || lower.eq("lower") || lower.eq("upper") || lower.eq("abs") { want = 1 }
+  if want < 0 && !lower.eq("coalesce") { return Err(syntax("unknown function {name}")) }
+  if (want >= 0 && kids.len() != want) || kids.len() == 0 {
+    return Err(syntax("wrong number of arguments for {name}"))
+  }
+  let id = new_expr(p, OP_CALL, move kids)?
+  p.exprs.at(id).name = move lower
+  return Ok(id)
+}
+
+// ---------------------------------------------------------------- statements
+
+struct Item { expr: Int, label: String, star: Bool, qualifier: String }
+
+struct Source { table: String, label: String, on: Int, left: Bool }
+
+struct Order { expr: Int, desc: Bool }
+
+struct Select {
+  items: List<Item>,
+  from: List<Source>,
+  filter: Int,
+  order: List<Order>,
+  limit: Int,
+  offset: Int,
+}
+
+struct CreateTable { name: String, tolerant: Bool, columns: List<Column>, rowid_col: Int }
+
+struct Named { name: String, tolerant: Bool }
+
+struct Insert { table: String, columns: List<String>, rows: List<List<Int>> }
+
+enum Statement {
+  Create(CreateTable),
+  DropTable(Named),
+  Put(Insert),
+  Query(Select),
+}
+
+fn parse_name_list(p: mut Parser) -> Result<List<String>, Error> {
+  expect(p, "(")?
+  var out = List<String>.new()
+  while true {
+    out.push(identifier(p)?)
+    if !accept(p, ",") { break }
+  }
+  expect(p, ")")?
+  return Ok(move out)
+}
+
+fn parse_type(p: mut Parser) -> Result<Int, Error> {
+  if accept(p, "integer") || accept(p, "int") { return Ok(T_INT) }
+  if accept(p, "float") || accept(p, "real") { return Ok(T_FLOAT) }
+  if accept(p, "text") { return Ok(T_TEXT) }
+  if accept(p, "blob") { return Ok(T_BLOB) }
+  let found = near(p)
+  return Err(syntax("expected a column type (INTEGER, FLOAT, TEXT or BLOB), found {found}"))
+}
+
+// A constant after DEFAULT.
+fn parse_constant(p: mut Parser) -> Result<Value, Error> {
+  let before = p.positional
+  let id = parse_factor(p, 0)?
+  let none = List<Value>.new()
+  if p.positional != before { return Err(syntax("DEFAULT cannot be a parameter")) }
+  if p.exprs.at(id).op != OP_LIT && p.exprs.at(id).op != OP_NEG { return Err(syntax("DEFAULT must be a constant")) }
+  return eval(p.exprs, id, none)
+}
+
+fn parse_column(p: mut Parser) -> Result<Column, Error> {
+  let name = identifier(p)?
+  let ty = parse_type(p)?
+  var col = Column { name: move name, ty: ty, not_null: false, primary: false, unique: false,
+      fallback: Value.Null }
+  var fallback = Value.Null
+  while true {
+    if accept(p, "not") {
+      expect(p, "null")?
+      col.not_null = true
+    } else if accept(p, "null") {
+      col.not_null = false
+    } else if accept(p, "primary") {
+      expect(p, "key")?
+      col.primary = true
+    } else if accept(p, "unique") {
+      col.unique = true
+    } else if accept(p, "default") {
+      fallback = parse_constant(p)?
+    } else {
+      break
+    }
+  }
+  match fallback {
+    Null => {}
+    _ => {
+      let stored = coerce(col, fallback.clone())?
+      col.fallback = move stored
+    }
+  }
+  return Ok(move col)
+}
+
+fn parse_create(p: mut Parser) -> Result<Statement, Error> {
+  expect(p, "table")?
+  var tolerant = false
+  if accept(p, "if") {
+    expect(p, "not")?
+    expect(p, "exists")?
+    tolerant = true
+  }
+  let name = identifier(p)?
+  expect(p, "(")?
+  var columns = List<Column>.new()
+  var rowid_col = -1
+  var primaries = 0
+  while true {
+    let col = parse_column(p)?
+    for i in 0..columns.len() {
+      if same_name(columns.at(i).name, col.name) { return Err(err(ErrorKind.Schema, "column {col.name} is declared twice")) }
+    }
+    if col.primary {
+      primaries = primaries + 1
+      if col.ty == T_INT { rowid_col = columns.len() }
+    }
+    columns.push(move col)
+    if columns.len() > MAX_COLUMNS { return Err(err(ErrorKind.Limit, "too many columns")) }
+    if !accept(p, ",") { break }
+  }
+  expect(p, ")")?
+  if primaries > 1 { return Err(err(ErrorKind.Schema, "a table has one PRIMARY KEY column")) }
+  return Ok(Statement.Create(CreateTable { name: move name, tolerant: tolerant, columns: move columns,
+      rowid_col: rowid_col }))
+}
+
+fn parse_drop(p: mut Parser) -> Result<Statement, Error> {
+  expect(p, "table")?
+  var tolerant = false
+  if accept(p, "if") {
+    expect(p, "exists")?
+    tolerant = true
+  }
+  let name = identifier(p)?
+  return Ok(Statement.DropTable(Named { name: move name, tolerant: tolerant }))
+}
+
+fn parse_insert(p: mut Parser) -> Result<Statement, Error> {
+  expect(p, "into")?
+  let table = identifier(p)?
+  var columns = List<String>.new()
+  if looks(p, "(") { columns = parse_name_list(p)? }
+  expect(p, "values")?
+  var rows = List<List<Int>>.new()
+  while true {
+    expect(p, "(")?
+    var row = List<Int>.new()
+    while true {
+      row.push(parse_expr(p, 0)?)
+      if !accept(p, ",") { break }
+    }
+    expect(p, ")")?
+    rows.push(move row)
+    if !accept(p, ",") { break }
+  }
+  return Ok(Statement.Put(Insert { table: move table, columns: move columns, rows: move rows }))
+}
+
+fn parse_item(p: mut Parser, sql: view String) -> Result<Item, Error> {
+  var item = Item { expr: -1, label: String.new(), star: false, qualifier: String.new() }
+  if accept(p, "*") {
+    item.star = true
+    return Ok(move item)
+  }
+  // name.*
+  if p.at + 2 < p.toks.len() && (peek_kind(p) == TK_WORD || peek_kind(p) == TK_NAME)
+      && p.toks.at(p.at + 1).text.eq(".") && p.toks.at(p.at + 2).text.eq("*") {
+    item.qualifier = identifier(p)?
+    p.at = p.at + 2
+    item.star = true
+    return Ok(move item)
+  }
+  let from = p.toks.at(p.at).from
+  item.expr = parse_expr(p, 0)?
+  if accept(p, "as") {
+    item.label = identifier(p)?
+  } else if peek_kind(p) == TK_NAME || (peek_kind(p) == TK_WORD && !reserved(p.toks.at(p.at).text)) {
+    item.label = identifier(p)?
+  } else if p.exprs.at(item.expr).op == OP_COL {
+    item.label = copy_str(p.exprs.at(item.expr).name)
+  } else {
+    var text_of = String.new()
+    text_of.push_slice(sql, from, p.toks.at(p.at - 1).to)
+    item.label = move text_of
+  }
+  return Ok(move item)
+}
+
+fn parse_source(p: mut Parser) -> Result<Source, Error> {
+  let table = identifier(p)?
+  var label = copy_str(table)
+  if accept(p, "as") {
+    label = identifier(p)?
+  } else if peek_kind(p) == TK_NAME || (peek_kind(p) == TK_WORD && !reserved(p.toks.at(p.at).text)) {
+    label = identifier(p)?
+  }
+  return Ok(Source { table: move table, label: move label, on: -1, left: false })
+}
+
+fn parse_select(p: mut Parser, sql: view String) -> Result<Statement, Error> {
+  var s = Select { items: List<Item>.new(), from: List<Source>.new(), filter: -1,
+      order: List<Order>.new(), limit: -1, offset: -1 }
+  while true {
+    s.items.push(parse_item(p, sql)?)
+    if !accept(p, ",") { break }
+  }
+  if accept(p, "from") { s.from.push(parse_source(p)?) }
+  if accept(p, "where") { s.filter = parse_expr(p, 0)? }
+  if accept(p, "order") {
+    expect(p, "by")?
+    while true {
+      let e = parse_expr(p, 0)?
+      var desc = false
+      if accept(p, "desc") { desc = true } else { accept(p, "asc") }
+      s.order.push(Order { expr: e, desc: desc })
+      if !accept(p, ",") { break }
+    }
+  }
+  if accept(p, "limit") {
+    s.limit = parse_expr(p, 0)?
+    if accept(p, "offset") { s.offset = parse_expr(p, 0)? }
+  }
+  return Ok(Statement.Query(move s))
+}
+
+fn parse_statement(p: mut Parser, sql: view String) -> Result<Statement, Error> {
+  if accept(p, "select") { return parse_select(p, sql) }
+  if accept(p, "insert") { return parse_insert(p) }
+  if accept(p, "create") { return parse_create(p) }
+  if accept(p, "drop") { return parse_drop(p) }
+  let found = near(p)
+  return Err(syntax("unknown statement at {found}"))
+}
+
+// Replace parameters by their values; every value given must be used.
+fn bind(p: mut Parser, a: view Args) -> Result<Int, Error> {
+  if p.positional != a.positional.len() {
+    return Err(err(ErrorKind.Param, "the statement has {p.positional} '?' parameters and {a.positional.len()} values were given"))
+  }
+  var used = List<Bool>.new()
+  for _ in 0..a.names.len() { used.push(false) }
+  for i in 0..p.exprs.len() {
+    if p.exprs.at(i).op == OP_PARAM {
+      let value = a.positional.at(p.exprs.at(i).slot).clone()
+      p.exprs.at(i).op = OP_LIT
+      p.exprs.at(i).value = move value
+    } else if p.exprs.at(i).op == OP_NAMED {
+      var found = -1
+      for k in 0..a.names.len() {
+        if a.names.at(k).eq(p.exprs.at(i).name) { found = k }
+      }
+      if found < 0 { return Err(err(ErrorKind.Param, "no value for parameter :{p.exprs.at(i).name}")) }
+      used.set(found, true)
+      let value = a.named.at(found).clone()
+      p.exprs.at(i).op = OP_LIT
+      p.exprs.at(i).value = move value
+    }
+  }
+  for k in 0..a.names.len() {
+    if !used.at(k) { return Err(err(ErrorKind.Param, "parameter :{a.names.at(k)} is not in the statement")) }
+  }
+  return Ok(0)
+}
+
+// ---------------------------------------------------------------- evaluation
+
+// The columns visible to an expression, in the order their values sit in a row.
+struct Scope { tables: List<String>, names: List<String> }
+
+fn empty_scope() -> Scope {
+  return Scope { tables: List<String>.new(), names: List<String>.new() }
+}
+
+fn find_slot(s: view Scope, table: view String, name: view String) -> Result<Int, Error> {
+  var found = -1
+  for i in 0..s.names.len() {
+    if !same_name(s.names.at(i), name) { continue }
+    if table.len() > 0 && !same_name(s.tables.at(i), table) { continue }
+    if found >= 0 { return Err(err(ErrorKind.Schema, "column name {name} is ambiguous")) }
+    found = i
+  }
+  if found < 0 {
+    if table.len() > 0 { return Err(err(ErrorKind.Schema, "no such column: {table}.{name}")) }
+    return Err(err(ErrorKind.Schema, "no such column: {name}"))
+  }
+  return Ok(found)
+}
+
+fn resolve(x: mut List<Expr>, id: Int, s: view Scope) -> Result<Int, Error> {
+  if id < 0 { return Ok(0) }
+  if x.at(id).op == OP_COL {
+    let slot = find_slot(s, x.at(id).table, x.at(id).name)?
+    x.at(id).slot = slot
+    return Ok(0)
+  }
+  let kids = x.at(id).kids.copy()
+  for k in kids { resolve(x, k, s)? }
+  return Ok(0)
+}
+
+// SQL's three values: 1 true, 0 false, -1 unknown.
+fn truth(v: view Value) -> Result<Int, Error> {
+  match v {
+    Null => { return Ok(-1) }
+    Int(n) => { return Ok(if n != 0 { 1 } else { 0 }) }
+    Float(f) => { return Ok(if f != 0.0 { 1 } else { 0 }) }
+    _ => { return Err(err(ErrorKind.Type, "a {type_label(v)} value is not a condition")) }
+  }
+}
+
+fn from_truth(t: Int) -> Value {
+  if t < 0 { return Value.Null }
+  return Value.Int(t)
+}
+
+fn is_nullish(v: view Value) -> Bool {
+  match v {
+    Null => { return true }
+    _ => { return false }
+  }
+}
+
+// Comparison in expressions: unknown with NULL, an error between unrelated types.
+fn compare_values(a: view Value, b: view Value) -> Result<Option<Int>, Error> {
+  if is_nullish(a) || is_nullish(b) { return Ok(None) }
+  if class_of(a) != class_of(b) {
+    return Err(err(ErrorKind.Type, "cannot compare {type_label(a)} with {type_label(b)}"))
+  }
+  return Ok(Some(order_values(a, b)))
+}
+
+fn overflow() -> Error {
+  return err(ErrorKind.Limit, "integer overflow")
+}
+
+fn int_math(op: Int, a: Int, b: Int) -> Result<Value, Error> {
+  if op == OP_ADD {
+    match a.checked_add(b) { Some(n) => { return Ok(Value.Int(n)) } None => { return Err(overflow()) } }
+  }
+  if op == OP_SUB {
+    match a.checked_sub(b) { Some(n) => { return Ok(Value.Int(n)) } None => { return Err(overflow()) } }
+  }
+  if op == OP_MUL {
+    match a.checked_mul(b) { Some(n) => { return Ok(Value.Int(n)) } None => { return Err(overflow()) } }
+  }
+  if b == 0 { return Ok(Value.Null) }
+  if b == -1 {
+    if op == OP_MOD { return Ok(Value.Int(0)) }
+    match 0.checked_sub(a) { Some(n) => { return Ok(Value.Int(n)) } None => { return Err(overflow()) } }
+  }
+  return Ok(Value.Int(if op == OP_DIV { a / b } else { a % b }))
+}
+
+fn number_of(v: view Value) -> Result<Float, Error> {
+  match v {
+    Int(n) => { return Ok(n.to_float()) }
+    Float(f) => { return Ok(f) }
+    _ => { return Err(err(ErrorKind.Type, "arithmetic on a {type_label(v)} value")) }
+  }
+}
+
+fn arithmetic(op: Int, a: view Value, b: view Value) -> Result<Value, Error> {
+  if is_nullish(a) || is_nullish(b) { return Ok(Value.Null) }
+  match a {
+    Int(n) => {
+      match b {
+        Int(m) => { return int_math(op, n, m) }
+        _ => {}
+      }
+    }
+    _ => {}
+  }
+  let x = number_of(a)?
+  let y = number_of(b)?
+  var r = 0.0
+  if op == OP_ADD { r = x + y } else if op == OP_SUB { r = x - y } else if op == OP_MUL { r = x * y }
+  else {
+    if y == 0.0 { return Ok(Value.Null) }
+    if op == OP_DIV {
+      r = x / y
+    } else {
+      return Err(err(ErrorKind.Type, "% takes integers"))
+    }
+  }
+  if r != r { return Ok(Value.Null) }
+  return Ok(Value.Float(r))
+}
+
+// The next character boundary of UTF-8 text.
+fn step(s: view String, i: Int) -> Int {
+  var j = i + 1
+  while j < s.len() && s.byte(j) >= 128 && s.byte(j) < 192 { j = j + 1 }
+  return j
+}
+
+fn lower_byte(b: Int) -> Int {
+  return if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+// LIKE: % any run, _ one character, ASCII case insensitive. Never recurses.
+fn like(value: view String, pattern: view String) -> Bool {
+  var i = 0
+  var j = 0
+  var star = -1
+  var mark_at = 0
+  while i < value.len() {
+    if j < pattern.len() && pattern.byte(j) == 37 {
+      star = j
+      mark_at = i
+      j = j + 1
+    } else if j < pattern.len() && pattern.byte(j) == 95 {
+      i = step(value, i)
+      j = j + 1
+    } else if j < pattern.len() && lower_byte(pattern.byte(j)) == lower_byte(value.byte(i)) {
+      i = i + 1
+      j = j + 1
+    } else if star >= 0 {
+      mark_at = step(value, mark_at)
+      i = mark_at
+      j = star + 1
+    } else {
+      return false
+    }
+  }
+  while j < pattern.len() && pattern.byte(j) == 37 { j = j + 1 }
+  return j == pattern.len()
+}
+
+fn text_operand(v: view Value) -> Result<String, Error> {
+  match v {
+    Blob(_) => { return Err(err(ErrorKind.Type, "a BLOB value is not text")) }
+    _ => { return Ok(render(v)) }
+  }
+}
+
+fn eval_call(x: view List<Expr>, id: Int, row: view List<Value>) -> Result<Value, Error> {
+  let name = copy_str(x.at(id).name)
+  if name.eq("coalesce") {
+    for i in 0..x.at(id).kids.len() {
+      let v = eval(x, x.at(id).kids.at(i), row)?
+      if !is_nullish(v) { return Ok(move v) }
+    }
+    return Ok(Value.Null)
+  }
+  let v = eval(x, x.at(id).kids.at(0), row)?
+  if is_nullish(v) { return Ok(Value.Null) }
+  if name.eq("length") {
+    match v {
+      Text(s) => {
+        var count = 0
+        var i = 0
+        while i < s.len() {
+          i = step(s, i)
+          count = count + 1
+        }
+        return Ok(Value.Int(count))
+      }
+      Blob(s) => { return Ok(Value.Int(s.len())) }
+      _ => { return Err(err(ErrorKind.Type, "length takes TEXT or BLOB")) }
+    }
+  }
+  if name.eq("abs") {
+    match v {
+      Int(n) => {
+        if n >= 0 { return Ok(Value.Int(n)) }
+        return int_math(OP_SUB, 0, n)
+      }
+      Float(f) => { return Ok(Value.Float(if f < 0.0 { 0.0 - f } else { f })) }
+      _ => { return Err(err(ErrorKind.Type, "abs takes a number")) }
+    }
+  }
+  match v {
+    Text(s) => {
+      if name.eq("lower") { return Ok(Value.Text(fold(s))) }
+      var out = String.new()
+      for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b >= 97 && b <= 122 { b - 32 } else { b })
+      }
+      return Ok(Value.Text(move out))
+    }
+    _ => { return Err(err(ErrorKind.Type, "{name} takes TEXT")) }
+  }
+}
+
+// The value of a resolved expression over a row.
+fn eval(x: view List<Expr>, id: Int, row: view List<Value>) -> Result<Value, Error> {
+  let op = x.at(id).op
+  if op == OP_LIT { return Ok(x.at(id).value.clone()) }
+  if op == OP_COL {
+    let slot = x.at(id).slot
+    if slot < 0 || slot >= row.len() { return Err(err(ErrorKind.Schema, "column {x.at(id).name} cannot be used here")) }
+    return Ok(row.at(slot).clone())
+  }
+  if op == OP_CALL { return eval_call(x, id, row) }
+  let a = eval(x, x.at(id).kids.at(0), row)?
+  if op == OP_NOT {
+    let t = truth(a)?
+    return Ok(from_truth(if t < 0 { -1 } else { 1 - t }))
+  }
+  if op == OP_NEG {
+    if is_nullish(a) { return Ok(Value.Null) }
+    match a {
+      Int(n) => { return int_math(OP_SUB, 0, n) }
+      Float(f) => { return Ok(Value.Float(0.0 - f)) }
+      _ => { return Err(err(ErrorKind.Type, "arithmetic on a {type_label(a)} value")) }
+    }
+  }
+  if op == OP_ISNULL { return Ok(Value.Int(if is_nullish(a) { 1 } else { 0 })) }
+  if op == OP_AND || op == OP_OR {
+    let left = truth(a)?
+    if op == OP_AND && left == 0 { return Ok(Value.Int(0)) }
+    if op == OP_OR && left == 1 { return Ok(Value.Int(1)) }
+    let b = eval(x, x.at(id).kids.at(1), row)?
+    let right = truth(b)?
+    if op == OP_AND {
+      if right == 0 { return Ok(Value.Int(0)) }
+      return Ok(from_truth(if left < 0 || right < 0 { -1 } else { 1 }))
+    }
+    if right == 1 { return Ok(Value.Int(1)) }
+    return Ok(from_truth(if left < 0 || right < 0 { -1 } else { 0 }))
+  }
+  if op == OP_IN {
+    var unknown = false
+    for i in 1..x.at(id).kids.len() {
+      let b = eval(x, x.at(id).kids.at(i), row)?
+      match compare_values(a, b)? {
+        Some(c) => { if c == 0 { return Ok(Value.Int(1)) } }
+        None => { unknown = true }
+      }
+    }
+    return Ok(from_truth(if unknown { -1 } else { 0 }))
+  }
+  let b = eval(x, x.at(id).kids.at(1), row)?
+  if op == OP_BETWEEN {
+    let c = eval(x, x.at(id).kids.at(2), row)?
+    var low = -1
+    var high = -1
+    match compare_values(a, b)? { Some(n) => { low = if n >= 0 { 1 } else { 0 } } None => {} }
+    match compare_values(a, c)? { Some(n) => { high = if n <= 0 { 1 } else { 0 } } None => {} }
+    if low == 0 || high == 0 { return Ok(Value.Int(0)) }
+    return Ok(from_truth(if low < 0 || high < 0 { -1 } else { 1 }))
+  }
+  if op >= OP_EQ && op <= OP_GE {
+    match compare_values(a, b)? {
+      Some(c) => {
+        var yes = false
+        if op == OP_EQ { yes = c == 0 } else if op == OP_NE { yes = c != 0 } else if op == OP_LT { yes = c < 0 }
+        else if op == OP_LE { yes = c <= 0 } else if op == OP_GT { yes = c > 0 } else { yes = c >= 0 }
+        return Ok(Value.Int(if yes { 1 } else { 0 }))
+      }
+      None => { return Ok(Value.Null) }
+    }
+  }
+  if op == OP_CONCAT || op == OP_LIKE {
+    if is_nullish(a) || is_nullish(b) { return Ok(Value.Null) }
+    var left = text_operand(a)?
+    let right = text_operand(b)?
+    if op == OP_LIKE { return Ok(Value.Int(if like(left, right) { 1 } else { 0 })) }
+    if left.len() + right.len() > MAX_VALUE { return Err(err(ErrorKind.Limit, "text is longer than 16 MiB")) }
+    left.push_str(right)
+    return Ok(Value.Text(move left))
+  }
+  return arithmetic(op, a, b)
+}
+
+// ---------------------------------------------------------------- database
+
+/// An open database. It holds an exclusive lock on the file until it is dropped.
+pub struct Database {
+  pager: Pager,
+  tables: List<Table>,
+  catalog: Int,       // catalog root, uncommitted changes included
+  explicit: Bool,     // between BEGIN and COMMIT
+  poisoned: Bool,     // a commit failed: the file must be opened again
+}
+
+fn table_index(db: view Database, name: view String) -> Int {
+  for i in 0..db.tables.len() {
+    if same_name(db.tables.at(i).name, name) { return i }
+  }
+  return -1
+}
+
+fn require_table(db: view Database, name: view String) -> Result<Int, Error> {
+  let i = table_index(db, name)
+  if i < 0 { return Err(err(ErrorKind.Schema, "no such table: {name}")) }
+  return Ok(i)
+}
+
+fn load_tables(db: mut Database) -> Result<Int, Error> {
+  db.tables.clear()
+  let start = String.new()
+  var scan = scan_from(db.pager, db.catalog, start)?
+  while true {
+    match scan_next(db.pager, scan)? {
+      Some(e) => {
+        let t = decode_table(e.value)?
+        let key = fold(t.name)
+        if !key.eq(e.key) || db.tables.len() >= MAX_TABLES { return Err(corrupt("bad catalog")) }
+        db.tables.push(move t)
+      }
+      None => { break }
+    }
+  }
+  return Ok(0)
+}
+
+fn save_table(db: mut Database, at: Int) -> Result<Int, Error> {
+  let record = encode_table(db.tables.at(at))
+  let key = fold(db.tables.at(at).name)
+  db.catalog = tree_put(db.pager, db.catalog, key, record)?
+  return Ok(0)
+}
+
+fn run_create(db: mut Database, st: view CreateTable) -> Result<Int, Error> {
+  if table_index(db, st.name) >= 0 {
+    if st.tolerant { return Ok(0) }
+    return Err(err(ErrorKind.Schema, "table {st.name} already exists"))
+  }
+  if db.tables.len() >= MAX_TABLES { return Err(err(ErrorKind.Limit, "too many tables")) }
+  var columns = List<Column>.new()
+  for i in 0..st.columns.len() {
+    let c = st.columns.at(i)
+    if c.unique || (c.primary && i != st.rowid_col) {
+      return Err(err(ErrorKind.Schema, "UNIQUE and non-integer PRIMARY KEY need an index (not supported yet)"))
+    }
+    columns.push(Column { name: copy_str(c.name), ty: c.ty, not_null: c.not_null, primary: c.primary,
+        unique: c.unique, fallback: c.fallback.clone() })
+  }
+  let root = new_tree(db.pager)?
+  db.tables.push(Table { name: copy_str(st.name), columns: move columns, root: root, next_id: 1,
+      rowid_col: st.rowid_col, indexes: List<Index>.new() })
+  save_table(db, db.tables.len() - 1)?
+  return Ok(0)
+}
+
+fn drop_tree(db: mut Database, root: Int) -> Result<Int, Error> {
+  var seen = List<Bool>.new()
+  for _ in 0..db.pager.count { seen.push(false) }
+  return walk_tree(db.pager, root, seen, true)
+}
+
+fn run_drop_table(db: mut Database, st: view Named) -> Result<Int, Error> {
+  let at = table_index(db, st.name)
+  if at < 0 {
+    if st.tolerant { return Ok(0) }
+    return Err(err(ErrorKind.Schema, "no such table: {st.name}"))
+  }
+  drop_tree(db, db.tables.at(at).root)?
+  for i in 0..db.tables.at(at).indexes.len() { drop_tree(db, db.tables.at(at).indexes.at(i).root)? }
+  let key = fold(db.tables.at(at).name)
+  db.catalog = tree_delete(db.pager, db.catalog, key)?
+  db.tables.remove(at)
+  return Ok(0)
+}
+
+// Store a new row (values in column order, already coerced).
+fn insert_row(db: mut Database, at: Int, values: mut List<Value>) -> Result<Int, Error> {
+  var id = db.tables.at(at).next_id
+  let rowid_col = db.tables.at(at).rowid_col
+  if rowid_col >= 0 {
+    match values.at(rowid_col) {
+      Int(n) => { id = n }
+      _ => {}
+    }
+    values.set(rowid_col, Value.Int(id))
+  }
+  let key = int_key(id)
+  match tree_get(db.pager, db.tables.at(at).root, key)? {
+    Some(_) => { return Err(err(ErrorKind.Constraint, "duplicate row id {id} in table {db.tables.at(at).name}")) }
+    None => {}
+  }
+  let record = encode_row(values, rowid_col)
+  let root = tree_put(db.pager, db.tables.at(at).root, key, record)?
+  db.tables.at(at).root = root
+  if id >= db.tables.at(at).next_id {
+    match id.checked_add(1) {
+      Some(n) => { db.tables.at(at).next_id = n }
+      None => { return Err(err(ErrorKind.Limit, "row ids are exhausted")) }
+    }
+  }
+  return Ok(0)
+}
+
+fn run_insert(db: mut Database, st: view Insert, x: mut List<Expr>) -> Result<Int, Error> {
+  let at = require_table(db, st.table)?
+  let ncols = db.tables.at(at).columns.len()
+  var targets = List<Int>.new()
+  if st.columns.len() == 0 {
+    for i in 0..ncols { targets.push(i) }
+  } else {
+    for i in 0..st.columns.len() {
+      let c = column_of(db.tables.at(at), st.columns.at(i))
+      if c < 0 { return Err(err(ErrorKind.Schema, "no such column: {st.columns.at(i)}")) }
+      if targets.contains(c) { return Err(err(ErrorKind.Schema, "column {st.columns.at(i)} is named twice")) }
+      targets.push(c)
+    }
+  }
+  let visible = empty_scope()
+  let none = List<Value>.new()
+  for r in 0..st.rows.len() {
+    if st.rows.at(r).len() != targets.len() {
+      return Err(err(ErrorKind.Schema, "{targets.len()} values expected, {st.rows.at(r).len()} given"))
+    }
+    var values = List<Value>.new()
+    for i in 0..ncols { values.push(db.tables.at(at).columns.at(i).fallback.clone()) }
+    for k in 0..targets.len() {
+      resolve(x, st.rows.at(r).at(k), visible)?
+      let v = eval(x, st.rows.at(r).at(k), none)?
+      values.set(targets.at(k), move v)
+    }
+    for i in 0..ncols {
+      // NULL as the integer primary key asks for the next row id
+      if i == db.tables.at(at).rowid_col && is_nullish(values.at(i)) { continue }
+      let stored = coerce(db.tables.at(at).columns.at(i), values.at(i).clone())?
+      values.set(i, move stored)
+    }
+    insert_row(db, at, values)?
+  }
+  save_table(db, at)?
+  return Ok(st.rows.len())
+}
+
+// ---------------------------------------------------------------- queries
+
+fn order_rows(keys: view List<List<Value>>, desc: view List<Bool>, a: Int, b: Int) -> Int {
+  for i in 0..desc.len() {
+    let c = order_values(keys.at(a).at(i), keys.at(b).at(i))
+    if c != 0 { return if desc.at(i) { 0 - c } else { c } }
+  }
+  return 0
+}
+
+// Stable merge sort of the row numbers by their keys.
+fn sorted_order(keys: view List<List<Value>>, desc: view List<Bool>) -> List<Int> {
+  var order = List<Int>.new()
+  for i in 0..keys.len() { order.push(i) }
+  var width = 1
+  while width < order.len() {
+    var next = List<Int>.new()
+    var lo = 0
+    while lo < order.len() {
+      let mid = if lo + width < order.len() { lo + width } else { order.len() }
+      let hi = if mid + width < order.len() { mid + width } else { order.len() }
+      var i = lo
+      var j = mid
+      while i < mid || j < hi {
+        if j >= hi || (i < mid && order_rows(keys, desc, order.at(i), order.at(j)) <= 0) {
+          next.push(order.at(i))
+          i = i + 1
+        } else {
+          next.push(order.at(j))
+          j = j + 1
+        }
+      }
+      lo = hi
+    }
+    order = move next
+    width = width * 2
+  }
+  return order
+}
+
+fn matches(x: view List<Expr>, filter: Int, row: view List<Value>) -> Result<Bool, Error> {
+  if filter < 0 { return Ok(true) }
+  let v = eval(x, filter, row)?
+  return Ok(truth(v)? == 1)
+}
+
+fn constant_count(x: mut List<Expr>, id: Int, what: view String) -> Result<Int, Error> {
+  if id < 0 { return Ok(-1) }
+  let visible = empty_scope()
+  resolve(x, id, visible)?
+  let none = List<Value>.new()
+  let v = eval(x, id, none)?
+  match v {
+    Int(n) => {
+      if n >= 0 { return Ok(n) }
+    }
+    _ => {}
+  }
+  return Err(err(ErrorKind.Type, "{what} takes a non-negative integer"))
+}
+
+// The rows of the FROM clause, as lists of the columns of its tables.
+fn source_rows(db: mut Database, st: view Select, visible: mut Scope) -> Result<List<List<Value>>, Error> {
+  var rows = List<List<Value>>.new()
+  if st.from.len() == 0 {
+    rows.push(List<Value>.new())
+    return Ok(move rows)
+  }
+  let at = require_table(db, st.from.at(0).table)?
+  for i in 0..db.tables.at(at).columns.len() {
+    visible.tables.push(copy_str(st.from.at(0).label))
+    visible.names.push(copy_str(db.tables.at(at).columns.at(i).name))
+  }
+  let start = String.new()
+  var scan = scan_from(db.pager, db.tables.at(at).root, start)?
+  while true {
+    match scan_next(db.pager, scan)? {
+      Some(e) => {
+        if rows.len() >= MAX_ROWS { return Err(err(ErrorKind.Limit, "more than a million rows")) }
+        rows.push(decode_row(db.tables.at(at), e.key, e.value)?)
+      }
+      None => { break }
+    }
+  }
+  return Ok(move rows)
+}
+
+fn run_select(db: mut Database, st: view Select, x: mut List<Expr>) -> Result<Rows, Error> {
+  var visible = empty_scope()
+  let source = source_rows(db, st, visible)?
+
+  // the output expressions, `*` expanded
+  var outputs = List<Int>.new()
+  var labels = List<String>.new()
+  for i in 0..st.items.len() {
+    if !st.items.at(i).star {
+      resolve(x, st.items.at(i).expr, visible)?
+      outputs.push(st.items.at(i).expr)
+      labels.push(copy_str(st.items.at(i).label))
+      continue
+    }
+    var any = false
+    for s in 0..visible.names.len() {
+      if st.items.at(i).qualifier.len() > 0 && !same_name(visible.tables.at(s), st.items.at(i).qualifier) { continue }
+      x.push(Expr { op: OP_COL, kids: List<Int>.new(), value: Value.Null, table: String.new(),
+          name: copy_str(visible.names.at(s)), slot: s, depth: 1 })
+      outputs.push(x.len() - 1)
+      labels.push(copy_str(visible.names.at(s)))
+      any = true
+    }
+    if !any { return Err(err(ErrorKind.Schema, "'*' matches no column")) }
+  }
+  resolve(x, st.filter, visible)?
+
+  // ORDER BY takes a result column by name or number, else an expression over the source row
+  var by_output = List<Int>.new()
+  var desc = List<Bool>.new()
+  for i in 0..st.order.len() {
+    let id = st.order.at(i).expr
+    var output = -1
+    if x.at(id).op == OP_LIT {
+      match x.at(id).value {
+        Int(n) => {
+          if n < 1 || n > outputs.len() { return Err(err(ErrorKind.Schema, "ORDER BY column number out of range")) }
+          output = n - 1
+        }
+        _ => {}
+      }
+    } else if x.at(id).op == OP_COL && x.at(id).table.len() == 0 {
+      for k in 0..labels.len() {
+        if output < 0 && same_name(labels.at(k), x.at(id).name) { output = k }
+      }
+    }
+    if output < 0 { resolve(x, id, visible)? }
+    by_output.push(output)
+    desc.push(st.order.at(i).desc)
+  }
+  let limit = constant_count(x, st.limit, "LIMIT")?
+  let offset = constant_count(x, st.offset, "OFFSET")?
+
+  var rows = List<List<Value>>.new()
+  var keys = List<List<Value>>.new()
+  for r in 0..source.len() {
+    if !matches(x, st.filter, source.at(r))? { continue }
+    var out = List<Value>.new()
+    for id in outputs { out.push(eval(x, id, source.at(r))?) }
+    var key = List<Value>.new()
+    for i in 0..st.order.len() {
+      if by_output.at(i) >= 0 {
+        key.push(out.at(by_output.at(i)).clone())
+      } else {
+        key.push(eval(x, st.order.at(i).expr, source.at(r))?)
+      }
+    }
+    rows.push(move out)
+    keys.push(move key)
+  }
+
+  let order = sorted_order(keys, desc)
+  var picked = List<List<Value>>.new()
+  var skip = if offset > 0 { offset } else { 0 }
+  for i in order {
+    if skip > 0 {
+      skip = skip - 1
+      continue
+    }
+    if limit >= 0 && picked.len() >= limit { break }
+    var copy = List<Value>.new()
+    for k in 0..rows.at(i).len() { copy.push(rows.at(i).at(k).clone()) }
+    picked.push(move copy)
+  }
+  return Ok(Rows { columns: move labels, rows: move picked })
+}
+
+// ---------------------------------------------------------------- execution
+
+struct Outcome { changed: Int, rows: Rows }
+
+fn no_rows(changed: Int) -> Outcome {
+  return Outcome { changed: changed, rows: Rows { columns: List<String>.new(), rows: List<List<Value>>.new() } }
+}
+
+fn apply(db: mut Database, st: view Statement, x: mut List<Expr>) -> Result<Outcome, Error> {
+  match st {
+    Create(c) => { return Ok(no_rows(run_create(db, c)?)) }
+    DropTable(n) => { return Ok(no_rows(run_drop_table(db, n)?)) }
+    Put(i) => { return Ok(no_rows(run_insert(db, i, x)?)) }
+    Query(s) => {
+      let rows = run_select(db, s, x)?
+      return Ok(Outcome { changed: 0, rows: move rows })
+    }
+  }
+}
+
+fn commit_now(db: mut Database) -> Result<Int, Error> {
+  match pager_commit(db.pager, db.catalog) {
+    Ok(_) => { return Ok(0) }
+    Err(e) => {
+      db.poisoned = true
+      return Err(move e)
+    }
+  }
+}
+
+fn roll_back(db: mut Database) -> Result<Int, Error> {
+  transaction_undo(db.pager)
+  db.catalog = db.pager.catalog
+  db.explicit = false
+  return load_tables(db)
+}
+
+// One statement: all of it happens or none of it.
+fn run(db: mut Database, sql: view String, a: view Args) -> Result<Outcome, Error> {
+  if db.poisoned { return Err(err(ErrorKind.Io, "a commit failed earlier: open the database again")) }
+  var p = Parser { toks: tokenize(sql)?, at: 0, exprs: List<Expr>.new(), positional: 0 }
+  let st = parse_statement(p, sql)?
+  accept(p, ";")
+  if peek_kind(p) != TK_END {
+    let found = near(p)
+    return Err(syntax("unexpected {found} (one statement per call)"))
+  }
+  bind(p, a)?
+  let pages = db.pager.count
+  let catalog = db.catalog
+  match apply(db, st, p.exprs) {
+    Ok(done) => {
+      statement_keep(db.pager)
+      if !db.explicit { commit_now(db)? }
+      return Ok(move done)
+    }
+    Err(e) => {
+      statement_undo(db.pager, pages)
+      db.catalog = catalog
+      load_tables(db)?
+      return Err(move e)
+    }
+  }
+}
+
+impl Database {
+  /// Run a statement without parameters; gives the number of rows inserted, updated or deleted.
+  fn execute(mut self, sql: view String) -> Result<Int, Error> {
+    let none = args()
+    let done = run(self, sql, none)?
+    return Ok(done.changed)
+  }
+
+  fn execute_with(mut self, sql: view String, a: view Args) -> Result<Int, Error> {
+    let done = run(self, sql, a)?
+    return Ok(done.changed)
+  }
+
+  fn query(mut self, sql: view String) -> Result<Rows, Error> {
+    let none = args()
+    return self.query_with(sql, none)
+  }
+
+  fn query_with(mut self, sql: view String, a: view Args) -> Result<Rows, Error> {
+    let done = run(self, sql, a)?
+    var out = Rows { columns: List<String>.new(), rows: List<List<Value>>.new() }
+    for i in 0..done.rows.columns.len() { out.columns.push(copy_str(done.rows.columns.at(i))) }
+    for r in 0..done.rows.rows.len() {
+      var row = List<Value>.new()
+      for k in 0..done.rows.rows.at(r).len() { row.push(done.rows.rows.at(r).at(k).clone()) }
+      out.rows.push(move row)
+    }
+    return Ok(move out)
+  }
+
+  /// Testing only: after `writes` more page writes, fail as if the power were cut (`torn`: the failing
+  /// write gets half way). The handle is unusable afterwards.
+  fn simulate_power_cut(mut self, writes: Int, torn: Bool) {
+    self.pager.crash_after = writes
+    self.pager.crash_torn = torn
+  }
+}
+
+// ---------------------------------------------------------------- open
+
+fn new_database(p: mut Pager) -> Result<Int, Error> {
+  let old = Meta { txn: 0, catalog: 2, count: 3 }
+  let first = Meta { txn: 1, catalog: 2, count: 3 }
+  let leaf = empty_leaf()
+  write_at(p, 2 * PAGE, encode_node(2, leaf))?
+  write_at(p, 0, encode_meta(old))?
+  write_at(p, PAGE, encode_meta(first))?
+  return flush(p)
+}
+
+// A file shorter than a new database that is empty, all zeros or a half written new one.
+fn unfinished(data: view String) -> Bool {
+  var zeros = true
+  for i in 0..data.len() {
+    if data.byte(i) != 0 {
+      zeros = false
+      break
+    }
+  }
+  if zeros { return true }
+  if !has_magic(data, 0) || data.len() >= 3 * PAGE { return false }
+  match decode_meta(data, 0) { Some(m) => { if m.txn > 1 { return false } } None => {} }
+  match decode_meta(data, PAGE) { Some(m) => { if m.txn > 1 { return false } } None => {} }
+  return true
+}
+
+/// Open (or create) a database file.
+pub fn open(file: view String) -> Result<Database, Error> {
+  var o = fs.options()
+  o.read = true
+  o.write = true
+  o.create = true
+  var handle = match fs.open_with(file, o) {
+    Ok(f) => { move f }
+    Err(e) => { return Err(io_fault(e)) }
+  }
+  let info = match handle.metadata() {
+    Ok(m) => { m }
+    Err(e) => { return Err(io_fault(e)) }
+  }
+  if info.kind != fs.FileKind.File { return Err(err(ErrorKind.Io, "{file} is not a regular file")) }
+  let locked = __syscall(73, handle.raw_fd(), 6, 0, 0, 0, 0)
+  if locked < 0 { return Err(err(ErrorKind.Busy, "{file} is open elsewhere")) }
+  var p = Pager { file: move handle, txn: 0, catalog: 0, committed: 0, count: 0, free: List<Int>.new(),
+      dirty: Map<Int, String>.new(), txn_new: Map<Int, Int>.new(), stmt_new: Map<Int, Int>.new(),
+      txn_freed: List<Int>.new(), stmt_freed: List<Int>.new(), crash_after: -1, crash_torn: false }
+  var size = match p.file.metadata() {
+    Ok(m) => { m.size }
+    Err(e) => { return Err(io_fault(e)) }
+  }
+  if size <= 3 * PAGE {
+    let data = raw_read(p, 0, 3 * PAGE)?
+    if unfinished(data) {
+      new_database(p)?
+      size = 3 * PAGE
+    }
+  }
+  let head = raw_read(p, 0, 2 * PAGE)?
+  if !has_magic(head, 0) && !has_magic(head, PAGE) {
+    return Err(err(ErrorKind.Corrupt, "{file} is not a Yerux SQL database"))
+  }
+  var meta = decode_meta(head, 0)
+  match decode_meta(head, PAGE) {
+    Some(other) => {
+      var newer = true
+      match meta { Some(m) => { newer = other.txn > m.txn } None => {} }
+      if newer { meta = Some(move other) }
+    }
+    None => {}
+  }
+  let current = match meta {
+    Some(m) => { m }
+    None => { return Err(corrupt("no valid header page (or a newer format version)")) }
+  }
+  if current.count < 3 || current.count > MAX_PAGES || current.count > size / PAGE {
+    return Err(corrupt("the file is shorter than its header says"))
+  }
+  p.txn = current.txn
+  p.catalog = current.catalog
+  p.committed = current.count
+  p.count = current.count
+  // the state just read may still be only in memory (a process killed during commit)
+  flush(p)?
+  sync_directory(file)?
+  var db = Database { pager: move p, tables: List<Table>.new(), catalog: current.catalog, explicit: false,
+      poisoned: false }
+
+  // every page of the current state, once: what is left over is free
+  var seen = List<Bool>.new()
+  for _ in 0..db.pager.count { seen.push(false) }
+  walk_tree(db.pager, db.catalog, seen, false)?
+  load_tables(db)?
+  for i in 0..db.tables.len() {
+    walk_tree(db.pager, db.tables.at(i).root, seen, false)?
+    for k in 0..db.tables.at(i).indexes.len() {
+      walk_tree(db.pager, db.tables.at(i).indexes.at(k).root, seen, false)?
+    }
+  }
+  var pid = db.pager.count - 1
+  while pid >= 2 {
+    if !seen.at(pid) { db.pager.free.push(pid) }
+    pid = pid - 1
+  }
+  return Ok(move db)
+}

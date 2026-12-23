@@ -1,0 +1,130 @@
+// std.sql: tables, INSERT, SELECT, parameters, errors and persistence.
+import std.sql
+import std.io
+import std.fs
+
+fn show(rows: view sql.Rows) {
+  var head = String.new()
+  for i in 0..rows.columns.len() {
+    if i > 0 { head.push_str("|") }
+    head.push_str(rows.columns.at(i))
+  }
+  print(head)
+  for r in 0..rows.len() {
+    var line = String.new()
+    for i in 0..rows.columns.len() {
+      if i > 0 { line.push_str("|") }
+      line.push_str(rows.get_text(r, i))
+    }
+    print(line)
+  }
+}
+
+fn query(db: mut sql.Database, q: view String) {
+  match db.query(q) {
+    Ok(rows) => { show(rows) }
+    Err(e) => { print("{e}") }
+  }
+}
+
+fn exec(db: mut sql.Database, q: view String) {
+  match db.execute(q) {
+    Ok(n) => { print("ok {n}") }
+    Err(e) => { print("{e}") }
+  }
+}
+
+fn session(file: view String) -> Result<Int, sql.Error> {
+  var db = sql.open(file)?
+  exec(db, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, score FLOAT DEFAULT 1.5, raw BLOB)")
+  exec(db, "CREATE TABLE IF NOT EXISTS users (id INTEGER)")
+  exec(db, "CREATE TABLE users (id INTEGER)")
+  exec(db, "INSERT INTO users VALUES (NULL, 'bo''b', 7, x'00ff'), (10, 'eve', NULL, NULL)")
+  var a = sql.args()
+  a.add(sql.text("x'); DROP TABLE users; --"))
+  print(db.execute_with("INSERT INTO users (name) VALUES (?)", a)?)
+  var b = sql.args()
+  b.set("n", sql.text("ana"))
+  b.set("s", sql.int(3))
+  print(db.execute_with("INSERT INTO users (name, score) VALUES (:n, :s)", b)?)
+  query(db, "SELECT * FROM users")
+  query(db, "SELECT name AS who, score * 2, id % 3 FROM users WHERE score > 2 OR score IS NULL ORDER BY who DESC")
+  query(db, "SELECT u.id, upper(u.name), length(u.name) || ' chars' FROM users u WHERE u.name LIKE 'a_a' OR id IN (1, 99) ORDER BY 1")
+  query(db, "SELECT id FROM users WHERE id BETWEEN 2 AND 11 ORDER BY id LIMIT 1 OFFSET 1")
+  query(db, "SELECT 2 + 3 * 4, 7 / 0, -9223372036854775808, coalesce(NULL, 'z'), 1 = NULL")
+  print("errors")
+  exec(db, "INSERT INTO users (id, name) VALUES (1, 'dup')")
+  exec(db, "INSERT INTO users (name) VALUES ('kept-out'), (NULL)")
+  exec(db, "INSERT INTO users (name, score) VALUES ('t', 'high')")
+  exec(db, "INSERT INTO users (nope) VALUES (1)")
+  exec(db, "INSERT INTO users (name) VALUES (?)")
+  exec(db, "INSERT INTO users (name) VALUES ('a'); DELETE FROM users")
+  query(db, "SELECT * FROM missing")
+  query(db, "SELECT id FROM users WHERE name = 1")
+  query(db, "SELECT 9223372036854775807 + 1")
+  query(db, "SELECT 'unterminated")
+  var deep = String.new()
+  for _ in 0..5000 { deep.push_str("(") }
+  var q = String.from("SELECT ")
+  q.push_str(deep)
+  query(db, q)
+  var chain = String.from("SELECT 1")
+  for _ in 0..5000 { chain.push_str(" + 1") }
+  query(db, chain)
+  query(db, "SELECT count FROM users WHERE id = 1")
+  return Ok(0)
+}
+
+// many rows and a long value, then everything read again from the file
+fn bulk(file: view String) -> Result<Int, sql.Error> {
+  var db = sql.open(file)?
+  db.execute("CREATE TABLE big (k INTEGER PRIMARY KEY, v TEXT)")?
+  for i in 0..600 {
+    var a = sql.args()
+    a.add(sql.int((i * 7919) % 600))
+    var v = String.new()
+    let len = if i % 100 == 7 { 9000 + i } else { 20 + i % 30 }
+    for _ in 0..len { v.push_byte(97 + i % 26) }
+    a.add(sql.text(v))
+    db.execute_with("INSERT INTO big VALUES (?, ?)", a)?
+  }
+  return Ok(0)
+}
+
+fn reread(file: view String) -> Result<Int, sql.Error> {
+  var db = sql.open(file)?
+  let rows = db.query("SELECT k, length(v) FROM big")?
+  var total = 0
+  var ordered = true
+  for r in 0..rows.len() {
+    if rows.get_int(r, 0) != r { ordered = false }
+    total = total + rows.get_int(r, 1)
+  }
+  print("{rows.len()} rows, ordered {ordered}, {total} bytes")
+  query(db, "SELECT id, name FROM users ORDER BY id")
+  exec(db, "DROP TABLE big")
+  exec(db, "DROP TABLE big")
+  exec(db, "DROP TABLE IF EXISTS big")
+  match sql.open(file) {
+    Ok(_) => { print("opened twice") }
+    Err(e) => { print(e.kind == sql.ErrorKind.Busy) }
+  }
+  return Ok(0)
+}
+
+fn all() -> Result<Int, sql.Error> {
+  let file = "/tmp/yerux_std_sql_basic_{io.process_id()}.db"
+  match fs.remove_file(file) { Ok(_) => {} Err(_) => {} }
+  session(file)?
+  bulk(file)?
+  reread(file)?
+  match fs.remove_file(file) { Ok(_) => {} Err(_) => {} }
+  return Ok(0)
+}
+
+fn main() {
+  match all() {
+    Ok(_) => {}
+    Err(e) => { print("failed: {e}") }
+  }
+}
