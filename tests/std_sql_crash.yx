@@ -1,0 +1,267 @@
+// std.sql durability: simulated power cuts at every write, lost and reordered writes, damaged files.
+import std.sql
+import std.io
+import std.fs
+import std.hash
+
+const PAGE: Int = 4096
+
+fn load(file: view String) -> String {
+  var out = String.new()
+  match fs.read_bytes(file) {
+    Ok(bytes) => { for b in bytes { out.push_byte(b.to_int()) } }
+    Err(e) => { print("read: {e.message}") }
+  }
+  return out
+}
+
+fn store(file: view String, data: view String) {
+  match fs.write(file, data) {
+    Ok(_) => {}
+    Err(e) => { print("write: {e.message}") }
+  }
+}
+
+fn dump_table(db: mut sql.Database, table: view String, out: mut String) -> Result<Int, sql.Error> {
+  let q = "SELECT * FROM {table}"
+  let rows = db.query(q)?
+  out.push_str(table)
+  for r in 0..rows.len() {
+    out.push_str(";")
+    for i in 0..rows.columns.len() {
+      out.push_str(",")
+      out.push_str(rows.get_text(r, i))
+    }
+  }
+  return Ok(0)
+}
+
+// The whole content of the database as text, or "error: ..".
+fn state(file: view String) -> String {
+  var out = String.new()
+  match sql.open(file) {
+    Ok(db) => {
+      var handle = move db
+      for t in ["a", "b", "c"] {
+        let name = String.from(t)
+        match dump_table(handle, name, out) {
+          Ok(_) => {}
+          Err(e) => { out.push_str(" no {name}") }
+        }
+      }
+    }
+    Err(e) => { out.push_str("error: {e}") }
+  }
+  return out
+}
+
+fn base(file: view String) -> Result<Int, sql.Error> {
+  var db = sql.open(file)?
+  db.execute("CREATE TABLE a (id INTEGER PRIMARY KEY, v TEXT)")?
+  db.execute("CREATE TABLE b (n INTEGER)")?
+  db.execute("BEGIN")?
+  for i in 0..200 {
+    var args = sql.args()
+    var v = String.from("row{i}")
+    if i % 50 == 3 { for _ in 0..6000 { v.push_byte(46) } }
+    args.add(sql.text(v))
+    db.execute_with("INSERT INTO a (v) VALUES (?)", args)?
+  }
+  db.execute("INSERT INTO b VALUES (1), (2), (3)")?
+  db.execute("COMMIT")?
+  return Ok(0)
+}
+
+// A transaction that touches many pages; `cut` >= 0 cuts the power after that many page writes.
+fn change(file: view String, cut: Int, torn: Bool) -> Result<Int, sql.Error> {
+  var db = sql.open(file)?
+  db.execute("BEGIN")?
+  db.execute("UPDATE a SET v = 'changed' WHERE id % 7 = 0")?
+  db.execute("DELETE FROM a WHERE id > 150")?
+  db.execute("DROP TABLE b")?
+  db.execute("CREATE TABLE c (x TEXT)")?
+  db.execute("INSERT INTO c VALUES ('new')")?
+  if cut >= 0 { db.simulate_power_cut(cut, torn) }
+  db.execute("COMMIT")?
+  return Ok(0)
+}
+
+fn power_cuts(file: view String, image: view String, before: view String, after: view String, torn: Bool) {
+  var cut = 0
+  var old = 0
+  var new = 0
+  while true {
+    store(file, image)
+    var finished = false
+    match change(file, cut, torn) {
+      Ok(_) => { finished = true }
+      Err(_) => {}
+    }
+    let got = state(file)
+    if got.eq(before) { old = old + 1 }
+    else if got.eq(after) { new = new + 1 }
+    else { print("cut {cut}: neither state: {got}") }
+    // the database keeps working after recovery
+    match change(file, -1, false) {
+      Ok(_) => {}
+      Err(e) => { if got.eq(before) { print("cut {cut}: cannot continue: {e}") } }
+    }
+    if finished { break }
+    cut = cut + 1
+  }
+  print("torn {torn}: every cut left the old or the new state: old {old > 5}, new {new >= 1}")
+}
+
+struct Random { seed: Int }
+
+fn next(r: mut Random, below: Int) -> Int {
+  r.seed = (r.seed * 1103515245 + 12345) % 2147483648
+  return (r.seed / 65536) % below
+}
+
+// The new header never reached the disk: the data writes landed in any order, partly or as garbage.
+fn lost_writes(file: view String, old: view String, new: view String, before: view String) {
+  var r = Random { seed: 7 }
+  var good = 0
+  for round in 0..60 {
+    var mix = String.new()
+    let pages = new.len() / PAGE
+    let old_pages = old.len() / PAGE
+    for p in 0..pages {
+      let pick = next(r, 3)
+      if p < 2 || (p < old_pages && pick == 0) {
+        if p < old_pages { mix.push_slice(old, p * PAGE, (p + 1) * PAGE) }
+      } else if p < old_pages && !differs(old, new, p) {
+        mix.push_slice(old, p * PAGE, (p + 1) * PAGE)
+      } else if pick == 2 {
+        for _ in 0..PAGE { mix.push_byte(170) }
+      } else {
+        mix.push_slice(new, p * PAGE, (p + 1) * PAGE)
+      }
+    }
+    store(file, mix)
+    let got = state(file)
+    if got.eq(before) { good = good + 1 } else { print("round {round}: {got}") }
+  }
+  print("lost writes: {good}/60 kept the old state")
+}
+
+fn differs(a: view String, b: view String, page: Int) -> Bool {
+  for i in page * PAGE..(page + 1) * PAGE {
+    if a.byte(i) != b.byte(i) { return true }
+  }
+  return false
+}
+
+// Recompute the checksum of a page so that damage reaches the structural checks.
+fn reseal(data: view String, page: Int) -> String {
+  let at = page * PAGE
+  var out = String.new()
+  out.push_slice(data, 0, at)
+  var body = String.new()
+  if page < 2 {
+    body.push_slice(data, at, at + 40)
+    out.push_str(body)
+    put32(out, hash.crc32(body))
+    out.push_slice(data, at + 44, data.len())
+  } else {
+    body.push_slice(data, at + 4, at + PAGE)
+    put32(out, hash.crc32(body))
+    out.push_str(body)
+    out.push_slice(data, at + PAGE, data.len())
+  }
+  return out
+}
+
+fn put32(out: mut String, v: Int) {
+  out.push_byte(v / 16777216)
+  out.push_byte(v / 65536 % 256)
+  out.push_byte(v / 256 % 256)
+  out.push_byte(v % 256)
+}
+
+// Random damage: the engine must answer, with a result or an error, never crash.
+fn hostile(file: view String, image: view String) {
+  var r = Random { seed: 99 }
+  var opened = 0
+  var refused = 0
+  let pages = image.len() / PAGE
+  for round in 0..500 {
+    let page = if round % 10 == 0 { next(r, 2) } else { 2 + next(r, pages - 2) }
+    var damaged = String.new()
+    let span = if page < 2 { 44 } else if round % 3 == 0 { 64 } else { PAGE }
+    let at = page * PAGE + next(r, span)
+    let how = next(r, 4)
+    let value = if how == 0 { 0 } else if how == 1 { 255 } else if how == 2 { 127 } else { next(r, 256) }
+    let count = 1 + next(r, 8)
+    for i in 0..image.len() {
+      damaged.push_byte(if i >= at && i < at + count { value } else { image.byte(i) })
+    }
+    if round % 7 == 6 {
+      var cut = String.new()
+      cut.push_slice(damaged, 0, next(r, damaged.len()))
+      store(file, cut)
+    } else {
+      let sealed = if round % 4 == 3 { move damaged } else { reseal(damaged, page) }
+      store(file, sealed)
+    }
+    let got = state(file)
+    if got.starts_with("error:") { refused = refused + 1 } else { opened = opened + 1 }
+    // writing to a damaged file must not crash either
+    if !got.starts_with("error:") && round % 5 == 0 {
+      match change(file, -1, false) { Ok(_) => {} Err(_) => {} }
+    }
+  }
+  print("hostile: {opened + refused} damaged files answered, some refused {refused > 30}")
+}
+
+fn all(file: view String) -> Result<Int, sql.Error> {
+  base(file)?
+  let image = load(file)
+  let before = state(file)
+  change(file, -1, false)?
+  let changed = load(file)
+  let after = state(file)
+  print("states differ: {!before.eq(after)}")
+  power_cuts(file, image, before, after, false)
+  power_cuts(file, image, before, after, true)
+  lost_writes(file, image, changed, before)
+  // damage to the newest header falls back to the previous commit
+  var broken = String.new()
+  store(file, changed)
+  let newest = newest_header(changed)
+  for i in 0..changed.len() {
+    broken.push_byte(if i == newest * PAGE + 20 { (changed.byte(i) + 1) % 256 } else { changed.byte(i) })
+  }
+  store(file, broken)
+  let fallback = state(file)
+  print("damaged newest header: previous state {fallback.eq(before)}")
+  let junk = "this is not a database, it must be left alone"
+  store(file, junk)
+  print(state(file).replace(file, "FILE"))
+  let kept = load(file)
+  print("left alone: {kept.eq(junk)}")
+  hostile(file, image)
+  return Ok(0)
+}
+
+// The header slot with the higher transaction number (bytes 16..24, big endian).
+fn newest_header(data: view String) -> Int {
+  var first = 0
+  var second = 0
+  for i in 16..24 {
+    first = first * 256 + data.byte(i)
+    second = second * 256 + data.byte(PAGE + i)
+  }
+  return if second > first { 1 } else { 0 }
+}
+
+fn main() {
+  let file = "/tmp/yerux_std_sql_crash_{io.process_id()}.db"
+  match fs.remove_file(file) { Ok(_) => {} Err(_) => {} }
+  match all(file) {
+    Ok(_) => {}
+    Err(e) => { print("failed: {e}") }
+  }
+  match fs.remove_file(file) { Ok(_) => {} Err(_) => {} }
+}

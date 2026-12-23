@@ -725,8 +725,9 @@ fn write_at(p: mut Pager, offset: Int, data: view String) -> Result<Int, Error> 
   }
   if p.crash_after == 0 {
     if p.crash_torn {
+      // a torn header keeps only its first bytes; a torn data page its first half
       var half = String.new()
-      half.push_slice(data, 0, data.len() / 2)
+      half.push_slice(data, 0, if offset < 2 * PAGE { 20 } else { data.len() / 2 })
       match p.file.write_str(half) {
         Ok(_) => {}
         Err(e) => { return Err(io_fault(e)) }
@@ -809,6 +810,13 @@ fn pager_commit(p: mut Pager, catalog: Int) -> Result<Int, Error> {
   var ids = List<Int>.new()
   for i in 0..p.dirty.len() { ids.push(p.dirty.keys.at(i)) }
   if ids.len() == 0 && catalog == p.catalog { return Ok(0) }
+  // a page taken and given back inside the transaction still has to exist: the header counts it
+  for pid in p.committed..p.count {
+    if !p.dirty.contains(pid) {
+      p.dirty.insert(pid, seal(pid, OVERFLOW, 0, String.new()))
+      ids.push(pid)
+    }
+  }
   ids.sort()
   for pid in ids {
     let e = p.dirty.find(pid)
@@ -1770,7 +1778,26 @@ struct Named { name: String, tolerant: Bool }
 
 struct Insert { table: String, columns: List<String>, rows: List<List<Int>> }
 
+struct Assign { column: String, expr: Int }
+
+struct Update { table: String, sets: List<Assign>, filter: Int }
+
+struct Delete { table: String, filter: Int }
+
+const ALTER_ADD: Int = 1
+const ALTER_DROP: Int = 2
+const ALTER_RENAME: Int = 3
+const ALTER_RENAME_COLUMN: Int = 4
+
+struct Alter { table: String, action: Int, name: String, to: String, columns: List<Column> }
+
 enum Statement {
+  Begin,
+  Commit,
+  Rollback,
+  Change(Update),
+  Remove(Delete),
+  Reshape(Alter),
   Create(CreateTable),
   DropTable(Named),
   Put(Insert),
@@ -1971,7 +1998,70 @@ fn parse_select(p: mut Parser, sql: view String) -> Result<Statement, Error> {
   return Ok(Statement.Query(move s))
 }
 
+fn parse_update(p: mut Parser) -> Result<Statement, Error> {
+  let table = identifier(p)?
+  expect(p, "set")?
+  var sets = List<Assign>.new()
+  while true {
+    let column = identifier(p)?
+    expect(p, "=")?
+    let e = parse_expr(p, 0)?
+    sets.push(Assign { column: move column, expr: e })
+    if !accept(p, ",") { break }
+  }
+  var filter = -1
+  if accept(p, "where") { filter = parse_expr(p, 0)? }
+  return Ok(Statement.Change(Update { table: move table, sets: move sets, filter: filter }))
+}
+
+fn parse_delete(p: mut Parser) -> Result<Statement, Error> {
+  expect(p, "from")?
+  let table = identifier(p)?
+  var filter = -1
+  if accept(p, "where") { filter = parse_expr(p, 0)? }
+  return Ok(Statement.Remove(Delete { table: move table, filter: filter }))
+}
+
+fn parse_alter(p: mut Parser) -> Result<Statement, Error> {
+  expect(p, "table")?
+  let table = identifier(p)?
+  var a = Alter { table: move table, action: 0, name: String.new(), to: String.new(), columns: List<Column>.new() }
+  if accept(p, "add") {
+    accept(p, "column")
+    a.action = ALTER_ADD
+    a.columns.push(parse_column(p)?)
+  } else if accept(p, "drop") {
+    accept(p, "column")
+    a.action = ALTER_DROP
+    a.name = identifier(p)?
+  } else if accept(p, "rename") {
+    if accept(p, "to") {
+      a.action = ALTER_RENAME
+      a.to = identifier(p)?
+    } else {
+      accept(p, "column")
+      a.action = ALTER_RENAME_COLUMN
+      a.name = identifier(p)?
+      expect(p, "to")?
+      a.to = identifier(p)?
+    }
+  } else {
+    let found = near(p)
+    return Err(syntax("expected ADD, DROP or RENAME, found {found}"))
+  }
+  return Ok(Statement.Reshape(move a))
+}
+
 fn parse_statement(p: mut Parser, sql: view String) -> Result<Statement, Error> {
+  if accept(p, "begin") {
+    accept(p, "transaction")
+    return Ok(Statement.Begin)
+  }
+  if accept(p, "commit") { return Ok(Statement.Commit) }
+  if accept(p, "rollback") { return Ok(Statement.Rollback) }
+  if accept(p, "update") { return parse_update(p) }
+  if accept(p, "delete") { return parse_delete(p) }
+  if accept(p, "alter") { return parse_alter(p) }
   if accept(p, "select") { return parse_select(p, sql) }
   if accept(p, "insert") { return parse_insert(p) }
   if accept(p, "create") { return parse_create(p) }
@@ -2414,6 +2504,18 @@ fn insert_row(db: mut Database, at: Int, values: mut List<Value>) -> Result<Int,
     }
     values.set(rowid_col, Value.Int(id))
   }
+  store_row(db, at, id, values)?
+  if id >= db.tables.at(at).next_id {
+    match id.checked_add(1) {
+      Some(n) => { db.tables.at(at).next_id = n }
+      None => { return Err(err(ErrorKind.Limit, "row ids are exhausted")) }
+    }
+  }
+  return Ok(0)
+}
+
+fn store_row(db: mut Database, at: Int, id: Int, values: view List<Value>) -> Result<Int, Error> {
+  let rowid_col = db.tables.at(at).rowid_col
   let key = int_key(id)
   match tree_get(db.pager, db.tables.at(at).root, key)? {
     Some(_) => { return Err(err(ErrorKind.Constraint, "duplicate row id {id} in table {db.tables.at(at).name}")) }
@@ -2422,12 +2524,6 @@ fn insert_row(db: mut Database, at: Int, values: mut List<Value>) -> Result<Int,
   let record = encode_row(values, rowid_col)
   let root = tree_put(db.pager, db.tables.at(at).root, key, record)?
   db.tables.at(at).root = root
-  if id >= db.tables.at(at).next_id {
-    match id.checked_add(1) {
-      Some(n) => { db.tables.at(at).next_id = n }
-      None => { return Err(err(ErrorKind.Limit, "row ids are exhausted")) }
-    }
-  }
   return Ok(0)
 }
 
@@ -2468,6 +2564,163 @@ fn run_insert(db: mut Database, st: view Insert, x: mut List<Expr>) -> Result<In
   }
   save_table(db, at)?
   return Ok(st.rows.len())
+}
+
+// The rows of a table that satisfy `filter`, with their ids.
+struct Found { ids: List<Int>, rows: List<List<Value>> }
+
+fn find_rows(db: mut Database, at: Int, x: mut List<Expr>, filter: Int) -> Result<Found, Error> {
+  var visible = empty_scope()
+  for i in 0..db.tables.at(at).columns.len() {
+    visible.tables.push(copy_str(db.tables.at(at).name))
+    visible.names.push(copy_str(db.tables.at(at).columns.at(i).name))
+  }
+  resolve(x, filter, visible)?
+  var found = Found { ids: List<Int>.new(), rows: List<List<Value>>.new() }
+  let start = String.new()
+  var scan = scan_from(db.pager, db.tables.at(at).root, start)?
+  while true {
+    match scan_next(db.pager, scan)? {
+      Some(e) => {
+        let row = decode_row(db.tables.at(at), e.key, e.value)?
+        if !matches(x, filter, row)? { continue }
+        if found.ids.len() >= MAX_ROWS { return Err(err(ErrorKind.Limit, "more than a million rows")) }
+        found.ids.push(key_int(e.key)?)
+        found.rows.push(move row)
+      }
+      None => { break }
+    }
+  }
+  return Ok(move found)
+}
+
+fn delete_row(db: mut Database, at: Int, id: Int, row: view List<Value>) -> Result<Int, Error> {
+  let key = int_key(id)
+  let root = tree_delete(db.pager, db.tables.at(at).root, key)?
+  db.tables.at(at).root = root
+  return Ok(0)
+}
+
+fn run_delete(db: mut Database, st: view Delete, x: mut List<Expr>) -> Result<Int, Error> {
+  let at = require_table(db, st.table)?
+  let found = find_rows(db, at, x, st.filter)?
+  for i in 0..found.ids.len() { delete_row(db, at, found.ids.at(i), found.rows.at(i))? }
+  if found.ids.len() > 0 { save_table(db, at)? }
+  return Ok(found.ids.len())
+}
+
+// Every new row is computed from the old ones before any is written.
+fn run_update(db: mut Database, st: view Update, x: mut List<Expr>) -> Result<Int, Error> {
+  let at = require_table(db, st.table)?
+  var visible = empty_scope()
+  for i in 0..db.tables.at(at).columns.len() {
+    visible.tables.push(copy_str(db.tables.at(at).name))
+    visible.names.push(copy_str(db.tables.at(at).columns.at(i).name))
+  }
+  var targets = List<Int>.new()
+  for i in 0..st.sets.len() {
+    let c = column_of(db.tables.at(at), st.sets.at(i).column)
+    if c < 0 { return Err(err(ErrorKind.Schema, "no such column: {st.sets.at(i).column}")) }
+    if targets.contains(c) { return Err(err(ErrorKind.Schema, "column {st.sets.at(i).column} is set twice")) }
+    targets.push(c)
+    resolve(x, st.sets.at(i).expr, visible)?
+  }
+  let found = find_rows(db, at, x, st.filter)?
+  var updated = List<List<Value>>.new()
+  for r in 0..found.ids.len() {
+    var values = List<Value>.new()
+    for i in 0..found.rows.at(r).len() { values.push(found.rows.at(r).at(i).clone()) }
+    for k in 0..targets.len() {
+      let v = eval(x, st.sets.at(k).expr, found.rows.at(r))?
+      if targets.at(k) == db.tables.at(at).rowid_col && is_nullish(v) {
+        return Err(err(ErrorKind.Constraint, "the INTEGER PRIMARY KEY cannot be NULL"))
+      }
+      let stored = coerce(db.tables.at(at).columns.at(targets.at(k)), move v)?
+      values.set(targets.at(k), move stored)
+    }
+    updated.push(move values)
+  }
+  // remove all old rows first, so ids can be exchanged within one statement
+  for r in 0..found.ids.len() { delete_row(db, at, found.ids.at(r), found.rows.at(r))? }
+  let rowid_col = db.tables.at(at).rowid_col
+  for r in 0..found.ids.len() {
+    var values = List<Value>.new()
+    for i in 0..updated.at(r).len() { values.push(updated.at(r).at(i).clone()) }
+    if rowid_col >= 0 {
+      insert_row(db, at, values)?
+    } else {
+      store_row(db, at, found.ids.at(r), values)?
+    }
+  }
+  if found.ids.len() > 0 { save_table(db, at)? }
+  return Ok(found.ids.len())
+}
+
+// Rewrite every row without the column `drop`.
+fn drop_column(db: mut Database, at: Int, drop: Int) -> Result<Int, Error> {
+  var x = List<Expr>.new()
+  var found = find_rows(db, at, x, -1)?
+  db.tables.at(at).columns.remove(drop)
+  if db.tables.at(at).rowid_col > drop { db.tables.at(at).rowid_col = db.tables.at(at).rowid_col - 1 }
+  for i in 0..db.tables.at(at).indexes.len() {
+    for k in 0..db.tables.at(at).indexes.at(i).cols.len() {
+      let c = db.tables.at(at).indexes.at(i).cols.at(k)
+      if c > drop { db.tables.at(at).indexes.at(i).cols.set(k, c - 1) }
+    }
+  }
+  for r in 0..found.ids.len() {
+    var values = List<Value>.new()
+    for i in 0..found.rows.at(r).len() {
+      if i != drop { values.push(found.rows.at(r).at(i).clone()) }
+    }
+    let record = encode_row(values, db.tables.at(at).rowid_col)
+    let key = int_key(found.ids.at(r))
+    let root = tree_put(db.pager, db.tables.at(at).root, key, record)?
+    db.tables.at(at).root = root
+  }
+  return Ok(0)
+}
+
+fn run_alter(db: mut Database, st: view Alter) -> Result<Int, Error> {
+  let at = require_table(db, st.table)?
+  if st.action == ALTER_RENAME {
+    let other = table_index(db, st.to)
+    if other >= 0 && other != at { return Err(err(ErrorKind.Schema, "table {st.to} already exists")) }
+    let key = fold(db.tables.at(at).name)
+    db.catalog = tree_delete(db.pager, db.catalog, key)?
+    db.tables.at(at).name = copy_str(st.to)
+  } else if st.action == ALTER_ADD {
+    let c = st.columns.at(0)
+    if column_of(db.tables.at(at), c.name) >= 0 { return Err(err(ErrorKind.Schema, "column {c.name} already exists")) }
+    if c.primary || c.unique { return Err(err(ErrorKind.Schema, "an added column cannot be PRIMARY KEY or UNIQUE")) }
+    if c.not_null && is_nullish(c.fallback) {
+      return Err(err(ErrorKind.Constraint, "a NOT NULL column needs a DEFAULT to be added"))
+    }
+    if db.tables.at(at).columns.len() >= MAX_COLUMNS { return Err(err(ErrorKind.Limit, "too many columns")) }
+    db.tables.at(at).columns.push(Column { name: copy_str(c.name), ty: c.ty, not_null: c.not_null,
+        primary: false, unique: false, fallback: c.fallback.clone() })
+  } else {
+    let c = column_of(db.tables.at(at), st.name)
+    if c < 0 { return Err(err(ErrorKind.Schema, "no such column: {st.name}")) }
+    if st.action == ALTER_RENAME_COLUMN {
+      let other = column_of(db.tables.at(at), st.to)
+      if other >= 0 && other != c { return Err(err(ErrorKind.Schema, "column {st.to} already exists")) }
+      db.tables.at(at).columns.at(c).name = copy_str(st.to)
+    } else {
+      if db.tables.at(at).columns.len() == 1 { return Err(err(ErrorKind.Schema, "cannot drop the only column")) }
+      if db.tables.at(at).columns.at(c).primary || db.tables.at(at).columns.at(c).unique {
+        return Err(err(ErrorKind.Schema, "cannot drop a PRIMARY KEY or UNIQUE column"))
+      }
+      for i in 0..db.tables.at(at).indexes.len() {
+        if db.tables.at(at).indexes.at(i).cols.contains(c) {
+          return Err(err(ErrorKind.Schema, "cannot drop an indexed column: drop the index first"))
+        }
+      }
+      drop_column(db, at, c)?
+    }
+  }
+  save_table(db, at)?
+  return Ok(0)
 }
 
 // ---------------------------------------------------------------- queries
@@ -2654,6 +2907,12 @@ fn no_rows(changed: Int) -> Outcome {
 
 fn apply(db: mut Database, st: view Statement, x: mut List<Expr>) -> Result<Outcome, Error> {
   match st {
+    Change(u) => { return Ok(no_rows(run_update(db, u, x)?)) }
+    Remove(d) => { return Ok(no_rows(run_delete(db, d, x)?)) }
+    Reshape(a) => { return Ok(no_rows(run_alter(db, a)?)) }
+    Begin => { return Ok(no_rows(0)) }
+    Commit => { return Ok(no_rows(0)) }
+    Rollback => { return Ok(no_rows(0)) }
     Create(c) => { return Ok(no_rows(run_create(db, c)?)) }
     DropTable(n) => { return Ok(no_rows(run_drop_table(db, n)?)) }
     Put(i) => { return Ok(no_rows(run_insert(db, i, x)?)) }
@@ -2692,6 +2951,25 @@ fn run(db: mut Database, sql: view String, a: view Args) -> Result<Outcome, Erro
     return Err(syntax("unexpected {found} (one statement per call)"))
   }
   bind(p, a)?
+  match st {
+    Begin => {
+      if db.explicit { return Err(err(ErrorKind.Schema, "already in a transaction")) }
+      db.explicit = true
+      return Ok(no_rows(0))
+    }
+    Commit => {
+      if !db.explicit { return Err(err(ErrorKind.Schema, "no transaction to commit")) }
+      db.explicit = false
+      commit_now(db)?
+      return Ok(no_rows(0))
+    }
+    Rollback => {
+      if !db.explicit { return Err(err(ErrorKind.Schema, "no transaction to roll back")) }
+      roll_back(db)?
+      return Ok(no_rows(0))
+    }
+    _ => {}
+  }
   let pages = db.pager.count
   let catalog = db.catalog
   match apply(db, st, p.exprs) {
@@ -2737,6 +3015,12 @@ impl Database {
       out.rows.push(move row)
     }
     return Ok(move out)
+  }
+
+  /// Between BEGIN and COMMIT or ROLLBACK. A transaction still open when the handle is dropped is
+  /// discarded.
+  fn in_transaction(view self) -> Bool {
+    return self.explicit
   }
 
   /// Testing only: after `writes` more page writes, fail as if the power were cut (`torn`: the failing
