@@ -47,8 +47,9 @@ behaviour while the API, grammar, output format or backend support is still subj
 | Panics and exit code 101 (SPEC 4.4) | Stable | tests/spec_02_range_int.yx (`.code` 101) |
 | Modules, `import`, `pub`, packages (SPEC 6, PACKAGES.md) | Stable | tests/mod_ok, tests/mod_err, tests/packages.sh |
 | Struct field visibility follows the struct declaration (SPEC 6.2) | Stable | Decision 15 (friction 70). tests/mod_ok/alias_rules, tests/e2070_pub_struct_field.yx |
+| Recoverable panics: `std.recover.catch`, `PanicInfo` (SPEC 4.0) | Experimental | tests/recover_catch.yx, tests/recover_locked.yx, tests/recover_state.yx. The API, what is caught and what happens to locks may change; not run on Windows |
 | Concurrency on Linux x86-64 and AArch64 (SPEC 5): `scope`, `spawn move`, `JoinHandle<T>.join`, `ThreadPanic`, `Shared`, `Locked`/`Mutex`, `RwLock`, `Atomic`, bounded and unbounded channels, thread pools | Stable | Decisions 3, 4, 10 and 11. tests/conc_freeze_api.yx, tests/conc_spawn.yx, tests/conc_sharing.yx, tests/concurrency_channel.yx, tests/concurrency_mutex.yx, tests/concurrency_rwlock.yx, tests/concurrency_thread_pool.yx, tests/mutex_methods.yx. Not frozen: which programs that can deadlock the checker accepts ([CONCURRENCY.md](CONCURRENCY.md)), the wording of `deadlock:` panics, and scheduling |
-| `parallel for`, selecting over several channels | Experimental | tests/conc_parallel.yx, tests/concurrency_select_many.yx. A panic in a parallel iteration ends the process and `step` is rejected; both may change, and `catch_panic` ([ROADMAP.md](ROADMAP.md)) touches this |
+| `parallel for`, selecting over several channels | Experimental | tests/conc_parallel.yx, tests/concurrency_select_many.yx. A panic in a parallel iteration ends the process (unless the loop runs inside `std.recover.catch`) and `step` is rejected; both may change |
 | Threads on Windows | Experimental | [WINDOWS.md](WINDOWS.md): smoke-tested only, the suite does not run there |
 | Raw runtime intrinsics `__thread_*`, `__atomic_*`, `__futex_*` (need `unsafe` outside the standard library) | Internal | SPEC 5.6, tests/e2170_intrinsic_outside_unsafe.yx |
 | FFI core on Linux x86-64 and AArch64: `extern "C"`, `link`, `unsafe` calls, scalar, `Text` and `Ptr<T>` arguments, variadic calls (SPEC 7.1-7.3) | Stable-candidate | tests/ffi_basic.yx, tests/ffi_variadic.yx, tests/ffi_text_contract.yx, tests/ptr_construct.yx, tests/ptr_rw.yx, tests/ffi_native.sh. **Pending:** [FFI.md](FFI.md) still mixes proposals with what exists, and the ABI text of SPEC 7 is written for x86-64 only |
@@ -64,7 +65,7 @@ positive coverage and use an `e*.yx` fixture for its documented rejection cases.
 ## 3. Standard library
 
 The stdlib has two parts: **prelude** methods (available without import, from `stdlib/prelude*.yx`) and
-**`std.*` modules** (35 files in `stdlib/std/`, imported with `import std.<name>`).
+**`std.*` modules** (36 files in `stdlib/std/`, imported with `import std.<name>`).
 Stable entries freeze public names, signatures and documented behavior for the tested APIs.
 
 ### 3.1 Prelude
@@ -323,7 +324,7 @@ corrected text now states).
    Evidence: `tests/e1960_comptime_fn_keyword.yx`, `tests/e1963_comptime_for_keyword.yx`.
 7. **Parallel and step.** *Resolved.* A sequential `for` accepts `step`. `parallel for` rejects it, and the
    Threads section now says so. Evidence: `tests/conf_for_step.yx` (0 3 6 9), `tests/e1961_parallel_for_step.yx`.
-8. **Std module list.** *Resolved.* `stdlib/std/` has 35 modules. The root SPEC records the count, and
+8. **Std module list.** *Resolved.* `stdlib/std/` has 36 modules. The root SPEC records the count, and
    docs/STDLIB.md indexes each module. Evidence:
    `tests/spec_conformance.sh` (item 8 counts the files).
 9. **Generic `impl` for library and user code.** *Resolved.* User types can use generic `impl`, for example

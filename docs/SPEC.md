@@ -646,6 +646,52 @@ Yerux reports failures in these forms:
 - **Recoverable worker panic** runs the worker's live-value cleanup, skips its pending
   `defer` statements and reports `Err(ThreadPanic)` through `join()` (`tests/drop_worker.yx`).
   A panic during a destructor is fatal (`tests/drop_panic.yx`, `tests/drop_double_panic.yx`).
+- **Recoverable panic** (experimental): `std.recover.catch(body)` turns a panic inside `body` into a value (below).
+
+### 4.0 Recoverable panics (experimental)
+
+```yerux
+import std.recover
+
+match recover.catch(move || 10 / divisor) {
+  Ok(n) => { print("{n}") }
+  Err(e) => { print("{e.message} at {e.location}") }
+}
+```
+
+`recover.catch<T>(body: fn() -> T) -> Result<T, PanicInfo>` runs `body` on a thread of its own and waits for it.
+`PanicInfo` has `message` (without the `panic: ` prefix) and `location` (`file:line:column`, or `""`), and shows as the
+two lines a fatal panic prints. A body without a value goes to
+`recover.run(body: fn()) -> Option<PanicInfo>` (`catch` needs one). A caught panic writes nothing to stderr. Checks are unchanged: overflow, index and
+every other check fail at the same place with the same message, inside a boundary or not. Tests:
+`tests/recover_catch.yx`, `tests/recover_locked.yx`, `tests/recover_state.yx`.
+
+**Where it works.** In the main thread, in a `spawn` worker, in a lane of a `parallel for`, and nested (the innermost
+boundary wins). A panic in a lane of a `parallel for` that runs inside `body` reaches the boundary once all lanes have
+finished; when several fail, the first lane's panic is reported. A `spawn` worker started inside `body` is still its
+own boundary: it reports through `join()`.
+
+**What happens to live values.** The panic unwinds the thread of `body`: every live owned value of its frames is
+dropped (user `Drop` included), and `defer` statements are skipped. Values outside the boundary are not touched, so
+data that `body` was changing through a reference can be left half changed. A `Locked` or `Mutex` whose guard is
+unwound is **poisoned**: any later access panics (`lock was poisoned by a worker panic`), inside or outside a
+boundary. An `RwLock` held by the panicking code is **not released**. An `Arena` owned by an unwound frame is dropped
+with its values; one that lives outside keeps what `body` had already put in it. Dropping a `Sender` or `Receiver`
+while unwinding closes its side of the channel as usual.
+
+**What is not caught.** Stack overflow, out of memory, a panic inside a destructor or during unwinding, a failure of
+a thread inside a thread pool, and faults of native code called through FFI end the process. `body` has a 2 MiB stack
+(the main thread's is larger). The single-thread `deadlock:` panic is not reported in a program that uses `catch`,
+since it has threads. Each call creates and joins a thread (tens of microseconds): put the boundary around a request
+or a task, not inside a hot loop.
+
+**Cost.** A program without `catch` and without `parallel for` compiles to the same executable as before. A
+`parallel for` adds one test per loop (not per iteration) and about 4 KB of code. A program that does keeps a cleanup
+record for every live owned value, like a program with `spawn` workers.
+
+**Targets.** Linux x86-64 and AArch64 (tested under emulation; `location` and `message` follow what that target prints
+for a fatal panic: no index and length in index panics, no location for a message built at run time). The Windows
+x86-64 runtime implements it, but it has not been run on Windows.
 
 ### 4.1 Option and Result
 

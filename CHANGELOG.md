@@ -4,6 +4,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Recoverable panics (experimental): `std.recover.catch(body)` returns `Err(PanicInfo)` with the message and the
+  position instead of ending the process, in the main thread, in workers and around or inside `parallel for`. Live values
+  are dropped, held `Locked`/`Mutex` are poisoned. The code of programs that use neither it nor `parallel for` is
+  unchanged. `recover.run` is the form for a body without a value. See SPEC 4.0.
 - Preparing the 4.0 freeze (documentation only). Now Stable in `docs/COMPATIBILITY.md`: threads, locks, atomics, channels
   and thread pools on Linux, `std.regex`, `std.csv`, `std.toml`, `std.compress` and `std.process` (Linux). The FFI core is
   Stable-candidate. New `docs/MIGRATION-4.0.md` (the one planned break: the values of `Int.hash()`, not implemented yet)

@@ -4954,6 +4954,17 @@ fn bootstrap_call(types: mut Types, tree: view List<ast.AstNode>, name: view Str
     let lock = infer(types, tree, args + 1, unknown())
     return "Box<{type_terms.first_argument(lock)}>"
   }
+  // the capture buffer of `std.panic.catch` (stdlib/std/recover.yx and prelude_parallel.yx)
+  if name == "__panic_sink" && child_count(tree, args) == 0 {
+    require_unsafe_intrinsic(types, tree, args, name)
+    return String.from("Int")
+  }
+  if (name == "__panic_sink_set" || name == "__panic_resume") && child_count(tree, args) == 1 {
+    require_unsafe_intrinsic(types, tree, args, name)
+    let address = String.from("Int")
+    expect_type(types, address, infer(types, tree, args + 1, address))
+    return unit()
+  }
   if name == "__thread_pack" && child_count(tree, args) == 1 {
     // the thread prelude hands a boxed result to the runtime as its address
     let ignored = infer(types, tree, args + 1, unknown())

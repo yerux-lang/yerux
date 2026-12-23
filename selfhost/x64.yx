@@ -51,6 +51,11 @@ const TLS: Int = 32
 // to it), and the stack top a thread of a dynamically linked program unwinds to
 const LIBC_TLS: Int = CACHE + 136
 const STACK_CELL: Int = 48
+// the capture buffer of `std.recover.catch` for the current thread (0: none). A buffer is [length][message length][bytes]:
+// the panic message, then its position line. The Windows cell is past the ones `win_data` already uses.
+const SINK_CELL: Int = LIBC_TLS + 8
+const SINK_CELL_WINDOWS: Int = 64
+const SINK_BYTES: Int = 4080
 // such a thread keeps only its block (the native library gives it the stack)
 const BLOCK: Int = 4096
 // a thread's mapping: control block, guard page, 2 MiB of stack and, at the top, the 64 KiB stack of its overflow handler
@@ -63,6 +68,8 @@ struct Fix { at: Int, label: Int }
 
 struct Asm {
   code: List<UInt8>,
+  // the label of the panic capture routine in a program that uses `std.recover.catch`, else -1
+  sink: Int,
   labels: List<Int>,
   fixes: List<Fix>,
   blobs: List<Blob>,
@@ -668,7 +675,12 @@ struct Runtime {
 }
 
 // mov edi, fd; write(rdi, rsi, rdx)
+// in a program that catches panics, what the runtime writes to stderr goes through the capture routine
 fn write_to(a: mut Asm, fd: Int) {
+  if fd == 2 && a.sink >= 0 { call(a, a.sink) } else { write_raw(a, fd) }
+}
+
+fn write_raw(a: mut Asm, fd: Int) {
   op(a, "bf")
   imm32(a, fd)
   if a.windows { call(a, a.win_write) } else { op(a, "b8 01 00 00 00 0f 05") }
@@ -679,6 +691,62 @@ fn write_text(a: mut Asm, fd: Int, text: view String) {
   address_of(a, RSI, l)
   constant(a, RDX, text.len())
   write_to(a, fd)
+}
+
+// for the reports that end the process: they must not be captured
+fn write_fatal(a: mut Asm, text: view String) {
+  let l = text_blob(a, text)
+  address_of(a, RSI, l)
+  constant(a, RDX, text.len())
+  write_raw(a, 2)
+}
+
+fn sink_cell(a: view Asm) -> Int {
+  if a.windows { return SINK_CELL_WINDOWS }
+  return SINK_CELL
+}
+
+// the capture routine: rsi, rdx are appended to the buffer of a thread that can recover, else written to stderr.
+// Clobbers rax, rcx, rdi (and what a write clobbers); rsi is kept.
+fn emit_sink(a: mut Asm) {
+  let plain = label(a)
+  let room = label(a)
+  bind(a, a.sink)
+  load_tls(a, RAX, sink_cell(a))
+  op(a, "48 85 c0")
+  jcc(a, 4, plain)
+  // only while the thread can still recover: not inside a destructor and not while unwinding
+  load_tls(a, RCX, 8)
+  op(a, "48 83 f9 01")
+  jcc(a, 5, plain)
+  op(a, "56 b9")
+  imm32(a, SINK_BYTES)
+  // rcx = room left; take min(rcx, rdx)
+  op(a, "48 2b 08 48 39 ca")
+  jcc(a, 3, room)
+  op(a, "48 89 d1")
+  bind(a, room)
+  // rdi = buffer + 16 + length; length += rcx; rep movsb
+  op(a, "48 8b 38 48 8d 7c 38 10 48 01 08 f3 a4 5e c3")
+  bind(a, plain)
+  op(a, "bf 02 00 00 00")
+  if a.windows { jmp(a, a.win_write) } else { op(a, "b8 01 00 00 00 0f 05 c3") }
+}
+
+// on entry to recovery: the position of the panic (r12, r13) goes after the message
+fn capture_position(a: mut Asm) {
+  if a.sink < 0 { return }
+  let none = label(a)
+  // rax is the control block the recovery works on
+  op(a, "50 4d 85 ed")
+  jcc(a, 4, none)
+  load_tls(a, RAX, sink_cell(a))
+  op(a, "48 85 c0")
+  jcc(a, 4, none)
+  op(a, "48 8b 08 48 89 48 08 4c 89 e6 4c 89 ea")
+  call(a, a.sink)
+  bind(a, none)
+  op(a, "58")
 }
 
 // exit_group: every thread ends
@@ -861,7 +929,7 @@ fn map_stage_stack(a: mut Asm) {
   op(a, "48 8d a7 00 00 00 11") // lea rsp, [rdi + 272 MiB]
   jmp(a, ready)
   bind(a, failed)
-  write_text(a, 2, "panic: could not allocate compiler stage stack\n")
+  write_fatal(a, "panic: could not allocate compiler stage stack\n")
   exit_with(a, 101)
   bind(a, ready)
 }
@@ -893,7 +961,7 @@ fn stack_handler(a: mut Asm, handler: Int, restorer: Int) {
   let other = label(a)
   op(a, "48 8b 46 10 48 8b 8a a0 00 00 00 48 29 c8 48 05 00 10 00 00 b9 00 00 00 01 48 39 c8")
   jcc(a, 3, other)
-  write_text(a, 2, "panic: stack overflow\n")
+  write_fatal(a, "panic: stack overflow\n")
   exit_with(a, 101)
   // anything else: back to the default action and fault again
   bind(a, other)
@@ -1059,7 +1127,7 @@ fn emit_heap(a: mut Asm, rt: view Runtime) {
   op(a, "c3")
   // No recovery or cleanup can safely allocate after heap exhaustion.
   bind(a, out_of_memory)
-  write_text(a, 2, "panic: out of memory\n")
+  write_fatal(a, "panic: out of memory\n")
   exit_with(a, 101)
 
   // free: rdi payload, null is ignored
@@ -3350,7 +3418,7 @@ fn windows_heap(a: mut Asm, rt: view Runtime) {
   jcc(a, 4, oom)
   op(a, "48 89 38 48 83 c0 08 c3")
   bind(a, oom)
-  write_text(a, 2, "panic: out of memory\n")
+  write_fatal(a, "panic: out of memory\n")
   exit_with(a, 101)
 
   bind(a, rt.free)
@@ -3640,6 +3708,7 @@ fn emit_threads(a: mut Asm, rt: view Runtime) {
   jmp(a, finish)
 
   bind(a, rt.recover)
+  capture_position(a)
   emit_thread_cleanup(a)
   control_block(a)
   op(a, "49 8d a4 24")
@@ -3763,6 +3832,7 @@ fn emit_pthreads(a: mut Asm, rt: view Runtime) {
   jmp(a, finish)
 
   bind(a, rt.recover)
+  capture_position(a)
   emit_thread_cleanup(a)
   control_block(a)
   op(a, "49 8b a4 24")
@@ -3825,7 +3895,7 @@ fn emit_windows_threads(a: mut Asm, rt: view Runtime) {
   bind(a, rt.thread_start)
   windows_frame(a, 80)
   op(a, "48 89 7c 24 30 48 89 74 24 38 48 89 54 24 40")
-  constant(a, RDI, 80)
+  constant(a, RDI, 112)
   call(a, rt.alloc)
   op(a, "48 89 44 24 48 48 8b 4c 24 30 48 89 48 08 48 8b 4c 24 38 48 89 48 10")
   op(a, "48 8b 4c 24 40 48 89 48 28")
@@ -3851,6 +3921,7 @@ fn emit_windows_threads(a: mut Asm, rt: view Runtime) {
   jmp(a, finish)
 
   bind(a, rt.recover)
+  capture_position(a)
   emit_thread_cleanup(a)
   bind(a, finish)
   op(a, "49 c7 47 08 00 00 00 00 49 8b 7f f0 48 85 ff")
@@ -3924,6 +3995,28 @@ fn thread_operation(a: mut Asm, f: mut Frame, rt: view Runtime, name: view Strin
     call(a, rt.thread_start)
   } else if name == "Wait" {
     call(a, rt.thread_join)
+  } else if name == "SinkGet" {
+    load_tls(a, RAX, sink_cell(a))
+  } else if name == "SinkSet" {
+    store_tls(a, RDI, sink_cell(a))
+  } else if name == "Resume" {
+    // the thread's capture buffer (at rdi) already holds a panic: unwind without writing to it again
+    panic_enter(a, rt)
+    let fatal = label(a)
+    load_tls(a, RCX, 8)
+    op(a, "48 83 f9 01")
+    jcc(a, 5, fatal)
+    op(a, "4d 31 ed")
+    if a.windows { op(a, "49 8d 47 e0") } else {
+      load_tls(a, RAX, 0)
+      op(a, "48 2d")
+      imm32(a, TLS)
+    }
+    jmp(a, rt.recover)
+    bind(a, fatal)
+    op(a, "48 8b 17 48 8d 77 10")
+    write_raw(a, 2)
+    exit_with(a, 101)
   } else if name == "Park" || name == "Wake" {
     get(a, RDX, args.at(1))
     if name == "Park" {
@@ -5811,6 +5904,24 @@ fn starts_threads(p: view ir.Program, used: view List<Bool>) -> Bool {
 }
 
 // whether some thread operation other than a futex wait or wake can run
+// whether a reachable function installs a capture buffer (`std.recover.catch`)
+fn catches_panics(p: view ir.Program, used: view List<Bool>) -> Bool {
+  for index in 0..p.functions.len() {
+    if !used.at(index) { continue }
+    for b in 0..p.functions.at(index).blocks.len() {
+      for k in 0..p.functions.at(index).blocks.at(b).insts.len() {
+        match p.functions.at(index).blocks.at(b).insts.at(k).kind {
+          Thread => {
+            if p.functions.at(index).blocks.at(b).insts.at(k).name == "SinkSet" { return true }
+          }
+          _ => {}
+        }
+      }
+    }
+  }
+  return false
+}
+
 fn has_threads(p: view ir.Program, used: view List<Bool>) -> Bool {
   for index in 0..p.functions.len() {
     if !used.at(index) { continue }
@@ -5908,6 +6019,7 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
     texts: List<Int>.new(),
   }
   for i in 0..p.functions.len() { rt.funcs.push(label(a)) }
+  if catches_panics(p, used) { a.sink = label(a) }
   for i in 0..p.vtables.len() { rt.vtables.push(label(a)) }
   for i in 0..p.texts.len() {
     // [length][bytes][0]
@@ -5925,7 +6037,7 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
   if a.windows {
     for k in 0..(WIN_ARGV + 1) { a.imports.push(label(a)) }
     // Reserve separate cells for std globals (0..15) and caller locations (16..17).
-    for k in 0..26 { a.win_data.push(label(a)) }
+    for k in 0..28 { a.win_data.push(label(a)) }
     for k in 0..1027 { a.win_syscalls.push(-1) }
     a.win_exit = label(a)
     a.win_write = label(a)
@@ -5952,6 +6064,7 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
     windows_sync(a)
     emit_runtime(a, rt)
     if rt.workers { emit_windows_threads(a, rt) }
+    if a.sink >= 0 { emit_sink(a) }
   } else {
     // Global cell 0 is the initial Linux stack (argc, argv, environment).
     constant(a, RAX, GLOBALS)
@@ -5973,6 +6086,7 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
     exit_with(a, 0)
     emit_runtime(a, rt)
     emit_threads(a, rt)
+    if a.sink >= 0 { emit_sink(a) }
     stack_handler(a, handler, restorer)
   }
 
@@ -6082,7 +6196,7 @@ fn main() {
     data_start: 0,
     unsupported: String.new(),
     debug: symbols && program.externs.len() == 0, debug_funcs: List<dwarf.Function>.new(),
-    windows: windows, win_exit: -1, win_write: -1, win_park: -1, win_wake: -1, text_size: 0, arguments: false,
+    windows: windows, sink: -1, win_exit: -1, win_write: -1, win_park: -1, win_wake: -1, text_size: 0, arguments: false,
     win_data: List<Int>.new(), win_externs: List<Int>.new(), win_stdout: -1, win_syscalls: List<Int>.new(), imports: List<Int>.new(),
     home: List<Int>.new(),
     saved: 0,

@@ -9,6 +9,12 @@ fn __parallel_lane(first: Int, end: Int, inclusive: Bool, body: Int) {
 
 fn __parallel_range(first: Int, end: Int, inclusive: Bool, body: view fn(Int)) {
     let address = __parallel_address(body)
+    // inside `std.recover.catch` a panic in a lane must reach that boundary
+    let outer = __panic_sink()
+    if outer != 0 {
+        __parallel_caught(first, end, inclusive, address, outer)
+        return
+    }
     var tasks = List<Int>.new()
     for lane in 0..4 {
         if first > 9223372036854775807 - lane { break }
@@ -20,6 +26,41 @@ fn __parallel_range(first: Int, end: Int, inclusive: Bool, body: view fn(Int)) {
         }))
     }
     for task in tasks { __thread_wait(task) }
+}
+
+// Lanes that can recover, each with its own capture buffer; once all have finished, the panic of the first lane that
+// failed happens again in the thread that started them.
+fn __parallel_caught(first: Int, end: Int, inclusive: Bool, address: Int, outer: Int) {
+    var tasks = List<Int>.new()
+    var buffers = List<Int>.new()
+    for lane in 0..4 {
+        if first > 9223372036854775807 - lane { break }
+        let index = first + lane
+        if index > end || (index == end && !inclusive) { break }
+        let buffer = __alloc(4096)
+        __store64(buffer, 0)
+        __store64(buffer + 8, 0)
+        buffers.push(buffer)
+        tasks.push(__thread_start_recover(move || {
+            __panic_sink_set(buffer)
+            __parallel_lane(index, end, inclusive, address)
+            return 1
+        }))
+    }
+    var failed = 0
+    for lane in 0..tasks.len() {
+        let word = __thread_wait(tasks.at(lane))
+        if word == 0 && failed == 0 { failed = buffers.at(lane) } else { __free(buffers.at(lane)) }
+    }
+    if failed != 0 {
+        // hand the lane's report to this thread's buffer and unwind to the boundary
+        let total = __load64(failed)
+        __store64(outer, total)
+        __store64(outer + 8, __load64(failed + 8))
+        for i in 0..total { __store8(outer + 16 + i, __load8(failed + 16 + i)) }
+        __free(failed)
+        __panic_resume(outer)
+    }
 }
 
 fn __parallel_list<T>(items: view List<T>, body: view fn(view T)) {

@@ -28,6 +28,9 @@ const THREAD_RECOVERY: Int = 4
 const THREAD_UNWINDING: Int = 5
 const THREAD_CLEANUPS: Int = 6
 const THREAD_ENTRY_STACK: Int = 7
+// the capture buffer of `std.recover.catch`: [length][message length][bytes], the panic message then its position line
+const THREAD_SINK: Int = 10
+const SINK_BYTES: Int = 4080
 
 const HEADERS: Int = 176 // 64-byte ELF header and two 56-byte program headers
 const DYNAMIC_HEADERS: Int = 352 // five program headers and 8-byte code alignment
@@ -40,6 +43,8 @@ struct PanicSite { label: Int, start: Int, length: Int, position: Int }
 
 struct Asm {
   code: List<Int>,
+  // the label of the panic capture routine in a program that uses `std.recover.catch`, else -1
+  sink: Int,
   data: List<UInt8>,
   addresses: List<Address>,
   jumps: List<Jump>,
@@ -278,7 +283,68 @@ fn mov(code: mut List<Int>, to: Int, from: Int) {
 
 // Write the whole buffer in x1/x2, retrying short writes and EINTR.
 // The integer formatter passes its destination in x6.
+// in a program that catches panics, what the runtime writes to stderr goes through the capture routine
 fn emit_write(a: mut Asm, fd: Int) {
+  if a.sink < 0 || fd != 2 && fd >= 0 {
+    write_raw(a, fd)
+    return
+  }
+  let raw = label(a)
+  let done = label(a)
+  if fd < 0 {
+    a.code.push(0xf10008df) // cmp x6, #2
+    jump_if(a, 1, raw)
+  }
+  adjust_stack(a.code, 16, 0xd10003ff)
+  store(a.code, 30, 0)
+  call(a, a.sink)
+  load(a.code, 30, 0)
+  adjust_stack(a.code, 16, 0x910003ff)
+  jump(a, done)
+  bind(a, raw)
+  if fd < 0 { write_raw(a, fd) }
+  bind(a, done)
+}
+
+// x1, x2 are appended to the buffer of a thread that can recover, else written to stderr. Clobbers x0..x2, x8, x13..x15.
+fn emit_sink(a: mut Asm) {
+  let plain = label(a)
+  let room = label(a)
+  let next = label(a)
+  let done = label(a)
+  bind(a, a.sink)
+  load_from(a.code, 15, 19, THREAD_SINK)
+  compare_zero(a.code, 15)
+  jump_if(a, 0, plain)
+  // only while the thread can still recover: not inside a destructor and not while unwinding
+  load_from(a.code, 14, 19, THREAD_RECOVERY)
+  a.code.push(0xf10005df) // cmp x14, #1
+  jump_if(a, 1, plain)
+  load_from(a.code, 14, 15, 0) // length
+  constant(a.code, 13, SINK_BYTES)
+  a.code.push(0xcb0e01ad) // sub x13, x13, x14: room left
+  a.code.push(0xeb0d005f) // cmp x2, x13
+  jump_if(a, 9, room) // LS
+  mov(a.code, 2, 13)
+  bind(a, room)
+  a.code.push(0x8b0e01ed) // add x13, x15, x14
+  add_offset(a.code, 13, 13, 16)
+  a.code.push(0x8b0201ce) // add x14, x14, x2
+  store_at(a.code, 14, 15, 0)
+  bind(a, next)
+  compare_zero(a.code, 2)
+  jump_if(a, 0, done)
+  a.code.push(0x3840142e) // ldrb w14, [x1], #1
+  a.code.push(0x380015ae) // strb w14, [x13], #1
+  a.code.push(0xd1000442) // sub x2, x2, #1
+  jump(a, next)
+  bind(a, plain)
+  write_raw(a, 2)
+  bind(a, done)
+  a.code.push(0xd65f03c0) // ret
+}
+
+fn write_raw(a: mut Asm, fd: Int) {
   let retry = label(a)
   let done = label(a)
   a.code.push(movz(8, 64))
@@ -429,10 +495,36 @@ fn check_double_panic(a: mut Asm) {
   jump_if(a, 1, a.thread_double_panic)
 }
 
-fn try_recover(a: mut Asm) {
+// a thread that can recover does not return: its capture buffer, if any, gets the position (`length` bytes at `start`
+// of the data) after the message, and it unwinds
+fn try_recover(a: mut Asm, start: Int, length: Int) {
   load_from(a.code, 15, 19, THREAD_RECOVERY)
   a.code.push(0xf10005ff) // cmp x15, #1
-  jump_if(a, 0, a.thread_recover)
+  if a.sink < 0 || length == 0 {
+    jump_if(a, 0, a.thread_recover)
+    return
+  }
+  let fatal = label(a)
+  let none = label(a)
+  jump_if(a, 1, fatal)
+  load_from(a.code, 15, 19, THREAD_SINK)
+  compare_zero(a.code, 15)
+  jump_if(a, 0, none)
+  load_from(a.code, 14, 15, 0)
+  store_at(a.code, 14, 15, 1) // the message ends here
+  address(a, 1, start)
+  constant(a.code, 2, length)
+  emit_write(a, 2)
+  bind(a, none)
+  jump(a, a.thread_recover)
+  bind(a, fatal)
+}
+
+// `try_recover` for a position that is not yet in the data segment
+fn try_recover_at(a: mut Asm, position: view String) {
+  var start = 0
+  if a.sink >= 0 { start = data_string(a, position) }
+  try_recover(a, start, position.len())
 }
 
 fn write_literal(a: mut Asm, fd: Int, text: view String) {
@@ -539,7 +631,7 @@ fn runtime_heap(a: mut Asm) {
   let start = data_string(a, message)
   address(a, 1, start)
   constant(a.code, 2, message.len())
-  emit_write(a, 2)
+  write_raw(a, 2)
   emit_exit(a.code, 101)
 
   bind(a, large)
@@ -857,11 +949,28 @@ fn runtime_threads(a: mut Asm, p: view ir.Program) {
   emit_exit(a.code, 101)
 }
 
+// whether a function installs a capture buffer (`std.recover.catch`)
+fn catches_panics(p: view ir.Program) -> Bool {
+  for index in 0..p.functions.len() {
+    for b in 0..p.functions.at(index).blocks.len() {
+      for k in 0..p.functions.at(index).blocks.at(b).insts.len() {
+        match p.functions.at(index).blocks.at(b).insts.at(k).kind {
+          Thread => {
+            if p.functions.at(index).blocks.at(b).insts.at(k).name == "SinkSet" { return true }
+          }
+          _ => {}
+        }
+      }
+    }
+  }
+  return false
+}
+
 fn thread_op(a: mut Asm, i: view ir.Inst) {
   let count = i.args.len()
   let expected = if i.name == "CleanupPush" { 3 }
     else if i.name == "Start" || i.name == "StartRecover" || i.name == "Park" || i.name == "Wake" { 2 }
-    else if i.name == "DropEnter" { 0 }
+    else if i.name == "DropEnter" || i.name == "SinkGet" { 0 }
     else { 1 }
   if count != expected { die("invalid thread arguments in IR", 2) }
   for k in 0..count { load(a.code, k, i.args.at(k)) }
@@ -869,6 +978,22 @@ fn thread_op(a: mut Asm, i: view ir.Inst) {
     a.code.push(movz(2, if i.name == "StartRecover" { 1 } else { 0 }))
     call(a, a.thread_start)
   } else if i.name == "Wait" { call(a, a.thread_wait) }
+  else if i.name == "SinkGet" { load_from(a.code, 0, 19, THREAD_SINK) }
+  else if i.name == "SinkSet" { store_at(a.code, 0, 19, THREAD_SINK) }
+  else if i.name == "Resume" {
+    // the thread's capture buffer already holds a panic: unwind without writing to it again
+    let fatal = label(a)
+    check_double_panic(a)
+    load_from(a.code, 15, 19, THREAD_RECOVERY)
+    a.code.push(0xf10005ff) // cmp x15, #1
+    jump_if(a, 1, fatal)
+    jump(a, a.thread_recover)
+    bind(a, fatal)
+    load_from(a.code, 2, 0, 0)
+    add_offset(a.code, 1, 0, 16)
+    write_raw(a, 2)
+    emit_exit(a.code, 101)
+  }
   else if i.name == "Park" || i.name == "Wake" {
     mov(a.code, 2, 1)
     futex(a.code, if i.name == "Park" { 128 } else { 129 })
@@ -989,7 +1114,7 @@ fn interval_panic(a: mut Asm, low: Int, high: Int, p: view ir.Program, loc: Int)
   let position = panic_position(p, loc)
   write_literal(a, 2, " not in {low}..{high}\n")
   unlock_print(a)
-  try_recover(a)
+  try_recover_at(a, position)
   write_literal(a, 2, position)
   emit_exit(a.code, 101)
   bind(a, valid)
@@ -1643,7 +1768,7 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
       let position = panic_position(p, loc)
       write_literal(a, 2, "\n")
       unlock_print(a)
-      try_recover(a)
+      try_recover_at(a, position)
       write_literal(a, 2, position)
       emit_exit(a.code, 101)
     }
@@ -1741,8 +1866,9 @@ fn generate(p: view ir.Program, stage_stack: Bool) -> List<UInt8> {
     allocate: -1, reallocate: -1, free: -1, memcpy: -1,
     thread_start: -1, thread_wait: -1, thread_recover: -1, thread_double_panic: -1,
     print_lock: -1, print_unlock: -1, heap_lock: -1, heap_unlock: -1,
-    threaded: threaded, pthreads: pthreads,
+    threaded: threaded, pthreads: pthreads, sink: -1,
   }
+  if catches_panics(p) { a.sink = label(a) }
   a.data.push(10.to_uint8()) // newline
   for hex in p.texts { literal(a, hex) }
   if p.vtables.len() > 0 {
@@ -1803,6 +1929,7 @@ fn generate(p: view ir.Program, stage_stack: Bool) -> List<UInt8> {
   runtime_print_bool(a)
   runtime_heap(a)
   runtime_threads(a, p)
+  if a.sink >= 0 { emit_sink(a) }
   if a.threaded {
     runtime_lock(a, a.print_lock, a.print_unlock, PRINT_LOCK)
     runtime_lock(a, a.heap_lock, a.heap_unlock, HEAP_LOCK)
@@ -1818,8 +1945,8 @@ fn generate(p: view ir.Program, stage_stack: Bool) -> List<UInt8> {
     constant(a.code, 2, length)
     emit_write(a, 2)
     unlock_print(a)
-    try_recover(a)
     let position = a.panics.at(i).position
+    try_recover(a, start + length, position)
     if position > 0 {
       address(a, 1, start + length)
       constant(a.code, 2, position)
