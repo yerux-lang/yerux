@@ -120,6 +120,8 @@ pub struct Types {
   trusted: Bool,
   // the lines the entry file has before the linked prelude starts
   user_lines: Int,
+  // the first tree node of the separately decoded library (the tree's length when the prelude is textually appended)
+  library: Int,
   // bindings that are moved somewhere: the others are dropped where they live
   ever_moved: List<Bool>,
   // "Trait:Type" for every type the program turns into a `dyn Trait`
@@ -1895,13 +1897,13 @@ fn call_args(types: mut Types, tree: view List<ast.AstNode>, args: Int, name: vi
   return unknown()
 }
 
-fn written_struct(tree: view List<ast.AstNode>, name: view String, user_lines: Int) -> Bool {
+fn written_struct(tree: view List<ast.AstNode>, name: view String, library: Int, source_lines: Int) -> Bool {
   let items = ast.child(tree, 0, 0)
   var i = items + 1
   while i < tree.at(items).end {
     let decl = ast.child(tree, i, 2)
     if tree.at(decl).tag == "Struct" && ast.name_at(tree, decl, 0) == name {
-      return !in_prelude(tree, decl, String.new(), user_lines)
+      return !library_decl(tree, decl, String.new(), library, source_lines)
     }
     i = tree.at(i).end
   }
@@ -1911,7 +1913,7 @@ fn written_struct(tree: view List<ast.AstNode>, name: view String, user_lines: I
 fn struct_literal(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view String) -> String {
   let n = ast.name_at(tree, index, 0)
   let shape = shape_index(types, n)
-  if !types.trusted && listed("JoinHandle Shared Atomic Locked", n) && !written_struct(tree, n, types.user_lines) {
+  if !types.trusted && listed("JoinHandle Shared Atomic Locked", n) && !written_struct(tree, n, types.library, types.user_lines) {
     var held = source_types(types, tree, ast.child(tree, index, 1))
     var shown = String.from(n)
     if held.len() > 0 { shown = type_terms.pretty(type_terms.apply(n, held)) }
@@ -2881,7 +2883,7 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
   }
   if receiver >= 0 && name == "to_string" && child_count(tree, args) == 0 && !owner.starts_with("$") &&
       shape_index(types, owner) >= 0 &&
-      (!written_struct(tree, type_terms.base(owner), types.user_lines) || implements(types, tree, owner, "Show") ||
+      (!written_struct(tree, type_terms.base(owner), types.library, types.user_lines) || implements(types, tree, owner, "Show") ||
        impl_written(tree, "Show", type_terms.base(owner))) {
     return String.from("String")
   }
@@ -5092,7 +5094,7 @@ fn bootstrap_call(types: mut Types, tree: view List<ast.AstNode>, name: view Str
     if name == "std__fmt_val" && !types.trusted {
       if types.instance_sub.names.len() > 0 { missing_show = !item_implements(types, tree, last, "Show", 0) }
       else {
-        missing_show = written_struct(tree, type_terms.base(last), types.user_lines) &&
+        missing_show = written_struct(tree, type_terms.base(last), types.library, types.user_lines) &&
           !implements(types, tree, last, "Show") && !impl_written(tree, "Show", type_terms.base(last))
       }
     }
@@ -7537,7 +7539,7 @@ fn holds_itself(types: view Types, ty: view String, target: view String, seen: m
 }
 
 // a type that contains itself by value would have infinite size
-fn check_finite_shapes(types: mut Types, tree: view List<ast.AstNode>, items: Int, user_lines: Int) {
+fn check_finite_shapes(types: mut Types, tree: view List<ast.AstNode>, items: Int) {
   var item = items + 1
   while item < tree.at(items).end {
     let decl = ast.child(tree, item, 2)
@@ -7545,7 +7547,7 @@ fn check_finite_shapes(types: mut Types, tree: view List<ast.AstNode>, items: In
     let tag = String.from(tree.at(decl).tag)
     if tag != "Struct" && tag != "Enum" { continue }
     let name = ast.name_at(tree, decl, 0)
-    if in_prelude(tree, decl, name, user_lines) { continue }
+    if library_decl(tree, decl, name, types.library, types.user_lines) { continue }
     let shape = shape_index(types, name)
     if shape < 0 { continue }
     var parts = List<String>.new()
@@ -7586,12 +7588,16 @@ fn check_main(types: mut Types, tree: view List<ast.AstNode>, decl: Int) {
   } else if tree.at(params).end > params + 1 || tree.at(ast.child(tree, decl, 3)).tag != "_" {
     point(types, tree, decl)
     issue(types, String.from("`main` takes no parameters and returns nothing"))
-    note(types, "help: write `fn main() {{ .. }}`; read the command-line arguments with `env.args()` (`import std.env`)")
+    if tree.at(params).end > params + 1 {
+      note(types, "help: write `fn main() {{ .. }}`; read the command-line arguments with `env.args()` (`import std.env`)")
+    } else {
+      note(types, "help: keep `fn main()` and handle the value in it: `match run() {{ Ok(code) => {{ env.exit(code) }} Err(e) => {{ io.eprintln(\"{{e}}\") env.exit(1) }} }}` (`import std.env`, `import std.io`)")
+    }
   }
 }
 
 // `impl Copy`, and one trait implemented twice for the same type
-fn check_impl_headers(types: mut Types, tree: view List<ast.AstNode>, items: Int, user_lines: Int) {
+fn check_impl_headers(types: mut Types, tree: view List<ast.AstNode>, items: Int) {
   var seen = List<String>.new()
   var item = items + 1
   while item < tree.at(items).end {
@@ -7599,7 +7605,7 @@ fn check_impl_headers(types: mut Types, tree: view List<ast.AstNode>, items: Int
     item = tree.at(item).end
     let tag = String.from(tree.at(decl).tag)
     if tag == "Derive" {
-      if in_prelude(tree, decl, String.new(), user_lines) { continue }
+      if library_decl(tree, decl, String.new(), types.library, types.user_lines) { continue }
       let first = ast.child(tree, decl, 1) + 1
       if ast.decoded_name(tree, first) != "Copy" || drop_declared(tree, items, ast.name_at(tree, decl, 0)) { continue }
       // `derive Copy`: the trait follows the 7 columns of `derive `
@@ -7611,7 +7617,7 @@ fn check_impl_headers(types: mut Types, tree: view List<ast.AstNode>, items: Int
       note(types, "Copy is inferred for types without owned fields or a destructor")
       continue
     }
-    if tag != "Impl" || in_prelude(tree, decl, String.new(), user_lines) { continue }
+    if tag != "Impl" || library_decl(tree, decl, String.new(), types.library, types.user_lines) { continue }
     types.generics = generic_names(tree, ast.child(tree, decl, 0))
     let target = type_terms.base(source_type(types, tree, ast.child(tree, decl, 2)))
     types.generics = List<String>.new()
@@ -7645,7 +7651,8 @@ fn check_impl_headers(types: mut Types, tree: view List<ast.AstNode>, items: Int
       while other < tree.at(items).end {
         let declared = ast.child(tree, other, 2)
         other = tree.at(other).end
-        if tree.at(declared).tag != "Trait" || in_prelude(tree, declared, String.new(), user_lines) { continue }
+        if tree.at(declared).tag != "Trait" { continue }
+        if library_decl(tree, declared, String.new(), types.library, types.user_lines) { continue }
         let name = ast.name_at(tree, declared, 0)
         if !listed("Copy Equal Ordered Show Drop Clone Hash Error", name) { known.push_str(", {name}") }
       }
@@ -7978,6 +7985,12 @@ fn in_prelude(tree: view List<ast.AstNode>, node: Int, key: view String, user_li
     at = at + 1
   }
   return false
+}
+
+// Is this declaration the library's rather than the program's? The native lowering appends the library as tree
+// nodes (its line numbers are its own); `check` appends the prelude as text, after the program's lines.
+fn library_decl(tree: view List<ast.AstNode>, decl: Int, key: view String, library: Int, source_lines: Int) -> Bool {
+  return decl >= library || in_prelude(tree, decl, key, source_lines)
 }
 
 // ── no waiting while a lock is held ──
@@ -8761,15 +8774,15 @@ pub fn require_main(checked: mut Types, tree: view List<ast.AstNode>) {
 
 pub fn check_file_located(tree: view List<ast.AstNode>, bindings: view locals.Locals, verify_ownership: Bool,
     trace: Bool, user_lines: Int, report_files: Bool) -> Types {
-  return check_program(tree, bindings, verify_ownership, trace, user_lines, report_files, tree.len(), user_lines)
+  return check_program(tree, bindings, verify_ownership, trace, report_files, tree.len(), user_lines)
 }
 
 pub fn check_native_file(tree: view List<ast.AstNode>, bindings: view locals.Locals, library: Int, user_lines: Int) -> Types {
-  return check_program(tree, bindings, true, false, 0, true, library, user_lines)
+  return check_program(tree, bindings, true, false, true, library, user_lines)
 }
 
 fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, verify_ownership: Bool,
-    trace: Bool, user_lines: Int, report_files: Bool, library: Int, source_lines: Int) -> Types {
+    trace: Bool, report_files: Bool, library: Int, source_lines: Int) -> Types {
   var types = Types {
     identities: List<Int>.new(), comptime_functions: List<Int>.new(), declarations: List<Int>.new(), captures: List<locals.Capture>.new(),
     constant_names: List<String>.new(), constant_values: List<Int>.new(),
@@ -8782,7 +8795,7 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
     trace: trace, expressions: List<String>.new(), messages: List<String>.new(), equal_types: List<String>.new(), lead: -1, variadics: List<String>.new(), lead_type: String.new(), shown_types: List<String>.new(),
     ordered_types: List<String>.new(), aliases: List<String>.new(),
     derived_clones: List<String>.new(), clone_impls: List<CloneImpl>.new(), drop_impls: List<DropImpl>.new(),
-    borrowed_closures: List<Bool>.new(), box_places: List<Bool>.new(), spawn_copies: List<Int>.new(), trusted: false, user_lines: user_lines,
+    borrowed_closures: List<Bool>.new(), box_places: List<Bool>.new(), spawn_copies: List<Int>.new(), trusted: false, user_lines: source_lines, library: library,
     ever_moved: List<Bool>.new(), erased: List<String>.new(), closed: List<Int>.new(), facts: List<Fact>.new(), unstable: List<Int>.new(), dead: false,
     slice_ok: false, scope_depth: 0, moving_match: false, temporary_match: false, cap_ids: List<Int>.new(), mutations: List<Int>.new(), unreachable_loops: 0, current_function: String.new(), current_signature: -1, instance_sub: type_terms.empty(), instance_calls: List<GenericCall>.new(), lost: List<Lost>.new(), cap_kinds: List<String>.new(), cap_sites: List<String>.new(),
   }
@@ -8808,8 +8821,8 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
   let items = ast.child(tree, 0, 0)
   declare_prelude(types)
   declare_shapes(types, tree, items)
-  check_finite_shapes(types, tree, items, user_lines)
-  check_impl_headers(types, tree, items, user_lines)
+  check_finite_shapes(types, tree, items)
+  check_impl_headers(types, tree, items)
   types.site_span = String.new()
 
   var decl = items + 1
@@ -8920,8 +8933,7 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
   while i < tree.at(items).end {
     let decl = ast.child(tree, i, 2)
     if tree.at(decl).tag == "Fn" {
-      // `source_lines` (not `user_lines`, which is 0 for the native lowering) tells the program's functions from the library's
-      if !in_prelude(tree, decl, String.new(), source_lines) {
+      if !library_decl(tree, decl, String.new(), library, source_lines) {
         let name = ast.name_at(tree, decl, 0)
         if written.contains(name) {
           types.site_span = String.new()
@@ -8934,7 +8946,7 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
       }
       functions.push(declare_function(types, tree, decl, String.new(), -1))
       types.comptime_functions.push(decl)
-      if ast.name_at(tree, decl, 0).eq("main") && !in_prelude(tree, decl, String.new(), user_lines) {
+      if ast.name_at(tree, decl, 0).eq("main") && !library_decl(tree, decl, String.new(), library, source_lines) {
         check_main(types, tree, decl)
       }
     } else if tree.at(decl).tag == "Extern" {
@@ -8968,7 +8980,7 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
           impl_owners.push(String.from(owner))
           impl_firsts.push(functions.len())
         }
-        else if owner.contains("<") && !in_prelude(tree, decl, String.new(), user_lines) {
+        else if owner.contains("<") && !library_decl(tree, decl, String.new(), library, source_lines) {
           var listed = List<String>.new()
           var each = methods + 1
           while each < tree.at(methods).end {

@@ -335,6 +335,12 @@ package may import `std.fs`, `std.net`, `std.process` and `std.env`, declare `ex
 `unsafe`. A `[capabilities]` section in `yerux.toml` is not read (it is ignored without a warning),
 and `main` takes no parameters.
 
+## The entry point
+A program starts at `fn main()`: no parameters, no result type and no type parameters. Any other signature is a
+compile error in `check`, `build`, `run` and `test` (`tests/e2650_main_returns_result.yx`,
+`tests/main_signature.sh`). Read the command line with `env.args()`, set the exit status with `env.exit(n)`, and
+handle a `Result` or `Option` with `match` inside `main`.
+
 What exists is the library `std.caps`: values (`Caps`, `Fs`, `Net`, `Process`, `Env`) that wrap the standard
 modules, can only be narrowed, and refuse at **run time** with an `IoError` of kind `PermissionDenied`
 (`tests/caps_grant.yx`, `tests/caps_deny.yx`). It is advisory: any code can still call `caps.all()`, use the

@@ -197,6 +197,7 @@ AUX=(
   "struct_loop|bash tests/struct_loop.sh"
   "tool_fmt|bash tests/tool_fmt.sh"
   "tool_doc|bash tests/tool_doc.sh"
+  "main_signature|bash tests/main_signature.sh"
   "tool_add|bash tests/tool_add.sh"
   "packages|bash tests/packages.sh"
   "project_r25|bash tests/project_r25.sh"
