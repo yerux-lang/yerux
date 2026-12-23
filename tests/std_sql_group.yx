@@ -1,0 +1,64 @@
+// std.sql: aggregates, GROUP BY, HAVING and DISTINCT.
+import std.sql
+import std.io
+import std.fs
+
+fn query(db: mut sql.Database, q: view String) {
+  match db.query(q) {
+    Ok(rows) => {
+      var out = String.new()
+      for r in 0..rows.len() {
+        out.push_str("[")
+        for i in 0..rows.columns.len() {
+          if i > 0 { out.push_str("|") }
+          out.push_str(rows.get_text(r, i))
+        }
+        out.push_str("]")
+      }
+      print(out)
+    }
+    Err(e) => { print("{e}") }
+  }
+}
+
+fn all(file: view String) -> Result<Int, sql.Error> {
+  var db = sql.open(file)?
+  db.execute("CREATE TABLE s (region TEXT, item TEXT, qty INTEGER, price FLOAT)")?
+  query(db, "SELECT count(*), sum(qty), avg(qty), min(item), max(price) FROM s")
+  query(db, "SELECT region, count(*) FROM s GROUP BY region")
+  db.execute("INSERT INTO s VALUES ('north', 'pen', 3, 1.5), ('south', 'pen', 5, 1.25), ('north', 'ink', NULL, 4), ('north', 'pen', 2, 1.5), (NULL, 'pad', 7, 3), ('south', 'ink', 1, 4)")?
+  query(db, "SELECT count(*), count(qty), sum(qty), avg(qty), min(item), max(price) FROM s")
+  query(db, "SELECT region, count(*), sum(qty), sum(price) FROM s GROUP BY region ORDER BY region")
+  query(db, "SELECT region, item, sum(qty * price) AS total FROM s GROUP BY region, item ORDER BY total DESC, region, item")
+  query(db, "SELECT region, sum(qty) FROM s GROUP BY region HAVING count(*) > 1 AND sum(qty) > 5")
+  query(db, "SELECT upper(region), count(DISTINCT item) FROM s WHERE region IS NOT NULL GROUP BY upper(region) ORDER BY 2 DESC, 1")
+  query(db, "SELECT item FROM s GROUP BY item ORDER BY count(*) DESC, item LIMIT 2")
+  query(db, "SELECT DISTINCT item FROM s")
+  query(db, "SELECT DISTINCT region, item FROM s ORDER BY region, item")
+  query(db, "SELECT count(DISTINCT region), sum(DISTINCT price), max(qty) - min(qty) FROM s")
+  query(db, "SELECT count(*) FROM s WHERE qty > 100")
+  query(db, "SELECT region, count(*) FROM s WHERE qty > 100 GROUP BY region")
+  db.execute("CREATE TABLE r (name TEXT, boss TEXT)")?
+  db.execute("INSERT INTO r VALUES ('north', 'ana'), ('south', 'bob'), ('west', 'cat')")?
+  query(db, "SELECT r.boss, count(s.item), sum(s.qty) FROM r LEFT JOIN s ON s.region = r.name GROUP BY r.boss ORDER BY r.boss")
+  query(db, "SELECT item, count(*) FROM s")
+  query(db, "SELECT * FROM s GROUP BY region")
+  query(db, "SELECT region FROM s WHERE count(*) > 1")
+  query(db, "SELECT sum(count(*)) FROM s")
+  query(db, "SELECT sum(item) FROM s")
+  query(db, "SELECT region FROM s HAVING 1")
+  query(db, "SELECT region FROM s GROUP BY count(*)")
+  db.execute("INSERT INTO s VALUES ('big', 'x', 9223372036854775807, 1), ('big', 'x', 1, 1)")?
+  query(db, "SELECT sum(qty) FROM s")
+  return Ok(0)
+}
+
+fn main() {
+  let file = "/tmp/yerux_std_sql_group_{io.process_id()}.db"
+  match fs.remove_file(file) { Ok(_) => {} Err(_) => {} }
+  match all(file) {
+    Ok(_) => {}
+    Err(e) => { print("failed: {e}") }
+  }
+  match fs.remove_file(file) { Ok(_) => {} Err(_) => {} }
+}

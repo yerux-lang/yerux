@@ -4,6 +4,11 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- New module `std.sql` (Experimental, Linux): an embedded SQL database in one file, written in Yerux. Tables with
+  INTEGER, FLOAT, TEXT and BLOB columns, indexes and UNIQUE/PRIMARY KEY, inner and left joins, GROUP BY with
+  aggregates, `?` and `:name` parameters, and transactions that are atomic under a power cut (copy-on-write pages
+  and two header pages, no journal file). The file format is its own: **not compatible with SQLite**. See
+  `docs/STDLIB_SQL.md`.
 - Preparing the 4.0 freeze (documentation only). Now Stable in `docs/COMPATIBILITY.md`: threads, locks, atomics, channels
   and thread pools on Linux, `std.regex`, `std.csv`, `std.toml`, `std.compress` and `std.process` (Linux). The FFI core is
   Stable-candidate. New `docs/MIGRATION-4.0.md` (the one planned break: the values of `Int.hash()`, not implemented yet)

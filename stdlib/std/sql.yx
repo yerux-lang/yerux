@@ -61,6 +61,7 @@ const PAGE: Int = 4096
 const FORMAT: Int = 1
 const MAX_PAGES: Int = 1048576
 const MAX_DEPTH: Int = 40
+const MAX_TXN: Int = 4611686018427387904
 const MAX_KEY: Int = 512
 const MAX_INLINE: Int = 768
 const MAX_VALUE: Int = 16777216
@@ -372,7 +373,9 @@ fn read_overflow(p: mut Pager, first: Int, total: Int, ids: mut List<Int>) -> Re
     var c = cursor(13)
     let len = get_n(page, c, 2)
     let next = get_n(page, c, 8)
-    if len < 1 || len > OVER_DATA || len > total - out.len() {
+    // every page but the last is full, which also bounds the length of a chain
+    let want = if total - out.len() < OVER_DATA { total - out.len() } else { OVER_DATA }
+    if len != want {
       return Err(corrupt("bad long value length at page {pid}"))
     }
     out.push_slice(page, c.pos, c.pos + len)
@@ -714,7 +717,7 @@ fn decode_meta(data: view String, at: Int) -> Option<Meta> {
   let catalog = get_n(data, c, 8)
   let count = get_n(data, c, 8)
   let sum = get_n(data, c, 4)
-  if c.bad || hash.crc32(head) != sum || format != FORMAT || size != PAGE || txn < 0 { return None }
+  if c.bad || hash.crc32(head) != sum || format != FORMAT || size != PAGE || txn < 0 || txn > MAX_TXN { return None }
   return Some(Meta { txn: txn, catalog: catalog, count: count })
 }
 
@@ -1000,7 +1003,10 @@ fn get_value(d: view String, c: mut Cursor) -> Value {
   if tag == 1 { return Value.Int(get_n(d, c, 8)) }
   if tag == 2 {
     let bits = get_n(d, c, 8)
-    return Value.Float(float_from_bits(bits.truncate_uint64()))
+    let x = float_from_bits(bits.truncate_uint64())
+    // NaN is never written: it would have no place in the order of values
+    if x != x { c.bad = true }
+    return Value.Float(if x != x { 0.0 } else { x })
   }
   if tag == 3 || tag == 4 {
     let len = get_n(d, c, 4)
@@ -1500,6 +1506,7 @@ const OP_IN: Int = 22
 const OP_LIKE: Int = 23
 const OP_BETWEEN: Int = 24
 const OP_CALL: Int = 25
+const OP_AGG: Int = 26   // slot: where a grouped row holds its value; kids empty for COUNT(*)
 
 // Expressions of a statement live in one list and refer to each other by index.
 struct Expr { op: Int, kids: List<Int>, value: Value, table: String, name: String, slot: Int, depth: Int }
@@ -1537,7 +1544,7 @@ fn expect(p: mut Parser, word: view String) -> Result<Int, Error> {
 
 fn reserved(word: view String) -> Bool {
   let w = fold(word)
-  let all = String.from(" select from where group having order by limit offset join inner left outer on as and or not null is in like between insert into values update set delete create table drop alter add column rename to index unique primary key default begin commit rollback transaction distinct asc desc if exists true false ")
+  let all = String.from(" select from where group having order by limit offset join inner left outer on as and or not null is in like between insert into values update set delete create table drop alter add column rename to index unique primary key default begin commit rollback transaction distinct all asc desc if exists true false ")
   let probe = " {w} "
   return all.contains(probe)
 }
@@ -1777,6 +1784,18 @@ fn parse_primary(p: mut Parser, nest: Int) -> Result<Int, Error> {
 fn parse_call(p: mut Parser, name: String, nest: Int) -> Result<Int, Error> {
   let lower = fold(name)
   var kids = List<Int>.new()
+  if lower.eq("count") || lower.eq("sum") || lower.eq("avg") || lower.eq("min") || lower.eq("max") {
+    var distinct = false
+    if !(lower.eq("count") && accept(p, "*")) {
+      distinct = accept(p, "distinct")
+      kids.push(parse_expr(p, nest + 1)?)
+    }
+    expect(p, ")")?
+    let agg = new_expr(p, OP_AGG, move kids)?
+    p.exprs.at(agg).name = move lower
+    if distinct { p.exprs.at(agg).table = String.from("distinct") }
+    return Ok(agg)
+  }
   if !accept(p, ")") {
     while true {
       kids.push(parse_expr(p, nest + 1)?)
@@ -1804,6 +1823,9 @@ struct Source { table: String, label: String, on: Int, left: Bool }
 struct Order { expr: Int, desc: Bool }
 
 struct Select {
+  distinct: Bool,
+  group: List<Int>,
+  having: Int,
   items: List<Item>,
   from: List<Source>,
   filter: Int,
@@ -2039,8 +2061,9 @@ fn parse_source(p: mut Parser) -> Result<Source, Error> {
 }
 
 fn parse_select(p: mut Parser, sql: view String) -> Result<Statement, Error> {
-  var s = Select { items: List<Item>.new(), from: List<Source>.new(), filter: -1,
+  var s = Select { distinct: false, group: List<Int>.new(), having: -1, items: List<Item>.new(), from: List<Source>.new(), filter: -1,
       order: List<Order>.new(), limit: -1, offset: -1 }
+  if accept(p, "distinct") { s.distinct = true } else { accept(p, "all") }
   while true {
     s.items.push(parse_item(p, sql)?)
     if !accept(p, ",") { break }
@@ -2067,6 +2090,14 @@ fn parse_select(p: mut Parser, sql: view String) -> Result<Statement, Error> {
     }
   }
   if accept(p, "where") { s.filter = parse_expr(p, 0)? }
+  if accept(p, "group") {
+    expect(p, "by")?
+    while true {
+      s.group.push(parse_expr(p, 0)?)
+      if !accept(p, ",") { break }
+    }
+  }
+  if accept(p, "having") { s.having = parse_expr(p, 0)? }
   if accept(p, "order") {
     expect(p, "by")?
     while true {
@@ -2417,6 +2448,11 @@ fn eval(x: view List<Expr>, id: Int, row: view List<Value>) -> Result<Value, Err
     return Ok(row.at(slot).clone())
   }
   if op == OP_CALL { return eval_call(x, id, row) }
+  if op == OP_AGG {
+    let at = x.at(id).slot
+    if at < 0 || at >= row.len() { return Err(err(ErrorKind.Schema, "an aggregate function cannot be used here")) }
+    return Ok(row.at(at).clone())
+  }
   let a = eval(x, x.at(id).kids.at(0), row)?
   if op == OP_NOT {
     let t = truth(a)?
@@ -3293,6 +3329,7 @@ fn source_rows(db: mut Database, st: view Select, x: mut List<Expr>, visible: mu
       resolve(x, st.from.at(t).on, so_far)?
     }
   }
+  resolve(x, st.having, visible)?
   resolve(x, st.filter, visible)?
   if st.from.len() == 0 {
     var one = List<List<Value>>.new()
@@ -3320,6 +3357,136 @@ fn source_rows(db: mut Database, st: view Select, x: mut List<Expr>, visible: mu
     rows = move next
   }
   return Ok(move rows)
+}
+
+// ---------------------------------------------------------------- grouping
+
+fn collect_aggregates(x: view List<Expr>, id: Int, out: mut List<Int>) {
+  if x.at(id).op == OP_AGG {
+    out.push(id)
+    return
+  }
+  for k in x.at(id).kids { collect_aggregates(x, k, out) }
+}
+
+// The same resolved expression.
+fn same_expr(x: view List<Expr>, a: Int, b: Int) -> Bool {
+  if x.at(a).op != x.at(b).op || x.at(a).kids.len() != x.at(b).kids.len() { return false }
+  if x.at(a).op == OP_COL { return x.at(a).slot == x.at(b).slot }
+  if x.at(a).op == OP_LIT {
+    let v = x.at(a).value.clone()
+    let w = x.at(b).value.clone()
+    return class_of(v) == class_of(w) && order_values(v, w) == 0
+  }
+  if !x.at(a).name.eq(x.at(b).name) { return false }
+  for i in 0..x.at(a).kids.len() {
+    if !same_expr(x, x.at(a).kids.at(i), x.at(b).kids.at(i)) { return false }
+  }
+  return true
+}
+
+// In a grouped query a column outside an aggregate must be part of GROUP BY.
+fn check_grouped(x: view List<Expr>, id: Int, group: view List<Int>) -> Result<Int, Error> {
+  for g in group {
+    if same_expr(x, id, g) { return Ok(0) }
+  }
+  if x.at(id).op == OP_AGG { return Ok(0) }
+  if x.at(id).op == OP_COL {
+    return Err(err(ErrorKind.Schema, "column {x.at(id).name} must be in GROUP BY or inside an aggregate function"))
+  }
+  for k in x.at(id).kids { check_grouped(x, k, group)? }
+  return Ok(0)
+}
+
+fn aggregate(x: view List<Expr>, id: Int, rows: view List<List<Value>>, members: view List<Int>) -> Result<Value, Error> {
+  let name = copy_str(x.at(id).name)
+  if x.at(id).kids.len() == 0 { return Ok(Value.Int(members.len())) }
+  let distinct = x.at(id).table.len() > 0
+  var seen = Map<String, Int>.new()
+  var count = 0
+  var whole = 0
+  var real = 0.0
+  var floating = false
+  var best = Value.Null
+  let summing = name.eq("sum") || name.eq("avg")
+  for r in members {
+    let v = eval(x, x.at(id).kids.at(0), rows.at(r))?
+    if is_nullish(v) { continue }
+    if distinct {
+      var key = String.new()
+      put_key(key, v)
+      if seen.contains(key) { continue }
+      seen.insert(move key, 1)
+    }
+    count = count + 1
+    if summing {
+      match v {
+        Int(n) => {
+          real = real + n.to_float()
+          if name.eq("sum") && !floating {
+            match whole.checked_add(n) {
+              Some(t) => { whole = t }
+              None => { return Err(overflow()) }
+            }
+          }
+        }
+        Float(f) => {
+          real = real + f
+          floating = true
+        }
+        _ => { return Err(err(ErrorKind.Type, "{name} takes numbers, not {type_label(v)}")) }
+      }
+    } else if !name.eq("count") {
+      var better = is_nullish(best)
+      if !better {
+        let c = order_values(v, best)
+        better = if name.eq("min") { c < 0 } else { c > 0 }
+      }
+      if better { best = move v }
+    }
+  }
+  if name.eq("count") { return Ok(Value.Int(count)) }
+  if count == 0 { return Ok(Value.Null) }
+  if name.eq("sum") { return Ok(if floating { Value.Float(real) } else { Value.Int(whole) }) }
+  if name.eq("avg") { return Ok(Value.Float(real / count.to_float())) }
+  return Ok(move best)
+}
+
+// One row per group: the first row of the group (NULLs when there is none) followed by the values of
+// `aggregates`, whose expressions are pointed at those places.
+fn group_rows(x: mut List<Expr>, rows: view List<List<Value>>, group: view List<Int>, aggregates: view List<Int>,
+    width: Int) -> Result<List<List<Value>>, Error> {
+  var index = Map<String, Int>.new()
+  var groups = List<List<Int>>.new()
+  for r in 0..rows.len() {
+    var key = String.new()
+    for g in group {
+      let v = eval(x, g, rows.at(r))?
+      put_key(key, v)
+    }
+    if !index.contains(key) {
+      index.insert(copy_str(key), groups.len())
+      groups.push(List<Int>.new())
+    }
+    let at = index.get(key)
+    groups.at(at).push(r)
+  }
+  // without GROUP BY there is one group, even of no rows
+  if group.len() == 0 && groups.len() == 0 { groups.push(List<Int>.new()) }
+  var values = List<List<Value>>.new()
+  for g in 0..groups.len() {
+    var row = List<Value>.new()
+    if groups.at(g).len() > 0 {
+      let first = groups.at(g).at(0)
+      for i in 0..width { row.push(rows.at(first).at(i).clone()) }
+    } else {
+      for _ in 0..width { row.push(Value.Null) }
+    }
+    for id in aggregates { row.push(aggregate(x, id, rows, groups.at(g))?) }
+    values.push(move row)
+  }
+  for k in 0..aggregates.len() { x.at(aggregates.at(k)).slot = width + k }
+  return Ok(move values)
 }
 
 fn run_select(db: mut Database, st: view Select, x: mut List<Expr>) -> Result<Rows, Error> {
@@ -3374,18 +3541,49 @@ fn run_select(db: mut Database, st: view Select, x: mut List<Expr>) -> Result<Ro
   let limit = constant_count(x, st.limit, "LIMIT")?
   let offset = constant_count(x, st.offset, "OFFSET")?
 
+  var input = List<List<Value>>.new()
+  for r in 0..source.len() {
+    if matches(x, st.filter, source.at(r))? { input.push(joined_row(source.at(r), List<Value>.new())) }
+  }
+
+  var aggregates = List<Int>.new()
+  for id in outputs { collect_aggregates(x, id, aggregates) }
+  if st.having >= 0 { collect_aggregates(x, st.having, aggregates) }
+  for i in 0..st.order.len() {
+    if by_output.at(i) < 0 { collect_aggregates(x, st.order.at(i).expr, aggregates) }
+  }
+  let grouped = aggregates.len() > 0 || st.group.len() > 0
+  if st.having >= 0 && !grouped { return Err(err(ErrorKind.Schema, "HAVING needs GROUP BY or an aggregate function")) }
+  if grouped {
+    for g in st.group { resolve(x, g, visible)? }
+    for id in outputs { check_grouped(x, id, st.group)? }
+    if st.having >= 0 { check_grouped(x, st.having, st.group)? }
+    for i in 0..st.order.len() {
+      if by_output.at(i) < 0 { check_grouped(x, st.order.at(i).expr, st.group)? }
+    }
+    let values = group_rows(x, input, st.group, aggregates, visible.names.len())?
+    input = move values
+  }
+
   var rows = List<List<Value>>.new()
   var keys = List<List<Value>>.new()
-  for r in 0..source.len() {
-    if !matches(x, st.filter, source.at(r))? { continue }
+  var seen = Map<String, Int>.new()
+  for r in 0..input.len() {
+    if st.having >= 0 && !matches(x, st.having, input.at(r))? { continue }
     var out = List<Value>.new()
-    for id in outputs { out.push(eval(x, id, source.at(r))?) }
+    for id in outputs { out.push(eval(x, id, input.at(r))?) }
+    if st.distinct {
+      var whole = String.new()
+      for i in 0..out.len() { put_key(whole, out.at(i)) }
+      if seen.contains(whole) { continue }
+      seen.insert(move whole, 1)
+    }
     var key = List<Value>.new()
     for i in 0..st.order.len() {
       if by_output.at(i) >= 0 {
         key.push(out.at(by_output.at(i)).clone())
       } else {
-        key.push(eval(x, st.order.at(i).expr, source.at(r))?)
+        key.push(eval(x, st.order.at(i).expr, input.at(r))?)
       }
     }
     rows.push(move out)
@@ -3588,7 +3786,8 @@ pub fn open(file: view String) -> Result<Database, Error> {
   }
   if info.kind != fs.FileKind.File { return Err(err(ErrorKind.Io, "{file} is not a regular file")) }
   let locked = __syscall(73, handle.raw_fd(), 6, 0, 0, 0, 0)
-  if locked < 0 { return Err(err(ErrorKind.Busy, "{file} is open elsewhere")) }
+  if locked == -11 { return Err(err(ErrorKind.Busy, "{file} is open elsewhere")) }
+  if locked < 0 { return Err(err(ErrorKind.Io, "cannot lock {file} (errno {0 - locked})")) }
   var p = Pager { file: move handle, txn: 0, catalog: 0, committed: 0, count: 0, free: List<Int>.new(),
       dirty: Map<Int, String>.new(), txn_new: Map<Int, Int>.new(), stmt_new: Map<Int, Int>.new(),
       txn_freed: List<Int>.new(), stmt_freed: List<Int>.new(), crash_after: -1, crash_torn: false }

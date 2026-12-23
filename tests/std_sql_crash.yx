@@ -186,6 +186,42 @@ fn put32(out: mut String, v: Int) {
   out.push_byte(v % 256)
 }
 
+// Set 8 bytes (big endian) at `at` and reseal the page: a well formed lie.
+fn forge(data: view String, at: Int, bytes: view List<Int>) -> String {
+  var out = String.new()
+  for i in 0..data.len() {
+    out.push_byte(if i >= at && i < at + bytes.len() { bytes.at(i - at) } else { data.byte(i) })
+  }
+  return reseal(out, at / PAGE)
+}
+
+fn forged(file: view String, image: view String) {
+  // the largest transaction number in both headers
+  var huge = List<Int>.new()
+  huge.push(127)
+  for _ in 0..7 { huge.push(255) }
+  let one = forge(image, 16, huge)
+  let both = forge(one, PAGE + 16, huge)
+  store(file, both)
+  print(state(file).replace(file, "FILE"))
+  // a long value whose chain points back to itself with one byte per page
+  for page in 2..image.len() / PAGE {
+    if image.byte(page * PAGE + 12) != 3 || image.byte(page * PAGE + 14) == 0 { continue }
+    var fake = List<Int>.new()
+    fake.push(0)
+    fake.push(1)
+    for _ in 0..7 { fake.push(0) }
+    fake.push(page % 256)
+    let loop_back = forge(image, page * PAGE + 13, fake)
+    store(file, loop_back)
+    let got = state(file)
+    if got.contains("damaged") {
+      print("short overflow page refused")
+      return
+    }
+  }
+}
+
 // Random damage: the engine must answer, with a result or an error, never crash.
 fn hostile(file: view String, image: view String) {
   var r = Random { seed: 99 }
@@ -247,6 +283,7 @@ fn all(file: view String) -> Result<Int, sql.Error> {
   print(state(file).replace(file, "FILE"))
   let kept = load(file)
   print("left alone: {kept.eq(junk)}")
+  forged(file, image)
   hostile(file, image)
   return Ok(0)
 }
