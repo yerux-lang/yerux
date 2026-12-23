@@ -39,6 +39,8 @@ compare() { # file: build with the self-hosted native backend and compare stdout
   [[ $name == direct_struct_churn ]] && return 3
   # the alternate fault stack of spawned threads exists in the IR pipeline only; the opt-in direct emitter keeps the plain runtime
   [[ $name == conc_thread_stack_overflow ]] && return 3
+  # the SQL crash and index tests run thousands of simulated writes: too slow under QEMU emulation (timeout), covered natively
+  [[ $backend == a64 && ( $name == std_sql_crash || $name == std_sql_index ) ]] && return 3
   [[ -f $out && -f $code ]] || return 3
   if [[ $backend == ast ]]; then
     "$driver" --emit-ast "$file" -o "$tmp/prog.ast" >/dev/null 2>"$tmp/native.err" || return 2
