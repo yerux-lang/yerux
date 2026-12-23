@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+## 3.3.0
+
 - Fixed: `build`, `run` and `test` did not apply some declaration rules that `check` applies. A `main` with a
   result type (`fn main() -> Result<Int, String>`) built into a program that crashed with a segmentation fault; a
   `main` with parameters, a struct that contains itself, `impl Copy` by hand and a trait implemented twice were
