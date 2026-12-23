@@ -7,6 +7,7 @@ The [CLI reference](../CLI.md) lists syntax and exit status.
 | Command | What it does |
 |---|---|
 | [`yerux check`](../CLI.md#check) | type- and ownership-check a program; no output file |
+| [`yerux lint`](../CLI.md#lint) | check a program and report warnings |
 | [`yerux ir`](../CLI.md#ir) | print the optimized IR of the native backend |
 | [`yerux build`](../CLI.md#build) | compile a program (or the project in the current directory) to an executable |
 | [`yerux run`](../CLI.md#run) | compile and run a program (or the project in the current directory) |

@@ -9,6 +9,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   Stable-candidate. New `docs/MIGRATION-4.0.md` (the one planned break: the values of `Int.hash()`, not implemented yet)
   and a rewritten `docs/ROADMAP.md`.
 - VS Code extension 0.4.1, ready to publish; publishing steps in `docs/RELEASING.md`.
+- Warnings: the new `yerux lint FILE.yx [--deny-warnings]` command, also shown by `yerux check` (`--no-warnings` hides
+  them) and by the language server with severity Warning. Rules: `unused-variable`, `unused-import`,
+  `unreachable-code`, `shadowing`, `unused-result`, `constant-comparison`; `// lint: allow NAME` silences one line.
+  They never fail a build. See "Warnings" in `docs/CLI.md`.
 
 ## 3.2.7
 

@@ -597,6 +597,17 @@ def incremental_changes_are_applied_and_diagnostics_are_debounced():
 
 
 @case
+def lint_warnings_have_severity_warning():
+    c = Client()
+    init(c)
+    uri = "file:///tmp/yerux_lsp_test_lint.yx"
+    d = c.open(uri, 'fn main() {\n    let spare = 1\n    let quiet = 2 // lint: allow unused-variable\n}\n')
+    check('"severity":2' in d and "spare" in d, "no warning for the unused variable: " + d)
+    check("quiet" not in d, "the allowed warning was reported: " + d)
+    c.finish()
+
+
+@case
 def incremental_edit_offsets_count_utf16_units():
     c = Client()
     init(c)
@@ -604,7 +615,7 @@ def incremental_edit_offsets_count_utf16_units():
     c.open(uri, 'fn main() {\n    let s = "é😀"\n    print(s)\n}\n')
     c.notify("textDocument/didChange", '{"textDocument":{"uri":"%s","version":2},"contentChanges":[{"range":{"start":{"line":1,"character":17},"end":{"line":1,"character":17}},"text":"\\n    let t = 1"}]}' % uri)
     d = c.diagnostics()
-    check('"diagnostics":[]' in d, "the literal must stay intact: " + d)
+    check('"severity":1' not in d, "the literal must stay intact: " + d)
     r = c.request("textDocument/hover", '{"textDocument":{"uri":"%s"},"position":{"line":2,"character":8}}' % uri)
     check("let t: Int" in r, r)
     c.finish()

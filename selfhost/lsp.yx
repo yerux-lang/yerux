@@ -200,7 +200,9 @@ fn diagnostic_rows(raw: view String, source: view String, filename: view String)
       continue
     }
     let fields = row.split(":")
-    if fields.len() != 5 || fields.at(0) != "Error" { continue }
+    if fields.len() != 5 || (fields.at(0) != "Error" && fields.at(0) != "Warning") { continue }
+    var severity = 1
+    if fields.at(0) == "Warning" { severity = 2 }
     var line = 0
     var column = 0
     var size = 0
@@ -226,7 +228,7 @@ fn diagnostic_rows(raw: view String, source: view String, filename: view String)
     let range = "{{\"start\":{{\"line\":{line - 1},\"character\":{start}}},\"end\":{{\"line\":{line - 1},\"character\":{end}}}}}"
     if diagnostics.len() > 0 { diagnostics.push_byte(44) }
     let quoted = json.quote(message)
-    diagnostics.push_str("{{\"range\":{range},\"severity\":1,\"source\":\"yerux\",\"message\":{quoted}}}")
+    diagnostics.push_str("{{\"range\":{range},\"severity\":{severity},\"source\":\"yerux\",\"message\":{quoted}}}")
   }
   return move diagnostics
 }

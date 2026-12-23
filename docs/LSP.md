@@ -77,7 +77,7 @@ Any other request gets a `-32601` error; an unparsable message is skipped.
 * **Diagnostics are the compiler's.** `analyze` calls `modules::load` → `Parser::program` → `check::check_program`
   exactly like `yerux check`, and turns each rendered error (`error: msg`, `--> file:line:col`, the caret line,
   `= note` lines) back into a diagnostic: the range is the caret run, the notes are appended to the message,
-  severity is Error. The compiler has no warnings, so there are no warning diagnostics yet. The checker
+  severity is Error. A file with no errors also gets the lint warnings (docs/CLI.md, "Warnings") with severity Warning. The checker
   reports every error it finds, the loader/parser stop at the first one.
 * **Unsaved buffers.** `modules::set_overlay` makes the loader read the editor's open buffers (by path) instead
   of the disk, so an edited, unsaved `import`ed file is what the importing file is checked against.

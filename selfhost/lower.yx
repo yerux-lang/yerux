@@ -26,6 +26,7 @@ import front.locals
 import check.type_terms
 import check.comptime
 import check.diagnostic
+import check.lint
 import types
 import std.env
 import std.fs
@@ -10049,7 +10050,7 @@ fn prune_library(program_text: view String, lib: view String) -> String {
   return move out
 }
 
-fn checker_command(command: view String, artifact: view String, source: view String, limit: Int) -> Int {
+fn checker_command(command: view String, artifact: view String, source: view String, limit: Int, rows: view String) -> Int {
   if command == "--locals" {
     let file = ast.decode(read(artifact))
     let bindings = locals.resolve(file.nodes)
@@ -10058,34 +10059,56 @@ fn checker_command(command: view String, artifact: view String, source: view Str
   }
   let file = ast.decode_linked(read(artifact))
   let bindings = locals.resolve(file.nodes)
-  let locations = command == "--diagnostics" || command == "--lsp-types"
-  var checked = types.check_file_located(file.nodes, bindings, command != "--types", command == "--types", limit, locations || command == "--check")
+  // the `--lint*` commands also print the warnings that need types (check/lint.yx) when there are no errors
+  let linting = command == "--lint" || command == "--lint-check" || command == "--lint-diagnostics"
+  let locations = command == "--diagnostics" || command == "--lsp-types" || command == "--lint-diagnostics"
+  let checking = command == "--check" || command == "--lint-check"
+  var checked = types.check_file_located(file.nodes, bindings, command != "--types", command == "--types", limit, locations || checking || command == "--lint")
   if command == "--lsp-types" {
     for row in types.lsp_rows(checked, bindings, file.nodes, limit) { print(row) }
     return 0
   }
-  if locations { diagnostic.diagnostic_output(checked.messages); return 0 }
+  if locations {
+    diagnostic.diagnostic_output(checked.messages)
+    if linting && checked.errors == 0 { write_warnings(rows, file.nodes, checked.expressions, limit) }
+    return 0
+  }
   if command == "--types" {
     for row in checked.messages { print(row) }
     if checked.errors > 0 { return 1 }
     return 0
   }
-  if command == "--check" { types.require_main(checked, file.nodes) }
+  if checking { types.require_main(checked, file.nodes) }
   if checked.errors > 0 {
     diagnostic.render(checked.messages, source, limit)
     return 1
   }
-  if command == "--check" { print("ok: no type or ownership errors") }
+  if checking { print("ok: no type or ownership errors") }
+  if linting { write_warnings(rows, file.nodes, checked.expressions, limit) }
   return 0
+}
+
+// the rows go to a file of the driver, so that the check keeps the driver's own stdout and stderr
+fn write_warnings(file: view String, tree: view List<ast.AstNode>, expressions: view List<String>, limit: Int) {
+  if file.len() == 0 { return }
+  var rows = String.new()
+  for row in lint.typed_rows(tree, expressions, limit) {
+    rows.push_str(row)
+    rows.push_str("\n")
+  }
+  if fs.write(file, rows).is_err() { env.exit(1) }
 }
 
 fn main() {
   let args = env.args()
-  if args.len() == 3 && args.at(1) == "--locals" { env.exit(checker_command("--locals", args.at(2), "", 0)); return }
-  if args.len() == 5 && (args.at(1) == "--diagnostics" || args.at(1) == "--lsp-types" || args.at(1) == "--types" || args.at(1) == "--check" || args.at(1) == "--check-module") {
+  if args.len() == 3 && args.at(1) == "--locals" { env.exit(checker_command("--locals", args.at(2), "", 0, "")); return }
+  if (args.len() == 5 || args.len() == 6) && (args.at(1) == "--diagnostics" || args.at(1) == "--lsp-types" || args.at(1) == "--types" || args.at(1) == "--check" || args.at(1) == "--check-module" ||
+      args.at(1) == "--lint" || args.at(1) == "--lint-check" || args.at(1) == "--lint-diagnostics") {
     var limit = 0
     if !args.at(4).parse_int(limit) { env.exit(2); return }
-    env.exit(checker_command(args.at(1), args.at(2), args.at(3), limit))
+    var rows = String.new()
+    if args.len() == 6 { rows = String.from(args.at(5)) }
+    env.exit(checker_command(args.at(1), args.at(2), args.at(3), limit, rows))
     return
   }
   var full = true

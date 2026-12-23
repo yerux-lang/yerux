@@ -10,6 +10,8 @@ import std.hash
 import std.io
 import std.path
 import std.process
+import check.diagnostic
+import check.lint
 import front.ast
 import tooling.cli as cli_help
 import tooling.doc
@@ -37,6 +39,9 @@ struct Build {
   dwarf: Bool,
   optimize: Bool,
   full_ir: Bool,
+  // whether `check` and the language server report the lint warnings
+  warnings: Bool,
+  deny_warnings: Bool,
 }
 
 struct SourceOverlay { file: String, buffer: String }
@@ -1026,7 +1031,10 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
   }
   let lower = host.stage(build.stages, "lower")
   if mode == "obj-build" && !fs.is_file(lower) { report("obj build", "the lowering stage is required"); return false }
-  if mode == "types-file" || mode == "obj-build" || ((mode == "diagnostics" || mode == "lsp-types" || mode == "check") && fs.is_file(lower)) {
+  if (mode == "diagnostics" || mode == "check" || mode == "lint") && fs.is_file(lower) {
+    return check_with_warnings(build, source, entry, linked_path, mode)
+  }
+  if mode == "types-file" || mode == "obj-build" || (mode == "lsp-types" && fs.is_file(lower)) {
     args.clear()
     if mode == "types-file" { args.push(String.from("--types")) }
     else if mode == "obj-build" { args.push(String.from("--check-module")) }
@@ -1086,6 +1094,134 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
   // `check` and `diagnostics` run in the lowering stage; reaching this point means it is not installed
   report(mode, "install the native stages and library with selfhost/bootstrap-native.sh")
   return false
+}
+
+// What the unused-import rule needs to know of each module the entry file imports
+fn imported_names(build: view Build, tree: view List<ast.AstNode>, source: view String) -> List<lint.ModuleNames> {
+  var modules = List<lint.ModuleNames>.new()
+  let items = ast.child(tree, 0, 0)
+  var at = items + 1
+  while at < tree.at(items).end {
+    let decl = ast.child(tree, at, 2)
+    at = tree.at(at).end
+    if tree.at(decl).tag != "Import" { continue }
+    let name = ast.name_at(tree, decl, 0)
+    let owner = if build.packages.len() > 0 { 0 } else { -1 }
+    let found = locate_import(build.runtime, build.root, build.packages, name, source, owner, build.windows)
+    if found.source.len() == 0 { continue }
+    let text = read_text(source_path(build, found.source))
+    if text.len() == 0 { continue }
+    var names = List<String>.new()
+    // `std.sync` also turns on the channel and thread types that are used without the module name
+    var impls = name == "std.sync" && has_sync_name(read_text(source_path(build, source)))
+    for line in text.split("\n") {
+      let row = line.trim().to_string()
+      if row.starts_with("impl") && row.contains(" for ") { impls = true }
+      if !row.starts_with("pub ") { continue }
+      let words = row.split(" ")
+      if words.len() < 3 { continue }
+      let word = words.at(2)
+      var stop = 0
+      while stop < word.len() && name_byte(word.byte(stop)) { stop = stop + 1 }
+      if stop > 0 { names.push(lint.hex(word.slice(0, stop))) }
+    }
+    modules.push(lint.ModuleNames { name: move name, names: move names, impls: impls })
+  }
+  return move modules
+}
+
+// `// lint: allow RULE[, RULE]` on the line of the warning, or alone on the line before it
+fn allows(line: view String, rule: view String) -> Bool {
+  let at = line.find("// lint: allow ")
+  if at < 0 { return false }
+  for word in line.slice(at + 15, line.len()).replace(",", " ").split(" ") {
+    if word.trim().eq(rule) || word.trim().eq("all") { return true }
+  }
+  return false
+}
+
+struct Warning { line: Int, col: Int, size: Int, rule: String, message: String }
+
+fn warnings_of(rows: view List<String>, lines: view List<String>) -> List<Warning> {
+  var found = List<Warning>.new()
+  for row in rows {
+    let parts = row.split(":")
+    if parts.len() != 6 || parts.at(0) != "Warning" { continue }
+    var line = 0
+    var col = 0
+    var size = 0
+    if !parts.at(3).parse_int(line) || !parts.at(4).parse_int(col) || !parts.at(5).parse_int(size) { continue }
+    if line < 1 || line > lines.len() { continue }
+    let rule = String.from(parts.at(1))
+    if allows(lines.at(line - 1), rule) { continue }
+    if line > 1 && lines.at(line - 2).trim().starts_with("//") && allows(lines.at(line - 2), rule) { continue }
+    // kept in source order
+    var at = found.len()
+    while at > 0 && (found.at(at - 1).line > line || found.at(at - 1).line == line && found.at(at - 1).col > col) { at = at - 1 }
+    found.insert(at, Warning { line: line, col: col, size: size, rule: move rule, message: unhex(parts.at(2)) })
+  }
+  return move found
+}
+
+// Type check and, when there are no errors, report the warnings of the entry file. `diagnostics` (the language server)
+// gets them as `Warning:message:line:col:length` rows; `check` and `lint` draw them on stderr. False when the check
+// failed, or for `lint --deny-warnings` with a warning.
+fn check_with_warnings(build: view Build, source: view String, entry: view String, linked: view String,
+    mode: view String) -> Bool {
+  let lower = host.stage(build.stages, "lower")
+  let user_lines = read_text(source_path(build, source)).split("\n").len()
+  var args = List<String>.new()
+  if !build.warnings && mode != "lint" { args.push("--{mode}") }
+  else if mode == "lint" { args.push(String.from("--lint")) }
+  else { args.push("--lint-{mode}") }
+  args.push(String.from(linked))
+  args.push(String.from(source))
+  args.push("{user_lines}")
+  // the checker writes its stdout and stderr itself and leaves the typed warnings, only when there are no errors, in a file
+  let report_file = path.join(build.work, "warnings")
+  if build.warnings || mode == "lint" { args.push(String.from(report_file)) }
+  if run_program(lower, args) != 0 { return false }
+  if !build.warnings && mode != "lint" { return true }
+  if !fs.is_file(report_file) { return true }
+  var rows = List<String>.new()
+  for line in read_text(report_file).split("\n") {
+    if line.len() > 0 { rows.push(String.from(line)) }
+  }
+  let text = read_text(source_path(build, source))
+  let parsed = ast.decode(read_text(path.join(build.work, entry)))
+  var lex = List<String>.new()
+  lex.push(source_path(build, source))
+  lex.push(String.from("--positioned"))
+  lex.push(String.from("--columns"))
+  match quietly(host.stage(build.stages, "lexer"), lex) {
+    None => {}
+    Some(tokens) => {
+      let modules = imported_names(build, parsed.nodes, source)
+      for row in lint.syntax_rows(parsed.nodes, tokens, modules, user_lines) { rows.push(String.from(row)) }
+    }
+  }
+  let lines = text.split("\n")
+  let found = warnings_of(rows, lines)
+  if mode == "diagnostics" {
+    for warning in found {
+      let message = hexed("{warning.message.replace("\n", "; help: ")} [{warning.rule}]")
+      print("Warning:{message}:{warning.line}:{warning.col}:{warning.size}")
+    }
+    return true
+  }
+  for warning in found {
+    let parts = warning.message.split("\n")
+    io.eprintln("warning: {parts.at(0)} [{warning.rule}]")
+    io.eprintln(diagnostic.draw_span(source, text, user_lines, "{warning.line}:{warning.col}:{warning.size}"))
+    var pad = String.new()
+    let number = "{warning.line}"
+    for i in 0..number.len() { pad.push_str(" ") }
+    if parts.len() > 1 { io.eprintln("{pad} = help: {parts.at(1)}") }
+  }
+  if mode != "lint" { return true }
+  if found.len() == 0 { print("ok: no warnings"); return true }
+  io.eprintln("{found.len()} warning(s)")
+  return !build.deny_warnings
 }
 
 fn publish(file: view String, output: view String, contents: view String) -> Bool {
@@ -1512,7 +1648,7 @@ fn run_blocks(cli: view List<String>) -> Int {
           root: host.parent(source),
           packages: copy_packages(packages), overlays: List<SourceOverlay>.new(), routes: String.new(), imported: String.new(),
           work: move created, seen: List<String>.new(), object_files: List<String>.new(),
-          diagnostics: false, debug: false, debug_alloc: false, dwarf: false, optimize: optimize, full_ir: false,
+          diagnostics: false, debug: false, debug_alloc: false, dwarf: false, optimize: optimize, full_ir: false, warnings: false, deny_warnings: false,
         }
         block_file(build, source, shown, filter, mode, runs, counts)
         if !remove_work(build.work) { return 1 }
@@ -1782,7 +1918,7 @@ fn run_lsp_check(cli: view List<String>, mode: view String) -> Int {
       var build = Build {
         runtime: path.join(stages, "runtime"), stages: String.from(stages), native_emitter: String.new(), direct_ast: false, windows: host.windows_path(stages),
         root: host.parent(filename), packages: move packages, overlays: move overlays, routes: String.new(), imported: String.new(),
-        work: move created, seen: List<String>.new(), object_files: List<String>.new(), diagnostics: true, debug: false, debug_alloc: false, dwarf: false, optimize: false, full_ir: false,
+        work: move created, seen: List<String>.new(), object_files: List<String>.new(), diagnostics: true, debug: false, debug_alloc: false, dwarf: false, optimize: false, full_ir: false, warnings: true, deny_warnings: false,
       }
       // '@' cannot appear in an import name, so this key cannot shadow a module.
       var status = 1
@@ -2105,6 +2241,8 @@ fn main() {
   var no_opt = false
   var full_ir = false
   var locked = false
+  var warnings = true
+  var deny_warnings = false
   var target = String.new()
   var native = false
   var direct = false
@@ -2113,7 +2251,7 @@ fn main() {
   var i = 1
   if run { i = 2 }
   if object { mode = String.from("obj-build"); i = 3 }
-  if !run && !object && i < cli.len() && (cli.at(i) == "build" || cli.at(i) == "check" || cli.at(i) == "ir" || cli.at(i) == "resolve-file" || cli.at(i) == "types-file") {
+  if !run && !object && i < cli.len() && (cli.at(i) == "build" || cli.at(i) == "check" || cli.at(i) == "lint" || cli.at(i) == "ir" || cli.at(i) == "resolve-file" || cli.at(i) == "types-file") {
     mode = String.from(cli.at(i))
     i = i + 1
   }
@@ -2147,6 +2285,8 @@ fn main() {
     else if arg == "--no-opt" { no_opt = true }
     else if arg == "--full" && mode == "ir" { full_ir = true }
     else if arg == "--locked" { locked = true }
+    else if arg == "--no-warnings" && mode == "check" { warnings = false }
+    else if arg == "--deny-warnings" && mode == "lint" { deny_warnings = true }
     else if arg == "-o" || arg == "--runtime" || arg == "--target" || arg == "--obj" {
       i = i + 1
       if i >= cli.len() { usage(); env.exit(2); return }
@@ -2165,7 +2305,7 @@ fn main() {
     i = i + 1
   }
   if object && !input.ends_with(".yx") { let shown = cli_help.usage_error("obj"); env.exit(2); return }
-  if objects.len() > 0 && (mode != "build" && mode != "check") {
+  if objects.len() > 0 && (mode != "build" && mode != "check" && mode != "lint") {
     report("--obj", "requires build, run or check"); env.exit(2); return
   }
   // no file and no project here: the usage of the command, not a missing yerux.toml
@@ -2187,7 +2327,7 @@ fn main() {
     env.exit(2)
     return
   }
-  if (debug && release) || (mode == "check" && output.len() > 0) || (native && mode != "build") || (run && output.len() > 0) {
+  if (debug && release) || ((mode == "check" || mode == "lint") && output.len() > 0) || (native && mode != "build") || (run && output.len() > 0) {
     usage()
     env.exit(2)
     return
@@ -2341,6 +2481,7 @@ fn main() {
         packages: move packages, overlays: List<SourceOverlay>.new(), routes: String.new(), imported: String.new(),
         work: move created, seen: List<String>.new(), object_files: List<String>.new(),
         diagnostics: false, debug: debug, debug_alloc: debug_alloc, dwarf: native_dwarf, optimize: !(debug || no_opt), full_ir: full_ir,
+        warnings: warnings, deny_warnings: deny_warnings,
       }
       if run { output = host.stage(build.work, "run") }
       var status = 1
