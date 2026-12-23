@@ -1,0 +1,419 @@
+// The warnings of `yerux lint` (also shown by `yerux check` and the language server). Nothing here rejects a program.
+//
+// `syntax_rows` reads the tree of the entry file as parsed (names and imports as written); `typed_rows` reads the linked
+// tree after a check without errors, with the type the checker gave each node. Both produce the rows
+// `Warning:RULE:hex message:line:col:length`, which the driver filters (`// lint: allow RULE`) and draws.
+// Rules: docs/CLI.md, "Warnings". Tests: tests/lint.sh.
+import front.ast
+import front.locals
+
+// An imported module as the unused-import rule sees it: the hex of its public names, and whether it has trait impls (an
+// import of such a module can matter without any of its names appearing).
+pub struct ModuleNames { name: String, names: List<String>, impls: Bool }
+
+struct Token { line: Int, col: Int, text: String }
+
+struct Place { line: Int, col: Int, size: Int }
+
+fn hex_digit(value: Int) -> Int {
+  if value < 10 { return 48 + value }
+  return 87 + value
+}
+
+pub fn hex(text: view String) -> String {
+  var out = String.new()
+  for i in 0..text.len() {
+    out.push_byte(hex_digit(text.byte(i) / 16))
+    out.push_byte(hex_digit(text.byte(i) % 16))
+  }
+  return move out
+}
+
+fn row(rule: view String, message: view String, at: view Place) -> String {
+  return "Warning:{rule}:{hex(message)}:{at.line}:{at.col}:{at.size}"
+}
+
+// `Pos(line,col,length)` at node `i`
+fn read_pos(tree: view List<ast.AstNode>, i: Int) -> Place {
+  var at = Place { line: 0, col: 0, size: 1 }
+  let line = ast.child(tree, i, 0)
+  tree.at(line).tag.parse_int(at.line)
+  let col = ast.child(tree, i, 1)
+  tree.at(col).tag.parse_int(at.col)
+  let size = ast.child(tree, i, 2)
+  tree.at(size).tag.parse_int(at.size)
+  return move at
+}
+
+// the position of the node itself: its `Pos` child
+fn own_place(tree: view List<ast.AstNode>, node: Int) -> Place {
+  var i = node + 1
+  while i < tree.at(node).end {
+    if tree.at(i).tag == "Pos" { return read_pos(tree, i) }
+    i = tree.at(i).end
+  }
+  return Place { line: 0, col: 0, size: 1 }
+}
+
+// the earliest position inside the subtree
+fn first_place(tree: view List<ast.AstNode>, node: Int) -> Place {
+  var best = Place { line: 0, col: 0, size: 1 }
+  for i in node..tree.at(node).end {
+    if tree.at(i).tag == "Pos" {
+      let at = read_pos(tree, i)
+      if best.line == 0 || at.line < best.line || at.line == best.line && at.col < best.col { best = move at }
+    }
+  }
+  return move best
+}
+
+fn tokens_of(dump: view String) -> List<Token> {
+  var tokens = List<Token>.new()
+  for line in dump.split("\n") {
+    let fields = line.split(":")
+    if fields.len() < 4 { continue }
+    var at = 0
+    var col = 0
+    if !fields.at(0).parse_int(at) || !fields.at(1).parse_int(col) { continue }
+    var text = String.new()
+    if fields.at(2) == "Id" || fields.at(2) == "Sym" { text = String.from(fields.at(3)) }
+    tokens.push(Token { line: at, col: col, text: move text })
+  }
+  return move tokens
+}
+
+// The first token at or after `from` that spells `name` and follows one of `before` (hex spellings)
+fn find_binder(tokens: view List<Token>, from: view Place, name: view String, before: view List<String>) -> Place {
+  let wanted = hex(name)
+  var low = 0
+  var high = tokens.len()
+  while low < high {
+    let middle = (low + high) / 2
+    let t = tokens.at(middle)
+    if t.line < from.line || t.line == from.line && t.col < from.col { low = middle + 1 }
+    else { high = middle }
+  }
+  for i in max(low, 1)..tokens.len() {
+    if tokens.at(i).text == wanted && before.contains(tokens.at(i - 1).text) {
+      return Place { line: tokens.at(i).line, col: tokens.at(i).col, size: name.len() }
+    }
+  }
+  return Place { line: 0, col: 0, size: 1 }
+}
+
+fn parents_of(tree: view List<ast.AstNode>) -> List<Int> {
+  var parents = List<Int>.new()
+  var open = List<Int>.new()
+  for i in 0..tree.len() {
+    while open.len() > 0 && tree.at(open.at(open.len() - 1)).end <= i { let closed = open.pop() }
+    var parent = -1
+    if open.len() > 0 { parent = open.at(open.len() - 1) }
+    parents.push(parent)
+    if tree.at(i).end > i + 1 { open.push(i) }
+  }
+  return move parents
+}
+
+// the node whose end closes the scope of the binding declared at `node`
+fn scope_of(tree: view List<ast.AstNode>, parents: view List<Int>, node: Int) -> Int {
+  let tag = String.from(tree.at(node).tag)
+  if tag == "For" { return node }
+  var up = parents.at(node)
+  while up >= 0 {
+    let kind = String.from(tree.at(up).tag)
+    if tag == "Param" && (kind == "Fn" || kind == "Closure") { return up }
+    if tag == "Bind" && kind == "Arm" { return up }
+    if tag != "Param" && tag != "Bind" && kind == "Block" { return up }
+    up = parents.at(up)
+  }
+  return 0
+}
+
+fn quiet(name: view String) -> Bool {
+  return name.len() == 0 || name.starts_with("_") || name.starts_with("$") || name.contains("__") || name == "self"
+}
+
+fn binding_rows(out: mut List<String>, tree: view List<ast.AstNode>, tokens: view List<Token>, limit: Int) {
+  let bindings = locals.resolve(tree)
+  let parents = parents_of(tree)
+  var used = List<Bool>.new()
+  for b in bindings.bindings { used.push(false) }
+  for i in 0..tree.len() {
+    let id = bindings.identities.at(i)
+    if id >= 0 && bindings.bindings.at(id).node != i { used.set(id, true) }
+  }
+  // the last position seen before each declaring node: where the search for its name starts
+  var last = Place { line: 1, col: 1, size: 1 }
+  var seen = 0
+  var let_before = List<String>.new()
+  let_before.push(hex("let"))
+  let_before.push(hex("var"))
+  var tuple_before = List<String>.new()
+  tuple_before.push(hex("("))
+  tuple_before.push(hex(","))
+  var for_before = List<String>.new()
+  for_before.push(hex("for"))
+  for id in 0..bindings.bindings.len() {
+    let node = bindings.bindings.at(id).node
+    while seen < node {
+      if tree.at(seen).tag == "Pos" {
+        let at = read_pos(tree, seen)
+        if at.line <= limit && (at.line > last.line || at.line == last.line && at.col > last.col) { last = move at }
+      }
+      seen = seen + 1
+    }
+    let tag = String.from(tree.at(node).tag)
+    if tag == "Param" { continue }
+    let name = String.from(bindings.bindings.at(id).name)
+    if quiet(name) { continue }
+    var at = Place { line: 0, col: 0, size: 1 }
+    if tag == "Bind" {
+      at = own_place(tree, node)
+      at.size = name.len()
+    } else if tag == "Let" { at = find_binder(tokens, last, name, let_before) }
+    else if tag == "UnpackBind" { at = find_binder(tokens, last, name, tuple_before) }
+    else if tag == "For" { at = find_binder(tokens, last, name, for_before) }
+    if at.line <= 0 || at.line > limit { continue }
+    if !used.at(id) {
+      out.push(row("unused-variable", "unused variable `{name}`\nuse it, remove it or name it `_{name}`", at))
+    }
+    if tag != "Let" { continue }
+    // a `let` that hides an outer binding of the function without reading it
+    var older = id
+    while older > 0 {
+      older = older - 1
+      if bindings.bindings.at(older).name != name { continue }
+      let other = bindings.bindings.at(older).node
+      let extent = scope_of(tree, parents, other)
+      if extent == 0 || tree.at(extent).end <= node { continue }
+      var reads = false
+      for i in node..tree.at(node).end {
+        if bindings.identities.at(i) == older { reads = true }
+      }
+      if !reads {
+        out.push(row("shadowing", "`{name}` hides an earlier `{name}` that its value does not use\ngive it another name", at))
+      }
+      break
+    }
+  }
+}
+
+fn import_rows(out: mut List<String>, tree: view List<ast.AstNode>, modules: view List<ModuleNames>, limit: Int) {
+  let items = ast.child(tree, 0, 0)
+  var at = items + 1
+  while at < tree.at(items).end {
+    let decl = ast.child(tree, at, 2)
+    at = tree.at(at).end
+    if tree.at(decl).tag != "Import" { continue }
+    let place = own_place(tree, decl)
+    if place.line <= 0 || place.line > limit { continue }
+    let module = ast.name_at(tree, decl, 0)
+    var alias = String.new()
+    let second = ast.child(tree, decl, 1)
+    if tree.at(second).tag != "_" { alias = ast.name_at(tree, decl, 1) }
+    else {
+      let parts = module.split(".")
+      alias = String.from(parts.at(parts.len() - 1))
+    }
+    var found = -1
+    for i in 0..modules.len() {
+      if modules.at(i).name == module { found = i }
+    }
+    // a module that could not be read, or that works through its impls, is never reported
+    if found < 0 || modules.at(found).impls { continue }
+    let bare = hex(alias)
+    let qualified = "{bare}2e"
+    var used = false
+    var i = 0
+    while i < tree.len() && !used {
+      if i == decl {
+        i = tree.at(i).end
+        continue
+      }
+      let tag = String.from(tree.at(i).tag)
+      if tag == bare || tag.starts_with(qualified) || modules.at(found).names.contains(tag) { used = true }
+      i = i + 1
+    }
+    if !used { out.push(row("unused-import", "unused import `{module}`\nremove the import", place)) }
+  }
+}
+
+fn diverges(tree: view List<ast.AstNode>, node: Int) -> Bool {
+  let tag = String.from(tree.at(node).tag)
+  if tag == "Return" || tag == "Break" || tag == "Continue" { return true }
+  if tag == "Expr" {
+    let value = ast.child(tree, node, 0)
+    if tree.at(value).tag != "Call" { return false }
+    let name = ast.name_at(tree, value, 0)
+    return name == "panic" || name == "std__panic_owned" || name == "todo" || name == "unreachable"
+  }
+  if tag == "Block" {
+    let list = ast.child(tree, node, 0)
+    var i = list + 1
+    while i < tree.at(list).end {
+      if diverges(tree, i) { return true }
+      i = tree.at(i).end
+    }
+    return false
+  }
+  if tag == "If" {
+    let other = ast.child(tree, node, 2)
+    return tree.at(other).tag != "_" && diverges(tree, ast.child(tree, node, 1)) && diverges(tree, other)
+  }
+  if tag == "Match" {
+    let arms = ast.child(tree, node, 1)
+    var i = arms + 1
+    if i >= tree.at(arms).end { return false }
+    while i < tree.at(arms).end {
+      if !diverges(tree, ast.child(tree, i, 2)) { return false }
+      i = tree.at(i).end
+    }
+    return true
+  }
+  return false
+}
+
+fn unreachable_rows(out: mut List<String>, tree: view List<ast.AstNode>, tokens: view List<Token>, limit: Int) {
+  for block in 0..tree.len() {
+    if tree.at(block).tag != "Block" { continue }
+    let list = ast.child(tree, block, 0)
+    var i = list + 1
+    while i < tree.at(list).end {
+      let next = tree.at(i).end
+      if next < tree.at(list).end && diverges(tree, i) {
+        var at = first_place(tree, next)
+        // underline the first token of that line: the statement's keyword rather than a value inside it
+        for t in tokens {
+          if t.line == at.line {
+            at.col = t.col
+            break
+          }
+        }
+        if at.line > 0 && at.line <= limit {
+          out.push(row("unreachable-code", "unreachable code\nthe statement before it never continues; remove the code or move it up", at))
+        }
+        break
+      }
+      i = next
+    }
+  }
+}
+
+// `dump` is the token listing of the file (`lexer --positioned --columns`); rows after line `limit` are not reported
+pub fn syntax_rows(tree: view List<ast.AstNode>, dump: view String, modules: view List<ModuleNames>, limit: Int) -> List<String> {
+  let tokens = tokens_of(dump)
+  var out = List<String>.new()
+  import_rows(out, tree, modules, limit)
+  binding_rows(out, tree, tokens, limit)
+  unreachable_rows(out, tree, tokens, limit)
+  return move out
+}
+
+// a side-effect free operand, spelled without positions; "" for anything else
+fn plain_operand(tree: view List<ast.AstNode>, node: Int) -> String {
+  let tag = String.from(tree.at(node).tag)
+  if tag == "Var" {
+    let name = ast.child(tree, node, 0)
+    return "v{tree.at(name).tag}"
+  }
+  if tag == "Int" {
+    let value = ast.child(tree, node, 0)
+    return "i{tree.at(value).tag}"
+  }
+  if tag == "Field" {
+    let base = plain_operand(tree, ast.child(tree, node, 0))
+    if base.len() == 0 { return String.new() }
+    let field = ast.child(tree, node, 1)
+    return "{base}.{tree.at(field).tag}"
+  }
+  return String.new()
+}
+
+fn is_length(tree: view List<ast.AstNode>, node: Int) -> Bool {
+  if tree.at(node).tag != "Method" { return false }
+  return ast.name_at(tree, node, 1) == "len"
+}
+
+// the constant result of the comparison at `node`: "true", "false" or ""
+fn constant_comparison(tree: view List<ast.AstNode>, types: view List<String>, node: Int) -> String {
+  let op = ast.name_at(tree, node, 0)
+  if op != "==" && op != "!=" && op != "<" && op != "<=" && op != ">" && op != ">=" { return String.new() }
+  let left = ast.child(tree, node, 1)
+  let right = ast.child(tree, node, 2)
+  let a = plain_operand(tree, left)
+  let b = plain_operand(tree, right)
+  // a float differs from itself when it is NaN
+  if a.len() > 0 && a == b && !types.at(left).starts_with("Float") {
+    if op == "==" || op == "<=" || op == ">=" { return String.from("true") }
+    return String.from("false")
+  }
+  if b == "i0" && (types.at(left).starts_with("UInt") || is_length(tree, left)) {
+    if op == ">=" { return String.from("true") }
+    if op == "<" { return String.from("false") }
+  }
+  if a == "i0" && (types.at(right).starts_with("UInt") || is_length(tree, right)) {
+    if op == "<=" { return String.from("true") }
+    if op == ">" { return String.from("false") }
+  }
+  return String.new()
+}
+
+fn may_drop_result(tree: view List<ast.AstNode>, node: Int) -> Bool {
+  if tree.at(node).tag == "Call" { return ast.name_at(tree, node, 0) == "__spawn_owned" }
+  if tree.at(node).tag != "Method" { return false }
+  let name = ast.name_at(tree, node, 1)
+  return name == "remove" || name == "pop" || name == "swap_remove" || name == "pop_front" || name == "pop_back"
+}
+
+// whether the last statement of this block is the value of an expression around it
+fn block_has_value(tree: view List<ast.AstNode>, parents: view List<Int>, block: Int) -> Bool {
+  let parent = parents.at(block)
+  if parent < 0 { return false }
+  let tag = String.from(tree.at(parent).tag)
+  if tag == "Fn" || tag == "While" || tag == "For" || tag == "If" { return false }
+  if tag == "Arm" {
+    let arms = parents.at(parent)
+    return tree.at(parents.at(arms)).tag != "Match"
+  }
+  return true
+}
+
+// the warnings that need types: `types` has one entry per node of `tree`; only functions of the entry file are read
+pub fn typed_rows(tree: view List<ast.AstNode>, types: view List<String>, limit: Int) -> List<String> {
+  var out = List<String>.new()
+  let parents = parents_of(tree)
+  var reported = List<String>.new()
+  for function in 0..tree.len() {
+    if tree.at(function).tag != "Fn" { continue }
+    if ast.name_at(tree, function, 0).contains("__") { continue }
+    let header = own_place(tree, function)
+    if header.line <= 0 || header.line > limit { continue }
+    for node in function..tree.at(function).end {
+      var found = String.new()
+      if tree.at(node).tag == "Bin" {
+        let value = constant_comparison(tree, types, node)
+        if value.len() > 0 {
+          let at = own_place(tree, node)
+          if at.line > 0 && at.line <= limit {
+            found = row("constant-comparison", "this comparison is always {value}\nremove it or compare different values", at)
+          }
+        }
+      } else if tree.at(node).tag == "Expr" {
+        let value = ast.child(tree, node, 0)
+        if !types.at(value).starts_with("Result<") || may_drop_result(tree, value) { continue }
+        let list = parents.at(node)
+        if list < 0 || tree.at(list).tag != "[" { continue }
+        if tree.at(node).end == tree.at(list).end && block_has_value(tree, parents, parents.at(list)) { continue }
+        let at = own_place(tree, value)
+        if at.line > 0 && at.line <= limit {
+          found = row("unused-result", "unused `Result`: an error would go unnoticed\nmatch it, use `?` or discard it with `let _ = ...`", at)
+        }
+      }
+      if found.len() > 0 && !reported.contains(found) {
+        reported.push(String.from(found))
+        out.push(move found)
+      }
+    }
+  }
+  return move out
+}

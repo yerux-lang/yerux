@@ -2,6 +2,13 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
+## Unreleased
+
+- Warnings: the new `yerux lint FILE.yx [--deny-warnings]` command, also shown by `yerux check` (`--no-warnings` hides
+  them) and by the language server with severity Warning. Rules: `unused-variable`, `unused-import`,
+  `unreachable-code`, `shadowing`, `unused-result`, `constant-comparison`; `// lint: allow NAME` silences one line.
+  They never fail a build. See "Warnings" in `docs/CLI.md`.
+
 ## 3.2.7
 
 - Hostile input: `process.run_timeout` drains the child's output while it waits (a child that wrote more than a pipe

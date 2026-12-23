@@ -1,7 +1,7 @@
 // Shell completions and help for the standalone native driver.
 import std.io
 
-const COMMANDS: Text = "add ast-expr ast-file ast-stmt bench build check completions doc doctor fmt help init ir locals-file lock lsp new obj remove resolve-file run test tokens tokens-positioned types-file update version"
+const COMMANDS: Text = "add ast-expr ast-file ast-stmt bench build check completions doc doctor fmt help init ir lint locals-file lock lsp new obj remove resolve-file run test tokens tokens-positioned types-file update version"
 const TEMPLATES: Text = "yoke yawl yurt yarrow yonder lib cli"
 
 fn build_flags() -> String {
@@ -13,7 +13,8 @@ fn flags(command: view String) -> String {
   if command == "run" { return build_flags() }
   if command == "bench" { return String.from("--filter --runs --native --no-opt --locked") }
   if command == "test" { return String.from("--filter --native --no-opt --locked") }
-  if command == "check" { return String.from("--locked --runtime --obj") }
+  if command == "check" { return String.from("--locked --runtime --obj --no-warnings") }
+  if command == "lint" { return String.from("--locked --runtime --obj --deny-warnings") }
   if command == "obj" { return String.from("-o --root") }
   if command == "ir" { return String.from("--full --no-opt --debug --release --locked --runtime") }
   if command == "fmt" { return String.from("--check --stdout") }
@@ -26,7 +27,7 @@ fn flags(command: view String) -> String {
 }
 
 fn parameters(command: view String) -> String {
-  if command == "build" || command == "check" { return String.from("[FILE.yx|PROJECT_DIR|yerux.toml]") }
+  if command == "build" || command == "check" || command == "lint" { return String.from("[FILE.yx|PROJECT_DIR|yerux.toml]") }
   if command == "ir" { return String.from("FILE.yx|PROJECT_DIR|yerux.toml") }
   if command == "run" { return String.from("[FILE.yx|PROJECT_DIR|yerux.toml] [-- ARGS...]") }
   if command == "tokens" || command == "tokens-positioned" || command.ends_with("-file") || command.starts_with("ast-") { return String.from("FILE.yx") }
@@ -40,7 +41,7 @@ fn parameters(command: view String) -> String {
 
 // the commands `docs/CLI.md` documents, with the words of `data/cli_commands.tsv` (tests/cli_help.sh compares them); the
 // others in COMMANDS are internal and still work
-const OVERVIEW: Text = "usage: yerux-self COMMAND [ARGS]\n       yerux-self help [COMMAND]\n       yerux-self COMMAND --help\n\ncommands:\n  check   type- and ownership-check a program; no output file\n  ir      print the optimized IR of the native backend\n  build   compile a program (or the project in the current directory) to an executable\n  run     compile and run a program (or the project in the current directory)\n  test    run the `test \"name\" {{ ... }}` blocks of files, directories or the current project\n  fmt     format source files in place (the only style)\n  doc     generate API documentation from `///` comments\n  lsp     language server on stdin/stdout\n  bench   time the `bench \"name\" {{ ... }}` blocks of programs\n  new     create a project\n  add     add a dependency to yerux.toml\n  remove  remove a dependency\n  lock    write or verify yerux.lock\n  obj     separately compiled module objects\n  version print the version\n  doctor  check the backends and the paths\n  tokens  debug: dump the lexer's tokens\n\nThe only backend emits native machine code: Linux ELF (x86-64, AArch64) and Windows PE."
+const OVERVIEW: Text = "usage: yerux-self COMMAND [ARGS]\n       yerux-self help [COMMAND]\n       yerux-self COMMAND --help\n\ncommands:\n  check   type- and ownership-check a program; no output file\n  lint    check a program and report warnings\n  ir      print the optimized IR of the native backend\n  build   compile a program (or the project in the current directory) to an executable\n  run     compile and run a program (or the project in the current directory)\n  test    run the `test \"name\" {{ ... }}` blocks of files, directories or the current project\n  fmt     format source files in place (the only style)\n  doc     generate API documentation from `///` comments\n  lsp     language server on stdin/stdout\n  bench   time the `bench \"name\" {{ ... }}` blocks of programs\n  new     create a project\n  add     add a dependency to yerux.toml\n  remove  remove a dependency\n  lock    write or verify yerux.lock\n  obj     separately compiled module objects\n  version print the version\n  doctor  check the backends and the paths\n  tokens  debug: dump the lexer's tokens\n\nThe only backend emits native machine code: Linux ELF (x86-64, AArch64) and Windows PE."
 
 pub fn overview() {
   print(OVERVIEW)

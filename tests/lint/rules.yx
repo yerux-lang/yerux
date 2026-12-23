@@ -1,0 +1,51 @@
+import std.io
+import std.math
+import std.path
+import std.env as environment
+
+fn half(n: Int) -> Result<Int, Int> {
+  if n % 2 == 0 { return Ok(n / 2) }
+  return Err(n)
+}
+
+fn early(n: Int) -> Int {
+  if n > 0 {
+    return 1
+  } else {
+    return 2
+  }
+  return 3
+}
+
+fn main() {
+  let unused = 5
+  var total = 0
+  let (first, second) = (1, 2)
+  for step in 0..3 { total = total + first }
+  match half(total) {
+    Ok(value) => {}
+    Err(_) => {}
+  }
+  let count = 1
+  if total > 0 {
+    let count = 2
+    print(count)
+  }
+  let total = total + 1
+  if total > 0 {
+    let total = total * 2
+    print(total)
+  }
+  half(2)
+  let _ = half(4)
+  var names = List<Int>.new()
+  names.push(total)
+  names.pop()
+  if total == total { print("same") }
+  if names.len() >= 0 { print(count) }
+  while true {
+    break
+    print("never")
+  }
+  io.eprintln("{early(total)}")
+}

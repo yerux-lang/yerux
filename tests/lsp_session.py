@@ -32,6 +32,11 @@ def fail(msg):
     print("FAIL", msg, flush=True)
 
 
+def errors(diagnostics):
+    """Without the lint warnings (severity 2)."""
+    return [d for d in diagnostics if d.get("severity") != 2]
+
+
 class LSP:
     def __init__(self, *, stdio=False):
         env = dict(os.environ, YERUX_LSP_DEBOUNCE_MS="40")
@@ -692,7 +697,7 @@ def small_session():
                 fail("initialize: capability %s missing" % cap)
         L.note("initialized", {})
         u = L.open(path)
-        if L.diag(u) != []:
+        if errors(L.diag(u)) != []:
             fail("small.yx: expected an empty diagnostics list")
         # a syntax error in didChange: a diagnostic on the edited line with a non-empty range
         L.note("textDocument/didChange", {"textDocument": {"uri": u, "version": 2}, "contentChanges": [{"range": {"start": {"line": 13, "character": 14}, "end": {"line": 13, "character": 14}}, "text": " +"}]})
@@ -705,7 +710,7 @@ def small_session():
         if not dg or dg[0]["range"]["start"]["line"] != 14 or dg[0]["range"]["end"]["character"] <= dg[0]["range"]["start"]["character"]:
             fail("didChange (type error): expected a ranged diagnostic on line 15, got %s" % (dg,))
         L.note("textDocument/didChange", {"textDocument": {"uri": u, "version": 4}, "contentChanges": [{"text": SMALL}]})
-        if L.diag(u) != []:
+        if errors(L.diag(u)) != []:
             fail("didChange (fixed): diagnostics were not cleared")
         # derive-for names are uses of the type; `let total = total(..)` calls the function; closure/field names
         refs = L.req("textDocument/references", {"textDocument": {"uri": u}, "position": {"line": 2, "character": 11}, "context": {"includeDeclaration": True}})["result"]

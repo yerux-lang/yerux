@@ -1,0 +1,102 @@
+== rules
+warning: unused import `std.math` [unused-import]
+ --> tests/lint/rules.yx:2:1
+  |
+2 | import std.math
+  | ^^^^^^^^^^^^^^^
+  = help: remove the import
+warning: unused import `std.path` [unused-import]
+ --> tests/lint/rules.yx:3:1
+  |
+3 | import std.path
+  | ^^^^^^^^^^^^^^^
+  = help: remove the import
+warning: unused import `std.env` [unused-import]
+ --> tests/lint/rules.yx:4:1
+  |
+4 | import std.env as environment
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: remove the import
+warning: unreachable code [unreachable-code]
+  --> tests/lint/rules.yx:17:3
+   |
+17 |   return 3
+   |   ^^^^^^
+   = help: the statement before it never continues; remove the code or move it up
+warning: unused variable `unused` [unused-variable]
+  --> tests/lint/rules.yx:21:7
+   |
+21 |   let unused = 5
+   |       ^^^^^^
+   = help: use it, remove it or name it `_unused`
+warning: unused variable `second` [unused-variable]
+  --> tests/lint/rules.yx:23:15
+   |
+23 |   let (first, second) = (1, 2)
+   |               ^^^^^^
+   = help: use it, remove it or name it `_second`
+warning: unused variable `step` [unused-variable]
+  --> tests/lint/rules.yx:24:7
+   |
+24 |   for step in 0..3 { total = total + first }
+   |       ^^^^
+   = help: use it, remove it or name it `_step`
+warning: unused variable `value` [unused-variable]
+  --> tests/lint/rules.yx:26:8
+   |
+26 |     Ok(value) => {}
+   |        ^^^^^
+   = help: use it, remove it or name it `_value`
+warning: `count` hides an earlier `count` that its value does not use [shadowing]
+  --> tests/lint/rules.yx:31:9
+   |
+31 |     let count = 2
+   |         ^^^^^
+   = help: give it another name
+warning: unused `Result`: an error would go unnoticed [unused-result]
+  --> tests/lint/rules.yx:39:3
+   |
+39 |   half(2)
+   |   ^^^^^^^
+   = help: match it, use `?` or discard it with `let _ = ...`
+warning: this comparison is always true [constant-comparison]
+  --> tests/lint/rules.yx:44:6
+   |
+44 |   if total == total { print("same") }
+   |      ^^^^^^^^^^^^^^
+   = help: remove it or compare different values
+warning: this comparison is always true [constant-comparison]
+  --> tests/lint/rules.yx:45:6
+   |
+45 |   if names.len() >= 0 { print(count) }
+   |      ^^^^^^^^^^^^^^^^
+   = help: remove it or compare different values
+warning: unreachable code [unreachable-code]
+  --> tests/lint/rules.yx:48:5
+   |
+48 |     print("never")
+   |     ^^^^^^^^^^^^^^
+   = help: the statement before it never continues; remove the code or move it up
+13 warning(s)
+exit 0
+== allowed
+warning: unused variable `d` [unused-variable]
+ --> tests/lint/allowed.yx:7:7
+  |
+7 |   let d = 4
+  |       ^
+  = help: use it, remove it or name it `_d`
+1 warning(s)
+exit 0
+== clean
+ok: no warnings
+exit 0
+== module
+warning: unused variable `spare` [unused-variable]
+ --> tests/lint/module.yx:2:7
+  |
+2 |   let spare = 1
+  |       ^^^^^
+  = help: use it, remove it or name it `_spare`
+1 warning(s)
+exit 0

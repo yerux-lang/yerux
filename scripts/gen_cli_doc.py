@@ -29,6 +29,25 @@ for n, sm, us, de in rows:
     if de:
         out.append(de + "\n")
 out.append("""
+## Warnings
+
+`yerux lint`, `yerux check` and the language server report these after a check without errors, for the file given (run
+`lint` on each module of a project). A warning never fails a build; `build` and `run` print none.
+
+| Name | Reported when |
+|---|---|
+| `unused-variable` | a `let`, `var`, pattern, tuple or `for` name is never used (names starting with `_` are not reported; an assignment counts as a use) |
+| `unused-import` | no name of an imported module is used. Modules with trait `impl`s are never reported |
+| `unreachable-code` | a statement follows `return`, `break`, `continue`, `panic` or a branch that always leaves |
+| `shadowing` | a `let` hides an outer binding of the function and its value does not use it |
+| `unused-result` | a `Result` is dropped by a statement (an owned one is already an error) |
+| `constant-comparison` | a comparison is always true or false: an operand with itself, an unsigned value or a `len()` with 0 |
+
+`// lint: allow NAME[, NAME]` (or `all`) at the end of the line, or alone on the line before it, silences a warning.
+A `match` that is not exhaustive is an error, not a warning.
+
+""")
+out.append("""
 ## Environment
 
 | Variable | Effect |
