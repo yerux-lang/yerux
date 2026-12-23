@@ -10,7 +10,7 @@ State at version 3.2.7. The history of each release is in [CHANGELOG.md](../CHAN
 | Language | Core, generics, traits, closures, ownership and borrows, ranges, compile-time evaluation, arrays and slices, threads. Stability per feature in [COMPATIBILITY.md](COMPATIBILITY.md) |
 | Compiler | Written in Yerux, built from a signed binary seed; optimizing IR route by default, `--direct` for a faster build |
 | Targets | Linux x86-64 and AArch64 (ELF); Windows x86-64 (PE, with the limits of [WINDOWS.md](WINDOWS.md)). No macOS |
-| Library | Prelude and 35 `std.*` modules |
+| Library | Prelude and 36 `std.*` modules |
 | Tools | `check`, `build`, `run`, `test`, `bench`, `fmt`, `doc`, `lsp`, `obj`, `new`, `add`, `lock`; VS Code extension |
 | Frameworks | Yoke, Yawl, Yurt, Yarrow and Yonder, each in its own repository |
 | Graphics and GUI (M4-M6, M8, M10, M11) | Not started: design documents only |

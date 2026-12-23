@@ -15,7 +15,7 @@ Start here according to what you are doing:
 
 ## Standard library and integrations
 
-- [Standard library overview](STDLIB.md) · [compressed API notes](STDLIB_COMPRESS.md) · [I/O](STDLIB_IO.md) · [system](STDLIB_SYSTEM.md) · [processes](STDLIB_PROCESS.md) · [synchronization](STDLIB_SYNC.md) · [key-value storage](STDLIB_KV.md)
+- [Standard library overview](STDLIB.md) · [compressed API notes](STDLIB_COMPRESS.md) · [I/O](STDLIB_IO.md) · [system](STDLIB_SYSTEM.md) · [processes](STDLIB_PROCESS.md) · [SQL database](STDLIB_SQL.md) · [synchronization](STDLIB_SYNC.md) · [key-value storage](STDLIB_KV.md)
 - [Networking](NET.md) · [HTTP](HTTP.md) · [JSON](JSON.md) · [regex, CSV, and TOML](REGEX_CSV_TOML.md) · [FFI](FFI.md) · [module object format](MODULE_OBJECT.md) · [packages](PACKAGES.md)
 - [Building a web application](WEB_GUIDE.md) · [request/config binding design](REQUEST_BINDING.md)
 

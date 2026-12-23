@@ -64,7 +64,7 @@ positive coverage and use an `e*.yx` fixture for its documented rejection cases.
 ## 3. Standard library
 
 The stdlib has two parts: **prelude** methods (available without import, from `stdlib/prelude*.yx`) and
-**`std.*` modules** (35 files in `stdlib/std/`, imported with `import std.<name>`).
+**`std.*` modules** (36 files in `stdlib/std/`, imported with `import std.<name>`).
 Stable entries freeze public names, signatures and documented behavior for the tested APIs.
 
 ### 3.1 Prelude
@@ -102,6 +102,7 @@ Stable entries freeze public names, signatures and documented behavior for the t
 | `std.log` | Stable | tests/std_log.yx |
 | `std.caps` (run-time capability values; advisory, not a security boundary) | Experimental | the capability model is not decided; tests/caps_grant.yx, tests/caps_deny.yx; CAPABILITIES.md |
 | `std.kv` | Experimental | the file format is not frozen; single-writer store, docs/STDLIB_KV.md; tests/std_kv.yx |
+| `std.sql` | Experimental | new; API, SQL subset and file format (not SQLite's) may change; Linux only, docs/STDLIB_SQL.md; tests/std_sql_*.yx |
 | `std.compress` | Stable | gzip and the run-length format of docs/STDLIB_COMPRESS.md (decision 1); tests/std_compress*.yx. The exact compressed bytes of `gzip` are not frozen |
 | `std.config`, `std.crypto`, `std.validation`, `std.websocket` | Experimental | young APIs that have not been reviewed for a freeze |
 
@@ -323,7 +324,7 @@ corrected text now states).
    Evidence: `tests/e1960_comptime_fn_keyword.yx`, `tests/e1963_comptime_for_keyword.yx`.
 7. **Parallel and step.** *Resolved.* A sequential `for` accepts `step`. `parallel for` rejects it, and the
    Threads section now says so. Evidence: `tests/conf_for_step.yx` (0 3 6 9), `tests/e1961_parallel_for_step.yx`.
-8. **Std module list.** *Resolved.* `stdlib/std/` has 35 modules. The root SPEC records the count, and
+8. **Std module list.** *Resolved.* `stdlib/std/` has 36 modules. The root SPEC records the count, and
    docs/STDLIB.md indexes each module. Evidence:
    `tests/spec_conformance.sh` (item 8 counts the files).
 9. **Generic `impl` for library and user code.** *Resolved.* User types can use generic `impl`, for example

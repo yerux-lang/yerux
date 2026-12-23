@@ -1,0 +1,46 @@
+ok 0
+ok 0
+sql: table users already exists
+ok 2
+1
+1
+id|name|score|raw
+1|bo'b|7.0|x'00ff'
+10|eve|NULL|NULL
+11|x'); DROP TABLE users; --|1.5|NULL
+12|ana|3.0|NULL
+who|score * 2|id % 3
+eve|NULL|1
+bo'b|14.0|1
+ana|6.0|0
+id|upper(u.name)|length(u.name) || ' chars'
+1|BO'B|4 chars
+12|ANA|3 chars
+id
+11
+2 + 3 * 4|7 / 0|-9223372036854775808|coalesce(NULL, 'z')|1 = NULL
+14|NULL|-9223372036854775808|z|NULL
+errors
+sql: duplicate row id 1 in table users
+sql: column name cannot be NULL
+sql: column score does not take a TEXT value
+sql: no such column: nope
+sql: the statement has 1 '?' parameters and 0 values were given
+sql: unexpected 'DELETE' (one statement per call)
+sql: no such table: missing
+sql: cannot compare TEXT with INTEGER
+sql: integer overflow
+sql: unterminated quoted text
+sql: expression is too deep
+sql: expression is too deep
+sql: no such column: count
+600 rows, ordered true, 76020 bytes
+id|name
+1|bo'b
+10|eve
+11|x'); DROP TABLE users; --
+12|ana
+ok 0
+sql: no such table: big
+ok 0
+true

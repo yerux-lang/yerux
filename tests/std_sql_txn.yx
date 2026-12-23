@@ -1,0 +1,123 @@
+// mode: run
+// std.sql: UPDATE, DELETE, ALTER TABLE and transactions.
+import std.sql
+import std.io
+import std.fs
+
+fn query(db: mut sql.Database, q: view String) {
+  match db.query(q) {
+    Ok(rows) => {
+      var out = String.new()
+      for r in 0..rows.len() {
+        out.push_str("[")
+        for i in 0..rows.columns.len() {
+          if i > 0 { out.push_str("|") }
+          out.push_str(rows.get_text(r, i))
+        }
+        out.push_str("]")
+      }
+      print(out)
+    }
+    Err(e) => { print("{e}") }
+  }
+}
+
+fn exec(db: mut sql.Database, q: view String) {
+  match db.execute(q) {
+    Ok(n) => { print("ok {n}") }
+    Err(e) => { print("{e}") }
+  }
+}
+
+fn session(file: view String) -> Result<Int, sql.Error> {
+  var db = sql.open(file)?
+  exec(db, "CREATE TABLE acc (id INTEGER PRIMARY KEY, owner TEXT, balance INTEGER NOT NULL)")
+  exec(db, "INSERT INTO acc VALUES (1, 'ana', 100), (2, 'bob', 50), (3, 'cat', 0)")
+  print("commit")
+  exec(db, "BEGIN")
+  exec(db, "UPDATE acc SET balance = balance - 30 WHERE id = 1")
+  exec(db, "UPDATE acc SET balance = balance + 30 WHERE id = 2")
+  exec(db, "COMMIT")
+  query(db, "SELECT * FROM acc")
+  print("rollback")
+  exec(db, "BEGIN TRANSACTION")
+  exec(db, "DELETE FROM acc WHERE balance = 0")
+  exec(db, "CREATE TABLE log (msg TEXT)")
+  exec(db, "INSERT INTO log VALUES ('x')")
+  query(db, "SELECT * FROM acc")
+  exec(db, "ROLLBACK")
+  query(db, "SELECT * FROM acc")
+  query(db, "SELECT * FROM log")
+  print("a failing statement keeps the transaction")
+  exec(db, "BEGIN")
+  exec(db, "UPDATE acc SET balance = balance + 1")
+  exec(db, "UPDATE acc SET id = 7")
+  exec(db, "INSERT INTO acc VALUES (9, 'z', 1), (1, 'dup', 1)")
+  exec(db, "UPDATE acc SET balance = NULL WHERE id = 2")
+  print(db.in_transaction())
+  exec(db, "COMMIT")
+  query(db, "SELECT * FROM acc")
+  exec(db, "COMMIT")
+  exec(db, "ROLLBACK")
+  print("ids")
+  exec(db, "UPDATE acc SET id = 4 - id")
+  query(db, "SELECT id, owner FROM acc")
+  exec(db, "UPDATE acc SET id = NULL")
+  exec(db, "DELETE FROM acc WHERE owner = 'cat'")
+  exec(db, "INSERT INTO acc (owner, balance) VALUES ('dan', 5)")
+  query(db, "SELECT id, owner FROM acc")
+  print("alter")
+  exec(db, "ALTER TABLE acc ADD COLUMN note TEXT DEFAULT 'none'")
+  exec(db, "ALTER TABLE acc ADD COLUMN bad INTEGER NOT NULL")
+  exec(db, "ALTER TABLE acc RENAME COLUMN owner TO who")
+  exec(db, "ALTER TABLE acc DROP COLUMN balance")
+  exec(db, "ALTER TABLE acc DROP COLUMN id")
+  exec(db, "ALTER TABLE acc RENAME TO people")
+  query(db, "SELECT * FROM people")
+  query(db, "SELECT * FROM acc")
+  exec(db, "BEGIN")
+  exec(db, "DELETE FROM people")
+  return Ok(0)
+}
+
+fn after(file: view String) -> Result<Int, sql.Error> {
+  print("reopened: the open transaction was discarded")
+  var db = sql.open(file)?
+  query(db, "SELECT * FROM people")
+  // space is reused: many rounds of changes do not grow the file without bound
+  db.execute("CREATE TABLE churn (id INTEGER PRIMARY KEY, v TEXT)")?
+  var long = String.new()
+  for _ in 0..3000 { long.push_byte(113) }
+  for round in 0..40 {
+    db.execute("BEGIN")?
+    for i in 0..20 {
+      var a = sql.args()
+      a.add(sql.text(long))
+      db.execute_with("INSERT INTO churn (v) VALUES (?)", a)?
+    }
+    db.execute("COMMIT")?
+    db.execute("DELETE FROM churn")?
+  }
+  match fs.file_size(file) {
+    Ok(n) => { print(n < 1000000) }
+    Err(_) => {}
+  }
+  query(db, "SELECT id FROM churn")
+  return Ok(0)
+}
+
+fn all() -> Result<Int, sql.Error> {
+  let file = "/tmp/yerux_std_sql_txn_{io.process_id()}.db"
+  match fs.remove_file(file) { Ok(_) => {} Err(_) => {} }
+  session(file)?
+  after(file)?
+  match fs.remove_file(file) { Ok(_) => {} Err(_) => {} }
+  return Ok(0)
+}
+
+fn main() {
+  match all() {
+    Ok(_) => {}
+    Err(e) => { print("failed: {e}") }
+  }
+}
