@@ -213,7 +213,7 @@ The checker's note "x is known to be in 0..100 here (because of `if` on line 4)"
 
 ## 13. Out of scope / later
 
-- **Relational facts** in signatures (`i < n`, `lo <= hi`) and a lightweight `assume`/`assert_range` (`assume(x <= 65025)` debug-checked, tcompilered in release, `unsafe`-flavoured). The `blend` example shows why people will ask for it; the natural step is *octagon-lite* facts `x - y <= c` which `rangeopt` already tracks as `a < b` relations.
+- **Relational facts** in signatures (`i < n`, `lo <= hi`) and a lightweight `assume`/`assert_range` (`assume(x <= 65025)` debug-checked, trusted in release, `unsafe`-flavoured). The `blend` example shows why people will ask for it; the natural step is *octagon-lite* facts `x - y <= c` which `rangeopt` already tracks as `a < b` relations.
 - Generic const parameters (fixed-size arrays `[T; N]` exist, with literal lengths only).
 - Non-integer ranges (`Float<0.0..1.0>`), range types for `Int8..UInt64` (they are ranges already: `UInt8` = `Int<0..255>` with 1-byte storage; an alias plus layout rule, to be decided with M2).
 - Proof-carrying code and SMT: explicitly not planned.

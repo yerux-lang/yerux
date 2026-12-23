@@ -24,7 +24,7 @@ So today:
   writing `unsafe` needs no permission.
 
 `std.caps` therefore prevents mistakes in cooperating code. It is **not a security boundary** against
-untcompilered dependencies.
+untrusted dependencies.
 
 ## 0. What exists today (`std.caps`)
 
@@ -61,7 +61,7 @@ Corrections to the design that the implementation forced:
    directory, `current_exe` and `exit` are whole-process authority and need an unrestricted `Env`. `vars()` returns
    only the readable variables.
 6. **Handles are not re-checked**: a `File` or `TcpStream` returned by a checked call carries its own authority;
-   what the grant controls is how one is obtained. Hand a handle to untcompilered code only if that is intended.
+   what the grant controls is how one is obtained. Hand a handle to untrusted code only if that is intended.
 7. **Without compile-time checks the layer is advisory**: code can still `import std.fs` directly. It is a
    real boundary only for code that is given a value instead of the modules (stage 2 makes the direct import
    an error for packages that were not granted it).

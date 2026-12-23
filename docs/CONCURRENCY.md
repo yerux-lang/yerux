@@ -2,7 +2,7 @@
 
 # Yerux concurrency: threads without data races
 
-Status (0.9.0-rc1): part of this design is implemented. "Runtime implementation status" and "Current APIs"
+Status: the implemented API is Stable on Linux ([COMPATIBILITY.md](COMPATIBILITY.md), section 2). Part of this design is implemented. "Runtime implementation status" and "Current APIs"
 say what the compiler does; everything else is design, and **not implemented** unless those sections list it.
 There is **no effect system or capability check** behind any thread operation.
 

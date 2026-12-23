@@ -1,6 +1,8 @@
-# Yerux 1.0 compatibility freeze
+# Yerux compatibility policy
 
-This policy defines the compatibility surface that applies from Yerux 1.0 onward.
+This policy defines the compatibility surface that applies from Yerux 1.0 onward. The surface was reviewed at 3.2.7 to
+prepare the 4.0 freeze: what 4.0 changes is in [MIGRATION-4.0.md](MIGRATION-4.0.md) (only the values of `Int.hash()`
+break).
 The language itself is specified in [SPEC.md](SPEC.md). The stdlib reference is
 [STDLIB.md](STDLIB.md) with the per-area references [STDLIB_IO.md](STDLIB_IO.md),
 [STDLIB_SYSTEM.md](STDLIB_SYSTEM.md), [STDLIB_PROCESS.md](STDLIB_PROCESS.md),
@@ -16,7 +18,7 @@ See [Migrating from 1.x to 2.0](MIGRATING_2.0.md) for the draft upgrade and roll
 
 | Level | Meaning | Change rule |
 |---|---|---|
-| **Stable** | Documented and tested surface covered by the 1.0 freeze. | Breaking changes only in a major version, after a deprecation (sections 4 and 5). |
+| **Stable** | Documented and tested surface covered by the freeze. | Breaking changes only in a major version, after a deprecation (sections 4 and 5). |
 | **Stable-candidate** | Documented and tested surface awaiting an explicit freeze decision. | Changes require a changelog entry. The Stable rules apply once the item is promoted. |
 | **Experimental** | Works and has tests, but its surface or semantics may still change in any minor release. | Any change allowed; announced in the changelog. |
 | **Internal** | Reserved names, `__`-prefixed intrinsics, public helpers marked "not part of the stable API". | Not covered by any rule; may change or disappear without notice. |
@@ -24,7 +26,7 @@ See [Migrating from 1.x to 2.0](MIGRATING_2.0.md) for the draft upgrade and roll
 A feature not mentioned in this document is **Experimental** by default.
 
 A Stable-candidate row ends with **Pending:** and what it lacks. It is promoted when its cited tests pass, its
-documents agree with the compiler and no open friction contradicts it. No entries currently await promotion.
+documents agree with the compiler and no open friction contradicts it. One entry awaits promotion: the FFI core.
 The Experimental entries in sections 2, 3 and 9 remain outside the freeze. Their tests cover current
 behaviour while the API, grammar, output format or backend support is still subject to change.
 
@@ -45,13 +47,16 @@ behaviour while the API, grammar, output format or backend support is still subj
 | Panics and exit code 101 (SPEC 4.4) | Stable | tests/spec_02_range_int.yx (`.code` 101) |
 | Modules, `import`, `pub`, packages (SPEC 6, PACKAGES.md) | Stable | tests/mod_ok, tests/mod_err, tests/packages.sh |
 | Struct field visibility follows the struct declaration (SPEC 6.2) | Stable | Decision 15 (friction 70). tests/mod_ok/alias_rules, tests/e2070_pub_struct_field.yx |
-| Concurrency: `scope`, `spawn move`, `JoinHandle`, `Shared`, `Locked`, `Atomic`, channels, pools (SPEC 5) | Experimental | tests/conc_*.yx, tests/concurrency*.yx |
+| Concurrency on Linux x86-64 and AArch64 (SPEC 5): `scope`, `spawn move`, `JoinHandle<T>.join`, `ThreadPanic`, `Shared`, `Locked`/`Mutex`, `RwLock`, `Atomic`, bounded and unbounded channels, thread pools | Stable | Decisions 3, 4, 10 and 11. tests/conc_freeze_api.yx, tests/conc_spawn.yx, tests/conc_sharing.yx, tests/concurrency_channel.yx, tests/concurrency_mutex.yx, tests/concurrency_rwlock.yx, tests/concurrency_thread_pool.yx, tests/mutex_methods.yx. Not frozen: which programs that can deadlock the checker accepts ([CONCURRENCY.md](CONCURRENCY.md)), the wording of `deadlock:` panics, and scheduling |
+| `parallel for`, selecting over several channels | Experimental | tests/conc_parallel.yx, tests/concurrency_select_many.yx. A panic in a parallel iteration ends the process and `step` is rejected; both may change, and `catch_panic` ([ROADMAP.md](ROADMAP.md)) touches this |
+| Threads on Windows | Experimental | [WINDOWS.md](WINDOWS.md): smoke-tested only, the suite does not run there |
 | Raw runtime intrinsics `__thread_*`, `__atomic_*`, `__futex_*` (need `unsafe` outside the standard library) | Internal | SPEC 5.6, tests/e2170_intrinsic_outside_unsafe.yx |
-| FFI: `extern "C"`, `link`, variadic calls, `Ptr<T>` (SPEC 7) | Experimental | tests/ffi_*.yx, tests/ptr_construct.yx, tests/ptr_rw.yx |
+| FFI core on Linux x86-64 and AArch64: `extern "C"`, `link`, `unsafe` calls, scalar, `Text` and `Ptr<T>` arguments, variadic calls (SPEC 7.1-7.3) | Stable-candidate | tests/ffi_basic.yx, tests/ffi_variadic.yx, tests/ffi_text_contract.yx, tests/ptr_construct.yx, tests/ptr_rw.yx, tests/ffi_native.sh. **Pending:** [FFI.md](FFI.md) still mixes proposals with what exists, and the ABI text of SPEC 7 is written for x86-64 only |
+| FFI beyond that core: the Windows runtime subset, struct by value, callbacks, `view`/`mut` extern parameters, the syntax proposed in FFI.md | Experimental | Not implemented or platform-limited; tests/pe_ffi.yx covers the Windows subset |
 | `const` items and `comptime` expressions (SPEC 8.1-8.2) | Stable | tests/comptime_basic.yx, tests/const_item_basic.yx, tests/e2201_const_does_not_hide_syntax.yx |
 | `comptime fn`, `comptime for/if`, reflection, comptime allocators | Not yet available | SPEC 10 |
 | Effect system; manifest capabilities; compile-time capability checks; `ffi`/`threads` capabilities | Not yet available | [CAPABILITIES.md](CAPABILITIES.md) status table |
-| Module objects `.yxo` (`yerux obj`) | Experimental | tests/modobj.sh |
+| Module objects `.yxo` (`yerux obj`) | Experimental | tests/modobj.sh. The format carries sources and hashes and is still tied to the compiler version ([MODULE_OBJECT.md](MODULE_OBJECT.md)) |
 
 Specific feature levels apply to their syntax. When a syntax form is promoted to Stable, add
 positive coverage and use an `e*.yx` fixture for its documented rejection cases.
@@ -59,7 +64,7 @@ positive coverage and use an `e*.yx` fixture for its documented rejection cases.
 ## 3. Standard library
 
 The stdlib has two parts: **prelude** methods (available without import, from `stdlib/prelude*.yx`) and
-**`std.*` modules** (33 files in `stdlib/std/`, imported with `import std.<name>`).
+**`std.*` modules** (35 files in `stdlib/std/`, imported with `import std.<name>`).
 Stable entries freeze public names, signatures and documented behavior for the tested APIs.
 
 ### 3.1 Prelude
@@ -72,8 +77,8 @@ Stable entries freeze public names, signatures and documented behavior for the t
 | `Map<K, V>`, `Set<T>` | Stable | tests/edge_map_set.yx, tests/std_map_with.yx |
 | `Iter<T>` | Stable | tests/std_iter.yx |
 | `Box<T>` | Stable | used by 27 tests (e.g. tests/dyn_shapes.yx); STDLIB.md "Box" section |
-| `Atomic`, `Locked`, `Shared`, `RwLock`, `Mutex`, channels, thread pools | Experimental | section 5 of SPEC; see 6.4 for the naming problems |
-| `Arena<T>` | Experimental | tests/arena_basic.yx, tests/arena_stale.yx; design in docs/COMPTIME.md part B |
+| `Atomic`, `Locked`, `Shared`, `RwLock`, `Mutex`, channels, thread pools | Stable | Linux x86-64 and AArch64; see the concurrency row of section 2 |
+| `Arena<T>` | Experimental | tests/arena_basic.yx, tests/arena_stale.yx; the design (docs/COMPTIME.md part B) is only partly built |
 
 ### 3.2 `std.*` modules
 
@@ -84,20 +89,21 @@ Stable entries freeze public names, signatures and documented behavior for the t
 | `std.rand` | Stable | deterministic LCG; tests/std_rand.yx. Output sequence is part of the contract once frozen |
 | `std.collections`, `std.sort`, `std.iter` | Stable | tests/std_collections.yx, tests/std_sort.yx, tests/std_iter.yx; see 6.3 for `sort` naming |
 | `std.hash`, `std.hex`, `std.base64` | Stable | known-answer tests tests/std_hash.yx, tests/std_hash_hex_bytes.yx, tests/std_encoding.yx |
-| `std.regex`, `std.csv`, `std.toml` | Experimental | tests/std_regex.yx, tests/std_csv.yx, tests/std_toml.yx; grammar in REGEX_CSV_TOML.md still subject to change |
+| `std.regex`, `std.csv`, `std.toml` | Stable | the accepted syntax, limits and errors of [REGEX_CSV_TOML.md](REGEX_CSV_TOML.md); tests/std_regex*.yx, tests/std_csv*.yx, tests/std_toml*.yx. Accepting syntax that is rejected today is an addition |
 | `std.json` | Stable | `parse` to the `Value` enum (`Int`/`Float` split, source-order members, 200-level depth limit, errors with byte offset), `to_string`, `to_pretty`, `quote`, `find`, `line_col`, `type_name`; tests/std_json.yx; used by examples/real/jql |
 | `std.args`, `std.env` | Stable | tests/std_args.yx, tests/std_env_typed.yx, tests/args_flags.yx |
-| `std.cli` (subcommands, flags/options, generated help over `std.args`) | Experimental | tests/std_cli.yx, tests/std_cli_errors.yx; docs/STDLIB.md |
+| `std.cli` (subcommands, flags/options, generated help over `std.args`) | Experimental | new, and the layout of the generated help is not fixed; tests/std_cli.yx, tests/std_cli_errors.yx; docs/STDLIB.md |
 | `std.io`, `std.fs`, `std.path`, `std.time` | Stable | docs/STDLIB_IO.md, docs/STDLIB_SYSTEM.md; tests/std_fs_metadata.yx, tests/time_duration.yx. Public helpers listed in 6.3 are Internal, tests/std_io_raw_env.yx, tests/std_fs_limit_reader.yx |
 | `io.prompt` and `IoErrorKind.UnexpectedEof` | Stable | Prompt then read a UTF-8 line. `tests/io_prompt.yx` covers line endings, malformed input and EOF. |
-| `std.process` | Experimental | docs/STDLIB_PROCESS.md; tests/process_*.yx |
-| `std.net`, `std.http` | Experimental | docs/NET.md, docs/HTTP.md; tests/net_loopback.yx, tests/std_http_client.yx |
-| `std.http.server` (HTTP/1.1 server, router, worker pool; Linux x86-64 native) | Experimental | docs/NET.md; tests/http_server/parse.yx, tests/http_server_loopback.yx, tests/http_server_fuzz.yx, examples/real/webkv |
-| `std.sync` | Experimental | spinning primitives, docs/STDLIB_SYNC.md; tests/std_sync.yx |
+| `std.process` | Stable | Linux x86-64 and AArch64 only (Windows refuses it at compile time); docs/STDLIB_PROCESS.md; tests/process_*.yx, tests/std_process_*.yx |
+| `std.net`, `std.http` | Experimental | TLS (docs/TLS_PLAN.md) will add to and may reshape these APIs; docs/NET.md, docs/HTTP.md; tests/net_loopback.yx, tests/std_http_client.yx |
+| `std.http.server` (HTTP/1.1 server, router, worker pool; Linux x86-64 native) | Experimental | still growing (limits, sessions, TLS); docs/NET.md; tests/http_server/parse.yx, tests/http_server_loopback.yx, tests/http_server_fuzz.yx, examples/real/webkv |
+| `std.sync` | Experimental | spinning primitives that may be replaced by blocking ones, docs/STDLIB_SYNC.md; tests/std_sync.yx |
 | `std.log` | Stable | tests/std_log.yx |
-| `std.caps` (run-time capability values; advisory, not a security boundary) | Experimental | tests/caps_grant.yx, tests/caps_deny.yx; CAPABILITIES.md |
-| `std.kv` | Experimental | single-writer store, docs/STDLIB_KV.md; tests/std_kv.yx |
-| `std.compress` | Experimental | byte-oriented run-length encoding (see item 1 in section 7) |
+| `std.caps` (run-time capability values; advisory, not a security boundary) | Experimental | the capability model is not decided; tests/caps_grant.yx, tests/caps_deny.yx; CAPABILITIES.md |
+| `std.kv` | Experimental | the file format is not frozen; single-writer store, docs/STDLIB_KV.md; tests/std_kv.yx |
+| `std.compress` | Stable | gzip and the run-length format of docs/STDLIB_COMPRESS.md (decision 1); tests/std_compress*.yx. The exact compressed bytes of `gzip` are not frozen |
+| `std.config`, `std.crypto`, `std.validation`, `std.websocket` | Experimental | young APIs that have not been reviewed for a freeze |
 
 Rule for all modules: a function that no test calls is Experimental regardless of the table above.
 
@@ -107,8 +113,8 @@ Rule for all modules: a function that no test calls is Experimental regardless o
 |---|---|---|
 | CLI help, version and core commands | Stable | `--help`, `help COMMAND`, `COMMAND --help`, `--version`, `-V`, `version`, `check`, `build`, `run`, `test`, and `fmt --check`. The supported core invocations in [CLI.md](CLI.md) include `build FILE -o OUT` and `run FILE -- ARGS...`. Usage errors exit 2, compile diagnostics exit 1, and `run` forwards the program's exit status. Tests: `tests/cli_help.sh`, `tests/run_args.sh`, `tests/fmt.sh`, `tests/spec_conformance.sh`, `tests/modules.sh`. |
 | Compiler source diagnostic format | Stable | A source error goes to stderr with an `error:` headline. Its source block gives `--> FILE:LINE:COL` with 1-based positions and a caret span. Notes may follow on `=` lines. Existing diagnostic codes retain their meaning where emitted. Message wording, the choice of notes and layout whitespace may change. Tests: `tests/expected/e*.err`, including `tests/expected/e1966_drop_copy_bound.err`. |
-| Canonical formatter layout | Experimental | `tests/fmt.sh` and `tests/fmt/` cover the current layout. |
-| Self-hosted compiler and `--selfhost` | Experimental | [SELFHOST.md](SELFHOST.md) and `tests/selfhost_*.sh` describe the measured coverage and bootstrap. |
+| Canonical formatter layout | Experimental | The layout still changes and the repository itself is not formatted with it; `tests/fmt.sh` and `tests/fmt/` cover the current one. |
+| Compiler internals: stages, IR dump, bootstrap layout, `--selfhost` | Experimental | Implementation, not language surface. [SELFHOST.md](SELFHOST.md) and `tests/selfhost_*.sh` describe the measured coverage and bootstrap. |
 | Windows native PE backend and `--target windows` | Experimental | [WINDOWS.md](WINDOWS.md) describes supported programs and platform limits. Tests: `tests/win_smoke.sh`, `tests/pe_layout.sh`. |
 
 ## 4. Versioning and change rules
@@ -130,7 +136,8 @@ Rules, from 1.0:
    (section 5) in at least one previous minor release, unless it fixes a soundness hole (section 5.3).
 4. Before 1.0 (0.x): every minor release may change Stable-candidate items. Each change is listed in the
    changelog with the test that was updated.
-5. Lockfiles: `yerux.lock` written by one compiler version must be readable by all later 1.x versions.
+5. Lockfiles: `yerux.lock` written by one compiler version must be readable by all later versions of the same major.
+   4.0 also reads 3.x lockfiles.
 
 ## 5. Deprecation policy
 
@@ -155,7 +162,7 @@ Rules, from 1.0:
 - changing the source diagnostic format in section 3.3, changing the meaning of an existing
   diagnostic code, or reusing a code for a different error;
 - changing the exit code of a panic (101) or of a successful run (0);
-- making a newer 1.x compiler unable to read a `yerux.lock` from an earlier 1.x release;
+- making a newer compiler unable to read a `yerux.lock` from an earlier release of the same major;
 - changing the output of a Stable golden test (for example `std.rand` sequences or the layout of
   `print` for scalars).
 
@@ -240,8 +247,9 @@ govern whether each affected feature is frozen.
 
 ## 8. Relation to the roadmap
 
-M2 (language core) and M3 (stdlib core) in [ROADMAP.md](ROADMAP.md) track work on the language and
-library. M12 records the 1.0 release point. The Stable commitments in this document apply from 1.0.
+[ROADMAP.md](ROADMAP.md) lists what is planned for 4.0; its milestones M2 (language core) and M3 (stdlib core) track
+the language and library. The Stable commitments in this document apply from 1.0, and the promotions made for the 4.0
+freeze from the release that publishes them.
 
 ## 9. Features documented only in the root SPEC.md
 
@@ -277,9 +285,10 @@ Experimental.
 | Compile-time `comptime` expressions and statements (Comptime) | Stable | tests/comptime_basic.yx, tests/e966_comptime_string.yx, tests/e1027_comptime_array_oob.yx; step budget 20 million (see section 10) |
 | `Arena<T>` library type, `ArenaRef` tickets and epochs (Arenas) | Experimental | tests/arena_basic.yx, tests/arena_stale.yx |
 | Imports with `as`, `<root>` lookup (Modules) | Stable | tests/mod_ok/shadow_module, tests/modules.sh, tests/mod_ok/alias_rules, tests/mod_err/alias_clash_const, tests/packages.sh |
-| `std.io` and the system modules, `std.process`, `std.fs` (Standard I/O, Standard-library modules) | Stable for `std.io`/`std.fs`, Experimental for `std.process` | tests/io_*.yx (15 files), tests/std_fs_metadata.yx, tests/process_*.yx; see the module index in [STDLIB.md](STDLIB.md) |
-| Thread API: `scope`, `spawn move`, `JoinHandle`, `Shared`, `Locked`, `Atomic`, `parallel for` (Threads) | Experimental | tests/conc_*.yx, tests/concurrency*.yx, tests/e729-e745 |
-| FFI, `link`, `extern "C"`, variadics, `Ptr<T>` (native declarations) | Experimental | tests/ffi_*.yx, tests/ptr_construct.yx, tests/ptr_rw.yx, tests/e40-e53 |
+| `std.io` and the system modules, `std.process`, `std.fs` (Standard I/O, Standard-library modules) | Stable (`std.process`: Linux only) | tests/io_*.yx (15 files), tests/std_fs_metadata.yx, tests/process_*.yx; see the module index in [STDLIB.md](STDLIB.md) |
+| Thread API: `scope`, `spawn move`, `JoinHandle`, `Shared`, `Locked`, `Atomic`, channels, pools (Threads) | Stable on Linux (section 2) | tests/conc_*.yx, tests/concurrency*.yx, tests/e729-e745 |
+| `parallel for` (Threads) | Experimental | tests/conc_parallel.yx; see section 2 |
+| FFI, `link`, `extern "C"`, variadics, `Ptr<T>` (native declarations) | Stable-candidate (core, section 2) | tests/ffi_*.yx, tests/ptr_construct.yx, tests/ptr_rw.yx, tests/e40-e53 |
 | Panic exit code 101 and messages (Panic) | Stable | tests/panic_list_slice_past_end.yx and the `panic_*` series |
 
 ## 10. Contradictions between docs/SPEC.md, the root SPEC.md and the other design documents

@@ -72,7 +72,8 @@ The VS Code extension lives in `editors/vscode`.
 - Without the release toolchain: [what works, what does not, and the binary seed](docs/TOOLCHAIN_FREE.md).
 - Tools: [language server](docs/LSP.md) and [VS Code extension](editors/vscode/README.md), [self-hosting](docs/SELFHOST.md),
   [running the test suite](docs/TESTING.md), [performance](docs/PERF.md).
-- [Roadmap](docs/ROADMAP.md): milestones with measured progress. [Glossary](docs/GLOSSARY.md), [friction log](docs/FRICTION.md).
+- [Roadmap](docs/ROADMAP.md): state today, the 4.0 list and the long-term milestones.
+  [Migrating to 4.0](docs/MIGRATION-4.0.md). [Glossary](docs/GLOSSARY.md), [friction log](docs/FRICTION.md).
 
 ## Examples and tests
 

@@ -2,6 +2,14 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
+## Unreleased
+
+- Preparing the 4.0 freeze (documentation only). Now Stable in `docs/COMPATIBILITY.md`: threads, locks, atomics, channels
+  and thread pools on Linux, `std.regex`, `std.csv`, `std.toml`, `std.compress` and `std.process` (Linux). The FFI core is
+  Stable-candidate. New `docs/MIGRATION-4.0.md` (the one planned break: the values of `Int.hash()`, not implemented yet)
+  and a rewritten `docs/ROADMAP.md`.
+- VS Code extension 0.4.1, ready to publish; publishing steps in `docs/RELEASING.md`.
+
 ## 3.2.7
 
 - Hostile input: `process.run_timeout` drains the child's output while it waits (a child that wrote more than a pipe

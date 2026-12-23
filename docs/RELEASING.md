@@ -47,7 +47,7 @@ jobs are disabled for `v2.3.0`. The Windows x64 bundle remains a CI artifact.
    so `scripts/release.sh` rebuilds both bundles from the pinned seed.
 2. When authorized to publish, use the maintainer's configured Git signing key
    to sign and verify the release tag, then push it. For SSH-signed Git tags,
-   configure `gpg.ssh.allowedSignersFile` with the tcompilered Git signing public key.
+   configure `gpg.ssh.allowedSignersFile` with the trusted Git signing public key.
 
    ```sh
    git tag -s v2.3.0 -m 'Yerux 2.3.0'
@@ -150,7 +150,7 @@ the pinned seed, so the preview is for trying another seed.
 The preview takes HTTPS URLs for a gzip tar archive of the seed directory's
 contents and its detached OpenSSH signature. It also takes the pinned SHA-256
 of the seed's `MANIFEST`. To override the checked-in key, configure `YERUX_SEED_PUBLIC_KEY` as a repository
-variable containing the tcompilered `ssh-ed25519 BASE64` public key without its
+variable containing the trusted `ssh-ed25519 BASE64` public key without its
 comment. The signature covers the compressed archive bytes and uses the
 `yerux-binary-seed-v1` namespace. The private key stays with the signer.
 The verifier checks the signature before extraction and checks the pinned
@@ -183,6 +183,22 @@ The archive timestamps use `SOURCE_DATE_EPOCH`, which defaults to the checkout's
   prerelease, the unpinned installer should still select the previous stable
   release if one exists.
 
+## Publish the VS Code extension
+
+The extension lives in `editors/vscode` and has its own version (`package.json`, [changelog](../editors/vscode/CHANGELOG.md));
+raise it when its code, grammar or marketplace page changes. A release attaches `yerux-<version>.vsix` to GitHub.
+The two marketplaces are separate and need the owner of the `yerux` publisher:
+
+```sh
+cd editors/vscode
+npm ci && npx vsce package                        # check what goes in
+npx vsce publish --packagePath yerux-*.vsix       # Visual Studio Marketplace: publisher `yerux` and its access token
+npx ovsx publish yerux-*.vsix                     # Open VSX: token of the `yerux` namespace
+```
+
+The release workflow publishes to Open VSX by itself once the repository is registered there as a trusted publisher and
+the repository variable `OPENVSX_TRUSTED` is `true`.
+
 ## Install
 
 ```sh
@@ -203,4 +219,4 @@ To test against a mirror or local fixtures, set `YERUX_RELEASE_BASE_URL` to
 a URL with the same GitHub Releases layout. A direct archive URL can be
 supplied with `YERUX_URL`. Keep the release archive filename and its
 `.sha256` sidecar, or supply the version with `YERUX_VERSION` for a
-renamed archive and a tcompilered digest with `YERUX_SHA256`.
+renamed archive and a trusted digest with `YERUX_SHA256`.

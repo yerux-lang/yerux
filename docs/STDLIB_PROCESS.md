@@ -94,4 +94,6 @@ exit by design, so it is not in the leak list).
 - stdout/stderr text is lossy in `Output`; stdin is fed as `String` or `[UInt8]` (bytes are copied).
 - Windows: refused at compile time. Support would require `CreateProcessW`.
 
-`process.run_timeout(program, args, timeout_ms)` captures stdout/stderr and returns `Some(Output)` on exit or kills and reaps the child before returning `None` on timeout. Timeout must be positive. It polls at 1 ms intervals; keep child output bounded because pipes are drained after the process exits. Test: `tests/process_timeout.yx`.
+`process.run_timeout(program, args, timeout_ms)` captures stdout/stderr and returns `Some(Output)` on exit or kills and reaps the child before returning `None` on timeout. Timeout must be positive. The pipes are drained while it waits, so a child that
+writes more than a pipe holds does not block. Tests: `tests/process_timeout.yx`,
+`tests/process_timeout_output.yx`.
