@@ -1081,7 +1081,8 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
     args.push(String.from("-o"))
     args.push(String.from(exe))
     if build.debug_alloc { args.push(String.from("--debug-alloc")) }
-    if build.dwarf { args.push(String.from("--dwarf")) }
+    // on Windows --debug only adds a symbol table: there is no DWARF in a PE image
+    if build.dwarf || (build.debug && build.windows) { args.push(String.from("--dwarf")) }
     if build.windows { args.push(String.from("--windows")) }
     match invoke(host.stage(build.stages, build.native_emitter), args, "emitting a native executable for {source}") {
       None => { return false }
@@ -2357,8 +2358,8 @@ fn main() {
     if emitter.len() == 0 { env.exit(2); return }
     if target == "x86-64" || windows { emitter = String.from("x64") }
     else if target == "aarch64" { emitter = String.from("a64") }
-    if dwarf && (emitter != "x64" || windows) {
-      report("--dwarf", "requires the Linux x86-64 native backend")
+    if dwarf && windows {
+      report("--dwarf", "writes DWARF for Linux only; for Windows, --debug adds a symbol table")
       env.exit(2)
       return
     }
@@ -2378,7 +2379,7 @@ fn main() {
       if status != 0 { env.exit(status); return }
     }
   } else if dwarf {
-    report("--dwarf", "requires the Linux x86-64 native backend")
+    report("--dwarf", "requires a native build")
     env.exit(2)
     return
   } else if debug_alloc {
@@ -2469,7 +2470,7 @@ fn main() {
   match build_work(cwd, output, windows_host) {
     None => { env.exit(1) }
     Some(created) => {
-      let native_dwarf = dwarf || (debug && emitter == "x64" && !windows)
+      let native_dwarf = dwarf || (debug && !windows)
       var build = Build {
         runtime: move runtime, stages: move stages, native_emitter: move emitter, direct_ast: direct_ast, windows: windows, root: host.parent(input),
         packages: move packages, overlays: List<SourceOverlay>.new(), routes: String.new(), imported: String.new(),

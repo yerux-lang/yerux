@@ -68,24 +68,18 @@ struct field. Scalar values use their declared widths, and enums show the varian
 A local becomes visible after its declaration executes and leaves view at the end of its scope. Values before
 initialization or after a move are outside the debugger's ownership tracking.
 
-The compiler emitter builds these tables in `src/dwarf.rs` using hooks in `x64::gen_func`.
-* `ir::ALL_LOCS` puts a location marker before every instruction (normally only before checks and library calls); the
-  stripped per-instruction locations become line rows `(code offset, file:line:col)`, one sequence per function.
-* Frame state per code offset: `CFA = rsp+8` at entry and in shrink-wrapped early blocks and after `leave`;
-  `rsp+16` after `push rbp`; `rbp+16` in the body. The prologue may be out of line (trampolines at the end of the
-  function), so the table is recorded where the bytes are emitted, not by function.
-* DWARF builds give user bindings stable stack homes. Borrowed and aggregate bindings can hold the address
-  of the original value. `.debug_ranges` maps local scopes to machine-code ranges, and `.debug_loc` makes
-  parameters available once their homes are set up. `--dwarf` still optimizes code. It skips inlining and
-  scalar replacement of user frame slots, and sets up those frames on entry.
-* Runtime helpers such as the allocator and printing have no symbols. compiler emits these sections for statically linked
-  Linux x86-64 programs.
+The lowerer saves user bindings and scopes when it lowers the source (`--dwarf`); the emitter records code addresses
+after register allocation and writes the sections in `selfhost/backend/dwarf.yx`.
 
-The selfhost driver uses the same DWARF sections for statically linked Linux x86-64 programs. The lowerer saves user bindings and scopes
-when it lowers the source. The emitter records code addresses after register allocation and writes the sections
-in `selfhost/backend/dwarf.yx`. `--dwarf` runs the selfhost IR optimizer and `--debug` skips it. Both retain frame
-pointers and disable machine-code shortcuts that would bypass a binding's stack home. Symbols describe functions
-reachable from the program entry point. Debug sections are unavailable for dynamically linked programs, Linux
-aarch64 and Windows.
+* Frame state per code offset: `CFA = rsp+8` at entry and after `leave`; `rsp+16` after `push rbp`; `rbp+16` in the
+  body.
+* DWARF builds give user bindings stable stack homes. Borrowed and aggregate bindings can hold the address of the
+  original value. `.debug_ranges` maps local scopes to machine-code ranges, and `.debug_loc` makes parameters
+  available once their homes are set up. `--dwarf` runs the IR optimizer (without inlining or scalar replacement of
+  user frame slots) and `--debug` skips it.
+* Runtime helpers such as the allocator and printing have no symbols. Debug sections are written for statically linked
+  programs only.
+
+AArch64 gets function names, lines and unwinding, and Windows a symbol table: [DEBUGGING.md](DEBUGGING.md).
 
 Panic locations (above) need none of this; they work without gdb.

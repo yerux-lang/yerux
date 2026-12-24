@@ -206,3 +206,32 @@ pub fn image(code: view List<UInt8>, text_size: Int, entry: Int, imports: view I
   pad(out, reloc_file + FILE_BLOCK)
   return move out
 }
+
+// Append a COFF symbol table and its string table, and point the file header at them. `starts` are offsets in .text.
+// The loader ignores it; debuggers and binary tools use it to name functions.
+pub fn symbols(out: mut List<UInt8>, names: view List<String>, starts: view List<Int>) {
+  let table = out.len()
+  var strings = List<UInt8>.new()
+  for i in 0..names.len() {
+    let name = names.at(i)
+    if name.len() <= 8 {
+      bytes(out, name)
+      zeros(out, 8 - name.len())
+    } else {
+      append(out, 0, 4)
+      append(out, 4 + strings.len(), 4)
+      bytes(strings, name)
+      strings.push(0)
+    }
+    append(out, starts.at(i), 4)
+    append(out, 1, 2) // section: .text
+    append(out, 32, 2) // type: function
+    append(out, 2, 1) // storage class: external
+    append(out, 0, 1) // no auxiliary records
+  }
+  append(out, 4 + strings.len(), 4)
+  for i in 0..strings.len() { out.push(strings.at(i)) }
+  // PointerToSymbolTable and NumberOfSymbols of the file header at offset 128
+  field(out, 140, table, 4)
+  field(out, 144, names.len(), 4)
+}

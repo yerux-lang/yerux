@@ -1,4 +1,5 @@
-// DWARF 4 for the Linux x86-64 ELF emitter. Debug data and the section table are outside the loadable image.
+// DWARF 4 for the Linux x86-64 and AArch64 ELF emitters. Debug data and the section table are outside the loadable
+// image.
 import ir
 import std.env
 
@@ -6,6 +7,8 @@ pub const CFA_ENTRY: Int = 0
 pub const CFA_PUSHED: Int = 1
 pub const CFA_FRAME: Int = 2
 
+// In `frames`, x86-64 rows hold one of the CFA_* states and AArch64 rows the bytes between sp and the CFA: 0 before
+// x29 and x30 are pushed and after they are popped, at least 16 while they are saved at CFA-16 and CFA-8.
 pub struct Row { at: Int, value: Int }
 
 pub struct Function {
@@ -514,7 +517,46 @@ fn section(sections: mut List<Section>, elf: mut List<UInt8>, name: view String,
   bytes(elf, contents)
 }
 
-pub fn append(elf: mut List<UInt8>, p: view ir.Program, funcs: view List<Function>, address: Int, offset: Int, size: Int) {
+// the unwind table of AArch64 functions
+fn debug_frame_a64(funcs: view List<Function>, address: Int) -> List<UInt8> {
+  var out = List<UInt8>.new()
+  le(out, 0, 4)
+  le(out, 0xffffffff, 4) // CIE id
+  sequence(out, [1, 0, 1]) // version, augmentation, code alignment
+  sleb(out, -8) // data alignment
+  sequence(out, [30, 0x0c, 31, 0]) // return address in x30; CFA = sp
+  align(out, 8)
+  patch(out, 0, out.len() - 4, 4)
+  for i in 0..funcs.len() {
+    let f = funcs.at(i)
+    let length = out.len()
+    le(out, 0, 4)
+    le(out, 0, 4) // CIE offset
+    le(out, address + f.start, 8)
+    le(out, f.end - f.start, 8)
+    var at = f.start
+    var depth = 0
+    for j in 0..f.frames.len() {
+      let entry = f.frames.at(j)
+      if depth == entry.value { continue }
+      let distance = entry.at - at
+      if distance > 0 && distance < 64 { byte(out, 0x40 + distance) }
+      else if distance >= 64 { byte(out, 4); le(out, distance, 4) } // advance_loc4
+      at = entry.at
+      byte(out, 0x0e) // def_cfa_offset
+      uleb(out, entry.value)
+      if depth == 0 { sequence(out, [0x9d, 2, 0x9e, 1]) } // x29 at CFA-16, x30 at CFA-8
+      else if entry.value == 0 { sequence(out, [0xdd, 0xde]) } // both restored
+      depth = entry.value
+    }
+    align(out, 8)
+    patch(out, length, out.len() - length - 4, 4)
+  }
+  return out
+}
+
+pub fn append(elf: mut List<UInt8>, p: view ir.Program, funcs: view List<Function>, address: Int, offset: Int, size: Int,
+    aarch64: Bool) {
   if funcs.len() == 0 { return }
   let data = metadata(p)
   let d = debug_info(p, funcs, data, address, size)
@@ -539,7 +581,10 @@ pub fn append(elf: mut List<UInt8>, p: view ir.Program, funcs: view List<Functio
   section(headers, elf, ".debug_abbrev", 1, abbreviations(), 1, 0, 0, 0)
   section(headers, elf, ".debug_info", 1, d.info, 1, 0, 0, 0)
   section(headers, elf, ".debug_line", 1, debug_line(p, funcs, data.declarations, address), 1, 0, 0, 0)
-  section(headers, elf, ".debug_frame", 1, debug_frame(funcs, address), 8, 0, 0, 0)
+  var frames = List<UInt8>.new()
+  if aarch64 { frames = debug_frame_a64(funcs, address) }
+  else { frames = debug_frame(funcs, address) }
+  section(headers, elf, ".debug_frame", 1, frames, 8, 0, 0, 0)
   section(headers, elf, ".debug_ranges", 1, d.ranges, 8, 0, 0, 0)
   section(headers, elf, ".debug_loc", 1, d.locs, 8, 0, 0, 0)
   section(headers, elf, ".symtab", 2, symbols, 8, headers.len() + 2, 1, 24)

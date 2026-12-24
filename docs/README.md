@@ -11,7 +11,7 @@ Start here according to what you are doing:
 
 - [Language specification](../SPEC.md) · [specification copy](SPEC.md) · [glossary](GLOSSARY.md) · [migration to 2.0](MIGRATING_2.0.md) · [migration to 4.0 (plan)](MIGRATION-4.0.md) · [compatibility policy](COMPATIBILITY.md) · [roadmap](ROADMAP.md) · [known friction](FRICTION.md)
 - [Design notes](DESIGN.md) · [minimal language reference](MINILANG.md) · [arrays and slices](ARRAYS.md) · [ranges](RANGES.md) · [generics and traits](GENERICS.md) · [iterators](ITERATORS.md) · [closures and ownership](DROP.md) · [clone and derive](CLONE.md)
-- [Compile-time evaluation](COMPTIME.md) · [errors](ERRORS.md) · [panic diagnostics](PANIC_DIAGNOSTICS.md) · [Unicode](UNICODE.md) · [concurrency](CONCURRENCY.md) · [signals](SIGNALS.md)
+- [Compile-time evaluation](COMPTIME.md) · [errors](ERRORS.md) · [panic diagnostics](PANIC_DIAGNOSTICS.md) · [debugging](DEBUGGING.md) · [Unicode](UNICODE.md) · [concurrency](CONCURRENCY.md) · [signals](SIGNALS.md)
 
 ## Standard library and integrations
 
