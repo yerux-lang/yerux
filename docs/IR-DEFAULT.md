@@ -50,6 +50,24 @@ Why DL programs need the library (first refusal of `native.yx`): `String.slice` 
    function returning such an array writes it into a block of its caller (`tests/direct_array_churn.yx`). Arrays stored
    in structs or lists, arrays of other types and the locals of recursive functions are still allocated in the bump heap.
 
+### Why the direct emitter does not free lists (measured 2026-12-24)
+
+`std.signature` under `build --direct` keeps about 4.9 MB per ECDSA P-256 verification and 10.2 MB per RSA-2048 one
+(peak RSS of 10 verifications minus that of none), so the 1 GiB heap holds about 200 or 100 of them; the default
+backend stays at 11 MB. That is why `std_signature` and `std_x509` are not in the direct emitter's corpus.
+
+Freeing only the local lists that do not escape would not change that. The one such list in the hot loop is the
+scratch `t` of `multiply`; replacing it by a frame array, which is what perfect freeing of it would save, gives
+3.6 MB per ECDSA verification (27% less) and 10.0 MB per RSA one (2% less). The rest are lists that functions return
+(`add_mod`, `subtract`, the result of `multiply`; RSA makes over 4000 of them to compute R^2 mod n) and the buffers a
+list abandons each time it grows.
+
+Reclaiming those needs more than a bounded change: the bump heap has no free operation at all, so it would take a
+thread-safe allocator with free lists, ownership drops for lists through returns, moves, struct fields and early exits
+(the emitter only runs drops for types with destructors), and proof that no slice or borrowed element outlives a grown
+buffer. A mistake there is a use after free, worse than the leak. The default backend already does this, so the
+decision is to leave the direct emitter as it is.
+
 2. **`selfhost/native.yx` built by the direct route crashes.** `yerux build selfhost/native.yx` (direct) produces a stage that segfaults (write through a bad pointer
    in a list push) when it compiles a program with the library, e.g. `tests/http_server_loopback.yx` or `examples/real/webkv/main.yx`; built with `--native` it works.
    The other stages built directly (lexer, parser, resolve, types, fmt, driver) pass the lexer, parser and types goldens. Bootstrap uses the IR route, which is why nobody saw it.

@@ -111,6 +111,7 @@ AUX=(
   "mutate_compile|python3 tests/fuzz/mutate_compile.py --cases 250 --timeout 10 -j 4"
   "runtime_hostile|bash tests/runtime_hostile.sh"
   "const_time|bash tests/const_time.sh"
+  "run_aux_retry|bash tests/run_aux_retry.sh"
   "parser_depth|bash tests/parser_depth.sh"
   "fuzz_parse|FUZZ_PARSE_BIG=3000 python3 tests/fuzz_parse.py --edge-only -j 2"
   "fuzz_text|python3 tests/fuzz_text.py --asan"

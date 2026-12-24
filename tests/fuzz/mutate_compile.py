@@ -24,6 +24,9 @@ def corpus():
     out = []
     for root in (ROOT / "tests", ROOT / "examples"):
         for path in sorted(root.rglob("*.yx")):
+            # what an earlier run saved must not change which cases the same seed gives
+            if path.name.startswith("mutant_"):
+                continue
             try:
                 if path.stat().st_size > 30_000:
                     continue
