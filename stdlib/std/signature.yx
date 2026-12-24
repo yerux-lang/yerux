@@ -1,0 +1,532 @@
+// std.signature: verification of RSA (PKCS#1 v1.5 and PSS, RFC 8017) and ECDSA P-256 (FIPS 186-5) signatures.
+// Experimental, not reviewed. There is no signing and no private key here: every value this module reads is public,
+// so nothing in it is written to run in constant time. Do not reuse its arithmetic with secrets.
+import std.hash
+import std.hex
+
+// ---- numbers: little-endian limbs of 24 bits, in lists of a length fixed by the modulus
+
+const LIMB: Int = 16777216
+const LIMB_BITS: Int = 24
+
+// an odd modulus with what Montgomery multiplication needs: -1/n mod 2^24, and R and R^2 mod n with R = 2^(24 k)
+struct Modulus { n: List<Int>, inverse: Int, one: List<Int>, square: List<Int> }
+
+fn zeros(k: Int) -> List<Int> {
+  var out = List<Int>.new()
+  for _ in 0..k { out.push(0) }
+  return move out
+}
+
+fn copy(a: view List<Int>) -> List<Int> {
+  var out = List<Int>.new()
+  for i in 0..a.len() { out.push(a.at(i)) }
+  return move out
+}
+
+// the big-endian bytes s[from..to] as k limbs; the caller makes sure they fit
+fn number(s: view String, from: Int, to: Int, k: Int) -> List<Int> {
+  var out = zeros(k)
+  var limb = 0
+  var scale = 1
+  var i = to
+  while i > from {
+    i = i - 1
+    let byte = s.byte(i)
+    if byte != 0 { out.set(limb, out.at(limb) + byte * scale) }
+    scale = scale * 256
+    if scale == LIMB {
+      scale = 1
+      limb = limb + 1
+    }
+  }
+  return move out
+}
+
+// `count` big-endian bytes of `a`
+fn bytes_of(a: view List<Int>, count: Int) -> String {
+  var little = List<Int>.new()
+  for i in 0..a.len() {
+    let v = a.at(i)
+    little.push(v % 256)
+    little.push(v / 256 % 256)
+    little.push(v / 65536)
+  }
+  var out = String.new()
+  for i in 0..count {
+    let at = count - 1 - i
+    if at < little.len() { out.push_byte(little.at(at)) } else { out.push_byte(0) }
+  }
+  return move out
+}
+
+fn is_zero(a: view List<Int>) -> Bool {
+  for i in 0..a.len() {
+    if a.at(i) != 0 { return false }
+  }
+  return true
+}
+
+// -1, 0 or 1; both have the same length
+fn compare(a: view List<Int>, b: view List<Int>) -> Int {
+  var i = a.len()
+  while i > 0 {
+    i = i - 1
+    if a.at(i) < b.at(i) { return -1 }
+    if a.at(i) > b.at(i) { return 1 }
+  }
+  return 0
+}
+
+// a - b modulo 2^(24 k)
+fn subtract(a: view List<Int>, b: view List<Int>) -> List<Int> {
+  var out = List<Int>.new()
+  var borrow = 0
+  for i in 0..a.len() {
+    var v = a.at(i) - b.at(i) - borrow
+    borrow = 0
+    if v < 0 {
+      v = v + LIMB
+      borrow = 1
+    }
+    out.push(v)
+  }
+  return move out
+}
+
+// (a + b) mod n, for a and b below n
+fn add_mod(a: view List<Int>, b: view List<Int>, n: view List<Int>) -> List<Int> {
+  var out = List<Int>.new()
+  var carry = 0
+  for i in 0..a.len() {
+    let v = a.at(i) + b.at(i) + carry
+    out.push(v % LIMB)
+    carry = v / LIMB
+  }
+  if carry != 0 || compare(out, n) >= 0 { return subtract(out, n) }
+  return move out
+}
+
+fn sub_mod(a: view List<Int>, b: view List<Int>, n: view List<Int>) -> List<Int> {
+  if compare(a, b) >= 0 { return subtract(a, b) }
+  // a - b + n, which is below n; the wrap of the two subtractions cancels
+  let gap = subtract(b, a)
+  return subtract(n, gap)
+}
+
+// a b / R mod n
+fn multiply(m: view Modulus, a: view List<Int>, b: view List<Int>) -> List<Int> {
+  let k = m.n.len()
+  var t = zeros(k + 2)
+  for i in 0..k {
+    let ai = a.at(i)
+    var carry = 0
+    for j in 0..k {
+      let v = t.at(j) + ai * b.at(j) + carry
+      t.set(j, v % LIMB)
+      carry = v / LIMB
+    }
+    var top = t.at(k) + carry
+    t.set(k, top % LIMB)
+    t.set(k + 1, t.at(k + 1) + top / LIMB)
+    let q = t.at(0) * m.inverse % LIMB
+    carry = (t.at(0) + q * m.n.at(0)) / LIMB
+    for j in 1..k {
+      let v = t.at(j) + q * m.n.at(j) + carry
+      t.set(j - 1, v % LIMB)
+      carry = v / LIMB
+    }
+    top = t.at(k) + carry
+    t.set(k - 1, top % LIMB)
+    t.set(k, t.at(k + 1) + top / LIMB)
+    t.set(k + 1, 0)
+  }
+  var out = List<Int>.new()
+  for i in 0..k { out.push(t.at(i)) }
+  if t.at(k) != 0 || compare(out, m.n) >= 0 { return subtract(out, m.n) }
+  return move out
+}
+
+// n must be odd and above 1
+fn modulus(n: List<Int>) -> Modulus {
+  let k = n.len()
+  // Newton's iteration doubles the number of correct low bits
+  var x = 1
+  for _ in 0..5 {
+    let product = n.at(0) * x % LIMB
+    x = x * ((LIMB + 2 - product) % LIMB) % LIMB
+  }
+  var r = zeros(k)
+  r.set(0, 1)
+  var one = List<Int>.new()
+  for i in 0..2 * LIMB_BITS * k {
+    r = add_mod(r, r, n)
+    if i == LIMB_BITS * k - 1 { one = copy(r) }
+  }
+  return Modulus { n: move n, inverse: (LIMB - x) % LIMB, one: move one, square: move r }
+}
+
+fn to_montgomery(m: view Modulus, a: view List<Int>) -> List<Int> { return multiply(m, a, m.square) }
+
+fn from_montgomery(m: view Modulus, a: view List<Int>) -> List<Int> {
+  var unit = zeros(m.n.len())
+  unit.set(0, 1)
+  return multiply(m, a, unit)
+}
+
+// base^exponent, both base and result in Montgomery form; the exponent is big-endian bytes
+fn power(m: view Modulus, base: view List<Int>, exponent: view String) -> List<Int> {
+  var result = copy(m.one)
+  for i in 0..exponent.len() {
+    let byte = exponent.byte(i)
+    var bit = 128
+    for _ in 0..8 {
+      result = multiply(m, result, result)
+      if byte / bit % 2 == 1 { result = multiply(m, result, base) }
+      bit = bit / 2
+    }
+  }
+  return result
+}
+
+// ---- hashes
+
+fn digest(name: view String, data: view String) -> Option<String> {
+  var text = String.new()
+  if name == "sha256" { text = hash.sha256(data) }
+  else if name == "sha384" { text = hash.sha384(data) }
+  else if name == "sha512" { text = hash.sha512(data) }
+  else { return None }
+  var out = String.new()
+  var i = 0
+  while i < text.len() {
+    var value = 0
+    for j in i..i + 2 {
+      var d = text.byte(j) - 48
+      if d > 9 { d = d - 39 }
+      value = value * 16 + d
+    }
+    out.push_byte(value)
+    i = i + 2
+  }
+  return Some(move out)
+}
+
+fn slice(s: view String, from: Int, to: Int) -> String {
+  var out = String.new()
+  out.push_slice(s, from, to)
+  return move out
+}
+
+// ---- RSA
+
+// the index of the first byte that is not zero
+fn skip_zeros(s: view String) -> Int {
+  var i = 0
+  while i < s.len() && s.byte(i) == 0 { i = i + 1 }
+  return i
+}
+
+// signature^exponent mod modulus, as many bytes as the modulus has. None for a key or signature that is not
+// acceptable: a modulus under 2048 or over 8192 bits or even, an exponent even, under 3 or over 32 bits, a signature
+// of another length or not below the modulus
+fn rsa_public(n_bytes: view String, e_bytes: view String, signature: view String) -> Option<String> {
+  let n_start = skip_zeros(n_bytes)
+  let size = n_bytes.len() - n_start
+  if size < 256 || size > 1024 || signature.len() != size { return None }
+  if n_bytes.byte(n_start) < 128 || n_bytes.byte(n_bytes.len() - 1) % 2 != 1 { return None }
+  let e_start = skip_zeros(e_bytes)
+  let e_size = e_bytes.len() - e_start
+  if e_size < 1 || e_size > 4 || e_bytes.byte(e_bytes.len() - 1) % 2 != 1 { return None }
+  if e_size == 1 && e_bytes.byte(e_start) < 3 { return None }
+  let k = (size * 8 + LIMB_BITS - 1) / LIMB_BITS
+  let m = modulus(number(n_bytes, n_start, n_bytes.len(), k))
+  let s = number(signature, 0, size, k)
+  if compare(s, m.n) >= 0 { return None }
+  let exponent = slice(e_bytes, e_start, e_bytes.len())
+  let result = power(m, to_montgomery(m, s), exponent)
+  return Some(bytes_of(from_montgomery(m, result), size))
+}
+
+// the DER of DigestInfo up to the digest (RFC 8017, 9.2, note 1)
+fn digest_info(name: view String) -> String {
+  var text = "3031300d060960864801650304020105000420"
+  if name == "sha384" { text = "3041300d060960864801650304020205000430" }
+  if name == "sha512" { text = "3051300d060960864801650304020305000440" }
+  var out = String.new()
+  match hex.decode_bytes(text) {
+    Ok(bytes) => { for b in bytes { out.push_byte(b.to_int()) } }
+    Err(_) => { panic("std.signature: bad constant") }
+  }
+  return move out
+}
+
+/// Verify an RSA PKCS#1 v1.5 signature of `message`. `modulus` and `exponent` are big-endian bytes, `hash_name` is
+/// "sha256", "sha384" or "sha512". The expected block is built and compared whole, so nothing in the signature is
+/// parsed: encodings other than the DER one of RFC 8017 are refused. Keys under 2048 bits are refused.
+pub fn rsa_pkcs1_verify(modulus: view String, exponent: view String, hash_name: view String, message: view String,
+    signature: view String) -> Bool {
+  let h = match digest(hash_name, message) {
+    Some(value) => { move value }
+    None => { return false }
+  }
+  let block = match rsa_public(modulus, exponent, signature) {
+    Some(value) => { move value }
+    None => { return false }
+  }
+  var tail = digest_info(hash_name)
+  tail.push_str(h)
+  var expected = String.new()
+  expected.push_byte(0)
+  expected.push_byte(1)
+  for _ in 0..block.len() - tail.len() - 3 { expected.push_byte(255) }
+  expected.push_byte(0)
+  expected.push_str(tail)
+  return block.eq(expected)
+}
+
+// MGF1 (RFC 8017, B.2.1)
+fn mask(name: view String, seed: view String, length: Int) -> String {
+  var out = String.new()
+  var counter = 0
+  while out.len() < length {
+    var input = String.from(seed)
+    input.push_byte(counter / 16777216)
+    input.push_byte(counter / 65536 % 256)
+    input.push_byte(counter / 256 % 256)
+    input.push_byte(counter % 256)
+    match digest(name, input) {
+      Some(value) => { out.push_str(value) }
+      None => { panic("std.signature: unknown hash") }
+    }
+    counter = counter + 1
+  }
+  return slice(out, 0, length)
+}
+
+fn xor_byte(a: Int, b: Int) -> Int { return a + b - 2 * __and(a, b) }
+
+/// Verify an RSA-PSS signature of `message` with MGF1 over the same hash and a salt as long as the digest, which is
+/// what TLS 1.3 uses (RFC 8446, 4.2.3). The arguments are those of `rsa_pkcs1_verify`.
+pub fn rsa_pss_verify(modulus: view String, exponent: view String, hash_name: view String, message: view String,
+    signature: view String) -> Bool {
+  let h = match digest(hash_name, message) {
+    Some(value) => { move value }
+    None => { return false }
+  }
+  let block = match rsa_public(modulus, exponent, signature) {
+    Some(value) => { move value }
+    None => { return false }
+  }
+  // EMSA-PSS-VERIFY (RFC 8017, 9.1.2) with emBits = modBits - 1
+  let first = skip_zeros(modulus)
+  var top = modulus.byte(first)
+  var bits = (modulus.len() - first - 1) * 8
+  while top > 0 {
+    top = top / 2
+    bits = bits + 1
+  }
+  let em_bits = bits - 1
+  let em_length = (em_bits + 7) / 8
+  var start = 0
+  if em_length < block.len() {
+    if block.byte(0) != 0 { return false }
+    start = 1
+  }
+  let size = h.len()
+  if em_length < 2 * size + 2 || block.byte(block.len() - 1) != 188 { return false }
+  let db_length = em_length - size - 1
+  let seed = slice(block, start + db_length, start + db_length + size)
+  // the bits of the first byte that are above emBits
+  var limit = 256
+  for _ in 0..8 * em_length - em_bits { limit = limit / 2 }
+  if block.byte(start) >= limit { return false }
+  let stream = mask(hash_name, seed, db_length)
+  var db = String.new()
+  for i in 0..db_length {
+    var b = xor_byte(block.byte(start + i), stream.byte(i))
+    if i == 0 { b = b % limit }
+    db.push_byte(b)
+  }
+  let padding = db_length - size - 1
+  for i in 0..padding {
+    if db.byte(i) != 0 { return false }
+  }
+  if db.byte(padding) != 1 { return false }
+  var prefixed = String.new()
+  for _ in 0..8 { prefixed.push_byte(0) }
+  prefixed.push_str(h)
+  prefixed.push_slice(db, db_length - size, db_length)
+  return match digest(hash_name, prefixed) {
+    Some(value) => { value.eq(seed) }
+    None => { false }
+  }
+}
+
+// ---- ECDSA over P-256
+
+// a point in Jacobian coordinates, in Montgomery form modulo p; z = 0 is the point at infinity
+struct Point { x: List<Int>, y: List<Int>, z: List<Int> }
+
+fn constant(text: view String) -> List<Int> {
+  var raw = String.new()
+  match hex.decode_bytes(text) {
+    Ok(bytes) => { for b in bytes { raw.push_byte(b.to_int()) } }
+    Err(_) => { panic("std.signature: bad constant") }
+  }
+  return number(raw, 0, raw.len(), 11)
+}
+
+fn infinity(p: view Modulus) -> Point {
+  return Point { x: copy(p.one), y: copy(p.one), z: zeros(p.n.len()) }
+}
+
+fn copy_point(a: view Point) -> Point { return Point { x: copy(a.x), y: copy(a.y), z: copy(a.z) } }
+
+// dbl-2001-b, for a = -3
+fn twice(p: view Modulus, a: view Point) -> Point {
+  if is_zero(a.z) || is_zero(a.y) { return infinity(p) }
+  let delta = multiply(p, a.z, a.z)
+  let gamma = multiply(p, a.y, a.y)
+  let beta = multiply(p, a.x, gamma)
+  let product = multiply(p, sub_mod(a.x, delta, p.n), add_mod(a.x, delta, p.n))
+  let alpha = add_mod(add_mod(product, product, p.n), product, p.n)
+  let beta2 = add_mod(beta, beta, p.n)
+  let beta4 = add_mod(beta2, beta2, p.n)
+  let x = sub_mod(multiply(p, alpha, alpha), add_mod(beta4, beta4, p.n), p.n)
+  let sum = add_mod(a.y, a.z, p.n)
+  let z = sub_mod(sub_mod(multiply(p, sum, sum), gamma, p.n), delta, p.n)
+  let gamma2 = multiply(p, gamma, gamma)
+  let gamma4 = add_mod(gamma2, gamma2, p.n)
+  let gamma8 = add_mod(gamma4, gamma4, p.n)
+  let y = sub_mod(multiply(p, alpha, sub_mod(beta4, x, p.n)), add_mod(gamma8, gamma8, p.n), p.n)
+  return Point { x: move x, y: move y, z: move z }
+}
+
+// add-2007-bl, with the cases it does not cover
+fn sum(p: view Modulus, a: view Point, b: view Point) -> Point {
+  if is_zero(a.z) { return copy_point(b) }
+  if is_zero(b.z) { return copy_point(a) }
+  let z1z1 = multiply(p, a.z, a.z)
+  let z2z2 = multiply(p, b.z, b.z)
+  let u1 = multiply(p, a.x, z2z2)
+  let u2 = multiply(p, b.x, z1z1)
+  let s1 = multiply(p, multiply(p, a.y, b.z), z2z2)
+  let s2 = multiply(p, multiply(p, b.y, a.z), z1z1)
+  let h = sub_mod(u2, u1, p.n)
+  let difference = sub_mod(s2, s1, p.n)
+  if is_zero(h) {
+    if is_zero(difference) { return twice(p, a) }
+    return infinity(p)
+  }
+  let h2 = add_mod(h, h, p.n)
+  let i = multiply(p, h2, h2)
+  let j = multiply(p, h, i)
+  let r = add_mod(difference, difference, p.n)
+  let v = multiply(p, u1, i)
+  let x = sub_mod(sub_mod(multiply(p, r, r), j, p.n), add_mod(v, v, p.n), p.n)
+  let s1j = multiply(p, s1, j)
+  let y = sub_mod(multiply(p, r, sub_mod(v, x, p.n)), add_mod(s1j, s1j, p.n), p.n)
+  let zs = add_mod(a.z, b.z, p.n)
+  let z = multiply(p, sub_mod(sub_mod(multiply(p, zs, zs), z1z1, p.n), z2z2, p.n), h)
+  return Point { x: move x, y: move y, z: move z }
+}
+
+// one DER INTEGER at `at` that ends by `end`, positive, minimal and of at most 256 bits: the range of its magnitude
+struct Part { from: Int, to: Int }
+
+fn der_integer(s: view String, at: Int, end: Int) -> Option<Part> {
+  if at + 2 > end || s.byte(at) != 2 { return None }
+  let length = s.byte(at + 1)
+  var from = at + 2
+  let to = from + length
+  if length < 1 || length > 33 || to > end { return None }
+  if s.byte(from) >= 128 { return None }
+  if s.byte(from) == 0 {
+    // a leading zero only in front of a byte with the top bit set; zero itself is not a valid r or s
+    if length < 2 || s.byte(from + 1) < 128 { return None }
+    from = from + 1
+  }
+  if to - from > 32 { return None }
+  return Some(Part { from: from, to: to })
+}
+
+/// Verify an ECDSA P-256 signature of `message`. `public_key` is the uncompressed point (65 bytes: 4, X, Y) and
+/// `signature` the DER SEQUENCE of r and s, as certificates and TLS carry it. The encoding must be strict DER and
+/// the key a point of the curve. `hash_name` is "sha256", "sha384" or "sha512"; a longer digest is cut to 256 bits.
+pub fn ecdsa_p256_verify(public_key: view String, hash_name: view String, message: view String,
+    signature: view String) -> Bool {
+  if public_key.len() != 65 || public_key.byte(0) != 4 { return false }
+  let h = match digest(hash_name, message) {
+    Some(value) => { move value }
+    None => { return false }
+  }
+  let length = signature.len()
+  if length < 8 || length > 72 || signature.byte(0) != 48 || signature.byte(1) != length - 2 { return false }
+  let r_part = match der_integer(signature, 2, length) {
+    Some(part) => { part }
+    None => { return false }
+  }
+  let s_part = match der_integer(signature, r_part.to, length) {
+    Some(part) => { part }
+    None => { return false }
+  }
+  if s_part.to != length { return false }
+  let p = modulus(constant("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff"))
+  let order = modulus(constant("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"))
+  let r = number(signature, r_part.from, r_part.to, 11)
+  let s = number(signature, s_part.from, s_part.to, 11)
+  if is_zero(r) || is_zero(s) || compare(r, order.n) >= 0 || compare(s, order.n) >= 0 { return false }
+  let qx = number(public_key, 1, 33, 11)
+  let qy = number(public_key, 33, 65, 11)
+  if compare(qx, p.n) >= 0 || compare(qy, p.n) >= 0 { return false }
+  let x = to_montgomery(p, qx)
+  let y = to_montgomery(p, qy)
+  // y^2 = x^3 - 3 x + b
+  let b = to_montgomery(p, constant("5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b"))
+  let cube = multiply(p, multiply(p, x, x), x)
+  let triple = add_mod(add_mod(x, x, p.n), x, p.n)
+  let right = add_mod(sub_mod(cube, triple, p.n), b, p.n)
+  if compare(multiply(p, y, y), right) != 0 { return false }
+  var e = number(h, 0, 32, 11)
+  if compare(e, order.n) >= 0 { e = subtract(e, order.n) }
+  // w = s^(n - 2) = 1 / s; a product of one factor in Montgomery form and one out of it comes out plain
+  var exponent = String.new()
+  match hex.decode_bytes("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc63254f") {
+    Ok(bytes) => { for byte in bytes { exponent.push_byte(byte.to_int()) } }
+    Err(_) => { return false }
+  }
+  let w = power(order, to_montgomery(order, s), exponent)
+  let u1 = bytes_of(multiply(order, e, w), 32)
+  let u2 = bytes_of(multiply(order, r, w), 32)
+  let gx = constant("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296")
+  let gy = constant("4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")
+  let g = Point { x: to_montgomery(p, gx), y: to_montgomery(p, gy), z: copy(p.one) }
+  let q = Point { x: move x, y: move y, z: copy(p.one) }
+  let both = sum(p, g, q)
+  // u1 G + u2 Q with the two scalars read together
+  var total = infinity(p)
+  for i in 0..32 {
+    var bit = 128
+    for _ in 0..8 {
+      total = twice(p, total)
+      let first = u1.byte(i) / bit % 2 == 1
+      let second = u2.byte(i) / bit % 2 == 1
+      if first && second { total = sum(p, total, both) }
+      else if first { total = sum(p, total, g) }
+      else if second { total = sum(p, total, q) }
+      bit = bit / 2
+    }
+  }
+  if is_zero(total.z) { return false }
+  // x = X / Z^2, then reduced modulo the order (p is below twice the order)
+  var p_minus_two = String.new()
+  match hex.decode_bytes("ffffffff00000001000000000000000000000000fffffffffffffffffffffffd") {
+    Ok(bytes) => { for byte in bytes { p_minus_two.push_byte(byte.to_int()) } }
+    Err(_) => { return false }
+  }
+  let inverse = power(p, total.z, p_minus_two)
+  var affine = from_montgomery(p, multiply(p, total.x, multiply(p, inverse, inverse)))
+  if compare(affine, order.n) >= 0 { affine = subtract(affine, order.n) }
+  return compare(affine, r) == 0
+}

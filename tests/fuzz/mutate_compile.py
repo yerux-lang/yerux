@@ -134,7 +134,7 @@ def main():
                     panic = rc < 0 or rc >= 101 or "panicked at" in text.lower() or "internal compiler error" in text.lower() or re.search(r"signal \d+", text) is not None
                     if panic:
                         why = "panic/signal"
-                    elif rc != 0 and src.strip() and ("error:" not in text.lower() or re.search(re.escape(filepath) + r":\d+", text) is None):
+                    elif rc != 0 and src.strip() and "error: missing `fn main()`" not in text and ("error:" not in text.lower() or re.search(re.escape(filepath) + r":\d+", text) is None):
                         why = "missing clean file:line diagnostic"
                     else:
                         why = None

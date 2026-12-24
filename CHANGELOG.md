@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Experimental, verification only: `std.hash.sha384`/`sha512`, `std.signature` (RSA PKCS#1 v1.5 and PSS, ECDSA P-256;
+  Project Wycheproof vectors) and `std.x509` (a strict DER reader for one certificate; no chain validation).
 - `std.crypto`, Experimental: HKDF-SHA-256, ChaCha20-Poly1305 and X25519, checked against the vectors of RFC 5869,
   8439 and 7748. They are the first step of `docs/DESIGN-TLS.md`; there is no TLS yet.
 - `std.hash`: SHA-256 no longer uses division instructions on its words (their time could depend on the values that
