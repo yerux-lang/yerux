@@ -75,14 +75,22 @@ pkg std.config, func field_opt_int(source: view Config, problems: mut List<Strin
 pkg std.config, func field_opt_string(source: view Config, problems: mut List<String>, section: view String, env_prefix: view String, name: view String) Option<String>
 pkg std.config, func field_string(source: view Config, problems: mut List<String>, section: view String, env_prefix: view String, name: view String) String
 pkg std.config, func load(path: view String) Result<Config, String>
+pkg std.crypto, func chacha20_poly1305_open(key: view String, nonce: view String, aad: view String, sealed: view String) Option<String>
+pkg std.crypto, func chacha20_poly1305_seal(key: view String, nonce: view String, aad: view String, plaintext: view String) String
+pkg std.crypto, func chacha20_xor(key: view String, nonce: view String, counter: Int, data: view String) String
 pkg std.crypto, func constant_time_eq(a: view String, b: view String) Bool
 pkg std.crypto, func hash_password(password: view String) Result<String, io.IoError>
 pkg std.crypto, func hash_password_with(password: view String, iterations: Int) Result<String, io.IoError>
+pkg std.crypto, func hkdf_sha256_expand(prk: view String, info: view String, length: Int) String
+pkg std.crypto, func hkdf_sha256_extract(salt: view String, input: view String) String
 pkg std.crypto, func pbkdf2_sha256(password: view String, salt: view String, iterations: Int, length: Int) String
+pkg std.crypto, func poly1305(key: view String, message: view String) String
 pkg std.crypto, func random_bytes(n: Int) Result<List<UInt8>, io.IoError>
 pkg std.crypto, func random_hex(n: Int) Result<String, io.IoError>
 pkg std.crypto, func sha1(data: view String) String
 pkg std.crypto, func verify_password(password: view String, stored: view String) Bool
+pkg std.crypto, func x25519(private_key: view String, peer_public_key: view String) Option<String>
+pkg std.crypto, func x25519_public_key(private_key: view String) String
 pkg std.csv, func parse(input: view String) List<List<String>>
 pkg std.csv, func parse_checked(input: view String) Result<List<List<String>>, String>
 pkg std.csv, func write(rows: view List<List<String>>) String
