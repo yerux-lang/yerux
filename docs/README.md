@@ -23,7 +23,7 @@ Start here according to what you are doing:
 
 - [CLI](CLI.md) · [developer tools](TOOLS.md) · [language server](LSP.md) · [VS Code extension](../editors/vscode/README.md) · [Windows and targets](WINDOWS.md) · [rendering](RENDERING.md)
 - [Testing](TESTING.md) · [performance](PERF.md) · [robustness](ROBUSTNESS.md) · [panic audit](AUDIT-panics.md) · [real program coverage](REAL_PROGRAMS.md)
-- [Release process](RELEASING.md) · [changelog](../CHANGELOG.md) · [API compatibility snapshot](../api/yerux1.1.txt)
+- [Release process](RELEASING.md) · [changelog](../CHANGELOG.md) · [API compatibility snapshot](../api/yerux3.3.txt)
 
 ## Tutorial book
 

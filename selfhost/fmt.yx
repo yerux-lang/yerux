@@ -331,7 +331,7 @@ fn format_tokens(src: view String, ts: view List<T>) -> String {
     var blank = false
     if in_import && (same(value, "import") || same(value, "type")) { hard = true; in_import = false }
     else if in_import && t.nl > 0 { hard = true; blank = true; in_import = false }
-    if !hard && (multi_close || just_open || pending_hard || top_end || (prev_comment && pd == 0) || (stack.len() > 0 && stack.at(stack.len()-1).multi && (stack.at(stack.len()-1).decl || stack.at(stack.len()-1).lit) && prev >= 0 && sym(src, ts.at(prev), ",") && pd == 0)) { hard = true; blank = top_end || (prev_comment && t.nl >= 2) || (stack.len() > 0 && stack.at(stack.len()-1).multi && prev >= 0 && sym(src, ts.at(prev), ",") && t.nl >= 2) }
+    if !hard && (multi_close || just_open || pending_hard || top_end || (prev_comment && pd == 0) || (stack.len() > 0 && stack.at(stack.len()-1).multi && (stack.at(stack.len()-1).decl || stack.at(stack.len()-1).lit) && prev >= 0 && sym(src, ts.at(prev), ",") && !is_gen_token(src, ts, prev) && pd == 0)) { hard = true; blank = top_end || (prev_comment && t.nl >= 2) || (stack.len() > 0 && stack.at(stack.len()-1).multi && prev >= 0 && sym(src, ts.at(prev), ",") && t.nl >= 2) }
     if !hard && last_closed && !last_closed_lit && stack.len() > 0 && stack.at(stack.len()-1).multi && !close && !sym(src, t, ",") && !sym(src, t, ")") && !sym(src, t, ".") && !(t.k == K.Word && same(value, "else")) { hard = true; blank = t.nl >= 2 }
     var continuation = false
     if !hard && t.nl > 0 && out.len() > 0 && pd == 0 && !closure_params(src, ts, i) {
@@ -390,7 +390,7 @@ fn main() {
     Some(path) => {
       match fs.read_to_string(path) {
         Err(error) => { io.eprintln(error.message); env.exit(1) }
-        Ok(source) => { let formatted = format_source(source); let ignored = io.write_stdout(formatted) }
+        Ok(source) => { let formatted = format_source(source); let _ignored = io.write_stdout(formatted) }
       }
     }
   }

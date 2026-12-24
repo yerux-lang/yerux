@@ -186,6 +186,7 @@ AUX=(
   "lsp_cases|python3 -I tests/lsp_cases.py"
   "cli_help|bash tests/cli_help.sh"
   "lint|bash tests/lint.sh"
+  "fmt_generic_fields|bash tests/fmt_generic_fields.sh"
   "doctests|bash tests/doctests.sh"
   "tokens_dump|bash tests/tokens_dump.sh"
   "dist_selfhost|bash tests/dist_selfhost.sh"

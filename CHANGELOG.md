@@ -8,6 +8,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   8439 and 7748. They are the first step of `docs/DESIGN-TLS.md`; there is no TLS yet.
 - `std.hash`: SHA-256 no longer uses division instructions on its words (their time could depend on the values that
   HMAC and PBKDF2 keep secret). Same results.
+- Fixed: `yerux fmt` split a struct field such as `entries: Map<Int, String>` over two lines, breaking at the comma
+  inside the generic arguments.
+- The public API snapshot is `api/yerux3.3.txt`, and `tests/ci.sh` checks it. `scripts/gen_api.py` read a directory
+  that no longer exists.
 
 ## 3.3.0
 

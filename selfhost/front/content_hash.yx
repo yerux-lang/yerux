@@ -7,7 +7,7 @@ pub fn fnv1a64(source: view String) -> String {
     var rhs = source.byte(i)
     var mixed = 0
     var weight = 1
-    for bit in 0..8 {
+    for _bit in 0..8 {
       if lhs % 2 != rhs % 2 { mixed = mixed + weight }
       lhs = lhs / 2
       rhs = rhs / 2
@@ -17,7 +17,7 @@ pub fn fnv1a64(source: view String) -> String {
   }
   let digits = String.from("0123456789abcdef")
   var reversed = List<Int>.new()
-  for i in 0..16 {
+  for _i in 0..16 {
     reversed.push((checksum % 16).to_int())
     checksum = checksum / 16
   }

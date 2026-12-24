@@ -56,7 +56,6 @@ pub fn read(root: view String) -> Result<manifest.Manifest, String> {
       }
     }
   }
-  return Err("cannot read {file}")
 }
 
 pub fn canonical(source: view String) -> Result<String, String> {
@@ -78,7 +77,6 @@ pub fn canonical(source: view String) -> Result<String, String> {
       return Ok(move result)
     }
   }
-  return Err("cannot resolve {source}")
 }
 
 fn pending(queue: mut List<Request>, root: view String, package: view manifest.Manifest,
@@ -143,7 +141,7 @@ fn pin_source(ctx: view Context, request: view Request) -> Result<git.Pin, Strin
     let joined = join_source(request.owner, edge.source)?
     var location = if host.windows_path(request.owner) { String.from(joined) } else { path.normalize(joined) }
     match canonical(joined) {
-      Err(error) => {}
+      Err(_error) => {}
       Ok(resolved) => { location = move resolved }
     }
     source = host.relative(ctx.root, location)?
@@ -162,7 +160,6 @@ fn accepts_pin(edge: view manifest.Dependency, source: view git.Pin, pin: view g
       return semver.matches(req, version)
     }
   }
-  return false
 }
 
 fn accepts_manifest(edge: view manifest.Dependency, pin: view git.Pin, chosen: view manifest.Manifest) -> Bool {
@@ -172,7 +169,6 @@ fn accepts_manifest(edge: view manifest.Dependency, pin: view git.Pin, chosen: v
     None => { return false }
     Some(version) => { return semver.render(version).eq(chosen.version) }
   }
-  return false
 }
 
 fn add(ctx: view Context, request: view Request, pin: view git.Pin,
@@ -199,7 +195,7 @@ fn branch(ctx: view Context, request: view Request, pin: view git.Pin,
     selected: view List<Selected>, queue: view List<Request>, depth: Int) -> Result<List<Selected>, String> {
   var copy = selected.clone()
   var work = queue.clone()
-  let added = add(ctx, request, pin, copy, work)?
+  let _added = add(ctx, request, pin, copy, work)?
   return solve(ctx, move copy, move work, depth + 1)
 }
 
@@ -258,7 +254,7 @@ fn solve(ctx: view Context, initial: List<Selected>, pending_requests: List<Requ
       continue
     }
     if source.kind == "path" {
-      let added = add(ctx, request, source, selected, queue)?
+      let _added = add(ctx, request, source, selected, queue)?
     } else {
       return git_branch(ctx, request, source, selected, queue, depth)
     }

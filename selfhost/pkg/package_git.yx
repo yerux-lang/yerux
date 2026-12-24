@@ -24,7 +24,6 @@ pub fn call(program: view String, args: view List<String>) -> Result<String, Str
       return Ok(String.from(result.stdout))
     }
   }
-  return Err("cannot execute {program}")
 }
 
 pub struct Pin {
@@ -110,7 +109,6 @@ fn order(left: view String, right: view String) -> Bool {
     }
     None => { return false }
   }
-  return false
 }
 
 pub fn candidates(root: view String, source: view Pin, edge: view package_manifest.Dependency) -> Result<List<Pin>, String> {
@@ -180,16 +178,16 @@ fn fetch(stage: view String, remote: view String, pin: view Pin) -> Result<Strin
   var args = List<String>.new()
   for arg in ["init", "--quiet"] { args.push(String.from(arg)) }
   if pin.rev.len() == 64 { args.push(String.from("--object-format=sha256")) }
-  let initialized = git(stage, args)?
+  let _initialized = git(stage, args)?
   args.clear()
   for arg in ["fetch", "--quiet", "--depth=1", "--no-tags", "--"] { args.push(String.from(arg)) }
   args.push(String.from(remote))
   args.push(String.from(pin.rev))
   if git(stage, args).is_err() {
-    let ignored = args.pop()
+    let _ignored = args.pop()
     if pin.tag.len() > 0 { args.push("refs/tags/{pin.tag}") }
     else { args.push(String.from("HEAD")) }
-    let fetched = git(stage, args)?
+    let _fetched = git(stage, args)?
   }
   args.clear()
   args.push(String.from("rev-parse"))
@@ -233,7 +231,7 @@ pub fn checkout(root: view String, pin: view Pin) -> Result<String, String> {
   let dirs = if windows { host.create_dirs(parent) } else { fs.create_dir_all(parent) }
   match dirs {
     Err(error) => { return Err("cannot create {parent}: {error.message}") }
-    Ok(created) => {}
+    Ok(_created) => {}
   }
   var stage = String.new()
   if windows {
@@ -247,15 +245,15 @@ pub fn checkout(root: view String, pin: view Pin) -> Result<String, String> {
     stage = output.slice(0, output.len() - 1)
   }
   match fetch(stage, url(root, pin), pin) {
-    Err(error) => { let removed = fs.remove_dir_all(stage); return Err(String.from(error)) }
-    Ok(fetched) => {}
+    Err(error) => { let _removed = fs.remove_dir_all(stage); return Err(String.from(error)) }
+    Ok(_fetched) => {}
   }
   match fs.rename(stage, directory) {
     Err(error) => {
-      let removed = fs.remove_dir_all(stage)
+      let _removed = fs.remove_dir_all(stage)
       if !fs.is_dir(directory) { return Err("cannot cache {directory}: {error.message}") }
     }
-    Ok(published) => {}
+    Ok(_published) => {}
   }
   return clean_checkout(directory, pin.rev)
 }

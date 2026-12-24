@@ -49,7 +49,7 @@ The documentation is tested too: every ```` ```yerux ```` block in `docs/GUIDE.m
 ```sh
 tests/doctests.sh                        # all blocks (DOCTEST_FILTER=text narrows)
 python3 scripts/gen_cli_doc.py --check   # CLI reference and book table, without a compiler
-tests/api_check.sh                       # public std.* function signatures against api/yerux1.1.txt
+tests/api_check.sh                       # public std.* function signatures against api/yerux3.3.txt
 tests/fmt.sh                             # formatter: fixed point, idempotence, formatting preserves program tokens
 ```
 

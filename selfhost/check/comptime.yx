@@ -172,19 +172,19 @@ fn list_items(tree: view List<ast.AstNode>, list: Int) -> List<Int> {
 fn scalar(m: mut Machine, tree: view List<ast.AstNode>, program: view Program,
     env: mut Env, node: Int) -> Int {
   let value = eval(m, tree, program, env, node)
-  if value.kind != NUMBER { let ignored = give_up(m) }
+  if value.kind != NUMBER { let _ignored = give_up(m) }
   return value.n
 }
 
 // the slot of the array `node` names, or -1 after reporting why it is not available
 fn array_slot(m: mut Machine, tree: view List<ast.AstNode>, program: view Program, env: view Env, node: Int) -> Int {
   if tree.at(node).tag != "Var" {
-    let ignored = give_up(m)
+    let _ignored = give_up(m)
     return -1
   }
   let at = slot_of(env, program.identities.at(node))
   if at < 0 {
-    let ignored = unsupported(m, node, "the run-time variable `{ast.name_at(tree, node, 0)}`",
+    let _ignored = unsupported(m, node, "the run-time variable `{ast.name_at(tree, node, 0)}`",
       "its value is not known while compiling; only variables defined inside the comptime code are")
     return -1
   }
@@ -194,7 +194,7 @@ fn array_slot(m: mut Machine, tree: view List<ast.AstNode>, program: view Progra
 fn element_set(m: mut Machine, env: mut Env, at: Int, index: Int, site: Int, value: Int) {
   var array = copy_value(env.values.at(at))
   if index < 0 || index >= array.items.len() {
-    let ignored = panics(m, site, "index out of range")
+    let _ignored = panics(m, site, "index out of range")
     return
   }
   array.items.set(index, value)
@@ -374,7 +374,7 @@ fn call(m: mut Machine, tree: view List<ast.AstNode>, program: view Program,
   // after unwinding the statement and loop frames but before popping the call site.
   var result = nothing()
   if flow.result >= 0 { result = eval(m, tree, program, inner, flow.result) }
-  if m.chain.len() > 0 { let done = m.chain.pop() }
+  if m.chain.len() > 0 { let _done = m.chain.pop() }
   return move result
 }
 
@@ -382,7 +382,7 @@ fn evaluable(m: mut Machine, tree: view List<ast.AstNode>, program: view Program
   if !tick(m, node) { return false }
   let ty = program.expressions.at(node)
   if ty == "String" || ty == "Text" || ty == "Float" {
-    let ignored = unsupported(m, node, "a value of this type", "")
+    let _ignored = unsupported(m, node, "a value of this type", "")
     return false
   }
   // narrower and unsigned integers have their own overflow rules: left to run time
@@ -390,7 +390,7 @@ fn evaluable(m: mut Machine, tree: view List<ast.AstNode>, program: view Program
   let untyped = (ty == "?" || ty == "") && tree.at(node).tag == "Call"
   if !untyped && ty != "Int" && ty != "Bool" && ty != "Char" && ty != "nothing" && !ty.starts_with("Int<") &&
       !ty.starts_with("Array<") {
-    let ignored = give_up(m)
+    let _ignored = give_up(m)
     return false
   }
   return true
@@ -435,7 +435,7 @@ fn array_fill(m: mut Machine, tree: view List<ast.AstNode>, program: view Progra
     return give_up(m)
   }
   var items = List<Int>.new()
-  for i in 0..size { items.push(value) }
+  for _i in 0..size { items.push(value) }
   return Value { kind: ARRAY, n: 0, items: move items }
 }
 
@@ -487,7 +487,7 @@ fn assign(m: mut Machine, tree: view List<ast.AstNode>, program: view Program,
       let index = scalar(m, tree, program, env, args.at(0))
       if m.state == RUNNING { element_set(m, env, at, index, args.at(0), value.n) }
     }
-  } else { let ignored = give_up(m) }
+  } else { let _ignored = give_up(m) }
   return plain(NEXT)
 }
 
@@ -510,7 +510,7 @@ fn execute_for(m: mut Machine, tree: view List<ast.AstNode>, program: view Progr
   let iter = ast.child(tree, node, 3)
   let id = program.identities.at(node)
   if tree.at(iter).tag != "IterRange" || id < 0 {
-    let ignored = give_up(m)
+    let _ignored = give_up(m)
     return plain(RETURN)
   }
   var i = scalar(m, tree, program, env, ast.child(tree, iter, 0))
@@ -581,7 +581,7 @@ fn execute_statement(m: mut Machine, tree: view List<ast.AstNode>, program: view
   }
   if tag == "Assign" { return assign(m, tree, program, env, node) }
   if tag == "Expr" {
-    let ignored = eval(m, tree, program, env, ast.child(tree, node, 0))
+    let _ignored = eval(m, tree, program, env, ast.child(tree, node, 0))
     return plain(NEXT)
   }
   if tag == "If" { return execute_if(m, tree, program, env, node) }
@@ -599,6 +599,6 @@ fn execute_statement(m: mut Machine, tree: view List<ast.AstNode>, program: view
     if tree.at(result).tag != "_" { flow.result = result }
     return move flow
   }
-  let ignored = give_up(m)
+  let _ignored = give_up(m)
   return plain(RETURN)
 }

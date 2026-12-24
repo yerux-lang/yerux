@@ -15,7 +15,7 @@ struct Input { bytes: [UInt8; 4096], at: Int, end: Int }
 fn next_byte(input: mut Input) -> Int {
   if input.at == input.end {
     match io.read_stdin_bytes(input.bytes) {
-      Err(error) => { return -1 }
+      Err(_error) => { return -1 }
       Ok(count) => {
         if count == 0 { return -1 }
         input.at = 0
@@ -57,7 +57,7 @@ fn read_message(input: mut Input) -> Option<String> {
   if length < 0 || remaining == 0 { return None }
   var body = String.new()
   body.reserve(length)
-  for i in 0..length {
+  for _i in 0..length {
     let byte = next_byte(input)
     if byte < 0 { return None }
     body.push_byte(byte)
@@ -67,8 +67,8 @@ fn read_message(input: mut Input) -> Option<String> {
 
 fn send(body: view String) -> Bool {
   match io.write_stdout("Content-Length: {body.len()}\r\n\r\n{body}") {
-    Ok(written) => { return true }
-    Err(error) => { return false }
+    Ok(_written) => { return true }
+    Err(_error) => { return false }
   }
 }
 
@@ -162,7 +162,7 @@ fn edit(document: mut Document, change: view json.Value) {
 fn utf16_column(line: view String, column: Int) -> Int {
   var at = 0
   var units = 0
-  for i in 0..column {
+  for _i in 0..column {
     if at >= line.len() { break }
     let size = line.char_size(at)
     at = at + size
@@ -241,7 +241,7 @@ fn lex_source(stages: view String, work: view String, source: view String) -> Op
   args.push(String.from("--positioned"))
   args.push(String.from("--columns"))
   match process.run(host.stage(stages, "lexer"), args) {
-    Err(error) => { return None }
+    Err(_error) => { return None }
     Ok(output) => { return Some(move output) }
   }
 }
@@ -259,7 +259,7 @@ fn syntax(stages: view String, work: view String, source: view String) -> Option
   args.push(String.from(tokens))
   args.push(String.from("--build"))
   match process.run(host.stage(stages, "parser"), args) {
-    Err(error) => { return None }
+    Err(_error) => { return None }
     Ok(output) => {
       if output.status.code != 0 { return Some(diagnostic_rows(output.stdout, source, "")) }
       return Some(String.new())
@@ -340,7 +340,7 @@ fn check_document(stages: view String, work: view String, document: view Documen
             return Some(diagnostic_rows(output.stdout, document.source, filename))
           }
         }
-        Err(error) => {}
+        Err(_error) => {}
       }
     }
   }
@@ -369,7 +369,7 @@ fn token_offset(fields: view List<String>, lines: view List<String>) -> Int {
   for i in 0..(line - 1) { offset = offset + lines.at(i).len() + 1 }
   let text = lines.at(line - 1)
   var at = 0
-  for i in 1..column {
+  for _i in 1..column {
     if at >= text.len() { break }
     at = at + text.char_size(at)
   }
@@ -585,7 +585,7 @@ fn imported_location(document: view Document, documents: view List<Document>, mo
           if output.status.code != 0 { return String.from("null") }
           String.from(output.stdout)
         }
-        Err(error) => { return String.from("null") }
+        Err(_error) => { return String.from("null") }
       }
       for open in documents {
         match document_filename(open.uri) {
@@ -600,7 +600,7 @@ fn imported_location(document: view Document, documents: view List<Document>, mo
             dependencies: List<String>.new(), diagnostics: String.new() }
           return exported_location(loaded, name, stages, work)
         }
-        Err(error) => {}
+        Err(_error) => {}
       }
     }
     None => {}
@@ -637,7 +637,7 @@ fn binding_location(document: view Document, tokens: view String, name: view Str
   args.push(move token_file)
   args.push(String.from("--bindings"))
   match process.run(host.stage(stages, "parser"), args) {
-    Err(error) => {}
+    Err(_error) => {}
     Ok(output) => {
       if output.status.code != 0 { return String.from("null") }
       let tree = ast.decode(String.from(output.stdout))
@@ -779,7 +779,7 @@ fn fill_scope(sc: mut Scope, stages: view String, work: view String, raw: view S
   args.push(String.from(token_file))
   args.push(String.from("--bindings"))
   match process.run(host.stage(stages, "parser"), args) {
-    Err(error) => {}
+    Err(_error) => {}
     Ok(output) => {
       if output.status.code != 0 { return }
       let tree = ast.decode(String.from(output.stdout))
@@ -856,10 +856,10 @@ fn analyze_source(stages: view String, work: view String, source: view String) -
       if output.status.code != 0 { return None }
       let toks = lex_tokens(source, output.stdout)
       var flat = List<Sym>.new()
-      let unused = collect_symbols(toks, source, 0, toks.len(), 0, flat, -1)
+      let _unused = collect_symbols(toks, source, 0, toks.len(), 0, flat, -1)
       var sc = Scope { token_binding: List<Int>.new(), decl_token: List<Int>.new(), is_param: List<Bool>.new(),
         names: List<String>.new(), identities: List<Int>.new(), tags: List<String>.new() }
-      for i in 0..toks.len() { sc.token_binding.push(-1) }
+      for _i in 0..toks.len() { sc.token_binding.push(-1) }
       fill_scope(sc, stages, work, output.stdout, toks, source.split("\n"))
       var aliases = List<String>.new()
       var modules = List<String>.new()
@@ -1319,7 +1319,7 @@ fn import_target(document: view Document, module: view String, stages: view Stri
       args.push(String.from(module))
       match process.run(host.stage(stages, "yerux-self"), args) {
         Ok(output) => { if output.status.code == 0 { return String.from(output.stdout) } }
-        Err(error) => {}
+        Err(_error) => {}
       }
     }
     None => {}
@@ -1588,7 +1588,7 @@ fn module_source_ide(documents: view List<Document>, document: view Document, mo
     if !fs.is_file(file) { return None }
     match fs.read_to_string(file) {
       Ok(text) => { return analyze_source(stages, work, text) }
-      Err(error) => { return None }
+      Err(_error) => { return None }
     }
   }
   let target = import_target(document, module, stages)
@@ -1601,7 +1601,7 @@ fn module_source_ide(documents: view List<Document>, document: view Document, mo
   }
   match fs.read_to_string(target) {
     Ok(text) => { return analyze_source(stages, work, text) }
-    Err(error) => { return None }
+    Err(_error) => { return None }
   }
 }
 
@@ -1614,7 +1614,7 @@ fn module_names(importer_dir: view String, stages: view String, prefix: view Str
           if entry.ends_with(".yx") && !entry.starts_with("_") { names.push(String.from(entry.slice(0, entry.len() - 3))) }
         }
       }
-      Err(error) => {}
+      Err(_error) => {}
     }
   } else if prefix.len() == 0 {
     names.push(String.from("std"))
@@ -1624,7 +1624,7 @@ fn module_names(importer_dir: view String, stages: view String, prefix: view Str
           if entry.ends_with(".yx") { names.push(String.from(entry.slice(0, entry.len() - 3))) }
         }
       }
-      Err(error) => {}
+      Err(_error) => {}
     }
   }
   names.sort()
@@ -1933,7 +1933,7 @@ fn types_of(source: view String, uri: view String, documents: view List<Document
       args.push(String.from(buffer))
       if !append_overlays(args, work, filename, documents) { return None }
       match process.run(host.stage(stages, "yerux-self"), args) {
-        Err(error) => { return None }
+        Err(_error) => { return None }
         Ok(output) => {
           if output.status.code != 0 && output.status.code != 1 { return None }
           var info = TypeInfo { bindings: List<BindingType>.new(), sigs: List<MemberSig>.new() }
@@ -2092,7 +2092,7 @@ fn hover_answer(params: view json.Value, documents: view List<Document>, stages:
   var uri = String.new()
   var line = -1
   var character = -1
-  var source = String.new()
+  var _source = String.new()
   match request_target(params, documents, stages, work, uri, line, character) {
     None => { return String.from("null") }
     Some(ide) => {
@@ -2236,7 +2236,7 @@ fn code_actions_answer(params: view json.Value, documents: view List<Document>, 
       if end < 0 { continue }
       let name = String.from(tail.slice(0, end))
       match fs.read_dir(path.join(stages, "runtime/std")) {
-        Err(error) => {}
+        Err(_error) => {}
         Ok(entries) => {
           var modules = List<String>.new()
           for entry in entries { if entry.ends_with(".yx") && !entry.starts_with("_") { modules.push(String.from(entry.slice(0, entry.len() - 3))) } }
@@ -2244,7 +2244,7 @@ fn code_actions_answer(params: view json.Value, documents: view List<Document>, 
           for stem in modules {
             let module = "std.{stem}"
             match fs.read_to_string(path.join(path.join(stages, "runtime/std"), "{stem}.yx")) {
-              Err(error) => { continue }
+              Err(_error) => { continue }
               Ok(text) => {
                 var exports = false
                 for row in text.split("\n") { if row.trim_start().starts_with("pub fn {name}(") { exports = true } }
@@ -2537,7 +2537,7 @@ fn formatting(id: view String, params: view json.Value, documents: view List<Doc
         let text = json.quote(output.stdout)
         return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":{last},\"character\":{column}}}}},\"newText\":{text}}}]}}"
       }
-      Err(error) => { return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":[]}}" }
+      Err(_error) => { return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":[]}}" }
     }
   }
   return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":[]}}"
@@ -2783,7 +2783,7 @@ fn update_document(method: view String, metadata: view json.Value, params: view 
     if documents.at(i).uri == uri { at = i; break }
   }
   if method == "textDocument/didClose" {
-    if at >= 0 { let removed = documents.remove(at) }
+    if at >= 0 { let _removed = documents.remove(at) }
     return publish(uri, "") && refresh_importers(documents, uri, stages, work)
   }
   if method == "textDocument/didOpen" {
@@ -2931,7 +2931,7 @@ fn serve(rx: view Receiver<Frame>, stages: view String, work: view String) -> In
           _ => {}
         }
       }
-      Err(error) => {}
+      Err(_error) => {}
     }
   }
   if shutdown { return 0 }
@@ -2949,7 +2949,7 @@ fn run(stages: view String, work: view String) -> Int {
         match move frame {
           Some(raw) => { if !tx.send(Frame { body: move raw, eof: false }) { break } }
           None => {
-            let ignored = tx.send(Frame { body: String.new(), eof: true })
+            let _ignored = tx.send(Frame { body: String.new(), eof: true })
             break
           }
         }
@@ -2958,7 +2958,7 @@ fn run(stages: view String, work: view String) -> Int {
     }
     result = serve(rx, stages, work)
     // the reader may still be blocked in a read: end the process from here
-    let removed = fs.remove_dir_all(work)
+    let _removed = fs.remove_dir_all(work)
     io.exit(result)
   }
   return result
@@ -2968,7 +2968,7 @@ fn main() {
   let executable = host.executable()
   let stages = match move executable {
     Ok(file) => host.parent(file)
-    Err(error) => { io.exit(1); return }
+    Err(_error) => { io.exit(1); return }
   }
   var args = List<String>.new()
   args.push(String.from("-d"))
@@ -2980,12 +2980,12 @@ fn main() {
     return
   }
   match process.run("mktemp", args) {
-    Err(error) => { io.exit(1) }
+    Err(_error) => { io.exit(1) }
     Ok(output) => {
       if output.status.code != 0 { io.exit(1); return }
       let work = output.stdout.trim_end()
       let status = run(stages, work)
-      let removed = fs.remove_dir_all(work)
+      let _removed = fs.remove_dir_all(work)
       io.exit(status)
     }
   }

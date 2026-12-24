@@ -24,9 +24,8 @@ fn package_command(command: view String, update: Bool) -> Result<Int, String> {
   if locked { return finish_lock(root, manifest, selected, old, true) }
   match io.write_stdout(resolver.render(manifest, selected)) {
     Err(error) => { return Err(String.from(error.message)) }
-    Ok(written) => { return Ok(0) }
+    Ok(_written) => { return Ok(0) }
   }
-  return Err(String.from("cannot write package lock"))
 }
 
 fn main() {
@@ -74,15 +73,15 @@ fn graph_row(out: mut String, package: view package_manifest.Manifest, root: vie
 
 fn replace_file(temp: view String, destination: view String, data: view String, windows: Bool) -> Result<Int, io.IoError> {
   var output = fs.create(temp)?
-  let written = output.write_str(data)?
+  let _written = output.write_str(data)?
   if !windows {
     match fs.metadata(destination) {
-      Err(error) => {}
-      Ok(info) => { let permissions = fs.set_permissions(temp, info.mode)? }
+      Err(_error) => {}
+      Ok(info) => { let _permissions = fs.set_permissions(temp, info.mode)? }
     }
   }
-  let synced = output.sync()?
-  let closed = fs.close(move output)?
+  let _synced = output.sync()?
+  let _closed = fs.close(move output)?
   return fs.rename(temp, destination)
 }
 
@@ -101,8 +100,8 @@ fn publish(root: view String, file: view String, data: view String) -> Result<In
   }
   let temp = path.join(directory, "new")
   let result = replace_file(temp, path.join(root, file), data, windows)
-  if result.is_err() { let removed = fs.remove_file(temp) }
-  let removed = fs.remove_dir(directory)
+  if result.is_err() { let _removed = fs.remove_file(temp) }
+  let _removed = fs.remove_dir(directory)
   return result.map_err(|error| "cannot publish {file}: {error.message}")
 }
 
@@ -128,7 +127,6 @@ fn read_lock(root: view String, locked: Bool) -> Result<String, String> {
       return Ok(move normalized)
     }
   }
-  return Err(String.from("cannot read yerux.lock"))
 }
 
 fn finish_lock(root: view String, package: view package_manifest.Manifest, selected: view List<resolver.Selected>,
@@ -150,19 +148,18 @@ fn package_lock(root: view String, enabled: Bool) -> Result<Option<host.ProjectL
 
 fn project_graph(input: view String, locked: Bool, preview: Bool) -> Result<Int, String> {
   let root = resolver.canonical(input)?
-  let guard = package_lock(root, !preview)?
+  let _guard = package_lock(root, !preview)?
   let package = resolver.read(root)?
   let old = read_lock(root, locked)?
   let selected = resolver.resolve(root, package, old, locked)?
-  if !preview { let finished = finish_lock(root, package, selected, old, locked)? }
+  if !preview { let _finished = finish_lock(root, package, selected, old, locked)? }
   var rows = String.new()
   graph_row(rows, package, root)
   for entry in selected { graph_row(rows, entry.manifest, entry.directory) }
   match io.write_stdout(rows) {
     Err(error) => { return Err(String.from(error.message)) }
-    Ok(written) => { return Ok(0) }
+    Ok(_written) => { return Ok(0) }
   }
-  return Err(String.from("cannot write package graph"))
 }
 
 fn is_manifest_command(command: view String) -> Bool {
@@ -202,7 +199,7 @@ fn manifest_command(args: view List<String>) -> Result<Int, String> {
     return new_project(project_path(cwd)?)
   }
   let root = resolver.canonical(".")?
-  let guard = package_lock(root, true)?
+  let _guard = package_lock(root, true)?
   if command == "add" { return add_dependency(args) }
   if command == "remove" {
     if args.len() != 3 || args.at(2).starts_with("-") { return Err(String.from(usage)) }
@@ -238,7 +235,7 @@ fn write_new(file: view String, data: view String) -> Result<Int, String> {
   let written = output.write_str(data)
   let closed = fs.close(move output)
   if written.is_err() || closed.is_err() {
-    let removed = fs.remove_file(file)
+    let _removed = fs.remove_file(file)
   }
   let count = written.map_err(|error| String.from(error.message))?
   return closed.map_err(|error| String.from(error.message))
@@ -254,15 +251,14 @@ fn new_project(root: view String) -> Result<Int, String> {
   }
   let src = project_dirs(path.join(root, "src")).map_err(|error| String.from(error.message))?
   let tests = project_dirs(path.join(root, "tests")).map_err(|error| String.from(error.message))?
-  let program = write_new(main, "fn main() {{\n  print(\"Hello from Yerux!\")\n}}\n")?
+  let _program = write_new(main, "fn main() {{\n  print(\"Hello from Yerux!\")\n}}\n")?
   match write_new(manifest, "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n") {
     Err(error) => {
-      let removed = fs.remove_file(main)
+      let _removed = fs.remove_file(main)
       return Err(String.from(error))
     }
-    Ok(written) => { print("created project: {root}"); return Ok(0) }
+    Ok(_written) => { print("created project: {root}"); return Ok(0) }
   }
-  return Err("cannot create project {root}")
 }
 
 struct AddOptions {
@@ -307,7 +303,7 @@ fn add_options(args: view List<String>) -> Result<AddOptions, String> {
 
 fn read_manifest(root: view String) -> Result<String, String> {
   let old = fs.read_to_string(path.join(root, "yerux.toml")).map_err(|error| "cannot read yerux.toml: {error.message}")?
-  let original = package_manifest.parse(old)?
+  let _original = package_manifest.parse(old)?
   return Ok(move old)
 }
 
@@ -315,7 +311,7 @@ fn resolve_edit(root: view String, old: view String, updated: view String) -> Re
   let package = package_manifest.parse(updated)?
   let lock = read_lock(root, false)?
   let selected = resolver.resolve(root, package, lock, false)?
-  let published = edit(root, old, updated, package, selected, lock)?
+  let _published = edit(root, old, updated, package, selected, lock)?
   return Ok(move selected)
 }
 
@@ -323,7 +319,7 @@ fn remove_dependency(name: view String) -> Result<Int, String> {
   let root = resolver.canonical(".")?
   let old = read_manifest(root)?
   let updated = package_manifest.edit_dependency(old, name, Option<String>.None)?
-  let selected = resolve_edit(root, old, updated)?
+  let _selected = resolve_edit(root, old, updated)?
   print("removed {name}")
   return Ok(0)
 }
@@ -332,20 +328,19 @@ fn remove_dependency(name: view String) -> Result<Int, String> {
 fn edit(root: view String, old: view String, updated: view String, package: view package_manifest.Manifest,
     selected: view List<resolver.Selected>, lock: view String) -> Result<Int, String> {
   let changed = !old.eq(updated)
-  if changed { let published = publish(root, "yerux.toml", updated)? }
+  if changed { let _published = publish(root, "yerux.toml", updated)? }
   match finish_lock(root, package, selected, lock, false) {
     Ok(status) => { return Ok(status) }
     Err(error) => {
       if changed {
         match publish(root, "yerux.toml", old) {
           Err(restore) => { return Err("{error}. Restoring yerux.toml failed: {restore}") }
-          Ok(restored) => {}
+          Ok(_restored) => {}
         }
       }
       return Err(String.from(error))
     }
   }
-  return Err(String.from("cannot update package files"))
 }
 
 fn add_dependency(args: view List<String>) -> Result<Int, String> {

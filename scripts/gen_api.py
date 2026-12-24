@@ -37,8 +37,10 @@ def declarations(path):
 
 def generate():
     rows = []
-    for path in sorted((ROOT / "src" / "std").glob("*.yx")):
+    for path in sorted((ROOT / "stdlib" / "std").glob("*.yx")):
         rows.extend(declarations(path))
+    if not rows:
+        raise SystemExit("gen_api: no public functions found under stdlib/std")
     return HEADER + "\n".join(sorted(rows)) + "\n"
 
 
