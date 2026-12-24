@@ -9,7 +9,7 @@ usage: tests/lsp_cases.py [CASE ...]      (default: all)    YERUX_BIN=/path/to/y
 A case that the selfhost server does not satisfy yet is listed in KNOWN with the reason; it is reported and does not fail the
 run, and a known case that starts to pass is reported so that it is removed from the list.
 """
-import json, os, re, subprocess, sys, threading, queue, time
+import json, os, re, shutil, subprocess, sys, tempfile, threading, queue, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
@@ -653,6 +653,169 @@ def semantic_tokens_classify_names():
                                 ((43, 18), ("function", 0), "apply(..)"), ((20, 15), ("type", 2), "Int is a library type"),
                                 ((25, 4), ("keyword", 0), "match")]:
         check(kind(l, col) == want, f"{why}: ({l},{col}) is {kind(l, col)}, want {want}")
+    c.finish()
+
+
+WORKSPACE = f"{ROOT}/tests/lsp/workspace"
+
+
+def workspace_client(root=WORKSPACE):
+    c = Client()
+    params = "{}" if root is None else json.dumps({"rootUri": "file://" + root})
+    r = c.request("initialize", params)
+    check('"workspaceSymbolProvider":true' in r and '"inlayHintProvider":true' in r, r)
+    return c
+
+
+def open_file(c, name, root=WORKSPACE):
+    path = f"{root}/src/{name}"
+    uri = "file://" + path
+    c.open(uri, open(path).read())
+    return uri
+
+
+def places(r):
+    """(file name, line, character) of every location of an answer"""
+    result = json.loads(r)["result"]
+    if isinstance(result, dict):
+        result = [result]
+    return sorted((x["uri"].rsplit("/", 1)[1], x["range"]["start"]["line"], x["range"]["start"]["character"]) for x in result or [])
+
+
+def references(c, uri, line, ch, declared=True):
+    return places(c.request("textDocument/references", json.dumps({"textDocument": {"uri": uri},
+        "position": {"line": line, "character": ch}, "context": {"includeDeclaration": declared}})))
+
+
+def apply_edits(text, edits):
+    lines = text.split("\n")
+
+    def offset(p):
+        return sum(len(x) + 1 for x in lines[:p["line"]]) + p["character"]
+    for e in sorted(edits, key=lambda e: offset(e["range"]["start"]), reverse=True):
+        a, b = offset(e["range"]["start"]), offset(e["range"]["end"])
+        text = text[:a] + e["newText"] + text[b:]
+    return text
+
+
+@case
+def lsp_definition_crosses_files():
+    c = workspace_client()
+    main = open_file(c, "main.yx")
+    for (line, ch), want in [((4, 22), ("geometry.yx", 15, 7)), ((5, 29), ("geometry.yx", 6, 7)),
+                             ((6, 21), ("geometry.yx", 10, 7)), ((5, 24), ("geometry.yx", 0, 11))]:
+        got = places(c.at("textDocument/definition", main, line, ch))
+        check(got == [want], f"definition at {line}:{ch} is {got}, want {want}")
+    c.finish()
+
+
+@case
+def lsp_references_include_closed_files():
+    c = workspace_client()
+    geometry = open_file(c, "geometry.yx")
+    want = [("geometry.yx", 15, 7), ("main.yx", 4, 21), ("report.yx", 4, 23)]
+    got = references(c, geometry, 15, 8)
+    check(got == want, f"references of double: {got}")
+    got = references(c, geometry, 15, 8, declared=False)
+    check(got == want[1:], f"without the declaration: {got}")
+    got = references(c, geometry, 6, 12)
+    check(got == [("geometry.yx", 6, 7), ("main.yx", 5, 28), ("report.yx", 3, 26)], f"references of Rect.square: {got}")
+    main = open_file(c, "main.yx")
+    got = references(c, main, 4, 22)
+    check(got == want, f"from a use through the alias: {got}")
+    c.finish()
+
+
+@case
+def lsp_references_without_a_workspace_stay_in_the_file():
+    c = workspace_client(None)
+    geometry = open_file(c, "geometry.yx")
+    got = references(c, geometry, 15, 8)
+    check(got == [("geometry.yx", 15, 7)], got)
+    c.finish()
+
+
+@case
+def lsp_workspace_symbols():
+    c = workspace_client()
+
+    def query(text):
+        result = json.loads(c.request("workspace/symbol", json.dumps({"query": text})))["result"]
+        return sorted((x["name"], x["containerName"], x["location"]["uri"].rsplit("/", 1)[1]) for x in result)
+    got = query("DESC")
+    check(got == [("describe", "", "report.yx")], got)
+    got = query("are")
+    check(got == [("area", "impl Rect", "geometry.yx"), ("square", "impl Rect", "geometry.yx")]
+          or got == [("area", "Rect", "geometry.yx"), ("square", "Rect", "geometry.yx")], got)
+    check(len(query("")) >= 8, query(""))
+    path = f"{WORKSPACE}/src/report.yx"
+    c.open("file://" + path, open(path).read().replace("describe", "summary"))
+    check(query("desc") == [] and query("summ") == [("summary", "", "report.yx")], "the open buffer wins over the file")
+    c.finish()
+
+
+@case
+def lsp_rename_edits_closed_files():
+    with tempfile.TemporaryDirectory() as temp:
+        root = os.path.join(os.path.realpath(temp), "ws")
+        shutil.copytree(WORKSPACE, root)
+        c = workspace_client(root)
+        geometry = open_file(c, "geometry.yx", root)
+        r = json.loads(c.request("textDocument/rename", json.dumps({"textDocument": {"uri": geometry},
+            "position": {"line": 15, "character": 8}, "newName": "twice"})))
+        changes = r["result"]["changes"]
+        check(sorted(u.rsplit("/", 1)[1] for u in changes) == ["geometry.yx", "main.yx", "report.yx"], r)
+        for uri, edits in changes.items():
+            path = uri[len("file://"):]
+            text = open(path).read()
+            with open(path, "w") as f:
+                f.write(apply_edits(text, edits))
+        c.finish()
+        done = subprocess.run([Y, "check", f"{root}/src/main.yx"], capture_output=True, text=True)
+        check(done.returncode == 0, done.stdout + done.stderr)
+
+
+@case
+def lsp_inlay_hints_show_checked_types():
+    c = workspace_client()
+    uri = "file:///tmp/yerux_lsp_test_hints.yx"
+    c.open(uri, 'fn main() {\n    let count = 2\n    var names = List<String>.new()\n    let typed: Int = count\n    names.push("a")\n    print(typed + names.len())\n}\n')
+    r = json.loads(c.request("textDocument/inlayHint", json.dumps({"textDocument": {"uri": uri},
+        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 9, "character": 0}}})))
+    got = [(h["position"]["line"], h["position"]["character"], h["label"]) for h in r["result"]]
+    check(got == [(1, 13, ": Int"), (2, 13, ": List<String>")], got)
+    main = open_file(c, "main.yx")
+    r = json.loads(c.request("textDocument/inlayHint", json.dumps({"textDocument": {"uri": main},
+        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 20, "character": 0}}})))
+    got = [h["label"] for h in r["result"]]
+    check(got == [": Int", ": Rect", ": Int"], got)
+    r = c.at("textDocument/hover", main, 5, 9)
+    check("let box: Rect" in r, r)
+    r = json.loads(c.request("textDocument/inlayHint", json.dumps({"textDocument": {"uri": uri},
+        "range": {"start": {"line": 2, "character": 0}, "end": {"line": 2, "character": 9}}})))
+    check(len(r["result"]) == 1, r)
+    c.finish()
+
+
+@case
+def lsp_lint_quick_fixes_remove_unused_code():
+    c = Client()
+    init(c)
+    uri = "file:///tmp/yerux_lsp_test_fixes.yx"
+    text = ('import std.path\nimport std.env\n\nfn size() -> Int { return 3 }\n\nfn main() {\n    let spare = 1\n'
+            '    let made = size()\n    print(env.get_or("X", "y"))\n}\n')
+    published = json.loads(c.open(uri, text))["params"]["diagnostics"]
+    check(len(published) == 3, published)
+    r = json.loads(c.request("textDocument/codeAction", json.dumps({"textDocument": {"uri": uri},
+        "range": published[0]["range"], "context": {"diagnostics": published}})))["result"]
+    titles = sorted(a["title"] for a in r)
+    check(titles == ["Remove unused import std.path", "Remove unused variable spare", "Rename made to _made",
+                     "Rename spare to _spare"], titles)
+    edits = [e for a in r if a["title"] != "Rename spare to _spare" for e in a["edit"]["changes"][uri]]
+    fixed = apply_edits(text, edits)
+    check("std.path" not in fixed and "spare" not in fixed and "let _made = size()" in fixed, fixed)
+    d = c.change(uri, fixed)
+    check('"diagnostics":[]' in d, d)
     c.finish()
 
 

@@ -1,0 +1,50 @@
+// The `.yx` files of a workspace folder, for the language server.
+import std.fs
+import std.path
+
+fn skipped(name: view String) -> Bool {
+  return name.starts_with(".") || name == "target" || name == "node_modules"
+}
+
+// Appends the sources under `root` to `out`. Symbolic links are not followed. False when a limit left files out:
+// more than `limit` sources, a source over 1 MiB, or a directory nested too deeply.
+pub fn source_files(root: view String, limit: Int, out: mut List<String>) -> Bool {
+  var complete = true
+  var pending = List<String>.new()
+  var depths = List<Int>.new()
+  pending.push(String.from(root))
+  depths.push(0)
+  var next = 0
+  while next < pending.len() {
+    let dir = String.from(pending.at(next))
+    let depth = depths.at(next)
+    next = next + 1
+    match fs.read_dir(dir) {
+      Err(_error) => {}
+      Ok(names) => {
+        for name in names {
+          if skipped(name) { continue }
+          let full = path.join(dir, name)
+          match fs.symlink_metadata(full) {
+            Err(_error) => {}
+            Ok(info) => {
+              match info.kind {
+                Dir => {
+                  if depth < 16 && pending.len() < limit { pending.push(String.from(full)); depths.push(depth + 1) }
+                  else { complete = false }
+                }
+                File => {
+                  if !name.ends_with(".yx") { continue }
+                  if out.len() >= limit || info.size > 1048576 { complete = false; continue }
+                  out.push(String.from(full))
+                }
+                _ => {}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return complete
+}

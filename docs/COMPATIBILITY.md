@@ -57,6 +57,7 @@ behaviour while the API, grammar, output format or backend support is still subj
 | `const` items and `comptime` expressions (SPEC 8.1-8.2) | Stable | tests/comptime_basic.yx, tests/const_item_basic.yx, tests/e2201_const_does_not_hide_syntax.yx |
 | `comptime fn`, `comptime for/if`, reflection, comptime allocators | Not yet available | SPEC 10 |
 | Effect system; manifest capabilities; compile-time capability checks; `ffi`/`threads` capabilities | Not yet available | [CAPABILITIES.md](CAPABILITIES.md) status table |
+| Language server: workspace-wide definition, references and rename, `workspace/symbol`, inlay hints, lint quick fixes | Experimental | tests/lsp_cases.py (`lsp_*`); limits in [LSP.md](LSP.md#project-wide-features-experimental) |
 | Module objects `.yxo` (`yerux obj`) | Experimental | tests/modobj.sh. The format carries sources and hashes and is still tied to the compiler version ([MODULE_OBJECT.md](MODULE_OBJECT.md)) |
 
 Specific feature levels apply to their syntax. When a syntax form is promoted to Stable, add
