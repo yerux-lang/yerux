@@ -183,6 +183,8 @@ pkg std.hash, func sha256(s: view String) String
 pkg std.hash, func sha256_bytes(bytes: view [UInt8]) String
 pkg std.hash, func sha256_compress(state: mut [Int; 8], w: mut [Int; 64]) ()
 pkg std.hash, func sha256_start() [Int; 8]
+pkg std.hash, func sha384(s: view String) String
+pkg std.hash, func sha512(s: view String) String
 pkg std.hex, func decode(s: view String) Result<String, String>
 pkg std.hex, func decode_bytes(s: view String) Result<List<UInt8>, String>
 pkg std.hex, func encode(s: view String) String
@@ -388,6 +390,9 @@ pkg std.regex, func find_all(pattern: view String, text: view String) List<Strin
 pkg std.regex, func is_match(pattern: view String, text: view String) Bool
 pkg std.regex, func replace(pattern: view String, text: view String, replacement: view String) String
 pkg std.regex, func split(pattern: view String, text: view String) List<String>
+pkg std.signature, func ecdsa_p256_verify(public_key: view String, hash_name: view String, message: view String, signature: view String) Bool
+pkg std.signature, func rsa_pkcs1_verify(modulus: view String, exponent: view String, hash_name: view String, message: view String, signature: view String) Bool
+pkg std.signature, func rsa_pss_verify(modulus: view String, exponent: view String, hash_name: view String, message: view String, signature: view String) Bool
 pkg std.sort, func binary_search<T: Ordered>(l: view List<T>, x: view T) Result<Int, Int>
 pkg std.sort, func binary_search_by<T>(l: view List<T>, probe: view fn(view T) -> Int) Result<Int, Int>
 pkg std.sort, func dedup<T: Equal>(l: mut List<T>) ()
@@ -537,3 +542,5 @@ pkg std.validation, func new() Errors
 pkg std.websocket, func accept_key(key: view String) String
 pkg std.websocket, func connect(addr: view net.SocketAddr, path: view String, headers: view List<String>, timeout_ms: Int) Result<Socket, String>
 pkg std.websocket, func server_end(conn: net.TcpStream, early: view String, largest: Int, write_timeout_ms: Int, stop: Shared<Atomic<Bool>>) Socket
+pkg std.x509, func parse(der: view String) Result<Certificate, String>
+pkg std.x509, func signature_verifies(certificate: view Certificate, issuer: view Certificate) Bool

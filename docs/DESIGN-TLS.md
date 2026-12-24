@@ -1,7 +1,7 @@
 # TLS written in Yerux: feasibility and design
 
-**Status: Experimental. There is no TLS yet.** Phase 1 (below) adds primitives to `std.crypto`; nothing speaks TLS
-and nothing here has had an independent security review.
+**Status: Experimental. There is no TLS yet.** The phases done so far add primitives, signature verification and a
+certificate reader; nothing speaks TLS and nothing here has had an independent security review.
 
 [TLS_PLAN.md](TLS_PLAN.md) recommends binding the system's TLS library for anything that faces a network, and that
 recommendation stands. This document answers a different question: what it takes to write TLS 1.3 in Yerux, and
@@ -26,11 +26,12 @@ which parts can be done safely.
 | SHA-1 | `std.crypto`; not for TLS |
 | HKDF-SHA-256, ChaCha20, Poly1305, ChaCha20-Poly1305, X25519 | `std.crypto`, **phase 1** |
 | HKDF-Expand-Label and the TLS 1.3 key schedule | missing |
-| SHA-384, SHA-512 | missing |
-| RSA PKCS#1 v1.5 and PSS verification, ECDSA P-256 verification (big integers) | missing |
+| SHA-384, SHA-512 | `std.hash`, **phase 2** |
+| RSA PKCS#1 v1.5 and PSS verification, ECDSA P-256 verification | `std.signature`, **phase 2** |
 | Ed25519, ECDSA signing, RSA signing | missing |
 | AES-GCM, P-256 key exchange | missing (see above) |
-| DER and X.509 parsing, chain building, name checks, system trust store | missing |
+| DER and X.509 parsing of one certificate, check of one signature | `std.x509`, **phase 3** |
+| Chain building and validation, name checks, system trust store | missing |
 | Record layer, handshake, alerts, SNI, ALPN | missing |
 
 ## Minimum scope
@@ -51,8 +52,10 @@ and X25519, but that has to be measured, not assumed.
   into a division instruction, whose time depends on the value: the primitives and SHA-256 use `__and` instead.
 - `build --direct` emits division instructions for these operations: **not constant time**. Only the default
   x86-64 backend was inspected (disassembly, by hand). AArch64 was not.
-- Nothing in the toolchain checks this. A change in code generation could silently break it. Phase 2 must add a
-  test that fails on a division instruction in these functions.
+- `tests/const_time.sh` fails if the functions of `std.hash` and `std.crypto` that handle secrets hold a division
+  instruction (x86-64, default backend). It does not detect secret-dependent branches or addresses.
+- `std.signature` and `std.x509` handle only public data and are **not** constant time. Their arithmetic must not be
+  reused for signing or key exchange.
 - Multiplication is assumed to take constant time, which is not true on every processor.
 
 **Secrets in memory.** Keys and shared secrets live in `String`s that are not wiped when freed.
@@ -77,9 +80,9 @@ one uniform alert on decryption failure; limits on handshake size and time.
 | Phase | Content | Done when |
 | --- | --- | --- |
 | 1 (done) | HKDF, ChaCha20-Poly1305, X25519 | RFC 5869, 8439 and 7748 vectors: `tests/std_crypto_tls.yx` |
-| 2 | key schedule, record layer, automatic check for division instructions | RFC 8448 traces |
-| 3 | SHA-384/512, RSA and ECDSA P-256 verification | NIST and Project Wycheproof vectors |
-| 4 | DER, X.509, chain and name validation | a test authority with good and bad chains; fuzzing |
+| 2 (done) | SHA-384/512, RSA and ECDSA P-256 verification, check for division instructions | NIST examples, Project Wycheproof: `tests/std_signature.yx`, `tests/const_time.sh` |
+| 3 (done) | DER and X.509 reader for one certificate | certificates from an independent implementation and hostile encodings: `tests/std_x509.yx` |
+| 4 | key schedule, record layer, chain and name validation | RFC 8448 traces; a test authority with good and bad chains; fuzzing |
 | 5 | client handshake as `std.tls`, Experimental | interoperability with independent servers; negative tests |
 | 6 | decide on a server | independent review of phases 1 to 5 first |
 
@@ -105,3 +108,23 @@ Keys are 32 bytes and nonces 12; another size is a panic (a mistake in the progr
 
 With `build --direct`, the local arrays of the field arithmetic live in the stack frame, so repeated X25519
 operations do not grow the memory. That backend still never frees other heap values (strings, lists, structs).
+
+## Phase 2 and 3 API
+
+```
+hash.sha384(data) -> String                                  // hexadecimal, as sha256
+hash.sha512(data) -> String
+signature.ecdsa_p256_verify(public_key, hash_name, message, der_signature) -> Bool
+signature.rsa_pkcs1_verify(modulus, exponent, hash_name, message, signature) -> Bool
+signature.rsa_pss_verify(modulus, exponent, hash_name, message, signature) -> Bool
+x509.parse(der) -> Result<x509.Certificate, String>
+x509.signature_verifies(certificate, issuer) -> Bool         // one signature, NOT chain validation
+```
+
+`hash_name` is `"sha256"`, `"sha384"` or `"sha512"`. RSA keys are 2048 to 8192 bits with an exponent of at most 32 bits;
+PSS takes a salt as long as the digest. ECDSA takes uncompressed P-256 points and strict DER signatures.
+
+Limits of the certificate reader: version 3 only, DER only (no PEM), at most 65535 bytes; RSA and P-256 keys are
+read (other keys give an empty `key_type`); unknown critical extensions and name constraints refuse the certificate.
+Names are compared as bytes. Nothing checks dates, trust, key usage, host names or revocation: that is phase 4, and
+until then a `Certificate` must not be used to trust a peer.

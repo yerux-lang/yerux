@@ -1,0 +1,74 @@
+// mode: run
+// std.signature against Project Wycheproof (tests/data/wycheproof, see the README there). "valid" must verify and
+// "invalid" must not; "acceptable" cases, encodings a verifier may refuse, are only counted.
+import std.env
+import std.fs
+import std.hex
+import std.signature
+
+fn raw(s: view String) -> String {
+  var out = String.new()
+  if s.eq("-") { return out }
+  match hex.decode_bytes(s) {
+    Ok(bytes) => { for b in bytes { out.push_byte(b.to_int()) } }
+    Err(e) => { print("bad hex: {e}") }
+  }
+  return out
+}
+
+fn run(path: view String) {
+  let text = match fs.read_to_string(path) {
+    Ok(value) => { move value }
+    Err(_) => {
+      print("cannot read {path}")
+      return
+    }
+  }
+  var kind = String.new()
+  var hash = String.new()
+  var key = String.new()
+  var exponent = String.new()
+  var right = 0
+  var wrong = 0
+  var optional = 0
+  var accepted = 0
+  for line in text.split("\n") {
+    if line.len() == 0 { continue }
+    let words = line.split(" ")
+    if words.at(0).eq("A") {
+      kind = String.from(words.at(1))
+      hash = String.from(words.at(2))
+    } else if words.at(0).eq("K") {
+      key = raw(words.at(1))
+      exponent = raw(words.at(2))
+    } else {
+      let message = raw(words.at(3))
+      let signed = raw(words.at(4))
+      var ok = false
+      if kind.eq("ecdsa") { ok = signature.ecdsa_p256_verify(key, hash, message, signed) }
+      else if kind.eq("pss") { ok = signature.rsa_pss_verify(key, exponent, hash, message, signed) }
+      else { ok = signature.rsa_pkcs1_verify(key, exponent, hash, message, signed) }
+      if words.at(2).eq("acceptable") {
+        optional = optional + 1
+        if ok { accepted = accepted + 1 }
+      } else if ok == words.at(2).eq("valid") { right = right + 1 }
+      else {
+        wrong = wrong + 1
+        print("FAIL {path} case {words.at(1)}: expected {words.at(2)}")
+      }
+    }
+  }
+  print("{path}: {right} right, {wrong} wrong, {accepted} of {optional} acceptable cases verified")
+}
+
+fn main() {
+  // the other files of the suite can be given as arguments
+  let given = env.args()
+  if given.len() > 1 {
+    for i in 1..given.len() { run(given.at(i)) }
+    return
+  }
+  run("tests/data/wycheproof/ecdsa_secp256r1_sha256.txt")
+  run("tests/data/wycheproof/rsa_signature_2048_sha256.txt")
+  run("tests/data/wycheproof/rsa_pss_2048_sha256_mgf1_32.txt")
+}

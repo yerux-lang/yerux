@@ -778,7 +778,8 @@ Rules that follow from the language and apply to the calls below:
 | `std.validation` | ordered field-error collection and `Result<T, Errors>` conversion | below |
 | `std.math`, `std.rand` | integer helpers and constants; deterministic generator | below |
 | `std.collections`, `std.sort`, `std.iter` | queues/heaps/ordered maps, sorting and searching, list helpers | below |
-| `std.hash`, `std.hex`, `std.base64` | FNV-1a/CRC-32/SHA-256, hex, base64 | below |
+| `std.hash`, `std.hex`, `std.base64` | FNV-1a/CRC-32/SHA-256/384/512, hex, base64 | below |
+| `std.signature`, `std.x509` | Experimental: verification of RSA and ECDSA P-256 signatures, DER certificate reader | [DESIGN-TLS.md](DESIGN-TLS.md) |
 | `std.crypto` | constant-time comparison, random bytes, PBKDF2 password hashing, SHA-1 for protocols | below |
 | `std.regex`, `std.csv`, `std.toml` | bounded ASCII regex, RFC 4180 CSV, manifest-style TOML | below, [REGEX_CSV_TOML.md](REGEX_CSV_TOML.md) |
 | `std.json` | JSON reader and writer over a `Value` enum | below |
@@ -907,6 +908,11 @@ no encryption or public-key code here.
 `chacha20_poly1305_seal` and `chacha20_poly1305_open` (RFC 8439), `x25519` and `x25519_public_key` (RFC 7748), on
 raw bytes in a `String`. A nonce must never repeat for a key. Constant time is intended for the default backend
 only, not for `--direct`, and is not guaranteed: read [DESIGN-TLS.md](DESIGN-TLS.md) first. There is no TLS yet.
+
+**Signatures and certificates (Experimental, not reviewed).** `std.hash.sha384` and `sha512` give hexadecimal digests.
+`std.signature` verifies (never signs) RSA PKCS#1 v1.5, RSA-PSS and ECDSA P-256 signatures, and `std.x509` reads one DER
+certificate and checks its signature with another's key. That is **not** chain validation: no dates, trust anchors,
+names or usages are checked. API and limits: [DESIGN-TLS.md](DESIGN-TLS.md).
 
 `crypto.sha1(data)` gives the SHA-1 digest as 40 hexadecimal digits. SHA-1 is broken for signatures and passwords;
 it is there for protocols that require it, such as the WebSocket handshake.
