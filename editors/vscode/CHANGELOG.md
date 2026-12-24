@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0
+
+- Inlay hints and *Go to Symbol in Workspace*, with a `yerux` newer than 3.3.0.
+- New settings `yerux.lint.enable` and `yerux.inlayHints.enable`; changing them or `yerux.serverPath` restarts the server.
+- The extension also starts in a workspace that has `.yx` files, before one is opened.
+
 ## 0.4.1
 
 - README: how to install the `.vsix` no longer names an old release. No change to the extension itself.

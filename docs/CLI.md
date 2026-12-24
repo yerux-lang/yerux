@@ -82,10 +82,12 @@ Compile and run a program (or the project in the current directory).
 ```
 yerux run FILE.yx [build flags] [-- ARGS...]
        yerux run [--locked]
+       yerux run -e CODE [build flags] [-- ARGS...]
 ```
 
 Same flags as `build`. Everything after `--` is passed to the program; the program's exit status is yerux's.
 On Linux, `yerux --selfhost run [FILE.yx|PROJECT_DIR|yerux.toml] [--locked] [-- ARGS...]` also resolves project dependencies. The standalone yerux-self run supports the same arguments.
+`-e CODE` (experimental) runs CODE without a file: a single expression whose value can be printed prints it (`yerux run -e '6 * 7'`), anything else is the body of `main`; leading `import` lines stay at the top level, and a CODE with its own `fn main` is a whole program. Only the standard library can be imported.
 
 
 ## `test`

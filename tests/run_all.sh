@@ -188,6 +188,7 @@ AUX=(
   "lsp_real|bash tests/lsp_real.sh"
   "lsp_cases|python3 -I tests/lsp_cases.py"
   "cli_help|bash tests/cli_help.sh"
+  "run_eval|bash tests/run_eval.sh"
   "lint|bash tests/lint.sh"
   "fmt_generic_fields|bash tests/fmt_generic_fields.sh"
   "doctests|bash tests/doctests.sh"

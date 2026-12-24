@@ -3,6 +3,11 @@ const vscode = require("vscode");
 const { LanguageClient } = require("vscode-languageclient/node");
 const { probe } = require("./server");
 
+// a change of one of these restarts the server, so that diagnostics and hints are asked for again
+const RESTART_ON = ["yerux.serverPath", "yerux.lint.enable", "yerux.inlayHints.enable"];
+
+const setting = (name) => vscode.workspace.getConfiguration("yerux").get(name);
+
 const INSTALL_URL = "https://github.com/yerux-lang/yerux#install-and-run";
 
 let client;
@@ -16,6 +21,17 @@ function newClient(command) {
   const clientOptions = {
     documentSelector: [{ scheme: "file", language: "yerux" }],
     outputChannelName: "Yerux Language Server",
+    middleware: {
+      handleDiagnostics(uri, diagnostics, next) {
+        const shown = setting("lint.enable")
+          ? diagnostics
+          : diagnostics.filter((d) => d.severity !== vscode.DiagnosticSeverity.Warning);
+        next(uri, shown);
+      },
+      provideInlayHints(document, range, token, next) {
+        return setting("inlayHints.enable") ? next(document, range, token) : [];
+      },
+    },
   };
   return new LanguageClient("yerux", "Yerux Language Server", serverOptions, clientOptions);
 }
@@ -43,15 +59,20 @@ async function start() {
   }
 }
 
+async function restart() {
+  if (client) {
+    await client.stop().catch(() => {});
+    client = undefined;
+  }
+  await start();
+}
+
 function activate(context) {
   start();
   context.subscriptions.push(
-    vscode.commands.registerCommand("yerux.restartServer", async () => {
-      if (client) {
-        await client.stop().catch(() => {});
-        client = undefined;
-      }
-      await start();
+    vscode.commands.registerCommand("yerux.restartServer", restart),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (RESTART_ON.some((name) => e.affectsConfiguration(name))) restart();
     })
   );
 }
