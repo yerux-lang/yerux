@@ -17,7 +17,7 @@ usage: tests/lsp_session.py [--all]   (default: a sample of renames per project;
        tests/lsp_session.py --syntax      (document sync and syntax diagnostics only)
        tests/lsp_session.py --transport   (JSON-RPC framing and lifecycle only)
 """
-import glob, json, os, queue, re, shutil, subprocess, sys, tempfile, threading, time
+import atexit, ctypes, glob, json, os, queue, re, shutil, signal, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -25,6 +25,66 @@ os.chdir(ROOT)
 Y = os.path.join(ROOT, os.environ.get("YERUX", "target/selfhost-native/yerux-self"))
 ALL = "--all" in sys.argv
 fails = []
+
+
+# A full session is bounded: after `YERUX_LSP_REAL_LIMIT` seconds (default 2400, 14400 with --all), or on TERM, INT or HUP,
+# every server and compiler it started is killed, so a stuck session neither holds the suite nor leaves processes behind.
+LIMIT = int(os.environ.get("YERUX_LSP_REAL_LIMIT") or (14400 if ALL else 2400))
+
+
+def descendants():
+    children = {}
+    for stat in glob.glob("/proc/[0-9]*/stat"):
+        try:
+            with open(stat, "rb") as f:
+                parent = int(f.read().rsplit(b")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        children.setdefault(parent, []).append(int(stat.split("/")[2]))
+    found, pending = [], [os.getpid()]
+    while pending:
+        for pid in children.get(pending.pop(), []):
+            found.append(pid)
+            pending.append(pid)
+    return found
+
+
+def kill_descendants():
+    stopped = set()
+    # stop them all before killing, so that none starts another one or is reparented out of sight
+    while True:
+        new = [p for p in descendants() if p not in stopped]
+        if not new:
+            break
+        for pid in new:
+            stopped.add(pid)
+            try:
+                os.kill(pid, signal.SIGSTOP)
+            except OSError:
+                pass
+    for pid in stopped:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
+def give_up(number, _frame):
+    why = "hard limit of %d s exceeded" % LIMIT if number == signal.SIGALRM else "signal %d" % number
+    print("FAIL lsp session stopped: " + why, flush=True)
+    kill_descendants()
+    os._exit(124 if number == signal.SIGALRM else 128 + number)
+
+
+def bound_the_run():
+    try:
+        ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER: orphans of a dead server stay ours
+    except (OSError, AttributeError):
+        pass
+    for number in (signal.SIGALRM, signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(number, give_up)
+    atexit.register(kill_descendants)
+    signal.alarm(LIMIT)
 
 
 def fail(msg):
@@ -600,7 +660,7 @@ def session(proj):
     files = project_files(proj)
     main = main_of(files) or files[0]
     L = LSP()
-    L.req("initialize", {"processId": None, "rootUri": uri("."), "capabilities": {}})
+    L.req("initialize", {"processId": None, "rootUri": uri("examples/real"), "capabilities": {}})
     L.note("initialized", {})
     uris = {f: L.open(f) for f in files}
     n_sym = n_ren = 0
@@ -759,6 +819,7 @@ def small_session():
 
 
 if __name__ == "__main__":
+    bound_the_run()
     if "--bindings" in sys.argv:
         binding_session()
         print("lsp bindings: failures 0")

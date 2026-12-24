@@ -2,11 +2,12 @@
 # One auxiliary check of the suite (called by tests/run_all.sh): tests/run_aux.sh <name> <command...>
 # Writes $RES/aux_<name>.{log,fails,secs,row}. A failure is retried ONCE alone only when its output mentions
 # a timeout; anything else is reported as it happened.
+# lsp_real is never retried: it has a hard limit of its own, and a second run would double it.
 name="$1"; shift
 t0=$(date +%s%3N)
 "$@" >"$RES/aux_$name.log" 2>&1
 rc=$?
-if [ $rc -ne 0 ] && grep -qiE "timeout|timed out" "$RES/aux_$name.log"; then
+if [ $rc -ne 0 ] && [ "$name" != lsp_real ] && grep -qiE "timeout|timed out" "$RES/aux_$name.log"; then
   echo "(retrying once after a timeout)" >>"$RES/aux_$name.log"
   "$@" >>"$RES/aux_$name.log" 2>&1; rc=$?
 fi
