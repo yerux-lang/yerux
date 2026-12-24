@@ -73,6 +73,20 @@ These are new: their surface and behaviour may change in any minor release.
 * **Quick fixes for lint warnings**: remove an unused `import`; remove an unused `let`/`var` whose value is a literal;
   otherwise prefix the unused name with `_` (the value is still evaluated).
 
+### Cost
+
+The workspace is read again on each request and nothing but the symbol list is kept. Measured once on a 12-CPU x86-64
+Linux machine, median of repeated requests (times vary with the machine):
+
+| Workspace | `workspace/symbol`, first / later | `references`, `rename` | the same without a workspace folder |
+|---|---|---|---|
+| 195 files, 31,700 lines (`examples/real`), a declaration with 1 importing file | 1.4 s / 0.01 s | 0.09 s | 0.03 s |
+| 42 files, 55,400 lines (the compiler's sources), a declaration with 9 large importing files | 3.9 s / 0.01 s | 5.2 s | 0.04 s |
+
+Reading the files takes about 10 ms at these sizes (the later `workspace/symbol` column). The time of `references` and
+`rename` goes into tokenizing and parsing every importing file again, so it grows with the size of those files, not with
+the size of the workspace. `definition` took under 0.05 s in all cases.
+
 ## What it does
 
 | Request / notification | Behaviour |
@@ -137,7 +151,7 @@ Any other request gets a `-32601` error; an unparsable message is skipped.
   uses are guesses, and rename refuses them), trait-bound generics (`T: Show`) offer no members, and expressions
   with operators or closures in the middle of a chain are not typed.
 * References and rename of locals and members stay in one file, apart from the uses written through a type (above).
-  Every request reads the workspace again, so large workspaces answer slowly.
+  No analysis is kept between requests (see below).
 * Pattern names inside struct patterns are not recognised as declarations.
 * No call hierarchy or range-formatting; code actions cover standard-library function imports, the built-in derives `Clone`, `Equal` and `Show` and the lint fixes above; semantic tokens are `full` only and
   skip string/number literals and comments (the TextMate grammar colors those).
