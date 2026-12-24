@@ -46,6 +46,10 @@ Why DL programs need the library (first refusal of `native.yx`): `String.slice` 
    `bench/src/structs.yx` (1000 particles x 100000 steps) grows to the memory limit and dies with SIGSEGV; the IR route runs it in 11 MiB.
    A minimal loop (3M iterations of `ps.set(0, step(ps.get(0)))`) takes 138 MiB direct and 11 MiB through IR. The corpus has no program that loops long enough, and
    `--native-debug-alloc` (which would report `live` blocks) exists only on the IR route.
+   Fixed arrays of scalars are no longer part of this defect: a local that nothing can keep lives in the frame, and a
+   function returning such an array writes it into a block of its caller (`tests/direct_array_churn.yx`). Arrays stored
+   in structs or lists, arrays of other types and the locals of recursive functions are still allocated in the bump heap.
+
 2. **`selfhost/native.yx` built by the direct route crashes.** `yerux build selfhost/native.yx` (direct) produces a stage that segfaults (write through a bad pointer
    in a list push) when it compiles a program with the library, e.g. `tests/http_server_loopback.yx` or `examples/real/webkv/main.yx`; built with `--native` it works.
    The other stages built directly (lexer, parser, resolve, types, fmt, driver) pass the lexer, parser and types goldens. Bootstrap uses the IR route, which is why nobody saw it.

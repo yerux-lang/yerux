@@ -103,5 +103,5 @@ crypto.poly1305(one_time_key, message) -> String             // building block, 
 
 Keys are 32 bytes and nonces 12; another size is a panic (a mistake in the program, not bad input).
 
-Known limit: with `build --direct`, local fixed arrays are never freed (a defect of that backend), so each X25519
-operation keeps several megabytes. Use the default backend.
+With `build --direct`, the local arrays of the field arithmetic live in the stack frame, so repeated X25519
+operations do not grow the memory. That backend still never frees other heap values (strings, lists, structs).
