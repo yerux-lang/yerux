@@ -89,7 +89,7 @@ fn read_file(bytes: view String, at: mut Int) -> Result<ModuleFile, String> {
     return Err(String.from("bad length"))
   }
   var iface = List<String>.new()
-  for i in 0..lines { iface.push(take_line(bytes, at)?) }
+  for _i in 0..lines { iface.push(take_line(bytes, at)?) }
   if length >= bytes.len() - at || bytes.byte(at + length) != 10 {
     return Err(String.from("truncated object"))
   }
@@ -123,7 +123,7 @@ fn decode(bytes: view String) -> Result<Object, String> {
   }
   var files = List<ModuleFile>.new()
   var names = List<String>.new()
-  for i in 0..count {
+  for _i in 0..count {
     let file = read_file(bytes, at)?
     if names.contains(file.rel) { return Err("duplicate module '{file.rel}'") }
     names.push(String.from(file.rel))

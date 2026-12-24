@@ -158,7 +158,7 @@ fn le_bytes(x: Int, count: Int) -> List<Int> {
   var negative = x < 0
   var y = x
   if negative { y = 0 - (x + 1) }
-  for i in 0..count {
+  for _i in 0..count {
     var b = y % 256
     y = y / 256
     if negative { b = 255 - b }
@@ -287,7 +287,7 @@ fn source_positions(tree: view List<ast.AstNode>, source: view String, library_s
       continue
     }
     var line = 0
-    let parsed = tree.at(i + 1).tag.parse_int(line)
+    let _parsed = tree.at(i + 1).tag.parse_int(line)
     var file = String.from(source)
     if tree.at(i).end > i + 4 {
       let name = ast.decoded_name(tree, i + 4)
@@ -1877,7 +1877,7 @@ fn returns_slice(e: view Emitter, decl: Int) -> Bool {
 // closure, puts it in `escaping`.
 fn scan_uses(e: view Emitter, tree: view List<ast.AstNode>, body: Int, lets: mut List<Int>, escaping: mut List<Int>) {
   var allowed = List<Bool>.new()
-  for i in body..tree.at(body).end { allowed.push(false) }
+  for _i in body..tree.at(body).end { allowed.push(false) }
   var closure_end = 0
   var at = body
   while at < tree.at(body).end {
@@ -2348,7 +2348,7 @@ fn emit_variant(e: mut Emitter, tree: view List<ast.AstNode>, node: Int, tag: vi
     var field = 0
     var at = args + 1
     while at < tree.at(args).end {
-      let ty_checked = variant_payload(e, shape, variant, field, ty)
+      let _ty_checked = variant_payload(e, shape, variant, field, ty)
       value_of(e, tree, at)
       bytes3(e, 72, 139, 141)
       emit_le(e, slot, 4)
@@ -2942,7 +2942,7 @@ fn drop_locals(e: mut Emitter, mark: Int) {
 }
 
 fn forget_locals(e: mut Emitter, mark: Int) {
-  while e.owned.len() > mark { let done = e.owned.pop() }
+  while e.owned.len() > mark { let _done = e.owned.pop() }
 }
 
 // Each concrete type has a small cleanup routine. Recursive types call the
@@ -4857,7 +4857,7 @@ fn emit_block(e: mut Emitter, tree: view List<ast.AstNode>, node: Int, yields_va
     drop_locals(e, mark)
     pop_rax(e)
     forget_locals(e, mark)
-    while e.deferred.len() > depth { let unused = e.deferred.pop() }
+    while e.deferred.len() > depth { let _unused = e.deferred.pop() }
     sync_unwind(e, tree)
   }
 }
@@ -5921,8 +5921,8 @@ fn main() {
         current: 0, allocators: List<Int>.new(), edges: List<Edge>.new(), loop_allocation: false,
         homes: List<Int>.new(), sret_home: 0, sret_slot: 0, home_left: 0, home_decl: 0,
       }
-      for i in 0..(HEAP_END + 8) { e.data.push(0) }
-      for i in 0..resolved.bindings.len() {
+      for _i in 0..(HEAP_END + 8) { e.data.push(0) }
+      for _i in 0..resolved.bindings.len() {
         e.slots.push(UNSET)
         e.homes.push(0)
       }
@@ -5955,7 +5955,7 @@ fn main() {
           }
         }
       }
-      for i in 0..RUNTIME_ENTRIES { e.entries.push(-1) }
+      for _i in 0..RUNTIME_ENTRIES { e.entries.push(-1) }
       let main_entry = queue_function(e, e.nodes.at(main_index), type_terms.empty())
       // _start: record the initial stack for std.env, call main, and exit(0).
       // The heap cursor occupies the first data word, before the raw globals.
@@ -6005,7 +6005,7 @@ fn leaks_structs(e: view Emitter) -> Bool {
   if e.loop_allocation { return true }
   var calls = List<List<Int>>.new()
   var hot = List<Bool>.new()
-  for i in 0..e.entries.len() {
+  for _i in 0..e.entries.len() {
     calls.push(List<Int>.new())
     hot.push(false)
   }
@@ -6033,7 +6033,7 @@ fn leaks_structs(e: view Emitter) -> Bool {
   // a function that can reach itself through calls
   for entry in e.allocators {
     var seen = List<Bool>.new()
-    for i in 0..e.entries.len() { seen.push(false) }
+    for _i in 0..e.entries.len() { seen.push(false) }
     work.push(entry)
     while work.len() > 0 {
       let at = work.pop()

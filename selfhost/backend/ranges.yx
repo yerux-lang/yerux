@@ -70,7 +70,7 @@ fn induction(f: view ir.Function, pred: view List<List<Int>>, h: Int) -> Option<
   // Walk predecessors to prove dominance, including joins and nested loops.
   // Any path from outside that bypasses the guard invalidates the proof.
   var seen = List<Bool>.new()
-  for b in 0..f.blocks.len() { seen.push(false) }
+  for _b in 0..f.blocks.len() { seen.push(false) }
   var body = List<Int>.new()
   body.push(latch)
   seen.set(latch, true)
@@ -174,7 +174,7 @@ fn matches(block: view ir.Block, k: Int, index: Int, copy: Int, limit: view Boun
 fn remove_checks(block: mut ir.Block, end: Int, index: Int, copy: Int, limit: view Bound, reads: view List<Int>) {
   var remove = List<Bool>.new()
   var changed = false
-  for k in 0..end { remove.push(false) }
+  for _k in 0..end { remove.push(false) }
   for k in 0..end {
     if !matches(block, k, index, copy, limit) { continue }
     let len = block.insts.at(k).b
@@ -248,9 +248,9 @@ fn limit_steps(f: mut ir.Function, info: view Loop) {
 fn analyze(f: mut ir.Function) {
   if f.blocks.len() < 3 { return }
   var pred = List<List<Int>>.new()
-  for b in 0..f.blocks.len() { pred.push(List<Int>.new()) }
+  for _b in 0..f.blocks.len() { pred.push(List<Int>.new()) }
   var reads = List<Int>.new()
-  for r in 0..f.registers { reads.push(0) }
+  for _r in 0..f.registers { reads.push(0) }
   for b in 0..f.blocks.len() {
     let block = f.blocks.at(b)
     match block.term {

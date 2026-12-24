@@ -159,7 +159,7 @@ fn dependency(name: view String, value: view String) -> Result<Dependency, Strin
   }
   match toml.check(data) {
     Err(error) => { return Err("dependency {name}: {error}") }
-    Ok(keys) => {}
+    Ok(_keys) => {}
   }
   var kind = String.from("path")
   var source = toml.get_string(data, "path")
@@ -219,7 +219,7 @@ pub fn parse(input: view String) -> Result<Manifest, String> {
   }
   match toml.check(package_rows) {
     Err(error) => { return Err(String.from(error)) }
-    Ok(keys) => {}
+    Ok(_keys) => {}
   }
   let name = toml.get_string(package_rows, "name")
   if !valid_name(name) { return Err(String.from("missing or invalid package name")) }
@@ -229,7 +229,6 @@ pub fn parse(input: view String) -> Result<Manifest, String> {
     Some(version) => { return Ok(Manifest { name: move name, version: semver.render(version),
       dependencies: move dependencies }) }
   }
-  return Err(String.from("invalid manifest"))
 }
 
 pub fn check_lock(manifest: view Manifest, input: view String) -> Result<Int, String> {

@@ -71,7 +71,7 @@ pub fn absolute(cwd: view String, input: view String) -> Result<String, io.IoErr
 pub fn create_dirs(dir: view String) -> Result<Int, io.IoError> {
   if fs.is_dir(dir) { return Ok(0) }
   let base = parent(dir)
-  if base != dir && base.len() > 0 { let created = create_dirs(base)? }
+  if base != dir && base.len() > 0 { let _created = create_dirs(base)? }
   match fs.create_dir(dir) {
     Ok(value) => { return Ok(value) }
     Err(error) => {
@@ -98,11 +98,11 @@ pub fn scratch(cwd: view String, destination: view String) -> Result<String, io.
 }
 
 pub fn reserve_dir(directory: view String, prefix: view String) -> Result<String, io.IoError> {
-  for attempt in 0..8 {
+  for _attempt in 0..8 {
     let suffix = crypto.random_hex(12)?
     let work = path.join(directory, "{prefix}.{suffix}")
     match fs.create_dir(work) {
-      Ok(value) => { return Ok(move work) }
+      Ok(_value) => { return Ok(move work) }
       Err(error) => { if error.kind != io.IoErrorKind.AlreadyExists { return Err(move error) } }
     }
   }
@@ -132,7 +132,7 @@ pub fn canonical_directory(directory: view String) -> Result<String, io.IoError>
     let capacity = 131072 // Four UTF-8 bytes for each UTF-16 code unit.
     let buffer = __alloc(capacity)
     let size = __syscall(1026, fd, buffer, capacity, 0, 0, 0)
-    let closed = __syscall(3, fd, 0, 0, 0, 0, 0)
+    let _closed = __syscall(3, fd, 0, 0, 0, 0, 0)
     var result = String.new()
     if size > 0 { result.push_raw(buffer, size - 1) }
     __free(buffer)
@@ -157,21 +157,21 @@ pub struct ProjectLock { fd: Int }
 
 impl Drop for ProjectLock {
   fn drop(mut self) {
-    unsafe { let closed = __syscall(3, self.fd, 0, 0, 0, 0, 0) }
+    unsafe { let _closed = __syscall(3, self.fd, 0, 0, 0, 0, 0) }
   }
 }
 
 pub fn lock_project(root: view String) -> Result<ProjectLock, io.IoError> {
   unsafe {
     let state = path.join(root, ".yerux")
-    let created = create_dirs(state)?
+    let _created = create_dirs(state)?
     let lock = path.join(state, "resolve.lock")
     let name = io.cpath(lock)?
     let fd = __syscall(2, name.raw_addr(), 66, 384, 0, 0, 0) // O_RDWR | O_CREAT, mode 0600
     if fd < 0 { return Err(io.os_error("open project lock", lock, 0 - fd)) }
     let acquired = __syscall(73, fd, 2, 0, 0, 0, 0) // LOCK_EX
     if acquired < 0 {
-      let closed = __syscall(3, fd, 0, 0, 0, 0, 0)
+      let _closed = __syscall(3, fd, 0, 0, 0, 0, 0)
       return Err(io.os_error("lock project", lock, 0 - acquired))
     }
     return Ok(ProjectLock { fd: fd })

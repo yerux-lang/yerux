@@ -73,7 +73,7 @@ struct Asm {
 
 fn le(out: mut List<UInt8>, value: Int, size: Int) {
   var rest = value
-  for i in 0..size {
+  for _i in 0..size {
     out.push((rest % 256).to_uint8())
     rest = rest / 256
   }
@@ -180,7 +180,7 @@ fn dynamic_image(p: view ir.Program, code: view List<Int>, data: view List<UInt8
   while out.len() < DYNAMIC_HEADERS { out.push(0.to_uint8()) }
   for word in code { le(out, word, 4) }
   for byte in data { out.push(byte) }
-  let interpreter_name = name_offset(out, interpreter)
+  let _interpreter_name = name_offset(out, interpreter)
   while out.len() < rw_offset + table_start { out.push(0.to_uint8()) }
   for offset in needed { le(out, 1, 8); le(out, offset, 8) }
   for pair in [[5, DATA + names_start], [6, DATA + symbols_start], [10, names.len()], [11, 24],
@@ -1145,7 +1145,7 @@ fn check_range(a: mut Asm, name: view String, p: view ir.Program, loc: Int) {
   } else {
     if bits == 0 { unsupported("scalar operation {name}") }
     var size = 1
-    for i in 0..bits { size = size * 2 }
+    for _i in 0..bits { size = size * 2 }
     if range.byte(0) == 73 { low = -size / 2 }
     high = low + size - 1
   }
@@ -1810,7 +1810,7 @@ fn function(a: mut Asm, p: view ir.Program, index: Int) {
   if func.registers > 4096 { unsupported("more than 4096 virtual registers") }
   if func.params < 0 || func.params > func.registers { die("invalid parameter count in IR", 2) }
   var blocks = List<Int>.new()
-  for block in func.blocks { blocks.push(label(a)) }
+  for _block in func.blocks { blocks.push(label(a)) }
   bind(a, a.functions.at(index))
   var slots = List<Int>.new()
   var words = func.registers
@@ -1875,10 +1875,10 @@ fn generate(p: view ir.Program, stage_stack: Bool) -> List<UInt8> {
     while a.data.len() % 8 != 0 { a.data.push(0.to_uint8()) }
     for table in p.vtables {
       a.vtables.push(a.data.len())
-      for i in 0..table.len() { le(a.data, 0, 8) }
+      for _i in 0..table.len() { le(a.data, 0, 8) }
     }
   }
-  for i in 0..p.functions.len() { a.functions.push(label(a)) }
+  for _i in 0..p.functions.len() { a.functions.push(label(a)) }
   a.print_int = label(a)
   a.print_bool = label(a)
   a.allocate = label(a)

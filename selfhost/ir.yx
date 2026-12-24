@@ -347,7 +347,7 @@ fn expect(c: mut Cursor, word: view String) {
 // a signed integer; the most negative Int is read digit by digit below zero
 fn number(c: mut Cursor) -> Int {
   var negative = false
-  if eat(c, "-") { negative = true } else { let plus = eat(c, "+") }
+  if eat(c, "-") { negative = true } else { let _plus = eat(c, "+") }
   var value = 0
   var digits = 0
   while c.at < c.line.len() {
@@ -761,8 +761,8 @@ fn main() {
       }
       let out = show(program)
       match io.write_stdout(out) {
-        Ok(n) => {}
-        Err(e) => { env.exit(2) }
+        Ok(_n) => {}
+        Err(_e) => { env.exit(2) }
       }
     }
   }

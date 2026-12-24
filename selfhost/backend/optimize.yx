@@ -103,11 +103,11 @@ fn propagate(f: mut ir.Function) {
   // An empty predecessor set is tracked separately from a reachable block
   // whose incoming registers are all unknown.
   var unknown = List<Option<Int>>.new()
-  for r in 0..f.registers { unknown.push(None) }
+  for _r in 0..f.registers { unknown.push(None) }
   var entries = List<List<Option<Int>>>.new()
   var reached = List<Bool>.new()
   var queued = List<Bool>.new()
-  for b in 0..f.blocks.len() {
+  for _b in 0..f.blocks.len() {
     reached.push(false)
     queued.push(false)
     entries.push(List<Option<Int>>.new())
@@ -225,9 +225,9 @@ fn update_live(i: view ir.Inst, live: mut List<Bool>) {
 
 fn remove_dead(f: mut ir.Function) {
   var incoming = List<List<Bool>>.new()
-  for b in 0..f.blocks.len() {
+  for _b in 0..f.blocks.len() {
     var empty = List<Bool>.new()
-    for r in 0..f.registers { empty.push(false) }
+    for _r in 0..f.registers { empty.push(false) }
     incoming.push(move empty)
   }
   var changed = true
@@ -268,7 +268,7 @@ fn retain_live(block: mut ir.Block, live: mut List<Bool>) {
 
 fn jump_target(blocks: view List<ir.Block>, first: Int) -> Int {
   var b = first
-  for step in 0..blocks.len() {
+  for _step in 0..blocks.len() {
     if blocks.at(b).insts.len() != 0 { return b }
     match blocks.at(b).term {
       Jump(next) => { b = next }
@@ -296,7 +296,7 @@ pub fn prune(f: mut ir.Function) {
     }
   }
   var ids = List<Int>.new()
-  for b in 0..f.blocks.len() { ids.push(-1) }
+  for _b in 0..f.blocks.len() { ids.push(-1) }
   var pending = List<Int>.new()
   pending.push(0)
   ids.set(0, 0)
@@ -449,7 +449,7 @@ fn copyable(kind: ir.Kind) -> Bool {
 fn leaf(f: view ir.Function) -> Option<Callee> {
   if f.blocks.len() == 0 || f.blocks.len() > MAX_CALLEE_BLOCKS || f.params > f.registers { return None }
   var used = List<Bool>.new()
-  for s in f.slots { used.push(false) }
+  for _s in f.slots { used.push(false) }
   var size = 0
   var calls = false
   var returns_value = true
@@ -516,7 +516,7 @@ fn leaf(f: view ir.Function) -> Option<Callee> {
 
 fn mark_loops(f: view ir.Function) -> List<Bool> {
   var inside = List<Bool>.new()
-  for b in 0..f.blocks.len() { inside.push(false) }
+  for _b in 0..f.blocks.len() { inside.push(false) }
   for u in 0..f.blocks.len() {
     let edges = successors(f.blocks.at(u).term)
     for h in [edges.0, edges.1] {
@@ -585,7 +585,7 @@ fn inline_calls(f: mut ir.Function, own: Int, callees: view List<Option<Callee>>
   // they share the registers and slots of the first one. This keeps frames small in recursive callers.
   var shared_registers = List<Int>.new()
   var shared_slots = List<List<Int>>.new()
-  for k in 0..callees.len() {
+  for _k in 0..callees.len() {
     shared_registers.push(-1)
     shared_slots.push(List<Int>.new())
   }
@@ -681,7 +681,7 @@ fn pruned_copy(f: view ir.Function) -> ir.Function {
 }
 
 pub fn inline_leaves(p: mut ir.Program) {
-  for round in 0..2 {
+  for _round in 0..2 {
     var leaves = List<Option<Callee>>.new()
     for k in 0..p.functions.len() {
       if p.functions.at(k).blocks.len() == 0 || p.functions.at(k).blocks.len() > 2 * MAX_CALLEE_BLOCKS {

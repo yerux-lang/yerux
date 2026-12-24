@@ -37,7 +37,7 @@ fn sequence<const N: Int>(out: mut List<UInt8>, values: view [Int; N]) {
 
 fn le(out: mut List<UInt8>, value: Int, size: Int) {
   var rest = value
-  for i in 0..size {
+  for _i in 0..size {
     byte(out, rest % 256)
     rest = rest / 256
   }
@@ -139,13 +139,13 @@ struct Metadata { types: List<Type>, bindings: List<Binding>, declarations: List
 
 fn number(row: view List<String>, column: Int) -> Int {
   var value = 0
-  let parsed = row.at(column).parse_int(value)
+  let _parsed = row.at(column).parse_int(value)
   return value
 }
 
 fn metadata(p: view ir.Program) -> Metadata {
   var data = Metadata { types: List<Type>.new(), bindings: List<Binding>.new(), declarations: List<Int>.new() }
-  for i in 0..p.functions.len() { data.declarations.push(0) }
+  for _i in 0..p.functions.len() { data.declarations.push(0) }
   data.bindings.push(Binding { name: String.new(), owner: -1, parent: -1, slot: -1, indirect: false, typ: -1 })
   for i in 0..p.debug.len() {
     let row = p.debug.at(i).split("\t")
@@ -287,7 +287,7 @@ fn emit_bindings(d: mut Dies, f: view Function, data: view Metadata) {
   // Index zero is the function scope; each local extends the scope of its predecessor.
   var ranges = List<List<Range>>.new()
   var children = List<List<Int>>.new()
-  for i in 0..(past - first + 1) {
+  for _i in 0..(past - first + 1) {
     ranges.push(List<Range>.new())
     children.push(List<Int>.new())
   }
@@ -332,7 +332,7 @@ fn emit_bindings(d: mut Dies, f: view Function, data: view Metadata) {
     parent = -1
     while work.len() > 0 && parent < 0 {
       let scope_id = work.at(work.len() - 1)
-      let removed = work.pop()
+      let _removed = work.pop()
       if scope_id == 0 {
         byte(d.info, 0)
         continue
