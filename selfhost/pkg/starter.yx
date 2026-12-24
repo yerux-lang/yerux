@@ -44,7 +44,7 @@ fn create_dirs(dir: view String) -> Result<Int, String> {
 
 fn save(root: view String, relative: view String, content: view String) -> Result<Int, String> {
   let dest = path.join(root, relative)
-  let directory = create_dirs(host.parent(dest))?
+  let _directory = create_dirs(host.parent(dest))?
   return fs.write(dest, content).map_err(|error| String.from(error.message))
 }
 
@@ -63,13 +63,13 @@ fn populate(root: view String, name: view String, kind: view String, starter: vi
   } else {
     manifest.push_str("{kind} = {{ git = \"https://github.com/yerux-lang/{kind}.git\", tag = \"{starter.tag}\" }}\n")
   }
-  let manifest_written = save(root, "yerux.toml", manifest)?
-  let sample_written = save(root, "src/{module}.yx", sample)?
-  let main_written = save(root, "src/main.yx", main)?
-  let test_written = save(root, "tests/smoke.yx", smoke)?
+  let _manifest_written = save(root, "yerux.toml", manifest)?
+  let _sample_written = save(root, "src/{module}.yx", sample)?
+  let _main_written = save(root, "src/main.yx", main)?
+  let _test_written = save(root, "tests/smoke.yx", smoke)?
   let readme = "# {name}\n\n{starter.description}\n\nInstall [Yerux selfhost](https://github.com/yerux-lang/yerux/releases), then run:\n\n```sh\nyerux-self lock\nyerux-self build --locked\nyerux-self run --locked\nyerux-self test --locked\n```\n\nCommit `yerux.toml` and `yerux.lock` together.\n"
-  let readme_written = save(root, "README.md", readme)?
-  let ignores_written = save(root, ".gitignore", "/.yerux/\n/target/\n")?
+  let _readme_written = save(root, "README.md", readme)?
+  let _ignores_written = save(root, ".gitignore", "/.yerux/\n/target/\n")?
   return save(root, ".github/workflows/ci.yml", "name: CI\non: [push, pull_request]\npermissions:\n  contents: read\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v5\n      - name: Install Yerux selfhost\n        run: |\n          curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/v2.1.2/install.sh | YERUX_SELFHOST=1 YERUX_VERSION=2.1.2 sh\n          echo \"$HOME/.local/bin\" >> \"$GITHUB_PATH\"\n      - run: if [ ! -f yerux.lock ]; then yerux-self lock; fi\n      - run: yerux-self build --locked\n      - run: yerux-self test --locked\n")
 }
 
@@ -79,15 +79,14 @@ pub fn create(root: view String, name: view String, kind: view String) -> Result
   let exe = host.executable().map_err(|error| String.from(error.message))?
   let source = path.join(host.parent(exe), "runtime/project-templates/{starter.sample}.yx")
   let sample = fs.read_to_string(source).map_err(|error| String.from(error.message))?
-  let parent = create_dirs(host.parent(root))?
+  let _parent = create_dirs(host.parent(root))?
   let directory = fs.create_dir(root).map_err(|error| "cannot create {root}: {error.message}")?
   match populate(root, name, kind, starter, sample) {
-    Ok(written) => { print("created project: {root}"); return Ok(0) }
+    Ok(_written) => { print("created project: {root}"); return Ok(0) }
     Err(error) => {
       let removed = fs.remove_dir_all(root)
       if removed.is_err() { return Err("{error}; could not remove incomplete project {root}") }
       return Err(String.from(error))
     }
   }
-  return Err(String.from("could not generate project"))
 }

@@ -4,6 +4,11 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Fixed: `yerux fmt` split a struct field such as `entries: Map<Int, String>` over two lines, breaking at the comma
+  inside the generic arguments.
+- The public API snapshot is `api/yerux3.3.txt`, and `tests/ci.sh` checks it. `scripts/gen_api.py` read a directory
+  that no longer exists.
+
 ## 3.3.0
 
 - Fixed: `build`, `run` and `test` did not apply some declaration rules that `check` applies. A `main` with a

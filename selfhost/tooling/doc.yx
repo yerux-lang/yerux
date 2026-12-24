@@ -335,7 +335,7 @@ fn summary(doc: view String) -> String {
 fn write_page(file: view String, contents: view String) -> Bool {
   match fs.write(file, contents) {
     Err(error) => { io.eprintln("could not write {file}: {error.message}"); return false }
-    Ok(count) => { return true }
+    Ok(_count) => { return true }
   }
 }
 
@@ -351,7 +351,7 @@ pub fn generate(names: view List<String>, sources: view List<String>, output: vi
   }
   match host.create_dirs(output) {
     Err(error) => { io.eprintln("could not create {output}: {error.message}"); return 1 }
-    Ok(created) => {}
+    Ok(_created) => {}
   }
   let ext = if html { String.from("html") } else { String.from("md") }
   let title = "API documentation"

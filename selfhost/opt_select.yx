@@ -159,7 +159,7 @@ fn convert(f: mut ir.Function, b: Int, test: Int, yes: Int, no: Int, join: Int, 
 
 fn convert_function(f: mut ir.Function) -> Int {
   var preds = List<Int>.new()
-  for b in 0..f.blocks.len() { preds.push(0) }
+  for _b in 0..f.blocks.len() { preds.push(0) }
   preds.set(0, 1)
   for b in 0..f.blocks.len() {
     match f.blocks.at(b).term {
@@ -206,7 +206,7 @@ fn convert_function(f: mut ir.Function) -> Int {
 // A block that ends in a jump to a block nothing else enters takes that block's instructions over.
 fn merge_chains(f: mut ir.Function) {
   var preds = List<Int>.new()
-  for b in 0..f.blocks.len() { preds.push(0) }
+  for _b in 0..f.blocks.len() { preds.push(0) }
   preds.set(0, 1)
   for b in 0..f.blocks.len() {
     match f.blocks.at(b).term {
@@ -389,7 +389,7 @@ fn cold_mark() -> ir.Inst {
 fn sink_stores(f: mut ir.Function) -> Int {
   let roots = copy_roots(f)
   var preds = List<Int>.new()
-  for b in 0..f.blocks.len() { preds.push(0) }
+  for _b in 0..f.blocks.len() { preds.push(0) }
   preds.set(0, 1)
   for b in 0..f.blocks.len() {
     match f.blocks.at(b).term {

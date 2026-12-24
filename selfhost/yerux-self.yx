@@ -89,9 +89,9 @@ fn invoke(program: view String, args: view List<String>, step: view String) -> O
   match process.run(program, args) {
     Err(error) => { report(step, error.message); return None }
     Ok(output) => {
-      if output.stderr.len() > 0 { let written = io.write_stderr(output.stderr) }
+      if output.stderr.len() > 0 { let _written = io.write_stderr(output.stderr) }
       if output.status.code == 0 { return Some(String.from(output.stdout)) }
-      if output.stdout.len() > 0 { let written = io.write_stderr(output.stdout) }
+      if output.stdout.len() > 0 { let _written = io.write_stderr(output.stdout) }
       if output.status.signal != 0 { report(step, "signal {output.status.signal}") }
       else { report(step, "exit code {output.status.code}") }
       return None
@@ -104,7 +104,6 @@ fn working_directory() -> Option<String> {
     Err(error) => { report("locating working directory", error.message); return None }
     Ok(directory) => { return Some(move directory) }
   }
-  return None
 }
 
 // `tests/NAME.yx` that imports `NAME` (a test next to the source it means): say so instead of the general cycle advice
@@ -136,7 +135,7 @@ fn front_stage(program: view String, args: view List<String>, step: view String,
   match process.run(program, args) {
     Err(error) => { report(step, error.message); return None }
     Ok(output) => {
-      if output.stderr.len() > 0 { let written = io.write_stderr(output.stderr) }
+      if output.stderr.len() > 0 { let _written = io.write_stderr(output.stderr) }
       if output.status.code == 0 { return Some(String.from(output.stdout)) }
       var rows = output.stdout.split("\n")
       name_self_import(rows, shown)
@@ -169,7 +168,7 @@ fn front_stage(program: view String, args: view List<String>, step: view String,
         }
       }
       if drawn {}
-      else if output.stdout.len() > 0 { let written = io.write_stderr(output.stdout) }
+      else if output.stdout.len() > 0 { let _written = io.write_stderr(output.stdout) }
       if output.status.signal != 0 { report(step, "signal {output.status.signal}") }
       else { report(step, "exit code {output.status.code}") }
       return None
@@ -265,10 +264,10 @@ fn draw_error(rows: view List<String>, first: Int, source: view String, shown: v
   }
   let number = "{line}"
   var pad = String.new()
-  for i in 0..number.len() { pad.push_str(" ") }
+  for _i in 0..number.len() { pad.push_str(" ") }
   var marks = String.new()
-  for i in 1..col { marks.push_str(" ") }
-  for i in 0..max(size, 1) { marks.push_str("^") }
+  for _i in 1..col { marks.push_str(" ") }
+  for _i in 0..max(size, 1) { marks.push_str("^") }
   io.eprintln("{pad}--> {shown}:{line}:{column}")
   io.eprintln("{pad} |")
   io.eprintln("{number} | {text}")
@@ -284,7 +283,7 @@ fn draw_error(rows: view List<String>, first: Int, source: view String, shown: v
 
 fn write(file: view String, contents: view String) -> Bool {
   match fs.write(file, contents) {
-    Ok(count) => { return true }
+    Ok(_count) => { return true }
     Err(error) => { report(file, error.message); return false }
   }
 }
@@ -378,7 +377,7 @@ fn derive_one(tree: view List<ast.AstNode>, def: Int, name: view String, kind: v
   let ih = String.from(head.at(0))
   let ty = String.from(head.at(1))
   let items = ast.child(tree, def, 2)
-  var text = String.new()
+  var _text = String.new()
   if tree.at(def).tag == "Struct" {
     var fields = List<String>.new()
     var at = items + 1
@@ -500,7 +499,7 @@ fn derive_source(tree: view List<ast.AstNode>) -> String {
 // A stage whose failure is not reported: the same source is read again, and reported then
 fn quietly(program: view String, args: view List<String>) -> Option<String> {
   match process.run(program, args) {
-    Err(error) => { return None }
+    Err(_error) => { return None }
     Ok(output) => {
       if output.status.code == 0 { return Some(String.from(output.stdout)) }
       return None
@@ -763,10 +762,9 @@ fn uses_word(text: view String, word: view String) -> Bool {
 
 fn read_text(file: view String) -> String {
   match fs.read_to_string(file) {
-    Err(error) => { return String.new() }
+    Err(_error) => { return String.new() }
     Ok(contents) => { return String.from(contents) }
   }
-  return String.new()
 }
 
 // A user type with `fn next(mut self) -> Option<T>` gets `into_iter(self) -> Iter<T>` (the historical previous compiler compatibility oracle adds the
@@ -941,7 +939,6 @@ fn run_program(exe: view String, args: view List<String>) -> Int {
       return status.code
     }
   }
-  return 1
 }
 
 fn host_emitter(stages: view String) -> String {
@@ -1000,7 +997,7 @@ fn emit_direct(build: view Build, source: view String, linked: view String, exe:
           if output.status.code == 1 { return DirectBuild.Lower }
           if output.status.code == 3 { continue }
         }
-        if output.stderr.len() > 0 { let written = io.write_stderr(output.stderr) }
+        if output.stderr.len() > 0 { let _written = io.write_stderr(output.stderr) }
         if output.status.signal != 0 { report(step, "signal {output.status.signal}") }
         else { report(step, "exit code {output.status.code}") }
         return DirectBuild.Failed
@@ -1088,7 +1085,7 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
     if build.windows { args.push(String.from("--windows")) }
     match invoke(host.stage(build.stages, build.native_emitter), args, "emitting a native executable for {source}") {
       None => { return false }
-      Some(ok) => { return move_output(exe, output) }
+      Some(_ok) => { return move_output(exe, output) }
     }
   }
   // `check` and `diagnostics` run in the lowering stage; reaching this point means it is not installed
@@ -1215,7 +1212,7 @@ fn check_with_warnings(build: view Build, source: view String, entry: view Strin
     io.eprintln(diagnostic.draw_span(source, text, user_lines, "{warning.line}:{warning.col}:{warning.size}"))
     var pad = String.new()
     let number = "{warning.line}"
-    for i in 0..number.len() { pad.push_str(" ") }
+    for _i in 0..number.len() { pad.push_str(" ") }
     if parts.len() > 1 { io.eprintln("{pad} = help: {parts.at(1)}") }
   }
   if mode != "lint" { return true }
@@ -1231,7 +1228,7 @@ fn publish(file: view String, output: view String, contents: view String) -> Boo
 fn make_directory(dir: view String, step: view String) -> Bool {
   if host.windows_path(dir) {
     match host.create_dirs(dir) {
-      Ok(value) => { return true }
+      Ok(_value) => { return true }
       Err(error) => { report(step, error.message); return false }
     }
   }
@@ -1243,7 +1240,7 @@ fn make_directory(dir: view String, step: view String) -> Bool {
 fn move_output(file: view String, output: view String) -> Bool {
   if host.windows_path(file) {
     match fs.rename(file, output) {
-      Ok(value) => { return true }
+      Ok(_value) => { return true }
       Err(error) => { report("publishing {output}", error.message); return false }
     }
   }
@@ -1254,7 +1251,7 @@ fn move_output(file: view String, output: view String) -> Bool {
   args.push(String.from(output))
   match invoke("mv", args, "publishing {output}") {
     None => { return false }
-    Some(ok) => { return true }
+    Some(_ok) => { return true }
   }
 }
 
@@ -1290,7 +1287,7 @@ fn package_lock(root: view String) -> Option<fs.File> {
   let state = path.join(root, ".yerux")
   match fs.create_dir_all(state) {
     Err(error) => { report("creating package state directory", error.message); return None }
-    Ok(made) => {}
+    Ok(_made) => {}
   }
   var options = fs.options()
   options.read = false
@@ -1301,12 +1298,11 @@ fn package_lock(root: view String) -> Option<fs.File> {
     Ok(file) => {
       match host.lock_exclusive(file) {
         Err(error) => { report("locking {state}", error.message); return None }
-        Ok(locked) => {}
+        Ok(_locked) => {}
       }
       return Some(move file)
     }
   }
-  return None
 }
 
 fn package_graph(stages: view String, root: view String, locked: Bool) -> List<ProjectPackage> {
@@ -1515,7 +1511,7 @@ fn scan_windows_sources(input: view String, files: mut List<String>, top_level: 
       if keyword.len() == 0 || uses_word(read_text(file), keyword) { files.push(move file) }
     } else if entry.kind == fs.FileKind.Dir && !top_level && !entry.name.starts_with(".") &&
         entry.name != "target" && entry.name != "node_modules" {
-      let found = scan_windows_sources(file, files, false, keyword)?
+      let _found = scan_windows_sources(file, files, false, keyword)?
     }
   }
   return Ok(0)
@@ -1526,7 +1522,7 @@ fn source_files(input: view String, files: mut List<String>, top_level: Bool, ke
   var found = List<String>.new()
   match scan_windows_sources(input, found, top_level, keyword) {
     Err(error) => { report("discovering source files in {input}", error.message); return false }
-    Ok(scanned) => {}
+    Ok(_scanned) => {}
   }
   found.sort()
   // `find .` printed `./src/a.yx` and the `./` was dropped: the same names on every host but Windows, which keeps its own
@@ -1550,10 +1546,10 @@ fn run_blocks(cli: view List<String>) -> Int {
   var i = 2
   while i < cli.len() {
     let arg = String.from(cli.at(i))
-    if arg == "--help" || arg == "-h" { let shown = cli_help.help(kind); return 0 }
+    if arg == "--help" || arg == "-h" { let _shown = cli_help.help(kind); return 0 }
     if arg == "--filter" {
       i = i + 1
-      if i >= cli.len() { let shown = cli_help.usage_error(kind); return 2 }
+      if i >= cli.len() { let _shown = cli_help.usage_error(kind); return 2 }
       filter = String.from(cli.at(i))
     } else if bench && arg == "--runs" {
       i = i + 1
@@ -1565,12 +1561,12 @@ fn run_blocks(cli: view List<String>) -> Int {
     else if arg == "--no-opt" { optimize = false }
     else if arg == "--locked" { locked = true }
     else {
-      if arg.starts_with("-") { let shown = cli_help.usage_error(kind); return 2 }
+      if arg.starts_with("-") { let _shown = cli_help.usage_error(kind); return 2 }
       paths.push(move arg)
     }
     i = i + 1
   }
-  if locked && paths.len() > 0 { let shown = cli_help.usage_error(kind); return 2 }
+  if locked && paths.len() > 0 { let _shown = cli_help.usage_error(kind); return 2 }
   let stages = match host.executable() {
     Err(error) => { report("locating stage binaries", error.message); return 1 }
     Ok(exe) => host.parent(exe)
@@ -1617,7 +1613,7 @@ fn run_blocks(cli: view List<String>) -> Int {
           Ok(file) => { location = move file }
         }
       }
-      if !source_files(location, files, false, kind, windows) { let shown = cli_help.usage_error(kind); return 2 }
+      if !source_files(location, files, false, kind, windows) { let _shown = cli_help.usage_error(kind); return 2 }
     }
   }
   if !windows && !bench && !on_path("timeout") { io.eprintln("yerux-self: timeout not found: tests run without a time limit") }
@@ -1694,13 +1690,12 @@ fn run_package_command(cli: view List<String>) -> Int {
   match process.run(program, args) {
     Err(error) => { report(cli.at(1), error.message); return 1 }
     Ok(output) => {
-      if output.stderr.len() > 0 { let written = io.write_stderr(output.stderr) }
-      if output.stdout.len() > 0 { let written = io.write_stdout(output.stdout) }
+      if output.stderr.len() > 0 { let _written = io.write_stderr(output.stderr) }
+      if output.stdout.len() > 0 { let _written = io.write_stdout(output.stdout) }
       if output.status.signal != 0 { report(cli.at(1), "signal {output.status.signal}"); return 1 }
       return output.status.code
     }
   }
-  return 1
 }
 
 fn fmt_usage(fail: Bool) {
@@ -1787,7 +1782,7 @@ fn run_fmt(cli: view List<String>) -> Int {
     if stdout {
       match io.write_stdout(formatted) {
         Err(error) => { report(file, error.message); result = 1 }
-        Ok(written) => {}
+        Ok(_written) => {}
       }
     } else if !formatted.eq(read_text(file)) {
       if check { print(file); result = 1 }
@@ -1801,7 +1796,7 @@ fn run_fmt(cli: view List<String>) -> Int {
 fn remove_work(work: view String) -> Bool {
   if host.windows_path(work) {
     match fs.remove_dir_all(work) {
-      Ok(value) => { return true }
+      Ok(_value) => { return true }
       Err(error) => { report("removing work directory", error.message); return false }
     }
   }
@@ -1809,9 +1804,8 @@ fn remove_work(work: view String) -> Bool {
   args.push(String.from(work))
   match invoke("rm", args, "removing work directory") {
     None => { return false }
-    Some(ok) => { return true }
+    Some(_ok) => { return true }
   }
-  return false
 }
 
 fn doc_usage(fail: Bool) {
@@ -1889,7 +1883,7 @@ fn run_lsp_check(cli: view List<String>, mode: view String) -> Int {
   let project = project_root(filename)
   let stages = match host.executable() {
     Ok(exe) => host.parent(exe)
-    Err(error) => { return 1 }
+    Err(_error) => { return 1 }
   }
   var packages = List<ProjectPackage>.new()
   if project.len() > 0 {
@@ -1935,7 +1929,7 @@ fn run_lsp_import(cli: view List<String>) -> Int {
   let manifest = project_root(filename)
   let stages = match host.executable() {
     Ok(exe) => host.parent(exe)
-    Err(error) => { return 1 }
+    Err(_error) => { return 1 }
   }
   var packages = List<ProjectPackage>.new()
   var root = path.parent(filename)
@@ -1981,7 +1975,7 @@ fn on_path(name: view String) -> Bool {
 fn installed_version(stages: view String) -> String {
   match fs.read_to_string(path.join(stages, "runtime/VERSION")) {
     Ok(text) => { return text.trim().to_string() }
-    Err(error) => { return String.from("(unknown version)") }
+    Err(_error) => { return String.from("(unknown version)") }
   }
 }
 
@@ -2033,7 +2027,7 @@ fn usage() {
 fn run_dump(cli: view List<String>) -> Int {
   let command = cli.at(1)
   if cli.len() != 3 || cli.at(2).starts_with("-") {
-    let shown = cli_help.usage_error(command)
+    let _shown = cli_help.usage_error(command)
     return 2
   }
   let source = cli.at(2)
@@ -2148,7 +2142,7 @@ fn inspect_object(cli: view List<String>) -> Int {
     }
     var root = if windows { host.parent(file.replace("\\", "/")) } else { path.parent(file) }
     if check && cli.len() == 6 && cli.at(4) == "--root" { root = String.from(cli.at(5)) }
-    else if cli.len() != 4 { let shown = cli_help.usage_error("obj"); return 2 }
+    else if cli.len() != 4 { let _shown = cli_help.usage_error("obj"); return 2 }
     match module_object.read(file) {
       Err(error) => { report("obj", error); return 2 }
       Ok(object) => {
@@ -2158,7 +2152,7 @@ fn inspect_object(cli: view List<String>) -> Int {
       }
     }
   }
-  let shown = cli_help.usage_error("obj")
+  let _shown = cli_help.usage_error("obj")
   return 2
 }
 
@@ -2202,7 +2196,7 @@ fn main() {
       if arg == "--help" || arg == "-h" { env.exit(cli_help.help(command)); return }
     }
     if command == "completions" {
-      if cli.len() != 3 { let shown = cli_help.usage_error(command); env.exit(2); return }
+      if cli.len() != 3 { let _shown = cli_help.usage_error(command); env.exit(2); return }
       env.exit(cli_help.completions(cli.at(2)))
       return
     }
@@ -2258,14 +2252,14 @@ fn main() {
   while i < cli.len() {
     let arg = String.from(cli.at(i))
     if arg == "--help" || arg == "-h" {
-      if mode == "ir" { let shown = cli_help.usage_error("ir") } else { usage() }
+      if mode == "ir" { let _shown = cli_help.usage_error("ir") } else { usage() }
       return
     }
     if run && arg == "--" {
       for at in (i + 1)..cli.len() { program_args.push(String.from(cli.at(at))) }
       break
     }
-    if object && arg.starts_with("-") && arg != "-o" { let shown = cli_help.usage_error("obj"); env.exit(2); return }
+    if object && arg.starts_with("-") && arg != "-o" { let _shown = cli_help.usage_error("obj"); env.exit(2); return }
     if arg == "--emit-ast" && mode == "build" && !run { mode = String.from("ast") }
     else if arg == "--native" && mode == "build" { native = true }
     else if arg == "--direct" && mode == "build" { direct = true }
@@ -2304,7 +2298,7 @@ fn main() {
     } else { input = move arg }
     i = i + 1
   }
-  if object && !input.ends_with(".yx") { let shown = cli_help.usage_error("obj"); env.exit(2); return }
+  if object && !input.ends_with(".yx") { let _shown = cli_help.usage_error("obj"); env.exit(2); return }
   if objects.len() > 0 && (mode != "build" && mode != "check" && mode != "lint") {
     report("--obj", "requires build, run or check"); env.exit(2); return
   }
@@ -2312,7 +2306,7 @@ fn main() {
   if input.len() == 0 && !object && !fs.is_file("yerux.toml") && mode != "ir" {
     var named = String.from(mode)
     if run { named = String.from("run") }
-    let shown = cli_help.usage_error(named)
+    let _shown = cli_help.usage_error(named)
     env.exit(2)
     return
   }
@@ -2323,7 +2317,7 @@ fn main() {
     return
   }
   if mode == "ir" && (input.len() == 0 || output.len() > 0 || debug_alloc) {
-    let shown = cli_help.usage_error("ir")
+    let _shown = cli_help.usage_error("ir")
     env.exit(2)
     return
   }

@@ -11,7 +11,7 @@ pub struct Imports {
 }
 
 fn zeros(out: mut List<UInt8>, count: Int) {
-  for i in 0..count { out.push(0) }
+  for _i in 0..count { out.push(0) }
 }
 
 fn pad(out: mut List<UInt8>, size: Int) { zeros(out, size - out.len()) }
@@ -181,11 +181,11 @@ pub fn image(code: view List<UInt8>, text_size: Int, entry: Int, imports: view I
   field(out, opt + 108, 16, 4)
   directory(out, 0, 0) // export
   directory(out, idata_rva, imports.descriptor_size)
-  for i in 2..5 { directory(out, 0, 0) }
+  for _i in 2..5 { directory(out, 0, 0) }
   directory(out, reloc, 12)
-  for i in 6..12 { directory(out, 0, 0) }
+  for _i in 6..12 { directory(out, 0, 0) }
   directory(out, idata_rva + align(imports.descriptor_size, 8), imports.iat_size)
-  for i in 13..16 { directory(out, 0, 0) }
+  for _i in 13..16 { directory(out, 0, 0) }
 
   section(out, ".text", text_size, TEXT_RVA, text_raw, headers, 1610612768)
   section(out, ".rdata", rdata_size, rdata_rva, rdata_raw, rdata_file, 1073741888)

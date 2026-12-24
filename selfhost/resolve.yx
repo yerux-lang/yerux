@@ -365,7 +365,7 @@ fn resolve_name(resolver: mut Resolver, ctx: view FileContext, name: view String
 fn resolve_path(resolver: mut Resolver, ctx: view FileContext, name: view String, use_kind: Text) {
   let pieces = name.split(".")
   if pieces.len() > 1 {
-    let found = resolve_qualified(resolver, ctx, pieces.at(0), pieces.at(1))
+    let _found = resolve_qualified(resolver, ctx, pieces.at(0), pieces.at(1))
   } else { resolve_name(resolver, ctx, name, use_kind) }
 }
 
@@ -713,7 +713,7 @@ fn main() {
   if project {
     key = String.from(entry)
     match fs.read_to_string(path.join(cache, ".package-routes")) {
-      Err(error) => { ast.artifact_error("could not read package import routes"); return }
+      Err(_error) => { ast.artifact_error("could not read package import routes"); return }
       Ok(text) => {
         for line in text.split("\n") {
           if line.len() == 0 { continue }
@@ -729,7 +729,7 @@ fn main() {
     cache: move cache, root: path.parent(entry), modules: List<Module>.new(), errors: 0,
     link: link, bootstrap: bootstrap, project: project, routes: move routes, site: String.new(), repeated: -1, output: String.new(), emitted_tuples: List<String>.new(),
   }
-  let id = load_module(resolver, key, String.from("@"), input, "")
+  let _id = load_module(resolver, key, String.from("@"), input, "")
   if resolver.errors > 0 { env.exit(1) }
   else if link {
     // Layouts used by the bootstrap native shims.

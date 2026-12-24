@@ -27,7 +27,7 @@ def code_only(text):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--api", default="api/yerux1.1.txt", help="API snapshot path")
+    parser.add_argument("--api", default="api/yerux3.3.txt", help="API snapshot path")
     parser.add_argument("roots", nargs="*", default=["tests", "examples"], help="source trees or .yx files")
     args = parser.parse_args()
     api = (ROOT / args.api).resolve()

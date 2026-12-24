@@ -6,7 +6,7 @@ import std.path
 pub fn read_source(name: view String) -> String {
   match fs.read_to_string(name) {
     Ok(text) => { return String.from(text) }
-    Err(e) => { return String.new() }
+    Err(_e) => { return String.new() }
   }
 }
 
@@ -47,12 +47,12 @@ pub fn draw_span(name: view String, source: view String, limit: Int, span: view 
   var number = String.new()
   number.push_int(line)
   var pad = String.new()
-  for i in 0..number.len() { pad.push_str(" ") }
+  for _i in 0..number.len() { pad.push_str(" ") }
   var marks = String.new()
-  for i in 1..col { marks.push_str(" ") }
+  for _i in 1..col { marks.push_str(" ") }
   // length 0: the string literal that starts there, whose length the parser does not know
   if size == 0 { size = quoted_length(lines.at(line - 1), col - 1) }
-  for i in 0..size { marks.push_str("^") }
+  for _i in 0..size { marks.push_str("^") }
   if size < 1 { marks.push_str("^") }
   return "{pad}--> {name}:{line}:{col}\n{pad} |\n{number} | {lines.at(line - 1)}\n{pad} | {marks}"
 }

@@ -105,7 +105,7 @@ fn parents_of(tree: view List<ast.AstNode>) -> List<Int> {
   var parents = List<Int>.new()
   var open = List<Int>.new()
   for i in 0..tree.len() {
-    while open.len() > 0 && tree.at(open.at(open.len() - 1)).end <= i { let closed = open.pop() }
+    while open.len() > 0 && tree.at(open.at(open.len() - 1)).end <= i { let _closed = open.pop() }
     var parent = -1
     if open.len() > 0 { parent = open.at(open.len() - 1) }
     parents.push(parent)
@@ -137,7 +137,7 @@ fn binding_rows(out: mut List<String>, tree: view List<ast.AstNode>, tokens: vie
   let bindings = locals.resolve(tree)
   let parents = parents_of(tree)
   var used = List<Bool>.new()
-  for b in bindings.bindings { used.push(false) }
+  for _b in bindings.bindings { used.push(false) }
   for i in 0..tree.len() {
     let id = bindings.identities.at(i)
     if id >= 0 && bindings.bindings.at(id).node != i { used.set(id, true) }

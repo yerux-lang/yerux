@@ -32,7 +32,7 @@ pub struct Locals {
 }
 
 fn pop_scope(locals: mut Locals, mark: Int) {
-  while locals.active.len() > mark { let unused = locals.active.pop() }
+  while locals.active.len() > mark { let _unused = locals.active.pop() }
 }
 
 fn plain_type(tree: view List<ast.AstNode>, at: Int) -> Bool {
@@ -131,7 +131,7 @@ fn walk(locals: mut Locals, tree: view List<ast.AstNode>, index: Int) {
     locals.rows.push("closure:{id}")
     locals.stack.push(id)
     function(locals, tree, ast.child(tree, index, 4), ast.child(tree, index, 6))
-    let unused = locals.stack.pop()
+    let _unused = locals.stack.pop()
   } else if tag == "Block" {
     let mark = locals.active.len()
     children(locals, tree, index)
@@ -188,7 +188,7 @@ pub fn resolve(tree: view List<ast.AstNode>) -> Locals {
       top = tree.at(top).end
     }
   }
-  for i in 0..tree.len() { result.identities.push(-1) }
+  for _i in 0..tree.len() { result.identities.push(-1) }
   walk(result, tree, 0)
   return move result
 }

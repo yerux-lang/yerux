@@ -141,7 +141,7 @@ fn successors(t: view ir.Term) -> List<Int> {
   var out = List<Int>.new()
   match t {
     Jump(to) => { out.push(to) }
-    Branch(v, yes, no) => {
+    Branch(_v, yes, no) => {
       out.push(yes)
       out.push(no)
     }
@@ -200,7 +200,7 @@ fn depths(f: view ir.Function) -> List<Int> {
   // 0: not visited, 1: on the path being walked, 2: done
   var state = List<Int>.new()
   var taken = List<Int>.new()
-  for b in 0..f.blocks.len() {
+  for _b in 0..f.blocks.len() {
     predecessors.push(List<Int>.new())
     latches.push(List<Int>.new())
     depth.push(0)
@@ -215,7 +215,7 @@ fn depths(f: view ir.Function) -> List<Int> {
     let next = successors(f.blocks.at(b).term)
     if taken.at(b) == next.len() {
       state.set(b, 2)
-      let left = path.pop()
+      let _left = path.pop()
       continue
     }
     let to = next.at(taken.at(b))
@@ -227,7 +227,7 @@ fn depths(f: view ir.Function) -> List<Int> {
     }
   }
   var inside = List<Int>.new()
-  for b in 0..f.blocks.len() { inside.push(-1) }
+  for _b in 0..f.blocks.len() { inside.push(-1) }
   for header in 0..f.blocks.len() {
     if latches.at(header).len() == 0 { continue }
     inside.set(header, header)
@@ -236,7 +236,7 @@ fn depths(f: view ir.Function) -> List<Int> {
     for k in 0..latches.at(header).len() { pending.push(latches.at(header).at(k)) }
     while pending.len() > 0 {
       let b = pending.at(pending.len() - 1)
-      let done = pending.pop()
+      let _done = pending.pop()
       if inside.at(b) == header { continue }
       inside.set(b, header)
       depth.set(b, depth.at(b) + 1)
@@ -276,7 +276,7 @@ fn intervals(f: view ir.Function) -> Intervals {
     exposed: List<List<Int>>.new(),
     written: List<List<Int>>.new(),
   }
-  for v in 0..f.registers {
+  for _v in 0..f.registers {
     live.low.push(-1)
     live.high.push(-1)
     live.weight.push(0)
@@ -288,7 +288,7 @@ fn intervals(f: view ir.Function) -> Intervals {
   var first = List<Int>.new()
   var last = List<Int>.new()
   var predecessors = List<List<Int>>.new()
-  for b in 0..f.blocks.len() { predecessors.push(List<Int>.new()) }
+  for _b in 0..f.blocks.len() { predecessors.push(List<Int>.new()) }
   var position = 0
   var count = 0
   for b in 0..f.blocks.len() {
@@ -324,7 +324,7 @@ fn intervals(f: view ir.Function) -> Intervals {
       position = position + 1
     }
     match f.blocks.at(b).term {
-      Branch(v, yes, no) => { read_at(live, v, b, position, weight.at(b)) }
+      Branch(v, _yes, _no) => { read_at(live, v, b, position, weight.at(b)) }
       Return(v) => {
         if v >= 0 { read_at(live, v, b, position, weight.at(b)) }
       }
@@ -343,7 +343,7 @@ fn intervals(f: view ir.Function) -> Intervals {
   // a register read before being written in a block is live in every block on the way back to its writes
   var writes = List<Int>.new()
   var reached = List<Int>.new()
-  for b in 0..f.blocks.len() {
+  for _b in 0..f.blocks.len() {
     writes.push(-1)
     reached.push(-1)
   }
@@ -358,7 +358,7 @@ fn intervals(f: view ir.Function) -> Intervals {
     }
     while pending.len() > 0 {
       let b = pending.at(pending.len() - 1)
-      let taken = pending.pop()
+      let _taken = pending.pop()
       extend(live, v, first.at(b))
       for k in 0..predecessors.at(b).len() {
         let p = predecessors.at(b).at(k)
@@ -378,7 +378,7 @@ fn count_constants(f: view ir.Function, out: mut Allocation) {
   var writes = List<Int>.new()
   var constant = List<Bool>.new()
   var slot = List<Bool>.new()
-  for v in 0..f.registers {
+  for _v in 0..f.registers {
     writes.push(0)
     constant.push(false)
     slot.push(false)
@@ -402,7 +402,7 @@ fn count_constants(f: view ir.Function, out: mut Allocation) {
       }
     }
     match f.blocks.at(b).term {
-      Branch(v, yes, no) => { out.reads.set(v, out.reads.at(v) + 1) }
+      Branch(v, _yes, _no) => { out.reads.set(v, out.reads.at(v) + 1) }
       Return(v) => {
         if v >= 0 { out.reads.set(v, out.reads.at(v) + 1) }
       }
@@ -470,7 +470,7 @@ pub fn split_locals(f: mut ir.Function) {
       if d >= 0 { written.set(d, b) }
     }
     match f.blocks.at(b).term {
-      Branch(v, yes, no) => {
+      Branch(v, _yes, _no) => {
         if written.at(v) != b { exposed.set(v, true) }
       }
       Return(v) => {
@@ -521,7 +521,7 @@ pub fn split_locals(f: mut ir.Function) {
 // whether the terminator reads v
 fn tests(t: view ir.Term, v: Int) -> Bool {
   match t {
-    Branch(x, yes, no) => { return x == v }
+    Branch(x, _yes, _no) => { return x == v }
     Return(x) => { return x == v }
     _ => { return false }
   }
@@ -556,7 +556,7 @@ fn live_out(f: view ir.Function, predecessors: view List<List<Int>>, v: Int) -> 
   }
   while pending.len() > 0 {
     let b = pending.at(pending.len() - 1)
-    let taken = pending.pop()
+    let _taken = pending.pop()
     for k in 0..predecessors.at(b).len() {
       let p = predecessors.at(b).at(k)
       out.set(p, true)
@@ -620,14 +620,14 @@ fn rename(f: mut ir.Function, from: Int, to: Int) {
 // and the pair takes one machine register. A constant or slot address written once stays apart: it needs no register.
 pub fn coalesce(f: mut ir.Function) {
   var predecessors = List<List<Int>>.new()
-  for b in 0..f.blocks.len() { predecessors.push(List<Int>.new()) }
+  for _b in 0..f.blocks.len() { predecessors.push(List<Int>.new()) }
   for b in 0..f.blocks.len() {
     let next = successors(f.blocks.at(b).term)
     for k in 0..next.len() { predecessors.at(next.at(k)).push(b) }
   }
   var writes = List<Int>.new()
   var constant = List<Bool>.new()
-  for v in 0..f.registers {
+  for _v in 0..f.registers {
     writes.push(0)
     constant.push(false)
   }
@@ -681,8 +681,8 @@ pub fn allocate(f: view ir.Function, thread_register: Bool) -> Allocation {
     around: List<List<Int>>.new(),
     backup: List<Int>.new(),
   }
-  for position in 0..live.clobbered.len() { out.around.push(List<Int>.new()) }
-  for v in 0..f.registers {
+  for _position in 0..live.clobbered.len() { out.around.push(List<Int>.new()) }
+  for _v in 0..f.registers {
     out.backup.push(-1)
     out.home.push(-1)
     out.values.push(0)
@@ -691,7 +691,7 @@ pub fn allocate(f: view ir.Function, thread_register: Bool) -> Allocation {
   count_constants(f, out)
 
   var starting = List<List<Int>>.new()
-  for position in 0..live.clobbered.len() { starting.push(List<Int>.new()) }
+  for _position in 0..live.clobbered.len() { starting.push(List<Int>.new()) }
   for v in 0..f.registers {
     if live.low.at(v) >= 0 && out.home.at(v) != CONSTANT && out.home.at(v) != SLOT { starting.at(live.low.at(v)).push(v) }
   }
@@ -704,13 +704,13 @@ pub fn allocate(f: view ir.Function, thread_register: Bool) -> Allocation {
   let preserved = if thread_register { 4 } else { 5 }
   var owner = List<Int>.new()
   var used = List<Bool>.new()
-  for r in 0..registers.len() {
+  for _r in 0..registers.len() {
     owner.push(-1)
     used.push(false)
   }
   // the value in each of xmm2..xmm15 (xmm0 and xmm1 are the emitter's)
   var vector = List<Int>.new()
-  for r in 0..14 { vector.push(-1) }
+  for _r in 0..14 { vector.push(-1) }
   // spilled values still live, and the stack words nobody holds
   var spilled = List<Int>.new()
   var free = List<Int>.new()
@@ -795,7 +795,7 @@ pub fn allocate(f: view ir.Function, thread_register: Bool) -> Allocation {
       } else {
         if free.len() > 0 {
           let word = free.at(free.len() - 1)
-          let taken = free.pop()
+          let _taken = free.pop()
           out.home.set(v, SPILLED + word)
         } else {
           out.home.set(v, SPILLED + out.spills)

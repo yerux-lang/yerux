@@ -167,7 +167,7 @@ fn expect(p: mut Parser, s: Text) {
 }
 
 fn ident(p: mut Parser) -> String {
-  if !is_name(p, 0) { let first = fail(p, "expected a name"); return String.new() }
+  if !is_name(p, 0) { let _first = fail(p, "expected a name"); return String.new() }
   return bump(p)
 }
 
@@ -182,7 +182,7 @@ fn builtin_type(name: view String) -> Bool {
 fn type_name(p: mut Parser) -> String {
   let at = p.i
   let name = ident(p)
-  if p.build && builtin_type(p.tokens.at(at).text) { let first = fail_at(p, at, "'{p.tokens.at(at).text}' is a built-in type name") }
+  if p.build && builtin_type(p.tokens.at(at).text) { let _first = fail_at(p, at, "'{p.tokens.at(at).text}' is a built-in type name") }
   return move name
 }
 
@@ -339,7 +339,7 @@ fn type_args(p: mut Parser, name: view String) -> String {
   while !at_close(p, ">") {
     // only a Box (or a borrowing parameter) can hold a trait object
     if p.build && name != hex("Box") && kw_at(p, 0, "dyn") {
-      let refused = fail_at(p, p.i, "dyn Trait requires Box or a view or mut parameter")
+      let _refused = fail_at(p, p.i, "dyn Trait requires Box or a view or mut parameter")
     }
     let item = parse_type(p)
     append(items, item)
@@ -624,7 +624,7 @@ fn after_name(p: mut Parser, name: view String) -> String {
   let start = p.i
   // `String.name` and `Char.name` are calls of the built-in types
   if p.build && (name == hex("String") || name == hex("Char")) && sym(p, ".") && is_name(p, 1) && !sym_at(p, 2, "(") {
-    let refused = fail_at(p, p.i + 2, "expected '('")
+    let _refused = fail_at(p, p.i + 2, "expected '('")
     return String.new()
   }
   var full_path = String.from(name)
@@ -680,7 +680,7 @@ fn after_name(p: mut Parser, name: view String) -> String {
     constructor_name(p, start, angle)
   if p.build && !p.failed && (name == hex("Option") || name == hex("Result")) && start == angle && !sym(p, ".") && !sym(p, "(") {
     let shown = unhex(name)
-    let refused = fail(p, "expected '.Variant' after the enum {shown}")
+    let _refused = fail(p, "expected '.Variant' after the enum {shown}")
   }
   // `List` is not a struct: `List {{` is the name followed by something else
   let list_name = p.build && name == hex("List") && !p.structs.contains(name)
@@ -710,7 +710,7 @@ fn after_name(p: mut Parser, name: view String) -> String {
   // the name of a generic struct is no value: only its literal and its `.function` can follow
   if p.build && !p.failed && generic == "_" && p.i == start && !sym(p, ".") && !sym(p, "{{") && p.generic_structs.contains(name) {
     let written = unhex(name)
-    let refused = fail(p, "expected '{{' with the fields of {written}")
+    let _refused = fail(p, "expected '{{' with the fields of {written}")
   }
   return positioned(p, node1("Var", name), start - 1)
 }
@@ -887,9 +887,9 @@ fn primary(p: mut Parser) -> String {
   if eat_kw(p, "spawn") {
     let keyword = p.i - 1
     if p.build && p.thread_scopes == 0 {
-      let first = fail_at(p, p.i - 1, "spawn can only be used inside a scope block")
+      let _first = fail_at(p, p.i - 1, "spawn can only be used inside a scope block")
     }
-    if !eat_kw(p, "move") { let first = fail(p, "spawn requires a move closure"); return String.new() }
+    if !eat_kw(p, "move") { let _first = fail(p, "spawn requires a move closure"); return String.new() }
     var worker = String.new()
     if sym(p, "{{") {
       let body = block(p)
@@ -933,7 +933,7 @@ fn no_expression(p: mut Parser) {
   }
   // the rejection is at this token, even if the parse goes on past it
   if !p.failed && p.error_line == 0 { p.error_line = p.tokens.at(p.i).line }
-  let first = fail(p, "expected an expression")
+  let _first = fail(p, "expected an expression")
 }
 
 fn postfix(p: mut Parser, base: String, first: Int) -> String {
@@ -1083,7 +1083,7 @@ fn pattern_bound(p: mut Parser, value: mut Int, char: mut Bool) -> Bool {
 }
 
 fn missing_bound(p: mut Parser) {
-  let first = fail(p, "expected a number or a character after `..=`")
+  let _first = fail(p, "expected a number or a character after `..=`")
 }
 
 fn pat_range(p: mut Parser, at: Int, lower: view String, is_char: Bool, inclusive: Bool) -> String {
@@ -1097,7 +1097,7 @@ fn pat_range(p: mut Parser, at: Int, lower: view String, is_char: Bool, inclusiv
       note(p, "write numbers on both sides (`1..=9`) or characters on both sides (`'a'..='z'`)")
     }
     if !inclusive {
-      if hi == -9223372036854775807 - 1 { let first = fail_at(p, at, "this range is empty") }
+      if hi == -9223372036854775807 - 1 { let _first = fail_at(p, at, "this range is empty") }
       else { hi = hi - 1 }
     }
     var lo = 0
@@ -1145,7 +1145,7 @@ fn pattern_primary(p: mut Parser) -> String {
       count = count + 1
     }
     expect(p, ")")
-    if count < 2 || count > 6 { let first = fail_span(p, at, p.i - 1, "a tuple pattern has 2 to 6 elements") }
+    if count < 2 || count > 6 { let _first = fail_span(p, at, p.i - 1, "a tuple pattern has 2 to 6 elements") }
     finish(out)
     return node1("TuplePat", out)
   }
@@ -1362,7 +1362,7 @@ fn loop_stmt(p: mut Parser, label: view String, is_parallel: Bool) -> String {
   if is_parallel { parallel_at = p.i - 1 }
   let keyword = p.i
   if !eat_kw(p, "for") {
-    if is_parallel { let first = fail(p, "expected 'for' after 'parallel'") }
+    if is_parallel { let _first = fail(p, "expected 'for' after 'parallel'") }
     else { p.failed = true }
     return String.new()
   }
@@ -1391,7 +1391,7 @@ fn loop_stmt(p: mut Parser, label: view String, is_parallel: Bool) -> String {
   if is_parallel {
     if mutable || step != "_" {
       if !p.failed { p.error_line = line }
-      let first = fail_at(p, parallel_at, "parallel for requires a read-only iterator without a step")
+      let _first = fail_at(p, parallel_at, "parallel for requires a read-only iterator without a step")
     }
     if end != "_" {
       let closure = "Closure(false,false,true,false,[Param({n},Own,Type(496e74,[]))],_,{body})"
@@ -1456,7 +1456,7 @@ fn match_arms(p: mut Parser, tag: Text, as_value: Bool) -> String {
   var arms = String.from("[")
   var count = 0
   while !at_close(p, "}}") {
-    if count >= 10000 { let first = fail(p, "this `match` has more than 10000 arms"); return String.new() }
+    if count >= 10000 { let _first = fail(p, "this `match` has more than 10000 arms"); return String.new() }
     count = count + 1
     let arm_start = p.i
     let pat = pattern(p)
@@ -1474,7 +1474,7 @@ fn match_arms(p: mut Parser, tag: Text, as_value: Bool) -> String {
       body = "Block([Expr({value})])"
     } else if as_value { body = value_block(p) } else { body = block(p) }
     append(arms, positioned(p, node3("Arm", pat, guard, body), arm_start))
-    let comma = eat(p, ",")
+    let _comma = eat(p, ",")
   }
   expect(p, "}}")
   finish(arms)
@@ -1515,7 +1515,7 @@ fn statement(p: mut Parser) -> String {
     let repeated = p.build && !p.failed && p.loop_labels.contains(label)
     p.loop_labels.push(String.from(label))
     let made = loop_stmt(p, label, false)
-    let closed = p.loop_labels.pop()
+    let _closed = p.loop_labels.pop()
     if !repeated || p.failed { return made }
     // reported by the checker, along with whatever else is wrong in the function
     let mark = positioned(p, node1("Relabel", label), at)
@@ -1543,7 +1543,7 @@ fn statement(p: mut Parser) -> String {
     let value = parse_expr(p)
     out = assignment_or_expr(p, value, true)
   }
-  let semi = eat(p, ";")
+  let _semi = eat(p, ";")
   return out
 }
 
@@ -1564,14 +1564,14 @@ fn bounded_generics(p: mut Parser, bound: mut Int) -> String {
     let n = ident(p)
     if p.build && !p.failed {
       if names.contains(n) {
-        let first = fail_at(p, at, "type parameter '{p.tokens.at(at).text}' is declared twice")
+        let _first = fail_at(p, at, "type parameter '{p.tokens.at(at).text}' is declared twice")
       }
       names.push(String.from(n))
     }
     if constant {
       expect(p, ":")
       if p.build && is_name(p, 0) && p.tokens.at(p.i).text != "Int" {
-        let first = fail(p, "a const parameter must be an Int: `const N: Int`")
+        let _first = fail(p, "a const parameter must be an Int: `const N: Int`")
       }
       append(out, node2("ConstParam", n, parse_type(p)))
     } else {
@@ -1592,7 +1592,7 @@ fn bounded_generics(p: mut Parser, bound: mut Int) -> String {
     if !eat(p, ",") { break }
   }
   expect(p, ">")
-  if p.build && out == "[" { let first = fail(p, "a generic list needs at least one type parameter") }
+  if p.build && out == "[" { let _first = fail(p, "a generic list needs at least one type parameter") }
   finish(out)
   return out
 }
@@ -1608,11 +1608,11 @@ fn function(p: mut Parser, body: Bool, method: Bool, external: Bool) -> String {
   while !at_close(p, ")") {
     let first = params.len() == 1
     if external && first && sym(p, "..") {
-      let found = fail(p, "a variadic extern function needs at least one fixed parameter before `...`")
+      let _found = fail(p, "a variadic extern function needs at least one fixed parameter before `...`")
     }
     if external && !first && eat(p, "..") {
       expect(p, ".")
-      if !sym(p, ")") { let found = fail(p, "`...` must be the last parameter") }
+      if !sym(p, ")") { let _found = fail(p, "`...` must be the last parameter") }
       append(params, String.from("Variadic()"))
       break
     }
@@ -1645,7 +1645,7 @@ fn function(p: mut Parser, body: Bool, method: Bool, external: Bool) -> String {
   let ret = return_type(p)
   var statements = missing()
   if body || (method && !external && sym(p, "{{")) { statements = block(p) }
-  else { let semi = eat(p, ";") }
+  else { let _semi = eat(p, ";") }
   // errors about the whole function are drawn at its name
   let made = "Fn({n},{generic},{params},{ret},{statements})"
   return positioned(p, move made, named)
@@ -1660,9 +1660,9 @@ fn duplicate(p: mut Parser, at: Int, what: Text) {
 // What an `impl` (`body && method`), a `trait` or an `extern` block expects instead of `fn`
 fn no_method(p: mut Parser, body: Bool, method: Bool) {
   if method && body && kw(p, "pub") {
-    let first = fail(p, "methods take no `pub`: they are visible wherever their type is")
-  } else if method && body { let first = fail(p, "expected 'fn' inside `impl`") }
-  else if method { let first = fail(p, "expected 'fn' (a trait lists method signatures)") }
+    let _first = fail(p, "methods take no `pub`: they are visible wherever their type is")
+  } else if method && body { let _first = fail(p, "expected 'fn' inside `impl`") }
+  else if method { let _first = fail(p, "expected 'fn' (a trait lists method signatures)") }
   else if fail(p, "expected 'fn', 'struct', 'enum', 'trait' or 'impl'") { top_level_help(p) }
 }
 
@@ -1679,7 +1679,7 @@ fn functions(p: mut Parser, body: Bool, method: Bool, external: Bool) -> String 
     if !kw(p, "fn") { no_method(p, body, method) }
     else if p.build && body && method && is_name(p, 1) {
       let name = String.from(p.tokens.at(p.i + 1).text)
-      if names.contains(name) { let first = fail_at(p, p.i + 1, "method '{name}' is defined twice in this impl") }
+      if names.contains(name) { let _first = fail_at(p, p.i + 1, "method '{name}' is defined twice in this impl") }
       names.push(move name)
     }
     append(out, function(p, body, method, external))
@@ -1716,7 +1716,7 @@ fn aggregate(p: mut Parser, is_struct: Bool) -> String {
         if is_struct { duplicate(p, at, "field") } else { duplicate(p, at, "variant") }
       }
       names.push(String.from(entry))
-      if !is_struct && names.len() > 5000 { let first = fail_at(p, at, "this enum has more than 5000 variants") }
+      if !is_struct && names.len() > 5000 { let _first = fail_at(p, at, "this enum has more than 5000 variants") }
     }
     if is_struct {
       expect(p, ":")
@@ -1754,14 +1754,14 @@ fn item(p: mut Parser) -> String {
     let last = p.i - 1
     var alias = missing()
     if eat_kw(p, "as") {
-      if p.build && !p.failed && !is_name(p, 0) { let refused = fail(p, "expected a name after `as`") }
+      if p.build && !p.failed && !is_name(p, 0) { let _refused = fail(p, "expected a name after `as`") }
       alias = ident(p)
       p.imports.push(String.from(alias))
     } else {
       p.imports.push(String.from(p.tokens.at(last).value))
     }
     out = spanned(p, node2("Import", module_path, alias), keyword)
-    let semi = eat(p, ";")
+    let _semi = eat(p, ";")
   } else if p.build && eat_kw(p, "derive") {
     let keyword = p.i - 1
     var traits = String.from("[")
@@ -1784,12 +1784,12 @@ fn item(p: mut Parser) -> String {
     let n = str_value(p)
     out = node2("Bench", n, block(p))
   } else if eat_kw(p, "link") {
-    if !kind(p, "Str") { let first = fail(p, "expected a library name string after `link`") }
+    if !kind(p, "Str") { let _first = fail(p, "expected a library name string after `link`") }
     let library = p.i
     out = positioned(p, node1("Link", str_value(p)), library)
   } else if eat_kw(p, "extern") {
     if p.build && !(kind(p, "Str") && p.tokens.at(p.i).value == "43") {
-      let first = fail_at(p, p.i - 1, "only `extern \"C\"` is supported")
+      let _first = fail_at(p, p.i - 1, "only `extern \"C\"` is supported")
     }
     let abi = str_value(p)
     out = node2("Extern", abi, functions(p, false, false, true))
@@ -1800,14 +1800,14 @@ fn item(p: mut Parser) -> String {
     if eat(p, ":") { ty = parse_type(p) }
     expect(p, "=")
     out = positioned(p, node3("Const", n, ty, parse_expr(p)), named)
-    let semi = eat(p, ";")
+    let _semi = eat(p, ";")
   } else if eat_kw(p, "type") {
     let at = p.i
     let n = ident(p)
-    if p.build && builtin_type(p.tokens.at(at).text) { let first = fail_at(p, at, "type '{p.tokens.at(at).text}' is already defined") }
+    if p.build && builtin_type(p.tokens.at(at).text) { let _first = fail_at(p, at, "type '{p.tokens.at(at).text}' is already defined") }
     expect(p, "=")
     out = positioned(p, node2("Alias", n, parse_type(p)), at)
-    let semi = eat(p, ";")
+    let _semi = eat(p, ";")
   } else if eat_kw(p, "struct") {
     out = aggregate(p, true)
   } else if eat_kw(p, "enum") {
@@ -1867,7 +1867,7 @@ fn check_braces(p: mut Parser, limit: Int) {
       let attribute = String.from(p.tokens.at(i + 1).text)
       let target = String.from(p.tokens.at(current(p, i + 2 - p.i)).text)
       if p.tokens.at(i + 1).kind != "Id" || attribute != "thread_bound" || !(target == "struct" || target == "enum") {
-        let first = fail_at(p, i + 1, "expected @thread_bound on a struct or enum")
+        let _first = fail_at(p, i + 1, "expected @thread_bound on a struct or enum")
         return
       }
       i = i + 2
@@ -1882,7 +1882,7 @@ fn check_braces(p: mut Parser, limit: Int) {
     if limit > 0 && p.tokens.at(start).line <= limit && p.tokens.at(i).line > limit {
       var last = start
       while p.tokens.at(last + 1).line <= limit { last = last + 1 }
-      let first = fail_at(p, last, "missing '{{'")
+      let _first = fail_at(p, last, "missing '{{'")
       return
     }
     let open = i
@@ -1909,7 +1909,7 @@ fn check_redefined(p: mut Parser, at: Int, types: mut List<String>) {
   let word = String.from(p.tokens.at(at).text)
   if !(word == "struct" || word == "enum") || p.tokens.at(at + 1).kind != "Id" { return }
   let name = String.from(p.tokens.at(at + 1).text)
-  if types.contains(name) { let first = fail_at(p, at + 1, "type '{name}' is defined twice") }
+  if types.contains(name) { let _first = fail_at(p, at + 1, "type '{name}' is defined twice") }
   types.push(move name)
 }
 
@@ -1920,12 +1920,12 @@ fn parse_file(p: mut Parser) -> String {
   while !p.failed && !kind(p, "Eof") {
     if !p.build && eat_kw(p, "derive") {
       // `derive Clone, Equal for Name` generates impls in the real compiler; it adds no item to the AST
-      let first = ident(p)
+      let _first = ident(p)
       while eat(p, ",") {
-        let more = ident(p)
+        let _more = ident(p)
       }
       if !eat_kw(p, "for") { p.failed = true }
-      let target = ident(p)
+      let _target = ident(p)
     } else {
       var at = p.i
       if kw(p, "pub") { at = at + 1 }

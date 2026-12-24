@@ -113,7 +113,7 @@ fn byte(a: mut Asm, b: Int) { a.code.push(b.to_uint8()) }
 
 fn le(out: mut List<UInt8>, x: Int, count: Int) {
   var rest = x
-  for i in 0..count {
+  for _i in 0..count {
     var low = rest % 256
     if low < 0 { low = low + 256 }
     out.push(low.to_uint8())
@@ -1116,7 +1116,7 @@ fn emit_heap(a: mut Asm, rt: view Runtime) {
   // Padding that never runs: the code after the allocator keeps its place modulo 64, as it had before the allocator
   // grew the paths above (loops and calls in aligned code run up to 10% differently depending on it, and the programs
   // that do not allocate should not pay for that).
-  if rt.workers { for k in 0..45 { byte(a, 144) } } else if !rt.debug { for k in 0..48 { byte(a, 144) } }
+  if rt.workers { for _k in 0..45 { byte(a, 144) } } else if !rt.debug { for _k in 0..48 { byte(a, 144) } }
   bind(a, large)
   op(a, "48 81 c7 ff 0f 00 00 48 81 e7 00 f0 ff ff 48 89 fe 56")
   map_pages(a)
@@ -2020,7 +2020,7 @@ fn windows_directory(a: mut Asm, error: Int) {
   op(a, "48 81 fa 00 08 00 00")
   jcc(a, 2, invalid)
   // Probe two stack pages before reserving the 8192-byte input buffer.
-  for page in 0..2 {
+  for _page in 0..2 {
     op(a, "48 81 ec 00 10 00 00 f6 04 24 00")
   }
   // RSI (output buffer) and RDI (handle) are preserved by Win64 calls.
@@ -3005,7 +3005,7 @@ fn emit_check_wine_name(a: mut Asm, target: Int) {
 
   bind(a, target)
   windows_frame(a, 0)
-  for page in 0..4 {
+  for _page in 0..4 {
     alu_constant(a, 5, RSP, 4096)
     op(a, "f6 04 24 00")
   }
@@ -4049,7 +4049,7 @@ fn windows_crt_name(name: view String) -> String {
 
 fn windows_ffi_init(a: mut Asm, p: view ir.Program, used: view List<Bool>) {
   var symbols = List<Bool>.new()
-  for i in 0..p.externs.len() {
+  for _i in 0..p.externs.len() {
     symbols.push(false)
     a.win_externs.push(-1)
   }
@@ -5176,13 +5176,13 @@ fn comparison(i: view ir.Inst) -> Int {
 // the blocks that a later one (or itself) jumps back to
 fn loop_headers(f: view ir.Function) -> List<Bool> {
   var out = List<Bool>.new()
-  for b in 0..f.blocks.len() { out.push(false) }
+  for _b in 0..f.blocks.len() { out.push(false) }
   for b in 0..f.blocks.len() {
     match f.blocks.at(b).term {
       Jump(to) => {
         if to <= b { out.set(to, true) }
       }
-      Branch(v, yes, no) => {
+      Branch(_v, yes, no) => {
         if yes <= b { out.set(yes, true) }
         if no <= b { out.set(no, true) }
       }
@@ -5291,7 +5291,7 @@ fn is_trampoline(a: view Asm, f: view ir.Function, b: Int) -> Bool {
 fn side_arms(a: view Asm, f: view ir.Function, skipped: view List<Bool>, headers: view List<Bool>) -> List<Bool> {
   var out = List<Bool>.new()
   var entries = List<Int>.new()
-  for b in 0..f.blocks.len() {
+  for _b in 0..f.blocks.len() {
     out.push(false)
     entries.push(0)
   }
@@ -5299,7 +5299,7 @@ fn side_arms(a: view Asm, f: view ir.Function, skipped: view List<Bool>, headers
   for b in 0..f.blocks.len() {
     match f.blocks.at(b).term {
       Jump(to) => { entries.set(to, entries.at(to) + 1) }
-      Branch(v, yes, no) => {
+      Branch(_v, yes, no) => {
         entries.set(yes, entries.at(yes) + 1)
         entries.set(no, entries.at(no) + 1)
       }
@@ -5309,7 +5309,7 @@ fn side_arms(a: view Asm, f: view ir.Function, skipped: view List<Bool>, headers
   for b in 0..f.blocks.len() {
     if skipped.at(b) { continue }
     match f.blocks.at(b).term {
-      Branch(v, yes, no) => {
+      Branch(_v, yes, no) => {
         for turn in 0..2 {
           let side = if turn == 0 { yes } else { no }
           let other = if turn == 0 { no } else { yes }
@@ -5456,7 +5456,7 @@ fn guarded_loop(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame,
     cmp.name != "Lt" || cmp.b != limit.d || reads.at(cmp.d) != 1 { return }
   var body = -1
   match header.term {
-    Branch(v, yes, no) => {
+    Branch(v, yes, _no) => {
       if v != cmp.d || yes == b { return }
       body = yes
     }
@@ -5621,13 +5621,13 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
   if known >= 0 {
     // the side of the first branch that returned before the frame was built is dead when nothing else enters it
     match p.functions.at(index).blocks.at(0).term {
-      Branch(v, yes, no) => {
+      Branch(_v, yes, no) => {
         let dead = if known == yes { no } else { yes }
         var entries = 0
         for b in 0..p.functions.at(index).blocks.len() {
           match p.functions.at(index).blocks.at(b).term {
             Jump(to) => { if to == dead { entries = entries + 1 } }
-            Branch(w, t, e) => {
+            Branch(_w, t, e) => {
               if t == dead { entries = entries + 1 }
               if e == dead { entries = entries + 1 }
             }
@@ -5655,7 +5655,7 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
   // the block that follows `b` in the code
   var following = List<Int>.new()
   var coming = p.functions.at(index).blocks.len()
-  for b in 0..p.functions.at(index).blocks.len() { following.push(coming) }
+  for _b in 0..p.functions.at(index).blocks.len() { following.push(coming) }
   var back = order.len() - 1
   while back >= 0 {
     following.set(order.at(back), coming)
@@ -5684,7 +5684,7 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
     // a comparison that only feeds the branch that follows it sets the flags the branch tests
     var condition = -1
     match p.functions.at(index).blocks.at(b).term {
-      Branch(v, yes, no) => {
+      Branch(v, _yes, _no) => {
         if count > 0 && p.functions.at(index).blocks.at(b).insts.at(count - 1).d == v && allocation.reads.at(v) == 1 {
           condition = comparison(p.functions.at(index).blocks.at(b).insts.at(count - 1))
         }
@@ -5943,12 +5943,12 @@ fn has_threads(p: view ir.Program, used: view List<Bool>) -> Bool {
 // the functions `main` can reach: unused library functions may use unsupported instructions
 fn reachable(p: view ir.Program) -> List<Bool> {
   var seen = List<Bool>.new()
-  for i in 0..p.functions.len() { seen.push(false) }
+  for _i in 0..p.functions.len() { seen.push(false) }
   var pending = List<Int>.new()
   pending.push(p.main)
   while pending.len() > 0 {
     let index = pending.at(pending.len() - 1)
-    let last = pending.pop()
+    let _last = pending.pop()
     if seen.at(index) { continue }
     seen.set(index, true)
     for b in 0..p.functions.at(index).blocks.len() {
@@ -6018,9 +6018,9 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
     vtables: List<Int>.new(),
     texts: List<Int>.new(),
   }
-  for i in 0..p.functions.len() { rt.funcs.push(label(a)) }
+  for _i in 0..p.functions.len() { rt.funcs.push(label(a)) }
   if catches_panics(p, used) { a.sink = label(a) }
-  for i in 0..p.vtables.len() { rt.vtables.push(label(a)) }
+  for _i in 0..p.vtables.len() { rt.vtables.push(label(a)) }
   for i in 0..p.texts.len() {
     // [length][bytes][0]
     let hex = p.texts.at(i)
@@ -6035,10 +6035,10 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
 
   let entry = a.code.len()
   if a.windows {
-    for k in 0..(WIN_ARGV + 1) { a.imports.push(label(a)) }
+    for _k in 0..(WIN_ARGV + 1) { a.imports.push(label(a)) }
     // Reserve separate cells for std globals (0..15) and caller locations (16..17).
-    for k in 0..28 { a.win_data.push(label(a)) }
-    for k in 0..1027 { a.win_syscalls.push(-1) }
+    for _k in 0..28 { a.win_data.push(label(a)) }
+    for _k in 0..1027 { a.win_syscalls.push(-1) }
     a.win_exit = label(a)
     a.win_write = label(a)
     a.win_park = label(a)

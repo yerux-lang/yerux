@@ -75,7 +75,7 @@ fn reject_uses(f: view ir.Function, owner: view List<Int>, size: view List<Int>,
       if i.d >= 0 && owner.at(i.d) >= 0 { bad.set(owner.at(i.d), true) }
     }
     match f.blocks.at(b).term {
-      Branch(v, yes, no) => { if owner.at(v) >= 0 { bad.set(owner.at(v), true) } }
+      Branch(v, _yes, _no) => { if owner.at(v) >= 0 { bad.set(owner.at(v), true) } }
       Return(v) => { if v >= 0 && owner.at(v) >= 0 { bad.set(owner.at(v), true) } }
       _ => {}
     }
@@ -86,9 +86,9 @@ fn promote_function(f: mut ir.Function) {
   if f.slots.len() == 0 || f.params > f.registers { return }
   // the registers that hold a slot address, and how often each is defined
   var owner = List<Int>.new()
-  for r in 0..f.registers { owner.push(-1) }
+  for _r in 0..f.registers { owner.push(-1) }
   var defined = List<Int>.new()
-  for r in 0..f.registers { defined.push(0) }
+  for _r in 0..f.registers { defined.push(0) }
   var any = false
   for b in 0..f.blocks.len() {
     for i in f.blocks.at(b).insts {
