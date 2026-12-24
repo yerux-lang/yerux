@@ -169,6 +169,9 @@ required tests/generic_param_clone.yx ast
 required tests/own_deep_scc_drop.yx ast
 required tests/selfhost_or_owned.yx ast
 required tests/slice_chunks.yx ast
+# memory regression: both run the 1 GiB bump heap out unless local and returned fixed arrays are reclaimed
+required tests/direct_array_churn.yx ast
+required tests/std_crypto_x25519_iterated.yx ast
 
 # Common AST emitter rejections are handled by the driver used in releases.
 required tests/drop_flow.yx elf
@@ -180,8 +183,7 @@ tried=0; inside=0; outside=0
 for file in examples/*.yx tests/*.yx; do
   # conc_deadlock_*: the deadlock panic belongs to the default backend only
   # hostile_read_unbounded: reads 256 MiB of /dev/zero several times; the direct emitter's plain heap runs out first
-  # std_crypto_x25519_iterated: the direct emitter never frees local fixed arrays, a thousand multiplications need GiBs
-  case "${file##*/}" in e[0-9]*|conc_deadlock_*|hostile_read_unbounded.yx|std_crypto_x25519_iterated.yx) continue ;; esac
+  case "${file##*/}" in e[0-9]*|conc_deadlock_*|hostile_read_unbounded.yx) continue ;; esac
   tried=$((tried + 1))
   status=0
   compare "$file" || status=$?

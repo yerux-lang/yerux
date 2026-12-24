@@ -1,0 +1,58 @@
+// mode: run
+// Local fixed arrays and returned arrays are reclaimed: a backend that kept each one would need several GiB here.
+fn add(a: [Int; 16], b: [Int; 16]) -> [Int; 16] {
+  var o = [0; 16]
+  for i in 0..16 { o[i] = a[i] + b[i] }
+  return o
+}
+fn twist(p: mut [Int; 4]) { p[0] = p[0] + p[3] }
+fn pair(a: [Int; 2]) -> [Int; 2] { return [a[1], a[0] + 1] }
+fn keep(a: [Int; 4]) -> [Int; 4] { return a }
+
+// writes its by-value parameter: the caller must not see it
+fn scribble(a: [Int; 4]) -> Int {
+  a[0] = a[0] + 100
+  return a[0]
+}
+fn through(a: [Int; 4]) -> Int {
+  twist(a)
+  return a[0]
+}
+fn mixed(a: mut [Int; 4], b: [Int; 4]) -> Int {
+  a[0] = a[0] + 1000
+  return b[0]
+}
+
+fn main() {
+  var a = [1; 16]
+  let one = [1; 16]
+  var total = 0
+  var kept = [0; 4]
+  for n in 0..1000000 {
+    var t = [0; 31]
+    t[30] = n
+    var c = t
+    c[30] = c[30] + 1
+    a = add(a, one)
+    let d = add(a, a)
+    var p = [a[0], d[0], t[30], c[30]]
+    twist(p)
+    p = [p[3], p[2], p[1], p[0]]
+    var q = pair([p[0], p[1]])
+    q = pair(q)
+    q = [q[1], q[0]]
+    p = keep(p)
+    if n == 7 { kept = p }
+    total = total + p[0] + q[0] + q[1]
+  }
+  var v = [1, 2, 3, 4]
+  let s1 = scribble(v)
+  let s2 = through(v)
+  let s3 = mixed(v, v)
+  print("{s1} {s2} {s3} {v[0]}")
+  print("{total} {kept[0]} {kept[1]} {kept[2]} {kept[3]} {a[15]} {t_len()}")
+}
+fn t_len() -> Int {
+  let z = [true; 5]
+  return z.len()
+}

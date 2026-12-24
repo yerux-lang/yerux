@@ -72,6 +72,14 @@ struct Emitter {
   allocators: List<Int>,
   edges: List<Edge>,
   loop_allocation: Bool,
+  // frame offset of the block of each local that keeps its fixed array in the frame (0: none); where the next direct call
+  // must leave its array result; and, inside such a callee, the slot that holds that destination
+  homes: List<Int>,
+  sret_home: Int,
+  sret_slot: Int,
+  // bytes of array blocks this frame can still take
+  home_left: Int,
+  home_decl: Int,
 }
 
 fn unsupported(what: view String) {
@@ -81,6 +89,8 @@ fn unsupported(what: view String) {
 
 const UNSET: Int = 1000000000
 const HEAP_BYTES: Int = 1073741824
+// bytes of fixed arrays one frame may hold; the rest stay in the heap
+const HOME_BYTES: Int = 4096
 
 // ---------- byte emission ----------
 
@@ -1836,6 +1846,264 @@ fn copy_array(e: mut Emitter, ty: view String) {
   bytes3(e, 243, 72, 165)  // rep movsq
 }
 
+// ---------- fixed arrays in the frame ----------
+
+// The bump heap has no free. A local array of scalars whose pointer nothing can keep lives in the frame instead, and a
+// function that returns such an array can leave it in a block of its caller, so loops over them allocate nothing.
+fn scalar_array(ty: view String) -> Bool {
+  if !is_word_array(ty) { return false }
+  let element = type_terms.element(ty)
+  return numeric_word(element) || float_type(element) || element == "Bool" || element == "Char"
+}
+
+// the declaration a call reaches when it is a plain call of a program function, -1 otherwise
+fn called_function(e: view Emitter, tree: view List<ast.AstNode>, node: Int) -> Int {
+  if e.bindings.at(node) >= 0 { return -1 }
+  let name = ast.name_at(tree, node, 0)
+  if e.checked.externs.contains(name) { return -1 }
+  let index = find_function(tree, e, name)
+  if index < 0 { return -1 }
+  return e.nodes.at(index)
+}
+
+fn returns_slice(e: view Emitter, decl: Int) -> Bool {
+  for sig in e.checked.signatures {
+    if sig.node == decl { return sig.result.contains("Slice<") }
+  }
+  return true
+}
+
+// Only the places listed here read the elements or copy the array: any other use of the name, and any capture by a
+// closure, puts it in `escaping`.
+fn scan_uses(e: view Emitter, tree: view List<ast.AstNode>, body: Int, lets: mut List<Int>, escaping: mut List<Int>) {
+  var allowed = List<Bool>.new()
+  for _i in body..tree.at(body).end { allowed.push(false) }
+  var closure_end = 0
+  var at = body
+  while at < tree.at(body).end {
+    let tag = String.from(tree.at(at).tag)
+    if tag == "Closure" && tree.at(at).end > closure_end { closure_end = tree.at(at).end }
+    if tag == "Var" {
+      let id = e.bindings.at(at)
+      if id >= 0 && (at < closure_end || !allowed.at(at - body)) { escaping.push(id) }
+    } else if tag == "Let" {
+      allowed.set(ast.child(tree, at, 2) - body, true)
+      let id = e.bindings.at(at)
+      if at >= closure_end && id >= 0 && e.checked.modes.at(id) != "View" && e.checked.modes.at(id) != "Mut" {
+        lets.push(id)
+      }
+    } else if tag == "Assign" {
+      allowed.set(ast.child(tree, at, 0) - body, true)
+      allowed.set(ast.child(tree, at, 1) - body, true)
+    } else if tag == "Return" {
+      allowed.set(ast.child(tree, at, 0) - body, true)
+    } else if tag == "Method" {
+      let name = ast.name_at(tree, at, 1)
+      if name == "at" || name == "get" || name == "len" { allowed.set(ast.child(tree, at, 0) - body, true) }
+    } else if tag == "Call" {
+      let decl = called_function(e, tree, at)
+      // a callee that returns a slice could hand back a view of the argument
+      if decl >= 0 && !returns_slice(e, decl) {
+        let args = ast.child(tree, at, 1)
+        let params = ast.child(tree, decl, 2)
+        var arg = args + 1
+        var param = params + 1
+        while arg < tree.at(args).end && param < tree.at(params).end {
+          if tree.at(param).tag == "Param" && is_word_array(bare_type(e.checked.bindings.at(e.bindings.at(param)))) {
+            allowed.set(arg - body, true)
+          }
+          arg = tree.at(arg).end
+          param = tree.at(param).end
+        }
+      }
+    }
+    at = at + 1
+  }
+}
+
+// true when the plain calls of `decl` can lead back to it. Recursion through function values is not seen.
+fn recurses(e: view Emitter, tree: view List<ast.AstNode>, decl: Int) -> Bool {
+  var reached = List<Int>.new()
+  reached.push(decl)
+  var next = 0
+  while next < reached.len() {
+    let from = reached.at(next)
+    for at in from..tree.at(from).end {
+      if tree.at(at).tag != "Call" { continue }
+      let callee = called_function(e, tree, at)
+      if callee == decl { return true }
+      if callee >= 0 && !reached.contains(callee) { reached.push(callee) }
+    }
+    next = next + 1
+  }
+  return false
+}
+
+fn plan_homes(e: mut Emitter, tree: view List<ast.AstNode>, body: Int, decl: Int) {
+  for i in 0..e.homes.len() { e.homes.set(i, 0) }
+  var lets = List<Int>.new()
+  var escaping = List<Int>.new()
+  scan_uses(e, tree, body, lets, escaping)
+  e.home_left = UNSET
+  e.home_decl = decl
+  for id in lets {
+    if escaping.contains(id) { continue }
+    let checked = binding_type(e, id)
+    if !scalar_array(checked) { continue }
+    e.homes.set(id, take_home(e, tree, array_length(checked)))
+  }
+}
+
+// a frame block for an array of `length` words; 0 when this frame may not hold it
+fn take_home(e: mut Emitter, tree: view List<ast.AstNode>, length: Int) -> Int {
+  if e.home_left == UNSET {
+    // a frame of arrays for each level of a recursion could overflow the stack (threads have 1 MiB)
+    e.home_left = HOME_BYTES
+    if recurses(e, tree, e.home_decl) { e.home_left = 0 }
+  }
+  if length > HOME_BYTES / 8 || 24 + 8 * length > e.home_left { return 0 }
+  e.home_left = e.home_left - (24 + 8 * length)
+  return frame_block(e, length)
+}
+
+// true when nothing in `decl` can keep the pointer of its parameter `id` after it returns
+fn parameter_stays(e: view Emitter, tree: view List<ast.AstNode>, decl: Int, id: Int) -> Bool {
+  if returns_slice(e, decl) { return false }
+  var lets = List<Int>.new()
+  var escaping = List<Int>.new()
+  scan_uses(e, tree, ast.child(tree, decl, 4), lets, escaping)
+  return !escaping.contains(id)
+}
+
+fn names_binding(e: view Emitter, tree: view List<ast.AstNode>, node: Int, id: Int) -> Bool {
+  return tree.at(node).tag == "Var" && e.bindings.at(node) == id
+}
+
+// true when `decl` never writes the elements of its parameter `id` nor lets another function write them
+fn parameter_untouched(e: view Emitter, tree: view List<ast.AstNode>, decl: Int, id: Int) -> Bool {
+  let body = ast.child(tree, decl, 4)
+  for at in body..tree.at(body).end {
+    let tag = String.from(tree.at(at).tag)
+    if tag == "Assign" {
+      var target = ast.child(tree, at, 0)
+      if tree.at(target).tag == "Method" { target = ast.child(tree, target, 0) }
+      if names_binding(e, tree, target, id) { return false }
+    } else if tag == "Call" {
+      let callee = called_function(e, tree, at)
+      if callee < 0 { continue }
+      let args = ast.child(tree, at, 1)
+      let params = ast.child(tree, callee, 2)
+      var arg = args + 1
+      var param = params + 1
+      while arg < tree.at(args).end && param < tree.at(params).end {
+        if names_binding(e, tree, arg, id) && tree.at(ast.child(tree, param, 1)).tag == "Mut" { return false }
+        arg = tree.at(arg).end
+        param = tree.at(param).end
+      }
+    }
+  }
+  return true
+}
+
+// An array passed by value needs no copy when it is a local that no other operand of the call can write
+fn operand_is_stable(e: view Emitter, tree: view List<ast.AstNode>, operands: view List<CallOperand>, node: Int) -> Bool {
+  if tree.at(node).tag != "Var" { return false }
+  let id = e.bindings.at(node)
+  if id < 0 || e.references.contains(id) { return false }
+  for other in operands {
+    if other.node == node { continue }
+    if other.ty.starts_with("fn(") { return false }
+    if tree.at(other.node).tag == "Var" {
+      if other.mode == "Mut" && e.bindings.at(other.node) == id { return false }
+      continue
+    }
+    for at in other.node..tree.at(other.node).end {
+      if names_binding(e, tree, at, id) { return false }
+    }
+  }
+  return true
+}
+
+fn frame_block(e: mut Emitter, length: Int) -> Int {
+  e.frame = e.frame + 24 + 8 * length
+  return 0 - e.frame
+}
+
+// an instruction whose memory operand is [rbp + offset]
+fn frame_operand(e: mut Emitter, rex: Int, opcode: Int, modrm: Int, offset: Int) {
+  bytes3(e, rex, opcode, modrm)
+  emit_le(e, offset, 4)
+}
+
+fn home_header(e: mut Emitter, home: Int, length: Int) {
+  frame_operand(e, 72, 199, 133, home)  // mov qword [rbp+home], length
+  emit_le(e, length, 4)
+  frame_operand(e, 72, 199, 133, home + 8)
+  emit_le(e, 0, 4)
+  frame_operand(e, 72, 141, 141, home + 24)  // lea rcx, [rbp+home+24]
+  frame_operand(e, 72, 137, 141, home + 16)
+}
+
+// copy the elements of the array rax points to into the home, and leave the home in rax
+fn copy_into_home(e: mut Emitter, home: Int, length: Int) {
+  bytes4(e, 72, 139, 112, 16)  // mov rsi, [rax+16]
+  frame_operand(e, 72, 141, 189, home + 24)  // lea rdi, [rbp+home+24]
+  byte(e, 185)
+  emit_le(e, length, 4)
+  bytes3(e, 243, 72, 165)  // rep movsq
+  frame_operand(e, 72, 141, 133, home)  // lea rax, [rbp+home]
+}
+
+// evaluate `node` into the array block at `home`; `reads_home` says the expression may still be reading that block
+fn fill_home(e: mut Emitter, tree: view List<ast.AstNode>, node: Int, home: Int, length: Int, reads_home: Bool) {
+  let tag = String.from(tree.at(node).tag)
+  if tag == "ArrayFill" {
+    expression(e, tree, ast.child(tree, node, 0))
+    home_header(e, home, length)
+    frame_operand(e, 72, 141, 189, home + 24)  // lea rdi, [rbp+home+24]
+    byte(e, 185)
+    emit_le(e, length, 4)
+    bytes3(e, 243, 72, 171)  // rep stosq
+    frame_operand(e, 72, 141, 133, home)
+    return
+  }
+  if tag == "Array" {
+    var target = home
+    if reads_home { target = frame_block(e, length) }
+    home_header(e, target, length)
+    let list = ast.child(tree, node, 0)
+    var item = list + 1
+    var offset = 24
+    while item < tree.at(list).end {
+      value_of(e, tree, item)
+      frame_operand(e, 72, 137, 133, target + offset)  // mov [rbp+target+offset], rax
+      offset = offset + 8
+      item = tree.at(item).end
+    }
+    frame_operand(e, 72, 141, 133, target)
+    if reads_home { copy_into_home(e, home, length) }
+    return
+  }
+  if !reads_home { home_header(e, home, length) }
+  if tag == "Call" && called_function(e, tree, node) >= 0 { e.sret_home = home }
+  expression(e, tree, node)
+  e.sret_home = 0
+  copy_into_home(e, home, length)
+}
+
+// The instance of `decl` that copies its array result into the block r10 points to; -1 when it cannot
+fn queue_returning_into(e: mut Emitter, tree: view List<ast.AstNode>, decl: Int, sub: view type_terms.Substitution) -> Int {
+  for at in decl..tree.at(decl).end {
+    if tree.at(at).tag == "Defer" { return -1 }
+  }
+  var returns_array = false
+  for sig in e.checked.signatures {
+    if sig.node == decl { returns_array = scalar_array(type_terms.substitute(sig.result, sub)) }
+  }
+  if !returns_array { return -1 }
+  return queue_keyed(e, decl, "sret {sub.values.join(", ")}", type_terms.copy(sub))
+}
+
 // rax = a deep copy of the struct `name` that rax points to (nested structs are stored inline in the language, so they are copied too)
 // The direct emitter never frees a struct value: remember that this function allocates one
 fn note_struct_allocation(e: mut Emitter) {
@@ -3021,6 +3289,10 @@ const RUNTIME_ENTRIES: Int = 12
 
 fn queue_function(e: mut Emitter, node: Int, sub: type_terms.Substitution) -> Int {
   let key = sub.values.join(", ")
+  return queue_keyed(e, node, key, move sub)
+}
+
+fn queue_keyed(e: mut Emitter, node: Int, key: view String, sub: type_terms.Substitution) -> Int {
   for i in 0..e.instances.len() {
     if e.instances.at(i).node == node && e.instances.at(i).key == key { return i + RUNTIME_ENTRIES }
   }
@@ -3523,6 +3795,12 @@ fn split_sequence(e: mut Emitter, tree: view List<ast.AstNode>, recv: Int, args:
 }
 
 fn finish_call(e: mut Emitter, entry: Int, count: Int) {
+  finish_call_into(e, entry, count, 0)
+}
+
+// `home` != 0: the callee must leave its array result in that block of this frame
+fn finish_call_into(e: mut Emitter, entry: Int, count: Int, home: Int) {
+  if home != 0 { frame_operand(e, 76, 141, 149, home) }  // lea r10, [rbp+home]
   call_function(e, entry)
   if count > 0 {
     bytes3(e, 72, 129, 196)
@@ -3740,7 +4018,8 @@ fn argument(e: mut Emitter, tree: view List<ast.AstNode>, node: Int, mode: view 
   push_rax(e)
 }
 
-struct CallOperand { node: Int, slot: Int, mode: String, ty: String, delayed: Bool }
+// `param` is the binding of the parameter that receives the operand
+struct CallOperand { node: Int, slot: Int, mode: String, ty: String, delayed: Bool, param: Int }
 
 fn place_operand(e: view Emitter, tree: view List<ast.AstNode>, node: Int) -> Bool {
   let tag = String.from(tree.at(node).tag)
@@ -3755,7 +4034,7 @@ fn place_operand(e: view Emitter, tree: view List<ast.AstNode>, node: Int) -> Bo
 }
 
 fn direct_operands(e: mut Emitter, tree: view List<ast.AstNode>, args: Int, params: Int,
-    sub: view type_terms.Substitution, entry: Int) {
+    sub: view type_terms.Substitution, entry: Int, home: Int, decl: Int) {
   let mark = e.owned.len()
   var operands = List<CallOperand>.new()
   var at = args + 1
@@ -3769,7 +4048,7 @@ fn direct_operands(e: mut Emitter, tree: view List<ast.AstNode>, args: Int, para
     let delayed = declared == "Mut" || (mode == "View" &&
       (type_terms.base(bare) == "String" || word_sequence(e, bare) ||
        bare.starts_with("Box<") || has_cleanup(e, bare)) && place_operand(e, tree, at))
-    operands.push(CallOperand { node: at, slot: temporary_slot(e), mode: move mode, ty: move ty, delayed: delayed })
+    operands.push(CallOperand { node: at, slot: temporary_slot(e), mode: move mode, ty: move ty, delayed: delayed, param: e.bindings.at(param) })
     param = tree.at(param).end
     at = tree.at(at).end
   }
@@ -3777,7 +4056,18 @@ fn direct_operands(e: mut Emitter, tree: view List<ast.AstNode>, args: Int, para
   for delayed in [false, true] {
     for operand in operands {
       if operand.delayed != delayed { continue }
-      emit_argument(e, tree, operand.node, operand.mode)
+      var copy = 0
+      var shared = false
+      let bare = bare_type(operand.ty)
+      // an array passed by value goes without a heap copy when the callee cannot keep its pointer: the local itself if
+      // neither side writes it, otherwise a copy in this frame
+      if operand.mode == "Own" && scalar_array(bare) && parameter_stays(e, tree, decl, operand.param) {
+        shared = operand_is_stable(e, tree, operands, operand.node) && parameter_untouched(e, tree, decl, operand.param)
+        if !shared { copy = take_home(e, tree, array_length(bare)) }
+      }
+      if shared { expression(e, tree, operand.node) }
+      else if copy != 0 { fill_home(e, tree, operand.node, copy, array_length(bare), false) }
+      else { emit_argument(e, tree, operand.node, operand.mode) }
       store_slot(e, operand.slot)
       if operand.mode == "Own" {
         let previous = e.owned.len()
@@ -3792,7 +4082,7 @@ fn direct_operands(e: mut Emitter, tree: view List<ast.AstNode>, args: Int, para
     forget_locals(e, mark)
     sync_unwind(e, tree)
   }
-  finish_call(e, entry, operands.len())
+  finish_call_into(e, entry, operands.len(), home)
 }
 
 // The kernel calling convention uses r10 in place of the normal fourth argument register.
@@ -4144,6 +4434,8 @@ fn extern_call(e: mut Emitter, tree: view List<ast.AstNode>, name: view String, 
 }
 
 fn call(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
+  var home = e.sret_home
+  e.sret_home = 0
   let name = ast.name_at(tree, node, 0)
   let args = ast.child(tree, node, 1)
   let callable = e.bindings.at(node)
@@ -4281,8 +4573,13 @@ fn call(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
   if index < 0 { unsupported("call to {name}") }
   let decl = e.nodes.at(index)
   let sub = call_substitution(e, tree, decl, node)
-  let entry = queue_function(e, decl, type_terms.copy(sub))
-  direct_operands(e, tree, args, ast.child(tree, decl, 2), sub, entry)
+  var entry = -1
+  if home != 0 { entry = queue_returning_into(e, tree, decl, sub) }
+  if entry < 0 {
+    home = 0
+    entry = queue_function(e, decl, type_terms.copy(sub))
+  }
+  direct_operands(e, tree, args, ast.child(tree, decl, 2), sub, entry, home, decl)
 }
 
 // rax holds a text header; write its contents as part of a panic.
@@ -4627,8 +4924,13 @@ fn statement(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
 fn emit_statement(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
   let tag = String.from(tree.at(node).tag)
   if tag == "Let" {
-    value_of(e, tree, ast.child(tree, node, 2))
     let id = e.bindings.at(node)
+    if id >= 0 && e.homes.at(id) != 0 {
+      fill_home(e, tree, ast.child(tree, node, 2), e.homes.at(id), array_length(binding_type(e, id)), false)
+      store_slot(e, slot_of(e, id))
+      return
+    }
+    value_of(e, tree, ast.child(tree, node, 2))
     let slot = slot_of(e, id)
     store_slot(e, slot)
     let ty = binding_type(e, id)
@@ -4714,6 +5016,11 @@ fn emit_statement(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
     if tree.at(target).tag != "Var" || e.bindings.at(target) < 0 { unsupported("assignment to something other than a local") }
     let checked = binding_type(e, e.bindings.at(target))
     let target_type = checked.slice(type_terms.parameter_prefix(checked), checked.len())
+    let home = e.homes.at(e.bindings.at(target))
+    if home != 0 {
+      fill_home(e, tree, ast.child(tree, node, 1), home, array_length(target_type), true)
+      return
+    }
     if e.checked.modes.at(e.bindings.at(target)) == "Mut" && is_word_array(target_type) {
       expression(e, tree, ast.child(tree, node, 1))
       push_rax(e)
@@ -4764,7 +5071,23 @@ fn emit_statement(e: mut Emitter, tree: view List<ast.AstNode>, node: Int) {
   }
   if tag == "Return" {
     let value = ast.child(tree, node, 0)
-    if tree.at(value).tag != "_" { value_of(e, tree, value) }
+    if e.sret_slot != 0 && tree.at(value).tag != "_" {
+      // a literal or a call is built in this frame first, so that it allocates nothing
+      var built = 0
+      let shape = String.from(tree.at(value).tag)
+      if shape == "Array" || shape == "ArrayFill" || shape == "Call" {
+        built = take_home(e, tree, array_length(bare_type(expression_type(e, value))))
+      }
+      if built != 0 { fill_home(e, tree, value, built, array_length(bare_type(expression_type(e, value))), false) }
+      else { expression(e, tree, value) }
+      frame_operand(e, 72, 139, 149, e.sret_slot)  // mov rdx, [destination]
+      bytes4(e, 72, 139, 112, 16)  // mov rsi, [rax+16]
+      bytes4(e, 72, 139, 122, 16)  // mov rdi, [rdx+16]
+      byte(e, 185)
+      emit_le(e, array_length(bare_type(expression_type(e, value))), 4)
+      bytes3(e, 243, 72, 165)  // rep movsq
+      bytes3(e, 72, 137, 208)  // mov rax, rdx
+    } else if tree.at(value).tag != "_" { value_of(e, tree, value) }
     emit_return(e, tree)
     return
   }
@@ -5148,6 +5471,9 @@ fn function(e: mut Emitter, tree: view List<ast.AstNode>, index: Int) {
   e.current = index + RUNTIME_ENTRIES
   e.track_unwind = false
   e.site = -1
+  e.sret_slot = 0
+  e.sret_home = 0
+  e.home_left = 0
   if node <= -3 {
     e.sub = type_terms.copy(e.instances.at(index).sub)
     drop_closure(e, 0 - node - 3)
@@ -5227,6 +5553,11 @@ fn function(e: mut Emitter, tree: view List<ast.AstNode>, index: Int) {
     e.frame = 24
     op(e, "4c 89 75 f8 48 89 65 e8 49 89 ee")
   }
+  if e.instances.at(index).key.starts_with("sret ") {
+    e.sret_slot = temporary_slot(e)
+    frame_operand(e, 76, 137, 149, e.sret_slot)  // mov [rbp+slot], r10
+  }
+  plan_homes(e, tree, body, node)
   p = params + 1
   while p < tree.at(params).end {
     let id = e.bindings.at(p)
@@ -5588,9 +5919,13 @@ fn main() {
         positions: source_positions(file.nodes, source_path, library_start, user_lines), site: -1,
         links: List<String>.new(), externs: List<String>.new(), external_patches: List<Patch>.new(),
         current: 0, allocators: List<Int>.new(), edges: List<Edge>.new(), loop_allocation: false,
+        homes: List<Int>.new(), sret_home: 0, sret_slot: 0, home_left: 0, home_decl: 0,
       }
       for _i in 0..(HEAP_END + 8) { e.data.push(0) }
-      for _i in 0..resolved.bindings.len() { e.slots.push(UNSET) }
+      for _i in 0..resolved.bindings.len() {
+        e.slots.push(UNSET)
+        e.homes.push(0)
+      }
       let items = ast.child(file.nodes, 0, 0)
       var at = items + 1
       while at < file.nodes.at(items).end {
