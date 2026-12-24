@@ -559,7 +559,7 @@ lowers programs to optimizing IR, and emits native executables. See
 for planned work.
 
 ## Status and roadmap
-The current version is 3.2.7. [docs/ROADMAP.md](docs/ROADMAP.md) is the authoritative roadmap:
+The current version is 3.4.0. [docs/ROADMAP.md](docs/ROADMAP.md) is the authoritative roadmap:
 self-hosting is milestone M7 in docs/ROADMAP.md (done), and it lists what is planned for 4.0.
 
 Implemented and described in this document: `struct`, `enum`, `match`, `String`, `List<T>`, the native backend, generics with traits, default methods, generic `impl` blocks, generic methods and
