@@ -2175,6 +2175,105 @@ fn build_work(cwd: view String, output: view String, windows: Bool) -> Option<St
   }
 }
 
+// `yerux run -e CODE` (experimental). CODE becomes a temporary program that an ordinary `run` compiles, so no other
+// program is affected. Leading `import` lines stay at the top level; the rest is the body of `main`, on the same line
+// numbers. A CODE that is one printable expression prints its value. A CODE with its own `fn main` is used as written.
+fn eval_program(code: view String, print_value: Bool) -> String {
+  var head = String.new()
+  var body = String.new()
+  var whole = false
+  var in_body = false
+  for row in code.split("\n") {
+    var line = String.from(row)
+    if line.starts_with("fn main(") { whole = true }
+    if !in_body && line.starts_with("import ") {
+      let end = line.find(";")
+      if end < 0 {
+        head.push_str(line)
+        head.push_byte(10)
+        continue
+      }
+      head.push_str(line.slice(0, end))
+      head.push_byte(10)
+      line = String.from(line.slice(end + 1, line.len()).trim_start())
+      if line.len() == 0 { continue }
+    }
+    if in_body { body.push_byte(10) }
+    body.push_str(line)
+    in_body = true
+  }
+  if whole { return "{code}\n" }
+  if print_value { return "{head}fn main() {{ let __eval = ({body}\n)\n  print(\"{{__eval}}\") }}\n" }
+  return "{head}fn main() {{ {body}\n}}\n"
+}
+
+fn run_eval(cli: view List<String>, at: Int) -> Int {
+  if at + 1 >= cli.len() { return cli_help.usage_error("run") }
+  let code = cli.at(at + 1)
+  var flags = List<String>.new()
+  var rest = List<String>.new()
+  var i = 2
+  while i < cli.len() {
+    if rest.len() > 0 || cli.at(i) == "--" { rest.push(String.from(cli.at(i))) }
+    else if i == at { i = i + 1 }
+    else if cli.at(i) == "--target" && i + 1 < cli.len() {
+      flags.push(String.from(cli.at(i)))
+      i = i + 1
+      flags.push(String.from(cli.at(i)))
+    } else if cli.at(i).starts_with("-") && cli.at(i) != "--locked" && cli.at(i) != "-e" { flags.push(String.from(cli.at(i))) }
+    else { return cli_help.usage_error("run") }
+    i = i + 1
+  }
+  var driver = String.new()
+  match host.executable() {
+    Err(error) => { report("locating stage binaries", error.message); return 1 }
+    Ok(exe) => { driver = move exe }
+  }
+  let windows = host.windows_path(driver)
+  var cwd = String.new()
+  if windows {
+    match working_directory() {
+      None => { return 1 }
+      Some(directory) => { cwd = directory.replace("\\", "/") }
+    }
+  }
+  var work = String.new()
+  match build_work(cwd, "", windows) {
+    None => { return 1 }
+    Some(created) => { work = move created }
+  }
+  let file = path.join(work, "eval.yx")
+  var status = 1
+  if fs.write(file, eval_program(code, true)).is_err() { report("run -e", "cannot write the temporary program") }
+  else {
+    var probe = String.from("check,--no-warnings").split(",")
+    probe.push(String.from(file))
+    var printable = false
+    match process.run(driver, probe) {
+      Ok(output) => { printable = output.status.code == 0 && output.status.signal == 0 }
+      Err(_error) => {}
+    }
+    if !printable && fs.write(file, eval_program(code, false)).is_err() {
+      report("run -e", "cannot write the temporary program")
+    } else {
+      var args = List<String>.new()
+      args.push(String.from("run"))
+      args.push(String.from(file))
+      for flag in flags { args.push(String.from(flag)) }
+      for arg in rest { args.push(String.from(arg)) }
+      match process.run_inherited(driver, args) {
+        Ok(ended) => {
+          status = ended.code
+          if ended.signal != 0 { status = 128 + ended.signal }
+        }
+        Err(error) => { report("run -e", error.message) }
+      }
+    }
+  }
+  if !remove_work(work) && status == 0 { status = 1 }
+  return status
+}
+
 fn main() {
   let cli = env.args()
   if cli.len() == 1 { usage(); env.exit(2); return }
@@ -2192,7 +2291,8 @@ fn main() {
     if command == "help" && cli.len() == 3 { env.exit(cli_help.help(cli.at(2))); return }
     for i in 2..cli.len() {
       let arg = cli.at(i)
-      if arg == "--" { break }
+      // what follows `run -e` is code, even when it looks like a flag
+      if arg == "--" || (arg == "-e" && command == "run") { break }
       if arg == "--help" || arg == "-h" { env.exit(cli_help.help(command)); return }
     }
     if command == "completions" {
@@ -2203,6 +2303,12 @@ fn main() {
     if command == "tokens" || command == "tokens-positioned" || command == "ast-file" || command == "ast-expr" || command == "ast-stmt" || command == "locals-file" {
       env.exit(run_dump(cli))
       return
+    }
+  }
+  if cli.len() > 2 && cli.at(1) == "run" {
+    for i in 2..cli.len() {
+      if cli.at(i) == "--" { break }
+      if cli.at(i) == "-e" { env.exit(run_eval(cli, i)); return }
     }
   }
   if cli.len() == 2 && (cli.at(1) == "version" || cli.at(1) == "--version" || cli.at(1) == "-V") {

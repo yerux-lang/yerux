@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux run -e CODE`, experimental: run an expression or a block without a file (docs/CLI.md).
+- VS Code extension 0.5.0: inlay hints, workspace symbols, and settings to turn the lint warnings and the hints off.
 - Experimental, verification only: `std.hash.sha384`/`sha512`, `std.signature` (RSA PKCS#1 v1.5 and PSS, ECDSA P-256;
   Project Wycheproof vectors) and `std.x509` (a strict DER reader for one certificate; no chain validation).
 - Language server, experimental ([docs/LSP.md](docs/LSP.md#project-wide-features-experimental)): references and rename

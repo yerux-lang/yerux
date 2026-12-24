@@ -1,8 +1,8 @@
 {
   "name": "yerux",
   "displayName": "Yerux",
-  "description": "Yerux language support: syntax highlighting and the `yerux lsp` language server (diagnostics, completion, outline, go to definition, references, rename, hover types, signature help, semantic tokens, formatting). Requires the yerux compiler.",
-  "version": "0.4.1",
+  "description": "Yerux language support: syntax highlighting and the `yerux lsp` language server (errors and lint warnings, completion, outline, go to definition, references, rename, workspace symbols, hover types, inlay hints, signature help, semantic tokens, formatting). Requires the yerux compiler.",
+  "version": "0.5.0",
   "publisher": "yerux",
   "license": "MIT OR Apache-2.0",
   "icon": "icons/yerux.png",
@@ -33,7 +33,8 @@
   ],
   "main": "./src/extension.js",
   "activationEvents": [
-    "onLanguage:yerux"
+    "onLanguage:yerux",
+    "workspaceContains:**/*.yx"
   ],
   "contributes": {
     "languages": [
@@ -67,6 +68,16 @@
           "type": "string",
           "default": "yerux",
           "description": "Path of the `yerux` executable that is started as `yerux lsp`."
+        },
+        "yerux.lint.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the warnings of `yerux lint` as diagnostics. Errors are always shown."
+        },
+        "yerux.inlayHints.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the type of each `let`/`var` without an annotation (needs a yerux with inlay hints; see also the editor setting `editor.inlayHints.enabled`)."
         },
         "yerux.trace.server": {
           "type": "string",

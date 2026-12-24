@@ -10,7 +10,7 @@ fn build_flags() -> String {
 
 fn flags(command: view String) -> String {
   if command == "build" { return "-o --emit-ast {build_flags()}" }
-  if command == "run" { return build_flags() }
+  if command == "run" { return "-e {build_flags()}" }
   if command == "bench" { return String.from("--filter --runs --native --no-opt --locked") }
   if command == "test" { return String.from("--filter --native --no-opt --locked") }
   if command == "check" { return String.from("--locked --runtime --obj --no-warnings") }
@@ -70,7 +70,10 @@ fn usage_text(command: view String) -> String {
   if command == "new" { usage.push_str("\ntemplates: {TEMPLATES}") }
   if command == "ir" { usage.push_str("\nPrint native IR. Use --full for program tables and locations, and --no-opt to skip optimization.") }
   if command == "build" { usage.push_str("\ntargets: linux, x86-64, aarch64, windows") }
-  if command == "run" { usage.push_str("\ntargets: linux, x86-64, aarch64") }
+  if command == "run" {
+    usage.push_str("\n       yerux-self run -e CODE [build flags] [-- ARGS...]")
+    usage.push_str("\ntargets: linux, x86-64, aarch64")
+  }
   if command == "version" { usage.push_str("\naliases: --version, -V") }
   return usage
 }

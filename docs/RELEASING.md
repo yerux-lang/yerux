@@ -187,17 +187,54 @@ The archive timestamps use `SOURCE_DATE_EPOCH`, which defaults to the checkout's
 
 The extension lives in `editors/vscode` and has its own version (`package.json`, [changelog](../editors/vscode/CHANGELOG.md));
 raise it when its code, grammar or marketplace page changes. A release attaches `yerux-<version>.vsix` to GitHub.
-The two marketplaces are separate and need the owner of the `yerux` publisher:
+Publishing to a marketplace is done by the owner, with the owner's account; nothing in the repository holds a token.
+Features that need a newer compiler (the extension README says which) should be published after that compiler release.
+
+### Build and check the package
+
+Node.js 20 or later.
 
 ```sh
 cd editors/vscode
-npm ci && npx vsce package                        # check what goes in
-npx vsce publish --packagePath yerux-*.vsix       # Visual Studio Marketplace: publisher `yerux` and its access token
-npx ovsx publish yerux-*.vsix                     # Open VSX: token of the `yerux` namespace
+npm ci --no-audit --no-fund
+npx vsce ls                                       # the files that go in
+npx vsce package                                  # writes yerux-<version>.vsix
+d=$(mktemp -d)                                    # install into a throwaway profile
+code --user-data-dir "$d/user" --extensions-dir "$d/ext" --install-extension yerux-*.vsix
+code --user-data-dir "$d/user" --extensions-dir "$d/ext" --list-extensions --show-versions   # yerux.yerux@<version>
 ```
 
-The release workflow publishes to Open VSX by itself once the repository is registered there as a trusted publisher and
-the repository variable `OPENVSX_TRUSTED` is `true`.
+### Open VSX
+
+The first time:
+
+1. Register at <https://accounts.eclipse.org/user/register>, filling in the GitHub username used on open-vsx.org.
+2. Sign in to <https://open-vsx.org> with GitHub. In *Settings → Profile*, choose *Log in with Eclipse*, then
+   *Show Publisher Agreement* and agree to it.
+3. In *Settings → Access Tokens*, generate a token. It is shown once.
+4. Create the namespace, which must match `publisher` in `package.json`, if it does not exist:
+   `npx ovsx create-namespace yerux -p "$OVSX_TOKEN"`
+
+Each version: `npx ovsx publish yerux-<version>.vsix -p "$OVSX_TOKEN"`
+
+To publish from the release workflow without a token afterwards (one version must already be published): at
+<https://open-vsx.org/user-settings/trusted-publishers> register the namespace `yerux`, repository `yerux-lang/yerux`,
+workflow `release.yml`, then set the repository variable `OPENVSX_TRUSTED` to `true`.
+
+### Visual Studio Marketplace
+
+The first time, sign in at <https://marketplace.visualstudio.com/manage> with a Microsoft account and create the publisher
+with the ID `yerux` (the ID cannot be changed later).
+
+Each version, on that same page: upload `yerux-<version>.vsix` (*New extension → Visual Studio Code* the first time,
+*Update* afterwards). This needs no token.
+
+Command-line alternative: `npx vsce publish --packagePath yerux-<version>.vsix` with an Azure DevOps personal access
+token (scope *Marketplace: Manage*). Microsoft's
+[publishing page](https://code.visualstudio.com/api/working-with-extensions/publishing-extension) says global tokens are
+retired on 2027-01-27, so do not build automation on them. Its replacement for GitHub Actions is trusted publishing
+(`vsce publish --oidc`, which needs `@vscode/vsce` 4 and Node.js 22); this repository still uses `vsce` 3 and has no such
+job. Check that page before publishing: these steps were read on 2026-12-24 and were not run.
 
 ## Install
 

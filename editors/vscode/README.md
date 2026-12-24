@@ -8,8 +8,15 @@ Support for [Yerux](https://github.com/yerux-lang/yerux), a compiled language wi
 
 * **Syntax highlighting** for `.yx` files (TextMate grammar plus semantic tokens). It works as soon as the
   extension is installed.
-* **Language server** (`yerux lsp`): live diagnostics, completion, outline, go to definition (also into the standard
-  library), find references, safe rename, hover types, signature help and formatting.
+* **Language server** (`yerux lsp`): live errors and lint warnings (with quick fixes for unused imports and variables),
+  completion, outline, go to definition (also into the standard library), find references, safe rename, hover types,
+  signature help and formatting.
+* **Across the workspace** (experimental): references and rename reach the files that import a declaration, and
+  *Go to Symbol in Workspace* (`Ctrl+T`) searches all of them.
+* **Inlay hints** (experimental): the type of each `let`/`var` without an annotation.
+
+The workspace features, inlay hints and the lint quick fixes need a `yerux` newer than 3.3.0; with an older one the
+rest keeps working.
 
 ## Requirements
 
@@ -31,6 +38,8 @@ If VS Code cannot see `yerux` (typical when it is started from the application l
 |---|---|
 | `Yerux: Restart language server` | Command palette. Use it after installing `yerux` or changing the path. |
 | `yerux.serverPath` | The `yerux` executable that is started as `yerux lsp`. Default: `yerux`. |
+| `yerux.lint.enable` | Show the `yerux lint` warnings. Default: on. |
+| `yerux.inlayHints.enable` | Show inlay hints. Default: on. |
 | `yerux.trace.server` | `off`, `messages` or `verbose`: trace the traffic with the server. |
 
 ## Troubleshooting
