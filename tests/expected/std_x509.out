@@ -1,0 +1,78 @@
+rca: rsa-pkcs1 sha256, key rsa, ca true 1
+  usage true false true, server false false
+eca: ecdsa sha384, key ec-p256, ca true 1
+  usage true false true, server false false
+l1: rsa-pkcs1 sha256, key ec-p256, ca false -1
+  usage true true false, server true true
+  dns example.test
+  dns *.example.test
+  ip c0000207
+  ip 20010db8000000000000000000000007
+l2: ecdsa sha256, key rsa, ca false -1
+  usage true true false, server true true
+  dns example.test
+  dns *.example.test
+  ip c0000207
+  ip 20010db8000000000000000000000007
+l3: rsa-pss sha384, key rsa, ca false -1
+  usage true true false, server true true
+  dns example.test
+  dns *.example.test
+  ip c0000207
+  ip 20010db8000000000000000000000007
+l4: rsa-pkcs1 sha512, key ec-p256, ca false -1
+  usage true true false, server true true
+  dns example.test
+  dns *.example.test
+  ip c0000207
+  ip 20010db8000000000000000000000007
+l5: ecdsa sha512, key ec-p256, ca false -1
+  usage true true false, server true true
+  dns example.test
+  dns *.example.test
+  ip c0000207
+  ip 20010db8000000000000000000000007
+refused unknown-critical-extension: unknown critical extension 2a0304
+refused name-constraints: name constraints are not supported
+refused empty: truncated value
+refused one-byte: truncated value
+refused trailing-byte: data after the certificate
+refused indefinite-length: indefinite or oversized length
+refused length-not-minimal: indefinite or oversized length
+refused length-beyond-end: length beyond the end
+refused long-tag: tag of more than one byte
+refused version-1: not a version 3 certificate
+refused no-version: expected tag 160, found 2
+refused serial-too-long: bad serial number
+refused algorithms-differ: the two signature algorithms differ
+refused month-13: time out of range
+refused time-without-z: time not in UTC
+refused time-not-digits: time out of range
+refused repeated-extension: repeated extension
+refused explicit-false: bad boolean
+refused boolean-01: bad boolean
+refused nul-in-name: bad byte in a DNS name
+refused space-in-name: bad byte in a DNS name
+refused empty-name: empty DNS name
+refused no-names: bad subject alternative names
+refused ip-of-5-bytes: bad IP address
+refused too-many-names: too many names
+refused path-length-without-ca: bad path length
+refused key-usage-trailing-zeros: key usage not minimal
+refused empty-extensions: bad extensions
+refused signature-unused-bits: bad bit string
+refused negative-modulus: negative integer
+refused modulus-not-minimal: integer not minimal
+refused point-compressed: not an uncompressed P-256 point
+rca signed by: rca
+eca signed by: eca
+l1 signed by: rca
+l2 signed by: eca
+l3 signed by: rca
+l4 signed by: rca
+l5 signed by: eca
+l1: 0 truncations accepted
+l1: 0 altered certificates verify
+l2: 0 truncations accepted
+l2: 0 altered certificates verify
+noise: 0 accepted

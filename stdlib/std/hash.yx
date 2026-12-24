@@ -1,4 +1,4 @@
-// std.hash: byte-oriented FNV-1a, CRC-32/ISO-HDLC and SHA-256.
+// std.hash: byte-oriented FNV-1a, CRC-32/ISO-HDLC, SHA-256, SHA-384 and SHA-512.
 import std.hex
 
 // `a / p + a % p * q` with p = 2^n and q = 2^(32 - n) is `a` rotated right by n; it is written out with literals so
@@ -228,4 +228,149 @@ fn sha256_digest(data: mut List<Int>) -> String {
     bytes.push_byte(v % 256)
   }
   return hex.encode(bytes)
+}
+
+// SHA-384 and SHA-512 (FIPS 180-4). A 64-bit word is kept as two 32-bit halves, high first. Divisions are only by
+// literal powers of two below 2^32, which the default backend turns into shifts; no branch or index depends on data.
+fn sha512_compress(state: mut [Int; 16], w: mut [Int; 160]) {
+  let k = [1116352408, 3609767458, 1899447441, 602891725, 3049323471, 3964484399, 3921009573, 2173295548, 961987163, 4081628472, 1508970993, 3053834265, 2453635748, 2937671579, 2870763221, 3664609560, 3624381080, 2734883394, 310598401, 1164996542, 607225278, 1323610764, 1426881987, 3590304994, 1925078388, 4068182383, 2162078206, 991336113, 2614888103, 633803317, 3248222580, 3479774868, 3835390401, 2666613458, 4022224774, 944711139, 264347078, 2341262773, 604807628, 2007800933, 770255983, 1495990901, 1249150122, 1856431235, 1555081692, 3175218132, 1996064986, 2198950837, 2554220882, 3999719339, 2821834349, 766784016, 2952996808, 2566594879, 3210313671, 3203337956, 3336571891, 1034457026, 3584528711, 2466948901, 113926993, 3758326383, 338241895, 168717936, 666307205, 1188179964, 773529912, 1546045734, 1294757372, 1522805485, 1396182291, 2643833823, 1695183700, 2343527390, 1986661051, 1014477480, 2177026350, 1206759142, 2456956037, 344077627, 2730485921, 1290863460, 2820302411, 3158454273, 3259730800, 3505952657, 3345764771, 106217008, 3516065817, 3606008344, 3600352804, 1432725776, 4094571909, 1467031594, 275423344, 851169720, 430227734, 3100823752, 506948616, 1363258195, 659060556, 3750685593, 883997877, 3785050280, 958139571, 3318307427, 1322822218, 3812723403, 1537002063, 2003034995, 1747873779, 3602036899, 1955562222, 1575990012, 2024104815, 1125592928, 2227730452, 2716904306, 2361852424, 442776044, 2428436474, 593698344, 2756734187, 3733110249, 3204031479, 2999351573, 3329325298, 3815920427, 3391569614, 3928383900, 3515267271, 566280711, 3940187606, 3454069534, 4118630271, 4000239992, 116418474, 1914138554, 174292421, 2731055270, 289380356, 3203993006, 460393269, 320620315, 685471733, 587496836, 852142971, 1086792851, 1017036298, 365543100, 1126000580, 2618297676, 1288033470, 3409855158, 1501505948, 4234509866, 1607167915, 987167468, 1816402316, 1246189591]
+  for i in 16..80 {
+    let xh = w[2 * i - 30]
+    let xl = w[2 * i - 29]
+    let yh = w[2 * i - 4]
+    let yl = w[2 * i - 3]
+    let s0_hi = xor32(xor32(xh / 2 + xl % 2 * 2147483648, xh / 256 + xl % 256 * 16777216), xh / 128)
+    let s0_lo = xor32(xor32(xl / 2 + xh % 2 * 2147483648, xl / 256 + xh % 256 * 16777216), xl / 128 + xh % 128 * 33554432)
+    let s1_hi = xor32(xor32(yh / 524288 + yl % 524288 * 8192, yl / 536870912 + yh % 536870912 * 8), yh / 64)
+    let s1_lo = xor32(xor32(yl / 524288 + yh % 524288 * 8192, yh / 536870912 + yl % 536870912 * 8), yl / 64 + yh % 64 * 67108864)
+    let low = w[2 * i - 31] + s0_lo + w[2 * i - 13] + s1_lo
+    w[2 * i] = __and(w[2 * i - 32] + s0_hi + w[2 * i - 14] + s1_hi + low / 65536 / 65536, 4294967295)
+    w[2 * i + 1] = __and(low, 4294967295)
+  }
+  var ah = state[0]
+  var al = state[1]
+  var bh = state[2]
+  var bl = state[3]
+  var ch = state[4]
+  var cl = state[5]
+  var dh = state[6]
+  var dl = state[7]
+  var eh = state[8]
+  var el = state[9]
+  var fh = state[10]
+  var fl = state[11]
+  var gh = state[12]
+  var gl = state[13]
+  var hh = state[14]
+  var hl = state[15]
+  for i in 0..80 {
+    let s1_hi = xor32(xor32(eh / 16384 + el % 16384 * 262144, eh / 262144 + el % 262144 * 16384), el / 512 + eh % 512 * 8388608)
+    let s1_lo = xor32(xor32(el / 16384 + eh % 16384 * 262144, el / 262144 + eh % 262144 * 16384), eh / 512 + el % 512 * 8388608)
+    let ch_hi = xor32(__and(eh, fh), __and(4294967295 - eh, gh))
+    let ch_lo = xor32(__and(el, fl), __and(4294967295 - el, gl))
+    let t1_low = hl + s1_lo + ch_lo + k[2 * i + 1] + w[2 * i + 1]
+    let t1_hi = __and(hh + s1_hi + ch_hi + k[2 * i] + w[2 * i] + t1_low / 65536 / 65536, 4294967295)
+    let t1_lo = __and(t1_low, 4294967295)
+    let s0_hi = xor32(xor32(ah / 268435456 + al % 268435456 * 16, al / 4 + ah % 4 * 1073741824), al / 128 + ah % 128 * 33554432)
+    let s0_lo = xor32(xor32(al / 268435456 + ah % 268435456 * 16, ah / 4 + al % 4 * 1073741824), ah / 128 + al % 128 * 33554432)
+    let maj_hi = xor32(xor32(__and(ah, bh), __and(ah, ch)), __and(bh, ch))
+    let maj_lo = xor32(xor32(__and(al, bl), __and(al, cl)), __and(bl, cl))
+    hh = gh
+    hl = gl
+    gh = fh
+    gl = fl
+    fh = eh
+    fl = el
+    let e_low = dl + t1_lo
+    eh = __and(dh + t1_hi + e_low / 65536 / 65536, 4294967295)
+    el = __and(e_low, 4294967295)
+    dh = ch
+    dl = cl
+    ch = bh
+    cl = bl
+    bh = ah
+    bl = al
+    let a_low = t1_lo + s0_lo + maj_lo
+    ah = __and(t1_hi + s0_hi + maj_hi + a_low / 65536 / 65536, 4294967295)
+    al = __and(a_low, 4294967295)
+  }
+  let a_sum = state[1] + al
+  state[0] = __and(state[0] + ah + a_sum / 65536 / 65536, 4294967295)
+  state[1] = __and(a_sum, 4294967295)
+  let b_sum = state[3] + bl
+  state[2] = __and(state[2] + bh + b_sum / 65536 / 65536, 4294967295)
+  state[3] = __and(b_sum, 4294967295)
+  let c_sum = state[5] + cl
+  state[4] = __and(state[4] + ch + c_sum / 65536 / 65536, 4294967295)
+  state[5] = __and(c_sum, 4294967295)
+  let d_sum = state[7] + dl
+  state[6] = __and(state[6] + dh + d_sum / 65536 / 65536, 4294967295)
+  state[7] = __and(d_sum, 4294967295)
+  let e_sum = state[9] + el
+  state[8] = __and(state[8] + eh + e_sum / 65536 / 65536, 4294967295)
+  state[9] = __and(e_sum, 4294967295)
+  let f_sum = state[11] + fl
+  state[10] = __and(state[10] + fh + f_sum / 65536 / 65536, 4294967295)
+  state[11] = __and(f_sum, 4294967295)
+  let g_sum = state[13] + gl
+  state[12] = __and(state[12] + gh + g_sum / 65536 / 65536, 4294967295)
+  state[13] = __and(g_sum, 4294967295)
+  let h_sum = state[15] + hl
+  state[14] = __and(state[14] + hh + h_sum / 65536 / 65536, 4294967295)
+  state[15] = __and(h_sum, 4294967295)
+}
+
+// the first `words` 64-bit words of the final state, as raw bytes
+fn sha512_raw(start: [Int; 16], message: view String, words: Int) -> String {
+  var state = start
+  var w = [0; 160]
+  var data = List<Int>.new()
+  for i in 0..message.len() { data.push(message.byte(i)) }
+  data.push(128)
+  while data.len() % 128 != 112 { data.push(0) }
+  // the length in bits, in 128 bits
+  for _ in 0..8 { data.push(0) }
+  var bits = message.len() * 8
+  var length = [0; 8]
+  for i in 0..8 {
+    length[7 - i] = bits % 256
+    bits = bits / 256
+  }
+  for i in 0..8 { data.push(length[i]) }
+  var block = 0
+  while block < data.len() {
+    for i in 0..32 {
+      let at = block + i * 4
+      w[i] = data.get(at) * 16777216 + data.get(at + 1) * 65536 + data.get(at + 2) * 256 + data.get(at + 3)
+    }
+    sha512_compress(state, w)
+    block = block + 128
+  }
+  var out = String.new()
+  for i in 0..2 * words {
+    let v = state[i]
+    out.push_byte(v / 16777216)
+    out.push_byte((v / 65536) % 256)
+    out.push_byte((v / 256) % 256)
+    out.push_byte(v % 256)
+  }
+  return out
+}
+
+fn sha512_start() -> [Int; 16] {
+  return [1779033703, 4089235720, 3144134277, 2227873595, 1013904242, 4271175723, 2773480762, 1595750129, 1359893119, 2917565137, 2600822924, 725511199, 528734635, 4215389547, 1541459225, 327033209]
+}
+
+fn sha384_start() -> [Int; 16] {
+  return [3418070365, 3238371032, 1654270250, 914150663, 2438529370, 812702999, 355462360, 4144912697, 1731405415, 4290775857, 2394180231, 1750603025, 3675008525, 1694076839, 1203062813, 3204075428]
+}
+
+/// SHA-512 digest of the bytes of `s`, returned as 128 lower-case hexadecimal digits.
+pub fn sha512(s: view String) -> String {
+  return hex.encode(sha512_raw(sha512_start(), s, 8))
+}
+
+/// SHA-384 digest of the bytes of `s`, returned as 96 lower-case hexadecimal digits.
+pub fn sha384(s: view String) -> String {
+  return hex.encode(sha512_raw(sha384_start(), s, 6))
 }

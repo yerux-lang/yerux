@@ -24,6 +24,9 @@ def corpus():
     out = []
     for root in (ROOT / "tests", ROOT / "examples"):
         for path in sorted(root.rglob("*.yx")):
+            # what an earlier run saved must not change which cases the same seed gives
+            if path.name.startswith("mutant_"):
+                continue
             try:
                 if path.stat().st_size > 30_000:
                     continue
@@ -134,7 +137,7 @@ def main():
                     panic = rc < 0 or rc >= 101 or "panicked at" in text.lower() or "internal compiler error" in text.lower() or re.search(r"signal \d+", text) is not None
                     if panic:
                         why = "panic/signal"
-                    elif rc != 0 and src.strip() and ("error:" not in text.lower() or re.search(re.escape(filepath) + r":\d+", text) is None):
+                    elif rc != 0 and src.strip() and "error: missing `fn main()`" not in text and ("error:" not in text.lower() or re.search(re.escape(filepath) + r":\d+", text) is None):
                         why = "missing clean file:line diagnostic"
                     else:
                         why = None

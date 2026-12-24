@@ -1,0 +1,377 @@
+// std.x509: a small, strict reader of X.509 v3 certificates in DER (RFC 5280). Experimental, not reviewed.
+// It reads one certificate and checks one signature. It does NOT validate a chain: dates, names, trust anchors,
+// basic constraints, key usages and revocation are reported or left to the caller, never decided here.
+// The input is hostile: every length is checked before a byte is read, the encoding must be DER, and anything that
+// is not understood where it matters (critical extensions, name constraints) refuses the certificate.
+import std.hex
+import std.signature
+
+pub struct Certificate {
+  /// The signed part, exactly as it arrived.
+  tbs: String,
+  /// "rsa-pkcs1", "rsa-pss", "ecdsa" or "" for an algorithm this module cannot verify.
+  signature_scheme: String,
+  /// "sha256", "sha384", "sha512" or "".
+  signature_hash: String,
+  signature: String,
+  /// The serial number, the content bytes of its INTEGER.
+  serial: String,
+  /// The DER of the two names; compare them byte for byte.
+  issuer: String,
+  subject: String,
+  /// UTC times as the decimal number YYYYMMDDhhmmss.
+  not_before: Int,
+  not_after: Int,
+  /// "rsa" (modulus and exponent), "ec-p256" (point) or "" for any other kind of key.
+  key_type: String,
+  modulus: String,
+  exponent: String,
+  point: String,
+  /// The subject alternative names: DNS names as written, IP addresses as 4 or 16 raw bytes.
+  dns_names: List<String>,
+  ip_addresses: List<String>,
+  is_ca: Bool,
+  /// -1 when there is no limit.
+  path_length: Int,
+  has_key_usage: Bool,
+  digital_signature: Bool,
+  key_cert_sign: Bool,
+  has_extended_key_usage: Bool,
+  server_auth: Bool,
+}
+
+// one value: its tag and where its content starts and ends
+struct Item { tag: Int, from: Int, to: Int }
+
+// the value that starts at `at` and ends by `end`. Lengths are definite, minimal and below 65536
+fn item(s: view String, at: Int, end: Int) -> Result<Item, String> {
+  if at + 2 > end { return Err(String.from("truncated value")) }
+  let tag = s.byte(at)
+  if tag % 32 == 31 { return Err(String.from("tag of more than one byte")) }
+  var length = s.byte(at + 1)
+  var from = at + 2
+  if length == 129 {
+    if from + 1 > end { return Err(String.from("truncated length")) }
+    length = s.byte(from)
+    from = from + 1
+    if length < 128 { return Err(String.from("length not minimal")) }
+  } else if length == 130 {
+    if from + 2 > end { return Err(String.from("truncated length")) }
+    length = s.byte(from) * 256 + s.byte(from + 1)
+    from = from + 2
+    if length < 256 { return Err(String.from("length not minimal")) }
+  } else if length >= 128 { return Err(String.from("indefinite or oversized length")) }
+  if length > end - from { return Err(String.from("length beyond the end")) }
+  return Ok(Item { tag: tag, from: from, to: from + length })
+}
+
+fn expect(s: view String, at: Int, end: Int, tag: Int) -> Result<Item, String> {
+  let found = item(s, at, end)?
+  if found.tag != tag { return Err("expected tag {tag}, found {found.tag}") }
+  return Ok(found)
+}
+
+fn slice(s: view String, from: Int, to: Int) -> String {
+  var out = String.new()
+  out.push_slice(s, from, to)
+  return move out
+}
+
+// true when s[from..to] is the bytes the hexadecimal `text` spells
+fn is_bytes(s: view String, from: Int, to: Int, text: view String) -> Bool {
+  return hex.encode(slice(s, from, to)).eq(text)
+}
+
+// a minimal, non-negative INTEGER
+fn integer(s: view String, at: Int, end: Int) -> Result<Item, String> {
+  let found = expect(s, at, end, 2)?
+  if found.to == found.from { return Err(String.from("empty integer")) }
+  if s.byte(found.from) >= 128 { return Err(String.from("negative integer")) }
+  if found.to - found.from > 1 && s.byte(found.from) == 0 && s.byte(found.from + 1) < 128 {
+    return Err(String.from("integer not minimal"))
+  }
+  return Ok(found)
+}
+
+// DER writes TRUE as ff; a FALSE that is the default is not written at all
+fn true_boolean(s: view String, found: view Item) -> Result<Bool, String> {
+  if found.to - found.from != 1 || s.byte(found.from) != 255 { return Err(String.from("bad boolean")) }
+  return Ok(true)
+}
+
+fn two_digits(s: view String, at: Int) -> Int {
+  let high = s.byte(at) - 48
+  let low = s.byte(at + 1) - 48
+  if high < 0 || high > 9 || low < 0 || low > 9 { return -1 }
+  return high * 10 + low
+}
+
+// UTCTime (years 1950 to 2049) or GeneralizedTime, both with seconds and in UTC
+fn time(s: view String, found: view Item) -> Result<Int, String> {
+  let length = found.to - found.from
+  var at = found.from
+  var year = 0
+  if found.tag == 23 && length == 13 {
+    let short = two_digits(s, at)
+    if short < 0 { return Err(String.from("bad time")) }
+    year = 2000 + short
+    if short >= 50 { year = 1900 + short }
+    at = at + 2
+  } else if found.tag == 24 && length == 15 {
+    let century = two_digits(s, at)
+    let short = two_digits(s, at + 2)
+    if century < 0 || short < 0 { return Err(String.from("bad time")) }
+    year = century * 100 + short
+    at = at + 4
+  } else { return Err(String.from("bad time")) }
+  if s.byte(at + 10) != 90 { return Err(String.from("time not in UTC")) }
+  let month = two_digits(s, at)
+  let day = two_digits(s, at + 2)
+  let hour = two_digits(s, at + 4)
+  let minute = two_digits(s, at + 6)
+  let second = two_digits(s, at + 8)
+  if month < 1 || month > 12 || day < 1 || day > 31 || hour < 0 || hour > 23 || minute < 0 || minute > 59 ||
+      second < 0 || second > 59 { return Err(String.from("time out of range")) }
+  return Ok(year * 10000000000 + month * 100000000 + day * 1000000 + hour * 10000 + minute * 100 + second)
+}
+
+// the whole AlgorithmIdentifier is compared, parameters included
+fn read_signature_algorithm(out: mut Certificate, s: view String, from: Int, to: Int) {
+  let text = hex.encode(slice(s, from, to))
+  var scheme = ""
+  var hash = ""
+  if text.eq("300d06092a864886f70d01010b0500") { scheme = "rsa-pkcs1"; hash = "sha256" }
+  else if text.eq("300d06092a864886f70d01010c0500") { scheme = "rsa-pkcs1"; hash = "sha384" }
+  else if text.eq("300d06092a864886f70d01010d0500") { scheme = "rsa-pkcs1"; hash = "sha512" }
+  else if text.eq("300a06082a8648ce3d040302") { scheme = "ecdsa"; hash = "sha256" }
+  else if text.eq("300a06082a8648ce3d040303") { scheme = "ecdsa"; hash = "sha384" }
+  else if text.eq("300a06082a8648ce3d040304") { scheme = "ecdsa"; hash = "sha512" }
+  else if text.eq("304106092a864886f70d01010a3034a00f300d06096086480165030402010500a11c301a06092a864886f70d010108300d06096086480165030402010500a203020120") {
+    scheme = "rsa-pss"
+    hash = "sha256"
+  } else if text.eq("304106092a864886f70d01010a3034a00f300d06096086480165030402020500a11c301a06092a864886f70d010108300d06096086480165030402020500a203020130") {
+    scheme = "rsa-pss"
+    hash = "sha384"
+  } else if text.eq("304106092a864886f70d01010a3034a00f300d06096086480165030402030500a11c301a06092a864886f70d010108300d06096086480165030402030500a203020140") {
+    scheme = "rsa-pss"
+    hash = "sha512"
+  }
+  out.signature_scheme = String.from(scheme)
+  out.signature_hash = String.from(hash)
+}
+
+// a BIT STRING of whole bytes: where they start
+fn whole_bits(s: view String, found: view Item) -> Result<Int, String> {
+  if found.to - found.from < 1 || s.byte(found.from) != 0 { return Err(String.from("bad bit string")) }
+  return Ok(found.from + 1)
+}
+
+fn read_public_key(out: mut Certificate, s: view String, info: view Item) -> Result<Bool, String> {
+  let algorithm = expect(s, info.from, info.to, 48)?
+  let bits = expect(s, algorithm.to, info.to, 3)?
+  if bits.to != info.to { return Err(String.from("extra data in the public key")) }
+  let from = whole_bits(s, bits)?
+  if is_bytes(s, algorithm.from, algorithm.to, "06092a864886f70d0101010500") {
+    let key = expect(s, from, bits.to, 48)?
+    let n = integer(s, key.from, key.to)?
+    let e = integer(s, n.to, key.to)?
+    if key.to != bits.to || e.to != key.to { return Err(String.from("extra data in the RSA key")) }
+    out.key_type = String.from("rsa")
+    var start = n.from
+    if s.byte(start) == 0 { start = start + 1 }
+    out.modulus = slice(s, start, n.to)
+    out.exponent = slice(s, e.from, e.to)
+  } else if is_bytes(s, algorithm.from, algorithm.to, "06072a8648ce3d020106082a8648ce3d030107") {
+    if bits.to - from != 65 || s.byte(from) != 4 { return Err(String.from("not an uncompressed P-256 point")) }
+    out.key_type = String.from("ec-p256")
+    out.point = slice(s, from, bits.to)
+  }
+  return Ok(true)
+}
+
+fn basic_constraints(out: mut Certificate, s: view String, from: Int, to: Int) -> Result<Bool, String> {
+  let all = expect(s, from, to, 48)?
+  if all.to != to { return Err(String.from("extra data in basic constraints")) }
+  var at = all.from
+  if at < all.to && s.byte(at) == 1 {
+    let flag = expect(s, at, all.to, 1)?
+    out.is_ca = true_boolean(s, flag)?
+    at = flag.to
+  }
+  if at < all.to {
+    let limit = integer(s, at, all.to)?
+    if !out.is_ca || limit.to - limit.from != 1 || limit.to != all.to { return Err(String.from("bad path length")) }
+    out.path_length = s.byte(limit.from)
+  }
+  return Ok(true)
+}
+
+fn key_usage(out: mut Certificate, s: view String, from: Int, to: Int) -> Result<Bool, String> {
+  let bits = expect(s, from, to, 3)?
+  let length = bits.to - bits.from
+  if bits.to != to || length < 2 || length > 3 { return Err(String.from("bad key usage")) }
+  let unused = s.byte(bits.from)
+  if unused > 7 { return Err(String.from("bad key usage")) }
+  var step = 1
+  for _ in 0..unused { step = step * 2 }
+  let last = s.byte(bits.to - 1)
+  // DER drops trailing zero bits: the last bit that is kept is a one
+  if last / step % 2 != 1 || last % step != 0 { return Err(String.from("key usage not minimal")) }
+  let first = s.byte(bits.from + 1)
+  out.has_key_usage = true
+  out.digital_signature = first / 128 == 1
+  out.key_cert_sign = first / 4 % 2 == 1
+  return Ok(true)
+}
+
+fn extended_key_usage(out: mut Certificate, s: view String, from: Int, to: Int) -> Result<Bool, String> {
+  let all = expect(s, from, to, 48)?
+  if all.to != to || all.from == all.to { return Err(String.from("bad extended key usage")) }
+  var at = all.from
+  while at < all.to {
+    let purpose = expect(s, at, all.to, 6)?
+    if is_bytes(s, purpose.from, purpose.to, "2b06010505070301") { out.server_auth = true }
+    at = purpose.to
+  }
+  out.has_extended_key_usage = true
+  return Ok(true)
+}
+
+fn alternative_names(out: mut Certificate, s: view String, from: Int, to: Int) -> Result<Bool, String> {
+  let all = expect(s, from, to, 48)?
+  if all.to != to || all.from == all.to { return Err(String.from("bad subject alternative names")) }
+  var at = all.from
+  var count = 0
+  while at < all.to {
+    let name = item(s, at, all.to)?
+    count = count + 1
+    if count > 1000 { return Err(String.from("too many names")) }
+    if name.tag == 130 {
+      if name.from == name.to { return Err(String.from("empty DNS name")) }
+      // printable ASCII only: no NUL or space can cut or disguise a name
+      for i in name.from..name.to {
+        if s.byte(i) < 33 || s.byte(i) > 126 { return Err(String.from("bad byte in a DNS name")) }
+      }
+      out.dns_names.push(slice(s, name.from, name.to))
+    } else if name.tag == 135 {
+      let length = name.to - name.from
+      if length != 4 && length != 16 { return Err(String.from("bad IP address")) }
+      out.ip_addresses.push(slice(s, name.from, name.to))
+    }
+    at = name.to
+  }
+  return Ok(true)
+}
+
+fn read_extensions(out: mut Certificate, s: view String, from: Int, to: Int) -> Result<Bool, String> {
+  let all = expect(s, from, to, 48)?
+  if all.to != to || all.from == all.to { return Err(String.from("bad extensions")) }
+  var seen = List<String>.new()
+  var at = all.from
+  while at < all.to {
+    let extension = expect(s, at, all.to, 48)?
+    let id = expect(s, extension.from, extension.to, 6)?
+    var value = item(s, id.to, extension.to)?
+    var critical = false
+    if value.tag == 1 {
+      critical = true_boolean(s, value)?
+      value = item(s, value.to, extension.to)?
+    }
+    if value.tag != 4 || value.to != extension.to { return Err(String.from("bad extension")) }
+    let name = hex.encode(slice(s, id.from, id.to))
+    for other in seen {
+      if other.eq(name) { return Err(String.from("repeated extension")) }
+    }
+    if seen.len() >= 64 { return Err(String.from("too many extensions")) }
+    if name.eq("551d13") { basic_constraints(out, s, value.from, value.to)? }
+    else if name.eq("551d0f") { key_usage(out, s, value.from, value.to)? }
+    else if name.eq("551d25") { extended_key_usage(out, s, value.from, value.to)? }
+    else if name.eq("551d11") { alternative_names(out, s, value.from, value.to)? }
+    else if name.eq("551d1e") { return Err(String.from("name constraints are not supported")) }
+    else if critical { return Err("unknown critical extension {name}") }
+    seen.push(move name)
+    at = extension.to
+  }
+  return Ok(true)
+}
+
+fn blank() -> Certificate {
+  return Certificate {
+    tbs: String.new(), signature_scheme: String.new(), signature_hash: String.new(), signature: String.new(),
+    serial: String.new(), issuer: String.new(), subject: String.new(), not_before: 0, not_after: 0,
+    key_type: String.new(), modulus: String.new(), exponent: String.new(), point: String.new(),
+    dns_names: List<String>.new(), ip_addresses: List<String>.new(), is_ca: false, path_length: -1,
+    has_key_usage: false, digital_signature: false, key_cert_sign: false, has_extended_key_usage: false,
+    server_auth: false,
+  }
+}
+
+/// Read one DER certificate (not PEM). The error says what was refused.
+pub fn parse(der: view String) -> Result<Certificate, String> {
+  let size = der.len()
+  if size > 65535 { return Err(String.from("certificate too large")) }
+  let outer = expect(der, 0, size, 48)?
+  if outer.to != size { return Err(String.from("data after the certificate")) }
+  let tbs = expect(der, outer.from, outer.to, 48)?
+  let algorithm = expect(der, tbs.to, outer.to, 48)?
+  let signature = expect(der, algorithm.to, outer.to, 3)?
+  if signature.to != outer.to { return Err(String.from("data after the signature")) }
+  var out = blank()
+  out.tbs = slice(der, outer.from, tbs.to)
+  out.signature = slice(der, whole_bits(der, signature)?, signature.to)
+
+  let wrapper = expect(der, tbs.from, tbs.to, 160)?
+  let version = integer(der, wrapper.from, wrapper.to)?
+  if version.to != wrapper.to || version.to - version.from != 1 || der.byte(version.from) != 2 {
+    return Err(String.from("not a version 3 certificate"))
+  }
+  let serial = expect(der, wrapper.to, tbs.to, 2)?
+  if serial.to == serial.from || serial.to - serial.from > 21 { return Err(String.from("bad serial number")) }
+  out.serial = slice(der, serial.from, serial.to)
+  let inner = expect(der, serial.to, tbs.to, 48)?
+  if !slice(der, serial.to, inner.to).eq(slice(der, tbs.to, algorithm.to)) {
+    return Err(String.from("the two signature algorithms differ"))
+  }
+  read_signature_algorithm(out, der, tbs.to, algorithm.to)
+  let issuer = expect(der, inner.to, tbs.to, 48)?
+  out.issuer = slice(der, inner.to, issuer.to)
+  let validity = expect(der, issuer.to, tbs.to, 48)?
+  let begins = item(der, validity.from, validity.to)?
+  let ends = item(der, begins.to, validity.to)?
+  if ends.to != validity.to { return Err(String.from("extra data in the validity")) }
+  out.not_before = time(der, begins)?
+  out.not_after = time(der, ends)?
+  let subject = expect(der, validity.to, tbs.to, 48)?
+  out.subject = slice(der, validity.to, subject.to)
+  let key = expect(der, subject.to, tbs.to, 48)?
+  read_public_key(out, der, key)?
+  // issuerUniqueID and subjectUniqueID are skipped
+  var at = key.to
+  for tag in [129, 130] {
+    if at < tbs.to && der.byte(at) == tag { at = item(der, at, tbs.to)?.to }
+  }
+  if at < tbs.to {
+    let extensions = expect(der, at, tbs.to, 163)?
+    if extensions.to != tbs.to { return Err(String.from("data after the extensions")) }
+    read_extensions(out, der, extensions.from, extensions.to)?
+  }
+  return Ok(move out)
+}
+
+/// True when the signature of `certificate` verifies with the public key of `issuer`, and nothing more: it does not
+/// say that `issuer` may sign certificates, that either is in date or that anyone trusts it.
+pub fn signature_verifies(certificate: view Certificate, issuer: view Certificate) -> Bool {
+  if certificate.signature_scheme.eq("ecdsa") && issuer.key_type.eq("ec-p256") {
+    return signature.ecdsa_p256_verify(issuer.point, certificate.signature_hash, certificate.tbs, certificate.signature)
+  }
+  if !issuer.key_type.eq("rsa") { return false }
+  if certificate.signature_scheme.eq("rsa-pkcs1") {
+    return signature.rsa_pkcs1_verify(issuer.modulus, issuer.exponent, certificate.signature_hash, certificate.tbs,
+        certificate.signature)
+  }
+  if certificate.signature_scheme.eq("rsa-pss") {
+    return signature.rsa_pss_verify(issuer.modulus, issuer.exponent, certificate.signature_hash, certificate.tbs,
+        certificate.signature)
+  }
+  return false
+}
