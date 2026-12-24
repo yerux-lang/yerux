@@ -1,5 +1,7 @@
 # TLS in the standard library: plan
 
+What writing it in Yerux would take, and the primitives that exist so far: [DESIGN-TLS.md](DESIGN-TLS.md).
+
 Nothing here is implemented. Today `std.http.server` and `std.websocket` speak clear text, and a server that faces
 the internet sits behind a proxy that terminates TLS (Caddy, nginx, a cloud load balancer). That stays the
 recommended setup until the plan below is done.

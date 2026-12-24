@@ -1,0 +1,39 @@
+// mode: run
+// std.crypto: the iterated X25519 vector of RFC 7748 (section 5.2), 1000 scalar multiplications. Kept apart from
+// std_crypto_tls.yx because `build --direct` never frees local fixed arrays and runs out of memory here.
+import std.crypto
+import std.hex
+
+fn raw(s: view String) -> String {
+  var out = String.new()
+  match hex.decode_bytes(s) {
+    Ok(bytes) => { for b in bytes { out.push_byte(b.to_int()) } }
+    Err(e) => { print("bad hex: {e}") }
+  }
+  return out
+}
+
+fn check(name: view String, got: view String, want: view String) {
+  let text = hex.encode(got)
+  if text.eq(want) { print("ok {name}") } else { print("FAIL {name}: {text}") }
+}
+
+fn iterated(after_one: view String, after_thousand: view String) {
+  var k = raw("0900000000000000000000000000000000000000000000000000000000000000")
+  var u = String.from(k)
+  for i in 0..1000 {
+    match crypto.x25519(k, u) {
+      Some(next) => {
+        u = move k
+        k = move next
+      }
+      None => { print("FAIL iteration {i}") }
+    }
+    if i == 0 { check("RFC 7748 1 iteration", k, after_one) }
+  }
+  check("RFC 7748 1000 iterations", k, after_thousand)
+}
+
+fn main() {
+  iterated("422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079", "684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51")
+}

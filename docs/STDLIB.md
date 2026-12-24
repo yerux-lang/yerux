@@ -903,6 +903,11 @@ records it and `verify_password` reads it from there (it refuses more than ten m
 people's passwords. `pbkdf2_sha256(password, salt, iterations, length)` is the derivation itself, as hexadecimal digits. There is
 no encryption or public-key code here.
 
+**Primitives of TLS 1.3 (Experimental, not reviewed).** `hkdf_sha256_extract` and `hkdf_sha256_expand` (RFC 5869),
+`chacha20_poly1305_seal` and `chacha20_poly1305_open` (RFC 8439), `x25519` and `x25519_public_key` (RFC 7748), on
+raw bytes in a `String`. A nonce must never repeat for a key. Constant time is intended for the default backend
+only, not for `--direct`, and is not guaranteed: read [DESIGN-TLS.md](DESIGN-TLS.md) first. There is no TLS yet.
+
 `crypto.sha1(data)` gives the SHA-1 digest as 40 hexadecimal digits. SHA-1 is broken for signatures and passwords;
 it is there for protocols that require it, such as the WebSocket handshake.
 

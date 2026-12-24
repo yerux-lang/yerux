@@ -4,6 +4,11 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `std.crypto`, Experimental: HKDF-SHA-256, ChaCha20-Poly1305 and X25519, checked against the vectors of RFC 5869,
+  8439 and 7748. They are the first step of `docs/DESIGN-TLS.md`; there is no TLS yet.
+- `std.hash`: SHA-256 no longer uses division instructions on its words (their time could depend on the values that
+  HMAC and PBKDF2 keep secret). Same results.
+
 ## 3.3.0
 
 - Fixed: `build`, `run` and `test` did not apply some declaration rules that `check` applies. A `main` with a

@@ -16,11 +16,13 @@ fn pow2(n: Int) -> Int {
   return r
 }
 
-fn add2(a: Int, b: Int) -> Int { return (a + b) % 4294967296 }
+// reduced modulo 2^32 with AND: a remainder by this constant is a division instruction, whose time can depend on
+// the value, and the words of HMAC are secrets
+fn add2(a: Int, b: Int) -> Int { return __and(a + b, 4294967295) }
 
-fn add4(a: Int, b: Int, c: Int, d: Int) -> Int { return (a + b + c + d) % 4294967296 }
+fn add4(a: Int, b: Int, c: Int, d: Int) -> Int { return __and(a + b + c + d, 4294967295) }
 
-fn add5(a: Int, b: Int, c: Int, d: Int, e: Int) -> Int { return (a + b + c + d + e) % 4294967296 }
+fn add5(a: Int, b: Int, c: Int, d: Int, e: Int) -> Int { return __and(a + b + c + d + e, 4294967295) }
 
 fn fnv1a32_step(h: Int, b: Int) -> Int {
   return (xor32(h, b) * 16777619) % 4294967296
