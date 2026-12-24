@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+## 3.4.0
+
 - Debugging: `--debug` and `--dwarf` on AArch64 now write function symbols, `.yx` lines and an unwind table, and
   `--debug --target windows` a COFF symbol table. Builds without these flags are unchanged. Guide:
   `docs/DEBUGGING.md`.
@@ -22,7 +24,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   HMAC and PBKDF2 keep secret). Same results.
 - Fixed: `yerux fmt` split a struct field such as `entries: Map<Int, String>` over two lines, breaking at the comma
   inside the generic arguments.
-- The public API snapshot is `api/yerux3.3.txt`, and `tests/ci.sh` checks it. `scripts/gen_api.py` read a directory
+- The public API snapshot is `api/yerux3.4.txt`, and `tests/ci.sh` checks it. `scripts/gen_api.py` read a directory
   that no longer exists.
 
 ## 3.3.0
