@@ -131,7 +131,7 @@ Language server on stdin/stdout.
 yerux lsp [--stdio] [--selfhost]
 ```
 
-Diagnostics, hover, definition, references, rename, completion, signature help, document symbols, formatting and semantic tokens (docs/LSP.md).
+Diagnostics, hover, definition, references, rename, completion, signature help, document and workspace symbols, inlay hints, formatting and semantic tokens (docs/LSP.md).
 --selfhost selects the experimental Yerux formatter. Linux releases include it.
 
 

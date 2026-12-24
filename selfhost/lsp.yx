@@ -9,6 +9,7 @@ import std.process
 import front.ast
 import front.locals
 import tooling.host
+import tooling.workspace
 
 struct Input { bytes: [UInt8; 4096], at: Int, end: Int }
 
@@ -1245,12 +1246,16 @@ fn definition_engine(params: view json.Value, documents: view List<Document>, st
       if ti < 0 { return String.from("null") }
       let loc = resolve(ide, ti)
       if loc.kind == 4 && ti >= 2 {
+        let imported = member_definition(ide, ti, uri, documents, stages, work)
+        if imported != "null" { return imported }
         match types_of(ide.source, uri, documents, stages, work) {
           Some(info) => {
             var ty = String.new()
             let r = ti - 2
             if is_id_at(ide.toks, r) && ide.sc.token_binding.at(r) >= 0 { ty = type_base(binding_checked_type(info, ide, ide.sc.token_binding.at(r))) }
             if ty.len() == 0 { ty = receiver_type(ide, r) }
+            let elsewhere = declared_elsewhere(info, ty, ide.toks.at(ti).text)
+            if elsewhere != "null" { return elsewhere }
             return builtins_location(info, ty, ide.toks.at(ti).text, work)
           }
           None => { return String.from("null") }
@@ -1261,29 +1266,6 @@ fn definition_engine(params: view json.Value, documents: view List<Document>, st
       if decl < 0 { return String.from("null") }
       let quoted = json.quote(uri)
       return "{{\"uri\":{quoted},\"range\":{tok_range(ide.toks.at(decl))}}}"
-    }
-  }
-}
-
-fn references_answer(params: view json.Value, documents: view List<Document>, stages: view String, work: view String) -> String {
-  var uri = String.new()
-  var line = -1
-  var character = -1
-  match request_target(params, documents, stages, work, uri, line, character) {
-    None => { return String.from("null") }
-    Some(ide) => {
-      let ti = token_under(ide.toks, line, character)
-      if ti < 0 { return String.from("null") }
-      let loc = resolve(ide, ti)
-      if loc.kind == 0 || loc.kind == 4 { return String.from("[]") }
-      var tokens = reference_tokens(ide, loc)
-      if !include_declaration(params) {
-        let decl = declaration_token(ide, loc)
-        var kept = List<Int>.new()
-        for k in 0..tokens.len() { if tokens.at(k) != decl { kept.push(tokens.at(k)) } }
-        tokens = move kept
-      }
-      return locations_json(uri, ide, tokens)
     }
   }
 }
@@ -1469,15 +1451,18 @@ fn rename_at(id: view String, uri: view String, line: Int, character: Int, new_n
           Some(file) => { home_file = move file }
           None => {}
         }
+        var targets = Targets { keys: List<String>.new(), files: List<String>.new() }
+        let written = ".{old}"
         for document in documents {
-          if document.uri == uri { continue }
+          if document.uri == uri || document.source.find(written) < 0 || home_file.len() == 0 ||
+              !imports_file(document, home_file, targets, stages) { continue }
           match analyze_source(stages, work, document.source) {
-            None => {}
+            None => { return response_error(id, -32803, "cannot read the tokens of an importing file: {document.uri}") }
             Some(other) => {
               var rows = List<Int>.new()
               var replacements = List<String>.new()
               for a in 0..other.aliases.len() {
-                if import_target(document, other.modules.at(a), stages) != home_file || home_file.len() == 0 { continue }
+                if home_file.len() == 0 || cached_target(targets, document, other.modules.at(a), stages) != home_file { continue }
                 for j in 2..other.toks.len() {
                   if other.toks.at(j).tag == "Id" && other.toks.at(j).text == old && is_sym_at(other.toks, j - 1, ".") &&
                       is_id_at(other.toks, j - 2) && other.toks.at(j - 2).text == other.aliases.at(a) &&
@@ -1503,6 +1488,509 @@ fn rename_at(id: view String, uri: view String, line: Int, character: Int, new_n
       }
       return "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"changes\":{{{changes}}}}}}}"
     }
+  }
+}
+
+// ---- Project-wide navigation (experimental). The workspace folders of `initialize` are read from disk on each request;
+// an open buffer wins over its file. Without a folder only the open buffers are seen.
+struct Project { documents: List<Document>, complete: Bool }
+
+fn project_of(roots: view List<String>, open: view List<Document>) -> Project {
+  var project = Project { documents: List<Document>.new(), complete: true }
+  var seen = List<String>.new()
+  for document in open {
+    project.documents.push(Document { uri: String.from(document.uri), source: String.from(document.source),
+      dependencies: List<String>.new(), diagnostics: String.new() })
+    match document_filename(document.uri) {
+      Some(file) => { seen.push(move file) }
+      None => {}
+    }
+  }
+  var files = List<String>.new()
+  for root in roots {
+    if !workspace.source_files(root, 4000, files) { project.complete = false }
+  }
+  for file in files {
+    if seen.contains(file) { continue }
+    seen.push(String.from(file))
+    match fs.read_to_string_limit(file, 1048576) {
+      Ok(source) => {
+        project.documents.push(Document { uri: file_uri(file), source: move source,
+          dependencies: List<String>.new(), diagnostics: String.new() })
+      }
+      Err(_error) => { project.complete = false }
+    }
+  }
+  return move project
+}
+
+fn workspace_roots(params: view json.Value) -> List<String> {
+  var uris = List<String>.new()
+  match params {
+    Obj(fields) => {
+      let folders = json.find(fields, "workspaceFolders")
+      if folders >= 0 {
+        match fields.at(folders).value {
+          Arr(items) => { for item in items { uris.push(string_field(item, "uri")) } }
+          _ => {}
+        }
+      }
+    }
+    _ => {}
+  }
+  if uris.len() == 0 { uris.push(string_field(params, "rootUri")) }
+  var roots = List<String>.new()
+  for uri in uris {
+    match document_filename(uri) {
+      Some(file) => { if file != "/" && fs.is_dir(file) { roots.push(move file) } }
+      None => {}
+    }
+  }
+  return move roots
+}
+
+fn same_file(uri: view String, file: view String) -> Bool {
+  match document_filename(uri) {
+    Some(name) => { return name == file }
+    None => { return false }
+  }
+}
+
+// The files that `import module` names, asked once per directory and module within a request.
+struct Targets { keys: List<String>, files: List<String> }
+
+fn cached_target(cache: mut Targets, document: view Document, module: view String, stages: view String) -> String {
+  var dir = String.new()
+  match document_filename(document.uri) {
+    Some(file) => { dir = path.parent(file) }
+    None => {}
+  }
+  let key = "{dir}\n{module}"
+  for i in 0..cache.keys.len() { if cache.keys.at(i) == key { return String.from(cache.files.at(i)) } }
+  var target = import_target(document, module, stages)
+  if target.len() > 0 { target = path.normalize(target) }
+  cache.keys.push(move key)
+  cache.files.push(String.from(target))
+  return move target
+}
+
+// Whether an `import` line of `document` names the file `home_file`. Read from the text, so that only real importers
+// are tokenized: a module resolves to a file of its own name, or to the `lib.yx` of a package.
+fn imports_file(document: view Document, home_file: view String, targets: mut Targets, stages: view String) -> Bool {
+  let base = path.file_name(home_file)
+  if !base.ends_with(".yx") { return false }
+  let stem = String.from(base.slice(0, base.len() - 3))
+  for row in document.source.split("\n") {
+    if !row.starts_with("import ") { continue }
+    var module = String.from(row.slice(7, row.len()).trim())
+    let space = module.find(" ")
+    if space >= 0 { module = String.from(module.slice(0, space)) }
+    var last = 0
+    for i in 0..module.len() { if module.byte(i) == 46 { last = i + 1 } }
+    if stem != "lib" && !module.slice(last, module.len()).eq(stem) { continue }
+    if cached_target(targets, document, module, stages) == home_file { return true }
+  }
+  return false
+}
+
+// The tokens of `other` that spell `alias.name`, or `alias.owner.name`, where `alias` imports the file `home_file`.
+fn importer_tokens(document: view Document, other: view Ide, home_file: view String, owner: view String,
+    name: view String, targets: mut Targets, stages: view String) -> List<Int> {
+  var tokens = List<Int>.new()
+  for a in 0..other.aliases.len() {
+    if cached_target(targets, document, other.modules.at(a), stages) != home_file { continue }
+    for j in 2..other.toks.len() {
+      if other.toks.at(j).tag != "Id" || other.toks.at(j).text != name || !is_sym_at(other.toks, j - 1, ".") { continue }
+      var r = j - 2
+      if owner.len() > 0 {
+        if !is_id_at(other.toks, r) || other.toks.at(r).text != owner || !is_sym_at(other.toks, r - 1, ".") { continue }
+        r = r - 2
+      }
+      if r >= 0 && is_id_at(other.toks, r) && other.toks.at(r).text == other.aliases.at(a) && other.sc.token_binding.at(r) < 0 {
+        tokens.push(j)
+      }
+    }
+  }
+  return move tokens
+}
+
+fn workspace_references(params: view json.Value, documents: view List<Document>, project: view Project,
+    stages: view String, work: view String) -> String {
+  var uri = String.new()
+  var line = -1
+  var character = -1
+  match request_target(params, documents, stages, work, uri, line, character) {
+    None => { return String.from("null") }
+    Some(ide) => {
+      let ti = token_under(ide.toks, line, character)
+      if ti < 0 { return String.from("null") }
+      let loc = resolve(ide, ti)
+      let declared = include_declaration(params)
+      if loc.kind == 3 {
+        // `alias.item`: the references are those of the declaration in the imported file
+        let target = path.normalize(import_target_of(documents, uri, ide.modules.at(loc.id), stages))
+        for document in project.documents {
+          if !same_file(document.uri, target) { continue }
+          match analyze_source(stages, work, document.source) {
+            Some(home) => {
+              let top = top_symbol(home, ide.toks.at(ti).text)
+              if top < 0 { return String.from("[]") }
+              return references_to(document.uri, home, sym_loc(top), declared, project, stages, work)
+            }
+            None => {}
+          }
+        }
+        return String.from("[]")
+      }
+      if loc.kind == 0 || loc.kind == 4 { return String.from("[]") }
+      return references_to(uri, ide, loc, declared, project, stages, work)
+    }
+  }
+}
+
+// The references to `loc` of the file `uri`, then those of the files of the project that import it.
+fn references_to(uri: view String, ide: view Ide, loc: view Loc, declared: Bool, project: view Project,
+    stages: view String, work: view String) -> String {
+  var tokens = reference_tokens(ide, loc)
+  if !declared {
+    let decl = declaration_token(ide, loc)
+    var kept = List<Int>.new()
+    for k in 0..tokens.len() { if tokens.at(k) != decl { kept.push(tokens.at(k)) } }
+    tokens = move kept
+  }
+  let local = locations_json(uri, ide, tokens)
+  var out = String.from(local.slice(1, local.len() - 1))
+  if loc.kind == 2 {
+    let sym = ide.syms.at(loc.id)
+    var owner = String.new()
+    var top_level = sym.parent < 0
+    if sym.parent >= 0 {
+      // a member is found in other files only when it is written through its type: `alias.Type.member`
+      let parent = ide.syms.at(sym.parent)
+      if parent.kind == 5 { owner = impl_target(ide, sym.parent) } else { owner = String.from(parent.name) }
+    }
+    if top_level || owner.len() > 0 {
+      let name = String.from(sym.name)
+      match document_filename(uri) {
+        Some(home_file) => {
+          var targets = Targets { keys: List<String>.new(), files: List<String>.new() }
+          let written = ".{name}"
+          for document in project.documents {
+            if document.source.find(written) < 0 || same_file(document.uri, home_file) ||
+                !imports_file(document, home_file, targets, stages) { continue }
+            match analyze_source(stages, work, document.source) {
+              None => {}
+              Some(other) => {
+                let found = importer_tokens(document, other, home_file, owner, name, targets, stages)
+                if found.len() == 0 { continue }
+                let listed = locations_json(document.uri, other, found)
+                if out.len() > 0 { out.push_byte(44) }
+                out.push_str(listed.slice(1, listed.len() - 1))
+              }
+            }
+          }
+        }
+        None => {}
+      }
+    }
+  }
+  return "[{out}]"
+}
+
+// A member of a type declared in another file: `value.member` goes where the checker says the member is, and
+// `alias.Type.member` into the imported module.
+fn member_definition(ide: view Ide, ti: Int, uri: view String, documents: view List<Document>, stages: view String,
+    work: view String) -> String {
+  if ti < 2 || !is_sym_at(ide.toks, ti - 1, ".") || !is_id_at(ide.toks, ti - 2) { return String.from("null") }
+  let r = ti - 2
+  let name = String.from(ide.toks.at(ti).text)
+  if r >= 2 && is_sym_at(ide.toks, r - 1, ".") && is_id_at(ide.toks, r - 2) && ide.sc.token_binding.at(r - 2) < 0 {
+    let alias = alias_index(ide, ide.toks.at(r - 2).text)
+    if alias >= 0 {
+      let target = import_target_of(documents, uri, ide.modules.at(alias), stages)
+      if target.len() == 0 { return String.from("null") }
+      var source = String.new()
+      var open = false
+      for document in documents {
+        if same_file(document.uri, path.normalize(target)) { source = String.from(document.source); open = true }
+      }
+      if !open {
+        match fs.read_to_string_limit(target, 1048576) {
+          Ok(text) => { source = move text }
+          Err(_error) => { return String.from("null") }
+        }
+      }
+      match analyze_source(stages, work, source) {
+        Some(home) => {
+          let member = member_of(home, ide.toks.at(r).text, name)
+          if member < 0 { return String.from("null") }
+          let quoted = json.quote(file_uri(target))
+          return "{{\"uri\":{quoted},\"range\":{tok_range(home.toks.at(home.syms.at(member).name_tok))}}}"
+        }
+        None => { return String.from("null") }
+      }
+    }
+  }
+  return String.from("null")
+}
+
+fn declared_elsewhere(info: view TypeInfo, owner: view String, name: view String) -> String {
+  let found = find_sig(info, owner, name)
+  if found < 0 { return String.from("null") }
+  let sig = info.sigs.at(found)
+  if sig.file.len() == 0 || sig.line < 1 || sig.col < 1 || !fs.is_file(sig.file) { return String.from("null") }
+  match fs.read_to_string_limit(sig.file, 1048576) {
+    Ok(text) => {
+      let lines = text.split("\n")
+      if sig.line > lines.len() { return String.from("null") }
+      // the checker's position is that of the declaration; the range is that of the name after it
+      let row = lines.at(sig.line - 1)
+      var at = -1
+      var i = sig.col - 1
+      while i + name.len() <= row.len() && at < 0 {
+        if row.slice(i, i + name.len()).eq(name) { at = i }
+        i = i + 1
+      }
+      if at < 0 { return String.from("null") }
+      let quoted = json.quote(file_uri(sig.file))
+      return "{{\"uri\":{quoted},\"range\":{line_range(sig.line - 1, utf16_column(row, at), utf16_column(row, at + name.len()))}}}"
+    }
+    Err(_error) => { return String.from("null") }
+  }
+}
+
+// ---- workspace/symbol (experimental). The symbols of a file are lexed again only when its text changes.
+struct SymbolRow { name: String, kind: Int, container: String, range: String }
+struct Indexed { uri: String, source: String, rows: List<SymbolRow> }
+
+fn symbol_rows(source: view String, stages: view String, work: view String) -> List<SymbolRow> {
+  var rows = List<SymbolRow>.new()
+  match lex_source(stages, work, source) {
+    Some(output) => {
+      if output.status.code != 0 { return move rows }
+      let toks = lex_tokens(source, output.stdout)
+      var flat = List<Sym>.new()
+      let _children = collect_symbols(toks, source, 0, toks.len(), 0, flat, -1)
+      for sym in flat {
+        if sym.kind == 5 { continue }
+        var container = String.new()
+        if sym.parent >= 0 { container = String.from(flat.at(sym.parent).name) }
+        rows.push(SymbolRow { name: String.from(sym.name), kind: sym.kind, container: move container,
+          range: tok_range(toks.at(sym.name_tok)) })
+      }
+    }
+    None => {}
+  }
+  return move rows
+}
+
+fn lower_ascii(text: view String) -> String {
+  var out = String.new()
+  for i in 0..text.len() {
+    var b = text.byte(i)
+    if b >= 65 && b <= 90 { b = b + 32 }
+    out.push_byte(b)
+  }
+  return move out
+}
+
+fn workspace_symbols(query: view String, project: view Project, index: mut List<Indexed>, stages: view String,
+    work: view String) -> String {
+  let wanted = lower_ascii(query)
+  var out = String.new()
+  var count = 0
+  for document in project.documents {
+    var at = -1
+    for i in 0..index.len() { if index.at(i).uri == document.uri { at = i; break } }
+    if at < 0 || index.at(at).source != document.source {
+      let entry = Indexed { uri: String.from(document.uri), source: String.from(document.source),
+        rows: symbol_rows(document.source, stages, work) }
+      if at < 0 { at = index.len(); index.push(move entry) } else { index.set(at, move entry) }
+    }
+    let quoted = json.quote(document.uri)
+    for row in index.at(at).rows {
+      if count >= 500 { return "[{out}]" }
+      if wanted.len() > 0 && lower_ascii(row.name).find(wanted) < 0 { continue }
+      let name = json.quote(row.name)
+      let container = json.quote(row.container)
+      if out.len() > 0 { out.push_byte(44) }
+      out.push_str("{{\"name\":{name},\"kind\":{row.kind},\"containerName\":{container},\"location\":{{\"uri\":{quoted},\"range\":{row.range}}}}}")
+      count = count + 1
+    }
+  }
+  return "[{out}]"
+}
+
+// ---- textDocument/inlayHint (experimental): the checked type of every `let`/`var` that does not write one.
+fn inlay_hints(params: view json.Value, documents: view List<Document>, stages: view String, work: view String) -> String {
+  var first = 0
+  var last = 2000000000
+  match params {
+    Obj(fields) => {
+      let range = json.find(fields, "range")
+      if range >= 0 {
+        match fields.at(range).value {
+          Obj(inner) => {
+            let start = json.find(inner, "start")
+            let end = json.find(inner, "end")
+            if start >= 0 { first = int_field(inner.at(start).value, "line") }
+            if end >= 0 { last = int_field(inner.at(end).value, "line") }
+          }
+          _ => {}
+        }
+      }
+    }
+    _ => {}
+  }
+  var uri = String.new()
+  var line = -1
+  var character = -1
+  match request_target(params, documents, stages, work, uri, line, character) {
+    None => { return String.from("[]") }
+    Some(ide) => {
+      var wanted = List<Int>.new()
+      for b in 0..ide.sc.tags.len() {
+        if ide.sc.tags.at(b) != "let" && ide.sc.tags.at(b) != "var" { continue }
+        let d = ide.sc.decl_token.at(b)
+        if d < 0 || ide.toks.at(d).line < first || ide.toks.at(d).line > last { continue }
+        if is_sym_at(ide.toks, d + 1, "=") { wanted.push(b) }
+      }
+      if wanted.len() == 0 { return String.from("[]") }
+      var out = String.new()
+      match types_of(ide.source, uri, documents, stages, work) {
+        Some(info) => {
+          for b in wanted {
+            let ty = binding_checked_type(info, ide, b)
+            if ty.len() == 0 { continue }
+            let t = ide.toks.at(ide.sc.decl_token.at(b))
+            let label = json.quote(": {shown_type(ty)}")
+            if out.len() > 0 { out.push_byte(44) }
+            out.push_str("{{\"position\":{{\"line\":{t.line},\"character\":{t.col + tok_len(t)}}},\"label\":{label},\"kind\":1}}")
+          }
+        }
+        None => {}
+      }
+      return "[{out}]"
+    }
+  }
+}
+
+// ---- quick fixes of the lint warnings (experimental): remove an unused import or a binding of a literal, or prefix the
+// name with `_`.
+fn literal_value(text: view String) -> Bool {
+  var value = String.from(text.trim())
+  let comment = value.find("//")
+  if comment >= 0 && value.find("\"") < 0 { value = String.from(value.slice(0, comment).trim()) }
+  if value == "true" || value == "false" { return true }
+  if value.len() == 0 { return false }
+  if value.byte(0) == 34 {
+    if value.len() < 2 || value.byte(value.len() - 1) != 34 { return false }
+    for i in 1..value.len() - 1 {
+      let b = value.byte(i)
+      if b == 34 || b == 92 || b == 123 || b == 125 { return false }
+    }
+    return true
+  }
+  if value.byte(0) < 48 || value.byte(0) > 57 { return false }
+  for i in 0..value.len() {
+    let b = value.byte(i)
+    if !((b >= 48 && b <= 57) || b == 95 || b == 46) { return false }
+  }
+  return true
+}
+
+fn quickfix(actions: mut String, title: view String, uri: view String, range: view String, text: view String) {
+  let quoted_title = json.quote(title)
+  let quoted_uri = json.quote(uri)
+  let quoted_text = json.quote(text)
+  if actions.len() > 0 { actions.push_byte(44) }
+  actions.push_str("{{\"title\":{quoted_title},\"kind\":\"quickfix\",\"edit\":{{\"changes\":{{{quoted_uri}:[{{\"range\":{range},\"newText\":{quoted_text}}}]}}}}}}")
+}
+
+// the range that deletes line `line` with its line break
+fn whole_line(lines: view List<String>, line: Int) -> String {
+  var end_line = line + 1
+  var end = 0
+  if end_line >= lines.len() {
+    end_line = line
+    end = utf16_column(lines.at(line), lines.at(line).len())
+  }
+  return "{{\"start\":{{\"line\":{line},\"character\":0}},\"end\":{{\"line\":{end_line},\"character\":{end}}}}}"
+}
+
+fn lint_fix(actions: mut String, uri: view String, source: view String, message: view String, line: Int, column: Int) {
+  let lines = source.split("\n")
+  if line < 0 || line >= lines.len() { return }
+  let row = lines.at(line)
+  let trimmed = String.from(row.trim())
+  let first = message.find("`")
+  if first < 0 { return }
+  let rest = message.slice(first + 1, message.len())
+  let closing = rest.find("`")
+  if closing < 0 { return }
+  let name = String.from(rest.slice(0, closing))
+  if message.starts_with("unused import ") {
+    let wanted = "import {name}"
+    if trimmed == wanted || trimmed.starts_with("{wanted} ") {
+      quickfix(actions, "Remove unused import {name}", uri, whole_line(lines, line), "")
+    }
+    return
+  }
+  if !message.starts_with("unused variable ") { return }
+  var at = -1
+  for i in 0..row.len() - name.len() + 1 {
+    if utf16_column(row, i) == column && row.slice(i, i + name.len()).eq(name) { at = i; break }
+  }
+  if at < 0 { return }
+  for keyword in ["let ", "var "] {
+    if !trimmed.starts_with("{keyword}{name}") { continue }
+    let equals = trimmed.find("=")
+    if equals < 0 { continue }
+    if literal_value(trimmed.slice(equals + 1, trimmed.len())) {
+      quickfix(actions, "Remove unused variable {name}", uri, whole_line(lines, line), "")
+    }
+  }
+  quickfix(actions, "Rename {name} to _{name}", uri, line_range(line, column, column), "_")
+}
+
+fn lint_fixes(actions: mut String, params: view json.Value, uri: view String, source: view String) {
+  match params {
+    Obj(fields) => {
+      let context = json.find(fields, "context")
+      if context < 0 { return }
+      match fields.at(context).value {
+        Obj(inner) => {
+          let list = json.find(inner, "diagnostics")
+          if list < 0 { return }
+          match inner.at(list).value {
+            Arr(items) => {
+              for item in items {
+                match item {
+                  Obj(entry) => {
+                    let range = json.find(entry, "range")
+                    if range < 0 { continue }
+                    match entry.at(range).value {
+                      Obj(ends) => {
+                        let start = json.find(ends, "start")
+                        if start >= 0 {
+                          lint_fix(actions, uri, source, string_field(item, "message"), int_field(ends.at(start).value, "line"),
+                            int_field(ends.at(start).value, "character"))
+                        }
+                      }
+                      _ => {}
+                    }
+                  }
+                  _ => {}
+                }
+              }
+            }
+            _ => {}
+          }
+        }
+        _ => {}
+      }
+    }
+    _ => {}
   }
 }
 
@@ -1991,6 +2479,23 @@ fn binding_checked_type(info: view TypeInfo, ide: view Ide, b: Int) -> String {
   return String.new()
 }
 
+// A checked type as it is written: the types of other modules carry an internal `module__` prefix.
+fn shown_type(ty: view String) -> String {
+  var out = String.new()
+  var start = 0
+  for i in 0..ty.len() + 1 {
+    var b = 0
+    if i < ty.len() { b = ty.byte(i) }
+    if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b >= 128 { continue }
+    var from = start
+    for k in start..i { if k + 2 < i && ty.byte(k) == 95 && ty.byte(k + 1) == 95 { from = k + 2 } }
+    out.push_str(ty.slice(from, i))
+    if i < ty.len() { out.push_str(ty.slice(i, i + 1)) }
+    start = i + 1
+  }
+  return move out
+}
+
 fn type_base(ty: view String) -> String {
   let at = ty.find("<")
   if at < 0 { return String.from(ty) }
@@ -2115,7 +2620,7 @@ fn hover_answer(params: view json.Value, documents: view List<Document>, stages:
         if tag == "var" { prefix = String.from("var") }
         else if tag == "param" { prefix = String.from("(parameter)") }
         else if tag == "for" { prefix = String.from("(loop variable)") }
-        if ty.len() > 0 { return hover_json("{prefix} {name}: {ty}", range) }
+        if ty.len() > 0 { return hover_json("{prefix} {name}: {shown_type(ty)}", range) }
         return hover_json("{prefix} {name}", range)
       }
       if loc.kind == 2 { return hover_json(describe_symbol(ide, loc.id), range) }
@@ -2263,6 +2768,7 @@ fn code_actions_answer(params: view json.Value, documents: view List<Document>, 
       }
     }
   }
+  lint_fixes(actions, params, uri, source)
   return "[{actions}]"
 }
 
@@ -2840,6 +3346,8 @@ fn serve(rx: view Receiver<Frame>, stages: view String, work: view String) -> In
   var documents = List<Document>.new()
   var pending = List<String>.new()
   var shutdown = false
+  var roots = List<String>.new()
+  var index = List<Indexed>.new()
   while true {
     var frame = Frame { body: String.new(), eof: false }
     if pending.len() > 0 {
@@ -2884,7 +3392,9 @@ fn serve(rx: view Receiver<Frame>, stages: view String, work: view String) -> In
             }
             let id = json.to_string(fields.at(id_index).value)
             if method == "initialize" {
-              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"capabilities\":{{\"definitionProvider\":true,\"documentSymbolProvider\":true,\"codeActionProvider\":true,\"signatureHelpProvider\":{{\"triggerCharacters\":[\"(\",\",\"]}},\"completionProvider\":{{\"triggerCharacters\":[\".\"],\"resolveProvider\":false}},\"referencesProvider\":true,\"renameProvider\":{{\"prepareProvider\":true}},\"semanticTokensProvider\":{{\"legend\":{{\"tokenTypes\":[\"namespace\",\"type\",\"struct\",\"enum\",\"enumMember\",\"function\",\"method\",\"parameter\",\"variable\",\"property\",\"keyword\",\"interface\"],\"tokenModifiers\":[\"declaration\",\"defaultLibrary\"]}},\"full\":true}},\"hoverProvider\":true,\"documentFormattingProvider\":true,\"textDocumentSync\":{{\"openClose\":true,\"change\":2,\"save\":true}}}},\"serverInfo\":{{\"name\":\"yerux lsp\"}}}}}}") { return 1 }
+              let params = json.find(fields, "params")
+              if params >= 0 { roots = workspace_roots(fields.at(params).value) }
+              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"capabilities\":{{\"definitionProvider\":true,\"workspaceSymbolProvider\":true,\"inlayHintProvider\":true,\"documentSymbolProvider\":true,\"codeActionProvider\":true,\"signatureHelpProvider\":{{\"triggerCharacters\":[\"(\",\",\"]}},\"completionProvider\":{{\"triggerCharacters\":[\".\"],\"resolveProvider\":false}},\"referencesProvider\":true,\"renameProvider\":{{\"prepareProvider\":true}},\"semanticTokensProvider\":{{\"legend\":{{\"tokenTypes\":[\"namespace\",\"type\",\"struct\",\"enum\",\"enumMember\",\"function\",\"method\",\"parameter\",\"variable\",\"property\",\"keyword\",\"interface\"],\"tokenModifiers\":[\"declaration\",\"defaultLibrary\"]}},\"full\":true}},\"hoverProvider\":true,\"documentFormattingProvider\":true,\"textDocumentSync\":{{\"openClose\":true,\"change\":2,\"save\":true}}}},\"serverInfo\":{{\"name\":\"yerux lsp\"}}}}}}") { return 1 }
             } else if method == "textDocument/definition" || method == "textDocument/hover" {
               let params = json.find(fields, "params")
               var result = String.from("null")
@@ -2897,9 +3407,14 @@ fn serve(rx: view Receiver<Frame>, stages: view String, work: view String) -> In
               var answer = "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":null}}"
               if params >= 0 {
                 if method == "textDocument/references" {
-                  let found = references_answer(fields.at(params).value, documents, stages, work)
+                  let project = project_of(roots, documents)
+                  let found = workspace_references(fields.at(params).value, documents, project, stages, work)
                   answer = "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{found}}}"
-                } else if method == "textDocument/rename" { answer = rename_answer(id, fields.at(params).value, documents, stages, work) }
+                } else if method == "textDocument/rename" {
+                  let project = project_of(roots, documents)
+                  if project.complete { answer = rename_answer(id, fields.at(params).value, project.documents, stages, work) }
+                  else { answer = response_error(id, -32803, "the workspace has files the server does not read: rename could miss uses") }
+                }
                 else if method == "textDocument/signatureHelp" { answer = signature_answer(id, fields.at(params).value, documents, stages, work) }
                 else if method == "textDocument/codeAction" {
                   let actions = code_actions_answer(fields.at(params).value, documents, stages, work)
@@ -2910,6 +3425,18 @@ fn serve(rx: view Receiver<Frame>, stages: view String, work: view String) -> In
                 else { answer = semantic_tokens_answer(id, fields.at(params).value, documents, stages, work) }
               }
               if !send(answer) { return 1 }
+            } else if method == "workspace/symbol" {
+              let params = json.find(fields, "params")
+              var query = String.new()
+              if params >= 0 { query = string_field(fields.at(params).value, "query") }
+              let project = project_of(roots, documents)
+              let result = workspace_symbols(query, project, index, stages, work)
+              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{result}}}") { return 1 }
+            } else if method == "textDocument/inlayHint" {
+              let params = json.find(fields, "params")
+              var result = String.from("[]")
+              if params >= 0 { result = inlay_hints(fields.at(params).value, documents, stages, work) }
+              if !send("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{result}}}") { return 1 }
             } else if method == "textDocument/documentSymbol" {
               let params = json.find(fields, "params")
               var result = String.from("[]")

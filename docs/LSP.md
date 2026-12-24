@@ -51,6 +51,28 @@ The selfhost server formats unsaved buffers with its CLI formatter and returns
 a whole-document edit when the text changes. Use `--formatting` to compare
 the edit against `yerux-self fmt --stdout` and check its UTF-16 range.
 
+## Project-wide features (experimental)
+
+These are new: their surface and behaviour may change in any minor release.
+
+* **Workspace.** The folders of `initialize` (`workspaceFolders`, else `rootUri`) are read from disk on each request,
+  and an open buffer wins over its file. Directories that start with `.`, `target` and `node_modules` are skipped, as are
+  symbolic links. At most 4000 sources of up to 1 MiB each, 16 directory levels. Without a folder only the open buffers
+  are seen.
+* **Definition** follows an imported type to its members: `value.method` and `value.field` (where the checker says they
+  are declared) and `alias.Type.member`.
+* **References** of a top-level item include its uses as `alias.item` in every file of the workspace that imports it,
+  whether asked from the declaration or from a use. A member (`alias.Type.member`, `alias.Enum.Variant`) is found in
+  other files only when written through its type: `value.method` in another file is not listed.
+* **Rename** of a top-level item also edits the closed files that import it. It is refused when the workspace has files
+  the server does not read, or an importing file cannot be tokenized. An importing file is found by its `import` lines.
+* **`workspace/symbol`**: items, fields, variants and methods of the workspace whose name contains the query, ignoring
+  ASCII case (at most 500).
+* **`textDocument/inlayHint`**: the checked type of every `let`/`var` without an annotation. None while the file does
+  not type-check.
+* **Quick fixes for lint warnings**: remove an unused `import`; remove an unused `let`/`var` whose value is a literal;
+  otherwise prefix the unused name with `_` (the value is still evaluated).
+
 ## What it does
 
 | Request / notification | Behaviour |
@@ -64,8 +86,8 @@ the edit against `yerux-self fmt --stdout` and check its UTF-16 range.
 | `textDocument/codeAction` | quick fixes to import a missing public standard-library function or derive `Clone`, `Equal` or `Show` for a local struct/enum when the diagnostic names the missing trait |
 | `textDocument/completion` | after `.`: fields and methods of the receiver's type (generics applied: `names.` on `List<String>`), items of a module (`fs.`), variants and associated functions of a type (`Shape.`); elsewhere: locals and parameters in scope, the file's items, imported modules, prelude items, types, snippets (`fn`, `struct`, `enum`, `match`, `for`, `if`, `while`, `impl`, `trait`, `test`) and keywords; after `import`: module names (`std.` lists the standard library) |
 | `textDocument/signatureHelp` | the callee's signature (function, module function or method) with the active parameter |
-| `textDocument/references` | every use of a declaration in the open files, scope-aware (a shadowing `let` is another declaration) |
-| `textDocument/prepareRename`, `rename` | `WorkspaceEdit` over the open files; refused for std/prelude/builtin names, keywords, invalid names, members shared by several types, uses whose receiver type is unknown, and when the new name would clash (another local in scope, another item, or hiding an item) |
+| `textDocument/references` | every use of a declaration in its file and in the files that import it, scope-aware (a shadowing `let` is another declaration) |
+| `textDocument/prepareRename`, `rename` | `WorkspaceEdit` over the file and the files that import it; refused for std/prelude/builtin names, keywords, invalid names, members shared by several types, uses whose receiver type is unknown, and when the new name would clash (another local in scope, another item, or hiding an item) |
 | `textDocument/semanticTokens/full` | namespace, type, struct, enum, enumMember, function, method, parameter, variable, property, keyword, interface; modifiers `declaration` and `defaultLibrary` |
 | `textDocument/formatting` | one edit replacing the whole buffer with the selected formatter's output, no edits when already formatted, or an error response if formatting fails |
 | `shutdown` / `exit` | exit code 0 after `shutdown`, 1 without it |
@@ -114,9 +136,10 @@ Any other request gets a `-32601` error; an unparsable message is skipped.
   inferred, `x.name` with an unknown receiver type jumps to the first member of the file with that name (such
   uses are guesses, and rename refuses them), trait-bound generics (`T: Show`) offer no members, and expressions
   with operators or closures in the middle of a chain are not typed.
-* References and rename see the open files only; a closed file that imports the renamed item is not edited.
+* References and rename of locals and members stay in one file, apart from the uses written through a type (above).
+  Every request reads the workspace again, so large workspaces answer slowly.
 * Pattern names inside struct patterns are not recognised as declarations.
-* No workspace symbols, call hierarchy or range-formatting; code actions cover standard-library function imports and the built-in derives `Clone`, `Equal` and `Show`; semantic tokens are `full` only and
+* No call hierarchy or range-formatting; code actions cover standard-library function imports, the built-in derives `Clone`, `Equal` and `Show` and the lint fixes above; semantic tokens are `full` only and
   skip string/number literals and comments (the TextMate grammar colors those).
 * The formatter has one style, so formatting ignores the editor's tab settings.
 

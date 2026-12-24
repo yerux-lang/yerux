@@ -4,6 +4,11 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Language server, experimental ([docs/LSP.md](docs/LSP.md#project-wide-features-experimental)): references and rename
+  reach the closed files of the workspace that import a declaration; definition follows the members of imported types;
+  `workspace/symbol`; inlay hints with the types of `let`/`var`; quick fixes for unused imports and variables.
+- Fixed: `yerux lsp` showed an internal name for the types of another module in the hover of a local.
+
 - `std.crypto`, Experimental: HKDF-SHA-256, ChaCha20-Poly1305 and X25519, checked against the vectors of RFC 5869,
   8439 and 7748. They are the first step of `docs/DESIGN-TLS.md`; there is no TLS yet.
 - `std.hash`: SHA-256 no longer uses division instructions on its words (their time could depend on the values that

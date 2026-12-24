@@ -638,6 +638,9 @@ def session(proj):
                     fail("%s: references of %s miss the declaration" % (f, s["name"]))
                 # every reference resolves back to the declaration
                 for r in (refs or [])[:6]:
+                    # a use in another program of the workspace: an editor opens the file before asking about it
+                    if r["uri"] not in [uri(x) for x in files]:
+                        L.open(r["uri"][len("file://"):])
                     d2 = L.req("textDocument/definition", {"textDocument": {"uri": r["uri"]}, "position": r["range"]["start"]})["result"]
                     if not d2 or d2["range"]["start"] != pos or d2["uri"] != uris[f]:
                         fail("%s: definition of a use of %s at %s:%d does not reach the declaration" % (f, s["name"], r["uri"].split("/")[-1], r["range"]["start"]["line"] + 1))
