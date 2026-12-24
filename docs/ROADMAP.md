@@ -28,7 +28,7 @@ list is additive; an item that is not ready does not block the freeze of what al
 | SQLite | none (`std.kv` is a single-writer store) | a `std` module over the system library, linked only by programs that import it, with hostile-input tests |
 | TLS | none; servers sit behind a proxy that terminates TLS | the steps of [TLS_PLAN.md](TLS_PLAN.md) |
 | Project-wide LSP | references and rename see the open files only ([LSP.md](LSP.md#limits)) | the server indexes the project: workspace symbols, references and rename in closed files |
-| DWARF on AArch64 and Windows | `--dwarf` is x86-64 Linux only | line tables, unwinding and locals on AArch64 (gdb) and debug information for PE |
+| DWARF on AArch64 and Windows | AArch64: functions, lines, unwinding; Windows: symbol names ([DEBUGGING.md](DEBUGGING.md)) | locals on AArch64, lines and variables for PE |
 | CI on Windows and ARM | on each push: the Windows bundle rebuilds itself and runs a smoke test on `windows-2022`, and the AArch64 archive installs on an ARM runner; the suite runs on x86-64 Linux, with AArch64 under QEMU | the test suite runs natively on both, with the unsupported cases listed |
 | macOS decision | not supported and not decided | a written decision: support it (AArch64 backend exists; Mach-O, `libSystem` and signing do not) or state that it is out of scope, with reasons ([FFI.md](FFI.md) section 4) |
 

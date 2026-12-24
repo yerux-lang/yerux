@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Debugging: `--debug` and `--dwarf` on AArch64 now write function symbols, `.yx` lines and an unwind table, and
+  `--debug --target windows` a COFF symbol table. Builds without these flags are unchanged. Guide:
+  `docs/DEBUGGING.md`.
 - Experimental, verification only: `std.hash.sha384`/`sha512`, `std.signature` (RSA PKCS#1 v1.5 and PSS, ECDSA P-256;
   Project Wycheproof vectors) and `std.x509` (a strict DER reader for one certificate; no chain validation).
 - `std.crypto`, Experimental: HKDF-SHA-256, ChaCha20-Poly1305 and X25519, checked against the vectors of RFC 5869,

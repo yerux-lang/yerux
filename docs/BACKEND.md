@@ -67,6 +67,7 @@ table in `src/a64.rs`. Legacy architecture-specific `stat` records and other
 unmapped syscalls remain unsupported. Spawn child processes while
 single-threaded, as on the other native Linux backend.
 
-AArch64 DWARF and the native stack-overflow diagnostic remain unavailable.
+AArch64 has DWARF for functions, lines and unwinding (no variables: [DEBUGGING.md](DEBUGGING.md)); the native
+stack-overflow diagnostic remains unavailable.
 These results cover QEMU user mode on an x86-64 host. Physical AArch64
 hardware remains untested.

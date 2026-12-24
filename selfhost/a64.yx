@@ -10,6 +10,7 @@ import std.fs
 import std.io
 import std.text
 import ir
+import backend.dwarf
 
 const BASE: Int = 4194304
 const DATA: Int = 268435456
@@ -43,6 +44,9 @@ struct PanicSite { label: Int, start: Int, length: Int, position: Int }
 
 struct Asm {
   code: List<Int>,
+  // --dwarf: line and frame records of the functions emitted so far. They never change the code.
+  debug: Bool,
+  debug_funcs: List<dwarf.Function>,
   // the label of the panic capture routine in a program that uses `std.recover.catch`, else -1
   sink: Int,
   data: List<UInt8>,
@@ -1812,6 +1816,7 @@ fn function(a: mut Asm, p: view ir.Program, index: Int) {
   var blocks = List<Int>.new()
   for _block in func.blocks { blocks.push(label(a)) }
   bind(a, a.functions.at(index))
+  var debug = dwarf.function(index, a.code.len() * 4)
   var slots = List<Int>.new()
   var words = func.registers
   for size in func.slots {
@@ -1835,10 +1840,49 @@ fn function(a: mut Asm, p: view ir.Program, index: Int) {
     bind(a, blocks.at(block))
     var loc = 0
     for inst in func.blocks.at(block).insts {
-      if inst.kind == ir.Kind.Loc { if inst.n != ir.COLD { loc = inst.n } }
-      else { instruction(a, inst, p, loc, slots, numbers) }
+      if inst.kind == ir.Kind.Loc {
+        // negative: the scope markers of `lower --dwarf`, which only the variables of the x86-64 build use
+        if inst.n != ir.COLD && inst.n >= 0 {
+          loc = inst.n
+          if a.debug { dwarf.row(debug.lines, a.code.len() * 4, loc) }
+        }
+      } else { instruction(a, inst, p, loc, slots, numbers) }
     }
     terminator(a, func.blocks.at(block).term, blocks, stack)
+  }
+  if a.debug {
+    debug.end = a.code.len() * 4
+    record_frames(a.code, debug, 16 + stack)
+    a.debug_funcs.push(move debug)
+  }
+}
+
+// The CFA after each instruction of a function that moves sp. `body` is the depth between prologue and epilogues.
+fn record_frames(code: view List<Int>, debug: mut dwarf.Function, body: Int) {
+  var depth = 0
+  for i in debug.start / 4..debug.end / 4 {
+    let word = code.at(i)
+    let high = word / 65536
+    var next = depth
+    if word == 0xd65f03c0 {
+      // ret: what follows belongs to the body again
+      if i + 1 < debug.end / 4 { dwarf.row(debug.frames, (i + 1) * 4, body) }
+      depth = body
+      continue
+    }
+    if high == 0xa9bf && word / 32 % 32 == 31 { next = depth + 16 } // stp ., ., [sp, #-16]!
+    else if high == 0xa8c1 && word / 32 % 32 == 31 { next = depth - 16 } // ldp ., ., [sp], #16
+    else if word % 1024 == 1023 {
+      let opcode = word / 4194304
+      var bytes = word / 1024 % 4096
+      if opcode == 837 || opcode == 581 { bytes = bytes * 4096 }
+      if opcode == 836 || opcode == 837 { next = depth + bytes } // sub sp, sp, #bytes
+      if opcode == 580 || opcode == 581 { next = depth - bytes } // add sp, sp, #bytes
+    }
+    if next != depth {
+      dwarf.row(debug.frames, (i + 1) * 4, next)
+      depth = next
+    }
   }
 }
 
@@ -1853,7 +1897,7 @@ fn has_workers(p: view ir.Program) -> Bool {
   return false
 }
 
-fn generate(p: view ir.Program, stage_stack: Bool) -> List<UInt8> {
+fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool) -> List<UInt8> {
   let dynamic = p.externs.len() > 0
   let headers = if dynamic { DYNAMIC_HEADERS } else { HEADERS }
   let threaded = has_workers(p)
@@ -1867,6 +1911,7 @@ fn generate(p: view ir.Program, stage_stack: Bool) -> List<UInt8> {
     thread_start: -1, thread_wait: -1, thread_recover: -1, thread_double_panic: -1,
     print_lock: -1, print_unlock: -1, heap_lock: -1, heap_unlock: -1,
     threaded: threaded, pthreads: pthreads, sink: -1,
+    debug: debug && !dynamic, debug_funcs: List<dwarf.Function>.new(),
   }
   if catches_panics(p) { a.sink = label(a) }
   a.data.push(10.to_uint8()) // newline
@@ -1983,12 +2028,15 @@ fn generate(p: view ir.Program, stage_stack: Bool) -> List<UInt8> {
     a.code.set(fix.instruction + 1, movk(fix.reg, value / 65536, 1))
   }
   if dynamic { return dynamic_image(p, a.code, a.data, pthreads >= 0) }
-  return image(a.code, a.data)
+  var out = image(a.code, a.data)
+  if a.debug { dwarf.append(out, p, a.debug_funcs, BASE + headers, headers, a.code.len() * 4, true) }
+  return move out
 }
 
 fn main() {
   let args = env.args()
-  if args.len() != 4 || args.at(2) != "-o" { die("usage: a64 FILE.ir -o BIN", 2) }
+  let symbols = args.len() == 5 && args.at(4) == "--dwarf"
+  if (args.len() != 4 && !symbols) || args.at(2) != "-o" { die("usage: a64 FILE.ir -o BIN [--dwarf]", 2) }
   var program = ir.empty()
   match fs.read_to_string(args.at(1)) {
     Err(error) => { die(error.message, 2) }
@@ -2000,7 +2048,7 @@ fn main() {
   if program.main < 0 || program.main >= program.functions.len() {
     die("the dump has no valid entry point (use `yerux ir --full`)", 2)
   }
-  let bytes = generate(program, env.get("YERUX_SELFHOST_STAGE_STACK").unwrap_or(String.new()).eq("1"))
+  let bytes = generate(program, env.get("YERUX_SELFHOST_STAGE_STACK").unwrap_or(String.new()).eq("1"), symbols)
   match fs.write_bytes(args.at(3), bytes) {
     Err(error) => { die(error.message, 2) }
     Ok(_) => {}
