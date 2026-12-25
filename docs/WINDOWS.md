@@ -23,7 +23,7 @@ so a module import can include platform-specific functions that the program neve
 | `.reloc` | empty base relocation directory (R, discardable): the image is position independent |
 
 Preferred image base `0x140000000` (ASLR may load it elsewhere), section alignment 0x1000, file alignment 0x200, timestamp 0 (reproducible output),
-checksum 0, stack 8 MiB reserve **and** commit.
+checksum 0, stack 8 MiB reserve and one page committed (the stack grows through the guard page).
 
 Imports from `KERNEL32.dll` include `GetStdHandle`, `ReadFile`, `WriteFile`, `GetLastError`,
 `ExitProcess`, `GetCurrentProcessId`, `VirtualAlloc`, `VirtualFree`, and `SetConsoleOutputCP`
@@ -114,6 +114,14 @@ PowerShell after sign-in while the driver waits. The driver submits
 Invoke-Expression (Invoke-RestMethod 'http://10.0.2.2:8000/agent.ps1')
 ```
 
+## Run of 2026-12-24
+
+Cross-built by the Linux compiler and run on Windows Server 2022 (build 20348): 658 of 662 eligible programs build and
+645 match their goldens (before this change: 655 of 659 and 637). The four refused ones use `close` from `libc.so.6`
+(two), `mmap` and `ppoll`. See [COMPATIBILITY.md](COMPATIBILITY.md#34-windows-x86-64-what-runs) for what differs.
+
+If the guest agent does not start by itself, run the command below by hand, as described for the first logon.
+
 ## Current cross-build audit and Wine verification
 
 `python3 tests/windows_pe_audit.py` uses the Windows selfhost bundle to build the runtime goldens in `tests/` and the standalone programs
@@ -199,8 +207,10 @@ above are from an earlier native Windows run.
   exactly there is wrong; shrink-wrapping is off on Windows (code before the prologue would be described by the
   prologue's unwind codes). Programs do not use SEH: panics still end the process.
   Verification uses `tests/pe_layout.sh` in `run_all.sh` and the Windows VM smoke test.
-* The stack is committed up front (8 MiB) instead of using the guard page, so large frames need no `__chkstk` probes.
-  Deep recursion beyond 8 MiB crashes with an access violation instead of a clean message (Linux: SIGSEGV too).
+* The stack reserves 8 MiB, like the Linux main stack (`tests/pe_stack.yx`). Recursion past it, and a stack overflow
+  inside a thread, end the process with `STATUS_STACK_OVERFLOW` (0xC00000FD) and no message.
+* `flock` is `LockFileEx` on the handle: shared, exclusive and non-blocking requests work; a second lock on the same
+  handle does not convert the first. `fsync` of a directory succeeds without doing anything.
 * `std.io` retries short standard-output writes. The built-in `print` uses a single synchronous write.
 * Redirected I/O preserves bytes. Console rendering depends on the code page and font. Interactive Unicode input
   needs separate verification.

@@ -1,0 +1,28 @@
+// mode: run
+// The main stack of a PE holds what the Linux one does for ordinary programs: frames of hundreds of KiB and a
+// recursion that needs more than the 1 MiB the executables used to reserve. Also run on Windows.
+
+fn frame(n: Int) -> Int {
+  var a: [Int; 20000] = [0; 20000]
+  a[n] = n
+  return a[n] + 1
+}
+
+fn large_frame(n: Int) -> Int {
+  var a: [Int; 100000] = [0; 100000]
+  a[n] = n
+  return a[n] + 2
+}
+
+fn down(n: Int) -> Int {
+  var a: [Int; 16] = [0; 16]
+  a[n % 16] = 1
+  if n == 0 { return 0 }
+  return down(n - 1) + a[n % 16]
+}
+
+fn main() {
+  print(frame(3))
+  print(large_frame(4))
+  print(down(20000))
+}

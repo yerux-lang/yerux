@@ -1,0 +1,37 @@
+// mode: run
+// `std.process` with the shell of the system: `cmd.exe` on Windows (from COMSPEC), `/bin/sh` elsewhere.
+import std.env
+import std.process
+
+fn main() {
+  var program = String.from("/bin/sh")
+  var flag = String.from("-c")
+  // Windows spells it `ComSpec`, and `std.env` tells the cases apart
+  var shell = env.get("COMSPEC")
+  if shell.is_none() { shell = env.get("ComSpec") }
+  match move shell {
+    Some(found) => {
+      program = move found
+      flag = String.from("/c")
+    }
+    None => {}
+  }
+  var args = List<String>.new()
+  args.push(flag.clone())
+  args.push(String.from("echo hello"))
+  match process.run(program, args) {
+    Ok(out) => { print("{out.stdout.trim()} {out.status.code}") }
+    Err(e) => { print("error {e.message}") }
+  }
+  var failing = List<String>.new()
+  failing.push(move flag)
+  failing.push(String.from("exit 3"))
+  match process.run(program, failing) {
+    Ok(out) => { print("status {out.status.code}") }
+    Err(e) => { print("error {e.message}") }
+  }
+  match process.run("/no/such/program", List<String>.new()) {
+    Ok(_) => { print("ran") }
+    Err(_) => { print("not found") }
+  }
+}

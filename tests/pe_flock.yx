@@ -1,0 +1,40 @@
+// mode: run
+// `flock` (raw system call 73), which `std.sql` uses to keep a database to one process: shared locks live together,
+// a non-blocking request on a held file answers EAGAIN, and closing the holder releases it. Also run on Windows.
+import std.fs
+
+fn open_rw(path: view String) -> fs.File {
+  var o = fs.options()
+  o.read = true
+  o.write = true
+  o.create = true
+  return fs.open_with(path, o).unwrap()
+}
+
+fn lock(f: view fs.File, operation: Int) -> Int {
+  var r = 0
+  unsafe { r = __syscall(73, f.raw_fd(), operation, 0, 0, 0, 0) }
+  return r
+}
+
+fn main() {
+  let path = "/tmp/yerux_pe_flock.lock"
+  let first = open_rw(path)
+  let second = open_rw(path)
+  // LOCK_SH | LOCK_NB on both, then neither can be locked exclusively by a third
+  print(lock(first, 5))
+  print(lock(second, 5))
+  let third = open_rw(path)
+  print(lock(third, 6))
+  let _ = fs.close(move first)
+  let _ = fs.close(move second)
+  // exclusive now, and held against shared and exclusive requests
+  print(lock(third, 6))
+  let fourth = open_rw(path)
+  print(lock(fourth, 6))
+  print(lock(fourth, 5))
+  let _ = fs.close(move third)
+  print(lock(fourth, 2))
+  let _ = fs.close(move fourth)
+  let _ = fs.remove_file(path)
+}

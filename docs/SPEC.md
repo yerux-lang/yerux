@@ -691,7 +691,7 @@ record for every live owned value, like a program with `spawn` workers.
 
 **Targets.** Linux x86-64 and AArch64 (tested under emulation; `location` and `message` follow what that target prints
 for a fatal panic: no index and length in index panics, no location for a message built at run time). The Windows
-x86-64 runtime implements it, but it has not been run on Windows.
+x86-64 runtime implements it (the same tests pass on Windows Server 2022).
 
 ### 4.1 Option and Result
 

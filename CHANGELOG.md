@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Windows: `std.sql` works (non-blocking and shared `flock`, opening and `fsync` of a directory); executables reserve
+  8 MiB of stack instead of 1 MiB; `std.process` passes plain arguments bare, so `cmd.exe /c` works. What runs on
+  Windows is listed in docs/COMPATIBILITY.md, section 3.4.
 - Experimental: time zones in `std.time` (`load_zone` from `/usr/share/zoneinfo`, TZif and POSIX rules, local time
   with offsets and daylight saving; docs/STDLIB_TIME.md).
 - Experimental: `std.archive`, tar and ZIP with limits against hostile archives (docs/STDLIB_ARCHIVE.md), and

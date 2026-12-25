@@ -1566,9 +1566,15 @@ fn windows_open(a: mut Asm, rt: view Runtime, wide: Int, error: Int) {
   bind(a, trunc)
   op(a, "48 c7 44 24 20 05 00 00 00")
   bind(a, disposition)
-  // Directory handles require FILE_FLAG_BACKUP_SEMANTICS.
+  // Directory handles require FILE_FLAG_BACKUP_SEMANTICS. A read-only open gets it too, so that a directory opens
+  // as it does on Linux (std.sql opens one to sync it).
   let flags_ready = label(a)
-  op(a, "48 c7 44 24 28 80 00 00 00 a9 00 00 01 00")
+  let writing = label(a)
+  op(a, "48 c7 44 24 28 80 00 00 00 a8 03")
+  jcc(a, 5, writing)
+  op(a, "48 c7 44 24 28 80 00 00 02")
+  bind(a, writing)
+  op(a, "a9 00 00 01 00")
   jcc(a, 4, flags_ready)
   op(a, "48 c7 44 24 28 00 00 00 02")
   bind(a, flags_ready)
@@ -1784,21 +1790,33 @@ fn windows_directory_path(a: mut Asm, rt: view Runtime, error: Int, api: Int) {
   op(a, "48 8b 44 24 58 c9 c3")
 }
 
-// Blocking exclusive flock on a synchronous handle. Closing the handle releases the lock.
+// flock on a synchronous handle: shared (1) or exclusive (2), with LOCK_NB (4) too; unlocking is closing the handle.
+// Unlike Linux, taking a second lock on the same handle does not convert the first one.
 fn windows_flock(a: mut Asm, error: Int) {
   windows_syscall(a, 73)
   let unsupported = label(a)
   let acquired = label(a)
-  op(a, "83 fe 02")
-  jcc(a, 5, unsupported)
+  let failed = label(a)
+  // (operation & ~LOCK_NB) is 1 or 2
+  op(a, "89 f0 83 e0 fb ff c8 83 f8 01")
+  jcc(a, 7, unsupported)
   windows_frame(a, 80)
-  op(a, "48 89 f9 ba 02 00 00 00 45 31 c0 41 b9 01 00 00 00")
+  // edx = LockFileEx flags: EXCLUSIVE (2) from LOCK_EX, FAIL_IMMEDIATELY (1) from LOCK_NB
+  op(a, "89 f2 83 e2 02 89 f0 c1 e8 02 09 c2")
+  op(a, "48 89 f9 45 31 c0 41 b9 01 00 00 00")
   op(a, "31 c0 48 89 44 24 20 48 8d 44 24 30 48 89 44 24 28")
   // Zero the 32-byte OVERLAPPED at rsp+48, including its offset and event.
   op(a, "31 c0 48 89 44 24 30 48 89 44 24 38 48 89 44 24 40 48 89 44 24 48")
   win_import(a, WIN_LOCK_FILE)
   win_test_eax(a)
   jcc(a, 5, acquired)
+  // ERROR_LOCK_VIOLATION is Linux's EAGAIN: the lock is held elsewhere
+  win_import(a, WIN_ERROR)
+  alu_constant(a, 7, RAX, 33)
+  jcc(a, 5, failed)
+  constant(a, RAX, -11)
+  op(a, "c9 c3")
+  bind(a, failed)
   call(a, error)
   op(a, "c9 c3")
   bind(a, acquired)
@@ -3317,7 +3335,20 @@ fn windows_syscalls(a: mut Asm, rt: view Runtime, error: Int) {
       jcc(a, 2, close_socket)
       bind(a, ordinary)
     }
-    windows_frame(a, 32)
+    windows_frame(a, 96)
+    if pair.0 == 74 {
+      // Windows cannot flush a directory (NTFS journals its metadata): fsync of one succeeds without doing it
+      let file = label(a)
+      move_register(a, RCX, RDI)
+      op(a, "48 8d 54 24 20")
+      win_import(a, WIN_FILE_INFO)
+      op(a, "85 c0")
+      jcc(a, 4, file)
+      op(a, "f6 44 24 20 10")
+      jcc(a, 4, file)
+      op(a, "31 c0 c9 c3")
+      bind(a, file)
+    }
     move_register(a, RCX, RDI)
     win_import(a, pair.1)
     let ok = label(a)
@@ -6218,7 +6249,7 @@ fn main() {
     for i in 0..a.win_data.len() { a.labels.set(a.win_data.at(i), globals + i * 8) }
     patch(a)
     if a.unsupported.len() > 0 { die("unsupported: {a.unsupported}", 3) }
-    let stack_reserve = if stage_stack { 67108864 } else { 1048576 }
+    let stack_reserve = if stage_stack { 67108864 } else { 8388608 }
     out = pe.image(a.code, a.text_size, entry, table, stack_reserve)
     if a.coff {
       var names = List<String>.new()

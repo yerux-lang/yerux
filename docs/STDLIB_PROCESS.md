@@ -92,7 +92,9 @@ exit by design, so it is not in the leak list).
   `setuid`, no `wait` with a timeout, no `posix_spawn`/`vfork` (the whole address space is copied lazily by
   `fork`), no shell-quoting helpers.
 - stdout/stderr text is lossy in `Output`; stdin is fed as `String` or `[UInt8]` (bytes are copied).
-- Windows: refused at compile time. Support would require `CreateProcessW`.
+- Windows: `CreateProcessW`. Arguments made only of letters, digits and `-_./\\:=,+@` are passed bare and the rest
+  quoted by the standard Windows command-line rules, so `cmd.exe /c` works; `cmd.exe` applies rules of its own to what is inside the
+  quotes. There are no signals: `signal` accepts 9 and 15 and terminates the child. `tests/pe_process.yx`.
 
 `process.run_timeout(program, args, timeout_ms)` captures stdout/stderr and returns `Some(Output)` on exit or kills and reaps the child before returning `None` on timeout. Timeout must be positive. The pipes are drained while it waits, so a child that
 writes more than a pipe holds does not block. Tests: `tests/process_timeout.yx`,
