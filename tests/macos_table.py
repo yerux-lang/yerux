@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""The programs of tests/macos.list built with `--target macos-arm64` (experimental).
+"""The programs of tests/macos.list, tests/macos_threads.list,
+tests/macos_net.list and tests/macos_process.list built with `--target macos-arm64` (experimental).
 
 Usage: macos_table.py YERUX --build DIR      build them into DIR with their expected results (for tests/macos_run.sh)
        macos_table.py YERUX --emulate QEMU   build them and run them under tests/macho_run.py (not macOS)
 
-Run from the repository root. Every program of the list has to build and to match tests/expected.
+Run from the repository root. Every program of the lists has to build and to match tests/expected.
 """
 import concurrent.futures
 import os
@@ -25,6 +26,11 @@ def expected(name, kind):
 def side_file(name, kind):
     path = "tests/%s.%s" % (name, kind)
     return path if os.path.exists(path) else None
+
+
+# table, and how many times tests/macos_run.sh runs each of its programs
+TABLES = (("tests/macos.list", 1), ("tests/macos_threads.list", 20), ("tests/macos_net.list", 3),
+          ("tests/macos_process.list", 3))
 
 
 def build(yerux, source, directory):
@@ -78,13 +84,23 @@ def emulate(yerux, source, directory, qemu):
 
 def main():
     yerux, mode, where = sys.argv[1], sys.argv[2], sys.argv[3]
-    with open("tests/macos.list") as file:
-        sources = [line.strip() for line in file if line.strip() and not line.startswith("#")]
+    sources, repeats = [], {}
+    for table, times in TABLES:
+        with open(table) as file:
+            for line in file:
+                if line.strip() and not line.startswith("#"):
+                    sources.append(line.strip())
+                    repeats[line.strip()] = times
     os.environ["YX_IO_TEST"] = "hello_env"
     with tempfile.TemporaryDirectory(prefix="yerux_macos.") as temporary:
         if mode == "--build":
             os.makedirs(where, exist_ok=True)
-            job = lambda source: build(yerux, source, where)
+            def job(source):
+                name, problem = build(yerux, source, where)
+                if not problem and repeats[source] > 1:
+                    with open(os.path.join(where, name + ".repeat"), "w") as file:
+                        file.write("%d\n" % repeats[source])
+                return name, problem
         else:
             job = lambda source: emulate(yerux, source, temporary, where)
         with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("MACOS_JOBS", "2"))) as pool:

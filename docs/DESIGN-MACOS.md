@@ -3,11 +3,12 @@
 Verdict: **feasible**. Yerux already has an AArch64 code generator, and writing Mach-O files and their ad-hoc signature
 needs no Apple tool. The large items are not the file format: they are replacing Linux system calls with `libSystem`
 calls, position-independent code, threads, and testing without a Mac of our own. Phases 1 and 2 are implemented; macOS
-is not a supported target.
+is not a supported target. Of phases 3 to 5, threads, locks, channels, TCP sockets and processes are in.
 
-State: `yerux build --target macos-arm64` builds programs without threads or `extern` functions. On a `macos-15` arm64
-runner the 596 programs of `tests/macos.list` passed `codesign --verify --strict` and gave the output, exit code and
-stderr of `tests/expected`. Anything not in that list has not been run on macOS.
+State: `yerux build --target macos-arm64` builds programs without `extern` functions. On a `macos-15` arm64 runner the
+programs of `tests/macos.list`, of `tests/macos_threads.list` (20 times each) and of `tests/macos_net.list` and
+`tests/macos_process.list` (3 times each) passed `codesign --verify --strict` and gave the output, exit code and stderr
+of `tests/expected`. Anything not in those lists has not been run on macOS.
 
 ## Scope
 
@@ -80,8 +81,23 @@ unchanged:
 * **Panics.** As the x86-64 build reports them: index and length, and the caller's position for panics raised inside the
   library.
 
-Refused with an error: threads (and so `std.recover` and `spawn`), `extern` functions (and so `std.sql`), processes,
-sockets, directory listing and recursive removal, and `run`, `--debug`, `--dwarf`, `--obj` with this target.
+**Threads** (`spawn`, `parallel for`, thread pools, channels, locks, `std.recover`) are `pthread_create`/`join` with
+8 MiB stacks. The library sleeps on futex words; macOS has no public futex before 14.4, so a word waits on one of 64
+pairs of a `pthread` mutex and condition variable, chosen by its address, and a wake-up is a broadcast. A stack overflow
+is not reported: the process dies of the signal.
+
+**Sockets** (`std.net`, and `std.http`, `std.websocket` over it) are the `libSystem` socket calls with `poll`; `kqueue`
+is not needed by a blocking library. The layer rewrites what differs: the address layout and the IPv6 family number, the
+socket option numbers, `errno`, `SO_NOSIGPIPE` instead of the send flag, and the timeouts of `accept` and `connect`,
+for which it waits with `poll` itself instead of relying on the socket options. A listener holds fewer waiting
+connections than on Linux (`kern.ipc.somaxconn`, 128 by default).
+
+**Processes** (`std.process`) are `fork`, `execve`, `wait4`, `pipe`, `dup2` and `kill` of `libSystem`: the library
+starts a program from a forked child, which `posix_spawn` would replace only with a second copy of the module. Signal
+numbers are those of macOS: 9 and 15 agree with Linux, others (`SIGUSR1`, `SIGSTOP`, ...) do not. A pipe gets
+close-on-exec just after it is made, not at once as on Linux.
+
+Refused with an error: `extern` functions (and so `std.sql`), and `run`, `--debug`, `--dwarf`, `--obj` with this target.
 `std.env.current_exe` compiles and fails at run time (it reads `/proc/self/exe`).
 
 **Checks.** `tests/macho_check.py` verifies layout, load commands, imports and every signature hash. With
@@ -96,9 +112,9 @@ table there. That finds mistakes in the emitted code, not wrong assumptions abou
 |---|---|---|
 | 1 | writer, signature, literal printing | done: passed on a `macos-15` runner |
 | 2 | position-independent mode of the AArch64 generator, system calls over `libSystem`, heap, values, panics, arguments, environment, files, clock | done: the 596 programs of `tests/macos.list` passed on a `macos-15` runner |
-| 3 | directory listing, processes, the rest of `fs`, `std.env.current_exe` | their tests pass on the runner |
-| 4 | threads, locks, channels | concurrency tests pass, repeated runs |
-| 5 | `net`, `extern` and `link`, SQLite | their tests pass |
+| 3 | directory listing, processes, the rest of `fs`, `std.env.current_exe` | listing and processes done (`tests/macos_process.list`); `current_exe` to do |
+| 4 | threads, locks, channels | done: `tests/macos_threads.list` passed 20 times each on a `macos-15` runner |
+| 5 | `net`, `extern` and `link`, SQLite | `net` done (`tests/macos_net.list`); the rest to do |
 | 6 | the compiler itself as a macOS binary, installer, release archive; DWARF/dSYM | it rebuilds itself on the runner |
 
 Changes to the shared generator must keep the Linux and Windows output identical byte for byte; compare the binaries

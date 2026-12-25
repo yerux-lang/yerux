@@ -16,11 +16,17 @@ for code in "$dir"/*.code; do
   input=/dev/null; [ -f "$program.stdin" ] && input=$program.stdin
   why=""
   codesign --verify --strict "$program" 2>"$T/sign" || why="signature: $(head -1 "$T/sign")"
-  perl -e 'alarm shift; exec @ARGV' 60 "$program" "$@" <"$input" >"$T/out" 2>"$T/err"
-  got=$?
-  [ "$got" = "$(cat "$code")" ] || why="$why exit code $got"
-  cmp -s "$T/out" "$program.out" || why="$why stdout"
-  if [ -f "$program.stderr" ]; then cmp -s "$T/err" "$program.stderr" || why="$why stderr"; fi
+  times=1; [ -f "$program.repeat" ] && times=$(cat "$program.repeat")
+  run=0
+  while [ $run -lt "$times" ] && [ -z "$why" ]; do # stops at the first run that differs
+    run=$((run+1))
+    perl -e 'alarm shift; exec @ARGV' 60 "$program" "$@" <"$input" >"$T/out" 2>"$T/err"
+    got=$?
+    [ "$got" = "$(cat "$code")" ] || why="$why exit code $got"
+    cmp -s "$T/out" "$program.out" || why="$why stdout"
+    if [ -f "$program.stderr" ]; then cmp -s "$T/err" "$program.stderr" || why="$why stderr"; fi
+    [ -n "$why" ] && [ "$times" -gt 1 ] && why="$why (run $run of $times)"
+  done
   if [ -n "$why" ]; then
     fails=$((fails+1)); echo "FAIL: $name: $why"
     diff "$program.out" "$T/out" | head -4; head -4 "$T/err"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # `--target macos-arm64` (experimental). tests/macho_check.py checks the structure and signature of the files; with
-# qemu-aarch64 (QEMU, or on PATH) every program of tests/macos.list also runs under tests/macho_run.py, which stands in
+# qemu-aarch64 (QEMU, or on PATH) every program of the tests/macos*.list tables also runs under tests/macho_run.py, which stands in
 # for libSystem. None of this is macOS: the CI job macos-arm64-run is.
 # `macho.sh --build DIR` only builds the programs and their expected results for that job.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
@@ -30,7 +30,6 @@ refused() { # status, text in the message, arguments
   [ $got = "$want" ] && grep -q -- "$text" "$T/log" || note "$* (status $got): $(head -3 "$T/log")"
   [ ! -e "$T/no" ] || note "$* wrote a file"
 }
-refused 1 "threads on macOS" build tests/conc_spawn.yx --target macos-arm64 -o "$T/no"
 refused 1 "extern functions on macOS" build tests/conc_ffi_libc.yx --target macos-arm64 -o "$T/no"
 refused 2 "experimental" run tests/macos_hello.yx --target macos-arm64
 refused 2 "experimental" build tests/macos_hello.yx --target macos-arm64 --debug -o "$T/no"
