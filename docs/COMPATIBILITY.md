@@ -47,10 +47,10 @@ behaviour while the API, grammar, output format or backend support is still subj
 | Panics and exit code 101 (SPEC 4.4) | Stable | tests/spec_02_range_int.yx (`.code` 101) |
 | Modules, `import`, `pub`, packages (SPEC 6, PACKAGES.md) | Stable | tests/mod_ok, tests/mod_err, tests/packages.sh |
 | Struct field visibility follows the struct declaration (SPEC 6.2) | Stable | Decision 15 (friction 70). tests/mod_ok/alias_rules, tests/e2070_pub_struct_field.yx |
-| Recoverable panics: `std.recover.catch`, `PanicInfo` (SPEC 4.0) | Experimental | tests/recover_catch.yx, tests/recover_locked.yx, tests/recover_state.yx. The API, what is caught and what happens to locks may change; not run on Windows |
+| Recoverable panics: `std.recover.catch`, `PanicInfo` (SPEC 4.0) | Experimental | tests/recover_catch.yx, tests/recover_locked.yx, tests/recover_state.yx. The API, what is caught and what happens to locks may change; the three tests pass on Windows Server 2022 |
 | Concurrency on Linux x86-64 and AArch64 (SPEC 5): `scope`, `spawn move`, `JoinHandle<T>.join`, `ThreadPanic`, `Shared`, `Locked`/`Mutex`, `RwLock`, `Atomic`, bounded and unbounded channels, thread pools | Stable | Decisions 3, 4, 10 and 11. tests/conc_freeze_api.yx, tests/conc_spawn.yx, tests/conc_sharing.yx, tests/concurrency_channel.yx, tests/concurrency_mutex.yx, tests/concurrency_rwlock.yx, tests/concurrency_thread_pool.yx, tests/mutex_methods.yx. Not frozen: which programs that can deadlock the checker accepts ([CONCURRENCY.md](CONCURRENCY.md)), the wording of `deadlock:` panics, and scheduling |
 | `parallel for`, selecting over several channels | Experimental | tests/conc_parallel.yx, tests/concurrency_select_many.yx. A panic in a parallel iteration ends the process (unless the loop runs inside `std.recover.catch`) and `step` is rejected; both may change |
-| Threads on Windows | Experimental | [WINDOWS.md](WINDOWS.md): smoke-tested only, the suite does not run there |
+| Threads on Windows | Experimental | [WINDOWS.md](WINDOWS.md): the `tests/conc_*` programs run in the Windows VM corpus; CI runs a subset (`tests/win_smoke.sh`) |
 | Raw runtime intrinsics `__thread_*`, `__atomic_*`, `__futex_*` (need `unsafe` outside the standard library) | Internal | SPEC 5.6, tests/e2170_intrinsic_outside_unsafe.yx |
 | FFI core on Linux x86-64 and AArch64: `extern "C"`, `link`, `unsafe` calls, scalar, `Text` and `Ptr<T>` arguments, variadic calls (SPEC 7.1-7.3) | Stable-candidate | tests/ffi_basic.yx, tests/ffi_variadic.yx, tests/ffi_text_contract.yx, tests/ptr_construct.yx, tests/ptr_rw.yx, tests/ffi_native.sh. **Pending:** [FFI.md](FFI.md) still mixes proposals with what exists, and the ABI text of SPEC 7 is written for x86-64 only |
 | FFI beyond that core: the Windows runtime subset, struct by value, callbacks, `view`/`mut` extern parameters, the syntax proposed in FFI.md | Experimental | Not implemented or platform-limited; tests/pe_ffi.yx covers the Windows subset |
@@ -98,14 +98,14 @@ Stable entries freeze public names, signatures and documented behavior for the t
 | `std.cli` (subcommands, flags/options, generated help over `std.args`) | Experimental | new, and the layout of the generated help is not fixed; tests/std_cli.yx, tests/std_cli_errors.yx; docs/STDLIB.md |
 | `std.io`, `std.fs`, `std.path`, `std.time` | Stable | docs/STDLIB_IO.md, docs/STDLIB_SYSTEM.md; tests/std_fs_metadata.yx, tests/time_duration.yx. The time zones of `std.time` ([STDLIB_TIME.md](STDLIB_TIME.md)) are Experimental; tests/std_time_zone.yx. Public helpers listed in 6.3 are Internal, tests/std_io_raw_env.yx, tests/std_fs_limit_reader.yx |
 | `io.prompt` and `IoErrorKind.UnexpectedEof` | Stable | Prompt then read a UTF-8 line. `tests/io_prompt.yx` covers line endings, malformed input and EOF. |
-| `std.process` | Stable | Linux x86-64 and AArch64 only (Windows refuses it at compile time); docs/STDLIB_PROCESS.md; tests/process_*.yx, tests/std_process_*.yx |
+| `std.process` | Stable | Linux x86-64 and AArch64; on Windows with the differences of section 3.4; docs/STDLIB_PROCESS.md; tests/process_*.yx, tests/std_process_*.yx |
 | `std.net`, `std.http` | Experimental | TLS (docs/TLS_PLAN.md) will add to and may reshape these APIs; docs/NET.md, docs/HTTP.md; tests/net_loopback.yx, tests/std_http_client.yx |
 | `std.http.server` (HTTP/1.1 server, router, worker pool; Linux x86-64 native) | Experimental | still growing (limits, sessions, TLS); docs/NET.md; tests/http_server/parse.yx, tests/http_server_loopback.yx, tests/http_server_fuzz.yx, examples/real/webkv |
 | `std.sync` | Experimental | spinning primitives that may be replaced by blocking ones, docs/STDLIB_SYNC.md; tests/std_sync.yx |
 | `std.log` | Stable | tests/std_log.yx |
 | `std.caps` (run-time capability values; advisory, not a security boundary) | Experimental | the capability model is not decided; tests/caps_grant.yx, tests/caps_deny.yx; CAPABILITIES.md |
 | `std.kv` | Experimental | the file format is not frozen; single-writer store, docs/STDLIB_KV.md; tests/std_kv.yx |
-| `std.sql` | Experimental | new; API, SQL subset and file format (not SQLite's) may change; Linux only, docs/STDLIB_SQL.md; tests/std_sql_*.yx |
+| `std.sql` | Experimental | new; API, SQL subset and file format (not SQLite's) may change; Linux and Windows (section 3.4), docs/STDLIB_SQL.md; tests/std_sql_*.yx |
 | `std.compress` | Stable | gzip and the run-length format of docs/STDLIB_COMPRESS.md (decision 1); tests/std_compress*.yx. The exact compressed bytes of `gzip` are not frozen. `deflate`/`inflate` (raw) are Experimental |
 | `std.archive` | Experimental | new; tar and ZIP, docs/STDLIB_ARCHIVE.md; tests/std_archive.yx, tests/std_archive_hostile.yx |
 | `std.config`, `std.crypto`, `std.validation`, `std.websocket` | Experimental | young APIs that have not been reviewed for a freeze |
@@ -121,6 +121,31 @@ Rule for all modules: a function that no test calls is Experimental regardless o
 | Canonical formatter layout | Experimental | The layout still changes and the repository itself is not formatted with it; `tests/fmt.sh` and `tests/fmt/` cover the current one. |
 | Compiler internals: stages, IR dump, bootstrap layout, `--selfhost` | Experimental | Implementation, not language surface. [SELFHOST.md](SELFHOST.md) and `tests/selfhost_*.sh` describe the measured coverage and bootstrap. |
 | Windows native PE backend and `--target windows` | Experimental | [WINDOWS.md](WINDOWS.md) describes supported programs and platform limits. Tests: `tests/win_smoke.sh`, `tests/pe_layout.sh`. |
+
+### 3.4 Windows x86-64: what runs
+
+Measured on 2026-12-24 on Windows Server 2022 (build 20348, in a VM) with `tests/windows_vm_corpus.py`: of the 662
+eligible test programs, 658 build for `--target windows` and 645 print what they print on Linux. Twelve POSIX-only
+tests are left out beforehand. Of the 13 that differ, one is a gap of the backend (stack overflow in a thread) and
+twelve need something the Windows job does not have: `/proc`, `/bin/sh`, `/dev`, symbolic links, the zone database
+or data files of the repository. The CI job on `windows-2022` runs a subset (`tests/win_smoke.sh`). Windows support
+as a whole is **Experimental**.
+
+| Area | On Windows | Differences and limits |
+|---|---|---|
+| Language, collections, overflow and bounds panics | works | |
+| Threads, channels, locks, atomics, `parallel for`, `std.recover` | works | a stack overflow inside a thread ends the process with code 0xC00000FD and no message |
+| Main stack | works | 8 MiB reserved, as on Linux; recursion past it ends with 0xC00000FD |
+| `std.io`, `std.args`, `std.env` | works | environment variable names are matched with their case (`ComSpec`, not `COMSPEC`) |
+| `std.fs` | works for files and directories | no symbolic links or POSIX modes; `fsync` of a directory succeeds without doing anything; paths go through the ANSI code page |
+| `std.time` | clocks and sleep work | time zones need `/usr/share/zoneinfo`: not available |
+| `std.net` TCP, IPv4 and IPv6 | works | raw `__syscall` socket calls of Linux (`ppoll`) are refused |
+| `std.process` | works | no Unix signals (`kill` terminates); programs are Windows programs |
+| `std.sql` | works | the database is locked with `LockFileEx`; the directory is not synced after creating a file, so a new database may be lost in a power cut |
+| Raw Linux system calls (`mmap`, `ppoll`, ...) | refused at build time | |
+| FFI | a Universal CRT subset | other symbols and `link` libraries (`libc.so.6`) are refused at build time |
+| `std.config` from files, `std.signature`, `std.x509` | not verified | their tests read data files the VM job does not copy |
+| AArch64 Windows, 32-bit x86 | not supported | |
 
 ## 4. Versioning and change rules
 

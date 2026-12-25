@@ -13,6 +13,8 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 fails=0; pass=0; skip=0
 fail() { echo "FAIL: $*"; fails=$((fails+1)); }
 
+# `/tmp/...` in a test is `\tmp` of the current drive for a PE: the runner does not have it
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) mkdir -p /c/tmp "/$(pwd | cut -d/ -f2)/tmp" ;; esac
 [ "$("${windows_compiler[@]}" --version | tr -d '\r')" = "yerux $(cat VERSION)" ] || fail "--version"
 "${windows_compiler[@]}" doctor >"$T/doctor.txt" 2>&1 || { cat "$T/doctor.txt"; fail "doctor"; }
 
@@ -26,7 +28,7 @@ out="$("${windows_compiler[@]}" run "$hello" 2>&1 | tr -d '\r')"
 [ -f "$T/with space/hello crlf.exe" ] || fail "default output should be hello crlf.exe"
 
 # These must execute on Windows CI, including panic location and explicit exit.
-required='^(io_prompt|io_stdin_bytes|io_exit|panic_option_expect|conc_spawn|conc_runtime|conc_channel_worker_panic|drop_worker|pe_fs|pe_fs_metadata|pe_net|pe_directory|pe_file_position|pe_remove_tree|pe_ffi|std_crypto)$'
+required='^(io_prompt|io_stdin_bytes|io_exit|panic_option_expect|conc_spawn|conc_runtime|conc_channel_worker_panic|drop_worker|pe_fs|pe_fs_metadata|pe_net|pe_directory|pe_file_position|pe_remove_tree|pe_ffi|pe_flock|pe_process|pe_stack|std_sql_basic|std_sql_txn|std_crypto)$'
 names=""
 if [ "${1:-}" = "--all" ]; then
   for f in examples/*.yx examples/real/*.yx tests/*.yx; do names="$names $f"; done
@@ -36,7 +38,7 @@ else
   names="$names tests/io_prompt.yx tests/io_stdin_bytes.yx tests/io_exit.yx tests/panic_option_expect.yx"
 fi
 if [ "${1:-}" != "--all" ]; then
-  names="$names tests/conc_runtime.yx tests/conc_channel_worker_panic.yx tests/drop_worker.yx tests/pe_fs.yx tests/pe_fs_metadata.yx tests/pe_net.yx tests/pe_directory.yx tests/pe_file_position.yx tests/pe_remove_tree.yx tests/pe_ffi.yx tests/std_crypto.yx"
+  names="$names tests/conc_runtime.yx tests/conc_channel_worker_panic.yx tests/drop_worker.yx tests/pe_fs.yx tests/pe_fs_metadata.yx tests/pe_net.yx tests/pe_directory.yx tests/pe_file_position.yx tests/pe_remove_tree.yx tests/pe_ffi.yx tests/pe_flock.yx tests/pe_process.yx tests/pe_stack.yx tests/std_sql_basic.yx tests/std_sql_txn.yx tests/std_crypto.yx"
 fi
 output=$(windows_path "$T/p.exe") || exit 2
 for f in $names; do

@@ -5,7 +5,8 @@
 **It is not SQLite.** The file format is Yerux's own (described below): SQLite cannot read these files and
 `std.sql` cannot read SQLite files. The SQL accepted is a subset, and it is stricter than SQLite about types.
 
-Supported on Linux x86-64. It compiles for AArch64 Linux but has not been run there. Windows is not supported.
+Supported on Linux x86-64 and, experimentally, on Windows x86-64 (the `tests/std_sql_*.yx` programs pass on Windows
+Server 2022; the directory of a new file is not synced there). It compiles for AArch64 Linux but has not been run there.
 
 ```
 import std.sql

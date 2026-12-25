@@ -164,9 +164,28 @@ impl Command {
     }
 }
 
+// True for a byte that means the same with or without quotes, to the Win32 argument parser and to `cmd.exe`:
+// letters, digits and `-_./\\:=,+@`.
+fn plain_byte(b: Int) -> Bool {
+    if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) { return true }
+    return b == 45 || b == 95 || b == 46 || b == 47 || b == 92 || b == 58 || b == 61 || b == 44 || b == 43 || b == 64
+}
+
+fn plain(value: view String) -> Bool {
+    for i in 0..value.len() {
+        if !plain_byte(value.byte(i)) { return false }
+    }
+    return value.len() > 0
+}
+
 // Quote for the Win32 argument parser. Backslashes before a quote or closing
-// delimiter need doubling; elsewhere they are literal.
+// delimiter need doubling; elsewhere they are literal. A plain argument is left bare: `cmd.exe` does not take
+// its own switches, such as `/c`, in quotes.
 fn argument(line: mut String, value: view String) {
+    if plain(value) {
+        line.push_str(value)
+        return
+    }
     line.push_byte(34)
     var slashes = 0
     for i in 0..value.len() {
