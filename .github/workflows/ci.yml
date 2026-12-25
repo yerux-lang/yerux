@@ -103,6 +103,46 @@ jobs:
           name: release-check-dist
           path: dist
       - run: bash tests/install_selfhost_release.sh dist
+  macos-arm64-build:
+    # --target macos-arm64 (experimental): the programs are cross-compiled here and run by macos-arm64-run
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/yerux-seed
+          key: seed-${{ hashFiles('selfhost/seed.pin') }}
+      - run: bash tools/native_from_seed.sh target/selfhost-native
+      - run: bash tests/macho.sh --build "$PWD/target/macos-programs"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-programs
+          path: target/macos-programs/
+          retention-days: 3
+          if-no-files-found: error
+  macos-arm64-run:
+    needs: macos-arm64-build
+    runs-on: macos-14
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-arm64-programs
+          path: programs
+      - name: Verify the signatures and run the programs
+        run: |
+          cd programs
+          test "$(uname -sm)" = "Darwin arm64"
+          for expected in *.expected; do
+            program=${expected%.expected}
+            chmod +x "$program" # artifacts do not keep permissions
+            codesign --verify --strict --verbose=4 "$program"
+            "./$program" > "$program.out"
+            cmp "$program.out" "$expected"
+            echo "ran $program"
+          done
   windows-selfhost-bundle:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

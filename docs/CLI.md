@@ -67,11 +67,11 @@ A textual dump of the IR the native x86-64/AArch64/Windows backends compile.
 Compile a program (or the project in the current directory) to an executable.
 
 ```
-yerux build FILE.yx [-o OUT] [--native] [--target linux|aarch64|windows] [--debug|--release] [--dwarf] [--no-opt] [--direct] [--native-debug-alloc] [--obj MOD.yxo]
+yerux build FILE.yx [-o OUT] [--native] [--target linux|aarch64|windows|macos-arm64] [--debug|--release] [--dwarf] [--no-opt] [--direct] [--native-debug-alloc] [--obj MOD.yxo]
        yerux build [--locked]
 ```
 
-The native backend is the only one: it emits a static ELF/PE directly (--native is accepted and does nothing: the IR route is the default). --target aarch64 builds a Linux AArch64 ELF, --target windows a PE32+ .exe. --debug is a build with debug information (docs/DEBUGGING.md) and no optimization, --release the default. --native-debug-alloc reports allocations on stderr at exit. With no FILE and a yerux.toml in the directory the project is built (--locked: fail when yerux.lock is out of date).
+The native backend is the only one: it emits a static ELF/PE directly (--native is accepted and does nothing: the IR route is the default). --target aarch64 builds a Linux AArch64 ELF, --target windows a PE32+ .exe. --target macos-arm64 (experimental) accepts only programs that print string literals (docs/DESIGN-MACOS.md). --debug is a build with debug information (docs/DEBUGGING.md) and no optimization, --release the default. --native-debug-alloc reports allocations on stderr at exit. With no FILE and a yerux.toml in the directory the project is built (--locked: fail when yerux.lock is out of date).
 On Linux, `yerux --selfhost build [FILE.yx|PROJECT_DIR|yerux.toml] [--locked]` uses the installed selfhost driver and package companion. On Linux x86-64 the build goes through the optimizing IR route; --direct selects the faster-to-compile AST-to-ELF emitter instead (it falls back to the IR route for what it cannot compile, and its code is slower: see docs/IR-DEFAULT.md). Selfhost project builds default to target/NAME. For statically linked programs, --dwarf adds debug information to an optimized build: symbols, source lines and variables on Linux x86-64; symbols and lines on AArch64. --debug also disables IR optimization, and on Windows adds a symbol table.
 
 
