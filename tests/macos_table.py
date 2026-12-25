@@ -71,7 +71,7 @@ def emulate(yerux, source, directory, qemu, flags=()):
             stdin = file.read()
     try:
         result = subprocess.run([sys.executable, "tests/macho_run.py", out, out + ".elf", qemu] + args,
-                                input=stdin, capture_output=True, timeout=120)
+                                input=stdin, capture_output=True, timeout=600)  # std_sql_crash takes two minutes emulated
     except subprocess.TimeoutExpired:
         return name, "timeout"
     code = result.returncode if result.returncode >= 0 else 128 - result.returncode
