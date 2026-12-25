@@ -97,6 +97,9 @@ A commit is atomic under a power cut or a killed process: it writes only pages t
 use, calls `fsync`, writes a header page, and calls `fsync` again. There is no journal or log file and no
 recovery step: opening picks the newest header that passes its checksum.
 
+On macOS (experimental target) `fsync` only reaches the drive's cache, so each sync asks for `F_FULLFSYNC` and uses
+`fsync` where the file system refuses it.
+
 This relies on `fsync` doing what it says and on the file system keeping a synced file's data. If a commit
 reports an `Io` error, its outcome is unknown and the handle refuses further work: open the database again.
 Do not copy the file while another process writes it. The lock (`flock`) is advisory, and network file systems
