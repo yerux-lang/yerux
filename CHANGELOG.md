@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Experimental: `--target macos-arm64` now builds programs with threads, locks, channels and `parallel for` (tested on
+  a macOS arm64 runner: tests/macos_threads.list). A stack overflow is not reported there.
 ## 3.5.0
 
 - Fixed: hostile or oversized sources no longer crash or hang the compiler. A file that is not UTF-8 is reported with

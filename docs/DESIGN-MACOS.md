@@ -3,11 +3,11 @@
 Verdict: **feasible**. Yerux already has an AArch64 code generator, and writing Mach-O files and their ad-hoc signature
 needs no Apple tool. The large items are not the file format: they are replacing Linux system calls with `libSystem`
 calls, position-independent code, threads, and testing without a Mac of our own. Phases 1 and 2 are implemented; macOS
-is not a supported target.
+is not a supported target. Of phase 4, threads, locks and channels are in.
 
-State: `yerux build --target macos-arm64` builds programs without threads or `extern` functions. On a `macos-15` arm64
-runner the 596 programs of `tests/macos.list` passed `codesign --verify --strict` and gave the output, exit code and
-stderr of `tests/expected`. Anything not in that list has not been run on macOS.
+State: `yerux build --target macos-arm64` builds programs without `extern` functions. On a `macos-15` arm64 runner the
+programs of `tests/macos.list` and, 20 times each, of `tests/macos_threads.list` passed `codesign --verify --strict` and
+gave the output, exit code and stderr of `tests/expected`. Anything not in those lists has not been run on macOS.
 
 ## Scope
 
@@ -80,7 +80,12 @@ unchanged:
 * **Panics.** As the x86-64 build reports them: index and length, and the caller's position for panics raised inside the
   library.
 
-Refused with an error: threads (and so `std.recover` and `spawn`), `extern` functions (and so `std.sql`), processes,
+**Threads** (`spawn`, `parallel for`, thread pools, channels, locks, `std.recover`) are `pthread_create`/`join` with
+8 MiB stacks. The library sleeps on futex words; macOS has no public futex before 14.4, so a word waits on one of 64
+pairs of a `pthread` mutex and condition variable, chosen by its address, and a wake-up is a broadcast. A stack overflow
+is not reported: the process dies of the signal.
+
+Refused with an error: `extern` functions (and so `std.sql`), processes,
 sockets, directory listing and recursive removal, and `run`, `--debug`, `--dwarf`, `--obj` with this target.
 `std.env.current_exe` compiles and fails at run time (it reads `/proc/self/exe`).
 
@@ -97,7 +102,7 @@ table there. That finds mistakes in the emitted code, not wrong assumptions abou
 | 1 | writer, signature, literal printing | done: passed on a `macos-15` runner |
 | 2 | position-independent mode of the AArch64 generator, system calls over `libSystem`, heap, values, panics, arguments, environment, files, clock | done: the 596 programs of `tests/macos.list` passed on a `macos-15` runner |
 | 3 | directory listing, processes, the rest of `fs`, `std.env.current_exe` | their tests pass on the runner |
-| 4 | threads, locks, channels | concurrency tests pass, repeated runs |
+| 4 | threads, locks, channels | done: `tests/macos_threads.list` passed 20 times each on a `macos-15` runner |
 | 5 | `net`, `extern` and `link`, SQLite | their tests pass |
 | 6 | the compiler itself as a macOS binary, installer, release archive; DWARF/dSYM | it rebuilds itself on the runner |
 
