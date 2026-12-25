@@ -1,0 +1,102 @@
+// std.time zones: the system's database (America/Bogota, Europe/Madrid, Australia/Sydney), POSIX rules, TZif bytes
+// carried with the program, and the readings of a local time around a change of the clocks.
+import std.time
+
+fn read(zone: view time.Zone, year: Int, month: Int, day: Int, hour: Int, minute: Int) {
+  let shown = time.utc(year, month, day, hour, minute, 0).unwrap()
+  match zone.instant(shown) {
+    time.LocalTime.Once(a) => { print("once {a} {zone.local(a)}") }
+    time.LocalTime.Twice(a, b) => { print("twice {zone.local(a)} then {zone.local(b)}") }
+    time.LocalTime.Skipped(a, b) => { print("skipped: read as {zone.local(a)} or {zone.local(b)}") }
+  }
+}
+
+fn loaded(name: view String) -> time.Zone {
+  match time.load_zone(name) {
+    Ok(zone) => { return move zone }
+    Err(problem) => { panic("{problem}") }
+  }
+}
+
+fn put(out: mut List<UInt8>, value: Int, width: Int) {
+  var shift = 1
+  for i in 0..width - 1 { shift = shift * 256 }
+  for i in 0..width {
+    out.push((value / shift % 256).to_uint8())
+    shift = shift / 256
+  }
+}
+
+fn head(out: mut List<UInt8>, version: Int, times: Int, types: Int, chars: Int) {
+  put(out, 1415211366, 4)
+  put(out, version, 1)
+  for i in 0..15 { put(out, 0, 1) }
+  for i in 0..3 { put(out, 0, 4) }
+  put(out, times, 4)
+  put(out, types, 4)
+  put(out, chars, 4)
+}
+
+// one change at 1000 from "AAA" (UTC+0) to "BBB" (UTC+1); version 1, so no footer
+fn small() -> List<UInt8> {
+  var out = List<UInt8>.new()
+  head(out, 0, 1, 2, 8)
+  put(out, 1000, 4)
+  put(out, 1, 1)
+  put(out, 0, 4)
+  put(out, 0, 1)
+  put(out, 0, 1)
+  put(out, 3600, 4)
+  put(out, 0, 1)
+  put(out, 4, 1)
+  for byte in [65, 65, 65, 0, 66, 66, 66, 0] { put(out, byte, 1) }
+  return move out
+}
+
+fn main() {
+  let bogota = loaded("America/Bogota")
+  print("{bogota.local(0)} {bogota.local(1798131600)} {bogota.offset_at(1798131600)}")
+  read(bogota, 2026, 12, 24, 12, 0)
+
+  let madrid = loaded("Europe/Madrid")
+  let before = madrid.local(1774745999)
+  let after = madrid.local(1774746000)
+  print("{before} {before.abbrev} {before.dst}")
+  print("{after} {after.abbrev} {after.dst}")
+  // past the recorded changes the rule of the zone applies
+  print("{madrid.local(4000000000)}")
+  read(madrid, 2026, 3, 29, 2, 30)
+  read(madrid, 2026, 10, 25, 2, 30)
+  read(madrid, 2090, 7, 1, 12, 0)
+
+  // south of the equator summer spans the new year
+  let sydney = loaded("Australia/Sydney")
+  print("{sydney.local(1798131600)} {sydney.local(1782000000)}")
+
+  let rule = time.zone_from_rule("CET-1CEST,M3.5.0,M10.5.0/3").unwrap()
+  print("{rule.local(1774745999)} {rule.local(1774746000)}")
+  let quito = time.zone_from_rule("<-05>5").unwrap()
+  print("{quito.local(0)} {quito.local(0).abbrev}")
+  let india = time.fixed_zone("IST", 19800)
+  print("{india.local(0)}")
+
+  let data = small()
+  let custom = time.zone_from_tzif("Test/Small", data[0..data.len()]).unwrap()
+  print("{custom.name()} {custom.local(999)} {custom.local(1000)}")
+  var refused = 0
+  for length in 0..data.len() {
+    if time.zone_from_tzif("cut", data[0..length]).is_err() { refused = refused + 1 }
+  }
+  print("truncated refused {refused} of {data.len()}")
+
+  for name in ["../etc/passwd", "/etc/passwd", "Europe/../../etc/passwd", "Europe//Madrid", ".hidden", "Europe/", ""] {
+    let asked = String.from(name)
+    print(time.load_zone(asked).is_err())
+  }
+  print(time.load_zone("Mars/Olympus").is_err())
+  for bad in ["", "x", "CET", "CET-1CEST", "CET-1CEST,M13.1.0,M10.1.0", "CET-99999999999999999999"] {
+    let asked = String.from(bad)
+    print(time.zone_from_rule(asked).is_err())
+  }
+  print("{madrid.local(9223372036854775807).dst} {madrid.offset_at(-9223372036854775807)}")
+}

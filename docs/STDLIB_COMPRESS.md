@@ -12,6 +12,12 @@
 
 Both keep the whole input and output in memory; there is no streaming interface.
 
+## Raw deflate (experimental)
+
+- `compress.deflate(input: view String) -> String` makes a raw deflate stream (RFC 1951): what a ZIP entry holds.
+- `compress.inflate(input: view String, limit: Int) -> Result<String, String>` reads one, and is an `Err` for more
+  than `limit` bytes of output or for bytes after the stream.
+
 ## Run-length encoding
 
 The wire format is a sequence of `(count, byte)` pairs, with
