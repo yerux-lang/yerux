@@ -33,15 +33,20 @@ const THREAD_ENTRY_STACK: Int = 7
 // the capture buffer of `std.recover.catch`: [length][message length][bytes], the panic message then its position line
 const THREAD_SINK: Int = 10
 const SINK_BYTES: Int = 4080
+// macOS only: the position line of the last call from the program into the library, for panics raised inside it
+const CALLER_LINE: Int = 12 // offsets in words
+const CALLER_LENGTH: Int = 13
 
 const HEADERS: Int = 176 // 64-byte ELF header and two 56-byte program headers
 const DYNAMIC_HEADERS: Int = 352 // five program headers and 8-byte code alignment
 const ELF_PAGE: Int = 65536
 const GOT: Int = 131072 // after globals and the main thread context
 
-struct Address { instruction: Int, reg: Int, offset: Int, code: Bool }
+// `global`: macOS only, an offset from the emitter's data segment, which is not at a fixed address there
+struct Address { instruction: Int, reg: Int, offset: Int, code: Bool, global: Bool }
 struct Jump { instruction: Int, label: Int, op: Int }
-struct PanicSite { label: Int, start: Int, length: Int, position: Int }
+// `index` and `bound` (virtual registers, -1 for none) and `caller` are only used on macOS
+struct PanicSite { label: Int, start: Int, length: Int, position: Int, index: Int, bound: Int, caller: Bool }
 
 struct Asm {
   code: List<Int>,
@@ -74,6 +79,10 @@ struct Asm {
   heap_unlock: Int,
   threaded: Bool,
   pthreads: Int,
+  // --macos: position independent code over libSystem (backend/macho.yx)
+  macos: Bool,
+  // macOS only: whether the function being emitted belongs to the library
+  lib: Bool,
 }
 
 fn le(out: mut List<UInt8>, value: Int, size: Int) {
@@ -242,12 +251,23 @@ fn store(code: mut List<Int>, reg: Int, slot: Int) {
 }
 
 fn reserve_address(a: mut Asm, reg: Int, offset: Int, code: Bool) {
-  a.addresses.push(Address { instruction: a.code.len(), reg: reg, offset: offset, code: code })
+  a.addresses.push(Address { instruction: a.code.len(), reg: reg, offset: offset, code: code, global: false })
   a.code.push(0)
   a.code.push(0)
 }
 
 fn address(a: mut Asm, reg: Int, offset: Int) { reserve_address(a, reg, offset, false) }
+
+// reg = the address `value` of the writable data segment
+fn data_address(a: mut Asm, reg: Int, value: Int) {
+  if !a.macos {
+    constant(a.code, reg, value)
+    return
+  }
+  a.addresses.push(Address { instruction: a.code.len(), reg: reg, offset: value - DATA, code: false, global: true })
+  a.code.push(0)
+  a.code.push(0)
+}
 
 fn label(a: mut Asm) -> Int {
   a.labels.push(-1)
@@ -464,6 +484,26 @@ fn runtime_print_bool(a: mut Asm) {
   a.code.push(0xd65f03c0) // ret
 }
 
+// The position of a panic inside the library is the caller's, as the x86-64 build reports it.
+fn write_caller_line(a: mut Asm) {
+  load_from(a.code, 1, 19, CALLER_LINE)
+  load_from(a.code, 2, 19, CALLER_LENGTH)
+  emit_write(a, 2)
+}
+
+// `panic: MESSAGE: index I, length N`, from the registers the check compared
+fn write_index_detail(a: mut Asm, index: Int, bound: Int) {
+  write_literal(a, 2, "panic: index out of range: index ")
+  let parts = [index, bound]
+  for k in 0..2 {
+    load(a.code, 0, parts[k])
+    a.code.push(movz(6, 2))
+    a.code.push(movz(7, 1))
+    call(a, a.print_int)
+    write_literal(a, 2, if k == 0 { ", length " } else { "\n" })
+  }
+}
+
 fn panic_position(p: view ir.Program, loc: Int) -> String {
   if loc > 0 && loc < p.locations.len() {
     let site = p.locations.at(loc)
@@ -483,7 +523,8 @@ fn panic_if(a: mut Asm, cond: Int, message: view String, p: view ir.Program, loc
   let start = data_string(a, text)
   let finish = data_string(a, position)
   let target = label(a)
-  a.panics.push(PanicSite { label: target, start: start, length: finish - start, position: position.len() })
+  a.panics.push(PanicSite { label: target, start: start, length: finish - start, position: position.len(),
+    index: -1, bound: -1, caller: a.macos && a.lib })
   jump_if(a, cond, target)
 }
 
@@ -594,7 +635,7 @@ fn runtime_heap(a: mut Asm) {
   a.code.push(0xcb020062) // sub x2, x3, x2 (class)
   a.code.push(movz(1, 1))
   a.code.push(0x9ac22021) // lslv x1, x1, x2 (block size)
-  constant(a.code, 4, HEAP_STATE)
+  data_address(a, 4, HEAP_STATE)
   a.code.push(0x8b020c83) // add x3, x4, x2, lsl #3 (head slot)
   load_from(a.code, 0, 3, 0)
   compare_zero(a.code, 0)
@@ -624,7 +665,7 @@ fn runtime_heap(a: mut Asm) {
   heap_map(a.code)
   compare_zero(a.code, 0)
   jump_if(a, 11, oom)
-  constant(a.code, 4, HEAP_STATE)
+  data_address(a, 4, HEAP_STATE)
   store_at(a.code, 0, 4, 0)
   a.code.push(0x8b010005) // add x5, x0, x1
   store_at(a.code, 5, 4, 1)
@@ -662,7 +703,7 @@ fn runtime_heap(a: mut Asm) {
   a.code.push(0xdac01022) // clz x2, x1
   a.code.push(movz(3, 63))
   a.code.push(0xcb020062) // sub x2, x3, x2 (class)
-  constant(a.code, 4, HEAP_STATE)
+  data_address(a, 4, HEAP_STATE)
   a.code.push(0x8b020c83) // add x3, x4, x2, lsl #3 (head slot)
   load_from(a.code, 5, 3, 0)
   store_at(a.code, 5, 0, 0)
@@ -722,7 +763,7 @@ fn runtime_lock(a: mut Asm, lock: Int, unlock: Int, addr: Int) {
   let retry = label(a)
   let slow = label(a)
   let got = label(a)
-  constant(a.code, 10, addr)
+  data_address(a, 10, addr)
   a.code.push(movz(12, 1))
   bind(a, retry)
   a.code.push(0xc85ffd4b) // ldaxr x11, [x10]
@@ -751,7 +792,7 @@ fn runtime_lock(a: mut Asm, lock: Int, unlock: Int, addr: Int) {
   bind(a, unlock)
   let release = label(a)
   let done = label(a)
-  constant(a.code, 10, addr)
+  data_address(a, 10, addr)
   bind(a, release)
   a.code.push(0xc85ffd4b) // ldaxr x11, [x10]
   a.code.push(0xc80dfd5f) // stlxr w13, xzr, [x10]
@@ -1480,6 +1521,7 @@ fn ir_syscall(a: mut Asm, i: view ir.Inst, numbers: view List<Int>) {
   if argument < 0 || argument >= numbers.len() { die("invalid syscall number in IR", 2) }
   let number = numbers.at(argument)
   if number < 0 { unsupported("dynamic Linux syscall number") }
+  if a.macos && !macho.supports(number) { unsupported("on macOS: system call {number}") }
   for reg in 0..6 {
     if reg + 1 < count { load(a.code, reg, i.args.at(reg + 1)) }
     else { a.code.push(movz(reg, 0)) }
@@ -1496,7 +1538,7 @@ fn ir_syscall(a: mut Asm, i: view ir.Inst, numbers: view List<Int>) {
       let parent = label(a)
       compare_zero(a.code, 0)
       jump_if(a, 1, parent)
-      constant(a.code, 10, PRINT_LOCK)
+      data_address(a, 10, PRINT_LOCK)
       store_at(a.code, 31, 10, 0)
       bind(a, parent)
     }
@@ -1672,8 +1714,23 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
       a.code.push(0x9a821020) // csel x0, x1, x2, ne
       store(a.code, 0, i.d)
     }
-    Call | CallInd => { ir_call(a, i, p) }
-    CallExtern => { ir_extern_call(a, i, p) }
+    Call | CallInd => {
+      if a.macos && !a.lib && i.kind == ir.Kind.Call && i.n >= 0 && i.n < p.functions.len() && p.functions.at(i.n).lib {
+        let line = panic_position(p, loc)
+        if line.len() > 0 {
+          let start = data_string(a, line)
+          address(a, 0, start)
+          store_at(a.code, 0, 19, CALLER_LINE)
+          constant(a.code, 0, line.len())
+          store_at(a.code, 0, 19, CALLER_LENGTH)
+        }
+      }
+      ir_call(a, i, p)
+    }
+    CallExtern => {
+      if a.macos { unsupported("extern functions on macOS") }
+      ir_extern_call(a, i, p)
+    }
     FnAddr => {
       reserve_address(a, 0, function_label(a, i.n), true)
       store(a.code, 0, i.d)
@@ -1693,10 +1750,19 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
     }
     Syscall => { ir_syscall(a, i, numbers) }
     Atomic => { atomic(a, i) }
-    Thread => { thread_op(a, i) }
+    Thread => {
+      // There is one thread: sleeping on a word that still holds the value would never end
+      if a.macos && i.name == "Park" && i.args.len() == 2 {
+        load(a.code, 0, i.args.at(0))
+        load(a.code, 1, i.args.at(1))
+        a.code.push(0xb9400002) // ldr w2, [x0]
+        a.code.push(0x6b01005f) // cmp w2, w1
+        panic_if(a, 0, "deadlock: the only thread waits for a wake-up that nobody can send", p, loc)
+      } else { thread_op(a, i) }
+    }
     Global => {
       if i.n < 0 || i.n >= 8192 { unsupported("global cell outside the data segment") }
-      constant(a.code, 0, DATA + i.n * 8)
+      data_address(a, 0, DATA + i.n * 8)
       store(a.code, 0, i.d)
     }
     CopyWords => { copy_words(a, i) }
@@ -1726,6 +1792,13 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
       load(a.code, 1, i.b)
       a.code.push(0xeb01001f) // cmp x0, x1
       panic_if(a, 2, "index out of range", p, loc) // unsigned: negative indices fail too
+      if a.macos {
+        var site = a.panics.len() - 1
+        let found = a.panics.at(site)
+        let detailed = PanicSite { label: found.label, start: found.start, length: found.length,
+          position: found.position, index: i.a, bound: i.b, caller: found.caller }
+        a.panics.set(site, detailed)
+      }
     }
     CheckNonEmpty => {
       load(a.code, 0, i.a)
@@ -1770,11 +1843,12 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
       load(a.code, 1, i.a)
       load(a.code, 2, i.b)
       emit_write(a, 2)
-      let position = panic_position(p, loc)
+      let position = if a.macos && a.lib { String.new() } else { panic_position(p, loc) }
       write_literal(a, 2, "\n")
       unlock_print(a)
       try_recover_at(a, position)
       write_literal(a, 2, position)
+      if a.macos && a.lib { write_caller_line(a) }
       emit_exit(a.code, 101)
     }
     _ => { unsupported("instruction {ir.show_inst(i)}") }
@@ -1812,6 +1886,7 @@ fn terminator(a: mut Asm, term: view ir.Term, blocks: view List<Int>, stack: Int
 
 fn function(a: mut Asm, p: view ir.Program, index: Int) {
   let func = p.functions.at(index)
+  a.lib = func.lib
   if func.registers > 4096 { unsupported("more than 4096 virtual registers") }
   if func.params < 0 || func.params > func.registers { die("invalid parameter count in IR", 2) }
   var blocks = List<Int>.new()
@@ -1898,7 +1973,9 @@ fn has_workers(p: view ir.Program) -> Bool {
   return false
 }
 
-fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool) -> List<UInt8> {
+fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool) -> List<UInt8> {
+  if macos && p.externs.len() > 0 { unsupported("extern functions on macOS") }
+  if macos && has_workers(p) { unsupported("threads on macOS") }
   let dynamic = p.externs.len() > 0
   let headers = if dynamic { DYNAMIC_HEADERS } else { HEADERS }
   let threaded = has_workers(p)
@@ -1912,7 +1989,7 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool) -> List<UInt8> {
     thread_start: -1, thread_wait: -1, thread_recover: -1, thread_double_panic: -1,
     print_lock: -1, print_unlock: -1, heap_lock: -1, heap_unlock: -1,
     threaded: threaded, pthreads: pthreads, sink: -1,
-    debug: debug && !dynamic, debug_funcs: List<dwarf.Function>.new(),
+    debug: debug && !dynamic, debug_funcs: List<dwarf.Function>.new(), macos: macos, lib: false,
   }
   if catches_panics(p) { a.sink = label(a) }
   a.data.push(10.to_uint8()) // newline
@@ -1940,7 +2017,8 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool) -> List<UInt8> {
   a.heap_lock = label(a)
   a.heap_unlock = label(a)
   if pthreads >= 0 { mov(a.code, 5, 0) } // loader finalizer
-  constant(a.code, 0, DATA)
+  if macos { macho.entry_block(a.code) }
+  data_address(a, 0, DATA)
   a.code.push(0x910003e1) // mov x1, sp (kernel argument and environment block)
   a.code.push(0xf9000001) // str x1, [x0]
   if pthreads >= 0 {
@@ -1961,7 +2039,7 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool) -> List<UInt8> {
     }
   }
   if stage_stack { map_stage_stack(a) }
-  constant(a.code, 19, THREAD_CONTEXT)
+  data_address(a, 19, THREAD_CONTEXT)
   call(a, a.functions.at(p.main))
   if pthreads >= 0 {
     if stage_stack {
@@ -1987,18 +2065,30 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool) -> List<UInt8> {
     bind(a, mark)
     check_double_panic(a)
     lock_print(a)
-    address(a, 1, start)
-    constant(a.code, 2, length)
-    emit_write(a, 2)
+    let index = a.panics.at(i).index
+    let bound = a.panics.at(i).bound
+    let caller = a.panics.at(i).caller
+    if index >= 0 { write_index_detail(a, index, bound) }
+    else {
+      address(a, 1, start)
+      constant(a.code, 2, length)
+      emit_write(a, 2)
+    }
     unlock_print(a)
     let position = a.panics.at(i).position
     try_recover(a, start + length, position)
-    if position > 0 {
+    if caller { write_caller_line(a) }
+    else if position > 0 {
       address(a, 1, start + length)
       constant(a.code, 2, position)
       emit_write(a, 2)
     }
     emit_exit(a.code, 101)
+  }
+  if macos {
+    for f in macho.system_calls(a.code) {
+      a.addresses.push(Address { instruction: f.instruction, reg: f.reg, offset: f.offset, code: false, global: true })
+    }
   }
   for fix in a.jumps {
     let distance = a.labels.at(fix.label) - fix.instruction
@@ -2006,14 +2096,22 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool) -> List<UInt8> {
     a.code.set(fix.instruction, fix.op + (distance + 67108864) % 67108864)
   }
   if p.vtables.len() > 0 && a.code.len() % 2 != 0 { a.code.push(0xd503201f) } // align vtables
-  let data_base = BASE + headers + a.code.len() * 4
+  var code_base = BASE + headers
+  var data_base = BASE + headers + a.code.len() * 4
+  var globals_base = DATA
+  if macos {
+    let places = macho.layout(a.code.len(), a.data.len())
+    code_base = places.code
+    data_base = places.data
+    globals_base = places.globals
+  }
   for t in 0..p.vtables.len() {
     let table = p.vtables.at(t)
     let start = a.vtables.at(t)
     for i in 0..table.len() {
       let target = function_label(a, table.at(i))
       // The shared IR adds the table address to the signed displacement.
-      var value = BASE + headers + a.labels.at(target) * 4 - (data_base + start)
+      var value = code_base + a.labels.at(target) * 4 - (data_base + start)
       for byte in 0..8 {
         let low = (value % 256 + 256) % 256
         a.data.set(start + i * 8 + byte, low.to_uint8())
@@ -2021,13 +2119,19 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool) -> List<UInt8> {
       }
     }
   }
-  if data_base + a.data.len() >= DATA { unsupported("image overlaps the writable segment") }
+  if !macos && data_base + a.data.len() >= DATA { unsupported("image overlaps the writable segment") }
   for fix in a.addresses {
     var value = data_base + fix.offset
-    if fix.code { value = BASE + headers + a.labels.at(fix.offset) * 4 }
+    if fix.code { value = code_base + a.labels.at(fix.offset) * 4 }
+    if fix.global { value = globals_base + fix.offset }
+    if macos {
+      macho.address_pair(a.code, fix.instruction, fix.reg, code_base + fix.instruction * 4, value)
+      continue
+    }
     a.code.set(fix.instruction, movz(fix.reg, value % 65536))
     a.code.set(fix.instruction + 1, movk(fix.reg, value / 65536, 1))
   }
+  if macos { return macho.image(a.code, a.data, GOT) }
   if dynamic { return dynamic_image(p, a.code, a.data, pthreads >= 0) }
   var out = image(a.code, a.data)
   if a.debug { dwarf.append(out, p, a.debug_funcs, BASE + headers, headers, a.code.len() * 4, true) }
@@ -2050,13 +2154,9 @@ fn main() {
   if program.main < 0 || program.main >= program.functions.len() {
     die("the dump has no valid entry point (use `yerux ir --full`)", 2)
   }
-  var bytes = List<UInt8>.new()
-  if macos {
-    match macho.image(program) {
-      Err(what) => { die("unsupported on macos-arm64 (experimental): {what}", 3) }
-      Ok(file) => { bytes = move file }
-    }
-  } else { bytes = generate(program, env.get("YERUX_SELFHOST_STAGE_STACK").unwrap_or(String.new()).eq("1"), symbols) }
+  // the compiler's own stage stack is a Linux affair
+  let stage_stack = !macos && env.get("YERUX_SELFHOST_STAGE_STACK").unwrap_or(String.new()).eq("1")
+  let bytes = generate(program, stage_stack, symbols, macos)
   match fs.write_bytes(args.at(3), bytes) {
     Err(error) => { die(error.message, 2) }
     Ok(_) => {}

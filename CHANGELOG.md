@@ -9,9 +9,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - Windows: `std.sql` works (non-blocking and shared `flock`, opening and `fsync` of a directory); executables reserve
   8 MiB of stack instead of 1 MiB; `std.process` passes plain arguments bare, so `cmd.exe /c` works. What runs on
   Windows is listed in docs/COMPATIBILITY.md, section 3.4.
-- Experimental: `yerux build --target macos-arm64` writes an ad-hoc signed Mach-O for programs that only print string
-  literals, a first step of a macOS port (feasibility and plan: docs/DESIGN-MACOS.md). CI is set up to run the result
-  on an arm64 macOS runner.
+- Experimental: `yerux build --target macos-arm64` compiles programs without threads, networking, processes or `extern`
+  functions into ad-hoc signed Mach-O executables over `libSystem` (values, collections, closures, traits, panics with
+  their position, arguments, environment, files and clock). What runs on an arm64 macOS runner is the table
+  tests/macos.list (docs/DESIGN-MACOS.md).
 - Experimental: time zones in `std.time` (`load_zone` from `/usr/share/zoneinfo`, TZif and POSIX rules, local time
   with offsets and daylight saving; docs/STDLIB_TIME.md).
 - Experimental: `std.archive`, tar and ZIP with limits against hostile archives (docs/STDLIB_ARCHIVE.md), and

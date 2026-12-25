@@ -1,18 +1,472 @@
-// Mach-O executables for macOS on arm64 (experimental, phase 1; docs/DESIGN-MACOS.md). It does not share the Linux or
-// Windows emitters: it takes a program that only prints string literals and calls `write` and `exit` of libSystem.
-// The image is position independent, bound by dyld when it starts, and carries an ad-hoc code signature.
+// The macOS arm64 side of the AArch64 emitter (experimental; docs/DESIGN-MACOS.md): the Mach-O file, its ad-hoc
+// signature, the address pairs of position independent code, the entry block and the layer that gives the Linux system
+// calls of the emitted code their meaning over `libSystem`. Nothing here is used by the Linux or Windows targets.
 import std.hash
-import ir
 
 const BASE: Int = 4294967296
 // segments are aligned to the 16 KiB pages of Apple silicon
 const PAGE: Int = 16384
 // the code signature hashes the file in blocks of 4 KiB
 const HASH_BLOCK: Int = 4096
-// the constants start here, after the header and the load commands
-const DATA_START: Int = 2048
-const HELPER_WORDS: Int = 19
-const MAX_TEXT: Int = 1048576
+// the code starts here, after the header and the load commands
+const CODE_START: Int = 4096
+
+/// A place in the code that needs the address of `__DATA` plus `offset`: two instructions starting at `instruction`.
+pub struct Fixup { instruction: Int, reg: Int, offset: Int }
+
+/// Where the parts of the image go; `globals` is the address the emitter's data segment offsets are relative to.
+pub struct Layout { code: Int, data: Int, globals: Int }
+
+// ---- what is imported, in the order of the __got slots
+
+fn imports() -> List<String> {
+  let names = String.from("write read exit close openat lseek mmap munmap mprotect clock_gettime nanosleep getpid getcwd strlen chdir mkdirat unlinkat renameat fchmodat faccessat fsync ftruncate arc4random_buf fstatat fstat readlinkat symlinkat linkat __getdirentries64 __error")
+  var out = List<String>.new()
+  for symbol in names.split(" ") { out.push("_{symbol}") }
+  return move out
+}
+
+fn slot(symbol: view String) -> Int {
+  let names = imports()
+  for i in 0..names.len() {
+    if names.at(i) == symbol { return i }
+  }
+  return -1
+}
+
+/// Whether a Linux system call (x86-64 number, as the IR has it) has a meaning on macOS here.
+pub fn supports(number: Int) -> Bool {
+  for known in [0, 1, 2, 3, 8, 9, 11, 21, 35, 39, 60, 74, 77, 79, 80, 82, 83, 84, 86, 87, 88, 89, 90, 217, 228, 231,
+      257, 263, 318, 332, 1026] {
+    if known == number { return true }
+  }
+  return false
+}
+
+// ---- arm64 instructions
+
+fn movz(reg: Int, value: Int) -> Int { return 0xd2800000 + value * 32 + reg }
+fn mov(to: Int, from: Int) -> Int { return 0xaa0003e0 + from * 65536 + to }
+fn add_imm(to: Int, from: Int, value: Int) -> Int { return 0x91000000 + value * 1024 + from * 32 + to }
+fn compare(reg: Int, value: Int) -> Int { return 0xf100001f + value * 1024 + reg * 32 }
+fn branch(distance: Int) -> Int { return 0x14000000 + (distance + 67108864) % 67108864 }
+fn branch_link(distance: Int) -> Int { return 0x94000000 + (distance + 67108864) % 67108864 }
+fn branch_if(cond: Int, distance: Int) -> Int { return 0x54000000 + (distance + 524288) % 524288 * 32 + cond }
+fn cbz(reg: Int, distance: Int) -> Int { return 0xb4000000 + (distance + 524288) % 524288 * 32 + reg }
+// ldr/str x, [base, #offset]
+fn ldr(reg: Int, base: Int, offset: Int) -> Int { return 0xf9400000 + offset / 8 * 1024 + base * 32 + reg }
+fn str(reg: Int, base: Int, offset: Int) -> Int { return 0xf9000000 + offset / 8 * 1024 + base * 32 + reg }
+// skip the next instruction when bit `bit` of `reg` is 0
+fn skip_unless(reg: Int, bit: Int) -> Int { return 0x36000000 + bit * 524288 + 2 * 32 + reg }
+// orr to, from, #(1 << bit)
+fn set_bit(to: Int, from: Int, bit: Int) -> Int { return 0xb2400000 + (64 - bit) % 64 * 65536 + from * 32 + to }
+
+/// `adrp reg, target; add reg, reg, #low` for an instruction at address `pc`, written over two words.
+pub fn address_pair(code: mut List<Int>, at: Int, reg: Int, pc: Int, target: Int) {
+  let pages = target / 4096 - pc / 4096
+  let low = (pages % 4 + 4) % 4
+  let high = ((pages - low) / 4 + 524288) % 524288
+  code.set(at, 0x90000000 + low * 536870912 + high * 32 + reg)
+  code.set(at + 1, add_imm(reg, reg, target % 4096))
+}
+
+/// Run first in `main(argc, argv, envp)`: builds on the stack the block the library reads, as Linux starts a program
+/// with it (argc, the arguments, 0, the variables, 0), and leaves `sp` pointing to it.
+pub fn entry_block(code: mut List<Int>) {
+  code.push(mov(9, 0))
+  code.push(mov(10, 1))
+  code.push(mov(11, 2))
+  code.push(movz(12, 0))
+  code.push(0xf8607800 + 12 * 65536 + 11 * 32 + 13) // ldr x13, [x11, x12, lsl #3]
+  code.push(cbz(13, 3))
+  code.push(add_imm(12, 12, 1))
+  code.push(branch(-3))
+  code.push(0x8b000000 + 12 * 65536 + 9 * 32 + 13) // add x13, x9, x12
+  code.push(add_imm(13, 13, 4)) // argc word, two ends, and one to round up
+  code.push(0x927ff800 + 13 * 32 + 13) // an even number of words keeps sp aligned
+  code.push(0xd37df000 + 13 * 32 + 13) // lsl x13, x13, #3
+  code.push(add_imm(14, 31, 0))
+  code.push(0xcb000000 + 13 * 65536 + 14 * 32 + 14) // sub x14, x14, x13
+  code.push(add_imm(31, 14, 0))
+  code.push(str(9, 31, 0))
+  code.push(add_imm(15, 31, 8))
+  copy_words(code, 9, 10)
+  copy_words(code, 12, 11)
+}
+
+// copies `count`+1 words (the list and its null) from `from` to x15
+fn copy_words(code: mut List<Int>, count: Int, from: Int) {
+  code.push(add_imm(16, count, 1))
+  code.push(0xf8408400 + from * 32 + 17) // ldr x17, [from], #8
+  code.push(0xf8008400 + 15 * 32 + 17) // str x17, [x15], #8
+  code.push(0xf1000400 + 16 * 32 + 16) // subs x16, x16, #1
+  code.push(branch_if(1, -3))
+}
+
+// ---- the system call layer
+
+struct Layer {
+  code: List<Int>,
+  fixups: List<Fixup>,
+  // the position of code[0] in the program
+  start: Int,
+  // branches to the common exit and to the error path, patched at the end
+  to_done: List<Int>,
+  to_fail: List<Int>,
+}
+
+fn call(l: mut Layer, symbol: view String) {
+  l.fixups.push(Fixup { instruction: l.start + l.code.len(), reg: 16, offset: slot(symbol) * 8 - PAGE })
+  l.code.push(0)
+  l.code.push(0)
+  l.code.push(ldr(16, 16, 0))
+  l.code.push(0xd63f0200) // blr x16
+}
+
+fn done(l: mut Layer) {
+  l.to_done.push(l.code.len())
+  l.code.push(0)
+}
+
+// -1 means failure; `wide` results (ssize_t, pointers) are not sign extended from 32 bits
+fn result(l: mut Layer, wide: Bool) {
+  if !wide { l.code.push(0x93407c00) } // sxtw x0, w0
+  l.code.push(0xb100041f) // cmn x0, #1
+  l.code.push(branch_if(1, 2))
+  l.to_fail.push(l.code.len())
+  l.code.push(0)
+  done(l)
+}
+
+// macOS answers EPERM to the unlinking of a directory, Linux EISDIR (21). x19 holds the directory descriptor; the
+// path and the flags are the saved x1 and x2.
+fn unlink_result(l: mut Layer) {
+  l.code.push(0x93407c00) // sxtw x0, w0
+  l.code.push(0xb100041f) // cmn x0, #1
+  l.code.push(branch_if(0, 2))
+  done(l)
+  call(l, "___error")
+  l.code.push(0xb9400000) // ldr w0, [x0]
+  l.code.push(compare(0, 1))
+  l.code.push(branch_if(0, 2))
+  l.to_fail.push(l.code.len())
+  l.code.push(0)
+  l.code.push(ldr(9, 31, 24))
+  l.code.push(cbz(9, 2))
+  l.to_fail.push(l.code.len())
+  l.code.push(0)
+  l.code.push(0xd10283ff) // sub sp, sp, #160
+  l.code.push(mov(0, 19))
+  l.code.push(ldr(1, 31, 176))
+  l.code.push(add_imm(2, 31, 0))
+  l.code.push(movz(3, 32)) // AT_SYMLINK_NOFOLLOW
+  call(l, "_fstatat")
+  l.code.push(0x79400be9) // ldrh w9, [sp, #4]: the mode
+  l.code.push(0x910283ff) // add sp, sp, #160
+  l.code.push(0x530c7d29) // lsr w9, w9, #12
+  l.code.push(compare(9, 4)) // a directory
+  l.code.push(branch_if(0, 2))
+  l.to_fail.push(l.code.len())
+  l.code.push(0)
+  l.code.push(0x92800280) // movn x0, #20: -EISDIR
+  done(l)
+}
+
+// one handler, entered when x8 is `number` (the AArch64 Linux number); `body` leaves through `done`
+fn open_case(l: mut Layer, number: Int) -> Int {
+  l.code.push(compare(8, number))
+  let skip = l.code.len()
+  l.code.push(0)
+  return skip
+}
+
+fn close_case(l: mut Layer, skip: Int) { l.code.set(skip, branch_if(1, l.code.len() - skip)) }
+
+fn plain(l: mut Layer, number: Int, symbol: view String, wide: Bool) {
+  let skip = open_case(l, number)
+  call(l, symbol)
+  result(l, wide)
+  close_case(l, skip)
+}
+
+// Linux passes AT_FDCWD as -100, macOS as -2
+fn directory(l: mut Layer, reg: Int) {
+  l.code.push(0xb100001f + 100 * 1024 + reg * 32) // cmn reg, #100
+  l.code.push(branch_if(1, 2))
+  l.code.push(0x92800020 + reg) // movn reg, #1
+}
+
+fn handlers(l: mut Layer) {
+  plain(l, 64, "_write", true)
+  plain(l, 63, "_read", true)
+  plain(l, 57, "_close", false)
+  plain(l, 62, "_lseek", true)
+  plain(l, 215, "_munmap", false)
+  plain(l, 226, "_mprotect", false)
+  plain(l, 101, "_nanosleep", false)
+  plain(l, 82, "_fsync", false)
+  plain(l, 46, "_ftruncate", false)
+  plain(l, 49, "_chdir", false)
+  var skip = open_case(l, 172)
+  call(l, "_getpid")
+  l.code.push(0x93407c00)
+  done(l)
+  close_case(l, skip)
+  for number in [93, 94] {
+    let leave = open_case(l, number)
+    call(l, "_exit")
+    l.code.push(0xd4200000)
+    close_case(l, leave)
+  }
+  // futex: there is one thread, so nothing to wake and no reason to sleep
+  skip = open_case(l, 98)
+  l.code.push(movz(0, 0))
+  done(l)
+  close_case(l, skip)
+  // CLOCK_MONOTONIC is 1 on Linux and 6 on macOS
+  skip = open_case(l, 113)
+  l.code.push(compare(0, 1))
+  l.code.push(branch_if(1, 2))
+  l.code.push(movz(0, 6))
+  call(l, "_clock_gettime")
+  result(l, false)
+  close_case(l, skip)
+  // openat: translate the flags, and pass the mode on the stack (variadic arguments go there on Apple arm64)
+  skip = open_case(l, 56)
+  directory(l, 0)
+  l.code.push(0x92400400 + 2 * 32 + 9) // and x9, x2, #3
+  for pair in [[6, 9], [7, 11], [9, 10], [10, 3], [11, 2], [14, 20], [15, 8], [19, 24]] {
+    l.code.push(skip_unless(2, pair[0]))
+    l.code.push(set_bit(9, 9, pair[1]))
+  }
+  l.code.push(mov(2, 9))
+  l.code.push(0xd10043ff) // sub sp, sp, #16
+  l.code.push(str(3, 31, 0))
+  call(l, "_openat")
+  l.code.push(0x910043ff)
+  result(l, false)
+  close_case(l, skip)
+  skip = open_case(l, 222)
+  // MAP_ANONYMOUS is 0x20 on Linux and 0x1000 on macOS; MAP_SHARED, MAP_PRIVATE and MAP_FIXED agree
+  l.code.push(movz(9, 19))
+  l.code.push(0x8a000000 + 9 * 65536 + 3 * 32 + 9) // and x9, x3, x9
+  l.code.push(skip_unless(3, 5))
+  l.code.push(set_bit(9, 9, 12))
+  l.code.push(mov(3, 9))
+  call(l, "_mmap")
+  result(l, true)
+  close_case(l, skip)
+  skip = open_case(l, 34)
+  directory(l, 0)
+  call(l, "_mkdirat")
+  result(l, false)
+  close_case(l, skip)
+  skip = open_case(l, 35)
+  directory(l, 0)
+  // AT_REMOVEDIR is 0x200 on Linux and 0x80 on macOS
+  l.code.push(movz(9, 0))
+  l.code.push(skip_unless(2, 9))
+  l.code.push(movz(9, 128))
+  l.code.push(mov(2, 9))
+  l.code.push(mov(19, 0))
+  call(l, "_unlinkat")
+  unlink_result(l)
+  close_case(l, skip)
+  skip = open_case(l, 38)
+  directory(l, 0)
+  directory(l, 2)
+  call(l, "_renameat")
+  result(l, false)
+  close_case(l, skip)
+  for entry in [[53, 0], [48, 1]] {
+    let mode = open_case(l, entry[0])
+    directory(l, 0)
+    l.code.push(movz(3, 0))
+    call(l, if entry[1] == 0 { "_fchmodat" } else { "_faccessat" })
+    result(l, false)
+    close_case(l, mode)
+  }
+  skip = open_case(l, 78)
+  directory(l, 0)
+  call(l, "_readlinkat")
+  result(l, true)
+  close_case(l, skip)
+  skip = open_case(l, 36)
+  directory(l, 1)
+  call(l, "_symlinkat")
+  result(l, false)
+  close_case(l, skip)
+  // linkat(from, path, to, path, flags)
+  skip = open_case(l, 37)
+  directory(l, 0)
+  directory(l, 2)
+  call(l, "_linkat")
+  result(l, false)
+  close_case(l, skip)
+  skip = open_case(l, 278)
+  l.code.push(mov(19, 1)) // x19 is kept by the call and restored below
+  call(l, "_arc4random_buf")
+  l.code.push(mov(0, 19))
+  done(l)
+  close_case(l, skip)
+  // getcwd returns the pointer on macOS and the length with its null on Linux
+  skip = open_case(l, 17)
+  l.code.push(mov(19, 0))
+  call(l, "_getcwd")
+  l.code.push(cbz(0, 8))
+  l.code.push(mov(0, 19))
+  call(l, "_strlen")
+  l.code.push(add_imm(0, 0, 1))
+  done(l)
+  l.to_fail.push(l.code.len())
+  l.code.push(0)
+  close_case(l, skip)
+  statx(l)
+  directory_entries(l)
+}
+
+// getdents64(fd, buffer, size) through `__getdirentries64`, rewriting each record where it is: macOS has the name
+// length at 18, the type at 20 and the name at 21; Linux the type at 18 and the name at 19.
+fn directory_entries(l: mut Layer) {
+  let skip = open_case(l, 61)
+  l.code.push(mov(19, 1))
+  l.code.push(0xd10043ff) // sub sp, sp, #16: the position, which is not used
+  l.code.push(add_imm(3, 31, 0))
+  call(l, "___getdirentries64")
+  l.code.push(0x910043ff)
+  l.code.push(0xb100041f) // cmn x0, #1
+  l.code.push(branch_if(1, 2))
+  l.to_fail.push(l.code.len())
+  l.code.push(0)
+  l.code.push(movz(9, 0)) // the offset of the record
+  let record = l.code.len()
+  l.code.push(0xeb00013f) // cmp x9, x0
+  l.code.push(branch_if(11, 2)) // b.lt: one more record
+  done(l)
+  l.code.push(0x8b000000 + 9 * 65536 + 19 * 32 + 10) // add x10, x19, x9
+  l.code.push(0x7940214b) // ldrh w11, [x10, #16]: record length
+  l.code.push(0x7940254d) // ldrh w13, [x10, #18]: name length
+  l.code.push(0x3940514c) // ldrb w12, [x10, #20]: type
+  l.code.push(movz(14, 0))
+  let byte = l.code.len()
+  l.code.push(0x8b000000 + 14 * 65536 + 10 * 32 + 16) // add x16, x10, x14
+  l.code.push(0x39405611) // ldrb w17, [x16, #21]
+  l.code.push(0x39004e11) // strb w17, [x16, #19]
+  l.code.push(add_imm(14, 14, 1))
+  l.code.push(0xeb0d01df) // cmp x14, x13
+  l.code.push(branch_if(13, byte - l.code.len())) // b.le: the name and its null
+  l.code.push(0x3900494c) // strb w12, [x10, #18]
+  l.code.push(0x8b000000 + 11 * 65536 + 9 * 32 + 9) // add x9, x9, x11
+  l.code.push(branch(record - l.code.len()))
+  close_case(l, skip)
+}
+
+// statx(directory, path, flags, mask, buffer) through fstat/fstatat: the fields the library reads, where it reads them.
+// A macOS `struct stat`: dev 0, mode 4, ino 8, mtime 48 and 56, size 96.
+fn statx(l: mut Layer) {
+  let skip = open_case(l, 291)
+  l.code.push(mov(19, 4))
+  l.code.push(0xd10283ff) // sub sp, sp, #160
+  l.code.push(0x39400029) // ldrb w9, [x1]: an empty path with AT_EMPTY_PATH (0x1000) means the descriptor itself
+  l.code.push(cbz(9, 2))
+  let named = l.code.len()
+  l.code.push(0)
+  l.code.push(skip_unless(2, 12))
+  l.code.push(branch(2))
+  let also_named = l.code.len()
+  l.code.push(0)
+  l.code.push(add_imm(1, 31, 0))
+  call(l, "_fstat")
+  let joined = l.code.len()
+  l.code.push(0)
+  l.code.set(named, branch(l.code.len() - named))
+  l.code.set(also_named, branch(l.code.len() - also_named))
+  directory(l, 0)
+  // AT_SYMLINK_NOFOLLOW is 0x100 on Linux and 0x20 on macOS
+  l.code.push(movz(9, 0))
+  l.code.push(skip_unless(2, 8))
+  l.code.push(movz(9, 32))
+  l.code.push(mov(3, 9))
+  l.code.push(add_imm(2, 31, 0))
+  call(l, "_fstatat")
+  l.code.set(joined, branch(l.code.len() - joined))
+  l.code.push(0x93407c00)
+  l.code.push(0xb100041f)
+  let failed = l.code.len()
+  l.code.push(0)
+  l.code.push(0x79400be9) // ldrh w9, [sp, #4]
+  l.code.push(0x79003a69) // strh w9, [x19, #28]
+  l.code.push(ldr(9, 31, 8))
+  l.code.push(str(9, 19, 32)) // inode
+  l.code.push(ldr(9, 31, 96))
+  l.code.push(str(9, 19, 40)) // size
+  l.code.push(ldr(9, 31, 48))
+  l.code.push(str(9, 19, 112)) // modification seconds
+  l.code.push(ldr(9, 31, 56))
+  l.code.push(str(9, 19, 120)) // and nanoseconds
+  l.code.push(0xb94003e9) // ldr w9, [sp]
+  l.code.push(str(9, 19, 136)) // device
+  l.code.push(0x910283ff)
+  l.code.push(movz(0, 0))
+  done(l)
+  l.code.set(failed, branch_if(0, l.code.len() - failed))
+  l.code.push(0x910283ff)
+  l.to_fail.push(l.code.len())
+  l.code.push(0)
+  close_case(l, skip)
+}
+
+/// Replaces every `svc #0` of `code` by a call into a layer appended to it. A system call keeps every register but x0
+/// and does not touch x30, so each site gets a stub that saves x30, and the layer saves what a `libSystem` call may
+/// change. Returns the places that need the address of an import slot.
+pub fn system_calls(code: mut List<Int>) -> List<Fixup> {
+  let sites = code.len()
+  var stubs = List<Int>.new()
+  for i in 0..sites {
+    if code.at(i) == 0xd4000001 { stubs.push(i) }
+  }
+  let layer = sites + 4 * stubs.len()
+  for i in 0..stubs.len() {
+    let site = stubs.at(i)
+    let stub = code.len()
+    code.set(site, branch(stub - site))
+    code.push(0xa9bf7bfd) // stp x29, x30, [sp, #-16]!
+    code.push(branch_link(layer - code.len()))
+    code.push(0xa8c17bfd) // ldp x29, x30, [sp], #16
+    code.push(branch(site + 1 - code.len()))
+  }
+  var l = Layer { code: List<Int>.new(), fixups: List<Fixup>.new(), start: layer,
+    to_done: List<Int>.new(), to_fail: List<Int>.new() }
+  l.code.push(0xa9b67bfd) // stp x29, x30, [sp, #-160]!
+  // x1..x17 and x19, which some handlers use
+  for reg in 1..18 { l.code.push(str(reg, 31, 8 + 8 * reg)) }
+  l.code.push(str(19, 31, 152))
+  handlers(l)
+  l.code.push(0xd4200000) // a number the emitter does not use
+  // the error path: -errno, with the Linux numbers where they differ
+  let fail = l.code.len()
+  call(l, "___error")
+  l.code.push(0xb9400000) // ldr w0, [x0]
+  for pair in [[35, 11], [63, 36], [66, 39], [62, 40]] {
+    l.code.push(compare(0, pair[0]))
+    l.code.push(branch_if(1, 2))
+    l.code.push(movz(0, pair[1]))
+  }
+  l.code.push(0xcb0003e0) // neg x0, x0
+  let leave = l.code.len()
+  for reg in 1..18 { l.code.push(ldr(reg, 31, 8 + 8 * reg)) }
+  l.code.push(ldr(19, 31, 152))
+  l.code.push(0xa8ca7bfd) // ldp x29, x30, [sp], #160
+  l.code.push(0xd65f03c0) // ret
+  for at in l.to_done { l.code.set(at, branch(leave - at)) }
+  for at in l.to_fail { l.code.set(at, branch(fail - at)) }
+  for word in l.code { code.push(word) }
+  var out = List<Fixup>.new()
+  for f in l.fixups { out.push(Fixup { instruction: f.instruction, reg: f.reg, offset: f.offset }) }
+  return move out
+}
+
+// ---- the file
 
 fn le(out: mut List<UInt8>, value: Int, size: Int) {
   var rest = value
@@ -53,105 +507,17 @@ fn nibble(byte: Int) -> Int {
   return byte - 87
 }
 
-// ---- what can be compiled: the lines `main` prints, in order
-
-fn lines(p: view ir.Program) -> Result<List<List<UInt8>>, String> {
-  if p.externs.len() > 0 { return Err(String.from("extern functions")) }
-  let main = p.functions.at(p.main)
-  if main.params != 0 { return Err(String.from("main with parameters")) }
-  var out = List<List<UInt8>>.new()
-  var values = List<Int>.new()
-  for _i in 0..main.registers { values.push(-1) }
-  var visited = List<Bool>.new()
-  for _i in 0..main.blocks.len() { visited.push(false) }
-  var block = 0
-  var size = 0
-  while true {
-    if block < 0 || block >= main.blocks.len() || visited.at(block) { return Err(String.from("loops")) }
-    visited.set(block, true)
-    for inst in main.blocks.at(block).insts {
-      match inst.kind {
-        Loc => {}
-        Text => {
-          if inst.d < 0 || inst.d >= values.len() || inst.n < 0 || inst.n >= p.texts.len() {
-            return Err(String.from("an invalid text literal in the IR"))
-          }
-          values.set(inst.d, inst.n)
-        }
-        PrintText => {
-          if inst.a < 0 || inst.a >= values.len() || values.at(inst.a) < 0 {
-            return Err(String.from("printing anything but a string literal"))
-          }
-          let hex = p.texts.at(values.at(inst.a))
-          var line = List<UInt8>.new()
-          for i in 0..hex.len() / 2 {
-            line.push((nibble(hex.byte(i * 2)) * 16 + nibble(hex.byte(i * 2 + 1))).to_uint8())
-          }
-          line.push(10)
-          size = size + line.len()
-          if size > MAX_TEXT { return Err(String.from("more than 1 MiB of printed text")) }
-          out.push(move line)
-        }
-        _ => { return Err("instruction {ir.show_inst(inst)}") }
-      }
-    }
-    match main.blocks.at(block).term {
-      Jump(next) => { block = next }
-      Return(_) => { break }
-      _ => { return Err(String.from("conditions")) }
-    }
-  }
-  return Ok(move out)
+fn hex_bytes(out: mut List<UInt8>, digits: view String, count: Int) {
+  for k in 0..count { out.push((nibble(digits.byte(k * 2)) * 16 + nibble(digits.byte(k * 2 + 1))).to_uint8()) }
 }
 
-// ---- arm64 instructions
-
-fn movz(reg: Int, value: Int) -> Int { return 0xd2800000 + value * 32 + reg }
-
-// reg = address of `target`, from the instruction at `pc` (adrp + add)
-fn address(code: mut List<Int>, reg: Int, pc: Int, target: Int) {
-  let pages = target / 4096 - pc / 4096
-  let low = (pages % 4 + 4) % 4
-  let high = ((pages - low) / 4 + 524288) % 524288
-  code.push(0x90000000 + low * 536870912 + high * 32 + reg)
-  code.push(0x91000000 + target % 4096 * 1024 + reg * 32 + reg)
+/// The addresses of an image with `words` instructions and `data` bytes of constants.
+pub fn layout(words: Int, data: Int) -> Layout {
+  let start = align(CODE_START + 4 * words, 16)
+  let text_size = align(start + data, PAGE)
+  // __DATA: a page for the import slots, then the zero-filled data of the emitter
+  return Layout { code: BASE + CODE_START, data: BASE + start, globals: BASE + text_size + PAGE }
 }
-
-// call through the pointer dyld stores at `slot`
-fn call_import(code: mut List<Int>, pc: Int, slot: Int) {
-  let pages = slot / 4096 - pc / 4096
-  let low = (pages % 4 + 4) % 4
-  let high = ((pages - low) / 4 + 524288) % 524288
-  code.push(0x90000000 + low * 536870912 + high * 32 + 16)
-  code.push(0xf9400210 + slot % 4096 / 8 * 1024) // ldr x16, [x16, #slot]
-  code.push(0xd63f0200) // blr x16
-}
-
-fn branch(distance: Int) -> Int { return 0x14000000 + (distance + 67108864) % 67108864 }
-fn call(distance: Int) -> Int { return 0x94000000 + (distance + 67108864) % 67108864 }
-
-// write_all(x1 = bytes, x2 = count) to standard output; gives up when `write` makes no progress
-fn write_all(code: mut List<Int>, start: Int, got: Int) {
-  code.push(0xa9be7bfd) // stp x29, x30, [sp, #-32]!
-  code.push(0xa90153f3) // stp x19, x20, [sp, #16]
-  code.push(0xaa0103f3) // mov x19, x1
-  code.push(0xaa0203f4) // mov x20, x2
-  code.push(0xb4000000 + 12 * 32 + 20) // 4: cbz x20, done (16)
-  code.push(movz(0, 1))
-  code.push(0xaa1303e1) // mov x1, x19
-  code.push(0xaa1403e2) // mov x2, x20
-  call_import(code, start + code.len() * 4, got) // 8, 9, 10
-  code.push(0xf100001f) // 11: cmp x0, #0
-  code.push(0x54000000 + 4 * 32 + 13) // 12: b.le done
-  code.push(0x8b000273) // add x19, x19, x0
-  code.push(0xcb000294) // sub x20, x20, x0
-  code.push(branch(4 - 15)) // 15: b loop
-  code.push(0xa94153f3) // ldp x19, x20, [sp, #16]
-  code.push(0xa8c27bfd) // ldp x29, x30, [sp], #32
-  code.push(0xd65f03c0) // ret
-}
-
-// ---- the file
 
 fn segment(out: mut List<UInt8>, label: view String, address: Int, memory: Int, offset: Int, size: Int,
     protection: Int, sections: Int) {
@@ -168,11 +534,11 @@ fn segment(out: mut List<UInt8>, label: view String, address: Int, memory: Int, 
   le(out, 0, 4)
 }
 
-fn section(out: mut List<UInt8>, label: view String, owner: view String, offset: Int, size: Int, alignment: Int,
-    flags: Int) {
+fn section(out: mut List<UInt8>, label: view String, owner: view String, address: Int, offset: Int, size: Int,
+    alignment: Int, flags: Int) {
   name(out, label, 16)
   name(out, owner, 16)
-  le(out, BASE + offset, 8)
+  le(out, address, 8)
   le(out, size, 8)
   le(out, offset, 4)
   le(out, alignment, 4) // power of two
@@ -235,117 +601,98 @@ fn sign(out: mut List<UInt8>, identifier: view String, text_size: Int) {
   for i in 0..blocks {
     let start = i * HASH_BLOCK
     let end = if start + HASH_BLOCK < limit { start + HASH_BLOCK } else { limit }
-    let digest = hash.sha256_bytes(out[start..end])
-    for k in 0..32 { blob.push((nibble(digest.byte(k * 2)) * 16 + nibble(digest.byte(k * 2 + 1))).to_uint8()) }
+    hex_bytes(blob, hash.sha256_bytes(out[start..end]), 32)
   }
   pad(blob, signature_size(limit, identifier))
   for i in 0..blob.len() { out.push(blob.at(i)) }
 }
 
-/// The executable for a program whose `main` only prints string literals; `Err` names what is not supported yet.
-pub fn image(p: view ir.Program) -> Result<List<UInt8>, String> {
-  let printed = lines(p)?
+/// The executable: `code` (entered at its first instruction) and `data`, placed as `layout` says, with `memory` bytes
+/// of zero-filled data at `Layout.globals`.
+pub fn image(code: view List<Int>, data: view List<UInt8>, memory: Int) -> List<UInt8> {
   let identifier = String.from("yerux.program")
-  var data_size = 0
-  for i in 0..printed.len() { data_size = data_size + printed.at(i).len() }
-  let code_start = align(DATA_START + data_size, 16)
-  // main: 2 to enter, 4 per line, 5 to exit; then write_all
-  let main_words = 2 + 4 * printed.len() + 5
-  let code_size = 4 * (main_words + HELPER_WORDS)
-  let text_size = align(code_start + code_size, PAGE)
-  let got = BASE + text_size // two slots: write, exit
-  let linkedit = text_size + PAGE
-  let helper = code_start + 4 * main_words
-
-  var code = List<Int>.new()
-  code.push(0xa9bf7bfd) // stp x29, x30, [sp, #-16]!
-  code.push(0x910003fd) // mov x29, sp
-  var offset = DATA_START
-  for i in 0..printed.len() {
-    let length = printed.at(i).len()
-    address(code, 1, BASE + code_start + code.len() * 4, BASE + offset)
-    // movz holds 16 bits
-    if length > 65535 { return Err(String.from("a printed line of more than 65535 bytes")) }
-    code.push(movz(2, length))
-    code.push(call((helper - code_start) / 4 - code.len()))
-    offset = offset + length
-  }
-  code.push(movz(0, 0))
-  call_import(code, BASE + code_start + code.len() * 4, got + 8)
-  code.push(0xd4200000) // brk #0: exit does not return
-  write_all(code, BASE + code_start, got)
+  let symbols_list = imports()
+  let count_imports = symbols_list.len()
+  let places = layout(code.len(), data.len())
+  let code_size = 4 * code.len()
+  let data_start = places.data - BASE
+  let text_size = places.globals - PAGE - BASE
+  let got = BASE + text_size
+  let zero_size = align(memory, PAGE)
+  let linkedit = text_size + PAGE // offset in the file
+  let linkedit_address = BASE + text_size + PAGE + zero_size
 
   // ---- __LINKEDIT: bind opcodes, symbols, indirect symbols, names, signature
   var bind = List<UInt8>.new()
   bind.push(0x11) // library 1
-  bind.push(0x40) // symbol name follows
-  name(bind, "_write", 7)
-  bind.push(0x51) // a pointer
-  bind.push(0x72) // in segment 2 (__DATA), at offset 0
+  bind.push(0x51) // pointers
+  bind.push(0x72) // from segment 2 (__DATA), offset 0; each bind moves to the next slot
   bind.push(0)
-  bind.push(0x90) // bind, and move to the next slot
-  bind.push(0x40)
-  name(bind, "_exit", 6)
-  bind.push(0x90)
-  bind.push(0)
-  pad(bind, align(bind.len(), 8))
   var names = List<UInt8>.new()
   names.push(0)
   var symbols = List<UInt8>.new()
-  for symbol in ["_write", "_exit"] {
+  var indirect = List<UInt8>.new()
+  for i in 0..count_imports {
+    let symbol = symbols_list.at(i)
+    bind.push(0x40) // symbol name follows
+    name(bind, symbol, symbol.len() + 1)
+    bind.push(0x90)
     le(symbols, names.len(), 4)
     le(symbols, 1, 1) // external, undefined
     le(symbols, 0, 1)
     le(symbols, 256, 2) // from library 1
     le(symbols, 0, 8)
+    le(indirect, i, 4)
     text(names, symbol)
     names.push(0)
   }
+  bind.push(0)
+  pad(bind, align(bind.len(), 8))
   pad(names, align(names.len(), 8))
   let symbols_at = linkedit + bind.len()
   let indirect_at = symbols_at + symbols.len()
-  let names_at = indirect_at + 8
+  let names_at = indirect_at + indirect.len()
   let signature_at = align(names_at + names.len(), 16)
   let signature = signature_size(signature_at, identifier)
   let linkedit_size = signature_at + signature - linkedit
 
   // ---- load commands
   var commands = List<UInt8>.new()
-  var count = 0
   segment(commands, "__PAGEZERO", 0, BASE, 0, 0, 0, 0)
   segment(commands, "__TEXT", BASE, text_size, 0, text_size, 5, 2)
-  section(commands, "__const", "__TEXT", DATA_START, data_size, 0, 0)
-  section(commands, "__text", "__TEXT", code_start, code_size, 2, 0x80000400)
-  segment(commands, "__DATA", got, PAGE, text_size, PAGE, 3, 1)
-  // non-lazy symbol pointers, entries 0.. of the indirect table
-  section(commands, "__got", "__DATA", text_size, 16, 3, 6)
-  segment(commands, "__LINKEDIT", BASE + linkedit, align(linkedit_size, PAGE), linkedit, linkedit_size, 1, 0)
-  count = 4
+  section(commands, "__text", "__TEXT", places.code, CODE_START, code_size, 2, 0x80000400)
+  section(commands, "__const", "__TEXT", places.data, data_start, data.len(), 4, 0)
+  segment(commands, "__DATA", got, PAGE + zero_size, text_size, PAGE, 3, 2)
+  // non-lazy symbol pointers, entries 0.. of the indirect table; then zero fill
+  section(commands, "__got", "__DATA", got, text_size, 8 * count_imports, 3, 6)
+  section(commands, "__bss", "__DATA", places.globals, 0, memory, 3, 1)
+  segment(commands, "__LINKEDIT", linkedit_address, align(linkedit_size, PAGE), linkedit, linkedit_size, 1, 0)
   le(commands, 0x80000022, 4) // LC_DYLD_INFO_ONLY
   le(commands, 48, 4)
   for value in [0, 0, linkedit, bind.len(), 0, 0, 0, 0, 0, 0] { le(commands, value, 4) }
   le(commands, 2, 4) // LC_SYMTAB
   le(commands, 24, 4)
-  for value in [symbols_at, 2, names_at, names.len()] { le(commands, value, 4) }
-  le(commands, 11, 4) // LC_DYSYMTAB: no local or defined symbols, 2 undefined, 2 indirect
+  for value in [symbols_at, count_imports, names_at, names.len()] { le(commands, value, 4) }
+  le(commands, 11, 4) // LC_DYSYMTAB: only undefined and indirect symbols
   le(commands, 80, 4)
-  for value in [0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, indirect_at, 2, 0, 0, 0, 0] { le(commands, value, 4) }
+  for value in [0, 0, 0, 0, 0, count_imports, 0, 0, 0, 0, 0, 0, indirect_at, count_imports, 0, 0, 0, 0] {
+    le(commands, value, 4)
+  }
   path_command(commands, 14, List<Int>.new(), "/usr/lib/dyld") // LC_LOAD_DYLINKER
   // LC_UUID, from the contents so that the same program gives the same file
   var contents = List<UInt8>.new()
-  for i in 0..printed.len() {
-    for byte in printed.at(i) { contents.push(byte) }
-  }
+  for word in code { le(contents, word, 4) }
+  for byte in data { contents.push(byte) }
   let identity = hash.sha256_bytes(contents[0..contents.len()])
   le(commands, 0x1b, 4)
   le(commands, 24, 4)
-  for k in 0..16 { commands.push((nibble(identity.byte(k * 2)) * 16 + nibble(identity.byte(k * 2 + 1))).to_uint8()) }
+  hex_bytes(commands, identity, 16)
   le(commands, 0x32, 4) // LC_BUILD_VERSION: macOS, at least 11.0, no tools
   le(commands, 24, 4)
   for value in [1, 0x000b0000, 0x000b0000, 0] { le(commands, value, 4) }
   le(commands, 0x80000028, 4) // LC_MAIN
   le(commands, 24, 4)
-  le(commands, code_start, 8)
+  le(commands, CODE_START, 8)
   le(commands, 0, 8) // default stack
   var versions = List<Int>.new()
   for value in [2, 0x00010000, 0x00010000] { versions.push(value) } // timestamp, current, compatibility
@@ -354,32 +701,27 @@ pub fn image(p: view ir.Program) -> Result<List<UInt8>, String> {
   le(commands, 16, 4)
   le(commands, signature_at, 4)
   le(commands, signature, 4)
-  count = count + 9
 
   var out = List<UInt8>.new()
   le(out, 0xfeedfacf, 4)
   le(out, 0x0100000c, 4) // arm64
   le(out, 0, 4)
   le(out, 2, 4) // executable
-  le(out, count, 4)
+  le(out, 13, 4)
   le(out, commands.len(), 4)
   le(out, 0x200085, 4) // no undefined symbols, dynamically linked, two-level names, position independent
   le(out, 0, 4)
   for byte in commands { out.push(byte) }
-  if out.len() > DATA_START { return Err(String.from("load commands above 2 KiB")) }
-  pad(out, DATA_START)
-  for i in 0..printed.len() {
-    for byte in printed.at(i) { out.push(byte) }
-  }
-  pad(out, code_start)
+  pad(out, CODE_START)
   for word in code { le(out, word, 4) }
+  pad(out, data_start)
+  for byte in data { out.push(byte) }
   pad(out, linkedit)
   for byte in bind { out.push(byte) }
   for byte in symbols { out.push(byte) }
-  le(out, 0, 4)
-  le(out, 1, 4)
+  for byte in indirect { out.push(byte) }
   for byte in names { out.push(byte) }
   pad(out, signature_at)
   sign(out, identifier, text_size)
-  return Ok(move out)
+  return move out
 }

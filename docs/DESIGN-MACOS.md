@@ -2,12 +2,12 @@
 
 Verdict: **feasible**. Yerux already has an AArch64 code generator, and writing Mach-O files and their ad-hoc signature
 needs no Apple tool. The large items are not the file format: they are replacing Linux system calls with `libSystem`
-calls, position-independent code, threads, and testing without a Mac of our own. Phase 1 is implemented; macOS is not a
-supported target.
+calls, position-independent code, threads, and testing without a Mac of our own. Phases 1 and 2 are implemented; macOS
+is not a supported target.
 
-State of phase 1: `yerux build --target macos-arm64` writes a Mach-O for programs that only print string literals.
-Its structure and signature are checked on Linux (`tests/macho.sh`). Whether macOS accepts and runs it is decided by the
-CI job `macos-arm64-run`; until that job has passed, do not say that it runs on macOS.
+State: `yerux build --target macos-arm64` builds programs without threads or `extern` functions. On a `macos-15` arm64
+runner the 596 programs of `tests/macos.list` passed `codesign --verify --strict` and gave the output, exit code and
+stderr of `tests/expected`. Anything not in that list has not been run on macOS.
 
 ## Scope
 
@@ -65,36 +65,52 @@ The standard library issues Linux system calls with x86-64 numbers that the AArc
 as `std/windows/process.yx` does for Windows, or a runtime layer that keeps the Linux meaning of each call. Separate files
 are preferred: translating structures and constants inside the emitter is hard to test.
 
-## Phase 1, as built
+## Phases 1 and 2, as built
 
-`selfhost/backend/macho.yx` is a separate writer used by `a64.yx --macos`. It does not share code generation with the
-Linux or Windows targets. It accepts a `main` whose IR only loads string literals and prints them; anything else is the
-error `unsupported on macos-arm64`. `run`, `--debug`, `--dwarf` and `--obj` are refused with that target.
+`a64.yx --macos` emits the same instructions as for Linux and differs in a few places, so the Linux and Windows output is
+unchanged:
 
-`tests/macho_check.py` parses the file independently, checks layout, load commands, imports and every signature hash, and
-interprets the few instructions used, with `write` and `exit` replaced, to compare the printed bytes. That interpreter
-was written from the same reading of the format as the writer: it finds coding mistakes, not wrong assumptions about
-macOS. The CI job `macos-arm64-run` runs `codesign --verify --strict` and the programs on a `macos-15` runner (an arm64 machine; the account of the project cannot use `macos-14`).
+* **Addresses.** Code, constants and the data segment are reached with `adrp`/`add`. `__DATA` holds a page of import
+  slots and then the zero-filled data the emitter keeps at a fixed address on Linux.
+* **System calls.** Every `svc` becomes a branch to a stub and a layer in `selfhost/backend/macho.yx` that keeps the
+  registers a Linux system call keeps, calls `libSystem`, translates flag values and `errno`, passes variadic arguments
+  on the stack and fills the few `statx` fields the library reads. A system call the layer does not have is a compile
+  error (`unsupported: on macOS: system call N`, with the x86-64 number).
+* **Start.** `main` rebuilds on the stack the argument and environment block the library reads.
+* **Panics.** As the x86-64 build reports them: index and length, and the caller's position for panics raised inside the
+  library.
+
+Refused with an error: threads (and so `std.recover` and `spawn`), `extern` functions (and so `std.sql`), processes,
+sockets, directory listing and recursive removal, and `run`, `--debug`, `--dwarf`, `--obj` with this target.
+`std.env.current_exe` compiles and fails at run time (it reads `/proc/self/exe`).
+
+**Checks.** `tests/macho_check.py` verifies layout, load commands, imports and every signature hash. With
+`qemu-aarch64`, `tests/macho_run.py` moves the segments into a Linux executable whose stand-ins for `libSystem` follow
+this document's reading of macOS (and overwrite the registers a call may change), and `tests/macos_table.py` runs the
+table there. That finds mistakes in the emitted code, not wrong assumptions about macOS: only the job
+`macos-arm64-run` does, which verifies each signature with `codesign` and runs the table (`tests/macos_run.sh`).
 
 ## Plan
 
 | Phase | Content | Done when |
 |---|---|---|
-| 1 | writer, signature, literal printing | the CI job runs the programs (pending) |
-| 2 | position-independent mode of the AArch64 generator, imports for any `libSystem` function, heap, integers, panics | the language tests that need no files or threads pass on the runner |
-| 3 | `fs`, `io`, `env`, `time`, `process` over `libSystem` | their tests pass on the runner |
+| 1 | writer, signature, literal printing | done: passed on a `macos-15` runner |
+| 2 | position-independent mode of the AArch64 generator, system calls over `libSystem`, heap, values, panics, arguments, environment, files, clock | done: the 596 programs of `tests/macos.list` passed on a `macos-15` runner |
+| 3 | directory listing, processes, the rest of `fs`, `std.env.current_exe` | their tests pass on the runner |
 | 4 | threads, locks, channels | concurrency tests pass, repeated runs |
 | 5 | `net`, `extern` and `link`, SQLite | their tests pass |
 | 6 | the compiler itself as a macOS binary, installer, release archive; DWARF/dSYM | it rebuilds itself on the runner |
 
-Phase 2 is the decisive one and the largest change to shared code. It must keep the Linux and Windows output identical
-byte for byte; compare the binaries of the benchmarks before and after.
+Changes to the shared generator must keep the Linux and Windows output identical byte for byte; compare the binaries
+before and after.
 
 ## Risks
 
 * **No Mac here.** Every macOS behaviour is learnt from a CI run; debugging a killed binary that way is slow.
 * **Unverified assumptions.** The signature, the minimal set of load commands and the bind opcodes follow the public
   format descriptions; only the runner confirms them.
+* **A private entry point.** Directory listing calls `__getdirentries64`, which `libSystem` exports but Apple does not
+  document; `readdir` would replace it if it goes.
 * **Apple changes.** Loader and signature rules have become stricter over the years without much notice.
 * **Runner cost and availability.** macOS minutes are dearer than Linux ones on private repositories, and runner images
   are retired.

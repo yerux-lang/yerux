@@ -1,0 +1,51 @@
+// mode: run
+// Values, closures, traits, collections, files, clock and environment: what `--target macos-arm64` (experimental) has
+// to get right beyond printing. tests/macos.list runs it for that target too.
+import std.env
+import std.fs
+import std.io
+import std.time
+
+struct Point { x: Int, y: Int }
+
+trait Area { fn area(view self) -> Int }
+impl Area for Point { fn area(view self) -> Int { return self.x * self.y } }
+
+enum Shape { Dot, Box(Point) }
+
+fn size(s: view Shape) -> Int {
+  match s {
+    Dot => { return 0 }
+    Box(p) => { return p.area() }
+  }
+}
+
+fn apply(f: fn(Int) -> Int, x: Int) -> Int { return f(x) }
+
+fn main() {
+  let shapes = [Shape.Dot, Shape.Box(Point { x: 3, y: 4 })]
+  for s in shapes { print("size {size(s)}") }
+  let factor = 10
+  print(apply(|n| n * factor, 7))
+  var words = List<String>.new()
+  for i in 0..2000 { words.push("w{i}") }
+  print("{words.len()} {words.at(1999)}")
+  var big = String.new()
+  for _i in 0..20000 { big.push_str("0123456789") }
+  print(big.len())
+  let path = "/tmp/yerux_macos_values.txt"
+  fs.write(path, "one\ntwo\n").unwrap()
+  fs.append(path, "three\n").unwrap()
+  print(fs.read_to_string(path).unwrap().trim())
+  print(fs.exists(path))
+  fs.remove_file(path).unwrap()
+  print(fs.exists(path))
+  match fs.read_to_string(path) {
+    Ok(_) => { print("unexpected") }
+    Err(e) => { print(e.message) }
+  }
+  print(time.unix_secs() > 1700000000)
+  print(env.get_or("YX_IO_TEST", "unset"))
+  print(env.arg_count())
+  print(env.has("YX_NOT_SET"))
+}
