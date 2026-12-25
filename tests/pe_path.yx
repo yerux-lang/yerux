@@ -1,0 +1,32 @@
+// mode: run
+// Paths as the system returns them (with "\" and a drive on Windows) work with std.path, std.fs and std.caps, and a
+// sandbox is not left with "..\".
+import std.caps
+import std.env
+import std.fs
+import std.io
+import std.path
+
+fn main() {
+  print(env.set_current_dir("/tmp").is_ok())
+  let cwd = env.current_dir().unwrap()
+  print(path.is_absolute(cwd))
+  let name = "yerux_pe_path_{io.process_id()}"
+  let top = path.join(cwd, name)
+  print(path.parent(top) == cwd)
+  print(path.file_name(top) == name)
+  let deep = path.join(top, "a/b")
+  print(fs.create_dir_all(deep).is_ok())
+  print(fs.write(path.join(top, "outside.txt"), "no").is_ok())
+  let granted = caps.all()
+  let sandbox = granted.fs.narrow(path.join(top, "a"), true).unwrap()
+  print(sandbox.write("b/in.txt", "yes").is_ok())
+  print(sandbox.read_to_string("b/in.txt").unwrap())
+  print(sandbox.read_to_string("../outside.txt").is_err())
+  print(sandbox.read_to_string("..\\outside.txt").is_err())
+  print(sandbox.read_to_string("b\\..\\..\\outside.txt").is_err())
+  print(sandbox.read_to_string(path.join(top, "outside.txt")).is_err())
+  print(env.set_current_dir(path.parent(cwd)).is_ok())
+  print(fs.remove_dir_all(top).is_ok())
+  print(fs.exists(top))
+}

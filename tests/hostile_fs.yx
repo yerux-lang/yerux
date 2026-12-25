@@ -34,14 +34,17 @@ fn main() { unsafe {
   let made = fs.create_dir(dir)
   let sibling = "{dir}/?"
   let wrote = fs.write(sibling, "keep")
-  var raw = String.from(dir)
-  raw.push_byte(47)
-  raw.push_byte(255)
-  raw.push_byte(0)
-  let fd = __syscall(2, raw.raw_addr(), 524481, 420, 0, 0, 0)
-  assert(fd >= 0)
-  let closed = __syscall(3, fd, 0, 0, 0, 0, 0)
-  assert(closed == 0)
+  // a name that is not UTF-8 exists on POSIX only ("\\" separates names on Windows alone)
+  if !path.is_separator(92) {
+    var raw = String.from(dir)
+    raw.push_byte(47)
+    raw.push_byte(255)
+    raw.push_byte(0)
+    let fd = __syscall(2, raw.raw_addr(), 524481, 420, 0, 0, 0)
+    assert(fd >= 0)
+    let closed = __syscall(3, fd, 0, 0, 0, 0, 0)
+    assert(closed == 0)
+  }
   match fs.remove_dir_all(dir) {
     Ok(_) => {}
     Err(e) => { panic("remove_dir_all failed: {e}") }

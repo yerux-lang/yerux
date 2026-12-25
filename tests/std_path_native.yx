@@ -1,0 +1,22 @@
+// mode: run
+// What std.path gives for paths written with "/" is the same on every target, and the file system functions built on
+// it work with them.
+import std.fs
+import std.io
+import std.path
+
+fn main() {
+  print(path.is_separator(47))
+  print(path.parent("a/b/c.txt"))
+  print(path.file_name("a/b/"))
+  print(path.join("a/b", "c"))
+  print(path.normalize("/a/./b/../c"))
+  let top = "/tmp/yerux_path_native_{io.process_id()}"
+  print(fs.create_dir_all("{top}/a/b/").is_ok())
+  print(fs.is_dir("{top}/a/b"))
+  print(fs.write("{top}/a/b/f.txt", "x").is_ok())
+  let listed = fs.read_dir_entries("{top}/a/b").unwrap()
+  print(listed.len())
+  print(fs.remove_dir_all(top).is_ok())
+  print(fs.exists(top))
+}

@@ -67,7 +67,7 @@ positive coverage and use an `e*.yx` fixture for its documented rejection cases.
 ## 3. Standard library
 
 The stdlib has two parts: **prelude** methods (available without import, from `stdlib/prelude*.yx`) and
-**`std.*` modules** (40 files in `stdlib/std/`, imported with `import std.<name>`).
+**`std.*` modules** (41 files in `stdlib/std/`, imported with `import std.<name>`).
 Stable entries freeze public names, signatures and documented behavior for the tested APIs.
 
 ### 3.1 Prelude
@@ -103,6 +103,7 @@ Stable entries freeze public names, signatures and documented behavior for the t
 | `std.http.server` (HTTP/1.1 server, router, worker pool; Linux x86-64 native) | Experimental | still growing (limits, sessions, TLS); docs/NET.md; tests/http_server/parse.yx, tests/http_server_loopback.yx, tests/http_server_fuzz.yx, examples/real/webkv |
 | `std.sync` | Experimental | spinning primitives that may be replaced by blocking ones, docs/STDLIB_SYNC.md; tests/std_sync.yx |
 | `std.log` | Stable | tests/std_log.yx |
+| `std.path_windows` (path rules of Windows on every platform) | Experimental | docs/STDLIB.md; tests/std_path_windows.yx |
 | `std.caps` (run-time capability values; advisory, not a security boundary) | Experimental | the capability model is not decided; tests/caps_grant.yx, tests/caps_deny.yx; CAPABILITIES.md |
 | `std.kv` | Experimental | the file format is not frozen; single-writer store, docs/STDLIB_KV.md; tests/std_kv.yx |
 | `std.sql` | Experimental | new; API, SQL subset and file format (not SQLite's) may change; Linux and Windows (section 3.4), docs/STDLIB_SQL.md; tests/std_sql_*.yx |
@@ -124,12 +125,11 @@ Rule for all modules: a function that no test calls is Experimental regardless o
 
 ### 3.4 Windows x86-64: what runs
 
-Measured on 2026-12-25 on Windows Server 2022 (build 20348, in a VM) with `tests/windows_vm_corpus.py`: of the 665
-eligible test programs, 661 build for `--target windows`. Twelve POSIX-only tests are left out beforehand. 649 print
+Measured on 2026-12-25 on Windows Server 2022 (build 20348, in a VM) with `tests/windows_vm_corpus.py`: of the 668
+eligible test programs, 664 build for `--target windows`. Twelve POSIX-only tests are left out beforehand. 653 print
 what they print on Linux in that job, and three more (`std_config`, `std_signature`, `std_x509`) do when their data
-files are copied along. Of the other nine, one is a gap of the standard library (`hostile_fs`: `std.path` only knows
-`/`) and eight need something Windows does not have: `/proc` (three), `/bin/sh` (three), `/dev/zero` and the zone
-database. The CI job on `windows-2022` runs a subset (`tests/win_smoke.sh`). Windows support
+files are copied along. The other eight need something Windows does not have: `/proc` (three), `/bin/sh` (three),
+`/dev/zero` and the zone database. The CI job on `windows-2022` runs a subset (`tests/win_smoke.sh`). Windows support
 as a whole is **Experimental**.
 
 | Area | On Windows | Differences and limits |
@@ -138,7 +138,7 @@ as a whole is **Experimental**.
 | Threads, channels, locks, atomics, `parallel for`, `std.recover` | works | a stack overflow inside a thread ends the process with `panic: stack overflow` (exit 101) |
 | Main stack | works | 8 MiB reserved, as on Linux (threads too); recursion past it is `panic: stack overflow` (exit 101) |
 | `std.io`, `std.args`, `std.env` | works | environment variable names are matched with their case (`ComSpec`, not `COMSPEC`) |
-| `std.path` | `/` only | `\` is not a separator: `path.parent` of what `env.current_dir` returns is empty |
+| `std.path` | Windows rules | `\` and `/`, drives and shares (`std.path_windows`); aliases such as trailing dots or `name:stream` are not recognised, so the containment of `std.caps` stays advisory |
 | `std.fs` | works for files and directories | symbolic links as far as the account may create them; no POSIX modes; `fsync` of a directory succeeds without doing anything; paths go through the ANSI code page |
 | `std.time` | clocks and sleep work | time zones need `/usr/share/zoneinfo`: not available |
 | `std.net` TCP, IPv4 and IPv6 | works | raw `__syscall` socket calls of Linux (`ppoll`) are refused |
@@ -355,7 +355,7 @@ corrected text now states).
    Evidence: `tests/e1960_comptime_fn_keyword.yx`, `tests/e1963_comptime_for_keyword.yx`.
 7. **Parallel and step.** *Resolved.* A sequential `for` accepts `step`. `parallel for` rejects it, and the
    Threads section now says so. Evidence: `tests/conf_for_step.yx` (0 3 6 9), `tests/e1961_parallel_for_step.yx`.
-8. **Std module list.** *Resolved.* `stdlib/std/` has 40 modules. The root SPEC records the count, and
+8. **Std module list.** *Resolved.* `stdlib/std/` has 41 modules. The root SPEC records the count, and
    docs/STDLIB.md indexes each module. Evidence:
    `tests/spec_conformance.sh` (item 8 counts the files).
 9. **Generic `impl` for library and user code.** *Resolved.* User types can use generic `impl`, for example

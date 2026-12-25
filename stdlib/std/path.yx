@@ -1,9 +1,15 @@
-// std.path: path strings, with "/" as the separator (docs/STDLIB.md).
+// std.path: path strings, with "/" as the separator (docs/STDLIB.md). On the Windows target the rules are those of
+// std.path_windows.
 //
 //   import std.path        then      path.join("a", "b.txt")   path.extension("a/b.txt")
 //
 // Purely textual: nothing touches the file system. Repeated and trailing slashes are ignored by `parent`,
 // `file_name`, `stem` and `extension`; `join` and `normalize` produce a single slash between components.
+
+/// True for the byte that separates names, "/". On the Windows target "\\" does too (std.path_windows).
+pub fn is_separator(b: Int) -> Bool {
+  return b == 47
+}
 
 fn trimmed_end(p: view String) -> Int {
   // length of p without trailing slashes (a lone "/" stays "/")

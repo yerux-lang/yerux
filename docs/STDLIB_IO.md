@@ -215,7 +215,7 @@ status. Tests: `tests/io_exit_drop.yx`, `tests/io_exit_skips_drop.yx`, `tests/io
 
 ## `std.path` relative paths
 
-`path.relative(from, to)` lexically normalizes both inputs and returns the relative path from one directory to the other (`.` when equal). Absolute and relative paths cannot be mixed and produce `Err(String)`. No filesystem access or symlink resolution occurs. Covered by `tests/std_path_complete.yx`.
+`path.relative(from, to)` lexically normalizes both inputs and returns the relative path from one directory to the other (`.` when equal). Absolute and relative paths cannot be mixed and produce `Err(String)`. No filesystem access or symlink resolution occurs. Covered by `tests/std_path_complete.yx`. Drives, shares and `\` on Windows: see `std.path_windows` in [STDLIB.md](STDLIB.md) (`tests/std_path_windows.yx`).
 
 `std.time` calendar helpers also expose `day_of_year(dt)` (1-based, leap-year aware) and `weekday(dt)` (ISO Monday=1 through Sunday=7). See `tests/std_time_calendar.yx`.
 

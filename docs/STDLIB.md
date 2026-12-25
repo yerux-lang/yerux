@@ -770,7 +770,7 @@ Rules that follow from the language and apply to the calls below:
 - Function arguments are `view fn(..)`: write the closure in place (`|x: view Int| -> Int { return x + 1 }`) or pass a variable holding a function; it may capture local variables.
 - Offsets are byte offsets and always on character boundaries.
 
-**Index** (all 40 modules of `stdlib/std/`; each one is a file of Yerux):
+**Index** (all 41 modules of `stdlib/std/`; each one is a file of Yerux):
 
 | Module | What | Detailed reference |
 |---|---|---|
@@ -784,7 +784,7 @@ Rules that follow from the language and apply to the calls below:
 | `std.regex`, `std.csv`, `std.toml` | bounded ASCII regex, RFC 4180 CSV, manifest-style TOML | below, [REGEX_CSV_TOML.md](REGEX_CSV_TOML.md) |
 | `std.json` | JSON reader and writer over a `Value` enum | below |
 | `std.args`, `std.cli`, `std.env`, `std.io` | command line, subcommands/flags/help, environment, raw I/O and `IoError` | below, [STDLIB_IO.md](STDLIB_IO.md) |
-| `std.fs`, `std.path`, `std.time` | files and directories, path strings, `Duration`/clocks/calendar; time zones (experimental) | below, [STDLIB_IO.md](STDLIB_IO.md), [STDLIB_SYSTEM.md](STDLIB_SYSTEM.md), [STDLIB_TIME.md](STDLIB_TIME.md) |
+| `std.fs`, `std.path`, `std.path_windows`, `std.time` | files and directories, path strings (and the Windows rules for them), `Duration`/clocks/calendar; time zones (experimental) | below, [STDLIB_IO.md](STDLIB_IO.md), [STDLIB_SYSTEM.md](STDLIB_SYSTEM.md), [STDLIB_TIME.md](STDLIB_TIME.md) |
 | `std.process` | run and control child processes, pipes, signals | [STDLIB_PROCESS.md](STDLIB_PROCESS.md) |
 | `std.net`, `std.http` | blocking TCP sockets; small HTTP/1.1 client over them | [NET.md](NET.md), [HTTP.md](HTTP.md) |
 
@@ -1090,7 +1090,22 @@ fn main() {
 File system (`read_dir`, `create_dir_all`, `remove_dir_all`, `metadata`, `copy`, `rename`, file handles, `read_bytes`/`write_bytes`, `Reader`/`Writer`, links: [STDLIB_SYSTEM.md](STDLIB_SYSTEM.md), ...) and process environment (`args`, `arg`, `get`, `require`, `vars`, `current_dir`, `set_current_dir`, ...), every failure an `io.IoError`: see [STDLIB_IO.md](STDLIB_IO.md#stdfs-the-file-system).
 
 ### `std.path`
-Textual paths with `/` as the separator (nothing touches the file system). `join(a, b)` (an absolute `b` replaces `a`) · `parent(p)` (`a/b/c.txt` -> `a/b`, `/c` -> `/`, `c` -> empty) · `file_name(p)` · `stem(p)` · `extension(p)` (without dot; a leading dot is not an extension) · `with_extension(p, ext)` · `is_absolute(p)` · `components(p)` · `normalize(p)` (`.`/`..`/repeated slashes; empty result is `.`) · `relative(from, to) -> Result<String, String>` (compute a relative path from `from` to `to`; both must be absolute or both relative, otherwise an error).
+Textual paths with `/` as the separator (nothing touches the file system); on the Windows target the rules are those of `std.path_windows`, below. `is_separator(b)` · `join(a, b)` (an absolute `b` replaces `a`) · `parent(p)` (`a/b/c.txt` -> `a/b`, `/c` -> `/`, `c` -> empty) · `file_name(p)` · `stem(p)` · `extension(p)` (without dot; a leading dot is not an extension) · `with_extension(p, ext)` · `is_absolute(p)` · `components(p)` · `normalize(p)` (`.`/`..`/repeated slashes; empty result is `.`) · `relative(from, to) -> Result<String, String>` (compute a relative path from `from` to `to`; both must be absolute or both relative, otherwise an error).
+
+### `std.path_windows`
+The same functions with the rules of Windows, available on every platform (experimental). On the Windows target
+`std.path` is this module.
+
+- `/` and `\` both separate names (`is_separator`).
+- A path may start with a drive (`C:`) or a share (`\\server\share`). A root (`\`, `C:\`, `C:`, a share) is its own
+  `parent` and has no `file_name`.
+- `is_absolute` is true for `\dir`, `C:\dir` and a share; false for `C:dir`, relative to the current directory of `C:`.
+- `join`: an absolute `b` replaces `a`, but `\dir` keeps the drive or share of `a`; `b` on another drive replaces `a`.
+- `parent` and `file_name` keep the separators of the input; `join` adds `/`; `normalize`, `components` and
+  `relative` write `/` only, which Windows accepts.
+- `relative` ignores the case of drive letters and share names, not of other names, and refuses two drives.
+
+Not handled: names Windows treats as aliases (trailing dots or spaces, `name:stream`, device names such as `NUL`).
 
 ### `std.regex`, `std.csv`, and `std.toml`
 `std.regex` provides bounded matching and substitution with groups, alternation `a|b` and quantified groups; an invalid

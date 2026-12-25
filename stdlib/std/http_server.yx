@@ -836,7 +836,10 @@ fn file_under(root: view String, relative: view String) -> Option<String> {
     }
     if segment.starts_with(".") { return None }
     for k in 0..segment.len() { if segment.byte(k) == 0 { return None } }
-    file = path.join(file, segment)
+    let next = path.join(file, segment)
+    // on Windows a segment that names a drive ("D:x") would replace the whole path
+    if !next.starts_with(file) { return None }
+    file = move next
     if fs.is_symlink(file) { return None }
   }
   if fs.is_dir(file) {

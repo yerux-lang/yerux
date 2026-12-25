@@ -1,0 +1,62 @@
+// std.path on the Windows target: the rules of std.path_windows (docs/STDLIB.md).
+import std.path_windows
+
+/// True for the two bytes that separate names, "/" and "\".
+pub fn is_separator(b: Int) -> Bool {
+  return path_windows.is_separator(b)
+}
+
+/// True for `\dir`, `C:\dir` and `\\server\share`; false for `dir` and for `C:dir`, which is relative to the
+/// current directory of its drive.
+pub fn is_absolute(p: view String) -> Bool {
+  return path_windows.is_absolute(p)
+}
+
+/// `b` appended to `a`. An absolute `b` replaces `a`, but a `b` like `\dir` keeps the volume of `a`; a `b` on
+/// another drive replaces `a`; an empty side is ignored.
+pub fn join(a: view String, b: view String) -> String {
+  return path_windows.join(a, b)
+}
+
+/// Everything but the last component. A root (`\`, `C:\`, `C:`, `\\server\share`) is its own parent.
+pub fn parent(p: view String) -> String {
+  return path_windows.parent(p)
+}
+
+/// The last component; empty for a root and for an empty path.
+pub fn file_name(p: view String) -> String {
+  return path_windows.file_name(p)
+}
+
+/// The file name without its extension.
+pub fn stem(p: view String) -> String {
+  return path_windows.stem(p)
+}
+
+/// The extension without the dot, or an empty string.
+pub fn extension(p: view String) -> String {
+  return path_windows.extension(p)
+}
+
+/// `p` with its extension replaced by `ext` (without dot; an empty `ext` removes it).
+pub fn with_extension(p: view String, ext: view String) -> String {
+  return path_windows.with_extension(p, ext)
+}
+
+/// The components of `p` (no empty ones); a root (`/`, `C:/`, `C:`, `//server/share/`) is the first one.
+pub fn components(p: view String) -> List<String> {
+  return path_windows.components(p)
+}
+
+/// Removes `.` components, resolves `..` against the previous component (kept at the start of a relative
+/// path, dropped at a root), collapses repeated separators and writes `/`. An empty result is `.`.
+pub fn normalize(p: view String) -> String {
+  return path_windows.normalize(p)
+}
+
+/// A relative path from directory `from` to target `to`, after lexical normalization. Drive letters and share names
+/// ignore case, other names do not. Returns an error for absolute/relative mismatches, for two drives or shares, and
+/// when `from` still has `..` after the common prefix.
+pub fn relative(from: view String, to: view String) -> Result<String, String> {
+  return path_windows.relative(from, to)
+}

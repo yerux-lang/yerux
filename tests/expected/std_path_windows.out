@@ -1,0 +1,67 @@
+[] abs=false parent=[] name=[] norm=[.]
+  parts=
+[.] abs=false parent=[] name=[.] norm=[.]
+  parts=.
+[a\b\c.txt] abs=false parent=[a\b] name=[c.txt] norm=[a/b/c.txt]
+  parts=a|b|c.txt
+[a/b\] abs=false parent=[a] name=[b] norm=[a/b]
+  parts=a|b
+[\] abs=true parent=[\] name=[] norm=[/]
+  parts=/
+[/c] abs=true parent=[/] name=[c] norm=[/c]
+  parts=/|c
+[\a\..\..\b] abs=true parent=[\a\..\..] name=[b] norm=[/b]
+  parts=/|a|..|..|b
+[..\a\.\b] abs=false parent=[..\a\.] name=[b] norm=[../a/b]
+  parts=..|a|.|b
+[C:] abs=false parent=[C:] name=[] norm=[C:]
+  parts=C:
+[C:\] abs=true parent=[C:\] name=[] norm=[C:/]
+  parts=C:/
+[C:/a] abs=true parent=[C:/] name=[a] norm=[C:/a]
+  parts=C:/|a
+[c:a\b] abs=false parent=[c:a] name=[b] norm=[c:a/b]
+  parts=c:|a|b
+[C:..\x] abs=false parent=[C:..] name=[x] norm=[C:../x]
+  parts=C:|..|x
+[C:\a\..\..\x] abs=true parent=[C:\a\..\..] name=[x] norm=[C:/x]
+  parts=C:/|a|..|..|x
+[\\server\share] abs=true parent=[\\server\share] name=[] norm=[//server/share]
+  parts=//server/share
+[\\server\share\] abs=true parent=[\\server\share\] name=[] norm=[//server/share/]
+  parts=//server/share/
+[\\server\share\a\..] abs=true parent=[\\server\share\a] name=[..] norm=[//server/share/]
+  parts=//server/share/|a|..
+[//server/share/a/b] abs=true parent=[//server/share/a] name=[b] norm=[//server/share/a/b]
+  parts=//server/share/|a|b
+[\\server] abs=true parent=[\\server] name=[] norm=[//server]
+  parts=//server
+[\\?\C:\x] abs=true parent=[\\?\C:\] name=[x] norm=[//?/C:/x]
+  parts=//?/C:/|x
+[///a] abs=true parent=[/] name=[a] norm=[/a]
+  parts=/|a
+[//a//b//] abs=true parent=[//a] name=[b] norm=[/a/b]
+  parts=/|a|b
+[1:\x] abs=false parent=[1:] name=[x] norm=[1:/x]
+  parts=1:|x
+join [a] [b] = [a/b]
+join [a\] [b] = [a\b]
+join [] [b] = [b]
+join [a] [] = [a]
+join [a] [/abs] = [/abs]
+join [C:\x] [\y] = [C:\y]
+join [C:\x] [D:\y] = [D:\y]
+join [C:\x] [D:y] = [D:y]
+join [C:\x] [c:y] = [C:\x/y]
+join [C:] [y] = [C:y]
+join [\\s\h\d] [\y] = [\\s\h\y]
+join [\\s\h] [y] = [\\s\h/y]
+relative [C:\a\b] [c:\a\c\d] = [../c/d]
+relative [C:\a] [D:\a]: path.relative: the paths are on different drives or shares
+relative [\\s\h\x] [\\s\other\x]: path.relative: the paths are on different drives or shares
+relative [a\b] [.] = [../..]
+relative [C:\a] [a]: path.relative: paths must both be absolute or both be relative
+file.tar
+
+C:\d\f.md
+true
