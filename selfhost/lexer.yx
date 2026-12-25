@@ -160,13 +160,68 @@ fn print_interp_arg(src: view String, end: Int) -> Bool {
   return j < src.len() && src.byte(j) == 41
 }
 
+// The offset of the first byte that does not belong to a UTF-8 character (RFC 3629), or -1.
+fn invalid_utf8(data: view List<UInt8>) -> Int {
+  var i = 0
+  while i < data.len() {
+    let lead = data.at(i).to_int()
+    var more = 0
+    var low = 128
+    var high = 191
+    if lead >= 194 && lead <= 223 { more = 1 }
+    else if lead >= 224 && lead <= 239 {
+      more = 2
+      if lead == 224 { low = 160 }
+      if lead == 237 { high = 159 }
+    } else if lead >= 240 && lead <= 244 {
+      more = 3
+      if lead == 240 { low = 144 }
+      if lead == 244 { high = 143 }
+    } else if lead >= 128 { return i }
+    for k in 1..more + 1 {
+      if i + k >= data.len() { return i }
+      let next = data.at(i + k).to_int()
+      if next < (if k == 1 { low } else { 128 }) || next > (if k == 1 { high } else { 191 }) { return i }
+    }
+    i = i + 1 + more
+  }
+  return -1
+}
+
+// a file that is not text: point at the first bad byte, as for any other rejected character
+fn report_encoding(path: view String) {
+  match fs.read_bytes(path) {
+    Err(_error) => {}
+    Ok(data) => {
+      let at = invalid_utf8(data)
+      if at < 0 { return }
+      var line = 1
+      var col = 1
+      for i in 0..at {
+        let byte = data.at(i).to_int()
+        if byte == 10 { line = line + 1; col = 1 }
+        else if byte < 128 || byte >= 192 { col = col + 1 }
+      }
+      let message = String.from("the file is not valid UTF-8 (byte {data.at(at).to_int()})")
+      print("Error:{hex(message)}:{line}:{col}:1")
+      print("Note:{hex(String.from("help: save the file as UTF-8 text"))}")
+      env.exit(1)
+    }
+  }
+}
+
 fn main() {
   let path = env.arg(1)
   match path {
     None => { print("usage: lexer.yx file.yx"); return }
     Some(p) => {
       match fs.read_to_string(p) {
-        Err(e) => { print("could not read {p}: {e.message}"); env.exit(2); return }
+        Err(e) => {
+          report_encoding(p)
+          print("could not read {p}: {e.message}")
+          env.exit(2)
+          return
+        }
         Ok(src) => {
           var line = 0
           var columns = false

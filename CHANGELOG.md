@@ -4,6 +4,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Fixed: hostile or oversized sources no longer crash or hang the compiler. A file that is not UTF-8 is reported with
+  its line and column; `&&`/`||`, call/field/index and `else if` chains are limited to 10 000 links and tuple patterns
+  to the nesting limit (they overflowed the stack or ran for minutes); thousands of repeated `import` lines no longer
+  run out of memory; at most 100 errors are printed. What is still slow is listed in docs/KNOWN-ISSUES.md.
 - Fixed: a character literal cut by the end of the file (`'`, `'\`) crashed the lexer; a `comptime` that runs out
   of steps and a module written as a constructor or a trait bound are now reported with file, line and column.
 - Fixed: `test` or `bench` followed by something other than a string, and `derive` without `for`, printed a bare
