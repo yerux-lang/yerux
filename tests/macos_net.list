@@ -1,5 +1,7 @@
 # TCP sockets (std.net, and std.http and std.websocket over it) on `--target macos-arm64` (experimental): built like
 # tests/macos.list, and each one run 3 times on macOS.
+# Left out, as they assume Linux: net_drop (descriptors counted in /proc), net_backlog (200 connections waiting; macOS
+# holds 128), net_timeouts (a zero backlog holds one connection; net_queue_timeout covers its timeouts).
 tests/http_server_form.yx
 tests/http_server_fuzz.yx
 tests/http_server_helpers.yx
@@ -13,8 +15,6 @@ tests/http_server_remote_addr.yx
 tests/http_server_routes.yx
 tests/http_server_sessions.yx
 tests/http_server_stream.yx
-tests/net_backlog.yx
-tests/net_drop.yx
 tests/net_errors.yx
 tests/net_hostile_address.yx
 tests/net_hostile_arguments.yx
@@ -23,7 +23,7 @@ tests/net_loopback.yx
 tests/net_read_complete.yx
 tests/net_read_timeout.yx
 tests/net_read_until_split.yx
-tests/net_timeouts.yx
+tests/net_queue_timeout.yx
 tests/std_http_client.yx
 tests/std_http_server_helpers.yx
 tests/std_http_util.yx
