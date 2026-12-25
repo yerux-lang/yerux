@@ -248,6 +248,10 @@ def stand_ins(imports):
                 a.mov(2, 9)
             a.svc({"_mkdirat": 34, "_unlinkat": 35, "_renameat": 38, "_fchmodat": 53, "_faccessat": 48, "_readlinkat": 78,
                    "_symlinkat": 36, "_linkat": 37}[name])
+            if name == "_unlinkat":
+                a.emit(0xB1000000 | 21 << 10 | 31)  # cmn x0, #21: macOS says EPERM for a directory
+                a.emit(0x54000000 | 2 << 5 | NE)
+                a.emit(0x92800000)  # movn x0, #0: -1
             checked(a, name)
         elif name == "_arc4random_buf":
             a.constant(2, 0)

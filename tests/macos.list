@@ -1,4 +1,6 @@
 # Programs that `--target macos-arm64` (experimental) builds and that CI runs on macOS (job macos-arm64-run).
+# Left out because they assume Linux: descriptors counted in /proc (conf_drop_user_fd, fs_autoclose, fs_handles), a
+# /tmp that is not a symbolic link (env_basic), file names that are not UTF-8 (hostile_fs).
 # Their output, exit code and stderr are those of tests/expected. tests/macho.sh runs them under an emulator.
 examples/01_lists.yx
 examples/02_fast.yx
@@ -100,7 +102,6 @@ tests/conc_deadlock_recv_single.yx
 tests/conc_deadlock_send_single.yx
 tests/conf_comptime_depth_999.yx
 tests/conf_const_generic_array.yx
-tests/conf_drop_user_fd.yx
 tests/conf_for_step.yx
 tests/conf_generic_impl_user.yx
 tests/conf_type_args_ctor.yx
@@ -141,7 +142,6 @@ tests/edge_string_split_join_edges.yx
 tests/edge_string_utf8_boundaries.yx
 tests/enum_equal_fieldless.yx
 tests/enum_implicit_equal.yx
-tests/env_basic.yx
 tests/env_set.yx
 tests/eq_left_call_non_string.yx
 tests/eq_on_temporary.yx
@@ -166,11 +166,9 @@ tests/flow_match.yx
 tests/fmt_inline_blocks.yx
 tests/fmt_width_limit.yx
 tests/for_mut_bool_array.yx
-tests/fs_autoclose.yx
 tests/fs_basic.yx
 tests/fs_buffered_final_cr.yx
 tests/fs_buffered.yx
-tests/fs_handles.yx
 tests/gen_basic.yx
 tests/gen_defer.yx
 tests/generic_explicit_args.yx
@@ -198,7 +196,6 @@ tests/hard2_dyn_nested_drop.yx
 tests/hard2_loops_edge.yx
 tests/hard2_match_temp_loop_try.yx
 tests/hoist_param_redef.yx
-tests/hostile_fs.yx
 tests/hostile_read_unbounded.yx
 tests/if_expr.yx
 tests/inl_basic.yx

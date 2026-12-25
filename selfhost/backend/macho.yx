@@ -138,6 +138,40 @@ fn result(l: mut Layer, wide: Bool) {
   done(l)
 }
 
+// macOS answers EPERM to the unlinking of a directory, Linux EISDIR (21). x19 holds the directory descriptor; the
+// path and the flags are the saved x1 and x2.
+fn unlink_result(l: mut Layer) {
+  l.code.push(0x93407c00) // sxtw x0, w0
+  l.code.push(0xb100041f) // cmn x0, #1
+  l.code.push(branch_if(0, 2))
+  done(l)
+  call(l, "___error")
+  l.code.push(0xb9400000) // ldr w0, [x0]
+  l.code.push(compare(0, 1))
+  l.code.push(branch_if(0, 2))
+  l.to_fail.push(l.code.len())
+  l.code.push(0)
+  l.code.push(ldr(9, 31, 24))
+  l.code.push(cbz(9, 2))
+  l.to_fail.push(l.code.len())
+  l.code.push(0)
+  l.code.push(0xd10283ff) // sub sp, sp, #160
+  l.code.push(mov(0, 19))
+  l.code.push(ldr(1, 31, 176))
+  l.code.push(add_imm(2, 31, 0))
+  l.code.push(movz(3, 32)) // AT_SYMLINK_NOFOLLOW
+  call(l, "_fstatat")
+  l.code.push(0x79400be9) // ldrh w9, [sp, #4]: the mode
+  l.code.push(0x910283ff) // add sp, sp, #160
+  l.code.push(0x530c7d29) // lsr w9, w9, #12
+  l.code.push(compare(9, 4)) // a directory
+  l.code.push(branch_if(0, 2))
+  l.to_fail.push(l.code.len())
+  l.code.push(0)
+  l.code.push(0x92800280) // movn x0, #20: -EISDIR
+  done(l)
+}
+
 // one handler, entered when x8 is `number` (the AArch64 Linux number); `body` leaves through `done`
 fn open_case(l: mut Layer, number: Int) -> Int {
   l.code.push(compare(8, number))
@@ -234,8 +268,9 @@ fn handlers(l: mut Layer) {
   l.code.push(skip_unless(2, 9))
   l.code.push(movz(9, 128))
   l.code.push(mov(2, 9))
+  l.code.push(mov(19, 0))
   call(l, "_unlinkat")
-  result(l, false)
+  unlink_result(l)
   close_case(l, skip)
   skip = open_case(l, 38)
   directory(l, 0)
