@@ -13,6 +13,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - Experimental: `--target macos-arm64` now builds `extern` functions and `link` libraries, so also `std.sql`, whose
   syncs ask for `F_FULLFSYNC` there; reports a stack overflow as Linux does; has `std.env.current_exe`; and `--debug`
   adds function names to the symbol table (tests/macos_ffi.list, macos_sql.list, macos_runtime.list).
+
 ## 3.5.0
 
 - Fixed: hostile or oversized sources no longer crash or hang the compiler. A file that is not UTF-8 is reported with

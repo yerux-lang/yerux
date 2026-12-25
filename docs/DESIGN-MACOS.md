@@ -100,7 +100,7 @@ close-on-exec just after it is made, not at once as on Linux.
 
 **`extern` and `link`.** dyld binds each function before `main`, as the Linux loader does, so `dlopen` and `dlsym` are not
 used: a `link` library becomes an `LC_LOAD_DYLIB`, and the function is looked up in all of them (flat namespace). A
-Linux soname names the macOS library of the same name (`libz.so.1` is `/usr/lib/libz.dylib`); those of the C library
+Linux soname names the macOS library of the same name (`libz.so.1` is `/usr/lib/libz.dylib`); those of the system (`libc.so.6`, `libm.so.6`)
 are `libSystem`. A name that only Linux has (`__errno_location`) stops the program at load time. Arguments follow Apple's
 variant of the ABI: what comes after the fixed parameters of a variadic function goes on the stack. More than 8 fixed
 integer or 8 fixed `Float` parameters are a compile error.
