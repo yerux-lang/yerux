@@ -41,7 +41,8 @@ fi
 output=$(windows_path "$T/p.exe") || exit 2
 for f in $names; do
   n="$(basename "$f" .yx)"
-  case "$n" in e[0-9]*) continue;; esac
+  # std_time_zone reads the zone database of the system (/usr/share/zoneinfo), which Windows does not have
+  case "$n" in e[0-9]*|std_time_zone) continue;; esac
   [ -f "tests/expected/$n.out" ] && [ -f "tests/expected/$n.code" ] || continue
   if ! "${windows_compiler[@]}" build "$f" -o "$output" >/dev/null 2>"$T/err"; then
     if ! [[ "$n" =~ $required ]] && grep -Eq '^x64: unsupported: .*Windows target' "$T/err"; then skip=$((skip+1)); continue; fi
