@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""The programs of tests/macos.list, tests/macos_threads.list,
-tests/macos_net.list and tests/macos_process.list built with `--target macos-arm64` (experimental).
+"""The programs of the tests/macos*.list tables built with `--target macos-arm64` (experimental).
 
 Usage: macos_table.py YERUX --build DIR      build them into DIR with their expected results (for tests/macos_run.sh)
        macos_table.py YERUX --emulate QEMU   build them and run them under tests/macho_run.py (not macOS)
@@ -28,9 +27,10 @@ def side_file(name, kind):
     return path if os.path.exists(path) else None
 
 
-# table, and how many times tests/macos_run.sh runs each of its programs
-TABLES = (("tests/macos.list", 1), ("tests/macos_threads.list", 20), ("tests/macos_net.list", 3),
-          ("tests/macos_process.list", 3))
+# table, how many times tests/macos_run.sh runs each of its programs, and whether the emulator can run them
+TABLES = (("tests/macos.list", 1, True), ("tests/macos_threads.list", 20, True), ("tests/macos_net.list", 3, True),
+          ("tests/macos_process.list", 3, True), ("tests/macos_sql.list", 1, True),
+          ("tests/macos_ffi.list", 1, False))
 
 
 def build(yerux, source, directory):
@@ -85,7 +85,9 @@ def emulate(yerux, source, directory, qemu):
 def main():
     yerux, mode, where = sys.argv[1], sys.argv[2], sys.argv[3]
     sources, repeats = [], {}
-    for table, times in TABLES:
+    for table, times, emulated in TABLES:
+        if mode == "--emulate" and not emulated:
+            continue
         with open(table) as file:
             for line in file:
                 if line.strip() and not line.startswith("#"):

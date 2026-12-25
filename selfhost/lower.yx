@@ -2808,6 +2808,8 @@ fn foreign_call(l: mut Lower, tree: view List<ast.AstNode>, arguments: Int, targ
   if is_float(l.foreign.at(target).result) { i.c = 1 } else { i.c = 0 }
   i.name = move floats
   i.args = move args
+  // a call with variadic arguments says where they start: some calling conventions pass them differently
+  if nodes.len() > fixed { i.b = -2 - fixed }
   emit(l, move i)
   if d < 0 { return register(l) }
   // native returns a narrow integer in the low bits of the register only

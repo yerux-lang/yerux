@@ -329,7 +329,15 @@ def sockets(a, name):
         a.svc(73)
         a.add(31, 31, 16)
         checked(a, name)
+    elif name == "_flock":
+        a.svc(32)
+        checked(a, name)
     elif name == "_fcntl":
+        a.cmp(1, 51)  # F_FULLFSYNC: fsync is what Linux has
+        a.to(name + ".status", "cond", NE)
+        a.svc(82)
+        checked(a, name + ".sync")
+        a.label(name + ".status")
         a.mov(10, 1)
         a.ldr(9, 31)  # the variadic argument
         a.cmp(10, 4)  # F_SETFL
@@ -398,6 +406,8 @@ def stand_ins(imports):
         a.label(name)
         if name.startswith("_pthread_"):
             threads(a, name)
+        elif name == "_flock":
+            sockets(a, name)
         elif name in ("_socket", "_connect", "_accept", "_sendto", "_bind", "_listen", "_getsockname",
                       "_getpeername", "_setsockopt", "_getsockopt", "_poll", "_fcntl"):
             sockets(a, name)

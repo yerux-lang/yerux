@@ -244,8 +244,10 @@ fn format_inst(i: view Inst, full: Bool) -> String {
         if i.d < 0 { return "call f{i.n}({args})" }
         return "v{i.d} = call f{i.n}({args})"
       }
-      if i.d < 0 { return "call_extern e{i.n}({args}) floats=[{i.name}] ret={i.c}" }
-      return "v{i.d} = call_extern e{i.n}({args}) floats=[{i.name}] ret={i.c}"
+      var text = "call_extern e{i.n}({args}) floats=[{i.name}] ret={i.c}"
+      if i.d >= 0 { text = "v{i.d} = {text}" }
+      if i.b < -1 { text = "{text} fixed={-2 - i.b}" }
+      return text
     }
     Loc => { return "loc#{i.n}" }
   }
@@ -443,6 +445,7 @@ fn extern_call(c: mut Cursor, d: Int) -> Inst {
   i.name = c.line.slice(start, c.at)
   expect(c, "] ret=")
   i.c = number(c)
+  if eat(c, " fixed=") { i.b = -2 - number(c) }
   return i
 }
 

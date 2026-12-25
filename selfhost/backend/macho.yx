@@ -20,7 +20,7 @@ pub struct Layout { code: Int, data: Int, globals: Int }
 // ---- what is imported, in the order of the __got slots
 
 fn imports() -> List<String> {
-  let names = String.from("write read exit close openat lseek mmap munmap mprotect clock_gettime nanosleep getpid getcwd strlen chdir mkdirat unlinkat renameat fchmodat faccessat fsync ftruncate arc4random_buf fstatat fstat readlinkat symlinkat linkat __getdirentries64 __error pthread_attr_init pthread_attr_setstacksize pthread_attr_destroy pthread_create pthread_join pthread_mutex_init pthread_mutex_lock pthread_mutex_unlock pthread_cond_init pthread_cond_wait pthread_cond_broadcast socket connect accept sendto bind listen getsockname getpeername setsockopt getsockopt poll fcntl fork execve wait4 kill dup2 pipe signal")
+  let names = String.from("write read exit close openat lseek mmap munmap mprotect clock_gettime nanosleep getpid getcwd strlen chdir mkdirat unlinkat renameat fchmodat faccessat fsync ftruncate arc4random_buf fstatat fstat readlinkat symlinkat linkat __getdirentries64 __error pthread_attr_init pthread_attr_setstacksize pthread_attr_destroy pthread_create pthread_join pthread_mutex_init pthread_mutex_lock pthread_mutex_unlock pthread_cond_init pthread_cond_wait pthread_cond_broadcast socket connect accept sendto bind listen getsockname getpeername setsockopt getsockopt poll fcntl fork execve wait4 kill dup2 pipe signal flock")
   var out = List<String>.new()
   for symbol in names.split(" ") { out.push("_{symbol}") }
   return move out
@@ -37,7 +37,7 @@ fn slot(symbol: view String) -> Int {
 /// Whether a Linux system call (x86-64 number, as the IR has it) has a meaning on macOS here.
 pub fn supports(number: Int) -> Bool {
   for known in [0, 1, 2, 3, 7, 8, 9, 11, 13, 21, 33, 35, 39, 41, 42, 43, 44, 49, 50, 51, 52, 54, 57, 59, 60, 61, 62, 72,
-      74, 77, 79, 80, 82, 83, 84, 86, 87, 88, 89, 90, 217, 228, 231, 257, 263, 271, 293, 318, 332, 1026] {
+      73, 74, 77, 79, 80, 82, 83, 84, 86, 87, 88, 89, 90, 217, 228, 231, 257, 263, 271, 293, 318, 332, 1026] {
     if known == number { return true }
   }
   return false
@@ -55,6 +55,25 @@ const BUCKET_BYTES: Int = 128
 const BUCKETS_AT: Int = 4096
 // what a thread gets, like the main thread
 const THREAD_STACK_64K: Int = 128
+
+// ---- extern functions: their slots follow the ones above
+
+pub const MAX_EXTERNS: Int = 400
+
+/// The offset from `Layout.globals` of the slot of extern function `index`.
+pub fn extern_slot(index: Int) -> Int { return (imports().len() + index) * 8 - PAGE }
+
+// The library of a `link` line, or "" when `libSystem` is it. A Linux soname names the macOS library of the same
+// name: "libz.so.1" is /usr/lib/libz.dylib.
+fn dylib(name: view String) -> String {
+  for part in ["libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "librt.so.1"] {
+    if name == part { return String.new() }
+  }
+  if name.starts_with("/") || name.starts_with("@") { return String.from(name) }
+  let version = name.find(".so")
+  if version > 0 { return "/usr/lib/{name.slice(0, version)}.dylib" }
+  return "/usr/lib/{name}"
+}
 
 // ---- arm64 instructions
 
@@ -302,6 +321,24 @@ fn threads(l: mut Layer) {
   close_case(l, skip)
 }
 
+// fsync: on macOS it only reaches the drive's cache, so ask for F_FULLFSYNC (51), which reaches the medium, and
+// keep fsync for the file systems that do not take it
+fn full_sync(l: mut Layer) {
+  let skip = open_case(l, 82)
+  l.code.push(mov(19, 0))
+  l.code.push(movz(1, 51))
+  call(l, "_fcntl")
+  l.code.push(0x93407c00) // sxtw x0, w0
+  l.code.push(0xb100041f) // cmn x0, #1
+  l.code.push(branch_if(0, 3))
+  l.code.push(movz(0, 0))
+  done(l)
+  l.code.push(mov(0, 19))
+  call(l, "_fsync")
+  result(l, false)
+  close_case(l, skip)
+}
+
 // one handler, entered when x8 is `number` (the AArch64 Linux number); `body` leaves through `done`
 fn open_case(l: mut Layer, number: Int) -> Int {
   l.code.push(compare(8, number))
@@ -334,7 +371,8 @@ fn handlers(l: mut Layer) {
   plain(l, 215, "_munmap", false)
   plain(l, 226, "_mprotect", false)
   plain(l, 101, "_nanosleep", false)
-  plain(l, 82, "_fsync", false)
+  full_sync(l)
+  plain(l, 32, "_flock", false)
   plain(l, 46, "_ftruncate", false)
   plain(l, 49, "_chdir", false)
   var skip = open_case(l, 172)
@@ -1091,11 +1129,21 @@ fn sign(out: mut List<UInt8>, identifier: view String, text_size: Int) {
 }
 
 /// The executable: `code` (entered at its first instruction) and `data`, placed as `layout` says, with `memory` bytes
-/// of zero-filled data at `Layout.globals`.
-pub fn image(code: view List<Int>, data: view List<UInt8>, memory: Int) -> List<UInt8> {
+/// of zero-filled data at `Layout.globals`, the extern functions `externs` and the `link` libraries `links`.
+pub fn image(code: view List<Int>, data: view List<UInt8>, memory: Int, externs: view List<String>,
+    links: view List<String>) -> List<UInt8> {
   let identifier = String.from("yerux.program")
   let symbols_list = imports()
-  let count_imports = symbols_list.len()
+  let count_runtime = symbols_list.len()
+  var all = List<String>.new()
+  for symbol in symbols_list { all.push(String.from(symbol)) }
+  for name in externs { all.push("_{name}") }
+  let count_imports = all.len()
+  var libraries = List<String>.new()
+  for link in links {
+    let library = dylib(link)
+    if library.len() > 0 && !libraries.contains(library) { libraries.push(move library) }
+  }
   let places = layout(code.len(), data.len())
   let code_size = 4 * code.len()
   let data_start = places.data - BASE
@@ -1116,14 +1164,16 @@ pub fn image(code: view List<Int>, data: view List<UInt8>, memory: Int) -> List<
   var symbols = List<UInt8>.new()
   var indirect = List<UInt8>.new()
   for i in 0..count_imports {
-    let symbol = symbols_list.at(i)
+    let symbol = all.at(i)
+    // an extern function is looked for in every loaded library, as the Linux loader does
+    if i == count_runtime { bind.push(0x3e) }
     bind.push(0x40) // symbol name follows
     name(bind, symbol, symbol.len() + 1)
     bind.push(0x90)
     le(symbols, names.len(), 4)
     le(symbols, 1, 1) // external, undefined
     le(symbols, 0, 1)
-    le(symbols, 256, 2) // from library 1
+    le(symbols, if i < count_runtime { 256 } else { 0xfe00 }, 2) // from library 1, or looked up in all of them
     le(symbols, 0, 8)
     le(indirect, i, 4)
     text(names, symbol)
@@ -1180,6 +1230,7 @@ pub fn image(code: view List<Int>, data: view List<UInt8>, memory: Int) -> List<
   var versions = List<Int>.new()
   for value in [2, 0x00010000, 0x00010000] { versions.push(value) } // timestamp, current, compatibility
   path_command(commands, 12, versions, "/usr/lib/libSystem.B.dylib") // LC_LOAD_DYLIB
+  for library in libraries { path_command(commands, 12, versions, library) }
   le(commands, 0x1d, 4) // LC_CODE_SIGNATURE
   le(commands, 16, 4)
   le(commands, signature_at, 4)
@@ -1190,7 +1241,7 @@ pub fn image(code: view List<Int>, data: view List<UInt8>, memory: Int) -> List<
   le(out, 0x0100000c, 4) // arm64
   le(out, 0, 4)
   le(out, 2, 4) // executable
-  le(out, 13, 4)
+  le(out, 13 + libraries.len(), 4)
   le(out, commands.len(), 4)
   le(out, 0x200085, 4) // no undefined symbols, dynamically linked, two-level names, position independent
   le(out, 0, 4)

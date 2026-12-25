@@ -30,7 +30,6 @@ refused() { # status, text in the message, arguments
   [ $got = "$want" ] && grep -q -- "$text" "$T/log" || note "$* (status $got): $(head -3 "$T/log")"
   [ ! -e "$T/no" ] || note "$* wrote a file"
 }
-refused 1 "extern functions on macOS" build tests/conc_ffi_libc.yx --target macos-arm64 -o "$T/no"
 refused 2 "experimental" run tests/macos_hello.yx --target macos-arm64
 refused 2 "experimental" build tests/macos_hello.yx --target macos-arm64 --debug -o "$T/no"
 refused 2 "experimental" build tests/macos_hello.yx --target macos-arm64 --dwarf -o "$T/no"

@@ -1679,6 +1679,50 @@ fn ir_extern_call(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
   }
 }
 
+// Apple arm64: arguments after the fixed ones go on the stack, 8 bytes each, whatever their type. Stack arguments
+// among the fixed ones are packed by their size, which the IR does not say, so those are refused.
+fn ir_extern_call_macos(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
+  let count = i.args.len()
+  if i.n < 0 || i.n >= p.externs.len() || i.name.len() != count { die("invalid extern call in IR", 2) }
+  if count > 4096 { unsupported("more than 4096 call arguments") }
+  let fixed = if i.b < -1 { -2 - i.b } else { count }
+  let outgoing = stack_size(count - fixed)
+  var base = 31
+  if outgoing != 0 {
+    a.code.push(0x910003f1) // mov x17, sp (virtual registers before allocating spills)
+    base = 17
+    adjust_stack(a.code, outgoing, 0xd10003ff)
+  }
+  var fp = 0
+  var gp = 0
+  for k in 0..count {
+    let arg = i.args.at(k)
+    if k >= fixed {
+      load_from(a.code, 9, base, arg)
+      store(a.code, 9, k - fixed)
+    } else if i.name.byte(k) == 49 {
+      if fp == 8 { unsupported("on macOS: more than 8 fixed Float arguments in an extern call") }
+      load_from(a.code, 9, base, arg)
+      a.code.push(0x9e670120 + fp) // fmov dFP, x9
+      fp = fp + 1
+    } else {
+      if gp == 8 { unsupported("on macOS: more than 8 fixed integer arguments in an extern call") }
+      load_from(a.code, gp, base, arg)
+      gp = gp + 1
+    }
+  }
+  a.addresses.push(Address { instruction: a.code.len(), reg: 16, offset: macho.extern_slot(i.n), code: false, global: true })
+  a.code.push(0)
+  a.code.push(0)
+  load_from(a.code, 16, 16, 0)
+  a.code.push(0xd63f0200) // blr x16
+  adjust_stack(a.code, outgoing, 0x910003ff)
+  if i.d >= 0 {
+    if i.c == 1 { a.code.push(0x9e660000) } // fmov x0, d0
+    store(a.code, 0, i.d)
+  }
+}
+
 fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots: view List<Int>, numbers: view List<Int>) {
   match i.kind {
     Loc => {}
@@ -1734,8 +1778,8 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
       ir_call(a, i, p)
     }
     CallExtern => {
-      if a.macos { unsupported("extern functions on macOS") }
-      ir_extern_call(a, i, p)
+      if a.macos { ir_extern_call_macos(a, i, p) }
+      else { ir_extern_call(a, i, p) }
     }
     FnAddr => {
       reserve_address(a, 0, function_label(a, i.n), true)
@@ -1980,8 +2024,9 @@ fn has_workers(p: view ir.Program) -> Bool {
 }
 
 fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool) -> List<UInt8> {
-  if macos && p.externs.len() > 0 { unsupported("extern functions on macOS") }
-  let dynamic = p.externs.len() > 0
+  if macos && p.externs.len() > macho.MAX_EXTERNS { unsupported("on macOS: so many extern functions") }
+  // on macOS every executable is bound by the system loader: the Linux dynamic image is not involved
+  let dynamic = p.externs.len() > 0 && !macos
   let headers = if dynamic { DYNAMIC_HEADERS } else { HEADERS }
   let threaded = has_workers(p)
   let pthreads = if dynamic && threaded { p.externs.len() } else { -1 }
@@ -2139,7 +2184,7 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool) -> 
     a.code.set(fix.instruction, movz(fix.reg, value % 65536))
     a.code.set(fix.instruction + 1, movk(fix.reg, value / 65536, 1))
   }
-  if macos { return macho.image(a.code, a.data, GOT) }
+  if macos { return macho.image(a.code, a.data, GOT, p.externs, p.links) }
   if dynamic { return dynamic_image(p, a.code, a.data, pthreads >= 0) }
   var out = image(a.code, a.data)
   if a.debug { dwarf.append(out, p, a.debug_funcs, BASE + headers, headers, a.code.len() * 4, true) }
