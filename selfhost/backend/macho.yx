@@ -20,7 +20,7 @@ pub struct Layout { code: Int, data: Int, globals: Int }
 // ---- what is imported, in the order of the __got slots
 
 fn imports() -> List<String> {
-  let names = String.from("write read exit close openat lseek mmap munmap mprotect clock_gettime nanosleep getpid getcwd strlen chdir mkdirat unlinkat renameat fchmodat faccessat fsync ftruncate arc4random_buf fstatat fstat readlinkat symlinkat linkat __getdirentries64 __error")
+  let names = String.from("write read exit close openat lseek mmap munmap mprotect clock_gettime nanosleep getpid getcwd strlen chdir mkdirat unlinkat renameat fchmodat faccessat fsync ftruncate arc4random_buf fstatat fstat readlinkat symlinkat linkat __getdirentries64 __error pthread_attr_init pthread_attr_setstacksize pthread_attr_destroy pthread_create pthread_join pthread_mutex_init pthread_mutex_lock pthread_mutex_unlock pthread_cond_init pthread_cond_wait pthread_cond_broadcast")
   var out = List<String>.new()
   for symbol in names.split(" ") { out.push("_{symbol}") }
   return move out
@@ -42,6 +42,19 @@ pub fn supports(number: Int) -> Bool {
   }
   return false
 }
+
+/// Numbers no Linux system call has, for what the threaded runtime asks of `libSystem`.
+pub const SYNC_INIT: Int = 1000
+pub const THREAD_CREATE: Int = 1001
+pub const THREAD_JOIN: Int = 1002
+
+// A futex word sleeps on one of `BUCKETS` pairs of a mutex (at 0) and a condition variable (at 64), chosen by its
+// address. They live in the page of the import slots, `BUCKETS_AT` bytes into it.
+const BUCKETS: Int = 64
+const BUCKET_BYTES: Int = 128
+const BUCKETS_AT: Int = 4096
+// what a thread gets, like the main thread
+const THREAD_STACK_64K: Int = 128
 
 // ---- arm64 instructions
 
@@ -172,6 +185,112 @@ fn unlink_result(l: mut Layer) {
   done(l)
 }
 
+// reg = the address of the first bucket
+fn buckets(l: mut Layer, reg: Int) {
+  l.fixups.push(Fixup { instruction: l.start + l.code.len(), reg: reg, offset: BUCKETS_AT - PAGE })
+  l.code.push(0)
+  l.code.push(0)
+}
+
+fn sync_init(l: mut Layer) {
+  let skip = open_case(l, SYNC_INIT)
+  buckets(l, 19)
+  l.code.push(0xd10043ff) // sub sp, sp, #16: how many are left
+  l.code.push(movz(9, BUCKETS))
+  l.code.push(str(9, 31, 0))
+  let next = l.code.len()
+  l.code.push(mov(0, 19))
+  l.code.push(movz(1, 0))
+  call(l, "_pthread_mutex_init")
+  l.code.push(add_imm(0, 19, 64))
+  l.code.push(movz(1, 0))
+  call(l, "_pthread_cond_init")
+  l.code.push(add_imm(19, 19, BUCKET_BYTES))
+  l.code.push(ldr(9, 31, 0))
+  l.code.push(0xf1000529) // subs x9, x9, #1
+  l.code.push(str(9, 31, 0))
+  l.code.push(branch_if(1, next - l.code.len()))
+  l.code.push(0x910043ff) // add sp, sp, #16
+  l.code.push(movz(0, 0))
+  done(l)
+  close_case(l, skip)
+}
+
+// futex(word, operation, value): 129 wakes, anything else sleeps while the word holds `value`. The waker changes the
+// word before it takes the mutex, so no wake-up is lost; extra ones are allowed, every sleeper checks again.
+fn futex(l: mut Layer) {
+  let skip = open_case(l, 98)
+  l.code.push(mov(19, 0))
+  buckets(l, 10)
+  l.code.push(0xd3421c09) // ubfx x9, x0, #2, #6
+  l.code.push(0x8b091d49) // add x9, x10, x9, lsl #7
+  l.code.push(0xd10043ff) // sub sp, sp, #16: the bucket; the saved x1 and x2 are now at 32 and 40
+  l.code.push(str(9, 31, 0))
+  l.code.push(str(31, 31, 8)) // the result
+  l.code.push(mov(0, 9))
+  call(l, "_pthread_mutex_lock")
+  l.code.push(ldr(9, 31, 32))
+  l.code.push(skip_unless(9, 0))
+  let wake = l.code.len()
+  l.code.push(0)
+  l.code.push(0xb9400269) // ldr w9, [x19]
+  l.code.push(ldr(10, 31, 40))
+  l.code.push(0x6b0a013f) // cmp w9, w10
+  let changed = l.code.len()
+  l.code.push(0)
+  l.code.push(ldr(1, 31, 0))
+  l.code.push(add_imm(0, 1, 64))
+  call(l, "_pthread_cond_wait")
+  let woken = l.code.len()
+  l.code.push(0)
+  l.code.set(wake, branch(l.code.len() - wake))
+  l.code.push(ldr(9, 31, 0))
+  l.code.push(add_imm(0, 9, 64))
+  call(l, "_pthread_cond_broadcast")
+  let broadcast = l.code.len()
+  l.code.push(0)
+  l.code.set(changed, branch_if(1, l.code.len() - changed))
+  l.code.push(0x92800149) // movn x9, #10: -EAGAIN, the word no longer holds the value
+  l.code.push(str(9, 31, 8))
+  l.code.set(broadcast, branch(l.code.len() - broadcast))
+  l.code.set(woken, branch(l.code.len() - woken))
+  l.code.push(ldr(0, 31, 0))
+  call(l, "_pthread_mutex_unlock")
+  l.code.push(ldr(0, 31, 8))
+  l.code.push(0x910043ff) // add sp, sp, #16
+  done(l)
+  close_case(l, skip)
+}
+
+// The results are the error numbers of the pthread functions, 0 for success.
+fn threads(l: mut Layer) {
+  // create(handle, -, start, argument)
+  var skip = open_case(l, THREAD_CREATE)
+  l.code.push(mov(19, 0))
+  l.code.push(0xd10143ff) // sub sp, sp, #80: the attributes; the saved x2 and x3 are now at 104 and 112
+  l.code.push(add_imm(0, 31, 0))
+  call(l, "_pthread_attr_init")
+  l.code.push(add_imm(0, 31, 0))
+  l.code.push(0xd2a00001 + THREAD_STACK_64K * 32) // movz x1, #THREAD_STACK_64K, lsl #16
+  call(l, "_pthread_attr_setstacksize")
+  l.code.push(mov(0, 19))
+  l.code.push(add_imm(1, 31, 0))
+  l.code.push(ldr(2, 31, 104))
+  l.code.push(ldr(3, 31, 112))
+  call(l, "_pthread_create")
+  l.code.push(mov(19, 0))
+  l.code.push(add_imm(0, 31, 0))
+  call(l, "_pthread_attr_destroy")
+  l.code.push(mov(0, 19))
+  l.code.push(0x910143ff) // add sp, sp, #80
+  done(l)
+  close_case(l, skip)
+  skip = open_case(l, THREAD_JOIN)
+  call(l, "_pthread_join")
+  done(l)
+  close_case(l, skip)
+}
+
 // one handler, entered when x8 is `number` (the AArch64 Linux number); `body` leaves through `done`
 fn open_case(l: mut Layer, number: Int) -> Int {
   l.code.push(compare(8, number))
@@ -218,11 +337,9 @@ fn handlers(l: mut Layer) {
     l.code.push(0xd4200000)
     close_case(l, leave)
   }
-  // futex: there is one thread, so nothing to wake and no reason to sleep
-  skip = open_case(l, 98)
-  l.code.push(movz(0, 0))
-  done(l)
-  close_case(l, skip)
+  sync_init(l)
+  futex(l)
+  threads(l)
   // CLOCK_MONOTONIC is 1 on Linux and 6 on macOS
   skip = open_case(l, 113)
   l.code.push(compare(0, 1))

@@ -135,13 +135,119 @@ def translate_bits(a, source, target, pairs, name):
         a.label("%s.bit%d" % (name, mac))
 
 
+def futex(a, address, operation, value):
+    """futex(address register, operation, value register); x0..x5 and x8 are used."""
+    a.mov(0, address)
+    a.constant(1, operation)
+    a.mov(2, value)
+    a.constant(3, 0)
+    a.svc(98)
+
+
+def lock_word(a, name, reg):
+    """Take the lock whose word `reg` points to (0 free, 1 taken); x6..x8 and x0..x3 are used."""
+    a.label(name + ".take")
+    a.emit(0x885FFC00 | reg << 5 | 6)  # ldaxr w6, [reg]
+    a.to(name + ".free", "cbz", 6)
+    a.constant(7, 1)
+    futex(a, reg, 0, 7)
+    a.to(name + ".take", "b")
+    a.label(name + ".free")
+    a.constant(7, 1)
+    a.emit(0x8806FC00 | reg << 5 | 7)  # stlxr w6, w7, [reg]
+    a.to(name + ".taken", "cbz", 6)
+    a.to(name + ".take", "b")
+    a.label(name + ".taken")
+
+
+def threads(a, name):
+    """pthread stand-ins: a thread is a `clone` whose id word the kernel clears when it ends; a mutex is a futex word
+    and a condition variable a counter of broadcasts. x9..x15 keep values over the system calls."""
+    if name in ("_pthread_attr_init", "_pthread_attr_destroy", "_pthread_mutex_init", "_pthread_cond_init"):
+        a.str(31, 0, 0)
+        a.constant(0, 0)
+    elif name == "_pthread_attr_setstacksize":
+        a.str(1, 0, 0)
+        a.constant(0, 0)
+    elif name == "_pthread_mutex_lock":
+        a.mov(9, 0)
+        lock_word(a, name, 9)
+        a.constant(0, 0)
+    elif name == "_pthread_mutex_unlock":
+        a.mov(9, 0)
+        a.emit(0x889FFC1F | 9 << 5)  # stlr wzr, [x9]
+        a.constant(10, 1)
+        futex(a, 9, 1, 10)
+        a.constant(0, 0)
+    elif name == "_pthread_cond_wait":
+        a.mov(9, 0)
+        a.mov(10, 1)
+        a.ldr(11, 9, 0, 4)
+        a.emit(0x889FFC1F | 10 << 5)
+        a.constant(12, 1)
+        futex(a, 10, 1, 12)
+        futex(a, 9, 0, 11)
+        lock_word(a, name, 10)
+        a.constant(0, 0)
+    elif name == "_pthread_cond_broadcast":
+        a.mov(9, 0)
+        a.label(name + ".count")
+        a.emit(0x885FFC00 | 9 << 5 | 6)  # ldaxr w6, [x9]
+        a.add(6, 6, 1)
+        a.emit(0x8807FC00 | 9 << 5 | 6)  # stlxr w7, w6, [x9]
+        a.emit(0x35000000 | (-3 & 0x7FFFF) << 5 | 7)  # cbnz w7: try again
+        a.constant(10, 0x7FFFFFFF)
+        futex(a, 9, 1, 10)
+        a.constant(0, 0)
+    elif name == "_pthread_create":
+        a.mov(9, 0)  # handle
+        a.mov(12, 2)  # start
+        a.mov(13, 3)  # argument
+        a.ldr(14, 1)  # stack size
+        a.constant(0, 0)
+        a.mov(1, 14)
+        a.constant(2, 3)
+        a.constant(3, 0x22)
+        a.emit(0x92800004)
+        a.constant(5, 0)
+        a.svc(222)
+        a.mov(15, 0)  # the mapping: its first word is the thread id, the top its stack
+        a.str(15, 9)
+        a.constant(0, 0x350F00)
+        a.add_reg(1, 15, 14)
+        a.mov(2, 15)
+        a.constant(3, 0)
+        a.mov(4, 15)
+        a.svc(220)
+        a.to(name + ".child", "cbz", 0)
+        a.constant(0, 0)
+        leave(a)
+        a.label(name + ".child")
+        a.mov(0, 13)
+        a.emit(0xD63F0000 | 12 << 5)  # blr x12
+        a.constant(0, 0)
+        a.svc(93)
+    elif name == "_pthread_join":
+        a.mov(9, 0)
+        a.label(name + ".wait")
+        a.ldr(10, 9, 0, 4)
+        a.to(name + ".joined", "cbz", 10)
+        futex(a, 9, 0, 10)
+        a.to(name + ".wait", "b")
+        a.label(name + ".joined")
+        a.constant(0, 0)
+    leave(a)
+
+
 def stand_ins(imports):
     a = Asm()
     plain = {"_write": 64, "_read": 63, "_close": 57, "_lseek": 62, "_munmap": 215, "_mprotect": 226,
              "_nanosleep": 101, "_fsync": 82, "_ftruncate": 46, "_chdir": 49, "_getpid": 172}
     for name in imports:
         a.label(name)
-        if name in plain:
+        if name.startswith("_pthread_"):
+            threads(a, name)
+        elif name in plain:
             a.svc(plain[name])
             checked(a, name)
         elif name == "_exit":

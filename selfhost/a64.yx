@@ -542,11 +542,11 @@ fn check_double_panic(a: mut Asm) {
 }
 
 // a thread that can recover does not return: its capture buffer, if any, gets the position (`length` bytes at `start`
-// of the data) after the message, and it unwinds
-fn try_recover(a: mut Asm, start: Int, length: Int) {
+// of the data, or with `caller` the line of the caller of a library function) after the message, and it unwinds
+fn try_recover(a: mut Asm, start: Int, length: Int, caller: Bool) {
   load_from(a.code, 15, 19, THREAD_RECOVERY)
   a.code.push(0xf10005ff) // cmp x15, #1
-  if a.sink < 0 || length == 0 {
+  if a.sink < 0 || (length == 0 && !caller) {
     jump_if(a, 0, a.thread_recover)
     return
   }
@@ -558,19 +558,22 @@ fn try_recover(a: mut Asm, start: Int, length: Int) {
   jump_if(a, 0, none)
   load_from(a.code, 14, 15, 0)
   store_at(a.code, 14, 15, 1) // the message ends here
-  address(a, 1, start)
-  constant(a.code, 2, length)
-  emit_write(a, 2)
+  if caller { write_caller_line(a) }
+  else {
+    address(a, 1, start)
+    constant(a.code, 2, length)
+    emit_write(a, 2)
+  }
   bind(a, none)
   jump(a, a.thread_recover)
   bind(a, fatal)
 }
 
 // `try_recover` for a position that is not yet in the data segment
-fn try_recover_at(a: mut Asm, position: view String) {
+fn try_recover_at(a: mut Asm, position: view String, caller: Bool) {
   var start = 0
   if a.sink >= 0 { start = data_string(a, position) }
-  try_recover(a, start, position.len())
+  try_recover(a, start, position.len(), caller)
 }
 
 fn write_literal(a: mut Asm, fd: Int, text: view String) {
@@ -841,7 +844,8 @@ fn runtime_threads(a: mut Asm, p: view ir.Program) {
   let worker_exit = label(a)
   let wait = label(a)
   let joined = label(a)
-  let pthreads = a.pthreads >= 0
+  // macOS always starts threads through `libSystem`, by way of its system call layer
+  let pthreads = a.pthreads >= 0 || a.macos
   let mapping = if pthreads { THREAD_PAGE } else { THREAD_MAPPING }
 
   // Static workers use the top of this mapping as their stack. With libc,
@@ -874,7 +878,8 @@ fn runtime_threads(a: mut Asm, p: view ir.Program) {
     a.code.push(movz(1, 0))
     reserve_address(a, 2, child, true)
     mov(a.code, 3, 9)
-    call_import(a.code, a.pthreads + 1)
+    if a.macos { svc(a.code, macho.THREAD_CREATE) }
+    else { call_import(a.code, a.pthreads + 1) }
     load(a.code, 9, 0)
     a.code.push(0x7100001f) // cmp w0, #0 (native int result)
     jump_if(a, 1, unmap)
@@ -968,7 +973,8 @@ fn runtime_threads(a: mut Asm, p: view ir.Program) {
     store(a.code, 30, 1)
     load_from(a.code, 0, 0, 0)
     a.code.push(movz(1, 0)) // Yerux saves the result in its control block
-    call_import(a.code, a.pthreads + 2)
+    if a.macos { svc(a.code, macho.THREAD_JOIN) }
+    else { call_import(a.code, a.pthreads + 2) }
     a.code.push(0x7100001f) // cmp w0, #0 (native int result)
     panic_if(a, 1, "could not join thread", p, 0)
     load(a.code, 9, 0)
@@ -1160,7 +1166,7 @@ fn interval_panic(a: mut Asm, low: Int, high: Int, p: view ir.Program, loc: Int)
   let position = panic_position(p, loc)
   write_literal(a, 2, " not in {low}..{high}\n")
   unlock_print(a)
-  try_recover_at(a, position)
+  try_recover_at(a, position, false)
   write_literal(a, 2, position)
   emit_exit(a.code, 101)
   bind(a, valid)
@@ -1751,8 +1757,8 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
     Syscall => { ir_syscall(a, i, numbers) }
     Atomic => { atomic(a, i) }
     Thread => {
-      // There is one thread: sleeping on a word that still holds the value would never end
-      if a.macos && i.name == "Park" && i.args.len() == 2 {
+      // With one thread only, sleeping on a word that still holds the value would never end
+      if a.macos && !a.threaded && i.name == "Park" && i.args.len() == 2 {
         load(a.code, 0, i.args.at(0))
         load(a.code, 1, i.args.at(1))
         a.code.push(0xb9400002) // ldr w2, [x0]
@@ -1846,7 +1852,7 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
       let position = if a.macos && a.lib { String.new() } else { panic_position(p, loc) }
       write_literal(a, 2, "\n")
       unlock_print(a)
-      try_recover_at(a, position)
+      try_recover_at(a, position, a.macos && a.lib)
       write_literal(a, 2, position)
       if a.macos && a.lib { write_caller_line(a) }
       emit_exit(a.code, 101)
@@ -1975,7 +1981,6 @@ fn has_workers(p: view ir.Program) -> Bool {
 
 fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool) -> List<UInt8> {
   if macos && p.externs.len() > 0 { unsupported("extern functions on macOS") }
-  if macos && has_workers(p) { unsupported("threads on macOS") }
   let dynamic = p.externs.len() > 0
   let headers = if dynamic { DYNAMIC_HEADERS } else { HEADERS }
   let threaded = has_workers(p)
@@ -2017,7 +2022,10 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool) -> 
   a.heap_lock = label(a)
   a.heap_unlock = label(a)
   if pthreads >= 0 { mov(a.code, 5, 0) } // loader finalizer
-  if macos { macho.entry_block(a.code) }
+  if macos {
+    macho.entry_block(a.code)
+    svc(a.code, macho.SYNC_INIT)
+  }
   data_address(a, 0, DATA)
   a.code.push(0x910003e1) // mov x1, sp (kernel argument and environment block)
   a.code.push(0xf9000001) // str x1, [x0]
@@ -2076,7 +2084,7 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool) -> 
     }
     unlock_print(a)
     let position = a.panics.at(i).position
-    try_recover(a, start + length, position)
+    try_recover(a, start + length, position, caller)
     if caller { write_caller_line(a) }
     else if position > 0 {
       address(a, 1, start + length)
