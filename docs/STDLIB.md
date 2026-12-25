@@ -770,7 +770,7 @@ Rules that follow from the language and apply to the calls below:
 - Function arguments are `view fn(..)`: write the closure in place (`|x: view Int| -> Int { return x + 1 }`) or pass a variable holding a function; it may capture local variables.
 - Offsets are byte offsets and always on character boundaries.
 
-**Index** (all 39 modules of `stdlib/std/`; each one is a file of Yerux):
+**Index** (all 40 modules of `stdlib/std/`; each one is a file of Yerux):
 
 | Module | What | Detailed reference |
 |---|---|---|
@@ -784,7 +784,7 @@ Rules that follow from the language and apply to the calls below:
 | `std.regex`, `std.csv`, `std.toml` | bounded ASCII regex, RFC 4180 CSV, manifest-style TOML | below, [REGEX_CSV_TOML.md](REGEX_CSV_TOML.md) |
 | `std.json` | JSON reader and writer over a `Value` enum | below |
 | `std.args`, `std.cli`, `std.env`, `std.io` | command line, subcommands/flags/help, environment, raw I/O and `IoError` | below, [STDLIB_IO.md](STDLIB_IO.md) |
-| `std.fs`, `std.path`, `std.time` | files and directories, path strings, `Duration`/clocks/calendar | below, [STDLIB_IO.md](STDLIB_IO.md), [STDLIB_SYSTEM.md](STDLIB_SYSTEM.md) |
+| `std.fs`, `std.path`, `std.time` | files and directories, path strings, `Duration`/clocks/calendar; time zones (experimental) | below, [STDLIB_IO.md](STDLIB_IO.md), [STDLIB_SYSTEM.md](STDLIB_SYSTEM.md), [STDLIB_TIME.md](STDLIB_TIME.md) |
 | `std.process` | run and control child processes, pipes, signals | [STDLIB_PROCESS.md](STDLIB_PROCESS.md) |
 | `std.net`, `std.http` | blocking TCP sockets; small HTTP/1.1 client over them | [NET.md](NET.md), [HTTP.md](HTTP.md) |
 
@@ -799,6 +799,7 @@ Rules that follow from the language and apply to the calls below:
 | `std.kv` | persistent string/int/bool store in one file (atomic updates, single writer) | [STDLIB_KV.md](STDLIB_KV.md) |
 | `std.compress` | gzip (`gzip`/`gunzip`) and run-length encoding (`compress`/`decompress`) | [STDLIB_COMPRESS.md](STDLIB_COMPRESS.md) |
 | `std.sql` | embedded SQL database in one file (experimental; not the SQLite format) | [STDLIB_SQL.md](STDLIB_SQL.md) |
+| `std.archive` | tar and ZIP in memory, with limits against hostile archives (experimental) | [STDLIB_ARCHIVE.md](STDLIB_ARCHIVE.md) |
 
 ### `std.sql`
 

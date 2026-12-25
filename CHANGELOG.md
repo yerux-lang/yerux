@@ -4,6 +4,11 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Experimental: time zones in `std.time` (`load_zone` from `/usr/share/zoneinfo`, TZif and POSIX rules, local time
+  with offsets and daylight saving; docs/STDLIB_TIME.md).
+- Experimental: `std.archive`, tar and ZIP with limits against hostile archives (docs/STDLIB_ARCHIVE.md), and
+  `std.compress.deflate`/`inflate`.
+
 ## 3.4.0
 
 - Debugging: `--debug` and `--dwarf` on AArch64 now write function symbols, `.yx` lines and an unwind table, and

@@ -1,0 +1,535 @@
+// std.archive (experimental): tar and ZIP, read from and written to bytes in memory (docs/STDLIB_ARCHIVE.md).
+//
+//   import std.archive     then      var out = archive.zip_write(entries)?
+//                                    for entry in archive.zip_read(bytes)? { ... }
+//
+// Reading never touches the file system and treats the input as hostile: names that would leave the folder they
+// are unpacked into are refused, as are links, devices and archives over the limits. A `String` here holds bytes.
+import std.compress
+import std.hash
+import std.time
+
+/// One file or directory of an archive. A directory has no data.
+pub struct Entry {
+  name: String,
+  is_dir: Bool,
+  data: String,
+  /// the permission bits
+  mode: Int,
+  /// seconds since 1970, UTC
+  mtime: Int,
+}
+
+derive Clone for Entry
+
+/// What reading may cost. `ratio` bounds how many times a ZIP entry over 1 MiB may grow when inflated.
+pub struct Limits {
+  entries: Int,
+  entry_bytes: Int,
+  total_bytes: Int,
+  ratio: Int,
+}
+
+/// 10000 entries, 64 MiB each, 256 MiB together, inflating at most 200 times.
+pub fn limits() -> Limits {
+  return Limits { entries: 10000, entry_bytes: 67108864, total_bytes: 268435456, ratio: 200 }
+}
+
+pub fn file(name: view String, data: view String) -> Entry {
+  return Entry { name: name.clone(), is_dir: false, data: data.clone(), mode: 420, mtime: 0 }
+}
+
+pub fn directory(name: view String) -> Entry {
+  return Entry { name: name.clone(), is_dir: true, data: String.new(), mode: 493, mtime: 0 }
+}
+
+/// Whether a name stays inside the folder it is unpacked into: relative, "/" between parts, and no empty, "." or
+/// ".." part, backslash, NUL or drive letter.
+pub fn safe_name(name: view String) -> Bool {
+  if name.is_empty() || name.len() > 4096 || name.byte(0) == 47 { return false }
+  if name.len() > 1 && name.byte(1) == 58 { return false }
+  var start = 0
+  for i in 0..name.len() + 1 {
+    var b = 47
+    if i < name.len() { b = name.byte(i) }
+    if b == 0 || b == 92 { return false }
+    if b != 47 { continue }
+    let size = i - start
+    if size == 0 { return false }
+    if size == 1 && name.byte(start) == 46 { return false }
+    if size == 2 && name.byte(start) == 46 && name.byte(start + 1) == 46 { return false }
+    start = i + 1
+  }
+  return true
+}
+
+fn bytes(from: view String, start: Int, end: Int) -> String {
+  var out = String.new()
+  out.push_slice(from, start, end)
+  return move out
+}
+
+// The name as stored by the readers: without "./" in front or "/" behind.
+fn plain_name(raw: view String) -> String {
+  var start = 0
+  while raw.len() - start >= 2 && raw.byte(start) == 46 && raw.byte(start + 1) == 47 { start = start + 2 }
+  var end = raw.len()
+  if end > start && raw.byte(end - 1) == 47 { end = end - 1 }
+  return bytes(raw, start, end)
+}
+
+struct Gathered { entries: List<Entry>, seen: Set<String>, total: Int }
+
+fn gathered() -> Gathered {
+  return Gathered { entries: List<Entry>.new(), seen: Set<String>.new(), total: 0 }
+}
+
+// check a name and the declared size before any data is produced
+fn admit(all: mut Gathered, bounds: view Limits, name: view String, size: Int) -> Result<Int, String> {
+  if !safe_name(name) { return Err("unsafe name in the archive: {name}") }
+  if all.seen.contains(name) { return Err("name twice in the archive: {name}") }
+  if all.entries.len() >= bounds.entries { return Err("too many entries") }
+  if size < 0 || size > bounds.entry_bytes { return Err("entry too large: {name}") }
+  if size > bounds.total_bytes - all.total { return Err("archive too large when unpacked") }
+  all.seen.insert(name.clone())
+  all.total = all.total + size
+  return Ok(0)
+}
+
+fn writable(entries: view List<Entry>) -> Result<Int, String> {
+  var seen = Set<String>.new()
+  for i in 0..entries.len() {
+    let entry = entries.at(i)
+    if !safe_name(entry.name) { return Err("unsafe name: {entry.name}") }
+    if seen.contains(entry.name) { return Err("name twice: {entry.name}") }
+    if entry.is_dir && !entry.data.is_empty() { return Err("a directory has no data: {entry.name}") }
+    seen.insert(entry.name.clone())
+  }
+  return Ok(0)
+}
+
+// ───────────────────────── tar (ustar, pax and GNU long names) ─────────────────────────
+
+fn zero_block(data: view String, at: Int) -> Bool {
+  for i in at..at + 512 {
+    if data.byte(i) != 0 { return false }
+  }
+  return true
+}
+
+// the text of a field: up to its first NUL
+fn field(data: view String, at: Int, width: Int) -> String {
+  var end = at
+  while end < at + width && data.byte(end) != 0 { end = end + 1 }
+  return bytes(data, at, end)
+}
+
+// an octal number padded with spaces or NULs; -1 for anything else
+fn octal(data: view String, at: Int, width: Int) -> Int {
+  var i = at
+  let end = at + width
+  while i < end && data.byte(i) == 32 { i = i + 1 }
+  var value = 0
+  while i < end && data.byte(i) >= 48 && data.byte(i) <= 55 {
+    value = value * 8 + data.byte(i) - 48
+    i = i + 1
+  }
+  while i < end {
+    if data.byte(i) != 32 && data.byte(i) != 0 { return -1 }
+    i = i + 1
+  }
+  return value
+}
+
+fn checksum(data: view String, at: Int) -> Int {
+  var sum = 0
+  for i in 0..512 {
+    if i >= 148 && i < 156 { sum = sum + 32 } else { sum = sum + data.byte(at + i) }
+  }
+  return sum
+}
+
+struct Pax { path: String, size: Int }
+
+// records "length key=value\n"; only `path` and `size` change how an entry is read
+fn pax_records(data: view String) -> Result<Pax, String> {
+  var out = Pax { path: String.new(), size: -1 }
+  var at = 0
+  while at < data.len() {
+    var length = 0
+    var i = at
+    while i < data.len() && data.byte(i) >= 48 && data.byte(i) <= 57 && length < 10000000 {
+      length = length * 10 + data.byte(i) - 48
+      i = i + 1
+    }
+    if i >= data.len() || data.byte(i) != 32 || length <= i - at + 1 || length > data.len() - at || data.byte(at + length - 1) != 10 {
+      return Err(String.from("bad pax header"))
+    }
+    let record = bytes(data, i + 1, at + length - 1)
+    if record.starts_with("path=") {
+      out.path = bytes(record, 5, record.len())
+    } else if record.starts_with("size=") {
+      var number = 0
+      let digits = bytes(record, 5, record.len())
+      if !digits.parse_int(number) || number < 0 { return Err(String.from("bad pax size")) }
+      out.size = number
+    }
+    at = at + length
+  }
+  return Ok(move out)
+}
+
+/// The entries of a tar archive, with the default limits.
+pub fn tar_read(data: view String) -> Result<List<Entry>, String> {
+  let bounds = limits()
+  return tar_read_with(data, bounds)
+}
+
+/// The entries of a tar archive. Links, devices and other special entries are an error.
+pub fn tar_read_with(data: view String, bounds: view Limits) -> Result<List<Entry>, String> {
+  var all = gathered()
+  var at = 0
+  var long_name = String.new()
+  var long_size = -1
+  var headers = 0
+  while true {
+    if at + 512 > data.len() { return Err(String.from("truncated tar archive")) }
+    if zero_block(data, at) { break }
+    if octal(data, at + 148, 8) != checksum(data, at) { return Err(String.from("tar header checksum does not match")) }
+    headers = headers + 1
+    if headers > bounds.entries * 3 { return Err(String.from("too many entries")) }
+    let kind = data.byte(at + 156)
+    var size = octal(data, at + 124, 12)
+    if size < 0 { return Err(String.from("bad size in a tar header")) }
+    let meta = kind == 120 || kind == 103 || kind == 76
+    if !meta && long_size >= 0 { size = long_size }
+    let start = at + 512
+    if size > data.len() - start { return Err(String.from("truncated tar archive")) }
+    let next = start + (size + 511) / 512 * 512
+    if meta {
+      if size > 65536 { return Err(String.from("tar extended header too large")) }
+      let body = bytes(data, start, start + size)
+      if kind == 76 {
+        long_name = field(body, 0, body.len())
+      } else if kind == 120 {
+        let records = pax_records(body)?
+        if !records.path.is_empty() { long_name = records.path.clone() }
+        long_size = records.size
+      }
+      at = next
+      continue
+    }
+    var raw = long_name.clone()
+    if raw.is_empty() {
+      raw = field(data, at, 100)
+      if field(data, at + 257, 6).eq("ustar") && data.byte(at + 345) != 0 {
+        let prefix = field(data, at + 345, 155)
+        raw = "{prefix}/{raw}"
+      }
+    }
+    long_name = String.new()
+    long_size = -1
+    at = next
+    let is_dir = kind == 53
+    if !is_dir && kind != 48 && kind != 0 { return Err("links and special files are refused: {raw}") }
+    if is_dir && size != 0 { return Err(String.from("a tar directory has data")) }
+    // "./" itself, as written by packing the current folder
+    if is_dir && (raw.eq("./") || raw.eq(".")) { continue }
+    let name = plain_name(raw)
+    let _ = admit(all, bounds, name, size)?
+    var mode = octal(data, start - 512 + 100, 8)
+    if mode < 0 { mode = 420 }
+    var mtime = octal(data, start - 512 + 136, 12)
+    if mtime < 0 { mtime = 0 }
+    all.entries.push(Entry { name: move name, is_dir: is_dir, data: bytes(data, start, start + size), mode: mode % 4096, mtime: mtime })
+  }
+  return Ok(all.entries.clone())
+}
+
+fn pad(out: mut String, count: Int) {
+  for i in 0..count { out.push_byte(0) }
+}
+
+fn put_text(out: mut String, text: view String, width: Int) {
+  out.push_str(text)
+  pad(out, width - text.len())
+}
+
+fn put_octal(out: mut String, value: Int, width: Int) {
+  var digits = List<Int>.new()
+  var rest = value
+  for i in 0..width - 1 {
+    digits.push(rest % 8)
+    rest = rest / 8
+  }
+  for i in 0..width - 1 { out.push_byte(48 + digits.at(width - 2 - i)) }
+  out.push_byte(0)
+}
+
+fn tar_header(out: mut String, name: view String, prefix: view String, size: Int, mode: Int, mtime: Int, kind: Int) {
+  var head = String.new()
+  put_text(head, name, 100)
+  put_octal(head, mode, 8)
+  put_octal(head, 0, 8)
+  put_octal(head, 0, 8)
+  put_octal(head, size, 12)
+  put_octal(head, mtime, 12)
+  for i in 0..8 { head.push_byte(32) }
+  head.push_byte(kind)
+  pad(head, 100)
+  head.push_str("ustar")
+  head.push_byte(0)
+  head.push_str("00")
+  pad(head, 32 + 32 + 8 + 8)
+  put_text(head, prefix, 155)
+  pad(head, 12)
+  let sum = checksum(head, 0)
+  out.push_slice(head, 0, 148)
+  put_octal(out, sum, 7)
+  out.push_byte(32)
+  out.push_slice(head, 156, 512)
+}
+
+fn padded(out: mut String, data: view String) {
+  out.push_slice(data, 0, data.len())
+  pad(out, (512 - data.len() % 512) % 512)
+}
+
+// a pax record counts itself in its own length
+fn pax_record(key: view String, value: view String) -> String {
+  let body = " {key}={value}\n"
+  var length = body.len() + 1
+  while "{length}".len() + body.len() != length { length = "{length}".len() + body.len() }
+  return "{length}{body}"
+}
+
+/// A tar archive (ustar; a pax header for a name that does not fit). Owners are written as 0.
+pub fn tar_write(entries: view List<Entry>) -> Result<String, String> {
+  let _ = writable(entries)?
+  var out = String.new()
+  for i in 0..entries.len() {
+    let entry = entries.at(i)
+    var name = entry.name.clone()
+    if entry.is_dir { name.push_byte(47) }
+    // the sizes of an octal field
+    if entry.data.len() > 8589934591 || entry.mtime < 0 || entry.mtime > 8589934591 || entry.mode < 0 || entry.mode > 4095 {
+      return Err("size, time or mode out of range: {entry.name}")
+    }
+    var kind = 48
+    if entry.is_dir { kind = 53 }
+    if name.len() > 100 {
+      let record = pax_record(String.from("path"), name)
+      let extended = String.from("pax")
+      let none = String.new()
+      tar_header(out, extended, none, record.len(), 420, 0, 120)
+      padded(out, record)
+      name = bytes(name, 0, 100)
+    }
+    let none = String.new()
+    tar_header(out, name, none, entry.data.len(), entry.mode, entry.mtime, kind)
+    padded(out, entry.data)
+  }
+  pad(out, 1024)
+  return Ok(move out)
+}
+
+// ───────────────────────── ZIP (stored and deflate, no ZIP64 or encryption) ─────────────────────────
+
+fn le16(data: view String, at: Int) -> Int {
+  return data.byte(at) + data.byte(at + 1) * 256
+}
+
+fn le32(data: view String, at: Int) -> Int {
+  return le16(data, at) + le16(data, at + 2) * 65536
+}
+
+fn signed(data: view String, at: Int, third: Int, fourth: Int) -> Bool {
+  return data.byte(at) == 80 && data.byte(at + 1) == 75 && data.byte(at + 2) == third && data.byte(at + 3) == fourth
+}
+
+// the end of central directory record, the last thing before its comment
+fn directory_end(data: view String) -> Int {
+  var at = data.len() - 22
+  let least = data.len() - 22 - 65535
+  while at >= 0 && at >= least {
+    if signed(data, at, 5, 6) && at + 22 + le16(data, at + 20) == data.len() { return at }
+    at = at - 1
+  }
+  return -1
+}
+
+fn dos_time(date: Int, clock: Int) -> Int {
+  let parsed = time.utc(1980 + date / 512, date / 32 % 16, date % 32, clock / 2048, clock / 32 % 64, clock % 32 * 2)
+  match parsed {
+    Ok(moment) => { return time.to_unix(moment) }
+    Err(_) => { return 0 }
+  }
+}
+
+/// The entries of a ZIP archive, with the default limits.
+pub fn zip_read(data: view String) -> Result<List<Entry>, String> {
+  let bounds = limits()
+  return zip_read_with(data, bounds)
+}
+
+/// The entries of a ZIP archive, checked against their CRC-32. The central directory is what counts, and the
+/// local headers must agree with it on the names; entries may not overlap.
+pub fn zip_read_with(data: view String, bounds: view Limits) -> Result<List<Entry>, String> {
+  let end = directory_end(data)
+  if end < 0 { return Err(String.from("not a zip archive")) }
+  let count = le16(data, end + 10)
+  let size = le32(data, end + 12)
+  let first = le32(data, end + 16)
+  if le16(data, end + 4) != 0 || le16(data, end + 6) != 0 || le16(data, end + 8) != count {
+    return Err(String.from("zip archives in parts are not supported"))
+  }
+  if count == 65535 || size == 4294967295 || first == 4294967295 { return Err(String.from("zip64 is not supported")) }
+  if count > bounds.entries { return Err(String.from("too many entries")) }
+  if first + size > end { return Err(String.from("bad zip central directory")) }
+  var all = gathered()
+  // where each entry begins and ends, to refuse entries that share bytes
+  var spans = List<Int>.new()
+  var ends = List<Int>.new()
+  var at = first
+  for i in 0..count {
+    if at + 46 > first + size || !signed(data, at, 1, 2) { return Err(String.from("bad zip central directory")) }
+    let made_by = le16(data, at + 4)
+    let flags = le16(data, at + 8)
+    let method = le16(data, at + 10)
+    let clock = le16(data, at + 12)
+    let date = le16(data, at + 14)
+    let crc = le32(data, at + 16)
+    let packed = le32(data, at + 20)
+    let unpacked = le32(data, at + 24)
+    let name_length = le16(data, at + 28)
+    let attributes = le32(data, at + 38)
+    let local = le32(data, at + 42)
+    let next = at + 46 + name_length + le16(data, at + 30) + le16(data, at + 32)
+    if next > first + size { return Err(String.from("bad zip central directory")) }
+    let raw = bytes(data, at + 46, at + 46 + name_length)
+    at = next
+    if flags % 2 == 1 { return Err("encrypted entry: {raw}") }
+    if method != 0 && method != 8 { return Err("unsupported compression method: {raw}") }
+    var mode = 0
+    if made_by / 256 == 3 { mode = attributes / 65536 }
+    let file_type = mode / 4096
+    if file_type != 0 && file_type != 4 && file_type != 8 { return Err("links and special files are refused: {raw}") }
+    let is_dir = !raw.is_empty() && raw.byte(raw.len() - 1) == 47
+    if local + 30 > first || !signed(data, local, 3, 4) { return Err(String.from("bad zip local header")) }
+    let local_name = le16(data, local + 26)
+    let start = local + 30 + local_name + le16(data, local + 28)
+    if start + packed > first { return Err("zip entry out of bounds: {raw}") }
+    if local_name != name_length || !bytes(data, local + 30, local + 30 + local_name).eq(raw) {
+      return Err("zip headers disagree on a name: {raw}")
+    }
+    if unpacked > 1048576 && unpacked / max(packed, 1) >= bounds.ratio { return Err("zip entry grows too much: {raw}") }
+    let name = plain_name(raw)
+    let _ = admit(all, bounds, name, unpacked)?
+    var content = String.new()
+    if method == 0 {
+      if packed != unpacked { return Err("stored entry with two sizes: {name}") }
+      content = bytes(data, start, start + packed)
+    } else {
+      let squeezed = bytes(data, start, start + packed)
+      let inflated = compress.inflate(squeezed, unpacked)
+      match move inflated {
+        Ok(out) => { content = move out }
+        Err(problem) => { return Err("{name}: {problem}") }
+      }
+    }
+    if content.len() != unpacked || hash.crc32(content) != crc { return Err("checksum or size does not match: {name}") }
+    if is_dir && unpacked != 0 { return Err("a zip directory has data: {name}") }
+    spans.push(local * 65536 + i)
+    ends.push(start + packed)
+    var permissions = mode % 4096
+    if mode == 0 {
+      permissions = 420
+      if is_dir { permissions = 493 }
+    }
+    all.entries.push(Entry { name: move name, is_dir: is_dir, data: move content, mode: permissions, mtime: dos_time(date, clock) })
+  }
+  spans.sort()
+  var reached = 0
+  for i in 0..spans.len() {
+    if spans.at(i) / 65536 < reached { return Err(String.from("zip entries overlap")) }
+    reached = ends.at(spans.at(i) % 65536)
+  }
+  return Ok(all.entries.clone())
+}
+
+fn put16(out: mut String, value: Int) {
+  out.push_byte(value % 256)
+  out.push_byte(value / 256 % 256)
+}
+
+fn put32(out: mut String, value: Int) {
+  put16(out, value % 65536)
+  put16(out, value / 65536 % 65536)
+}
+
+/// A ZIP archive, each file deflated when that makes it smaller. At most 65534 entries and less than 4 GiB.
+pub fn zip_write(entries: view List<Entry>) -> Result<String, String> {
+  let _ = writable(entries)?
+  if entries.len() >= 65535 { return Err(String.from("too many entries for a zip archive")) }
+  var out = String.new()
+  var central = String.new()
+  for i in 0..entries.len() {
+    let entry = entries.at(i)
+    var name = entry.name.clone()
+    if entry.is_dir { name.push_byte(47) }
+    if name.len() > 65535 || entry.data.len() >= 4294967295 || entry.mode < 0 || entry.mode > 4095 {
+      return Err("name, size or mode out of range: {entry.name}")
+    }
+    var method = 0
+    var body = compress.deflate(entry.data)
+    if body.len() < entry.data.len() { method = 8 } else { body = entry.data.clone() }
+    // the DOS calendar runs from 1980 to 2107
+    var seconds = max(entry.mtime, 315532800)
+    if seconds > 4354819199 { seconds = 4354819199 }
+    let moment = time.utc_from_unix(seconds)
+    let date = (moment.year - 1980) * 512 + moment.month * 32 + moment.day
+    let clock = moment.hour * 2048 + moment.minute * 32 + moment.second / 2
+    var file_type = 32768
+    if entry.is_dir { file_type = 16384 }
+    let crc = hash.crc32(entry.data)
+    let offset = out.len()
+    var shared = String.new()
+    // version needed, flags (UTF-8 names), method, time, date, checksum, sizes, name and extra lengths
+    put16(shared, 20)
+    put16(shared, 2048)
+    put16(shared, method)
+    put16(shared, clock)
+    put16(shared, date)
+    put32(shared, crc)
+    put32(shared, body.len())
+    put32(shared, entry.data.len())
+    put16(shared, name.len())
+    put16(shared, 0)
+    put32(out, 67324752)
+    out.push_slice(shared, 0, shared.len())
+    out.push_str(name)
+    out.push_slice(body, 0, body.len())
+    put32(central, 33639248)
+    // made on a system with permission bits
+    put16(central, 788)
+    central.push_slice(shared, 0, shared.len())
+    put16(central, 0)
+    put16(central, 0)
+    put16(central, 0)
+    put32(central, (file_type + entry.mode) * 65536)
+    put32(central, offset)
+    central.push_str(name)
+    if out.len() >= 4294967295 { return Err(String.from("too large for a zip archive")) }
+  }
+  let first = out.len()
+  out.push_slice(central, 0, central.len())
+  put32(out, 101010256)
+  put16(out, 0)
+  put16(out, 0)
+  put16(out, entries.len())
+  put16(out, entries.len())
+  put32(out, central.len())
+  put32(out, first)
+  put16(out, 0)
+  return Ok(move out)
+}

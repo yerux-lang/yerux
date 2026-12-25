@@ -1,0 +1,71 @@
+// std.archive round trips: tar and ZIP, long names, binary data, and the raw deflate of std.compress under them.
+import std.archive
+import std.compress
+
+fn sample() -> List<archive.Entry> {
+  var list = List<archive.Entry>.new()
+  list.push(archive.directory("sub"))
+  var text = String.new()
+  for i in 0..200 { text.push_str("hello archive ") }
+  list.push(archive.file("sub/a.txt", text))
+  var binary = String.new()
+  for i in 0..600 { binary.push_byte((i * 7 + 3) % 256) }
+  list.push(archive.file("bin.dat", binary))
+  var long = String.from("long/")
+  for i in 0..15 { long.push_str("abcdefghij") }
+  list.push(archive.file(long, "x"))
+  list.push(archive.file("empty", ""))
+  return move list
+}
+
+fn compare(wanted: view List<archive.Entry>, got: view Result<List<archive.Entry>, String>) {
+  match got {
+    Ok(entries) => {
+      var same = entries.len() == wanted.len()
+      for i in 0..min(entries.len(), wanted.len()) {
+        let a = wanted.at(i)
+        let b = entries.at(i)
+        same = same && a.name.eq(b.name) && a.data.eq(b.data) && a.is_dir == b.is_dir && a.mode == b.mode
+        print("{b.name.len()} dir={b.is_dir} bytes={b.data.len()} mode={b.mode} mtime={b.mtime}")
+      }
+      print("same {same}")
+    }
+    Err(problem) => { print("error: {problem}") }
+  }
+}
+
+fn main() {
+  let list = sample()
+  let tar = archive.tar_write(list).unwrap()
+  print("tar {tar.len()}")
+  compare(list, archive.tar_read(tar))
+  let zip = archive.zip_write(list).unwrap()
+  print("zip smaller than tar {zip.len() < tar.len() / 4}")
+  compare(list, archive.zip_read(zip))
+
+  var dated = List<archive.Entry>.new()
+  var one = archive.file("run.sh", "true")
+  one.mode = 493
+  one.mtime = 1798131600
+  dated.push(move one)
+  compare(dated, archive.tar_read(archive.tar_write(dated).unwrap()))
+  compare(dated, archive.zip_read(archive.zip_write(dated).unwrap()))
+
+  let none = List<archive.Entry>.new()
+  print("{archive.zip_read(archive.zip_write(none).unwrap()).unwrap().len()} {archive.tar_read(archive.tar_write(none).unwrap()).unwrap().len()}")
+
+  var bad = List<archive.Entry>.new()
+  bad.push(archive.file("../x", ""))
+  print("{archive.tar_write(bad).is_err()} {archive.zip_write(bad).is_err()}")
+
+  var noise = String.new()
+  var state = 12345
+  for i in 0..70000 {
+    state = (state * 1103515245 + 12345) % 2147483648
+    noise.push_byte(state / 65536 % 256)
+  }
+  let packed = compress.deflate(noise)
+  print("noise {packed.len()} {compress.inflate(packed, 70000).unwrap().eq(noise)}")
+  let junk = String.from("not deflate")
+  print("{compress.inflate(packed, 69999).is_err()} {compress.inflate(junk, 100).is_err()}")
+}

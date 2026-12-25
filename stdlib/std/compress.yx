@@ -135,7 +135,7 @@ fn hash3(input: view String, at: Int) -> Int {
 }
 
 // one block with the fixed Huffman code, repeats found by chains of the positions that start with the same 3 bytes
-fn deflate(w: mut BitWriter, input: view String) {
+fn deflate_fixed(w: mut BitWriter, input: view String) {
   let lengths = length_bases()
   let distances = distance_bases()
   var head = List<Int>.new()
@@ -230,7 +230,7 @@ pub fn gzip(input: view String) -> String {
   w.out.push_byte(8)
   for i in 0..6 { w.out.push_byte(0) }
   w.out.push_byte(255)
-  deflate(w, input)
+  deflate_fixed(w, input)
   // data that does not repeat grows under the fixed code: then it is stored as it is
   if w.out.len() - 10 > input.len() + 5 * (input.len() / 65535 + 1) {
     // (not `slice`: these are bytes, not text)
@@ -244,7 +244,7 @@ pub fn gzip(input: view String) -> String {
   return w.out.clone()
 }
 
-struct BitReader { at: Int, end: Int, held: Int, count: Int, failed: Bool }
+struct BitReader { at: Int, end: Int, held: Int, count: Int, failed: Bool, limit: Int }
 
 impl BitReader {
   fn bits(mut self, input: view String, width: Int) -> Int {
@@ -312,7 +312,7 @@ fn inflate_block(r: mut BitReader, input: view String, out: mut String, literals
   let distances = distance_bases()
   while true {
     let symbol = next_symbol(r, input, literals)
-    if symbol < 0 || out.len() > GUNZIP_LIMIT { return false }
+    if symbol < 0 || out.len() > r.limit { return false }
     if symbol == 256 { return true }
     if symbol < 256 {
       out.push_byte(symbol)
@@ -387,10 +387,47 @@ fn stored_block(r: mut BitReader, input: view String, out: mut String) -> Bool {
   r.count = 0
   let length = r.bits(input, 16)
   let check = r.bits(input, 16)
-  if r.failed || length + check != 65535 || r.at + length > r.end || out.len() + length > GUNZIP_LIMIT { return false }
+  if r.failed || length + check != 65535 || r.at + length > r.end || out.len() + length > r.limit { return false }
   out.push_slice(input, r.at, r.at + length)
   r.at = r.at + length
   return true
+}
+
+// every block of a deflate stream, up to the one marked last
+fn blocks(r: mut BitReader, input: view String, out: mut String) -> Bool {
+  while true {
+    let last = r.bits(input, 1)
+    let kind = r.bits(input, 2)
+    var fine = false
+    if kind == 0 { fine = stored_block(r, input, out) }
+    else if kind == 1 { fine = fixed_block(r, input, out) }
+    else if kind == 2 { fine = dynamic_block(r, input, out) }
+    if !fine || r.failed || out.len() > r.limit { return false }
+    if last == 1 { break }
+  }
+  return true
+}
+
+/// `input` as a raw deflate stream (RFC 1951, no header or checksum): what a ZIP entry holds.
+pub fn deflate(input: view String) -> String {
+  var w = BitWriter { out: String.new(), held: 0, count: 0 }
+  deflate_fixed(w, input)
+  if w.out.len() > input.len() + 5 * (input.len() / 65535 + 1) {
+    var plain = String.new()
+    store(plain, input)
+    return move plain
+  }
+  return w.out.clone()
+}
+
+/// The bytes of a raw deflate stream. An error for anything else, for bytes after the stream and for more than
+/// `limit` bytes of output.
+pub fn inflate(input: view String, limit: Int) -> Result<String, String> {
+  var r = BitReader { at: 0, end: input.len(), held: 0, count: 0, failed: false, limit: limit }
+  var out = String.new()
+  if limit < 0 || !blocks(r, input, out) { return Err(String.from("invalid deflate data or over the size limit")) }
+  if r.at != r.end { return Err(String.from("bytes after the deflate stream")) }
+  return Ok(move out)
 }
 
 fn le32(input: view String, at: Int) -> Int {
@@ -417,18 +454,9 @@ pub fn gunzip(input: view String) -> Result<String, String> {
   }
   if flags / 2 % 2 == 1 { at = at + 2 }
   if at > input.len() - 8 { return Err(String.from("truncated gzip stream")) }
-  var r = BitReader { at: at, end: input.len() - 8, held: 0, count: 0, failed: false }
+  var r = BitReader { at: at, end: input.len() - 8, held: 0, count: 0, failed: false, limit: GUNZIP_LIMIT }
   var out = String.new()
-  while true {
-    let last = r.bits(input, 1)
-    let kind = r.bits(input, 2)
-    var fine = false
-    if kind == 0 { fine = stored_block(r, input, out) }
-    else if kind == 1 { fine = fixed_block(r, input, out) }
-    else if kind == 2 { fine = dynamic_block(r, input, out) }
-    if !fine || r.failed { return Err(String.from("invalid gzip data")) }
-    if last == 1 { break }
-  }
+  if !blocks(r, input, out) { return Err(String.from("invalid gzip data")) }
   if r.at != r.end || le32(input, r.end) != hash.crc32(out) || le32(input, r.end + 4) != out.len() % 4294967296 {
     return Err(String.from("gzip checksum or length does not match"))
   }

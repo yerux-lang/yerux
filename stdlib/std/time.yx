@@ -1,11 +1,12 @@
 // std.time: a Duration type, clocks (monotonic Instant, wall clock), sleep and a stopwatch over the std.io
-// clocks, and a UTC calendar (docs/STDLIB.md, docs/STDLIB_SYSTEM.md).
+// clocks, a UTC calendar and time zones (docs/STDLIB.md, docs/STDLIB_SYSTEM.md, docs/STDLIB_TIME.md).
 //
 //   import std.time        then      var w = time.stopwatch()   ...   print(time.format(w.elapsed()))
 //
 // A Duration is a signed count of nanoseconds (about +-292 years) in a struct of its own, so it cannot be
 // mixed up with other Ints: `time.millis(5)`, `d.as_secs()`, `a.add(b)`, `a < b`, `"{d}"`.
 import std.io
+import std.fs
 
 /// A signed span of time with nanosecond resolution. Plain data (Copy). Arithmetic overflow panics like
 /// any Int arithmetic.
@@ -615,4 +616,449 @@ pub fn day_of_year(dt: view DateTime) -> Int {
 /// ISO weekday number: Monday is 1 and Sunday is 7.
 pub fn weekday(dt: view DateTime) -> Int {
   return dt.weekday
+}
+
+// ───────────────────────── time zones (experimental) ─────────────────────────
+
+/// One kind of local time of a zone: seconds east of UTC, whether it is daylight saving, and its abbreviation.
+pub struct LocalType {
+  offset: Int,
+  dst: Bool,
+  abbrev: String,
+}
+
+derive Clone for LocalType
+
+// a day of the year as a zone rule names it: 0 "Mm.w.d", 1 "Jn" (1..365, never Feb 29), 2 "n" (0..365)
+struct RuleDay {
+  form: Int,
+  month: Int,
+  week: Int,
+  day: Int,
+  /// seconds after local midnight
+  time: Int,
+}
+
+derive Clone for RuleDay
+
+// what holds after the last recorded change: standard time, and daylight saving between two days of each year
+struct Rule {
+  std: LocalType,
+  dst: LocalType,
+  has_dst: Bool,
+  begins: RuleDay,
+  ends: RuleDay,
+}
+
+derive Clone for Rule
+
+/// A time zone: the changes it has had, and the rule that follows them.
+pub struct Zone {
+  name: String,
+  /// when the local time changed, in seconds since 1970, oldest first
+  changes: List<Int>,
+  /// the type in force from each change
+  kinds: List<Int>,
+  types: List<LocalType>,
+  rule: Option<Rule>,
+}
+
+derive Clone for Zone
+
+/// A date and time as a zone shows it. `time` holds the local fields.
+pub struct ZonedTime {
+  time: DateTime,
+  offset: Int,
+  dst: Bool,
+  abbrev: String,
+}
+
+/// What a local date and time stands for: one instant, two when the clocks were put back, or none when they were
+/// put forward over it. `Twice(earlier, later)`; `Skipped(earlier, later)` are the readings with the offset after
+/// and before the change.
+pub enum LocalTime {
+  Once(Int),
+  Twice(Int, Int),
+  Skipped(Int, Int),
+}
+
+// the instants this module reasons about (about +-30 million years)
+const FAR: Int = 1000000000000000
+
+fn zone_error(what: Text) -> io.IoError {
+  return io.custom_error(io.IoErrorKind.InvalidData, what)
+}
+
+// ---- the POSIX rule, such as "CET-1CEST,M3.5.0,M10.5.0/3" ----
+
+struct Cursor { at: Int, failed: Bool }
+
+fn peek(s: view String, c: view Cursor) -> Int {
+  if c.at >= s.len() { return 0 }
+  return s.byte(c.at)
+}
+
+fn expect(s: view String, c: mut Cursor, byte: Int) {
+  if peek(s, c) != byte { c.failed = true } else { c.at = c.at + 1 }
+}
+
+fn number(s: view String, c: mut Cursor, most: Int) -> Int {
+  var value = 0
+  var seen = false
+  while peek(s, c) >= 48 && peek(s, c) <= 57 {
+    value = value * 10 + peek(s, c) - 48
+    c.at = c.at + 1
+    seen = true
+    if value > most {
+      c.failed = true
+      return 0
+    }
+  }
+  if !seen { c.failed = true }
+  return value
+}
+
+// "[+-]hh[:mm[:ss]]" in seconds
+fn clock(s: view String, c: mut Cursor, most_hours: Int) -> Int {
+  var sign = 1
+  if peek(s, c) == 45 { sign = -1 }
+  if peek(s, c) == 45 || peek(s, c) == 43 { c.at = c.at + 1 }
+  var total = number(s, c, most_hours) * 3600
+  if peek(s, c) == 58 {
+    c.at = c.at + 1
+    total = total + number(s, c, 59) * 60
+    if peek(s, c) == 58 {
+      c.at = c.at + 1
+      total = total + number(s, c, 59)
+    }
+  }
+  return sign * total
+}
+
+// letters, or anything between "<" and ">"
+fn abbreviation(s: view String, c: mut Cursor) -> String {
+  var out = String.new()
+  if peek(s, c) == 60 {
+    c.at = c.at + 1
+    while c.at < s.len() && s.byte(c.at) != 62 {
+      out.push_byte(s.byte(c.at))
+      c.at = c.at + 1
+    }
+    expect(s, c, 62)
+  } else {
+    while (peek(s, c) >= 65 && peek(s, c) <= 90) || (peek(s, c) >= 97 && peek(s, c) <= 122) {
+      out.push_byte(s.byte(c.at))
+      c.at = c.at + 1
+    }
+  }
+  if out.len() < 3 || out.len() > 16 { c.failed = true }
+  return move out
+}
+
+fn rule_day(s: view String, c: mut Cursor) -> RuleDay {
+  var out = RuleDay { form: 2, month: 0, week: 0, day: 0, time: 7200 }
+  if peek(s, c) == 77 {
+    c.at = c.at + 1
+    out.form = 0
+    out.month = number(s, c, 12)
+    expect(s, c, 46)
+    out.week = number(s, c, 5)
+    expect(s, c, 46)
+    out.day = number(s, c, 6)
+    if out.month < 1 || out.week < 1 { c.failed = true }
+  } else if peek(s, c) == 74 {
+    c.at = c.at + 1
+    out.form = 1
+    out.day = number(s, c, 365)
+    if out.day < 1 { c.failed = true }
+  } else {
+    out.day = number(s, c, 365)
+  }
+  if peek(s, c) == 47 {
+    c.at = c.at + 1
+    out.time = clock(s, c, 167)
+  }
+  return out
+}
+
+fn parse_rule(s: view String) -> Option<Rule> {
+  var c = Cursor { at: 0, failed: false }
+  let std_name = abbreviation(s, c)
+  // POSIX counts the offset west of Greenwich
+  let std_offset = -clock(s, c, 24)
+  let standard = LocalType { offset: std_offset, dst: false, abbrev: std_name.clone() }
+  var out = Rule {
+    std: standard.clone(), dst: standard.clone(), has_dst: false,
+    begins: RuleDay { form: 0, month: 3, week: 2, day: 0, time: 7200 },
+    ends: RuleDay { form: 0, month: 11, week: 1, day: 0, time: 7200 },
+  }
+  if !c.failed && c.at < s.len() {
+    let summer = abbreviation(s, c)
+    var offset = std_offset + 3600
+    if peek(s, c) != 44 && c.at < s.len() { offset = -clock(s, c, 24) }
+    out.dst = LocalType { offset: offset, dst: true, abbrev: summer.clone() }
+    out.has_dst = true
+    expect(s, c, 44)
+    out.begins = rule_day(s, c)
+    expect(s, c, 44)
+    out.ends = rule_day(s, c)
+  }
+  if c.failed || c.at != s.len() { return None }
+  return Some(move out)
+}
+
+// the day, counted from 1970-01-01, that `day` names in `year`
+fn day_in(year: Int, day: view RuleDay) -> Int {
+  if day.form == 0 {
+    let first = days_from_civil(year, day.month, 1)
+    // 1970-01-01 was a Thursday; rules count from Sunday
+    var at = 1 + floor_mod(day.day - floor_mod(first + 4, 7), 7) + (day.week - 1) * 7
+    while at > days_in_month(year, day.month) { at = at - 7 }
+    return first + at - 1
+  }
+  let start = days_from_civil(year, 1, 1)
+  if day.form == 1 {
+    if is_leap_year(year) && day.day >= 60 { return start + day.day }
+    return start + day.day - 1
+  }
+  return start + day.day
+}
+
+fn by_rule(rule: view Rule, at: Int) -> LocalType {
+  if !rule.has_dst { return rule.std.clone() }
+  let year = utc_from_unix(at + rule.std.offset).year
+  let begins = day_in(year, rule.begins) * 86400 + rule.begins.time - rule.std.offset
+  let ends = day_in(year, rule.ends) * 86400 + rule.ends.time - rule.dst.offset
+  var summer = at >= begins && at < ends
+  // south of the equator summer spans the new year
+  if begins > ends { summer = at >= begins || at < ends }
+  if summer { return rule.dst.clone() }
+  return rule.std.clone()
+}
+
+// ---- TZif (RFC 8536) ----
+
+fn big(data: view String, at: Int, width: Int) -> Int {
+  var value = data.byte(at)
+  if value >= 128 { value = value - 256 }
+  for i in 1..width { value = value * 256 + data.byte(at + i) }
+  return value
+}
+
+struct Header { version: Int, ut: Int, std: Int, leap: Int, times: Int, types: Int, chars: Int }
+
+fn header(data: view String, at: Int) -> Result<Header, io.IoError> {
+  if at + 44 > data.len() || data.byte(at) != 84 || data.byte(at + 1) != 90 || data.byte(at + 2) != 105 || data.byte(at + 3) != 102 {
+    return Err(zone_error("time zone: not a TZif file"))
+  }
+  let out = Header {
+    version: data.byte(at + 4), ut: big(data, at + 20, 4), std: big(data, at + 24, 4), leap: big(data, at + 28, 4),
+    times: big(data, at + 32, 4), types: big(data, at + 36, 4), chars: big(data, at + 40, 4),
+  }
+  if out.ut < 0 || out.std < 0 || out.leap < 0 || out.times < 0 || out.types < 1 || out.chars < 1 ||
+      out.ut > 256 || out.std > 256 || out.leap > 10000 || out.times > 100000 || out.types > 256 || out.chars > 4096 {
+    return Err(zone_error("time zone: counts out of range"))
+  }
+  return Ok(out)
+}
+
+fn block_size(h: view Header, width: Int) -> Int {
+  return h.times * width + h.times + h.types * 6 + h.chars + h.leap * (width + 4) + h.std + h.ut
+}
+
+fn parse_tzif(name: view String, data: view String) -> Result<Zone, io.IoError> {
+  var head = header(data, 0)?
+  var at = 44
+  var width = 4
+  // version 2 and later repeat the data with 64-bit times, which is what counts
+  if head.version >= 50 {
+    at = at + block_size(head, 4)
+    head = header(data, at)?
+    at = at + 44
+    width = 8
+  }
+  if block_size(head, width) > data.len() - at { return Err(zone_error("time zone: truncated")) }
+  var changes = List<Int>.new()
+  var kinds = List<Int>.new()
+  for i in 0..head.times {
+    let when = big(data, at + i * width, width)
+    if i > 0 && when <= changes.at(i - 1) { return Err(zone_error("time zone: changes out of order")) }
+    changes.push(when)
+  }
+  at = at + head.times * width
+  for i in 0..head.times {
+    let kind = data.byte(at + i)
+    if kind >= head.types { return Err(zone_error("time zone: unknown local time type")) }
+    kinds.push(kind)
+  }
+  at = at + head.times
+  let names = at + head.types * 6
+  var types = List<LocalType>.new()
+  for i in 0..head.types {
+    let offset = big(data, at + i * 6, 4)
+    let index = data.byte(at + i * 6 + 5)
+    if offset < -93600 || offset > 93600 || index >= head.chars { return Err(zone_error("time zone: bad local time type")) }
+    var end = names + index
+    while end < names + head.chars && data.byte(end) != 0 { end = end + 1 }
+    var abbrev = String.new()
+    abbrev.push_slice(data, names + index, end)
+    types.push(LocalType { offset: offset, dst: data.byte(at + i * 6 + 4) != 0, abbrev: move abbrev })
+  }
+  at = at + block_size(head, width) - head.times * width - head.times
+  var rule: Option<Rule> = None
+  // the footer: a newline, the rule of the future, a newline
+  if width == 8 && at < data.len() && data.byte(at) == 10 {
+    var end = at + 1
+    while end < data.len() && data.byte(end) != 10 { end = end + 1 }
+    var text = String.new()
+    text.push_slice(data, at + 1, end)
+    if !text.is_empty() {
+      rule = parse_rule(text)
+      if rule.is_none() { return Err(zone_error("time zone: bad rule in the footer")) }
+    }
+  }
+  return Ok(Zone { name: name.clone(), changes: move changes, kinds: move kinds, types: move types, rule: move rule })
+}
+
+/// A zone from the bytes of a TZif file (RFC 8536, versions 1 to 3), for data carried with a program.
+pub fn zone_from_tzif(name: view String, data: view [UInt8]) -> Result<Zone, io.IoError> {
+  var bytes = String.new()
+  for i in 0..data.len() { bytes.push_byte(data[i].to_int()) }
+  return parse_tzif(name, bytes)
+}
+
+/// A zone from a POSIX rule such as "CET-1CEST,M3.5.0,M10.5.0/3" or "<-05>5", applied to every year. Offsets are
+/// counted west of Greenwich, as POSIX writes them.
+pub fn zone_from_rule(rule: view String) -> Result<Zone, io.IoError> {
+  match parse_rule(rule) {
+    Some(found) => {
+      var types = List<LocalType>.new()
+      types.push(found.std.clone())
+      return Ok(Zone { name: rule.clone(), changes: List<Int>.new(), kinds: List<Int>.new(), types: move types, rule: Some(move found) })
+    }
+    None => { return Err(zone_error("time zone: bad rule")) }
+  }
+}
+
+/// A zone that is always `offset` seconds east of UTC.
+pub fn fixed_zone(name: view String, offset: Int) -> Zone {
+  var types = List<LocalType>.new()
+  types.push(LocalType { offset: max(-93600, min(93600, offset)), dst: false, abbrev: name.clone() })
+  return Zone { name: name.clone(), changes: List<Int>.new(), kinds: List<Int>.new(), types: move types, rule: None }
+}
+
+// "America/Bogota": parts of letters, digits, "_", "-", "+" and ".", none starting with "."
+fn zone_name_ok(name: view String) -> Bool {
+  if name.is_empty() || name.len() > 100 { return false }
+  var start = true
+  for i in 0..name.len() {
+    let b = name.byte(i)
+    if b == 47 {
+      if start { return false }
+      start = true
+      continue
+    }
+    let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57)
+    if !letter && b != 95 && b != 45 && b != 43 && (b != 46 || start) { return false }
+    start = false
+  }
+  return !start
+}
+
+/// The zone called `name` ("Europe/Madrid") in the zone database of the system, /usr/share/zoneinfo. A name that
+/// is not a zone name is refused before any file is touched.
+pub fn load_zone(name: view String) -> Result<Zone, io.IoError> {
+  if !zone_name_ok(name) { return Err(io.custom_error(io.IoErrorKind.InvalidInput, "time zone: invalid name")) }
+  let data = fs.read_bytes("/usr/share/zoneinfo/{name}")?
+  return zone_from_tzif(name, data[0..data.len()])
+}
+
+impl Zone {
+  fn name(view self) -> String { return self.name.clone() }
+
+  /// The kind of local time in force at `at` (seconds since 1970).
+  fn kind_at(view self, at: Int) -> LocalType {
+    let count = self.changes.len()
+    let moment = max(-FAR, min(FAR, at))
+    if count == 0 || moment >= self.changes.at(count - 1) {
+      match self.rule {
+        Some(rule) => { return by_rule(rule, moment) }
+        None => {}
+      }
+      if count == 0 { return self.types.at(0).clone() }
+      return self.types.at(self.kinds.at(count - 1)).clone()
+    }
+    // before the first change: type 0
+    if moment < self.changes.at(0) { return self.types.at(0).clone() }
+    var low = 0
+    var high = count - 1
+    while high - low > 1 {
+      let middle = (low + high) / 2
+      if self.changes.at(middle) <= moment { low = middle } else { high = middle }
+    }
+    return self.types.at(self.kinds.at(low)).clone()
+  }
+
+  /// Seconds east of UTC at the instant `at`.
+  fn offset_at(view self, at: Int) -> Int {
+    return self.kind_at(at).offset
+  }
+
+  /// The local date and time at the instant `at`.
+  fn local(view self, at: Int) -> ZonedTime {
+    let kind = self.kind_at(at)
+    let moment = max(-FAR, min(FAR, at))
+    return ZonedTime { time: utc_from_unix(moment + kind.offset), offset: kind.offset, dst: kind.dst, abbrev: kind.abbrev.clone() }
+  }
+
+  /// The instants at which this zone shows the date and time `shown`.
+  fn instant(view self, shown: view DateTime) -> LocalTime {
+    let naive = max(-FAR, min(FAR, to_unix(shown)))
+    var low = FAR
+    var high = -FAR
+    var before = self.offset_at(naive - 129600)
+    var after = self.offset_at(naive + 129600)
+    var offsets = List<Int>.new()
+    offsets.push(before)
+    offsets.push(self.offset_at(naive))
+    offsets.push(after)
+    for i in 0..offsets.len() {
+      let candidate = naive - offsets.at(i)
+      if self.offset_at(candidate) != offsets.at(i) { continue }
+      low = min(low, candidate)
+      high = max(high, candidate)
+    }
+    if low == FAR { return LocalTime.Skipped(naive - max(before, after), naive - min(before, after)) }
+    if low == high { return LocalTime.Once(low) }
+    return LocalTime.Twice(low, high)
+  }
+}
+
+impl ZonedTime {
+  /// ISO 8601 with the offset: `2026-03-29T03:00:00+02:00`.
+  fn iso(view self) -> String {
+    var out = format_iso(self.time)
+    out = out.slice(0, out.len() - 1)
+    var offset = self.offset
+    if offset < 0 {
+      out.push_byte(45)
+      offset = -offset
+    } else {
+      out.push_byte(43)
+    }
+    push2(out, offset / 3600)
+    out.push_byte(58)
+    push2(out, offset / 60 % 60)
+    if offset % 60 != 0 {
+      out.push_byte(58)
+      push2(out, offset % 60)
+    }
+    return move out
+  }
+}
+
+impl Show for ZonedTime {
+  fn show(view self) -> String {
+    return self.iso()
+  }
 }

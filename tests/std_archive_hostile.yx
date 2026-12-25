@@ -1,0 +1,165 @@
+// std.archive against hostile input: names that leave the folder, links, repeated names, bombs, lies about sizes,
+// overlapping entries, and every truncation and flipped byte of a small archive.
+import std.archive
+
+fn one(name: view String, data: view String) -> List<archive.Entry> {
+  var list = List<archive.Entry>.new()
+  list.push(archive.file(name, data))
+  return move list
+}
+
+fn two(first: view String, second: view String) -> List<archive.Entry> {
+  var list = one(first, "1")
+  list.push(archive.file(second, "2"))
+  return move list
+}
+
+// `data` with `length` bytes at `at` replaced
+fn patched(data: view String, at: Int, with: view String) -> String {
+  var out = String.new()
+  out.push_slice(data, 0, at)
+  out.push_slice(with, 0, with.len())
+  out.push_slice(data, at + with.len(), data.len())
+  return move out
+}
+
+fn swapped(data: view String, old: view String, fresh: view String) -> String {
+  var out = data.clone()
+  for at in 0..data.len() - old.len() + 1 {
+    var here = true
+    for i in 0..old.len() {
+      if data.byte(at + i) != old.byte(i) { here = false }
+    }
+    if here { out = patched(out, at, fresh) }
+  }
+  return move out
+}
+
+// the checksum of the tar header at `start`, written again
+fn resummed(data: view String, start: Int) -> String {
+  var sum = 0
+  for i in 0..512 {
+    if i >= 148 && i < 156 { sum = sum + 32 } else { sum = sum + data.byte(start + i) }
+  }
+  var digits = String.new()
+  var scale = 262144
+  for i in 0..7 {
+    digits.push_byte(48 + sum / scale % 8)
+    scale = scale / 8
+  }
+  return patched(data, start + 148, digits)
+}
+
+fn outcome(label: Text, got: view Result<List<archive.Entry>, String>) {
+  match got {
+    Ok(entries) => { print("{label}: {entries.len()} entries") }
+    Err(problem) => { print("{label}: {problem}") }
+  }
+}
+
+fn byte(value: Int) -> String {
+  var out = String.new()
+  out.push_byte(value)
+  return move out
+}
+
+fn main() {
+  for name in ["a", "a/b", "./a", "../a", "a/../b", "a/..", "/etc/passwd", "a//b", "a\\b", "C:x", "", ".", "..", "a/", "..."] {
+    let asked = String.from(name)
+    print("{asked} {archive.safe_name(asked)}")
+  }
+
+  let plain = archive.tar_write(one("xx/evil", "boo")).unwrap()
+  let zipped = archive.zip_write(one("xx/evil", "boo")).unwrap()
+  outcome("tar up", archive.tar_read(resummed(swapped(plain, "xx/evil", "../evil"), 0)))
+  outcome("zip up", archive.zip_read(swapped(zipped, "xx/evil", "../evil")))
+  outcome("tar root", archive.tar_read(resummed(swapped(plain, "xx/evil", "/x/evil"), 0)))
+  outcome("zip root", archive.zip_read(swapped(zipped, "xx/evil", "/x/evil")))
+  outcome("zip backslash", archive.zip_read(swapped(zipped, "xx/evil", "..\\evil")))
+  outcome("tar symlink", archive.tar_read(resummed(patched(plain, 156, "2"), 0)))
+  outcome("tar device", archive.tar_read(resummed(patched(plain, 156, "3"), 0)))
+  outcome("tar checksum", archive.tar_read(patched(plain, 0, "y")))
+
+  let pair = archive.zip_write(two("aa", "bb")).unwrap()
+  outcome("zip twice", archive.zip_read(swapped(pair, "bb", "aa")))
+  var nul = String.from("a")
+  nul.push_byte(0)
+  outcome("tar twice", archive.tar_read(resummed(swapped(archive.tar_write(two("a", "a2")).unwrap(), "a2", nul), 1024)))
+
+  // the central directory of a one-entry archive starts where the end record says
+  let end = zipped.len() - 22
+  let central = zipped.byte(end + 16) + zipped.byte(end + 17) * 256
+  outcome("zip link", archive.zip_read(patched(zipped, central + 41, byte(161))))
+  outcome("zip encrypted", archive.zip_read(patched(zipped, central + 8, byte(1))))
+  outcome("zip method", archive.zip_read(patched(zipped, central + 10, byte(14))))
+  outcome("zip crc", archive.zip_read(patched(zipped, central + 16, "abcd")))
+
+  var zeros = String.new()
+  for i in 0..2097152 { zeros.push_byte(0) }
+  let bomb = archive.zip_write(one("zeros", zeros)).unwrap()
+  var strict = archive.limits()
+  strict.ratio = 100
+  outcome("ratio", archive.zip_read_with(bomb, strict))
+  var tight = archive.limits()
+  tight.entry_bytes = 1000000
+  outcome("entry limit", archive.zip_read_with(bomb, tight))
+  var shared = archive.limits()
+  shared.total_bytes = 1
+  outcome("total limit", archive.zip_read_with(pair, shared))
+  var few = archive.limits()
+  few.entries = 1
+  outcome("zip count", archive.zip_read_with(pair, few))
+  outcome("tar count", archive.tar_read_with(archive.tar_write(two("a", "b")).unwrap(), few))
+  // a size that says less than the data holds
+  let at = bomb.byte(bomb.len() - 6) + bomb.byte(bomb.len() - 5) * 256
+  var little = String.new()
+  for value in [10, 0, 0, 0] { little.push_byte(value) }
+  outcome("lying size", archive.zip_read(patched(bomb, at + 24, little)))
+
+  // "b" described inside the data of "a": the two share bytes
+  let inner = archive.zip_write(one("b", "hi")).unwrap()
+  var head = String.new()
+  head.push_slice(inner, 0, 33)
+  // bytes that do not deflate, so that "a" is stored as it is
+  var state = 7
+  for i in 0..300 {
+    state = (state * 1103515245 + 12345) % 2147483648
+    head.push_byte(144 + state / 65536 % 112)
+  }
+  var nested = one("a", head)
+  nested.push(archive.file("b", "hi"))
+  let outer = archive.zip_write(nested).unwrap()
+  let first = outer.byte(outer.len() - 6) + outer.byte(outer.len() - 5) * 256
+  var inside = byte(31)
+  inside.push_byte(0)
+  outcome("overlap", archive.zip_read(patched(outer, first + 47 + 42, inside)))
+
+  let small = archive.zip_write(one("f", "data data data data data")).unwrap()
+  let tarred = archive.tar_write(one("f", "data")).unwrap()
+  var refused = 0
+  for length in 0..small.len() {
+    var part = String.new()
+    part.push_slice(small, 0, length)
+    if archive.zip_read(part).is_err() { refused = refused + 1 }
+  }
+  print("zip truncations refused {refused == small.len()}")
+  var cut = 0
+  for length in 0..1536 {
+    var part = String.new()
+    part.push_slice(tarred, 0, length)
+    if archive.tar_read(part).is_ok() { cut = cut + 1 }
+  }
+  print("tar truncations accepted {cut}")
+  var survived = 0
+  for i in 0..small.len() {
+    for value in [0, 1, 127, 255] {
+      let _ = archive.zip_read(patched(small, i, byte(value))).is_ok()
+      survived = survived + 1
+    }
+  }
+  for i in 0..512 {
+    let _ = archive.tar_read(resummed(patched(tarred, i, byte(255)), 0)).is_ok()
+    survived = survived + 1
+  }
+  print("flipped {survived == small.len() * 4 + 512}")
+}

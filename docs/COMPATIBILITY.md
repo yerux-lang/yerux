@@ -67,7 +67,7 @@ positive coverage and use an `e*.yx` fixture for its documented rejection cases.
 ## 3. Standard library
 
 The stdlib has two parts: **prelude** methods (available without import, from `stdlib/prelude*.yx`) and
-**`std.*` modules** (36 files in `stdlib/std/`, imported with `import std.<name>`).
+**`std.*` modules** (40 files in `stdlib/std/`, imported with `import std.<name>`).
 Stable entries freeze public names, signatures and documented behavior for the tested APIs.
 
 ### 3.1 Prelude
@@ -96,7 +96,7 @@ Stable entries freeze public names, signatures and documented behavior for the t
 | `std.json` | Stable | `parse` to the `Value` enum (`Int`/`Float` split, source-order members, 200-level depth limit, errors with byte offset), `to_string`, `to_pretty`, `quote`, `find`, `line_col`, `type_name`; tests/std_json.yx; used by examples/real/jql |
 | `std.args`, `std.env` | Stable | tests/std_args.yx, tests/std_env_typed.yx, tests/args_flags.yx |
 | `std.cli` (subcommands, flags/options, generated help over `std.args`) | Experimental | new, and the layout of the generated help is not fixed; tests/std_cli.yx, tests/std_cli_errors.yx; docs/STDLIB.md |
-| `std.io`, `std.fs`, `std.path`, `std.time` | Stable | docs/STDLIB_IO.md, docs/STDLIB_SYSTEM.md; tests/std_fs_metadata.yx, tests/time_duration.yx. Public helpers listed in 6.3 are Internal, tests/std_io_raw_env.yx, tests/std_fs_limit_reader.yx |
+| `std.io`, `std.fs`, `std.path`, `std.time` | Stable | docs/STDLIB_IO.md, docs/STDLIB_SYSTEM.md; tests/std_fs_metadata.yx, tests/time_duration.yx. The time zones of `std.time` ([STDLIB_TIME.md](STDLIB_TIME.md)) are Experimental; tests/std_time_zone.yx. Public helpers listed in 6.3 are Internal, tests/std_io_raw_env.yx, tests/std_fs_limit_reader.yx |
 | `io.prompt` and `IoErrorKind.UnexpectedEof` | Stable | Prompt then read a UTF-8 line. `tests/io_prompt.yx` covers line endings, malformed input and EOF. |
 | `std.process` | Stable | Linux x86-64 and AArch64 only (Windows refuses it at compile time); docs/STDLIB_PROCESS.md; tests/process_*.yx, tests/std_process_*.yx |
 | `std.net`, `std.http` | Experimental | TLS (docs/TLS_PLAN.md) will add to and may reshape these APIs; docs/NET.md, docs/HTTP.md; tests/net_loopback.yx, tests/std_http_client.yx |
@@ -106,7 +106,8 @@ Stable entries freeze public names, signatures and documented behavior for the t
 | `std.caps` (run-time capability values; advisory, not a security boundary) | Experimental | the capability model is not decided; tests/caps_grant.yx, tests/caps_deny.yx; CAPABILITIES.md |
 | `std.kv` | Experimental | the file format is not frozen; single-writer store, docs/STDLIB_KV.md; tests/std_kv.yx |
 | `std.sql` | Experimental | new; API, SQL subset and file format (not SQLite's) may change; Linux only, docs/STDLIB_SQL.md; tests/std_sql_*.yx |
-| `std.compress` | Stable | gzip and the run-length format of docs/STDLIB_COMPRESS.md (decision 1); tests/std_compress*.yx. The exact compressed bytes of `gzip` are not frozen |
+| `std.compress` | Stable | gzip and the run-length format of docs/STDLIB_COMPRESS.md (decision 1); tests/std_compress*.yx. The exact compressed bytes of `gzip` are not frozen. `deflate`/`inflate` (raw) are Experimental |
+| `std.archive` | Experimental | new; tar and ZIP, docs/STDLIB_ARCHIVE.md; tests/std_archive.yx, tests/std_archive_hostile.yx |
 | `std.config`, `std.crypto`, `std.validation`, `std.websocket` | Experimental | young APIs that have not been reviewed for a freeze |
 
 Rule for all modules: a function that no test calls is Experimental regardless of the table above.
@@ -327,7 +328,7 @@ corrected text now states).
    Evidence: `tests/e1960_comptime_fn_keyword.yx`, `tests/e1963_comptime_for_keyword.yx`.
 7. **Parallel and step.** *Resolved.* A sequential `for` accepts `step`. `parallel for` rejects it, and the
    Threads section now says so. Evidence: `tests/conf_for_step.yx` (0 3 6 9), `tests/e1961_parallel_for_step.yx`.
-8. **Std module list.** *Resolved.* `stdlib/std/` has 39 modules. The root SPEC records the count, and
+8. **Std module list.** *Resolved.* `stdlib/std/` has 40 modules. The root SPEC records the count, and
    docs/STDLIB.md indexes each module. Evidence:
    `tests/spec_conformance.sh` (item 8 counts the files).
 9. **Generic `impl` for library and user code.** *Resolved.* User types can use generic `impl`, for example

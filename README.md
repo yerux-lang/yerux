@@ -62,7 +62,8 @@ The VS Code extension lives in `editors/vscode`.
 - [Standard library](docs/STDLIB.md) (prelude and the 33 `std.*` modules) and the area references:
   [I/O](docs/STDLIB_IO.md), [system](docs/STDLIB_SYSTEM.md), [processes](docs/STDLIB_PROCESS.md),
   [network](docs/NET.md), [HTTP](docs/HTTP.md), [regex/csv/toml](docs/REGEX_CSV_TOML.md), [kv](docs/STDLIB_KV.md),
-  [compress](docs/STDLIB_COMPRESS.md), [sync](docs/STDLIB_SYNC.md), [Unicode](docs/UNICODE.md).
+  [compress](docs/STDLIB_COMPRESS.md), [sync](docs/STDLIB_SYNC.md), [time zones](docs/STDLIB_TIME.md),
+  [tar and ZIP](docs/STDLIB_ARCHIVE.md), [Unicode](docs/UNICODE.md).
 - Language topics: [Drop](docs/DROP.md), [Clone and derive](docs/CLONE.md), [generics](docs/GENERICS.md),
   [iterators](docs/ITERATORS.md), [errors](docs/ERRORS.md), [concurrency](docs/CONCURRENCY.md),
   [arrays and slices](docs/ARRAYS.md), [ranges](docs/RANGES.md), [compile-time evaluation](docs/COMPTIME.md),
