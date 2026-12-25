@@ -74,7 +74,7 @@ error `unsupported on macos-arm64`. `run`, `--debug`, `--dwarf` and `--obj` are 
 `tests/macho_check.py` parses the file independently, checks layout, load commands, imports and every signature hash, and
 interprets the few instructions used, with `write` and `exit` replaced, to compare the printed bytes. That interpreter
 was written from the same reading of the format as the writer: it finds coding mistakes, not wrong assumptions about
-macOS. The CI job `macos-arm64-run` runs `codesign --verify --strict` and the programs on a `macos-14` runner.
+macOS. The CI job `macos-arm64-run` runs `codesign --verify --strict` and the programs on a `macos-15` runner (an arm64 machine; the account of the project cannot use `macos-14`).
 
 ## Plan
 
