@@ -1,0 +1,12 @@
+// mode: run
+// Unbounded recursion on the main thread ends in a clean `panic: stack overflow` (exit 101) after what was already
+// printed, on every target. `tests/conc_thread_stack_overflow.yx` is the same inside a spawned thread.
+fn down(n: Int) -> Int {
+  return down(n + 1) + 1
+}
+
+fn main() {
+  print("start")
+  print(down(0))
+  print("not reached")
+}

@@ -124,27 +124,29 @@ Rule for all modules: a function that no test calls is Experimental regardless o
 
 ### 3.4 Windows x86-64: what runs
 
-Measured on 2026-12-24 on Windows Server 2022 (build 20348, in a VM) with `tests/windows_vm_corpus.py`: of the 662
-eligible test programs, 658 build for `--target windows` and 645 print what they print on Linux. Twelve POSIX-only
-tests are left out beforehand. Of the 13 that differ, one is a gap of the backend (stack overflow in a thread) and
-twelve need something the Windows job does not have: `/proc`, `/bin/sh`, `/dev`, symbolic links, the zone database
-or data files of the repository. The CI job on `windows-2022` runs a subset (`tests/win_smoke.sh`). Windows support
+Measured on 2026-12-25 on Windows Server 2022 (build 20348, in a VM) with `tests/windows_vm_corpus.py`: of the 665
+eligible test programs, 661 build for `--target windows`. Twelve POSIX-only tests are left out beforehand. 649 print
+what they print on Linux in that job, and three more (`std_config`, `std_signature`, `std_x509`) do when their data
+files are copied along. Of the other nine, one is a gap of the standard library (`hostile_fs`: `std.path` only knows
+`/`) and eight need something Windows does not have: `/proc` (three), `/bin/sh` (three), `/dev/zero` and the zone
+database. The CI job on `windows-2022` runs a subset (`tests/win_smoke.sh`). Windows support
 as a whole is **Experimental**.
 
 | Area | On Windows | Differences and limits |
 |---|---|---|
 | Language, collections, overflow and bounds panics | works | |
-| Threads, channels, locks, atomics, `parallel for`, `std.recover` | works | a stack overflow inside a thread ends the process with code 0xC00000FD and no message |
-| Main stack | works | 8 MiB reserved, as on Linux; recursion past it ends with 0xC00000FD |
+| Threads, channels, locks, atomics, `parallel for`, `std.recover` | works | a stack overflow inside a thread ends the process with `panic: stack overflow` (exit 101) |
+| Main stack | works | 8 MiB reserved, as on Linux (threads too); recursion past it is `panic: stack overflow` (exit 101) |
 | `std.io`, `std.args`, `std.env` | works | environment variable names are matched with their case (`ComSpec`, not `COMSPEC`) |
-| `std.fs` | works for files and directories | no symbolic links or POSIX modes; `fsync` of a directory succeeds without doing anything; paths go through the ANSI code page |
+| `std.path` | `/` only | `\` is not a separator: `path.parent` of what `env.current_dir` returns is empty |
+| `std.fs` | works for files and directories | symbolic links as far as the account may create them; no POSIX modes; `fsync` of a directory succeeds without doing anything; paths go through the ANSI code page |
 | `std.time` | clocks and sleep work | time zones need `/usr/share/zoneinfo`: not available |
 | `std.net` TCP, IPv4 and IPv6 | works | raw `__syscall` socket calls of Linux (`ppoll`) are refused |
 | `std.process` | works | no Unix signals (`kill` terminates); programs are Windows programs |
 | `std.sql` | works | the database is locked with `LockFileEx`; the directory is not synced after creating a file, so a new database may be lost in a power cut |
 | Raw Linux system calls (`mmap`, `ppoll`, ...) | refused at build time | |
 | FFI | a Universal CRT subset | other symbols and `link` libraries (`libc.so.6`) are refused at build time |
-| `std.config` from files, `std.signature`, `std.x509` | not verified | their tests read data files the VM job does not copy |
+| `std.config` from files, `std.signature`, `std.x509` | works | |
 | AArch64 Windows, 32-bit x86 | not supported | |
 
 ## 4. Versioning and change rules

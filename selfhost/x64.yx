@@ -1296,32 +1296,34 @@ const WIN_SYMLINK: Int = 51
 const WIN_IMAGE_PATH: Int = 52
 const WIN_FINAL_PATH: Int = 53
 const WIN_LOCK_FILE: Int = 54
-const WIN_PARK: Int = 55
-const WIN_WAKE_ONE: Int = 56
-const WIN_WAKE_ALL: Int = 57
-const WIN_NET_STARTUP: Int = 58
-const WIN_NET_LAST_ERROR: Int = 59
-const WIN_NET_SOCKET: Int = 60
-const WIN_NET_CLOSE: Int = 61
-const WIN_NET_CONNECT: Int = 62
-const WIN_NET_ACCEPT: Int = 63
-const WIN_NET_BIND: Int = 64
-const WIN_NET_LISTEN: Int = 65
-const WIN_NET_LOCAL_NAME: Int = 66
-const WIN_NET_PEER_NAME: Int = 67
-const WIN_NET_SET_OPTION: Int = 68
-const WIN_NET_GET_OPTION: Int = 69
-const WIN_NET_IOCTL: Int = 70
-const WIN_NET_SELECT: Int = 71
-const WIN_NET_RECV: Int = 72
-const WIN_NET_SEND: Int = 73
-const WIN_NET_SHUTDOWN: Int = 74
-const WIN_RANDOM: Int = 75
-const WIN_NT_OPEN: Int = 76
-const WIN_NT_DISPOSITION: Int = 77
-const WIN_NT_ERROR: Int = 78
-const WIN_NT_QUERY: Int = 79
-const WIN_ARGV: Int = 80
+const WIN_STACK_GUARANTEE: Int = 55
+const WIN_ADD_HANDLER: Int = 56
+const WIN_PARK: Int = 57
+const WIN_WAKE_ONE: Int = 58
+const WIN_WAKE_ALL: Int = 59
+const WIN_NET_STARTUP: Int = 60
+const WIN_NET_LAST_ERROR: Int = 61
+const WIN_NET_SOCKET: Int = 62
+const WIN_NET_CLOSE: Int = 63
+const WIN_NET_CONNECT: Int = 64
+const WIN_NET_ACCEPT: Int = 65
+const WIN_NET_BIND: Int = 66
+const WIN_NET_LISTEN: Int = 67
+const WIN_NET_LOCAL_NAME: Int = 68
+const WIN_NET_PEER_NAME: Int = 69
+const WIN_NET_SET_OPTION: Int = 70
+const WIN_NET_GET_OPTION: Int = 71
+const WIN_NET_IOCTL: Int = 72
+const WIN_NET_SELECT: Int = 73
+const WIN_NET_RECV: Int = 74
+const WIN_NET_SEND: Int = 75
+const WIN_NET_SHUTDOWN: Int = 76
+const WIN_RANDOM: Int = 77
+const WIN_NT_OPEN: Int = 78
+const WIN_NT_DISPOSITION: Int = 79
+const WIN_NT_ERROR: Int = 80
+const WIN_NT_QUERY: Int = 81
+const WIN_ARGV: Int = 82
 
 // Windows adapters use the existing syscall operand registers and return an errno in RAX.
 fn windows_frame(a: mut Asm, size: Int) {
@@ -1354,6 +1356,28 @@ fn windows_error(a: mut Asm, error: Int, dos: Int) {
 fn win_import(a: mut Asm, slot: Int) {
   op(a, "ff 15")
   rel(a, a.imports.at(slot))
+}
+
+// Windows raises STATUS_STACK_OVERFLOW on the stack that ran out. Each thread that runs user code keeps 64 KiB past
+// the overflow point for the handler below. rsp is 16-byte aligned here; volatile registers are clobbered.
+fn windows_stack_guarantee(a: mut Asm) {
+  op(a, "48 83 ec 30 c7 44 24 20 00 00 01 00 48 8d 4c 24 20")
+  win_import(a, WIN_STACK_GUARANTEE)
+  op(a, "48 83 c4 30")
+}
+
+// The first vectored handler: a stack overflow ends the process like on Linux, anything else goes on to Windows
+fn windows_stack_handler(a: mut Asm, handler: Int) {
+  bind(a, handler)
+  let other = label(a)
+  // rcx = EXCEPTION_POINTERS; its first field points to the record, which starts with the code
+  op(a, "48 8b 01 81 38 fd 00 00 c0")
+  jcc(a, 5, other)
+  op(a, "48 83 e4 f0")
+  write_fatal(a, "panic: stack overflow\n")
+  exit_with(a, 101)
+  bind(a, other)
+  op(a, "31 c0 c3")
 }
 
 // RDI has the internal exit status. This adapter never returns.
@@ -3948,7 +3972,9 @@ fn emit_windows_threads(a: mut Asm, rt: view Runtime) {
   op(a, "48 8b 4c 24 48 48 89 01 48 89 c8 c9 c3")
 
   bind(a, child)
-  op(a, "48 83 e4 f0 4c 8d 79 20 31 ed 48 8b 41 08 48 8b 79 10")
+  op(a, "48 83 e4 f0 48 89 cb")
+  windows_stack_guarantee(a)
+  op(a, "48 89 d9 4c 8d 79 20 31 ed 48 8b 41 08 48 8b 79 10")
   call_with_rdi(a)
   op(a, "49 89 47 f8")
   jmp(a, finish)
@@ -6079,6 +6105,11 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
     // Align the Win64 entry before imports. The first 32 bytes are shadow space.
     op(a, "48 83 e4 f0 48 83 ec 60 b9 e9 fd 00 00")
     win_import(a, WIN_UTF8_CONSOLE)
+    let overflow = label(a)
+    constant(a, RCX, 1)
+    address_of(a, RDX, overflow)
+    win_import(a, WIN_ADD_HANDLER)
+    windows_stack_guarantee(a)
     windows_network_init(a)
     windows_relative_init(a)
     windows_ffi_init(a, p, used)
@@ -6091,6 +6122,7 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
     call(a, rt.funcs.at(p.main))
     exit_with(a, 0)
     windows_exit(a)
+    windows_stack_handler(a, overflow)
     let win_error = label(a)
     windows_write(a, win_error)
     windows_syscalls(a, rt, win_error)

@@ -1,0 +1,25 @@
+// mode: run
+// Frames larger than a page in a spawned thread that can recover: the overflow is not a recoverable panic, it ends the
+// process with `panic: stack overflow` (exit 101).
+import std.recover
+
+fn down(n: Int) -> Int {
+  var big = [n; 1500]
+  let below = down(n + 1)
+  big[below % 1500] = n
+  return big[n % 1500] + below
+}
+
+fn main() {
+  print("start")
+  scope {
+    let h = spawn move {
+      match recover.catch(move || down(0)) {
+        Ok(v) => { return v }
+        Err(_) => { return 0 }
+      }
+    }
+    h.join()
+  }
+  print("not reached")
+}
