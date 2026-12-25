@@ -1154,6 +1154,7 @@ fn pattern_primary(p: mut Parser) -> String {
   if eat_kw(p, "_") { return String.from("Wild()") }
   if kind(p, "Str") { return node1("Text", bump(p)) }
   if !is_name(p, 0) { no_pattern(p); return String.new() }
+  let at = p.i
   let upper = uppercase(p.tokens.at(p.i).text)
   var name = ident(p)
   if eat(p, "@") { return node2("Bind", name, pattern_atom(p)) }
@@ -1174,6 +1175,8 @@ fn pattern_primary(p: mut Parser) -> String {
       expect(p, ")")
     }
     finish(items)
+    // a module written as a constructor is rejected by the resolver, which needs to know where
+    if p.build && !qualified && p.imports.contains(name) { return positioned(p, node2("Variant", name, items), at) }
     return node2("Variant", name, items)
   }
   return node2("Bind", name, missing())

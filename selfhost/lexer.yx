@@ -391,6 +391,8 @@ fn lex(src: view String, eof: Bool, first_line: Int, columns: Bool, ol: Int, oc:
     else if b == 39 {
       var j = i + 1
       var value = 0
+      // a quote, or a quote and a backslash, at the very end of the file: there is nothing left to read
+      if j >= n || (src.byte(j) == 92 && j + 1 >= n) { report_error(src, ol, oc, "unterminated character literal", i, 1, "a Char literal holds exactly one Unicode character: 'a', 'é', '\\n', '\\u{{1F600}}'; use \"..\" for text", "") }
       if src.byte(j) == 92 {
         j = j + 1
         let e = src.byte(j)
@@ -412,13 +414,15 @@ fn lex(src: view String, eof: Bool, first_line: Int, columns: Bool, ol: Int, oc:
           if invalid_hex || value == 0 { report_error(src, ol, oc, "expected hexadecimal digits in \\u{{..}} escape", i, j - i, "a Char literal holds exactly one Unicode character: 'a', 'é', '\\n', '\\u{{1F600}}'; use \"..\" for text", "") }
           if value > 1114111 || (value >= 55296 && value <= 57343) { report_error(src, ol, oc, "this is not a valid Unicode scalar value", i, j - i, "a Char literal holds exactly one Unicode character: 'a', 'é', '\\n', '\\u{{1F600}}'; use \"..\" for text", "") }
         } else if e == 10 || e == 0 {
-          report_error(src, ol, oc, "unterminated character literal", i, 1, "", "")
+          report_error(src, ol, oc, "unterminated character literal", i, 1, "a Char literal holds exactly one Unicode character: 'a', 'é', '\\n', '\\u{{1F600}}'; use \"..\" for text", "")
         } else {
           report_error(src, ol, oc, "unknown escape in a character literal", i, (j + 1 - i).max(2), "a Char literal holds exactly one Unicode character: 'a', 'é', '\\n', '\\u{{1F600}}'; use \"..\" for text", "")
         }
       } else {
         if src.byte(j) == 39 { report_error(src, ol, oc, "empty character literal", i, 2, "a Char literal holds exactly one Unicode character: 'a', 'é', '\\n', '\\u{{1F600}}'; use \"..\" for text", "") }
-        if src.byte(j) == 10 || src.byte(j) == 0 { report_error(src, ol, oc, "unterminated character literal", i, 1, "", "") }
+        if src.byte(j) == 10 || src.byte(j) == 0 { report_error(src, ol, oc, "unterminated character literal", i, 1, "a Char literal holds exactly one Unicode character: 'a', 'é', '\\n', '\\u{{1F600}}'; use \"..\" for text", "") }
+        // a multibyte character cut by the end of the file
+        if j + src.char_size(j) > n { report_error(src, ol, oc, "unterminated character literal", i, 1, "a Char literal holds exactly one Unicode character: 'a', 'é', '\\n', '\\u{{1F600}}'; use \"..\" for text", "") }
         value = src.char_at(j).to_int()
         j = j + src.char_size(j)
       }

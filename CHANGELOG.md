@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Fixed: a character literal cut by the end of the file (`'`, `'\`) crashed the lexer; a `comptime` that runs out
+  of steps and a module written as a constructor or a trait bound are now reported with file, line and column.
 - Fixed: `test` or `bench` followed by something other than a string, and `derive` without `for`, printed a bare
   `SyntaxError:LINE`; every parse failure now has its file, line, column and message.
 - Windows: a stack overflow, on the main thread or in a spawned one, is `panic: stack overflow` (exit 101) as on Linux

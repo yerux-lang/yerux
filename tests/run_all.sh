@@ -109,6 +109,7 @@ AUX=(
   "fuzz_compile|python3 tests/fuzz/fuzz_compile.py --cases 600 --timeout 1.5"
   "fuzz_optimizer|python3 tools/fuzz/fuzz_optimizer.py --seed 310064 --count 16"
   "mutate_compile|python3 tests/fuzz/mutate_compile.py --cases 250 --timeout 10 -j 4"
+  "diagnostic_location|python3 tests/fuzz/diagnostic_location.py -j 4"
   "runtime_hostile|bash tests/runtime_hostile.sh"
   "const_time|bash tests/const_time.sh"
   "run_aux_retry|bash tests/run_aux_retry.sh"
@@ -220,7 +221,7 @@ AUX=(
   "macho|bash tests/macho.sh"
   "disasm_check|bash tests/disasm_check.sh"
 )
-FAST_AUX=" fuzz_compile fuzz_optimizer mutate_compile runtime_hostile parser_depth dist_selfhost range_ir inline_ir modules modobj separate pe_layout macho fmt tokens_dump sumtool minimake_errors noopt_shortcircuit selfhost_stage2 "
+FAST_AUX=" fuzz_compile fuzz_optimizer mutate_compile diagnostic_location runtime_hostile parser_depth dist_selfhost range_ir inline_ir modules modobj separate pe_layout macho fmt tokens_dump sumtool minimake_errors noopt_shortcircuit selfhost_stage2 "
 aux=()
 if [ "$BLESS" = 0 ]; then
   for a in "${AUX[@]}"; do
