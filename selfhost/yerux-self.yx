@@ -134,7 +134,17 @@ fn name_self_import(rows: mut List<String>, shown: view String) {
 fn front_stage(program: view String, args: view List<String>, step: view String, source: view String,
     shown: view String, diagnostics: Bool, origin: view String) -> Option<String> {
   match process.run(program, args) {
-    Err(error) => { report(step, error.message); return None }
+    Err(error) => {
+      // the tokens or the tree of a huge source do not fit in the pipe between two stages
+      if error.message.ends_with("child output exceeds 64 MiB") && !diagnostics {
+        io.eprintln("error: this source is too large to compile (its tokens or syntax tree take more than 64 MiB)")
+        io.eprintln(" --> {shown}:1:1")
+        io.eprintln("  = help: split it into modules")
+        return None
+      }
+      report(step, error.message)
+      return None
+    }
     Ok(output) => {
       if output.stderr.len() > 0 { let _written = io.write_stderr(output.stderr) }
       if output.status.code == 0 { return Some(String.from(output.stdout)) }
@@ -148,6 +158,7 @@ fn front_stage(program: view String, args: view List<String>, step: view String,
         return None
       }
       var drawn = false
+      var errors = 0
       var other = String.new()
       for i in 0..rows.len() {
         let row = rows.at(i)
@@ -160,6 +171,9 @@ fn front_stage(program: view String, args: view List<String>, step: view String,
           }
           other = move file
         } else if row.starts_with("Error:") {
+          errors = errors + 1
+          // drawing each one reads the source again: the first MAX_ERRORS are enough
+          if errors > diagnostic.MAX_ERRORS { continue }
           // like the historical previous compiler compatibility oracle, a blank line separates the errors
           if drawn { io.eprintln("") }
           if other.len() > 0 { draw_error(rows, i, other, other) }
@@ -168,6 +182,7 @@ fn front_stage(program: view String, args: view List<String>, step: view String,
           drawn = true
         }
       }
+      if errors > diagnostic.MAX_ERRORS { io.eprintln("\n... and {errors - diagnostic.MAX_ERRORS} more errors") }
       if drawn {}
       else if output.stdout.len() > 0 { let _written = io.write_stderr(output.stdout) }
       if output.status.signal != 0 { report(step, "signal {output.status.signal}") }
@@ -232,7 +247,17 @@ fn draw_error(rows: view List<String>, first: Int, source: view String, shown: v
     return
   }
   io.eprintln("error: {unhex(parts.at(1))}")
-  let lines = read_text(source).split("\n")
+  let contents = read_text(source)
+  // a file that cannot be read as text has no line to show
+  if contents.len() == 0 {
+    io.eprintln(" --> {shown}:{line}:{col}")
+    for k in first + 1..rows.len() {
+      if rows.at(k).starts_with("Error:") { break }
+      if rows.at(k).starts_with("Note:") { io.eprintln("  = {unhex(rows.at(k).slice(5, rows.at(k).len()))}") }
+    }
+    return
+  }
+  let lines = contents.split("\n")
   var text = String.new()
   if line >= 1 && line <= lines.len() { text = String.from(lines.at(line - 1)) }
   while text.ends_with("\r") { text = text.slice(0, text.len() - 1) }
@@ -805,7 +830,9 @@ fn iterator_impls(text: view String) -> String {
 
 // The text of the modules `text` imports (recursively): the prelude a module needs (Map, Iter, ..) is linked
 // for the whole program.
-fn imported_text(build: view Build, text: view String, depth: Int) -> String {
+// The text of every imported module, each one once: the prelude scan only looks for names in it.
+// `seen` holds "depth:file"; a module met again closer to the root is read again, its imports reach deeper.
+fn imported_text(build: view Build, text: view String, depth: Int, seen: mut List<String>) -> String {
   var out = String.new()
   if depth > 8 { return out }
   for line in text.split("\n") {
@@ -819,10 +846,16 @@ fn imported_text(build: view Build, text: view String, depth: Int) -> String {
     if name.starts_with("std.") { location = std_source(build.runtime, file, build.windows) }
     let input = source_path(build, location)
     if !fs.is_file(input) { continue }
+    var known = false
+    for level in 0..depth + 1 {
+      if seen.contains("{level}:{input}") { known = true }
+    }
+    if known { continue }
+    seen.push("{depth}:{input}")
     let module = read_text(input)
     out.push_str(module)
     out.push_str("\n")
-    out.push_str(imported_text(build, module, depth + 1))
+    out.push_str(imported_text(build, module, depth + 1, seen))
   }
   return out
 }
@@ -855,7 +888,10 @@ fn needs_sync_prelude(build: view Build, scan: view String) -> Bool {
 fn with_prelude(build: view Build, source: view String) -> String {
   let text = read_text(source)
   var imports = String.from(build.imported)
-  if build.packages.len() == 0 { imports = imported_text(build, text, 0) }
+  if build.packages.len() == 0 {
+    var seen = List<String>.new()
+    imports = imported_text(build, text, 0, seen)
+  }
   let scan = "{text}\n{imports}"
   var head = String.new()
   if uses_word(scan, "Atomic") {

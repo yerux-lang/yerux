@@ -938,7 +938,10 @@ fn no_expression(p: mut Parser) {
 
 fn postfix(p: mut Parser, base: String, first: Int) -> String {
   var out = move base
+  var links = 0
   while !p.failed {
+    links = links + 1
+    if long_chain(p, links, "chain of calls, fields and indexes") { break }
     if sym(p, "(") && same_line(p) &&
         (out.starts_with("Call(") || out.starts_with("CallFn(") || out.starts_with("Method(")) {
       let values = args(p)
@@ -1034,8 +1037,13 @@ fn binary(p: mut Parser, minimum: Int) -> String {
   // (quadratic in the length of the chain), so the text before and after it is collected and joined once.
   var openings = List<String>.new()
   var closing = String.new()
+  var logical = 0
   while !p.failed && precedence(p) >= minimum {
     let next = precedence(p) + 1
+    if precedence(p) <= 2 {
+      logical = logical + 1
+      if long_chain(p, logical, "`&&` or `||` chain") { break }
+    }
     let op = bump(p)
     let right = binary(p, next)
     if p.legacy { left = "Bin({op}, {left}, {right})" }
@@ -1216,13 +1224,15 @@ fn unpack(p: mut Parser, mutable: Bool) -> String {
     return made
   }
   let open = p.i - 1
+  if p.failed || !enter(p) { return String.new() }
   var out = String.from("[")
   var count = 0
-  while !at_close(p, ")") {
+  while !p.failed && !at_close(p, ")") {
     append(out, unpack(p, mutable))
     count = count + 1
     if !eat(p, ",") { break }
   }
+  p.depth = p.depth - 1
   expect(p, ")")
   if count < 2 && fail_span(p, open, p.i - 1, "a tuple pattern needs at least two names") {
     note(p, "example: `let (a, b) = pair`; use `_` for an element you do not need")
@@ -1294,7 +1304,7 @@ fn value_block_inner(p: mut Parser) -> String {
     let outer = p.bare_at
     p.bare_at = 0
     var item = String.new()
-    if eat_kw(p, "if") { item = if_stmt_in(p, true) } else {
+    if eat_kw(p, "if") { item = if_stmt_in(p, true, 0) } else {
       p.i = p.i + 1
       item = match_arms(p, "Match", true)
     }
@@ -1331,11 +1341,22 @@ fn binding(p: mut Parser, mutable: Bool) -> String {
 }
 
 fn if_stmt(p: mut Parser) -> String {
-  return if_stmt_in(p, false)
+  return if_stmt_in(p, false, 0)
+}
+
+// Chains that nest without opening a block are bounded like `match` arms: each link costs the later stages a level,
+// and they take time quadratic in the length.
+fn long_chain(p: mut Parser, count: Int, what: view String) -> Bool {
+  if count <= 10000 { return false }
+  if fail(p, "this {what} has more than 10000 links") {
+    note(p, "help: split it with a `let`, a function, a `match` or a loop over a list")
+  }
+  return true
 }
 
 // With `value`, the statement may give the value of the enclosing branch (see `value_block`).
-fn if_stmt_in(p: mut Parser, value: Bool) -> String {
+fn if_stmt_in(p: mut Parser, value: Bool, link: Int) -> String {
+  if long_chain(p, link, "`else if` chain") { return String.new() }
   let keyword = p.i - 1
   let cond = parse_expr(p)
   var yes = String.new()
@@ -1343,7 +1364,7 @@ fn if_stmt_in(p: mut Parser, value: Bool) -> String {
   var no = missing()
   if eat_kw(p, "else") {
     if eat_kw(p, "if") {
-      let inner = if_stmt_in(p, value)
+      let inner = if_stmt_in(p, value, link + 1)
       no = "Block([{inner}])"
     } else if value { no = value_block(p) } else { no = block(p) }
   }
@@ -1435,7 +1456,7 @@ fn if_expr(p: mut Parser) -> String {
   }
   var no = String.new()
   if eat_kw(p, "if") {
-    let inner = if_stmt_in(p, true)
+    let inner = if_stmt_in(p, true, 1)
     no = "Block([{inner}])"
   } else { no = value_block(p) }
   return positioned(p, node3("IfExpr", cond, yes, no), keyword)

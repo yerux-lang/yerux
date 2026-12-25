@@ -204,6 +204,9 @@ fn group_file(rows: view List<String>, at: Int) -> String {
   return String.new()
 }
 
+// how many errors of one stage are drawn
+pub const MAX_ERRORS: Int = 100
+
 pub fn render(rows: view List<String>, source: view String, limit: Int) {
   var entry = String.new()
   if source.len() > 0 { entry = read_source(source) }
@@ -215,8 +218,11 @@ pub fn render(rows: view List<String>, source: view String, limit: Int) {
   var message = String.new()
   var helped = false
   let ordered = in_source_order(rows)
+  var errors = 0
   for at in 0..ordered.len() {
     let row = String.from(ordered.at(at))
+    if row.starts_with("error: ") { errors = errors + 1 }
+    if errors > MAX_ERRORS { continue }
     if row.starts_with("file:") { continue }
     if row.starts_with("span:") {
       let drawn = draw_span(name, shown, bound, row.slice(5, row.len()))
@@ -253,4 +259,5 @@ pub fn render(rows: view List<String>, source: view String, limit: Int) {
     }
   }
   if !helped { fallback_help(message, pad) }
+  if errors > MAX_ERRORS { io.eprintln("\n... and {errors - MAX_ERRORS} more errors") }
 }
