@@ -127,22 +127,13 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: macos-arm64-programs
           path: programs
-      - name: Verify the signatures and run the programs
-        run: |
-          cd programs
-          test "$(uname -sm)" = "Darwin arm64"
-          for expected in *.expected; do
-            program=${expected%.expected}
-            chmod +x "$program" # artifacts do not keep permissions
-            codesign --verify --strict --verbose=4 "$program"
-            "./$program" > "$program.out"
-            cmp "$program.out" "$expected"
-            echo "ran $program"
-          done
+      - name: Verify the signatures and run the table of programs
+        run: bash tests/macos_run.sh programs
   windows-selfhost-bundle:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

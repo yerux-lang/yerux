@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+"""Run a `--target macos-arm64` executable on Linux, under qemu-aarch64, with stand-ins for `libSystem`.
+
+Usage: macho_run.py FILE OUT.elf [QEMU] [ARGS...]     (without QEMU: only write OUT.elf)
+
+The Mach-O segments are copied into a static ELF at the same addresses; each import slot points to a small routine that
+makes the Linux system call, taking arguments and giving results as this file understands macOS to do it (flag values,
+errno, `struct stat`, variadic arguments on the stack), and then overwrites every register a macOS function may change.
+So it tests what the compiler emits against those assumptions. It is not macOS: only the CI job on a macOS runner is.
+"""
+import os
+import struct
+import sys
+
+from macho_check import parse
+
+STUBS = 0x200000000
+SCRATCH = 0x200100000
+
+
+class Asm:
+    """The few AArch64 instructions the stand-ins need, with labels."""
+
+    def __init__(self):
+        self.words, self.labels, self.fixups = [], {}, []
+
+    def emit(self, word):
+        self.words.append(word & 0xFFFFFFFF)
+
+    def label(self, name):
+        self.labels[name] = len(self.words)
+
+    def to(self, name, kind, extra=0):
+        self.fixups.append((len(self.words), name, kind, extra))
+        self.emit(0)
+
+    def constant(self, reg, value):
+        for half in range(4):
+            part = (value >> (16 * half)) & 0xFFFF
+            if half == 0:
+                self.emit(0xD2800000 | part << 5 | reg)
+            elif part:
+                self.emit(0xF2800000 | half << 21 | part << 5 | reg)
+
+    def mov(self, d, m):
+        self.emit(0xAA0003E0 | m << 16 | d)
+
+    def ldr(self, t, n, offset=0, size=8):
+        base = {8: 0xF9400000, 4: 0xB9400000, 2: 0x79400000, 1: 0x39400000}[size]
+        self.emit(base | (offset // size) << 10 | n << 5 | t)
+
+    def str(self, t, n, offset=0, size=8):
+        base = {8: 0xF9000000, 4: 0xB9000000, 2: 0x79000000, 1: 0x39000000}[size]
+        self.emit(base | (offset // size) << 10 | n << 5 | t)
+
+    def add(self, d, n, value):
+        self.emit(0x91000000 | value << 10 | n << 5 | d)
+
+    def sub(self, d, n, value):
+        self.emit(0xD1000000 | value << 10 | n << 5 | d)
+
+    def add_reg(self, d, n, m):
+        self.emit(0x8B000000 | m << 16 | n << 5 | d)
+
+    def cmp(self, n, value):
+        self.emit(0xF100001F | value << 10 | n << 5)
+
+    def svc(self, number):
+        self.constant(8, number)
+        self.emit(0xD4000001)
+
+    def jump_bit_clear(self, reg, bit, name):
+        self.to(name, "tbz", (reg, bit))
+
+    def set_bit(self, reg, bit):
+        self.emit(0xB2400000 | (64 - bit) % 64 << 16 | reg << 5 | reg)
+
+    def finish(self):
+        for at, name, kind, extra in self.fixups:
+            distance = self.labels[name] - at
+            if kind == "b":
+                word = 0x14000000 | distance & 0x3FFFFFF
+            elif kind == "bl":
+                word = 0x94000000 | distance & 0x3FFFFFF
+            elif kind == "cond":
+                word = 0x54000000 | (distance & 0x7FFFF) << 5 | extra
+            elif kind == "cbz":
+                word = 0xB4000000 | (distance & 0x7FFFF) << 5 | extra
+            elif kind == "tbz":
+                reg, bit = extra
+                word = 0x36000000 | (bit >> 5) << 31 | (bit & 31) << 19 | (distance & 0x3FFF) << 5 | reg
+            self.words[at] = word
+        return b"".join(struct.pack("<I", w) for w in self.words)
+
+
+EQ, NE, HS, LO, GT = 0, 1, 2, 3, 12
+LINUX_TO_MAC_ERRNO = {11: 35, 36: 63, 39: 66, 40: 62}
+
+
+def leave(a):
+    """Return x0, with x1..x18 overwritten."""
+    for reg in range(1, 19):
+        a.constant(reg, 0xDEAD)
+    a.emit(0xD65F03C0)
+
+
+def checked(a, name):
+    """After a system call: on failure set errno (macOS numbers) and return -1."""
+    a.constant(9, 0xFFFFFFFFFFFFF001)
+    a.emit(0xEB09001F)  # cmp x0, x9
+    a.to(name + ".ok", "cond", LO)
+    a.emit(0xCB0003E0)  # neg x0, x0
+    for linux, mac in LINUX_TO_MAC_ERRNO.items():
+        a.cmp(0, linux)
+        a.emit(0x54000000 | 2 << 5 | NE)
+        a.constant(0, mac)
+    a.constant(9, SCRATCH)
+    a.str(0, 9, 0, 4)
+    a.emit(0x92800000)  # movn x0, #0
+    a.label(name + ".ok")
+    leave(a)
+
+
+def directory(a, name, reg):
+    a.emit(0xB1000800 | reg << 5 | 31)  # cmn reg, #2
+    a.to(name + ".fd%d" % reg, "cond", NE)
+    a.emit(0x92800000 | 99 << 5 | reg)  # movn reg, #99: -100
+    a.label(name + ".fd%d" % reg)
+
+
+def translate_bits(a, source, target, pairs, name):
+    for mac, linux in pairs:
+        a.jump_bit_clear(source, mac, "%s.bit%d" % (name, mac))
+        a.set_bit(target, linux)
+        a.label("%s.bit%d" % (name, mac))
+
+
+def stand_ins(imports):
+    a = Asm()
+    plain = {"_write": 64, "_read": 63, "_close": 57, "_lseek": 62, "_munmap": 215, "_mprotect": 226,
+             "_nanosleep": 101, "_fsync": 82, "_ftruncate": 46, "_chdir": 49, "_getpid": 172}
+    for name in imports:
+        a.label(name)
+        if name in plain:
+            a.svc(plain[name])
+            checked(a, name)
+        elif name == "_exit":
+            a.svc(94)
+        elif name == "___error":
+            a.constant(0, SCRATCH)
+            leave(a)
+        elif name == "_openat":
+            directory(a, name, 0)
+            a.ldr(3, 31)  # the mode is a variadic argument: on the stack
+            a.constant(10, 3)
+            a.emit(0x8A0A0049)  # and x9, x2, x10
+            translate_bits(a, 2, 9, [(9, 6), (11, 7), (10, 9), (3, 10), (2, 11), (20, 14), (8, 15), (24, 19)], name)
+            a.mov(2, 9)
+            a.svc(56)
+            checked(a, name)
+        elif name == "_mmap":
+            a.constant(10, 0x13)
+            a.emit(0x8A0A0069)  # and x9, x3, x10
+            translate_bits(a, 3, 9, [(12, 5)], name)
+            a.mov(3, 9)
+            a.svc(222)
+            checked(a, name)
+        elif name == "_clock_gettime":
+            a.cmp(0, 6)
+            a.emit(0x54000000 | 2 << 5 | NE)
+            a.constant(0, 1)
+            a.svc(113)
+            checked(a, name)
+        elif name == "_getcwd":
+            a.mov(10, 0)
+            a.svc(17)
+            a.constant(9, 0xFFFFFFFFFFFFF001)
+            a.emit(0xEB09001F)
+            a.to(name + ".failed", "cond", HS)
+            a.mov(0, 10)
+            leave(a)
+            a.label(name + ".failed")
+            a.emit(0xCB0003E0)
+            a.constant(9, SCRATCH)
+            a.str(0, 9, 0, 4)
+            a.constant(0, 0)
+            leave(a)
+        elif name == "___getdirentries64":
+            # Linux records into a buffer of its own, written back with the macOS layout and lengths
+            a.mov(12, 1)
+            a.constant(1, SCRATCH + 4096)
+            a.constant(2, 16384)
+            a.svc(61)
+            a.cmp(0, 0)
+            a.to(name + ".more", "cond", GT)
+            checked(a, name + ".end")
+            a.label(name + ".more")
+            a.constant(13, SCRATCH + 4096)
+            a.add_reg(14, 13, 0)  # end of the Linux records
+            a.mov(15, 12)
+            a.label(name + ".record")
+            a.ldr(9, 13, 0)
+            a.str(9, 15, 0)
+            a.ldr(9, 13, 18, 1)
+            a.str(9, 15, 20, 1)  # type
+            a.constant(16, 0)  # name length
+            a.label(name + ".byte")
+            a.add_reg(17, 13, 16)
+            a.ldr(9, 17, 19, 1)
+            a.add_reg(17, 15, 16)
+            a.str(9, 17, 21, 1)
+            a.to(name + ".named", "cbz", 9)
+            a.add(16, 16, 1)
+            a.to(name + ".byte", "b")
+            a.label(name + ".named")
+            a.str(16, 15, 18, 2)
+            a.add(17, 16, 29)  # 21 + length + null, rounded up to 8
+            a.emit(0x927DF000 | 17 << 5 | 17)  # and x17, x17, #~7
+            a.str(17, 15, 16, 2)
+            a.add_reg(15, 15, 17)
+            a.ldr(9, 13, 16, 2)
+            a.add_reg(13, 13, 9)
+            a.emit(0xEB0E01BF)  # cmp x13, x14
+            a.to(name + ".record", "cond", LO)
+            a.emit(0xCB0C01E0)  # sub x0, x15, x12
+            leave(a)
+        elif name == "_strlen":
+            a.mov(9, 0)
+            a.constant(0, 0)
+            a.label(name + ".next")
+            a.add_reg(10, 9, 0)
+            a.ldr(11, 10, 0, 1)
+            a.to(name + ".end", "cbz", 11)
+            a.add(0, 0, 1)
+            a.to(name + ".next", "b")
+            a.label(name + ".end")
+            leave(a)
+        elif name in ("_mkdirat", "_unlinkat", "_renameat", "_fchmodat", "_faccessat", "_readlinkat", "_symlinkat",
+                      "_linkat"):
+            directory(a, name, 1 if name == "_symlinkat" else 0)
+            if name in ("_renameat", "_linkat"):
+                directory(a, name, 2)
+            if name == "_unlinkat":
+                a.constant(9, 0)
+                a.jump_bit_clear(2, 7, name + ".file")
+                a.constant(9, 0x200)
+                a.label(name + ".file")
+                a.mov(2, 9)
+            a.svc({"_mkdirat": 34, "_unlinkat": 35, "_renameat": 38, "_fchmodat": 53, "_faccessat": 48, "_readlinkat": 78,
+                   "_symlinkat": 36, "_linkat": 37}[name])
+            checked(a, name)
+        elif name == "_arc4random_buf":
+            a.constant(2, 0)
+            a.svc(278)
+            leave(a)
+        elif name in ("_fstat", "_fstatat"):
+            # call Linux into a 128-byte buffer on the stack, then write the macOS layout
+            a.sub(31, 31, 144)
+            if name == "_fstat":
+                a.mov(12, 1)
+                a.add(1, 31, 0)
+                a.svc(80)
+            else:
+                directory(a, name, 0)
+                a.mov(12, 2)
+                a.constant(9, 0)
+                a.jump_bit_clear(3, 5, name + ".follow")
+                a.constant(9, 0x100)
+                a.label(name + ".follow")
+                a.mov(3, 9)
+                a.add(2, 31, 0)
+                a.svc(79)
+            a.cmp(0, 0)
+            a.to(name + ".copy", "cond", EQ)
+            a.add(31, 31, 144)
+            checked(a, name + ".error")
+            a.label(name + ".copy")
+            for at in range(0, 144, 8):
+                a.str(31, 12, at)
+            for source, width, target, into in [(0, 4, 0, 4), (16, 2, 4, 2), (8, 8, 8, 8), (88, 8, 48, 8),
+                                                (96, 8, 56, 8), (48, 8, 96, 8)]:
+                a.ldr(9, 31, source, width)
+                a.str(9, 12, target, into)
+            a.add(31, 31, 144)
+            a.constant(0, 0)
+            leave(a)
+        else:
+            sys.exit("macho_run: no stand-in for " + name)
+    return a
+
+
+def build(path, out):
+    data = open(path, "rb").read()
+    segments, commands = parse(data)
+    text, store = segments[1], segments[2]
+    got = [s for s in store[7] if s[0] == "__got"][0]
+    symoff, nsyms, stroff, _ = struct.unpack_from("<4I", commands[0x2], 8)
+    imports = []
+    for i in range(nsyms):
+        strx = struct.unpack_from("<I", data, symoff + 16 * i)[0]
+        imports.append(data[stroff + strx:data.index(b"\0", stroff + strx)].decode())
+    entry = text[1] + struct.unpack_from("<Q", commands[0x80000028], 8)[0]
+
+    a = stand_ins(imports)
+    # the start of the process: main(argc, argv, envp), then exit_group with what it returns
+    a.label("start")
+    a.ldr(0, 31)
+    a.add(1, 31, 8)
+    a.add(9, 0, 1)
+    a.emit(0x8B090C22)  # add x2, x1, x9, lsl #3
+    a.constant(16, entry)
+    a.emit(0xD63F0200)  # blr x16
+    a.svc(94)
+    stubs = a.finish()
+    slots = b"".join(struct.pack("<Q", STUBS + 4 * a.labels[name]) for name in imports)
+    slots += b"\0" * (got[2] - len(slots))
+
+    # (address, file bytes, memory size, flags)
+    parts = [(text[1], data[text[3]:text[3] + text[4]], text[2], 5),
+             (store[1], slots, store[2], 6),
+             (STUBS, stubs, len(stubs), 5),
+             (SCRATCH, b"", 0x10000, 6)]
+    offset, headers, body = 0x10000, b"", b""
+    for address, content, memory, flags in parts:
+        headers += struct.pack("<2I6Q", 1, flags, offset, address, address, len(content), memory, 0x10000)
+        content += b"\0" * (-len(content) % 0x10000)
+        body += content
+        offset += len(content)
+    start = STUBS + 4 * a.labels["start"]
+    head = b"\x7fELF\x02\x01\x01" + b"\0" * 9
+    head += struct.pack("<2HI3QI6H", 2, 183, 1, start, 64, 0, 0, 64, 56, len(parts), 0, 0, 0)
+    head += headers
+    with open(out, "wb") as file:
+        file.write(head + b"\0" * (0x10000 - len(head)) + body)
+    os.chmod(out, 0o755)
+
+
+def main():
+    path, out = sys.argv[1], sys.argv[2]
+    build(path, out)
+    if len(sys.argv) > 3:
+        qemu = sys.argv[3]
+        os.execv(qemu, [qemu, "-0", path, out] + sys.argv[4:])
+
+
+if __name__ == "__main__":
+    main()

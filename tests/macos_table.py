@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""The programs of tests/macos.list built with `--target macos-arm64` (experimental).
+
+Usage: macos_table.py YERUX --build DIR      build them into DIR with their expected results (for tests/macos_run.sh)
+       macos_table.py YERUX --emulate QEMU   build them and run them under tests/macho_run.py (not macOS)
+
+Run from the repository root. Every program of the list has to build and to match tests/expected.
+"""
+import concurrent.futures
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+def expected(name, kind):
+    path = "tests/expected/%s.%s" % (name, kind)
+    if os.path.exists(path):
+        with open(path, "rb") as file:
+            return file.read()
+    return None
+
+
+def side_file(name, kind):
+    path = "tests/%s.%s" % (name, kind)
+    return path if os.path.exists(path) else None
+
+
+def build(yerux, source, directory):
+    name = os.path.basename(source)[:-3]
+    out = os.path.join(directory, name)
+    result = subprocess.run([yerux, "build", source, "--target", "macos-arm64", "-o", out],
+                            capture_output=True, timeout=300)
+    if result.returncode:
+        return name, "does not build: " + result.stderr.decode(errors="replace")[:300]
+    for kind in ("out", "code", "stderr"):
+        content = expected(name, kind)
+        if content is not None:
+            with open("%s.%s" % (out, kind), "wb") as file:
+                file.write(content)
+    for kind in ("args", "stdin"):
+        if side_file(name, kind):
+            shutil.copy(side_file(name, kind), "%s.%s" % (out, kind))
+    return name, None
+
+
+def emulate(yerux, source, directory, qemu):
+    name, problem = build(yerux, source, directory)
+    if problem:
+        return name, problem
+    out = os.path.join(directory, name)
+    args = []
+    if side_file(name, "args"):
+        with open(side_file(name, "args")) as file:
+            args = file.read().splitlines()
+    stdin = b""
+    if side_file(name, "stdin"):
+        with open(side_file(name, "stdin"), "rb") as file:
+            stdin = file.read()
+    try:
+        result = subprocess.run([sys.executable, "tests/macho_run.py", out, out + ".elf", qemu] + args,
+                                input=stdin, capture_output=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        return name, "timeout"
+    code = result.returncode if result.returncode >= 0 else 128 - result.returncode
+    wrong = []
+    if result.stdout != expected(name, "out"):
+        wrong.append("stdout")
+    if code != int(expected(name, "code")):
+        wrong.append("exit code %d" % code)
+    if expected(name, "stderr") not in (None, result.stderr):
+        wrong.append("stderr")
+    for path in (out, out + ".elf"):
+        os.remove(path)
+    return name, ("differs: " + ", ".join(wrong)) if wrong else None
+
+
+def main():
+    yerux, mode, where = sys.argv[1], sys.argv[2], sys.argv[3]
+    with open("tests/macos.list") as file:
+        sources = [line.strip() for line in file if line.strip() and not line.startswith("#")]
+    os.environ["YX_IO_TEST"] = "hello_env"
+    with tempfile.TemporaryDirectory(prefix="yerux_macos.") as temporary:
+        if mode == "--build":
+            os.makedirs(where, exist_ok=True)
+            job = lambda source: build(yerux, source, where)
+        else:
+            job = lambda source: emulate(yerux, source, temporary, where)
+        with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("MACOS_JOBS", "2"))) as pool:
+            results = list(pool.map(job, sources))
+    failed = [(name, problem) for name, problem in results if problem]
+    for name, problem in failed:
+        print("FAIL: %s %s" % (name, problem))
+    print("macos table: %d programs, %d failures" % (len(results), len(failed)))
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Check a Mach-O arm64 executable written by `yerux build --target macos-arm64`, without macOS.
 
-Usage: macho_check.py FILE EXPECTED_OUTPUT
+Usage: macho_check.py FILE
 
-It reads the file with its own parser (layout, load commands, imports, ad-hoc signature) and then interprets the few
-instructions the writer uses, with `write` and `exit` replaced, to compare what would be printed. This is not an
-execution on macOS: only the CI job on a macOS runner is.
+It reads the file with its own parser: layout, load commands, imports and ad-hoc signature. tests/macho_run.py runs
+the code under an emulator; only the CI job on a macOS runner is an execution on macOS.
 """
 import hashlib
 import struct
@@ -62,7 +61,7 @@ def parse(data):
                 sname = s[:16].rstrip(b"\0").decode()
                 check(s[16:32].rstrip(b"\0").decode() == name, sname + ": segment name")
                 check(vm <= addr and addr + ssize <= vm + vmsize, sname + ": outside its segment")
-                check(off <= soff and soff + ssize <= off + filesize and addr - vm == soff - off, sname + ": offset")
+                check(sflags == 1 or off <= soff and soff + ssize <= off + filesize and addr - vm == soff - off, sname + ": offset")
                 check(addr % (1 << salign) == 0, sname + ": alignment")
                 sections.append((sname, addr, ssize, soff, sflags, reserved1))
             segments.append((name, vm, vmsize, off, filesize, maxp, initp, sections))
@@ -71,7 +70,7 @@ def parse(data):
             commands[command] = body
         at += length
     check(at == 32 + size, "sizeofcmds")
-    first_content = min(s[3] for seg in segments for s in seg[7])
+    first_content = min(s[3] for seg in segments for s in seg[7] if s[4] != 1)
     check(at <= first_content, "load commands overlap the first section")
     return segments, commands
 
@@ -126,6 +125,8 @@ def imports(data, segments, commands):
             fail("unknown bind opcode %#x" % op)
     got = segments[2][7][0]
     check(got[0] == "__got" and got[4] == 6 and got[2] == 8 * len(bound), "__got")
+    zeroed = segments[2][7][1]
+    check(zeroed[0] == "__bss" and zeroed[4] == 1 and zeroed[1] == segments[2][1] + PAGE, "__bss")
     check(sorted(bound) == [got[1] + 8 * i for i in range(len(bound))], "bound slots are not __got")
 
     symoff, nsyms, stroff, strsize = struct.unpack_from("<4I", commands[0x2], 8)
@@ -139,7 +140,7 @@ def imports(data, segments, commands):
         names.append(cstring(data, stroff + strx))
     indirect = struct.unpack_from("<%dI" % dynamic[13], data, dynamic[12])
     check([names[i] for i in indirect] == [bound[a] for a in sorted(bound)], "indirect symbols")
-    check(set(names) == {"_write", "_exit"}, "imports %s" % names)
+    check({"_write", "_exit", "___error"} <= set(names), "imports %s" % names)
     return bound
 
 
@@ -166,108 +167,12 @@ def signature(data, segments, commands):
               "hash of block %d" % i)
 
 
-def run(data, segments, commands, bound):
-    """Interpret from LC_MAIN. `write` takes a few bytes at a time and clobbers the caller-saved registers."""
-    entry = struct.unpack_from("<Q", commands[0x80000028], 8)[0]
-    code = [s for s in segments[1][7] if s[0] == "__text"][0]
-    low, high = code[1], code[1] + code[2]
-    pc = BASE + entry
-    check(low <= pc < high, "entry outside __text")
-    reg = [0] * 31
-    sp = top = 0x7000000000
-    stack, output, calls = {}, bytearray(), 0
-    stubs = {name: 0x9000000000 + 16 * i for i, name in enumerate(sorted(bound.values()))}
-    zero = less_equal = False
-
-    def load(address):
-        if address in bound:
-            return stubs[bound[address]]
-        check(address in stack, "load from %#x" % address)
-        return stack[address]
-
-    def signed(value, bits):
-        return value - (1 << bits) if value >> (bits - 1) else value
-
-    for _ in range(3000000):
-        if pc in stubs.values():
-            if pc == stubs["_exit"]:
-                check(reg[0] == 0, "exit status %d" % reg[0])
-                return bytes(output)
-            fd, at, count = reg[0], reg[1], reg[2]
-            check(fd == 1 and sp % 16 == 0, "write to %d" % fd)
-            check(BASE <= at and at + count <= BASE + segments[1][4], "write from outside __TEXT")
-            done = min(count, 7 if calls % 2 else 4000)
-            calls += 1
-            output += data[at - BASE:at - BASE + done]
-            pc = reg[30]
-            reg[1:19] = [0xDEADDEADDEAD] * 18
-            reg[0] = done
-            continue
-        check(low <= pc < high and pc % 4 == 0, "jump outside __text: %#x" % pc)
-        word = struct.unpack_from("<I", data, pc - BASE)[0]
-        d, n, m = word & 31, (word >> 5) & 31, (word >> 16) & 31
-        next_pc = pc + 4
-        if word == 0xA9BF7BFD:
-            sp -= 16
-            stack[sp], stack[sp + 8] = reg[29], reg[30]
-        elif word == 0xA9BE7BFD:
-            sp -= 32
-            stack[sp], stack[sp + 8] = reg[29], reg[30]
-        elif word == 0xA90153F3:
-            stack[sp + 16], stack[sp + 24] = reg[19], reg[20]
-        elif word == 0xA94153F3:
-            reg[19], reg[20] = stack[sp + 16], stack[sp + 24]
-        elif word == 0xA8C27BFD:
-            reg[29], reg[30] = stack[sp], stack[sp + 8]
-            sp += 32
-        elif word == 0x910003FD:
-            reg[29] = sp
-        elif word == 0xD65F03C0:
-            next_pc = reg[30]
-        elif word & 0xFFE00000 == 0xD2800000:
-            reg[d] = (word >> 5) & 0xFFFF
-        elif word & 0x9F000000 == 0x90000000:
-            pages = signed(((word >> 5) & 0x7FFFF) << 2 | (word >> 29) & 3, 21)
-            reg[d] = (pc & ~0xFFF) + pages * 4096
-        elif word & 0xFFC00000 == 0x91000000:
-            reg[d] = reg[n] + ((word >> 10) & 0xFFF)
-        elif word & 0xFFC00000 == 0xF9400000:
-            reg[d] = load(reg[n] + 8 * ((word >> 10) & 0xFFF))
-        elif word & 0xFFE0FFE0 == 0xAA0003E0:
-            reg[d] = reg[m]
-        elif word & 0xFFE0FC00 == 0x8B000000:
-            reg[d] = reg[n] + reg[m]
-        elif word & 0xFFE0FC00 == 0xCB000000:
-            reg[d] = reg[n] - reg[m]
-        elif word == 0xF100001F:
-            less_equal = signed(reg[0], 64) <= 0 if reg[0] >= 0 else True
-        elif word == 0xD63F0200:
-            reg[30], next_pc = pc + 4, reg[16]
-        elif word & 0xFC000000 == 0x94000000:
-            reg[30], next_pc = pc + 4, pc + 4 * signed(word & 0x3FFFFFF, 26)
-        elif word & 0xFC000000 == 0x14000000:
-            next_pc = pc + 4 * signed(word & 0x3FFFFFF, 26)
-        elif word & 0xFF000000 == 0xB4000000:
-            if reg[d] == 0:
-                next_pc = pc + 4 * signed((word >> 5) & 0x7FFFF, 19)
-        elif word & 0xFF00001F == 0x5400000D:
-            if less_equal:
-                next_pc = pc + 4 * signed((word >> 5) & 0x7FFFF, 19)
-        else:
-            fail("unexpected instruction %#010x at %#x" % (word, pc))
-        pc = next_pc
-    fail("the program does not end")
-
-
 def main():
     data = open(sys.argv[1], "rb").read()
-    expected = open(sys.argv[2], "rb").read()
     segments, commands = parse(data)
     layout(data, segments)
-    bound = imports(data, segments, commands)
+    imports(data, segments, commands)
     signature(data, segments, commands)
-    printed = run(data, segments, commands, bound)
-    check(printed == expected, "prints %r, expected %r" % (printed[:200], expected[:200]))
 
 
 if __name__ == "__main__":
