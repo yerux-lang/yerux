@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""The programs of tests/macos.list, tests/macos_threads.list,
-tests/macos_net.list and tests/macos_process.list built with `--target macos-arm64` (experimental).
+"""The programs of the tests/macos*.list tables built with `--target macos-arm64` (experimental).
 
 Usage: macos_table.py YERUX --build DIR      build them into DIR with their expected results (for tests/macos_run.sh)
        macos_table.py YERUX --emulate QEMU   build them and run them under tests/macho_run.py (not macOS)
@@ -28,15 +27,21 @@ def side_file(name, kind):
     return path if os.path.exists(path) else None
 
 
-# table, and how many times tests/macos_run.sh runs each of its programs
-TABLES = (("tests/macos.list", 1), ("tests/macos_threads.list", 20), ("tests/macos_net.list", 3),
-          ("tests/macos_process.list", 3))
+# table, how many times tests/macos_run.sh runs each of its programs, and whether the emulator can run them
+TABLES = (("tests/macos.list", 1, True), ("tests/macos_threads.list", 20, True), ("tests/macos_net.list", 3, True),
+          ("tests/macos_process.list", 3, True), ("tests/macos_sql.list", 1, True),
+          ("tests/macos_ffi.list", 1, False), ("tests/macos_runtime.list", 5, True),
+          ("tests/macos_debug.list", 1, True))
 
 
-def build(yerux, source, directory):
+# the programs of this table are built with --debug; tests/NAME.symbols lists the names their symbol table must have
+DEBUG_TABLE = "tests/macos_debug.list"
+
+
+def build(yerux, source, directory, flags=()):
     name = os.path.basename(source)[:-3]
     out = os.path.join(directory, name)
-    result = subprocess.run([yerux, "build", source, "--target", "macos-arm64", "-o", out],
+    result = subprocess.run([yerux, "build", source, "--target", "macos-arm64", "-o", out, *flags],
                             capture_output=True, timeout=300)
     if result.returncode:
         return name, "does not build: " + result.stderr.decode(errors="replace")[:300]
@@ -45,14 +50,14 @@ def build(yerux, source, directory):
         if content is not None:
             with open("%s.%s" % (out, kind), "wb") as file:
                 file.write(content)
-    for kind in ("args", "stdin"):
+    for kind in ("args", "stdin", "symbols"):
         if side_file(name, kind):
             shutil.copy(side_file(name, kind), "%s.%s" % (out, kind))
     return name, None
 
 
-def emulate(yerux, source, directory, qemu):
-    name, problem = build(yerux, source, directory)
+def emulate(yerux, source, directory, qemu, flags=()):
+    name, problem = build(yerux, source, directory, flags)
     if problem:
         return name, problem
     out = os.path.join(directory, name)
@@ -66,7 +71,7 @@ def emulate(yerux, source, directory, qemu):
             stdin = file.read()
     try:
         result = subprocess.run([sys.executable, "tests/macho_run.py", out, out + ".elf", qemu] + args,
-                                input=stdin, capture_output=True, timeout=120)
+                                input=stdin, capture_output=True, timeout=600)  # std_sql_crash takes two minutes emulated
     except subprocess.TimeoutExpired:
         return name, "timeout"
     code = result.returncode if result.returncode >= 0 else 128 - result.returncode
@@ -84,25 +89,28 @@ def emulate(yerux, source, directory, qemu):
 
 def main():
     yerux, mode, where = sys.argv[1], sys.argv[2], sys.argv[3]
-    sources, repeats = [], {}
-    for table, times in TABLES:
+    sources, repeats, flags = [], {}, {}
+    for table, times, emulated in TABLES:
+        if mode == "--emulate" and not emulated:
+            continue
         with open(table) as file:
             for line in file:
                 if line.strip() and not line.startswith("#"):
                     sources.append(line.strip())
                     repeats[line.strip()] = times
+                    flags[line.strip()] = ("--debug",) if table == DEBUG_TABLE else ()
     os.environ["YX_IO_TEST"] = "hello_env"
     with tempfile.TemporaryDirectory(prefix="yerux_macos.") as temporary:
         if mode == "--build":
             os.makedirs(where, exist_ok=True)
             def job(source):
-                name, problem = build(yerux, source, where)
+                name, problem = build(yerux, source, where, flags[source])
                 if not problem and repeats[source] > 1:
                     with open(os.path.join(where, name + ".repeat"), "w") as file:
                         file.write("%d\n" % repeats[source])
                 return name, problem
         else:
-            job = lambda source: emulate(yerux, source, temporary, where)
+            job = lambda source: emulate(yerux, source, temporary, where, flags[source])
         with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("MACOS_JOBS", "2"))) as pool:
             results = list(pool.map(job, sources))
     failed = [(name, problem) for name, problem in results if problem]

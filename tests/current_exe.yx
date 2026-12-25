@@ -1,0 +1,17 @@
+// mode: run
+// std.env.current_exe: the absolute, resolved path of the running program, however it was started.
+import std.env
+import std.fs
+import std.path
+
+fn main() {
+  let exe = env.current_exe().unwrap()
+  assert(exe.starts_with("/"))
+  assert(fs.is_file(exe))
+  assert(!exe.starts_with("/proc/"))
+  let arguments = env.args()
+  print(path.file_name(exe) == path.file_name(arguments.at(0)))
+  let again = env.current_exe().unwrap()
+  assert(again == exe)
+  print("current_exe ok")
+}

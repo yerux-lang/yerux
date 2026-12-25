@@ -1,0 +1,24 @@
+// mode: run
+// std.net over IPv6: listening on ::1, connecting, both directions and the addresses of the two ends. A system without
+// IPv6 fails it.
+import std.net
+
+fn main() {
+  let any = net.address("::1", 0).unwrap()
+  let listener = net.listen(any).unwrap()
+  let bound = net.listener_local_addr(listener).unwrap()
+  print(bound.ip)
+  assert(bound.port > 0)
+  var client = net.connect_timeout(bound, 2000).unwrap()
+  var server = net.accept(listener).unwrap()
+  assert_eq(net.write(client, "ping").unwrap(), 4)
+  print(net.read_exact(server, 4).unwrap())
+  assert_eq(net.write(server, "pong").unwrap(), 4)
+  print(net.read_exact(client, 4).unwrap())
+  let peer = net.peer_addr(client).unwrap()
+  print(peer.ip)
+  assert_eq(peer.port, bound.port)
+  let seen = net.peer_addr(server).unwrap()
+  assert_eq(seen.port, net.local_addr(client).unwrap().port)
+  print(seen.ip)
+}

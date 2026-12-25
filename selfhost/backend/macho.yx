@@ -20,7 +20,7 @@ pub struct Layout { code: Int, data: Int, globals: Int }
 // ---- what is imported, in the order of the __got slots
 
 fn imports() -> List<String> {
-  let names = String.from("write read exit close openat lseek mmap munmap mprotect clock_gettime nanosleep getpid getcwd strlen chdir mkdirat unlinkat renameat fchmodat faccessat fsync ftruncate arc4random_buf fstatat fstat readlinkat symlinkat linkat __getdirentries64 __error pthread_attr_init pthread_attr_setstacksize pthread_attr_destroy pthread_create pthread_join pthread_mutex_init pthread_mutex_lock pthread_mutex_unlock pthread_cond_init pthread_cond_wait pthread_cond_broadcast socket connect accept sendto bind listen getsockname getpeername setsockopt getsockopt poll fcntl fork execve wait4 kill dup2 pipe signal")
+  let names = String.from("write read exit close openat lseek mmap munmap mprotect clock_gettime nanosleep getpid getcwd strlen chdir mkdirat unlinkat renameat fchmodat faccessat fsync ftruncate arc4random_buf fstatat fstat readlinkat symlinkat linkat __getdirentries64 __error pthread_attr_init pthread_attr_setstacksize pthread_attr_destroy pthread_create pthread_join pthread_mutex_init pthread_mutex_lock pthread_mutex_unlock pthread_cond_init pthread_cond_wait pthread_cond_broadcast socket connect accept sendto bind listen getsockname getpeername setsockopt getsockopt poll fcntl fork execve wait4 kill dup2 pipe signal flock sigaltstack sigaction _NSGetExecutablePath realpath")
   var out = List<String>.new()
   for symbol in names.split(" ") { out.push("_{symbol}") }
   return move out
@@ -37,7 +37,7 @@ fn slot(symbol: view String) -> Int {
 /// Whether a Linux system call (x86-64 number, as the IR has it) has a meaning on macOS here.
 pub fn supports(number: Int) -> Bool {
   for known in [0, 1, 2, 3, 7, 8, 9, 11, 13, 21, 33, 35, 39, 41, 42, 43, 44, 49, 50, 51, 52, 54, 57, 59, 60, 61, 62, 72,
-      74, 77, 79, 80, 82, 83, 84, 86, 87, 88, 89, 90, 217, 228, 231, 257, 263, 271, 293, 318, 332, 1026] {
+      73, 74, 77, 79, 80, 82, 83, 84, 86, 87, 88, 89, 90, 217, 228, 231, 257, 263, 271, 293, 318, 332, 1026] {
     if known == number { return true }
   }
   return false
@@ -55,6 +55,34 @@ const BUCKET_BYTES: Int = 128
 const BUCKETS_AT: Int = 4096
 // what a thread gets, like the main thread
 const THREAD_STACK_64K: Int = 128
+
+/// The stack overflow handler: installed for the main thread with its signal stack, and each thread adds its own.
+pub const GUARD_MAIN: Int = 1003
+pub const GUARD_THREAD: Int = 1004
+/// The size of the main thread's signal stack, past the emitter's data; a thread has its own at `THREAD_GUARD_AT` of
+/// its control block. macOS wants 32 KiB at least.
+pub const GUARD_BYTES: Int = 65536
+pub const THREAD_GUARD_AT: Int = 16384
+const THREAD_GUARD_BYTES: Int = 49152
+
+// ---- extern functions: their slots follow the ones above
+
+pub const MAX_EXTERNS: Int = 400
+
+/// The offset from `Layout.globals` of the slot of extern function `index`.
+pub fn extern_slot(index: Int) -> Int { return (imports().len() + index) * 8 - PAGE }
+
+// The library of a `link` line, or "" when `libSystem` is it. A Linux soname names the macOS library of the same
+// name: "libz.so.1" is /usr/lib/libz.dylib.
+fn dylib(name: view String) -> String {
+  for part in ["libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "librt.so.1"] {
+    if name == part { return String.new() }
+  }
+  if name.starts_with("/") || name.starts_with("@") { return String.from(name) }
+  let version = name.find(".so")
+  if version > 0 { return "/usr/lib/{name.slice(0, version)}.dylib" }
+  return "/usr/lib/{name}"
+}
 
 // ---- arm64 instructions
 
@@ -302,6 +330,189 @@ fn threads(l: mut Layer) {
   close_case(l, skip)
 }
 
+// fsync: on macOS it only reaches the drive's cache, so ask for F_FULLFSYNC (51), which reaches the medium, and
+// keep fsync for the file systems that do not take it
+fn full_sync(l: mut Layer) {
+  let skip = open_case(l, 82)
+  l.code.push(mov(19, 0))
+  l.code.push(movz(1, 51))
+  call(l, "_fcntl")
+  l.code.push(0x93407c00) // sxtw x0, w0
+  l.code.push(0xb100041f) // cmn x0, #1
+  l.code.push(branch_if(0, 3))
+  l.code.push(movz(0, 0))
+  done(l)
+  l.code.push(mov(0, 19))
+  call(l, "_fsync")
+  result(l, false)
+  close_case(l, skip)
+}
+
+// ---- stack overflow
+
+// `adr reg, pc + bytes`
+fn adr(reg: Int, bytes: Int) -> Int {
+  let value = (bytes + 2097152) % 2097152
+  return 0x10000000 + value % 4 * 536870912 + value / 4 * 32 + reg
+}
+
+// the bytes of `text` among the instructions, padded to a whole word
+fn words(l: mut Layer, text: view String) {
+  var at = 0
+  while at < text.len() {
+    var word = 0
+    var scale = 1
+    for k in 0..4 {
+      if at + k < text.len() { word = word + text.byte(at + k) * scale }
+      scale = scale * 256
+    }
+    l.code.push(word)
+    at = at + 4
+  }
+}
+
+// sigaltstack({ x0, bytes, 0 }, null)
+fn signal_stack(l: mut Layer, bytes: Int) {
+  l.code.push(sub_sp(32))
+  l.code.push(str(0, 31, 0))
+  l.code.push(movz(9, bytes))
+  l.code.push(str(9, 31, 8))
+  l.code.push(str(31, 31, 16))
+  l.code.push(add_imm(0, 31, 0))
+  l.code.push(movz(1, 0))
+  call(l, "_sigaltstack")
+  l.code.push(add_sp(32))
+}
+
+// sigaction(signal, [sp], null)
+fn set_action(l: mut Layer, signal: Int) {
+  l.code.push(movz(0, signal))
+  l.code.push(add_imm(1, 31, 0))
+  l.code.push(movz(2, 0))
+  call(l, "_sigaction")
+}
+
+// Recursion past the end of a stack faults next to sp: the handler, on the signal stack, says so and exits with 101, as
+// on Linux. Any other fault gets the default action back and happens again.
+fn overflow(l: mut Layer) {
+  let skip_handler = hole(l)
+  let message = String.from("panic: stack overflow\n")
+  let text = l.code.len()
+  words(l, message)
+  // handler(signal, info, context): info->si_addr is at 24, context->uc_mcontext at 48 and its sp at 264
+  let handler = l.code.len()
+  l.code.push(0xa9be7bfd) // stp x29, x30, [sp, #-32]!
+  l.code.push(str(0, 31, 16))
+  l.code.push(ldr(9, 1, 24))
+  l.code.push(ldr(10, 2, 48))
+  l.code.push(ldr(11, 10, 264))
+  l.code.push(0xcb0b0129) // sub x9, x9, x11
+  l.code.push(add_imm(9, 9, 4095))
+  l.code.push(add_imm(9, 9, 1))
+  l.code.push(0xd2a0200c) // movz x12, #256, lsl #16: 16 MiB
+  l.code.push(0xeb0c013f) // cmp x9, x12
+  let other = hole(l)
+  l.code.push(movz(0, 2))
+  l.code.push(adr(1, (text - l.code.len()) * 4))
+  l.code.push(movz(2, message.len()))
+  call(l, "_write")
+  l.code.push(movz(0, 101))
+  call(l, "_exit")
+  l.code.set(other, branch_if(2, l.code.len() - other)) // b.hs
+  l.code.push(sub_sp(16))
+  l.code.push(str(31, 31, 0))
+  l.code.push(str(31, 31, 8))
+  l.code.push(ldr(0, 31, 32))
+  l.code.push(add_imm(1, 31, 0))
+  l.code.push(movz(2, 0))
+  call(l, "_sigaction")
+  l.code.push(add_sp(16))
+  l.code.push(0xa8c27bfd) // ldp x29, x30, [sp], #32
+  l.code.push(0xd65f03c0) // ret
+  l.code.set(skip_handler, branch(l.code.len() - skip_handler))
+  var skip = open_case(l, GUARD_MAIN)
+  signal_stack(l, GUARD_BYTES - 1)
+  l.code.push(sub_sp(16)) // struct sigaction { handler, mask: u32, flags: int }
+  l.code.push(adr(9, (handler - l.code.len()) * 4))
+  l.code.push(str(9, 31, 0))
+  l.code.push(0xd2c00829) // movz x9, #0x41, lsl #32: SA_ONSTACK | SA_SIGINFO
+  l.code.push(str(9, 31, 8))
+  set_action(l, 11) // SIGSEGV
+  set_action(l, 10) // SIGBUS
+  l.code.push(add_sp(16))
+  l.code.push(movz(0, 0))
+  done(l)
+  close_case(l, skip)
+  skip = open_case(l, GUARD_THREAD)
+  signal_stack(l, THREAD_GUARD_BYTES)
+  l.code.push(movz(0, 0))
+  done(l)
+  close_case(l, skip)
+}
+
+// ---- the running executable
+
+// readlinkat(-, "/proc/self/exe", buffer, size), which std.env.current_exe reads: the resolved path of
+// _NSGetExecutablePath. Any other path is left to readlinkat.
+fn executable_path(l: mut Layer) {
+  let skip_text = hole(l)
+  let text = l.code.len()
+  var link = String.from("/proc/self/exe")
+  link.push_byte(0)
+  words(l, link)
+  l.code.set(skip_text, branch(l.code.len() - skip_text))
+  let skip = open_case(l, 78)
+  l.code.push(adr(9, (text - l.code.len()) * 4))
+  l.code.push(movz(11, 0))
+  let compare_at = l.code.len()
+  l.code.push(0x386b682a) // ldrb w10, [x1, x11]
+  l.code.push(0x386b692c) // ldrb w12, [x9, x11]
+  l.code.push(0x6b0c015f) // cmp w10, w12
+  let other = hole(l)
+  l.code.push(add_imm(11, 11, 1))
+  l.code.push(branch_if_not_zero(10, compare_at - l.code.len()))
+  // Stack: the size of the buffer at 0, the path as the loader has it at 16, resolved at 1040. The saved x3 is at
+  // 32 from the frame.
+  l.code.push(mov(19, 2))
+  l.code.push(sub_sp(2080))
+  l.code.push(movz(9, 1024))
+  l.code.push(str(9, 31, 0))
+  l.code.push(add_imm(0, 31, 16))
+  l.code.push(add_imm(1, 31, 0))
+  call(l, "__NSGetExecutablePath")
+  check(l, 2080)
+  l.code.push(add_imm(0, 31, 16))
+  l.code.push(add_imm(1, 31, 1040))
+  call(l, "_realpath")
+  l.code.push(cbz(0, 2))
+  let resolved = hole(l)
+  l.code.push(add_sp(2080))
+  l.to_fail.push(hole(l))
+  l.code.set(resolved, branch(l.code.len() - resolved))
+  l.code.push(add_imm(0, 31, 1040))
+  call(l, "_strlen")
+  l.code.push(ldr(9, 31, 2112))
+  l.code.push(0xeb09001f) // cmp x0, x9
+  l.code.push(0x9a893000) // csel x0, x0, x9, lo: no more than the buffer holds
+  l.code.push(movz(11, 0))
+  let copy = l.code.len()
+  l.code.push(0xeb00017f) // cmp x11, x0
+  let copied = hole(l)
+  l.code.push(add_imm(12, 31, 1040))
+  l.code.push(0x386b698a) // ldrb w10, [x12, x11]
+  l.code.push(0x382b6a6a) // strb w10, [x19, x11]
+  l.code.push(add_imm(11, 11, 1))
+  l.code.push(branch(copy - l.code.len()))
+  l.code.set(copied, branch_if(2, l.code.len() - copied))
+  l.code.push(add_sp(2080))
+  done(l)
+  l.code.set(other, branch_if(1, l.code.len() - other))
+  directory(l, 0)
+  call(l, "_readlinkat")
+  result(l, true)
+  close_case(l, skip)
+}
+
 // one handler, entered when x8 is `number` (the AArch64 Linux number); `body` leaves through `done`
 fn open_case(l: mut Layer, number: Int) -> Int {
   l.code.push(compare(8, number))
@@ -334,7 +545,8 @@ fn handlers(l: mut Layer) {
   plain(l, 215, "_munmap", false)
   plain(l, 226, "_mprotect", false)
   plain(l, 101, "_nanosleep", false)
-  plain(l, 82, "_fsync", false)
+  full_sync(l)
+  plain(l, 32, "_flock", false)
   plain(l, 46, "_ftruncate", false)
   plain(l, 49, "_chdir", false)
   var skip = open_case(l, 172)
@@ -348,6 +560,8 @@ fn handlers(l: mut Layer) {
     l.code.push(0xd4200000)
     close_case(l, leave)
   }
+  overflow(l)
+  executable_path(l)
   sync_init(l)
   futex(l)
   threads(l)
@@ -414,11 +628,6 @@ fn handlers(l: mut Layer) {
     result(l, false)
     close_case(l, mode)
   }
-  skip = open_case(l, 78)
-  directory(l, 0)
-  call(l, "_readlinkat")
-  result(l, true)
-  close_case(l, skip)
   skip = open_case(l, 36)
   directory(l, 1)
   call(l, "_symlinkat")
@@ -1091,11 +1300,22 @@ fn sign(out: mut List<UInt8>, identifier: view String, text_size: Int) {
 }
 
 /// The executable: `code` (entered at its first instruction) and `data`, placed as `layout` says, with `memory` bytes
-/// of zero-filled data at `Layout.globals`.
-pub fn image(code: view List<Int>, data: view List<UInt8>, memory: Int) -> List<UInt8> {
+/// of zero-filled data at `Layout.globals`, the extern functions `externs` and the `link` libraries `links`. The symbol
+/// table names the code at `starts` (in instructions) as `function_names`.
+pub fn image(code: view List<Int>, data: view List<UInt8>, memory: Int, externs: view List<String>,
+    links: view List<String>, function_names: view List<String>, starts: view List<Int>) -> List<UInt8> {
   let identifier = String.from("yerux.program")
   let symbols_list = imports()
-  let count_imports = symbols_list.len()
+  let count_runtime = symbols_list.len()
+  var all = List<String>.new()
+  for symbol in symbols_list { all.push(String.from(symbol)) }
+  for name in externs { all.push("_{name}") }
+  let count_imports = all.len()
+  var libraries = List<String>.new()
+  for link in links {
+    let library = dylib(link)
+    if library.len() > 0 && !libraries.contains(library) { libraries.push(move library) }
+  }
   let places = layout(code.len(), data.len())
   let code_size = 4 * code.len()
   let data_start = places.data - BASE
@@ -1115,17 +1335,31 @@ pub fn image(code: view List<Int>, data: view List<UInt8>, memory: Int) -> List<
   names.push(0)
   var symbols = List<UInt8>.new()
   var indirect = List<UInt8>.new()
+  // local symbols come first
+  let locals = function_names.len()
+  for i in 0..locals {
+    let symbol = function_names.at(i)
+    le(symbols, names.len(), 4)
+    le(symbols, 0x0e, 1) // defined in a section
+    le(symbols, 1, 1) // __text
+    le(symbols, 0, 2)
+    le(symbols, BASE + CODE_START + 4 * starts.at(i), 8)
+    text(names, symbol)
+    names.push(0)
+  }
   for i in 0..count_imports {
-    let symbol = symbols_list.at(i)
+    let symbol = all.at(i)
+    // an extern function is looked for in every loaded library, as the Linux loader does
+    if i == count_runtime { bind.push(0x3e) }
     bind.push(0x40) // symbol name follows
     name(bind, symbol, symbol.len() + 1)
     bind.push(0x90)
     le(symbols, names.len(), 4)
     le(symbols, 1, 1) // external, undefined
     le(symbols, 0, 1)
-    le(symbols, 256, 2) // from library 1
+    le(symbols, if i < count_runtime { 256 } else { 0xfe00 }, 2) // from library 1, or looked up in all of them
     le(symbols, 0, 8)
-    le(indirect, i, 4)
+    le(indirect, locals + i, 4)
     text(names, symbol)
     names.push(0)
   }
@@ -1155,10 +1389,10 @@ pub fn image(code: view List<Int>, data: view List<UInt8>, memory: Int) -> List<
   for value in [0, 0, linkedit, bind.len(), 0, 0, 0, 0, 0, 0] { le(commands, value, 4) }
   le(commands, 2, 4) // LC_SYMTAB
   le(commands, 24, 4)
-  for value in [symbols_at, count_imports, names_at, names.len()] { le(commands, value, 4) }
-  le(commands, 11, 4) // LC_DYSYMTAB: only undefined and indirect symbols
+  for value in [symbols_at, locals + count_imports, names_at, names.len()] { le(commands, value, 4) }
+  le(commands, 11, 4) // LC_DYSYMTAB: local, undefined and indirect symbols
   le(commands, 80, 4)
-  for value in [0, 0, 0, 0, 0, count_imports, 0, 0, 0, 0, 0, 0, indirect_at, count_imports, 0, 0, 0, 0] {
+  for value in [0, locals, locals, 0, locals, count_imports, 0, 0, 0, 0, 0, 0, indirect_at, count_imports, 0, 0, 0, 0] {
     le(commands, value, 4)
   }
   path_command(commands, 14, List<Int>.new(), "/usr/lib/dyld") // LC_LOAD_DYLINKER
@@ -1180,6 +1414,7 @@ pub fn image(code: view List<Int>, data: view List<UInt8>, memory: Int) -> List<
   var versions = List<Int>.new()
   for value in [2, 0x00010000, 0x00010000] { versions.push(value) } // timestamp, current, compatibility
   path_command(commands, 12, versions, "/usr/lib/libSystem.B.dylib") // LC_LOAD_DYLIB
+  for library in libraries { path_command(commands, 12, versions, library) }
   le(commands, 0x1d, 4) // LC_CODE_SIGNATURE
   le(commands, 16, 4)
   le(commands, signature_at, 4)
@@ -1190,7 +1425,7 @@ pub fn image(code: view List<Int>, data: view List<UInt8>, memory: Int) -> List<
   le(out, 0x0100000c, 4) // arm64
   le(out, 0, 4)
   le(out, 2, 4) // executable
-  le(out, 13, 4)
+  le(out, 13 + libraries.len(), 4)
   le(out, commands.len(), 4)
   le(out, 0x200085, 4) // no undefined symbols, dynamically linked, two-level names, position independent
   le(out, 0, 4)

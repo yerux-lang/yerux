@@ -66,8 +66,9 @@ def parse(data):
                 sections.append((sname, addr, ssize, soff, sflags, reserved1))
             segments.append((name, vm, vmsize, off, filesize, maxp, initp, sections))
         else:
-            check(command not in commands, "load command %#x twice" % command)
-            commands[command] = body
+            # one LC_LOAD_DYLIB per library: the first, libSystem, is the one kept
+            check(command not in commands or command == 0xC, "load command %#x twice" % command)
+            commands.setdefault(command, body)
         at += length
     check(at == 32 + size, "sizeofcmds")
     first_content = min(s[3] for seg in segments for s in seg[7] if s[4] != 1)
@@ -109,6 +110,9 @@ def imports(data, segments, commands):
             break
         if op == 0x10:
             ordinal = arg
+        elif op == 0x30:
+            check(arg == 0xE, "special library %d" % arg)  # flat lookup, for extern functions
+            ordinal = -2
         elif op == 0x40:
             symbol = cstring(stream, at)
             at += len(symbol) + 1
@@ -118,7 +122,7 @@ def imports(data, segments, commands):
             offset, at = uleb(stream, at)
             address = segments[arg][1] + offset
         elif op == 0x90:
-            check(ordinal == 1 and kind == 1, "bind of " + symbol)
+            check(ordinal in (1, -2) and kind == 1, "bind of " + symbol)
             bound[address] = symbol
             address += 8
         else:
@@ -131,11 +135,17 @@ def imports(data, segments, commands):
 
     symoff, nsyms, stroff, strsize = struct.unpack_from("<4I", commands[0x2], 8)
     dynamic = struct.unpack_from("<18I", commands[0xB], 8)
-    check(dynamic[4:6] == (0, nsyms) and dynamic[13] == got[2] // 8, "LC_DYSYMTAB")
+    local = dynamic[1]
+    check(dynamic[0] == 0 and dynamic[4] == local and dynamic[5] == nsyms - local and dynamic[13] == got[2] // 8,
+          "LC_DYSYMTAB")
     names = []
     for i in range(nsyms):
         strx, ntype, sect, desc, value = struct.unpack_from("<IBBHQ", data, symoff + 16 * i)
-        check((ntype, sect, desc, value) == (1, 0, 0x100, 0), "symbol %d" % i)
+        if i < local:  # a function of a --debug build
+            check((ntype, sect, desc) == (0x0E, 1, 0), "symbol %d" % i)
+            check(segments[1][1] <= value < segments[1][1] + segments[1][2], "symbol %d is outside __TEXT" % i)
+        else:
+            check((ntype, sect, value) == (1, 0, 0) and desc in (0x100, 0xFE00), "symbol %d" % i)
         check(strx < strsize, "symbol name outside the string table")
         names.append(cstring(data, stroff + strx))
     indirect = struct.unpack_from("<%dI" % dynamic[13], data, dynamic[12])

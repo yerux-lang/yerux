@@ -1,0 +1,15 @@
+// mode: run
+// A library that is not the system one: its `link` name has to lead the loader to it (libz is on Linux and macOS alike).
+link "libz.so.1"
+
+extern "C" {
+  fn crc32(seed: UInt64, data: Text, length: UInt32) -> UInt64
+  fn adler32(seed: UInt64, data: Text, length: UInt32) -> UInt64
+}
+
+fn main() {
+  unsafe {
+    print(crc32(0u64, "yerux", 5u32))
+    print(adler32(1u64, "yerux", 5u32))
+  }
+}
