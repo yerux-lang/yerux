@@ -1,0 +1,385 @@
+// Mach-O executables for macOS on arm64 (experimental, phase 1; docs/DESIGN-MACOS.md). It does not share the Linux or
+// Windows emitters: it takes a program that only prints string literals and calls `write` and `exit` of libSystem.
+// The image is position independent, bound by dyld when it starts, and carries an ad-hoc code signature.
+import std.hash
+import ir
+
+const BASE: Int = 4294967296
+// segments are aligned to the 16 KiB pages of Apple silicon
+const PAGE: Int = 16384
+// the code signature hashes the file in blocks of 4 KiB
+const HASH_BLOCK: Int = 4096
+// the constants start here, after the header and the load commands
+const DATA_START: Int = 2048
+const HELPER_WORDS: Int = 19
+const MAX_TEXT: Int = 1048576
+
+fn le(out: mut List<UInt8>, value: Int, size: Int) {
+  var rest = value
+  for _i in 0..size {
+    out.push((rest % 256).to_uint8())
+    rest = rest / 256
+  }
+}
+
+// the signature is big-endian, unlike the rest of the file
+fn be(out: mut List<UInt8>, value: Int, size: Int) {
+  var scale = 1
+  for _i in 1..size { scale = scale * 256 }
+  for _i in 0..size {
+    out.push((value / scale % 256).to_uint8())
+    scale = scale / 256
+  }
+}
+
+fn text(out: mut List<UInt8>, value: view String) {
+  for i in 0..value.len() { out.push(value.byte(i).to_uint8()) }
+}
+
+// `value` in a field of `width` bytes, filled with zeros
+fn name(out: mut List<UInt8>, value: view String, width: Int) {
+  text(out, value)
+  for _i in value.len()..width { out.push(0) }
+}
+
+fn pad(out: mut List<UInt8>, size: Int) {
+  while out.len() < size { out.push(0) }
+}
+
+fn align(value: Int, boundary: Int) -> Int { return (value + boundary - 1) / boundary * boundary }
+
+fn nibble(byte: Int) -> Int {
+  if byte >= 48 && byte <= 57 { return byte - 48 }
+  return byte - 87
+}
+
+// ---- what can be compiled: the lines `main` prints, in order
+
+fn lines(p: view ir.Program) -> Result<List<List<UInt8>>, String> {
+  if p.externs.len() > 0 { return Err(String.from("extern functions")) }
+  let main = p.functions.at(p.main)
+  if main.params != 0 { return Err(String.from("main with parameters")) }
+  var out = List<List<UInt8>>.new()
+  var values = List<Int>.new()
+  for _i in 0..main.registers { values.push(-1) }
+  var visited = List<Bool>.new()
+  for _i in 0..main.blocks.len() { visited.push(false) }
+  var block = 0
+  var size = 0
+  while true {
+    if block < 0 || block >= main.blocks.len() || visited.at(block) { return Err(String.from("loops")) }
+    visited.set(block, true)
+    for inst in main.blocks.at(block).insts {
+      match inst.kind {
+        Loc => {}
+        Text => {
+          if inst.d < 0 || inst.d >= values.len() || inst.n < 0 || inst.n >= p.texts.len() {
+            return Err(String.from("an invalid text literal in the IR"))
+          }
+          values.set(inst.d, inst.n)
+        }
+        PrintText => {
+          if inst.a < 0 || inst.a >= values.len() || values.at(inst.a) < 0 {
+            return Err(String.from("printing anything but a string literal"))
+          }
+          let hex = p.texts.at(values.at(inst.a))
+          var line = List<UInt8>.new()
+          for i in 0..hex.len() / 2 {
+            line.push((nibble(hex.byte(i * 2)) * 16 + nibble(hex.byte(i * 2 + 1))).to_uint8())
+          }
+          line.push(10)
+          size = size + line.len()
+          if size > MAX_TEXT { return Err(String.from("more than 1 MiB of printed text")) }
+          out.push(move line)
+        }
+        _ => { return Err("instruction {ir.show_inst(inst)}") }
+      }
+    }
+    match main.blocks.at(block).term {
+      Jump(next) => { block = next }
+      Return(_) => { break }
+      _ => { return Err(String.from("conditions")) }
+    }
+  }
+  return Ok(move out)
+}
+
+// ---- arm64 instructions
+
+fn movz(reg: Int, value: Int) -> Int { return 0xd2800000 + value * 32 + reg }
+
+// reg = address of `target`, from the instruction at `pc` (adrp + add)
+fn address(code: mut List<Int>, reg: Int, pc: Int, target: Int) {
+  let pages = target / 4096 - pc / 4096
+  let low = (pages % 4 + 4) % 4
+  let high = ((pages - low) / 4 + 524288) % 524288
+  code.push(0x90000000 + low * 536870912 + high * 32 + reg)
+  code.push(0x91000000 + target % 4096 * 1024 + reg * 32 + reg)
+}
+
+// call through the pointer dyld stores at `slot`
+fn call_import(code: mut List<Int>, pc: Int, slot: Int) {
+  let pages = slot / 4096 - pc / 4096
+  let low = (pages % 4 + 4) % 4
+  let high = ((pages - low) / 4 + 524288) % 524288
+  code.push(0x90000000 + low * 536870912 + high * 32 + 16)
+  code.push(0xf9400210 + slot % 4096 / 8 * 1024) // ldr x16, [x16, #slot]
+  code.push(0xd63f0200) // blr x16
+}
+
+fn branch(distance: Int) -> Int { return 0x14000000 + (distance + 67108864) % 67108864 }
+fn call(distance: Int) -> Int { return 0x94000000 + (distance + 67108864) % 67108864 }
+
+// write_all(x1 = bytes, x2 = count) to standard output; gives up when `write` makes no progress
+fn write_all(code: mut List<Int>, start: Int, got: Int) {
+  code.push(0xa9be7bfd) // stp x29, x30, [sp, #-32]!
+  code.push(0xa90153f3) // stp x19, x20, [sp, #16]
+  code.push(0xaa0103f3) // mov x19, x1
+  code.push(0xaa0203f4) // mov x20, x2
+  code.push(0xb4000000 + 12 * 32 + 20) // 4: cbz x20, done (16)
+  code.push(movz(0, 1))
+  code.push(0xaa1303e1) // mov x1, x19
+  code.push(0xaa1403e2) // mov x2, x20
+  call_import(code, start + code.len() * 4, got) // 8, 9, 10
+  code.push(0xf100001f) // 11: cmp x0, #0
+  code.push(0x54000000 + 4 * 32 + 13) // 12: b.le done
+  code.push(0x8b000273) // add x19, x19, x0
+  code.push(0xcb000294) // sub x20, x20, x0
+  code.push(branch(4 - 15)) // 15: b loop
+  code.push(0xa94153f3) // ldp x19, x20, [sp, #16]
+  code.push(0xa8c27bfd) // ldp x29, x30, [sp], #32
+  code.push(0xd65f03c0) // ret
+}
+
+// ---- the file
+
+fn segment(out: mut List<UInt8>, label: view String, address: Int, memory: Int, offset: Int, size: Int,
+    protection: Int, sections: Int) {
+  le(out, 0x19, 4) // LC_SEGMENT_64
+  le(out, 72 + 80 * sections, 4)
+  name(out, label, 16)
+  le(out, address, 8)
+  le(out, memory, 8)
+  le(out, offset, 8)
+  le(out, size, 8)
+  le(out, protection, 4) // maximum
+  le(out, protection, 4) // initial
+  le(out, sections, 4)
+  le(out, 0, 4)
+}
+
+fn section(out: mut List<UInt8>, label: view String, owner: view String, offset: Int, size: Int, alignment: Int,
+    flags: Int) {
+  name(out, label, 16)
+  name(out, owner, 16)
+  le(out, BASE + offset, 8)
+  le(out, size, 8)
+  le(out, offset, 4)
+  le(out, alignment, 4) // power of two
+  le(out, 0, 8) // relocations
+  le(out, flags, 4)
+  le(out, 0, 12) // reserved
+}
+
+// a load command whose payload is a path, padded to 8 bytes
+fn path_command(out: mut List<UInt8>, kind: Int, head: view List<Int>, path: view String) {
+  let fixed = 12 + head.len() * 4
+  let size = align(fixed + path.len() + 1, 8)
+  le(out, kind, 4)
+  le(out, size, 4)
+  le(out, fixed, 4)
+  for value in head { le(out, value, 4) }
+  text(out, path)
+  for _i in fixed + path.len()..size { out.push(0) }
+}
+
+// The superblob of an ad-hoc signature: one CodeDirectory (version 0x20400) with a SHA-256 per block of the file.
+fn signature_size(limit: Int, identifier: view String) -> Int {
+  return align(20 + 88 + identifier.len() + 1 + 32 * ((limit + HASH_BLOCK - 1) / HASH_BLOCK), 16)
+}
+
+fn sign(out: mut List<UInt8>, identifier: view String, text_size: Int) {
+  let limit = out.len()
+  let blocks = (limit + HASH_BLOCK - 1) / HASH_BLOCK
+  let hashes = 88 + identifier.len() + 1
+  let directory = hashes + 32 * blocks
+  var blob = List<UInt8>.new()
+  be(blob, 0xfade0cc0, 4) // embedded signature
+  be(blob, 20 + directory, 4)
+  be(blob, 1, 4)
+  be(blob, 0, 4) // the CodeDirectory slot
+  be(blob, 20, 4)
+  be(blob, 0xfade0c02, 4)
+  be(blob, directory, 4)
+  be(blob, 0x20400, 4)
+  be(blob, 0x20002, 4) // ad-hoc, made by the linker
+  be(blob, hashes, 4)
+  be(blob, 88, 4) // identifier
+  be(blob, 0, 4) // special slots
+  be(blob, blocks, 4)
+  be(blob, limit, 4)
+  be(blob, 32, 1) // hash size
+  be(blob, 2, 1) // SHA-256
+  be(blob, 0, 1) // platform
+  be(blob, 12, 1) // log2 of the block
+  be(blob, 0, 4) // spare
+  be(blob, 0, 4) // scatter
+  be(blob, 0, 4) // team
+  be(blob, 0, 4) // spare
+  be(blob, 0, 8) // 64-bit limit
+  be(blob, 0, 8) // start of the executable segment
+  be(blob, text_size, 8)
+  be(blob, 1, 8) // main binary
+  text(blob, identifier)
+  blob.push(0)
+  for i in 0..blocks {
+    let start = i * HASH_BLOCK
+    let end = if start + HASH_BLOCK < limit { start + HASH_BLOCK } else { limit }
+    let digest = hash.sha256_bytes(out[start..end])
+    for k in 0..32 { blob.push((nibble(digest.byte(k * 2)) * 16 + nibble(digest.byte(k * 2 + 1))).to_uint8()) }
+  }
+  pad(blob, signature_size(limit, identifier))
+  for i in 0..blob.len() { out.push(blob.at(i)) }
+}
+
+/// The executable for a program whose `main` only prints string literals; `Err` names what is not supported yet.
+pub fn image(p: view ir.Program) -> Result<List<UInt8>, String> {
+  let printed = lines(p)?
+  let identifier = String.from("yerux.program")
+  var data_size = 0
+  for i in 0..printed.len() { data_size = data_size + printed.at(i).len() }
+  let code_start = align(DATA_START + data_size, 16)
+  // main: 2 to enter, 4 per line, 5 to exit; then write_all
+  let main_words = 2 + 4 * printed.len() + 5
+  let code_size = 4 * (main_words + HELPER_WORDS)
+  let text_size = align(code_start + code_size, PAGE)
+  let got = BASE + text_size // two slots: write, exit
+  let linkedit = text_size + PAGE
+  let helper = code_start + 4 * main_words
+
+  var code = List<Int>.new()
+  code.push(0xa9bf7bfd) // stp x29, x30, [sp, #-16]!
+  code.push(0x910003fd) // mov x29, sp
+  var offset = DATA_START
+  for i in 0..printed.len() {
+    let length = printed.at(i).len()
+    address(code, 1, BASE + code_start + code.len() * 4, BASE + offset)
+    // movz holds 16 bits
+    if length > 65535 { return Err(String.from("a printed line of more than 65535 bytes")) }
+    code.push(movz(2, length))
+    code.push(call((helper - code_start) / 4 - code.len()))
+    offset = offset + length
+  }
+  code.push(movz(0, 0))
+  call_import(code, BASE + code_start + code.len() * 4, got + 8)
+  code.push(0xd4200000) // brk #0: exit does not return
+  write_all(code, BASE + code_start, got)
+
+  // ---- __LINKEDIT: bind opcodes, symbols, indirect symbols, names, signature
+  var bind = List<UInt8>.new()
+  bind.push(0x11) // library 1
+  bind.push(0x40) // symbol name follows
+  name(bind, "_write", 7)
+  bind.push(0x51) // a pointer
+  bind.push(0x72) // in segment 2 (__DATA), at offset 0
+  bind.push(0)
+  bind.push(0x90) // bind, and move to the next slot
+  bind.push(0x40)
+  name(bind, "_exit", 6)
+  bind.push(0x90)
+  bind.push(0)
+  pad(bind, align(bind.len(), 8))
+  var names = List<UInt8>.new()
+  names.push(0)
+  var symbols = List<UInt8>.new()
+  for symbol in ["_write", "_exit"] {
+    le(symbols, names.len(), 4)
+    le(symbols, 1, 1) // external, undefined
+    le(symbols, 0, 1)
+    le(symbols, 256, 2) // from library 1
+    le(symbols, 0, 8)
+    text(names, symbol)
+    names.push(0)
+  }
+  pad(names, align(names.len(), 8))
+  let symbols_at = linkedit + bind.len()
+  let indirect_at = symbols_at + symbols.len()
+  let names_at = indirect_at + 8
+  let signature_at = align(names_at + names.len(), 16)
+  let signature = signature_size(signature_at, identifier)
+  let linkedit_size = signature_at + signature - linkedit
+
+  // ---- load commands
+  var commands = List<UInt8>.new()
+  var count = 0
+  segment(commands, "__PAGEZERO", 0, BASE, 0, 0, 0, 0)
+  segment(commands, "__TEXT", BASE, text_size, 0, text_size, 5, 2)
+  section(commands, "__const", "__TEXT", DATA_START, data_size, 0, 0)
+  section(commands, "__text", "__TEXT", code_start, code_size, 2, 0x80000400)
+  segment(commands, "__DATA", got, PAGE, text_size, PAGE, 3, 1)
+  // non-lazy symbol pointers, entries 0.. of the indirect table
+  section(commands, "__got", "__DATA", text_size, 16, 3, 6)
+  segment(commands, "__LINKEDIT", BASE + linkedit, align(linkedit_size, PAGE), linkedit, linkedit_size, 1, 0)
+  count = 4
+  le(commands, 0x80000022, 4) // LC_DYLD_INFO_ONLY
+  le(commands, 48, 4)
+  for value in [0, 0, linkedit, bind.len(), 0, 0, 0, 0, 0, 0] { le(commands, value, 4) }
+  le(commands, 2, 4) // LC_SYMTAB
+  le(commands, 24, 4)
+  for value in [symbols_at, 2, names_at, names.len()] { le(commands, value, 4) }
+  le(commands, 11, 4) // LC_DYSYMTAB: no local or defined symbols, 2 undefined, 2 indirect
+  le(commands, 80, 4)
+  for value in [0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, indirect_at, 2, 0, 0, 0, 0] { le(commands, value, 4) }
+  path_command(commands, 14, List<Int>.new(), "/usr/lib/dyld") // LC_LOAD_DYLINKER
+  // LC_UUID, from the contents so that the same program gives the same file
+  var contents = List<UInt8>.new()
+  for i in 0..printed.len() {
+    for byte in printed.at(i) { contents.push(byte) }
+  }
+  let identity = hash.sha256_bytes(contents[0..contents.len()])
+  le(commands, 0x1b, 4)
+  le(commands, 24, 4)
+  for k in 0..16 { commands.push((nibble(identity.byte(k * 2)) * 16 + nibble(identity.byte(k * 2 + 1))).to_uint8()) }
+  le(commands, 0x32, 4) // LC_BUILD_VERSION: macOS, at least 11.0, no tools
+  le(commands, 24, 4)
+  for value in [1, 0x000b0000, 0x000b0000, 0] { le(commands, value, 4) }
+  le(commands, 0x80000028, 4) // LC_MAIN
+  le(commands, 24, 4)
+  le(commands, code_start, 8)
+  le(commands, 0, 8) // default stack
+  var versions = List<Int>.new()
+  for value in [2, 0x00010000, 0x00010000] { versions.push(value) } // timestamp, current, compatibility
+  path_command(commands, 12, versions, "/usr/lib/libSystem.B.dylib") // LC_LOAD_DYLIB
+  le(commands, 0x1d, 4) // LC_CODE_SIGNATURE
+  le(commands, 16, 4)
+  le(commands, signature_at, 4)
+  le(commands, signature, 4)
+  count = count + 9
+
+  var out = List<UInt8>.new()
+  le(out, 0xfeedfacf, 4)
+  le(out, 0x0100000c, 4) // arm64
+  le(out, 0, 4)
+  le(out, 2, 4) // executable
+  le(out, count, 4)
+  le(out, commands.len(), 4)
+  le(out, 0x200085, 4) // no undefined symbols, dynamically linked, two-level names, position independent
+  le(out, 0, 4)
+  for byte in commands { out.push(byte) }
+  if out.len() > DATA_START { return Err(String.from("load commands above 2 KiB")) }
+  pad(out, DATA_START)
+  for i in 0..printed.len() {
+    for byte in printed.at(i) { out.push(byte) }
+  }
+  pad(out, code_start)
+  for word in code { le(out, word, 4) }
+  pad(out, linkedit)
+  for byte in bind { out.push(byte) }
+  for byte in symbols { out.push(byte) }
+  le(out, 0, 4)
+  le(out, 1, 4)
+  for byte in names { out.push(byte) }
+  pad(out, signature_at)
+  sign(out, identifier, text_size)
+  return Ok(move out)
+}

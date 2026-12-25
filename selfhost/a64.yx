@@ -11,6 +11,7 @@ import std.io
 import std.text
 import ir
 import backend.dwarf
+import backend.macho
 
 const BASE: Int = 4194304
 const DATA: Int = 268435456
@@ -2036,7 +2037,8 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool) -> List<UInt8> {
 fn main() {
   let args = env.args()
   let symbols = args.len() == 5 && args.at(4) == "--dwarf"
-  if (args.len() != 4 && !symbols) || args.at(2) != "-o" { die("usage: a64 FILE.ir -o BIN [--dwarf]", 2) }
+  let macos = args.len() == 5 && args.at(4) == "--macos"
+  if (args.len() != 4 && !symbols && !macos) || args.at(2) != "-o" { die("usage: a64 FILE.ir -o BIN [--dwarf|--macos]", 2) }
   var program = ir.empty()
   match fs.read_to_string(args.at(1)) {
     Err(error) => { die(error.message, 2) }
@@ -2048,7 +2050,13 @@ fn main() {
   if program.main < 0 || program.main >= program.functions.len() {
     die("the dump has no valid entry point (use `yerux ir --full`)", 2)
   }
-  let bytes = generate(program, env.get("YERUX_SELFHOST_STAGE_STACK").unwrap_or(String.new()).eq("1"), symbols)
+  var bytes = List<UInt8>.new()
+  if macos {
+    match macho.image(program) {
+      Err(what) => { die("unsupported on macos-arm64 (experimental): {what}", 3) }
+      Ok(file) => { bytes = move file }
+    }
+  } else { bytes = generate(program, env.get("YERUX_SELFHOST_STAGE_STACK").unwrap_or(String.new()).eq("1"), symbols) }
   match fs.write_bytes(args.at(3), bytes) {
     Err(error) => { die(error.message, 2) }
     Ok(_) => {}

@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Experimental: `yerux build --target macos-arm64` writes an ad-hoc signed Mach-O for programs that only print string
+  literals, a first step of a macOS port (feasibility and plan: docs/DESIGN-MACOS.md). CI is set up to run the result
+  on an arm64 macOS runner.
 - Experimental: time zones in `std.time` (`load_zone` from `/usr/share/zoneinfo`, TZif and POSIX rules, local time
   with offsets and daylight saving; docs/STDLIB_TIME.md).
 - Experimental: `std.archive`, tar and ZIP with limits against hostile archives (docs/STDLIB_ARCHIVE.md), and
