@@ -31,7 +31,6 @@ refused() { # status, text in the message, arguments
   [ ! -e "$T/no" ] || note "$* wrote a file"
 }
 refused 2 "experimental" run tests/macos_hello.yx --target macos-arm64
-refused 2 "experimental" build tests/macos_hello.yx --target macos-arm64 --debug -o "$T/no"
 refused 2 "experimental" build tests/macos_hello.yx --target macos-arm64 --dwarf -o "$T/no"
 
 QEMU=${QEMU:-$(command -v qemu-aarch64)}

@@ -16,6 +16,10 @@ for code in "$dir"/*.code; do
   input=/dev/null; [ -f "$program.stdin" ] && input=$program.stdin
   why=""
   codesign --verify --strict "$program" 2>"$T/sign" || why="signature: $(head -1 "$T/sign")"
+  if [ -f "$program.symbols" ]; then # a --debug build: Apple's nm has to find the functions
+    nm "$program" >"$T/nm" 2>&1 || why="$why nm: $(head -1 "$T/nm")"
+    while IFS= read -r symbol; do grep -q " t $symbol\$" "$T/nm" || why="$why no symbol $symbol"; done <"$program.symbols"
+  fi
   times=1; [ -f "$program.repeat" ] && times=$(cat "$program.repeat")
   run=0
   while [ $run -lt "$times" ] && [ -z "$why" ]; do # stops at the first run that differs

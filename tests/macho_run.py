@@ -672,7 +672,9 @@ def build(path, out):
     symoff, nsyms, stroff, _ = struct.unpack_from("<4I", commands[0x2], 8)
     imports = []
     for i in range(nsyms):
-        strx = struct.unpack_from("<I", data, symoff + 16 * i)[0]
+        strx, ntype = struct.unpack_from("<IB", data, symoff + 16 * i)
+        if ntype != 1:  # a function name of a --debug build
+            continue
         imports.append(data[stroff + strx:data.index(b"\0", stroff + strx)].decode())
     entry = text[1] + struct.unpack_from("<Q", commands[0x80000028], 8)[0]
 

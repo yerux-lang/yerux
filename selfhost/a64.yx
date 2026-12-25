@@ -2027,7 +2027,7 @@ fn has_workers(p: view ir.Program) -> Bool {
   return false
 }
 
-fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool) -> List<UInt8> {
+fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, named: Bool) -> List<UInt8> {
   if macos && p.externs.len() > macho.MAX_EXTERNS { unsupported("on macOS: so many extern functions") }
   // on macOS every executable is bound by the system loader: the Linux dynamic image is not involved
   let dynamic = p.externs.len() > 0 && !macos
@@ -2190,7 +2190,20 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool) -> 
     a.code.set(fix.instruction, movz(fix.reg, value % 65536))
     a.code.set(fix.instruction + 1, movk(fix.reg, value / 65536, 1))
   }
-  if macos { return macho.image(a.code, a.data, GOT + macho.GUARD_BYTES, p.externs, p.links) }
+  if macos {
+    // the symbols of a `--debug` build: the entry and every function
+    var names = List<String>.new()
+    var starts = List<Int>.new()
+    if named {
+      names.push(String.from("_main"))
+      starts.push(0)
+      for i in 0..p.functions.len() {
+        names.push("_{p.functions.at(i).name}")
+        starts.push(a.labels.at(a.functions.at(i)))
+      }
+    }
+    return macho.image(a.code, a.data, GOT + macho.GUARD_BYTES, p.externs, p.links, names, starts)
+  }
   if dynamic { return dynamic_image(p, a.code, a.data, pthreads >= 0) }
   var out = image(a.code, a.data)
   if a.debug { dwarf.append(out, p, a.debug_funcs, BASE + headers, headers, a.code.len() * 4, true) }
@@ -2200,8 +2213,9 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool) -> 
 fn main() {
   let args = env.args()
   let symbols = args.len() == 5 && args.at(4) == "--dwarf"
-  let macos = args.len() == 5 && args.at(4) == "--macos"
-  if (args.len() != 4 && !symbols && !macos) || args.at(2) != "-o" { die("usage: a64 FILE.ir -o BIN [--dwarf|--macos]", 2) }
+  let named = args.len() == 5 && args.at(4) == "--macos-symbols"
+  let macos = named || (args.len() == 5 && args.at(4) == "--macos")
+  if (args.len() != 4 && !symbols && !macos) || args.at(2) != "-o" { die("usage: a64 FILE.ir -o BIN [--dwarf|--macos|--macos-symbols]", 2) }
   var program = ir.empty()
   match fs.read_to_string(args.at(1)) {
     Err(error) => { die(error.message, 2) }
@@ -2215,7 +2229,7 @@ fn main() {
   }
   // the compiler's own stage stack is a Linux affair
   let stage_stack = !macos && env.get("YERUX_SELFHOST_STAGE_STACK").unwrap_or(String.new()).eq("1")
-  let bytes = generate(program, stage_stack, symbols, macos)
+  let bytes = generate(program, stage_stack, symbols, macos, named)
   match fs.write_bytes(args.at(3), bytes) {
     Err(error) => { die(error.message, 2) }
     Ok(_) => {}

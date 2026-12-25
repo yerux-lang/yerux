@@ -135,11 +135,17 @@ def imports(data, segments, commands):
 
     symoff, nsyms, stroff, strsize = struct.unpack_from("<4I", commands[0x2], 8)
     dynamic = struct.unpack_from("<18I", commands[0xB], 8)
-    check(dynamic[4:6] == (0, nsyms) and dynamic[13] == got[2] // 8, "LC_DYSYMTAB")
+    local = dynamic[1]
+    check(dynamic[0] == 0 and dynamic[4] == local and dynamic[5] == nsyms - local and dynamic[13] == got[2] // 8,
+          "LC_DYSYMTAB")
     names = []
     for i in range(nsyms):
         strx, ntype, sect, desc, value = struct.unpack_from("<IBBHQ", data, symoff + 16 * i)
-        check((ntype, sect, value) == (1, 0, 0) and desc in (0x100, 0xFE00), "symbol %d" % i)
+        if i < local:  # a function of a --debug build
+            check((ntype, sect, desc) == (0x0E, 1, 0), "symbol %d" % i)
+            check(segments[1][1] <= value < segments[1][1] + segments[1][2], "symbol %d is outside __TEXT" % i)
+        else:
+            check((ntype, sect, value) == (1, 0, 0) and desc in (0x100, 0xFE00), "symbol %d" % i)
         check(strx < strsize, "symbol name outside the string table")
         names.append(cstring(data, stroff + strx))
     indirect = struct.unpack_from("<%dI" % dynamic[13], data, dynamic[12])

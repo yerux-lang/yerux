@@ -1121,7 +1121,8 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
     // on Windows --debug only adds a symbol table: there is no DWARF in a PE image
     if build.dwarf || (build.debug && build.windows) { args.push(String.from("--dwarf")) }
     if build.windows { args.push(String.from("--windows")) }
-    if build.macos { args.push(String.from("--macos")) }
+    // on macOS --debug adds the names of the functions to the symbol table: there is no DWARF
+    if build.macos { args.push(String.from(if build.debug { "--macos-symbols" } else { "--macos" })) }
     match invoke(host.stage(build.stages, build.native_emitter), args, "emitting a native executable for {source}") {
       None => { return false }
       Some(_ok) => { return move_output(exe, output) }
@@ -2501,8 +2502,8 @@ fn main() {
     return
   }
   let macos = target == "macos-arm64"
-  if macos && (run || debug || dwarf || objects.len() > 0 || object) {
-    report("--target macos-arm64", "experimental: only `build`, without --debug, --dwarf or --obj")
+  if macos && (run || dwarf || objects.len() > 0 || object) {
+    report("--target macos-arm64", "experimental: only `build`, without --dwarf or --obj")
     env.exit(2)
     return
   }
@@ -2626,7 +2627,7 @@ fn main() {
   match build_work(cwd, output, windows_host) {
     None => { env.exit(1) }
     Some(created) => {
-      let native_dwarf = dwarf || (debug && !windows)
+      let native_dwarf = dwarf || (debug && !windows && !macos)
       var build = Build {
         runtime: move runtime, stages: move stages, native_emitter: move emitter, direct_ast: direct_ast, windows: windows, macos: macos, root: host.parent(input),
         packages: move packages, overlays: List<SourceOverlay>.new(), routes: String.new(), imported: String.new(),

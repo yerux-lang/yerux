@@ -1300,9 +1300,10 @@ fn sign(out: mut List<UInt8>, identifier: view String, text_size: Int) {
 }
 
 /// The executable: `code` (entered at its first instruction) and `data`, placed as `layout` says, with `memory` bytes
-/// of zero-filled data at `Layout.globals`, the extern functions `externs` and the `link` libraries `links`.
+/// of zero-filled data at `Layout.globals`, the extern functions `externs` and the `link` libraries `links`. The symbol
+/// table names the code at `starts` (in instructions) as `function_names`.
 pub fn image(code: view List<Int>, data: view List<UInt8>, memory: Int, externs: view List<String>,
-    links: view List<String>) -> List<UInt8> {
+    links: view List<String>, function_names: view List<String>, starts: view List<Int>) -> List<UInt8> {
   let identifier = String.from("yerux.program")
   let symbols_list = imports()
   let count_runtime = symbols_list.len()
@@ -1334,6 +1335,18 @@ pub fn image(code: view List<Int>, data: view List<UInt8>, memory: Int, externs:
   names.push(0)
   var symbols = List<UInt8>.new()
   var indirect = List<UInt8>.new()
+  // local symbols come first
+  let locals = function_names.len()
+  for i in 0..locals {
+    let symbol = function_names.at(i)
+    le(symbols, names.len(), 4)
+    le(symbols, 0x0e, 1) // defined in a section
+    le(symbols, 1, 1) // __text
+    le(symbols, 0, 2)
+    le(symbols, BASE + CODE_START + 4 * starts.at(i), 8)
+    text(names, symbol)
+    names.push(0)
+  }
   for i in 0..count_imports {
     let symbol = all.at(i)
     // an extern function is looked for in every loaded library, as the Linux loader does
@@ -1346,7 +1359,7 @@ pub fn image(code: view List<Int>, data: view List<UInt8>, memory: Int, externs:
     le(symbols, 0, 1)
     le(symbols, if i < count_runtime { 256 } else { 0xfe00 }, 2) // from library 1, or looked up in all of them
     le(symbols, 0, 8)
-    le(indirect, i, 4)
+    le(indirect, locals + i, 4)
     text(names, symbol)
     names.push(0)
   }
@@ -1376,10 +1389,10 @@ pub fn image(code: view List<Int>, data: view List<UInt8>, memory: Int, externs:
   for value in [0, 0, linkedit, bind.len(), 0, 0, 0, 0, 0, 0] { le(commands, value, 4) }
   le(commands, 2, 4) // LC_SYMTAB
   le(commands, 24, 4)
-  for value in [symbols_at, count_imports, names_at, names.len()] { le(commands, value, 4) }
-  le(commands, 11, 4) // LC_DYSYMTAB: only undefined and indirect symbols
+  for value in [symbols_at, locals + count_imports, names_at, names.len()] { le(commands, value, 4) }
+  le(commands, 11, 4) // LC_DYSYMTAB: local, undefined and indirect symbols
   le(commands, 80, 4)
-  for value in [0, 0, 0, 0, 0, count_imports, 0, 0, 0, 0, 0, 0, indirect_at, count_imports, 0, 0, 0, 0] {
+  for value in [0, locals, locals, 0, locals, count_imports, 0, 0, 0, 0, 0, 0, indirect_at, count_imports, 0, 0, 0, 0] {
     le(commands, value, 4)
   }
   path_command(commands, 14, List<Int>.new(), "/usr/lib/dyld") // LC_LOAD_DYLINKER

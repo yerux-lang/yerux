@@ -1,0 +1,18 @@
+// mode: run
+// Functions with names to look for: the macOS job builds this with --debug and reads the symbol table with nm.
+fn first_step(n: Int) -> Int {
+  if n == 0 { return 1 }
+  return n * first_step(n - 1)
+}
+
+fn second_step(values: view List<Int>) -> Int {
+  var sum = 0
+  for v in values { sum = sum + v }
+  return sum
+}
+
+fn main() {
+  var values = List<Int>.new()
+  for i in 0..6 { values.push(first_step(i)) }
+  print(second_step(values))
+}
