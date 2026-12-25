@@ -5,9 +5,9 @@ needs no Apple tool. The large items are not the file format: they are replacing
 calls, position-independent code, threads, and testing without a Mac of our own. Phases 1 and 2 are implemented; macOS
 is not a supported target.
 
-State: `yerux build --target macos-arm64` builds programs without threads or `extern` functions. Phase 1 (printing
-literals) passed on a `macos-15` runner. What phase 2 runs on macOS is what the CI job `macos-arm64-run` has passed: the
-programs of `tests/macos.list`. Anything else has not been run there.
+State: `yerux build --target macos-arm64` builds programs without threads or `extern` functions. On a `macos-15` arm64
+runner the 596 programs of `tests/macos.list` passed `codesign --verify --strict` and gave the output, exit code and
+stderr of `tests/expected`. Anything not in that list has not been run on macOS.
 
 ## Scope
 
@@ -95,7 +95,7 @@ table there. That finds mistakes in the emitted code, not wrong assumptions abou
 | Phase | Content | Done when |
 |---|---|---|
 | 1 | writer, signature, literal printing | done: passed on a `macos-15` runner |
-| 2 | position-independent mode of the AArch64 generator, system calls over `libSystem`, heap, values, panics, arguments, environment, files, clock | the programs of `tests/macos.list` pass on the runner |
+| 2 | position-independent mode of the AArch64 generator, system calls over `libSystem`, heap, values, panics, arguments, environment, files, clock | done: the 596 programs of `tests/macos.list` passed on a `macos-15` runner |
 | 3 | directory listing, processes, the rest of `fs`, `std.env.current_exe` | their tests pass on the runner |
 | 4 | threads, locks, channels | concurrency tests pass, repeated runs |
 | 5 | `net`, `extern` and `link`, SQLite | their tests pass |
