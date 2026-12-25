@@ -889,6 +889,10 @@ fn runtime_threads(a: mut Asm, p: view ir.Program) {
     mov(a.code, 19, 0)
     a.code.push(0x910003e0) // mov x0, sp
     store_at(a.code, 0, 19, THREAD_ENTRY_STACK)
+    if a.macos {
+      add_offset(a.code, 0, 19, macho.THREAD_GUARD_AT)
+      svc(a.code, macho.GUARD_THREAD)
+    }
   } else {
     add_offset(a.code, 0, 9, THREAD_PAGE)
     constant(a.code, 1, THREAD_PAGE)
@@ -2070,6 +2074,8 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool) -> 
   if macos {
     macho.entry_block(a.code)
     svc(a.code, macho.SYNC_INIT)
+    data_address(a, 0, DATA + GOT)
+    svc(a.code, macho.GUARD_MAIN)
   }
   data_address(a, 0, DATA)
   a.code.push(0x910003e1) // mov x1, sp (kernel argument and environment block)
@@ -2184,7 +2190,7 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool) -> 
     a.code.set(fix.instruction, movz(fix.reg, value % 65536))
     a.code.set(fix.instruction + 1, movk(fix.reg, value / 65536, 1))
   }
-  if macos { return macho.image(a.code, a.data, GOT, p.externs, p.links) }
+  if macos { return macho.image(a.code, a.data, GOT + macho.GUARD_BYTES, p.externs, p.links) }
   if dynamic { return dynamic_image(p, a.code, a.data, pthreads >= 0) }
   var out = image(a.code, a.data)
   if a.debug { dwarf.append(out, p, a.debug_funcs, BASE + headers, headers, a.code.len() * 4, true) }

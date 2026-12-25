@@ -30,7 +30,7 @@ def side_file(name, kind):
 # table, how many times tests/macos_run.sh runs each of its programs, and whether the emulator can run them
 TABLES = (("tests/macos.list", 1, True), ("tests/macos_threads.list", 20, True), ("tests/macos_net.list", 3, True),
           ("tests/macos_process.list", 3, True), ("tests/macos_sql.list", 1, True),
-          ("tests/macos_ffi.list", 1, False))
+          ("tests/macos_ffi.list", 1, False), ("tests/macos_runtime.list", 5, True))
 
 
 def build(yerux, source, directory):

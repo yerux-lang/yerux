@@ -20,7 +20,7 @@ pub struct Layout { code: Int, data: Int, globals: Int }
 // ---- what is imported, in the order of the __got slots
 
 fn imports() -> List<String> {
-  let names = String.from("write read exit close openat lseek mmap munmap mprotect clock_gettime nanosleep getpid getcwd strlen chdir mkdirat unlinkat renameat fchmodat faccessat fsync ftruncate arc4random_buf fstatat fstat readlinkat symlinkat linkat __getdirentries64 __error pthread_attr_init pthread_attr_setstacksize pthread_attr_destroy pthread_create pthread_join pthread_mutex_init pthread_mutex_lock pthread_mutex_unlock pthread_cond_init pthread_cond_wait pthread_cond_broadcast socket connect accept sendto bind listen getsockname getpeername setsockopt getsockopt poll fcntl fork execve wait4 kill dup2 pipe signal flock")
+  let names = String.from("write read exit close openat lseek mmap munmap mprotect clock_gettime nanosleep getpid getcwd strlen chdir mkdirat unlinkat renameat fchmodat faccessat fsync ftruncate arc4random_buf fstatat fstat readlinkat symlinkat linkat __getdirentries64 __error pthread_attr_init pthread_attr_setstacksize pthread_attr_destroy pthread_create pthread_join pthread_mutex_init pthread_mutex_lock pthread_mutex_unlock pthread_cond_init pthread_cond_wait pthread_cond_broadcast socket connect accept sendto bind listen getsockname getpeername setsockopt getsockopt poll fcntl fork execve wait4 kill dup2 pipe signal flock sigaltstack sigaction _NSGetExecutablePath realpath")
   var out = List<String>.new()
   for symbol in names.split(" ") { out.push("_{symbol}") }
   return move out
@@ -55,6 +55,15 @@ const BUCKET_BYTES: Int = 128
 const BUCKETS_AT: Int = 4096
 // what a thread gets, like the main thread
 const THREAD_STACK_64K: Int = 128
+
+/// The stack overflow handler: installed for the main thread with its signal stack, and each thread adds its own.
+pub const GUARD_MAIN: Int = 1003
+pub const GUARD_THREAD: Int = 1004
+/// The size of the main thread's signal stack, past the emitter's data; a thread has its own at `THREAD_GUARD_AT` of
+/// its control block. macOS wants 32 KiB at least.
+pub const GUARD_BYTES: Int = 65536
+pub const THREAD_GUARD_AT: Int = 16384
+const THREAD_GUARD_BYTES: Int = 49152
 
 // ---- extern functions: their slots follow the ones above
 
@@ -339,6 +348,171 @@ fn full_sync(l: mut Layer) {
   close_case(l, skip)
 }
 
+// ---- stack overflow
+
+// `adr reg, pc + bytes`
+fn adr(reg: Int, bytes: Int) -> Int {
+  let value = (bytes + 2097152) % 2097152
+  return 0x10000000 + value % 4 * 536870912 + value / 4 * 32 + reg
+}
+
+// the bytes of `text` among the instructions, padded to a whole word
+fn words(l: mut Layer, text: view String) {
+  var at = 0
+  while at < text.len() {
+    var word = 0
+    var scale = 1
+    for k in 0..4 {
+      if at + k < text.len() { word = word + text.byte(at + k) * scale }
+      scale = scale * 256
+    }
+    l.code.push(word)
+    at = at + 4
+  }
+}
+
+// sigaltstack({ x0, bytes, 0 }, null)
+fn signal_stack(l: mut Layer, bytes: Int) {
+  l.code.push(sub_sp(32))
+  l.code.push(str(0, 31, 0))
+  l.code.push(movz(9, bytes))
+  l.code.push(str(9, 31, 8))
+  l.code.push(str(31, 31, 16))
+  l.code.push(add_imm(0, 31, 0))
+  l.code.push(movz(1, 0))
+  call(l, "_sigaltstack")
+  l.code.push(add_sp(32))
+}
+
+// sigaction(signal, [sp], null)
+fn set_action(l: mut Layer, signal: Int) {
+  l.code.push(movz(0, signal))
+  l.code.push(add_imm(1, 31, 0))
+  l.code.push(movz(2, 0))
+  call(l, "_sigaction")
+}
+
+// Recursion past the end of a stack faults next to sp: the handler, on the signal stack, says so and exits with 101, as
+// on Linux. Any other fault gets the default action back and happens again.
+fn overflow(l: mut Layer) {
+  let skip_handler = hole(l)
+  let message = String.from("panic: stack overflow\n")
+  let text = l.code.len()
+  words(l, message)
+  // handler(signal, info, context): info->si_addr is at 24, context->uc_mcontext at 48 and its sp at 264
+  let handler = l.code.len()
+  l.code.push(0xa9be7bfd) // stp x29, x30, [sp, #-32]!
+  l.code.push(str(0, 31, 16))
+  l.code.push(ldr(9, 1, 24))
+  l.code.push(ldr(10, 2, 48))
+  l.code.push(ldr(11, 10, 264))
+  l.code.push(0xcb0b0129) // sub x9, x9, x11
+  l.code.push(add_imm(9, 9, 4095))
+  l.code.push(add_imm(9, 9, 1))
+  l.code.push(0xd2a0200c) // movz x12, #256, lsl #16: 16 MiB
+  l.code.push(0xeb0c013f) // cmp x9, x12
+  let other = hole(l)
+  l.code.push(movz(0, 2))
+  l.code.push(adr(1, (text - l.code.len()) * 4))
+  l.code.push(movz(2, message.len()))
+  call(l, "_write")
+  l.code.push(movz(0, 101))
+  call(l, "_exit")
+  l.code.set(other, branch_if(2, l.code.len() - other)) // b.hs
+  l.code.push(sub_sp(16))
+  l.code.push(str(31, 31, 0))
+  l.code.push(str(31, 31, 8))
+  l.code.push(ldr(0, 31, 32))
+  l.code.push(add_imm(1, 31, 0))
+  l.code.push(movz(2, 0))
+  call(l, "_sigaction")
+  l.code.push(add_sp(16))
+  l.code.push(0xa8c27bfd) // ldp x29, x30, [sp], #32
+  l.code.push(0xd65f03c0) // ret
+  l.code.set(skip_handler, branch(l.code.len() - skip_handler))
+  var skip = open_case(l, GUARD_MAIN)
+  signal_stack(l, GUARD_BYTES - 1)
+  l.code.push(sub_sp(16)) // struct sigaction { handler, mask: u32, flags: int }
+  l.code.push(adr(9, (handler - l.code.len()) * 4))
+  l.code.push(str(9, 31, 0))
+  l.code.push(0xd2c00829) // movz x9, #0x41, lsl #32: SA_ONSTACK | SA_SIGINFO
+  l.code.push(str(9, 31, 8))
+  set_action(l, 11) // SIGSEGV
+  set_action(l, 10) // SIGBUS
+  l.code.push(add_sp(16))
+  l.code.push(movz(0, 0))
+  done(l)
+  close_case(l, skip)
+  skip = open_case(l, GUARD_THREAD)
+  signal_stack(l, THREAD_GUARD_BYTES)
+  l.code.push(movz(0, 0))
+  done(l)
+  close_case(l, skip)
+}
+
+// ---- the running executable
+
+// readlinkat(-, "/proc/self/exe", buffer, size), which std.env.current_exe reads: the resolved path of
+// _NSGetExecutablePath. Any other path is left to readlinkat.
+fn executable_path(l: mut Layer) {
+  let skip_text = hole(l)
+  let text = l.code.len()
+  var link = String.from("/proc/self/exe")
+  link.push_byte(0)
+  words(l, link)
+  l.code.set(skip_text, branch(l.code.len() - skip_text))
+  let skip = open_case(l, 78)
+  l.code.push(adr(9, (text - l.code.len()) * 4))
+  l.code.push(movz(11, 0))
+  let compare_at = l.code.len()
+  l.code.push(0x386b682a) // ldrb w10, [x1, x11]
+  l.code.push(0x386b692c) // ldrb w12, [x9, x11]
+  l.code.push(0x6b0c015f) // cmp w10, w12
+  let other = hole(l)
+  l.code.push(add_imm(11, 11, 1))
+  l.code.push(branch_if_not_zero(10, compare_at - l.code.len()))
+  // Stack: the size of the buffer at 0, the path as the loader has it at 16, resolved at 1040. The saved x3 is at
+  // 32 from the frame.
+  l.code.push(mov(19, 2))
+  l.code.push(sub_sp(2080))
+  l.code.push(movz(9, 1024))
+  l.code.push(str(9, 31, 0))
+  l.code.push(add_imm(0, 31, 16))
+  l.code.push(add_imm(1, 31, 0))
+  call(l, "__NSGetExecutablePath")
+  check(l, 2080)
+  l.code.push(add_imm(0, 31, 16))
+  l.code.push(add_imm(1, 31, 1040))
+  call(l, "_realpath")
+  l.code.push(cbz(0, 2))
+  let resolved = hole(l)
+  l.code.push(add_sp(2080))
+  l.to_fail.push(hole(l))
+  l.code.set(resolved, branch(l.code.len() - resolved))
+  l.code.push(add_imm(0, 31, 1040))
+  call(l, "_strlen")
+  l.code.push(ldr(9, 31, 2112))
+  l.code.push(0xeb09001f) // cmp x0, x9
+  l.code.push(0x9a893000) // csel x0, x0, x9, lo: no more than the buffer holds
+  l.code.push(movz(11, 0))
+  let copy = l.code.len()
+  l.code.push(0xeb00017f) // cmp x11, x0
+  let copied = hole(l)
+  l.code.push(add_imm(12, 31, 1040))
+  l.code.push(0x386b698a) // ldrb w10, [x12, x11]
+  l.code.push(0x382b6a6a) // strb w10, [x19, x11]
+  l.code.push(add_imm(11, 11, 1))
+  l.code.push(branch(copy - l.code.len()))
+  l.code.set(copied, branch_if(2, l.code.len() - copied))
+  l.code.push(add_sp(2080))
+  done(l)
+  l.code.set(other, branch_if(1, l.code.len() - other))
+  directory(l, 0)
+  call(l, "_readlinkat")
+  result(l, true)
+  close_case(l, skip)
+}
+
 // one handler, entered when x8 is `number` (the AArch64 Linux number); `body` leaves through `done`
 fn open_case(l: mut Layer, number: Int) -> Int {
   l.code.push(compare(8, number))
@@ -386,6 +560,8 @@ fn handlers(l: mut Layer) {
     l.code.push(0xd4200000)
     close_case(l, leave)
   }
+  overflow(l)
+  executable_path(l)
   sync_init(l)
   futex(l)
   threads(l)
@@ -452,11 +628,6 @@ fn handlers(l: mut Layer) {
     result(l, false)
     close_case(l, mode)
   }
-  skip = open_case(l, 78)
-  directory(l, 0)
-  call(l, "_readlinkat")
-  result(l, true)
-  close_case(l, skip)
   skip = open_case(l, 36)
   directory(l, 1)
   call(l, "_symlinkat")

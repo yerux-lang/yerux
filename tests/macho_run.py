@@ -86,6 +86,9 @@ class Asm:
                 word = 0x54000000 | (distance & 0x7FFFF) << 5 | extra
             elif kind == "cbz":
                 word = 0xB4000000 | (distance & 0x7FFFF) << 5 | extra
+            elif kind == "adr":
+                offset = distance * 4 & 0x1FFFFF
+                word = 0x10000000 | (offset & 3) << 29 | (offset >> 2) << 5 | extra
             elif kind == "tbz":
                 reg, bit = extra
                 word = 0x36000000 | (bit >> 5) << 31 | (bit & 31) << 19 | (distance & 0x3FFF) << 5 | reg
@@ -398,6 +401,67 @@ def processes(a, name):
     checked(a, name)
 
 
+def guards(a, name):
+    """sigaltstack and sigaction as macOS has them; the handler gets a macOS siginfo and ucontext made from the Linux
+    ones. SCRATCH + 8 holds the handler."""
+    if name == "_sigaltstack":
+        a.sub(31, 31, 32)
+        a.ldr(9, 0, 0)
+        a.str(9, 31, 0)
+        a.str(31, 31, 8)
+        a.ldr(9, 0, 8)
+        a.str(9, 31, 16)
+        a.add(0, 31, 0)
+        a.constant(1, 0)
+        a.svc(132)
+        a.add(31, 31, 32)
+        checked(a, name)
+        return
+    if name == "_sigaction":
+        a.cmp(0, 10)  # SIGBUS is 7 on Linux
+        a.emit(0x54000000 | 2 << 5 | NE)
+        a.constant(0, 7)
+        a.ldr(9, 1, 0)
+        a.sub(31, 31, 32)
+        for at in range(0, 32, 8):
+            a.str(31, 31, at)
+        a.to(name + ".default", "cbz", 9)
+        a.constant(10, SCRATCH + 8)
+        a.str(9, 10)
+        a.to(name + ".wrapper", "adr", 9)
+        a.str(9, 31, 0)
+        a.constant(9, 0x08000004)  # SA_ONSTACK | SA_SIGINFO
+        a.str(9, 31, 8)
+        a.label(name + ".default")
+        a.add(1, 31, 0)
+        a.constant(2, 0)
+        a.constant(3, 8)
+        a.svc(134)
+        a.add(31, 31, 32)
+        checked(a, name)
+        a.label(name + ".wrapper")
+        a.emit(0xA9BF7BFD)  # stp x29, x30, [sp, #-16]!
+        a.sub(31, 31, 368)  # info at 0, context at 32, machine context at 96
+        a.ldr(9, 1, 16)
+        a.str(9, 31, 24)
+        a.add(9, 31, 96)
+        a.str(9, 31, 32 + 48)
+        a.ldr(9, 2, 432)
+        a.str(9, 31, 96 + 264)
+        a.cmp(0, 7)
+        a.emit(0x54000000 | 2 << 5 | NE)
+        a.constant(0, 10)
+        a.add(1, 31, 0)
+        a.add(2, 31, 32)
+        a.constant(9, SCRATCH + 8)
+        a.ldr(9, 9)
+        a.emit(0xD63F0000 | 9 << 5)  # blr x9
+        a.add(31, 31, 368)
+        a.emit(0xA8C17BFD)  # ldp x29, x30, [sp], #16
+        a.emit(0xD65F03C0)
+        return
+
+
 def stand_ins(imports):
     a = Asm()
     plain = {"_write": 64, "_read": 63, "_close": 57, "_lseek": 62, "_munmap": 215, "_mprotect": 226,
@@ -406,6 +470,41 @@ def stand_ins(imports):
         a.label(name)
         if name.startswith("_pthread_"):
             threads(a, name)
+        elif name in ("_sigaltstack", "_sigaction"):
+            guards(a, name)
+        elif name == "__NSGetExecutablePath":
+            # the emulator runs FILE.elf, a copy of FILE: answer FILE
+            a.mov(9, 0)
+            a.sub(31, 31, 32)
+            a.constant(0, int.from_bytes(b"/proc/se", "little"))
+            a.str(0, 31, 0)
+            a.constant(0, int.from_bytes(b"lf/exe\0\0", "little"))
+            a.str(0, 31, 8)
+            a.constant(0, 0)
+            a.sub(0, 0, 100)
+            a.add(1, 31, 0)
+            a.mov(2, 9)
+            a.constant(3, 1000)
+            a.svc(78)
+            a.sub(0, 0, 4)
+            a.add_reg(10, 9, 0)
+            a.str(31, 10, 0, 1)
+            a.add(31, 31, 32)
+            a.constant(0, 0)
+            leave(a)
+        elif name == "_realpath":
+            a.mov(9, 0)
+            a.mov(10, 1)
+            a.label(name + ".byte")
+            a.ldr(11, 9, 0, 1)
+            a.str(11, 10, 0, 1)
+            a.add(9, 9, 1)
+            a.add(10, 10, 1)
+            a.to(name + ".end", "cbz", 11)
+            a.to(name + ".byte", "b")
+            a.label(name + ".end")
+            a.mov(0, 1)
+            leave(a)
         elif name == "_flock":
             sockets(a, name)
         elif name in ("_socket", "_connect", "_accept", "_sendto", "_bind", "_listen", "_getsockname",
