@@ -207,8 +207,9 @@ above are from an earlier native Windows run.
   exactly there is wrong; shrink-wrapping is off on Windows (code before the prologue would be described by the
   prologue's unwind codes). Programs do not use SEH: panics still end the process.
   Verification uses `tests/pe_layout.sh` in `run_all.sh` and the Windows VM smoke test.
-* The stack reserves 8 MiB, like the Linux main stack (`tests/pe_stack.yx`). Recursion past it, and a stack overflow
-  inside a thread, end the process with `STATUS_STACK_OVERFLOW` (0xC00000FD) and no message.
+* The stack reserves 8 MiB, like the Linux main stack (`tests/pe_stack.yx`). Recursion past it, on the main thread or in a
+  spawned one, ends in `panic: stack overflow` (exit 101): a vectored exception handler reports
+  `STATUS_STACK_OVERFLOW`, and each thread keeps 64 KiB of its stack for it (`SetThreadStackGuarantee`).
 * `flock` is `LockFileEx` on the handle: shared, exclusive and non-blocking requests work; a second lock on the same
   handle does not convert the first. `fsync` of a directory succeeds without doing anything.
 * `std.io` retries short standard-output writes. The built-in `print` uses a single synchronous write.

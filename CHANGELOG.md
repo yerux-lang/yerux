@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Windows: a stack overflow, on the main thread or in a spawned one, is `panic: stack overflow` (exit 101) as on Linux
+  instead of ending the process with 0xC00000FD and no message.
 - Windows: `std.sql` works (non-blocking and shared `flock`, opening and `fsync` of a directory); executables reserve
   8 MiB of stack instead of 1 MiB; `std.process` passes plain arguments bare, so `cmd.exe /c` works. What runs on
   Windows is listed in docs/COMPATIBILITY.md, section 3.4.
