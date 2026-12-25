@@ -776,6 +776,78 @@ def lsp_rename_edits_closed_files():
 
 
 @case
+def lsp_analysis_cache_follows_edits_deletions_and_renames():
+    """one long-lived server, asked again after each change, answers what the files say now: the same as a new one"""
+    with tempfile.TemporaryDirectory() as temp:
+        root = os.path.join(os.path.realpath(temp), "ws")
+        shutil.copytree(WORKSPACE, root)
+        src = f"{root}/src"
+
+        def write(name, text):
+            with open(f"{src}/{name}", "w") as f:
+                f.write(text)
+
+        def read(name):
+            with open(f"{src}/{name}") as f:
+                return f.read()
+
+        old = workspace_client(root)
+        geometry = open_file(old, "geometry.yx", root)
+
+        def ask(uri, line, ch, want, what):
+            got = references(old, uri, line, ch)
+            check(got == want, f"{what}: {got}, want {want}")
+            fresh = workspace_client(root)
+            fresh.open(uri, buffers.get(uri) or open(uri[len("file://"):]).read())
+            again = references(fresh, uri, line, ch)
+            fresh.finish()
+            check(got == again, f"{what}: a new server answers {again}, the old one {got}")
+
+        buffers = {}
+        first = [("geometry.yx", 15, 7), ("main.yx", 4, 21), ("report.yx", 4, 23)]
+        ask(geometry, 15, 8, first, "at first")
+        ask(geometry, 15, 8, first, "asked twice")
+
+        # an importer edited on disk
+        write("report.yx", read("report.yx") + "\npub fn more() -> Int {\n    return geometry.double(3)\n}\n")
+        ask(geometry, 15, 8, first + [("report.yx", 9, 20)], "an importer was edited")
+
+        # the imported file edited in its buffer: the declaration moves
+        moved = "// moved\n" + read("geometry.yx")
+        old.change(geometry, moved)
+        buffers[geometry] = moved
+        ask(geometry, 16, 8, [("geometry.yx", 16, 7)] + first[1:] + [("report.yx", 9, 20)], "the buffer changed")
+        old.change(geometry, read("geometry.yx"))
+        buffers.clear()
+
+        # an importer no longer imports it
+        write("report.yx", read("report.yx").replace("import geometry", "// import geometry"))
+        ask(geometry, 15, 8, first[:2], "an import was removed")
+
+        # an importer renamed, then removed
+        os.rename(f"{src}/main.yx", f"{src}/start.yx")
+        ask(geometry, 15, 8, [first[0], ("start.yx", 4, 21)], "an importer was renamed")
+        os.remove(f"{src}/start.yx")
+        ask(geometry, 15, 8, first[:1], "an importer was removed")
+
+        # the imported file renamed: the old import names nothing, the new one counts
+        write("start.yx", "import geometry\n\nfn main() {\n    print(geometry.double(1))\n}\n")
+        ask(geometry, 15, 8, [first[0], ("start.yx", 3, 19)], "a new importer")
+        old.notify("textDocument/didClose", json.dumps({"textDocument": {"uri": geometry}}))
+        os.rename(f"{src}/geometry.yx", f"{src}/shapes.yx")
+        shapes = open_file(old, "shapes.yx", root)
+        ask(shapes, 15, 8, [("shapes.yx", 15, 7)], "the imported file was renamed")
+        write("start.yx", read("start.yx").replace("geometry", "shapes"))
+        ask(shapes, 15, 8, [("shapes.yx", 15, 7), ("start.yx", 3, 17)], "the importer follows the new name")
+
+        r = json.loads(old.request("textDocument/rename", json.dumps({"textDocument": {"uri": shapes},
+            "position": {"line": 15, "character": 8}, "newName": "twice"})))
+        changed = sorted(u.rsplit("/", 1)[1] for u in r["result"]["changes"])
+        check(changed == ["shapes.yx", "start.yx"], f"rename after the changes: {r}")
+        old.finish()
+
+
+@case
 def lsp_inlay_hints_show_checked_types():
     c = workspace_client()
     uri = "file:///tmp/yerux_lsp_test_hints.yx"

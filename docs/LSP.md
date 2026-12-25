@@ -75,7 +75,11 @@ These are new: their surface and behaviour may change in any minor release.
 
 ### Cost
 
-The workspace is read again on each request and nothing but the symbol list is kept. Measured once on a 12-CPU x86-64
+The workspace is read again on each request. For `references` and `rename` the server keeps in memory the analysis of
+each file it had to tokenize and parse, and uses it again while the text the server sees for that file (the open buffer,
+else the file on disk) is the same: an edit is seen whatever its modification time, and deleted or renamed files are
+dropped. Imports are resolved again on every request, so a change in what a file imports, or in what an import names,
+is seen. At most 4 MiB of analysed source are kept (the oldest go first). Measured once on a 12-CPU x86-64
 Linux machine, median of repeated requests (times vary with the machine):
 
 | Workspace | `workspace/symbol`, first / later | `references`, `rename` | the same without a workspace folder |
@@ -83,9 +87,17 @@ Linux machine, median of repeated requests (times vary with the machine):
 | 195 files, 31,700 lines (`examples/real`), a declaration with 1 importing file | 1.4 s / 0.01 s | 0.09 s | 0.03 s |
 | 42 files, 55,400 lines (the compiler's sources), a declaration with 9 large importing files | 3.9 s / 0.01 s | 5.2 s | 0.04 s |
 
-Reading the files takes about 10 ms at these sizes (the later `workspace/symbol` column). The time of `references` and
-`rename` goes into tokenizing and parsing every importing file again, so it grows with the size of those files, not with
-the size of the workspace. `definition` took under 0.05 s in all cases.
+The `references`, `rename` column is for a first request, which analyses every importing file; its cost grows with the
+size of those files, not with the size of the workspace. Later requests with those files unchanged were measured on the
+compiler's sources (same machine, later date; `references` to `ast.child`): 4.8 to 4.9 s without the kept analyses,
+0.38 s with them (0.47 s with the whole repository as the workspace). The first request is unchanged (5.2 s), and so are
+the results. Reading the files takes about 10 ms at these sizes (the later `workspace/symbol` column). `definition` took
+under 0.05 s in all cases.
+
+The kept analyses cost memory, about 50 times the size of their sources: after `references` to `ast.child` the server
+held 114 MB instead of 43 MB. A larger server also takes longer to start subprocesses: with the whole repository as the
+workspace, a first `workspace/symbol` made after `references` took 26.5 s instead of 19.6 s (made before, 16 s either
+way).
 
 ## What it does
 
@@ -151,7 +163,7 @@ Any other request gets a `-32601` error; an unparsable message is skipped.
   uses are guesses, and rename refuses them), trait-bound generics (`T: Show`) offer no members, and expressions
   with operators or closures in the middle of a chain are not typed.
 * References and rename of locals and members stay in one file, apart from the uses written through a type (above).
-  No analysis is kept between requests (see below).
+  Only the analyses used by project-wide references and rename are kept between requests (see "Cost").
 * Pattern names inside struct patterns are not recognised as declarations.
 * No call hierarchy or range-formatting; code actions cover standard-library function imports, the built-in derives `Clone`, `Equal` and `Show` and the lint fixes above; semantic tokens are `full` only and
   skip string/number literals and comments (the TextMate grammar colors those).

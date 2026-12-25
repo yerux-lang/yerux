@@ -728,7 +728,9 @@ fn item_request(params: view json.Value, documents: view List<Document>, stages:
 // members from the symbol walk; there are no types, so a member is resolved through the receiver when it is a local
 // whose initializer or annotation names its type, `self`, or a type name.
 struct Scope { token_binding: List<Int>, decl_token: List<Int>, is_param: List<Bool>, names: List<String>, identities: List<Int>, tags: List<String> }
+derive Clone for Scope
 struct Ide { source: String, toks: List<Tok>, syms: List<Sym>, sc: Scope, aliases: List<String>, modules: List<String> }
+derive Clone for Ide
 struct Loc { kind: Int, id: Int, exact: Bool, lib: Bool }
 
 fn no_loc() -> Loc { return Loc { kind: 0, id: -1, exact: true, lib: false } }
@@ -1153,25 +1155,73 @@ fn identities_equal(a: view List<Int>, b: view List<Int>) -> Bool {
   return true
 }
 
+// ---- the analysis cache of the project-wide requests (references and rename). The analysis of a file depends on its
+// text alone, so it is kept with that text: another text, saved or unsaved, is analyzed again, and a file that was
+// removed or renamed is forgotten. What an `import` names is never kept (`cached_target` asks in every request), so a
+// change in what a file imports is seen at once.
+struct Analysis { uri: String, source: String, ide: Ide }
+
+// how much source text the analyses kept may stand for; the oldest go first
+const CACHE_LIMIT: Int = 4194304
+
+fn analyzed(memo: mut List<Analysis>, uri: view String, source: view String, stages: view String,
+    work: view String) -> Option<Ide> {
+  for i in 0..memo.len() {
+    if memo.at(i).uri != uri { continue }
+    if memo.at(i).source == source { return Some(memo.at(i).ide.clone()) }
+    let _stale = memo.remove(i)
+    break
+  }
+  match analyze_source(stages, work, source) {
+    None => { return None }
+    Some(ide) => {
+      var held = source.len()
+      for i in 0..memo.len() { held = held + memo.at(i).source.len() }
+      while held > CACHE_LIMIT && memo.len() > 0 {
+        held = held - memo.at(0).source.len()
+        let _oldest = memo.remove(0)
+      }
+      memo.push(Analysis { uri: String.from(uri), source: String.from(source), ide: ide.clone() })
+      return Some(move ide)
+    }
+  }
+}
+
+// drops the analyses of files that are no longer part of the project
+fn forget_missing(memo: mut List<Analysis>, project: view Project) {
+  var uris = Set<String>.new()
+  for document in project.documents { uris.insert(String.from(document.uri)) }
+  var i = 0
+  while i < memo.len() {
+    if uris.contains(memo.at(i).uri) { i = i + 1 } else { let _gone = memo.remove(i) }
+  }
+}
+
 fn request_target(params: view json.Value, documents: view List<Document>, stages: view String, work: view String,
     uri: mut String, line: mut Int, character: mut Int) -> Option<Ide> {
+  if !request_position(params, uri, line, character) { return None }
+  for document in documents {
+    if document.uri == uri { return analyze_source(stages, work, document.source) }
+  }
+  return None
+}
+
+fn request_position(params: view json.Value, uri: mut String, line: mut Int, character: mut Int) -> Bool {
   match params {
     Obj(fields) => {
       let metadata = json.find(fields, "textDocument")
       let position = json.find(fields, "position")
-      if metadata < 0 { return None }
+      if metadata < 0 { return false }
       uri = string_field(fields.at(metadata).value, "uri")
       if position >= 0 {
         line = int_field(fields.at(position).value, "line")
         character = int_field(fields.at(position).value, "character")
       }
-      for document in documents {
-        if document.uri == uri { return analyze_source(stages, work, document.source) }
-      }
+      return true
     }
     _ => {}
   }
-  return None
+  return false
 }
 
 fn include_declaration(params: view json.Value) -> Bool {
@@ -1317,7 +1367,7 @@ fn import_target_of(documents: view List<Document>, uri: view String, module: vi
 }
 
 fn rename_answer(id: view String, params: view json.Value, documents: view List<Document>, stages: view String,
-    work: view String) -> String {
+    work: view String, memo: mut List<Analysis>) -> String {
   var uri = String.new()
   var line = -1
   var character = -1
@@ -1333,18 +1383,18 @@ fn rename_answer(id: view String, params: view json.Value, documents: view List<
     }
     _ => { return response_error(id, -32803, "unknown document") }
   }
-  return rename_at(id, uri, line, character, new_name, documents, stages, work, true)
+  return rename_at(id, uri, line, character, new_name, documents, stages, work, memo, true)
 }
 
 fn rename_at(id: view String, uri: view String, line: Int, character: Int, new_name: view String,
-    documents: view List<Document>, stages: view String, work: view String, hop: Bool) -> String {
+    documents: view List<Document>, stages: view String, work: view String, memo: mut List<Analysis>, hop: Bool) -> String {
   var source = String.new()
   var found_document = false
   for document in documents {
     if document.uri == uri { source = String.from(document.source); found_document = true }
   }
   if !found_document { return response_error(id, -32803, "unknown document") }
-  match analyze_source(stages, work, source) {
+  match analyzed(memo, uri, source, stages, work) {
     None => { return response_error(id, -32803, "unknown document") }
     Some(ide) => {
       if !valid_ident(new_name) { return response_error(id, -32803, "'{new_name}' is not a valid name") }
@@ -1358,12 +1408,12 @@ fn rename_at(id: view String, uri: view String, line: Int, character: Int, new_n
           match document_filename(document.uri) {
             Some(file) => {
               if file != target { continue }
-              match analyze_source(stages, work, document.source) {
+              match analyzed(memo, document.uri, document.source, stages, work) {
                 Some(home) => {
                   let top = top_symbol(home, ide.toks.at(ti).text)
                   if top < 0 { return response_error(id, -32803, "cannot find the declaration of '{ide.toks.at(ti).text}'") }
                   let at = home.toks.at(home.syms.at(top).name_tok)
-                  return rename_at(id, document.uri, at.line, at.col, new_name, documents, stages, work, false)
+                  return rename_at(id, document.uri, at.line, at.col, new_name, documents, stages, work, memo, false)
                 }
                 None => {}
               }
@@ -1456,7 +1506,7 @@ fn rename_at(id: view String, uri: view String, line: Int, character: Int, new_n
         for document in documents {
           if document.uri == uri || document.source.find(written) < 0 || home_file.len() == 0 ||
               !imports_file(document, home_file, targets, stages) { continue }
-          match analyze_source(stages, work, document.source) {
+          match analyzed(memo, document.uri, document.source, stages, work) {
             None => { return response_error(id, -32803, "cannot read the tokens of an importing file: {document.uri}") }
             Some(other) => {
               var rows = List<Int>.new()
@@ -1615,11 +1665,16 @@ fn importer_tokens(document: view Document, other: view Ide, home_file: view Str
 }
 
 fn workspace_references(params: view json.Value, documents: view List<Document>, project: view Project,
-    stages: view String, work: view String) -> String {
+    stages: view String, work: view String, memo: mut List<Analysis>) -> String {
   var uri = String.new()
   var line = -1
   var character = -1
-  match request_target(params, documents, stages, work, uri, line, character) {
+  if !request_position(params, uri, line, character) { return String.from("null") }
+  var opened: Option<Ide> = None
+  for document in documents {
+    if document.uri == uri { opened = analyzed(memo, document.uri, document.source, stages, work) }
+  }
+  match move opened {
     None => { return String.from("null") }
     Some(ide) => {
       let ti = token_under(ide.toks, line, character)
@@ -1631,11 +1686,11 @@ fn workspace_references(params: view json.Value, documents: view List<Document>,
         let target = path.normalize(import_target_of(documents, uri, ide.modules.at(loc.id), stages))
         for document in project.documents {
           if !same_file(document.uri, target) { continue }
-          match analyze_source(stages, work, document.source) {
+          match analyzed(memo, document.uri, document.source, stages, work) {
             Some(home) => {
               let top = top_symbol(home, ide.toks.at(ti).text)
               if top < 0 { return String.from("[]") }
-              return references_to(document.uri, home, sym_loc(top), declared, project, stages, work)
+              return references_to(document.uri, home, sym_loc(top), declared, project, stages, work, memo)
             }
             None => {}
           }
@@ -1643,14 +1698,14 @@ fn workspace_references(params: view json.Value, documents: view List<Document>,
         return String.from("[]")
       }
       if loc.kind == 0 || loc.kind == 4 { return String.from("[]") }
-      return references_to(uri, ide, loc, declared, project, stages, work)
+      return references_to(uri, ide, loc, declared, project, stages, work, memo)
     }
   }
 }
 
 // The references to `loc` of the file `uri`, then those of the files of the project that import it.
 fn references_to(uri: view String, ide: view Ide, loc: view Loc, declared: Bool, project: view Project,
-    stages: view String, work: view String) -> String {
+    stages: view String, work: view String, memo: mut List<Analysis>) -> String {
   var tokens = reference_tokens(ide, loc)
   if !declared {
     let decl = declaration_token(ide, loc)
@@ -1678,7 +1733,7 @@ fn references_to(uri: view String, ide: view Ide, loc: view Loc, declared: Bool,
           for document in project.documents {
             if document.source.find(written) < 0 || same_file(document.uri, home_file) ||
                 !imports_file(document, home_file, targets, stages) { continue }
-            match analyze_source(stages, work, document.source) {
+            match analyzed(memo, document.uri, document.source, stages, work) {
               None => {}
               Some(other) => {
                 let found = importer_tokens(document, other, home_file, owner, name, targets, stages)
@@ -3051,6 +3106,7 @@ fn formatting(id: view String, params: view json.Value, documents: view List<Doc
 
 // ---- textDocument/documentSymbol: a token walk over the positioned lexer rows (no checker needed).
 struct Tok { line: Int, col: Int, ccol: Int, tag: String, text: String, off: Int }
+derive Clone for Tok
 
 fn continuation(source: view String, at: Int) -> Bool {
   if at >= source.len() { return false }
@@ -3131,6 +3187,7 @@ fn push_symbol(out: mut String, symbol: view String) {
 }
 
 struct Sym { name: String, kind: Int, name_tok: Int, start: Int, end: Int, parent: Int }
+derive Clone for Sym
 
 // mode 0: top level (items). 1: struct body (fields). 2: enum body (variants). 3: trait/impl body (methods).
 // Every symbol is also appended to `flat` (parents before children); `parent` is the index of the enclosing one.
@@ -3348,6 +3405,7 @@ fn serve(rx: view Receiver<Frame>, stages: view String, work: view String) -> In
   var shutdown = false
   var roots = List<String>.new()
   var index = List<Indexed>.new()
+  var memo = List<Analysis>.new()
   while true {
     var frame = Frame { body: String.new(), eof: false }
     if pending.len() > 0 {
@@ -3408,11 +3466,13 @@ fn serve(rx: view Receiver<Frame>, stages: view String, work: view String) -> In
               if params >= 0 {
                 if method == "textDocument/references" {
                   let project = project_of(roots, documents)
-                  let found = workspace_references(fields.at(params).value, documents, project, stages, work)
+                  forget_missing(memo, project)
+                  let found = workspace_references(fields.at(params).value, documents, project, stages, work, memo)
                   answer = "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{found}}}"
                 } else if method == "textDocument/rename" {
                   let project = project_of(roots, documents)
-                  if project.complete { answer = rename_answer(id, fields.at(params).value, project.documents, stages, work) }
+                  forget_missing(memo, project)
+                  if project.complete { answer = rename_answer(id, fields.at(params).value, project.documents, stages, work, memo) }
                   else { answer = response_error(id, -32803, "the workspace has files the server does not read: rename could miss uses") }
                 }
                 else if method == "textDocument/signatureHelp" { answer = signature_answer(id, fields.at(params).value, documents, stages, work) }

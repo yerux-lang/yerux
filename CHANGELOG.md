@@ -8,6 +8,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   with offsets and daylight saving; docs/STDLIB_TIME.md).
 - Experimental: `std.archive`, tar and ZIP with limits against hostile archives (docs/STDLIB_ARCHIVE.md), and
   `std.compress.deflate`/`inflate`.
+- Language server: project-wide references and rename keep the analysis of unchanged files in memory, so later requests
+  are much faster (about 4.9 s to 0.4 s on the compiler's sources, measured on one machine); results are unchanged.
+  The server uses more memory, which makes some later work that starts many subprocesses slower (docs/LSP.md).
 
 ## 3.4.0
 
