@@ -1,0 +1,48 @@
+// mode: run
+// std.path_windows: the path rules of Windows (both separators, drives, shares) give the same results on every target.
+import std.path_windows
+
+fn show(p: view String) {
+  print("[{p}] abs={path_windows.is_absolute(p)} parent=[{path_windows.parent(p)}] name=[{path_windows.file_name(p)}] norm=[{path_windows.normalize(p)}]")
+  print("  parts={path_windows.components(p).join("|")}")
+}
+
+fn pair(a: view String, b: view String) {
+  print("join [{a}] [{b}] = [{path_windows.join(a, b)}]")
+}
+
+fn way(a: view String, b: view String) {
+  match path_windows.relative(a, b) {
+    Ok(r) => { print("relative [{a}] [{b}] = [{r}]") }
+    Err(e) => { print("relative [{a}] [{b}]: {e}") }
+  }
+}
+
+fn main() {
+  for p in ["", ".", "a\\b\\c.txt", "a/b\\", "\\", "/c", "\\a\\..\\..\\b", "..\\a\\.\\b", "C:", "C:\\", "C:/a", "c:a\\b",
+            "C:..\\x", "C:\\a\\..\\..\\x", "\\\\server\\share", "\\\\server\\share\\", "\\\\server\\share\\a\\..",
+            "//server/share/a/b", "\\\\server", "\\\\?\\C:\\x", "///a", "//a//b//", "1:\\x"] {
+    show(p)
+  }
+  pair("a", "b")
+  pair("a\\", "b")
+  pair("", "b")
+  pair("a", "")
+  pair("a", "/abs")
+  pair("C:\\x", "\\y")
+  pair("C:\\x", "D:\\y")
+  pair("C:\\x", "D:y")
+  pair("C:\\x", "c:y")
+  pair("C:", "y")
+  pair("\\\\s\\h\\d", "\\y")
+  pair("\\\\s\\h", "y")
+  way("C:\\a\\b", "c:\\a\\c\\d")
+  way("C:\\a", "D:\\a")
+  way("\\\\s\\h\\x", "\\\\s\\other\\x")
+  way("a\\b", ".")
+  way("C:\\a", "a")
+  print(path_windows.stem("C:\\d\\file.tar.gz"))
+  print(path_windows.extension("d.x\\file"))
+  print(path_windows.with_extension("C:\\d\\f.txt", "md"))
+  print(path_windows.is_separator(92))
+}

@@ -83,14 +83,18 @@ pub fn none() -> Caps {
 // ───────────────────────── fs ─────────────────────────
 
 fn under(root: view String, candidate: view String) -> Bool {
+    // on Windows "/" is the root of the current drive: not another drive or a share
     if root.eq("/") {
-        return true
+        return candidate.starts_with("/") && !candidate.starts_with("//")
     }
     if candidate.eq(root) {
         return true
     }
     var prefix = String.from(root)
-    prefix.push_str("/")
+    // a drive root ("C:/") ends with its separator already
+    if !root.ends_with("/") {
+        prefix.push_str("/")
+    }
     return candidate.starts_with(prefix)
 }
 

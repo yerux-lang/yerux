@@ -6,6 +6,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 - Fixed: `test` or `bench` followed by something other than a string, and `derive` without `for`, printed a bare
   `SyntaxError:LINE`; every parse failure now has its file, line, column and message.
+- Windows: `std.path` knows `\`, drives and shares (the new `std.path_windows`, usable on every platform).
+  `fs.create_dir_all` and `fs.remove_dir_all` work with such paths, `std.caps` refuses `..\` that left its root, and
+  `http.server` refuses a segment that names a drive. Linux behaves as before.
 - Windows: a stack overflow, on the main thread or in a spawned one, is `panic: stack overflow` (exit 101) as on Linux
   instead of ending the process with 0xC00000FD and no message.
 - Windows: `std.sql` works (non-blocking and shared `flock`, opening and `fsync` of a directory); executables reserve

@@ -610,7 +610,7 @@ fn package_index(packages: view List<ProjectPackage>, name: view String) -> Int 
 
 // Platform-specific stdlib source, cached under the ordinary module key.
 fn std_source(runtime: view String, file: view String, windows: Bool) -> String {
-  if windows && file == "std/process.yx" { return path.join(runtime, "std/windows/process.yx") }
+  if windows && (file == "std/process.yx" || file == "std/path.yx") { return path.join(runtime, "std/windows/{file.slice(4, file.len())}") }
   return path.join(runtime, file)
 }
 

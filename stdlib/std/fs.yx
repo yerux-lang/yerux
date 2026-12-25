@@ -348,6 +348,15 @@ pub fn create_dir(path: view String) -> Result<Int, io.IoError> {
     return Ok(0)
 }
 
+// `create_dir_all` names its argument `path`, which hides the module
+fn separates(b: Int) -> Bool {
+    return path.is_separator(b)
+}
+
+fn is_root(p: view String) -> Bool {
+    return path.parent(p).eq(p)
+}
+
 /// Create a directory and every missing parent. An existing directory is fine (Ok(0)); an existing file on
 /// the way is `AlreadyExists` / `NotDirectory`.
 pub fn create_dir_all(path: view String) -> Result<Int, io.IoError> {
@@ -358,13 +367,16 @@ pub fn create_dir_all(path: view String) -> Result<Int, io.IoError> {
     var i = 1
     let n = path.len()
     while i <= n {
-        if i == n || path.byte(i) == 47 {
-            if path.byte(i - 1) != 47 {
+        if i == n || separates(path.byte(i)) {
+            if !separates(path.byte(i - 1)) {
                 let part = path.slice(0, i)
-                let cpart = io.cpath(part)?
-                let r = __syscall(83, cpart.raw_addr(), 493, 0, 0, 0, 0)
-                if r < 0 && r != -17 {
-                    return Err(io.os_error("create directory", part, 0 - r))
+                // a root such as "C:" or a share is there already and cannot be created
+                if !is_root(part) {
+                    let cpart = io.cpath(part)?
+                    let r = __syscall(83, cpart.raw_addr(), 493, 0, 0, 0, 0)
+                    if r < 0 && r != -17 {
+                        return Err(io.os_error("create directory", part, 0 - r))
+                    }
                 }
             }
         }
@@ -409,12 +421,7 @@ fn cmp_bytes(a: view String, b: view String) -> Int {
 }
 
 fn join_name(dir: view String, name: view String) -> String {
-    var p = String.from(dir)
-    if p.len() > 0 && p.byte(p.len() - 1) != 47 {
-        p.push_byte(47)
-    }
-    p.push_str(name)
-    return p
+    return path.join(dir, name)
 }
 
 /// The entries of directory `path` without `.` and `..`, sorted by name (byte order). A name that is not
@@ -598,7 +605,7 @@ pub fn remove_dir_all(target: view String) -> Result<Int, io.IoError> {
     let normalized = path.normalize(target)
     let cwd = env.current_dir()?
     let absolute = path.normalize(path.join(cwd, normalized))
-    if absolute.eq("/") || absolute.eq(cwd) {
+    if is_root(absolute) || absolute.eq(path.normalize(cwd)) {
         return Err(io.custom_error(io.IoErrorKind.InvalidInput, "remove directory: refusing to remove the filesystem root or current directory"))
     }
     let base = path.file_name(target)
