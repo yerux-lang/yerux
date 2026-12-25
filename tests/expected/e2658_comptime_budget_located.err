@@ -1,0 +1,7 @@
+error: compile-time evaluation ran too long (more than 20000000 steps) [E-K2]
+  --> tests/e2658_comptime_budget_located.yx:10:9
+   |
+10 |   print(comptime spin())
+   |         ^^^^^^^^^^^^^^^
+   = why: the compiler runs this code while compiling, so it must finish; it may never end for some inputs
+   = fix: add a limit to the loop or make the computation smaller

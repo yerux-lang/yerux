@@ -393,12 +393,17 @@ fn visit(resolver: mut Resolver, ctx: mut FileContext, tree: view List<ast.AstNo
     resolve_path(resolver, ctx, written, "type")
     resolver.site.clear()
   } else if tag == "GenericMember" || tag == "Variant" {
+    locate(resolver, tree, index)
     resolve_path(resolver, ctx, ast.name_at(tree, index, 0), "value")
+    resolver.site.clear()
   } else if tag == "Generic" {
+    // the parser leaves the position of the first bound on the parameter
+    locate(resolver, tree, index)
     let bounds = ast.child(tree, index, 1)
     for i in bounds + 1..tree.at(bounds).end {
       resolve_path(resolver, ctx, ast.decoded_name(tree, i), "value")
     }
+    resolver.site.clear()
   } else if tag == "Call" {
     let after_args = tree.at(ast.child(tree, index, 1)).end
     let explicit = after_args < tree.at(index).end && tree.at(after_args).tag == "ExplicitTypes"

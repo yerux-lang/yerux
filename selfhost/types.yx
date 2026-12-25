@@ -8779,6 +8779,12 @@ fn check_comptime(types: mut Types, tree: view List<ast.AstNode>) {
     if !comptime.failed(m) { continue }
     types.site_span = String.new()
     point(types, tree, comptime.failed_node(m))
+    // where it stopped may carry no position (the step budget can run out anywhere): the `comptime` expression does
+    var at = node
+    while types.site_span == "" && at < tree.at(node).end {
+      point(types, tree, at)
+      at = at + 1
+    }
     issue(types, comptime.failure(m))
     for text in comptime.failure_notes(m) { note(types, text) }
   }

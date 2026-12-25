@@ -22,7 +22,7 @@ mkdir "$TMP/copy" && cp -r examples tests "$TMP/copy/"
 rm -f "$TMP"/copy/tests/e38_interp_unclosed.yx "$TMP"/copy/tests/e39_interp_lone_brace.yx "$TMP"/copy/tests/e40_bad_escape.yx \
   "$TMP"/copy/tests/e954_empty_char.yx "$TMP"/copy/tests/e955_char_two_chars.yx "$TMP"/copy/tests/e1020_char_escape_plus.yx "$TMP"/copy/tests/e1400_interp_unclosed_nested.yx "$TMP"/copy/tests/e1413_raw_unterminated.yx \
   "$TMP"/copy/tests/e2020_*.yx "$TMP"/copy/tests/e2021_*.yx "$TMP"/copy/tests/e2022_*.yx "$TMP"/copy/tests/e2024_*.yx "$TMP"/copy/tests/e2025_*.yx "$TMP"/copy/tests/e2026_*.yx "$TMP"/copy/tests/e2028_*.yx "$TMP"/copy/tests/e2039_*.yx "$TMP"/copy/tests/e2063_*.yx "$TMP"/copy/tests/e2324_*.yx "$TMP"/copy/tests/e2325_*.yx "$TMP"/copy/tests/extra_modules/e2031_broken.yx \
-  "$TMP"/copy/tests/e2621_stray_brace_in_a_map_program.yx
+  "$TMP"/copy/tests/e2621_stray_brace_in_a_map_program.yx "$TMP"/copy/tests/e2656_*.yx "$TMP"/copy/tests/e2657_*.yx
 # valid programs the selfhost formatter still refuses (it keeps the file untouched and says so): tests/fmt/selfhost_gaps.txt
 # is the list (string literals with braces or escapes, string patterns); they are removed from the copy, not hidden
 while read -r gap; do rm -f "$TMP/copy/$gap"; done <tests/fmt/selfhost_gaps.txt
