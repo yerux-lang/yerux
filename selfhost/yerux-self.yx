@@ -2041,6 +2041,7 @@ fn run_dump(cli: view List<String>) -> Int {
   var args = List<String>.new()
   args.push(String.from(source))
   if command != "tokens" { args.push(String.from("--positioned")) }
+  if command != "tokens" && command != "tokens-positioned" { args.push(String.from("--columns")) }
   let lexer = host.stage(stages, "lexer")
   if command == "tokens" || command == "tokens-positioned" { return run_program(lexer, args) }
   let tokens = match front_stage(lexer, args, "lexing {source}", source, source, false, "") {
@@ -2058,9 +2059,11 @@ fn run_dump(cli: view List<String>) -> Int {
     args.push(String.from(token_file))
     if command == "ast-expr" { args.push(String.from("--expr")) }
     if command == "ast-stmt" { args.push(String.from("--stmt")) }
-    if command == "locals-file" {
-      match invoke(host.stage(stages, "parser"), args, "parsing {source}") {
-        Some(tree) => {
+    args.push(String.from("--diagnose"))
+    // a file that does not parse gets the located diagnostic of `check`
+    match front_stage(host.stage(stages, "parser"), args, "parsing {source}", source, source, false, "") {
+      Some(tree) => {
+        if command == "locals-file" {
           let artifact = path.join(work, "file.ast")
           if write(artifact, tree) {
             args.clear()
@@ -2068,10 +2071,13 @@ fn run_dump(cli: view List<String>) -> Int {
             args.push(move artifact)
             status = run_program(host.stage(stages, "lower"), args)
           }
+        } else {
+          print(tree.trim_end())
+          status = 0
         }
-        None => {}
       }
-    } else { status = run_program(host.stage(stages, "parser"), args) }
+      None => {}
+    }
   }
   if !remove_work(work) && status == 0 { return 1 }
   return status

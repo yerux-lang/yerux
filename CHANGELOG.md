@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Fixed: `test` or `bench` followed by something other than a string, and `derive` without `for`, printed a bare
+  `SyntaxError:LINE`; every parse failure now has its file, line, column and message.
 - Windows: a stack overflow, on the main thread or in a spawned one, is `panic: stack overflow` (exit 101) as on Linux
   instead of ending the process with 0xC00000FD and no message.
 - Windows: `std.sql` works (non-blocking and shared `flock`, opening and `fsync` of a directory); executables reserve

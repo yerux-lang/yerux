@@ -1077,7 +1077,7 @@ fn pattern_bound(p: mut Parser, value: mut Int, char: mut Bool) -> Bool {
   char = is_char
   p.i = p.i + offset
   let number = bump(p)
-  if !number.parse_int(value) { p.failed = true }
+  if !number.parse_int(value) { let _first = fail_at(p, p.i - 1, "this number does not fit in an Int") }
   if neg { value = 0 - value }
   return true
 }
@@ -1363,7 +1363,7 @@ fn loop_stmt(p: mut Parser, label: view String, is_parallel: Bool) -> String {
   let keyword = p.i
   if !eat_kw(p, "for") {
     if is_parallel { let _first = fail(p, "expected 'for' after 'parallel'") }
-    else { p.failed = true }
+    else if fail(p, "expected 'for' or 'while' after a loop label") { note(p, "help: a label names a loop: `outer: for i in 0..n {{ .. }}`") }
     return String.new()
   }
   let mutable = eat_kw(p, "mut")
@@ -1598,7 +1598,10 @@ fn bounded_generics(p: mut Parser, bound: mut Int) -> String {
 }
 
 fn function(p: mut Parser, body: Bool, method: Bool, external: Bool) -> String {
-  if !eat_kw(p, "fn") { p.failed = true; return String.new() }
+  if !eat_kw(p, "fn") {
+    let _first = fail(p, "expected 'fn'")
+    return String.new()
+  }
   let named = p.i
   let n = ident(p)
   let generic = generics(p)
@@ -1689,8 +1692,24 @@ fn functions(p: mut Parser, body: Bool, method: Bool, external: Bool) -> String 
   return out
 }
 
+// `test "name" {` and `bench "name" {`
+fn block_name(p: mut Parser, keyword: Text) {
+  if !kind(p, "Str") && fail(p, "expected the {keyword} name, a string, after `{keyword}`") {
+    note(p, "help: write `{keyword} \"what it checks\" {{ .. }}`")
+  }
+}
+
+fn expect_derive_for(p: mut Parser) {
+  if !eat_kw(p, "for") && fail(p, "expected 'for' after the derived traits") {
+    note(p, "help: write `derive Clone for Name`")
+  }
+}
+
 fn str_value(p: mut Parser) -> String {
-  if !kind(p, "Str") { p.failed = true; return String.new() }
+  if !kind(p, "Str") {
+    let _first = fail(p, "expected a string")
+    return String.new()
+  }
   return bump(p)
 }
 
@@ -1773,14 +1792,16 @@ fn item(p: mut Parser) -> String {
       append(traits, path(p))
     }
     finish(traits)
-    if !eat_kw(p, "for") { p.failed = true }
+    expect_derive_for(p)
     let derived = node2("Derive", ident(p), traits)
     out = positioned(p, move derived, keyword)
     if copied >= 0 { out = "{out.slice(0, out.len() - 1)},Copied({positioned(p, node1("At", missing()), copied)}))" }
   } else if eat_kw(p, "test") {
+    block_name(p, "test")
     let n = str_value(p)
     out = node2("Test", n, block(p))
   } else if eat_kw(p, "bench") {
+    block_name(p, "bench")
     let n = str_value(p)
     out = node2("Bench", n, block(p))
   } else if eat_kw(p, "link") {
@@ -1924,7 +1945,7 @@ fn parse_file(p: mut Parser) -> String {
       while eat(p, ",") {
         let _more = ident(p)
       }
-      if !eat_kw(p, "for") { p.failed = true }
+      expect_derive_for(p)
       let _target = ident(p)
     } else {
       var at = p.i
@@ -1956,14 +1977,15 @@ fn main() {
             Some(text) => { if !text.parse_int(limit) { limit = 0 } }
             None => {}
           }
-          run(source, mode, limit)
+          // `--diagnose`: a failure of the dump modes is reported like one of `--build`
+          run(source, mode, limit, env.args().contains("--diagnose"))
         }
       }
     }
   }
 }
 
-fn run(source: view String, mode: view String, limit: Int) {
+fn run(source: view String, mode: view String, limit: Int, diagnose: Bool) {
   var tokens = List<Token>.new()
   var legacy = true
   for row in source.split("\n") {
@@ -2028,10 +2050,14 @@ fn run(source: view String, mode: view String, limit: Int) {
       prefer_unknown_type(p)
       prefer_late_import(p)
     }
+    if (p.build || diagnose) && p.message.len() == 0 {
+      p.failed = false
+      let _first = fail(p, "syntax error")
+    }
     var line = p.error_line
     if line == 0 { line = p.tokens.at(p.i).line }
     // the driver draws the same diagnostic as the historical previous compiler compatibility oracle from this row (`ast-file` has only the line)
-    if p.build && p.message.len() > 0 {
+    if p.build || diagnose {
       print("Error:{hex(p.message)}:{p.err_line}:{p.err_col}:{p.err_len}")
       for row in p.notes { print("Note:{hex(row)}") }
     } else { print("SyntaxError:{line}") }

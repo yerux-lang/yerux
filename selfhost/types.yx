@@ -1143,6 +1143,16 @@ fn through_shared(types: view Types, tree: view List<ast.AstNode>, node: Int) ->
   return false
 }
 
+// whether a tag is a hex encoded name: node tags are capitalized and `true` / `false` are not hex
+fn encoded_tag(tag: view String) -> Bool {
+  if tag.len() % 2 != 0 { return false }
+  for i in 0..tag.len() {
+    let b = tag.byte(i)
+    if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { return false }
+  }
+  return true
+}
+
 fn place_name(tree: view List<ast.AstNode>, node: Int) -> String {
   if tree.at(node).tag == "Slice" {
     let base = place_name(tree, ast.child(tree, node, 0))
@@ -1161,6 +1171,8 @@ fn place_name(tree: view List<ast.AstNode>, node: Int) -> String {
     if field.len() > 1 && field.starts_with("_") && field.byte(1) >= 48 && field.byte(1) <= 57 { field = field.slice(1, field.len()) }
     return "{base}.{field}"
   }
+  // `Var`, `Move`, `Call`.. start with an encoded name; a literal or a compound expression has none
+  if !encoded_tag(tree.at(ast.child(tree, node, 0)).tag) { return String.from("value") }
   return ast.name_at(tree, node, 0)
 }
 
@@ -6283,6 +6295,12 @@ fn check_reachable(types: mut Types, tree: view List<ast.AstNode>, arms: Int) {
         var dead = ast.child(tree, i, 0)
         if tree.at(i).end < tree.at(arms).end { dead = ast.child(tree, tree.at(i).end, 0) }
         types.site_span = span_of(tree, dead)
+        // a `_` pattern carries no position: take the first one inside its arm
+        var at = dead
+        while types.site_span == "" && at + 1 < tree.at(arms).end {
+          at = at + 1
+          types.site_span = span_of(tree, at)
+        }
         issue(types, String.from("this arm can never run: an earlier arm already matches every value"))
         if taken.len() == 3 { note(types, "the arm on line {taken.at(0)} accepts everything") }
         note(types, "help: put the catch-all arm last, or remove this one")
