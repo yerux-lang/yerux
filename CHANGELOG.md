@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+## 3.5.0
+
 - Fixed: hostile or oversized sources no longer crash or hang the compiler. A file that is not UTF-8 is reported with
   its line and column; `&&`/`||`, call/field/index and `else if` chains are limited to 10 000 links and tuple patterns
   to the nesting limit (they overflowed the stack or ran for minutes); thousands of repeated `import` lines no longer
