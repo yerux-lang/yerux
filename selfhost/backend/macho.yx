@@ -20,7 +20,7 @@ pub struct Layout { code: Int, data: Int, globals: Int }
 // ---- what is imported, in the order of the __got slots
 
 fn imports() -> List<String> {
-  let names = String.from("write read exit close openat lseek mmap munmap mprotect clock_gettime nanosleep getpid getcwd strlen chdir mkdirat unlinkat renameat fchmodat faccessat fsync ftruncate arc4random_buf fstatat fstat readlinkat symlinkat linkat __getdirentries64 __error pthread_attr_init pthread_attr_setstacksize pthread_attr_destroy pthread_create pthread_join pthread_mutex_init pthread_mutex_lock pthread_mutex_unlock pthread_cond_init pthread_cond_wait pthread_cond_broadcast")
+  let names = String.from("write read exit close openat lseek mmap munmap mprotect clock_gettime nanosleep getpid getcwd strlen chdir mkdirat unlinkat renameat fchmodat faccessat fsync ftruncate arc4random_buf fstatat fstat readlinkat symlinkat linkat __getdirentries64 __error pthread_attr_init pthread_attr_setstacksize pthread_attr_destroy pthread_create pthread_join pthread_mutex_init pthread_mutex_lock pthread_mutex_unlock pthread_cond_init pthread_cond_wait pthread_cond_broadcast socket connect accept sendto bind listen getsockname getpeername setsockopt getsockopt poll fcntl")
   var out = List<String>.new()
   for symbol in names.split(" ") { out.push("_{symbol}") }
   return move out
@@ -36,8 +36,8 @@ fn slot(symbol: view String) -> Int {
 
 /// Whether a Linux system call (x86-64 number, as the IR has it) has a meaning on macOS here.
 pub fn supports(number: Int) -> Bool {
-  for known in [0, 1, 2, 3, 8, 9, 11, 21, 35, 39, 60, 74, 77, 79, 80, 82, 83, 84, 86, 87, 88, 89, 90, 217, 228, 231,
-      257, 263, 318, 332, 1026] {
+  for known in [0, 1, 2, 3, 7, 8, 9, 11, 21, 35, 39, 41, 42, 43, 44, 49, 50, 51, 52, 54, 60, 74, 77, 79, 80, 82, 83, 84,
+      86, 87, 88, 89, 90, 217, 228, 231, 257, 263, 271, 318, 332, 1026] {
     if known == number { return true }
   }
   return false
@@ -66,6 +66,7 @@ fn branch(distance: Int) -> Int { return 0x14000000 + (distance + 67108864) % 67
 fn branch_link(distance: Int) -> Int { return 0x94000000 + (distance + 67108864) % 67108864 }
 fn branch_if(cond: Int, distance: Int) -> Int { return 0x54000000 + (distance + 524288) % 524288 * 32 + cond }
 fn cbz(reg: Int, distance: Int) -> Int { return 0xb4000000 + (distance + 524288) % 524288 * 32 + reg }
+fn branch_if_not_zero(reg: Int, distance: Int) -> Int { return 0xb5000000 + (distance + 524288) % 524288 * 32 + reg }
 // ldr/str x, [base, #offset]
 fn ldr(reg: Int, base: Int, offset: Int) -> Int { return 0xf9400000 + offset / 8 * 1024 + base * 32 + reg }
 fn str(reg: Int, base: Int, offset: Int) -> Int { return 0xf9000000 + offset / 8 * 1024 + base * 32 + reg }
@@ -115,6 +116,16 @@ fn copy_words(code: mut List<Int>, count: Int, from: Int) {
   code.push(0xf1000400 + 16 * 32 + 16) // subs x16, x16, #1
   code.push(branch_if(1, -3))
 }
+
+fn ldr_word(reg: Int, base: Int, offset: Int) -> Int { return 0xb9400000 + offset / 4 * 1024 + base * 32 + reg }
+fn str_word(reg: Int, base: Int, offset: Int) -> Int { return 0xb9000000 + offset / 4 * 1024 + base * 32 + reg }
+fn ldr_byte(reg: Int, base: Int, offset: Int) -> Int { return 0x39400000 + offset * 1024 + base * 32 + reg }
+fn str_byte(reg: Int, base: Int, offset: Int) -> Int { return 0x39000000 + offset * 1024 + base * 32 + reg }
+fn add_reg(to: Int, a: Int, b: Int) -> Int { return 0x8b000000 + b * 65536 + a * 32 + to }
+fn multiply(to: Int, a: Int, b: Int) -> Int { return 0x9b007c00 + b * 65536 + a * 32 + to }
+fn divide(to: Int, a: Int, b: Int) -> Int { return 0x9ac00800 + b * 65536 + a * 32 + to }
+fn sub_sp(bytes: Int) -> Int { return 0xd10003ff + bytes * 1024 }
+fn add_sp(bytes: Int) -> Int { return 0x910003ff + bytes * 1024 }
 
 // ---- the system call layer
 
@@ -440,6 +451,297 @@ fn handlers(l: mut Layer) {
   close_case(l, skip)
   statx(l)
   directory_entries(l)
+  sockets(l)
+}
+
+// ---- TCP sockets
+
+// a place for a branch that is written once its target is known
+fn hole(l: mut Layer) -> Int {
+  l.code.push(0)
+  return l.code.len() - 1
+}
+
+// after a call that answers -1 on failure, with `bytes` of the stack in use
+fn check(l: mut Layer, bytes: Int) {
+  l.code.push(0x93407c00) // sxtw x0, w0
+  l.code.push(0xb100041f) // cmn x0, #1
+  l.code.push(branch_if(1, 3))
+  l.code.push(add_sp(bytes))
+  l.to_fail.push(hole(l))
+}
+
+// setsockopt(x19, SOL_SOCKET, SO_NOSIGPIPE, 1): a write to a closed connection answers EPIPE instead of a signal
+fn no_signal(l: mut Layer) {
+  l.code.push(sub_sp(16))
+  l.code.push(movz(9, 1))
+  l.code.push(str(9, 31, 0))
+  l.code.push(mov(0, 19))
+  l.code.push(movz(1, 0xffff))
+  l.code.push(movz(2, 0x1022))
+  l.code.push(add_imm(3, 31, 0))
+  l.code.push(movz(4, 4))
+  call(l, "_setsockopt")
+  l.code.push(add_sp(16))
+}
+
+// x9 = the milliseconds of the timeout `option` of the socket x19; the timeval is read into [sp + at], its length
+// into [sp + size_at]
+fn timeout_of(l: mut Layer, option: Int, at: Int, size_at: Int) {
+  l.code.push(str(31, 31, at))
+  l.code.push(str(31, 31, at + 8))
+  l.code.push(movz(9, 16))
+  l.code.push(str(9, 31, size_at))
+  l.code.push(mov(0, 19))
+  l.code.push(movz(1, 0xffff))
+  l.code.push(movz(2, option))
+  l.code.push(add_imm(3, 31, at))
+  l.code.push(add_imm(4, 31, size_at))
+  call(l, "_getsockopt")
+  l.code.push(ldr(9, 31, at))
+  l.code.push(movz(10, 1000))
+  l.code.push(multiply(9, 9, 10))
+  l.code.push(ldr_word(11, 31, at + 8))
+  l.code.push(divide(11, 11, 10))
+  l.code.push(add_reg(9, 9, 11))
+}
+
+// poll of the one descriptor x19 for `events` during x9 milliseconds, with its `pollfd` at [sp + at]
+fn wait_for(l: mut Layer, events: Int, at: Int) {
+  l.code.push(str_word(19, 31, at))
+  l.code.push(movz(10, events))
+  l.code.push(str_word(10, 31, at + 4))
+  l.code.push(add_imm(0, 31, at))
+  l.code.push(movz(1, 1))
+  l.code.push(mov(2, 9))
+  call(l, "_poll")
+}
+
+// Copies the address the program built (Linux: the family in two bytes, IPv6 is 10) to [sp + at] as macOS wants it:
+// its length, then the family, IPv6 being 30. `from` and `length` are where the saved pointer and length are.
+fn socket_address(l: mut Layer, at: Int, from: Int, length: Int) {
+  l.code.push(ldr(9, 31, from))
+  for k in 0..4 {
+    l.code.push(ldr(10, 9, k * 8))
+    l.code.push(str(10, 31, at + k * 8))
+  }
+  l.code.push(ldr_byte(10, 31, at))
+  l.code.push(compare(10, 10))
+  l.code.push(branch_if(1, 2))
+  l.code.push(movz(10, 30))
+  l.code.push(str_byte(10, 31, at + 1))
+  l.code.push(ldr(10, 31, length))
+  l.code.push(str_byte(10, 31, at))
+}
+
+// The calls of std.net, by their AArch64 Linux numbers. The saved register x`n` is at [sp + 8 + 8 * n], plus what a
+// handler takes of the stack.
+fn sockets(l: mut Layer) {
+  var skip = open_case(l, 198) // socket
+  l.code.push(compare(0, 10))
+  l.code.push(branch_if(1, 2))
+  l.code.push(movz(0, 30))
+  call(l, "_socket")
+  check(l, 0)
+  l.code.push(mov(19, 0))
+  no_signal(l)
+  l.code.push(mov(0, 19))
+  done(l)
+  close_case(l, skip)
+  plain(l, 201, "_listen", false)
+  skip = open_case(l, 200) // bind
+  l.code.push(sub_sp(32))
+  socket_address(l, 0, 48, 56)
+  l.code.push(add_imm(1, 31, 0))
+  l.code.push(ldr(2, 31, 56))
+  call(l, "_bind")
+  l.code.push(add_sp(32))
+  result(l, false)
+  close_case(l, skip)
+  accept_call(l)
+  connect_call(l)
+  skip = open_case(l, 206) // sendto, without the Linux flag MSG_NOSIGNAL
+  l.code.push(movz(3, 0))
+  l.code.push(movz(4, 0))
+  l.code.push(movz(5, 0))
+  call(l, "_sendto")
+  result(l, true)
+  close_case(l, skip)
+  for entry in [[204, 0], [205, 1]] {
+    let name_case = open_case(l, entry[0])
+    call(l, if entry[1] == 0 { "_getsockname" } else { "_getpeername" })
+    check(l, 0)
+    l.code.push(ldr(9, 31, 16))
+    l.code.push(ldr_byte(10, 9, 1))
+    l.code.push(compare(10, 30))
+    l.code.push(branch_if(1, 2))
+    l.code.push(movz(10, 10))
+    l.code.push(str_byte(10, 9, 0))
+    l.code.push(str_byte(31, 9, 1))
+    l.code.push(movz(0, 0))
+    done(l)
+    close_case(l, name_case)
+  }
+  set_option(l)
+  ppoll_call(l)
+}
+
+// accept(fd): macOS does not apply the receive timeout of a listener to it, so wait with poll first.
+// Stack: the timeval at 0, its length at 16, the pollfd at 24.
+fn accept_call(l: mut Layer) {
+  let skip = open_case(l, 202)
+  l.code.push(mov(19, 0))
+  l.code.push(sub_sp(48))
+  timeout_of(l, 0x1006, 0, 16)
+  let forever = hole(l)
+  wait_for(l, 1, 24)
+  check(l, 48)
+  l.code.push(compare(0, 0))
+  l.code.push(branch_if(1, 4))
+  l.code.push(add_sp(48))
+  l.code.push(0x92800140) // movn x0, #10: -EAGAIN, as Linux answers when the time is over
+  done(l)
+  l.code.set(forever, cbz(9, l.code.len() - forever))
+  l.code.push(mov(0, 19))
+  l.code.push(movz(1, 0))
+  l.code.push(movz(2, 0))
+  call(l, "_accept")
+  check(l, 48)
+  l.code.push(mov(19, 0))
+  no_signal(l)
+  l.code.push(mov(0, 19))
+  l.code.push(add_sp(48))
+  done(l)
+  close_case(l, skip)
+}
+
+// fcntl(x19, F_SETFL, the word at [sp]): a variadic argument goes on the stack
+fn set_flags(l: mut Layer) {
+  l.code.push(mov(0, 19))
+  l.code.push(movz(1, 4))
+  call(l, "_fcntl")
+}
+
+// connect(fd, address, length): macOS does not apply the send timeout to it, so with one the socket is made non-blocking
+// for the attempt. Stack: the variadic argument at 0, the flags at 8, the timeval at 16, its length at 32, the pollfd at
+// 40, the address at 48, the error at 80, the timeout at 88. The saved x1 and x2 are at 112 and 120.
+fn connect_call(l: mut Layer) {
+  let skip = open_case(l, 203)
+  l.code.push(mov(19, 0))
+  l.code.push(sub_sp(96))
+  socket_address(l, 48, 112, 120)
+  timeout_of(l, 0x1005, 16, 32)
+  l.code.push(str(9, 31, 88))
+  let timed = l.code.len()
+  l.code.push(0)
+  // no timeout
+  l.code.push(mov(0, 19))
+  l.code.push(add_imm(1, 31, 48))
+  l.code.push(ldr(2, 31, 120))
+  call(l, "_connect")
+  check(l, 96)
+  l.code.push(add_sp(96))
+  l.code.push(movz(0, 0))
+  done(l)
+  l.code.set(timed, branch_if_not_zero(9, l.code.len() - timed))
+  l.code.push(str(31, 31, 80))
+  l.code.push(mov(0, 19))
+  l.code.push(movz(1, 3)) // F_GETFL
+  call(l, "_fcntl")
+  l.code.push(str(0, 31, 8))
+  l.code.push(set_bit(9, 0, 2)) // O_NONBLOCK
+  l.code.push(str(9, 31, 0))
+  set_flags(l)
+  l.code.push(mov(0, 19))
+  l.code.push(add_imm(1, 31, 48))
+  l.code.push(ldr(2, 31, 120))
+  call(l, "_connect")
+  l.code.push(0x93407c00)
+  l.code.push(0xb100041f)
+  let connected = hole(l)
+  call(l, "___error")
+  l.code.push(ldr_word(9, 0, 0))
+  l.code.push(str(9, 31, 80))
+  l.code.push(compare(9, 36)) // EINPROGRESS
+  let failed = hole(l)
+  l.code.push(ldr(9, 31, 88))
+  wait_for(l, 4, 40)
+  l.code.push(0x93407c00)
+  l.code.push(compare(0, 0))
+  let expired = hole(l) // the error stays EINPROGRESS, which std.net reports as a timeout
+  l.code.push(movz(9, 4))
+  l.code.push(str(9, 31, 32))
+  l.code.push(mov(0, 19))
+  l.code.push(movz(1, 0xffff))
+  l.code.push(movz(2, 0x1007)) // SO_ERROR
+  l.code.push(str(31, 31, 80))
+  l.code.push(add_imm(3, 31, 80))
+  l.code.push(add_imm(4, 31, 32))
+  call(l, "_getsockopt")
+  let restore = l.code.len()
+  l.code.push(ldr(9, 31, 8))
+  l.code.push(str(9, 31, 0))
+  set_flags(l)
+  l.code.push(ldr(9, 31, 80))
+  let bad = hole(l)
+  l.code.push(add_sp(96))
+  l.code.push(movz(0, 0))
+  done(l)
+  l.code.set(bad, branch_if_not_zero(9, l.code.len() - bad))
+  call(l, "___error")
+  l.code.push(ldr_word(9, 31, 80))
+  l.code.push(str_word(9, 0, 0))
+  l.code.push(add_sp(96))
+  l.to_fail.push(hole(l))
+  l.code.set(connected, branch_if(1, restore - connected)) // made at once: no error
+  l.code.set(failed, branch_if(1, restore - failed))
+  l.code.set(expired, branch_if(0, restore - expired))
+  close_case(l, skip)
+}
+
+// setsockopt: the level and the option numbers of the socket level differ
+fn set_option(l: mut Layer) {
+  let skip = open_case(l, 208)
+  l.code.push(compare(1, 1))
+  let other = hole(l)
+  var known = List<Int>.new()
+  // reuse address, buffers, keep alive, receive and send timeouts
+  for pair in [[2, 4], [7, 0x1001], [8, 0x1002], [9, 8], [20, 0x1006], [21, 0x1005]] {
+    l.code.push(compare(2, pair[0]))
+    l.code.push(branch_if(1, 3))
+    l.code.push(movz(2, pair[1]))
+    known.push(hole(l))
+  }
+  l.code.push(0x92800b60) // movn x0, #91: -ENOPROTOOPT
+  done(l)
+  for at in known { l.code.set(at, branch(l.code.len() - at)) }
+  l.code.push(movz(1, 0xffff))
+  l.code.set(other, branch_if(1, l.code.len() - other))
+  call(l, "_setsockopt")
+  result(l, false)
+  close_case(l, skip)
+}
+
+// ppoll(descriptors, count, timespec or null) as poll, with the time rounded up to milliseconds
+fn ppoll_call(l: mut Layer) {
+  let skip = open_case(l, 73)
+  l.code.push(0x92800009) // movn x9, #0: no limit
+  let forever = hole(l)
+  l.code.push(ldr(9, 2, 0))
+  l.code.push(movz(10, 1000))
+  l.code.push(multiply(9, 9, 10))
+  l.code.push(ldr(11, 2, 8))
+  l.code.push(movz(12, 0x4240))
+  l.code.push(0xf2a001ec) // movk x12, #15, lsl #16: a million
+  l.code.push(add_reg(11, 11, 12))
+  l.code.push(0xd100056b) // sub x11, x11, #1
+  l.code.push(divide(11, 11, 12))
+  l.code.push(add_reg(9, 9, 11))
+  l.code.set(forever, cbz(2, l.code.len() - forever))
+  l.code.push(mov(2, 9))
+  call(l, "_poll")
+  result(l, false)
+  close_case(l, skip)
 }
 
 // getdents64(fd, buffer, size) through `__getdirentries64`, rewriting each record where it is: macOS has the name
@@ -564,11 +866,17 @@ pub fn system_calls(code: mut List<Int>) -> List<Fixup> {
   let fail = l.code.len()
   call(l, "___error")
   l.code.push(0xb9400000) // ldr w0, [x0]
-  for pair in [[35, 11], [63, 36], [66, 39], [62, 40]] {
+  // (macOS, Linux); a translated number is not looked at again
+  var translated = List<Int>.new()
+  for pair in [[35, 11], [36, 115], [37, 114], [38, 88], [40, 90], [42, 92], [47, 97], [48, 98], [49, 99], [50, 100],
+      [51, 101], [53, 103], [54, 104], [55, 105], [56, 106], [57, 107], [60, 110], [61, 111], [62, 40], [63, 36],
+      [65, 113], [66, 39]] {
     l.code.push(compare(0, pair[0]))
-    l.code.push(branch_if(1, 2))
+    l.code.push(branch_if(1, 3))
     l.code.push(movz(0, pair[1]))
+    translated.push(hole(l))
   }
+  for at in translated { l.code.set(at, branch(l.code.len() - at)) }
   l.code.push(0xcb0003e0) // neg x0, x0
   let leave = l.code.len()
   for reg in 1..18 { l.code.push(ldr(reg, 31, 8 + 8 * reg)) }

@@ -94,7 +94,10 @@ class Asm:
 
 
 EQ, NE, HS, LO, GT = 0, 1, 2, 3, 12
-LINUX_TO_MAC_ERRNO = {11: 35, 36: 63, 39: 66, 40: 62}
+LINUX_TO_MAC_ERRNO = {11: 35, 36: 63, 39: 66, 40: 62, 88: 38, 90: 40, 92: 42, 97: 47, 98: 48, 99: 49, 100: 50,
+                      101: 51, 103: 53, 104: 54, 105: 55, 106: 56, 107: 57, 110: 60, 111: 61, 113: 65, 114: 37, 115: 36}
+# macOS socket options of SOL_SOCKET and their Linux numbers
+OPTIONS = {4: 2, 0x1001: 7, 0x1002: 8, 8: 9, 0x1006: 20, 0x1005: 21, 0x1007: 4}
 
 
 def leave(a):
@@ -112,8 +115,11 @@ def checked(a, name):
     a.emit(0xCB0003E0)  # neg x0, x0
     for linux, mac in LINUX_TO_MAC_ERRNO.items():
         a.cmp(0, linux)
-        a.emit(0x54000000 | 2 << 5 | NE)
+        a.to("%s.not%d" % (name, linux), "cond", NE)
         a.constant(0, mac)
+        a.to(name + ".store", "b")
+        a.label("%s.not%d" % (name, linux))
+    a.label(name + ".store")
     a.constant(9, SCRATCH)
     a.str(0, 9, 0, 4)
     a.emit(0x92800000)  # movn x0, #0
@@ -239,6 +245,110 @@ def threads(a, name):
     leave(a)
 
 
+def sockets(a, name):
+    """The socket calls: Linux calls with the arguments as macOS gives them. Values are kept in x9..x15."""
+    if name in ("_socket", "_accept", "_listen"):
+        if name == "_socket":
+            a.cmp(0, 30)
+            a.emit(0x54000000 | 2 << 5 | NE)
+            a.constant(0, 10)
+        a.svc({"_socket": 198, "_accept": 202, "_listen": 201}[name])
+        checked(a, name)
+    elif name in ("_connect", "_bind"):
+        a.sub(31, 31, 32)
+        for k in range(4):
+            a.ldr(9, 1, k * 8)
+            a.str(9, 31, k * 8)
+        a.ldr(9, 31, 1, 1)  # the family
+        a.cmp(9, 30)
+        a.emit(0x54000000 | 2 << 5 | NE)
+        a.constant(9, 10)
+        a.str(9, 31, 0, 2)
+        a.add(1, 31, 0)
+        a.svc(203 if name == "_connect" else 200)
+        a.add(31, 31, 32)
+        checked(a, name)
+    elif name == "_sendto":
+        a.cmp(3, 0)
+        a.to(name + ".plain", "cond", EQ)
+        a.emit(0xD4200000)  # no flag is expected
+        a.label(name + ".plain")
+        a.constant(3, 0x4000)  # no signal for a closed connection, as SO_NOSIGPIPE asks
+        a.svc(206)
+        checked(a, name)
+    elif name in ("_getsockname", "_getpeername"):
+        a.mov(9, 1)
+        a.svc(204 if name == "_getsockname" else 205)
+        a.cmp(0, 0)
+        a.to(name + ".failed", "cond", NE)
+        a.ldr(10, 9, 0, 1)
+        a.cmp(10, 10)
+        a.emit(0x54000000 | 2 << 5 | NE)
+        a.constant(10, 30)
+        a.str(10, 9, 1, 1)
+        a.constant(10, 16)
+        a.str(10, 9, 0, 1)
+        a.label(name + ".failed")
+        checked(a, name)
+    elif name in ("_setsockopt", "_getsockopt"):
+        a.cmp(1, 0xFFF)  # 0xffff does not fit the immediate: every other level is small
+        a.to(name + ".level", "cond", 9)  # LS
+        a.constant(1, 1)
+        for mac, linux in OPTIONS.items():
+            a.constant(10, mac)
+            a.emit(0xEB0A005F)  # cmp x2, x10
+            a.to("%s.not%d" % (name, mac), "cond", NE)
+            a.constant(2, linux)
+            a.to(name + ".level", "b")
+            a.label("%s.not%d" % (name, mac))
+        if name == "_setsockopt":
+            a.constant(0, 0)  # SO_NOSIGPIPE: see _sendto
+            leave(a)
+        a.label(name + ".level")
+        a.svc(208 if name == "_setsockopt" else 209)
+        checked(a, name)
+    elif name == "_poll":
+        a.sub(31, 31, 16)
+        a.mov(9, 2)
+        a.constant(2, 0)
+        a.cmp(9, 0)
+        a.jump_bit_clear(9, 63, name + ".limit")
+        a.to(name + ".call", "b")
+        a.label(name + ".limit")
+        a.constant(10, 1000)
+        a.emit(0x9ACA0800 | 9 << 5 | 11)  # udiv x11, x9, x10
+        a.emit(0x9B0AA56C)  # msub x12, x11, x10, x9
+        a.str(11, 31, 0)
+        a.constant(10, 1000000)
+        a.emit(0x9B0A7D8C)  # mul x12, x12, x10
+        a.str(12, 31, 8)
+        a.add(2, 31, 0)
+        a.label(name + ".call")
+        a.constant(3, 0)
+        a.constant(4, 0)
+        a.svc(73)
+        a.add(31, 31, 16)
+        checked(a, name)
+    elif name == "_fcntl":
+        a.cmp(1, 3)
+        a.to(name + ".set", "cond", NE)
+        a.svc(25)
+        a.constant(9, 0)
+        a.jump_bit_clear(0, 11, name + ".blocking")
+        a.constant(9, 4)
+        a.label(name + ".blocking")
+        a.mov(0, 9)
+        leave(a)
+        a.label(name + ".set")
+        a.ldr(9, 31)
+        a.constant(2, 2)  # O_RDWR
+        a.jump_bit_clear(9, 2, name + ".apply")
+        a.set_bit(2, 11)
+        a.label(name + ".apply")
+        a.svc(25)
+        checked(a, name)
+
+
 def stand_ins(imports):
     a = Asm()
     plain = {"_write": 64, "_read": 63, "_close": 57, "_lseek": 62, "_munmap": 215, "_mprotect": 226,
@@ -247,6 +357,9 @@ def stand_ins(imports):
         a.label(name)
         if name.startswith("_pthread_"):
             threads(a, name)
+        elif name in ("_socket", "_connect", "_accept", "_sendto", "_bind", "_listen", "_getsockname",
+                      "_getpeername", "_setsockopt", "_getsockopt", "_poll", "_fcntl"):
+            sockets(a, name)
         elif name in plain:
             a.svc(plain[name])
             checked(a, name)
