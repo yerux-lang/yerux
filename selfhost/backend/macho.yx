@@ -20,7 +20,7 @@ pub struct Layout { code: Int, data: Int, globals: Int }
 // ---- what is imported, in the order of the __got slots
 
 fn imports() -> List<String> {
-  let names = String.from("write read exit close openat lseek mmap munmap mprotect clock_gettime nanosleep getpid getcwd strlen chdir mkdirat unlinkat renameat fchmodat faccessat fsync ftruncate arc4random_buf fstatat fstat readlinkat symlinkat linkat __getdirentries64 __error pthread_attr_init pthread_attr_setstacksize pthread_attr_destroy pthread_create pthread_join pthread_mutex_init pthread_mutex_lock pthread_mutex_unlock pthread_cond_init pthread_cond_wait pthread_cond_broadcast socket connect accept sendto bind listen getsockname getpeername setsockopt getsockopt poll fcntl")
+  let names = String.from("write read exit close openat lseek mmap munmap mprotect clock_gettime nanosleep getpid getcwd strlen chdir mkdirat unlinkat renameat fchmodat faccessat fsync ftruncate arc4random_buf fstatat fstat readlinkat symlinkat linkat __getdirentries64 __error pthread_attr_init pthread_attr_setstacksize pthread_attr_destroy pthread_create pthread_join pthread_mutex_init pthread_mutex_lock pthread_mutex_unlock pthread_cond_init pthread_cond_wait pthread_cond_broadcast socket connect accept sendto bind listen getsockname getpeername setsockopt getsockopt poll fcntl fork execve wait4 kill dup2 pipe signal")
   var out = List<String>.new()
   for symbol in names.split(" ") { out.push("_{symbol}") }
   return move out
@@ -36,8 +36,8 @@ fn slot(symbol: view String) -> Int {
 
 /// Whether a Linux system call (x86-64 number, as the IR has it) has a meaning on macOS here.
 pub fn supports(number: Int) -> Bool {
-  for known in [0, 1, 2, 3, 7, 8, 9, 11, 21, 35, 39, 41, 42, 43, 44, 49, 50, 51, 52, 54, 60, 74, 77, 79, 80, 82, 83, 84,
-      86, 87, 88, 89, 90, 217, 228, 231, 257, 263, 271, 318, 332, 1026] {
+  for known in [0, 1, 2, 3, 7, 8, 9, 11, 13, 21, 33, 35, 39, 41, 42, 43, 44, 49, 50, 51, 52, 54, 57, 59, 60, 61, 62, 72,
+      74, 77, 79, 80, 82, 83, 84, 86, 87, 88, 89, 90, 217, 228, 231, 257, 263, 271, 293, 318, 332, 1026] {
     if known == number { return true }
   }
   return false
@@ -452,6 +452,7 @@ fn handlers(l: mut Layer) {
   statx(l)
   directory_entries(l)
   sockets(l)
+  processes(l)
 }
 
 // ---- TCP sockets
@@ -740,6 +741,63 @@ fn ppoll_call(l: mut Layer) {
   l.code.set(forever, cbz(2, l.code.len() - forever))
   l.code.push(mov(2, 9))
   call(l, "_poll")
+  result(l, false)
+  close_case(l, skip)
+}
+
+// ---- processes
+
+// std.process forks and runs the program from the child, as on Linux; signal numbers are those of the system.
+fn processes(l: mut Layer) {
+  plain(l, 220, "_fork", false) // the emitter makes `fork` a `clone`
+  plain(l, 221, "_execve", false)
+  plain(l, 260, "_wait4", false)
+  plain(l, 129, "_kill", false)
+  plain(l, 24, "_dup2", false) // and `dup2` a `dup3` of two different descriptors
+  // rt_sigaction(signal, action): only the handler of the action is used
+  var skip = open_case(l, 134)
+  l.code.push(ldr(1, 1, 0))
+  call(l, "_signal")
+  l.code.push(0xb100041f) // cmn x0, #1
+  l.code.push(branch_if(1, 2))
+  l.to_fail.push(hole(l))
+  l.code.push(movz(0, 0))
+  done(l)
+  close_case(l, skip)
+  // pipe2(descriptors, flags): a pipe, then close-on-exec, which the library always asks for
+  skip = open_case(l, 59)
+  l.code.push(mov(19, 0))
+  call(l, "_pipe")
+  check(l, 0)
+  l.code.push(sub_sp(16))
+  l.code.push(movz(9, 1)) // FD_CLOEXEC, the variadic argument of fcntl
+  l.code.push(str(9, 31, 0))
+  for end in 0..2 {
+    l.code.push(ldr_word(0, 19, end * 4))
+    l.code.push(movz(1, 2)) // F_SETFD
+    call(l, "_fcntl")
+  }
+  l.code.push(add_sp(16))
+  l.code.push(movz(0, 0))
+  done(l)
+  close_case(l, skip)
+  // fcntl(descriptor, command, argument): F_DUPFD_CLOEXEC is 1030 on Linux and 67 on macOS; of the status flags the
+  // library sets only O_NONBLOCK, 0x800 on Linux and 4 on macOS
+  skip = open_case(l, 25)
+  l.code.push(compare(1, 1030))
+  l.code.push(branch_if(1, 2))
+  l.code.push(movz(1, 67))
+  l.code.push(compare(1, 4)) // F_SETFL
+  let other = hole(l)
+  l.code.push(movz(9, 0))
+  l.code.push(skip_unless(2, 11))
+  l.code.push(movz(9, 4))
+  l.code.push(mov(2, 9))
+  l.code.set(other, branch_if(1, l.code.len() - other))
+  l.code.push(sub_sp(16))
+  l.code.push(str(2, 31, 0))
+  call(l, "_fcntl")
+  l.code.push(add_sp(16))
   result(l, false)
   close_case(l, skip)
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # `--target macos-arm64` (experimental). tests/macho_check.py checks the structure and signature of the files; with
-# qemu-aarch64 (QEMU, or on PATH) every program of tests/macos.list and tests/macos_threads.list also runs under tests/macho_run.py, which stands in
+# qemu-aarch64 (QEMU, or on PATH) every program of the tests/macos*.list tables also runs under tests/macho_run.py, which stands in
 # for libSystem. None of this is macOS: the CI job macos-arm64-run is.
 # `macho.sh --build DIR` only builds the programs and their expected results for that job.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2

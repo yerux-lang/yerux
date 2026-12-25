@@ -330,8 +330,22 @@ def sockets(a, name):
         a.add(31, 31, 16)
         checked(a, name)
     elif name == "_fcntl":
-        a.cmp(1, 3)
-        a.to(name + ".set", "cond", NE)
+        a.mov(10, 1)
+        a.ldr(9, 31)  # the variadic argument
+        a.cmp(10, 4)  # F_SETFL
+        a.to(name + ".command", "cond", NE)
+        a.constant(2, 2)  # O_RDWR
+        a.jump_bit_clear(9, 2, name + ".apply")
+        a.set_bit(2, 11)
+        a.to(name + ".apply", "b")
+        a.label(name + ".command")
+        a.mov(2, 9)
+        a.cmp(10, 67)  # F_DUPFD_CLOEXEC
+        a.to(name + ".apply", "cond", NE)
+        a.constant(1, 1030)
+        a.label(name + ".apply")
+        a.cmp(10, 3)  # F_GETFL
+        a.to(name + ".call", "cond", NE)
         a.svc(25)
         a.constant(9, 0)
         a.jump_bit_clear(0, 11, name + ".blocking")
@@ -339,14 +353,41 @@ def sockets(a, name):
         a.label(name + ".blocking")
         a.mov(0, 9)
         leave(a)
-        a.label(name + ".set")
-        a.ldr(9, 31)
-        a.constant(2, 2)  # O_RDWR
-        a.jump_bit_clear(9, 2, name + ".apply")
-        a.set_bit(2, 11)
-        a.label(name + ".apply")
+        a.label(name + ".call")
         a.svc(25)
         checked(a, name)
+
+
+def processes(a, name):
+    if name == "_fork":
+        a.constant(0, 17)  # SIGCHLD
+        for reg in range(1, 5):
+            a.constant(reg, 0)
+        a.svc(220)
+    elif name in ("_execve", "_wait4", "_kill"):
+        a.svc({"_execve": 221, "_wait4": 260, "_kill": 129}[name])
+    elif name == "_dup2":
+        a.emit(0xEB01001F)  # cmp x0, x1
+        a.to(name + ".same", "cond", EQ)
+        a.constant(2, 0)
+        a.svc(24)
+        a.label(name + ".same")
+        a.mov(0, 1)
+    elif name == "_pipe":
+        a.constant(1, 0)
+        a.svc(59)
+    elif name == "_signal":
+        a.sub(31, 31, 32)
+        a.str(1, 31, 0)
+        a.str(31, 31, 8)
+        a.str(31, 31, 16)
+        a.str(31, 31, 24)
+        a.add(1, 31, 0)
+        a.constant(2, 0)
+        a.constant(3, 8)
+        a.svc(134)
+        a.add(31, 31, 32)
+    checked(a, name)
 
 
 def stand_ins(imports):
@@ -360,6 +401,8 @@ def stand_ins(imports):
         elif name in ("_socket", "_connect", "_accept", "_sendto", "_bind", "_listen", "_getsockname",
                       "_getpeername", "_setsockopt", "_getsockopt", "_poll", "_fcntl"):
             sockets(a, name)
+        elif name in ("_fork", "_execve", "_wait4", "_kill", "_dup2", "_pipe", "_signal"):
+            processes(a, name)
         elif name in plain:
             a.svc(plain[name])
             checked(a, name)

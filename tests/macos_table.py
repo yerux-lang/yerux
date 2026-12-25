@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The programs of tests/macos.list, tests/macos_threads.list and tests/macos_net.list built with `--target macos-arm64` (experimental).
+"""The programs of tests/macos.list, tests/macos_threads.list,
+tests/macos_net.list and tests/macos_process.list built with `--target macos-arm64` (experimental).
 
 Usage: macos_table.py YERUX --build DIR      build them into DIR with their expected results (for tests/macos_run.sh)
        macos_table.py YERUX --emulate QEMU   build them and run them under tests/macho_run.py (not macOS)
@@ -28,7 +29,8 @@ def side_file(name, kind):
 
 
 # table, and how many times tests/macos_run.sh runs each of its programs
-TABLES = (("tests/macos.list", 1), ("tests/macos_threads.list", 20), ("tests/macos_net.list", 3))
+TABLES = (("tests/macos.list", 1), ("tests/macos_threads.list", 20), ("tests/macos_net.list", 3),
+          ("tests/macos_process.list", 3))
 
 
 def build(yerux, source, directory):
