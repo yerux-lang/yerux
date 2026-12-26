@@ -119,6 +119,8 @@ struct Lower {
   lifted_first: Int,
   closures: Int,
   host: Int,
+  // while discovering inside a closure, what it returns: a `?` there leaves the closure, not the host
+  within: Option<String>,
   // the function values made before the statement that lends them: the argument and its slot
   temporary_nodes: List<Int>,
   temporary_slots: List<Int>,
@@ -9147,6 +9149,12 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
     let found = find_method(l, owner, method_name(tree, node), "")
     early = found >= 0 && l.templates.at(found).method_params.len() == 0
   }
+  var outer = Option<String>.None
+  if number_of > 0 {
+    match l.within { Some(found) => { outer = Some(found.clone()) } None => {} }
+    let parts = type_terms.function_parts(expression_type(l, node))
+    l.within = Some(parts.at(parts.len() - 1).clone())
+  }
   var at = node + 1
   while at < tree.at(node).end {
     discover(l, tree, at, pending, seen)
@@ -9154,6 +9162,7 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
     at = tree.at(at).end
   }
   if number_of > 0 {
+    l.within = move outer
     l.lifted.push(Lifted { node: node, target: -1, host: l.host, number: number_of, sub: type_terms.copy(l.current_sub) })
   }
   if is_function_item(l, tree, node) {
@@ -9171,7 +9180,9 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
     discover_method(l, tree, node, pending, seen)
   } else if tree.at(node).tag == "Un" && ast.name_at(tree, node, 0) == "?" {
     let source_ty = expression_type(l, ast.child(tree, node, 1))
-    if show_conversion(l, source_ty, l.signatures.at(l.host).result) {
+    var leaving = l.signatures.at(l.host).result.clone()
+    match l.within { Some(found) => { leaving = found.clone() } None => {} }
+    if show_conversion(l, source_ty, leaving) {
       let parts = type_terms.arguments(source_ty)
       let instance = show_error_instance(l, parts.at(1))
       if !seen.contains(instance.name) {
@@ -10189,7 +10200,7 @@ fn main() {
     lifted: List<Lifted>.new(),
     lifted_first: 0,
     closures: 0,
-    host: 0,
+    host: 0, within: None,
     temporary_nodes: List<Int>.new(),
     temporary_slots: List<Int>.new(),
     current_sub: type_terms.empty(),
