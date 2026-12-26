@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- macOS: a program whose only thread waits for itself reports the deadlock even when it has a function, never reached,
+  that would start a thread (it hung, unlike on Linux).
 - `check` refuses to take a field that owns memory out of a temporary value (`let b = c.get().body`,
   `make().inner.tag`, `make().pair.0`, `(if a { x() } else { y() }).items`), with file, line and help. Only a
   direct call was refused before: with a method or another expression as the base the build stopped in `lower`
