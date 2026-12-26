@@ -79,7 +79,9 @@ pub fn create(root: view String, name: view String, kind: view String) -> Result
   let exe = host.executable().map_err(|error| String.from(error.message))?
   let source = path.join(host.parent(exe), "runtime/project-templates/{starter.sample}.yx")
   let sample = fs.read_to_string(source).map_err(|error| String.from(error.message))?
-  let _parent = create_dirs(host.parent(root))?
+  // a name with no directory part has no parent to create
+  let parent = host.parent(root)
+  if parent.len() > 0 { let _parent = create_dirs(parent)? }
   let directory = fs.create_dir(root).map_err(|error| "cannot create {root}: {error.message}")?
   match populate(root, name, kind, starter, sample) {
     Ok(_written) => { print("created project: {root}"); return Ok(0) }

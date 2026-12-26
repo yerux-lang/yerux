@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Fixed: `yerux new NAME --template KIND` with a name without a directory part failed with `create directory: empty
+  path`, for every template.
+
 ## 3.6.0
 
 - Experimental: `--target macos-arm64` now builds programs with threads, locks, channels and `parallel for` (tested on
