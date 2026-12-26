@@ -1204,15 +1204,20 @@ fn pattern(p: mut Parser) -> String {
 }
 
 fn pattern_inner(p: mut Parser) -> String {
+  let at = p.i
   let first = pattern_atom(p)
   if !sym(p, "|") { return first }
   var out = String.from("[")
   append(out, first)
+  // an or-pattern carries the position of its whole first alternative: its diagnostic is drawn there
+  let mark = span_pos(p, at)
   while !p.failed && eat(p, "|") {
     append(out, pattern_atom(p))
   }
   finish(out)
-  return node1("Or", out)
+  let node = node1("Or", out)
+  if mark.len() == 0 { return node }
+  return "{node.slice(0, node.len() - 1)}{mark})"
 }
 
 fn unpack(p: mut Parser, mutable: Bool) -> String {

@@ -3,7 +3,7 @@ error: expected Int but this is Text
   |
 5 |   let wrong: Int = "text"
   |                    ^^^^^^
-  = help: check the value at this expression; convert it explicitly or change the expected type
+  = help: a string is not converted to a number by itself: `import std.text` and use `text.parse_int(s)` (or `parse_float`, `parse_bool`), which gives a Result
 
 error: variable 'missing_name' does not exist
  --> tests/e1500_diagnostic_hints.yx:6:16
@@ -47,5 +47,3 @@ error: struct Point has no field 'no_such_field'
 13 |   let field = point.no_such_field
    |               ^^^^^^^^^^^^^^^^^^^
    = help: check the field name and the struct's declared fields
-
-7 error(s). Nothing was generated.

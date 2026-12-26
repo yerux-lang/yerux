@@ -61,4 +61,4 @@ Build a selfhost installation from a signed seed (`selfhost/bootstrap-native.sh`
 YERUX_BIN=/path/to/yerux-self tests/run_all.sh --fast
 ```
 
-With `YERUX_BIN` set, `run_all.sh` runs the programs with that driver; without it, it builds `target/selfhost-native` from the signed seed (`tools/native_from_seed.sh`).
+With `YERUX_BIN` set, `run_all.sh` runs the programs with that driver; without it, it builds `target/selfhost-native` from the signed seed (`tools/native_from_seed.sh`). A `target/selfhost-native` older than a source of the compiler (`selfhost/`, `stdlib/`, `data/project-templates/`, `VERSION`) is rebuilt before the tests start; with `YERUX_CI_PREBUILT=1` or `YERUX_NO_REBUILD=1` the run fails instead, and an older `YERUX_BIN` is reported with a warning. The `e####` programs must be rejected by `check` with exactly the text of `tests/expected/<name>.err`.

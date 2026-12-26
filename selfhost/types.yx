@@ -2135,6 +2135,8 @@ fn nominal_constructor(types: mut Types, tree: view List<ast.AstNode>, owner: vi
     issue(types, "{owner}.{name} expects {expected} value(s), got {count}")
     return unknown()
   }
+  // the whole construction is what cannot be typed, not the last argument looked at
+  let site = String.from(types.site_span)
   var node = args + 1
   for i in 0..count {
     let formal = String.from(types.shapes.at(shape).variants.at(variant).payload.at(i))
@@ -2150,6 +2152,7 @@ fn nominal_constructor(types: mut Types, tree: view List<ast.AstNode>, owner: vi
   }
   if missing.len() > 0 {
     let names = missing.join(", ")
+    types.site_span = move site
     issue(types, "cannot infer the type argument(s) {names} of {base}.{name}")
     note(types, "nothing here says what type it should hold")
     var examples = List<String>.new()
@@ -5970,7 +5973,22 @@ fn check_pattern(types: mut Types, tree: view List<ast.AstNode>, node: Int, subj
       } else {
         var same = names.len() == first.len()
         for n in names { if !first.contains(n) { same = false } }
-        if !same { issue(types, String.from("every alternative of an or-pattern must bind the same names")) }
+        if !same {
+          // drawn at the first alternative, with a name that the two do not share
+          point(types, tree, node)
+          var one = String.new()
+          for n in first { if !names.contains(n) && one.is_empty() { one = "'{n}'" } }
+          var other = String.new()
+          for n in names { if !first.contains(n) && other.is_empty() { other = "'{n}'" } }
+          if one.is_empty() {
+            one = move other
+            other = String.new()
+          }
+          if other.is_empty() { other = String.from("nothing") }
+          issue(types, String.from("every alternative of an or-pattern must bind the same names"))
+          note(types, "one alternative binds {one} but another binds {other}")
+          note(types, "help: use the same names in every alternative, or split them into separate arms")
+        }
       }
       i = tree.at(i).end
     }

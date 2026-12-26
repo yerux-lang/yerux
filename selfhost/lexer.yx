@@ -69,7 +69,8 @@ fn radix_decimal(src: view String, start: Int, end: Int, radix: Int) -> String {
   return "{hi}{zeros}{lo_str}"
 }
 
-fn emit_interp(parts: view List<Part>, count: Int, line: Int) {
+// `end` is the position given to the last `)`: that of the closing quote, so that the whole literal can be underlined
+fn emit_interp(parts: view List<Part>, count: Int, line: Int, end: Int) {
   if count == 0 {
     emit(line, "Id:", String.from("String"))
     emit(line, "Sym:", String.from("."))
@@ -81,11 +82,11 @@ fn emit_interp(parts: view List<Part>, count: Int, line: Int) {
   if parts.at(count - 1).expr { emit(line, "Id:", String.from("std__fmt_val")) }
   else { emit(line, "Id:", String.from("std__fmt_lit")) }
   emit_row(line, String.from("Sym:28"))
-  emit_interp(parts, count - 1, line)
+  emit_interp(parts, count - 1, line, line)
   emit_row(line, String.from("Sym:2c"))
   if parts.at(count - 1).expr { lex(parts.at(count - 1).text, false, line % 1000000, line >= 1000000, parts.at(count - 1).line, parts.at(count - 1).col) }
   else { emit(line, "Str:", parts.at(count - 1).text) }
-  emit_row(line, String.from("Sym:29"))
+  emit_row(end, String.from("Sym:29"))
 }
 
 fn line_at(src: view String, at: Int) -> Int {
@@ -556,7 +557,14 @@ fn lex(src: view String, eof: Bool, first_line: Int, columns: Bool, ol: Int, oc:
       i = i + 1
       if interpolated {
         if value.len() > 0 { parts.push(Part { expr: false, text: move value, line: 0, col: 0 }) }
-        emit_interp(parts, parts.len(), tokpos)
+        var end = tokpos
+        // columns count characters: the continuation bytes of a character are skipped
+        if tokpos >= 1000000 {
+          for k in quote + 1..i {
+            if src.byte(k) < 128 || src.byte(k) >= 192 { end = end + 1000000 }
+          }
+        }
+        emit_interp(parts, parts.len(), tokpos, end)
       } else { emit(tokpos, "Str:", value) }
     }
     else {
