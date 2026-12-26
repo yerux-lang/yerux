@@ -134,6 +134,13 @@ done
 [ "$got" = "$(cat "$dir/linux/blocks.code")" ] && cmp -s "$T/out" "$dir/linux/blocks.out" ||
   { fail "test: exit code $got"; diff "$dir/linux/blocks.out" "$T/out"; head -20 "$T/err"; }
 
+# a chain just under the 10 000 links the checker accepts compiles here too, with the `&&` and `else if` forms
+{ echo 'fn main() {'; printf 'let x = '; printf 'true && %.0s' $(seq 9999); printf 'true\n  print(x)\n}\n'; } >"$T/chain_and.yx"
+{ echo 'fn main() {'; printf 'if true {} '; printf 'else if true {} %.0s' $(seq 9998); printf '\n}\n'; } >"$T/chain_else.yx"
+for chain in chain_and chain_else; do
+  "$Y" check "$T/$chain.yx" >"$T/out" 2>&1 || { fail "long chain $chain"; tail -3 "$T/out"; }
+done
+
 mkdir "$T/project"
 project "$Y" "$T/project" >"$T/project.out"
 cmp -s "$T/project.out" "$dir/linux/project.out" || { fail "project commands"; diff "$dir/linux/project.out" "$T/project.out"; }
