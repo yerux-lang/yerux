@@ -1,6 +1,6 @@
 # Yerux master roadmap
 
-State at version 3.6.0. The history of each release is in [CHANGELOG.md](../CHANGELOG.md); current behaviour is described in
+State at version 3.7.0. The history of each release is in [CHANGELOG.md](../CHANGELOG.md); current behaviour is described in
 [SPEC.md](../SPEC.md), [BACKEND.md](../BACKEND.md) and [STDLIB.md](STDLIB.md).
 
 ## Where the project is

@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+## 3.7.0
+
 - `?` inside a closure turns a `Bool`, number, `Char` or other `Show` error into the closure's `String` error, as in a
   function, instead of failing with `lower: unsupported: conversion from .. to String`.
 - `std.http.server`: a connection still waiting for a worker when the server is stopped is answered if its request
