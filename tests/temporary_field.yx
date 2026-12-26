@@ -1,0 +1,40 @@
+// mode: run
+// Reading and lending the fields of temporaries that own memory: the temporary is released, once, after the use.
+struct Inner { tag: String, n: Int }
+struct R { body: String, items: List<String>, inner: Inner, pair: (String, Int), status: Int }
+struct C { n: Int }
+
+fn make() -> R {
+  var items = List<String>.new()
+  items.push(String.from("one"))
+  return R { body: String.from("bb"), items: move items, inner: Inner { tag: String.from("in"), n: 7 }, pair: (String.from("p"), 2), status: 200 }
+}
+
+impl C {
+  fn get(mut self) -> R { self.n = self.n + 1
+    return make() }
+}
+
+fn show(s: view String) { print(s) }
+
+fn main() {
+  var c = C { n: 0 }
+  print(c.get().body.eq("bb"))
+  print(c.get().status)
+  print(c.get().inner.n)
+  print(c.get().body.len() + c.get().inner.tag.len() + c.get().items.len())
+  print(c.get().body)
+  print(c.get().inner.tag)
+  print(c.get().pair.0)
+  print(c.get().items.at(0))
+  show(c.get().body)
+  show(c.get().inner.tag)
+  let copy = c.get().body.clone()
+  print(copy)
+  print((if c.n > 0 { make() } else { make() }).body)
+  print((match c.n { 0 => { make() } _ => { make() } }).inner.tag)
+  var total = 0
+  for i in 0..50 { total = total + c.get().body.len() }
+  print(total)
+  print(c.n)
+}

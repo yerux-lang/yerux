@@ -4,6 +4,11 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `check` refuses to take a field that owns memory out of a temporary value (`let b = c.get().body`,
+  `make().inner.tag`, `make().pair.0`, `(if a { x() } else { y() }).items`), with file, line and help. Only a
+  direct call was refused before: with a method or another expression as the base the build stopped in `lower`
+  ("a field String of a temporary that owns memory"), and nested fields, tuple elements and `if` / `match` values
+  were accepted and freed the same memory twice. Reading or lending such a field works as before.
 - Linux AArch64 and macOS: a chain of up to 10 000 links compiles, as on x86-64 (9 000 `&&` or `else if` ended the
   compiler without a diagnostic); beyond that the same message with its line appears everywhere.
 - Linux AArch64: panics carry the same message and position as on x86-64 (index and length, the `at` line), a program
