@@ -1,8 +1,7 @@
-error: cannot move 'tmp__0.a' out of its struct
+error: cannot move field '.a' out of a temporary value
  --> tests/e2467_tempfieldown.yx:4:11
   |
 4 |   let x = f().a
   |           ^^^^^
-  = help: borrow it instead (call a method on it, or pass it to a `view`/`mut` parameter), or replace the field with a fresh value (`s.f = new`); to take ownership, move the whole struct
-
-1 error(s). Nothing was generated.
+  = the value is not held by a variable: it is released at the end of the statement, with all its fields
+  = help: store it first, `let v = ..`, then borrow `v.a` or clone it (`v.a.clone()`)

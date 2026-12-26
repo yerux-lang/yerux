@@ -1,0 +1,38 @@
+// check-error: a field that owns memory cannot be taken out of a value no variable holds. Before, `check` let these
+// through and they ended in "lower: unsupported: a field String of a temporary that owns memory" or in a double free.
+struct Inner { tag: String }
+struct R { body: String, items: List<String>, inner: Inner, pair: (String, Int) }
+struct C { n: Int }
+
+fn make() -> R {
+  return R { body: String.from("b"), items: List<String>.new(), inner: Inner { tag: String.from("t") }, pair: (String.from("p"), 1) }
+}
+
+impl C { fn get(mut self) -> R { return make() } }
+
+fn pair() -> (String, Int) { return (String.from("p"), 1) }
+
+fn method_base(c: mut C) -> String { return c.get().body }
+
+fn nested() {
+  let tag = make().inner.tag
+}
+
+fn tuple_field() {
+  let first = make().pair.0
+}
+
+fn tuple_base() {
+  let first = pair().0
+}
+
+fn if_base(c: Bool) {
+  let items = (if c { make() } else { make() }).items
+}
+
+fn match_base(n: Int) {
+  var all = List<String>.new()
+  all.push((match n { 1 => { make() } _ => { make() } }).body)
+}
+
+fn main() {}

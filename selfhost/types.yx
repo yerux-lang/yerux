@@ -1298,13 +1298,17 @@ fn require_value(types: mut Types, tree: view List<ast.AstNode>, node: Int, ty: 
     return
   }
   let root = root_place(types, tree, node)
-  if root < 0 && !types.trusted && tree.at(node).tag == "Field" && tree.at(ast.child(tree, node, 0)).tag == "Call" {
-    let field = ast.name_at(tree, node, 1)
-    if !field.starts_with("_") {
-      issue(types, "cannot move 'tmp__0.{field}' out of its struct")
-      note(types, "help: borrow it instead (call a method on it, or pass it to a `view`/`mut` parameter), or replace the field with a fresh value (`s.f = new`); to take ownership, move the whole struct")
-      return
-    }
+  // a field of what no variable holds (`make().name`, `c.get().inner.tag`, `(if a { x() } else { y() }).body`):
+  // the rest of that value is released at the end of the statement, so nothing that owns memory is taken out of it
+  if root < 0 && !types.trusted && tree.at(node).tag == "Field" {
+    var field = ast.name_at(tree, node, 1)
+    let tuple = field.len() > 1 && field.starts_with("_") && field.byte(1) >= 48 && field.byte(1) <= 57
+    if tuple { field = field.slice(1, field.len()) }
+    issue(types, "cannot move field '.{field}' out of a temporary value")
+    note(types, "the value is not held by a variable: it is released at the end of the statement, with all its fields")
+    if tuple { note(types, "help: take the tuple apart, `let (a, b) = ..`, or store it first, `let v = ..`, and borrow `v.{field}`") }
+    else { note(types, "help: store it first, `let v = ..`, then borrow `v.{field}` or clone it (`v.{field}.clone()`)") }
+    return
   }
   if root >= 0 && types.identities.at(root) >= 0 {
     let name = place_name(tree, node)
