@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Linux AArch64: panics carry the same message and position as on x86-64 (index and length, the `at` line), a program
+  whose only thread waits for itself reports the deadlock, and runaway recursion ends with `panic: stack overflow`
+  (exit 101) instead of a segmentation fault. The checks themselves are unchanged.
 - `tools/native_from_seed.sh` builds the native compiler on Linux AArch64 (it needs `qemu-user-static` to run the
   x86-64 seed), and CI runs the whole suite there (job `full-arm`). What differs from x86-64 is listed in
   [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md).

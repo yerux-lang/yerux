@@ -238,8 +238,7 @@ fi
 
 # Linux AArch64: leave out what the backend cannot do (tests/aarch64.skip, with the reasons) and give the compiler
 # fuzzers more time (the slowest compile-time evaluation takes 7 s alone on x86-64).
-source tests/aarch64_lib.sh
-if arm_linux; then
+if [ "$(uname -sm)" = 'Linux aarch64' ]; then
   export MUTATE_TIMEOUT="${MUTATE_TIMEOUT:-30}" DIAG_TIMEOUT="${DIAG_TIMEOUT:-90}"
   if [ "${RUN_ALL_ARM_ALL:-0}" != 1 ]; then
     skipped() { grep -q "^$1|$2|" tests/aarch64.skip; }

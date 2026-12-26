@@ -158,9 +158,9 @@ AArch64. No AArch64 seed is published: `tools/native_from_seed.sh` runs the sign
 
 | Area | On Linux AArch64 | Differences and limits |
 |---|---|---|
-| Language, collections, overflow and bounds panics | works | index panics lack index and length; most panics lack the `at` line |
-| Threads, channels, locks, atomics, `parallel for`, `std.recover` | works | no deadlock report: a deadlocked program hangs |
-| Stack overflow | stops the process | segmentation fault instead of `panic: stack overflow` |
+| Language, collections, overflow and bounds panics | works | the same messages and positions as on x86-64 |
+| Threads, channels, locks, atomics, `parallel for`, `std.recover` | works | the same deadlock report as on x86-64 |
+| Stack overflow | works | `panic: stack overflow` (exit 101), in threads too |
 | Standard library, `std.net`, `std.process`, `std.sql`, FFI | works | |
 | Building native binaries | works | unreachable functions are not removed; no `--native-debug-alloc` |
 | Language server | works | slower than on x86-64 |

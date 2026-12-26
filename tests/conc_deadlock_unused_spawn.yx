@@ -1,0 +1,21 @@
+// mode: run
+// A function that would start a thread is compiled in but never reached: no other thread can exist, so the wait is
+// still reported as a deadlock.
+import std.sync
+
+fn unused() {
+  scope {
+    let worker = spawn move || { print("never") }
+    worker.join()
+  }
+}
+
+fn main() {
+  let (tx, rx) = Sender<Int>.unbounded()
+  print("before")
+  match rx.recv() {
+    Some(v) => { print(v) }
+    None => { print("closed") }
+  }
+  tx.close()
+}

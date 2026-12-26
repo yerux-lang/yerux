@@ -1,0 +1,53 @@
+// mode: run
+// Every kind of panic caught by `std.recover.catch`: the captured message and position are the same on every target,
+// including panics raised inside the library, which report the line of the call.
+import std.recover
+
+fn show(r: Result<Int, recover.PanicInfo>) {
+  match r {
+    Ok(x) => { print("ok {x}") }
+    Err(e) => { print("{e}") }
+  }
+}
+
+fn at(list: view List<Int>, i: Int) -> Int { return list.at(i) }
+fn add(a: Int, b: Int) -> Int { return a + b }
+fn sub(a: Int, b: Int) -> Int { return a - b }
+fn mul(a: Int, b: Int) -> Int { return a * b }
+fn div(a: Int, b: Int) -> Int { return a / b }
+fn rem(a: Int, b: Int) -> Int { return a % b }
+fn byte(n: Int) -> Int {
+  let b = n.to_uint8()
+  return b.to_int()
+}
+
+fn main() {
+  let max = 9223372036854775807
+  let min = -max - 1
+  show(recover.catch(move || {
+    var list = List<Int>.new()
+    list.push(1)
+    return at(list, 4)
+  }))
+  show(recover.catch(move || add(max, 1)))
+  show(recover.catch(move || sub(min, 1)))
+  show(recover.catch(move || mul(max, 2)))
+  show(recover.catch(move || div(min, -1)))
+  show(recover.catch(move || div(1, 0)))
+  show(recover.catch(move || rem(1, 0)))
+  show(recover.catch(move || byte(-1)))
+  show(recover.catch(move || {
+    let none: Option<Int> = None
+    return none.unwrap()
+  }))
+  show(recover.catch(move || {
+    var list = List<Int>.new()
+    list.truncate(-1)
+    return 0
+  }))
+  show(recover.catch(move || {
+    let n = 7
+    panic("interpolated {n}")
+    return 0
+  }))
+}

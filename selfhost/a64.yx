@@ -45,7 +45,8 @@ const GOT: Int = 131072 // after globals and the main thread context
 // `global`: macOS only, an offset from the emitter's data segment, which is not at a fixed address there
 struct Address { instruction: Int, reg: Int, offset: Int, code: Bool, global: Bool }
 struct Jump { instruction: Int, label: Int, op: Int }
-// `index` and `bound` (virtual registers, -1 for none) and `caller` are only used on macOS
+// `index` and `bound`: the virtual registers of a failed index check, -1 for none. `caller`: a panic inside the library,
+// reported at the line of the call that entered it
 struct PanicSite { label: Int, start: Int, length: Int, position: Int, index: Int, bound: Int, caller: Bool }
 
 struct Asm {
@@ -81,8 +82,10 @@ struct Asm {
   pthreads: Int,
   // --macos: position independent code over libSystem (backend/macho.yx)
   macos: Bool,
-  // macOS only: whether the function being emitted belongs to the library
+  // whether the function being emitted belongs to the library
   lib: Bool,
+  // Linux: whether another thread may exist that could wake a sleeper
+  spawns: Bool,
 }
 
 fn le(out: mut List<UInt8>, value: Int, size: Int) {
@@ -425,6 +428,84 @@ fn map_stage_stack(a: mut Asm) {
   bind(a, ready)
 }
 
+// ---- stack overflow on Linux (macOS: backend/macho.yx) ----
+
+// sigaltstack({ x9, 0, bytes }, null): each thread has its own stack for the handler
+fn signal_stack(a: mut Asm, bytes: Int) {
+  adjust_stack(a.code, 32, 0xd10003ff)
+  store(a.code, 9, 0)
+  store_at(a.code, 31, 31, 1) // flags
+  constant(a.code, 9, bytes)
+  store(a.code, 9, 2)
+  a.code.push(0x910003e0) // mov x0, sp
+  a.code.push(movz(1, 0))
+  svc(a.code, 132)
+  adjust_stack(a.code, 32, 0x910003ff)
+}
+
+// a worker's signal stack is the unused upper half of its control page
+fn guard_thread(a: mut Asm) {
+  add_offset(a.code, 9, 19, THREAD_PAGE / 2)
+  signal_stack(a, THREAD_PAGE / 2)
+}
+
+// rt_sigaction(SIGSEGV, sp, null, 8) with the struct sigaction { handler, flags, restorer, mask } at sp
+fn segv_action(a: mut Asm) {
+  a.code.push(movz(0, 11))
+  a.code.push(0x910003e1) // mov x1, sp
+  a.code.push(movz(2, 0))
+  a.code.push(movz(3, 8))
+  svc(a.code, 134)
+}
+
+// Recursion past the end of the stack faults next to sp: report it from a handler on its own stack
+fn guard_stack(a: mut Asm, handler: Int) {
+  a.code.push(movz(0, 0))
+  constant(a.code, 1, THREAD_PAGE)
+  a.code.push(movz(2, 3)) // PROT_READ | PROT_WRITE
+  a.code.push(movz(3, 34)) // MAP_PRIVATE | MAP_ANONYMOUS
+  a.code.push(0x92800004) // movn x4, #0
+  a.code.push(movz(5, 0))
+  svc(a.code, 222)
+  mov(a.code, 9, 0)
+  signal_stack(a, THREAD_PAGE)
+  adjust_stack(a.code, 32, 0xd10003ff)
+  reserve_address(a, 9, handler, true)
+  store(a.code, 9, 0)
+  constant(a.code, 9, 0x08000004) // SA_ONSTACK | SA_SIGINFO
+  store(a.code, 9, 1)
+  store_at(a.code, 31, 31, 2)
+  store_at(a.code, 31, 31, 3)
+  segv_action(a)
+  adjust_stack(a.code, 32, 0x910003ff)
+}
+
+// x1 = siginfo, x2 = context: an overflow faults in [sp - 4 KiB, sp + 16 MiB)
+fn stack_handler(a: mut Asm, handler: Int) {
+  bind(a, handler)
+  let other = label(a)
+  load_from(a.code, 9, 1, 2)    // siginfo.si_addr
+  load_from(a.code, 10, 2, 54)  // ucontext.uc_mcontext.sp
+  a.code.push(0xcb0a0129) // sub x9, x9, x10
+  a.code.push(0x91400529) // add x9, x9, #1, lsl #12
+  constant(a.code, 10, 16 * 1024 * 1024)
+  a.code.push(0xeb0a013f) // cmp x9, x10
+  jump_if(a, 2, other) // HS
+  let text = String.from("panic: stack overflow\n")
+  let message = data_string(a, text)
+  address(a, 1, message)
+  constant(a.code, 2, text.len())
+  write_raw(a, 2) // never captured: the thread cannot go on
+  emit_exit(a.code, 101)
+  // anything else: back to the default action and fault again
+  bind(a, other)
+  adjust_stack(a.code, 32, 0xd10003ff)
+  for word in 0..4 { store_at(a.code, 31, 31, word) }
+  segv_action(a)
+  adjust_stack(a.code, 32, 0x910003ff)
+  a.code.push(0xd65f03c0) // ret
+}
+
 fn print_newline(a: mut Asm) {
   address(a, 1, 0)
   a.code.push(movz(2, 1))
@@ -524,7 +605,7 @@ fn panic_if(a: mut Asm, cond: Int, message: view String, p: view ir.Program, loc
   let finish = data_string(a, position)
   let target = label(a)
   a.panics.push(PanicSite { label: target, start: start, length: finish - start, position: position.len(),
-    index: -1, bound: -1, caller: a.macos && a.lib })
+    index: -1, bound: -1, caller: a.lib })
   jump_if(a, cond, target)
 }
 
@@ -912,6 +993,7 @@ fn runtime_threads(a: mut Asm, p: view ir.Program) {
     jump_if(a, 1, parent)
     mov(a.code, 19, 9)
   }
+  if !a.macos { guard_thread(a) }
   load_from(a.code, 16, 19, THREAD_CODE)
   load_from(a.code, 0, 19, THREAD_ENV)
   a.code.push(0xd63f0200) // blr x16
@@ -1167,11 +1249,12 @@ fn interval_panic(a: mut Asm, low: Int, high: Int, p: view ir.Program, loc: Int)
   a.code.push(movz(6, 2))
   a.code.push(movz(7, 1)) // no newline
   call(a, a.print_int)
-  let position = panic_position(p, loc)
+  let position = if a.lib { String.new() } else { panic_position(p, loc) }
   write_literal(a, 2, " not in {low}..{high}\n")
   unlock_print(a)
-  try_recover_at(a, position, false)
+  try_recover_at(a, position, a.lib)
   write_literal(a, 2, position)
+  if a.lib { write_caller_line(a) }
   emit_exit(a.code, 101)
   bind(a, valid)
 }
@@ -1769,7 +1852,7 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
       store(a.code, 0, i.d)
     }
     Call | CallInd => {
-      if a.macos && !a.lib && i.kind == ir.Kind.Call && i.n >= 0 && i.n < p.functions.len() && p.functions.at(i.n).lib {
+      if !a.lib && i.kind == ir.Kind.Call && i.n >= 0 && i.n < p.functions.len() && p.functions.at(i.n).lib {
         let line = panic_position(p, loc)
         if line.len() > 0 {
           let start = data_string(a, line)
@@ -1806,7 +1889,8 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
     Atomic => { atomic(a, i) }
     Thread => {
       // With one thread only, sleeping on a word that still holds the value would never end
-      if a.macos && !a.threaded && i.name == "Park" && i.args.len() == 2 {
+      let alone = if a.macos { !a.threaded } else { !a.spawns }
+      if alone && i.name == "Park" && i.args.len() == 2 {
         load(a.code, 0, i.args.at(0))
         load(a.code, 1, i.args.at(1))
         a.code.push(0xb9400002) // ldr w2, [x0]
@@ -1846,13 +1930,11 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
       load(a.code, 1, i.b)
       a.code.push(0xeb01001f) // cmp x0, x1
       panic_if(a, 2, "index out of range", p, loc) // unsigned: negative indices fail too
-      if a.macos {
-        var site = a.panics.len() - 1
-        let found = a.panics.at(site)
-        let detailed = PanicSite { label: found.label, start: found.start, length: found.length,
-          position: found.position, index: i.a, bound: i.b, caller: found.caller }
-        a.panics.set(site, detailed)
-      }
+      var site = a.panics.len() - 1
+      let found = a.panics.at(site)
+      let detailed = PanicSite { label: found.label, start: found.start, length: found.length,
+        position: found.position, index: i.a, bound: i.b, caller: found.caller }
+      a.panics.set(site, detailed)
     }
     CheckNonEmpty => {
       load(a.code, 0, i.a)
@@ -1897,12 +1979,12 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
       load(a.code, 1, i.a)
       load(a.code, 2, i.b)
       emit_write(a, 2)
-      let position = if a.macos && a.lib { String.new() } else { panic_position(p, loc) }
+      let position = if a.lib { String.new() } else { panic_position(p, loc) }
       write_literal(a, 2, "\n")
       unlock_print(a)
-      try_recover_at(a, position, a.macos && a.lib)
+      try_recover_at(a, position, a.lib)
       write_literal(a, 2, position)
-      if a.macos && a.lib { write_caller_line(a) }
+      if a.lib { write_caller_line(a) }
       emit_exit(a.code, 101)
     }
     _ => { unsupported("instruction {ir.show_inst(i)}") }
@@ -2027,6 +2109,38 @@ fn has_workers(p: view ir.Program) -> Bool {
   return false
 }
 
+// As the x86-64 build decides it: a thread can exist when a function `main` reaches starts one, or a library is linked.
+fn may_spawn(p: view ir.Program) -> Bool {
+  if p.externs.len() > 0 { return true }
+  var seen = List<Bool>.new()
+  for _i in 0..p.functions.len() { seen.push(false) }
+  var pending = List<Int>.new()
+  pending.push(p.main)
+  while pending.len() > 0 {
+    let index = pending.at(pending.len() - 1)
+    let _last = pending.pop()
+    if seen.at(index) { continue }
+    seen.set(index, true)
+    for b in 0..p.functions.at(index).blocks.len() {
+      for k in 0..p.functions.at(index).blocks.at(b).insts.len() {
+        match p.functions.at(index).blocks.at(b).insts.at(k).kind {
+          Thread => {
+            let name = p.functions.at(index).blocks.at(b).insts.at(k).name.clone()
+            if name == "Start" || name == "StartRecover" { return true }
+          }
+          Call | FnAddr => { pending.push(p.functions.at(index).blocks.at(b).insts.at(k).n) }
+          VTable => {
+            let table = p.functions.at(index).blocks.at(b).insts.at(k).n
+            for t in 0..p.vtables.at(table).len() { pending.push(p.vtables.at(table).at(t)) }
+          }
+          _ => {}
+        }
+      }
+    }
+  }
+  return false
+}
+
 fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, named: Bool, deep_stack: Bool) -> List<UInt8> {
   if macos && p.externs.len() > macho.MAX_EXTERNS { unsupported("on macOS: so many extern functions") }
   // on macOS every executable is bound by the system loader: the Linux dynamic image is not involved
@@ -2043,7 +2157,7 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
     thread_start: -1, thread_wait: -1, thread_recover: -1, thread_double_panic: -1,
     print_lock: -1, print_unlock: -1, heap_lock: -1, heap_unlock: -1,
     threaded: threaded, pthreads: pthreads, sink: -1,
-    debug: debug && !dynamic, debug_funcs: List<dwarf.Function>.new(), macos: macos, lib: false,
+    debug: debug && !dynamic, debug_funcs: List<dwarf.Function>.new(), macos: macos, lib: false, spawns: may_spawn(p),
   }
   if catches_panics(p) { a.sink = label(a) }
   a.data.push(10.to_uint8()) // newline
@@ -2099,6 +2213,8 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
   }
   if stage_stack { map_stage_stack(a) }
   data_address(a, 19, THREAD_CONTEXT)
+  let handler = if macos { -1 } else { label(a) }
+  if !macos { guard_stack(a, handler) }
   call(a, a.functions.at(p.main))
   if pthreads >= 0 {
     if stage_stack {
@@ -2111,7 +2227,10 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
   runtime_print_int(a)
   runtime_print_bool(a)
   runtime_heap(a)
+  // the runtime's own panics have no line: not that of the last function's caller
+  if !macos { a.lib = false }
   runtime_threads(a, p)
+  if !macos { stack_handler(a, handler) }
   if a.sink >= 0 { emit_sink(a) }
   if a.threaded {
     runtime_lock(a, a.print_lock, a.print_unlock, PRINT_LOCK)

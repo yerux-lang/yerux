@@ -146,6 +146,8 @@ def emulate(elf, max_insns=MAX_INSNS, *, fail_mmap_after=None):
             uc.mem_write(addr, data)
             st["maps"][addr] = nsize
             uc.reg_write(UC_ARM64_REG_X0, addr)
+        elif x8 in (132, 134):  # sigaltstack, rt_sigaction: the stack overflow guard (no signals are raised here)
+            uc.reg_write(UC_ARM64_REG_X0, 0)
         else:
             raise RuntimeError(f"unexpected syscall {x8}")
 

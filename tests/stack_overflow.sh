@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Native stack overflow guard (Linux x86-64): runaway recursion ends with `panic: stack overflow` and exit 101.
+# Native stack overflow guard (Linux x86-64 and AArch64): runaway recursion ends with `panic: stack overflow` and exit 101.
 # The the previous native implementation was only an oracle and is not guarded, so this check is native-only (not part of the native/native diff).
 cd "$(dirname "$0")/.." || exit 2
 source "$(dirname "$0")/native_bin.sh"; Y=$(ROOT=$PWD native_bin) || exit 2
