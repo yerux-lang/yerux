@@ -4,8 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
-- Linux AArch64: a chain of up to 10 000 links compiles, as on x86-64 (9 000 `&&` ended the compiler with no useful
-  message); beyond that the same diagnostic with its line appears everywhere.
+- Linux AArch64 and macOS: a chain of up to 10 000 links compiles, as on x86-64 (9 000 `&&` or `else if` ended the
+  compiler without a diagnostic); beyond that the same message with its line appears everywhere.
 - Linux AArch64: panics carry the same message and position as on x86-64 (index and length, the `at` line), a program
   whose only thread waits for itself reports the deadlock, and runaway recursion ends with `panic: stack overflow`
   (exit 101) instead of a segmentation fault. The checks themselves are unchanged.
