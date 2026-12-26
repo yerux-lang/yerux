@@ -1,7 +1,16 @@
 #!/usr/bin/env bash
 dir=$1
 chmod +x "$dir"/*
-for i in $(seq 300); do "$dir/gaps"; done >"$dir/gaps.txt"
-awk '$1=="GAP"{n++; s=$5; if(s<60)a++; else if(s<100)b++; else if(s<150)c++; else d++; if(s>w)w=s; if($7>k)k=$7; if($9=="false")f++}
-  END{printf "SHORT sleeps=%d under60=%d 60to99=%d 100to149=%d from150=%d worst=%d worstcheck=%d expired=%d\n",n,a,b,c,d,w,k,f}' "$dir/gaps.txt"
-for i in $(seq 200); do "$dir/rounds" | grep ROUNDS || echo ROUNDS failed; done | sort | uniq -c
+measure() { # label
+  failed=0
+  for i in $(seq 600); do perl -e 'alarm 120; exec @ARGV' "$dir/new" >"$dir/out" 2>&1 || { failed=$((failed+1)); [ $failed -le 3 ] && grep -A1 panic "$dir/out"; }; done
+  echo "RATE $1 final: $failed failures in 600 runs"
+  for i in $(seq 200); do "$dir/rounds" | grep ROUNDS || echo ROUNDS failed; done | sort -k2 -n | uniq -c | sed "s/^/$1 /"
+}
+measure idle
+n=$(( $(sysctl -n hw.ncpu) * 4 ))
+for i in $(seq $n); do yes >/dev/null & done
+echo "load: $n busy processes"
+measure loaded
+kill $(jobs -p) 2>/dev/null
+true

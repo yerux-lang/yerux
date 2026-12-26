@@ -39,8 +39,15 @@ fn known(s: view server.SessionStore, cookie: view String) -> Bool {
   return s.id(request(cookie)).is_some()
 }
 
-// A session of `s` that was used at steps shorter than its `idle_ms` for longer than that. A sleep may end late by any
-// amount, so a step counts only when the clock shows that it stayed under the limit: then the session has to be there.
+// Lets `ms` pass by the clock. A sleep can end much later than asked (on macOS 50 ms were seen to take up to 149 ms in
+// this program), which would make most steps below prove nothing.
+fn pass(ms: Int) {
+  let watch = time.stopwatch()
+  while watch.elapsed().as_millis() < ms {}
+}
+
+// A session of `s` that was used at steps shorter than its `idle_ms` for longer than that. The system can stop the program
+// for any time, so a step counts only when the clock shows that it stayed under the limit: then the session has to be there.
 // A step that took longer proves nothing, and the round starts again with a new session.
 fn used_past_idle(s: view server.SessionStore, idle_ms: Int) -> server.Response {
   for round in 0..200 {
@@ -49,7 +56,7 @@ fn used_past_idle(s: view server.SessionStore, idle_ms: Int) -> server.Response 
     assert(s.create(answer).is_some())
     var steps = 0
     while steps < 4 {
-      time.sleep(time.millis(50))
+      pass(50)
       let next = time.stopwatch()
       let there = known(s, sent(answer))
       // from before the previous use to after this one: no less than what the store saw
