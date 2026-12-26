@@ -149,6 +149,23 @@ as a whole is **Experimental**.
 | `std.config` from files, `std.signature`, `std.x509` | works | |
 | AArch64 Windows, 32-bit x86 | not supported | |
 
+### 3.5 Linux AArch64: what runs
+
+Job `full-arm` runs the whole suite on a real AArch64 runner, with a compiler and test programs that are native
+AArch64. No AArch64 seed is published: `tools/native_from_seed.sh` runs the signed x86-64 one under
+`qemu-user-static` (with its binfmt entry) for the first pass of the bootstrap. Reproductions of each difference are in
+[KNOWN-ISSUES.md](KNOWN-ISSUES.md).
+
+| Area | On Linux AArch64 | Differences and limits |
+|---|---|---|
+| Language, collections, overflow and bounds panics | works | index panics lack index and length; most panics lack the `at` line |
+| Threads, channels, locks, atomics, `parallel for`, `std.recover` | works | no deadlock report: a deadlocked program hangs |
+| Stack overflow | stops the process | segmentation fault instead of `panic: stack overflow` |
+| Standard library, `std.net`, `std.process`, `std.sql`, FFI | works | |
+| Building native binaries | works | unreachable functions are not removed; no `--native-debug-alloc` |
+| Language server | works | slower than on x86-64 |
+| Release packaging (`scripts/release.sh`) | from x86-64 only | the AArch64 archive is cross-built |
+
 ## 4. Versioning and change rules
 
 Versions are SemVer `MAJOR.MINOR.PATCH`, applied separately to three products:

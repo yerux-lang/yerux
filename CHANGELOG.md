@@ -4,6 +4,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `tools/native_from_seed.sh` builds the native compiler on Linux AArch64 (it needs `qemu-user-static` to run the
+  x86-64 seed), and CI runs the whole suite there (job `full-arm`). What differs from x86-64 is listed in
+  [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md).
+
 ## 3.7.0
 
 - `?` inside a closure turns a `Bool`, number, `Char` or other `Show` error into the closure's `String` error, as in a
