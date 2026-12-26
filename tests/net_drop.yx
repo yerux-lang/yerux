@@ -5,9 +5,9 @@ import std.net
 struct Connection { stream: net.TcpStream, listener: net.TcpListener }
 
 fn open_sockets() -> Int {
-  // Under user-mode emulation /proc/self/fd includes the emulator's own
+  // Under user-mode emulation /dev/fd includes the emulator's own
   // files. Only count sockets, including any leaked by a failed operation.
-  let entries = fs.read_dir("/proc/self/fd").unwrap()
+  let entries = fs.read_dir("/dev/fd").unwrap()
   var count = 0
   for name in entries {
     var fd = 0

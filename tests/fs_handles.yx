@@ -37,7 +37,7 @@ fn show_bytes(b: view [UInt8]) {
 }
 
 fn open_fds() -> Int {
-  match fs.read_dir("/proc/self/fd") {
+  match fs.read_dir("/dev/fd") {
     Ok(l) => { return l.len() }
     Err(e) => { return -1 }
   }
