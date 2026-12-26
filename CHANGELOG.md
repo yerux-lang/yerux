@@ -4,6 +4,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `std.http.server`: a connection still waiting for a worker when the server is stopped is answered if its request
+  has arrived, instead of being closed unread (one brief look, 100 ms, for one that has sent nothing).
+- `?` works in a closure whose return type is neither written nor expected, when its `return`s give it; when they do
+  not, `check` now says so with the line instead of `lower: unsupported: a value of type ?`.
 - Fixed: the GitHub Actions workflow of `yerux new --template` installed Yerux 2.1.2; it now installs the version of the
   compiler that writes it, and the README names it.
 - The framework templates of `yerux new` pin Yoke, Yawl, Yurt, Yarrow and Yonder `v1.0.0`.

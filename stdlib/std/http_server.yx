@@ -1687,6 +1687,8 @@ fn now_ms() -> Int {
 const YIELD_AFTER_MS: Int = 100
 const NEW_YIELD_AFTER_MS: Int = 1000
 const IDLE_SLICE_MS: Int = 50
+// on stop, how long a connection that was never answered is read before it is closed
+const STOP_LOOK_MS: Int = 100
 
 /// Serve one connection until it closes, errors, times out or reaches `max_requests`; returns the requests answered.
 /// `waiting` counts the accepted connections that no worker has taken: while there are some, a connection with no
@@ -1698,6 +1700,7 @@ fn serve_connection<H: Handler>(stream: net.TcpStream, handler: view H, cfg: vie
   var started = 0
   var continued = false
   var quiet_since = now_ms()
+  var looked = false
   var peer = String.new()
   match net.peer_addr(stream) {
     Ok(address) => { peer = address.ip.clone() }
@@ -1762,7 +1765,11 @@ fn serve_connection<H: Handler>(stream: net.TcpStream, handler: view H, cfg: vie
             return served
           }
         } else if stop.requested() {
-          return served
+          // one that has been answered can go; one that has not may have waited in the queue with its request
+          // already here: look once, briefly
+          if served > 0 || looked { return served }
+          looked = true
+          wait = STOP_LOOK_MS
         } else {
           // between requests: wait in slices, to leave when another connection needs the worker
           let quiet = now_ms() - quiet_since

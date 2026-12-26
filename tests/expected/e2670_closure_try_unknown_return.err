@@ -1,0 +1,15 @@
+error: cannot use `?` here: the return type of this closure is not known
+ --> tests/e2670_closure_try_unknown_return.yx:7:13
+  |
+7 |     let v = step()?
+  |             ^^^^^^^
+  = `?` returns early, so the closure needs a `return` that says its type
+  = help: write it: `|x| -> Result<T, E> { .. }`
+
+error: cannot infer the type argument(s) E of Result.Ok
+ --> tests/e2670_closure_try_unknown_return.yx:8:15
+  |
+8 |     return Ok(v + 1)
+  |               ^^^^^
+  = nothing here says what type it should hold
+  = help: write them out, e.g. `Result<Int, Int>.Ok` (all 2 type argument(s), or give the variable a type: `let r: Result<Int, Int> = ..`)
