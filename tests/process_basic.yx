@@ -36,7 +36,7 @@ fn main() {
   a.push(String.from("hello"))
   a.push(String.from("two  words"))
   show(process.run("/bin/echo", a))
-  show(process.run("/bin/true", List<String>.new()))
+  show(process.run("/usr/bin/true", List<String>.new()))
   // PATH lookup
   show(process.run("echo", args1("via PATH")))
 
@@ -44,7 +44,7 @@ fn main() {
   show(process.run_command(sh("echo out; echo err >&2; exit 3")))
   show(process.run_command(sh("kill -9 $$")))
   show(process.run_command(sh("kill -15 $$")))
-  show(process.run("/bin/false", List<String>.new()))
+  show(process.run("/usr/bin/false", List<String>.new()))
 
   // errors as values
   show(process.run("/no/such/program", List<String>.new()))
@@ -86,7 +86,8 @@ fn main() {
 
   // working directory
   var c4 = process.command("/bin/pwd")
-  c4.set_dir("/tmp")
+  // /usr: the same directory by the same name on Linux and macOS (/tmp is a link on macOS)
+  c4.set_dir("/usr")
   show(process.run_command(c4))
   var c5 = process.command("/bin/pwd")
   c5.set_dir("/no/such/dir")

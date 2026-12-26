@@ -4,7 +4,7 @@ import std.fs
 import std.io
 
 fn open_fds() -> Int {
-  match fs.read_dir("/proc/self/fd") {
+  match fs.read_dir("/dev/fd") {
     Ok(l) => { return l.len() }
     Err(e) => { return -1 }
   }
@@ -16,7 +16,7 @@ fn children_left() -> Int { unsafe {
 } }
 
 fn drop_unwaited() {
-  var c = process.command("/bin/true")
+  var c = process.command("/usr/bin/true")
   c.set_stdin(process.Stdio.Piped)
   c.set_stdout(process.Stdio.Piped)
   c.set_stderr(process.Stdio.Piped)
@@ -28,6 +28,12 @@ fn drop_unwaited() {
 
 fn main() {
   let before = open_fds()
+  // the count follows the descriptors: one more while a file is open, back again once it is closed
+  scope {
+    let held = fs.open("tests/process_leaks.yx").unwrap()
+    assert_eq(open_fds() - before, 1)
+  }
+  assert_eq(open_fds() - before, 0)
   var ok = 0
   var bad = 0
   for i in 0..200 {

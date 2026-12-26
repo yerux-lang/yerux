@@ -59,7 +59,7 @@ fn main() {
   }
 
   // the child never reads: communicate stops feeding when the pipe breaks and still reports the status
-  var never = process.command("/bin/true")
+  var never = process.command("/usr/bin/true")
   never.set_stdin(process.Stdio.Piped)
   match process.start(never) {
     Ok(c) => {
@@ -80,7 +80,7 @@ fn main() {
     }
     Err(e) => { print("unexpected: {e}") }
   }
-  var quick = process.command("/bin/true")
+  var quick = process.command("/usr/bin/true")
   quick.set_stdin(process.Stdio.Piped)
   match process.start(quick) {
     Ok(c) => {
