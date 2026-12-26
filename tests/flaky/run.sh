@@ -1,21 +1,7 @@
 #!/usr/bin/env bash
 dir=$1
 chmod +x "$dir"/*
-rate() { # name, times
-  failed=0
-  for i in $(seq "$2"); do
-    perl -e 'alarm 120; exec @ARGV' "$dir/$1" >"$dir/out" 2>&1 || { failed=$((failed+1)); [ $failed -le 3 ] && grep -A1 panic "$dir/out"; }
-  done
-  echo "RATE $3 $1: $failed failures in $2 runs"
-}
-"$dir/probe" | sed 's/^/PROBE idle: /'
-rate old 600 idle
-rate new 600 idle
-n=$(( $(sysctl -n hw.ncpu) * 4 ))
-for i in $(seq $n); do yes >/dev/null & done
-echo "load: $n busy processes"
-"$dir/probe" | sed 's/^/PROBE loaded: /'
-rate old 300 loaded
-rate new 300 loaded
-kill $(jobs -p) 2>/dev/null
-true
+for i in $(seq 300); do "$dir/gaps"; done >"$dir/gaps.txt"
+awk '$1=="GAP"{n++; s=$5; if(s<60)a++; else if(s<100)b++; else if(s<150)c++; else d++; if(s>w)w=s; if($7>k)k=$7; if($9=="false")f++}
+  END{printf "SHORT sleeps=%d under60=%d 60to99=%d 100to149=%d from150=%d worst=%d worstcheck=%d expired=%d\n",n,a,b,c,d,w,k,f}' "$dir/gaps.txt"
+for i in $(seq 200); do "$dir/rounds" | grep ROUNDS || echo ROUNDS failed; done | sort | uniq -c

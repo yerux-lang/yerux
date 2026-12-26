@@ -1,0 +1,56 @@
+// mode: run
+// `server.SessionStore`: the cookie carries a signed id only, values stay in the server, sessions expire.
+import std.http.server
+import std.time
+
+fn request(cookie: view String) -> server.Request {
+  var raw = String.from("GET / HTTP/1.1\r\nHost: local\r\n")
+  if !cookie.is_empty() { raw.push_str("Cookie: {cookie}\r\n") }
+  raw.push_str("\r\n")
+  match server.parse(raw, 0, server.config()) {
+    server.Step.Done(req, _) => { return move req }
+    _ => { panic("test request did not parse") }
+  }
+}
+
+// `name=value` of the Set-Cookie an answer carries
+fn sent(answer: view server.Response) -> String {
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.eq("Set-Cookie") {
+      let parts = answer.headers.at(i).1.split(";")
+      return String.from(parts.at(0))
+    }
+  }
+  return String.new()
+}
+
+fn store(idle_ms: Int, lifetime_ms: Int, max: Int) -> server.SessionStore {
+  var cfg = server.session_config()
+  cfg.idle_ms = idle_ms
+  cfg.lifetime_ms = lifetime_ms
+  cfg.max_sessions = max
+  match server.session_store("0123456789abcdef0123456789abcdef", cfg) {
+    Ok(s) => { return move s }
+    Err(problem) => { panic(problem) }
+  }
+}
+
+fn known(s: view server.SessionStore, cookie: view String) -> Bool {
+  return s.id(request(cookie)).is_some()
+}
+
+// The steps of the old test, measured: how long each sleep and each check took, and whether the session was there.
+fn main() {
+  let quick = store(150, 60000, 2)
+  var first = server.text(200, "")
+  let _ = quick.create(first)
+  for i in 0..4 {
+    var slept = time.stopwatch()
+    time.sleep(time.millis(50))
+    let nap = slept.elapsed().as_millis()
+    var checked = time.stopwatch()
+    let there = known(quick, sent(first))
+    print("GAP step {i} sleep {nap} check {checked.elapsed().as_millis()} known {there}")
+    if !there { break }
+  }
+}
