@@ -4,12 +4,23 @@
 import std.http.server
 import std.io
 import std.net
+import std.time
 
-struct App {}
+// The first request is answered only after the stop has been asked for: how long a sleep takes decides nothing.
+struct App {
+  entered: Atomic<Int>,
+  released: Atomic<Int>,
+}
 
 impl server.Handler for App {
   fn handle(view self, req: view server.Request) -> server.Response {
-    io.sleep_ms(500)
+    if req.path == "/first" {
+      self.entered.store(1)
+      for i in 0..2000 {
+        if self.released.load() == 1 { break }
+        io.sleep_ms(5)
+      }
+    }
     return server.text(200, req.path)
   }
 }
@@ -37,13 +48,27 @@ fn rest(s: view net.TcpStream) -> String {
   return move all
 }
 
-fn client(port: Int, stop: server.Stop) -> List<String> {
+// lets `ms` pass by the clock, at least
+fn pass(ms: Int) {
+  let watch = time.stopwatch()
+  while watch.elapsed().as_millis() < ms { io.sleep_ms(5) }
+}
+
+fn client(port: Int, stop: server.Stop, app: Shared<App>) -> List<String> {
   let first = open_to(port, "GET /first HTTP/1.1\r\nHost: h\r\n\r\n")
-  io.sleep_ms(100)
+  // the one worker is busy with it from here on
+  for i in 0..2000 {
+    if app.get().entered.load() == 1 { break }
+    io.sleep_ms(5)
+  }
   let queued = open_to(port, "GET /queued HTTP/1.1\r\nHost: h\r\n\r\n")
   let silent = open_to(port, "")
-  io.sleep_ms(200)
+  // time for the server to accept both and queue them; longer only helps, the worker is held
+  pass(200)
   stop.request()
+  // and for it to see the stop while the worker is still held
+  pass(200)
+  app.get().released.store(1)
   var out = List<String>.new()
   let a = rest(first)
   out.push("first: {a.starts_with("HTTP/1.1 200") && a.ends_with("/first")}")
@@ -60,11 +85,13 @@ fn main() {
   let stop = server.stop_handle()
   var cfg = server.config()
   cfg.workers = 1
+  let app = Shared.new(App { entered: Atomic<Int>.new(0), released: Atomic<Int>.new(0) })
   var report = List<String>.new()
   scope {
     let s = stop.share()
-    let h = spawn move || client(port, move s)
-    let summary = server.serve(l, Shared.new(App {}), cfg, stop)
+    let gate = app.clone()
+    let h = spawn move || client(port, move s, move gate)
+    let summary = server.serve(l, app.clone(), cfg, stop)
     print("requests: {summary.requests}")
     match h.join() {
       Ok(r) => { report = move r }

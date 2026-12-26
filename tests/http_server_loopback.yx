@@ -8,6 +8,9 @@ import std.net
 
 struct App {
   hits: Atomic<Int>,
+  // the slow route says it has started, and does not answer before the stop has been asked for
+  entered: Atomic<Int>,
+  released: Atomic<Int>,
 }
 
 impl server.Handler for App {
@@ -28,7 +31,11 @@ impl server.Handler for App {
         if m.id == 1 { return server.text(200, "ok") }
         if m.id == 2 { return server.response(200, "application/octet-stream", req.body) }
         if m.id == 3 {
-          io.sleep_ms(300)
+          self.entered.store(1)
+          for i in 0..2000 {
+            if self.released.load() == 1 { break }
+            io.sleep_ms(5)
+          }
           return server.text(200, "slow done")
         }
         if m.id == 4 {
@@ -129,7 +136,7 @@ fn header_of(raw: view String, name: Text) -> String {
   return String.from("(absent)")
 }
 
-fn client(port: Int, stop: server.Stop) -> List<String> {
+fn client(port: Int, stop: server.Stop, app: Shared<App>) -> List<String> {
   var out = List<String>.new()
   let a = net.address("127.0.0.1", port).unwrap()
   let none = List<(String, String)>.new()
@@ -212,8 +219,13 @@ fn client(port: Int, stop: server.Stop) -> List<String> {
   let a3 = net.address("127.0.0.1", port).unwrap()
   var slow = net.connect(a3).unwrap()
   let w3 = net.write(slow, "GET /slow HTTP/1.1\r\nHost: h\r\n\r\n")
-  io.sleep_ms(100)
+  // no sleep can tell when the server has the request: the route says so itself
+  for i in 0..2000 {
+    if app.get().entered.load() == 1 { break }
+    io.sleep_ms(5)
+  }
   stop.request()
+  app.get().released.store(1)
   var answer = String.new()
   while true {
     match net.read(slow, 4096) {
@@ -237,13 +249,14 @@ fn main() {
   cfg.read_timeout_ms = 400
   cfg.idle_timeout_ms = 400
   cfg.max_requests = 3
-  let app = Shared.new(App { hits: Atomic<Int>.new(0) })
+  let app = Shared.new(App { hits: Atomic<Int>.new(0), entered: Atomic<Int>.new(0), released: Atomic<Int>.new(0) })
   let probe = app.clone()
   var report = List<String>.new()
   var summary = server.Summary { connections: 0, requests: 0, per_worker: List<Int>.new() }
   scope {
     let s = stop.share()
-    let h = spawn move || client(port, move s)
+    let gate = app.clone()
+    let h = spawn move || client(port, move s, move gate)
     summary = server.serve(l, move app, cfg, stop)
     match h.join() {
       Ok(r) => { report = move r }

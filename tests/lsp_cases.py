@@ -76,6 +76,15 @@ class Client:
             if ('"id":%d,' % i) in m or m.endswith('"id":%d}' % i):
                 return m
 
+    def notify_together(self, method, several):
+        """Notifications in one write: no pause of this process falls between them."""
+        data = b""
+        for params in several:
+            body = ('{"jsonrpc":"2.0","method":"%s","params":%s}' % (method, params)).encode()
+            data += b"Content-Length: %d\r\n\r\n" % len(body) + body
+        self.p.stdin.write(data)
+        self.p.stdin.flush()
+
     def notify(self, method, params):
         self.send('{"jsonrpc":"2.0","method":"%s","params":%s}' % (method, params))
 
@@ -575,10 +584,13 @@ def incremental_changes_are_applied_and_diagnostics_are_debounced():
     before = c.diags_seen
     last = len(text.split("\n")) - 1
     col = 0
+    changes = []
     for chunk in ["fn ", "extra", "() ", "{ ", "}"]:
-        c.notify("textDocument/didChange", '{"textDocument":{"uri":"%s","version":3},"contentChanges":[{"range":{"start":{"line":%d,"character":%d},"end":{"line":%d,"character":%d}},"text":"%s"}]}'
-                 % (uri, last, col, last, col, chunk))
+        changes.append('{"textDocument":{"uri":"%s","version":3},"contentChanges":[{"range":{"start":{"line":%d,"character":%d},"end":{"line":%d,"character":%d}},"text":"%s"}]}'
+                       % (uri, last, col, last, col, chunk))
         col += len(chunk)
+    # the debounce is 60 ms here: typed one write at a time, a stalled client would get two publications
+    c.notify_together("textDocument/didChange", changes)
     d = c.diagnostics()
     check('"diagnostics":[]' in d, d)
     check(c.diags_seen == before + 1, f"{c.diags_seen} publications, want {before + 1}")
