@@ -12,7 +12,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   not, `check` now says so with the line instead of `lower: unsupported: a value of type ?`.
 - Fixed: the GitHub Actions workflow of `yerux new --template` installed Yerux 2.1.2; it now installs the version of the
   compiler that writes it, and the README names it.
-- The framework templates of `yerux new` pin Yoke, Yawl, Yurt, Yarrow and Yonder `v1.0.0`.
+- The framework templates of `yerux new` pin Yoke, Yawl, Yurt, Yarrow and Yonder `v1.1.0`.
 - Fixed: `yerux new NAME --template KIND` with a name without a directory part failed with `create directory: empty
   path`, for every template.
 - Experimental: the compiler itself runs on macOS on Apple Silicon (`check`, `build`, `run`, `test`), built from Linux
