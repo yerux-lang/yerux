@@ -59,7 +59,7 @@ if "$driver" build "$tmp/invalid.yx" 2>"$tmp/invalid.err"; then
   printf 'selfhost driver accepted invalid syntax\n' >&2
   exit 1
 fi
-grep -qE 'parsing .*invalid.yx' "$tmp/invalid.err"
+grep -qE -- '--> .*invalid\.yx:[0-9]+:[0-9]+' "$tmp/invalid.err"
 printf 'existing output\n' | cmp - "$tmp/invalid"
 printf 'import absent\nfn main() {}\n' >"$tmp/missing.yx"
 if "$driver" build "$tmp/missing.yx" 2>"$tmp/missing.err"; then

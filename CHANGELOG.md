@@ -4,6 +4,12 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Diagnostics: an or-pattern whose alternatives bind different names is drawn at its first alternative and says
+  which names differ; a generic variant that cannot be inferred (`Ok(0)`, `Err(..)`) is underlined whole, not at its
+  argument; an error on an interpolated literal underlines the literal; a rejected program no longer ends with a
+  `yerux-self: parsing <file>: exit code 1` line.
+- Tests: `run_all.sh` compares the text of every `e####` diagnostic (it only checked the rejection), and rebuilds, or
+  refuses to use, a `target/selfhost-native` older than the compiler sources.
 - `check` refuses `x[from..to]` on what is not an array, a `List` or a slice (a `String`, a `Text`, a number, a
   struct): `print(s[0..1])` passed `check` and the build stopped in `lower` ("a generic instantiation with ?"). For a
   `String`, `s.slice(from, to)` gives the bytes as a new one.

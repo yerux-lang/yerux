@@ -183,10 +183,10 @@ fn front_stage(program: view String, args: view List<String>, step: view String,
         }
       }
       if errors > diagnostic.MAX_ERRORS { io.eprintln("\n... and {errors - diagnostic.MAX_ERRORS} more errors") }
-      if drawn {}
-      else if output.stdout.len() > 0 { let _written = io.write_stderr(output.stdout) }
+      if !drawn && output.stdout.len() > 0 { let _written = io.write_stderr(output.stdout) }
       if output.status.signal != 0 { report(step, "signal {output.status.signal}") }
-      else { report(step, "exit code {output.status.code}") }
+      // a rejection that has been drawn needs no line about the stage that found it
+      else if !drawn || output.status.code != 1 { report(step, "exit code {output.status.code}") }
       return None
     }
   }

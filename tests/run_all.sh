@@ -49,12 +49,9 @@ while [ $# -gt 0 ]; do
   shift
 done
 T_START=$SECONDS
-if [ -z "${YERUX_BIN:-}" ] && [ ! -x "$ROOT/target/selfhost-native/yerux-self" ]; then
-  # first run: build the native selfhost from the signed seed (no external compiler or system compiler)
-  echo "building target/selfhost-native (first run)"
-  bash "$ROOT/tools/native_from_seed.sh" "$ROOT/target/selfhost-native" >/dev/null 2>&1 \
-    || { echo "tools/native_from_seed.sh failed (run it by hand to see why, or set YERUX_BIN)"; exit 2; }
-fi
+# the native selfhost: built from the signed seed when missing, rebuilt (or refused) when the sources are newer
+. "$ROOT/tests/native_bin.sh"
+native_check || exit 2
 YERUX_BIN="${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}"
 Y="$(command -v "$YERUX_BIN" 2>/dev/null || realpath "$YERUX_BIN" 2>/dev/null || echo "$YERUX_BIN")"
 [ -x "$Y" ] || { echo "YERUX_BIN is not executable: $YERUX_BIN (build it: tools/native_from_seed.sh target/selfhost-native)"; exit 2; }
