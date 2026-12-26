@@ -86,6 +86,8 @@ struct Asm {
   lib: Bool,
   // Linux: whether another thread may exist that could wake a sleeper
   spawns: Bool,
+  // macOS: whether the function being emitted is reached from `main` in a program where no thread can exist
+  quiet: Bool,
 }
 
 fn le(out: mut List<UInt8>, value: Int, size: Int) {
@@ -1892,7 +1894,9 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
     Atomic => { atomic(a, i) }
     Thread => {
       // With one thread only, sleeping on a word that still holds the value would never end
-      let alone = if a.macos { !a.threaded } else { !a.spawns }
+      // macOS: with no thread code at all every wait is checked; else only those `main` reaches, so that a program
+      // whose waits cannot run keeps the bytes it had
+      let alone = if a.macos { !a.threaded || a.quiet } else { !a.spawns }
       if alone && i.name == "Park" && i.args.len() == 2 {
         load(a.code, 0, i.args.at(0))
         load(a.code, 1, i.args.at(1))
@@ -2112,9 +2116,8 @@ fn has_workers(p: view ir.Program) -> Bool {
   return false
 }
 
-// As the x86-64 build decides it: a thread can exist when a function `main` reaches starts one, or a library is linked.
-fn may_spawn(p: view ir.Program) -> Bool {
-  if p.externs.len() > 0 { return true }
+// the functions `main` can reach
+fn reachable(p: view ir.Program) -> List<Bool> {
   var seen = List<Bool>.new()
   for _i in 0..p.functions.len() { seen.push(false) }
   var pending = List<Int>.new()
@@ -2127,14 +2130,30 @@ fn may_spawn(p: view ir.Program) -> Bool {
     for b in 0..p.functions.at(index).blocks.len() {
       for k in 0..p.functions.at(index).blocks.at(b).insts.len() {
         match p.functions.at(index).blocks.at(b).insts.at(k).kind {
-          Thread => {
-            let name = p.functions.at(index).blocks.at(b).insts.at(k).name.clone()
-            if name == "Start" || name == "StartRecover" { return true }
-          }
           Call | FnAddr => { pending.push(p.functions.at(index).blocks.at(b).insts.at(k).n) }
           VTable => {
             let table = p.functions.at(index).blocks.at(b).insts.at(k).n
             for t in 0..p.vtables.at(table).len() { pending.push(p.vtables.at(table).at(t)) }
+          }
+          _ => {}
+        }
+      }
+    }
+  }
+  return seen
+}
+
+// As the x86-64 build decides it: a thread can exist when a reached function starts one, or a library is linked.
+fn may_spawn(p: view ir.Program, reached: view List<Bool>) -> Bool {
+  if p.externs.len() > 0 { return true }
+  for index in 0..p.functions.len() {
+    if !reached.at(index) { continue }
+    for b in 0..p.functions.at(index).blocks.len() {
+      for k in 0..p.functions.at(index).blocks.at(b).insts.len() {
+        match p.functions.at(index).blocks.at(b).insts.at(k).kind {
+          Thread => {
+            let name = p.functions.at(index).blocks.at(b).insts.at(k).name.clone()
+            if name == "Start" || name == "StartRecover" { return true }
           }
           _ => {}
         }
@@ -2152,6 +2171,7 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
   let threaded = has_workers(p)
   let pthreads = if dynamic && threaded { p.externs.len() } else { -1 }
   if p.functions.at(p.main).params != 0 { unsupported("main with parameters") }
+  let reached = reachable(p)
   var a = Asm {
     code: List<Int>.new(), data: List<UInt8>.new(), addresses: List<Address>.new(),
     jumps: List<Jump>.new(), texts: List<Int>.new(), vtables: List<Int>.new(), labels: List<Int>.new(),
@@ -2160,7 +2180,7 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
     thread_start: -1, thread_wait: -1, thread_recover: -1, thread_double_panic: -1,
     print_lock: -1, print_unlock: -1, heap_lock: -1, heap_unlock: -1,
     threaded: threaded, pthreads: pthreads, sink: -1,
-    debug: debug && !dynamic, debug_funcs: List<dwarf.Function>.new(), macos: macos, lib: false, spawns: may_spawn(p),
+    debug: debug && !dynamic, debug_funcs: List<dwarf.Function>.new(), macos: macos, lib: false, spawns: may_spawn(p, reached), quiet: false,
   }
   if catches_panics(p) { a.sink = label(a) }
   a.data.push(10.to_uint8()) // newline
@@ -2226,7 +2246,10 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
     }
     return_to_c(a.code)
   } else { emit_exit(a.code, 0) }
-  for i in 0..p.functions.len() { function(a, p, i) }
+  for i in 0..p.functions.len() {
+    a.quiet = !a.spawns && reached.at(i)
+    function(a, p, i)
+  }
   runtime_print_int(a)
   runtime_print_bool(a)
   runtime_heap(a)
