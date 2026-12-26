@@ -152,7 +152,7 @@ for f in tests/*.yx; do
   echo "$f" >>"$T/list"
 done
 xargs -P "$(sysctl -n hw.ncpu)" -I{} bash tests/macos_selfhost.sh --one "$dir" {} <"$T/list" | tee "$T/results"
-total=$(wc -l <"$T/list")
+total=$(grep -c . "$T/list") # not wc, which pads the number on macOS
 passed=$(grep -c '^ok ' "$T/results")
 echo "macos selfhost: $total programs, $passed pass, $((total - passed)) failures; other checks failed: $fails"
 [ "$total" -gt 0 ] && [ "$passed" = "$total" ] && [ $fails = 0 ]
