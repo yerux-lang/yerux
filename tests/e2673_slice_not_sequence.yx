@@ -1,0 +1,55 @@
+// mode: check-error
+// Only an array, a `List` or a slice has `[from..to]`. Before, `check` let these through and the build stopped in
+// `lower` ("a generic instantiation with ?").
+struct P { name: String }
+
+fn make() -> String { return String.from("abc") }
+fn show(s: view String) { print(s) }
+
+fn variable() {
+  let s = make()
+  print(s[0..1])
+}
+
+fn temporary() {
+  print(make()[0..1])
+}
+
+fn interpolated(p: view P) {
+  print("<{p.name[..1]}>")
+}
+
+fn lent() {
+  show(make()[1..])
+}
+
+fn method(s: view String) {
+  print(s[0..1].eq("a"))
+}
+
+fn compared(s: view String) {
+  print(s[0..1] == "a")
+}
+
+fn kept(s: view String) {
+  let head = s[0..1]
+}
+
+fn text() {
+  let t: Text = "abc"
+  print(t[0..1])
+}
+
+fn loop_over(s: view String) {
+  for c in s[0..1] { print(c) }
+}
+
+fn number(n: Int) {
+  print(n[0..1])
+}
+
+fn structure(p: view P) {
+  print(p[0..1])
+}
+
+fn main() {}

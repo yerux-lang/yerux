@@ -1,0 +1,32 @@
+// mode: run
+// Slices of arrays and Lists where no parameter is declared: printed, interpolated, compared and looped over.
+fn make() -> List<Int> {
+  var l = List<Int>.new()
+  l.push(1)
+  l.push(2)
+  l.push(3)
+  return move l
+}
+
+fn total(xs: view [Int]) -> Int {
+  var sum = 0
+  for x in xs { sum = sum + x }
+  return sum
+}
+
+fn head<T>(x: view T) -> Int { return total(x[0..2]) }
+
+fn main() {
+  let l = make()
+  print(l[0..1])
+  print(make()[1..])
+  print("<{l[..2]}>")
+  print(l[0..2] == l[1..])
+  for x in l[1..] { print(x) }
+  print(total(l[1..]))
+  print(total(make()[..2]))
+  print(head(l))
+  let a = [4, 5, 6]
+  print(a[1..])
+  print(head(a))
+}
