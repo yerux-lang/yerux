@@ -1,0 +1,86 @@
+// mode: run
+// `?` turns any error that can be shown into the `String` error of the closure that holds it, whatever the
+// enclosing function returns, as it does in a function.
+struct Why { code: Int }
+
+impl Show for Why {
+  fn show(view self) -> String { return "why {self.code}" }
+}
+
+fn truth() -> Result<Int, Bool> { return Err(true) }
+fn number() -> Result<Int, Int> { return Err(5) }
+fn small() -> Result<Int, UInt8> { return Err((7).to_uint8()) }
+fn ratio() -> Result<Int, Float> { return Err(1.5) }
+fn letter() -> Result<Int, Char> { return Err('x') }
+fn reason() -> Result<Int, Why> { return Err(Why { code: 3 }) }
+fn fine() -> Result<Int, Bool> { return Ok(1) }
+
+fn show(found: Result<Int, String>) {
+  match found {
+    Ok(v) => { print(v) }
+    Err(e) => { print(e) }
+  }
+}
+
+// a closure in a function that returns something else
+fn inside() -> Result<Int, Bool> {
+  let run = || -> Result<Int, String> {
+    let v = truth()?
+    return Result<Int, String>.Ok(v)
+  }
+  show(run())
+  return Ok(0)
+}
+
+fn main() {
+  let a = || -> Result<Int, String> {
+    let v = truth()?
+    return Result<Int, String>.Ok(v)
+  }
+  show(a())
+  // the return type read from the `return`s
+  let b = || {
+    let v = number()?
+    return Result<Int, String>.Ok(v)
+  }
+  show(b())
+  let c = || -> Result<Int, String> {
+    let v = small()?
+    return Result<Int, String>.Ok(v)
+  }
+  show(c())
+  let d = || -> Result<Int, String> {
+    let v = ratio()?
+    return Result<Int, String>.Ok(v)
+  }
+  show(d())
+  let e = || -> Result<Int, String> {
+    let v = letter()?
+    return Result<Int, String>.Ok(v)
+  }
+  show(e())
+  // nested, and in a closure lent to a lock
+  let lock = Locked<Int>.new(0)
+  let held = lock.with(|n| -> Result<Int, String> {
+    let inner = || -> Result<Int, String> {
+      let v = reason()?
+      return Result<Int, String>.Ok(v)
+    }
+    show(inner())
+    let one = fine()?
+    return Result<Int, String>.Ok(one)
+  })
+  show(move held)
+  // on a thread of its own
+  scope {
+    let h = spawn move || {
+      let v = truth()?
+      return Result<Int, String>.Ok(v)
+    }
+    match h.join() {
+      Ok(found) => { show(move found) }
+      Err(_) => { print("panicked") }
+    }
+  }
+  let _ = inside()
+}
