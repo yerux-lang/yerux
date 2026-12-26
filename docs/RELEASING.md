@@ -257,3 +257,9 @@ a URL with the same GitHub Releases layout. A direct archive URL can be
 supplied with `YERUX_URL`. Keep the release archive filename and its
 `.sha256` sidecar, or supply the version with `YERUX_VERSION` for a
 renamed archive and a trusted digest with `YERUX_SHA256`.
+
+## macOS arm64 archive (experimental, not published)
+
+A tag also runs the jobs `macos-build` and `macos-smoke`: the archive `yerux-self-VERSION-macos-arm64.tar.gz` is built
+on Linux, installed and used on a macOS runner, and kept as the workflow artifact `yerux-self-macos-arm64`. The job
+`release` does not attach it; see [DESIGN-MACOS.md](DESIGN-MACOS.md).

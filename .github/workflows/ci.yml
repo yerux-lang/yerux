@@ -118,6 +118,8 @@ jobs:
       - run: bash tests/macho.sh --build "$PWD/target/macos-programs"
       # the compiler itself for macOS, for macos-arm64-selfhost
       - run: bash tests/macos_selfhost.sh --build "$PWD/target/macos-selfhost"
+      # the release archive, installed by macos-arm64-selfhost
+      - run: YERUX_MACOS_BIN="$PWD/target/macos-selfhost/bin" bash tools/build_release_macos.sh target/macos-selfhost/dist
       - uses: actions/upload-artifact@v4
         with:
           name: macos-arm64-programs
@@ -154,6 +156,8 @@ jobs:
           path: compiler
       - name: Check, build, run and test programs with the compiler on macOS
         run: bash tests/macos_selfhost.sh compiler
+      - name: Install the release archive and use it
+        run: bash tests/install_macos_release.sh compiler/dist
   windows-selfhost-bundle:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

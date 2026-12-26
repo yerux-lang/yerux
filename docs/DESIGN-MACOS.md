@@ -122,8 +122,14 @@ their input, so their images ask for a main thread stack of 256 MiB (`LC_MAIN`).
 (tests/macos_selfhost.sh) builds and runs the programs of tests/ with that compiler and compares them with
 tests/expected, compares the diagnostics of the `e*` programs with those of the Linux compiler, and runs `new`, `check`,
 `build`, `run`, `test` and `fmt` on a new project. tests/macos_selfhost.skip lists the programs that assume Linux.
-There is no installer or release archive yet, the compiler has not been asked to rebuild itself there, and `lsp` and
-Git dependencies have not been tried.
+The compiler has not been asked to rebuild itself there, and `lsp` and remote Git dependencies have not been tried.
+
+**Archive and installer.** `tools/build_release_macos.sh` packs `yerux-self-VERSION-macos-arm64.tar.gz` on Linux, and
+`install.sh` installs it on Apple Silicon, from the unpacked archive or by downloading it (it verifies the SHA-256 and
+removes the quarantine attribute; the programs are signed ad hoc, not notarized). The release workflow builds and tries
+the archive in `macos-build` and `macos-smoke` and keeps it as the workflow artifact `yerux-self-macos-arm64`: it is
+not published. To publish it, add its two files to the `gh release create` of the job `release` and make that job need
+`macos-smoke`.
 
 **Checks.** `tests/macho_check.py` verifies layout, load commands, imports and every signature hash. With
 `qemu-aarch64`, `tests/macho_run.py` moves the segments into a Linux executable whose stand-ins for `libSystem` follow
@@ -140,7 +146,7 @@ table there. That finds mistakes in the emitted code, not wrong assumptions abou
 | 3 | directory listing, processes, the rest of `fs`, `std.env.current_exe` | done: `tests/macos_process.list`, `tests/macos_runtime.list` |
 | 4 | threads, locks, channels | done: `tests/macos_threads.list` passed 20 times each on a `macos-15` runner |
 | 5 | `net`, `extern` and `link`, `std.sql` | done: `tests/macos_net.list`, `tests/macos_ffi.list`, `tests/macos_sql.list` |
-| 6 | the compiler itself as a macOS binary, installer, release archive; DWARF/dSYM | it rebuilds itself on the runner (today: the compiler runs there; nothing else of this row) |
+| 6 | the compiler itself as a macOS binary, installer, release archive; DWARF/dSYM | it rebuilds itself on the runner (today: the compiler runs there; archive and installer built, not published; no DWARF) |
 
 Changes to the shared generator must keep the Linux and Windows output identical byte for byte; compare the binaries
 before and after.

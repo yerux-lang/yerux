@@ -52,12 +52,8 @@ if [ "$1" = --build ]; then
   Y=$3
   if [ -z "$Y" ]; then source "$ROOT/tests/native_bin.sh"; Y=$(native_bin); fi
   source selfhost/bootstrap.sh
-  mkdir -p "$dir/bin" "$dir/linux"
-  cp -R "$(dirname "$Y")/runtime" "$dir/bin/runtime"
-  for stage in "${native_install_stages[@]}"; do
-    echo "building $stage for macos-arm64"
-    YERUX_SELFHOST_STAGE_STACK=1 "$Y" build "selfhost/$stage.yx" --target macos-arm64 -o "$dir/bin/$stage"
-  done
+  mkdir -p "$dir/linux"
+  build_macos_installation "$Y" "$dir/bin"
   for f in tests/e[0-9]*.yx; do
     name=$(basename "$f" .yx)
     code=0; "$Y" check "$f" >/dev/null 2>"$dir/linux/$name.raw" || code=$?
@@ -126,6 +122,7 @@ fails=0
 fail() { echo "FAIL: $*"; fails=$((fails+1)); }
 source selfhost/binary-seed.sh
 for stage in "${native_install_stages[@]}"; do
+  [ "$stage" = native ] && continue
   chmod +x "$B/$stage" # artifacts do not keep permissions
   codesign --verify --strict "$B/$stage" || fail "signature of $stage"
 done
@@ -140,6 +137,9 @@ done
 mkdir "$T/project"
 project "$Y" "$T/project" >"$T/project.out"
 cmp -s "$T/project.out" "$dir/linux/project.out" || { fail "project commands"; diff "$dir/linux/project.out" "$T/project.out"; }
+
+# `new` and every template that builds without the network
+YERUX_BIN="$Y" bash tests/tool_new.sh || fail "new and its templates"
 
 : >"$T/list"
 for f in tests/*.yx; do

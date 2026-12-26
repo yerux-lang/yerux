@@ -19,7 +19,8 @@ Run from an unpacked release or pipe the script to sh to download a release.
 YERUX_VERSION selects a stable release or release candidate (e.g. 1.0.0-rc1).
 The default is the latest stable release.
 
-yerux and yerux-self select the native selfhost driver on Linux x86-64 and AArch64.
+yerux and yerux-self select the native selfhost driver on Linux x86-64 and AArch64, and on macOS on Apple Silicon
+(experimental).
 YERUX_URL and YERUX_SHA256 select and pin a release archive.
 For historical releases on x86-64, the installer can use their signed seed:
   YERUX_SEED_URL              the seed archive (its signature is at the same URL + .sig)
@@ -80,6 +81,17 @@ if [ "$fancy" = 1 ]; then
   printf '  %s ╳ %s  %sownership, borrow checking, native code%s\n\n' "$bl" "$z" "$d" "$z"
 fi
 
+# macOS has no `mv -T`, `ln -T` nor, on every version, sha256sum
+os="$(uname -s)"
+no_target_dir=-T
+if [ "$os" = Darwin ]; then no_target_dir=; fi
+
+sha256_check() { # reads "HASH  FILE" rows
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -
+  else shasum -a 256 -c -
+  fi
+}
+
 tmp=
 candidate=
 formatter_candidate=
@@ -89,7 +101,7 @@ cleanup() {
   if [ -n "$selfhost_staged" ]; then rm -rf -- "$selfhost_staged"; fi
   if [ -n "$selfhost_previous" ]; then
     if [ -d "$selfhost_previous/installation" ] && [ ! -e "$prefix/lib/yerux-self" ]; then
-      mv -T -- "$selfhost_previous/installation" "$prefix/lib/yerux-self"
+      mv $no_target_dir -- "$selfhost_previous/installation" "$prefix/lib/yerux-self"
     fi
     rm -rf -- "$selfhost_previous"
   fi
@@ -137,6 +149,10 @@ publish_selfhost() {
   install_version=$1
   [ -x "$selfhost_staged/yerux-self" ] && [ -s "$selfhost_staged/runtime/native-library.ast" ] ||
     die "incomplete selfhost installation"
+  # an archive saved by a browser is quarantined, and the programs are signed ad hoc only
+  if [ "$os" = Darwin ] && command -v xattr >/dev/null 2>&1; then
+    xattr -dr com.apple.quarantine "$selfhost_staged" 2>/dev/null || :
+  fi
   reported="$("$selfhost_staged/yerux-self" --version)" || die "the installed yerux-self does not run"
   if [ "${2:-}" = archive ] && [ "$reported" != "yerux-self $install_version" ]; then
     die "binary reports '$reported', expected 'yerux-self $install_version'"
@@ -157,12 +173,12 @@ publish_selfhost() {
       [ -f "$installed/runtime/native-library.ast" ] ||
       die "$installed exists and is not a yerux-self installation: move it away"
     selfhost_previous="$(mktemp -d "$prefix/lib/.yerux-self-previous.XXXXXX")"
-    mv -T -- "$installed" "$selfhost_previous/installation"
+    mv $no_target_dir -- "$installed" "$selfhost_previous/installation"
   fi
-  mv -T -- "$selfhost_staged" "$installed"
+  mv $no_target_dir -- "$selfhost_staged" "$installed"
   selfhost_staged=
   for link_name in yerux-self yerux; do
-    ln -sfnT ../lib/yerux-self/yerux-self "$prefix/bin/$link_name"
+    ln -sfn $no_target_dir ../lib/yerux-self/yerux-self "$prefix/bin/$link_name"
   done
   printf '%s%s%s installed selfhost Yerux %s to %s/bin/yerux\n' "$g" "$ok" "$z" "$install_version" "$prefix"
   path_hint
@@ -261,11 +277,12 @@ install_selfhost() {
     prepare_selfhost_installation
     cp -R -- "$here/bin/." "$selfhost_staged/"
   else
-    [ "$(uname -s)" = Linux ] || die "release downloads require Linux"
-    case "$(uname -m)" in
-      x86_64|amd64) arch=x86_64 ;;
-      aarch64|arm64) arch=aarch64 ;;
-      *) die "unsupported CPU architecture: $(uname -m)" ;;
+    case "$os $(uname -m)" in
+      'Linux x86_64'|'Linux amd64') system=linux; arch=x86_64 ;;
+      'Linux aarch64'|'Linux arm64') system=linux; arch=aarch64 ;;
+      'Darwin arm64') system=macos; arch=arm64 ;;
+      Linux*) die "unsupported CPU architecture: $(uname -m)" ;;
+      *) die "release downloads require Linux, or macOS on Apple Silicon" ;;
     esac
     base="${YERUX_RELEASE_BASE_URL:-https://github.com/yerux-lang/yerux/releases}"
     base="${base%/}"
@@ -274,19 +291,22 @@ install_selfhost() {
     if [ -n "$url" ] && [ -z "$version" ]; then
       version="${url##*/}"
       version="${version#yerux-self-}"
-      version="${version%-linux-$arch.tar.gz}"
+      version="${version%-$system-$arch.tar.gz}"
     elif [ -z "$version" ]; then
       version="$(curl -fsSL "$base/latest/download/VERSION")" || die "could not read the latest version from $base"
     fi
     version="${version#v}"
     check_version "$version"
-    name="yerux-self-$version-linux-$arch"
+    name="yerux-self-$version-$system-$arch"
     archive="$name.tar.gz"
     tmp="$(mktemp -d)"
     checksum_status=0
     if [ -z "${YERUX_SHA256:-}" ]; then
       checksum_http="$(curl -fsL -w '%{http_code}' "${url:-$base/download/v$version/$archive}.sha256" -o "$tmp/checksum")" ||
         checksum_status=$?
+      if [ "$checksum_http" = 404 ] && [ -z "$url" ] && [ "$system" = macos ]; then
+        die "yerux $version publishes no macOS archive"
+      fi
       if [ "$checksum_http" = 404 ] && [ -z "$url" ] && [ "$arch" = x86_64 ]; then
         YERUX_VERSION="$version" install_signed_seed
         return
@@ -308,6 +328,10 @@ install_selfhost() {
   publish_selfhost "$version" archive
 }
 
+verify_sha256() { # hash, file in $tmp
+  (cd "$tmp" && printf '%s  %s\n' "$1" "$2" | sha256_check >/dev/null)
+}
+
 fetch_release_archive() {
   release_url="$1"
   release_archive="$2"
@@ -322,7 +346,7 @@ fetch_release_archive() {
   case "$hash" in *[!0-9a-fA-F]*) die "invalid SHA-256" ;; esac
   run "Downloading $release_archive" curl -fsSL "$release_url" -o "$tmp/$release_archive" ||
     die "download failed: $release_url"
-  run "Verifying SHA-256" sh -c 'cd "$1" && printf "%s  %s\n" "$2" "$3" | sha256sum -c - >/dev/null' _ "$tmp" "$hash" "$release_archive" ||
+  run "Verifying SHA-256" verify_sha256 "$hash" "$release_archive" ||
     die "checksum mismatch for $release_archive"
 }
 
