@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Experimental: the compiler itself runs on macOS on Apple Silicon (`check`, `build`, `run`, `test`), built from Linux
+  with `--target macos-arm64` (job macos-arm64-selfhost). There is no release archive for macOS yet.
+
 ## 3.6.0
 
 - Experimental: `--target macos-arm64` now builds programs with threads, locks, channels and `parallel for` (tested on
