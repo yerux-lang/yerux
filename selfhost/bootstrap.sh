@@ -70,8 +70,8 @@ bootstrap_binary_seed_aarch64() {
     seed_fail 'cannot run the x86-64 seed here: install qemu-user-static (binfmt_misc)'; return 1; }
   prepare_selfhost_runtime "$work/first" && prepare_selfhost_runtime "$work/rebuilt" || return 1
   cp -- "$work/seed/runtime/native-library.ast" "$work/first/runtime/"
-  for stage in "${native_install_stages[@]}"; do
-    [[ $stage == native ]] && continue
+  # only what compiling a program takes: every emulated stage costs minutes
+  for stage in lexer parser resolve lower a64 yerux-self; do
     echo "first pass (emulated seed): $stage" >&2
     YERUX_SELFHOST_STAGE_STACK=1 "$work/seed/yerux-self" build "selfhost/$stage.yx" \
       --target aarch64 --runtime "$work/first/runtime" -o "$work/first/$stage" || return 1

@@ -82,6 +82,8 @@ jobs:
       - run: tests/ci.sh
         env:
           YERUX_CI_PREBUILT: "1"
+          JOBS: "4" # the runner has 4 CPUs; run_all.sh would take a third of them, a choice for a shared machine
+          RUN_ALL_LIVE: "1"
   selfhost-elf:
     runs-on: ubuntu-24.04
     timeout-minutes: 45

@@ -76,6 +76,7 @@ fi
 LOAD="$(cut -d' ' -f1 /proc/loadavg 2>/dev/null || echo 0)"
 TO="$(awk -v l="$LOAD" -v n="$NCPU" 'BEGIN { f = l / n; if (f < 1) f = 1; printf "%d", 30 * f + 0.999 }')"
 export Y EXP RES TO BLESS ROOT
+[ -z "${RUN_ALL_LIVE:-}" ] || export RUN_ALL_LIVE
 
 matches() { # name -> 0 when no pattern is given or one matches
   [ ${#PATS[@]} -eq 0 ] && return 0
@@ -243,7 +244,13 @@ echo "run_all: ${#progs[@]} programs + ${#aux[@]} scripts, $JOBS jobs, timeout $
   for f in "${progs[@]}"; do printf 'P\t%s\n' "$f"; done
 } | xargs -d '\n' -P "$JOBS" -I{} bash -c '
   IFS=$'"'"'\t'"'"' read -r kind a b <<<"$1"
-  if [ "$kind" = A ]; then env -u Y -u YERUX_SELFHOST -u YERUX_RUNTIME -u YERUX_BIN tests/run_aux.sh "$a" bash -c "$b"; else tests/run_one.sh "$a"; fi' _ {}
+  if [ "$kind" = A ]; then env -u Y -u YERUX_SELFHOST -u YERUX_RUNTIME -u YERUX_BIN tests/run_aux.sh "$a" bash -c "$b"; n="aux_$a"; else tests/run_one.sh "$a"; n=$(basename "$a" .yx); fi
+  # RUN_ALL_LIVE=1: a line per finished item, and the log of a failed one at once (a CI job that is cut off keeps them)
+  if [ "${RUN_ALL_LIVE:-0}" = 1 ] && [ -f "$RES/$n.fails" ]; then
+    k=$(cat "$RES/$n.fails")
+    echo "live: $n $(($(cat "$RES/$n.secs") / 1000))s fails=$k"
+    if [ "$k" != 0 ] && [ -s "$RES/$n.log" ]; then tail -n 40 "$RES/$n.log" | sed "s/^/live-log $n: /"; fi
+  fi' _ {}
 
 # ---- report (fixed order) ----
 echo
