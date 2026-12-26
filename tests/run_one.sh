@@ -5,6 +5,7 @@
 # A run that hits the timeout is repeated once with twice the time (only timeouts; a real wrong answer is never
 # retried), so machine load does not turn a slow run into a failure but a hang still fails.
 f="$1"
+source tests/aarch64_lib.sh
 name="$(basename "$f" .yx)"
 T="$(mktemp -d /tmp/yerux_one.XXXXXX)"
 trap 'rm -rf "$T"' EXIT
@@ -68,10 +69,10 @@ else
     if [ -f "$EXP/$name.stderr" ]; then cp "$T/stderr" "$EXP/$name.stderr"; fi
   elif [ ! -f "$EXP/$name.out" ] || [ ! -f "$EXP/$name.code" ]; then
     n_res=NOGOLD
-  elif ! cmp -s "$T/stdout" "$EXP/$name.out" || [ "$CODE" != "$(cat "$EXP/$name.code")" ]; then
+  elif ! same_output "$EXP/$name.out" "$T/stdout" || [ "$CODE" != "$(cat "$EXP/$name.code")" ]; then
     n_res=FAIL; { echo "== $name: native differs from golden (code $CODE)"; diff "$EXP/$name.out" "$T/stdout" | head -n 6; } >>"$LOG"
   fi
-  if [ -f "$EXP/$name.stderr" ] && ! cmp -s "$T/stderr" "$EXP/$name.stderr"; then
+  if [ -f "$EXP/$name.stderr" ] && ! same_output "$EXP/$name.stderr" "$T/stderr"; then
     n_res=FAIL; { echo "== $name: native stderr differs from golden"; diff "$EXP/$name.stderr" "$T/stderr" | head -n 6; } >>"$LOG"
   fi
 fi

@@ -6,7 +6,10 @@ Y="${YERUX_BIN:-$PWD/target/selfhost-native/yerux-self}"
 root=examples/real/http
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-for backend in native plain; do
+# --native-debug-alloc is x86-64 only: elsewhere the plain build is what there is to check.
+backends="native plain"
+[ "$(uname -m)" = x86_64 ] || backends=plain
+for backend in $backends; do
   for app in server client; do
     exe="$tmp/$app"
     case "$backend" in
@@ -19,4 +22,4 @@ for backend in native plain; do
   python3 tests/net_http.py "$tmp/server" "$tmp/client" "$root/public/index.html" "${flags[@]}" >"$tmp/out"
   diff -u tests/expected/http_loopback.out "$tmp/out"
 done
-echo "HTTP loopback checks passed (native, with allocation tracking)"
+echo "HTTP loopback checks passed ($backends)"

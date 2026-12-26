@@ -14,6 +14,9 @@ rounds="${1:-${CONC_STRESS_ROUNDS:-30}}"
 tmp="$(mktemp -d /tmp/yerux_conc_stress.XXXXXX)"
 trap 'rm -rf "$tmp"' EXIT
 command -v taskset >/dev/null || { echo "conc_stress: taskset is required" >&2; exit 2; }
+# --native-debug-alloc is x86-64 only: elsewhere results and hangs are still checked, leaks are not.
+debug=(--native-debug-alloc); leaks=1
+[ "$(uname -m)" = x86_64 ] || { debug=(); leaks=0; }
 
 count=0
 for source in tests/conc_*.yx tests/concurrency*.yx; do
@@ -23,13 +26,13 @@ for source in tests/conc_*.yx tests/concurrency*.yx; do
   [ -f "tests/expected/$name.code" ] && code="$(<"tests/expected/$name.code")"
   # a fatal panic ends the process at once, unjoined workers included: those fixtures have no stable schedule to stress
   [ "$code" = 101 ] && continue
-  "$y" build "$source" --native-debug-alloc -o "$tmp/$name" >/dev/null 2>"$tmp/build.err" \
+  "$y" build "$source" ${debug[@]+"${debug[@]}"} -o "$tmp/$name" >/dev/null 2>"$tmp/build.err" \
     || { echo "FAIL $name: build"; head -n 5 "$tmp/build.err"; exit 1; }
-  python3 -I - "$tmp/$name" "tests/expected/$name.out" "$code" "$rounds" "$name" <<'PY'
+  python3 -I - "$tmp/$name" "tests/expected/$name.out" "$code" "$rounds" "$name" "$leaks" <<'PY'
 import subprocess, sys
 from pathlib import Path
 
-exe, golden, code, rounds, name = sys.argv[1:]
+exe, golden, code, rounds, name, leaks = sys.argv[1:]
 expected = Path(golden).read_bytes()
 code = int(code)
 schedules = [[], ["taskset", "-c", "0"], ["taskset", "-c", "0,1"]]
@@ -42,7 +45,7 @@ for round_ in range(int(rounds)):
         except subprocess.TimeoutExpired:
             raise SystemExit(f"FAIL {name}: hang (30 s) in round {round_ + 1}, {label}")
         seen.add(run.stdout)
-        leaked = code == 0 and b"live: 0" not in run.stderr.splitlines()
+        leaked = leaks == "1" and code == 0 and b"live: 0" not in run.stderr.splitlines()
         if run.returncode != code or run.stdout != expected or leaked:
             raise SystemExit(
                 f"FAIL {name}: round {round_ + 1}, {label}: exit {run.returncode} (want {code}), "

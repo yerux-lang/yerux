@@ -109,8 +109,8 @@ done
 AUX=(
   "fuzz_compile|python3 tests/fuzz/fuzz_compile.py --cases 600 --timeout 1.5"
   "fuzz_optimizer|python3 tools/fuzz/fuzz_optimizer.py --seed 310064 --count 16"
-  "mutate_compile|python3 tests/fuzz/mutate_compile.py --cases 250 --timeout 10 -j 4"
-  "diagnostic_location|python3 tests/fuzz/diagnostic_location.py -j 4"
+  'mutate_compile|python3 tests/fuzz/mutate_compile.py --cases 250 --timeout "${MUTATE_TIMEOUT:-10}" -j 4'
+  'diagnostic_location|python3 tests/fuzz/diagnostic_location.py -j 4 --timeout "${DIAG_TIMEOUT:-30}"'
   "runtime_hostile|bash tests/runtime_hostile.sh"
   "const_time|bash tests/const_time.sh"
   "run_aux_retry|bash tests/run_aux_retry.sh"
@@ -234,6 +234,28 @@ if [ "$BLESS" = 0 ]; then
     elif [ "$FAST" = 1 ] && [[ "$FAST_AUX" != *" $n "* ]]; then continue; fi
     aux+=("$a")
   done
+fi
+
+# Linux AArch64: leave out what the backend cannot do (tests/aarch64.skip, with the reasons) and give the compiler
+# fuzzers more time (the slowest compile-time evaluation takes 7 s alone on x86-64).
+source tests/aarch64_lib.sh
+if arm_linux; then
+  export MUTATE_TIMEOUT="${MUTATE_TIMEOUT:-30}" DIAG_TIMEOUT="${DIAG_TIMEOUT:-90}"
+  if [ "${RUN_ALL_ARM_ALL:-0}" != 1 ]; then
+    skipped() { grep -q "^$1|$2|" tests/aarch64.skip; }
+    keep=()
+    for f in "${progs[@]}"; do
+      n="$(basename "$f" .yx)"
+      if skipped program "$n"; then echo "skip on AArch64: $(grep "^program|$n|" tests/aarch64.skip)"; else keep+=("$f"); fi
+    done
+    progs=(${keep[@]+"${keep[@]}"})
+    keep=()
+    for a in ${aux[@]+"${aux[@]}"}; do
+      n="${a%%|*}"
+      if skipped script "$n"; then echo "skip on AArch64: $(grep "^script|$n|" tests/aarch64.skip)"; else keep+=("$a"); fi
+    done
+    aux=(${keep[@]+"${keep[@]}"})
+  fi
 fi
 
 echo "run_all: ${#progs[@]} programs + ${#aux[@]} scripts, $JOBS jobs, timeout ${TO}s (load $LOAD on $NCPU CPUs)$([ "$FAST" = 1 ] && echo ', --fast')"

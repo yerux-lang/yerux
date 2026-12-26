@@ -2,6 +2,8 @@
 # Oversized and unreadable sources end in a diagnostic with a location (exit 1), never in a crash, a hang
 # or unbounded memory.
 set -euo pipefail
+# a check that fails without a message of its own (grep, a time limit) still says where
+trap 'echo "FAIL line $LINENO: $BASH_COMMAND (exit $?)" >&2' ERR
 cd "$(dirname "$0")/.."
 source "$(dirname "$0")/native_bin.sh"; Y=$(ROOT=$PWD native_bin) || exit 2
 tmp="$(mktemp -d /tmp/yerux-hostile.XXXXXX)"

@@ -16,6 +16,7 @@ BLESS=0; [ "${1:-}" = "--bless" ] && BLESS=1
 [ $BLESS -eq 1 ] && { echo "panic_trace: --bless needs a backend that prints the backtrace (the goldens come from the historical runtime)"; exit 2; }
 TMP="$(mktemp -d /tmp/yerux_trace.XXXXXX)"; trap 'rm -rf "$TMP"' EXIT
 export LC_ALL=C
+source tests/aarch64_lib.sh
 fails=0
 note() { echo "$@"; fails=$((fails+1)); }
 
@@ -39,17 +40,17 @@ for src in tests/panic_trace/*.yx; do
   else
     # GAP: the selfhost native image prints the position but not the `stack backtrace:` of YERUX_BACKTRACE=1.
     # PANIC_TRACE_BACKTRACE=1 turns the strict comparison with the golden back on.
-    cmp -s "$TMP/err" "$TMP/gold_head" || { note "FAIL $name: stderr with YERUX_BACKTRACE=1 differs from the position lines"; diff "$TMP/gold_head" "$TMP/err" | head -n 6; }
+    same_output "$TMP/gold_head" "$TMP/err" || { note "FAIL $name: stderr with YERUX_BACKTRACE=1 differs from the position lines"; diff "$TMP/gold_head" "$TMP/err" | head -n 6; }
   fi
   run "$TMP/d"
-  cmp -s "$TMP/err" "$TMP/gold_head" || { note "FAIL $name: stderr without the variable"; diff "$TMP/gold_head" "$TMP/err" | head -n 6; }
+  same_output "$TMP/gold_head" "$TMP/err" || { note "FAIL $name: stderr without the variable"; diff "$TMP/gold_head" "$TMP/err" | head -n 6; }
   run "$TMP/d" YERUX_BACKTRACE=0
-  cmp -s "$TMP/err" "$TMP/gold_head" || note "FAIL $name: YERUX_BACKTRACE=0 still prints"
+  same_output "$TMP/gold_head" "$TMP/err" || note "FAIL $name: YERUX_BACKTRACE=0 still prints"
   # the optimised build keeps every position
   "$Y" build "$src" -o "$TMP/r" >/dev/null 2>"$TMP/e" || { note "FAIL $name: release build"; continue; }
   run "$TMP/r"
   [ $rc -eq 101 ] || note "FAIL $name: release exit code $rc"
-  cmp -s "$TMP/err" "$TMP/gold_head" || { note "FAIL $name: release location differs"; diff "$TMP/gold_head" "$TMP/err" | head -n 6; }
+  same_output "$TMP/gold_head" "$TMP/err" || { note "FAIL $name: release location differs"; diff "$TMP/gold_head" "$TMP/err" | head -n 6; }
 done
 [ $fails -eq 0 ] && echo "panic_trace: ok" || echo "panic_trace: $fails failure(s)"
 exit $((fails != 0))
