@@ -1,5 +1,5 @@
 // COMPATIBILITY.md section 10 item 1: user `impl Drop` runs (the native build) and fs.File closes itself
-// (no explicit fs.close). Counts open descriptors through /proc/self/fd.
+// (no explicit fs.close). Counts open descriptors through /dev/fd (Linux and macOS).
 import std.fs
 
 struct Tag { id: Int }
@@ -8,7 +8,7 @@ impl Drop for Tag {
 }
 
 fn open_count() -> Int {
-  match fs.read_dir_entries("/proc/self/fd") {
+  match fs.read_dir_entries("/dev/fd") {
     Ok(l) => { return l.len() }
     Err(e) => { return -1 }
   }
