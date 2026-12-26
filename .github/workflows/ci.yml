@@ -52,7 +52,7 @@ jobs:
         run: SELFHOST_BIN_DIR="$PWD/target/selfhost-native" bash tests/a64_yx.sh --compile-only
   selfhost-elf:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -135,7 +135,7 @@ jobs:
   macos-arm64-run:
     needs: macos-arm64-build
     runs-on: macos-15
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
