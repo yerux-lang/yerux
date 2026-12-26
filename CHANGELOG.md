@@ -6,6 +6,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 - macOS: a program whose only thread waits for itself reports the deadlock even when it has a function, never reached,
   that would start a thread (it hung, unlike on Linux).
+- `check` refuses `x[from..to]` on what is not an array, a `List` or a slice (a `String`, a `Text`, a number, a
+  struct): `print(s[0..1])` passed `check` and the build stopped in `lower` ("a generic instantiation with ?"). For a
+  `String`, `s.slice(from, to)` gives the bytes as a new one.
 - `check` refuses to take a field that owns memory out of a temporary value (`let b = c.get().body`,
   `make().inner.tag`, `make().pair.0`, `(if a { x() } else { y() }).items`), with file, line and help. Only a
   direct call was refused before: with a method or another expression as the base the build stopped in `lower`
