@@ -15,7 +15,7 @@ export YERUX_CC=/no/existe
 git config --global "url.file://$work/remotes/.insteadOf" https://github.com/yerux-lang/
 
 cases=(yoke yawl yurt yarrow yonder lib cli)
-tags=(v0.7.0 v0.8.0 v0.7.0 v0.8.0 v0.8.0 '' '')
+tags=(v1.0.0 v1.0.0 v1.0.0 v1.0.0 v1.0.0 '' '')
 out=('Hello from Yoke!' 'Hello from Yawl!' 'Hello from Yurt at /hello/'      '<h1>Hello from Yarrow!</h1>' 'Hello from Yonder!' 5 'Hello, Yerux!')
 for i in "${!cases[@]}"; do
   kind=${cases[i]}

@@ -6,6 +6,7 @@
 # YERUX_BIN chooses the compiler.
 set -u
 cd "$(dirname "$0")/.."
+root=$PWD
 source tests/native_bin.sh; Y=$(ROOT=$PWD native_bin) || exit 2
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
@@ -50,6 +51,25 @@ for kind in lib cli; do
   done
 done
 
+# ---- the generated workflow and README follow the compiler that wrote them
+version=$("$Y" --version); version=${version##* }
+for dir in lib_plain cli_plain; do
+  grep -q "/yerux/v$version/install.sh" "$dir/.github/workflows/ci.yml" || note "$dir: ci.yml does not install $version"
+  grep -q "YERUX_VERSION=$version " "$dir/.github/workflows/ci.yml" || note "$dir: ci.yml does not pin $version"
+done
+# the only release numbers in a new project: the compiler, the framework and the project's own 0.1.0
+stale() { # directory, further number allowed
+  grep -rhoE '[0-9]+\.[0-9]+\.[0-9]+' "$1" | grep -vxF -e "$version" -e 0.1.0 -e "${2:-0.1.0}" | sort -u | tr '\n' ' '
+}
+for dir in lib_plain cli_plain; do
+  [ -z "$(stale "$dir")" ] || note "$dir: old versions: $(stale "$dir")"
+done
+# and none is written into the samples or the generator
+old=$(grep -nE '[0-9]+\.[0-9]+\.[0-9]+' "$root"/data/project-templates/*.yx)
+[ -z "$old" ] || note "a sample names a version: $old"
+old=$(grep -nE '[0-9]+\.[0-9]+\.[0-9]+' "$root"/selfhost/pkg/starter.yx | grep -vE 'version = \\"0\.1\.0|return String\.from\("v[0-9.]+"\)')
+[ -z "$old" ] || note "the generator names a version: $old"
+
 # ---- framework templates
 for kind in yoke yawl yurt yarrow yonder; do
   dir="with space/my_$kind"
@@ -58,6 +78,9 @@ for kind in yoke yawl yurt yarrow yonder; do
     [ -s "$dir/$file" ] || note "$kind: $file is missing"
   done
   grep -q "^$kind = { git = " "$dir/yerux.toml" || note "$kind: no dependency in yerux.toml"
+  grep -q "/yerux/v$version/install.sh" "$dir/.github/workflows/ci.yml" || note "$kind: ci.yml does not install $version"
+  tag=$(sed -n 's/.*tag = "v\([^"]*\)".*/\1/p' "$dir/yerux.toml")
+  [ -z "$(stale "$dir" "$tag")" ] || note "$kind: old versions: $(stale "$dir" "$tag")"
   if [ "${YERUX_NET:-0}" = 1 ]; then in_project "$dir" lock && works "$dir"; fi
 done
 

@@ -32,6 +32,14 @@ What to move after the candidate is published:
 - In this repository after the final `3.0.0`: `README.md` "Current version", the 3.0.0 mentions in `docs/MIGRATION-3.0.md`
   and `CHANGELOG.md` heading `## 3.0.0`.
 
+## Framework tags of `yerux new`
+
+Before a release, run `tools/check_framework_tags.sh` (needs the network). When a framework has a newer stable tag than
+the one `framework_tag` in `selfhost/pkg/starter.yx` pins, update it there, in `tests/selfhost_project_templates.sh` and
+in [PACKAGES.md](PACKAGES.md), and run `YERUX_NET=1 tests/tool_new.sh`, which builds and tests a project of each
+framework. `release.yml` repeats the check and only warns. The generated workflow needs no edit: it installs the version
+of the compiler that wrote it, so that version has to be a published release.
+
 ## Release 2.3.0 and sign its bootstrap seed
 
 `VERSION` and `CHANGELOG.md` identify 2.3.0. Keep the 2.2.0 pin in

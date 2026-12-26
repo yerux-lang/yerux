@@ -207,6 +207,7 @@ AUX=(
   "tool_doc|bash tests/tool_doc.sh"
   "main_signature|bash tests/main_signature.sh"
   "tool_new|bash tests/tool_new.sh"
+  "project_templates|bash tests/selfhost_project_templates.sh $Y"
   "tool_add|bash tests/tool_add.sh"
   "packages|bash tests/packages.sh"
   "project_r25|bash tests/project_r25.sh"
