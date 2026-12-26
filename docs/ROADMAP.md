@@ -9,7 +9,7 @@ State at version 3.7.0. The history of each release is in [CHANGELOG.md](../CHAN
 |---|---|
 | Language | Core, generics, traits, closures, ownership and borrows, ranges, compile-time evaluation, arrays and slices, threads. Stability per feature in [COMPATIBILITY.md](COMPATIBILITY.md) |
 | Compiler | Written in Yerux, built from a signed binary seed; optimizing IR route by default, `--direct` for a faster build |
-| Targets | Linux x86-64 and AArch64 (ELF); Windows x86-64 (PE, with the limits of [WINDOWS.md](WINDOWS.md)). No macOS |
+| Targets | Linux x86-64 and AArch64 (ELF); Windows x86-64 (PE, with the limits of [WINDOWS.md](WINDOWS.md)); macOS on Apple Silicon (Mach-O, experimental: [DESIGN-MACOS.md](DESIGN-MACOS.md)) |
 | Library | Prelude and 36 `std.*` modules |
 | Tools | `check`, `build`, `run`, `test`, `bench`, `fmt`, `doc`, `lsp`, `obj`, `new`, `add`, `lock`; VS Code extension |
 | Frameworks | Yoke, Yawl, Yurt, Yarrow and Yonder, each in its own repository |
@@ -30,7 +30,7 @@ list is additive; an item that is not ready does not block the freeze of what al
 | Project-wide LSP | experimental: the server reads the workspace for symbols, references and rename of top-level items ([LSP.md](LSP.md#project-wide-features-experimental)) | members across files without a written type, an index kept between requests, and promotion from Experimental |
 | DWARF on AArch64 and Windows | AArch64: functions, lines, unwinding; Windows: symbol names ([DEBUGGING.md](DEBUGGING.md)) | locals on AArch64, lines and variables for PE |
 | CI on Windows and ARM | on each push: the Windows bundle rebuilds itself and runs a smoke test on `windows-2022`, and the AArch64 archive installs on an ARM runner; the suite runs on x86-64 Linux, with AArch64 under QEMU | the test suite runs natively on both, with the unsupported cases listed |
-| macOS decision | not supported and not decided | a written decision: support it (AArch64 backend exists; Mach-O, `libSystem` and signing do not) or state that it is out of scope, with reasons ([FFI.md](FFI.md) section 4) |
+| macOS | decided: supported on Apple Silicon, experimental. Programs, threads, sockets, processes, `extern` and `std.sql` run, and the compiler runs there (`check`, `build`, `run`, `test`); every push runs them on a real macOS runner | `yerux run` from a published macOS archive (built by the release workflow, not yet attached), DWARF, `bench` and `lsp`, and the tests that assume Linux ([COMPATIBILITY.md](COMPATIBILITY.md)); Intel Macs are out of scope |
 
 ## Long-term milestones (M1..M12)
 
