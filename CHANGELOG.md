@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+## 3.6.0
+
 - Experimental: `--target macos-arm64` now builds programs with threads, locks, channels and `parallel for` (tested on
   a macOS arm64 runner: tests/macos_threads.list).
 - Experimental: `--target macos-arm64` now builds programs that use TCP sockets: `std.net`, `std.http`,

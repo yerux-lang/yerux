@@ -3,7 +3,7 @@
 Yerux is a compiled language with explicit ownership, second-class borrows (no lifetimes), checked
 arithmetic, traits and generics (monomorphised), closures, iterators, `Drop`, OS threads, and a standard library
 written in Yerux itself. The compiler in `selfhost/` is written in Yerux and emits Linux x86-64 and AArch64 ELF
-executables, and Windows x86-64 PE, without any external toolchain. Current version: **3.5.0** (optimizing IR route by default) ([CHANGELOG.md](CHANGELOG.md)). The language core and the 1.0 surface are Stable; individual library modules and tools carry their own Experimental mark ([docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)).
+executables, and Windows x86-64 PE, without any external toolchain. Current version: **3.6.0** (optimizing IR route by default) ([CHANGELOG.md](CHANGELOG.md)). The language core and the 1.0 surface are Stable; individual library modules and tools carry their own Experimental mark ([docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)).
 
 ## Install and run
 
