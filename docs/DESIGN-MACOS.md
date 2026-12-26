@@ -15,7 +15,7 @@ code and stderr of `tests/expected` (threads 20 times each; sockets and processe
 * **AArch64 (Apple silicon) first.** It reuses the AArch64 generator.
 * **x86-64 later or never.** It would need another Mach-O variant and test runner for machines Apple no longer sells.
 * Out of scope here: windows and graphics (Objective-native runtime, Metal; see [FFI.md](FFI.md) section 4), iOS, universal
-  binaries, running the compiler itself on macOS (phase 6).
+  binaries. An installer and release archive of the compiler for macOS are phase 6.
 
 ## The file
 
@@ -112,8 +112,24 @@ for `F_FULLFSYNC` and falls back to `fsync` where the file system refuses it; `f
 **`current_exe`** is `_NSGetExecutablePath` resolved with `realpath`.
 
 `--debug` adds the names of the functions to the symbol table (`nm` and a debugger show them); there is no DWARF.
-Refused with an error: `--dwarf`, `--obj` and `run` with this target: `run` needs the compiler itself on macOS
-(phase 6).
+Refused with an error: `--dwarf` and `--obj` with this target, and `run` anywhere but on macOS.
+
+**The compiler on macOS.** The Linux compiler builds `yerux-self` and its stages with `--target macos-arm64`; with the
+runtime directory beside them they are an installation that runs on Apple Silicon. There the driver recognizes its host
+(a file only macOS has), so `build`, `run`, `test` and `bench` target macOS without `--target`; it publishes outputs
+with a rename, not GNU `mv -T`, and limits the time of a test itself, as macOS has no `timeout`. The stages recurse over
+their input, so their images ask for a main thread stack of 256 MiB (`LC_MAIN`). The job `macos-arm64-selfhost`
+(tests/macos_selfhost.sh) builds and runs the programs of tests/ with that compiler and compares them with
+tests/expected, compares the diagnostics of the `e*` programs with those of the Linux compiler, and runs `new`, `check`,
+`build`, `run`, `test` and `fmt` on a new project. tests/macos_selfhost.skip lists the programs that assume Linux.
+The compiler has not been asked to rebuild itself there, and `lsp` and remote Git dependencies have not been tried.
+
+**Archive and installer.** `tools/build_release_macos.sh` packs `yerux-self-VERSION-macos-arm64.tar.gz` on Linux, and
+`install.sh` installs it on Apple Silicon, from the unpacked archive or by downloading it (it verifies the SHA-256 and
+removes the quarantine attribute; the programs are signed ad hoc, not notarized). The release workflow builds and tries
+the archive in `macos-build` and `macos-smoke` and keeps it as the workflow artifact `yerux-self-macos-arm64`: it is
+not published. To publish it, add its two files to the `gh release create` of the job `release` and make that job need
+`macos-smoke`.
 
 **Checks.** `tests/macho_check.py` verifies layout, load commands, imports and every signature hash. With
 `qemu-aarch64`, `tests/macho_run.py` moves the segments into a Linux executable whose stand-ins for `libSystem` follow
@@ -130,7 +146,7 @@ table there. That finds mistakes in the emitted code, not wrong assumptions abou
 | 3 | directory listing, processes, the rest of `fs`, `std.env.current_exe` | done: `tests/macos_process.list`, `tests/macos_runtime.list` |
 | 4 | threads, locks, channels | done: `tests/macos_threads.list` passed 20 times each on a `macos-15` runner |
 | 5 | `net`, `extern` and `link`, `std.sql` | done: `tests/macos_net.list`, `tests/macos_ffi.list`, `tests/macos_sql.list` |
-| 6 | the compiler itself as a macOS binary, installer, release archive; DWARF/dSYM | it rebuilds itself on the runner |
+| 6 | the compiler itself as a macOS binary, installer, release archive; DWARF/dSYM | it rebuilds itself on the runner (today: the compiler runs there; archive and installer built, not published; no DWARF) |
 
 Changes to the shared generator must keep the Linux and Windows output identical byte for byte; compare the binaries
 before and after.

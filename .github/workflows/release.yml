@@ -47,6 +47,35 @@ jobs:
           path: dist
       - run: bash tests/install_selfhost_release.sh dist
 
+  macos-build:
+    # The macOS arm64 archive (experimental), cross-built from the signed seed. It stays a workflow artifact: the job
+    # `release` neither waits for it nor attaches it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/native_from_seed.sh target/selfhost-native
+      - run: |
+          bash tools/build_release_macos.sh dist-macos target/selfhost-native/yerux-self
+          (cd dist-macos && sha256sum -c ./*.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yerux-self-macos-arm64
+          path: dist-macos/
+          if-no-files-found: error
+
+  macos-smoke:
+    needs: macos-build
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: yerux-self-macos-arm64
+          path: dist
+      - run: bash tests/install_macos_release.sh dist
+
   release:
     needs: smoke
     runs-on: ubuntu-24.04

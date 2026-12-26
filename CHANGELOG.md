@@ -6,6 +6,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 - Fixed: `yerux new NAME --template KIND` with a name without a directory part failed with `create directory: empty
   path`, for every template.
+- Experimental: the compiler itself runs on macOS on Apple Silicon (`check`, `build`, `run`, `test`), built from Linux
+  with `--target macos-arm64` (job macos-arm64-selfhost).
+- Experimental: a macOS arm64 archive with `install.sh` support, built by the release workflow as a workflow artifact;
+  it is not attached to releases yet.
 
 ## 3.6.0
 

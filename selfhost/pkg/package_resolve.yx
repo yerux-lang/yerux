@@ -65,8 +65,9 @@ pub fn canonical(source: view String) -> Result<String, String> {
     if !manifest.safe_path(result) { return Err(String.from("unsupported path in package graph")) }
     return Ok(move result)
   }
+  // the realpath of macOS has no -e: it refuses a missing path by itself
   var args = List<String>.new()
-  args.push(String.from("-e"))
+  if !host.macos() { args.push(String.from("-e")) }
   args.push(String.from("--"))
   args.push(String.from(source))
   match git.call("realpath", args) {

@@ -1303,7 +1303,7 @@ fn sign(out: mut List<UInt8>, identifier: view String, text_size: Int) {
 /// of zero-filled data at `Layout.globals`, the extern functions `externs` and the `link` libraries `links`. The symbol
 /// table names the code at `starts` (in instructions) as `function_names`.
 pub fn image(code: view List<Int>, data: view List<UInt8>, memory: Int, externs: view List<String>,
-    links: view List<String>, function_names: view List<String>, starts: view List<Int>) -> List<UInt8> {
+    links: view List<String>, function_names: view List<String>, starts: view List<Int>, stack: Int) -> List<UInt8> {
   let identifier = String.from("yerux.program")
   let symbols_list = imports()
   let count_runtime = symbols_list.len()
@@ -1410,7 +1410,7 @@ pub fn image(code: view List<Int>, data: view List<UInt8>, memory: Int, externs:
   le(commands, 0x80000028, 4) // LC_MAIN
   le(commands, 24, 4)
   le(commands, CODE_START, 8)
-  le(commands, 0, 8) // default stack
+  le(commands, stack, 8) // the main thread's stack; 0 is the default 8 MiB
   var versions = List<Int>.new()
   for value in [2, 0x00010000, 0x00010000] { versions.push(value) } // timestamp, current, compatibility
   path_command(commands, 12, versions, "/usr/lib/libSystem.B.dylib") // LC_LOAD_DYLIB

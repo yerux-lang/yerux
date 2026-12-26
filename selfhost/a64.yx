@@ -2027,7 +2027,7 @@ fn has_workers(p: view ir.Program) -> Bool {
   return false
 }
 
-fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, named: Bool) -> List<UInt8> {
+fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, named: Bool, deep_stack: Bool) -> List<UInt8> {
   if macos && p.externs.len() > macho.MAX_EXTERNS { unsupported("on macOS: so many extern functions") }
   // on macOS every executable is bound by the system loader: the Linux dynamic image is not involved
   let dynamic = p.externs.len() > 0 && !macos
@@ -2202,7 +2202,9 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
         starts.push(a.labels.at(a.functions.at(i)))
       }
     }
-    return macho.image(a.code, a.data, GOT + macho.GUARD_BYTES, p.externs, p.links, names, starts)
+    // the compiler's own stages recurse over their input: on macOS the image asks for the larger stack
+    let stack = if deep_stack { 268435456 } else { 0 }
+    return macho.image(a.code, a.data, GOT + macho.GUARD_BYTES, p.externs, p.links, names, starts, stack)
   }
   if dynamic { return dynamic_image(p, a.code, a.data, pthreads >= 0) }
   var out = image(a.code, a.data)
@@ -2227,9 +2229,9 @@ fn main() {
   if program.main < 0 || program.main >= program.functions.len() {
     die("the dump has no valid entry point (use `yerux ir --full`)", 2)
   }
-  // the compiler's own stage stack is a Linux affair
-  let stage_stack = !macos && env.get("YERUX_SELFHOST_STAGE_STACK").unwrap_or(String.new()).eq("1")
-  let bytes = generate(program, stage_stack, symbols, macos, named)
+  let stage_stack = env.get("YERUX_SELFHOST_STAGE_STACK").unwrap_or(String.new()).eq("1")
+  // Linux maps that stack when the program starts; a macOS image declares it
+  let bytes = generate(program, stage_stack && !macos, symbols, macos, named, stage_stack && macos)
   match fs.write_bytes(args.at(3), bytes) {
     Err(error) => { die(error.message, 2) }
     Ok(_) => {}

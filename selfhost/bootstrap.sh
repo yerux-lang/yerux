@@ -5,6 +5,19 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/binary-seed.sh"
 selfhost_stages=(lexer parser resolve types fmt yerux-self)
 
+# A macOS arm64 installation (experimental) in the directory $2, cross-built by the Linux compiler $1 and with its
+# runtime. The x86-64 direct emitter (native) stays out, as in the AArch64 archive.
+build_macos_installation() {
+  local driver=$1 output=$2 stage
+  mkdir -p "$output" || return 1
+  cp -R "$(dirname "$driver")/runtime" "$output/runtime" || return 1
+  for stage in "${native_install_stages[@]}"; do
+    [[ $stage == native ]] && continue
+    echo "building $stage for macos-arm64"
+    YERUX_SELFHOST_STAGE_STACK=1 "$driver" build "selfhost/$stage.yx" --target macos-arm64 -o "$output/$stage" || return 1
+  done
+}
+
 # The files the driver reads next to the stages (std and the preludes it links).
 prepare_selfhost_runtime() {
   local output=$1
