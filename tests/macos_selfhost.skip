@@ -1,15 +1,7 @@
 conc_ffi_libc calls __errno_location, which only Linux has
-conf_drop_user_fd counts descriptors in /proc
-env_basic assumes a /tmp that is not a symbolic link
-fs_autoclose counts descriptors in /proc
-fs_handles counts descriptors in /proc
 fs_links makes a Linux system call (geteuid, 107) that the macOS layer does not have
 hostile_fs needs file names that are not UTF-8
 native_linux_memory uses mremap, which is Linux only
 net_backlog assumes the listen queue of Linux
-net_drop counts descriptors in /proc
 net_timeouts assumes the listen queue of Linux
-process_basic runs /bin/true, which macOS keeps in /usr/bin
-process_leaks counts descriptors in /proc and runs /bin/true
-process_pipes runs /bin/true
 std_extra_fs needs file names that are not UTF-8

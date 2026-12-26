@@ -80,7 +80,8 @@ fn main() {
     Err(e) => { print("unexpected: {e}") }
   }
   match env.current_dir() {
-    Ok(d) => { print(d == dir) }
+    // macOS answers with the target of its /tmp link
+    Ok(d) => { print(d == dir || d == "/private{dir}") }
     Err(e) => { print("unexpected: {e}") }
   }
   // relative paths now resolve from the new directory
