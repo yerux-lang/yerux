@@ -18,6 +18,9 @@ pub fn windows_path(p: view String) -> Bool {
     (p.len() >= 2 && separator(p.byte(0)) && separator(p.byte(1)))
 }
 
+/// The driver itself runs on macOS: a file only that system has.
+pub fn macos() -> Bool { return fs.is_file("/System/Library/CoreServices/SystemVersion.plist") }
+
 pub fn executable() -> Result<String, io.IoError> {
   let image = env.current_exe()?
   if windows_path(image) { return Ok(image.replace("\\", "/")) }

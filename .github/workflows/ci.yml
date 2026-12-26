@@ -116,10 +116,18 @@ jobs:
           key: seed-${{ hashFiles('selfhost/seed.pin') }}
       - run: bash tools/native_from_seed.sh target/selfhost-native
       - run: bash tests/macho.sh --build "$PWD/target/macos-programs"
+      # the compiler itself for macOS, for macos-arm64-selfhost
+      - run: bash tests/macos_selfhost.sh --build "$PWD/target/macos-selfhost"
       - uses: actions/upload-artifact@v4
         with:
           name: macos-arm64-programs
           path: target/macos-programs/
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-selfhost
+          path: target/macos-selfhost/
           retention-days: 3
           if-no-files-found: error
   macos-arm64-run:
@@ -134,6 +142,18 @@ jobs:
           path: programs
       - name: Verify the signatures and run the table of programs
         run: bash tests/macos_run.sh programs
+  macos-arm64-selfhost:
+    needs: macos-arm64-build
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-arm64-selfhost
+          path: compiler
+      - name: Check, build, run and test programs with the compiler on macOS
+        run: bash tests/macos_selfhost.sh compiler
   windows-selfhost-bundle:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

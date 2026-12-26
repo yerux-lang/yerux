@@ -980,6 +980,8 @@ fn run_program(exe: view String, args: view List<String>) -> Int {
 
 fn host_emitter(stages: view String) -> String {
   if host.windows_path(stages) { return String.from("x64") }
+  // Apple Silicon: a macOS binary of this compiler only runs there
+  if host.macos() { return String.from("a64") }
   var args = List<String>.new()
   args.push(String.from("-sm"))
   match invoke("uname", args, "checking native host") {
@@ -989,7 +991,7 @@ fn host_emitter(stages: view String) -> String {
       if host.trim().eq("Linux aarch64") { return String.from("a64") }
     }
   }
-  report("--native", "the selfhost native driver requires an x86-64 or AArch64 Linux host")
+  report("--native", "the selfhost native driver requires an x86-64 or AArch64 Linux host, or macOS on Apple Silicon")
   return String.new()
 }
 
@@ -1278,7 +1280,7 @@ fn make_directory(dir: view String, step: view String) -> Bool {
 }
 
 fn move_output(file: view String, output: view String) -> Bool {
-  if host.windows_path(file) {
+  if host.windows_path(file) || host.macos() {
     match fs.rename(file, output) {
       Ok(_value) => { return true }
       Err(error) => { report("publishing {output}", error.message); return false }
@@ -1413,13 +1415,14 @@ struct TestCounts { passed: Int, failed: Int }
 fn run_test_program(exe: view String, name: view String, windows: Bool, counts: mut TestCounts) {
   var args = List<String>.new()
   var program = String.from(exe)
-  if !windows && on_path("timeout") {
+  let own_limit = windows || host.macos()
+  if !own_limit && on_path("timeout") {
     args.push(String.from("--kill-after=1s"))
     args.push(String.from("30s"))
     args.push(String.from(exe))
     program = String.from("timeout")
   }
-  let result = if windows { process.run_timeout(exe, args, 30000) } else { process.run(program, args).map(|output| Some(move output)) }
+  let result = if own_limit { process.run_timeout(exe, args, 30000) } else { process.run(program, args).map(|output| Some(move output)) }
   match result {
     Err(error) => {
       counts.failed = counts.failed + 1
@@ -1656,7 +1659,7 @@ fn run_blocks(cli: view List<String>) -> Int {
       if !source_files(location, files, false, kind, windows) { let _shown = cli_help.usage_error(kind); return 2 }
     }
   }
-  if !windows && !bench && !on_path("timeout") { io.eprintln("yerux-self: timeout not found: tests run without a time limit") }
+  if !windows && !host.macos() && !bench && !on_path("timeout") { io.eprintln("yerux-self: timeout not found: tests run without a time limit") }
   var counts = TestCounts { passed: 0, failed: 0 }
   for shown in files {
     var source = String.from(shown)
@@ -1680,7 +1683,7 @@ fn run_blocks(cli: view List<String>) -> Int {
       None => { return 1 }
       Some(created) => {
         var build = Build {
-          runtime: String.from(runtime), stages: String.from(stages), native_emitter: String.from(emitter), direct_ast: false, windows: windows, macos: false,
+          runtime: String.from(runtime), stages: String.from(stages), native_emitter: String.from(emitter), direct_ast: false, windows: windows, macos: host.macos(),
           root: host.parent(source),
           packages: copy_packages(packages), overlays: List<SourceOverlay>.new(), routes: String.new(), imported: String.new(),
           work: move created, seen: List<String>.new(), object_files: List<String>.new(),
@@ -1950,7 +1953,7 @@ fn run_lsp_check(cli: view List<String>, mode: view String) -> Int {
     None => { return 1 }
     Some(created) => {
       var build = Build {
-        runtime: path.join(stages, "runtime"), stages: String.from(stages), native_emitter: String.new(), direct_ast: false, windows: host.windows_path(stages), macos: false,
+        runtime: path.join(stages, "runtime"), stages: String.from(stages), native_emitter: String.new(), direct_ast: false, windows: host.windows_path(stages), macos: host.macos(),
         root: host.parent(filename), packages: move packages, overlays: move overlays, routes: String.new(), imported: String.new(),
         work: move created, seen: List<String>.new(), object_files: List<String>.new(), diagnostics: true, debug: false, debug_alloc: false, dwarf: false, optimize: false, full_ir: false, warnings: true, deny_warnings: false,
       }
@@ -2501,9 +2504,15 @@ fn main() {
     env.exit(2)
     return
   }
-  let macos = target == "macos-arm64"
-  if macos && (run || dwarf || objects.len() > 0 || object) {
-    report("--target macos-arm64", "experimental: only `build`, without --dwarf or --obj")
+  let macos_host = host.macos()
+  let macos = target == "macos-arm64" || (macos_host && target.len() == 0)
+  if run && macos_host && !macos {
+    report("--target", "use build to produce an executable for a different host")
+    env.exit(2)
+    return
+  }
+  if macos && ((run && !macos_host) || dwarf || objects.len() > 0 || object) {
+    report("macos-arm64", "experimental: no --dwarf or --obj, and `run` only on macOS")
     env.exit(2)
     return
   }
