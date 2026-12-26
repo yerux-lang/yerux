@@ -1,47 +1,47 @@
 error: cannot move field '.body' out of a temporary value
-  --> tests/e2672_tempfield_moved.yx:15:45
+  --> tests/e2672_tempfield_moved.yx:16:45
    |
-15 | fn method_base(c: mut C) -> String { return c.get().body }
+16 | fn method_base(c: mut C) -> String { return c.get().body }
    |                                             ^^^^^^^^^^^^
    = the value is not held by a variable: it is released at the end of the statement, with all its fields
    = help: store it first, `let v = ..`, then borrow `v.body` or clone it (`v.body.clone()`)
 
 error: cannot move field '.tag' out of a temporary value
-  --> tests/e2672_tempfield_moved.yx:18:13
+  --> tests/e2672_tempfield_moved.yx:19:13
    |
-18 |   let tag = make().inner.tag
+19 |   let tag = make().inner.tag
    |             ^^^^^^^^^^^^^^^^
    = the value is not held by a variable: it is released at the end of the statement, with all its fields
    = help: store it first, `let v = ..`, then borrow `v.tag` or clone it (`v.tag.clone()`)
 
 error: cannot move field '.0' out of a temporary value
-  --> tests/e2672_tempfield_moved.yx:22:15
+  --> tests/e2672_tempfield_moved.yx:23:15
    |
-22 |   let first = make().pair.0
+23 |   let first = make().pair.0
    |               ^^^^^^^^^^^^^
    = the value is not held by a variable: it is released at the end of the statement, with all its fields
    = help: take the tuple apart, `let (a, b) = ..`, or store it first, `let v = ..`, and borrow `v.0`
 
 error: cannot move field '.0' out of a temporary value
-  --> tests/e2672_tempfield_moved.yx:26:15
+  --> tests/e2672_tempfield_moved.yx:27:15
    |
-26 |   let first = pair().0
+27 |   let first = pair().0
    |               ^^^^^^^^
    = the value is not held by a variable: it is released at the end of the statement, with all its fields
    = help: take the tuple apart, `let (a, b) = ..`, or store it first, `let v = ..`, and borrow `v.0`
 
 error: cannot move field '.items' out of a temporary value
-  --> tests/e2672_tempfield_moved.yx:30:16
+  --> tests/e2672_tempfield_moved.yx:31:16
    |
-30 |   let items = (if c { make() } else { make() }).items
+31 |   let items = (if c { make() } else { make() }).items
    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = the value is not held by a variable: it is released at the end of the statement, with all its fields
    = help: store it first, `let v = ..`, then borrow `v.items` or clone it (`v.items.clone()`)
 
 error: cannot move field '.body' out of a temporary value
-  --> tests/e2672_tempfield_moved.yx:35:13
+  --> tests/e2672_tempfield_moved.yx:36:13
    |
-35 |   all.push((match n { 1 => { make() } _ => { make() } }).body)
+36 |   all.push((match n { 1 => { make() } _ => { make() } }).body)
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = the value is not held by a variable: it is released at the end of the statement, with all its fields
    = help: store it first, `let v = ..`, then borrow `v.body` or clone it (`v.body.clone()`)
