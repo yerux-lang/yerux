@@ -399,11 +399,14 @@ fn data_string(a: mut Asm, text: view String) -> Int {
 fn map_stage_stack(a: mut Asm) {
   let failed = label(a)
   let ready = label(a)
-  let mapping = 272 * 1024 * 1024
+  let mapping = 784 * 1024 * 1024
   a.code.push(movz(0, 0))
-  constant(a.code, 1, mapping) // 256 MiB of stack and a 16 MiB guard
+  // 768 MiB of stack and a 16 MiB guard. This backend keeps every value in a stack slot, so the recursion over the
+  // longest chain the checker accepts (10 000 links) needs about twice what the x86-64 stages do; only the pages that
+  // are touched are committed.
+  constant(a.code, 1, mapping)
   a.code.push(movz(2, 3)) // PROT_READ | PROT_WRITE
-  a.code.push(movz(3, 34)) // MAP_PRIVATE | MAP_ANONYMOUS
+  a.code.push(movz(3, 0x4022)) // MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE
   a.code.push(0x92800004) // movn x4, #0
   a.code.push(movz(5, 0))
   svc(a.code, 222) // mmap

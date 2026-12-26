@@ -35,7 +35,6 @@ do not run there.
 | What is missing | Reproduction | x86-64 | AArch64 |
 |---|---|---|---|
 | Removal of unreachable functions | `import std.io` and nothing from it | the binary stays about 2 KB | about 100 KB |
-| Very long chains | `let x = true && true && ... && true`, 9 000 links | compiles | `check` and `build` exit 1 with no message (6 000 links compile) |
 | `--native-debug-alloc` (leak counts) | `yerux build any.yx --native-debug-alloc` | works | refused |
 
 The compiler is also slower: it is built by its own AArch64 backend, which optimises less than the x86-64 one. A full

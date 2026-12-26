@@ -9,11 +9,7 @@ source "$(dirname "$0")/native_bin.sh"; Y=$(ROOT=$PWD native_bin) || exit 2
 tmp="$(mktemp -d /tmp/yerux-hostile.XXXXXX)"
 trap 'rm -rf "$tmp"' EXIT
 
-# the longest chain that must still compile. On AArch64 the lowering of a chain uses more stack: 9000 links end the
-# compiler with no message, 6000 compile (docs/KNOWN-ISSUES.md).
-links=9000
-[ "$(uname -m)" = aarch64 ] && links=6000
-python3 - "$tmp" "$links" <<'PY'
+python3 - "$tmp" <<'PY'
 import pathlib, sys
 root = pathlib.Path(sys.argv[1])
 def program(name, body):
@@ -21,7 +17,10 @@ def program(name, body):
 (root / "utf8.yx").write_bytes(b'fn main() {\n  print("\xff")\n}\n')
 (root / "binary.yx").write_bytes(b"\x7fELF\x02\x01\x01\x00" + bytes(range(256)) * 4)
 program("and_chain.yx", "let x = " + "true && " * 40000 + "true")
-program("and_ok.yx", "let x = " + "true && " * int(sys.argv[2]) + "true\n  print(x)")
+# the limit of a chain is 10 000 links on every target: just under it compiles, just over it is a diagnostic
+program("and_ok.yx", "let x = " + "true && " * 9999 + "true\n  print(x)")
+program("else_ok.yx", "if true {} " + "else if true {} " * 9998)
+program("and_over.yx", "let x = " + "true && " * 10001 + "true")
 program("method_chain.yx", "let x = String.new()" + ".clone()" * 20000)
 program("else_chain.yx", "if true {} " + "else if true {} " * 10100)
 program("tuple_pattern.yx", "let " + "(" * 100000 + "a" + ")" * 100000 + " = 1")
@@ -46,11 +45,14 @@ expect utf8 'the file is not valid UTF-8 (byte '
 grep -Fq "$tmp/utf8.yx:2:10" "$tmp/out"
 expect binary 'the file is not valid UTF-8 (byte '
 expect and_chain 'has more than 10000 links'
+expect and_over 'has more than 10000 links'
 expect method_chain 'has more than 10000 links'
 expect else_chain 'has more than 10000 links'
 expect tuple_pattern 'nested more than 2000 levels'
 expect imports "the name 'io' is imported twice"
 expect many_errors '... and 200 more errors'
 expect too_large 'this source is too large to compile'
-timeout -k 5 120 "$Y" check "$tmp/and_ok.yx" >/dev/null
+for ok in and_ok else_ok; do
+  timeout -k 5 300 "$Y" check "$tmp/$ok.yx" >/dev/null
+done
 echo "hostile input diagnostics passed"
