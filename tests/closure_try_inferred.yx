@@ -1,0 +1,56 @@
+// mode: run
+// `?` in a closure whose return type is neither written nor expected: its `return`s fix it.
+struct Bad { code: Int }
+
+fn string_from_bad(e: Bad) -> String { return "bad {e.code}" }
+
+fn step(n: Int) -> Result<Int, Bad> {
+  if n > 0 { return Ok(n) }
+  return Err(Bad { code: 7 })
+}
+
+fn plain() -> Result<Int, String> { return Ok(1) }
+
+fn maybe(n: Int) -> Option<Int> {
+  if n > 0 { return Some(n) }
+  return None
+}
+
+fn show(found: Result<Int, String>) {
+  match found {
+    Ok(v) => { print(v) }
+    Err(e) => { print(e) }
+  }
+}
+
+fn main() {
+  // the value is used, discarded by name, or not taken at all
+  let lock = Locked<Int>.new(0)
+  let done = lock.with(|n| {
+    let _ = plain()?
+    let one = plain()?
+    plain()?
+    return Result<Int, String>.Ok(one + 1)
+  })
+  show(move done)
+  // the error is converted as in a function, in nested closures too
+  let run = |n: Int| {
+    let v = step(n)?
+    let inner = || {
+      let w = step(v)?
+      return Result<Int, Bad>.Ok(w + 1)
+    }
+    match inner() {
+      Ok(x) => { return Result<Int, String>.Ok(x) }
+      Err(_) => { return Result<Int, String>.Err(String.from("inner")) }
+    }
+  }
+  show(run(4))
+  show(run(0))
+  let half = |n: Int| {
+    let v = maybe(n)?
+    return Some(v)
+  }
+  print(half(3).is_some())
+  print(half(0).is_none())
+}

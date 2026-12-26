@@ -1,0 +1,11 @@
+// mode: check-error
+// The `return`s of the closure give an Option, which cannot carry the error of a Result.
+fn step() -> Result<Int, String> { return Ok(1) }
+
+fn main() {
+  let run = || {
+    let v = step()?
+    return Some(v)
+  }
+  print(run().is_some())
+}

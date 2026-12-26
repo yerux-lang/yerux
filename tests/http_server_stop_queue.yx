@@ -1,0 +1,75 @@
+// mode: run
+// On stop, a connection still waiting for a worker is answered when its request has arrived, and closed when it
+// has sent nothing. One worker, busy with the first request while the stop is asked for.
+import std.http.server
+import std.io
+import std.net
+
+struct App {}
+
+impl server.Handler for App {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    io.sleep_ms(500)
+    return server.text(200, req.path)
+  }
+}
+
+fn open_to(port: Int, request: view String) -> net.TcpStream {
+  let s = net.connect(net.address("127.0.0.1", port).unwrap()).unwrap()
+  if !request.is_empty() {
+    let _ = net.write(s, request)
+  }
+  return move s
+}
+
+// what comes before the server closes the connection
+fn rest(s: view net.TcpStream) -> String {
+  var all = String.new()
+  while true {
+    match net.read(s, 4096) {
+      Ok(part) => {
+        if part.is_empty() { break }
+        all.push_str(part)
+      }
+      Err(_) => { break }
+    }
+  }
+  return move all
+}
+
+fn client(port: Int, stop: server.Stop) -> List<String> {
+  let first = open_to(port, "GET /first HTTP/1.1\r\nHost: h\r\n\r\n")
+  io.sleep_ms(100)
+  let queued = open_to(port, "GET /queued HTTP/1.1\r\nHost: h\r\n\r\n")
+  let silent = open_to(port, "")
+  io.sleep_ms(200)
+  stop.request()
+  var out = List<String>.new()
+  let a = rest(first)
+  out.push("first: {a.starts_with("HTTP/1.1 200") && a.ends_with("/first")}")
+  let b = rest(queued)
+  out.push("queued: {b.starts_with("HTTP/1.1 200") && b.ends_with("/queued")}")
+  let c = rest(silent)
+  out.push("silent gets nothing: {c.is_empty()}")
+  return move out
+}
+
+fn main() {
+  let l = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(l).unwrap().port
+  let stop = server.stop_handle()
+  var cfg = server.config()
+  cfg.workers = 1
+  var report = List<String>.new()
+  scope {
+    let s = stop.share()
+    let h = spawn move || client(port, move s)
+    let summary = server.serve(l, Shared.new(App {}), cfg, stop)
+    print("requests: {summary.requests}")
+    match h.join() {
+      Ok(r) => { report = move r }
+      Err(e) => { report.push("client thread failed") }
+    }
+  }
+  for i in 0..report.len() { print(report.at(i)) }
+}

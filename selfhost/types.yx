@@ -54,6 +54,9 @@ pub struct Types {
   function_params: Int,
   impl_params: Int,
   return_type: String,
+  // `?` in closures whose return type the body has yet to fix: the expression and what it is applied to
+  open_tries: List<Int>,
+  open_operands: List<String>,
   verify_ownership: Bool,
   copy_params: List<String>,
   ordered_params: List<String>,
@@ -3741,7 +3744,22 @@ fn propagate(types: mut Types, tree: view List<ast.AstNode>, whole: Int, node: I
   let floor = types.defer_floor
   check_deferred(types, tree, floor)
   let ret = String.from(types.return_type)
-  if ret == "?" { return unknown() }
+  let args = type_terms.arguments(operand)
+  // the body of a closure with no return type written or expected: its `return`s fix it, so the `?` is checked
+  // once they have been read (`closure_body_type`)
+  if ret == "?" {
+    types.open_tries.push(whole)
+    types.open_operands.push(operand.clone())
+  } else if !returns_early(types, operand, ret) {
+    return unknown()
+  }
+  if args.len() == 0 { return unknown() }
+  return String.from(args.at(0))
+}
+
+// whether a `?` on `operand` may leave a function that returns `ret`; says why not
+fn returns_early(types: mut Types, operand: view String, ret: view String) -> Bool {
+  let family = type_terms.base(operand)
   let ret_family = type_terms.base(ret)
   if ret_family != "Result" && ret_family != "Option" {
     issue(types, "cannot use `?` in a function that returns {ret}")
@@ -3753,7 +3771,7 @@ fn propagate(types: mut Types, tree: view List<ast.AstNode>, whole: Int, node: I
     }
     note(types, "`?` returns {failure} early, so the function must return `{expected}`")
     note(types, "help: handle the value with `match` here, or change the function's return type")
-    return unknown()
+    return false
   }
   if family != ret_family {
     issue(types, "`?` is used on {operand} but this function returns {ret}")
@@ -3764,12 +3782,13 @@ fn propagate(types: mut Types, tree: view List<ast.AstNode>, whole: Int, node: I
       note(types, "a Result carries an error that an Option cannot hold")
       note(types, "help: drop the error with `.ok()`: `value.ok()?`, or make the function return a Result")
     }
-    return unknown()
+    return false
   }
   let args = type_terms.arguments(operand)
   let returned = type_terms.arguments(ret)
-  if args.len() == 0 || returned.len() == 0 { return unknown() }
-  if family == "Result" && args.len() == 2 && returned.len() == 2 && args.at(1) != returned.at(1) {
+  if args.len() == 0 || returned.len() == 0 { return false }
+  if family == "Result" && args.len() == 2 && returned.len() == 2 && args.at(1) != returned.at(1) &&
+      !returned.at(1).contains("?") {
     let from_type = String.from(args.at(1))
     let to_type = String.from(returned.at(1))
     let wanted = type_terms.conversion_name(from_type, to_type)
@@ -3779,7 +3798,7 @@ fn propagate(types: mut Types, tree: view List<ast.AstNode>, whole: Int, node: I
       let second = source_name(type_terms.pretty(to_type))
       issue(types, "two functions turn {first} into {second}: `{source_name(chosen.at(0))}` and `{source_name(chosen.at(1))}`")
       note(types, "help: keep one of them, or convert by hand with `.map_err(..)?`")
-      return unknown()
+      return false
     }
     let found = chosen.len() == 1
     let displayable = integer(numeric_type(from_type)) || floating(from_type) || from_type == "Bool" ||
@@ -3792,10 +3811,10 @@ fn propagate(types: mut Types, tree: view List<ast.AstNode>, whole: Int, node: I
       }
       note(types, "help: write the conversion: `fn {wanted}(e: {from_type}) -> {to_type} {{ .. }}` and `?` will call it")
       if to_type == "String" { note(types, "or implement Show for {from_type}: a Show-able error becomes the String message automatically") }
-      return unknown()
+      return false
     }
   }
-  return String.from(args.at(0))
+  return true
 }
 
 fn named_like(types: view Types, bare: view String) -> Bool {
@@ -3926,6 +3945,7 @@ fn closure_body_type(types: mut Types, tree: view List<ast.AstNode>, index: Int,
   let parallel_body = tree.at(ast.child(tree, index, 2)).tag == "true"
   var captures = List<Int>.new()
   var modes = List<String>.new()
+  let tries = types.open_tries.len()
   // what assigning to a captured name means here (for the messages of check_assignment)
   let cap_mark = types.cap_ids.len()
   if types.verify_ownership && !worker && !moving {
@@ -4029,6 +4049,18 @@ fn closure_body_type(types: mut Types, tree: view List<ast.AstNode>, index: Int,
   types.defer_floor = floor
   var result = String.from(state.expected)
   if result == "?" { result = String.from(state.inferred) }
+  while types.open_tries.len() > tries {
+    let whole = types.open_tries.pop()
+    let operand = types.open_operands.pop()
+    point(types, tree, whole)
+    if result == "?" {
+      issue(types, "cannot use `?` here: the return type of this closure is not known")
+      note(types, "`?` returns early, so the closure needs a `return` that says its type")
+      note(types, "help: write it: `|x| -> Result<T, E> {{ .. }}`")
+    } else {
+      let _allowed = returns_early(types, operand, result)
+    }
+  }
   if result != "nothing" && result != "?" && !body_returns(types, tree, body) {
     issue(types, "this closure must return {article(result)} {result} on every path")
     note(types, "help: add a `return` on every path, so every branch produces a value")
@@ -8823,7 +8855,7 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
     constant_names: List<String>.new(), constant_values: List<Int>.new(),
     bindings: List<String>.new(), shapes: List<Shape>.new(),
     signatures: List<Signature>.new(), trait_impls: List<TraitImpl>.new(), errors: 0, generics: List<String>.new(),
-    function_params: -1, impl_params: -1, return_type: unknown(),
+    function_params: -1, impl_params: -1, return_type: unknown(), open_tries: List<Int>.new(), open_operands: List<String>.new(),
     verify_ownership: verify_ownership, copy_params: List<String>.new(), ordered_params: List<String>.new(),
     modes: List<String>.new(), moved: List<Bool>.new(), moved_line: List<String>.new(), moved_site: List<String>.new(),
     loops: List<LoopFlow>.new(), deferred: List<Int>.new(), defer_floor: 0, frozen: List<Frozen>.new(), site_span: String.new(), site_file: String.new(), report_files: report_files, library_call: false, site_name: String.new(), named_span: String.new(), leftmost: List<Int>.new(), thread_bound: List<String>.new(), externs: List<String>.new(), in_drop: false, operand: false,

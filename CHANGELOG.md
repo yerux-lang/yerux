@@ -4,6 +4,11 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `std.http.server`: a connection still waiting for a worker when the server is stopped is answered if its request
+  has arrived, instead of being closed unread (one brief look, 100 ms, for one that has sent nothing).
+- `?` works in a closure whose return type is neither written nor expected, when its `return`s give it; when they do
+  not, `check` now says so with the line instead of `lower: unsupported: a value of type ?`.
+
 ## 3.6.0
 
 - Experimental: `--target macos-arm64` now builds programs with threads, locks, channels and `parallel for` (tested on
