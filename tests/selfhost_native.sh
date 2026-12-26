@@ -89,8 +89,8 @@ failures=0
 arm_matches=0
 arm_parity() {
   if [[ -z $qemu ]]; then return; fi
-  # the SQL crash, index and transaction tests (thousands of simulated writes) and the iterated X25519 vector (1000 scalar multiplications) are too slow under QEMU emulation (timeout), covered natively
-  case "${1##*/}" in std_sql_crash.yx|std_sql_index.yx|std_sql_txn.yx|std_crypto_x25519_iterated.yx) return ;; esac
+  # ffi_library links libz.so.1, which the cross C library of the QEMU environment does not have (exit 127). The SQL crash, index and transaction tests (thousands of simulated writes) and the iterated X25519 vector (1000 scalar multiplications) are too slow under QEMU emulation (timeout), covered natively
+  case "${1##*/}" in std_sql_crash.yx|std_sql_index.yx|std_sql_txn.yx|std_crypto_x25519_iterated.yx|ffi_library.yx) return ;; esac
   if required "$1" a64; then arm_matches=$((arm_matches + 1)); else failures=$((failures + 1)); fi
 }
 
