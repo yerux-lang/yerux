@@ -2325,7 +2325,7 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
       }
     }
     // the compiler's own stages recurse over their input: on macOS the image asks for the larger stack
-    let stack = if deep_stack { 268435456 } else { 0 }
+    let stack = if deep_stack { 805306368 } else { 0 } // 768 MiB, as on Linux (map_stage_stack)
     return macho.image(a.code, a.data, GOT + macho.GUARD_BYTES, p.externs, p.links, names, starts, stack)
   }
   if dynamic { return dynamic_image(p, a.code, a.data, pthreads >= 0) }
