@@ -9,7 +9,15 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 export LC_ALL=C YERUX_LOCS=1 YX_IO_TEST=hello_env
 
-# a new project, checked, built, run and tested from its own directory: what the compiler at $1 prints in $2
+# a library in the directory $1, named after it, with one function that answers $2
+library() {
+  mkdir -p "$1/src"
+  printf '[package]\nname = "%s"\nversion = "0.1.0"\n' "${1##*/}" >"$1/yerux.toml"
+  printf 'pub fn %s_answer() -> Int { return %s }\n' "${1##*/}" "$2" >"$1/src/lib.yx"
+}
+
+# a new project, checked, built, run and tested from its own directory, then with a path and a Git dependency: what the
+# compiler at $1 prints in $2
 project() {
   (
     cd "$2" || exit 2
@@ -23,6 +31,15 @@ project() {
     "$1" run -- one two; echo "run with arguments: $?"
     "$1" test; echo "test: $?"
     "$1" fmt --check src tests; echo "fmt: $?"
+    library ../shared 40
+    library ../other 2
+    git -C ../other init -q && git -C ../other add -A &&
+      git -C ../other -c user.name=test -c user.email=test@example.invalid commit -qm one || echo "git failed"
+    "$1" add shared --path ../shared >/dev/null; echo "add path: $?"
+    "$1" add other --git ../other >/dev/null; echo "add git: $?"
+    printf 'import shared\nimport other\n\nfn main() { print(shared.shared_answer() + other.other_answer()) }\n' >src/main.yx
+    "$1" run; echo "run with dependencies: $?"
+    "$1" lock --locked >/dev/null; echo "lock --locked: $?"
   ) 2>&1 | sed -e 's#^/.*/demo/#demo/#' # where the project is differs from run to run
 }
 
