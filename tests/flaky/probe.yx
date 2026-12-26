@@ -1,0 +1,18 @@
+// mode: run
+// How long `sleep(50 ms)` really takes.
+import std.time
+
+fn main() {
+  var worst = 0
+  var over10 = 0
+  var over100 = 0
+  for i in 0..2000 {
+    var watch = time.stopwatch()
+    time.sleep(time.millis(50))
+    let took = watch.elapsed().as_millis()
+    if took > worst { worst = took }
+    if took >= 60 { over10 = over10 + 1 }
+    if took >= 150 { over100 = over100 + 1 }
+  }
+  print("2000 sleeps of 50 ms: worst {worst} ms, {over10} took 60 ms or more, {over100} took 150 ms or more")
+}
