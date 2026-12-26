@@ -2,6 +2,7 @@
 # Pre-push gate. Build the compiler under test from the signed seed pinned in selfhost/seed.pin, then run the regression suite.
 #   tests/ci.sh            everything
 #   tests/ci.sh --fast     the same but with `run_all.sh --fast` (quick sanity, not a pre-push gate)
+#   YERUX_CI_PREBUILT=1    keep target/selfhost-native when it is there (the job full-arm builds it first)
 set -uo pipefail
 cd "$(dirname "$0")/.."
 FAST=""
@@ -10,7 +11,7 @@ t0=$SECONDS
 step() { echo; echo "== $*"; }
 
 step "selfhost native binary from the signed seed (target/selfhost-native)"
-bash tools/native_from_seed.sh target/selfhost-native || { echo "CI FAILED: native_from_seed"; exit 1; }
+bash tools/native_from_seed.sh ${YERUX_CI_PREBUILT:+--if-missing} target/selfhost-native || { echo "CI FAILED: native_from_seed"; exit 1; }
 
 step "tests/check_mode.sh --new"
 bash tests/check_mode.sh --new || { echo "CI FAILED: test mode line"; exit 1; }

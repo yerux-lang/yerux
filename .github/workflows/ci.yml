@@ -50,6 +50,38 @@ jobs:
       - name: Every AArch64 emitter case compiles with the selfhost driver
         # the AArch64 emulation legs (unicorn, qemu-aarch64) run with tests/a64_all.sh where those tools exist
         run: SELFHOST_BIN_DIR="$PWD/target/selfhost-native" bash tests/a64_yx.sh --compile-only
+  full-arm:
+    # the full suite on a real AArch64 runner, with a compiler and test programs that are native AArch64. No AArch64
+    # seed is published, so qemu-user-static runs the signed x86-64 one for the first pass of the bootstrap; its
+    # binfmt_misc entry is removed afterwards, so that no test can run an x86-64 program without saying so.
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tests/check_mode.sh --new reads the history
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/yerux-seed
+          key: seed-${{ hashFiles('selfhost/seed.pin') }}
+      - name: Install the emulator for the seed (package downloads are retried)
+        run: |
+          for attempt in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y qemu-user-static && break
+            [ "$attempt" = 3 ] && exit 1
+            sleep 30
+          done
+      - name: Build the native compiler from the signed seed
+        run: bash tools/native_from_seed.sh target/selfhost-native
+      - name: Stop running x86-64 programs through the emulator
+        run: |
+          echo -1 | sudo tee /proc/sys/fs/binfmt_misc/qemu-x86_64 >/dev/null
+          [ ! -e /proc/sys/fs/binfmt_misc/qemu-x86_64 ]
+          file target/selfhost-native/yerux-self | grep -q 'ARM aarch64'
+      - run: tests/ci.sh
+        env:
+          YERUX_CI_PREBUILT: "1"
   selfhost-elf:
     runs-on: ubuntu-24.04
     timeout-minutes: 45

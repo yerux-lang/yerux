@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the native selfhost compiler (yerux-self, its stages and runtime) from the signed binary seed pinned in
-# selfhost/seed.pin. Linux x86-64; no external compiler is required.
+# selfhost/seed.pin. Linux x86-64, or AArch64 with qemu-user-static to run the x86-64 seed once; no external compiler is
+# required.
 #   tools/native_from_seed.sh [OUTPUT_DIRECTORY]      default: target/selfhost-native
 #   tools/native_from_seed.sh --if-missing [OUTPUT]   do nothing when OUTPUT/yerux-self already exists
 # Environment:
@@ -19,7 +20,10 @@ if [[ $# -gt 1 ]]; then
   echo "usage: $0 [--if-missing] [OUTPUT_DIRECTORY]" >&2
   exit 2
 fi
-[[ $(uname -sm) == 'Linux x86_64' ]] || { echo "native_from_seed: needs Linux x86-64" >&2; exit 2; }
+case $(uname -sm) in
+  'Linux x86_64'|'Linux aarch64') ;;
+  *) echo "native_from_seed: needs Linux x86-64 or AArch64" >&2; exit 2 ;;
+esac
 out=${1:-target/selfhost-native}
 mkdir -p "$(dirname "$out")"
 out=$(realpath -m -- "$out")
