@@ -9,6 +9,26 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 export LC_ALL=C YERUX_LOCS=1 YX_IO_TEST=hello_env
 
+# a new project, checked, built, run and tested from its own directory: what the compiler at $1 prints in $2
+project() {
+  (
+    cd "$2" || exit 2
+    "$1" new demo >/dev/null || echo "new failed"
+    cd demo || exit 2
+    printf 'test "sum" { assert(1 + 1 == 2) }\n' >tests/sum.yx
+    "$1" check >/dev/null || echo "check failed"
+    "$1" build >/dev/null || echo "build failed"
+    ./target/demo; echo "built: $?"
+    "$1" run; echo "run: $?"
+    "$1" run -- one two; echo "run with arguments: $?"
+    "$1" test; echo "test: $?"
+    "$1" fmt --check src tests; echo "fmt: $?"
+  ) 2>&1 | sed -e 's#^/.*/demo/#demo/#' # where the project is differs from run to run
+}
+
+# a temporary path that a diagnostic of a parse failure names
+steady() { sed -e 's#parsing [^ ]*/with_prelude\.yx#parsing TMP/with_prelude.yx#'; }
+
 if [ "$1" = --build ]; then
   set -e
   dir=$2
@@ -23,11 +43,15 @@ if [ "$1" = --build ]; then
   done
   for f in tests/e[0-9]*.yx; do
     name=$(basename "$f" .yx)
-    code=0; "$Y" check "$f" >/dev/null 2>"$dir/linux/$name.err" || code=$?
+    code=0; "$Y" check "$f" >/dev/null 2>"$dir/linux/$name.raw" || code=$?
+    steady <"$dir/linux/$name.raw" >"$dir/linux/$name.err"; rm "$dir/linux/$name.raw"
     echo "$code" >"$dir/linux/$name.code"
   done
   code=0; "$Y" test tests/macos/blocks.yx >"$dir/linux/blocks.out" 2>/dev/null || code=$?
   echo "$code" >"$dir/linux/blocks.code"
+  work=$(mktemp -d)
+  project "$(realpath "$Y")" "$work" >"$dir/linux/project.out"
+  rm -rf "$work"
   exit 0
 fi
 
@@ -40,7 +64,8 @@ if [ "$1" = --one ]; then
   limit() { perl -e 'alarm shift; exec @ARGV' "$@"; }
   case $name in
     e[0-9]*)
-      limit 120 "$Y" check "$f" >/dev/null 2>"$T/err"; got=$?
+      limit 120 "$Y" check "$f" >/dev/null 2>"$T/raw"; got=$?
+      steady <"$T/raw" >"$T/err"
       why=""
       [ "$got" = "$(cat "$L/$name.code")" ] || why="check exit code $got"
       cmp -s "$T/err" "$L/$name.err" || why="$why diagnostics differ from Linux"
@@ -94,6 +119,10 @@ done
 "$Y" test tests/macos/blocks.yx >"$T/out" 2>"$T/err"; got=$?
 [ "$got" = "$(cat "$dir/linux/blocks.code")" ] && cmp -s "$T/out" "$dir/linux/blocks.out" ||
   { fail "test: exit code $got"; diff "$dir/linux/blocks.out" "$T/out"; head -20 "$T/err"; }
+
+mkdir "$T/project"
+project "$Y" "$T/project" >"$T/project.out"
+cmp -s "$T/project.out" "$dir/linux/project.out" || { fail "project commands"; diff "$dir/linux/project.out" "$T/project.out"; }
 
 : >"$T/list"
 for f in tests/*.yx; do
