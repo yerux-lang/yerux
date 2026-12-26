@@ -5,26 +5,35 @@ import tooling.host
 
 struct Starter { sample: String, tag: String, expected: String, description: String }
 
+// The release of each framework that a new project pins: its newest stable tag when this compiler is released.
+// tools/check_framework_tags.sh compares these with the repositories; see docs/RELEASING.md.
+fn framework_tag(kind: view String) -> String {
+  if kind == "yoke" { return String.from("v1.0.0") }
+  if kind == "yawl" { return String.from("v1.0.0") }
+  if kind == "yurt" { return String.from("v1.0.0") }
+  if kind == "yarrow" { return String.from("v1.0.0") }
+  if kind == "yonder" { return String.from("v1.0.0") }
+  return String.new()
+}
+
 fn select(kind: view String) -> Result<Starter, String> {
   let sample = String.from(kind)
   if kind == "lib" {
     return Ok(Starter { sample: move sample, tag: String.new(), expected: String.new(), description: String.from("The public API is in `src/lib.yx`.") })
   }
   if kind == "cli" {
-    return Ok(Starter { sample: move sample, tag: String.new(), expected: String.new(), description: String.from("Try `yerux-self run -- Ada` to supply a name.") })
+    return Ok(Starter { sample: move sample, tag: String.new(), expected: String.new(), description: String.from("Try `yerux run -- Ada` to supply a name.") })
   }
-  var tag = String.from("v0.8.0")
+  let tag = framework_tag(kind)
   var expected = String.new()
   var description = String.new()
   if kind == "yoke" {
-    tag = String.from("v0.7.0")
     expected = String.from("Hello from Yoke!")
     description = String.from("The sample calls a Yoke route through its in-process test client.")
   } else if kind == "yawl" {
     expected = String.from("Hello from Yawl!")
     description = String.from("The sample calls a typed Yawl handler through its in-process test client.")
   } else if kind == "yurt" {
-    tag = String.from("v0.7.0")
     expected = String.from("Hello from Yurt at /hello/")
     description = String.from("The sample reverses a named Yurt route.")
   } else if kind == "yarrow" {
@@ -48,7 +57,12 @@ fn save(root: view String, relative: view String, content: view String) -> Resul
   return fs.write(dest, content).map_err(|error| String.from(error.message))
 }
 
-fn populate(root: view String, name: view String, kind: view String, starter: view Starter, sample: view String) -> Result<Int, String> {
+// A GitHub Actions workflow that installs the release `version` with the installer of that release
+fn workflow(version: view String) -> String {
+  return "name: CI\non: [push, pull_request]\npermissions:\n  contents: read\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v5\n      - name: Install Yerux {version}\n        run: |\n          curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/v{version}/install.sh -o \"$RUNNER_TEMP/install.sh\"\n          YERUX_VERSION={version} sh \"$RUNNER_TEMP/install.sh\"\n          echo \"$HOME/.local/bin\" >> \"$GITHUB_PATH\"\n      - run: if [ ! -f yerux.lock ]; then yerux lock; fi\n      - run: yerux build --locked\n      - run: yerux test --locked\n"
+}
+
+fn populate(root: view String, name: view String, kind: view String, starter: view Starter, sample: view String, version: view String) -> Result<Int, String> {
   var manifest = "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n"
   var module = String.from("app")
   var main = String.from("import app\n\nfn main() {{ print(app.greeting()) }}\n")
@@ -67,10 +81,10 @@ fn populate(root: view String, name: view String, kind: view String, starter: vi
   let _sample_written = save(root, "src/{module}.yx", sample)?
   let _main_written = save(root, "src/main.yx", main)?
   let _test_written = save(root, "tests/smoke.yx", smoke)?
-  let readme = "# {name}\n\n{starter.description}\n\nInstall [Yerux selfhost](https://github.com/yerux-lang/yerux/releases), then run:\n\n```sh\nyerux-self lock\nyerux-self build --locked\nyerux-self run --locked\nyerux-self test --locked\n```\n\nCommit `yerux.toml` and `yerux.lock` together.\n"
+  let readme = "# {name}\n\n{starter.description}\n\nInstall [Yerux](https://github.com/yerux-lang/yerux/releases) {version} or later, then run:\n\n```sh\nyerux lock\nyerux build --locked\nyerux run --locked\nyerux test --locked\n```\n\nCommit `yerux.toml` and `yerux.lock` together.\n"
   let _readme_written = save(root, "README.md", readme)?
   let _ignores_written = save(root, ".gitignore", "/.yerux/\n/target/\n")?
-  return save(root, ".github/workflows/ci.yml", "name: CI\non: [push, pull_request]\npermissions:\n  contents: read\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v5\n      - name: Install Yerux selfhost\n        run: |\n          curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/v2.1.2/install.sh | YERUX_SELFHOST=1 YERUX_VERSION=2.1.2 sh\n          echo \"$HOME/.local/bin\" >> \"$GITHUB_PATH\"\n      - run: if [ ! -f yerux.lock ]; then yerux-self lock; fi\n      - run: yerux-self build --locked\n      - run: yerux-self test --locked\n")
+  return save(root, ".github/workflows/ci.yml", workflow(version))
 }
 
 pub fn create(root: view String, name: view String, kind: view String) -> Result<Int, String> {
@@ -79,11 +93,13 @@ pub fn create(root: view String, name: view String, kind: view String) -> Result
   let exe = host.executable().map_err(|error| String.from(error.message))?
   let source = path.join(host.parent(exe), "runtime/project-templates/{starter.sample}.yx")
   let sample = fs.read_to_string(source).map_err(|error| String.from(error.message))?
+  // written by the build of this installation: the generated workflow installs that release
+  let version = fs.read_to_string(path.join(host.parent(exe), "runtime/VERSION")).map_err(|error| String.from(error.message))?
   // a name with no directory part has no parent to create
   let parent = host.parent(root)
   if parent.len() > 0 { let _parent = create_dirs(parent)? }
   let directory = fs.create_dir(root).map_err(|error| "cannot create {root}: {error.message}")?
-  match populate(root, name, kind, starter, sample) {
+  match populate(root, name, kind, starter, sample, version.trim()) {
     Ok(_written) => { print("created project: {root}"); return Ok(0) }
     Err(error) => {
       let removed = fs.remove_dir_all(root)

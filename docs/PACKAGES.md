@@ -25,12 +25,19 @@ un comando que recibe argumentos. La plantilla crea un directorio nuevo con
 y un workflow de GitHub Actions que instala Yerux.
 
 `new` genera los archivos sin acceder a la red. Las cinco plantillas de
-framework fijan una etiqueta Git publicada en `yerux.toml`. Yoke y Yurt
-usan `v0.7.0`. Yawl, Yarrow y Yonder usan `v0.8.0`. Ejecuta `yerux lock`
-para resolver esa etiqueta y guardar el commit resultante
-en `yerux.lock`. Incluye el lockfile al publicar el proyecto. El workflow
-generado resuelve las dependencias si falta el lockfile y usa `--locked`
-para compilar y ejecutar los tests.
+framework fijan en `yerux.toml` la última etiqueta estable de su framework en el
+momento de publicar el compilador (hoy `v1.0.0` en las cinco). Ejecuta
+`yerux lock` para resolver esa etiqueta y guardar el commit resultante en
+`yerux.lock`. Incluye el lockfile al publicar el proyecto.
+
+El workflow generado instala, con el instalador de esa versión, el mismo Yerux
+que creó el proyecto; resuelve las dependencias si falta el lockfile y usa
+`--locked` para compilar y ejecutar los tests. Para pasar a otra versión, cambia
+el número en `.github/workflows/ci.yml`.
+
+La lista de etiquetas está en `framework_tag`, en `selfhost/pkg/starter.yx`. No
+se consulta la red al crear un proyecto: la lista se actualiza al preparar cada
+versión con `tools/check_framework_tags.sh` (ver [RELEASING.md](RELEASING.md)).
 Las plantillas se seleccionan con el driver `yerux new`.
 
 ## Declarar dependencias

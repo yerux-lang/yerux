@@ -21,6 +21,8 @@ jobs:
             echo "Tag $GITHUB_REF_NAME does not match VERSION" >&2
             exit 1
           fi
+      - name: Framework tags of `yerux new`
+        run: bash tools/check_framework_tags.sh || echo "::warning::'yerux new' pins an old framework tag (docs/RELEASING.md)"
       - name: Build both archives
         run: |
           scripts/release.sh dist
