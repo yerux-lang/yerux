@@ -67,6 +67,9 @@ fn main() {
 
 ## Socket ownership and close
 
+The descriptor is private: `raw_fd()` gives its number, and a program can neither write it nor build a `TcpStream`
+or `TcpListener` by hand (the same holds for `fs.File` and the handles of `std.process`).
+
 `TcpStream` and `TcpListener` own their descriptors. When a live wrapper is
 dropped, its destructor closes the descriptor. This applies to scope exit,
 early returns, destruction of containers, and unwinding after a recoverable

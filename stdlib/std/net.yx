@@ -22,6 +22,16 @@ impl Drop for TcpListener {
   }
 }
 
+impl TcpStream {
+  /// The raw descriptor (still owned by the stream).
+  fn raw_fd(view self) -> Int { return self.fd }
+}
+
+impl TcpListener {
+  /// The raw descriptor (still owned by the listener).
+  fn raw_fd(view self) -> Int { return self.fd }
+}
+
 // Retire the descriptor before close(2). Linux can release it even if close
 // reports a failure, so a later cleanup must never retry that descriptor.
 fn close_fd(fd: mut Int) -> Int {

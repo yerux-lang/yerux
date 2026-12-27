@@ -1,0 +1,8 @@
+// mode: check-error
+// a child reaped twice or renumbered would wait for another process
+import std.process
+fn reuse(c: mut process.Child) {
+  c.waited = false
+  c.pid = 1
+}
+fn main() {}

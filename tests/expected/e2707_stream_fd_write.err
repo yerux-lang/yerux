@@ -1,0 +1,15 @@
+error: field 'fd' of net.TcpStream is private to std.net
+ --> tests/e2707_stream_fd_write.yx:4:57
+  |
+4 | fn steal(a: mut net.TcpStream, b: view net.TcpStream) { a.fd = b.fd }
+  |                                                         ^^^^
+  = it is the handle the system gave this value: with another one it would close or use what is not its own
+  = help: use the methods of the type (`raw_fd()` and `id()` give the number)
+
+error: field 'fd' of net.TcpStream is private to std.net
+ --> tests/e2707_stream_fd_write.yx:4:64
+  |
+4 | fn steal(a: mut net.TcpStream, b: view net.TcpStream) { a.fd = b.fd }
+  |                                                                ^^^^
+  = it is the handle the system gave this value: with another one it would close or use what is not its own
+  = help: use the methods of the type (`raw_fd()` and `id()` give the number)

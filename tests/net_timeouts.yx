@@ -49,7 +49,7 @@ fn check_timeouts(listener: view net.TcpListener) { unsafe {
   // Keep the peer idle and shrink the send buffer so write-all blocks.
   let option = __alloc(8)
   __store64(option, 4096)
-  let set = __syscall(54, client.fd, 1, 7, option, 4, 0) // SO_SNDBUF
+  let set = __syscall(54, client.raw_fd(), 1, 7, option, 4, 0) // SO_SNDBUF
   __free(option)
   assert_eq(set, 0)
   assert_eq(net.set_write_timeout(client, 20).unwrap(), 0)
@@ -66,10 +66,10 @@ fn check_connect_timeout(ip: view net.SocketAddr) { unsafe {
   let listener = net.listen(ip).unwrap()
   let bound = net.listener_local_addr(listener).unwrap()
   // On Linux a zero backlog holds one completed connection.
-  assert_eq(__syscall(50, listener.fd, 0, 0, 0, 0, 0), 0)
+  assert_eq(__syscall(50, listener.raw_fd(), 0, 0, 0, 0, 0), 0)
   let queued = net.connect_timeout(bound, 1000).unwrap()
   let poll_fd = __alloc(24)
-  __store64(poll_fd, listener.fd)
+  __store64(poll_fd, listener.raw_fd())
   __store8(poll_fd + 4, 1) // POLLIN: the accept queue contains the connection.
   let wait = poll_fd + 8
   __store64(wait, 1)
@@ -91,7 +91,7 @@ fn check_connect_timeout(ip: view net.SocketAddr) { unsafe {
 fn check_connect_timeout_full(ip: view net.SocketAddr) { unsafe {
   let listener = net.listen(ip).unwrap()
   let bound = net.listener_local_addr(listener).unwrap()
-  assert_eq(__syscall(50, listener.fd, 1, 0, 0, 0, 0), 0)
+  assert_eq(__syscall(50, listener.raw_fd(), 1, 0, 0, 0, 0), 0)
   var queued = List<net.TcpStream>.new()
   var expired = false
   while !expired && queued.len() < 1000 {

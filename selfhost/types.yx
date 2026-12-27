@@ -199,6 +199,14 @@ fn declared_file(tree: view List<ast.AstNode>, node: Int) -> String {
 // is named by `std.x`, or by its path when the program is a project. The entry file has no name here.
 fn std_file(file: view String) -> Bool { return file.starts_with("std.") || file.contains("/") }
 
+// The std structs that own a descriptor or a process. Nothing outside their module builds them or derives for them,
+// and these of their fields are private: a program that wrote one would close, use or wait for another's.
+fn handle_struct(name: view String) -> Bool {
+  return listed("std__fs__File std__fs__DirFd std__net__TcpStream std__net__TcpListener std__process__Fd std__process__Child", name)
+}
+
+fn handle_field(name: view String) -> Bool { return listed("fd pid waited", name) }
+
 // A std struct that holds a raw pointer owns what it points to: its fields are private to its module, or safe code
 // could overwrite the pointer and have it freed twice. Returns that module when the code being checked is outside it.
 fn sealed_from(types: view Types, tree: view List<ast.AstNode>, name: view String) -> String {
@@ -210,7 +218,7 @@ fn sealed_from(types: view Types, tree: view List<ast.AstNode>, name: view Strin
   if !name.starts_with("std__") { return String.new() }
   let shape = shape_index(types, name)
   if shape < 0 || types.shapes.at(shape).is_enum { return String.new() }
-  var owns = false
+  var owns = handle_struct(name)
   for i in 0..types.shapes.at(shape).fields.len() {
     if types.shapes.at(shape).fields.at(i).ty.starts_with("Ptr<") { owns = true }
   }
@@ -5024,12 +5032,15 @@ fn infer_field(types: mut Types, tree: view List<ast.AstNode>, index: Int, acces
     let field = field_index(types.shapes.at(shape), name)
     if field >= 0 {
       let module = sealed_from(types, tree, type_terms.base(receiver))
-      if module != "" {
+      if module != "" && (!handle_struct(type_terms.base(receiver)) || handle_field(name)) {
         point(types, tree, index)
         issue(types, "field '{name}' of {type_terms.pretty(receiver)} is private to {module}")
         if module == "the prelude" {
           note(types, "the runtime relies on it: reading or writing it elsewhere would break memory safety")
           note(types, "help: use the methods of the type")
+        } else if handle_struct(type_terms.base(receiver)) {
+          note(types, "it is the handle the system gave this value: with another one it would close or use what is not its own")
+          note(types, "help: use the methods of the type (`raw_fd()` and `id()` give the number)")
         } else {
           note(types, "it holds a raw pointer that the library frees: reading or writing it elsewhere would break memory safety")
         }

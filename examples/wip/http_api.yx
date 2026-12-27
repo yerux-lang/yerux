@@ -224,11 +224,10 @@ fn main() {
     }
   }
 
-  var listener = net.TcpListener { fd: -1 }
   match net.address("0.0.0.0", port) {
     Ok(addr) => {
       match net.listen(addr) {
-        Ok(l) => { listener = move l }
+        Ok(listener) => { serve(listener, port) }
         Err(e) => {
           io.eprintln("http_api: listen: {e}")
           io.exit(1)
@@ -240,7 +239,9 @@ fn main() {
       io.exit(1)
     }
   }
+}
 
+fn serve(listener: view net.TcpListener, port: Int) {
   print("http_api listening on port {port}")
   var store = store_new()
 

@@ -1,0 +1,5 @@
+// mode: check-error
+// the descriptor of a stream is private
+import std.net
+fn steal(a: mut net.TcpStream, b: view net.TcpStream) { a.fd = b.fd }
+fn main() {}

@@ -27,7 +27,7 @@ fn is_socket(fd: Int) -> Bool { unsafe {
 
 fn early_return(local: view net.SocketAddr, remote: view net.SocketAddr, before: Int) -> Result<Int, io.IoError> {
   let listener = net.listen(local)?
-  if listener.fd >= 0 {
+  if listener.raw_fd() >= 0 {
     let stream = net.connect(remote)?
     assert_eq(open_sockets(), before + 2)
     return Ok(1)
@@ -46,13 +46,13 @@ fn conditional_move(addr: view net.SocketAddr, take: Bool, before: Int) {
   var survivors = List<net.TcpListener>.new()
   scope {
     let listener = net.listen(addr).unwrap()
-    let fd = listener.fd
+    let fd = listener.raw_fd()
     assert_eq(open_sockets(), before + 1)
     if take {
       scope { let moved = move listener }
       assert_eq(open_sockets(), before)
       let reused = net.listen(addr).unwrap()
-      assert_eq(reused.fd, fd)
+      assert_eq(reused.raw_fd(), fd)
       survivors.push(move reused)
     }
     assert_eq(open_sockets(), before + 1)
@@ -73,7 +73,7 @@ fn explicit_close(local: view net.SocketAddr, remote: view net.SocketAddr, befor
 
   let broken = net.connect(remote).unwrap()
   // Fault injection. Close the raw descriptor so close_stream sees EBADF.
-  assert_eq(__syscall(3, broken.fd, 0, 0, 0, 0, 0), 0)
+  assert_eq(__syscall(3, broken.raw_fd(), 0, 0, 0, 0, 0), 0)
   match net.close_stream(move broken) {
     Ok(code) => { panic("close should report EBADF") }
     Err(error) => { assert_eq(error.code, 9) }
@@ -89,7 +89,7 @@ fn worker_panic(local: view net.SocketAddr, remote: view net.SocketAddr, before:
     let witness = reached_panic.clone()
     let worker = spawn move {
       let stream = net.connect(addr).unwrap()
-      assert(captured.fd >= 0)
+      assert(captured.raw_fd() >= 0)
       assert_eq(open_sockets(), before + 2)
       witness.store(true)
       panic("recoverable socket test")
