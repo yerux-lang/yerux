@@ -3,19 +3,8 @@ import std.fs
 import std.io
 import std.process
 
-fn main() {
-  let dir = "{env.temp_dir()}/yerux_extra_fs_{env.pid()}"
-  assert(fs.create_dir(dir).is_ok())
-  assert(fs.read_dir_entries_utf8(dir).unwrap().len() == 0)
-
-  let path = "{dir}/雪"
-  assert(fs.write(path, "").is_ok())
-  let entries = fs.read_dir_entries_utf8(dir).unwrap()
-  assert(entries.len() == 1)
-  assert(entries.at(0).name == "雪")
-  assert(fs.remove_file(path).is_ok())
-
-  // Create a raw filename through the OS without putting invalid bytes in a Yerux String.
+// Create a raw filename through the OS without putting invalid bytes in a Yerux String.
+fn check_raw_name(dir: view String) {
   var shell = process.command("/bin/sh")
   shell.arg("-c")
   shell.arg("touch -- \"$(printf '\\377')\"")
@@ -29,10 +18,26 @@ fn main() {
   cleanup.set_dir(dir)
   let removed = process.run_command(cleanup).unwrap()
   assert(removed.status.code == 0)
-  assert(fs.remove_dir(dir).is_ok())
   match invalid {
     Ok(_) => { assert(false) }
     Err(e) => { assert(e.kind == io.IoErrorKind.InvalidData) }
   }
+}
+
+fn main() {
+  let dir = "{env.temp_dir()}/yerux_extra_fs_{env.pid()}"
+  assert(fs.create_dir(dir).is_ok())
+  assert(fs.read_dir_entries_utf8(dir).unwrap().len() == 0)
+
+  let path = "{dir}/雪"
+  assert(fs.write(path, "").is_ok())
+  let entries = fs.read_dir_entries_utf8(dir).unwrap()
+  assert(entries.len() == 1)
+  assert(entries.at(0).name == "雪")
+  assert(fs.remove_file(path).is_ok())
+
+  // The file system of macOS cannot hold a name that is not UTF-8, so the listing of one is checked elsewhere only.
+  if !fs.is_dir("/System/Library") { check_raw_name(dir) }
+  assert(fs.remove_dir(dir).is_ok())
   print("directory names ok")
 }

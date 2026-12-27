@@ -34,8 +34,9 @@ fn main() { unsafe {
   let made = fs.create_dir(dir)
   let sibling = "{dir}/?"
   let wrote = fs.write(sibling, "keep")
-  // a name that is not UTF-8 exists on POSIX only ("\\" separates names on Windows alone)
-  if !path.is_separator(92) {
+  // a name that is not UTF-8 exists on POSIX only ("\\" separates names on Windows alone), and the file system of
+  // macOS refuses it: the deletion of the rest is still checked there
+  if !path.is_separator(92) && !fs.is_dir("/System/Library") {
     var raw = String.from(dir)
     raw.push_byte(47)
     raw.push_byte(255)

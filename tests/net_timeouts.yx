@@ -1,3 +1,4 @@
+import std.fs
 import std.io
 import std.net
 import std.time
@@ -86,12 +87,36 @@ fn check_connect_timeout(ip: view net.SocketAddr) { unsafe {
   let connected = net.connect_timeout(bound, 1000).unwrap()
 } }
 
+// macOS keeps its own minimum queue behind a zero backlog: fill the queue until a connection is not answered
+fn check_connect_timeout_full(ip: view net.SocketAddr) { unsafe {
+  let listener = net.listen(ip).unwrap()
+  let bound = net.listener_local_addr(listener).unwrap()
+  assert_eq(__syscall(50, listener.fd, 1, 0, 0, 0, 0), 0)
+  var queued = List<net.TcpStream>.new()
+  var expired = false
+  while !expired && queued.len() < 1000 {
+    let start = time.monotonic_ns()
+    match net.connect_timeout(bound, 20) {
+      Ok(s) => { queued.push(move s) }
+      Err(e) => {
+        assert_eq(e.code, 110)
+        assert(time.monotonic_ns() - start >= 10000000)
+        expired = true
+      }
+    }
+  }
+  assert(expired)
+  let accepted = net.accept(listener).unwrap()
+  let connected = net.connect_timeout(bound, 1000).unwrap()
+} }
+
 fn main() {
   let ipv4 = net.address("127.0.0.1", 0).unwrap()
   let listener = net.listen(ipv4).unwrap()
   check_endpoints(listener, "127.0.0.1")
   check_timeouts(listener)
-  check_connect_timeout(ipv4)
+  if fs.is_dir("/System/Library") { check_connect_timeout_full(ipv4) }
+  else { check_connect_timeout(ipv4) }
 
   let ipv6 = net.address("::1", 0).unwrap()
   match net.listen(ipv6) {

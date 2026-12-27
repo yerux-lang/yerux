@@ -50,8 +50,8 @@ jobs:
       - run: bash tests/install_selfhost_release.sh dist
 
   macos-build:
-    # The macOS arm64 archive (experimental), cross-built from the signed seed. It stays a workflow artifact: the job
-    # `release` neither waits for it nor attaches it.
+    # The macOS arm64 archive (experimental), cross-built from the signed seed. `release` neither waits for it nor for a
+    # macOS runner: `macos-release` attaches it afterwards, once it has been installed and used on macOS.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -68,6 +68,21 @@ jobs:
 
   macos-smoke:
     needs: macos-build
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: yerux-self-macos-arm64
+          path: dist
+      - run: bash tests/install_macos_release.sh dist
+
+  macos-smoke-retry:
+    # a second try for infrastructure only: a macOS runner that is never acquired leaves the job `cancelled`, while a
+    # failing test leaves it `failure` and is not run again
+    needs: [macos-build, macos-smoke]
+    if: ${{ !cancelled() && needs.macos-smoke.result == 'cancelled' }}
     runs-on: macos-15
     timeout-minutes: 15
     steps:
@@ -102,6 +117,30 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "${flags[@]}" \
             dist/VERSION "dist/yerux-self-$version-linux-x86_64.tar.gz" "dist/yerux-self-$version-linux-x86_64.tar.gz.sha256" \
             "dist/yerux-self-$version-linux-aarch64.tar.gz" "dist/yerux-self-$version-linux-aarch64.tar.gz.sha256"
+
+  macos-release:
+    # the macOS archive and its checksum, added to the published release. If neither try got a runner, "Re-run failed
+    # jobs" runs them again and this job with them; the Linux release does not wait.
+    needs: [release, macos-smoke, macos-smoke-retry]
+    if: >-
+      ${{ !cancelled() && needs.release.result == 'success' &&
+          (needs.macos-smoke.result == 'success' || needs.macos-smoke-retry.result == 'success') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: yerux-self-macos-arm64
+          path: dist
+      - name: Attach the macOS archive to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum -c ./*.sha256)
+          gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --clobber \
+            dist/yerux-self-*-macos-arm64.tar.gz dist/yerux-self-*-macos-arm64.tar.gz.sha256
 
   vsix:
     # the VS Code extension of the tagged commit, attached to the release once the archives are published

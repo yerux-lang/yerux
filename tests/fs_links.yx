@@ -1,6 +1,7 @@
 // std.fs permissions (chmod) and links (symlink, read_link, hard_link), errors as values
 import std.fs
 import std.io
+import std.process
 
 fn kind_name(k: io.IoErrorKind) -> Text {
   if k == io.IoErrorKind.NotFound { return "NotFound" }
@@ -40,7 +41,11 @@ fn main() { unsafe {
   report("chmod missing", fs.set_permissions("{dir}/missing", 420))
   report("chmod 0", fs.set_permissions(file, 0))
   print(mode_of(file))
-  let root = __syscall(107, 0, 0, 0, 0, 0, 0) == 0     // geteuid: root ignores permission bits
+  // root ignores permission bits; `id -u` is the same question on Linux and macOS
+  var args = List<String>.new()
+  args.push(String.from("-u"))
+  let whoami = process.run("id", args).unwrap()
+  let root = whoami.stdout == "0\n"
   match fs.read_to_string(file) {
     Ok(t) => { if root { print("open no-permission: PermissionDenied") } else { print("unexpected success") } }
     Err(e) => { print("open no-permission: {kind_name(e.kind)}") }

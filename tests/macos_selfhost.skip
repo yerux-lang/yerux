@@ -1,7 +1,2 @@
-conc_ffi_libc calls __errno_location, which only Linux has
-fs_links makes a Linux system call (geteuid, 107) that the macOS layer does not have
-hostile_fs needs file names that are not UTF-8
-native_linux_memory uses mremap, which is Linux only
-net_backlog assumes the listen queue of Linux
-net_timeouts assumes the listen queue of Linux
-std_extra_fs needs file names that are not UTF-8
+conc_ffi_libc calls __errno_location, the Linux name; its macOS half is tests/macos/ffi_errno_per_thread.yx, run by macos_selfhost.sh
+native_linux_memory checks mremap, a system call that only Linux has

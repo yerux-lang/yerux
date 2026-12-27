@@ -4,6 +4,12 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- macOS (experimental): releases carry `yerux-self-VERSION-macos-arm64.tar.gz` and its `.sha256`, attached after the
+  Linux assets once a macOS runner has installed and used the archive, so `install.sh` works on Apple Silicon.
+- Tests: five more programs run on macOS too (`fs_links`, `hostile_fs`, `std_extra_fs`, `net_backlog`,
+  `net_timeouts`), and a macOS version of the per-thread `errno` check of `conc_ffi_libc`. Only that one and
+  `native_linux_memory` (`mremap`) stay out of the macOS suite.
+
 ## 3.8.0
 
 - macOS: a program whose only thread waits for itself reports the deadlock even when it has a function, never reached,
