@@ -8938,7 +8938,7 @@ fn format_instance(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> St
   if !formats_built_in(ty) {
     // the library's generic function calls the type's `show`
     // the other numbers have their `show` in the library too
-    if !is_integer(ty) && !is_float(ty) && shape(l, ty) < 0 && sum(l, ty) < 0 && !is_list(ty) { unsupported("interpolating {ty}") }
+    if !is_integer(ty) && !is_float(ty) && shape(l, ty) < 0 && sum(l, ty) < 0 && !is_list(ty) && !is_box(l, ty) { unsupported("interpolating {ty}") }
     // an owned temporary is taken by the formatter instead of borrowed
     if owns(l, ty) && !is_stored(l, tree, held) { return "std__fmt_own__{mangle(l, ty)}" }
     return "std__fmt_val__{mangle(l, ty)}"

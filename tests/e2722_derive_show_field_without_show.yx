@@ -1,0 +1,10 @@
+// mode: check-error
+// A derived Show needs Show in every field and payload, also inside Option and List.
+struct B { v: Int }
+struct A { b: B }
+struct C { b: List<B> }
+enum E { None_, Some_(Option<B>) }
+derive Show for A
+derive Show for C
+derive Show for E
+fn main() {}

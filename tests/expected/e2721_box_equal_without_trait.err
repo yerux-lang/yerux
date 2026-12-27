@@ -1,0 +1,7 @@
+error: cannot use `==` on values of type Box<P>: it does not implement Equal
+ --> tests/e2721_box_equal_without_trait.yx:7:9
+  |
+7 |   print(a == b)
+  |         ^^^^^^
+  = a Box compares the value it holds, so that type needs Equal
+  = help: add `impl Equal for P { fn eq(view self, other: view P) -> Bool { .. } }`

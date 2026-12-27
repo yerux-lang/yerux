@@ -41,7 +41,27 @@ Rect(2, wide)
 `derive Trait, Trait for Name` is a top-level item. The compiler turns it into ordinary `impl` blocks before
 parsing, so errors point at the `derive` line. Every field type must implement the trait. `Clone`, `Equal` and
 `Show` can be derived (also for generic types: `derive Clone for Pair` gives `impl<A: Clone, B: Clone> Clone
-for Pair<A, B>`); `Ordered`, `Hash` and `Drop` cannot.
+for Pair<A, B>`); `Ordered`, `Hash` and `Drop` cannot: write their `impl` (deriving `Hash` or `Ordered` is an error).
+
+A `Box<T>` field compares, shows and clones the value it holds, so trees need no hand-written code. A `Box` of a
+`dyn` value or of a function has no `Equal` or `Show`.
+
+```yerux
+enum Expr { Lit(Int), Add(Box<Expr>, Box<Expr>) }
+derive Clone, Equal, Show for Expr
+
+fn main() {
+  let e = Expr.Add(Box.new(Expr.Lit(1)), Box.new(Expr.Lit(2)))
+  let copy = e.clone()
+  print(e == copy)
+  print("{copy}")
+}
+```
+
+```output
+true
+Add(Lit(1), Lit(2))
+```
 
 ```yerux error=Clone
 struct Handle { id: Int }

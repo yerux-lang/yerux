@@ -2315,6 +2315,10 @@ fn has_clone_method(tree: view List<ast.AstNode>, items: Int, name: view String)
 // the first struct or enum inside `ty` that has no `clone`, or ""
 fn uncloneable(types: view Types, tree: view List<ast.AstNode>, items: Int, ty: view String) -> String {
   let base = type_terms.base(ty)
+  if builtin_box_type(types, ty) {
+    let held = type_terms.box_payload(ty)
+    if held.starts_with("$dyn<") || held.starts_with("fn(") { return String.from(ty) }
+  }
   if base == "Box" || base == "List" || base == "Option" || base == "Result" || base == "Array" {
     for arg in type_terms.arguments(ty) {
       let found = uncloneable(types, tree, items, arg)
@@ -2395,6 +2399,33 @@ fn derive_marker(tree: view List<ast.AstNode>, items: Int, derived: view String,
   return String.new()
 }
 
+// the types of the fields of a struct, or of everything an enum's variants carry
+fn shape_parts(types: view Types, shape: Int) -> List<String> {
+  var parts = List<String>.new()
+  for field in types.shapes.at(shape).fields { parts.push(String.from(field.ty)) }
+  for variant in types.shapes.at(shape).variants {
+    for part in variant.payload { parts.push(String.from(part)) }
+  }
+  return move parts
+}
+
+// whether `ty`, or what it holds as a Box, Option, List or Array, certainly lacks the trait. A parameter of the deriving
+// type is checked where it is instantiated, whatever else the program calls by that name
+fn holds_without(types: view Types, tree: view List<ast.AstNode>, shape: Int, ty: view String, bound: view String) -> Bool {
+  if types.shapes.at(shape).generics.contains(ty) { return false }
+  let base = type_terms.base(ty)
+  let boxed = builtin_box_type(types, ty)
+  if !boxed && base != "Option" && base != "List" && base != "Array" { return !implements(types, tree, ty, bound) }
+  if boxed {
+    let held = type_terms.box_payload(ty)
+    if held.starts_with("$dyn<") || held.starts_with("fn(") { return true }
+  }
+  for held in type_terms.arguments(ty) {
+    if holds_without(types, tree, shape, held, bound) { return true }
+  }
+  return false
+}
+
 // `derive Clone` needs a `clone` for every field and payload
 fn check_derived_clones(types: mut Types, tree: view List<ast.AstNode>, items: Int) {
   let errors_before = types.errors
@@ -2457,13 +2488,32 @@ fn check_derived_clones(types: mut Types, tree: view List<ast.AstNode>, items: I
         }
       }
     }
-    if shape < 0 || !types.derived_clones.contains(name) { continue }
-    var parts = List<String>.new()
-    for field in types.shapes.at(shape).fields { parts.push(String.from(field.ty)) }
-    for variant in types.shapes.at(shape).variants {
-      for part in variant.payload { parts.push(String.from(part)) }
+    var at_trait = traits + 1
+    while at_trait < tree.at(traits).end {
+      let derived = ast.decoded_name(tree, at_trait)
+      at_trait = tree.at(at_trait).end
+      // nothing is generated for these two: accepting them would only fail later, where the method is wanted
+      if derived == "Hash" || derived == "Ordered" {
+        types.site_span = String.new()
+        point(types, tree, decl)
+        issue(types, "cannot derive {derived}: only Equal, Show, Clone and Copy can be derived")
+        note(types, "help: write `impl {derived} for {type_terms.pretty(name)} {{ .. }}`")
+      }
+      if shape < 0 || derived != "Equal" && derived != "Show" { continue }
+      // the generated method calls the one of every part, also through a Box; `!=` on a plain part reports itself
+      for part in shape_parts(types, shape) {
+        let boxed = part.contains("Box<")
+        if derived == "Equal" && !boxed || !holds_without(types, tree, shape, part, derived) { continue }
+        types.site_span = String.new()
+        point(types, tree, decl)
+        issue(types, "cannot derive {derived} for {type_terms.pretty(name)}: {type_terms.pretty(part)} does not implement {derived}")
+        if boxed { note(types, "a Box compares and shows the value it holds; functions and `dyn` values have neither") }
+        else { note(types, "every field and payload of a derived {derived} needs {derived}") }
+        break
+      }
     }
-    for part in parts {
+    if shape < 0 || !types.derived_clones.contains(name) { continue }
+    for part in shape_parts(types, shape) {
       let found = uncloneable(types, tree, items, part)
       if found == "" { continue }
       types.site_span = String.new()
@@ -3053,6 +3103,17 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
       return unknown()
     }
     return String.from("String")
+  }
+  if receiver >= 0 && name == "eq" && child_count(tree, args) == 1 && builtin_box_type(types, owner) &&
+      implements(types, tree, owner, "Equal") {
+    expect_type(types, String.from(owner), infer(types, tree, args + 1, owner))
+    return String.from("Bool")
+  }
+  if receiver >= 0 && name == "show" && builtin_box_type(types, owner) && !implements(types, tree, owner, "Show") {
+    let shown = type_terms.pretty(owner)
+    issue(types, "type {shown} has no method 'show'")
+    note(types, "a Box shows the value it holds, so that type needs Show")
+    return unknown()
   }
   if receiver >= 0 && name == "clone" && child_count(tree, args) == 0 &&
       (owner.starts_with("$tuple") || owner.starts_with("Array<") || type_terms.shared_fn(owner)) {
@@ -3663,7 +3724,7 @@ fn binary_operands(types: mut Types, tree: view List<ast.AstNode>, index: Int, h
   }
   if equal {
     // `==` calls `eq`, which borrows its left side: a String or Equal-implementing value has to be a variable
-    if (a == "String" || (shape_index(types, a) >= 0 && equal_type(types, a))) && root_place(types, tree, left) < 0 &&
+    if (a == "String" || builtin_box_type(types, a) || (shape_index(types, a) >= 0 && equal_type(types, a))) && root_place(types, tree, left) < 0 &&
         !(a == "String" && string_result(types, tree, left)) {
       issue(types, "cannot use `{op}` here: the left side is a {a} value that is not a variable")
       return boolean
@@ -3694,6 +3755,16 @@ fn binary_operands(types: mut Types, tree: view List<ast.AstNode>, index: Int, h
           (types.impl_params >= 0 && bounded_parameters(tree, types.impl_params, "Equal").contains(a))) {
       issue(types, "cannot use `{op}` on values of type {a}: it does not implement Equal")
       note(types, "help: add the bound `{a}: Equal` to the function's type parameters")
+    } else if builtin_box_type(types, a) && !types.trusted {
+      // inside a generic body the value needs the bound; elsewhere the type itself
+      let held = type_terms.box_payload(a)
+      let comparable = if types.generics.contains(held) { item_implements(types, tree, a, "Equal", 0) }
+        else { implements(types, tree, a, "Equal") }
+      if !comparable {
+        issue(types, "cannot use `{op}` on values of type {type_terms.pretty(a)}: it does not implement Equal")
+        note(types, "a Box compares the value it holds, so that type needs Equal")
+        if shape_index(types, held) >= 0 { note(types, bound_help("Equal", type_terms.pretty(held))) }
+      } else { expect_type(types, a, b) }
     } else if equal_type(types, a) || a.starts_with("Option<") { expect_type(types, a, b) }
     else if shape_index(types, a) >= 0 {
       if root_place(types, tree, left) >= 0 {
@@ -5113,6 +5184,7 @@ fn check_shown(types: mut Types, tree: view List<ast.AstNode>, args: Int, last: 
   else {
     missing_show = written_struct(tree, type_terms.base(last), types.library, types.user_lines) &&
       !implements(types, tree, last, "Show") && !impl_written(tree, "Show", type_terms.base(last))
+    if builtin_box_type(types, last) { missing_show = !implements(types, tree, last, "Show") }
   }
   if !missing_show { return }
   let parts = span_of(tree, args + 1).split(":")
@@ -7504,6 +7576,11 @@ fn bounds_of(tree: view List<ast.AstNode>, generics: Int) -> List<String> {
   return out
 }
 
+// the built-in Box, not a `Box` the program declares
+fn builtin_box_type(types: view Types, ty: view String) -> Bool {
+  return ty.starts_with("Box<") && shape_index(types, String.from("Box")) < 0
+}
+
 // false only when the type certainly lacks the trait: a user type without it, or an owned value asked to be Copy
 fn implements(types: view Types, tree: view List<ast.AstNode>, ty: view String, bound: view String) -> Bool {
   if ty == "?" || ty == "" || types.generics.contains(ty) { return true }
@@ -7521,6 +7598,11 @@ fn implements(types: view Types, tree: view List<ast.AstNode>, ty: view String, 
   }
   if base == "List" || base == "Array" || base == "Option" {
     return implements(types, tree, type_terms.element(ty), bound) || type_terms.element(ty) == "?"
+  }
+  // a Box has what its value has; one of a `dyn` or a function has none of these
+  if builtin_box_type(types, ty) && listed("Equal Show", bound) {
+    let held = type_terms.box_payload(ty)
+    return !held.starts_with("$dyn<") && !held.starts_with("fn(") && implements(types, tree, held, bound)
   }
   if shape_index(types, ty) < 0 || base == "Result" || base.starts_with("$") { return true }
   if bound == "Clone" { return clone_payload(types, tree, ty) }
@@ -9539,7 +9621,8 @@ fn item_implements(types: view Types, tree: view List<ast.AstNode>, actual: view
   if listed("Array Slice List", base) && listed("Clone Equal Ordered Show", bound) {
     return item_implements(types, tree, type_terms.element(actual), bound, depth + 1)
   }
-  if (base == "Option" && listed("Clone Equal Show", bound)) ||
+  if (builtin_box_type(types, actual) && listed("Equal Show", bound)) ||
+      (base == "Option" && listed("Clone Equal Show", bound)) ||
       (listed("Result Map Set", base) && listed("Clone Show", bound)) ||
       ((base == "Box" || base.starts_with("$tuple") || types.derived_clones.contains(base)) && bound == "Clone") {
     for argument in type_terms.arguments(actual) {

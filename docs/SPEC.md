@@ -357,7 +357,9 @@ enum Name { Variant, Variant(Type, ...), ... }
   (tests/e1519_generic_method_in_trait_impl.yx).
 - **Built-in traits:** `Copy`, `Equal` (`==`, `!=`), `Ordered` (`<`, `<=`, `>`, `>=`), `Show`
   (`show()` and `"{x}"`), `Hash` (for `Map` and `Set` keys), `Clone` (`derive`, see the book
-  chapter 9).
+  chapter 9). A `Box<T>` is `Equal`, `Show` and `Clone` when `T` is (tests/derive_box.yx); one of a `dyn`
+  value or a function is neither `Equal` nor `Show`. `derive` generates `Equal`, `Show`, `Clone` and `Copy` only:
+  `derive Hash` and `derive Ordered` are errors (tests/e2720_derive_hash_ordered.yx).
 - **Equality of enums.** `==` and `!=` on a non-generic enum none of whose variants carries data compare the variants
   and need no `impl Equal` (`tests/enum_equal_fieldless.yx`). A generic enum, an enum with a payload, and any struct
   need `impl Equal` (`tests/e2055_enum_payload_equal.yx`). `<`, `<=`, `>` and `>=` always need `impl Ordered`, also for fieldless enums
