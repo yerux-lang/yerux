@@ -1,0 +1,9 @@
+// mode: check-error
+// the thread word of a JoinHandle is private
+fn main() {
+  scope {
+    var h = spawn move || 1
+    h.thread_word = 1234
+    let r = h.join()
+  }
+}

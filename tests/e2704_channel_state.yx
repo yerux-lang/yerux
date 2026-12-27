@@ -1,0 +1,9 @@
+// mode: check-error
+// the state of a channel is private
+fn main() {
+  let (tx, rx) = Sender<Int>.bounded(1)
+  tx.state.get().with(|s| {
+    s.sender_count = 0
+    return 0
+  })
+}

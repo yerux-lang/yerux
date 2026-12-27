@@ -202,6 +202,11 @@ fn std_file(file: view String) -> Bool { return file.starts_with("std.") || file
 // A std struct that holds a raw pointer owns what it points to: its fields are private to its module, or safe code
 // could overwrite the pointer and have it freed twice. Returns that module when the code being checked is outside it.
 fn sealed_from(types: view Types, tree: view List<ast.AstNode>, name: view String) -> String {
+  // the prelude's runtime types hold thread handles, lock addresses, reference counts and callback addresses
+  if listed("JoinHandle Shared SharedCell Atomic Locked LockGuard Mutex RwLock ThreadPool ThreadPoolState ChannelState Sender Receiver", name) && !written_struct(tree, name, types.library, types.user_lines) {
+    if types.current_signature >= 0 && types.signatures.at(types.current_signature).trusted { return String.new() }
+    return String.from("the prelude")
+  }
   if !name.starts_with("std__") { return String.new() }
   let shape = shape_index(types, name)
   if shape < 0 || types.shapes.at(shape).is_enum { return String.new() }
@@ -583,6 +588,11 @@ fn is_self_var(types: view Types, tree: view List<ast.AstNode>, node: Int) -> Bo
   if tree.at(node).tag != "Var" { return false }
   let id = types.identities.at(node)
   return id >= 0 && tree.at(types.declarations.at(id)).tag == "Self"
+}
+
+// Builtins and prelude helpers that take or give the address of memory, of a thread or of code.
+fn raw_helper(name: view String) -> Bool {
+  return listed("__parallel_lane __parallel_caught __parallel_call __parallel_address __channel_signal __rw_sleep __rw_read_unlock __thread_pack __box_address __locked_unbox __panic_sink __thread_pool_worker", name)
 }
 
 // Is `node` inside an `unsafe { .. }` block?
@@ -1982,7 +1992,8 @@ fn struct_literal(types: mut Types, tree: view List<ast.AstNode>, index: Int, hi
   let n = ast.name_at(tree, index, 0)
   let shape = shape_index(types, n)
   let module = sealed_from(types, tree, n)
-  if module != "" {
+  // (the four the next test names keep its message)
+  if module != "" && !listed("JoinHandle Shared Atomic Locked", n) {
     point(types, tree, index)
     issue(types, "{type_terms.pretty(n)} cannot be built outside {module}: its fields are private")
   }
@@ -2775,6 +2786,10 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
     return "Result<{result}, ThreadPanic>"
   }
   if builtin_box && receiver < 0 && payload != "?" && name == "from_runtime_word" {
+    if !types.trusted && !inside_unsafe(tree, args) {
+      issue(types, "{owner}.from_runtime_word(a) requires an unsafe block")
+      note(types, "it takes any Int as the address of the value")
+    }
     if child_count(tree, args) != 1 { issue(types, String.from("'from_runtime_word' takes the address")) }
     else { expect_type(types, String.from("Int"), infer(types, tree, args + 1, String.from("Int"))) }
     return String.from(owner)
@@ -4998,14 +5013,26 @@ fn infer_field(types: mut Types, tree: view List<ast.AstNode>, index: Int, acces
   }
   if !types.trace { types.expressions.set(node, String.from(receiver)) }
   let shape = shape_index(types, receiver)
+  // `check` knows JoinHandle without linking its struct, which only holds a thread word
+  if shape < 0 && receiver.starts_with("JoinHandle<") && !types.trusted {
+    point(types, tree, index)
+    issue(types, "field '{name}' of {type_terms.pretty(receiver)} is private to the prelude")
+    note(types, "the runtime relies on it: reading or writing it elsewhere would break memory safety")
+    note(types, "help: use the methods of the type")
+  }
   if shape >= 0 && !types.shapes.at(shape).is_enum {
     let field = field_index(types.shapes.at(shape), name)
     if field >= 0 {
-      let module = sealed_from(types, tree, receiver)
+      let module = sealed_from(types, tree, type_terms.base(receiver))
       if module != "" {
         point(types, tree, index)
         issue(types, "field '{name}' of {type_terms.pretty(receiver)} is private to {module}")
-        note(types, "it holds a raw pointer that the library frees: reading or writing it elsewhere would break memory safety")
+        if module == "the prelude" {
+          note(types, "the runtime relies on it: reading or writing it elsewhere would break memory safety")
+          note(types, "help: use the methods of the type")
+        } else {
+          note(types, "it holds a raw pointer that the library frees: reading or writing it elsewhere would break memory safety")
+        }
       }
       return instantiate(types.shapes.at(shape).fields.at(field).ty, types.shapes.at(shape).generics, receiver)
     }
@@ -5296,6 +5323,8 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
     }
     let sig = signature_index(types, n, false)
     if sig >= 0 {
+      // as a value it could be called anywhere
+      if raw_helper(n) || n == "__lock_word" { require_unsafe_intrinsic(types, tree, index, n) }
       if tag == "Var" && types.signatures.at(sig).generics.len() > 0 && !types.trusted && !n.contains("__") {
         point(types, tree, index)
         issue(types, "the generic function '{n}' cannot be used as a value yet")
@@ -5440,10 +5469,7 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
       issue(types, "call to extern function '{n}' requires an unsafe block")
       note(types, "help: wrap the call in `unsafe {{ ... }}` after checking its pointer and lifetime requirements")
     }
-    // the last group are prelude helpers that take raw addresses
-    if id < 0 && (raw_arity(n) > 0 || n == "__thread_start" || n == "__thread_start_recover" ||
-        n == "__parallel_lane" || n == "__parallel_caught" || n == "__channel_signal" || n == "__rw_sleep" ||
-        n == "__rw_read_unlock") {
+    if id < 0 && (raw_arity(n) > 0 || n == "__thread_start" || n == "__thread_start_recover" || raw_helper(n)) {
       require_unsafe_intrinsic(types, tree, index, n)
     }
     if id < 0 && n == "unchecked" && !inside_unsafe(tree, index) {
@@ -5711,7 +5737,7 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
     }
     let shape = shape_index(types, receiver)
     if shape >= 0 && !types.shapes.at(shape).is_enum && name != "at" && root_place(types, tree, node) >= 0 &&
-        sealed_from(types, tree, receiver) == "" {
+        sealed_from(types, tree, type_terms.base(receiver)) == "" {
       let field = field_index(types.shapes.at(shape), name)
       if field >= 0 {
         let ty = instantiate(types.shapes.at(shape).fields.at(field).ty, types.shapes.at(shape).generics, receiver)

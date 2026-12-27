@@ -1,0 +1,7 @@
+error: call to intrinsic '__locked_unbox' requires an unsafe block
+ --> tests/e2688_locked_unbox.yx:4:11
+  |
+4 |   let b = __locked_unbox(move l)
+  |           ^^^^^^^^^^^^^^^^^^^^^^
+  = why: raw intrinsics bypass memory safety and authority checks; they are the building blocks of the standard library
+  = help: use a std module (std.io, std.fs, std.process, std.sync), or wrap the call in `unsafe { ... }`

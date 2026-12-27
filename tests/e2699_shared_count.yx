@@ -1,0 +1,7 @@
+// mode: check-error
+// the reference count of Shared is private (double free)
+fn main() {
+  var a = Shared.new(String.from("x"))
+  let b = a.clone()
+  a.cell.get().count = 1
+}

@@ -1,0 +1,13 @@
+error: ThreadPool cannot be built outside the prelude: its fields are private
+ --> tests/e2696_pool_forge.yx:7:11
+  |
+7 |   var q = ThreadPool { state: p.state.clone(), threads: move t, worker_count: 1 }
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: field 'state' of ThreadPool is private to the prelude
+ --> tests/e2696_pool_forge.yx:7:31
+  |
+7 |   var q = ThreadPool { state: p.state.clone(), threads: move t, worker_count: 1 }
+  |                               ^^^^^^^
+  = the runtime relies on it: reading or writing it elsewhere would break memory safety
+  = help: use the methods of the type

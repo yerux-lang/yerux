@@ -1,0 +1,6 @@
+// mode: check-error
+// the value of a RwLock cannot be reached around its lock
+fn main() {
+  let l = RwLock<List<Int>>.new(List<Int>.new())
+  l.value.with(|v| v.push(1))
+}

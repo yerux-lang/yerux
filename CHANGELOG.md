@@ -4,6 +4,13 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Memory safety: the runtime types of the prelude (`JoinHandle`, `Shared`, `Atomic`, `Locked`, `LockGuard`, `Mutex`,
+  `RwLock`, `ThreadPool`, the channel types) have private fields: safe code could overwrite a thread word, a callback
+  address or a reference count, build a `LockGuard` for any address, or derive `Clone` for a pool, and crash. Also
+  `Box<T>.from_runtime_word` and the builtins that give or take addresses (`__parallel_call`, `__box_address`,
+  `__thread_pack`, `__locked_unbox`, `__thread_pool_worker`, ..) need `unsafe`, called or taken as a value. A program
+  that read one of those fields (`pool.worker_count`) no longer compiles.
+
 - Memory safety: three ways safe code could reach the library's internals are now compile errors. A function named
   `std__x` is no longer trusted to use raw intrinsics; a private function of a std module cannot be called by its
   linked name (`std__module__function`); and the prelude helpers that take raw addresses (`__parallel_lane`,

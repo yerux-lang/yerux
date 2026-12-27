@@ -1,0 +1,7 @@
+// mode: check-error
+// and so is its cell
+fn main() {
+  var a = Shared.new(String.from("x"))
+  a.cell = Box.new(SharedCell<String> { count: 1, value: String.from("y") })
+  print(a.get())
+}
