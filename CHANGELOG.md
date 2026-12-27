@@ -4,6 +4,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- The compiler no longer overflows its stack on a type that holds a `Shared` or a `JoinHandle` of itself
+  (`struct S { x: Shared<S> }`). A generic type used inside itself with ever-larger arguments
+  (`struct G<T> { next: Box<G<List<T>>> }`), which made `build` run forever, is now an error.
+
 - The descriptor and process fields of `fs.File`, `net.TcpStream`, `net.TcpListener`, `process.Fd` and
   `process.Child` (`fd`, `pid`, `waited`) are private to their modules, and those structs cannot be built or derived
   outside: writing one would close, use or wait for another's. Read the number with `raw_fd()` (new on the two socket

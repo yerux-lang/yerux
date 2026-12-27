@@ -7791,6 +7791,95 @@ fn check_finite_shapes(types: mut Types, tree: view List<ast.AstNode>, items: In
   }
 }
 
+// The declared struct or enum `name`, when it has type parameters and the program wrote it.
+fn generic_declaration(types: view Types, declared: view List<String>, name: view String) -> Int {
+  if !declared.contains(name) { return -1 }
+  let shape = shape_index(types, name)
+  if shape < 0 || types.shapes.at(shape).generics.len() == 0 { return -1 }
+  return shape
+}
+
+// One edge per type parameter of `from` that reaches a parameter of another declared type through `ty`: "a:i", "b:j"
+// and whether it arrives wrapped in another type, as `T` does in `G<List<T>>`.
+fn parameter_edges(types: view Types, declared: view List<String>, from: Int, ty: view String,
+    sources: mut List<String>, targets: mut List<String>, wrapped: mut List<Bool>) {
+  let shape = generic_declaration(types, declared, type_terms.base(ty))
+  if shape >= 0 {
+    let args = type_terms.arguments(ty)
+    for j in 0..args.len() {
+      for i in 0..types.shapes.at(from).generics.len() {
+        let parameter = String.from(types.shapes.at(from).generics.at(i))
+        var only = List<String>.new()
+        only.push(String.from(parameter))
+        if !type_terms.mentions(args.at(j), only) { continue }
+        sources.push("{from}:{i}")
+        targets.push("{shape}:{j}")
+        wrapped.push(!args.at(j).eq(parameter))
+      }
+    }
+  }
+  let parts = if ty.starts_with("fn(") { type_terms.function_parts(ty) } else { type_terms.arguments(ty) }
+  for part in parts { parameter_edges(types, declared, from, part, sources, targets, wrapped) }
+}
+
+// `struct G<T> { next: Box<G<List<T>>> }` needs `G<List<T>>`, `G<List<List<T>>>` and so on without end, behind the
+// heap or not: a parameter that comes back to itself wrapped in another type.
+fn check_bounded_expansion(types: mut Types, tree: view List<ast.AstNode>, items: Int) {
+  var declared = List<String>.new()
+  var places = List<Int>.new()
+  var item = items + 1
+  while item < tree.at(items).end {
+    let decl = ast.child(tree, item, 2)
+    item = tree.at(item).end
+    let tag = String.from(tree.at(decl).tag)
+    if tag != "Struct" && tag != "Enum" { continue }
+    let name = ast.name_at(tree, decl, 0)
+    if library_decl(tree, decl, name, types.library, types.user_lines) { continue }
+    declared.push(move name)
+    places.push(decl)
+  }
+  var sources = List<String>.new()
+  var targets = List<String>.new()
+  var wrapped = List<Bool>.new()
+  for d in 0..declared.len() {
+    let from = generic_declaration(types, declared, declared.at(d))
+    if from < 0 { continue }
+    var parts = List<String>.new()
+    for field in types.shapes.at(from).fields { parts.push(String.from(field.ty)) }
+    for variant in types.shapes.at(from).variants {
+      for part in variant.payload { parts.push(String.from(part)) }
+    }
+    for part in parts { parameter_edges(types, declared, from, part, sources, targets, wrapped) }
+  }
+  var reported = List<String>.new()
+  for e in 0..sources.len() {
+    if !wrapped.at(e) { continue }
+    var reached = List<String>.new()
+    reached.push(String.from(targets.at(e)))
+    var at = 0
+    while at < reached.len() {
+      for f in 0..sources.len() {
+        if sources.at(f) == reached.at(at) && !reached.contains(targets.at(f)) { reached.push(String.from(targets.at(f))) }
+      }
+      at = at + 1
+    }
+    if !reached.contains(sources.at(e)) { continue }
+    let ends = sources.at(e).split(":")
+    var shape = 0
+    if !ends.at(0).parse_int(shape) { continue }
+    let name = String.from(types.shapes.at(shape).name)
+    if reported.contains(name) { continue }
+    reported.push(String.from(name))
+    let decl = places.at(declared.index_of(name))
+    types.site_span = String.new()
+    point(types, tree, decl)
+    let kind = tree.at(decl).tag.to_lower()
+    issue(types, "{kind} {name} is used inside itself with ever-larger type arguments")
+    note(types, "each level would need a new, bigger type, so the program would need endlessly many of them")
+    note(types, "help: where a type refers back to itself pass its parameters on as they are, as in `{name}<T>`")
+  }
+}
+
 // `main` is where the program starts: no parameters, no result, no type parameters
 fn check_main(types: mut Types, tree: view List<ast.AstNode>, decl: Int) {
   let generics = ast.child(tree, decl, 1)
@@ -9045,6 +9134,7 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
   declare_prelude(types)
   declare_shapes(types, tree, items)
   check_finite_shapes(types, tree, items)
+  check_bounded_expansion(types, tree, items)
   check_impl_headers(types, tree, items)
   types.site_span = String.new()
 
@@ -9312,6 +9402,7 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
   var halted = false
   for message in types.messages {
     if message.starts_with("error: ") && (message.ends_with(" contains itself") ||
+        message.ends_with(" with ever-larger type arguments") ||
         message == "error: methods of a trait impl cannot be generic yet") { halted = true }
   }
   if halted { return types }

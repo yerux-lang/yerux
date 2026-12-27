@@ -1,0 +1,7 @@
+error: struct G is used inside itself with ever-larger type arguments
+ --> tests/e2713_growing_generic_struct.yx:3:8
+  |
+3 | struct G<T> { next: Option<Box<G<List<T>>>>, v: T }
+  |        ^
+  = each level would need a new, bigger type, so the program would need endlessly many of them
+  = help: where a type refers back to itself pass its parameters on as they are, as in `G<T>`
