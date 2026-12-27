@@ -1,0 +1,59 @@
+// mode: run
+// Types that reach themselves through the heap: each of these has to build. Some cannot even hold a value, and the
+// release of one with a Shared or a JoinHandle of itself used to overflow the compiler's stack.
+struct SelfShared { x: Shared<SelfShared> }
+struct SelfJoin { x: JoinHandle<SelfJoin> }
+struct SelfBox { x: Box<SelfBox> }
+struct SelfLocked { x: Locked<SelfLocked> }
+struct A { b: Shared<B>, names: List<String> }
+struct B { a: Shared<A> }
+
+struct Chain { next: Option<Shared<Chain>>, v: Int }
+struct Tree { kids: List<Tree>, v: Int }
+struct Table { kids: Map<String, Table>, v: Int }
+struct Node { kids: Shared<Locked<List<Node>>>, v: Int }
+enum Expr { Leaf(Int), Sum(Box<Expr>, Box<Expr>) }
+struct Swap<A, B> { next: Option<Box<Swap<B, A>>>, a: A }
+struct Fixed<T> { next: Option<Box<Fixed<Int>>>, v: T }
+
+// parameters of every type above, so that the code releasing them is written
+fn take_shared(s: SelfShared) {}
+fn take_join(s: SelfJoin) {}
+fn take_box(s: SelfBox) {}
+fn take_locked(s: SelfLocked) {}
+fn take_pair(a: A, b: B) {}
+fn clone_shared(s: view SelfShared) {
+  let c = s.x.clone()
+  let _d = c.get().x.clone()
+}
+
+fn eval(e: view Expr) -> Int {
+  match e {
+    Leaf(n) => { return n }
+    Sum(a, b) => { return eval(a.get()) + eval(b.get()) }
+  }
+}
+
+fn leaf() -> Node { return Node { kids: Shared.new(Locked.new(List<Node>.new())), v: 1 } }
+
+fn main() {
+  print(List<SelfShared>.new().len() + List<SelfJoin>.new().len())
+  print(List<SelfBox>.new().len() + List<SelfLocked>.new().len() + List<A>.new().len())
+  var chain = Chain { next: None, v: 0 }
+  for i in 1..1000 { chain = Chain { next: Some(Shared.new(move chain)), v: i } }
+  print(chain.v)
+  var tree = Tree { kids: List<Tree>.new(), v: 1 }
+  tree.kids.push(Tree { kids: List<Tree>.new(), v: 2 })
+  print(tree.kids.len())
+  var table = Table { kids: Map<String, Table>.new(), v: 1 }
+  table.kids.insert(String.from("a"), Table { kids: Map<String, Table>.new(), v: 2 })
+  print(table.kids.len())
+  let node = leaf()
+  node.kids.get().with(|k| k.push(leaf()))
+  print(node.kids.get().with(|k| k.len()))
+  print(eval(Expr.Sum(Box.new(Expr.Leaf(3)), Box.new(Expr.Leaf(4)))))
+  let swap = Swap<Int, String> { next: None, a: 5 }
+  let fixed = Fixed<String> { next: None, v: String.from("fixed") }
+  print(swap.a)
+  print(fixed.v)
+}

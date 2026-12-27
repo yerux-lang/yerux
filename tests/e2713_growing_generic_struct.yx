@@ -1,0 +1,5 @@
+// mode: check-error
+// a generic type used inside itself with a bigger argument has no end (the build hung)
+struct G<T> { next: Option<Box<G<List<T>>>>, v: T }
+fn main() { let g = G<Int> { next: None, v: 1 }
+  print(g.v) }

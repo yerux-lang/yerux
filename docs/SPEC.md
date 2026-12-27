@@ -870,6 +870,10 @@ section lists only what the tests fix. Anything not listed is **no especificado*
 - Iteration order and the number of workers are **no especificado**. Tests use only results that
   do not depend on them.
 
+A struct or enum may reach itself only through the heap (`Box`, `List`, `Map`, `Shared`, `Locked`, ..)
+(tests/recursive_types.yx). A generic one must then pass its parameters on as they are: `Box<G<List<T>>>` inside
+`G<T>` would need endlessly many types and is an error (tests/e2713_growing_generic_struct.yx).
+
 ### 5.4 Shared and locked values
 
 - The fields of the runtime types (`JoinHandle`, `Shared`, `Atomic`, `Locked`, `LockGuard`, `Mutex`, `RwLock`,
