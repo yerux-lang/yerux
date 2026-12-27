@@ -1,0 +1,8 @@
+// mode: check-error
+// the callback address of a pool is private
+fn main() { var p = thread_pool_new(1)
+  p.state.get().with(|s| { s.body = 1
+    s.end = 1
+    s.generation = 7
+    return 0 })
+  p.close() }

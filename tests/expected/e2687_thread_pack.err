@@ -1,0 +1,7 @@
+error: call to intrinsic '__thread_pack' requires an unsafe block
+ --> tests/e2687_thread_pack.yx:3:19
+  |
+3 | fn main() { print(__thread_pack(Box<Int>.new(1))) }
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = why: raw intrinsics bypass memory safety and authority checks; they are the building blocks of the standard library
+  = help: use a std module (std.io, std.fs, std.process, std.sync), or wrap the call in `unsafe { ... }`

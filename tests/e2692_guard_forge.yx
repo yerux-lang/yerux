@@ -1,0 +1,7 @@
+// mode: check-error
+// a LockGuard made by hand would write to any address when dropped
+fn main() {
+  let l = Locked.new(1)
+  let x = l.with(|v| v)
+  let g = LockGuard { address: 1234 }
+}

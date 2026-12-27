@@ -1,0 +1,15 @@
+error: call to intrinsic '__thread_pool_worker' requires an unsafe block
+ --> tests/e2689_pool_worker.yx:4:11
+  |
+4 |   let x = __thread_pool_worker(p.state.clone()) }
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = why: raw intrinsics bypass memory safety and authority checks; they are the building blocks of the standard library
+  = help: use a std module (std.io, std.fs, std.process, std.sync), or wrap the call in `unsafe { ... }`
+
+error: field 'state' of ThreadPool is private to the prelude
+ --> tests/e2689_pool_worker.yx:4:32
+  |
+4 |   let x = __thread_pool_worker(p.state.clone()) }
+  |                                ^^^^^^^
+  = the runtime relies on it: reading or writing it elsewhere would break memory safety
+  = help: use the methods of the type

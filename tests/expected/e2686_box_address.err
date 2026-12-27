@@ -1,0 +1,7 @@
+error: call to intrinsic '__box_address' requires an unsafe block
+ --> tests/e2686_box_address.yx:4:9
+  |
+4 |   print(__box_address(b)) }
+  |         ^^^^^^^^^^^^^^^^
+  = why: raw intrinsics bypass memory safety and authority checks; they are the building blocks of the standard library
+  = help: use a std module (std.io, std.fs, std.process, std.sync), or wrap the call in `unsafe { ... }`

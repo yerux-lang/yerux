@@ -1,0 +1,7 @@
+// mode: check-error
+// a cloned guard would unlock twice
+derive Clone for LockGuard
+fn main() {
+  let l = Locked.new(1)
+  l.with(|v| v)
+}

@@ -1,0 +1,13 @@
+error: field 'cell' of Shared<String> is private to the prelude
+ --> tests/e2700_shared_swap.yx:5:3
+  |
+5 |   a.cell = Box.new(SharedCell<String> { count: 1, value: String.from("y") })
+  |   ^^^^^^
+  = the runtime relies on it: reading or writing it elsewhere would break memory safety
+  = help: use the methods of the type
+
+error: SharedCell cannot be built outside the prelude: its fields are private
+ --> tests/e2700_shared_swap.yx:5:20
+  |
+5 |   a.cell = Box.new(SharedCell<String> { count: 1, value: String.from("y") })
+  |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

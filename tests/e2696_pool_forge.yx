@@ -1,0 +1,9 @@
+// mode: check-error
+// a ThreadPool cannot be built by hand
+fn main() {
+  var p = thread_pool_new(1)
+  var t = List<Int>.new()
+  t.push(1234)
+  var q = ThreadPool { state: p.state.clone(), threads: move t, worker_count: 1 }
+  q.close()
+}
