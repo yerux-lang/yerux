@@ -1,0 +1,10 @@
+// mode: check-error
+// A `match` that takes a temporary owning memory cannot have guards.
+fn make() -> Option<String> { return Some(String.from("q")) }
+
+fn main() {
+  match make() {
+    Some(x) if x.len() > 0 => { print(x) }
+    _ => {}
+  }
+}

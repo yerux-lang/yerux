@@ -4,6 +4,17 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `T.name(..)` on a type parameter calls a method without `self` of one of its bounds. Before, `check` typed it as
+  unknown, accepting even methods that do not exist, and `build` stopped with `lower: unsupported`.
+
+- More programs that `check` accepted and `build` rejected now build: a generic `impl<T> Trait for W<T>` used as a
+  `dyn Trait`, a `const` written with a suffixed literal (`200u8`) and derived variants of more than ten values.
+  `assert_eq` of a `Text` and a `String` no longer fails at run time for equal contents.
+
+- Now an error in `check` (before, in `build`): `==` and `!=` on functions, also inside a container; `Equal`, `Ordered`
+  and `Show` of a function or a `dyn` value, as a bound, a derive or in a string; `Show` of a pointer; and a guard on a
+  `match` that takes a temporary owning memory.
+
 - A type parameter may be spelled like a type: `fn same<T: Equal>` or `enum G<T>` next to a `struct T`, or a parameter
   called `Int`. Inside its declaration the name is the parameter. Before, `check` or `build` took it for the type and
   rejected the program (`type T has no method 'clone'`, `cannot use `==` on values of type T`).

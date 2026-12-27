@@ -370,6 +370,12 @@ enum Name { Variant, Variant(Type, ...), ... }
   `view dyn Trait` parameter borrows one.
 - **Parameter names.** A type parameter may be spelled like a type of the program or a built-in one; inside its
   declaration the name is the parameter (tests/generic_param_type_names.yx).
+- **Methods without `self`** of a trait are called on a type parameter, `T.name(..)`
+  (tests/trait_static_on_param.yx); not on a value or a `dyn` (tests/e2724_trait_static_misuse.yx).
+- **No comparison for functions.** A function has no `==`, `Equal`, `Ordered` or `Show`, and a `dyn` value has none
+  of these traits (tests/e2725_functions_not_comparable.yx).
+- **Guards on a temporary.** A `match` that takes a temporary owning memory (`match make() { .. }`) cannot have
+  guards: store the value in a variable first (tests/e2726_guard_over_temporary.yx).
 - **Generic bodies** are checked once against their bounds. Inside, a `T` value is moved unless
   `T: Copy` is declared.
 - **Not yet:** bounds on struct and enum parameters, default type arguments, generic methods in

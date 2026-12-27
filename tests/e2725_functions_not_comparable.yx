@@ -1,0 +1,19 @@
+// mode: check-error
+// Functions have no `==` and no Show, also inside a container, and a pointer has no Show.
+fn one(a: Int) -> Int { return a }
+fn same<T: Equal>(a: view T) -> Bool { return a == a }
+
+struct S { f: Option<fn(Int) -> Int> }
+derive Equal, Show for S
+
+struct R { p: Ptr<Int> }
+derive Show for R
+
+fn main() {
+  let f = one
+  print(f == f)
+  print("{f}")
+  print(same(f))
+  let o = Some(one)
+  print(o != None)
+}

@@ -1,0 +1,23 @@
+// mode: run
+// A generic `impl<T> Trait for W<T>` is used as a `dyn Trait`: its methods are made for each `W<..>` that is boxed.
+trait Size {
+  fn size(view self) -> Int
+  fn double(view self) -> Int { return self.size() * 2 }
+}
+
+struct W<T> { v: T }
+impl<T: Show> Size for W<T> { fn size(view self) -> Int { return self.v.show().len() } }
+
+enum E<T> { A(T), B }
+impl<T> Size for E<T> { fn size(view self) -> Int { return 7 } }
+
+fn take(b: view dyn Size) -> Int { return b.double() }
+fn boxed<T: Show + Clone>(v: view T) -> Box<dyn Size> { return Box.new(W<T> { v: v.clone() }) }
+
+fn main() {
+  var all = List<Box<dyn Size>>.new()
+  all.push(Box.new(W<Int> { v: 100 }))
+  all.push(boxed(String.from("ab")))
+  all.push(Box.new(E<Int>.B))
+  for x in all { print(take(x.get())) }
+}

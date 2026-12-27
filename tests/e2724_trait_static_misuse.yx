@@ -1,0 +1,12 @@
+// mode: check-error
+// A method without `self` is only called on the type parameter, and only one a bound declares exists.
+trait Make {
+  fn zero() -> Int
+  fn me(view self) -> Int
+}
+fn a<T: Make>(x: view T) -> Int { return x.zero() }
+fn b<T: Make>() -> Int { return T.nothing() }
+fn c<T>() -> Int { return T.zero() }
+fn d<T: Make>() -> String { return T.zero() }
+fn e(x: view dyn Make) -> Int { return x.zero() }
+fn main() {}
