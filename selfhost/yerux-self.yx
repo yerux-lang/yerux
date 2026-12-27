@@ -1268,7 +1268,7 @@ fn publish(file: view String, output: view String, contents: view String) -> Boo
 }
 
 fn make_directory(dir: view String, step: view String) -> Bool {
-  if host.windows_path(dir) {
+  if host.windows() {
     match host.create_dirs(dir) {
       Ok(_value) => { return true }
       Err(error) => { report(step, error.message); return false }
@@ -1280,7 +1280,7 @@ fn make_directory(dir: view String, step: view String) -> Bool {
 }
 
 fn move_output(file: view String, output: view String) -> Bool {
-  if host.windows_path(file) || host.macos() {
+  if host.windows() || host.macos() {
     match fs.rename(file, output) {
       Ok(_value) => { return true }
       Err(error) => { report("publishing {output}", error.message); return false }
@@ -1837,7 +1837,7 @@ fn run_fmt(cli: view List<String>) -> Int {
 }
 
 fn remove_work(work: view String) -> Bool {
-  if host.windows_path(work) {
+  if host.windows() {
     match fs.remove_dir_all(work) {
       Ok(_value) => { return true }
       Err(error) => { report("removing work directory", error.message); return false }
@@ -2569,7 +2569,13 @@ fn main() {
     }
     match host.absolute(cwd, input) {
       Err(error) => { report(input, error.message); env.exit(1); return }
-      Ok(file) => { absolute = move file; input = String.from(absolute) }
+      Ok(file) => {
+        absolute = move file
+        // a relative name stays as it was typed (with `/`): diagnostics and panic positions name it as on Linux
+        let typed = input.replace("\\", "/")
+        if !host.windows_path(typed) && !typed.starts_with("/") { input = move typed }
+        else { input = String.from(absolute) }
+      }
     }
     if output.len() > 0 {
       match host.absolute(cwd, output) {
@@ -2620,10 +2626,12 @@ fn main() {
     input = path.join(package.root, "src/main.yx")
   } else {
     if !run && output.len() == 0 {
-      if mode == "ast" { output = path.with_extension(input, "ast") }
-      if object { output = path.with_extension(input, "yxo") }
-      if mode == "native" { output = path.with_extension(input, "") }
-      if windows && mode == "native" { output = path.with_extension(input, "exe") }
+      // on Windows the files written next to the input are named by its full path, however it was typed
+      let beside = if windows_host { String.from(absolute) } else { String.from(input) }
+      if mode == "ast" { output = path.with_extension(beside, "ast") }
+      if object { output = path.with_extension(beside, "yxo") }
+      if mode == "native" { output = path.with_extension(beside, "") }
+      if windows && mode == "native" { output = path.with_extension(beside, "exe") }
     }
     if project.len() > 0 {
       match project_source(project, packages.at(0).root, absolute) {

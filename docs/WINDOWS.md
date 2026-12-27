@@ -132,8 +132,8 @@ python3 tests/windows_vm_host.py target/yerux-windows-x64
 | `check` on every `e####` program, inside Windows | 650 of 651 give the golden text |
 | `new`, `build`, `run`, `test`, `fmt`, `lint`, `check`, `doc` inside Windows | all succeed |
 
-Still open: the compiler on Windows names files by their full path (`C://Users/..`) in diagnostics and panic
-positions. `pub fn id` of `std.process` is listed in the same place
+Fixed by this run: the compiler on Windows named files by their full path (`C://Users/..`) in diagnostics and panic
+positions; a relative name now stays as typed, as on Linux. `pub fn id` of `std.process` is listed in the same place
 on both systems.
 
 **Rejected when building** (the program uses something only Linux has):

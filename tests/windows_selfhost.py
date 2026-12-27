@@ -132,6 +132,24 @@ def main():
             assert image.read(2) == b"MZ"
         assert run(hello).stdout == "hola mundo\n"
 
+        # A relative name: the files land next to the input, and messages name it as typed.
+        nested = sources / "relative café"
+        nested.mkdir()
+        (nested / "rel.yx").write_text('fn main() { let n = [1]\n print(n.len()) }\n', encoding="utf-8")
+        run(yerux, "build", r"relative café\rel.yx")
+        assert run(nested / "rel.exe").stdout == "1\n"
+        assert run(yerux, "run", r"relative café\rel.yx").stdout == "1\n"
+        run(yerux, "build", "rel.yx", cwd=nested)
+        run(yerux, "obj", "build", r"relative café\rel.yx")
+        assert (nested / "rel.yxo").is_file()
+        (nested / "bad.yx").write_text('fn main() { let n: Int = "one" }\n', encoding="utf-8")
+        for command in ("check", "build"):
+            result = run(yerux, command, r"relative café\bad.yx", status=1)
+            assert " --> relative café/bad.yx:1:" in result.stderr, result.stderr
+        (nested / "boom.yx").write_text('fn main() { panic("boom") }\n', encoding="utf-8")
+        result = run(yerux, "run", r"relative café\boom.yx", status=101)
+        assert "relative café/boom.yx:1" in result.stderr, result.stderr
+
         tools = sources / "tools café"
         tools.mkdir()
         example = tools / "demo.yx"

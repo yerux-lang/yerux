@@ -19,6 +19,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   stack per cell (SPEC.md: "Box and recursive types").
 - Packages: a missing or private item of an imported module names the file that was loaded (a test finds its
   neighbours before `src/`), and lists the public items that file has instead of always saying it has none.
+- Windows: diagnostics and panic positions name a relative file as it was typed, not by its full `C:/..` path.
 
 ## 3.8.0
 

@@ -27,6 +27,15 @@ pub fn executable() -> Result<String, io.IoError> {
   return Ok(move image)
 }
 
+/// The driver itself runs on Windows. Asked of its own location, never of a path the user wrote: a relative name
+/// says nothing about the system.
+pub fn windows() -> Bool {
+  return match env.current_exe() {
+    Ok(image) => windows_path(image)
+    Err(_) => false
+  }
+}
+
 pub fn stage(stages: view String, name: view String) -> String {
   if windows_path(stages) {
     if name == "yerux-self" { return path.join(stages, "yerux.exe") }
