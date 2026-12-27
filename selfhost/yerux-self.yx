@@ -2569,13 +2569,7 @@ fn main() {
     }
     match host.absolute(cwd, input) {
       Err(error) => { report(input, error.message); env.exit(1); return }
-      Ok(file) => {
-        absolute = move file
-        // a relative name stays as it was typed (with `/`): diagnostics and panic positions name it as on Linux
-        let typed = input.replace("\\", "/")
-        if !host.windows_path(typed) && !typed.starts_with("/") { input = move typed }
-        else { input = String.from(absolute) }
-      }
+      Ok(file) => { absolute = move file; input = String.from(absolute) }
     }
     if output.len() > 0 {
       match host.absolute(cwd, output) {
