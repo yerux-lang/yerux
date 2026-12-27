@@ -144,8 +144,9 @@ Linux CI builds and runs the fast suite for pull requests and the complete
 suite for pushes to `main`. After verification, create and push an annotated
 `vX.Y.Z` or `vX.Y.Z-rcN` tag on the release commit when authorized to publish.
 The release workflow checks the tag against `VERSION`, builds both Linux archives from the signed seed, installs and
-runs each on a runner of its own architecture (x86-64 and AArch64), and only then publishes a GitHub release. Its five
-assets are the two archives, their two `.sha256` files and the installer’s `VERSION` asset.
+runs each on a runner of its own architecture (x86-64 and AArch64), and only then publishes a GitHub release. It does so
+with five assets: the two archives, their two `.sha256` files and the installer’s `VERSION` asset. The macOS archive
+and its `.sha256` follow from `macos-release` ([below](#macos-arm64-archive-experimental)).
 A candidate tag publishes a prerelease with `--latest=false`.
 
 ## Preview the release from a binary seed
@@ -183,7 +184,7 @@ The archive timestamps use `SOURCE_DATE_EPOCH`, which defaults to the checkout's
 - Confirm the annotated tag triggers the workflow, and that the hosted runner
   can build both Linux archives from the pinned seed.
 - Confirm the job token can create the release, generate notes and upload all
-  five assets under the repository’s rules. Check that GitHub labels the RC
+  five Linux assets, and later the two macOS ones, under the repository’s rules. Check that GitHub labels the RC
   as a prerelease and keeps the previous stable release at `/releases/latest`.
   In a repository with no stable release, the latest-stable URL can return 404.
 - Download the GitHub-hosted assets, verify both checksums, and run the pinned
@@ -266,8 +267,13 @@ supplied with `YERUX_URL`. Keep the release archive filename and its
 `.sha256` sidecar, or supply the version with `YERUX_VERSION` for a
 renamed archive and a trusted digest with `YERUX_SHA256`.
 
-## macOS arm64 archive (experimental, not published)
+## macOS arm64 archive (experimental)
 
 A tag also runs the jobs `macos-build` and `macos-smoke`: the archive `yerux-self-VERSION-macos-arm64.tar.gz` is built
-on Linux, installed and used on a macOS runner, and kept as the workflow artifact `yerux-self-macos-arm64`. The job
-`release` does not attach it; see [DESIGN-MACOS.md](DESIGN-MACOS.md).
+on Linux from the signed seed, then installed and used on a macOS runner. `macos-release` attaches it and its
+`.sha256` to the release after `release` has published the Linux assets, so the release never waits for a macOS runner;
+until then `install.sh` on macOS reports that the version publishes no macOS archive.
+
+A macOS runner that is never acquired leaves `macos-smoke` `cancelled`; `macos-smoke-retry` then tries once more. A
+test that fails is not retried and nothing is attached. When both tries are cancelled, use "Re-run failed jobs" on the
+workflow run and check that the release lists the two macOS assets. See [DESIGN-MACOS.md](DESIGN-MACOS.md).

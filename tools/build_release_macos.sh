@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The macOS arm64 archive (experimental): yerux-self-VERSION-macos-arm64.tar.gz and its checksum, cross-built on Linux.
-# Its programs carry the ad-hoc signature that the compiler writes. The release workflow builds it as a workflow
-# artifact; it is not attached to releases.
+# Its programs carry the ad-hoc signature that the compiler writes. The release workflow attaches it to the release
+# after tests/install_macos_release.sh has installed and used it on macOS (job `macos-release`).
 #   tools/build_release_macos.sh OUTPUT_DIR [YERUX]   YERUX: a Linux compiler built from this checkout
 #   YERUX_MACOS_BIN=DIR pack a macOS installation built already (tests/macos_selfhost.sh --build)
 set -euo pipefail

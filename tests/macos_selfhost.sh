@@ -134,6 +134,10 @@ done
 [ "$got" = "$(cat "$dir/linux/blocks.code")" ] && cmp -s "$T/out" "$dir/linux/blocks.out" ||
   { fail "test: exit code $got"; diff "$dir/linux/blocks.out" "$T/out"; head -20 "$T/err"; }
 
+# errno and malloc per thread, as tests/conc_ffi_libc.yx checks them on Linux
+"$Y" run tests/macos/ffi_errno_per_thread.yx >"$T/out" 2>"$T/err"; got=$?
+[ "$got" = 0 ] && [ "$(cat "$T/out")" = 0 ] || { fail "errno per thread: exit code $got"; cat "$T/out"; head -20 "$T/err"; }
+
 # a chain just under the 10 000 links the checker accepts compiles here too, with the `&&` and `else if` forms
 { echo 'fn main() {'; printf 'let x = '; printf 'true && %.0s' $(seq 9999); printf 'true\n  print(x)\n}\n'; } >"$T/chain_and.yx"
 { echo 'fn main() {'; printf 'if true {} '; printf 'else if true {} %.0s' $(seq 9998); printf '\n}\n'; } >"$T/chain_else.yx"
