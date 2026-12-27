@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+## 3.10.0
+
 - The compiler no longer overflows its stack on a type that holds a `Shared` or a `JoinHandle` of itself
   (`struct S { x: Shared<S> }`). A generic type used inside itself with ever-larger arguments
   (`struct G<T> { next: Box<G<List<T>>> }`), which made `build` run forever, is now an error.
