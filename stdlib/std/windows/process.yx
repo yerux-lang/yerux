@@ -702,6 +702,9 @@ pub fn run_command(c: view Command) -> Result<Output, io.IoError> {
     return Ok(finish_capture(child, 0)?.unwrap())
 }
 
+/// ID of the current process.
+pub fn id() -> Int { return io.process_id() }
+
 /// Run a program with captured output until it exits or reaches the deadline.
 pub fn run_timeout(program: view String, args: view List<String>, timeout_ms: Int) -> Result<Option<Output>, io.IoError> {
     if timeout_ms <= 0 { return Err(bad("process timeout must be positive")) }
@@ -712,6 +715,3 @@ pub fn run_timeout(program: view String, args: view List<String>, timeout_ms: In
     var child = start_with_modes(c, 1, 2, 2)?
     return finish_capture(child, deadline)
 }
-
-/// ID of the current process.
-pub fn id() -> Int { return io.process_id() }

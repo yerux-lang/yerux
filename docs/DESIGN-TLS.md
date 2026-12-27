@@ -128,3 +128,43 @@ Limits of the certificate reader: version 3 only, DER only (no PEM), at most 655
 read (other keys give an empty `key_type`); unknown critical extensions and name constraints refuse the certificate.
 Names are compared as bytes. Nothing checks dates, trust, key usage, host names or revocation: that is phase 4, and
 until then a `Certificate` must not be used to trust a peer.
+
+## Proposal: give the language TLS through the system (not implemented)
+
+This is a proposal to be decided, not a commitment. It extends [TLS_PLAN.md](TLS_PLAN.md) to Windows. The TLS written
+in Yerux above stays what it is: primitives for experiments, never the transport of `std.tls`.
+
+**Shape.** One module, `std.tls`, with the same interface on every system; only programs that import it carry the
+dependency. `tls.connect(addr, name)` verifies the chain and the name and has no switch to turn that off; a server
+takes an `Identity` loaded from files. A connection implements the same read/write trait as `std.net.TcpStream`.
+
+| System | Library | How it is reached |
+| --- | --- | --- |
+| Linux x86-64 (first) | OpenSSL 3, `libssl.so.3` | `extern` declarations with `link "libssl.so.3"` ([FFI.md](FFI.md)) |
+| Windows x86-64 | SChannel (`secur32.dll`), certificates through `crypt32.dll` | loaded from the system directory at run time, as Winsock is today |
+| Linux AArch64 | OpenSSL 3 | after x86-64, when its FFI is exercised |
+| macOS | to be decided (Apple's C interface for new code is callback based; shipping OpenSSL is the alternative) | last |
+
+**Order of work.** (1) the connection trait, with no change of behaviour; (2) Linux client, then server; (3) Windows
+client: handshake loop over `InitializeSecurityContextW`, records with `EncryptMessage` / `DecryptMessage`, trust and
+name check by the system; (4) Windows server, which also needs the key: SChannel takes it from a certificate store,
+so the first version would accept a PKCS#12 file (`PFXImportCertStore`) rather than PEM.
+
+**What has to exist first.** The PE backend resolves a closed set of system functions: every SChannel and `crypt32`
+function has to be added to it, together with the structures they take (nested buffers passed by address), which
+`extern` cannot describe on Windows today. That is the larger part of the Windows work.
+
+**Risks.**
+
+- *A binding that does not verify.* Forgetting the host name check, or ignoring a verification result, gives a
+  connection that looks encrypted and accepts any server. Negative tests (expired, self-signed, wrong name, unknown
+  authority) are part of the definition of done on each system.
+- *Unsafe boundary.* Buffers and lengths cross into foreign code; a wrong length is memory corruption that the
+  language cannot catch. The `unsafe` code stays inside `std.tls`, and partial records and renegotiation
+  (`SEC_I_RENEGOTIATE`, TLS 1.3 session tickets) are fuzzed with a hostile peer.
+- *Different behaviour per system.* Versions, ciphers and trust stores are the system's. TLS 1.3 in SChannel needs
+  Windows Server 2022 or Windows 11; earlier systems get TLS 1.2. The minimum is 1.2 everywhere.
+- *A missing library.* On Linux a program that imports `std.tls` needs `libssl.so.3` to start; the message must say so.
+- *Maintenance.* Security fixes arrive with the system, which is the reason for this choice; bundling a library
+  would make every fix a Yerux release.
+- *Promises.* `std.tls` stays Experimental until it has had a review by someone who did not write it.

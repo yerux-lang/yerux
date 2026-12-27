@@ -12,9 +12,19 @@ def add_compiler_arguments(parser):
                         help="path to the bundled yerux.exe")
     parser.add_argument("--wine", default=os.getenv("WINE"),
                         help="Wine binary for running yerux.exe on Linux")
+    parser.add_argument("--cross", type=Path,
+                        help="a Linux yerux-self that cross-builds with --target windows (no Wine needed)")
+
+
+class Cross(list):
+    """A compiler command that needs --target windows after the source."""
 
 
 def compiler_command(parser, args):
+    if args.cross:
+        if not args.cross.is_file():
+            parser.error(f"no compiler at {args.cross}")
+        return Cross([args.cross.resolve()])
     bundle = Path(os.getenv("YERUX_WINDOWS_BUNDLE") or ROOT / "target/yerux-windows-x64")
     compiler = (args.yerux or bundle / "yerux.exe").resolve()
     if not compiler.is_file():
@@ -30,7 +40,8 @@ def compiler_command(parser, args):
 def build_command(compiler, source, output):
     # Wine maps the subprocess cwd to a Windows path. Relative arguments work with any drive mapping.
     destination = str(output) if os.name == "nt" else os.path.relpath(output, ROOT)
-    return [*compiler, "build", source, "-o", destination]
+    target = ["--target", "windows"] if isinstance(compiler, Cross) else []
+    return [*compiler, "build", source, *target, "-o", destination]
 
 
 def compiler_env():

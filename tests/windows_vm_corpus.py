@@ -25,7 +25,14 @@ EXPECTED = ROOT / "tests/expected"
 POSIX = set("""
     env_basic env_process fs_basic fs_buffered fs_handles fs_links io_basic
     hostile_process process_basic process_leaks process_pipes process_timeout
+    conf_drop_user_fd fs_autoclose hostile_read_unbounded net_drop
+    process_portable process_portable_pipes process_timeout_output std_extra_fs std_process_edges
 """.split())
+
+
+def fixtures():
+    """The files that programs read at run time, by the names they use."""
+    return sorted([*(ROOT / "tests").glob("*.toml"), *(f for f in (ROOT / "tests/data").rglob("*") if f.is_file())])
 
 
 def encoded(path):
@@ -39,6 +46,8 @@ def pack(out, job, batches, cases):
             exe = out / (case["name"] + ".exe")
             archive.write(exe, exe.name)
             exe.unlink()
+        for file in fixtures():
+            archive.write(file, file.relative_to(ROOT).as_posix())
         archive.writestr("cases.json", json.dumps(cases))
     batches.append((batch, len(cases)))
 
