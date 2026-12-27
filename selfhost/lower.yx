@@ -10177,8 +10177,17 @@ fn main() {
     bound = locals.resolve(file.nodes)
     checked = types.check_native_file(file.nodes, bound, library, user_lines)
   }
+  // as `check` does: a program without `main` is told so, with whatever else is wrong with it
+  types.require_main(checked, file.nodes)
   if checked.errors > 0 {
-    diagnostic.render(checked.messages, args.at(2), user_lines)
+    // a rejected program is told exactly what `check` tells it: here the library and the derived impls are in the
+    // tree too, and they add traits to the lists and errors in generated code
+    let plain = ast.decode_linked(read(args.at(1)))
+    let names = locals.resolve(plain.nodes)
+    var told = types.check_file_located(plain.nodes, names, true, false, user_lines, true)
+    types.require_main(told, plain.nodes)
+    if told.errors > 0 { diagnostic.render(told.messages, args.at(2), user_lines) }
+    else { diagnostic.render(checked.messages, args.at(2), user_lines) }
     env.exit(1)
     return
   }
