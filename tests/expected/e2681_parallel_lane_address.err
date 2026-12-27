@@ -1,0 +1,7 @@
+error: call to intrinsic '__parallel_lane' requires an unsafe block
+ --> tests/e2681_parallel_lane_address.yx:6:13
+  |
+6 | fn main() { __parallel_lane(0, 8, false, 1) }
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = why: raw intrinsics bypass memory safety and authority checks; they are the building blocks of the standard library
+  = help: use a std module (std.io, std.fs, std.process, std.sync), or wrap the call in `unsafe { ... }`

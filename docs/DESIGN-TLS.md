@@ -129,9 +129,11 @@ read (other keys give an empty `key_type`); unknown critical extensions and name
 Names are compared as bytes. Nothing checks dates, trust, key usage, host names or revocation: that is phase 4, and
 until then a `Certificate` must not be used to trust a peer.
 
-## Proposal: give the language TLS through the system (not implemented)
+## Proposal: give the language TLS through the system
 
-This is a proposal to be decided, not a commitment. It extends [TLS_PLAN.md](TLS_PLAN.md) to Windows. The TLS written
+Phase 1 (Linux client and server) is implemented as `std.tls` and `std.https` ([TLS.md](TLS.md)), with two
+differences from what follows: there is no connection trait yet, so that existing programs compile to the same
+binaries, and the server has its own worker pool. The rest is a proposal to be decided. It extends [TLS_PLAN.md](TLS_PLAN.md) to Windows. The TLS written
 in Yerux above stays what it is: primitives for experiments, never the transport of `std.tls`.
 
 **Shape.** One module, `std.tls`, with the same interface on every system; only programs that import it carry the

@@ -1,0 +1,8 @@
+// mode: check-error
+// nor does the std__ prefix allow raw intrinsics
+import std.io
+import std.net
+import std.tls
+fn std__evil() { let a = __alloc(8)
+ __free(a) }
+fn main() { std__evil() }

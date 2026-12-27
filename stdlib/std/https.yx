@@ -1,0 +1,479 @@
+// std.https: HTTP/1.1 over std.tls (experimental; Linux x86-64). The server takes the same Handler, Config and Stop
+// as std.http.server; the client answers with a std.http Response.
+//
+//   import std.https
+//   import std.http.server
+//   let summary = https.serve(listener, "cert.pem", "key.pem", Shared.new(app), cfg, stop)?
+//
+//   let answer = https.get(address, "example.org", "/", List<(String, String)>.new())?
+//
+// The server does not stream responses or upgrade to WebSocket over TLS yet: such a request gets a 501.
+import std.http
+import std.http.server as server
+import std.io
+import std.net
+import std.text
+import std.tls
+
+const MAX_RESPONSE: Int = 10485760
+const MAX_HEAD: Int = 65536
+const TOTAL_TIMEOUT_MS: Int = 60000
+
+// ───────────────────────── the client ─────────────────────────
+
+/// GET a path. `host` names the server: it goes in the Host header and the certificate must be valid for it.
+/// `addr` is where to connect (a numeric address; there is no name lookup).
+pub fn get(addr: view net.SocketAddr, host: view String, path: view String, headers: view List<(String, String)>) -> Result<http.Response, io.IoError> {
+  let cfg = tls.config()
+  return request(addr, host, "GET", path, headers, "", cfg)
+}
+
+/// POST a body with the headers given (name the Content-Type among them).
+pub fn post(addr: view net.SocketAddr, host: view String, path: view String, headers: view List<(String, String)>, body: view String) -> Result<http.Response, io.IoError> {
+  let cfg = tls.config()
+  return request(addr, host, "POST", path, headers, body, cfg)
+}
+
+fn invalid(message: Text) -> io.IoError {
+  return io.custom_error(io.IoErrorKind.InvalidInput, message)
+}
+
+fn malformed(message: Text) -> io.IoError {
+  return io.custom_error(io.IoErrorKind.InvalidData, message)
+}
+
+fn token(s: view String) -> Bool {
+  if s.is_empty() { return false }
+  for i in 0..s.len() {
+    let b = s.byte(i)
+    let alnum = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57)
+    let mark = b == 33 || b == 35 || b == 36 || b == 37 || b == 38 || b == 39 || b == 42 || b == 43 || b == 45 || b == 46 || b == 94 || b == 95 || b == 96 || b == 124 || b == 126
+    if !alnum && !mark { return false }
+  }
+  return true
+}
+
+// no control characters (nor blanks, when `tight`): nothing that could start another header or request
+fn clean(s: view String, tight: Bool) -> Bool {
+  for i in 0..s.len() {
+    let b = s.byte(i)
+    if b == 127 || (b < 32 && b != 9) || (tight && (b <= 32 || b >= 127)) { return false }
+  }
+  return true
+}
+
+// the name to verify: `host` without its port and without the brackets of an IPv6 address
+fn server_name(host: view String) -> String {
+  if host.starts_with("[") {
+    let end = host.find("]")
+    if end > 0 { return host.slice(1, end) }
+  }
+  let colon = host.find(":")
+  if colon >= 0 && !host.slice(colon + 1, host.len()).contains(":") { return host.slice(0, colon) }
+  return String.from(host)
+}
+
+// bytes [a, b): a cut inside a UTF-8 character must not panic
+fn sub(buf: view String, a: Int, b: Int) -> String {
+  var out = String.new()
+  if b > a { out.push_raw(buf.raw_addr() + a, b - a) }
+  return out
+}
+
+// read once more into `raw`; false once the server has closed properly
+fn more(c: mut tls.Conn, raw: mut String, deadline: Int) -> Result<Bool, io.IoError> {
+  let left = deadline - io.monotonic_ns() / 1000000
+  if left <= 0 { return Err(io.os_error("read", "response", 110)) }
+  if raw.len() >= MAX_RESPONSE { return Err(malformed("https: the response exceeds the 10 MiB limit")) }
+  tls.set_timeouts(c, left, left)?
+  let chunk = tls.read(c, 65536)?
+  if chunk.len() == 0 { return Ok(false) }
+  raw.push_str(chunk)
+  return Ok(true)
+}
+
+fn decimal(s: view String, base: Int) -> Int {
+  if s.len() == 0 || s.len() > 8 { return -1 }
+  var n = 0
+  for i in 0..s.len() {
+    let b = s.byte(i)
+    var d = -1
+    if b >= 48 && b <= 57 { d = b - 48 }
+    else if base == 16 && b >= 97 && b <= 102 { d = b - 87 }
+    else if base == 16 && b >= 65 && b <= 70 { d = b - 55 }
+    if d < 0 { return -1 }
+    n = n * base + d
+  }
+  return n
+}
+
+// where the next "\r\n" at or after `from` is, reading as needed
+fn line_end(c: mut tls.Conn, raw: mut String, from: Int, deadline: Int) -> Result<Int, io.IoError> {
+  var at = from
+  while true {
+    while at + 1 < raw.len() {
+      if raw.byte(at) == 13 && raw.byte(at + 1) == 10 { return Ok(at) }
+      at = at + 1
+    }
+    if at - from > MAX_HEAD { return Err(malformed("https: a line of the response is too long")) }
+    if !more(c, raw, deadline)? { return Err(malformed("https: the response ends too soon")) }
+  }
+  return Ok(at)
+}
+
+fn chunked_body(c: mut tls.Conn, raw: mut String, start: Int, deadline: Int) -> Result<String, io.IoError> {
+  var body = String.new()
+  var at = start
+  while true {
+    let end = line_end(c, raw, at, deadline)?
+    var size_text = sub(raw, at, end)
+    let extension = size_text.find(";")
+    if extension >= 0 { size_text = sub(size_text, 0, extension) }
+    let size = decimal(size_text, 16)
+    if size < 0 || size > MAX_RESPONSE || body.len() + size > MAX_RESPONSE {
+      return Err(malformed("https: a chunk size is invalid or too large"))
+    }
+    at = end + 2
+    if size == 0 { break }
+    while raw.len() < at + size + 2 {
+      if !more(c, raw, deadline)? { return Err(malformed("https: the response ends inside a chunk")) }
+    }
+    if raw.byte(at + size) != 13 || raw.byte(at + size + 1) != 10 { return Err(malformed("https: a chunk is longer than its size")) }
+    body.push_raw(raw.raw_addr() + at, size)
+    at = at + size + 2
+  }
+  // trailer lines, up to the empty one
+  while true {
+    let end = line_end(c, raw, at, deadline)?
+    if end == at { break }
+    at = end + 2
+  }
+  return Ok(move body)
+}
+
+fn receive(c: mut tls.Conn, head_only: Bool, deadline: Int) -> Result<http.Response, io.IoError> {
+  var raw = String.new()
+  var from = 0
+  while true {
+    var split = -1
+    while split < 0 {
+      let found = sub(raw, from, raw.len()).find("\r\n\r\n")
+      if found >= 0 { split = from + found }
+      else {
+        if raw.len() - from > MAX_HEAD { return Err(malformed("https: the response headers are too long")) }
+        if !more(c, raw, deadline)? { return Err(malformed("https: the response ends before its headers")) }
+      }
+    }
+    let head = sub(raw, from, split)
+    let lines = head.split("\r\n")
+    let status_line = String.from(lines.at(0))
+    if status_line.len() < 12 || !status_line.starts_with("HTTP/1.") || status_line.byte(8) != 32 {
+      return Err(malformed("https: malformed status line"))
+    }
+    let status = decimal(sub(status_line, 9, 12), 10)
+    if status < 100 || (status_line.len() > 12 && status_line.byte(12) != 32) { return Err(malformed("https: invalid status code")) }
+    // interim answers (100 Continue, 103 Early Hints) are followed by the real one
+    if status < 200 {
+      from = split + 4
+      continue
+    }
+    var headers = List<(String, String)>.new()
+    var length = -1
+    var chunked = false
+    for i in 1..lines.len() {
+      let line = String.from(lines.at(i))
+      let colon = line.find(":")
+      if colon <= 0 { return Err(malformed("https: malformed header")) }
+      let name = sub(line, 0, colon)
+      let value = String.from(sub(line, colon + 1, line.len()).trim())
+      let lower = text.to_lower(name)
+      if lower.eq("content-length") {
+        let n = decimal(value, 10)
+        if n < 0 || (length >= 0 && n != length) { return Err(malformed("https: invalid Content-Length")) }
+        length = n
+      }
+      if lower.eq("transfer-encoding") {
+        if chunked || !text.to_lower(value).eq("chunked") { return Err(malformed("https: unsupported Transfer-Encoding")) }
+        chunked = true
+      }
+      headers.push((move name, move value))
+    }
+    let start = split + 4
+    var body = String.new()
+    if head_only || status == 204 || status == 304 {
+      // no body, whatever the headers say
+    } else if chunked {
+      body = chunked_body(c, raw, start, deadline)?
+    } else if length >= 0 {
+      if length > MAX_RESPONSE { return Err(malformed("https: the response exceeds the 10 MiB limit")) }
+      while raw.len() < start + length {
+        if !more(c, raw, deadline)? { return Err(malformed("https: the response is shorter than its Content-Length")) }
+      }
+      body = sub(raw, start, start + length)
+    } else {
+      // the end is the server's close notice: a cut connection is an error in std.tls
+      while more(c, raw, deadline)? {}
+      body = sub(raw, start, raw.len())
+    }
+    return Ok(http.Response { status: status, headers: move headers, body: move body })
+  }
+  return Err(malformed("https: no response"))
+}
+
+/// Any method. `cfg.ca_file` names a private authority; `cfg.timeout_ms` bounds the connection and handshake, and
+/// the whole exchange may take 60 s. The connection is used for this request alone.
+pub fn request(addr: view net.SocketAddr, host: view String, method: Text, path: view String, headers: view List<(String, String)>, body: view String, cfg: view tls.Config) -> Result<http.Response, io.IoError> {
+  let verb = String.from(method)
+  if !token(verb) || path.len() == 0 || path.byte(0) != 47 || !clean(path, true) || host.len() == 0 || !clean(host, true) {
+    return Err(invalid("https: invalid method, host or request path"))
+  }
+  var req = "{verb} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n"
+  for i in 0..headers.len() {
+    if !token(headers.at(i).0) || !clean(headers.at(i).1, false) { return Err(invalid("https: invalid header")) }
+    let lower = text.to_lower(headers.at(i).0)
+    if lower.eq("host") || lower.eq("content-length") || lower.eq("transfer-encoding") || lower.eq("connection") {
+      return Err(invalid("https: Host, Content-Length, Transfer-Encoding and Connection are set by the client"))
+    }
+    req.push_str(headers.at(i).0)
+    req.push_str(": ")
+    req.push_str(headers.at(i).1)
+    req.push_str("\r\n")
+  }
+  if body.len() > 0 || verb.eq("POST") || verb.eq("PUT") || verb.eq("PATCH") {
+    req.push_str("Content-Length: ")
+    req.push_int(body.len())
+    req.push_str("\r\n")
+  }
+  req.push_str("\r\n")
+  req.push_str(body)
+  let deadline = io.monotonic_ns() / 1000000 + TOTAL_TIMEOUT_MS
+  var conn = tls.connect_with(addr, server_name(host), cfg)?
+  tls.write(conn, req)?
+  let answer = receive(conn, verb.eq("HEAD"), deadline)?
+  let _closed = tls.close(conn)
+  return Ok(move answer)
+}
+
+// ───────────────────────── the server ─────────────────────────
+
+/// What a finished `serve` did.
+pub struct Summary {
+  connections: Int,
+  requests: Int,
+  /// connections whose TLS handshake failed or timed out
+  refused: Int,
+}
+
+fn now_ms() -> Int { return io.monotonic_ns() / 1000000 }
+
+fn error_answer(code: Int, message: view String, cfg: view server.Config) -> server.Response {
+  if cfg.json_errors { return server.json_error(code, message) }
+  return server.text(code, message)
+}
+
+fn send(c: mut tls.Conn, data: view String) -> Bool {
+  match tls.write(c, data) {
+    Ok(_) => { return true }
+    Err(_) => { return false }
+  }
+}
+
+fn finish(c: mut tls.Conn) {
+  let _closed = tls.close(c)
+}
+
+fn serve_connection<H: server.Handler>(c: mut tls.Conn, handler: view H, cfg: view server.Config, stop: view server.Stop, waiting: view Atomic<Int>) -> Int {
+  var buf = String.new()
+  var served = 0
+  var started = 0
+  var continued = false
+  var quiet_since = now_ms()
+  var peer = String.new()
+  match tls.peer_addr(c) {
+    Ok(address) => { peer = address.ip.clone() }
+    Err(_) => {}
+  }
+  while true {
+    match server.parse(buf, 0, cfg) {
+      Done(parsed, used) => {
+        var req = move parsed
+        if !peer.is_empty() { req.headers.push((String.from(":remote-addr"), peer.clone())) }
+        buf = sub(buf, used, buf.len())
+        continued = false
+        started = 0
+        served = served + 1
+        var unavailable = handler.streams(req)
+        match server.header(req, "upgrade") {
+          Some(wanted) => { if text.to_lower(wanted).eq("websocket") && handler.upgrades(req) { unavailable = true } }
+          None => {}
+        }
+        if unavailable {
+          let refusal = error_answer(501, "not available over TLS", cfg)
+          let _sent = send(c, server.render(refusal, false, true))
+          return served
+        }
+        var resp = handler.handle(req)
+        let close = resp.close || !req.keep_alive || served >= cfg.max_requests || stop.requested() || waiting.load() > 0
+        let wire = server.render(resp, req.method.eq("HEAD"), close)
+        if !send(c, wire) { return served }
+        if close { return served }
+        quiet_since = now_ms()
+      }
+      Reject(code, message) => {
+        let refusal = error_answer(code, message, cfg)
+        let _sent = send(c, server.render(refusal, false, true))
+        return served
+      }
+      Need(expect) => {
+        if expect && !continued {
+          continued = true
+          if !send(c, "HTTP/1.1 100 Continue\r\n\r\n") { return served }
+        }
+        var wait = 0
+        if !buf.is_empty() {
+          // the time left to receive the rest of this request
+          wait = cfg.read_timeout_ms - (now_ms() - started)
+          if wait < 1 {
+            let refusal = error_answer(408, "request timeout", cfg)
+            let _sent = send(c, server.render(refusal, false, true))
+            return served
+          }
+        } else {
+          // between requests: in slices, to leave when another connection needs the worker or the server stops
+          let quiet = now_ms() - quiet_since
+          if served > 0 && (stop.requested() || (quiet >= 100 && waiting.load() > 0)) { return served }
+          let idle = if cfg.idle_timeout_ms > 0 { cfg.idle_timeout_ms } else { 3600000 }
+          if quiet >= idle || (stop.requested() && quiet >= 100) { return served }
+          wait = (idle - quiet).min(50)
+        }
+        match tls.set_timeouts(c, wait, cfg.write_timeout_ms) {
+          Ok(_) => {}
+          Err(_) => { return served }
+        }
+        match tls.read(c, 16384) {
+          Ok(chunk) => {
+            if chunk.is_empty() { return served }
+            if buf.is_empty() { started = now_ms() }
+            buf.push_str(chunk)
+          }
+          Err(e) => {
+            if e.code != 110 { return served }
+          }
+        }
+      }
+    }
+  }
+  return served
+}
+
+fn worker<H: server.Handler>(rx: Receiver<net.TcpStream>, certificate: String, key: String, handler: Shared<H>, cfg: server.Config, stop: server.Stop, waiting: Shared<Atomic<Int>>, requests: Shared<Atomic<Int>>, refused: Shared<Atomic<Int>>, counted: Bool) -> Int {
+  var free_counted = counted
+  // an identity belongs to its thread: each worker loads the files (serve has already checked them)
+  let loaded = tls.identity(certificate, key)
+  while true {
+    if !free_counted { waiting.get().add(0 - 1) }
+    free_counted = false
+    match rx.recv() {
+      Some(stream) => {
+        // the handshake runs here, not in the accept loop, within the time allowed for a request
+        match loaded {
+          Ok(identity) => {
+            match tls.accept(identity, move stream, cfg.read_timeout_ms) {
+              Ok(accepted) => {
+                var conn = move accepted
+                let n = serve_connection(conn, handler.get(), cfg, stop, waiting.get())
+                finish(conn)
+                requests.get().add(n)
+              }
+              Err(_) => { refused.get().add(1) }
+            }
+          }
+          Err(_) => { refused.get().add(1) }
+        }
+      }
+      None => { break }
+    }
+  }
+  return 0
+}
+
+// a handler that panics takes its thread with it, and another takes its place
+fn supervisor<H: server.Handler>(rx: Receiver<net.TcpStream>, certificate: String, key: String, handler: Shared<H>, cfg: server.Config, stop: server.Stop, waiting: Shared<Atomic<Int>>, requests: Shared<Atomic<Int>>, refused: Shared<Atomic<Int>>) -> Int {
+  var running = true
+  var counted = true
+  while running {
+    scope {
+      let incoming = rx.clone()
+      let chain = certificate.clone()
+      let secret = key.clone()
+      let mine = handler.clone()
+      let c = cfg.clone()
+      let s = stop.share()
+      let w = waiting.clone()
+      let r = requests.clone()
+      let f = refused.clone()
+      let first = counted
+      counted = false
+      let h = spawn move || worker(move incoming, move chain, move secret, move mine, move c, move s, move w, move r, move f, first)
+      match h.join() {
+        Ok(_) => { running = false }
+        Err(_) => {}
+      }
+    }
+  }
+  return 0
+}
+
+/// Accept connections on `listener` and answer them over TLS with `handler`, on `cfg.workers` threads, until `stop` is
+/// requested (or `cfg.max_connections` were accepted). The certificate chain and key are PEM files, as for
+/// `tls.identity`; files that cannot be used are an error before any connection is accepted. `cfg` is std.http.server's: its limits apply here too, and
+/// `read_timeout_ms` also bounds the handshake. The listener stays the caller's.
+pub fn serve<H: server.Handler>(listener: view net.TcpListener, certificate_file: view String, key_file: view String, handler: Shared<H>, cfg: view server.Config, stop: view server.Stop) -> Result<Summary, io.IoError> {
+  let _usable = tls.identity(certificate_file, key_file)?
+  var n = cfg.workers
+  if n < 1 { n = 1 }
+  if n > 256 { n = 256 }
+  var queue = cfg.queue
+  if queue < 1 { queue = 1 }
+  let _tick = net.set_accept_timeout(listener, 100)
+  var accepted = 0
+  let requests = Shared.new(Atomic<Int>.new(0))
+  let total = requests.clone()
+  let refused = Shared.new(Atomic<Int>.new(0))
+  let turned_away = refused.clone()
+  scope {
+    let (tx, rx) = Sender<net.TcpStream>.bounded(queue * n)
+    let waiting = Shared.new(Atomic<Int>.new(0 - n))
+    var handles = List<JoinHandle<Int>>.new()
+    for _i in 0..n {
+      let incoming = rx.clone()
+      let chain = String.from(certificate_file)
+      let secret = String.from(key_file)
+      let mine = handler.clone()
+      let c = cfg.clone()
+      let s = stop.share()
+      let w = waiting.clone()
+      let r = requests.clone()
+      let f = refused.clone()
+      handles.push(spawn move || supervisor(move incoming, move chain, move secret, move mine, move c, move s, move w, move r, move f))
+    }
+    while !stop.requested() && (cfg.max_connections == 0 || accepted < cfg.max_connections) {
+      match net.accept(listener) {
+        Ok(peer) => {
+          waiting.get().add(1)
+          tx.send(move peer)
+          accepted = accepted + 1
+        }
+        Err(e) => {
+          if e.code != 110 { io.sleep_ms(10) }
+        }
+      }
+    }
+    tx.close()
+    while !handles.is_empty() {
+      let h = handles.remove(0)
+      let _joined = h.join()
+    }
+  }
+  return Ok(Summary { connections: accepted, requests: total.get().load(), refused: turned_away.get().load() })
+}

@@ -770,7 +770,7 @@ Rules that follow from the language and apply to the calls below:
 - Function arguments are `view fn(..)`: write the closure in place (`|x: view Int| -> Int { return x + 1 }`) or pass a variable holding a function; it may capture local variables.
 - Offsets are byte offsets and always on character boundaries.
 
-**Index** (all 41 modules of `stdlib/std/`; each one is a file of Yerux):
+**Index** (all 43 modules of `stdlib/std/`; each one is a file of Yerux):
 
 | Module | What | Detailed reference |
 |---|---|---|
@@ -790,6 +790,7 @@ Rules that follow from the language and apply to the calls below:
 
 `std.net.read_exact(stream, count)` and `read_until(stream, delimiter, limit)` provide bounded complete reads for protocol framing; the latter retains bytes beyond its delimiter for subsequent complete reads.
 | `std.http.server` | HTTP/1.1 server: bounded strict parser, `Request`/`Response`, router with path parameters, typed routes, worker pool, timeouts, ordered stop; multipart, static files, query binding, bearer tokens, JSON errors | [NET.md](NET.md#stdhttpserver) |
+| `std.tls`, `std.https` | Experimental, Linux x86-64: TLS over the system's OpenSSL; HTTPS server and client with verification always on | [TLS.md](TLS.md) |
 | `std.websocket` | WebSocket (RFC 6455): the server end upgraded by `std.http.server` and a `ws://` client | [below](#stdwebsocket) |
 | `std.config` | validated TOML file with typed getters and explicit environment-variable overrides | [STDLIB_IO.md](STDLIB_IO.md#stdconfig) |
 | `std.caps` | `Fs`/`Net`/`Process`/`Env` capability values: narrowed grants with runtime checks over fs/net/process/env | [CAPABILITIES.md](CAPABILITIES.md) |

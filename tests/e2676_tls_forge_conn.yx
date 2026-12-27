@@ -1,0 +1,9 @@
+// mode: check-error
+// nor a connection
+import std.io
+import std.net
+import std.tls
+fn forge(s: net.TcpStream) -> tls.Conn {
+  return tls.Conn { stream: move s, ssl: Ptr<UInt8>.null(), incoming: Ptr<UInt8>.null(), outgoing: Ptr<UInt8>.null(), broken: false, read_ms: 0 }
+}
+fn main() {}

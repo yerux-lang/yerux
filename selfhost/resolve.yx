@@ -336,6 +336,29 @@ fn resolve_qualified(resolver: mut Resolver, ctx: view FileContext, alias: view 
   return true
 }
 
+// A private item of a std module cannot be reached by writing its linked name (`std__module__item`) either.
+fn reached_private(resolver: mut Resolver, ctx: view FileContext, name: view String) -> Bool {
+  if resolver.modules.at(ctx.module_id).owner.starts_with("std.") { return false }
+  for m in 0..resolver.modules.len() {
+    let owner = String.from(resolver.modules.at(m).owner)
+    if !owner.starts_with("std.") { continue }
+    let prefix = mangle(owner, "")
+    if !name.starts_with(prefix) { continue }
+    let item = String.from(name.slice(prefix.len(), name.len()))
+    let at = symbol_index(resolver.modules.at(m).symbols, item)
+    if at < 0 || resolver.modules.at(m).symbols.at(at).public { continue }
+    let message = "'{item}' is private in module '{owner}'"
+    if resolver.link {
+      var notes = List<String>.new()
+      explain(resolver, ctx.module_id, message, notes)
+      resolver.site.clear()
+      resolver.errors = resolver.errors + 1
+    } else { issue(resolver, ctx.module_id, message) }
+    return true
+  }
+  return false
+}
+
 fn resolve_name(resolver: mut Resolver, ctx: view FileContext, name: view String, use_kind: Text) {
   if alias_module(ctx, name) >= 0 {
     if !ctx.shadowed.contains(name) {
@@ -343,6 +366,7 @@ fn resolve_name(resolver: mut Resolver, ctx: view FileContext, name: view String
     }
     return
   }
+  if name.starts_with("std__") && reached_private(resolver, ctx, name) { return }
   if use_kind == "value" { return }
 
   let own = symbol_index(resolver.modules.at(ctx.module_id).symbols, name)

@@ -1,0 +1,7 @@
+// mode: check-error
+// safe code cannot write the pointer of a TLS connection (a double free)
+import std.io
+import std.net
+import std.tls
+fn steal(a: mut tls.Conn, b: view tls.Conn) { a.ssl = b.ssl }
+fn main() {}

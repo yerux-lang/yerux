@@ -1,0 +1,7 @@
+error: call to intrinsic 'run_round' requires an unsafe block
+ --> tests/e2682_pool_round_address.yx:4:2
+  |
+4 |  p.run_round(0, 1, 1, false, 1) }
+  |  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = why: raw intrinsics bypass memory safety and authority checks; they are the building blocks of the standard library
+  = help: use a std module (std.io, std.fs, std.process, std.sync), or wrap the call in `unsafe { ... }`
