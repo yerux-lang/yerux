@@ -114,6 +114,54 @@ PowerShell after sign-in while the driver waits. The driver submits
 Invoke-Expression (Invoke-RestMethod 'http://10.0.2.2:8000/agent.ps1')
 ```
 
+## Run of 2026-12-27: what differs from Linux
+
+Both halves ran on Windows Server 2022 (build 20348) in QEMU: the PE binaries, cross-built by the Linux compiler, and
+the Windows build of the compiler itself.
+
+```sh
+bash tools/build_windows_selfhost.sh target/yerux-windows-x64
+python3 tests/windows_vm_corpus.py --cross target/selfhost-native/yerux-self     # or --wine with the bundle
+python3 tests/windows_vm_host.py target/yerux-windows-x64
+```
+
+| | Result |
+|---|---|
+| Runtime goldens built | 677 of 682 eligible (21 POSIX goldens are not eligible) |
+| Built programs that match their goldens | 675 of 677 |
+| `check` on every `e####` program, inside Windows | 650 of 651 give the golden text |
+| `new`, `build`, `run`, `test`, `fmt`, `lint`, `check`, `doc` inside Windows | all succeed |
+
+Fixed by this run: the compiler on Windows named files by their full path (`C://Users/..`) in diagnostics and panic
+positions; a relative name now stays as typed, as on Linux. `pub fn id` of `std.process` is listed in the same place
+on both systems.
+
+**Rejected when building** (the program uses something only Linux has):
+
+| Programs | First diagnostic | Why it stays |
+|---|---|---|
+| `conc_ffi_libc`, `ffi_errno_threads` | foreign symbol `close` | they call the Linux C interface by name to test it |
+| `ffi_library` | foreign symbol `crc32` | explicit `link` of a Linux system library; the PE backend has no import of arbitrary DLLs |
+| `native_linux_memory` | raw system call 9 (`mmap`) | tests Linux memory mapping |
+| `net_timeouts` | raw system call 271 (`ppoll`) | uses raw Linux calls to inspect the socket queue |
+
+**Built, different result:**
+
+| Program | Why |
+|---|---|
+| `net_queue_timeout` | Winsock takes a whole blocking `send` into its own buffers even with a small `SO_SNDBUF`, so the write does not time out while the peer reads nothing |
+| `std_time_zone` | `std.time` reads the IANA zone files of `/usr/share/zoneinfo`; Windows ships none |
+| `e1303_process_private_helper` | the Windows `std.process` has no private `child_fail`, so the program is refused as "no item" instead of "private" |
+
+**Not eligible** (POSIX by design): `env_basic`, `env_process`, `fs_basic`, `fs_buffered`, `fs_handles`, `fs_links`,
+`io_basic`, `hostile_process`, `process_basic`, `process_leaks`, `process_pipes`, `process_timeout` (paths, permissions,
+signals, `/proc`); `conf_drop_user_fd`, `fs_autoclose`, `net_drop`, `hostile_read_unbounded` (`/dev/fd`,
+`/dev/zero`); `process_portable`, `process_portable_pipes`, `process_timeout_output`, `std_extra_fs`,
+`std_process_edges` (`/bin/sh`, `/bin/echo`).
+
+Not covered by these runs: the Linux-only scripts of `tests/run_all.sh` (shell, ELF tools), the examples (they are
+cross-built by `windows_pe_audit.py`, all of them build, but not run here) and Windows versions other than Server 2022.
+
 ## Run of 2026-12-24
 
 Cross-built by the Linux compiler and run on Windows Server 2022 (build 20348): 658 of 662 eligible programs build and

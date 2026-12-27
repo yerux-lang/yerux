@@ -6,7 +6,8 @@ import std.path
 
 fn main() {
   let exe = env.current_exe().unwrap()
-  assert(exe.starts_with("/"))
+  // rooted: `/..` or, on Windows, `C:..`
+  assert(exe.starts_with("/") || (exe.len() > 2 && exe.byte(1) == 58))
   assert(fs.is_file(exe))
   assert(!exe.starts_with("/proc/"))
   let arguments = env.args()

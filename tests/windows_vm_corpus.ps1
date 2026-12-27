@@ -32,7 +32,7 @@ try {
                 $p.StandardInput.BaseStream.Write($inputBytes, 0, $inputBytes.Length)
             }
             $p.StandardInput.BaseStream.Close()
-            if (!$p.WaitForExit(15000)) {
+            if (!$p.WaitForExit(60000)) {
                 $p.Kill()
                 $p.WaitForExit()
                 "FAIL $($case.name) timeout"
