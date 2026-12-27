@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+## 3.9.0
+
 - `yerux new --template` pins the v1.2.0 releases of Yoke, Yawl, Yurt, Yarrow and Yonder.
 - macOS (experimental): releases carry `yerux-self-VERSION-macos-arm64.tar.gz` and its `.sha256`, attached after the
   Linux assets once a macOS runner has installed and used the archive, so `install.sh` works on Apple Silicon.
