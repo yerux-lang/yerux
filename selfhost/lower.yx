@@ -4692,8 +4692,10 @@ fn track(l: mut Lower, id: Int, addr: Int, ty: view String) -> Int {
   return flag
 }
 
-// Does a value of type `ty` contain `goal`? `seen` stops the search.
+// Does releasing a value of type `ty` release a `goal` it owns alone? `seen` stops the search. A `Shared` owns
+// no part of its value alone: only its last owner releases it, through `shared_dropped`.
 fn holds(l: view Lower, ty: view String, goal: view String, seen: mut List<String>) -> Bool {
+  if ty.starts_with("Shared<") { return false }
   var inside = List<String>.new()
   if is_list(ty) { inside.push(element(ty)) }
   if is_box(l, ty) { inside.push(type_terms.box_payload(ty)) }
@@ -7961,8 +7963,10 @@ fn heap_payload(l: view Lower, ty: view String) -> String {
   return String.new()
 }
 
-// A node is reached by walking inline fields and payloads up to the first heap indirection.
+// A node is reached by walking inline fields and payloads up to the first heap indirection. The walk stops at
+// `Shared`: its cell must lose an owner, never be taken apart by the worklist as a box would.
 fn direct_drop_nodes(l: view Lower, ty: view String, nodes: mut List<String>) {
+  if ty.starts_with("Shared<") { return }
   if heap_payload(l, ty) != "" {
     if !nodes.contains(ty) { nodes.push(String.from(ty)) }
     return
@@ -8089,6 +8093,7 @@ fn record_heap_order(l: mut Lower, tree: view List<ast.AstNode>, node: Int, seen
 // general worklist for mutually recursive ownership graphs.
 fn box_fanout(l: view Lower, ty: view String, box: view String) -> Int {
   if ty == box { return 1 }
+  if ty.starts_with("Shared<") { return 0 }
   let e = sum(l, ty)
   if e >= 0 {
     var largest = 0

@@ -26,4 +26,15 @@ echo 'pub fn one() -> Int { return 1 }' >"$T/pkg/src/polls.yx"
 printf 'import polls\ntest "one" { assert_eq(polls.one(), 1) }\n' >"$T/pkg/tests/polls.yx"
 (cd "$T/pkg" && "$Y" test) >"$T/pkg.out"
 grep -Fxq 'test result: ok. 1 passed; 0 failed' "$T/pkg.out"
+# a test finds its neighbours before `src/`: a missing or private item names the file that was chosen
+echo 'fn hidden() -> Int { return 2 }' >"$T/pkg/tests/polls.yx"
+echo 'pub fn two() -> Int { return 2 }' >>"$T/pkg/tests/polls.yx"
+printf 'import polls\nfn main() { print("{polls.one()}") }\n' >"$T/pkg/tests/chosen.yx"
+printf 'import polls\nfn main() { print("{polls.hidden()}") }\n' >"$T/pkg/tests/hidden.yx"
+if (cd "$T/pkg" && "$Y" check tests/chosen.yx) >"$T/chosen.out" 2>&1; then echo "expected a missing item" >&2; exit 1; fi
+grep -Fq "module 'polls' has no item called 'one'" "$T/chosen.out"
+grep -Fq "public items of 'polls': two" "$T/chosen.out"
+grep -Eq "module 'polls' was loaded from .*tests/polls\.yx" "$T/chosen.out"
+if (cd "$T/pkg" && "$Y" check tests/hidden.yx) >"$T/hidden.out" 2>&1; then echo "expected a private item" >&2; exit 1; fi
+grep -Eq "add \`pub\` before the function in .*tests/polls\.yx" "$T/hidden.out"
 echo "project_self_import: ok"

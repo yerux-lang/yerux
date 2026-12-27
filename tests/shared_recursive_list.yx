@@ -1,0 +1,107 @@
+// mode: run
+// A type that holds `Shared` handles to itself: releasing one container takes one owner from each cell, never the
+// cell of a value that another handle still owns.
+enum L { Change(Int), Group(List<Shared<L>>) }
+
+enum A { Leaf(String), Bs(List<Shared<B>>) }
+enum B { End, As(List<Shared<A>>) }
+
+struct Node { name: String, kids: List<Shared<Node>> }
+struct Link { value: Int, next: Option<Shared<Link>> }
+
+enum K { Word(String), Table(Map<Int, Shared<K>>), Boxed(Box<Shared<K>>), Pairs(List<Option<Shared<K>>>) }
+
+fn copy(group: view List<Shared<L>>) -> List<Shared<L>> {
+  var out = List<Shared<L>>.new()
+  for i in 0..group.len() { out.push(group.at(i).clone()) }
+  return move out
+}
+
+fn total(item: view L) -> Int {
+  match item {
+    Change(n) => { return n }
+    Group(items) => {
+      var sum = 0
+      for i in 0..items.len() { sum = sum + total(items.at(i).get()) }
+      return sum
+    }
+  }
+}
+
+// the first list outlives its copy, and the copy outlives the tree built from it
+fn once(i: Int) {
+  var group = List<Shared<L>>.new()
+  group.push(Shared.new(L.Change(i)))
+  group.push(Shared.new(L.Change(1)))
+  var inner = copy(group)
+  let tree = Shared.new(L.Group(move inner))
+  var outer = List<Shared<L>>.new()
+  outer.push(tree.clone())
+  outer.push(tree.clone())
+  let next = copy(outer)
+  let kept = next.at(1).clone()
+  let all = L.Group(move outer)
+  let v = total(all)
+  print("{v} {total(kept.get())} {total(group.at(0).get())}")
+}
+
+fn mutual(i: Int) {
+  let leaf = Shared.new(A.Leaf("leaf {i}"))
+  var above = List<Shared<A>>.new()
+  above.push(leaf.clone())
+  let middle = Shared.new(B.As(move above))
+  var below = List<Shared<B>>.new()
+  below.push(middle.clone())
+  below.push(middle.clone())
+  let top = A.Bs(move below)
+  match top {
+    Bs(items) => { print("{items.len()}") }
+    Leaf(_) => {}
+  }
+  match leaf.get() {
+    Leaf(text) => { print(text) }
+    Bs(_) => {}
+  }
+}
+
+fn records(i: Int) {
+  let leaf = Shared.new(Node { name: "node {i}", kids: List<Shared<Node>>.new() })
+  var kids = List<Shared<Node>>.new()
+  kids.push(leaf.clone())
+  kids.push(leaf.clone())
+  var roots = List<Node>.new()
+  roots.push(Node { name: "root", kids: move kids })
+  let last = Shared.new(Link { value: i, next: None })
+  var chain = List<Link>.new()
+  chain.push(Link { value: 1, next: Some(last.clone()) })
+  chain.push(Link { value: 2, next: Some(last.clone()) })
+  print("{roots.at(0).kids.len()} {leaf.get().name} {chain.len()} {last.get().value}")
+}
+
+fn containers(i: Int) {
+  let word = Shared.new(K.Word("word {i}"))
+  var table = Map<Int, Shared<K>>.new()
+  table.insert(1, word.clone())
+  table.insert(2, word.clone())
+  var options = List<Option<Shared<K>>>.new()
+  options.push(Some(word.clone()))
+  options.push(None)
+  var all = List<Shared<K>>.new()
+  all.push(Shared.new(K.Table(move table)))
+  all.push(Shared.new(K.Boxed(Box.new(word.clone()))))
+  all.push(Shared.new(K.Pairs(move options)))
+  let direct = K.Boxed(Box.new(word.clone()))
+  match word.get() {
+    Word(text) => { print("{text} {all.len()}") }
+    _ => {}
+  }
+}
+
+fn main() {
+  for i in 0..6 {
+    once(i)
+    mutual(i)
+    records(i)
+    containers(i)
+  }
+}

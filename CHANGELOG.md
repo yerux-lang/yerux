@@ -4,6 +4,14 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Fixed a memory error: a recursive type that holds `Shared` handles to itself inside a container (`enum L
+  { Group(List<Shared<L>>) }`, the same through a struct field, `Option`, `Map`, `Box` or a second type) freed every
+  cell it reached without looking at its count, so a value with another owner was released twice (segmentation
+  fault). Each handle now removes one owner. A long chain of `Shared` cells is released with one level of native
+  stack per cell (SPEC.md: "Box and recursive types").
+- Packages: a missing or private item of an imported module names the file that was loaded (a test finds its
+  neighbours before `src/`), and lists the public items that file has instead of always saying it has none.
+
 ## 3.8.0
 
 - macOS: a program whose only thread waits for itself reports the deadlock even when it has a function, never reached,
