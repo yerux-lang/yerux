@@ -10,6 +10,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - Tests: five more programs run on macOS too (`fs_links`, `hostile_fs`, `std_extra_fs`, `net_backlog`,
   `net_timeouts`), and a macOS version of the per-thread `errno` check of `conc_ffi_libc`. Only that one and
   `native_linux_memory` (`mremap`) stay out of the macOS suite.
+- Windows: diagnostics and panic positions name a relative file as it was typed, not by its full `C:/..` path.
 
 ## 3.8.0
 
