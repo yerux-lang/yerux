@@ -1,0 +1,47 @@
+error: cannot derive Equal for S: Option<fn(Int) -> Int> does not implement Equal
+ --> tests/e2725_functions_not_comparable.yx:7:1
+  |
+7 | derive Equal, Show for S
+  | ^^^^^^
+  = every field and payload of a derived Equal needs Equal
+
+error: cannot derive Show for S: Option<fn(Int) -> Int> does not implement Show
+ --> tests/e2725_functions_not_comparable.yx:7:1
+  |
+7 | derive Equal, Show for S
+  | ^^^^^^
+  = every field and payload of a derived Show needs Show
+
+error: cannot derive Show for R: Ptr<Int> does not implement Show
+  --> tests/e2725_functions_not_comparable.yx:10:1
+   |
+10 | derive Show for R
+   | ^^^^^^
+   = every field and payload of a derived Show needs Show
+
+error: cannot use `==` on values of type fn(Int) -> Int: functions cannot be compared
+  --> tests/e2725_functions_not_comparable.yx:14:9
+   |
+14 |   print(f == f)
+   |         ^^^^^^
+
+error: cannot put a fn(Int) -> Int inside `{...}` in a string: it does not implement Show
+  --> tests/e2725_functions_not_comparable.yx:15:9
+   |
+15 |   print("{f}")
+   |         ^^^^^
+   = functions and pointers have no Show: put a value of another type in the string
+
+error: fn(Int) -> Int does not implement Equal, which 'same' needs for T
+  --> tests/e2725_functions_not_comparable.yx:16:9
+   |
+16 |   print(same(f))
+   |         ^^^^^^^
+   = 'same' is declared `fn same<T: Equal>`
+   = a function has no `impl`: it cannot be compared, ordered or shown
+
+error: cannot use `!=` on values of type Option<fn(Int) -> Int>: functions cannot be compared
+  --> tests/e2725_functions_not_comparable.yx:18:9
+   |
+18 |   print(o != None)
+   |         ^^^^^^^^^

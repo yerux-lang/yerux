@@ -2132,7 +2132,8 @@ fn method_owner(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Strin
     if (name == "Shared" || name == "Locked" || name == "Mutex" || name == "RwLock" || name == "Atomic") && made.starts_with("{name}<") {
       return move made
     }
-    return move name
+    // `T.name(..)` in a generic body calls the function of the type `T` stands for
+    return type_terms.substitute(name, l.current_sub)
   }
   return receiver_type(l, receiver)
 }
@@ -2828,12 +2829,21 @@ fn asserted_equal(l: mut Lower, tree: view List<ast.AstNode>, first: Int) -> Int
   var equal = -1
   if ty == "String" || ty == "Text" {
     var operands = List<Int>.new()
-    operands.push(first)
-    operands.push(tree.at(first).end)
+    // a Text and a String are compared by the String's `eq`, whichever comes first
+    let second = tree.at(first).end
+    var compared = String.from(ty)
+    if ty == "Text" && expression_type(l, second) == "String" {
+      compared = String.from("String")
+      operands.push(second)
+      operands.push(first)
+    } else {
+      operands.push(first)
+      operands.push(second)
+    }
     // the comparison is placed at its first operand
     let saved = l.site
     position(l, tree, first)
-    equal = direct_call(l, tree, operands, resolved_method(l, ty, "eq", "Equal"))
+    equal = direct_call(l, tree, operands, resolved_method(l, compared, "eq", "Equal"))
     l.site = saved
   } else {
     if !is_integer(ty) && !is_float(ty) && ty != "Bool" && ty != "Char" { unsupported("assert_eq of {ty}") }
@@ -3310,6 +3320,12 @@ fn folded_constant(l: mut Lower, tree: view List<ast.AstNode>, item: Int) -> Int
 fn folded(l: mut Lower, tree: view List<ast.AstNode>, node: Int, item: Int) -> Int {
   let kind = String.from(tree.at(node).tag)
   if kind == "Int" || kind == "Char" { return number(tree, ast.child(tree, node, 0)) }
+  // a suffixed literal: a UInt64 holds its raw 64 bits
+  if kind == "NumT" {
+    let digits = ast.child(tree, node, 0)
+    if expression_type(l, node) == "UInt64" { return unsigned_literal(tree.at(digits).tag) }
+    return number(tree, digits)
+  }
   if kind == "Bool" {
     if tree.at(ast.child(tree, node, 0)).tag == "true" { return 1 }
     return 0
@@ -3329,6 +3345,19 @@ fn folded(l: mut Lower, tree: view List<ast.AstNode>, node: Int, item: Int) -> I
     let op = ast.name_at(tree, node, 0)
     let a = folded(l, tree, ast.child(tree, node, 1), item)
     let b = folded(l, tree, ast.child(tree, node, 2), item)
+    // these four and the comparisons read the sign of the bits
+    if expression_type(l, ast.child(tree, node, 1)) == "UInt64" && b != 0 {
+      let x = a.truncate_uint64()
+      let y = b.truncate_uint64()
+      if op == "/" { return (x / y).truncate_int() }
+      if op == "%" { return (x % y).truncate_int() }
+    }
+    if expression_type(l, ast.child(tree, node, 1)) == "UInt64" && (op == "<" || op == "<=" || op == ">" || op == ">=") {
+      let x = a.truncate_uint64()
+      let y = b.truncate_uint64()
+      if op == "<" && x < y || op == "<=" && x <= y || op == ">" && x > y || op == ">=" && x >= y { return 1 }
+      return 0
+    }
     if op == "+" { return a + b }
     if op == "-" { return a - b }
     if op == "*" { return a * b }
@@ -9112,6 +9141,22 @@ fn discover_method(l: view Lower, tree: view List<ast.AstNode>, node: Int, pendi
   }
 }
 
+// `Box.new(x)` as a `Box<dyn Trait>` needs every method of the trait for the type of `x`: those of a generic `impl` are
+// made here, as no call names them
+fn discover_erasure(l: view Lower, tree: view List<ast.AstNode>, node: Int, pending: mut List<Instance>, seen: mut List<String>) {
+  if method_name(tree, node) != "new" { return }
+  let made = expression_type(l, node)
+  if !made.starts_with("Box<") { return }
+  let trait_name = type_terms.dyn_trait(type_terms.box_payload(made))
+  let t = l.trait_names.index_of(trait_name)
+  let arguments = method_arguments(tree, node)
+  if trait_name == "" || t < 0 || children(tree, arguments) != 1 { return }
+  let concrete = expression_type(l, ast.child(tree, arguments, 0))
+  for k in 0..l.trait_methods.at(t).len() {
+    request_method(l, concrete, l.trait_methods.at(t).at(k), trait_name, pending, seen)
+  }
+}
+
 fn destructors_of(l: view Lower, tree: view List<ast.AstNode>, node: Int, pending: mut List<Instance>, seen: mut List<String>) {
   for at in node..tree.at(node).end {
     let ty = expression_type(l, at)
@@ -9198,6 +9243,7 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
     }
     lift_item(l, tree, node)
   }
+  if tree.at(node).tag == "Method" || tree.at(node).tag == "GenericMember" { discover_erasure(l, tree, node, pending, seen) }
   if (tree.at(node).tag == "Method" && !early) || tree.at(node).tag == "GenericMember" {
     discover_method(l, tree, node, pending, seen)
   } else if tree.at(node).tag == "Un" && ast.name_at(tree, node, 0) == "?" {
@@ -9255,7 +9301,9 @@ fn discover(l: mut Lower, tree: view List<ast.AstNode>, node: Int, pending: mut 
     let _wanted = format_instance(l, tree, node)
   }
   if name == "assert_eq" {
-    let compared = expression_type(l, ast.child(tree, ast.child(tree, node, 1), 0))
+    let first = ast.child(tree, ast.child(tree, node, 1), 0)
+    var compared = expression_type(l, first)
+    if compared == "Text" && expression_type(l, tree.at(first).end) == "String" { compared = String.from("String") }
     if compared == "String" || compared == "Text" { request_method(l, compared, "eq", "Equal", pending, seen) }
   }
   if name == "print" {
@@ -9647,10 +9695,15 @@ fn derives_clone(tree: view List<ast.AstNode>, node: Int) -> Bool {
   return false
 }
 
-// the `i`th value of a variant in the generated pattern: `a0`, `a1`..
+// the `i`th value of a variant in the generated pattern: `a0`, `a1`.., written as the tree writes names
 fn payload_name(i: Int) -> String {
-  if i > 9 { unsupported("a derived variant of more than ten values") }
-  return "613{i}"
+  var out = String.from("61")
+  let digits = "{i}"
+  for k in 0..digits.len() {
+    out.push_byte(51)
+    out.push_byte(digits.byte(k))
+  }
+  return move out
 }
 
 // `impl Clone for T`, as the historical previous compiler compatibility oracle writes it for `derive Clone for T`

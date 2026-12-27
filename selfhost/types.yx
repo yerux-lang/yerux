@@ -2409,13 +2409,26 @@ fn shape_parts(types: view Types, shape: Int) -> List<String> {
   return move parts
 }
 
+// a function value, or a built-in container of one
+fn holds_function(ty: view String) -> Bool {
+  if ty.starts_with("fn(") { return true }
+  let base = type_terms.base(ty)
+  if !listed("Box Option List Array Slice Result Map Set", base) && !base.starts_with("$tuple") { return false }
+  for held in type_terms.arguments(ty) {
+    if holds_function(held) { return true }
+  }
+  return false
+}
+
 // whether `ty`, or what it holds as a Box, Option, List or Array, certainly lacks the trait. A parameter of the deriving
 // type is checked where it is instantiated, whatever else the program calls by that name
 fn holds_without(types: view Types, tree: view List<ast.AstNode>, shape: Int, ty: view String, bound: view String) -> Bool {
   if types.shapes.at(shape).generics.contains(ty) { return false }
   let base = type_terms.base(ty)
   let boxed = builtin_box_type(types, ty)
-  if !boxed && base != "Option" && base != "List" && base != "Array" { return !implements(types, tree, ty, bound) }
+  if !boxed && base != "Option" && base != "List" && base != "Array" || ty.starts_with("fn(") {
+    return !implements(types, tree, ty, bound)
+  }
   if boxed {
     let held = type_terms.box_payload(ty)
     if held.starts_with("$dyn<") || held.starts_with("fn(") { return true }
@@ -2503,7 +2516,7 @@ fn check_derived_clones(types: mut Types, tree: view List<ast.AstNode>, items: I
       // the generated method calls the one of every part, also through a Box; `!=` on a plain part reports itself
       for part in shape_parts(types, shape) {
         let boxed = part.contains("Box<")
-        if derived == "Equal" && !boxed || !holds_without(types, tree, shape, part, derived) { continue }
+        if derived == "Equal" && !boxed && !part.contains("fn(") || !holds_without(types, tree, shape, part, derived) { continue }
         types.site_span = String.new()
         point(types, tree, decl)
         issue(types, "cannot derive {derived} for {type_terms.pretty(name)}: {type_terms.pretty(part)} does not implement {derived}")
@@ -2938,6 +2951,10 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
   if receiver >= 0 && trait_name != "" {
     for i in 0..types.signatures.len() {
       if types.signatures.at(i).required_trait == trait_name && types.signatures.at(i).name == name {
+        if types.signatures.at(i).receiver == "" {
+          issue(types, "'{name}' of trait {trait_name} takes no `self`: it cannot be called on a `dyn {trait_name}`")
+          return unknown()
+        }
         return call_args(types, tree, args, name, i, owner, receiver)
       }
     }
@@ -3253,6 +3270,11 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
   if receiver >= 0 && types.generics.contains(owner) {
     var signature = bound_method(types, tree, types.function_params, owner, name)
     if signature < 0 { signature = bound_method(types, tree, types.impl_params, owner, name) }
+    if signature >= 0 && types.signatures.at(signature).receiver == "" {
+      issue(types, "'{name}' of {owner} takes no `self`: it cannot be called on a value")
+      note(types, "help: call it on the type parameter: `{owner}.{name}(..)`")
+      return unknown()
+    }
     if signature >= 0 { return call_args(types, tree, args, name, signature, owner, receiver) }
   }
   if receiver >= 0 && (owner.starts_with("List<") || owner == "List") && name == "sort" {
@@ -3739,6 +3761,11 @@ fn binary_operands(types: mut Types, tree: view List<ast.AstNode>, index: Int, h
     if base_a == "Array" && base_b == "Array" && a != b {
       issue(types, "cannot compare {type_terms.pretty(a)} with {type_terms.pretty(b)}")
       note(types, "arrays are compared element by element and must have the same type; lend them as slices (`view [T]`) to compare different lengths")
+      return boolean
+    }
+    if !types.trusted && holds_function(a) {
+      let shown = type_terms.pretty(a)
+      issue(types, "cannot use `{op}` on values of type {shown}: functions cannot be compared")
       return boolean
     }
     if integer(a) || floating(a) || a == "Char" || a == "Bool" || a == "String" || a == "Text" {
@@ -5184,13 +5211,18 @@ fn check_shown(types: mut Types, tree: view List<ast.AstNode>, args: Int, last: 
   else {
     missing_show = written_struct(tree, type_terms.base(last), types.library, types.user_lines) &&
       !implements(types, tree, last, "Show") && !impl_written(tree, "Show", type_terms.base(last))
-    if builtin_box_type(types, last) { missing_show = !implements(types, tree, last, "Show") }
+    if builtin_box_type(types, last) || last.starts_with("Ptr<") { missing_show = !implements(types, tree, last, "Show") }
   }
+  if holds_function(last) { missing_show = true }
   if !missing_show { return }
   let parts = span_of(tree, args + 1).split(":")
   if parts.len() == 3 { types.site_span = "{parts.at(0)}:{parts.at(1)}:0" }
   let shown = type_terms.pretty(last)
   issue_once(types, "cannot put a {shown} inside `{{...}}` in a string: it does not implement Show")
+  if holds_function(last) || last.starts_with("Ptr<") {
+    note(types, "functions and pointers have no Show: put a value of another type in the string")
+    return
+  }
   note(types, "`\"x = {{x}}\"` calls x.show() on every value, so its type needs `impl Show`")
   note(types, "help: add `impl Show for {shown} {{ fn show(view self) -> String {{ .. }} }}`")
 }
@@ -5761,6 +5793,20 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
         point(types, tree, node)
         issue(types, "variable '{owner}' does not exist")
         return unknown()
+      }
+      // `T.name(..)` on a type parameter: only the methods without `self` of its bounds
+      if types.generics.contains(owner) {
+        var signature = bound_method(types, tree, types.function_params, owner, name)
+        if signature < 0 { signature = bound_method(types, tree, types.impl_params, owner, name) }
+        if signature >= 0 && types.signatures.at(signature).receiver == "" {
+          return call_args(types, tree, args, name, signature, owner, -1)
+        }
+        if !types.trusted && (declared_in(tree, types.function_params, owner) || declared_in(tree, types.impl_params, owner)) {
+          point(types, tree, index)
+          issue(types, "type {owner} has no function '{name}'")
+          note(types, "{owner} is a type parameter: `{owner}.{name}(..)` calls a method without `self` of one of its bounds")
+          return unknown()
+        }
       }
       if name == "from" && listed("Int8 Int16 Int32 UInt8 UInt16 UInt32 UInt64", owner) {
         point(types, tree, node)
@@ -6654,6 +6700,21 @@ fn check_match(types: mut Types, returns: mut Returns, tree: view List<ast.AstNo
     i = tree.at(i).end
   }
   if types.errors == pattern_errors { check_reachable(types, tree, arms) }
+  // a temporary that owns memory is released arm by arm, which a guard cannot take part in yet
+  let held = String.from(tree.at(scrutinee).tag)
+  if !types.trusted && types.errors == errors && held != "Var" && held != "Field" && !(held == "Method" && root >= 0) &&
+      owns_value(types, subject) {
+    i = arms + 1
+    while i < tree.at(arms).end {
+      if tree.at(ast.child(tree, i, 1)).tag != "_" {
+        point(types, tree, ast.child(tree, i, 1))
+        issue(types, "a guard cannot be used when the `match` takes a temporary that owns memory")
+        note(types, "help: store the value in a variable first, `let value = ..`, and `match value`")
+        break
+      }
+      i = tree.at(i).end
+    }
+  }
   var arm = 0
   // an integer variable being matched is narrowed inside each arm
   var matched = -1
@@ -7524,6 +7585,10 @@ fn declared_parameter(tree: view List<ast.AstNode>, generics: Int, name: view St
   return false
 }
 
+fn declared_in(tree: view List<ast.AstNode>, generics: Int, name: view String) -> Bool {
+  return generics >= 0 && declared_parameter(tree, generics, name)
+}
+
 // the bounds of the type parameter `name` as written, `A + B`
 fn written_bounds(tree: view List<ast.AstNode>, generics: Int, name: view String) -> String {
   var written = List<String>.new()
@@ -7596,6 +7661,9 @@ fn implements(types: view Types, tree: view List<ast.AstNode>, ty: view String, 
         (base.starts_with("$") && !ty.starts_with("$tuple")) { return true }
     return impl_written(tree, bound, base)
   }
+  // functions and `dyn` values cannot be compared, ordered or shown, and addresses cannot be shown
+  if listed("Equal Show Ordered", bound) && (ty.starts_with("fn(") || ty.starts_with("$dyn<")) { return false }
+  if bound == "Show" && ty.starts_with("Ptr<") { return false }
   if base == "List" || base == "Array" || base == "Option" {
     return implements(types, tree, type_terms.element(ty), bound) || type_terms.element(ty) == "?"
   }
@@ -7612,6 +7680,7 @@ fn implements(types: view Types, tree: view List<ast.AstNode>, ty: view String, 
 }
 
 fn bound_help(bound: view String, shown: view String) -> String {
+  if shown.starts_with("fn(") { return String.from("a function has no `impl`: it cannot be compared, ordered or shown") }
   if bound == "Hash" { return "help: add `impl Hash for {shown} {{ fn hash(view self) -> Int {{ .. }} }}`" }
   if bound == "Clone" { return "help: add `impl Clone for {shown} {{ fn clone(view self) -> {shown} {{ .. }} }}`" }
   if bound == "Equal" { return "help: add `impl Equal for {shown} {{ fn eq(view self, other: view {shown}) -> Bool {{ .. }} }}`" }
@@ -8293,10 +8362,14 @@ fn declare_trait(types: mut Types, tree: view List<ast.AstNode>, node: Int) {
   var method = methods + 1
   while method < tree.at(methods).end {
     let params = ast.child(tree, method, 2)
-    if params + 1 < tree.at(params).end && tree.at(params + 1).tag == "Self" {
+    // a method without `self` is called on a type parameter, `T.name(..)`
+    if params >= 0 {
       types.generics = generic_names(tree, ast.child(tree, method, 1))
       types.generics.push(String.from("Self"))
-      let receiver = String.from(tree.at(ast.child(tree, params + 1, 0)).tag)
+      var receiver = String.new()
+      if params + 1 < tree.at(params).end && tree.at(params + 1).tag == "Self" {
+        receiver = String.from(tree.at(ast.child(tree, params + 1, 0)).tag)
+      }
       let args = param_types(types, tree, params, -1, false)
       let result = return_type(types, tree, ast.child(tree, method, 3))
       let name = ast.name_at(tree, method, 0)

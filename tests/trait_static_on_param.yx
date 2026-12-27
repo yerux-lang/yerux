@@ -1,0 +1,54 @@
+// mode: run
+// `T.name(..)` calls a method without `self` of a bound of `T`, in functions, impls and closures.
+trait Make {
+  fn make(n: Int) -> Self
+  fn label() -> String
+  fn value(view self) -> Int
+}
+
+struct P { x: Int }
+impl Make for P {
+  fn make(n: Int) -> P { return P { x: n } }
+  fn label() -> String { return String.from("P") }
+  fn value(view self) -> Int { return self.x }
+}
+
+struct W<T> { held: T }
+impl<T: Show> Make for W<T> {
+  fn make(n: Int) -> W<T> { panic("no") }
+  fn label() -> String { return String.from("W") }
+  fn value(view self) -> Int { return self.held.show().len() }
+}
+
+impl Make for Int {
+  fn make(n: Int) -> Int { return n }
+  fn label() -> String { return String.from("Int") }
+  fn value(view self) -> Int { return self }
+}
+
+fn build<M: Make>(n: Int) -> String {
+  let made = M.make(n)
+  return "{M.label()} {made.value()}"
+}
+
+fn label<M: Make>() -> String { return M.label() }
+
+struct Many<T> { all: List<T> }
+impl<T: Make> Many<T> {
+  fn add(mut self, n: Int) { self.all.push(T.make(n)) }
+  fn total(view self) -> Int {
+    let one = || T.make(1).value()
+    var sum = one()
+    for x in self.all { sum = sum + x.value() }
+    return sum
+  }
+}
+
+fn main() {
+  print(build<P>(3))
+  print(build<Int>(4))
+  print(label<W<Int>>())
+  var many = Many<P> { all: List<P>.new() }
+  many.add(5)
+  print(many.total())
+}

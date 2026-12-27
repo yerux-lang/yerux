@@ -1,0 +1,33 @@
+error: 'zero' of T takes no `self`: it cannot be called on a value
+ --> tests/e2724_trait_static_misuse.yx:7:42
+  |
+7 | fn a<T: Make>(x: view T) -> Int { return x.zero() }
+  |                                          ^^^^^^^^
+  = help: call it on the type parameter: `T.zero(..)`
+
+error: type T has no function 'nothing'
+ --> tests/e2724_trait_static_misuse.yx:8:33
+  |
+8 | fn b<T: Make>() -> Int { return T.nothing() }
+  |                                 ^^^^^^^^^^^
+  = T is a type parameter: `T.nothing(..)` calls a method without `self` of one of its bounds
+
+error: type T has no function 'zero'
+ --> tests/e2724_trait_static_misuse.yx:9:27
+  |
+9 | fn c<T>() -> Int { return T.zero() }
+  |                           ^^^^^^^^
+  = T is a type parameter: `T.zero(..)` calls a method without `self` of one of its bounds
+
+error: expected String but this is Int
+  --> tests/e2724_trait_static_misuse.yx:10:36
+   |
+10 | fn d<T: Make>() -> String { return T.zero() }
+   |                                    ^^^^^^^^
+   = help: turn the value into text with `x.show()` or write it in a string: "{x}"
+
+error: 'zero' of trait Make takes no `self`: it cannot be called on a `dyn Make`
+  --> tests/e2724_trait_static_misuse.yx:11:40
+   |
+11 | fn e(x: view dyn Make) -> Int { return x.zero() }
+   |                                        ^^^^^^^^
