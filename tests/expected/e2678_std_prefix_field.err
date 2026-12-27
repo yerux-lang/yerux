@@ -1,0 +1,6 @@
+error: field 'ssl' of tls.Conn is private to std.tls
+ --> tests/e2678_std_prefix_field.yx:6:54
+  |
+6 | fn std__tls__peek(a: view tls.Conn) -> Bool { return a.ssl.is_null() }
+  |                                                      ^^^^^
+  = it holds a raw pointer that the library frees: reading or writing it elsewhere would break memory safety

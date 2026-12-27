@@ -58,8 +58,9 @@ client certificates.
 ## What to know before relying on it
 
 - It has had no review by anyone but its author.
-- The language has no private fields: a program can overwrite the fields of a `tls.Conn` or `tls.Identity`, and
-  putting one connection's internal pointer into another frees memory twice. Do not touch the fields.
+- The fields of `tls.Conn` and `tls.Identity` are private to `std.tls`: a program that reads or writes them,
+  builds one with a struct literal or derives for them does not compile (`field 'ssl' of tls.Conn is private to
+  std.tls`). This holds for every standard-library struct that owns a raw pointer.
 - Security fixes are OpenSSL's: keep the system updated.
 - Names are not resolved, and revocation (CRL, OCSP) is not checked.
 

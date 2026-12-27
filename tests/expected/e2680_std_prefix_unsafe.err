@@ -1,0 +1,15 @@
+error: call to intrinsic '__alloc' requires an unsafe block
+ --> tests/e2680_std_prefix_unsafe.yx:6:26
+  |
+6 | fn std__evil() { let a = __alloc(8)
+  |                          ^^^^^^^^^^
+  = why: raw intrinsics bypass memory safety and authority checks; they are the building blocks of the standard library
+  = help: use a std module (std.io, std.fs, std.process, std.sync), or wrap the call in `unsafe { ... }`
+
+error: call to intrinsic '__free' requires an unsafe block
+ --> tests/e2680_std_prefix_unsafe.yx:7:2
+  |
+7 |  __free(a) }
+  |  ^^^^^^^^^
+  = why: raw intrinsics bypass memory safety and authority checks; they are the building blocks of the standard library
+  = help: use a std module (std.io, std.fs, std.process, std.sync), or wrap the call in `unsafe { ... }`

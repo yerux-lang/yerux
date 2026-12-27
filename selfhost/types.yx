@@ -182,6 +182,45 @@ fn point_file(types: mut Types, tree: view List<ast.AstNode>, node: Int) {
   }
 }
 
+// the file `node` was declared in: "" for the entry file and the prelude linked behind it
+fn declared_file(tree: view List<ast.AstNode>, node: Int) -> String {
+  var at = node + 1
+  while at < tree.at(node).end {
+    if tree.at(at).tag == "Pos" {
+      if tree.at(at).end > at + 4 { return ast.decoded_name(tree, at + 4) }
+      return String.new()
+    }
+    at = tree.at(at).end
+  }
+  return String.new()
+}
+
+// Is a `std__..` name declared in `file` the std library's? resolve.yx only gives that prefix to std modules; a module
+// is named by `std.x`, or by its path when the program is a project. The entry file has no name here.
+fn std_file(file: view String) -> Bool { return file.starts_with("std.") || file.contains("/") }
+
+// A std struct that holds a raw pointer owns what it points to: its fields are private to its module, or safe code
+// could overwrite the pointer and have it freed twice. Returns that module when the code being checked is outside it.
+fn sealed_from(types: view Types, tree: view List<ast.AstNode>, name: view String) -> String {
+  if !name.starts_with("std__") { return String.new() }
+  let shape = shape_index(types, name)
+  if shape < 0 || types.shapes.at(shape).is_enum { return String.new() }
+  var owns = false
+  for i in 0..types.shapes.at(shape).fields.len() {
+    if types.shapes.at(shape).fields.at(i).ty.starts_with("Ptr<") { owns = true }
+  }
+  if !owns { return String.new() }
+  let parts = name.replace("__", ".").split(".")
+  var module = String.from(parts.at(0))
+  for i in 1..parts.len() - 1 { module = "{module}.{parts.at(i)}" }
+  // `trusted` is decided by where the function was declared, so a program's own `std__tls__peek` is not inside
+  if types.current_signature >= 0 && types.signatures.at(types.current_signature).trusted &&
+      function_key(types, types.current_signature).starts_with("{module.replace(".", "__")}__") {
+    return String.new()
+  }
+  return module
+}
+
 // the node where the expression `node` starts: the operand at the bottom of its left-nested `Bin` chain
 fn leftmost_operand(types: mut Types, tree: view List<ast.AstNode>, node: Int) -> Int {
   if types.leftmost.len() == 0 { for _i in 0..tree.len() { types.leftmost.push(-1) } }
@@ -1942,6 +1981,11 @@ fn written_struct(tree: view List<ast.AstNode>, name: view String, library: Int,
 fn struct_literal(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view String) -> String {
   let n = ast.name_at(tree, index, 0)
   let shape = shape_index(types, n)
+  let module = sealed_from(types, tree, n)
+  if module != "" {
+    point(types, tree, index)
+    issue(types, "{type_terms.pretty(n)} cannot be built outside {module}: its fields are private")
+  }
   if !types.trusted && listed("JoinHandle Shared Atomic Locked", n) && !written_struct(tree, n, types.library, types.user_lines) {
     var held = source_types(types, tree, ast.child(tree, index, 1))
     var shown = String.from(n)
@@ -2355,6 +2399,13 @@ fn check_derived_clones(types: mut Types, tree: view List<ast.AstNode>, items: I
     if tree.at(decl).tag != "Derive" { continue }
     let name = ast.name_at(tree, decl, 0)
     let shape = shape_index(types, name)
+    let module = sealed_from(types, tree, name)
+    if module != "" {
+      types.site_span = String.new()
+      point(types, tree, decl)
+      issue(types, "cannot derive for {type_terms.pretty(name)}: its fields are private to {module}")
+      continue
+    }
     let traits = ast.child(tree, decl, 1)
     var trait_at = traits + 1
     while trait_at < tree.at(traits).end {
@@ -4950,6 +5001,12 @@ fn infer_field(types: mut Types, tree: view List<ast.AstNode>, index: Int, acces
   if shape >= 0 && !types.shapes.at(shape).is_enum {
     let field = field_index(types.shapes.at(shape), name)
     if field >= 0 {
+      let module = sealed_from(types, tree, receiver)
+      if module != "" {
+        point(types, tree, index)
+        issue(types, "field '{name}' of {type_terms.pretty(receiver)} is private to {module}")
+        note(types, "it holds a raw pointer that the library frees: reading or writing it elsewhere would break memory safety")
+      }
       return instantiate(types.shapes.at(shape).fields.at(field).ty, types.shapes.at(shape).generics, receiver)
     }
     if receiver.starts_with("$tuple") && name.starts_with("_") {
@@ -5383,7 +5440,10 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
       issue(types, "call to extern function '{n}' requires an unsafe block")
       note(types, "help: wrap the call in `unsafe {{ ... }}` after checking its pointer and lifetime requirements")
     }
-    if id < 0 && (raw_arity(n) > 0 || n == "__thread_start" || n == "__thread_start_recover") {
+    // the last group are prelude helpers that take raw addresses
+    if id < 0 && (raw_arity(n) > 0 || n == "__thread_start" || n == "__thread_start_recover" ||
+        n == "__parallel_lane" || n == "__parallel_caught" || n == "__channel_signal" || n == "__rw_sleep" ||
+        n == "__rw_read_unlock") {
       require_unsafe_intrinsic(types, tree, index, n)
     }
     if id < 0 && n == "unchecked" && !inside_unsafe(tree, index) {
@@ -5645,8 +5705,13 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
       types.box_places.set(index, true)
     }
     if name == "push_raw" && receiver == "String" { require_unsafe_intrinsic(types, tree, index, name) }
+    // takes the address of the callback it runs
+    if name == "run_round" && receiver == "ThreadPool" && !written_struct(tree, receiver, types.library, types.user_lines) {
+      require_unsafe_intrinsic(types, tree, index, name)
+    }
     let shape = shape_index(types, receiver)
-    if shape >= 0 && !types.shapes.at(shape).is_enum && name != "at" && root_place(types, tree, node) >= 0 {
+    if shape >= 0 && !types.shapes.at(shape).is_enum && name != "at" && root_place(types, tree, node) >= 0 &&
+        sealed_from(types, tree, receiver) == "" {
       let field = field_index(types.shapes.at(shape), name)
       if field >= 0 {
         let ty = instantiate(types.shapes.at(shape).fields.at(field).ty, types.shapes.at(shape).generics, receiver)
@@ -9216,9 +9281,12 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
   var prelude = List<Bool>.new()
   for fun in functions {
     let key = function_key(types, fun.signature)
-    let trusted_source = fun.node < library && in_prelude(tree, fun.node, key, source_lines)
+    // by origin, never by name alone: a program may call its own function `std__x`
+    let file = declared_file(tree, fun.node)
+    let trusted_source = fun.node < library && file == "" && in_prelude(tree, fun.node, key, source_lines)
     prelude.push(trusted_source)
-    types.trusted = fun.node >= library || trusted_source || key.starts_with("std__")
+    types.trusted = fun.node >= library || trusted_source ||
+      (key.starts_with("std__") && (std_file(file) || (file == "" && in_prelude(tree, fun.node, "", source_lines))))
     types.signatures.at(fun.signature).trusted = types.trusted
     // the library's `split_at` lends the two halves of one slice together, as no program may
     let lends_halves = types.signatures.at(fun.signature).name.starts_with("std__split_at") && types.trusted

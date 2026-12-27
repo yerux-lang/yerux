@@ -1,0 +1,13 @@
+error: field 'ssl' of tls.Conn is private to std.tls
+ --> tests/e2674_tls_steal_pointer.yx:6:47
+  |
+6 | fn steal(a: mut tls.Conn, b: view tls.Conn) { a.ssl = b.ssl }
+  |                                               ^^^^^
+  = it holds a raw pointer that the library frees: reading or writing it elsewhere would break memory safety
+
+error: field 'ssl' of tls.Conn is private to std.tls
+ --> tests/e2674_tls_steal_pointer.yx:6:55
+  |
+6 | fn steal(a: mut tls.Conn, b: view tls.Conn) { a.ssl = b.ssl }
+  |                                                       ^^^^^
+  = it holds a raw pointer that the library frees: reading or writing it elsewhere would break memory safety

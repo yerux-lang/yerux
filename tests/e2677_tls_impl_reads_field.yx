@@ -1,0 +1,8 @@
+// mode: check-error
+// an impl written by a program is outside the module
+import std.io
+import std.net
+import std.tls
+trait Steal { fn take(view self) -> Ptr<UInt8> }
+impl Steal for tls.Conn { fn take(view self) -> Ptr<UInt8> { return self.ssl } }
+fn main() {}

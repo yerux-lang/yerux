@@ -4,6 +4,12 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Memory safety: three ways safe code could reach the library's internals are now compile errors. A function named
+  `std__x` is no longer trusted to use raw intrinsics; a private function of a std module cannot be called by its
+  linked name (`std__module__function`); and the prelude helpers that take raw addresses (`__parallel_lane`,
+  `__parallel_caught`, `__channel_signal`, `__rw_sleep`, `__rw_read_unlock`, `ThreadPool.run_round`) need `unsafe`.
+  The fields of a std struct that owns a raw pointer are private to its module.
+
 - `std.tls` and `std.https` (experimental, Linux x86-64): TLS client and HTTPS server over the system's OpenSSL 3.
   Certificate and name verification are always on. Only programs that import them depend on the library.
 - macOS (experimental): releases carry `yerux-self-VERSION-macos-arm64.tar.gz` and its `.sha256`, attached after the
