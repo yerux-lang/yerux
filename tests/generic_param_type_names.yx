@@ -1,0 +1,64 @@
+// mode: run
+// A type parameter may be spelled like a type of the program or a built-in one: inside its declaration it is the parameter.
+struct T { n: Int }
+struct K { n: Int }
+enum N { Q }
+type Al = List<Int>
+
+enum G<T> { Tip(T), Two(T, T) }
+derive Clone, Equal, Show for G
+
+struct Wrap<K> { held: K, more: Option<Box<K>> }
+derive Clone, Equal, Show for Wrap
+
+struct Pair<T> { a: T, b: T }
+impl<T: Show + Clone> Pair<T> {
+  fn new(x: view T) -> Pair<T> { return Pair<T> { a: x.clone(), b: x.clone() } }
+  fn list(view self) -> List<T> {
+    var l = List<T>.new()
+    l.push(self.a.clone())
+    let show = |v: view T| v.show()
+    print(show(self.b))
+    return move l
+  }
+  fn other<N: Show>(view self, u: view N) -> String { return u.show() }
+}
+
+fn twice<T: Clone>(v: view T) -> (T, T) { return (v.clone(), v.clone()) }
+fn same<T: Equal>(a: view T, b: view T) -> Bool { return a == b }
+fn first<Al: Clone>(x: view List<Al>) -> Al { return x.at(0).clone() }
+
+// outside the generic declarations the names are the program's types again
+fn mine() -> T { return T { n: 3 } }
+fn beside<K>(x: K) -> Int { return mine().n }
+
+fn counted<Int: Show>(x: view Int) {
+  var n = 1
+  n = n + 1
+  print("{x} {n}")
+}
+fn copied<String: Clone>(x: view String) -> String {
+  print("lit")
+  return x.clone()
+}
+
+fn main() {
+  let g = G<Int>.Two(1, 2)
+  print(g == g.clone())
+  print(g.show())
+  let w = Wrap<Int> { held: 1, more: Some(Box.new(2)) }
+  print(w == w.clone())
+  print(w.show())
+  let p = Pair<Int>.new(5)
+  print("{p.list()}")
+  print(p.other(true))
+  let both = twice<String>(String.from("x"))
+  print(same(both.0, both.1))
+  var l = List<String>.new()
+  l.push(String.from("z"))
+  print(first(l))
+  print(beside(1))
+  print(T { n: 7 }.n + K { n: 1 }.n)
+  counted(String.from("s"))
+  print(copied(4))
+}

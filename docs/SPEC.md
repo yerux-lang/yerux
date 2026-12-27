@@ -368,6 +368,8 @@ enum Name { Variant, Variant(Type, ...), ... }
   the exact signature. Every method's first parameter is `self`, `view self`, or `mut self`.
 - **Dispatch.** Generic code uses static dispatch. Run-time dispatch uses `Box<dyn Trait>`, and a
   `view dyn Trait` parameter borrows one.
+- **Parameter names.** A type parameter may be spelled like a type of the program or a built-in one; inside its
+  declaration the name is the parameter (tests/generic_param_type_names.yx).
 - **Generic bodies** are checked once against their bounds. Inside, a `T` value is moved unless
   `T: Copy` is declared.
 - **Not yet:** bounds on struct and enum parameters, default type arguments, generic methods in

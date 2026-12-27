@@ -4,6 +4,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- A type parameter may be spelled like a type: `fn same<T: Equal>` or `enum G<T>` next to a `struct T`, or a parameter
+  called `Int`. Inside its declaration the name is the parameter. Before, `check` or `build` took it for the type and
+  rejected the program (`type T has no method 'clone'`, `cannot use `==` on values of type T`).
+
 - `derive Equal, Show, Clone` works over `Box<..>` and `Option<Box<..>>` fields, as trees use them: a `Box<T>` compares
   and prints as the value it holds (`==`, `!=`, `eq`, `show`, interpolation). Before, those passed `check` and `build`
   stopped with `lower: unsupported`. A field or payload without the trait is now an error in `check`, and so are

@@ -108,11 +108,10 @@ impl<T: Clone> Clone for Box<T> {
     fn clone(view self) -> Box<T> { return Box.new(self.get().clone()) }
 }
 
-// a Box compares and prints as the value it holds. The parameter has a long name so that it cannot meet a program's
-// own type (`enum T`)
-impl<BoxedValue: Equal> Equal for Box<BoxedValue> {
-    fn eq(view self, other: view Box<BoxedValue>) -> Bool { return self.get() == other.get() }
+// a Box compares and prints as the value it holds
+impl<T: Equal> Equal for Box<T> {
+    fn eq(view self, other: view Box<T>) -> Bool { return self.get() == other.get() }
 }
-impl<BoxedValue: Show> Show for Box<BoxedValue> {
+impl<T: Show> Show for Box<T> {
     fn show(view self) -> String { return self.get().show() }
 }

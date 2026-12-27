@@ -1,0 +1,13 @@
+error: cannot use `==` on values of type T: it does not implement Equal
+ --> tests/e2723_generic_param_type_names.yx:4:51
+  |
+4 | fn same<T>(a: view T, b: view T) -> Bool { return a == b }
+  |                                                   ^^^^^^
+  = help: add the bound `T: Equal` to the function's type parameters
+
+error: expected Int but this is T
+ --> tests/e2723_generic_param_type_names.yx:6:16
+  |
+6 |   let x: Int = a
+  |                ^
+  = help: check the value at this expression; convert it explicitly or change the expected type
