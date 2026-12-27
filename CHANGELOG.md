@@ -4,9 +4,6 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
-## 3.9.0
-
-- `yerux new --template` pins the v1.2.0 releases of Yoke, Yawl, Yurt, Yarrow and Yonder.
 - Memory safety: three ways safe code could reach the library's internals are now compile errors. A function named
   `std__x` is no longer trusted to use raw intrinsics; a private function of a std module cannot be called by its
   linked name (`std__module__function`); and the prelude helpers that take raw addresses (`__parallel_lane`,
@@ -15,6 +12,11 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 - `std.tls` and `std.https` (experimental, Linux x86-64): TLS client and HTTPS server over the system's OpenSSL 3.
   Certificate and name verification are always on. Only programs that import them depend on the library.
+- Windows: diagnostics and panic positions name a relative file as it was typed, not by its full `C:/..` path.
+
+## 3.9.0
+
+- `yerux new --template` pins the v1.2.0 releases of Yoke, Yawl, Yurt, Yarrow and Yonder.
 - macOS (experimental): releases carry `yerux-self-VERSION-macos-arm64.tar.gz` and its `.sha256`, attached after the
   Linux assets once a macOS runner has installed and used the archive, so `install.sh` works on Apple Silicon.
 - Tests: five more programs run on macOS too (`fs_links`, `hostile_fs`, `std_extra_fs`, `net_backlog`,
@@ -27,7 +29,6 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   stack per cell (SPEC.md: "Box and recursive types").
 - Packages: a missing or private item of an imported module names the file that was loaded (a test finds its
   neighbours before `src/`), and lists the public items that file has instead of always saying it has none.
-- Windows: diagnostics and panic positions name a relative file as it was typed, not by its full `C:/..` path.
 
 ## 3.8.0
 
