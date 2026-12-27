@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+## 3.8.0
+
 - macOS: a program whose only thread waits for itself reports the deadlock even when it has a function, never reached,
   that would start a thread (it hung, unlike on Linux).
 - `build` rejects a program with the same diagnostics as `check`. It built `Box<dyn Drop>`, stopped in `lower`
