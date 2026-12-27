@@ -30,7 +30,7 @@ list is additive; an item that is not ready does not block the freeze of what al
 | Project-wide LSP | experimental: the server reads the workspace for symbols, references and rename of top-level items ([LSP.md](LSP.md#project-wide-features-experimental)) | members across files without a written type, an index kept between requests, and promotion from Experimental |
 | DWARF on AArch64 and Windows | AArch64: functions, lines, unwinding; Windows: symbol names ([DEBUGGING.md](DEBUGGING.md)) | locals on AArch64, lines and variables for PE |
 | CI on Windows and ARM | on each push: the Windows bundle rebuilds itself and runs a smoke test on `windows-2022`; the test suite runs on x86-64 Linux and natively on an AArch64 runner (`full-arm`), where the AArch64 archive also installs | the test suite runs natively on Windows, with the unsupported cases listed |
-| macOS | decided: supported on Apple Silicon, experimental. Programs, threads, sockets, processes, `extern` and `std.sql` run, and the compiler runs there (`check`, `build`, `run`, `test`); every push runs them on a real macOS runner | `yerux run` from a published macOS archive (built by the release workflow, not yet attached), DWARF, `bench` and `lsp`, and the tests that assume Linux ([COMPATIBILITY.md](COMPATIBILITY.md)); Intel Macs are out of scope |
+| macOS | decided: supported on Apple Silicon, experimental. Programs, threads, sockets, processes, `extern` and `std.sql` run, and the compiler runs there (`check`, `build`, `run`, `test`); every push runs them on a real macOS runner | DWARF, `bench` and `lsp`, and the tests that assume Linux ([COMPATIBILITY.md](COMPATIBILITY.md)); Intel Macs are out of scope |
 
 ## Long-term milestones (M1..M12)
 
