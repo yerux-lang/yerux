@@ -2837,7 +2837,8 @@ fn has_cleanup(e: view Emitter, ty: view String) -> Bool {
 
 fn drop_type_graph(e: view Emitter, ty: view String, seen: mut List<String>) {
   let base = type_terms.base(ty)
-  if seen.contains(ty) || base == "Slice" || base == "Ptr" || ty.starts_with("fn(") { return }
+  // a `Shared` is released by its count: its cell is never part of a recursive component
+  if seen.contains(ty) || base == "Slice" || base == "Ptr" || ty.starts_with("fn(") || ty.starts_with("Shared<") { return }
   if seen.len() > 128 { unsupported("expanding destructor types") }
   seen.push(String.from(ty))
   let shape = types.shape_index(e.checked, ty)

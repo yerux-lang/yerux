@@ -493,7 +493,7 @@ test "double doubles" {
 }
 ```
 - `assert(cond: Bool)` and `assert_eq(a, b)` (numbers, Bool, and String/Text variables or literals; a String-returning call is first stored with `let`, like any `==`) are built-ins. A failure panics with `assertion failed` (exit 101).
-- `test "name" { ... }` is a top-level item of the file under test (it can call private functions). Normal builds ignore test blocks.
+- `test "name" { ... }` is a top-level item of the file under test (it can call private functions). Normal builds and `yerux check` ignore test blocks: `yerux test` reports their errors.
 - `yerux test [file.yx|dir ...] [--no-opt] [--filter text]` (default: the current folder, recursively, files that contain tests) builds and runs **each test as its own program** (native), prints `ok` / `FAIL` per test with the test's output and panic message, then `test result: ok. N passed; M failed`. Exit code 0 only if everything passed. A test that does not compile fails with its diagnostics. Tests in imported modules are not run (run the module's own file).
 
 ## Formatter

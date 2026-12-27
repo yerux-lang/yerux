@@ -10,6 +10,13 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - Tests: five more programs run on macOS too (`fs_links`, `hostile_fs`, `std_extra_fs`, `net_backlog`,
   `net_timeouts`), and a macOS version of the per-thread `errno` check of `conc_ffi_libc`. Only that one and
   `native_linux_memory` (`mremap`) stay out of the macOS suite.
+- Fixed a memory error: a recursive type that holds `Shared` handles to itself inside a container (`enum L
+  { Group(List<Shared<L>>) }`, the same through a struct field, `Option`, `Map`, `Box` or a second type) freed every
+  cell it reached without looking at its count, so a value with another owner was released twice (segmentation
+  fault). Each handle now removes one owner. A long chain of `Shared` cells is released with one level of native
+  stack per cell (SPEC.md: "Box and recursive types").
+- Packages: a missing or private item of an imported module names the file that was loaded (a test finds its
+  neighbours before `src/`), and lists the public items that file has instead of always saying it has none.
 
 ## 3.8.0
 

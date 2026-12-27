@@ -22,6 +22,8 @@ struct Resolver {
   site: String,
   // the module imported again, for the chain of an import cycle
   repeated: Int,
+  // the module of the last missing or private item: a package keys its modules by file, not by import name
+  named: Int,
   cache: String, root: String, modules: List<Module>, errors: Int,
   link: Bool, bootstrap: Bool, project: Bool, routes: List<ImportRoute>, output: String, emitted_tuples: List<String>,
 }
@@ -109,6 +111,12 @@ fn keyword(name: view String) -> Bool {
   return String.from(words).split(" ").contains(String.from(name))
 }
 
+// Which file of a package an import chose: a test finds its neighbours before `src/`, so the name alone does not say
+fn name_loaded_file(resolver: view Resolver, name: view String, notes: mut List<String>) {
+  if !resolver.project || name.starts_with("std.") || resolver.modules.at(resolver.named).source.len() == 0 { return }
+  notes.push("module '{name}' was loaded from {resolver.modules.at(resolver.named).source}")
+}
+
 fn public_items(resolver: view Resolver, key: view String) -> List<String> {
   var names = List<String>.new()
   let id = module_index(resolver, key)
@@ -139,16 +147,17 @@ fn issue(resolver: mut Resolver, module_id: Int, message: view String) {
       if keyword(parts.at(3)) {
         notes.push("'{parts.at(3)}' is a reserved word, so no module can export an item with that name")
       }
-      let exported = public_items(resolver, parts.at(2))
+      let exported = public_items(resolver, resolver.modules.at(resolver.named).key)
       if exported.len() == 0 { notes.push("module '{parts.at(2)}' has no `pub` items") }
       else { notes.push("public items of '{parts.at(2)}': {exported.join(", ")}") }
+      name_loaded_file(resolver, parts.at(2), notes)
       notes.push(String.from("help: check the module alias and exported item name; qualify the name with the correct module"))
       explain(resolver, module_id, "module '{parts.at(2)}' has no item called '{parts.at(3)}'", notes)
     } else if parts.len() == 4 && parts.at(0) == "private-item" {
       var notes = List<String>.new()
       var what = String.from("type")
       var keyword_of = String.from("struct")
-      let owner_module = module_index(resolver, parts.at(2))
+      let owner_module = resolver.named
       if owner_module >= 0 {
         let index = symbol_index(resolver.modules.at(owner_module).symbols, parts.at(3))
         if index >= 0 && resolver.modules.at(owner_module).symbols.at(index).is_function {
@@ -159,8 +168,11 @@ fn issue(resolver: mut Resolver, module_id: Int, message: view String) {
           keyword_of = String.from("const")
         }
       }
-      let file = parts.at(2).replace(".", "/")
-      notes.push("help: add `pub` before the {what} in {file}.yx to share it: `pub {keyword_of} {parts.at(3)}`")
+      var file = "{parts.at(2).replace(".", "/")}.yx"
+      if resolver.project && resolver.modules.at(owner_module).source.len() > 0 {
+        file = String.from(resolver.modules.at(owner_module).source)
+      }
+      notes.push("help: add `pub` before the {what} in {file} to share it: `pub {keyword_of} {parts.at(3)}`")
       explain(resolver, module_id, "'{parts.at(3)}' is private in module '{parts.at(2)}'", notes)
     } else if parts.len() == 3 && parts.at(0) == "duplicate-alias" {
       var notes = List<String>.new()
@@ -310,6 +322,7 @@ fn resolve_qualified(resolver: mut Resolver, ctx: view FileContext, alias: view 
     }
   }
   let index = symbol_index(resolver.modules.at(id).symbols, name)
+  resolver.named = id
   if index < 0 {
     issue(resolver, ctx.module_id, "unknown-item:{alias}:{dep}:{name}")
   } else if !resolver.modules.at(id).symbols.at(index).public {
@@ -732,7 +745,7 @@ fn main() {
   }
   var resolver = Resolver {
     cache: move cache, root: path.parent(entry), modules: List<Module>.new(), errors: 0,
-    link: link, bootstrap: bootstrap, project: project, routes: move routes, site: String.new(), repeated: -1, output: String.new(), emitted_tuples: List<String>.new(),
+    link: link, bootstrap: bootstrap, project: project, routes: move routes, site: String.new(), repeated: -1, named: -1, output: String.new(), emitted_tuples: List<String>.new(),
   }
   let _id = load_module(resolver, key, String.from("@"), input, "")
   if resolver.errors > 0 { env.exit(1) }
