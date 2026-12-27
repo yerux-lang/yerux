@@ -242,6 +242,10 @@ pkg std.http_server, func test_client_with<H: Handler>(handler: H, cfg: view Con
 pkg std.http_server, func text(status: Int, body: view String) Response
 pkg std.http_server, func unrouted(r: view Routed) Response
 pkg std.http_server, func url_decode(s: view String, plus: Bool) Option<String>
+pkg std.https, func get(addr: view net.SocketAddr, host: view String, path: view String, headers: view List<(String, String)>) Result<http.Response, io.IoError>
+pkg std.https, func post(addr: view net.SocketAddr, host: view String, path: view String, headers: view List<(String, String)>, body: view String) Result<http.Response, io.IoError>
+pkg std.https, func request(addr: view net.SocketAddr, host: view String, method: Text, path: view String, headers: view List<(String, String)>, body: view String, cfg: view tls.Config) Result<http.Response, io.IoError>
+pkg std.https, func serve<H: server.Handler>(listener: view net.TcpListener, certificate_file: view String, key_file: view String, handler: Shared<H>, cfg: view server.Config, stop: view server.Stop) Result<Summary, io.IoError>
 pkg std.io, func append_file(path: view String, data: view String) Result<Int, IoError>
 pkg std.io, func args() List<String>
 pkg std.io, func checked_text(s: String) Result<String, IoError>
@@ -534,6 +538,16 @@ pkg std.time, func weekday(dt: view DateTime) Int
 pkg std.time, func zero() Duration
 pkg std.time, func zone_from_rule(rule: view String) Result<Zone, io.IoError>
 pkg std.time, func zone_from_tzif(name: view String, data: view [UInt8]) Result<Zone, io.IoError>
+pkg std.tls, func accept(identity: view Identity, stream: net.TcpStream, timeout_ms: Int) Result<Conn, io.IoError>
+pkg std.tls, func close(c: mut Conn) Result<Int, io.IoError>
+pkg std.tls, func config() Config
+pkg std.tls, func connect(address: view net.SocketAddr, name: view String) Result<Conn, io.IoError>
+pkg std.tls, func connect_with(address: view net.SocketAddr, name: view String, cfg: view Config) Result<Conn, io.IoError>
+pkg std.tls, func identity(certificate_file: view String, key_file: view String) Result<Identity, io.IoError>
+pkg std.tls, func peer_addr(c: view Conn) Result<net.SocketAddr, io.IoError>
+pkg std.tls, func read(c: mut Conn, limit: Int) Result<String, io.IoError>
+pkg std.tls, func set_timeouts(c: mut Conn, read_ms: Int, write_ms: Int) Result<Int, io.IoError>
+pkg std.tls, func write(c: mut Conn, data: view String) Result<Int, io.IoError>
 pkg std.toml, func check(input: view String) Result<Int, String>
 pkg std.toml, func get_array(input: view String, key: view String) List<String>
 pkg std.toml, func get_bool(input: view String, key: view String) Bool
