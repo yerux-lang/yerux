@@ -4,6 +4,11 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- The descriptor and process fields of `fs.File`, `net.TcpStream`, `net.TcpListener`, `process.Fd` and
+  `process.Child` (`fd`, `pid`, `waited`) are private to their modules, and those structs cannot be built or derived
+  outside: writing one would close, use or wait for another's. Read the number with `raw_fd()` (new on the two socket
+  types) or `id()`. A program that wrote `file.fd` or `net.TcpListener { fd: -1 }` no longer compiles.
+
 - Memory safety: the runtime types of the prelude (`JoinHandle`, `Shared`, `Atomic`, `Locked`, `LockGuard`, `Mutex`,
   `RwLock`, `ThreadPool`, the channel types) have private fields: safe code could overwrite a thread word, a callback
   address or a reference count, build a `LockGuard` for any address, or derive `Clone` for a pool, and crash. Also

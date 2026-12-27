@@ -1,0 +1,8 @@
+// mode: run
+// Handles stay usable through their methods, and a program's own `File { fd }` is its own.
+import std.net
+import std.process
+fn pending(a: view net.TcpStream) -> Int { return a.pending.len() + a.raw_fd() }
+fn pipe(c: mut process.Child) { c.close_stdin() }
+struct File { fd: Int }
+fn main() { print(File { fd: 3 }.fd) }

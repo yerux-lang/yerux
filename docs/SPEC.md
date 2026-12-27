@@ -877,6 +877,9 @@ section lists only what the tests fix. Anything not listed is **no especificado*
   derive for them (tests/e2693_join_thread_word.yx, tests/e2699_shared_count.yx). The same holds for a standard
   library struct that owns a raw pointer (tests/e2674_tls_steal_pointer.yx). `Box<T>.from_runtime_word` and the
   builtins that give or take addresses need `unsafe` (tests/e2684_box_from_number.yx).
+- The descriptor and process fields of the standard library's handles (`fs.File`, `net.TcpStream`,
+  `net.TcpListener`, `process.Fd`, `process.Child`) are private too, and the structs cannot be built or derived
+  outside their module (tests/e2705_file_fd_write.yx, tests/e2708_listener_forge.yx, tests/std_handles_ok.yx).
 - `Shared<T>` gives read access from several tasks; `Shared.clone()` gives each task its own
   handle (tests/conc_sharing.yx).
 - `Locked<T>` is accessed only through callbacks: `with(f)` (exclusive, may return an owned value)

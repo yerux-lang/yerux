@@ -1,0 +1,12 @@
+// mode: check-error
+// writing the descriptor of a File would close and use another file's
+import std.fs
+fn main() {
+  match fs.create("/tmp/yerux_fd_probe") {
+    Ok(f) => {
+      var file = move f
+      file.fd = 1
+    }
+    Err(_) => {}
+  }
+}

@@ -250,7 +250,7 @@ fn flush(c: view Conn) -> Result<Int, io.IoError> {
       if n <= 0 { return Ok(sent) }
       var off = 0
       while off < n {
-        let w = __syscall(44, c.stream.fd, buffer + off, n - off, 16384, 0, 0) // sendto, MSG_NOSIGNAL
+        let w = __syscall(44, c.stream.raw_fd(), buffer + off, n - off, 16384, 0, 0) // sendto, MSG_NOSIGNAL
         if w == -4 { continue }
         if w == -11 { return Err(timed_out("write")) }
         if w <= 0 { return Err(io.os_error("write", "tls", 0 - w)) }
@@ -268,7 +268,7 @@ fn fill(c: view Conn) -> Result<Bool, io.IoError> {
     let buffer = __alloc(BUFFER)
     defer __free(buffer)
     var n = -4
-    while n == -4 { n = __syscall(45, c.stream.fd, buffer, BUFFER, 0, 0, 0) } // recvfrom
+    while n == -4 { n = __syscall(45, c.stream.raw_fd(), buffer, BUFFER, 0, 0, 0) } // recvfrom
     if n == -11 { return Err(timed_out("read")) }
     if n < 0 { return Err(io.os_error("read", "tls", 0 - n)) }
     if n == 0 { return Ok(false) }

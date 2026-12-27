@@ -126,7 +126,7 @@ pub fn reserve_dir(directory: view String, prefix: view String) -> Result<String
 pub fn lock_exclusive(file: view fs.File) -> Result<Int, io.IoError> {
   unsafe {
     while true {
-      let r = __syscall(73, file.fd, 2, 0, 0, 0, 0)
+      let r = __syscall(73, file.raw_fd(), 2, 0, 0, 0, 0)
       if r == -4 { continue }
       if r < 0 { return Err(io.os_error("flock", file.path, 0 - r)) }
       return Ok(0)
