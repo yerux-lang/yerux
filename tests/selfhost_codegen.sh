@@ -49,6 +49,21 @@ if [[ $same -lt ${SELFHOST_ERROR_FLOOR:-200} ]]; then
   printf 'selfhost error corpus: fell below %d matching diagnostics\n' "${SELFHOST_ERROR_FLOOR:-200}" >&2
   exit 1
 fi
+# `build` compiles with the library and the derived impls in the tree: what it says of these must still be, word for
+# word, what `check` says (the golden)
+for name in e1032_derive_errors e1037_generic_impl_unknown_bound e1206_drop_dyn e2567_missing_main_before_body_errors \
+    e2581_duplicate_fn_without_main e2614_impl_interpolation_needs_show; do
+  if YERUX_LOCS=1 "$driver" build "tests/$name.yx" -o "$tmp/same-out" >/dev/null 2>"$tmp/same.err"; then
+    printf 'selfhost driver built tests/%s.yx, which check rejects\n' "$name" >&2
+    exit 1
+  fi
+  grep -v '^yerux-self:' "$tmp/same.err" >"$tmp/same.got" || true
+  if ! cmp -s "tests/expected/$name.err" "$tmp/same.got"; then
+    printf 'build and check differ on tests/%s.yx\n' "$name" >&2
+    diff -u "tests/expected/$name.err" "$tmp/same.got" | head -n 20 >&2 || true
+    exit 1
+  fi
+done
 cp -R examples/project "$tmp/project"
 "$driver" build "$tmp/project/yerux.toml"
 "$tmp/project/target/hello-project" >"$tmp/project.out"

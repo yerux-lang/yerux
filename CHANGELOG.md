@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `build` rejects a program with the same diagnostics as `check`. It built `Box<dyn Drop>`, stopped in `lower`
+  ("unsupported: the method show of Q") where a type without `Show` is interpolated inside generic code, did not
+  report a missing `fn main()` next to other errors, and added errors from generated code and repeated trait names.
 - Diagnostics: an or-pattern whose alternatives bind different names is drawn at its first alternative and says
   which names differ; a generic variant that cannot be inferred (`Ok(0)`, `Err(..)`) is underlined whole, not at its
   argument; an error on an interpolated literal underlines the literal; a rejected program no longer ends with a

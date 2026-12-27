@@ -583,7 +583,9 @@ fn check_object_safe(types: mut Types, tree: view List<ast.AstNode>, name: view 
     let decl = ast.child(tree, at, 2)
     var declared = String.new()
     if tree.at(decl).tag == "Trait" { declared = ast.name_at(tree, decl, 0) }
-    if tree.at(decl).tag == "Trait" && declared == name {
+    // the prelude writes `Drop` out as a trait, and the native build appends it: it is still the compiler's
+    if tree.at(decl).tag == "Trait" && declared == name &&
+        !(name == "Drop" && library_decl(tree, decl, String.new(), types.library, types.user_lines)) {
       let methods = ast.child(tree, decl, 1)
       var method = methods + 1
       while method < tree.at(methods).end {
@@ -5006,6 +5008,26 @@ pub fn raw_arity(name: view String) -> Int {
   return 0
 }
 
+// `"{x}"` calls `x.show()`: a value of type `last` without it is reported over the whole literal. Both ways of
+// reaching `std__fmt_val` come here: the builtin of `check` and the library function that the native build appends.
+fn check_shown(types: mut Types, tree: view List<ast.AstNode>, args: Int, last: view String) {
+  if types.trusted { return }
+  // only structs the program declares: the library's types have their own ways to `show`
+  var missing_show = false
+  if types.instance_sub.names.len() > 0 { missing_show = !item_implements(types, tree, last, "Show", 0) }
+  else {
+    missing_show = written_struct(tree, type_terms.base(last), types.library, types.user_lines) &&
+      !implements(types, tree, last, "Show") && !impl_written(tree, "Show", type_terms.base(last))
+  }
+  if !missing_show { return }
+  let parts = span_of(tree, args + 1).split(":")
+  if parts.len() == 3 { types.site_span = "{parts.at(0)}:{parts.at(1)}:0" }
+  let shown = type_terms.pretty(last)
+  issue_once(types, "cannot put a {shown} inside `{{...}}` in a string: it does not implement Show")
+  note(types, "`\"x = {{x}}\"` calls x.show() on every value, so its type needs `impl Show`")
+  note(types, "help: add `impl Show for {shown} {{ fn show(view self) -> String {{ .. }} }}`")
+}
+
 fn bootstrap_call(types: mut Types, tree: view List<ast.AstNode>, name: view String, args: Int) -> String {
   if name == "__check_shared_content" && child_count(tree, args) == 1 {
     let _ignored = infer(types, tree, args + 1, unknown())
@@ -5159,24 +5181,7 @@ fn bootstrap_call(types: mut Types, tree: view List<ast.AstNode>, name: view Str
     if child_count(tree, args) != 2 { return unknown() }
     let _first = infer(types, tree, args + 1, unknown())
     let last = infer(types, tree, tree.at(args + 1).end, unknown())
-    // only structs the program declares: the library's types have their own ways to `show`
-    var missing_show = false
-    if name == "std__fmt_val" && !types.trusted {
-      if types.instance_sub.names.len() > 0 { missing_show = !item_implements(types, tree, last, "Show", 0) }
-      else {
-        missing_show = written_struct(tree, type_terms.base(last), types.library, types.user_lines) &&
-          !implements(types, tree, last, "Show") && !impl_written(tree, "Show", type_terms.base(last))
-      }
-    }
-    if missing_show {
-      // drawn over the whole literal
-      let parts = span_of(tree, args + 1).split(":")
-      if parts.len() == 3 { types.site_span = "{parts.at(0)}:{parts.at(1)}:0" }
-      let shown = type_terms.pretty(last)
-      issue_once(types, "cannot put a {shown} inside `{{...}}` in a string: it does not implement Show")
-      note(types, "`\"x = {{x}}\"` calls x.show() on every value, so its type needs `impl Show`")
-      note(types, "help: add `impl Show for {shown} {{ fn show(view self) -> String {{ .. }} }}`")
-    }
+    if name == "std__fmt_val" { check_shown(types, tree, args, last) }
     return String.from("String")
   }
   if name == "std__print_owned" || name == "std__io__eprintln" || name == "std__io__eprint" ||
@@ -5462,7 +5467,12 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
       note(types, "help: match the call arguments to the function value's parameter list")
       return unknown()
     }
-    return call_args(types, tree, args, n, sig, unknown(), -1)
+    let result = call_args(types, tree, args, n, sig, unknown(), -1)
+    if n == "std__fmt_val" && id < 0 && !types.trace && child_count(tree, args) == 2 {
+      let last = String.from(types.expressions.at(tree.at(args + 1).end))
+      check_shown(types, tree, args, last)
+    }
+    return move result
   }
   if tag == "CallFn" {
     let callee = infer(types, tree, ast.child(tree, index, 0), unknown())
