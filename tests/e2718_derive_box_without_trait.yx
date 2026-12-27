@@ -1,0 +1,8 @@
+// mode: check-error
+// A derive over Box<P> or Option<Box<P>> needs P to have the trait.
+struct P { x: Int }
+struct S { x: Box<P> }
+struct T { next: Option<Box<P>> }
+derive Equal, Show for S
+derive Show for T
+fn main() {}

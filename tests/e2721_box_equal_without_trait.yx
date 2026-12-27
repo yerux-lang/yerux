@@ -1,0 +1,8 @@
+// mode: check-error
+// `==` on two boxes compares what they hold, which needs Equal.
+struct P { x: Int }
+fn main() {
+  let a = Box<P>.new(P { x: 1 })
+  let b = Box<P>.new(P { x: 1 })
+  print(a == b)
+}

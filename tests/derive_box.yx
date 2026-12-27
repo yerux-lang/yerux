@@ -1,0 +1,57 @@
+// mode: run
+// derive Clone, Equal and Show over Box<..> and Option<Box<..>> fields, as trees use them.
+struct Node { left: Option<Box<Node>>, right: Option<Box<Node>>, v: Int }
+derive Clone, Equal, Show for Node
+
+enum Expr { Leaf(Int), Add(Box<Expr>, Box<Expr>) }
+derive Clone, Equal, Show for Expr
+
+enum Tree<V> { Tip(V), Fork(Box<Tree<V>>, Box<Tree<V>>) }
+derive Clone, Equal, Show for Tree
+
+struct A { b: Option<Box<B>> }
+struct B { a: Option<Box<A>>, v: Int }
+derive Clone, Equal, Show for A
+derive Clone, Equal, Show for B
+
+fn leaf(v: Int) -> Node { return Node { left: None, right: None, v: v } }
+
+fn same<T: Equal>(a: view Box<T>, b: view Box<T>) -> Bool { return a == b }
+
+fn main() {
+  let one = leaf(1)
+  let root = Node { left: Some(Box.new(leaf(1))), right: None, v: 2 }
+  let copy = root.clone()
+  print(root == copy)
+  print(one == root)
+  print(copy.show())
+
+  let e = Expr.Add(Box.new(Expr.Leaf(1)), Box.new(Expr.Leaf(2)))
+  let f = e.clone()
+  print(e == f)
+  print("{f}")
+
+  let t = Tree<String>.Fork(Box.new(Tree<String>.Tip(String.from("a"))), Box.new(Tree<String>.Tip(String.from("b"))))
+  let u = t.clone()
+  print(t == u)
+  print(u.show())
+
+  let x = A { b: Some(Box.new(B { a: None, v: 1 })) }
+  let y = x.clone()
+  print(x == y)
+  print(y.show())
+
+  let n = Box<Int>.new(7)
+  let m = n.clone()
+  print(n == m)
+  print(n != m)
+  print(n.eq(m))
+  print(same(n, m))
+  print("n={n} {n.show()}")
+  print(Wrap<Int> { held: 1, more: Some(Box.new(2)) }.show())
+}
+
+// the program's own `T` meets neither the parameter of the prelude's impls for Box nor the one of a derived type
+struct T { n: Int }
+struct Wrap<T> { held: T, more: Option<Box<T>> }
+derive Show for Wrap

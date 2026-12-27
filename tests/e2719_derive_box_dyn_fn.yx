@@ -1,0 +1,8 @@
+// mode: check-error
+// A Box of a `dyn` value or of a function has no Equal and no Show.
+trait Named { fn name(view self) -> String }
+struct S { x: Box<dyn Named> }
+struct F { f: Box<fn(Int) -> Int> }
+derive Equal, Show for S
+derive Show for F
+fn main() {}

@@ -4,6 +4,11 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `derive Equal, Show, Clone` works over `Box<..>` and `Option<Box<..>>` fields, as trees use them: a `Box<T>` compares
+  and prints as the value it holds (`==`, `!=`, `eq`, `show`, interpolation). Before, those passed `check` and `build`
+  stopped with `lower: unsupported`. A field or payload without the trait is now an error in `check`, and so are
+  `derive Hash` and `derive Ordered`, which never generated anything.
+
 - The compiler no longer overflows its stack on a type that holds a `Shared` or a `JoinHandle` of itself
   (`struct S { x: Shared<S> }`). A generic type used inside itself with ever-larger arguments
   (`struct G<T> { next: Box<G<List<T>>> }`), which made `build` run forever, is now an error.
