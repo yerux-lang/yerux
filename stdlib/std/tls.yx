@@ -1,0 +1,492 @@
+// std.tls: TLS over std.net sockets through the system's OpenSSL 3 (experimental; Linux x86-64).
+//
+//   import std.tls
+//   var conn = tls.connect(net.address("93.184.216.34", 443)?, "example.org")?
+//   conn.write("...")?
+//   let answer = conn.read(4096)?          // "" once the peer has closed cleanly
+//
+//   let identity = tls.identity("cert.pem", "key.pem")?
+//   var client = tls.accept(identity, net.accept(listener)?, 10000)?
+//
+// A client always verifies the certificate chain and the name; there is no setting that turns either off. To trust
+// a private authority, name its PEM file in `Config.ca_file`: then only that file is trusted.
+// Only TLS 1.2 and 1.3 are spoken. A program that imports this module needs libssl.so.3 and libcrypto.so.3 to start.
+//
+// OpenSSL never touches the socket: it reads and writes memory buffers, and this module moves them, so that one
+// deadline covers a whole handshake and a closed peer cannot raise SIGPIPE.
+import std.io
+import std.net
+
+link "libssl.so.3"
+link "libcrypto.so.3"
+
+extern "C" {
+  fn TLS_client_method() -> Ptr<UInt8>
+  fn TLS_server_method() -> Ptr<UInt8>
+  fn SSL_CTX_new(method: Ptr<UInt8>) -> Ptr<UInt8>
+  fn SSL_CTX_free(ctx: Ptr<UInt8>)
+  fn SSL_CTX_ctrl(ctx: Ptr<UInt8>, command: Int32, value: Int, pointer: Ptr<UInt8>) -> Int
+  fn SSL_CTX_set_options(ctx: Ptr<UInt8>, options: UInt64) -> UInt64
+  fn SSL_CTX_set_verify(ctx: Ptr<UInt8>, mode: Int32, callback: Ptr<UInt8>)
+  fn SSL_CTX_set_default_verify_paths(ctx: Ptr<UInt8>) -> Int32
+  fn SSL_CTX_load_verify_locations(ctx: Ptr<UInt8>, file: Ptr<UInt8>, directory: Ptr<UInt8>) -> Int32
+  fn SSL_CTX_use_certificate_chain_file(ctx: Ptr<UInt8>, file: Ptr<UInt8>) -> Int32
+  fn SSL_CTX_use_PrivateKey_file(ctx: Ptr<UInt8>, file: Ptr<UInt8>, kind: Int32) -> Int32
+  fn SSL_CTX_check_private_key(ctx: Ptr<UInt8>) -> Int32
+  fn SSL_CTX_set_default_passwd_cb_userdata(ctx: Ptr<UInt8>, password: Ptr<UInt8>)
+  fn SSL_new(ctx: Ptr<UInt8>) -> Ptr<UInt8>
+  fn SSL_free(ssl: Ptr<UInt8>)
+  fn SSL_set_bio(ssl: Ptr<UInt8>, incoming: Ptr<UInt8>, outgoing: Ptr<UInt8>)
+  fn SSL_set_connect_state(ssl: Ptr<UInt8>)
+  fn SSL_set_accept_state(ssl: Ptr<UInt8>)
+  fn SSL_do_handshake(ssl: Ptr<UInt8>) -> Int32
+  fn SSL_read(ssl: Ptr<UInt8>, buffer: Ptr<UInt8>, size: Int32) -> Int32
+  fn SSL_write(ssl: Ptr<UInt8>, buffer: Ptr<UInt8>, size: Int32) -> Int32
+  fn SSL_shutdown(ssl: Ptr<UInt8>) -> Int32
+  fn SSL_get_error(ssl: Ptr<UInt8>, result: Int32) -> Int32
+  fn SSL_ctrl(ssl: Ptr<UInt8>, command: Int32, value: Int, pointer: Ptr<UInt8>) -> Int
+  fn SSL_set1_host(ssl: Ptr<UInt8>, name: Ptr<UInt8>) -> Int32
+  fn SSL_set_hostflags(ssl: Ptr<UInt8>, flags: UInt32)
+  fn SSL_get0_param(ssl: Ptr<UInt8>) -> Ptr<UInt8>
+  fn SSL_get_verify_result(ssl: Ptr<UInt8>) -> Int
+  fn SSL_get1_peer_certificate(ssl: Ptr<UInt8>) -> Ptr<UInt8>
+  fn BIO_s_mem() -> Ptr<UInt8>
+  fn BIO_new(kind: Ptr<UInt8>) -> Ptr<UInt8>
+  fn BIO_free(bio: Ptr<UInt8>) -> Int32
+  fn BIO_read(bio: Ptr<UInt8>, buffer: Ptr<UInt8>, size: Int32) -> Int32
+  fn BIO_write(bio: Ptr<UInt8>, buffer: Ptr<UInt8>, size: Int32) -> Int32
+  fn X509_VERIFY_PARAM_set1_ip_asc(param: Ptr<UInt8>, ip: Ptr<UInt8>) -> Int32
+  fn X509_free(certificate: Ptr<UInt8>)
+  fn X509_verify_cert_error_string(code: Int) -> Ptr<UInt8>
+  fn ERR_clear_error()
+  fn ERR_get_error() -> UInt64
+  fn ERR_error_string_n(code: UInt64, buffer: Ptr<UInt8>, size: UInt64)
+}
+
+const BUFFER: Int = 16384
+const DEFAULT_TIMEOUT_MS: Int = 10000
+
+/// How a client connects. `config()` gives the defaults.
+pub struct Config {
+  /// PEM file of the only authorities to trust; empty: the system's trust store
+  ca_file: String,
+  /// time for the TCP connection and the whole handshake, in ms
+  timeout_ms: Int,
+}
+
+pub fn config() -> Config {
+  return Config { ca_file: String.new(), timeout_ms: DEFAULT_TIMEOUT_MS }
+}
+
+/// The certificate chain and private key a server presents.
+pub struct Identity { ctx: Ptr<UInt8> }
+
+impl Drop for Identity {
+  fn drop(mut self) {
+    if !self.ctx.is_null() { unsafe { SSL_CTX_free(self.ctx) } }
+  }
+}
+
+/// An established TLS connection. Dropping it closes the socket.
+pub struct Conn {
+  stream: net.TcpStream,
+  ssl: Ptr<UInt8>,
+  /// ciphertext from the socket, read by OpenSSL
+  incoming: Ptr<UInt8>,
+  /// ciphertext written by OpenSSL, for the socket
+  outgoing: Ptr<UInt8>,
+  /// set by a failure: nothing more is sent or received
+  broken: Bool,
+  /// the time one `read` may take, in ms (0: no limit)
+  read_ms: Int,
+}
+
+impl Drop for Conn {
+  fn drop(mut self) {
+    // frees the two buffers too; the socket closes with `stream`
+    if !self.ssl.is_null() { unsafe { SSL_free(self.ssl) } }
+  }
+}
+
+fn invalid(message: view String) -> io.IoError {
+  return io.IoError { kind: io.IoErrorKind.InvalidInput, code: 0, message: String.from(message) }
+}
+
+fn failed(message: view String) -> io.IoError {
+  return io.IoError { kind: io.IoErrorKind.InvalidData, code: 0, message: String.from(message) }
+}
+
+fn timed_out(what: Text) -> io.IoError {
+  return io.os_error(what, "tls", 110)
+}
+
+// the text of a NUL-terminated C string
+fn c_text(p: Ptr<UInt8>) -> String {
+  var out = String.new()
+  if p.is_null() { return out }
+  unsafe {
+    var at = p.addr()
+    while __load8(at) != 0 && out.len() < 512 {
+      out.push_byte(__load8(at))
+      at = at + 1
+    }
+  }
+  return out
+}
+
+// the first error OpenSSL has queued for this thread, or `otherwise`
+fn reason(otherwise: Text) -> String {
+  unsafe {
+    let code = ERR_get_error()
+    if code == 0u64 { return String.from(otherwise) }
+    let buffer = __alloc(256)
+    defer __free(buffer)
+    ERR_error_string_n(code, Ptr<UInt8>.from_addr(buffer), 256u64)
+    ERR_clear_error()
+    return c_text(Ptr<UInt8>.from_addr(buffer))
+  }
+}
+
+// `s` with a NUL at its end; an embedded NUL would silently shorten a file or host name
+fn terminated(s: view String, what: Text) -> Result<String, io.IoError> {
+  for i in 0..s.len() {
+    if s.byte(i) == 0 { return Err(invalid("tls: {what} contains a NUL byte")) }
+  }
+  var out = String.from(s)
+  out.push_byte(0)
+  return Ok(move out)
+}
+
+fn pointer(s: view String) -> Ptr<UInt8> {
+  unsafe { return Ptr<UInt8>.from_addr(s.raw_addr()) }
+}
+
+fn new_context(server: Bool) -> Result<Identity, io.IoError> {
+  unsafe {
+    ERR_clear_error()
+    let method = if server { TLS_server_method() } else { TLS_client_method() }
+    let ctx = SSL_CTX_new(method)
+    if ctx.is_null() { return Err(failed("tls: cannot create a context: {reason("out of memory")}")) }
+    let owned = Identity { ctx: ctx }
+    // SSL_CTRL_SET_MIN_PROTO_VERSION, TLS 1.2
+    if SSL_CTX_ctrl(ctx, 123i32, 771, Ptr<UInt8>.null()) != 1 {
+      return Err(failed("tls: cannot require TLS 1.2: {reason("unsupported")}"))
+    }
+    // SSL_OP_NO_COMPRESSION and SSL_OP_NO_RENEGOTIATION
+    let _options = SSL_CTX_set_options(ctx, 1073872896u64)
+    return Ok(move owned)
+  }
+}
+
+/// Load a server's certificate chain (PEM, the server's own certificate first) and its private key (PEM, without a
+/// passphrase), and check that they belong together.
+pub fn identity(certificate_file: view String, key_file: view String) -> Result<Identity, io.IoError> {
+  let certificate = terminated(certificate_file, "the certificate file name")?
+  let key = terminated(key_file, "the key file name")?
+  let made = new_context(true)?
+  let empty = terminated("", "the passphrase")?
+  unsafe {
+    // an encrypted key must fail here, never prompt on the terminal
+    SSL_CTX_set_default_passwd_cb_userdata(made.ctx, pointer(empty))
+    if SSL_CTX_use_certificate_chain_file(made.ctx, pointer(certificate)) != 1i32 {
+      return Err(failed("tls: cannot load the certificate '{certificate_file}': {reason("not a PEM certificate")}"))
+    }
+    if SSL_CTX_use_PrivateKey_file(made.ctx, pointer(key), 1i32) != 1i32 {
+      return Err(failed("tls: cannot load the private key '{key_file}': {reason("not an unencrypted PEM key")}"))
+    }
+    if SSL_CTX_check_private_key(made.ctx) != 1i32 {
+      return Err(failed("tls: the private key does not match the certificate"))
+    }
+  }
+  return Ok(move made)
+}
+
+fn client_context(ca_file: view String) -> Result<Identity, io.IoError> {
+  let made = new_context(false)?
+  unsafe {
+    SSL_CTX_set_verify(made.ctx, 1i32, Ptr<UInt8>.null()) // SSL_VERIFY_PEER
+    if ca_file.len() == 0 {
+      if SSL_CTX_set_default_verify_paths(made.ctx) != 1i32 {
+        return Err(failed("tls: cannot load the system trust store: {reason("not found")}"))
+      }
+    } else {
+      let file = terminated(ca_file, "the authority file name")?
+      if SSL_CTX_load_verify_locations(made.ctx, pointer(file), Ptr<UInt8>.null()) != 1i32 {
+        return Err(failed("tls: cannot load the authorities '{ca_file}': {reason("not a PEM certificate")}"))
+      }
+    }
+  }
+  return Ok(move made)
+}
+
+fn wrap(context: view Identity, stream: net.TcpStream, server: Bool) -> Result<Conn, io.IoError> {
+  if stream.pending.len() > 0 { return Err(invalid("tls: the stream already holds bytes read from it")) }
+  unsafe {
+    ERR_clear_error()
+    let ssl = SSL_new(context.ctx)
+    if ssl.is_null() { return Err(failed("tls: cannot create a connection: {reason("out of memory")}")) }
+    let incoming = BIO_new(BIO_s_mem())
+    let outgoing = BIO_new(BIO_s_mem())
+    if incoming.is_null() || outgoing.is_null() {
+      if !incoming.is_null() { let _freed = BIO_free(incoming) }
+      if !outgoing.is_null() { let _freed = BIO_free(outgoing) }
+      SSL_free(ssl)
+      return Err(failed("tls: out of memory"))
+    }
+    SSL_set_bio(ssl, incoming, outgoing)
+    if server { SSL_set_accept_state(ssl) } else { SSL_set_connect_state(ssl) }
+    return Ok(Conn { stream: move stream, ssl: ssl, incoming: incoming, outgoing: outgoing, broken: false, read_ms: 0 })
+  }
+}
+
+// send whatever OpenSSL has written
+fn flush(c: view Conn) -> Result<Int, io.IoError> {
+  unsafe {
+    let buffer = __alloc(BUFFER)
+    defer __free(buffer)
+    var sent = 0
+    while true {
+      let n = BIO_read(c.outgoing, Ptr<UInt8>.from_addr(buffer), BUFFER.to_int32()).to_int()
+      if n <= 0 { return Ok(sent) }
+      var off = 0
+      while off < n {
+        let w = __syscall(44, c.stream.fd, buffer + off, n - off, 16384, 0, 0) // sendto, MSG_NOSIGNAL
+        if w == -4 { continue }
+        if w == -11 { return Err(timed_out("write")) }
+        if w <= 0 { return Err(io.os_error("write", "tls", 0 - w)) }
+        off = off + w
+      }
+      sent = sent + n
+    }
+    return Ok(sent)
+  }
+}
+
+// hand OpenSSL what the socket has; false at the end of the TCP stream
+fn fill(c: view Conn) -> Result<Bool, io.IoError> {
+  unsafe {
+    let buffer = __alloc(BUFFER)
+    defer __free(buffer)
+    var n = -4
+    while n == -4 { n = __syscall(45, c.stream.fd, buffer, BUFFER, 0, 0, 0) } // recvfrom
+    if n == -11 { return Err(timed_out("read")) }
+    if n < 0 { return Err(io.os_error("read", "tls", 0 - n)) }
+    if n == 0 { return Ok(false) }
+    if BIO_write(c.incoming, Ptr<UInt8>.from_addr(buffer), n.to_int32()).to_int() != n {
+      return Err(failed("tls: out of memory"))
+    }
+    return Ok(true)
+  }
+}
+
+fn now_ms() -> Int { return io.monotonic_ns() / 1000000 }
+
+// why the peer's certificate was refused, or ""
+fn refusal(c: view Conn) -> String {
+  unsafe {
+    let code = SSL_get_verify_result(c.ssl)
+    if code == 0 { return String.new() }
+    return c_text(X509_verify_cert_error_string(code))
+  }
+}
+
+fn handshake(c: mut Conn, timeout_ms: Int) -> Result<Int, io.IoError> {
+  if timeout_ms <= 0 { return Err(invalid("tls: the handshake timeout must be positive")) }
+  let deadline = now_ms() + timeout_ms
+  net.set_write_timeout(c.stream, timeout_ms)?
+  while true {
+    var result = 0i32
+    var wanted = 0i32
+    unsafe {
+      ERR_clear_error()
+      result = SSL_do_handshake(c.ssl)
+      if result != 1i32 { wanted = SSL_get_error(c.ssl, result) }
+    }
+    if result == 1i32 {
+      flush(c)?
+      return Ok(0)
+    }
+    if wanted != 2i32 { // not SSL_ERROR_WANT_READ: the handshake has failed
+      let why = refusal(c)
+      let message = if why.len() > 0 { "tls: certificate verification failed: {why}" }
+        else { "tls: handshake failed: {reason("protocol error")}" }
+      // the alert that tells the peer why, if it can still be sent
+      let _alert = flush(c)
+      return Err(failed(message))
+    }
+    flush(c)?
+    let left = deadline - now_ms()
+    if left <= 0 { return Err(timed_out("handshake")) }
+    net.set_read_timeout(c.stream, left)?
+    if !fill(c)? { return Err(failed("tls: the peer closed the connection during the handshake")) }
+  }
+  return Ok(0)
+}
+
+// a numeric address is matched against the certificate's addresses and is not sent as a server name
+fn numeric(name: view String) -> Bool {
+  if name.contains(":") { return true }
+  for i in 0..name.len() {
+    let b = name.byte(i)
+    if b != 46 && (b < 48 || b > 57) { return false }
+  }
+  return true
+}
+
+// An empty name would turn the check off, and a leading dot would accept any subdomain: both are refused.
+fn checked_name(name: view String) -> Result<String, io.IoError> {
+  if name.len() == 0 || name.len() > 253 { return Err(invalid("tls: the server name must have 1 to 253 characters")) }
+  if name.byte(0) == 46 || name.byte(name.len() - 1) == 46 {
+    return Err(invalid("tls: the server name must not start or end with a dot"))
+  }
+  for i in 0..name.len() {
+    let b = name.byte(i)
+    let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+    if !letter && !(b >= 48 && b <= 57) && b != 45 && b != 46 && b != 95 && b != 58 {
+      return Err(invalid("tls: the server name holds a character that no host name has (write international names in their xn-- form)"))
+    }
+  }
+  return terminated(name, "the server name")
+}
+
+/// Connect to `address` and require a certificate that is valid for `name` (a host name or a numeric address) under
+/// the system's trust store.
+pub fn connect(address: view net.SocketAddr, name: view String) -> Result<Conn, io.IoError> {
+  let defaults = config()
+  return connect_with(address, name, defaults)
+}
+
+/// `connect` with a private authority or another time limit.
+pub fn connect_with(address: view net.SocketAddr, name: view String, cfg: view Config) -> Result<Conn, io.IoError> {
+  let host = checked_name(name)?
+  if cfg.timeout_ms <= 0 { return Err(invalid("tls: the timeout must be positive")) }
+  let context = client_context(cfg.ca_file)?
+  let started = now_ms()
+  let stream = net.connect_timeout(address, cfg.timeout_ms)?
+  var c = wrap(context, move stream, false)?
+  unsafe {
+    if numeric(name) {
+      if X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(c.ssl), pointer(host)) != 1i32 {
+        return Err(invalid("tls: not a numeric address: {name}"))
+      }
+    } else {
+      // X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS
+      SSL_set_hostflags(c.ssl, 4u32)
+      if SSL_set1_host(c.ssl, pointer(host)) != 1i32 { return Err(failed("tls: cannot set the name to verify")) }
+      // SSL_CTRL_SET_TLSEXT_HOSTNAME: the name sent is the one verified
+      if SSL_ctrl(c.ssl, 55i32, 0, pointer(host)) != 1 { return Err(failed("tls: cannot send the server name")) }
+    }
+  }
+  let left = cfg.timeout_ms - (now_ms() - started)
+  if left <= 0 { return Err(timed_out("handshake")) }
+  handshake(c, left)?
+  // a second lock on the same door: there is a certificate, and it was accepted
+  unsafe {
+    let peer = SSL_get1_peer_certificate(c.ssl)
+    if peer.is_null() { return Err(failed("tls: the server sent no certificate")) }
+    X509_free(peer)
+  }
+  let why = refusal(c)
+  if why.len() > 0 { return Err(failed("tls: certificate verification failed: {why}")) }
+  c.read_ms = cfg.timeout_ms
+  return Ok(move c)
+}
+
+/// Answer the TLS handshake of an accepted connection within `timeout_ms`.
+pub fn accept(identity: view Identity, stream: net.TcpStream, timeout_ms: Int) -> Result<Conn, io.IoError> {
+  var c = wrap(identity, move stream, true)?
+  handshake(c, timeout_ms)?
+  c.read_ms = timeout_ms
+  return Ok(move c)
+}
+
+/// `read_ms` bounds a whole `read`, however slowly the peer sends; `write_ms` each socket write. 0: no limit.
+pub fn set_timeouts(c: mut Conn, read_ms: Int, write_ms: Int) -> Result<Int, io.IoError> {
+  if read_ms < 0 || write_ms < 0 { return Err(invalid("tls: a timeout must be nonnegative")) }
+  c.read_ms = read_ms
+  return net.set_write_timeout(c.stream, write_ms)
+}
+
+/// The numeric address of the other end.
+pub fn peer_addr(c: view Conn) -> Result<net.SocketAddr, io.IoError> {
+  return net.peer_addr(c.stream)
+}
+
+/// Read up to `limit` bytes. An empty String means the peer closed the TLS connection properly; a connection cut
+/// without that notice is an error, so a truncated answer is never mistaken for a whole one.
+pub fn read(c: mut Conn, limit: Int) -> Result<String, io.IoError> {
+  if limit <= 0 || limit > 1048576 { return Err(invalid("tls: the read limit must be 1..1048576")) }
+  if c.broken { return Err(failed("tls: the connection has already failed")) }
+  let deadline = now_ms() + c.read_ms
+  if c.read_ms == 0 { net.set_read_timeout(c.stream, 0)? }
+  unsafe {
+    let buffer = __alloc(limit)
+    defer __free(buffer)
+    while true {
+      ERR_clear_error()
+      let n = SSL_read(c.ssl, Ptr<UInt8>.from_addr(buffer), limit.to_int32())
+      if n > 0i32 {
+        var out = String.new()
+        out.push_raw(buffer, n.to_int())
+        flush(c)?
+        return Ok(move out)
+      }
+      let wanted = SSL_get_error(c.ssl, n)
+      if wanted == 6i32 { return Ok(String.new()) } // SSL_ERROR_ZERO_RETURN
+      if wanted != 2i32 {
+        c.broken = true
+        return Err(failed("tls: read failed: {reason("protocol error")}"))
+      }
+      flush(c)?
+      if c.read_ms > 0 {
+        let left = deadline - now_ms()
+        if left <= 0 { return Err(timed_out("read")) }
+        net.set_read_timeout(c.stream, left)?
+      }
+      if !fill(c)? {
+        c.broken = true
+        return Err(failed("tls: the connection was cut without a close notice"))
+      }
+    }
+    return Ok(String.new())
+  }
+}
+
+/// Encrypt and send all of `data`.
+pub fn write(c: mut Conn, data: view String) -> Result<Int, io.IoError> {
+  if c.broken { return Err(failed("tls: the connection has already failed")) }
+  var off = 0
+  while off < data.len() {
+    let n = (data.len() - off).min(BUFFER)
+    var written = 0i32
+    unsafe {
+      ERR_clear_error()
+      written = SSL_write(c.ssl, Ptr<UInt8>.from_addr(data.raw_addr() + off), n.to_int32())
+    }
+    if written.to_int() != n {
+      c.broken = true
+      return Err(failed("tls: write failed: {reason("protocol error")}"))
+    }
+    match flush(c) {
+      Ok(_) => {}
+      Err(e) => {
+        c.broken = true
+        return Err(move e)
+      }
+    }
+    off = off + n
+  }
+  return Ok(data.len())
+}
+
+/// Tell the peer that nothing more will be sent (the TLS close notice). The socket closes when `c` is dropped.
+pub fn close(c: mut Conn) -> Result<Int, io.IoError> {
+  if c.broken { return Ok(0) }
+  unsafe {
+    ERR_clear_error()
+    let _state = SSL_shutdown(c.ssl)
+  }
+  c.broken = true
+  flush(c)?
+  return Ok(0)
+}

@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `std.tls` and `std.https` (experimental, Linux x86-64): TLS client and HTTPS server over the system's OpenSSL 3.
+  Certificate and name verification are always on. Only programs that import them depend on the library.
 - macOS (experimental): releases carry `yerux-self-VERSION-macos-arm64.tar.gz` and its `.sha256`, attached after the
   Linux assets once a macOS runner has installed and used the archive, so `install.sh` works on Apple Silicon.
 - Tests: five more programs run on macOS too (`fs_links`, `hostile_fs`, `std_extra_fs`, `net_backlog`,

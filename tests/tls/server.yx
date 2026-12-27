@@ -1,0 +1,44 @@
+// mode: run
+// An HTTPS server for tests/tls.sh: `server CERT KEY PORT CONNECTIONS`.
+import std.env
+import std.http.server as server
+import std.https
+import std.io
+import std.net
+
+struct App {}
+
+impl server.Handler for App {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    if req.path.eq("/boom") { panic("asked to") }
+    if req.path.eq("/big") {
+      let body = String.from("0123456789abcdef").repeat(65536)
+      return server.text(200, body)
+    }
+    return server.text(200, "{req.method} {req.path} {req.body}")
+  }
+
+  fn streams(view self, req: view server.Request) -> Bool { return req.path.eq("/events") }
+}
+
+fn main() {
+  let args = env.args()
+  var port = 0
+  var connections = 0
+  assert(args.at(3).parse_int(port) && args.at(4).parse_int(connections))
+  let listener = net.listen(net.address("127.0.0.1", port).unwrap()).unwrap()
+  var cfg = server.config()
+  cfg.workers = 2
+  cfg.read_timeout_ms = 1500
+  cfg.max_body = 1024
+  cfg.max_connections = connections
+  let stop = server.stop_handle()
+  print("ready")
+  match https.serve(listener, args.at(1), args.at(2), Shared.new(App {}), cfg, stop) {
+    Ok(summary) => { print("connections {summary.connections} requests {summary.requests} refused {summary.refused}") }
+    Err(e) => {
+      io.eprintln(e.message)
+      env.exit(1)
+    }
+  }
+}

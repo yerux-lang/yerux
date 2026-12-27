@@ -1,0 +1,31 @@
+// mode: run
+// The client of tests/tls.sh: `client PORT NAME PATH [CA] [BODY]`; prints the status and the body, or the error.
+import std.env
+import std.https
+import std.io
+import std.net
+import std.tls
+
+fn main() {
+  let args = env.args()
+  var port = 0
+  assert(args.at(1).parse_int(port))
+  var cfg = tls.config()
+  cfg.timeout_ms = 3000
+  if args.len() > 4 && !args.at(4).eq("-") { cfg.ca_file = String.from(args.at(4)) }
+  let address = net.address("127.0.0.1", port).unwrap()
+  let headers = List<(String, String)>.new()
+  var body = String.new()
+  if args.len() > 5 { body = String.from(args.at(5)) }
+  let method = if body.is_empty() { "GET" } else { "POST" }
+  match https.request(address, args.at(2), method, args.at(3), headers, body, cfg) {
+    Ok(answer) => {
+      if answer.body.len() > 200 { print("{answer.status} {answer.body.len()} bytes") }
+      else { print("{answer.status} {answer.body}") }
+    }
+    Err(e) => {
+      print("error: {e.message}")
+      env.exit(1)
+    }
+  }
+}
