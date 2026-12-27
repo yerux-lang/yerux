@@ -3,6 +3,7 @@
 // Types are plain Strings here (`List<Int>`, `fn(Int) -> Bool`): this file takes them apart (`base`, `arguments`,
 // `function_parts`) and rebuilds them under a `Substitution` of generic parameters. Not covered: deciding whether
 // two types are compatible (types.yx). It knows nothing about the tree. Doc: docs/SELFHOST.md.
+import front.ast
 pub struct Substitution { names: List<String>, values: List<String> }
 
 pub fn empty() -> Substitution {
@@ -372,6 +373,7 @@ pub fn snake(name: view String) -> String {
 
 // A type as the historical previous compiler compatibility oracle spells it in diagnostics: `[Int; 3]`, `[Int]`, `(Int, Int)`, `time.Duration`.
 pub fn pretty(ty: view String) -> String {
+  if ty.find("ˌ") >= 0 { return pretty(ast.unmarked(ty)) }
   if ty.starts_with("std__") {
     var out = String.new()
     var rest = ty.slice(5, ty.len())

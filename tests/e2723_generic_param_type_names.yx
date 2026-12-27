@@ -1,0 +1,9 @@
+// mode: check-error
+// The diagnostics name a parameter that is spelled like a type of the program as it was written.
+struct T { n: Int }
+fn same<T>(a: view T, b: view T) -> Bool { return a == b }
+fn wrong<T: Show>(a: T) -> Int {
+  let x: Int = a
+  return x
+}
+fn main() {}

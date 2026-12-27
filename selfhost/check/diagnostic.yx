@@ -1,6 +1,7 @@
 // Render checker diagnostics for both compiler pipelines.
 import std.fs
 import std.io
+import front.ast
 import std.path
 
 pub fn read_source(name: view String) -> String {
@@ -103,7 +104,7 @@ fn in_source_order(rows: view List<String>) -> List<String> {
       if seen == previous { continue }
       previous = move seen
     }
-    for i in starts.at(block)..end { out.push(String.from(rows.at(i))) }
+    for i in starts.at(block)..end { out.push(ast.unmarked(rows.at(i))) }
   }
   return out
 }

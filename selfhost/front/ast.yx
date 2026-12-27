@@ -95,10 +95,111 @@ struct Edit { at: Int, stop: Int, text: String }
 // every later node, whereas re-decoding the edited text renumbers for free. Note: the returned tree's offsets refer
 // to the edited text, not to `source`.
 pub fn decode_linked(source: String) -> AstReader {
-  let first = decode(String.from(source))
-  let text = expand_defaults(first.nodes, first.source)
-  if text.len() == 0 { return move first }
-  return decode(move text)
+  var reader = decode(String.from(source))
+  let text = expand_defaults(reader.nodes, reader.source)
+  if text.len() > 0 { reader = decode(move text) }
+  let renamed = rename_parameters(reader.nodes, reader.source)
+  if renamed.len() == 0 { return move reader }
+  return decode(move renamed)
+}
+
+// A type parameter spelled like a type of the program (`fn f<T>` next to `struct T`) is its own name. Every later stage
+// handles types as text, so here, inside the declaration of the parameter, its name gets a mark that no source can write.
+// The mark is U+02CC (hex cb8c); `unmarked` takes it out of what the user reads. Returns "" when no name meets.
+// Only text is added to name leaves: the tree keeps its nodes and their order.
+fn rename_parameters(nodes: view List<AstNode>, source: view String) -> String {
+  var declared = List<String>.new()
+  let items = child(nodes, 0, 0)
+  var at = items + 1
+  while at < nodes.at(items).end {
+    let decl = child(nodes, at, 2)
+    let tag = String.from(nodes.at(decl).tag)
+    if tag == "Struct" || tag == "Enum" || tag == "Alias" { declared.push(String.from(nodes.at(child(nodes, decl, 0)).tag)) }
+    at = nodes.at(at).end
+  }
+  var marked = List<Int>.new()
+  var active = List<String>.new()
+  var values = List<String>.new()
+  at = items + 1
+  while at < nodes.at(items).end {
+    mark_parameters(nodes, child(nodes, at, 2), declared, active, values, marked)
+    at = nodes.at(at).end
+  }
+  if marked.len() == 0 { return String.new() }
+  var out = String.new()
+  var from = 0
+  for leaf in marked {
+    out.push_slice(source, from, nodes.at(leaf).stop)
+    out.push_str("cb8c")
+    from = nodes.at(leaf).stop
+  }
+  out.push_slice(source, from, source.len())
+  return move out
+}
+
+// `active`: the colliding parameters in scope at `at`. `values`: those of them that a variable of the declaration is also
+// named after, whose uses as a value are left alone. `marked` collects the name leaves in source order
+fn mark_parameters(nodes: view List<AstNode>, at: Int, declared: view List<String>, active: mut List<String>,
+    values: mut List<String>, marked: mut List<Int>) {
+  let tag = String.from(nodes.at(at).tag)
+  let outer = active.len()
+  let outer_values = values.len()
+  var list = -1
+  if tag == "Fn" || tag == "Struct" || tag == "Enum" { list = child(nodes, at, 1) }
+  if tag == "Impl" { list = child(nodes, at, 0) }
+  if list >= 0 {
+    var i = list + 1
+    while i < nodes.at(list).end {
+      if nodes.at(i).tag == "Generic" || nodes.at(i).tag == "ConstParam" {
+        let name = String.from(nodes.at(child(nodes, i, 0)).tag)
+        if declared.contains(name) || builtin_type_name(decoded_name(nodes, child(nodes, i, 0))) {
+          for j in at..nodes.at(at).end {
+            if (nodes.at(j).tag == "Let" || nodes.at(j).tag == "Param") && nodes.at(j).end > j + 1 &&
+                nodes.at(j + 1).tag == name { values.push(String.from(name)); break }
+          }
+          active.push(move name)
+        }
+      }
+      i = nodes.at(i).end
+    }
+  }
+  if active.len() > 0 && nodes.at(at).end > at + 1 &&
+      (tag == "Generic" || tag == "ConstParam" || tag == "Type" || tag == "Var" || tag == "GenericMember") {
+    let name = String.from(nodes.at(at + 1).tag)
+    if active.contains(name) && !(tag == "Var" && values.contains(name)) { marked.push(at + 1) }
+  }
+  var next = at + 1
+  while next < nodes.at(at).end {
+    mark_parameters(nodes, next, declared, active, values, marked)
+    next = nodes.at(next).end
+  }
+  while active.len() > outer { let _done = active.pop() }
+  while values.len() > outer_values { let _done = values.pop() }
+}
+
+// a parameter may be called `Int` or `String`
+fn builtin_type_name(name: view String) -> Bool {
+  return name == "Int" || name == "Bool" || name == "Char" || name == "Float" || name == "Float32" ||
+      name == "Int8" || name == "Int16" || name == "Int32" || name == "UInt8" || name == "UInt16" ||
+      name == "UInt32" || name == "UInt64" || name == "String" || name == "Text" || name == "List" ||
+      name == "Map" || name == "Set" || name == "Box" || name == "Option" || name == "Result" ||
+      name == "Ptr" || name == "Array" || name == "Slice" || name == "Shared" || name == "Atomic" ||
+      name == "Locked"
+}
+
+// `text` without the marks of rename_parameters
+pub fn unmarked(text: view String) -> String {
+  var out = String.new()
+  var i = 0
+  while i < text.len() {
+    if text.byte(i) == 203 && i + 1 < text.len() && text.byte(i + 1) == 140 {
+      i = i + 2
+    } else {
+      out.push_byte(text.byte(i))
+      i = i + 1
+    }
+  }
+  return move out
 }
 
 fn expand_defaults(nodes: view List<AstNode>, source: view String) -> String {
