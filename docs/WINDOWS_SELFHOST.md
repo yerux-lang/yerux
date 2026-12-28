@@ -107,7 +107,9 @@ python3 tests/windows_selfhost.py target/yerux-windows-x64 --wine wine --rebuild
 ```
 
 Para incluir Git bajo Wine, añade Git for Windows a `WINEPATH` y pasa
-`--git`. Queda pendiente el instalador de release.
+`--git`. Los releases publican este bundle como
+`yerux-self-VERSION-windows-x86_64.zip` (`tools/build_release_windows.sh`, [WINDOWS.md](WINDOWS.md#install-from-a-release)).
+Queda pendiente un instalador.
 
 ### Pruebas con el bundle de Windows
 
@@ -201,7 +203,7 @@ Estimación en días de trabajo de un agente, con acceso a una VM Windows x64.
 | 3. E/S de subprocesos y corpus | Captura y redirección de subprocesos, Winsock, borrado por descriptor, aleatoriedad y FFI de native verificados bajo Wine. | — |
 | ABI y adaptadores pendientes | Emitir y validar el desenrollado, completar las operaciones de biblioteca pendientes y comprobar sus diagnósticos. | Por estimar |
 | Regresión | Comparar resultados contra el backend compiler con el [smoke](../tests/windows_vm_smoke.sh) y el [corpus de VM](../tests/windows_vm_corpus.py). Cubrir una base reubicada y repetir la paridad ELF en Linux. | 2–4 |
-| Host Windows | El job `windows-selfhost` comprueba el punto fijo de las etapas del bundle y ejecuta las pruebas de proyectos con la segunda generación. Queda el instalador de release. | Por estimar |
+| Host Windows | El job `windows-selfhost` comprueba el punto fijo de las etapas del bundle y ejecuta las pruebas de proyectos con la segunda generación. Los releases publican un zip; queda un instalador. | Por estimar |
 
 La incertidumbre principal está en la cobertura Win32 de la biblioteca
 estándar y en el acceso a ejecución real con una base reubicada.

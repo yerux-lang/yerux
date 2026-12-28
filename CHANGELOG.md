@@ -4,6 +4,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Releases publish a Windows x86-64 archive, `yerux-self-VERSION-windows-x86_64.zip`, with its SHA-256. It is installed
+  by hand (no installer), tested on Windows Server 2022, and Windows support stays Experimental
+  ([docs/WINDOWS.md](docs/WINDOWS.md#install-from-a-release)).
+
 - `std.http.server`: a streaming answer takes extra header fields, `out.add_header(name, value)` before `start` or
   `out.start_with(status, content_type, headers)`. Names and values that would split the answer are refused. `start`
   is unchanged.

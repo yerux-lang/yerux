@@ -208,6 +208,14 @@ jobs:
           path: target/yerux-windows-x64/
           retention-days: 3
           if-no-files-found: error
+      # the archive a release publishes, packed from the same bundle
+      - run: bash tools/build_release_windows.sh target/dist-windows target/yerux-windows-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yerux-windows-release
+          path: target/dist-windows/
+          retention-days: 3
+          if-no-files-found: error
   windows-selfhost:
     needs: windows-selfhost-bundle
     runs-on: windows-2022
@@ -222,3 +230,10 @@ jobs:
         run: python tests/windows_selfhost.py target/yerux-windows-x64 --rebuild
       - run: bash tests/win_smoke.sh
         shell: bash
+      - uses: actions/download-artifact@v4
+        with:
+          name: yerux-windows-release
+          path: dist-windows
+      - name: Install the release archive and use it
+        run: ./tests/install_windows_release.ps1 dist-windows
+        shell: pwsh

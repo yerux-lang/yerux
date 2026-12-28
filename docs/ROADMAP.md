@@ -10,8 +10,8 @@ State at version 3.10.0. The history of each release is in [CHANGELOG.md](../CHA
 | Language | Core, generics, traits, closures, ownership and borrows, ranges, compile-time evaluation, arrays and slices, threads. Stability per feature in [COMPATIBILITY.md](COMPATIBILITY.md) |
 | Compiler | Written in Yerux, built from a signed binary seed; optimizing IR route by default, `--direct` for a faster build |
 | Targets | Linux x86-64 and AArch64 (ELF); Windows x86-64 (PE, with the limits of [WINDOWS.md](WINDOWS.md)); macOS on Apple Silicon (Mach-O, experimental: [DESIGN-MACOS.md](DESIGN-MACOS.md)) |
-| Library | Prelude and 36 `std.*` modules |
-| Tools | `check`, `build`, `run`, `test`, `bench`, `fmt`, `doc`, `lsp`, `obj`, `new`, `add`, `lock`; VS Code extension |
+| Library | Prelude and 43 `std.*` modules |
+| Tools | `check`, `lint`, `build`, `run`, `test`, `bench`, `fmt`, `doc`, `lsp`, `obj`, `new`, `add`, `lock`; VS Code extension |
 | Frameworks | Yoke, Yawl, Yurt, Yarrow and Yonder, each in its own repository |
 | Graphics and GUI (M4-M6, M8, M10, M11) | Not started: design documents only |
 
@@ -23,10 +23,9 @@ list is additive; an item that is not ready does not block the freeze of what al
 
 | Item | Today | Done when |
 |---|---|---|
-| Linter | none; `check` reports errors only | `yerux lint` with a documented set of rules, each with a test, and a way to silence a rule |
-| `catch_panic` | experimental: `std.recover.catch` (SPEC 4.0) runs the body on a thread of its own; an `RwLock` is not released and Windows is untested | a boundary in the calling thread itself, a settled API and the rules for owned values promoted from Experimental |
-| SQLite | none (`std.kv` is a single-writer store) | a `std` module over the system library, linked only by programs that import it, with hostile-input tests |
-| TLS | none; servers sit behind a proxy that terminates TLS | the steps of [TLS_PLAN.md](TLS_PLAN.md) |
+| `catch_panic` | experimental: `std.recover.catch` (SPEC 4.0) runs the body on a thread of its own; an `RwLock` is not released | a boundary in the calling thread itself, a settled API and the rules for owned values promoted from Experimental |
+| SQLite | none; `std.sql` is an embedded database with its own file format and a subset of SQL (experimental, [STDLIB_SQL.md](STDLIB_SQL.md)) | a `std` module over the system library, linked only by programs that import it, with hostile-input tests |
+| TLS | experimental: `std.tls` and `std.https` over the system's OpenSSL, Linux x86-64 only, not reviewed; no streaming or WebSocket over TLS, no ALPN, no client certificates ([TLS.md](TLS.md)) | reviewed, the gaps closed and other targets covered ([TLS_PLAN.md](TLS_PLAN.md)) |
 | Project-wide LSP | experimental: the server reads the workspace for symbols, references and rename of top-level items ([LSP.md](LSP.md#project-wide-features-experimental)) | members across files without a written type, an index kept between requests, and promotion from Experimental |
 | DWARF on AArch64 and Windows | AArch64: functions, lines, unwinding; Windows: symbol names ([DEBUGGING.md](DEBUGGING.md)) | locals on AArch64, lines and variables for PE |
 | CI on Windows and ARM | on each push: the Windows bundle rebuilds itself and runs a smoke test on `windows-2022`; the test suite runs on x86-64 Linux and natively on an AArch64 runner (`full-arm`), where the AArch64 archive also installs | the test suite runs natively on Windows, with the unsupported cases listed |

@@ -9,6 +9,19 @@ The IR -> x86-64 code generator is the same as on Linux (`src/x64.rs`). Only the
 abstracted by `x64::Os::{Linux, Windows}`. The compiler checks reachable code for PE support,
 so a module import can include platform-specific functions that the program never calls.
 
+## Install from a release
+
+Releases after 3.10.0 publish `yerux-self-VERSION-windows-x86_64.zip` and its `.sha256`: `yerux.exe`, the compiler
+stages and `runtime/`, to be extracted to a directory of your choice and put on `PATH`
+([the commands](../README.md#install-and-run)). There is no installer and no update command; to update, extract the new
+archive and change `PATH`. Git dependencies need Git for Windows.
+
+Before it is attached to a release, the archive is checked against its SHA-256, extracted on a `windows-2022` runner
+into a path with a space and an accent, used from `PATH` (`--version`, `doctor`, `new`, `run`) with nothing else but
+Windows on it, rebuilt twice by itself with identical results, and put through `tests/windows_selfhost.py` and
+`tests/win_smoke.sh`. It has not been tested on Windows 10 or 11. The programs are not signed, and how SmartScreen or
+antivirus software treats them has not been tested.
+
 ## What is generated
 
 | Part | Content |
