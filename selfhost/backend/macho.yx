@@ -769,6 +769,17 @@ fn sockets(l: mut Layer) {
   close_case(l, skip)
   plain(l, 201, "_listen", false)
   skip = open_case(l, 200) // bind
+  l.code.push(ldr_byte(9, 1, 0))
+  l.code.push(compare(9, 1))
+  let not_unix = hole(l)
+  l.code.push(0)
+  l.code.push(ldr(9, 31, 24)) // original x2: sockaddr length
+  l.code.push(str_byte(9, 1, 0)) // Darwin sun_len
+  l.code.push(movz(9, 1))
+  l.code.push(str_byte(9, 1, 1)) // Darwin sun_family
+  call(l, "_bind")
+  result(l, false)
+  l.code.set(not_unix, branch_if(1, l.code.len() - not_unix))
   l.code.push(sub_sp(32))
   socket_address(l, 0, 48, 56)
   l.code.push(add_imm(1, 31, 0))
@@ -874,6 +885,17 @@ fn set_flags(l: mut Layer) {
 // 40, the address at 48, the error at 80, the timeout at 88. The saved x1 and x2 are at 112 and 120.
 fn connect_call(l: mut Layer) {
   let skip = open_case(l, 203)
+  l.code.push(ldr_byte(9, 1, 0))
+  l.code.push(compare(9, 1))
+  let not_unix = hole(l)
+  l.code.push(0)
+  l.code.push(ldr(9, 31, 24)) // original x2: sockaddr length
+  l.code.push(str_byte(9, 1, 0)) // Darwin sun_len
+  l.code.push(movz(9, 1))
+  l.code.push(str_byte(9, 1, 1)) // Darwin sun_family
+  call(l, "_connect")
+  result(l, false)
+  l.code.set(not_unix, branch_if(1, l.code.len() - not_unix))
   l.code.push(mov(19, 0))
   l.code.push(sub_sp(96))
   socket_address(l, 48, 112, 120)

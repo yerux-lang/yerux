@@ -29,6 +29,22 @@ removes the library timeout. Every operation returns a
 `Result` with `io.IoError`, and dropping `UdpSocket` closes it. Use
 `close_udp(move socket)` when the close result matters.
 
+## Unix-domain sockets
+
+`unix_listen(path)` and `unix_connect(path)` use a filesystem socket path and return
+`UnixListener` and `UnixStream`. `unix_accept`, `unix_read`, `unix_write`,
+`close_unix_listener` and `close_unix_stream` handle the accepted streams and
+their ownership. Paths must contain 1..103 bytes and no NUL; that shared limit
+fits Linux and macOS path fields. The socket file uses the process umask, and
+the parent directory must allow creation and traversal. Closing a listener does
+not remove its path; call `std.fs.remove_file` after closing it. Socket
+descriptors and accepted streams are close-on-exec. Windows returns
+`std.io.IoErrorKind.Other` with an explicit unsupported message from both
+creation functions.
+
+The local round-trip and unsupported-platform checks are in
+`tests/std_net_unix.yx`.
+
 The local DNS test runs a tiny resolver on an ephemeral loopback UDP port,
 answers both record types, and never contacts a public server:
 `tests/std_net_udp_dns.yx`.

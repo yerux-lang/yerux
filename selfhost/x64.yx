@@ -2234,6 +2234,12 @@ fn windows_network(a: mut Asm, read_socket: Int, close_socket: Int) {
   bind(a, socket)
   net_prologue(a)
   move_register(a, RCX, RDI)
+  let non_unix = label(a)
+  alu_constant(a, 7, RCX, 1) // AF_UNIX is deliberately unsupported on Windows
+  jcc(a, 5, non_unix)
+  constant(a, RAX, -10000) // std.net turns this private sentinel into a clear Result error
+  net_epilogue(a)
+  bind(a, non_unix)
   let family = label(a)
   alu_constant(a, 7, RCX, 10) // Linux AF_INET6
   jcc(a, 5, family)

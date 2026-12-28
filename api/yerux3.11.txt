@@ -360,6 +360,8 @@ pkg std.net, func address(ip: Text, port: Int) Result<SocketAddr, io.IoError>
 pkg std.net, func close_listener(l: TcpListener) Result<Int, io.IoError>
 pkg std.net, func close_stream(s: TcpStream) Result<Int, io.IoError>
 pkg std.net, func close_udp(s: UdpSocket) Result<Int, io.IoError>
+pkg std.net, func close_unix_listener(listener: UnixListener) Result<Int, io.IoError>
+pkg std.net, func close_unix_stream(stream: UnixStream) Result<Int, io.IoError>
 pkg std.net, func connect(a: view SocketAddr) Result<TcpStream, io.IoError>
 pkg std.net, func connect_timeout(a: view SocketAddr, timeout_ms: Int) Result<TcpStream, io.IoError>
 pkg std.net, func listen(a: view SocketAddr) Result<TcpListener, io.IoError>
@@ -382,6 +384,11 @@ pkg std.net, func udp_bind(a: view SocketAddr) Result<UdpSocket, io.IoError>
 pkg std.net, func udp_local_addr(s: view UdpSocket) Result<SocketAddr, io.IoError>
 pkg std.net, func udp_recv_from(s: view UdpSocket, limit: Int) Result<(String, SocketAddr), io.IoError>
 pkg std.net, func udp_send_to(s: view UdpSocket, data: view String, a: view SocketAddr) Result<Int, io.IoError>
+pkg std.net, func unix_accept(listener: view UnixListener) Result<UnixStream, io.IoError>
+pkg std.net, func unix_connect(path: view String) Result<UnixStream, io.IoError>
+pkg std.net, func unix_listen(path: view String) Result<UnixListener, io.IoError>
+pkg std.net, func unix_read(stream: view UnixStream, limit: Int) Result<String, io.IoError>
+pkg std.net, func unix_write(stream: view UnixStream, data: view String) Result<Int, io.IoError>
 pkg std.net, func write(s: view TcpStream, data: view String) Result<Int, io.IoError>
 pkg std.net, func write_bytes(s: view TcpStream, data: view [UInt8]) Result<Int, io.IoError>
 pkg std.path, func components(p: view String) List<String>

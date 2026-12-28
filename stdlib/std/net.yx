@@ -13,6 +13,12 @@ pub struct TcpListener { fd: Int }
 /// An owned UDP socket. Dropping it closes the descriptor.
 pub struct UdpSocket { fd: Int }
 
+/// An owned stream connection over a local Unix-domain socket.
+pub struct UnixStream { fd: Int }
+
+/// An owned listener over a local Unix-domain socket.
+pub struct UnixListener { fd: Int }
+
 impl Drop for TcpStream {
   fn drop(mut self) {
     drop_fd(self.fd)
@@ -29,6 +35,14 @@ impl Drop for UdpSocket {
   fn drop(mut self) {
     drop_fd(self.fd)
   }
+}
+
+impl Drop for UnixStream {
+  fn drop(mut self) { drop_fd(self.fd) }
+}
+
+impl Drop for UnixListener {
+  fn drop(mut self) { drop_fd(self.fd) }
 }
 
 impl TcpStream {
@@ -251,6 +265,108 @@ pub fn listen(a: view SocketAddr) -> Result<TcpListener, io.IoError> {
   if r < 0 { return Err(io.os_error("listen", a.ip, 0 - r)) }
   return Ok(move listener)
 }
+
+fn unix_address(path: view String, out: Int) -> Result<Int, io.IoError> {
+  if path.len() < 1 || path.len() > 103 {
+    return Err(io.custom_error(io.IoErrorKind.InvalidInput, "std.net: Unix socket path must contain 1..103 bytes"))
+  }
+  var i = 0
+  while i < path.len() {
+    if path.byte(i) == 0 {
+      return Err(io.custom_error(io.IoErrorKind.InvalidInput, "std.net: Unix socket path contains a NUL byte"))
+    }
+    i = i + 1
+  }
+  for word in 0..14 { __store64(out + word * 8, 0) }
+  __store8(out, 1) // AF_UNIX
+  for i in 0..path.len() { __store8(out + 2 + i, path.byte(i)) }
+  __store8(out + 2 + path.len(), 0)
+  return Ok(path.len() + 3) // family plus path and its terminator
+}
+
+fn unix_socket(path: view String) -> Result<Int, io.IoError> {
+  let fd = __syscall(41, 1, 524289, 0, 0, 0, 0) // AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC
+  if fd == -10000 {
+    return Err(io.custom_error(io.IoErrorKind.Other, "std.net: Unix-domain sockets are not supported on Windows"))
+  }
+  if fd < 0 { return Err(io.os_error("socket", path, 0 - fd)) }
+  return Ok(fd)
+}
+
+/// Connect to a filesystem Unix-domain socket path. Paths are limited to 103 bytes for cross-platform compatibility.
+pub fn unix_connect(path: view String) -> Result<UnixStream, io.IoError> {
+  let address = __alloc(112)
+  defer __free(address)
+  let length = unix_address(path, address)?
+  var fd = unix_socket(path)?
+  let connected = __syscall(42, fd, address, length, 0, 0, 0)
+  if connected < 0 {
+    let _closed = close_fd(fd)
+    return Err(io.os_error("connect", path, 0 - connected))
+  }
+  let defaults = set_default_timeouts(fd)?
+  return Ok(UnixStream { fd: fd })
+}
+
+/// Bind and listen on a filesystem Unix-domain socket path. The path must not already be in use.
+pub fn unix_listen(path: view String) -> Result<UnixListener, io.IoError> {
+  let address = __alloc(112)
+  defer __free(address)
+  let length = unix_address(path, address)?
+  var fd = unix_socket(path)?
+  let bound = __syscall(49, fd, address, length, 0, 0, 0)
+  if bound < 0 {
+    let _closed = close_fd(fd)
+    return Err(io.os_error("bind", path, 0 - bound))
+  }
+  let timeout = set_timeout(fd, 20, DEFAULT_TIMEOUT_MS)?
+  let listening = __syscall(50, fd, 128, 0, 0, 0, 0)
+  if listening < 0 {
+    let _closed = close_fd(fd)
+    return Err(io.os_error("listen", path, 0 - listening))
+  }
+  return Ok(UnixListener { fd: fd })
+}
+
+/// Accept one Unix-domain stream connection.
+pub fn unix_accept(listener: view UnixListener) -> Result<UnixStream, io.IoError> {
+  let fd = __syscall(288, listener.fd, 0, 0, 524288, 0, 0) // accept4(..., SOCK_CLOEXEC)
+  if fd < 0 { return Err(socket_io_error("accept", fd)) }
+  let defaults = set_default_timeouts(fd)?
+  return Ok(UnixStream { fd: fd })
+}
+
+/// Read up to `limit` bytes from a Unix-domain stream; empty data denotes EOF.
+pub fn unix_read(stream: view UnixStream, limit: Int) -> Result<String, io.IoError> {
+  if limit < 0 || limit > 1048576 { return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: read limit must be 0..1048576")) }
+  let buffer = __alloc(limit + 1)
+  defer __free(buffer)
+  var n = __syscall(0, stream.fd, buffer, limit, 0, 0, 0)
+  while n == -4 { n = __syscall(0, stream.fd, buffer, limit, 0, 0, 0) }
+  if n < 0 { return Err(socket_io_error("read", n)) }
+  var out = String.new()
+  out.push_raw(buffer, n)
+  return Ok(move out)
+}
+
+/// Write all bytes to a Unix-domain stream and return the byte count.
+pub fn unix_write(stream: view UnixStream, data: view String) -> Result<Int, io.IoError> {
+  var offset = 0
+  while offset < data.len() {
+    var n = __syscall(44, stream.fd, data.raw_addr() + offset, data.len() - offset, 0, 0, 0)
+    while n == -4 { n = __syscall(44, stream.fd, data.raw_addr() + offset, data.len() - offset, 0, 0, 0) }
+    if n < 0 { return Err(socket_io_error("write", n)) }
+    if n == 0 { return Err(io.custom_error(io.IoErrorKind.Other, "socket write made no progress")) }
+    offset = offset + n
+  }
+  return Ok(offset)
+}
+
+/// Close a Unix-domain stream, consuming it and reporting close errors.
+pub fn close_unix_stream(stream: UnixStream) -> Result<Int, io.IoError> { return close_result(stream.fd) }
+
+/// Close a Unix-domain listener, consuming it and reporting close errors.
+pub fn close_unix_listener(listener: UnixListener) -> Result<Int, io.IoError> { return close_result(listener.fd) }
 
 /// Bind an IPv4 or IPv6 UDP socket. Use port zero to ask the system for an available port.
 pub fn udp_bind(a: view SocketAddr) -> Result<UdpSocket, io.IoError> {
