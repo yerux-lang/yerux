@@ -1,0 +1,33 @@
+// mode: run
+// Valid moves in deferred statements: each value is released once.
+fn eat(s: String) { print(s) }
+
+fn early(n: Int) -> Int {
+  let a = String.from("early{n}")
+  defer eat(move a)
+  if n > 0 { return n }
+  print("late")
+  return 0
+}
+
+fn main() {
+  print(early(1))
+  print(early(0))
+  var b = String.from("first{1}")
+  if b.len() > 0 {
+    defer eat(move b)
+    print("inside")
+  }
+  b = String.from("second{2}")
+  print(b)
+  var c = String.from("c{3}")
+  defer eat(move c)
+  c = String.from("c{4}")
+  for i in 0..2 {
+    let d = String.from("d{i}")
+    defer eat(move d)
+    if i == 0 { continue }
+    break
+  }
+  print("end")
+}

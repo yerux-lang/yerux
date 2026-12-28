@@ -77,6 +77,8 @@ pub struct Types {
   moved_site: List<String>,
   loops: List<LoopFlow>,
   deferred: List<Int>,
+  // for each entry of `deferred`, the variables of the enclosing code it moves when it runs
+  deferred_moves: List<List<Int>>,
   defer_floor: Int,
   frozen: List<Frozen>,
   site_span: String,
@@ -3911,9 +3913,13 @@ fn point_deferred(types: mut Types, tree: view List<ast.AstNode>, node: Int) {
   }
 }
 
+// The scope is left: the deferred statements from `start` run, the last one first, and what each one moves is
+// gone for those that run after it and for the code that follows.
 fn check_deferred(types: mut Types, tree: view List<ast.AstNode>, start: Int) {
   if !types.verify_ownership { return }
-  for i in start..types.deferred.len() {
+  var i = types.deferred.len()
+  while i > start {
+    i = i - 1
     let node = types.deferred.at(i)
     for at in node..tree.at(node).end {
       let tag = String.from(tree.at(at).tag)
@@ -3930,7 +3936,15 @@ fn check_deferred(types: mut Types, tree: view List<ast.AstNode>, start: Int) {
         }
       }
     }
+    for id in types.deferred_moves.at(i) { types.moved.set(id, true) }
   }
+}
+
+// an exit on a path of its own (`?`, `return`): the code that follows did not run the deferred statements
+fn check_deferred_aside(types: mut Types, tree: view List<ast.AstNode>, start: Int) {
+  let before = ownership.snapshot(types.moved)
+  check_deferred(types, tree, start)
+  types.moved = move before
 }
 
 fn propagate(types: mut Types, tree: view List<ast.AstNode>, whole: Int, node: Int) -> String {
@@ -3947,7 +3961,7 @@ fn propagate(types: mut Types, tree: view List<ast.AstNode>, whole: Int, node: I
   require_value(types, tree, node, operand)
   point(types, tree, whole)
   let floor = types.defer_floor
-  check_deferred(types, tree, floor)
+  check_deferred_aside(types, tree, floor)
   let ret = String.from(types.return_type)
   let args = type_terms.arguments(operand)
   // the body of a closure with no return type written or expected: its `return`s fix it, so the `?` is checked
@@ -7575,7 +7589,7 @@ fn check_statement(types: mut Types, returns: mut Returns, tree: view List<ast.A
           ast.name_at(tree, value, 0).eq("None") {
         returns.pending_none.push(value)
         let floor = types.defer_floor
-        check_deferred(types, tree, floor)
+        check_deferred_aside(types, tree, floor)
         return true
       }
       ty = infer(types, tree, value, returns.expected)
@@ -7613,7 +7627,7 @@ fn check_statement(types: mut Types, returns: mut Returns, tree: view List<ast.A
       note(types, "help: {who} returns no value; remove the value, or declare its result type with `-> {type_terms.pretty(ty)}`")
     } else { expect_type(types, returns.expected, ty) }
     let floor = types.defer_floor
-    check_deferred(types, tree, floor)
+    check_deferred_aside(types, tree, floor)
     if returns.inferred == "nothing" { returns.inferred = move ty }
     return true
   } else if tag == "Assign" {
@@ -7700,8 +7714,16 @@ fn check_statement(types: mut Types, returns: mut Returns, tree: view List<ast.A
       }
     }
     let _exits = check_body(types, returns, tree, inner)
+    var taken = List<Int>.new()
+    for id in 0..before.len() {
+      let decl = types.declarations.at(id)
+      if types.moved.at(id) && !before.at(id) && (decl < inner || decl >= tree.at(inner).end) { taken.push(id) }
+    }
     types.moved = move before
-    if types.verify_ownership { types.deferred.push(inner) }
+    if types.verify_ownership {
+      types.deferred.push(inner)
+      types.deferred_moves.push(move taken)
+    }
   } else if tag == "Block" || tag == "[" || tag == "Scope" || tag == "Unsafe" {
     var i = index + 1
     let deferred = types.deferred.len()
@@ -7725,7 +7747,10 @@ fn check_statement(types: mut Types, returns: mut Returns, tree: view List<ast.A
     // names borrowed from a list by `let x = l.at(i)` end with their block
     while types.frozen.len() > frozen_before { let _unused = types.frozen.pop() }
     if !exits { check_deferred(types, tree, deferred) }
-    while types.deferred.len() > deferred { let _unused = types.deferred.pop() }
+    while types.deferred.len() > deferred {
+      let _unused = types.deferred.pop()
+      let _moves = types.deferred_moves.pop()
+    }
     if tag == "Scope" { types.scope_depth = types.scope_depth - 1 }
     if exits { types.closed.push(index) }
     return exits
@@ -9437,7 +9462,7 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
     function_params: -1, impl_params: -1, return_type: unknown(), open_tries: List<Int>.new(), open_operands: List<String>.new(),
     verify_ownership: verify_ownership, copy_params: List<String>.new(), ordered_params: List<String>.new(),
     modes: List<String>.new(), moved: List<Bool>.new(), moved_line: List<String>.new(), moved_site: List<String>.new(),
-    loops: List<LoopFlow>.new(), deferred: List<Int>.new(), defer_floor: 0, frozen: List<Frozen>.new(), site_span: String.new(), site_file: String.new(), report_files: report_files, library_call: false, site_name: String.new(), named_span: String.new(), leftmost: List<Int>.new(), thread_bound: List<String>.new(), externs: List<String>.new(), in_drop: false, operand: false,
+    loops: List<LoopFlow>.new(), deferred: List<Int>.new(), deferred_moves: List<List<Int>>.new(), defer_floor: 0, frozen: List<Frozen>.new(), site_span: String.new(), site_file: String.new(), report_files: report_files, library_call: false, site_name: String.new(), named_span: String.new(), leftmost: List<Int>.new(), thread_bound: List<String>.new(), externs: List<String>.new(), in_drop: false, operand: false,
     trace: trace, expressions: List<String>.new(), messages: List<String>.new(), equal_types: List<String>.new(), lead: -1, variadics: List<String>.new(), lead_type: String.new(), shown_types: List<String>.new(),
     ordered_types: List<String>.new(), aliases: List<String>.new(),
     derived_clones: List<String>.new(), clone_impls: List<CloneImpl>.new(), drop_impls: List<DropImpl>.new(),

@@ -1,0 +1,10 @@
+// mode: check-error
+// A deferred move runs at the end of every iteration.
+fn eat(s: String) { print(s) }
+fn main() {
+  let a = String.from("abc{1}")
+  for i in 0..3 {
+    defer eat(move a)
+    print(i)
+  }
+}
