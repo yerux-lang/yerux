@@ -277,7 +277,38 @@ def sockets(a, name):
         a.emit(0xD4200000)  # no flag is expected
         a.label(name + ".plain")
         a.constant(3, 0x4000)  # no signal for a closed connection, as SO_NOSIGPIPE asks
+        a.cmp(4, 0)
+        a.to(name + ".connected", "cond", EQ)
+        a.sub(31, 31, 32)
+        for k in range(4):
+            a.ldr(9, 4, k * 8)
+            a.str(9, 31, k * 8)
+        a.ldr(9, 31, 1, 1)  # the family
+        a.cmp(9, 30)
+        a.emit(0x54000000 | 2 << 5 | NE)
+        a.constant(9, 10)
+        a.str(9, 31, 0, 2)
+        a.add(4, 31, 0)
         a.svc(206)
+        a.add(31, 31, 32)
+        a.to(name + ".sent", "b")
+        a.label(name + ".connected")
+        a.svc(206)
+        a.label(name + ".sent")
+        checked(a, name)
+    elif name == "_recvfrom":
+        a.mov(9, 4)
+        a.svc(207)
+        a.cmp(9, 0)
+        a.to(name + ".done", "cond", EQ)
+        a.ldr(10, 9, 0, 1)
+        a.cmp(10, 10)
+        a.emit(0x54000000 | 2 << 5 | NE)
+        a.constant(10, 30)
+        a.str(10, 9, 1, 1)
+        a.constant(10, 16)
+        a.str(10, 9, 0, 1)
+        a.label(name + ".done")
         checked(a, name)
     elif name in ("_getsockname", "_getpeername"):
         a.mov(9, 1)
@@ -507,7 +538,7 @@ def stand_ins(imports):
             leave(a)
         elif name == "_flock":
             sockets(a, name)
-        elif name in ("_socket", "_connect", "_accept", "_sendto", "_bind", "_listen", "_getsockname",
+        elif name in ("_socket", "_connect", "_accept", "_sendto", "_recvfrom", "_bind", "_listen", "_getsockname",
                       "_getpeername", "_setsockopt", "_getsockopt", "_poll", "_fcntl"):
             sockets(a, name)
         elif name in ("_fork", "_execve", "_wait4", "_kill", "_dup2", "_pipe", "_signal"):
