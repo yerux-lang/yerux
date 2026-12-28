@@ -60,6 +60,12 @@ compare() { # file: build with the self-hosted native backend and compare stdout
   local rc_self=0 seconds=10
   if [[ $backend == a64 ]]; then seconds=30; fi
   timeout "$seconds" "${run[@]}" "${av[@]}" <"$stdin" >"$tmp/self.out" 2>"$tmp/self.err" || rc_self=$?
+  # The AArch64 sysroot of the QEMU environment may lack a system library the program imports. Only the loader's own
+  # report of that library counts: the program was built, and any other failure is still a failure.
+  if [[ $backend == a64 && $rc_self == 127 ]] &&
+     grep -q 'error while loading shared libraries: libsqlite3\.so\.0: cannot open shared object file' "$tmp/self.err"; then
+    return 4
+  fi
   if [[ $rc_self != "$(cat "$code")" ]] || ! cmp -s "$tmp/self.out" "$out"; then
     printf 'selfhost native: %s differs from its golden (self %s, want %s)\n' "$file" "$rc_self" "$(cat "$code")" >&2
     diff "$out" "$tmp/self.out" | head -n 8 >&2 || true
@@ -91,7 +97,15 @@ arm_parity() {
   if [[ -z $qemu ]]; then return; fi
   # ffi_library links libz.so.1, which the cross C library of the QEMU environment does not have (exit 127). The SQL crash, index and transaction tests (thousands of simulated writes) and the iterated X25519 vector (1000 scalar multiplications) are too slow under QEMU emulation (timeout), covered natively
   case "${1##*/}" in std_sql_crash.yx|std_sql_index.yx|std_sql_txn.yx|std_crypto_x25519_iterated.yx|ffi_library.yx) return ;; esac
-  if required "$1" a64; then arm_matches=$((arm_matches + 1)); else failures=$((failures + 1)); fi
+  local status=0
+  compare "$1" a64 || status=$?
+  case $status in
+    0) arm_matches=$((arm_matches + 1)) ;;
+    4) printf 'selfhost native (a64): %s built, not run (no AArch64 libsqlite3.so.0 in the sysroot)\n' "$1" ;;
+    *) printf 'selfhost native (a64): %s failed (%s)\n' "$1" "$status" >&2
+       cat "$tmp/native.err" >&2
+       failures=$((failures + 1)) ;;
+  esac
 }
 
 subset=0
