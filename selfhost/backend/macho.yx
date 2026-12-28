@@ -772,7 +772,6 @@ fn sockets(l: mut Layer) {
   l.code.push(ldr_byte(9, 1, 0))
   l.code.push(compare(9, 1))
   let not_unix = hole(l)
-  l.code.push(0)
   l.code.push(ldr(9, 31, 24)) // original x2: sockaddr length
   l.code.push(str_byte(9, 1, 0)) // Darwin sun_len
   l.code.push(movz(9, 1))
@@ -792,9 +791,18 @@ fn sockets(l: mut Layer) {
   connect_call(l)
   skip = open_case(l, 206) // sendto, without the Linux flag MSG_NOSIGNAL
   l.code.push(movz(3, 0))
-  l.code.push(movz(4, 0))
+  let addressed = hole(l)
   l.code.push(movz(5, 0))
   call(l, "_sendto")
+  result(l, true)
+  // a datagram with a destination
+  l.code.set(addressed, branch_if_not_zero(4, l.code.len() - addressed))
+  l.code.push(sub_sp(32))
+  socket_address(l, 0, 72, 80)
+  l.code.push(add_imm(4, 31, 0))
+  l.code.push(ldr(5, 31, 80))
+  call(l, "_sendto")
+  l.code.push(add_sp(32))
   result(l, true)
   close_case(l, skip)
   skip = open_case(l, 207) // recvfrom
@@ -888,7 +896,6 @@ fn connect_call(l: mut Layer) {
   l.code.push(ldr_byte(9, 1, 0))
   l.code.push(compare(9, 1))
   let not_unix = hole(l)
-  l.code.push(0)
   l.code.push(ldr(9, 31, 24)) // original x2: sockaddr length
   l.code.push(str_byte(9, 1, 0)) // Darwin sun_len
   l.code.push(movz(9, 1))
