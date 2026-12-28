@@ -1,0 +1,7 @@
+error: cannot put a Why inside `{...}` in a string: it does not implement Show
+ --> tests/e991_enum_without_show.yx:8:9
+  |
+8 |   print("{why}")
+  |         ^^^^^^^
+  = `"x = {x}"` calls x.show() on every value, so its type needs `impl Show`
+  = help: add `impl Show for Why { fn show(view self) -> String { .. } }`

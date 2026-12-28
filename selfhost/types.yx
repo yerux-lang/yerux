@@ -1998,6 +1998,19 @@ fn written_struct(tree: view List<ast.AstNode>, name: view String, library: Int,
   return false
 }
 
+fn written_enum(tree: view List<ast.AstNode>, name: view String, library: Int, source_lines: Int) -> Bool {
+  let items = ast.child(tree, 0, 0)
+  var i = items + 1
+  while i < tree.at(items).end {
+    let decl = ast.child(tree, i, 2)
+    if tree.at(decl).tag == "Enum" && ast.name_at(tree, decl, 0) == name {
+      return !library_decl(tree, decl, String.new(), library, source_lines)
+    }
+    i = tree.at(i).end
+  }
+  return false
+}
+
 fn struct_literal(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: view String) -> String {
   let n = ast.name_at(tree, index, 0)
   let shape = shape_index(types, n)
@@ -3124,6 +3137,9 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
       note(types, "help: add the bound `{owner}: {provider}` to the function's type parameters")
       return unknown()
     }
+  }
+  if receiver >= 0 && (name == "unwrap" || name == "expect") && !check_unwrapped_error(types, tree, owner, name) {
+    return unknown()
   }
   if receiver >= 0 && name == "show" && child_count(tree, args) == 0 && !has_method(types, owner, "show") {
     if types.instance_sub.names.len() > 0 && !item_implements(types, tree, owner, "Show", 0) {
@@ -5236,20 +5252,42 @@ pub fn raw_arity(name: view String) -> Int {
   return 0
 }
 
+// only structs the program declares: the library's types have their own ways to `show`
+fn lacks_show(types: mut Types, tree: view List<ast.AstNode>, ty: view String) -> Bool {
+  var missing_show = false
+  if types.instance_sub.names.len() > 0 { missing_show = !item_implements(types, tree, ty, "Show", 0) }
+  else {
+    let base = type_terms.base(ty)
+    if (base == "List" || base == "Array" || base == "Option") && lacks_show(types, tree, type_terms.element(ty)) { return true }
+    missing_show = written_struct(tree, base, types.library, types.user_lines) &&
+      !implements(types, tree, ty, "Show") && !impl_written(tree, "Show", base)
+    if written_enum(tree, base, types.library, types.user_lines) {
+      missing_show = !types.shown_types.contains(base) && !impl_written(tree, "Show", base)
+    }
+    if builtin_box_type(types, ty) || ty.starts_with("Ptr<") { missing_show = !implements(types, tree, ty, "Show") }
+  }
+  return missing_show || holds_function(ty)
+}
+
+// the panic of `unwrap` and `expect` shows the error
+fn check_unwrapped_error(types: mut Types, tree: view List<ast.AstNode>, owner: view String, name: view String) -> Bool {
+  if types.trusted || type_terms.base(owner) != "Result" { return true }
+  let parts = type_terms.arguments(owner)
+  if parts.len() != 2 || parts.at(1) == "?" || parts.at(1) == "String" { return true }
+  let error = String.from(parts.at(1))
+  if !lacks_show(types, tree, error) { return true }
+  let shown = type_terms.pretty(error)
+  issue_once(types, "`{name}` needs an error that implements Show, and {shown} does not")
+  note(types, "the panic includes the error")
+  note(types, "help: add `impl Show for {shown} {{ fn show(view self) -> String {{ .. }} }}`, or handle both cases with `match`")
+  return false
+}
+
 // `"{x}"` calls `x.show()`: a value of type `last` without it is reported over the whole literal. Both ways of
 // reaching `std__fmt_val` come here: the builtin of `check` and the library function that the native build appends.
 fn check_shown(types: mut Types, tree: view List<ast.AstNode>, args: Int, last: view String) {
   if types.trusted { return }
-  // only structs the program declares: the library's types have their own ways to `show`
-  var missing_show = false
-  if types.instance_sub.names.len() > 0 { missing_show = !item_implements(types, tree, last, "Show", 0) }
-  else {
-    missing_show = written_struct(tree, type_terms.base(last), types.library, types.user_lines) &&
-      !implements(types, tree, last, "Show") && !impl_written(tree, "Show", type_terms.base(last))
-    if builtin_box_type(types, last) || last.starts_with("Ptr<") { missing_show = !implements(types, tree, last, "Show") }
-  }
-  if holds_function(last) { missing_show = true }
-  if !missing_show { return }
+  if !lacks_show(types, tree, last) { return }
   let parts = span_of(tree, args + 1).split(":")
   if parts.len() == 3 { types.site_span = "{parts.at(0)}:{parts.at(1)}:0" }
   let shown = type_terms.pretty(last)

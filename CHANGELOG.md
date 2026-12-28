@@ -21,6 +21,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   `Transfer-Encoding` or with invalid headers, and limits interim answers and trailers. `https.serve` needs
   `read_timeout_ms` of at least 1.
 
+- On Windows, UDP and DNS are not there yet: `udp_bind` returns an error that says so.
+- **`check` now rejects** what did not build: `unwrap()` and `expect()` on a `Result` whose error does not implement
+  `Show`, and `"{x}"` of an `enum` without it.
 - `std.net` now has owned UDP sockets with bounded reads/writes, sender addresses, exclusive local binds, and `Result` errors. `resolve` and
   `resolve_timeout` query A and AAAA records through the first `/etc/resolv.conf` nameserver; `resolve_at` accepts an
   explicit resolver address for local or private-network use. Sockets are close-on-exec so child processes do not

@@ -385,6 +385,10 @@ pub fn close_unix_listener(listener: UnixListener) -> Result<Int, io.IoError> { 
 
 /// Bind an IPv4 or IPv6 UDP socket. Use port zero to ask the system for an available port.
 pub fn udp_bind(a: view SocketAddr) -> Result<UdpSocket, io.IoError> {
+  // a receive on no socket fails everywhere; Windows, which has no datagrams here yet, answers -10000
+  if __syscall(45, -1, 0, 0, 0, 0, 0) == -10000 {
+    return Err(io.custom_error(io.IoErrorKind.Other, "std.net: UDP and DNS are not supported on Windows yet"))
+  }
   let sa = __alloc(32)
   defer __free(sa)
   let n = sockaddr(a, sa)

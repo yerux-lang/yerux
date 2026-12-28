@@ -23,7 +23,7 @@ uses UDP only and reports a truncated answer as an error.
 `udp_send_to` sends one complete
 datagram, and `udp_recv_from(socket, limit)` returns the bytes and sender
 address. The receive limit is 1..65507 bytes; a larger datagram is truncated
-by the system. UDP reads and writes default to five seconds.
+by the system. Windows has no UDP or DNS yet: `udp_bind` returns an error that says so. UDP reads and writes default to five seconds.
 `set_udp_read_timeout` and `set_udp_write_timeout` use milliseconds; zero
 removes the library timeout. Every operation returns a
 `Result` with `io.IoError`, and dropping `UdpSocket` closes it. Use

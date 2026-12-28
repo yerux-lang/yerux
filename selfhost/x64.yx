@@ -5157,6 +5157,8 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
         let syscall = a.values.at(number)
         if syscall == 1 { call(a, a.win_write) }
         else if syscall == 60 || syscall == 231 { jmp(a, a.win_exit) }
+        // datagrams and poll are not available here: std.net reads the sentinel as "unsupported"
+        else if syscall == 45 || syscall == 7 { constant(a, RAX, -10000) }
         else if syscall >= 0 && syscall < a.win_syscalls.len() && a.win_syscalls.at(syscall) >= 0 {
           call(a, a.win_syscalls.at(syscall))
         }
