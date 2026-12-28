@@ -1560,7 +1560,7 @@ fn scan_windows_sources(input: view String, files: mut List<String>, top_level: 
   return Ok(0)
 }
 
-fn source_files(input: view String, files: mut List<String>, top_level: Bool, keyword: view String, windows: Bool) -> Bool {
+fn source_files(input: view String, files: mut List<String>, top_level: Bool, keyword: view String) -> Bool {
   if fs.is_file(input) { files.push(String.from(input)); return true }
   var found = List<String>.new()
   match scan_windows_sources(input, found, top_level, keyword) {
@@ -1568,9 +1568,9 @@ fn source_files(input: view String, files: mut List<String>, top_level: Bool, ke
     Ok(_scanned) => {}
   }
   found.sort()
-  // `find .` printed `./src/a.yx` and the `./` was dropped: the same names on every host but Windows, which keeps its own
+  // `find .` printed `./src/a.yx` and the `./` was dropped: the same names on every host
   for file in found {
-    if !windows && file.starts_with("./") { files.push(String.from(file.slice(2, file.len()))) }
+    if file.starts_with("./") { files.push(String.from(file.slice(2, file.len()))) }
     else { files.push(String.from(file)) }
   }
   return true
@@ -1642,9 +1642,9 @@ fn run_blocks(cli: view List<String>) -> Int {
     if bench {
       for folder in ["src", "tests"] {
         let dir = path.join(root, folder)
-        if fs.is_dir(dir) && !source_files(dir, files, false, kind, windows) { return 1 }
+        if fs.is_dir(dir) && !source_files(dir, files, false, kind) { return 1 }
       }
-    } else if !source_files(path.join(root, "tests"), files, true, "", windows) { return 1 }
+    } else if !source_files(path.join(root, "tests"), files, true, "") { return 1 }
   } else {
     if locked { report("--locked", "a Yerux project is required"); return 2 }
     if paths.len() == 0 { paths.push(String.from(".")) }
@@ -1656,7 +1656,7 @@ fn run_blocks(cli: view List<String>) -> Int {
           Ok(file) => { location = move file }
         }
       }
-      if !source_files(location, files, false, kind, windows) { let _shown = cli_help.usage_error(kind); return 2 }
+      if !source_files(location, files, false, kind) { let _shown = cli_help.usage_error(kind); return 2 }
     }
   }
   if !windows && !host.macos() && !bench && !on_path("timeout") { io.eprintln("yerux-self: timeout not found: tests run without a time limit") }
@@ -1789,7 +1789,7 @@ fn run_fmt(cli: view List<String>) -> Int {
   }
   var files = List<String>.new()
   for input in paths {
-    if !source_files(input, files, false, "", host.windows_path(stages)) { return 2 }
+    if !source_files(input, files, false, "") { return 2 }
   }
   let formatter = host.stage(stages, "fmt")
   let lexer = host.stage(stages, "lexer")
@@ -1896,7 +1896,7 @@ fn run_doc(cli: view List<String>) -> Int {
       names.push(path.stem(input))
     } else if fs.is_dir(input) {
       let start = files.len()
-      if !source_files(input, files, false, "", windows) { return 1 }
+      if !source_files(input, files, false, "") { return 1 }
       for at in start..files.len() {
         let file = files.at(at)
         match path.relative(input, file) {

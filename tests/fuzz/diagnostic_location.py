@@ -85,7 +85,7 @@ def main():
             text = p.stderr.decode("utf-8", "replace")
             if p.returncode not in (0, 1) or "panic:" in text:
                 return case, f"crash (exit {p.returncode})", text
-            located = re.search(re.escape(str(path)) + r":\d+:\d+", text)
+            located = re.search(re.escape(path.as_posix()) + r":\d+:\d+", text)
             # a file that is not UTF-8 is not read at all: there is no line to point at
             unread = "did not contain valid UTF-8" in text
             if p.returncode == 1 and not unread and "missing `fn main()`" not in text and not located:

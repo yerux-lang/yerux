@@ -63,7 +63,7 @@ para archivos con imports locales o de la biblioteca estándar. `build`
 genera un PE x64 por defecto. El driver ubica sus etapas por la ruta
 Unicode del ejecutable y usa directorios temporales propios, publicación
 por renombrado y procesos nativos. El runtime usa una reserva de pila de
-64 MiB al emitir las etapas.
+256 MiB al emitir las etapas.
 
 El driver admite `new`, `init`, `add`, `remove`, `lock` y `update`.
 `yerux lock` publica `yerux.lock` de forma atómica. `--locked` exige un lock

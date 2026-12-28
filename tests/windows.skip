@@ -1,0 +1,64 @@
+# What tests/windows_suite.py does not run on Windows, or expects to differ. kind|name|reason
+# A program listed here still runs: when it passes, the suite fails until its line is removed.
+program|minimake|its recipes run /bin/sh, which Windows does not have
+program|conc_ffi_libc|calls `close` of the Linux C library by name
+program|ffi_errno_threads|calls `close` of the Linux C library by name
+program|ffi_library|`link`s a Linux system library; the Windows target imports no arbitrary library
+program|native_linux_memory|tests raw Linux memory system calls (mmap)
+program|net_timeouts|uses a raw Linux system call (ppoll) to inspect the socket queue
+program|net_queue_timeout|Winsock takes a whole blocking write into its own buffers, so the write does not time out
+program|process_leaks|uses a raw Linux system call (wait4)
+program|process_basic|runs /bin/echo and /bin/sh
+program|process_portable|runs /bin/echo and /bin/sh
+program|process_pipes|runs /bin/cat and /bin/sh
+program|process_portable_pipes|runs /bin/cat and /bin/sh
+program|process_timeout|runs /bin/sh and /bin/sleep
+program|process_timeout_output|runs /bin/sh
+program|env_process|runs /bin/sh
+program|hostile_process|runs /usr/bin/head on /dev/zero
+program|std_extra_fs|runs /bin/sh
+program|std_process_edges|runs POSIX programs, and expects a failed start to read `spawn` where Windows says `run`
+program|hostile_read_unbounded|reads /dev/zero
+program|conf_drop_user_fd|counts open descriptors through /dev/fd
+program|fs_autoclose|counts open descriptors through /dev/fd
+program|net_drop|counts open descriptors through /dev/fd
+program|env_basic|expects paths that begin with `/`
+program|fs_basic|expects a directory to have a size above zero, as on Linux
+program|fs_buffered|expects the Linux error number of a write on a read-only file (Windows: access denied)
+program|fs_handles|expects the Linux error of a read on a write-only file (Windows: access denied)
+program|fs_links|expects POSIX permission bits (chmod) and symbolic links
+program|io_basic|expects the error kind IsDirectory for reading a directory; Windows reports `other`
+program|e1303_process_private_helper|the std.process of Windows has no private `child_fail`: refused as an unknown item
+program|std_sqlite_basic|std.sqlite is not available on Windows (std.sql is)
+program|std_sqlite_hostile|std.sqlite is not available on Windows (std.sql is)
+program|std_sqlite_threads|std.sqlite is not available on Windows (std.sql is)
+program|std_time_zone|reads the IANA time zone files of /usr/share/zoneinfo, which Windows does not have
+script|const_time|builds with --dwarf, which writes DWARF for Linux only
+script|debug_symbols|checks DWARF and AArch64 builds; the Windows build of the compiler has neither
+script|http|needs --native-debug-alloc (Linux x86-64 only)
+script|leakcheck|needs --native-debug-alloc (Linux x86-64 only)
+script|selfhost_native|checks the direct AST emitter, which writes Linux x86-64 executables only
+script|native_shake|its size limits are those of the Linux executables
+script|ffi_native|inspects ELF executables with readelf
+script|io_targets|cross-builds for AArch64, which the Windows build of the compiler has no backend for
+script|macho|cross-builds for macOS, which the Windows build of the compiler has no backend for
+script|dist_selfhost|packages the Linux release archives
+script|conc_stress|needs taskset (Linux CPU affinity)
+script|chat|its driver needs setsid
+script|lsp_real|its driver uses prctl; lsp_cases and lsp_vscode cover the server here
+script|bench_default|its driver uses os.fork
+script|struct_loop|its driver uses os.fork
+script|tarlite|its archives record POSIX permission bits (0600, 0755), which Windows does not keep
+script|yxscan|needs symbolic links and a FIFO in its fixture tree
+script|minimake_errors|minimake recipes run /bin/sh
+script|minimake_graph|minimake recipes run /bin/sh
+script|seed_signing|the script leaves itself out: it needs an x86-64 Linux host
+script|install_selfhost|the script leaves itself out: install.sh is for Linux and macOS
+script|clean_install|the script leaves itself out: it needs an x86-64 Linux host
+script|gdb_native|the script leaves itself out: gdb on x86-64 Linux
+script|tls|the script leaves itself out: std.tls is Linux x86-64 only
+script|a64_net|the script leaves itself out: needs qemu-aarch64
+script|a64_system|the script leaves itself out: needs qemu-aarch64
+script|a64_process|the script leaves itself out: needs qemu-aarch64
+script|a64_threads|the script leaves itself out: needs qemu-aarch64
+script|a64_ffi|the script leaves itself out: needs qemu-aarch64

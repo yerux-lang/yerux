@@ -216,6 +216,22 @@ jobs:
           path: target/dist-windows/
           retention-days: 3
           if-no-files-found: error
+  windows-suite:
+    # the suite of tests/run_all.sh, natively on Windows with the Windows build of the compiler; what it leaves out is
+    # listed with its reason in tests/windows.skip
+    if: github.event_name != 'pull_request'
+    needs: windows-selfhost-bundle
+    runs-on: windows-2022
+    timeout-minutes: 150
+    steps:
+      # the goldens and the scripts are compared and run byte for byte
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: yerux-windows-x64
+          path: compiler
+      - run: python tests/windows_suite.py compiler
   windows-selfhost:
     needs: windows-selfhost-bundle
     runs-on: windows-2022

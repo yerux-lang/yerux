@@ -4,6 +4,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 Y="${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}"
 TMP="$(mktemp -d /tmp/yerux_sumtool.XXXXXX)"; trap 'rm -rf "$TMP"' EXIT
 fails=0
+# `hash  name` as on Linux: the `sha256sum` of Git for Windows writes `hash *name`
+sums() { sha256sum "$@" | sed 's/ \*/  /'; }
 head -c 300000 /dev/urandom > "$TMP/big.bin"          # several SHA-256 blocks, arbitrary bytes
 printf 'SGVsbG8gYmFzZTY0IQ==\n' > "$TMP/b64.txt"
 F="tests/sumtool/hello.txt tests/sumtool/empty.txt tests/sumtool/blob.bin $TMP/big.bin"
@@ -15,7 +17,7 @@ for be in c native; do
     "$@" >"$TMP/got" 2>"$TMP/err"; local rc=$?
     if [ $rc -ne 0 ] || ! cmp -s "$want" "$TMP/got"; then echo "FAIL sumtool ($be) $label (rc=$rc)"; diff "$want" "$TMP/got" | head -4; fails=$((fails+1)); fi
   }
-  sha256sum $F > "$TMP/want.sha"; same sha256 "$TMP/want.sha" "$TMP/st" sha256 $F
+  sums $F > "$TMP/want.sha"; same sha256 "$TMP/want.sha" "$TMP/st" sha256 $F
   python3 - $F > "$TMP/want.crc" <<'PY'
 import sys, zlib
 for f in sys.argv[1:]:
@@ -27,7 +29,7 @@ PY
   xxd -p "$TMP/big.bin" | tr -d '\n' > "$TMP/want.hex"; echo >> "$TMP/want.hex"; same hex "$TMP/want.hex" "$TMP/st" hex "$TMP/big.bin"
   printf 'Hello base64!' > "$TMP/want.dec"; same decode "$TMP/want.dec" "$TMP/st" base64 --decode "$TMP/b64.txt"
   same decode-binary "$TMP/big.bin" "$TMP/st" base64 --decode "$TMP/want.b64"
-  same check-ok <(sha256sum $F | sed 's/.*/&/' >/dev/null; { sha256sum $F | awk '{print $2": OK"}'; echo "4 files verified"; }) "$TMP/st" check "$TMP/want.sha"
+  same check-ok <({ sums $F | awk '{print $2": OK"}'; echo "4 files verified"; }) "$TMP/st" check "$TMP/want.sha"
   # failures
   printf 'x' >> "$TMP/big.bin"
   "$TMP/st" check -q "$TMP/want.sha" >"$TMP/out" 2>"$TMP/err"; rc=$?

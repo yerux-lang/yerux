@@ -15,7 +15,10 @@ rejected() {
   cases=$((cases+1))
   printf '%s\n' "$3" >"$T/$1.yx"
   local flags
-  for flags in "" "--direct" "--target aarch64" "--target windows"; do
+  local targets=("" "--direct" "--target aarch64" "--target windows")
+  # the Windows build of the compiler has no AArch64 backend
+  [[ $(uname -s) != MINGW* ]] || targets=("" "--direct" "--target windows")
+  for flags in "${targets[@]}"; do
     rm -f "$T/$1.bin"
     # shellcheck disable=SC2086
     "$Y" build $flags "$T/$1.yx" -o "$T/$1.bin" >/dev/null 2>"$T/err"

@@ -31,6 +31,9 @@ printf '%s\n' 'test "independent lock check" { assert(true) }' > tests/sample.yx
 grep -Fxq 'test result: ok. 1 passed; 0 failed' "$tmp/run"
 cmp yerux.lock "$tmp/rendered"
 
+# a check that fails without a message of its own still says where
+set -E
+trap 'echo "FAIL line $LINENO: $BASH_COMMAND (exit $?)" >&2' ERR
 reject() {
   if "$tmp/package-tool" "$1" > "$tmp/out" 2> "$tmp/error"; then
     printf 'package companion unexpectedly accepted input for %s\n' "$1" >&2
@@ -60,7 +63,10 @@ sed -i 's/18446744073709551615.0.0/3.0.0/' yerux.toml
 reject check-lock 'yerux.lock is out of date'
 cmp yerux.lock "$tmp/rendered"
 printf '\n[dependencies]\nhelper = "../elsewhere"\n' >> yerux.toml
-reject render-lock 'realpath:'
+missing='realpath:'
+# the Windows build resolves the path itself and words the refusal otherwise: only the refusal is checked there
+[[ $(uname -s) != MINGW* ]] || missing=''
+reject render-lock "$missing"
 rm yerux.lock
 sed -i '/^\[dependencies\]/,$d' yerux.toml
 reject check-lock 'missing or legacy yerux.lock'
@@ -194,7 +200,10 @@ cmp yerux.lock "$tmp/head.lock"
 # Exercise editing through the installed driver, sharing format-1 locks with the frozen lock format.
 cd "$tmp"
 "$driver" new scaffold > "$tmp/created"
-grep -Fxq 'created project: scaffold' "$tmp/created"
+# the Windows build names the new project by its full path
+if [[ $(uname -s) == MINGW* ]]; then grep -Eqx 'created project: .*/scaffold' "$tmp/created"
+else grep -Fxq 'created project: scaffold' "$tmp/created"
+fi
 grep -Fxq 'name = "scaffold"' scaffold/yerux.toml
 grep -Fq 'fn main' scaffold/src/main.yx
 cp scaffold/src/main.yx "$tmp/scaffold-main.yx"
@@ -220,7 +229,9 @@ chmod 0640 yerux.toml
 "$driver" add engine --git ../upstream --tag release-at-one > "$tmp/added"
 grep -Fxq 'added engine (git ../upstream, tag release-at-one)' "$tmp/added"
 grep -Fxq '  engine = { git = "../upstream", tag = "release-at-one" } # keep this comment' yerux.toml
-[[ $(stat -c %a yerux.toml) == 640 ]]
+# Windows keeps no permission bits, and its build asks no `mktemp`: the mode and the injected failures are Linux checks
+windows=0; [[ $(uname -s) != MINGW* ]] || windows=1
+((windows)) || [[ $(stat -c %a yerux.toml) == 640 ]]
 "$driver" add engine --git ../upstream --version '^1' > "$tmp/added"
 grep -Fxq '  engine = { git = "../upstream", version = "^1" } # keep this comment' yerux.toml
 cp yerux.toml "$tmp/scaffold.toml"
@@ -230,6 +241,7 @@ grep -Fq 'does not satisfy' "$tmp/error"
 cmp yerux.toml "$tmp/scaffold.toml"
 cmp yerux.lock "$tmp/scaffold.lock"
 
+if ((!windows)); then
 # Simulate a failed lock publication after a valid edit was resolved.
 mkdir "$tmp/fault"
 cat > "$tmp/fault/mktemp" <<'SH'
@@ -247,6 +259,7 @@ fi
 grep -Fq 'injected lock write failure' "$tmp/error"
 cmp yerux.toml "$tmp/scaffold.toml"
 cmp yerux.lock "$tmp/scaffold.lock"
+fi
 
 sed -i 's/1.3.0-rc.1/1.3.0/' ../upstream/yerux.toml
 git -C ../upstream commit -qam '1.3.0'
@@ -269,6 +282,7 @@ grep -Fq 'usage: yerux-self add' "$tmp/error"
 "$driver" add left --path ../left > "$tmp/added"
 cp yerux.toml "$tmp/before-remove.toml"
 cp yerux.lock "$tmp/before-remove.lock"
+if ((!windows)); then
 if REAL_MKTEMP="$(command -v mktemp)" PATH="$tmp/fault:$PATH" \
     "$driver" remove engine > "$tmp/out" 2> "$tmp/error"; then
   exit 1
@@ -276,6 +290,7 @@ fi
 grep -Fq 'injected lock write failure' "$tmp/error"
 cmp yerux.toml "$tmp/before-remove.toml"
 cmp yerux.lock "$tmp/before-remove.lock"
+fi
 "$driver" remove engine > "$tmp/out"
 grep -Fxq 'removed engine' "$tmp/out"
 grep -Fxq 'name = "engine"' yerux.lock

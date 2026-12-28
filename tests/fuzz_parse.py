@@ -132,7 +132,7 @@ class Result:
 def load_factor():
     """>= 1: how much slower than an idle machine we should expect to be (load average per CPU)."""
     try:
-        return max(1.0, os.getloadavg()[0] / (os.cpu_count() or 1))
+        return max(1.0, getattr(os, "getloadavg", lambda: (0,))()[0] / (os.cpu_count() or 1))
     except OSError:
         return 1.0
 

@@ -15,7 +15,7 @@ The same Yerux source can be compiled for three targets with the native backend:
 The Windows output uses the same code generator as Linux; the operating-system boundary maps console I/O, files,
 directories, clocks, environment, child processes (`CreateProcessW`), Winsock TCP and threads (`CreateThread`,
 `WaitOnAddress`) onto Win32 APIs, and emits `.pdata`/`.xdata` unwind records and ASLR `.reloc` data. Panics print
-`panic: <message>` and exit with 101, and `--native-debug-alloc` works. It was verified under Wine and on Windows
+`panic: <message>` and exit with 101; `--native-debug-alloc` is for Linux x86-64 only. It was verified under Wine and on Windows
 Server 2022 in QEMU; the 2026-12-27 run built 677 of 682 eligible runtime goldens and matched 675 (see
 [WINDOWS.md](../WINDOWS.md) for the full list and remaining gaps). On AArch64, `std.io`, `std.fs`, `std.env`,
 `std.process`, `std.net`, threads and `extern "C"` are all supported (433/433 tests under QEMU in

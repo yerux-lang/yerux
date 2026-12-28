@@ -1,6 +1,6 @@
 # Windows target (x86-64, PE32+)
 
-`yerux build prog.yx --target windows [-o prog.exe] [--native-debug-alloc] [--no-opt]` writes a console
+`yerux build prog.yx --target windows [-o prog.exe] [--no-opt]` writes a console
 `.exe` with no linker, no libc and no native runtime. `--target windows` implies `--native`; the default output
 name gets `.exe`. `yerux run ... --target windows` runs the result through `wine` when it is not on Windows.
 The 3.1.0 driver uses the optimizing IR pipeline by default; `--native` remains accepted as a compatibility flag.
@@ -70,7 +70,29 @@ Imports from `KERNEL32.dll` include `GetStdHandle`, `ReadFile`, `WriteFile`, `Ge
 * Allocator: the same size-class free lists + 1 MiB arenas as on Linux, with `mmap` replaced by
   `VirtualAlloc(NULL, n, MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE)` (NULL -> "out of memory" panic) and `munmap` by
   `VirtualFree(p, 0, MEM_RELEASE)` for large blocks.
-* `--native-debug-alloc` works unchanged (allocs / frees / live on stderr, double free detection).
+* `--native-debug-alloc` is not available: the driver accepts it for Linux x86-64 only.
+
+## The test suite on Windows
+
+`python tests/windows_suite.py BUNDLE` runs, natively on Windows with the Windows build of the compiler, every program
+of `tests/run_all.sh` against the same goldens (every `e####` must say what its golden says) and its auxiliary scripts
+under Git Bash. The CI job `windows-suite` runs it on `windows-2022` for every push to `main`. It needs Git for Windows
+and Python.
+
+[`tests/windows.skip`](../tests/windows.skip) lists each program and script that is not expected to pass there, with its
+reason: POSIX programs and paths (`/bin/sh`, `/dev/fd`), raw Linux system calls, DWARF, the AArch64 and macOS backends
+(not in the Windows build), `--native-debug-alloc`, and drivers that need `fork`, `setsid` or `prctl`. A listed program
+still runs and one that passes fails the suite. Listed scripts are not run.
+
+Some listed programs show differences of the Windows `std` that are not forced by Windows and are open:
+
+| Call | Linux | Windows |
+|---|---|---|
+| reading a directory as a file | `IsDirectory` | `other` |
+| creating a file over a directory | `IsDirectory` | `PermissionDenied` |
+| `create_dir_all` over a file | `NotDirectory` | `NotFound` |
+| a program that cannot be started, in the message | `spawn '..'` | `run '..'` |
+| `read_link` on a file or a missing name | `InvalidInput`, `NotFound` | `other` |
 
 ## Corpus on Windows Server 2022
 

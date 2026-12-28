@@ -122,10 +122,10 @@ test "package graph" { assert_eq(left.amount() + right.amount() + util.amount(),
 YX
 printf '%s/app/tests/dependencies.yx\n  ok    package graph\n\ntest result: ok. 1 passed; 0 failed\n' "$tmp" > "$tmp/expected-tests"
 "$driver" test --locked > "$tmp/self-tests"
-cmp "$tmp/expected-tests" "$tmp/self-tests"
+diff "$tmp/expected-tests" "$tmp/self-tests"
 rm yerux.lock
 "$driver" test > "$tmp/self-unlocked-tests"
-cmp "$tmp/expected-tests" "$tmp/self-unlocked-tests"
+diff "$tmp/expected-tests" "$tmp/self-unlocked-tests"
 cmp yerux.lock "$tmp/selfhost.lock"
 "$driver" test tests/dependencies.yx --filter 'package graph' > "$tmp/explicit-tests"
 grep -Fxq 'test result: ok. 1 passed; 0 failed' "$tmp/explicit-tests"

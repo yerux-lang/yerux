@@ -76,7 +76,10 @@ pub fn absolute(cwd: view String, input: view String) -> Result<String, io.IoErr
     full = "{cwd.slice(0, volume_end(cwd))}{name}"
   } else { full = path.join(cwd, name) }
   let end = volume_end(full)
-  let tail = path.normalize("/{full.slice(end, full.len())}")
+  // one slash after the volume: two would read as the start of a share, and `C://Users` was printed
+  var rest = String.from(full.slice(end, full.len()))
+  if !rest.starts_with("/") { rest = "/{rest}" }
+  let tail = path.normalize(rest)
   return Ok("{full.slice(0, end)}{tail}")
 }
 

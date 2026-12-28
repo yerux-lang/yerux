@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Exercise the test runner of the native selfhost driver (the selfhost driver uses no external compiler).
 #   tests/selfhost_test.sh [DRIVER]    output is compared with tests/selfhost/test_runner/*.golden
+# a check that fails without a message of its own still says where
+set -E
+trap 'echo "FAIL line $LINENO: $BASH_COMMAND (exit $?)" >&2' ERR
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -65,7 +68,10 @@ printf '%s\n' 'test "never returns" { while true {} }' >"$tmp/timeout.yx"
 status=0
 REAL_TIMEOUT="$real_timeout" PATH="$tmp/bin:$PATH" "$driver" test "$tmp/timeout.yx" >"$tmp/timed-out" || status=$?
 [[ "$status" == 1 ]]
-grep -Fxq '        exit code 124' "$tmp/timed-out"
+limit='        exit code 124'
+# on Windows the runner keeps the time itself instead of asking `timeout`
+[[ $(uname -s) != MINGW* ]] || limit='        timed out after 30 seconds'
+grep -Fxq "$limit" "$tmp/timed-out"
 grep -Fxq 'test result: FAILED. 0 passed; 1 failed' "$tmp/timed-out"
 
 native=1
@@ -124,7 +130,8 @@ printf '%s\n' 'helper = "../elsewhere"' >>"$project/yerux.toml"
 status=0
 locked_test >"$tmp/deps-lock" 2>&1 || status=$?
 [[ "$status" == 1 ]]
-grep -Fq 'realpath:' "$tmp/deps-lock"
+# the Windows build resolves the path itself and words the refusal otherwise: only the refusal is checked there
+[[ $(uname -s) == MINGW* ]] || grep -Fq 'realpath:' "$tmp/deps-lock"
 status=0
 locked_test tests/check.yx >"$tmp/file-locked" 2>&1 || status=$?
 [[ "$status" == 2 ]]

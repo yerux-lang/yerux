@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # examples/real/datatool: golden outputs (tests/datatool/expected), python3 oracles on a generated
 # 3000-row CSV, and error paths, on both the the native build backends.
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
+# (`pwd -W`: Git Bash on Windows; the programs read this name from a file, where the shell cannot translate it)
+ROOT="$(cd "$(dirname "$0")/.." && { pwd -W 2>/dev/null || pwd; })"; cd "$ROOT" || exit 2
 Y="${YERUX_BIN:-$ROOT/target/selfhost-native/yerux-self}"
 mkdir -p "$ROOT/.tmp"
 TMP="$(mktemp -d "$ROOT/.tmp/datatool.XXXXXX")"; trap 'rm -rf "$TMP"' EXIT

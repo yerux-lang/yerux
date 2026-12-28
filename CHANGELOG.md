@@ -28,6 +28,13 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - `std.net` adds filesystem Unix-domain stream sockets on Linux and macOS with close-on-exec descriptors. Windows
   returns an explicit unsupported `IoError`. `unix_wait_readable` tells whether there is something to read within a
   time; see [NET.md](docs/NET.md#unix-domain-sockets).
+- CI runs the test suite natively on Windows (`tests/windows_suite.py`, job `windows-suite`); what Windows leaves out is
+  listed with its reason in `tests/windows.skip`.
+- Windows: an absolute path is printed as `C:/..`, not `C://..`; `fmt`, `test` and `doc` name the files of a directory
+  without a leading `./`, as on Linux.
+- Windows: the compiler has the 256 MiB of stack it has on Linux; `check` of a program within the limit of 10 000
+  links in a chain (`a && b && ..`) stopped with `stack overflow`.
+- docs/WINDOWS.md said `--native-debug-alloc` works with `--target windows`; the compiler refuses it.
 - `yerux new --template` pins Yoke, Yawl, Yurt and Yarrow `v1.3.0`, which need Yerux 3.11.0: streams of Yoke and Yawl
   carry the security headers, and Yurt and Yarrow can keep their data with `std.sqlite`.
 
