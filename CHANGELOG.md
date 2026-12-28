@@ -4,6 +4,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Fixed a leak: when a later element, field or argument left early (`?`, `return`, `break`, `continue`), what had
+  been built before it was not released (array literals with `?`, and any literal or call with the other exits).
+- `check` now rejects, with help, list methods that `build` could not compile: `copy()` on elements that own memory
+  (use `clone()`), `contains` and `index_of` without `Equal`, and `clone()` of a list of functions.
 - **Memory safety:** what a `defer` statement moves now counts as moved where its scope ends. Before, two deferred
   statements, or one inside a loop, could free the same value twice, and the variable could still be used after the
   block that had deferred the move. These programs are now rejected.

@@ -1,0 +1,9 @@
+// mode: check-error
+// `contains` compares elements, so they need `Equal`.
+struct P { s: String }
+fn main() {
+  var l = List<P>.new()
+  l.push(P { s: "v{1}" })
+  let x = P { s: "v{2}" }
+  print(l.contains(x))
+}
