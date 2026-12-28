@@ -635,7 +635,10 @@ A struct can implement the built-in `Drop` trait with `fn drop(mut self)`. Destr
 runs that method first, then drops the owned fields in reverse declaration order. Live
 locals are dropped in reverse declaration order. A move transfers cleanup to the new
 owner. On a normal exit, pending `defer` statements of the exited scopes run before
-their live locals are dropped (`tests/drop_basic.yx`, `tests/drop_exits.yx`). Direct
+their live locals are dropped (`tests/drop_basic.yx`, `tests/drop_exits.yx`). What a
+deferred statement moves is moved where its scope is left: it cannot be used after that
+point, moved by a second `defer`, or deferred in a loop body when the value comes from
+outside it (`tests/defer_moves.yx`, `tests/e989_defer_move_twice.yx`). Direct
 calls and field moves are rejected (`tests/e1200_drop_call.yx`,
 `tests/e1204_drop_field_move.yx`). `Drop` prevents `Copy` (`tests/e1966_drop_copy_bound.yx`).
 

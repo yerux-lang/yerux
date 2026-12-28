@@ -1,0 +1,8 @@
+// mode: check-error
+// Two deferred statements that move one value would free it twice.
+fn eat(s: String) { print(s) }
+fn main() {
+  let a = String.from("abc{1}")
+  defer eat(move a)
+  defer eat(move a)
+}

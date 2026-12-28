@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- **Memory safety:** what a `defer` statement moves now counts as moved where its scope ends. Before, two deferred
+  statements, or one inside a loop, could free the same value twice, and the variable could still be used after the
+  block that had deferred the move. These programs are now rejected.
 - **Memory safety:** a variable or place that owns memory is no longer accepted as an array literal element
   without `move`. `[s]` compiled and freed the same memory twice; write `[move s]` or `[String.from(s)]`.
 

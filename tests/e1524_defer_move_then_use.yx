@@ -1,0 +1,11 @@
+// mode: check-error
+// After the block that deferred the move, the value is gone.
+fn eat(s: String) { print(s) }
+fn main() {
+  let a = String.from("abc{1}")
+  if a.len() > 0 {
+    defer eat(move a)
+    print("inside")
+  }
+  print(a)
+}
