@@ -1,0 +1,40 @@
+// mode: run
+// A generic type inside itself has the traits of its `impl`, and a derived Clone takes tuple fields.
+struct W<A> { a: A }
+derive Show, Clone, Equal for W
+
+enum R<A, B> { L(A), Rr(B) }
+derive Show, Clone, Equal for R
+
+struct S { t: (Int, String), l: List<(Int, Int)>, o: Option<(Bool, List<String>)> }
+derive Clone for S
+
+struct Own<T> { v: T }
+impl<T: Show> Show for Own<T> { fn show(view self) -> String { return "own {self.v.show()}" } }
+
+fn one(a: Int) -> Int { return a }
+
+fn main() {
+  let w = W<W<Int>> { a: W<Int> { a: 1 } }
+  print(w.show())
+  print(w == w.clone())
+  let r = R<Int, R<Int, Int>>.Rr(R<Int, Int>.L(2))
+  print(r.show())
+  print("{r}")
+  print(r == r.clone())
+  print(Own<Own<Own<Int>>> { v: Own<Own<Int>> { v: Own<Int> { v: 3 } } }.show())
+  let s = S { t: (1, String.from("a")), l: List<(Int, Int)>.new(), o: Some((true, List<String>.new())) }
+  let c = s.clone()
+  print(c.t.1)
+  print(c.o.is_some())
+  // a tuple with a `shared fn` clones
+  let f: shared fn(Int) -> Int = one
+  let u = (4, move f)
+  let v = u.clone()
+  print(v.0)
+  var fs = List<(Int, shared fn(Int) -> Int)>.new()
+  fs.push(v.clone())
+  print(fs.clone().len())
+  let h = S { t: (2, String.from("b")), l: List<(Int, Int)>.new(), o: None }
+  print(h.clone().t.0)
+}

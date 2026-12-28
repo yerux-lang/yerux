@@ -1,0 +1,15 @@
+// mode: check-error
+// Nesting a generic type does not give it a trait its innermost argument lacks.
+struct P { x: Int }
+struct W<A> { a: A }
+derive Show for W
+
+struct F { f: (Int, fn(Int) -> Int) }
+derive Clone for F
+
+fn main() {
+  let w = W<W<P>> { a: W<P> { a: P { x: 1 } } }
+  print(w.show())
+  let t = (1, |x: Int| x)
+  let u = t.clone()
+}

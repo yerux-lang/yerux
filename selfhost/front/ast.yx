@@ -445,10 +445,17 @@ pub fn fold_const(tree: view List<AstNode>, node: Int, depth: Int) -> String {
     var a = 0
     var b = 0
     if !left.parse_int(a) || !right.parse_int(b) { return String.new() }
-    if op == "+" { return "{a + b}" }
-    if op == "-" { return "{a - b}" }
-    if op == "*" { return "{a * b}" }
-    if op == "/" && b != 0 { return "{a / b}" }
+    // a result outside Int is no value here: the checker reports it where the const is defined
+    let top = 9223372036854775807
+    let bottom = 0 - top - 1
+    if op == "+" && !(b > 0 && a > top - b || b < 0 && a < bottom - b) { return "{a + b}" }
+    if op == "-" && !(b < 0 && a > top + b || b > 0 && a < bottom + b) { return "{a - b}" }
+    if op == "*" {
+      if a > 0 && (b > 0 && a > top / b || b <= 0 && b < bottom / a) { return String.new() }
+      if a <= 0 && (b > 0 && a < bottom / b || b <= 0 && a != 0 && b < top / a) { return String.new() }
+      return "{a * b}"
+    }
+    if op == "/" && b != 0 && !(a == bottom && b == 0 - 1) { return "{a / b}" }
     if op == "%" && b != 0 { return "{a % b}" }
   }
   return String.new()

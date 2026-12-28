@@ -376,6 +376,8 @@ enum Name { Variant, Variant(Type, ...), ... }
   of these traits (tests/e2725_functions_not_comparable.yx).
 - **Guards on a temporary.** A `match` that takes a temporary owning memory (`match make() { .. }`) cannot have
   guards: store the value in a variable first (tests/e2726_guard_over_temporary.yx).
+- **Constants are ranged.** Each operation of a `const` initializer is computed in the type of its operands, and a
+  result outside that type is an error (tests/e2727_const_out_of_range.yx, tests/const_range_limits.yx).
 - **Generic bodies** are checked once against their bounds. Inside, a `T` value is moved unless
   `T: Copy` is declared.
 - **Not yet:** bounds on struct and enum parameters, default type arguments, generic methods in

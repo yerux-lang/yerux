@@ -2319,7 +2319,9 @@ fn uncloneable(types: view Types, tree: view List<ast.AstNode>, items: Int, ty: 
     let held = type_terms.box_payload(ty)
     if held.starts_with("$dyn<") || held.starts_with("fn(") { return String.from(ty) }
   }
-  if base == "Box" || base == "List" || base == "Option" || base == "Result" || base == "Array" {
+  // only a `shared fn` can be cloned
+  if ty.starts_with("fn(") && !type_terms.shared_fn(ty) { return String.from(ty) }
+  if base == "Box" || base == "List" || base == "Option" || base == "Result" || base == "Array" || base.starts_with("$tuple") {
     for arg in type_terms.arguments(ty) {
       let found = uncloneable(types, tree, items, arg)
       if found != "" { return move found }
@@ -2416,6 +2418,14 @@ fn holds_function(ty: view String) -> Bool {
   if !listed("Box Option List Array Slice Result Map Set", base) && !base.starts_with("$tuple") { return false }
   for held in type_terms.arguments(ty) {
     if holds_function(held) { return true }
+  }
+  return false
+}
+
+fn holds_unshared_function(ty: view String) -> Bool {
+  if ty.starts_with("fn(") { return !type_terms.shared_fn(ty) }
+  for held in type_terms.arguments(ty) {
+    if holds_unshared_function(held) { return true }
   }
   return false
 }
@@ -2533,7 +2543,8 @@ fn check_derived_clones(types: mut Types, tree: view List<ast.AstNode>, items: I
       point(types, tree, decl)
       let shown = type_terms.pretty(found)
       issue(types, "type {shown} has no method 'clone'")
-      note(types, "help: `clone` is a method of trait Clone: write `impl Clone for {shown} {{ .. }}`")
+      if found.starts_with("fn(") { note(types, "help: only a `shared fn` can be cloned") }
+      else { note(types, "help: `clone` is a method of trait Clone: write `impl Clone for {shown} {{ .. }}`") }
       break
     }
   }
@@ -3130,6 +3141,11 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
     let shown = type_terms.pretty(owner)
     issue(types, "type {shown} has no method 'show'")
     note(types, "a Box shows the value it holds, so that type needs Show")
+    return unknown()
+  }
+  if receiver >= 0 && !types.trusted && name == "clone" && child_count(tree, args) == 0 && !owner.starts_with("fn(") &&
+      (owner.starts_with("$tuple") || owner.starts_with("Array<")) && holds_unshared_function(owner) {
+    issue(types, "cannot clone {type_terms.pretty(owner)}: only a `shared fn` can be cloned")
     return unknown()
   }
   if receiver >= 0 && name == "clone" && child_count(tree, args) == 0 &&
@@ -7264,8 +7280,169 @@ fn borrows_element(types: view Types, tree: view List<ast.AstNode>, node: Int, t
   return owns_value(types, ty) && root_place(types, tree, node) >= 0
 }
 
-// Value of a `const` initializer (literals, earlier consts, + - * / % and unary minus), checked like run-time
-// arithmetic. False when the value is not an integer we can compute; errors are reported here.
+// The smallest and largest value of a signed or narrow integer type, `Int<lo..hi>` included
+fn type_bounds(ty: view String) -> (Int, Int) {
+  if ty == "Int8" { return (-128, 127) }
+  if ty == "Int16" { return (-32768, 32767) }
+  if ty == "Int32" { return (-2147483648, 2147483647) }
+  if ty == "UInt8" { return (0, 255) }
+  if ty == "UInt16" { return (0, 65535) }
+  if ty == "UInt32" { return (0, 4294967295) }
+  var lo = -9223372036854775807 - 1
+  var hi = 9223372036854775807
+  if ty.starts_with("Int<") {
+    let pair = bound_pair(ty)
+    if pair.len() == 2 {
+      if pair.at(0) > 0 - UNBOUNDED { lo = pair.at(0) }
+      if pair.at(1) < UNBOUNDED { hi = pair.at(1) }
+    }
+  }
+  return (lo, hi)
+}
+
+// `a * b` leaves the 64 bits of an Int
+fn product_overflows(a: Int, b: Int) -> Bool {
+  let top = 9223372036854775807
+  let bottom = 0 - top - 1
+  if a > 0 {
+    if b > 0 { return a > top / b }
+    return b < bottom / a
+  }
+  if b > 0 { return a < bottom / b }
+  return a != 0 && b < top / a
+}
+
+fn constant_overflow(types: mut Types, tree: view List<ast.AstNode>, node: Int, ty: view String) -> Bool {
+  point(types, tree, node)
+  if ty == "Int" { issue(types, String.from("this overflows while evaluating the constant")) }
+  else { issue(types, "this overflows {type_terms.pretty(ty)} while evaluating the constant") }
+  note(types, "const arithmetic is checked like run-time arithmetic")
+  return false
+}
+
+// The value of a `const` in the arithmetic of the type of each operation: every width, signed or not. A UInt64 is
+// carried as its raw 64 bits. False when an operation leaves its type (reported) or the value is not a number
+fn typed_constant(types: mut Types, tree: view List<ast.AstNode>, node: Int, names: view List<String>,
+    values: view List<Int>, out: mut Int) -> Bool {
+  let tag = String.from(tree.at(node).tag)
+  let ty = String.from(types.expressions.at(node))
+  if tag == "Int" || tag == "Char" || tag == "NumT" {
+    let digits = String.from(tree.at(ast.child(tree, node, 0)).tag)
+    if ty == "UInt64" {
+      var value = 0u64
+      for i in 0..digits.len() { value = value * 10u64 + (digits.byte(i) - 48).to_uint64() }
+      out = value.truncate_int()
+      return true
+    }
+    return digits.parse_int(out)
+  }
+  if tag == "Bool" {
+    out = 0
+    if tree.at(ast.child(tree, node, 0)).tag == "true" { out = 1 }
+    return true
+  }
+  if tag == "Var" {
+    let at = names.index_of(ast.name_at(tree, node, 0))
+    if at < 0 { return false }
+    out = values.at(at)
+    return true
+  }
+  if tag == "Un" {
+    let op = ast.name_at(tree, node, 0)
+    let operand = ast.child(tree, node, 1)
+    // `-128i8`: the literal alone does not fit, its negation does
+    let literal = tree.at(operand).tag == "Int" || tree.at(operand).tag == "NumT"
+    if op == "-" && literal {
+      let negated = "-{tree.at(ast.child(tree, operand, 0)).tag}"
+      return negated.parse_int(out)
+    }
+    var inner = 0
+    if !typed_constant(types, tree, operand, names, values, inner) { return false }
+    if op == "!" {
+      out = 0
+      if inner == 0 { out = 1 }
+      return true
+    }
+    if op != "-" { return false }
+    let (lo, hi) = type_bounds(ty)
+    if ty == "UInt64" && inner != 0 || ty != "UInt64" && (inner == -9223372036854775807 - 1 || 0 - inner < lo || 0 - inner > hi) {
+      return constant_overflow(types, tree, node, ty)
+    }
+    out = 0 - inner
+    return true
+  }
+  if tag != "Bin" { return false }
+  let op = ast.name_at(tree, node, 0)
+  let left = ast.child(tree, node, 1)
+  var a = 0
+  var b = 0
+  let first = typed_constant(types, tree, left, names, values, a)
+  let second = typed_constant(types, tree, ast.child(tree, node, 2), names, values, b)
+  if !first || !second { return false }
+  let unsigned = types.expressions.at(left) == "UInt64"
+  if op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" || op == "&&" || op == "||" {
+    var less = a < b
+    if unsigned { less = a.truncate_uint64() < b.truncate_uint64() }
+    var yes = false
+    if op == "==" { yes = a == b } else if op == "!=" { yes = a != b }
+    else if op == "<" { yes = less } else if op == "<=" { yes = less || a == b }
+    else if op == ">" { yes = !less && a != b } else if op == ">=" { yes = !less }
+    else if op == "&&" { yes = a == 1 && b == 1 } else { yes = a == 1 || b == 1 }
+    out = 0
+    if yes { out = 1 }
+    return true
+  }
+  if (op == "/" || op == "%") && b == 0 {
+    point(types, tree, node)
+    issue(types, String.from("division by zero while evaluating the constant"))
+    return false
+  }
+  if ty == "UInt64" {
+    let x = a.truncate_uint64()
+    let y = b.truncate_uint64()
+    let top = 18446744073709551615u64
+    var result = 0u64
+    if op == "+" {
+      if x > top - y { return constant_overflow(types, tree, node, ty) }
+      result = x + y
+    } else if op == "-" {
+      if y > x { return constant_overflow(types, tree, node, ty) }
+      result = x - y
+    } else if op == "*" {
+      if y != 0u64 && x > top / y { return constant_overflow(types, tree, node, ty) }
+      result = x * y
+    } else if op == "/" { result = x / y }
+    else if op == "%" { result = x % y }
+    else { return false }
+    out = result.truncate_int()
+    return true
+  }
+  let top = 9223372036854775807
+  let bottom = 0 - top - 1
+  var result = 0
+  if op == "+" {
+    if b > 0 && a > top - b || b < 0 && a < bottom - b { return constant_overflow(types, tree, node, ty) }
+    result = a + b
+  } else if op == "-" {
+    if b < 0 && a > top + b || b > 0 && a < bottom + b { return constant_overflow(types, tree, node, ty) }
+    result = a - b
+  } else if op == "*" {
+    if product_overflows(a, b) { return constant_overflow(types, tree, node, ty) }
+    result = a * b
+  } else if op == "/" || op == "%" {
+    // `MIN % -1` is 0, as at run time; `MIN / -1` does not fit
+    if b == 0 - 1 && a == bottom && op == "/" { return constant_overflow(types, tree, node, ty) }
+    if op == "/" { result = a / b } else { result = a % b }
+  } else { return false }
+  let (lo, hi) = type_bounds(ty)
+  if result < lo || result > hi { return constant_overflow(types, tree, node, ty) }
+  out = result
+  return true
+}
+
+// Value of a `const` initializer (literals, earlier consts, + - * / % and unary minus) as an Int, for the places
+// that need one while checking. False when it is not one; what is wrong with the expression itself is reported here,
+// its range by `typed_constant`.
 fn fold_checked(types: mut Types, tree: view List<ast.AstNode>, node: Int, names: view List<String>,
     values: view List<Int>, later: view List<String>, out: mut Int) -> Bool {
   let tag = String.from(tree.at(node).tag)
@@ -7302,6 +7479,7 @@ fn fold_checked(types: mut Types, tree: view List<ast.AstNode>, node: Int, names
     let op = ast.name_at(tree, node, 0)
     var inner = 0
     if op != "-" || !fold_checked(types, tree, ast.child(tree, node, 1), names, values, later, inner) { return false }
+    if inner == -9223372036854775807 - 1 { return false }
     out = 0 - inner
     return true
   }
@@ -7321,22 +7499,12 @@ fn fold_checked(types: mut Types, tree: view List<ast.AstNode>, node: Int, names
       let wide = a.to_float() * b.to_float()
       if wide > 9.2e18 || wide < 0.0 - 9.2e18 { overflow = true } else { out = a * b }
     } else if op == "/" || op == "%" {
-      if b == 0 {
-        point(types, tree, node)
-        issue(types, String.from("division by zero while evaluating the constant"))
-        return false
-      }
+      if b == 0 { return false }
       if b == 0 - 1 && a == 0 - top - 1 { overflow = true }
       else if op == "/" { out = a / b }
       else { out = a % b }
     } else { return false }
-    if overflow {
-      point(types, tree, node)
-      issue(types, String.from("this overflows while evaluating the constant"))
-      note(types, "const arithmetic is checked like run-time arithmetic")
-      return false
-    }
-    return true
+    return !overflow
   }
   return false
 }
@@ -7675,7 +7843,11 @@ fn implements(types: view Types, tree: view List<ast.AstNode>, ty: view String, 
   if shape_index(types, ty) < 0 || base == "Result" || base.starts_with("$") { return true }
   if bound == "Clone" { return clone_payload(types, tree, ty) }
   if bound == "Equal" { return equal_type(types, ty) }
-  if bound == "Show" { return types.shown_types.contains(base) || types.shown_types.contains(ty) }
+  if bound == "Show" {
+    // the owner of a generic `impl` is written with its parameters (`W<A>`): that one is matched with its bounds
+    return types.shown_types.contains(base) || types.shown_types.contains(ty) ||
+      type_terms.arguments(ty).len() > 0 && item_implements(types, tree, ty, "Show", 0)
+  }
   return ordered_type(types, ty)
 }
 
@@ -9517,6 +9689,9 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
     if tree.at(item).tag == "Const" { const_later.push(ast.name_at(tree, item, 0)) }
     scan = tree.at(scan).end
   }
+  // the values of the consts so far, each in its own type
+  var typed_names = List<String>.new()
+  var typed_values = List<Int>.new()
   var constant = items + 1
   while constant < tree.at(items).end {
     let item = ast.child(tree, constant, 2)
@@ -9543,6 +9718,19 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
         point(types, tree, ast.child(tree, item, 2))
         expect_type(types, declared, found)
         if found == "Text" { note(types, "help: a text constant is `const NAME: Text = \"..\"` (or `: String` for an owned copy at each use)") }
+      }
+      if !trace && types.errors == fold_errors {
+        var exact = 0
+        let init = ast.child(tree, item, 2)
+        if typed_constant(types, tree, init, typed_names, typed_values, exact) {
+          let (lo, hi) = type_bounds(declared)
+          if declared.starts_with("Int<") && (exact < lo || exact > hi) {
+            point(types, tree, init)
+            issue(types, "the value {exact} does not fit {type_terms.pretty(declared)}")
+          }
+          typed_names.push(String.from(const_name))
+          typed_values.push(exact)
+        }
       }
       if folded {
         const_names.push(String.from(const_name))

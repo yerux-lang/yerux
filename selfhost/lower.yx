@@ -2602,7 +2602,8 @@ fn clone_array(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view S
 
 // a copy of the value at `from`, of its own, written at `to`
 fn clone_into(l: mut Lower, ty: view String, from: Int, to: Int) {
-  if !owns(l, ty) {
+  if !owns(l, ty) || type_terms.shared_fn(ty) {
+    // a `shared fn` captures nothing: the code and the empty environment are the whole value
     copy_words(l, to, from, words(l, ty))
   } else if ty.starts_with("$tuple") {
     var offset = 0
@@ -3319,6 +3320,7 @@ fn folded_constant(l: mut Lower, tree: view List<ast.AstNode>, item: Int) -> Int
 
 fn folded(l: mut Lower, tree: view List<ast.AstNode>, node: Int, item: Int) -> Int {
   let kind = String.from(tree.at(node).tag)
+  if kind == "Int" && expression_type(l, node) == "UInt64" { return unsigned_literal(tree.at(ast.child(tree, node, 0)).tag) }
   if kind == "Int" || kind == "Char" { return number(tree, ast.child(tree, node, 0)) }
   // a suffixed literal: a UInt64 holds its raw 64 bits
   if kind == "NumT" {
@@ -3336,7 +3338,14 @@ fn folded(l: mut Lower, tree: view List<ast.AstNode>, node: Int, item: Int) -> I
   }
   if kind == "Un" {
     let op = ast.name_at(tree, node, 0)
-    let inner = folded(l, tree, ast.child(tree, node, 1), item)
+    let operand = ast.child(tree, node, 1)
+    // the smallest Int is only written as the negation of a literal past the largest one
+    if op == "-" && (tree.at(operand).tag == "Int" || tree.at(operand).tag == "NumT") {
+      var negated = 0
+      let written = "-{tree.at(ast.child(tree, operand, 0)).tag}"
+      if written.parse_int(negated) { return negated }
+    }
+    let inner = folded(l, tree, operand, item)
     if op == "-" { return 0 - inner }
     if op == "!" && inner == 0 { return 1 }
     if op == "!" { return 0 }
@@ -3357,6 +3366,14 @@ fn folded(l: mut Lower, tree: view List<ast.AstNode>, node: Int, item: Int) -> I
       let y = b.truncate_uint64()
       if op == "<" && x < y || op == "<=" && x <= y || op == ">" && x > y || op == ">=" && x >= y { return 1 }
       return 0
+    }
+    // a UInt64 is its raw 64 bits: the arithmetic of an Int would overflow on values that fit (the checker has ranged them)
+    if expression_type(l, node) == "UInt64" && (op == "+" || op == "-" || op == "*") {
+      let x = a.truncate_uint64()
+      let y = b.truncate_uint64()
+      if op == "+" { return (x + y).truncate_int() }
+      if op == "-" { return (x - y).truncate_int() }
+      return (x * y).truncate_int()
     }
     if op == "+" { return a + b }
     if op == "-" { return a - b }
