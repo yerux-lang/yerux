@@ -522,6 +522,7 @@ Before exposing it:
   signatures with `crypto.constant_time_eq`, and make secrets with `crypto.random_hex` (not `std.rand`). The panel's
   password hash is older than `std.crypto` and is an example only.
 - `cfg.max_body` bounds every request and `cfg.limit_body(method, pattern, bytes)` changes it for one route.
+- `cfg.spool_bodies(dir, over)` writes large bodies to files instead of holding them in memory ([NET.md](NET.md#large-bodies)).
 - Sessions and the tables above live in one process and are lost on restart.
 
 ## 10. A JSON API with bearer tokens

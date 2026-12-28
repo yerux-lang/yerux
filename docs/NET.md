@@ -120,6 +120,7 @@ fn main() {
 | `json_error(status, message)`, `cfg.json_errors = true` | an `{"error": ..}` answer; with the setting, the answers the server makes itself (400, 408, 413, 431, ..) are JSON too |
 | `Routes<K>.new()`, `r.on(method, pattern, page)`, `r.find(req) -> Result<Hit<K>, Response>` | like `router()`, but a route names a value of your enum `K` (derive `Clone`): `match hit.page` is checked, `hit.params` is the `Match`, and `Err` is the 404/405 answer to return |
 | `cfg.limit_body(method, pattern, bytes)` | another `max_body` for one route, applied while the request is read; `test_client_with(handler, cfg)` tests it |
+| `cfg.spool_bodies(dir, over)`, `body_file(req)`, `body_size(req)` | bodies of more than `over` bytes go to a file instead of memory ([below](#large-bodies)) |
 | `multipart(req, max_parts) -> Result<List<Part>, String>` | the parts of a `multipart/form-data` body: `name`, `filename` (never use it as a path), `content_type`, `data` (bytes, not necessarily text) |
 | `static_file(req, root, relative) -> Response`, `content_type(name)` | a file under `root` with a type by extension and an `ETag` (`304` on `If-None-Match`); `..`, hidden names and symbolic links are `404`; a directory serves `index.html`; at most `MAX_STATIC_FILE` (16 MiB) |
 | `config()` | `Config`: `workers` 4, `queue` 16, `max_head` 8192, `max_headers` 64, `max_uri` 2048, `max_body` 1 MiB, `read_timeout_ms` / `write_timeout_ms` / `idle_timeout_ms` 5000, `max_requests` 100 per connection, `max_connections` 0 (no limit) |
@@ -143,6 +144,34 @@ expiry, `Secure`, encryption, key rotation or replay protection. The pure `test_
 and dispatches exactly one complete request without binding a socket; it
 returns `Err(String)` for malformed, incomplete or trailing input. See [`examples/34_http_sessions.yx`](../examples/34_http_sessions.yx)
 and `tests/std_http_server_helpers.yx`.
+
+#### Large bodies
+
+A request body is read into memory before the handler runs. For uploads, ask for the large ones to go to a file as they
+arrive:
+
+```
+var cfg = server.config()
+cfg.limit_body("POST", "/api/files", 104857600)    // the whole body, as always: 413 beyond it
+cfg.spool_bodies("/var/lib/app/incoming", 65536)   // more than this goes to a file
+```
+
+For such a request `req.body` is empty and `server.body_file(req)` names the file; `server.body_size(req)` is the length
+wherever the body is. Read it in pieces with `fs.open` and `read_bytes`, or keep it with `fs.rename` (same file system)
+before returning.
+
+- The total limit is `max_body` / `limit_body`, for `Content-Length` and chunked bodies alike. Each worker takes one
+  upload at a time, so the files use at most `workers` times the largest limit; renamed files are the application's.
+- File names are `yerux-body-` and 32 random hex digits, never anything the client sent; a file is created new (never
+  over an existing name or through a link), with mode 0600 where the system has permissions.
+- The file is removed when the request is over: answered, refused, timed out, abandoned by the client or ended by a
+  panic in the handler. A process that is killed leaves the files of the requests it had: clear `yerux-body-*` when the
+  service starts, if no other process uses the directory.
+- `cfg.spool_timeout_ms` (60 s) bounds the whole upload and `read_timeout_ms` each silence within it.
+- If the file cannot be written (missing directory, full disk) the answer is 500 and the reason goes to standard error.
+- `multipart` and `form_urlencoded` return an error for a body that is in a file, and a handler that reads `req.body`
+  sees it empty: turn spooling on where the handlers are ready for it. `test_client_with(handler, cfg)` spools too.
+- `serve_tls` of `std.https` does not spool: its bodies stay in memory, within the same limits.
 
 **Server-side sessions.** `session_store(key, session_config())` returns a `SessionStore` to keep in the `Handler`:
 the cookie carries only a signed id, and the values stay in the server's memory. `create(answer)` starts a session and

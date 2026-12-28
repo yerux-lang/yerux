@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `std.http.server`: large request bodies can go to a file instead of memory, `cfg.spool_bodies(dir, over)`, with
+  `server.body_file(req)` and `server.body_size(req)`. The limit of the whole body is still `max_body`; files have
+  random names and are removed when the request ends. Off by default; not in `serve_tls`.
 - `sqlite.Database` and `sqlite.Statement` may move between threads, for example in `Shared<Locked<sqlite.Database>>`,
   so one connection serves every worker. Before, they were refused as not thread-transferable.
 - `yerux new --template` pins Yoke, Yawl, Yurt and Yarrow `v1.3.0`, which need Yerux 3.11.0: streams of Yoke and Yawl
