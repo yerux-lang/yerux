@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- **Memory safety:** a variable or place that owns memory is no longer accepted as an array literal element
+  without `move`. `[s]` compiled and freed the same memory twice; write `[move s]` or `[String.from(s)]`.
+
 - `sqlite.Database` and `sqlite.Statement` may move between threads, for example in `Shared<Locked<sqlite.Database>>`,
   so one connection serves every worker. Before, they were refused as not thread-transferable.
 - `yerux new --template` pins Yoke, Yawl, Yurt and Yarrow `v1.3.0`, which need Yerux 3.11.0: streams of Yoke and Yawl

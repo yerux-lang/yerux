@@ -5754,6 +5754,8 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
     var count = 0
     while i < tree.at(items).end {
       let item = infer(types, tree, i, expected)
+      // an element is a new owner, like a field: a variable or a place that owns memory is not copied into it
+      if root_place(types, tree, i) >= 0 { require_value(types, tree, i, item) }
       if expected == "?" { expected = String.from(item) }
       else { expect_type(types, expected, item) }
       count = count + 1
