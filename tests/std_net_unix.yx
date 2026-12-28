@@ -23,7 +23,11 @@ fn main() {
     Ok(listener) => {
       let client = net.unix_connect(path).unwrap()
       let server = net.unix_accept(listener).unwrap()
+      assert(!net.unix_wait_readable(server, 0).unwrap())
+      assert(!net.unix_wait_readable(server, 20).unwrap())
+      assert(net.unix_wait_readable(server, -1).is_err())
       let count = net.unix_write(client, "hello over local socket").unwrap()
+      assert(net.unix_wait_readable(server, 1000).unwrap())
       let data = net.unix_read(server, 64).unwrap()
       assert_eq(count, data.len())
       assert_eq(data, "hello over local socket")

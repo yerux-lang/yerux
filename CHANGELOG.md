@@ -23,7 +23,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   explicit resolver address for local or private-network use. Sockets are close-on-exec so child processes do not
   retain listeners or connections. See [NET.md](docs/NET.md#stdnet).
 - `std.net` adds filesystem Unix-domain stream sockets on Linux and macOS with close-on-exec descriptors. Windows
-  returns an explicit unsupported `IoError`; see [NET.md](docs/NET.md#unix-domain-sockets).
+  returns an explicit unsupported `IoError`. `unix_wait_readable` tells whether there is something to read within a
+  time; see [NET.md](docs/NET.md#unix-domain-sockets).
 - `yerux new --template` pins Yoke, Yawl, Yurt and Yarrow `v1.3.0`, which need Yerux 3.11.0: streams of Yoke and Yawl
   carry the security headers, and Yurt and Yarrow can keep their data with `std.sqlite`.
 

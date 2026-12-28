@@ -32,7 +32,7 @@ removes the library timeout. Every operation returns a
 ## Unix-domain sockets
 
 `unix_listen(path)` and `unix_connect(path)` use a filesystem socket path and return
-`UnixListener` and `UnixStream`. `unix_accept`, `unix_read`, `unix_write`,
+`UnixListener` and `UnixStream`. `unix_accept`, `unix_read`, `unix_wait_readable`, `unix_write`,
 `close_unix_listener` and `close_unix_stream` handle the accepted streams and
 their ownership. Paths must contain 1..103 bytes and no NUL; that shared limit
 fits Linux and macOS path fields. The socket file uses the process umask, and

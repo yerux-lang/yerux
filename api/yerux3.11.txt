@@ -388,6 +388,7 @@ pkg std.net, func unix_accept(listener: view UnixListener) Result<UnixStream, io
 pkg std.net, func unix_connect(path: view String) Result<UnixStream, io.IoError>
 pkg std.net, func unix_listen(path: view String) Result<UnixListener, io.IoError>
 pkg std.net, func unix_read(stream: view UnixStream, limit: Int) Result<String, io.IoError>
+pkg std.net, func unix_wait_readable(stream: view UnixStream, timeout_ms: Int) Result<Bool, io.IoError>
 pkg std.net, func unix_write(stream: view UnixStream, data: view String) Result<Int, io.IoError>
 pkg std.net, func write(s: view TcpStream, data: view String) Result<Int, io.IoError>
 pkg std.net, func write_bytes(s: view TcpStream, data: view [UInt8]) Result<Int, io.IoError>

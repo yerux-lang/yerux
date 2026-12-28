@@ -336,6 +336,21 @@ pub fn unix_accept(listener: view UnixListener) -> Result<UnixStream, io.IoError
   return Ok(UnixStream { fd: fd })
 }
 
+/// Wait up to `timeout_ms` milliseconds for a Unix-domain stream to have something to read, data or the end of the
+/// stream. False means the time passed. Zero only looks.
+pub fn unix_wait_readable(stream: view UnixStream, timeout_ms: Int) -> Result<Bool, io.IoError> {
+  if timeout_ms < 0 || timeout_ms > 2147483647 {
+    return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: timeout must be 0..2147483647"))
+  }
+  let pfd = __alloc(8)
+  defer __free(pfd)
+  __store64(pfd, stream.fd + 4294967296) // the descriptor, then POLLIN
+  var n = __syscall(7, pfd, 1, timeout_ms, 0, 0, 0)
+  while n == -4 { n = __syscall(7, pfd, 1, timeout_ms, 0, 0, 0) }
+  if n < 0 { return Err(socket_io_error("poll", n)) }
+  return Ok(n > 0)
+}
+
 /// Read up to `limit` bytes from a Unix-domain stream; empty data denotes EOF.
 pub fn unix_read(stream: view UnixStream, limit: Int) -> Result<String, io.IoError> {
   if limit < 0 || limit > 1048576 { return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: read limit must be 0..1048576")) }
