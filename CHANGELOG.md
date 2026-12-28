@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- **Experimental: `yerux build --target macos-x86_64`,** executables for Intel Macs, built on any host: files,
+  processes, threads, sockets, `extern`, `link` and `std.sql`, as on `macos-arm64`. The compiler itself does not run
+  on an Intel Mac yet ([DESIGN-MACOS](docs/DESIGN-MACOS.md)).
 - **Memory safety:** what a `defer` statement moves now counts as moved where its scope ends. Before, two deferred
   statements, or one inside a loop, could free the same value twice, and the variable could still be used after the
   block that had deferred the move. These programs are now rejected.

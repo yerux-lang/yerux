@@ -13,7 +13,8 @@ code and stderr of `tests/expected` (threads 20 times each; sockets and processe
 ## Scope
 
 * **AArch64 (Apple silicon) first.** It reuses the AArch64 generator.
-* **x86-64 later or never.** It would need another Mach-O variant and test runner for machines Apple no longer sells.
+* **x86-64 (Intel)** as a second target, for Intel Macs and macOS virtual machines on x86-64: see
+  [the section below](#x86-64-target-macos-x86_64).
 * Out of scope here: windows and graphics (Objective-native runtime, Metal; see [FFI.md](FFI.md) section 4), iOS, universal
   binaries. An installer and release archive of the compiler for macOS are phase 6.
 
@@ -135,6 +136,25 @@ the Linux assets are published ([RELEASING](RELEASING.md#macos-arm64-archive-exp
 this document's reading of macOS (and overwrite the registers a call may change), and `tests/macos_table.py` runs the
 table there. That finds mistakes in the emitted code, not wrong assumptions about macOS: only the job
 `macos-arm64-run` does, which verifies each signature with `codesign` and runs the table (`tests/macos_run.sh`).
+
+## x86-64 (`--target macos-x86_64`)
+
+`yerux build --target macos-x86_64` uses the x86-64 generator (`x64.yx --macos`), on any host. State: the programs of
+the `tests/macos*.list` tables are built on Linux and run on a `macos-15-intel` runner (the CI jobs `macos-x64-build`
+and `macos-x64-run`), with the same expected results as on Apple silicon.
+
+* **The file** is loaded at fixed addresses, those of the Linux image (no PIE, `__PAGEZERO` of 4 MiB), so the code is
+  the one the generator emits for Linux. `LC_MAIN`, imports bound by dyld and an ad-hoc signature, as on arm64.
+* **System calls.** Each `syscall` is a call into a layer that keeps the same registers and calls `libSystem`. Its
+  source is `selfhost/backend/macho_x64.s`; `scripts/gen_macos_x64.py` assembles it into
+  `selfhost/backend/macho_x64_layer.yx`, which is committed, so building Yerux needs no assembler. CI checks that the
+  two agree. Where `libSystem` has two versions of a function, the 64-bit inode one is bound (`fstatat$INODE64`).
+* **Threads** are `pthread_create`/`join` with 8 MiB stacks; `r15` points at the runtime's cells of the thread (the
+  thread register belongs to the library). Futex words, stack overflow, sockets and processes are as described above
+  for arm64.
+* **Not yet:** the compiler itself as an Intel Mac binary (so no `run`, `build` or `test` there), a release archive
+  and installer, and `--dwarf` / `--obj`. Apple no longer sells Intel Macs and the hosted Intel runners will be
+  retired; the target lasts as long as there is something to test it on.
 
 ## Plan
 
