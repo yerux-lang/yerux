@@ -1,0 +1,20 @@
+// mode: run
+// `writer PORT CA`: a 32 MiB `tls.write` to a peer that reads slowly, with one second allowed for it.
+import std.env
+import std.net
+import std.tls
+
+fn main() {
+  let args = env.args()
+  var port = 0
+  assert(args.at(1).parse_int(port))
+  var cfg = tls.config()
+  cfg.ca_file = String.from(args.at(2))
+  var conn = tls.connect_with(net.address("127.0.0.1", port).unwrap(), "localhost", cfg).unwrap()
+  tls.set_timeouts(conn, 1000, 1000).unwrap()
+  let data = String.from("0123456789abcdef").repeat(2097152)
+  match tls.write(conn, data) {
+    Ok(_) => { print("sent it all") }
+    Err(e) => { print("write stopped: {e.message}") }
+  }
+}

@@ -65,6 +65,8 @@ extern "C" {
 
 const BUFFER: Int = 16384
 const DEFAULT_TIMEOUT_MS: Int = 10000
+// longer timeouts count as this (a day): a deadline further off would overflow the clock
+const MAX_TIMEOUT_MS: Int = 86400000
 
 /// How a client connects. `config()` gives the defaults.
 pub struct Config {
@@ -99,6 +101,8 @@ pub struct Conn {
   broken: Bool,
   /// the time one `read` may take, in ms (0: no limit)
   read_ms: Int,
+  /// the time one `write` may take, in ms (0: no limit beyond the socket's own)
+  write_ms: Int,
 }
 
 impl Drop for Conn {
@@ -235,12 +239,15 @@ fn wrap(context: view Identity, stream: net.TcpStream, server: Bool) -> Result<C
     }
     SSL_set_bio(ssl, incoming, outgoing)
     if server { SSL_set_accept_state(ssl) } else { SSL_set_connect_state(ssl) }
-    return Ok(Conn { stream: move stream, ssl: ssl, incoming: incoming, outgoing: outgoing, broken: false, read_ms: 0 })
+    return Ok(Conn { stream: move stream, ssl: ssl, incoming: incoming, outgoing: outgoing, broken: false, read_ms: 0, write_ms: 0 })
   }
 }
 
 // send whatever OpenSSL has written
-fn flush(c: view Conn) -> Result<Int, io.IoError> {
+fn flush(c: view Conn) -> Result<Int, io.IoError> { return flush_by(c, 0) }
+
+// `flush` that gives up at `deadline` (0: only the socket's timeout for each send)
+fn flush_by(c: view Conn, deadline: Int) -> Result<Int, io.IoError> {
   unsafe {
     let buffer = __alloc(BUFFER)
     defer __free(buffer)
@@ -250,6 +257,11 @@ fn flush(c: view Conn) -> Result<Int, io.IoError> {
       if n <= 0 { return Ok(sent) }
       var off = 0
       while off < n {
+        if deadline > 0 {
+          let left = deadline - now_ms()
+          if left <= 0 { return Err(timed_out("write")) }
+          net.set_write_timeout(c.stream, left)?
+        }
         let w = __syscall(44, c.stream.raw_fd(), buffer + off, n - off, 16384, 0, 0) // sendto, MSG_NOSIGNAL
         if w == -4 { continue }
         if w == -11 { return Err(timed_out("write")) }
@@ -360,9 +372,10 @@ pub fn connect(address: view net.SocketAddr, name: view String) -> Result<Conn, 
 pub fn connect_with(address: view net.SocketAddr, name: view String, cfg: view Config) -> Result<Conn, io.IoError> {
   let host = checked_name(name)?
   if cfg.timeout_ms <= 0 { return Err(invalid("tls: the timeout must be positive")) }
+  let allowed = cfg.timeout_ms.min(MAX_TIMEOUT_MS)
   let context = client_context(cfg.ca_file)?
   let started = now_ms()
-  let stream = net.connect_timeout(address, cfg.timeout_ms)?
+  let stream = net.connect_timeout(address, allowed)?
   var c = wrap(context, move stream, false)?
   unsafe {
     if numeric(name) {
@@ -370,14 +383,15 @@ pub fn connect_with(address: view net.SocketAddr, name: view String, cfg: view C
         return Err(invalid("tls: not a numeric address: {name}"))
       }
     } else {
-      // X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS
-      SSL_set_hostflags(c.ssl, 4u32)
+      // X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS and X509_CHECK_FLAG_NEVER_CHECK_SUBJECT: only the certificate's
+      // alternative names count, never its common name
+      SSL_set_hostflags(c.ssl, 36u32)
       if SSL_set1_host(c.ssl, pointer(host)) != 1i32 { return Err(failed("tls: cannot set the name to verify")) }
       // SSL_CTRL_SET_TLSEXT_HOSTNAME: the name sent is the one verified
       if SSL_ctrl(c.ssl, 55i32, 0, pointer(host)) != 1 { return Err(failed("tls: cannot send the server name")) }
     }
   }
-  let left = cfg.timeout_ms - (now_ms() - started)
+  let left = allowed - (now_ms() - started)
   if left <= 0 { return Err(timed_out("handshake")) }
   handshake(c, left)?
   // a second lock on the same door: there is a certificate, and it was accepted
@@ -388,23 +402,26 @@ pub fn connect_with(address: view net.SocketAddr, name: view String, cfg: view C
   }
   let why = refusal(c)
   if why.len() > 0 { return Err(failed("tls: certificate verification failed: {why}")) }
-  c.read_ms = cfg.timeout_ms
+  c.read_ms = allowed
   return Ok(move c)
 }
 
 /// Answer the TLS handshake of an accepted connection within `timeout_ms`.
 pub fn accept(identity: view Identity, stream: net.TcpStream, timeout_ms: Int) -> Result<Conn, io.IoError> {
   var c = wrap(identity, move stream, true)?
-  handshake(c, timeout_ms)?
-  c.read_ms = timeout_ms
+  let allowed = timeout_ms.min(MAX_TIMEOUT_MS)
+  handshake(c, allowed)?
+  c.read_ms = allowed
   return Ok(move c)
 }
 
-/// `read_ms` bounds a whole `read`, however slowly the peer sends; `write_ms` each socket write. 0: no limit.
+/// `read_ms` bounds a whole `read`, however slowly the peer sends; `write_ms` a whole `write`, however slowly it
+/// takes. 0: no limit. More than a day counts as a day.
 pub fn set_timeouts(c: mut Conn, read_ms: Int, write_ms: Int) -> Result<Int, io.IoError> {
   if read_ms < 0 || write_ms < 0 { return Err(invalid("tls: a timeout must be nonnegative")) }
-  c.read_ms = read_ms
-  return net.set_write_timeout(c.stream, write_ms)
+  c.read_ms = read_ms.min(MAX_TIMEOUT_MS)
+  c.write_ms = write_ms.min(MAX_TIMEOUT_MS)
+  return net.set_write_timeout(c.stream, c.write_ms)
 }
 
 /// The numeric address of the other end.
@@ -428,7 +445,14 @@ pub fn read(c: mut Conn, limit: Int) -> Result<String, io.IoError> {
       if n > 0i32 {
         var out = String.new()
         out.push_raw(buffer, n.to_int())
-        flush(c)?
+        match flush(c) {
+          Ok(_) => {}
+          Err(e) => {
+            // what OpenSSL meant to say is lost: the connection cannot go on
+            c.broken = true
+            return Err(move e)
+          }
+        }
         return Ok(move out)
       }
       let wanted = SSL_get_error(c.ssl, n)
@@ -437,7 +461,13 @@ pub fn read(c: mut Conn, limit: Int) -> Result<String, io.IoError> {
         c.broken = true
         return Err(failed("tls: read failed: {reason("protocol error")}"))
       }
-      flush(c)?
+      match flush(c) {
+        Ok(_) => {}
+        Err(e) => {
+          c.broken = true
+          return Err(move e)
+        }
+      }
       if c.read_ms > 0 {
         let left = deadline - now_ms()
         if left <= 0 { return Err(timed_out("read")) }
@@ -455,6 +485,7 @@ pub fn read(c: mut Conn, limit: Int) -> Result<String, io.IoError> {
 /// Encrypt and send all of `data`.
 pub fn write(c: mut Conn, data: view String) -> Result<Int, io.IoError> {
   if c.broken { return Err(failed("tls: the connection has already failed")) }
+  let deadline = if c.write_ms > 0 { now_ms() + c.write_ms } else { 0 }
   var off = 0
   while off < data.len() {
     let n = (data.len() - off).min(BUFFER)
@@ -467,7 +498,7 @@ pub fn write(c: mut Conn, data: view String) -> Result<Int, io.IoError> {
       c.broken = true
       return Err(failed("tls: write failed: {reason("protocol error")}"))
     }
-    match flush(c) {
+    match flush_by(c, deadline) {
       Ok(_) => {}
       Err(e) => {
         c.broken = true
@@ -476,6 +507,8 @@ pub fn write(c: mut Conn, data: view String) -> Result<Int, io.IoError> {
     }
     off = off + n
   }
+  // each send above narrowed the socket's timeout
+  if deadline > 0 { net.set_write_timeout(c.stream, c.write_ms)? }
   return Ok(data.len())
 }
 

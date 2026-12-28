@@ -1,5 +1,6 @@
 // mode: run
-// An HTTPS server for tests/tls.sh: `server CERT KEY PORT CONNECTIONS`.
+// An HTTPS server for tests/tls.sh: `server CERT KEY PORT CONNECTIONS [MODE]`; MODE is a limit set to an extreme:
+// `no-read-timeout` (0), `huge-timeouts` or `huge-queue`.
 import std.env
 import std.http.server as server
 import std.https
@@ -32,6 +33,16 @@ fn main() {
   cfg.read_timeout_ms = 1500
   cfg.max_body = 1024
   cfg.max_connections = connections
+  if args.len() > 5 {
+    let most = 9223372036854775807
+    if args.at(5).eq("no-read-timeout") { cfg.read_timeout_ms = 0 }
+    if args.at(5).eq("huge-timeouts") {
+      cfg.read_timeout_ms = most
+      cfg.write_timeout_ms = most
+      cfg.idle_timeout_ms = most
+    }
+    if args.at(5).eq("huge-queue") { cfg.queue = most }
+  }
   let stop = server.stop_handle()
   print("ready")
   match https.serve(listener, args.at(1), args.at(2), Shared.new(App {}), cfg, stop) {
