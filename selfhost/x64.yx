@@ -4114,6 +4114,13 @@ fn windows_ffi_init(a: mut Asm, p: view ir.Program, used: view List<Bool>) {
   }
   var need_crt = false
   var need_stdout = false
+  // said before its symbols are looked at: the module as a whole has no Windows form
+  for i in 0..p.links.len() {
+    if p.links.at(i) == "libsqlite3.so.0" {
+      fail(a, "std.sqlite is not available on the Windows target (it uses the system's SQLite library); std.sql works there")
+      return
+    }
+  }
   for i in 0..p.functions.len() {
     if !used.at(i) { continue }
     let f = p.functions.at(i)

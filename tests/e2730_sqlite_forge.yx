@@ -1,0 +1,7 @@
+// mode: check-error
+// a program cannot build a connection around a pointer of its own
+import std.sqlite
+
+fn main() {
+  let db = sqlite.Database { handle: Ptr<UInt8>.null(), max_rows: 1 }
+}

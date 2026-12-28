@@ -1,0 +1,580 @@
+// std.sqlite: SQLite databases through the system's SQLite 3 library (experimental; Linux).
+//
+//   import std.sqlite
+//   var db = sqlite.open("app.db")?
+//   db.execute("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")?
+//   var a = sqlite.args()
+//   a.add(sqlite.text("ana"))
+//   db.execute_with("INSERT INTO users (name) VALUES (?)", a)?
+//   let rows = db.query("SELECT id, name FROM users ORDER BY id")?
+//   for i in 0..rows.len() { print("{rows.get_int(i, 0)} {rows.get_text(i, 1)}") }
+//
+// Values reach a statement only as bound parameters (`?`, `:name`): pass input that way and never put it into the
+// SQL text. One call runs one statement; text after it is an error, so `; DROP TABLE ..` cannot ride along.
+// A connection closes when its `Database` and every `Statement` made from it are gone, in either order.
+// A program that imports this module needs libsqlite3.so.0 to start; other programs do not.
+import std.io
+
+link "libsqlite3.so.0"
+
+extern "C" {
+  fn sqlite3_threadsafe() -> Int32
+  fn sqlite3_open_v2(file: Ptr<UInt8>, database: Ptr<Ptr<UInt8>>, flags: Int32, vfs: Ptr<UInt8>) -> Int32
+  fn sqlite3_close(database: Ptr<UInt8>) -> Int32
+  fn sqlite3_close_v2(database: Ptr<UInt8>) -> Int32
+  fn sqlite3_extended_result_codes(database: Ptr<UInt8>, on: Int32) -> Int32
+  fn sqlite3_extended_errcode(database: Ptr<UInt8>) -> Int32
+  fn sqlite3_errmsg(database: Ptr<UInt8>) -> Ptr<UInt8>
+  fn sqlite3_busy_timeout(database: Ptr<UInt8>, ms: Int32) -> Int32
+  fn sqlite3_limit(database: Ptr<UInt8>, which: Int32, value: Int32) -> Int32
+  fn sqlite3_db_mutex(database: Ptr<UInt8>) -> Ptr<UInt8>
+  fn sqlite3_mutex_enter(lock: Ptr<UInt8>)
+  fn sqlite3_mutex_leave(lock: Ptr<UInt8>)
+  fn sqlite3_changes(database: Ptr<UInt8>) -> Int32
+  fn sqlite3_total_changes(database: Ptr<UInt8>) -> Int32
+  fn sqlite3_last_insert_rowid(database: Ptr<UInt8>) -> Int
+  fn sqlite3_get_autocommit(database: Ptr<UInt8>) -> Int32
+  fn sqlite3_prepare_v2(database: Ptr<UInt8>, sql: Ptr<UInt8>, size: Int32, statement: Ptr<Ptr<UInt8>>, tail: Ptr<Ptr<UInt8>>) -> Int32
+  fn sqlite3_finalize(statement: Ptr<UInt8>) -> Int32
+  fn sqlite3_reset(statement: Ptr<UInt8>) -> Int32
+  fn sqlite3_clear_bindings(statement: Ptr<UInt8>) -> Int32
+  fn sqlite3_db_handle(statement: Ptr<UInt8>) -> Ptr<UInt8>
+  fn sqlite3_step(statement: Ptr<UInt8>) -> Int32
+  fn sqlite3_bind_parameter_count(statement: Ptr<UInt8>) -> Int32
+  fn sqlite3_bind_parameter_name(statement: Ptr<UInt8>, index: Int32) -> Ptr<UInt8>
+  fn sqlite3_bind_null(statement: Ptr<UInt8>, index: Int32) -> Int32
+  fn sqlite3_bind_int64(statement: Ptr<UInt8>, index: Int32, value: Int) -> Int32
+  fn sqlite3_bind_double(statement: Ptr<UInt8>, index: Int32, value: Float) -> Int32
+  fn sqlite3_bind_text(statement: Ptr<UInt8>, index: Int32, bytes: Ptr<UInt8>, size: Int32, destructor: Ptr<UInt8>) -> Int32
+  fn sqlite3_bind_blob(statement: Ptr<UInt8>, index: Int32, bytes: Ptr<UInt8>, size: Int32, destructor: Ptr<UInt8>) -> Int32
+  fn sqlite3_column_count(statement: Ptr<UInt8>) -> Int32
+  fn sqlite3_column_name(statement: Ptr<UInt8>, column: Int32) -> Ptr<UInt8>
+  fn sqlite3_column_type(statement: Ptr<UInt8>, column: Int32) -> Int32
+  fn sqlite3_column_int64(statement: Ptr<UInt8>, column: Int32) -> Int
+  fn sqlite3_column_double(statement: Ptr<UInt8>, column: Int32) -> Float
+  fn sqlite3_column_text(statement: Ptr<UInt8>, column: Int32) -> Ptr<UInt8>
+  fn sqlite3_column_blob(statement: Ptr<UInt8>, column: Int32) -> Ptr<UInt8>
+  fn sqlite3_column_bytes(statement: Ptr<UInt8>, column: Int32) -> Int32
+}
+
+// ───────────────────────── errors ─────────────────────────
+
+pub enum ErrorKind {
+  /// the statement is wrong: syntax, an unknown table or column, more than one statement
+  Sql,
+  /// the parameters given do not match those of the statement
+  Param,
+  Constraint,
+  /// locked by another connection for longer than the busy timeout, or `close` with statements alive
+  Busy,
+  ReadOnly,
+  CantOpen,
+  Io,
+  /// the file is damaged or is not a database
+  Corrupt,
+  /// a value or a result over its limit
+  Limit,
+  /// the database was closed
+  Closed,
+  Other,
+}
+
+/// `code` is SQLite's extended result code, or 0 when this module refused the call itself.
+pub struct Error { kind: ErrorKind, code: Int, message: String }
+
+impl Show for Error {
+  fn show(view self) -> String {
+    return "sqlite: {self.message}"
+  }
+}
+
+fn refuse(kind: ErrorKind, message: view String) -> Error {
+  return Error { kind: kind, code: 0, message: String.from(message) }
+}
+
+fn kind_of(code: Int) -> ErrorKind {
+  let primary = code % 256
+  if primary == 1 { return ErrorKind.Sql }
+  if primary == 5 || primary == 6 { return ErrorKind.Busy }
+  if primary == 8 { return ErrorKind.ReadOnly }
+  if primary == 10 || primary == 13 { return ErrorKind.Io }
+  if primary == 11 || primary == 26 { return ErrorKind.Corrupt }
+  if primary == 14 { return ErrorKind.CantOpen }
+  if primary == 18 { return ErrorKind.Limit }
+  if primary == 19 || primary == 20 { return ErrorKind.Constraint }
+  if primary == 25 { return ErrorKind.Param }
+  return ErrorKind.Other
+}
+
+// the text of a NUL-terminated string of the library
+fn library_text(p: Ptr<UInt8>) -> String {
+  var out = String.new()
+  if p.is_null() { return out }
+  unsafe {
+    var at = p.addr()
+    while __load8(at) != 0 {
+      out.push_byte(__load8(at))
+      at = at + 1
+    }
+  }
+  return out
+}
+
+// the last error of `database`; the caller holds its mutex
+fn last_error(database: Ptr<UInt8>) -> Error {
+  unsafe {
+    let code = sqlite3_extended_errcode(database).to_int()
+    return Error { kind: kind_of(code), code: code, message: library_text(sqlite3_errmsg(database)) }
+  }
+}
+
+fn pointer(s: view String) -> Ptr<UInt8> {
+  unsafe { return Ptr<UInt8>.from_addr(s.raw_addr()) }
+}
+
+// `s` with a NUL at its end (so the address is never null); the NUL is not counted in any size passed on
+fn terminated(s: view String) -> String {
+  var out = String.new()
+  out.push_str(s)
+  out.push_byte(0)
+  return out
+}
+
+fn has_nul(s: view String) -> Bool {
+  for i in 0..s.len() { if s.byte(i) == 0 { return true } }
+  return false
+}
+
+// ───────────────────────── values ─────────────────────────
+
+/// A value of a parameter or a column. `Text` and `Blob` hold bytes in a String.
+pub enum Value {
+  Null,
+  Int(Int),
+  Float(Float),
+  Text(String),
+  Blob(String),
+}
+
+derive Clone for Value
+
+pub fn null() -> Value { return Value.Null }
+
+pub fn int(n: Int) -> Value { return Value.Int(n) }
+
+pub fn float(x: Float) -> Value { return Value.Float(x) }
+
+pub fn text(s: view String) -> Value {
+  var out = String.new()
+  out.push_str(s)
+  return Value.Text(move out)
+}
+
+pub fn blob(bytes: view String) -> Value {
+  var out = String.new()
+  out.push_str(bytes)
+  return Value.Blob(move out)
+}
+
+/// The values of the `?` parameters (in order) and the `:name` parameters of one statement.
+pub struct Args { positional: List<Value>, names: List<String>, named: List<Value> }
+
+pub fn args() -> Args {
+  return Args { positional: List<Value>.new(), names: List<String>.new(), named: List<Value>.new() }
+}
+
+impl Args {
+  /// The value of the next `?`.
+  fn add(mut self, v: Value) { self.positional.push(move v) }
+
+  /// The value of `:name` (give the name without the colon).
+  fn set(mut self, name: view String, v: Value) {
+    for i in 0..self.names.len() {
+      if self.names.at(i).eq(name) {
+        self.named.set(i, move v)
+        return
+      }
+    }
+    self.names.push(name.clone())
+    self.named.push(move v)
+  }
+}
+
+/// The result of a query, read whole.
+pub struct Rows { columns: List<String>, rows: List<List<Value>> }
+
+impl Rows {
+  fn len(view self) -> Int { return self.rows.len() }
+
+  fn column_count(view self) -> Int { return self.columns.len() }
+
+  /// The name of a column, or "" outside the result.
+  fn column_name(view self, column: Int) -> String {
+    if column < 0 || column >= self.columns.len() { return String.new() }
+    return self.columns.at(column).clone()
+  }
+
+  /// A copy of the value; `Null` outside the result.
+  fn value(view self, row: Int, column: Int) -> Value {
+    if row < 0 || row >= self.rows.len() || column < 0 || column >= self.columns.len() { return Value.Null }
+    return self.rows.at(row).at(column).clone()
+  }
+
+  fn is_null(view self, row: Int, column: Int) -> Bool {
+    match self.value(row, column) {
+      Null => { return true }
+      _ => { return false }
+    }
+  }
+
+  /// The integer, or 0 when the value is not an integer.
+  fn get_int(view self, row: Int, column: Int) -> Int {
+    match self.value(row, column) {
+      Int(n) => { return n }
+      _ => { return 0 }
+    }
+  }
+
+  fn get_float(view self, row: Int, column: Int) -> Float {
+    match self.value(row, column) {
+      Float(x) => { return x }
+      Int(n) => { return n.to_float() }
+      _ => { return 0.0 }
+    }
+  }
+
+  /// The text or the bytes of a blob; numbers written out; "NULL" for NULL.
+  fn get_text(view self, row: Int, column: Int) -> String {
+    match self.value(row, column) {
+      Null => { return String.from("NULL") }
+      Int(n) => { return "{n}" }
+      Float(x) => { return "{x}" }
+      Text(s) => { return s.clone() }
+      Blob(b) => { return b.clone() }
+    }
+  }
+}
+
+// ───────────────────────── connections ─────────────────────────
+
+const OPEN_READ_ONLY: Int = 1
+const OPEN_READ_WRITE_CREATE: Int = 6
+const OPEN_FULL_MUTEX: Int = 65536
+const LIMIT_LENGTH: Int = 0
+const MAX_VALUE: Int = 67108864
+const MAX_SQL: Int = 16777216
+const DEFAULT_MAX_ROWS: Int = 1000000
+const MAX_RESULT_BYTES: Int = 268435456
+const BUSY_MS: Int = 5000
+
+/// An open database. Dropping it closes it.
+pub struct Database {
+  handle: Ptr<UInt8>,
+  /// the most rows one statement may produce
+  max_rows: Int,
+}
+
+/// A prepared statement, to run many times with other parameters. It keeps its connection usable until it is dropped.
+pub struct Statement { handle: Ptr<UInt8>, max_rows: Int }
+
+impl Drop for Database {
+  fn drop(mut self) {
+    // with statements still alive the library closes the connection when the last one is finalized
+    if !self.handle.is_null() { unsafe { let _closed = sqlite3_close_v2(self.handle) } }
+  }
+}
+
+impl Drop for Statement {
+  fn drop(mut self) {
+    if !self.handle.is_null() { unsafe { let _finalized = sqlite3_finalize(self.handle) } }
+  }
+}
+
+fn open_flags(file: view String, flags: Int) -> Result<Database, Error> {
+  if file.len() == 0 { return Err(refuse(ErrorKind.CantOpen, "the file name is empty (use \":memory:\" for a database in memory)")) }
+  if has_nul(file) { return Err(refuse(ErrorKind.CantOpen, "the file name contains a NUL byte")) }
+  // a library built to read URIs must take "file:.." as the name of a file, too
+  var name = String.new()
+  if file.starts_with("file:") { name.push_str("./") }
+  name.push_str(file)
+  name.push_byte(0)
+  unsafe {
+    if sqlite3_threadsafe() == 0i32 { return Err(refuse(ErrorKind.Other, "the system library was built without thread safety")) }
+    let slot = Ptr<Ptr<UInt8>>.alloc(1)
+    slot.write(Ptr<UInt8>.null())
+    let code = sqlite3_open_v2(pointer(name), slot, (flags + OPEN_FULL_MUTEX).to_int32(), Ptr<UInt8>.null()).to_int()
+    let handle = slot.read()
+    slot.free()
+    // the handle is owned from here on: an early return closes it
+    var db = Database { handle: handle, max_rows: DEFAULT_MAX_ROWS }
+    if handle.is_null() { return Err(refuse(ErrorKind.Other, "out of memory")) }
+    if code != 0 { return Err(last_error(handle)) }
+    let _extended = sqlite3_extended_result_codes(handle, 1i32)
+    let _busy = sqlite3_busy_timeout(handle, BUSY_MS.to_int32())
+    let _limit = sqlite3_limit(handle, LIMIT_LENGTH.to_int32(), MAX_VALUE.to_int32())
+    // the schema of a file from elsewhere must not call functions on its own, and its pages are checked as read
+    db.execute("PRAGMA trusted_schema = OFF")?
+    db.execute("PRAGMA cell_size_check = ON")?
+    return Ok(move db)
+  }
+}
+
+/// Open `file`, creating it when it does not exist. ":memory:" is a new database in memory.
+pub fn open(file: view String) -> Result<Database, Error> {
+  return open_flags(file, OPEN_READ_WRITE_CREATE)
+}
+
+/// Open an existing file for reading only.
+pub fn open_read_only(file: view String) -> Result<Database, Error> {
+  return open_flags(file, OPEN_READ_ONLY)
+}
+
+impl Database {
+  /// Run one statement without parameters; the number of rows it changed.
+  fn execute(mut self, sql: view String) -> Result<Int, Error> {
+    let none = args()
+    return self.execute_with(sql, none)
+  }
+
+  fn execute_with(mut self, sql: view String, a: view Args) -> Result<Int, Error> {
+    var statement = self.prepare(sql)?
+    return statement.execute(a)
+  }
+
+  fn query(mut self, sql: view String) -> Result<Rows, Error> {
+    let none = args()
+    return self.query_with(sql, none)
+  }
+
+  fn query_with(mut self, sql: view String, a: view Args) -> Result<Rows, Error> {
+    var statement = self.prepare(sql)?
+    return statement.query(a)
+  }
+
+  /// Compile one statement. Text holding a second statement is refused before anything runs.
+  fn prepare(mut self, sql: view String) -> Result<Statement, Error> {
+    if self.handle.is_null() { return Err(refuse(ErrorKind.Closed, "the database is closed")) }
+    if has_nul(sql) { return Err(refuse(ErrorKind.Sql, "the statement contains a NUL byte")) }
+    if sql.len() > MAX_SQL { return Err(refuse(ErrorKind.Limit, "the statement is longer than {MAX_SQL} bytes")) }
+    let copy = terminated(sql)
+    unsafe {
+      let lock = sqlite3_db_mutex(self.handle)
+      sqlite3_mutex_enter(lock)
+      let made = compile(self.handle, copy, self.max_rows)
+      sqlite3_mutex_leave(lock)
+      return made
+    }
+  }
+
+  /// How long a statement waits for another connection's lock before `Busy` (5000 ms at first; 0: not at all).
+  fn set_busy_timeout(mut self, ms: Int) {
+    if self.handle.is_null() { return }
+    var wait = ms
+    if wait < 0 { wait = 0 }
+    if wait > 2147483647 { wait = 2147483647 }
+    unsafe { let _set = sqlite3_busy_timeout(self.handle, wait.to_int32()) }
+  }
+
+  /// The most rows one statement may produce (1000000 at first), for the statements prepared from now on.
+  fn set_max_rows(mut self, rows: Int) { self.max_rows = rows }
+
+  /// The row id of the last insert, 0 when there has been none.
+  fn last_insert_id(view self) -> Int {
+    if self.handle.is_null() { return 0 }
+    unsafe { return sqlite3_last_insert_rowid(self.handle) }
+  }
+
+  fn in_transaction(view self) -> Bool {
+    if self.handle.is_null() { return false }
+    unsafe { return sqlite3_get_autocommit(self.handle) == 0i32 }
+  }
+
+  /// Close now, rolling back an open transaction. With statements still alive it is `Busy` and stays open.
+  fn close(mut self) -> Result<Int, Error> {
+    if self.handle.is_null() { return Ok(0) }
+    unsafe {
+      if sqlite3_close(self.handle) != 0i32 { return Err(last_error(self.handle)) }
+    }
+    self.handle = Ptr<UInt8>.null()
+    return Ok(0)
+  }
+}
+
+// the statement of `copy` (NUL-terminated); the caller holds the mutex of `database`
+fn compile(database: Ptr<UInt8>, copy: view String, max_rows: Int) -> Result<Statement, Error> {
+  unsafe {
+    let slot = Ptr<Ptr<UInt8>>.alloc(1)
+    defer slot.free()
+    let tail = Ptr<Ptr<UInt8>>.alloc(1)
+    defer tail.free()
+    slot.write(Ptr<UInt8>.null())
+    tail.write(Ptr<UInt8>.null())
+    let code = sqlite3_prepare_v2(database, pointer(copy), copy.len().to_int32(), slot, tail)
+    if code != 0i32 { return Err(last_error(database)) }
+    let statement = Statement { handle: slot.read(), max_rows: max_rows }
+    if statement.handle.is_null() { return Err(refuse(ErrorKind.Sql, "no statement to run")) }
+    // what follows may only be blanks and comments, which compile to no statement
+    let rest = tail.read()
+    let left = pointer(copy).addr() + copy.len() - rest.addr()
+    if left > 1 {
+      slot.write(Ptr<UInt8>.null())
+      let more = sqlite3_prepare_v2(database, rest, left.to_int32(), slot, tail)
+      let second = slot.read()
+      if !second.is_null() { let _finalized = sqlite3_finalize(second) }
+      if more != 0i32 || !second.is_null() { return Err(refuse(ErrorKind.Sql, "more than one statement in one call")) }
+    }
+    return Ok(move statement)
+  }
+}
+
+// ───────────────────────── statements ─────────────────────────
+
+fn bind_value(statement: Ptr<UInt8>, index: Int, v: view Value) -> Result<Int, Error> {
+  unsafe {
+    let at = index.to_int32()
+    // SQLITE_TRANSIENT: the library copies the bytes before the call returns
+    let transient = Ptr<UInt8>.from_addr(-1)
+    var code = 0i32
+    match v {
+      Null => { code = sqlite3_bind_null(statement, at) }
+      Int(n) => { code = sqlite3_bind_int64(statement, at, n) }
+      Float(x) => { code = sqlite3_bind_double(statement, at, x) }
+      Text(s) => {
+        if s.len() > MAX_VALUE { return Err(refuse(ErrorKind.Limit, "a value is longer than {MAX_VALUE} bytes")) }
+        let bytes = terminated(s)
+        code = sqlite3_bind_text(statement, at, pointer(bytes), s.len().to_int32(), transient)
+      }
+      Blob(b) => {
+        if b.len() > MAX_VALUE { return Err(refuse(ErrorKind.Limit, "a value is longer than {MAX_VALUE} bytes")) }
+        let bytes = terminated(b)
+        code = sqlite3_bind_blob(statement, at, pointer(bytes), b.len().to_int32(), transient)
+      }
+    }
+    if code != 0i32 { return Err(last_error(sqlite3_db_handle(statement))) }
+    return Ok(0)
+  }
+}
+
+// give every parameter of the statement its value; a value left over is an error too
+fn bind(statement: Ptr<UInt8>, a: view Args) -> Result<Int, Error> {
+  unsafe {
+    let count = sqlite3_bind_parameter_count(statement).to_int()
+    var next = 0
+    var used = List<Bool>.new()
+    for _i in 0..a.names.len() { used.push(false) }
+    for index in 1..count + 1 {
+      let name = library_text(sqlite3_bind_parameter_name(statement, index.to_int32()))
+      if name.len() == 0 {
+        if next >= a.positional.len() { return Err(refuse(ErrorKind.Param, "too few values for the `?` parameters")) }
+        bind_value(statement, index, a.positional.at(next))?
+        next = next + 1
+        continue
+      }
+      if name.byte(0) == 63 { return Err(refuse(ErrorKind.Param, "numbered parameters are not supported: use `?` or `:name`")) }
+      let bare = name.slice(1, name.len())
+      var found = -1
+      for i in 0..a.names.len() { if a.names.at(i).eq(bare) { found = i } }
+      if found < 0 { return Err(refuse(ErrorKind.Param, "no value for the parameter '{name}'")) }
+      used.set(found, true)
+      bind_value(statement, index, a.named.at(found))?
+    }
+    if next != a.positional.len() { return Err(refuse(ErrorKind.Param, "too many values for the `?` parameters")) }
+    for i in 0..used.len() {
+      if !used.at(i) { return Err(refuse(ErrorKind.Param, "the statement has no parameter '{a.names.at(i)}'")) }
+    }
+    return Ok(0)
+  }
+}
+
+fn bytes_at(p: Ptr<UInt8>, size: Int) -> String {
+  var out = String.new()
+  if p.is_null() { return out }
+  unsafe {
+    let from = p.addr()
+    for i in 0..size { out.push_byte(__load8(from + i)) }
+  }
+  return out
+}
+
+// the current row; `size` adds up what the result holds
+fn read_row(statement: Ptr<UInt8>, columns: Int, size: mut Int) -> List<Value> {
+  var row = List<Value>.new()
+  unsafe {
+    for i in 0..columns {
+      let at = i.to_int32()
+      let kind = sqlite3_column_type(statement, at).to_int()
+      size = size + 16
+      if kind == 1 { row.push(Value.Int(sqlite3_column_int64(statement, at))) }
+      else if kind == 2 { row.push(Value.Float(sqlite3_column_double(statement, at))) }
+      else if kind == 3 {
+        let p = sqlite3_column_text(statement, at)
+        let n = sqlite3_column_bytes(statement, at).to_int()
+        size = size + n
+        row.push(Value.Text(bytes_at(p, n)))
+      } else if kind == 4 {
+        let p = sqlite3_column_blob(statement, at)
+        let n = sqlite3_column_bytes(statement, at).to_int()
+        size = size + n
+        row.push(Value.Blob(bytes_at(p, n)))
+      } else { row.push(Value.Null) }
+    }
+  }
+  return move row
+}
+
+// bind and step to the end; the rows are kept when `keep`. The caller holds the mutex of the connection.
+fn step_all(statement: Ptr<UInt8>, a: view Args, max_rows: Int, keep: Bool, out: mut Rows) -> Result<Int, Error> {
+  bind(statement, a)?
+  unsafe {
+    let columns = sqlite3_column_count(statement).to_int()
+    for i in 0..columns { out.columns.push(library_text(sqlite3_column_name(statement, i.to_int32()))) }
+    var count = 0
+    var size = 0
+    while true {
+      let code = sqlite3_step(statement).to_int()
+      if code == 101 { break } // SQLITE_DONE
+      if code != 100 { return Err(last_error(sqlite3_db_handle(statement))) } // SQLITE_ROW
+      count = count + 1
+      if count > max_rows { return Err(refuse(ErrorKind.Limit, "more than {max_rows} rows")) }
+      if keep {
+        out.rows.push(read_row(statement, columns, size))
+        if size > MAX_RESULT_BYTES { return Err(refuse(ErrorKind.Limit, "a result over {MAX_RESULT_BYTES} bytes")) }
+      }
+    }
+    return Ok(0)
+  }
+}
+
+// one run of a statement, leaving it ready for the next: the rows changed
+fn run(statement: Ptr<UInt8>, a: view Args, max_rows: Int, keep: Bool, out: mut Rows) -> Result<Int, Error> {
+  unsafe {
+    let database = sqlite3_db_handle(statement)
+    let lock = sqlite3_db_mutex(database)
+    sqlite3_mutex_enter(lock)
+    let before = sqlite3_total_changes(database)
+    let done = step_all(statement, a, max_rows, keep, out)
+    var changed = 0
+    if sqlite3_total_changes(database) != before { changed = sqlite3_changes(database).to_int() }
+    // releases the locks on the file and the bound copies, whatever happened
+    let _reset = sqlite3_reset(statement)
+    let _cleared = sqlite3_clear_bindings(statement)
+    sqlite3_mutex_leave(lock)
+    (move done)?
+    return Ok(changed)
+  }
+}
+
+impl Statement {
+  /// Run with these parameters; the number of rows changed. Rows the statement produces are discarded.
+  fn execute(mut self, a: view Args) -> Result<Int, Error> {
+    var none = Rows { columns: List<String>.new(), rows: List<List<Value>>.new() }
+    return run(self.handle, a, self.max_rows, false, none)
+  }
+
+  /// Run with these parameters and read every row.
+  fn query(mut self, a: view Args) -> Result<Rows, Error> {
+    var rows = Rows { columns: List<String>.new(), rows: List<List<Value>>.new() }
+    run(self.handle, a, self.max_rows, true, rows)?
+    return Ok(move rows)
+  }
+}

@@ -1,0 +1,88 @@
+// mode: run
+// std.sqlite over the system library: parameters, types, reuse, transactions and closing.
+import std.sqlite
+
+fn show(e: view sqlite.Error) { print("{e}") }
+
+fn work() -> Result<Int, sqlite.Error> {
+  var db = sqlite.open(":memory:")?
+  db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, score REAL, data BLOB)")?
+  var insert = db.prepare("INSERT INTO t (name, score, data) VALUES (?, ?, :data)")?
+  let names = ["ana", "O'Brien", ""]
+  for i in 0..3 {
+    var a = sqlite.args()
+    a.add(sqlite.text(names[i]))
+    a.add(sqlite.float(1.5))
+    var bytes = String.new()
+    bytes.push_byte(0)
+    bytes.push_byte(255)
+    if i == 2 { bytes = String.new() }
+    a.set("data", sqlite.blob(bytes))
+    print(insert.execute(a)?)
+  }
+  print(db.last_insert_id())
+  let rows = db.query("SELECT id, name, score, length(data), typeof(name), typeof(data), NULL AS gone FROM t ORDER BY id;  -- done")?
+  for i in 0..rows.len() {
+    print("{rows.get_int(i, 0)} [{rows.get_text(i, 1)}] {rows.get_float(i, 2)} {rows.get_int(i, 3)} {rows.get_text(i, 4)} {rows.get_text(i, 5)} {rows.is_null(i, 6)}")
+  }
+  print("{rows.column_count()} {rows.column_name(1)} '{rows.column_name(99)}' {rows.is_null(99, 0)}")
+  var big = sqlite.args()
+  big.add(sqlite.int(-9223372036854775807 - 1))
+  big.add(sqlite.null())
+  let same = db.query_with("SELECT ?, ?", big)?
+  print("{same.get_int(0, 0)} {same.is_null(0, 1)}")
+  db.execute("BEGIN")?
+  print(db.in_transaction())
+  print(db.execute("DELETE FROM t")?)
+  db.execute("ROLLBACK")?
+  print(db.in_transaction())
+  print(db.query("SELECT count(*) FROM t")?.get_int(0, 0))
+  print(db.execute("UPDATE t SET score = 0 WHERE id > 1")?)
+  print(db.execute("CREATE TABLE other (x)")?)
+  match db.close() {
+    Ok(_) => { print("closed") }
+    Err(e) => { show(e) }
+  }
+  return Ok(0)
+}
+
+fn busy(db: mut sqlite.Database) -> Result<Int, sqlite.Error> {
+  var one = db.prepare("SELECT 1")?
+  match db.close() {
+    Ok(_) => { print("closed") }
+    Err(e) => { show(e) }
+  }
+  return Ok(0)
+}
+
+// a statement dropped, then the connection: `close` succeeds and later calls are refused
+fn closing() -> Result<Int, sqlite.Error> {
+  var db = sqlite.open(":memory:")?
+  busy(db)?
+  db.close()?
+  db.close()?
+  match db.execute("SELECT 1") {
+    Ok(_) => { print("ran") }
+    Err(e) => { show(e) }
+  }
+  return Ok(0)
+}
+
+// a statement outlives the `Database` that made it
+fn orphan() -> Result<sqlite.Statement, sqlite.Error> {
+  var db = sqlite.open(":memory:")?
+  return db.prepare("SELECT 40 + 2")
+}
+
+fn outlives() -> Result<Int, sqlite.Error> {
+  var st = orphan()?
+  let none = sqlite.args()
+  print(st.query(none)?.get_int(0, 0))
+  return Ok(0)
+}
+
+fn main() {
+  match work() { Ok(_) => {} Err(e) => { show(e) } }
+  match closing() { Ok(_) => {} Err(e) => { show(e) } }
+  match outlives() { Ok(_) => {} Err(e) => { show(e) } }
+}

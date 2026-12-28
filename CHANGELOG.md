@@ -4,6 +4,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- New `std.sqlite` (experimental): SQLite databases through the system's SQLite 3 library, linked only by programs
+  that import it. Parameters are always bound, one call runs one statement, connections and statements close when
+  dropped and errors are `Result`. Not available on Windows, where `build` says so. `std.sql` is unchanged.
+
 - `std.http.server`: a streaming answer takes extra header fields, `out.add_header(name, value)` before `start` or
   `out.start_with(status, content_type, headers)`. Names and values that would split the answer are refused. `start`
   is unchanged.
