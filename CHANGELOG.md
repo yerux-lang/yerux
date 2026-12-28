@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux new --template` pins Yoke, Yawl, Yurt and Yarrow `v1.3.0`, which need Yerux 3.11.0: streams of Yoke and Yawl
+  carry the security headers, and Yurt and Yarrow can keep their data with `std.sqlite`.
+
 ## 3.11.0
 
 - New `std.sqlite` (experimental): SQLite databases through the system's SQLite 3 library, linked only by programs
