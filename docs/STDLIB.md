@@ -786,9 +786,10 @@ Rules that follow from the language and apply to the calls below:
 | `std.args`, `std.cli`, `std.env`, `std.io` | command line, subcommands/flags/help, environment, raw I/O and `IoError` | below, [STDLIB_IO.md](STDLIB_IO.md) |
 | `std.fs`, `std.path`, `std.path_windows`, `std.time` | files and directories, path strings (and the Windows rules for them), `Duration`/clocks/calendar; time zones (experimental) | below, [STDLIB_IO.md](STDLIB_IO.md), [STDLIB_SYSTEM.md](STDLIB_SYSTEM.md), [STDLIB_TIME.md](STDLIB_TIME.md) |
 | `std.process` | run and control child processes, pipes, signals | [STDLIB_PROCESS.md](STDLIB_PROCESS.md) |
-| `std.net`, `std.http` | blocking TCP sockets; small HTTP/1.1 client over them | [NET.md](NET.md), [HTTP.md](HTTP.md) |
+| `std.net`, `std.http` | blocking TCP and UDP sockets, DNS lookup; small HTTP/1.1 client over TCP | [NET.md](NET.md), [HTTP.md](HTTP.md) |
 
 `std.net.read_exact(stream, count)` and `read_until(stream, delimiter, limit)` provide bounded complete reads for protocol framing; the latter retains bytes beyond its delimiter for subsequent complete reads.
+
 | `std.http.server` | HTTP/1.1 server: bounded strict parser, `Request`/`Response`, router with path parameters, typed routes, worker pool, timeouts, ordered stop; multipart, static files, query binding, bearer tokens, JSON errors | [NET.md](NET.md#stdhttpserver) |
 | `std.tls`, `std.https` | Experimental, Linux x86-64: TLS over the system's OpenSSL; HTTPS server and client with verification always on | [TLS.md](TLS.md) |
 | `std.websocket` | WebSocket (RFC 6455): the server end upgraded by `std.http.server` and a `ws://` client | [below](#stdwebsocket) |
@@ -802,6 +803,8 @@ Rules that follow from the language and apply to the calls below:
 | `std.sql` | embedded SQL database in one file (experimental; not the SQLite format) | [STDLIB_SQL.md](STDLIB_SQL.md) |
 | `std.sqlite` | SQLite databases through the system library (experimental; Linux; not on Windows) | [STDLIB_SQLITE.md](STDLIB_SQLITE.md) |
 | `std.archive` | tar and ZIP in memory, with limits against hostile archives (experimental) | [STDLIB_ARCHIVE.md](STDLIB_ARCHIVE.md) |
+
+`std.net.udp_bind`, `udp_send_to`, and `udp_recv_from` provide owned UDP sockets with configurable read and write timeouts. `resolve` and `resolve_timeout` query A and AAAA records through the first nameserver in `/etc/resolv.conf`; `resolve_at` accepts an explicit numeric resolver address for private networks and local tests. See [NET.md](NET.md#stdnet).
 
 ### `std.sql`
 

@@ -1,0 +1,98 @@
+// mode: run
+// Local-only UDP and DNS coverage: no public resolver or internet route is used.
+import std.net
+import std.io
+
+fn fake_dns(server: net.UdpSocket, count: Int) -> Result<Int, io.IoError> {
+  var handled = 0
+  while handled < count {
+    let (query, peer) = net.udp_recv_from(server, 512)?
+    var qend = 12
+    while qend < query.len() && query.byte(qend) != 0 {
+      qend = qend + query.byte(qend) + 1
+    }
+    if qend + 5 > query.len() { return Err(io.custom_error(io.IoErrorKind.InvalidData, "short test DNS query")) }
+    qend = qend + 1
+    let qtype = query.byte(qend) * 256 + query.byte(qend + 1)
+    var answer = String.new()
+    answer.push_byte(query.byte(0))
+    answer.push_byte(query.byte(1))
+    answer.push_byte(129) // response, recursion desired
+    answer.push_byte(128) // recursion available, no error
+    answer.push_byte(0)
+    answer.push_byte(1) // one question
+    answer.push_byte(0)
+    answer.push_byte(1) // one answer
+    for _ in 0..4 { answer.push_byte(0) }
+    for i in 12..qend + 4 { answer.push_byte(query.byte(i)) }
+    answer.push_byte(192)
+    answer.push_byte(12) // compressed owner name points at QNAME
+    answer.push_byte(qtype / 256)
+    answer.push_byte(qtype % 256)
+    answer.push_byte(0)
+    answer.push_byte(1) // IN
+    for _ in 0..4 { answer.push_byte(0) } // TTL
+    if qtype == 1 {
+      answer.push_byte(0)
+      answer.push_byte(4)
+      for b in [127, 0, 0, 42] { answer.push_byte(b) }
+    } else {
+      answer.push_byte(0)
+      answer.push_byte(16)
+      for b in [32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 66] { answer.push_byte(b) }
+    }
+    let sent = net.udp_send_to(server, answer, peer)?
+    handled = handled + 1
+  }
+  return Ok(handled)
+}
+
+fn main() {
+  let receiver = net.udp_bind(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let sender = net.udp_bind(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let receiver_addr = net.udp_local_addr(receiver).unwrap()
+  let sender_addr = net.udp_local_addr(sender).unwrap()
+  net.set_udp_read_timeout(receiver, 100).unwrap()
+  net.set_udp_read_timeout(sender, 100).unwrap()
+  assert_eq(net.udp_send_to(sender, "ping", receiver_addr).unwrap(), 4)
+  let (message, peer) = net.udp_recv_from(receiver, 128).unwrap()
+  assert_eq(message, "ping")
+  assert_eq(peer.port, sender_addr.port)
+  assert_eq(net.udp_send_to(receiver, "pong", peer).unwrap(), 4)
+  let (reply, _) = net.udp_recv_from(sender, 128).unwrap()
+  assert_eq(reply, "pong")
+  match net.udp_recv_from(receiver, 128) {
+    Ok((unexpected, _)) => { print("unexpected datagram {unexpected}") }
+    Err(e) => { print("UDP timeout {e.code == 110}") }
+  }
+  match net.set_udp_read_timeout(receiver, -1) {
+    Ok(_) => { print("negative timeout accepted") }
+    Err(e) => { print("negative timeout rejected {e.kind == io.IoErrorKind.InvalidInput}") }
+  }
+  assert(net.udp_recv_from(receiver, 0).is_err())
+
+  let dns = net.udp_bind(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let dns_addr = net.udp_local_addr(dns).unwrap()
+  assert(net.resolve_at("not a name", 8123, dns_addr, 500).is_err())
+  assert(net.resolve_at("service.test", 8123, dns_addr, 0).is_err())
+  scope {
+    let worker = spawn move || fake_dns(move dns, 2)
+    let answers = net.resolve_at("service.test", 8123, dns_addr, 500).unwrap()
+    assert_eq(answers.len(), 2)
+    var found4 = false
+    var found6 = false
+    for answer in answers {
+      if answer.ip == "127.0.0.42" && answer.port == 8123 { found4 = true }
+      if answer.ip == "2001:0db8:0000:0000:0000:0000:0000:0042" && answer.port == 8123 { found6 = true }
+    }
+    assert(found4 && found6)
+    assert(worker.join().unwrap().is_ok())
+  }
+  let quiet = net.udp_bind(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let quiet_addr = net.udp_local_addr(quiet).unwrap()
+  match net.resolve_at("silent.test", 8123, quiet_addr, 20) {
+    Ok(_) => { print("silent DNS answered") }
+    Err(e) => { print("DNS timeout {e.code == 110}") }
+  }
+  print("UDP loopback and local DNS ok")
+}

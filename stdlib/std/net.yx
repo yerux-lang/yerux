@@ -1,4 +1,4 @@
-// std.net: blocking TCP sockets on Linux (IPv4 and IPv6 literal addresses).
+// std.net: blocking TCP and UDP sockets on Linux (IPv4 and IPv6 literal addresses).
 import std.io
 
 /// A TCP socket address. `ip` must be an IPv4 or IPv6 numeric literal; no DNS lookup is performed.
@@ -9,6 +9,9 @@ pub struct TcpStream { fd: Int, pending: String }
 
 /// An owned listening TCP socket. Dropping it closes the descriptor.
 pub struct TcpListener { fd: Int }
+
+/// An owned UDP socket. Dropping it closes the descriptor.
+pub struct UdpSocket { fd: Int }
 
 impl Drop for TcpStream {
   fn drop(mut self) {
@@ -22,6 +25,12 @@ impl Drop for TcpListener {
   }
 }
 
+impl Drop for UdpSocket {
+  fn drop(mut self) {
+    drop_fd(self.fd)
+  }
+}
+
 impl TcpStream {
   /// The raw descriptor (still owned by the stream).
   fn raw_fd(view self) -> Int { return self.fd }
@@ -29,6 +38,11 @@ impl TcpStream {
 
 impl TcpListener {
   /// The raw descriptor (still owned by the listener).
+  fn raw_fd(view self) -> Int { return self.fd }
+}
+
+impl UdpSocket {
+  /// The raw descriptor (still owned by the socket).
   fn raw_fd(view self) -> Int { return self.fd }
 }
 
@@ -83,14 +97,17 @@ pub fn set_write_timeout(s: view TcpStream, timeout_ms: Int) -> Result<Int, io.I
 }
 
 pub fn address(ip: Text, port: Int) -> Result<SocketAddr, io.IoError> {
+  return address_string(String.from(ip), port)
+}
+
+fn address_string(ip: view String, port: Int) -> Result<SocketAddr, io.IoError> {
   if port < 0 || port > 65535 {
     return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: port out of range"))
   }
-  let s = String.from(ip)
-  if !valid_literal(s) {
+  if !valid_literal(ip) {
     return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: expected IPv4 or IPv6 literal"))
   }
-  return Ok(SocketAddr { ip: move s, port: port })
+  return Ok(SocketAddr { ip: String.from(ip), port: port })
 }
 
 fn valid_literal(s: view String) -> Bool {
@@ -233,6 +250,103 @@ pub fn listen(a: view SocketAddr) -> Result<TcpListener, io.IoError> {
   let r = __syscall(50, fd, 4096, 0, 0, 0, 0)
   if r < 0 { return Err(io.os_error("listen", a.ip, 0 - r)) }
   return Ok(move listener)
+}
+
+/// Bind an IPv4 or IPv6 UDP socket. Use port zero to ask the system for an available port.
+pub fn udp_bind(a: view SocketAddr) -> Result<UdpSocket, io.IoError> {
+  let sa = __alloc(32)
+  defer __free(sa)
+  let n = sockaddr(a, sa)
+  if n < 0 { return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: invalid address literal")) }
+  let fd = __syscall(41, __load8(sa), 2, 0, 0, 0, 0)
+  if fd < 0 { return Err(io.os_error("socket", a.ip, 0 - fd)) }
+  let socket = UdpSocket { fd: fd }
+  let yes = __alloc(8)
+  __store64(yes, 1)
+  let reuse = __syscall(54, fd, 1, 2, yes, 4, 0) // SOL_SOCKET, SO_REUSEADDR
+  __free(yes)
+  if reuse < 0 { return Err(io.os_error("setsockopt", a.ip, 0 - reuse)) }
+  let bound = __syscall(49, fd, sa, n, 0, 0, 0)
+  if bound < 0 { return Err(io.os_error("bind", a.ip, 0 - bound)) }
+  let defaults = set_default_timeouts(fd)?
+  return Ok(move socket)
+}
+
+/// Set the receive timeout in milliseconds. Zero disables it.
+pub fn set_udp_read_timeout(s: view UdpSocket, timeout_ms: Int) -> Result<Int, io.IoError> {
+  return set_timeout(s.fd, 20, timeout_ms)
+}
+
+/// Set the send timeout in milliseconds. Zero disables it.
+pub fn set_udp_write_timeout(s: view UdpSocket, timeout_ms: Int) -> Result<Int, io.IoError> {
+  return set_timeout(s.fd, 21, timeout_ms)
+}
+
+/// Query the local address of a bound UDP socket.
+pub fn udp_local_addr(s: view UdpSocket) -> Result<SocketAddr, io.IoError> {
+  return endpoint(s.fd, false)
+}
+
+/// Send one UDP datagram. Datagrams are sent atomically or the call returns an error.
+pub fn udp_send_to(s: view UdpSocket, data: view String, a: view SocketAddr) -> Result<Int, io.IoError> {
+  let sa = __alloc(32)
+  defer __free(sa)
+  let size = sockaddr(a, sa)
+  if size < 0 { return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: invalid address literal")) }
+  var n = __syscall(44, s.fd, data.raw_addr(), data.len(), 0, sa, size)
+  while n == -4 { n = __syscall(44, s.fd, data.raw_addr(), data.len(), 0, sa, size) }
+  if n < 0 { return Err(socket_io_error("sendto", n)) }
+  if n != data.len() { return Err(io.custom_error(io.IoErrorKind.Other, "net: partial UDP datagram write")) }
+  return Ok(n)
+}
+
+/// Receive one UDP datagram and its sender. `limit` must be 1..65507; excess bytes are discarded.
+pub fn udp_recv_from(s: view UdpSocket, limit: Int) -> Result<(String, SocketAddr), io.IoError> {
+  if limit < 1 || limit > 65507 {
+    return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: UDP receive limit must be 1..65507"))
+  }
+  let p = __alloc(limit)
+  defer __free(p)
+  let sa = __alloc(40)
+  defer __free(sa)
+  let len = sa + 32
+  __store64(len, 32)
+  var n = __syscall(45, s.fd, p, limit, 0, sa, len)
+  while n == -4 { n = __syscall(45, s.fd, p, limit, 0, sa, len) }
+  if n < 0 { return Err(socket_io_error("recvfrom", n)) }
+  let size = __load64(len)
+  if size < 4 || size > 32 { return Err(io.custom_error(io.IoErrorKind.InvalidData, "net: invalid UDP sender address")) }
+  let port = __load8(sa + 2) * 256 + __load8(sa + 3)
+  let family = __load8(sa) + __load8(sa + 1) * 256
+  var ip = String.new()
+  if family == 2 && size >= 16 {
+    for i in 0..4 {
+      if i > 0 { ip.push_str(".") }
+      ip.push_int(__load8(sa + 4 + i))
+    }
+  } else if family == 10 && size >= 28 {
+    let hex = "0123456789abcdef"
+    for i in 0..8 {
+      if i > 0 { ip.push_str(":") }
+      for j in 0..2 {
+        let b = __load8(sa + 8 + 2 * i + j)
+        let hi = b / 16
+        let lo = b % 16
+        ip.push_slice(hex, hi, hi + 1)
+        ip.push_slice(hex, lo, lo + 1)
+      }
+    }
+  } else {
+    return Err(io.custom_error(io.IoErrorKind.InvalidData, "net: unsupported UDP sender address"))
+  }
+  var data = String.new()
+  data.push_raw(p, n)
+  return Ok((move data, SocketAddr { ip: move ip, port: port }))
+}
+
+/// Close a UDP socket, consuming it and reporting the result of close(2).
+pub fn close_udp(s: UdpSocket) -> Result<Int, io.IoError> {
+  return close_result(s.fd)
 }
 
 /// Set how long `accept` waits for a connection, in milliseconds (default 5000); on expiry it fails with a timeout
@@ -459,4 +573,217 @@ pub fn close_stream(s: TcpStream) -> Result<Int, io.IoError> {
 /// Close a listener, consuming it and reporting the result of close(2).
 pub fn close_listener(l: TcpListener) -> Result<Int, io.IoError> {
   return close_result(l.fd)
+}
+
+fn dns_error(message: Text) -> io.IoError {
+  return io.custom_error(io.IoErrorKind.InvalidData, message)
+}
+
+fn dns_u16(packet: view String, at: Int) -> Int {
+  return packet.byte(at) * 256 + packet.byte(at + 1)
+}
+
+fn dns_put_u16(packet: mut String, value: Int) {
+  packet.push_byte(value / 256)
+  packet.push_byte(value % 256)
+}
+
+fn dns_query_packet(host: view String, qtype: Int, id: Int) -> Result<String, io.IoError> {
+  var end = host.len()
+  if end > 0 && host.byte(end - 1) == 46 { end = end - 1 }
+  if end < 1 || end > 253 {
+    return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: DNS name must contain 1..253 ASCII bytes"))
+  }
+  var packet = String.new()
+  dns_put_u16(packet, id)
+  dns_put_u16(packet, 256) // recursion desired
+  dns_put_u16(packet, 1)
+  dns_put_u16(packet, 0)
+  dns_put_u16(packet, 0)
+  dns_put_u16(packet, 0)
+  var start = 0
+  var i = 0
+  while i <= end {
+    if i == end || host.byte(i) == 46 {
+      let length = i - start
+      if length < 1 || length > 63 {
+        return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: DNS labels must contain 1..63 bytes"))
+      }
+      packet.push_byte(length)
+      for k in start..i {
+        let c = host.byte(k)
+        if c < 33 || c > 126 {
+          return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: DNS name must use printable ASCII labels"))
+        }
+        packet.push_byte(c)
+      }
+      start = i + 1
+    }
+    i = i + 1
+  }
+  packet.push_byte(0)
+  dns_put_u16(packet, qtype)
+  dns_put_u16(packet, 1) // IN
+  return Ok(move packet)
+}
+
+// Return the first byte after a DNS name. Compression pointers occupy two bytes and terminate the name.
+fn dns_skip_name(packet: view String, start: Int) -> Int {
+  var at = start
+  while at < packet.len() {
+    let length = packet.byte(at)
+    if length == 0 { return at + 1 }
+    if length >= 192 { return if at + 1 < packet.len() { at + 2 } else { -1 } }
+    if length >= 64 || at + 1 + length > packet.len() { return -1 }
+    at = at + length + 1
+  }
+  return -1
+}
+
+fn dns_record_ip(packet: view String, data: Int, length: Int, qtype: Int) -> String {
+  var ip = String.new()
+  if qtype == 1 && length == 4 {
+    for i in 0..4 {
+      if i > 0 { ip.push_str(".") }
+      ip.push_int(packet.byte(data + i))
+    }
+    return move ip
+  }
+  if qtype == 28 && length == 16 {
+    let hex = "0123456789abcdef"
+    for i in 0..8 {
+      if i > 0 { ip.push_str(":") }
+      let value = packet.byte(data + i * 2) * 256 + packet.byte(data + i * 2 + 1)
+      for place in [4096, 256, 16, 1] {
+        let digit = (value / place) % 16
+        ip.push_slice(hex, digit, digit + 1)
+      }
+    }
+    return move ip
+  }
+  return move ip
+}
+
+fn same_address(left: view SocketAddr, right: view SocketAddr) -> Bool {
+  let a = __alloc(32)
+  defer __free(a)
+  let b = __alloc(32)
+  defer __free(b)
+  let an = sockaddr(left, a)
+  let bn = sockaddr(right, b)
+  if an < 0 || an != bn { return false }
+  var i = 0
+  while i < an {
+    if __load8(a + i) != __load8(b + i) { return false }
+    i = i + 1
+  }
+  return true
+}
+
+fn dns_read_answers(packet: view String, id: Int, qtype: Int, port: Int) -> Result<List<SocketAddr>, io.IoError> {
+  if packet.len() < 12 || dns_u16(packet, 0) != id || packet.byte(2) < 128 {
+    return Err(dns_error("net: malformed DNS response header"))
+  }
+  if (packet.byte(2) / 2) % 2 == 1 {
+    return Err(dns_error("net: DNS response was truncated"))
+  }
+  if packet.byte(3) % 16 == 3 {
+    return Err(io.custom_error(io.IoErrorKind.NotFound, "net: DNS name does not exist"))
+  }
+  if packet.byte(3) % 16 != 0 {
+    return Err(dns_error("net: DNS server returned an error"))
+  }
+  let questions = dns_u16(packet, 4)
+  let answers = dns_u16(packet, 6)
+  if questions != 1 { return Err(dns_error("net: DNS response must contain one question")) }
+  var at = 12
+  for _ in 0..questions {
+    at = dns_skip_name(packet, at)
+    if at < 0 || at + 4 > packet.len() { return Err(dns_error("net: malformed DNS question")) }
+    if dns_u16(packet, at) != qtype || dns_u16(packet, at + 2) != 1 {
+      return Err(dns_error("net: DNS response question does not match"))
+    }
+    at = at + 4
+  }
+  var out = List<SocketAddr>.new()
+  for _ in 0..answers {
+    at = dns_skip_name(packet, at)
+    if at < 0 || at + 10 > packet.len() { return Err(dns_error("net: malformed DNS answer")) }
+    let kind = dns_u16(packet, at)
+    let class = dns_u16(packet, at + 2)
+    let length = dns_u16(packet, at + 8)
+    let data = at + 10
+    if data + length > packet.len() { return Err(dns_error("net: DNS answer exceeds packet")) }
+    if kind == qtype && class == 1 && ((qtype == 1 && length == 4) || (qtype == 28 && length == 16)) {
+      let ip = dns_record_ip(packet, data, length, qtype)
+      out.push(SocketAddr { ip: move ip, port: port })
+    }
+    at = data + length
+  }
+  return Ok(move out)
+}
+
+fn dns_exchange(socket: view UdpSocket, host: view String, port: Int, server: view SocketAddr,
+    qtype: Int) -> Result<List<SocketAddr>, io.IoError> {
+  let id = io.monotonic_ns() % 65536
+  let query = dns_query_packet(host, qtype, id)?
+  let sent = udp_send_to(socket, query, server)?
+  let (answer, peer) = udp_recv_from(socket, 65507)?
+  if !same_address(peer, server) {
+    return Err(dns_error("net: DNS response came from a different server"))
+  }
+  return dns_read_answers(answer, id, qtype, port)
+}
+
+/// Resolve a DNS name using the first `nameserver` in `/etc/resolv.conf`; each query has a five-second timeout.
+pub fn resolve(host: Text, port: Int) -> Result<List<SocketAddr>, io.IoError> {
+  return resolve_timeout(host, port, DEFAULT_TIMEOUT_MS)
+}
+
+/// Resolve A and AAAA records using the configured DNS server, with a per-query timeout in milliseconds.
+pub fn resolve_timeout(host: Text, port: Int, timeout_ms: Int) -> Result<List<SocketAddr>, io.IoError> {
+  if port < 0 || port > 65535 {
+    return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: port out of range"))
+  }
+  if timeout_ms < 1 || timeout_ms > 60000 {
+    return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: DNS timeout must be 1..60000 milliseconds"))
+  }
+  let config_path = String.from("/etc/resolv.conf")
+  let config = io.read_file(config_path)?
+  var server_ip = String.new()
+  for raw in config.split("\n") {
+    var end = raw.find("#")
+    if end < 0 { end = raw.len() }
+    let line = raw.slice(0, end).trim()
+    if line.starts_with("nameserver ") {
+      server_ip = String.from(line.slice(11, line.len()).trim())
+      break
+    }
+  }
+  if server_ip.is_empty() {
+    return Err(io.custom_error(io.IoErrorKind.NotFound, "net: no DNS nameserver in /etc/resolv.conf"))
+  }
+  let server = address_string(server_ip, 53)?
+  return resolve_at(host, port, server, timeout_ms)
+}
+
+/// Resolve a name against `server`, which permits an application supplied resolver and local deterministic tests.
+pub fn resolve_at(host: Text, port: Int, server: view SocketAddr, timeout_ms: Int) -> Result<List<SocketAddr>, io.IoError> {
+  if port < 0 || port > 65535 {
+    return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: port out of range"))
+  }
+  if timeout_ms < 1 || timeout_ms > 60000 {
+    return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: DNS timeout must be 1..60000 milliseconds"))
+  }
+  let wildcard = if server.ip.find(":") >= 0 { address("::", 0)? } else { address("0.0.0.0", 0)? }
+  let socket = udp_bind(wildcard)?
+  let read_timeout = set_udp_read_timeout(socket, timeout_ms)?
+  let write_timeout = set_udp_write_timeout(socket, timeout_ms)?
+  let name = String.from(host)
+  let mut4 = dns_exchange(socket, name, port, server, 1)?
+  let mut6 = dns_exchange(socket, name, port, server, 28)?
+  var out = move mut4
+  for addr in mut6 { out.push(move addr) }
+  if out.is_empty() { return Err(io.custom_error(io.IoErrorKind.NotFound, "net: DNS name has no A or AAAA records")) }
+  return Ok(move out)
 }
