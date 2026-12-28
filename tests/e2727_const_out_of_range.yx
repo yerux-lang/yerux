@@ -1,0 +1,45 @@
+// mode: check-error
+// A constant that leaves the range of its type is an error, for every width, signed or not, and every operation.
+const D0: UInt8 = 200u8 + 100u8
+const D1: UInt8 = 200 + 100
+const D2 = 200u8 + 100u8
+const D3: UInt8 = 0u8 - 1u8
+const D4: UInt8 = 16u8 * 16u8
+const D5: UInt16 = 65535u16 + 1u16
+const D6: UInt16 = 256u16 * 256u16
+const D7: UInt32 = 4294967295u32 + 1u32
+const D8: UInt32 = 65536u32 * 65536u32
+const D9: UInt32 = 4294967295u32 * 4294967295u32
+const D10: UInt64 = 18446744073709551615u64 + 1u64
+const D11: UInt64 = 0u64 - 1u64
+const D12: UInt64 = 4294967296u64 * 4294967296u64
+const D13: Int8 = 127i8 + 1i8
+const D14: Int8 = -128i8 - 1i8
+const D15: Int8 = 64i8 * 2i8
+const D16: Int8 = -128i8 / -1i8
+const M17: Int8 = -128i8
+const D17: Int8 = -M17
+const D18: Int16 = 32767i16 + 1i16
+const D19: Int16 = -200i16 * 200i16
+const D20: Int32 = 2147483647i32 + 1i32
+const D21: Int32 = -2147483648i32 - 1i32
+const D22: Int = 9223372036854775807 + 1
+const D23: Int = -9223372036854775807 - 2
+const D24: Int = 4611686018427387904 * 2
+const M25: Int = -9223372036854775807 - 1
+const D25: Int = M25 / -1
+const M26: Int = -9223372036854775807 - 1
+const D26: Int = -M26
+const D27: Int = 9223372036854775807i64 + 1i64
+const D28: UInt8 = 1u8 / 0u8
+const D29: UInt64 = 5u64 % 0u64
+const D30: Bool = 200u8 + 100u8 > 1u8
+const D31: Bool = false && 200u8 + 100u8 > 1u8
+const D32: UInt8 = 100u8 + 100u8 + 100u8 - 100u8
+const A33: UInt8 = 200u8
+const D33: UInt8 = A33 + A33
+const D34: Int<0..10> = 5 + 7
+const D35: Int<0..10> = 2 - 3
+const Long: Int = 9223372036854775807 * 2
+fn first(a: view [Int; Long]) -> Int { return a[0] }
+fn main() {}

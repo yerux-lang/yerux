@@ -1,0 +1,20 @@
+error: type fn(Int) -> Int has no method 'clone'
+ --> tests/e2728_generic_nested_without_show.yx:8:1
+  |
+8 | derive Clone for F
+  | ^^^^^^
+  = help: only a `shared fn` can be cloned
+
+error: type W<W<P>> has no method 'show'
+  --> tests/e2728_generic_nested_without_show.yx:12:9
+   |
+12 |   print(w.show())
+   |         ^^^^^^^^
+   = 'show' needs A: Show, but W<P> does not implement Show
+   = help: add `impl Show for W<P> { .. }`
+
+error: cannot clone (Int, fn(Int) -> Int): only a `shared fn` can be cloned
+  --> tests/e2728_generic_nested_without_show.yx:14:11
+   |
+14 |   let u = t.clone()
+   |           ^^^^^^^^^

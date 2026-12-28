@@ -4,6 +4,14 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- A `const` that leaves the range of its type is now an error in `check`, for every width, signed or not, and every
+  operation. Before, `const D: UInt8 = 200u8 + 100u8` built and printed 300. Valid `UInt64` constants near the top of
+  the range no longer stop the compiler, and `const D: Int = -M` of the smallest `Int` is an error instead of a
+  compiler panic.
+
+- `derive Clone` takes tuple fields, and a generic type nested in itself (`W<W<Int>>`) has the `show` of its generic
+  `impl`; both were rejected.
+
 - `T.name(..)` on a type parameter calls a method without `self` of one of its bounds. Before, `check` typed it as
   unknown, accepting even methods that do not exist, and `build` stopped with `lower: unsupported`.
 
