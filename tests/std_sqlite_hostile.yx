@@ -1,0 +1,141 @@
+// mode: run
+// std.sqlite with hostile input: injection attempts stay data, malformed calls and files give errors.
+import std.fs
+import std.sqlite
+
+fn kind(e: view sqlite.Error) -> Text {
+  match e.kind {
+    Sql => { return "Sql" }
+    Param => { return "Param" }
+    Constraint => { return "Constraint" }
+    Busy => { return "Busy" }
+    ReadOnly => { return "ReadOnly" }
+    CantOpen => { return "CantOpen" }
+    Io => { return "Io" }
+    Corrupt => { return "Corrupt" }
+    Limit => { return "Limit" }
+    Closed => { return "Closed" }
+    Other => { return "Other" }
+  }
+}
+
+fn attempt(db: mut sqlite.Database, sql: view String, a: view sqlite.Args) {
+  match db.execute_with(sql, a) {
+    Ok(n) => { print("ok {n}") }
+    Err(e) => { print("{kind(e)}: {e}") }
+  }
+}
+
+fn plain(db: mut sqlite.Database, sql: view String) {
+  let none = sqlite.args()
+  attempt(db, sql, none)
+}
+
+fn opened(name: view String) {
+  match sqlite.open(name) {
+    Ok(_) => { print("opened") }
+    Err(e) => { print("{kind(e)}") }
+  }
+}
+
+fn count(db: mut sqlite.Database) -> Int {
+  match db.query("SELECT count(*) FROM users") {
+    Ok(rows) => { return rows.get_int(0, 0) }
+    Err(_) => { return -1 }
+  }
+}
+
+fn attacks() -> Result<Int, sqlite.Error> {
+  var db = sqlite.open(":memory:")?
+  db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)")?
+  let hostile = ["x'); DROP TABLE users; --", "' OR '1'='1", "; DELETE FROM users", "?1 :name $v @w %s \\"]
+  for i in 0..4 {
+    var a = sqlite.args()
+    a.add(sqlite.text(hostile[i]))
+    attempt(db, "INSERT INTO users (name) VALUES (?)", a)
+  }
+  var nul = String.from("a")
+  nul.push_byte(0)
+  nul.push_str("b")
+  var a = sqlite.args()
+  a.add(sqlite.text(nul))
+  attempt(db, "INSERT INTO users (name) VALUES (?)", a)
+  let kept = db.query_with("SELECT length(CAST(name AS BLOB)), name FROM users WHERE name = ?", a)?
+  print("{kept.get_int(0, 0)} {kept.get_text(0, 1).len()}")
+  attempt(db, "INSERT INTO users (name) VALUES (?)", a)
+  // a second statement never runs, not even the first
+  plain(db, "DELETE FROM users; DROP TABLE users")
+  plain(db, "SELECT 1;;")
+  plain(db, "DELETE FROM users; garbage (")
+  print(count(db))
+  var sneaky = String.from("SELECT 1")
+  sneaky.push_byte(0)
+  sneaky.push_str("; DROP TABLE users")
+  plain(db, sneaky)
+  plain(db, "")
+  plain(db, "  -- only a comment")
+  plain(db, "SELEC 1")
+  plain(db, "SELECT * FROM missing")
+  plain(db, "SELECT ?")
+  plain(db, "SELECT ?1")
+  plain(db, "SELECT :who")
+  plain(db, "INSERT INTO users (name) VALUES (NULL)")
+  var extra = sqlite.args()
+  extra.add(sqlite.int(1))
+  attempt(db, "SELECT 1", extra)
+  var unknown = sqlite.args()
+  unknown.set("nobody", sqlite.int(1))
+  attempt(db, "SELECT 1", unknown)
+  plain(db, "SELECT load_extension('x')")
+  plain(db, "SELECT zeroblob(100000000)")
+  db.set_max_rows(1000)
+  plain(db, "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n")
+  print(count(db))
+  return Ok(0)
+}
+
+fn locks(path: view String) -> Result<Int, sqlite.Error> {
+  var writer = sqlite.open(path)?
+  writer.execute("CREATE TABLE t (x INTEGER CHECK (x > 0))")?
+  plain(writer, "INSERT INTO t VALUES (-1)")
+  var other = sqlite.open(path)?
+  other.set_busy_timeout(0)
+  writer.execute("BEGIN IMMEDIATE")?
+  plain(other, "INSERT INTO t VALUES (1)")
+  writer.execute("COMMIT")?
+  plain(other, "INSERT INTO t VALUES (1)")
+  var reader = sqlite.open_read_only(path)?
+  plain(reader, "DELETE FROM t")
+  print(reader.query("SELECT sum(x) FROM t")?.get_int(0, 0))
+  return Ok(0)
+}
+
+fn files() -> Result<Int, sqlite.Error> {
+  opened("")
+  var bad = String.from("a")
+  bad.push_byte(0)
+  opened(bad)
+  opened("/nonexistent-dir/x.db")
+  let garbage = "build-std-sqlite-garbage.db"
+  var noise = String.new()
+  for i in 0..8192 { noise.push_byte((i * 31 + 7) % 256) }
+  match fs.write(garbage, noise) { Ok(_) => {} Err(_) => { print("cannot write") } }
+  match sqlite.open(garbage) {
+    Ok(db) => {
+      var d = move db
+      plain(d, "SELECT * FROM sqlite_schema")
+    }
+    Err(e) => { print("{kind(e)}: {e}") }
+  }
+  match fs.remove_file(garbage) { Ok(_) => {} Err(_) => {} }
+  let path = "build-std-sqlite.db"
+  match fs.remove_file(path) { Ok(_) => {} Err(_) => {} }
+  locks(path)?
+  match fs.remove_file(path) { Ok(_) => {} Err(_) => {} }
+  return Ok(0)
+}
+
+fn main() {
+  match attacks() { Ok(_) => {} Err(e) => { print("{e}") } }
+  match files() { Ok(_) => {} Err(e) => { print("{e}") } }
+}

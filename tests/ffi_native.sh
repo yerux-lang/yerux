@@ -60,6 +60,12 @@ if "$Y" build "$TMP/getenv.yx" --target windows -o "$TMP/unsupported" >"$TMP/uns
   exit 1
 fi
 grep -Fq "foreign symbol 'getenv' on the Windows target" "$TMP/unsupported.log"
+# std.sqlite has no Windows form: the build says which module it is
+if "$Y" build "$ROOT/tests/std_sqlite_basic.yx" --target windows -o "$TMP/sqlite.exe" >"$TMP/sqlite.log" 2>&1; then
+  echo "ffi_native: expected Windows to reject std.sqlite" >&2
+  exit 1
+fi
+grep -Fq "std.sqlite is not available on the Windows target" "$TMP/sqlite.log"
 
 [ "$(uname -m)" = x86_64 ] || { echo "ffi_native: skipped the shared-library cases (the fixtures are x86-64)"; exit 0; }
 cp tests/fixtures/libyeruxffi.so "$TMP/libyeruxffi.so"

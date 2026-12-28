@@ -41,7 +41,7 @@ checked=0; skipped=0; failed=0; insns=0; refs=0
 for f in "${progs[@]}"; do
   # The raw static ELF byte scanner below assumes the legacy single-segment
   # no-import image. Dynamic ELF images have ELF/program headers before code.
-  if grep -q 'extern "C"' "$f"; then skipped=$((skipped+1)); continue; fi
+  if grep -qE 'extern "C"|^import std\.sqlite' "$f"; then skipped=$((skipped+1)); continue; fi
   exe="$TMP/bin"
   if ! "$Y" ir "$f" --full >"$TMP/prog.ir" 2>"$TMP/err"; then
     if grep -qE "native backend:|unsupported" "$TMP/err"; then skipped=$((skipped+1)); else

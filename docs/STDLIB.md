@@ -770,7 +770,7 @@ Rules that follow from the language and apply to the calls below:
 - Function arguments are `view fn(..)`: write the closure in place (`|x: view Int| -> Int { return x + 1 }`) or pass a variable holding a function; it may capture local variables.
 - Offsets are byte offsets and always on character boundaries.
 
-**Index** (all 43 modules of `stdlib/std/`; each one is a file of Yerux):
+**Index** (all 44 modules of `stdlib/std/`; each one is a file of Yerux):
 
 | Module | What | Detailed reference |
 |---|---|---|
@@ -800,6 +800,7 @@ Rules that follow from the language and apply to the calls below:
 | `std.kv` | persistent string/int/bool store in one file (atomic updates, single writer) | [STDLIB_KV.md](STDLIB_KV.md) |
 | `std.compress` | gzip (`gzip`/`gunzip`) and run-length encoding (`compress`/`decompress`) | [STDLIB_COMPRESS.md](STDLIB_COMPRESS.md) |
 | `std.sql` | embedded SQL database in one file (experimental; not the SQLite format) | [STDLIB_SQL.md](STDLIB_SQL.md) |
+| `std.sqlite` | SQLite databases through the system library (experimental; Linux; not on Windows) | [STDLIB_SQLITE.md](STDLIB_SQLITE.md) |
 | `std.archive` | tar and ZIP in memory, with limits against hostile archives (experimental) | [STDLIB_ARCHIVE.md](STDLIB_ARCHIVE.md) |
 
 ### `std.sql`
@@ -809,6 +810,12 @@ power cut and bound parameters (`?`, `:name`). `sql.open(path)`, `db.execute_wit
 `db.query_with(statement, args)`; every call returns `Result<_, sql.Error>`. Experimental, Linux only. It uses
 its own file format: **SQLite cannot read it**. SQL accepted, guarantees, limits and format:
 [STDLIB_SQL.md](STDLIB_SQL.md).
+
+### `std.sqlite`
+
+SQLite files through the system's library, linked only by programs that import it. Parameters are always bound, one
+call runs one statement, connections and statements close when dropped and every failure is a `Result`:
+[STDLIB_SQLITE.md](STDLIB_SQLITE.md).
 
 ### `std.validation`
 

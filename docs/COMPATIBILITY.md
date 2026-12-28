@@ -107,6 +107,7 @@ Stable entries freeze public names, signatures and documented behavior for the t
 | `std.caps` (run-time capability values; advisory, not a security boundary) | Experimental | the capability model is not decided; tests/caps_grant.yx, tests/caps_deny.yx; CAPABILITIES.md |
 | `std.kv` | Experimental | the file format is not frozen; single-writer store, docs/STDLIB_KV.md; tests/std_kv.yx |
 | `std.sql` | Experimental | new; API, SQL subset and file format (not SQLite's) may change; Linux and Windows (section 3.4), docs/STDLIB_SQL.md; tests/std_sql_*.yx |
+| `std.sqlite` | Experimental | new; API may change; needs the system's SQLite 3 library; not available on Windows, docs/STDLIB_SQLITE.md; tests/std_sqlite_*.yx |
 | `std.compress` | Stable | gzip and the run-length format of docs/STDLIB_COMPRESS.md (decision 1); tests/std_compress*.yx. The exact compressed bytes of `gzip` are not frozen. `deflate`/`inflate` (raw) are Experimental |
 | `std.archive` | Experimental | new; tar and ZIP, docs/STDLIB_ARCHIVE.md; tests/std_archive.yx, tests/std_archive_hostile.yx |
 | `std.tls`, `std.https` (TLS over the system's OpenSSL; Linux x86-64) | Experimental | new, not reviewed; docs/TLS.md; tests/tls.sh |
@@ -145,6 +146,7 @@ as a whole is **Experimental**.
 | `std.net` TCP, IPv4 and IPv6 | works | raw `__syscall` socket calls of Linux (`ppoll`) are refused |
 | `std.process` | works | no Unix signals (`kill` terminates); programs are Windows programs |
 | `std.sql` | works | the database is locked with `LockFileEx`; the directory is not synced after creating a file, so a new database may be lost in a power cut |
+| `std.sqlite` | not available | `build` says so; use `std.sql` |
 | Raw Linux system calls (`mmap`, `ppoll`, ...) | refused at build time | |
 | FFI | a Universal CRT subset | other symbols and `link` libraries (`libc.so.6`) are refused at build time |
 | `std.config` from files, `std.signature`, `std.x509` | works | |
@@ -373,7 +375,7 @@ corrected text now states).
    Evidence: `tests/e1960_comptime_fn_keyword.yx`, `tests/e1963_comptime_for_keyword.yx`.
 7. **Parallel and step.** *Resolved.* A sequential `for` accepts `step`. `parallel for` rejects it, and the
    Threads section now says so. Evidence: `tests/conf_for_step.yx` (0 3 6 9), `tests/e1961_parallel_for_step.yx`.
-8. **Std module list.** *Resolved.* `stdlib/std/` has 43 modules. The root SPEC records the count, and
+8. **Std module list.** *Resolved.* `stdlib/std/` has 44 modules. The root SPEC records the count, and
    docs/STDLIB.md indexes each module. Evidence:
    `tests/spec_conformance.sh` (item 8 counts the files).
 9. **Generic `impl` for library and user code.** *Resolved.* User types can use generic `impl`, for example
