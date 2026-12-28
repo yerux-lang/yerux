@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+## 3.11.0
+
 - New `std.sqlite` (experimental): SQLite databases through the system's SQLite 3 library, linked only by programs
   that import it. Parameters are always bound, one call runs one statement, connections and statements close when
   dropped and errors are `Result`. Not available on Windows, where `build` says so. `std.sql` is unchanged.
