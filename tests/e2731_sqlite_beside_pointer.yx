@@ -1,0 +1,10 @@
+// mode: check-error
+// a connection may be shared between threads; a pointer of the program's own beside it still may not
+import std.sqlite
+
+struct Holder { db: sqlite.Database, raw: Ptr<UInt8> }
+
+fn main() {
+  var db = sqlite.open(":memory:").unwrap()
+  let shared = Shared.new(Locked.new(Holder { db: move db, raw: Ptr<UInt8>.null() }))
+}

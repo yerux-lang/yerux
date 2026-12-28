@@ -1,0 +1,164 @@
+// mode: run
+// A std.sqlite connection and its statements used from several threads at once.
+import std.sqlite
+
+const WORKERS: Int = 4
+const EACH: Int = 200
+
+// every run holds the connection for its own statement, and its error message is its own
+fn work(db: Shared<Locked<sqlite.Database>>, worker: Int) -> Int {
+  var wrong = 0
+  for i in 0..EACH {
+    let added = db.get().with(|db| {
+      var a = sqlite.args()
+      a.add(sqlite.int(worker))
+      a.add(sqlite.text("w{worker}-{i}"))
+      match db.execute_with("INSERT INTO t (worker, name) VALUES (?, ?)", a) {
+        Ok(n) => { return n }
+        Err(_) => { return 0 }
+      }
+    })
+    if added != 1 { wrong = wrong + 1 }
+    let refused = db.get().with(|db| {
+      var a = sqlite.args()
+      a.add(sqlite.int(worker))
+      a.add(sqlite.text("w{worker}-{i}"))
+      match db.execute_with("INSERT INTO t (worker, name) VALUES (?, ?)", a) {
+        Ok(_) => { return String.new() }
+        Err(e) => { return "{e}" }
+      }
+    })
+    if !refused.eq("sqlite: UNIQUE constraint failed: t.name") { wrong = wrong + 1 }
+  }
+  return wrong
+}
+
+// a statement moved to a thread, running while others use the same connection, and after its `Database` is gone
+fn drive(statement: sqlite.Statement, worker: Int) -> Int {
+  var owned = move statement
+  var wrong = 0
+  for i in 0..EACH {
+    var a = sqlite.args()
+    a.add(sqlite.int(worker))
+    match owned.query(a) {
+      Ok(rows) => {
+        if rows.get_int(0, 0) != EACH || rows.get_int(0, 1) != worker { wrong = wrong + 1 }
+      }
+      Err(_) => { wrong = wrong + 1 }
+    }
+  }
+  return wrong
+}
+
+fn counting(db: mut sqlite.Database) -> Result<sqlite.Statement, sqlite.Error> {
+  return db.prepare("SELECT count(*), max(worker) FROM t WHERE worker = ?")
+}
+
+fn setup() -> Result<sqlite.Database, sqlite.Error> {
+  var db = sqlite.open(":memory:")?
+  db.execute("CREATE TABLE t (worker INTEGER NOT NULL, name TEXT NOT NULL UNIQUE)")?
+  return Ok(move db)
+}
+
+fn run() -> Result<Int, sqlite.Error> {
+  let shared = Shared.new(Locked.new(setup()?))
+  var wrong = 0
+  scope {
+    var writers = List<JoinHandle<Int>>.new()
+    for worker in 0..WORKERS {
+      let mine = shared.clone()
+      writers.push(spawn move { return work(move mine, worker) })
+    }
+    while writers.len() > 0 {
+      let writer = writers.pop()
+      wrong = wrong + writer.join().unwrap()
+    }
+  }
+  print("writers: {wrong} wrong")
+  print(shared.get().with(|db| { return rows_in(db) }))
+
+  scope {
+    var readers = List<JoinHandle<Int>>.new()
+    for worker in 0..WORKERS {
+      let statement = shared.get().with(|db| { return counting(db).ok() })
+      match move statement {
+        Some(statement) => { readers.push(spawn move { return drive(move statement, worker) }) }
+        None => { print("cannot prepare") }
+      }
+    }
+    // the connection goes on being used, and then its `Database` is dropped with the statements still running
+    for i in 0..EACH {
+      if shared.get().with(|db| { return rows_in(db) }) != WORKERS * EACH { wrong = wrong + 1 }
+    }
+    drop_it(move shared)
+    while readers.len() > 0 {
+      let reader = readers.pop()
+      wrong = wrong + reader.join().unwrap()
+    }
+  }
+  print("readers: {wrong} wrong")
+  return Ok(0)
+}
+
+fn drop_it(shared: Shared<Locked<sqlite.Database>>) {}
+
+fn rows_in(db: mut sqlite.Database) -> Int {
+  match db.query("SELECT count(*) FROM t") {
+    Ok(rows) => { return rows.get_int(0, 0) }
+    Err(_) => { return -1 }
+  }
+}
+
+// `close` with a statement alive is `Busy`; once the thread that took it is done, the connection closes
+fn close_across() -> Result<Int, sqlite.Error> {
+  var db = setup()?
+  let statement = db.prepare("SELECT ?, ?")?
+  match db.close() {
+    Ok(_) => {}
+    Err(e) => { print("{e}") }
+  }
+  scope {
+    let other = spawn move { return hold(move statement) }
+    print(other.join().unwrap())
+  }
+  db.close()?
+  print("closed")
+  return Ok(0)
+}
+
+fn hold(statement: sqlite.Statement) -> Int {
+  var owned = move statement
+  var done = 0
+  for i in 0..EACH {
+    var a = sqlite.args()
+    a.add(sqlite.int(i))
+    a.add(sqlite.null())
+    if owned.query(a).is_ok() { done = done + 1 }
+  }
+  return done
+}
+
+// without a `Locked`: several threads may read what the connection knows
+fn peek(db: Shared<sqlite.Database>) -> Int {
+  var seen = 0
+  for i in 0..EACH { if !db.get().in_transaction() && db.get().last_insert_id() == 0 { seen = seen + 1 } }
+  return seen
+}
+
+fn shared_views() -> Result<Int, sqlite.Error> {
+  let db = Shared.new(setup()?)
+  let one = db.clone()
+  let two = db.clone()
+  scope {
+    let a = spawn move { return peek(move one) }
+    let b = spawn move { return peek(move two) }
+    print(a.join().unwrap() + b.join().unwrap())
+  }
+  return Ok(0)
+}
+
+fn main() {
+  match run() { Ok(_) => {} Err(e) => { print("{e}") } }
+  match close_across() { Ok(_) => {} Err(e) => { print("{e}") } }
+  match shared_views() { Ok(_) => {} Err(e) => { print("{e}") } }
+}

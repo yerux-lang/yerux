@@ -4323,6 +4323,10 @@ fn binding_name(types: view Types, tree: view List<ast.AstNode>, id: Int) -> Str
   return ast.name_at(tree, declaration, 0)
 }
 
+// The std structs whose pointer may move between threads: the library behind it locks itself (std.sqlite opens every
+// connection in SQLite's serialized mode). A program cannot build a struct of these names around a pointer of its own.
+fn locked_by_library(name: view String) -> Bool { return listed("std__sqlite__Database std__sqlite__Statement", name) }
+
 fn transferable(types: view Types, ty: view String, visited: mut List<String>) -> Bool {
   let base = type_terms.base(ty)
   if base == "$dyn" || base == "Slice" || base == "JoinHandle" || base == "Ptr" ||
@@ -4336,6 +4340,7 @@ fn transferable(types: view Types, ty: view String, visited: mut List<String>) -
   if shape >= 0 && types.thread_bound.contains(types.shapes.at(shape).name) { return false }
   if shape >= 0 {
     for field in types.shapes.at(shape).fields {
+      if field.ty == "Ptr<UInt8>" && locked_by_library(types.shapes.at(shape).name) { continue }
       if !transferable(types, instantiate(field.ty, types.shapes.at(shape).generics, ty), visited) {
         return false
       }

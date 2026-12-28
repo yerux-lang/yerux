@@ -1,0 +1,11 @@
+error: Shared<Locked<Holder>> cannot contain Locked<Holder> because it is not thread-transferable
+ --> tests/e2731_sqlite_beside_pointer.yx:9:16
+  |
+9 |   let shared = Shared.new(Locked.new(Holder { db: move db, raw: Ptr<UInt8>.null() }))
+  |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: Locked<Holder> cannot contain Holder because it is not thread-transferable
+ --> tests/e2731_sqlite_beside_pointer.yx:9:27
+  |
+9 |   let shared = Shared.new(Locked.new(Holder { db: move db, raw: Ptr<UInt8>.null() }))
+  |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

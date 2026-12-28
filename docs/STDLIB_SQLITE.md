@@ -36,7 +36,7 @@ fn main() {
 | Target | State |
 |---|---|
 | Linux x86-64 | supported; needs `libsqlite3.so.0` where the program runs |
-| Linux AArch64 | builds; not run there yet |
+| Linux AArch64 | supported; its tests run on the AArch64 runner in CI |
 | macOS (Apple Silicon) | builds against `/usr/lib/libsqlite3.dylib`; its tests run on the macOS runner in CI |
 | Windows | not available: `build` stops with `std.sqlite is not available on the Windows target`; use `std.sql` |
 
@@ -75,6 +75,28 @@ code (0 when the module refused the call itself).
 outlive the `Database` that made it and stays usable: the connection closes when the last of them is gone. `db.close()`
 closes at once and reports it: while a statement is alive it returns `Busy` and the database stays open, and after it
 every call returns `Closed`.
+
+## Threads
+
+`Database` and `Statement` may move to another thread, so a server keeps one connection for all its workers:
+
+```yerux
+let db = Shared.new(Locked.new(sqlite.open("app.db")?))
+// in each worker, with its own `db.clone()`:
+db.get().with(|db| {
+  let added = db.execute("INSERT INTO visits DEFAULT VALUES")
+})
+```
+
+- SQLite runs every connection in its serialized mode, and one call (binding, every row, the error message) holds the
+  connection's own lock, so calls from several threads take turns. Nothing needs `unsafe`.
+- `Locked` gives one thread the `Database` for a whole callback: use it to keep a transaction, or an insert and its
+  `last_insert_id`, together.
+- A `Statement` does not take that `Locked`. Run on another thread while the connection is inside a transaction, it
+  is part of the transaction. A program that uses transactions should prepare and run inside the same `with`.
+- A thread waits for the connection while another reads a large result. For readers that must not wait, open one
+  connection each.
+- `close()` returns `Busy` while a statement is alive on any thread.
 
 ## Safety
 

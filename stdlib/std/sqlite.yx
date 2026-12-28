@@ -12,6 +12,7 @@
 // Values reach a statement only as bound parameters (`?`, `:name`): pass input that way and never put it into the
 // SQL text. One call runs one statement; text after it is an error, so `; DROP TABLE ..` cannot ride along.
 // A connection closes when its `Database` and every `Statement` made from it are gone, in either order.
+// Both may move to another thread (`Shared<Locked<sqlite.Database>>`): SQLite runs in its serialized mode.
 // A program that imports this module needs libsqlite3.so.0 to start; other programs do not.
 import std.io
 
@@ -309,6 +310,8 @@ fn open_flags(file: view String, flags: Int) -> Result<Database, Error> {
     var db = Database { handle: handle, max_rows: DEFAULT_MAX_ROWS }
     if handle.is_null() { return Err(refuse(ErrorKind.Other, "out of memory")) }
     if code != 0 { return Err(last_error(handle)) }
+    // `Database` and `Statement` cross threads because of this lock
+    if sqlite3_db_mutex(handle).is_null() { return Err(refuse(ErrorKind.Other, "the system library opened the connection without a lock")) }
     let _extended = sqlite3_extended_result_codes(handle, 1i32)
     let _busy = sqlite3_busy_timeout(handle, BUSY_MS.to_int32())
     let _limit = sqlite3_limit(handle, LIMIT_LENGTH.to_int32(), MAX_VALUE.to_int32())
@@ -381,12 +384,25 @@ impl Database {
   /// The row id of the last insert, 0 when there has been none.
   fn last_insert_id(view self) -> Int {
     if self.handle.is_null() { return 0 }
-    unsafe { return sqlite3_last_insert_rowid(self.handle) }
+    // a statement of this connection may be running on another thread
+    unsafe {
+      let lock = sqlite3_db_mutex(self.handle)
+      sqlite3_mutex_enter(lock)
+      let id = sqlite3_last_insert_rowid(self.handle)
+      sqlite3_mutex_leave(lock)
+      return id
+    }
   }
 
   fn in_transaction(view self) -> Bool {
     if self.handle.is_null() { return false }
-    unsafe { return sqlite3_get_autocommit(self.handle) == 0i32 }
+    unsafe {
+      let lock = sqlite3_db_mutex(self.handle)
+      sqlite3_mutex_enter(lock)
+      let open = sqlite3_get_autocommit(self.handle) == 0i32
+      sqlite3_mutex_leave(lock)
+      return open
+    }
   }
 
   /// Close now, rolling back an open transaction. With statements still alive it is `Busy` and stays open.
