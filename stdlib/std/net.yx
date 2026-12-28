@@ -216,7 +216,7 @@ pub fn connect_timeout(a: view SocketAddr, timeout_ms: Int) -> Result<TcpStream,
   defer __free(sa)
   let n = sockaddr(a, sa)
   if n < 0 { return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: invalid address literal")) }
-  let fd = __syscall(41, __load8(sa), 1, 0, 0, 0, 0)
+  let fd = __syscall(41, __load8(sa), 524289, 0, 0, 0, 0) // SOCK_STREAM | SOCK_CLOEXEC
   if fd < 0 { return Err(io.os_error("socket", a.ip, 0 - fd)) }
   let stream = TcpStream { fd: fd, pending: String.new() }
   // Linux applies SO_SNDTIMEO to blocking connect and reports expiry as EINPROGRESS.
@@ -234,7 +234,7 @@ pub fn listen(a: view SocketAddr) -> Result<TcpListener, io.IoError> {
   defer __free(sa)
   let n = sockaddr(a, sa)
   if n < 0 { return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: invalid address literal")) }
-  let fd = __syscall(41, __load8(sa), 1, 0, 0, 0, 0)
+  let fd = __syscall(41, __load8(sa), 524289, 0, 0, 0, 0) // SOCK_STREAM | SOCK_CLOEXEC
   if fd < 0 { return Err(io.os_error("socket", a.ip, 0 - fd)) }
   let listener = TcpListener { fd: fd }
   let timeout = set_timeout(fd, 20, DEFAULT_TIMEOUT_MS)?
@@ -258,14 +258,9 @@ pub fn udp_bind(a: view SocketAddr) -> Result<UdpSocket, io.IoError> {
   defer __free(sa)
   let n = sockaddr(a, sa)
   if n < 0 { return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: invalid address literal")) }
-  let fd = __syscall(41, __load8(sa), 2, 0, 0, 0, 0)
+  let fd = __syscall(41, __load8(sa), 524290, 0, 0, 0, 0) // SOCK_DGRAM | SOCK_CLOEXEC
   if fd < 0 { return Err(io.os_error("socket", a.ip, 0 - fd)) }
   let socket = UdpSocket { fd: fd }
-  let yes = __alloc(8)
-  __store64(yes, 1)
-  let reuse = __syscall(54, fd, 1, 2, yes, 4, 0) // SOL_SOCKET, SO_REUSEADDR
-  __free(yes)
-  if reuse < 0 { return Err(io.os_error("setsockopt", a.ip, 0 - reuse)) }
   let bound = __syscall(49, fd, sa, n, 0, 0, 0)
   if bound < 0 { return Err(io.os_error("bind", a.ip, 0 - bound)) }
   let defaults = set_default_timeouts(fd)?
@@ -357,7 +352,7 @@ pub fn set_accept_timeout(l: view TcpListener, timeout_ms: Int) -> Result<Int, i
 
 /// Accept one incoming connection.
 pub fn accept(l: view TcpListener) -> Result<TcpStream, io.IoError> {
-  let fd = __syscall(43, l.fd, 0, 0, 0, 0, 0)
+  let fd = __syscall(288, l.fd, 0, 0, 524288, 0, 0) // accept4(..., SOCK_CLOEXEC)
   if fd < 0 { return Err(socket_io_error("accept", fd)) }
   let stream = TcpStream { fd: fd, pending: String.new() }
   let defaults = set_default_timeouts(fd)?
@@ -781,9 +776,10 @@ pub fn resolve_at(host: Text, port: Int, server: view SocketAddr, timeout_ms: In
   let write_timeout = set_udp_write_timeout(socket, timeout_ms)?
   let name = String.from(host)
   let mut4 = dns_exchange(socket, name, port, server, 1)?
-  let mut6 = dns_exchange(socket, name, port, server, 28)?
+  var mut6 = dns_exchange(socket, name, port, server, 28)?
   var out = move mut4
-  for addr in mut6 { out.push(move addr) }
+  mut6.reverse()
+  while mut6.len() > 0 { out.push(mut6.pop()) }
   if out.is_empty() { return Err(io.custom_error(io.IoErrorKind.NotFound, "net: DNS name has no A or AAAA records")) }
   return Ok(move out)
 }

@@ -757,7 +757,7 @@ fn sync_directory(file: view String) -> Result<Int, Error> {
   if dir.len() == 0 { dir = String.from(".") }
   match io.cpath(dir) {
     Ok(name) => {
-      let fd = __syscall(2, name.raw_addr(), 0, 0, 0, 0, 0)
+      let fd = __syscall(2, name.raw_addr(), 524288, 0, 0, 0, 0) // O_RDONLY | O_CLOEXEC
       if fd < 0 { return Err(err(ErrorKind.Io, "cannot open the database directory to sync it")) }
       let r = __syscall(74, fd, 0, 0, 0, 0, 0)
       __syscall(3, fd, 0, 0, 0, 0, 0)

@@ -1,0 +1,57 @@
+// A child must not keep a parent's listener bound after exec.
+import std.env
+import std.io
+import std.net
+import std.process
+
+fn main() {
+  if env.arg_count() > 1 {
+    io.sleep_ms(400)
+    return
+  }
+
+  let address = net.address("127.0.0.1", 0).unwrap()
+  let listener = net.listen(address).unwrap()
+  let bound = net.listener_local_addr(listener).unwrap()
+  let client = net.connect(bound).unwrap()
+  let accepted = net.accept(listener).unwrap()
+  let udp_address = net.address("127.0.0.1", 0).unwrap()
+  let udp = net.udp_bind(udp_address).unwrap()
+  let udp_bound = net.udp_local_addr(udp).unwrap()
+  let exe = env.current_exe().unwrap()
+  var command = process.command(exe)
+  command.arg("--hold")
+  var child = process.start(command).unwrap()
+
+  let _closed = net.close_listener(move listener).unwrap()
+  let _udp_closed = net.close_udp(move udp).unwrap()
+  match net.listen(bound) {
+    Ok(rebound) => {
+      print("TCP listener not inherited")
+      let _ = net.close_listener(move rebound)
+    }
+    Err(e) => {
+      print("listener inherited: {e}")
+    }
+  }
+  let _timeout = net.set_read_timeout(client, 100).unwrap()
+  let _accepted_closed = net.close_stream(move accepted).unwrap()
+  match net.read(client, 1) {
+    Ok(data) => {
+      if data.is_empty() { print("accepted connection not inherited") }
+      else { print("unexpected accepted data") }
+    }
+    Err(_) => { print("accepted connection inherited") }
+  }
+  let _client_closed = net.close_stream(move client).unwrap()
+  match net.udp_bind(udp_bound) {
+    Ok(rebound) => {
+      print("UDP socket not inherited")
+      let _ = net.close_udp(move rebound)
+    }
+    Err(e) => {
+      print("UDP socket inherited: {e}")
+    }
+  }
+  let _status = child.wait().unwrap()
+}

@@ -19,7 +19,8 @@ ASCII form by the caller. `resolve_at` sends the same queries to an explicit
 numeric resolver address, useful for private resolvers and local tests. DNS
 uses UDP only and reports a truncated answer as an error.
 
-`udp_bind(addr)` creates an owned UDP socket. `udp_send_to` sends one complete
+`udp_bind(addr)` creates an owned UDP socket and reserves its local address exclusively.
+`udp_send_to` sends one complete
 datagram, and `udp_recv_from(socket, limit)` returns the bytes and sender
 address. The receive limit is 1..65507 bytes; a larger datagram is truncated
 by the system. UDP reads and writes default to five seconds.
@@ -85,6 +86,11 @@ fn main() {
 ```
 
 ## Socket ownership and close
+
+TCP and UDP sockets, including accepted connections, are marked close-on-exec (or non-inheritable on Windows). A
+child process therefore cannot keep a listener or connection alive after its owner exits. Other library descriptors
+opened directly by `std.fs`, `std.io` and `std.process` also use close-on-exec flags; the SQL directory-sync handle
+now does too.
 
 The descriptor is private: `raw_fd()` gives its number, and a program can neither write it nor build a `TcpStream`
 or `TcpListener` by hand (the same holds for `fs.File` and the handles of `std.process`).

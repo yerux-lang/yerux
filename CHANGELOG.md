@@ -6,9 +6,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 - `sqlite.Database` and `sqlite.Statement` may move between threads, for example in `Shared<Locked<sqlite.Database>>`,
   so one connection serves every worker. Before, they were refused as not thread-transferable.
-- `std.net` now has owned UDP sockets with bounded reads/writes, sender addresses, and `Result` errors. `resolve` and
+- `std.net` now has owned UDP sockets with bounded reads/writes, sender addresses, exclusive local binds, and `Result` errors. `resolve` and
   `resolve_timeout` query A and AAAA records through the first `/etc/resolv.conf` nameserver; `resolve_at` accepts an
-  explicit resolver address for local or private-network use. See [NET.md](docs/NET.md#stdnet).
+  explicit resolver address for local or private-network use. Sockets are close-on-exec so child processes do not
+  retain listeners or connections. See [NET.md](docs/NET.md#stdnet).
 - `yerux new --template` pins Yoke, Yawl, Yurt and Yarrow `v1.3.0`, which need Yerux 3.11.0: streams of Yoke and Yawl
   carry the security headers, and Yurt and Yarrow can keep their data with `std.sqlite`.
 
