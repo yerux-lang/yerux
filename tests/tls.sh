@@ -87,17 +87,17 @@ CNF
   openssl pkey -in good.key -aes256 -passout pass:secret -out locked.key
 ) >"$W/openssl.log" 2>&1 || { echo "tls: cannot make the test certificates"; tail -n 20 "$W/openssl.log"; exit 1; }
 
-for name in server client; do
+for name in server client writer; do
   "$Y" build "tests/tls/$name.yx" -o "$W/$name" >"$W/build.log" 2>&1 || { echo "tls: $name does not build"; cat "$W/build.log"; exit 1; }
 done
 # only programs that import std.tls depend on the library
 printf 'import std.net\nfn main() { print(1) }\n' >"$W/plain.yx"
 if "$Y" build "$W/plain.yx" -o "$W/plain" >/dev/null 2>&1 && ! grep -q libssl "$W/plain"; then ok; else bad "a program without std.tls names libssl"; fi
 
-# serve CERT KEY: starts the Yerux server; PORT and LOG say where
+# serve CERT KEY [MODE]: starts the Yerux server; PORT and LOG say where
 serve() {
   PORT=$(free_port); LOG="$W/server-$PORT.log"
-  "$W/server" "$W/$1.pem" "$W/$2.key" "$PORT" 0 >"$LOG" 2>&1 &
+  "$W/server" "$W/$1.pem" "$W/$2.key" "$PORT" 0 ${3:-} >"$LOG" 2>&1 &
   PIDS+=($!); SERVER=$!
   wait_port "$LOG" || bad "server with $1 did not start" "$(cat "$LOG")"
 }
@@ -171,6 +171,60 @@ serve nosan nosan
 # a certificate without names is matched by nothing but its common name, which OpenSSL accepts only here
 got=$(timeout 20 "$C" "$PORT" other.test / "$W/ca.pem" 2>&1)
 case "$got" in *"hostname mismatch"*) ok;; *) bad "certificate without names, other name" "$got";; esac
+
+# ── a certificate that names its host only in the subject's common name ──
+serve nosan nosan
+expect "common name alone is not a name" "hostname mismatch" "$C" "$PORT" localhost / "$W/ca.pem"
+
+# ── requests sent ahead on a kept connection ──
+serve good good
+got=$( (printf 'GET /first HTTP/1.1\r\nHost: x\r\n\r\nGET /second HT'; sleep 0.5
+  printf 'TP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'; sleep 1) |
+  timeout 20 openssl s_client -quiet -connect "127.0.0.1:$PORT" -CAfile "$W/ca.pem" 2>/dev/null)
+case "$got" in *"GET /first "*"GET /second "*) ok;; *) bad "half a pipelined request" "$got";; esac
+
+# ── limits set to extremes ──
+quick() { expect "$1" "200 GET /x " "$C" "$PORT" localhost /x "$W/ca.pem"; }
+got=$(timeout 10 "$W/server" "$W/good.pem" "$W/good.key" "$(free_port)" 0 no-read-timeout 2>&1); code=$?
+case "$code-$got" in 1-*"read_timeout_ms"*) ok;; *) bad "no read timeout (exit $code)" "$got";; esac
+serve good good huge-timeouts
+quick "huge timeouts"
+serve good good huge-queue
+quick "huge queue"
+
+# ── the certificate files gone when a worker is replaced ──
+cp "$W/good.pem" "$W/moving.pem"; cp "$W/good.key" "$W/moving.key"
+serve moving moving
+CURL=(curl -sS --max-time 10 --cacert "$W/ca.pem" --resolve "localhost:$PORT:127.0.0.1")
+"${CURL[@]}" "https://localhost:$PORT/x" >/dev/null 2>&1
+rm -f -- "$W/moving.pem"
+for _ in 1 2 3 4; do "${CURL[@]}" "https://localhost:$PORT/boom" >/dev/null 2>&1; done
+sleep 0.5
+"${CURL[@]}" "https://localhost:$PORT/x" >/dev/null 2>&1
+grep -q "cannot load the certificate" "$LOG" && ok || bad "a replaced worker without its certificate says nothing" "$(cat "$LOG")"
+cp "$W/good.pem" "$W/moving.pem"
+expect "the files are back" "GET /back " "${CURL[@]}" "https://localhost:$PORT/back"
+
+# peer MODE: starts the other implementation; PORT says where
+peer() {
+  PORT=$(free_port); LOG="$W/peer-$1.log"
+  python3 -I tests/tls/peer.py "$W/good.pem" "$W/good.key" "$PORT" "$1" >"$LOG" 2>&1 &
+  PIDS+=($!)
+  wait_port "$LOG" || bad "peer $1 did not start" "$(cat "$LOG")"
+}
+for case in "exact:200 10485760 bytes" "exactchunked:200 10485760 bytes" "exactclosed:200 10485760 bytes" \
+    "over:exceeds the 10 MiB limit" "overclosed:exceeds the 10 MiB limit" "bighead:headers are too long" \
+    "bothlengths:both Content-Length and Transfer-Encoding" "badname:invalid header" "barelf:invalid header" \
+    "manyinterim:too many interim answers" "bigtrailers:trailers are too long"; do
+  peer "${case%%:*}"
+  expect "answer ${case%%:*}" "${case#*:}" "$C" "$PORT" localhost / "$W/ca.pem"
+done
+for name in '[127.0.0.1]evil.test' 'localhost:port' '[127.0.0.1]:'; do
+  peer closed
+  expect "host $name" "invalid method, host or request path" "$C" "$PORT" "$name" / "$W/ca.pem"
+done
+peer slowread
+expect "a write as a whole" "write stopped: " timeout 8 "$W/writer" "$PORT" "$W/ca.pem"
 
 # ── identities that must not load ──
 for case in "good:other:cannot load the private key" "good:locked:cannot load the private key" "nothing:good:cannot load the certificate"; do

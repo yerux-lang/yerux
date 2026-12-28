@@ -9,6 +9,15 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 - `sqlite.Database` and `sqlite.Statement` may move between threads, for example in `Shared<Locked<sqlite.Database>>`,
   so one connection serves every worker. Before, they were refused as not thread-transferable.
+- `std.tls` and `std.https`, stricter and bounded. A certificate is no longer accepted by its common name: the name
+  must be among its alternative names. `tls.write` and a server's response are bounded as a whole by the write
+  timeout, not per socket write. Fixed: a request sent ahead on a kept connection got an immediate 408; a 10 MiB body
+  was refused; headers over 64 KiB could pass; a host such as `[::1]x` verified only the address; a failed send inside
+  `tls.read` left the connection usable; huge timeouts or `queue` broke the server; a replaced worker that could not
+  load the certificate refused everything in silence. The client refuses an answer with both `Content-Length` and
+  `Transfer-Encoding` or with invalid headers, and limits interim answers and trailers. `https.serve` needs
+  `read_timeout_ms` of at least 1.
+
 - `yerux new --template` pins Yoke, Yawl, Yurt and Yarrow `v1.3.0`, which need Yerux 3.11.0: streams of Yoke and Yawl
   carry the security headers, and Yurt and Yarrow can keep their data with `std.sqlite`.
 
