@@ -261,8 +261,10 @@ each hold a `Shared<T>` of it, cloned before they are built.
 
 ## 5. Storage
 
-There is no database driver in the standard library. A typed table in memory is a few lines, and keeping it in its
-own module gives the rest of the application one place to change when the storage does. `repo.yx`:
+The standard library includes `std.sql` (an embedded SQL database in one file, no outside library) and `std.sqlite`
+(SQLite files through the system library; not available on Windows; see [STDLIB_SQL.md](STDLIB_SQL.md) and
+[STDLIB_SQLITE.md](STDLIB_SQLITE.md)). A typed table in memory is a few lines, and keeping it in its own module gives
+the rest of the application one place to change when the storage does. `repo.yx`:
 
 ```yerux file=repo.yx
 pub trait Entity {
@@ -513,7 +515,8 @@ fn main() {
 
 Before exposing it:
 
-- There is no TLS: listen on `127.0.0.1` behind a proxy that has it.
+- The examples use plain HTTP: listen on `127.0.0.1` behind a proxy that terminates TLS, or serve them with
+  `std.https` (experimental, Linux x86-64; see [TLS.md](TLS.md)).
 - A panic in a handler ends its worker thread. Return an error answer instead.
 - Store passwords with `crypto.hash_password` and check them with `crypto.verify_password`; compare tokens and
   signatures with `crypto.constant_time_eq`, and make secrets with `crypto.random_hex` (not `std.rand`). The panel's

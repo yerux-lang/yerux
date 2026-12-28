@@ -800,14 +800,14 @@ Rules that follow from the language and apply to the calls below:
 | `std.kv` | persistent string/int/bool store in one file (atomic updates, single writer) | [STDLIB_KV.md](STDLIB_KV.md) |
 | `std.compress` | gzip (`gzip`/`gunzip`) and run-length encoding (`compress`/`decompress`) | [STDLIB_COMPRESS.md](STDLIB_COMPRESS.md) |
 | `std.sql` | embedded SQL database in one file (experimental; not the SQLite format) | [STDLIB_SQL.md](STDLIB_SQL.md) |
-| `std.sqlite` | SQLite databases through the system library (experimental; Linux; not on Windows) | [STDLIB_SQLITE.md](STDLIB_SQLITE.md) |
+| `std.sqlite` | SQLite databases through the system library (experimental; Linux x86-64/AArch64 and macOS; not on Windows) | [STDLIB_SQLITE.md](STDLIB_SQLITE.md) |
 | `std.archive` | tar and ZIP in memory, with limits against hostile archives (experimental) | [STDLIB_ARCHIVE.md](STDLIB_ARCHIVE.md) |
 
 ### `std.sql`
 
 An embedded SQL database in one file: typed columns, indexes, joins, aggregates, transactions that survive a
 power cut and bound parameters (`?`, `:name`). `sql.open(path)`, `db.execute_with(statement, args)`,
-`db.query_with(statement, args)`; every call returns `Result<_, sql.Error>`. Experimental, Linux only. It uses
+`db.query_with(statement, args)`; every call returns `Result<_, sql.Error>`. Experimental; Linux and Windows x86-64. It uses
 its own file format: **SQLite cannot read it**. SQL accepted, guarantees, limits and format:
 [STDLIB_SQL.md](STDLIB_SQL.md).
 
@@ -916,7 +916,7 @@ no encryption or public-key code here.
 **Primitives of TLS 1.3 (Experimental, not reviewed).** `hkdf_sha256_extract` and `hkdf_sha256_expand` (RFC 5869),
 `chacha20_poly1305_seal` and `chacha20_poly1305_open` (RFC 8439), `x25519` and `x25519_public_key` (RFC 7748), on
 raw bytes in a `String`. A nonce must never repeat for a key. Constant time is intended for the default backend
-only, not for `--direct`, and is not guaranteed: read [DESIGN-TLS.md](DESIGN-TLS.md) first. There is no TLS yet.
+only, not for `--direct`, and is not guaranteed: read [DESIGN-TLS.md](DESIGN-TLS.md) first. For TLS over the system's OpenSSL, see [TLS.md](TLS.md).
 
 **Signatures and certificates (Experimental, not reviewed).** `std.hash.sha384` and `sha512` give hexadecimal digests.
 `std.signature` verifies (never signs) RSA PKCS#1 v1.5, RSA-PSS and ECDSA P-256 signatures, and `std.x509` reads one DER
@@ -1123,7 +1123,7 @@ pattern is an error (`regex.check` returns it, the other functions panic). Synta
 manifest subset via dotted-key accessors.
 
 ### `std.json`
-`import std.json`. The data model is `enum Value { Null, Bool(Bool), Int(Int), Float(Float), Str(String), Arr(List<Value>), Obj(List<Member>) }` with `struct Member { key: String, value: Value }`; `Value` and `Member` implement `Clone`. Objects keep their members in source order, duplicate keys included (`find(members, key)` gives the index of the last one, or -1).
+`import std.json`. The data model is `enum Value { Null, Bool(Bool), Int(Int), Float(Float), Str(String), Arr(List<Value>), Obj(List<Member>) }` with `struct Member { key: String, value: Value }`; `Value` and `Member` implement `Clone`. Objects keep their members in source order, duplicate keys included (`find(members, key)` gives the index of the last one, or -1). The writer is `struct Record { members: List<Member> }`.
 
 | Function | Notes |
 |----------|-------|
@@ -1133,12 +1133,12 @@ manifest subset via dotted-key accessors.
 | `Error { offset: Int, message: String }` | `offset` is a byte offset into the text |
 | `get(v, key) -> Option<Value>` `as_str(v) -> Option<String>` | the last member `key` of an object (a copy); the text of a string value |
 | `get_str/get_int/get_bool/get_float(v, key) -> Option<..>`, `as_int/as_bool/as_float(v)` | a member, or a value, as one type; None for another type (`get_float` takes an integer too) |
-| `record()`, `r.put_str/put_int/put_bool/put_float(key, x)`, `r.put(key, value)`, `r.value()`, `r.to_json()` | an object written member by member |
+| `record() -> Record`, `r.put_str/put_int/put_bool/put_float(key, x)`, `r.put(key, value)`, `r.value()`, `r.to_json()` | an object written member by member |
 | `to_string(v) -> String` | compact, one line |
 | `to_pretty(v) -> String` | two-space indent, one element per line; empty arrays and objects stay `[]` and `{}` |
 | `quote(s) -> String` | a JSON string literal with escapes (`\"`, `\\`, `\n`, `\t`, `\r`, other control characters as `\u00XX`). Bytes that are not UTF-8 become U+FFFD, one per ill-formed sequence |
 | `type_name(v) -> Text` | `"null"`, `"boolean"`, `"number"`, `"string"`, `"array"`, `"object"` |
-| `line_col(text, offset) -> (Int, Int)` | 1-based line and column for messages. Columns count characters for valid UTF-8 and bytes for malformed text |
+| `line_col(src, offset) -> (Int, Int)` | 1-based line and column for messages. Columns count characters for valid UTF-8 and bytes for malformed text |
 
 A `Float` that is NaN or infinite has no JSON spelling and is written as `null`.
 

@@ -13,20 +13,18 @@ The same Yerux source can be compiled for three targets with the native backend:
 ## What the cross targets cover
 
 The Windows output uses the same code generator as Linux; the operating-system boundary maps console I/O, files,
-directories, clocks, environment, Winsock TCP and threads (`CreateThread`, `WaitOnAddress`) onto Win32 APIs, and
-emits `.pdata`/`.xdata` unwind records and ASLR `.reloc` data. Panics print `panic: <message>` and exit with 101,
-and `--native-debug-alloc` works. It was verified under Wine and on Windows Server 2022 in QEMU (377/417 corpus
-tests matching every golden; see [WINDOWS.md](../WINDOWS.md) for the full list and remaining gaps). On AArch64,
-`std.io`, `std.fs`, `std.env`, `std.process`, `std.net`, threads and `extern "C"` are all supported (433/433
-tests under QEMU in [BACKEND.md](../BACKEND.md)).
+directories, clocks, environment, child processes (`CreateProcessW`), Winsock TCP and threads (`CreateThread`,
+`WaitOnAddress`) onto Win32 APIs, and emits `.pdata`/`.xdata` unwind records and ASLR `.reloc` data. Panics print
+`panic: <message>` and exit with 101, and `--native-debug-alloc` works. It was verified under Wine and on Windows
+Server 2022 in QEMU; the 2026-12-27 run built 677 of 682 eligible runtime goldens and matched 675 (see
+[WINDOWS.md](../WINDOWS.md) for the full list and remaining gaps). On AArch64, `std.io`, `std.fs`, `std.env`,
+`std.process`, `std.net`, threads and `extern "C"` are all supported (433/433 tests under QEMU in
+[BACKEND.md](../BACKEND.md)).
 
-Features not yet mapped on Windows PE (`std.process`, `std.fs.symlink`, `std.fs.set_permissions`, `std.env.current_exe`,
-raw Linux memory syscalls, and `extern "C"`) are rejected **at compile time**, with a message naming the feature:
-
-```sh
-$ yerux build examples/23_directory_inventory.yx --target windows
-error: native backend: raw system call 88 (used by function 'std__fs__symlink') is not supported on the windows target yet (available on x86-64 Linux)
-```
+Programs that use raw Linux kernel interfaces (`mmap`, `ppoll`, raw `__syscall`), foreign symbols from Linux
+libraries or explicit `link` libraries are rejected **at compile time**, with a diagnostic naming the feature; see
+[WINDOWS.md](../WINDOWS.md) and [COMPATIBILITY.md](../COMPATIBILITY.md#34-windows-x86-64-what-runs) for the
+supported subset and platform differences.
 
 Pure computation, `String`, `List`, `Map`, closures, generics, traits, `print`, files, sockets and threads work on
 both cross targets. Optimization behavior is described in [the CLI reference](../CLI.md#build): the IR pipeline is
