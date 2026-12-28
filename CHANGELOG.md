@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux new --template` pins Yoke and Yawl `v1.2.1`, which fix streaming and websocket routes that skipped security
+  checks in 1.2.0, and Yonder `v1.3.0`. A project on Yoke or Yawl 1.2.0 should move its tag.
+
 - A `const` that leaves the range of its type is now an error in `check`, for every width, signed or not, and every
   operation. Before, `const D: UInt8 = 200u8 + 100u8` built and printed 300. Valid `UInt64` constants near the top of
   the range no longer stop the compiler, and `const D: Int = -M` of the smallest `Int` is an error instead of a
