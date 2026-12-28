@@ -93,6 +93,43 @@ jobs:
           path: dist
       - run: bash tests/install_macos_release.sh dist
 
+  windows-build:
+    # The Windows x86-64 archive, cross-built from the signed seed. As with macOS, `release` does not wait for it:
+    # `windows-release` attaches it afterwards, once it has been installed and used on Windows.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          bash tools/build_release_windows.sh dist-windows
+          (cd dist-windows && sha256sum -c ./*.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yerux-self-windows-x86_64
+          path: dist-windows/
+          if-no-files-found: error
+
+  windows-smoke:
+    needs: windows-build
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: yerux-self-windows-x86_64
+          path: dist
+      - name: Install the archive and use it
+        run: ./tests/install_windows_release.ps1 dist
+        shell: pwsh
+      - name: Rebuild the installed compiler twice and smoke-test the result
+        # not from Git Bash: the test keeps only System32 and the directory of `git` in PATH, and the git that Git Bash
+        # finds first cannot run without its shell
+        run: python tests/windows_selfhost.py "$env:YERUX_WINDOWS_BUNDLE" --rebuild
+        shell: pwsh
+      - run: bash tests/win_smoke.sh
+        shell: bash
+
   release:
     needs: smoke
     runs-on: ubuntu-24.04
@@ -141,6 +178,26 @@ jobs:
           (cd dist && sha256sum -c ./*.sha256)
           gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --clobber \
             dist/yerux-self-*-macos-arm64.tar.gz dist/yerux-self-*-macos-arm64.tar.gz.sha256
+
+  windows-release:
+    # the Windows archive and its checksum, added to the published release
+    needs: [release, windows-smoke]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: yerux-self-windows-x86_64
+          path: dist
+      - name: Attach the Windows archive to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum -c ./*.sha256)
+          gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --clobber \
+            dist/yerux-self-*-windows-x86_64.zip dist/yerux-self-*-windows-x86_64.zip.sha256
 
   vsix:
     # the VS Code extension of the tagged commit, attached to the release once the archives are published

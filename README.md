@@ -21,6 +21,23 @@ Add `~/.local/bin` to `PATH` or run `sh install.sh --prefix DIR` to install else
 
 See [Releasing Yerux](docs/RELEASING.md#install) for pinned and offline installs.
 
+On Windows x86-64, releases after 3.10.0 carry a zip archive with its SHA-256; there is no installer. In PowerShell:
+
+```powershell
+$v = "X.Y.Z"   # the release to install
+$name = "yerux-self-$v-windows-x86_64"
+$base = "https://github.com/yerux-lang/yerux/releases/download/v$v"
+Invoke-WebRequest "$base/$name.zip" -OutFile "$name.zip"
+Invoke-WebRequest "$base/$name.zip.sha256" -OutFile "$name.zip.sha256"
+if ((Get-FileHash "$name.zip").Hash -ne (-split (Get-Content "$name.zip.sha256"))[0]) { throw "checksum mismatch" }
+Expand-Archive "$name.zip" -DestinationPath "$env:LOCALAPPDATA\Yerux"
+$env:PATH = "$env:LOCALAPPDATA\Yerux\$name;$env:PATH"   # this session; add it to your user PATH to keep it
+yerux doctor
+```
+
+The archive is tested on Windows Server 2022 only, the programs are not signed, and Windows support is Experimental:
+see [docs/WINDOWS.md](docs/WINDOWS.md) for what runs and what does not.
+
 Or build the compiler from source with no external toolchain, from the pinned signed seed:
 
 ```sh
@@ -59,7 +76,7 @@ The VS Code extension lives in `editors/vscode`.
   `tests/doctests.sh`, so it cannot drift from the compiler.
 - [Guide](docs/GUIDE.md): the one-page tour (also doc-tested).
 - [Language specification](SPEC.md) and [backend status](BACKEND.md).
-- [Standard library](docs/STDLIB.md) (prelude and the 33 `std.*` modules) and the area references:
+- [Standard library](docs/STDLIB.md) (prelude and the 44 `std.*` modules) and the area references:
   [I/O](docs/STDLIB_IO.md), [system](docs/STDLIB_SYSTEM.md), [processes](docs/STDLIB_PROCESS.md),
   [network](docs/NET.md), [HTTP](docs/HTTP.md), [regex/csv/toml](docs/REGEX_CSV_TOML.md), [kv](docs/STDLIB_KV.md),
   [compress](docs/STDLIB_COMPRESS.md), [sync](docs/STDLIB_SYNC.md), [time zones](docs/STDLIB_TIME.md),

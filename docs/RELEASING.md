@@ -146,7 +146,8 @@ suite for pushes to `main`. After verification, create and push an annotated
 The release workflow checks the tag against `VERSION`, builds both Linux archives from the signed seed, installs and
 runs each on a runner of its own architecture (x86-64 and AArch64), and only then publishes a GitHub release. It does so
 with five assets: the two archives, their two `.sha256` files and the installer’s `VERSION` asset. The macOS archive
-and its `.sha256` follow from `macos-release` ([below](#macos-arm64-archive-experimental)).
+and its `.sha256` follow from `macos-release` ([below](#macos-arm64-archive-experimental)), and the Windows zip and its
+`.sha256` from `windows-release` ([below](#windows-x86-64-archive)).
 A candidate tag publishes a prerelease with `--latest=false`.
 
 ## Preview the release from a binary seed
@@ -184,7 +185,7 @@ The archive timestamps use `SOURCE_DATE_EPOCH`, which defaults to the checkout's
 - Confirm the annotated tag triggers the workflow, and that the hosted runner
   can build both Linux archives from the pinned seed.
 - Confirm the job token can create the release, generate notes and upload all
-  five Linux assets, and later the two macOS ones, under the repository’s rules. Check that GitHub labels the RC
+  five Linux assets, and later the two macOS and the two Windows ones, under the repository’s rules. Check that GitHub labels the RC
   as a prerelease and keeps the previous stable release at `/releases/latest`.
   In a repository with no stable release, the latest-stable URL can return 404.
 - Download the GitHub-hosted assets, verify both checksums, and run the pinned
@@ -277,3 +278,12 @@ until then `install.sh` on macOS reports that the version publishes no macOS arc
 A macOS runner that is never acquired leaves `macos-smoke` `cancelled`; `macos-smoke-retry` then tries once more. A
 test that fails is not retried and nothing is attached. When both tries are cancelled, use "Re-run failed jobs" on the
 workflow run and check that the release lists the two macOS assets. See [DESIGN-MACOS.md](DESIGN-MACOS.md).
+
+## Windows x86-64 archive
+
+A tag also runs `windows-build` and `windows-smoke`: `tools/build_release_windows.sh` packs
+`yerux-self-VERSION-windows-x86_64.zip` on Linux from the signed seed, and a `windows-2022` runner installs it
+(`tests/install_windows_release.ps1`), rebuilds it with itself and runs the smoke tests. `windows-release` attaches the
+zip and its `.sha256` after `release` has published the Linux assets, so the release never waits for it. If a job fails
+nothing is attached; use "Re-run failed jobs" when the failure was the runner's. Every push builds and installs the same
+archive (`ci.yml`).
