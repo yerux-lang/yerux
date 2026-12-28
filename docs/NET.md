@@ -11,7 +11,26 @@ against the same golden files used by the x86-64 suite. The worker-based
 network fixtures run on native and x86-64.
 
 `address(ip, port)` accepts numeric IPv4 dotted quads and IPv6 hexadecimal
-groups, including `::1` and compressed forms. DNS lookup is unavailable.
+groups, including `::1` and compressed forms. `resolve(name, port)` reads the
+first `nameserver` in `/etc/resolv.conf` and queries A and AAAA records;
+`resolve_timeout` sets a positive per-query timeout (1..60000 ms). Names must
+use printable ASCII labels; internationalized names must be converted to their
+ASCII form by the caller. `resolve_at` sends the same queries to an explicit
+numeric resolver address, useful for private resolvers and local tests. DNS
+uses UDP only and reports a truncated answer as an error.
+
+`udp_bind(addr)` creates an owned UDP socket. `udp_send_to` sends one complete
+datagram, and `udp_recv_from(socket, limit)` returns the bytes and sender
+address. The receive limit is 1..65507 bytes; a larger datagram is truncated
+by the system. UDP reads and writes default to five seconds.
+`set_udp_read_timeout` and `set_udp_write_timeout` use milliseconds; zero
+removes the library timeout. Every operation returns a
+`Result` with `io.IoError`, and dropping `UdpSocket` closes it. Use
+`close_udp(move socket)` when the close result matters.
+
+The local DNS test runs a tiny resolver on an ephemeral loopback UDP port,
+answers both record types, and never contacts a public server:
+`tests/std_net_udp_dns.yx`.
 `listen(addr)` (with a backlog of up to 4096, as far as the system allows),
 `accept(listener)`, `connect(addr)`, `read(stream, limit)`, `write(stream,
 data)`, `close_stream` and `close_listener` report failures as `Result`

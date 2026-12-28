@@ -359,6 +359,7 @@ pkg std.net, func accept(l: view TcpListener) Result<TcpStream, io.IoError>
 pkg std.net, func address(ip: Text, port: Int) Result<SocketAddr, io.IoError>
 pkg std.net, func close_listener(l: TcpListener) Result<Int, io.IoError>
 pkg std.net, func close_stream(s: TcpStream) Result<Int, io.IoError>
+pkg std.net, func close_udp(s: UdpSocket) Result<Int, io.IoError>
 pkg std.net, func connect(a: view SocketAddr) Result<TcpStream, io.IoError>
 pkg std.net, func connect_timeout(a: view SocketAddr, timeout_ms: Int) Result<TcpStream, io.IoError>
 pkg std.net, func listen(a: view SocketAddr) Result<TcpListener, io.IoError>
@@ -369,9 +370,18 @@ pkg std.net, func read(s: view TcpStream, limit: Int) Result<String, io.IoError>
 pkg std.net, func read_exact(s: mut TcpStream, count: Int) Result<String, io.IoError>
 pkg std.net, func read_into(s: view TcpStream, data: mut [UInt8]) Result<Int, io.IoError>
 pkg std.net, func read_until(s: mut TcpStream, delimiter: view String, limit: Int) Result<String, io.IoError>
+pkg std.net, func resolve(host: Text, port: Int) Result<List<SocketAddr>, io.IoError>
+pkg std.net, func resolve_at(host: Text, port: Int, server: view SocketAddr, timeout_ms: Int) Result<List<SocketAddr>, io.IoError>
+pkg std.net, func resolve_timeout(host: Text, port: Int, timeout_ms: Int) Result<List<SocketAddr>, io.IoError>
 pkg std.net, func set_accept_timeout(l: view TcpListener, timeout_ms: Int) Result<Int, io.IoError>
 pkg std.net, func set_read_timeout(s: view TcpStream, timeout_ms: Int) Result<Int, io.IoError>
+pkg std.net, func set_udp_read_timeout(s: view UdpSocket, timeout_ms: Int) Result<Int, io.IoError>
+pkg std.net, func set_udp_write_timeout(s: view UdpSocket, timeout_ms: Int) Result<Int, io.IoError>
 pkg std.net, func set_write_timeout(s: view TcpStream, timeout_ms: Int) Result<Int, io.IoError>
+pkg std.net, func udp_bind(a: view SocketAddr) Result<UdpSocket, io.IoError>
+pkg std.net, func udp_local_addr(s: view UdpSocket) Result<SocketAddr, io.IoError>
+pkg std.net, func udp_recv_from(s: view UdpSocket, limit: Int) Result<(String, SocketAddr), io.IoError>
+pkg std.net, func udp_send_to(s: view UdpSocket, data: view String, a: view SocketAddr) Result<Int, io.IoError>
 pkg std.net, func write(s: view TcpStream, data: view String) Result<Int, io.IoError>
 pkg std.net, func write_bytes(s: view TcpStream, data: view [UInt8]) Result<Int, io.IoError>
 pkg std.path, func components(p: view String) List<String>
