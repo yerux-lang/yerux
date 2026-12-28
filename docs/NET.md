@@ -11,7 +11,43 @@ against the same golden files used by the x86-64 suite. The worker-based
 network fixtures run on native and x86-64.
 
 `address(ip, port)` accepts numeric IPv4 dotted quads and IPv6 hexadecimal
-groups, including `::1` and compressed forms. DNS lookup is unavailable.
+groups, including `::1` and compressed forms. `resolve(name, port)` reads the
+first `nameserver` in `/etc/resolv.conf` and queries A and AAAA records;
+`resolve_timeout` sets a positive per-query timeout (1..60000 ms). Names must
+use printable ASCII labels; internationalized names must be converted to their
+ASCII form by the caller. `resolve_at` sends the same queries to an explicit
+numeric resolver address, useful for private resolvers and local tests. DNS
+uses UDP only and reports a truncated answer as an error.
+
+`udp_bind(addr)` creates an owned UDP socket and reserves its local address exclusively.
+`udp_send_to` sends one complete
+datagram, and `udp_recv_from(socket, limit)` returns the bytes and sender
+address. The receive limit is 1..65507 bytes; a larger datagram is truncated
+by the system. UDP reads and writes default to five seconds.
+`set_udp_read_timeout` and `set_udp_write_timeout` use milliseconds; zero
+removes the library timeout. Every operation returns a
+`Result` with `io.IoError`, and dropping `UdpSocket` closes it. Use
+`close_udp(move socket)` when the close result matters.
+
+## Unix-domain sockets
+
+`unix_listen(path)` and `unix_connect(path)` use a filesystem socket path and return
+`UnixListener` and `UnixStream`. `unix_accept`, `unix_read`, `unix_write`,
+`close_unix_listener` and `close_unix_stream` handle the accepted streams and
+their ownership. Paths must contain 1..103 bytes and no NUL; that shared limit
+fits Linux and macOS path fields. The socket file uses the process umask, and
+the parent directory must allow creation and traversal. Closing a listener does
+not remove its path; call `std.fs.remove_file` after closing it. Socket
+descriptors and accepted streams are close-on-exec. Windows returns
+`std.io.IoErrorKind.Other` with an explicit unsupported message from both
+creation functions.
+
+The local round-trip and unsupported-platform checks are in
+`tests/std_net_unix.yx`.
+
+The local DNS test runs a tiny resolver on an ephemeral loopback UDP port,
+answers both record types, and never contacts a public server:
+`tests/std_net_udp_dns.yx`.
 `listen(addr)` (with a backlog of up to 4096, as far as the system allows),
 `accept(listener)`, `connect(addr)`, `read(stream, limit)`, `write(stream,
 data)`, `close_stream` and `close_listener` report failures as `Result`
@@ -66,6 +102,11 @@ fn main() {
 ```
 
 ## Socket ownership and close
+
+TCP and UDP sockets, including accepted connections, are marked close-on-exec (or non-inheritable on Windows). A
+child process therefore cannot keep a listener or connection alive after its owner exits. Other library descriptors
+opened directly by `std.fs`, `std.io` and `std.process` also use close-on-exec flags; the SQL directory-sync handle
+now does too.
 
 The descriptor is private: `raw_fd()` gives its number, and a program can neither write it nor build a `TcpStream`
 or `TcpListener` by hand (the same holds for `fs.File` and the handles of `std.process`).

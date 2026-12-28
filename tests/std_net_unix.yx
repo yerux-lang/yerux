@@ -1,0 +1,37 @@
+// mode: run
+// Local filesystem socket round trip; on Windows both entry points must return a clear unsupported error.
+import std.fs
+import std.net
+import std.process
+import std.io
+
+fn unsupported(e: view io.IoError) -> Bool {
+  return e.message.contains("Unix-domain sockets are not supported on Windows")
+}
+
+fn main() {
+  let path = String.from("/tmp/yerux-unix-{process.id()}.sock")
+  match net.unix_listen(path) {
+    Err(e) => {
+      assert(unsupported(e))
+      match net.unix_connect(path) {
+        Err(connect_error) => { assert(unsupported(connect_error)) }
+        Ok(stream) => { let _ = net.close_unix_stream(move stream); panic("unsupported connect succeeded") }
+      }
+      print("Unix-domain socket result checked")
+    }
+    Ok(listener) => {
+      let client = net.unix_connect(path).unwrap()
+      let server = net.unix_accept(listener).unwrap()
+      let count = net.unix_write(client, "hello over local socket").unwrap()
+      let data = net.unix_read(server, 64).unwrap()
+      assert_eq(count, data.len())
+      assert_eq(data, "hello over local socket")
+      let _ = net.close_unix_stream(move client).unwrap()
+      let _ = net.close_unix_stream(move server).unwrap()
+      let _ = net.close_unix_listener(move listener).unwrap()
+      let _ = fs.remove_file(path).unwrap()
+      print("Unix-domain socket result checked")
+    }
+  }
+}

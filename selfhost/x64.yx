@@ -1298,32 +1298,33 @@ const WIN_FINAL_PATH: Int = 53
 const WIN_LOCK_FILE: Int = 54
 const WIN_STACK_GUARANTEE: Int = 55
 const WIN_ADD_HANDLER: Int = 56
-const WIN_PARK: Int = 57
-const WIN_WAKE_ONE: Int = 58
-const WIN_WAKE_ALL: Int = 59
-const WIN_NET_STARTUP: Int = 60
-const WIN_NET_LAST_ERROR: Int = 61
-const WIN_NET_SOCKET: Int = 62
-const WIN_NET_CLOSE: Int = 63
-const WIN_NET_CONNECT: Int = 64
-const WIN_NET_ACCEPT: Int = 65
-const WIN_NET_BIND: Int = 66
-const WIN_NET_LISTEN: Int = 67
-const WIN_NET_LOCAL_NAME: Int = 68
-const WIN_NET_PEER_NAME: Int = 69
-const WIN_NET_SET_OPTION: Int = 70
-const WIN_NET_GET_OPTION: Int = 71
-const WIN_NET_IOCTL: Int = 72
-const WIN_NET_SELECT: Int = 73
-const WIN_NET_RECV: Int = 74
-const WIN_NET_SEND: Int = 75
-const WIN_NET_SHUTDOWN: Int = 76
-const WIN_RANDOM: Int = 77
-const WIN_NT_OPEN: Int = 78
-const WIN_NT_DISPOSITION: Int = 79
-const WIN_NT_ERROR: Int = 80
-const WIN_NT_QUERY: Int = 81
-const WIN_ARGV: Int = 82
+const WIN_SET_HANDLE: Int = 57
+const WIN_PARK: Int = 58
+const WIN_WAKE_ONE: Int = 59
+const WIN_WAKE_ALL: Int = 60
+const WIN_NET_STARTUP: Int = 61
+const WIN_NET_LAST_ERROR: Int = 62
+const WIN_NET_SOCKET: Int = 63
+const WIN_NET_CLOSE: Int = 64
+const WIN_NET_CONNECT: Int = 65
+const WIN_NET_ACCEPT: Int = 66
+const WIN_NET_BIND: Int = 67
+const WIN_NET_LISTEN: Int = 68
+const WIN_NET_LOCAL_NAME: Int = 69
+const WIN_NET_PEER_NAME: Int = 70
+const WIN_NET_SET_OPTION: Int = 71
+const WIN_NET_GET_OPTION: Int = 72
+const WIN_NET_IOCTL: Int = 73
+const WIN_NET_SELECT: Int = 74
+const WIN_NET_RECV: Int = 75
+const WIN_NET_SEND: Int = 76
+const WIN_NET_SHUTDOWN: Int = 77
+const WIN_RANDOM: Int = 78
+const WIN_NT_OPEN: Int = 79
+const WIN_NT_DISPOSITION: Int = 80
+const WIN_NT_ERROR: Int = 81
+const WIN_NT_QUERY: Int = 82
+const WIN_ARGV: Int = 83
 
 // Windows adapters use the existing syscall operand registers and return an errno in RAX.
 fn windows_frame(a: mut Asm, size: Int) {
@@ -2218,7 +2219,7 @@ fn windows_network(a: mut Asm, read_socket: Int, close_socket: Int) {
   let local = label(a)
   let peer = label(a)
   let set = label(a)
-  for pair in [(41, socket), (42, connect), (43, accept), (44, send), (49, bind_socket),
+  for pair in [(41, socket), (42, connect), (43, accept), (288, accept), (44, send), (49, bind_socket),
              (50, listen), (51, local), (52, peer), (54, set)] {
     a.win_syscalls.set(pair.0, pair.1)
   }
@@ -2233,11 +2234,18 @@ fn windows_network(a: mut Asm, read_socket: Int, close_socket: Int) {
   bind(a, socket)
   net_prologue(a)
   move_register(a, RCX, RDI)
+  let non_unix = label(a)
+  alu_constant(a, 7, RCX, 1) // AF_UNIX is deliberately unsupported on Windows
+  jcc(a, 5, non_unix)
+  constant(a, RAX, -10000) // std.net turns this private sentinel into a clear Result error
+  net_epilogue(a)
+  bind(a, non_unix)
   let family = label(a)
   alu_constant(a, 7, RCX, 10) // Linux AF_INET6
   jcc(a, 5, family)
   constant(a, RCX, 23) // WinSock AF_INET6
   bind(a, family)
+  op(a, "48 83 e6 03") // remove Linux SOCK_CLOEXEC before passing the socket type to Winsock
   move_register(a, R8, RDX)
   move_register(a, RDX, RSI)
   win_import(a, WIN_NET_SOCKET)
@@ -2291,6 +2299,20 @@ fn windows_network(a: mut Asm, read_socket: Int, close_socket: Int) {
     bind(a, ok)
     net_output_address(a)
     if api == WIN_NET_ACCEPT {
+      word_at(a, 137, RAX, RSP, NET_RESULT)
+      move_register(a, RCX, RAX)
+      constant(a, RDX, 1) // HANDLE_FLAG_INHERIT
+      constant(a, R8, 0)
+      win_import(a, WIN_SET_HANDLE)
+      let handle_set = label(a)
+      win_test_eax(a)
+      jcc(a, 9, handle_set)
+      word_at(a, 139, RCX, RSP, NET_RESULT)
+      win_import(a, WIN_NET_CLOSE)
+      constant(a, RAX, -5)
+      net_epilogue(a)
+      bind(a, handle_set)
+      word_at(a, 139, RAX, RSP, NET_RESULT)
       net_tag_socket(a)
     } else {
       constant(a, RAX, 0)
@@ -2386,11 +2408,25 @@ fn net_int_result(a: mut Asm, error: Int) {
 
 fn net_socket_result(a: mut Asm, error: Int) {
   let ok = label(a)
+  let handle_set = label(a)
   alu_constant(a, 7, RAX, -1)
   jcc(a, 5, ok)
   call(a, error)
   net_epilogue(a)
   bind(a, ok)
+  word_at(a, 137, RAX, RSP, NET_RESULT)
+  move_register(a, RCX, RAX)
+  constant(a, RDX, 1) // HANDLE_FLAG_INHERIT
+  constant(a, R8, 0)
+  win_import(a, WIN_SET_HANDLE)
+  win_test_eax(a)
+  jcc(a, 9, handle_set)
+  word_at(a, 139, RCX, RSP, NET_RESULT)
+  win_import(a, WIN_NET_CLOSE)
+  constant(a, RAX, -5)
+  net_epilogue(a)
+  bind(a, handle_set)
+  word_at(a, 139, RAX, RSP, NET_RESULT)
   net_tag_socket(a)
   net_epilogue(a)
 }

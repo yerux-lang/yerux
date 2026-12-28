@@ -36,8 +36,8 @@ fn slot(symbol: view String) -> Int {
 
 /// Whether a Linux system call (x86-64 number, as the IR has it) has a meaning on macOS here.
 pub fn supports(number: Int) -> Bool {
-  for known in [0, 1, 2, 3, 7, 8, 9, 11, 13, 21, 33, 35, 39, 41, 42, 43, 44, 49, 50, 51, 52, 54, 57, 59, 60, 61, 62, 72,
-      73, 74, 77, 79, 80, 82, 83, 84, 86, 87, 88, 89, 90, 217, 228, 231, 257, 263, 271, 293, 318, 332, 1026] {
+  for known in [0, 1, 2, 3, 7, 8, 9, 11, 13, 21, 33, 35, 39, 41, 42, 43, 44, 45, 49, 50, 51, 52, 54, 57, 59, 60, 61, 62, 72,
+      73, 74, 77, 79, 80, 82, 83, 84, 86, 87, 88, 89, 90, 217, 228, 231, 257, 263, 271, 288, 293, 318, 332, 1026] {
     if known == number { return true }
   }
   return false
@@ -751,15 +751,35 @@ fn sockets(l: mut Layer) {
   l.code.push(compare(0, 10))
   l.code.push(branch_if(1, 2))
   l.code.push(movz(0, 30))
+  l.code.push(0x92400421) // and x1, x1, #3: remove Linux SOCK_CLOEXEC before calling macOS socket()
   call(l, "_socket")
   check(l, 0)
   l.code.push(mov(19, 0))
+  l.code.push(sub_sp(16))
+  l.code.push(movz(9, 1)) // FD_CLOEXEC
+  l.code.push(str(9, 31, 0))
+  l.code.push(mov(0, 19))
+  l.code.push(movz(1, 2)) // F_SETFD
+  call(l, "_fcntl")
+  check(l, 16)
+  l.code.push(add_sp(16))
   no_signal(l)
   l.code.push(mov(0, 19))
   done(l)
   close_case(l, skip)
   plain(l, 201, "_listen", false)
   skip = open_case(l, 200) // bind
+  l.code.push(ldr_byte(9, 1, 0))
+  l.code.push(compare(9, 1))
+  let not_unix = hole(l)
+  l.code.push(0)
+  l.code.push(ldr(9, 31, 24)) // original x2: sockaddr length
+  l.code.push(str_byte(9, 1, 0)) // Darwin sun_len
+  l.code.push(movz(9, 1))
+  l.code.push(str_byte(9, 1, 1)) // Darwin sun_family
+  call(l, "_bind")
+  result(l, false)
+  l.code.set(not_unix, branch_if(1, l.code.len() - not_unix))
   l.code.push(sub_sp(32))
   socket_address(l, 0, 48, 56)
   l.code.push(add_imm(1, 31, 0))
@@ -776,6 +796,26 @@ fn sockets(l: mut Layer) {
   l.code.push(movz(5, 0))
   call(l, "_sendto")
   result(l, true)
+  close_case(l, skip)
+  skip = open_case(l, 207) // recvfrom
+  call(l, "_recvfrom")
+  check(l, 0)
+  l.code.push(ldr(9, 31, 40)) // x4: sender sockaddr
+  l.code.push(ldr_byte(10, 9, 1)) // Darwin family
+  l.code.push(compare(10, 30))
+  let ipv4 = hole(l)
+  l.code.push(movz(10, 10)) // Linux AF_INET6
+  l.code.push(str_byte(10, 9, 0))
+  l.code.push(movz(10, 0))
+  l.code.push(str_byte(10, 9, 1))
+  let translated = hole(l)
+  l.code.set(ipv4, branch_if(1, l.code.len() - ipv4))
+  l.code.push(movz(10, 2)) // Linux AF_INET
+  l.code.push(str_byte(10, 9, 0))
+  l.code.push(movz(10, 0))
+  l.code.push(str_byte(10, 9, 1))
+  l.code.set(translated, branch(l.code.len() - translated))
+  done(l)
   close_case(l, skip)
   for entry in [[204, 0], [205, 1]] {
     let name_case = open_case(l, entry[0])
@@ -799,7 +839,7 @@ fn sockets(l: mut Layer) {
 // accept(fd): macOS does not apply the receive timeout of a listener to it, so wait with poll first.
 // Stack: the timeval at 0, its length at 16, the pollfd at 24.
 fn accept_call(l: mut Layer) {
-  let skip = open_case(l, 202)
+  let skip = open_case(l, 242)
   l.code.push(mov(19, 0))
   l.code.push(sub_sp(48))
   timeout_of(l, 0x1006, 0, 16)
@@ -818,6 +858,14 @@ fn accept_call(l: mut Layer) {
   call(l, "_accept")
   check(l, 48)
   l.code.push(mov(19, 0))
+  l.code.push(sub_sp(16))
+  l.code.push(movz(9, 1)) // FD_CLOEXEC
+  l.code.push(str(9, 31, 0))
+  l.code.push(mov(0, 19))
+  l.code.push(movz(1, 2)) // F_SETFD
+  call(l, "_fcntl")
+  check(l, 64)
+  l.code.push(add_sp(16))
   no_signal(l)
   l.code.push(mov(0, 19))
   l.code.push(add_sp(48))
@@ -837,6 +885,17 @@ fn set_flags(l: mut Layer) {
 // 40, the address at 48, the error at 80, the timeout at 88. The saved x1 and x2 are at 112 and 120.
 fn connect_call(l: mut Layer) {
   let skip = open_case(l, 203)
+  l.code.push(ldr_byte(9, 1, 0))
+  l.code.push(compare(9, 1))
+  let not_unix = hole(l)
+  l.code.push(0)
+  l.code.push(ldr(9, 31, 24)) // original x2: sockaddr length
+  l.code.push(str_byte(9, 1, 0)) // Darwin sun_len
+  l.code.push(movz(9, 1))
+  l.code.push(str_byte(9, 1, 1)) // Darwin sun_family
+  call(l, "_connect")
+  result(l, false)
+  l.code.set(not_unix, branch_if(1, l.code.len() - not_unix))
   l.code.push(mov(19, 0))
   l.code.push(sub_sp(96))
   socket_address(l, 48, 112, 120)
