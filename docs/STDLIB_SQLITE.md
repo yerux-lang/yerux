@@ -37,7 +37,7 @@ fn main() {
 |---|---|
 | Linux x86-64 | supported; needs `libsqlite3.so.0` where the program runs |
 | Linux AArch64 | builds; not run there yet |
-| macOS (Apple Silicon) | builds against `/usr/lib/libsqlite3.dylib`; not run there yet |
+| macOS (Apple Silicon) | builds against `/usr/lib/libsqlite3.dylib`; its tests run on the macOS runner in CI |
 | Windows | not available: `build` stops with `std.sqlite is not available on the Windows target`; use `std.sql` |
 
 Only programs that import the module link against the library. Building does not need it; running does
