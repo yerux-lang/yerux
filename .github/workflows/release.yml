@@ -123,8 +123,10 @@ jobs:
         run: ./tests/install_windows_release.ps1 dist
         shell: pwsh
       - name: Rebuild the installed compiler twice and smoke-test the result
-        run: python tests/windows_selfhost.py "$YERUX_WINDOWS_BUNDLE" --rebuild
-        shell: bash
+        # not from Git Bash: the test keeps only System32 and the directory of `git` in PATH, and the git that Git Bash
+        # finds first cannot run without its shell
+        run: python tests/windows_selfhost.py "$env:YERUX_WINDOWS_BUNDLE" --rebuild
+        shell: pwsh
       - run: bash tests/win_smoke.sh
         shell: bash
 
