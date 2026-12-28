@@ -20,13 +20,17 @@ check_ok() { # dir golden
   [ $nc -eq 0 ] || note "FAIL $main: exit code $nc"
   if [ $BLESS -eq 1 ]; then cp "$TMP/n.out" "$gold"
   elif ! cmp -s "$TMP/n.out" "$gold"; then note "FAIL $main: output differs from $gold"; diff "$gold" "$TMP/n.out" | head -n 6; fi
-  # the native allocator must have freed everything (--native-debug-alloc is x86-64 only)
-  [ "$(uname -m)" = x86_64 ] || return 0
+  # the native allocator must have freed everything (--native-debug-alloc is Linux x86-64 only)
+  [ "$(uname -sm)" = "Linux x86_64" ] || return 0
   "$Y" build "$main" --native-debug-alloc -o "$TMP/l.bin" >/dev/null 2>&1 && "$TMP/l.bin" >/dev/null 2>"$TMP/l.err" </dev/null
   grep -q '^live: 0$' "$TMP/l.err" || note "FAIL $main: leaked memory (native)"
 }
 
-for d in tests/mod_ok/*/; do check_ok "${d}main.yx" "${d}expected.out"; done
+for d in tests/mod_ok/*/; do
+  # calls `cbrt` of the system's C library, which the Windows target does not import
+  [[ $(uname -s) == MINGW* && $d == */extern_then_pub/ ]] && continue
+  check_ok "${d}main.yx" "${d}expected.out"
+done
 check_ok examples/12_modules/main.yx tests/expected/12_modules.out
 
 for d in tests/mod_err/*/; do

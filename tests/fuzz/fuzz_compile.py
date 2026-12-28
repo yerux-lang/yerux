@@ -38,6 +38,9 @@ def main():
     ap.add_argument("--seed", type=int, default=0x59455255)
     ap.add_argument("--timeout", type=float, default=2.0)
     args = ap.parse_args()
+    if os.name == "nt":
+        # a process takes much longer to start on Windows than the limit a run on Linux passes
+        args.timeout = max(args.timeout, 60)
     rng = random.Random(args.seed)
     failures = 0
     deadline = time.monotonic() + 55
@@ -55,7 +58,7 @@ def main():
                                       text=True, timeout=min(args.timeout, remaining))
                 err = proc.stderr
                 panic = proc.returncode < 0 or proc.returncode == 101 or "panicked at" in err.lower()
-                has_location = re.search(re.escape(str(path)) + r":\d+", err) is not None
+                has_location = re.search(re.escape(path.as_posix()) + r":\d+", err) is not None
                 bad = panic or (proc.returncode == 0 if not valid else proc.returncode != 0)
                 if not valid and ("error:" not in err.lower() or not has_location):
                     bad = True
@@ -65,6 +68,8 @@ def main():
                     if failures >= 10:
                         break
             except subprocess.TimeoutExpired:
+                if remaining < args.timeout:
+                    break  # the run is out of time, not this case
                 failures += 1
                 print(f"FAIL case={i} timeout after {args.timeout}s")
                 if failures >= 10:

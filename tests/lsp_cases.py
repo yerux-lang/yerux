@@ -10,6 +10,9 @@ A case that the selfhost server does not satisfy yet is listed in KNOWN with the
 run, and a known case that starts to pass is reported so that it is removed from the list.
 """
 import json, os, re, shutil, subprocess, sys, tempfile, threading, queue, time
+from pathlib import Path
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
@@ -119,7 +122,7 @@ class Client:
 
 def fixture(name):
     path = f"{ROOT}/tests/lsp/{name}"
-    return "file://" + path, open(path).read()
+    return Path(path).as_uri(), open(path).read()
 
 
 def init(c):
@@ -431,7 +434,8 @@ def definition_and_hover_reach_the_standard_library_and_builtins():
     check("fs.yx" in r, r)
     m = re.search(r'file://([^"]*)"', r)
     check(m is not None, r)
-    std_file = open(m.group(1)).read()
+    # `file:///D:/..` names `D:/..`
+    std_file = open(re.sub(r"^/(?=[A-Za-z]:)", "", m.group(1))).read()
     check("pub fn exists(path: view String) -> Bool" in std_file, "std file content")
     line = [i for i, l in enumerate(std_file.split("\n")) if l.startswith("pub fn exists(")][0]
     check('"start":{"line":%d,"character":7}' % line in r, r)
@@ -530,7 +534,7 @@ def rename_is_safe():
 def renaming_a_local_keeps_the_field_of_a_struct_shorthand():
     c = Client()
     init(c)
-    uri = "file://%s/tests/lsp/shorthand.yx" % ROOT
+    uri = Path(ROOT, "tests/lsp/shorthand.yx").as_uri()
     text = "struct P { x: Int }\n\nfn id(x: Int) -> Int { return x }\n\nfn main() {\n  let x = 1\n  let p = P { x }\n  let n = if p.x > 0 { id(x) } else { x }\n  print(n)\n}\n"
     c.open(uri, text)
     r = c.request("textDocument/rename", '{"textDocument":{"uri":"%s"},"position":{"line":5,"character":6},"newName":"y"}' % uri)
@@ -673,7 +677,7 @@ WORKSPACE = f"{ROOT}/tests/lsp/workspace"
 
 def workspace_client(root=WORKSPACE):
     c = Client()
-    params = "{}" if root is None else json.dumps({"rootUri": "file://" + root})
+    params = "{}" if root is None else json.dumps({"rootUri": Path(root).as_uri()})
     r = c.request("initialize", params)
     check('"workspaceSymbolProvider":true' in r and '"inlayHintProvider":true' in r, r)
     return c
@@ -681,7 +685,7 @@ def workspace_client(root=WORKSPACE):
 
 def open_file(c, name, root=WORKSPACE):
     path = f"{root}/src/{name}"
-    uri = "file://" + path
+    uri = Path(path).as_uri()
     c.open(uri, open(path).read())
     return uri
 
@@ -761,7 +765,7 @@ def lsp_workspace_symbols():
           or got == [("area", "Rect", "geometry.yx"), ("square", "Rect", "geometry.yx")], got)
     check(len(query("")) >= 8, query(""))
     path = f"{WORKSPACE}/src/report.yx"
-    c.open("file://" + path, open(path).read().replace("describe", "summary"))
+    c.open(Path(path).as_uri(), open(path).read().replace("describe", "summary"))
     check(query("desc") == [] and query("summ") == [("summary", "", "report.yx")], "the open buffer wins over the file")
     c.finish()
 
@@ -778,7 +782,7 @@ def lsp_rename_edits_closed_files():
         changes = r["result"]["changes"]
         check(sorted(u.rsplit("/", 1)[1] for u in changes) == ["geometry.yx", "main.yx", "report.yx"], r)
         for uri, edits in changes.items():
-            path = uri[len("file://"):]
+            path = url2pathname(urlparse(uri).path)
             text = open(path).read()
             with open(path, "w") as f:
                 f.write(apply_edits(text, edits))
@@ -810,7 +814,7 @@ def lsp_analysis_cache_follows_edits_deletions_and_renames():
             got = references(old, uri, line, ch)
             check(got == want, f"{what}: {got}, want {want}")
             fresh = workspace_client(root)
-            fresh.open(uri, buffers.get(uri) or open(uri[len("file://"):]).read())
+            fresh.open(uri, buffers.get(uri) or open(url2pathname(urlparse(uri).path)).read())
             again = references(fresh, uri, line, ch)
             fresh.finish()
             check(got == again, f"{what}: a new server answers {again}, the old one {got}")

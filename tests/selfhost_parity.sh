@@ -56,6 +56,8 @@ else
   } >"$tmp/files"
 fi
 sort -u -o "$tmp/files" "$tmp/files"
+# the std.process of Windows has no private `child_fail`, so that program is refused for another reason there
+[[ $(uname -s) != MINGW* ]] || sed -i '/e1303_process_private_helper/d' "$tmp/files"
 if ((${#patterns[@]})); then
   grep -E "$(IFS='|'; echo "${patterns[*]}")" "$tmp/files" >"$tmp/selected" || true
   mv "$tmp/selected" "$tmp/files"

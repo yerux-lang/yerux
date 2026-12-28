@@ -39,7 +39,8 @@ runs_as() { # runs_as PROBE-FILE EXPECTED-OUTPUT DESCRIPTION
 lacks SPEC.md "the language has no user \`Drop\`" "item 1: root SPEC must not say there is no user Drop"
 has SPEC.md "user structs can implement \`Drop\`" "item 1: root SPEC names user Drop in the I/O section"
 has SPEC.md "A concrete user-defined struct may implement \`Drop\`" "item 1: root SPEC keeps the user Drop section"
-runs_as tests/conf_drop_user_fd.yx "$(printf 'body\ninside 1\nafter 0\nexplicit 0\ndrop 2\ndrop 1')" "item 1: user Drop runs and fs.File closes itself"
+# (it counts open descriptors through /dev/fd, which Windows does not have)
+[[ $(uname -s) == MINGW* ]] || runs_as tests/conf_drop_user_fd.yx "$(printf 'body\ninside 1\nafter 0\nexplicit 0\ndrop 2\ndrop 1')" "item 1: user Drop runs and fs.File closes itself"
 
 # ---------------------------------------------------------------- 2. const generics
 lacks SPEC.md "fields and list elements, and const generics." "item 2: root SPEC must not list const generics as unimplemented"
