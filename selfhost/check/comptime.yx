@@ -31,11 +31,14 @@ pub struct Machine {
   node: Int,
   message: String,
   notes: List<String>,
-  chain: List<String>
+  chain: List<String>,
+  // a sized or unsigned integer took part: failures are reported, but the value is computed at run time as before and
+  // what cannot be modelled stops silently
+  narrow: Bool
 }
 
 pub fn machine() -> Machine {
-  return Machine { state: RUNNING, steps: 0, node: -1, message: String.new(), notes: List<String>.new(), chain: List<String>.new() }
+  return Machine { state: RUNNING, steps: 0, node: -1, message: String.new(), notes: List<String>.new(), chain: List<String>.new(), narrow: false }
 }
 
 pub fn failed(m: view Machine) -> Bool { return m.state == FAILED }
@@ -58,11 +61,12 @@ pub fn program(identities: view List<Int>, expressions: view List<String>, funct
 pub fn run(m: mut Machine, tree: view List<ast.AstNode>, program: view Program, node: Int, out: mut Int) -> Bool {
   m.state = RUNNING
   m.steps = 0
+  m.narrow = false
   m.chain.clear()
   m.notes.clear()
   var env = Env { ids: List<Int>.new(), values: List<Value>.new() }
   let value = eval(m, tree, program, env, node)
-  if m.state != RUNNING || value.kind == ARRAY { return false }
+  if m.state != RUNNING || value.kind == ARRAY || m.narrow { return false }
   out = value.n
   return true
 }
@@ -115,6 +119,7 @@ fn panics(m: mut Machine, node: Int, message: view String) -> Value {
 }
 
 fn unsupported(m: mut Machine, node: Int, what: view String, extra: Text) -> Value {
+  if m.narrow { return give_up(m) }
   if m.state == RUNNING {
     stop(m, node, "{what} cannot run at compile time [E-K1]")
     m.notes.push(String.from("why: compile-time code is run by the compiler; for now it may only use Int, Char and Bool values, `let`/`var`, `if`, `while`, and calls to functions with such parameters"))
@@ -132,6 +137,11 @@ fn tick(m: mut Machine, node: Int) -> Bool {
   // Why a budget: a `comptime` call that never ends would hang the compiler, so it is cut after STEP_BUDGET steps with
   // a diagnostic; what finishes sooner is folded as a constant.
   if m.steps > STEP_BUDGET {
+    // with sized integers the value is computed at run time anyway: a long one is no error
+    if m.narrow {
+      let _ignored = give_up(m)
+      return false
+    }
     stop(m, node, "compile-time evaluation ran too long (more than {STEP_BUDGET} steps) [E-K2]")
     m.notes.push(String.from("why: the compiler runs this code while compiling, so it must finish; it may never end for some inputs"))
     m.notes.push(String.from("fix: add a limit to the loop or make the computation smaller"))
@@ -276,14 +286,29 @@ fn binary(m: mut Machine, tree: view List<ast.AstNode>, program: view Program,
   if m.state != RUNNING { return nothing() }
   if op == "==" { return truth(a == b) }
   if op == "!=" { return truth(a != b) }
-  if op == "<" { return truth(a < b) }
-  if op == ">" { return truth(a > b) }
-  if op == "<=" { return truth(a <= b) }
-  if op == ">=" { return truth(a >= b) }
+  var less = a < b
+  if program.expressions.at(left) == "UInt64" { less = a.truncate_uint64() < b.truncate_uint64() }
+  if op == "<" { return truth(less) }
+  if op == ">" { return truth(!less && a != b) }
+  if op == "<=" { return truth(less || a == b) }
+  if op == ">=" { return truth(!less) }
   if op != "+" && op != "-" && op != "*" && op != "/" && op != "%" { return give_up(m) }
   if (op == "/" || op == "%") && b == 0 { return panics(m, node, "division by zero while evaluating a constant") }
   var result = 0
-  if !arithmetic(op, a, b, result) { return panics(m, node, "integer overflow while evaluating a constant") }
+  let ty = String.from(program.expressions.at(node))
+  var fits = false
+  if ty == "UInt64" { fits = unsigned_arithmetic(op, a, b, result) }
+  else if arithmetic(op, a, b, result) {
+    // `MIN % -1` is 0, as at run time
+    fits = !sized(ty) || result >= smallest(ty) && result <= largest(ty)
+  } else if op == "%" && b == 0 - 1 {
+    result = 0
+    fits = m.narrow
+  }
+  if !fits {
+    if sized(ty) { return panics(m, node, "{ty} overflow while evaluating a constant") }
+    return panics(m, node, "integer overflow while evaluating a constant")
+  }
   return number(result)
 }
 
@@ -385,7 +410,15 @@ fn evaluable(m: mut Machine, tree: view List<ast.AstNode>, program: view Program
     let _ignored = unsupported(m, node, "a value of this type", "")
     return false
   }
-  // narrower and unsigned integers have their own overflow rules: left to run time
+  let tag = String.from(tree.at(node).tag)
+  if sized(ty) || tag == "NumT" {
+    m.narrow = true
+    if tag != "Int" && tag != "NumT" && tag != "Var" && tag != "Un" && tag != "Bin" && tag != "Ascribe" && tag != "Call" {
+      let _ignored = give_up(m)
+      return false
+    }
+    return true
+  }
   // a call without a value (`assert`) has no recorded type
   let untyped = (ty == "?" || ty == "") && tree.at(node).tag == "Call"
   if !untyped && ty != "Int" && ty != "Bool" && ty != "Char" && ty != "nothing" && !ty.starts_with("Int<") &&
@@ -396,7 +429,57 @@ fn evaluable(m: mut Machine, tree: view List<ast.AstNode>, program: view Program
   return true
 }
 
-fn literal(tree: view List<ast.AstNode>, node: Int, m: mut Machine) -> Value {
+// an integer with a width of its own, or without sign
+fn sized(ty: view String) -> Bool {
+  return ty == "Int8" || ty == "Int16" || ty == "Int32" || ty == "UInt8" || ty == "UInt16" || ty == "UInt32" || ty == "UInt64"
+}
+
+fn smallest(ty: view String) -> Int {
+  if ty == "Int8" { return -128 }
+  if ty == "Int16" { return -32768 }
+  if ty == "Int32" { return -2147483648 }
+  if ty == "UInt8" || ty == "UInt16" || ty == "UInt32" { return 0 }
+  return -9223372036854775807 - 1
+}
+
+fn largest(ty: view String) -> Int {
+  if ty == "Int8" { return 127 }
+  if ty == "Int16" { return 32767 }
+  if ty == "Int32" { return 2147483647 }
+  if ty == "UInt8" { return 255 }
+  if ty == "UInt16" { return 65535 }
+  if ty == "UInt32" { return 4294967295 }
+  return 9223372036854775807
+}
+
+// checked `a op b` of two UInt64, carried as their raw 64 bits; false on overflow
+fn unsigned_arithmetic(op: view String, a: Int, b: Int, out: mut Int) -> Bool {
+  let x = a.truncate_uint64()
+  let y = b.truncate_uint64()
+  let top = 18446744073709551615u64
+  var result = 0u64
+  if op == "+" {
+    if x > top - y { return false }
+    result = x + y
+  } else if op == "-" {
+    if y > x { return false }
+    result = x - y
+  } else if op == "*" {
+    if y != 0u64 && x > top / y { return false }
+    result = x * y
+  } else if op == "/" { result = x / y }
+  else { result = x % y }
+  out = result.truncate_int()
+  return true
+}
+
+fn literal(tree: view List<ast.AstNode>, node: Int, ty: view String, m: mut Machine) -> Value {
+  if ty == "UInt64" {
+    let digits = String.from(tree.at(ast.child(tree, node, 0)).tag)
+    var value = 0u64
+    for i in 0..digits.len() { value = value * 10u64 + (digits.byte(i) - 48).to_uint64() }
+    return number(value.truncate_int())
+  }
   let literal = String.from(tree.at(ast.child(tree, node, 0)).tag)
   if literal == "true" { return number(1) }
   if literal == "false" { return number(0) }
@@ -409,7 +492,9 @@ fn eval(m: mut Machine, tree: view List<ast.AstNode>, program: view Program,
     env: mut Env, node: Int) -> Value {
   if !evaluable(m, tree, program, node) { return nothing() }
   let tag = String.from(tree.at(node).tag)
-  if tag == "Int" || tag == "Char" || tag == "Bool" { return literal(tree, node, m) }
+  if tag == "Int" || tag == "NumT" || tag == "Char" || tag == "Bool" {
+    return literal(tree, node, program.expressions.at(node), m)
+  }
   if tag == "Var" { return variable(m, tree, program, env, node) }
   if tag == "Ascribe" { return eval(m, tree, program, env, ast.child(tree, node, 1)) }
   if tag == "Array" { return array_literal(m, tree, program, env, node) }
@@ -449,13 +534,40 @@ fn array_literal(m: mut Machine, tree: view List<ast.AstNode>, program: view Pro
 fn unary(m: mut Machine, tree: view List<ast.AstNode>, program: view Program,
     env: mut Env, node: Int) -> Value {
   let op = ast.name_at(tree, node, 0)
-  let value = scalar(m, tree, program, env, ast.child(tree, node, 1))
+  let operand = ast.child(tree, node, 1)
+  let ty = String.from(program.expressions.at(node))
+  // `-128i8`: the literal alone does not fit, its negation does
+  if op == "-" && (tree.at(operand).tag == "NumT" || tree.at(operand).tag == "Int" && sized(ty)) {
+    m.narrow = true
+    var negated = 0
+    let written = "-{tree.at(ast.child(tree, operand, 0)).tag}"
+    if !written.parse_int(negated) { return give_up(m) }
+    return number(negated)
+  }
+  let value = scalar(m, tree, program, env, operand)
   if m.state != RUNNING { return nothing() }
   if op == "!" { return truth(value == 0) }
   if op != "-" { return give_up(m) }
   var result = 0
-  if !arithmetic("-", 0, value, result) { return panics(m, node, "integer overflow while evaluating a constant") }
+  var fits = false
+  if ty == "UInt64" { fits = value == 0 }
+  else if arithmetic("-", 0, value, result) { fits = !sized(ty) || result >= smallest(ty) && result <= largest(ty) }
+  if !fits {
+    if sized(ty) { return panics(m, node, "{ty} overflow while evaluating a constant") }
+    return panics(m, node, "integer overflow while evaluating a constant")
+  }
   return number(result)
+}
+
+fn constant_init(tree: view List<ast.AstNode>, name: view String) -> Int {
+  let items = ast.child(tree, 0, 0)
+  var at = items + 1
+  while at < tree.at(items).end {
+    let decl = ast.child(tree, at, 2)
+    if tree.at(decl).tag == "Const" && ast.name_at(tree, decl, 0) == name { return ast.child(tree, decl, 2) }
+    at = tree.at(at).end
+  }
+  return -1
 }
 
 fn variable(m: mut Machine, tree: view List<ast.AstNode>, program: view Program,
@@ -463,7 +575,10 @@ fn variable(m: mut Machine, tree: view List<ast.AstNode>, program: view Program,
   let id = program.identities.at(node)
   if id < 0 {
     var constant = 0
-    if ast.fold_const(tree, node, 0).parse_int(constant) { return number(constant) }
+    if !sized(program.expressions.at(node)) && ast.fold_const(tree, node, 0).parse_int(constant) { return number(constant) }
+    // a sized constant is evaluated in the arithmetic of its type
+    let init = constant_init(tree, ast.name_at(tree, node, 0))
+    if init >= 0 && sized(program.expressions.at(node)) { return eval(m, tree, program, env, init) }
     return give_up(m)
   }
   let at = slot_of(env, id)

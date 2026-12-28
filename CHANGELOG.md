@@ -4,6 +4,13 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `std.http.server`: a streaming answer takes extra header fields, `out.add_header(name, value)` before `start` or
+  `out.start_with(status, content_type, headers)`. Names and values that would split the answer are refused. `start`
+  is unchanged.
+
+- `comptime` with sized or unsigned integers is checked in the arithmetic of its type: `comptime (200u8 + 100u8)` is an
+  error in `check`.
+
 - A `const` that leaves the range of its type is now an error in `check`, for every width, signed or not, and every
   operation. Before, `const D: UInt8 = 200u8 + 100u8` built and printed 300. Valid `UInt64` constants near the top of
   the range no longer stop the compiler, and `const D: Int = -M` of the smallest `Int` is an error instead of a
