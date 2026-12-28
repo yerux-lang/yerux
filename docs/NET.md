@@ -220,6 +220,20 @@ fn stream(view self, req: view server.Request, out: mut server.Stream) {
 }
 ```
 
+The head of a stream carries only Content-Type, `Cache-Control: no-cache` and what the server needs: headers that
+`handle` puts on its answers are not added on their own. `out.add_header(name, value)` before `start` adds one, and
+`out.start_with(status, content_type, headers)` takes a list of them. Both refuse a name that is not a token, a value
+with CR, LF, NUL or another control byte (tab is fine) and the fields the server writes itself; `add_header` then adds
+nothing and `start_with` sends nothing, and each returns `false`. A `Cache-Control` replaces the default. A wrapper
+around another handler can add its security headers to `out` and pass it on:
+
+```yerux
+fn stream(view self, req: view server.Request, out: mut server.Stream) {
+  let _added = out.add_header("X-Content-Type-Options", "nosniff")
+  self.inner.stream(req, out)
+}
+```
+
 `server.gzip_response(req, answer)` compresses the body of an answer when the request accepts gzip, the body is
 text, JSON, JavaScript or XML of 256 bytes or more and has no `Content-Encoding`. Call it at the end of
 `handle`. Do not use it on answers that echo a secret next to text the requester chose (BREACH).

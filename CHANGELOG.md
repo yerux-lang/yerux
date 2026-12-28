@@ -4,6 +4,12 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `std.http.server`: a streaming answer takes extra header fields, `out.add_header(name, value)` before `start` or
+  `out.start_with(status, content_type, headers)`. Names and values that would split the answer are refused. `start`
+  is unchanged.
+
+- `comptime` with sized or unsigned integers is checked in the arithmetic of its type: `comptime (200u8 + 100u8)` is an
+  error in `check`.
 - `yerux new --template` pins Yoke and Yawl `v1.2.1`, which fix streaming and websocket routes that skipped security
   checks in 1.2.0, and Yonder `v1.3.0`. A project on Yoke or Yawl 1.2.0 should move its tag.
 

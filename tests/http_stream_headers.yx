@@ -1,0 +1,54 @@
+// mode: run
+// `Stream.add_header` and `start_with`: extra fields in the head of a stream, without response splitting.
+import std.http.server
+
+struct Site {}
+
+impl server.Handler for Site {
+  fn handle(view self, req: view server.Request) -> server.Response { return server.text(404, "no") }
+
+  fn streams(view self, req: view server.Request) -> Bool { return true }
+
+  fn stream(view self, req: view server.Request, out: mut server.Stream) {
+    if req.path.eq("/list") {
+      var headers = List<(String, String)>.new()
+      headers.push((String.from("X-Frame-Options"), String.from("DENY")))
+      headers.push((String.from("cache-control"), String.from("no-store")))
+      let _started = out.start_with(200, "text/plain", headers)
+    } else if req.path.eq("/refused") {
+      var headers = List<(String, String)>.new()
+      headers.push((String.from("X-Fine"), String.from("yes")))
+      headers.push((String.from("X-Bad"), String.from("a\r\nSet-Cookie: stolen=1")))
+      print(out.start_with(200, "text/plain", headers))
+      let _started = out.start(500, "text/plain")
+    } else {
+      print(out.add_header("X-Content-Type-Options", "nosniff"))
+      print(out.add_header("X-Tab", "a\tb"))
+      print(out.add_header("X-Bad", "a\nb"))
+      print(out.add_header("X-Bad", "a\rb"))
+      print(out.add_header("X-Bad\r\nInjected", "v"))
+      print(out.add_header("X Bad", "v"))
+      print(out.add_header("", "v"))
+      print(out.add_header("Content-Length", "3"))
+      print(out.add_header("content-type", "text/html"))
+      print(out.add_header("Transfer-Encoding", "chunked"))
+      let _started = out.start(200, "text/plain")
+      print(out.add_header("X-Late", "v"))
+    }
+    let _sent = out.send("body")
+  }
+}
+
+fn main() {
+  let client = server.test_client(Site {})
+  let paths = ["/one", "/list", "/refused"]
+  for p in 0..3 {
+    match client.request("GET {paths[p]} HTTP/1.1\r\nHost: x\r\n\r\n") {
+      Ok(answer) => {
+        print("{paths[p]} {answer.status} {answer.body}")
+        for i in 0..answer.headers.len() { print("  {answer.headers.at(i).0}: {answer.headers.at(i).1}") }
+      }
+      Err(problem) => { print(problem) }
+    }
+  }
+}

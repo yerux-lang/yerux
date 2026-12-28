@@ -1256,6 +1256,7 @@ impl<H: Handler> TestClient<H> {
           self.handler.stream(req, out)
           var answer = empty(out.status)
           add_header(answer, "Content-Type", out.content_type)
+          for i in 0..out.headers.len() { add_header(answer, out.headers.at(i).0, out.headers.at(i).1) }
           answer.body = out.written.clone()
           return Ok(move answer)
         }
@@ -1335,6 +1336,8 @@ pub struct Stream {
   written: String,
   status: Int,
   content_type: String,
+  /// the fields `add_header` collected for the head
+  headers: List<(String, String)>,
   stop: Stop,
   write_timeout_ms: Int,
   failed: Bool,
@@ -1342,7 +1345,8 @@ pub struct Stream {
 
 fn new_stream(conn: Option<net.TcpStream>, stop: view Stop, cfg: view Config) -> Stream {
   return Stream {
-    conn: move conn, written: String.new(), status: 0, content_type: String.new(), stop: stop.share(),
+    conn: move conn, written: String.new(), status: 0, content_type: String.new(), headers: List<(String, String)>.new(),
+    stop: stop.share(),
     write_timeout_ms: cfg.write_timeout_ms, failed: false,
   }
 }
@@ -1368,12 +1372,42 @@ impl Stream {
     return sent
   }
 
-  /// Sends the status and the headers; the body is what `send` writes until `stream` returns.
+  /// A header field for the head (security headers, cookies); call it before `start`. False, and nothing is added,
+  /// after `start`, for a name that is not a token, a value with a control byte other than tab (CR and LF would
+  /// split the answer) or a field the server writes itself: Content-Type, Content-Length, Transfer-Encoding,
+  /// Connection and Server. A `Cache-Control` takes the place of the default `no-cache`.
+  fn add_header(mut self, name: view String, value: view String) -> Bool {
+    if self.status != 0 || !stream_field(name, value) { return false }
+    self.headers.push((name.clone(), value.clone()))
+    return true
+  }
+
+  /// `add_header` for each of `headers`, then `start`. If one of them is refused nothing is sent and it is false.
+  fn start_with(mut self, status: Int, content_type: view String, headers: view List<(String, String)>) -> Bool {
+    for i in 0..headers.len() {
+      if !stream_field(headers.at(i).0, headers.at(i).1) { return false }
+    }
+    for i in 0..headers.len() {
+      let _added = self.add_header(headers.at(i).0, headers.at(i).1)
+    }
+    return self.start(status, content_type)
+  }
+
+  /// Sends the status and the headers (those of `add_header` too); the body is what `send` writes until `stream`
+  /// returns.
   fn start(mut self, status: Int, content_type: view String) -> Bool {
     self.status = status
     self.content_type = content_type.clone()
     if self.conn.is_none() { return true }
-    return self.write("HTTP/1.1 {status} {reason(status)}\r\nServer: yerux\r\nContent-Type: {clean(content_type)}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n")
+    var head = String.from("HTTP/1.1 {status} {reason(status)}\r\nServer: yerux\r\nContent-Type: {clean(content_type)}\r\n")
+    var cache = false
+    for i in 0..self.headers.len() {
+      if self.headers.at(i).0.to_lower().eq("cache-control") { cache = true }
+      head.push_str("{self.headers.at(i).0}: {self.headers.at(i).1}\r\n")
+    }
+    if !cache { head.push_str("Cache-Control: no-cache\r\n") }
+    head.push_str("Connection: close\r\n\r\n")
+    return self.write(head)
   }
 
   /// A piece of the body; false when the client has gone.
@@ -1392,6 +1426,18 @@ impl Stream {
 
   /// False once a write failed or the server was asked to stop: a loop of events ends then.
   fn open(view self) -> Bool { return !self.failed && !self.stop.requested() }
+}
+
+// whether a handler may put this field in the head of a stream
+fn stream_field(name: view String, value: view String) -> Bool {
+  if !is_token(name) { return false }
+  let lower = name.to_lower()
+  if lower.eq("content-type") || lower.eq("content-length") || lower.eq("transfer-encoding") || lower.eq("connection") || lower.eq("server") { return false }
+  for i in 0..value.len() {
+    let b = value.byte(i)
+    if b < 32 && b != 9 || b == 127 { return false }
+  }
+  return true
 }
 
 // whether the client says it takes `coding`

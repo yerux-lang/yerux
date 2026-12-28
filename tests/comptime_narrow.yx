@@ -1,0 +1,19 @@
+// mode: run
+// `comptime` with sized integers that fit: same values as at run time.
+fn add(a: UInt8, b: UInt8) -> UInt8 { return a + b }
+
+fn long() -> Int {
+  var i = 0u32
+  while i < 30000000u32 { i = i + 1u32 }
+  return i.to_int()
+}
+
+fn main() {
+  print(comptime (100u8 + 100u8))
+  print(comptime add(200u8, 55u8))
+  print(comptime (-128i8))
+  print(comptime (18446744073709551614u64 + 1u64))
+  print(comptime (18446744073709551615u64 > 1u64))
+  print(comptime (2147483647i32 - 1i32))
+  print(comptime long())
+}
