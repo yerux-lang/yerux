@@ -1,9 +1,9 @@
 # System library, part 2: `impl Drop`, file handles, binary I/O, links, `env.set`, `Duration`
 
 Extends [STDLIB_IO.md](STDLIB_IO.md) (std.io / std.fs / std.env / std.time basics). Same ground rules: Linux
-x86-64 and AArch64 native backends, which call the kernel directly.
-Every failure is an `io.IoError` value (`Result<T, io.IoError>`). `--target windows` rejects these modules at
-compile time (`tests/io_targets.sh`). Filesystem metadata uses `statx` and requires Linux 4.11 or later.
+x86-64 and AArch64 native backends call the kernel directly; Windows support and its limits are in
+[COMPATIBILITY.md](COMPATIBILITY.md#34-windows-x86-64-what-runs). Every failure is an `io.IoError` value
+(`Result<T, io.IoError>`). On Linux, filesystem metadata uses `statx` and requires Linux 4.11 or later.
 
 ## Handles close themselves (`Drop`)
 
@@ -77,8 +77,8 @@ before/after), `tests/fs_buffered.yx`, `tests/fs_links.yx`.
 `InvalidInput` for an empty name, `=` or NUL in the name, NUL in the value. The first change copies the
 `envp` table into a heap table (global cells 8..10 of `std.io`); entries the program set are heap blocks of
 their own, freed when overwritten or removed. Every reader (`env.get`, `env.vars`, `io.env_var`, ...) sees
-the changes. It is this process's view only: nothing calls libc `setenv`, and there is no process-spawning
-API yet. Not thread-safe. Tests: `tests/env_set.yx`, `tests/e984_env_set_wrong_type`.
+the changes. It is this process's view only: nothing calls libc `setenv`; `std.process` starts children from
+this environment ([STDLIB_PROCESS.md](STDLIB_PROCESS.md)). Not thread-safe. Tests: `tests/env_set.yx`, `tests/e984_env_set_wrong_type`.
 
 ## `std.time` Duration
 
@@ -110,4 +110,4 @@ reported as an unqualified use. Test: `tests/mod_ok/variant_type_names`.
 
 `Duration` operators,
 byte-packed `List<UInt8>` (binary I/O copies), `readv`/`writev`, file locking, `mmap`, `Reader`/`Writer`
-over stdin/stdout, propagating `env.set` to child processes (no spawn API), a Windows implementation.
+over stdin/stdout.

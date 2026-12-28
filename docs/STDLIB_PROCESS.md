@@ -1,7 +1,7 @@
 # `std.process`: running other programs
 
-Supported by the Linux x86-64 and AArch64 native targets.
-The native implementations use raw syscalls. Failures return an `io.IoError`.
+Supported by the Linux x86-64 and AArch64 native targets, and on Windows x86-64 with the differences below.
+The Linux implementations use raw syscalls. Failures return an `io.IoError`.
 The module relies on user `Drop` (docs/DROP.md).
 
 ```

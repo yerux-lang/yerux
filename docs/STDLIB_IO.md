@@ -139,11 +139,11 @@ Same rules as `std.io` (raw syscalls, `view String` paths, NUL in a path is `Inv
 | `current_exe()` | `Result<String, IoError>` | `readlink("/proc/self/exe")` (89). |
 | `pid()`, `exit(code)` | | `= io.process_id()`, `io.exit(code)`. |
 
-`get`, `vars` and the rest read the block the kernel put on the initial stack; `env.set(name, value)` and `env.remove(name)` (STDLIB_SYSTEM.md) copy that block into a heap table on the first change, and every reader sees the changes. It is this process's view only (no libc `setenv`, no process-spawning API yet). Not thread-safe with respect to `set_current_dir` (the working directory is per process).
+`get`, `vars` and the rest read the block the kernel put on the initial stack; `env.set(name, value)` and `env.remove(name)` (STDLIB_SYSTEM.md) copy that block into a heap table on the first change, and every reader sees the changes. It is this process's view only (no libc `setenv`; `std.process` starts children from this environment, [STDLIB_PROCESS.md](STDLIB_PROCESS.md)). Not thread-safe with respect to `set_current_dir` (the working directory is per process).
 
 ## `std.time`: clocks, sleep, UTC calendar
 
-`std.time` (docs/STDLIB.md) keeps durations as plain `Int` nanoseconds and adds, over the `std.io` clocks:
+`std.time` (docs/STDLIB.md) adds the `Duration` type ([STDLIB_SYSTEM.md](STDLIB_SYSTEM.md#stdtime-duration)) and, over the `std.io` clocks:
 
 | Item | Notes |
 |---|---|
@@ -158,7 +158,7 @@ Same rules as `std.io` (raw syscalls, `view String` paths, NUL in a path is `Inv
 | `parse_iso(s)` | `Result<DateTime, IoError>`: `YYYY-MM-DDTHH:MM:SSZ` (`T`/`t`/space, `Z`/`z`) or `YYYY-MM-DD`; anything else (offsets, fractions, short fields) is `InvalidInput`. |
 | `is_leap_year(y)`, `days_in_month(y, m)` | `days_in_month` is 0 for a month outside 1..12. |
 
-No time zones (that needs the tz database), no `strftime`-style patterns.
+Time zones are documented in [STDLIB_TIME.md](STDLIB_TIME.md); there are no `strftime`-style patterns.
 
 ## Internal helpers
 
@@ -201,7 +201,7 @@ All arguments are plain `Int`s, so the checker needs nothing special beyond arit
 
 ## Not done yet
 
-Non-blocking I/O and `epoll`, a lock around the stdin buffer, time zones, a Windows port and process spawning on AArch64. See [NET.md](NET.md) for blocking TCP.
+Non-blocking I/O and `epoll`, a lock around the stdin buffer. See [NET.md](NET.md) for blocking TCP, [STDLIB_TIME.md](STDLIB_TIME.md) for time zones, [STDLIB_PROCESS.md](STDLIB_PROCESS.md) for process spawning, and [COMPATIBILITY.md](COMPATIBILITY.md#34-windows-x86-64-what-runs) for the Windows target.
 
 ## Ending the process: `exit`, `exit_clean`, `run_status`
 

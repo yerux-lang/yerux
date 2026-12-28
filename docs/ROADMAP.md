@@ -24,7 +24,7 @@ list is additive; an item that is not ready does not block the freeze of what al
 | Item | Today | Done when |
 |---|---|---|
 | `catch_panic` | experimental: `std.recover.catch` (SPEC 4.0) runs the body on a thread of its own; an `RwLock` is not released | a boundary in the calling thread itself, a settled API and the rules for owned values promoted from Experimental |
-| SQLite | experimental: `std.sqlite` over the system library ([STDLIB_SQLITE.md](STDLIB_SQLITE.md)), Linux x86-64 | a `std` module over the system library, linked only by programs that import it, with hostile-input tests |
+| SQLite | experimental: `std.sqlite` over the system library ([STDLIB_SQLITE.md](STDLIB_SQLITE.md)), Linux x86-64/AArch64 and macOS; not on Windows | a `std` module over the system library, linked only by programs that import it, with hostile-input tests |
 | TLS | experimental: `std.tls` and `std.https` over the system's OpenSSL, Linux x86-64 only, not reviewed; no streaming or WebSocket over TLS, no ALPN, no client certificates ([TLS.md](TLS.md)) | reviewed, the gaps closed and other targets covered ([TLS_PLAN.md](TLS_PLAN.md)) |
 | Project-wide LSP | experimental: the server reads the workspace for symbols, references and rename of top-level items ([LSP.md](LSP.md#project-wide-features-experimental)) | members across files without a written type, an index kept between requests, and promotion from Experimental |
 | DWARF on AArch64 and Windows | AArch64: functions, lines, unwinding; Windows: symbol names ([DEBUGGING.md](DEBUGGING.md)) | locals on AArch64, lines and variables for PE |

@@ -337,7 +337,7 @@ Experimental.
 | Compile-time `comptime` expressions and statements (Comptime) | Stable | tests/comptime_basic.yx, tests/e966_comptime_string.yx, tests/e1027_comptime_array_oob.yx; step budget 20 million (see section 10) |
 | `Arena<T>` library type, `ArenaRef` tickets and epochs (Arenas) | Experimental | tests/arena_basic.yx, tests/arena_stale.yx |
 | Imports with `as`, `<root>` lookup (Modules) | Stable | tests/mod_ok/shadow_module, tests/modules.sh, tests/mod_ok/alias_rules, tests/mod_err/alias_clash_const, tests/packages.sh |
-| `std.io` and the system modules, `std.process`, `std.fs` (Standard I/O, Standard-library modules) | Stable (`std.process`: Linux only) | tests/io_*.yx (15 files), tests/std_fs_metadata.yx, tests/process_*.yx; see the module index in [STDLIB.md](STDLIB.md) |
+| `std.io` and the system modules, `std.process`, `std.fs` (Standard I/O, Standard-library modules) | Stable (Windows differences in section 3.4) | tests/io_*.yx (15 files), tests/std_fs_metadata.yx, tests/process_*.yx; see the module index in [STDLIB.md](STDLIB.md) |
 | Thread API: `scope`, `spawn move`, `JoinHandle`, `Shared`, `Locked`, `Atomic`, channels, pools (Threads) | Stable on Linux (section 2) | tests/conc_*.yx, tests/concurrency*.yx, tests/e729-e745 |
 | `parallel for` (Threads) | Experimental | tests/conc_parallel.yx; see section 2 |
 | FFI, `link`, `extern "C"`, variadics, `Ptr<T>` (native declarations) | Stable-candidate (core, section 2) | tests/ffi_*.yx, tests/ptr_construct.yx, tests/ptr_rw.yx, tests/e40-e53 |

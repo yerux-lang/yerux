@@ -1,7 +1,8 @@
 # TLS written in Yerux: feasibility and design
 
-**Status: Experimental. There is no TLS yet.** The phases done so far add primitives, signature verification and a
-certificate reader; nothing speaks TLS and nothing here has had an independent security review.
+**Status: Experimental. There is no TLS written in Yerux yet.** The phases done so far add primitives, signature
+verification and a certificate reader; nothing here speaks TLS and nothing here has had an independent security
+review. For TLS over the system's OpenSSL, see [TLS.md](TLS.md).
 
 [TLS_PLAN.md](TLS_PLAN.md) recommends binding the system's TLS library for anything that faces a network, and that
 recommendation stands. This document answers a different question: what it takes to write TLS 1.3 in Yerux, and

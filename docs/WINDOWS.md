@@ -276,8 +276,8 @@ above are from an earlier native Windows run.
 * `std.io` retries short standard-output writes. The built-in `print` uses a single synchronous write.
 * Redirected I/O preserves bytes. Console rendering depends on the code page and font. Interactive Unicode input
   needs separate verification.
-* Executables use the console subsystem and the shared x86-64 register allocator. Subprocesses,
-  arbitrary native imports, raw Linux polling and runtime backtraces remain unavailable.
+* Executables use the console subsystem and the shared x86-64 register allocator. Arbitrary native imports,
+  raw Linux polling and runtime backtraces remain unavailable.
 * Path-taking Win32 file calls still use the ANSI code page. Native path syntax and separator rules
   differ from the POSIX `std.path` conventions. Recursive tree removal uses handle-relative NT
   opens and deletion on filesystems that support `FileDispositionInformationEx`. It opens directory
