@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `check` rejects a number method that does not exist, such as `to_u8` (the name is `to_uint8`). Any name starting
+  like a real one (`to_`, `wrapping_`, `is_`, ...) was accepted and then failed to build.
+
 ## 3.12.0
 
 - **Memory safety:** what a `defer` statement moves now counts as moved where its scope ends. Before, two deferred

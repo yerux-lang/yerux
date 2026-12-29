@@ -2121,9 +2121,7 @@ pub fn overflow_aware(name: view String) -> Bool {
 // no built-in operation of numbers and no declared method is called `name`
 fn unknown_number_method(types: view Types, name: view String) -> Bool {
   if listed("show eq cmp clone hash get min max abs pow clamp chars", name) || math_arity(name) != 0 || overflow_aware(name) { return false }
-  for prefix in ["to_", "truncate_", "wrapping_", "checked_", "saturating_", "floor", "ceil", "round", "is_"] {
-    if name.starts_with(prefix) { return false }
-  }
+  if numeric_conversion(name) != unknown() || listed("to_string to_bits wrapping_add wrapping_sub wrapping_mul", name) { return false }
   for i in 0..types.signatures.len() {
     if types.signatures.at(i).name != name { continue }
     let family = type_terms.base(types.signatures.at(i).owner)
