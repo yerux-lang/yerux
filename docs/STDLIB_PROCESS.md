@@ -24,6 +24,7 @@ Note: **`spawn` is a language keyword** (threads), so the function that starts a
 | `command(program) -> Command` | `program` with a `/` is used as is; a bare name is searched in `PATH` of the child's environment (`/usr/local/bin:/usr/bin:/bin` when it has none). |
 | `Command` methods (`var c`) | `arg(a)`, `add_args(list)`, `set_env(name, value)`, `unset_env(name)`, `clear_env()`, `set_dir(path)`, `set_stdin(s)`, `set_stdout(s)`, `set_stderr(s)` with `s: process.Stdio` = `Inherit` (default) / `Null` (`/dev/null`) / `Piped`. |
 | `start(c) -> Result<Child, IoError>` | fork + exec. `NotFound`, `PermissionDenied` (also a directory or a non-executable file), `InvalidInput` (NUL in program/argument/dir, empty program, bad `set_env` name), `NotFound` for a missing `set_dir` directory (message `change directory '..'`), or the errno of `pipe2`/`fork`. The exec result comes back through a close-on-exec pipe, so a failed exec is reported by `start` itself, not as an exit code 127. |
+| `start_detached(c, log) -> Result<Int, IoError>` | starts a program that stays running after this one ends and returns its process id: a session of its own (`setsid`; on Windows a console that is not shown and a process group of its own), no input, stdout and stderr written to the file `log` (mode 0600, emptied if present). The stream modes of `c` are not used. Nothing here waits for it; a parent that goes on running keeps the exit record of an ended one until it ends. A program that cannot be started is an `Err`, as with `start`. |
 | `run(program, args) -> Result<Output, IoError>` | stdin empty, stdout and stderr captured, waits. |
 | `run_inherited(program, args) -> Result<ExitStatus, IoError>` | Inherits stdin, stdout and stderr and waits for the child. |
 | `run_command(c) -> Result<Output, IoError>` | same for a prepared Command: unset (Inherit) stdin becomes `Null`, unset stdout/stderr are captured; `Null`/`Piped` you set win. |
@@ -88,8 +89,8 @@ exit by design, so it is not in the leak list).
 ## Limitations / not done
 
 - `fork` is only safe while the program is single-threaded (use it before starting workers).
-- No `Stdio` from a file or from another child's pipe (no redirect chaining), no process groups / sessions /
-  `setuid`, no `wait` with a timeout, no `posix_spawn`/`vfork` (the whole address space is copied lazily by
+- No `Stdio` from a file or from another child's pipe (no redirect chaining), no process groups or sessions beyond `start_detached`,
+  no `setuid`, no `wait` with a timeout, no `posix_spawn`/`vfork` (the whole address space is copied lazily by
   `fork`), no shell-quoting helpers.
 - stdout/stderr text is lossy in `Output`; stdin is fed as `String` or `[UInt8]` (bytes are copied).
 - Windows: `CreateProcessW`. Arguments made only of letters, digits and `-_./\\:=,+@` are passed bare and the rest

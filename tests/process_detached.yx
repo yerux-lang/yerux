@@ -1,0 +1,49 @@
+// mode: run
+// `process.start_detached`: the program writes to the log, and nothing here waits for it.
+import std.env
+import std.fs
+import std.process
+import std.time
+
+fn main() {
+  var program = String.from("/bin/sh")
+  var flag = String.from("-c")
+  var shell = env.get("COMSPEC")
+  if shell.is_none() { shell = env.get("ComSpec") }
+  match move shell {
+    Some(found) => {
+      program = move found
+      flag = String.from("/c")
+    }
+    None => {}
+  }
+  let log = "process_detached.log"
+  let _ = fs.write(log, "old contents that must go\n")
+  var command = process.command(program)
+  command.arg(flag)
+  command.arg("echo detached")
+  match process.start_detached(command, log) {
+    Ok(pid) => { print("{pid > 0}") }
+    Err(e) => { print("error {e.message}") }
+  }
+  var left = 100
+  var written = String.new()
+  while left > 0 && !written.contains("detached") {
+    time.sleep_ms(50)
+    left = left - 1
+    match fs.read_to_string(log) {
+      Ok(text) => { written = move text }
+      Err(_) => {}
+    }
+  }
+  print(written.trim())
+  match process.start_detached(process.command("yerux-no-such-program"), log) {
+    Ok(_) => { print("started") }
+    Err(_) => { print("not started") }
+  }
+  match process.start_detached(command, "no-such-directory/log") {
+    Ok(_) => { print("started") }
+    Err(_) => { print("no log") }
+  }
+  let _ = fs.remove_file(log)
+}

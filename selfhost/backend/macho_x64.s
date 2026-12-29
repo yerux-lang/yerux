@@ -258,6 +258,7 @@ layer_syscall:
   case 88, sys_symlink
   case 89, sys_readlink
   case 90, sys_chmod
+  case 112, sys_setsid
   case 202, sys_futex
   case 217, sys_getdents
   case 228, sys_clock
@@ -374,6 +375,9 @@ sys_listen:
   jmp int_result
 sys_fork:
   libc fork
+  jmp int_result
+sys_setsid:
+  libc setsid
   jmp int_result
 sys_execve:
   libc execve

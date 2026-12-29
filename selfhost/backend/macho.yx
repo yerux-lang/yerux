@@ -20,7 +20,7 @@ pub struct Layout { code: Int, data: Int, globals: Int }
 // ---- what is imported, in the order of the __got slots
 
 fn imports() -> List<String> {
-  let names = String.from("write read exit close openat lseek mmap munmap mprotect clock_gettime nanosleep getpid getcwd strlen chdir mkdirat unlinkat renameat fchmodat faccessat fsync ftruncate arc4random_buf fstatat fstat readlinkat symlinkat linkat __getdirentries64 __error pthread_attr_init pthread_attr_setstacksize pthread_attr_destroy pthread_create pthread_join pthread_mutex_init pthread_mutex_lock pthread_mutex_unlock pthread_cond_init pthread_cond_wait pthread_cond_broadcast socket connect accept sendto recvfrom bind listen getsockname getpeername setsockopt getsockopt poll fcntl fork execve wait4 kill dup2 pipe signal flock sigaltstack sigaction _NSGetExecutablePath realpath")
+  let names = String.from("write read exit close openat lseek mmap munmap mprotect clock_gettime nanosleep getpid getcwd strlen chdir mkdirat unlinkat renameat fchmodat faccessat fsync ftruncate arc4random_buf fstatat fstat readlinkat symlinkat linkat __getdirentries64 __error pthread_attr_init pthread_attr_setstacksize pthread_attr_destroy pthread_create pthread_join pthread_mutex_init pthread_mutex_lock pthread_mutex_unlock pthread_cond_init pthread_cond_wait pthread_cond_broadcast socket connect accept sendto recvfrom bind listen getsockname getpeername setsockopt getsockopt poll fcntl fork execve wait4 kill dup2 pipe signal flock sigaltstack sigaction _NSGetExecutablePath realpath setsid")
   var out = List<String>.new()
   for symbol in names.split(" ") { out.push("_{symbol}") }
   return move out
@@ -38,7 +38,7 @@ fn slot(symbol: view String) -> Int {
 /// Whether a Linux system call (x86-64 number, as the IR has it) has a meaning on macOS here.
 pub fn supports(number: Int) -> Bool {
   for known in [0, 1, 2, 3, 7, 8, 9, 11, 13, 21, 33, 35, 39, 41, 42, 43, 44, 45, 49, 50, 51, 52, 54, 57, 59, 60, 61, 62, 72,
-      73, 74, 77, 79, 80, 82, 83, 84, 86, 87, 88, 89, 90, 217, 228, 231, 257, 263, 271, 288, 293, 318, 332, 1026] {
+      73, 74, 77, 79, 80, 82, 83, 84, 86, 87, 88, 89, 90, 112, 217, 228, 231, 257, 263, 271, 288, 293, 318, 332, 1026] {
     if known == number { return true }
   }
   return false
@@ -1029,6 +1029,7 @@ fn processes(l: mut Layer) {
   plain(l, 221, "_execve", false)
   plain(l, 260, "_wait4", false)
   plain(l, 129, "_kill", false)
+  plain(l, 157, "_setsid", false)
   plain(l, 24, "_dup2", false) // and `dup2` a `dup3` of two different descriptors
   // rt_sigaction(signal, action): only the handler of the action is used
   var skip = open_case(l, 134)

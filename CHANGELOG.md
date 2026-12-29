@@ -4,6 +4,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- **`std.process.start_detached(command, log)`** starts a program that stays running after this one ends, in a session
+  of its own (on Windows, with a console that is not shown), with its output written to `log`; it returns the process
+  id. Linux, Windows and macOS.
+
 ## 3.13.0
 
 - `check` rejects a number method that does not exist, such as `to_u8` (the name is `to_uint8`). Any name starting
