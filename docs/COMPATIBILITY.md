@@ -148,7 +148,7 @@ as a whole is **Experimental**.
 | `std.sql` | works | the database is locked with `LockFileEx`; the directory is not synced after creating a file, so a new database may be lost in a power cut |
 | `std.sqlite` | not available | `build` says so; use `std.sql` |
 | Raw Linux system calls (`mmap`, `ppoll`, ...) | refused at build time | |
-| FFI | a Universal CRT subset | other symbols and `link` libraries (`libc.so.6`) are refused at build time |
+| FFI | a Universal CRT subset, and functions of the system DLLs (`link "user32.dll"`, [FFI.md](FFI.md#windows-system-dlls)) | no callbacks; other symbols and `link` libraries (`libc.so.6`) are refused at build time |
 | `std.config` from files, `std.signature`, `std.x509` | works | |
 | AArch64 Windows, 32-bit x86 | not supported | |
 

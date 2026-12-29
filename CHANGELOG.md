@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Windows: `extern` functions of the system DLLs, `link "user32.dll"` and an `extern "C"` block. They are looked up in
+  System32 when the program starts, only those a reachable function calls ([docs/FFI.md](docs/FFI.md#windows-system-dlls)).
 - `std.net` Unix-domain sockets work on Windows too, over the `AF_UNIX` of Winsock (Windows 10 1803, Server 2019 or
   newer). Before, `unix_listen` and `unix_connect` returned an unsupported error there.
 

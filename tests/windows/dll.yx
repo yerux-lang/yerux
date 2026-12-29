@@ -1,0 +1,43 @@
+// Functions of the system DLLs, by name: `link "x.dll"` and an `extern "C"` block (Windows only; run by
+// tests/win_smoke.sh). Arguments go in the four registers and then on the stack.
+link "kernel32.dll"
+link "user32.dll"
+
+extern "C" {
+  fn GetCurrentProcessId() -> UInt32
+  fn GetTickCount64() -> UInt64
+  fn MulDiv(number: Int32, numerator: Int32, denominator: Int32) -> Int32
+  fn lstrlenA(text: Ptr<UInt8>) -> Int32
+  fn MultiByteToWideChar(page: UInt32, flags: UInt32, source: Ptr<UInt8>, count: Int32, out: Ptr<UInt8>, size: Int32) -> Int32
+  fn CompareStringW(locale: UInt32, flags: UInt32, a: Ptr<UInt8>, a_len: Int32, b: Ptr<UInt8>, b_len: Int32) -> Int32
+  fn IsCharAlphaW(character: UInt32) -> Int32
+  fn GetModuleHandleA(name: Text) -> Ptr<UInt8>
+  fn GetProcAddress(module: Ptr<UInt8>, name: Text) -> Ptr<UInt8>
+}
+
+fn main() {
+  unsafe {
+    let pid: Int32 = 0
+    print(GetCurrentProcessId() > 0u32)
+    print(GetTickCount64() > 0u64)
+    print(MulDiv(100, 6, 4))
+    print(MulDiv(-7, 3, 1))
+    let text = Ptr<UInt8>.alloc(8)
+    for i in 0..6 { text.add(i).write(0u8) }
+    text.write(97u8)
+    text.add(1).write(98u8)
+    text.add(2).write(99u8)
+    print(lstrlenA(text))
+    let wide = Ptr<UInt8>.alloc(16)
+    print(MultiByteToWideChar(65001u32, 0u32, text, 3, wide, 8))
+    print(wide.read() == 97u8 && wide.add(1).read() == 0u8 && wide.add(4).read() == 99u8)
+    // CSTR_EQUAL
+    print(CompareStringW(127u32, 0u32, wide, 3, wide, 3))
+    print(IsCharAlphaW(65u32) != 0)
+    let user = GetModuleHandleA("user32.dll")
+    print(!user.is_null())
+    print(!GetProcAddress(user, "DefWindowProcW").is_null())
+    text.free()
+    wide.free()
+  }
+}

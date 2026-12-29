@@ -4157,8 +4157,9 @@ fn thread_operation(a: mut Asm, f: mut Frame, rt: view Runtime, name: view Strin
 
 // ---------- extern calls ----------
 
-// A fixed set of native symbols with compatible signatures under Win64. Resolve
-// them from System32 only, and only when a reachable function calls them.
+// A fixed set of native symbols with compatible signatures under Win64, from the Universal CRT, and any function of
+// the system DLLs a program names with `link "user32.dll"`. Resolve them from System32 only, and only when a
+// reachable function calls them.
 fn windows_crt_name(name: view String) -> String {
   if name == "snprintf" { return String.from("__stdio_common_vsprintf") }
   if name == "printf" { return String.from("__stdio_common_vfprintf") }
@@ -4170,6 +4171,38 @@ fn windows_crt_name(name: view String) -> String {
   return String.new()
 }
 
+// `name.dll`, a bare file name: a path would let a program load a library from anywhere
+fn windows_dll(name: view String) -> Bool {
+  if !name.to_lower().ends_with(".dll") { return false }
+  for i in 0..name.len() {
+    let b = name.byte(i)
+    if !(b == 45 || b == 46 || b == 95 || (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)) { return false }
+  }
+  return true
+}
+
+fn wide_blob(a: mut Asm, text: view String) -> Int {
+  var units = List<UInt8>.new()
+  for i in 0..text.len() {
+    units.push(text.byte(i).to_uint8())
+    units.push(0)
+  }
+  units.push(0)
+  units.push(0)
+  return blob(a, move units)
+}
+
+// RBX = the module `dll` of System32; to `failed` when it can not be loaded
+fn windows_load(a: mut Asm, dll: Int, failed: Int) {
+  address_of(a, RCX, dll)
+  constant(a, RDX, 0)
+  constant(a, R8, 2048) // LOAD_LIBRARY_SEARCH_SYSTEM32
+  win_import(a, WIN_LOAD_LIBRARY)
+  win_test(a, RAX)
+  jcc(a, 4, failed)
+  move_register(a, 3, RAX)
+}
+
 fn windows_ffi_init(a: mut Asm, p: view ir.Program, used: view List<Bool>) {
   var symbols = List<Bool>.new()
   for _i in 0..p.externs.len() {
@@ -4178,6 +4211,12 @@ fn windows_ffi_init(a: mut Asm, p: view ir.Program, used: view List<Bool>) {
   }
   var need_crt = false
   var need_stdout = false
+  var dlls = List<String>.new()
+  for i in 0..p.links.len() {
+    if windows_dll(p.links.at(i)) { dlls.push(p.links.at(i).clone()) }
+  }
+  var imported = List<Bool>.new()
+  for _i in 0..p.externs.len() { imported.push(false) }
   // said before its symbols are looked at: the module as a whole has no Windows form
   for i in 0..p.links.len() {
     if p.links.at(i) == "libsqlite3.so.0" {
@@ -4197,37 +4236,53 @@ fn windows_ffi_init(a: mut Asm, p: view ir.Program, used: view List<Bool>) {
           if name == "getpid" || name == "labs" || name == "write" { continue }
           if name == "printf" { need_stdout = true }
           let symbol = windows_crt_name(name)
-          if symbol.len() == 0 { fail(a, "foreign symbol '{name}' on the Windows target"); return }
-          symbols.set(inst.n, true)
-          need_crt = true
+          if symbol.len() > 0 {
+            symbols.set(inst.n, true)
+            need_crt = true
+          } else if dlls.len() > 0 {
+            imported.set(inst.n, true)
+          } else {
+            fail(a, "foreign symbol '{name}' on the Windows target")
+            return
+          }
         }
       }
     }
   }
   for i in 0..p.links.len() {
     let library = p.links.at(i)
-    if library != "libm.so.6" { fail(a, "foreign library '{library}' on the Windows target"); return }
+    if library != "libm.so.6" && !windows_dll(library) { fail(a, "foreign library '{library}' on the Windows target"); return }
   }
-  if !need_crt { return }
+  var need_dll = false
+  for i in 0..imported.len() { if imported.at(i) { need_dll = true } }
+  if !need_crt && !need_dll { return }
 
   let failed = label(a)
   let done = label(a)
-  var dll_name = List<UInt8>.new()
-  let wide_name = String.from("ucrtbase.dll")
-  for i in 0..wide_name.len() {
-    dll_name.push(wide_name.byte(i).to_uint8())
-    dll_name.push(0)
+  // each function of a DLL comes from the first of the linked ones that has it
+  var libraries = List<Int>.new()
+  for i in 0..dlls.len() { libraries.push(wide_blob(a, dlls.at(i))) }
+  for i in 0..imported.len() {
+    if !imported.at(i) { continue }
+    let name = zero_text_blob(a, p.externs.at(i).clone())
+    let slot = label(a)
+    a.win_externs.set(i, slot)
+    a.win_data.push(slot)
+    let found = label(a)
+    for library in 0..libraries.len() {
+      windows_load(a, libraries.at(library), failed)
+      move_register(a, RCX, 3)
+      address_of(a, RDX, name)
+      win_import(a, WIN_GET_SYMBOL)
+      win_test(a, RAX)
+      jcc(a, 5, found)
+    }
+    jmp(a, failed)
+    bind(a, found)
+    op(a, "48 89 05")
+    rel(a, slot)
   }
-  dll_name.push(0)
-  dll_name.push(0)
-  let dll = blob(a, move dll_name)
-  address_of(a, RCX, dll)
-  constant(a, RDX, 0)
-  constant(a, R8, 2048) // LOAD_LIBRARY_SEARCH_SYSTEM32
-  win_import(a, WIN_LOAD_LIBRARY)
-  win_test(a, RAX)
-  jcc(a, 4, failed)
-  move_register(a, 3, RAX)
+  if need_crt { windows_load(a, wide_blob(a, "ucrtbase.dll"), failed) }
   for i in 0..symbols.len() {
     if !symbols.at(i) { continue }
     let symbol = windows_crt_name(p.externs.at(i))
@@ -4264,7 +4319,7 @@ fn windows_ffi_init(a: mut Asm, p: view ir.Program, used: view List<Bool>) {
   }
   jmp(a, done)
   bind(a, failed)
-  write_text(a, 2, "panic: could not load a required UCRT symbol\n")
+  write_text(a, 2, "panic: could not load a required library symbol\n")
   exit_with(a, 127)
   bind(a, done)
 }

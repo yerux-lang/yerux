@@ -70,6 +70,15 @@ for f in $names; do
   fi
 done
 
+# functions of the system DLLs, which only Windows has
+dll=$(windows_path "$T/dll.exe") || exit 2
+if "${windows_compiler[@]}" build tests/windows/dll.yx -o "$dll" >/dev/null 2>"$T/err"; then
+  out="$(timeout 60 "${windows_runner[@]}" "$T/dll.exe" 2>&1 | tr -d '\r')"
+  if [ "$out" = "$(cat tests/windows/dll.out)" ]; then pass=$((pass+1)); else fail "system DLL imports: '$out'"; fi
+else
+  fail "system DLL imports: build"; head -n 5 "$T/err"
+fi
+
 minidb=$(windows_path "$T/minidb.exe") || exit 2
 if ! { "${windows_compiler[@]}" build examples/real/minidb/main.yx -o "$minidb" &&
          (cd "$T" && timeout 60 "${windows_runner[@]}" ./minidb.exe store.db put keep old &&
