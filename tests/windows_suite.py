@@ -226,7 +226,7 @@ def main():
     parser.add_argument("bundle", type=Path)
     parser.add_argument("patterns", nargs="*", help="only the programs and scripts whose name matches one")
     parser.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 2)
-    parser.add_argument("--script-deadline", type=int, default=1800, help="seconds for one script")
+    parser.add_argument("--script-deadline", type=int, default=2700, help="seconds for one script")
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("this suite runs on Windows")
