@@ -770,7 +770,7 @@ Rules that follow from the language and apply to the calls below:
 - Function arguments are `view fn(..)`: write the closure in place (`|x: view Int| -> Int { return x + 1 }`) or pass a variable holding a function; it may capture local variables.
 - Offsets are byte offsets and always on character boundaries.
 
-**Index** (all 44 modules of `stdlib/std/`; each one is a file of Yerux):
+**Index** (all 45 modules of `stdlib/std/`; each one is a file of Yerux):
 
 | Module | What | Detailed reference |
 |---|---|---|
@@ -786,6 +786,7 @@ Rules that follow from the language and apply to the calls below:
 | `std.args`, `std.cli`, `std.env`, `std.io` | command line, subcommands/flags/help, environment, raw I/O and `IoError` | below, [STDLIB_IO.md](STDLIB_IO.md) |
 | `std.fs`, `std.path`, `std.path_windows`, `std.time` | files and directories, path strings (and the Windows rules for them), `Duration`/clocks/calendar; time zones (experimental) | below, [STDLIB_IO.md](STDLIB_IO.md), [STDLIB_SYSTEM.md](STDLIB_SYSTEM.md), [STDLIB_TIME.md](STDLIB_TIME.md) |
 | `std.process` | run and control child processes, pipes, signals | [STDLIB_PROCESS.md](STDLIB_PROCESS.md) |
+| `std.signal` | be told about SIGINT and SIGTERM, to stop in order (Linux) | [STDLIB_SIGNAL.md](STDLIB_SIGNAL.md) |
 | `std.net`, `std.http` | blocking TCP and UDP sockets, DNS lookup; small HTTP/1.1 client over TCP | [NET.md](NET.md), [HTTP.md](HTTP.md) |
 
 `std.net.read_exact(stream, count)` and `read_until(stream, delimiter, limit)` provide bounded complete reads for protocol framing; the latter retains bytes beyond its delimiter for subsequent complete reads.

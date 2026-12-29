@@ -1,0 +1,157 @@
+// std.signal: be told that the program was asked to end (SIGINT, SIGTERM) instead of being ended on the spot
+// (docs/STDLIB_SIGNAL.md). Linux native runtime. No handler runs: the two signals are blocked and then read when the
+// program asks, so no system call is ever interrupted.
+//
+//   import std.signal
+//   match signal.catch_termination() { Ok(_) => {} Err(e) => { print("{e}") } }   // before starting any thread
+//   let n = signal.wait(-1)                                                       // 2 (SIGINT) or 15 (SIGTERM)
+//
+// A server does not need this module directly: `server.stop_handle()` and its `on_signals()`.
+import std.io
+
+/// The number `received` and `wait` answer for Ctrl-C (SIGINT).
+pub const INTERRUPT: Int = 2
+/// The number `received` and `wait` answer for SIGTERM, what `kill` and service managers send.
+pub const TERMINATE: Int = 15
+
+// the signal set {SIGINT, SIGTERM}: bits 1 and 14
+const SET: Int = 16386
+// how long a thread that is ending may stay listed before it counts as running
+const TRIES: Int = 50
+
+/// Hold SIGINT and SIGTERM until the program reads them. Call it before starting any thread: threads started
+/// afterwards inherit the setting, and an earlier one would still be ended by the signal, so that case is an error.
+/// Programs run through std.process do not inherit it. Calling it again is harmless.
+pub fn catch_termination() -> Result<Bool, io.IoError> {
+  let p = __alloc(16)
+  defer __free(p)
+  __store64(p, SET)
+  __store64(p + 8, 0)
+  // rt_sigprocmask(SIG_BLOCK, set, old, 8)
+  let r = __syscall(14, 0, p, p + 8, 8, 0, 0)
+  if r < 0 { return Err(io.os_error("block signals", "", 0 - r)) }
+  var tries = 0
+  while another_thread_takes_them() {
+    tries = tries + 1
+    if tries >= TRIES {
+      // rt_sigprocmask(SIG_SETMASK, old, null, 8)
+      let _back = __syscall(14, 2, p + 8, 0, 8, 0, 0)
+      return Err(io.custom_error(io.IoErrorKind.Other, "std.signal: call catch_termination before starting any thread"))
+    }
+    io.sleep_ms(1)
+  }
+  return Ok(true)
+}
+
+/// Without waiting: the signal that has arrived (`INTERRUPT` or `TERMINATE`), or 0. Each arrival is answered once.
+/// After one, this thread no longer holds the two signals, so a second request ends a program that is slow to stop.
+pub fn received() -> Int {
+  return take(0)
+}
+
+/// As `received`, waiting up to `timeout_ms` milliseconds for a signal (negative: as long as it takes).
+pub fn wait(timeout_ms: Int) -> Int {
+  if timeout_ms >= 0 { return take(timeout_ms.min(86400000)) }
+  while true {
+    let n = take(1000)
+    if n != 0 { return n }
+  }
+  return 0
+}
+
+/// Stop holding SIGINT and SIGTERM in the calling thread: the next one ends the program as usual.
+pub fn release() {
+  let p = __alloc(8)
+  __store64(p, SET)
+  // rt_sigprocmask(SIG_UNBLOCK, set, null, 8)
+  let _r = __syscall(14, 1, p, 0, 8, 0, 0)
+  __free(p)
+}
+
+/// Internal. std.process calls it in a forked child, which must not pass the held signals on to the program it
+/// runs. `scratch` is 8 bytes of zeroed memory, zeroed again on return; nothing is allocated.
+pub fn release_in_child(scratch: Int) {
+  __store64(scratch, SET)
+  let _r = __syscall(14, 1, scratch, 0, 8, 0, 0)
+  __store64(scratch, 0)
+}
+
+fn take(timeout_ms: Int) -> Int {
+  let p = __alloc(24)
+  defer __free(p)
+  __store64(p, SET)
+  __store64(p + 8, timeout_ms / 1000)
+  __store64(p + 16, (timeout_ms % 1000) * 1000000)
+  let deadline = io.monotonic_ns() + timeout_ms * 1000000
+  while true {
+    // rt_sigtimedwait(set, null, timeout, 8)
+    let n = __syscall(128, p, 0, p + 8, 8, 0, 0)
+    if n == INTERRUPT || n == TERMINATE {
+      release()
+      return n
+    }
+    // -EINTR: another signal came first
+    if n != -4 { return 0 }
+    var left = deadline - io.monotonic_ns()
+    if left < 0 { left = 0 }
+    __store64(p + 8, left / 1000000000)
+    __store64(p + 16, left % 1000000000)
+  }
+  return 0
+}
+
+// Whether some other thread of this process has SIGINT or SIGTERM unblocked. false where /proc cannot be read.
+fn another_thread_takes_them() -> Bool {
+  let own = field("/proc/thread-self/status", "Pid:")
+  if own.len() == 0 { return false }
+  var name = String.from("/proc/self/task")
+  name.push_byte(0)
+  // O_RDONLY | O_DIRECTORY | O_CLOEXEC
+  let fd = __syscall(2, name.raw_addr(), 589824, 0, 0, 0, 0)
+  if fd < 0 { return false }
+  let buf = __alloc(4096)
+  var found = false
+  while !found {
+    let n = __syscall(217, fd, buf, 4096, 0, 0, 0)
+    if n <= 0 { break }
+    var off = 0
+    while off < n {
+      let record = buf + off
+      let task = io.cstr(record + 19)
+      if task.len() > 0 && task.byte(0) != 46 && task != own {
+        let mask = field("/proc/self/task/{task}/status", "SigBlk:")
+        // a thread that has just ended has no status left
+        if mask.len() >= 4 && !holds_both(mask) { found = true }
+      }
+      off = off + __load8(record + 16) + 256 * __load8(record + 17)
+    }
+  }
+  __free(buf)
+  let _c = __syscall(3, fd, 0, 0, 0, 0, 0)
+  return found
+}
+
+// the value of the line of a /proc status file that starts with `key`, or ""
+fn field(path: view String, key: view String) -> String {
+  match io.read_file(path) {
+    Ok(text) => {
+      let lines = text.split("\n")
+      for i in 0..lines.len() {
+        if lines.at(i).starts_with(key) { return lines.at(i).slice(key.len(), lines.at(i).len()).trim() }
+      }
+    }
+    Err(_) => {}
+  }
+  return String.new()
+}
+
+// `mask` is a signal mask in hexadecimal: bits 1 and 14 are in its last four digits
+fn holds_both(mask: view String) -> Bool {
+  var v = 0
+  for i in mask.len() - 4..mask.len() {
+    let c = mask.byte(i)
+    let digit = if c >= 97 { c - 87 } else { c - 48 }
+    v = v * 16 + digit
+  }
+  return (v / 2) % 2 == 1 && (v / 16384) % 2 == 1
+}

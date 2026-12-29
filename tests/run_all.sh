@@ -139,6 +139,7 @@ AUX=(
   "conv_panic_wording|bash tests/conv_panic_wording.sh"
   "webkv|bash tests/webkv.sh"
   "http_server|bash tests/http_server.sh"
+  "signals|bash tests/signals.sh"
   "tls|bash tests/tls.sh"
   "channel_idle|bash tests/channel_idle.sh"
   "conc_stress|bash tests/conc_stress.sh"
