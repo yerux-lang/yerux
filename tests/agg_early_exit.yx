@@ -1,0 +1,42 @@
+// mode: run
+// What was already built is released when a later element, field or argument leaves early.
+struct Pair { a: String, b: String }
+enum Both { Of(String, String) }
+
+fn fail() -> Result<String, String> { return Err(String.from("boom")) }
+fn two(a: String, b: String) {}
+
+fn by_question(which: Int) -> Result<Int, String> {
+  if which == 0 { let a = [String.from("a{1}"), fail()?] }
+  if which == 1 { let a = ["b{1}", "c{2}", fail()?] }
+  if which == 2 { let a = [["d{1}", "e{2}"], [fail()?, "f{3}"]] }
+  return Ok(0)
+}
+
+fn by_return(which: Int) -> Int {
+  if which == 0 { let a = ["a{1}", if which == 0 { return 10 } else { "o" }] }
+  if which == 1 { let t = Pair { a: "a{1}", b: if which == 1 { return 11 } else { "o" } } }
+  if which == 2 { let t = ("a{1}", if which == 2 { return 12 } else { "o" }) }
+  if which == 3 { let v = Both.Of("a{1}", if which == 3 { return 13 } else { "o" }) }
+  if which == 4 { two("a{1}", match which { 4 => { return 14 } _ => { "o" } }) }
+  return 0
+}
+
+fn by_loop() -> Int {
+  var turns = 0
+  for i in 0..4 {
+    turns = turns + 1
+    let a = ["p{i}", if i == 0 { continue } else { "o" }]
+    let t = Pair { a: "q{i}", b: if i == 1 { continue } else { "r" } }
+    two("x{i}", if i == 2 { break } else { "o" })
+  }
+  return turns
+}
+
+fn main() {
+  for which in 0..3 {
+    match by_question(which) { Ok(n) => { print(n) } Err(e) => { print(e) } }
+  }
+  for which in 0..5 { print(by_return(which)) }
+  print(by_loop())
+}

@@ -9,6 +9,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - **Experimental: `yerux build --target macos-x86_64`,** executables for Intel Macs, built on any host: files,
   processes, threads, sockets, `extern`, `link` and `std.sql`, as on `macos-arm64`. The compiler itself does not run
   on an Intel Mac yet ([DESIGN-MACOS](docs/DESIGN-MACOS.md)).
+- Fixed a leak: when a later element, field or argument left early (`?`, `return`, `break`, `continue`), what had
+  been built before it was not released (array literals with `?`, and any literal or call with the other exits).
+- `check` now rejects, with help, list methods that `build` could not compile: `copy()` on elements that own memory
+  (use `clone()`), `contains` and `index_of` without `Equal`, and `clone()` of a list of functions.
 
 ## 3.12.0
 

@@ -2927,12 +2927,13 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
     return "Box<{actual}>"
   }
   if receiver >= 0 && name == "clone" && !types.trusted && owner.starts_with("List<") &&
-      !implements(types, tree, type_terms.element(owner), "Clone") {
+      (type_terms.element(owner).starts_with("fn(") || !implements(types, tree, type_terms.element(owner), "Clone")) {
     let shown = type_terms.pretty(owner)
     let held = type_terms.pretty(type_terms.element(owner))
     issue(types, "{shown} has no method 'clone' here")
     note(types, "'clone' needs T: Clone, but {held} does not implement Clone")
-    note(types, "help: add `impl Clone for {held} {{ .. }}`")
+    if type_terms.element(owner).starts_with("fn(") { note(types, "a function has no `impl`: it cannot be cloned") }
+    else { note(types, "help: add `impl Clone for {held} {{ .. }}`") }
     return unknown()
   }
   if receiver >= 0 && payload != "?" && name == "clone" {
@@ -7952,6 +7953,8 @@ fn unmet_impl_bound(types: mut Types, tree: view List<ast.AstNode>, sig: Int, ow
     note(types, why)
     if bound == "Copy" && family == "Map" {
       note(types, "help: `import std.collections` and read it with `collections.map_with(m, key, |v: view V| ..)`, which returns an Option; or `m.take(key)` removes and returns the value")
+    } else if bound == "Copy" && family == "List" && name == "copy" {
+      note(types, "help: use `clone()`, which copies every element too")
     } else if bound == "Copy" && family == "List" {
       note(types, "help: borrow an element with `at(i)` or move it out with `pop()`")
     } else if bound != "Copy" && !floating(actual) { note(types, "help: add `impl {bound} for {held} {{ .. }}`") }
@@ -8078,6 +8081,7 @@ fn declare_prelude(types: mut Types) {
   prelude_method(types, list, "reverse", "Mut", "nothing", "", "Own")
   prelude_method(types, list, "extend", "Mut", "nothing", "List<T>", "Own")
   prelude_method(types, list, "copy", "View", "List<T>", "", "Own")
+  types.signatures.at(types.signatures.len() - 1).impl_needs.push(String.from("T Copy"))
   let insert = types.signatures.len()
   prelude_method(types, list, "insert", "Mut", "nothing", "Int", "Own")
   types.signatures.at(insert).args.push(Parameter { mode: String.from("Own"), ty: String.from("T") })
@@ -8097,7 +8101,9 @@ fn declare_prelude(types: mut Types) {
   prelude_method(types, list, "swap", "Mut", "nothing", "Int", "Own")
   types.signatures.at(swap).args.push(Parameter { mode: String.from("Own"), ty: String.from("Int") })
   prelude_method(types, list, "contains", "View", "Bool", "T", "View")
+  types.signatures.at(types.signatures.len() - 1).impl_needs.push(String.from("T Equal"))
   prelude_method(types, list, "index_of", "View", "Int", "T", "View")
+  types.signatures.at(types.signatures.len() - 1).impl_needs.push(String.from("T Equal"))
   let strings = String.from("List<String>")
   prelude_method(types, strings, "join", "View", "String", "String", "View")
   let option = String.from("Option<T>")
