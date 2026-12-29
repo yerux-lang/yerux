@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+## 3.12.0
+
 - **Memory safety:** what a `defer` statement moves now counts as moved where its scope ends. Before, two deferred
   statements, or one inside a loop, could free the same value twice, and the variable could still be used after the
   block that had deferred the move. These programs are now rejected.
