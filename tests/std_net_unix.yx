@@ -25,12 +25,15 @@ fn main() {
   // the other way, then more than one read of bytes
   let _back = net.unix_write(server, "and back").unwrap()
   assert_eq(net.unix_read(client, 64).unwrap(), "and back")
-  var big = String.new()
-  for i in 0..40000 { big.push_byte(i % 251) }
-  assert_eq(net.unix_write(client, big).unwrap(), 40000)
-  var got = String.new()
-  while got.len() < 40000 { got.push_str(net.unix_read(server, 65536).unwrap()) }
-  assert(got.eq(big))
+  // in turns: a socket holds little (8 KB on macOS), and nobody else reads while this writes
+  var piece = String.new()
+  for i in 0..4000 { piece.push_byte(i % 251) }
+  for _ in 0..10 {
+    assert_eq(net.unix_write(client, piece).unwrap(), 4000)
+    var got = String.new()
+    while got.len() < 4000 { got.push_str(net.unix_read(server, 65536).unwrap()) }
+    assert(got.eq(piece))
+  }
 
   // the end of the stream is something to read, and reads as empty
   let _closed = net.close_unix_stream(move client).unwrap()
