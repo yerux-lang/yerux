@@ -496,7 +496,8 @@ def guards(a, name):
 def stand_ins(imports):
     a = Asm()
     plain = {"_write": 64, "_read": 63, "_close": 57, "_lseek": 62, "_munmap": 215, "_mprotect": 226,
-             "_nanosleep": 101, "_fsync": 82, "_ftruncate": 46, "_chdir": 49, "_getpid": 172}
+             "_nanosleep": 101, "_fsync": 82, "_ftruncate": 46, "_chdir": 49, "_getpid": 172,
+             "_setsid": 157}
     for name in imports:
         a.label(name)
         if name.startswith("_pthread_"):
