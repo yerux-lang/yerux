@@ -26,7 +26,7 @@ y un workflow de GitHub Actions que instala Yerux.
 
 `new` genera los archivos sin acceder a la red. Las cinco plantillas de
 framework fijan en `yerux.toml` la última etiqueta estable de su framework en el
-momento de publicar el compilador (hoy `v1.3.0` en los cinco). Ejecuta
+momento de publicar el compilador (hoy `v1.4.0` en Yoke, Yawl, Yurt y Yarrow, y `v1.8.0` en Yonder). Ejecuta
 `yerux lock` para resolver esa etiqueta y guardar el commit resultante en
 `yerux.lock`. Incluye el lockfile al publicar el proyecto.
 

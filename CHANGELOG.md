@@ -4,9 +4,12 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+## 3.14.0
+
 - **`std.process.start_detached(command, log)`** starts a program that stays running after this one ends, in a session
   of its own (on Windows, with a console that is not shown), with its output written to `log`; it returns the process
   id. Linux, Windows and macOS.
+- `yerux new` pins the current framework releases: Yoke, Yawl, Yurt and Yarrow v1.4.0, Yonder v1.8.0.
 
 ## 3.13.0
 
