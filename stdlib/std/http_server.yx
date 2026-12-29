@@ -17,8 +17,10 @@
 //   }
 //
 // Hostile input never panics: every violation is a 4xx/5xx answer and the connection is closed. Nothing is read or
-// buffered beyond the limits of `Config`.
+// buffered beyond the limits of `Config`. A large body is kept in memory like any other unless `Config.spool_bodies`
+// asks for it to be written to a file as it arrives.
 import std.compress
+import std.crypto
 import std.fs
 import std.io
 import std.json as jsonlib
@@ -59,6 +61,13 @@ pub struct Config {
   max_requests: Int,
   /// stop after accepting this many connections (0 = no limit); for tests and one-shot tools
   max_connections: Int,
+  /// where `spool_bodies` writes, "" when bodies stay in memory
+  spool_dir: String,
+  /// a body of more bytes than this goes to a file in `spool_dir`
+  spool_over: Int,
+  /// time to receive the whole of a body that goes to a file, in ms (408 beyond it); `read_timeout_ms` still bounds
+  /// each silence of the client
+  spool_timeout_ms: Int,
 }
 
 derive Clone for Config
@@ -70,6 +79,18 @@ impl Config {
   fn limit_body(mut self, method: Text, pattern: Text, bytes: Int) {
     self.body_routes.add(method, pattern, self.body_limits.len())
     self.body_limits.push(bytes)
+  }
+
+  /// Write the bodies of more than `over` bytes to files in `dir` (which must exist) as they arrive, so that they do
+  /// not take memory: the handler gets an empty `req.body` and the file from `body_file`. `max_body` and `limit_body`
+  /// stay the limit of the whole body, so raise them for the uploads. Each file has a random name, is readable by its
+  /// owner only (where the system has permissions) and is removed when the request is over, however it ends; a
+  /// process that is killed leaves the files of the requests it had (their names begin with `yerux-body-`). Renaming a
+  /// file keeps it. `multipart` and `form_urlencoded` refuse a body that is in a file. `serve_tls` of std.https does not
+  /// spool.
+  fn spool_bodies(mut self, dir: view String, over: Int) {
+    self.spool_dir = String.from(dir)
+    self.spool_over = if over < 0 { 0 } else { over }
   }
 
   // the body limit of a request for `raw_path`
@@ -98,6 +119,9 @@ pub fn config() -> Config {
     idle_timeout_ms: 5000,
     max_requests: 100,
     max_connections: 0,
+    spool_dir: String.new(),
+    spool_over: 0,
+    spool_timeout_ms: 60000,
   }
 }
 
@@ -127,6 +151,27 @@ const PEER: Text = ":remote-addr"
 /// as the last entry of `req.headers`, named ":remote-addr": skip names starting with ':' when forwarding headers.
 pub fn remote_addr(req: view Request) -> Option<String> {
   return header(req, PEER)
+}
+
+// Where `spool_bodies` put a body and how long it is, kept among the headers like `PEER`.
+const BODY_FILE: Text = ":body-file"
+const BODY_LENGTH: Text = ":body-length"
+
+/// The file that holds the body of a request that was larger than the threshold of `Config.spool_bodies`, None when
+/// the body is in `req.body`. The file is removed when the request is over: read it (all of it, or in pieces with
+/// `fs.open` and `read_bytes`) or rename it before the handler returns.
+pub fn body_file(req: view Request) -> Option<String> {
+  return header(req, BODY_FILE)
+}
+
+/// The length of the body in bytes, wherever it is.
+pub fn body_size(req: view Request) -> Int {
+  var size = 0
+  match header(req, BODY_LENGTH) {
+    Some(value) => { if value.parse_int(size) { return size } }
+    None => {}
+  }
+  return req.body.len()
 }
 
 /// One answer. The server adds Content-Length, Connection and Server.
@@ -669,6 +714,7 @@ pub fn query_pairs(req: view Request) -> Result<List<(String, String)>, String> 
 
 /// Parse a URL-encoded form body after checking its Content-Type.
 pub fn form_urlencoded(req: view Request) -> Result<List<(String, String)>, String> {
+  if body_file(req).is_some() { return Err("the body is in a file: see body_file") }
   let content_type = match header(req, "content-type") {
     Some(value) => { move value }
     None => { return Err("form request is missing Content-Type") }
@@ -754,6 +800,7 @@ fn part_of(head: view String, data: String) -> Result<Part, String> {
 /// with the request (answer 400, or 415 when the `Content-Type` is another one). The body's size is bounded by
 /// `Config.max_body`.
 pub fn multipart(req: view Request, max_parts: Int) -> Result<List<Part>, String> {
+  if body_file(req).is_some() { return Err("the body is in a file: see body_file") }
   let content_type = match header(req, "content-type") {
     Some(value) => { move value }
     None => { return Err("missing Content-Type") }
@@ -1037,8 +1084,29 @@ fn decode_chunked(buf: view String, start: Int, cfg: view Config, max_body: Int)
   return Err(400)
 }
 
-/// Look at `buf` from `from`: the first request in it, or what is missing. Pure: no I/O.
-pub fn parse(buf: view String, from: Int, cfg: view Config) -> Step {
+// The request line and headers of the first request in a buffer.
+enum Head {
+  More,
+  Bad(Int, String),
+  /// the request without its body, and how the body comes
+  Read(Request, Framing),
+}
+
+struct Framing {
+  /// where the body starts in the buffer
+  start: Int,
+  chunked: Bool,
+  /// Content-Length, -1 without one
+  length: Int,
+  max_body: Int,
+  expect_continue: Bool,
+}
+
+fn refused(status: Int, message: Text) -> Head {
+  return Head.Bad(status, String.from(message))
+}
+
+fn parse_head(buf: view String, from: Int, cfg: view Config) -> Head {
   // tolerate a few empty lines before the request line (RFC 9112, 2.2)
   var p = from
   var skipped = 0
@@ -1046,8 +1114,8 @@ pub fn parse(buf: view String, from: Int, cfg: view Config) -> Step {
     p = p + 2
     skipped = skipped + 1
   }
-  if p >= buf.len() { return Step.Need(false) }
-  if p + 1 == buf.len() && buf.byte(p) == 13 { return Step.Need(false) }
+  if p >= buf.len() { return Head.More }
+  if p + 1 == buf.len() && buf.byte(p) == 13 { return Head.More }
   // the head ends at the first blank line
   var head_end = -1
   var i = p
@@ -1064,39 +1132,39 @@ pub fn parse(buf: view String, from: Int, cfg: view Config) -> Step {
   if head_end >= 0 { scan_to = head_end + 4 }
   if scan_to > p + cfg.max_head + 4 { scan_to = p + cfg.max_head + 4 }
   let bad = bad_head_byte(buf, p, scan_to)
-  if bad >= 0 { return reject(400, "invalid character in the request head") }
+  if bad >= 0 { return refused(400, "invalid character in the request head") }
   if head_end < 0 {
-    if buf.len() - p >= cfg.max_head + 4 { return reject(431, "request head too large") }
-    return Step.Need(false)
+    if buf.len() - p >= cfg.max_head + 4 { return refused(431, "request head too large") }
+    return Head.More
   }
-  if head_end - p > cfg.max_head { return reject(431, "request head too large") }
+  if head_end - p > cfg.max_head { return refused(431, "request head too large") }
   let head = sub(buf, p, head_end)
   let lines = head.split("\r\n")
   // request line: METHOD SP target SP HTTP/1.x
   let parts = lines.at(0).split(" ")
-  if parts.len() != 3 { return reject(400, "malformed request line") }
+  if parts.len() != 3 { return refused(400, "malformed request line") }
   let method = String.from(parts.at(0))
   let target = String.from(parts.at(1))
   let version = String.from(parts.at(2))
-  if !is_token(method) || method.len() > 24 { return reject(400, "malformed method") }
+  if !is_token(method) || method.len() > 24 { return refused(400, "malformed method") }
   var minor = 1
   if version.eq("HTTP/1.1") {
     minor = 1
   } else if version.eq("HTTP/1.0") {
     minor = 0
   } else if version.starts_with("HTTP/") {
-    return reject(505, "only HTTP/1.0 and HTTP/1.1 are supported")
+    return refused(505, "only HTTP/1.0 and HTTP/1.1 are supported")
   } else {
-    return reject(400, "malformed request line")
+    return refused(400, "malformed request line")
   }
-  if target.is_empty() { return reject(400, "empty request target") }
-  if target.len() > cfg.max_uri { return reject(414, "request target too long") }
+  if target.is_empty() { return refused(400, "empty request target") }
+  if target.len() > cfg.max_uri { return refused(414, "request target too long") }
   for k in 0..target.len() {
     let b = target.byte(k)
-    if b < 33 || b > 126 { return reject(400, "invalid character in the request target") }
+    if b < 33 || b > 126 { return refused(400, "invalid character in the request target") }
   }
-  if method.eq("CONNECT") { return reject(501, "CONNECT is not supported") }
-  if target.contains("#") { return reject(400, "a request target has no fragment") }
+  if method.eq("CONNECT") { return refused(501, "CONNECT is not supported") }
+  if target.contains("#") { return refused(400, "a request target has no fragment") }
   var path_part = String.from(target)
   if !target.starts_with("/") {
     if target.eq("*") && method.eq("OPTIONS") {
@@ -1115,7 +1183,7 @@ pub fn parse(buf: view String, from: Int, cfg: view Config) -> Step {
         path_part = sub(rest, slash, rest.len())
       }
     } else {
-      return reject(400, "unsupported request target form")
+      return refused(400, "unsupported request target form")
     }
   }
   var query = String.new()
@@ -1128,14 +1196,14 @@ pub fn parse(buf: view String, from: Int, cfg: view Config) -> Step {
   var path = String.new()
   match url_decode(path_part, false) {
     Some(d) => { path = move d }
-    None => { return reject(400, "invalid percent escapes, NUL or UTF-8 in the path") }
+    None => { return refused(400, "invalid percent escapes, NUL or UTF-8 in the path") }
   }
   // Raw '&' and '=' are ASCII separators, so UTF-8 sequences cannot cross parameter boundaries.
   if !query.is_empty() && url_decode(query, true).is_none() {
-    return reject(400, "invalid percent escapes, NUL or UTF-8 in the query")
+    return refused(400, "invalid percent escapes, NUL or UTF-8 in the query")
   }
   // header fields
-  if lines.len() - 1 > cfg.max_headers { return reject(431, "too many header fields") }
+  if lines.len() - 1 > cfg.max_headers { return refused(431, "too many header fields") }
   var headers = List<(String, String)>.new()
   var hosts = 0
   var host_ok = true
@@ -1147,12 +1215,12 @@ pub fn parse(buf: view String, from: Int, cfg: view Config) -> Step {
   var bad_expect = false
   for k in 1..lines.len() {
     let line = lines.at(k)
-    if line.is_empty() { return reject(400, "empty header line") }
-    if line.byte(0) == 32 || line.byte(0) == 9 { return reject(400, "obsolete line folding is not accepted") }
+    if line.is_empty() { return refused(400, "empty header line") }
+    if line.byte(0) == 32 || line.byte(0) == 9 { return refused(400, "obsolete line folding is not accepted") }
     let colon = line.find(":")
-    if colon <= 0 { return reject(400, "malformed header field") }
+    if colon <= 0 { return refused(400, "malformed header field") }
     let name = sub(line, 0, colon)
-    if !is_token(name) { return reject(400, "invalid header field name") }
+    if !is_token(name) { return refused(400, "invalid header field name") }
     let value = trim_ows(sub(line, colon + 1, line.len()))
     let lower = name.to_lower()
     if lower.eq("host") {
@@ -1160,11 +1228,11 @@ pub fn parse(buf: view String, from: Int, cfg: view Config) -> Step {
       if value.is_empty() || value.contains(" ") || value.contains(",") || value.contains("/") { host_ok = false }
     } else if lower.eq("content-length") {
       let n = decimal(value)
-      if n < 0 { return reject(400, "invalid Content-Length") }
-      if length >= 0 && n != length { return reject(400, "conflicting Content-Length fields") }
+      if n < 0 { return refused(400, "invalid Content-Length") }
+      if length >= 0 && n != length { return refused(400, "conflicting Content-Length fields") }
       length = n
     } else if lower.eq("transfer-encoding") {
-      if has_te { return reject(400, "repeated Transfer-Encoding") }
+      if has_te { return refused(400, "repeated Transfer-Encoding") }
       has_te = true
       te = value.to_lower()
     } else if lower.eq("connection") {
@@ -1179,34 +1247,18 @@ pub fn parse(buf: view String, from: Int, cfg: view Config) -> Step {
     }
     headers.push((move name, move value))
   }
-  if minor == 1 && (hosts != 1 || !host_ok) { return reject(400, "exactly one valid Host header is required") }
-  if hosts > 1 || !host_ok { return reject(400, "invalid Host header") }
-  if bad_expect { return reject(417, "unsupported expectation") }
-  if has_te && length >= 0 { return reject(400, "Transfer-Encoding and Content-Length together") }
-  var body = String.new()
-  var used = head_end + 4
+  if minor == 1 && (hosts != 1 || !host_ok) { return refused(400, "exactly one valid Host header is required") }
+  if hosts > 1 || !host_ok { return refused(400, "invalid Host header") }
+  if bad_expect { return refused(417, "unsupported expectation") }
+  if has_te && length >= 0 { return refused(400, "Transfer-Encoding and Content-Length together") }
   let max_body = cfg.body_limit(method, raw_path)
   if has_te {
-    if minor == 0 { return reject(400, "Transfer-Encoding needs HTTP/1.1") }
-    if !te.eq("chunked") { return reject(501, "only the chunked transfer coding is supported") }
-    match decode_chunked(buf, head_end + 4, cfg, max_body) {
-      Ok(r) => {
-        body = r.0.clone()
-        used = r.1
-      }
-      Err(code) => {
-        if code == 0 { return Step.Need(expect_continue && buf.len() == head_end + 4) }
-        if code == 413 { return reject(413, "request body too large") }
-        if code == 431 { return reject(431, "chunked trailers too large") }
-        return reject(400, "malformed chunked body")
-      }
-    }
-  } else if length > 0 {
-    if length > max_body { return reject(413, "request body too large") }
-    if buf.len() < head_end + 4 + length { return Step.Need(expect_continue && buf.len() == head_end + 4) }
-    body = sub(buf, head_end + 4, head_end + 4 + length)
-    used = head_end + 4 + length
+    if minor == 0 { return refused(400, "Transfer-Encoding needs HTTP/1.1") }
+    if !te.eq("chunked") { return refused(501, "only the chunked transfer coding is supported") }
+  } else if length > max_body {
+    return refused(413, "request body too large")
   }
+  let framing = Framing { start: head_end + 4, chunked: has_te, length: length, max_body: max_body, expect_continue: expect_continue }
   let req = Request {
     method: move method,
     target: move target,
@@ -1215,10 +1267,226 @@ pub fn parse(buf: view String, from: Int, cfg: view Config) -> Step {
     query: move query,
     minor: minor,
     headers: move headers,
-    body: move body,
+    body: String.new(),
     keep_alive: !close,
   }
-  return Step.Done(move req, used)
+  return Head.Read(move req, framing)
+}
+
+/// Look at `buf` from `from`: the first request in it, or what is missing. Pure: no I/O.
+pub fn parse(buf: view String, from: Int, cfg: view Config) -> Step {
+  let seen = parse_head(buf, from, cfg)
+  match move seen {
+    More => { return Step.Need(false) }
+    Bad(status, message) => { return Step.Reject(status, message.clone()) }
+    Read(head, framing) => {
+      let start = framing.start
+      var body = String.new()
+      var used = start
+      if framing.chunked {
+        match decode_chunked(buf, start, cfg, framing.max_body) {
+          Ok(r) => {
+            body = r.0.clone()
+            used = r.1
+          }
+          Err(code) => {
+            if code == 0 { return Step.Need(framing.expect_continue && buf.len() == start) }
+            return refused_chunks(code)
+          }
+        }
+      } else if framing.length > 0 {
+        if buf.len() < start + framing.length { return Step.Need(framing.expect_continue && buf.len() == start) }
+        body = sub(buf, start, start + framing.length)
+        used = start + framing.length
+      }
+      var req = move head
+      req.body = move body
+      return Step.Done(move req, used)
+    }
+  }
+}
+
+fn refused_chunks(code: Int) -> Step {
+  if code == 413 { return reject(413, "request body too large") }
+  if code == 431 { return reject(431, "chunked trailers too large") }
+  return reject(400, "malformed chunked body")
+}
+
+// ───────────────────────── bodies that go to a file ─────────────────────────
+
+// A request whose body is taken from the read buffer as it arrives (`Config.spool_bodies`). It owns the file: when
+// this value goes away, by whatever path, so does the file.
+struct Intake {
+  /// the request, whose `body` holds the bytes until they pass `spool_over`
+  head: List<Request>,
+  chunked: Bool,
+  /// 0 a chunk size line, 1 data, 2 the CRLF after a chunk, 3 trailer fields
+  phase: Int,
+  /// the bytes of data still to come (of the current chunk, or of the whole body)
+  left: Int,
+  size: Int,
+  trailer: Int,
+  max_body: Int,
+  path: String,
+  file: List<fs.File>,
+}
+
+impl Drop for Intake {
+  fn drop(mut self) {
+    // closed first: not every system removes a file that is open
+    self.file.clear()
+    if !self.path.is_empty() {
+      let _removed = fs.remove_file(self.path)
+    }
+  }
+}
+
+impl Intake {
+  // Add `piece` to the body; false when the file cannot be written.
+  fn keep(mut self, piece: view String, cfg: view Config) -> Bool {
+    self.size = self.size + piece.len()
+    if self.file.len() == 0 {
+      if self.size <= cfg.spool_over {
+        self.head.at(0).body.push_str(piece)
+        return true
+      }
+      if !self.open(cfg) { return false }
+      let held = self.head.at(0).body.clone()
+      if self.file.at(0).write_str(held).is_err() { return false }
+      self.head.at(0).body = String.new()
+    }
+    return self.file.at(0).write_str(piece).is_ok()
+  }
+
+  fn open(mut self, cfg: view Config) -> Bool {
+    let suffix = match crypto.random_hex(16) {
+      Ok(found) => { move found }
+      Err(_) => { return false }
+    }
+    let path = path.join(cfg.spool_dir, "yerux-body-{suffix}")
+    var how = fs.options()
+    how.read = false
+    how.write = true
+    how.create_new = true
+    how.mode = 384
+    match fs.open_with(path, how) {
+      Ok(file) => {
+        self.path = path.clone()
+        self.file.push(move file)
+        return true
+      }
+      Err(problem) => {
+        io.eprintln("std.http.server: a request body cannot be stored: {problem.message}")
+        return false
+      }
+    }
+  }
+
+  // Take from `buf` what belongs to the body: the number of bytes used, and whether the body is complete; Err with the
+  // status of a refusal. The verdicts are those of `decode_chunked`.
+  fn take(mut self, buf: view String, cfg: view Config) -> Result<(Int, Bool), Int> {
+    var p = 0
+    while true {
+      if self.phase == 1 {
+        var n = buf.len() - p
+        if n > self.left { n = self.left }
+        if n > 0 {
+          if !self.keep(sub(buf, p, p + n), cfg) { return Err(500) }
+          p = p + n
+          self.left = self.left - n
+        }
+        if self.left > 0 { return Ok((p, false)) }
+        if !self.chunked { return Ok((p, true)) }
+        self.phase = 2
+      } else if self.phase == 2 {
+        if buf.len() - p < 2 { return Ok((p, false)) }
+        if buf.byte(p) != 13 || buf.byte(p + 1) != 10 { return Err(400) }
+        p = p + 2
+        self.phase = 0
+      } else if self.phase == 0 {
+        let eol = find_crlf(buf, p, buf.len())
+        if eol < 0 {
+          if buf.len() - p > 300 { return Err(400) }
+          return Ok((p, false))
+        }
+        if eol - p > 300 { return Err(400) }
+        var digits_end = p
+        while digits_end < eol && buf.byte(digits_end) != 59 { digits_end = digits_end + 1 }
+        if digits_end == p || digits_end - p > 15 { return Err(400) }
+        var size = 0
+        for i in p..digits_end {
+          let h = hex_val(buf.byte(i))
+          if h < 0 { return Err(400) }
+          size = size * 16 + h
+        }
+        if self.size + size > self.max_body { return Err(413) }
+        p = eol + 2
+        self.left = size
+        self.phase = if size == 0 { 3 } else { 1 }
+      } else {
+        let eol = find_crlf(buf, p, buf.len())
+        if eol < 0 {
+          if buf.len() - p > cfg.max_head { return Err(431) }
+          return Ok((p, false))
+        }
+        if eol == p { return Ok((p + 2, true)) }
+        self.trailer = self.trailer + (eol - p) + 2
+        if self.trailer > cfg.max_head { return Err(431) }
+        if sub(buf, p, eol).find(":") <= 0 { return Err(400) }
+        p = eol + 2
+      }
+    }
+    return Err(400)
+  }
+
+  // The request, once the body is complete.
+  fn finish(mut self) -> Request {
+    var req = self.head.remove(0)
+    if self.file.len() > 0 {
+      self.file.clear()
+      req.headers.push((String.from(BODY_FILE), self.path.clone()))
+      req.headers.push((String.from(BODY_LENGTH), "{self.size}"))
+    }
+    return move req
+  }
+}
+
+// `parse` for a server that may write bodies to files. It removes from `buf` what it takes of a body that is not
+// complete yet; `intake` holds that request (none or one) and must live until the request has been answered.
+fn receive(buf: mut String, cfg: view Config, intake: mut List<Intake>) -> Step {
+  if cfg.spool_dir.is_empty() { return parse(buf, 0, cfg) }
+  var expect = false
+  if intake.len() == 0 {
+    let seen = parse_head(buf, 0, cfg)
+    match move seen {
+      More => { return Step.Need(false) }
+      Bad(status, message) => { return Step.Reject(status, message.clone()) }
+      Read(head, framing) => {
+        // a short body with a known length needs no file
+        if !framing.chunked && framing.length <= cfg.spool_over { return parse(buf, 0, cfg) }
+        var started = List<Request>.new()
+        started.push(move head)
+        intake.push(Intake {
+          head: move started, chunked: framing.chunked, phase: if framing.chunked { 0 } else { 1 },
+          left: if framing.chunked { 0 } else { framing.length }, size: 0, trailer: 0, max_body: framing.max_body,
+          path: String.new(), file: List<fs.File>.new(),
+        })
+        expect = framing.expect_continue && buf.len() == framing.start
+        buf = sub(buf, framing.start, buf.len())
+      }
+    }
+  }
+  match intake.at(0).take(buf, cfg) {
+    Ok(taken) => {
+      if taken.1 { return Step.Done(intake.at(0).finish(), taken.0) }
+      buf = sub(buf, taken.0, buf.len())
+      return Step.Need(expect)
+    }
+    Err(code) => {
+      if code == 500 { return reject(500, "the request body cannot be stored") }
+      return refused_chunks(code)
+    }
+  }
 }
 
 /// An in-process client for handler tests. It parses one complete raw HTTP request and dispatches without a socket.
@@ -1236,9 +1504,11 @@ pub fn test_client_with<H: Handler>(handler: H, cfg: view Config) -> TestClient<
 impl<H: Handler> TestClient<H> {
   /// Dispatches one complete HTTP/1.1 request. Malformed, incomplete or trailing input returns Err(String).
   fn request(view self, raw: view String) -> Result<Response, String> {
-    match parse(raw, 0, self.cfg) {
+    var buf = String.from(raw)
+    var intake = List<Intake>.new()
+    match receive(buf, self.cfg, intake) {
       Done(req, used) => {
-        if used != raw.len() { return Err("test client accepts exactly one request") }
+        if used != buf.len() { return Err("test client accepts exactly one request") }
         if asks_websocket(req) && self.handler.upgrades(req) {
           // no socket here: only the answer to the handshake
           match handshake(req) {
@@ -1748,12 +2018,14 @@ fn serve_connection<H: Handler>(stream: net.TcpStream, handler: view H, cfg: vie
   var quiet_since = now_ms()
   var looked = false
   var peer = String.new()
+  // the request whose body is arriving or being handled, when it goes to a file
+  var intake = List<Intake>.new()
   match net.peer_addr(stream) {
     Ok(address) => { peer = address.ip.clone() }
     Err(_) => {}
   }
   while true {
-    match parse(buf, 0, cfg) {
+    match receive(buf, cfg, intake) {
       Done(parsed, used) => {
         var req = move parsed
         if !peer.is_empty() { req.headers.push((String.from(PEER), peer.clone())) }
@@ -1788,6 +2060,8 @@ fn serve_connection<H: Handler>(stream: net.TcpStream, handler: view H, cfg: vie
         let wire = render(resp, head_only, close)
         if !send(stream, wire, cfg) { return served }
         if close { return served }
+        // the file of this request goes before the next one is read
+        intake.clear()
         quiet_since = now_ms()
       }
       Reject(code, message) => {
@@ -1802,9 +2076,15 @@ fn serve_connection<H: Handler>(stream: net.TcpStream, handler: view H, cfg: vie
         }
         // time left for this request (the idle limit while no byte of the next one has arrived)
         var wait = cfg.idle_timeout_ms
-        if !buf.is_empty() {
+        let busy = !buf.is_empty() || intake.len() > 0
+        if busy {
           if started == 0 { started = now_ms() }
-          wait = cfg.read_timeout_ms - (now_ms() - started)
+          // an upload has its own total time; a chunked body still small enough for memory does not get it
+          let long = intake.len() > 0 && (!intake.at(0).chunked || intake.at(0).file.len() > 0)
+          let limit = if long { cfg.spool_timeout_ms } else { cfg.read_timeout_ms }
+          wait = limit - (now_ms() - started)
+          // no silence longer than in any other request
+          if long && wait > cfg.read_timeout_ms { wait = cfg.read_timeout_ms }
           if wait < 1 {
             let wire = render(error_response(408, "request timeout", cfg.json_errors), false, true)
             let sent = send(stream, wire, cfg)
@@ -1831,12 +2111,12 @@ fn serve_connection<H: Handler>(stream: net.TcpStream, handler: view H, cfg: vie
         match net.read_into(stream, scratch[..]) {
           Ok(n) => {
             if n == 0 { return served }
-            if buf.is_empty() { started = now_ms() }
+            if !busy { started = now_ms() }
             for i in 0..n { buf.push_byte(scratch[i].to_int()) }
           }
           Err(e) => {
-            if is_timeout(e) && buf.is_empty() { continue }
-            if is_timeout(e) && !buf.is_empty() {
+            if is_timeout(e) && !busy { continue }
+            if is_timeout(e) {
               let wire = render(error_response(408, "request timeout", cfg.json_errors), false, true)
               let sent = send(stream, wire, cfg)
             }

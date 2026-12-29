@@ -100,7 +100,7 @@ Stable entries freeze public names, signatures and documented behavior for the t
 | `io.prompt` and `IoErrorKind.UnexpectedEof` | Stable | Prompt then read a UTF-8 line. `tests/io_prompt.yx` covers line endings, malformed input and EOF. |
 | `std.process` | Stable | Linux x86-64 and AArch64; on Windows with the differences of section 3.4; docs/STDLIB_PROCESS.md; tests/process_*.yx, tests/std_process_*.yx |
 | `std.net`, `std.http` | Experimental | TLS (docs/TLS_PLAN.md) will add to and may reshape these APIs; docs/NET.md, docs/HTTP.md; tests/net_loopback.yx, tests/std_http_client.yx |
-| `std.http.server` (HTTP/1.1 server, router, worker pool; Linux x86-64 native) | Experimental | still growing (limits, sessions, TLS); docs/NET.md; tests/http_server/parse.yx, tests/http_server_loopback.yx, tests/http_server_fuzz.yx, examples/real/webkv |
+| `std.http.server` (HTTP/1.1 server, router, worker pool; Linux x86-64 native) | Experimental | still growing (limits, sessions, TLS); docs/NET.md; tests/http_server/parse.yx, tests/http_server_loopback.yx, tests/http_server_spool.yx, tests/http_server_fuzz.yx, examples/real/webkv |
 | `std.sync` | Experimental | spinning primitives that may be replaced by blocking ones, docs/STDLIB_SYNC.md; tests/std_sync.yx |
 | `std.log` | Stable | tests/std_log.yx |
 | `std.path_windows` (path rules of Windows on every platform) | Experimental | docs/STDLIB.md; tests/std_path_windows.yx |

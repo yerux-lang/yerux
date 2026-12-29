@@ -1,0 +1,257 @@
+// mode: run
+// std.http.server: bodies larger than the threshold of `Config.spool_bodies` go to a file instead of memory, within the
+// same total limit, and the file is gone when the request is over, however it ended.
+import std.fs
+import std.http.server
+import std.io
+import std.net
+
+struct App { dir: String }
+
+fn filled(n: Int) -> String {
+  var out = String.new()
+  for i in 0..n { out.push_byte(97 + i % 26) }
+  return out
+}
+
+// reads the file in pieces: how many bytes it has, and whether they are the ones `filled` makes
+fn check_file(path: view String) -> String {
+  var file = fs.open(path).unwrap()
+  var at = 0
+  var same = true
+  while true {
+    let piece = file.read_bytes(4096).unwrap()
+    if piece.len() == 0 { break }
+    for i in 0..piece.len() {
+      if piece.at(i).to_int() != 97 + (at + i) % 26 { same = false }
+    }
+    at = at + piece.len()
+  }
+  return "file {at} {same}"
+}
+
+impl server.Handler for App {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    if req.path == "/panic" { panic("handler failed") }
+    match server.body_file(req) {
+      Some(path) => {
+        if req.path == "/keep" {
+          let _moved = fs.rename(path, "{self.dir}/kept")
+          return server.text(200, "kept {server.body_size(req)}")
+        }
+        if req.path == "/form" {
+          let said = match server.multipart(req, 4) { Ok(_) => String.from("parsed"), Err(why) => move why }
+          return server.text(200, said)
+        }
+        let inside = path.starts_with("{self.dir}/yerux-body-")
+        return server.text(200, "{check_file(path)} size {server.body_size(req)} memory {req.body.len()} in-dir {inside}")
+      }
+      None => { return server.text(200, "memory {req.body.len()} size {server.body_size(req)}") }
+    }
+  }
+}
+
+fn files(dir: view String) -> Int {
+  match fs.read_dir(dir) {
+    Ok(found) => { return found.len() }
+    Err(_) => { return -1 }
+  }
+}
+
+// the server removes a file after it has sent the answer: give it a moment
+fn left(dir: view String) -> Int {
+  for _ in 0..200 {
+    if files(dir) == 0 { break }
+    io.sleep_ms(5)
+  }
+  return files(dir)
+}
+
+fn connect(port: Int) -> net.TcpStream {
+  let s = net.connect(net.address("127.0.0.1", port).unwrap()).unwrap()
+  let _t = net.set_read_timeout(s, 3000)
+  return move s
+}
+
+fn answer(s: view net.TcpStream) -> String {
+  var got = String.new()
+  while got.len() < 100000 {
+    match net.read(s, 65536) {
+      Ok(chunk) => {
+        if chunk.is_empty() { break }
+        got.push_str(chunk)
+      }
+      Err(_) => { break }
+    }
+  }
+  return move got
+}
+
+fn head(path: view String, more: view String) -> String {
+  return "POST {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{more}\r\n"
+}
+
+fn said(raw: view String) -> String {
+  if raw.len() < 12 { return String.from("(no response)") }
+  let status = raw.slice(9, 12)
+  let at = raw.find("\r\n\r\n")
+  if status != "200" { return String.from(status) }
+  return String.from(raw.slice(at + 4, raw.len()))
+}
+
+fn sized(port: Int, path: view String, n: Int) -> String {
+  let s = connect(port)
+  let _w = net.write(s, "{head(path, "Content-Length: {n}\r\n")}{filled(n)}")
+  return said(answer(s))
+}
+
+fn hex(n: Int) -> String {
+  let digits = String.from("0123456789abcdef")
+  var out = String.new()
+  var v = n
+  var parts = List<Int>.new()
+  while v > 0 {
+    parts.push(v % 16)
+    v = v / 16
+  }
+  while parts.len() > 0 { out.push_byte(digits.byte(parts.pop())) }
+  if out.is_empty() { out.push_str("0") }
+  return move out
+}
+
+fn chunked(port: Int, total: Int, piece: Int) -> String {
+  let s = connect(port)
+  let data = filled(total)
+  var wire = head("/up", "Transfer-Encoding: chunked\r\n")
+  var at = 0
+  while at < total {
+    let n = if total - at < piece { total - at } else { piece }
+    wire.push_str("{hex(n)};x=1\r\n{data.slice(at, at + n)}\r\n")
+    at = at + n
+  }
+  wire.push_str("0\r\nTrailer-Field: 1\r\n\r\n")
+  let _w = net.write(s, wire)
+  return said(answer(s))
+}
+
+// half a body, then the client leaves (the connection closes as this returns)
+fn leave(port: Int, dir: view String) {
+  let s = connect(port)
+  let _w = net.write(s, "{head("/up", "Content-Length: 100000\r\n")}{filled(50000)}")
+  for _ in 0..200 {
+    if files(dir) == 1 { break }
+    io.sleep_ms(5)
+  }
+  print("arriving: {files(dir)} file")
+}
+
+fn client(port: Int, dir: view String, stop: server.Stop) {
+  print("small: {sized(port, "/up", 1000)}")
+  print("large: {sized(port, "/up", 300000)}; left {left(dir)}")
+  print("chunked small: {chunked(port, 900, 100)}")
+  print("chunked large: {chunked(port, 70000, 1500)}; left {left(dir)}")
+  print("trickled: {trickled(port)}; left {left(dir)}")
+  print("over the limit: {sized(port, "/up", 400001)}; left {left(dir)}")
+  print("chunked over the limit: {chunked(port, 400001, 5000)}; left {left(dir)}")
+  print("multipart: {sized(port, "/form", 5000)}")
+  print("panic: {sized(port, "/panic", 5000)}; left {left(dir)}")
+  print("after a panic: {sized(port, "/up", 2000)}")
+
+  leave(port, dir)
+  print("client gone: left {left(dir)}")
+
+  // half a body, then silence
+  let quiet = connect(port)
+  let _w = net.write(quiet, "{head("/up", "Content-Length: 100000\r\n")}{filled(50000)}")
+  print("client silent: {said(answer(quiet))}; left {left(dir)}")
+
+  // the body only after the interim answer, then a second request on the same connection
+  let s = connect(port)
+  let _a = net.write(s, "POST /up HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 5000\r\n\r\n")
+  let interim = net.read(s, 25).unwrap()
+  print("expect: {interim.starts_with("HTTP/1.1 100")}")
+  let _b = net.write(s, "{filled(5000)}{head("/up", "Content-Length: 3000\r\n")}{filled(3000)}")
+  let both = answer(s)
+  print("pipelined: {both.find("file 5000 true") >= 0} {both.find("file 3000 true") >= 0}; left {left(dir)}")
+
+  print("renamed: {sized(port, "/keep", 8000)}; files {files(dir)}")
+  print("size of the kept file: {fs.file_size("{dir}/kept").unwrap()}")
+  stop.request()
+}
+
+// The verdict of the test client on a chunked body: with every body going to a file, and with none.
+fn verdict(dir: view String, over: Int, wire: view String) -> String {
+  var cfg = server.config()
+  cfg.max_body = 20
+  cfg.max_head = 64
+  if over >= 0 { cfg.spool_bodies(dir, over) }
+  let test = server.test_client_with(App { dir: String.from(dir) }, cfg)
+  match test.request("POST /up HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n{wire}") {
+    Ok(reply) => { return "{reply.status} of {reply.body.len() > 0}" }
+    Err(why) => { return move why }
+  }
+}
+
+// a chunked body is judged the same way whether it goes to a file or not
+fn same_verdicts(dir: view String) {
+  var wires = List<String>.new()
+  wires.push(String.from("3\r\nabc\r\n0\r\n\r\n"))
+  wires.push(String.from("z\r\nabc\r\n0\r\n\r\n"))
+  wires.push(String.from("\r\nabc\r\n0\r\n\r\n"))
+  wires.push(String.from("3\r\nabcd\r\n0\r\n\r\n"))
+  wires.push(String.from("15\r\nabc\r\n0\r\n\r\n"))
+  wires.push(String.from("a\r\n0123456789\r\nb\r\n0123456789a\r\n0\r\n\r\n"))
+  wires.push(String.from("1234567890123456\r\n"))
+  wires.push(String.from("3\r\nabc\r\n0\r\nno colon\r\n\r\n"))
+  wires.push(String.from("3\r\nabc\r\n0\r\nA: {filled(80)}\r\n\r\n"))
+  wires.push(String.from("3\r\nabc\r\n0\r\n\r\nrest"))
+  wires.push(String.from("3\r\nab"))
+  var same = 0
+  for i in 0..wires.len() {
+    let plain = verdict(dir, -1, wires.at(i))
+    let spooled = verdict(dir, 0, wires.at(i))
+    if plain == spooled { same = same + 1 } else { print("wire {i}: {plain} / {spooled}") }
+  }
+  print("verdicts: {same} of {wires.len()} the same; left {files(dir)}")
+}
+
+// a chunked request that arrives a few bytes at a time
+fn trickled(port: Int) -> String {
+  let s = connect(port)
+  let wire = "{head("/up", "Transfer-Encoding: chunked\r\n")}800\r\n{filled(2048)}\r\n0\r\nA: b\r\n\r\n"
+  var at = 0
+  while at < wire.len() {
+    let n = if wire.len() - at < 7 { wire.len() - at } else { 7 }
+    let _w = net.write(s, wire.slice(at, at + n))
+    at = at + n
+  }
+  return said(answer(s))
+}
+
+fn main() {
+  let dir = "/tmp/yerux_spool_{io.process_id()}"
+  let _made = fs.create_dir_all(dir)
+  var cfg = server.config()
+  cfg.max_body = 400000
+  cfg.read_timeout_ms = 400
+  cfg.spool_bodies(dir, 1024)
+
+  // the test client spools too
+  let test = server.test_client_with(App { dir: dir.clone() }, cfg)
+  let reply = test.request("POST /up HTTP/1.1\r\nHost: x\r\nContent-Length: 2000\r\n\r\n{filled(2000)}").unwrap()
+  print("test client: {reply.body}; left {files(dir)}")
+
+  same_verdicts(dir)
+
+  let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(listener).unwrap().port
+  let stop = server.stop_handle()
+  scope {
+    let theirs = stop.share()
+    let where = dir.clone()
+    let running = spawn move || client(port, where, move theirs)
+    let _summary = server.serve(listener, Shared.new(App { dir: dir.clone() }), cfg, stop)
+    let _done = running.join()
+  }
+  let _gone = fs.remove_dir_all(dir)
+}

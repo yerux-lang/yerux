@@ -13,14 +13,11 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   been built before it was not released (array literals with `?`, and any literal or call with the other exits).
 - `check` now rejects, with help, list methods that `build` could not compile: `copy()` on elements that own memory
   (use `clone()`), `contains` and `index_of` without `Equal`, and `clone()` of a list of functions.
+- `std.http.server`: large request bodies can go to a file instead of memory, `cfg.spool_bodies(dir, over)`, with
+  `server.body_file(req)` and `server.body_size(req)`. The limit of the whole body is still `max_body`; files have
+  random names and are removed when the request ends. Off by default; not in `serve_tls`.
 
 ## 3.12.0
-
-- **Memory safety:** what a `defer` statement moves now counts as moved where its scope ends. Before, two deferred
-  statements, or one inside a loop, could free the same value twice, and the variable could still be used after the
-  block that had deferred the move. These programs are now rejected.
-- **Memory safety:** a variable or place that owns memory is no longer accepted as an array literal element
-  without `move`. `[s]` compiled and freed the same memory twice; write `[move s]` or `[String.from(s)]`.
 
 - `sqlite.Database` and `sqlite.Statement` may move between threads, for example in `Shared<Locked<sqlite.Database>>`,
   so one connection serves every worker. Before, they were refused as not thread-transferable.
