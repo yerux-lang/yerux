@@ -192,6 +192,38 @@ jobs:
         run: bash tests/macos_selfhost.sh compiler
       - name: Install the release archive and use it
         run: bash tests/install_macos_release.sh compiler/dist
+  macos-x64-build:
+    # --target macos-x86_64 (experimental): cross-compiled here and run by macos-x64-run
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/yerux-seed
+          key: seed-${{ hashFiles('selfhost/seed.pin') }}
+      - run: bash tools/native_from_seed.sh target/selfhost-native
+      - run: python3 scripts/gen_macos_x64.py --check
+      - run: MACOS_TARGET=macos-x86_64 bash tests/macho.sh --build "$PWD/target/macos-programs"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-x64-programs
+          path: target/macos-programs/
+          retention-days: 3
+          if-no-files-found: error
+  macos-x64-run:
+    needs: macos-x64-build
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-x64-programs
+          path: programs
+      - name: Verify the signatures and run the table of programs
+        run: bash tests/macos_run.sh programs
   windows-selfhost-bundle:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

@@ -2443,7 +2443,8 @@ fn main() {
       else if arg == "--obj" { objects.push(String.from(cli.at(i))) }
       else if arg == "--runtime" { runtime = String.from(cli.at(i)) }
       else if arg == "--target" {
-        if cli.at(i) != "linux" && cli.at(i) != "x86-64" && cli.at(i) != "aarch64" && cli.at(i) != "windows" && cli.at(i) != "macos-arm64" { usage(); env.exit(2); return }
+        if cli.at(i) != "linux" && cli.at(i) != "x86-64" && cli.at(i) != "aarch64" && cli.at(i) != "windows" && cli.at(i) != "macos-arm64" &&
+            cli.at(i) != "macos-x86_64" { usage(); env.exit(2); return }
         target = String.from(cli.at(i))
       }
     } else if arg.starts_with("-") || input.len() != 0 {
@@ -2505,14 +2506,15 @@ fn main() {
     return
   }
   let macos_host = host.macos()
-  let macos = target == "macos-arm64" || (macos_host && target.len() == 0)
-  if run && macos_host && !macos {
+  let macos_x64 = target == "macos-x86_64"
+  let macos = target == "macos-arm64" || macos_x64 || (macos_host && target.len() == 0)
+  if run && macos_host && (!macos || macos_x64) {
     report("--target", "use build to produce an executable for a different host")
     env.exit(2)
     return
   }
   if macos && ((run && !macos_host) || dwarf || objects.len() > 0 || object) {
-    report("macos-arm64", "experimental: no --dwarf or --obj, and `run` only on macOS")
+    report(if macos_x64 { "macos-x86_64" } else { "macos-arm64" }, "experimental: no --dwarf or --obj, and `run` only on macOS")
     env.exit(2)
     return
   }
@@ -2522,14 +2524,14 @@ fn main() {
   if mode == "native" {
     emitter = host_emitter(stages)
     if emitter.len() == 0 { env.exit(2); return }
-    if target == "x86-64" || windows { emitter = String.from("x64") }
+    if target == "x86-64" || windows || macos_x64 { emitter = String.from("x64") }
     else if target == "aarch64" || macos { emitter = String.from("a64") }
     if dwarf && windows {
       report("--dwarf", "writes DWARF for Linux only; for Windows, --debug adds a symbol table")
       env.exit(2)
       return
     }
-    if debug_alloc && (emitter != "x64" || windows) {
+    if debug_alloc && (emitter != "x64" || windows || macos) {
       report("--native-debug-alloc", "requires the Linux x86-64 native backend")
       env.exit(2)
       return

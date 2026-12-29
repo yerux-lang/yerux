@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# On macOS (the CI job macos-arm64-run): run the programs `macos_table.py --build DIR` made and compare stdout, exit
+# On macOS (the CI jobs macos-arm64-run and macos-x64-run): run the programs `macos_table.py --build DIR` made and compare stdout, exit
 # code and, where there is one, stderr. From the repository root: tests read files of the tree. bash 3.2.
-[ "$(uname -sm)" = "Darwin arm64" ] || { echo "macos_run.sh: needs macOS on arm64"; exit 2; }
+case "$(uname -sm)" in
+  "Darwin arm64"|"Darwin x86_64") ;;
+  *) echo "macos_run.sh: needs macOS"; exit 2 ;;
+esac
 dir=$1
 export YX_IO_TEST=hello_env
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

@@ -16,6 +16,8 @@ import backend.x64alloc
 import backend.pe
 import backend.dwarf
 import backend.elf_linux
+import backend.macho
+import backend.macho_x64_layer as macho_layer
 
 // where the image is loaded and where the writable cells start (allocator state, then the global cells)
 const BASE: Int = 4194304
@@ -79,6 +81,10 @@ struct Asm {
   data_start: Int,
   unsupported: String,
   windows: Bool,
+  // --macos: the same code over libSystem (backend/macho_x64.s); r15 is the thread pointer, and every `syscall`
+  // calls the layer
+  macos: Bool,
+  system_layer: Int,
   debug: Bool,
   debug_funcs: List<dwarf.Function>,
   // --dwarf --windows: name the functions in a COFF symbol table
@@ -89,6 +95,8 @@ struct Asm {
   win_park: Int,
   win_wake: Int,
   win_data: List<Int>,
+  // --macos: the calls into the layer besides system calls: `at` is the offset in it
+  macos_entries: List<Fix>,
   win_externs: List<Int>,
   win_stdout: Int,
   imports: List<Int>,
@@ -138,9 +146,23 @@ fn op(a: mut Asm, hex: view String) {
       i = i + 1
       continue
     }
-    byte(a, nibble(hex.byte(i)) * 16 + nibble(hex.byte(i + 1)))
+    let value = nibble(hex.byte(i)) * 16 + nibble(hex.byte(i + 1))
     i = i + 2
+    // `0f 05` is `syscall`: on macOS a call into the layer, which keeps the same registers
+    if value == 15 && a.macos && syscall_follows(hex, i) {
+      call(a, a.system_layer)
+      while hex.byte(i) == 32 { i = i + 1 }
+      i = i + 2
+      continue
+    }
+    byte(a, value)
   }
+}
+
+fn syscall_follows(hex: view String, from: Int) -> Bool {
+  var i = from
+  while i < hex.len() && hex.byte(i) == 32 { i = i + 1 }
+  return i + 1 < hex.len() && hex.byte(i) == 48 && hex.byte(i + 1) == 53
 }
 
 // the 32-bit displacement of a jump, call or rip-relative address
@@ -760,7 +782,7 @@ fn exit_with(a: mut Asm, code: Int) {
 
 // mov reg, fs:[offset] and back
 fn load_tls(a: mut Asm, reg: Int, offset: Int) {
-  if a.windows { word_at(a, 139, reg, 15, offset); return }
+  if a.windows || a.macos { word_at(a, 139, reg, 15, offset); return }
   op(a, "64 48 8b")
   byte(a, reg * 8 + 4)
   op(a, "25")
@@ -768,7 +790,7 @@ fn load_tls(a: mut Asm, reg: Int, offset: Int) {
 }
 
 fn store_tls(a: mut Asm, reg: Int, offset: Int) {
-  if a.windows { word_at(a, 137, reg, 15, offset); return }
+  if a.windows || a.macos { word_at(a, 137, reg, 15, offset); return }
   op(a, "64 48 89")
   byte(a, reg * 8 + 4)
   op(a, "25")
@@ -799,6 +821,11 @@ fn position_of_caller(a: mut Asm, workers: Bool) {
     rel(a, a.win_data.at(16))
     op(a, "4c 8b 2d")
     rel(a, a.win_data.at(17))
+    return
+  }
+  if workers && a.macos {
+    load_tls(a, 12, 32)
+    load_tls(a, 13, 40)
     return
   }
   if workers {
@@ -1028,6 +1055,13 @@ fn free_list(a: mut Asm) {
 
 // A block is [size][payload]. Blocks up to 64 KiB have a power-of-two size, come from the free list of their size
 // or are bumped out of an arena; larger ones have their own mapping.
+// An instruction on the word at offset `CACHE + 8 * rcx` of the current thread: `linux` is its `fs:` form, `macos`
+// the same through r15. The 4 bytes of CACHE follow.
+fn cache_word(a: mut Asm, linux: view String, macos: view String) {
+  if a.macos { op(a, macos) } else { op(a, linux) }
+  imm32(a, CACHE)
+}
+
 fn emit_heap(a: mut Asm, rt: view Runtime) {
   let out_of_memory = label(a)
   let large = label(a)
@@ -1062,12 +1096,11 @@ fn emit_heap(a: mut Asm, rt: view Runtime) {
   if rt.workers {
     let shared = label(a)
     // mov rax, fs:[rcx * 8 + CACHE]
-    op(a, "64 48 8b 04 cd")
-    imm32(a, CACHE)
+    cache_word(a, "64 48 8b 04 cd", "49 8b 84 cf")
     op(a, "48 85 c0")
     jcc(a, 4, shared)
-    op(a, "48 8b 10 64 48 89 14 cd")
-    imm32(a, CACHE)
+    op(a, "48 8b 10")
+    cache_word(a, "64 48 89 14 cd", "49 89 94 cf")
     if rt.debug {
       op(a, "48 89 70 f8")
       count(a, ALLOCATIONS)
@@ -1171,12 +1204,12 @@ fn emit_heap(a: mut Asm, rt: view Runtime) {
   if rt.workers {
     let shared = label(a)
     // cmp qword fs:[rcx * 8 + CACHE], 0
-    op(a, "48 0f bd ce 64 48 83 3c cd")
-    imm32(a, CACHE)
+    op(a, "48 0f bd ce")
+    cache_word(a, "64 48 83 3c cd", "49 83 bc cf")
     byte(a, 0)
     jcc(a, 5, shared)
-    op(a, "48 c7 07 00 00 00 00 64 48 89 3c cd")
-    imm32(a, CACHE)
+    op(a, "48 c7 07 00 00 00 00")
+    cache_word(a, "64 48 89 3c cd", "49 89 bc cf")
     op(a, "c3")
     bind(a, shared)
   }
@@ -3762,6 +3795,7 @@ fn emit_thread_cleanup(a: mut Asm) {
 }
 
 fn emit_threads(a: mut Asm, rt: view Runtime) {
+  if a.macos { emit_macos_threads(a, rt); return }
   if rt.pthreads >= 0 { emit_pthreads(a, rt); return }
   let failure = label(a)
   let parent = label(a)
@@ -3975,6 +4009,106 @@ fn emit_pthreads(a: mut Asm, rt: view Runtime) {
   op(a, "48 89 ec 4c 8b 43 18 48 89 df be")
   imm32(a, BLOCK)
   op(a, "b8 0b 00 00 00 0f 05 4c 89 c0 5d 41 5c 5b c3")
+}
+
+// The mapping of a thread on macOS: its control block, then the stack of its overflow handler. pthread gives it the
+// stack it runs on, and r15 points at its cells while it does.
+const MACOS_MAPPING: Int = BLOCK + ALT_STACK
+
+fn layer_call(a: mut Asm, offset: Int) {
+  let l = label(a)
+  a.macos_entries.push(Fix { at: offset, label: l })
+  call(a, l)
+}
+
+fn emit_macos_threads(a: mut Asm, rt: view Runtime) {
+  let failure = label(a)
+  let entry = label(a)
+  let finish = label(a)
+  let leave = label(a)
+
+  // start(rdi code, rsi environment, rdx recoverable) -> control block
+  bind(a, rt.thread_start)
+  // push rbx, r12, r13, rbp, rdi, rsi, rdx; mov esi, size
+  op(a, "53 41 54 41 55 55 57 56 52 be")
+  imm32(a, MACOS_MAPPING)
+  map_pages(a)
+  op(a, "5a 5e 5f 48 85 c0")
+  jcc(a, 8, failure)
+  op(a, "48 89 c3 48 89 7b 08 48 89 73 10 48 89 53 28 48 8d 43 20 48 89 43 20")
+  // create(rdi handle, rsi function, rdx argument)
+  op(a, "48 89 df")
+  address_of(a, RSI, entry)
+  op(a, "48 89 da")
+  layer_call(a, macho_layer.THREAD_CREATE)
+  op(a, "85 c0")
+  jcc(a, 5, failure)
+  op(a, "48 89 d8 5d 41 5d 41 5c 5b c3")
+
+  bind(a, failure)
+  write_text(a, 2, "panic: could not start thread\n")
+  no_position(a)
+  jmp(a, rt.panic_exit)
+
+  // the thread, called by the library with the block in rdi: keep the stack, point r15 at the cells
+  bind(a, entry)
+  op(a, "53 41 54 41 55 41 56 41 57 55 48 83 ec 08 48 89 fb")
+  op(a, "48 89 a3")
+  imm32(a, TLS + STACK_CELL)
+  op(a, "4c 8d 7b 20 48 8d bb")
+  imm32(a, BLOCK)
+  layer_call(a, macho_layer.THREAD_GUARD)
+  op(a, "31 ed")
+  control_block(a)
+  op(a, "49 8b 44 24 08 49 8b 7c 24 10")
+  call_with_rdi(a)
+  op(a, "49 89 c5")
+  control_block(a)
+  op(a, "4d 89 6c 24 18")
+  jmp(a, finish)
+
+  bind(a, rt.recover)
+  capture_position(a)
+  emit_thread_cleanup(a)
+  control_block(a)
+  op(a, "49 8b a4 24")
+  imm32(a, TLS + STACK_CELL)
+  op(a, "31 ed")
+
+  // drop the environment (its first word is the drop function, which takes it and a null worklist)
+  bind(a, finish)
+  control_block(a)
+  op(a, "49 c7 44 24 28 00 00 00 00 49 8b 7c 24 10 48 85 ff")
+  jcc(a, 4, leave)
+  op(a, "48 8b 07 31 f6 ff d0")
+  bind(a, leave)
+  // the cached blocks go back to the shared lists
+  lock(a, HEAP_LOCK)
+  for k in 0..17 {
+    let empty = label(a)
+    load_tls(a, RAX, CACHE + 8 * k)
+    op(a, "48 85 c0")
+    jcc(a, 4, empty)
+    op(a, "48 8b 0c 25")
+    imm32(a, FREE_LISTS + 8 * k)
+    op(a, "48 89 08 48 89 04 25")
+    imm32(a, FREE_LISTS + 8 * k)
+    bind(a, empty)
+  }
+  unlock(a, HEAP_LOCK)
+  // back to the library's stack, and return to it
+  control_block(a)
+  op(a, "49 8b a4 24")
+  imm32(a, TLS + STACK_CELL)
+  op(a, "48 83 c4 08 31 c0 5d 41 5f 41 5e 41 5d 41 5c 5b c3")
+
+  // join(rdi control block) -> result
+  bind(a, rt.thread_join)
+  op(a, "53 48 89 fb 48 8b 3b")
+  layer_call(a, macho_layer.THREAD_JOIN)
+  op(a, "4c 8b 43 18 48 89 df be")
+  imm32(a, MACOS_MAPPING)
+  op(a, "b8 0b 00 00 00 0f 05 4c 89 c0 5b c3")
 }
 
 // Win32 owns the thread stack and signals the thread handle after ExitThread.
@@ -5201,7 +5335,8 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       if a.windows {
         windows_extern_call(a, p, i, f.size)
       } else {
-        extern_call(a, i.n, i.args, i.name, f.size, rt.workers)
+        // on macOS the thread pointer is r15, so the library's own is never touched
+        extern_call(a, i.n, i.args, i.name, f.size, rt.workers && !a.macos)
       }
       // a float result comes in xmm0
       if i.c == 1 { op(a, "66 48 0f 7e c0") }
@@ -5659,7 +5794,7 @@ fn function(a: mut Asm, p: view ir.Program, rt: view Runtime, index: Int) {
     lib: p.functions.at(index).lib,
     size: 0,
   }
-  var allocation = x64alloc.allocate(p.functions.at(index), a.windows && rt.workers)
+  var allocation = x64alloc.allocate(p.functions.at(index), (a.windows || a.macos) && rt.workers)
   var saved = List<Int>.new()
   for k in 0..allocation.saved.len() { saved.push(allocation.saved.at(k)) }
   a.saved = saved.len()
@@ -6091,7 +6226,7 @@ fn needs_arguments(p: view ir.Program, used: view List<Bool>) -> Bool {
 // Linux programs that call libraries and have threads create them with pthread_create: each thread then has the
 // library's own thread-local data. The imports follow those of the program.
 fn pthread_import(a: view Asm, p: view ir.Program, used: view List<Bool>) -> Int {
-  if a.windows || p.externs.len() == 0 || !has_threads(p, used) { return -1 }
+  if a.windows || a.macos || p.externs.len() == 0 || !has_threads(p, used) { return -1 }
   return p.externs.len()
 }
 
@@ -6175,6 +6310,21 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
     emit_runtime(a, rt)
     if rt.workers { emit_windows_threads(a, rt) }
     if a.sink >= 0 { emit_sink(a) }
+  } else if a.macos {
+    // the layer builds the block Linux starts a program with and leaves rsp at it
+    layer_call(a, macho_layer.START)
+    constant(a, RAX, GLOBALS)
+    op(a, "48 89 20")
+    // r15 = the cells of the main thread, whose first word points to itself
+    constant(a, 15, MAIN_TLS)
+    op(a, "4d 89 3f")
+    call(a, rt.funcs.at(p.main))
+    if rt.debug { report_heap(a, rt) }
+    exit_with(a, 0)
+    emit_runtime(a, rt)
+    emit_threads(a, rt)
+    if a.sink >= 0 { emit_sink(a) }
+    emit_system_layer(a)
   } else {
     // Global cell 0 is the initial Linux stack (argc, argv, environment).
     constant(a, RAX, GLOBALS)
@@ -6210,6 +6360,16 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
   }
   finish(a, p, rt.vtables, rt.funcs)
   return entry
+}
+
+// The layer's machine code, and the labels its callers were given.
+fn emit_system_layer(a: mut Asm) {
+  let start = a.code.len()
+  for line in macho_layer.code() {
+    for k in 0..line.len() / 2 { byte(a, nibble(line.byte(2 * k)) * 16 + nibble(line.byte(2 * k + 1))) }
+  }
+  a.labels.set(a.system_layer, start + macho_layer.SYSCALL)
+  for i in 0..a.macos_entries.len() { a.labels.set(a.macos_entries.at(i).label, start + a.macos_entries.at(i).at) }
 }
 
 // Data blobs and vtables follow the machine code.
@@ -6271,6 +6431,8 @@ fn main() {
   var debug = false
   var windows = false
   var symbols = false
+  var macos = false
+  var named = false
   var layout = false
   var valid = args.len() >= 4
   for i in 4..args.len() {
@@ -6279,10 +6441,16 @@ fn main() {
     else if arg == "--windows" && !windows { windows = true }
     else if arg == "--dwarf" && !symbols { symbols = true }
     else if arg == "--layout" && !layout { layout = true }
+    else if arg == "--macos" && !macos { macos = true }
+    // --macos with the functions named in the symbol table
+    else if arg == "--macos-symbols" && !macos {
+      macos = true
+      named = true
+    }
     else { valid = false }
   }
-  if !valid || (windows && debug) || args.at(2) != "-o" {
-    die("usage: x64 FILE.ir -o BIN [--debug-alloc] [--dwarf] [--windows] [--layout]", 2)
+  if !valid || (windows && (debug || macos)) || (macos && (symbols || layout)) || args.at(2) != "-o" {
+    die("usage: x64 FILE.ir -o BIN [--debug-alloc] [--dwarf] [--windows] [--macos|--macos-symbols] [--layout]", 2)
   }
   var program = ir.empty()
   match fs.read_to_string(args.at(1)) {
@@ -6305,8 +6473,9 @@ fn main() {
     pool_values: List<Int>.new(), pool_labels: List<Int>.new(),
     data_start: 0,
     unsupported: String.new(),
+    macos: macos, system_layer: -1, macos_entries: List<Fix>.new(),
     debug: symbols && !windows && program.externs.len() == 0, debug_funcs: List<dwarf.Function>.new(),
-    coff: symbols && windows,
+    coff: (symbols && windows) || named,
     windows: windows, sink: -1, win_exit: -1, win_write: -1, win_park: -1, win_wake: -1, text_size: 0, arguments: false,
     win_data: List<Int>.new(), win_externs: List<Int>.new(), win_stdout: -1, win_syscalls: List<Int>.new(), imports: List<Int>.new(),
     home: List<Int>.new(),
@@ -6314,7 +6483,8 @@ fn main() {
     values: List<Int>.new(),
   }
   let stage_stack = env.get_or("YERUX_SELFHOST_STAGE_STACK", "") == "1"
-  let entry = generate(a, program, debug, stage_stack)
+  if macos { a.system_layer = label(a) }
+  let entry = generate(a, program, debug, stage_stack && !macos)
   if a.unsupported.len() > 0 { die("unsupported: {a.unsupported}", 3) }
   if a.code.len() >= DATA - BASE - 4096 { die("unsupported: code larger than the space reserved before the data segment", 3) }
   var out = List<UInt8>.new()
@@ -6338,6 +6508,21 @@ fn main() {
       }
       pe.symbols(out, names, starts)
     }
+  } else if macos {
+    patch(a)
+    if a.unsupported.len() > 0 { die("unsupported: {a.unsupported}", 3) }
+    var names = List<String>.new()
+    var starts = List<Int>.new()
+    if named {
+      for i in 0..a.debug_funcs.len() {
+        names.push("_{program.functions.at(a.debug_funcs.at(i).index).name}")
+        starts.push(a.debug_funcs.at(i).start)
+      }
+    }
+    // a compiler stage asks for the 256 MiB it has on Linux (map_stage_stack); 0 is the default 8 MiB
+    let stack = if stage_stack { 268435456 } else { 0 }
+    out = macho.image_x64(a.code, entry, DATA, macho_layer.DATA_END, macho_layer.LAYER_GOT, macho_layer.imports(),
+      DATA + GOT, program.externs, program.links, names, starts, stack)
   } else {
     patch(a)
     if a.unsupported.len() > 0 { die("unsupported: {a.unsupported}", 3) }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The programs of the tests/macos*.list tables built with `--target macos-arm64` (experimental).
+"""The programs of the tests/macos*.list tables built with a macOS `--target` (experimental; MACOS_TARGET, default macos-arm64).
 
 Usage: macos_table.py YERUX --build DIR      build them into DIR with their expected results (for tests/macos_run.sh)
        macos_table.py YERUX --emulate QEMU   build them and run them under tests/macho_run.py (not macOS)
@@ -12,6 +12,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+
+# the macOS target built: macos-arm64 or macos-x86_64
+TARGET = os.environ.get("MACOS_TARGET", "macos-arm64")
 
 
 def expected(name, kind):
@@ -41,7 +45,7 @@ DEBUG_TABLE = "tests/macos_debug.list"
 def build(yerux, source, directory, flags=()):
     name = os.path.basename(source)[:-3]
     out = os.path.join(directory, name)
-    result = subprocess.run([yerux, "build", source, "--target", "macos-arm64", "-o", out, *flags],
+    result = subprocess.run([yerux, "build", source, "--target", TARGET, "-o", out, *flags],
                             capture_output=True, timeout=300)
     if result.returncode:
         return name, "does not build: " + result.stderr.decode(errors="replace")[:300]

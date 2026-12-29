@@ -6,6 +6,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 - `check` rejects a number method that does not exist, such as `to_u8` (the name is `to_uint8`). Any name starting
   like a real one (`to_`, `wrapping_`, `is_`, ...) was accepted and then failed to build.
+- **Experimental: `yerux build --target macos-x86_64`,** executables for Intel Macs, built on any host: files,
+  processes, threads, sockets, `extern`, `link` and `std.sql`, as on `macos-arm64`. The compiler itself does not run
+  on an Intel Mac yet ([DESIGN-MACOS](docs/DESIGN-MACOS.md)).
 
 ## 3.12.0
 
