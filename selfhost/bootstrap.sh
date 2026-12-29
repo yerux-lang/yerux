@@ -70,6 +70,11 @@ bootstrap_binary_seed_aarch64() {
     seed_fail 'cannot run the x86-64 seed here: install qemu-user-static (binfmt_misc)'; return 1; }
   prepare_selfhost_runtime "$work/first" && prepare_selfhost_runtime "$work/rebuilt" || return 1
   cp -- "$work/seed/runtime/native-library.ast" "$work/first/runtime/"
+  # The seed's AArch64 emitter does not know setsid (112), which std.process.start_detached calls, and it translates
+  # unused functions too. No temporary stage of the first pass starts a detached program, so its copy goes without.
+  sed -i 's/__syscall(112, 0, 0, 0, 0, 0, 0)/0/' "$work/first/runtime/std/process.yx" || return 1
+  ! grep -q '__syscall(112,' "$work/first/runtime/std/process.yx" ||
+    { seed_fail 'cannot take setsid out of std.process for the first pass'; return 1; }
   # only what compiling a program takes: every emulated stage costs minutes
   for stage in lexer parser resolve lower a64 yerux-self; do
     echo "first pass (emulated seed): $stage" >&2
