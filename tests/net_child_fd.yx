@@ -16,16 +16,12 @@ fn main() {
   let bound = net.listener_local_addr(listener).unwrap()
   let client = net.connect(bound).unwrap()
   let accepted = net.accept(listener).unwrap()
-  let udp_address = net.address("127.0.0.1", 0).unwrap()
-  let udp = net.udp_bind(udp_address).unwrap()
-  let udp_bound = net.udp_local_addr(udp).unwrap()
   let exe = env.current_exe().unwrap()
   var command = process.command(exe)
   command.arg("--hold")
   var child = process.start(command).unwrap()
 
   let _closed = net.close_listener(move listener).unwrap()
-  let _udp_closed = net.close_udp(move udp).unwrap()
   match net.listen(bound) {
     Ok(rebound) => {
       print("TCP listener not inherited")
@@ -45,14 +41,5 @@ fn main() {
     Err(_) => { print("accepted connection inherited") }
   }
   let _client_closed = net.close_stream(move client).unwrap()
-  match net.udp_bind(udp_bound) {
-    Ok(rebound) => {
-      print("UDP socket not inherited")
-      let _ = net.close_udp(move rebound)
-    }
-    Err(e) => {
-      print("UDP socket inherited: {e}")
-    }
-  }
   let _status = child.wait().unwrap()
 }

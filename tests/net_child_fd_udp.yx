@@ -1,0 +1,31 @@
+// mode: run
+// A child must not keep a parent's datagram socket bound after exec.
+import std.env
+import std.io
+import std.net
+import std.process
+
+fn main() {
+  if env.arg_count() > 1 {
+    io.sleep_ms(400)
+    return
+  }
+
+  let udp = net.udp_bind(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let bound = net.udp_local_addr(udp).unwrap()
+  var command = process.command(env.current_exe().unwrap())
+  command.arg("--hold")
+  var child = process.start(command).unwrap()
+
+  let _closed = net.close_udp(move udp).unwrap()
+  match net.udp_bind(bound) {
+    Ok(rebound) => {
+      print("UDP socket not inherited")
+      let _ = net.close_udp(move rebound)
+    }
+    Err(e) => {
+      print("UDP socket inherited: {e}")
+    }
+  }
+  let _status = child.wait().unwrap()
+}
