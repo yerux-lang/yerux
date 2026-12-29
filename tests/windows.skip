@@ -17,6 +17,7 @@ program|process_timeout_output|runs /bin/sh
 program|env_process|runs /bin/sh
 program|hostile_process|runs /usr/bin/head on /dev/zero
 program|std_extra_fs|runs /bin/sh
+program|signal_termination|std.signal is not supported on Windows: the program sends signals with a raw Linux system call
 program|std_process_edges|runs POSIX programs, and expects a failed start to read `spawn` where Windows says `run`
 program|hostile_read_unbounded|reads /dev/zero
 program|conf_drop_user_fd|counts open descriptors through /dev/fd
@@ -38,6 +39,7 @@ script|debug_symbols|checks DWARF and AArch64 builds; the Windows build of the c
 script|http|needs --native-debug-alloc (Linux x86-64 only)
 script|leakcheck|needs --native-debug-alloc (Linux x86-64 only)
 script|selfhost_native|checks the direct AST emitter, which writes Linux x86-64 executables only
+script|signals|std.signal is not supported on Windows: the server stops with that error
 script|native_shake|its size limits are those of the Linux executables
 script|ffi_native|inspects ELF executables with readelf
 script|io_targets|cross-builds for AArch64, which the Windows build of the compiler has no backend for

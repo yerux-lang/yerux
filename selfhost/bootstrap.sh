@@ -70,6 +70,9 @@ bootstrap_binary_seed_aarch64() {
     seed_fail 'cannot run the x86-64 seed here: install qemu-user-static (binfmt_misc)'; return 1; }
   prepare_selfhost_runtime "$work/first" && prepare_selfhost_runtime "$work/rebuilt" || return 1
   cp -- "$work/seed/runtime/native-library.ast" "$work/first/runtime/"
+  # The seed's AArch64 emitter does not know the system calls of std.signal, which std.process imports. The first
+  # pass only builds temporary stages that hold no signals, so it takes the variant that makes no system call.
+  cp stdlib/std/macos/signal.yx "$work/first/runtime/std/signal.yx"
   # only what compiling a program takes: every emulated stage costs minutes
   for stage in lexer parser resolve lower a64 yerux-self; do
     echo "first pass (emulated seed): $stage" >&2
