@@ -153,6 +153,25 @@ Design points:
 - **Strings:** A proposed `CStr` type (literal `c"..."`) and an allocating `to_cstr` would cover owned native string buffers.
 - **Errors:** extern calls return raw codes. Safe wrappers written in Yerux can convert `VkResult` etc. into `Result<T, E>`.
 
+### Windows system DLLs
+
+On `--target windows`, `link "name.dll"` makes the functions of an `extern "C"` block callable from that DLL:
+
+```
+link "user32.dll"
+
+extern "C" {
+  fn MessageBoxA(window: Ptr<UInt8>, text: Text, title: Text, kind: UInt32) -> Int32
+}
+```
+
+Each function a reachable function calls is looked up when the program starts, in the linked DLLs in the order they are
+written; a missing DLL or function ends the program there with a message. Only DLLs of System32 are loaded, by bare
+name. Parameters and results are integers, `Float`, `Float32` and `Ptr<T>`; structs are passed as a `Ptr<UInt8>` to
+memory the program fills. There are no callbacks: a window uses the address of `DefWindowProcW` (from
+`GetProcAddress`) as its procedure and reads its input from the message queue. A program that links a DLL builds for
+Windows only. `tests/windows/dll.yx` is the test.
+
 ### 6.1 Variadic calls (implemented)
 
 ```

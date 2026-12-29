@@ -143,12 +143,12 @@ as a whole is **Experimental**.
 | `std.path` | Windows rules | `\` and `/`, drives and shares (`std.path_windows`); aliases such as trailing dots or `name:stream` are not recognised, so the containment of `std.caps` stays advisory |
 | `std.fs` | works for files and directories | symbolic links as far as the account may create them; no POSIX modes; `fsync` of a directory succeeds without doing anything; paths go through the ANSI code page |
 | `std.time` | clocks and sleep work | time zones need `/usr/share/zoneinfo`: not available |
-| `std.net` TCP, IPv4 and IPv6 | works | raw `__syscall` socket calls of Linux (`ppoll`) are refused |
+| `std.net` TCP, IPv4 and IPv6, and Unix-domain sockets | works | raw `__syscall` socket calls of Linux (`ppoll`) are refused |
 | `std.process` | works | no Unix signals (`kill` terminates); programs are Windows programs |
 | `std.sql` | works | the database is locked with `LockFileEx`; the directory is not synced after creating a file, so a new database may be lost in a power cut |
 | `std.sqlite` | not available | `build` says so; use `std.sql` |
 | Raw Linux system calls (`mmap`, `ppoll`, ...) | refused at build time | |
-| FFI | a Universal CRT subset | other symbols and `link` libraries (`libc.so.6`) are refused at build time |
+| FFI | a Universal CRT subset, and functions of the system DLLs (`link "user32.dll"`, [FFI.md](FFI.md#windows-system-dlls)) | no callbacks; other symbols and `link` libraries (`libc.so.6`) are refused at build time |
 | `std.config` from files, `std.signature`, `std.x509` | works | |
 | AArch64 Windows, 32-bit x86 | not supported | |
 

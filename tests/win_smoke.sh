@@ -28,7 +28,7 @@ out="$("${windows_compiler[@]}" run "$hello" 2>&1 | tr -d '\r')"
 [ -f "$T/with space/hello crlf.exe" ] || fail "default output should be hello crlf.exe"
 
 # These must execute on Windows CI, including panic location and explicit exit.
-required='^(io_prompt|io_stdin_bytes|io_exit|panic_option_expect|conc_spawn|conc_runtime|conc_channel_worker_panic|drop_worker|pe_fs|pe_fs_metadata|pe_net|pe_directory|pe_file_position|pe_remove_tree|pe_ffi|pe_flock|pe_process|pe_stack|std_sql_basic|std_sql_txn|std_crypto|conc_thread_stack_overflow|stack_overflow_main|stack_overflow_frames|pe_path|std_path_native|std_path_windows|http_server_spool)$'
+required='^(io_prompt|io_stdin_bytes|io_exit|panic_option_expect|conc_spawn|conc_runtime|conc_channel_worker_panic|drop_worker|pe_fs|pe_fs_metadata|pe_net|pe_directory|pe_file_position|pe_remove_tree|pe_ffi|pe_flock|pe_process|pe_stack|std_sql_basic|std_sql_txn|std_crypto|conc_thread_stack_overflow|stack_overflow_main|stack_overflow_frames|pe_path|std_path_native|std_path_windows|http_server_spool|std_net_unix)$'
 names=""
 if [ "${1:-}" = "--all" ]; then
   for f in examples/*.yx examples/real/*.yx tests/*.yx; do names="$names $f"; done
@@ -38,7 +38,7 @@ else
   names="$names tests/io_prompt.yx tests/io_stdin_bytes.yx tests/io_exit.yx tests/panic_option_expect.yx"
 fi
 if [ "${1:-}" != "--all" ]; then
-  names="$names tests/conc_runtime.yx tests/conc_channel_worker_panic.yx tests/drop_worker.yx tests/pe_fs.yx tests/pe_fs_metadata.yx tests/pe_net.yx tests/pe_directory.yx tests/pe_file_position.yx tests/pe_remove_tree.yx tests/pe_ffi.yx tests/pe_flock.yx tests/pe_process.yx tests/pe_stack.yx tests/std_sql_basic.yx tests/std_sql_txn.yx tests/std_crypto.yx tests/conc_thread_stack_overflow.yx tests/stack_overflow_main.yx tests/stack_overflow_frames.yx tests/pe_path.yx tests/std_path_native.yx tests/std_path_windows.yx tests/http_server_spool.yx"
+  names="$names tests/conc_runtime.yx tests/conc_channel_worker_panic.yx tests/drop_worker.yx tests/pe_fs.yx tests/pe_fs_metadata.yx tests/pe_net.yx tests/pe_directory.yx tests/pe_file_position.yx tests/pe_remove_tree.yx tests/pe_ffi.yx tests/pe_flock.yx tests/pe_process.yx tests/pe_stack.yx tests/std_sql_basic.yx tests/std_sql_txn.yx tests/std_crypto.yx tests/conc_thread_stack_overflow.yx tests/stack_overflow_main.yx tests/stack_overflow_frames.yx tests/pe_path.yx tests/std_path_native.yx tests/std_path_windows.yx tests/http_server_spool.yx tests/std_net_unix.yx"
 fi
 output=$(windows_path "$T/p.exe") || exit 2
 for f in $names; do
@@ -69,6 +69,15 @@ for f in $names; do
     fail "$n: output or exit code differs (code $code)"; diff "tests/expected/$n.out" "$T/out.lf" | head -n 5
   fi
 done
+
+# functions of the system DLLs, which only Windows has
+dll=$(windows_path "$T/dll.exe") || exit 2
+if "${windows_compiler[@]}" build tests/windows/dll.yx -o "$dll" >/dev/null 2>"$T/err"; then
+  out="$(timeout 60 "${windows_runner[@]}" "$T/dll.exe" 2>&1 | tr -d '\r')"
+  if [ "$out" = "$(tr -d '\r' <tests/windows/dll.out)" ]; then pass=$((pass+1)); else fail "system DLL imports: '$out'"; fi
+else
+  fail "system DLL imports: build"; head -n 5 "$T/err"
+fi
 
 minidb=$(windows_path "$T/minidb.exe") || exit 2
 if ! { "${windows_compiler[@]}" build examples/real/minidb/main.yx -o "$minidb" &&

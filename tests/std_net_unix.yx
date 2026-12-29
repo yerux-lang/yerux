@@ -1,41 +1,51 @@
 // mode: run
-// Local filesystem socket round trip; on Windows both entry points must return a clear unsupported error.
+// Local filesystem (Unix-domain) sockets, the same on every system: a round trip in both directions, waiting, the end
+// of the stream, and the errors of a path that is taken, missing or too long.
 import std.fs
 import std.net
 import std.process
 import std.io
 
-fn unsupported(e: view io.IoError) -> Bool {
-  return e.message.contains("Unix-domain sockets are not supported on Windows")
-}
-
 fn main() {
   let path = String.from("/tmp/yerux-unix-{process.id()}.sock")
-  match net.unix_listen(path) {
-    Err(e) => {
-      assert(unsupported(e))
-      match net.unix_connect(path) {
-        Err(connect_error) => { assert(unsupported(connect_error)) }
-        Ok(stream) => { let _ = net.close_unix_stream(move stream); panic("unsupported connect succeeded") }
-      }
-      print("Unix-domain socket result checked")
-    }
-    Ok(listener) => {
-      let client = net.unix_connect(path).unwrap()
-      let server = net.unix_accept(listener).unwrap()
-      assert(!net.unix_wait_readable(server, 0).unwrap())
-      assert(!net.unix_wait_readable(server, 20).unwrap())
-      assert(net.unix_wait_readable(server, -1).is_err())
-      let count = net.unix_write(client, "hello over local socket").unwrap()
-      assert(net.unix_wait_readable(server, 1000).unwrap())
-      let data = net.unix_read(server, 64).unwrap()
-      assert_eq(count, data.len())
-      assert_eq(data, "hello over local socket")
-      let _ = net.close_unix_stream(move client).unwrap()
-      let _ = net.close_unix_stream(move server).unwrap()
-      let _ = net.close_unix_listener(move listener).unwrap()
-      let _ = fs.remove_file(path).unwrap()
-      print("Unix-domain socket result checked")
-    }
+  assert(net.unix_connect(path).is_err())
+  let listener = net.unix_listen(path).unwrap()
+  assert(net.unix_listen(path).is_err())
+  let client = net.unix_connect(path).unwrap()
+  let server = net.unix_accept(listener).unwrap()
+  assert(!net.unix_wait_readable(server, 0).unwrap())
+  assert(!net.unix_wait_readable(server, 20).unwrap())
+  assert(net.unix_wait_readable(server, -1).is_err())
+  let count = net.unix_write(client, "hello over local socket").unwrap()
+  assert(net.unix_wait_readable(server, 1000).unwrap())
+  let data = net.unix_read(server, 64).unwrap()
+  assert_eq(count, data.len())
+  assert_eq(data, "hello over local socket")
+
+  // the other way, then more than one read of bytes
+  let _back = net.unix_write(server, "and back").unwrap()
+  assert_eq(net.unix_read(client, 64).unwrap(), "and back")
+  // in turns: a socket holds little (8 KB on macOS), and nobody else reads while this writes
+  var piece = String.new()
+  for i in 0..4000 { piece.push_byte(i % 251) }
+  for _ in 0..10 {
+    assert_eq(net.unix_write(client, piece).unwrap(), 4000)
+    var got = String.new()
+    while got.len() < 4000 { got.push_str(net.unix_read(server, 65536).unwrap()) }
+    assert(got.eq(piece))
   }
+
+  // the end of the stream is something to read, and reads as empty
+  let _closed = net.close_unix_stream(move client).unwrap()
+  assert(net.unix_wait_readable(server, 1000).unwrap())
+  assert_eq(net.unix_read(server, 64).unwrap().len(), 0)
+
+  let _done = net.close_unix_stream(move server).unwrap()
+  let _gone = net.close_unix_listener(move listener).unwrap()
+  let _removed = fs.remove_file(path).unwrap()
+  assert(net.unix_connect(path).is_err())
+  var long = String.from("/tmp/")
+  for i in 0..120 { long.push_byte(97) }
+  assert(net.unix_listen(long).is_err())
+  print("Unix-domain socket result checked")
 }

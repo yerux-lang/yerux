@@ -286,9 +286,6 @@ fn unix_address(path: view String, out: Int) -> Result<Int, io.IoError> {
 
 fn unix_socket(path: view String) -> Result<Int, io.IoError> {
   let fd = __syscall(41, 1, 524289, 0, 0, 0, 0) // AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC
-  if fd == -10000 {
-    return Err(io.custom_error(io.IoErrorKind.Other, "std.net: Unix-domain sockets are not supported on Windows"))
-  }
   if fd < 0 { return Err(io.os_error("socket", path, 0 - fd)) }
   return Ok(fd)
 }
