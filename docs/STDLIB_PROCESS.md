@@ -66,6 +66,8 @@ precedence (`clear_env` first). Entries are rebuilt as a fresh `envp` block for 
 - When a child gets a piped stdin the **parent ignores SIGPIPE** (process-wide, from then on) so a write to a
   child that stopped reading is `BrokenPipe`, not a fatal signal. The child gets the default SIGPIPE
   disposition back before `exec`.
+- The child also starts with SIGINT and SIGTERM unblocked: a parent that holds them with `std.signal`
+  ([STDLIB_SIGNAL.md](STDLIB_SIGNAL.md)) does not pass that on to the programs it runs.
 - Pipes are `O_CLOEXEC`; descriptors are moved above 2 before `dup2`, so closed standard streams in the parent
   do not break the redirection.
 - Exit/termination decoding follows `wait4`: low 7 bits = signal, else `(status >> 8) & 255`.

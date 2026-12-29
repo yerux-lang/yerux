@@ -270,6 +270,12 @@ socket; `tests/http_server.sh` runs a 15000-input pass in `run_all`). Measured: 
 in the first version (the `String.slice` panic above) and one design flaw (a too-large head and a malformed request line
 were refused differently depending on how the bytes were split).
 
+## Stopping on SIGINT and SIGTERM
+
+`stop.on_signals()`, called before `serve` and before starting any thread, makes the `Stop` also answer Ctrl-C and
+`kill`: the requests under way are answered and `serve` returns. A second signal ends the program. Linux only; an
+error elsewhere. Details: [STDLIB_SIGNAL.md](STDLIB_SIGNAL.md).
+
 ## Streaming answers and compression
 
 A handler that returns `true` from `streams(req)` answers that request in `stream(req, out: mut server.Stream)`

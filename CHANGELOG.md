@@ -9,6 +9,13 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - **`std.process.start_detached(command, log)`** starts a program that stays running after this one ends, in a session
   of its own (on Windows, with a console that is not shown), with its output written to `log`; it returns the process
   id. Linux, Windows and macOS.
+- **Orderly shutdown on SIGINT and SIGTERM.** `stop.on_signals()` makes a `server.Stop` also stop on Ctrl-C or
+  `kill`: `server.serve` (and `std.https`) answers the requests under way and returns; a second signal ends the
+  program. Other programs use the new module `std.signal` (`catch_termination`, `received`, `wait`, `release`).
+  Linux x86-64 and AArch64; on Windows and macOS both calls answer an error
+  ([STDLIB_SIGNAL](docs/STDLIB_SIGNAL.md)).
+- `std.process`: a child starts with SIGINT and SIGTERM unblocked, so it does not inherit the signals its parent
+  holds.
 - `yerux new` pins the current framework releases: Yoke, Yawl, Yurt and Yarrow v1.4.0, Yonder v1.8.0.
 
 ## 3.13.0

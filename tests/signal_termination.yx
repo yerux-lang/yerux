@@ -1,0 +1,102 @@
+// mode: run
+// std.signal and server.Stop.on_signals: SIGTERM and SIGINT sent to this process are read instead of ending it, a
+// program run by std.process can still get them, and a server stops in order, finishing the request under way.
+import std.http
+import std.http.server
+import std.io
+import std.net
+import std.process
+import std.signal
+
+struct App {
+  stop: server.Stop,
+}
+
+impl server.Handler for App {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    // the signal arrives while this request is being served
+    send(signal.TERMINATE)
+    for i in 0..2000 {
+      if self.stop.requested() { break }
+      io.sleep_ms(5)
+    }
+    return server.text(200, "finished")
+  }
+}
+
+// kill(2) to this process
+fn send(n: Int) {
+  unsafe {
+    let _r = __syscall(62, io.process_id(), n, 0, 0, 0, 0)
+  }
+}
+
+fn sh(script: Text) {
+  var c = process.command("/bin/sh")
+  c.arg("-c")
+  c.arg(script)
+  match process.run_command(c) {
+    Ok(o) => { print("child: [{o.stdout.trim()}] {o.status.show()}") }
+    Err(e) => { print("error: {e}") }
+  }
+}
+
+fn nap() -> Int {
+  io.sleep_ms(300)
+  return 0
+}
+
+fn client(port: Int) -> String {
+  let a = net.address("127.0.0.1", port).unwrap()
+  let r = http.get(a, "x", "/", List<(String, String)>.new()).unwrap()
+  return "{r.status} {r.body}"
+}
+
+fn main() {
+  // a thread that does not hold the signals would still be ended by them
+  scope {
+    let h = spawn move || nap()
+    match signal.catch_termination() {
+      Ok(_) => { print("held with a thread running") }
+      Err(e) => { print("{e}") }
+    }
+    let _j = h.join()
+  }
+  match signal.catch_termination() {
+    Ok(_) => { print("held") }
+    Err(e) => { print("{e}") }
+  }
+  print("nothing yet: {signal.received()} {signal.wait(20)}")
+  // children must not inherit the held signals
+  sh("kill -TERM $$; echo survived")
+  sh("kill -INT $$; echo survived")
+  send(signal.TERMINATE)
+  print("wait: {signal.wait(-1)}, then {signal.received()}")
+  let _again = signal.catch_termination()
+  send(signal.INTERRUPT)
+  print("received: {signal.received()}")
+
+  let l = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(l).unwrap().port
+  let stop = server.stop_handle()
+  match stop.on_signals() {
+    Ok(_) => {}
+    Err(e) => { print("{e}") }
+  }
+  let app = Shared.new(App { stop: stop.share() })
+  var cfg = server.config()
+  cfg.workers = 2
+  var answer = String.new()
+  var requests = 0
+  scope {
+    let h = spawn move || client(port)
+    let summary = server.serve(l, move app, cfg, stop)
+    requests = summary.requests
+    match h.join() {
+      Ok(a) => { answer = move a }
+      Err(_) => {}
+    }
+  }
+  print("served {requests}: {answer}")
+  print("stopped by a signal: {stop.requested()}")
+}

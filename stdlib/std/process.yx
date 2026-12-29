@@ -6,6 +6,7 @@
 //   a.push(String.from("hello"))
 //   match process.run("/bin/echo", a) { Ok(o) => { print(o.stdout) } Err(e) => { print("{e}") } }
 import std.io
+import std.signal
 
 /// Where a child's standard stream goes.
 pub enum Stdio {
@@ -455,6 +456,8 @@ fn child_exec(srcs: Int, cwd: Int, cands: Int, argv: Int, envp: Int, errfd: Int,
             return
         }
     }
+    // std.signal holds SIGINT and SIGTERM in the parent; the program that runs next must be able to get them
+    signal.release_in_child(scratch + 8)
     // the parent ignores SIGPIPE while it writes to pipes; the child must see the default again
     let sa = __syscall(13, 13, scratch + 8, 0, 8, 0, 0)
     var best = 2

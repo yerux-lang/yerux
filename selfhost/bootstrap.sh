@@ -75,6 +75,9 @@ bootstrap_binary_seed_aarch64() {
   sed -i 's/__syscall(112, 0, 0, 0, 0, 0, 0)/0/' "$work/first/runtime/std/process.yx" || return 1
   ! grep -q '__syscall(112,' "$work/first/runtime/std/process.yx" ||
     { seed_fail 'cannot take setsid out of std.process for the first pass'; return 1; }
+  # The seed's AArch64 emitter does not know the system calls of std.signal, which std.process imports. The first
+  # pass only builds temporary stages that hold no signals, so it takes the variant that makes no system call.
+  cp stdlib/std/macos/signal.yx "$work/first/runtime/std/signal.yx"
   # only what compiling a program takes: every emulated stage costs minutes
   for stage in lexer parser resolve lower a64 yerux-self; do
     echo "first pass (emulated seed): $stage" >&2

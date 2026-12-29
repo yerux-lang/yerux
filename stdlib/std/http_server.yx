@@ -26,6 +26,7 @@ import std.io
 import std.json as jsonlib
 import std.net
 import std.path
+import std.signal
 import std.hash
 import std.text as textlib
 import std.time
@@ -1959,10 +1960,12 @@ pub fn unrouted(r: view Routed) -> Response {
 /// Asks a running `serve` to stop. Cloneable: give one copy to the thread or signal handler that decides.
 pub struct Stop {
   flag: Shared<Atomic<Bool>>,
+  // -1: signals are not watched; 0: watched; else the signal that asked to stop
+  signals: Shared<Atomic<Int>>,
 }
 
 pub fn stop_handle() -> Stop {
-  return Stop { flag: Shared.new(Atomic<Bool>.new(false)) }
+  return Stop { flag: Shared.new(Atomic<Bool>.new(false)), signals: Shared.new(Atomic<Int>.new(-1)) }
 }
 
 impl Stop {
@@ -1971,12 +1974,33 @@ impl Stop {
     self.flag.get().store(true)
   }
 
+  /// Also stop on SIGINT (Ctrl-C) or SIGTERM: `serve` finishes what it is doing and returns. Call it before
+  /// `serve` and before starting any thread (std.signal.catch_termination). A second signal while the server is
+  /// still stopping ends the program. An error on Windows and macOS.
+  fn on_signals(view self) -> Result<Bool, io.IoError> {
+    let held = signal.catch_termination()?
+    if self.signals.get().load() < 0 { self.signals.get().store(0) }
+    return Ok(held)
+  }
+
+  /// Whether a stop was asked for, by `request` or (after `on_signals`) by a signal.
   fn requested(view self) -> Bool {
+    let seen = self.signals.get().load()
+    if seen == 0 {
+      let n = signal.received()
+      if n != 0 {
+        self.signals.get().store(n)
+        self.flag.get().store(true)
+      }
+    } else if seen > 0 {
+      // every thread that learns of it lets the next signal through
+      signal.release()
+    }
     return self.flag.get().load()
   }
 
   fn share(view self) -> Stop {
-    return Stop { flag: self.flag.clone() }
+    return Stop { flag: self.flag.clone(), signals: self.signals.clone() }
   }
 
   // the flag itself, for std.websocket

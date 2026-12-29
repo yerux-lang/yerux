@@ -1,0 +1,36 @@
+// The server of tests/signals.sh: prints its port, answers /slow after `delay` milliseconds and stops on a signal.
+import std.env
+import std.http.server
+import std.io
+import std.net
+
+struct App { delay: Int }
+
+impl server.Handler for App {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    if req.path.eq("/slow") {
+      print("working")
+      io.sleep_ms(self.delay)
+    }
+    return server.text(200, "done")
+  }
+}
+
+fn main() {
+  var delay = 0
+  let args = env.args()
+  let ok = args.at(args.len() - 1).parse_int(delay)
+  let stop = server.stop_handle()
+  match stop.on_signals() {
+    Ok(_) => {}
+    Err(e) => {
+      print("{e}")
+      env.exit(1)
+    }
+  }
+  let l = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  print("port {net.listener_local_addr(l).unwrap().port}")
+  let app = Shared.new(App { delay: delay })
+  let summary = server.serve(l, move app, server.config(), stop)
+  print("stopped after {summary.requests} request(s)")
+}

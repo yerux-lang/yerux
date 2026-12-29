@@ -1,0 +1,35 @@
+// The programs std.process runs do not inherit the signals std.signal holds, started detached or not.
+import std.fs
+import std.process
+import std.signal
+import std.time
+
+fn main() {
+  match signal.catch_termination() {
+    Ok(_) => {}
+    Err(e) => { print("{e}") }
+  }
+  var command = process.command("grep")
+  command.arg("^SigBlk")
+  command.arg("/proc/self/status")
+  match process.run_command(command) {
+    Ok(out) => { print(out.stdout.trim()) }
+    Err(e) => { print("{e}") }
+  }
+  let log = "detached.log"
+  match process.start_detached(command, log) {
+    Ok(_) => {}
+    Err(e) => { print("{e}") }
+  }
+  var written = String.new()
+  var left = 100
+  while left > 0 && !written.contains("SigBlk") {
+    time.sleep_ms(50)
+    left = left - 1
+    match fs.read_to_string(log) {
+      Ok(text) => { written = move text }
+      Err(_) => {}
+    }
+  }
+  print(written.trim())
+}
