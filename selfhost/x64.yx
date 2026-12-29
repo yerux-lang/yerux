@@ -2219,7 +2219,8 @@ fn windows_network(a: mut Asm, read_socket: Int, close_socket: Int) {
   let local = label(a)
   let peer = label(a)
   let set = label(a)
-  for pair in [(41, socket), (42, connect), (43, accept), (288, accept), (44, send), (49, bind_socket),
+  let poll = label(a)
+  for pair in [(7, poll), (41, socket), (42, connect), (43, accept), (288, accept), (44, send), (49, bind_socket),
              (50, listen), (51, local), (52, peer), (54, set)] {
     a.win_syscalls.set(pair.0, pair.1)
   }
@@ -2230,16 +2231,11 @@ fn windows_network(a: mut Asm, read_socket: Int, close_socket: Int) {
   net_emit_error(a, error, map_error)
   net_emit_get_option(a, option, error)
   net_emit_wait(a, wait, error)
+  net_emit_poll(a, poll, wait)
 
   bind(a, socket)
   net_prologue(a)
-  move_register(a, RCX, RDI)
-  let non_unix = label(a)
-  alu_constant(a, 7, RCX, 1) // AF_UNIX is deliberately unsupported on Windows
-  jcc(a, 5, non_unix)
-  constant(a, RAX, -10000) // std.net turns this private sentinel into a clear Result error
-  net_epilogue(a)
-  bind(a, non_unix)
+  move_register(a, RCX, RDI) // AF_UNIX (1) is the same number on both systems, and so is the address layout
   let family = label(a)
   alu_constant(a, 7, RCX, 10) // Linux AF_INET6
   jcc(a, 5, family)
@@ -2546,6 +2542,38 @@ fn net_emit_get_option(a: mut Asm, target: Int, error: Int) {
   bind(a, failed)
   call(a, error)
   op(a, "c9 c3")
+}
+
+// poll(2) as std.net uses it: one socket, POLLIN, RDX milliseconds (0 only looks). 1 when there is something to
+// read, 0 when the time passed, a negative errno otherwise.
+fn net_emit_poll(a: mut Asm, target: Int, wait: Int) {
+  let invalid = label(a)
+  let ready = label(a)
+  let expired = label(a)
+  let done = label(a)
+  bind(a, target)
+  net_prologue(a)
+  alu_constant(a, 7, RSI, 1) // only one descriptor
+  jcc(a, 5, invalid)
+  win_word(a, 139, RCX, RDI, 0) // pollfd.fd: a socket handle fits its 32 bits
+  word_at(a, 139, RDX, RSP, NET_ARG2)
+  constant(a, R8, 0)
+  call(a, wait)
+  win_test(a, RAX)
+  jcc(a, 4, ready)
+  alu_constant(a, 7, RAX, -110)
+  jcc(a, 4, expired)
+  jmp(a, done)
+  bind(a, ready)
+  constant(a, RAX, 1)
+  jmp(a, done)
+  bind(a, expired)
+  constant(a, RAX, 0)
+  jmp(a, done)
+  bind(a, invalid)
+  constant(a, RAX, -22)
+  bind(a, done)
+  net_epilogue(a)
 }
 
 // RCX = socket, RDX = nonzero milliseconds, R8 = 0 for read or 1 for connect.

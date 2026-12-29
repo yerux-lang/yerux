@@ -30,8 +30,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   `resolve_timeout` query A and AAAA records through the first `/etc/resolv.conf` nameserver; `resolve_at` accepts an
   explicit resolver address for local or private-network use. Sockets are close-on-exec so child processes do not
   retain listeners or connections. See [NET.md](docs/NET.md#stdnet).
-- `std.net` adds filesystem Unix-domain stream sockets on Linux and macOS with close-on-exec descriptors. Windows
-  returns an explicit unsupported `IoError`. `unix_wait_readable` tells whether there is something to read within a
+- `std.net` adds filesystem Unix-domain stream sockets on Linux, macOS and Windows (there over the `AF_UNIX` of
+  Winsock), with close-on-exec descriptors. `unix_wait_readable` tells whether there is something to read within a
   time; see [NET.md](docs/NET.md#unix-domain-sockets).
 - CI runs the test suite natively on Windows (`tests/windows_suite.py`, job `windows-suite`); what Windows leaves out is
   listed with its reason in `tests/windows.skip`.

@@ -38,12 +38,12 @@ their ownership. Paths must contain 1..103 bytes and no NUL; that shared limit
 fits Linux and macOS path fields. The socket file uses the process umask, and
 the parent directory must allow creation and traversal. Closing a listener does
 not remove its path; call `std.fs.remove_file` after closing it. Socket
-descriptors and accepted streams are close-on-exec. Windows returns
-`std.io.IoErrorKind.Other` with an explicit unsupported message from both
-creation functions.
+descriptors and accepted streams are close-on-exec, and not inheritable on Windows.
 
-The local round-trip and unsupported-platform checks are in
-`tests/std_net_unix.yx`.
+On Windows these are the `AF_UNIX` stream sockets of Winsock, which need Windows 10
+1803 or Windows Server 2019 or newer; on an older system both creation functions
+return an error. The socket file is removed with `std.fs.remove_file` there too.
+The local round trip is `tests/std_net_unix.yx`.
 
 The local DNS test runs a tiny resolver on an ephemeral loopback UDP port,
 answers both record types, and never contacts a public server:
