@@ -4,15 +4,19 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+## 3.15.0
+
 - `std.process`: a child's streams can be files (`set_stdin_file`, `set_stdout_file`, `set_stderr_file`,
   `append_stdout_file`, `append_stderr_file`) on a `Child` that can be waited for, and `child.detach()` lets a `Child`
   be dropped without waiting for it ([STDLIB_PROCESS](docs/STDLIB_PROCESS.md)).
 - `std.toml` edits documents: `set_string`, `set_int`, `set_bool`, `set_array`, `remove`, keeping comments and layout.
 - One import per system: `foo.linux.yx`, `foo.windows.yx` or `foo.macos.yx` beside `foo.yx` is what `import foo` reads
   when building for that system ([PACKAGES](docs/PACKAGES.md)).
-- A `link "name.dll"` in an imported module no longer keeps a Linux program from starting when nothing calls the DLL.
+- A `link "name.dll"` in an imported module no longer keeps a Linux or macOS program from starting when nothing calls
+  the DLL.
 - `check` reports a function of a type that does not exist, or that the type does not have (`Channel<T>.new(1)`,
-  `Point.new()`), with its place; it was accepted and the build failed with `lower: unsupported: a value of type ?`.
+  `Point.new()`, `Array.nothing()`), with its place; it was accepted and the build failed with `lower: unsupported: a value of type ?`.
+- `yerux new` pins the current framework releases: Yoke, Yawl, Yurt and Yarrow v1.6.0, Yonder v1.13.0.
 - [CONCURRENCY](docs/CONCURRENCY.md) no longer describes `Channel<T>` or `try_recv`, which do not exist.
 
 ## 3.14.0
