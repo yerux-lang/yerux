@@ -640,6 +640,17 @@ fn std_source(runtime: view String, file: view String, windows: Bool, macos: Boo
   return path.join(runtime, file)
 }
 
+// `foo.windows.yx`, `foo.macos.yx` or `foo.linux.yx` next to `foo.yx` is what `import foo` means when building for that
+// system. No `import` could name such a file, so a program without one is read as before.
+fn for_target(file: view String, windows: Bool, macos: Bool) -> String {
+  if file.ends_with(".yx") {
+    let system = if windows { "windows" } else if macos { "macos" } else { "linux" }
+    let own = "{file.slice(0, file.len() - 3)}.{system}.yx"
+    if fs.is_file(own) { return move own }
+  }
+  return String.from(file)
+}
+
 fn locate_import(runtime: view String, root: view String, packages: view List<ProjectPackage>,
     name: view String, shown: view String, owner: Int, windows: Bool, macos: Bool) -> ImportFile {
   let file = module_path(name)
@@ -650,7 +661,7 @@ fn locate_import(runtime: view String, root: view String, packages: view List<Pr
     }
   }
   if owner < 0 {
-    return ImportFile { source: path.join(root, file), key: String.from(file), owner: -1 }
+    return ImportFile { source: for_target(path.join(root, file), windows, macos), key: String.from(file), owner: -1 }
   }
   let current = packages.at(owner)
   let parts = name.split(".")
@@ -663,18 +674,19 @@ fn locate_import(runtime: view String, root: view String, packages: view List<Pr
   var source = path.join(src, file)
   if destination != owner {
     if parts.len() == 1 {
-      if !fs.is_file(source) { source = path.join(src, "lib.yx") }
+      if !fs.is_file(for_target(source, windows, macos)) { source = path.join(src, "lib.yx") }
     } else {
       source = path.join(src, "{file.slice(first.len() + 1, file.len())}")
     }
   } else if owner == 0 && !shown.starts_with("{src}/") {
     let local = path.join(root, file)
     // `tests/polls.yx` with `import polls` means `src/polls.yx`: a file never imports itself this way
-    let itself = local == shown && fs.is_file(source)
-    if fs.is_file(local) && !itself { source = String.from(local) }
+    let itself = for_target(local, windows, macos) == shown && fs.is_file(for_target(source, windows, macos))
+    if fs.is_file(for_target(local, windows, macos)) && !itself { source = String.from(local) }
   }
+  // cached under the key of the ordinary file, whichever is read
   let key = project_key(package, source)
-  return ImportFile { source: move source, key: move key, owner: destination }
+  return ImportFile { source: for_target(source, windows, macos), key: move key, owner: destination }
 }
 
 fn cache_import(build: mut Build, name: view String, from: view String, shown: view String,
@@ -843,7 +855,7 @@ fn imported_text(build: view Build, text: view String, depth: Int, seen: mut Lis
     let space = name.find(" ")
     if space > 0 { name = String.from(name.slice(0, space)) }
     let file = module_path(name)
-    var location = path.join(build.root, file)
+    var location = for_target(path.join(build.root, file), build.windows, build.macos)
     if name.starts_with("std.") { location = std_source(build.runtime, file, build.windows, build.macos) }
     let input = source_path(build, location)
     if !fs.is_file(input) { continue }

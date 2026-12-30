@@ -123,6 +123,14 @@ declárala también en el manifiesto de la aplicación. Los comandos que reciben
 un archivo, como `yerux run src/main.yx`, buscan el `yerux.toml` más cercano
 en los directorios superiores.
 
+### Un módulo por sistema
+
+Junto a `foo.yx` se puede poner `foo.linux.yx`, `foo.windows.yx` o `foo.macos.yx`: `import foo` lee el del sistema para
+el que se compila (`--target`, o el propio), y `foo.yx` solo cuando no lo hay. Así basta un `import` en todo el programa.
+Vale en la carpeta del programa, en `src/` y en las dependencias (también `lib.linux.yx`). Todos los archivos de un
+módulo deben ofrecer lo que el programa usa de él; el compilador solo comprueba el del destino, así que conviene
+compilar o comprobar cada destino. `foo.yx` puede faltar si están los archivos de todos los sistemas que se usan.
+
 ## Fijar y actualizar dependencias
 
 Guarda `yerux.lock` en el control de versiones junto al manifiesto. Registra
