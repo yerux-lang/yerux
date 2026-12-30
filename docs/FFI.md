@@ -169,8 +169,10 @@ Each function a reachable function calls is looked up when the program starts, i
 written; a missing DLL or function ends the program there with a message. Only DLLs of System32 are loaded, by bare
 name. Parameters and results are integers, `Float`, `Float32` and `Ptr<T>`; structs are passed as a `Ptr<UInt8>` to
 memory the program fills. There are no callbacks: a window uses the address of `DefWindowProcW` (from
-`GetProcAddress`) as its procedure and reads its input from the message queue. A program that links a DLL builds for
-Windows only. `tests/windows/dll.yx` is the test.
+`GetProcAddress`) as its procedure and reads its input from the message queue. A program that calls a DLL function
+builds and runs on Windows only. On Linux a `link "name.dll"` is left out of the executable: a program that imports such a
+module and calls none of its DLL functions starts normally (`tests/mod_ok/link_dll_unused`); one that does call one ends
+at start with `undefined symbol`. `tests/windows/dll.yx` is the Windows test.
 
 ### 6.1 Variadic calls (implemented)
 

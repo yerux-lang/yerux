@@ -54,17 +54,22 @@ fn add_name(table: mut List<UInt8>, name: view String) -> Int {
   return at
 }
 
+// `name.dll` is a Windows library: a Linux program that imports a module naming one must still start
+pub fn windows_library(name: view String) -> Bool {
+  return name.to_lower().ends_with(".dll")
+}
+
 // An executable the system loader binds to libc and the `link` libraries before it starts: the writable segment
 // holds, from GOT on, the import addresses, the dynamic table, the symbols, their names and the relocations
 pub fn dynamic_image(links: view List<String>, externs: view List<String>, code: view List<UInt8>,
-    data: view List<UInt8>, entry: Int, heap_bytes: Int) -> List<UInt8> {
+    data: view List<UInt8>, entry: Int, heap_bytes: Int, optional: view List<Bool>) -> List<UInt8> {
   let got = got_offset(data.len())
   var names = List<UInt8>.new()
   names.push(0.to_uint8())
   var libraries = List<String>.new()
   libraries.push(String.from("libc.so.6"))
   for i in 0..links.len() {
-    var known = false
+    var known = windows_library(links.at(i))
     for k in 0..libraries.len() {
       if libraries.at(k) == links.at(i) { known = true }
     }
@@ -78,8 +83,9 @@ pub fn dynamic_image(links: view List<String>, externs: view List<String>, code:
   var relocations = List<UInt8>.new()
   for i in 0..imports {
     le(symbols, add_name(names, externs.at(i)), 4)
-    // a global function, undefined here
-    le(symbols, 18, 1)
+    // a global function, undefined here; weak when nothing calls it, so the loader may leave it out
+    let weak = i < optional.len() && optional.at(i)
+    le(symbols, if weak { 34 } else { 18 }, 1)
     le(symbols, 0, 19)
     // R_X86_64_GLOB_DAT of symbol i + 1
     le(relocations, DATA + got + 8 * i, 8)

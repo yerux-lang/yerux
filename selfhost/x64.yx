@@ -6306,6 +6306,30 @@ fn needs_arguments(p: view ir.Program, used: view List<Bool>) -> Bool {
   return false
 }
 
+// For a program that links a Windows library: the externs no reachable function calls.
+fn uncalled_externs(p: view ir.Program) -> List<Bool> {
+  var uncalled = List<Bool>.new()
+  var windows = false
+  for i in 0..p.links.len() {
+    if elf_linux.windows_library(p.links.at(i)) { windows = true }
+  }
+  if !windows { return move uncalled }
+  for _i in 0..p.externs.len() { uncalled.push(true) }
+  let used = reachable(p)
+  for i in 0..p.functions.len() {
+    if !used.at(i) { continue }
+    for block in p.functions.at(i).blocks {
+      for instruction in block.insts {
+        match instruction.kind {
+          CallExtern => { uncalled.set(instruction.n, false) }
+          _ => {}
+        }
+      }
+    }
+  }
+  return move uncalled
+}
+
 // Linux programs that call libraries and have threads create them with pthread_create: each thread then has the
 // library's own thread-local data. The imports follow those of the program.
 fn pthread_import(a: view Asm, p: view ir.Program, used: view List<Bool>) -> Int {
@@ -6620,7 +6644,7 @@ fn main() {
         externs.push(String.from("pthread_join"))
         links.push(String.from("libpthread.so.0"))
       }
-      out = elf_linux.dynamic_image(links, externs, a.code, List<UInt8>.new(), entry, 0)
+      out = elf_linux.dynamic_image(links, externs, a.code, List<UInt8>.new(), entry, 0, uncalled_externs(program))
     }
   }
   // `--layout`: where the machine code ends in a static Linux image (the data blobs and vtables follow), for tests/disasm_check.sh

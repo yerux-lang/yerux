@@ -11,6 +11,7 @@ import std.io
 import std.text
 import ir
 import backend.dwarf
+import backend.elf_linux
 import backend.macho
 
 const BASE: Int = 4194304
@@ -149,7 +150,12 @@ fn dynamic_image(p: view ir.Program, code: view List<Int>, data: view List<UInt8
   var libraries = List<String>.new()
   libraries.push(String.from("libc.so.6"))
   if pthreads { libraries.push(String.from("libpthread.so.0")) }
+  var windows = false
   for lib in p.links {
+    if elf_linux.windows_library(lib) {
+      windows = true
+      continue
+    }
     var known = false
     for prior in libraries { if lib == prior { known = true } }
     if !known { libraries.push(String.from(lib)) }
@@ -169,9 +175,26 @@ fn dynamic_image(p: view ir.Program, code: view List<Int>, data: view List<UInt8
   var symbols = List<UInt8>.new()
   var relocations = List<UInt8>.new()
   le(symbols, 0, 24) // symbol zero is reserved
+  // with a Windows library linked, what no reachable function calls may be missing: weak
+  var called = List<Bool>.new()
+  for i in 0..imports.len() { called.push(!windows || i >= p.externs.len()) }
+  if windows {
+    let used = reachable(p)
+    for i in 0..p.functions.len() {
+      if !used.at(i) { continue }
+      for block in p.functions.at(i).blocks {
+        for instruction in block.insts {
+          match instruction.kind {
+            CallExtern => { called.set(instruction.n, true) }
+            _ => {}
+          }
+        }
+      }
+    }
+  }
   for i in 0..imports.len() {
     le(symbols, name_offset(names, imports.at(i)), 4)
-    le(symbols, 18, 1) // global, undefined function
+    le(symbols, if called.at(i) { 18 } else { 34 }, 1) // global or weak, undefined function
     le(symbols, 0, 19)
     le(relocations, DATA + GOT + i * 8, 8)
     le(relocations, (i + 1) * 4294967296 + 1025, 8) // R_AARCH64_GLOB_DAT

@@ -1,0 +1,15 @@
+link "kernel32.dll"
+
+extern "C" {
+  fn GetTickCount() -> Int32
+}
+
+pub fn ticks() -> Int {
+  unsafe {
+    return GetTickCount().to_int()
+  }
+}
+
+pub fn portable() -> String {
+  return String.from("started")
+}

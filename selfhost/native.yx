@@ -5816,7 +5816,16 @@ fn write_elf(e: view Emitter, path: view String, entry: Int) {
     }
     var globals = List<UInt8>.new()
     for b in data { globals.push(b.to_uint8()) }
-    out = elf_linux.dynamic_image(e.links, e.externs, machine, globals, entry, 0)
+    // only calls are recorded here, from every function emitted: a Windows library's are all left to chance
+    var optional = List<Bool>.new()
+    var windows = false
+    for i in 0..e.links.len() {
+      if elf_linux.windows_library(e.links.at(i)) { windows = true }
+    }
+    if windows {
+      for _i in 0..e.externs.len() { optional.push(true) }
+    }
+    out = elf_linux.dynamic_image(e.links, e.externs, machine, globals, entry, 0, optional)
   } else {
     let total = code_start + machine.len() + data.len()
     out = elf_linux.elf_header(code_start + entry, 1)
