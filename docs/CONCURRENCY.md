@@ -102,8 +102,8 @@ joins all workers. Pool shutdown must be explicit. The `scope`/`spawn` path and
 each `parallel for` still create their own workers.
 `scope` and `spawn` provide structured worker lifetimes, and each
 `parallel for` creates and joins its own workers rather than reusing a pool.
-The actor examples and the `Channel<T>` examples below describe APIs that are
-not implemented.
+The actor examples below describe APIs that are not implemented, and there is no
+`Channel<T>` type (channels are `Sender<T>` and `Receiver<T>`).
 
 ### Locks and waiting
 
@@ -252,7 +252,8 @@ atomic update workloads with serial expected results.
 > **Status of sections 1-12.** These sections are the original design, kept for its reasons; their code
 > blocks are not runnable examples. What the compiler does today,
 > checked by tests/spec_conformance.sh: `spawn { }` without `move` is an error ("spawn requires a
-> move closure"); `Channel<T>.new(capacity: n)` is a parse error (use `Sender<T>.bounded(n)`); `Task<T>` is an
+> move closure"); `Channel<T>.new(capacity: n)` is a parse error and `Channel<T>.new(n)` an unknown type (use
+> `Sender<T>.bounded(n)`); `Task<T>` is an
 > unknown type (use `JoinHandle<T>`); `parallel for` rejects `step`. The implemented forms are in
 > "Runtime implementation status" and "Current APIs" above, and they win where they differ.
 
@@ -353,18 +354,22 @@ print(counter.with(n => n))
 ### 5.4 Channels (library)
 
 ```
-let (tx, rx) = Channel<Job>.new(capacity: 64)    // bounded; capacity 0 = rendezvous
+let (tx, rx) = Sender<Job>.bounded(64)    // or Sender<Job>.unbounded()
 scope {
-  spawn move { for j in jobs { tx.send(move j) } }  // tx dropped at the end of the task: channel closes
-  spawn move { while let Some(j) = rx.recv() { run(j) } }
+  spawn move { for j in jobs { if !tx.send(move j) { break } } }  // tx dropped at the end of the task: channel closes
+  spawn move {
+    while true {
+      match rx.recv() { Some(j) => { run(j) } None => { break } }
+    }
+  }
 }
 ```
-- `Sender<T>` and `Receiver<T>` are owned, non-Copy values. `send(move x)`
-  transfers ownership of `x` across threads, so `T` must be thread-safe
-  (section 6). Both endpoints support explicit `clone()`.
-- `recv() -> Option<T>`: `None` when closed and drained. `try_recv`, `recv_timeout(ms)`. `send` returns `Result<(), Closed<T>>` giving the value back when the receiver is gone.
-- Bounded by default to give back-pressure. Unbounded: `Channel<T>.unbounded()` (explicit, because it hides memory growth).
-- Planned for the library on top of `Locked<Queue<T>>` + a futex-backed condition (section 12); it is not implemented yet.
+- There is no `Channel<T>` type: a channel is its `Sender<T>` and `Receiver<T>`, owned, non-Copy values. `send(move x)`
+  transfers ownership of `x` across threads, so `T` must be thread-safe (section 6). Both ends support `clone()`.
+- `recv() -> Option<T>`: `None` when closed and drained. `recv_timeout(ms)` also gives `None` when the time passes, and
+  `recv_timeout(0)` is the receive that does not wait: there is no `try_recv`. `send` returns `Bool`, `false` once the
+  channel is closed; the value is then dropped.
+- Bounded by default to give back-pressure. `unbounded()` is explicit, because it hides memory growth.
 
 ### 5.5 Moving values across threads: what is allowed
 

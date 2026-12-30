@@ -2131,6 +2131,29 @@ fn unknown_number_method(types: view Types, name: view String) -> Bool {
 }
 
 // whether any impl or derive of this type declares something called `name`
+// `T.name(..)` that nothing declares and nothing else has complained about: left alone, the build fails later without
+// saying where
+fn no_such_function(types: mut Types, tree: view List<ast.AstNode>, node: Int, owner: view String, name: view String) {
+  let base = type_terms.base(owner)
+  // a type parameter or a trait, and the built-in containers, say what is wrong with them elsewhere
+  if types.trusted || types.generics.contains(base) || declared_name(tree, base) ||
+      listed("Box List Array Slice Ptr Shared Locked Atomic", base) { return }
+  var declared = shape_index(types, base) >= 0 || ast.alias_target(tree, base) >= 0
+  for i in 0..types.signatures.len() {
+    if base.eq(type_terms.base(types.signatures.at(i).owner)) {
+      if types.signatures.at(i).name == name { return }
+      declared = true
+    }
+  }
+  point(types, tree, node)
+  if declared {
+    issue(types, "{type_terms.pretty(owner)} has no function '{name}'")
+  } else {
+    issue(types, "unknown type `{base}`")
+    if base == "Channel" { note(types, "help: a channel is made with `Sender<T>.bounded(n)` or `Sender<T>.unbounded()`") }
+  }
+}
+
 fn named_member(types: view Types, owner: view String, name: view String) -> Bool {
   if listed("new default from clone", name) { return true }
   let base = type_terms.base(owner)
@@ -5894,7 +5917,9 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
         issue(types, "variable '{owner}' does not exist")
         return unknown()
       }
+      let said = types.messages.len()
       let made = member(types, tree, owner, name, args, -1, hint)
+      if made == unknown() && types.messages.len() == said { no_such_function(types, tree, node, owner, name) }
       if name == "new" { check_shared_content(types, tree, index, made) }
       return move made
     }
@@ -5981,7 +6006,10 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
       written = move erased
     }
     let owner = type_terms.apply(base, written)
-    return member(types, tree, owner, name, ast.child(tree, index, 3), -1, hint)
+    let said = types.messages.len()
+    let made = member(types, tree, owner, name, ast.child(tree, index, 3), -1, hint)
+    if made == unknown() && types.messages.len() == said { no_such_function(types, tree, index, owner, name) }
+    return move made
   }
   if tag == "Bin" { return binary(types, tree, index, hint) }
   if tag == "Un" {
