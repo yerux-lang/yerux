@@ -1,4 +1,4 @@
-// Minimal TOML reader for project manifests: tables, scalar strings, integers,
+// Minimal TOML reader and editor for project manifests: tables, scalar strings, integers,
 // booleans, and flat arrays. Values are queried by dotted key. A value that is not
 // valid TOML (or is outside this subset) reads as the getter's missing-value
 // default; `check` says which line is wrong.
@@ -571,4 +571,299 @@ pub fn get_array(input: view String, key: view String) -> List<String> {
     Some(items) => { return items.clone() }
     None => { return List<String>.new() }
   }
+}
+
+// ───────────────────────── writing ─────────────────────────
+
+// A `key = value` of the document: its lines, the table it is written in and its full name.
+struct Entry {
+  line: Int,
+  last: Int,
+  table: String,
+  full: String,
+}
+
+fn bare_key(part: view String) -> Bool {
+  for i in 0..part.len() {
+    let c = part.byte(i)
+    if !(is_digit_byte(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95) { return false }
+  }
+  return part.len() > 0
+}
+
+// `value` as a basic string
+fn quoted(value: view String) -> String {
+  let digits = String.from("0123456789ABCDEF")
+  var out = String.new()
+  out.push_byte(34)
+  for i in 0..value.len() {
+    let c = value.byte(i)
+    if c == 34 || c == 92 {
+      out.push_byte(92)
+      out.push_byte(c)
+    } else if c == 10 {
+      out.push_str("\\n")
+    } else if c == 13 {
+      out.push_str("\\r")
+    } else if c == 9 {
+      out.push_str("\\t")
+    } else if c < 32 || c == 127 {
+      out.push_str("\\u00")
+      out.push_byte(digits.byte(c / 16))
+      out.push_byte(digits.byte(c % 16))
+    } else {
+      out.push_byte(c)
+    }
+  }
+  out.push_byte(34)
+  return move out
+}
+
+// the parts of a dotted name from `from` to `to`, quoted where they have to be
+fn written_name(parts: view List<String>, from: Int, to: Int) -> String {
+  var out = String.new()
+  for i in from..to {
+    if i > from { out.push_byte(46) }
+    if bare_key(parts.at(i)) {
+      out.push_str(parts.at(i))
+    } else {
+      let text = quoted(parts.at(i))
+      out.push_str(text)
+    }
+  }
+  return move out
+}
+
+// the first `count` parts joined by dots
+fn dotted(parts: view List<String>, count: Int) -> String {
+  var out = String.new()
+  for i in 0..count {
+    if i > 0 { out.push_byte(46) }
+    out.push_str(parts.at(i))
+  }
+  return move out
+}
+
+// The entries and table headers of a document `check` accepts.
+fn scan(lines: view List<String>, entries: mut List<Entry>, headers: mut List<String>, header_lines: mut List<Int>) {
+  var table = String.new()
+  var i = 0
+  while i < lines.len() {
+    let line = strip_comment(lines.at(i)).trim()
+    if line.starts_with("[") {
+      match parse_key(line.slice(1, line.len() - 1)) {
+        Some(name) => {
+          table = name.clone()
+          headers.push(name.clone())
+          header_lines.push(i)
+        }
+        None => {}
+      }
+    } else if line.len() > 0 {
+      let eq = find_equals(line)
+      let value = line.slice(eq + 1, line.len()).trim()
+      var last = i
+      if value.starts_with("[") { last = array_end(lines, i, value) }
+      match parse_key(line.slice(0, eq)) {
+        Some(key) => {
+          let full = qualified(table, table.len() > 0, key)
+          entries.push(Entry { line: i, last: last, table: table.clone(), full: move full })
+        }
+        None => {}
+      }
+      i = last
+    }
+    i = i + 1
+  }
+}
+
+fn key_parts(key: view String) -> Result<List<String>, String> {
+  let parts = key.split(".")
+  for part in parts {
+    if part.len() == 0 { return Err(String.from("std.toml: a key has an empty part")) }
+  }
+  return Ok(move parts)
+}
+
+// where the value of an entry starts on its first line, and where it ends on its last
+fn value_start(line: view String) -> Int {
+  var at = find_equals(line) + 1
+  while at < line.len() && is_blank_byte(line.byte(at)) { at = at + 1 }
+  return at
+}
+
+fn value_end(line: view String) -> Int {
+  return strip_comment(line).trim_end().len()
+}
+
+fn joined_lines(lines: view List<String>) -> String {
+  return lines.join("\n")
+}
+
+// the lines of `input` with `added` put before line `at`; lines end as the rest of the document does
+fn inserted(lines: view List<String>, at: Int, added: view List<String>, carriage: Bool) -> String {
+  var out = List<String>.new()
+  for i in 0..lines.len() + 1 {
+    if i == at {
+      // the text so far did not end its last line
+      if at == lines.len() && carriage && out.len() > 0 {
+        var previous = out.at(out.len() - 1).clone()
+        previous.push_byte(13)
+        out.set(out.len() - 1, move previous)
+      }
+      for line in added {
+        var whole = line.clone()
+        if carriage { whole.push_byte(13) }
+        out.push(move whole)
+      }
+      if at == lines.len() { out.push(String.new()) }
+    }
+    if i < lines.len() { out.push(lines.at(i).clone()) }
+  }
+  return joined_lines(out)
+}
+
+// Put the literal `value` at `key`, leaving the rest of the document as it is written.
+fn put(input: view String, key: view String, value: view String) -> Result<String, String> {
+  let _count = check(input)?
+  let parts = key_parts(key)?
+  let wanted = dotted(parts, parts.len())
+  var lines = input.split(String.from("\n"))
+  var entries = List<Entry>.new()
+  var headers = List<String>.new()
+  var header_lines = List<Int>.new()
+  scan(lines, entries, headers, header_lines)
+  let inside = "{wanted}."
+  for i in 0..entries.len() {
+    if entries.at(i).full.eq(wanted) {
+      let first = entries.at(i).line
+      let last = entries.at(i).last
+      var line = String.from(lines.at(first).slice(0, value_start(lines.at(first))))
+      line.push_str(value)
+      line.push_str(lines.at(last).slice(value_end(lines.at(last)), lines.at(last).len()))
+      lines.set(first, move line)
+      for _k in first..last {
+        let _gone = lines.remove(first + 1)
+      }
+      return Ok(joined_lines(lines))
+    }
+    if entries.at(i).full.starts_with(inside) { return Err("std.toml: '{wanted}' is a table") }
+    let held = "{entries.at(i).full}."
+    if wanted.starts_with(held) { return Err("std.toml: '{entries.at(i).full}' is a value, not a table") }
+  }
+  for name in headers {
+    if name.eq(wanted) || name.starts_with(inside) { return Err("std.toml: '{wanted}' is a table") }
+  }
+  let carriage = input.contains("\r\n")
+  // a last line that is empty is the end of a text that ends its lines
+  let end = if lines.len() > 0 && lines.at(lines.len() - 1).len() == 0 { lines.len() - 1 } else { lines.len() }
+  let count = parts.len() - 1
+  let parent = dotted(parts, count)
+  var added = List<String>.new()
+
+  // the table of the key has a header, or is the top one: after its last entry
+  var header = -1
+  for i in 0..headers.len() {
+    if headers.at(i).eq(parent) { header = i }
+  }
+  if count == 0 || header >= 0 {
+    var at = -1
+    if header >= 0 { at = header_lines.at(header) + 1 }
+    for i in 0..entries.len() {
+      if entries.at(i).table.eq(parent) { at = entries.at(i).last + 1 }
+    }
+    let name = written_name(parts, count, parts.len())
+    added.push("{name} = {value}")
+    if at < 0 {
+      // no top entry yet: before the first table and the comments that introduce it
+      at = if header_lines.len() > 0 { header_lines.at(0) } else { end }
+      while header_lines.len() > 0 && at > 0 && lines.at(at - 1).trim().starts_with("#") { at = at - 1 }
+      if header_lines.len() > 0 { added.push(String.new()) }
+    }
+    return Ok(inserted(lines, at, added, carriage))
+  }
+
+  // the table exists through dotted keys: another one next to them, since a header would define it twice
+  let prefix = "{parent}."
+  var near = -1
+  for i in 0..entries.len() {
+    let table = entries.at(i).table.clone()
+    let held = "{table}."
+    if entries.at(i).full.starts_with(prefix) && (table.len() == 0 || prefix.starts_with(held)) { near = i }
+  }
+  if near >= 0 {
+    let table = entries.at(near).table.clone()
+    var skip = 0
+    for i in 1..count + 1 {
+      if dotted(parts, i).eq(table) { skip = i }
+    }
+    let name = written_name(parts, skip, parts.len())
+    added.push("{name} = {value}")
+    return Ok(inserted(lines, entries.at(near).last + 1, added, carriage))
+  }
+
+  if end > 0 && lines.at(end - 1).trim().len() > 0 { added.push(String.new()) }
+  let title = written_name(parts, 0, count)
+  added.push("[{title}]")
+  let name = written_name(parts, count, parts.len())
+  added.push("{name} = {value}")
+  return Ok(inserted(lines, end, added, carriage))
+}
+
+fn checked_edit(edited: Result<String, String>) -> Result<String, String> {
+  let text = (move edited)?
+  let _count = check(text)?
+  return Ok(move text)
+}
+
+/// The document `input` with the string `value` at the dotted `key`: the value is replaced where the key is written,
+/// and everything else, comments included, stays. A missing key is added to its table, which is added at the end if it
+/// is missing too; an empty `input` starts a new document. `Err` when `check` rejects the document, or `key` names a
+/// table or goes through a value. Read and write the file with `std.fs`.
+pub fn set_string(input: view String, key: view String, value: view String) -> Result<String, String> {
+  let literal = quoted(value)
+  return checked_edit(put(input, key, literal))
+}
+
+/// `set_string` for a whole number.
+pub fn set_int(input: view String, key: view String, value: Int) -> Result<String, String> {
+  let literal = "{value}"
+  return checked_edit(put(input, key, literal))
+}
+
+/// `set_string` for `true` or `false`.
+pub fn set_bool(input: view String, key: view String, value: Bool) -> Result<String, String> {
+  let literal = "{value}"
+  return checked_edit(put(input, key, literal))
+}
+
+/// `set_string` for an array of strings, written on one line (comments inside the array it replaces are lost).
+pub fn set_array(input: view String, key: view String, values: view List<String>) -> Result<String, String> {
+  var items = List<String>.new()
+  for value in values { items.push(quoted(value)) }
+  let listed = items.join(", ")
+  let literal = "[{listed}]"
+  return checked_edit(put(input, key, literal))
+}
+
+/// The document `input` without the dotted `key` and its lines; unchanged when it has no such key. `Err` when `check`
+/// rejects the document.
+pub fn remove(input: view String, key: view String) -> Result<String, String> {
+  let _count = check(input)?
+  let parts = key_parts(key)?
+  let wanted = dotted(parts, parts.len())
+  var lines = input.split(String.from("\n"))
+  var entries = List<Entry>.new()
+  var headers = List<String>.new()
+  var header_lines = List<Int>.new()
+  scan(lines, entries, headers, header_lines)
+  for i in 0..entries.len() {
+    if entries.at(i).full.eq(wanted) {
+      for _k in entries.at(i).line..entries.at(i).last + 1 {
+        let _gone = lines.remove(entries.at(i).line)
+      }
+      return Ok(joined_lines(lines))
+    }
+  }
+  return Ok(String.from(input))
 }

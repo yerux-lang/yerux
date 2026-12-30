@@ -1124,7 +1124,21 @@ Not handled: names Windows treats as aliases (trailing dots or spaces, `name:str
 pattern is an error (`regex.check` returns it, the other functions panic). Syntax and step budget:
 [REGEX_CSV_TOML.md](REGEX_CSV_TOML.md).
 `std.csv.parse/write` handle quoted RFC 4180 records; `std.toml.check` validates a manifest and names the line of the first problem. `std.toml` reads the
-manifest subset via dotted-key accessors.
+manifest subset via dotted-key accessors, and edits it: `set_string`, `set_int`, `set_bool`, `set_array` and `remove` take
+the text of a document and return the new one, with comments and layout kept. A missing key is added to its table (and a
+missing table at the end). Reading and writing the file is `std.fs`.
+
+```yerux
+import std.toml
+
+fn main() {
+  let manifest = "[vm]\nmemory = 1024 # MiB\n"
+  match toml.set_int(manifest, "vm.memory", 4096) {
+    Ok(edited) => { print(toml.get_int(edited, "vm.memory")) }
+    Err(message) => { print(message) }
+  }
+}
+```
 
 ### `std.json`
 `import std.json`. The data model is `enum Value { Null, Bool(Bool), Int(Int), Float(Float), Str(String), Arr(List<Value>), Obj(List<Member>) }` with `struct Member { key: String, value: Value }`; `Value` and `Member` implement `Clone`. Objects keep their members in source order, duplicate keys included (`find(members, key)` gives the index of the last one, or -1). The writer is `struct Record { members: List<Member> }`.

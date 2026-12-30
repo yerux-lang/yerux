@@ -90,6 +90,11 @@ pub struct Command {
     stdin_mode: Int,
     stdout_mode: Int,
     stderr_mode: Int,
+    stdin_file: String,
+    stdout_file: String,
+    stderr_file: String,
+    stdout_append: Bool,
+    stderr_append: Bool,
 }
 
 /// A command for `program`: a path (when it contains `/`) or a name looked up in `PATH`. By default the child
@@ -108,6 +113,11 @@ pub fn command(program: view String) -> Command {
         stdin_mode: 0,
         stdout_mode: 0,
         stderr_mode: 0,
+        stdin_file: String.new(),
+        stdout_file: String.new(),
+        stderr_file: String.new(),
+        stdout_append: false,
+        stderr_append: false,
     }
 }
 
@@ -161,6 +171,38 @@ impl Command {
 
     fn set_stderr(mut self, s: Stdio) {
         self.stderr_mode = stdio_code(s)
+    }
+
+    /// Read the child's stdin from the file `path`. It and the other file streams are opened by `start`, with a
+    /// relative path taken from this program's directory (not `set_dir`); the last `set_*` of a stream wins.
+    fn set_stdin_file(mut self, path: view String) {
+        self.stdin_mode = 3
+        self.stdin_file = String.from(path)
+    }
+
+    /// Write the child's stdout to the file `path`, created if missing and emptied if it is there. When stderr goes
+    /// to the same path, both share the open file and their output is interleaved.
+    fn set_stdout_file(mut self, path: view String) {
+        self.stdout_mode = 3
+        self.stdout_file = String.from(path)
+        self.stdout_append = false
+    }
+
+    fn set_stderr_file(mut self, path: view String) {
+        self.stderr_mode = 3
+        self.stderr_file = String.from(path)
+        self.stderr_append = false
+    }
+
+    /// Like `set_stdout_file`, adding at the end of the file.
+    fn append_stdout_file(mut self, path: view String) {
+        self.set_stdout_file(path)
+        self.stdout_append = true
+    }
+
+    fn append_stderr_file(mut self, path: view String) {
+        self.set_stderr_file(path)
+        self.stderr_append = true
     }
 }
 
@@ -374,6 +416,7 @@ pub struct Child {
     stderr: Fd,
     waited: Bool,
     status: ExitStatus,
+    released: Bool,
 }
 
 impl Drop for Child {
@@ -381,14 +424,14 @@ impl Drop for Child {
         retire(self.stdin.fd)
         retire(self.stdout.fd)
         retire(self.stderr.fd)
-        if self.process.fd >= 0 && !self.waited {
+        if self.process.fd >= 0 && !self.waited && !self.released {
             let waited = native(WAIT, [self.process.fd, -1])
         }
     }
 }
 
-// Mode 3 of a stream is the open handle `log`. `flags` are added to the creation flags.
-fn start_with_modes(c: view Command, stdin: Int, stdout: Int, stderr: Int, log: Int, flags: Int) -> Result<Child, io.IoError> {
+// Mode 3 of a stream is the open file of `files` in its place. `flags` are added to the creation flags.
+fn start_with_modes(c: view Command, stdin: Int, stdout: Int, stderr: Int, files: view [Int], flags: Int) -> Result<Child, io.IoError> {
     let line = command_line(c)?
     defer __free(line)
     let environment = child_environment(c)?
@@ -402,11 +445,11 @@ fn start_with_modes(c: view Command, stdin: Int, stdout: Int, stderr: Int, log: 
     var child_stderr = Fd { fd: -1 }
     var child = Child {
         process: Fd { fd: -1 }, pid: 0, stdin: Fd { fd: -1 }, stdout: Fd { fd: -1 },
-        stderr: Fd { fd: -1 }, waited: false, status: ExitStatus { code: 0, signal: 0 },
+        stderr: Fd { fd: -1 }, waited: false, status: ExitStatus { code: 0, signal: 0 }, released: false,
     }
-    let input = stream(stdin, 0, log, child_stdin, child.stdin)?
-    let output = stream(stdout, 1, log, child_stdout, child.stdout)?
-    let diagnostic = stream(stderr, 2, log, child_stderr, child.stderr)?
+    let input = stream(stdin, 0, files[0], child_stdin, child.stdin)?
+    let output = stream(stdout, 1, files[1], child_stdout, child.stdout)?
+    let diagnostic = stream(stderr, 2, files[2], child_stderr, child.stderr)?
 
     let size = __alloc(8)
     defer __free(size)
@@ -450,7 +493,30 @@ fn delete_attributes(attributes: Int) {
 
 /// Start a program with the configured standard streams.
 pub fn start(c: view Command) -> Result<Child, io.IoError> {
-    return start_with_modes(c, c.stdin_mode, c.stdout_mode, c.stderr_mode, -1, 0)
+    return start_files(c, c.stdin_mode, c.stdout_mode, c.stderr_mode)
+}
+
+// Open the streams that go to files, for the modes given.
+fn start_files(c: view Command, stdin: Int, stdout: Int, stderr: Int) -> Result<Child, io.IoError> {
+    var input = Fd { fd: -1 }
+    var output = Fd { fd: -1 }
+    var diagnostic = Fd { fd: -1 }
+    if stdin == 3 { input.fd = open_stream(c.stdin_file, 0)? }
+    // O_WRONLY | O_CREAT, then O_TRUNC or O_APPEND
+    if stdout == 3 { output.fd = open_stream(c.stdout_file, if c.stdout_append { 1089 } else { 577 })? }
+    // one open file for both, or each would write over the other
+    let shared = stderr == 3 && stdout == 3 && c.stderr_file.eq(c.stdout_file)
+    if stderr == 3 && !shared {
+        diagnostic.fd = open_stream(c.stderr_file, if c.stderr_append { 1089 } else { 577 })?
+    }
+    let errors = if shared { output.fd } else { diagnostic.fd }
+    return start_with_modes(c, stdin, stdout, stderr, [input.fd, output.fd, errors], 0)
+}
+
+fn open_stream(file: view String, flags: Int) -> Result<Int, io.IoError> {
+    if file.len() == 0 || has_nul(file) { return Err(bad("spawn: bad stream file name")) }
+    let path = io.cpath(file)?
+    return checked(__syscall(2, path.raw_addr(), flags, 420, 0, 0, 0), "open", file)
 }
 
 // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
@@ -466,7 +532,7 @@ pub fn start_detached(c: view Command, log: view String) -> Result<Int, io.IoErr
     // O_WRONLY | O_CREAT | O_TRUNC
     let opened = checked(__syscall(2, path.raw_addr(), 577, 384, 0, 0, 0), "open", log)?
     let file = Fd { fd: opened }
-    var child = start_with_modes(c, 1, 3, 3, file.fd, DETACHED)?
+    var child = start_with_modes(c, 1, 3, 3, [-1, file.fd, file.fd], DETACHED)?
     child.waited = true
     retire(child.process.fd)
     return Ok(child.pid)
@@ -593,6 +659,12 @@ impl Child {
 
     fn close_stdin(mut self) { retire(self.stdin.fd) }
 
+    /// Let the child go on by itself: dropping this `Child` no longer waits for it. Until then `try_wait` and `wait`
+    /// still collect how it ended, so keep the value where the status matters.
+    fn detach(mut self) {
+        self.released = true
+    }
+
     fn write_stdin(mut self, data: view String) -> Result<Int, io.IoError> {
         if self.stdin.fd < 0 { return Err(bad("child stdin is not piped or is closed")) }
         return checked(write_pipe(self.stdin.fd, data), "write stdin", "")
@@ -710,7 +782,7 @@ pub fn run_inherited(program: view String, args: view List<String>) -> Result<Ex
 pub fn run_quiet(program: view String, args: view List<String>) -> Result<ExitStatus, io.IoError> {
     var c = command(program)
     c.add_args(args)
-    var child = start_with_modes(c, 0, 1, 1, -1, 0)?
+    var child = start_with_modes(c, 0, 1, 1, [-1, -1, -1], 0)?
     return child.wait()
 }
 
@@ -719,7 +791,7 @@ pub fn run_command(c: view Command) -> Result<Output, io.IoError> {
     let stdin = if c.stdin_mode == 0 { 1 } else { c.stdin_mode }
     let stdout = if c.stdout_mode == 0 { 2 } else { c.stdout_mode }
     let stderr = if c.stderr_mode == 0 { 2 } else { c.stderr_mode }
-    var child = start_with_modes(c, stdin, stdout, stderr, -1, 0)?
+    var child = start_files(c, stdin, stdout, stderr)?
     child.close_stdin()
     return Ok(finish_capture(child, 0)?.unwrap())
 }
@@ -734,6 +806,6 @@ pub fn run_timeout(program: view String, args: view List<String>, timeout_ms: In
     let deadline = now + timeout_ms.min((9223372036854775807 - now) / 1000000) * 1000000
     var c = command(program)
     c.add_args(args)
-    var child = start_with_modes(c, 1, 2, 2, -1, 0)?
+    var child = start_with_modes(c, 1, 2, 2, [-1, -1, -1], 0)?
     return finish_capture(child, deadline)
 }

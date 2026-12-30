@@ -1,0 +1,94 @@
+// The streams of a child to and from files, on a child that can be waited for, and `detach`.
+import std.env
+import std.fs
+import std.process
+
+fn shell(line: view String) -> process.Command {
+  var program = String.from("/bin/sh")
+  var flag = String.from("-c")
+  var found = env.get("COMSPEC")
+  if found.is_none() { found = env.get("ComSpec") }
+  match move found {
+    Some(path) => {
+      program = move path
+      flag = String.from("/c")
+    }
+    None => {}
+  }
+  var command = process.command(program)
+  command.arg(flag)
+  command.arg(line)
+  return move command
+}
+
+fn finish(command: view process.Command) {
+  match process.start(command) {
+    Err(e) => { print("error {e.message}") }
+    Ok(started) => {
+      var child = move started
+      match child.wait() {
+        Ok(status) => { print("{status.success()}") }
+        Err(e) => { print("error {e.message}") }
+      }
+    }
+  }
+}
+
+fn show(file: view String) {
+  match fs.read_to_string(file) {
+    Ok(text) => {
+      for line in text.lines() {
+        if line.trim().len() > 0 { print("{file}: {line.trim()}") }
+      }
+    }
+    Err(e) => { print("error {e.message}") }
+  }
+}
+
+fn main() {
+  let out = "process_files.log"
+  let both = "process_files.both"
+  let _ = fs.write(out, "old contents that must go\n")
+
+  var first = shell("echo one")
+  first.set_stdout_file(out)
+  finish(first)
+  var second = shell("echo two")
+  second.append_stdout_file(out)
+  finish(second)
+  show(out)
+
+  // one file for the two streams: neither writes over the other
+  var mixed = shell("echo out && echo err 1>&2 && echo again")
+  mixed.set_stdout_file(both)
+  mixed.set_stderr_file(both)
+  finish(mixed)
+  show(both)
+
+  var copied = shell("sort")
+  copied.set_stdin_file(out)
+  match process.run_command(copied) {
+    Ok(output) => {
+      for line in output.stdout.lines() { print("read: {line.trim()}") }
+    }
+    Err(e) => { print("error {e.message}") }
+  }
+
+  var missing = shell("echo no")
+  missing.set_stdin_file("process_files.absent")
+  finish(missing)
+
+  match process.start(shell("exit 0")) {
+    Err(e) => { print("error {e.message}") }
+    Ok(started) => {
+      var child = move started
+      child.detach()
+      match child.wait() {
+        Ok(status) => { print("collected {status.success()}") }
+        Err(e) => { print("error {e.message}") }
+      }
+    }
+  }
+  let _ = fs.remove_file(out)
+  let _ = fs.remove_file(both)
+}

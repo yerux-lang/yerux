@@ -1,0 +1,30 @@
+// `std.toml` editing: the value changes where it is written and the rest of the document stays.
+import std.toml
+
+fn show(edited: Result<String, String>) {
+  match edited {
+    Ok(text) => { print("{text.replace("\r", "\\r")}---") }
+    Err(message) => { print(message) }
+  }
+}
+
+fn main() {
+  let source = "# the machine\nname = \"a\" # its name\n\n[vm]\nmemory = 1024   # MiB\ndisks = [\n  \"one\", # first\n  \"two\",\n] # both\n\n[share]\npath = \"/tmp\"\n"
+  show(toml.set_int(source, "vm.memory", 4096))
+  show(toml.set_string(source, "name", "quote \" back \\ line\nnext"))
+  var disks = List<String>.new()
+  disks.push(String.from("three"))
+  show(toml.set_array(source, "vm.disks", disks))
+  show(toml.set_bool(source, "vm.kvm", true))
+  show(toml.set_int(source, "cpus", 4))
+  show(toml.set_int(source, "net.ssh.port", 2222))
+  show(toml.remove(source, "vm.disks"))
+  show(toml.remove(source, "vm.absent"))
+  show(toml.set_int(source, "vm", 1))
+  show(toml.set_int(source, "name.first", 1))
+  show(toml.set_int("a = [1", "a", 1))
+  show(toml.set_string("", "title", "new"))
+  show(toml.set_int("[t]\nx = 1\n", "top", 2))
+  show(toml.set_int("a.b = 1\n\n[t]\n", "a.c", 2))
+  show(toml.set_int("k = 1\r\n[t]\r\nx = 1", "t.y", 2))
+}
