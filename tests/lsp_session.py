@@ -477,6 +477,30 @@ def types_session():
         L.close()
 
 
+def per_system_session():
+    """A rename in `sys.linux.yx` reaches the files that `import sys`."""
+    L = LSP()
+    try:
+        with tempfile.TemporaryDirectory(prefix="lsp_system_") as d:
+            os.mkdir(os.path.join(d, "src"))
+            files = {"yerux.toml": '[package]\nname = "app"\nversion = "0.1.0"\n',
+                     "src/sys.linux.yx": "pub fn name() -> Int { return 1 }\n",
+                     "src/main.yx": "import sys\nfn main() { print(sys.name()) }\n"}
+            for name, text in files.items():
+                with open(os.path.join(d, name), "w") as out:
+                    out.write(text)
+            L.req("initialize", {"rootUri": uri(d), "capabilities": {}})
+            declared = L.open(os.path.join(d, "src/sys.linux.yx"))
+            user = L.open(os.path.join(d, "src/main.yx"))
+            reply = L.req("textDocument/rename", {"textDocument": {"uri": declared},
+                                                  "position": {"line": 0, "character": 8}, "newName": "title"})
+            changed = sorted((reply.get("result") or {}).get("changes", {}))
+            if changed != sorted([declared, user]):
+                fail("rename in a module of one system: %r" % (reply,))
+    finally:
+        L.close()
+
+
 def imports_session():
     L = LSP()
     try:
@@ -834,6 +858,7 @@ if __name__ == "__main__":
         sys.exit(0)
     if "--imports" in sys.argv:
         imports_session()
+        per_system_session()
         print("lsp imports: failures %d" % len(fails))
         sys.exit(1 if fails else 0)
     if "--types" in sys.argv:

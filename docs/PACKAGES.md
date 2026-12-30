@@ -128,8 +128,10 @@ en los directorios superiores.
 Junto a `foo.yx` se puede poner `foo.linux.yx`, `foo.windows.yx` o `foo.macos.yx`: `import foo` lee el del sistema para
 el que se compila (`--target`, o el propio), y `foo.yx` solo cuando no lo hay. Así basta un `import` en todo el programa.
 Vale en la carpeta del programa, en `src/` y en las dependencias (también `lib.linux.yx`). Todos los archivos de un
-módulo deben ofrecer lo que el programa usa de él; el compilador solo comprueba el del destino, así que conviene
-compilar o comprobar cada destino. `foo.yx` puede faltar si están los archivos de todos los sistemas que se usan.
+módulo deben ofrecer lo que el programa usa de él; el compilador solo comprueba el del destino, y `check`, `run` y
+`test` usan siempre el propio, así que conviene compilar cada destino (`build --target`). El editor trabaja también con
+los archivos del sistema propio: renombrar un símbolo no cambia los de los otros sistemas. `foo.yx` puede faltar si
+están los archivos de todos los sistemas que se usan.
 
 ## Fijar y actualizar dependencias
 

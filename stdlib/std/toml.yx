@@ -862,6 +862,11 @@ pub fn remove(input: view String, key: view String) -> Result<String, String> {
       for _k in entries.at(i).line..entries.at(i).last + 1 {
         let _gone = lines.remove(entries.at(i).line)
       }
+      // the last line, which nothing ended, is gone: the one before it must not keep half of its CRLF
+      if entries.at(i).line == lines.len() && lines.len() > 0 {
+        let previous = lines.at(lines.len() - 1).clone()
+        if previous.ends_with("\r") { lines.set(lines.len() - 1, String.from(previous.slice(0, previous.len() - 1))) }
+      }
       return Ok(joined_lines(lines))
     }
   }

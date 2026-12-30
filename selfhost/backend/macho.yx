@@ -73,9 +73,10 @@ pub const MAX_EXTERNS: Int = 400
 /// The offset from `Layout.globals` of the slot of extern function `index`.
 pub fn extern_slot(index: Int) -> Int { return (imports().len() + index) * 8 - PAGE }
 
-// The library of a `link` line, or "" when `libSystem` is it. A Linux soname names the macOS library of the same
+// The library of a `link` line, or "" when there is none to load: `libSystem` is it, or it is a Windows `.dll`. A Linux soname names the macOS library of the same
 // name: "libz.so.1" is /usr/lib/libz.dylib.
 fn dylib(name: view String) -> String {
+  if name.to_lower().ends_with(".dll") { return String.new() }
   for part in ["libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "librt.so.1"] {
     if name == part { return String.new() }
   }
@@ -1369,9 +1370,11 @@ fn sign(out: mut List<UInt8>, identifier: view String, text_size: Int) {
 
 /// The executable: `code` (entered at its first instruction) and `data`, placed as `layout` says, with `memory` bytes
 /// of zero-filled data at `Layout.globals`, the extern functions `externs` and the `link` libraries `links`. The symbol
-/// table names the code at `starts` (in instructions) as `function_names`.
+/// table names the code at `starts` (in instructions) as `function_names`. An extern marked in `optional` is a weak
+/// import: the program starts without it.
 pub fn image(code: view List<Int>, data: view List<UInt8>, memory: Int, externs: view List<String>,
-    links: view List<String>, function_names: view List<String>, starts: view List<Int>, stack: Int) -> List<UInt8> {
+    links: view List<String>, function_names: view List<String>, starts: view List<Int>, stack: Int,
+    optional: view List<Bool>) -> List<UInt8> {
   let identifier = String.from("yerux.program")
   let symbols_list = imports()
   let count_runtime = symbols_list.len()
@@ -1419,13 +1422,15 @@ pub fn image(code: view List<Int>, data: view List<UInt8>, memory: Int, externs:
     let symbol = all.at(i)
     // an extern function is looked for in every loaded library, as the Linux loader does
     if i == count_runtime { bind.push(0x3e) }
-    bind.push(0x40) // symbol name follows
+    let weak = i >= count_runtime && i - count_runtime < optional.len() && optional.at(i - count_runtime)
+    bind.push(if weak { 0x41 } else { 0x40 }) // symbol name follows; 1: weak import
     name(bind, symbol, symbol.len() + 1)
     bind.push(0x90)
     le(symbols, names.len(), 4)
     le(symbols, 1, 1) // external, undefined
     le(symbols, 0, 1)
-    le(symbols, if i < count_runtime { 256 } else { 0xfe00 }, 2) // from library 1, or looked up in all of them
+    // from library 1, or looked up in all of them; 0x40: weak reference
+    le(symbols, if i < count_runtime { 256 } else if weak { 0xfe40 } else { 0xfe00 }, 2)
     le(symbols, 0, 8)
     le(indirect, locals + i, 4)
     text(names, symbol)
@@ -1533,7 +1538,7 @@ fn uleb(out: mut List<UInt8>, value: Int) {
 /// from `externs_at`. The symbol table names the code at `starts` as `function_names`.
 pub fn image_x64(code: view List<UInt8>, entry: Int, data_at: Int, data_end: Int, runtime_at: Int,
     runtime: view List<String>, externs_at: Int, externs: view List<String>, links: view List<String>,
-    function_names: view List<String>, starts: view List<Int>, stack: Int) -> List<UInt8> {
+    function_names: view List<String>, starts: view List<Int>, stack: Int, optional: view List<Bool>) -> List<UInt8> {
   let identifier = String.from("yerux.program")
   var all = List<String>.new()
   for symbol in runtime { all.push(String.from(symbol)) }
@@ -1576,13 +1581,14 @@ pub fn image_x64(code: view List<UInt8>, entry: Int, data_at: Int, data_end: Int
       bind.push(0x72)
       uleb(bind, externs_at - data_at)
     }
-    bind.push(0x40) // symbol name follows
+    let weak = i >= runtime.len() && i - runtime.len() < optional.len() && optional.at(i - runtime.len())
+    bind.push(if weak { 0x41 } else { 0x40 }) // symbol name follows; 1: weak import
     name(bind, symbol, symbol.len() + 1)
     bind.push(0x90)
     le(symbols, names.len(), 4)
     le(symbols, 1, 1) // external, undefined
     le(symbols, 0, 1)
-    le(symbols, if i < runtime.len() { 256 } else { 0xfe00 }, 2)
+    le(symbols, if i < runtime.len() { 256 } else if weak { 0xfe40 } else { 0xfe00 }, 2)
     le(symbols, 0, 8)
     text(names, symbol)
     names.push(0)

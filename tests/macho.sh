@@ -23,6 +23,14 @@ done
 "$Y" build tests/macos_hello.yx --target macos-arm64 -o "$T/again" >/dev/null 2>&1 && cmp -s "$T/macos_hello" "$T/again" \
   || note "two builds of the same program differ"
 
+# a Windows library named by an imported module is not loaded, and what it declares and nothing calls is a weak import
+for t in macos-arm64 macos-x86_64; do
+  "$Y" build tests/mod_ok/link_dll_unused/main.yx --target $t -o "$T/dll" >"$T/log" 2>&1 || note "$t dll: $(head -3 "$T/log")"
+  grep -q "kernel32.dll" "$T/dll" && note "$t: the program asks for kernel32.dll"
+done
+"$Y" build tests/mod_ok/link_dll_unused/main.yx --target macos-arm64 -o "$T/dll" >/dev/null 2>&1 \
+  && python3 -B tests/macho_check.py "$T/dll" || note "macos-arm64 dll"
+
 # what is not supported is an error that says so, and writes no file
 refused() { # status, text in the message, arguments
   local want=$1 text=$2; shift 2

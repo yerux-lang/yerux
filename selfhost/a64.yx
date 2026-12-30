@@ -145,17 +145,37 @@ fn name_offset(names: mut List<UInt8>, name: view String) -> Int {
   return offset
 }
 
+// For a program that links a Windows library: the externs no reachable function calls, which may then be missing.
+fn uncalled_externs(p: view ir.Program) -> List<Bool> {
+  var uncalled = List<Bool>.new()
+  var windows = false
+  for lib in p.links {
+    if elf_linux.windows_library(lib) { windows = true }
+  }
+  if !windows { return move uncalled }
+  for _i in 0..p.externs.len() { uncalled.push(true) }
+  let used = reachable(p)
+  for i in 0..p.functions.len() {
+    if !used.at(i) { continue }
+    for block in p.functions.at(i).blocks {
+      for instruction in block.insts {
+        match instruction.kind {
+          CallExtern => { uncalled.set(instruction.n, false) }
+          _ => {}
+        }
+      }
+    }
+  }
+  return move uncalled
+}
+
 // The system loader resolves the undefined symbols into the writable GOT.
 fn dynamic_image(p: view ir.Program, code: view List<Int>, data: view List<UInt8>, pthreads: Bool) -> List<UInt8> {
   var libraries = List<String>.new()
   libraries.push(String.from("libc.so.6"))
   if pthreads { libraries.push(String.from("libpthread.so.0")) }
-  var windows = false
   for lib in p.links {
-    if elf_linux.windows_library(lib) {
-      windows = true
-      continue
-    }
+    if elf_linux.windows_library(lib) { continue }
     var known = false
     for prior in libraries { if lib == prior { known = true } }
     if !known { libraries.push(String.from(lib)) }
@@ -175,26 +195,11 @@ fn dynamic_image(p: view ir.Program, code: view List<Int>, data: view List<UInt8
   var symbols = List<UInt8>.new()
   var relocations = List<UInt8>.new()
   le(symbols, 0, 24) // symbol zero is reserved
-  // with a Windows library linked, what no reachable function calls may be missing: weak
-  var called = List<Bool>.new()
-  for i in 0..imports.len() { called.push(!windows || i >= p.externs.len()) }
-  if windows {
-    let used = reachable(p)
-    for i in 0..p.functions.len() {
-      if !used.at(i) { continue }
-      for block in p.functions.at(i).blocks {
-        for instruction in block.insts {
-          match instruction.kind {
-            CallExtern => { called.set(instruction.n, true) }
-            _ => {}
-          }
-        }
-      }
-    }
-  }
+  let optional = uncalled_externs(p)
   for i in 0..imports.len() {
     le(symbols, name_offset(names, imports.at(i)), 4)
-    le(symbols, if called.at(i) { 18 } else { 34 }, 1) // global or weak, undefined function
+    let weak = i < optional.len() && optional.at(i)
+    le(symbols, if weak { 34 } else { 18 }, 1) // weak or global, undefined function
     le(symbols, 0, 19)
     le(relocations, DATA + GOT + i * 8, 8)
     le(relocations, (i + 1) * 4294967296 + 1025, 8) // R_AARCH64_GLOB_DAT
@@ -2373,7 +2378,7 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
     }
     // the compiler's own stages recurse over their input: on macOS the image asks for the larger stack
     let stack = if deep_stack { 805306368 } else { 0 } // 768 MiB, as on Linux (map_stage_stack)
-    return macho.image(a.code, a.data, GOT + macho.GUARD_BYTES, p.externs, p.links, names, starts, stack)
+    return macho.image(a.code, a.data, GOT + macho.GUARD_BYTES, p.externs, p.links, names, starts, stack, uncalled_externs(p))
   }
   if dynamic { return dynamic_image(p, a.code, a.data, pthreads >= 0) }
   var out = image(a.code, a.data)

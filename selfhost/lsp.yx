@@ -1625,11 +1625,19 @@ fn cached_target(cache: mut Targets, document: view Document, module: view Strin
 }
 
 // Whether an `import` line of `document` names the file `home_file`. Read from the text, so that only real importers
-// are tokenized: a module resolves to a file of its own name, or to the `lib.yx` of a package.
+// are tokenized: a module resolves to a file of its own name, the one for this system, or the `lib.yx` of a package.
 fn imports_file(document: view Document, home_file: view String, targets: mut Targets, stages: view String) -> Bool {
   let base = path.file_name(home_file)
   if !base.ends_with(".yx") { return false }
-  let stem = String.from(base.slice(0, base.len() - 3))
+  var stem = String.from(base.slice(0, base.len() - 3))
+  // `foo.linux.yx` is read by `import foo`
+  for system in [".linux", ".windows", ".macos"] {
+    let suffix = String.from(system)
+    if stem.ends_with(suffix) {
+      stem = String.from(stem.slice(0, stem.len() - suffix.len()))
+      break
+    }
+  }
   for row in document.source.split("\n") {
     if !row.starts_with("import ") { continue }
     var module = String.from(row.slice(7, row.len()).trim())

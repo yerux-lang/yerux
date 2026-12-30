@@ -6629,7 +6629,7 @@ fn main() {
     // a compiler stage asks for the 256 MiB it has on Linux (map_stage_stack); 0 is the default 8 MiB
     let stack = if stage_stack { 268435456 } else { 0 }
     out = macho.image_x64(a.code, entry, DATA, macho_layer.DATA_END, macho_layer.LAYER_GOT, macho_layer.imports(),
-      DATA + GOT, program.externs, program.links, names, starts, stack)
+      DATA + GOT, program.externs, program.links, names, starts, stack, uncalled_externs(program))
   } else {
     patch(a)
     if a.unsupported.len() > 0 { die("unsupported: {a.unsupported}", 3) }

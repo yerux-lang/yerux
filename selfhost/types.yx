@@ -2137,8 +2137,8 @@ fn no_such_function(types: mut Types, tree: view List<ast.AstNode>, node: Int, o
   let base = type_terms.base(owner)
   // a type parameter or a trait, and the built-in containers, say what is wrong with them elsewhere
   if types.trusted || types.generics.contains(base) || declared_name(tree, base) ||
-      listed("Box List Array Slice Ptr Shared Locked Atomic", base) { return }
-  var declared = shape_index(types, base) >= 0 || ast.alias_target(tree, base) >= 0
+      listed("Box List Shared Locked Atomic", base) { return }
+  var declared = listed("Array Slice Ptr", base) || shape_index(types, base) >= 0 || ast.alias_target(tree, base) >= 0
   for i in 0..types.signatures.len() {
     if base.eq(type_terms.base(types.signatures.at(i).owner)) {
       if types.signatures.at(i).name == name { return }

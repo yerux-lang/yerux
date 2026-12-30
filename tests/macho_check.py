@@ -145,7 +145,7 @@ def imports(data, segments, commands):
             check((ntype, sect, desc) == (0x0E, 1, 0), "symbol %d" % i)
             check(segments[1][1] <= value < segments[1][1] + segments[1][2], "symbol %d is outside __TEXT" % i)
         else:
-            check((ntype, sect, value) == (1, 0, 0) and desc in (0x100, 0xFE00), "symbol %d" % i)
+            check((ntype, sect, value) == (1, 0, 0) and desc in (0x100, 0xFE00, 0xFE40), "symbol %d" % i)  # 0x40: weak
         check(strx < strsize, "symbol name outside the string table")
         names.append(cstring(data, stroff + strx))
     indirect = struct.unpack_from("<%dI" % dynamic[13], data, dynamic[12])

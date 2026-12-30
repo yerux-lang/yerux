@@ -1,3 +1,4 @@
+// mode: run
 // `std.toml` editing: the value changes where it is written and the rest of the document stays.
 import std.toml
 
@@ -27,4 +28,6 @@ fn main() {
   show(toml.set_int("[t]\nx = 1\n", "top", 2))
   show(toml.set_int("a.b = 1\n\n[t]\n", "a.c", 2))
   show(toml.set_int("k = 1\r\n[t]\r\nx = 1", "t.y", 2))
+  // the last line, which nothing ends, goes without leaving half of the CRLF before it
+  show(toml.remove("a = 1\r\nb = 2", "b"))
 }
