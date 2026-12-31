@@ -11,16 +11,26 @@ fn kind_name(k: io.IoErrorKind) -> Text {
   return "other"
 }
 
+// Windows spells it `ComSpec` and Git Bash passes it on as `COMSPEC`; `std.env` tells the cases apart.
+fn comspec() -> Option<String> {
+  let found = env.get("COMSPEC")
+  if found.is_some() { return found }
+  return env.get("ComSpec")
+}
+
 fn windows() -> Bool {
-  return env.get("SystemRoot").is_some()
+  return comspec().is_some()
 }
 
 fn shell(script: Text) -> process.Command {
   var program = String.from("/bin/sh")
   var flag = String.from("-c")
-  if windows() {
-    program = env.get("COMSPEC").unwrap_or(env.get("ComSpec").unwrap_or(String.from("cmd.exe")))
-    flag = String.from("/c")
+  match comspec() {
+    Some(found) => {
+      program = move found
+      flag = String.from("/c")
+    }
+    None => {}
   }
   var c = process.command(program)
   c.arg(flag)
