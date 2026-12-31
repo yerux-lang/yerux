@@ -1,0 +1,23 @@
+test client: 101 chat.v1
+both offered: 'chat.v2', server has text protocol 'chat.v2'
+none in common: '', server has text protocol ''
+nothing offered: '', server has text protocol ''
+offering no token: a subprotocol must be an HTTP token
+two header lines: 101 | Sec-WebSocket-Protocol: chat.v1
+another case: 101
+empty names: 101
+server names that are no tokens: 101
+a long list: 101 | Sec-WebSocket-Protocol: chat.v1
+answer not offered: handshake refused: a subprotocol that was not offered
+two answers: handshake refused: a subprotocol that was not offered
+a frame at the limit, then a close: close 1000
+a frame over it: close 1009
+a binary one: close 1009
+the longest length there is: close 1009
+fragments over the message: close 1009
+a send over the limit: false, within it: true
+a frame over the client's: closed 1009
+server's send limit: text falsefalse
+old version: 426
+short key: 400
+reported: [/version: WebSocket version 13 is required][/key: invalid Sec-WebSocket-Key]

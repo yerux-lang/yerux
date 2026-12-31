@@ -4,6 +4,11 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `std.websocket` negotiates subprotocols and takes limits of frame and send size: `websocket.Options`
+  (`Handler.socket_options` in a server, `connect_with` in a client) and `socket.protocol()`, `limit_frame`,
+  `limit_send` ([STDLIB](docs/STDLIB.md#stdwebsocket)).
+- `Handler.upgrade_failed` reports a WebSocket upgrade that `upgrades` took and that yields no socket.
+- The `ws://` client refuses a handshake whose answer names a subprotocol that was not offered.
 - A panic recovered inside a branch of an `if` or `match` used as a value (`let x = match ..`, `return if ..`, an
   argument) no longer releases the value being chosen before it exists; the program could end with a segmentation
   fault instead of getting the panic.

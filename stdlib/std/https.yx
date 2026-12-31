@@ -349,7 +349,11 @@ fn serve_connection<H: server.Handler>(c: mut tls.Conn, handler: view H, cfg: vi
         served = served + 1
         var unavailable = handler.streams(req)
         match server.header(req, "upgrade") {
-          Some(wanted) => { if text.to_lower(wanted).eq("websocket") && handler.upgrades(req) { unavailable = true } }
+          Some(wanted) => { if text.to_lower(wanted).eq("websocket") && handler.upgrades(req) {
+              unavailable = true
+              handler.upgrade_failed(req, "not available over TLS")
+            }
+          }
           None => {}
         }
         if unavailable {

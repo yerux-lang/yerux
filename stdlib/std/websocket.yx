@@ -15,7 +15,8 @@
 //   }
 //
 // Pings are answered, fragments are joined and frames are checked and unmasked inside `receive`, which sleeps in the
-// kernel while nothing arrives. No extensions or subprotocols are negotiated.
+// kernel while nothing arrives. No extensions are negotiated. A subprotocol and limits of frame and send size are
+// set with `Options` (`Handler.socket_options` in a server, `connect_with` in a client).
 import std.base64
 import std.crypto
 import std.hex
@@ -33,6 +34,25 @@ pub enum Received {
   Closed(Int),
 }
 
+/// What a connection agrees on and accepts. Start from `options()` and change what is needed; a limit of 0 or less
+/// keeps the default.
+pub struct Options {
+  /// the subprotocols spoken, the preferred one first. A server picks the first of these that the client offers; a
+  /// client offers them all. Each one is an HTTP token (no spaces or commas); others are never picked
+  pub protocols: List<String>,
+  /// the largest message taken, in bytes (default: the server's `max_body`, 1 MiB for a client)
+  pub max_message: Int,
+  /// the largest single data frame taken, in bytes (default: only `max_message` bounds it)
+  pub max_frame: Int,
+  /// the largest message `send_text` and `send_binary` take, which bounds the buffer of a send (default: no limit)
+  pub max_send: Int,
+}
+
+/// No subprotocol and the default limits.
+pub fn options() -> Options {
+  return Options { protocols: List<String>.new(), max_message: 0, max_frame: 0, max_send: 0 }
+}
+
 /// One end of a connection. It belongs to one thread.
 pub struct Socket {
   conn: Option<net.TcpStream>,
@@ -45,6 +65,12 @@ pub struct Socket {
   /// a client masks what it sends and is sent unmasked frames; a server the other way round
   masks: Bool,
   largest: Int,
+  /// 0 for no limit of its own
+  largest_frame: Int,
+  /// 0 for no limit
+  largest_send: Int,
+  /// the subprotocol agreed on, empty when there is none
+  agreed: String,
   write_timeout_ms: Int,
   /// set when the server is asked to stop
   stop: Shared<Atomic<Bool>>,
@@ -82,6 +108,7 @@ pub fn accept_key(key: view String) -> String {
 fn make(conn: Option<net.TcpStream>, early: view String, masks: Bool, largest: Int, write_timeout_ms: Int, stop: Shared<Atomic<Bool>>) -> Socket {
   return Socket {
     conn: move conn, inbox: early.clone(), parts: String.new(), kind: 0, masks: masks, largest: largest,
+    largest_frame: 0, largest_send: 0, agreed: String.new(),
     write_timeout_ms: write_timeout_ms, stop: move stop, done: false, code: 1006,
   }
 }
@@ -92,9 +119,85 @@ pub fn server_end(conn: net.TcpStream, early: view String, largest: Int, write_t
   return make(Some(move conn), early, false, largest, write_timeout_ms, move stop)
 }
 
+// a token of HTTP (RFC 9110, 5.6.2), which is what the name of a subprotocol is
+fn token(name: view String) -> Bool {
+  if name.is_empty() { return false }
+  for i in 0..name.len() {
+    let c = name.byte(i)
+    let letter = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+    let mark = c == 33 || (c >= 35 && c <= 39) || c == 42 || c == 43 || c == 45 || c == 46 || (c >= 94 && c <= 96) || c == 124 || c == 126
+    if !letter && !mark { return false }
+  }
+  return true
+}
+
+/// The subprotocol a server answers with: the first of `supported` that a `Sec-WebSocket-Protocol` line of `headers`
+/// (name and value of each request header) offers, or an empty string. Names are compared byte for byte.
+/// std.http.server calls this with `Options.protocols`.
+pub fn choose_protocol(headers: view List<(String, String)>, supported: view List<String>) -> String {
+  var offered = List<String>.new()
+  for i in 0..headers.len() {
+    if headers.at(i).0.to_lower().eq("sec-websocket-protocol") {
+      let parts = headers.at(i).1.split(",")
+      for j in 0..parts.len() { offered.push(String.from(parts.at(j).trim())) }
+    }
+  }
+  for i in 0..supported.len() {
+    if !token(supported.at(i)) { continue }
+    for j in 0..offered.len() {
+      if offered.at(j).eq(supported.at(i)) { return supported.at(i).clone() }
+    }
+  }
+  return String.new()
+}
+
+/// `server_end` with the limits of `options` (`largest` stands when `max_message` is not set) and the subprotocol
+/// already sent in the answer to the handshake (empty for none).
+pub fn server_end_with(conn: net.TcpStream, early: view String, largest: Int, write_timeout_ms: Int, stop: Shared<Atomic<Bool>>, options: view Options, protocol: view String) -> Socket {
+  var socket = make(Some(move conn), early, false, largest, write_timeout_ms, move stop)
+  socket.apply(options)
+  socket.agreed = protocol.clone()
+  return move socket
+}
+
+// the values of the header lines `name` (lower case) among `lines`
+fn line_values(lines: view List<String>, name: Text) -> List<String> {
+  var found = List<String>.new()
+  for i in 0..lines.len() {
+    let colon = lines.at(i).find(":")
+    if colon < 0 { continue }
+    var key = String.new()
+    key.push_slice(lines.at(i), 0, colon)
+    if !key.to_lower().eq(name) { continue }
+    var value = String.new()
+    value.push_slice(lines.at(i), colon + 1, lines.at(i).len())
+    found.push(String.from(value.trim()))
+  }
+  return found
+}
+
 /// Connects to `ws://` `addr` and does the handshake for `path`. `headers` are whole lines (`Name: value`) added to
 /// the request, such as a cookie or an Origin. `timeout_ms` bounds the connection and the handshake.
 pub fn connect(addr: view net.SocketAddr, path: view String, headers: view List<String>, timeout_ms: Int) -> Result<Socket, String> {
+  return connect_with(addr, path, headers, timeout_ms, options())
+}
+
+/// `connect` offering the subprotocols of `options` and with its limits. `socket.protocol()` tells which one the
+/// server chose; an answer naming one that was not offered refuses the handshake.
+pub fn connect_with(addr: view net.SocketAddr, path: view String, headers: view List<String>, timeout_ms: Int, options: view Options) -> Result<Socket, String> {
+  var offered = List<String>.new()
+  var names = String.new()
+  for i in 0..options.protocols.len() {
+    if !token(options.protocols.at(i)) { return Err(String.from("a subprotocol must be an HTTP token")) }
+    offered.push(options.protocols.at(i).clone())
+    if i > 0 { names.push_str(", ") }
+    names.push_str(options.protocols.at(i))
+  }
+  let own = line_values(headers, "sec-websocket-protocol")
+  for i in 0..own.len() {
+    let parts = own.at(i).split(",")
+    for j in 0..parts.len() { offered.push(String.from(parts.at(j).trim())) }
+  }
   var conn = match net.connect_timeout(addr, timeout_ms) {
     Ok(value) => { move value }
     Err(problem) => { return Err(String.from(problem.message)) }
@@ -112,6 +215,7 @@ pub fn connect(addr: view net.SocketAddr, path: view String, headers: view List<
     if headers.at(i).contains("\r") || headers.at(i).contains("\n") { return Err("a header may not hold a line break") }
     request.push_str("{headers.at(i)}\r\n")
   }
+  if !names.is_empty() { request.push_str("Sec-WebSocket-Protocol: {names}\r\n") }
   request.push_str("\r\n")
   let bounded = net.set_read_timeout(conn, timeout_ms)
   match net.write(conn, request) {
@@ -142,7 +246,23 @@ pub fn connect(addr: view net.SocketAddr, path: view String, headers: view List<
   }
   let wanted = "\r\nsec-websocket-accept: {accept_key(key).to_lower()}\r\n"
   if !answer.to_lower().contains(wanted) { return Err("handshake refused: wrong Sec-WebSocket-Accept") }
-  return Ok(make(Some(move conn), early, true, 1048576, timeout_ms, Shared.new(Atomic<Bool>.new(false))))
+  var lines = List<String>.new()
+  let parts = answer.split("\r\n")
+  for i in 0..parts.len() { lines.push(String.from(parts.at(i))) }
+  let chosen = line_values(lines, "sec-websocket-protocol")
+  var agreed = String.new()
+  if chosen.len() > 0 {
+    var known = false
+    for i in 0..offered.len() {
+      if offered.at(i).eq(chosen.at(0)) { known = true }
+    }
+    if chosen.len() > 1 || !known { return Err("handshake refused: a subprotocol that was not offered") }
+    agreed = chosen.at(0).clone()
+  }
+  var socket = make(Some(move conn), early, true, 1048576, timeout_ms, Shared.new(Atomic<Bool>.new(false)))
+  socket.apply(options)
+  socket.agreed = move agreed
+  return Ok(move socket)
 }
 
 // the status codes a close frame may carry (RFC 6455, 7.4)
@@ -156,6 +276,26 @@ impl Socket {
   /// The largest message taken, in bytes (the server's `max_body`, 1 MiB for a client); a longer one closes the
   /// connection with code 1009.
   fn limit(mut self, bytes: Int) { self.largest = bytes }
+
+  /// The largest single data frame taken, in bytes (0: only the limit of the message); a longer one closes the
+  /// connection with code 1009, before its payload is buffered.
+  fn limit_frame(mut self, bytes: Int) { self.largest_frame = bytes }
+
+  /// The largest message `send_text` and `send_binary` take, in bytes (0: no limit); they return false for a longer
+  /// one and the connection stays.
+  fn limit_send(mut self, bytes: Int) { self.largest_send = bytes }
+
+  /// The subprotocol agreed in the handshake, or an empty string.
+  fn protocol(view self) -> String { return self.agreed.clone() }
+
+  fn apply(mut self, options: view Options) {
+    if options.max_message > 0 { self.largest = options.max_message }
+    if options.max_frame > 0 { self.largest_frame = options.max_frame }
+    if options.max_send > 0 { self.largest_send = options.max_send }
+  }
+
+  // false for a message over the limit of a send
+  fn fits(view self, size: Int) -> Bool { return self.largest_send <= 0 || size <= self.largest_send }
 
   /// False once the connection is over or the server was asked to stop: a loop of messages ends then.
   fn open(view self) -> Bool { return !self.done && !self.stop.get().load() }
@@ -209,12 +349,15 @@ impl Socket {
 
   /// Sends a text message, which must be UTF-8; false when it was not sent.
   fn send_text(mut self, message: view String) -> Bool {
-    if !io.valid_utf8(message) { return false }
+    if !self.fits(message.len()) || !io.valid_utf8(message) { return false }
     return self.frame(TEXT, message)
   }
 
   /// Sends the bytes of `message` as a binary message; false when it was not sent.
-  fn send_binary(mut self, message: view String) -> Bool { return self.frame(BINARY, message) }
+  fn send_binary(mut self, message: view String) -> Bool {
+    if !self.fits(message.len()) { return false }
+    return self.frame(BINARY, message)
+  }
 
   /// Asks the peer for a pong (which `receive` takes in silence); at most 125 bytes of `data`.
   fn ping(mut self, data: view String) -> Bool {
@@ -313,6 +456,7 @@ impl Socket {
       if size < 65536 { return Parsed.Bad(1002) }
       at = 10
     }
+    if !control && self.largest_frame > 0 && size > self.largest_frame { return Parsed.Bad(1009) }
     if !control && self.parts.len() + size > self.largest { return Parsed.Bad(1009) }
     let start = if masked { at + 4 } else { at }
     if have < start + size { return Parsed.Short }

@@ -1,0 +1,322 @@
+// mode: run
+// std.websocket: subprotocols, limits of frame, message and send, and the report of an upgrade that fails. The client
+// runs in one thread and returns its report; only the main thread prints.
+import std.http.server
+import std.net
+import std.websocket
+
+struct App { failures: Locked<List<String>> }
+
+impl server.Handler for App {
+  // what was reported so far, for the client thread
+  fn handle(view self, req: view server.Request) -> server.Response {
+    let all = self.failures.with(|seen| {
+      var out = String.new()
+      for i in 0..seen.len() { out.push_str("[{seen.at(i)}]") }
+      return out
+    })
+    return server.text(200, all)
+  }
+
+  fn upgrades(view self, req: view server.Request) -> Bool { return true }
+
+  fn socket_options(view self, req: view server.Request) -> websocket.Options {
+    var options = websocket.options()
+    if req.path == "/chat" {
+      options.protocols.push(String.from("chat.v2"))
+      options.protocols.push(String.from("chat.v1"))
+    }
+    if req.path == "/bad" {
+      options.protocols.push(String.from("a\r\nX-Injected: 1"))
+      options.protocols.push(String.from("two words"))
+    }
+    if req.path == "/frames" {
+      options.max_frame = 200
+      options.max_message = 500
+    }
+    if req.path == "/send" { options.max_send = 10 }
+    return move options
+  }
+
+  fn upgrade_failed(view self, req: view server.Request, reason: view String) {
+    let line = "{req.path}: {reason}"
+    self.failures.with(|seen| { seen.push(line.clone()) })
+  }
+
+  // echoes; on /send says whether a long answer and a short one were sent
+  fn upgraded(view self, req: view server.Request, socket: mut websocket.Socket) {
+    while socket.open() {
+      match socket.receive(100) {
+        Text(message) => {
+          if req.path == "/send" {
+            let long = socket.send_text("eleven byte")
+            let long_binary = socket.send_binary("eleven byte")
+            let short = socket.send_text("{long}{long_binary}")
+          } else if message == "which" {
+            let sent = socket.send_text("protocol '{socket.protocol()}'")
+          } else {
+            let sent = socket.send_text("{message.len()} bytes")
+          }
+        }
+        Closed(code) => { return }
+        _ => {}
+      }
+    }
+  }
+}
+
+fn shown(got: websocket.Received) -> String {
+  match move got {
+    Text(m) => { return "text {m}" }
+    Binary(m) => { return "binary of {m.len()} bytes" }
+    Timeout => { return String.from("timeout") }
+    Closed(code) => { return "closed {code}" }
+  }
+}
+
+fn address(port: Int) -> net.SocketAddr { return net.address("127.0.0.1", port).unwrap() }
+
+fn letters(n: Int) -> String {
+  var out = String.new()
+  for i in 0..n { out.push_byte(97) }
+  return out
+}
+
+fn read_all(s: view net.TcpStream) -> String {
+  var got = String.new()
+  while got.len() < 100000 {
+    match net.read(s, 4096) {
+      Ok(chunk) => {
+        if chunk.is_empty() { break }
+        got.push_str(chunk)
+      }
+      Err(e) => { break }
+    }
+  }
+  return got
+}
+
+fn exchange(port: Int, request: view String) -> String {
+  var s = net.connect(address(port)).unwrap()
+  let timeout = net.set_read_timeout(s, 3000)
+  let wrote = net.write(s, request)
+  return read_all(s)
+}
+
+const HELLO: Text = "Host: h\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+
+// the head of the answer to a handshake with `extra` lines, without the fixed ones; `after` closes the socket
+fn head(port: Int, path: view String, extra: view String) -> String {
+  var request = "GET {path} HTTP/1.1\r\n"
+  request.push_str(HELLO)
+  request.push_str("Sec-WebSocket-Version: 13\r\n")
+  request.push_str(extra)
+  request.push_str("\r\n")
+  // a close frame with no code, under a mask of zeros
+  request.push_byte(136)
+  request.push_byte(128)
+  for i in 0..4 { request.push_byte(0) }
+  let got = exchange(port, request)
+  let end = got.find("\r\n\r\n")
+  if end < 0 { return String.from("(no answer)") }
+  var lines = String.new()
+  lines.push_slice(got, 0, end)
+  let parts = lines.split("\r\n")
+  var out = "{parts.at(0).slice(9, 12)}"
+  for i in 1..parts.len() {
+    let line = String.from(parts.at(i))
+    if line.starts_with("Sec-WebSocket-Protocol") || line.starts_with("X-Injected") { out.push_str(" | {line}") }
+  }
+  return out
+}
+
+// the close code the server answers to a handshake followed by `frames`
+fn refusal(port: Int, path: view String, frames: view String) -> String {
+  var request = "GET {path} HTTP/1.1\r\n"
+  request.push_str(HELLO)
+  request.push_str("Sec-WebSocket-Version: 13\r\n\r\n")
+  request.push_str(frames)
+  let got = exchange(port, request)
+  var at = got.find("\r\n\r\n") + 4
+  while at + 4 <= got.len() {
+    if got.byte(at) == 136 { return "close {got.byte(at + 2) * 256 + got.byte(at + 3)}" }
+    at = at + 2 + got.byte(at + 1)
+  }
+  return String.from("(no close)")
+}
+
+// the header of a masked client frame that declares `size` bytes (up to 65535), followed by `sent` of them
+fn declared(first: Int, size: Int, sent: Int) -> String {
+  var out = String.new()
+  out.push_byte(first)
+  if size < 126 {
+    out.push_byte(128 + size)
+  } else {
+    out.push_byte(128 + 126)
+    out.push_byte(size / 256)
+    out.push_byte(size % 256)
+  }
+  for i in 0..4 { out.push_byte(0) }
+  for i in 0..sent { out.push_byte(97) }
+  return out
+}
+
+fn connected(port: Int, path: view String, offered: view List<String>) -> String {
+  var options = websocket.options()
+  for i in 0..offered.len() { options.protocols.push(offered.at(i).clone()) }
+  let none = List<String>.new()
+  match websocket.connect_with(address(port), path, none, 3000, options) {
+    Ok(value) => {
+      var socket = move value
+      let sent = socket.send_text("which")
+      let got = shown(socket.receive(3000))
+      let mine = socket.protocol()
+      socket.close(1000, "")
+      return "'{mine}', server has {got}"
+    }
+    Err(problem) => { return move problem }
+  }
+}
+
+// a server of one connection that answers the handshake with `protocol` lines, whatever was asked
+fn liar(port: Int, listener: net.TcpListener, protocol: Text) {
+  var s = net.accept(listener).unwrap()
+  let timeout = net.set_read_timeout(s, 3000)
+  var got = String.new()
+  while got.find("\r\n\r\n") < 0 {
+    match net.read(s, 4096) {
+      Ok(chunk) => {
+        if chunk.is_empty() { return }
+        got.push_str(chunk)
+      }
+      Err(e) => { return }
+    }
+  }
+  let from = got.find("Sec-WebSocket-Key: ") + 19
+  var key = String.new()
+  key.push_slice(got, from, from + 24)
+  let wrote = net.write(s, "HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: {websocket.accept_key(key)}\r\n{protocol}\r\n")
+}
+
+fn lied(protocol: Text) -> String {
+  let l = net.listen(address(0)).unwrap()
+  let port = net.listener_local_addr(l).unwrap().port
+  var offered = List<String>.new()
+  offered.push(String.from("chat.v1"))
+  var out = String.new()
+  scope {
+    let h = spawn move || liar(port, move l, protocol)
+    out = connected(port, "/", offered)
+    match h.join() {
+      Ok(_) => {}
+      Err(e) => { out = "server thread failed: {e}" }
+    }
+  }
+  return out
+}
+
+fn client(port: Int, stop: server.Stop) -> List<String> {
+  var out = List<String>.new()
+  let none = List<String>.new()
+
+  // subprotocols: the server's order decides, names are exact, and nothing is chosen when nothing matches
+  var both = List<String>.new()
+  both.push(String.from("chat.v1"))
+  both.push(String.from("chat.v2"))
+  out.push("both offered: {connected(port, "/chat", both)}")
+  var other = List<String>.new()
+  other.push(String.from("mqtt"))
+  out.push("none in common: {connected(port, "/chat", other)}")
+  out.push("nothing offered: {connected(port, "/chat", none)}")
+  var spaced = List<String>.new()
+  spaced.push(String.from("not a token"))
+  out.push("offering no token: {connected(port, "/chat", spaced)}")
+
+  out.push("two header lines: {head(port, "/chat", "sec-websocket-protocol: x , y\r\nSEC-WEBSOCKET-PROTOCOL:\t chat.v1\r\n")}")
+  out.push("another case: {head(port, "/chat", "Sec-WebSocket-Protocol: CHAT.V1\r\n")}")
+  out.push("empty names: {head(port, "/chat", "Sec-WebSocket-Protocol: ,,, ,\r\n")}")
+  out.push("server names that are no tokens: {head(port, "/bad", "Sec-WebSocket-Protocol: two words, a\r\n")}")
+  var many = String.from("Sec-WebSocket-Protocol: ")
+  for i in 0..500 { many.push_str("p{i}, ") }
+  many.push_str("chat.v1\r\n")
+  out.push("a long list: {head(port, "/chat", many)}")
+
+  out.push("answer not offered: {lied("Sec-WebSocket-Protocol: chat.v9\r\n")}")
+  out.push("two answers: {lied("Sec-WebSocket-Protocol: chat.v1\r\nSec-WebSocket-Protocol: chat.v1\r\n")}")
+
+  // limits of what is received: refused from the header alone
+  var whole = declared(129, 200, 200)
+  whole.push_str(declared(136, 2, 0))
+  whole.push_byte(3)
+  whole.push_byte(232)
+  out.push("a frame at the limit, then a close: {refusal(port, "/frames", whole)}")
+  out.push("a frame over it: {refusal(port, "/frames", declared(129, 201, 0))}")
+  out.push("a binary one: {refusal(port, "/frames", declared(130, 65535, 0))}")
+  var huge = String.new()
+  huge.push_byte(130)
+  huge.push_byte(255)
+  huge.push_byte(127)
+  for i in 0..7 { huge.push_byte(255) }
+  out.push("the longest length there is: {refusal(port, "/frames", huge)}")
+  var pieces = declared(1, 200, 200)
+  pieces.push_str(declared(0, 200, 200))
+  pieces.push_str(declared(128, 101, 0))
+  out.push("fragments over the message: {refusal(port, "/frames", pieces)}")
+
+  var limited = websocket.options()
+  limited.max_frame = 3
+  limited.max_send = 5
+  var socket = websocket.connect_with(address(port), "/", none, 3000, limited).unwrap()
+  out.push("a send over the limit: {socket.send_text("123456")}, within it: {socket.send_text("12345")}")
+  out.push("a frame over the client's: {shown(socket.receive(3000))}")
+
+  var short = websocket.connect(address(port), "/send", none, 3000).unwrap()
+  let a = short.send_text("go")
+  out.push("server's send limit: {shown(short.receive(3000))}")
+  short.close(1000, "")
+
+  // failed upgrades
+  var request = "GET /version HTTP/1.1\r\n"
+  request.push_str(HELLO)
+  request.push_str("Sec-WebSocket-Version: 8\r\nConnection: close\r\n\r\n")
+  let refused = exchange(port, request)
+  out.push("old version: {refused.slice(9, 12)}")
+  out.push("short key: {exchange(port, "GET /key HTTP/1.1\r\nHost: h\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: YWJj\r\n\r\n").slice(9, 12)}")
+  let report = exchange(port, "GET /report HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+  var body = String.new()
+  body.push_slice(report, report.find("\r\n\r\n") + 4, report.len())
+  out.push("reported: {body}")
+  stop.request()
+  return out
+}
+
+fn main() {
+  // without a socket, the test client answers the handshake
+  let local = server.test_client(App { failures: Locked.new(List<String>.new()) })
+  var request = String.from("GET /chat HTTP/1.1\r\n")
+  request.push_str(HELLO)
+  request.push_str("Sec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: chat.v1\r\n\r\n")
+  let answer = local.request(request).unwrap()
+  var chosen = String.new()
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.eq("Sec-WebSocket-Protocol") { chosen = answer.headers.at(i).1.clone() }
+  }
+  print("test client: {answer.status} {chosen}")
+
+  let l = net.listen(address(0)).unwrap()
+  let port = net.listener_local_addr(l).unwrap().port
+  let stop = server.stop_handle()
+  var cfg = server.config()
+  cfg.workers = 2
+  var report = List<String>.new()
+  scope {
+    let s = stop.share()
+    let h = spawn move || client(port, move s)
+    let summary = server.serve(l, Shared.new(App { failures: Locked.new(List<String>.new()) }), cfg, stop)
+    match h.join() {
+      Ok(r) => { report = move r }
+      Err(e) => { report.push("client thread failed: {e}") }
+    }
+  }
+  for i in 0..report.len() { print(report.at(i)) }
+}

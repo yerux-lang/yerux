@@ -958,7 +958,37 @@ returning false leaves the request to `handle`, which can answer 403.
 The server answers the handshake (400 for a malformed one, 426 for a version other than 13), unmasks and checks
 frames, joins fragments, answers pings and replies to a close. A protocol violation closes with 1002, text that is
 not UTF-8 with 1007 and a message over the limit (`Config.max_body`, or `socket.limit(bytes)`) with 1009. When
-`upgraded` returns, the socket is closed (1001 if the server is stopping). No extensions or subprotocols.
+`upgraded` returns, the socket is closed (1001 if the server is stopping). No extensions.
+
+**Subprotocols and limits.** A third method of `server.Handler` says what the socket of a request speaks and accepts:
+
+```
+fn socket_options(view self, req: view server.Request) -> websocket.Options {
+  var options = websocket.options()
+  options.protocols.push(String.from("chat.v2"))              // the preferred one first
+  options.protocols.push(String.from("chat.v1"))
+  options.max_message = 64 * 1024
+  options.max_frame = 16 * 1024
+  options.max_send = 256 * 1024
+  return move options
+}
+```
+
+| `websocket.Options` | 0 or empty (the default) |
+| --- | --- |
+| `protocols` | no subprotocol is negotiated |
+| `max_message`: largest message received (1009) | the server's `max_body`, 1 MiB for a client |
+| `max_frame`: largest data frame received (1009, refused from its header) | only the message limit |
+| `max_send`: largest message `send_text`/`send_binary` take | no limit |
+
+The server answers the first of `protocols` that the client lists in `Sec-WebSocket-Protocol` (names compared byte for
+byte; only HTTP tokens are ever chosen), and no header when none matches: the connection is still upgraded, so a
+handler that requires one looks at `socket.protocol()` and closes. Received data is buffered up to one frame plus one
+read (8 KiB), and a message up to `max_message`; a send builds one frame, which `max_send` bounds.
+
+**Failed upgrades.** `fn upgrade_failed(view self, req: view server.Request, reason: view String)` is called when
+`upgrades` took a request but no socket comes of it: a malformed handshake (400 or 426), an answer that could not be
+written, or a server over TLS (501). `upgraded` is not called then.
 
 | `websocket.Socket` | |
 | --- | --- |
@@ -967,9 +997,13 @@ not UTF-8 with 1007 and a message over the limit (`Config.max_body`, or `socket.
 | `ping(data)` | at most 125 bytes; the pong is taken silently by `receive` |
 | `close(code, reason)` | sends a close frame and waits up to a second for the answer |
 | `open()`, `limit(bytes)` | still usable; the largest message accepted |
+| `limit_frame(bytes)`, `limit_send(bytes)` | as `max_frame` and `max_send` of `Options`, 0 for no limit |
+| `protocol()` | the subprotocol agreed on, or an empty string |
 
 `websocket.connect(addr, path, headers, timeout_ms) -> Result<Socket, String>` is the client end for `ws://` (no
 TLS), as used in tests; `headers` are whole lines such as `"Origin: http://example.org"`.
+`websocket.connect_with(addr, path, headers, timeout_ms, options)` offers `options.protocols` and applies its limits.
+Either one refuses an answer that names a subprotocol which was not offered.
 
 Each open socket occupies one of the server's `workers`, like a stream, and belongs to the thread that got it: to
 push what other threads publish, use a short `receive` timeout and look for news between messages. With the

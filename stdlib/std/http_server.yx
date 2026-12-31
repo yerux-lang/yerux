@@ -204,6 +204,13 @@ pub trait Handler {
   /// The upgraded connection (std.websocket). It is closed when this returns; until then it occupies one of the
   /// `workers`.
   fn upgraded(view self, req: view Request, socket: mut websocket.Socket) {}
+
+  /// The subprotocols and limits of the socket of `req`, asked once `upgrades` took it and the handshake is sound.
+  fn socket_options(view self, req: view Request) -> websocket.Options { return websocket.options() }
+
+  /// `upgrades` took `req` but no socket comes of it: the handshake is malformed (answered with 400 or 426), its
+  /// answer could not be written, or the server cannot upgrade over TLS (501). `upgraded` is not called.
+  fn upgrade_failed(view self, req: view Request, reason: view String) {}
 }
 
 // ───────────────────────── responses ─────────────────────────
@@ -1517,9 +1524,15 @@ impl<H: Handler> TestClient<H> {
               var switch = empty(101)
               add_header(switch, "Upgrade", "websocket")
               add_header(switch, "Sec-WebSocket-Accept", accept)
+              let options = self.handler.socket_options(req)
+              let protocol = websocket.choose_protocol(req.headers, options.protocols)
+              if !protocol.is_empty() { add_header(switch, "Sec-WebSocket-Protocol", protocol) }
               return Ok(move switch)
             }
-            Err(refusal) => { return Ok(move refusal) }
+            Err(refusal) => {
+              self.handler.upgrade_failed(req, refusal.body)
+              return Ok(move refusal)
+            }
           }
         }
         if self.handler.streams(req) {
@@ -2060,14 +2073,22 @@ fn serve_connection<H: Handler>(stream: net.TcpStream, handler: view H, cfg: vie
         if asks_websocket(req) && handler.upgrades(req) {
           match handshake(req) {
             Ok(accept) => {
-              let switch = "HTTP/1.1 101 Switching Protocols\r\nServer: yerux\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
-              if !send(stream, switch, cfg) { return served }
-              var socket = websocket.server_end(move stream, buf, cfg.max_body, cfg.write_timeout_ms, stop.watch())
+              let options = handler.socket_options(req)
+              let protocol = websocket.choose_protocol(req.headers, options.protocols)
+              var switch = String.from("HTTP/1.1 101 Switching Protocols\r\nServer: yerux\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n")
+              if !protocol.is_empty() { switch.push_str("Sec-WebSocket-Protocol: {protocol}\r\n") }
+              switch.push_str("\r\n")
+              if !send(stream, switch, cfg) {
+                handler.upgrade_failed(req, "the answer to the handshake could not be written")
+                return served
+              }
+              var socket = websocket.server_end_with(move stream, buf, cfg.max_body, cfg.write_timeout_ms, stop.watch(), options, protocol)
               handler.upgraded(req, socket)
               let code = if stop.requested() { 1001 } else { 1000 }
               socket.close(code, "")
             }
             Err(refusal) => {
+              handler.upgrade_failed(req, refusal.body)
               let sent = send(stream, render(refusal, false, true), cfg)
             }
           }

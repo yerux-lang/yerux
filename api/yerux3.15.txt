@@ -621,7 +621,11 @@ pkg std.validation, func len(errors: view Errors) Int
 pkg std.validation, func message_at(errors: view Errors, index: Int) String
 pkg std.validation, func new() Errors
 pkg std.websocket, func accept_key(key: view String) String
+pkg std.websocket, func choose_protocol(headers: view List<(String, String)>, supported: view List<String>) String
 pkg std.websocket, func connect(addr: view net.SocketAddr, path: view String, headers: view List<String>, timeout_ms: Int) Result<Socket, String>
+pkg std.websocket, func connect_with(addr: view net.SocketAddr, path: view String, headers: view List<String>, timeout_ms: Int, options: view Options) Result<Socket, String>
+pkg std.websocket, func options() Options
 pkg std.websocket, func server_end(conn: net.TcpStream, early: view String, largest: Int, write_timeout_ms: Int, stop: Shared<Atomic<Bool>>) Socket
+pkg std.websocket, func server_end_with(conn: net.TcpStream, early: view String, largest: Int, write_timeout_ms: Int, stop: Shared<Atomic<Bool>>, options: view Options, protocol: view String) Socket
 pkg std.x509, func parse(der: view String) Result<Certificate, String>
 pkg std.x509, func signature_verifies(certificate: view Certificate, issuer: view Certificate) Bool
