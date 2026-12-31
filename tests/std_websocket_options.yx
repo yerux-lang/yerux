@@ -276,7 +276,7 @@ fn client(port: Int, stop: server.Stop) -> List<String> {
   short.close(1000, "")
 
   // failed upgrades
-  var request = "GET /version HTTP/1.1\r\n"
+  var request = String.from("GET /version HTTP/1.1\r\n")
   request.push_str(HELLO)
   request.push_str("Sec-WebSocket-Version: 8\r\nConnection: close\r\n\r\n")
   let refused = exchange(port, request)

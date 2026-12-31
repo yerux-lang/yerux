@@ -39,13 +39,13 @@ pub enum Received {
 pub struct Options {
   /// the subprotocols spoken, the preferred one first. A server picks the first of these that the client offers; a
   /// client offers them all. Each one is an HTTP token (no spaces or commas); others are never picked
-  pub protocols: List<String>,
+  protocols: List<String>,
   /// the largest message taken, in bytes (default: the server's `max_body`, 1 MiB for a client)
-  pub max_message: Int,
+  max_message: Int,
   /// the largest single data frame taken, in bytes (default: only `max_message` bounds it)
-  pub max_frame: Int,
+  max_frame: Int,
   /// the largest message `send_text` and `send_binary` take, which bounds the buffer of a send (default: no limit)
-  pub max_send: Int,
+  max_send: Int,
 }
 
 /// No subprotocol and the default limits.
