@@ -4,6 +4,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- A panic recovered inside a branch of an `if` or `match` used as a value (`let x = match ..`, `return if ..`, an
+  argument) no longer releases the value being chosen before it exists; the program could end with a segmentation
+  fault instead of getting the panic.
+
 ## 3.15.0
 
 - `std.process`: a child's streams can be files (`set_stdin_file`, `set_stdout_file`, `set_stderr_file`,

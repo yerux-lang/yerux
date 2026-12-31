@@ -5047,7 +5047,7 @@ fn chosen(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     result = new_slot(l, count)
     if owns(l, ty) {
       flag = track(l, -1, result, ty)
-      emit(l, instruction(ir.Kind.Const, flag, -1, -1, 0))
+      clear_flag(l, flag)
     }
   }
   let outer = l.choosing

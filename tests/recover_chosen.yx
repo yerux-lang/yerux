@@ -1,0 +1,288 @@
+// mode: run
+// A panic inside the branch of an `if` or `match` used as a value unwinds the thread. The value being chosen
+// does not exist yet, so nothing may release it.
+import std.recover
+
+struct R { status: Int, headers: List < (String, String) >, body: String }
+
+struct Holder { item: R }
+
+fn made(n: Int) -> R {
+  if n > 0 { panic("bad") }
+  return R { status: 200, headers: List < (String, String) >.new(), body: String.new() }
+}
+
+fn text(n: Int) -> String {
+  let r = made(n)
+  return String.from("x{r.status}")
+}
+
+fn list(n: Int) -> List<String> {
+  var l = List<String>.new()
+  l.push(text(n))
+  return move l
+}
+
+fn pick() -> Option<Int> { return None }
+
+fn keep(a: R) -> Int { return a.body.len() }
+
+fn both(a: R, b: R) -> Int { return a.body.len() + b.body.len() }
+
+fn give() -> R { return if pick().is_none() { made(1) } else { made(0) } }
+
+fn tail() -> R {
+  return match pick() { Some(n) => { made(n) } None => { made(1) } }
+}
+
+// leaves nonzero words where the next frames will be
+fn dirty(n: Int) -> Int {
+  var a = [7; 512]
+  for i in 0..512 { a[i] = 1234567 + i + n }
+  return a[n + 3]
+}
+
+fn case_let_match() -> Int {
+  let a = match pick() { Some(n) => { made(n) } None => { made(1) } }
+  return a.body.len()
+}
+
+fn case_var_match() -> Int {
+  var a = match pick() { Some(n) => { made(n) } None => { made(1) } }
+  return a.body.len()
+}
+
+fn case_let_if() -> Int {
+  let a = if pick().is_some() { made(0) } else { made(1) }
+  return a.body.len()
+}
+
+fn case_var_if() -> Int {
+  var a = if pick().is_none() { made(1) } else { made(0) }
+  return a.body.len()
+}
+
+fn case_else_if() -> Int {
+  let a = if pick().is_some() { made(0) } else if pick().is_none() { made(1) } else { made(0) }
+  return a.body.len()
+}
+
+fn case_subject() -> Int {
+  let a = match made(1).status { 0 => { made(0) } _ => { made(0) } }
+  return a.body.len()
+}
+
+fn case_condition() -> Int {
+  let a = if made(1).status == 0 { made(0) } else { made(0) }
+  return a.body.len()
+}
+
+fn case_ret_match() -> Int {
+  return keep(match pick() { Some(n) => { made(n) } None => { made(1) } })
+}
+
+fn case_give_if() -> Int {
+  return give().body.len()
+}
+
+fn case_tail_value() -> Int {
+  let a = tail()
+  return a.body.len()
+}
+
+fn case_assign_match() -> Int {
+  var a = made(0)
+  a = match pick() { Some(n) => { made(n) } None => { made(1) } }
+  return a.body.len()
+}
+
+fn case_assign_field() -> Int {
+  var h = Holder { item: made(0) }
+  h.item = if pick().is_none() { made(1) } else { made(0) }
+  return h.item.body.len()
+}
+
+fn case_argument() -> Int {
+  return keep(if pick().is_none() { made(1) } else { made(0) })
+}
+
+fn case_second_argument() -> Int {
+  return both(made(0), match pick() { Some(n) => { made(n) } None => { made(1) } })
+}
+
+fn case_nested() -> Int {
+  let a = match pick() { Some(n) => { made(n) } None => { match pick() { Some(m) => { made(m) } None => { made(1) } } } }
+  return a.body.len()
+}
+
+fn case_nested_if() -> Int {
+  let a = if pick().is_none() { if pick().is_none() { made(1) } else { made(0) } } else { made(0) }
+  return a.body.len()
+}
+
+fn case_block() -> Int {
+  let a = match pick() {
+    Some(n) => { made(n) }
+    None => {
+      let first = made(0)
+      let second = made(first.status + 1)
+      move second
+    }
+  }
+  return a.body.len()
+}
+
+fn case_struct_field() -> Int {
+  let h = Holder { item: match pick() { Some(n) => { made(n) } None => { made(1) } } }
+  return h.item.body.len()
+}
+
+fn case_list_push() -> Int {
+  var all = List<R>.new()
+  all.push(if pick().is_none() { made(1) } else { made(0) })
+  return all.len()
+}
+
+fn case_string_value() -> Int {
+  let s = match pick() { Some(n) => { text(n) } None => { text(1) } }
+  return s.len()
+}
+
+fn case_list_value() -> Int {
+  let l = if pick().is_none() { list(1) } else { list(0) }
+  return l.len()
+}
+
+fn case_option_value() -> Int {
+  let o = match pick() { Some(n) => { Some(made(n)) } None => { Some(made(1)) } }
+  return if o.is_some() { 1 } else { 0 }
+}
+
+fn case_in_loop() -> Int {
+  var total = 0
+  for i in 0..3 {
+    let a = if i < 2 { made(0) } else { made(1) }
+    total = total + a.status
+  }
+  return total
+}
+
+fn case_after_value() -> Int {
+  let a = match pick() { Some(n) => { made(n) } None => { made(0) } }
+  return a.body.len() + made(1).status
+}
+
+fn case_explicit_panic() -> Int {
+  let a = if pick().is_none() { panic("bad") } else { made(0) }
+  return a.body.len()
+}
+
+fn report(name: view String, done: Result<Int, recover.PanicInfo>) {
+  match done {
+    Ok(_) => { print("{name} finished") }
+    Err(e) => { print("{name} caught {e.message}") }
+  }
+}
+
+fn main() {
+  report("let_match", recover.catch(move || {
+    let d = dirty(1)
+    return case_let_match() + d - d
+  }))
+  report("var_match", recover.catch(move || {
+    let d = dirty(1)
+    return case_var_match() + d - d
+  }))
+  report("let_if", recover.catch(move || {
+    let d = dirty(1)
+    return case_let_if() + d - d
+  }))
+  report("var_if", recover.catch(move || {
+    let d = dirty(1)
+    return case_var_if() + d - d
+  }))
+  report("else_if", recover.catch(move || {
+    let d = dirty(1)
+    return case_else_if() + d - d
+  }))
+  report("subject", recover.catch(move || {
+    let d = dirty(1)
+    return case_subject() + d - d
+  }))
+  report("condition", recover.catch(move || {
+    let d = dirty(1)
+    return case_condition() + d - d
+  }))
+  report("ret_match", recover.catch(move || {
+    let d = dirty(1)
+    return case_ret_match() + d - d
+  }))
+  report("give_if", recover.catch(move || {
+    let d = dirty(1)
+    return case_give_if() + d - d
+  }))
+  report("tail_value", recover.catch(move || {
+    let d = dirty(1)
+    return case_tail_value() + d - d
+  }))
+  report("assign_match", recover.catch(move || {
+    let d = dirty(1)
+    return case_assign_match() + d - d
+  }))
+  report("assign_field", recover.catch(move || {
+    let d = dirty(1)
+    return case_assign_field() + d - d
+  }))
+  report("argument", recover.catch(move || {
+    let d = dirty(1)
+    return case_argument() + d - d
+  }))
+  report("second_argument", recover.catch(move || {
+    let d = dirty(1)
+    return case_second_argument() + d - d
+  }))
+  report("nested", recover.catch(move || {
+    let d = dirty(1)
+    return case_nested() + d - d
+  }))
+  report("nested_if", recover.catch(move || {
+    let d = dirty(1)
+    return case_nested_if() + d - d
+  }))
+  report("block", recover.catch(move || {
+    let d = dirty(1)
+    return case_block() + d - d
+  }))
+  report("struct_field", recover.catch(move || {
+    let d = dirty(1)
+    return case_struct_field() + d - d
+  }))
+  report("list_push", recover.catch(move || {
+    let d = dirty(1)
+    return case_list_push() + d - d
+  }))
+  report("string_value", recover.catch(move || {
+    let d = dirty(1)
+    return case_string_value() + d - d
+  }))
+  report("list_value", recover.catch(move || {
+    let d = dirty(1)
+    return case_list_value() + d - d
+  }))
+  report("option_value", recover.catch(move || {
+    let d = dirty(1)
+    return case_option_value() + d - d
+  }))
+  report("in_loop", recover.catch(move || {
+    let d = dirty(1)
+    return case_in_loop() + d - d
+  }))
+  report("after_value", recover.catch(move || {
+    let d = dirty(1)
+    return case_after_value() + d - d
+  }))
+  report("explicit_panic", recover.catch(move || {
+    let d = dirty(1)
+    return case_explicit_panic() + d - d
+  }))
+}
