@@ -7,6 +7,9 @@
 //
 //   let answer = https.get(address, "example.org", "/", List<(String, String)>.new())?
 //
+//   let options = https.fetch_options()
+//   let page = https.fetch("https://example.org/", options)?     // looks the name up and follows redirects
+//
 // The server does not stream responses or upgrade to WebSocket over TLS yet: such a request gets a 501.
 import std.http
 import std.http.server as server
@@ -19,6 +22,11 @@ const MAX_RESPONSE: Int = 10485760
 const MAX_HEAD: Int = 65536
 const TOTAL_TIMEOUT_MS: Int = 60000
 const MAX_INTERIM: Int = 16
+const DEFAULT_REDIRECTS: Int = 10
+const MAX_REDIRECTS: Int = 50
+const MAX_URL: Int = 8192
+const MAX_ADDRESSES: Int = 8
+const DNS_TIMEOUT_MS: Int = 5000
 // the server's ceilings for what `server.Config` leaves open: a day, and the connections waiting per worker
 const MAX_TIMEOUT_MS: Int = 86400000
 const MAX_QUEUE: Int = 4096
@@ -26,7 +34,7 @@ const MAX_QUEUE: Int = 4096
 // ───────────────────────── the client ─────────────────────────
 
 /// GET a path. `host` names the server: it goes in the Host header and the certificate must be valid for it.
-/// `addr` is where to connect (a numeric address; there is no name lookup).
+/// `addr` is where to connect (a numeric address: `fetch` is the call that looks names up).
 pub fn get(addr: view net.SocketAddr, host: view String, path: view String, headers: view List<(String, String)>) -> Result<http.Response, io.IoError> {
   let cfg = tls.config()
   return request(addr, host, "GET", path, headers, "", cfg)
@@ -134,7 +142,12 @@ fn line_end(c: mut tls.Conn, raw: mut String, from: Int, deadline: Int) -> Resul
   return Ok(at)
 }
 
-fn chunked_body(c: mut tls.Conn, raw: mut String, start: Int, deadline: Int) -> Result<String, io.IoError> {
+fn too_large(limit: Int) -> io.IoError {
+  if limit == MAX_RESPONSE { return malformed("https: the response exceeds the 10 MiB limit") }
+  return malformed("https: the response exceeds the size limit")
+}
+
+fn chunked_body(c: mut tls.Conn, raw: mut String, start: Int, deadline: Int, limit: Int) -> Result<String, io.IoError> {
   var body = String.new()
   var at = start
   var framing = 0
@@ -146,12 +159,12 @@ fn chunked_body(c: mut tls.Conn, raw: mut String, start: Int, deadline: Int) -> 
     }
     let end = line_end(c, raw, at, deadline)?
     framing = framing + (end - at) + 4
-    if framing > MAX_RESPONSE { return Err(malformed("https: the response exceeds the 10 MiB limit")) }
+    if framing > MAX_RESPONSE { return Err(too_large(MAX_RESPONSE)) }
     var size_text = sub(raw, at, end)
     let extension = size_text.find(";")
     if extension >= 0 { size_text = sub(size_text, 0, extension) }
     let size = decimal(size_text, 16)
-    if size < 0 || size > MAX_RESPONSE || body.len() + size > MAX_RESPONSE {
+    if size < 0 || size > MAX_RESPONSE || body.len() + size > limit {
       return Err(malformed("https: a chunk size is invalid or too large"))
     }
     at = end + 2
@@ -175,7 +188,7 @@ fn chunked_body(c: mut tls.Conn, raw: mut String, start: Int, deadline: Int) -> 
   return Ok(move body)
 }
 
-fn receive(c: mut tls.Conn, head_only: Bool, deadline: Int) -> Result<http.Response, io.IoError> {
+fn receive(c: mut tls.Conn, head_only: Bool, deadline: Int, limit: Int) -> Result<http.Response, io.IoError> {
   var raw = String.new()
   var from = 0
   var interim = 0
@@ -236,9 +249,9 @@ fn receive(c: mut tls.Conn, head_only: Bool, deadline: Int) -> Result<http.Respo
     if head_only || status == 204 || status == 304 {
       // no body, whatever the headers say
     } else if chunked {
-      body = chunked_body(c, raw, start, deadline)?
+      body = chunked_body(c, raw, start, deadline, limit)?
     } else if length >= 0 {
-      if length > MAX_RESPONSE { return Err(malformed("https: the response exceeds the 10 MiB limit")) }
+      if length > limit { return Err(too_large(limit)) }
       while raw.len() < start + length {
         if !more(c, raw, deadline)? { return Err(malformed("https: the response is shorter than its Content-Length")) }
       }
@@ -246,9 +259,9 @@ fn receive(c: mut tls.Conn, head_only: Bool, deadline: Int) -> Result<http.Respo
     } else {
       // the end is the server's close notice: a cut connection is an error in std.tls
       while more(c, raw, deadline)? {
-        if raw.len() - start > MAX_RESPONSE { break }
+        if raw.len() - start > limit { break }
       }
-      if raw.len() - start > MAX_RESPONSE { return Err(malformed("https: the response exceeds the 10 MiB limit")) }
+      if raw.len() - start > limit { return Err(too_large(limit)) }
       body = sub(raw, start, raw.len())
     }
     return Ok(http.Response { status: status, headers: move headers, body: move body })
@@ -260,14 +273,23 @@ fn receive(c: mut tls.Conn, head_only: Bool, deadline: Int) -> Result<http.Respo
 /// the whole exchange may take 60 s. The connection is used for this request alone.
 pub fn request(addr: view net.SocketAddr, host: view String, method: Text, path: view String, headers: view List<(String, String)>, body: view String, cfg: view tls.Config) -> Result<http.Response, io.IoError> {
   let verb = String.from(method)
+  let req = compose(verb, host, path, headers, body)?
+  let name = match server_name(host) {
+    Some(found) => { move found }
+    None => { return Err(invalid("https: invalid method, host or request path")) }
+  }
+  let deadline = now_ms() + TOTAL_TIMEOUT_MS
+  var conn = tls.connect_with(addr, name, cfg)?
+  return exchange(conn, verb, req, deadline, MAX_RESPONSE)
+}
+
+// the bytes of a request, once everything in it has been checked
+fn compose(verb: view String, host: view String, path: view String, headers: view List<(String, String)>, body: view String) -> Result<String, io.IoError> {
   let refused = "https: invalid method, host or request path"
   if !token(verb) || path.len() == 0 || path.byte(0) != 47 || !clean(path, true) || host.len() == 0 || !clean(host, true) {
     return Err(invalid(refused))
   }
-  let name = match server_name(host) {
-    Some(found) => { move found }
-    None => { return Err(invalid(refused)) }
-  }
+  if server_name(host).is_none() { return Err(invalid(refused)) }
   var req = "{verb} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n"
   for i in 0..headers.len() {
     if !token(headers.at(i).0) || !clean(headers.at(i).1, false) { return Err(invalid("https: invalid header")) }
@@ -287,16 +309,350 @@ pub fn request(addr: view net.SocketAddr, host: view String, method: Text, path:
   }
   req.push_str("\r\n")
   req.push_str(body)
-  let deadline = io.monotonic_ns() / 1000000 + TOTAL_TIMEOUT_MS
-  var conn = tls.connect_with(addr, name, cfg)?
-  // sending counts against the same 60 s
+  return Ok(move req)
+}
+
+// send a composed request on a new connection and read the answer, all of it before `deadline`
+fn exchange(conn: mut tls.Conn, verb: view String, req: view String, deadline: Int, limit: Int) -> Result<http.Response, io.IoError> {
+  // sending counts against the same time
   let left = deadline - now_ms()
   if left <= 0 { return Err(io.os_error("write", "request", 110)) }
   tls.set_timeouts(conn, left, left)?
   tls.write(conn, req)?
-  let answer = receive(conn, verb.eq("HEAD"), deadline)?
+  let answer = receive(conn, verb.eq("HEAD"), deadline, limit)?
   let _closed = tls.close(conn)
   return Ok(move answer)
+}
+
+// ───────────────────────── fetch ─────────────────────────
+
+/// What `fetch` sends and allows. `fetch_options()` gives the defaults: a GET with no headers.
+pub struct FetchOptions {
+  method: String,
+  /// sent with each request; `Authorization`, `Cookie` and `Proxy-Authorization` only until the origin changes
+  headers: List<(String, String)>,
+  /// repeated after a 307 or a 308 to the same origin, and never otherwise
+  body: String,
+  /// redirects to follow (10); 0: none, the 3xx answer is returned; more than 50 counts as 50
+  max_redirects: Int,
+  /// time for the whole call, every lookup and hop included, in ms (60000)
+  timeout_ms: Int,
+  /// the largest body accepted, in bytes (10 MiB, which is also the most)
+  max_body: Int,
+  /// the authorities to trust and the time for each connection and handshake
+  tls: tls.Config,
+  /// the numeric address of the DNS server to ask; empty: the first one of `/etc/resolv.conf`
+  dns_server: String,
+  dns_port: Int,
+}
+
+pub fn fetch_options() -> FetchOptions {
+  return FetchOptions {
+    method: String.from("GET"), headers: List<(String, String)>.new(), body: String.new(),
+    max_redirects: DEFAULT_REDIRECTS, timeout_ms: TOTAL_TIMEOUT_MS, max_body: MAX_RESPONSE, tls: tls.config(),
+    dns_server: String.new(), dns_port: 53,
+  }
+}
+
+// an https URL taken apart. `host` is in lower case and has no brackets; `path` starts with '/' and holds the query
+struct Url { host: String, port: Int, path: String }
+
+fn bad_url() -> io.IoError {
+  return invalid("https: malformed URL")
+}
+
+// visible ASCII only, and no backslash, which some programs read as '/'
+fn url_text(s: view String) -> Bool {
+  if s.len() > MAX_URL { return false }
+  for i in 0..s.len() {
+    let b = s.byte(i)
+    if b <= 32 || b >= 127 || b == 92 { return false }
+  }
+  return true
+}
+
+fn index_of(s: view String, byte: Int) -> Int {
+  for i in 0..s.len() {
+    if s.byte(i) == byte { return i }
+  }
+  return -1
+}
+
+fn ipv4(s: view String) -> Bool {
+  let parts = s.split(".")
+  if parts.len() != 4 { return false }
+  for i in 0..4 {
+    let part = String.from(parts.at(i))
+    let n = decimal(part, 10)
+    if part.len() > 3 || n < 0 || n > 255 { return false }
+  }
+  return true
+}
+
+// an IPv4 or IPv6 literal, or a name
+fn host_of(s: view String, bracketed: Bool) -> Result<String, io.IoError> {
+  if s.len() == 0 || s.len() > 253 { return Err(bad_url()) }
+  var colons = 0
+  var digits_only = true
+  for i in 0..s.len() {
+    let b = s.byte(i)
+    let digit = b >= 48 && b <= 57
+    let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+    if bracketed {
+      if b == 58 { colons = colons + 1 }
+      else if !digit && !(b >= 65 && b <= 70) && !(b >= 97 && b <= 102) { return Err(bad_url()) }
+    } else if !digit && !letter && b != 45 && b != 46 && b != 95 {
+      return Err(bad_url())
+    }
+    if !digit && b != 46 { digits_only = false }
+  }
+  if bracketed && colons < 2 { return Err(bad_url()) }
+  if !bracketed && (s.byte(0) == 45 || s.byte(0) == 46 || s.byte(s.len() - 1) == 46) { return Err(bad_url()) }
+  if !bracketed && digits_only && !ipv4(s) { return Err(bad_url()) }
+  return Ok(text.to_lower(s))
+}
+
+// "." and ".." taken out of a path that starts with '/' (RFC 3986 5.2.4)
+fn without_dots(path: view String) -> String {
+  let segments = path.split("/")
+  var kept = List<String>.new()
+  var slash = false
+  for i in 1..segments.len() {
+    let segment = String.from(segments.at(i))
+    slash = segment.eq(".") || segment.eq("..")
+    if segment.eq("..") {
+      if !kept.is_empty() { let _gone = kept.pop() }
+    } else if !segment.eq(".") {
+      kept.push(move segment)
+    }
+  }
+  var out = String.new()
+  for i in 0..kept.len() {
+    out.push_str("/")
+    out.push_str(kept.at(i))
+  }
+  if slash || out.is_empty() { out.push_str("/") }
+  return move out
+}
+
+// `path` (with its query) made canonical: it starts with '/' and has no dot segments
+fn tidy(path: view String) -> String {
+  var cut = index_of(path, 63)
+  if cut < 0 { cut = path.len() }
+  var head = sub(path, 0, cut)
+  if head.is_empty() { head = String.from("/") }
+  var out = without_dots(head)
+  out.push_str(sub(path, cut, path.len()))
+  return move out
+}
+
+// what follows "//": the authority and whatever comes after it
+fn after_slashes(rest: view String) -> Result<Url, io.IoError> {
+  var end = 0
+  while end < rest.len() && rest.byte(end) != 47 && rest.byte(end) != 63 { end = end + 1 }
+  let authority = sub(rest, 0, end)
+  // a user name or password in a URL is refused, not sent
+  if index_of(authority, 64) >= 0 { return Err(bad_url()) }
+  var name_end = 0
+  var host = String.new()
+  if authority.starts_with("[") {
+    let close = index_of(authority, 93)
+    if close < 0 { return Err(bad_url()) }
+    host = host_of(sub(authority, 1, close), true)?
+    name_end = close + 1
+  } else {
+    name_end = index_of(authority, 58)
+    if name_end < 0 { name_end = authority.len() }
+    host = host_of(sub(authority, 0, name_end), false)?
+  }
+  var port = 443
+  if name_end < authority.len() {
+    if authority.byte(name_end) != 58 { return Err(bad_url()) }
+    port = decimal(sub(authority, name_end + 1, authority.len()), 10)
+    if port < 1 || port > 65535 { return Err(bad_url()) }
+  }
+  return Ok(Url { host: move host, port: port, path: tidy(sub(rest, end, rest.len())) })
+}
+
+// the scheme of a reference, in lower case; empty when it has none
+fn scheme_of(s: view String) -> String {
+  for i in 0..s.len() {
+    let b = s.byte(i)
+    if b == 47 || b == 63 { break }
+    if b == 58 { return text.to_lower(sub(s, 0, i)) }
+  }
+  return String.new()
+}
+
+fn without_fragment(s: view String) -> String {
+  let hash = index_of(s, 35)
+  if hash < 0 { return String.from(s) }
+  return sub(s, 0, hash)
+}
+
+fn parse_url(url: view String) -> Result<Url, io.IoError> {
+  if !url_text(url) { return Err(bad_url()) }
+  let whole = without_fragment(url)
+  if !scheme_of(whole).eq("https") || !sub(whole, 6, 8).eq("//") {
+    return Err(invalid("https: the URL must start with https://"))
+  }
+  return after_slashes(sub(whole, 8, whole.len()))
+}
+
+// where a Location leads from `base` (RFC 3986 5.2), never out of https
+fn redirected(base: view Url, location: view String) -> Result<Url, io.IoError> {
+  let refused = "https: malformed Location in a redirect"
+  if location.len() == 0 || !url_text(location) { return Err(malformed(refused)) }
+  let target = without_fragment(location)
+  let scheme = scheme_of(target)
+  var authority = -1
+  if !scheme.is_empty() {
+    if scheme.eq("http") { return Err(malformed("https: refusing a redirect from https to http")) }
+    if !scheme.eq("https") || !sub(target, 6, 8).eq("//") { return Err(malformed(refused)) }
+    authority = 8
+  } else if target.starts_with(":") {
+    return Err(malformed(refused))
+  } else if target.starts_with("//") {
+    authority = 2
+  }
+  if authority >= 0 {
+    match after_slashes(sub(target, authority, target.len())) {
+      Ok(url) => { return Ok(move url) }
+      Err(_) => { return Err(malformed(refused)) }
+    }
+  }
+  var path = String.new()
+  if target.is_empty() {
+    path = base.path.clone()
+  } else if target.byte(0) == 47 {
+    path = tidy(target)
+  } else {
+    var cut = index_of(base.path, 63)
+    if cut < 0 { cut = base.path.len() }
+    if target.byte(0) != 63 {
+      // relative to the directory of the path asked for
+      while cut > 0 && base.path.byte(cut - 1) != 47 { cut = cut - 1 }
+    }
+    var joined = sub(base.path, 0, cut)
+    joined.push_str(target)
+    path = tidy(joined)
+  }
+  return Ok(Url { host: base.host.clone(), port: base.port, path: move path })
+}
+
+fn lookup(url: view Url, options: view FetchOptions, deadline: Int) -> Result<List<net.SocketAddr>, io.IoError> {
+  if url.host.contains(":") || ipv4(url.host) {
+    var one = List<net.SocketAddr>.new()
+    one.push(net.address(url.host, url.port)?)
+    return Ok(move one)
+  }
+  let left = deadline - now_ms()
+  if left <= 0 { return Err(io.os_error("resolve", "name", 110)) }
+  // there are two queries, for the IPv4 and the IPv6 addresses
+  let each = (left / 2).min(DNS_TIMEOUT_MS).max(1)
+  if options.dns_server.is_empty() { return net.resolve_timeout(url.host, url.port, each) }
+  let server = net.address(options.dns_server, options.dns_port)?
+  return net.resolve_at(url.host, url.port, server, each)
+}
+
+// connect to the first address that answers with a certificate valid for the name; nothing is sent before that
+fn open(url: view Url, options: view FetchOptions, deadline: Int) -> Result<tls.Conn, io.IoError> {
+  let addresses = lookup(url, options, deadline)?
+  var last = invalid("https: the name has no address")
+  for i in 0..addresses.len().min(MAX_ADDRESSES) {
+    let left = deadline - now_ms()
+    if left <= 0 { return Err(io.os_error("connect", "server", 110)) }
+    let cfg = tls.Config { ca_file: options.tls.ca_file.clone(), timeout_ms: options.tls.timeout_ms.min(left) }
+    match tls.connect_with(addresses.at(i), url.host, cfg) {
+      Ok(conn) => { return Ok(move conn) }
+      Err(e) => { last = move e }
+    }
+  }
+  return Err(move last)
+}
+
+// the one Location of a redirect; None when there is none
+fn location_of(headers: view List<(String, String)>) -> Result<Option<String>, io.IoError> {
+  var found: Option<String> = None
+  for i in 0..headers.len() {
+    if text.to_lower(headers.at(i).0).eq("location") {
+      if found.is_some() { return Err(malformed("https: a redirect with two Location headers")) }
+      found = Some(headers.at(i).1.clone())
+    }
+  }
+  return Ok(move found)
+}
+
+/// Fetch an `https://` URL: look the name up, connect, send the request and follow redirects (301, 302, 303, 307,
+/// 308). The certificate is verified at every hop, as for `request`, and a redirect to `http` is an error.
+///
+/// When the scheme, host or port changes, `Authorization`, `Cookie` and `Proxy-Authorization` are dropped for the
+/// rest of the call; any other header is still sent. A 303, or a 301 or 302 answering a POST, continues as a GET
+/// without the body or the `Content-*` headers. A 307 or 308 repeats the method and body, but a body is never sent
+/// to another origin: that is an error. A 301 or 302 answering any other method is returned as it is.
+///
+/// A redirect chooses where the next request goes, and that may be an address inside your own network or this
+/// machine: nothing here refuses one. Do not give back to a stranger what `fetch` answers for a URL the stranger
+/// chose, or set `max_redirects` to 0 and check each Location yourself.
+pub fn fetch(url: view String, options: view FetchOptions) -> Result<http.Response, io.IoError> {
+  if options.max_redirects < 0 || options.timeout_ms < 1 || options.max_body < 0 {
+    return Err(invalid("https: max_redirects and max_body must not be negative, and timeout_ms must be at least 1"))
+  }
+  var at = parse_url(url)?
+  var verb = options.method.clone()
+  var body = options.body.clone()
+  var headers = List<(String, String)>.new()
+  for i in 0..options.headers.len() {
+    headers.push((options.headers.at(i).0.clone(), options.headers.at(i).1.clone()))
+  }
+  let limit = options.max_body.min(MAX_RESPONSE)
+  let allowed = options.max_redirects.min(MAX_REDIRECTS)
+  let deadline = now_ms() + options.timeout_ms.min(MAX_TIMEOUT_MS)
+  var hops = 0
+  while true {
+    var host = if at.host.contains(":") { "[{at.host}]" } else { at.host.clone() }
+    if at.port != 443 {
+      host.push_str(":")
+      host.push_int(at.port)
+    }
+    // checked whole before anything is looked up or connected to
+    let req = compose(verb, host, at.path, headers, body)?
+    var conn = open(at, options, deadline)?
+    let answer = exchange(conn, verb, req, deadline, limit)?
+    let status = answer.status
+    let moved = status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+    if !moved || allowed == 0 { return Ok(move answer) }
+    let keeps = status == 307 || status == 308
+    // turning a PUT or a DELETE into a GET would do something else than was asked
+    if (status == 301 || status == 302) && !verb.eq("GET") && !verb.eq("HEAD") && !verb.eq("POST") {
+      return Ok(move answer)
+    }
+    let location = match location_of(answer.headers)? {
+      Some(value) => { move value }
+      None => { return Ok(move answer) }
+    }
+    if hops >= allowed { return Err(malformed("https: too many redirects")) }
+    hops = hops + 1
+    let next = redirected(at, location)?
+    let elsewhere = !next.host.eq(at.host) || next.port != at.port
+    if keeps && elsewhere && !body.is_empty() {
+      return Err(malformed("https: refusing to send the request body to another origin"))
+    }
+    if !keeps {
+      body = String.new()
+      if !verb.eq("GET") && !verb.eq("HEAD") { verb = String.from("GET") }
+    }
+    var kept = List<(String, String)>.new()
+    for i in 0..headers.len() {
+      let lower = text.to_lower(headers.at(i).0)
+      if elsewhere && (lower.eq("authorization") || lower.eq("cookie") || lower.eq("proxy-authorization")) { continue }
+      if !keeps && lower.starts_with("content-") { continue }
+      kept.push((headers.at(i).0.clone(), headers.at(i).1.clone()))
+    }
+    headers = move kept
+    at = move next
+  }
+  return Err(malformed("https: no response"))
 }
 
 // ───────────────────────── the server ─────────────────────────

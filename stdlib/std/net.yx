@@ -110,7 +110,7 @@ pub fn set_write_timeout(s: view TcpStream, timeout_ms: Int) -> Result<Int, io.I
   return set_timeout(s.fd, 21, timeout_ms)
 }
 
-pub fn address(ip: Text, port: Int) -> Result<SocketAddr, io.IoError> {
+pub fn address(ip: view String, port: Int) -> Result<SocketAddr, io.IoError> {
   return address_string(String.from(ip), port)
 }
 
@@ -863,12 +863,12 @@ fn dns_exchange(socket: view UdpSocket, host: view String, port: Int, server: vi
 }
 
 /// Resolve a DNS name using the first `nameserver` in `/etc/resolv.conf`; each query has a five-second timeout.
-pub fn resolve(host: Text, port: Int) -> Result<List<SocketAddr>, io.IoError> {
+pub fn resolve(host: view String, port: Int) -> Result<List<SocketAddr>, io.IoError> {
   return resolve_timeout(host, port, DEFAULT_TIMEOUT_MS)
 }
 
 /// Resolve A and AAAA records using the configured DNS server, with a per-query timeout in milliseconds.
-pub fn resolve_timeout(host: Text, port: Int, timeout_ms: Int) -> Result<List<SocketAddr>, io.IoError> {
+pub fn resolve_timeout(host: view String, port: Int, timeout_ms: Int) -> Result<List<SocketAddr>, io.IoError> {
   if port < 0 || port > 65535 {
     return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: port out of range"))
   }
@@ -895,7 +895,7 @@ pub fn resolve_timeout(host: Text, port: Int, timeout_ms: Int) -> Result<List<So
 }
 
 /// Resolve a name against `server`, which permits an application supplied resolver and local deterministic tests.
-pub fn resolve_at(host: Text, port: Int, server: view SocketAddr, timeout_ms: Int) -> Result<List<SocketAddr>, io.IoError> {
+pub fn resolve_at(host: view String, port: Int, server: view SocketAddr, timeout_ms: Int) -> Result<List<SocketAddr>, io.IoError> {
   if port < 0 || port > 65535 {
     return Err(io.custom_error(io.IoErrorKind.InvalidInput, "net: port out of range"))
   }

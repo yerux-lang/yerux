@@ -48,6 +48,6 @@ close when they leave scope.
 
 ## Blocking client (`std.http`)
 
-`http.get(addr, host, path, headers)`, `http.delete(..)` (same arguments), `http.post_json(addr, host, path, headers, json)` and `http.put_json(..)` provide a minimal HTTP/1.1 client over numeric `std.net.SocketAddr`. Responses include status, header pairs and body. The client sends `Connection: close`, reads up to 10 MiB, and expects the server to close the connection. DNS, redirects and chunked transfer decoding are not implemented. For HTTPS see [TLS.md](TLS.md) (`std.https`). Test: `tests/std_http_client.yx`.
+`http.get(addr, host, path, headers)`, `http.delete(..)` (same arguments), `http.post_json(addr, host, path, headers, json)` and `http.put_json(..)` provide a minimal HTTP/1.1 client over numeric `std.net.SocketAddr`. Responses include status, header pairs and body. The client sends `Connection: close`, reads up to 10 MiB, and expects the server to close the connection. DNS, redirects and chunked transfer decoding are not implemented. For HTTPS see [TLS.md](TLS.md) (`std.https`, whose `fetch` looks names up and follows redirects). Test: `tests/std_http_client.yx`.
 
 The module is embedded as `std.http` and its loopback client test runs with the native backend.

@@ -4,6 +4,13 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- **`std.https.fetch(url, options)`** looks the name up and follows redirects (10 by default), verifying the
+  certificate at every hop. It never goes from `https` to `http`, drops `Authorization`, `Cookie` and
+  `Proxy-Authorization` when the origin changes, sends a body again only after a 307 or 308 and never to another
+  origin, and bounds the whole call in time and the answer in size. A redirect may point into an internal network:
+  see [TLS](docs/TLS.md). Linux x86-64, like the rest of `std.https`.
+- `std.net.address`, `resolve`, `resolve_timeout` and `resolve_at` take the address or name as `view String` instead
+  of `Text`, so one built while the program runs can be used; calls with a literal or a `Text` are unchanged.
 - A panic recovered inside a branch of an `if` or `match` used as a value (`let x = match ..`, `return if ..`, an
   argument) no longer releases the value being chosen before it exists; the program could end with a segmentation
   fault instead of getting the panic.

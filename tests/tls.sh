@@ -87,7 +87,7 @@ CNF
   openssl pkey -in good.key -aes256 -passout pass:secret -out locked.key
 ) >"$W/openssl.log" 2>&1 || { echo "tls: cannot make the test certificates"; tail -n 20 "$W/openssl.log"; exit 1; }
 
-for name in server client writer; do
+for name in server client writer fetch; do
   "$Y" build "tests/tls/$name.yx" -o "$W/$name" >"$W/build.log" 2>&1 || { echo "tls: $name does not build"; cat "$W/build.log"; exit 1; }
 done
 # only programs that import std.tls depend on the library
@@ -225,6 +225,92 @@ for name in '[127.0.0.1]evil.test' 'localhost:port' '[127.0.0.1]:'; do
 done
 peer slowread
 expect "a write as a whole" "write stopped: " timeout 8 "$W/writer" "$PORT" "$W/ca.pem"
+
+# ── fetch: names, redirects and what must not follow them ──
+LOG="$W/redirect.log"
+python3 -I tests/tls/redirect.py "$W/good.pem" "$W/good.key" >"$LOG" 2>&1 &
+PIDS+=($!)
+wait_port "$LOG" || bad "the redirecting peer did not start" "$(cat "$LOG")"
+read -r _ PA PB PP DNS <"$LOG"
+HA="a.apps.test:$PA"; HB="b.apps.test:$PB"; UA="https://$HA"; UB="https://$HB"
+enc() { python3 -I -c 'import sys, urllib.parse; print(urllib.parse.quote_from_bytes(sys.argv[1].encode(), safe=""))' "$1"; }
+# go NAME WANTED URL [OPTIONS...]
+go() { local name=$1 want=$2 url=$3; shift 3; expect "fetch: $name" "$want" "$W/fetch" "$url" "$W/ca.pem" "$DNS" "$@"; }
+# to NAME WANTED CODE LOCATION [OPTIONS...]: fetch from the first origin a redirect to LOCATION
+to() { local name=$1 want=$2 code=$3 location=$4; shift 4; go "$name" "$want" "$UA/r?s=$code&to=$(enc "$location")" "$@"; }
+SECRETS=(header=Authorization:t header=Cookie:c=1 header=Proxy-Authorization:p header=X-Keep:k)
+
+go "a name" "200 GET /echo?q=1 host=$HA body=" "$UA/echo?q=1#part"
+go "an address" "200 GET /echo host=127.0.0.1:$PA" "https://127.0.0.1:$PA/echo"
+go "the second address" "200 GET /echo " "https://two.apps.test:$PA/echo"
+go "no path" "200 GET / host=$HA" "$UA"
+go "wrong name" "hostname mismatch" "https://other.test:$PA/echo"
+expect "fetch: unknown authority" "certificate verification failed" "$W/fetch" "$UA/echo" "$W/other.pem" "$DNS"
+to "redirect to a wrong name" "hostname mismatch" 302 "https://other.test:{A}/echo"
+to "absolute path" "200 GET /echo host=$HA" 301 "/echo"
+to "relative path" "200 GET /echo host=$HA" 302 "x/../echo"
+to "dot segments" "200 GET /echo host=$HA" 302 "/a/b/../../../echo"
+to "query only" "200 GET /echo host=$HA" 302 "?s=302&to=%2Fecho"
+to "scheme-relative" "200 GET /echo host=$HB" 302 "//b.apps.test:{B}/echo"
+go "chain" "200 GET /echo " "$UA/chain?n=10"
+go "one hop too many" "too many redirects" "$UA/chain?n=11"
+go "a lower limit" "too many redirects" "$UA/chain?n=3" redirects=2
+go "a loop" "too many redirects" "$UA/slow?s=0"
+to "redirects off" "302 moved" 302 "/echo" redirects=0
+go "no Location" "302 no location" "$UA/nowhere"
+go "two Locations" "two Location headers" "$UA/twice"
+
+# the origin
+to "same origin keeps credentials" "authorization=t cookie=c=1 proxy-authorization=p x-keep=k" 302 "$UA/echo" "${SECRETS[@]}"
+to "another host drops them" "host=b.apps.test:$PA x-keep=k body=" 302 "https://b.apps.test:{A}/echo" "${SECRETS[@]}"
+to "another port drops them" "host=a.apps.test:$PB x-keep=k body=" 307 "https://a.apps.test:{B}/echo" "${SECRETS[@]}"
+to "they do not come back" "host=$HA x-keep=k body=" 302 "$UB/r?s=302&to=$(enc "$UA/echo")" "${SECRETS[@]}"
+
+# methods and bodies
+BODY=(method=POST body=secret header=Content-Type:text/x)
+for code in 301 302 303; do
+  to "$code turns POST into GET" "200 GET /echo host=$HA body=" "$code" "/echo" "${BODY[@]}"
+  to "$code to another origin without the body" "200 GET /echo host=$HB body=" "$code" "$UB/echo" "${BODY[@]}"
+done
+for code in 307 308; do
+  to "$code repeats the body" "200 POST /echo host=$HA content-type=text/x body=secret" "$code" "/echo" "${BODY[@]}"
+  to "$code never sends it elsewhere" "request body to another origin" "$code" "$UB/echo" "${BODY[@]}"
+done
+to "303 turns PUT into GET" "200 GET /echo host=$HA body=" 303 "/echo" method=PUT body=secret
+to "302 after PUT is returned" "302 moved" 302 "/echo" method=PUT body=secret
+to "307 keeps DELETE" "200 DELETE /echo" 307 "/echo" method=DELETE
+
+# never out of https, and nothing odd
+for location in "http://a.apps.test:{P}/x" "HTTP://127.0.0.1:{P}/x" "http:x"; do
+  to "downgrade $location" "from https to http" 302 "$location" "${SECRETS[@]}"
+done
+for location in "" "ftp://a.apps.test/x" "javascript:alert(1)" "https:/echo" "https:echo" ":x" "https://" "//" \
+    "https://u:p@b.apps.test/" "https://a.apps.test:0/" "https://a.apps.test:65536/" "https://a.apps.test:x/" \
+    "https://[zz]/" "https://[::1]x/" "https://a..test:{A}/" "https://127.1:{A}/" "https://%61.apps.test/" \
+    '/\b.apps.test/' "/a b" $'/a\tb' $'/a\x01b' $'/a\x7fb' $'/caf\xc3\xa9' "/$(printf 'a%.0s' $(seq 1 9000))"; do
+  to "Location $(printf '%q' "${location:0:40}")" "error: " 302 "$location"
+done
+# nothing of a Location with a line break becomes part of the next request
+got=$(timeout 30 "$W/fetch" "$UA/r?s=302&to=%2Fecho%0D%0AX-Injected%3A%201" "$W/ca.pem" "$DNS" 2>&1)
+case "$got" in "200 "*x-injected*) bad "header injection through Location" "$got";; "200 GET /echo "*) ok;; *) bad "line break in Location" "$got";; esac
+grep -q "plain HTTP reached" "$LOG" && bad "plain HTTP was reached" "$(cat "$LOG")" || ok
+
+# what the caller gives
+for url in "http://a.apps.test:$PP/" "a.apps.test/" "https:///x" "https://u@a.apps.test/" "https://a.apps.test./"; do
+  go "URL $url" "error: " "$url"
+done
+go "line break in the URL" "malformed URL" "$UA/echo" inject=url
+go "line break in a header" "invalid header" "$UA/echo" inject=header
+go "line break in the method" "invalid method" "$UA/echo" inject=method
+go "Host from the caller" "are set by the client" "$UA/echo" header=Host:evil.test
+
+# bounds
+go "body at the limit" "200 1000 bytes" "$UA/size?n=1000" max_body=1000
+go "body over the limit" "exceeds the size limit" "$UA/size?n=1001" max_body=1000
+go "ten MiB and a byte" "exceeds the 10 MiB limit" "$UA/size?n=10485761" max_body=99999999
+start=$(date +%s)
+go "the time is for all the hops" "error: " "$UA/slow?s=0.5" timeout=1500
+[ $(($(date +%s) - start)) -le 5 ] && ok || bad "fetch outlived its time"
 
 # ── identities that must not load ──
 for case in "good:other:cannot load the private key" "good:locked:cannot load the private key" "nothing:good:cannot load the certificate"; do
