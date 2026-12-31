@@ -145,10 +145,10 @@ fn extract(name: view String, source: view String) -> Module {
       pending.clear()
       let public_item = line.starts_with("pub ")
       let rest = without_prefix(line, "pub ").trim_start()
-      let kind = declaration_kind(rest)
+      let kind = declaration_kind(without_prefix(rest, "shared "))
       if depth == 0 {
         if kind.len() > 0 {
-          let item_name = declaration_name(rest, kind)
+          let item_name = declaration_name(without_prefix(rest, "shared "), kind)
           if item_name.len() > 0 {
             if kind == "trait" && public_item { owner = String.from(item_name) }
             if public_item {

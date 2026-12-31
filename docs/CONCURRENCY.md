@@ -50,7 +50,8 @@ A `List<JoinHandle<T>>` collects the workers of a loop (`handles.push(move h)`, 
 a handle declared in a loop body and still owned at the end of the iteration is a compile error, because
 dropping it waits for its worker.
 The checker rejects structural transfers of `@thread_bound` data, handles,
-function values (except `shared fn`, which captures nothing: [SPEC.md](SPEC.md) section 2.8) and erased trait objects. `ThreadDone` represents successful
+function values (except `shared fn`, which captures nothing) and the trait objects of plain traits. The `dyn` of a
+`shared trait` does cross, because every type behind it was checked to be thread-transferable ([SPEC.md](../SPEC.md)). `ThreadDone` represents successful
 completion of a worker without a return value.
 
 Recoverable worker panics write `panic: ` and the message to stderr and make

@@ -292,8 +292,9 @@ Changing a captured copy inside the worker (assigning it, a field or an element,
 or lending it as `mut`) is an error, since the change would be lost: return the
 value, share it, or work on a local `var`.
 `@thread_bound` on a struct or enum excludes it and containers that hold it
-from thread transfers. Functions and erased trait objects are conservatively
-excluded from transfers.
+from thread transfers. Plain `fn` values and the trait objects of
+plain traits are conservatively excluded from transfers; a `shared fn` and the `dyn` of a `shared trait` may
+cross (see Trait objects).
 
 `Shared.new(value)` creates a reference-counted owner. Use `clone()` to
 create another owner, and `get()` to borrow the value for reading. Methods
@@ -388,6 +389,7 @@ fn main() {
 - A trait is object-safe when every method takes `view self` or `mut self`, and `Self` appears only as the receiver type. This also excludes nested uses such as `Box<Self>` in the other parameters or return type. Methods in a trait have no generic parameters.
 - A trait-object call selects the implementation at runtime. Call a method through the box or its borrowed contents. The box's own `get()` and `take()` names are reserved on the box; use `box.get().method()` for a trait method with either name. Taking the erased value out of its box is an error.
 - A `view dyn Trait` or `mut dyn Trait` parameter borrows the contents of an existing trait object. Pass `box.get()` (or `*box`), or forward an existing borrowed parameter. The ordinary aliasing and mutability rules apply. Bare `dyn Trait` is available only as a box pointee or a borrowed parameter type.
+- **`shared trait`.** A `dyn` value of a plain trait stays on its thread. A trait declared `shared trait Name { .. }` (`pub shared trait` to export it) may cross threads: every type that becomes a `dyn Name` must be thread-transferable (see Threads), so `Box<dyn Name>`, and the structs and collections holding it, can be moved into a worker, put in `Shared` or `Locked` and sent through a channel. An implementation whose type holds a plain `fn`, a `Ptr`, a `JoinHandle`, a `@thread_bound` type or a `dyn` of a trait that is not `shared` is a compile error, at the `impl` or, for a generic one, where the value becomes the `dyn`. Through `Shared` only `view self` methods can be called; `mut self` ones need the box moved into the worker or a lock. `shared` is a word only there.
 - Dropping `Box<dyn Trait>` runs the concrete type's drop glue before freeing the allocation. Containers such as `List<Box<dyn Trait>>` can hold values of different implementing types and own them like any other boxes.
 
 ### Built-in traits

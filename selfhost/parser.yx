@@ -1790,6 +1790,10 @@ fn item(p: mut Parser) -> String {
   let public = eat_kw(p, "pub")
   var attribute = missing()
   if eat(p, "@") { attribute = ident(p) }
+  // `shared` is a word only here, right before `trait` on its line
+  else if kw(p, "shared") && kw_at(p, 1, "trait") && p.tokens.at(current(p, 1)).line == p.tokens.at(p.i).line {
+    attribute = ident(p)
+  }
   var out = String.new()
   if kw(p, "fn") {
     out = function(p, true, false, false)

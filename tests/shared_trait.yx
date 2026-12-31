@@ -1,0 +1,118 @@
+// mode: run
+// Services that keep their own data, held by several threads through `dyn` of a `shared trait`.
+shared trait Service {
+  fn call(view self, x: Int) -> Int
+}
+
+struct Add { n: Int, name: String, f: shared fn(Int) -> Int }
+
+impl Service for Add {
+  fn call(view self, x: Int) -> Int {
+    let f = self.f.clone()
+    return f(x) + self.n + self.name.len()
+  }
+}
+
+// a handler with its own error type and the function that turns it into an answer
+struct Handled<E> {
+  handler: shared fn(Int) -> Result<Int, E>,
+  recover: shared fn(E) -> Int,
+}
+
+impl < E > Service for Handled<E> {
+  fn call(view self, x: Int) -> Int {
+    let handler = self.handler.clone()
+    match handler(x) {
+      Ok(v) => { return v }
+      Err(e) => {
+        let recover = self.recover.clone()
+        return recover(move e)
+      }
+    }
+  }
+}
+
+struct Chain { inner: List<Box<dyn Service>> }
+
+impl Service for Chain {
+  fn call(view self, x: Int) -> Int {
+    var v = x
+    for s in self.inner { v = s.call(v) }
+    return v
+  }
+}
+
+shared trait Counter {
+  fn add(mut self) -> Int
+}
+
+struct Count { n: Int }
+
+impl Counter for Count {
+  fn add(mut self) -> Int {
+    self.n = self.n + 1
+    return self.n
+  }
+}
+
+struct Router { services: List<Box<dyn Service>> }
+
+fn twice(x: Int) -> Int { return x * 2 }
+
+fn even(x: Int) -> Result<Int, String> {
+  if x % 2 == 0 { return Ok(x) }
+  return Err("odd {x}")
+}
+
+fn length(message: String) -> Int { return 100 + message.len() }
+
+fn main() {
+  var inner = List<Box<dyn Service>>.new()
+  inner.push(Box.new(Handled<String> { handler: even, recover: length }))
+  inner.push(Box.new(Add { n: 2, name: String.from("a"), f: twice }))
+  var router = Router { services: List<Box<dyn Service>>.new() }
+  router.services.push(Box<dyn Service>.new(Chain { inner: move inner }))
+  let shared_router = Shared.new(move router)
+  scope {
+    var workers = List<JoinHandle<Int>>.new()
+    for i in 0..4 {
+      let mine = shared_router.clone()
+      workers.push(spawn move || mine.get().services.at(0).call(i))
+    }
+    while workers.len() > 0 {
+      let worker = workers.remove(0)
+      match worker.join() {
+        Ok(v) => { print(v) }
+        Err(e) => { print("{e}") }
+      }
+    }
+  }
+
+  // moved whole into a worker, which may change it
+  var counter = Box<dyn Counter>.new(Count { n: 40 })
+  scope {
+    let worker = spawn move {
+      let _first = counter.add()
+      return counter.add()
+    }
+    match worker.join() {
+      Ok(v) => { print(v) }
+      Err(e) => { print("{e}") }
+    }
+  }
+
+  // and behind a lock
+  let locked = Shared.new(Locked.new(Box<dyn Counter>.new(Count { n: 0 })))
+  scope {
+    var workers = List<JoinHandle<Int>>.new()
+    for _i in 0..8 {
+      let mine = locked.clone()
+      workers.push(spawn move || mine.get().with(|c| c.add()))
+    }
+    while workers.len() > 0 {
+      let worker = workers.remove(0)
+      let _seen = worker.join()
+    }
+  }
+  print(locked.get().with(|c| c.add()))
+}

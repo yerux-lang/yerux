@@ -1,0 +1,9 @@
+error: Wrap<fn() -> Int> cannot be a `dyn Service` because it is not thread-transferable
+  --> tests/e2736_shared_trait_generic.yx:19:17
+   |
+19 |   let generic = boxed(move through)
+   |                 ^^^^^^^^^^^^^^^^^^^
+   = Service is a `shared trait`: its values may be used from several threads
+   = help: keep only data that can move between threads (no plain `fn`, `Ptr`, JoinHandle, @thread_bound type or `dyn` of a trait that is not `shared`)
+   = instantiated code is defined at line 14
+   = while checking `boxed` with T = fn() -> Int

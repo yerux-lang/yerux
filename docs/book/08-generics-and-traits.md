@@ -199,4 +199,39 @@ fn main() {
 37
 ```
 
+### Sharing them between threads
+
+A `Box<dyn Trait>` stays on the thread that made it, because the box hides what is inside. Declare the trait
+`shared trait` and every type that goes behind its `dyn` must be safe to move between threads; in exchange the
+boxes, and whatever holds them, can be shared. A service keeps its own data this way:
+
+```yerux
+shared trait Service { fn call(view self, x: Int) -> Int }
+struct Scale { by: Int }
+impl Service for Scale {
+  fn call(view self, x: Int) -> Int { return x * self.by }
+}
+
+fn main() {
+  var services = List<Box<dyn Service>>.new()
+  services.push(Box.new(Scale { by: 3 }))
+  let table = Shared.new(move services)
+  scope {
+    let mine = table.clone()
+    let worker = spawn move || mine.get().at(0).call(14)
+    match worker.join() {
+      Ok(v) => { print(v) }
+      Err(e) => { print("{e}") }
+    }
+  }
+}
+```
+
+```output
+42
+```
+
+An implementation that holds a plain `fn`, a `Ptr`, a `@thread_bound` type or the `dyn` of a plain trait does not
+compile. What several threads reach is read only: to change it, put it in `Locked`.
+
 Next: [derive and Clone](09-derive-and-clone.md).

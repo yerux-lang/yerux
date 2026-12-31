@@ -1,0 +1,21 @@
+// mode: check-error
+// A generic implementation is checked for each type that becomes the `dyn`: here in a generic function.
+shared trait Service {
+  fn call(view self) -> Int
+}
+
+struct Wrap<T> { value: T }
+
+impl < T > Service for Wrap<T> {
+  fn call(view self) -> Int { return 1 }
+}
+
+fn boxed<T>(value: T) -> Box<dyn Service> {
+  return Box<dyn Service>.new(Wrap<T> { value: move value })
+}
+
+fn main() {
+  let through: fn() -> Int = || 2
+  let generic = boxed(move through)
+  print(generic.call())
+}

@@ -93,6 +93,8 @@ pub struct Types {
   // the whole left-nested chain for every link of it
   leftmost: List<Int>,
   thread_bound: List<String>,
+  // the traits declared `shared trait`: every type behind their `dyn` is thread-transferable
+  shared_traits: List<String>,
   externs: List<String>,
   cap_ids: List<Int>,
   // bindings assigned or lent as `mut` so far, in order: what a closure body changes
@@ -2932,6 +2934,7 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
       return unknown()
     }
     if erased != "" {
+      check_shared_erasure(types, tree, args + 1, erased, actual)
       types.erased.push("{erased}:{type_terms.base(actual)}")
       if actual != "?" && !actual.starts_with("$") && !types.generics.contains(actual) &&
           !trait_declared_for(tree, erased, type_terms.base(actual)) {
@@ -4368,6 +4371,24 @@ fn check_shared_content(types: mut Types, tree: view List<ast.AstNode>, node: In
   }
 }
 
+// a value becoming `dyn Trait` of a `shared trait` may later be on another thread
+fn check_shared_erasure(types: mut Types, tree: view List<ast.AstNode>, node: Int, trait_name: view String,
+    actual: view String) {
+  if !types.verify_ownership || actual == "?" || !types.shared_traits.contains(trait_name) { return }
+  var visited = List<String>.new()
+  if transferable(types, actual, visited) { return }
+  point(types, tree, node)
+  not_shareable(types, trait_name, actual)
+}
+
+fn not_shareable(types: mut Types, trait_name: view String, actual: view String) {
+  let shown = source_name(trait_name)
+  let held = source_name(type_terms.pretty(actual))
+  issue(types, "{held} cannot be a `dyn {shown}` because it is not thread-transferable")
+  note(types, "{shown} is a `shared trait`: its values may be used from several threads")
+  note(types, "help: keep only data that can move between threads (no plain `fn`, `Ptr`, JoinHandle, @thread_bound type or `dyn` of a trait that is not `shared`)")
+}
+
 fn binding_name(types: view Types, tree: view List<ast.AstNode>, id: Int) -> String {
   let declaration = types.declarations.at(id)
   if tree.at(declaration).tag == "Self" { return String.from("self") }
@@ -4381,7 +4402,9 @@ fn locked_by_library(name: view String) -> Bool { return listed("std__sqlite__Da
 
 fn transferable(types: view Types, ty: view String, visited: mut List<String>) -> Bool {
   let base = type_terms.base(ty)
-  if base == "$dyn" || base == "Slice" || base == "JoinHandle" || base == "Ptr" ||
+  // what went behind a `shared trait` was checked when it was erased
+  if base == "$dyn" { return types.shared_traits.contains(type_terms.dyn_trait(ty)) }
+  if base == "Slice" || base == "JoinHandle" || base == "Ptr" ||
       (ty.starts_with("fn(") && !type_terms.shared_fn(ty)) { return false }
   if visited.contains(ty) { return true }
   visited.push(String.from(ty))
@@ -8410,6 +8433,7 @@ fn declare_shapes(types: mut Types, tree: view List<ast.AstNode>, items: Int) {
   while i < tree.at(items).end {
     let decl = ast.child(tree, i, 2)
     let tag = String.from(tree.at(decl).tag)
+    if tag == "Trait" && ast.name_at(tree, i, 1) == "shared" { types.shared_traits.push(ast.name_at(tree, decl, 0)) }
     if tag == "Struct" || tag == "Enum" {
       let attribute = ast.name_at(tree, i, 1)
       if attribute == "thread_bound" { types.thread_bound.push(ast.name_at(tree, decl, 0)) }
@@ -9532,7 +9556,7 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
     function_params: -1, impl_params: -1, return_type: unknown(), open_tries: List<Int>.new(), open_operands: List<String>.new(),
     verify_ownership: verify_ownership, copy_params: List<String>.new(), ordered_params: List<String>.new(),
     modes: List<String>.new(), moved: List<Bool>.new(), moved_line: List<String>.new(), moved_site: List<String>.new(),
-    loops: List<LoopFlow>.new(), deferred: List<Int>.new(), deferred_moves: List<List<Int>>.new(), defer_floor: 0, frozen: List<Frozen>.new(), site_span: String.new(), site_file: String.new(), report_files: report_files, library_call: false, site_name: String.new(), named_span: String.new(), leftmost: List<Int>.new(), thread_bound: List<String>.new(), externs: List<String>.new(), in_drop: false, operand: false,
+    loops: List<LoopFlow>.new(), deferred: List<Int>.new(), deferred_moves: List<List<Int>>.new(), defer_floor: 0, frozen: List<Frozen>.new(), site_span: String.new(), site_file: String.new(), report_files: report_files, library_call: false, site_name: String.new(), named_span: String.new(), leftmost: List<Int>.new(), thread_bound: List<String>.new(), shared_traits: List<String>.new(), externs: List<String>.new(), in_drop: false, operand: false,
     trace: trace, expressions: List<String>.new(), messages: List<String>.new(), equal_types: List<String>.new(), lead: -1, variadics: List<String>.new(), lead_type: String.new(), shown_types: List<String>.new(),
     ordered_types: List<String>.new(), aliases: List<String>.new(),
     derived_clones: List<String>.new(), clone_impls: List<CloneImpl>.new(), drop_impls: List<DropImpl>.new(),
@@ -9772,6 +9796,12 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
     let parts = span_of(tree, decl).split(":")
     if parts.len() == 3 { types.site_span = "{parts.at(0)}:{parts.at(1)}:4" }
     check_impl_methods(types, tree, items, trait_name, owner, methods)
+    // reported at the impl; a generic one is checked for each type it is erased from
+    if types.verify_ownership && types.shared_traits.contains(trait_name) &&
+        child_count(tree, ast.child(tree, decl, 0)) == 0 {
+      var visited = List<String>.new()
+      if !transferable(types, owner, visited) { not_shareable(types, trait_name, owner) }
+    }
     if trait_name == "Drop" || trait_name == "Equal" || trait_name == "Ordered" { continue }
     var method = methods + 1
     var ordinal = impl_firsts.at(k)

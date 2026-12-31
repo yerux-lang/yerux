@@ -1,0 +1,46 @@
+// mode: check-error
+// What several threads reach stays read only, and a `dyn` of a plain trait stays on its thread.
+shared trait Counter {
+  fn add(mut self) -> Int
+}
+
+trait Plain {
+  fn z(view self) -> Int
+}
+
+struct Count { n: Int }
+
+impl Counter for Count {
+  fn add(mut self) -> Int {
+    self.n = self.n + 1
+    return self.n
+  }
+}
+
+impl Plain for Count {
+  fn z(view self) -> Int { return self.n }
+}
+
+struct Wrap<T> { value: T }
+
+impl < T > Counter for Wrap<T> {
+  fn add(mut self) -> Int { return 0 }
+}
+
+fn main() {
+  // a generic implementation is checked for the type it is made with
+  let _wrapped = Box<dyn Counter>.new(Wrap<fn() -> Int> { value: || 1 })
+  let shared_counter = Shared.new(Box<dyn Counter>.new(Count { n: 0 }))
+  let _changed = shared_counter.get().get().add()
+  let plain = Box<dyn Plain>.new(Count { n: 0 })
+  scope {
+    let worker = spawn move || plain.z()
+    let _seen = worker.join()
+  }
+  var counter = Box<dyn Counter>.new(Count { n: 0 })
+  scope {
+    let worker = spawn move || counter.add()
+    let _here = counter.add()
+    let _seen = worker.join()
+  }
+}

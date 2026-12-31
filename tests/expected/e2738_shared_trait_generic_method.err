@@ -1,0 +1,9 @@
+error: Wrap<List<Tied>> cannot be a `dyn Service` because it is not thread-transferable
+  --> tests/e2738_shared_trait_generic_method.yx:23:16
+   |
+23 |   let method = maker.make()
+   |                ^^^^^^^^^^^^
+   = Service is a `shared trait`: its values may be used from several threads
+   = help: keep only data that can move between threads (no plain `fn`, `Ptr`, JoinHandle, @thread_bound type or `dyn` of a trait that is not `shared`)
+   = instantiated code is defined at line 18
+   = while checking the generic impl for Maker<Tied>

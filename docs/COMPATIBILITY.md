@@ -38,6 +38,7 @@ behaviour while the API, grammar, output format or backend support is still subj
 | Primitive types, copy/owned types, composite types, structs, enums (SPEC 2.1-2.4) | Stable | tests/spec_01_literals.yx, tests/spec_04_ownership.yx |
 | Structural `==` and `!=` on non-generic fieldless enums (SPEC 2.5) | Stable | Decision 14 (friction 54). tests/enum_equal_fieldless.yx, tests/e2055_enum_payload_equal.yx, tests/e2056_enum_ordered.yx |
 | Generics and traits (SPEC 2.5), `dyn Trait` | Stable | tests/mod_ok/generic_impls, tests/mod_ok/dyn, tests/assoc_generic_functions.yx, tests/generic_explicit_args.yx |
+| `shared trait`: `dyn` values that cross threads (Trait objects) | Experimental | tests/shared_trait.yx, tests/e2735_shared_trait_impl.yx to tests/e2738_shared_trait_generic_method.yx |
 | Range integers `Int<lo..hi>` (SPEC 2.6) | Stable | tests/spec_02_range_int.yx; range fixtures `tests/range_*.yx` |
 | `Option`, `Result`, `?`, `defer`, `context` (SPEC 2.7, 4) | Stable | tests/spec_05_result_defer.yx, tests/spec_06_context.yx |
 | Function values and closures (SPEC 2.8) | Stable | tests/spec_03_closures.yx; closure fixtures `tests/e70*.yx` |

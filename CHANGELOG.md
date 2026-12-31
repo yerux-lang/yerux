@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- **`shared trait`** (experimental): the `dyn` of a trait declared this way can cross threads, so a service with its
+  own data fits in a router or table that several workers use. Every type that becomes that `dyn` must be
+  thread-transferable, or the program does not compile; a `dyn` of a plain trait stays on its thread, as before.
 - A panic recovered inside a branch of an `if` or `match` used as a value (`let x = match ..`, `return if ..`, an
   argument) no longer releases the value being chosen before it exists; the program could end with a segmentation
   fault instead of getting the panic.

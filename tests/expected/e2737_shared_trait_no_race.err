@@ -1,0 +1,29 @@
+error: Wrap<fn() -> Int> cannot be a `dyn Counter` because it is not thread-transferable
+  --> tests/e2737_shared_trait_no_race.yx:32:39
+   |
+32 |   let _wrapped = Box<dyn Counter>.new(Wrap<fn() -> Int> { value: || 1 })
+   |                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = Counter is a `shared trait`: its values may be used from several threads
+   = help: keep only data that can move between threads (no plain `fn`, `Ptr`, JoinHandle, @thread_bound type or `dyn` of a trait that is not `shared`)
+
+error: cannot lend '*shared_counter' as `mut`: it is only borrowed for reading (`view`)
+  --> tests/e2737_shared_trait_no_race.yx:34:18
+   |
+34 |   let _changed = shared_counter.get().get().add()
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: declare it with `var` (or receive it as `mut`)
+
+error: spawn cannot transfer 'plain' of type Box<dyn Plain>
+  --> tests/e2737_shared_trait_no_race.yx:37:18
+   |
+37 |     let worker = spawn move || plain.z()
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^
+   = help: a worker can only take values that are safe to move between threads (numbers, Bool, Char, String, Lists and structs of those): create 'plain' inside the worker, or pass it the plain data it needs
+
+error: cannot use 'counter': it was already moved
+  --> tests/e2737_shared_trait_no_race.yx:43:17
+   |
+43 |     let _here = counter.add()
+   |                 ^^^^^^^
+   = 'counter' was moved on line 42
+   = help: if the function only needs to read it, declare that parameter as `view` and it won't be moved

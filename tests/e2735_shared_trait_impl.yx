@@ -1,0 +1,30 @@
+// mode: check-error
+// A `shared trait` only takes types that can move between threads.
+shared trait Service {
+  fn call(view self) -> Int
+}
+
+trait Local {
+  fn z(view self) -> Int
+}
+
+struct WithFn { f: fn() -> Int }
+
+impl Service for WithFn {
+  fn call(view self) -> Int { return 1 }
+}
+
+struct WithDyn { inner: Box<dyn Local> }
+
+impl Service for WithDyn {
+  fn call(view self) -> Int { return 2 }
+}
+
+@ thread_bound
+struct Tied { n: Int }
+
+impl Service for Tied {
+  fn call(view self) -> Int { return self.n }
+}
+
+fn main() {}

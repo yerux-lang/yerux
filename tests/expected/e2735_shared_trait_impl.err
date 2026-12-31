@@ -1,0 +1,23 @@
+error: WithFn cannot be a `dyn Service` because it is not thread-transferable
+  --> tests/e2735_shared_trait_impl.yx:13:1
+   |
+13 | impl Service for WithFn {
+   | ^^^^
+   = Service is a `shared trait`: its values may be used from several threads
+   = help: keep only data that can move between threads (no plain `fn`, `Ptr`, JoinHandle, @thread_bound type or `dyn` of a trait that is not `shared`)
+
+error: WithDyn cannot be a `dyn Service` because it is not thread-transferable
+  --> tests/e2735_shared_trait_impl.yx:19:1
+   |
+19 | impl Service for WithDyn {
+   | ^^^^
+   = Service is a `shared trait`: its values may be used from several threads
+   = help: keep only data that can move between threads (no plain `fn`, `Ptr`, JoinHandle, @thread_bound type or `dyn` of a trait that is not `shared`)
+
+error: Tied cannot be a `dyn Service` because it is not thread-transferable
+  --> tests/e2735_shared_trait_impl.yx:26:1
+   |
+26 | impl Service for Tied {
+   | ^^^^
+   = Service is a `shared trait`: its values may be used from several threads
+   = help: keep only data that can move between threads (no plain `fn`, `Ptr`, JoinHandle, @thread_bound type or `dyn` of a trait that is not `shared`)
