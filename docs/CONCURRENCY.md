@@ -157,7 +157,8 @@ prelude APIs. Run them with `tests/run_all.sh --fast` (or
 ### Channels
 
 `Sender<T>.bounded(capacity)` and `Sender<T>.unbounded()` return a sender and a
-receiver. `send(value)` returns `Bool`; `recv()` returns `Option<T>`.
+receiver. `capacity` is at least 1: 0 or a negative number panics, and there is no channel that hands a value
+straight to a waiting receiver. `send(value)` returns `Bool`; `recv()` returns `Option<T>`.
 Clone either endpoint to add producers or consumers. Receivers compete for
 items in one FIFO queue, with no guarantee about which receiver gets each item.
 `close()` on any endpoint or dropping the final handle on either side stops all

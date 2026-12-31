@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `Sender<T>.bounded(0)` panics (`channel capacity cannot be zero`). It made a channel without any limit, so `send`
+  never waited; a program that wants that channel says `Sender<T>.unbounded()`. There is no channel that hands a value
+  straight to a receiver.
 - `std.process`: `command.new_session()` starts a program in a session of its own (on Windows without a console) that
   is still a `Child` to wait for, `command.set_umask(mask)` sets its file mode creation mask, and
   `send_signal(pid, n)` signals any process by its number, or with 0 asks whether it is there

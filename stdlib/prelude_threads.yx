@@ -29,7 +29,7 @@ impl Show for ThreadPanic {
     }
 }
 
-// Typed MPMC queue. Capacity 0 means unbounded. send/recv are synchronous:
+// Typed MPMC queue. A stored capacity of 0 marks unbounded(); bounded() takes at least 1. send/recv are synchronous:
 // they sleep on a futex while a bounded queue is full or an open queue is
 // empty. `ready` and `space` count the changes a sleeper waits for. The timed
 // waits (recv_timeout, select2) poll with pauses that grow up to 1 ms.
@@ -137,6 +137,7 @@ fn __channel_pause(round: Int) {
 impl<T> Sender<T> {
     fn bounded(capacity: Int) -> (Sender<T>, Receiver<T>) {
         if capacity < 0 { panic("channel capacity cannot be negative") }
+        if capacity == 0 { panic("channel capacity cannot be zero: use unbounded() for a channel without a limit") }
         let state = Shared.new(Locked.new(ChannelState<T> {
             queue: List<T>.new(), capacity: capacity, closed: false, receiver_count: 1, sender_count: 1,
             ready: Box.new(0), space: Box.new(0), receivers_asleep: 0, senders_asleep: 0,

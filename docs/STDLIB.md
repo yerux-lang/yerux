@@ -733,7 +733,7 @@ returns a `JoinHandle<T>` whose `join()` gives `Result<T, ThreadPanic>` (`Thread
 (`new`, `load`, `store`, `add`, `add_wrapping`, `swap`, `compare_swap`), `Locked<T>` (`new`, `with(|v| ..)`,
 `with_view(|v| ..)` = read-only view under the same exclusive lock as `with`, `take`), `Shared<T>` (`new`, `clone` = reference-count bump, `get`, and the methods of its
 content). `Mutex<T>` (facade over `Locked`: methods `update`, `with`, `with_view`, and the free functions `mutex_update`, `mutex_with`, `mutex_with_view` as aliases) and `RwLock<T>` (`rwlock_read`,
-`rwlock_write`; no fairness). Channels: `Sender<T>.bounded(n)` / `.unbounded()` return `(Sender<T>, Receiver<T>)`;
+`rwlock_write`; no fairness). Channels: `Sender<T>.bounded(n)` / `.unbounded()` return `(Sender<T>, Receiver<T>)` (`n` is at least 1, else it panics);
 `send(v) -> Bool`, `recv() -> Option<T>` (None when closed and drained), `recv_timeout(ms)`, and `clone()` on either endpoint.
 Receivers compete for items in one queue. `close()` on any endpoint stops all sends, as does dropping the last sender
 or the last receiver. Remaining receivers can drain queued items. `select2(a, b, timeout_ms)` polls two receivers of the

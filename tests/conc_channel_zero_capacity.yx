@@ -1,0 +1,14 @@
+// mode: run
+// bounded(n) takes n >= 1: a capacity of 0, also one computed at run time, panics instead of making a channel
+// without a limit.
+fn open(capacity: Int) -> Bool {
+  let (tx, rx) = Sender<Int>.bounded(capacity)
+  assert(tx.send(capacity))
+  return rx.recv().unwrap() == capacity
+}
+
+fn main() {
+  print("capacity 1: {open(1)}")
+  let empty = List<Int>.new()
+  print(open(empty.len()))
+}

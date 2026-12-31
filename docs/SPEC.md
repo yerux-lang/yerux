@@ -925,7 +925,8 @@ A struct or enum may reach itself only through the heap (`Box`, `List`, `Map`, `
 
 ### 5.5 Channels and pools
 
-- `Sender<T>.bounded(n)` and `Sender<T>.unbounded()` return `(sender, receiver)`. `send` returns
+- `Sender<T>.bounded(n)` and `Sender<T>.unbounded()` return `(sender, receiver)`. `bounded(n)` panics unless
+  `n >= 1` (tests/conc_channel_zero_capacity.yx). `send` returns
   `Bool`; `recv` returns `Option<T>`; `close` stops new sends (tests/concurrency_channel.yx).
 - Both endpoints support `clone()`. Receivers remove items from one FIFO queue, so
   each item is delivered to one receiver. Dropping the last endpoint on either side
