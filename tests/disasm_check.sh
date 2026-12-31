@@ -56,6 +56,8 @@ for f in "${progs[@]}"; do
   fi
   size=$(stat -c %s "$exe")
   end=$(sed -n 's/^layout: code [0-9]* \([0-9]*\) size.*/\1/p' "$TMP/layout")
+  # x64 gives no layout for an image with imports, which an import of std.process makes with the stdlib of Windows
+  if [ -z "$end" ] && grep -q '^extern ' "$TMP/prog.ir"; then skipped=$((skipped+1)); continue; fi
   if [ -z "$end" ] || [ "$end" -le 176 ]; then
     echo "FAIL $f: cannot locate end of code region"; failed=$((failed+1)); continue
   fi
