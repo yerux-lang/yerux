@@ -55,6 +55,32 @@ grep -Fxq '        does not compile' "$tmp/failed"
 grep -Fxq '  ok    still runs' "$tmp/failed"
 grep -Fxq 'test result: FAILED. 1 passed; 2 failed' "$tmp/failed"
 
+# a file that does not compile is one failure with its cause, not one for each of its tests
+cat >"$tmp/broken.yx" <<'YX'
+fn wrong() -> Int { return "no" }
+test "one" { assert(true) }
+test "two" { assert(true) }
+test "three" { assert(true) }
+YX
+status=0
+"$driver" test "$tmp/broken.yx" >"$tmp/broken" 2>&1 || status=$?
+[[ "$status" == 1 ]]
+[[ $(grep -c '^error' "$tmp/broken") == 1 ]]
+[[ $(grep -c 'FAIL' "$tmp/broken") == 2 ]]
+grep -Fxq '  FAIL  the file does not compile: its test blocks were not run' "$tmp/broken"
+grep -Fxq 'test result: FAILED. 0 passed; 1 failed' "$tmp/broken"
+
+# so is a build directory without room, and the files after it are not tried; it takes a file system of its own
+if unshare -Urm true 2>/dev/null; then
+  mkdir "$tmp/full"
+  status=0
+  unshare -Urm sh -c 'mount -t tmpfs -o size=4k none "$1" && TMPDIR="$1" "$2" test "$3" "$4"' \
+    sh "$tmp/full" "$driver" "$tmp/cases/z.yx" "$tmp/fail.yx" >"$tmp/no-room" 2>&1 || status=$?
+  [[ "$status" == 1 ]]
+  [[ $(grep -c 'not enough space to build the tests' "$tmp/no-room") == 1 ]]
+  grep -Fxq 'test result: FAILED. 0 passed; 1 failed' "$tmp/no-room"
+fi
+
 # Exercise process cleanup with the real timeout program and a short deadline.
 real_timeout="$(command -v timeout)"
 mkdir "$tmp/bin"

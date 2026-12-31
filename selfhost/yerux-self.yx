@@ -544,7 +544,7 @@ fn derived_source(build: view Build, source: view String, key: view String) -> S
   var args = List<String>.new()
   args.push(String.from(source))
   args.push(String.from("--positioned"))
-  match quietly(host.stage(build.stages, "lexer"), args) {
+  match probe_stage(host.stage(build.stages, "lexer"), args) {
     None => { return String.new() }
     Some(tokens) => { if !write(tokens_path, tokens) { return String.new() } }
   }
@@ -552,7 +552,7 @@ fn derived_source(build: view Build, source: view String, key: view String) -> S
   args.push(String.from(tokens_path))
   args.push(String.from("--build"))
   var generated = String.new()
-  match quietly(host.stage(build.stages, "parser"), args) {
+  match probe_stage(host.stage(build.stages, "parser"), args) {
     None => { return String.new() }
     Some(contents) => {
       let parsed = ast.decode(move contents)
@@ -887,7 +887,7 @@ fn needs_sync_prelude(build: view Build, scan: view String) -> Bool {
   if !write(input, scan) { return true }
   var args = List<String>.new()
   args.push(move input)
-  match quietly(host.stage(build.stages, "lexer"), args) {
+  match probe_stage(host.stage(build.stages, "lexer"), args) {
     None => { return true }
     Some(tokens) => {
       for row in tokens.split("\n") {
@@ -1245,7 +1245,7 @@ fn check_with_warnings(build: view Build, source: view String, entry: view Strin
   lex.push(source_path(build, source))
   lex.push(String.from("--positioned"))
   lex.push(String.from("--columns"))
-  match quietly(host.stage(build.stages, "lexer"), lex) {
+  match probe_stage(host.stage(build.stages, "lexer"), lex) {
     None => {}
     Some(tokens) => {
       let modules = imported_names(build, parsed.nodes, source)
@@ -1419,11 +1419,69 @@ fn block_program(parsed: view ast.AstReader, selected: Int) -> String {
     }
     at = parsed.nodes.at(at).end
   }
+  if selected < 0 {
+    if emitted { out.push_str(",") }
+    out.push_str("Item(false,_,Fn(6d61696e,[],[],_,Block([])))")
+  }
   out.push_str("])")
   return out
 }
 
-struct TestCounts { passed: Int, failed: Int }
+struct TestCounts { passed: Int, failed: Int, stop: Bool }
+
+// True when the build directory cannot take the few dozen megabytes that building a test needs.
+fn out_of_space(work: view String) -> Bool {
+  var chunk = String.new()
+  while chunk.len() < 1048576 { chunk.push_str("................................................................") }
+  var contents = String.new()
+  for _ in 0..32 { contents.push_str(chunk) }
+  let probe = path.join(work, ".space")
+  let full = fs.write(probe, contents).is_err()
+  let _removed = fs.remove_file(probe)
+  return full
+}
+
+fn probe_stage(program: view String, args: view List<String>) -> Option<String> {
+  match process.run(program, args) {
+    Err(_) => { return None }
+    Ok(output) => {
+      if output.status.code != 0 || output.status.signal != 0 { return None }
+      return Some(String.from(output.stdout))
+    }
+  }
+}
+
+// Builds `program`, a test file without any of its tests, in silence: when that fails too, what is broken is the file
+// and not one test of it.
+fn file_compiles(build: view Build, source: view String, entry: view String, program: view String) -> Bool {
+  if fs.write(path.join(build.work, entry), program).is_err() { return false }
+  var args = List<String>.new()
+  args.push(String.from(if build.packages.len() > 0 { "--project-link" } else { "--link" }))
+  args.push(String.from(build.work))
+  args.push(String.from(entry))
+  let linked_path = path.join(build.work, "linked.ast")
+  match probe_stage(host.stage(build.stages, "resolve"), args) {
+    None => { return false }
+    Some(linked) => { if fs.write(linked_path, linked).is_err() { return false } }
+  }
+  args.clear()
+  args.push(String.from(linked_path))
+  args.push(String.from(source))
+  args.push(path.join(build.runtime, "native-library.ast"))
+  if build.optimize { args.push(String.from("--native-opt")) }
+  let listing = path.join(build.work, "program.ir")
+  match probe_stage(host.stage(build.stages, "lower"), args) {
+    None => { return false }
+    Some(ir) => { if fs.write(listing, ir).is_err() { return false } }
+  }
+  args.clear()
+  args.push(String.from(listing))
+  args.push(String.from("-o"))
+  args.push(path.join(build.work, "program"))
+  if build.windows { args.push(String.from("--windows")) }
+  if build.macos { args.push(String.from("--macos")) }
+  return probe_stage(host.stage(build.stages, build.native_emitter), args).is_some()
+}
 
 fn run_test_program(exe: view String, name: view String, windows: Bool, counts: mut TestCounts) {
   var args = List<String>.new()
@@ -1525,7 +1583,11 @@ fn block_file(build: mut Build, source: view String, shown: view String, filter:
   let kind = if runs > 0 { "bench" } else { "test" }
   let tag = if runs > 0 { "Bench" } else { "Test" }
   let entry = entry_key(build, source)
-  if !cache_entry(build, source, entry) { counts.failed = counts.failed + 1; return }
+  if !cache_entry(build, source, entry) {
+    counts.failed = counts.failed + 1
+    counts.stop = out_of_space(build.work)
+    return
+  }
   let cache = path.join(build.work, entry)
   let parsed = ast.decode(read_text(cache))
   let items = ast.child(parsed.nodes, 0, 0)
@@ -1546,12 +1608,27 @@ fn block_file(build: mut Build, source: view String, shown: view String, filter:
   if wanted.len() == 0 { return }
   print(shown)
   let exe = host.stage(build.work, "test-bin")
+  var file_checked = false
   for decl in wanted {
     let name = ast.name_at(parsed.nodes, decl, 0)
     if write(cache, block_program(parsed, decl)) && compile_cached(build, source, entry, exe, mode) {
       if runs > 0 { run_bench_program(exe, name, runs, counts) }
       else { run_test_program(exe, name, build.windows, counts) }
     } else {
+      // the compiler has said why; what does not depend on this test is said once, not once for each test
+      if out_of_space(build.work) {
+        counts.failed = counts.failed + 1
+        counts.stop = true
+        return
+      }
+      if !file_checked {
+        file_checked = true
+        if !file_compiles(build, source, entry, block_program(parsed, -1)) {
+          counts.failed = counts.failed + 1
+          print("  FAIL  the file does not compile: its {kind} blocks were not run")
+          return
+        }
+      }
       counts.failed = counts.failed + 1
       print("  FAIL  {name}")
       print("        does not compile")
@@ -1673,7 +1750,7 @@ fn run_blocks(cli: view List<String>) -> Int {
     }
   }
   if !windows && !host.macos() && !bench && !on_path("timeout") { io.eprintln("yerux-self: timeout not found: tests run without a time limit") }
-  var counts = TestCounts { passed: 0, failed: 0 }
+  var counts = TestCounts { passed: 0, failed: 0, stop: false }
   for shown in files {
     var source = String.from(shown)
     let absolute = if windows { String.from(shown) } else { path.normalize(path.join(cwd, shown)) }
@@ -1703,9 +1780,11 @@ fn run_blocks(cli: view List<String>) -> Int {
           diagnostics: false, debug: false, debug_alloc: false, dwarf: false, optimize: optimize, full_ir: false, warnings: false, deny_warnings: false,
         }
         block_file(build, source, shown, filter, mode, runs, counts)
+        if counts.stop { report(build.work, "not enough space to build the {kind}s; set TMPDIR to a directory with more room") }
         if !remove_work(build.work) { return 1 }
       }
     }
+    if counts.stop { break }
   }
   if counts.passed + counts.failed == 0 {
     if bench { print("no benchmarks found (a benchmark is `bench \"name\" {{ ... }}` at the top level of a .yx file)") }
