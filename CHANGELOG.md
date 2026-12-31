@@ -4,6 +4,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `std.process`: `command.new_session()` starts a program in a session of its own (on Windows without a console) that
+  is still a `Child` to wait for, `command.set_umask(mask)` sets its file mode creation mask, and
+  `send_signal(pid, n)` signals any process by its number, or with 0 asks whether it is there
+  ([STDLIB_PROCESS](docs/STDLIB_PROCESS.md)).
 - `yerux test` and `yerux bench` report a file that does not compile once, with its cause, instead of once for each of
   its blocks; an error inside one test still fails that test alone. With no room left in `TMPDIR` they say so and stop.
 - A panic recovered inside a branch of an `if` or `match` used as a value (`let x = match ..`, `return if ..`, an

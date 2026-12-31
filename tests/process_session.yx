@@ -1,0 +1,127 @@
+// mode: run
+// A child with a session and a umask of its own is waited for as any other, and a process is signalled by its number.
+// The same lines on Linux, macOS and Windows; Windows has neither process groups to print nor a umask.
+import std.env
+import std.io
+import std.process
+
+fn kind_name(k: io.IoErrorKind) -> Text {
+  if k == io.IoErrorKind.NotFound { return "NotFound" }
+  if k == io.IoErrorKind.InvalidInput { return "InvalidInput" }
+  return "other"
+}
+
+fn windows() -> Bool {
+  return env.get("SystemRoot").is_some()
+}
+
+fn shell(script: Text) -> process.Command {
+  var program = String.from("/bin/sh")
+  var flag = String.from("-c")
+  if windows() {
+    program = env.get("COMSPEC").unwrap_or(env.get("ComSpec").unwrap_or(String.from("cmd.exe")))
+    flag = String.from("/c")
+  }
+  var c = process.command(program)
+  c.arg(flag)
+  c.arg(script)
+  c.set_stdin(process.Stdio.Null)
+  c.set_stdout(process.Stdio.Piped)
+  return c
+}
+
+fn output(c: view process.Command) -> String {
+  match process.start(c) {
+    Ok(started) => {
+      var child = move started
+      match child.communicate("") {
+        Ok(o) => { return "{o.stdout.trim()} {o.status.code}" }
+        Err(e) => { return "error {e}" }
+      }
+    }
+    Err(e) => { return "error {e}" }
+  }
+}
+
+// True if the program started by `c` leads a process group, as the first of a session does.
+fn leads_group(c: view process.Command) -> Bool {
+  match process.start(c) {
+    Ok(started) => {
+      var child = move started
+      let number = "{child.id()}"
+      match child.communicate("") {
+        Ok(o) => { return o.stdout.trim().eq(number) }
+        Err(_) => { return false }
+      }
+    }
+    Err(_) => { return false }
+  }
+}
+
+fn signalled(pid: Int, n: Int) {
+  match process.send_signal(pid, n) {
+    Ok(_) => { print("signal {n}: ok") }
+    Err(e) => { print("signal {n}: {kind_name(e.kind)}") }
+  }
+}
+
+fn refused(mask: Int) {
+  var c = shell("echo never")
+  c.set_umask(mask)
+  match process.start(c) {
+    Ok(_) => { print("umask {mask}: started") }
+    Err(e) => { print("umask {mask}: {kind_name(e.kind)}") }
+  }
+}
+
+fn main() {
+  // waited for, with its output and exit code
+  var own = shell("echo apart")
+  own.new_session()
+  print(output(own))
+
+  if windows() {
+    print("true")
+    print("false")
+    print("0077 0")
+  } else {
+    var group = shell("ps -o pgid= -p $$")
+    print(leads_group(group) == false)
+    group.new_session()
+    print(leads_group(group) == false)
+    var masked = shell("umask")
+    masked.set_umask(63)
+    print(output(masked))
+  }
+  refused(-2)
+  refused(512)
+
+  // a program told to stay is found, ended and then gone, by its number alone
+  var long = process.command(if windows() { "ping.exe" } else { "sleep" })
+  if windows() {
+    long.arg("-n")
+    long.arg("60")
+    long.arg("127.0.0.1")
+  } else {
+    long.arg("60")
+  }
+  long.set_stdin(process.Stdio.Null)
+  long.set_stdout(process.Stdio.Null)
+  long.new_session()
+  match process.start(long) {
+    Ok(started) => {
+      var child = move started
+      signalled(child.id(), 0)
+      signalled(child.id(), 9)
+      match child.wait() {
+        Ok(status) => { print(status.success()) }
+        Err(e) => { print("error {e}") }
+      }
+      signalled(child.id(), 0)
+    }
+    Err(e) => { print("error {e}") }
+  }
+  signalled(0, 9)
+  signalled(-1, 9)
+  signalled(process.id(), 65)
+}

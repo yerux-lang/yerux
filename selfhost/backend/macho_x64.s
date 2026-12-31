@@ -258,6 +258,7 @@ layer_syscall:
   case 88, sys_symlink
   case 89, sys_readlink
   case 90, sys_chmod
+  case 95, sys_umask
   case 112, sys_setsid
   case 202, sys_futex
   case 217, sys_getdents
@@ -376,6 +377,10 @@ sys_listen:
 sys_fork:
   libc fork
   jmp int_result
+sys_umask:
+  libc umask
+  movzx eax, ax               # a mode_t: the rest of the register is not set
+  jmp leave
 sys_setsid:
   libc setsid
   jmp int_result

@@ -95,6 +95,8 @@ pub struct Command {
     stderr_file: String,
     stdout_append: Bool,
     stderr_append: Bool,
+    session: Bool,
+    mask: Int,
 }
 
 /// A command for `program`: a path (when it contains `/`) or a name looked up in `PATH`. By default the child
@@ -118,10 +120,24 @@ pub fn command(program: view String) -> Command {
         stderr_file: String.new(),
         stdout_append: false,
         stderr_append: false,
+        session: false,
+        mask: -1,
     }
 }
 
 impl Command {
+    /// Start the program in a session of its own: on Windows with a console of its own that is not shown and in a
+    /// process group of its own, out of reach of Ctrl+C here. The `Child` is waited for and killed as any other.
+    /// A stream left to `Inherit` that is this program's console may not reach it from there: give a file or a pipe.
+    fn new_session(mut self) {
+        self.session = true
+    }
+
+    /// Windows has no file mode creation mask: the value is checked, as elsewhere, and has no effect.
+    fn set_umask(mut self, mask: Int) {
+        self.mask = mask
+    }
+
     fn arg(mut self, a: view String) {
         self.args.push(String.from(a))
     }
@@ -432,6 +448,7 @@ impl Drop for Child {
 
 // Mode 3 of a stream is the open file of `files` in its place. `flags` are added to the creation flags.
 fn start_with_modes(c: view Command, stdin: Int, stdout: Int, stderr: Int, files: view [Int], flags: Int) -> Result<Child, io.IoError> {
+    if c.mask < -1 || c.mask > 511 { return Err(bad("spawn: the umask must be in 0..=511")) }
     let line = command_line(c)?
     defer __free(line)
     let environment = child_environment(c)?
@@ -510,7 +527,8 @@ fn start_files(c: view Command, stdin: Int, stdout: Int, stderr: Int) -> Result<
         diagnostic.fd = open_stream(c.stderr_file, if c.stderr_append { 1089 } else { 577 })?
     }
     let errors = if shared { output.fd } else { diagnostic.fd }
-    return start_with_modes(c, stdin, stdout, stderr, [input.fd, output.fd, errors], 0)
+    let flags = if c.session { DETACHED } else { 0 }
+    return start_with_modes(c, stdin, stdout, stderr, [input.fd, output.fd, errors], flags)
 }
 
 fn open_stream(file: view String, flags: Int) -> Result<Int, io.IoError> {
@@ -794,6 +812,54 @@ pub fn run_command(c: view Command) -> Result<Output, io.IoError> {
     var child = start_files(c, stdin, stdout, stderr)?
     child.close_stdin()
     return Ok(finish_capture(child, 0)?.unwrap())
+}
+
+// for `send_signal`: a process this program did not start is reached by its number
+link "kernel32.dll"
+
+extern "C" {
+    fn OpenProcess(access: UInt32, inherit: Int32, pid: UInt32) -> Int
+    fn TerminateProcess(process: Int, code: UInt32) -> Int32
+    fn GetExitCodeProcess(process: Int, code: Ptr<UInt8>) -> Int32
+    fn CloseHandle(handle: Int) -> Int32
+    fn GetLastError() -> UInt32
+}
+
+/// End the process numbered `pid`, which need not be a child of this program, with exit code 1: Windows has no
+/// signals, so `n` is 9 or 15, both of which do that, or 0, which only asks whether there is such a process.
+/// `NotFound` when there is none or it has ended, `PermissionDenied` when this program may not touch it.
+pub fn send_signal(pid: Int, n: Int) -> Result<Int, io.IoError> {
+    if pid < 1 || pid > 2147483647 { return Err(bad("signal: not a process number")) }
+    if n != 0 && n != 9 && n != 15 { return Err(bad("Windows only supports terminating processes")) }
+    // PROCESS_QUERY_LIMITED_INFORMATION, with PROCESS_TERMINATE to end it
+    let access = if n == 0 { 4096 } else { 4097 }
+    var handle = 0
+    var failed = 0
+    unsafe {
+        handle = OpenProcess(access.to_uint32(), 0.to_int32(), pid.to_uint32())
+        if handle == 0 { failed = GetLastError().to_int() }
+    }
+    if handle == 0 {
+        // ERROR_INVALID_PARAMETER: no process has that number
+        if failed == 87 { return Err(io.custom_error(io.IoErrorKind.NotFound, "signal: no such process")) }
+        if failed == 5 { return Err(io.custom_error(io.IoErrorKind.PermissionDenied, "signal: access denied")) }
+        return Err(io.custom_error(io.IoErrorKind.Other, "signal: cannot open the process"))
+    }
+    let storage = __alloc(8)
+    defer __free(storage)
+    __store64(storage, 0)
+    var running = false
+    var ended = true
+    unsafe {
+        // 259 is STILL_ACTIVE
+        let read = GetExitCodeProcess(handle, Ptr<UInt8>.from_addr(storage))
+        running = read.to_int() != 0 && __load64(storage) == 259
+        if running && n != 0 { ended = TerminateProcess(handle, 1.to_uint32()).to_int() != 0 }
+        let closed = CloseHandle(handle)
+    }
+    if !running { return Err(io.custom_error(io.IoErrorKind.NotFound, "signal: no such process")) }
+    if !ended { return Err(io.custom_error(io.IoErrorKind.PermissionDenied, "signal: the process could not be ended")) }
+    return Ok(0)
 }
 
 /// ID of the current process.

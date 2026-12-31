@@ -70,11 +70,13 @@ bootstrap_binary_seed_aarch64() {
     seed_fail 'cannot run the x86-64 seed here: install qemu-user-static (binfmt_misc)'; return 1; }
   prepare_selfhost_runtime "$work/first" && prepare_selfhost_runtime "$work/rebuilt" || return 1
   cp -- "$work/seed/runtime/native-library.ast" "$work/first/runtime/"
-  # The seed's AArch64 emitter does not know setsid (112), which std.process.start_detached calls, and it translates
-  # unused functions too. No temporary stage of the first pass starts a detached program, so its copy goes without.
-  sed -i 's/__syscall(112, 0, 0, 0, 0, 0, 0)/0/' "$work/first/runtime/std/process.yx" || return 1
-  ! grep -q '__syscall(112,' "$work/first/runtime/std/process.yx" ||
-    { seed_fail 'cannot take setsid out of std.process for the first pass'; return 1; }
+  # The seed's AArch64 emitter does not know setsid (112) or umask (95), which std.process calls, and it translates
+  # unused functions too. No temporary stage of the first pass starts a program with a session or a mask of its own,
+  # so its copy goes without.
+  sed -i -e 's/__syscall(112, 0, 0, 0, 0, 0, 0)/0/' -e 's/__syscall(95, mask, 0, 0, 0, 0, 0)/0/' \
+    "$work/first/runtime/std/process.yx" || return 1
+  ! grep -qE '__syscall\((112|95),' "$work/first/runtime/std/process.yx" ||
+    { seed_fail 'cannot take setsid and umask out of std.process for the first pass'; return 1; }
   # The seed's AArch64 emitter does not know the system calls of std.signal, which std.process imports. The first
   # pass only builds temporary stages that hold no signals, so it takes the variant that makes no system call.
   cp stdlib/std/macos/signal.yx "$work/first/runtime/std/signal.yx"
