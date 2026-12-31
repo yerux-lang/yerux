@@ -333,6 +333,21 @@ pub fn unix_accept(listener: view UnixListener) -> Result<UnixStream, io.IoError
   return Ok(UnixStream { fd: fd })
 }
 
+/// `unix_accept` as a `TcpStream`, for code that reads and writes one (`std.http.server.serve_unix`, std.websocket):
+/// the same socket operations work on it; `local_addr` and `peer_addr` return an error.
+pub fn unix_accept_stream(listener: view UnixListener) -> Result<TcpStream, io.IoError> {
+  let fd = __syscall(288, listener.fd, 0, 0, 524288, 0, 0) // accept4(..., SOCK_CLOEXEC)
+  if fd < 0 { return Err(socket_io_error("accept", fd)) }
+  let stream = TcpStream { fd: fd, pending: String.new() }
+  let _defaults = set_default_timeouts(fd)?
+  return Ok(move stream)
+}
+
+/// `set_accept_timeout` for a Unix-domain listener.
+pub fn set_unix_accept_timeout(listener: view UnixListener, timeout_ms: Int) -> Result<Int, io.IoError> {
+  return set_timeout(listener.fd, 20, timeout_ms)
+}
+
 /// Wait up to `timeout_ms` milliseconds for a Unix-domain stream to have something to read, data or the end of the
 /// stream. False means the time passed. Zero only looks.
 pub fn unix_wait_readable(stream: view UnixStream, timeout_ms: Int) -> Result<Bool, io.IoError> {

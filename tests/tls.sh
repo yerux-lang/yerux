@@ -109,6 +109,7 @@ CURL=(curl -sS --max-time 20 --cacert "$W/ca.pem" --resolve "localhost:$PORT:127
 U="https://localhost:$PORT"
 expect "curl GET" "GET /a " "${CURL[@]}" "$U/a"
 expect "curl POST" "POST /p hello" "${CURL[@]}" -d hello "$U/p"
+expect "curl body in pieces" "POST /pieces he|ll|o| head 0" "${CURL[@]}" -d hello "$U/pieces"
 expect "curl TLS 1.2" "GET /v " "${CURL[@]}" --tls-max 1.2 "$U/v"
 expect "curl by address" "GET /ip " curl -sS --max-time 20 --cacert "$W/ca.pem" "https://127.0.0.1:$PORT/ip"
 expect "curl keep-alive" "GET /two " "${CURL[@]}" "$U/one" "$U/two"

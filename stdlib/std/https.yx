@@ -347,7 +347,17 @@ fn serve_connection<H: server.Handler>(c: mut tls.Conn, handler: view H, cfg: vi
         continued = false
         started = 0
         served = served + 1
-        var unavailable = handler.streams(req)
+        // the body has arrived whole: a handler that reads it in pieces gets it that way
+        var pieces = false
+        var body = server.body_of(req)
+        let websocket = match server.header(req, "upgrade") { Some(wanted) => { text.to_lower(wanted).eq("websocket") } None => { false } }
+        if !req.method.eq("CONNECT") && !(req.method.eq("GET") && websocket) {
+          let whole = req.body.clone()
+          req.body = String.new()
+          pieces = handler.takes_body(req)
+          if !pieces { req.body = whole.clone() }
+        }
+        var unavailable = !pieces && handler.streams(req)
         match server.header(req, "upgrade") {
           Some(wanted) => { if text.to_lower(wanted).eq("websocket") && handler.upgrades(req) { unavailable = true } }
           None => {}
@@ -357,9 +367,9 @@ fn serve_connection<H: server.Handler>(c: mut tls.Conn, handler: view H, cfg: vi
           let _sent = send(c, server.render(refusal, false, true))
           return served
         }
-        var resp = handler.handle(req)
+        var resp = if pieces { handler.receive_body(req, body) } else { handler.handle(req) }
         let close = resp.close || !req.keep_alive || served >= cfg.max_requests || stop.requested() || waiting.load() > 0
-        let wire = server.render(resp, req.method.eq("HEAD"), close)
+        let wire = server.render_answer(req, resp, close)
         if !send(c, wire) { return served }
         if close { return served }
         quiet_since = now_ms()

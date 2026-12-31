@@ -20,6 +20,23 @@ impl server.Handler for App {
   }
 
   fn streams(view self, req: view server.Request) -> Bool { return req.path.eq("/events") }
+
+  fn takes_body(view self, req: view server.Request) -> Bool { return req.path.eq("/pieces") }
+
+  fn receive_body(view self, req: view server.Request, body: mut server.Body) -> server.Response {
+    var got = String.new()
+    while true {
+      match body.read(2) {
+        Ok(piece) => {
+          if piece.is_empty() { break }
+          got.push_str(piece)
+          got.push_str("|")
+        }
+        Err(refused) => { return move refused }
+      }
+    }
+    return server.text(200, "{req.method} {req.path} {got} head {req.body.len()}")
+  }
 }
 
 fn main() {

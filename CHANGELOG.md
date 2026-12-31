@@ -4,6 +4,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `std.http.server`: a handler can read a request body in pieces as it arrives (`takes_body`, `receive_body` and
+  `server.Body`), within the limits of the whole body; CONNECT requests reach the handler when `Config.allow_connect`
+  is set; `serve_unix` serves a Unix-domain socket, with `net.unix_accept_stream` and `net.set_unix_accept_timeout`;
+  `render_answer` and `body_of` ([NET](docs/NET.md)).
 - A panic recovered inside a branch of an `if` or `match` used as a value (`let x = match ..`, `return if ..`, an
   argument) no longer releases the value being chosen before it exists; the program could end with a segmentation
   fault instead of getting the panic.

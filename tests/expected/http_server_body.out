@@ -1,0 +1,28 @@
+test client: read 3 true true done true received 3
+empty: read 0 true true done true received 0
+no length: read 0 true true done true received 0
+small: read 1000 true true done true received 1000
+large: read 300000 true true done true received 300000
+one by one: read 20000 true true done true received 20000
+chunked: read 70000 true true done true received 70000
+trickled: read 300 true true done true received 300
+over the limit: 413
+chunked over the limit: 413
+bad size: 400
+bad chunk end: 400
+huge size: 413
+long size line: 400
+bad trailer: 400
+both framings: 400
+client silent: 408
+client too slow: 408
+panic: (no response)
+after a panic: read 2000 true true done true received 2000
+early: early true done false
+refused unread: 401
+left over: true close true smuggled false
+pipelined: true true true
+expect: true then read 500 true true done true received 500
+expect refused: true interim false
+not taken: whole /plain 7
+refusals seen by the handler: 9

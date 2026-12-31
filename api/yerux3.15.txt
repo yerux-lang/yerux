@@ -209,6 +209,7 @@ pkg std.http_server, func add_header(r: mut Response, name: view String, value: 
 pkg std.http_server, func bearer_required(message: view String) Response
 pkg std.http_server, func bearer_token(req: view Request) Option<String>
 pkg std.http_server, func body_file(req: view Request) Option<String>
+pkg std.http_server, func body_of(req: view Request) Body
 pkg std.http_server, func body_size(req: view Request) Int
 pkg std.http_server, func config() Config
 pkg std.http_server, func content_type(name: view String) Text
@@ -228,10 +229,12 @@ pkg std.http_server, func query_param(req: view Request, name: Text) Option<Stri
 pkg std.http_server, func reason(status: Int) Text
 pkg std.http_server, func remote_addr(req: view Request) Option<String>
 pkg std.http_server, func render(r: view Response, head_only: Bool, close: Bool) String
+pkg std.http_server, func render_answer(req: view Request, r: view Response, close: Bool) String
 pkg std.http_server, func response(status: Int, content_type: Text, body: view String) Response
 pkg std.http_server, func router() Router
 pkg std.http_server, func same_origin(req: view Request) Bool
 pkg std.http_server, func serve<H: Handler>(listener: view net.TcpListener, handler: Shared<H>, cfg: view Config, stop: view Stop) Summary
+pkg std.http_server, func serve_unix<H: Handler>(listener: view net.UnixListener, handler: Shared<H>, cfg: view Config, stop: view Stop) Summary
 pkg std.http_server, func session_config() SessionConfig
 pkg std.http_server, func session_store(key: view String, cfg: view SessionConfig) Result<SessionStore, String>
 pkg std.http_server, func set_session_cookie(r: mut Response, name: view String, value: view String) Bool
@@ -381,12 +384,14 @@ pkg std.net, func set_accept_timeout(l: view TcpListener, timeout_ms: Int) Resul
 pkg std.net, func set_read_timeout(s: view TcpStream, timeout_ms: Int) Result<Int, io.IoError>
 pkg std.net, func set_udp_read_timeout(s: view UdpSocket, timeout_ms: Int) Result<Int, io.IoError>
 pkg std.net, func set_udp_write_timeout(s: view UdpSocket, timeout_ms: Int) Result<Int, io.IoError>
+pkg std.net, func set_unix_accept_timeout(listener: view UnixListener, timeout_ms: Int) Result<Int, io.IoError>
 pkg std.net, func set_write_timeout(s: view TcpStream, timeout_ms: Int) Result<Int, io.IoError>
 pkg std.net, func udp_bind(a: view SocketAddr) Result<UdpSocket, io.IoError>
 pkg std.net, func udp_local_addr(s: view UdpSocket) Result<SocketAddr, io.IoError>
 pkg std.net, func udp_recv_from(s: view UdpSocket, limit: Int) Result<(String, SocketAddr), io.IoError>
 pkg std.net, func udp_send_to(s: view UdpSocket, data: view String, a: view SocketAddr) Result<Int, io.IoError>
 pkg std.net, func unix_accept(listener: view UnixListener) Result<UnixStream, io.IoError>
+pkg std.net, func unix_accept_stream(listener: view UnixListener) Result<TcpStream, io.IoError>
 pkg std.net, func unix_connect(path: view String) Result<UnixStream, io.IoError>
 pkg std.net, func unix_listen(path: view String) Result<UnixListener, io.IoError>
 pkg std.net, func unix_read(stream: view UnixStream, limit: Int) Result<String, io.IoError>

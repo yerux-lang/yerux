@@ -34,7 +34,8 @@ removes the library timeout. Every operation returns a
 `unix_listen(path)` and `unix_connect(path)` use a filesystem socket path and return
 `UnixListener` and `UnixStream`. `unix_accept`, `unix_read`, `unix_wait_readable`, `unix_write`,
 `close_unix_listener` and `close_unix_stream` handle the accepted streams and
-their ownership. Paths must contain 1..103 bytes and no NUL; that shared limit
+their ownership. `unix_accept_stream` accepts a connection as a `TcpStream`, for code written for one (std.websocket,
+`server.serve_unix`), and `set_unix_accept_timeout` bounds the wait for it. Paths must contain 1..103 bytes and no NUL; that shared limit
 fits Linux and macOS path fields. The socket file uses the process umask, and
 the parent directory must allow creation and traversal. Closing a listener does
 not remove its path; call `std.fs.remove_file` after closing it. Socket
@@ -214,6 +215,49 @@ before returning.
   sees it empty: turn spooling on where the handlers are ready for it. `test_client_with(handler, cfg)` spools too.
 - `serve_tls` of `std.https` does not spool: its bodies stay in memory, within the same limits.
 
+**Bodies read in pieces.** A handler that returns `true` from `takes_body(req)` (asked when the head is in, with
+`req.body` empty) answers in `receive_body(req, body: mut server.Body)` and reads the body as it arrives:
+
+```yerux
+fn takes_body(view self, req: view server.Request) -> Bool { return req.path.eq("/upload") }
+
+fn receive_body(view self, req: view server.Request, body: mut server.Body) -> server.Response {
+  while true {
+    match body.read(65536) {
+      Ok(piece) => {
+        if piece.is_empty() { break }
+        self.consume(piece)
+      }
+      Err(refused) => { return move refused }
+    }
+  }
+  return server.text(200, "{body.received()} bytes\n")
+}
+```
+
+- `read(limit)` returns 1 to `limit` bytes (at most 1 MiB), or "" once the body is complete; `done()` and `received()`
+  say where it is. `Content-Length` and chunked bodies read the same way, with the same refusals as a buffered body.
+- `max_body` and `limit_body` are still the limit of the whole body. `read_timeout_ms` bounds each silence of the
+  client and `spool_timeout_ms` the whole of the waiting for it (the handler's own time does not count). An `Err` is
+  the answer for that: 400, 408, 413 or 431. After one the connection is closed, whatever the handler answers.
+- `Expect: 100-continue` gets its interim answer at the first `read` that needs it.
+- A handler may answer before the end. If the rest has not arrived, the answer closes the connection (up to 256 KiB
+  of it are read and dropped for half a second, so that the answer is not lost): it is never read as another request.
+- `spool_bodies` does not apply. Not asked for CONNECT or a WebSocket handshake, and `streams` is not asked for a
+  request taken this way. Over TLS (`std.https`) the body arrives whole first and is then handed out in pieces.
+- `server.body_of(req)` makes a `Body` of a body in memory, to call `receive_body` directly.
+
+**CONNECT.** With `cfg.allow_connect = true` a CONNECT request reaches `handle` (or `streams`): `req.target` is its
+`host:port` (checked: a name, IPv4 or `[IPv6]`, port 1..65535), `req.path` is empty, and one with `Transfer-Encoding`
+or a `Content-Length` other than 0 is refused (400). The server makes no tunnel: a 2xx goes without body and
+`Content-Length`, and the connection is closed after any answer, so nothing sent behind the request is read as HTTP.
+
+**Unix-domain sockets.** `server.serve_unix(listener, handler, cfg, stop)` is `serve` on a listener of
+`net.unix_listen(path)`: the same parser, limits, keep-alive, streams, upgrades and stop. There is no `remote_addr`.
+Whoever can open the socket file can connect (its permissions follow the umask and the directory's). The file is the
+caller's: remove it with `fs.remove_file` when done, and remove one left by a killed process before listening again.
+`std.https` serves TCP only.
+
 **Server-side sessions.** `session_store(key, session_config())` returns a `SessionStore` to keep in the `Handler`:
 the cookie carries only a signed id, and the values stay in the server's memory. `create(answer)` starts a session and
 sets the cookie, `id(req)` returns the live session of a request, `get`/`set`/`unset` work on its string values,
@@ -225,7 +269,7 @@ restart and are not shared between processes. Each call is atomic, a read follow
 [`examples/36_server_sessions.yx`](../examples/36_server_sessions.yx) and `tests/http_server_sessions.yx`.
 
 **Parser.** Strict and bounded; nothing past the limits is read or kept. A request line is `METHOD SP target SP
-HTTP/1.0|1.1` (an origin-form target, `*` for OPTIONS, or an absolute `http://` target; CONNECT is 501, other versions
+HTTP/1.0|1.1` (an origin-form target, `*` for OPTIONS, or an absolute `http://` target; CONNECT is 501 unless `allow_connect`, other versions
 505). Header fields: a token name, no space before the colon, no obsolete line folding, no control bytes, bare CR or
 bare LF, at most `max_headers` of them and `max_head` bytes (431); HTTP/1.1 needs exactly one valid `Host`. Bodies:
 `Content-Length` (digits only; repeated values must agree; over `max_body` is 413) or `Transfer-Encoding: chunked`

@@ -1,0 +1,93 @@
+// mode: run
+// std.http.server on a Unix-domain socket: the same server, parser and limits as over TCP, with no client address.
+import std.fs
+import std.http.server
+import std.net
+import std.process
+
+struct App {}
+
+impl server.Handler for App {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    return server.text(200, "{req.method} {req.path} {req.body.len()} peer {server.remote_addr(req).is_some()}")
+  }
+
+  fn takes_body(view self, req: view server.Request) -> Bool { return req.path == "/up" }
+
+  fn receive_body(view self, req: view server.Request, body: mut server.Body) -> server.Response {
+    var total = 0
+    while true {
+      match body.read(4096) {
+        Ok(piece) => {
+          if piece.is_empty() { break }
+          total = total + piece.len()
+        }
+        Err(refused) => { return move refused }
+      }
+    }
+    return server.text(200, "streamed {total}")
+  }
+
+  fn streams(view self, req: view server.Request) -> Bool { return req.path == "/events" }
+
+  fn stream(view self, req: view server.Request, out: mut server.Stream) {
+    if !out.start(200, "text/event-stream") { return }
+    let _sent = out.event("tick", "one")
+  }
+}
+
+fn exchange(path: view String, wire: view String) -> String {
+  let s = net.unix_connect(path).unwrap()
+  let _w = net.unix_write(s, wire)
+  var got = String.new()
+  while got.len() < 100000 {
+    match net.unix_read(s, 65536) {
+      Ok(chunk) => {
+        if chunk.is_empty() { break }
+        got.push_str(chunk)
+      }
+      Err(_) => { break }
+    }
+  }
+  return move got
+}
+
+fn said(raw: view String) -> String {
+  if raw.len() < 12 { return String.from("(no response)") }
+  let status = raw.slice(9, 12)
+  if status != "200" { return String.from(status) }
+  let at = raw.find("\r\n\r\n")
+  return String.from(raw.slice(at + 4, raw.len()))
+}
+
+fn client(path: view String, stop: server.Stop) {
+  print("get: {said(exchange(path, "GET /a HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"))}")
+  let two = exchange(path, "POST /b HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabcGET /c HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+  print("keep-alive: {two.contains("POST /b 3 peer false")} {two.contains("GET /c 0 peer false")}")
+  print("chunked: {said(exchange(path, "POST /up HTTP/1.1\r\nHost: x\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"))}")
+  let events = said(exchange(path, "GET /events HTTP/1.1\r\nHost: x\r\n\r\n"))
+  print("stream: {events.contains("data: one")}")
+  print("no host: {said(exchange(path, "GET / HTTP/1.1\r\n\r\n"))}")
+  print("smuggling shape: {said(exchange(path, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"))}")
+  print("too large: {said(exchange(path, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 9999999\r\n\r\n"))}")
+  print("silent: {said(exchange(path, "GET / HTTP/1.1\r\nHo"))}")
+  stop.request()
+}
+
+fn main() {
+  let path = String.from("/tmp/yerux-http-{process.id()}.sock")
+  let listener = net.unix_listen(path).unwrap()
+  var cfg = server.config()
+  cfg.read_timeout_ms = 300
+  let stop = server.stop_handle()
+  scope {
+    let theirs = stop.share()
+    let where = path.clone()
+    let running = spawn move || client(where, move theirs)
+    let summary = server.serve_unix(listener, Shared.new(App {}), cfg, stop)
+    let _done = running.join()
+    print("requests: {summary.requests}")
+  }
+  let _gone = net.close_unix_listener(move listener).unwrap()
+  let _removed = fs.remove_file(path).unwrap()
+}

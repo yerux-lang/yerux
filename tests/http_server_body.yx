@@ -1,0 +1,262 @@
+// mode: run
+// std.http.server: a body that `Handler.receive_body` reads in pieces as it arrives, within the same limits, whatever
+// the client does, and without ever reading what is left of it as another request.
+import std.http.server
+import std.io
+import std.net
+
+struct App { seen: Locked<Int> }
+
+impl server.Handler for App {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    return server.text(200, "whole {req.path} {req.body.len()}")
+  }
+
+  fn takes_body(view self, req: view server.Request) -> Bool {
+    return req.path.starts_with("/up")
+  }
+
+  fn receive_body(view self, req: view server.Request, body: mut server.Body) -> server.Response {
+    assert(req.body.is_empty())
+    if req.path == "/up/no" { return server.text(401, "not you") }
+    if req.path == "/up/panic" {
+      let _first = body.read(10)
+      panic("handler failed")
+    }
+    let limit = if req.path == "/up/bytes" { 1 } else { 1000 }
+    var total = 0
+    var same = true
+    var pieces_within = true
+    while true {
+      let piece = match body.read(limit) {
+        Ok(found) => { move found }
+        Err(refused) => {
+          self.seen.with(|n| {
+            n = n + 1
+            return n
+          })
+          // the same answer again
+          match body.read(limit) {
+            Ok(_) => { return server.text(500, "read on") }
+            Err(again) => { assert_eq(again.status, refused.status) }
+          }
+          return move refused
+        }
+      }
+      if piece.is_empty() { break }
+      if piece.len() > limit { pieces_within = false }
+      for i in 0..piece.len() {
+        if piece.byte(i) != 97 + (total + i) % 26 { same = false }
+      }
+      total = total + piece.len()
+      // the first part is answered for while the rest has not been sent
+      if req.path == "/up/early" && total >= 10 {
+        return server.text(200, "early {total >= 10} done {body.done()}")
+      }
+    }
+    return server.text(200, "read {total} {same} {pieces_within} done {body.done()} received {body.received()}")
+  }
+}
+
+fn filled(n: Int) -> String {
+  var out = String.new()
+  for i in 0..n { out.push_byte(97 + i % 26) }
+  return out
+}
+
+fn connect(port: Int) -> net.TcpStream {
+  let s = net.connect(net.address("127.0.0.1", port).unwrap()).unwrap()
+  let _t = net.set_read_timeout(s, 3000)
+  return move s
+}
+
+fn answer(s: view net.TcpStream) -> String {
+  var got = String.new()
+  while got.len() < 100000 {
+    match net.read(s, 65536) {
+      Ok(chunk) => {
+        if chunk.is_empty() { break }
+        got.push_str(chunk)
+      }
+      Err(_) => { break }
+    }
+  }
+  return move got
+}
+
+fn head(path: view String, more: view String) -> String {
+  return "POST {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{more}\r\n"
+}
+
+fn said(raw: view String) -> String {
+  if raw.len() < 12 { return String.from("(no response)") }
+  let status = raw.slice(9, 12)
+  if status != "200" { return String.from(status) }
+  let at = raw.find("\r\n\r\n")
+  return String.from(raw.slice(at + 4, raw.len()))
+}
+
+fn exchange(port: Int, wire: view String) -> String {
+  let s = connect(port)
+  let _w = net.write(s, wire)
+  return said(answer(s))
+}
+
+fn sized(port: Int, path: view String, n: Int) -> String {
+  return exchange(port, "{head(path, "Content-Length: {n}\r\n")}{filled(n)}")
+}
+
+fn hex(n: Int) -> String {
+  let digits = String.from("0123456789abcdef")
+  var v = n
+  var parts = List<Int>.new()
+  while v > 0 {
+    parts.push(v % 16)
+    v = v / 16
+  }
+  var out = String.new()
+  while parts.len() > 0 { out.push_byte(digits.byte(parts.pop())) }
+  if out.is_empty() { out.push_str("0") }
+  return move out
+}
+
+fn chunks(total: Int, piece: Int) -> String {
+  let data = filled(total)
+  var wire = String.new()
+  var at = 0
+  while at < total {
+    let n = if total - at < piece { total - at } else { piece }
+    wire.push_str("{hex(n)};x=1\r\n{data.slice(at, at + n)}\r\n")
+    at = at + n
+  }
+  wire.push_str("0\r\nTrailer-Field: 1\r\n\r\n")
+  return move wire
+}
+
+fn chunked(port: Int, wire: view String) -> String {
+  return exchange(port, "{head("/up", "Transfer-Encoding: chunked\r\n")}{wire}")
+}
+
+// a chunked request that arrives a few bytes at a time
+fn trickled(port: Int) -> String {
+  let s = connect(port)
+  let wire = "{head("/up", "Transfer-Encoding: chunked\r\n")}{chunks(300, 100)}"
+  var at = 0
+  while at < wire.len() {
+    let n = if wire.len() - at < 7 { wire.len() - at } else { 7 }
+    let _w = net.write(s, wire.slice(at, at + n))
+    io.sleep_ms(1)
+    at = at + n
+  }
+  return said(answer(s))
+}
+
+// every byte comes in time, the whole of them does not
+fn too_slow(port: Int) -> String {
+  let s = connect(port)
+  let _w = net.write(s, head("/up", "Content-Length: 100\r\n"))
+  let _t = net.set_read_timeout(s, 100)
+  var got = String.new()
+  for i in 0..100 {
+    match net.read(s, 65536) {
+      Ok(chunk) => {
+        got.push_str(chunk)
+        break
+      }
+      Err(_) => { if net.write(s, "a").is_err() { break } }
+    }
+  }
+  let _u = net.set_read_timeout(s, 3000)
+  got.push_str(answer(s))
+  return said(got)
+}
+
+// the connection closes as this returns
+fn leave(port: Int) {
+  let gone = connect(port)
+  let _g = net.write(gone, "{head("/up", "Content-Length: 1000\r\n")}{filled(500)}")
+}
+
+fn client(port: Int, stop: server.Stop) {
+  print("empty: {exchange(port, head("/up", "Content-Length: 0\r\n"))}")
+  print("no length: {exchange(port, head("/up", ""))}")
+  print("small: {sized(port, "/up", 1000)}")
+  print("large: {sized(port, "/up", 300000)}")
+  print("one by one: {sized(port, "/up/bytes", 20000)}")
+  print("chunked: {chunked(port, chunks(70000, 1500))}")
+  print("trickled: {trickled(port)}")
+  print("over the limit: {exchange(port, head("/up", "Content-Length: 400001\r\n"))}")
+  print("chunked over the limit: {chunked(port, chunks(400001, 5000))}")
+  print("bad size: {chunked(port, "zz\r\nab\r\n0\r\n\r\n")}")
+  print("bad chunk end: {chunked(port, "2\r\nabc\r\n0\r\n\r\n")}")
+  print("huge size: {chunked(port, "fffffffffffffff\r\n")}")
+  print("long size line: {chunked(port, filled(400))}")
+  print("bad trailer: {chunked(port, "0\r\nno colon\r\n\r\n")}")
+  print("both framings: {exchange(port, "{head("/up", "Content-Length: 4\r\nTransfer-Encoding: chunked\r\n")}0\r\n\r\n")}")
+
+  // half a body, then silence
+  print("client silent: {exchange(port, "{head("/up", "Content-Length: 1000\r\n")}{filled(500)}")}")
+  print("client too slow: {too_slow(port)}")
+  print("panic: {sized(port, "/up/panic", 5000)}")
+  print("after a panic: {sized(port, "/up", 2000)}")
+
+  // answered before the end
+  print("early: {exchange(port, "{head("/up/early", "Content-Length: 1000\r\n")}{filled(100)}")}")
+  print("refused unread: {sized(port, "/up/no", 100000)}")
+
+  // what is left of a body is never another request
+  let inside = String.from("GET /smuggled HTTP/1.1\r\nHost: x\r\n\r\n")
+  let s = connect(port)
+  let _a = net.write(s, "POST /up/no HTTP/1.1\r\nHost: x\r\nContent-Length: {inside.len() + 100}\r\n\r\n{inside}")
+  let left = answer(s)
+  print("left over: {left.starts_with("HTTP/1.1 401 ")} close {left.contains("Connection: close")} smuggled {left.contains("smuggled")}")
+
+  // a body that had arrived whole is used up and the connection goes on: two more requests on it
+  let p = connect(port)
+  let _b = net.write(p, "POST /up/no HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabcPOST /up HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\nGET /last HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+  let all = answer(p)
+  print("pipelined: {all.contains("not you")} {all.contains("read 3 true true done true received 3")} {all.contains("whole /last 0")}")
+
+  // the interim answer comes when the body is first read
+  let e = connect(port)
+  let _c = net.write(e, "POST /up HTTP/1.1\r\nHost: x\r\nConnection: close\r\nExpect: 100-continue\r\nContent-Length: 500\r\n\r\n")
+  let interim = net.read(e, 25).unwrap()
+  let _d = net.write(e, filled(500))
+  print("expect: {interim.starts_with("HTTP/1.1 100")} then {said(answer(e))}")
+  let n = connect(port)
+  let _f = net.write(n, "POST /up/no HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 500\r\n\r\n")
+  let without = answer(n)
+  print("expect refused: {without.starts_with("HTTP/1.1 401 ")} interim {without.contains("100 Continue")}")
+
+  // half a body, then the client leaves
+  leave(port)
+  io.sleep_ms(100)
+
+  print("not taken: {sized(port, "/plain", 7)}")
+  stop.request()
+}
+
+fn main() {
+  var cfg = server.config()
+  cfg.max_body = 400000
+  cfg.read_timeout_ms = 400
+  cfg.spool_timeout_ms = 1200
+  // bodies read in pieces do not go to a file, even with spooling on
+  cfg.spool_bodies("/nonexistent-yerux-dir", 1000000)
+
+  let test = server.test_client_with(App { seen: Locked.new(0) }, cfg)
+  let reply = test.request("POST /up HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n").unwrap()
+  print("test client: {reply.body}")
+
+  let app = Shared.new(App { seen: Locked.new(0) })
+  let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(listener).unwrap().port
+  let stop = server.stop_handle()
+  scope {
+    let theirs = stop.share()
+    let running = spawn move || client(port, move theirs)
+    let _summary = server.serve(listener, app.clone(), cfg, stop)
+    let _done = running.join()
+  }
+  print("refusals seen by the handler: {app.get().seen.with(|n| n)}")
+}

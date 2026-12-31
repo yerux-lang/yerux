@@ -1,0 +1,93 @@
+// mode: run
+// std.http.server: CONNECT reaches the handler only with `Config.allow_connect`, only with a `host:port` target and
+// without a body; its connection is never read as HTTP again.
+import std.http.server
+import std.net
+
+struct App {}
+
+impl server.Handler for App {
+  fn handle(view self, req: view server.Request) -> server.Response {
+    if req.method == "CONNECT" {
+      if req.target == "denied.example:443" { return server.text(403, "no") }
+      return server.text(200, "ignored for a tunnel")
+    }
+    return server.text(200, "plain {req.path}")
+  }
+}
+
+fn verdict(cfg: view server.Config, line: view String, more: view String) -> String {
+  let test = server.test_client_with(App {}, cfg)
+  match test.request("CONNECT {line} HTTP/1.1\r\nHost: x\r\n{more}\r\n") {
+    Ok(reply) => { return "{reply.status}" }
+    Err(why) => { return move why }
+  }
+}
+
+fn answer(s: view net.TcpStream) -> String {
+  var got = String.new()
+  while got.len() < 100000 {
+    match net.read(s, 65536) {
+      Ok(chunk) => {
+        if chunk.is_empty() { break }
+        got.push_str(chunk)
+      }
+      Err(_) => { break }
+    }
+  }
+  return move got
+}
+
+fn exchange(port: Int, wire: view String) -> String {
+  let s = net.connect(net.address("127.0.0.1", port).unwrap()).unwrap()
+  let _t = net.set_read_timeout(s, 3000)
+  let _w = net.write(s, wire)
+  return answer(s)
+}
+
+fn client(port: Int, stop: server.Stop) {
+  // a request smuggled behind the CONNECT is not answered
+  let extra = String.from("GET /smuggled HTTP/1.1\r\nHost: x\r\n\r\n")
+  let tunnel = exchange(port, "CONNECT example.org:443 HTTP/1.1\r\nHost: example.org:443\r\n\r\n{extra}")
+  print("tunnel: {tunnel.starts_with("HTTP/1.1 200 ")} length {tunnel.contains("Content-Length")} body {tunnel.contains("ignored")} close {tunnel.contains("Connection: close")} smuggled {tunnel.contains("smuggled")}")
+  let denied = exchange(port, "CONNECT denied.example:443 HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\n\r\n{extra}")
+  print("denied: {denied.starts_with("HTTP/1.1 403 ")} body {denied.ends_with("no")} smuggled {denied.contains("smuggled")}")
+  let announced = exchange(port, "CONNECT a:1 HTTP/1.1\r\nHost: x\r\nContent-Length: {extra.len()}\r\n\r\n{extra}")
+  print("with a body: {announced.starts_with("HTTP/1.1 400 ")} smuggled {announced.contains("plain /")}")
+  stop.request()
+}
+
+fn main() {
+  var off = server.config()
+  print("off: {verdict(off, "example.org:443", "")}")
+
+  var cfg = server.config()
+  cfg.allow_connect = true
+  var targets = List<String>.new()
+  for t in ["example.org:443", "127.0.0.1:1", "[::1]:65535", "a_b-c.d:80"] { targets.push(String.from(t)) }
+  for i in 0..targets.len() { print("{targets.at(i)}: {verdict(cfg, targets.at(i), "")}") }
+  var bad = List<String>.new()
+  for t in ["example.org", "example.org:", ":443", "example.org:0", "example.org:65536", "example.org:443443", "example.org:4x",
+            "/path", "*", "http://h:80/", "user@host:443", "h:443/x", "h:443?q", "h%41:443", "::1:443", "[::1]", "[]:443", "[zz::1]:443", "[::1:443"] {
+    bad.push(String.from(t))
+  }
+  var refused = 0
+  for i in 0..bad.len() {
+    let said = verdict(cfg, bad.at(i), "")
+    if said.contains(" 400 ") { refused = refused + 1 } else { print("{bad.at(i)}: {said}") }
+  }
+  print("bad targets refused: {refused} of {bad.len()}")
+  print("content-length 0: {verdict(cfg, "h:1", "Content-Length: 0\r\n")}")
+  print("content-length 5: {verdict(cfg, "h:1", "Content-Length: 5\r\n")}")
+  print("chunked: {verdict(cfg, "h:1", "Transfer-Encoding: chunked\r\n")}")
+
+  let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(listener).unwrap().port
+  let stop = server.stop_handle()
+  scope {
+    let theirs = stop.share()
+    let running = spawn move || client(port, move theirs)
+    let _summary = server.serve(listener, Shared.new(App {}), cfg, stop)
+    let _done = running.join()
+  }
+}
