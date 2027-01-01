@@ -1,0 +1,31 @@
+// What tests/ffi_callback*.yx take from the system: a sort and a thread, both calling a function of the program.
+link "libc.so.6"
+
+extern "C" {
+  fn qsort(base: Ptr<Int>, count: Int, size: Int, compare: Ptr<UInt8>)
+  fn pthread_create(thread: Ptr<Int>, attributes: Ptr<UInt8>, start: Ptr<UInt8>, argument: Ptr<UInt8>) -> Int32
+  fn pthread_join(thread: Int, result: Ptr<Int>) -> Int32
+}
+
+pub fn sort(values: Ptr<Int>, count: Int, compare: Ptr<UInt8>) {
+  unsafe { qsort(values, count, 8, compare) }
+}
+
+/// A thread of the system running `body(argument)`: its handle.
+pub fn start(body: Ptr<UInt8>, argument: Ptr<UInt8>) -> Int {
+  unsafe {
+    let handle = Ptr<Int>.alloc(1)
+    let made = pthread_create(handle, Ptr<UInt8>.null(), body, argument)
+    assert_eq(made, 0)
+    let thread = handle.read()
+    handle.free()
+    return thread
+  }
+}
+
+pub fn join(thread: Int) {
+  unsafe {
+    let joined = pthread_join(thread, Ptr<Int>.null())
+    assert_eq(joined, 0)
+  }
+}

@@ -7,7 +7,7 @@ Status: experimental. Sections 1-5, 8 and 10 are design and research notes; sect
 | `extern "C" { fn .. }`, `link ".."`, variadic declarations | `from <os> "lib"`, `optional` libraries, `@link_name` |
 | sized integers, `Float`/`Float32`, `Ptr<T>`, lexical `unsafe` blocks | `CInt`/`CChar`/`USize` aliases, `Ptr<Void>`, `RawFn`, `Never`, `CStr`/`c".."` |
 | Native Linux x86-64 and AArch64; Windows PE with a Universal CRT subset | `@c struct`, struct by value, `view`/`mut` extern parameters |
-| callbacks (`extern "C" fn` with a body) on Linux and macOS, section 6.3 | callbacks on Windows, `#![forbid(unsafe)]`, the `ffi` capability, binding generator |
+| callbacks (`extern "C" fn` with a body) on Linux, macOS and Windows | `#![forbid(unsafe)]`, the `ffi` capability, binding generator |
 
 `Ptr<T>` can be read, written and offset inside `unsafe` (`p.read()`, `p.write(v)`, `p.add(n)`, `p.sub(n)`, `p.offset_from(q)`, `p.addr()`, `Ptr<T>.from_addr(a)`; element types `Int`, `UInt64`, `UInt8`, `Ptr<..>`; null read/write panics; no bounds or alignment checks; no `*p` sugar or struct field access through a pointer yet), so native buffers can be filled and inspected without helper native code (`tests/ptr_rw.yx`). `extern "C" { fn ... }` declarations, `link "..."`, native scalar prototypes and direct calls work through the native backend. Linux native builds use eager ELF imports and pass scalar integers, pointers and floats through SysV on x86-64 and AAPCS64 on AArch64. An extern parameter declared as `Text` receives a pointer to NUL-terminated UTF-8 bytes for either a literal or a typed `Text` value. `Ptr<T>` is accepted as a raw native ABI parameter or result, and extern calls require a lexical `unsafe { ... }` block. The dynamic ELF writer maps code and read-only literals RX and loader metadata/GOT/runtime state RW in separate page-aligned `PT_LOAD`s, with a non-executable RW stack. Variadic declarations/calls (section 6.1) work on both native Linux targets. AArch64 imports require the corresponding glibc loader and shared libraries. AArch64 executables with both native imports and Yerux workers use pthreads so workers have libc TLS. Windows PE supports a small [Universal CRT subset](WINDOWS.md#current-cross-build-audit-and-wine-verification). A first-class `CString` helper remains unimplemented.
 
@@ -168,8 +168,8 @@ extern "C" {
 Each function a reachable function calls is looked up when the program starts, in the linked DLLs in the order they are
 written; a missing DLL or function ends the program there with a message. Only DLLs of System32 are loaded, by bare
 name. Parameters and results are integers, `Float`, `Float32` and `Ptr<T>`; structs are passed as a `Ptr<UInt8>` to
-memory the program fills. There are no callbacks: a window uses the address of `DefWindowProcW` (from
-`GetProcAddress`) as its procedure and reads its input from the message queue. A program that calls a DLL function
+memory the program fills. A function the system calls back, as a window procedure, is an `extern "C" fn`
+([DESIGN-CALLBACKS](DESIGN-CALLBACKS.md)). A program that calls a DLL function
 builds and runs on Windows only. On Linux and macOS a `link "name.dll"` is left out of the executable: a program that imports such a
 module and calls none of its DLL functions starts normally (`tests/mod_ok/link_dll_unused`); one that does call one ends
 at start with `undefined symbol`. `tests/windows/dll.yx` is the Windows test.
@@ -192,7 +192,7 @@ the signature is one the symbol accepts. Test: `tests/ffi_symbol.yx`.
 `= *` in place of a symbol name declares a function that calls the address given as its first parameter, a `Ptr`, with
 the rest as arguments: `fn call(to: Ptr<UInt8>, x: Int) -> Int = *`. Test: `tests/ffi_address.yx`.
 
-### Callbacks (implemented on Linux and macOS, experimental)
+### Callbacks (implemented on Linux, macOS, Windows and Android, experimental)
 
 ```
 extern "C" fn compare(a: Ptr<Int>, b: Ptr<Int>) -> Int32 { .. }

@@ -4123,6 +4123,79 @@ fn callback_routines(a: mut Asm, rt: view Runtime) {
   op(a, "b8 0b 00 00 00 0f 05 5b c3")
 }
 
+// The arguments of a callback, from the stack words `sources` (offsets from rbp), where the function takes them: six
+// in registers, the rest on the stack, which stays aligned to 16.
+fn pass_to_function(a: mut Asm, sources: view List<Int>) {
+  let count = sources.len()
+  if count > 6 && (count - 6) % 2 == 1 { op(a, "48 83 ec 08") }
+  var last = count - 1
+  while last >= 6 {
+    word_at(a, 139, RAX, 5, sources.at(last))
+    op(a, "50")
+    last = last - 1
+  }
+  var register = 0
+  while register < count && register < 6 {
+    word_at(a, 139, argument_register(register), 5, sources.at(register))
+    register = register + 1
+  }
+}
+
+// movdqu between xmm`register` and [rbp + offset]: `code` 0x7f stores it, 0x6f loads it
+fn whole_xmm(a: mut Asm, code: Int, register: Int, offset: Int) {
+  op(a, "f3")
+  if register >= 8 { op(a, "44") }
+  op(a, "0f")
+  byte(a, code)
+  byte(a, 133 + register % 8 * 8)
+  imm32(a, offset)
+}
+
+// `extern "C" fn` on Windows. The system expects rbx, rbp, rdi, rsi, r12 to r15 and xmm6 to xmm15 kept, and passes the
+// first four arguments by position in rcx, rdx, r8, r9 or xmm0 to xmm3, the rest above 32 bytes of the caller's. Nothing
+// of a thread has to last from one callback to the next, so the cells r15 points at are in this frame, zeroed: a panic
+// ends the program, and a thread the system started needs nothing set up.
+fn windows_callback_entry(a: mut Asm, rt: view Runtime, index: Int, classes: view String) {
+  bind(a, rt.thunks.at(index))
+  // push rbp; mov rbp, rsp; push rbx, rdi, rsi, r12 to r15; sub rsp, 328: the stack is aligned to 16 again
+  op(a, "55 48 89 e5 53 57 56 41 54 41 55 41 56 41 57 48 81 ec 48 01 00 00")
+  // from rbp: xmm6 to xmm15 at -72.., the integer arguments at -224.., the float ones at -256.., the cells at -368
+  // (80 bytes), the result at -376
+  for k in 0..10 { whole_xmm(a, 127, 6 + k, -72 - 16 * k) }
+  let registers = [RCX, RDX, R8, R9]
+  for k in 0..4 {
+    word_at(a, 137, registers.at(k), 5, -224 - 8 * k)
+    // movq [rbp + d], xmmK
+    op(a, "66 0f d6")
+    byte(a, 133 + 8 * k)
+    imm32(a, -256 - 8 * k)
+  }
+  op(a, "31 c0")
+  for k in 0..10 { word_at(a, 137, RAX, 5, -368 + 8 * k) }
+  // lea r15, [rbp - 368]
+  op(a, "4c 8d bd")
+  imm32(a, -368)
+
+  var sources = List<Int>.new()
+  var k = 0
+  while classes.byte(k) != 58 {
+    if k >= 4 { sources.push(48 + 8 * (k - 4)) }
+    else if classes.byte(k) == 102 { sources.push(-256 - 8 * k) }
+    else { sources.push(-224 - 8 * k) }
+    k = k + 1
+  }
+  pass_to_function(a, sources)
+  call(a, rt.funcs.at(index))
+
+  word_at(a, 137, RAX, 5, -376)
+  for n in 0..10 { whole_xmm(a, 111, 6 + n, -72 - 16 * n) }
+  word_at(a, 139, RAX, 5, -376)
+  // movq xmm0, rax
+  if classes.byte(k + 1) == 102 { op(a, "66 48 0f 6e c0") }
+  // lea rsp, [rbp - 56]; pop r15 to r12, rsi, rdi, rbx, rbp; ret
+  op(a, "48 8d 65 c8 41 5f 41 5e 41 5d 41 5c 5e 5f 5b 5d c3")
+}
+
 // What the library calls for `extern "C" fn`. It keeps the registers the System V convention says it keeps, finds the
 // context of the thread, turns the thread pointer to it (`fs` on Linux, `r15` on macOS), and calls the function with the arguments in the order it
 // takes them: all as integers, six in registers, the rest on the stack. A thread that could recover from a panic cannot
@@ -4191,19 +4264,7 @@ fn callback_entry(a: mut Asm, rt: view Runtime, index: Int, classes: view String
     }
     k = k + 1
   }
-  let count = sources.len()
-  if count > 6 && (count - 6) % 2 == 1 { op(a, "48 83 ec 08") }
-  var last = count - 1
-  while last >= 6 {
-    word_at(a, 139, RAX, 5, sources.at(last))
-    op(a, "50")
-    last = last - 1
-  }
-  var register = 0
-  while register < count && register < 6 {
-    word_at(a, 139, argument_register(register), 5, sources.at(register))
-    register = register + 1
-  }
+  pass_to_function(a, sources)
   call(a, rt.funcs.at(index))
 
   word_at(a, 137, RAX, 5, -200)
@@ -6569,7 +6630,6 @@ fn pthread_import(a: view Asm, p: view ir.Program, used: view List<Bool>) -> Int
 fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> Int {
   let used = reachable(p)
   let callbacks = has_callbacks(p, used)
-  if callbacks && a.windows { fail(a, "callbacks (`extern \"C\" fn`) on the Windows target") }
   var rt = Runtime {
     print_int: label(a),
     error_int: label(a),
@@ -6590,9 +6650,9 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
     workers: has_threads(p, used) || callbacks,
     spawns: p.externs.len() > 0 || starts_threads(p, used),
     pthreads: pthread_import(a, p, used),
-    key_create: if callbacks { extern_named(p, String.from("pthread_key_create")) } else { -1 },
-    key_get: if callbacks { extern_named(p, String.from("pthread_getspecific")) } else { -1 },
-    key_set: if callbacks { extern_named(p, String.from("pthread_setspecific")) } else { -1 },
+    key_create: if callbacks && !a.windows { extern_named(p, String.from("pthread_key_create")) } else { -1 },
+    key_get: if callbacks && !a.windows { extern_named(p, String.from("pthread_getspecific")) } else { -1 },
+    key_set: if callbacks && !a.windows { extern_named(p, String.from("pthread_setspecific")) } else { -1 },
     thunks: List<Int>.new(),
     attach: label(a),
     detach: label(a),
@@ -6704,9 +6764,11 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
     if used.at(i) { function(a, p, rt, i) }
   }
   if callbacks {
-    callback_routines(a, rt)
+    if !a.windows { callback_routines(a, rt) }
     for i in 0..p.functions.len() {
-      if rt.thunks.at(i) >= 0 { callback_entry(a, rt, i, p.functions.at(i).callback) }
+      if rt.thunks.at(i) < 0 { continue }
+      if a.windows { windows_callback_entry(a, rt, i, p.functions.at(i).callback) }
+      else { callback_entry(a, rt, i, p.functions.at(i).callback) }
     }
   }
   a.text_size = a.code.len()

@@ -9,14 +9,12 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   library, threads and callbacks work, and `android_create` is where a program sets the callbacks of its activity. What
   it prints goes to `logcat`, and a panic closes the application once. `tools/android_apk.sh` packages it
   ([DESIGN-ANDROID](docs/DESIGN-ANDROID.md)).
-- An `extern` function declared `= *` calls the address given as its first parameter, as tables of function pointers
-  ask; Linux and macOS ([FFI](docs/FFI.md)).
 - `std.callback`: `lend` gives a callback a closure for the time of a call the program makes, so that it can work on the
   variables around the call.
 - **Callbacks** (experimental): `extern "C" fn` with a body is a function a library can call, on Linux x86-64 and
-  AArch64, macOS and Android; its name, under `unsafe`, is the address to hand over. It runs on the calling thread, on
+  AArch64, macOS, Windows x86-64 and Android; its name, under `unsafe`, is the address to hand over. It runs on the calling thread, on
   a worker or on a thread the library started, and `Shared<T>` reaches it as a pointer with `into_raw`, `from_raw` and
-  `release_raw` ([DESIGN-CALLBACKS](docs/DESIGN-CALLBACKS.md)). Windows refuses it.
+  `release_raw` ([DESIGN-CALLBACKS](docs/DESIGN-CALLBACKS.md)).
 - An `extern` function can name the symbol it calls, `fn send(to: Ptr<UInt8>) = "objc_msgSend"`, so one symbol of a
   library can be declared with more than one signature ([FFI](docs/FFI.md) section 6.2).
 - An `extern` function declared `= *` calls the address given as its first parameter, as tables of function pointers

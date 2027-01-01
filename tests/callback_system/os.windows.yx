@@ -1,0 +1,33 @@
+// The Windows form of os.yx.
+link "ucrtbase.dll"
+link "kernel32.dll"
+
+extern "C" {
+  fn qsort(base: Ptr<Int>, count: Int, size: Int, compare: Ptr<UInt8>)
+  fn CreateThread(attributes: Ptr<UInt8>, stack: Int, start: Ptr<UInt8>, argument: Ptr<UInt8>, flags: Int, id: Ptr<UInt8>) -> Int
+  fn WaitForSingleObject(handle: Int, milliseconds: Int) -> Int32
+  fn CloseHandle(handle: Int) -> Int32
+}
+
+pub fn sort(values: Ptr<Int>, count: Int, compare: Ptr<UInt8>) {
+  unsafe { qsort(values, count, 8, compare) }
+}
+
+/// A thread of the system running `body(argument)`: its handle.
+pub fn start(body: Ptr<UInt8>, argument: Ptr<UInt8>) -> Int {
+  unsafe {
+    let thread = CreateThread(Ptr<UInt8>.null(), 0, body, argument, 0, Ptr<UInt8>.null())
+    assert(thread != 0)
+    return thread
+  }
+}
+
+pub fn join(thread: Int) {
+  unsafe {
+    // INFINITE
+    let waited = WaitForSingleObject(thread, 4294967295)
+    assert_eq(waited, 0)
+    let closed = CloseHandle(thread)
+    assert(closed != 0)
+  }
+}

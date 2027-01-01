@@ -1,12 +1,7 @@
 // mode: run
 // `extern "C" fn` as the body of a thread the program did not start: it has no context of the runtime until the entry
 // of the callback gives it one. It allocates, prints and keeps eight threads apart.
-link "libc.so.6"
-
-extern "C" {
-  fn pthread_create(thread: Ptr<Int>, attributes: Ptr<UInt8>, start: Ptr<UInt8>, argument: Ptr<UInt8>) -> Int32
-  fn pthread_join(thread: Int, result: Ptr<Int>) -> Int32
-}
+import callback_system.os as system
 
 // its argument is a range to add up; the sum goes back in the same cells
 extern "C" fn add_up(cells: Ptr<Int>) -> Int {
@@ -41,12 +36,10 @@ fn recorded() -> String {
     let raw = log.into_raw()
     let handles = Ptr<Int>.alloc(4)
     for k in 0..4 {
-      let made = pthread_create(handles.add(k), Ptr<UInt8>.null(), record, raw)
-      assert_eq(made, 0)
+      handles.add(k).write(system.start(record, raw))
     }
     for k in 0..4 {
-      let joined = pthread_join(handles.add(k).read(), Ptr<Int>.null())
-      assert_eq(joined, 0)
+      system.join(handles.add(k).read())
     }
     handles.free()
     Shared<Locked<List<String>>>.release_raw(raw)
@@ -66,12 +59,10 @@ fn threads(count: Int) -> Int {
     for k in 0..count {
       cells.add(3 * k).write(k * 1000)
       cells.add(3 * k + 1).write(k * 1000 + 1000)
-      let made = pthread_create(handles.add(k), Ptr<UInt8>.null(), add_up, Ptr<UInt8>.from_addr(cells.add(3 * k).addr()))
-      assert_eq(made, 0)
+      handles.add(k).write(system.start(add_up, Ptr<UInt8>.from_addr(cells.add(3 * k).addr())))
     }
     for k in 0..count {
-      let joined = pthread_join(handles.add(k).read(), Ptr<Int>.null())
-      assert_eq(joined, 0)
+      system.join(handles.add(k).read())
       total = total + cells.add(3 * k + 2).read()
     }
     handles.free()

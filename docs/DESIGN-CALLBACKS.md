@@ -94,13 +94,21 @@ A program with callbacks is built as one with threads: the heap and `print` take
 Stack overflow inside a foreign thread ends with the system's fault, without the Yerux message: that thread has no
 handler stack of the runtime.
 
+**Windows** needs less. Nothing of a thread has to last from one callback to the next (the heap keeps no blocks for a
+thread there), so the entry makes the runtime's context in its own frame, zeroed, and points `r15` at it: no keys, no
+imports, nothing set up for a thread the system started, and steps 2 and 3 are not there. It keeps rbx, rbp, rdi, rsi,
+r12 to r15 and xmm6 to xmm15, and takes the first four arguments by position from rcx, rdx, r8, r9 or xmm0 to xmm3,
+the rest from above the caller's 32 bytes. A thread the system started has no reserve for the stack overflow message.
+
 ## Targets
 
-Linux x86-64 and AArch64 (with glibc), macOS arm64 and x86-64, and the Android library (`--target android-arm64`).
-Windows refuses a program with callbacks and says so.
+Linux x86-64 and AArch64 (with glibc), macOS arm64 and x86-64, Windows x86-64 and the Android library
+(`--target android-arm64`).
 
-What has run: Linux x86-64; AArch64 under QEMU; macOS x86-64 on macOS 13.7.8 in a virtual machine; macOS arm64 under
-the stand-ins of `tests/macho_run.py`, for threads (they have no `qsort`).
+What has run: Linux x86-64; AArch64 under QEMU; macOS x86-64 on macOS 13.7.8 in a virtual machine and in CI; macOS
+arm64 under the stand-ins of `tests/macho_run.py`, for threads (they have no `qsort`), and in CI. Windows: Wine and
+Windows Server, with `tests/ffi_callback.yx` and `tests/ffi_callback_threads.yx`; under Wine also the registers kept
+and the positions of the arguments, against a DLL written for that.
 
 Android: the library calls one callback by its name, `android_create`, on the system's thread
 ([DESIGN-ANDROID](DESIGN-ANDROID.md)); the activity's own callbacks are ordinary ones that it sets.
@@ -154,7 +162,7 @@ on when `onNativeWindowDestroyed` returns, is short and bounded by the program's
 1. Done. Linux x86-64 and AArch64, macOS: the surface above and `Shared` as a pointer. `tests/ffi_callback.yx`
    (`qsort`: same thread, reentrant, in a worker; `pthread_create`) and `tests/ffi_callback_threads.yx` (threads Yerux
    did not start, shared state).
-2. Windows (window procedures). The Android library is done.
+2. Windows and the Android library are done.
 3. Results of several floats: macOS input methods answer a rectangle (four `Float` in registers on arm64, through a
    hidden pointer on x86-64). Proposed: `-> (Float, Float, Float, Float)` on a callback. Structures passed by value as
    parameters already work where they are pairs or quadruples of floats on arm64, as separate `Float` parameters, and
