@@ -2634,6 +2634,13 @@ fn net_emit_wait(a: mut Asm, target: Int, error: Int) {
     word_at(a, 137, RCX, RSP, set + 8)
   }
   move_register(a, RAX, RDX)
+  // Windows ends a wait on a tick of its clock, every 15.625 ms, which can be up to one tick before the time asked
+  // for: ask for a tick more, so that a wait never ends early. Zero only looks, and stays.
+  let only_look = label(a)
+  win_test(a, RAX)
+  jcc(a, 4, only_look)
+  alu_constant(a, 0, RAX, 16)
+  bind(a, only_look)
   constant(a, RDX, 0)
   constant(a, RCX, 1000)
   win_f7(a, 6, RCX) // unsigned div rcx

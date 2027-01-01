@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- On Windows, a timeout of `std.net` (`accept`, `read`, `connect`) no longer ends before the time asked for. Windows
+  ends a wait on a tick of its clock, up to 15.6 ms early; the wait now asks for a tick more, so it may last that much
+  longer.
 - **WebAssembly** (experimental): `yerux build --target wasm32-web` writes a module that `tools/wasm/yerux.mjs` runs
   in Node or a page. The language and its collections work with one thread; `extern` functions are imports the host
   gives and `extern "C" fn` are what it calls. Files, sockets, processes, threads, `std.recover` and variadic `extern`
