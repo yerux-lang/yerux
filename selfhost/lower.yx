@@ -179,7 +179,10 @@ struct Lower {
   // the receivers that are a Shared standing for the value it holds
   forwarded: List<Int>,
   choosing: Int,
+  // `texting`: the literals being lowered are Texts, although the checker typed them as Strings. It holds for the
+  // value a branch gives, not for what is evaluated on the way there; `texted` keeps it across the `if` until then
   texting: Bool,
+  texted: Bool,
   // the owned variables of the open scopes, oldest first, and by binding its drop flag (-1 without one)
   owned: List<Owned>,
   flags: List<Int>,
@@ -5120,7 +5123,8 @@ fn plain_arms(tree: view List<ast.AstNode>, list: Int) -> Bool {
 // end. A scalar one is a register; an aggregate one starts as moved out, so the first assignment releases nothing.
 fn chosen(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   var ty = expression_type(l, node)
-  if l.texting { ty = String.from("Text") }
+  let texted = l.texting
+  if texted { ty = String.from("Text") }
   let mark = l.owned.len()
   var result = -1
   var flag = -1
@@ -5133,9 +5137,15 @@ fn chosen(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
     }
   }
   let outer = l.choosing
+  let outer_texted = l.texted
   l.choosing = flag
+  l.texted = texted
+  // conditions and the statements of a branch have Strings of their own
+  l.texting = false
   if tag(tree, node) == "IfExpr" { branches(l, tree, node, result) } else { arms(l, tree, node, result) }
   l.choosing = outer
+  l.texted = outer_texted
+  l.texting = texted
   clear_flag(l, flag)
   leave(l, mark)
   return result
@@ -5144,10 +5154,12 @@ fn chosen(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
 // the last expression of a branch, into the hidden variable of its `if` or `match`
 fn choose(l: mut Lower, tree: view List<ast.AstNode>, node: Int, result: Int) {
   let ty = expression_type(l, node)
+  l.texting = l.texted
   let v = expression(l, tree, node)
+  l.texting = false
   // an arm that only stops (`panic(..)`) gives the match no value
   if ty == "nothing" { return }
-  if is_scalar(ty) || l.texting {
+  if is_scalar(ty) || l.texted {
     copy(l, result, v)
     return
   }
@@ -10532,6 +10544,7 @@ fn main() {
     forwarded: List<Int>.new(),
     choosing: -1,
     texting: false,
+    texted: false,
     owned: List<Owned>.new(),
     flags: List<Int>.new(),
     capture_flags: List<Int>.new(),

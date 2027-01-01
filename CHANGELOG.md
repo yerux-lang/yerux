@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## 3.17.0
 
+- `String.from(if c { "a" } else { "b" })` no longer crashes when `c`, an `else if` or a statement of a branch uses a
+  String of its own, as a literal given to a `view String` parameter: it was lowered as a Text, and the program ended
+  with a segmentation fault.
 - **Android** (experimental): `yerux build --target android-arm64` writes the shared library of an application. It
   exports `ANativeActivity_onCreate`, which runs `main` on a thread of its own; `extern` functions are imports of the
   library, threads and callbacks work, and `android_create` is where a program sets the callbacks of its activity. What

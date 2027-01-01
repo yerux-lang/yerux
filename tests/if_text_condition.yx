@@ -1,0 +1,67 @@
+// mode: run
+// `String.from` of an `if` that chooses between literals: only the value a branch gives is a Text. What is evaluated
+// on the way there, in a condition or before the value, has Strings of its own: a literal lent to a `view String`
+// there was lowered as a Text, and the program ended with a segmentation fault.
+const NAMED: String = "view"
+
+struct Entry { file: String, open: Bool, pid: Int }
+struct Machines { list: List<Entry>, jobs: List<String> }
+
+fn is(word: view String, other: view String) -> Bool { return word.eq(other) }
+
+impl Machines {
+  fn doing(view self, file: view String, action: view String) -> Bool {
+    for i in 0..self.jobs.len() {
+      if self.jobs.at(i).eq(file) && action.len() > 0 { return true }
+    }
+    return false
+  }
+
+  fn commands(view self, at: Int) -> List<String> {
+    var found = List<String>.new()
+    let e = self.list.at(at)
+    if e.pid > 0 {
+      found.push(String.from(if self.doing(e.file, "view") || e.open { "close-view" } else { "view" }))
+      found.push(String.from(if self.doing(e.file, "apps") && e.open { "close-apps" } else { "apps" }))
+      found.push(String.from(if e.open || self.doing(e.file, "stop") { "starting" } else { "stop" }))
+    }
+    return move found
+  }
+}
+
+fn main() {
+  var list = List<Entry>.new()
+  list.push(Entry { file: String.from("machines/debian.toml"), open: false, pid: 5 })
+  list.push(Entry { file: String.from("machines/windows.toml"), open: true, pid: 7 })
+  var jobs = List<String>.new()
+  jobs.push(String.from("machines/debian.toml"))
+  let all = Machines { list: move list, jobs: move jobs }
+  for round in 0..3 {
+    let commands = all.commands(round % 2)
+    print("{commands}")
+  }
+
+  let one = String.from(if is("a", "a") { "yes" } else { "no" })
+  print(one)
+  let chain = String.from(if is("a", "b") { "first" } else if is("b", "b") { "second" } else { "third" })
+  print(chain)
+  let constant = String.from(if is(NAMED, "view") { "named" } else { "other" })
+  print(constant)
+  let before = String.from(if is("x", "x") {
+    let seen = is("seen", "seen")
+    assert(seen)
+    "after a statement"
+  } else { "no" })
+  print(before)
+  let nested = String.from(if is("p", "p") {
+    if is("q", "r") { "inner yes" } else { "inner no" }
+  } else { "outer no" })
+  print(nested)
+  var kept = List<String>.new()
+  for i in 0..3 {
+    kept.push(String.from(if is("k", "k") && i > 0 || is("never", "no") { "later" } else { "first" }))
+  }
+  print("{kept}")
+  let picked = String.from(if (match is("m", "m") { true => is("n", "n"), false => false }) { "both" } else { "not" })
+  print(picked)
+}
