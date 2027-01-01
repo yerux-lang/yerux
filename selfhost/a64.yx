@@ -2415,6 +2415,7 @@ fn android_libraries(p: view ir.Program) -> List<String> {
   var out = List<String>.new()
   out.push(String.from("liblog.so"))
   out.push(String.from("libc.so"))
+  out.push(String.from("libandroid.so"))
   for lib in p.links {
     if elf_linux.windows_library(lib) { continue }
     var name = String.from(lib)
@@ -2431,8 +2432,8 @@ fn android_libraries(p: view ir.Program) -> List<String> {
 
 const LINE: Int = 4000 // the system cuts a longer entry
 // The library's own state, past the import slots: the length of each pending line (stdout, stderr), the two lines
-// and their zeros, the lock of the log, whether `main` is running, the attributes of the program's threads, and the
-// environment block with its two strings.
+// and their zeros, the lock of the log, whether `main` is running, the attributes of the program's threads, the
+// environment block with its two strings, and the last activity created.
 const LIBRARY_STATE: Int = DATA + GOT + 65536
 const LOG_LENGTHS: Int = LIBRARY_STATE
 const LOG_LINES: Int = LOG_LENGTHS + 16
@@ -2443,7 +2444,8 @@ const ENVIRONMENT: Int = THREAD_ATTRIBUTES + 64
 const PATH_BYTES: Int = 1024
 const ENV_HOME: Int = ENVIRONMENT + 64
 const ENV_TMPDIR: Int = ENV_HOME + PATH_BYTES
-const LIBRARY_BYTES: Int = ENV_TMPDIR + PATH_BYTES - LIBRARY_STATE
+const ACTIVITY: Int = ENV_TMPDIR + PATH_BYTES
+const LIBRARY_BYTES: Int = ACTIVITY + 8 - LIBRARY_STATE
 // the imports of the library that follow the externs of the program, in this order
 const LOG_WRITE: Int = 0
 const PTHREAD_CREATE: Int = 1
@@ -2451,6 +2453,7 @@ const PTHREAD_JOIN: Int = 2
 const ATTR_INIT: Int = 3
 const ATTR_STACK: Int = 4
 const PTHREAD_DETACH: Int = 5
+const ACTIVITY_FINISH: Int = 6
 const APP_STACK: Int = 8388608 // bionic gives a thread 1 MiB; a Linux program counts on 8
 
 fn compare(code: mut List<Int>, reg: Int, value: Int) { code.push(0xf100001f + value * 1024 + reg * 32) }
@@ -2532,9 +2535,11 @@ fn log_registers(code: mut List<Int>, save: Bool) {
   }
 }
 
-// Stands for every system call of the library: a write to stdout or stderr becomes lines of the log, an exit sends
-// what is pending first and ends the whole process, anything else is made as it is.
-fn log_layer(a: mut Asm, layer: Int, flush: Int, send: Int, lock: Int, unlock: Int) {
+// Stands for every system call of the library: a write to stdout or stderr becomes lines of the log, anything else
+// is made as it is. An exit (a panic, `env.exit`) sends what is pending, closes the activity and gives the system a
+// second to take note before the whole process ends: an activity whose process just dies is created again, and a panic
+// at start would repeat.
+fn log_layer(a: mut Asm, layer: Int, flush: Int, send: Int, lock: Int, unlock: Int, imports: Int) {
   let pass = label(a)
   let exit = label(a)
   let next = label(a)
@@ -2582,6 +2587,22 @@ fn log_layer(a: mut Asm, layer: Int, flush: Int, send: Int, lock: Int, unlock: I
   a.code.push(0xd65f03c0)
   bind(a, exit)
   call(a, flush)
+  let gone = label(a)
+  data_address(a, 9, ACTIVITY)
+  load_from(a.code, 0, 9, 0)
+  compare_zero(a.code, 0)
+  jump_if(a, 0, gone)
+  call_import(a, imports + ACTIVITY_FINISH)
+  adjust_stack(a.code, 16, 0xd10003ff)
+  a.code.push(movz(9, 1))
+  store(a.code, 9, 0) // { 1 second, 0 nanoseconds }
+  store_at(a.code, 31, 31, 1)
+  a.code.push(0x910003e0) // mov x0, sp
+  a.code.push(movz(1, 0))
+  a.code.push(movz(8, 101)) // nanosleep
+  a.code.push(0xd4000001)
+  adjust_stack(a.code, 16, 0x910003ff)
+  bind(a, gone)
   log_registers(a.code, false)
   a.code.push(movz(8, 94)) // exit_group: a lone thread must not leave the application hanging
   a.code.push(0xd4000001)
@@ -2614,7 +2635,7 @@ fn route_system_calls(a: mut Asm, flush: Int, slot: Int) {
   let tag = data_string(a, text)
   let lock = label(a)
   let unlock = label(a)
-  log_layer(a, layer, flush, send, lock, unlock)
+  log_layer(a, layer, flush, send, lock, unlock, slot)
   log_flush(a, flush, send, lock, unlock)
   log_send(a, send, tag, slot + LOG_WRITE)
   runtime_lock(a, lock, unlock, LOG_LOCK)
@@ -2666,6 +2687,8 @@ fn library_entry(a: mut Asm, body: Int, imports: Int) {
   a.code.push(0xa9bf7bfd) // stp x29, x30, [sp, #-16]!
   adjust_stack(a.code, 32, 0xd10003ff)
   store(a.code, 0, 0) // the activity
+  data_address(a, 9, ACTIVITY)
+  store_at(a.code, 0, 9, 0)
   data_address(a, 9, RUNNING)
   ldar(a.code, 10, 9)
   compare_zero(a.code, 10)
@@ -2919,7 +2942,7 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
   if library {
     for name in p.externs { imports.push(String.from(name)) }
     for name in ["__android_log_write", "pthread_create", "pthread_join", "pthread_attr_init",
-        "pthread_attr_setstacksize", "pthread_detach"] {
+        "pthread_attr_setstacksize", "pthread_detach", "ANativeActivity_finish"] {
       imports.push(String.from(name))
     }
     needed = android_libraries(p)

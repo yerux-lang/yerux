@@ -6,7 +6,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 - `yerux build --target android-arm64` (experimental) writes the shared library of an Android application: it exports
   `ANativeActivity_onCreate`, which runs `main`, and what it prints goes to `logcat`.
-  `extern` functions are imports of the library, `main` runs on a thread of its own and may start others. `tools/android_apk.sh` packages it
+  `extern` functions are imports of the library, `main` runs on a thread of its own and may start others,
+  and a panic closes the application once. `tools/android_apk.sh` packages it
   ([DESIGN-ANDROID](docs/DESIGN-ANDROID.md)).
 - Static `--target aarch64` executables have a section table. Without one the loader that runs arm64 programs on x86-64
   Android refused them (`unsupported e_shentsize`).

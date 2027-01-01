@@ -153,6 +153,7 @@ NDK (`dlopen`, call twice): the output is the program's, the calls return, a pan
 | Signals | None installed and no signal stack replaced: they belong to the Java runtime. A stack overflow is the system's crash, without a Yerux message |
 | Directory and environment | The working directory, `HOME` and `TMPDIR` are the application's private files directory; there are no other variables and no arguments. `/tmp` and `/usr/share/zoneinfo` do not exist |
 | End | `main` returning leaves the application open. It runs again only if the system creates an activity after it has returned |
+| Panic and `env.exit` | The lines are logged, the activity is closed (`ANativeActivity_finish`, from `libandroid.so`), and a second later the process ends. Without that the system created the activity again and a panic at start repeated about a dozen times. A crash by a signal (stack overflow) is still the system's to handle |
 
 Checked on the emulator: a program that takes eight seconds opens at once; eight threads, deep recursion, a relative
 file written and read back through `HOME`, and a recovered panic work inside the application.
@@ -173,7 +174,7 @@ Each phase ends with something that either passes or does not.
 | **4. Text** | Java activity with `InputConnection`, keyboard show and hide, clipboard | Typing with accents and composition into a field; the field stays above the keyboard |
 | **5. Supported** | Saved state, physical device, speed, CI job, documentation | The phase 3 and 4 checks on a real phone and in CI |
 
-**Next step:** phase 2. Phase 0 and the first part of phase 1 are done (see above).
+**Next step:** the lifecycle callbacks of phase 2, which wait for the callbacks of the language. Imports and threads are in.
 
 Phases 1 and 2 are compiler work and the bulk of the uncertainty; 3 and 4 are mostly Yonder.
 

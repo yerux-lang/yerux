@@ -11,7 +11,7 @@ import sys
 PAGE = 16384
 # what every library imports for itself, after the externs of the program
 RUNTIME = ["__android_log_write", "pthread_create", "pthread_join", "pthread_attr_init", "pthread_attr_setstacksize",
-           "pthread_detach"]
+           "pthread_detach", "ANativeActivity_finish"]
 
 
 def fail(message):
@@ -101,11 +101,17 @@ def run(data, loads, entry, imports):
         mu.mem_write(base + address, data[offset:offset + size])
     mu.mem_map(stack, 0x800000)
     mu.mem_map(host, 0x1000)
+    # the activity the system would pass: only its internalDataPath, the fifth word, is read
+    activity = host + 0x1000
+    mu.mem_map(activity, 0x1000)
+    mu.mem_write(activity + 32, struct.pack("<Q", activity + 0x100))
+    mu.mem_write(activity + 0x100, b"/data/user/0/app/files\0")
     for i, slot in enumerate(imports):
         # each import is a `ret` that the hook below recognises
         mu.mem_write(host + 4 * i, struct.pack("<I", 0xD65F03C0))
         mu.mem_write(base + slot, struct.pack("<Q", host + 4 * i))
     out, logged, status, top = [], [], [None], [heap]
+    finished, directory, slept = [], [], []
     names = list(imports.values())
     # threads run to their end when they are started: `resume` is where their return goes
     resume, returns = host + 0xF00, []
@@ -126,6 +132,10 @@ def run(data, loads, entry, imports):
             mu.reg_write(A.UC_ARM64_REG_X0, argument)
             mu.reg_write(A.UC_ARM64_REG_LR, resume)
             mu.reg_write(A.UC_ARM64_REG_PC, body)
+        elif names[i] == "ANativeActivity_finish":
+            if mu.reg_read(A.UC_ARM64_REG_X0) != activity:
+                fail("finish of something that is not the activity")
+            finished.append(True)
         elif names[i].startswith("pthread_"):
             mu.reg_write(A.UC_ARM64_REG_X0, 0)
         elif names[i] == "__android_log_write":
@@ -150,6 +160,10 @@ def run(data, loads, entry, imports):
         elif number in (93, 94):
             status[0] = x[0]
             mu.emu_stop()
+        elif number == 49:
+            directory.append(bytes(mu.mem_read(x[0], 100)).split(b"\0")[0])
+        elif number == 101:
+            slept.append(True)
         elif number not in (215, 226, 98):
             fail("system call %d" % number)
         mu.reg_write(A.UC_ARM64_REG_X0, result)
@@ -162,6 +176,7 @@ def run(data, loads, entry, imports):
             [getattr(A, "UC_ARM64_REG_D%d" % i) for i in range(8, 16)]
     for i, register in enumerate(saved):
         mu.reg_write(register, 0x1111 * (i + 1))
+    mu.reg_write(A.UC_ARM64_REG_X0, activity)
     mu.reg_write(A.UC_ARM64_REG_CPACR_EL1, 0x300000)
     mu.reg_write(A.UC_ARM64_REG_SP, stack + 0x7FF000)
     mu.reg_write(A.UC_ARM64_REG_LR, back)
@@ -177,6 +192,12 @@ def run(data, loads, entry, imports):
                 fail("a callee-saved register was not restored")
         if mu.reg_read(A.UC_ARM64_REG_SP) != stack + 0x7FF000:
             fail("the stack pointer was not restored")
+    if directory != [b"/data/user/0/app/files"]:
+        fail("working directory %s" % directory)
+    if status[0] is None and (finished or slept):
+        fail("the activity closed although the program returned")
+    if status[0] is not None and not (finished and slept):
+        fail("the process ends without closing the activity")
     return out, logged, status[0]
 
 
@@ -196,7 +217,7 @@ def main():
         print("needed: " + " ".join(needed))
         print("imports: " + " ".join(imports.values()))
         return
-    if list(imports.values()) != RUNTIME or needed != ["liblog.so", "libc.so"]:
+    if list(imports.values()) != RUNTIME or needed != ["liblog.so", "libc.so", "libandroid.so"]:
         fail("imports %s from %s" % (list(imports.values()), needed))
     try:
         import unicorn  # noqa: F401
