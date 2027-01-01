@@ -1,0 +1,41 @@
+// Built with `--target android-arm64` by tests/android_lib.sh: position independent code of every kind runs wherever
+// the library is loaded (texts, closures, trait objects, a global table, floats, the heap).
+import std.env
+
+trait Shape {
+  fn area(view self) -> Int
+}
+
+struct Square { side: Int }
+
+impl Shape for Square {
+  fn area(view self) -> Int { return self.side * self.side }
+}
+
+fn apply(f: view fn(Int) -> Int, x: Int) -> Int { return f(x) }
+
+fn double(x: Int) -> Int { return x * 2 }
+
+fn main() {
+  print("hello from a library")
+  let shapes = [4, 5]
+  var total = 0
+  for side in shapes {
+    let shape: Box<dyn Shape> = Box<dyn Shape>.new(Square { side: side })
+    total = total + shape.area()
+  }
+  print(total)
+  print(apply(double, 21))
+  let k = 100
+  print(apply(|x: Int| x + k, 1))
+  var words = List<String>.new()
+  for i in 0..500 { words.push("word {i}") }
+  print(words.at(499))
+  var f = 1.5
+  f = f * 3.0
+  print("{f}")
+  print(env.args().len())
+  print(env.get_or("HOME", "no environment"))
+  let at = words.len()
+  print(words.at(at))
+}

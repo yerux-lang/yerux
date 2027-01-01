@@ -1,6 +1,6 @@
 // Linux AArch64 emitter for the shared IR (plan: docs/plan-2.0/backend-runtime.md, B3). Stack slots hold the IR virtual registers.
 //
-//   a64 FILE.ir -o BIN
+//   a64 FILE.ir -o BIN [--dwarf|--macos|--macos-symbols|--android]
 //
 // FILE.ir is the textual IR read by selfhost/ir.yx; BIN is a static ELF. Mirrors src/a64.rs.
 // Not covered: register allocation (every vreg lives in a stack slot) and anything the encoder does not know:
@@ -11,6 +11,7 @@ import std.io
 import std.text
 import ir
 import backend.dwarf
+import backend.elf_android
 import backend.elf_linux
 import backend.macho
 
@@ -96,6 +97,8 @@ struct Asm {
   detach: Int,
   // --macos: position independent code over libSystem (backend/macho.yx)
   macos: Bool,
+  // code that runs wherever it is loaded (macOS and the Android library): addresses are taken relative to it
+  pic: Bool,
   // whether the function being emitted belongs to the library
   lib: Bool,
   // Linux: whether another thread may exist that could wake a sleeper
@@ -352,7 +355,7 @@ fn address(a: mut Asm, reg: Int, offset: Int) { reserve_address(a, reg, offset, 
 
 // reg = the address `value` of the writable data segment
 fn data_address(a: mut Asm, reg: Int, value: Int) {
-  if !a.macos {
+  if !a.pic {
     constant(a.code, reg, value)
     return
   }
@@ -2405,15 +2408,43 @@ fn may_spawn(p: view ir.Program, reached: view List<Bool>) -> Bool {
   return false
 }
 
-fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, named: Bool, deep_stack: Bool) -> List<UInt8> {
+// `ANativeActivity_onCreate`: the system calls it on its own thread, by the C convention. It keeps the registers the
+// caller owns (x19 to x30, d8 to d15), gives the runtime the context of a main thread and an empty argument and
+// environment block, and runs `main`.
+fn library_entry(a: mut Asm, main: Int) {
+  var empty = a.data.len()
+  while empty % 8 != 0 {
+    a.data.push(0.to_uint8())
+    empty = empty + 1
+  }
+  le(a.data, 0, 32) // argc, the end of the arguments, of the environment and of the auxiliary vector
+  adjust_stack(a.code, 160, 0xd10003ff)
+  for i in 0..12 { store(a.code, 19 + i, i) }
+  for i in 0..8 { store_float(a.code, 8 + i, 12 + i) }
+  data_address(a, 0, DATA)
+  address(a, 1, empty)
+  store_at(a.code, 1, 0, 0)
+  data_address(a, 19, THREAD_CONTEXT)
+  call(a, main)
+  for i in 0..8 { load_float(a.code, 8 + i, 12 + i) }
+  for i in 0..12 { load(a.code, 19 + i, i) }
+  adjust_stack(a.code, 160, 0x910003ff)
+  a.code.push(0xd65f03c0) // ret
+}
+
+fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, named: Bool, deep_stack: Bool,
+    library: Bool) -> List<UInt8> {
   if macos && p.externs.len() > macho.MAX_EXTERNS { unsupported("on macOS: so many extern functions") }
-  // on macOS every executable is bound by the system loader: the Linux dynamic image is not involved
-  let dynamic = p.externs.len() > 0 && !macos
-  let headers = if dynamic { DYNAMIC_HEADERS } else { HEADERS }
   let reached = reachable(p)
   // a callback may arrive on any thread: the program is built as one with threads
   let callbacks = has_callbacks(p, reached)
   let threaded = has_workers(p) || callbacks
+  if library && callbacks { unsupported("in an Android library: callbacks") }
+  if library && p.externs.len() > 0 { unsupported("in an Android library: extern functions") }
+  if library && threaded { unsupported("in an Android library: threads") }
+  // on macOS every executable is bound by the system loader: the Linux dynamic image is not involved
+  let dynamic = p.externs.len() > 0 && !macos
+  let headers = if library { elf_android.HEADERS } else if dynamic { DYNAMIC_HEADERS } else { HEADERS }
   let pthreads = if dynamic && threaded { p.externs.len() } else { -1 }
   if p.functions.at(p.main).params != 0 { unsupported("main with parameters") }
   var a = Asm {
@@ -2427,7 +2458,7 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
     key_create: if callbacks { extern_named(p, String.from("pthread_key_create")) } else { -1 },
     key_get: if callbacks { extern_named(p, String.from("pthread_getspecific")) } else { -1 },
     key_set: if callbacks { extern_named(p, String.from("pthread_setspecific")) } else { -1 },
-    debug: debug && !dynamic, debug_funcs: List<dwarf.Function>.new(), macos: macos, lib: false, spawns: may_spawn(p, reached) || callbacks, quiet: false,
+    debug: debug && !dynamic, debug_funcs: List<dwarf.Function>.new(), macos: macos, pic: macos || library, lib: false, spawns: may_spawn(p, reached) || callbacks, quiet: false,
   }
   if catches_panics(p) { a.sink = label(a) }
   a.data.push(10.to_uint8()) // newline
@@ -2460,46 +2491,53 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
   a.print_unlock = label(a)
   a.heap_lock = label(a)
   a.heap_unlock = label(a)
-  if pthreads >= 0 { mov(a.code, 5, 0) } // loader finalizer
-  if macos {
-    macho.entry_block(a.code)
-    svc(a.code, macho.SYNC_INIT)
-    data_address(a, 0, DATA + GOT)
-    svc(a.code, macho.GUARD_MAIN)
-  }
-  data_address(a, 0, DATA)
-  a.code.push(0x910003e1) // mov x1, sp (kernel argument and environment block)
-  a.code.push(0xf9000001) // str x1, [x0]
-  if pthreads >= 0 {
-    let libc_main = label(a)
-    reserve_address(a, 0, libc_main, true)
-    load(a.code, 1, 0) // argc
-    a.code.push(0x910023e2) // add x2, sp, #8 (argv)
-    a.code.push(movz(3, 0)) // legacy init
-    a.code.push(movz(4, 0)) // legacy fini
-    a.code.push(0x910003e6) // mov x6, sp (stack end)
-    call_import(a.code, pthreads)
-    emit_exit(a.code, 127)
-    bind(a, libc_main)
-    save_c_frame(a.code)
-    if stage_stack {
-      store(a.code, 20, 3)
-      a.code.push(0x910003f4) // mov x20, sp
+  var handler = -1
+  var entry_size = 0
+  if library {
+    library_entry(a, a.functions.at(p.main))
+    entry_size = a.code.len() * 4
+  } else {
+    if pthreads >= 0 { mov(a.code, 5, 0) } // loader finalizer
+    if macos {
+      macho.entry_block(a.code)
+      svc(a.code, macho.SYNC_INIT)
+      data_address(a, 0, DATA + GOT)
+      svc(a.code, macho.GUARD_MAIN)
     }
-  }
-  if stage_stack { map_stage_stack(a) }
-  data_address(a, 19, THREAD_CONTEXT)
-  let handler = if macos { -1 } else { label(a) }
-  if !macos { guard_stack(a, handler) }
-  if callbacks { callback_setup(a) }
-  call(a, a.functions.at(p.main))
-  if pthreads >= 0 {
-    if stage_stack {
-      a.code.push(0x9100029f) // mov sp, x20
-      load(a.code, 20, 3)
+    data_address(a, 0, DATA)
+    a.code.push(0x910003e1) // mov x1, sp (kernel argument and environment block)
+    a.code.push(0xf9000001) // str x1, [x0]
+    if pthreads >= 0 {
+      let libc_main = label(a)
+      reserve_address(a, 0, libc_main, true)
+      load(a.code, 1, 0) // argc
+      a.code.push(0x910023e2) // add x2, sp, #8 (argv)
+      a.code.push(movz(3, 0)) // legacy init
+      a.code.push(movz(4, 0)) // legacy fini
+      a.code.push(0x910003e6) // mov x6, sp (stack end)
+      call_import(a.code, pthreads)
+      emit_exit(a.code, 127)
+      bind(a, libc_main)
+      save_c_frame(a.code)
+      if stage_stack {
+        store(a.code, 20, 3)
+        a.code.push(0x910003f4) // mov x20, sp
+      }
     }
-    return_to_c(a.code)
-  } else { emit_exit(a.code, 0) }
+    if stage_stack { map_stage_stack(a) }
+    data_address(a, 19, THREAD_CONTEXT)
+    handler = if macos { -1 } else { label(a) }
+    if !macos { guard_stack(a, handler) }
+    if callbacks { callback_setup(a) }
+    call(a, a.functions.at(p.main))
+    if pthreads >= 0 {
+      if stage_stack {
+        a.code.push(0x9100029f) // mov sp, x20
+        load(a.code, 20, 3)
+      }
+      return_to_c(a.code)
+    } else { emit_exit(a.code, 0) }
+  }
   for i in 0..p.functions.len() {
     a.quiet = !a.spawns && reached.at(i)
     function(a, p, i)
@@ -2510,7 +2548,7 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
   // the runtime's own panics have no line: not that of the last function's caller
   if !macos { a.lib = false }
   runtime_threads(a, p)
-  if !macos { stack_handler(a, handler) }
+  if handler >= 0 { stack_handler(a, handler) }
   if callbacks {
     callback_routines(a)
     for i in 0..p.functions.len() {
@@ -2569,6 +2607,16 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
     data_base = places.data
     globals_base = places.globals
   }
+  var imports = List<String>.new()
+  var needed = List<String>.new()
+  let export = String.from("ANativeActivity_onCreate")
+  let soname = String.from("libyerux.so")
+  var place = elf_android.layout(a.code.len(), a.data.len(), export, soname, imports, needed)
+  if library {
+    code_base = place.code
+    data_base = place.data
+    globals_base = place.globals
+  }
   for t in 0..p.vtables.len() {
     let table = p.vtables.at(t)
     let start = a.vtables.at(t)
@@ -2583,12 +2631,12 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
       }
     }
   }
-  if !macos && data_base + a.data.len() >= DATA { unsupported("image overlaps the writable segment") }
+  if !a.pic && data_base + a.data.len() >= DATA { unsupported("image overlaps the writable segment") }
   for fix in a.addresses {
     var value = data_base + fix.offset
     if fix.code { value = code_base + a.labels.at(fix.offset) * 4 }
     if fix.global { value = globals_base + fix.offset }
-    if macos {
+    if a.pic {
       macho.address_pair(a.code, fix.instruction, fix.reg, code_base + fix.instruction * 4, value)
       continue
     }
@@ -2611,6 +2659,10 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
     let stack = if deep_stack { 805306368 } else { 0 } // 768 MiB, as on Linux (map_stage_stack)
     return macho.image(a.code, a.data, GOT + macho.GUARD_BYTES, p.externs, p.links, names, starts, stack, uncalled_externs(p))
   }
+  if library {
+    return elf_android.image(place, a.code, a.data, export, entry_size, soname, imports, needed, globals_base + GOT,
+      GOT + 8 * imports.len())
+  }
   // bound by the GNU loader, which Android does not have: left as it was
   if dynamic { return dynamic_image(p, a.code, a.data, pthreads >= 0) }
   var out = image(a.code, a.data)
@@ -2625,7 +2677,10 @@ fn main() {
   let symbols = args.len() == 5 && args.at(4) == "--dwarf"
   let named = args.len() == 5 && args.at(4) == "--macos-symbols"
   let macos = named || (args.len() == 5 && args.at(4) == "--macos")
-  if (args.len() != 4 && !symbols && !macos) || args.at(2) != "-o" { die("usage: a64 FILE.ir -o BIN [--dwarf|--macos|--macos-symbols]", 2) }
+  let library = args.len() == 5 && args.at(4) == "--android"
+  if (args.len() != 4 && !symbols && !macos && !library) || args.at(2) != "-o" {
+    die("usage: a64 FILE.ir -o BIN [--dwarf|--macos|--macos-symbols|--android]", 2)
+  }
   var program = ir.empty()
   match fs.read_to_string(args.at(1)) {
     Err(error) => { die(error.message, 2) }
@@ -2639,7 +2694,8 @@ fn main() {
   }
   let stage_stack = env.get("YERUX_SELFHOST_STAGE_STACK").unwrap_or(String.new()).eq("1")
   // Linux maps that stack when the program starts; a macOS image declares it
-  let bytes = generate(program, stage_stack && !macos, symbols, macos, named, stage_stack && macos)
+  let bytes = generate(program, stage_stack && !macos && !library, symbols, macos, named, stage_stack && macos,
+    library)
   match fs.write_bytes(args.at(3), bytes) {
     Err(error) => { die(error.message, 2) }
     Ok(_) => {}

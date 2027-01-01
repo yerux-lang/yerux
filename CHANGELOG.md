@@ -4,6 +4,9 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux build --target android-arm64` (experimental) writes the shared library of an Android application: it exports
+  `ANativeActivity_onCreate`, which runs `main`. `tools/android_apk.sh` packages it
+  ([DESIGN-ANDROID](docs/DESIGN-ANDROID.md)).
 - Static `--target aarch64` executables have a section table. Without one the loader that runs arm64 programs on x86-64
   Android refused them (`unsupported e_shentsize`).
 - A `const` can be a fixed-size array (`const T: [Int; 3] = [1, 2, 3]`, `[v; N]`, nested arrays) of integers,

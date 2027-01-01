@@ -1,0 +1,214 @@
+// The AArch64 shared library Android loads (docs/DESIGN-ANDROID.md): position independent, one exported function, a
+// read and execute segment (code, constants, symbols) and a writable one 16 KiB further (the dynamic table, then the
+// zeroed globals). The system loader insists on a section table that agrees with the dynamic table.
+
+// the code starts after the ELF header and four program headers
+pub const HEADERS: Int = 288
+const PAGE: Int = 16384
+
+/// Where the parts go, as virtual addresses from the start of the library, which are also file offsets up to the
+/// writable segment. `globals` is the address the emitter's data segment offsets are relative to.
+pub struct Layout {
+  code: Int,
+  data: Int,
+  symbols: Int,
+  names: Int,
+  hash: Int,
+  relocations: Int,
+  end: Int,
+  dynamic: Int,
+  dynamic_size: Int,
+  globals: Int,
+}
+
+fn le(out: mut List<UInt8>, value: Int, size: Int) {
+  var rest = value
+  for _i in 0..size {
+    var low = rest % 256
+    if low < 0 { low = low + 256 }
+    out.push(low.to_uint8())
+    rest = (rest - low) / 256
+  }
+}
+
+fn patch(out: mut List<UInt8>, at: Int, value: Int, size: Int) {
+  var rest = value
+  for i in 0..size {
+    out.set(at + i, (rest % 256).to_uint8())
+    rest = rest / 256
+  }
+}
+
+fn align(x: Int, to: Int) -> Int { return (x + to - 1) / to * to }
+
+fn pad(out: mut List<UInt8>, to: Int) {
+  while out.len() < to { out.push(0.to_uint8()) }
+}
+
+fn add_name(table: mut List<UInt8>, name: view String) -> Int {
+  let at = table.len()
+  for i in 0..name.len() { table.push(name.byte(i).to_uint8()) }
+  table.push(0.to_uint8())
+  return at
+}
+
+// the names of the dynamic table: the exported function, the imports, the library itself and what it needs
+fn dynamic_names(export: view String, soname: view String, imports: view List<String>,
+    needed: view List<String>) -> List<UInt8> {
+  var names = List<UInt8>.new()
+  names.push(0.to_uint8())
+  let _export = add_name(names, export)
+  for name in imports { let _import = add_name(names, name) }
+  let _soname = add_name(names, soname)
+  for name in needed { let _needed = add_name(names, name) }
+  return move names
+}
+
+/// The layout of a library with `words` instructions and `data` bytes of constants.
+pub fn layout(words: Int, data: Int, export: view String, soname: view String, imports: view List<String>,
+    needed: view List<String>) -> Layout {
+  let code = HEADERS
+  let constants = code + 4 * words
+  let count = 2 + imports.len()
+  let symbols = align(constants + data, 8)
+  let names = symbols + 24 * count
+  let hash = align(names + dynamic_names(export, soname, imports, needed).len(), 8)
+  let relocations = align(hash + 4 * (3 + count), 8)
+  let end = relocations + 24 * imports.len()
+  let dynamic = align(end, PAGE)
+  // SONAME, HASH, STRTAB, SYMTAB, STRSZ, SYMENT, RELA, RELASZ, RELAENT, NULL and one NEEDED each
+  let dynamic_size = 16 * (10 + needed.len())
+  return Layout {
+    code: code, data: constants, symbols: symbols, names: names, hash: hash, relocations: relocations, end: end,
+    dynamic: dynamic, dynamic_size: dynamic_size, globals: align(dynamic + dynamic_size, 16),
+  }
+}
+
+fn program_header(out: mut List<UInt8>, kind: Int, flags: Int, offset: Int, size: Int, memory: Int, alignment: Int) {
+  le(out, kind, 4)
+  le(out, flags, 4)
+  le(out, offset, 8)
+  le(out, offset, 8) // virtual
+  le(out, offset, 8) // physical
+  le(out, size, 8)
+  le(out, memory, 8)
+  le(out, alignment, 8)
+}
+
+struct Section { name: Text, kind: Int, flags: Int, address: Int, size: Int, link: Int, info: Int, alignment: Int, entry: Int }
+
+/// The file. `export` is the function at the first instruction, `export_size` bytes long; import `i` is bound by the
+/// loader into the 8 bytes at `slots + 8 * i`; `globals` bytes of zeroed memory follow `at.globals`.
+pub fn image(at: view Layout, code: view List<Int>, data: view List<UInt8>, export: view String, export_size: Int,
+    soname: view String, imports: view List<String>, needed: view List<String>, slots: Int, globals: Int) -> List<UInt8> {
+  var out = List<UInt8>.new()
+  for byte in [127, 69, 76, 70, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0] { out.push(byte.to_uint8()) }
+  le(out, 3, 2)   // ET_DYN
+  le(out, 183, 2) // EM_AARCH64
+  le(out, 1, 4)
+  le(out, 0, 8)   // no entry point
+  le(out, 64, 8)
+  le(out, 0, 8)   // e_shoff, patched below
+  le(out, 0, 4)
+  le(out, 64, 2)
+  le(out, 56, 2)
+  le(out, 4, 2)
+  le(out, 64, 2)
+  le(out, 0, 4)   // e_shnum and e_shstrndx, patched below
+  let writable = at.globals + globals - at.dynamic
+  program_header(out, 1, 5, 0, at.end, at.end, PAGE)
+  program_header(out, 1, 6, at.dynamic, at.dynamic_size, writable, PAGE)
+  program_header(out, 2, 6, at.dynamic, at.dynamic_size, at.dynamic_size, 8)
+  program_header(out, 0x6474e551, 6, 0, 0, 0, 16) // PT_GNU_STACK, no execute
+  for word in code { le(out, word, 4) }
+  for byte in data { out.push(byte) }
+
+  // symbol 0 is reserved, 1 is the export, then the imports
+  let names = dynamic_names(export, soname, imports, needed)
+  var name = 1
+  pad(out, at.symbols)
+  le(out, 0, 24)
+  le(out, name, 4)
+  le(out, 0x12, 1) // global function
+  le(out, 0, 1)
+  le(out, 4, 2)    // in .text
+  le(out, at.code, 8)
+  le(out, export_size, 8)
+  name = name + export.len() + 1
+  for import_name in imports {
+    le(out, name, 4)
+    le(out, 0x12, 1)
+    le(out, 0, 19) // undefined
+    name = name + import_name.len() + 1
+  }
+  let soname_at = name
+  for byte in names { out.push(byte) }
+  // one bucket, whose chain runs down every symbol
+  let count = 2 + imports.len()
+  pad(out, at.hash)
+  le(out, 1, 4)
+  le(out, count, 4)
+  le(out, count - 1, 4)
+  le(out, 0, 4)
+  for i in 1..count { le(out, i - 1, 4) }
+  pad(out, at.relocations)
+  for i in 0..imports.len() {
+    le(out, slots + 8 * i, 8)
+    le(out, (i + 2) * 4294967296 + 1025, 8) // R_AARCH64_GLOB_DAT
+    le(out, 0, 8)
+  }
+
+  pad(out, at.dynamic)
+  var needed_at = soname_at + soname.len() + 1
+  for library in needed {
+    le(out, 1, 8)
+    le(out, needed_at, 8)
+    needed_at = needed_at + library.len() + 1
+  }
+  for pair in [[14, soname_at], [4, at.hash], [5, at.names], [6, at.symbols], [10, names.len()], [11, 24],
+      [7, at.relocations], [8, 24 * imports.len()], [9, 24], [0, 0]] {
+    le(out, pair[0], 8)
+    le(out, pair[1], 8)
+  }
+
+  // SHT_PROGBITS 1, SHT_STRTAB 3, SHT_RELA 4, SHT_HASH 5, SHT_DYNAMIC 6, SHT_NOBITS 8, SHT_DYNSYM 11
+  var sections = List<Section>.new()
+  sections.push(Section { name: ".dynsym", kind: 11, flags: 2, address: at.symbols, size: 24 * count, link: 2, info: 1, alignment: 8, entry: 24 })
+  sections.push(Section { name: ".dynstr", kind: 3, flags: 2, address: at.names, size: names.len(), link: 0, info: 0, alignment: 1, entry: 0 })
+  sections.push(Section { name: ".hash", kind: 5, flags: 2, address: at.hash, size: 4 * (3 + count), link: 1, info: 0, alignment: 8, entry: 4 })
+  sections.push(Section { name: ".text", kind: 1, flags: 6, address: at.code, size: at.data - at.code, link: 0, info: 0, alignment: 4, entry: 0 })
+  sections.push(Section { name: ".rodata", kind: 1, flags: 2, address: at.data, size: data.len(), link: 0, info: 0, alignment: 1, entry: 0 })
+  sections.push(Section { name: ".rela.dyn", kind: 4, flags: 2, address: at.relocations, size: 24 * imports.len(), link: 1, info: 0, alignment: 8, entry: 24 })
+  sections.push(Section { name: ".dynamic", kind: 6, flags: 3, address: at.dynamic, size: at.dynamic_size, link: 2, info: 0, alignment: 8, entry: 16 })
+  sections.push(Section { name: ".bss", kind: 8, flags: 3, address: at.globals, size: globals, link: 0, info: 0, alignment: 16, entry: 0 })
+  var strings = List<UInt8>.new()
+  strings.push(0.to_uint8())
+  var offsets = List<Int>.new()
+  for section in sections { offsets.push(add_name(strings, section.name)) }
+  offsets.push(add_name(strings, ".shstrtab"))
+  let strings_at = out.len()
+  sections.push(Section { name: ".shstrtab", kind: 3, flags: 0, address: 0, size: strings.len(), link: 0, info: 0, alignment: 1, entry: 0 })
+  for byte in strings { out.push(byte) }
+  pad(out, align(out.len(), 8))
+  patch(out, 40, out.len(), 8)
+  patch(out, 60, sections.len() + 1, 2)
+  patch(out, 62, sections.len(), 2)
+  le(out, 0, 64)
+  for i in 0..sections.len() {
+    let s = sections.at(i)
+    var offset = s.address
+    if s.kind == 8 { offset = strings_at }
+    if s.name == ".shstrtab" { offset = strings_at }
+    le(out, offsets.at(i), 4)
+    le(out, s.kind, 4)
+    le(out, s.flags, 8)
+    le(out, s.address, 8)
+    le(out, offset, 8)
+    le(out, s.size, 8)
+    le(out, s.link, 4)
+    le(out, s.info, 4)
+    le(out, s.alignment, 8)
+    le(out, s.entry, 8)
+  }
+  return move out
+}

@@ -117,6 +117,27 @@ tools/android_emu.sh tools/android_start.sh app.apk   # boots without a window, 
 
 Not covered: programs with `extern` functions, and anything inside an application process.
 
+## Phase 1: the library
+
+`yerux build app.yx --target android-arm64 -o libyerux.so` writes a position independent shared library
+(`selfhost/backend/elf_android.yx`): code and constants in one segment, the dynamic table and the globals in another,
+16 KiB apart, with a section table. It exports `ANativeActivity_onCreate`, which keeps the caller's registers, gives the
+runtime the context of a main thread and an empty argument and environment block, and runs `main`. No new syntax: the
+program is an ordinary one with a `main`.
+
+Checked by `tests/android_lib.sh` without a device (headers, exports through the hash table, and the export run by an
+emulator of the instructions at an arbitrary address), and on the Android emulator with a small loader built by the
+NDK (`dlopen`, call twice): the output is the program's, the calls return, a panic prints its line and ends with 101.
+
+Limits for now, each refused by the compiler or stated here:
+
+* `main` runs on the thread that calls the export and must return; the system stops an application that takes long.
+  It runs again each time the system creates the activity in the same process, with the heap as it was left.
+* No threads and no `extern` functions.
+* No stack overflow message: the signal handlers of the process belong to the Java runtime.
+* `env.args()` and the environment are empty; `env.exit` and a panic end the whole application.
+* Inside an application nothing reads standard output yet.
+
 ## Plan
 
 Each phase ends with something that either passes or does not.
