@@ -1,0 +1,15 @@
+// A closure lent to a callback (`extern "C" fn`, docs/DESIGN-CALLBACKS.md) for the time of a call the program makes,
+// so that what the system calls back meanwhile can work on the variables around the call.
+
+/// Runs `during` with the pointer that `call` takes to run `body`. The pointer is for callbacks made while `during`
+/// runs, on this thread: it means nothing once `lend` has returned.
+pub fn lend(body: view fn(Int), during: view fn(Ptr<UInt8>)) {
+  let address = __parallel_address(body)
+  unsafe { during(Ptr<UInt8>.from_addr(address)) }
+}
+
+/// Runs the closure behind a pointer of `lend`, with `value`. It needs `unsafe`: the pointer must be one `lend` gave,
+/// still lent, and the closure must not be running already.
+pub fn call(lent: Ptr<UInt8>, value: Int) {
+  unsafe { __parallel_call(lent.addr(), value) }
+}

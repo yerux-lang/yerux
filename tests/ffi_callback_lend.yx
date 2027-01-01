@@ -1,0 +1,38 @@
+// mode: run
+// `std.callback`: a callback works on the variables of the function whose call is running.
+import std.callback as callback
+
+link "libc.so.6"
+
+extern "C" {
+  fn qsort(base: Ptr<Ptr<UInt8>>, count: Int, size: Int, compare: Ptr<UInt8>)
+  fn pthread_create(thread: Ptr<Int>, attributes: Ptr<UInt8>, start: Ptr<UInt8>, argument: Ptr<UInt8>) -> Int32
+  fn pthread_join(thread: Int, result: Ptr<Int>) -> Int32
+}
+
+// the body of a thread the library starts, which it waits for
+extern "C" fn run(lent: Ptr<UInt8>) -> Int {
+  unsafe { callback.call(lent, 7) }
+  return 0
+}
+
+fn main() {
+  var seen = List<String>.new()
+  var total = 0
+  callback.lend(|value| {
+    seen.push("got {value}")
+    total = total + value
+  }, |lent| {
+    unsafe {
+      let first = run(lent)
+      let handle = Ptr<Int>.alloc(1)
+      let made = pthread_create(handle, Ptr<UInt8>.null(), run, lent)
+      assert_eq(made, 0)
+      let joined = pthread_join(handle.read(), Ptr<Int>.null())
+      assert_eq(joined, 0)
+      handle.free()
+    }
+  })
+  for line in seen { print(line) }
+  print(total)
+}

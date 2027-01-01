@@ -52,6 +52,19 @@ The compiler cannot check that the type in `from_raw` is the one of `into_raw`: 
 is not reentrant. A callback that runs while the same thread already holds the lock (a library that calls back from
 inside a call the program made under the lock) waits for itself: calls that can call back are made outside the lock.
 
+A callback that has to work on the variables of the function whose call is running, as a window that is resized while
+the system runs its own loop, is lent a closure with `std.callback`:
+
+```yerux
+callback.lend(|width| { redraw(width) }, |lent| {
+  // give `lent` to what will call back, make the call that calls back, take `lent` away
+})
+// in the callback:  unsafe { callback.call(lent, width) }
+```
+
+The pointer means nothing once `lend` returns, and the closure must not be running already: that is what the `unsafe` of
+`call` says.
+
 ## What happens on entry
 
 The address is not the function's code but a short entry the compiler writes for it:
@@ -86,8 +99,8 @@ handler stack of the runtime.
 Linux x86-64 and AArch64 (with glibc), macOS arm64 and x86-64, and the Android library (`--target android-arm64`).
 Windows refuses a program with callbacks and says so.
 
-What has run: Linux x86-64; AArch64 under QEMU; macOS arm64 under the stand-ins of `tests/macho_run.py`, for threads
-(they have no `qsort`). The macOS x86-64 code is only known to build: the CI job on a Mac is its first run.
+What has run: Linux x86-64; AArch64 under QEMU; macOS x86-64 on macOS 13.7.8 in a virtual machine; macOS arm64 under
+the stand-ins of `tests/macho_run.py`, for threads (they have no `qsort`).
 
 Android: the library calls one callback by its name, `android_create`, on the system's thread
 ([DESIGN-ANDROID](DESIGN-ANDROID.md)); the activity's own callbacks are ordinary ones that it sets.

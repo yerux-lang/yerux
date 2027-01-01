@@ -770,7 +770,7 @@ Rules that follow from the language and apply to the calls below:
 - Function arguments are `view fn(..)`: write the closure in place (`|x: view Int| -> Int { return x + 1 }`) or pass a variable holding a function; it may capture local variables.
 - Offsets are byte offsets and always on character boundaries.
 
-**Index** (all 45 modules of `stdlib/std/`; each one is a file of Yerux):
+**Index** (all 46 modules of `stdlib/std/`; each one is a file of Yerux):
 
 | Module | What | Detailed reference |
 |---|---|---|
@@ -797,6 +797,7 @@ Rules that follow from the language and apply to the calls below:
 | `std.config` | validated TOML file with typed getters and explicit environment-variable overrides | [STDLIB_IO.md](STDLIB_IO.md#stdconfig) |
 | `std.caps` | `Fs`/`Net`/`Process`/`Env` capability values: narrowed grants with runtime checks over fs/net/process/env | [CAPABILITIES.md](CAPABILITIES.md) |
 | `std.recover` | Experimental: `catch(body) -> Result<T, PanicInfo>`, a boundary that stops a panic | [SPEC.md](SPEC.md) 4.0 |
+| `std.callback` | Experimental: `lend` gives a callback (`extern "C" fn`) a closure for the time of a call, `call` runs it | [DESIGN-CALLBACKS.md](DESIGN-CALLBACKS.md) |
 | `std.sync` | `once()`, `barrier(n)`, `semaphore(n)` (coordination primitives) | [STDLIB_SYNC.md](STDLIB_SYNC.md) |
 | `std.log` | minimum-level logger with stdout/stderr sink, plus convenience functions to stderr | [STDLIB_IO.md](STDLIB_IO.md#stdlog) |
 | `std.kv` | persistent string/int/bool store in one file (atomic updates, single writer) | [STDLIB_KV.md](STDLIB_KV.md) |

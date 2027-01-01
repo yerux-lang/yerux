@@ -5706,6 +5706,11 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
       issue(types, "call to extern function '{n}' requires an unsafe block")
       note(types, "help: wrap the call in `unsafe {{ ... }}` after checking its pointer and lifetime requirements")
     }
+    // the pointer it takes runs as a closure, whatever it holds
+    if id < 0 && n == "std__callback__call" && !types.trusted && !inside_unsafe(tree, index) {
+      issue(types, "callback.call requires an unsafe block")
+      note(types, "why: the pointer must be one `callback.lend` gave, still lent")
+    }
     if id < 0 && (raw_arity(n) > 0 || n == "__thread_start" || n == "__thread_start_recover" || raw_helper(n)) {
       require_unsafe_intrinsic(types, tree, index, n)
     }
