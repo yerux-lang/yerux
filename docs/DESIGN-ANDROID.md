@@ -121,8 +121,9 @@ Not covered: programs with `extern` functions, and anything inside an applicatio
 
 `yerux build app.yx --target android-arm64 -o libyerux.so` writes a position independent shared library
 (`selfhost/backend/elf_android.yx`): code and constants in one segment, the dynamic table and the globals in another,
-16 KiB apart, with a section table. It exports `ANativeActivity_onCreate`, which keeps the caller's registers, gives the
-runtime the context of a main thread and an empty argument and environment block, and runs `main`. No new syntax: the
+16 KiB apart, with a section table. It exports `ANativeActivity_onCreate`, which
+starts `main` on a thread of its own with an 8 MiB stack and returns at once, so the system's thread is never kept
+waiting. No new syntax: the
 program is an ordinary one with a `main`.
 
 What the program writes to standard output and standard error goes to the log under the tag `yerux`, a line per entry
@@ -144,15 +145,20 @@ Checked by `tests/android_lib.sh` without a device (headers, exports through the
 emulator of the instructions at an arbitrary address), and on the Android emulator with a small loader built by the
 NDK (`dlopen`, call twice): the output is the program's, the calls return, a panic prints its line and ends with 101.
 
-Limits for now, each refused by the compiler or stated here:
+### What the runtime assumes about the process
 
-* `main` runs on the thread that calls the export and must return; the system stops an application that takes long.
-  It runs again each time the system creates the activity in the same process, with the heap as it was left.
-* No threads.
-* No stack overflow message: the signal handlers of the process belong to the Java runtime.
-* `env.args()` and the environment are empty; `env.exit` and a panic end the whole application.
-* A panic logs its lines and ends the process; the system then creates the activity again, and a panic that repeats
-  at start is repeated about a dozen times before the system gives up.
+| Subject | In an application |
+|---|---|
+| Threads | Those of Yerux are `pthread` threads with the same 8 MiB. The heap and output always take their locks |
+| Signals | None installed and no signal stack replaced: they belong to the Java runtime. A stack overflow is the system's crash, without a Yerux message |
+| Directory and environment | The working directory, `HOME` and `TMPDIR` are the application's private files directory; there are no other variables and no arguments. `/tmp` and `/usr/share/zoneinfo` do not exist |
+| End | `main` returning leaves the application open. It runs again only if the system creates an activity after it has returned |
+
+Checked on the emulator: a program that takes eight seconds opens at once; eight threads, deep recursion, a relative
+file written and read back through `HOME`, and a recovered panic work inside the application.
+
+Not yet: lifecycle callbacks (`main` is not told that the activity stopped or was destroyed), so a second activity of
+the same process while `main` runs gets nothing; permissions (a socket needs `INTERNET` in the manifest).
 
 ## Plan
 

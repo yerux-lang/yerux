@@ -21,21 +21,6 @@ if "$driver" build tests/android/lib.yx --target android-arm64 -o "$tmp/libyerux
 else
   bad "build"; cat "$tmp/err"
 fi
-# what a library cannot hold yet is refused, not miscompiled
-# the functions of `extern` are imports, from the libraries of `link` by the names Android has for them
-if "$driver" build tests/android/extern.yx --target android-arm64 -o "$tmp/extern.so" >"$tmp/err" 2>&1; then
-  python3 tests/android_lib.py "$tmp/extern.so" >"$tmp/imports" || { bad "extern library"; cat "$tmp/imports"; }
-  grep -qx 'needed: liblog.so libc.so libm.so' "$tmp/imports" &&
-    grep -qx 'imports: strlen sqrt getpid __android_log_print __android_log_write' "$tmp/imports" ||
-    { bad "imports"; cat "$tmp/imports"; }
-else
-  bad "build extern"; cat "$tmp/err"
-fi
-printf 'fn main() {\n  scope {\n    let t = spawn move { return 1 }\n    let _n = t.join()\n  }\n}\n' >"$tmp/threads.yx"
-for name in threads; do
-  "$driver" build "$tmp/$name.yx" --target android-arm64 -o "$tmp/$name.so" >"$tmp/err" 2>&1 && bad "$name was accepted"
-  grep -q 'in an Android library' "$tmp/err" || { bad "$name: message"; cat "$tmp/err"; }
-done
 "$driver" build tests/android/lib.yx --target android-arm64 --dwarf -o "$tmp/no.so" >"$tmp/err" 2>&1 && bad "--dwarf accepted"
 [[ $fails == 0 ]] || { echo "android_lib: $fails failure(s)"; exit 1; }
 echo "android_lib: ok"

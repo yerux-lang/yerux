@@ -37,6 +37,17 @@ fn main() {
   print("{f}")
   print(env.args().len())
   print(env.get_or("HOME", "no environment"))
+  scope {
+    let first = spawn move {
+      print("from a thread")
+      return 20
+    }
+    let second = spawn move { return 22 }
+    var sum = 0
+    match first.join() { Ok(n) => { sum = sum + n } Err(_) => { print("lost") } }
+    match second.join() { Ok(n) => { sum = sum + n } Err(_) => { print("lost") } }
+    print(sum)
+  }
   var long = String.from("")
   for i in 0..450 { long.push_str("0123456789") }
   print(long)

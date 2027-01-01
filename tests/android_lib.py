@@ -9,6 +9,9 @@ import struct
 import sys
 
 PAGE = 16384
+# what every library imports for itself, after the externs of the program
+RUNTIME = ["__android_log_write", "pthread_create", "pthread_join", "pthread_attr_init", "pthread_attr_setstacksize",
+           "pthread_detach"]
 
 
 def fail(message):
@@ -104,10 +107,28 @@ def run(data, loads, entry, imports):
         mu.mem_write(base + slot, struct.pack("<Q", host + 4 * i))
     out, logged, status, top = [], [], [None], [heap]
     names = list(imports.values())
+    # threads run to their end when they are started: `resume` is where their return goes
+    resume, returns = host + 0xF00, []
+    mu.mem_write(resume, struct.pack("<I", 0xD65F03C0))
 
     def code(_mu, address, _size, _user):
+        if address == resume:
+            mu.reg_write(A.UC_ARM64_REG_X0, 0)
+            mu.reg_write(A.UC_ARM64_REG_PC, returns.pop())
+            return
         i = (address - host) // 4
-        if 0 <= i < len(names) and names[i] == "__android_log_write":
+        if not 0 <= i < len(names):
+            return
+        if names[i] == "pthread_create":
+            handle, body, argument = (mu.reg_read(getattr(A, "UC_ARM64_REG_X%d" % r)) for r in (0, 2, 3))
+            mu.mem_write(handle, struct.pack("<Q", 1))
+            returns.append(mu.reg_read(A.UC_ARM64_REG_LR))
+            mu.reg_write(A.UC_ARM64_REG_X0, argument)
+            mu.reg_write(A.UC_ARM64_REG_LR, resume)
+            mu.reg_write(A.UC_ARM64_REG_PC, body)
+        elif names[i].startswith("pthread_"):
+            mu.reg_write(A.UC_ARM64_REG_X0, 0)
+        elif names[i] == "__android_log_write":
             priority = mu.reg_read(A.UC_ARM64_REG_X0)
             tag, text = (bytes(mu.mem_read(mu.reg_read(r), 5000)).split(b"\0")[0]
                          for r in (A.UC_ARM64_REG_X1, A.UC_ARM64_REG_X2))
@@ -135,7 +156,7 @@ def run(data, loads, entry, imports):
 
     mu.hook_add(UC_HOOK_INTR, trap)
     from unicorn import UC_HOOK_CODE
-    mu.hook_add(UC_HOOK_CODE, code, begin=host, end=host + 0x100)
+    mu.hook_add(UC_HOOK_CODE, code, begin=host, end=host + 0xFFF)
     # the callee-saved registers hold marks the export must give back
     saved = [getattr(A, "UC_ARM64_REG_X%d" % i) for i in range(19, 30)] + \
             [getattr(A, "UC_ARM64_REG_D%d" % i) for i in range(8, 16)]
@@ -175,7 +196,7 @@ def main():
         print("needed: " + " ".join(needed))
         print("imports: " + " ".join(imports.values()))
         return
-    if list(imports.values()) != ["__android_log_write"] or needed != ["liblog.so"]:
+    if list(imports.values()) != RUNTIME or needed != ["liblog.so", "libc.so"]:
         fail("imports %s from %s" % (list(imports.values()), needed))
     try:
         import unicorn  # noqa: F401

@@ -1201,7 +1201,8 @@ fn runtime_threads(a: mut Asm, p: view ir.Program) {
     let child = label(a)
     store(a.code, 9, 0)
     mov(a.code, 0, 9) // pthread_t is the control block's first word
-    a.code.push(movz(1, 0))
+    if a.pic && !a.macos { data_address(a, 1, THREAD_ATTRIBUTES) } // Android: the stack of a Linux program
+    else { a.code.push(movz(1, 0)) }
     reserve_address(a, 2, child, true)
     mov(a.code, 3, 9)
     if a.macos { svc(a.code, macho.THREAD_CREATE) }
@@ -1238,7 +1239,8 @@ fn runtime_threads(a: mut Asm, p: view ir.Program) {
     jump_if(a, 1, parent)
     mov(a.code, 19, 9)
   }
-  if !a.macos { guard_thread(a) }
+  // in an application (pic, not macOS) the signals and their stacks are the system's
+  if !a.pic { guard_thread(a) }
   register_thread(a, true)
   load_from(a.code, 16, 19, THREAD_CODE)
   load_from(a.code, 0, 19, THREAD_ENV)
@@ -2412,7 +2414,7 @@ fn may_spawn(p: view ir.Program, reached: view List<Bool>) -> Bool {
 fn android_libraries(p: view ir.Program) -> List<String> {
   var out = List<String>.new()
   out.push(String.from("liblog.so"))
-  if p.externs.len() > 0 { out.push(String.from("libc.so")) }
+  out.push(String.from("libc.so"))
   for lib in p.links {
     if elf_linux.windows_library(lib) { continue }
     var name = String.from(lib)
@@ -2428,10 +2430,28 @@ fn android_libraries(p: view ir.Program) -> List<String> {
 // ---- the log of the Android library: nothing reads the standard output of an application ----
 
 const LINE: Int = 4000 // the system cuts a longer entry
-// past the import slots: the length of each pending line (stdout, stderr), then the two lines and their zeros
-const LOG_LENGTHS: Int = DATA + GOT + 65536
+// The library's own state, past the import slots: the length of each pending line (stdout, stderr), the two lines
+// and their zeros, the lock of the log, whether `main` is running, the attributes of the program's threads, and the
+// environment block with its two strings.
+const LIBRARY_STATE: Int = DATA + GOT + 65536
+const LOG_LENGTHS: Int = LIBRARY_STATE
 const LOG_LINES: Int = LOG_LENGTHS + 16
-const LOG_BYTES: Int = 8 + 16 + 2 * (LINE + 8)
+const LOG_LOCK: Int = LOG_LINES + 2 * (LINE + 8)
+const RUNNING: Int = LOG_LOCK + 8
+const THREAD_ATTRIBUTES: Int = RUNNING + 8 // 56 bytes in bionic
+const ENVIRONMENT: Int = THREAD_ATTRIBUTES + 64
+const PATH_BYTES: Int = 1024
+const ENV_HOME: Int = ENVIRONMENT + 64
+const ENV_TMPDIR: Int = ENV_HOME + PATH_BYTES
+const LIBRARY_BYTES: Int = ENV_TMPDIR + PATH_BYTES - LIBRARY_STATE
+// the imports of the library that follow the externs of the program, in this order
+const LOG_WRITE: Int = 0
+const PTHREAD_CREATE: Int = 1
+const PTHREAD_JOIN: Int = 2
+const ATTR_INIT: Int = 3
+const ATTR_STACK: Int = 4
+const PTHREAD_DETACH: Int = 5
+const APP_STACK: Int = 8388608 // bionic gives a thread 1 MiB; a Linux program counts on 8
 
 fn compare(code: mut List<Int>, reg: Int, value: Int) { code.push(0xf100001f + value * 1024 + reg * 32) }
 fn add_immediate(code: mut List<Int>, to: Int, from: Int, value: Int) { code.push(0x91000000 + value * 1024 + from * 32 + to) }
@@ -2472,9 +2492,10 @@ fn log_send(a: mut Asm, send: Int, tag: Int, slot: Int) {
 }
 
 // sends what was written without a final newline; uses the registers a call may change and x20, x23, x24
-fn log_flush(a: mut Asm, flush: Int, send: Int) {
+fn log_flush(a: mut Asm, flush: Int, send: Int, lock: Int, unlock: Int) {
   bind(a, flush)
   a.code.push(0xa9bf7bfd)
+  call(a, lock)
   for fd in 1..3 {
     let empty = label(a)
     a.code.push(movz(20, fd))
@@ -2485,6 +2506,7 @@ fn log_flush(a: mut Asm, flush: Int, send: Int) {
     call(a, send)
     bind(a, empty)
   }
+  call(a, unlock)
   a.code.push(0xa8c17bfd)
   a.code.push(0xd65f03c0)
 }
@@ -2512,7 +2534,7 @@ fn log_registers(code: mut List<Int>, save: Bool) {
 
 // Stands for every system call of the library: a write to stdout or stderr becomes lines of the log, an exit sends
 // what is pending first and ends the whole process, anything else is made as it is.
-fn log_layer(a: mut Asm, layer: Int, flush: Int, send: Int) {
+fn log_layer(a: mut Asm, layer: Int, flush: Int, send: Int, lock: Int, unlock: Int) {
   let pass = label(a)
   let exit = label(a)
   let next = label(a)
@@ -2531,9 +2553,10 @@ fn log_layer(a: mut Asm, layer: Int, flush: Int, send: Int) {
   jump_if(a, 3, pass) // LO
   compare(a.code, 0, 2)
   jump_if(a, 8, pass) // HI
-  mov(a.code, 20, 0)
-  mov(a.code, 21, 1)
-  mov(a.code, 22, 2)
+  call(a, lock) // threads write too
+  load(a.code, 20, 0)
+  load(a.code, 21, 1)
+  load(a.code, 22, 2)
   log_stream(a)
   bind(a, next)
   compare_zero(a.code, 22)
@@ -2552,6 +2575,7 @@ fn log_layer(a: mut Asm, layer: Int, flush: Int, send: Int) {
   call(a, send)
   jump(a, next)
   bind(a, done)
+  call(a, unlock)
   log_registers(a.code, false)
   load(a.code, 0, 2) // the length: all of it was written
   adjust_stack(a.code, LOG_FRAME, 0x910003ff)
@@ -2588,33 +2612,123 @@ fn route_system_calls(a: mut Asm, flush: Int, slot: Int) {
   var text = String.from("yerux")
   text.push_byte(0)
   let tag = data_string(a, text)
-  log_layer(a, layer, flush, send)
-  log_flush(a, flush, send)
-  log_send(a, send, tag, slot)
+  let lock = label(a)
+  let unlock = label(a)
+  log_layer(a, layer, flush, send, lock, unlock)
+  log_flush(a, flush, send, lock, unlock)
+  log_send(a, send, tag, slot + LOG_WRITE)
+  runtime_lock(a, lock, unlock, LOG_LOCK)
 }
 
-// `ANativeActivity_onCreate`: the system calls it on its own thread, by the C convention. It keeps the registers the
-// caller owns (x19 to x30, d8 to d15), gives the runtime the context of a main thread and an empty argument and
-// environment block, and runs `main`.
-fn library_entry(a: mut Asm, main: Int, flush: Int) {
-  var empty = a.data.len()
-  while empty % 8 != 0 {
-    a.data.push(0.to_uint8())
-    empty = empty + 1
-  }
-  le(a.data, 0, 32) // argc, the end of the arguments, of the environment and of the auxiliary vector
+fn ldar(code: mut List<Int>, reg: Int, base: Int) { code.push(0xc8dffc00 + base * 32 + reg) }
+fn stlr(code: mut List<Int>, reg: Int, base: Int) { code.push(0xc89ffc00 + base * 32 + reg) }
+
+// copies the zero-terminated string at x`from` to x0, at most x4 bytes, leaving x0 past them
+fn copy_text(a: mut Asm, from: Int) {
+  let next = label(a)
+  let done = label(a)
+  bind(a, next)
+  compare_zero(a.code, 4)
+  jump_if(a, 0, done)
+  a.code.push(0x38401400 + from * 32 + 3) // ldrb w3, [x], #1
+  compare_zero(a.code, 3)
+  jump_if(a, 0, done)
+  a.code.push(0x38001400 + 3) // strb w3, [x0], #1
+  a.code.push(0xd1000484) // sub x4, x4, #1
+  jump(a, next)
+  bind(a, done)
+}
+
+// `NAME=` and the application's directory (x`path`), in the buffer at `to`; its address goes in word `word` of the block
+fn environment_entry(a: mut Asm, name: view String, path: Int, to: Int, word: Int) {
+  var prefix = String.from(name)
+  prefix.push_byte(0)
+  let text = data_string(a, prefix)
+  data_address(a, 0, to)
+  address(a, 1, text)
+  mov(a.code, 2, path)
+  a.code.push(movz(4, PATH_BYTES - 1))
+  copy_text(a, 1)
+  copy_text(a, 2)
+  a.code.push(0x39000000 + 31) // strb wzr, [x0]
+  data_address(a, 9, ENVIRONMENT)
+  data_address(a, 10, to)
+  store_at(a.code, 10, 9, word)
+}
+
+// `ANativeActivity_onCreate`: the system calls it on its main thread, which must not be kept waiting, so `main` gets a
+// thread of its own. The application's private directory is the working directory, HOME and TMPDIR. While `main` runs,
+// another activity of the same process does not start it again.
+fn library_entry(a: mut Asm, body: Int, imports: Int) {
+  let running = label(a)
+  let homeless = label(a)
+  let failed = label(a)
+  a.code.push(0xa9bf7bfd) // stp x29, x30, [sp, #-16]!
+  adjust_stack(a.code, 32, 0xd10003ff)
+  store(a.code, 0, 0) // the activity
+  data_address(a, 9, RUNNING)
+  ldar(a.code, 10, 9)
+  compare_zero(a.code, 10)
+  jump_if(a, 1, running)
+  a.code.push(movz(10, 1))
+  stlr(a.code, 10, 9)
+  data_address(a, 9, ENVIRONMENT)
+  for word in 0..8 { store_at(a.code, 31, 9, word) } // no arguments, no variables
+  load(a.code, 9, 0)
+  compare_zero(a.code, 9)
+  jump_if(a, 0, homeless)
+  load_from(a.code, 11, 9, 4) // ANativeActivity.internalDataPath
+  compare_zero(a.code, 11)
+  jump_if(a, 0, homeless)
+  store(a.code, 11, 1)
+  environment_entry(a, "HOME=", 11, ENV_HOME, 2)
+  load(a.code, 11, 1)
+  environment_entry(a, "TMPDIR=", 11, ENV_TMPDIR, 3)
+  load(a.code, 0, 1)
+  svc(a.code, 49) // chdir
+  bind(a, homeless)
+  data_address(a, 0, THREAD_ATTRIBUTES)
+  call_import(a, imports + ATTR_INIT)
+  data_address(a, 0, THREAD_ATTRIBUTES)
+  constant(a.code, 1, APP_STACK)
+  call_import(a, imports + ATTR_STACK)
+  add_immediate(a.code, 0, 31, 16) // &thread
+  data_address(a, 1, THREAD_ATTRIBUTES)
+  reserve_address(a, 2, body, true)
+  a.code.push(movz(3, 0))
+  call_import(a, imports + PTHREAD_CREATE)
+  a.code.push(0x7100001f) // cmp w0, #0
+  jump_if(a, 1, failed)
+  load(a.code, 0, 2)
+  call_import(a, imports + PTHREAD_DETACH)
+  bind(a, running)
+  adjust_stack(a.code, 32, 0x910003ff)
+  a.code.push(0xa8c17bfd)
+  a.code.push(0xd65f03c0) // ret
+  bind(a, failed)
+  write_literal(a, 2, "panic: could not start the program's thread\n")
+  emit_exit(a.code, 101)
+}
+
+// The thread of `main`: it keeps the registers its caller owns (x19 to x30, d8 to d15) and gives the runtime the
+// context of a main thread and the environment block.
+fn library_main(a: mut Asm, body: Int, main: Int, flush: Int) {
+  bind(a, body)
   adjust_stack(a.code, 160, 0xd10003ff)
   for i in 0..12 { store(a.code, 19 + i, i) }
   for i in 0..8 { store_float(a.code, 8 + i, 12 + i) }
   data_address(a, 0, DATA)
-  address(a, 1, empty)
+  data_address(a, 1, ENVIRONMENT)
   store_at(a.code, 1, 0, 0)
   data_address(a, 19, THREAD_CONTEXT)
   call(a, main)
   call(a, flush)
+  data_address(a, 9, RUNNING)
+  stlr(a.code, 31, 9)
   for i in 0..8 { load_float(a.code, 8 + i, 12 + i) }
   for i in 0..12 { load(a.code, 19 + i, i) }
   adjust_stack(a.code, 160, 0x910003ff)
+  a.code.push(movz(0, 0))
   a.code.push(0xd65f03c0) // ret
 }
 
@@ -2624,13 +2738,14 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
   let reached = reachable(p)
   // a callback may arrive on any thread: the program is built as one with threads
   let callbacks = has_callbacks(p, reached)
-  let threaded = has_workers(p) || callbacks
   if library && callbacks { unsupported("in an Android library: callbacks") }
-  if library && threaded { unsupported("in an Android library: threads") }
+  // an application has threads besides the program's own: its heap and its output always take their locks
+  let threaded = library || has_workers(p) || callbacks
   // on macOS every executable is bound by the system loader: the Linux dynamic image is not involved
   let dynamic = p.externs.len() > 0 && !macos && !library
   let headers = if library { elf_android.HEADERS } else if dynamic { DYNAMIC_HEADERS } else { HEADERS }
-  let pthreads = if dynamic && threaded { p.externs.len() } else { -1 }
+  // the slot before those of pthread_create and pthread_join (__libc_start_main in an executable, the log in a library)
+  let pthreads = if library || dynamic && threaded { p.externs.len() } else { -1 }
   if p.functions.at(p.main).params != 0 { unsupported("main with parameters") }
   var a = Asm {
     code: List<Int>.new(), data: List<UInt8>.new(), addresses: List<Address>.new(),
@@ -2681,8 +2796,10 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
   var flush = -1
   if library {
     flush = label(a)
-    library_entry(a, a.functions.at(p.main), flush)
+    let body = label(a)
+    library_entry(a, body, p.externs.len())
     entry_size = a.code.len() * 4
+    library_main(a, body, a.functions.at(p.main), flush)
   } else {
     if pthreads >= 0 { mov(a.code, 5, 0) } // loader finalizer
     if macos {
@@ -2801,7 +2918,10 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
   var needed = List<String>.new()
   if library {
     for name in p.externs { imports.push(String.from(name)) }
-    imports.push(String.from("__android_log_write"))
+    for name in ["__android_log_write", "pthread_create", "pthread_join", "pthread_attr_init",
+        "pthread_attr_setstacksize", "pthread_detach"] {
+      imports.push(String.from(name))
+    }
     needed = android_libraries(p)
   }
   let export = String.from("ANativeActivity_onCreate")
@@ -2856,7 +2976,7 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
   }
   if library {
     return elf_android.image(place, a.code, a.data, export, entry_size, soname, imports, needed, globals_base + GOT,
-      GOT + 65536 + LOG_BYTES)
+      LIBRARY_STATE - DATA + LIBRARY_BYTES)
   }
   // bound by the GNU loader, which Android does not have: left as it was
   if dynamic { return dynamic_image(p, a.code, a.data, pthreads >= 0) }
