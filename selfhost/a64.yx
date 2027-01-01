@@ -1,6 +1,6 @@
 // Linux AArch64 emitter for the shared IR (plan: docs/plan-2.0/backend-runtime.md, B3). Stack slots hold the IR virtual registers.
 //
-//   a64 FILE.ir -o BIN [--dwarf|--macos|--macos-symbols|--android]
+//   a64 FILE.ir -o BIN [--dwarf|--macos|--macos-symbols|--android|--wasm]
 //
 // FILE.ir is the textual IR read by selfhost/ir.yx; BIN is a static ELF. Mirrors src/a64.rs.
 // Not covered: register allocation (every vreg lives in a stack slot) and anything the encoder does not know:
@@ -14,6 +14,7 @@ import backend.dwarf
 import backend.elf_android
 import backend.elf_linux
 import backend.macho
+import backend.wasm
 
 const BASE: Int = 4194304
 const DATA: Int = 268435456
@@ -3089,8 +3090,10 @@ fn main() {
   let named = args.len() == 5 && args.at(4) == "--macos-symbols"
   let macos = named || (args.len() == 5 && args.at(4) == "--macos")
   let library = args.len() == 5 && args.at(4) == "--android"
-  if (args.len() != 4 && !symbols && !macos && !library) || args.at(2) != "-o" {
-    die("usage: a64 FILE.ir -o BIN [--dwarf|--macos|--macos-symbols|--android]", 2)
+  // `--target wasm32-web` is another machine altogether (backend/wasm.yx); it comes in through this stage
+  let web = args.len() == 5 && args.at(4) == "--wasm"
+  if (args.len() != 4 && !symbols && !macos && !library && !web) || args.at(2) != "-o" {
+    die("usage: a64 FILE.ir -o BIN [--dwarf|--macos|--macos-symbols|--android|--wasm]", 2)
   }
   var program = ir.empty()
   match fs.read_to_string(args.at(1)) {
@@ -3102,6 +3105,18 @@ fn main() {
   }
   if program.main < 0 || program.main >= program.functions.len() {
     die("the dump has no valid entry point (use `yerux ir --full`)", 2)
+  }
+  if web {
+    match wasm.generate(program) {
+      Err(message) => { die(message, 3) }
+      Ok(module) => {
+        match fs.write_bytes(args.at(3), module) {
+          Err(error) => { die(error.message, 2) }
+          Ok(_) => {}
+        }
+      }
+    }
+    return
   }
   let stage_stack = env.get("YERUX_SELFHOST_STAGE_STACK").unwrap_or(String.new()).eq("1")
   // Linux maps that stack when the program starts; a macOS image declares it

@@ -1,0 +1,20 @@
+// `--target wasm32-web`, by tests/wasm.sh: integers, loops, calls, branches and text.
+fn fib(n: Int) -> Int {
+  if n < 2 { return n }
+  return fib(n - 1) + fib(n - 2)
+}
+
+fn main() {
+  print("hello from WebAssembly")
+  var total = 0
+  for i in 1..101 {
+    if i > 50 { total = total + 2 * i } else { total = total + i }
+  }
+  print(total)
+  print(fib(20))
+  var x = 10
+  while x > 0 { x = x - 3 }
+  print(x)
+  print(x < 0)
+  print(-9223372036854775807)
+}

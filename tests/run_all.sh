@@ -112,6 +112,7 @@ AUX=(
   "const_time|bash tests/const_time.sh"
   "run_aux_retry|bash tests/run_aux_retry.sh"
   "version_consistency|bash tests/version_consistency.sh"
+  "wasm|bash tests/wasm.sh"
   "debug_symbols|bash tests/debug_symbols.sh"
   "android_apk|bash tests/android_apk.sh"
   "android_lib|bash tests/android_lib.sh"
