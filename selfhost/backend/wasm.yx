@@ -17,10 +17,18 @@ const IMPORT_WRITE: Int = 0     // (descriptor, address, length)
 const IMPORT_PRINT: Int = 1     // (descriptor, integer, newline)
 const IMPORT_EXIT: Int = 2      // (status)
 const IMPORTS: Int = 3
+// then `_start` and the runtime's own functions, before those of the program
+const START: Int = 3
+const ALLOCATE: Int = 4         // (bytes) -> address
+const FREE: Int = 5             // (address)
+const REALLOCATE: Int = 6       // (address, new bytes, bytes to keep) -> address
+const RUNTIME: Int = 4          // `_start` and the three of the heap
 // the module's globals
 const STACK_POINTER: Int = 0
 const CALLER_AT: Int = 1        // the position of the call that entered the library, for its panics
 const CALLER_LENGTH: Int = 2
+const HEAP_END: Int = 3         // where the next new block starts
+const HEADS: Int = 32           // one list of free blocks for each power of two
 
 struct Module {
   types: List<String>,          // the bytes of each function type, in hex, to share equal ones
@@ -28,6 +36,7 @@ struct Module {
   texts: List<Int>,             // address of each literal of the program
   vtables: List<Int>,
   globals_at: Int,
+  heads_at: Int,
   stack_low: Int,
   stack_high: Int,
   index: List<Int>,             // IR function -> function index of the module, -1 when unreachable
@@ -112,6 +121,17 @@ fn i32_const(c: mut List<UInt8>, value: Int) {
 fn i64_const(c: mut List<UInt8>, value: Int) {
   op(c, 0x42)
   signed(c, value)
+}
+
+fn local_tee(c: mut List<UInt8>, n: Int) {
+  op(c, 0x22)
+  unsigned(c, n)
+}
+
+// register `n` as an i32 on the stack
+fn op_address(c: mut List<UInt8>, n: Int) {
+  local_get(c, n)
+  op(c, 0xa7)
 }
 
 fn call(c: mut List<UInt8>, function: Int) {
@@ -249,6 +269,30 @@ fn panic_if(m: mut Module, c: mut List<UInt8>, p: view ir.Program, f: view Frame
   op(c, 0x0b)
 }
 
+fn print_error_integer(c: mut List<UInt8>, register: Int) {
+  i32_const(c, 2)
+  local_get(c, register)
+  i32_const(c, 0)
+  call(c, IMPORT_PRINT)
+}
+
+// an index not below its length, read unsigned so that a negative one fails too
+fn check_index(m: mut Module, c: mut List<UInt8>, p: view ir.Program, f: view Frame, i: view ir.Inst, loc: Int) {
+  local_get(c, i.a)
+  local_get(c, i.b)
+  op(c, 0x5a) // i64.ge_u
+  op(c, 0x04)
+  byte(c, 0x40)
+  write_text(m, c, 2, "panic: index out of range: index ")
+  print_error_integer(c, i.a)
+  write_text(m, c, 2, ", length ")
+  print_error_integer(c, i.b)
+  write_text(m, c, 2, "\n")
+  write_position(m, c, p, f, loc)
+  exit(c, 101)
+  op(c, 0x0b)
+}
+
 // the comparison opcode of a scalar operation, -1 for another
 fn comparison(operation: view String) -> Int {
   if operation == "Eq" { return 0x51 }
@@ -353,6 +397,91 @@ fn divide(m: mut Module, c: mut List<UInt8>, p: view ir.Program, f: view Frame, 
   local_set(c, i.d)
 }
 
+// ---------- widths and ranges ----------
+
+// 8, 16 or 32 for the sized integer a name ends in, 0 for another
+fn width_bits(text: view String) -> Int {
+  if text == "I8" || text == "U8" { return 8 }
+  if text == "I16" || text == "U16" { return 16 }
+  if text == "I32" || text == "U32" { return 32 }
+  return 0
+}
+
+// `Ext(T)`: the value of a narrow type arrives with other bits above it, and is extended with its sign or with zeros
+fn extend(m: mut Module, c: mut List<UInt8>, i: view ir.Inst) {
+  let text = i.name.slice(4, i.name.len() - 1)
+  let bits = width_bits(text)
+  local_get(c, i.a)
+  if bits > 0 {
+    i64_const(c, 64 - bits)
+    op(c, 0x86) // shl
+    i64_const(c, 64 - bits)
+    op(c, if text.byte(0) == 73 { 0x87 } else { 0x88 }) // shr_s for I, shr_u for U
+  } else if !text.starts_with("Iv(") && text != "NonNeg" {
+    refuse(m, "the operation {i.name}")
+  }
+  local_set(c, i.d)
+}
+
+// `Chk(T, k)`: the value has to be one of the type's, and message `k` says what did not fit
+fn check_range(m: mut Module, c: mut List<UInt8>, p: view ir.Program, f: view Frame, i: view ir.Inst, loc: Int) {
+  let messages = ["integer overflow in addition", "integer overflow in subtraction",
+    "integer overflow in multiplication", "integer overflow in division", "integer overflow in negation",
+    "integer conversion out of range", "float is NaN or out of range for the integer type"]
+  let which = i.name.byte(i.name.len() - 2) - 48
+  if which < 0 || which >= messages.len() {
+    refuse(m, "the operation {i.name}")
+    return
+  }
+  let range = i.name.slice(4, i.name.len() - 4)
+  var low = 0
+  var high = 0
+  let interval = range.starts_with("Iv(")
+  if range == "NonNeg" {
+    local_get(c, i.a)
+    i64_const(c, 0)
+    op(c, 0x53) // lt_s
+    panic_if(m, c, p, f, loc, messages[which])
+  } else {
+    if interval {
+      let parts = range.slice(3, range.len() - 1).split(", ")
+      if parts.len() != 2 || !parts.at(0).parse_int(low) || !parts.at(1).parse_int(high) {
+        refuse(m, "the operation {i.name}")
+        return
+      }
+    } else {
+      let bits = width_bits(range)
+      if bits == 0 {
+        refuse(m, "the operation {i.name}")
+        return
+      }
+      var size = 1
+      for _i in 0..bits { size = size * 2 }
+      if range.byte(0) == 73 { low = -size / 2 }
+      high = low + size - 1
+    }
+    // (x - low) above (high - low), unsigned, is outside
+    local_get(c, i.a)
+    i64_const(c, low)
+    op(c, 0x7d)
+    i64_const(c, high.wrapping_sub(low))
+    op(c, 0x56) // gt_u
+    if interval && which == 5 {
+      // an interval says the value and the bounds
+      op(c, 0x04)
+      byte(c, 0x40)
+      write_text(m, c, 2, "panic: integer conversion out of range: ")
+      print_error_integer(c, i.a)
+      write_text(m, c, 2, " not in {low}..{high}\n")
+      write_position(m, c, p, f, loc)
+      exit(c, 101)
+      op(c, 0x0b)
+    } else { panic_if(m, c, p, f, loc, messages[which]) }
+  }
+  local_get(c, i.a)
+  local_set(c, i.d)
+}
+
 fn scalar(m: mut Module, c: mut List<UInt8>, p: view ir.Program, f: view Frame, i: view ir.Inst, loc: Int) {
   let plain = if i.name == "AddU" || i.name == "WAdd" { 0x7c }
     else if i.name == "SubU" || i.name == "WSub" { 0x7d }
@@ -360,7 +489,11 @@ fn scalar(m: mut Module, c: mut List<UInt8>, p: view ir.Program, f: view Frame, 
     else if i.name == "BitAnd" { 0x83 }
     else { -1 }
   let compare = comparison(i.name)
-  if plain >= 0 {
+  if i.name.starts_with("Ext(") {
+    extend(m, c, i)
+  } else if i.name.starts_with("Chk(") {
+    check_range(m, c, p, f, i, loc)
+  } else if plain >= 0 {
     binary(c, i.a, i.b, plain)
     local_set(c, i.d)
   } else if compare >= 0 {
@@ -450,12 +583,33 @@ fn instruction(m: mut Module, c: mut List<UInt8>, p: view ir.Program, func: view
       op(c, 0x1b) // select
       local_set(c, i.d)
     }
+    Neg => {
+      local_get(c, i.a)
+      i64_const(c, -9223372036854775807 - 1)
+      op(c, 0x51) // eq
+      panic_if(m, c, p, f, loc, "integer overflow in negation")
+      i64_const(c, 0)
+      local_get(c, i.a)
+      op(c, 0x7d)
+      local_set(c, i.d)
+    }
     Binary | Number => { scalar(m, c, p, f, i, loc) }
     Assert => {
       local_get(c, i.a)
       op(c, 0x50) // i64.eqz
       panic_if(m, c, p, f, loc, "assertion failed")
     }
+    Panic => {
+      write_text(m, c, 2, "panic: ")
+      i32_const(c, 2)
+      op_address(c, i.a)
+      op_address(c, i.b)
+      call(c, IMPORT_WRITE)
+      write_text(m, c, 2, "\n")
+      write_position(m, c, p, f, loc)
+      exit(c, 101)
+    }
+    Check => { check_index(m, c, p, f, i, loc) }
     CheckNonEmpty => {
       local_get(c, i.a)
       op(c, 0x50)
@@ -558,6 +712,27 @@ fn instruction(m: mut Module, c: mut List<UInt8>, p: view ir.Program, func: view
         op(c, 0xa7)
       }
       copy_memory(c)
+    }
+    Alloc => {
+      local_get(c, i.a)
+      call(c, ALLOCATE)
+      local_set(c, i.d)
+    }
+    Realloc => {
+      for r in [i.a, i.b, i.c] { local_get(c, r) }
+      call(c, REALLOCATE)
+      local_set(c, i.d)
+    }
+    Free => {
+      local_get(c, i.a)
+      call(c, FREE)
+      op(c, 0x1a)
+    }
+    ListFree => {
+      op_address(c, i.a)
+      memory(c, 0x29, 3, 0) // the list's buffer
+      call(c, FREE)
+      op(c, 0x1a)
     }
     PrintInt => { print_integer(c, i.a, true) }
     PrintBool => {
@@ -714,6 +889,181 @@ fn function(m: mut Module, p: view ir.Program, func: view ir.Function) -> List<U
   return move c
 }
 
+// ---------- the heap ----------
+
+// A block is 8 bytes of size and then what was asked for. Sizes are powers of two from 16, each with its list of freed
+// blocks, linked through their first word; a new one is taken from the end of the heap, and the memory grows as needed.
+fn allocate(m: mut Module) -> List<UInt8> {
+  var c = List<UInt8>.new()
+  // locals after the parameter (0 = bytes): size, head, block (i64)
+  unsigned(c, 1)
+  unsigned(c, 3)
+  byte(c, 0x7e)
+  let bytes = 0
+  let size = 1
+  let head = 2
+  let block = 3
+  // size = bytes + 8, at least 16; anything past 2 GiB is out of memory (a negative count too, read unsigned)
+  local_get(c, bytes)
+  i64_const(c, 2147483640)
+  op(c, 0x56) // i64.gt_u
+  out_of_memory(m, c)
+  local_get(c, bytes)
+  i64_const(c, 8)
+  op(c, 0x7c)
+  local_set(c, size)
+  i64_const(c, 16)
+  local_get(c, size)
+  local_get(c, size)
+  i64_const(c, 16)
+  op(c, 0x54) // lt_u
+  op(c, 0x1b) // select
+  local_set(c, size)
+  // head = heads + 8 * (64 - clz(size - 1)); size = 1 << that
+  i64_const(c, 64)
+  local_get(c, size)
+  i64_const(c, 1)
+  op(c, 0x7d)
+  op(c, 0x79) // i64.clz
+  op(c, 0x7d)
+  local_set(c, head)
+  i64_const(c, 1)
+  local_get(c, head)
+  op(c, 0x86) // shl
+  local_set(c, size)
+  local_get(c, head)
+  i64_const(c, 8)
+  op(c, 0x7e)
+  i64_const(c, m.heads_at)
+  op(c, 0x7c)
+  local_set(c, head)
+  let first = address(c, head, 0)
+  memory(c, 0x29, 3, first)
+  local_tee(c, block)
+  i64_const(c, 0)
+  op(c, 0x52) // ne
+  op(c, 0x04)
+  byte(c, 0x40)
+  // a freed block: the list goes on with the word it holds
+  op_address(c, head)
+  op_address(c, block)
+  memory(c, 0x29, 3, 0)
+  memory(c, 0x37, 3, 0)
+  local_get(c, block)
+  op(c, 0x0f)
+  op(c, 0x0b)
+  global_get(c, HEAP_END)
+  op(c, 0xad)
+  local_set(c, block)
+  // grow when block + size passes the end of the memory: by what is needed, and by 4 MiB when less is
+  local_get(c, block)
+  local_get(c, size)
+  op(c, 0x7c)
+  op(c, 0x3f) // memory.size
+  byte(c, 0)
+  op(c, 0xad)
+  i64_const(c, PAGE)
+  op(c, 0x7e)
+  op(c, 0x56) // gt_u
+  op(c, 0x04)
+  byte(c, 0x40)
+  local_get(c, size)
+  i64_const(c, PAGE)
+  op(c, 0x80) // div_u
+  i64_const(c, 64)
+  op(c, 0x7c)
+  op(c, 0xa7)
+  op(c, 0x40) // memory.grow
+  byte(c, 0)
+  i32_const(c, -1)
+  op(c, 0x46) // i32.eq
+  out_of_memory(m, c)
+  op(c, 0x0b)
+  local_get(c, block)
+  local_get(c, size)
+  op(c, 0x7c)
+  op(c, 0xa7)
+  global_set(c, HEAP_END)
+  op_address(c, block)
+  local_get(c, size)
+  memory(c, 0x37, 3, 0)
+  local_get(c, block)
+  i64_const(c, 8)
+  op(c, 0x7c)
+  op(c, 0x0b)
+  return move c
+}
+
+// with an i32 on the stack
+fn out_of_memory(m: mut Module, c: mut List<UInt8>) {
+  op(c, 0x04)
+  byte(c, 0x40)
+  write_text(m, c, 2, "panic: out of memory\n")
+  exit(c, 101)
+  op(c, 0x0b)
+}
+
+fn free(m: view Module) -> List<UInt8> {
+  var c = List<UInt8>.new()
+  // locals after the parameter (0 = address): head (i64)
+  unsigned(c, 1)
+  unsigned(c, 1)
+  byte(c, 0x7e)
+  let block = 0
+  let head = 1
+  local_get(c, block)
+  op(c, 0x50) // eqz
+  op(c, 0x04)
+  byte(c, 0x40)
+  i64_const(c, 0)
+  op(c, 0x0f)
+  op(c, 0x0b)
+  // the size is a power of two: its trailing zeros are its class
+  local_get(c, block)
+  i64_const(c, 8)
+  op(c, 0x7d)
+  op(c, 0xa7)
+  memory(c, 0x29, 3, 0)
+  op(c, 0x7a) // i64.ctz
+  i64_const(c, 8)
+  op(c, 0x7e)
+  i64_const(c, m.heads_at)
+  op(c, 0x7c)
+  local_set(c, head)
+  op_address(c, block)
+  op_address(c, head)
+  memory(c, 0x29, 3, 0)
+  memory(c, 0x37, 3, 0)
+  op_address(c, head)
+  local_get(c, block)
+  memory(c, 0x37, 3, 0)
+  i64_const(c, 0)
+  op(c, 0x0b)
+  return move c
+}
+
+fn reallocate() -> List<UInt8> {
+  var c = List<UInt8>.new()
+  // locals after the parameters (0 = old, 1 = bytes, 2 = keep): fresh (i64)
+  unsigned(c, 1)
+  unsigned(c, 1)
+  byte(c, 0x7e)
+  let fresh = 3
+  local_get(c, 1)
+  call(c, ALLOCATE)
+  local_set(c, fresh)
+  op_address(c, fresh)
+  op_address(c, 0)
+  op_address(c, 2)
+  copy_memory(c)
+  local_get(c, 0)
+  call(c, FREE)
+  op(c, 0x1a)
+  local_get(c, fresh)
+  op(c, 0x0b)
+  return move c
+}
+
 // ---------- the whole module ----------
 
 // the functions `main` can reach
@@ -752,7 +1102,7 @@ fn letters(count: Int) -> String {
 pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
   var m = Module {
     types: List<String>.new(), data: List<UInt8>.new(), texts: List<Int>.new(), vtables: List<Int>.new(),
-    globals_at: 0, stack_low: 0, stack_high: 0, index: List<Int>.new(), failed: String.new(),
+    globals_at: 0, heads_at: 0, stack_low: 0, stack_high: 0, index: List<Int>.new(), failed: String.new(),
   }
   for i in 0..p.texts.len() { literal(m, p.texts.at(i)) }
   align_data(m)
@@ -763,7 +1113,7 @@ pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
   let exit_type = type_index(m, "i", "")
   let start_type = type_index(m, "", "")
   let used = reachable(p)
-  var next = IMPORTS + 1
+  var next = IMPORTS + RUNTIME
   for i in 0..p.functions.len() {
     m.index.push(if used.at(i) { next } else { -1 })
     if used.at(i) { next = next + 1 }
@@ -775,6 +1125,7 @@ pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
   m.globals_at = room
   m.stack_low = room + 8 * GLOBAL_CELLS
   m.stack_high = m.stack_low + STACK_BYTES
+  m.heads_at = m.stack_high
 
   var signatures = List<Int>.new()
   var bodies = List<UInt8>.new()
@@ -794,6 +1145,20 @@ pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
   unsigned(bodies, start.len())
   append(bodies, start)
   functions = functions + 1
+
+  let grow = allocate(m)
+  let release = free(m)
+  let move_block = reallocate()
+  signatures.push(type_index(m, "l", "l"))
+  unsigned(bodies, grow.len())
+  append(bodies, grow)
+  signatures.push(type_index(m, "l", "l"))
+  unsigned(bodies, release.len())
+  append(bodies, release)
+  signatures.push(type_index(m, "lll", "l"))
+  unsigned(bodies, move_block.len())
+  append(bodies, move_block)
+  functions = functions + 3
 
   for i in 0..p.functions.len() {
     if !used.at(i) { continue }
@@ -840,12 +1205,12 @@ pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
   var memories = List<UInt8>.new()
   unsigned(memories, 1)
   byte(memories, 0) // no maximum
-  unsigned(memories, m.stack_high / PAGE + 16)
+  unsigned(memories, (m.heads_at + 8 * HEADS) / PAGE + 16)
   section(out, 5, memories)
 
   var globals = List<UInt8>.new()
-  unsigned(globals, 3)
-  for initial in [m.stack_high, 0, 0] {
+  unsigned(globals, 4)
+  for initial in [m.stack_high, 0, 0, m.heads_at + 8 * HEADS] {
     byte(globals, 0x7f)
     byte(globals, 1) // mutable
     i32_const(globals, initial)
@@ -860,7 +1225,7 @@ pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
   unsigned(exports, 0)
   name(exports, String.from("_start"))
   byte(exports, 0)
-  unsigned(exports, IMPORTS)
+  unsigned(exports, START)
   section(out, 7, exports)
 
   var code = List<UInt8>.new()

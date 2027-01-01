@@ -1,0 +1,60 @@
+// Lists, strings, structs, enums and maps on the module's own heap, with enough churn to reuse and to grow it.
+import std.text
+
+struct Item { name: String, price: Int, tags: List<String> }
+
+enum Shape { Square(Int), Rect(Int, Int), Nothing }
+
+fn area(s: view Shape) -> Int {
+  match s {
+    Square(n) => { return n * n }
+    Rect(w, h) => { return w * h }
+    Nothing => { return 0 }
+  }
+}
+
+fn item(n: Int) -> Item {
+  var tags = List<String>.new()
+  tags.push("tag {n}")
+  return Item { name: "item {n}", price: n * 3, tags: move tags }
+}
+
+fn main() {
+  var items = List<Item>.new()
+  for i in 0..2000 { items.push(item(i)) }
+  print(items.len())
+  print(items.at(1999).name)
+  print(items.at(7).tags.at(0))
+  var total = 0
+  for each in items { total = total + each.price }
+  print(total)
+  for _round in 0..200 {
+    var words = List<String>.new()
+    for i in 0..200 { words.push("word {i} of many, long enough to need a block") }
+    assert(words.len() == 200)
+  }
+  var big = List<Int>.new()
+  for i in 0..500000 { big.push(i) }
+  print(big.at(499999))
+  var shapes = List<Shape>.new()
+  shapes.push(Shape.Square(3))
+  shapes.push(Shape.Rect(4, 5))
+  shapes.push(Shape.Nothing)
+  for s in shapes { print(area(s)) }
+  var joined = String.from("")
+  for i in 0..10 { joined.push_str("{i},") }
+  print(joined)
+  print(joined.len())
+  var counts = Map<String, Int>.new()
+  for word in text.split("a b c a b a", " ") {
+    let n = counts.get_or(word.clone(), 0)
+    counts.insert(word.clone(), n + 1)
+  }
+  print(counts.get(String.from("a")))
+  print(counts.len())
+  var sorted = List<Int>.new()
+  for i in 0..20 { sorted.push((i * 7) % 20) }
+  sorted.sort()
+  print("{sorted}")
+  print(sorted.index_of(13))
+}
