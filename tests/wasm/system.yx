@@ -1,0 +1,17 @@
+// What the loader gives: standard input, the clocks, random numbers, arguments and variables.
+import std.env
+import std.io
+import std.time
+
+fn main() {
+  match io.read_line() {
+    Ok(line) => { print("read {line}") }
+    Err(_) => { print("no input") }
+  }
+  let before = time.monotonic_ns()
+  time.sleep_ms(30)
+  print(time.monotonic_ns() - before >= 25000000)
+  print(time.unix_millis() > 1700000000000)
+  print(env.args().len())
+  print(env.get_or("YERUX_WASM_TEST", "unset"))
+}

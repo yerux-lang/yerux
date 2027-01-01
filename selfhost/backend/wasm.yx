@@ -9,19 +9,25 @@ import ir
 // Linear memory: a null page, the literals, the IR's global cells, the stack of frames (growing down), then the heap.
 const DATA_BASE: Int = 1024
 const GLOBAL_CELLS: Int = 8192
-const STACK_BYTES: Int = 4194304
+const STACK_BYTES: Int = 8388608
 const PAGE: Int = 65536
 
 // the functions the loader gives, in this order
 const IMPORT_WRITE: Int = 0     // (descriptor, address, length)
 const IMPORT_PRINT: Int = 1     // (descriptor, integer, newline)
 const IMPORT_EXIT: Int = 2      // (status)
-const IMPORTS: Int = 3
+const IMPORT_READ: Int = 3      // (descriptor, address, length) -> bytes read
+const IMPORT_CLOCK: Int = 4     // (clock) -> nanoseconds
+const IMPORT_SLEEP: Int = 5     // (nanoseconds)
+const IMPORT_RANDOM: Int = 6    // (address, length)
+const IMPORT_ARGS: Int = 7      // (address, room): the block of arguments and variables the library reads
+const IMPORTS: Int = 8
+const ARGS_BYTES: Int = 262144
 // then `_start` and the runtime's own functions, before those of the program
-const START: Int = 3
-const ALLOCATE: Int = 4         // (bytes) -> address
-const FREE: Int = 5             // (address)
-const REALLOCATE: Int = 6       // (address, new bytes, bytes to keep) -> address
+const START: Int = 8
+const ALLOCATE: Int = 9         // (bytes) -> address
+const FREE: Int = 10            // (address)
+const REALLOCATE: Int = 11      // (address, new bytes, bytes to keep) -> address
 const RUNTIME: Int = 4          // `_start` and the three of the heap
 // the module's globals
 const STACK_POINTER: Int = 0
@@ -606,24 +612,62 @@ fn constant_of(func: view ir.Function, r: Int) -> Int {
   return if definitions == 1 && r >= func.params { value } else { -1 }
 }
 
+// The system calls of the IR are those of Linux x86-64. The ones a page or Node can give go to the loader; the rest
+// (files, sockets, processes) are refused when the module is built.
 fn system_call(m: mut Module, c: mut List<UInt8>, func: view ir.Function, i: view ir.Inst) {
   let number = if i.args.len() > 0 { constant_of(func, i.args.at(0)) } else { -1 }
-  if number == 1 && i.args.len() == 4 {
-    for k in 1..4 {
-      local_get(c, i.args.at(k))
-      op(c, 0xa7)
+  let count = i.args.len() - 1
+  if (number == 0 || number == 1) && count >= 3 {
+    // read and write
+    for k in 1..4 { op_address(c, i.args.at(k)) }
+    call(c, if number == 0 { IMPORT_READ } else { IMPORT_WRITE })
+    if number == 0 {
+      op(c, 0xac) // i64.extend_i32_s
+      local_set(c, i.d)
+    } else {
+      local_get(c, i.args.at(3))
+      local_set(c, i.d)
     }
-    call(c, IMPORT_WRITE)
-    local_get(c, i.args.at(3))
-    local_set(c, i.d)
-  } else if (number == 60 || number == 231) && i.args.len() >= 2 {
-    local_get(c, i.args.at(1))
-    op(c, 0xa7)
+  } else if (number == 60 || number == 231) && count >= 1 {
+    op_address(c, i.args.at(1))
     call(c, IMPORT_EXIT)
+  } else if number == 228 && count >= 2 {
+    // clock_gettime fills { seconds, nanoseconds }
+    let at = i.args.at(2)
+    for part in 0..2 {
+      op_address(c, at)
+      op_address(c, i.args.at(1))
+      call(c, IMPORT_CLOCK)
+      i64_const(c, 1000000000)
+      op(c, if part == 0 { 0x7f } else { 0x81 }) // div_s, rem_s
+      memory(c, 0x37, 3, 8 * part)
+    }
+    i64_const(c, 0)
+    local_set(c, i.d)
+  } else if number == 35 && count >= 1 {
+    op_address(c, i.args.at(1))
+    memory(c, 0x29, 3, 0)
+    i64_const(c, 1000000000)
+    op(c, 0x7e)
+    op_address(c, i.args.at(1))
+    memory(c, 0x29, 3, 8)
+    op(c, 0x7c)
+    call(c, IMPORT_SLEEP)
+    i64_const(c, 0)
+    local_set(c, i.d)
+  } else if number == 318 && count >= 2 {
+    op_address(c, i.args.at(1))
+    op_address(c, i.args.at(2))
+    call(c, IMPORT_RANDOM)
+    local_get(c, i.args.at(2))
+    local_set(c, i.d)
+  } else if number == 39 {
+    i64_const(c, 1) // getpid
+    local_set(c, i.d)
   } else if number < 0 {
     refuse(m, "a system call whose number is not a constant")
   } else {
-    refuse(m, "system call {number}")
+    refuse(m, "system call {number} (files, sockets and processes are not there)")
   }
 }
 
@@ -1287,6 +1331,10 @@ pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
   let write_type = type_index(m, "iii", "")
   let print_type = type_index(m, "ili", "")
   let exit_type = type_index(m, "i", "")
+  let read_type = type_index(m, "iii", "i")
+  let clock_type = type_index(m, "i", "l")
+  let sleep_type = type_index(m, "l", "")
+  let two_type = type_index(m, "ii", "")
   let start_type = type_index(m, "", "")
   // room for the vtables, filled once the functions have their places
   for table in p.vtables {
@@ -1305,7 +1353,8 @@ pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
   // addresses are fixed far enough from the start for any program's literals
   let room = (DATA_BASE + m.data.len() + 262144 + PAGE - 1) / PAGE * PAGE
   m.globals_at = room
-  m.stack_low = room + 8 * GLOBAL_CELLS
+  let arguments_at = room + 8 * GLOBAL_CELLS
+  m.stack_low = arguments_at + ARGS_BYTES
   m.stack_high = m.stack_low + STACK_BYTES
   m.heads_at = m.stack_high
 
@@ -1330,12 +1379,14 @@ pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
     }
   }
 
-  // `_start`: `std.env` reads the arguments and variables through the first global cell, here an empty block
+  // `_start`: `std.env` reads the arguments and variables through the first global cell, a block the loader fills
   var start = List<UInt8>.new()
   unsigned(start, 0)
-  let empty = m.globals_at + 8 * (GLOBAL_CELLS - 8)
+  i32_const(start, arguments_at)
+  i32_const(start, ARGS_BYTES)
+  call(start, IMPORT_ARGS)
   i32_const(start, m.globals_at)
-  i64_const(start, empty)
+  i64_const(start, arguments_at)
   memory(start, 0x37, 3, 0)
   call(start, m.index.at(p.main))
   op(start, 0x1a)
@@ -1386,8 +1437,8 @@ pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
 
   var imports = List<UInt8>.new()
   unsigned(imports, IMPORTS)
-  let names = ["write", "print", "exit"]
-  let import_types = [write_type, print_type, exit_type]
+  let names = ["write", "print", "exit", "read", "clock", "sleep", "random", "args"]
+  let import_types = [write_type, print_type, exit_type, read_type, clock_type, sleep_type, two_type, two_type]
   for k in 0..IMPORTS {
     name(imports, String.from("yerux"))
     name(imports, String.from(names[k]))

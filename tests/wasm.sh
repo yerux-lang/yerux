@@ -15,7 +15,8 @@ bad() { echo "FAIL $*"; fails=$((fails+1)); }
 for program in tests/wasm/*.yx; do
   name=$(basename "$program" .yx)
   "$driver" build "$program" --target wasm32-web -o "$tmp/$name.wasm" >"$tmp/log" 2>&1 || { bad "$name: build"; cat "$tmp/log"; continue; }
-  node tools/wasm/yerux.mjs "$tmp/$name.wasm" >"$tmp/out" 2>"$tmp/err"; status=$?
+  input=/dev/null; [[ -f tests/wasm/$name.stdin ]] && input=tests/wasm/$name.stdin
+  node tools/wasm/yerux.mjs "$tmp/$name.wasm" <"$input" >"$tmp/out" 2>"$tmp/err"; status=$?
   expected=0; [[ -f tests/wasm/$name.code ]] && expected=$(<"tests/wasm/$name.code")
   [[ $status == "$expected" ]] || bad "$name: exit status $status, expected $expected"
   cmp -s "$tmp/out" "tests/wasm/$name.out" || { bad "$name: output"; diff "$tmp/out" "tests/wasm/$name.out" | head -6; }
