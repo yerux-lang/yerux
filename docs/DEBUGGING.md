@@ -13,8 +13,9 @@ Every transcript below was produced on Linux x86-64 with GNU gdb, readelf and ob
 | Flags | `--debug`, `--dwarf` | `--debug`, `--dwarf` | `--debug` |
 
 - `--debug` turns the optimizer off and adds the debug information. `--dwarf` adds it to an optimized build.
-- Without those flags the executable has no section headers and no symbols, and it is byte for byte what it was
-  before debug information existed for these targets.
+- Without those flags the executable has no symbols. A Linux AArch64 one still has a section table (`.text`,
+  `.rodata`, `.bss`) after its loaded bytes, which Android needs ([DESIGN-ANDROID](DESIGN-ANDROID.md)); one with
+  `extern` functions, and a Linux x86-64 one, have none.
 - A program that declares `extern` functions (dynamically linked) gets **no** debug information on any target.
 - `--direct` is ignored with these flags: debug builds always go through the default backend.
 - Runtime helpers (allocator, printing, the panic report) have no names and no unwind table.

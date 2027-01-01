@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- Static `--target aarch64` executables have a section table. Without one the loader that runs arm64 programs on x86-64
+  Android refused them (`unsupported e_shentsize`).
 - A `const` can be a fixed-size array (`const T: [Int; 3] = [1, 2, 3]`, `[v; N]`, nested arrays) of integers,
   `Bool`, `Char` or `Text`. The checker accepted them and using one stopped the compiler with
   `lower: unsupported`. A const of another aggregate (tuple, struct, enum, `[String; N]`) is now an error where it

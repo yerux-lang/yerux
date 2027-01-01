@@ -121,7 +121,7 @@ fn elf_header(headers: Int, segments: Int) -> List<UInt8> {
   le(out, 1, 4)
   le(out, BASE + headers, 8)
   le(out, 64, 8)
-  le(out, 0, 12) // no section table, no flags
+  le(out, 0, 12) // the section table is filled in by `section_table`; no flags
   le(out, 64, 2)
   le(out, 56, 2)
   le(out, segments, 2)
@@ -156,6 +156,52 @@ fn name_offset(names: mut List<UInt8>, name: view String) -> Int {
   for i in 0..name.len() { names.push(name.byte(i).to_uint8()) }
   names.push(0.to_uint8())
   return offset
+}
+
+struct Section { name: Text, kind: Int, flags: Int, address: Int, offset: Int, size: Int, alignment: Int }
+
+fn patch(out: mut List<UInt8>, at: Int, value: Int, size: Int) {
+  var rest = value
+  for i in 0..size {
+    out.set(at + i, (rest % 256).to_uint8())
+    rest = rest / 256
+  }
+}
+
+// The system needs no section table to run a program, but the loader that runs arm64 programs on x86-64 Android
+// rejects an executable without one.
+fn section_table(out: mut List<UInt8>, code: Int, data: Int) {
+  var sections = List<Section>.new()
+  // SHT_PROGBITS 1, SHT_STRTAB 3, SHT_NOBITS 8; SHF_WRITE 1, SHF_ALLOC 2, SHF_EXECINSTR 4
+  sections.push(Section { name: ".text", kind: 1, flags: 6, address: BASE + HEADERS, offset: HEADERS, size: code, alignment: 4 })
+  sections.push(Section { name: ".rodata", kind: 1, flags: 2, address: BASE + HEADERS + code, offset: HEADERS + code, size: data, alignment: 1 })
+  sections.push(Section { name: ".bss", kind: 8, flags: 3, address: DATA, offset: out.len(), size: GOT, alignment: 8 })
+  let strings_at = out.len()
+  var strings = List<UInt8>.new()
+  strings.push(0.to_uint8())
+  var names = List<Int>.new()
+  for section in sections { names.push(name_offset(strings, section.name)) }
+  names.push(name_offset(strings, ".shstrtab"))
+  sections.push(Section { name: ".shstrtab", kind: 3, flags: 0, address: 0, offset: strings_at, size: strings.len(), alignment: 1 })
+  for byte in strings { out.push(byte) }
+  while out.len() % 8 != 0 { out.push(0.to_uint8()) }
+  patch(out, 40, out.len(), 8) // e_shoff
+  patch(out, 58, 64, 2) // e_shentsize
+  patch(out, 60, sections.len() + 1, 2) // e_shnum, including the null entry
+  patch(out, 62, sections.len(), 2) // e_shstrndx
+  le(out, 0, 64)
+  for i in 0..sections.len() {
+    let s = sections.at(i)
+    le(out, names.at(i), 4)
+    le(out, s.kind, 4)
+    le(out, s.flags, 8)
+    le(out, s.address, 8)
+    le(out, s.offset, 8)
+    le(out, s.size, 8)
+    le(out, 0, 8) // sh_link, sh_info
+    le(out, s.alignment, 8)
+    le(out, 0, 8)
+  }
 }
 
 // For a program that links a Windows library: the externs no reachable function calls, which may then be missing.
@@ -2565,9 +2611,12 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
     let stack = if deep_stack { 805306368 } else { 0 } // 768 MiB, as on Linux (map_stage_stack)
     return macho.image(a.code, a.data, GOT + macho.GUARD_BYTES, p.externs, p.links, names, starts, stack, uncalled_externs(p))
   }
+  // bound by the GNU loader, which Android does not have: left as it was
   if dynamic { return dynamic_image(p, a.code, a.data, pthreads >= 0) }
   var out = image(a.code, a.data)
+  // --dwarf brings a section table of its own
   if a.debug { dwarf.append(out, p, a.debug_funcs, BASE + headers, headers, a.code.len() * 4, true) }
+  else { section_table(out, a.code.len() * 4, a.data.len()) }
   return move out
 }
 

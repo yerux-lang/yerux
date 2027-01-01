@@ -1,4 +1,4 @@
-# Android: feasibility and plan (study, nothing implemented)
+# Android: feasibility and plan (phase 0 (a) done, no application support yet)
 
 Verdict: **feasible**, on arm64 first. The instruction set is already supported; what is missing is a different kind of
 output (a position independent shared library the system loads and calls), an application package, and a window for
@@ -16,8 +16,8 @@ icon and cannot be installed.
 
 ## Compiler
 
-Today `--target aarch64` writes a static executable at a fixed address (`0x400000`, data at `0x10000000`), with no
-section headers; with `extern` imports it writes a dynamic executable for the GNU loader.
+Today `--target aarch64` writes a static executable at a fixed address (`0x400000`, data at `0x10000000`); with
+`extern` imports it writes a dynamic executable for the GNU loader, which Android does not have.
 
 | Gap | Detail | Size |
 |---|---|---|
@@ -69,14 +69,14 @@ all done on the CPU into RGBA pixels, which `ANativeWindow_lock` accepts. A `yon
 
 ## What this PC can test
 
-Found: x86-64, 12 threads, 15 GiB of memory, 72 GB free; `/dev/kvm` readable and writable by the user; SDK with platforms
-34 and 36, build tools 34 to 36, NDK 27.1, `adb`, `sdkmanager`, JDK 21; Google's download server reachable. **No emulator
-or system image is installed**, and no device is attached. Both are a download of a few GB:
+Found: x86-64, 12 threads, 15 GiB of memory; `/dev/kvm` readable and writable by the user; SDK with platforms 34 and 36,
+build tools 34 to 36, NDK 27.1, `adb`, `sdkmanager`, JDK 21. No device is attached. The emulator and one image were
+downloaded for phase 0:
 
 ```bash
-sdkmanager "emulator" "system-images;android-36;google_apis;x86_64"
-avdmanager create avd -n yerux -k "system-images;android-36;google_apis;x86_64"
-$ANDROID_HOME/emulator/emulator -avd yerux -no-window -no-audio
+sdkmanager "emulator" "system-images;android-35;google_apis;x86_64"
+avdmanager create avd -n yerux-a35 -k "system-images;android-35;google_apis;x86_64"
+$ANDROID_HOME/emulator/emulator -avd yerux-a35 -no-window -no-audio
 ```
 
 * The x86-64 image runs accelerated. Google APIs images are documented to run arm64 libraries by translation; phase 0
@@ -87,6 +87,25 @@ $ANDROID_HOME/emulator/emulator -avd yerux -no-window -no-audio
 * The emulator cannot answer: real speed and battery use, how real keyboards from vendors behave, touch feel, and faults
   that translation hides (memory ordering, instruction cache). A physical arm64 phone is needed before calling it
   supported.
+
+## Phase 0 (a): results
+
+Measured on the emulator with the AVD `yerux-a35` (Android 35, Google APIs, x86-64 image; abilist `x86_64,arm64-v8a`),
+programs pushed to `/data/local/tmp` and run from `adb shell`.
+
+* A static x86-64 hello built by 3.15.0 runs.
+* A static arm64 hello built by 3.15.0 does **not**: the translator stops with
+  `has unsupported e_shentsize: 0x0 (expected 0x40)`, and with that field patched, `invalid e_shstrndx`. It wants a
+  real section table. A `--dwarf` build has one and runs.
+* Static `--target aarch64` executables now always have a section table (`.text`, `.rodata`, `.bss`, `.shstrtab`),
+  written after the loaded bytes; the hello runs. `tests/debug_symbols.sh` checks the table without an emulator.
+* 713 programs of `tests/` that need no arguments or input, built static for arm64: 695 give the expected output and
+  exit code. The other 18 give, byte for byte, the same output and code as their native x86-64 build on the same
+  emulator, so they come from the system and not from translation: no `/tmp` or `/usr/share/zoneinfo`, no repository
+  files, a different shell and environment, and rights of the `shell` user.
+
+Not covered: programs with `extern` functions, and anything inside an application process. Phase 0 (b), a packaged
+stub library, is still to do.
 
 ## Plan
 
@@ -101,8 +120,7 @@ Each phase ends with something that either passes or does not.
 | **4. Text** | Java activity with `InputConnection`, keyboard show and hide, clipboard | Typing with accents and composition into a field; the field stays above the keyboard |
 | **5. Supported** | Saved state, physical device, speed, CI job, documentation | The phase 3 and 4 checks on a real phone and in CI |
 
-**First step:** phase 0 (a). It costs only the download, and tells us at once whether today's output runs on Android and
-whether translation of arm64 works.
+**Next step:** phase 0 (b). Part (a) is done: arm64 output runs through translation (see above).
 
 Phases 1 and 2 are compiler work and the bulk of the uncertainty; 3 and 4 are mostly Yonder.
 

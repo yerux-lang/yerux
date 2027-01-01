@@ -35,8 +35,19 @@ for mode in --dwarf --debug; do
     timeout 300 python3 -I tests/a64_unwind.py "$qemu" "$tmp/a64" >"$tmp/unwind" 2>&1 || { bad "aarch64 $mode: unwinding"; cat "$tmp/unwind"; }
   fi
 done
-# without the flags there are no sections at all
-build --target aarch64 -o "$tmp/plain" && { readelf -h "$tmp/plain" | grep -qE 'Number of section headers: +0$' || bad "aarch64: sections without --dwarf"; }
+# Without the flags there are no symbols, but still a section table: the loader that runs arm64 programs on x86-64
+# Android rejects an executable without one ("unsupported e_shentsize", "invalid e_shstrndx").
+sections() { # file, names that must be there
+  local file=$1 name; shift
+  readelf -hSW "$file" >"$tmp/sections" 2>"$tmp/err" && [[ ! -s $tmp/err ]] || { bad "aarch64: readelf $file"; cat "$tmp/err"; return; }
+  grep -qE 'Size of section headers: +64 ' "$tmp/sections" || bad "aarch64: e_shentsize of $file"
+  grep -qE 'Section header string table index: +[1-9]' "$tmp/sections" || bad "aarch64: e_shstrndx of $file"
+  for name; do grep -qE "\] $name +[A-Z]" "$tmp/sections" || bad "aarch64: no $name in $file"; done
+}
+if build --target aarch64 -o "$tmp/plain"; then
+  sections "$tmp/plain" .text .rodata .bss .shstrtab
+  readelf -sW "$tmp/plain" | grep -q ' FUNC ' && bad "aarch64: symbols without --dwarf"
+fi
 
 if objdump -i 2>/dev/null | grep -q pei-x86-64; then
   if build --target windows --debug -o "$tmp/debug.exe" && build --target windows --no-opt -o "$tmp/plain.exe"; then
