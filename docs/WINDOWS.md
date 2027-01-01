@@ -9,6 +9,24 @@ The IR -> x86-64 code generator is the same as on Linux (`src/x64.rs`). Only the
 abstracted by `x64::Os::{Linux, Windows}`. The compiler checks reachable code for PE support,
 so a module import can include platform-specific functions that the program never calls.
 
+## No console window: `--detached-console`
+
+`yerux build app.yx --target windows --detached-console` is for a program that opens windows of its own.
+
+**It has an effect only on Windows 11 24H2 and Windows Server 2025 or newer.** Windows 10, Windows 11 before 24H2 and
+Server 2022 ignore it: the program runs, and its console window appears as without the option.
+
+Where it has an effect:
+
+- Started from Explorer, a shortcut or Win+R, the program gets no console. What it writes to standard output and
+  error, panic messages included, is then seen nowhere: send what matters to a file.
+- Started from a terminal, it uses that terminal's console as ever.
+- A console program it starts while it has no console gets a visible console window of its own. Start it with
+  `command.new_session()` ([STDLIB_PROCESS](STDLIB_PROCESS.md)) to keep it hidden.
+
+The option embeds an application manifest with `consoleAllocationPolicy` set to `detached`; the executable keeps the
+console subsystem.
+
 ## Install from a release
 
 Releases after 3.10.0 publish `yerux-self-VERSION-windows-x86_64.zip` and its `.sha256`: `yerux.exe`, the compiler

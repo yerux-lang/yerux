@@ -2,10 +2,12 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
-## Unreleased
+## 3.16.0
 
-- `yerux build --target windows --detached-console`: Windows 11 24H2 and Server 2025 make no console for the program
-  when it is started from the desktop, a shortcut or Win+R; a terminal's is used as ever. Older Windows ignore it.
+- `yerux build --target windows --detached-console`, for programs that open windows of their own: started from
+  Explorer, a shortcut or Win+R, no console window is made for them; started from a terminal, they use it as ever.
+  **Only Windows 11 24H2 and Windows Server 2025 or newer do this.** Windows 10, earlier Windows 11 and Server 2022
+  ignore it and show the console as before ([WINDOWS](docs/WINDOWS.md#no-console-window---detached-console)).
 - `Sender<T>.bounded(0)` panics (`channel capacity cannot be zero`). It made a channel without any limit, so `send`
   never waited; a program that wants that channel says `Sender<T>.unbounded()`. There is no channel that hands a value
   straight to a receiver.
@@ -18,6 +20,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - A panic recovered inside a branch of an `if` or `match` used as a value (`let x = match ..`, `return if ..`, an
   argument) no longer releases the value being chosen before it exists; the program could end with a segmentation
   fault instead of getting the panic.
+- `yerux new` pins the current framework releases: Yoke, Yawl and Yurt v1.9.0, Yarrow v1.10.0, Yonder v1.15.0.
 
 ## 3.15.0
 
