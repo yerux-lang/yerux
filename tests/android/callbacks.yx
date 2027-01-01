@@ -1,0 +1,30 @@
+// The activity's callbacks, by tests/android_lib.sh: `android_create` runs on the system's thread and sets them; one
+// of them allocates and prints, the other panics there.
+
+extern "C" fn started(activity: Ptr<Int>) {
+  var words = List<String>.new()
+  words.push("one")
+  words.push("two")
+  print("started {words.len()}")
+}
+
+extern "C" fn broken(activity: Ptr<Int>) {
+  let empty = List<Int>.new()
+  print(empty.at(0))
+}
+
+extern "C" fn android_create(activity: Ptr<Int>, saved: Ptr<UInt8>, size: Int) {
+  print("created {size}")
+  unsafe {
+    // ANativeActivity.callbacks, a table of function pointers
+    let table = Ptr<Int>.from_addr(activity.read())
+    let first: Ptr<UInt8> = started
+    let second: Ptr<UInt8> = broken
+    table.write(first.addr())
+    table.add(1).write(second.addr())
+  }
+}
+
+fn main() {
+  print("main")
+}

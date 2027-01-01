@@ -83,23 +83,21 @@ handler stack of the runtime.
 
 ## Targets
 
-Linux x86-64 and AArch64 (with glibc), macOS arm64 and x86-64. Windows and the Android library refuse a program with
-callbacks and say so.
+Linux x86-64 and AArch64 (with glibc), macOS arm64 and x86-64, and the Android library (`--target android-arm64`).
+Windows refuses a program with callbacks and says so.
 
 What has run: Linux x86-64; AArch64 under QEMU; macOS arm64 under the stand-ins of `tests/macho_run.py`, for threads
 (they have no `qsort`). The macOS x86-64 code is only known to build: the CI job on a Mac is its first run.
 
-Android: the entry of an application (`ANativeActivity_onCreate`) is a callback with a fixed signature, and the
-lifecycle functions it registers are ordinary callbacks. The shared library output is separate work
-([DESIGN-ANDROID](DESIGN-ANDROID.md)). What it needs from here once it can import functions: the same entry sequence,
-and process set up (heap, arguments) done once by the first entry. bionic has the same thread keys.
+Android: the library calls one callback by its name, `android_create`, on the system's thread
+([DESIGN-ANDROID](DESIGN-ANDROID.md)); the activity's own callbacks are ordinary ones that it sets.
 
 ## Phases
 
 1. Done. Linux x86-64 and AArch64, macOS: the surface above and `Shared` as a pointer. `tests/ffi_callback.yx`
    (`qsort`: same thread, reentrant, in a worker; `pthread_create`) and `tests/ffi_callback_threads.yx` (threads Yerux
    did not start, shared state).
-2. Windows (window procedures) and the Android library.
+2. Windows (window procedures). The Android library is done.
 3. Results of several floats: macOS input methods answer a rectangle (four `Float` in registers on arm64, through a
    hidden pointer on x86-64). Proposed: `-> (Float, Float, Float, Float)` on a callback. Structures passed by value as
    parameters already work where they are pairs or quadruples of floats on arm64, as separate `Float` parameters, and

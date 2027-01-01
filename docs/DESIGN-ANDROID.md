@@ -145,6 +145,17 @@ Checked by `tests/android_lib.sh` without a device (headers, exports through the
 emulator of the instructions at an arbitrary address), and on the Android emulator with a small loader built by the
 NDK (`dlopen`, call twice): the output is the program's, the calls return, a panic prints its line and ends with 101.
 
+### Callbacks of the activity
+
+A program that declares `extern "C" fn android_create(activity: Ptr<Int>, saved: Ptr<UInt8>, size: Int)` has it called
+inside `onCreate`, on the system's thread, before `main` is started: it is where the activity's callbacks are set, by
+writing their addresses into the table `ANativeActivity.callbacks` (the activity's first word), before any of them is
+due. The rest are ordinary callbacks of the language ([DESIGN-CALLBACKS](DESIGN-CALLBACKS.md)). They run on the system's
+thread and must return quickly; `main` runs beside them on its own.
+
+A panic in one of them also closes the application once: the library lets the thread's looper carry the finish out
+before the process ends.
+
 ### What the runtime assumes about the process
 
 | Subject | In an application |
@@ -158,8 +169,7 @@ NDK (`dlopen`, call twice): the output is the program's, the calls return, a pan
 Checked on the emulator: a program that takes eight seconds opens at once; eight threads, deep recursion, a relative
 file written and read back through `HOME`, and a recovered panic work inside the application.
 
-Not yet: lifecycle callbacks (`main` is not told that the activity stopped or was destroyed), so a second activity of
-the same process while `main` runs gets nothing; permissions (a socket needs `INTERNET` in the manifest).
+Not yet: a second activity of the same process while `main` runs does not start it again; permissions (a socket needs `INTERNET` in the manifest).
 
 ## Plan
 
@@ -174,7 +184,7 @@ Each phase ends with something that either passes or does not.
 | **4. Text** | Java activity with `InputConnection`, keyboard show and hide, clipboard | Typing with accents and composition into a field; the field stays above the keyboard |
 | **5. Supported** | Saved state, physical device, speed, CI job, documentation | The phase 3 and 4 checks on a real phone and in CI |
 
-**Next step:** the lifecycle callbacks of phase 2, which wait for the callbacks of the language. Imports and threads are in.
+**Next step:** phase 3 (pixels and touch). Imports, threads and the activity's callbacks are in.
 
 Phases 1 and 2 are compiler work and the bulk of the uncertainty; 3 and 4 are mostly Yonder.
 

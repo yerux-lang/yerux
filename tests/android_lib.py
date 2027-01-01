@@ -11,7 +11,9 @@ import sys
 PAGE = 16384
 # what every library imports for itself, after the externs of the program
 RUNTIME = ["__android_log_write", "pthread_create", "pthread_join", "pthread_attr_init", "pthread_attr_setstacksize",
-           "pthread_detach", "ANativeActivity_finish"]
+           "pthread_detach", "ANativeActivity_finish", "ALooper_pollOnce"]
+# and for a program with callbacks, after its own externs
+KEYS = ["pthread_key_create", "pthread_getspecific", "pthread_setspecific"]
 
 
 def fail(message):
@@ -104,6 +106,7 @@ def run(data, loads, entry, imports):
     # the activity the system would pass: only its internalDataPath, the fifth word, is read
     activity = host + 0x1000
     mu.mem_map(activity, 0x1000)
+    mu.mem_write(activity, struct.pack("<Q", activity + 0x200))
     mu.mem_write(activity + 32, struct.pack("<Q", activity + 0x100))
     mu.mem_write(activity + 0x100, b"/data/user/0/app/files\0")
     for i, slot in enumerate(imports):
@@ -115,12 +118,15 @@ def run(data, loads, entry, imports):
     names = list(imports.values())
     # threads run to their end when they are started: `resume` is where their return goes
     resume, returns = host + 0xF00, []
+    # the thread the code is on (the process and the system's thread are 100), and the values of the keys
+    threads, keys, polled = [100], {}, []
     mu.mem_write(resume, struct.pack("<I", 0xD65F03C0))
 
     def code(_mu, address, _size, _user):
         if address == resume:
             mu.reg_write(A.UC_ARM64_REG_X0, 0)
             mu.reg_write(A.UC_ARM64_REG_PC, returns.pop())
+            threads.pop()
             return
         i = (address - host) // 4
         if not 0 <= i < len(names):
@@ -129,6 +135,7 @@ def run(data, loads, entry, imports):
             handle, body, argument = (mu.reg_read(getattr(A, "UC_ARM64_REG_X%d" % r)) for r in (0, 2, 3))
             mu.mem_write(handle, struct.pack("<Q", 1))
             returns.append(mu.reg_read(A.UC_ARM64_REG_LR))
+            threads.append(100 + len(returns) + len(logged))
             mu.reg_write(A.UC_ARM64_REG_X0, argument)
             mu.reg_write(A.UC_ARM64_REG_LR, resume)
             mu.reg_write(A.UC_ARM64_REG_PC, body)
@@ -136,6 +143,13 @@ def run(data, loads, entry, imports):
             if mu.reg_read(A.UC_ARM64_REG_X0) != activity:
                 fail("finish of something that is not the activity")
             finished.append(True)
+        elif names[i] == "pthread_getspecific":
+            mu.reg_write(A.UC_ARM64_REG_X0, keys.get(threads[-1], 0))
+        elif names[i] == "pthread_setspecific":
+            keys[threads[-1]] = mu.reg_read(A.UC_ARM64_REG_X1)
+            mu.reg_write(A.UC_ARM64_REG_X0, 0)
+        elif names[i] == "ALooper_pollOnce":
+            polled.append(True)
         elif names[i].startswith("pthread_"):
             mu.reg_write(A.UC_ARM64_REG_X0, 0)
         elif names[i] == "__android_log_write":
@@ -164,6 +178,10 @@ def run(data, loads, entry, imports):
             directory.append(bytes(mu.mem_read(x[0], 100)).split(b"\0")[0])
         elif number == 101:
             slept.append(True)
+        elif number == 178:
+            result = threads[-1]
+        elif number == 172:
+            result = 100
         elif number not in (215, 226, 98):
             fail("system call %d" % number)
         mu.reg_write(A.UC_ARM64_REG_X0, result)
@@ -192,6 +210,23 @@ def run(data, loads, entry, imports):
                 fail("a callee-saved register was not restored")
         if mu.reg_read(A.UC_ARM64_REG_SP) != stack + 0x7FF000:
             fail("the stack pointer was not restored")
+    # what the system would do next: call what the program left in the activity's table of callbacks
+    for slot in range(8):
+        callback = struct.unpack("<Q", mu.mem_read(activity + 0x200 + 8 * slot, 8))[0]
+        if not callback or status[0] is not None:
+            continue
+        mu.reg_write(A.UC_ARM64_REG_X0, activity)
+        mu.reg_write(A.UC_ARM64_REG_LR, back)
+        try:
+            mu.emu_start(callback, back, count=50_000_000)
+        except UcError as error:
+            fail("emulation of a callback: %s at %#x" % (error, mu.reg_read(A.UC_ARM64_REG_PC) - base))
+        if status[0] is None:
+            for i, register in enumerate(saved):
+                if mu.reg_read(register) != 0x1111 * (i + 1):
+                    fail("a callback did not restore a register")
+        elif not polled:
+            fail("a panic on the system's thread ends without letting the finish happen")
     if directory != [b"/data/user/0/app/files"]:
         fail("working directory %s" % directory)
     if status[0] is None and (finished or slept):
@@ -217,7 +252,10 @@ def main():
         print("needed: " + " ".join(needed))
         print("imports: " + " ".join(imports.values()))
         return
-    if list(imports.values()) != RUNTIME or needed != ["liblog.so", "libc.so", "libandroid.so"]:
+    own = list(imports.values())
+    if own[:len(KEYS)] == KEYS:
+        own = own[len(KEYS):]
+    if own != RUNTIME or needed != ["liblog.so", "libc.so", "libandroid.so"]:
         fail("imports %s from %s" % (list(imports.values()), needed))
     try:
         import unicorn  # noqa: F401

@@ -216,7 +216,7 @@ fn uncalled_externs(p: view ir.Program) -> List<Bool> {
   }
   if !windows { return move uncalled }
   for _i in 0..p.externs.len() { uncalled.push(true) }
-  let used = reachable(p)
+  let used = reachable(p, -1)
   for i in 0..p.functions.len() {
     if !used.at(i) { continue }
     for block in p.functions.at(i).blocks {
@@ -2364,11 +2364,12 @@ fn has_workers(p: view ir.Program) -> Bool {
 }
 
 // the functions `main` can reach
-fn reachable(p: view ir.Program) -> List<Bool> {
+fn reachable(p: view ir.Program, also: Int) -> List<Bool> {
   var seen = List<Bool>.new()
   for _i in 0..p.functions.len() { seen.push(false) }
   var pending = List<Int>.new()
   pending.push(p.main)
+  if also >= 0 { pending.push(also) } // what the system calls without the program asking
   while pending.len() > 0 {
     let index = pending.at(pending.len() - 1)
     let _last = pending.pop()
@@ -2410,6 +2411,17 @@ fn may_spawn(p: view ir.Program, reached: view List<Bool>) -> Bool {
   return false
 }
 
+// the function the library calls in onCreate, on the system's thread: `android_create(activity, saved, size)`
+fn android_hook(p: view ir.Program) -> Int {
+  for i in 0..p.functions.len() {
+    if p.functions.at(i).name != "android_create" || p.functions.at(i).callback.len() == 0 { continue }
+    let classes = String.from(p.functions.at(i).callback)
+    if classes != "iii:v" { unsupported("android_create takes (activity: Ptr<Int>, saved: Ptr<UInt8>, size: Int) and gives nothing") }
+    return i
+  }
+  return -1
+}
+
 // What the library needs: the libraries of `link`, by the names Android gives the ones glibc versions.
 fn android_libraries(p: view ir.Program) -> List<String> {
   var out = List<String>.new()
@@ -2445,7 +2457,8 @@ const PATH_BYTES: Int = 1024
 const ENV_HOME: Int = ENVIRONMENT + 64
 const ENV_TMPDIR: Int = ENV_HOME + PATH_BYTES
 const ACTIVITY: Int = ENV_TMPDIR + PATH_BYTES
-const LIBRARY_BYTES: Int = ACTIVITY + 8 - LIBRARY_STATE
+const KEY_MADE: Int = ACTIVITY + 8 // the key of the callbacks is made once
+const LIBRARY_BYTES: Int = KEY_MADE + 8 - LIBRARY_STATE
 // the imports of the library that follow the externs of the program, in this order
 const LOG_WRITE: Int = 0
 const PTHREAD_CREATE: Int = 1
@@ -2454,6 +2467,7 @@ const ATTR_INIT: Int = 3
 const ATTR_STACK: Int = 4
 const PTHREAD_DETACH: Int = 5
 const ACTIVITY_FINISH: Int = 6
+const LOOPER_POLL: Int = 7
 const APP_STACK: Int = 8388608 // bionic gives a thread 1 MiB; a Linux program counts on 8
 
 fn compare(code: mut List<Int>, reg: Int, value: Int) { code.push(0xf100001f + value * 1024 + reg * 32) }
@@ -2593,6 +2607,19 @@ fn log_layer(a: mut Asm, layer: Int, flush: Int, send: Int, lock: Int, unlock: I
   compare_zero(a.code, 0)
   jump_if(a, 0, gone)
   call_import(a, imports + ACTIVITY_FINISH)
+  // on the system's own thread (a panic in a callback) nobody else would: let its looper carry the finish out
+  let waits = label(a)
+  a.code.push(movz(8, 178)) // gettid
+  a.code.push(0xd4000001)
+  mov(a.code, 9, 0)
+  a.code.push(movz(8, 172)) // getpid
+  a.code.push(0xd4000001)
+  a.code.push(0xeb00013f) // cmp x9, x0
+  jump_if(a, 1, waits)
+  a.code.push(movz(0, 1000)) // milliseconds
+  for reg in 1..4 { a.code.push(movz(reg, 0)) }
+  call_import(a, imports + LOOPER_POLL)
+  bind(a, waits)
   adjust_stack(a.code, 16, 0xd10003ff)
   a.code.push(movz(9, 1))
   store(a.code, 9, 0) // { 1 second, 0 nanoseconds }
@@ -2680,21 +2707,22 @@ fn environment_entry(a: mut Asm, name: view String, path: Int, to: Int, word: In
 // `ANativeActivity_onCreate`: the system calls it on its main thread, which must not be kept waiting, so `main` gets a
 // thread of its own. The application's private directory is the working directory, HOME and TMPDIR. While `main` runs,
 // another activity of the same process does not start it again.
-fn library_entry(a: mut Asm, body: Int, imports: Int) {
+fn library_entry(a: mut Asm, body: Int, imports: Int, hook: Int) {
   let running = label(a)
   let homeless = label(a)
   let failed = label(a)
   a.code.push(0xa9bf7bfd) // stp x29, x30, [sp, #-16]!
-  adjust_stack(a.code, 32, 0xd10003ff)
+  adjust_stack(a.code, 48, 0xd10003ff)
   store(a.code, 0, 0) // the activity
+  store(a.code, 1, 3) // the saved state and its size
+  store(a.code, 2, 4)
   data_address(a, 9, ACTIVITY)
   store_at(a.code, 0, 9, 0)
+  let prepared = label(a)
   data_address(a, 9, RUNNING)
   ldar(a.code, 10, 9)
   compare_zero(a.code, 10)
-  jump_if(a, 1, running)
-  a.code.push(movz(10, 1))
-  stlr(a.code, 10, 9)
+  jump_if(a, 1, prepared)
   data_address(a, 9, ENVIRONMENT)
   for word in 0..8 { store_at(a.code, 31, 9, word) } // no arguments, no variables
   load(a.code, 9, 0)
@@ -2710,6 +2738,33 @@ fn library_entry(a: mut Asm, body: Int, imports: Int) {
   load(a.code, 0, 1)
   svc(a.code, 49) // chdir
   bind(a, homeless)
+  bind(a, prepared)
+  if a.key_create >= 0 {
+    let made = label(a)
+    data_address(a, 9, KEY_MADE)
+    load_from(a.code, 10, 9, 0)
+    compare_zero(a.code, 10)
+    jump_if(a, 1, made)
+    a.code.push(movz(10, 1))
+    store_at(a.code, 10, 9, 0)
+    data_address(a, 0, CALLBACK_KEY)
+    reserve_address(a, 1, a.detach, true)
+    call_library(a, a.key_create)
+    bind(a, made)
+  }
+  // here, on the system's thread, is where the activity's own callbacks can be set before any of them is due
+  if hook >= 0 {
+    load(a.code, 0, 0)
+    load(a.code, 1, 3)
+    load(a.code, 2, 4)
+    call(a, a.thunks.at(hook))
+  }
+  data_address(a, 9, RUNNING)
+  ldar(a.code, 10, 9)
+  compare_zero(a.code, 10)
+  jump_if(a, 1, running)
+  a.code.push(movz(10, 1))
+  stlr(a.code, 10, 9)
   data_address(a, 0, THREAD_ATTRIBUTES)
   call_import(a, imports + ATTR_INIT)
   data_address(a, 0, THREAD_ATTRIBUTES)
@@ -2725,7 +2780,7 @@ fn library_entry(a: mut Asm, body: Int, imports: Int) {
   load(a.code, 0, 2)
   call_import(a, imports + PTHREAD_DETACH)
   bind(a, running)
-  adjust_stack(a.code, 32, 0x910003ff)
+  adjust_stack(a.code, 48, 0x910003ff)
   a.code.push(0xa8c17bfd)
   a.code.push(0xd65f03c0) // ret
   bind(a, failed)
@@ -2744,7 +2799,10 @@ fn library_main(a: mut Asm, body: Int, main: Int, flush: Int) {
   data_address(a, 1, ENVIRONMENT)
   store_at(a.code, 1, 0, 0)
   data_address(a, 19, THREAD_CONTEXT)
+  register_thread(a, true)
   call(a, main)
+  // before the thread ends: the key's destructor is for contexts that were mapped, not for this one
+  register_thread(a, false)
   call(a, flush)
   data_address(a, 9, RUNNING)
   stlr(a.code, 31, 9)
@@ -2758,10 +2816,11 @@ fn library_main(a: mut Asm, body: Int, main: Int, flush: Int) {
 fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, named: Bool, deep_stack: Bool,
     library: Bool) -> List<UInt8> {
   if macos && p.externs.len() > macho.MAX_EXTERNS { unsupported("on macOS: so many extern functions") }
-  let reached = reachable(p)
+  // `android_create`, when the program declares it: the library calls it as the activity is created
+  let hook = if library { android_hook(p) } else { -1 }
+  let reached = reachable(p, hook)
   // a callback may arrive on any thread: the program is built as one with threads
   let callbacks = has_callbacks(p, reached)
-  if library && callbacks { unsupported("in an Android library: callbacks") }
   // an application has threads besides the program's own: its heap and its output always take their locks
   let threaded = library || has_workers(p) || callbacks
   // on macOS every executable is bound by the system loader: the Linux dynamic image is not involved
@@ -2820,7 +2879,7 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
   if library {
     flush = label(a)
     let body = label(a)
-    library_entry(a, body, p.externs.len())
+    library_entry(a, body, p.externs.len(), hook)
     entry_size = a.code.len() * 4
     library_main(a, body, a.functions.at(p.main), flush)
   } else {
@@ -2942,7 +3001,7 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
   if library {
     for name in p.externs { imports.push(String.from(name)) }
     for name in ["__android_log_write", "pthread_create", "pthread_join", "pthread_attr_init",
-        "pthread_attr_setstacksize", "pthread_detach", "ANativeActivity_finish"] {
+        "pthread_attr_setstacksize", "pthread_detach", "ANativeActivity_finish", "ALooper_pollOnce"] {
       imports.push(String.from(name))
     }
     needed = android_libraries(p)

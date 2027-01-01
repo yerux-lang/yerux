@@ -21,6 +21,22 @@ if "$driver" build tests/android/lib.yx --target android-arm64 -o "$tmp/libyerux
 else
   bad "build"; cat "$tmp/err"
 fi
+# the functions of `extern` are imports, from the libraries of `link` by the names Android has for them
+if "$driver" build tests/android/extern.yx --target android-arm64 -o "$tmp/extern.so" >"$tmp/err" 2>&1; then
+  python3 tests/android_lib.py "$tmp/extern.so" >"$tmp/imports" || { bad "extern library"; cat "$tmp/imports"; }
+  grep -qx 'needed: liblog.so libc.so libandroid.so libm.so' "$tmp/imports" &&
+    grep -q '^imports: strlen sqrt getpid __android_log_print __android_log_write ' "$tmp/imports" ||
+    { bad "imports"; cat "$tmp/imports"; }
+else
+  bad "build extern"; cat "$tmp/err"
+fi
+# `android_create` and the callbacks it sets, called as the system calls them
+if "$driver" build tests/android/callbacks.yx --target android-arm64 -o "$tmp/callbacks.so" >"$tmp/err" 2>&1; then
+  python3 tests/android_lib.py "$tmp/callbacks.so" tests/android/callbacks.out tests/android/callbacks.err 101 ||
+    bad "callbacks"
+else
+  bad "build callbacks"; cat "$tmp/err"
+fi
 "$driver" build tests/android/lib.yx --target android-arm64 --dwarf -o "$tmp/no.so" >"$tmp/err" 2>&1 && bad "--dwarf accepted"
 [[ $fails == 0 ]] || { echo "android_lib: $fails failure(s)"; exit 1; }
 echo "android_lib: ok"
