@@ -1075,6 +1075,9 @@ listed in section 10.
   (tests/ptr_construct.yx). `Ptr<T>` values returned by an extern function can be passed to another
   extern function (tests/ffi_native.sh: `ffi_identity` then `strlen`).
 
+- `= "<symbol>"` after an extern signature names the symbol called; without it, the function's name. Several declarations
+  may name one symbol with different signatures (tests/ffi_symbol.yx).
+
 ### 7.2 Calling convention
 
 - Integer and floating-point arguments follow System V: the first six integer arguments and the

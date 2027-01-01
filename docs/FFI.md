@@ -174,6 +174,19 @@ builds and runs on Windows only. On Linux and macOS a `link "name.dll"` is left 
 module and calls none of its DLL functions starts normally (`tests/mod_ok/link_dll_unused`); one that does call one ends
 at start with `undefined symbol`. `tests/windows/dll.yx` is the Windows test.
 
+### Symbol names (implemented)
+
+```
+extern "C" {
+  fn send_integer(to: Ptr<UInt8>, what: Ptr<UInt8>, value: Int) -> Int = "objc_msgSend"
+  fn send_size(to: Ptr<UInt8>, what: Ptr<UInt8>, width: Float, height: Float) = "objc_msgSend"
+}
+```
+
+`= "symbol"` after the signature makes the function call that symbol of the linked libraries instead of the one with its
+own name. The same symbol may appear under several names, each with its own signature; the compiler does not check that
+the signature is one the symbol accepts. Test: `tests/ffi_symbol.yx`.
+
 ### 6.1 Variadic calls (implemented)
 
 ```

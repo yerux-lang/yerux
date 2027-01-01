@@ -9,6 +9,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   `lower: unsupported`. A const of another aggregate (tuple, struct, enum, `[String; N]`) is now an error where it
   is declared, and so is writing to a const or lending it as `mut` (assigning to a number const crashed the
   compiler).
+- An `extern` function can name the symbol it calls, `fn send(to: Ptr<UInt8>) = "objc_msgSend"`, so one symbol of a
+  library can be declared with more than one signature ([FFI](docs/FFI.md) section 6.2).
 
 ## 3.16.0
 

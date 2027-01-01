@@ -100,7 +100,8 @@ fn pattern(locals: mut Locals, tree: view List<ast.AstNode>, index: Int) {
 }
 
 fn function(locals: mut Locals, tree: view List<ast.AstNode>, params: Int, body: Int) {
-  if tree.at(body).tag == "_" { return }
+  // `Symbol`: an extern function that names the symbol it calls, with no body either
+  if tree.at(body).tag == "_" || tree.at(body).tag == "Symbol" { return }
   let mark = locals.active.len()
   var i = params + 1
   while i < tree.at(params).end {

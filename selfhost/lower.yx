@@ -76,7 +76,7 @@ struct Signature {
 }
 
 // A native symbol has no body and has its own numbering in the IR.
-struct Foreign { name: String, result: String, fixed: Int }
+struct Foreign { name: String, symbol: String, result: String, fixed: Int }
 
 // A declaration has either one body in the IR or one body per concrete call specialization.
 struct Template {
@@ -9587,7 +9587,9 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
         let declared = ast.child(tree, symbol, 3)
         var result = String.new()
         if tree.at(declared).tag != "_" { result = type_name(l, tree, declared) }
-        l.foreign.push(Foreign { name: ast.name_at(tree, symbol, 0), result: move result, fixed: fixed })
+        let given = ast.child(tree, symbol, 4)
+        let native = if tree.at(given).tag == "Symbol" { ast.name_at(tree, given, 0) } else { ast.name_at(tree, symbol, 0) }
+        l.foreign.push(Foreign { name: ast.name_at(tree, symbol, 0), symbol: move native, result: move result, fixed: fixed })
         symbol = tree.at(symbol).end
       }
     } else if tree.at(declaration).tag == "Impl" {
@@ -9730,7 +9732,7 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
   var out = ir.empty()
   out.main = main
   out.links = move links
-  for symbol in l.foreign { out.externs.push(String.from(symbol.name)) }
+  for foreign in l.foreign { out.externs.push(String.from(foreign.symbol)) }
   // the thunks of generic items, now that every instance has its signature; two uses of one instance share one
   var kept = List<Lifted>.new()
   var targets = List<Int>.new()

@@ -1,0 +1,24 @@
+// mode: run
+// An extern function may call a symbol that is not its name, so one symbol can have more than one signature. The
+// results are printed by the program itself: text left in a buffer of the library is lost when stdout is a pipe.
+link "libc.so.6"
+
+extern "C" {
+  fn format_integer(out: Ptr<UInt8>, size: UInt64, format: Text, a: Int) -> Int32 = "snprintf"
+  fn format_float(out: Ptr<UInt8>, size: UInt64, format: Text, a: Float) -> Int32 = "snprintf"
+  fn format_any(out: Ptr<UInt8>, size: UInt64, format: Text, ...) -> Int32 = "snprintf"
+  fn length(text: Text) -> Int = "strlen"
+  fn length_again(text: Text) -> Int = "strlen"
+}
+
+fn main() {
+  unsafe {
+    let out = Ptr<UInt8>.alloc(64)
+    print(format_integer(out, 64, "%ld", 42).to_int())
+    print(format_float(out, 64, "%.3f", 3.5).to_int())
+    print(format_any(out, 64, "%d and %d", 10, 200).to_int())
+    print(length("four"))
+    print(length_again("seven"))
+    out.free()
+  }
+}

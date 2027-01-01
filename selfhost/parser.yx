@@ -1677,10 +1677,22 @@ fn function(p: mut Parser, body: Bool, method: Bool, external: Bool) -> String {
   let ret = return_type(p)
   var statements = missing()
   if body || (method && !external && sym(p, "{{")) { statements = block(p) }
-  else { let _semi = eat(p, ";") }
+  else {
+    // `= "name"` on an extern function: the symbol of the library it calls, when it is not the function's name
+    if external && eat(p, "=") { statements = symbol_name(p) }
+    let _semi = eat(p, ";")
+  }
   // errors about the whole function are drawn at its name
   let made = "Fn({n},{generic},{params},{ret},{statements})"
   return positioned(p, move made, named)
+}
+
+fn symbol_name(p: mut Parser) -> String {
+  if !kind(p, "Str") || p.tokens.at(p.i).value.is_empty() {
+    let _first = fail(p, "expected the name of a symbol, a string, after `=`")
+    return missing()
+  }
+  return node1("Symbol", str_value(p))
 }
 
 fn duplicate(p: mut Parser, at: Int, what: Text) {
