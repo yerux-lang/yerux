@@ -34,6 +34,20 @@ if "$Y" build tests/native_linux_memory.yx --target windows -o "$T/linux.exe" >"
   echo "FAIL: Windows must reject Linux memory syscalls: $(cat "$T/log")"
   fails=$((fails+1))
 fi
+# --detached-console embeds the manifest that keeps Windows from making a console for a program started from the
+# desktop, in a resource section; without the flag there is none
+printf 'fn main() { print(1) }\n' >"$T/one.yx"
+if "$Y" build "$T/one.yx" --target windows -o "$T/plain.exe" >"$T/log" 2>&1 &&
+   "$Y" build "$T/one.yx" --target windows --detached-console -o "$T/detached.exe" >"$T/log" 2>&1; then
+  python3 tests/pe_check.py --selfhost-stage1 "$T/detached.exe" >"$T/o" 2>&1 || { echo "FAIL: detached console: $(cat "$T/o")"; fails=$((fails+1)); }
+  grep -qa '>detached</consoleAllocationPolicy>' "$T/detached.exe" || { echo "FAIL: --detached-console: no manifest"; fails=$((fails+1)); }
+  grep -qa consoleAllocationPolicy "$T/plain.exe" && { echo "FAIL: a manifest without --detached-console"; fails=$((fails+1)); }
+else
+  echo "FAIL: --detached-console does not build: $(cat "$T/log")"; fails=$((fails+1))
+fi
+if "$Y" build "$T/one.yx" --detached-console -o "$T/one.lin" >"$T/log" 2>&1; then
+  echo "FAIL: --detached-console must be refused for a Linux build"; fails=$((fails+1))
+fi
 # a function with a frame larger than ALLOC_SMALL's 128 bytes, and one larger than 512 KiB (32-bit ALLOC_LARGE)
 cat >"$T/big.yx" <<'Y'
 fn big(n: Int) -> Int {

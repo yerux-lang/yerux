@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- `yerux build --target windows --detached-console`: Windows 11 24H2 and Server 2025 make no console for the program
+  when it is started from the desktop, a shortcut or Win+R; a terminal's is used as ever. Older Windows ignore it.
 - `Sender<T>.bounded(0)` panics (`channel capacity cannot be zero`). It made a channel without any limit, so `send`
   never waited; a program that wants that channel says `Sender<T>.unbounded()`. There is no channel that hands a value
   straight to a receiver.

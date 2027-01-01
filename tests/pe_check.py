@@ -82,7 +82,7 @@ if args.selfhost_stage1:
     if not t_rva <= entry < t_rva + t_vsize:
         fail("entry point outside .text")
     perms = {".text": 0x60000000, ".rdata": 0x40000000, ".idata": 0xC0000000,
-             ".data": 0xC0000000, ".reloc": 0x40000000}
+             ".data": 0xC0000000, ".reloc": 0x40000000, ".rsrc": 0x40000000}
     last_rva, last_raw = 0, struct.unpack_from("<I", d, opt + 60)[0]
     for name, (rva, size, raw, raw_size) in secs.items():
         if rva % section_align or rva < last_rva or section_flags[name] & 0xE0000000 != perms.get(name):

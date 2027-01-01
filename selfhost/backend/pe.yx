@@ -126,12 +126,34 @@ fn section(out: mut List<UInt8>, name: view String, size: Int, rva: Int, raw_siz
   for value in [size, rva, raw_size, pointer, 0, 0, 0, flags] { append(out, value, 4) }
 }
 
+// The application manifest of a program built with `--detached-console`: Windows 11 24H2 and Server 2025 then make no
+// console for it when it is started from the desktop, while a terminal's is used as ever. Older Windows ignore it.
+const DETACHED_MANIFEST: Text = "<?xml version='1.0' encoding='UTF-8' standalone='yes'?><assembly xmlns='urn:schemas-microsoft-com:asm.v1' manifestVersion='1.0'><application xmlns='urn:schemas-microsoft-com:asm.v3'><windowsSettings><consoleAllocationPolicy xmlns='http://schemas.microsoft.com/SMI/2024/WindowsSettings'>detached</consoleAllocationPolicy></windowsSettings></application></assembly>"
+
+// A resource section holding `manifest` alone: three directories of one entry each (the type RT_MANIFEST, the id 1
+// of an executable's manifest, the language), the description of the data and the data itself.
+fn resources(manifest: view String, rva: Int) -> List<UInt8> {
+  var out = List<UInt8>.new()
+  for level in [(24, 24), (1, 48), (1033, 72)] {
+    zeros(out, 14)
+    append(out, 1, 2) // one entry, named by a number
+    append(out, level.0, 4)
+    // the high bit says that what follows is another directory
+    append(out, if level.1 < 72 { level.1 + 2147483648 } else { level.1 }, 4)
+  }
+  append(out, rva + 88, 4)
+  append(out, manifest.len(), 4)
+  zeros(out, 8)
+  bytes(out, manifest)
+  return move out
+}
+
 fn directory(out: mut List<UInt8>, rva: Int, size: Int) {
   append(out, rva, 4)
   append(out, size, 4)
 }
 
-pub fn image(code: view List<UInt8>, text_size: Int, entry: Int, imports: view Imports, stack_reserve: Int) -> List<UInt8> {
+pub fn image(code: view List<UInt8>, text_size: Int, entry: Int, imports: view Imports, stack_reserve: Int, detached_console: Bool) -> List<UInt8> {
   let rdata_at = align(text_size, PAGE)
   let rdata_rva = TEXT_RVA + rdata_at
   let rdata_size = code.len() - rdata_at
@@ -145,6 +167,10 @@ pub fn image(code: view List<UInt8>, text_size: Int, entry: Int, imports: view I
   let rdata_file = headers + text_raw
   let idata_file = rdata_file + rdata_raw
   let reloc_file = idata_file + idata_raw
+  let rsrc = reloc + PAGE
+  let rsrc_file = reloc_file + FILE_BLOCK
+  let resource = if detached_console { resources(String.from(DETACHED_MANIFEST), rsrc) } else { List<UInt8>.new() }
+  let rsrc_raw = align(resource.len(), FILE_BLOCK)
   var out = List<UInt8>.new()
   bytes(out, "MZ")
   pad(out, 60)
@@ -153,7 +179,7 @@ pub fn image(code: view List<UInt8>, text_size: Int, entry: Int, imports: view I
   bytes(out, "PE")
   zeros(out, 2)
   append(out, 34404, 2) // IMAGE_FILE_MACHINE_AMD64
-  append(out, 5, 2)
+  append(out, if detached_console { 6 } else { 5 }, 2)
   zeros(out, 12) // timestamp and COFF symbols
   append(out, 240, 2) // PE32+ optional header with 16 directories
   append(out, 34, 2) // executable, large-address aware
@@ -161,7 +187,7 @@ pub fn image(code: view List<UInt8>, text_size: Int, entry: Int, imports: view I
   zeros(out, 112)
   field(out, opt, 523, 2) // PE32+
   field(out, opt + 4, text_raw, 4)
-  field(out, opt + 8, rdata_raw + idata_raw + FILE_BLOCK, 4)
+  field(out, opt + 8, rdata_raw + idata_raw + FILE_BLOCK + rsrc_raw, 4)
   field(out, opt + 12, PAGE, 4)
   field(out, opt + 16, TEXT_RVA + entry, 4)
   field(out, opt + 20, TEXT_RVA, 4)
@@ -172,7 +198,7 @@ pub fn image(code: view List<UInt8>, text_size: Int, entry: Int, imports: view I
   field(out, opt + 42, 2, 2)
   field(out, opt + 48, 6, 2)
   field(out, opt + 50, 2, 2)
-  field(out, opt + 56, reloc + PAGE, 4)
+  field(out, opt + 56, if detached_console { rsrc + align(resource.len(), PAGE) } else { reloc + PAGE }, 4)
   field(out, opt + 60, headers, 4)
   field(out, opt + 68, 3, 2) // Windows console
   field(out, opt + 70, 352, 2) // high entropy VA, dynamic base, NX
@@ -182,7 +208,8 @@ pub fn image(code: view List<UInt8>, text_size: Int, entry: Int, imports: view I
   field(out, opt + 108, 16, 4)
   directory(out, 0, 0) // export
   directory(out, idata_rva, imports.descriptor_size)
-  for _i in 2..5 { directory(out, 0, 0) }
+  if detached_console { directory(out, rsrc, resource.len()) } else { directory(out, 0, 0) }
+  for _i in 3..5 { directory(out, 0, 0) }
   directory(out, reloc, 12)
   for _i in 6..12 { directory(out, 0, 0) }
   directory(out, idata_rva + align(imports.descriptor_size, 8), imports.iat_size)
@@ -193,6 +220,7 @@ pub fn image(code: view List<UInt8>, text_size: Int, entry: Int, imports: view I
   section(out, ".idata", imports.bytes.len(), idata_rva, idata_raw, idata_file, 3221225536)
   section(out, ".data", PAGE, data, 0, 0, 3221225600)
   section(out, ".reloc", 12, reloc, FILE_BLOCK, reloc_file, 1107296320)
+  if detached_console { section(out, ".rsrc", resource.len(), rsrc, rsrc_raw, rsrc_file, 1073741888) }
   pad(out, headers)
   for i in 0..text_size { out.push(code.at(i)) }
   pad(out, rdata_file)
@@ -205,6 +233,10 @@ pub fn image(code: view List<UInt8>, text_size: Int, entry: Int, imports: view I
   append(out, 12, 4)
   zeros(out, 4)
   pad(out, reloc_file + FILE_BLOCK)
+  if detached_console {
+    for value in resource { out.push(value) }
+    pad(out, rsrc_file + rsrc_raw)
+  }
   return move out
 }
 

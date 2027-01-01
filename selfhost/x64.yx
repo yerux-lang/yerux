@@ -6537,6 +6537,7 @@ fn main() {
   let args = env.args()
   var debug = false
   var windows = false
+  var detached_console = false
   var symbols = false
   var macos = false
   var named = false
@@ -6546,6 +6547,7 @@ fn main() {
     let arg = args.at(i)
     if arg == "--debug-alloc" && !debug { debug = true }
     else if arg == "--windows" && !windows { windows = true }
+    else if arg == "--detached-console" && !detached_console { detached_console = true }
     else if arg == "--dwarf" && !symbols { symbols = true }
     else if arg == "--layout" && !layout { layout = true }
     else if arg == "--macos" && !macos { macos = true }
@@ -6556,8 +6558,8 @@ fn main() {
     }
     else { valid = false }
   }
-  if !valid || (windows && (debug || macos)) || (macos && (symbols || layout)) || args.at(2) != "-o" {
-    die("usage: x64 FILE.ir -o BIN [--debug-alloc] [--dwarf] [--windows] [--macos|--macos-symbols] [--layout]", 2)
+  if !valid || (windows && (debug || macos)) || (detached_console && !windows) || (macos && (symbols || layout)) || args.at(2) != "-o" {
+    die("usage: x64 FILE.ir -o BIN [--debug-alloc] [--dwarf] [--windows [--detached-console]] [--macos|--macos-symbols] [--layout]", 2)
   }
   var program = ir.empty()
   match fs.read_to_string(args.at(1)) {
@@ -6605,7 +6607,7 @@ fn main() {
     if a.unsupported.len() > 0 { die("unsupported: {a.unsupported}", 3) }
     // a compiler stage gets the 256 MiB it has on Linux (map_stage_stack): the reserve costs address space only
     let stack_reserve = if stage_stack { 268435456 } else { 8388608 }
-    out = pe.image(a.code, a.text_size, entry, table, stack_reserve)
+    out = pe.image(a.code, a.text_size, entry, table, stack_reserve, detached_console)
     if a.coff {
       var names = List<String>.new()
       var starts = List<Int>.new()
