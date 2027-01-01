@@ -1,0 +1,19 @@
+// Imports of an Android library, by tests/android_lib.sh: functions of libc, libm (under its glibc name) and liblog.
+link "libm.so.6"
+link "liblog.so"
+
+extern "C" {
+  fn strlen(s: Text) -> Int
+  fn sqrt(x: Float) -> Float
+  fn getpid() -> Int32
+  fn __android_log_print(priority: Int32, tag: Text, format: Text, ...) -> Int32
+}
+
+fn main() {
+  unsafe {
+    print(strlen("android"))
+    print("{sqrt(2.25)}")
+    print(getpid() > 0i32)
+    let _sent = __android_log_print(5i32, "yerux", "%s %d", "variadic", 7)
+  }
+}

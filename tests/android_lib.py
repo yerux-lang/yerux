@@ -2,6 +2,7 @@
 """Reads a library built with `--target android-arm64` the way a loader does, and runs it.
 
 usage: python3 tests/android_lib.py libyerux.so [EXPECTED_STDOUT EXPECTED_STDERR EXPECTED_STATUS]
+Without expectations it prints the libraries and the functions the library imports.
 The export is found through the hash table of the dynamic segment. With unicorn installed, and an expected output, the
 segments are mapped at an arbitrary address and the export is called as the system calls it."""
 import struct
@@ -169,10 +170,13 @@ def entries(path):
 
 def main():
     data, loads, entry, imports, needed = read(sys.argv[1])
+    if len(sys.argv) < 5:
+        # what the loader has to bind, for the caller to check
+        print("needed: " + " ".join(needed))
+        print("imports: " + " ".join(imports.values()))
+        return
     if list(imports.values()) != ["__android_log_write"] or needed != ["liblog.so"]:
         fail("imports %s from %s" % (list(imports.values()), needed))
-    if len(sys.argv) < 5:
-        return
     try:
         import unicorn  # noqa: F401
     except ImportError:

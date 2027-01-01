@@ -126,8 +126,13 @@ runtime the context of a main thread and an empty argument and environment block
 program is an ordinary one with a `main`.
 
 What the program writes to standard output and standard error goes to the log under the tag `yerux`, a line per entry
-(information and error; a line longer than 4000 bytes is cut). It is the only import: `__android_log_write` from
-`liblog.so`. Packaged and started on the emulator, a program's lines appear in `logcat` and the application stays alive:
+(information and error; a line longer than 4000 bytes is cut), through `__android_log_write` of `liblog.so`.
+
+The functions of `extern` blocks are imports of the library, bound by the system loader: `libc.so` is always there for
+them, and `link` adds `libandroid.so`, `liblog.so` or another public library of the system. The names glibc versions
+(`libc.so.6`, `libm.so.6`, `libdl.so.2`, `libpthread.so.0`) are taken as Android's, so a program written for Linux
+loads. A function the system does not have stops the library from loading. What native code writes to its own standard
+output is not logged. `std` modules that import desktop libraries (`std.sqlite`, `std.tls`) do not work. Packaged and started on the emulator, a program's lines appear in `logcat` and the application stays alive:
 
 ```bash
 yerux build app.yx --target android-arm64 -o libyerux.so
@@ -143,7 +148,7 @@ Limits for now, each refused by the compiler or stated here:
 
 * `main` runs on the thread that calls the export and must return; the system stops an application that takes long.
   It runs again each time the system creates the activity in the same process, with the heap as it was left.
-* No threads and no `extern` functions.
+* No threads.
 * No stack overflow message: the signal handlers of the process belong to the Java runtime.
 * `env.args()` and the environment are empty; `env.exit` and a panic end the whole application.
 * A panic logs its lines and ends the process; the system then creates the activity again, and a panic that repeats

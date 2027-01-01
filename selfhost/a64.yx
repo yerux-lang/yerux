@@ -1004,7 +1004,7 @@ fn load_float(code: mut List<Int>, reg: Int, slot: Int) { code.push(0xfd4003e0 +
 // call the extern of number `n`, from the runtime
 fn call_library(a: mut Asm, n: Int) {
   if !a.macos {
-    call_import(a.code, n)
+    call_import(a, n)
     return
   }
   a.addresses.push(Address { instruction: a.code.len(), reg: 16, offset: macho.extern_slot(n), code: false, global: true })
@@ -1205,7 +1205,7 @@ fn runtime_threads(a: mut Asm, p: view ir.Program) {
     reserve_address(a, 2, child, true)
     mov(a.code, 3, 9)
     if a.macos { svc(a.code, macho.THREAD_CREATE) }
-    else { call_import(a.code, a.pthreads + 1) }
+    else { call_import(a, a.pthreads + 1) }
     load(a.code, 9, 0)
     a.code.push(0x7100001f) // cmp w0, #0 (native int result)
     jump_if(a, 1, unmap)
@@ -1307,7 +1307,7 @@ fn runtime_threads(a: mut Asm, p: view ir.Program) {
     load_from(a.code, 0, 0, 0)
     a.code.push(movz(1, 0)) // Yerux saves the result in its control block
     if a.macos { svc(a.code, macho.THREAD_JOIN) }
-    else { call_import(a.code, a.pthreads + 2) }
+    else { call_import(a, a.pthreads + 2) }
     a.code.push(0x7100001f) // cmp w0, #0 (native int result)
     panic_if(a, 1, "could not join thread", p, 0)
     load(a.code, 9, 0)
@@ -1965,10 +1965,10 @@ fn ir_call(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
   if i.d >= 0 { store(a.code, 0, i.d) }
 }
 
-fn call_import(code: mut List<Int>, index: Int) {
-  constant(code, 16, DATA + GOT + index * 8)
-  load_from(code, 16, 16, 0)
-  code.push(0xd63f0200) // blr x16
+fn call_import(a: mut Asm, index: Int) {
+  data_address(a, 16, DATA + GOT + index * 8)
+  load_from(a.code, 16, 16, 0)
+  a.code.push(0xd63f0200) // blr x16
 }
 
 fn ir_extern_call(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
@@ -2006,7 +2006,7 @@ fn ir_extern_call(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
       spill = spill + 1
     }
   }
-  call_import(a.code, i.n)
+  call_import(a, i.n)
   adjust_stack(a.code, outgoing, 0x910003ff)
   if i.d >= 0 {
     if i.c == 1 { a.code.push(0x9e660000) } // fmov x0, d0
@@ -2408,11 +2408,28 @@ fn may_spawn(p: view ir.Program, reached: view List<Bool>) -> Bool {
   return false
 }
 
+// What the library needs: the libraries of `link`, by the names Android gives the ones glibc versions.
+fn android_libraries(p: view ir.Program) -> List<String> {
+  var out = List<String>.new()
+  out.push(String.from("liblog.so"))
+  if p.externs.len() > 0 { out.push(String.from("libc.so")) }
+  for lib in p.links {
+    if elf_linux.windows_library(lib) { continue }
+    var name = String.from(lib)
+    for pair in [["libc.so.6", "libc.so"], ["libm.so.6", "libm.so"], ["libdl.so.2", "libdl.so"],
+        ["libpthread.so.0", "libc.so"]] {
+      if lib == pair[0] { name = String.from(pair[1]) }
+    }
+    if !out.contains(name) { out.push(move name) }
+  }
+  return move out
+}
+
 // ---- the log of the Android library: nothing reads the standard output of an application ----
 
 const LINE: Int = 4000 // the system cuts a longer entry
-// after the one import slot: the length of each pending line (stdout, stderr), then the two lines and their zeros
-const LOG_LENGTHS: Int = DATA + GOT + 8
+// past the import slots: the length of each pending line (stdout, stderr), then the two lines and their zeros
+const LOG_LENGTHS: Int = DATA + GOT + 65536
 const LOG_LINES: Int = LOG_LENGTHS + 16
 const LOG_BYTES: Int = 8 + 16 + 2 * (LINE + 8)
 
@@ -2432,7 +2449,7 @@ fn log_stream(a: mut Asm) {
 }
 
 // sends the pending line of stream x20 (x23, x24 as `log_stream` left them) to the log and empties it
-fn log_send(a: mut Asm, send: Int, tag: Int) {
+fn log_send(a: mut Asm, send: Int, tag: Int, slot: Int) {
   bind(a, send)
   a.code.push(0xa9bf7bfd) // stp x29, x30, [sp, #-16]!
   load_from(a.code, 10, 23, 0)
@@ -2449,9 +2466,7 @@ fn log_send(a: mut Asm, send: Int, tag: Int) {
   bind(a, ready)
   address(a, 1, tag)
   mov(a.code, 2, 24)
-  data_address(a, 16, DATA + GOT)
-  load_from(a.code, 16, 16, 0)
-  a.code.push(0xd63f0200) // blr x16
+  call_import(a, slot)
   a.code.push(0xa8c17bfd) // ldp x29, x30, [sp], #16
   a.code.push(0xd65f03c0)
 }
@@ -2554,7 +2569,7 @@ fn log_layer(a: mut Asm, layer: Int, flush: Int, send: Int) {
 }
 
 // Sends every `svc` emitted so far through `log_layer`, by way of a stub that keeps x29 and x30.
-fn route_system_calls(a: mut Asm, flush: Int) {
+fn route_system_calls(a: mut Asm, flush: Int, slot: Int) {
   let layer = label(a)
   let send = label(a)
   let sites = a.code.len()
@@ -2575,7 +2590,7 @@ fn route_system_calls(a: mut Asm, flush: Int) {
   let tag = data_string(a, text)
   log_layer(a, layer, flush, send)
   log_flush(a, flush, send)
-  log_send(a, send, tag)
+  log_send(a, send, tag, slot)
 }
 
 // `ANativeActivity_onCreate`: the system calls it on its own thread, by the C convention. It keeps the registers the
@@ -2611,10 +2626,9 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
   let callbacks = has_callbacks(p, reached)
   let threaded = has_workers(p) || callbacks
   if library && callbacks { unsupported("in an Android library: callbacks") }
-  if library && p.externs.len() > 0 { unsupported("in an Android library: extern functions") }
   if library && threaded { unsupported("in an Android library: threads") }
   // on macOS every executable is bound by the system loader: the Linux dynamic image is not involved
-  let dynamic = p.externs.len() > 0 && !macos
+  let dynamic = p.externs.len() > 0 && !macos && !library
   let headers = if library { elf_android.HEADERS } else if dynamic { DYNAMIC_HEADERS } else { HEADERS }
   let pthreads = if dynamic && threaded { p.externs.len() } else { -1 }
   if p.functions.at(p.main).params != 0 { unsupported("main with parameters") }
@@ -2688,7 +2702,7 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
       a.code.push(movz(3, 0)) // legacy init
       a.code.push(movz(4, 0)) // legacy fini
       a.code.push(0x910003e6) // mov x6, sp (stack end)
-      call_import(a.code, pthreads)
+      call_import(a, pthreads)
       emit_exit(a.code, 127)
       bind(a, libc_main)
       save_c_frame(a.code)
@@ -2761,7 +2775,8 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
     emit_exit(a.code, 101)
   }
   // last: every system call of the library is in the code by now
-  if library { route_system_calls(a, flush) }
+  // the import of the log follows the externs of the program
+  if library { route_system_calls(a, flush, p.externs.len()) }
   if macos {
     for f in macho.system_calls(a.code) {
       a.addresses.push(Address { instruction: f.instruction, reg: f.reg, offset: f.offset, code: false, global: true })
@@ -2785,8 +2800,9 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
   var imports = List<String>.new()
   var needed = List<String>.new()
   if library {
+    for name in p.externs { imports.push(String.from(name)) }
     imports.push(String.from("__android_log_write"))
-    needed.push(String.from("liblog.so"))
+    needed = android_libraries(p)
   }
   let export = String.from("ANativeActivity_onCreate")
   let soname = String.from("libyerux.so")
@@ -2840,7 +2856,7 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
   }
   if library {
     return elf_android.image(place, a.code, a.data, export, entry_size, soname, imports, needed, globals_base + GOT,
-      GOT + LOG_BYTES)
+      GOT + 65536 + LOG_BYTES)
   }
   // bound by the GNU loader, which Android does not have: left as it was
   if dynamic { return dynamic_image(p, a.code, a.data, pthreads >= 0) }
