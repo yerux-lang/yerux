@@ -56,7 +56,13 @@ cat >"$work/AndroidManifest.xml" <<XML
 </manifest>
 XML
 "$tools/aapt2" compile --dir "$work/res" -o "$work/res.zip"
-"$tools/aapt2" link -o "$work/base.apk" --manifest "$work/AndroidManifest.xml" -I "$platform/android.jar" "$work/res.zip"
+# the newest platform these build tools can read: an SDK may hold one newer than they are
+linked=
+while read -r jar; do
+  "$tools/aapt2" link -o "$work/base.apk" --manifest "$work/AndroidManifest.xml" -I "$jar" "$work/res.zip" \
+    2>"$work/aapt2.log" && { linked=1; break; }
+done < <(ls "$sdk"/platforms/*/android.jar | sort -rV)
+[[ -n $linked ]] || { cat "$work/aapt2.log" >&2; exit 1; }
 mkdir -p "$work/lib/arm64-v8a"
 cp -- "$library" "$work/lib/arm64-v8a/libyerux.so"
 # stored, not compressed: the system maps the library straight out of the package

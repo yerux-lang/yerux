@@ -7,6 +7,9 @@ export LC_ALL=C
 tools=$(ls -d "${ANDROID_HOME:-/nonexistent}"/build-tools/* 2>/dev/null | sort -V | tail -1)
 [[ -n $tools ]] && command -v keytool >/dev/null && command -v zip >/dev/null ||
   { echo "android_apk: skipped (no Android SDK)"; exit 0; }
+# build tools older than 35 can not align for 16 KiB pages, and those of the SDK run on x86-64 only
+{ "$tools/aapt2" version >/dev/null 2>&1 && [[ $(basename "$tools" | cut -d. -f1) -ge 35 ]]; } ||
+  { echo "android_apk: skipped (build tools $(basename "$tools") do not serve here)"; exit 0; }
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fails=0

@@ -4,26 +4,26 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
-- An `extern` function declared `= *` calls the address given as its first parameter, as tables of function pointers
-  ask; Linux and macOS ([FFI](docs/FFI.md)).
-- `yerux build --target android-arm64` (experimental) writes the shared library of an Android application: it exports
-  `ANativeActivity_onCreate`, which runs `main`, and what it prints goes to `logcat`.
-  `extern` functions are imports of the library, `main` runs on a thread of its own and may start others,
-  a panic closes the application once, and callbacks work: `android_create` is where the activity's are set. `tools/android_apk.sh` packages it
+- **Android** (experimental): `yerux build --target android-arm64` writes the shared library of an application. It
+  exports `ANativeActivity_onCreate`, which runs `main` on a thread of its own; `extern` functions are imports of the
+  library, threads and callbacks work, and `android_create` is where a program sets the callbacks of its activity. What
+  it prints goes to `logcat`, and a panic closes the application once. `tools/android_apk.sh` packages it
   ([DESIGN-ANDROID](docs/DESIGN-ANDROID.md)).
-- Static `--target aarch64` executables have a section table. Without one the loader that runs arm64 programs on x86-64
-  Android refused them (`unsupported e_shentsize`).
+- **Callbacks** (experimental): `extern "C" fn` with a body is a function a library can call, on Linux x86-64 and
+  AArch64, macOS and Android; its name, under `unsafe`, is the address to hand over. It runs on the calling thread, on
+  a worker or on a thread the library started, and `Shared<T>` reaches it as a pointer with `into_raw`, `from_raw` and
+  `release_raw` ([DESIGN-CALLBACKS](docs/DESIGN-CALLBACKS.md)). Windows refuses it.
+- An `extern` function can name the symbol it calls, `fn send(to: Ptr<UInt8>) = "objc_msgSend"`, so one symbol of a
+  library can be declared with more than one signature ([FFI](docs/FFI.md) section 6.2).
+- An `extern` function declared `= *` calls the address given as its first parameter, as tables of function pointers
+  ask; Linux, macOS and Android ([FFI](docs/FFI.md)).
 - A `const` can be a fixed-size array (`const T: [Int; 3] = [1, 2, 3]`, `[v; N]`, nested arrays) of integers,
   `Bool`, `Char` or `Text`. The checker accepted them and using one stopped the compiler with
   `lower: unsupported`. A const of another aggregate (tuple, struct, enum, `[String; N]`) is now an error where it
   is declared, and so is writing to a const or lending it as `mut` (assigning to a number const crashed the
   compiler).
-- **Callbacks** (experimental): `extern "C" fn` with a body is a function a library can call, on Linux x86-64 and
-  AArch64 and on macOS; its name, under `unsafe`, is the address to hand over. It runs on the calling thread, on a
-  worker or on a thread the library started, and `Shared<T>` reaches it as a pointer with `into_raw`, `from_raw` and
-  `release_raw` ([DESIGN-CALLBACKS](docs/DESIGN-CALLBACKS.md)). Windows refuses it.
-- An `extern` function can name the symbol it calls, `fn send(to: Ptr<UInt8>) = "objc_msgSend"`, so one symbol of a
-  library can be declared with more than one signature ([FFI](docs/FFI.md) section 6.2).
+- Static `--target aarch64` executables have a section table. Without one the loader that runs arm64 programs on x86-64
+  Android refused them (`unsupported e_shentsize`).
 
 ## 3.16.0
 
