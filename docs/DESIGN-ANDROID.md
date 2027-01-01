@@ -1,4 +1,4 @@
-# Android: feasibility and plan (phase 0 (a) done, no application support yet)
+# Android: feasibility and plan (phase 0 done, no application support yet)
 
 Verdict: **feasible**, on arm64 first. The instruction set is already supported; what is missing is a different kind of
 output (a position independent shared library the system loads and calls), an application package, and a window for
@@ -104,8 +104,18 @@ programs pushed to `/data/local/tmp` and run from `adb shell`.
   emulator, so they come from the system and not from translation: no `/tmp` or `/usr/share/zoneinfo`, no repository
   files, a different shell and environment, and rights of the `shell` user.
 
-Not covered: programs with `extern` functions, and anything inside an application process. Phase 0 (b), a packaged
-stub library, is still to do.
+### Phase 0 (b): results
+
+A stub library built with the NDK (it logs one line from `ANativeActivity_onCreate`), packaged with
+`tools/android_apk.sh`, installs on the same image, starts through `NativeActivity`, logs its line and stays alive:
+arm64 libraries are translated inside an application too.
+
+```bash
+tools/android_apk.sh libyerux.so app.apk
+tools/android_emu.sh tools/android_start.sh app.apk   # boots without a window, installs, starts, shuts down
+```
+
+Not covered: programs with `extern` functions, and anything inside an application process.
 
 ## Plan
 
@@ -120,7 +130,7 @@ Each phase ends with something that either passes or does not.
 | **4. Text** | Java activity with `InputConnection`, keyboard show and hide, clipboard | Typing with accents and composition into a field; the field stays above the keyboard |
 | **5. Supported** | Saved state, physical device, speed, CI job, documentation | The phase 3 and 4 checks on a real phone and in CI |
 
-**Next step:** phase 0 (b). Part (a) is done: arm64 output runs through translation (see above).
+**Next step:** phase 1. Phase 0 is done (see above).
 
 Phases 1 and 2 are compiler work and the bulk of the uncertainty; 3 and 4 are mostly Yonder.
 
