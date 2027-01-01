@@ -21,7 +21,7 @@ Start here according to what you are doing:
 
 ## Tools and operations
 
-- [CLI](CLI.md) · [developer tools](TOOLS.md) · [language server](LSP.md) · [VS Code extension](../editors/vscode/README.md) · [Windows and targets](WINDOWS.md) · [rendering](RENDERING.md) · [Android study](DESIGN-ANDROID.md)
+- [CLI](CLI.md) · [developer tools](TOOLS.md) · [language server](LSP.md) · [VS Code extension](../editors/vscode/README.md) · [Windows and targets](WINDOWS.md) · [rendering](RENDERING.md) · [Android study](DESIGN-ANDROID.md) · [iOS and web study](DESIGN-IOS-WEB.md)
 - [Testing](TESTING.md) · [performance](PERF.md) · [robustness](ROBUSTNESS.md) · [panic audit](AUDIT-panics.md) · [real program coverage](REAL_PROGRAMS.md)
 - [Release process](RELEASING.md) · [changelog](../CHANGELOG.md) · [API compatibility snapshot](../api/yerux3.3.txt)
 
