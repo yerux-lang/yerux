@@ -40,7 +40,7 @@ enable with two response headers, and atomics in the generator.
 `yerux build app.yx --target wasm32-web -o app.wasm` works (experimental; `selfhost/backend/wasm.yx`), and
 `node tools/wasm/yerux.mjs app.wasm` runs it. Of the 742 programs of `tests/` with a golden output, 586 give the same
 output and exit status as the native build; the other 156 are refused when they are built, each with its reason: files
-and directories, signals, threads, `std.recover` and `extern`. `tests/wasm.sh` checks the module's own programs and a
+and directories, signals, threads, `std.recover` and `extern` (counted before `extern` functions became imports). `tests/wasm.sh` checks the module's own programs and a
 sample of the suite.
 
 What a module has: checked integers, floats, the heap, closures, trait objects, `Shared`, `Locked` and atomics with its

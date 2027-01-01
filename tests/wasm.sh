@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # `--target wasm32-web`: the programs of tests/wasm/ built as modules and run with Node give the output and exit status
-# of the same programs built for this machine. Skipped without Node.
+# of the same programs built for this machine. Skipped without Node, unless YERUX_NEED_NODE=1 (the CI jobs), where
+# its absence is a failure.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C
 export YERUX_LOCS=1
-command -v node >/dev/null || { echo "wasm: skipped (no node)"; exit 0; }
+if ! command -v node >/dev/null; then
+  [[ ${YERUX_NEED_NODE:-} != 1 ]] || { echo "FAIL wasm: node is required and not there"; exit 1; }
+  echo "wasm: skipped (no node)"; exit 0
+fi
 ROOT="$PWD"; source tests/native_bin.sh
 driver=$(native_bin) || exit 2
 tmp=$(mktemp -d)

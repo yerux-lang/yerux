@@ -46,7 +46,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y qemu-user libc6-arm64-cross
           echo "QEMU_LD_PREFIX=/usr/aarch64-linux-gnu" >> "$GITHUB_ENV"
+      # tests/wasm.sh runs the WebAssembly modules the compiler writes
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - run: tests/ci.sh
+        env:
+          YERUX_NEED_NODE: "1"
       - name: Every AArch64 emitter case compiles with the selfhost driver
         # the AArch64 emulation legs (unicorn, qemu-aarch64) run with tests/a64_all.sh where those tools exist
         run: SELFHOST_BIN_DIR="$PWD/target/selfhost-native" bash tests/a64_yx.sh --compile-only
@@ -79,8 +85,13 @@ jobs:
           echo -1 | sudo tee /proc/sys/fs/binfmt_misc/qemu-x86_64 >/dev/null
           [ ! -e /proc/sys/fs/binfmt_misc/qemu-x86_64 ]
           file target/selfhost-native/yerux-self | grep -q 'ARM aarch64'
+      # tests/wasm.sh runs the WebAssembly modules the compiler writes
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - run: tests/ci.sh
         env:
+          YERUX_NEED_NODE: "1"
           YERUX_CI_PREBUILT: "1"
           JOBS: "4" # the runner has 4 CPUs; run_all.sh would take a third of them, a choice for a shared machine
           RUN_ALL_LIVE: "1"
