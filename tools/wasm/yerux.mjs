@@ -26,7 +26,7 @@ export async function run(bytes, host) {
     clock: which => which === 0
       ? BigInt(Date.now()) * 1000000n
       : BigInt(Math.round((typeof performance === 'undefined' ? Date.now() - started : performance.now()) * 1000)) * 1000n,
-    sleep: nanoseconds => { if (host.sleep) host.sleep(Number(nanoseconds / 1000000n)) },
+    sleep: nanoseconds => { if (host.sleep && nanoseconds > 0n) host.sleep(Number(nanoseconds) / 1e6) },
     random: (at, length) => {
       for (let done = 0; done < length; done += 65536) {
         crypto.getRandomValues(view(at + done, Math.min(65536, length - done)))
@@ -78,7 +78,11 @@ if (typeof process !== 'undefined' && process.versions?.node) {
     const { writeSync, readSync } = await import('node:fs')
     const [path, ...rest] = workerData
     const wait = new Int32Array(new SharedArrayBuffer(4))
-    const sleep = milliseconds => { Atomics.wait(wait, 0, 0, milliseconds) }
+    // a wait may end a little early: never sleep less than asked
+    const sleep = milliseconds => {
+      const end = performance.now() + milliseconds
+      for (let left = milliseconds; left > 0; left = end - performance.now()) Atomics.wait(wait, 0, 0, left)
+    }
     const again = work => {
       for (;;) {
         try { return work() } catch (error) {
