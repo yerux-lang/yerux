@@ -2,8 +2,6 @@
 // `extern` functions declared `= *` call the address given first, as a table of function pointers asks. The addresses
 // here are callbacks of the program, so the values cross the system's convention both ways; one is read back from a
 // table in memory.
-link "libc.so.6"
-
 extern "C" {
   fn call_narrow(to: Ptr<UInt8>, a: Int8, b: UInt8, c: Int16, d: UInt16, e: Int32, f: UInt32, g: Int) -> Int32 = *
   fn call_mixed(to: Ptr<UInt8>, a: Float, b: Int, c: Float32, d: Float, e: Int, f: Float, g: Int, h: Float) -> Float = *

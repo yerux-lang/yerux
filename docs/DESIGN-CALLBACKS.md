@@ -126,8 +126,8 @@ extern "C" {
 ```
 
 The address is read from the table with `Ptr<Ptr<UInt8>>`. The call needs `unsafe`, follows the same convention as any
-`extern` call and is not checked: an address of another signature, or null, is a crash. Linux and macOS;
-`tests/ffi_address.yx` calls callbacks of the program this way.
+`extern` call and is not checked: an address of another signature, or null, is a crash. Linux, macOS,
+Windows and Android; `tests/ffi_address.yx` calls callbacks of the program this way.
 
 ## What an Android application asks of callbacks
 

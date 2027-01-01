@@ -18,7 +18,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 - An `extern` function can name the symbol it calls, `fn send(to: Ptr<UInt8>) = "objc_msgSend"`, so one symbol of a
   library can be declared with more than one signature ([FFI](docs/FFI.md) section 6.2).
 - An `extern` function declared `= *` calls the address given as its first parameter, as tables of function pointers
-  ask; Linux, macOS and Android ([FFI](docs/FFI.md)).
+  ask; Linux, macOS, Windows and Android ([FFI](docs/FFI.md)).
 - A `const` can be a fixed-size array (`const T: [Int; 3] = [1, 2, 3]`, `[v; N]`, nested arrays) of integers,
   `Bool`, `Char` or `Text`. The checker accepted them and using one stopped the compiler with
   `lower: unsupported`. A const of another aggregate (tuple, struct, enum, `[String; N]`) is now an error where it

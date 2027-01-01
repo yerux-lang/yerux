@@ -4723,7 +4723,41 @@ fn windows_ffi_symbol(a: mut Asm, name: Int, slot: Int, failed: Int) {
   rel(a, slot)
 }
 
+// A call of the address in the first value (`= *`): the others are its arguments, the first four in registers by
+// position and the rest above the 32 bytes of the callee. The address waits above them, so that loading the registers
+// cannot lose it.
+fn windows_address_call(a: mut Asm, i: view ir.Inst, frame: Int) {
+  if i.args.len() == 0 || i.name.len() != i.args.len() {
+    fail(a, "a call of an address without the address")
+    return
+  }
+  let count = i.args.len() - 1
+  let words = count.max(4)
+  op(a, "48 83 e4 f0")
+  alu_constant(a, 5, RSP, (words + 2) / 2 * 16)
+  get(a, RAX, i.args.at(0))
+  word_at(a, 137, RAX, RSP, words * 8)
+  for k in 0..count {
+    get(a, RAX, i.args.at(k + 1))
+    word_at(a, 137, RAX, RSP, k * 8)
+  }
+  let registers = [RCX, RDX, R8, R9]
+  for k in 0..count.min(4) {
+    let reg = registers.at(k)
+    word_at(a, 139, reg, RSP, k * 8)
+    if i.name.byte(k + 1) == 49 { to_xmm(a, k, reg) }
+  }
+  word_at(a, 139, RAX, RSP, words * 8)
+  // call rax
+  op(a, "ff d0")
+  word_at(a, 141, RSP, RBP, 0 - frame)
+}
+
 fn windows_extern_call(a: mut Asm, p: view ir.Program, i: view ir.Inst, frame: Int) {
+  if i.n < 0 {
+    windows_address_call(a, i, frame)
+    return
+  }
   let name = p.externs.at(i.n)
   if (name == "getpid" && i.args.len() != 0) || (name == "write" && i.args.len() != 3) ||
      (name == "labs" && i.args.len() != 1) || (name == "snprintf" && i.args.len() < 3) ||
@@ -5683,9 +5717,7 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       put(a, i.d, RAX)
     }
     CallExtern => {
-      if a.windows && i.n < 0 {
-        fail(a, "a call of an address (`= *`) on Windows")
-      } else if a.windows {
+      if a.windows {
         windows_extern_call(a, p, i, f.size)
       } else {
         // on macOS the thread pointer is r15, so the library's own is never touched
