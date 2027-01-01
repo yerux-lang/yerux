@@ -9824,7 +9824,10 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
     k = k + 1
   }
   // the Android library calls this one itself, so it needs the entry although no code takes its address
-  for k in l.callbacks { if l.signatures.at(k).name == "android_create" { l.takes_callback = true } }
+  for k in l.callbacks {
+    let name = String.from(l.signatures.at(k).name)
+    if name == "android_create" || name.ends_with("__android_create") { l.takes_callback = true }
+  }
   if l.takes_callback {
     // what the entry of a callback keeps the context of a thread with; found by name, after the program's own
     for name in ["pthread_key_create", "pthread_getspecific", "pthread_setspecific"] {

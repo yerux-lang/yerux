@@ -37,6 +37,13 @@ if "$driver" build tests/android/callbacks.yx --target android-arm64 -o "$tmp/ca
 else
   bad "build callbacks"; cat "$tmp/err"
 fi
+# the same from a module, as a library of windows declares it
+if "$driver" build tests/android/hooked.yx --target android-arm64 -o "$tmp/hooked.so" >"$tmp/err" 2>&1; then
+  python3 tests/android_lib.py "$tmp/hooked.so" tests/android/callbacks.out tests/android/hooked.err 101 ||
+    bad "callbacks of a module"
+else
+  bad "build callbacks of a module"; cat "$tmp/err"
+fi
 # the program that draws builds; what it does is checked on an emulator (tools/android_window.sh)
 "$driver" build tests/android/window.yx --target android-arm64 -o "$tmp/window.so" >"$tmp/err" 2>&1 ||
   { bad "build window"; cat "$tmp/err"; }

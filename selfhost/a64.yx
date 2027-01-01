@@ -2411,15 +2411,19 @@ fn may_spawn(p: view ir.Program, reached: view List<Bool>) -> Bool {
   return false
 }
 
-// the function the library calls in onCreate, on the system's thread: `android_create(activity, saved, size)`
+// the function the library calls in onCreate, on the system's thread: `android_create(activity, saved, size)`, of the
+// program or of one of its modules, whose names carry a prefix
 fn android_hook(p: view ir.Program) -> Int {
+  var found = -1
   for i in 0..p.functions.len() {
-    if p.functions.at(i).name != "android_create" || p.functions.at(i).callback.len() == 0 { continue }
+    let name = String.from(p.functions.at(i).name)
+    if (name != "android_create" && !name.ends_with("__android_create")) || p.functions.at(i).callback.len() == 0 { continue }
     let classes = String.from(p.functions.at(i).callback)
     if classes != "iii:v" { unsupported("android_create takes (activity: Ptr<Int>, saved: Ptr<UInt8>, size: Int) and gives nothing") }
-    return i
+    if found >= 0 { unsupported("more than one android_create") }
+    found = i
   }
-  return -1
+  return found
 }
 
 // What the library needs: the libraries of `link`, by the names Android gives the ones glibc versions.

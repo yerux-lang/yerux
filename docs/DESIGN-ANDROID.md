@@ -147,7 +147,7 @@ NDK (`dlopen`, call twice): the output is the program's, the calls return, a pan
 
 ### Callbacks of the activity
 
-A program that declares `extern "C" fn android_create(activity: Ptr<Int>, saved: Ptr<UInt8>, size: Int)` has it called
+A program, or one of its modules, that declares `extern "C" fn android_create(activity: Ptr<Int>, saved: Ptr<UInt8>, size: Int)` has it called
 inside `onCreate`, on the system's thread, before `main` is started: it is where the activity's callbacks are set, by
 writing their addresses into the table `ANativeActivity.callbacks` (the activity's first word), before any of them is
 due. The rest are ordinary callbacks of the language ([DESIGN-CALLBACKS](DESIGN-CALLBACKS.md)). They run on the system's
