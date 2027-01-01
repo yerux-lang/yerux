@@ -37,6 +37,9 @@ if "$driver" build tests/android/callbacks.yx --target android-arm64 -o "$tmp/ca
 else
   bad "build callbacks"; cat "$tmp/err"
 fi
+# the program that draws builds; what it does is checked on an emulator (tools/android_window.sh)
+"$driver" build tests/android/window.yx --target android-arm64 -o "$tmp/window.so" >"$tmp/err" 2>&1 ||
+  { bad "build window"; cat "$tmp/err"; }
 "$driver" build tests/android/lib.yx --target android-arm64 --dwarf -o "$tmp/no.so" >"$tmp/err" 2>&1 && bad "--dwarf accepted"
 [[ $fails == 0 ]] || { echo "android_lib: $fails failure(s)"; exit 1; }
 echo "android_lib: ok"

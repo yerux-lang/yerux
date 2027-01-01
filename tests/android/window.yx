@@ -1,0 +1,89 @@
+// Draws into the window of the activity (docs/DESIGN-ANDROID.md, phase 3): a blue background with a white square in
+// the middle, painted on the system's thread when the window appears and when it asks to be painted again.
+// Checked on an emulator by tools/android_window.sh.
+link "libandroid.so"
+
+extern "C" {
+  fn ANativeWindow_setBuffersGeometry(window: Ptr<UInt8>, width: Int32, height: Int32, format: Int32) -> Int32
+  fn ANativeWindow_lock(window: Ptr<UInt8>, buffer: Ptr<Int>, area: Ptr<UInt8>) -> Int32
+  fn ANativeWindow_unlockAndPost(window: Ptr<UInt8>) -> Int32
+}
+
+// The program's state, kept in ANativeActivity.instance: its words are
+const WINDOW: Int = 0 // the window, or 0 while there is none
+const WORDS: Int = 1
+
+// a pixel of WINDOW_FORMAT_RGBA_8888 is the bytes red, green, blue and alpha: 0xAABBGGRR as a number
+const BLUE: UInt64 = 4286595072u64 // 0xFF804000
+const WHITE: UInt64 = 4294967295u64
+
+// two pixels at a time: the buffer's rows have an even number of them
+fn fill(bits: Ptr<UInt64>, stride: Int, left: Int, top: Int, width: Int, height: Int, color: UInt64) {
+  let pair = color + color * 4294967296u64
+  unsafe {
+    for y in top..top + height {
+      let row = bits.add(y * stride / 2 + left / 2)
+      for x in 0..width / 2 { row.add(x).write(pair) }
+    }
+  }
+}
+
+fn paint(state: Ptr<Int>) {
+  unsafe {
+    let address = state.add(WINDOW).read()
+    if address == 0 { return }
+    let window = Ptr<UInt8>.from_addr(address)
+    // ANativeWindow_Buffer: width, height, stride and format of 32 bits, the pixels, and 24 reserved bytes
+    let buffer = Ptr<Int>.alloc(6)
+    if ANativeWindow_lock(window, buffer, Ptr<UInt8>.null()) != 0i32 {
+      buffer.free()
+      return
+    }
+    let width = buffer.read() % 4294967296
+    let height = buffer.read() / 4294967296
+    let stride = buffer.add(1).read() % 4294967296
+    let bits = Ptr<UInt64>.from_addr(buffer.add(2).read())
+    fill(bits, stride, 0, 0, width, height, BLUE)
+    fill(bits, stride, width / 2 - 100, height / 2 - 100, 200, 200, WHITE)
+    let _posted = ANativeWindow_unlockAndPost(window)
+    buffer.free()
+    print("painted {width}x{height}")
+  }
+}
+
+fn state_of(activity: Ptr<Int>) -> Ptr<Int> {
+  unsafe { return Ptr<Int>.from_addr(activity.add(7).read()) }
+}
+
+extern "C" fn window_created(activity: Ptr<Int>, window: Ptr<UInt8>) {
+  unsafe {
+    let state = state_of(activity)
+    state.add(WINDOW).write(window.addr())
+    let _set = ANativeWindow_setBuffersGeometry(window, 0i32, 0i32, 1i32) // the window's size, RGBA_8888
+    paint(state)
+  }
+}
+
+extern "C" fn redraw_needed(activity: Ptr<Int>, window: Ptr<UInt8>) { paint(state_of(activity)) }
+
+extern "C" fn window_destroyed(activity: Ptr<Int>, window: Ptr<UInt8>) {
+  unsafe { state_of(activity).add(WINDOW).write(0) }
+}
+
+extern "C" fn android_create(activity: Ptr<Int>, saved: Ptr<UInt8>, size: Int) {
+  unsafe {
+    let state = Ptr<Int>.alloc(WORDS)
+    for i in 0..WORDS { state.add(i).write(0) }
+    activity.add(7).write(state.addr()) // ANativeActivity.instance
+    // ANativeActivity.callbacks, by position in ANativeActivityCallbacks
+    let table = Ptr<Int>.from_addr(activity.read())
+    let created: Ptr<UInt8> = window_created
+    let redraw: Ptr<UInt8> = redraw_needed
+    let destroyed: Ptr<UInt8> = window_destroyed
+    table.add(7).write(created.addr())
+    table.add(9).write(redraw.addr())
+    table.add(10).write(destroyed.addr())
+  }
+}
+
+fn main() {}

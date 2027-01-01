@@ -34,7 +34,7 @@ cat >"$work/AndroidManifest.xml" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="$id" android:versionCode="1" android:versionName="1.0">
   <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
-  <application android:label="$label" android:hasCode="false" android:extractNativeLibs="false" android:debuggable="true">
+  <application android:label="$label" android:theme="@android:style/Theme.DeviceDefault.NoActionBar" android:hasCode="false" android:extractNativeLibs="false" android:debuggable="true">
     <activity android:name="android.app.NativeActivity" android:exported="true">
       <meta-data android:name="android.app.lib_name" android:value="yerux"/>
       <intent-filter>

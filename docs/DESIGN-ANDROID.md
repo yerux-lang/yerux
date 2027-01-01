@@ -156,6 +156,13 @@ thread and must return quickly; `main` runs beside them on its own.
 A panic in one of them also closes the application once: the library lets the thread's looper carry the finish out
 before the process ends.
 
+### Pixels
+
+`tests/android/window.yx` sets `onNativeWindowCreated`, `onNativeWindowRedrawNeeded` and `onNativeWindowDestroyed`,
+keeps its state in `ANativeActivity.instance`, and paints with `ANativeWindow_lock` and `ANativeWindow_unlockAndPost` of
+`libandroid.so`. `tools/android_emu.sh tools/android_window.sh app.apk` reads the screen of the emulator and finds the
+colours where they were painted. The package has no action bar (`tools/android_apk.sh`).
+
 ### What the runtime assumes about the process
 
 | Subject | In an application |
