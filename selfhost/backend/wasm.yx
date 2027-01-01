@@ -872,10 +872,87 @@ fn instruction(m: mut Module, c: mut List<UInt8>, p: view ir.Program, func: view
       call(c, IMPORT_WRITE)
       write_text(m, c, 1, "\n")
     }
+    Thread => { thread_operation(m, c, p, f, i, loc) }
+    Atomic => { atomic(m, c, i) }
     Syscall => { system_call(m, c, func, i) }
     CallExtern => { refuse(m, "`extern` functions") }
     _ => { refuse(m, "the instruction {ir.show_inst(i)}") }
   }
+}
+
+// ---------- one thread ----------
+
+// What other targets do between threads, for the only one there is: a lock is released by freeing its word, an atomic
+// is a load and a store, and the records of what to drop if a thread unwinds are never read, as a panic ends the module.
+fn thread_operation(m: mut Module, c: mut List<UInt8>, p: view ir.Program, f: view Frame, i: view ir.Inst, loc: Int) {
+  if i.name == "Park" && i.args.len() == 2 {
+    // sleeping on a word that still holds the value would never end
+    op_address(c, i.args.at(0))
+    memory(c, 0x28, 2, 0) // i32.load
+    op_address(c, i.args.at(1))
+    op(c, 0x46) // i32.eq
+    panic_if(m, c, p, f, loc, "deadlock: the only thread waits for a wake-up that nobody can send")
+  } else if i.name == "Unlock" && i.args.len() == 1 {
+    op_address(c, i.args.at(0))
+    i64_const(c, 0)
+    memory(c, 0x37, 3, 0)
+  } else if i.name == "Start" || i.name == "StartRecover" || i.name == "Wait" {
+    refuse(m, "threads")
+    return
+  } else if i.name == "SinkSet" || i.name == "Resume" {
+    refuse(m, "recovering from a panic (`std.recover`)")
+    return
+  } else if i.name != "CleanupPush" && i.name != "CleanupPop" && i.name != "DropEnter" && i.name != "DropLeave" &&
+      i.name != "SinkGet" && i.name != "Wake" {
+    refuse(m, "the thread operation {i.name}")
+    return
+  }
+  if i.d >= 0 {
+    i64_const(c, 0)
+    local_set(c, i.d)
+  }
+}
+
+fn atomic(m: mut Module, c: mut List<UInt8>, i: view ir.Inst) {
+  let count = i.args.len()
+  let word = if count > 0 { i.args.at(0) } else { -1 }
+  if i.name == "Load" && count == 1 {
+    op_address(c, word)
+    memory(c, 0x29, 3, 0)
+    local_set(c, i.d)
+  } else if i.name == "Store" && count == 2 {
+    op_address(c, word)
+    local_get(c, i.args.at(1))
+    memory(c, 0x37, 3, 0)
+    if i.d >= 0 {
+      local_get(c, i.args.at(1))
+      local_set(c, i.d)
+    }
+  } else if i.name == "FetchAdd" && count == 2 || i.name == "CompareExchange" && count == 3 {
+    // the value before goes to the destination, which may also be an operand: it is set last
+    op_address(c, word)
+    memory(c, 0x29, 3, 0)
+    let adding = i.name == "FetchAdd"
+    op_address(c, word)
+    if adding {
+      op_address(c, word)
+      memory(c, 0x29, 3, 0)
+      local_get(c, i.args.at(1))
+      op(c, 0x7c)
+    } else {
+      // the new value when the word holds the expected one, else what it holds
+      local_get(c, i.args.at(2))
+      op_address(c, word)
+      memory(c, 0x29, 3, 0)
+      op_address(c, word)
+      memory(c, 0x29, 3, 0)
+      local_get(c, i.args.at(1))
+      op(c, 0x51)
+      op(c, 0x1b) // select
+    }
+    memory(c, 0x37, 3, 0)
+    if i.d >= 0 { local_set(c, i.d) } else { op(c, 0x1a) }
+  } else { refuse(m, "the atomic operation {i.name}") }
 }
 
 fn copy_memory(c: mut List<UInt8>) {

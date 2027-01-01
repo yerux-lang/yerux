@@ -1,0 +1,29 @@
+// What is for sharing between threads works with the only one there is: `Shared`, `Locked`, atomics, and values with a
+// destructor.
+struct Noisy { name: String }
+
+impl Drop for Noisy {
+  fn drop(mut self) { print("drop {self.name}") }
+}
+
+fn use_it() {
+  let held = Noisy { name: String.from("one") }
+  print("using {held.name}")
+}
+
+fn main() {
+  let count = Shared.new(Atomic<Int>.new(0))
+  let other = count.clone()
+  for i in 0..10 { let _before = other.get().add(i) }
+  print(count.get().load())
+  count.get().store(7)
+  print(other.get().swap(9))
+  print(count.get().compare_swap(9, 11))
+  print(count.get().compare_swap(9, 12))
+  print(count.get().load())
+  let total = Locked<Int>.new(1)
+  for _i in 0..5 { total.with(|n| { n = n * 2 }) }
+  print(total.with(|n| { return n }))
+  use_it()
+  print("end")
+}
