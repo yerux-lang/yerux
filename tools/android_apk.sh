@@ -30,12 +30,24 @@ if [[ ! -f $key ]]; then
 fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# The window is not drawn edge to edge, so that the content rectangle the activity reports leaves out the system bars:
+# without Java there is no other way to know them. Android ignores the opt out for a target of 36.
+mkdir -p "$work/res/values"
+cat >"$work/res/values/styles.xml" <<XML
+<resources>
+  <style name="Yerux" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+    <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
+    <item name="android:windowLightStatusBar">true</item>
+    <item name="android:windowLightNavigationBar">true</item>
+  </style>
+</resources>
+XML
 cat >"$work/AndroidManifest.xml" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="$id" android:versionCode="1" android:versionName="1.0">
   <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
-  <application android:label="$label" android:theme="@android:style/Theme.DeviceDefault.NoActionBar" android:hasCode="false" android:extractNativeLibs="false" android:debuggable="true">
-    <activity android:name="android.app.NativeActivity" android:exported="true">
+  <application android:label="$label" android:theme="@style/Yerux" android:hasCode="false" android:extractNativeLibs="false" android:debuggable="true">
+    <activity android:name="android.app.NativeActivity" android:exported="true" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density">
       <meta-data android:name="android.app.lib_name" android:value="yerux"/>
       <intent-filter>
         <action android:name="android.intent.action.MAIN"/>
@@ -45,7 +57,8 @@ cat >"$work/AndroidManifest.xml" <<XML
   </application>
 </manifest>
 XML
-"$tools/aapt2" link -o "$work/base.apk" --manifest "$work/AndroidManifest.xml" -I "$platform/android.jar"
+"$tools/aapt2" compile --dir "$work/res" -o "$work/res.zip"
+"$tools/aapt2" link -o "$work/base.apk" --manifest "$work/AndroidManifest.xml" -I "$platform/android.jar" "$work/res.zip"
 mkdir -p "$work/lib/arm64-v8a"
 cp -- "$library" "$work/lib/arm64-v8a/libyerux.so"
 # stored, not compressed: the system maps the library straight out of the package
