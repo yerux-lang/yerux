@@ -12,22 +12,32 @@ fn get_errno() -> UInt8 {
   unsafe { return Ptr<UInt8>.from_addr(__errno_location().addr()).read() }
 }
 
+// Each thread has its own errno: what a child writes is not seen by the thread that started it. Creating a thread may
+// itself change errno (the library asks the system for a guard page, which an emulator refuses), so a value is written
+// after the spawn and the child waits for that before it writes its own.
 fn main() {
-  set_errno(17)
   scope {
+    let (go, wait) = Sender<Int>.bounded(1)
     let worker = spawn move {
+      wait.recv()
       set_errno(42)
       scope {
+        let (start, ready) = Sender<Int>.bounded(1)
         let child = spawn move {
+          ready.recv()
           set_errno(99)
           let payload = String.from("dropped after a recoverable panic")
           assert(get_errno() == 99)
           panic(payload)
         }
+        set_errno(42)
+        start.send(1)
         assert(child.join().is_err())
       }
       return get_errno()
     }
+    set_errno(17)
+    go.send(1)
     print(worker.join().unwrap())
   }
   print(get_errno())
