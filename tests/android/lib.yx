@@ -1,6 +1,7 @@
 // Built with `--target android-arm64` by tests/android_lib.sh: position independent code of every kind runs wherever
 // the library is loaded (texts, closures, trait objects, a global table, floats, the heap).
 import std.env
+import std.io
 
 trait Shape {
   fn area(view self) -> Int
@@ -36,6 +37,11 @@ fn main() {
   print("{f}")
   print(env.args().len())
   print(env.get_or("HOME", "no environment"))
+  var long = String.from("")
+  for i in 0..450 { long.push_str("0123456789") }
+  print(long)
+  print("")
+  let _written = io.write_stdout("no newline at the end")
   let at = words.len()
   print(words.at(at))
 }

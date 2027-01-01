@@ -2408,10 +2408,180 @@ fn may_spawn(p: view ir.Program, reached: view List<Bool>) -> Bool {
   return false
 }
 
+// ---- the log of the Android library: nothing reads the standard output of an application ----
+
+const LINE: Int = 4000 // the system cuts a longer entry
+// after the one import slot: the length of each pending line (stdout, stderr), then the two lines and their zeros
+const LOG_LENGTHS: Int = DATA + GOT + 8
+const LOG_LINES: Int = LOG_LENGTHS + 16
+const LOG_BYTES: Int = 8 + 16 + 2 * (LINE + 8)
+
+fn compare(code: mut List<Int>, reg: Int, value: Int) { code.push(0xf100001f + value * 1024 + reg * 32) }
+fn add_immediate(code: mut List<Int>, to: Int, from: Int, value: Int) { code.push(0x91000000 + value * 1024 + from * 32 + to) }
+
+// x23 = the length and x24 = the line of the descriptor x20
+fn log_stream(a: mut Asm) {
+  data_address(a, 23, LOG_LENGTHS)
+  data_address(a, 24, LOG_LINES)
+  let first = label(a)
+  compare(a.code, 20, 2)
+  jump_if(a, 1, first)
+  add_immediate(a.code, 23, 23, 8)
+  add_immediate(a.code, 24, 24, LINE + 8)
+  bind(a, first)
+}
+
+// sends the pending line of stream x20 (x23, x24 as `log_stream` left them) to the log and empties it
+fn log_send(a: mut Asm, send: Int, tag: Int) {
+  bind(a, send)
+  a.code.push(0xa9bf7bfd) // stp x29, x30, [sp, #-16]!
+  load_from(a.code, 10, 23, 0)
+  a.code.push(0x38206800 + 10 * 65536 + 24 * 32 + 31) // strb wzr, [x24, x10]
+  store_at(a.code, 31, 23, 0)
+  let error = label(a)
+  let ready = label(a)
+  compare(a.code, 20, 2)
+  jump_if(a, 0, error)
+  a.code.push(movz(0, 4)) // ANDROID_LOG_INFO
+  jump(a, ready)
+  bind(a, error)
+  a.code.push(movz(0, 6)) // ANDROID_LOG_ERROR
+  bind(a, ready)
+  address(a, 1, tag)
+  mov(a.code, 2, 24)
+  data_address(a, 16, DATA + GOT)
+  load_from(a.code, 16, 16, 0)
+  a.code.push(0xd63f0200) // blr x16
+  a.code.push(0xa8c17bfd) // ldp x29, x30, [sp], #16
+  a.code.push(0xd65f03c0)
+}
+
+// sends what was written without a final newline; uses the registers a call may change and x20, x23, x24
+fn log_flush(a: mut Asm, flush: Int, send: Int) {
+  bind(a, flush)
+  a.code.push(0xa9bf7bfd)
+  for fd in 1..3 {
+    let empty = label(a)
+    a.code.push(movz(20, fd))
+    log_stream(a)
+    load_from(a.code, 10, 23, 0)
+    compare_zero(a.code, 10)
+    jump_if(a, 0, empty)
+    call(a, send)
+    bind(a, empty)
+  }
+  a.code.push(0xa8c17bfd)
+  a.code.push(0xd65f03c0)
+}
+
+// x0 to x30 in words 0 to 30, the flags in word 31, then q0-q7 and q16-q31: a system call changes only x0
+const LOG_FRAME: Int = 640
+
+fn log_registers(code: mut List<Int>, save: Bool) {
+  var at = 16
+  for q in 0..32 {
+    if q >= 8 && q < 16 { continue }
+    code.push((if save { 0x3d800000 } else { 0x3dc00000 }) + at * 1024 + 31 * 32 + q)
+    at = at + 1
+  }
+  if !save {
+    load(code, 9, 31)
+    code.push(0xd51b4209) // msr nzcv, x9
+  }
+  for reg in 0..31 { if save { store(code, reg, reg) } else { load(code, reg, reg) } }
+  if save {
+    code.push(0xd53b4209) // mrs x9, nzcv
+    store(code, 9, 31)
+  }
+}
+
+// Stands for every system call of the library: a write to stdout or stderr becomes lines of the log, an exit sends
+// what is pending first and ends the whole process, anything else is made as it is.
+fn log_layer(a: mut Asm, layer: Int, flush: Int, send: Int) {
+  let pass = label(a)
+  let exit = label(a)
+  let next = label(a)
+  let newline = label(a)
+  let done = label(a)
+  bind(a, layer)
+  adjust_stack(a.code, LOG_FRAME, 0xd10003ff)
+  log_registers(a.code, true)
+  compare(a.code, 8, 93)
+  jump_if(a, 0, exit)
+  compare(a.code, 8, 94)
+  jump_if(a, 0, exit)
+  compare(a.code, 8, 64)
+  jump_if(a, 1, pass)
+  compare(a.code, 0, 1)
+  jump_if(a, 3, pass) // LO
+  compare(a.code, 0, 2)
+  jump_if(a, 8, pass) // HI
+  mov(a.code, 20, 0)
+  mov(a.code, 21, 1)
+  mov(a.code, 22, 2)
+  log_stream(a)
+  bind(a, next)
+  compare_zero(a.code, 22)
+  jump_if(a, 0, done)
+  a.code.push(0x38401400 + 21 * 32 + 9) // ldrb w9, [x21], #1
+  a.code.push(0xd1000400 + 22 * 32 + 22) // sub x22, x22, #1
+  a.code.push(0x7100001f + 10 * 1024 + 9 * 32) // cmp w9, #10
+  jump_if(a, 0, newline)
+  load_from(a.code, 10, 23, 0)
+  a.code.push(0x38206800 + 10 * 65536 + 24 * 32 + 9) // strb w9, [x24, x10]
+  add_immediate(a.code, 10, 10, 1)
+  store_at(a.code, 10, 23, 0)
+  compare(a.code, 10, LINE)
+  jump_if(a, 1, next)
+  bind(a, newline)
+  call(a, send)
+  jump(a, next)
+  bind(a, done)
+  log_registers(a.code, false)
+  load(a.code, 0, 2) // the length: all of it was written
+  adjust_stack(a.code, LOG_FRAME, 0x910003ff)
+  a.code.push(0xd65f03c0)
+  bind(a, exit)
+  call(a, flush)
+  log_registers(a.code, false)
+  a.code.push(movz(8, 94)) // exit_group: a lone thread must not leave the application hanging
+  a.code.push(0xd4000001)
+  bind(a, pass)
+  log_registers(a.code, false)
+  adjust_stack(a.code, LOG_FRAME, 0x910003ff)
+  a.code.push(0xd4000001)
+  a.code.push(0xd65f03c0)
+}
+
+// Sends every `svc` emitted so far through `log_layer`, by way of a stub that keeps x29 and x30.
+fn route_system_calls(a: mut Asm, flush: Int) {
+  let layer = label(a)
+  let send = label(a)
+  let sites = a.code.len()
+  for site in 0..sites {
+    if a.code.at(site) != 0xd4000001 { continue }
+    let stub = label(a)
+    let back = label(a)
+    a.labels.set(back, site + 1)
+    a.jumps.push(Jump { instruction: site, label: stub, op: 0x14000000 })
+    bind(a, stub)
+    a.code.push(0xa9bf7bfd) // stp x29, x30, [sp, #-16]!
+    call(a, layer)
+    a.code.push(0xa8c17bfd) // ldp x29, x30, [sp], #16
+    jump(a, back)
+  }
+  var text = String.from("yerux")
+  text.push_byte(0)
+  let tag = data_string(a, text)
+  log_layer(a, layer, flush, send)
+  log_flush(a, flush, send)
+  log_send(a, send, tag)
+}
+
 // `ANativeActivity_onCreate`: the system calls it on its own thread, by the C convention. It keeps the registers the
 // caller owns (x19 to x30, d8 to d15), gives the runtime the context of a main thread and an empty argument and
 // environment block, and runs `main`.
-fn library_entry(a: mut Asm, main: Int) {
+fn library_entry(a: mut Asm, main: Int, flush: Int) {
   var empty = a.data.len()
   while empty % 8 != 0 {
     a.data.push(0.to_uint8())
@@ -2426,6 +2596,7 @@ fn library_entry(a: mut Asm, main: Int) {
   store_at(a.code, 1, 0, 0)
   data_address(a, 19, THREAD_CONTEXT)
   call(a, main)
+  call(a, flush)
   for i in 0..8 { load_float(a.code, 8 + i, 12 + i) }
   for i in 0..12 { load(a.code, 19 + i, i) }
   adjust_stack(a.code, 160, 0x910003ff)
@@ -2493,8 +2664,10 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
   a.heap_unlock = label(a)
   var handler = -1
   var entry_size = 0
+  var flush = -1
   if library {
-    library_entry(a, a.functions.at(p.main))
+    flush = label(a)
+    library_entry(a, a.functions.at(p.main), flush)
     entry_size = a.code.len() * 4
   } else {
     if pthreads >= 0 { mov(a.code, 5, 0) } // loader finalizer
@@ -2587,6 +2760,8 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
     }
     emit_exit(a.code, 101)
   }
+  // last: every system call of the library is in the code by now
+  if library { route_system_calls(a, flush) }
   if macos {
     for f in macho.system_calls(a.code) {
       a.addresses.push(Address { instruction: f.instruction, reg: f.reg, offset: f.offset, code: false, global: true })
@@ -2609,6 +2784,10 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
   }
   var imports = List<String>.new()
   var needed = List<String>.new()
+  if library {
+    imports.push(String.from("__android_log_write"))
+    needed.push(String.from("liblog.so"))
+  }
   let export = String.from("ANativeActivity_onCreate")
   let soname = String.from("libyerux.so")
   var place = elf_android.layout(a.code.len(), a.data.len(), export, soname, imports, needed)
@@ -2661,7 +2840,7 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
   }
   if library {
     return elf_android.image(place, a.code, a.data, export, entry_size, soname, imports, needed, globals_base + GOT,
-      GOT + 8 * imports.len())
+      GOT + LOG_BYTES)
   }
   // bound by the GNU loader, which Android does not have: left as it was
   if dynamic { return dynamic_image(p, a.code, a.data, pthreads >= 0) }

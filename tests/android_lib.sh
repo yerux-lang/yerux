@@ -13,7 +13,7 @@ trap 'rm -rf "$tmp"' EXIT
 fails=0
 bad() { echo "FAIL $*"; fails=$((fails+1)); }
 if "$driver" build tests/android/lib.yx --target android-arm64 -o "$tmp/libyerux.so" >"$tmp/err" 2>&1; then
-  python3 tests/android_lib.py "$tmp/libyerux.so" tests/android/lib.out 101 || bad "library"
+  python3 tests/android_lib.py "$tmp/libyerux.so" tests/android/lib.out tests/android/lib.err 101 || bad "library"
   if command -v readelf >/dev/null; then
     readelf -aW "$tmp/libyerux.so" >/dev/null 2>"$tmp/err"
     [[ ! -s $tmp/err ]] || { bad "readelf"; cat "$tmp/err"; }

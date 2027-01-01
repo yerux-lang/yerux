@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reads a library built with `--target android-arm64` the way a loader does, and runs it.
 
-usage: python3 tests/android_lib.py libyerux.so [EXPECTED_STDOUT EXPECTED_STATUS]
+usage: python3 tests/android_lib.py libyerux.so [EXPECTED_STDOUT EXPECTED_STDERR EXPECTED_STATUS]
 The export is found through the hash table of the dynamic segment. With unicorn installed, and an expected output, the
 segments are mapped at an arbitrary address and the export is called as the system calls it."""
 import struct
@@ -158,22 +158,38 @@ def run(data, loads, entry, imports):
     return out, logged, status[0]
 
 
+def entries(path):
+    """What the log holds for what a program writes: a line each, cut every 4000 bytes."""
+    text = open(path, "rb").read()
+    lines = text.split(b"\n")
+    if lines[-1] == b"":
+        lines.pop()
+    return [line[i:i + 4000] for line in lines for i in range(0, max(len(line), 1), 4000)]
+
+
 def main():
-    data, loads, entry, imports, _needed = read(sys.argv[1])
-    if len(sys.argv) < 4:
+    data, loads, entry, imports, needed = read(sys.argv[1])
+    if list(imports.values()) != ["__android_log_write"] or needed != ["liblog.so"]:
+        fail("imports %s from %s" % (list(imports.values()), needed))
+    if len(sys.argv) < 5:
         return
     try:
         import unicorn  # noqa: F401
     except ImportError:
         print("android_lib: not run (no unicorn)")
         return
-    out, _logged, status = run(data, loads, entry, imports)
-    want = open(sys.argv[2], "rb").read()
-    got = b"".join(text for fd, text in out if fd == 1)
-    if got != want:
-        fail("stdout %r, expected %r" % (got, want))
-    if (status or 0) != int(sys.argv[3]):
-        fail("exit status %s, expected %s" % (status, sys.argv[3]))
+    out, logged, status = run(data, loads, entry, imports)
+    if out:
+        fail("written past the log: %r" % out[:3])
+    if any(tag != "yerux" for _, tag, _ in logged):
+        fail("tag")
+    for priority, path in ((4, sys.argv[2]), (6, sys.argv[3])):
+        got = [text.encode() for level, _, text in logged if level == priority]
+        want = entries(path)
+        if got != want:
+            fail("priority %d: %r, expected %r" % (priority, got[-4:], want[-4:]))
+    if (status or 0) != int(sys.argv[4]):
+        fail("exit status %s, expected %s" % (status, sys.argv[4]))
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-# Android: feasibility and plan (phase 0 done, no application support yet)
+# Android: feasibility and plan (phases 0 and 1 done: a program runs inside an application and logs; no window yet)
 
 Verdict: **feasible**, on arm64 first. The instruction set is already supported; what is missing is a different kind of
 output (a position independent shared library the system loads and calls), an application package, and a window for
@@ -125,6 +125,16 @@ Not covered: programs with `extern` functions, and anything inside an applicatio
 runtime the context of a main thread and an empty argument and environment block, and runs `main`. No new syntax: the
 program is an ordinary one with a `main`.
 
+What the program writes to standard output and standard error goes to the log under the tag `yerux`, a line per entry
+(information and error; a line longer than 4000 bytes is cut). It is the only import: `__android_log_write` from
+`liblog.so`. Packaged and started on the emulator, a program's lines appear in `logcat` and the application stays alive:
+
+```bash
+yerux build app.yx --target android-arm64 -o libyerux.so
+tools/android_apk.sh libyerux.so app.apk
+tools/android_emu.sh tools/android_start.sh app.apk
+```
+
 Checked by `tests/android_lib.sh` without a device (headers, exports through the hash table, and the export run by an
 emulator of the instructions at an arbitrary address), and on the Android emulator with a small loader built by the
 NDK (`dlopen`, call twice): the output is the program's, the calls return, a panic prints its line and ends with 101.
@@ -136,7 +146,8 @@ Limits for now, each refused by the compiler or stated here:
 * No threads and no `extern` functions.
 * No stack overflow message: the signal handlers of the process belong to the Java runtime.
 * `env.args()` and the environment are empty; `env.exit` and a panic end the whole application.
-* Inside an application nothing reads standard output yet.
+* A panic logs its lines and ends the process; the system then creates the activity again, and a panic that repeats
+  at start is repeated about a dozen times before the system gives up.
 
 ## Plan
 
@@ -151,7 +162,7 @@ Each phase ends with something that either passes or does not.
 | **4. Text** | Java activity with `InputConnection`, keyboard show and hide, clipboard | Typing with accents and composition into a field; the field stays above the keyboard |
 | **5. Supported** | Saved state, physical device, speed, CI job, documentation | The phase 3 and 4 checks on a real phone and in CI |
 
-**Next step:** phase 1. Phase 0 is done (see above).
+**Next step:** phase 2. Phase 0 and the first part of phase 1 are done (see above).
 
 Phases 1 and 2 are compiler work and the bulk of the uncertainty; 3 and 4 are mostly Yonder.
 
