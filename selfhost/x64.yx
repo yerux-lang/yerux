@@ -6553,7 +6553,7 @@ fn pthread_import(a: view Asm, p: view ir.Program, used: view List<Bool>) -> Int
 fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> Int {
   let used = reachable(p)
   let callbacks = has_callbacks(p, used)
-  if callbacks && a.windows { fail(a, "callbacks (`extern \"C\" fn`) on Windows") }
+  if callbacks && a.windows { fail(a, "callbacks (`extern \"C\" fn`) on the Windows target") }
   var rt = Runtime {
     print_int: label(a),
     error_int: label(a),
