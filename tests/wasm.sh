@@ -26,6 +26,18 @@ for program in tests/wasm/*.yx; do
     [[ ! -s $tmp/err ]] || { bad "$name: wrote to standard error"; head -3 "$tmp/err"; }
   fi
 done
+# programs of the main suite, against the goldens the native build gives
+export YX_IO_TEST=hello_env
+while read -r name; do
+  [[ -z $name || $name == \#* ]] && continue
+  "$driver" build "tests/$name.yx" --target wasm32-web -o "$tmp/$name.wasm" >"$tmp/log" 2>&1 || { bad "$name: build"; head -3 "$tmp/log"; continue; }
+  input=/dev/null; [[ -f tests/$name.stdin ]] && input=tests/$name.stdin
+  arguments=(); [[ -f tests/$name.args ]] && mapfile -t arguments <"tests/$name.args"
+  node tools/wasm/yerux.mjs "$tmp/$name.wasm" "${arguments[@]}" <"$input" >"$tmp/out" 2>/dev/null; status=$?
+  expected=0; [[ -f tests/expected/$name.code ]] && expected=$(<"tests/expected/$name.code")
+  [[ $status == "$expected" ]] || bad "$name: exit status $status, expected $expected"
+  cmp -s "$tmp/out" "tests/expected/$name.out" || { bad "$name: output"; diff "$tmp/out" "tests/expected/$name.out" | head -4; }
+done <tests/wasm/corpus.list
 # what the module can not have yet is refused when it is built
 printf 'extern "C" { fn abs(x: Int32) -> Int32 }\nfn main() { unsafe { print(abs(-3i32).to_int()) } }\n' >"$tmp/linked.yx"
 "$driver" build "$tmp/linked.yx" --target wasm32-web -o "$tmp/linked.wasm" >"$tmp/log" 2>&1 && bad "extern accepted"

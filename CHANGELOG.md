@@ -10,6 +10,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## 3.17.0
 
+- **WebAssembly** (experimental): `yerux build --target wasm32-web` writes a module that `tools/wasm/yerux.mjs` runs
+  in Node. The language and its collections work with one thread; files, sockets, processes, threads, `std.recover` and
+  `extern` are refused when the module is built ([DESIGN-IOS-WEB](docs/DESIGN-IOS-WEB.md)). Not on the Windows build of
+  the compiler.
 - **Android** (experimental): `yerux build --target android-arm64` writes the shared library of an application. It
   exports `ANativeActivity_onCreate`, which runs `main` on a thread of its own; `extern` functions are imports of the
   library, threads and callbacks work, and `android_create` is where a program sets the callbacks of its activity. What

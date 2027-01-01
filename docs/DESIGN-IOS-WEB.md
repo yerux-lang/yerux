@@ -1,4 +1,4 @@
-# iOS and the web for Yonder: feasibility and plan (study, nothing implemented)
+# iOS and the web for Yonder: feasibility and plan (web phases W1 and most of W2 done)
 
 Verdicts:
 
@@ -34,6 +34,25 @@ pixels out, events in, clipboard, on-screen keyboard, safe areas.
 
 About **3000 to 4000 lines**. Threads are not in the first version: they need `SharedArrayBuffer`, which a server must
 enable with two response headers, and atomics in the generator.
+
+### State
+
+`yerux build app.yx --target wasm32-web -o app.wasm` works (experimental; `selfhost/backend/wasm.yx`), and
+`node tools/wasm/yerux.mjs app.wasm` runs it. Of the 742 programs of `tests/` with a golden output, 586 give the same
+output and exit status as the native build; the other 156 are refused when they are built, each with its reason: files
+and directories, signals, threads, `std.recover` and `extern`. `tests/wasm.sh` checks the module's own programs and a
+sample of the suite.
+
+What a module has: checked integers, floats, the heap, closures, trait objects, `Shared`, `Locked` and atomics with its
+one thread, panics with their position, recursion that ends in `panic: stack overflow`, standard input and output,
+clocks, sleep, random numbers, arguments and variables.
+
+The generator differs from the plan in two things: it is a module of the arm64 stage of the compiler (so nothing had to
+change in how it is packaged, and the Windows build of the compiler does not have it), and control flow is still the
+loop with a branch table.
+
+Not done of W2: a structuring pass for speed, dropping unused code beyond whole functions, `extern` as imports of the
+module and `extern "C" fn` as exports, and threads.
 
 ### The loader
 
