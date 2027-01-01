@@ -482,6 +482,87 @@ fn check_range(m: mut Module, c: mut List<UInt8>, p: view ir.Program, f: view Fr
   local_set(c, i.d)
 }
 
+// ---------- floats: the bits of an f64 in an i64 ----------
+
+fn float_of(c: mut List<UInt8>, register: Int) {
+  local_get(c, register)
+  op(c, 0xbf) // f64.reinterpret_i64
+}
+
+fn float_result(c: mut List<UInt8>, register: Int) {
+  op(c, 0xbd) // i64.reinterpret_f64
+  local_set(c, register)
+}
+
+fn float64_const(c: mut List<UInt8>, bits: Int) {
+  op(c, 0x44)
+  var rest = bits.truncate_uint64()
+  for _i in 0..8 {
+    byte(c, (rest % 256u64).truncate_int())
+    rest = rest / 256u64
+  }
+}
+
+// whether the operation was one of floats
+fn floating(m: mut Module, c: mut List<UInt8>, p: view ir.Program, f: view Frame, i: view ir.Inst, loc: Int) -> Bool {
+  let arithmetic = if i.name == "FAdd" { 0xa0 } else if i.name == "FSub" { 0xa1 } else if i.name == "FMul" { 0xa2 }
+    else if i.name == "FDiv" { 0xa3 } else { -1 }
+  let compare = if i.name == "FEq" { 0x61 } else if i.name == "FNe" { 0x62 } else if i.name == "FLt" { 0x63 }
+    else if i.name == "FLe" { 0x65 } else { -1 }
+  if arithmetic >= 0 || compare >= 0 {
+    float_of(c, i.a)
+    float_of(c, i.b)
+    if arithmetic >= 0 {
+      op(c, arithmetic)
+      float_result(c, i.d)
+    } else {
+      op(c, compare)
+      op(c, 0xad)
+      local_set(c, i.d)
+    }
+  } else if i.name == "FNeg" || i.name == "FSqrt" {
+    float_of(c, i.a)
+    op(c, if i.name == "FNeg" { 0x9a } else { 0x9f })
+    float_result(c, i.d)
+  } else if i.name == "I2F" {
+    local_get(c, i.a)
+    op(c, 0xb9) // f64.convert_i64_s
+    float_result(c, i.d)
+  } else if i.name == "I2S" {
+    local_get(c, i.a)
+    op(c, 0xb4) // f32.convert_i64_s
+    op(c, 0xbc) // i32.reinterpret_f32
+    op(c, 0xad)
+    local_set(c, i.d)
+  } else if i.name == "S2F" {
+    op_address(c, i.a)
+    op(c, 0xbe) // f32.reinterpret_i32
+    op(c, 0xbb) // f64.promote_f32
+    float_result(c, i.d)
+  } else if i.name == "F2S" {
+    float_of(c, i.a)
+    op(c, 0xb6) // f32.demote_f64
+    op(c, 0xbc)
+    op(c, 0xad)
+    local_set(c, i.d)
+  } else if i.name == "F2I" {
+    // from -2^63 up to but not 2^63; a NaN is neither
+    float_of(c, i.a)
+    float64_const(c, 0x43e0000000000000)
+    op(c, 0x63) // lt
+    float_of(c, i.a)
+    float64_const(c, -4332462841530417152)
+    op(c, 0x66) // ge
+    op(c, 0x71)
+    op(c, 0x45) // i32.eqz
+    panic_if(m, c, p, f, loc, "float is NaN or out of range for the integer type")
+    float_of(c, i.a)
+    op(c, 0xb0) // i64.trunc_f64_s
+    local_set(c, i.d)
+  } else { return false }
+  return true
+}
+
 fn scalar(m: mut Module, c: mut List<UInt8>, p: view ir.Program, f: view Frame, i: view ir.Inst, loc: Int) {
   let plain = if i.name == "AddU" || i.name == "WAdd" { 0x7c }
     else if i.name == "SubU" || i.name == "WSub" { 0x7d }
@@ -489,6 +570,7 @@ fn scalar(m: mut Module, c: mut List<UInt8>, p: view ir.Program, f: view Frame, 
     else if i.name == "BitAnd" { 0x83 }
     else { -1 }
   let compare = comparison(i.name)
+  if floating(m, c, p, f, i, loc) { return }
   if i.name.starts_with("Ext(") {
     extend(m, c, i)
   } else if i.name.starts_with("Chk(") {
@@ -632,6 +714,23 @@ fn instruction(m: mut Module, c: mut List<UInt8>, p: view ir.Program, func: view
       }
       for argument in i.args { local_get(c, argument) }
       call(c, m.index.at(i.n))
+      if i.d >= 0 { local_set(c, i.d) } else { op(c, 0x1a) }
+    }
+    FnAddr => {
+      // a function value is its place in the table
+      i64_const(c, m.index.at(i.n))
+      local_set(c, i.d)
+    }
+    VTable => {
+      i64_const(c, m.vtables.at(i.n))
+      local_set(c, i.d)
+    }
+    CallInd => {
+      for argument in i.args { local_get(c, argument) }
+      op_address(c, i.a)
+      op(c, 0x11) // call_indirect
+      unsigned(c, type_index(m, letters(i.args.len()), "l"))
+      byte(c, 0) // the table
       if i.d >= 0 { local_set(c, i.d) } else { op(c, 0x1a) }
     }
     Global => {
@@ -1112,6 +1211,12 @@ pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
   let print_type = type_index(m, "ili", "")
   let exit_type = type_index(m, "i", "")
   let start_type = type_index(m, "", "")
+  // room for the vtables, filled once the functions have their places
+  for table in p.vtables {
+    align_data(m)
+    m.vtables.push(DATA_BASE + m.data.len())
+    for _i in 0..8 * table.len() { m.data.push(0.to_uint8()) }
+  }
   let used = reachable(p)
   var next = IMPORTS + RUNTIME
   for i in 0..p.functions.len() {
@@ -1130,6 +1235,23 @@ pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
   var signatures = List<Int>.new()
   var bodies = List<UInt8>.new()
   var functions = 0
+
+  // the shared IR adds the address of a vtable to what it reads from it: an entry is the function's place in the table
+  // less that address
+  for t in 0..p.vtables.len() {
+    let table = p.vtables.at(t)
+    let at = m.vtables.at(t) - DATA_BASE
+    for entry in 0..table.len() {
+      let value = m.index.at(table.at(entry)) - m.vtables.at(t)
+      var rest = value
+      for k in 0..8 {
+        var low = rest % 256
+        if low < 0 { low = low + 256 }
+        m.data.set(at + 8 * entry + k, low.to_uint8())
+        rest = (rest - low) / 256
+      }
+    }
+  }
 
   // `_start`: `std.env` reads the arguments and variables through the first global cell, here an empty block
   var start = List<UInt8>.new()
@@ -1202,6 +1324,15 @@ pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
   for t in signatures { unsigned(declarations, t) }
   section(out, 3, declarations)
 
+  // the table holds every function at its own index, so that a function value is that index; 0 is none
+  let table_size = START + functions
+  var tables = List<UInt8>.new()
+  unsigned(tables, 1)
+  byte(tables, 0x70) // funcref
+  byte(tables, 0)
+  unsigned(tables, table_size)
+  section(out, 4, tables)
+
   var memories = List<UInt8>.new()
   unsigned(memories, 1)
   byte(memories, 0) // no maximum
@@ -1227,6 +1358,15 @@ pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
   byte(exports, 0)
   unsigned(exports, START)
   section(out, 7, exports)
+
+  var elements = List<UInt8>.new()
+  unsigned(elements, 1)
+  byte(elements, 0)
+  i32_const(elements, START)
+  byte(elements, 0x0b)
+  unsigned(elements, functions)
+  for k in 0..functions { unsigned(elements, START + k) }
+  section(out, 9, elements)
 
   var code = List<UInt8>.new()
   unsigned(code, functions)
