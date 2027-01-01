@@ -45,7 +45,7 @@ if "$Y" build "$T/one.yx" --target windows -o "$T/plain.exe" >"$T/log" 2>&1 &&
 else
   echo "FAIL: --detached-console does not build: $(cat "$T/log")"; fails=$((fails+1))
 fi
-if "$Y" build "$T/one.yx" --detached-console -o "$T/one.lin" >"$T/log" 2>&1; then
+if "$Y" build "$T/one.yx" --target linux --detached-console -o "$T/one.lin" >"$T/log" 2>&1; then
   echo "FAIL: --detached-console must be refused for a Linux build"; fails=$((fails+1))
 fi
 # a function with a frame larger than ALLOC_SMALL's 128 bytes, and one larger than 512 KiB (32-bit ALLOC_LARGE)
