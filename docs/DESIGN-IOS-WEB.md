@@ -1,4 +1,4 @@
-# iOS and the web for Yonder: feasibility and plan (web phases W1 and most of W2 done)
+# iOS and the web for Yonder: feasibility and plan (web phases W1 to W3 done, the Yonder demo runs in a browser)
 
 Verdicts:
 
@@ -51,8 +51,18 @@ The generator differs from the plan in two things: it is a module of the arm64 s
 change in how it is packaged, and the Windows build of the compiler does not have it), and control flow is still the
 loop with a branch table.
 
-Not done of W2: a structuring pass for speed, dropping unused code beyond whole functions, `extern` as imports of the
-module and `extern "C" fn` as exports, and threads.
+`extern` functions are imports of the module, given by the host by symbol name; `= *` calls a place in the module's
+table; each `extern "C" fn` has an entry with the host's signature, in the table and exported by name, that JavaScript
+may call also after `main` has returned (`tests/wasm/extern.yx`).
+
+Yonder's desktop demo runs in headless Chromium with its window module replaced (`yonder.window_web`), checked by
+clicks, keys, wheel, clipboard and captures. The plan had the page call the program (`run` returning at once). That is
+not possible today: a generic state can not be kept between callbacks, because `Shared<T>` takes only thread
+transferable values and a `dyn` is not one. The program runs instead in a worker that blocks on `Atomics.wait`, so it
+keeps the desktop loop and `window.Backend`; the price is that the server must send the two isolation headers.
+
+Still to do: a structuring pass for speed (none measured yet), threads, other browsers, phones, text composition and
+accessibility.
 
 ### The loader
 

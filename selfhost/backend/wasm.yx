@@ -38,6 +38,7 @@ struct Module {
   data: List<UInt8>,
   texts: List<Int>,             // address of each literal of the program
   vtables: List<Int>,
+  strings: Map<String, Int>,    // the address of each message and position already in the data
   globals_at: Int,
   heads_at: Int,
   start: Int,                   // the function index of `_start`, after every import
@@ -191,7 +192,11 @@ fn align_data(m: mut Module) {
 
 // the address of a copy of `text` in the data
 fn text_data(m: mut Module, text: view String) -> Int {
+  // every check has its message: each is in the data once
+  let known = m.strings.get_or(text.clone(), -1)
+  if known >= 0 { return known }
   let at = DATA_BASE + m.data.len()
+  m.strings.insert(text.clone(), at)
   for i in 0..text.len() { m.data.push(text.byte(i).to_uint8()) }
   return at
 }
@@ -1428,7 +1433,7 @@ fn letters(count: Int) -> String {
 pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
   var m = Module {
     types: List<String>.new(), data: List<UInt8>.new(), texts: List<Int>.new(), vtables: List<Int>.new(),
-    globals_at: 0, heads_at: 0, start: 0, entries: List<Int>.new(), externs: List<Int>.new(), stack_low: 0, stack_high: 0, index: List<Int>.new(), failed: String.new(),
+    strings: Map<String, Int>.new(), globals_at: 0, heads_at: 0, start: 0, entries: List<Int>.new(), externs: List<Int>.new(), stack_low: 0, stack_high: 0, index: List<Int>.new(), failed: String.new(),
   }
   for i in 0..p.texts.len() { literal(m, p.texts.at(i)) }
   align_data(m)
@@ -1486,7 +1491,7 @@ pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
 
   // the global cells and the stack come after the literals, whose size is only known once the code is written: their
   // addresses are fixed far enough from the start for any program's literals
-  let room = (DATA_BASE + m.data.len() + 262144 + PAGE - 1) / PAGE * PAGE
+  let room = (DATA_BASE + m.data.len() + 1048576 + PAGE - 1) / PAGE * PAGE
   m.globals_at = room
   let arguments_at = room + 8 * GLOBAL_CELLS
   m.stack_low = arguments_at + ARGS_BYTES
