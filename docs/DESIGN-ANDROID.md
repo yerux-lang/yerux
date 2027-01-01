@@ -163,6 +163,16 @@ keeps its state in `ANativeActivity.instance`, and paints with `ANativeWindow_lo
 `libandroid.so`. `tools/android_emu.sh tools/android_window.sh app.apk` reads the screen of the emulator and finds the
 colours where they were painted. The package has no action bar (`tools/android_apk.sh`).
 
+### Touches
+
+The same program takes the input queue in `onInputQueueCreated` and gives it to the looper of the system's thread
+(`AInputQueue_attachLooper`) with a callback that reads the motion events and paints where the finger is. A queue nobody
+reads makes the system report the application as not responding, and the back button does nothing. On the emulator
+(320x640): a tap paints its mark, a second one moves it, a swipe drags it to the end, and back leaves the activity.
+
+What is still missing for phase 3 as planned: the `yonder.android` module and its window adapter, density scale, insets
+and scrolling. They are work on Yonder; the compiler gives what they need.
+
 ### What the runtime assumes about the process
 
 | Subject | In an application |
@@ -191,7 +201,7 @@ Each phase ends with something that either passes or does not.
 | **4. Text** | Java activity with `InputConnection`, keyboard show and hide, clipboard | Typing with accents and composition into a field; the field stays above the keyboard |
 | **5. Supported** | Saved state, physical device, speed, CI job, documentation | The phase 3 and 4 checks on a real phone and in CI |
 
-**Next step:** phase 3 (pixels and touch). Imports, threads and the activity's callbacks are in.
+**Next step:** Yonder on Android (the rest of phase 3): pixels, touches and the activity's callbacks work.
 
 Phases 1 and 2 are compiler work and the bulk of the uncertainty; 3 and 4 are mostly Yonder.
 

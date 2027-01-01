@@ -1,5 +1,6 @@
 // Draws into the window of the activity (docs/DESIGN-ANDROID.md, phase 3): a blue background with a white square in
-// the middle, painted on the system's thread when the window appears and when it asks to be painted again.
+// the middle, and an orange one where the screen was last touched. Everything happens on the system's thread: the window
+// and the input queue arrive through the activity's callbacks, and touches through the looper of that thread.
 // Checked on an emulator by tools/android_window.sh.
 link "libandroid.so"
 
@@ -7,15 +8,30 @@ extern "C" {
   fn ANativeWindow_setBuffersGeometry(window: Ptr<UInt8>, width: Int32, height: Int32, format: Int32) -> Int32
   fn ANativeWindow_lock(window: Ptr<UInt8>, buffer: Ptr<Int>, area: Ptr<UInt8>) -> Int32
   fn ANativeWindow_unlockAndPost(window: Ptr<UInt8>) -> Int32
+  fn ALooper_forThread() -> Ptr<UInt8>
+  fn AInputQueue_attachLooper(queue: Ptr<UInt8>, looper: Ptr<UInt8>, ident: Int32, callback: Ptr<UInt8>, data: Ptr<Int>)
+  fn AInputQueue_detachLooper(queue: Ptr<UInt8>)
+  fn AInputQueue_getEvent(queue: Ptr<UInt8>, event: Ptr<Int>) -> Int32
+  fn AInputQueue_preDispatchEvent(queue: Ptr<UInt8>, event: Ptr<UInt8>) -> Int32
+  fn AInputQueue_finishEvent(queue: Ptr<UInt8>, event: Ptr<UInt8>, handled: Int32)
+  fn AInputEvent_getType(event: Ptr<UInt8>) -> Int32
+  fn AMotionEvent_getAction(event: Ptr<UInt8>) -> Int32
+  fn AMotionEvent_getX(event: Ptr<UInt8>, pointer: Int) -> Float32
+  fn AMotionEvent_getY(event: Ptr<UInt8>, pointer: Int) -> Float32
 }
 
 // The program's state, kept in ANativeActivity.instance: its words are
 const WINDOW: Int = 0 // the window, or 0 while there is none
-const WORDS: Int = 1
+const QUEUE: Int = 1 // the input queue, or 0
+const TOUCHED: Int = 2 // 1 once the screen has been touched, and where
+const TOUCH_X: Int = 3
+const TOUCH_Y: Int = 4
+const WORDS: Int = 5
 
 // a pixel of WINDOW_FORMAT_RGBA_8888 is the bytes red, green, blue and alpha: 0xAABBGGRR as a number
 const BLUE: UInt64 = 4286595072u64 // 0xFF804000
 const WHITE: UInt64 = 4294967295u64
+const ORANGE: UInt64 = 4278223103u64 // 0xFF0080FF
 
 // two pixels at a time: the buffer's rows have an even number of them
 fn fill(bits: Ptr<UInt64>, stride: Int, left: Int, top: Int, width: Int, height: Int, color: UInt64) {
@@ -26,6 +42,10 @@ fn fill(bits: Ptr<UInt64>, stride: Int, left: Int, top: Int, width: Int, height:
       for x in 0..width / 2 { row.add(x).write(pair) }
     }
   }
+}
+
+fn clamp(x: Int, most: Int) -> Int {
+  return if x < 0 { 0 } else if x > most { most } else { x }
 }
 
 fn paint(state: Ptr<Int>) {
@@ -44,7 +64,12 @@ fn paint(state: Ptr<Int>) {
     let stride = buffer.add(1).read() % 4294967296
     let bits = Ptr<UInt64>.from_addr(buffer.add(2).read())
     fill(bits, stride, 0, 0, width, height, BLUE)
-    fill(bits, stride, width / 2 - 100, height / 2 - 100, 200, 200, WHITE)
+    fill(bits, stride, width / 2 - 40, height / 2 - 40, 80, 80, WHITE)
+    if state.add(TOUCHED).read() == 1 {
+      let x = clamp(state.add(TOUCH_X).read() - 20, width - 40)
+      let y = clamp(state.add(TOUCH_Y).read() - 20, height - 40)
+      fill(bits, stride, x, y, 40, 40, ORANGE)
+    }
     let _posted = ANativeWindow_unlockAndPost(window)
     buffer.free()
     print("painted {width}x{height}")
@@ -70,6 +95,57 @@ extern "C" fn window_destroyed(activity: Ptr<Int>, window: Ptr<UInt8>) {
   unsafe { state_of(activity).add(WINDOW).write(0) }
 }
 
+// a finger put down (0) or moved (2) leaves its mark; whether the event was used goes back to the system
+fn motion(state: Ptr<Int>, event: Ptr<UInt8>) -> Int32 {
+  unsafe {
+    let action = AMotionEvent_getAction(event).to_int() % 256
+    if action != 0 && action != 2 { return 0i32 }
+    let x = AMotionEvent_getX(event, 0).to_float().to_int()
+    let y = AMotionEvent_getY(event, 0).to_float().to_int()
+    state.add(TOUCHED).write(1)
+    state.add(TOUCH_X).write(x)
+    state.add(TOUCH_Y).write(y)
+    print("touch {x} {y}")
+    paint(state)
+    return 1i32
+  }
+}
+
+// called by the looper when the queue has something; 1 keeps it registered
+extern "C" fn input_ready(fd: Int32, events: Int32, state: Ptr<Int>) -> Int32 {
+  unsafe {
+    let queue = Ptr<UInt8>.from_addr(state.add(QUEUE).read())
+    let slot = Ptr<Int>.alloc(1)
+    while AInputQueue_getEvent(queue, slot) >= 0i32 {
+      let event = Ptr<UInt8>.from_addr(slot.read())
+      // the keyboard may take it first
+      if AInputQueue_preDispatchEvent(queue, event) != 0i32 { continue }
+      var handled = 0i32
+      if AInputEvent_getType(event) == 2i32 { handled = motion(state, event) } // AINPUT_EVENT_TYPE_MOTION
+      AInputQueue_finishEvent(queue, event, handled)
+    }
+    slot.free()
+    return 1i32
+  }
+}
+
+// input nobody reads makes the system report the application as not responding
+extern "C" fn queue_created(activity: Ptr<Int>, queue: Ptr<UInt8>) {
+  unsafe {
+    let state = state_of(activity)
+    state.add(QUEUE).write(queue.addr())
+    let ready: Ptr<UInt8> = input_ready
+    AInputQueue_attachLooper(queue, ALooper_forThread(), 0i32, ready, state)
+  }
+}
+
+extern "C" fn queue_destroyed(activity: Ptr<Int>, queue: Ptr<UInt8>) {
+  unsafe {
+    AInputQueue_detachLooper(queue)
+    state_of(activity).add(QUEUE).write(0)
+  }
+}
+
 extern "C" fn android_create(activity: Ptr<Int>, saved: Ptr<UInt8>, size: Int) {
   unsafe {
     let state = Ptr<Int>.alloc(WORDS)
@@ -83,6 +159,10 @@ extern "C" fn android_create(activity: Ptr<Int>, saved: Ptr<UInt8>, size: Int) {
     table.add(7).write(created.addr())
     table.add(9).write(redraw.addr())
     table.add(10).write(destroyed.addr())
+    let input: Ptr<UInt8> = queue_created
+    let no_input: Ptr<UInt8> = queue_destroyed
+    table.add(11).write(input.addr())
+    table.add(12).write(no_input.addr())
   }
 }
 

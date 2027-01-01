@@ -25,6 +25,32 @@ size=$(adb shell wm size | tr -d '\r' | awk '{print $NF}')
 width=${size%x*} height=${size#*x}
 expect background "$(pixel "$tmp/first" 20 $((height / 4)))" 0,64,128
 expect square "$(pixel "$tmp/first" $((width / 2)) $((height / 2)))" 255,255,255
+# a touch is drawn where it lands, and the next one moves the mark
+x=$((width / 4)) y=$((height * 3 / 4))
+adb shell input tap "$x" "$y"
+sleep 3
+adb exec-out screencap >"$tmp/second"
+expect touch "$(pixel "$tmp/second" "$x" "$y")" 255,128,0
+adb shell input tap "$((width - x))" "$y"
+sleep 3
+adb exec-out screencap >"$tmp/third"
+expect 'second touch' "$(pixel "$tmp/third" "$((width - x))" "$y")" 255,128,0
+expect 'first mark gone' "$(pixel "$tmp/third" "$x" "$y")" 0,64,128
+# a swipe moves the finger: the mark follows it to the end
+adb shell input swipe "$x" "$((height / 4))" "$((width - x))" "$((height / 4))" 500
+sleep 3
+adb exec-out screencap >"$tmp/fourth"
+expect swipe "$(pixel "$tmp/fourth" "$((width - x))" "$((height / 4))")" 255,128,0
+[[ -n $(adb shell pidof "$id" | tr -d '\r') ]] || { echo "FAIL the application is gone"; fails=$((fails+1)); }
+# back ends the activity: its input is being read
+adb shell input keyevent KEYCODE_BACK
+sleep 8 # longer than the 5 s after which unread input is reported
+if adb shell dumpsys activity activities | grep -qE "ResumedActivity.*$id/"; then
+  echo "FAIL back did not leave the activity"; fails=$((fails+1))
+else
+  echo "ok   back leaves the activity"
+fi
+if adb logcat -d -s ActivityManager:E | grep -q "ANR in $id"; then echo "FAIL not responding"; fails=$((fails+1)); fi
 adb logcat -d -s yerux:* DEBUG:* AndroidRuntime:E | grep -v '^-' | cut -c30- || true
 adb uninstall "$id" >/dev/null
 [[ $fails == 0 ]] || { echo "android_window: $fails failure(s)"; exit 1; }
