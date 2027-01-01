@@ -1060,6 +1060,8 @@ listed in section 10.
 
 ### 7.1 Declarations and calls
 
+- An `extern` function declared `= *` calls the address given as its first parameter, a `Ptr`, and passes the rest
+  (tests/ffi_address.yx, tests/e2736_call_address.yx).
 - `extern "C" fn name(..) -> T { .. }` is a function a library can call. It is not generic, takes at most 8 plain
   machine values by value and returns one or nothing. Its name as a value is its address, a `Ptr<UInt8>`, inside an
   `unsafe` block (docs/DESIGN-CALLBACKS.md; tests/ffi_callback.yx, tests/e2735_callback_rules.yx).

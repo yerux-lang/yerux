@@ -1694,6 +1694,8 @@ fn with_callback_mark(made: String) -> String {
 }
 
 fn symbol_name(p: mut Parser) -> String {
+  // `= *`: no symbol, the function calls the address it is given first
+  if eat(p, "*") { return String.from("Indirect") }
   if !kind(p, "Str") || p.tokens.at(p.i).value.is_empty() {
     let _first = fail(p, "expected the name of a symbol, a string, after `=`")
     return missing()

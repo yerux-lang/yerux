@@ -1,0 +1,59 @@
+// mode: run
+// `extern` functions declared `= *` call the address given first, as a table of function pointers asks. The addresses
+// here are callbacks of the program, so the values cross the system's convention both ways; one is read back from a
+// table in memory.
+link "libc.so.6"
+
+extern "C" {
+  fn call_narrow(to: Ptr<UInt8>, a: Int8, b: UInt8, c: Int16, d: UInt16, e: Int32, f: UInt32, g: Int) -> Int32 = *
+  fn call_mixed(to: Ptr<UInt8>, a: Float, b: Int, c: Float32, d: Float, e: Int, f: Float, g: Int, h: Float) -> Float = *
+  fn call_single(to: Ptr<UInt8>, a: Float32, b: Float32) -> Float32 = *
+  fn call_eight(to: Ptr<UInt8>, a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int) -> Int = *
+  fn call_nothing(to: Ptr<UInt8>) = *
+}
+
+extern "C" fn narrow(a: Int8, b: UInt8, c: Int16, d: UInt16, e: Int32, f: UInt32, g: Int) -> Int32 {
+  print("{a} {b} {c} {d} {e} {f} {g}")
+  return -7
+}
+
+extern "C" fn mixed(a: Float, b: Int, c: Float32, d: Float, e: Int, f: Float, g: Int, h: Float) -> Float {
+  print("{a} {b} {c} {d} {e} {f} {g} {h}")
+  return a * 100.0 + h
+}
+
+extern "C" fn single(a: Float32, b: Float32) -> Float32 { return a * b }
+
+extern "C" fn eight(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int) -> Int {
+  var x = 0
+  for k in [a, b, c, d, e, f, g, h] { x = x * 10 + k }
+  return x
+}
+
+extern "C" fn says() { print("called") }
+
+fn calls() -> Int {
+  var total = 0
+  unsafe {
+    print(call_narrow(narrow, -1, 255, -32768, 65535, -2, 5, 100))
+    print(call_mixed(mixed, 1.5, 2, 3.25, 4.0, 5, 6.5, 7, 8.25))
+    print(call_single(single, 1.5, -4.0))
+    // from a table, as a system hands them out
+    let table = Ptr<Ptr<UInt8>>.alloc(2)
+    table.write(eight)
+    table.add(1).write(says)
+    total = call_eight(table.read(), 1, 2, 3, 4, 5, 6, 7, 8)
+    call_nothing(table.add(1).read())
+    table.free()
+  }
+  return total
+}
+
+fn main() {
+  print(calls())
+  scope {
+    let worker = spawn move || calls()
+    let total = worker.join()
+    print("{total}")
+  }
+}

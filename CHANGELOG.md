@@ -4,6 +4,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
 
 ## Unreleased
 
+- An `extern` function declared `= *` calls the address given as its first parameter, as tables of function pointers
+  ask; Linux and macOS ([FFI](docs/FFI.md)).
 - `yerux build --target android-arm64` (experimental) writes the shared library of an Android application: it exports
   `ANativeActivity_onCreate`, which runs `main`, and what it prints goes to `logcat`.
   `extern` functions are imports of the library, `main` runs on a thread of its own and may start others,

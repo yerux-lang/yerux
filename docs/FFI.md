@@ -187,6 +187,11 @@ extern "C" {
 own name. The same symbol may appear under several names, each with its own signature; the compiler does not check that
 the signature is one the symbol accepts. Test: `tests/ffi_symbol.yx`.
 
+### Calling an address (implemented on Linux and macOS, experimental)
+
+`= *` in place of a symbol name declares a function that calls the address given as its first parameter, a `Ptr`, with
+the rest as arguments: `fn call(to: Ptr<UInt8>, x: Int) -> Int = *`. Test: `tests/ffi_address.yx`.
+
 ### Callbacks (implemented on Linux and macOS, experimental)
 
 ```

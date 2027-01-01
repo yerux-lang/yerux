@@ -1,0 +1,12 @@
+error: extern function 'no_address' calls an address (`= *`): its first parameter is that address, a Ptr
+ --> tests/e2736_call_address.yx:4:6
+  |
+4 |   fn no_address(x: Int) -> Int = *
+  |      ^^^^^^^^^^
+
+error: call to extern function 'call' requires an unsafe block
+ --> tests/e2736_call_address.yx:9:3
+  |
+9 |   call(Ptr<UInt8>.null())
+  |   ^^^^^^^^^^^^^^^^^^^^^^^
+  = help: wrap the call in `unsafe { ... }` after checking its pointer and lifetime requirements

@@ -2839,6 +2839,16 @@ fn call(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   return direct_call(l, tree, nodes, target)
 }
 
+// the number of a foreign function among those that have a symbol; -1 for a call of an address
+fn extern_number(l: view Lower, target: Int) -> Int {
+  if l.foreign.at(target).symbol == "" { return -1 }
+  var number = 0
+  for k in 0..target {
+    if l.foreign.at(k).symbol != "" { number = number + 1 }
+  }
+  return number
+}
+
 fn foreign_call(l: mut Lower, tree: view List<ast.AstNode>, arguments: Int, target: Int) -> Int {
   let nodes = call_nodes(tree, arguments, -1)
   let fixed = l.foreign.at(target).fixed
@@ -2858,7 +2868,7 @@ fn foreign_call(l: mut Lower, tree: view List<ast.AstNode>, arguments: Int, targ
   }
   var d = -1
   if l.foreign.at(target).result != "" { d = register(l) }
-  var i = instruction(ir.Kind.CallExtern, d, -1, -1, target)
+  var i = instruction(ir.Kind.CallExtern, d, -1, -1, extern_number(l, target))
   if is_float(l.foreign.at(target).result) { i.c = 1 } else { i.c = 0 }
   i.name = move floats
   i.args = move args
@@ -9637,7 +9647,9 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
         var result = String.new()
         if tree.at(declared).tag != "_" { result = type_name(l, tree, declared) }
         let given = ast.child(tree, symbol, 4)
-        let native = if tree.at(given).tag == "Symbol" { ast.name_at(tree, given, 0) } else { ast.name_at(tree, symbol, 0) }
+        var native = String.new()
+        if tree.at(given).tag == "Symbol" { native = ast.name_at(tree, given, 0) }
+        else if tree.at(given).tag != "Indirect" { native = ast.name_at(tree, symbol, 0) }
         l.foreign.push(Foreign { name: ast.name_at(tree, symbol, 0), symbol: move native, result: move result, fixed: fixed })
         symbol = tree.at(symbol).end
       }
@@ -9781,7 +9793,10 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
   var out = ir.empty()
   out.main = main
   out.links = move links
-  for foreign in l.foreign { out.externs.push(String.from(foreign.symbol)) }
+  // a call of an address (`= *`) has no symbol
+  for foreign in l.foreign {
+    if foreign.symbol != "" { out.externs.push(String.from(foreign.symbol)) }
+  }
   // the thunks of generic items, now that every instance has its signature; two uses of one instance share one
   var kept = List<Lifted>.new()
   var targets = List<Int>.new()

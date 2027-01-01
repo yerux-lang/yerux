@@ -9562,6 +9562,15 @@ fn check_extern(types: mut Types, signature: Int) {
   if !c_compatible(result) { issue_once(types, "extern function '{name}' has a return type that is not supported by the foreign ABI yet") }
 }
 
+// `= *`: the first argument is where the call goes
+fn check_indirect(types: mut Types, signature: Int) {
+  let args = types.signatures.at(signature).args.len()
+  if args == 0 || !types.signatures.at(signature).args.at(0).ty.starts_with("Ptr<") {
+    let name = String.from(types.signatures.at(signature).name)
+    issue_once(types, "extern function '{name}' calls an address (`= *`): its first parameter is that address, a Ptr")
+  }
+}
+
 // `extern "C" fn`: the system calls it, so it takes and gives plain machine values
 fn check_callback(types: mut Types, tree: view List<ast.AstNode>, decl: Int, signature: Int) {
   point(types, tree, decl)
@@ -9826,6 +9835,7 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
         let _declared = declare_function(types, tree, foreign, String.new(), -1)
         point(types, tree, foreign)
         check_extern(types, signature)
+        if tree.at(ast.child(tree, foreign, 4)).tag == "Indirect" { check_indirect(types, signature) }
         types.externs.push(ast.name_at(tree, foreign, 0))
         foreign = tree.at(foreign).end
       }

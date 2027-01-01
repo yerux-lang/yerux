@@ -92,6 +92,50 @@ What has run: Linux x86-64; AArch64 under QEMU; macOS arm64 under the stand-ins 
 Android: the library calls one callback by its name, `android_create`, on the system's thread
 ([DESIGN-ANDROID](DESIGN-ANDROID.md)); the activity's own callbacks are ordinary ones that it sets.
 
+## Calling an address
+
+A system also hands out tables of function pointers: JNI is one, and the members of an Android object are called the
+same way. An `extern` function declared `= *` has no symbol; its first parameter is the address it calls, the others are
+the arguments:
+
+```yerux
+extern "C" {
+  fn find_class(to: Ptr<UInt8>, env: Ptr<UInt8>, name: Text) -> Ptr<UInt8> = *
+}
+```
+
+The address is read from the table with `Ptr<Ptr<UInt8>>`. The call needs `unsafe`, follows the same convention as any
+`extern` call and is not checked: an address of another signature, or null, is a crash. Linux and macOS;
+`tests/ffi_address.yx` calls callbacks of the program this way.
+
+## What an Android application asks of callbacks
+
+| Requirement | State |
+|---|---|
+| AArch64 convention: x19 to x30 and d8 to d15 kept, x18 untouched | met by the entry |
+| The address computed while running, relative to the code, to write it in the table of `ANativeActivity` | met: a name used as a value is taken relative to the code wherever the output is position independent |
+| Each entry sets x19 and finds the globals | met: x19 from the thread key; globals are reached from the code |
+| They arrive on the main thread of Java while the program runs on another, which is a `pthread` | the entry gives the Java thread a context of its own. Threads are `pthread` when a program has imports, never `clone` |
+| Calling an address | met, above |
+| A panic cannot unwind into the system | met: it ends the program, by the same exit as any panic |
+| A callback cannot block | the rule of the program, below. The entry itself only takes the heap lock, and only to allocate |
+| The library exports a list of symbols | not needed by callbacks, which are handed over by address. Only a symbol the system looks up by name needs it, in `selfhost/backend/elf_android.yx` |
+
+**Not blocking.** A callback on the main thread of an application records what happened and returns: it does not wait
+for a channel, a lock held across slow work, a join or input. It hands the event to the program's thread with a channel
+whose send does not wait (`Sender<T>.unbounded()`). The one wait the system asks for, that a window is no longer drawn
+on when `onNativeWindowDestroyed` returns, is short and bounded by the program's own drawing.
+
+**To join with the shared library**, once both are in one branch:
+
+1. `library_entry` creates the key once, before the thread of `main` starts; `library_main` registers its context, as
+   `callback_setup` and `register_thread` do.
+2. The callback routines and entries are emitted before the system calls of the library are rewritten.
+3. The system delivers events from the moment `ANativeActivity_onCreate` returns, so its table has to be filled before
+   that, on the Java thread, and not later by `main`. Proposed: when the program has
+   `extern "C" fn android_create(activity: Ptr<UInt8>)`, the entry calls it before it starts the thread of `main`.
+4. `library_entry` itself stays as it is: it is not a callback of the program.
+
 ## Phases
 
 1. Done. Linux x86-64 and AArch64, macOS: the surface above and `Shared` as a pointer. `tests/ffi_callback.yx`

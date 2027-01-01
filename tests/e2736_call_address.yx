@@ -1,0 +1,10 @@
+// mode: check-error
+// `= *` calls the address given first, which has to be a pointer, and needs `unsafe` as any extern call.
+extern "C" {
+  fn no_address(x: Int) -> Int = *
+  fn call(to: Ptr<UInt8>) = *
+}
+
+fn main() {
+  call(Ptr<UInt8>.null())
+}

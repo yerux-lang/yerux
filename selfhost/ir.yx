@@ -248,7 +248,10 @@ fn format_inst(i: view Inst, full: Bool) -> String {
         if i.d < 0 { return "call f{i.n}({args})" }
         return "v{i.d} = call f{i.n}({args})"
       }
-      var text = "call_extern e{i.n}({args}) floats=[{i.name}] ret={i.c}"
+      // `*`: a call of the address in the first register
+      var callee = String.from("*")
+      if i.n >= 0 { callee = "e{i.n}" }
+      var text = "call_extern {callee}({args}) floats=[{i.name}] ret={i.c}"
       if i.d >= 0 { text = "v{i.d} = {text}" }
       if i.b < -1 { text = "{text} fixed={-2 - i.b}" }
       return text
@@ -440,8 +443,10 @@ fn address(c: mut Cursor, i: mut Inst) -> Bool {
 fn extern_call(c: mut Cursor, d: Int) -> Inst {
   var i = inst(Kind.CallExtern)
   i.d = d
-  expect(c, "e")
-  i.n = number(c)
+  if eat(c, "*") { i.n = -1 } else {
+    expect(c, "e")
+    i.n = number(c)
+  }
   expect(c, "(")
   i.args = list(c, "v", ")")
   expect(c, " floats=[")

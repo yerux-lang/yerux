@@ -222,7 +222,7 @@ fn uncalled_externs(p: view ir.Program) -> List<Bool> {
     for block in p.functions.at(i).blocks {
       for instruction in block.insts {
         match instruction.kind {
-          CallExtern => { uncalled.set(instruction.n, false) }
+          CallExtern => { if instruction.n >= 0 { uncalled.set(instruction.n, false) } }
           _ => {}
         }
       }
@@ -1975,11 +1975,13 @@ fn call_import(a: mut Asm, index: Int) {
 
 fn ir_extern_call(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
   let count = i.args.len()
-  if i.n < 0 || i.n >= p.externs.len() || i.name.len() != count { die("invalid extern call in IR", 2) }
+  // a call of an address (`n` -1): the first value is where it goes, not an argument
+  let first = if i.n < 0 { 1 } else { 0 }
+  if i.n >= p.externs.len() || i.name.len() != count || count < first { die("invalid extern call in IR", 2) }
   if count > 4096 { unsupported("more than 4096 call arguments") }
   var floats = 0
-  for k in 0..count { if i.name.byte(k) == 49 { floats = floats + 1 } }
-  let integers = count - floats
+  for k in first..count { if i.name.byte(k) == 49 { floats = floats + 1 } }
+  let integers = count - first - floats
   let spilled_fp = if floats > 8 { floats - 8 } else { 0 }
   let spilled_gp = if integers > 8 { integers - 8 } else { 0 }
   let outgoing = stack_size(spilled_fp + spilled_gp)
@@ -1992,7 +1994,7 @@ fn ir_extern_call(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
   var fp = 0
   var gp = 0
   var spill = 0
-  for k in 0..count {
+  for k in first..count {
     let arg = i.args.at(k)
     let float = i.name.byte(k) == 49
     if float && fp < 8 {
@@ -2008,7 +2010,10 @@ fn ir_extern_call(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
       spill = spill + 1
     }
   }
-  call_import(a, i.n)
+  if i.n < 0 {
+    load_from(a.code, 16, base, i.args.at(0))
+    a.code.push(0xd63f0200) // blr x16
+  } else { call_import(a, i.n) }
   adjust_stack(a.code, outgoing, 0x910003ff)
   if i.d >= 0 {
     if i.c == 1 { a.code.push(0x9e660000) } // fmov x0, d0
@@ -2020,7 +2025,8 @@ fn ir_extern_call(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
 // among the fixed ones are packed by their size, which the IR does not say, so those are refused.
 fn ir_extern_call_macos(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
   let count = i.args.len()
-  if i.n < 0 || i.n >= p.externs.len() || i.name.len() != count { die("invalid extern call in IR", 2) }
+  let first = if i.n < 0 { 1 } else { 0 }
+  if i.n >= p.externs.len() || i.name.len() != count || count < first { die("invalid extern call in IR", 2) }
   if count > 4096 { unsupported("more than 4096 call arguments") }
   let fixed = if i.b < -1 { -2 - i.b } else { count }
   let outgoing = stack_size(count - fixed)
@@ -2032,7 +2038,7 @@ fn ir_extern_call_macos(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
   }
   var fp = 0
   var gp = 0
-  for k in 0..count {
+  for k in first..count {
     let arg = i.args.at(k)
     if k >= fixed {
       load_from(a.code, 9, base, arg)
@@ -2048,10 +2054,14 @@ fn ir_extern_call_macos(a: mut Asm, i: view ir.Inst, p: view ir.Program) {
       gp = gp + 1
     }
   }
-  a.addresses.push(Address { instruction: a.code.len(), reg: 16, offset: macho.extern_slot(i.n), code: false, global: true })
-  a.code.push(0)
-  a.code.push(0)
-  load_from(a.code, 16, 16, 0)
+  if i.n < 0 {
+    load_from(a.code, 16, base, i.args.at(0))
+  } else {
+    a.addresses.push(Address { instruction: a.code.len(), reg: 16, offset: macho.extern_slot(i.n), code: false, global: true })
+    a.code.push(0)
+    a.code.push(0)
+    load_from(a.code, 16, 16, 0)
+  }
   a.code.push(0xd63f0200) // blr x16
   adjust_stack(a.code, outgoing, 0x910003ff)
   if i.d >= 0 {

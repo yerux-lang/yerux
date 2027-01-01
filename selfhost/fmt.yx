@@ -337,7 +337,9 @@ fn format_tokens(src: view String, ts: view List<T>) -> String {
     if !hard && t.nl > 0 && out.len() > 0 && pd == 0 && !closure_params(src, ts, i) {
       let prev_is_generic_close = prev >= 0 && sym(src, ts.at(prev), ">") && is_gen_token(src, ts, prev)
       if is_gen_token(src, ts, i) || sym(src, t, ".") || (t.k == K.Word && same(value, "else")) || sym(src, t, "{{") { }
-      else if prev >= 0 && binop(val(src, ts.at(prev))) && !prev_is_generic_close { hard = true; continuation = true }
+      // the `*` of `= *` is not an operator that takes the next line
+      else if prev >= 0 && binop(val(src, ts.at(prev))) && !prev_is_generic_close &&
+          !(prev > 0 && sym(src, ts.at(prev), "*") && sym(src, ts.at(prev - 1), "=")) { hard = true; continuation = true }
       else { hard = true; blank = t.nl >= 2 }
     }
     if !hard && t.nl > 0 && t.k == K.Word && same(value, "fn") && stack.len() > 0 && stack.at(stack.len()-1).multi { hard = true }

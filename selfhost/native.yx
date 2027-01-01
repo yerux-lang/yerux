@@ -5946,8 +5946,8 @@ fn main() {
           let list = ast.child(file.nodes, decl, 1)
           var foreign = list + 1
           while foreign < file.nodes.at(list).end {
-            if file.nodes.at(ast.child(file.nodes, foreign, 4)).tag == "Symbol" {
-              unsupported("an extern function that names its symbol")
+            if file.nodes.at(ast.child(file.nodes, foreign, 4)).tag != "_" {
+              unsupported("an extern function that names its symbol or calls an address")
             }
             foreign = file.nodes.at(foreign).end
           }
