@@ -1,0 +1,120 @@
+# Android: feasibility and plan (study, nothing implemented)
+
+Verdict: **feasible**, on arm64 first. The instruction set is already supported; what is missing is a different kind of
+output (a position independent shared library the system loads and calls), an application package, and a window for
+Yonder. Text input through the on-screen keyboard is the part that cannot be done without a little Java.
+
+## What Android asks for
+
+An application is a signed package (APK) that the system starts inside its own Java process. Code compiled ahead of time
+enters that process as a shared library. `android.app.NativeActivity`, part of the system, loads the library and calls
+`ANativeActivity_onCreate` on the main thread, so a first application needs no Java of its own. That function registers
+callbacks and returns; the program itself runs on a second thread that waits for events.
+
+A static executable, which Yerux produces today, runs from `adb shell` but is not an application: it has no window, no
+icon and cannot be installed.
+
+## Compiler
+
+Today `--target aarch64` writes a static executable at a fixed address (`0x400000`, data at `0x10000000`), with no
+section headers; with `extern` imports it writes a dynamic executable for the GNU loader.
+
+| Gap | Detail | Size |
+|---|---|---|
+| Position independent code | A library is loaded anywhere. `a64.yx` already reaches code and data with `adrp`/`add` for macOS; that mode has to be usable for Linux-family output too, plus relative relocations for pointers in data | medium |
+| Shared library writer | `ET_DYN`, `SONAME`, a hash table, an exported symbol, **section headers** (the Android loader rejects a library without them), 16 KiB segment alignment, `/system` libraries by name (`libandroid.so`, `liblog.so`) | medium |
+| Functions the system can call | No function with a body can be exported or passed as a pointer. Needed: the entry point and each lifecycle callback, saving the callee-saved registers and setting up the context register `x19` on a thread Yerux did not create | large, and it touches the language |
+| Calls through a pointer | The Java bridge (JNI) is a table of function pointers; there is no way to call an address | medium |
+| Start without `_start` | Heap, constants, panic state, arguments and environment are set up at process start today; a library has to do it on the first entry, once | medium |
+| Threads | Workers must be `pthread` threads (already the case for arm64 programs with imports); raw `clone` threads must never reach the system library | small to medium |
+| Output and panics | Standard output goes nowhere: send it to `__android_log_write`. A panic ends the whole process; it should at least log its line first | small |
+| System calls | The app process has a system call filter, and paths such as `/tmp` or `/usr/share/zoneinfo` do not exist. Every call the library makes has to be checked inside an app, not only from the shell. `std.process`, `std.time` zones and `std.tls` certificates are suspects | unknown until measured |
+| Reserved register | `x18` belongs to the system on Android. No use of it was found in the generator; a check in the tests should keep it so | small |
+
+Types through `Ptr<T>` are limited to `Int`, `UInt64`, `UInt8` and pointers. The 32-bit fields of the window buffer can be
+read byte by byte, so this is a convenience, not a blocker.
+
+**x86-64 is not in the first plan.** That generator uses absolute addresses, so a library for x86-64 devices or emulators
+would need position independence written from scratch. Phones are arm64.
+
+### Packaging and signing
+
+No new code is needed at first: the SDK build tools do it. Checked on the development PC with an empty library built by
+the NDK: `aapt2 link` (binary manifest), `zip -0` of `lib/arm64-v8a/`, `zipalign -P 16`, `apksigner sign` with a key from
+`keytool`, then `apksigner verify` and `zipalign -c` both passed. Not checked: installing it.
+
+* Manifest: `hasCode="false"`, `extractNativeLibs="false"`, `NativeActivity` with `android.app.lib_name`, `minSdk` 29,
+  a current `targetSdk`.
+* Command: first a script over `yerux build --target android-arm64`; a `yerux` subcommand once the manifest fields are
+  known. A package writer and signer of our own would remove the need for the SDK, and can wait.
+* The Google Play store asks for an app bundle rather than an APK, a release key the author keeps, a recent `targetSdk`
+  and 16 KiB page support. Publishing is outside this study.
+
+## Yonder
+
+`window.run_on` already takes any `window.Backend` (read input, show pixels, show a rectangle, clipboard), and painting is
+all done on the CPU into RGBA pixels, which `ANativeWindow_lock` accepts. A `yonder.android` module and a
+`window_android` adapter, like `window_win32`, reuse widgets, layout and painting.
+
+| Gap | Detail |
+|---|---|
+| Window | `ANativeWindow` from the lifecycle callbacks: set the buffer format, lock, copy (respecting the row stride), post. The window appears, disappears and changes size while the program runs |
+| Lifecycle | `Backend` has no notion of pause, resume, a lost surface or saved state. Needed: stop drawing without a window, stop the 60 Hz tick in the background, and let the program save its state, since the system kills processes without asking. The callback that saves state must answer before it returns |
+| Screen density | A cell is 8 by 16 pixels. On a phone at 3x that is unreadable and far below the 48 dp touch target. Painting needs a scale factor (fonts and shapes drawn at the device's pixels); enlarging the finished picture is a blurry stopgap |
+| Insets and back | Status bar, cut-outs, navigation bar and keyboard cover part of the window; the back button or gesture must reach the navigator |
+| Touch | One pointer maps onto the existing input. Missing: drag to scroll with inertia and a movement threshold in `window.Host`, and several contacts (`touch.Surface` recognizes two but the window does not feed it) |
+| On-screen keyboard | `NativeActivity` can show it, but gives key events only: no composed text, suggestions, swipe typing or most non-Latin input. Proper text fields need an `InputConnection` written in Java, talking to the library through JNI. `javac` and `d8` are available; the class would ship prebuilt with Yonder |
+| Fonts | The embedded font covers Latin-1. Emoji and other scripts draw blank |
+| Clipboard, links, accessibility | All reached only through Java. Accessibility (`AccessibilityNodeProvider`) is a project of its own |
+
+## What this PC can test
+
+Found: x86-64, 12 threads, 15 GiB of memory, 72 GB free; `/dev/kvm` readable and writable by the user; SDK with platforms
+34 and 36, build tools 34 to 36, NDK 27.1, `adb`, `sdkmanager`, JDK 21; Google's download server reachable. **No emulator
+or system image is installed**, and no device is attached. Both are a download of a few GB:
+
+```bash
+sdkmanager "emulator" "system-images;android-36;google_apis;x86_64"
+avdmanager create avd -n yerux -k "system-images;android-36;google_apis;x86_64"
+$ANDROID_HOME/emulator/emulator -avd yerux -no-window -no-audio
+```
+
+* The x86-64 image runs accelerated. Google APIs images are documented to run arm64 libraries by translation; phase 0
+  confirms it, because the whole plan for testing rests on it.
+* Without a screen: `adb install`, `am start`, `logcat`, `input tap`/`text`, `exec-out screencap`. A check like
+  Yonder's X11 window check can drive the app and read its pixels.
+* A 16 KiB page image exists for recent releases and should be a second test target.
+* The emulator cannot answer: real speed and battery use, how real keyboards from vendors behave, touch feel, and faults
+  that translation hides (memory ordering, instruction cache). A physical arm64 phone is needed before calling it
+  supported.
+
+## Plan
+
+Each phase ends with something that either passes or does not.
+
+| Phase | Work | Check |
+|---|---|---|
+| **0. Ground** | Install the emulator. No compiler change | (a) a static arm64 and a static x86-64 hello built by today's compiler, pushed to `/data/local/tmp`, print their line and exit 0. (b) A package with a stub library built by the NDK installs and starts on the x86-64 image |
+| **1. Library** | Position independent arm64 output, shared library writer, exported entry point, logging | `yerux build --target android-arm64` gives a library; packaged, it starts and its line appears in `logcat`. A reader test checks headers, alignment and exports without an emulator |
+| **2. Callbacks and threads** | Lifecycle callbacks, the program on its own thread, calls through pointers | Pause, resume, rotate and back 100 times without a crash, each callback logged in order. The system call audit is done here, inside the app |
+| **3. Pixels and touch** | `yonder.android`, density scale, insets, drag to scroll | A form with a list: `screencap` matches a golden picture, `input tap` and `swipe` change it as expected |
+| **4. Text** | Java activity with `InputConnection`, keyboard show and hide, clipboard | Typing with accents and composition into a field; the field stays above the keyboard |
+| **5. Supported** | Saved state, physical device, speed, CI job, documentation | The phase 3 and 4 checks on a real phone and in CI |
+
+**First step:** phase 0 (a). It costs only the download, and tells us at once whether today's output runs on Android and
+whether translation of arm64 works.
+
+Phases 1 and 2 are compiler work and the bulk of the uncertainty; 3 and 4 are mostly Yonder.
+
+## Risks
+
+1. **Callbacks and foreign threads** are new to the language and the runtime. A mistake shows up as a crash inside the
+   system with no Yerux trace.
+2. **The runtime assumes it owns the process**: start, exit, signals (the stack overflow handler would replace the one of
+   the Java runtime, which uses the same signals), threads, system calls. This needs an audit; the size is unknown.
+3. **Text input needs Java**, which breaks "Yerux only" for any application with a text field.
+4. **Speed of CPU painting.** The window bench on this PC spends about 13 ms drawing a whole 1280x720 frame of widgets. A
+   1080x2400 screen has 2.8 times the pixels, on a slower processor: scrolling at 60 frames a second is unlikely without
+   repainting less, painting at a lower density, or a GPU path.
+5. **Emulator only.** Translation of arm64 may hide or invent faults.
+6. **Moving rules**: target level, page size and package format requirements change yearly.
