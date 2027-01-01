@@ -92,6 +92,13 @@ aarch64 via `tests/a64_emu.py`; `tests/leakcheck.sh` now includes `arr_*`/`slice
 `tests/arr_oob.yx`, `tests/slice_oob.yx`, `tests/slice_oob_order.yx`, `tests/slice_chunks_zero.yx`,
 `tests/slice_split_oob.yx`, and compile errors `tests/e1001_*` .. `tests/e1029_*`.
 
+## Array consts
+
+`const T: [Int; 3] = [1, 2, 3]` (also `[v; N]`, nested arrays, and arrays of `Bool`, `Char` or `Text`). Numbers,
+`Bool` and `Char` are laid out in the program's data like a text literal, so `T[i]`, `T.len()` and a `view`
+argument read it in place; using `T` as a value (`var v = T`, a `for` aside) copies it. An array of `Text` is
+made where it is used. Writing to a const or lending it as `mut` is a compile error.
+
 ## Not yet
 
 - `Box`, closures, `dyn` values and recursive types as array elements (see above), `[v; N]` of owned values.

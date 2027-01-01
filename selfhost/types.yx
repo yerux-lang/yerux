@@ -1469,6 +1469,17 @@ fn immutable_reason(types: view Types, tree: view List<ast.AstNode>, id: Int) ->
   return String.new()
 }
 
+// A `const` has no variable behind it: nothing may write it or lend it as `mut`
+fn writes_const(types: mut Types, tree: view List<ast.AstNode>, root: Int) -> Bool {
+  if root < 0 || tree.at(root).tag != "Var" || types.identities.at(root) >= 0 { return false }
+  let name = ast.name_at(tree, root, 0)
+  if !is_constant(tree, name) { return false }
+  point(types, tree, root)
+  issue(types, "cannot modify '{source_name(name)}': it is a const")
+  note(types, "help: copy it into a variable and change the copy: `var v = {source_name(name)}`")
+  return true
+}
+
 // A captured copy is about to change inside `spawn`: the change would be lost with the worker
 fn spawn_write(types: mut Types, tree: view List<ast.AstNode>, id: Int) {
   let name = binding_name(types, tree, id)
@@ -1598,6 +1609,7 @@ fn record_loan(types: mut Types, tree: view List<ast.AstNode>, loans: mut List<o
     }
     return
   }
+  if mode == "Mut" && writes_const(types, tree, root) { return }
   let id = types.identities.at(root)
   if id < 0 { return }
   let name = place_name(tree, root)
@@ -6088,6 +6100,7 @@ fn check_assignment(types: mut Types, tree: view List<ast.AstNode>, index: Int) 
     var holds = false
     while field < tree.at(fields).end {
       let place = ast.child(tree, field, 1)
+      if writes_const(types, tree, root_place(types, tree, place)) { return }
       let id = types.identities.at(place)
       var ty = unknown()
       if id >= 0 && tree.at(place).tag == "Var" { ty = String.from(types.bindings.at(id)) }
@@ -6162,6 +6175,7 @@ fn check_assignment(types: mut Types, tree: view List<ast.AstNode>, index: Int) 
     else { left = infer(types, tree, target, unknown()) }
   }
   let root = root_place(types, tree, target)
+  if writes_const(types, tree, root) { return }
   var id = -1
   if root >= 0 { id = types.identities.at(root) }
   let value = ast.child(tree, index, 1)
@@ -7092,7 +7106,7 @@ fn check_loop(types: mut Types, returns: mut Returns, tree: view List<ast.AstNod
     var mutated = ast.child(tree, index, 3)
     if chunked(tree, mutated) { mutated = ast.child(tree, mutated, 0) }
     let root = root_place(types, tree, mutated)
-    if root >= 0 && types.identities.at(root) >= 0 {
+    if !writes_const(types, tree, root) && root >= 0 && types.identities.at(root) >= 0 {
       let why = immutable_reason(types, tree, types.identities.at(root))
       if why != "" {
         point_child(types, tree, index, "Binder")
@@ -7533,7 +7547,8 @@ fn fold_checked(types: mut Types, tree: view List<ast.AstNode>, node: Int, names
     values: view List<Int>, later: view List<String>, out: mut Int) -> Bool {
   let tag = String.from(tree.at(node).tag)
   if tag == "Int" { return tree.at(ast.child(tree, node, 0)).tag.parse_int(out) }
-  if tag == "Call" || tag == "Method" {
+  // `T[0]` is left to `constant_shape`
+  if tag == "Call" || tag == "Method" && ast.name_at(tree, node, 1) != "at" {
     point(types, tree, node)
     issue(types, String.from("a const must be computed from literals, other consts and arithmetic"))
     note(types, "function calls are not allowed here yet; use `let x = comptime f(..)` inside a function")
@@ -7593,6 +7608,76 @@ fn fold_checked(types: mut Types, tree: view List<ast.AstNode>, node: Int, names
     return !overflow
   }
   return false
+}
+
+// the types a `const` can have: a sized or ranged integer, Bool, Char, text, or a fixed-size array of them
+fn constant_type(ty: view String, inside: Bool) -> Bool {
+  if ty == "?" || integer(numeric_type(ty)) || ty == "Bool" || ty == "Char" || ty == "Text" { return true }
+  if ty == "String" { return !inside }
+  return type_terms.base(ty) == "Array" && constant_type(type_terms.element(ty), true)
+}
+
+// What a `const` is written with: literals, earlier consts, operators and array literals. Anything else could only
+// fail when the program is lowered, so it is an error at the declaration.
+fn constant_shape(types: mut Types, tree: view List<ast.AstNode>, node: Int, name: view String,
+    known: view List<String>, pending: view List<String>) {
+  let tag = String.from(tree.at(node).tag)
+  if tag == "Int" || tag == "NumT" || tag == "Char" || tag == "Bool" || tag == "Text" { return }
+  if tag == "Var" {
+    let used = ast.name_at(tree, node, 0)
+    if used != name && !pending.contains(used) && known.contains(used) { return }
+    if used == name || pending.contains(used) {
+      point(types, tree, node)
+      issue(types, "const '{source_name(used)}' is used before its definition")
+      note(types, "consts are evaluated in order, so a const can only use consts defined above it (this also rules out cycles such as A -> B -> A)")
+      return
+    }
+  }
+  if tag == "Un" { constant_shape(types, tree, ast.child(tree, node, 1), name, known, pending); return }
+  if tag == "Bin" {
+    constant_shape(types, tree, ast.child(tree, node, 1), name, known, pending)
+    constant_shape(types, tree, ast.child(tree, node, 2), name, known, pending)
+    return
+  }
+  if tag == "ArrayFill" { constant_shape(types, tree, ast.child(tree, node, 0), name, known, pending); return }
+  if tag == "Array" {
+    let items = ast.child(tree, node, 0)
+    var at = items + 1
+    while at < tree.at(items).end {
+      constant_shape(types, tree, at, name, known, pending)
+      at = tree.at(at).end
+    }
+    return
+  }
+  point(types, tree, node)
+  issue(types, String.from("a const must be computed from literals, other consts and arithmetic"))
+  note(types, "a const is an integer, Bool, Char, Text, String or a fixed-size array; build anything else in a function")
+}
+
+// The integer elements of an array const are computed and ranged like a scalar const.
+fn constant_elements(types: mut Types, tree: view List<ast.AstNode>, node: Int, ty: view String,
+    names: view List<String>, values: view List<Int>) {
+  if type_terms.base(ty) != "Array" {
+    if !integer(numeric_type(ty)) { return }
+    var exact = 0
+    if !typed_constant(types, tree, node, names, values, exact) { return }
+    let (lo, hi) = type_bounds(ty)
+    if ty.starts_with("Int<") && (exact < lo || exact > hi) {
+      point(types, tree, node)
+      issue(types, "the value {exact} does not fit {type_terms.pretty(ty)}")
+    }
+    return
+  }
+  let held = type_terms.element(ty)
+  let tag = String.from(tree.at(node).tag)
+  if tag == "ArrayFill" { constant_elements(types, tree, ast.child(tree, node, 0), held, names, values) }
+  if tag != "Array" { return }
+  let items = ast.child(tree, node, 0)
+  var at = items + 1
+  while at < tree.at(items).end {
+    constant_elements(types, tree, at, held, names, values)
+    at = tree.at(at).end
+  }
 }
 
 fn check_statement(types: mut Types, returns: mut Returns, tree: view List<ast.AstNode>, index: Int) -> Bool {
@@ -9812,6 +9897,9 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
         if known == const_name { passed = true }
       }
       let folded = fold_checked(types, tree, ast.child(tree, item, 2), const_names, const_values, pending, value)
+      if types.errors == fold_errors {
+        constant_shape(types, tree, ast.child(tree, item, 2), const_name, const_later, pending)
+      }
       var found = unknown()
       if types.errors == fold_errors { found = infer(types, tree, ast.child(tree, item, 2), declared) }
       if types.errors == fold_errors && declared != "?" && found != "?" && !(declared == "String" && found == "Text") &&
@@ -9820,6 +9908,17 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
         point(types, tree, ast.child(tree, item, 2))
         expect_type(types, declared, found)
         if found == "Text" { note(types, "help: a text constant is `const NAME: Text = \"..\"` (or `: String` for an owned copy at each use)") }
+      }
+      var holds = String.from(declared)
+      if holds == "?" { holds = String.from(found) }
+      if types.errors == fold_errors && !constant_type(holds, false) {
+        types.site_span = String.new()
+        point(types, tree, ast.child(tree, item, 2))
+        issue(types, "a const cannot hold {type_terms.pretty(holds)}")
+        note(types, "a const is an integer, Bool, Char, Text, String or a fixed-size array of them (with Text, not String); build anything else in a function")
+      }
+      if !trace && types.errors == fold_errors && type_terms.base(holds) == "Array" {
+        constant_elements(types, tree, ast.child(tree, item, 2), holds, typed_names, typed_values)
       }
       if !trace && types.errors == fold_errors {
         var exact = 0

@@ -2,6 +2,14 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
+## Unreleased
+
+- A `const` can be a fixed-size array (`const T: [Int; 3] = [1, 2, 3]`, `[v; N]`, nested arrays) of integers,
+  `Bool`, `Char` or `Text`. The checker accepted them and using one stopped the compiler with
+  `lower: unsupported`. A const of another aggregate (tuple, struct, enum, `[String; N]`) is now an error where it
+  is declared, and so is writing to a const or lending it as `mut` (assigning to a number const crashed the
+  compiler).
+
 ## 3.16.0
 
 - `yerux build --target windows --detached-console`, for programs that open windows of their own: started from

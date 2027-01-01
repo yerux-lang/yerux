@@ -937,6 +937,11 @@ fn place_at(l: mut Lower, tree: view List<ast.AstNode>, node: Int, indexes: view
 
 fn own_place(l: mut Lower, tree: view List<ast.AstNode>, node: Int, indexes: view List<Int>, next: mut Int,) -> Place {
   if tree.at(node).tag == "Var" && !is_variant(l, tree, node) {
+    // reading through a const's address: no copy of the array
+    let item = constant_item(l, tree, node)
+    if item >= 0 && is_array(expression_type(l, node)) {
+      return Place { base: constant_array(l, tree, node, item), offset: 0 }
+    }
     return Place { base: variable(l, tree, node), offset: 0 }
   }
   if tree.at(node).tag == "Field" && !is_variant(l, tree, node) {
@@ -3327,8 +3332,70 @@ fn constant_named(tree: view List<ast.AstNode>, name: view String) -> Int {
   return -1
 }
 
+// the bytes of an array const of numbers, Bool and Char, in hex, laid out as the array is in memory
+fn constant_bytes(l: mut Lower, tree: view List<ast.AstNode>, node: Int, ty: view String, item: Int,
+    out: mut String) {
+  if is_array(ty) {
+    if tree.at(node).tag == "Var" {
+      let previous = constant_named(tree, ast.name_at(tree, node, 0))
+      if previous < 0 || previous >= item { unsupported("the constant {ast.name_at(tree, node, 0)}") }
+      constant_bytes(l, tree, ast.child(tree, previous, 2), ty, previous, out)
+      return
+    }
+    let start = out.len()
+    let held = element(ty)
+    if tree.at(node).tag == "ArrayFill" {
+      var one = String.new()
+      constant_bytes(l, tree, ast.child(tree, node, 0), held, item, one)
+      for _k in 0..array_length(ty) { out.push_str(one) }
+    } else {
+      for value in array_values(tree, node) { constant_bytes(l, tree, value, held, item, out) }
+    }
+    // a Bool array ends inside a word
+    while out.len() - start < 16 * words(l, ty) { out.push_str("00") }
+    return
+  }
+  var bits = folded(l, tree, node, item).truncate_uint64()
+  var size = 8
+  if ty == "Bool" { size = 1 }
+  let digits = String.from("0123456789abcdef")
+  for _k in 0..size {
+    let byte = (bits % 256u64).truncate_int()
+    out.push_byte(digits.byte(byte / 16))
+    out.push_byte(digits.byte(byte % 16))
+    bits = bits / 256u64
+  }
+}
+
+fn holds_text(ty: view String) -> Bool {
+  if is_array(ty) { return holds_text(element(ty)) }
+  return ty == "Text"
+}
+
+// The address of an array const. Numbers, Bool and Char live in the program's data, next to the text literals, and
+// must only be read through this address; an array of Text is made where it is used.
+fn constant_array(l: mut Lower, tree: view List<ast.AstNode>, node: Int, item: Int) -> Int {
+  let ty = expression_type(l, node)
+  if holds_text(ty) { return expression(l, tree, ast.child(tree, item, 2)) }
+  var hex = String.new()
+  constant_bytes(l, tree, ast.child(tree, item, 2), ty, item, hex)
+  // the program holds each table once, however many places read it
+  var found = 0
+  while found < l.texts.len() && l.texts.at(found) != hex { found = found + 1 }
+  if found == l.texts.len() { l.texts.push(move hex) }
+  let text = register(l)
+  emit(l, instruction(ir.Kind.Text, text, -1, -1, found))
+  return offset_by(l, text, 8)
+}
+
 fn constant_use(l: mut Lower, tree: view List<ast.AstNode>, node: Int, item: Int) -> Int {
   let ty = expression_type(l, node)
+  if is_array(ty) {
+    let found = constant_array(l, tree, node, item)
+    if holds_text(ty) { return found }
+    // a value of its own: whoever takes it may write to it
+    return copy_temporary(l, found, ty)
+  }
   if ty == "String" || ty == "Text" {
     var value = ast.child(tree, item, 2)
     while tree.at(value).tag == "Var" {
@@ -3433,7 +3500,8 @@ fn folded(l: mut Lower, tree: view List<ast.AstNode>, node: Int, item: Int) -> I
 fn is_stored(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
   let kind = tag(tree, node)
   if is_function_item(l, tree, node) { return false }
-  if constant_item(l, tree, node) >= 0 { return false }
+  // an array const has an address to be read at; any other is just its value
+  if constant_item(l, tree, node) >= 0 { return is_array(expression_type(l, node)) }
   let stored = kind == "Var" || kind == "Field" || kind == "Slice" || is_element(l, tree, node) || box_place(l, tree, node)
   return stored && !is_variant(l, tree, node)
 }

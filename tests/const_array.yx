@@ -1,0 +1,86 @@
+// mode: run
+// `const` arrays: numbers, Bool and Char are program data read in place; taking one as a value copies it
+const N = 2
+const A: [Int; N] = [N * 5, -1]
+const B: [Bool; 3] = [true, !true, N > 1]
+const C: [Char; 2] = ['a', 'z']
+const U: [UInt64; 2] = [18446744073709551615u64, 1u64]
+const G: [[Bool; 3]; 2] = [B, [false; 3]]
+const R: [Int32; 2] = [-5i32, 7i32]
+const Q: [[Int; N]; 2] = [A, A]
+const W: [Text; 2] = ["p", "q"]
+const S: [Int; 200] = [9; 200]
+const INFERRED = [5, 6, 7]
+
+enum E { X([Int; 3]), Y }
+
+struct H { t: [Int; 3] }
+
+fn sum(a: view [Int]) -> Int {
+  var s = 0
+  for x in a { s = s + x }
+  return s
+}
+
+fn last<const K: Int>(a: [Int; K]) -> Int { return a[K - 1] }
+
+fn pick(b: Bool) -> [Int; 3] { return if b { INFERRED } else { [0, 0, 0] } }
+
+fn read_all() -> Int {
+  var s = 0
+  for x in INFERRED { s = s + x }
+  return s + INFERRED[0]
+}
+
+fn main() {
+  print(A)
+  print(B)
+  print(C)
+  print(U)
+  print(G)
+  print(R)
+  print(Q)
+  print(W)
+  print(S[199] + sum(S))
+  print(sum(A) + sum(A[0..1]) + last(A))
+  print("{C[1]} {U[0]} {G[0][2]} {Q[1][0]} {W[1]}")
+  print(A.get(1))
+  print(Q.get(1))
+  print(Q[1].get(0))
+  print(B[2] && !B[1])
+
+  // a copy is a value of its own
+  var v = A
+  v[0] = 100
+  print(v[0] + A[0])
+  var h = H { t: INFERRED }
+  h.t = INFERRED
+  h.t[0] = 1
+  print(h.t[0] + INFERRED[0])
+  var g = Q[1]
+  g[0] = 30
+  print(g[0] + Q[1][0])
+
+  var i = 0
+  while i < B.len() {
+    if B[i] { print(i) }
+    i = i + 1
+  }
+  for c in INFERRED.chunks(2) { print(c.len()) }
+  let o = Some(INFERRED)
+  match o { Some(x) => { print(x) } None => {} }
+  match E.X(INFERRED) { X(x) => { print(x[1]) } Y => {} }
+  var l = List<[Int; 3]>.new()
+  l.push(INFERRED)
+  l.push(pick(true))
+  print("{l}")
+  let pair = (INFERRED, W)
+  print(pair.0[2])
+  let f = move |k: Int| -> Int { return INFERRED[k] }
+  print(f(1))
+  print(INFERRED != pick(false))
+  print(read_all())
+  print(comptime read_all())
+  var at = 3
+  print(INFERRED[at])
+}
