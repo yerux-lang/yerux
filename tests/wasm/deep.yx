@@ -1,0 +1,11 @@
+// Recursion with no end is a panic, not a crash of the engine.
+fn down(n: Int) -> Int {
+  var pad = [n; 32]
+  pad[1] = n + 1
+  return down(n + 1) + pad[1]
+}
+
+fn main() {
+  print("start")
+  print(down(0))
+}
