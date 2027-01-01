@@ -30,13 +30,11 @@ if [[ ! -f $key ]]; then
 fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-# The window is not drawn edge to edge, so that the content rectangle the activity reports leaves out the system bars:
-# without Java there is no other way to know them. Android ignores the opt out for a target of 36.
+# dark icons in the system bars, for the light window of a program
 mkdir -p "$work/res/values"
 cat >"$work/res/values/styles.xml" <<XML
 <resources>
   <style name="Yerux" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
-    <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
     <item name="android:windowLightStatusBar">true</item>
     <item name="android:windowLightNavigationBar">true</item>
   </style>
