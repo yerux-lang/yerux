@@ -76,7 +76,7 @@ if (typeof process !== 'undefined' && process.versions?.node) {
   const node = async () => {
     const { readFile } = await import('node:fs/promises')
     const { writeSync, readSync } = await import('node:fs')
-    const [path, ...rest] = workerData
+    const [path, ...rest] = workerData.yerux
     const wait = new Int32Array(new SharedArrayBuffer(4))
     // a wait may end a little early: never sleep less than asked
     const sleep = milliseconds => {
@@ -108,13 +108,13 @@ if (typeof process !== 'undefined' && process.versions?.node) {
   }
   if (isMainThread && process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop())) {
     const worker = new Worker(new URL(import.meta.url), {
-      workerData: process.argv.slice(2),
+      workerData: { yerux: process.argv.slice(2) },
       resourceLimits: { stackSizeMb: 256, maxOldGenerationSizeMb: 4096 },
       env: process.env,
     })
     worker.on('message', status => { process.exitCode = status })
     worker.on('error', error => { console.error(error); process.exitCode = 70 })
-  } else if (!isMainThread && Array.isArray(workerData)) {
+  } else if (!isMainThread && Array.isArray(workerData?.yerux)) {
     const { parentPort } = await import('node:worker_threads')
     parentPort.postMessage(await node())
   }
