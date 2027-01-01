@@ -1123,6 +1123,7 @@ fn compile_cached(build: view Build, source: view String, entry: view String,
       if build.optimize { args.push(String.from("--optimize")) }
     }
     if mode == "native" && build.optimize && !build.dwarf { args.push(String.from("--native-opt")) }
+    if mode == "native" && build.web { args.push(String.from("--web")) }
     if mode == "native" && build.dwarf {
       args.push(String.from("--dwarf"))
       if build.optimize { args.push(String.from("--optimize")) }

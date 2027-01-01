@@ -24,11 +24,8 @@ const IMPORT_ARGS: Int = 7      // (address, room): the block of arguments and v
 const IMPORTS: Int = 8
 const ARGS_BYTES: Int = 262144
 // then `_start` and the runtime's own functions, before those of the program
-const START: Int = 8
-const ALLOCATE: Int = 9         // (bytes) -> address
-const FREE: Int = 10            // (address)
-const REALLOCATE: Int = 11      // (address, new bytes, bytes to keep) -> address
-const RUNTIME: Int = 4          // `_start` and the three of the heap
+// after the imports: `_start`, the three of the heap, then the program's functions and the entries of its callbacks
+const RUNTIME: Int = 4
 // the module's globals
 const STACK_POINTER: Int = 0
 const CALLER_AT: Int = 1        // the position of the call that entered the library, for its panics
@@ -43,6 +40,9 @@ struct Module {
   vtables: List<Int>,
   globals_at: Int,
   heads_at: Int,
+  start: Int,                   // the function index of `_start`, after every import
+  entries: List<Int>,           // IR function -> the entry of its callback, -1 for another
+  externs: List<Int>,           // extern of the program -> function index of its import, -1 when nothing calls it
   stack_low: Int,
   stack_high: Int,
   index: List<Int>,             // IR function -> function index of the module, -1 when unreachable
@@ -178,7 +178,11 @@ fn type_index(m: mut Module, params: view String, results: view String) -> Int {
 
 fn value_types(out: mut List<UInt8>, letters: view String) {
   unsigned(out, letters.len())
-  for i in 0..letters.len() { byte(out, if letters.byte(i) == 105 { 0x7f } else { 0x7e }) }
+  for i in 0..letters.len() {
+    let letter = letters.byte(i)
+    // i32, Float (f64), Float32 (f32), and i64
+    byte(out, if letter == 105 { 0x7f } else if letter == 102 { 0x7c } else if letter == 115 { 0x7d } else { 0x7e })
+  }
 }
 
 fn align_data(m: mut Module) {
@@ -761,8 +765,8 @@ fn instruction(m: mut Module, c: mut List<UInt8>, p: view ir.Program, func: view
       if i.d >= 0 { local_set(c, i.d) } else { op(c, 0x1a) }
     }
     FnAddr => {
-      // a function value is its place in the table
-      i64_const(c, m.index.at(i.n))
+      // a function value is its place in the table; a callback's is that of its entry, which the host may call
+      i64_const(c, if m.entries.at(i.n) >= 0 { m.entries.at(i.n) } else { m.index.at(i.n) })
       local_set(c, i.d)
     }
     VTable => {
@@ -858,23 +862,23 @@ fn instruction(m: mut Module, c: mut List<UInt8>, p: view ir.Program, func: view
     }
     Alloc => {
       local_get(c, i.a)
-      call(c, ALLOCATE)
+      call(c, m.start + 1)
       local_set(c, i.d)
     }
     Realloc => {
       for r in [i.a, i.b, i.c] { local_get(c, r) }
-      call(c, REALLOCATE)
+      call(c, m.start + 3)
       local_set(c, i.d)
     }
     Free => {
       local_get(c, i.a)
-      call(c, FREE)
+      call(c, m.start + 2)
       op(c, 0x1a)
     }
     ListFree => {
       op_address(c, i.a)
       memory(c, 0x29, 3, 0) // the list's buffer
-      call(c, FREE)
+      call(c, m.start + 2)
       op(c, 0x1a)
     }
     PrintInt => { print_integer(c, i.a, true) }
@@ -919,7 +923,7 @@ fn instruction(m: mut Module, c: mut List<UInt8>, p: view ir.Program, func: view
     Thread => { thread_operation(m, c, p, f, i, loc) }
     Atomic => { atomic(m, c, i) }
     Syscall => { system_call(m, c, func, i) }
-    CallExtern => { refuse(m, "`extern` functions") }
+    CallExtern => { extern_call(m, c, p, i) }
     _ => { refuse(m, "the instruction {ir.show_inst(i)}") }
   }
 }
@@ -1109,6 +1113,105 @@ fn function(m: mut Module, p: view ir.Program, func: view ir.Function) -> List<U
   return move c
 }
 
+// ---------- extern functions and callbacks ----------
+
+// The type of a value that crosses to the host: `i` an integer or a pointer (i64), `f` a Float, `s` a Float32
+fn class_of(flag: Int) -> String {
+  if flag == 49 { return String.from("f") }
+  if flag == 50 { return String.from("s") }
+  return String.from("i")
+}
+
+fn result_class(c: Int) -> String { return if c == 1 { String.from("f") } else if c == 2 { String.from("s") } else { String.from("l") } }
+
+// the parameters of an extern call from argument `first` on, in the letters of `type_index`
+fn extern_params(i: view ir.Inst, first: Int) -> String {
+  var out = String.new()
+  for k in first..i.args.len() {
+    let class = class_of(if k < i.name.len() { i.name.byte(k) } else { 48 })
+    if class.eq("i") { out.push_str("l") } else { out.push_str(class) }
+  }
+  return move out
+}
+
+// a register as the parameter of class `flag` the host expects
+fn pass(c: mut List<UInt8>, register: Int, flag: Int) {
+  if flag == 49 {
+    float_of(c, register)
+  } else if flag == 50 {
+    op_address(c, register)
+    op(c, 0xbe) // f32.reinterpret_i32
+  } else { local_get(c, register) }
+}
+
+// what came back, as a register holds it
+fn receive(c: mut List<UInt8>, register: Int, class: Int) {
+  if class == 1 { op(c, 0xbd) } // i64.reinterpret_f64
+  else if class == 2 {
+    op(c, 0xbc) // i32.reinterpret_f32
+    op(c, 0xad)
+  }
+  if register >= 0 { local_set(c, register) } else { op(c, 0x1a) }
+}
+
+// An `extern` function is an import of the module; `= *` calls the address it is given, a place in the table.
+fn extern_call(m: mut Module, c: mut List<UInt8>, p: view ir.Program, i: view ir.Inst) {
+  if i.b <= -2 {
+    refuse(m, "a variadic `extern` function")
+    return
+  }
+  let first = if i.n < 0 { 1 } else { 0 }
+  if i.args.len() < first {
+    refuse(m, "a call to no address")
+    return
+  }
+  for k in first..i.args.len() { pass(c, i.args.at(k), if k < i.name.len() { i.name.byte(k) } else { 48 }) }
+  if i.n < 0 {
+    op_address(c, i.args.at(0))
+    op(c, 0x11) // call_indirect
+    unsigned(c, type_index(m, extern_params(i, 1), result_class(i.c)))
+    byte(c, 0)
+  } else { call(c, m.externs.at(i.n)) }
+  receive(c, i.d, i.c)
+}
+
+// The entry of a callback: the signature the host calls it with, around the function, whose values are all i64.
+// A callback with nothing to give gives 0, so that `= *` can call it without knowing.
+fn entry(m: view Module, function: Int, classes: view String) -> List<UInt8> {
+  var c = List<UInt8>.new()
+  unsigned(c, 0) // no locals
+  var k = 0
+  while classes.byte(k) != 58 {
+    local_get(c, k)
+    if classes.byte(k) == 102 {
+      op(c, 0xbd) // i64.reinterpret_f64
+    } else if classes.byte(k) == 115 {
+      op(c, 0xbc)
+      op(c, 0xad)
+    }
+    k = k + 1
+  }
+  call(c, m.index.at(function))
+  let result = classes.byte(k + 1)
+  if result == 102 { op(c, 0xbf) } // f64.reinterpret_i64
+  else if result == 115 {
+    op(c, 0xa7)
+    op(c, 0xbe)
+  }
+  op(c, 0x0b)
+  return move c
+}
+
+fn entry_params(classes: view String) -> String {
+  var out = String.new()
+  var k = 0
+  while classes.byte(k) != 58 {
+    out.push_str(if classes.byte(k) == 102 { "f" } else if classes.byte(k) == 115 { "s" } else { "l" })
+    k = k + 1
+  }
+  return move out
+}
+
 // ---------- the heap ----------
 
 // A block is 8 bytes of size and then what was asked for. Sizes are powers of two from 16, each with its list of freed
@@ -1262,7 +1365,7 @@ fn free(m: view Module) -> List<UInt8> {
   return move c
 }
 
-fn reallocate() -> List<UInt8> {
+fn reallocate(m: view Module) -> List<UInt8> {
   var c = List<UInt8>.new()
   // locals after the parameters (0 = old, 1 = bytes, 2 = keep): fresh (i64)
   unsigned(c, 1)
@@ -1270,14 +1373,14 @@ fn reallocate() -> List<UInt8> {
   byte(c, 0x7e)
   let fresh = 3
   local_get(c, 1)
-  call(c, ALLOCATE)
+  call(c, m.start + 1)
   local_set(c, fresh)
   op_address(c, fresh)
   op_address(c, 0)
   op_address(c, 2)
   copy_memory(c)
   local_get(c, 0)
-  call(c, FREE)
+  call(c, m.start + 2)
   op(c, 0x1a)
   local_get(c, fresh)
   op(c, 0x0b)
@@ -1292,6 +1395,9 @@ fn reachable(p: view ir.Program) -> List<Bool> {
   for _i in 0..p.functions.len() { seen.push(false) }
   var pending = List<Int>.new()
   pending.push(p.main)
+  for i in 0..p.functions.len() {
+    if p.functions.at(i).callback.len() > 0 && !p.functions.at(i).lib { pending.push(i) }
+  }
   while pending.len() > 0 {
     let index = pending.pop()
     if seen.at(index) { continue }
@@ -1322,7 +1428,7 @@ fn letters(count: Int) -> String {
 pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
   var m = Module {
     types: List<String>.new(), data: List<UInt8>.new(), texts: List<Int>.new(), vtables: List<Int>.new(),
-    globals_at: 0, heads_at: 0, stack_low: 0, stack_high: 0, index: List<Int>.new(), failed: String.new(),
+    globals_at: 0, heads_at: 0, start: 0, entries: List<Int>.new(), externs: List<Int>.new(), stack_low: 0, stack_high: 0, index: List<Int>.new(), failed: String.new(),
   }
   for i in 0..p.texts.len() { literal(m, p.texts.at(i)) }
   align_data(m)
@@ -1343,10 +1449,39 @@ pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
     for _i in 0..8 * table.len() { m.data.push(0.to_uint8()) }
   }
   let used = reachable(p)
-  var next = IMPORTS + RUNTIME
+  // the externs that a reached function calls are imports, after the loader's own
+  var called = List<Int>.new() // the extern of each import
+  var signatures_of = List<Int>.new()
+  for _k in 0..p.externs.len() { m.externs.push(-1) }
+  for i in 0..p.functions.len() {
+    if !used.at(i) { continue }
+    for b in 0..p.functions.at(i).blocks.len() {
+      for k in 0..p.functions.at(i).blocks.at(b).insts.len() {
+        let found = p.functions.at(i).blocks.at(b).insts.at(k).kind
+        if found != ir.Kind.CallExtern { continue }
+        let number = p.functions.at(i).blocks.at(b).insts.at(k).n
+        if number < 0 || m.externs.at(number) >= 0 { continue }
+        let params = extern_params(p.functions.at(i).blocks.at(b).insts.at(k), 0)
+        let result = result_class(p.functions.at(i).blocks.at(b).insts.at(k).c)
+        m.externs.set(number, IMPORTS + called.len())
+        called.push(number)
+        signatures_of.push(type_index(m, params, result))
+      }
+    }
+  }
+  m.start = IMPORTS + called.len()
+  var next = m.start + RUNTIME
   for i in 0..p.functions.len() {
     m.index.push(if used.at(i) { next } else { -1 })
     if used.at(i) { next = next + 1 }
+  }
+
+  // and each callback has an entry with the signature of the host, after the program's functions
+  var entries = 0
+  for i in 0..p.functions.len() {
+    let has = used.at(i) && p.functions.at(i).callback.len() > 0 && !p.functions.at(i).lib
+    m.entries.push(if has { next + entries } else { -1 })
+    if has { entries = entries + 1 }
   }
 
   // the global cells and the stack come after the literals, whose size is only known once the code is written: their
@@ -1398,7 +1533,7 @@ pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
 
   let grow = allocate(m)
   let release = free(m)
-  let move_block = reallocate()
+  let move_block = reallocate(m)
   signatures.push(type_index(m, "l", "l"))
   unsigned(bodies, grow.len())
   append(bodies, grow)
@@ -1415,6 +1550,17 @@ pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
     let func = p.functions.at(i)
     let body = function(m, p, func)
     signatures.push(type_index(m, letters(func.params), "l"))
+    unsigned(bodies, body.len())
+    append(bodies, body)
+    functions = functions + 1
+  }
+  for i in 0..p.functions.len() {
+    if m.entries.at(i) < 0 { continue }
+    let classes = p.functions.at(i).callback.clone()
+    let body = entry(m, i, classes)
+    let result = classes.byte(classes.len() - 1)
+    let given = if result == 102 { "f" } else if result == 115 { "s" } else { "l" }
+    signatures.push(type_index(m, entry_params(classes), String.from(given)))
     unsigned(bodies, body.len())
     append(bodies, body)
     functions = functions + 1
@@ -1436,7 +1582,7 @@ pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
   section(out, 1, types)
 
   var imports = List<UInt8>.new()
-  unsigned(imports, IMPORTS)
+  unsigned(imports, IMPORTS + called.len())
   let names = ["write", "print", "exit", "read", "clock", "sleep", "random", "args"]
   let import_types = [write_type, print_type, exit_type, read_type, clock_type, sleep_type, two_type, two_type]
   for k in 0..IMPORTS {
@@ -1444,6 +1590,15 @@ pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
     name(imports, String.from(names[k]))
     byte(imports, 0)
     unsigned(imports, import_types[k])
+  }
+  // the module an extern comes from says what its result is, for the loader to convert what the host answers
+  for k in 0..called.len() {
+    let parts = m.types.at(signatures_of.at(k)).split(":")
+    let result = parts.at(1).clone()
+    name(imports, String.from(if result == "f" { "extern_float" } else if result == "s" { "extern_single" } else { "extern" }))
+    name(imports, p.externs.at(called.at(k)))
+    byte(imports, 0)
+    unsigned(imports, signatures_of.at(k))
   }
   section(out, 2, imports)
 
@@ -1453,7 +1608,7 @@ pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
   section(out, 3, declarations)
 
   // the table holds every function at its own index, so that a function value is that index; 0 is none
-  let table_size = START + functions
+  let table_size = m.start + functions
   var tables = List<UInt8>.new()
   unsigned(tables, 1)
   byte(tables, 0x70) // funcref
@@ -1478,22 +1633,33 @@ pub fn generate(p: view ir.Program) -> Result<List<UInt8>, String> {
   section(out, 6, globals)
 
   var exports = List<UInt8>.new()
-  unsigned(exports, 2)
+  unsigned(exports, 3 + entries)
+  name(exports, String.from("table"))
+  byte(exports, 1)
+  unsigned(exports, 0)
+  // callbacks of the program by name too, unless the name is one of the module's own
+  for i in 0..p.functions.len() {
+    if m.entries.at(i) < 0 { continue }
+    let own = p.functions.at(i).name.clone()
+    name(exports, if own == "memory" || own == "table" || own == "_start" { "callback {own}" } else { move own })
+    byte(exports, 0)
+    unsigned(exports, m.entries.at(i))
+  }
   name(exports, String.from("memory"))
   byte(exports, 2)
   unsigned(exports, 0)
   name(exports, String.from("_start"))
   byte(exports, 0)
-  unsigned(exports, START)
+  unsigned(exports, m.start)
   section(out, 7, exports)
 
   var elements = List<UInt8>.new()
   unsigned(elements, 1)
   byte(elements, 0)
-  i32_const(elements, START)
+  i32_const(elements, m.start)
   byte(elements, 0x0b)
   unsigned(elements, functions)
-  for k in 0..functions { unsigned(elements, START + k) }
+  for k in 0..functions { unsigned(elements, m.start + k) }
   section(out, 9, elements)
 
   var code = List<UInt8>.new()

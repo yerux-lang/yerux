@@ -1,0 +1,59 @@
+// `extern` functions are what the host gives, and `extern "C" fn` what it can call: the functions are in
+// tests/wasm/extern.mjs.
+extern "C" {
+  fn add_one(x: Int) -> Int
+  fn narrow(x: Int32, y: UInt8) -> Int32
+  fn half(x: Float) -> Float
+  fn single(x: Float32, y: Float32) -> Float32
+  fn length_of(text: Text) -> Int
+  fn fill(into: Ptr<UInt8>, count: Int)
+  fn answer() -> Bool
+  fn keep(callback: Ptr<UInt8>, mixed: Ptr<UInt8>, state: Ptr<UInt8>)
+  fn fire(times: Int)
+  fn call_address(to: Ptr<UInt8>, x: Int) -> Int = *
+  fn same_symbol(x: Int) -> Int = "add_one"
+}
+
+struct Seen { total: Int, names: List<String> }
+
+extern "C" fn clicked(state: Ptr<UInt8>, x: Int, y: Int32) {
+  unsafe {
+    let shared = Shared<Locked<Seen>>.from_raw(state)
+    shared.with(|seen| {
+      seen.total = seen.total + x + y.to_int()
+      seen.names.push("click {x}")
+      print("clicked {x} {y}: {seen.total} in {seen.names.len()}")
+    })
+  }
+}
+
+extern "C" fn mixed(a: Float, b: Float32, c: Int) -> Float {
+  print("mixed {a} {b} {c}")
+  return a * 2.0
+}
+
+extern "C" fn triple(x: Int) -> Int { return x * 3 }
+
+fn main() {
+  unsafe {
+    print(add_one(41))
+    print(same_symbol(1))
+    print(narrow(-5i32, 250u8))
+    print(half(7.0))
+    print(single(1.5f32, 2.0f32))
+    print(length_of("hello"))
+    let buffer = Ptr<UInt8>.alloc(4)
+    fill(buffer, 4)
+    print(buffer.add(3).read())
+    buffer.free()
+    print(answer())
+    let direct: Ptr<UInt8> = triple
+    print(call_address(direct, 14))
+    let state = Shared.new(Locked<Seen>.new(Seen { total: 0, names: List<String>.new() }))
+    let on_click: Ptr<UInt8> = clicked
+    let on_mixed: Ptr<UInt8> = mixed
+    keep(on_click, on_mixed, state.into_raw())
+    fire(3)
+  }
+  print("end")
+}

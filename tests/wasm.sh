@@ -16,7 +16,8 @@ for program in tests/wasm/*.yx; do
   name=$(basename "$program" .yx)
   "$driver" build "$program" --target wasm32-web -o "$tmp/$name.wasm" >"$tmp/log" 2>&1 || { bad "$name: build"; cat "$tmp/log"; continue; }
   input=/dev/null; [[ -f tests/wasm/$name.stdin ]] && input=tests/wasm/$name.stdin
-  node tools/wasm/yerux.mjs "$tmp/$name.wasm" <"$input" >"$tmp/out" 2>"$tmp/err"; status=$?
+  host=(); [[ -f tests/wasm/$name.mjs ]] && host=(--extern "tests/wasm/$name.mjs")
+  node tools/wasm/yerux.mjs "${host[@]}" "$tmp/$name.wasm" <"$input" >"$tmp/out" 2>"$tmp/err"; status=$?
   expected=0; [[ -f tests/wasm/$name.code ]] && expected=$(<"tests/wasm/$name.code")
   [[ $status == "$expected" ]] || bad "$name: exit status $status, expected $expected"
   cmp -s "$tmp/out" "tests/wasm/$name.out" || { bad "$name: output"; diff "$tmp/out" "tests/wasm/$name.out" | head -6; }
@@ -38,9 +39,21 @@ while read -r name; do
   [[ $status == "$expected" ]] || bad "$name: exit status $status, expected $expected"
   cmp -s "$tmp/out" "tests/expected/$name.out" || { bad "$name: output"; diff "$tmp/out" "tests/expected/$name.out" | head -4; }
 done <tests/wasm/corpus.list
-# what the module can not have yet is refused when it is built
-printf 'extern "C" { fn abs(x: Int32) -> Int32 }\nfn main() { unsafe { print(abs(-3i32).to_int()) } }\n' >"$tmp/linked.yx"
-"$driver" build "$tmp/linked.yx" --target wasm32-web -o "$tmp/linked.wasm" >"$tmp/log" 2>&1 && bad "extern accepted"
-grep -q 'on the wasm32-web target' "$tmp/log" || { bad "extern: message"; cat "$tmp/log"; }
+# what the module can not have is refused when it is built
+refused() { # name, program
+  printf '%s\n' "$2" >"$tmp/$1.yx"
+  "$driver" build "$tmp/$1.yx" --target wasm32-web -o "$tmp/$1.wasm" >"$tmp/log" 2>&1 && bad "$1 accepted"
+  grep -q 'on the wasm32-web target' "$tmp/log" || { bad "$1: message"; cat "$tmp/log"; }
+}
+refused variadic 'extern "C" { fn format(text: Text, ...) -> Int32 }
+fn main() { unsafe { print(format("%d", 3).to_int()) } }'
+refused threads 'fn main() {
+  scope {
+    let t = spawn move { return 1 }
+    let _n = t.join()
+  }
+}'
+refused files 'import std.fs
+fn main() { print(fs.exists("x")) }'
 [[ $fails == 0 ]] || { echo "wasm: $fails failure(s)"; exit 1; }
 echo "wasm: ok"

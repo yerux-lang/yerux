@@ -111,6 +111,8 @@ struct Lower {
   // the signatures that are `extern "C" fn`, and whether the program takes the address of one
   callbacks: List<Int>,
   takes_callback: Bool,
+  // `--target wasm32-web`: a module's signatures tell Float32 from Float, which registers of the other targets do not
+  web: Bool,
   templates: List<Template>,
   // the first node of the library's declarations, and whether the function being lowered is one of them
   library: Int,
@@ -2863,7 +2865,8 @@ fn foreign_call(l: mut Lower, tree: view List<ast.AstNode>, arguments: Int, targ
     var value = expression(l, tree, node)
     if k >= fixed && ty == "Float32" { value = numeric(l, "S2F", value, -1) }
     args.push(value)
-    if is_float(ty) { floats.push_str("1") } else { floats.push_str("0") }
+    if l.web && ty == "Float32" { floats.push_str("2") }
+    else if is_float(ty) { floats.push_str("1") } else { floats.push_str("0") }
   }
   // Text uses a length header internally. native gets a pointer to the NUL-terminated bytes.
   for k in 0..nodes.len() {
@@ -2873,6 +2876,7 @@ fn foreign_call(l: mut Lower, tree: view List<ast.AstNode>, arguments: Int, targ
   if l.foreign.at(target).result != "" { d = register(l) }
   var i = instruction(ir.Kind.CallExtern, d, -1, -1, extern_number(l, target))
   if is_float(l.foreign.at(target).result) { i.c = 1 } else { i.c = 0 }
+  if l.web && l.foreign.at(target).result == "Float32" { i.c = 2 }
   i.name = move floats
   i.args = move args
   // a call with variadic arguments says where they start: some calling conventions pass them differently
@@ -7254,10 +7258,12 @@ fn enter_callback(l: mut Lower, tree: view List<ast.AstNode>, parameters: Int, r
       let arrived = l.values.at(id)
       l.values.set(id, numeric(l, "Ext({range})", arrived, -1))
     }
-    if is_float(ty) { classes.push_str("f") } else { classes.push_str("i") }
+    if l.web && ty == "Float32" { classes.push_str("s") }
+    else if is_float(ty) { classes.push_str("f") } else { classes.push_str("i") }
     at = tree.at(at).end
   }
-  if result == "" { classes.push_str(":v") } else if is_float(result) { classes.push_str(":f") } else { classes.push_str(":i") }
+  if result == "" { classes.push_str(":v") } else if l.web && result == "Float32" { classes.push_str(":s") }
+  else if is_float(result) { classes.push_str(":f") } else { classes.push_str(":i") }
   return move classes
 }
 
@@ -10435,6 +10441,7 @@ fn main() {
   var optimized = false
   var native_opt = false
   var debug = false
+  var web = false
   var valid = args.len() >= 4
   for i in 4..args.len() {
     let argument = args.at(i)
@@ -10442,10 +10449,11 @@ fn main() {
     else if argument == "--optimize" && !optimized { optimized = true }
     else if argument == "--native-opt" && !native_opt { native_opt = true }
     else if argument == "--dwarf" && !debug { debug = true }
+    else if argument == "--web" && !web { web = true }
     else { valid = false }
   }
   if !valid {
-    io.eprintln("usage: lower FILE.ast SOURCE.yx LIBRARY.ast [--brief] [--optimize] [--native-opt] [--dwarf]")
+    io.eprintln("usage: lower FILE.ast SOURCE.yx LIBRARY.ast [--brief] [--optimize] [--native-opt] [--dwarf] [--web]")
     env.exit(2)
     return
   }
@@ -10496,6 +10504,7 @@ fn main() {
     foreign: List<Foreign>.new(),
     callbacks: List<Int>.new(),
     takes_callback: false,
+    web: web,
     templates: List<Template>.new(),
     library: library,
     in_library: false,

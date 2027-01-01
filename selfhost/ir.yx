@@ -62,7 +62,7 @@ pub enum Kind {
 
 // One instruction. `d` is the destination register (-1 when there is none), `a` `b` `c` are source registers,
 // `n` is the immediate (constant, offset, function, literal, scale) and `name` the operation of Binary, Number,
-// Thread and Atomic. For CallExtern `n` is the extern, `name` marks the float arguments (one `0` or `1` each) and
+// Thread and Atomic. For CallExtern `n` is the extern, `name` marks the float arguments (one `0` or `1` each; `2` for a Float32 on the web target) and
 // `c` is 1 for a float result.
 pub struct Inst {
   kind: Kind,
@@ -451,7 +451,7 @@ fn extern_call(c: mut Cursor, d: Int) -> Inst {
   i.args = list(c, "v", ")")
   expect(c, " floats=[")
   let start = c.at
-  while c.at < c.line.len() && (c.line.byte(c.at) == 48 || c.line.byte(c.at) == 49) { c.at = c.at + 1 }
+  while c.at < c.line.len() && (c.line.byte(c.at) >= 48 && c.line.byte(c.at) <= 50) { c.at = c.at + 1 }
   i.name = c.line.slice(start, c.at)
   expect(c, "] ret=")
   i.c = number(c)
